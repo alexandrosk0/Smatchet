@@ -11,6 +11,7 @@
 #include "FieldEditPipelineService.h"
 #include "GitHubClient.h"
 #include "HttpRequestCapture.h"
+#include "IssueDraft.h"
 #include "JiraCatalogHttpFixture.h"
 #include "TestEnvGuard.h"
 #include "TrackerQuerySuggestCommon.h"
@@ -19,6 +20,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <atomic>
 #include <string>
 #include <vector>
 
@@ -193,12 +195,34 @@ TEST_CASE("GitHub comment post — wire shape and error taxonomy") {
         CHECK(err.Kind == TrackerErrorKind::Auth);
         CHECK(fx.RequestCount(commentsPath) == 0);
     }
+    SUBCASE("a 403 with Retry-After is a rate limit, so a queued comment is sent again (#2937)") {
+        fx.ScriptRaw(commentsPath, 403, R"({"message":"secondary rate limit"})", "application/json", "POST",
+                     httplib::Headers{{"Retry-After", "1"}});
+        const TrackerError err = client.AddIssueCommentPlain(cfg, "o/r#7", "text");
+        CHECK(err.Kind == TrackerErrorKind::RateLimited);
+        CHECK(err.IsRetryable());
+    }
     SUBCASE("422 maps to InvalidRequest carrying the extracted GitHub message") {
         fx.ScriptRaw(commentsPath, 422, R"({"message":"Validation Failed"})", "application/json", "POST");
         const TrackerError err = client.AddIssueCommentPlain(cfg, "o/r#7", "text");
         CHECK(err.Kind == TrackerErrorKind::InvalidRequest);
         CHECK(err.Detail == "Validation Failed");
     }
+}
+
+TEST_CASE("GitHub create — a project key that is no plain owner/repo is refused before any request (#3329)") {
+    GitHubClient client("http://bogus.invalid", "ctor-pat");
+    IssueDraft draft;
+    draft.FieldValues["summary"] = "t";
+    for (const char* key : {"o/r/../../user", "../r", "o/..", "o/r?x=1", "o/r#1", "o r/x", "o/", "/r"}) {
+        CAPTURE(key);
+        draft.ProjectKey = key;
+        const auto payload = client.BuildCreatePayload(draft, {});
+        REQUIRE_FALSE(payload.has_value());
+        CHECK(payload.error().Kind == TrackerErrorKind::InvalidRequest);
+    }
+    draft.ProjectKey = "my-org/my.repo_1";
+    CHECK(client.BuildCreatePayload(draft, {}).has_value());
 }
 
 TEST_CASE("GitHub streamed fetch — the class shim wires pages, summary, and live-cfg auth") {
@@ -344,12 +368,28 @@ TEST_CASE("GitHub streamed fetch — a cancel drops the batch, a failed page fil
     int batches = 0;
     const auto onBatch = [&batches](std::vector<CachedTicket>&&) { ++batches; };
 
-    SUBCASE("cancelled before the page is posted: counted, not posted") {
+    SUBCASE("cancelled before the first page: no request, no error, no full sync (#2919)") {
         fx.ScriptJson("/graphql", SinglePageSearch(), "POST");
         const TrackerIssueFetchSummary summary =
             client.FetchIssuesStreamed(onBatch, []() { return true; }, &cfg, nullptr);
         CHECK(batches == 0);
-        CHECK(summary.FetchedCount == 1);
+        CHECK(fx.RequestCount("/graphql") == 0);
+        CHECK(summary.FetchError.empty());
+        CHECK_FALSE(summary.FullSyncCompleted);
+    }
+    SUBCASE("cancelled while the page is on its way: the page is not posted") {
+        std::atomic<bool> cancelled{false};
+        fx.ScriptHandler(
+            "/graphql",
+            [&cancelled](const httplib::Request&) {
+                cancelled = true;
+                return SinglePageSearch();
+            },
+            "POST");
+        const TrackerIssueFetchSummary summary =
+            client.FetchIssuesStreamed(onBatch, [&cancelled]() { return cancelled.load(); }, &cfg, nullptr);
+        CHECK(batches == 0);
+        CHECK_FALSE(summary.FullSyncCompleted);
     }
     SUBCASE("401: error text and its kind reach the summary") {
         fx.ScriptStatus("/graphql", 401, "POST");

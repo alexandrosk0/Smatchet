@@ -15,6 +15,7 @@
 #include "Json/BoundedJsonParse.h"
 #include "Logger.h"
 #include "Sync/CacheRecreatingMessage.h"
+#include "Sync/LazyEnrichmentCarryForwardPure.h"
 #include "Sync/PendingActionQueueService.h"
 #include "SmatchetLocalization.h"
 #include "MarkdownConvert.h"
@@ -1214,6 +1215,12 @@ OfflineQueueService::EvaluateFieldEditConflict(const PendingFieldEditRecord& row
     }
     if (!hasScalarBase) {
         return FieldEditConflictOutcome::Proceed;
+    }
+    if (smatchet::sync::IsBoardFieldId(row.FieldId) && fresh.fieldValues.count(row.FieldId) == 0) {
+        // The issue was read, its project board was not: "no value" would be a guess (#2935).
+        LOG_WARN("TickOfflineFieldEdits: board value not read issue=%s field=%s — recording unverified conflict",
+                 row.IssueKey.c_str(), row.FieldId.c_str());
+        return RecordUnverifiedFieldEditConflict(row, fieldsPayload, cache, tally);
     }
     return ResolveFieldEditScalarConflict(row, fieldsPayload, fresh, cache, tally);
 }

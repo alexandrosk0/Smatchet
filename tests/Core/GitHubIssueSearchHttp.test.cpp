@@ -358,6 +358,49 @@ TEST_CASE("GitHub search — commit-fetch failure is a soft warning; issue rows 
     CHECK(emissions[1] == std::pair<size_t, bool>{0, true});
 }
 
+TEST_CASE("GitHub key fetch — a missing or malformed key does not cost the caller the others (#2961)") {
+    JiraCatalogHttpFixture fx;
+    fx.ScriptRaw("/repos/o/r/issues/9", 404, R"({"message":"Not Found"})", "application/json");
+    fx.ScriptRaw("/repos/o/r/issues/8", 410, R"({"message":"This issue was deleted"})", "application/json");
+    fx.ScriptJson("/repos/o/r/issues/7", nlohmann::json{{"number", 7}, {"title", "seventh"}, {"state", "open"}});
+    const auto r = FetchIssuesForKeysViaRestApi(Loopback(fx), "pat", {"o/r#9", "not-a-key", "o/r#8", "o/r#7"});
+    REQUIRE(r.has_value());
+    REQUIRE(r.value().size() == 1);
+    CHECK(r.value()[0].id == "o/r#7");
+
+    // A failure that is not about one key still stops the read.
+    fx.ScriptRaw("/repos/o/r/issues/9", 403, "{}", "application/json");
+    const auto refused = FetchIssuesForKeysViaRestApi(Loopback(fx), "pat", {"o/r#9", "o/r#7"});
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().Kind == TrackerErrorKind::Auth);
+    // Names that would move the request to another path are no key.
+    CHECK_FALSE(FetchIssuesForKeysViaRestApi(Loopback(fx), "pat", {"../..#7"}).has_value());
+}
+
+TEST_CASE("GitHub search — a cancel stops the page walk (#2919)") {
+    JiraCatalogHttpFixture fx;
+    fx.ScriptHandler(
+        kGraphQlPath,
+        [](const httplib::Request&) { return SearchPage(nlohmann::json::array({IssueNode(1, "one")}), true, "c2"); },
+        "POST");
+    bool cancelled = false;
+    bool fullSync = true;
+    int terminalPages = 0;
+    std::string fetchError;
+    FetchIssuesViaRestApi(
+        Loopback(fx), "pat", "o", "r", "type:all", &fullSync, &fetchError, nullptr,
+        [&](const std::vector<CachedTicket>&, bool isLast) {
+            cancelled = true; // after the first page
+            terminalPages += isLast ? 1 : 0;
+        },
+        nullptr, std::string(), [&cancelled]() { return cancelled; });
+    CHECK(fx.RequestCount(kGraphQlPath) == 1);
+    CHECK(fx.RequestCount(kCommitsPath) == 0);
+    CHECK_FALSE(fullSync);
+    CHECK(fetchError.empty());
+    CHECK(terminalPages == 1);
+}
+
 TEST_CASE("GitHub key fetch — error taxonomy of the single-issue GET loop") {
     JiraCatalogHttpFixture fx;
 

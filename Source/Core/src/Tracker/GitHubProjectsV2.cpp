@@ -6,6 +6,7 @@
 #include "Json/BoundedJsonParse.h"
 #include "TunableLimits.h"
 #include "Logger.h"
+#include "TrackerHttpClient.h"
 #include "TrackerHttpUtils.h"
 
 #include <cpr/cpr.h>
@@ -59,7 +60,7 @@ Result<nlohmann::json, TrackerError> RunProjectV2Query(const std::string& baseUr
     if (resp.status_code != 200) {
         const std::string msg = ExtractGitHubErrorMessage(static_cast<int>(resp.status_code), resp.text);
         LOG_ERROR("GitHubProjectsV2: GraphQL HTTP %ld — %s", resp.status_code, msg.c_str());
-        return QueryResult::Err(ClassifyRejectedHttpStatus(resp.status_code, msg));
+        return QueryResult::Err(ClassifyRejectedTrackerResponse(resp, msg));
     }
     // Bounded parse of the untrusted HTTP body (discarded on failure) — audit: unbounded-recursion-DoS.
     nlohmann::json parsed = smatchet::json_safe::ParseBoundedOrDiscarded(resp.text);
@@ -111,7 +112,8 @@ Result<ProjectV2Catalog, TrackerError> FetchProjectV2Catalog(const std::string& 
 // SMATCHET_DEVIATION(rule=duplication; reason=definition signature repeats its declaration in GitHubProjectsV2.h; owner=tracker; revisit=never)
 Result<std::map<std::string, std::vector<std::pair<std::string, std::string>>>, TrackerError>
 FetchProjectV2ItemValues(const std::string& baseUrl, const std::string& pat, const std::string& projectNodeId,
-                         const std::vector<TrackerField>& catalogFields, std::string* outWarning) {
+                         const std::vector<TrackerField>& catalogFields, std::string* outWarning,
+                         const std::vector<std::string>& wantedKeys, const std::function<bool()>& shouldCancel) {
     using ValuesResult = Result<std::map<std::string, std::vector<std::pair<std::string, std::string>>>, TrackerError>;
     constexpr int kPerPage = 100;
     const int kMaxPages =
@@ -119,6 +121,9 @@ FetchProjectV2ItemValues(const std::string& baseUrl, const std::string& pat, con
     std::map<std::string, std::vector<std::pair<std::string, std::string>>> out;
     std::string cursor;
     for (int page = 1; page <= kMaxPages; ++page) {
+        if (shouldCancel && shouldCancel()) {
+            return ValuesResult::Err(TrackerErrorCancelled());
+        }
         nlohmann::json variables = nlohmann::json::object();
         variables["project"] = projectNodeId;
         variables["first"] = kPerPage;
@@ -139,7 +144,10 @@ FetchProjectV2ItemValues(const std::string& baseUrl, const std::string& pat, con
         for (auto& item : parsed.value().Items) {
             out[item.TicketKey] = std::move(item.Values);
         }
-        if (!parsed.value().HasNext || parsed.value().EndCursor.empty()) {
+        const bool allFound =
+            !wantedKeys.empty() && std::all_of(wantedKeys.begin(), wantedKeys.end(),
+                                               [&out](const std::string& key) { return out.count(key) != 0; });
+        if (allFound || !parsed.value().HasNext || parsed.value().EndCursor.empty()) {
             return ValuesResult::Ok(std::move(out));
         }
         cursor = parsed.value().EndCursor;

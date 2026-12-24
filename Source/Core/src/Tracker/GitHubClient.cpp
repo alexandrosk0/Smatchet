@@ -4,6 +4,7 @@
 
 #include "BackendAuditTrail.h"
 #include "ConfigManager.h"
+#include "FieldCatalogCache.h"
 #include "GitHubClientHelpers.h"
 #include "GitHubCommentMappingPure.h"
 #include "GitHubIssueSearch.h"
@@ -19,6 +20,7 @@
 #include "TunableLimits.h"
 #include "Logger.h"
 #include "Sync/JqlChangedSincePure.h"
+#include "Sync/LazyEnrichmentCarryForwardPure.h"
 #include "TimeNowPure.h"
 #include "TrackerFieldPayloadPure.h"
 #include "Tracker/StreamedFetchCollect.h"
@@ -29,6 +31,7 @@
 
 #include <cpr/cpr.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <iterator>
@@ -67,17 +70,44 @@ bool ProjectV2Configured(const TrackerConfig& cfg, const smatchet::github::GitHu
     return !cfg.GitHubOwner.empty() && cfg.GitHubProjectNumber > 0 && !auth.Pat.empty();
 }
 
-// Merge the project-field values fetched for this sync into one ticket. No-op for
-// tickets that are not items of the configured project.
-void MergeProjectV2ValuesIntoTicket(
-    CachedTicket& ticket, const std::map<std::string, std::vector<std::pair<std::string, std::string>>>& valuesByKey) {
-    const auto it = valuesByKey.find(ticket.id);
-    if (it == valuesByKey.end()) {
-        return;
+// Put the board's values into one row. Every board field is set, empty when the issue has no value or is no item of
+// the board: a row without any board field says that they could not be read, and the sync then keeps the cached ones.
+void ApplyProjectV2Values(CachedTicket& ticket, const smatchet::github::ProjectV2BoardValues& board) {
+    const auto it = board.ByKey.find(ticket.id);
+    if (it == board.ByKey.end() && (!board.Complete || ticket.id.find('#') == std::string::npos)) {
+        return; // past the item cap, or a commit row
     }
-    for (const auto& kv : it->second) {
-        ticket.fieldValues[kv.first] = kv.second;
+    for (const std::string& fieldId : board.FieldIds) {
+        ticket.fieldValues[fieldId].clear();
     }
+    if (it != board.ByKey.end()) {
+        for (const auto& kv : it->second) {
+            ticket.fieldValues[kv.first] = kv.second;
+        }
+    }
+}
+
+// True when the saved catalog the app would restore for this fetch has fields of the board. File I/O: catalog fetches
+// run on a worker.
+bool SavedCatalogHasBoardFields(const TrackerConfig& cfg, const std::string& projectKey) {
+    std::vector<std::string> keys;
+    keys.push_back(FieldCatalogCache::BuildFieldCatalogCacheKey(cfg, projectKey));
+    if (!projectKey.empty()) {
+        keys.push_back(FieldCatalogCache::BuildFieldCatalogCacheKey(cfg, std::string()));
+    }
+    std::vector<TrackerField> fields;
+    std::vector<TrackerComponent> components;
+    std::vector<TrackerIssueTypeCreateMeta> issueTypeMeta;
+    std::string error;
+    std::size_t loadedIndex = 0;
+    return FieldCatalogCache::TryLoadFirstFieldCatalogSnapshot(keys, fields, components, issueTypeMeta, error,
+                                                               loadedIndex) &&
+           std::any_of(fields.begin(), fields.end(),
+                       [](const TrackerField& field) { return smatchet::sync::IsBoardFieldId(field.Id); });
+}
+
+std::string ProjectV2UnavailableText(const TrackerConfig& cfg, const char* what, const TrackerError& error) {
+    return "GitHub project #" + std::to_string(cfg.GitHubProjectNumber) + what + error.Detail;
 }
 
 } // namespace
@@ -135,16 +165,25 @@ smatchet::github::GitHubRequestAuth GitHubClient::ResolveAuth(const TrackerConfi
 
 Result<smatchet::github::ProjectV2Catalog, TrackerError>
 GitHubClient::EnsureProjectV2Catalog(const smatchet::github::GitHubRequestAuth& auth, const std::string& owner,
-                                     int projectNumber) const {
+                                     int projectNumber, bool refresh) const {
     using CatalogResult = Result<smatchet::github::ProjectV2Catalog, TrackerError>;
-    {
+    const auto cachedForAnchor = [&]() { // caller holds pv2Mutex_
+        return pv2CatalogLoaded_ && pv2CatalogOwner_ == owner && pv2CatalogNumber_ == projectNumber;
+    };
+    if (!refresh) {
         std::lock_guard<std::mutex> lock(pv2Mutex_);
-        if (pv2CatalogLoaded_ && pv2CatalogOwner_ == owner && pv2CatalogNumber_ == projectNumber) {
+        if (cachedForAnchor()) {
             return CatalogResult::Ok(pv2Catalog_);
         }
     }
     auto fetched = smatchet::github::FetchProjectV2Catalog(auth.BaseUrl, auth.Pat, owner, projectNumber);
     if (!fetched) {
+        std::lock_guard<std::mutex> lock(pv2Mutex_);
+        if (fetched.error().IsRetryable() && cachedForAnchor()) {
+            LOG_WARN("GitHubClient: project fields not refreshed, using the ones read before: %s",
+                     fetched.error().Detail.c_str());
+            return CatalogResult::Ok(pv2Catalog_);
+        }
         return CatalogResult::Err(fetched.error()); // failures are not cached — the next call retries
     }
     std::lock_guard<std::mutex> lock(pv2Mutex_);
@@ -155,38 +194,64 @@ GitHubClient::EnsureProjectV2Catalog(const smatchet::github::GitHubRequestAuth& 
     return CatalogResult::Ok(pv2Catalog_);
 }
 
-std::map<std::string, std::vector<std::pair<std::string, std::string>>>
-GitHubClient::FetchProjectV2ValuesForSync(const smatchet::github::GitHubRequestAuth& auth, const TrackerConfig& cfg,
-                                          std::string* outWarning) const {
-    std::map<std::string, std::vector<std::pair<std::string, std::string>>> empty;
-    auto appendWarning = [outWarning](const std::string& text) {
-        if (outWarning == nullptr || text.empty()) {
-            return;
-        }
-        if (!outWarning->empty()) {
-            outWarning->append(" ");
-        }
-        outWarning->append(text);
-    };
-    auto catalog = EnsureProjectV2Catalog(auth, cfg.GitHubOwner, cfg.GitHubProjectNumber);
+Result<smatchet::github::ProjectV2BoardValues, TrackerError>
+GitHubClient::FetchProjectV2BoardValues(const smatchet::github::GitHubRequestAuth& auth, const TrackerConfig& cfg,
+                                        bool refreshCatalog, const std::vector<std::string>& wantedKeys,
+                                        std::string* outWarning, const CancelCallback& shouldCancel) const {
+    using BoardResult = Result<smatchet::github::ProjectV2BoardValues, TrackerError>;
+    if (shouldCancel && shouldCancel()) {
+        return BoardResult::Err(TrackerErrorCancelled());
+    }
+    smatchet::github::ProjectV2BoardValues board;
+    const auto catalog = EnsureProjectV2Catalog(auth, cfg.GitHubOwner, cfg.GitHubProjectNumber, refreshCatalog);
     if (!catalog) {
-        appendWarning("GitHub project #" + std::to_string(cfg.GitHubProjectNumber) +
-                      " fields unavailable: " + catalog.error().Detail);
-        return empty;
+        return BoardResult::Err(catalog.error());
     }
     if (catalog.value().Fields.empty()) {
-        return empty; // board has no representable custom fields — nothing to join
+        return BoardResult::Ok(std::move(board)); // board has no representable custom fields — nothing to join
     }
     std::string capWarning;
-    auto values = smatchet::github::FetchProjectV2ItemValues(auth.BaseUrl, auth.Pat, catalog.value().ProjectNodeId,
-                                                             catalog.value().Fields, &capWarning);
+    auto values =
+        smatchet::github::FetchProjectV2ItemValues(auth.BaseUrl, auth.Pat, catalog.value().ProjectNodeId,
+                                                   catalog.value().Fields, &capWarning, wantedKeys, shouldCancel);
     if (!values) {
-        appendWarning("GitHub project #" + std::to_string(cfg.GitHubProjectNumber) +
-                      " field values unavailable: " + values.error().Detail);
-        return empty;
+        return BoardResult::Err(values.error());
     }
-    appendWarning(capWarning);
-    return std::move(values.value());
+    for (const TrackerField& field : catalog.value().Fields) {
+        board.FieldIds.push_back(field.Id);
+    }
+    board.ByKey = std::move(values.value());
+    board.Complete = capWarning.empty();
+    smatchet::github::AppendOutWarning(outWarning, capWarning);
+    return BoardResult::Ok(std::move(board));
+}
+
+TrackerError GitHubClient::AddProjectV2Values(const smatchet::github::GitHubRequestAuth& auth, const TrackerConfig& cfg,
+                                              std::vector<CachedTicket>& tickets) const {
+    if (tickets.empty() || !ProjectV2Configured(cfg, auth)) {
+        return TrackerError::Ok();
+    }
+    std::vector<std::string> keys;
+    keys.reserve(tickets.size());
+    for (const CachedTicket& ticket : tickets) {
+        if (ticket.id.find('#') != std::string::npos) { // a commit is never on a board
+            keys.push_back(ticket.id);
+        }
+    }
+    if (keys.empty()) {
+        return TrackerError::Ok();
+    }
+    const auto board = FetchProjectV2BoardValues(auth, cfg, /*refreshCatalog=*/false, keys, nullptr, nullptr);
+    if (!board) {
+        LOG_WARN("GitHubClient: %s",
+                 ProjectV2UnavailableText(cfg, " field values unavailable: ", board.error()).c_str());
+        // A board that is gone for good must not block every read of the issues themselves.
+        return board.error().IsRetryable() ? board.error() : TrackerError::Ok();
+    }
+    for (CachedTicket& ticket : tickets) {
+        ApplyProjectV2Values(ticket, board.value());
+    }
+    return TrackerError::Ok();
 }
 
 std::string GitHubClient::GetTrackerType() const { return "github"; }
@@ -316,9 +381,14 @@ std::vector<CachedTicket> GitHubClient::FetchIssues(bool* outFullSyncCompleted, 
     // Projects v2 enrichment — join the configured board's field values onto the
     // fetched rows. Degrades to a warning: a broken board must never fail the sync.
     if (ProjectV2Configured(cfg, auth) && !tickets.empty()) {
-        const auto pv2Values = FetchProjectV2ValuesForSync(auth, cfg, outWarning);
-        for (auto& ticket : tickets) {
-            MergeProjectV2ValuesIntoTicket(ticket, pv2Values);
+        const auto board = FetchProjectV2BoardValues(auth, cfg, /*refreshCatalog=*/true, {}, outWarning, nullptr);
+        if (board) {
+            for (auto& ticket : tickets) {
+                ApplyProjectV2Values(ticket, board.value());
+            }
+        } else {
+            smatchet::github::AppendOutWarning(
+                outWarning, ProjectV2UnavailableText(cfg, " field values unavailable: ", board.error()));
         }
     }
     return tickets;
@@ -339,9 +409,16 @@ TrackerIssueFetchSummary GitHubClient::FetchIssuesStreamed(const BatchCallback& 
     // Projects v2 enrichment — fetched BEFORE the page stream starts so each page can
     // merge the board's field values as it is emitted (an already-emitted batch cannot
     // be amended). Degrades to a warning; never fails the sync.
-    std::map<std::string, std::vector<std::pair<std::string, std::string>>> pv2Values;
+    smatchet::github::ProjectV2BoardValues board;
     if (ProjectV2Configured(cfg, auth)) {
-        pv2Values = FetchProjectV2ValuesForSync(auth, cfg, &summary.Warning);
+        auto fetched =
+            FetchProjectV2BoardValues(auth, cfg, /*refreshCatalog=*/true, {}, &summary.Warning, shouldCancel);
+        if (fetched) {
+            board = std::move(fetched.value());
+        } else if (fetched.error().Kind != TrackerErrorKind::Cancelled) {
+            smatchet::github::AppendOutWarning(
+                &summary.Warning, ProjectV2UnavailableText(cfg, " field values unavailable: ", fetched.error()));
+        }
     }
 
     smatchet::tracker::StreamedPageEmitter emitter("GitHubClient", onBatch, shouldCancel);
@@ -349,10 +426,9 @@ TrackerIssueFetchSummary GitHubClient::FetchIssuesStreamed(const BatchCallback& 
         auth.BaseUrl, auth.Pat, cfg.GitHubOwner, cfg.GitHubRepo, cfg.JqlQuery, &summary.FullSyncCompleted,
         &summary.FetchError, &summary.Warning,
         [&](const std::vector<CachedTicket>& page, bool isLast) {
-            emitter.Emit(page, isLast,
-                         [&](CachedTicket& ticket) { MergeProjectV2ValuesIntoTicket(ticket, pv2Values); });
+            emitter.Emit(page, isLast, [&](CachedTicket& ticket) { ApplyProjectV2Values(ticket, board); });
         },
-        &summary.Error);
+        &summary.Error, std::string(), shouldCancel);
     emitter.Finish(summary);
     return summary;
 }
@@ -367,7 +443,15 @@ GitHubClient::FetchIssuesForKeys(const TrackerConfig& cfg, const std::vector<std
     if (auth.Pat.empty()) {
         return Result<std::vector<CachedTicket>, TrackerError>::Err(TrackerErrorAuth(kPatMissingError));
     }
-    return smatchet::github::FetchIssuesForKeysViaRestApi(auth.BaseUrl, auth.Pat, issueKeys);
+    auto fetched = smatchet::github::FetchIssuesForKeysViaRestApi(auth.BaseUrl, auth.Pat, issueKeys);
+    if (fetched) {
+        // An offline edit of a board field is compared with this answer when it is sent (#2935).
+        const TrackerError boardError = AddProjectV2Values(auth, cfg, fetched.value());
+        if (!boardError.IsOk()) {
+            return Result<std::vector<CachedTicket>, TrackerError>::Err(boardError);
+        }
+    }
+    return fetched;
 }
 
 Result<std::vector<CachedTicket>, TrackerError>
@@ -400,6 +484,10 @@ GitHubClient::FetchIssuesChangedSince(const TrackerConfig& cfg, const ViewsStore
     if (!fullSync || !fetchWarning.empty()) {
         return FetchResult::Err(TrackerErrorUnknown("changed-since probe returned a partial/warned fetch"));
     }
+    const TrackerError boardError = AddProjectV2Values(auth, cfg, results);
+    if (!boardError.IsOk()) {
+        return FetchResult::Err(boardError);
+    }
     return FetchResult::Ok(std::move(results));
 }
 
@@ -429,7 +517,7 @@ Result<bool, TrackerError> GitHubClient::ProbeIssueExists(const TrackerConfig& c
 }
 
 Result<TrackerFieldCatalogResult, TrackerError> GitHubClient::FetchFieldCatalog(const TrackerConfig& cfg,
-                                                                                const std::string& /*projectKey*/) {
+                                                                                const std::string& projectKey) {
     // Native fields are static (GitHub issues have no configurable schema); the
     // Projects v2 block below appends the configured board's custom fields.
     TrackerFieldCatalogResult outCatalog;
@@ -483,18 +571,20 @@ Result<TrackerFieldCatalogResult, TrackerError> GitHubClient::FetchFieldCatalog(
     addField("commit.verified", "Commit Verified", "string");
     // Projects v2 custom fields (docs/plans/shipped/github-projects-v2-fields.md) —
     // the configured board's TEXT / NUMBER / DATE / SINGLE_SELECT / ITERATION fields
-    // as custom columns. A board fetch failure degrades to a catalog Warning so the
-    // native fields still load.
+    // as custom columns. A missing board degrades to a catalog Warning so the native
+    // fields still load. So does a failure that can pass, unless the saved catalog has the
+    // board's fields: this one would replace it, so that is an error (#2934).
     const smatchet::github::GitHubRequestAuth auth = ResolveAuth(&cfg);
     if (ProjectV2Configured(cfg, auth)) {
-        auto pv2 = EnsureProjectV2Catalog(auth, cfg.GitHubOwner, cfg.GitHubProjectNumber);
+        auto pv2 = EnsureProjectV2Catalog(auth, cfg.GitHubOwner, cfg.GitHubProjectNumber, /*refresh=*/true);
         if (pv2) {
             for (const auto& field : pv2.value().Fields) {
                 outCatalog.Fields.push_back(field);
             }
+        } else if (pv2.error().IsRetryable() && SavedCatalogHasBoardFields(cfg, projectKey)) {
+            return Result<TrackerFieldCatalogResult, TrackerError>::Err(pv2.error());
         } else {
-            outCatalog.Warning = "GitHub project #" + std::to_string(cfg.GitHubProjectNumber) +
-                                 " fields unavailable: " + pv2.error().Detail;
+            outCatalog.Warning = ProjectV2UnavailableText(cfg, " fields unavailable: ", pv2.error());
         }
     }
     return Result<TrackerFieldCatalogResult, TrackerError>::Ok(std::move(outCatalog));
@@ -563,15 +653,17 @@ GitHubClient::FetchIssueEditMeta(const TrackerConfig& cfg, const std::string& is
     // Projects v2 fields — MUST be present here: the editmeta cache is default-deny
     // for ids missing from a loaded map, so an absent "pv2.*" id would silently block
     // its grid edit. Ids are already-lowercase slugs (the cache lower-cases lookups).
-    // A board fetch failure degrades to native-only editability (edits of pv2 columns
-    // are then blocked until the board is reachable — consistent with the catalog).
+    // The answer is cached for the session, so a failure that can pass is an error; a
+    // missing board leaves native-only editability, consistent with the catalog.
     const smatchet::github::GitHubRequestAuth auth = ResolveAuth(&cfg);
     if (ProjectV2Configured(cfg, auth)) {
-        auto pv2 = EnsureProjectV2Catalog(auth, cfg.GitHubOwner, cfg.GitHubProjectNumber);
+        auto pv2 = EnsureProjectV2Catalog(auth, cfg.GitHubOwner, cfg.GitHubProjectNumber, /*refresh=*/false);
         if (pv2) {
             for (const auto& field : pv2.value().Fields) {
                 outFieldIdCanEdit[field.Id] = !field.ReadOnly;
             }
+        } else if (pv2.error().IsRetryable()) {
+            return Result<std::unordered_map<std::string, bool>, TrackerError>::Err(pv2.error());
         }
     }
     return Result<std::unordered_map<std::string, bool>, TrackerError>::Ok(std::move(outFieldIdCanEdit));
@@ -608,7 +700,7 @@ Result<std::vector<TrackerIssueComment>, TrackerError> GitHubClient::FetchIssueC
                 smatchet::github::ExtractGitHubErrorMessage(static_cast<int>(resp.status_code), resp.text);
             LOG_ERROR("GitHubClient::FetchIssueComments: HTTP %ld on page %d for %s — %s", resp.status_code, page,
                       issueKey.c_str(), msg.c_str());
-            return CommentsResult::Err(ClassifyRejectedHttpStatus(resp.status_code, msg));
+            return CommentsResult::Err(ClassifyRejectedTrackerResponse(resp, msg));
         }
         // Bounded parse of the untrusted HTTP body (discarded on failure) — audit: unbounded-recursion-DoS.
         const nlohmann::json parsedJson = smatchet::json_safe::ParseBoundedOrDiscarded(resp.text);
@@ -654,7 +746,7 @@ TrackerError GitHubClient::AddIssueCommentPlain(const TrackerConfig& cfg, const 
             smatchet::github::ExtractGitHubErrorMessage(static_cast<int>(resp.status_code), resp.text);
         LOG_ERROR("GitHubClient::AddIssueCommentPlain: HTTP %ld for %s — %s", resp.status_code, issueKey.c_str(),
                   msg.c_str());
-        return TrackerErrorFromHttpStatus(static_cast<int>(resp.status_code), msg);
+        return ClassifyRejectedTrackerResponse(resp, msg);
     }
     return TrackerError::Ok();
 }
@@ -720,7 +812,7 @@ bool ResolveGitHubMilestoneNumber(const std::string& baseUrl, const cpr::Header&
             const std::string msg =
                 smatchet::github::ExtractGitHubErrorMessage(static_cast<int>(resp.status_code), resp.text);
             LOG_ERROR("GitHubClient::UpdateIssueFields: milestone lookup HTTP %ld — %s", resp.status_code, msg.c_str());
-            outError = ClassifyRejectedHttpStatus(resp.status_code, "Milestone lookup failed: " + msg);
+            outError = ClassifyRejectedTrackerResponse(resp, "Milestone lookup failed: " + msg);
             return false;
         }
         // Bounded parse of the untrusted HTTP body (discarded on failure) — audit: unbounded-recursion-DoS.
@@ -759,7 +851,7 @@ bool ApplyGitHubLabelSetReplace(const std::string& baseUrl, const cpr::Header& h
             smatchet::github::ExtractGitHubErrorMessage(static_cast<int>(current.status_code), current.text);
         LOG_ERROR("GitHubClient::UpdateIssueFields: label pre-fetch HTTP %ld for %s — %s", current.status_code,
                   issueId.c_str(), msg.c_str());
-        outError = ClassifyRejectedHttpStatus(current.status_code, "Label pre-fetch failed: " + msg);
+        outError = ClassifyRejectedTrackerResponse(current, "Label pre-fetch failed: " + msg);
         return false;
     }
     // Bounded parse of the untrusted HTTP body (discarded on failure) — audit: unbounded-recursion-DoS.
@@ -784,7 +876,7 @@ bool ApplyGitHubLabelSetReplace(const std::string& baseUrl, const cpr::Header& h
         if (!ok) {
             LOG_ERROR("GitHubClient::UpdateIssueFields: label add HTTP %ld for %s — %s", resp.status_code,
                       issueId.c_str(), msg.c_str());
-            outError = ClassifyRejectedHttpStatus(resp.status_code, "Label add failed: " + msg);
+            outError = ClassifyRejectedTrackerResponse(resp, "Label add failed: " + msg);
             return false;
         }
     }
@@ -800,7 +892,7 @@ bool ApplyGitHubLabelSetReplace(const std::string& baseUrl, const cpr::Header& h
         if (!ok) {
             LOG_ERROR("GitHubClient::UpdateIssueFields: label remove HTTP %ld for %s — %s", resp.status_code,
                       issueId.c_str(), msg.c_str());
-            outError = ClassifyRejectedHttpStatus(resp.status_code, "Label remove failed: " + msg);
+            outError = ClassifyRejectedTrackerResponse(resp, "Label remove failed: " + msg);
             return false;
         }
     }
@@ -897,7 +989,7 @@ TrackerError GitHubClient::UpdateIssueFields(const std::string& issueId, const n
                 smatchet::github::ExtractGitHubErrorMessage(static_cast<int>(resp.status_code), resp.text);
             LOG_ERROR("GitHubClient::UpdateIssueFields: PATCH HTTP %ld for %s — %s", resp.status_code, issueId.c_str(),
                       msg.c_str());
-            return fail(ClassifyRejectedHttpStatus(resp.status_code, msg));
+            return fail(ClassifyRejectedTrackerResponse(resp, msg));
         }
     }
     if (plan.HasLabelsEdit) {
@@ -919,7 +1011,7 @@ TrackerError GitHubClient::UpdateIssueFields(const std::string& issueId, const n
                 "GitHub project fields need Owner and Project number set under Preferences > Tracker > Backend & "
                 "credentials"));
         }
-        auto catalog = EnsureProjectV2Catalog(auth, cfg.GitHubOwner, cfg.GitHubProjectNumber);
+        auto catalog = EnsureProjectV2Catalog(auth, cfg.GitHubOwner, cfg.GitHubProjectNumber, /*refresh=*/false);
         if (!catalog) {
             return fail(catalog.error());
         }
@@ -1004,6 +1096,10 @@ Result<nlohmann::json, TrackerError> GitHubClient::BuildCreatePayload(const Issu
     }
     const std::string owner = projectKey.substr(0, slash);
     const std::string repo = projectKey.substr(slash + 1);
+    if (!smatchet::github::IsGitHubNameSegment(owner) || !smatchet::github::IsGitHubNameSegment(repo)) {
+        return Result<nlohmann::json, TrackerError>::Err(TrackerErrorInvalidRequest(
+            "GitHub create requires ProjectKey shaped 'owner/repo' (got '" + projectKey + "')"));
+    }
 
     auto fieldOr = [&draft](const char* key) -> std::string {
         const auto it = draft.FieldValues.find(key);
@@ -1052,8 +1148,9 @@ Result<std::string, TrackerError> GitHubClient::CreateIssue(const nlohmann::json
     body.erase("__target");
     const std::string owner = target.value("owner", std::string());
     const std::string repo = target.value("repo", std::string());
-    if (owner.empty() || repo.empty()) {
-        outError = "GitHubClient::CreateIssue: __target missing owner/repo";
+    // Checked here too: both go into the request path, and a row queued earlier was not checked when it was built.
+    if (!smatchet::github::IsGitHubNameSegment(owner) || !smatchet::github::IsGitHubNameSegment(repo)) {
+        outError = "GitHubClient::CreateIssue: __target is no valid owner/repo";
         BackendAuditTrail::AppendResult("issue_create", "github_client", std::string(), auditOp, false, outError);
         return Result<std::string, TrackerError>::Err(TrackerErrorInvalidRequest(outError));
     }
