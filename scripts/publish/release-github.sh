@@ -307,6 +307,8 @@ copy_standalone_runtime_payload() {
         cp -R "$src_dir/Locales" "$dest_dir/Locales"
     fi
     copy_if_present "$src_dir/default_settings.json" "$dest_dir/default_settings.json"
+    # The icon font the build puts beside the exe; its licence text is in THIRD_PARTY_LICENSES.md.
+    cp -f "$src_dir/fa-solid-900.ttf" "$dest_dir/fa-solid-900.ttf" || die "Could not copy $src_dir/fa-solid-900.ttf"
 }
 
 # --- Tool discovery -----------------------------------------------------------

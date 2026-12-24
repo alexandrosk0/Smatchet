@@ -128,13 +128,13 @@ PY
 }
 
 # The files a package must hold beside its exe: the Lua scripts the guide says are included, and
-# the third-party notices.
+# the third-party notices and the icon font.
 require_package_files() {
     local dir="$1" zip="$2" name
     for name in Automation.lua LuaRecorderFuzz.lua RunLua.lua SmatchetHooks.lua; do
         [ -f "$dir/Scripts/$name" ] || die "Scripts/$name is missing from $zip"
     done
-    for name in LICENSE THIRD_PARTY_LICENSES.md; do
+    for name in LICENSE THIRD_PARTY_LICENSES.md fa-solid-900.ttf; do
         [ -s "$dir/$name" ] || die "$name is missing from $zip"
     done
 }

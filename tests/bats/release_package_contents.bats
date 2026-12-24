@@ -18,6 +18,7 @@ setup() {
     STAGE="$BATS_TEST_TMPDIR/stage"
     mkdir -p "$BUILD"
     : > "$BUILD/Smatchet.exe"
+    printf 'font' > "$BUILD/fa-solid-900.ttf"
 }
 
 _extract_fn() {
@@ -69,6 +70,18 @@ abs_path() { printf "%s\n" "$1"; }
     run _stage_portable "$BATS_TEST_TMPDIR/no-such-file"
     [ "$status" -ne 0 ]
     [[ "$output" == *"no-such-file"* ]]
+}
+
+@test "a package holds the icon font, and none is made without it (#3024)" {
+    mkdir "$BUILD/Scripts"
+    run _stage_portable "$REPO_ROOT/THIRD_PARTY_LICENSES.md"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    cmp "$BUILD/fa-solid-900.ttf" "$STAGE/fa-solid-900.ttf"
+
+    rm "$BUILD/fa-solid-900.ttf"
+    run _stage_portable "$REPO_ROOT/THIRD_PARTY_LICENSES.md"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"fa-solid-900.ttf"* ]]
 }
 
 @test "the Unreal plugin package gets the notices too" {
