@@ -892,8 +892,9 @@ void DrawAttachmentCard(AppController& app, UiDrawSession& d, AttachmentWindowEn
         ImGui::SetCursorPosX(padX);
         ImGui::Dummy(ImVec2(0.0f, padTop));
         clicked = ImGui::ImageButton("##attachment_thumb", entry.ThumbnailTextureData->GetTexRef(), thumbDraw);
+        const bool thumbHovered = ImGui::IsItemHovered(); // before the padding below becomes the last item
         ImGui::Dummy(ImVec2(0.0f, padBottom));
-        if (ImGui::IsItemHovered()) {
+        if (thumbHovered) {
             DrawAttachmentThumbnailTooltip(entry);
         }
     } else
