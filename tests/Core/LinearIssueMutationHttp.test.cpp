@@ -14,6 +14,7 @@
 #include "JiraCatalogHttpFixture.h"
 #include "LinearClient.h"
 #include "TestEnvGuard.h"
+#include "TrackerFieldPayloadPure.h"
 #include "TrackerFieldSchema.h"
 
 #include <doctest/doctest.h>
@@ -371,20 +372,50 @@ TEST_CASE("Linear comment — resolve hop + commentCreate wire shape (markdown v
     }
 }
 
-TEST_CASE("Linear comment — current gap: every failure reads as a rejected request, so none can be queued") {
+TEST_CASE("Linear comment — a failure keeps its kind, and says whether the comment may be there") {
     JiraCatalogHttpFixture fx;
     TrackerConfig cfg;
     cfg.LinearBaseUrl = LoopbackGraphQlUrl(fx);
     cfg.LinearApiKey = "live-key";
     LinearClient client("http://bogus.invalid", "ctor-key");
     std::size_t expectedPosts = 1; // a failed lookup of the issue id stops before the comment
+    TrackerErrorKind kind = TrackerErrorKind::ServerError;
+    bool notApplied = true;
 
     SUBCASE("an unreachable host") {
         cfg.LinearBaseUrl = "http://127.0.0.1:1/graphql";
         expectedPosts = 0;
+        kind = TrackerErrorKind::Transport;
     }
     SUBCASE("HTTP 503 while finding the issue id") { fx.ScriptStatus(kGraphQlPath, 503, "POST"); }
-    SUBCASE("an expired key (HTTP 401)") { fx.ScriptStatus(kGraphQlPath, 401, "POST"); }
+    SUBCASE("an expired key (HTTP 401)") {
+        fx.ScriptStatus(kGraphQlPath, 401, "POST");
+        kind = TrackerErrorKind::Auth;
+    }
+    SUBCASE("Linear's rate limit, which it reports as a GraphQL error with HTTP 400") {
+        const nlohmann::json limited = {{"errors", {{{"message", "slow"}, {"extensions", {{"code", "RATELIMITED"}}}}}}};
+        fx.ScriptRaw(kGraphQlPath, 400, limited.dump(), "application/json", "POST");
+        kind = TrackerErrorKind::RateLimited;
+    }
+    SUBCASE("an answer to the comment that does not say whether it ran") {
+        nlohmann::json answer = {{"data", {{"commentCreate", nullptr}}}};
+        kind = TrackerErrorKind::Parse;
+        SUBCASE("no payload") {}
+        SUBCASE("an internal error") {
+            answer["errors"] = {{{"message", "oops"}, {"extensions", {{"code", "INTERNAL_SERVER_ERROR"}}}}};
+            kind = TrackerErrorKind::ServerError;
+        }
+        fx.ScriptHandler(
+            kGraphQlPath,
+            [answer](const httplib::Request& req) {
+                return req.body.find("commentCreate") != std::string::npos
+                           ? answer
+                           : nlohmann::json{{"data", {{"issue", {{"id", kIssueUuid}}}}}};
+            },
+            "POST");
+        expectedPosts = 2;
+        notApplied = false;
+    }
     SUBCASE("HTTP 503 on the comment itself, which may have been posted") {
         fx.ScriptHandler(
             kGraphQlPath,
@@ -394,13 +425,87 @@ TEST_CASE("Linear comment — current gap: every failure reads as a rejected req
             },
             "POST");
         expectedPosts = 2;
+        notApplied = false;
     }
 
     const TrackerError err = client.AddIssueCommentPlain(cfg, "ENG-123", "text");
-    CHECK(err.Kind == TrackerErrorKind::InvalidRequest);
-    CHECK_FALSE(err.IsRetryable());
+    CHECK(err.Kind == kind);
+    CHECK(err.ProvablyNotApplied() == notApplied);
     CHECK_FALSE(err.Detail.empty());
     CHECK(static_cast<std::size_t>(fx.RequestCount(kGraphQlPath)) == expectedPosts);
+}
+
+TEST_CASE("Linear comments — read across pages, oldest first, and never as a cut list") {
+    JiraCatalogHttpFixture fx;
+    smatchet_tests::TestEnvGuard env;
+    SaveLoopbackLinearConfig(fx);
+    LinearClient client(LoopbackGraphQlUrl(fx), "fixture-key");
+    HttpRequestCapture capture;
+    const auto page = [](const nlohmann::json& nodes, const nlohmann::json& pageInfo) {
+        nlohmann::json answer;
+        answer["data"]["issue"]["comments"] = {{"nodes", nodes}, {"pageInfo", pageInfo}};
+        return answer;
+    };
+    const nlohmann::json newer = {{"id", "c2"},
+                                  {"body", "**two**"},
+                                  {"createdAt", "2026-01-02T00:00:00.000Z"},
+                                  {"updatedAt", "2026-01-03T00:00:00.000Z"},
+                                  {"user", {{"name", "bob"}, {"displayName", "Bob"}}}};
+    const nlohmann::json older = {
+        {"id", "c1"}, {"body", "one"}, {"createdAt", "2026-01-01T00:00:00.000Z"}, {"user", nullptr}};
+    nlohmann::json firstInfo = {{"hasNextPage", true}, {"endCursor", "cur"}};
+    const auto script = [&](const nlohmann::json& secondPage) {
+        const nlohmann::json firstPage = page(nlohmann::json::array({newer, 7}), firstInfo);
+        fx.ScriptHandler(
+            kGraphQlPath,
+            [&capture, firstPage, secondPage](const httplib::Request& req) {
+                capture.Push(req.body);
+                return req.body.find("\"after\":\"cur\"") != std::string::npos ? secondPage : firstPage;
+            },
+            "POST");
+    };
+
+    SUBCASE("two pages") {
+        script(page(nlohmann::json::array({older}), {{"hasNextPage", false}, {"endCursor", "end"}}));
+        const auto comments = client.FetchIssueComments("ENG-123");
+        REQUIRE(comments.has_value());
+        REQUIRE(comments.value().size() == 2);
+        CHECK(comments.value()[0].Id == "c1");
+        CHECK(comments.value()[0].Author.empty());
+        CHECK(comments.value()[0].UpdatedAtSec == comments.value()[0].CreatedAtSec);
+        CHECK(comments.value()[1].Author == "Bob");
+        CHECK(comments.value()[1].Body == "**two**");
+        CHECK(comments.value()[1].CreatedAtSec == 1767312000);
+        CHECK(comments.value()[1].UpdatedAtSec == 1767398400);
+        CHECK(nlohmann::json::parse(capture.Snapshot().at(0))["variables"] == nlohmann::json{{"id", "ENG-123"}});
+    }
+    SUBCASE("a cut list is a failure that leaves a queued comment waiting") {
+        SUBCASE("the second page has no list") { script(nlohmann::json{{"data", {{"issue", nullptr}}}}); }
+        SUBCASE("more pages, but no cursor") {
+            firstInfo.erase("endCursor");
+            script(nlohmann::json::object());
+        }
+        SUBCASE("a list that never ends") { script(page(nlohmann::json::array(), firstInfo)); }
+        const auto comments = client.FetchIssueComments("ENG-123");
+        REQUIRE_FALSE(comments.has_value());
+        CHECK(comments.error().Kind == TrackerErrorKind::Parse);
+    }
+    SUBCASE("unreachable stays Transport") {
+        SaveUnreachableLinearConfig();
+        const auto comments = client.FetchIssueComments("ENG-123");
+        REQUIRE_FALSE(comments.has_value());
+        CHECK(comments.error().IsTransport());
+    }
+    SUBCASE("no key") {
+        SaveLinearConfig(LoopbackGraphQlUrl(fx));
+        TrackerConfig cfg = ConfigManager::Load();
+        cfg.LinearApiKey.clear();
+        ConfigManager::Save(cfg);
+        const auto comments = client.FetchIssueComments("ENG-123");
+        REQUIRE_FALSE(comments.has_value());
+        CHECK(comments.error().Kind == TrackerErrorKind::Auth);
+        CHECK(fx.RequestCount(kGraphQlPath) == 0);
+    }
 }
 
 TEST_CASE("Linear comment — GraphQL errors on a 200 are a rejection that carries Linear's message") {
@@ -450,16 +555,97 @@ TEST_CASE("Linear FetchFieldCatalog — the fields and options the grid can edit
     std::vector<std::string> ids;
     for (const TrackerField& field : catalog.value().Fields) {
         ids.push_back(field.Id);
+        CHECK(field.Family != TrackerFieldFamily::Unknown); // an offline edit of such a field is not queued
+        if (field.Id == "summary" || field.Id == "description") {
+            CHECK(field.Family == TrackerFieldFamily::Text);
+            // The offline conflict dialog finds the queued text under the field's id.
+            const auto payload = client.BuildFieldPayload(field, {"mine"});
+            REQUIRE(payload.has_value());
+            std::string mine;
+            CHECK(TrackerFieldPayloadPure::TryDescribeQueuedFieldValue(field.Id, payload.value(), false, mine));
+            CHECK(mine == "mine");
+        }
         if (field.Id == "assignee") {
             CHECK(field.AllowedValues == std::vector<std::string>{"Alice"});
         }
     }
-    // Current gap: no summary or description, although UpdateIssueFields can write both.
-    CHECK(ids == std::vector<std::string>{"status", "assignee", "labels", "priority", "project"});
-    // Current gap: no page size, so a long option list is cut at Linear's default page.
+    CHECK(ids ==
+          std::vector<std::string>{"summary", "description", "status", "assignee", "labels", "project", "priority"});
     REQUIRE(capture.Snapshot().size() == 1);
-    const nlohmann::json request = nlohmann::json::parse(capture.Snapshot()[0]);
-    CHECK(request["query"].get<std::string>().find("first:") == std::string::npos);
+    const std::string query = nlohmann::json::parse(capture.Snapshot()[0])["query"].get<std::string>();
+    for (const char* list : {"states", "members", "labels", "projects"}) {
+        CHECK(query.find(std::string(list) + "(first:250){") != std::string::npos);
+    }
+    // Every field of the catalog can be edited, which takes no request.
+    const auto editable = client.FetchIssueEditMeta(cfg, "ENG-1");
+    REQUIRE(editable.has_value());
+    CHECK(editable.value().size() == ids.size());
+    for (const std::string& id : ids) {
+        CHECK(editable.value().count(id) == 1);
+        TrackerField field;
+        field.Id = id;
+        CHECK(client.BuildFieldPayload(field, {id == "priority" ? "High" : "x"}).has_value());
+    }
+    CHECK(capture.Snapshot().size() == 1);
+}
+
+TEST_CASE("Linear FetchFieldCatalog — a long option list is read page by page, up to a limit") {
+    JiraCatalogHttpFixture fx;
+    TrackerConfig cfg;
+    cfg.LinearBaseUrl = LoopbackGraphQlUrl(fx);
+    cfg.LinearApiKey = "live-key";
+    cfg.LinearTeamId = "team-uuid";
+    LinearClient client("http://bogus.invalid", "ctor-key");
+    // Every answer holds one more option of `list` and says that another page follows, `pages` times.
+    std::string list = "members";
+    std::string fieldId = "assignee";
+    int pages = 3;
+    std::size_t expected = 3;
+    bool failSecond = false;
+    SUBCASE("three pages of members") {}
+    SUBCASE("members stop at four pages") {
+        pages = 9;
+        expected = 4;
+    }
+    SUBCASE("labels stop at one page, whose size the grid can draw") {
+        list = fieldId = "labels";
+        expected = 1;
+    }
+    SUBCASE("a failed page fails the refresh, so the saved list is not replaced by a cut one") { failSecond = true; }
+    HttpRequestCapture capture;
+    int answered = 0; // the fixture answers one request at a time
+    fx.ScriptHandler(
+        kGraphQlPath,
+        [&, pages, failSecond](const httplib::Request& req) {
+            capture.Push(req.body);
+            ++answered;
+            if (failSecond && answered > 1) {
+                return nlohmann::json{{"errors", {{{"message", "page refused"}}}}};
+            }
+            nlohmann::json team = {{"id", "team-uuid"}};
+            const std::string id = "id" + std::to_string(answered);
+            team[list] = {{"nodes", nlohmann::json::array({{{"id", id}, {"name", id}}, {{"id", nullptr}}})},
+                          {"pageInfo", {{"hasNextPage", answered < pages}, {"endCursor", "after-" + id}}}};
+            return nlohmann::json{{"data", {{"team", team}}}};
+        },
+        "POST");
+
+    const auto catalog = client.FetchFieldCatalog(cfg, "ENG");
+    const std::vector<std::string> bodies = capture.Snapshot();
+    REQUIRE(catalog.has_value() == !failSecond);
+    if (failSecond) {
+        CHECK(catalog.error().Detail.find("page refused") != std::string::npos);
+        return;
+    }
+    for (const TrackerField& field : catalog.value().Fields) {
+        if (field.Id == fieldId) {
+            CHECK(field.AllowedValueOptions.size() == expected);
+        }
+    }
+    REQUIRE(bodies.size() == expected);
+    for (std::size_t i = 1; i < bodies.size(); ++i) {
+        CHECK(nlohmann::json::parse(bodies[i])["variables"]["after"] == "after-id" + std::to_string(i));
+    }
 }
 
 TEST_CASE("Linear FetchFieldCatalog — with only a team key, the team's id is looked up first") {

@@ -300,6 +300,7 @@ Commits:
 - **S1** (#2882): characterization tests, then the create fix for GitHub and Linear.
 - **S2** (#2883): Plane shows and writes every assignee, sends the names its API has, and finds an issue by key.
 - **S3** (#2884): GitHub shows every assignee and offers the repository's people to pick from.
+- **S4** (#2885): Linear titles and descriptions can be edited, long option lists are read page by page, and comments can be read and wait offline.
 
 ## Deviations from plan
 
@@ -316,6 +317,15 @@ Commits:
 - **S3**: the picker takes fewer than 200 people; above that the cell stays the text box it was. The grid's multi-select copies its options for every visible cell on every frame (measured outside the app, 40 rows: 0.4 ms for 199 people, 4.7 ms for 999). Copying them for components only (`RenderMultiSelectEditor`, `TicketFieldEditor.cpp`) would lift the cap; that file is outside this lock and four open PRs change it.
 - **S3**, not checked against GitHub: if its REST answer lists an assigned bot that the search does not, every assignee edit of that issue is refused. Nobody is lost.
 - **S3**: GitHub's documented limit of 10 is for adding assignees; whether an update drops the rest silently was not checked. The app does not enforce a limit, and the next sync shows who is assigned.
+- **S4**: the comment mapper lives in `LinearMutationPure`, not in a new file, which would need a line in `tests/CMakeLists.txt`.
+- **S4**: up to 1,000 states, members and projects are read, and 250 labels: the label cell is a multi-select, so the copying noted under S3 applies. A longer list is cut with a log line.
+- **S4**: whether a field can be edited no longer costs a request per issue. Linear has no such permission and its field ids are fixed, so the answer never depended on the reply.
+- **S4**: a comment list that cannot be read to its end counts as a failed check, so a comment that may have been posted waits instead of being sent twice.
+- **S4**: an answer that does not say whether a comment was posted (an internal error, or no result at all) counts as possibly posted, so the queue looks for the comment first.
+- **S4**, open: Linear's status, assignee, labels, priority and project payloads still use Linear's names, so the conflict dialog cannot show the queued value; that older gap belongs with the "Use Mine" bug. The views' searches do not know the rate-limit code yet. Whether Linear rewrites a plain link in a comment, which would defeat the check for an already posted one, needs a test account.
+- **S4** review found an older GitHub bug, filed as #3299: offline edits of its built-in fields are refused, because the field list gives them no family.
+- **S4**, not done: the test that opens Linear comments in the real UI. It needs comments in `LinearFixtureBackend` and a Windows run. Due date, estimate and cycle stay for S4b.
+- **S4**, not checked against Linear: the new queries were tested only with scripted answers.
 - **S3**: `GitHubFixtureBackend` keeps `ReplacesAllAssignees()` off: its writes do nothing, so its re-read would refuse a second edit.
 - **S2**: an assignee edit with no starting value is not queued offline, because the replay would have nothing to compare. An issue assigned to a name that two people share is refused.
 - **S2**: a payload keeps `assignee` as one comma-joined id text and is translated to `assignees` when sent, because the offline conflict dialog reads the value under the field's own id. Rows queued by older versions take the same path.

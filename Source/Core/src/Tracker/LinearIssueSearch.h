@@ -29,6 +29,14 @@ namespace linear {
 /// the helper without copying it (mirrors GitHub's `BuildGitHubHeaders`).
 cpr::Header BuildLinearHeaders(const std::string& apiKey);
 
+/// POSTs one GraphQL document and returns the parsed answer. Err keeps the failure's kind: Transport / Auth / … for a
+/// failed request (RequestNotSent when it never left this machine), RateLimited for
+/// Linear's RATELIMITED code (sent with HTTP 400), InvalidRequest with Linear's message for other GraphQL
+/// `errors` on a 200, and Parse for an unreadable 200, whose mutation may have run. Worker threads only. Defined in
+/// LinearClient.cpp.
+Result<nlohmann::json, TrackerError> PostLinearGraphQl(const std::string& apiUrl, const std::string& apiKey,
+                                                       const std::string& document, const nlohmann::json& variables);
+
 /// Look up the id of the team whose key is `teamKey` ("ENG"). Err keeps the failure's kind: Transport / Auth / … for
 /// a failed request, Parse for an unreadable answer, InvalidRequest for a GraphQL error or an unknown key. Only the
 /// first 100 teams are searched. Makes one request; defined in LinearClient.cpp.
