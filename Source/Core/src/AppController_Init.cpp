@@ -623,7 +623,7 @@ void AppController::InitPlugins(const std::string& activeTrackerType) {
     // must be explicitly approved. No-op on every subsequent launch.
     SeedLuaScriptConsentIfNeeded();
 
-    RunLuaSetupScript("SmatchetHooks.lua");
+    (void)RunLuaSetupScript("SmatchetHooks.lua"); // it reports a failure itself
 
     impl_->automationWorker_ = std::thread(&AppController::Impl::AutomationWorkerLoop, impl_.get());
 

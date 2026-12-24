@@ -719,9 +719,15 @@ class AppController : public IAppThreading,
     /// configured — there is deliberately no cwd-relative fallback (an untrusted working
     /// directory's .lua files must never resolve for execution).
     std::string ResolveLuaScriptPath(const std::string& filename) const;
-    /** Basenames of `*.lua` files in the configured scripts directory (non-recursive; empty when
-     * no scripts directory is configured — no cwd-relative fallback). */
-    std::vector<std::string> ListLuaScriptFiles() const;
+    /// The scripts root every Lua-script path resolution goes through: `luaScriptsDirectory_`
+    /// once `Initialize` has latched it, otherwise the same value derived from
+    /// `ConfigManager::GetRuntimeAssetDirectory()` on the spot. The fallback exists because
+    /// plugin `OnEarlyInit` runs BEFORE `Initialize` (#2144): hosts configure the runtime asset
+    /// directory during bootstrap, so the root is knowable there even though the member is not
+    /// assigned yet. Returns empty — never a cwd-relative path — when no asset directory is
+    /// configured, keeping resolution and enumeration fail-closed. Pure string work.
+    /// LuaScriptLibraryService::ListLuaScriptFilesIn lists the scripts in it, on a worker.
+    std::string LuaScriptsRootDirectory() const;
     /// True once a scripts root is known, i.e. `ResolveLuaScriptPath` will produce a path rather
     /// than fail closed. Pure string work and silent, so a caller that ran before the root was
     /// configured (plugin `OnEarlyInit`, #2144) can poll it without logging a warning per frame.
@@ -803,7 +809,9 @@ class AppController : public IAppThreading,
     bool SaveAutomationScriptContent(const std::string& content, std::string& outError);
 
     /** Run a Lua file once (e.g. SmatchetHooks.lua) to register UI hooks; errors go to automation log sinks. */
-    void RunLuaSetupScript(const std::string& scriptPath) override;
+    VoidResult RunLuaSetupScript(const std::string& scriptPath) override;
+    /// The same for bytes the caller has just read from that script, so this does no file I/O. Consent is checked.
+    VoidResult RunLuaSetupBytes(const std::string& scriptName, const std::string& bytes);
 
     /** Present with or without Lua build; no-op / empty when `SMATCHET_WITH_LUA_AUTOMATION` is off. */
     std::vector<std::string> GetLuaTicketActionNames() const;
@@ -2256,9 +2264,11 @@ class AppController : public IAppThreading,
     /// active setup script and run `bytes` on the main Lua state. Defined only in the Lua build
     /// (AppController_LuaBindings.cpp), as is ReportLuaSetupError_: never call either from a TU
     /// that also compiles with SMATCHET_WITH_LUA_AUTOMATION off.
-    void RunLuaSetupChunk_(const std::string& scriptName, const std::string& resolvedPath, const std::string& bytes);
-    /// A setup-script failure: file log, Lua console sink, error sinks, Scripting window request.
-    void ReportLuaSetupError_(const std::string& detail);
+    VoidResult RunLuaSetupChunk_(const std::string& scriptName, const std::string& resolvedPath,
+                                 const std::string& bytes);
+    /// A setup-script failure: file log, Lua console sink, error sinks, Scripting window request. Returns
+    /// `detail` as an error.
+    VoidResult ReportLuaSetupError_(const std::string& detail);
     // Phase 0 (appcontroller-god-object-decomposition): the 7 optional host callbacks are grouped
     // into one HostCallbacks struct (Types/HostCallbacks.h). The 7 public setters above are
     // unchanged and assign into this member; consumers read through it. Publish-once discipline
@@ -2308,15 +2318,6 @@ class AppController : public IAppThreading,
     /** Absolute path to the `Scripts` folder (trailing slash). Latched by `InitFieldCatalog`;
      * empty until then (and whenever no runtime asset directory is configured at all). */
     std::string luaScriptsDirectory_;
-
-    /// The scripts root every Lua-script path resolution goes through: `luaScriptsDirectory_`
-    /// once `Initialize` has latched it, otherwise the same value derived from
-    /// `ConfigManager::GetRuntimeAssetDirectory()` on the spot. The fallback exists because
-    /// plugin `OnEarlyInit` runs BEFORE `Initialize` (#2144): hosts configure the runtime asset
-    /// directory during bootstrap, so the root is knowable there even though the member is not
-    /// assigned yet. Returns empty — never a cwd-relative path — when no asset directory is
-    /// configured, keeping resolution and enumeration fail-closed. Delegates to LuaScriptLibraryService.
-    std::string LuaScriptsRootDirectory() const;
 
     /// The Lua script-file + consent service. Owned by Impl and built in the ctor, so it is live for the
     /// pre-Initialize plugin OnEarlyInit callers (#2144). Defined in AppController.cpp, where Impl is complete.

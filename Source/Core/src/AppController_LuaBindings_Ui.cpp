@@ -17,6 +17,7 @@
 #include "SmatchetToast.h"
 
 #include <algorithm>
+#include <stdexcept>
 #include <atomic>
 #include <cctype>
 #include <cstdio>
@@ -41,7 +42,9 @@
 #include "Json/BoundedJsonParse.h"
 
 #include "imgui.h"
+#include "imgui_internal.h" // ImGuiContext, to see whether a frame is open
 #include "Logger.h"
+#include "LuaImagePathPolicyPure.h"
 #include "SmatchetFieldIconRender.h"
 #include "StringUtil.h"
 #include "TicketGridModel.h"
@@ -52,61 +55,55 @@
 
 namespace smatchet_lua_init_detail {
 
-// imgui.* glue: each entry rejects when called inside a cached provider / window recording.
-// `g_luaImmediateModeAllowed` is flipped false by LuaImmediateModeGuard around the
-// `TryRenderCachedLuaField` provider call and the `DrawLuaWindows` record path; only
-// event-time callbacks (`register_ticket_action`, `register_global_action`, MCP tools)
-// leave it true. luaL_error unwinds via C++ exceptions thanks to the Lua-as-C++ build mode.
-void ImGuiSameLineGlue(sol::this_state L) {
+/// Every imgui.* function calls this first. Raises a Lua error unless the script may draw right now: not while a cached
+/// provider or a window is being recorded, only on the UI thread (a ticket or global action and an MCP tool run on a
+/// worker), only inside a frame, and never while a setup script runs: a reload would draw into whatever window is open.
+/// Throws instead of calling luaL_error, because sol2 drops the text of the latter.
+void RequireImGuiFrame(lua_State* L) {
     // cppcheck-suppress knownConditionTrueFalse
     if (!g_luaImmediateModeAllowed) {
-        luaL_error(L, kImmediateModeErrorMsg);
-        return;
+        throw std::runtime_error(kImmediateModeErrorMsg);
     }
+    const AppController::Impl* const app = ResolveApp(sol::this_state{L});
+    const ImGuiContext* const imgui = ImGui::GetCurrentContext();
+    if (app == nullptr || !app->LuaRunsOnUiThread() || app->runningSetupRegistrations_ != nullptr || imgui == nullptr ||
+        !imgui->WithinFrameScope || imgui->CurrentWindow == nullptr) {
+        throw std::runtime_error(
+            "imgui.* can draw only while the window is being drawn. A setup script and a script in the "
+            "background cannot use it; draw in a function registered with ui.register_window instead.");
+    }
+}
+
+void ImGuiSameLineGlue(sol::this_state L) {
+    RequireImGuiFrame(L);
     ImGui::SameLine();
 }
 
 void ImGuiSeparatorGlue(sol::this_state L) {
-    // cppcheck-suppress knownConditionTrueFalse
-    if (!g_luaImmediateModeAllowed) {
-        luaL_error(L, kImmediateModeErrorMsg);
-        return;
-    }
+    RequireImGuiFrame(L);
     ImGui::Separator();
 }
 
-void ImGuiProgressBarGlue(sol::this_state L, float fraction, float width, float height) {
-    // cppcheck-suppress knownConditionTrueFalse
-    if (!g_luaImmediateModeAllowed) {
-        luaL_error(L, kImmediateModeErrorMsg);
-        return;
-    }
-    ImVec2 sz(width, height);
-    if (width < 0.0f) {
+void ImGuiProgressBarGlue(sol::this_state L, float fraction, sol::optional<float> width, sol::optional<float> height) {
+    RequireImGuiFrame(L);
+    ImVec2 sz(width.value_or(0.0f), height.value_or(0.0f));
+    if (sz.x < 0.0f) {
         sz.x = ImGui::GetContentRegionAvail().x;
     }
-    if (height <= 0.0f) {
+    if (sz.y <= 0.0f) {
         sz.y = ImGui::GetFrameHeight();
     }
     ImGui::ProgressBar(fraction, sz);
 }
 
 std::tuple<float, float> ImGuiGetContentRegionAvailGlue(sol::this_state L) {
-    // cppcheck-suppress knownConditionTrueFalse
-    if (!g_luaImmediateModeAllowed) {
-        luaL_error(L, kImmediateModeErrorMsg);
-        return std::make_tuple(0.0f, 0.0f);
-    }
+    RequireImGuiFrame(L);
     const ImVec2 v = ImGui::GetContentRegionAvail();
     return std::make_tuple(v.x, v.y);
 }
 
 bool ImGuiButtonGlue(sol::this_state L, const std::string& label) {
-    // cppcheck-suppress knownConditionTrueFalse
-    if (!g_luaImmediateModeAllowed) {
-        luaL_error(L, kImmediateModeErrorMsg);
-        return false;
-    }
+    RequireImGuiFrame(L);
     return ImGui::Button(label.c_str());
 }
 
@@ -166,36 +163,24 @@ void LuaUnregisterFieldIconMapGlue(sol::this_state L, const std::string& fieldKe
         app->LuaUnregisterFieldIconMapBind(fieldKey, byName);
 }
 
-void LuaImGuiTextGlue(sol::this_state L, const std::string& s) {
-    // cppcheck-suppress knownConditionTrueFalse
-    if (!g_luaImmediateModeAllowed) {
-        luaL_error(L, kImmediateModeErrorMsg);
-        return;
-    }
+void LuaImGuiTextGlue(sol::this_state L, const smatchet::lua::LuaText& s) {
+    RequireImGuiFrame(L);
     AppController::Impl* app = ResolveApp(L);
     if (app)
-        app->LuaImGuiTextBind(s);
+        app->LuaImGuiTextBind(s.Value);
 }
 
-void LuaImGuiTextUnformattedGlue(sol::this_state L, const std::string& s) {
-    // cppcheck-suppress knownConditionTrueFalse
-    if (!g_luaImmediateModeAllowed) {
-        luaL_error(L, kImmediateModeErrorMsg);
-        return;
-    }
+void LuaImGuiTextUnformattedGlue(sol::this_state L, const smatchet::lua::LuaText& s) {
+    RequireImGuiFrame(L);
     AppController::Impl* app = ResolveApp(L);
     if (app)
-        app->LuaImGuiTextUnformattedBind(s);
+        app->LuaImGuiTextUnformattedBind(s.Value);
 }
 
-bool LuaImGuiImageGlue(sol::this_state L, const std::string& path, float w, float h) {
-    // cppcheck-suppress knownConditionTrueFalse
-    if (!g_luaImmediateModeAllowed) {
-        luaL_error(L, kImmediateModeErrorMsg);
-        return false;
-    }
+bool LuaImGuiImageGlue(sol::this_state L, const std::string& path, sol::optional<float> w, sol::optional<float> h) {
+    RequireImGuiFrame(L);
     AppController::Impl* app = ResolveApp(L);
-    return app ? app->LuaImGuiImageBind(path, w, h) : false;
+    return app ? app->LuaImGuiImageBind(path, w.value_or(0.0f), h.value_or(0.0f)) : false;
 }
 
 void LuaUiRegisterWindowGlue(sol::this_state L, const std::string& name, sol::function drawFn) {
@@ -227,6 +212,7 @@ void AppController::Impl::LuaRegisterFieldDisplayCachedBind(const std::string& f
     // input comparison in TryRenderCachedLuaField handles ordinary value changes; this is the
     // explicit "registration churn happened" channel.
     app_.luaProviderGen_.fetch_add(1);
+    NoteLuaRegistration(LuaRegistrationKind::FieldRenderer, fieldId);
 }
 
 void AppController::Impl::LuaUnregisterFieldDisplayCachedBind(const std::string& fieldId) {
@@ -240,6 +226,7 @@ void AppController::Impl::LuaRegisterFieldDisplayCachedByNameBind(const std::str
     }
     fieldDisplayCachedProvidersByName_[AsciiLowerCopy(displayName)] = sol::protected_function(std::move(fn));
     app_.luaProviderGen_.fetch_add(1);
+    NoteLuaRegistration(LuaRegistrationKind::FieldRendererByName, AsciiLowerCopy(displayName));
 }
 
 void AppController::Impl::LuaUnregisterFieldDisplayCachedByNameBind(const std::string& displayName) {
@@ -265,6 +252,8 @@ void AppController::Impl::LuaRegisterFieldIconMapBind(const std::string& fieldKe
     } else {
         fieldIconMapsByFieldId_[fieldKey] = std::move(inner);
     }
+    NoteLuaRegistration(byName.value_or(false) ? LuaRegistrationKind::IconMapByName : LuaRegistrationKind::IconMap,
+                        byName.value_or(false) ? ToLowerAsciiCopy(fieldKey) : fieldKey);
 }
 
 void AppController::Impl::LuaUnregisterFieldIconMapBind(const std::string& fieldKey, sol::optional<bool> byName) {
@@ -281,6 +270,10 @@ void AppController::Impl::LuaImGuiTextBind(const std::string& s) { ImGui::TextUn
 void AppController::Impl::LuaImGuiTextUnformattedBind(const std::string& s) { ImGui::TextUnformatted(s.c_str()); }
 
 bool AppController::Impl::LuaImGuiImageBind(const std::string& path, float w, float h) {
+    if (!LuaImagePathPolicyPure::IsAllowedLuaImagePath(path.c_str())) {
+        LOG_WARN("Lua imgui.image: refused '%s'; a script may show only images from this computer.", path.c_str());
+        return false;
+    }
     return SmatchetFieldIconRender::DrawImagePathOrUrl(app_, path, w, h);
 }
 
@@ -332,6 +325,7 @@ void AppController::Impl::LuaUiRegisterWindowBind(const std::string& name, sol::
     }
     // F1 timing: on-UI uses the in-frame queue so a callback fired inside DrawLuaWindows
     // takes effect this frame, not the next. Off-UI hops the dispatcher first.
+    NoteLuaRegistration(LuaRegistrationKind::Window, name);
     if (app_.IsOnUiThread()) {
         app_.ApplyOrQueueLuaWindowOp(std::move(op));
     } else {
@@ -411,6 +405,7 @@ void AppController::Impl::LuaUiRegisterTicketActionBind(const std::string& name,
         luaTicketActions_.end());
     if (!callbackFuncName.empty()) {
         luaTicketActions_.push_back({name, callbackFuncName});
+        NoteLuaRegistration(LuaRegistrationKind::TicketAction, name);
     }
 }
 
@@ -428,6 +423,7 @@ void AppController::Impl::LuaUiRegisterGlobalActionBind(const std::string& name,
     if (callbackFuncName.empty()) {
         return;
     }
+    NoteLuaRegistration(LuaRegistrationKind::GlobalAction, name);
     // Not under luaActionsMutex_: the registry has its own lock.
     MirrorLuaGlobalActionCommand(name);
 }

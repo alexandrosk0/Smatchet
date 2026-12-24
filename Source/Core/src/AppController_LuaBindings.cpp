@@ -66,6 +66,7 @@
 // miss and silently vanish on the next replay.
 // Per docs/plans/shipped/lua-recorded-cmd-list.md decision #5 + finding #6.
 thread_local bool g_luaImmediateModeAllowed = true;
+thread_local const PendingActionTarget* g_luaRunTarget = nullptr;
 
 std::string TruncateForTrace(const std::string& s, std::size_t maxLen) {
     if (s.size() <= maxLen) {
@@ -336,7 +337,52 @@ void AppController::Impl::LuaMcpRegisterToolBind(sol::table toolDef, sol::functi
                                       [&](const smatchet::lua::McpToolDefinition& d) { return d.name == def.name; }),
                        luaMcpTools_.end());
 
+    NoteLuaRegistration(LuaRegistrationKind::McpTool, def.name);
     luaMcpTools_.push_back(std::move(def));
+}
+
+void AppController::Impl::NoteLuaRegistration(LuaRegistrationKind kind, const std::string& key) {
+    const LuaRegistration registration(kind, key);
+    for (auto& script : setupRegistrations_) {
+        script.second.erase(registration); // replaced by this one, so no longer that script's to drop
+    }
+    if (runningSetupRegistrations_ != nullptr) {
+        runningSetupRegistrations_->insert(registration);
+    }
+}
+
+void AppController::Impl::DropLuaRegistration(const LuaRegistration& registration) {
+    const std::string& key = registration.second;
+    switch (registration.first) {
+    case LuaRegistrationKind::TicketAction:
+        LuaUiRegisterTicketActionBind(key, std::string());
+        break;
+    case LuaRegistrationKind::GlobalAction:
+        LuaUiRegisterGlobalActionBind(key, std::string());
+        break;
+    case LuaRegistrationKind::FieldRenderer:
+        LuaUnregisterFieldDisplayCachedBind(key);
+        break;
+    case LuaRegistrationKind::FieldRendererByName:
+        LuaUnregisterFieldDisplayCachedByNameBind(key);
+        break;
+    case LuaRegistrationKind::IconMap:
+        LuaUnregisterFieldIconMapBind(key, false);
+        break;
+    case LuaRegistrationKind::IconMapByName:
+        LuaUnregisterFieldIconMapBind(key, true);
+        break;
+    case LuaRegistrationKind::Window:
+        LuaUiUnregisterWindowBind(key);
+        break;
+    case LuaRegistrationKind::McpTool: {
+        std::lock_guard<std::mutex> lock(luaMcpToolsMutex_);
+        luaMcpTools_.erase(std::remove_if(luaMcpTools_.begin(), luaMcpTools_.end(),
+                                          [&key](const smatchet::lua::McpToolDefinition& d) { return d.name == key; }),
+                           luaMcpTools_.end());
+        break;
+    }
+    }
 }
 
 void AppController::ClearLuaTicketContextGlue() {
@@ -357,15 +403,17 @@ void AppController::ClearLuaTicketContextGlue() {
 void AppController::RunAutoScript(const std::string& scriptPath, const std::vector<std::string>& selectedIds,
                                   bool processAll) {
     AutomationJob job{AutomationJob::Type::RunAutoScript, scriptPath, selectedIds, "", processAll};
-    job.target = LatchPendingActionTarget();
+    job.target = LuaRunTarget(*this); // a job started by a script goes to the pane of that script
     std::lock_guard<std::mutex> lock(impl_->automationJobMutex_);
     impl_->automationJobs_.push_back(std::move(job));
     impl_->automationJobCv_.notify_one();
 }
 
 void AppController::RunFlatScriptAsync(const std::string& scriptPath) {
+    AutomationJob job{AutomationJob::Type::RunFlatScript, scriptPath, {}, ""};
+    job.target = LuaRunTarget(*this); // a job started by a script goes to the pane of that script
     std::lock_guard<std::mutex> lock(impl_->automationJobMutex_);
-    impl_->automationJobs_.push_back({AutomationJob::Type::RunFlatScript, scriptPath, {}, ""});
+    impl_->automationJobs_.push_back(std::move(job));
     impl_->automationJobCv_.notify_one();
 }
 
@@ -468,6 +516,7 @@ void AppController::Impl::AutomationWorkerLoop() {
         }
 
         try {
+            const LuaRunTargetScope runTargetScope(job.target);
             // Fresh per-job sol::state for isolation — see PrepareFreshLuaState /
             // ReplayActiveSetupScripts. Same pattern the MCP run_lua / tool handlers use.
             sol::state bgState;
@@ -583,11 +632,12 @@ void AppController::Impl::RunAutomationAutoScript(sol::state& state, const AppCo
         return;
     }
 
-    sol::protected_function process_func = runEnv["process_ticket"];
-    if (!process_func.valid()) {
+    const sol::object process = runEnv["process_ticket"];
+    if (process.get_type() != sol::type::function) {
         logErr("[LUA auto] ", "script must define function process_ticket(ticket)");
         return;
     }
+    const sol::protected_function process_func = process;
 
     const std::shared_ptr<const std::vector<CachedTicket>> snap = app_.TicketsSnapshotForTarget_(job.target);
     if (!snap) {
@@ -636,11 +686,12 @@ void AppController::Impl::RunAutomationAutoScript(sol::state& state, const AppCo
 
 void AppController::Impl::RunAutomationActionCall(sol::environment& env, const AppController::AutomationJob& job,
                                                   bool passTargetId, const AutomationErrorSink& logErr) {
-    sol::protected_function func = env[job.scriptPathOrActionName];
-    if (!func.valid()) {
+    const sol::object callback = env[job.scriptPathOrActionName];
+    if (callback.get_type() != sol::type::function) {
         logErr("[LUA action] ", "Function not found: " + job.scriptPathOrActionName);
         return;
     }
+    const sol::protected_function func = callback;
     sol::protected_function_result pfr = passTargetId ? func(job.targetIssueId) : func();
     if (!pfr.valid()) {
         sol::error err = pfr;
@@ -673,7 +724,7 @@ void AppController::Impl::RunAutomationFlatScript(sol::state& state, const AppCo
     }
 }
 
-void AppController::ReportLuaSetupError_(const std::string& detail) {
+VoidResult AppController::ReportLuaSetupError_(const std::string& detail) {
     const std::string bare = "[LUA setup] " + detail;
     const std::string decorated = std::string("[ERROR] ") + bare;
     // Always to the file log as well: a setup-script failure shown only in the Scripting
@@ -684,13 +735,13 @@ void AppController::ReportLuaSetupError_(const std::string& detail) {
     }
     errorSinks_.InvokeAll(bare);
     scriptingWindowOpenRequested_.store(true);
+    return VoidResult::Err(detail);
 }
 
-void AppController::RunLuaSetupScript(const std::string& scriptPath) {
+VoidResult AppController::RunLuaSetupScript(const std::string& scriptPath) {
     const std::string path = ResolveLuaScriptPath(scriptPath);
     if (path.empty()) {
-        ReportLuaSetupError_("invalid script path");
-        return;
+        return ReportLuaSetupError_("invalid script path");
     }
     // An install without this setup script (no Scripts/ folder, or the user deleted the file)
     // has nothing to run: skip quietly. Only a file confirmed absent is skipped; one that exists
@@ -700,14 +751,21 @@ void AppController::RunLuaSetupScript(const std::string& scriptPath) {
         if (!ghc::filesystem::exists(ghc::filesystem::u8path(path), ec) && !ec) {
             LOG_INFO("RunLuaSetupScript: %s not found at %s; skipping.", scriptPath.c_str(), path.c_str());
             ClearPendingLuaScriptApproval(scriptPath); // nothing left to approve
-            return;
+            return VoidResult::Err(scriptPath + " does not exist");
         }
     }
     // One read: the consent check and the run below see the same bytes (no check-then-reopen gap).
     std::string bytes;
     if (!LuaScriptLibraryService::ReadScriptBytesCapped(path, bytes)) {
-        ReportLuaSetupError_(scriptPath + ": " + LuaScriptLibraryService::kConsentUnreadableReason);
-        return;
+        return ReportLuaSetupError_(scriptPath + ": " + LuaScriptLibraryService::kConsentUnreadableReason);
+    }
+    return RunLuaSetupBytes(scriptPath, bytes);
+}
+
+VoidResult AppController::RunLuaSetupBytes(const std::string& scriptPath, const std::string& bytes) {
+    const std::string path = ResolveLuaScriptPath(scriptPath);
+    if (path.empty()) {
+        return ReportLuaSetupError_("invalid script path");
     }
     // Consent gate BEFORE registering the script as an active setup script — a blocked script
     // must not enter activeSetupScripts_ (it would otherwise be retried on every worker job).
@@ -725,12 +783,12 @@ void AppController::RunLuaSetupScript(const std::string& scriptPath) {
             if (impl_->luaHost_) {
                 impl_->luaHost_->InvokeLogSinks(notice);
             }
-            return;
+            return VoidResult::Err(scriptPath + " is waiting for your approval");
         }
     }
     // Approved some other way since it was held back (lua.approve-script, a reload): drop the row.
     ClearPendingLuaScriptApproval(scriptPath);
-    RunLuaSetupChunk_(scriptPath, path, bytes);
+    return RunLuaSetupChunk_(scriptPath, path, bytes);
 }
 
 void AppController::RunApprovedLuaSetupScript(const std::string& scriptName, const std::string& resolvedPath,
@@ -744,11 +802,11 @@ void AppController::RunApprovedLuaSetupScript(const std::string& scriptName, con
         return;
     }
     ClearPendingLuaScriptApproval(scriptName);
-    RunLuaSetupChunk_(scriptName, resolvedPath, bytes);
+    (void)RunLuaSetupChunk_(scriptName, resolvedPath, bytes);
 }
 
-void AppController::RunLuaSetupChunk_(const std::string& scriptPath, const std::string& path,
-                                      const std::string& bytes) {
+VoidResult AppController::RunLuaSetupChunk_(const std::string& scriptPath, const std::string& path,
+                                            const std::string& bytes) {
     // activeSetupScripts_ is read by AutomationWorkerLoop on the worker thread — every mutation
     // must take automationJobMutex_ so the worker's snapshot copy sees a consistent vector.
     {
@@ -768,20 +826,39 @@ void AppController::RunLuaSetupChunk_(const std::string& scriptPath, const std::
     sol::load_result script = smatchet::lua::LoadLuaSourceBytes(lua, bytes, path);
     if (!script.valid()) {
         sol::error err = script;
-        ReportLuaSetupError_(err.what());
         LOG_TRACE("RunLuaSetupScript: load_error path=%s %s", path.c_str(), err.what());
-        return;
+        return ReportLuaSetupError_(err.what()); // nothing ran: what the last run registered stays
     }
     sol::protected_function func = script;
     sandbox.set_on(func);
 
-    const smatchet::lua::LuaHookGuard hook(lua);
-    auto res = func();
-    if (!res.valid()) {
-        sol::error err = res;
-        ReportLuaSetupError_(err.what());
-        LOG_TRACE("RunLuaSetupScript: failed path=%s", path.c_str());
-    } else {
-        LOG_TRACE("RunLuaSetupScript: ok path=%s", path.c_str());
+    // What this run registers. A name it no longer registers is dropped below, but only after a run that succeeded: a
+    // script that fails half way keeps everything the last good run set up.
+    std::set<Impl::LuaRegistration> registered;
+    std::string failure;
+    {
+        const Impl::SetupRegistrationScope registering(*impl_, registered);
+        const smatchet::lua::LuaHookGuard hook(lua);
+        const sol::protected_function_result res = func();
+        if (!res.valid()) {
+            const sol::error err = res;
+            failure = err.what();
+        }
     }
+    std::set<Impl::LuaRegistration> left = std::move(impl_->setupRegistrations_[scriptPath]);
+    if (!failure.empty()) {
+        registered.insert(left.begin(), left.end());
+        impl_->setupRegistrations_[scriptPath] = std::move(registered);
+        LOG_TRACE("RunLuaSetupScript: failed path=%s", path.c_str());
+        return ReportLuaSetupError_(failure);
+    }
+    for (const Impl::LuaRegistration& registration : left) {
+        // Still there when the script reloaded itself: the inner run has already recorded it.
+        if (registered.count(registration) == 0) {
+            impl_->DropLuaRegistration(registration);
+        }
+    }
+    impl_->setupRegistrations_[scriptPath] = std::move(registered);
+    LOG_TRACE("RunLuaSetupScript: ok path=%s dropped=%zu", path.c_str(), left.size());
+    return VoidOk();
 }

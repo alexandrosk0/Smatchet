@@ -28,10 +28,12 @@
 #endif
 
 #include <future>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #if defined(SMATCHET_WITH_AI)
@@ -203,6 +205,40 @@ struct AppController::Impl {
     void LuaUnregisterFieldDisplayCachedByNameBind(const std::string& displayName);
     void LuaRegisterFieldIconMapBind(const std::string& fieldKey, sol::table map, sol::optional<bool> byName);
     void LuaUnregisterFieldIconMapBind(const std::string& fieldKey, sol::optional<bool> byName);
+
+    /// What a setup script registered, by kind and name, so that running it again can drop what it no longer registers.
+    enum class LuaRegistrationKind {
+        TicketAction,
+        GlobalAction,
+        FieldRenderer,
+        FieldRendererByName,
+        IconMap,
+        IconMapByName,
+        Window,
+        McpTool
+    };
+    using LuaRegistration = std::pair<LuaRegistrationKind, std::string>;
+    /// Every bind that registers something on the main state calls this (UI thread).
+    void NoteLuaRegistration(LuaRegistrationKind kind, const std::string& key);
+    void DropLuaRegistration(const LuaRegistration& registration);
+    /// Collects the registrations of one setup-script run. Runs can nest: a script may start a reload.
+    class SetupRegistrationScope {
+      public:
+        SetupRegistrationScope(Impl& impl, std::set<LuaRegistration>& out)
+            : impl_(impl), prev_(impl.runningSetupRegistrations_) {
+            impl_.runningSetupRegistrations_ = &out;
+        }
+        ~SetupRegistrationScope() { impl_.runningSetupRegistrations_ = prev_; }
+        SetupRegistrationScope(const SetupRegistrationScope&) = delete;
+        SetupRegistrationScope& operator=(const SetupRegistrationScope&) = delete;
+
+      private:
+        Impl& impl_;
+        std::set<LuaRegistration>* prev_;
+    };
+    std::map<std::string, std::set<LuaRegistration>> setupRegistrations_; ///< by script name; UI thread only
+    std::set<LuaRegistration>* runningSetupRegistrations_ = nullptr;      ///< of the setup script running now
+
     void LuaImGuiTextBind(const std::string& s);
     void LuaImGuiTextUnformattedBind(const std::string& s);
     bool LuaImGuiImageBind(const std::string& path, float w, float h);

@@ -237,6 +237,7 @@ if(SMATCHET_WITH_LUA_AUTOMATION)
     target_include_directories(SmatchetCoreInterface SYSTEM INTERFACE
             ${sol2_SOURCE_DIR}/single
     )
+    target_compile_definitions(SmatchetCoreInterface INTERFACE ${SMATCHET_SOL2_SAFETY_DEFINITIONS})
     if(MSVC AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 19.29)
         target_compile_options(SmatchetCoreInterface INTERFACE "$<$<COMPILE_LANGUAGE:CXX>:/external:W0>")
     endif()
@@ -338,6 +339,7 @@ function(smatchet_configure_core_impl_target _target)
         target_include_directories("${_target}" SYSTEM PRIVATE
                 ${sol2_SOURCE_DIR}/single
         )
+        target_compile_definitions("${_target}" PRIVATE ${SMATCHET_SOL2_SAFETY_DEFINITIONS})
         target_link_libraries("${_target}" PRIVATE Smatchet_Lua_Internal ghc_filesystem)
     else()
         target_link_libraries("${_target}" PRIVATE ghc_filesystem)

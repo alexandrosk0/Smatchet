@@ -7,6 +7,7 @@
 
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
+#include "Commands/MainThreadDispatch.h"
 
 #include "AiAssistantController.h"
 #include "AiLuaPromptRateLimit.h"
@@ -56,7 +57,7 @@
 
 // Sol-free interface methods kept on AppController (see AppController.h); Impl forwards to app_.
 std::vector<CachedTicket> AppController::LuaGetActiveTicketsBind() {
-    const PendingActionTarget target = LatchPendingActionTarget();
+    const PendingActionTarget target = LuaRunTarget(*this);
     const auto snap = TicketsSnapshotForTarget_(target);
     if (!snap) {
         return {};
@@ -106,7 +107,7 @@ std::tuple<sol::object, std::string> AppController::Impl::LuaGetTicketBind(sol::
     // off-UI-thread fresh state (MCP / automation worker). Touching `lua` here would re-introduce
     // cross-thread lua_State access + a cross-state sol::object return. See
     // docs/plans/shipped/mcp-lua-fresh-state-race.md.
-    const PendingActionTarget target = app_.LatchPendingActionTarget();
+    const PendingActionTarget target = LuaRunTarget(app_);
     CachedTicket ticket;
     // CacheBackendKeyCopy is mutex-guarded — this bind runs on the Lua automation / MCP
     // worker thread while the UI thread may re-stamp the key on a tracker swap (Slice 1b).
@@ -183,6 +184,15 @@ std::tuple<sol::object, std::string> AppController::Impl::LuaDecodeJsonBind(sol:
     return {JsonToLua(sv, j), std::string()};
 }
 
+namespace {
+/// What create_issue settles in one step on the UI thread, where the focus and the tracker of a pane change.
+struct LuaCreateStart {
+    IssueDraft Draft;
+    std::string Refusal;
+    std::future<IssueCreateResult> Live; ///< not set for an offline create or a refusal
+};
+} // namespace
+
 std::tuple<sol::object, std::string> AppController::Impl::LuaCreateIssueBind(sol::state_view sv, sol::table spec) {
     // Marshal against the calling state `sv`, not the member `lua` (see LuaGetTicketBind):
     // `spec` is already on `sv`, and the result table must be too.
@@ -192,13 +202,42 @@ std::tuple<sol::object, std::string> AppController::Impl::LuaCreateIssueBind(sol
     }
     const bool offline = LuaTruthy(offlineObj);
 
+    // The draft and the create below work on the focused pane, so the run's own pane must still be that one.
+    const PendingActionTarget target = LuaRunTarget(app_);
+    const auto paneChanged = [this, &target]() {
+        return app_.liveContextForTarget_(target) == nullptr || app_.LatchPendingActionTarget().PaneId != target.PaneId;
+    };
+    static const char* const kPaneChanged = "the pane this run was started from is no longer the focused one, or it "
+                                            "switched tracker; nothing was created";
+    if (paneChanged()) { // so far for an early answer; the check that counts is the one below
+        return {sol::make_object(sv, sol::nil), std::string(kPaneChanged)};
+    }
+
     const smatchet::lua::IssueCreateSpec fields = smatchet::lua::ReadIssueCreateSpec(spec);
-    IssueDraft draft;
-    std::string refusal;
-    // A new issue starts like the grid's new-issue row: Settings, then the last row's values.
-    const auto seed = [this]() { return app_.BuildDraftFromLastTicket(ConfigManager::Load()); };
-    if (!smatchet::lua::BuildDraftFromIssueCreateSpec(fields, *app_.GetAvailableFields(), seed, draft, refusal)) {
-        return {sol::make_object(sv, sol::nil), refusal};
+    const TrackerConfig cfg = ConfigManager::Load(); // here, not on the UI thread
+    LuaCreateStart start;
+    try {
+        // Check, draft and start in one step on the UI thread: nothing can move the focus in between.
+        start = smatchet::cmd::RunOnUiThread<LuaCreateStart>(app_, [this, &paneChanged, &fields, &cfg, offline]() {
+            LuaCreateStart s;
+            if (paneChanged()) {
+                s.Refusal = kPaneChanged;
+                return s;
+            }
+            // A new issue starts like the grid's new-issue row: Settings, then the last row's values.
+            const auto seed = [this, &cfg]() { return app_.BuildDraftFromLastTicket(cfg); };
+            if (smatchet::lua::BuildDraftFromIssueCreateSpec(fields, *app_.GetAvailableFields(), seed, s.Draft,
+                                                             s.Refusal) &&
+                !offline) {
+                s.Live = app_.CreateIssueAsync(s.Draft);
+            }
+            return s;
+        });
+    } catch (const std::exception& e) { // the app is shutting down
+        return {sol::make_object(sv, sol::nil), std::string("create_issue did not start: ") + e.what()};
+    }
+    if (!start.Refusal.empty()) {
+        return {sol::make_object(sv, sol::nil), start.Refusal};
     }
 
     sol::table result = sv.create_table();
@@ -216,7 +255,7 @@ std::tuple<sol::object, std::string> AppController::Impl::LuaCreateIssueBind(sol
             return {sol::make_object(sv, sol::nil),
                     std::string("Local cache not initialized (cannot queue offline create)")};
         }
-        const std::int64_t qid = app_.QueueCreateOffline(draft, queueRefusal);
+        const std::int64_t qid = app_.QueueCreateOffline(start.Draft, target.BackendKey, queueRefusal);
         if (qid <= 0) {
             result["ok"] = false;
             result["error"] =
@@ -230,10 +269,9 @@ std::tuple<sol::object, std::string> AppController::Impl::LuaCreateIssueBind(sol
         return {result, std::string()};
     }
 
-    std::future<IssueCreateResult> fut = app_.CreateIssueAsync(draft);
     IssueCreateResult r;
     try {
-        r = fut.get();
+        r = start.Live.get();
     } catch (const std::exception& e) {
         return {sol::make_object(sv, sol::nil),
                 std::string("create_issue failed while waiting for result: ") + e.what()};

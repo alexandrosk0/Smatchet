@@ -48,7 +48,7 @@ The 7th argument `draw` is a recorder. **You may not call `imgui.*` directly ins
 | :--- | :--- |
 | `draw:text(s)` | `ImGui::Text("%s", s)` |
 | `draw:text_unformatted(s)` | `ImGui::TextUnformatted(s)` |
-| `draw:image(path_or_url, w, h)` | `SmatchetFieldIconRender::DrawImagePathOrUrl` (texture cache + `ImGui::Image`) |
+| `draw:image(path, w, h)` | `SmatchetFieldIconRender::DrawImagePathOrUrl` (texture cache + `ImGui::Image`) |
 | `draw:progress_bar(frac, w, h, overlay?)` | `ImGui::ProgressBar` |
 | `draw:same_line(offset?, spacing?)` | `ImGui::SameLine` |
 | `draw:separator()` | `ImGui::Separator` |
@@ -75,7 +75,11 @@ If your provider reads Lua-global state outside the 6 documented args (theme tab
 
 ### `imgui` Module
 
-Available **only inside event-time callbacks** (`register_ticket_action`, `register_global_action`, MCP tools). Direct calls from inside a cached provider or a cached window draw fn raise `luaL_error` — use the `draw:*` recorder methods instead.
+Available only to a script that runs on the UI thread while a window is being drawn: the callback of a `draw:button` / `draw:input_text`, a toolbar snippet, or a script run in the Scripting window with **Background** off. Anywhere else on the UI thread (`SmatchetHooks.lua` at startup, for example) a call is an error. Inside a cell provider or a window draw function a call is an error too: draw with the `draw:*` recorder methods.
+
+The `imgui` global does not exist (it is `nil`) in ticket actions, global actions, `process_ticket`, background scripts and MCP tools.
+
+`imgui.image` and icon maps load local files only from the app's own folder and the Scripts folder. A network path and a path outside those folders are refused. Only icon maps also take an `http` / `https` address; `imgui.image` and `draw:image` refuse one.
 
 | Function | Description |
 | :--- | :--- |
@@ -96,7 +100,7 @@ You can construct completely custom dialogs and floating windows directly from L
 | `ui.unregister_window(name)` | Removes the window. |
 | `ui.invalidate_window(name)` | Forces the window to re-record on its next paint. Safe from any thread. |
 | `ui.invalidate_field_cache()` / `ui.invalidate_field_cache_for(ticket_id [, field_id])` | Drops cached cell entries — see above. |
-| `ui.register_ticket_action(name, callback_func_name)` | Row context-menu action. `name` is the menu label; registering again with the same `name` replaces the callback. `callback_func_name` is a top-level global function name; runs on a background thread. `my_callback(ticket)` receives the row's `Ticket`. See §3. |
+| `ui.register_ticket_action(name, callback_func_name)` | Row context-menu action. `name` is the menu label; registering again with the same `name` replaces the callback. `callback_func_name` is a top-level global function name; runs on a background thread. `my_callback(id)` receives the row's issue key as a string; `smatchet.get_ticket(id)` returns its `Ticket`. See §3. |
 | `ui.register_global_action(name, callback_func_name)` | Quick action on the **Tools & Actions** tab. Same replace-by-`name` semantics. See §3. |
 
 ### `mcp` Module
@@ -125,7 +129,7 @@ ai.add_context({ kind = "active_ticket", name = "Ticket", body = "PROJ-42" })
 ai.prompt("Summarise this ticket and propose two next steps.")
 ```
 
-**Threading**: `ai.*` is reachable only from UI-thread paths (`ui.register_ticket_action`, `ui.register_global_action`, `imgui.button` callbacks) — the `ai` global is bound only in the UI-thread Lua state, so referencing it from a background `process_ticket` worker or an automation script raises "attempt to index a nil value" immediately; there is no runtime race to avoid, just an absent global (Issue #1678). **Cost**: `ai.prompt` is event-time, never per-frame; it spawns a worker and returns immediately.
+**Where it works**: the `ai` global exists only in the UI-thread Lua state: `SmatchetHooks.lua` while it is set up, a script run in the Scripting window with **Background** off, toolbar snippets, and `draw:button` / `draw:input_text` callbacks. It is `nil` in ticket actions, global actions, `process_ticket`, background scripts and MCP tools, so using it there fails with "attempt to index a nil value" (Issue #1678). **Cost**: `ai.prompt` is event-time, never per-frame; it spawns a worker and returns immediately.
 
 ### `Ticket` Object
 
@@ -145,7 +149,7 @@ Global Smatchet application commands.
 | Function | Description |
 | :--- | :--- |
 | `smatchet.get_ticket(id)` | Fetches a `Ticket` object by its issue key. A draw callback or toolbar snippet (the UI-thread state) answers from the focused view's loaded rows and returns `(nil, "Ticket not loaded in the focused view")` for any other ticket; automation and MCP scripts read the local cache. Returns `(ticket, error_msg)`. |
-| `smatchet.get_active_tickets()` | Returns a Lua table (array) of all `Ticket` objects currently loaded in Smatchet's active project grid. |
+| `smatchet.get_active_tickets()` | Returns a Lua table (array) of all `Ticket` objects currently loaded in the pane the run was started from: a ticket or global action, a script run and an MCP call keep that pane when the focus moves meanwhile. |
 | `smatchet.create_issue(spec)` | Creates one issue on the **active** tracker (Jira, Plane, GitHub, or Linear) or queues an offline create. See below. |
 
 **`smatchet.create_issue(spec)`** — `spec` is a Lua table:
@@ -155,6 +159,7 @@ Global Smatchet application commands.
 - **Updating an issue**: with the key of an existing issue in the spec, only the fields the spec names are sent. Nothing is copied from the last cached row. On Plane an update also sends the title and the priority: name both, or the title is emptied and the priority becomes `medium`.
 - **Attachments**: a script cannot attach files. A spec that names files to attach is refused; add attachments in the app.
 - **Defaults** (when omitted): same seed as the grid **new-issue** row: **default issue type** from Settings, plus **project / issue type from the last cached row** when the grid has issues and the spec does not override them. Since PR 6, project is **per-operation** — there is no global project preference; pass `projectkey` / `project_key` explicitly in the spec, or rely on the active view's project. If the cache is empty and Settings have no default issue type, Jira requires an explicit `issuetype` (e.g. `issuetype = "Task"`) or `issue_type_id` / `issue_type_name`.
+- **Which tracker**: the issue goes to the tracker of the pane the run was started from. Keep that pane focused until the call returns: when it is not the focused one, was closed or switched tracker, the call returns an error and creates nothing. The call starts on the UI thread, so in the Unreal plugin it waits while the overlay is hidden.
 - **Reserved / meta keys**: `offline` or `queue_offline` (boolean): when truthy, the draft is written to the **offline create queue** (SQLite) instead of calling the live API. Other unknown meta keys are ignored for forward compatibility.
 
 **Returns `(result, preflight_err)`:**
@@ -195,7 +200,7 @@ Calls any command in the unified command registry — the same registry behind t
 
 | Function | Description |
 | :--- | :--- |
-| `commands.invoke(name [, args])` | Dispatches the registered command `name`. `args` is an optional table of param → value. Returns a table `{ok = bool, data = <table>, error = <table>}` (the structured result envelope). |
+| `commands.invoke(name [, args])` | Dispatches the registered command `name`. It acts on the pane that is focused then, not on the pane the run was started from. `lua.approve-script` is refused: a script cannot approve scripts. `args` is an optional table of param → value. Returns a table `{ok = bool, data = <table>, error = <table>}` (the structured result envelope). |
 
 This includes the `view.*` (saved-view CRUD, `view.refresh_active{full=true}`, `view.save_active`, `view.dashboard.*`) and `pane.*` (grid-pane scripting) groups, and `issue.new_draft`. The pane group: `pane.list`, `pane.focus{id=...}` (or `{index=N}`, 1-based, or `{last=true}`), `pane.next` / `pane.prev`, `pane.new` / `pane.duplicate` / `pane.split{direction=...}` (direction advisory), `pane.close{id=...}` (focused pane when omitted), `pane.reopen` (the last closed pane, up to five), and `pane.rename{title=..., id=...}` (session-scoped label override).
 
@@ -317,18 +322,23 @@ register_field_display_cached_by_name("Progress", render_progress_bar)
 
 ### Context menu and menu bar actions (`SmatchetHooks.lua`)
 
-Register these from the same setup script you use for field display (typically `SmatchetHooks.lua`). After editing, pick **SmatchetHooks.lua** in the Scripts & Actions window and use **Save and Reload Hooks** so registrations apply.
+Register these from the same setup script you use for field display (typically `SmatchetHooks.lua`). After editing, pick **SmatchetHooks.lua** in the Scripts & Actions window and press **Run**: it saves the file and runs it again. A version you have not approved yet waits for **Approve and run**. A successful run also removes the actions, renderers, icon maps, windows and MCP tools that the script registered before and no longer does; a run that fails keeps them.
 
 **Ticket actions** — Right-click **any cell** on a ticket row: **Copy** and **Lua Actions** apply to that issue. **Quick comment templates** still appear only when you right-click the **issue key** column. **Shift+right-click** opens the raw-value popup; Lua ticket actions are listed there as well.
 
 **Global actions** — Open **Automation -> Scripts & Actions...** and use the **Tools & Actions** tab (or run the same callbacks from your own Lua). Runs with no selected row; use `smatchet.get_active_tickets()` for bulk work. Reopen the window from **Automation -> Scripts & Actions...** if you closed it.
 
-Callbacks share the same instruction budget as other one-shot Lua work (see section 4). There is no dedicated `ai` Lua module for prompts or context; use `log_info`, MCP tools, or automation flows separately.
+Callbacks share the same instruction budget as other one-shot Lua work (see section 4). They run on a background Lua state without the `ai` and `imgui` modules; report with `log_info`.
 
 **Example — ticket row (log description snippet):**
 
 ```lua
-function preview_description(ticket)
+function preview_description(id)
+    local ticket, err = smatchet.get_ticket(id)
+    if not ticket then
+        log_info(id .. ": " .. err)
+        return
+    end
     local desc = ticket:get_field("description") or ""
     if #desc > 200 then
         desc = desc:sub(1, 200) .. "..."

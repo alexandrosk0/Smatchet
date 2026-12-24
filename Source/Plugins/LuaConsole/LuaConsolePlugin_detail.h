@@ -233,11 +233,13 @@ struct ScriptSyncRequest {
     std::string SwitchTo;                 ///< SwitchScript only
     std::vector<std::string> SelectedIds; ///< RunOnSelection only
     PendingActionTarget Target;           ///< RunOnSelection only: the pane SelectedIds came from
+    std::string FileBytes;                ///< RunHooks only, filled in afterwards: what the file holds now
 };
 
 struct ScriptSyncResult {
     lua_console_detail::ScriptSyncStep Step = lua_console_detail::ScriptSyncStep::Refuse;
     std::string DiskText;        ///< TakeDisk only
     std::string DiskFingerprint; ///< of the bytes the file holds now; empty when unknown
+    std::string FileBytes;       ///< those bytes, for ScriptFollowUp::RunHooks only
     std::string Error;           ///< Refuse only
 };

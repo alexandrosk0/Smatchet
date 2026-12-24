@@ -5,7 +5,10 @@
 
 #include "AppController.h"
 #include "ILuaBindingHost.h"
+#include "Lua/LuaRunTarget.h"
 #include "Logger.h"
+#include "SmatchetFieldIconRender.h"
+#include "TrackerFieldSchema.h"
 #include "Ui/SmatchetToast.h"
 #include "SmatchetUiSession.h"
 
@@ -19,9 +22,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <functional>
+#include <future>
 #include <iterator>
 #include <memory>
 #include <string>
@@ -375,6 +382,11 @@ void RegisterCellCallbackInvalidatesCache(ImGuiTestEngine* engine) {
                     log_info('ui_test cell clicked ' .. ticket_id .. '/' .. field_id)
                     ui.invalidate_field_cache()
                 end)
+                draw:progress_bar(0.5) -- sizes and alpha may be left out
+                draw:image('no_such_icon.png')
+                draw:dummy(10)
+                draw:push_color(0, 1, 0, 0)
+                draw:pop_color()
                 for i = 1, 40 do
                     draw:text('a line long enough to live on the heap, number ' .. i)
                 end
@@ -430,7 +442,7 @@ void RegisterReplayedToolsStayOut(ImGuiTestEngine* engine) {
         job.Write("log_info('ui_test tool job done')");
         IM_CHECK(app->ApproveLuaScript(kSetup).has_value());
         IM_CHECK(app->ApproveLuaScript(kJob).has_value());
-        app->RunLuaSetupScript(kSetup);
+        IM_CHECK(app->RunLuaSetupScript(kSetup).has_value());
 
         // The job runs the setup script again on its own Lua state, which is gone when the job ends.
         const std::shared_ptr<std::atomic<int>> done = CountLogLines(*app, "ui_test tool job done");
@@ -474,6 +486,20 @@ void RegisterGlobalActionCommand(ImGuiTestEngine* engine) {
     };
 }
 
+void RegisterDrawOnlyInAFrame(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "LuaScripting", "ImGuiCallsOffTheUiThreadAreRefused");
+    t->TestFunc = [](ImGuiTestContext*) { // runs on the test engine's own thread, as an action runs on a worker
+        AppController* app = SmatchetActiveUiTestAppController();
+        IM_CHECK(app != nullptr);
+        for (const char* call : {"text, 'x'", "text_unformatted, 'x'", "image, 'x.png', 1, 1", "same_line", "separator",
+                                 "progress_bar, 0.5, 10, 10", "get_content_region_avail", "button, 'x'"}) {
+            IM_CHECK_NO_RET(
+                RunLua(*app, std::string("local ok, err = pcall(imgui.") + call +
+                                 ") assert(not ok and tostring(err):find('while the window', 1, true), err)"));
+        }
+    };
+}
+
 struct CreateVars {
     bool Ran = false;
     bool Refused = false;
@@ -511,6 +537,53 @@ void RegisterSandboxHasItsOwnGlobals(ImGuiTestEngine* engine) {
     };
 }
 
+void RegisterCutOffLetterIsDrawn(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "LuaScripting", "ACutOffLetterDoesNotReadPastItsLine");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        IM_CHECK(app != nullptr);
+        const ScopedScriptFile file(*app, kScript);
+        file.Write("return 1 --\xFC"); // announces six bytes and has one; the memory check is the sanitizer build's
+        ScriptingWindow window(ctx);
+        IM_CHECK(window.Live());
+        window.Open(kScript);
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(window.Text() == "return 1 --\xFC");
+        ctx->KeyPress(ImGuiKey_End); // the text position after that letter is the end of the line
+        ctx->KeyChars("ab");
+        ctx->KeyPress(ImGuiKey_Backspace);
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(window.Text() == "return 1 --\xFC"
+                                         "a");
+    };
+}
+
+int g_iconLoads = 0;
+
+void CountIconLoad(std::function<void()> /*task*/) { ++g_iconLoads; }
+
+void RegisterIconMapStaysLocal(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "LuaScripting", "IconMapNeverOpensANetworkPath");
+    t->TestFunc = [](ImGuiTestContext*) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        IM_CHECK(app != nullptr);
+        IM_CHECK(RunLua(*app, "register_field_icon_map('ui_test_icon', {high = '//ui-test.invalid/share/x.png', "
+                              "low = '\\\\\\\\ui-test.invalid\\\\share\\\\x.png', out = '/ui_test_outside/x.png'})"));
+        TrackerField field;
+        field.Id = "ui_test_icon";
+        g_iconLoads = 0;
+        SmatchetFieldIconRender::SetIconTaskLauncherForTest(&CountIconLoad);
+        for (const char* value : {"high", "low", "out"}) {
+            SmatchetLoadedIconTexture icon;
+            std::string error;
+            IM_CHECK_NO_RET(!SmatchetFieldIconRender::TryGetInlineFieldIconTexture(*app, field, value, icon, error));
+        }
+        SmatchetFieldIconRender::SetIconTaskLauncherForTest(nullptr);
+        IM_CHECK_EQ_NO_RET(g_iconLoads, 0); // refused before anything would open the file
+        IM_CHECK_NO_RET(RunLua(*app, "unregister_field_icon_map('ui_test_icon')"));
+    };
+}
+
 /// The driver adds an action to the setup script before the app starts (UI_TEST_STARTUP_ACTION names it).
 void RegisterStartupActionIsACommand(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "LuaScripting", "StartupActionIsACommand");
@@ -542,6 +615,175 @@ void RegisterStartupActionIsACommand(ImGuiTestEngine* engine) {
     };
 }
 
+/// Approves a script at its present content and runs it as a setup script.
+VoidResult ApproveAndSetUp(AppController& app, const char* name) {
+    const VoidResult approved = app.ApproveLuaScript(name);
+    return approved.has_value() ? app.RunLuaSetupScript(name) : approved;
+}
+
+bool HasAction(const AppController& app, const char* name) {
+    const std::vector<std::string> actions = app.GetLuaGlobalActionNames();
+    return std::find(actions.begin(), actions.end(), name) != actions.end();
+}
+
+bool HasTool(AppController& app, const char* name) {
+    const std::vector<smatchet::lua::McpToolDefinition> tools = app.GetLuaBindingHost()->GetLuaMcpTools();
+    return std::any_of(tools.begin(), tools.end(),
+                       [name](const smatchet::lua::McpToolDefinition& d) { return d.name == name; });
+}
+
+void RegisterReloadDropsRemoved(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "LuaScripting", "ReloadDropsWhatTheScriptNoLongerRegisters");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        IM_CHECK(app != nullptr);
+        IM_CHECK(app->GetLuaBindingHost() != nullptr);
+        const char* const kSetup = "smatchet_ui_test_reload_setup.lua";
+        const ScopedScriptFile setup(*app, kSetup);
+        setup.Write("ui.register_global_action('ui_test keep', 'a')\n"
+                    "ui.register_global_action('ui_test gone', 'b')\n"
+                    "ui.register_window('ui_test gone window', function(draw) draw:text('x') end)\n"
+                    "mcp.register_tool({name = 'ui_test_gone', description = 'x'}, function() return 'ok' end)");
+        IM_CHECK(ApproveAndSetUp(*app, kSetup).has_value());
+        IM_CHECK(HasAction(*app, "ui_test gone") && HasTool(*app, "ui_test_gone"));
+        IM_CHECK(YieldUntil(ctx, [] { return ActiveWindowNamed("ui_test gone window") != nullptr; }));
+
+        // Fails after its first line: what the last good run set up stays.
+        setup.Write("ui.register_global_action('ui_test keep', 'a')\nerror('ui_test boom')");
+        const VoidResult failed = ApproveAndSetUp(*app, kSetup);
+        IM_CHECK(!failed.has_value());
+        IM_CHECK_NO_RET(failed.error().find("ui_test boom") != std::string::npos);
+        IM_CHECK_NO_RET(HasAction(*app, "ui_test gone") && HasTool(*app, "ui_test_gone"));
+
+        setup.Write("ui.register_global_action('ui_test keep', 'a')");
+        IM_CHECK(ApproveAndSetUp(*app, kSetup).has_value());
+        IM_CHECK_NO_RET(HasAction(*app, "ui_test keep"));
+        IM_CHECK_NO_RET(!HasAction(*app, "ui_test gone") && !HasTool(*app, "ui_test_gone"));
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return ActiveWindowNamed("ui_test gone window") == nullptr; }));
+
+        setup.Write("return 1");
+        IM_CHECK(ApproveAndSetUp(*app, kSetup).has_value());
+        IM_CHECK_NO_RET(!HasAction(*app, "ui_test keep"));
+        (void)app->RevokeLuaScript(kSetup);
+        app->ConsumeScriptingWindowRequest();
+    };
+}
+
+/// Puts the setup script of the app back in force. Declare it before the ScopedScriptFile that restores the file.
+class HooksRunAgain {
+  public:
+    explicit HooksRunAgain(AppController& app) : app_(app) {}
+    ~HooksRunAgain() {
+        (void)ApproveAndSetUp(app_, "SmatchetHooks.lua");
+        app_.ConsumeScriptingWindowRequest();
+    }
+    HooksRunAgain(const HooksRunAgain&) = delete;
+    HooksRunAgain& operator=(const HooksRunAgain&) = delete;
+
+  private:
+    AppController& app_;
+};
+
+/// A command that goes to the UI thread, which waits for this one: frames must run meanwhile.
+smatchet::cmd::CommandResult DispatchWhileFramesRun(ImGuiTestContext* ctx, AppController& app, const char* name,
+                                                    const nlohmann::json& args) {
+    std::future<smatchet::cmd::CommandResult> answer = std::async(std::launch::async, [&app, name, &args] {
+        smatchet::cmd::CommandContext palette;
+        palette.Source = smatchet::cmd::CommandSource::Palette;
+        return app.Commands().Dispatch(name, args, palette);
+    });
+    while (answer.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
+        ctx->Yield();
+    }
+    return answer.get();
+}
+
+void RegisterHooksErrorShown(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "LuaScripting", "HooksRunSaysWhenTheScriptFailed");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        IM_CHECK(app != nullptr);
+        const HooksRunAgain restore(*app);
+        const ScopedScriptFile hooks(*app, "SmatchetHooks.lua");
+        hooks.Write("error('ui_test hooks boom')");
+        IM_CHECK(app->ApproveLuaScript("SmatchetHooks.lua").has_value());
+        ScriptingWindow window(ctx);
+        IM_CHECK(window.Live());
+        window.Open("SmatchetHooks.lua");
+        window.Click("Run");
+        IM_CHECK_NO_RET(g_ui.gridEditError.find("ui_test hooks boom") != std::string::npos);
+        IM_CHECK_STR_EQ_NO_RET(g_ui.gridEditSuccess.c_str(), "");
+
+        const smatchet::cmd::CommandResult reload =
+            DispatchWhileFramesRun(ctx, *app, "automation.reload-hooks", nlohmann::json::object());
+        IM_CHECK_NO_RET(!reload.Ok && reload.Error.Message.find("ui_test hooks boom") != std::string::npos);
+        window.Open(kScript);
+    };
+}
+
+void RegisterRunKeepsItsPane(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "LuaScripting", "ARunStaysWithThePaneItStartedFrom");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        IM_CHECK(app != nullptr);
+        const PendingActionTarget start = app->LatchPendingActionTarget();
+        if (start.Backend == nullptr || app->GetActiveTicketsSnapshot()->empty()) {
+            ctx->LogInfo("SKIP: needs the fixture's loaded tickets");
+            return;
+        }
+        {
+            // With its own pane focused, a create from a worker goes through the UI thread and gets an answer.
+            const ScopedScriptFile job(*app, kScript);
+            job.Write("local r = smatchet.create_issue({summary = 'ui_test create from a job', offline = true})\n"
+                      "log_info('ui_test create answered ' .. tostring(r ~= nil and (r.ok or #r.error > 0)))");
+            IM_CHECK(app->ApproveLuaScript(kScript).has_value());
+            const std::shared_ptr<std::atomic<int>> answered = CountLogLines(*app, "ui_test create answered true");
+            app->RunFlatScriptAsync(kScript);
+            IM_CHECK_NO_RET(YieldUntil(ctx, [&answered] { return answered->load() == 1; }));
+            std::vector<std::int64_t> queued;
+            for (const PendingCreate& row : app->GetPendingCreates()) {
+                if (row.Payload.find("ui_test create from a job") != std::string::npos) {
+                    queued.push_back(row.Id);
+                }
+            }
+            app->DeletePendingCreates(queued);
+        }
+        const std::string mainPane = g_ui.focusedPaneId;
+        IM_CHECK(DispatchWhileFramesRun(ctx, *app, "pane.duplicate", nlohmann::json::object()).Ok);
+        IM_CHECK(YieldUntil(ctx, [app, &start] { return app->LatchPendingActionTarget().PaneId != start.PaneId; }));
+        const std::string other = g_ui.focusedPaneId;
+        {
+            const LuaRunTargetScope run(start);
+            const std::vector<CachedTicket> tickets = app->LuaGetActiveTicketsBind();
+            IM_CHECK_NO_RET(!tickets.empty());
+            IM_CHECK_NO_RET(!tickets.empty() && tickets.front().EditTarget.PaneId == start.PaneId);
+            // Another pane is focused now, so a create would go to that pane's tracker.
+            IM_CHECK_NO_RET(RunLua(*app, "local r, e = smatchet.create_issue({summary = 'x', offline = true})\n"
+                                         "assert(r == nil and e:find('no longer the focused'), tostring(e))"));
+            // A job that this run starts belongs to the same pane, although it runs later and on a worker.
+            const ScopedScriptFile job(*app, kScript);
+            job.Write("local r, e = smatchet.create_issue({summary = 'x', offline = true})\n"
+                      "log_info('ui_test job pane ' .. tostring(r == nil and e:find('no longer the focused') ~= nil))");
+            IM_CHECK_NO_RET(app->ApproveLuaScript(kScript).has_value());
+            const std::shared_ptr<std::atomic<int>> kept = CountLogLines(*app, "ui_test job pane true");
+            app->RunFlatScriptAsync(kScript);
+            IM_CHECK_NO_RET(YieldUntil(ctx, [&kept] { return kept->load() == 1; }));
+        }
+        {
+            PendingActionTarget gone = start;
+            ++gone.BackendGeneration; // the pane has switched tracker since
+            const LuaRunTargetScope run(gone);
+            IM_CHECK_NO_RET(app->LuaGetActiveTicketsBind().empty());
+            IM_CHECK_NO_RET(RunLua(*app, "local r, e = smatchet.create_issue({summary = 'x', offline = true})\n"
+                                         "assert(r == nil and e:find('switched tracker'), tostring(e))"));
+        }
+        nlohmann::json close = nlohmann::json::object();
+        close["id"] = other;
+        IM_CHECK_NO_RET(DispatchWhileFramesRun(ctx, *app, "pane.close", close).Ok);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&mainPane] { return g_ui.focusedPaneId == mainPane; }));
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterLuaScriptingTests(ImGuiTestEngine* engine) {
@@ -554,9 +796,15 @@ extern "C" void SmatchetRegisterLuaScriptingTests(ImGuiTestEngine* engine) {
     RegisterSnippetToolsStayOut(engine);
     RegisterReplayedToolsStayOut(engine);
     RegisterGlobalActionCommand(engine);
+    RegisterDrawOnlyInAFrame(engine);
     RegisterCreateRefusedHere(engine);
     RegisterSandboxHasItsOwnGlobals(engine);
+    RegisterIconMapStaysLocal(engine);
+    RegisterCutOffLetterIsDrawn(engine);
     RegisterStartupActionIsACommand(engine);
+    RegisterReloadDropsRemoved(engine);
+    RegisterHooksErrorShown(engine);
+    RegisterRunKeepsItsPane(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS && SMATCHET_WITH_LUA_AUTOMATION

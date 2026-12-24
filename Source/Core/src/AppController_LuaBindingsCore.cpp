@@ -29,9 +29,10 @@
 #include "ConfigManager.h"
 #include "FieldEditAuditSource.h"
 #include "Logger.h"
+#include "Lua/LuaText.h"
 #include "Lua/LuaHookGuard.h"
-#include "StringUtil.h"
 #include "Lua/LuaOsTime.h"
+#include "StringUtil.h"
 
 #include <algorithm>
 #include <cctype>
@@ -103,8 +104,8 @@ static bool IsOfflineCreate(const sol::table& spec) {
     return false;
 }
 
-// Why create_issue cannot run with `spec`, or empty. The type is checked here because sol2 checks the arguments of a
-// call only in unoptimised builds.
+// Why create_issue cannot run with `spec`, or empty. The type is checked here because sol2 accepts a C++ object
+// where a table is expected.
 static std::string RefuseCreateIssue(const ILuaBindingHost& host, const sol::object& spec) {
     if (spec.get_type() != sol::type::table) {
         return "create_issue needs a table";
@@ -113,7 +114,8 @@ static std::string RefuseCreateIssue(const ILuaBindingHost& host, const sol::obj
 }
 
 std::tuple<bool, std::string> TicketSetFieldGlue(sol::this_state L, CachedTicket& t, const std::string& fieldId,
-                                                 const std::string& val) {
+                                                 const smatchet::lua::LuaText& value) {
+    const std::string& val = value.Value;
     ILuaBindingHost* host = ResolveHost(L);
     if (!host) {
         return {false, "AppController not available for Ticket:set_field"};
@@ -153,10 +155,10 @@ std::tuple<bool, std::string> TicketTransitionGlue(sol::this_state L, CachedTick
     return FieldEditLuaResult(host->SubmitFieldEditOrQueue(t.EditTarget, t.id, statusField, {statusName}));
 }
 
-void LuaLogInfoGlue(sol::this_state L, std::string msg) {
+void LuaLogInfoGlue(sol::this_state L, smatchet::lua::LuaText msg) {
     ILuaBindingHost* host = ResolveHost(L);
     if (host)
-        host->LuaLogInfoBind(std::move(msg));
+        host->LuaLogInfoBind(std::move(msg.Value));
 }
 
 std::tuple<sol::object, std::string> LuaGetTicketGlue(sol::this_state L, const std::string& issueId) {

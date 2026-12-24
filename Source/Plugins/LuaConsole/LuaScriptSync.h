@@ -102,10 +102,14 @@ inline ScriptSyncResult SyncScriptFile(const ScriptSyncRequest& request) {
     } else if (result.Step == ScriptSyncStep::Write) {
         if (WriteScriptFile(request.Path, body)) {
             result.DiskFingerprint = smatchet::lua_consent::FingerprintLuaScript(body);
+            bytes = body;
         } else {
             result.Step = ScriptSyncStep::Refuse;
             result.Error = "Could not write the script (disk full or no write access): " + request.Name;
         }
+    }
+    if (request.Then == ScriptFollowUp::RunHooks) {
+        result.FileBytes = std::move(bytes); // the run needs no second read on the UI thread
     }
     return result;
 }

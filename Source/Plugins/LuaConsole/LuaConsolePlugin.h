@@ -6,6 +6,7 @@
 #include "LuaConsolePlugin_detail.h"
 #include "TextEditor.h"
 #include <future>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -24,7 +25,7 @@ class LuaConsolePlugin : public IPlugin {
     void OnDraw(AppController& app) override;
 
   private:
-    LuaConsole console_;
+    const std::shared_ptr<LuaConsole> console_ = std::make_shared<LuaConsole>();
     TextEditor luaEditor_;
     /// Suggestion popup (audit #105): open/close state, the rows drawn this frame, and whether the ImGui
     /// popup was up last frame (so a click elsewhere that closed it is not undone by reopening it).
@@ -36,6 +37,11 @@ class LuaConsolePlugin : public IPlugin {
     bool luaLangReady_ = false;
 
     std::vector<std::string> scriptList_;
+    /// The folder scan (Pillar 2: a folder on a network share can take seconds). One at a time; a rescan asked for
+    /// meanwhile starts when it lands.
+    std::future<std::vector<std::string>> scriptScanFuture_;
+    bool scriptScanInFlight_ = false;
+    bool scriptScanQueued_ = false;
     /// Identity of the selected script (its list name/path). Source of truth for
     /// the selection so a background re-sort of `scriptList_` can never retarget
     /// a save at an unrelated file (DR11). The combo re-derives its display index
@@ -106,7 +112,7 @@ class LuaConsolePlugin : public IPlugin {
     bool onToolsTabLastFrame_ = false;
     /// Avoid ListLuaScriptFiles/directory_iterator every frame (Windows can fault under heavy enumeration).
     bool onScriptsTabLastFrame_ = false;
-    /// ImGui::GetTime() of last directory scan; used to cap refresh rate if tab visibility flickers.
+    /// ImGui::GetTime() when the last directory scan started; used to cap refresh rate if tab visibility flickers.
     double lastScriptListRefreshImGuiTime_ = -1.0e30;
     bool runInBackground_ = false;
 
@@ -123,7 +129,11 @@ class LuaConsolePlugin : public IPlugin {
     int earlyScriptLoadRetryFramesLeft_ = 0;
 
     void EnsureLuaLanguageDef();
+    /// Starts a scan of the Scripts folder on a worker, at most every 0.35 s unless `forceRescan`.
     void RefreshScriptList(const AppController& app, bool forceRescan = false);
+    /// Per-frame non-blocking poll of that scan.
+    void PollScriptScan(const AppController& app);
+    void ApplyScriptList(std::vector<std::string> found);
     /// Reconcile `selectedScriptName_` with the current `scriptList_`; the rules are in
     /// lua_console_detail::SelectionAfterScan. Never moves a save to an unrelated file (DR11).
     void SyncSelectionToList();

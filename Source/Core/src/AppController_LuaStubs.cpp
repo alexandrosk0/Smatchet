@@ -15,12 +15,16 @@
 
 void AppController::InitLua() {}
 
-// `ListLuaScriptFiles` is defined unconditionally (AppController_LuaScriptFiles.cpp delegates to
-// LuaScriptLibraryService.cpp); do NOT redeclare it
-// here or the linker reports a multiple-definition error in the no-Lua build (pre-existing
-// quirk; the Scripts/ enumeration does not actually depend on Lua being compiled in).
+// The script-file functions in AppController_LuaScriptFiles.cpp are defined in every build; do NOT stub them here, or
+// the linker reports a multiple-definition error in the no-Lua build.
 
-void AppController::RunLuaSetupScript(const std::string& /*scriptPath*/) {}
+VoidResult AppController::RunLuaSetupScript(const std::string& /*scriptPath*/) {
+    return VoidResult::Err("Lua automation disabled");
+}
+
+VoidResult AppController::RunLuaSetupBytes(const std::string& /*scriptName*/, const std::string& /*bytes*/) {
+    return VoidResult::Err("Lua automation disabled");
+}
 
 void AppController::RunApprovedLuaSetupScript(const std::string& /*scriptName*/, const std::string& /*resolvedPath*/,
                                               const std::string& /*bytes*/,

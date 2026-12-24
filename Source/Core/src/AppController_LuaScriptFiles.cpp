@@ -28,8 +28,6 @@ std::string AppController::ResolveLuaScriptPath(const std::string& filename) con
 
 bool AppController::HasLuaScriptsDirectory() const { return luaScriptLibrary().HasLuaScriptsDirectory(); }
 
-std::vector<std::string> AppController::ListLuaScriptFiles() const { return luaScriptLibrary().ListLuaScriptFiles(); }
-
 std::string AppController::GetAutomationScriptContent() { return luaScriptLibrary().GetAutomationScriptContent(); }
 
 bool AppController::SaveAutomationScriptContent(const std::string& content, std::string& outError) {

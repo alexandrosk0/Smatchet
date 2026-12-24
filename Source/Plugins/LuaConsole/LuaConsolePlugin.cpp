@@ -5,6 +5,7 @@
 #include "ConfigManager.h"
 #include "ConfigSaveWorker.h"
 #include "LuaScriptConsent.h"
+#include "LuaScriptLibraryService.h"
 #include "LuaScriptSync.h"
 #include "Logger.h"
 #include "SmatchetDockNodeIds.h"
@@ -24,6 +25,7 @@
 #include <algorithm>
 #include <cctype>
 #include <iterator>
+#include <memory>
 #include <chrono>
 #include <cmath>
 #include <fstream>
@@ -126,8 +128,6 @@ void RepairLuaWindowLayout(UiDrawSession& d) {
     ImGui::SetWindowSize(size, ImGuiCond_Always);
 }
 
-void ReloadSmatchetHooksSetupScript(AppController& app) { app.RunLuaSetupScript("SmatchetHooks.lua"); }
-
 static std::vector<std::string> BuildAutocompleteCandidates(const std::vector<std::string>& scriptNames) {
     std::vector<std::string> out;
     const TextEditor::LanguageDefinition& def = TextEditor::LanguageDefinition::Lua();
@@ -210,9 +210,41 @@ void LuaConsolePlugin::RefreshScriptList(const AppController& app, bool forceRes
             return;
         }
     }
+    if (scriptScanInFlight_) {
+        scriptScanQueued_ = scriptScanQueued_ || forceRescan;
+        return;
+    }
     lastScriptListRefreshImGuiTime_ = now;
+    const std::string root = app.LuaScriptsRootDirectory();
+    try {
+        // The task borrows nothing: the app can be gone before this plugin's destructor waits for it.
+        scriptScanFuture_ =
+            std::async(std::launch::async, [root]() { return LuaScriptLibraryService::ListLuaScriptFilesIn(root); });
+    } catch (const std::exception& ex) {
+        LOG_WARN("Lua script folder scan could not start: %s", ex.what()); // the next one is due soon
+        return;
+    }
+    scriptScanInFlight_ = true;
+}
 
-    scriptList_ = app.ListLuaScriptFiles();
+void LuaConsolePlugin::PollScriptScan(const AppController& app) {
+    if (!scriptScanInFlight_ || scriptScanFuture_.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
+        return;
+    }
+    scriptScanInFlight_ = false;
+    try {
+        ApplyScriptList(scriptScanFuture_.get());
+    } catch (const std::exception& ex) {
+        LOG_WARN("Lua script folder scan failed: %s", ex.what()); // keep the list it would have replaced
+    }
+    if (scriptScanQueued_) {
+        scriptScanQueued_ = false;
+        RefreshScriptList(app, true);
+    }
+}
+
+void LuaConsolePlugin::ApplyScriptList(std::vector<std::string> found) {
+    scriptList_ = std::move(found);
     static const char* kEnsure[] = {"Automation.lua", "SmatchetHooks.lua", kRunLua};
     for (const char* n : kEnsure) {
         const std::string name(n);
@@ -474,6 +506,7 @@ void LuaConsolePlugin::PollScriptSync(AppController& app) {
     }
     ScriptSyncRequest request = std::move(syncRequest_);
     syncRequest_ = ScriptSyncRequest();
+    request.FileBytes = std::move(result.FileBytes);
     if (ApplyScriptSync(request, result)) {
         FinishScriptSync(app, request);
     }
@@ -531,13 +564,16 @@ void LuaConsolePlugin::FinishScriptSync(AppController& app, ScriptSyncRequest& r
         g_ui.gridEditError.clear();
         break;
     case ScriptFollowUp::RunHooks: {
-        LOG_TRACE("LuaConsole: reloading SmatchetHooks.lua from disk");
-        ReloadSmatchetHooksSetupScript(app);
+        LOG_TRACE("LuaConsole: reloading SmatchetHooks.lua");
+        const VoidResult ran = app.RunLuaSetupBytes(request.Name, request.FileBytes);
         // An edited hooks file is new content: the consent gate holds it back as pending
         // (quietly, with an Approve row above) instead of running it. Say so, not "reloaded".
         const std::vector<std::string> pending = app.PendingLuaScriptApprovals();
         if (std::find(pending.begin(), pending.end(), request.Name) != pending.end()) {
             g_ui.gridEditError = request.Name + " is waiting for your approval (Approve and run, above).";
+        } else if (!ran.has_value()) {
+            g_ui.gridEditError = "Lua: " + ran.error();
+            ApplyErrorMarkersFromMessage(ran.error());
         } else {
             g_ui.gridEditSuccess = "Hooks reloaded";
         }
@@ -554,7 +590,7 @@ void LuaConsolePlugin::FinishScriptSync(AppController& app, ScriptSyncRequest& r
         break;
     }
     case ScriptFollowUp::RunInBackground:
-        console_.AddLog("[RUN] Submitting " + request.Name + " for background execution...");
+        console_->AddLog("[RUN] Submitting " + request.Name + " for background execution...");
         app.RunFlatScriptAsync(request.Name);
         g_ui.gridEditSuccess = "Submitted background job for " + request.Name;
         break;
@@ -574,18 +610,18 @@ void LuaConsolePlugin::FinishScriptSync(AppController& app, ScriptSyncRequest& r
 void LuaConsolePlugin::RunScriptHere(AppController& app, const ScriptSyncRequest& request) {
     std::string err;
     std::string summary;
-    console_.AddLog("[RUN] Executing " + request.Name + " on main thread...");
+    console_->AddLog("[RUN] Executing " + request.Name + " on main thread...");
     if (!app.ExecuteLuaConsoleSnippet(request.EditorText, err, summary)) {
-        console_.AddLog(std::string("[ERROR] ") + err);
+        console_->AddLog(std::string("[ERROR] ") + err);
         g_ui.gridEditError = "Lua: " + err;
         ApplyErrorMarkersFromMessage(err);
         return;
     }
     g_ui.gridEditSuccess = request.Name + " run finished";
     if (!summary.empty()) {
-        console_.AddLog(std::string("[RETURN] ") + summary);
+        console_->AddLog(std::string("[RETURN] ") + summary);
     } else {
-        console_.AddLog("[RUN] Finished (no return value).");
+        console_->AddLog("[RUN] Finished (no return value).");
     }
 }
 
@@ -753,6 +789,9 @@ void LuaConsolePlugin::DrawAutocompletePopup() {
 }
 
 LuaConsolePlugin::~LuaConsolePlugin() {
+    if (scriptScanFuture_.valid() && scriptScanFuture_.wait_for(std::chrono::seconds(2)) != std::future_status::ready) {
+        LOG_WARN("LuaConsole: script folder scan still running at plugin teardown; blocking until it completes");
+    }
     if (syncFuture_.valid() && syncFuture_.wait_for(std::chrono::seconds(2)) != std::future_status::ready) {
         LOG_WARN("LuaConsole: script save still running at plugin teardown; blocking until it completes");
     }
@@ -803,9 +842,11 @@ void LuaConsolePlugin::RetryEarlyScriptLoadIfNeeded(AppController& app) {
 
 void LuaConsolePlugin::OnEarlyInit(AppController& app) {
     EnsureLuaLanguageDef();
-    app.AddAutomationLogSink([this](const std::string& msg) { console_.AddLog(std::string("[LUA] ") + msg); });
+    // The sinks own a share of the console: a script on a worker can still report while this plugin goes away.
+    const std::shared_ptr<LuaConsole> console = console_;
+    app.AddAutomationLogSink([console](const std::string& msg) { console->AddLog("[LUA] " + msg); });
     // Dedicated error sink: adds to the persistent error panel and auto-scrolls.
-    app.AddAutomationErrorSink([this](const std::string& msg) { console_.AddError(msg); });
+    app.AddAutomationErrorSink([console](const std::string& msg) { console->AddError(msg); });
     const std::string autoPath = app.ResolveLuaScriptPath("Automation.lua");
     const std::string hooksPath = app.ResolveLuaScriptPath("SmatchetHooks.lua");
     const auto fileReadable = [](const std::string& p) -> bool {
@@ -822,6 +863,7 @@ void LuaConsolePlugin::OnEarlyInit(AppController& app) {
     LOG_INFO("LuaConsolePlugin: SmatchetHooks.lua resolved=\"%s\" readable=%s", hooksPath.c_str(),
              fileReadable(hooksPath) ? "yes" : "no");
 
+    ApplyScriptList({}); // the default names, until the scan lands
     RefreshScriptList(app, true);
     selectedScriptName_ = "Automation.lua";
     SyncSelectionToList();
@@ -1261,7 +1303,7 @@ void LuaConsolePlugin::DrawSplitterAndConsole(DrawCtx& ctx) {
     const float logChildH = ImGui::GetContentRegionAvail().y;
     ImGui::BeginChild("##console_area", ImVec2(-1, logChildH),
                       ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding);
-    console_.DrawPanelContents(true, -1.0f, true, false);
+    console_->DrawPanelContents();
     ImGui::EndChild();
     ImGui::PopStyleColor();
 }
@@ -1271,6 +1313,7 @@ void LuaConsolePlugin::OnDraw(AppController& app) {
     // Scripting window was closed) must still be able to land — as must the retry of an early
     // init that ran before the scripts directory existed (#2144).
     RetryEarlyScriptLoadIfNeeded(app);
+    PollScriptScan(app);
     PollScriptLoad(app);
     PollScriptSync(app);
 

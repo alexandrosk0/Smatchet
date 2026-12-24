@@ -398,7 +398,11 @@ struct FakeAutomation : IAppAutomation {
         LastProcessAll = processAll;
     }
     void RunFlatScriptAsync(const std::string& scriptPath) override { LastFlatScript = scriptPath; }
-    void RunLuaSetupScript(const std::string& scriptPath) override { LastSetupScript = scriptPath; }
+    VoidResult RunLuaSetupScript(const std::string& scriptPath) override {
+        LastSetupScript = scriptPath;
+        return SetupScriptError.empty() ? VoidOk() : VoidResult::Err(SetupScriptError);
+    }
+    std::string SetupScriptError;
     std::vector<std::string> GetLuaGlobalActionNames() const override { return {"alpha", "beta"}; }
     VoidResult ApproveLuaScript(const std::string& scriptName) override {
         LastApprovedScript = scriptName;
@@ -1701,6 +1705,12 @@ TEST_CASE("automation.* — id extraction shapes, empty-script guard, inline rel
         REQUIRE(r.Ok);
         CHECK((*r.Data)["reloaded"] == "SmatchetHooks.lua");
         CHECK(autom.LastSetupScript == "SmatchetHooks.lua");
+
+        autom.SetupScriptError = "line 3: boom";
+        const CommandResult failed = reg.Dispatch("automation.reload-hooks", {}, ctx);
+        CHECK_FALSE(failed.Ok);
+        CHECK(failed.Error.Message.find("line 3: boom") != std::string::npos);
+        autom.SetupScriptError.clear();
     }
     {
         const CommandResult r = reg.Dispatch("automation.list-globals", {}, ctx);
@@ -1721,6 +1731,15 @@ TEST_CASE("automation.* — id extraction shapes, empty-script guard, inline rel
         REQUIRE(rev.Ok);
         CHECK((*rev.Data)["revoked"] == "Hooks.lua");
         CHECK(autom.LastRevokedScript == "Hooks.lua");
+
+        // A script must not approve another one, nor itself after a rewrite; taking an approval back is harmless.
+        CommandContext fromLua = ctx;
+        fromLua.Source = CommandSource::Lua;
+        fromLua.ConfirmedDestructive = true;
+        autom.LastApprovedScript.clear();
+        CHECK_FALSE(reg.Dispatch("lua.approve-script", {{"script", "Hooks.lua"}}, fromLua).Ok);
+        CHECK(autom.LastApprovedScript.empty());
+        CHECK(reg.Dispatch("lua.revoke-script", {{"script", "Hooks.lua"}}, fromLua).Ok);
 
         const CommandResult empty = reg.Dispatch("lua.approve-script", {{"script", ""}}, ctx);
         REQUIRE_FALSE(empty.Ok);

@@ -101,37 +101,38 @@ smatchet::lua::ImCmd* LuaDrawList::LastInteractive() {
     return it == cmds_.rend() ? nullptr : &(*it);
 }
 
-void LuaDrawList::Text(std::string s) {
+void LuaDrawList::Text(smatchet::lua::LuaText s) {
     RequireActive("text");
-    TruncateInPlace(s, kRecorderStringCap);
+    TruncateInPlace(s.Value, kRecorderStringCap);
     smatchet::lua::ImCmd c;
     c.op = smatchet::lua::ImCmd::Op::Text;
-    c.str = std::move(s);
+    c.str = std::move(s.Value);
     cmds_.push_back(std::move(c));
 }
 
-void LuaDrawList::TextUnformatted(std::string s) {
+void LuaDrawList::TextUnformatted(smatchet::lua::LuaText s) {
     RequireActive("text_unformatted");
-    TruncateInPlace(s, kRecorderStringCap);
+    TruncateInPlace(s.Value, kRecorderStringCap);
     smatchet::lua::ImCmd c;
     c.op = smatchet::lua::ImCmd::Op::TextUnformatted;
-    c.str = std::move(s);
+    c.str = std::move(s.Value);
     cmds_.push_back(std::move(c));
 }
 
-void LuaDrawList::Image(std::string path, float w, float h) {
+void LuaDrawList::Image(std::string path, sol::optional<float> width, sol::optional<float> height) {
     RequireActive("image");
+    const float w = width.value_or(0.0f);
+    const float h = height.value_or(0.0f);
     if (path.empty())
         return;
     // SECURITY: a Lua-console script must not be able to drive an arbitrary outbound HTTP GET
     // (SSRF / exfil via crafted URL / tracking pixel). The replay path (DrawImagePathOrUrl ->
     // ResolveFieldIconAssetPath) passes http(s) URLs straight to the icon fetch, so explicitly
-    // refuse http(s) here at the binding boundary. Only non-http(s) local asset paths are allowed
-    // for imgui.image; internal field-icon-map / priority-icon URL fetches are unaffected (they
-    // never route through this Lua binding). Refusal is explicit + logged, not a silent drop.
+    // refuse http(s) here at the binding boundary, and network paths with it. Only local asset paths
+    // are allowed; the tracker's own priority-icon URLs and the icon maps of a setup script the
+    // user approved do not come through here. Refusal is explicit + logged, not a silent drop.
     if (!LuaImagePathPolicyPure::IsAllowedLuaImagePath(path.c_str())) {
-        LOG_WARN("Lua imgui.image: refused http(s) URL '%s' — only local asset paths are permitted from scripts.",
-                 path.c_str());
+        LOG_WARN("Lua draw:image: refused '%s'; a script may show only images from this computer.", path.c_str());
         return;
     }
     if (!IsFiniteF(w) || !IsFiniteF(h) || w < 0.0f || h < 0.0f || w > kRecorderSizeCap || h > kRecorderSizeCap)
@@ -144,8 +145,11 @@ void LuaDrawList::Image(std::string path, float w, float h) {
     cmds_.push_back(std::move(c));
 }
 
-void LuaDrawList::ProgressBar(float frac, float w, float h, sol::optional<std::string> overlay) {
+void LuaDrawList::ProgressBar(float frac, sol::optional<float> width, sol::optional<float> height,
+                              sol::optional<smatchet::lua::LuaText> overlay) {
     RequireActive("progress_bar");
+    const float w = width.value_or(0.0f);
+    const float h = height.value_or(0.0f);
     if (!IsFiniteF(frac))
         frac = 0.0f;
     frac = ClampFloat(frac, 0.0f, 1.0f);
@@ -162,7 +166,7 @@ void LuaDrawList::ProgressBar(float frac, float w, float h, sol::optional<std::s
     c.f2 = w;
     c.f3 = h;
     if (overlay) {
-        std::string ov = overlay.value();
+        std::string ov = std::move(overlay->Value);
         TruncateInPlace(ov, kRecorderStringCap);
         c.str = std::move(ov);
     }
@@ -187,8 +191,9 @@ void LuaDrawList::Separator() {
     cmds_.push_back(std::move(c));
 }
 
-void LuaDrawList::Dummy(float w, float h) {
+void LuaDrawList::Dummy(float w, sol::optional<float> height) {
     RequireActive("dummy");
+    const float h = height.value_or(0.0f);
     if (!IsFiniteF(w) || !IsFiniteF(h) || w < 0.0f || h < 0.0f || w > kRecorderSizeCap || h > kRecorderSizeCap)
         return;
     smatchet::lua::ImCmd c;
@@ -198,8 +203,9 @@ void LuaDrawList::Dummy(float w, float h) {
     cmds_.push_back(std::move(c));
 }
 
-void LuaDrawList::PushColor(int idx, float r, float g, float b, float a) {
+void LuaDrawList::PushColor(int idx, float r, float g, float b, sol::optional<float> alpha) {
     RequireActive("push_color");
+    const float a = alpha.value_or(1.0f);
     if (idx < 0 || idx >= ImGuiCol_COUNT)
         return;
     smatchet::lua::ImCmd c;
@@ -222,12 +228,12 @@ void LuaDrawList::PopColor(sol::optional<int> count) {
     cmds_.push_back(std::move(c));
 }
 
-void LuaDrawList::SetTooltip(std::string s) {
+void LuaDrawList::SetTooltip(smatchet::lua::LuaText s) {
     RequireActive("set_tooltip");
-    TruncateInPlace(s, kRecorderStringCap);
+    TruncateInPlace(s.Value, kRecorderStringCap);
     smatchet::lua::ImCmd c;
     c.op = smatchet::lua::ImCmd::Op::SetTooltip;
-    c.str = std::move(s);
+    c.str = std::move(s.Value);
     cmds_.push_back(std::move(c));
 }
 
@@ -900,6 +906,8 @@ std::vector<smatchet::lua::McpToolDefinition> AppController::Impl::GetLuaMcpTool
 std::string AppController::ExecuteLuaMcpTool(const std::string& name, const std::string& paramsJson,
                                              std::string& outError) {
     outError.clear(); // deterministic success contract: never leak caller-provided prior error text
+    const PendingActionTarget runTarget = LatchPendingActionTarget();
+    const LuaRunTargetScope runTargetScope(runTarget);
     // Fast reject for genuinely-unknown names against the shared registry, before
     // paying fresh-state setup. (The MCP dispatcher already gates on GetLuaMcpTools,
     // so this is defensive.)
@@ -988,6 +996,8 @@ std::string AppController::ExecuteLuaMcpTool(const std::string& name, const std:
 std::string AppController::ExecuteLuaSnippetForMcp(const std::string& code, const nlohmann::json& args,
                                                    std::string& outError) {
     outError.clear(); // deterministic success contract: never leak caller-provided prior error text
+    const PendingActionTarget runTarget = LatchPendingActionTarget();
+    const LuaRunTargetScope runTargetScope(runTarget);
     if (code.empty()) {
         outError = "Missing snippet code";
         return "";
@@ -1111,6 +1121,8 @@ bool AppController::ExecuteLuaConsoleSnippet(const std::string& code, std::strin
 std::string AppController::ExecuteLuaScriptForMcp(const std::string& scriptName, const nlohmann::json& args,
                                                   std::string& outError) {
     outError.clear(); // deterministic success contract: never leak caller-provided prior error text
+    const PendingActionTarget runTarget = LatchPendingActionTarget();
+    const LuaRunTargetScope runTargetScope(runTarget);
     const std::string path = ResolveLuaScriptPath(scriptName);
     if (path.empty()) {
         outError = "Invalid script path";
@@ -1315,8 +1327,10 @@ void AppController::ExecuteLuaTicketAction(const std::string& name, const std::s
         return;
     }
     {
+        AutomationJob job{AutomationJob::Type::TicketAction, callbackFuncName, {}, issueId};
+        job.target = LuaRunTarget(*this);
         std::lock_guard<std::mutex> lock(impl_->automationJobMutex_);
-        impl_->automationJobs_.push_back({AutomationJob::Type::TicketAction, callbackFuncName, {}, issueId});
+        impl_->automationJobs_.push_back(std::move(job));
     }
     impl_->automationJobCv_.notify_one();
 }
@@ -1336,8 +1350,10 @@ void AppController::ExecuteLuaGlobalAction(const std::string& name) {
         return;
     }
     {
+        AutomationJob job{AutomationJob::Type::GlobalAction, callbackFuncName, {}, ""};
+        job.target = LuaRunTarget(*this);
         std::lock_guard<std::mutex> lock(impl_->automationJobMutex_);
-        impl_->automationJobs_.push_back({AutomationJob::Type::GlobalAction, callbackFuncName, {}, ""});
+        impl_->automationJobs_.push_back(std::move(job));
     }
     impl_->automationJobCv_.notify_one();
 }

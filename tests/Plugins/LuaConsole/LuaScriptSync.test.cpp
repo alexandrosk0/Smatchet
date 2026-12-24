@@ -89,6 +89,22 @@ TEST_CASE("Script sync shows a line that a lone carriage return would hide") {
     CHECK(result.DiskText == "-- tidy\nhidden()");
 }
 
+TEST_CASE("A hooks run gets the bytes the file holds, so nothing reads it again") {
+    const smatchet_tests::ScopedTempDir dir("smatchet_script_sync");
+    const std::string path = dir.File("SmatchetHooks.lua");
+    Put(path, "return 1\r\n");
+    ScriptSyncRequest request = Edited(path, "return 1\r\n", "return 1\n\n");
+    request.Then = ScriptFollowUp::RunHooks;
+    request.EditorHasEdits = false;
+    CHECK(SyncScriptFile(request).FileBytes == "return 1\r\n"); // unedited: the approved bytes, not the editor's
+
+    request.EditorHasEdits = true;
+    request.EditorText = "return 2";
+    CHECK(SyncScriptFile(request).FileBytes == "return 2");
+    request.Then = ScriptFollowUp::Save;
+    CHECK(SyncScriptFile(request).FileBytes.empty());
+}
+
 TEST_CASE("Only a script known to be absent counts as a new one") {
     const smatchet_tests::ScopedTempDir dir("smatchet_script_sync");
     std::string text;

@@ -293,7 +293,7 @@ TextEditor::Coordinates TextEditor::ScreenPosToCoordinates(const ImVec2& aPositi
                 char buf[7];
                 auto d = UTF8CharLength(line[columnIndex].mChar);
                 int i = 0;
-                while (i < 6 && d-- > 0)
+                while (i < 6 && d-- > 0 && columnIndex < (int)line.size())
                     buf[i++] = line[columnIndex++].mChar;
                 buf[i] = '\0';
                 columnWidth = ImGui::GetFont()->CalcTextSizeA(ImGui::GetFontSize(), FLT_MAX, -1.0f, buf).x;
@@ -425,7 +425,7 @@ int TextEditor::GetCharacterIndex(const Coordinates& aCoordinates) const {
             ++c;
         i += UTF8CharLength(line[i].mChar);
     }
-    return i;
+    return std::min(i, static_cast<int>(line.size())); // a cut-off UTF-8 sequence ends with its line
 }
 
 int TextEditor::GetCharacterColumn(int aLine, int aIndex) const {
@@ -965,7 +965,7 @@ void TextEditor::Render() {
                     i++;
                 } else {
                     auto l = UTF8CharLength(glyph.mChar);
-                    while (l-- > 0)
+                    while (l-- > 0 && i < static_cast<decltype(i)>(line.size())) // a cut-off sequence ends the line
                         mLineBuffer.push_back(line[i++].mChar);
                 }
                 ++columnNo;

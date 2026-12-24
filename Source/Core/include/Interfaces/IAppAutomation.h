@@ -22,7 +22,8 @@ class IAppAutomation {
     virtual void RunAutoScript(const std::string& scriptPath, const std::vector<std::string>& selectedIds,
                                bool processAll = false) = 0;
     virtual void RunFlatScriptAsync(const std::string& scriptPath) = 0;
-    virtual void RunLuaSetupScript(const std::string& scriptPath) = 0;
+    /// An error when the script did not run to its end, also when it waits for the user's approval.
+    virtual VoidResult RunLuaSetupScript(const std::string& scriptPath) = 0;
     virtual std::vector<std::string> GetLuaGlobalActionNames() const = 0;
 
     // First-run Lua script consent gate (LuaScriptConsent.h). Approve/revoke a Scripts/*.lua

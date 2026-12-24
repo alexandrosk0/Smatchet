@@ -15,7 +15,9 @@
 #include "AppControllerImpl.h"
 #include <nlohmann/json.hpp>
 #include "Json/LuaJsonConvert.h" // JsonToLua / LuaToJson — shared inline leaf
+#include "Lua/LuaText.h"
 #include "Lua/LuaHookGuard.h"
+#include "Lua/LuaRunTarget.h"
 #include <cmath>
 #include <stdexcept>
 #include <string>
@@ -68,6 +70,12 @@ struct LuaImmediateModeGuard {
     LuaImmediateModeGuard& operator=(const LuaImmediateModeGuard&) = delete;
 };
 
+/// The pane of the running script (Lua/LuaRunTarget.h), or the focused one when Lua runs outside a job or a call (a
+/// draw callback, the console, a setup script).
+inline PendingActionTarget LuaRunTarget(const AppController& app) {
+    return g_luaRunTarget != nullptr ? *g_luaRunTarget : app.LatchPendingActionTarget();
+}
+
 // RAII Lua instruction-count hook. Uniform count = 100000 per plan §LuaHookGuard (Q7).
 // The definition lives in Source/Core/include/Lua/LuaHookGuard.h so the timeout
 // regression guard (tests/Lua/LuaTimeout.test.cpp) links the real guard instead of a
@@ -86,16 +94,18 @@ class LuaDrawList {
     LuaDrawList(LuaDrawList&&) = delete;
     LuaDrawList& operator=(LuaDrawList&&) = delete;
 
-    void Text(std::string s);
-    void TextUnformatted(std::string s);
-    void Image(std::string path, float w, float h);
-    void ProgressBar(float frac, float w, float h, sol::optional<std::string> overlay);
+    // Sizes and the alpha may be left out: a size is then 0 and a colour is opaque.
+    void Text(smatchet::lua::LuaText s);
+    void TextUnformatted(smatchet::lua::LuaText s);
+    void Image(std::string path, sol::optional<float> width, sol::optional<float> height);
+    void ProgressBar(float frac, sol::optional<float> width, sol::optional<float> height,
+                     sol::optional<smatchet::lua::LuaText> overlay);
     void SameLine(sol::optional<float> offset, sol::optional<float> spacing);
     void Separator();
-    void Dummy(float w, float h);
-    void PushColor(int idx, float r, float g, float b, float a);
+    void Dummy(float w, sol::optional<float> height);
+    void PushColor(int idx, float r, float g, float b, sol::optional<float> alpha);
     void PopColor(sol::optional<int> count);
-    void SetTooltip(std::string s);
+    void SetTooltip(smatchet::lua::LuaText s);
     void Button(std::string label, sol::protected_function onClick);
     void InputText(std::string label, std::string initial, int maxLen, sol::protected_function onCommit);
     void OnDeactivated(sol::protected_function fn);
@@ -134,7 +144,7 @@ namespace smatchet_lua_init_detail {
 AppController::Impl* ResolveApp(sol::this_state L);
 void ImGuiSameLineGlue(sol::this_state L);
 void ImGuiSeparatorGlue(sol::this_state L);
-void ImGuiProgressBarGlue(sol::this_state L, float fraction, float width, float height);
+void ImGuiProgressBarGlue(sol::this_state L, float fraction, sol::optional<float> width, sol::optional<float> height);
 std::tuple<float, float> ImGuiGetContentRegionAvailGlue(sol::this_state L);
 bool ImGuiButtonGlue(sol::this_state L, const std::string& label);
 void LuaRegisterFieldDisplayCachedGlue(sol::this_state L, const std::string& fieldId, sol::function fn);
@@ -148,9 +158,9 @@ void LuaUiUnregisterWindowGlue(sol::this_state L, const std::string& name);
 void LuaRegisterFieldIconMapGlue(sol::this_state L, const std::string& fieldKey, sol::table map,
                                  sol::optional<bool> byName);
 void LuaUnregisterFieldIconMapGlue(sol::this_state L, const std::string& fieldKey, sol::optional<bool> byName);
-void LuaImGuiTextGlue(sol::this_state L, const std::string& s);
-void LuaImGuiTextUnformattedGlue(sol::this_state L, const std::string& s);
-bool LuaImGuiImageGlue(sol::this_state L, const std::string& path, float w, float h);
+void LuaImGuiTextGlue(sol::this_state L, const smatchet::lua::LuaText& s);
+void LuaImGuiTextUnformattedGlue(sol::this_state L, const smatchet::lua::LuaText& s);
+bool LuaImGuiImageGlue(sol::this_state L, const std::string& path, sol::optional<float> w, sol::optional<float> h);
 void LuaUiRegisterWindowGlue(sol::this_state L, const std::string& name, sol::function drawFn);
 void LuaUiRegisterTicketActionGlue(sol::this_state L, const std::string& name, const std::string& cb);
 void LuaUiRegisterGlobalActionGlue(sol::this_state L, const std::string& name, const std::string& cb);

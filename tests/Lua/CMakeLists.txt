@@ -155,11 +155,9 @@ target_compile_features(SmatchetLuaTests PRIVATE cxx_std_14)
 # -Werror pollution). PRIVATE + MSVC-guarded so non-MSVC test presets are unaffected.
 target_compile_options(SmatchetLuaTests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/EHsc>)
 
-# sol2 expects SOL_ALL_SAFETIES_ON when the host enables it (mirrors
-# AppController.h:10). Keeps the safety-rail set identical between production
-# and the test binary -- e.g. nil-checks on usertype accesses.
+# The same sol2 argument checks as the app.
 target_compile_definitions(SmatchetLuaTests PRIVATE
-    SOL_ALL_SAFETIES_ON=1
+    ${SMATCHET_SOL2_SAFETY_DEFINITIONS}
     SMATCHET_WITH_LUA_AUTOMATION=1
 )
 

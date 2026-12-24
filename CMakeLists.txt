@@ -1119,6 +1119,10 @@ if(SMATCHET_WITH_LUA_AUTOMATION)
     endif()
 
     add_subdirectory("${sol2_SOURCE_DIR}" "${sol2_BINARY_DIR}" EXCLUDE_FROM_ALL)
+
+    # sol2 checks what a script passes to a bound function only in an unoptimised build, where it turns these on by
+    # itself. Without them a release build takes any value for a `Ticket` and follows the pointer in it.
+    set(SMATCHET_SOL2_SAFETY_DEFINITIONS SOL_SAFE_REFERENCES=1 SOL_SAFE_USERTYPE=1 SOL_SAFE_FUNCTION_CALLS=1)
 endif()
 
 # whisper.cpp — optional local-inference backend for the Whisper dictation

@@ -54,7 +54,9 @@ if [ -f "$HOOKS" ]; then
     # A run that was killed left its line behind; the copy to restore is without it.
     grep -vF "\"$UI_TEST_STARTUP_ACTION\"" "$HOOKS" >"$HOOKS_BACKUP" || true
     cp -p "$HOOKS_BACKUP" "$HOOKS"
-    printf '\nui.register_global_action("%s", "ui_test_startup_callback")\n' "$UI_TEST_STARTUP_ACTION" >>"$HOOKS"
+    # There is no window to draw in yet, so imgui.text must fail there; the action has another name when it does not.
+    printf '\nui.register_global_action(pcall(imgui.text, "x") and "drew-at-startup" or "%s", "ui_test_startup_callback")\n' \
+        "$UI_TEST_STARTUP_ACTION" >>"$HOOKS"
 fi
 
 echo "[test-ui-lua-run-limits] launching ephemeral Smatchet (port $TEST_PORT)..."

@@ -179,6 +179,36 @@ TEST_CASE("Lua bindings · a script cannot reach the constructor or destructor o
 // log_info + decode_json
 // =============================================================================
 
+TEST_CASE("Lua bindings · a text argument takes a number, as Lua's own functions do") {
+    CoreFixture fx;
+    sol::protected_function_result r = Run(fx.state(), R"(
+        local n = 5
+        log_info(n)
+        log_info(1.5)
+        local refused = pcall(log_info, {})
+        return math.type == nil or math.type(n), refused, pcall(log_info)
+    )");
+    REQUIRE_EQ(fx.host.LoggedInfo.size(), 2u);
+    CHECK_EQ(fx.host.LoggedInfo[0], std::string("5"));
+    CHECK_EQ(fx.host.LoggedInfo[1], std::string("1.5"));
+    CHECK_FALSE(r.get<bool>(1));
+    CHECK_FALSE(r.get<bool>(2));
+}
+
+TEST_CASE("Lua bindings · a Ticket method refuses anything that is not a ticket") {
+    CoreFixture fx;
+    CachedTicket a;
+    a.id = "A-1";
+    fx.host.ActiveTickets = {a};
+    sol::protected_function_result r = Run(fx.state(), R"(
+        local t = smatchet.get_active_tickets()[1]
+        local set = t.set_field
+        return pcall(set, {}, "f", "v"), (pcall(set, 7, "f", "v"))
+    )");
+    CHECK_FALSE(r.get<bool>(0));
+    CHECK_FALSE(r.get<bool>(r.return_count() - 1));
+}
+
 TEST_CASE("Lua bindings · log_info forwards into host LoggedInfo") {
     CoreFixture fx;
 

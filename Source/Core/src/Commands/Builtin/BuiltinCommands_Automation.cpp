@@ -146,16 +146,18 @@ void RegisterAutomationRunFlatCommand(CommandRegistry& reg, IAppAutomation& app)
 // commands): marshal onto the UI thread via RunOnUiThreadAsCommandResult, which runs inline
 // with no extra latency when the caller is already on the UI thread (Palette / Lua-hook
 // dispatch) and blocks on a one-shot future for the ~1-frame round trip otherwise
-// (MCP/Lua-worker dispatch). ReloadSmatchetHooksSetupScript in LuaConsolePlugin.cpp calls
-// RunLuaSetupScript directly (not through this command) but only from the UI-thread ImGui
-// "Run" button draw call, so that path is unaffected.
+// (MCP/Lua-worker dispatch). The Scripting window's Run button does not come
+// through here: it hands bytes its worker has read to RunLuaSetupBytes, from the UI thread.
 void RegisterAutomationReloadHooksCommand(CommandRegistry& reg, IAppAutomation& app, IMainThreadPoster& poster) {
     Command c = MakeCommand("automation.reload-hooks",
                             "Re-run SmatchetHooks.lua on the main Lua state (equivalent of the hooks 'Run' button). "
                             "Marshals onto the UI thread — the main Lua state is UI-thread-owned.",
                             [&app, &poster](const nlohmann::json&, const CommandContext&) {
                                 return RunOnUiThreadAsCommandResult(poster, [&app]() {
-                                    app.RunLuaSetupScript("SmatchetHooks.lua");
+                                    const VoidResult ran = app.RunLuaSetupScript("SmatchetHooks.lua");
+                                    if (!ran.has_value()) {
+                                        return CommandResult::Failure(ErrorCode::ValidationError, ran.error());
+                                    }
                                     return CommandResult::Success(nlohmann::json{{"reloaded", "SmatchetHooks.lua"}});
                                 });
                             });
@@ -184,18 +186,24 @@ void RegisterAutomationListGlobalsCommand(CommandRegistry& reg, IAppAutomation& 
 // one skeleton (DRY) and returns the resultKey (e.g. "approved") on success.
 void RegisterLuaScriptConsentCommand(CommandRegistry& reg, IAppAutomation& app, const char* name, const char* desc,
                                      const char* paramDesc, const char* resultKey,
-                                     VoidResult (IAppAutomation::*action)(const std::string&)) {
-    Command c = MakeCommand(name, desc, [&app, action, resultKey](const nlohmann::json& args, const CommandContext&) {
-        const std::string script = args.value("script", std::string());
-        if (script.empty()) {
-            return CommandResult::Failure(ErrorCode::MissingRequiredArg, "missing required 'script' parameter");
-        }
-        const VoidResult r = (app.*action)(script);
-        if (!r.has_value()) {
-            return CommandResult::Failure(ErrorCode::ValidationError, r.error());
-        }
-        return CommandResult::Success(nlohmann::json{{resultKey, script}});
-    });
+                                     VoidResult (IAppAutomation::*action)(const std::string&), bool scriptsMayCall) {
+    Command c = MakeCommand(
+        name, desc, [&app, action, resultKey, scriptsMayCall](const nlohmann::json& args, const CommandContext& ctx) {
+            const std::string script = args.value("script", std::string());
+            if (ctx.Source == CommandSource::Lua && !scriptsMayCall) {
+                return CommandResult::Failure(
+                    ErrorCode::ValidationError,
+                    "a script cannot approve a script to run; approve it in the Scripting window");
+            }
+            if (script.empty()) {
+                return CommandResult::Failure(ErrorCode::MissingRequiredArg, "missing required 'script' parameter");
+            }
+            const VoidResult r = (app.*action)(script);
+            if (!r.has_value()) {
+                return CommandResult::Failure(ErrorCode::ValidationError, r.error());
+            }
+            return CommandResult::Success(nlohmann::json{{resultKey, script}});
+        });
     c.Idempotent = false;
     c.AsyncSafe = true;
     c.Params = {PString("script", paramDesc, true)};
@@ -229,10 +237,12 @@ void RegisterAutomationCommands(CommandRegistry& reg, IAppAutomation& app, IMain
         "Approve a Scripts/*.lua file at its CURRENT content so the consent gate permits it to run. Review "
         "the script first — approval lets it drive the app's high-privilege Lua bindings. A later content "
         "change re-blocks it until re-approved.",
-        "Scripts/*.lua basename to approve (e.g. 'SmatchetHooks.lua')", "approved", &IAppAutomation::ApproveLuaScript);
+        "Scripts/*.lua basename to approve (e.g. 'SmatchetHooks.lua')", "approved", &IAppAutomation::ApproveLuaScript,
+        /*scriptsMayCall=*/false);
     RegisterLuaScriptConsentCommand(reg, app, "lua.revoke-script",
                                     "Revoke a Scripts/*.lua approval so the consent gate blocks it again on next run.",
-                                    "Scripts/*.lua basename to revoke", "revoked", &IAppAutomation::RevokeLuaScript);
+                                    "Scripts/*.lua basename to revoke", "revoked", &IAppAutomation::RevokeLuaScript,
+                                    /*scriptsMayCall=*/true);
     RegisterLuaListApprovalsCommand(reg, app);
 }
 
