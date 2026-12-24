@@ -64,6 +64,10 @@ struct ActiveLongTextEditorState {
     /// True when HtmlSubsetToMarkdown tripped the fallback — modal shows a banner and
     /// edits the raw HTML directly.
     bool RawMode = false;
+    /// RawMode of the ticket's own text, while a restored draft is shown (see DraftRestored).
+    bool SeedRawMode = false;
+    /// The text the restored draft was started from (see DraftRestored).
+    std::string DraftBase;
     /// ADF node types that AdfToMarkdown skipped (panels, mentions, smart links, ...).
     std::vector<std::string> DroppedAdfNodeTypes;
     /// True once the user ticks the "I understand" acknowledgement for a formatting-loss save.
@@ -250,7 +254,10 @@ void SaveLongTextDraft() {
     if (text == st.BufferSeedShown) {
         smatchet::drafts::Erase(kLongTextDraftSurface, st.DraftScope);
     } else {
-        smatchet::drafts::Put(kLongTextDraftSurface, st.DraftScope, text, st.BufferSeedShown);
+        // A restored draft keeps the text it was started from.
+        smatchet::drafts::Put(kLongTextDraftSurface, st.DraftScope, text,
+                              st.DraftRestored ? st.DraftBase : st.BufferSeedShown,
+                              TicketFieldEditorLongTextPure::LongTextDraftFormat(st.RawMode));
     }
 }
 
@@ -290,7 +297,7 @@ bool AdoptLegacyLongTextDraft(smatchet::drafts::DraftEntry& out) {
     if (kept.Text.empty() || kept.Text == st.BufferSeedShown) {
         return false; // nothing to bring back
     }
-    if (!smatchet::drafts::Put(kLongTextDraftSurface, st.DraftScope, kept.Text, kept.Base)) {
+    if (!smatchet::drafts::Put(kLongTextDraftSurface, st.DraftScope, kept.Text, kept.Base, kept.Format)) {
         return false; // over a bound: leave the old entry where it is
     }
     smatchet::drafts::Erase(kLongTextDraftSurface, legacy); // moved: it belongs to this site only now
@@ -322,12 +329,18 @@ void RestoreLongTextDraft() {
     st.Buffer[copy] = '\0';
     st.DraftRestored = true;
     st.DraftBaseChanged = draft.Base != st.BufferSeedShown;
+    // The kept text is saved in the format it was typed in, whatever the ticket holds now.
+    st.DraftBase = draft.Base;
+    st.SeedRawMode = st.RawMode;
+    st.RawMode =
+        TicketFieldEditorLongTextPure::LongTextDraftIsRawHtml(draft.Format, draft.Base, st.BufferSeedShown, st.RawMode);
 }
 
 // "Use saved text": the buffer goes back to the seed and the kept edit is dropped.
 void DropRestoredLongTextDraft() {
     ActiveLongTextEditorState& st = s_ActiveLongTextState;
     EraseLongTextDraft();
+    st.RawMode = st.SeedRawMode;
     st.DraftRestored = false;
     st.DraftBaseChanged = false;
     if (st.Buffer.empty()) {
@@ -871,6 +884,8 @@ void OpenLongTextEditor(IAppThreading& app, const PendingActionTarget& owner,
     s_ActiveLongTextState.OriginalRichValue = currentRichValue;
     s_ActiveLongTextState.RichKind = ClassifyRichValue(currentRichValue);
     s_ActiveLongTextState.RawMode = false;
+    s_ActiveLongTextState.SeedRawMode = false;
+    s_ActiveLongTextState.DraftBase.clear();
     // Seed the default view mode from the persisted preference. Preview opens the
     // rendered pane; Edit (default) opens the text editor. Ctrl+P still cycles
     // Edit/Split/Preview at runtime. RawMode (set later for non-round-trippable
@@ -978,6 +993,7 @@ LongTextEditorTestSnapshot SmatchetTest_GetLongTextEditorSnapshot() {
     snap.DiscardConfirmOpen = snap.Active && s_LongTextDiscardConfirmOpenForTests;
     snap.DraftRestored = s_ActiveLongTextState.DraftRestored;
     snap.DraftBaseChanged = s_ActiveLongTextState.DraftBaseChanged;
+    snap.RawMode = s_ActiveLongTextState.RawMode;
     if (!s_ActiveLongTextState.Buffer.empty()) {
         snap.Buffer = s_ActiveLongTextState.Buffer.data();
     }

@@ -2,6 +2,7 @@
 
 #include "TicketFieldEditorLongTextPure.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -345,4 +346,41 @@ TEST_CASE("ComputeLongTextSeed / ComputeRoundTripPreview: a mention survives") {
     const RoundTripPreview rt = ComputeRoundTripPreview(LongTextRichKind::Adf, seed);
     CHECK(rt.Rendered == seed);
     CHECK_FALSE(rt.Lossy);
+}
+
+TEST_CASE("A description with formatting Markdown cannot hold needs a confirmation before saving (#3313)") {
+    const struct {
+        LongTextRichKind kind;
+        const char* rich;
+    } cases[] = {
+        {LongTextRichKind::Html, "<p>a <u>under</u> <span data-text-color=\"red\">red</span></p>"},
+        {LongTextRichKind::Adf,
+         R"({"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"x","marks":[{"type":"underline"}]}]}]})"},
+    };
+    for (const auto& c : cases) {
+        CAPTURE(c.rich);
+        std::vector<std::string> dropped;
+        bool rawMode = true;
+        (void)ComputeLongTextSeed(c.kind, c.rich, "fallback", dropped, rawMode);
+        CHECK_FALSE(rawMode);
+        CHECK(std::find(dropped.begin(), dropped.end(), "underline") != dropped.end());
+        CHECK(TicketFieldEditorLongTextPure::AssessLongTextSaveFidelity(rawMode, dropped, false, false, false)
+                  .RequireAck);
+    }
+}
+
+TEST_CASE("LongTextDraftIsRawHtml: a kept edit goes back in the format it was typed in (#3314)") {
+    using TicketFieldEditorLongTextPure::LongTextDraftFormat;
+    using TicketFieldEditorLongTextPure::LongTextDraftIsRawHtml;
+    const std::string raw = "<p>x</p><iframe src=\"y\"></iframe>";
+    // The recorded format decides, whatever the ticket holds now and however the text reads.
+    CHECK(LongTextDraftIsRawHtml(LongTextDraftFormat(true), raw, "", false));
+    CHECK_FALSE(LongTextDraftIsRawHtml(LongTextDraftFormat(false), "<iframe> is broken", raw, true));
+    // A draft kept before the format was recorded. Unchanged ticket: the mode it opens in now.
+    CHECK(LongTextDraftIsRawHtml("", raw, raw, true));
+    CHECK_FALSE(LongTextDraftIsRawHtml("", "x", "x", false));
+    // The ticket changed since: the mode it was opened in then.
+    CHECK(LongTextDraftIsRawHtml("", raw, "x", false));
+    CHECK_FALSE(LongTextDraftIsRawHtml("", "x", raw, true));
+    CHECK_FALSE(LongTextDraftIsRawHtml("", "", raw, true));
 }

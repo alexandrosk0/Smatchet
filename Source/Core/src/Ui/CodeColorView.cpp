@@ -12,10 +12,12 @@
 #include <array>
 #include <cctype>
 #include <cstring>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <regex>
 #include <unordered_map>
+#include <utility>
 
 namespace smatchet {
 namespace code_color {
@@ -431,9 +433,9 @@ void TokenizeWithLd(const char* begin, const char* end, const TextEditor::Langua
     }
 }
 
-// Cache — (content_hash, lang) -> vector<Token>
-// FNV-1a 64-bit hash; collision risk acceptable at this cache size (256 entries
-// FIFO eviction). Slice 3 extends the key with theme_revision.
+// Cache — (content_hash, content_length, lang, theme_revision) -> vector<Token>, least recently used first out.
+// Two texts with the same FNV-1a hash can be made on purpose, so the length is part of the key: a wrong hit can then
+// only colour the wrong words, never read past the end of the text.
 
 std::uint64_t Fnv1a64(const char* data, std::size_t len) {
     std::uint64_t h = 1469598103934665603ULL;
@@ -446,6 +448,7 @@ std::uint64_t Fnv1a64(const char* data, std::size_t len) {
 
 struct CacheKey {
     std::uint64_t contentHash;
+    std::size_t contentLength;
     CodeLang lang;
     // Slice 3 of code-syntax-coloring-and-tooltips.
     // Snapshot of `SmatchetTheme::GetThemeRevision()` at insert time. Theme
@@ -455,21 +458,42 @@ struct CacheKey {
     // theme palette invalidation in SmatchetThemeSyntaxColors.
     std::uint64_t themeRevision;
     bool operator==(const CacheKey& o) const {
-        return contentHash == o.contentHash && lang == o.lang && themeRevision == o.themeRevision;
+        return contentHash == o.contentHash && contentLength == o.contentLength && lang == o.lang &&
+               themeRevision == o.themeRevision;
     }
 };
 
 struct CacheKeyHasher {
     std::size_t operator()(const CacheKey& k) const noexcept {
-        return static_cast<std::size_t>(k.contentHash) ^ (static_cast<std::size_t>(k.lang) << 1) ^
-               (static_cast<std::size_t>(k.themeRevision) << 17);
+        return static_cast<std::size_t>(k.contentHash) ^ (k.contentLength << 7) ^
+               (static_cast<std::size_t>(k.lang) << 1) ^ (static_cast<std::size_t>(k.themeRevision) << 17);
     }
 };
 
-// FIFO cap: limits::Get().CodeColorCacheMax (default 256), read on the insert path only.
+struct CacheEntry {
+    CacheEntry(const CacheKey& k, std::shared_ptr<const std::vector<Token>> t, int frame)
+        : key(k), tokens(std::move(t)), lastFrame(frame) {}
+    CacheKey key;
+    std::shared_ptr<const std::vector<Token>> tokens;
+    int lastFrame; // ImGui frame of the last use; 0 outside a frame
+};
+
+// Cap: limits::Get().CodeColorCacheMax (default 256), read on the insert path only.
 std::mutex g_cacheMutex;
-std::unordered_map<CacheKey, std::shared_ptr<const std::vector<Token>>, CacheKeyHasher> g_cache;
-std::vector<CacheKey> g_cacheInsertionOrder;
+std::list<CacheEntry> g_cacheEntries; // most recently used first
+std::unordered_map<CacheKey, std::list<CacheEntry>::iterator, CacheKeyHasher> g_cache;
+
+int CurrentFrame() { return ImGui::GetCurrentContext() != nullptr ? ImGui::GetFrameCount() : 0; }
+
+// Drops the least recently used entries above the cap. An entry drawn in this frame or the last one
+// stays even then: a view that draws more texts than the cap would otherwise tokenize them all again in every frame.
+void EvictCacheEntries(int frame) {
+    const std::size_t cap = static_cast<std::size_t>((std::max)(1, smatchet::limits::Get().CodeColorCacheMax));
+    while (g_cacheEntries.size() > cap && (frame <= 0 || g_cacheEntries.back().lastFrame < frame - 1)) {
+        g_cache.erase(g_cacheEntries.back().key);
+        g_cacheEntries.pop_back();
+    }
+}
 
 // Cache-rebuild counter — bumped on every first-time tokenize for a (hash, lang)
 // key. Production code never reads this; the slice-3 doctest uses it to assert
@@ -479,32 +503,34 @@ std::size_t g_cacheRebuildCount = 0;
 
 // CPP_CODE_AUDIT.md #24: returns a shared_ptr into an immutable, ref-counted entry
 // rather than a reference into g_cache — a raw reference would dangle if a later
-// concurrent call's FIFO eviction erased this exact key while the caller was still
+// concurrent call's eviction erased this exact key while the caller was still
 // iterating the (unlocked) returned tokens. Unlike returning by value, the shared_ptr
 // keeps the DrawColoredCode hot path zero-copy on a cache hit (code review flagged the
 // by-value version as a per-frame vector<Token> copy against this dir's ≤6.94 ms/144 Hz
 // UI budget) while still giving every caller its own independent, never-mutated owner.
-std::shared_ptr<const std::vector<Token>> TokenizeCached(const char* data, std::size_t len, CodeLang lang) {
-    const CacheKey key{Fnv1a64(data, len), lang, SmatchetTheme::GetThemeRevision()};
+std::shared_ptr<const std::vector<Token>> TokenizeCached(const char* data, std::size_t len, CodeLang lang,
+                                                         std::uint64_t contentHash) {
+    const CacheKey key{contentHash, len, lang, SmatchetTheme::GetThemeRevision()};
+    const int frame = CurrentFrame();
     std::lock_guard<std::mutex> lk(g_cacheMutex);
     auto it = g_cache.find(key);
     if (it != g_cache.end()) {
-        return it->second;
+        it->second->lastFrame = frame;
+        g_cacheEntries.splice(g_cacheEntries.begin(), g_cacheEntries, it->second);
+        return it->second->tokens;
     }
     auto fresh = std::make_shared<std::vector<Token>>();
     Tokenize(data, len, lang, *fresh);
-    auto inserted = g_cache.emplace(key, std::move(fresh));
-    g_cacheInsertionOrder.push_back(key);
+    const std::shared_ptr<const std::vector<Token>> tokens = std::move(fresh);
+    g_cacheEntries.emplace_front(key, tokens, frame);
+    g_cache.emplace(key, g_cacheEntries.begin());
     ++g_cacheRebuildCount;
-    const std::size_t cacheCap = static_cast<std::size_t>(smatchet::limits::Get().CodeColorCacheMax);
-    while (g_cacheInsertionOrder.size() > cacheCap) {
-        const CacheKey evict = g_cacheInsertionOrder.front();
-        g_cacheInsertionOrder.erase(g_cacheInsertionOrder.begin());
-        if (!(evict == key)) {
-            g_cache.erase(evict);
-        }
-    }
-    return inserted.first->second;
+    EvictCacheEntries(frame);
+    return tokens;
+}
+
+std::shared_ptr<const std::vector<Token>> TokenizeCached(const char* data, std::size_t len, CodeLang lang) {
+    return TokenizeCached(data, len, lang, Fnv1a64(data, len));
 }
 
 // Render-side palette mapping
@@ -673,6 +699,9 @@ void DrawColoredCode(const char* utf8, CodeLang lang) {
                     // No need to set firstOnLine=false here — the line break
                     // below resets to true regardless, making this write dead
                     // (cppcheck redundantAssignment, clang-analyzer dead-store).
+                } else if (firstOnLine) {
+                    // A blank line still takes a row; the background and the selection count it.
+                    ImGui::Dummy(ImVec2(0.0f, ImGui::GetTextLineHeight()));
                 }
                 // Newline — drop to next ImGui row.
                 firstOnLine = true;
@@ -691,6 +720,10 @@ void DrawColoredCode(const char* utf8, CodeLang lang) {
             firstOnLine = false;
         }
     }
+    if (firstOnLine) {
+        // The empty row after a final line end, as DrawColoredCppText draws it.
+        ImGui::Dummy(ImVec2(0.0f, ImGui::GetTextLineHeight()));
+    }
 }
 
 void DrawColoredCodeBlock(const char* utf8, CodeLang lang, const std::string& /*langTagOrigin*/) {
@@ -707,12 +740,17 @@ std::size_t GetCacheRebuildCountForTest() {
 void ResetCacheForTest() {
     std::lock_guard<std::mutex> lk(g_cacheMutex);
     g_cache.clear();
-    g_cacheInsertionOrder.clear();
+    g_cacheEntries.clear();
     g_cacheRebuildCount = 0;
 }
 
 std::shared_ptr<const std::vector<Token>> TokenizeCachedForTest(const char* utf8, std::size_t len, CodeLang lang) {
     return TokenizeCached(utf8, len, lang);
+}
+
+std::shared_ptr<const std::vector<Token>> TokenizeCachedWithHashForTest(const char* utf8, std::size_t len,
+                                                                        CodeLang lang, std::uint64_t contentHash) {
+    return TokenizeCached(utf8, len, lang, contentHash);
 }
 
 } // namespace code_color

@@ -854,14 +854,14 @@ void CheckSelectionWithTurnsOffScreen(ImGuiTestContext* ctx) {
 
     ImGui::SetScrollY(history, history->Scroll.y + view.GetHeight() * 0.4f);
     ctx->Yield(3);
-    // A place among the drawn turns, not a text: with turns above no longer drawn it names other text.
-    IM_CHECK_NO_RET(CopyWithCtrlC(ctx) != dragged);
+    IM_CHECK_STR_EQ_NO_RET(CopyWithCtrlC(ctx).c_str(), dragged.c_str()); // still the same text
 
-    // Select all takes the drawn turns only.
+    // Select all takes every turn, drawn or not.
     ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
     const std::string all = CopyWithCtrlC(ctx);
-    IM_CHECK_NO_RET(!all.empty());
-    IM_CHECK_NO_RET(all.find("word0 ") == std::string::npos);
+    for (int i = 0; i < kLongHistoryTurns; ++i) {
+        IM_CHECK_NO_RET(all.find("word" + std::to_string(i) + " ") != std::string::npos);
+    }
 }
 
 // A selection in a long conversation, scrolled so that turns above it are off screen and not drawn.

@@ -38,8 +38,13 @@ nlohmann::json MarkdownToAdf(const std::string& md);
 /// mention token `[@Display Name](mention:<id>)` instead of plain `@Display Name`, so the text converts back to a real
 /// mention (MarkdownToAdf). A node whose id cannot form a token is still written as plain `@Display Name`. Only the
 /// long-text editor opts in.
+/// `outLostFormatting`, if non-null, receives the formatting whose text is kept but which Markdown cannot hold
+/// (underline, textColor, merged cells, ...), each once. It is separate from `outDroppedNodeTypes` so a caller that
+/// only displays the text (comments, tooltips) does not treat it as a failed conversion.
+/// Table cells: blocks are joined with `<br>` and line breaks inside a block are `<br/>`; list items start with
+/// "- " or "1. ". MarkdownToAdf and MarkdownToHtml read these back; the same characters in plain text are escaped.
 std::string AdfToMarkdown(const nlohmann::json& adf, std::vector<std::string>* outDroppedNodeTypes = nullptr,
-                          bool emitMentionTokens = false);
+                          bool emitMentionTokens = false, std::vector<std::string>* outLostFormatting = nullptr);
 
 /// Parse Markdown into HTML covering the subset Plane's `description_html` is expected to
 /// tolerate (verify against live sanitizer): `<p>`, `<h1>`-`<h6>`, `<strong>`, `<em>`,
@@ -53,6 +58,8 @@ std::string MarkdownToHtml(const std::string& md);
 /// `outFellBack` (if non-null) is set to true when the input contains tags or attributes
 /// outside the recognized allowlist — the caller should switch the modal to raw-mode and
 /// preserve the original HTML verbatim instead of trusting the lossy conversion.
-std::string HtmlSubsetToMarkdown(const std::string& html, bool* outFellBack = nullptr);
+/// `outLostFormatting` as for AdfToMarkdown: underline, colours, alignment and merged cells inside the subset.
+std::string HtmlSubsetToMarkdown(const std::string& html, bool* outFellBack = nullptr,
+                                 std::vector<std::string>* outLostFormatting = nullptr);
 
 } // namespace MarkdownConvert

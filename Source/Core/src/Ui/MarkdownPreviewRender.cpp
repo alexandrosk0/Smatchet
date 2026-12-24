@@ -4,6 +4,7 @@
 #include "CppSyntaxHighlight.h"
 #include "ExternalUrlOpen.h"
 #include "MarkdownConvert.h"
+#include "../MarkdownConvert_Internal.h"
 #include "SelectableTextRun.h"
 #include "SmatchetImGuiFonts.h"
 #include "Logger.h"
@@ -78,6 +79,9 @@ struct PreviewState {
     int codeBlockNextId = 0;
     std::vector<TableRowData> tableRows;
     std::vector<StyledRun> tableCellRuns;
+    /// Line breaks and list markers inside a table cell (see MdCellReader).
+    MarkdownConvert::md_detail::MdCellReader cellReader;
+    int quoteDepth = 0;
     int imgSpanDepth = 0;
     std::string imgAltAccum;
 #ifndef NDEBUG
@@ -163,6 +167,8 @@ static void PreviewFlushBlock(PreviewState& s) { PlanAppendFlush(s); }
 // Resolve the ordered/unordered/task list-item marker string at parse time so
 // the counter is baked into the plan. Pure (no ImGui); mutates the ordered
 // counter on `s` exactly as the inline switch case did.
+constexpr const char* kBulletMarker = "\xE2\x80\xA2 "; // U+2022
+
 static std::string PreviewResolveListMarker(PreviewState& s, void* detail) {
     auto* lid = static_cast<MD_BLOCK_LI_DETAIL*>(detail);
     const bool task = lid && lid->is_task;
@@ -180,10 +186,15 @@ static std::string PreviewResolveListMarker(PreviewState& s, void* detail) {
         if (task) {
             marker = done ? "\xE2\x98\x91 " : "\xE2\x98\x90 ";
         } else {
-            marker = "\xE2\x80\xA2 "; // U+2022 bullet
+            marker = kBulletMarker;
         }
     }
     return marker;
+}
+
+// Items are nested, so each one adds a single step to the indent of the items around it.
+static bool ListItemIndents(int listDepth) {
+    return listDepth > 1 && listDepth <= MarkdownPreviewRender::kMaxIndentedNesting;
 }
 
 // MD_BLOCK_LI enter handling — emit a kListItemBegin block carrying the marker
@@ -196,6 +207,7 @@ static void PreviewEnterListItem(PreviewState& s, void* detail) {
     b.kind = PreviewPlan::Block::kListItemBegin;
     b.listMarker = marker;
     b.listDepth = s.listDepth;
+    b.indent = ListItemIndents(s.listDepth);
     s.outPlan->blocks.push_back(std::move(b));
     // Also prime the runs accumulator with the marker so the very next
     // paragraph flush includes it (matches the legacy emit shape).
@@ -240,6 +252,7 @@ static int PreviewEnterBlock(MD_BLOCKTYPE type, void* detail, void* ud) {
         PreviewFlushBlock(s);
         PreviewPlan::Block b;
         b.kind = PreviewPlan::Block::kQuoteBegin;
+        b.indent = ++s.quoteDepth <= MarkdownPreviewRender::kMaxIndentedNesting;
         s.outPlan->blocks.push_back(std::move(b));
         break;
     }
@@ -284,6 +297,7 @@ static int PreviewEnterBlock(MD_BLOCKTYPE type, void* detail, void* ud) {
         if (s.tableDepth == 1) {
             s.tableCellRuns.clear();
             s.activeRuns = &s.tableCellRuns;
+            s.cellReader.Enter();
             if (type == MD_BLOCK_TH && !s.tableRows.empty()) {
                 s.tableRows.back().isHeader = true;
             }
@@ -371,6 +385,7 @@ static bool PreviewTryLeaveTableBlock(PreviewState& s, MD_BLOCKTYPE type) {
             }
             s.tableCellRuns.clear();
             s.activeRuns = nullptr;
+            s.cellReader.Leave();
         }
         return true;
     }
@@ -393,6 +408,7 @@ static int PreviewLeaveBlock(MD_BLOCKTYPE type, void* /*detail*/, void* ud) {
         PreviewFlushBlock(s);
         PreviewPlan::Block b;
         b.kind = PreviewPlan::Block::kQuoteEnd;
+        b.indent = s.quoteDepth-- <= MarkdownPreviewRender::kMaxIndentedNesting;
         s.outPlan->blocks.push_back(std::move(b));
         break;
     }
@@ -411,6 +427,7 @@ static int PreviewLeaveBlock(MD_BLOCKTYPE type, void* /*detail*/, void* ud) {
         PreviewPlan::Block b;
         b.kind = PreviewPlan::Block::kListItemEnd;
         b.listDepth = s.listDepth;
+        b.indent = ListItemIndents(s.listDepth);
         s.outPlan->blocks.push_back(std::move(b));
         break;
     }
@@ -440,6 +457,7 @@ static int PreviewEnterSpan(MD_SPANTYPE type, void* detail, void* ud) {
     auto& s = *static_cast<PreviewState*>(ud);
     if (s.tableDepth > 1)
         return 0;
+    s.cellReader.EnterSpan();
     switch (type) {
     case MD_SPAN_STRONG:
         s.currentMarks |= MARK_BOLD;
@@ -477,6 +495,7 @@ static int PreviewLeaveSpan(MD_SPANTYPE type, void* /*detail*/, void* ud) {
     auto& s = *static_cast<PreviewState*>(ud);
     if (s.tableDepth > 1)
         return 0;
+    s.cellReader.LeaveSpan();
     switch (type) {
     case MD_SPAN_STRONG:
         s.currentMarks &= ~MARK_BOLD;
@@ -505,6 +524,16 @@ static int PreviewLeaveSpan(MD_SPANTYPE type, void* /*detail*/, void* ud) {
     }
     return 0;
 }
+
+// Receives the text of a table cell with its `<br>` breaks and list markers told apart (see MdCellReader).
+struct PreviewCellSink {
+    PreviewState& s;
+    void CellText(const char* text, std::size_t size) { PreviewAppendRunBytes(s, text, size); }
+    void CellBreak(MarkdownConvert::md_detail::MdCellBreak) { PreviewAppendRunBytes(s, "\n", 1); }
+    void CellMarker(const MarkdownConvert::md_detail::MdCellMarker& marker) {
+        PreviewAppendRunString(s, marker.ordered ? std::to_string(marker.number) + ". " : std::string(kBulletMarker));
+    }
+};
 
 static int PreviewText(MD_TEXTTYPE type, const MD_CHAR* text, MD_SIZE size, void* ud) {
     auto& s = *static_cast<PreviewState*>(ud);
@@ -550,6 +579,21 @@ static int PreviewText(MD_TEXTTYPE type, const MD_CHAR* text, MD_SIZE size, void
         PreviewAppendRunBytes(s, " ", 1);
         return 0;
     }
+    if (s.cellReader.inCell && type == MD_TEXT_NORMAL) {
+        PreviewCellSink sink{s};
+        s.cellReader.Read(text, size, sink);
+        return 0;
+    }
+    if (type == MD_TEXT_ENTITY) {
+        std::string decoded;
+        MarkdownConvert::md_detail::AppendDecodedMdEntity(decoded, text, size);
+        PreviewAppendRunString(s, decoded);
+        return 0;
+    }
+    if (s.cellReader.inCell && type == MD_TEXT_CODE) {
+        PreviewAppendRunString(s, MarkdownConvert::md_detail::UnescapeMdCellCode(text, size));
+        return 0;
+    }
     PreviewAppendRunBytes(s, text, size);
     return 0;
 }
@@ -560,7 +604,9 @@ static int PreviewText(MD_TEXTTYPE type, const MD_CHAR* text, MD_SIZE size, void
 struct RenderState {
     MarkdownPreviewRender::Mode mode = MarkdownPreviewRender::Mode::Full;
     bool clickableLinks = true;
+    /// Width the text wraps at from `originX`, or <= 0 to use the available width.
     float fixedWrapWidth = 0.0f;
+    float originX = 0.0f;
     SelectableText::Context* selCtx = nullptr;
     // Per-Render font cache (mirrors PreviewState fields).
     ImFont* fontRegular = nullptr;
@@ -595,53 +641,55 @@ static ImFont* PickFontRS(const RenderState& r, uint8_t marks) {
 
 static void ResolveFontsRS(RenderState& r) {
     const SmatchetPreviewFonts& f = SmatchetGetPreviewFonts();
-    r.fontRegular = f.Regular;
-    r.fontBold = f.Bold ? f.Bold : f.Regular;
-    r.fontItalic = f.Italic ? f.Italic : f.Regular;
-    r.fontBoldItalic = f.BoldItalic ? f.BoldItalic : (f.Bold ? f.Bold : f.Regular);
-    r.fontMono = f.Mono ? f.Mono : f.Regular;
+    r.fontRegular = f.Regular ? f.Regular : ImGui::GetFont();
+    r.fontBold = f.Bold ? f.Bold : r.fontRegular;
+    r.fontItalic = f.Italic ? f.Italic : r.fontRegular;
+    r.fontBoldItalic = f.BoldItalic ? f.BoldItalic : r.fontBold;
+    r.fontMono = f.Mono ? f.Mono : r.fontRegular;
 }
 
-// Render a paragraph or heading from cached StyledRuns. Mirrors the legacy
-// PreviewRenderRuns but reads from RenderState (runtime) rather than the
-// parse-time PreviewState.
+static unsigned int PreviewFontId(const RenderState& r) { return r.fontRegular->FontId; }
+
+static bool IsBlankChar(char c) { return c == ' ' || c == '\t' || c == '\r'; }
+
 // Pure decomposition — splits runs into PlanWords + measures widths. Pushes
 // fonts as needed for `ImGui::CalcTextSize` but emits no glyphs / draws.
-// Used by both the cached block path (b.words populated once) and the
-// per-cell table path (local stack vector). Opt B.
+// Used by both the cached block path (measured again only when the font
+// changes) and the per-cell table path (local stack vector). Opt B.
 static void DecomposeAndMeasure(const std::vector<StyledRun>& runs, const RenderState& r,
                                 std::vector<PlanWord>& outWords) {
     outWords.clear();
     outWords.reserve(runs.size() * 4);
+    bool spaceBefore = true; // carried across runs: only the source decides whether two of them are apart
     for (const StyledRun& run : runs) {
         size_t i = 0;
         const std::string& t = run.text;
         while (i < t.size()) {
-            unsigned char c = static_cast<unsigned char>(t[i]);
-            if (c == '\n') {
+            if (t[i] == '\n') {
                 PlanWord w;
                 w.forceBreak = true;
                 outWords.push_back(std::move(w));
+                spaceBefore = true;
                 ++i;
-            } else if (c == ' ' || c == '\t' || c == '\r') {
+            } else if (IsBlankChar(t[i])) {
+                spaceBefore = true;
                 ++i;
             } else {
                 size_t j = i;
-                while (j < t.size()) {
-                    unsigned char d = static_cast<unsigned char>(t[j]);
-                    if (d == ' ' || d == '\t' || d == '\n' || d == '\r')
-                        break;
+                while (j < t.size() && t[j] != '\n' && !IsBlankChar(t[j])) {
                     ++j;
                 }
                 PlanWord w;
                 w.text.assign(t.data() + i, j - i);
                 w.marks = run.marks;
                 w.href = run.href;
+                w.spaceBefore = spaceBefore;
                 ImFont* f = PickFontRS(r, w.marks);
                 ImGui::PushFont(f);
                 w.widthPx = ImGui::CalcTextSize(w.text.data(), w.text.data() + w.text.size()).x;
                 ImGui::PopFont();
                 outWords.push_back(std::move(w));
+                spaceBefore = false;
                 i = j;
             }
         }
@@ -653,6 +701,8 @@ static void DecomposeAndMeasure(const std::vector<StyledRun>& runs, const Render
 struct EmitCtx {
     ImDrawList* dl;
     const RenderState* r;
+    ImFont* spaceFont;
+    float spaceW;
     float lineH;
     float fontSize;
     ImU32 textCol;
@@ -677,21 +727,23 @@ static void EmitCodeBackground(const EmitCtx& ctx, const std::vector<PlanWord>& 
     ctx.dl->AddRectFilled(r0, r1, ctx.codeBgCol, std::max(rl, rr), flags);
 }
 
-// Emit one word's glyphs + link underline / hover-click + strike line. Extracted
-// from the EmitWordsRS per-word loop verbatim. ImGui-emitting.
-static void EmitWordGlyph(const EmitCtx& ctx, const PlanWord& w, const ImVec2& wordPos, float wordW, ImFont* font,
-                          bool isLink) {
+// Emit the glyphs of one word, or of one piece [begin,end) of a word broken over lines, + link underline /
+// hover-click + strike line. ImGui-emitting.
+static void EmitWordGlyph(const EmitCtx& ctx, const PlanWord& w, const char* begin, const char* end,
+                          const ImVec2& wordPos, float wordW) {
+    ImFont* const font = PickFontRS(*ctx.r, w.marks);
+    const bool isLink = (w.marks & MARK_LINK) != 0;
     // Single ImDrawList::AddText — no ImGui::PushFont/TextUnformatted/PopFont/SameLine.
     const ImU32 glyphCol = isLink ? ctx.linkCol : ctx.textCol;
-    ctx.dl->AddText(font, ctx.fontSize, wordPos, glyphCol, w.text.data(), w.text.data() + w.text.size());
+    ctx.dl->AddText(font, ctx.fontSize, wordPos, glyphCol, begin, end);
     // A mention token draws as a mention: link colour, no underline, never opened (its href is not a URL).
     const bool isMention = isLink && MarkdownPreviewRender::IsNonOpeningHref(w.href);
 
     if (ctx.r->selCtx) {
-        SelectableText::RegisterSegment(
-            *ctx.r->selCtx, w.text.data(), w.text.data() + w.text.size(), wordPos, ctx.lineH, font, wordW,
-            isLink && !isMention && !w.href.empty() ? const_cast<void*>(static_cast<const void*>(w.href.c_str()))
-                                                    : nullptr);
+        SelectableText::RegisterSegment(*ctx.r->selCtx, begin, end, wordPos, ctx.lineH, font, wordW,
+                                        isLink && !isMention && !w.href.empty()
+                                            ? const_cast<void*>(static_cast<const void*>(w.href.c_str()))
+                                            : nullptr);
     }
 
     if (isLink && !isMention) {
@@ -718,9 +770,105 @@ static void EmitWordGlyph(const EmitCtx& ctx, const PlanWord& w, const ImVec2& w
     }
 }
 
+// The pen of the wrap layout, in screen space, and what has to be known about the word before it.
+struct WrapPen {
+    ImVec2 start;
+    float x = 0.0f;
+    float y = 0.0f;
+    float wrap = 0.0f;   // line width
+    float widest = 0.0f; // width of the widest line so far
+    bool firstOnLine = true;
+    bool prevWasCode = false;
+
+    float Used() const { return x - start.x; }
+};
+
+// Moves the pen to the next line. `separator` is what the break stands for in the source, "\n" or a space at which the
+// line was wrapped, or "" inside a word: it is not drawn, but a copy of the text must contain it.
+static void StartNextLine(const EmitCtx& ctx, WrapPen& pen, const char* separator) {
+    if (ctx.r->selCtx) {
+        SelectableText::RegisterSegment(*ctx.r->selCtx, separator, separator + std::strlen(separator),
+                                        ImVec2(pen.x, pen.y), ctx.lineH, ctx.spaceFont, 0.0f, nullptr);
+    }
+    pen.x = pen.start.x;
+    pen.y += ctx.lineH;
+    pen.firstOnLine = true;
+    pen.prevWasCode = false;
+}
+
+static void EmitSpace(const EmitCtx& ctx, WrapPen& pen, bool nextIsCode) {
+    const ImVec2 pos(pen.x, pen.y);
+    if (pen.prevWasCode && nextIsCode) {
+        ctx.dl->AddRectFilled(pos, ImVec2(pen.x + ctx.spaceW, pen.y + ctx.lineH), ctx.codeBgCol, 0.0f);
+    }
+    if (ctx.r->selCtx) {
+        const char* const space = " ";
+        SelectableText::RegisterSegment(*ctx.r->selCtx, space, space + 1, pos, ctx.lineH, ctx.spaceFont, ctx.spaceW,
+                                        nullptr);
+    }
+    pen.x += ctx.spaceW;
+}
+
+static void AdvancePen(WrapPen& pen, float width, bool isCode) {
+    pen.x += width;
+    pen.widest = (std::max)(pen.widest, pen.Used());
+    pen.firstOnLine = false;
+    pen.prevWasCode = isCode;
+}
+
+// A word wider than a whole line (a long link, path or hash, or text written without spaces) goes on over as many lines
+// as it needs. It is cut between characters, and every piece keeps the word's font, link and marks.
+static void EmitBrokenWord(const EmitCtx& ctx, WrapPen& pen, const PlanWord& w) {
+    ImFont* const font = PickFontRS(*ctx.r, w.marks);
+    const bool isCode = (w.marks & MARK_CODE) != 0;
+    const char* piece = w.text.data();
+    const char* const end = piece + w.text.size();
+    while (piece < end) {
+        const char* pieceEnd = piece;
+        // CalcTextSizeA stops before the character that does not fit.
+        float width =
+            font->CalcTextSizeA(ctx.fontSize, (std::max)(pen.wrap - pen.Used(), 0.0f), 0.0f, piece, end, &pieceEnd).x;
+        if (pieceEnd <= piece) {
+            if (!pen.firstOnLine) {
+                StartNextLine(ctx, pen, "");
+                continue;
+            }
+            // Not even one character fits: draw one all the same, or the word would never end.
+            unsigned int codepoint = 0;
+            pieceEnd = (std::min)(piece + (std::max)(1, ImTextCharFromUtf8(&codepoint, piece, end)), end);
+            width = font->CalcTextSizeA(ctx.fontSize, FLT_MAX, 0.0f, piece, pieceEnd).x;
+        }
+        const ImVec2 pos(pen.x, pen.y);
+        if (isCode) {
+            ctx.dl->AddRectFilled(pos, ImVec2(pos.x + width, pos.y + ctx.lineH), ctx.codeBgCol, 0.0f);
+        }
+        EmitWordGlyph(ctx, w, piece, pieceEnd, pos, width);
+        AdvancePen(pen, width, isCode);
+        piece = pieceEnd;
+        if (piece < end) {
+            StartNextLine(ctx, pen, "");
+        }
+    }
+}
+
+// Width of the word at `wi` together with the words that follow it without a space.
+static float GluedWidth(const std::vector<PlanWord>& words, size_t wi) {
+    float width = words[wi].widthPx;
+    for (size_t i = wi + 1; i < words.size() && !words[i].forceBreak && !words[i].spaceBefore; ++i) {
+        width += words[i].widthPx;
+    }
+    return width;
+}
+
+static float WrapWidthHere(const RenderState& r) {
+    const float available = r.fixedWrapWidth > 0.0f ? r.fixedWrapWidth - (ImGui::GetCursorScreenPos().x - r.originX)
+                                                    : ImGui::GetContentRegionAvail().x;
+    return (std::max)(available, 1.0f);
+}
+
 // Direct-AddText emit. Bypasses per-word ImGui::PushFont / TextUnformatted /
 // PopFont / SameLine — all glyphs land via one `ImDrawList::AddText` call per
-// word. Manual cursor (curX, curY) walks the wrap layout in screen-space.
+// word. A manual pen walks the wrap layout in screen-space.
 // Layout space is claimed at the end via a single `ImGui::Dummy` so siblings
 // flow correctly. Link hover/click uses our own `IsMouseHoveringRect` instead
 // of `IsItemHovered` (no ItemAdd anywhere). Opt B.
@@ -728,95 +876,73 @@ static void EmitWordsRS(const std::vector<PlanWord>& words, const RenderState& r
     if (words.empty()) {
         return;
     }
-    const float wrapWidth = (r.fixedWrapWidth > 0.0f) ? r.fixedWrapWidth : ImGui::GetContentRegionAvail().x;
-    const float effectiveWrap = (wrapWidth > 0.0f) ? wrapWidth : 1.0f;
-
+    EmitCtx ctx;
     // Space width with the regular font — close enough for inter-word spacing
     // regardless of the surrounding word's font variant.
     ImGui::PushFont(PickFontRS(r, 0));
-    const float spaceW = ImGui::CalcTextSize(" ").x;
-    const float lineH = ImGui::GetTextLineHeight();
-    ImFont* spaceFont = ImGui::GetFont();
+    ctx.spaceW = ImGui::CalcTextSize(" ").x;
+    ctx.lineH = ImGui::GetTextLineHeight();
+    ctx.spaceFont = ImGui::GetFont();
     ImGui::PopFont();
-
-    const float fontSize = ImGui::GetFontSize();
-
-    const ImVec2 startScreen = ImGui::GetCursorScreenPos();
-    float curX = startScreen.x;
-    float curY = startScreen.y;
-    bool firstOnLine = true;
-    bool prevWasCode = false;
-
-    EmitCtx ctx;
     ctx.dl = ImGui::GetWindowDrawList();
     ctx.r = &r;
-    ctx.lineH = lineH;
-    ctx.fontSize = fontSize;
+    ctx.fontSize = ImGui::GetFontSize();
     ctx.textCol = ImGui::GetColorU32(ImGuiCol_Text);
     ctx.linkCol = ImGui::GetColorU32(ImVec4(0.45f, 0.78f, 1.0f, 1.0f));
     ctx.codeBgCol = IM_COL32(48, 48, 60, 200);
     ctx.codeBgRound = 3.0f;
     ctx.codeBgPadX = 2.0f;
 
+    WrapPen pen;
+    pen.start = ImGui::GetCursorScreenPos();
+    pen.x = pen.start.x;
+    pen.y = pen.start.y;
+    pen.wrap = WrapWidthHere(r);
+
     for (size_t wi = 0; wi < words.size(); ++wi) {
         const PlanWord& w = words[wi];
         if (w.forceBreak) {
-            curY += lineH;
-            curX = startScreen.x;
-            firstOnLine = true;
-            prevWasCode = false;
+            StartNextLine(ctx, pen, "\n");
             continue;
         }
-        const float wordW = w.widthPx;
-        const float leadingW = firstOnLine ? 0.0f : spaceW;
-        if (!firstOnLine && (curX - startScreen.x) + leadingW + wordW > effectiveWrap) {
-            curY += lineH;
-            curX = startScreen.x;
-            firstOnLine = true;
-            prevWasCode = false;
-        }
         const bool isCode = (w.marks & MARK_CODE) != 0;
-        const bool isLink = (w.marks & MARK_LINK) != 0;
-
-        if (!firstOnLine) {
-            const ImVec2 spacePos(curX, curY);
-            if (prevWasCode && isCode) {
-                ctx.dl->AddRectFilled(spacePos, ImVec2(curX + spaceW, curY + lineH), ctx.codeBgCol, 0.0f);
+        if (!pen.firstOnLine && w.spaceBefore) {
+            if (pen.Used() + ctx.spaceW + GluedWidth(words, wi) > pen.wrap) {
+                StartNextLine(ctx, pen, " ");
+            } else {
+                EmitSpace(ctx, pen, isCode);
             }
-            if (r.selCtx) {
-                const char* spaceLit = " ";
-                SelectableText::RegisterSegment(*r.selCtx, spaceLit, spaceLit + 1, spacePos, lineH, spaceFont, spaceW,
-                                                nullptr);
-            }
-            curX += spaceW;
         }
-
-        const ImVec2 wordPos(curX, curY);
-        ImFont* font = PickFontRS(r, w.marks);
-
+        if (w.widthPx > pen.wrap) {
+            EmitBrokenWord(ctx, pen, w);
+            continue;
+        }
+        if (!pen.firstOnLine && pen.Used() + w.widthPx > pen.wrap) {
+            StartNextLine(ctx, pen, ""); // words without a space between them that are too wide for one line
+        }
+        const ImVec2 wordPos(pen.x, pen.y);
         if (isCode) {
-            EmitCodeBackground(ctx, words, wi, wordPos, wordW, prevWasCode);
+            EmitCodeBackground(ctx, words, wi, wordPos, w.widthPx, pen.prevWasCode);
         }
-
-        EmitWordGlyph(ctx, w, wordPos, wordW, font, isLink);
-
-        curX += wordW;
-        firstOnLine = false;
-        prevWasCode = isCode;
+        EmitWordGlyph(ctx, w, w.text.data(), w.text.data() + w.text.size(), wordPos, w.widthPx);
+        AdvancePen(pen, w.widthPx, isCode);
     }
 
-    // Claim the layout footprint with a single Dummy. Width = wrap width so
-    // subsequent widgets don't try to fit on the same line; height = (lines)
-    // * lineH from the start cursor.
-    const float totalHeight = (curY + lineH) - startScreen.y;
-    ImGui::Dummy(ImVec2(effectiveWrap, totalHeight));
+    // Claim the layout footprint with a single Dummy. With a fixed wrap width the window may size itself to its
+    // content, so only the width in use is claimed; otherwise the whole line is.
+    const float width = r.fixedWrapWidth > 0.0f ? pen.widest : pen.wrap;
+    ImGui::Dummy(ImVec2(width, (pen.y + ctx.lineH) - pen.start.y));
 }
 
-// Cached path for kPara / kHeading — decompose once, emit many.
+// Cached path for kPara / kHeading — decompose once per font and size, emit many. FontId is never reused, unlike the
+// address of an ImFont, so a reloaded font is seen as a new one.
 static void RenderBlockRuns(const PreviewPlan::Block& b, const RenderState& r) {
-    if (!b.wordsBuilt) {
+    const unsigned int fontId = PreviewFontId(r);
+    const float fontSize = ImGui::GetFontSize();
+    if (b.wordsFontId != fontId || b.wordsFontSize != fontSize) {
         DecomposeAndMeasure(b.runs, r, b.words);
-        b.wordsBuilt = true;
+        b.wordsFontId = fontId;
+        b.wordsFontSize = fontSize;
     }
     EmitWordsRS(b.words, r);
 }
@@ -883,15 +1009,13 @@ static void RenderHeadingBlock(const PreviewPlan::Block& b, RenderState& r) {
 // trailing newline, when present, in the byte range so a multi-line drag-copy
 // preserves line breaks instead of collapsing the block.
 static void RegisterCodeBlockSegments(const PreviewPlan::Block& b, RenderState& r, const ImVec2& codeStart,
-                                      ImFont* monoFont) {
+                                      ImFont* monoFont, float rowHeight) {
     const char* const bufBegin = b.codeBuffer.c_str();
     const char* const bufEnd = bufBegin + b.codeBuffer.size();
     const char* lineBegin = bufBegin;
     int lineIdx = 0;
-    // lineH is measured under the mono font (PushFont by the caller) so the hit-rect height
-    // matches the glyphs' actual line advance, avoiding vertical drift when the mono
-    // font's line height differs from the default.
-    const float monoLineH = ImGui::GetTextLineHeightWithSpacing();
+    // rowHeight is the line advance of the drawn text, measured under the mono font by the caller, so the hit
+    // rects do not drift away from the glyphs.
     while (lineBegin <= bufEnd) {
         const char* lineTextEnd = lineBegin;
         while (lineTextEnd < bufEnd && *lineTextEnd != '\n') {
@@ -899,9 +1023,9 @@ static void RegisterCodeBlockSegments(const PreviewPlan::Block& b, RenderState& 
         }
         // Segment byte range spans through the newline (if any) so copy keeps '\n'.
         const char* const segEnd = (lineTextEnd < bufEnd) ? lineTextEnd + 1 : lineTextEnd;
-        const ImVec2 lineScreenPos(codeStart.x, codeStart.y + static_cast<float>(lineIdx) * monoLineH);
+        const ImVec2 lineScreenPos(codeStart.x, codeStart.y + static_cast<float>(lineIdx) * rowHeight);
         const float lineWidth = ImGui::CalcTextSize(lineBegin, lineTextEnd).x;
-        SelectableText::RegisterSegment(*r.selCtx, lineBegin, segEnd, lineScreenPos, monoLineH, monoFont, lineWidth,
+        SelectableText::RegisterSegment(*r.selCtx, lineBegin, segEnd, lineScreenPos, rowHeight, monoFont, lineWidth,
                                         nullptr);
         if (lineTextEnd == bufEnd) {
             break;
@@ -958,11 +1082,16 @@ static void RenderInlineCodeBlock(const PreviewPlan::Block& b, RenderState& r, c
     // horizontal scrollbar + 240px height clamp; a very wide line now
     // extends into the outer page scroll.
     ImFont* const monoFont = fonts.Mono ? fonts.Mono : ImGui::GetFont();
-    const float lineH = ImGui::GetTextLineHeightWithSpacing();
-    const int lineCount = 1 + static_cast<int>(std::count(b.codeBuffer.begin(), b.codeBuffer.end(), '\n'));
+    // Plain text is one ImGui item, so its lines have no item spacing between them and a final line end adds no row.
+    // Coloured text is one item per line.
+    const bool plain = lang == smatchet::code_color::CodeLang::Plain;
+    const float rowHeight = plain ? ImGui::GetTextLineHeight() : ImGui::GetTextLineHeightWithSpacing();
+    const bool endsWithNewline = !b.codeBuffer.empty() && b.codeBuffer.back() == '\n';
+    const int lineCount = (plain && endsWithNewline ? 0 : 1) +
+                          static_cast<int>(std::count(b.codeBuffer.begin(), b.codeBuffer.end(), '\n'));
     const ImVec2 codeStart = ImGui::GetCursorScreenPos();
     const float codeBgPad = 6.0f;
-    const float codeBlockH = static_cast<float>(lineCount) * lineH;
+    const float codeBlockH = static_cast<float>(lineCount) * rowHeight;
     // Dark code-block background, drawn behind the glyphs (mirrors the
     // prose loop's inline-code dl->AddRectFilled). Replaces the removed
     // child's ImGuiCol_ChildBg. Span the full available width.
@@ -978,7 +1107,7 @@ static void RenderInlineCodeBlock(const PreviewPlan::Block& b, RenderState& r, c
         ImGui::PushFont(fonts.Mono);
     smatchet::code_color::DrawColoredCodeBlock(b.codeBuffer.c_str(), lang, b.codeLang);
     if (r.selCtx) {
-        RegisterCodeBlockSegments(b, r, codeStart, monoFont);
+        RegisterCodeBlockSegments(b, r, codeStart, monoFont, rowHeight);
     }
     if (fonts.Mono)
         ImGui::PopFont();
@@ -1009,6 +1138,27 @@ static void RenderCodeBlock(const PreviewPlan::Block& b, RenderState& r) {
     }
 }
 
+// Width of the longest word in the table, measured once per font and size.
+static float WidestTableWord(const PreviewPlan::Block& b, const RenderState& r) {
+    const unsigned int fontId = PreviewFontId(r);
+    const float fontSize = ImGui::GetFontSize();
+    if (b.wordsFontId != fontId || b.wordsFontSize != fontSize) {
+        b.tableWidestWord = 0.0f;
+        std::vector<PlanWord> words;
+        for (const TableRowData& row : b.tableRows) {
+            for (const TableCellData& cell : row.cells) {
+                DecomposeAndMeasure(cell.runs, r, words);
+                for (const PlanWord& word : words) {
+                    b.tableWidestWord = (std::max)(b.tableWidestWord, word.widthPx);
+                }
+            }
+        }
+        b.wordsFontId = fontId;
+        b.wordsFontSize = fontSize;
+    }
+    return b.tableWidestWord;
+}
+
 // Table block — borders/rowbg/stretch table, each cell its own uncached run set.
 // ImGui-emitting.
 static void RenderTableBlock(const PreviewPlan::Block& b, RenderState& r) {
@@ -1016,8 +1166,22 @@ static void RenderTableBlock(const PreviewPlan::Block& b, RenderState& r) {
         return;
     }
     ImGui::PushID(r.tableNextId++);
-    const ImGuiTableFlags flags =
-        ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_Resizable;
+    // A tooltip sizes itself to its content, so there the columns fit their text and each cell gets an even share of
+    // the wrap width, or what its table's longest word needs; elsewhere the table fills the width there is, and a cell
+    // wraps at its column's width.
+    const float pageWrapWidth = r.fixedWrapWidth;
+    const float pageOriginX = r.originX;
+    const bool fitContent = pageWrapWidth > 0.0f;
+    float cellWrapWidth = 0.0f;
+    if (fitContent) {
+        const float tableWidth = WrapWidthHere(r);
+        const float evenShare =
+            tableWidth / static_cast<float>(b.tableColCount) - ImGui::GetStyle().CellPadding.x * 2.0f;
+        cellWrapWidth = (std::max)({evenShare, (std::min)(WidestTableWord(b, r), tableWidth), 1.0f});
+    }
+    const ImGuiTableFlags flags = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
+                                  (fitContent ? ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoHostExtendX
+                                              : ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_Resizable);
     if (ImGui::BeginTable("##mdpreview_tbl", b.tableColCount, flags)) {
         for (const TableRowData& row : b.tableRows) {
             ImGui::TableNextRow();
@@ -1025,6 +1189,8 @@ static void RenderTableBlock(const PreviewPlan::Block& b, RenderState& r) {
             for (size_t ci = 0; ci < cellMax; ++ci) {
                 ImGui::TableNextColumn();
                 const TableCellData& cell = row.cells[ci];
+                r.fixedWrapWidth = cellWrapWidth;
+                r.originX = ImGui::GetCursorScreenPos().x;
                 RenderUncachedRuns(cell.runs, r);
                 if (r.selCtx) {
                     SelectableText::EndBlock(*r.selCtx);
@@ -1033,8 +1199,12 @@ static void RenderTableBlock(const PreviewPlan::Block& b, RenderState& r) {
         }
         ImGui::EndTable();
     }
+    r.fixedWrapWidth = pageWrapWidth;
+    r.originX = pageOriginX;
     ImGui::PopID();
 }
+
+constexpr float kNestingIndentPx = 16.0f;
 
 // Emit a single plan block as ImGui draw calls.
 static void RenderPlanBlock(const PreviewPlan::Block& b, RenderState& r) {
@@ -1056,21 +1226,25 @@ static void RenderPlanBlock(const PreviewPlan::Block& b, RenderState& r) {
         }
         break;
     case BK::kQuoteBegin:
-        ImGui::Indent(16.0f);
+        if (b.indent) {
+            ImGui::Indent(kNestingIndentPx);
+        }
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.7f, 0.85f, 0.7f, 1.0f));
         break;
     case BK::kQuoteEnd:
         ImGui::PopStyleColor();
-        ImGui::Unindent(16.0f);
+        if (b.indent) {
+            ImGui::Unindent(kNestingIndentPx);
+        }
         break;
     case BK::kListItemBegin:
-        for (int i = 0; i < b.listDepth - 1; ++i) {
-            ImGui::Indent(16.0f);
+        if (b.indent) {
+            ImGui::Indent(kNestingIndentPx);
         }
         break;
     case BK::kListItemEnd:
-        for (int i = 0; i < b.listDepth - 1; ++i) {
-            ImGui::Unindent(16.0f);
+        if (b.indent) {
+            ImGui::Unindent(kNestingIndentPx);
         }
         break;
     case BK::kCode:
@@ -1127,6 +1301,7 @@ void RenderPlan(const PreviewPlan& plan, const Options& opts) {
     r.mode = opts.mode;
     r.clickableLinks = opts.clickableLinks;
     r.fixedWrapWidth = opts.wrapWidth;
+    r.originX = ImGui::GetCursorScreenPos().x;
     ResolveFontsRS(r);
 
     // Selectable text overlay — three modes:

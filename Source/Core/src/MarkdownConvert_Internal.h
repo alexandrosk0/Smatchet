@@ -6,9 +6,9 @@
 //   * MarkdownToAdf.cpp       — md4c -> ADF engine
 //   * MarkdownToHtml.cpp      — md4c -> HTML engine
 //   * AdfToMarkdown.cpp       — ADF -> Markdown walker + HTML-subset -> Markdown state machine
-// Not part of the public surface — never include from Source/Core/include/ headers or from
-// any non-MarkdownConvert .cpp. All shared symbols live under `MarkdownConvert::md_detail`
-// so the linker names stay segregated from anything the project may grow elsewhere.
+// Not part of the public surface — never include from Source/Core/include/ headers. The one .cpp outside these four is
+// Ui/MarkdownPreviewRender.cpp, which draws the same table-cell form (see "Table cells"). All shared symbols live under
+// `MarkdownConvert::md_detail` so the linker names stay segregated from anything the project may grow elsewhere.
 
 extern "C" {
 #include "entity.h"
@@ -20,6 +20,7 @@ extern "C" {
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <sstream>
 #include <string>
@@ -209,6 +210,201 @@ inline void WriteMdTextEscapingEntities(std::ostringstream& out, const std::stri
     out << escaped;
 }
 
+// ---- Table cells ----
+// A pipe-table cell is one line of inline text, while an ADF or HTML cell holds blocks. The converters write
+// the blocks of a cell in this form, and both engines read it back (see MdCellReader):
+//   `<br>`    starts the next block of the cell: a paragraph, or an item when it begins with "- " or "1. "
+//   `<br/>`   a line break inside the same block
+// Text that would read as either is escaped (`\<br>`, `\- `, `1\. `), so plain text never turns into structure.
+constexpr const char* kMdCellBlockBreak = "<br>";
+constexpr const char* kMdCellLineBreak = "<br/>";
+
+enum class MdCellBreak : unsigned char { None, Block, Line };
+
+/// Length of the `<br>`, `<br/>` or `<br />` tag at `text[pos]` (any case), or 0; `kind` says which one it is.
+inline std::size_t MdCellBreakLength(const char* text, std::size_t size, std::size_t pos, MdCellBreak& kind) {
+    kind = MdCellBreak::None;
+    if (size - pos < 4 || text[pos] != '<' || (text[pos + 1] != 'b' && text[pos + 1] != 'B') ||
+        (text[pos + 2] != 'r' && text[pos + 2] != 'R')) {
+        return 0;
+    }
+    std::size_t i = pos + 3;
+    if (text[i] == ' ' && i + 1 < size) {
+        ++i;
+    }
+    const bool closed = text[i] == '/' && i + 1 < size;
+    if (closed) {
+        ++i;
+    }
+    if (text[i] != '>') {
+        return 0;
+    }
+    kind = closed ? MdCellBreak::Line : MdCellBreak::Block;
+    return i + 1 - pos;
+}
+
+/// A list marker at the start of a cell block.
+struct MdCellMarker {
+    std::size_t length = 0; ///< bytes up to and including the space after the marker; 0 = no marker
+    bool ordered = false;
+    int number = 0;
+    std::size_t escapeAt = 0; ///< where a backslash makes the marker plain text
+};
+
+/// The "- " or "12. " marker at the start of `text`, which the caller has stripped of leading spaces.
+inline MdCellMarker ReadMdCellMarker(const char* text, std::size_t size) {
+    MdCellMarker marker;
+    if (size >= 2 && text[0] == '-' && text[1] == ' ') {
+        marker.length = 2;
+        return marker;
+    }
+    std::size_t digits = 0;
+    int number = 0;
+    while (digits < size && digits < 9 && text[digits] >= '0' && text[digits] <= '9') {
+        number = number * 10 + (text[digits] - '0');
+        ++digits;
+    }
+    if (digits == 0 || digits + 1 >= size || text[digits] != '.' || text[digits + 1] != ' ') {
+        return marker;
+    }
+    marker.length = digits + 2;
+    marker.ordered = true;
+    marker.number = number;
+    marker.escapeAt = digits;
+    return marker;
+}
+
+/// The text of a code span in a table cell: md4c leaves in it the backslash that keeps a pipe from ending the cell.
+inline std::string UnescapeMdCellCode(const char* text, std::size_t size) {
+    std::string out;
+    out.reserve(size);
+    for (std::size_t i = 0; i < size; ++i) {
+        if (text[i] != '\\' || i + 1 == size || text[i + 1] != '|') {
+            out += text[i];
+        }
+    }
+    return out;
+}
+
+/// Doubles the backslashes at the end of `text`, plain text: a single one would escape the markup written after it.
+inline void DoubleTrailingBackslashes(std::string& text) {
+    const std::size_t last = text.find_last_not_of('\\');
+    text.append(text.size() - (last == std::string::npos ? 0 : last + 1), '\\');
+}
+
+/// `md`, plain text already escaped for Markdown, made safe inside a table cell: a line break becomes a space, and
+/// what MdCellReader would read as a break or, at the start of a block, as a list marker is escaped. The writer of
+/// the row escapes the pipes, so the backslashes before one are doubled here.
+inline std::string EscapeMdCellText(std::string md, bool atBlockStart) {
+    std::replace_if(md.begin(), md.end(), [](char ch) { return ch == '\n' || ch == '\r'; }, ' ');
+    std::string out;
+    out.reserve(md.size() + 4);
+    std::size_t i = 0;
+    if (atBlockStart) {
+        while (i < md.size() && md[i] == ' ') {
+            out += ' ';
+            ++i;
+        }
+        const MdCellMarker marker = ReadMdCellMarker(md.data() + i, md.size() - i);
+        if (marker.length != 0) {
+            out.append(md, i, marker.escapeAt);
+            out += '\\';
+            i += marker.escapeAt;
+        }
+    }
+    std::size_t backslashes = 0;
+    for (; i < md.size(); ++i) {
+        const char ch = md[i];
+        MdCellBreak kind = MdCellBreak::None;
+        if (ch == '<' && MdCellBreakLength(md.data(), md.size(), i, kind) != 0) {
+            out.append(backslashes + 1, '\\'); // the ones before it are literal: they must not pair with the escape
+        }
+        if (ch == '|') {
+            out.append(backslashes, '\\');
+        }
+        backslashes = ch == '\\' ? backslashes + 1 : 0;
+        out += ch;
+    }
+    out.append(backslashes, '\\'); // a break or markup may follow, which a single one would escape
+    return out;
+}
+
+/// Splits the plain-text events of one table cell into text, breaks and list markers. md4c reports an escaped
+/// character as an event of its own, so an escaped tag or marker is never seen here.
+struct MdCellReader {
+    bool inCell = false;
+    bool atBlockStart = false;
+    int openSpans = 0;
+
+    void Enter() {
+        inCell = true;
+        atBlockStart = true;
+        openSpans = 0;
+    }
+    void Leave() { inCell = false; }
+    void EnterSpan() {
+        ++openSpans;
+        atBlockStart = false;
+    }
+    void LeaveSpan() {
+        if (openSpans > 0) {
+            --openSpans;
+        }
+    }
+
+    /// Calls sink.CellText(ptr, size), sink.CellBreak(kind) and sink.CellMarker(marker) in document order.
+    template <typename Sink> void Read(const char* text, std::size_t size, Sink& sink) {
+        std::size_t start = 0;
+        for (std::size_t i = 0; i < size;) {
+            MdCellBreak kind = MdCellBreak::None;
+            const std::size_t len = text[i] == '<' ? MdCellBreakLength(text, size, i, kind) : 0;
+            if (len == 0) {
+                ++i;
+                continue;
+            }
+            EmitText(text + start, i - start, sink);
+            sink.CellBreak(kind);
+            atBlockStart = kind == MdCellBreak::Block && openSpans == 0;
+            i += len;
+            start = i;
+        }
+        EmitText(text + start, size - start, sink);
+    }
+
+  private:
+    template <typename Sink> void EmitText(const char* text, std::size_t size, Sink& sink) {
+        if (atBlockStart) {
+            while (size > 0 && *text == ' ') {
+                ++text;
+                --size;
+            }
+        }
+        if (size == 0) {
+            return;
+        }
+        if (atBlockStart) {
+            atBlockStart = false;
+            const MdCellMarker marker = ReadMdCellMarker(text, size);
+            if (marker.length != 0) {
+                sink.CellMarker(marker);
+                text += marker.length;
+                size -= marker.length;
+            }
+        }
+        if (size != 0) {
+            sink.CellText(text, size);
+        }
+    }
+};
+
+/// Adds `name` to `names` once. Bounded, so a hostile document cannot make the list or its scan grow.
+inline void AddUniqueName(std::vector<std::string>& names, const std::string& name) {
+    constexpr std::size_t kMaxNames = 32;
+    if (names.size() < kMaxNames && std::find(names.begin(), names.end(), name) == names.end()) {
+        names.push_back(name);
+    }
+}
+
 /// Image alt text as the description of a Markdown image (`![...](...)`): ']' and every backslash are
 /// escaped, and so is an '&' that md4c would read as an entity reference. Every backslash is doubled, so
 /// a `\&` escape cannot pair with one.
@@ -385,6 +581,7 @@ struct MdEngineState {
     /// One entry per open `MD_SPAN_A` (md4c nests one for an autolink inside link text).
     std::vector<MdLinkKind> linkKinds;
     MdMentionCapture mention;
+    MdCellReader cell;
     /// At most one LOG_DEBUG per md_parse if md4c emits MD_TEXT_HTML despite NOHTML.
     bool debugLoggedMdTextHtml = false;
 };
@@ -472,7 +669,18 @@ struct AdfBuilder : MdEngineState {
 
 // ---- Markdown -> HTML (Plane subset) ----
 struct HtmlBuilder : MdEngineState {
+    /// One block of the open table cell: a paragraph, or a list item when `marker` is set.
+    struct CellBlock {
+        MdCellMarker marker;
+        std::string html;
+    };
+
+    /// The current sink: the document, or the current block while a table cell is open.
     std::ostringstream out;
+    /// The document so far, while a table cell is open.
+    std::ostringstream outsideCell;
+    std::vector<CellBlock> cellBlocks;
+    MdCellMarker cellMarker;
 
     HtmlBuilder() { img.encoding = MdAltEncoding::HtmlAttribute; }
 };
@@ -481,7 +689,9 @@ struct HtmlBuilder : MdEngineState {
 struct AdfWalkState {
     std::ostringstream out;
     std::vector<std::string> dropped;
-    /// List nesting indent (each level adds two spaces).
+    /// Formatting (marks, merged cells) that Markdown cannot hold; its text is kept, so it is not in `dropped`.
+    std::vector<std::string> lostFormatting;
+    /// List nesting indent, in spaces.
     int listIndent = 0;
     /// Stack of list kinds (`'-'` for bullet, `'1'` for ordered) so listItem knows its bullet.
     std::vector<char> listMarkerStack;
@@ -530,7 +740,7 @@ int SpanOutsideImageDescription(MD_SPANTYPE type, void* detail, void* userdata) 
 void EmitAdfBlock(const json& node, AdfWalkState& s);
 /// Per-thread switch read by the mention emitter: true while an AdfToMarkdown call with emitMentionTokens runs.
 bool& EmitMentionTokensFlag();
-std::string HtmlToMarkdown(const std::string& html, bool* outFellBack);
+std::string HtmlToMarkdown(const std::string& html, bool* outFellBack, std::vector<std::string>* outLostFormatting);
 
 } // namespace md_detail
 } // namespace MarkdownConvert

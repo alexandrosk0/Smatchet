@@ -229,6 +229,7 @@ set(_fuzz_jira_closure
     "${_fuzz_core}/src/Tracker/JiraCommentMappingPure.cpp"
     "${_fuzz_core}/src/Tracker/GitHubClientHelpers.cpp"
     "${_fuzz_core}/src/Tracker/CommentBlobFormatPure.cpp"
+    "${_fuzz_core}/src/Tracker/CommentHtmlPure.cpp"
     "${_fuzz_core}/src/MarkdownConvert.cpp"
     "${_fuzz_core}/src/MarkdownToAdf.cpp"
     "${_fuzz_core}/src/MarkdownToHtml.cpp"

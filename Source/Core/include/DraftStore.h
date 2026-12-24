@@ -33,9 +33,10 @@ void Stop();
 bool IsLoaded();
 
 /// Stores `text` for (surface, scope); empty text erases. False when the draft is over a bound and
-/// was not kept (DraftStorePure.h). `base` is what the field held when the draft started (optional).
+/// was not kept (DraftStorePure.h). `base` is what the field held when the draft started and `format` how
+/// the text is written (both optional, see DraftEntry).
 bool Put(const std::string& surface, const std::string& scope, const std::string& text,
-         const std::string& base = std::string());
+         const std::string& base = std::string(), const std::string& format = std::string());
 bool Get(const std::string& surface, const std::string& scope, DraftEntry& out);
 void Erase(const std::string& surface, const std::string& scope);
 /// Erases only while the stored text is `text` (see DraftMap::EraseIfText).

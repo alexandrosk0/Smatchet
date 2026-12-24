@@ -258,7 +258,11 @@ std::size_t s_planCacheBytes = 0;
 //   - height cache: realised layout height per finalised message, for off-screen culling.
 //   - hover cache: whether the action row was active last frame, per message index, for the
 //     show-on-hover alpha gate; the 1-frame lag avoids an ImGui hover-detection chicken-and-egg.
-std::unordered_map<std::uint64_t, float> s_messageHeightCache;
+struct TurnLayout {
+    float height = 0.0f;
+    int segments = 0; // selectable segments the turn registers, so a culled turn keeps its place in the selection
+};
+std::unordered_map<std::uint64_t, TurnLayout> s_messageHeightCache;
 std::unordered_map<std::size_t, bool> s_turnActiveLastFrame;
 // Index-keyed body-hash cache (0 = unset). Finalised history messages are immutable and the
 // vector only changes size (push_back / clear / hydrate), so caching the content hash per index
@@ -578,8 +582,8 @@ void RenderTurnActionRow(AiHistoryDrawCtx& ctx, int messageIndex, AiMessage* msg
 // Off-screen culling for a finalised (cacheable) history turn with a known height. Computes the
 // body hash into outBodyKey, then — when the turn is fully off-screen — emits a Dummy of the
 // realised height and returns true (caller should early-return). Returns false otherwise.
-bool TryCullHistoryTurn(const std::string& body, bool cacheable, float actionRowSlotH, std::uint64_t* hashSlot,
-                        std::uint64_t& outBodyKey) {
+bool TryCullHistoryTurn(SelectableText::Context& selCtx, const std::string& body, bool cacheable, float actionRowSlotH,
+                        std::uint64_t* hashSlot, std::uint64_t& outBodyKey) {
     outBodyKey = 0;
     if (!cacheable) {
         return false;
@@ -594,16 +598,20 @@ bool TryCullHistoryTurn(const std::string& body, bool cacheable, float actionRow
             *hashSlot = outBodyKey;
         }
     }
+    if (SelectableText::WantsAllSegments(selCtx)) {
+        return false; // a copy of the selection needs the text of every turn, for this one frame
+    }
     const auto hit = s_messageHeightCache.find(outBodyKey);
-    if (hit != s_messageHeightCache.end() && hit->second > 0.0f) {
+    if (hit != s_messageHeightCache.end() && hit->second.height > 0.0f) {
         const float labelH = ImGui::GetTextLineHeightWithSpacing();
         // Include the always-reserved action-row slot so the culling
         // height matches the realised layout (otherwise a culled turn
         // skips by labelH+body while a rendered turn advances by
         // labelH+body+actionRow, drifting the scroll position).
-        const float totalH = labelH + hit->second + actionRowSlotH;
+        const float totalH = labelH + hit->second.height + actionRowSlotH;
         if (!ImGui::IsRectVisible(ImVec2(1.0f, totalH))) {
             ImGui::Dummy(ImVec2(0.0f, totalH));
+            SelectableText::SkipSegments(selCtx, hit->second.segments);
             return true;
         }
     }
@@ -617,9 +625,9 @@ bool TryCullHistoryTurn(const std::string& body, bool cacheable, float actionRow
 void DrawUserBubbleBackground(const SmatchetThemeAiColors& aiPalette, std::uint64_t bodyKey,
                               const ImVec2& turnStartScreen) {
     const auto hit = s_messageHeightCache.find(bodyKey);
-    if (hit != s_messageHeightCache.end() && hit->second > 0.0f) {
+    if (hit != s_messageHeightCache.end() && hit->second.height > 0.0f) {
         const float labelH = ImGui::GetTextLineHeightWithSpacing();
-        const float bubbleH = labelH + hit->second;
+        const float bubbleH = labelH + hit->second.height;
         const float bubbleW = ImGui::GetContentRegionAvail().x;
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const ImU32 bubbleColor =
@@ -653,7 +661,7 @@ void RenderHistoryTurn(AiHistoryDrawCtx& ctx, int messageIndex, const char* role
         (cacheable && messageIndex >= 0 && static_cast<std::size_t>(messageIndex) < s_messageHashCache.size())
             ? &s_messageHashCache[static_cast<std::size_t>(messageIndex)]
             : nullptr;
-    if (TryCullHistoryTurn(body, cacheable, actionRowSlotH, hashSlot, bodyKey)) {
+    if (TryCullHistoryTurn(ctx.selCtx, body, cacheable, actionRowSlotH, hashSlot, bodyKey)) {
         return;
     }
 
@@ -662,6 +670,7 @@ void RenderHistoryTurn(AiHistoryDrawCtx& ctx, int messageIndex, const char* role
         DrawUserBubbleBackground(aiPalette, bodyKey, turnStartScreen);
     }
 
+    const int firstSegment = ctx.selCtx.nextDocOrder;
     ImGui::BeginGroup();
     const ImVec2 labelPos = ImGui::GetCursorScreenPos();
     const float labelLineH = ImGui::GetTextLineHeight();
@@ -689,7 +698,10 @@ void RenderHistoryTurn(AiHistoryDrawCtx& ctx, int messageIndex, const char* role
         const float labelH = ImGui::GetTextLineHeightWithSpacing();
         const float realisedHeight = (turnEndScreen.y - turnStartScreen.y) - labelH;
         if (realisedHeight > 0.0f) {
-            s_messageHeightCache[bodyKey] = realisedHeight;
+            TurnLayout layout;
+            layout.height = realisedHeight;
+            layout.segments = ctx.selCtx.nextDocOrder - firstSegment;
+            s_messageHeightCache[bodyKey] = layout;
         }
     }
 

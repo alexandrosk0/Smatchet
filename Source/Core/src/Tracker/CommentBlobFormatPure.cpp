@@ -1,6 +1,7 @@
 #include "Tracker/CommentBlobFormatPure.h"
 
 #include "Json/BoundedJsonParse.h"
+#include "Tracker/CommentHtmlPure.h"
 #include "Tracker/TrackerFieldValueParser.h" // JsonIdToString, JsonGetStringIfString
 
 #include <nlohmann/json.hpp>
@@ -51,33 +52,6 @@ std::string EpochSecToUtcDate(std::int64_t epochSec) {
         return std::string();
     }
     return std::string(buf);
-}
-
-// A CommonMark fence line: <=3 spaces of indent, then a run of >=3 '`' or '~'. A backtick
-// run whose remainder contains a backtick is inline code, not a fence. On a match, reports
-// the indent, fence char, run length, and whether only whitespace follows the run (the
-// precondition for a CLOSING fence).
-bool ParseFenceLine(const std::string& line, size_t& outIndent, char& outChar, size_t& outLen, bool& outBareRun) {
-    size_t i = 0;
-    while (i < line.size() && i < 3 && line[i] == ' ') {
-        ++i;
-    }
-    if (i >= line.size() || (line[i] != '`' && line[i] != '~')) {
-        return false;
-    }
-    const char c = line[i];
-    size_t runEnd = i;
-    while (runEnd < line.size() && line[runEnd] == c) {
-        ++runEnd;
-    }
-    if (runEnd - i < 3 || (c == '`' && line.find('`', runEnd) != std::string::npos)) {
-        return false;
-    }
-    outIndent = i;
-    outChar = c;
-    outLen = runEnd - i;
-    outBareRun = line.find_first_not_of(" \t\r", runEnd) == std::string::npos;
-    return true;
 }
 
 bool IsAsciiPunct(char c) {
@@ -197,28 +171,77 @@ std::vector<std::string> SplitLines(const std::string& text) {
 
 bool IsBlankLine(const std::string& line) { return line.find_first_not_of(" \t\r") == std::string::npos; }
 
+// Follows the code fences of a text, line by line. A fence can start right after list markers ("- ```"); its block then
+// ends with the item: at a line that is not indented to the item's text.
+struct FenceTracker {
+    size_t itemIndent = 0; // where the item's text starts; 0 outside a list item
+    size_t indent = 0;     // of the opening fence
+    char fence = '\0';
+    size_t length = 0; // 0: no block is open
+    bool inList = false;
+    bool afterBlank = true;
+    bool afterText = false; // the line above is text outside a list
+
+    // Takes the next line. True when it is a fence line, which includes one that does not close the open block.
+    bool Take(const std::string& line) {
+        const size_t blanks = (std::min)(line.find_first_not_of(' '), line.size());
+        const bool blankLine = line.find_first_not_of(" \t\r") == std::string::npos;
+        if (length != 0 && blanks < itemIndent && !blankLine) {
+            length = 0;
+        }
+        const bool wasAfterText = afterText;
+        afterText = false;
+        if (length == 0) {
+            itemIndent = 0;
+            for (size_t at = blanks; at < line.size();) {
+                const size_t marker = ListMarkerLength(line, at);
+                if (marker == 0 || (marker > 5 && line.compare(at + marker - 5, 5, "     ") == 0)) {
+                    break; // text that far from its marker is indented code
+                }
+                const auto isDigit = [&line](size_t i) { return line[i] >= '0' && line[i] <= '9'; };
+                if (wasAfterText && at == blanks && isDigit(at) && (line[at] != '1' || isDigit(at + 1))) {
+                    break; // right after text, only a list that starts at 1 is one
+                }
+                at += marker;
+                itemIndent = at;
+            }
+        }
+        if (length == 0 && !blankLine) {
+            inList = itemIndent != 0 || (inList && (blanks != 0 || !afterBlank));
+            afterText = !inList && line[blanks] != '#';
+        }
+        afterBlank = blankLine;
+        size_t lineIndent = 0;
+        char c = '\0';
+        size_t len = 0;
+        bool bareRun = false;
+        const size_t from = (std::min)(itemIndent, length == 0 ? line.size() : blanks);
+        if (!ParseFenceLine(line.substr(from), lineIndent, c, len, bareRun)) {
+            return false;
+        }
+        afterText = false;
+        if (length == 0) {
+            indent = itemIndent + lineIndent;
+            fence = c;
+            length = len;
+        } else if (c == fence && len >= length && bareRun) {
+            length = 0;
+        }
+        return true;
+    }
+};
+
 // Inverse of PreserveLineBreaks: drop the two hard-break spaces it appended. It runs the same
 // fence tracking and test on the transformed text, which is unchanged by those trailing spaces
 // (they never land on a fence or a blank line), so exactly the added pairs come off.
 std::string UndoPreservedLineBreaks(const std::vector<std::string>& lines, size_t from, size_t to) {
     std::string out;
-    char fenceChar = '\0';
-    size_t fenceLen = 0;
+    FenceTracker fences;
     for (size_t i = from; i < to; ++i) {
         std::string line = lines[i];
-        size_t indent = 0;
-        char c = '\0';
-        size_t len = 0;
-        bool bareRun = false;
-        const bool isFence = ParseFenceLine(line, indent, c, len, bareRun);
-        if (fenceLen == 0 && isFence) {
-            fenceChar = c;
-            fenceLen = len;
-        } else if (fenceLen != 0 && isFence && c == fenceChar && len >= fenceLen && bareRun) {
-            fenceLen = 0;
-        }
+        const bool isFence = fences.Take(line);
         const bool hasNext = i + 1 < to;
-        if (hasNext && fenceLen == 0 && !isFence && !IsBlankLine(line) && !IsBlankLine(lines[i + 1]) &&
+        if (hasNext && fences.length == 0 && !isFence && !IsBlankLine(line) && !IsBlankLine(lines[i + 1]) &&
             line.size() >= 2 && line.compare(line.size() - 2, 2, "  ") == 0) {
             line.resize(line.size() - 2);
         }
@@ -342,10 +365,58 @@ TrackerIssueComment CommentFromThreadEntry(const nlohmann::json& entry) {
     c.Body = JsonGetStringIfString(entry, "body");
     c.CreatedAtSec = JsonEpochSec(entry, "created");
     c.UpdatedAtSec = JsonEpochSec(entry, "updated");
+    const auto html = entry.find("html");
+    c.BodyHasHtml = html != entry.end() && html->is_boolean() && html->get<bool>();
     return c;
 }
 
 } // namespace
+
+// A CommonMark fence line: <=3 spaces of indent, then a run of >=3 '`' or '~'. A backtick
+// run whose remainder contains a backtick is inline code, not a fence. On a match, reports
+// the indent, fence char, run length, and whether only whitespace follows the run (the
+// precondition for a CLOSING fence).
+bool ParseFenceLine(const std::string& line, size_t& outIndent, char& outChar, size_t& outLen, bool& outBareRun) {
+    size_t i = 0;
+    while (i < line.size() && i < 3 && line[i] == ' ') {
+        ++i;
+    }
+    if (i >= line.size() || (line[i] != '`' && line[i] != '~')) {
+        return false;
+    }
+    const char c = line[i];
+    size_t runEnd = i;
+    while (runEnd < line.size() && line[runEnd] == c) {
+        ++runEnd;
+    }
+    if (runEnd - i < 3 || (c == '`' && line.find('`', runEnd) != std::string::npos)) {
+        return false;
+    }
+    outIndent = i;
+    outChar = c;
+    outLen = runEnd - i;
+    outBareRun = line.find_first_not_of(" \t\r", runEnd) == std::string::npos;
+    return true;
+}
+
+std::size_t ListMarkerLength(const std::string& line, std::size_t pos) {
+    std::size_t at = pos;
+    while (at < line.size() && at - pos < 9 && line[at] >= '0' && line[at] <= '9') {
+        ++at;
+    }
+    const char* const ends = at == pos ? "-*+" : ".)";
+    if (at >= line.size() || (line[at] != ends[0] && line[at] != ends[1] && (ends[2] == '\0' || line[at] != ends[2]))) {
+        return 0;
+    }
+    ++at;
+    if (at < line.size() && line[at] != ' ' && line[at] != '\t') {
+        return 0;
+    }
+    while (at < line.size() && (line[at] == ' ' || line[at] == '\t')) {
+        ++at;
+    }
+    return at - pos;
+}
 
 std::string EscapeMarkdownText(const std::string& text) {
     std::string out;
@@ -364,31 +435,14 @@ std::string EscapeMarkdownText(const std::string& text) {
 }
 
 std::string CloseOpenCodeFence(const std::string& md) {
-    size_t openIndent = 0;
-    char openChar = '\0';
-    size_t openLen = 0;
+    FenceTracker fences;
     size_t start = 0;
     while (start <= md.size()) {
-        size_t end = md.find('\n', start);
-        if (end == std::string::npos) {
-            end = md.size();
-        }
-        size_t indent = 0;
-        char c = '\0';
-        size_t len = 0;
-        bool bareRun = false;
-        if (ParseFenceLine(md.substr(start, end - start), indent, c, len, bareRun)) {
-            if (openLen == 0) {
-                openIndent = indent;
-                openChar = c;
-                openLen = len;
-            } else if (c == openChar && len >= openLen && bareRun) {
-                openLen = 0;
-            }
-        }
+        const size_t end = (std::min)(md.find('\n', start), md.size());
+        fences.Take(md.substr(start, end - start));
         start = end + 1;
     }
-    if (openLen == 0) {
+    if (fences.length == 0) {
         return md;
     }
     // Same indent as the opener, so a fence opened inside a list item closes inside it.
@@ -396,8 +450,8 @@ std::string CloseOpenCodeFence(const std::string& md) {
     if (!out.empty() && out.back() != '\n') {
         out.push_back('\n');
     }
-    out.append(openIndent, ' ');
-    out.append(openLen, openChar);
+    out.append(fences.indent, ' ');
+    out.append(fences.length, fences.fence);
     return out;
 }
 
@@ -426,8 +480,7 @@ std::string ActivityEntryHeader(const std::string& author, const std::string& da
 std::string PreserveLineBreaks(const std::string& md) {
     std::string out;
     out.reserve(md.size() + md.size() / 16);
-    char fenceChar = '\0';
-    size_t fenceLen = 0;
+    FenceTracker fences;
     size_t start = 0;
     while (start < md.size()) {
         size_t end = md.find('\n', start);
@@ -439,17 +492,7 @@ std::string PreserveLineBreaks(const std::string& md) {
         if (!line.empty() && line.back() == '\r') {
             line.pop_back(); // CRLF → LF, so the hard-break spaces land at the true line end
         }
-        size_t indent = 0;
-        char c = '\0';
-        size_t len = 0;
-        bool bareRun = false;
-        const bool isFence = ParseFenceLine(line, indent, c, len, bareRun);
-        if (fenceLen == 0 && isFence) {
-            fenceChar = c;
-            fenceLen = len;
-        } else if (fenceLen != 0 && isFence && c == fenceChar && len >= fenceLen && bareRun) {
-            fenceLen = 0;
-        }
+        const bool isFence = fences.Take(line);
         out += line;
         if (!lastLine) {
             const size_t next = end + 1;
@@ -460,7 +503,7 @@ std::string PreserveLineBreaks(const std::string& md) {
             const bool nextBlank = nextLine.find_first_not_of(" \t\r") == std::string::npos;
             // Two trailing spaces = CommonMark hard break. Not inside (or on) a fence, where
             // they would become literal code text.
-            if (fenceLen == 0 && !isFence && !lineBlank && !nextBlank) {
+            if (fences.length == 0 && !isFence && !lineBlank && !nextBlank) {
                 out += "  ";
             }
             out.push_back('\n');
@@ -470,8 +513,9 @@ std::string PreserveLineBreaks(const std::string& md) {
     return out;
 }
 
-std::string CommentBodyDisplayMarkdown(const std::string& body) {
-    return PreserveLineBreaks(CloseOpenCodeFence(CleanCommentOutputAscii(body)));
+std::string CommentBodyDisplayMarkdown(const std::string& body, bool bodyHasHtml) {
+    return PreserveLineBreaks(
+        CloseOpenCodeFence(CleanCommentOutputAscii(bodyHasHtml ? CommentHtmlToMarkdown(body) : body)));
 }
 
 std::string PlainActivityBlobToMarkdown(const std::string& blob) {
@@ -566,7 +610,7 @@ std::string FormatCommentBlob(const std::vector<TrackerIssueComment>& comments) 
         if (commentCount >= kMaxComments) {
             break;
         }
-        const std::string body = CommentBodyDisplayMarkdown(comment->Body);
+        const std::string body = CommentBodyDisplayMarkdown(comment->Body, comment->BodyHasHtml);
         if (body.empty()) {
             continue;
         }
@@ -615,6 +659,9 @@ std::string SerializeCommentThread(const std::vector<TrackerIssueComment>& comme
             entry["body"] = c.Body;
             entry["created"] = c.CreatedAtSec;
             entry["updated"] = c.UpdatedAtSec;
+            if (c.BodyHasHtml) {
+                entry["html"] = true;
+            }
             // Comment text is tracker-supplied; replace invalid UTF-8 instead of throwing.
             entries.push_back(entry.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
         }

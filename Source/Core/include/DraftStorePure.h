@@ -26,10 +26,12 @@ namespace drafts {
 struct DraftEntry {
     std::string Text;
     std::string Base;
+    /// The format the text was typed in, for surfaces that have more than one; empty when not recorded.
+    std::string Format;
     std::int64_t UpdatedUnixMs = 0;
 };
 
-/// Bounds on what the store keeps. An entry is its text, base and key bytes together.
+/// Bounds on what the store keeps. An entry is its text, base, format and key bytes together.
 struct DraftLimits {
     std::size_t MaxEntries = 200;
     std::size_t MaxEntryBytes = 160u * 1024u; // a full long-text buffer (64 KiB) plus its base, with room
@@ -45,7 +47,7 @@ constexpr std::size_t kMaxDraftFileBytes = 16u * 1024u * 1024u;
 
 enum class PutResult : unsigned char {
     Stored,    ///< the entry was added or changed
-    Unchanged, ///< the same text and base were already stored
+    Unchanged, ///< the same text, base and format were already stored
     Erased,    ///< empty text: the entry was removed (or there was none)
     Rejected   ///< over a bound: not stored, and any older entry under the key was removed
 };
@@ -61,26 +63,27 @@ class DraftMap {
     /// older entry under the key goes too: a shorter, stale draft must not come back later. Over the
     /// count or total bound, the least recently updated other entries are dropped first.
     PutResult Put(const std::string& surface, const std::string& scope, const std::string& text,
-                  const std::string& base, std::int64_t nowUnixMs) {
+                  const std::string& base, std::int64_t nowUnixMs, const std::string& format = std::string()) {
         const Key key(surface, scope);
         if (text.empty()) {
             EraseKey(key);
             return PutResult::Erased;
         }
-        if (!KeyFits(surface, scope) || EntryBytes(key, text, base) > limits_.MaxEntryBytes) {
+        if (!KeyFits(surface, scope) || EntryBytes(key, text, base, format) > limits_.MaxEntryBytes) {
             EraseKey(key);
             return PutResult::Rejected;
         }
         const auto it = entries_.find(key);
-        if (it != entries_.end() && it->second.Text == text && it->second.Base == base) {
+        if (it != entries_.end() && it->second.Text == text && it->second.Base == base && it->second.Format == format) {
             return PutResult::Unchanged;
         }
         EraseKey(key);
         DraftEntry entry;
         entry.Text = text;
         entry.Base = base;
+        entry.Format = format;
         entry.UpdatedUnixMs = nowUnixMs;
-        totalBytes_ += EntryBytes(key, entry.Text, entry.Base);
+        totalBytes_ += EntryBytes(key, entry.Text, entry.Base, entry.Format);
         entries_.emplace(key, std::move(entry));
         EvictOver(key);
         return PutResult::Stored;
@@ -115,7 +118,7 @@ class DraftMap {
         std::size_t erased = 0;
         for (auto it = entries_.begin(); it != entries_.end();) {
             if (it->first.first == surface) {
-                totalBytes_ -= EntryBytes(it->first, it->second.Text, it->second.Base);
+                totalBytes_ -= EntryBytes(it->first, it->second.Text, it->second.Base, it->second.Format);
                 it = entries_.erase(it);
                 ++erased;
             } else {
@@ -138,7 +141,8 @@ class DraftMap {
     void MergeUnder(const DraftMap& loaded) {
         for (const auto& kv : loaded.entries_) {
             if (entries_.count(kv.first) == 0) {
-                Put(kv.first.first, kv.first.second, kv.second.Text, kv.second.Base, kv.second.UpdatedUnixMs);
+                Put(kv.first.first, kv.first.second, kv.second.Text, kv.second.Base, kv.second.UpdatedUnixMs,
+                    kv.second.Format);
             }
         }
     }
@@ -153,6 +157,9 @@ class DraftMap {
             row["text"] = kv.second.Text;
             if (!kv.second.Base.empty()) {
                 row["base"] = kv.second.Base;
+            }
+            if (!kv.second.Format.empty()) {
+                row["format"] = kv.second.Format;
             }
             row["updated"] = kv.second.UpdatedUnixMs;
             drafts.push_back(std::move(row));
@@ -198,8 +205,9 @@ class DraftMap {
         return !surface.empty() && surface.size() <= limits_.MaxSurfaceBytes && scope.size() <= limits_.MaxScopeBytes;
     }
 
-    static std::size_t EntryBytes(const Key& key, const std::string& text, const std::string& base) {
-        return key.first.size() + key.second.size() + text.size() + base.size();
+    static std::size_t EntryBytes(const Key& key, const std::string& text, const std::string& base,
+                                  const std::string& format) {
+        return key.first.size() + key.second.size() + text.size() + base.size() + format.size();
     }
 
     bool EraseKey(const Key& key) {
@@ -207,7 +215,7 @@ class DraftMap {
         if (it == entries_.end()) {
             return false;
         }
-        totalBytes_ -= EntryBytes(it->first, it->second.Text, it->second.Base);
+        totalBytes_ -= EntryBytes(it->first, it->second.Text, it->second.Base, it->second.Format);
         entries_.erase(it);
         return true;
     }
@@ -243,7 +251,7 @@ class DraftMap {
             (updated != row.end() && updated->is_number_integer()) ? updated->get<std::int64_t>() : 0;
         const std::string base = IsString(row, "base") ? row["base"].get<std::string>() : std::string();
         out.Put(row["surface"].get<std::string>(), row["scope"].get<std::string>(), row["text"].get<std::string>(),
-                base, updatedMs);
+                base, updatedMs, IsString(row, "format") ? row["format"].get<std::string>() : std::string());
     }
 
     DraftLimits limits_;

@@ -46,12 +46,34 @@ int HitTestSegmentIndex(const std::vector<Segment>& segments, float x, float y);
 // loop and GetSelectedText so both agree byte-for-byte.
 SegmentSpan ComputeSegmentSpan(int i, int aSeg, int aChar, int bSeg, int bChar, int segLen);
 
-// True when the persisted selection endpoints reference segments still present
-// in `ctx` (i.e. both endpoints in [0, segCount)). Pure — mirrors the in-range
-// guard that gates the overlay draw in End().
+// Number of segments in the document, skipped ones included. Valid docOrder values are below it.
+int DocSegmentCount(const Context& ctx);
+
+// Index in `segments` of the first segment at or after `docOrder` (segments.size() when there is none).
+std::size_t LowerBoundSegment(const std::vector<Segment>& segments, int docOrder);
+
+// The registered segment with this docOrder, or nullptr when it is skipped or past the end.
+const Segment* FindSegment(const std::vector<Segment>& segments, int docOrder);
+
+// True when every segment of the selection is registered this frame, so its text can be copied now.
+bool SelectionFullyRegistered(const Context& ctx);
+
+// Drops a selection whose endpoint segments now hold other text than when they were chosen. An endpoint in skipped
+// content is checked once it is registered again.
+void DropSelectionIfTextChanged(Context& ctx);
+
+// Clears the selection.
+void ClearSelection(Context& ctx);
+
+// Byte offset in `s` of the character boundary nearest to `localX` pixels from the segment's left edge. Never inside
+// a UTF-8 character. Needs the segment's font.
+int HitTestCharOffset(const Segment& s, float localX);
+
+// True when the persisted selection endpoints lie inside the document (both in
+// [0, DocSegmentCount)). Pure — gates the overlay draw in End().
 bool SelectionEndpointsInRange(const Context& ctx);
 
-// Mutate `ctx` to select every byte across all `segCount` segments. No-op when
+// Mutate `ctx` to select every byte across all `segCount` segments of the document. No-op when
 // `segCount <= 0`. Pure (no ImGui) — shared by the Ctrl+A and context-menu
 // "Select all" paths so they stay byte-identical.
 void SelectAllSegments(Context& ctx, int segCount);

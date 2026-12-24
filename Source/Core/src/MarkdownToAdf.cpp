@@ -82,6 +82,60 @@ void AdfWrapTopLevelInlineInParagraph(json* arr) {
     *arr = std::move(result);
 }
 
+// Placeholder nodes for the breaks and list markers of a table cell. They exist only while the cell is open:
+// AdfBuildCellBlocks replaces them before the document is returned.
+static const char* const kAdfCellBreak = "smatchet:cellBreak";
+static const char* const kAdfCellMarker = "smatchet:cellMarker";
+
+// Adds one block of a cell to `blocks`: a paragraph, or a list item. An item continues the list before it when it
+// has the same kind and, for an ordered list, the next number.
+static void AdfAppendCellBlock(json& blocks, json inlineNodes, const MdCellMarker& marker, int& nextNumber) {
+    json para = {{"type", "paragraph"}, {"content", std::move(inlineNodes)}};
+    if (marker.length == 0) {
+        blocks.push_back(std::move(para));
+        return;
+    }
+    const char* listType = marker.ordered ? "orderedList" : "bulletList";
+    const bool continues =
+        !blocks.empty() && blocks.back()["type"] == listType && (!marker.ordered || marker.number == nextNumber);
+    if (!continues) {
+        json list = {{"type", listType}, {"content", json::array()}};
+        if (marker.ordered && marker.number != 1)
+            list["attrs"] = {{"order", marker.number}};
+        blocks.push_back(std::move(list));
+    }
+    blocks.back()["content"].push_back(json{{"type", "listItem"}, {"content", json::array({std::move(para)})}});
+    nextNumber = marker.number + 1;
+}
+
+// Turns the flat inline content of a finished table cell into the blocks it stands for.
+static void AdfBuildCellBlocks(json* cell) {
+    const auto isPlaceholder = [](const json& n) { return n["type"] == kAdfCellBreak || n["type"] == kAdfCellMarker; };
+    if (std::none_of(cell->begin(), cell->end(), isPlaceholder)) {
+        AdfWrapTopLevelInlineInParagraph(cell);
+        return;
+    }
+    json blocks = json::array();
+    json current = json::array();
+    MdCellMarker marker;
+    int nextNumber = 0;
+    for (json& node : *cell) {
+        if (node["type"] == kAdfCellMarker) {
+            marker.length = 1;
+            marker.ordered = node["ordered"].get<bool>();
+            marker.number = node["number"].get<int>();
+        } else if (node["type"] == kAdfCellBreak) {
+            AdfAppendCellBlock(blocks, std::move(current), marker, nextNumber);
+            current = json::array();
+            marker = MdCellMarker{};
+        } else {
+            current.push_back(std::move(node));
+        }
+    }
+    AdfAppendCellBlock(blocks, std::move(current), marker, nextNumber);
+    *cell = std::move(blocks);
+}
+
 // Markdown -> ADF (Atlassian Document Format JSON)
 
 void AdfEmitText(AdfBuilder& b, const std::string& text) {
@@ -136,9 +190,11 @@ bool AdfTryEnterTableBlock(AdfBuilder& b, MD_BLOCKTYPE type) {
         AdfPushContainerWithChildren(b, {{"type", "tableRow"}, {"content", json::array()}});
         return true;
     case MD_BLOCK_TH:
+        b.cell.Enter();
         AdfPushContainerWithChildren(b, {{"type", "tableHeader"}, {"content", json::array()}});
         return true;
     case MD_BLOCK_TD:
+        b.cell.Enter();
         AdfPushContainerWithChildren(b, {{"type", "tableCell"}, {"content", json::array()}});
         return true;
     default:
@@ -241,8 +297,9 @@ int AdfLeaveBlock(MD_BLOCKTYPE type, void* /*detail*/, void* userdata) {
         return 0;
     case MD_BLOCK_TH:
     case MD_BLOCK_TD:
+        b.cell.Leave();
         if (b.contentStack.size() > 1) {
-            AdfWrapTopLevelInlineInParagraph(b.contentStack.back());
+            AdfBuildCellBlocks(b.contentStack.back());
             b.contentStack.pop_back();
         }
         return 0;
@@ -284,6 +341,7 @@ int AdfLeaveBlock(MD_BLOCKTYPE type, void* /*detail*/, void* userdata) {
 
 int AdfEnterSpan(MD_SPANTYPE type, void* detail, void* userdata) {
     auto& b = *static_cast<AdfBuilder*>(userdata);
+    b.cell.EnterSpan();
     switch (type) {
     case MD_SPAN_EM:
         b.markStack.push_back({{"type", "em"}});
@@ -328,6 +386,7 @@ static void AdfEmitMention(AdfBuilder& b) {
 
 int AdfLeaveSpan(MD_SPANTYPE type, void* /*detail*/, void* userdata) {
     auto& b = *static_cast<AdfBuilder*>(userdata);
+    b.cell.LeaveSpan();
     switch (type) {
     case MD_SPAN_EM:
     case MD_SPAN_STRONG:
@@ -386,6 +445,20 @@ int AdfLeaveSpan(MD_SPANTYPE type, void* /*detail*/, void* userdata) {
     return 0;
 }
 
+// Receives the pieces of a table cell's text (MdCellReader).
+struct AdfCellSink {
+    AdfBuilder& b;
+    void CellText(const char* text, std::size_t size) { AdfEmitText(b, std::string(text, size)); }
+    void CellBreak(MdCellBreak kind) {
+        // Inside a link or emphasis the break stays in the block: a mark cannot span two of them.
+        const bool newBlock = kind == MdCellBreak::Block && b.cell.openSpans == 0;
+        b.topContent()->push_back({{"type", newBlock ? kAdfCellBreak : "hardBreak"}});
+    }
+    void CellMarker(const MdCellMarker& marker) {
+        b.topContent()->push_back({{"type", kAdfCellMarker}, {"ordered", marker.ordered}, {"number", marker.number}});
+    }
+};
+
 int AdfTextCallback(MD_TEXTTYPE type, const MD_CHAR* text, MD_SIZE size, void* userdata) {
     auto& b = *static_cast<AdfBuilder*>(userdata);
     if (ConsumeNonEmittedMdText(b, "ADF", type, text, size) || CaptureMentionText(b, type, text, size)) {
@@ -406,11 +479,20 @@ int AdfTextCallback(MD_TEXTTYPE type, const MD_CHAR* text, MD_SIZE size, void* u
         return 0;
     }
 
+    if (b.cell.inCell && type == MD_TEXT_NORMAL) {
+        AdfCellSink sink{b};
+        b.cell.Read(text, size, sink);
+        return 0;
+    }
+    b.cell.atBlockStart = false;
+
     // ADF text is plain: an entity reference becomes the character it names (md4c reports none inside
     // code, which stays verbatim).
     std::string txt;
     if (type == MD_TEXT_ENTITY) {
         AppendDecodedMdEntity(txt, text, size);
+    } else if (b.cell.inCell && type == MD_TEXT_CODE) {
+        txt = UnescapeMdCellCode(text, size);
     } else {
         txt.assign(text, size);
     }

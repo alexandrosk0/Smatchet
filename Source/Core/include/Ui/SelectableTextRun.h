@@ -44,7 +44,7 @@ namespace SelectableText {
 // The struct is exposed (not opaque) so the bucket-A test rig can construct
 // synthetic contexts without an ImGui context.
 struct Segment {
-    int docOrder = 0;          // matches insertion order
+    int docOrder = 0;          // position in the document, counting the segments of skipped content too
     int blockId = 0;           // increments at EndBlock; selection inserts `\n` at boundaries
     ImVec2 pos = ImVec2(0, 0); // top-left screen position of the segment
     float lineH = 0.0f;        // text line height in pixels
@@ -60,16 +60,22 @@ struct Segment {
 struct Context {
     // Per-frame state — cleared by Begin().
     std::vector<Segment> segments;
-    int nextDocOrder = 0;
+    int nextDocOrder = 0; // number of segments in the document so far, skipped ones included
     int currentBlockId = 0;
 
     // Persistent state — survives Begin / End for the same str-id.
     bool hasSelection = false;
-    int selStartSeg = -1;
+    int selStartSeg = -1; // Segment::docOrder, so it names the same text while content above is skipped
     int selStartChar = 0;
     int selEndSeg = -1;
     int selEndChar = 0;
     bool dragging = false;
+    // Text of the endpoint segments when they were chosen. When a segment with that docOrder shows other text, the
+    // content has changed and the selection is dropped instead of moving to it.
+    std::string selStartText;
+    std::string selEndText;
+    // A copy waits for the next frame, in which the caller registers the content it would skip (WantsAllSegments).
+    bool copyPending = false;
 
     // Per-frame derived state set by End().
     int hoveredSeg = -1;
@@ -86,6 +92,13 @@ Context& Begin(const char* strId);
 // markdown block (paragraph, heading, list item, code block, table row).
 void EndBlock(Context&);
 
+// Leaves room for `count` segments of content that is off screen and not drawn this frame, followed by a block
+// boundary. The selection keeps its place, and a copy across the gap asks for the content (WantsAllSegments).
+void SkipSegments(Context& ctx, int count);
+
+// True in the frame in which a copy across skipped content is taken: the caller must register everything.
+bool WantsAllSegments(const Context&);
+
 // Register a Segment for an already-rendered text run. Use when the caller is
 // emitting glyphs through its own `ImGui::TextUnformatted` / `ImDrawList::AddText`
 // path and just needs the selection bookkeeping (hit-test + overlay + Ctrl+C).
@@ -99,9 +112,9 @@ void RegisterSegment(Context& ctx, const char* begin, const char* end, ImVec2 sc
 // draws the selection overlay, handles Ctrl+C.
 void End(Context&);
 
-// True when a non-empty selection exists AND its endpoints reference segments
-// currently in the Context (so a stale selection from a previous frame's
-// content no longer reports as valid).
+// True when a non-empty selection exists AND its endpoints lie inside the
+// document (so a stale selection from a previous frame's content no longer
+// reports as valid).
 bool HasSelection(const Context&);
 
 // Concatenate the selected byte ranges in doc-order. Inserts `\n` at every

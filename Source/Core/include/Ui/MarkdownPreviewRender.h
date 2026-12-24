@@ -47,8 +47,14 @@ struct PlanWord {
     std::uint8_t marks = 0;
     std::string href;
     bool forceBreak = false; // '\n' inside the source — forces a hard wrap
-    float widthPx = 0.0f;    // ImGui::CalcTextSize().x with the marks-resolved font
+    // White space or a break comes before the word in the source. Without it the word is part of the one before (a
+    // comma after bold text), so no space is drawn or copied and no line starts between the two.
+    bool spaceBefore = false;
+    float widthPx = 0.0f; // ImGui::CalcTextSize().x with the marks-resolved font
 };
+
+/// Lists and quotes nested deeper than this are drawn at the same indent, so the text keeps room to be read.
+constexpr int kMaxIndentedNesting = 16;
 
 struct TableCellData {
     std::vector<StyledRun> runs;
@@ -88,12 +94,18 @@ struct PreviewPlan {
         std::vector<TableRowData> tableRows; // kTable
         int tableColCount = 0;               // kTable
         std::string listMarker;              // kListItemBegin (UTF-8, pre-counter-resolved)
-        int listDepth = 0;                   // kListItemBegin
+        int listDepth = 0;                   // kListItemBegin, kListItemEnd
+        // One step of indent, opened by a Begin block and closed by its End. Off for the outermost list, and for
+        // nesting deeper than kMaxIndentedNesting. kListItemBegin / End, kQuoteBegin / End.
+        bool indent = false;
         // Opt B — pre-decomposed words + cached widths. mutable so RenderPlan
         // (const PreviewPlan&) can populate on first walk. Single-thread-UI
         // invariant makes the laundered const-correctness safe in practice.
         mutable std::vector<PlanWord> words; // kPara, kHeading
-        mutable bool wordsBuilt = false;
+        // What the widths were measured with. The words are measured again when the font or its size changes.
+        mutable unsigned int wordsFontId = 0; // ImFont::FontId of the regular font; 0 = not measured
+        mutable float wordsFontSize = 0.0f;
+        mutable float tableWidestWord = 0.0f; // kTableEnd: of all cells, measured with the same font
     };
     std::vector<Block> blocks;
 };

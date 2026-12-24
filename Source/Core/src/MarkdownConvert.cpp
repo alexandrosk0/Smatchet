@@ -61,7 +61,7 @@ nlohmann::json MarkdownToAdf(const std::string& md) {
 }
 
 std::string AdfToMarkdown(const nlohmann::json& adf, std::vector<std::string>* outDroppedNodeTypes,
-                          bool emitMentionTokens) {
+                          bool emitMentionTokens, std::vector<std::string>* outLostFormatting) {
     // Scoped per-thread switch for the inline mention emitter (restored on every exit, so a nested or later call
     // on this thread sees its own setting).
     struct MentionFlagScope {
@@ -82,6 +82,8 @@ std::string AdfToMarkdown(const nlohmann::json& adf, std::vector<std::string>* o
     }
     if (outDroppedNodeTypes)
         *outDroppedNodeTypes = std::move(s.dropped);
+    if (outLostFormatting)
+        *outLostFormatting = std::move(s.lostFormatting);
 
     // Trim trailing whitespace — most blocks emit "\n\n" suffix.
     std::string out = s.out.str();
@@ -108,8 +110,9 @@ std::string MarkdownToHtml(const std::string& md) {
     return builder.out.str();
 }
 
-std::string HtmlSubsetToMarkdown(const std::string& html, bool* outFellBack) {
-    return md_detail::HtmlToMarkdown(html, outFellBack);
+std::string HtmlSubsetToMarkdown(const std::string& html, bool* outFellBack,
+                                 std::vector<std::string>* outLostFormatting) {
+    return md_detail::HtmlToMarkdown(html, outFellBack, outLostFormatting);
 }
 
 } // namespace MarkdownConvert

@@ -154,14 +154,15 @@ std::vector<std::string> BothLongTextSites() { return {kLongTextSiteA, kLongText
 // fails at the send ("No tracker backend initialized.") instead of reaching any tracker.
 void OpenLongTextForTest(AppController& app, const char* seed, const char* siteKey = kLongTextSiteA,
                          const char* paneId = kLongTextOpenerPane,
-                         const std::vector<std::string>& liveSiteKeys = BothLongTextSites()) {
+                         const std::vector<std::string>& liveSiteKeys = BothLongTextSites(),
+                         const std::string& richValue = std::string()) {
     TrackerField field;
     field.Id = "description";
     field.Name = "Description";
     PendingActionTarget owner;
     owner.BackendKey = siteKey;
     owner.PaneId = paneId;
-    OpenLongTextEditor(app, owner, liveSiteKeys, "OFF-1", field, "Description", seed, std::string());
+    OpenLongTextEditor(app, owner, liveSiteKeys, "OFF-1", field, "Description", seed, richValue);
 }
 
 // The draft-store scope the editor keeps OFF-1's description under on `siteKey`.
@@ -980,6 +981,48 @@ static void RegisterLongTextDraftComesBack(ImGuiTestEngine* engine) {
     };
 }
 
+// OfflineFirst/LongText_DraftKeepsItsFormat (#3314): a kept edit is saved in the format it was typed in, even when the
+// ticket's text is in the other one by now, and "Use saved text" goes back to the ticket's own format.
+static void RegisterLongTextDraftKeepsItsFormat(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "LongText_DraftKeepsItsFormat");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        const std::string rawHtml = "<p>seed</p><iframe src=\"x\"></iframe>"; // no Markdown form: edited as HTML
+        struct Case {
+            const char* draft;
+            const char* draftFormat;
+            std::string ticketRich;
+        };
+        const Case cases[] = {{"<p>mine</p>", "html", std::string()}, {"mine", "markdown", rawHtml}};
+        for (const Case& c : cases) {
+            const bool draftIsHtml = c.ticketRich.empty();
+            const std::string scope = LongTextScopeForTest(kLongTextSiteA);
+            IM_CHECK_NO_RET(smatchet::drafts::Put("longtext", scope, c.draft, "older text", c.draftFormat));
+            OpenLongTextForTest(*app, "seed", kLongTextSiteA, kLongTextOpenerPane, BothLongTextSites(), c.ticketRich);
+            IM_CHECK_NO_RET(YieldUntil(ctx, 30, []() { return SmatchetTest_GetLongTextEditorSnapshot().Active; }));
+            ctx->Yield(3);
+            const LongTextEditorTestSnapshot restored = SmatchetTest_GetLongTextEditorSnapshot();
+            IM_CHECK_NO_RET(restored.DraftRestored);
+            IM_CHECK_STR_EQ_NO_RET(restored.Buffer.c_str(), c.draft);
+            IM_CHECK_NO_RET(restored.RawMode == draftIsHtml);
+            // Still kept in the same format while it is open.
+            smatchet::drafts::DraftEntry stored;
+            IM_CHECK_NO_RET(smatchet::drafts::Get("longtext", scope, stored));
+            IM_CHECK_STR_EQ_NO_RET(stored.Format.c_str(), c.draftFormat);
+
+            IM_CHECK_NO_RET(ClickInTopModal(ctx, "Use saved text"));
+            ctx->Yield(3);
+            const LongTextEditorTestSnapshot saved = SmatchetTest_GetLongTextEditorSnapshot();
+            IM_CHECK_NO_RET(!saved.DraftRestored);
+            IM_CHECK_NO_RET(!saved.Dirty);
+            IM_CHECK_NO_RET(saved.RawMode == !draftIsHtml);
+            IM_CHECK_STR_EQ_NO_RET(saved.Buffer.c_str(), draftIsHtml ? "seed" : rawHtml.c_str());
+            IM_CHECK_NO_RET(!smatchet::drafts::Get("longtext", scope, stored));
+            CloseLongTextForTest(ctx);
+        }
+    };
+}
+
 // Opens the editor and waits until it has drawn, so the snapshot describes this open.
 static bool OpenLongTextAndWait(ImGuiTestContext* ctx, AppController& app, const char* seed, const char* siteKey,
                                 const std::vector<std::string>& liveSiteKeys = BothLongTextSites()) {
@@ -1214,6 +1257,7 @@ extern "C" void SmatchetRegisterFieldViewerModalTests(ImGuiTestEngine* engine) {
     RegisterCommentsReopenWhilePostingClears(engine);
     RegisterCommentsDiscardErasesDraft(engine);
     RegisterLongTextDraftComesBack(engine);
+    RegisterLongTextDraftKeepsItsFormat(engine);
     RegisterLongTextDraftStaysOnItsTrackerSite(engine);
     RegisterLongTextLegacyDraftOnlyWhenOneSiteIsOpen(engine);
     RegisterLongTextSaveBindsToTheOpeningPane(engine);

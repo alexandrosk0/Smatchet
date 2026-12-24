@@ -122,7 +122,8 @@ TEST_CASE("HtmlToMarkdown: <img>") {
 
 TEST_CASE("HtmlToMarkdown: <br>") { CHECK(Md("a<br>b") == "a  \nb"); }
 
-TEST_CASE("HtmlToMarkdown: <hr>") { CHECK(Md("a<hr>b") == "a\n---\n\nb"); }
+// Dashes right below text would make it a heading.
+TEST_CASE("HtmlToMarkdown: <hr>") { CHECK(Md("a<hr>b") == "a\n\n---\n\nb"); }
 
 TEST_CASE("HtmlToMarkdown: <ul> unordered list") { CHECK(Md("<ul><li>a</li><li>b</li></ul>") == "\n- a\n- b\n\n"); }
 
@@ -135,7 +136,7 @@ TEST_CASE("HtmlToMarkdown: <blockquote>") { CHECK(Md("<blockquote>q</blockquote>
 TEST_CASE("HtmlToMarkdown: <pre> code fence") { CHECK(Md("<pre>code</pre>") == "\n```\ncode\n```\n\n"); }
 
 TEST_CASE("HtmlToMarkdown: <pre><code> code block") {
-    CHECK(Md("<pre><code>x=1</code></pre>") == "\n```\n`x=1`\n```\n\n");
+    CHECK(Md("<pre><code>x=1</code></pre>") == "\n```\nx=1\n```\n\n");
 }
 
 TEST_CASE("HtmlToMarkdown: <span> passthrough") { CHECK(Md("<span>text</span>") == "text"); }

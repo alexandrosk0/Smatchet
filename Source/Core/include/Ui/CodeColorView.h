@@ -9,7 +9,7 @@
 // ImGuiColorTextEdit/TextEditor.h; Python / Bash / Json are hand-rolled in
 // CodeColorView.cpp (same shape as the in-tree Markdown() factory at
 // TextEditor.cpp:3630).
-// Lifecycle: tokenize-once cached by (content_hash, lang, theme_revision) —
+// Lifecycle: tokenize-once cached by (content_hash, length, lang, theme_revision) —
 // first render parses, subsequent frames replay; a theme switch bumps
 // SmatchetTheme::GetThemeRevision() so the key misses and the palette is
 // re-resolved (slice 3). Cache shape mirrors the existing s_messageHeightCache
@@ -131,6 +131,10 @@ void ResetCacheForTest();
 /// reference into the cache, so a concurrent eviction can't dangle it); caller may
 /// discard.
 std::shared_ptr<const std::vector<Token>> TokenizeCachedForTest(const char* utf8, std::size_t len, CodeLang lang);
+/// Test-only — as TokenizeCachedForTest, with the content hash given by the caller, so a test can look up two texts
+/// that share one.
+std::shared_ptr<const std::vector<Token>> TokenizeCachedWithHashForTest(const char* utf8, std::size_t len,
+                                                                        CodeLang lang, std::uint64_t contentHash);
 
 } // namespace code_color
 } // namespace smatchet

@@ -8,7 +8,9 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <iterator>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace TicketFieldEditorLongTextPure {
@@ -34,6 +36,16 @@ LongTextRichKind ClassifyRichValue(const std::string& rich) {
     return LongTextRichKind::None;
 }
 
+namespace {
+
+// The editor warns about formatting a save would remove the same way as about content it would remove.
+void AppendLostFormatting(std::vector<std::string>& dropped, std::vector<std::string>&& lostFormatting) {
+    dropped.insert(dropped.end(), std::make_move_iterator(lostFormatting.begin()),
+                   std::make_move_iterator(lostFormatting.end()));
+}
+
+} // namespace
+
 std::string ComputeLongTextSeed(LongTextRichKind kind, const std::string& rich, const std::string& strippedFallback,
                                 std::vector<std::string>& outDroppedAdfNodeTypes, bool& outRawMode) {
     outRawMode = false;
@@ -47,18 +59,24 @@ std::string ComputeLongTextSeed(LongTextRichKind kind, const std::string& rich, 
                 return strippedFallback;
             }
             // Mention tokens on: a save converts them back to mention nodes instead of flattening them to text.
-            return MarkdownConvert::AdfToMarkdown(adf, &outDroppedAdfNodeTypes, /*emitMentionTokens=*/true);
+            std::vector<std::string> lostFormatting;
+            std::string seed = MarkdownConvert::AdfToMarkdown(adf, &outDroppedAdfNodeTypes, /*emitMentionTokens=*/true,
+                                                              &lostFormatting);
+            AppendLostFormatting(outDroppedAdfNodeTypes, std::move(lostFormatting));
+            return seed;
         } catch (...) {
             return strippedFallback;
         }
     }
     case LongTextRichKind::Html: {
         bool fellBack = false;
-        std::string seed = MarkdownConvert::HtmlSubsetToMarkdown(rich, &fellBack);
+        std::vector<std::string> lostFormatting;
+        std::string seed = MarkdownConvert::HtmlSubsetToMarkdown(rich, &fellBack, &lostFormatting);
         if (fellBack) {
             outRawMode = true;
-            return rich;
+            return rich; // edited as HTML, so nothing is lost
         }
+        AppendLostFormatting(outDroppedAdfNodeTypes, std::move(lostFormatting));
         return seed;
     }
     case LongTextRichKind::None:
@@ -117,6 +135,23 @@ LongTextSeedPlan PlanSeedCopy(const std::string& seed, std::size_t bufferCapacit
     plan.Shown.assign(seed.data(), copyLen);
     plan.Truncated = seed.size() > copyLen;
     return plan;
+}
+
+const char* LongTextDraftFormat(bool rawHtml) { return rawHtml ? "html" : "markdown"; }
+
+bool LongTextDraftIsRawHtml(const std::string& format, const std::string& draftBase, const std::string& seed,
+                            bool seedIsRaw) {
+    if (!format.empty()) {
+        return format == LongTextDraftFormat(true);
+    }
+    if (draftBase == seed) {
+        return seedIsRaw;
+    }
+    bool raw = false;
+    if (ClassifyRichValue(draftBase) == LongTextRichKind::Html) {
+        MarkdownConvert::HtmlSubsetToMarkdown(draftBase, &raw);
+    }
+    return raw;
 }
 
 bool ShouldQueueLongTextEdit(const std::string& newValue, const std::string& shownSeed) {

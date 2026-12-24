@@ -153,6 +153,25 @@ TEST_SUITE("DraftMap") {
         CHECK(map.Size() == 1);
     }
 
+    TEST_CASE("The format of a draft survives the file, a merge and a new edit (#3314)") {
+        DraftMap map;
+        CHECK(map.Put("longtext", "k", "<p>x", "", 1, "html") == PutResult::Stored);
+        CHECK(map.Put("longtext", "k", "<p>x", "", 2, "html") == PutResult::Unchanged);
+        DraftMap read;
+        std::string err;
+        REQUIRE(DraftMap::FromJson(map.ToJson(), DraftLimits(), read, err));
+        DraftMap merged;
+        merged.MergeUnder(read);
+        DraftEntry out;
+        REQUIRE(merged.Get("longtext", "k", out));
+        CHECK(out.Format == "html");
+        CHECK(merged.TotalBytes() == map.TotalBytes());
+        // The same text typed as Markdown is another draft.
+        CHECK(merged.Put("longtext", "k", "<p>x", "", 3, "markdown") == PutResult::Stored);
+        CHECK(merged.Erase("longtext", "k"));
+        CHECK(merged.TotalBytes() == 0);
+    }
+
     TEST_CASE("Keys are isolated by surface and by scope") {
         DraftMap map;
         map.Put("comments", "site|PROJ-1", "comment on 1", "", 1);

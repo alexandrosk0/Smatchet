@@ -41,7 +41,9 @@ LongTextRichKind ClassifyRichValue(const std::string& rich);
  *   surface it unmodified.
  * - None: returns `strippedFallback` verbatim.
  *
- * `outDroppedAdfNodeTypes` is cleared on entry and populated only on the Adf branch.
+ * `outDroppedAdfNodeTypes` is cleared on entry. It receives what a save of the seed would remove from the ticket: ADF
+ * node types without a Markdown form, and formatting Markdown cannot hold (underline, colours, merged cells, ...) from
+ * ADF or HTML. Raw-HTML mode and the None kind leave it empty.
  * `outRawMode` is set to false on entry and only flipped on the Html-fallback branch.
  */
 std::string ComputeLongTextSeed(LongTextRichKind kind, const std::string& rich, const std::string& strippedFallback,
@@ -86,6 +88,15 @@ struct LongTextSeedPlan {
  * `bufferCapacity == 0` yields an empty plan.
  */
 LongTextSeedPlan PlanSeedCopy(const std::string& seed, std::size_t bufferCapacity);
+
+/// The DraftEntry::Format of a long-text edit.
+const char* LongTextDraftFormat(bool rawHtml);
+
+/// True when a kept edit is raw HTML, not Markdown. `format` is what the draft recorded. A draft from before that was
+/// recorded has none and is judged by `draftBase`, the text it was started from: the ticket's text of now (`seed`,
+/// opened in `seedIsRaw`), or an older one, which was opened raw if it is HTML outside the Markdown subset.
+bool LongTextDraftIsRawHtml(const std::string& format, const std::string& draftBase, const std::string& seed,
+                            bool seedIsRaw);
 
 /// True when the Save action should queue a PendingFieldEdit: the edited buffer differs from
 /// `shownSeed` (the LongTextSeedPlan::Shown actually loaded, NOT the untruncated original).

@@ -264,13 +264,14 @@ bool IsLoaded() {
     return s.loaded;
 }
 
-bool Put(const std::string& surface, const std::string& scope, const std::string& text, const std::string& base) {
+bool Put(const std::string& surface, const std::string& scope, const std::string& text, const std::string& base,
+         const std::string& format) {
     StoreState& s = State();
     PutResult result = PutResult::Unchanged;
     {
         std::lock_guard<std::mutex> lk(s.mu);
         const bool had = s.map.Contains(surface, scope);
-        result = s.map.Put(surface, scope, text, base, NowUnixMs());
+        result = s.map.Put(surface, scope, text, base, NowUnixMs(), format);
         const bool changed =
             result == PutResult::Stored || ((result == PutResult::Erased || result == PutResult::Rejected) && had);
         if (!changed) {

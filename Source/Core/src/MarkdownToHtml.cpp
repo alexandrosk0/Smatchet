@@ -61,6 +61,73 @@ void HtmlEscapeAttr(std::ostringstream& out, const std::string& text) {
     }
 }
 
+// A table cell collects its blocks in b.out, one at a time, while the document waits in b.outsideCell.
+static void HtmlEnterCell(HtmlBuilder& b, const char* openTag) {
+    b.out << openTag;
+    b.cell.Enter();
+    b.cellBlocks.clear();
+    b.cellMarker = MdCellMarker{};
+    b.outsideCell.swap(b.out);
+    b.out.str(std::string());
+}
+
+static void HtmlFinishCellBlock(HtmlBuilder& b) {
+    b.cellBlocks.push_back({b.cellMarker, b.out.str()});
+    b.out.str(std::string());
+    b.cellMarker = MdCellMarker{};
+}
+
+// Writes the blocks of the finished cell. One plain block needs no paragraph around it.
+static void HtmlLeaveCell(HtmlBuilder& b, const char* closeTag) {
+    HtmlFinishCellBlock(b);
+    b.cell.Leave();
+    b.out.swap(b.outsideCell);
+    if (b.cellBlocks.size() == 1 && b.cellBlocks.front().marker.length == 0) {
+        b.out << b.cellBlocks.front().html << closeTag;
+        return;
+    }
+    const auto closeList = [&b](char list) {
+        if (list != '\0')
+            b.out << (list == 'o' ? "</ol>" : "</ul>");
+    };
+    char openList = '\0'; // 'o' or 'u' while that list is open
+    int nextNumber = 0;
+    for (const HtmlBuilder::CellBlock& block : b.cellBlocks) {
+        const bool item = block.marker.length != 0;
+        const char list = !item ? '\0' : (block.marker.ordered ? 'o' : 'u');
+        const bool continues = item && list == openList && (list == 'u' || block.marker.number == nextNumber);
+        if (!continues)
+            closeList(openList);
+        if (item && !continues) {
+            if (!block.marker.ordered)
+                b.out << "<ul>";
+            else if (block.marker.number == 1)
+                b.out << "<ol>";
+            else
+                b.out << "<ol start=\"" << block.marker.number << "\">";
+        }
+        openList = list;
+        nextNumber = block.marker.number + 1;
+        b.out << (item ? "<li>" : "<p>") << block.html << (item ? "</li>" : "</p>");
+    }
+    closeList(openList);
+    b.out << closeTag;
+}
+
+// Receives the pieces of a table cell's text (MdCellReader).
+struct HtmlCellSink {
+    HtmlBuilder& b;
+    void CellText(const char* text, std::size_t size) { HtmlEscape(b.out, std::string(text, size)); }
+    void CellBreak(MdCellBreak kind) {
+        // Inside a link or emphasis the break stays in the block: an open tag cannot span two of them.
+        if (kind == MdCellBreak::Block && b.cell.openSpans == 0)
+            HtmlFinishCellBlock(b);
+        else
+            b.out << "<br/>";
+    }
+    void CellMarker(const MdCellMarker& marker) { b.cellMarker = marker; }
+};
+
 int HtmlEnterBlock(MD_BLOCKTYPE type, void* detail, void* userdata) {
     auto& b = *static_cast<HtmlBuilder*>(userdata);
     switch (type) {
@@ -121,10 +188,10 @@ int HtmlEnterBlock(MD_BLOCKTYPE type, void* detail, void* userdata) {
         b.out << "<tr>";
         break;
     case MD_BLOCK_TH:
-        b.out << "<th>";
+        HtmlEnterCell(b, "<th>");
         break;
     case MD_BLOCK_TD:
-        b.out << "<td>";
+        HtmlEnterCell(b, "<td>");
         break;
     default:
         break;
@@ -176,10 +243,10 @@ int HtmlLeaveBlock(MD_BLOCKTYPE type, void* detail, void* userdata) {
         b.out << "</tr>";
         break;
     case MD_BLOCK_TH:
-        b.out << "</th>";
+        HtmlLeaveCell(b, "</th>");
         break;
     case MD_BLOCK_TD:
-        b.out << "</td>";
+        HtmlLeaveCell(b, "</td>");
         break;
     default:
         break;
@@ -189,6 +256,7 @@ int HtmlLeaveBlock(MD_BLOCKTYPE type, void* detail, void* userdata) {
 
 int HtmlEnterSpan(MD_SPANTYPE type, void* detail, void* userdata) {
     auto& b = *static_cast<HtmlBuilder*>(userdata);
+    b.cell.EnterSpan();
     switch (type) {
     case MD_SPAN_EM:
         b.out << "<em>";
@@ -223,6 +291,7 @@ int HtmlEnterSpan(MD_SPANTYPE type, void* detail, void* userdata) {
 
 int HtmlLeaveSpan(MD_SPANTYPE type, void* /*detail*/, void* userdata) {
     auto& b = *static_cast<HtmlBuilder*>(userdata);
+    b.cell.LeaveSpan();
     switch (type) {
     case MD_SPAN_EM:
         b.out << "</em>";
@@ -282,7 +351,14 @@ int HtmlTextCallback(MD_TEXTTYPE type, const MD_CHAR* text, MD_SIZE size, void* 
         b.out << "<br/>";
         return 0;
     }
-    const std::string txt(text, size);
+    if (b.cell.inCell && type == MD_TEXT_NORMAL) {
+        HtmlCellSink sink{b};
+        b.cell.Read(text, size, sink);
+        return 0;
+    }
+    b.cell.atBlockStart = false;
+    const std::string txt =
+        b.cell.inCell && type == MD_TEXT_CODE ? UnescapeMdCellCode(text, size) : std::string(text, size);
     if (type == MD_TEXT_ENTITY) {
         // md4c verified the entity reference; passthrough.
         b.out << txt;
