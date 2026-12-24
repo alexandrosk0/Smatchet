@@ -39,6 +39,9 @@ docs/design/_plan-locks-archive.md     @alexandrosk0
 # branch-protection enforces this rule).
 /.github/CODEOWNERS                    @alexandrosk0
 
+# Scheduled workflow with `issues: write` on the default GITHUB_TOKEN.
+.github/workflows/develop-red-sweep.yml @alexandrosk0
+
 # ---------------------------------------------------------------------------
 # Cross-target invariants
 # ---------------------------------------------------------------------------
