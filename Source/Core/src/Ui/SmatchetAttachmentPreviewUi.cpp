@@ -1027,7 +1027,8 @@ void SmatchetUI::drawAttachmentDetailsPane(AttachmentPreviewDrawCtx& ctx) {
             bool revealedInFolder = false;
             const bool openedLocally = app.OpenAttachmentInSystemViewer(openUrl, openFilename, openMime, &openError,
                                                                         &fellBackToUrl, &revealedInFolder);
-            app.PostCompletionToMainThread([openUrl, openFilename, openError, openedLocally, fellBackToUrl, revealedInFolder]() {
+            app.PostCompletionToMainThread([openUrl, openFilename, openError, openedLocally, fellBackToUrl,
+                                            revealedInFolder]() {
                 if (g_ui.attachmentOpenInFlightUrl == openUrl) {
                     g_ui.attachmentOpenInFlightUrl.clear();
                 }
