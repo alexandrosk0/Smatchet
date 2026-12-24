@@ -117,11 +117,8 @@ bool WhisperLocal::Transcribe(const std::vector<float>& pcm, std::string& outTex
     return Transcribe(pcm, std::string("en"), outText, outError);
 }
 
-bool WhisperLocal::Transcribe(const std::vector<float>& pcm,
-                              const std::string& language,
-                              std::string& outText,
-                              std::string& outError,
-                              const StopCheck& stop) {
+bool WhisperLocal::Transcribe(const std::vector<float>& pcm, const std::string& language, std::string& outText,
+                              std::string& outError, const StopCheck& stop) {
     outError.clear();
     outText.clear();
 #if defined(SMATCHET_WHISPER_LOCAL_BACKEND) && SMATCHET_WHISPER_LOCAL_BACKEND
@@ -199,11 +196,8 @@ bool WhisperLocal::Transcribe(const std::vector<std::int16_t>& pcmInt16, std::st
     return Transcribe(pcmInt16, std::string("en"), outText, outError);
 }
 
-bool WhisperLocal::Transcribe(const std::vector<std::int16_t>& pcmInt16,
-                              const std::string& language,
-                              std::string& outText,
-                              std::string& outError,
-                              const StopCheck& stop) {
+bool WhisperLocal::Transcribe(const std::vector<std::int16_t>& pcmInt16, const std::string& language,
+                              std::string& outText, std::string& outError, const StopCheck& stop) {
     if (pcmInt16.empty()) {
         outError = "empty PCM payload";
         outText.clear();

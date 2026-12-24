@@ -68,16 +68,10 @@ class WhisperLocal {
     /// "auto" / empty asks whisper.cpp to autodetect. Same threading
     /// contract as the no-language overloads. When `stop` turns true the
     /// inference ends early and the call returns false.
-    bool Transcribe(const std::vector<float>& pcm,
-                    const std::string& language,
-                    std::string& outText,
-                    std::string& outError,
-                    const StopCheck& stop = StopCheck());
-    bool Transcribe(const std::vector<std::int16_t>& pcmInt16,
-                    const std::string& language,
-                    std::string& outText,
-                    std::string& outError,
-                    const StopCheck& stop = StopCheck());
+    bool Transcribe(const std::vector<float>& pcm, const std::string& language, std::string& outText,
+                    std::string& outError, const StopCheck& stop = StopCheck());
+    bool Transcribe(const std::vector<std::int16_t>& pcmInt16, const std::string& language, std::string& outText,
+                    std::string& outError, const StopCheck& stop = StopCheck());
 
     bool IsModelLoaded() const noexcept;
 

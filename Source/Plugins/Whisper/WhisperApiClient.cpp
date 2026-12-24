@@ -111,11 +111,8 @@ bool WhisperApiClient::Transcribe(const std::vector<std::uint8_t>& wavBytes,
     return Transcribe(wavBytes, apiKey, std::string(), outText, outError);
 }
 
-bool WhisperApiClient::Transcribe(const std::vector<std::uint8_t>& wavBytes,
-                                  const std::string& apiKey,
-                                  const std::string& language,
-                                  std::string& outText,
-                                  std::string& outError,
+bool WhisperApiClient::Transcribe(const std::vector<std::uint8_t>& wavBytes, const std::string& apiKey,
+                                  const std::string& language, std::string& outText, std::string& outError,
                                   const StopCheck& stop) {
     outText.clear();
     outError.clear();
@@ -173,11 +170,11 @@ bool WhisperApiClient::Transcribe(const std::vector<std::uint8_t>& wavBytes,
     // Connect timeout: short so a hung DNS / TCP handshake doesn't freeze the
     // CLI for the user. Total timeout: 60s — Whisper API quotes p99 < 30s for
     // a 30-second clip; doubling that gives slack for network jitter.
-    cpr::Response r = cpr::Post(cpr::Url{url}, headers, multipart,
-                                cpr::Redirect{smatchet::ai::pure::kAiFollowRedirects, false}, cpr::ConnectTimeout{5000},
-                                cpr::Timeout{60000},
-                                cpr::ProgressCallback{[&stop](cpr::cpr_off_t, cpr::cpr_off_t, cpr::cpr_off_t,
-                                                              cpr::cpr_off_t, intptr_t) { return !StopRequested(stop); }});
+    cpr::Response r =
+        cpr::Post(cpr::Url{url}, headers, multipart, cpr::Redirect{smatchet::ai::pure::kAiFollowRedirects, false},
+                  cpr::ConnectTimeout{5000}, cpr::Timeout{60000},
+                  cpr::ProgressCallback{[&stop](cpr::cpr_off_t, cpr::cpr_off_t, cpr::cpr_off_t, cpr::cpr_off_t,
+                                                intptr_t) { return !StopRequested(stop); }});
 
     NetworkUsageTracker::Instance().Record(HttpTrafficKind::Ai,
                                            static_cast<std::uint64_t>(wavBytes.size()), r);

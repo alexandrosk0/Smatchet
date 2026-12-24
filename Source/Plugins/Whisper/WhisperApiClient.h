@@ -66,12 +66,8 @@ class WhisperApiClient {
     /// "auto" / empty omit the field so Whisper autodetects. All other
     /// semantics match the no-arg `Transcribe` above. When `stop` turns true
     /// the request is not sent, or ends early, and the call returns false.
-    bool Transcribe(const std::vector<std::uint8_t>& wavBytes,
-                    const std::string& apiKey,
-                    const std::string& language,
-                    std::string& outText,
-                    std::string& outError,
-                    const StopCheck& stop = StopCheck());
+    bool Transcribe(const std::vector<std::uint8_t>& wavBytes, const std::string& apiKey, const std::string& language,
+                    std::string& outText, std::string& outError, const StopCheck& stop = StopCheck());
 };
 
 namespace pure {
