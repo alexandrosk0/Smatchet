@@ -20,6 +20,7 @@
 #include "Interfaces/IAppScenarioHost.h"
 // clang-format on
 #include <nlohmann/json.hpp> // fan-in Phase 2: AppController.h closed the transitive json door (json_fwd); this TU uses nlohmann::json directly.
+#include "SmatchetGridPaneWindows.h"
 #include "SmatchetUiSession.h"
 #include "UiPerfMonitor.h"
 
@@ -33,7 +34,7 @@ namespace cmd {
 namespace {
 // Synthetic-pane id prefix. A crashed prior run leaves these behind; OnStart
 // purges any match before sizing so the run observes exactly paneTarget_ panes.
-const char* const kPerfPaneIdPrefix = "perf-side-by-side-grid-";
+const char* const kPerfPaneIdPrefix = SmatchetGridPaneWindows::kSideBySideGridPanePrefix;
 // Clamp the requested pane count to a sane band: >=2 (a "side-by-side" needs at
 // least two), <=64 (guards a fat-finger --panes=100000 from OOM-ing the box).
 const int kMinPanes = 2;
@@ -86,6 +87,7 @@ class SideBySideNGridScenario : public IScenario {
             clone.backendKey = baseBackendKey;
             clone.viewId = baseViewId;
             clone.open = true;
+            clone.transient = true;
             g_ui.gridPanes.push_back(clone);
             addedPaneIds_.push_back(syntheticId);
         }

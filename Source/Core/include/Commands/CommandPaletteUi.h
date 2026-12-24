@@ -239,6 +239,8 @@ class CommandPaletteUi {
 
     /// Dispatch the currently-selected command (or show arg form for required params).
     void dispatchSelected();
+    /// Show the argument form for `cmd`, each field seeded with its parameter's default.
+    void openArgForm(const Command& cmd);
 
     /// Drain the #1703 deferred-dispatch latch: run the latched command, then Close()
     /// on success or keep the palette open with dispatchError_ set on failure.

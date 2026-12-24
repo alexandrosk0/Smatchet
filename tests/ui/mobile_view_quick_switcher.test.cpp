@@ -18,6 +18,7 @@
 // PROBES: item presence via ctx->ItemExists (band renders the "+" button + a Button per view), and
 // the g_ui.viewsShowDiscardConfirm field. Cases:
 //   (3) band renders on Grid, absent on a non-Grid page (the gridPage gate).
+//   (4) a pane focus switch made elsewhere activates that pane's view.
 //   (1) a CLEAN tab tap (viewsDirty == false) switches without latching the discard-confirm modal.
 // The backlog's case (2) — a DIRTY tab tap latching the shell-level discard modal — is NOT re-driven
 // here: viewsDirty is recomputed to false each frame by the grid draw path unless a real edit is
@@ -171,11 +172,59 @@ void RegisterTabTapCleanSwitch(ImGuiTestEngine* engine) {
     };
 }
 
+// ============================================================================
+// (4) pane.focus / pane.next in the mobile shell switches to that pane's view (#3116). Without the
+// switch replay, the steady-state sync rebinds the newly focused pane to the view active before.
+// ============================================================================
+void RegisterFocusedPaneKeepsItsView(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "MobileViewQuickSwitcher", "PaneFocusLatch_SwitchesToThePanesView");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        SwitcherStateGuard guard;
+        if (!EnterMobileGridShell(ctx) || !YieldUntil(ctx, [&] { return ctx->ItemExists("**/+##MobileNewView"); }) ||
+            g_ui.gridPanes.empty()) {
+            IM_CHECK_NO_RET(false);
+            return;
+        }
+        ctx->Yield(3); // the focused pane follows the active view
+        const std::string mainId = g_ui.focusedPaneId;
+        GridPane second = g_ui.gridPanes.front();
+        const std::string firstView = second.viewId;
+        ctx->ItemClick("**/+##MobileNewView");
+        const bool moved = YieldUntil(ctx, [&] { return g_ui.gridPanes.front().viewId != firstView; });
+        IM_CHECK_NO_RET(moved);
+        if (!moved) {
+            return;
+        }
+        second.id = "pane-ui-test";
+        second.focused = false;
+        second.transient = true; // never saved
+        g_ui.gridPanes.push_back(second);
+        g_ui.focusedPaneId = second.id;
+        g_ui.gridPaneFocusReassigned = true; // what pane.focus does
+        const bool switched = YieldUntil(ctx, [] { return std::string(g_ui.viewNameBuf) == "Default Plane View"; }, 60);
+        if (!switched) {
+            ctx->LogError("the focused pane's view did not become the active one; it stayed '%s'", g_ui.viewNameBuf);
+        }
+        IM_CHECK_NO_RET(switched);
+        IM_CHECK_NO_RET(g_ui.gridPanes.back().viewId == firstView);
+
+        g_ui.gridPanes.pop_back();
+        g_ui.focusedPaneId = mainId;
+        g_ui.gridPaneFocusReassigned = true;
+        ctx->Yield(3);
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterMobileViewQuickSwitcherTests(ImGuiTestEngine* engine) {
     RegisterBandGatedToGridPage(engine);
     RegisterTabTapCleanSwitch(engine);
+    RegisterFocusedPaneKeepsItsView(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

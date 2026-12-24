@@ -83,3 +83,24 @@ TEST_CASE("palette row — a row without an id gives the summary the whole rest 
     const PaletteRowLayout l = LayoutPaletteRow(w);
     CHECK(l.SummaryX + l.SummaryW == doctest::Approx(w.Row));
 }
+
+TEST_CASE("palette — a command that needs one of its optional arguments opens the form (#2916)") {
+    smatchet::cmd::ParamSpec id;
+    id.Name = "id";
+    smatchet::cmd::ParamSpec index;
+    index.Name = "index";
+    smatchet::cmd::Command c;
+    c.Params = {id, index};
+    CHECK_FALSE(smatchet::cmd::NeedsArgForm(c)); // all optional: picking it runs it
+    CHECK(smatchet::cmd::MissingArgs(c, {false, false}).empty());
+
+    c.NeedsAnyParam = true;
+    CHECK(smatchet::cmd::NeedsArgForm(c));
+    CHECK(smatchet::cmd::MissingArgs(c, {false, false}) == "id / index");
+    CHECK(smatchet::cmd::MissingArgs(c, {false, true}).empty());
+
+    c.Params[0].Required = true;
+    CHECK(smatchet::cmd::MissingArgs(c, {false, true}) == "id");
+    c.NeedsAnyParam = false;
+    CHECK(smatchet::cmd::NeedsArgForm(c));
+}

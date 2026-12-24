@@ -34,6 +34,7 @@ add_executable(SmatchetLuaTests
     LuaJsonConvert.test.cpp
     # The table create_issue returns for a live create (Lua/LuaIssueCreateResult.h). Header-only.
     LuaIssueCreateResult.test.cpp
+    LuaWindowSetting.test.cpp
     # Phase 6b: link the lifted, ImGui-free production TU directly so the
     # round-trip test exercises the real `smatchet::lua::InitLuaCore` body
     # (per the Phase-5 mcp-pure recipe -- production .cpp on the test target's
@@ -46,6 +47,10 @@ add_executable(SmatchetLuaTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Save.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Overrides.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerInputNormalisePure.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldValueParseExplain.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerDateTimePure.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/CompactDateFormatPure.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/BackendAuditTrail.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Load.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/JiraBackendInstancesPure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/CacheBackendKeyPure.cpp"

@@ -363,6 +363,29 @@ void CommandPaletteUi::rankByQuery(const textmatch::Query& query, std::vector<Co
     }
 }
 
+void CommandPaletteUi::openArgForm(const Command& cmd) {
+    argFormCmd_ = cmd;
+    argFormStep_ = 0;
+    argFocusPending_ = true;
+    dispatchError_.clear();
+    argFormBufs_.clear();
+    argFormSeeds_.clear();
+    for (const ParamSpec& p : argFormCmd_.Params) {
+        argFormBufs_.emplace_back(256, '\0');
+        // Seed from default if present. A default that does not fit the field is left out
+        // rather than cut short: a truncated JSON value would fail, the registry's default would not.
+        std::string def;
+        if (p.Default && !p.Default->is_null()) {
+            def = p.Default->is_string() ? p.Default->get<std::string>() : p.Default->dump();
+            if (def.size() > 255U) {
+                def.clear();
+            }
+            std::memcpy(argFormBufs_.back().data(), def.c_str(), def.size());
+        }
+        argFormSeeds_.push_back(def);
+    }
+}
+
 void CommandPaletteUi::dispatchSelected() {
     if (filtered_.empty() || selected_ < 0 || selected_ >= static_cast<int>(filtered_.size())) {
         return;
@@ -383,33 +406,9 @@ void CommandPaletteUi::dispatchSelected() {
         return;
     }
 
-    // Check for required params without values.
-    for (const ParamSpec& p : cmd.Params) {
-        if (p.Required) {
-            // Open arg-form mode.
-            argFormCmd_ = cmd;
-            argFormStep_ = 0;
-            argFocusPending_ = true;
-            dispatchError_.clear();
-            argFormBufs_.clear();
-            argFormSeeds_.clear();
-            for (size_t i = 0; i < cmd.Params.size(); ++i) {
-                argFormBufs_.emplace_back(256, '\0');
-                // Seed from default if present. A default that does not fit the field is left out
-                // rather than cut short: a truncated JSON value would fail, the registry's default would not.
-                std::string def;
-                if (cmd.Params[i].Default && !cmd.Params[i].Default->is_null()) {
-                    const nlohmann::json& d = *cmd.Params[i].Default;
-                    def = d.is_string() ? d.get<std::string>() : d.dump();
-                    if (def.size() > 255U) {
-                        def.clear();
-                    }
-                    std::memcpy(argFormBufs_.back().data(), def.c_str(), def.size());
-                }
-                argFormSeeds_.push_back(def);
-            }
-            return;
-        }
+    if (NeedsArgForm(cmd)) {
+        openArgForm(cmd);
+        return;
     }
 
     // No required params. LATCH for deferred dispatch — do NOT dispatch inline:
@@ -552,15 +551,12 @@ void CommandPaletteUi::drawArgForm() {
 }
 
 void CommandPaletteUi::drawArgFormButtons() {
-    std::string missing;
-    for (std::size_t i = 0; i < argFormCmd_.Params.size(); ++i) {
-        if (argFormCmd_.Params[i].Required && argFormBufs_[i][0] == '\0') {
-            if (!missing.empty()) {
-                missing += ", ";
-            }
-            missing += argFormCmd_.Params[i].Name;
-        }
+    std::vector<bool> filled;
+    filled.reserve(argFormBufs_.size());
+    for (const std::vector<char>& buf : argFormBufs_) {
+        filled.push_back(buf[0] != '\0');
     }
+    const std::string missing = MissingArgs(argFormCmd_, filled);
     const bool canRun = missing.empty();
     // Enter or Esc pressed in an open combo closes the combo; it does not also run or leave the form.
     const bool popupUp = popupOpenLastFrame_ || AnyPopupOpen();

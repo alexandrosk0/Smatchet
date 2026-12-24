@@ -18,9 +18,14 @@ PersistentPanesFile BuildPersistedPanes(const std::vector<GridPane>& panes, cons
                                         bool panesFromUnreadableFile, bool viewsFromUnreadableFile) {
     PersistentPanesFile disk;
     disk.FromUnreadableFile = panesFromUnreadableFile || viewsFromUnreadableFile;
-    disk.FocusedPaneId = focusedPaneId;
     disk.Panes.reserve(panes.size());
     for (const auto& pane : panes) {
+        if (pane.transient) {
+            continue;
+        }
+        if (disk.Panes.empty() || pane.id == focusedPaneId) {
+            disk.FocusedPaneId = pane.id; // the first saved pane stands in for a focused one that is not saved
+        }
         GridPaneDescriptor desc;
         desc.Id = pane.id;
         desc.Title = pane.title;
@@ -29,6 +34,29 @@ PersistentPanesFile BuildPersistedPanes(const std::vector<GridPane>& panes, cons
         disk.Panes.push_back(std::move(desc));
     }
     return disk;
+}
+
+bool IsScenarioPaneId(const std::string& id) {
+    for (const char* prefix : {kInteractiveGridPanePrefix, kSideBySideGridPanePrefix}) {
+        if (id.compare(0, std::char_traits<char>::length(prefix), prefix) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string PaneWindowName(const GridPane& pane) {
+    // A "#" at the end of the title ("C#") would run into the "###" and change the part ImGui hashes.
+    std::string title = pane.title;
+    while (!title.empty() && title.back() == '#') {
+        title.pop_back();
+    }
+    if (pane.id != "main") {
+        return title + "###GridPane:" + pane.id;
+    }
+    // ImGui hashes only what follows "###", so both names have the id of the plain legacy one.
+    static const char* const kLegacyName = "Smatchet - Active Project";
+    return pane.titleOverridden ? title + "###" + kLegacyName : std::string(kLegacyName);
 }
 
 std::string GenerateUniquePaneId(const std::vector<GridPane>& panes) {

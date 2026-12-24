@@ -216,3 +216,12 @@ TEST_CASE("NudgeTargetExtent moves the extent by one step and holds it inside th
     const float target = pure::NudgeTargetExtent(300.0f, 5000.0f, 40.0f, 900.0f);
     CHECK(pure::NudgeTargetExtent(target, 0.0f, 40.0f, 900.0f) == doctest::Approx(target));
 }
+
+TEST_CASE("the bottom panel is not open while its own tabs wait to be shown again (#3098)") {
+    CHECK(pure::BottomPanelCountsAsOpen(true, true, false));
+    CHECK(pure::BottomPanelCountsAsOpen(true, true, true)); // one tab was reopened by itself
+    CHECK(pure::BottomPanelCountsAsOpen(true, false, false));
+    CHECK_FALSE(pure::BottomPanelCountsAsOpen(true, false, true)); // a grid pane docked there keeps the panel on screen
+    CHECK_FALSE(pure::BottomPanelCountsAsOpen(false, false, true));
+    CHECK_FALSE(pure::BottomPanelCountsAsOpen(false, false, false));
+}

@@ -27,6 +27,7 @@
 #include "TicketGridModel.h"
 #include "TrackerGridFieldDisplay.h"
 #include "TrackerSetupPure.h"
+#include "ConfigSaveWorker.h"
 #include "Ui/EditMenuPure.h"
 #if defined(SMATCHET_WITH_WHISPER)
 #include "DictationInsertionRouter.h"
@@ -345,7 +346,8 @@ void SmatchetUI::drawMenuBarFileMenu(MainMenuDrawCtx& ctx) {
         ImGui::Separator();
         if (ImGui::MenuItem("Read-Only Mode", nullptr, d.cfg.ReadOnlyMode, !needsTracker)) {
             d.cfg.ReadOnlyMode = !d.cfg.ReadOnlyMode;
-            ConfigManager::Save(d.cfg);
+            d.cfg.ReadOnlyModeFirstRun = false; // the user's own choice from now on
+            smatchet::config_save::EnqueueTrackerConfig(d.cfg);
         }
 #ifndef SMATCHET_EMBEDDED_IN_UNREAL
         // The embedded overlay has its own Close button and must not take the engine down with it.
@@ -726,15 +728,11 @@ void SmatchetUI::drawMenuBarViewMenu(MainMenuDrawCtx& ctx) {
     // collapses the panel) and showing must restore them — the same mechanism as the
     // P4V-style splitter drag-to-hide / drag-up reveal. The checkmark keys off the LIVE
     // node visibility because the user can also empty the panel one tab-close at a time.
-    const bool panelVisible = SmatchetBottomPanelDrag::IsPanelVisible();
-    if (ImGui::MenuItem("Panel", MenuShortcut(ctx, "view.panel.bottom", "Ctrl+J").c_str(), panelVisible)) {
-        if (panelVisible) {
-            SmatchetBottomPanelDrag::Collapse(d);
-        } else {
-            SmatchetBottomPanelDrag::Expand(d, 0.0f);
-        }
+    const bool panelOpen = SmatchetBottomPanelDrag::IsPanelOpen(d);
+    if (ImGui::MenuItem("Panel", MenuShortcut(ctx, "view.panel.bottom", "Ctrl+J").c_str(), panelOpen)) {
+        SmatchetBottomPanelDrag::SetPanelOpen(d, !panelOpen);
         recentViews_.Touch("view.toggle.panel");
-        ConfigManager::Save(d.cfg);
+        smatchet::config_save::EnqueueTrackerConfig(d.cfg);
     }
     ImGui::EndMenu();
 }

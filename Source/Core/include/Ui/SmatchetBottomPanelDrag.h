@@ -28,9 +28,18 @@ void Tick(UiDrawSession& d);
 // panel by closing each tab individually.
 bool IsPanelVisible();
 
+// Whether the panel counts as open for the menu checkmark and the toggles: visible, and not only because a window that
+// hiding cannot close (a grid pane docked there) keeps it on screen while its own tabs are hidden.
+bool IsPanelOpen(const UiDrawSession& d);
+
+// Open or close the bottom panel for the View > Panel item and view.panel.bottom. Does nothing when it already is.
+// Returns whether the panel is on screen afterwards: a docked grid pane keeps it there after its tabs are hidden.
+bool SetPanelOpen(UiDrawSession& d, bool open);
+
 // Hide the panel: remember which bottom-docked windows are open (and the panel height),
-// clear their show flags so the emptied node collapses, and flip cfg.ShowPanel off.
-void Collapse(UiDrawSession& d);
+// clear their show flags so the emptied node collapses, and flip cfg.ShowPanel off. Returns
+// true when windows that hiding cannot close keep the panel on screen (cfg.ShowPanel then stays on).
+bool Collapse(UiDrawSession& d);
 
 // Reveal the panel: reopen the remembered tabs (the Log window when nothing is
 // remembered, e.g. a fresh session) and re-apply the panel height. desiredHeightPx <= 0

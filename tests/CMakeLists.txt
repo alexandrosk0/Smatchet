@@ -2785,6 +2785,12 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/ViewsClass.test.cpp
         # view.next / view.activate / view.create sync the new view's query, not the old one's (#3084).
         Commands/ViewCommandsSync.posix.test.cpp
+        # Pane, app-view and config commands against a live session; the grid stress scenario's clean-up (#3118, #3112).
+        Commands/PaneAppViewCommands.posix.test.cpp
+        # The same files run in SmatchetTests: this is the binary that runs on Linux.
+        Core/PaneAddRequest.test.cpp
+        Core/GridPaneRequests.test.cpp
+        Core/PaletteRowsPure.test.cpp
         # The same through the UI session: EnsurePanesLoaded and PersistPanes (#2898).
         Core/PaneLayoutSession.posix.test.cpp
         # A Jira site switch re-arms every pane still on the previous Jira site to sync on the new one (#2446).

@@ -443,3 +443,13 @@ TEST_CASE("DecidePaneAddRequest: acceptBackend false ignores backend arg, latch 
     CHECK(decision.Request.targetBackendKey.empty());
     CHECK(decision.Request.targetViewId.empty());
 }
+
+TEST_CASE("DecidePaneAddRequest: a view without a backend names a view of the source pane's backend (#3119)") {
+    TrackerConfig cfg;
+    const PaneAddDecision d = DecidePaneAddRequest("main", /*acceptBackend=*/true, "", "view-b", cfg);
+    CHECK(d.Ok);
+    CHECK(d.Request.targetBackendKey.empty());
+    CHECK(d.Request.targetViewId == "view-b");
+    // pane.duplicate and pane.split take no view.
+    CHECK(DecidePaneAddRequest("main", /*acceptBackend=*/false, "", "view-b", cfg).Request.targetViewId.empty());
+}

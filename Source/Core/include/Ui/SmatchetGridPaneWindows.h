@@ -35,6 +35,7 @@ void PersistPanes(const UiDrawSession& d, bool viewsFromUnreadableFile);
 
 /// The file image PersistPanes saves. It is marked as never to be written when the panes, or the views they name, are
 /// defaults because their file could not be read (#2898): panes rebound to default views would replace the user's.
+/// A `transient` pane is left out, and a focused one is replaced by the first pane saved.
 PersistentPanesFile BuildPersistedPanes(const std::vector<GridPane>& panes, const std::string& focusedPaneId,
                                         bool panesFromUnreadableFile, bool viewsFromUnreadableFile);
 
@@ -43,6 +44,25 @@ void MarkPanesDirty(UiDrawSession& d);
 
 /// Flush the debounced save when due. Called once per frame by the host.
 void DrainPanesSaveIfDue(UiDrawSession& d, bool viewsFromUnreadableFile);
+
+/// Whether RequestPaneAdd has room: the latch is free, or the queue behind it is not full.
+bool CanRequestPaneAdd(const UiDrawSession& d);
+
+/// UI thread. Ask the host for a new pane without dropping a request already waiting: this one queues behind it and is
+/// applied in a later frame. False, changing nothing, when too many wait.
+bool RequestPaneAdd(UiDrawSession& d, const PaneAddRequest& request);
+
+/// Move the next queued pane request into the free latch. The host calls it once a frame, after it applied the latch.
+void PromoteQueuedPaneAdd(UiDrawSession& d);
+
+/// Id prefixes of the panes the grid scenarios add. Such a pane also carries GridPane::transient.
+constexpr const char* kInteractiveGridPanePrefix = "perf-interactive-grid-";
+constexpr const char* kSideBySideGridPanePrefix = "perf-side-by-side-grid-";
+bool IsScenarioPaneId(const std::string& id);
+
+/// The name `pane`'s window is submitted under. The bootstrap pane keeps the legacy name, so saved dock geometry and
+/// the default layout keep applying; a label set by `pane.rename` is shown in front of the same ImGui id.
+std::string PaneWindowName(const GridPane& pane);
 
 /// "pane-N" id not colliding with any existing pane id.
 std::string GenerateUniquePaneId(const std::vector<GridPane>& panes);

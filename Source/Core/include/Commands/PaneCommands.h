@@ -43,8 +43,8 @@ struct PaneAddDecision {
 /// against `cfg` and resolves the request into PaneAddDecision::Request WITHOUT touching
 /// any UI state — so the handler arms the deferred-create latch ONLY on the success path.
 /// `sourceId` is the focused pane id; `acceptBackend` is true for pane.new (the only verb
-/// that takes backend/view args). `backendArg` empty = same-backend duplicate (unchanged
-/// behaviour). SQLite/ImGui-free → unit-testable.
+/// that takes backend/view args). `backendArg` empty = same backend as the source pane;
+/// `viewArg` then names one of that backend's views. SQLite/ImGui-free → unit-testable.
 PaneAddDecision DecidePaneAddRequest(const std::string& sourceId, bool acceptBackend, const std::string& backendArg,
                                      const std::string& viewArg, const TrackerConfig& cfg);
 

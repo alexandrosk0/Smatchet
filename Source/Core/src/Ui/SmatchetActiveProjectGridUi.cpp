@@ -310,10 +310,11 @@ void SmatchetUI::drawActiveProjectWindow(AppController& app, UiDrawSession& d, G
         // The bootstrap pane keeps the legacy window name so existing imgui.ini dock
         // geometry and the default-layout ini keep applying; extra panes carry their
         // title with a stable ###GridPane:<id> settings id (cached — no per-frame build).
-        if (pane.cachedWindowName.empty() || pane.cachedWindowNameTitle != pane.title) {
+        if (pane.cachedWindowName.empty() || pane.cachedWindowNameTitle != pane.title ||
+            pane.cachedWindowNameOverridden != pane.titleOverridden) {
             pane.cachedWindowNameTitle = pane.title;
-            pane.cachedWindowName =
-                (pane.id == "main") ? std::string("Smatchet - Active Project") : pane.title + "###GridPane:" + pane.id;
+            pane.cachedWindowNameOverridden = pane.titleOverridden;
+            pane.cachedWindowName = SmatchetGridPaneWindows::PaneWindowName(pane);
         }
         // Close button only when another pane remains (min-1-pane invariant; the host
         // applies the actual close after the pane loop).

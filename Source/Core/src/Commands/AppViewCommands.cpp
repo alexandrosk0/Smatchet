@@ -9,6 +9,7 @@
 #include "Commands/CommandRegistry.h"
 #include "Commands/MainThreadDispatch.h"
 #include "Config/ConfigManager.h"
+#include "ConfigSaveWorker.h"
 #include "SmatchetUiSession.h"
 #include "Ui/SmatchetBottomPanelDrag.h"
 #include "Ui/SmatchetViewVisibility.h" // ViewSlot
@@ -49,18 +50,8 @@ CommandResult SetPanel(IMainThreadPoster& app, ViewSlot slot, const std::string&
             // collapse/expand helpers — same path as the P4V-style drag gestures and
             // the View menu. Current state is the LIVE node visibility, not the cfg
             // flag: the user can also empty the panel one tab-close at a time.
-            const bool visible = SmatchetBottomPanelDrag::IsPanelVisible();
-            target = ResolveTarget(action, visible);
-            // No-op when the panel already matches: a redundant "show" must not push
-            // the Log tab over the current selection or rewrite the panel height, and
-            // a redundant "hide" must not touch the remembered tab set.
-            if (target != visible) {
-                if (target) {
-                    SmatchetBottomPanelDrag::Expand(g_ui, 0.0f);
-                } else {
-                    SmatchetBottomPanelDrag::Collapse(g_ui);
-                }
-            }
+            target = SmatchetBottomPanelDrag::SetPanelOpen(
+                g_ui, ResolveTarget(action, SmatchetBottomPanelDrag::IsPanelOpen(g_ui)));
         } else {
             // The side bars route through the same collapse/expand helpers (live dock
             // visibility, not the cfg flag - the flag is mirrored by the helpers). Primary
@@ -84,7 +75,7 @@ CommandResult SetPanel(IMainThreadPoster& app, ViewSlot slot, const std::string&
                 SetViewVisible(g_ui.cfg, slot, visible);
             }
         }
-        ConfigManager::Save(g_ui.cfg);
+        smatchet::config_save::EnqueueTrackerConfig(g_ui.cfg); // off the frame thread
         nlohmann::json out;
         out["open"] = target;
         return CommandResult::Success(std::move(out));
@@ -137,6 +128,13 @@ void RegisterQuickCreateOpen(CommandRegistry& reg, IMainThreadPoster& app) {
             issueType = args.value("issuetype", std::string());
         }
         return RunOnUiThreadAsCommandResult(app, [summary, description, project, issueType]() {
+            if (g_ui.showQuickCreateIssue && summary.empty() && description.empty() && project.empty() &&
+                issueType.empty()) {
+                // Already open and nothing to fill in: seeding again would reset the project and the type the user
+                // chose while their text stays, and the issue would go to the wrong project (#3097).
+                g_ui.quickCreateRefocus = true;
+                return CommandResult::Success(nlohmann::json::object());
+            }
             g_ui.showQuickCreateIssue = true;
             g_ui.quickCreateOpenLatch = true;
             g_ui.quickCreateArgSummary = summary;

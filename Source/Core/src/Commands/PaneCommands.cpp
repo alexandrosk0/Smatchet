@@ -25,6 +25,8 @@ namespace cmd {
 
 namespace {
 
+const char* const kTooManyPaneAdds = "Too many tabs are already waiting to open.";
+
 nlohmann::json PaneToJson(const GridPane& p) {
     nlohmann::json j;
     j["id"] = p.id;
@@ -101,6 +103,7 @@ void RegisterPaneFocusCommand(IMainThreadPoster& poster, UiDrawSession& d, Comma
     c.Params = {OptionalParam("id", ParamType::String, "Pane id from pane.list."),
                 OptionalParam("index", ParamType::Int, "1-based tab position (1 = the first pane in pane.list)."),
                 OptionalParam("last", ParamType::Bool, "Focus the last pane.")};
+    c.NeedsAnyParam = true;
     c.Handler = [&poster, &d](const nlohmann::json& args, const CommandContext&) {
         return RunOnUiThreadAsCommandResult(poster, [&d, args]() {
             std::string id = args.value("id", std::string());
@@ -207,7 +210,8 @@ void RegisterPaneAddCommand(IMainThreadPoster& poster, UiDrawSession& d, Command
             ParamSpec p;
             p.Name = "view";
             p.Type = ParamType::String;
-            p.Description = "View id to open in the new pane. Absent = the backend's "
+            p.Description = "View id to open in the new pane, a view of `backend` or, without it, of the "
+                            "focused pane's backend. Absent = the backend's "
                             "active/default view.";
             return p;
         }());
@@ -217,8 +221,8 @@ void RegisterPaneAddCommand(IMainThreadPoster& poster, UiDrawSession& d, Command
             if (d.gridPanes.empty()) {
                 return CommandResult::Failure(ErrorCode::HandlerError, "No grid panes are loaded yet.");
             }
-            // Validate-first: resolve the whole request into a local and arm d.paneAddRequest
-            // ONLY on the success path. A failure return must not leave the latch armed, or the
+            // Validate-first: resolve the whole request into a local and hand it to the host
+            // ONLY on the success path. A failure return must not leave a request behind, or the
             // host's ApplyPaneAddAndCloseRequestsCore (keys on !sourceId.empty()) spawns a
             // spurious duplicate pane next frame (issue #1458).
             const detail::PaneAddDecision decision =
@@ -227,13 +231,18 @@ void RegisterPaneAddCommand(IMainThreadPoster& poster, UiDrawSession& d, Command
             if (!decision.Ok) {
                 return CommandResult::Failure(ErrorCode::HandlerError, decision.FailureMessage);
             }
-            d.paneAddRequest = decision.Request;
+            const PaneAddRequest& request = decision.Request;
+            if (!SmatchetGridPaneWindows::RequestPaneAdd(d, request)) {
+                return CommandResult::Failure(ErrorCode::HandlerError, kTooManyPaneAdds);
+            }
             nlohmann::json out;
             out["requested"] = true;
-            out["sourceId"] = d.paneAddRequest.sourceId;
-            if (!d.paneAddRequest.targetBackendKey.empty()) {
-                out["targetBackend"] = d.paneAddRequest.targetBackendKey;
-                out["targetView"] = d.paneAddRequest.targetViewId;
+            out["sourceId"] = request.sourceId;
+            if (!request.targetBackendKey.empty()) {
+                out["targetBackend"] = request.targetBackendKey;
+            }
+            if (!request.targetBackendKey.empty() || !request.targetViewId.empty()) {
+                out["targetView"] = request.targetViewId;
             }
             if (acceptDirection) {
                 out["direction"] = args.value("direction", std::string());
@@ -296,10 +305,9 @@ void RegisterPaneReopenCommand(IMainThreadPoster& poster, UiDrawSession& d, Comm
             if (d.closedPaneStack.empty()) {
                 return CommandResult::Failure(ErrorCode::HandlerError, "No closed tab to reopen.");
             }
-            // A request already waiting (a second pane.reopen or a pane.new in the same drain) would be
-            // overwritten, and its closed pane lost.
-            if (!d.paneAddRequest.sourceId.empty()) {
-                return CommandResult::Failure(ErrorCode::HandlerError, "A tab is already opening.");
+            // Checked before the pop below: a request refused after it would lose the closed tab.
+            if (!SmatchetGridPaneWindows::CanRequestPaneAdd(d)) {
+                return CommandResult::Failure(ErrorCode::HandlerError, kTooManyPaneAdds);
             }
             // Validate first, pop after: a refused request must leave the add latch unarmed (the pane.new
             // rule, issue #1458). A descriptor whose backend has lost its credentials can never reopen, so
@@ -328,13 +336,14 @@ void RegisterPaneReopenCommand(IMainThreadPoster& poster, UiDrawSession& d, Comm
                 }
                 ClosedPaneDescriptor reopened;
                 SmatchetGridPaneWindows::detail::PopClosedPane(d.closedPaneStack, reopened);
-                d.paneAddRequest = decision.Request;
+                PaneAddRequest request = decision.Request;
                 if (reopened.titleOverridden) {
-                    d.paneAddRequest.targetTitle = reopened.title;
+                    request.targetTitle = reopened.title;
                 }
+                (void)SmatchetGridPaneWindows::RequestPaneAdd(d, request); // room was checked above
                 nlohmann::json out;
                 out["requested"] = true;
-                out["backend"] = d.paneAddRequest.targetBackendKey;
+                out["backend"] = request.targetBackendKey;
                 out["view"] = reopened.viewId;
                 return CommandResult::Success(std::move(out));
             }

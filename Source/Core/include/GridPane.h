@@ -101,6 +101,9 @@ struct GridPane {
     /// viewId/backendKey still track the live context — only the label is pinned.
     bool titleOverridden = false;
 
+    /// Made by a test scenario: never saved to smatchet_panes.json, whatever ends the run.
+    bool transient = false;
+
     SpreadsheetState gridState; ///< Active issue, cell edit state, rectangular selection.
     /// Grid-header search box: words/keys filter the loaded rows as typed, a structured query
     /// commits on Enter (GridSearchInputClassifier routes it; see GridSearchFiltersRows).
@@ -278,7 +281,8 @@ struct GridPane {
     /// Cached ImGui window name ("<title>###GridPane:<id>") rebuilt only when
     /// title/id change — avoids a per-frame std::string build per pane.
     std::string cachedWindowName;
-    std::string cachedWindowNameTitle; ///< Title the cached name was built from.
+    std::string cachedWindowNameTitle;       ///< Title the cached name was built from.
+    bool cachedWindowNameOverridden = false; ///< `titleOverridden` the cached name was built from.
 
     /// Dock placement hand-off — "+" opens the new pane as a TAB next to its source.
     /// Dock GEOMETRY still rides ImGui's .ini (see the file header): these are runtime-only,

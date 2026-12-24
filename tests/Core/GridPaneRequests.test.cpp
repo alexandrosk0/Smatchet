@@ -462,3 +462,44 @@ TEST_CASE("BuildPersistedPanes keeps order and focus, and marks panes that must 
     CHECK(SmatchetGridPaneWindows::BuildPersistedPanes(panes, "p2", true, false).FromUnreadableFile);
     CHECK(SmatchetGridPaneWindows::BuildPersistedPanes(panes, "p2", false, true).FromUnreadableFile);
 }
+
+TEST_CASE("BuildPersistedPanes leaves out scenario panes and never saves one as the focused pane (#3113)") {
+    std::vector<GridPane> panes(3);
+    panes[0].id = "p1";
+    panes[1].id = std::string(SmatchetGridPaneWindows::kInteractiveGridPanePrefix) + "1";
+    panes[1].transient = true;
+    panes[2].id = "p2";
+    const PersistentPanesFile onScenario =
+        SmatchetGridPaneWindows::BuildPersistedPanes(panes, panes[1].id, false, false);
+    REQUIRE(onScenario.Panes.size() == 2u);
+    CHECK(onScenario.Panes[0].Id == "p1");
+    CHECK(onScenario.Panes[1].Id == "p2");
+    CHECK(onScenario.FocusedPaneId == "p1");
+    CHECK(SmatchetGridPaneWindows::BuildPersistedPanes(panes, "p2", false, false).FocusedPaneId == "p2");
+}
+
+TEST_CASE("IsScenarioPaneId names only the panes the grid scenarios add (#3113)") {
+    CHECK(SmatchetGridPaneWindows::IsScenarioPaneId("perf-interactive-grid-3"));
+    CHECK(SmatchetGridPaneWindows::IsScenarioPaneId("perf-side-by-side-grid-0"));
+    CHECK_FALSE(SmatchetGridPaneWindows::IsScenarioPaneId("main"));
+    CHECK_FALSE(SmatchetGridPaneWindows::IsScenarioPaneId("pane-2"));
+    CHECK_FALSE(SmatchetGridPaneWindows::IsScenarioPaneId(""));
+}
+
+TEST_CASE("PaneWindowName shows the label of a renamed first pane and keeps its window id (#3117)") {
+    GridPane main;
+    main.id = "main";
+    main.title = "Bugs";
+    CHECK(SmatchetGridPaneWindows::PaneWindowName(main) == "Smatchet - Active Project"); // not renamed by the user
+    main.titleOverridden = true;
+    CHECK(SmatchetGridPaneWindows::PaneWindowName(main) == "Bugs###Smatchet - Active Project");
+
+    GridPane other;
+    other.id = "pane-2";
+    other.title = "Tasks";
+    CHECK(SmatchetGridPaneWindows::PaneWindowName(other) == "Tasks###GridPane:pane-2");
+    other.title = "C#"; // four "#" in a row would make ImGui hash another id
+    CHECK(SmatchetGridPaneWindows::PaneWindowName(other) == "C###GridPane:pane-2");
+    main.title = "C#";
+    CHECK(SmatchetGridPaneWindows::PaneWindowName(main) == "C###Smatchet - Active Project");
+}

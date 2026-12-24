@@ -16,24 +16,25 @@ namespace smatchet {
 namespace cmd {
 namespace detail {
 
-PaneAddDecision DecidePaneAddRequest(const std::string& sourceId, bool acceptBackend,
-                                     const std::string& backendArg, const std::string& viewArg,
-                                     const TrackerConfig& cfg) {
+PaneAddDecision DecidePaneAddRequest(const std::string& sourceId, bool acceptBackend, const std::string& backendArg,
+                                     const std::string& viewArg, const TrackerConfig& cfg) {
     PaneAddDecision decision;
     decision.Request.sourceId = sourceId;
     if (acceptBackend && !backendArg.empty()) {
         if (!ConfigManager::BackendCredentialsPresent(cfg, backendArg)) {
-            decision.Ok             = false;
+            decision.Ok = false;
             decision.FailureMessage = "Backend '" + backendArg + "' has no credentials configured.";
-            decision.Request        = PaneAddRequest{};
+            decision.Request = PaneAddRequest{};
             return decision;
         }
         decision.Request.targetBackendKey = backendArg;
-        decision.Request.targetViewId     = viewArg;
+    }
+    if (acceptBackend) {
+        decision.Request.targetViewId = viewArg; // also without a backend: a view of the source pane's own backend
     }
     return decision;
 }
 
-}  // namespace detail
-}  // namespace cmd
-}  // namespace smatchet
+} // namespace detail
+} // namespace cmd
+} // namespace smatchet

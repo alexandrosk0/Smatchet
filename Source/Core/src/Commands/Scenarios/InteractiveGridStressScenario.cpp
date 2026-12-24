@@ -14,9 +14,9 @@
 // the per-scope UI-CPU cost is captured by the host's existing pane.render /
 // drawActiveProjectWindow SMATCHET_UI_PERF_SCOPE markers. Effectively perpetual
 // (frames_ defaults to a huge count) so it keeps injecting for the entire FPS
-// window; FpsMeasure closes the window. All synthetic panes are removed on finish
-// / cancel; the user's persisted pane set is additionally restored from a backup
-// taken by the launch harness.
+// window; FpsMeasure closes the window, which ends the process without a finish or a
+// cancel, so the synthetic panes are marked transient and never saved. Finish and
+// cancel remove them and give the focus back to the pane that had it.
 
 #include "Commands/Scenarios/IScenario.h"
 #include "Ui/UiPerfRowsJson.h"
@@ -26,6 +26,7 @@
 // clang-format on
 #include <nlohmann/json.hpp> // fan-in Phase 2: AppController.h closed the transitive json door (json_fwd); this TU uses nlohmann::json directly.
 #include "GridPane.h"
+#include "SmatchetGridPaneWindows.h"
 #include "SmatchetUiSession.h"
 #include "UiPerfMonitor.h"
 
@@ -40,7 +41,7 @@ namespace {
 
 // Synthetic-pane id prefix (distinct from side-by-side-grids so the two never
 // collide). A crashed prior run leaves these behind; OnStart purges any match.
-const char* const kPerfPaneIdPrefix = "perf-interactive-grid-";
+const char* const kPerfPaneIdPrefix = SmatchetGridPaneWindows::kInteractiveGridPanePrefix;
 
 bool HasPrefix(const std::string& id) {
     const std::string prefix = kPerfPaneIdPrefix;
@@ -109,6 +110,7 @@ class InteractiveGridStressScenario : public IScenario {
         // Purge synthetic panes from a crashed prior run BEFORE building the set so
         // we observe exactly the mixed 8.
         PurgeSyntheticPanes();
+        userPaneId_ = g_ui.focusedPaneId;
 
         // Build the mixed-backend pane set. Unlike side-by-side-grids these do NOT
         // clone the bootstrap backend — each pane owns its declared backend so the
@@ -126,6 +128,7 @@ class InteractiveGridStressScenario : public IScenario {
             clone.backendKey = kPaneSpecs[i].backendKey;
             clone.viewId = kPaneSpecs[i].viewId;
             clone.open = true;
+            clone.transient = true;
             g_ui.gridPanes.push_back(clone);
             addedPaneIds_.push_back(id);
         }
@@ -214,6 +217,16 @@ class InteractiveGridStressScenario : public IScenario {
         g_ui.scenarioScrollTarget = -1;
         addedPaneIds_.clear();
         PurgeSyntheticPanes();
+        if (g_ui.gridPanes.empty() || FindGridPaneById(g_ui.gridPanes, g_ui.focusedPaneId) != nullptr) {
+            return; // a pane of the user has the focus: its own tracker and view are the active ones
+        }
+        // Replayed as a real focus switch, which activates that pane's own tracker and view again. Without it the
+        // steady-state sync would bind the user's pane to the last test pane's tracker and view (#3112).
+        const GridPane* userPane = FindGridPaneById(g_ui.gridPanes, userPaneId_);
+        g_ui.focusedPaneId = userPane != nullptr ? userPane->id : g_ui.gridPanes.front().id;
+        g_ui.gridPaneFocusReassigned = true;
+        g_ui.requestActiveProjectFocus = true;
+        SmatchetGridPaneWindows::MarkPanesDirty(g_ui);
     }
 
     int frames_ = 100000000;
@@ -222,6 +235,7 @@ class InteractiveGridStressScenario : public IScenario {
     int focusCursor_ = 0;
     std::vector<std::string> paneIds_;
     std::vector<std::string> addedPaneIds_;
+    std::string userPaneId_; // focused before the run
 };
 
 } // namespace cmd

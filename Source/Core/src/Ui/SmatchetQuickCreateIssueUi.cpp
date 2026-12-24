@@ -662,6 +662,11 @@ void SmatchetQuickCreateIssueUi_Draw(AppController& app, UiDrawSession& d) {
     }
 
     ImGui::SetNextWindowSize(ImVec2(580, 520), ImGuiCond_FirstUseEver);
+    const bool refocus = d.quickCreateRefocus;
+    d.quickCreateRefocus = false; // consume-once
+    if (refocus) {
+        ImGui::SetNextWindowFocus();
+    }
     SmatchetWindowExpand::BeginWindow(d, "Quick Create Issue");
     if (!ImGui::Begin("Quick Create Issue", &d.showQuickCreateIssue)) {
         s_quickCreatePopupOpenLastFrame = false;
@@ -684,7 +689,7 @@ void SmatchetQuickCreateIssueUi_Draw(AppController& app, UiDrawSession& d) {
     if (d.quickCreateSummaryBuf.size() < kSummaryBufCap) {
         d.quickCreateSummaryBuf.assign(kSummaryBufCap, '\0');
     }
-    if (d.quickCreateOpenLatch) {
+    if (d.quickCreateOpenLatch || refocus) {
         ImGui::SetKeyboardFocusHere();
     }
     const bool summaryEnter = ImGui::InputText("##quickcreate_summary", d.quickCreateSummaryBuf.data(),

@@ -135,6 +135,13 @@ inline SideBarShowPlan PlanSideBarShow(bool anyRemembered, bool hasViewsFallback
 // toggle): keeping it would let a later "show" reopen a window the user closed since.
 inline bool ShouldKeepRestoreKey(bool windowAlreadyOpen) { return !windowAlreadyOpen; }
 
+// The bottom panel counts as open when it is on screen with one of its own tabs, or with nothing waiting to be shown
+// again. A grid pane docked there keeps it on screen after "hide"; the next toggle must then show the tabs, not hide
+// them once more. A tab reopened by itself makes it open again, whatever else is still remembered.
+inline bool BottomPanelCountsAsOpen(bool visible, bool ownTabOpen, bool tabsRemembered) {
+    return visible && (ownTabOpen || !tabsRemembered);
+}
+
 // A side-bar config flag mirrors "anything visible afterwards": leftover tabs that survived
 // the collapse in ANY column of the group keep it true.
 inline bool SideBarFlagAfterCollapse(bool anyColumnHadLeftovers) { return anyColumnHadLeftovers; }

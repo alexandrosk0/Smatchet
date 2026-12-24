@@ -261,6 +261,7 @@ Smatchet.exe cmd view.delete --id=high_priority --yes
 Scripts the dockable grid panes (multi-grid-tabs). Registered once grid panes are loaded
 (first render frame). All mutations route through the same request latches the pane UI uses,
 applied by the host on the next frame — so a `pane.new` / `pane.close` takes effect one frame later.
+Several new panes asked for in one frame open one per frame, in order; a request is refused only when 16 already wait.
 
 | Command | Params | Notes |
 |---|---|---|
@@ -268,8 +269,8 @@ applied by the host on the next frame — so a `pane.new` / `pane.close` takes e
 | `pane.focus` | `id?`, `index?`, `last?` *(give exactly one)* | Focus a pane by id, by 1-based tab position, or the last one (activates its saved view). A position past the last pane fails with not-found |
 | `pane.next` | — | Focus the next pane (wraps past the last) |
 | `pane.prev` | — | Focus the previous pane (wraps past the first) |
-| `pane.new` | — | Open a new pane duplicating the focused pane |
-| `pane.duplicate` | — | Alias of `pane.new` |
+| `pane.new` | `backend?`, `view?` | Open a new pane duplicating the focused pane. `backend` opens it on another tracker; `view` is a view id of that backend or, without `backend`, of the focused pane's own |
+| `pane.duplicate` | — | Open a copy of the focused pane |
 | `pane.split` | `direction?` *(left/right/up/down — advisory)* | Opens a new pane; drag its tab to a window edge to split (native ImGui docking decides geometry) |
 | `pane.close` | `id?` | Close a pane (focused pane when omitted). Refuses the last remaining pane |
 | `pane.reopen` | — | Reopen the most recently closed pane (the last five are kept, newest first) on its backend and view, with its renamed label. Fails when none has been closed this session |

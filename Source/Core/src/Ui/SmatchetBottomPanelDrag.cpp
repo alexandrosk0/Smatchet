@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -538,6 +539,15 @@ void ApplyPendingExtent(UiDrawSession& d, const EdgePanelSpec& spec, ImGuiDockNo
     ::ImGui::MarkIniSettingsDirty();
 }
 
+// The window of `entry` when it is open and docked in the panel, else null.
+ImGuiWindow* OpenTabIn(const UiDrawSession& d, const ClosableWindowEntry& entry, const EdgePanelSpec& spec) {
+    if (!(d.*(entry.showFlag))) {
+        return nullptr;
+    }
+    ImGuiWindow* w = ::ImGui::FindWindowByName(SmatchetLocalization::WindowTitleFromSource(entry.sourceTitle));
+    return w != nullptr && WindowInsideNode(w, spec.nodeId) ? w : nullptr;
+}
+
 // Returns whether tabs outside the registry (leftovers) keep the panel visible.
 bool CollapseEdgePanel(UiDrawSession& d, const EdgePanelSpec& spec) {
     if (::ImGui::GetCurrentContext() == nullptr) {
@@ -555,11 +565,8 @@ bool CollapseEdgePanel(UiDrawSession& d, const EdgePanelSpec& spec) {
     std::vector<const ImGuiWindow*> closed;
     for (size_t i = 0; i < sizeof(kClosableWindows) / sizeof(kClosableWindows[0]); ++i) {
         const ClosableWindowEntry& entry = kClosableWindows[i];
-        if (!(d.*(entry.showFlag))) {
-            continue;
-        }
-        ImGuiWindow* w = ::ImGui::FindWindowByName(SmatchetLocalization::WindowTitleFromSource(entry.sourceTitle));
-        if (w == nullptr || !WindowInsideNode(w, spec.nodeId)) {
+        ImGuiWindow* w = OpenTabIn(d, entry, spec);
+        if (w == nullptr) {
             // Open somewhere else (floating / user-moved / expanded) — hiding the panel
             // must not close it.
             continue;
@@ -692,7 +699,31 @@ bool IsPanelVisible() {
     return node != nullptr && NodeShowsContent(node);
 }
 
-void Collapse(UiDrawSession& d) { CollapseEdgePanel(d, kBottomSpec); }
+bool Collapse(UiDrawSession& d) { return CollapseEdgePanel(d, kBottomSpec); }
+
+bool IsPanelOpen(const UiDrawSession& d) {
+    if (!IsPanelVisible()) { // also: no ImGui context, so no window to look for
+        return false;
+    }
+    const bool ownTabOpen =
+        std::any_of(std::begin(kClosableWindows), std::end(kClosableWindows),
+                    [&d](const ClosableWindowEntry& entry) { return OpenTabIn(d, entry, kBottomSpec) != nullptr; });
+    return pure::BottomPanelCountsAsOpen(true, ownTabOpen, !(d.*(kBottomSpec.state)).restoreKeys.empty());
+}
+
+bool SetPanelOpen(UiDrawSession& d, bool open) {
+    const bool visible = IsPanelVisible();
+    if (open) {
+        // Nothing to do when it is open already: a redundant "show" must not push the Log tab over the current
+        // selection or rewrite the panel height.
+        if (!IsPanelOpen(d)) {
+            Expand(d, 0.0f);
+        }
+        return true;
+    }
+    // A redundant "hide" must not touch the remembered tab set.
+    return visible && Collapse(d);
+}
 
 void Expand(UiDrawSession& d, float desiredHeightPx) { ExpandEdgePanel(d, kBottomSpec, desiredHeightPx); }
 

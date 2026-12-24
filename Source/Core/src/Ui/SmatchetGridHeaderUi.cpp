@@ -21,6 +21,7 @@
 #include "SmatchetLocalization.h"
 #include "Ui/ActionKeysPure.h"
 #include "Ui/PaneBackendTargetsPure.h"
+#include "Ui/SmatchetGridPaneWindows.h"
 #include "Ui/SmatchetIconButtons.h"
 #include "Ui/SmatchetInlineError.h"
 #include "Ui/SmatchetAutocompleteUi.h"
@@ -288,11 +289,19 @@ void DrawSortByPopupBody(UiDrawSession& d, ViewDefinition*& activeViewForGrid,
     }
 }
 
-// Starts a new pane-add request from `sourceId`, replacing the whole latch: a field-by-field write would keep a
-// stale targetTitle from a pane.reopen armed earlier in the same frame.
-void ArmPaneAdd(UiDrawSession& d, const std::string& sourceId) {
-    d.paneAddRequest = PaneAddRequest();
-    d.paneAddRequest.sourceId = sourceId;
+// Asks for a new pane from `sourceId`, on another tracker's view when given, after the requests already waiting: a
+// command's request from this frame or the last one must not be dropped (#3118).
+void ArmPaneAdd(UiDrawSession& d, const std::string& sourceId,
+                const smatchet::pane_targets::NewPaneTarget* target = nullptr,
+                const std::string& viewId = std::string()) {
+    PaneAddRequest request;
+    request.sourceId = sourceId;
+    if (target != nullptr) {
+        request.targetBackendKey = target->BackendKey;
+        request.targetJiraDomain = target->SwitchToJiraDomain;
+        request.targetViewId = viewId;
+    }
+    SmatchetGridPaneWindows::RequestPaneAdd(d, request);
 }
 
 // Header "+" / "▾" split-button (pane-backend-picker Slice 2; moved from the pane
@@ -340,18 +349,13 @@ void DrawNewPaneMenu(UiDrawSession& d, const GridPane& pane,
                 for (const auto& v : ws.Views) {
                     const bool isActive = (v.Id == ws.ActiveViewId);
                     if (ImGui::MenuItem(v.Name.c_str(), nullptr, isActive)) {
-                        ArmPaneAdd(d, pane.id);
-                        d.paneAddRequest.targetBackendKey = target.BackendKey;
-                        d.paneAddRequest.targetViewId = v.Id;
-                        d.paneAddRequest.targetJiraDomain = target.SwitchToJiraDomain;
+                        ArmPaneAdd(d, pane.id, &target, v.Id);
                     }
                 }
                 ImGui::EndMenu();
             } else if (!hasViews) {
                 if (ImGui::MenuItem(target.Label.c_str())) {
-                    ArmPaneAdd(d, pane.id);
-                    d.paneAddRequest.targetBackendKey = target.BackendKey;
-                    d.paneAddRequest.targetJiraDomain = target.SwitchToJiraDomain;
+                    ArmPaneAdd(d, pane.id, &target);
                 }
             }
         }

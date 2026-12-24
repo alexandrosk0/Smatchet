@@ -4,9 +4,12 @@
 // Decisions behind the command palette's rows that need no ImGui: which developer commands a query lists,
 // and how one row shares its width between title, summary, command id and shortcut.
 
+#include "Commands/Command.h"
+
 #include <algorithm>
 #include <cstddef>
 #include <string>
+#include <vector>
 
 namespace smatchet {
 namespace cmd {
@@ -29,6 +32,28 @@ inline bool PaletteQueryNamesCommandId(const std::string& typed, const std::stri
         }
     }
     return true;
+}
+
+/// True when picking `cmd` in the palette must ask for arguments first: the handler would refuse a call without any.
+inline bool NeedsArgForm(const Command& cmd) {
+    return (cmd.NeedsAnyParam && !cmd.Params.empty()) ||
+           std::any_of(cmd.Params.begin(), cmd.Params.end(), [](const ParamSpec& p) { return p.Required; });
+}
+
+/// What the argument form still needs before it may run, for "Fill in: ..."; empty when it may. `filled[i]` says
+/// whether the field of `cmd.Params[i]` holds a value.
+inline std::string MissingArgs(const Command& cmd, const std::vector<bool>& filled) {
+    std::string missing;
+    std::string any;
+    for (std::size_t i = 0; i < cmd.Params.size(); ++i) {
+        const ParamSpec& p = cmd.Params[i];
+        any += (any.empty() ? "" : " / ") + p.Name;
+        if (p.Required && (i >= filled.size() || !filled[i])) {
+            missing += (missing.empty() ? "" : ", ") + p.Name;
+        }
+    }
+    const bool anyFilled = std::find(filled.begin(), filled.end(), true) != filled.end();
+    return missing.empty() && cmd.NeedsAnyParam && !anyFilled ? any : missing;
 }
 
 /// Natural widths of one row's parts, in pixels. `Combo` is 0 for a command without a shortcut.

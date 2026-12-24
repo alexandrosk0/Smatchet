@@ -61,6 +61,10 @@ void EnsurePanesLoaded(UiDrawSession& d) {
     d.gridPanes.clear();
     d.gridPanes.reserve(disk.Panes.size());
     for (const auto& desc : disk.Panes) {
+        if (IsScenarioPaneId(desc.Id)) {
+            LOG_WARN("GridPaneWindows: dropped the test pane '%s' from the saved layout", desc.Id.c_str());
+            continue; // saved by an older version (#3113)
+        }
         GridPane pane;
         pane.id = desc.Id;
         pane.title = desc.Title;
@@ -86,6 +90,36 @@ void EnsurePanesLoaded(UiDrawSession& d) {
     // be active and the steady-state sync rebound the pane to it).
     d.gridPaneFocusReassigned = true;
     LOG_INFO("GridPaneWindows: loaded %zu pane(s), focused='%s'", d.gridPanes.size(), d.focusedPaneId.c_str());
+}
+
+namespace {
+constexpr std::size_t kMaxQueuedPaneAdds = 16; // far above what a script opens; bounds a runaway loop
+}
+
+bool CanRequestPaneAdd(const UiDrawSession& d) {
+    return d.paneAddRequest.sourceId.empty() || d.paneAddQueue.size() < kMaxQueuedPaneAdds;
+}
+
+bool RequestPaneAdd(UiDrawSession& d, const PaneAddRequest& request) {
+    if (!CanRequestPaneAdd(d)) {
+        return false;
+    }
+    if (d.paneAddRequest.sourceId.empty() && d.paneAddQueue.empty()) {
+        d.paneAddRequest = request;
+    } else {
+        d.paneAddQueue.push_back(request);
+    }
+    return true;
+}
+
+void PromoteQueuedPaneAdd(UiDrawSession& d) {
+    // The link gesture still has to read which pane its own request made (lastPaneAddCreatedId): hold the queue.
+    if (d.paneAddQueue.empty() || !d.paneAddRequest.sourceId.empty() ||
+        d.linkGesture.stage == smatchet::linkgesture::Stage::AwaitPane) {
+        return;
+    }
+    d.paneAddRequest = std::move(d.paneAddQueue.front());
+    d.paneAddQueue.pop_front();
 }
 
 void PersistPanes(const UiDrawSession& d, bool viewsFromUnreadableFile) {
@@ -273,6 +307,7 @@ void SmatchetUI::drawGridPaneWindows(AppController& app, UiDrawSession& d) {
     if (SmatchetGridPaneWindows::ApplyPaneAddAndCloseRequests(app, d, ViewState.GetDiskBackends())) {
         SmatchetGridPaneWindows::MarkPanesDirty(d);
     }
+    SmatchetGridPaneWindows::PromoteQueuedPaneAdd(d);
     SmatchetGridPaneWindows::DrainPanesSaveIfDue(d, ViewState.IsFromUnreadableFile());
     serviceLinkGestureWatches(app, d);
 }

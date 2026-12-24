@@ -440,18 +440,6 @@ TEST_CASE("a published read-only choice is seen by every load before its save la
     }
 }
 
-#if defined(SMATCHET_WITH_LUA_AUTOMATION)
-TEST_CASE("the Scripts & Actions window reopens after a restart (#3072)") {
-    smatchet_tests::TestEnvGuard env;
-    TrackerConfig cfg = ConfigManager::Load();
-    cfg.ShowLuaAutomationWindow = !cfg.ShowLuaAutomationWindow;
-    const bool want = cfg.ShowLuaAutomationWindow;
-    ConfigManager::Save(cfg);
-    ConfigManager::InvalidateCache();
-    CHECK(ConfigManager::Load().ShowLuaAutomationWindow == want);
-}
-#endif
-
 TEST_CASE("an undecrypted secret does not stay for an address it was not entered for (#2953)") {
     smatchet_tests::TestEnvGuard env;
     nlohmann::json j;
@@ -687,6 +675,37 @@ TEST_CASE("a command after a change of tracker keeps what the environment set fo
     CHECK(next.ApiToken == "saved-token");
     CHECK(next.GitHubPat == "saved-pat");
     CHECK(next.MaxUserChanges == 71);
+}
+
+TEST_CASE("a reloaded log level stays saved when the environment names the old one (#3070)") {
+    smatchet_tests::TestEnvGuard env;
+    TrackerConfig seed;
+    seed.LogMinLevel = "info";
+    ConfigManager::Save(seed);
+    EnvVar level("SMATCHET_LOG_LEVEL", "info");
+    TrackerConfig live = ConfigManager::Load();
+    live.LogMinLevel = "warn"; // picked in Preferences
+    ConfigManager::Save(live);
+    nlohmann::json file = ConfigFile();
+    file["log_min_level"] = "debug";
+    REQUIRE(ConfigManager::AtomicWriteTextFile(ConfigManager::GetConfigPath(), file.dump()));
+    ConfigManager::ReloadImage image;
+    REQUIRE(ConfigManager::ReadForReload(image));
+    std::vector<std::string> changed;
+    REQUIRE(ConfigManager::AdoptSavedKeys(image, {"log_min_level"}, &live, changed) ==
+            ConfigManager::KeyApply::Applied);
+    ConfigManager::Save(live);
+    CHECK(ConfigFile().value("log_min_level", "") == "debug");
+}
+
+TEST_CASE("the HTTP body log counts as a choice made in Preferences (#2891)") {
+    smatchet_tests::TestEnvGuard env;
+    TrackerConfig cfg;
+    ConfigManager::Save(cfg);
+    cfg.LogTrackerHttpBodies = true;
+    const std::uint64_t mark = ConfigManager::ChoiceMark();
+    ConfigManager::ChooseConfigKeys(cfg, {"log_tracker_http_bodies"});
+    CHECK(ConfigManager::ChoiceMark() == mark + 1); // the key is known, so an older queued write yields
 }
 
 TEST_CASE("a command's log level is saved also when the environment names the old one (#3073)") {

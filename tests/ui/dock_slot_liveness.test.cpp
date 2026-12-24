@@ -33,13 +33,17 @@
 #include "SmatchetDockNodeIds.h"
 #include "SmatchetUI.h"
 #include "SmatchetUiSession.h"
+#include "Ui/SmatchetBottomPanelDrag.h"
+#include "Ui/SmatchetGridPaneWindows.h"
 
 #include "imgui.h"
 #include "imgui_internal.h" // ImGuiDockNode::ParentNode, DockBuilder*, NextWindowData
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
+#include <algorithm>
 #include <functional>
+#include <string>
 
 extern UiDrawSession g_ui;
 
@@ -258,9 +262,89 @@ void RegisterRedockAgainstDeadPanelVariant(ImGuiTestEngine* engine) {
 }
 #endif
 
+// ---------------------------------------------------------------------------
+// A grid pane docked in the bottom panel keeps the panel on screen when it is hidden. The next toggle must bring the
+// panel's own tabs back instead of hiding them once more (#3098).
+// ---------------------------------------------------------------------------
+void RegisterBottomPanelToggleWithGridPaneVariant(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DockSlotLiveness", "BottomPanelToggle_WithAGridPane");
+    t->GuiFunc = ProbeGui;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        const auto step = [ctx](const std::function<bool()>& done) {
+            for (int i = 0; i < 120; ++i) {
+                ctx->Yield();
+                if (done()) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        const auto docked = [](const char* name) {
+            const ImGuiWindow* w = ImGui::FindWindowByName(name);
+            return w != nullptr && w->WasActive && w->DockId == SmatchetDockNodeIds::kBottomPanel;
+        };
+        const bool logBefore = g_ui.showLogWindow;
+        const bool reachableBefore = g_ui.cfg.BackendHasBeenReachable;
+        g_ui.cfg.BackendHasBeenReachable = true; // no pane is drawn before the first connection
+        g_ui.showLogWindow = true;
+        const bool logUp = step([&] { return docked("Log"); });
+        IM_CHECK_NO_RET(logUp);
+        if (!logUp || g_ui.gridPanes.empty()) {
+            IM_CHECK_NO_RET(!g_ui.gridPanes.empty());
+            g_ui.showLogWindow = logBefore;
+            g_ui.cfg.BackendHasBeenReachable = reachableBefore;
+            return;
+        }
+        GridPane pane; // not a copy: that would carry the first pane's cached window name
+        pane.id = "pane-ui-test";
+        pane.title = "UI test";
+        pane.backendKey = g_ui.gridPanes.front().backendKey;
+        pane.viewId = g_ui.gridPanes.front().viewId;
+        pane.transient = true; // never saved
+        g_ui.gridPanes.push_back(pane);
+        const std::string paneWindow = SmatchetGridPaneWindows::PaneWindowName(pane);
+        const bool drawn = step([&] { return ImGui::FindWindowByName(paneWindow.c_str()) != nullptr; });
+        IM_CHECK_NO_RET(drawn);
+        if (drawn) {
+            ImGui::DockBuilderDockWindow(paneWindow.c_str(), SmatchetDockNodeIds::kBottomPanel);
+        }
+        const bool ready = drawn && step([&] { return docked(paneWindow.c_str()); });
+        IM_CHECK_NO_RET(ready);
+        if (ready) {
+            IM_CHECK_NO_RET(SmatchetBottomPanelDrag::IsPanelOpen(g_ui));
+            IM_CHECK_NO_RET(SmatchetBottomPanelDrag::SetPanelOpen(g_ui, false)); // still on screen
+            IM_CHECK_NO_RET(!g_ui.showLogWindow);
+            ctx->Yield(3);
+            IM_CHECK_NO_RET(SmatchetBottomPanelDrag::IsPanelVisible());
+            IM_CHECK_NO_RET(!SmatchetBottomPanelDrag::IsPanelOpen(g_ui));
+            SmatchetBottomPanelDrag::SetPanelOpen(g_ui, !SmatchetBottomPanelDrag::IsPanelOpen(g_ui)); // the toggle
+            IM_CHECK_NO_RET(g_ui.showLogWindow);
+            IM_CHECK_NO_RET(step([] { return SmatchetBottomPanelDrag::IsPanelOpen(g_ui); }));
+
+            // The user reopens one tab by hand: the panel is open again, so a toggle hides it.
+            SmatchetBottomPanelDrag::SetPanelOpen(g_ui, false);
+            ctx->Yield(3);
+            g_ui.showLogWindow = true;
+            IM_CHECK_NO_RET(step([] { return SmatchetBottomPanelDrag::IsPanelOpen(g_ui); }));
+        }
+        SmatchetBottomPanelDrag::SetPanelOpen(g_ui, true); // forgets the remembered tabs
+        g_ui.gridPanes.erase(std::remove_if(g_ui.gridPanes.begin(), g_ui.gridPanes.end(),
+                                            [&pane](const GridPane& p) { return p.id == pane.id; }),
+                             g_ui.gridPanes.end());
+        g_ui.showLogWindow = logBefore;
+        g_ui.cfg.BackendHasBeenReachable = reachableBefore;
+        ctx->Yield(2);
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterDockSlotLivenessTests(ImGuiTestEngine* engine) {
+    RegisterBottomPanelToggleWithGridPaneVariant(engine);
     RegisterEnsureDockSlotAliveVariant(engine);
     RegisterDockNextWindowOnFirstUseVariant(engine);
 #if defined(SMATCHET_WITH_MCP)

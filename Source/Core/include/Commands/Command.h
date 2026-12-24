@@ -189,6 +189,9 @@ struct Command {
                              ///< reach a widget; when empty, callers derive a label from Name.
     std::string Description; ///< multi-line; must include returns shape + examples
     std::vector<ParamSpec> Params;
+    /// No single parameter is required, but the handler refuses a call that gives none of them. A surface that asks
+    /// for arguments (the palette) opens its form for such a command.
+    bool NeedsAnyParam = false;
 
     bool Destructive = false; ///< requires ConfirmedDestructive (unless DryRun)
     bool Idempotent = true;

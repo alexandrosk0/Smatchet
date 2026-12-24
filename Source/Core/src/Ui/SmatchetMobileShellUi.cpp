@@ -216,7 +216,11 @@ void SmatchetUI::drawEmbeddedFocusedGrid(AppController& app, UiDrawSession& d, G
         p.focused = (p.id == focused.id);
     }
     app.SetFocusedPane(focused.id);
-    syncFocusedPaneWithActiveView(app, d, focused, false);
+    // pane.focus, pane.next and the restore at start latch a switch: replay it here, as the desktop host does. Without
+    // it the steady-state sync below would rebind this pane to the view and tracker that were active before (#3116).
+    const bool focusSwitched = d.gridPaneFocusReassigned;
+    d.gridPaneFocusReassigned = false; // consume-once
+    syncFocusedPaneWithActiveView(app, d, focused, focusSwitched);
     const TrackerConnectivityBannerForUi trackerBanner = app.GetTrackerConnectivityBannerForUi(nullptr);
     d.activePaneForDraw = &focused;
     drawActiveProjectWindow(app, d, focused, trackerBanner, /*embedded=*/true);

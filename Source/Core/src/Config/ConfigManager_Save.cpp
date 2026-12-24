@@ -1186,8 +1186,9 @@ bool AdoptKeys(const TrackerConfig& saved, const std::vector<std::string>& jsonK
             }
             to.ReadOnlyModeFirstRun = to.ReadOnlyModeFirstRun && saved.ReadOnlyModeFirstRun;
         }
-        smatchet::config_detail::NoteKeySaved(key, saved, to);
-        if (ConfigManager::CopyConfigKey(key, saved, to) && outChanged != nullptr) {
+        const bool changed = ConfigManager::CopyConfigKey(key, saved, to);
+        smatchet::config_detail::NoteKeySaved(key, saved, to); // after the copy: it records the value in use
+        if (changed && outChanged != nullptr) {
             outChanged->push_back(key);
         }
     }
