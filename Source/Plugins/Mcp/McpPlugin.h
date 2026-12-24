@@ -7,6 +7,7 @@
 #include "SmatchetDefaults.h"
 #include "McpServerStatus.h"
 #include "PluginMcpStatusCapability.h"
+#include <chrono>
 #include <memory>
 #include <nlohmann/json_fwd.hpp>
 #include <string>
@@ -31,6 +32,9 @@ class McpPlugin : public IPlugin, public IPluginMcpStatus {
 
     const char* Id() const override { return "mcp"; }
     void OnStart(AppController& app) override;
+    /// Closes the listen port, removes this server's instance.json, and wakes and refuses requests. Never waits for a
+    /// request in flight; OnStop does.
+    void BeginStop() override;
     // cppcheck-suppress virtualCallInConstructor // invoked from ~McpPlugin for non-dynamic teardown
     void OnStop() override;
 
@@ -53,6 +57,8 @@ class McpPlugin : public IPlugin, public IPluginMcpStatus {
     bool AuthTokenMatches(const std::string& cfgToken) const;
     /** Compare run_lua exposure toggle to current config (for restart-on-change). */
     bool LuaExecutionEnabledMatches(bool enabled) const;
+    /// Test seam: how often, and how far apart, a busy port is tried. Before OnStart.
+    void SetBindRetryForTest(int attempts, std::chrono::milliseconds delay);
 
   private:
     /// Shared authorization gate for every MCP route. Returns true when the
@@ -69,6 +75,10 @@ class McpPlugin : public IPlugin, public IPluginMcpStatus {
     void RegisterSseRoute();       ///< GET <kSsePath> (SSE event stream)
     void RegisterJsonRpcRoutes();  ///< POST /mcp/messages + POST <kSsePath>
     void StartServerThread();      ///< bind + listen on the worker thread
+    void RunServer();              ///< the worker thread's body
+    /// Binds the port and publishes instance.json, trying a busy port again until it is free. False when a stop
+    /// came first. Worker thread.
+    bool BindAndPublish();
 
     /// Per-route REST handlers, extracted from the registration phases above so
     /// each registrar stays a thin sequence of route installs under the size

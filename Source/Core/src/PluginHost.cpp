@@ -73,6 +73,7 @@ void PluginHost::OnStop() {
         }
     }
 #if defined(SMATCHET_WITH_MCP)
+    retired_.JoinAll();
     on_start_completed_ = false;
 #endif
 }
@@ -165,6 +166,12 @@ McpServerStatus PluginHost::GetMcpServerStatus() const {
 
 void PluginHost::SetMcpPluginFactory(McpPluginFactory factory) { mcpFactory_ = std::move(factory); }
 
+void PluginHost::RetireMcpPlugin_(size_t index) {
+    std::unique_ptr<IPlugin> plugin = std::move(plugins_[index]);
+    plugins_.erase(plugins_.begin() + static_cast<std::ptrdiff_t>(index));
+    retired_.Retire(std::move(plugin));
+}
+
 void PluginHost::SyncMcpPluginWithConfig(AppController& app, const TrackerConfig& cfg) {
     const auto mcpIt = std::find_if(plugins_.begin(), plugins_.end(), [](const std::unique_ptr<IPlugin>& p) {
         return p && std::strcmp(p->Id(), "mcp") == 0;
@@ -195,14 +202,7 @@ void PluginHost::SyncMcpPluginWithConfig(AppController& app, const TrackerConfig
         }
 
         if (needFresh && hasMcp) {
-            try {
-                plugins_[mcpIndex]->OnStop();
-            } catch (const std::exception& ex) {
-                LOG_ERROR("PluginHost::SyncMcpPluginWithConfig OnStop exception: %s", ex.what());
-            } catch (...) {
-                LOG_ERROR("PluginHost::SyncMcpPluginWithConfig OnStop unknown exception");
-            }
-            plugins_.erase(plugins_.begin() + static_cast<std::ptrdiff_t>(mcpIndex));
+            RetireMcpPlugin_(mcpIndex);
             hasMcp = false;
             app.AppendMcpActivity("MCP: plugin stopped (restart for config change).");
         }
@@ -226,14 +226,7 @@ void PluginHost::SyncMcpPluginWithConfig(AppController& app, const TrackerConfig
     }
 
     if (hasMcp) {
-        try {
-            plugins_[mcpIndex]->OnStop();
-        } catch (const std::exception& ex) {
-            LOG_ERROR("PluginHost::SyncMcpPluginWithConfig OnStop exception: %s", ex.what());
-        } catch (...) {
-            LOG_ERROR("PluginHost::SyncMcpPluginWithConfig OnStop unknown exception");
-        }
-        plugins_.erase(plugins_.begin() + static_cast<std::ptrdiff_t>(mcpIndex));
+        RetireMcpPlugin_(mcpIndex);
         LOG_INFO("PluginHost: MCP server stopped");
         app.AppendMcpActivity("MCP: plugin stopped (disabled in config).");
     }

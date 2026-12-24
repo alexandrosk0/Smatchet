@@ -3,6 +3,7 @@
 #include "IPlugin.h"
 #include "PluginCapabilities.h"
 #include "PluginCapabilitiesPure.h"
+#include "RetiredPlugins.h"
 #include <functional>
 #include <memory>
 #include <string>
@@ -53,7 +54,8 @@ class PluginHost {
     void SetMcpPluginFactory(McpPluginFactory factory);
 
     /** Add/remove MCP plugin when config changes (UI thread; after first OnStart). Without a factory a
-     *  running plugin is left as it is, and the failure is logged and shown in the MCP activity list. */
+     *  running plugin is left as it is, and the failure is logged and shown in the MCP activity list. A plugin it
+     *  stops or replaces frees its port at once and finishes its calls in flight in the background. */
     void SyncMcpPluginWithConfig(AppController& app, const TrackerConfig& cfg);
     McpServerStatus GetMcpServerStatus() const;
 #endif
@@ -65,6 +67,10 @@ class PluginHost {
     std::vector<std::string> disabledPages_;   ///< plugin Ids whose preferences page threw
     std::vector<std::string> disabledBanners_; ///< plugin Ids whose banner threw
 #if defined(SMATCHET_WITH_MCP)
+    /// Takes the MCP plugin out of `plugins_` and stops it without blocking the UI thread.
+    void RetireMcpPlugin_(size_t index);
+
+    RetiredPlugins retired_;
     McpPluginFactory mcpFactory_;
     bool on_start_completed_ = false;
 #endif

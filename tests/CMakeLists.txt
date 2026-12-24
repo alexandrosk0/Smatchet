@@ -2807,8 +2807,14 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/TrackerDownloadRedirect.posix.test.cpp
         # The controller's edit-meta prune also bounds the live transitions map (#2537): the call site itself.
         Core/AppControllerTransitionsPrune.posix.test.cpp
+        # The MCP server's stop, restart, port and instance.json over real loopback HTTP (#3031, #3053, #3055, #3056).
+        # The plugin's own sources: SMATCHET_WITH_MCP is off in this lane, which only drops their activity-panel calls.
+        Plugins/Mcp/McpPluginLifecycle.posix.test.cpp
+        "${CMAKE_SOURCE_DIR}/Source/Plugins/Mcp/McpPlugin.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Plugins/Mcp/McpJsonRpcPure.cpp"
     )
     target_include_directories(SmatchetCommandsTests PRIVATE
+        "${CMAKE_SOURCE_DIR}/Source/Plugins/Mcp"
         "${CMAKE_SOURCE_DIR}/Source/Core/include"
         "${CMAKE_SOURCE_DIR}/Source/Core/include/Tracker"
         "${CMAKE_SOURCE_DIR}/Source/Core/include/Sync"
