@@ -3,6 +3,7 @@
 #if defined(SMATCHET_WITH_AI)
 
 #include "AiEndpointSanitize.h"
+#include "AiRequestBuilder.h"
 #include "AiTypes.h"
 #include "ConfigManager.h"
 
@@ -22,7 +23,7 @@
 namespace AiPrefsTestConnectionPure {
 
 /// Provider-aware ApiKey / BaseUrl / ModelId pick — mirrors `BuildClientConfig`
-/// + `ResolveModelId` in `AiAssistantController.cpp`.
+/// + `ResolveChatModel` in `AiRequestBuilder.cpp`.
 struct ProbeTarget {
     std::string ApiKey;
     std::string BaseUrl;
@@ -31,14 +32,12 @@ struct ProbeTarget {
 
 ProbeTarget ResolveProbeTarget(const TrackerConfig& cfg, AiProvider provider);
 
-/// Canonical default base URL for a local/hosted provider when the configured slot
-/// is empty. Empty string for providers that have no built-in default (OpenAi,
-/// Anthropic) so the client uses its own default.
-std::string DefaultBaseUrlFor(AiProvider provider);
+/// The chat's own defaults, so the test and the chat agree on where a blank address goes.
+using smatchet::ai::DefaultBaseUrlFor;
 
 /// Build the probe's AiClientConfig from the resolved key + base URL. Strips
 /// header-smuggling control characters from the key, then runs the base URL through
-/// the endpoint sanitiser, falling back to the empty provider default on rejection.
+/// the endpoint check the chat uses; a refused one sets EndpointError, so nothing is sent.
 AiClientConfig BuildProbeClientConfig(const std::string& apiKey, const std::string& baseUrl,
                                       const smatchet::ai::pure::EndpointPolicy& policy);
 

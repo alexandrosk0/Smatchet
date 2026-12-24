@@ -5,6 +5,7 @@
 #ifndef SMATCHET_TESTS_FAKE_AI_ASSISTANT_UI_STATE_H
 #define SMATCHET_TESTS_FAKE_AI_ASSISTANT_UI_STATE_H
 
+#include "ConfigManager.h"
 #include "IAiAssistantUiState.h"
 
 #include <cstdint>
@@ -19,7 +20,8 @@ class FakeAiAssistantUiState : public IAiAssistantUiState {
     bool AssistantHistoryHydrated() const override { return hydrated; }
     int AssistantHistoryMaxRows() const override { return maxRows; }
 
-    AiProvider AssistantProvider() const override { return AiProvider::OpenAi; }
+    AiProvider AssistantProvider() const override { return AiProviderFromKind(cfg.AiProviderKind); }
+    const TrackerConfig& AssistantConfig() const override { return cfg; }
     std::uint64_t BumpAssistantTurnGen() override { return ++turnGen; }
     void RollbackAssistantTurnGen() override { --turnGen; }
 
@@ -37,6 +39,7 @@ class FakeAiAssistantUiState : public IAiAssistantUiState {
     std::uint64_t turnGen = 0;
     bool hydrated = false;
     int maxRows = 500;
+    TrackerConfig cfg;
     std::string streamBuf;
     std::uint64_t streamOwner = 0;
     std::vector<AiMessage> history;

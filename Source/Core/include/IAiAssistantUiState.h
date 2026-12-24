@@ -16,13 +16,16 @@
 
 #include "AiTypes.h" // AiMessage, AiProvider
 
+struct TrackerConfig;
+
 struct IAiAssistantUiState {
     virtual ~IAiAssistantUiState() = default;
 
-    virtual std::uint64_t AssistantTurnGen() const = 0; // stale-callback guard
-    virtual bool AssistantHistoryHydrated() const = 0;  // gates persist enqueues
-    virtual int AssistantHistoryMaxRows() const = 0;    // cfg value; caller defaults <= 0
-    virtual AiProvider AssistantProvider() const = 0;   // the one chosen in Preferences
+    virtual std::uint64_t AssistantTurnGen() const = 0;       // stale-callback guard
+    virtual bool AssistantHistoryHydrated() const = 0;        // gates persist enqueues
+    virtual int AssistantHistoryMaxRows() const = 0;          // cfg value; caller defaults <= 0
+    virtual AiProvider AssistantProvider() const = 0;         // the one chosen in Preferences
+    virtual const TrackerConfig& AssistantConfig() const = 0; // the settings the panel shows
 
     /// Increments the turn-gen counter and returns the new value, mirroring
     /// `SmatchetAiAssistantUi.cpp`'s `++d.assistantTurnGen` at the panel Send site. Any

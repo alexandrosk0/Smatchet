@@ -95,6 +95,8 @@ std::string OllamaNativeResolveChatUrl(const AiClientConfig& cfg) { return JoinU
 std::string OllamaClient::GetProviderName() const { return "ollama"; }
 
 std::string OllamaClient::ProbeReachability(const AiClientConfig& cfg) {
+    if (!cfg.EndpointError.empty())
+        return cfg.EndpointError;
     // Ollama exposes a public unauthenticated `/api/tags` endpoint that lists
     // installed models. A 200 with a JSON body confirms reachability.
     const std::string url = JoinUrl(ResolveBaseUrl(cfg), "/api/tags");
@@ -111,6 +113,8 @@ std::string OllamaClient::ProbeReachability(const AiClientConfig& cfg) {
 
 void OllamaClient::SendStreaming(const AiClientConfig& cfg, const AiChatRequest& req, const DeltaCallback& onDelta,
                                  const ErrorCallback& onError, const CancelToken& cancel) {
+    if (smatchet::ai::http::ReportRefusedEndpoint(cfg, onError))
+        return;
     const std::string url = JoinUrl(ResolveBaseUrl(cfg), "/api/chat");
     const std::string body = OllamaBuildRequestBodyJson(req);
 

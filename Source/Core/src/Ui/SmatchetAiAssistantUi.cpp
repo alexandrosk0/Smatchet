@@ -1145,8 +1145,8 @@ void DispatchAiSend(UiDrawSession& d, const ViewDefinition* activeView, AiAssist
     // then concatenates these + the agents.md prefix on the worker before
     // calling IAiClient::SendStreaming. Disabled blocks contribute empty bodies
     // — the controller skips empty-body entries when emitting tag wrappers.
-    const bool accepted =
-        ctrl->Submit(turnGen, snapshotInput, std::move(context), d.assistantPerTurnModel, d.assistantPerTurnEffort);
+    const bool accepted = ctrl->Submit(turnGen, snapshotInput, std::move(context), d.assistantPerTurnModel,
+                                       d.assistantPerTurnEffort, true);
     if (!accepted) {
         // Submit rejected the turn (no live client or controller shutting
         // down). Roll back the turn-gen bump so a subsequent successful
@@ -1162,11 +1162,11 @@ void DispatchAiSend(UiDrawSession& d, const ViewDefinition* activeView, AiAssist
     }
     d.assistantInFlight = true;
     d.assistantStreamBuf.clear();
-    d.assistantLastError.clear();
     AiMessage userMsg;
     userMsg.Role = "user";
     userMsg.Content = d.assistantInputBuf;
     userMsg.CreatedAtUnixMs = smatchet::ai::NowUnixMs();
+    userMsg.SentTo = ctrl->Destination();
     // Phase 3 of ai-chat-claude-desktop-parity. Take an Append snapshot BEFORE
     // moving the message into the history vector — the worker copy survives
     // independently of the UI state. Grow `assistantHistoryRowIds` in lock-step
@@ -1232,7 +1232,8 @@ void DrawOutboundConsentModal(UiDrawSession& d, const ViewDefinition* activeView
                            "grid pane — issue ids, summaries, statuses and field values already visible on screen. "
                            "audit_trail (off by default) additionally includes assignee emails and freeform comments. "
                            "Your global/project agents.md is prepended as the system prompt, and your typed message is "
-                           "sent verbatim. Nothing else leaves this machine.");
+                           "sent verbatim, with the earlier questions and replies of this conversation that went to "
+                           "the same provider and model since Smatchet started. Nothing else leaves this machine.");
         ImGui::TreePop();
     }
     ImGui::Spacing();

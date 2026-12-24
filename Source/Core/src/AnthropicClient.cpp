@@ -140,6 +140,8 @@ std::string AnthropicResolveChatUrl(const AiClientConfig& cfg) { return JoinUrl(
 std::string AnthropicClient::GetProviderName() const { return "anthropic"; }
 
 std::string AnthropicClient::ProbeReachability(const AiClientConfig& cfg) {
+    if (!cfg.EndpointError.empty())
+        return cfg.EndpointError;
     // Anthropic has no public unauthenticated probe endpoint. Issue a HEAD against
     // /v1/messages — a 4xx with an Anthropic-shaped error body proves reachability,
     // while transport errors / 5xx are real outages.
@@ -165,6 +167,8 @@ std::string AnthropicClient::ProbeReachability(const AiClientConfig& cfg) {
 // SMATCHET_DEVIATION(rule=duplication; reason=the IAiClient override signature and request set-up every client starts with; owner=ai-clients; revisit=never)
 void AnthropicClient::SendStreaming(const AiClientConfig& cfg, const AiChatRequest& req, const DeltaCallback& onDelta,
                                     const ErrorCallback& onError, const CancelToken& cancel) {
+    if (smatchet::ai::http::ReportRefusedEndpoint(cfg, onError))
+        return;
     const std::string url = JoinUrl(ResolveBaseUrl(cfg), "/v1/messages");
     const std::string body = smatchet::ai::pure::DumpRequestBody(BuildChatBody(req));
 

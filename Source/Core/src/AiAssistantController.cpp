@@ -6,7 +6,6 @@
 #include "AiChatTimestamp.h"
 #include "AiClientFactory.h"
 #include "AiContextBuilder.h"
-#include "AiModelSignature.h"
 #include "AiRequestBuilder.h"
 #include "BackendAuditTrail.h"
 #include "ConfigManager.h"
@@ -51,8 +50,9 @@ AiProvider ProviderFromConfig(const TrackerConfig& cfg) {
 }
 
 // Moves the streamed text into the conversation as the assistant's reply, ending with "[note]" when `note` is not
-// empty, and queues it for storage. Does nothing when no text arrived. UI thread.
-void CommitStreamedReply(IAiAssistantUiState& ui, const std::string& note) {
+// empty, and queues it for storage. `destination` is where the turn went (AiMessage::SentTo). Does nothing when no
+// text arrived. UI thread.
+void CommitStreamedReply(IAiAssistantUiState& ui, const std::string& note, const std::string& destination) {
     std::string& buf = ui.AssistantStreamBuf();
     if (buf.empty()) {
         return;
@@ -64,6 +64,7 @@ void CommitStreamedReply(IAiAssistantUiState& ui, const std::string& note) {
         reply.Content.append("\n[").append(note).append("]");
     }
     reply.CreatedAtUnixMs = smatchet::ai::NowUnixMs();
+    reply.SentTo = destination;
     // Row-id slot grows in lock-step so the persist worker's callback can backfill the SQLite id. Gated on
     // hydrated: a reply that ends while the stored rows are being read is added to them by that load.
     const std::size_t newIdx = ui.AssistantHistory().size();
@@ -78,7 +79,7 @@ void CommitStreamedReply(IAiAssistantUiState& ui, const std::string& note) {
 // off when this one took over: it is kept as its own message, never mixed with this reply. UI thread.
 void AppendStreamText(IAiAssistantUiState& ui, std::uint64_t turnGen, const std::string& chunk) {
     if (ui.AssistantStreamOwner() != turnGen) {
-        CommitStreamedReply(ui, "interrupted");
+        CommitStreamedReply(ui, "interrupted", std::string()); // whose it was is not known here
         ui.AssistantStreamOwner() = turnGen;
     }
     if (chunk.empty()) {
@@ -149,7 +150,7 @@ AiAssistantController::~AiAssistantController() {
 }
 
 bool AiAssistantController::Submit(uint64_t turnGen, std::string prompt, std::vector<AiContextBlock> context,
-                                   std::string modelOverride, std::string effortOverride) {
+                                   std::string modelOverride, std::string effortOverride, bool continueConversation) {
     // Snapshot cached state under lock — the worker thread may rewrite both pointer
     // and enum concurrently when a new turn lands after the user switched provider
     // in Preferences. Reading `client_` raw or `cachedProvider_` raw here is UB.
@@ -177,6 +178,7 @@ bool AiAssistantController::Submit(uint64_t turnGen, std::string prompt, std::ve
              modelOverride.empty() ? "<cfg>" : modelOverride.c_str(),
              effortOverride.empty() ? "<cfg>" : effortOverride.c_str(), prompt.size(), context.size());
     Request req;
+    req.Config = std::make_shared<const TrackerConfig>(uiState_.AssistantConfig());
     req.Prompt = std::move(prompt);
     req.Context = std::move(context);
     req.TurnGen = turnGen;
@@ -194,10 +196,33 @@ bool AiAssistantController::Submit(uint64_t turnGen, std::string prompt, std::ve
                      static_cast<unsigned long long>(turnGen));
             return false;
         }
+        uiState_.AssistantLastError().clear();
+        if (continueConversation) {
+            ContinueConversation(req);
+        }
         pending_.push_back(std::move(req));
     }
     queueCv_.notify_one();
     return true;
+}
+
+void AiAssistantController::ContinueConversation(Request& req) {
+    const TrackerConfig& cfg = *req.Config;
+    const AiProvider provider = ProviderFromConfig(cfg);
+    const AiClientConfig client = smatchet::ai::BuildClientConfig(cfg, provider);
+    // With the address: the same model name on another server is another recipient. Not logged, it can hold a password.
+    // A refused address is no destination, so its question is never resent to the next one.
+    std::string destination;
+    if (client.EndpointError.empty()) {
+        destination = AiClientFactory::ProviderToString(provider) + "|" +
+                      smatchet::ai::ResolveChatModel(cfg, provider, req.ModelOverride) + "|" + client.BaseUrl;
+        if (destination != destination_ && !uiState_.AssistantHistory().empty()) {
+            uiState_.AssistantLastError() = smatchet::ai::pure::kEarlierTurnsNotSentNotice;
+        }
+    }
+    destination_ = std::move(destination);
+    req.Destination = destination_;
+    req.PriorTurns = smatchet::ai::pure::BuildPriorTurns(uiState_.AssistantHistory(), destination_);
 }
 
 void AiAssistantController::Cancel() {
@@ -239,7 +264,7 @@ void AiAssistantController::WorkerLoop() {
             // Report it like any cancelled turn: the UI is still waiting for this one.
             AiStreamError err;
             err.WasCancelled = true;
-            MakeOnError(std::make_shared<TurnStream>(req.TurnGen))(err);
+            MakeOnError(std::make_shared<TurnStream>(req.TurnGen, req.Destination))(err);
             continue;
         }
         state_.store(State::InFlight, std::memory_order_release);
@@ -252,17 +277,20 @@ void AiAssistantController::RunRequest(const Request& req, const AiCancelToken& 
     // then build the chat payload with model, effort, system prompt and history,
     // then stream the request and dispatch deltas back to the UI thread.
     //
-    // Single per-turn config snapshot: all three phase helpers below ran their
-    // own `ConfigManager::Load()` previously (3 reads per turn). They all run
-    // sequentially on this worker thread within one RunRequest, so a single
-    // snapshot taken here is identical to the prior back-to-back reads — same
-    // config values, loaded once — and is threaded through by const&.
-    const TrackerConfig cfg = ConfigManager::Load();
+    // All phases read the one settings snapshot Submit took on the UI thread.
+    const TrackerConfig& cfg = *req.Config;
+    if (cfg.FromUnreadableFile) {
+        // These are the defaults, which name OpenAI: not a recipient the user chose.
+        AiStreamError err;
+        err.Message = "nothing was sent, the settings file could not be read; restart Smatchet and try again";
+        MakeOnError(std::make_shared<TurnStream>(req.TurnGen, req.Destination))(err);
+        return;
+    }
     if (!RefreshProviderForTurn(cfg)) {
         // The UI is waiting for this turn: without a report the Send button would stay disabled.
         AiStreamError err;
         err.Message = "the selected AI provider is not available; check the Assistant page in Preferences";
-        MakeOnError(std::make_shared<TurnStream>(req.TurnGen))(err);
+        MakeOnError(std::make_shared<TurnStream>(req.TurnGen, req.Destination))(err);
         return;
     }
 
@@ -280,7 +308,7 @@ void AiAssistantController::RunRequest(const Request& req, const AiCancelToken& 
     if (!liveCancel) {
         liveCancel = std::make_shared<std::atomic<bool>>(false);
     }
-    StreamAndDispatch(chatReq, liveCancel, req.TurnGen);
+    StreamAndDispatch(chatReq, liveCancel, req);
 }
 
 bool AiAssistantController::RefreshProviderForTurn(const TrackerConfig& cfg) {
@@ -322,8 +350,7 @@ void AiAssistantController::ResolveModelAndEffort(const TrackerConfig& cfg, cons
     // snapshot taken in RunRequest. Per-turn overrides (chat-window Model + Effort
     // Combos) win when non-empty; otherwise the snapshot Preferences value applies.
     const AiProvider provider = ProviderFromConfig(cfg);
-    chatReq.Model = smatchet::ai::pure::ResolveChatModel(provider, req.ModelOverride, cfg.AiModelOpenAi,
-                                                         cfg.AiModelAnthropic, cfg.AiModelOllama, cfg.AiModelDeepSeek);
+    chatReq.Model = smatchet::ai::ResolveChatModel(cfg, provider, req.ModelOverride);
     chatReq.ReasoningEffort = req.EffortOverride.empty() ? cfg.AiReasoningEffort : req.EffortOverride;
     // Use the canonical provider enum string for both the log and the F2 signature.
     // The client-side `GetProviderName()` returns the BACKING client identity
@@ -334,31 +361,6 @@ void AiAssistantController::ResolveModelAndEffort(const TrackerConfig& cfg, cons
              "systemPromptCap=64KB",
              static_cast<unsigned long long>(req.TurnGen), providerLabel.c_str(), chatReq.Model.c_str(),
              chatReq.ReasoningEffort.c_str());
-
-    // F2 — model-change auto-clear. Compose "<provider>|<effective-model>" and
-    // compare against the previous turn's signature. The per-turn model override
-    // (chat-window Combo) composes naturally because chatReq.Model already
-    // reflects override-wins-cfg above. ReasoningEffort deliberately omitted —
-    // effort-only changes must NOT discard chat history (decision Q in plan).
-    const smatchet::ai::ModelSignatureChangeResult sigResult =
-        smatchet::ai::DetectModelChange(lastModelSignature_, providerLabel, chatReq.Model);
-    if (sigResult.ShouldClear) {
-        LOG_INFO("AiAssistantController: model signature changed ('%s' -> '%s') — posting chat clear",
-                 lastModelSignature_.c_str(), sigResult.NewSignature.c_str());
-        // Capture by value: the task may run arbitrarily later on the UI thread
-        // and must remain safe even if the controller (or worker locals) go away
-        // between post and drain. No references to worker-thread state.
-        IAiAssistantUiState* ui = &uiState_;
-        dispatcher_.PostToMainThread([ui]() {
-            ui->AssistantHistory().clear();
-            // Parallel to AssistantHistory (rowIds[i] is the SQLite id for history[i]) — must clear
-            // in lock-step or the next append misaligns history indices against persisted row ids.
-            ui->AssistantHistoryRowIds().clear();
-            ui->AssistantStreamBuf().clear();
-            ui->AssistantLastError() = "[model changed - chat cleared]";
-        });
-    }
-    lastModelSignature_ = sigResult.NewSignature;
 }
 
 std::vector<AiContextBlock> AiAssistantController::ResolveDeferredContext(const Request& req) {
@@ -435,10 +437,8 @@ void AiAssistantController::BuildChatPayload(const TrackerConfig& cfg, const Req
     const std::vector<AiContextBlock> resolvedContext = ResolveDeferredContext(req);
     chatReq.SystemPrompt = smatchet::ai::pure::ComposeSystemPrompt(agentsMd, resolvedContext);
 
-    AiMessage userMsg;
-    userMsg.Role = "user";
-    userMsg.Content = req.Prompt;
-    chatReq.History.push_back(std::move(userMsg));
+    chatReq.History = req.PriorTurns;
+    smatchet::ai::pure::AppendPrompt(chatReq.History, req.Prompt);
 }
 
 IAiClient::DeltaCallback AiAssistantController::MakeOnDelta(const std::shared_ptr<TurnStream>& stream) {
@@ -465,7 +465,8 @@ IAiClient::DeltaCallback AiAssistantController::MakeOnDelta(const std::shared_pt
         chunk.swap(stream->Pending);
         const uint64_t turnGen = stream->TurnGen;
         const std::string finishReason = delta.FinishReason;
-        dispatcher->PostToMainThread([ui, turnGen, chunk, isFinal, finishReason]() {
+        const std::string destination = stream->Destination;
+        dispatcher->PostToMainThread([ui, turnGen, chunk, isFinal, finishReason, destination]() {
             if (ui->AssistantTurnGen() != turnGen) {
                 return; // stale callback — Cancel or newer Submit raced us
             }
@@ -479,7 +480,7 @@ IAiClient::DeltaCallback AiAssistantController::MakeOnDelta(const std::shared_pt
                 ui->AssistantLastError() =
                     "The AI provider sent no reply text" + (notice.empty() ? std::string(".") : " (" + notice + ").");
             } else {
-                CommitStreamedReply(*ui, notice);
+                CommitStreamedReply(*ui, notice, destination);
             }
             ui->SetAssistantInFlight(false);
         });
@@ -506,14 +507,15 @@ IAiClient::ErrorCallback AiAssistantController::MakeOnError(const std::shared_pt
         // Text that arrived but was still held for the next flush belongs to the kept part.
         std::string chunk;
         chunk.swap(stream->Pending);
-        dispatcher->PostToMainThread([ui, turnGen, httpStatus, message, wasCancelled, chunk]() {
+        const std::string destination = stream->Destination;
+        dispatcher->PostToMainThread([ui, turnGen, httpStatus, message, wasCancelled, chunk, destination]() {
             if (ui->AssistantTurnGen() != turnGen) {
                 return;
             }
             AppendStreamText(*ui, turnGen, chunk);
             // The text the user was reading stays in the conversation and is stored, whether they
             // stopped it (Scenario 3 contract) or the connection did.
-            CommitStreamedReply(*ui, wasCancelled ? "cancelled" : "interrupted");
+            CommitStreamedReply(*ui, wasCancelled ? "cancelled" : "interrupted", destination);
             ui->SetAssistantInFlight(false);
             if (wasCancelled) {
                 ui->AssistantLastError().clear();
@@ -549,9 +551,9 @@ void AiAssistantController::RunStreaming(const AiChatRequest& chatReq, const AiC
 }
 
 void AiAssistantController::StreamAndDispatch(const AiChatRequest& chatReq, const AiCancelToken& cancel,
-                                              uint64_t turnGen) {
+                                              const Request& req) {
     // Both callbacks run on this thread, one after the other, and share the text not posted yet.
-    const auto stream = std::make_shared<TurnStream>(turnGen);
+    const auto stream = std::make_shared<TurnStream>(req.TurnGen, req.Destination);
     const IAiClient::DeltaCallback onDelta = MakeOnDelta(stream);
     const IAiClient::ErrorCallback onError = MakeOnError(stream);
 

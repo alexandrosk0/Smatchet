@@ -49,6 +49,10 @@ struct AiMessage {
     /// True when the user has pinned this message via the hover action row.
     /// Survives across runs via the SQLite chat-history persistence layer.
     bool Pinned = false;
+    /// The provider, address and model this turn was held with (AiAssistantController::Destination). Later prompts
+    /// take only turns with their own destination along. Memory only and never on the wire; empty = never resent,
+    /// as for turns read from the store and for replies to a script.
+    std::string SentTo;
 };
 
 struct AiStreamDelta {
@@ -83,6 +87,9 @@ struct AiChatRequest {
 struct AiClientConfig {
     std::string ApiKey;
     std::string BaseUrl;
+    /// Why the configured base URL must not be used; empty = it may. While set, a client sends nothing at all and
+    /// reports this text: another host, the provider's own included, is not the one the user chose.
+    std::string EndpointError;
     int ConnectTimeoutMs;
     int TotalTimeoutMs;
     AiClientConfig() : ConnectTimeoutMs(5000), TotalTimeoutMs(120000) {}

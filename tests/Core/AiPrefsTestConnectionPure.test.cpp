@@ -118,9 +118,11 @@ TEST_CASE("BuildProbeClientConfig gates the base URL through the endpoint saniti
     CHECK(!ok.BaseUrl.empty());
     CHECK(ok.BaseUrl.find("127.0.0.1") != std::string::npos);
 
-    // Cloud-metadata SSRF pivot is always rejected -> empty base (provider default).
+    // Cloud-metadata SSRF pivot is always rejected, and the probe then reports that instead of asking another host.
     const AiClientConfig rejected = BuildProbeClientConfig("k", "http://169.254.169.254/latest", OpenPolicy());
     CHECK(rejected.BaseUrl.empty());
+    CHECK_FALSE(rejected.EndpointError.empty());
+    CHECK(ok.EndpointError.empty());
 }
 
 TEST_CASE("PlanProbe substitutes and records the provider default when the slot is empty") {

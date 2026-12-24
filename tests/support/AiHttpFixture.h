@@ -68,6 +68,7 @@ class AiHttpFixture {
     }
 
     ~AiHttpFixture() {
+        stopping_.store(true);
         server_.stop();
         if (serverThread_.joinable()) {
             serverThread_.join();
@@ -109,6 +110,13 @@ class AiHttpFixture {
         ScriptStream(proto, {}, 0);
         std::lock_guard<std::mutex> lk(mutex_);
         chunks_ = chunks;
+    }
+
+    /// Script a server that accepts the request and then stays silent for `ms` (a model that is still loading).
+    void ScriptSilence(int ms) {
+        ScriptError(503, std::string());
+        std::lock_guard<std::mutex> lk(mutex_);
+        silenceMs_ = ms;
     }
 
     /// The body of the last request.
@@ -155,6 +163,7 @@ class AiHttpFixture {
         int perChunkSleepMs = 0;
         int errStatus = 0;
         std::string errBody;
+        int silenceMs = 0;
         {
             std::lock_guard<std::mutex> lk(mutex_);
             ++requestCount_;
@@ -164,6 +173,11 @@ class AiHttpFixture {
             perChunkSleepMs = perChunkSleepMs_;
             errStatus = errorStatus_;
             errBody = errorBody_;
+            silenceMs = silenceMs_;
+        }
+        const auto silentUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(silenceMs);
+        while (!stopping_.load() && std::chrono::steady_clock::now() < silentUntil) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
 
         if (errStatus != 0) {
@@ -263,6 +277,8 @@ class AiHttpFixture {
     int errorStatus_ = 0;
     std::string errorBody_;
     int requestCount_ = 0;
+    int silenceMs_ = 0;
+    std::atomic<bool> stopping_{false};
     std::string lastRequestBody_;
 };
 

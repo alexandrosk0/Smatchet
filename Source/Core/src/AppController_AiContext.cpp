@@ -92,7 +92,6 @@ void AppController::PromptAi(const std::string& prompt) {
         }
         // As after the panel's own Send: the reply shows while it streams, Stop works, and a second prompt waits.
         uiState.AssistantStreamBuf().clear();
-        uiState.AssistantLastError().clear();
         uiState.SetAssistantInFlight(true);
     }
 #else

@@ -20,8 +20,10 @@
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
+#include "AiChatTimestamp.h"
 #include "AiTypes.h"
 #include "AppController.h"
+#include "Commands/Scenarios/IScenario.h"
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "ConfigManager.h"
 #include "DictationInsertionRouter.h"
@@ -34,7 +36,10 @@
 #include "Ui/SmatchetAiAssistantUi.h" // SmatchetAiAssistantEscStopCountForTest
 #endif
 
+#include "prefs_test_fixture.h"
+
 #include "imgui.h"
+#include <nlohmann/json.hpp>
 #include "imgui_internal.h"
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
@@ -42,11 +47,15 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
 // g_ui — the shared UI-thread state bag; the assistant panel reads/writes assistantHistory here.
 extern UiDrawSession g_ui;
+#if defined(SMATCHET_WITH_AI)
+extern std::unique_ptr<smatchet::cmd::IScenario> MakeAiChatHistoryRenderScenario();
+#endif
 
 namespace {
 
@@ -1087,6 +1096,186 @@ void RegisterAutoSendEmptiesTheBox(ImGuiTestEngine* engine) {
 }
 #endif // SMATCHET_WITH_WHISPER
 
+// The turns of a session-only start, and a reply that ends while the reopened file is being read, are stored once
+// each, below the turns the file already has (#3227).
+void RegisterRetryOpeningKeepsTurns(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "RetryOpening_StoresTheHeldTurnsOnce");
+    static bool s_replyDue = false;
+    t->GuiFunc = [](ImGuiTestContext*) {
+        if (s_replyDue && !g_ui.assistantHistoryHydrated) {
+            // What the controller does with a reply that ends while the file is being read: no store of its own.
+            s_replyDue = false;
+            AiMessage late;
+            late.Role = "assistant";
+            late.Content = "late reply";
+            late.CreatedAtUnixMs = smatchet::ai::NowUnixMs();
+            g_ui.assistantHistory.push_back(late);
+            g_ui.assistantHistoryRowIds.push_back(-1);
+        }
+        if (g_ui.showPreferences) {
+            prefs_test::ArmPreferencesFrame();
+        }
+    };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr ||
+            !YieldUntil(
+                ctx, [&] { return !app->IsLocalCacheOpening(); }, 900) ||
+            app->GetLocalCacheStatus().State != smatchet::persistence::LocalCacheState::Ready) {
+            ctx->LogInfo("SKIP: no local cache file in this boot");
+            return;
+        }
+        PurgePersistedChat(ctx);
+        const auto turn = [](const char* role, const char* text) {
+            AiMessage m;
+            m.Role = role;
+            m.Content = text;
+            m.CreatedAtUnixMs = smatchet::ai::NowUnixMs();
+            return m;
+        };
+        const auto stored = [&]() {
+            std::vector<AiMessage> rows;
+            std::vector<std::int64_t> ids;
+            app->LoadAiChatMessages(1000, rows, ids);
+            std::string flat;
+            for (const AiMessage& m : rows) {
+                flat += m.Content + "|";
+            }
+            return flat;
+        };
+        g_ui.assistantHistory.assign(1, turn("user", "in the file"));
+        g_ui.assistantHistoryRowIds.assign(1, -1);
+        smatchet::ai::chat_persist::EnqueueAppendAndTrim(g_ui.assistantHistory[0], 0, 500);
+        const bool seeded = YieldUntil(ctx, [&] { return stored() == "in the file|"; });
+        IM_CHECK_NO_RET(seeded);
+
+        // As after a session-only start: the file is unread and one question is held in memory.
+        const smatchet::persistence::LocalCacheStatus before = app->GetLocalCacheStatus();
+        smatchet::persistence::LocalCacheStatus sessionOnly = before;
+        sessionOnly.State = smatchet::persistence::LocalCacheState::SessionOnly;
+        app->SetLocalCacheStatusForTest(sessionOnly);
+        g_ui.assistantHistory.assign(1, turn("user", "held"));
+        g_ui.assistantHistoryRowIds.assign(1, -1);
+
+        const bool open = prefs_test::OpenPreferences(ctx);
+        IM_CHECK_NO_RET(open);
+        g_ui.preferencesCategory = PreferencesCategory::General;
+        ctx->Yield(3);
+        // The page is taller than the window, and an item scrolled out of view cannot be found by name.
+        ImGuiWindow* body = nullptr;
+        for (ImGuiWindow* w : ctx->UiContext->Windows) {
+            if (w->Active && std::strstr(w->Name, "PrefsBody") != nullptr) {
+                body = w;
+            }
+        }
+        const ImGuiTestOpFlags quiet = ImGuiTestOpFlags_NoError;
+        for (float y = 0.0f; body != nullptr && ctx->ItemInfo("**/Retry opening", quiet).ID == 0; y += 80.0f) {
+            if (y > body->ScrollMax.y + 80.0f) {
+                break;
+            }
+            ImGui::SetScrollY(body, y);
+            ctx->Yield(2);
+        }
+        s_replyDue = true;
+        ctx->ItemClick("**/Retry opening");
+        const bool loaded = YieldUntil(ctx, [] { return !s_replyDue && g_ui.assistantHistoryHydrated; }, 900);
+        s_replyDue = false;
+        IM_CHECK_NO_RET(loaded);
+        const std::string expected = "in the file|held|late reply|";
+        std::string shown;
+        for (const AiMessage& m : g_ui.assistantHistory) {
+            shown += m.Content + "|";
+        }
+        IM_CHECK_STR_EQ_NO_RET(shown.c_str(), expected.c_str());
+        const bool allStored = YieldUntil(ctx, [&] { return stored() == expected; });
+        IM_CHECK_NO_RET(allStored);
+        IM_CHECK_NO_RET(app->GetLocalCacheStatus().State == smatchet::persistence::LocalCacheState::Ready);
+
+        if (app->GetLocalCacheStatus().State == smatchet::persistence::LocalCacheState::SessionOnly) {
+            app->SetLocalCacheStatusForTest(before); // the click never landed: later tests need the file
+        }
+        g_ui.showPreferences = false;
+        PurgePersistedChat(ctx);
+        g_ui.assistantHistory.clear();
+        g_ui.assistantHistoryRowIds.clear();
+        g_ui.assistantHistoryHydrated = true;
+        ctx->Yield();
+    };
+}
+
+// A script cannot take over the reply the user is reading (#3135).
+void RegisterPromptAiWaitsForTheReply(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "ScriptPrompt_RefusedWhileAReplyComesIn");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        const std::string savedBuf = g_ui.assistantStreamBuf;
+        const std::uint64_t gen = g_ui.assistantTurnGen;
+        g_ui.assistantInFlight = true;
+        g_ui.assistantStreamBuf = "half a reply";
+        app->PromptAi("from a script");
+        IM_CHECK_NO_RET(g_ui.assistantTurnGen == gen);
+        IM_CHECK_STR_EQ_NO_RET(g_ui.assistantStreamBuf.c_str(), "half a reply");
+        g_ui.assistantStreamBuf = savedBuf;
+        g_ui.assistantInFlight = false;
+    };
+}
+
+// The chat benchmark swaps the shown conversation, so it does not start over one that is about to change
+// (#3114, #3115), and Send is off while it runs.
+void RegisterBenchmarkRefusesABusyChat(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "Benchmark_RefusesAChatThatIsAboutToChange");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr ||
+            !YieldUntil(
+                ctx, [&] { return !app->IsLocalCacheOpening(); }, 900) ||
+            !YieldUntil(ctx, [] { return g_ui.assistantHistoryHydrated; }, 900)) {
+            ctx->LogInfo("SKIP: the chat history was not loaded in this boot");
+            return;
+        }
+        SeedHistory(2, false);
+        const nlohmann::json args = nlohmann::json::object();
+        const auto start = [&](smatchet::cmd::IScenario& scenario) {
+            std::string err;
+            scenario.OnStart(*app, args, err);
+            return err;
+        };
+        g_ui.assistantInFlight = true;
+        IM_CHECK_NO_RET(!start(*MakeAiChatHistoryRenderScenario()).empty());
+        g_ui.assistantInFlight = false;
+        IM_CHECK_EQ_NO_RET(static_cast<int>(g_ui.assistantHistory.size()), 2);
+
+        // Started while the history is still being read, it waits for it instead of replacing it.
+        g_ui.assistantHistoryHydrated = false;
+        const std::unique_ptr<smatchet::cmd::IScenario> early = MakeAiChatHistoryRenderScenario();
+        IM_CHECK_NO_RET(start(*early).empty());
+        early->OnFrame(*app, 0);
+        IM_CHECK_EQ_NO_RET(static_cast<int>(g_ui.assistantHistory.size()), 2);
+        IM_CHECK_NO_RET(!early->IsDone(100000));
+        g_ui.assistantHistoryHydrated = true;
+        early->OnFrame(*app, 100000);
+        IM_CHECK_NO_RET(g_ui.assistantHistory.size() > 2);
+        IM_CHECK_NO_RET(!early->IsDone(100002)); // the frames count from here
+        early->OnCancel(*app);
+        IM_CHECK_EQ_NO_RET(static_cast<int>(g_ui.assistantHistory.size()), 2);
+        IM_CHECK_NO_RET(g_ui.assistantHistoryHydrated);
+
+        const std::unique_ptr<smatchet::cmd::IScenario> bench = MakeAiChatHistoryRenderScenario();
+        IM_CHECK_NO_RET(start(*bench).empty());
+        IM_CHECK_NO_RET(g_ui.assistantHistory.size() > 2);
+        IM_CHECK_NO_RET(!g_ui.assistantHistoryHydrated);
+        bench->OnCancel(*app);
+        IM_CHECK_EQ_NO_RET(static_cast<int>(g_ui.assistantHistory.size()), 2);
+        IM_CHECK_NO_RET(g_ui.assistantHistoryHydrated);
+        g_ui.assistantHistory.clear();
+        g_ui.assistantHistoryRowIds.clear();
+    };
+}
+
 #endif // SMATCHET_WITH_AI
 
 } // namespace
@@ -1109,6 +1298,9 @@ extern "C" void SmatchetRegisterAiChatPanelTests(ImGuiTestEngine* engine) {
     RegisterHistoryScrollUpStays(engine);
     RegisterPinJumpFromTheEndStays(engine);
     RegisterOverlongPasteWarnsOnce(engine);
+    RegisterRetryOpeningKeepsTurns(engine);
+    RegisterPromptAiWaitsForTheReply(engine);
+    RegisterBenchmarkRefusesABusyChat(engine);
 #if defined(SMATCHET_WITH_WHISPER)
     RegisterDictationIntoTurnModel(engine);
     RegisterAutoSendEmptiesTheBox(engine);

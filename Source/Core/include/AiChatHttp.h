@@ -23,6 +23,15 @@ namespace smatchet {
 namespace ai {
 namespace http {
 
+/// Reports a configured address that was refused and returns true: then nothing may be sent, to any host.
+inline bool ReportRefusedEndpoint(const AiClientConfig& cfg, const IAiClient::ErrorCallback& onError) {
+    if (cfg.EndpointError.empty()) {
+        return false;
+    }
+    onError(pure::StreamFailure(0, cfg.EndpointError));
+    return true;
+}
+
 /// Posts `body` and hands every received chunk to `feed` until that returns false (the reply is complete).
 /// `cancelObserved` is set when `cancel` ended the request. Never follows redirects: they could carry the key.
 inline cpr::Response PostChat(const AiClientConfig& cfg, const std::string& url, const cpr::Header& headers,
@@ -42,9 +51,13 @@ inline cpr::Response PostChat(const AiClientConfig& cfg, const std::string& url,
                                          return !cancelled() && more;
                                      },
                                      0};
-    cpr::Response r =
-        cpr::Post(cpr::Url{url}, headers, cpr::Body{body}, onChunk, cpr::Redirect{pure::kAiFollowRedirects, false},
-                  cpr::ConnectTimeout{cfg.ConnectTimeoutMs}, cpr::Timeout{cfg.TotalTimeoutMs});
+    // libcurl calls this about once a second even when no byte moves, for example while a local server loads its
+    // model, so a cancel does not wait for the first chunk of the reply.
+    const cpr::ProgressCallback onProgress{[&cancelled](cpr::cpr_off_t, cpr::cpr_off_t, cpr::cpr_off_t, cpr::cpr_off_t,
+                                                        intptr_t) { return !cancelled(); }};
+    cpr::Response r = cpr::Post(cpr::Url{url}, headers, cpr::Body{body}, onChunk, onProgress,
+                                cpr::Redirect{pure::kAiFollowRedirects, false},
+                                cpr::ConnectTimeout{cfg.ConnectTimeoutMs}, cpr::Timeout{cfg.TotalTimeoutMs});
     NetworkUsageTracker::Instance().Record(HttpTrafficKind::Ai, static_cast<std::uint64_t>(body.size()), r);
     return r;
 }

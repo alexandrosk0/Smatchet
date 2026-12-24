@@ -15,8 +15,11 @@
 #include <nlohmann/json.hpp>
 
 #include <atomic>
+#include <chrono>
+#include <cstddef>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -183,4 +186,66 @@ TEST_CASE("AI clients: a prompt with invalid UTF-8 is sent with the bad byte rep
     CHECK(out.text == "ok");
     CHECK(out.errors == 0);
     CHECK(fx.LastRequestBody().find("caf\xEF\xBF\xBD") != std::string::npos);
+}
+
+TEST_CASE("Every client sends nothing while the configured address is refused (#3082)") {
+    OpenAiClient openAi;
+    AnthropicClient anthropic;
+    OllamaClient ollama;
+    AiHttpFixture fx;
+    for (IAiClient* const client : std::vector<IAiClient*>{&openAi, &anthropic, &ollama}) {
+        AiClientConfig cfg;
+        cfg.BaseUrl = fx.BaseUrl(); // reachable, so a request that slips through is counted
+        cfg.EndpointError = "base URL rejected";
+        int errors = 0;
+        AiStreamError error;
+        client->SendStreaming(
+            cfg, AiChatRequest(), [](const AiStreamDelta&) { FAIL_CHECK("no reply expected"); },
+            [&](const AiStreamError& e) {
+                ++errors;
+                error = e;
+            },
+            nullptr);
+        CHECK(errors == 1);
+        CHECK(error.Message == "base URL rejected");
+        CHECK_FALSE(error.WasCancelled);
+        CHECK(client->ProbeReachability(cfg) == "base URL rejected");
+    }
+    CHECK(fx.RequestCount() == 0);
+}
+
+TEST_CASE("Every client can be cancelled while the server is silent (#3089)") {
+    OpenAiClient openAi;
+    AnthropicClient anthropic;
+    OllamaClient ollama;
+    std::vector<IAiClient*> clients{&openAi, &anthropic, &ollama};
+    std::vector<std::thread> threads;
+    std::vector<AiStreamError> errors(clients.size());
+    AiHttpFixture fx;
+    fx.ScriptSilence(20000);
+    const auto cancel = std::make_shared<std::atomic<bool>>(false);
+    const auto start = std::chrono::steady_clock::now();
+    for (std::size_t i = 0; i < clients.size(); ++i) {
+        threads.emplace_back([&, i]() {
+            AiClientConfig cfg;
+            cfg.BaseUrl = fx.BaseUrl();
+            cfg.TotalTimeoutMs = 60000;
+            clients[i]->SendStreaming(
+                cfg, AiChatRequest(), [](const AiStreamDelta&) {}, [&, i](const AiStreamError& e) { errors[i] = e; },
+                cancel);
+        });
+    }
+    const auto waitUntil = start + std::chrono::seconds(10);
+    while (fx.RequestCount() < 3 && std::chrono::steady_clock::now() < waitUntil) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK(fx.RequestCount() == 3);
+    cancel->store(true);
+    for (std::thread& t : threads) {
+        t.join();
+    }
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(15));
+    for (const AiStreamError& e : errors) {
+        CHECK(e.WasCancelled);
+    }
 }
