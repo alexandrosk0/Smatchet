@@ -370,39 +370,19 @@ fi
 # forces the #1116 fail-closed path in an environment that DOES have python).
 PRESHIP_PY="$(ra_resolve_python || true)"
 
-# preship_ita_untracked [quiet] — register untracked files with `git add --intent-to-add`.
-#
-# Untracked files are INVISIBLE to every git-diff- and git-grep-based gate below
-# (`git diff <base>` skips them; `git grep` scans tracked only). Running pre-ship
-# before the first `git add` therefore false-passed comment-noise and
-# plan-ref-integrity on brand-new files (PR #953 — two CI-only failures). Intent-
-# to-add registers them in the index (content stays unstaged) so the gates see
-# exactly what CI will see — and so `ra_fingerprint` covers a brand-new .cpp
-# instead of stamping a diff that silently omits it.
-# `quiet` suppresses the stdout note so --review-fingerprint stays machine-readable.
-preship_ita_untracked() {
-    local quiet="${1:-}"
-    local untracked=()
-    mapfile -t untracked < <(git ls-files --others --exclude-standard)
-    [ "${#untracked[@]}" -gt 0 ] || return 0
-    [ "$quiet" = "quiet" ] ||
-        echo "pre-ship: git add --intent-to-add ${#untracked[@]} untracked file(s) so gates can see them"
-    git add --intent-to-add -- "${untracked[@]}"
-    # Undo the ita registrations on EVERY exit (pass or fail) — leaving them
-    # would make scratch files commit-eligible via a later `git commit -a` and
-    # flip their `git status` bucket from untracked to modified (CR-964 review).
-    # shellcheck disable=SC2064  # expand ${untracked[@]} NOW, not at trap time
-    trap "git restore --staged -- $(printf '%q ' "${untracked[@]}") 2>/dev/null || true" EXIT
-}
-
 # --review-fingerprint: print the fingerprint of the current diff and stop. This is the
 # reviewer's stamp — the code-review agent embeds it in .review-findings.json so the ack
 # can prove the review read THIS diff. Read-only and lint-free on purpose: it is called
 # from inside a review that is running concurrently with the gate, and a second mutating
 # pass there would move the very diff it is fingerprinting.
 if [ "$print_fingerprint" -eq 1 ]; then
-    preship_ita_untracked quiet
-    ra_fingerprint branch "$base_ref"
+    ra_ita_untracked quiet || exit 2
+    fp="$(ra_fingerprint branch "$base_ref")"
+    printf '%s\n' "$fp"
+    # Stamping the hash of nothing would attest to a review of nothing.
+    if [ "$fp" = "$(printf '' | sha256sum | cut -d' ' -f1)" ]; then
+        echo "pre-ship: WARN — the diff holds nothing this fingerprint covers; a review stamped with it attests to nothing." >&2
+    fi
     exit 0
 fi
 
@@ -444,7 +424,7 @@ preship_produce_verdict() {
     "$PRESHIP_PY" - "$jobf" "$base_ref" "${VERIFIER_DIFF_MAX_BYTES:-60000}" <<'PY' || { rm -f "$jobf"; return 1; }
 import json, subprocess, sys
 job_path, base_ref, cap = sys.argv[1], sys.argv[2], int(sys.argv[3])
-diff = subprocess.run(["git", "diff", f"{base_ref}...HEAD"], capture_output=True, text=True,
+diff = subprocess.run(["git", "diff", f"{base_ref}...HEAD"], capture_output=True, encoding="utf-8",
                       errors="replace").stdout
 note = ""
 if len(diff) > cap:
@@ -500,21 +480,14 @@ if [ "$gate_only" != "1" ]; then
         exit 2
     fi
 
-preship_ita_untracked
+# Registers untracked files so every git-diff-based gate below sees them.
+ra_ita_untracked || exit 2
 
 # First-party C++ changed vs the merge-base with <base-ref> (staged, unstaged, and
-# committed-on-branch). Restrict to the trees the gate scans; skip deletions.
+# committed-on-branch): the trees the review fingerprint covers. Skip deletions.
 mapfile -t changed < <(
-    git diff --name-only --diff-filter=d "$base_ref"...HEAD -- \
-        'Source/Core/*.cpp' 'Source/Core/*.h' \
-        'Source/Plugins/*.cpp' 'Source/Plugins/*.h' \
-        'Source/Standalone/*.cpp' 'Source/Standalone/*.h' \
-        'tests/*.cpp' 'tests/*.h' 2>/dev/null
-    git diff --name-only --diff-filter=d -- \
-        'Source/Core/*.cpp' 'Source/Core/*.h' \
-        'Source/Plugins/*.cpp' 'Source/Plugins/*.h' \
-        'Source/Standalone/*.cpp' 'Source/Standalone/*.h' \
-        'tests/*.cpp' 'tests/*.h' 2>/dev/null
+    git diff --name-only --diff-filter=d "$base_ref"...HEAD -- "${RA_CPP_GLOBS[@]}" 2>/dev/null
+    git diff --name-only --diff-filter=d -- "${RA_CPP_GLOBS[@]}" 2>/dev/null
 )
 
 # Deduplicate while preserving order, keeping only paths that still exist.
@@ -721,7 +694,27 @@ pre-ship: FAIL — the code-review artifact is stale (.review-findings.json).
 EOF
         return 1
     fi
-    return 0
+    preship_require_full_criteria
+}
+
+# preship_require_full_criteria — rc 1 when the reviewer recorded that it skipped some of its
+# own read-first criteria: a fresh stamp on a partial review is not a gate review. An artifact
+# without the field is a WARN, and a layer pin older than the reader skips the check.
+preship_require_full_criteria() {
+    local skipped
+    declare -F ra_findings_criteria_skipped >/dev/null || return 0
+    if ! skipped="$(ra_findings_criteria_skipped)"; then
+        echo "pre-ship: WARN — .review-findings.json has no criteria_skipped list, so a partial review cannot be told from a full one." >&2
+        return 0
+    fi
+    [ -n "$skipped" ] || return 0
+    {
+        echo "pre-ship: FAIL — the code review skipped criteria it must read first:"
+        printf '%s\n' "$skipped" | sed 's/^/    - /'
+        echo "  Have the reviewer read them, finish the review and re-write .review-findings.json."
+        echo "  (Emergency bypass: SMATCHET_SKIP_REVIEW_GATE=1 — logged, discouraged.)"
+    } >&2
+    return 1
 }
 
 if [ "$ack_review" -eq 1 ]; then

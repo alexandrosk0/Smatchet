@@ -40,6 +40,11 @@ std::vector<std::pair<std::string, std::string>> LegacyCacheKeyRekeys(const Trac
 /// ':') and an empty key are returned as they are.
 std::string ResolvePaneCacheKey(const TrackerConfig& cfg, const std::string& paneKey);
 
+/// True when `cfg` still names the site `key` was built for, so an answer fetched with `cfg` may be saved under `key`.
+/// The site fields are what counts, not which tracker is active. A key without a site (a bare kind, or empty) names
+/// none to disagree with.
+bool ConfigNamesCacheKeySite(const TrackerConfig& cfg, const std::string& key);
+
 /// Every cache key the configuration can still reach: the active tracker's key, the site key of every configured
 /// tracker (all Jira sites, Plane, GitHub, Linear) together with its legacy kind key, and the key each of `paneKeys`
 /// (the tracker kinds of the saved panes) resolves to. Deliberately over-inclusive and free of duplicates and empty
@@ -69,6 +74,10 @@ std::string ActiveJiraSiteCacheKey(const TrackerConfig& cfg);
 /// (ActiveJiraSiteCacheKey). Its rows came from that other site while its writes would reach the active one, so it
 /// must sync again before it is used (#2446). A non-Jira key and an empty key are never off the active site.
 bool IsOffActiveJiraSite(const std::string& paneKey, const std::string& activeJiraKey);
+
+/// True when the tracker `key` belongs to has no token only because its stored one was saved for another site
+/// (`TrackerConfig::ApiTokenWithheld`). Queued writes wait then: sending them would only collect refusals.
+bool WaitsForWithheldToken(const TrackerConfig& cfg, const std::string& key);
 
 } // namespace cache_keys
 } // namespace smatchet

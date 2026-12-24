@@ -18,6 +18,7 @@
 #include "../support/FakeTrackerClient.h"
 #include "../support/OfflineQueueTestEnv.h"
 
+#include "ConfigManager.h"
 #include "IssueDraft.h"
 #include "OfflineQueueService.h"
 
@@ -51,6 +52,22 @@ void PrimeCreateHappy(FakeOfflineQueueDeps& deps) {
     f.Name = "summary";
     f.Type = "string";
     deps.Fields = {f};
+}
+
+/// The tracker the rows were queued for, and the one the pane is switched to in the middle of the tick.
+struct SwitchedTrackers {
+    std::shared_ptr<FakeTrackerClient> Old;
+    std::shared_ptr<FakeTrackerClient> New;
+};
+
+/// From now on the pane switches to another tracker as soon as its cache key has been read.
+SwitchedTrackers SwitchOnBackendKeyRead(FakeOfflineQueueDeps& deps) {
+    const SwitchedTrackers trackers{deps.BackendImpl, std::make_shared<FakeTrackerClient>()};
+    deps.OnBackendKeyRead = [&deps, trackers]() {
+        deps.BackendImpl = trackers.New;
+        deps.CacheBackendKeyImpl = "GitHub";
+    };
+    return trackers;
 }
 
 } // namespace
@@ -134,4 +151,94 @@ TEST_CASE("offline field-edit replay survives a swap-to-null (context-retirement
     }
     captured = nullptr;
     CHECK(oldWeak.expired());
+}
+
+TEST_CASE(
+    "offline create replay (#2871): a tracker switch during the tick never sends the old tracker's row to the new one" *
+    doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    PrimeCreateHappy(deps);
+    OfflineQueueService svc(deps);
+    REQUIRE(svc.QueueCreateOffline(MakeDraft("queued for the old tracker")) > 0);
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+
+    const SwitchedTrackers trackers = SwitchOnBackendKeyRead(deps);
+    trackers.Old->EnqueueCreateIssueSuccess("PROJ-9");
+    trackers.New->SetBuildCreatePayloadResult(true, nlohmann::json{{"fields", {{"summary", "X"}}}});
+    trackers.New->EnqueueCreateIssueSuccess("OTHER-1");
+    svc.TickOfflineCreates();
+
+    CHECK(trackers.Old->CreateIssueCallCount() == 1u);
+    CHECK(trackers.New->CreateIssueCallCount() == 0u);
+}
+
+TEST_CASE("offline field-edit replay (#2871): a tracker switch during the tick never sends the old tracker's row to "
+          "the new one" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    OfflineQueueService svc(deps);
+    std::string err;
+    REQUIRE(svc.QueueFieldEditOffline("PROJ-1", "summary", "{\"summary\":\"v\"}", err, std::string()) > 0);
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+
+    const SwitchedTrackers trackers = SwitchOnBackendKeyRead(deps);
+    trackers.Old->EnqueueUpdateIssueFieldsSuccess();
+    trackers.New->EnqueueUpdateIssueFieldsSuccess();
+    svc.TickOfflineFieldEdits();
+
+    CHECK(trackers.Old->UpdateIssueFieldsCallCount() == 1u);
+    CHECK(trackers.New->UpdateIssueFieldsCallCount() == 0u);
+}
+
+TEST_CASE("offline replay (#2871): rows of a site whose token is withheld stay queued when the tracker switches during "
+          "the tick" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    ConfigManager::Update([](TrackerConfig& cfg) {
+        cfg.Domain = "a.example.com";
+        cfg.ApiToken = "stored";
+    });
+    REQUIRE(ConfigManager::UpdateConfigJson([](nlohmann::json& j) { j["domain"] = "http://a.example.com"; }));
+    ConfigManager::InvalidateCache();
+    REQUIRE(ConfigManager::Load().ApiTokenWithheld);
+
+    FakeOfflineQueueDeps deps; // context key "Jira"
+    PrimeCreateHappy(deps);
+    OfflineQueueService svc(deps);
+    REQUIRE(svc.QueueCreateOffline(MakeDraft("waits for the token")) > 0);
+    std::string err;
+    REQUIRE(svc.QueueFieldEditOffline("PROJ-1", "summary", "{\"summary\":\"v\"}", err, std::string()) > 0);
+    deps.BackendImpl->EnqueueCreateIssueSuccess("PROJ-9");
+    deps.BackendImpl->EnqueueUpdateIssueFieldsSuccess();
+    const std::shared_ptr<FakeTrackerClient> jira = deps.BackendImpl;
+    const auto backToJira = [&deps, &jira]() {
+        deps.OnBackendKeyRead = nullptr;
+        deps.BackendImpl = jira;
+        deps.CacheBackendKeyImpl = "Jira";
+    };
+
+    // GitHub is not paused, but the rows and the client the tick latched are Jira's.
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    SwitchedTrackers trackers = SwitchOnBackendKeyRead(deps);
+    svc.TickOfflineCreates();
+    CHECK(jira->CreateIssueCallCount() == 0u);
+    CHECK(trackers.New->CreateIssueCallCount() == 0u);
+    backToJira();
+    trackers = SwitchOnBackendKeyRead(deps);
+    svc.TickOfflineFieldEdits();
+    CHECK(jira->UpdateIssueFieldsCallCount() == 0u);
+    CHECK(trackers.New->UpdateIssueFieldsCallCount() == 0u);
+    CHECK(deps.CacheImpl->LoadPendingCreates().size() == 1u);
+    CHECK(deps.CacheImpl->LoadPendingFieldEdits().size() == 1u);
+
+    // Only the token held them back: both go once it is there.
+    backToJira();
+    ConfigManager::Update([](TrackerConfig& cfg) { cfg.ApiToken = "entered"; });
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineCreates();
+    svc.TickOfflineFieldEdits();
+    CHECK(jira->CreateIssueCallCount() == 1u);
+    CHECK(jira->UpdateIssueFieldsCallCount() == 1u);
 }

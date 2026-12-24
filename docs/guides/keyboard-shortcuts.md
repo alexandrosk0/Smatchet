@@ -180,6 +180,7 @@ to one of them is flagged. A key listed under a window acts only while that wind
 | Dialogs | `Ctrl+Enter` | Submit the form |
 | Dialogs | `Esc` | Cancel or close |
 | Dialogs | `Ctrl+P` | Long-text editor and Quick Create: preview |
+| Dialogs | `Ctrl+V` / `Shift+Insert` | Comments: attach the copied files or image |
 | Dialogs | `Alt+M` / `Alt+T` | Merge-conflict resolver: Use Mine, Use Theirs |
 
 ### How some of them behave
@@ -192,6 +193,9 @@ the search box throughout. `Enter` runs the highlighted command; a destructive o
 A command that needs arguments replaces the search box with a short form: a value from a
 fixed set is picked from a list, `Enter` runs it once every required value is filled in,
 and `Esc` goes back to the command list (with a list open, `Esc` closes the list first).
+
+Diagnostics and test commands (`debug.*`, `scenario.*`, `perf.snapshot` and the like) are not
+listed in the palette until you type the start of their id with its dot, such as `debug.`.
 
 The command box in the menu bar is a launcher: a click on it (or `Ctrl+Shift+P`) opens the
 palette, and the typing goes into the palette's own search box. The bar has no text field
@@ -235,6 +239,7 @@ focus:
 | Log work | `Ctrl+Enter` in any field | Save |
 | Log work | `Esc` | Cancel. With the caret in a field and text typed, the first `Esc` only leaves the field. What you typed is kept and comes back when you open Log work on that issue again (**Clear** drops it) |
 | Comments | `Ctrl+Enter` in the comment box | Post the comment |
+| Comments | `Ctrl+V` / `Shift+Insert` in the comment box | With copied files or an image (and no text) on the clipboard, attach them to the comment |
 | Comments | `Esc` | Leave the comment box, keeping the text; then close (asks before discarding a comment). In an empty box, close at once. A comment you did not discard is kept for that issue and comes back when you open Comments on it again |
 | Long-text editor | `Ctrl+Enter` | Save |
 | Long-text editor | `Esc` | Cancel, also with the caret in the text (asks before discarding unsaved changes). Unsaved changes are kept per issue and field, and come back when the editor opens on it again (**Use saved text** drops them) |

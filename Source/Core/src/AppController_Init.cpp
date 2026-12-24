@@ -220,7 +220,7 @@ void AppController::WireCoreServices() {
         impl_->attachmentStaging_ = std::make_unique<smatchet::staging::AttachmentStagingStore>(
             ConfigManager::GetUserDataDirectory(), smatchet::filetime::NowEpochSeconds<std::chrono::system_clock>());
         impl_->attachmentStaging_->SetReferencedIdsProvider(
-            [this](std::set<std::string>& out) { return impl_->CollectStagedReferences(out); });
+            [this](std::set<std::string>& out) { return impl_->CollectStagedReferences(out); }, &impl_->stagedLeases_);
     }
     InitAttachmentStagingTickets_();
     // EditMetaCacheService — every editmeta delegator (CanEditFieldForIssue, EnsureIssueEditMetaLoaded,
@@ -703,7 +703,9 @@ void AppController::InitCommands() {
     // Recent dropdown picks (RecentSelections.h): read once here; from now on a pick is saved through
     // the config-save worker, never on the frame thread. A failure leaves the list empty.
     try {
-        smatchet::recents::LoadSharedFromConfigJson(ConfigManager::LoadMergedConfigJson());
+        bool configUnreadable = false;
+        const nlohmann::json mergedConfig = ConfigManager::LoadMergedConfigJson(&configUnreadable);
+        smatchet::recents::LoadSharedFromConfigJson(mergedConfig, configUnreadable);
     } catch (const std::exception& ex) {
         LOG_WARN("AppController::Initialize: recent dropdown picks not loaded: %s", ex.what());
     }

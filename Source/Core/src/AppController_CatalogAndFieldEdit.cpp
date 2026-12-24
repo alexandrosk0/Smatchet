@@ -1642,7 +1642,7 @@ AppController::SearchUsersForBackendTyped(const std::string& expectedCacheBacken
     CallResult outcome = callCollaborationOn_<std::vector<TrackerUser>>(
         ctx, "SearchUsersForBackendTyped", TruncateForLog(query, 120),
         [&cfg, &query](ITrackerCollaboration& collab) { return collab.SearchUsersByQuery(cfg, query); });
-    // The pane's key and backend are not swapped as one unit, so a tracker change racing the latch could pair the
+    // The key above and the backend the call latches are two reads, so a tracker change between them could pair the
     // latched key with another tracker's backend. Re-check the focused pane after the call and drop the ids rather
     // than credit them to the latched site.
     if (outcome.has_value()) {

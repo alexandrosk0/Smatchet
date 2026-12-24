@@ -59,6 +59,8 @@
 # mode this whole branch exists to remove.
 # ----------------------------------------------------------------------------
 
+bats_require_minimum_version 1.5.0
+
 setup() {
     REPO_ROOT="$(git rev-parse --show-toplevel)"
     export REPO_ROOT
@@ -327,16 +329,16 @@ MANUAL_REVIEW_RE='manual review required'
 # present (2026-08-12 entry) — generic furniture ("Review details" etc.)
 # appears in every CR body and proves nothing. The negative half (no line may
 # pair "actionable" with a digit, catching a format-drifted count header) is
-# mirrored inside verdict() below. Same restate-then-assert-verbatim contract
-# as RATE_LIMIT_RE above.
+# ACTIONABLE_DIGIT_RE below. Same restate-then-assert-verbatim contract as
+# RATE_LIMIT_RE above.
 NITPICK_CLEAN_RE='nitpick comments'
 
 # Shape 4 (#2410, review 5858939088): the clean incremental review a manual
 # `@coderabbitai review` posts when nothing is new — furniture only. Positive
 # side: the Commits range line AND the Files-selected line. Negative side: the
 # digit-bearing "actionable" line (shared with shape 3), the findings sections
-# below, and any top-level inline comment from an on-head CR review (inline.jq,
-# extracted from the action). Same restate-then-assert-verbatim contract.
+# below, and any top-level inline comment from an on-head CR review (read by
+# decide()'s own jq). Same restate-then-assert-verbatim contract.
 INCR_COMMITS_RE='Reviewing files that changed from the base of the PR and between [0-9a-f]{7,40} and [0-9a-f]{7,40}'
 INCR_FILES_RE='Files selected for processing'
 INCR_FINDINGS_RE='inline comments:|(minor|major|critical|trivial) comments:|review comments? at @|cr-comment:v1|ai-agent-prompt|follow-ups? \(|follow-up comments|outside diff range|duplicate comments|autofix_checkbox'
@@ -344,54 +346,32 @@ INCR_FINDINGS_RE='inline comments:|(minor|major|critical|trivial) comments:|revi
 # can fail open under pipefail — see the action's shape-3 note).
 ACTIONABLE_DIGIT_RE='actionable.*[0-9]|[0-9].*actionable'
 
-# verdict <fixture> -> not-reviewed | unsettled | fail-closed | findings:N | clean
-#                      | nitpick-clean | incremental-clean
-# Mirrors decide()'s control flow using the action's own jq + header regex.
+# verdict <fixture> -> not-reviewed | oss-manual-trigger-fail | cr-failed | unsettled
+#                      | fail-closed | findings:N | clean | nitpick-clean | incremental-clean
+# A short name for what the REAL decide() did with the fixture. It holds no gate
+# logic: every branch below reads decide()'s own posted description. An outcome
+# it does not know prints as `unmapped: ...`, so a reworded post fails loudly.
 #   not-reviewed = no verdict-carrying review, CR status SUCCESS -> gate passes
-#   unsettled    = retry -> PENDING at window exhaustion (never green)
+#   unsettled    = retry from the no-review arms, which call the nudge first
+#   fail-closed  = retry with a review on the head (never green, no nudge)
 verdict() {
-    local f="$1" n body num state desc
-    n=$(jq -r -f "$BATS_TEST_TMPDIR/count.jq" "$f")
-    if [ "$n" -eq 0 ]; then
-        state=$(jq -r -f "$BATS_TEST_TMPDIR/ctx.jq" "$f")
-        desc=$(jq -r -f "$BATS_TEST_TMPDIR/desc.jq" "$f")
-        if [ "$state" = "SKIPPED" ]; then
-            state=SUCCESS
-            desc="$desc (manual review required: CodeRabbit check-run skipped)"
-        fi
-        if [ "$state" = "SUCCESS" ] && printf '%s' "$desc" | grep -qiE "$RATE_LIMIT_RE"; then
-            printf 'unsettled'; return
-        fi
-        # Second not-a-review marker. Without this arm the model diverged from
-        # decide(): a manual-review-required SUCCESS classified as `not-reviewed`
-        # (i.e. PASS) here while the action correctly held it unsettled, so no
-        # test could catch a regression of the fail-open (CodeRabbit, #2036).
-        if [ "$state" = "SUCCESS" ] && printf '%s' "$desc" | grep -qiE "$MANUAL_REVIEW_RE"; then
-            printf 'oss-manual-trigger-fail'; return
-        fi
-        case "$state" in
-            SUCCESS)       printf 'not-reviewed' ;;
-            FAILURE|ERROR) printf 'cr-failed' ;;
-            *)             printf 'unsettled' ;;
-        esac
-        return
-    fi
-    body=$(jq -r -f "$BATS_TEST_TMPDIR/body.jq" "$f")
-    num=$(printf '%s' "$body" | grep -oiE 'Actionable comments posted:[[:space:]]*[0-9]+' \
-            | grep -oE '[0-9]+' | head -1 || true)
-    if [ -z "$num" ]; then
-        if grep -qiE "$NITPICK_CLEAN_RE" <<<"$body" \
-           && ! grep -qiE "$ACTIONABLE_DIGIT_RE" <<<"$body"; then
-            printf 'nitpick-clean'
-        elif grep -qiE "$INCR_COMMITS_RE" <<<"$body" \
-           && grep -qi "$INCR_FILES_RE" <<<"$body" \
-           && ! grep -qiE "$ACTIONABLE_DIGIT_RE" <<<"$body" \
-           && ! grep -qiE "$INCR_FINDINGS_RE" <<<"$body" \
-           && [ "$(CR_INCR_FINDINGS_RE="$INCR_FINDINGS_RE" CR_ACTIONABLE_DIGIT_RE="$ACTIONABLE_DIGIT_RE" jq -r -f "$BATS_TEST_TMPDIR/inline.jq" "$f")" = 0 ]; then
-            printf 'incremental-clean'
-        else printf 'fail-closed'; fi
-    elif [ "$num" -gt 0 ]; then printf 'findings:%s' "$num"
-    else printf 'clean'; fi
+    local out n
+    rm -f "$BATS_TEST_TMPDIR/nudge.called"
+    out="$(real_decide "$1")"
+    case "$out" in
+        "success: CodeRabbit completed with no review on head"*) printf 'not-reviewed' ;;
+        "success: CodeRabbit: 0 actionable findings on current head") printf 'clean' ;;
+        "success: CodeRabbit clean review on current head (nitpicks only"*) printf 'nitpick-clean' ;;
+        "success: CodeRabbit clean incremental review on current head"*) printf 'incremental-clean' ;;
+        "failure: OSS <10 stars"*) printf 'oss-manual-trigger-fail' ;;
+        "failure: CodeRabbit check reported "*) printf 'cr-failed' ;;
+        "failure: CodeRabbit posted "*" actionable finding(s) on current head")
+            n="${out#failure: CodeRabbit posted }"
+            printf 'findings:%s' "${n%% *}" ;;
+        *retry)
+            if [ -e "$BATS_TEST_TMPDIR/nudge.called" ]; then printf 'unsettled'; else printf 'fail-closed'; fi ;;
+        *) printf 'unmapped: %s' "$out" ;;
+    esac
 }
 
 setup_jq() {
@@ -400,18 +380,13 @@ setup_jq() {
         return 1
     }
     extract_jq 'n_reviews=$(printf' '|| n_reviews=0'    > "$BATS_TEST_TMPDIR/count.jq"
-    extract_jq 'body=$(printf'      '|| body=""'        > "$BATS_TEST_TMPDIR/body.jq"
     extract_jq 'cr_ctx=$(printf'    '|| cr_ctx="ABSENT"' > "$BATS_TEST_TMPDIR/ctx.jq"
     extract_jq 'cr_desc=$(printf'   '|| cr_desc=""'      > "$BATS_TEST_TMPDIR/desc.jq"
-    extract_jq 'n_inline=$(printf'  '|| n_inline=1'      > "$BATS_TEST_TMPDIR/inline.jq"
     # The review filters select reviews on the run's own commit, passed as
     # CR_SHA; the fixtures name that commit "HEAD".
     export CR_SHA=HEAD
     # An empty extraction would make every assertion below vacuous.
     grep -q 'CR_SHA' "$BATS_TEST_TMPDIR/count.jq"
-    grep -q 'CR_SHA' "$BATS_TEST_TMPDIR/body.jq"
-    grep -q 'CR_SHA' "$BATS_TEST_TMPDIR/inline.jq"
-    grep -q 'replyTo'    "$BATS_TEST_TMPDIR/inline.jq"
     # `StatusContext` alone cannot tell ctx.jq and desc.jq apart — both select it.
     # If the extraction markers drifted and desc.jq came back as the STATE program,
     # the vacuity check would still pass while the rate-limit tests silently
@@ -420,6 +395,7 @@ setup_jq() {
     grep -q '\.state'       "$BATS_TEST_TMPDIR/ctx.jq"
     grep -q 'StatusContext' "$BATS_TEST_TMPDIR/desc.jq"
     grep -q '\.description' "$BATS_TEST_TMPDIR/desc.jq"
+    setup_decide    # verdict() runs the real decide()
 }
 
 CR_NODE='"author":{"login":"coderabbitai[bot]"},"commit":{"oid":"HEAD"}'
@@ -537,10 +513,8 @@ cr_run() {
 
 # ----------------------------------------------------------------------------
 # Shape 4 — clean incremental review, furniture only (#2410, head 6c6f028,
-# review 5858939088, 2026-11-11 12:48Z). Every case runs through BOTH the
-# verdict() model and the REAL decide() extracted from the action (stubbed gh
-# graphql + post), and the two must agree, so the model cannot drift from the
-# action for this shape.
+# review 5858939088, 2026-11-11 12:48Z). Every case runs the REAL decide()
+# extracted from the action (stubbed gh graphql + post).
 # ----------------------------------------------------------------------------
 
 # The #2410 body, as CodeRabbit posted it, minus the <picture> icon markup.
@@ -677,7 +651,7 @@ real_decide() {
         RESP_FIXTURE="$1" SHA=HEAD OWNER=o REPO=r PR=1 q=unused
         gh() { case "$*" in "api graphql"*) cat "$RESP_FIXTURE" ;; *) return 1 ;; esac; }
         post() { printf '%s: %s\n' "$1" "$2"; }
-        maybe_nudge_review() { :; }
+        maybe_nudge_review() { : > "$BATS_TEST_TMPDIR/nudge.called"; }
         oss_ask_state() { echo none; }
         merge_carry_forward() { return 1; }
         # shellcheck disable=SC1091
@@ -690,7 +664,7 @@ real_decide() {
     )
 }
 
-# incr_case <fixture> <expected-verdict> — the model and the real decide() agree.
+# incr_case <fixture> <expected-verdict> — checks the short name and the exact post.
 incr_case() {
     local got real
     # Non-vacuity: a fixture jq could not build must not read as fail-closed.
@@ -850,7 +824,7 @@ $(incr_body)"
     # comment); a furniture-only re-review B on the same head must not pass.
     local extra
     extra='[{"author":{"login":"coderabbitai"},"submittedAt":"2026-11-11T12:00:00Z","commit":{"oid":"HEAD"},
-             "body":"**Actionable comments posted: 2**\n⚠️ Outside diff range comments (2)","comments":'"$NO_COMMENTS"'}]'
+             "body":"**Actionable comments posted: 2**","comments":'"$NO_COMMENTS"'}]'
     incr_case "$(incr_payload "$(incr_body)" "$NO_COMMENTS" "$extra")" fail-closed
     extra="$(jq -n --arg b "$(followups_body)" --argjson c "$NO_COMMENTS" \
       '[{author:{login:"coderabbitai"},submittedAt:"2026-11-11T12:00:00Z",commit:{oid:"HEAD"},body:$b,comments:$c}]')"
@@ -869,12 +843,40 @@ $(incr_body)"
     setup_jq; setup_decide
     local section b
     for section in 'Inline comments:' 'Review comments at @Source/x.cpp:' \
-                   '⚠️ Outside diff range comments (1)' '♻️ Duplicate comments (1)' \
+                   'See the outside diff range note' '♻️ Duplicate comments (1)' \
                    '<!-- autofix_checkbox_start -->'; do
         b="$(incr_body)
 $section"
         incr_case "$(incr_payload "$b" "$NO_COMMENTS")" fail-closed
     done
+}
+
+outside_fail() { echo "failure: CodeRabbit posted $1 outside-diff finding(s) in its review body; fix and push, or cr-out-of-band + cr-disposition:<reason>"; }
+
+@test "outside-diff findings in a review body fail the gate, whatever the count header says" {
+    setup_decide
+    local section='> <summary>⚠️ Outside diff range comments (2)</summary><blockquote>' extra
+    [ "$(real_decide "$(incr_payload "**Actionable comments posted: 0**
+$section" "$NO_COMMENTS")")" = "$(outside_fail 2)" ]
+    [ "$(real_decide "$(incr_payload "$(incr_body)
+$section" "$NO_COMMENTS")")" = "$(outside_fail 2)" ]
+    [ "$(real_decide "$(incr_payload "Nitpick comments (1)
+$section" "$NO_COMMENTS")")" = "$(outside_fail 2)" ]
+    # A clean later review on the same head does not hide an earlier one.
+    extra="$(jq -n --arg b "$section" --argjson c "$NO_COMMENTS" \
+      '[{author:{login:"coderabbitai[bot]"},submittedAt:"2026-11-11T12:00:00Z",commit:{oid:"HEAD"},body:$b,comments:$c}]')"
+    [ "$(real_decide "$(incr_payload "**Actionable comments posted: 0**" "$NO_COMMENTS" "$extra")")" = "$(outside_fail 2)" ]
+}
+
+@test "outside-diff: an old head's section, a zero count and quoted text do not fail the gate" {
+    setup_decide
+    local clean='success: CodeRabbit: 0 actionable findings on current head' extra
+    extra="$(jq -n --argjson c "$NO_COMMENTS" \
+      '[{author:{login:"coderabbitai"},submittedAt:"2026-11-11T12:00:00Z",commit:{oid:"OLD"},body:"Outside diff range comments (3)",comments:$c}]')"
+    [ "$(real_decide "$(incr_payload "**Actionable comments posted: 0**" "$NO_COMMENTS" "$extra")")" = "$clean" ]
+    [ "$(real_decide "$(incr_payload "**Actionable comments posted: 0**
+Outside diff range comments (0)
+the parser reads Outside diff range comments (4) here" "$NO_COMMENTS")")" = "$clean" ]
 }
 
 @test "shape 4 negative: generic furniture without the Commits range line stays fail-closed" {
@@ -1036,7 +1038,7 @@ $section"
 }
 
 @test "the rate-limit guard is present in the action, not just in this suite" {
-    # verdict() restates the marker for readability; if the action stopped using
+    # The selftests here restate the marker; if the action stopped using
     # it these tests would keep passing against a gate that no longer checks.
     # -F: the stored pattern is an ERE; matching it as a basic-grep regex would
     # silently fail on the alternation and read as "guard missing".
@@ -1363,7 +1365,7 @@ run_nudge() {
 }
 
 @test "the drifted-header digit guard is present in the action, not just here" {
-    # verdict() restates the negative half of the shape-3 discrimination; this
+    # ACTIONABLE_DIGIT_RE restates the negative half of the shape-3 discrimination; this
     # pins the action's copy so removing it there cannot pass silently.
     grep -qF "local actionable_digit_re='$ACTIONABLE_DIGIT_RE'" "$ACTION"
     grep -qF '! grep -qiE "$actionable_digit_re" <<<"$body"' "$ACTION"
@@ -1417,7 +1419,7 @@ run_nudge() {
     [ "$status" -eq 1 ]
     run grep -qiE "$RATE_LIMIT_RE" <<<"$desc"
     [ "$status" -eq 1 ]
-    # The terminal path-filter skip must still PASS through the model — this is
+    # The terminal path-filter skip must still PASS decide() — this is
     # the fail-shut half, and it is what an over-broad match would break.
     [ "$(verdict "$f")" = "not-reviewed" ]
     # Guard the implementation too: matching a bare "review skipped" would be
@@ -2083,6 +2085,9 @@ run_mcf() {
     # The same when the API lists the commits newest first (backdated dates):
     # walked in the API's order, P1 would come first and carry.
     [ "$(MCF_API_REVERSE=1 run_mcf "$m")" = blocked ]
+    # Findings posted only in the review body (outside_fail's wording) stop it too.
+    pass_status "$p3" failure 'github-actions[bot]' "$(outside_fail 2 | sed 's/^failure: //')"
+    [ "$(run_mcf "$m")" = blocked ]
     # Non-vacuity: without P3's verdict the same merge carries from P1.
     echo '[]' > "$STATUS_DIR/$p3"; echo '[]' > "$STATUS_DIR/$p2"
     [ "$(run_mcf "$m")" = "carried:$P1" ]
@@ -3115,7 +3120,7 @@ v1_unthreaded_fail() { printf 'failure: CodeRabbit posted %s actionable finding(
     b=$(sed -e 's#actionable-findings-layout:v1#actionable-findings-layout:v2#' \
             -e '/actionable-inline:/s#</a>#</a> Body lacks the Actionable comments posted: 0 header the gate parses.#' \
           "$REPO_ROOT/$V1_FIXTURE" | v1_file)
-    ! grep -q 'actionable-findings-layout:v1' "$b"
+    run ! grep -q 'actionable-findings-layout:v1' "$b"
     grep -q 'Actionable comments posted: 0' "$b"
     v1_retry "$(v1_payload "$b" "$(v1_threads "$(v1_thread false)")")"
     # Only the inline markers left (layout marker renamed away): still unsettled.

@@ -48,6 +48,8 @@ base = {"correctness": 0.90, "actionability": 0.75}
 score = base.get(dim, 0.50)
 if "DEGRADED" in out:
     score = max(0.0, score - 0.40)
+if "WOBBLE" in out:
+    score = max(0.0, score - 0.03)
 print(json.dumps({"score": score}))
 JUDGE
 
@@ -211,6 +213,19 @@ score() { "$PY" "$SCORER" "$@"; }
     [[ "$output" == *"| \`finding_count\` | objective |"* ]]
 }
 
+@test "a small judge delta carries the needs-a-detection-check note; a large or zero one does not" {
+    sed 's/Two solid findings\./WOBBLE/' "$WORK/base.json" > "$WORK/head_wobble.json"
+    run score "$WORK/base.json" "$WORK/head_wobble.json" --policy "$POLICY" --judge-cmd "$JUDGE_CMD"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"judge delta under 0.1 on \`correctness\`"* ]]
+
+    run score "$WORK/base.json" "$WORK/base.json" --policy "$POLICY" --judge-cmd "$JUDGE_CMD"
+    [[ "$output" != *"judge delta under"* ]]
+    run score "$WORK/base.json" "$WORK/head_regress.json" --policy "$POLICY" --judge-cmd "$JUDGE_CMD"
+    [ "$status" -eq 1 ]
+    [[ "$output" != *"judge delta under"* ]]
+}
+
 # ---------- schema conformance (stdlib validator, no third-party dep) ----------
 
 @test "sample result validates against result-schema.json" {
@@ -235,4 +250,24 @@ score() { "$PY" "$SCORER" "$@"; }
     run "$PY" "$VALIDATOR" "$REPO_ROOT/docs/agent-eval/result-schema.json" "$WORK/no_trials.json"
     [ "$status" -eq 1 ]
     [[ "$output" == *"SCHEMA VIOLATION"* ]]
+}
+
+@test "validator rejects a case whose diff has only context lines (negative control)" {
+    local schema="$REPO_ROOT/docs/agent-eval/case-schema.json" name
+    for name in cr-dpapi-secret-loss cr-recentlru-false-positive; do
+        # Turn every changed line into context; the +++ / --- file headers stay.
+        "$PY" - "$REPO_ROOT/tests/agent-eval/code-review/$name.json" "$WORK/context.json" <<'PYEOF'
+import json, sys
+case = json.load(open(sys.argv[1], encoding="utf-8"))
+case["diff"] = "\n".join(
+    " " + ln[1:] if ln[:1] in ("+", "-") and not ln.startswith(("+++ ", "--- ")) else ln
+    for ln in case["diff"].split("\n")
+)
+json.dump(case, open(sys.argv[2], "w", encoding="utf-8"))
+PYEOF
+        run "$PY" "$VALIDATOR" "$schema" "$WORK/context.json"
+        echo "$output"
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"context only"* ]]
+    done
 }

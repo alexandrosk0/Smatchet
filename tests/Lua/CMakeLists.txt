@@ -67,6 +67,9 @@ add_executable(SmatchetLuaTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Privacy/TextRedaction.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Commands/Command.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Commands/CommandRegistry.cpp"
+    # CommandRegistry.cpp saves the palette's recent commands through the config save queue.
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/ConfigSaveWorker.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigTempSweep.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Commands/FuzzyMatch.cpp"
 )
 
@@ -125,12 +128,14 @@ target_include_directories(SmatchetLuaTests SYSTEM PRIVATE
 # luaL_error path works the same way it does in the standalone exe.
 # Phase 6b adds nlohmann_json (consumed by AppController_LuaBindingsCore.cpp
 # + ConfigManager.cpp + CommandRegistry.cpp) and Windows crypt32 (consumed by
-# ConfigManager_PathUtils.cpp's DPAPI calls). NO ImGui, NO cpr, NO SQLite --
+# ConfigManager_PathUtils.cpp's DPAPI calls). ghc_filesystem is for
+# ConfigTempSweep.cpp. NO ImGui, NO cpr, NO SQLite --
 # those would defeat the Lua-only isolation.
 target_link_libraries(SmatchetLuaTests PRIVATE
     doctest::doctest
     Smatchet_Lua_Internal
     nlohmann_json::nlohmann_json
+    ghc_filesystem
 )
 
 if(WIN32)

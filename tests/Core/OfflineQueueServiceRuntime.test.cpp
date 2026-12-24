@@ -195,6 +195,62 @@ TEST_CASE("OfflineQueueServiceRuntime: create → drain 200 OK deletes row" * do
     CHECK(deps.DeferredLiveNotifyCalls == 1);
 }
 
+// The tracker would refuse every write sent without a token, and a refused row is archived. While the stored token is
+// withheld because the site changed, queued writes of all three kinds stay untouched; they go once a token is there.
+TEST_CASE("OfflineQueueServiceRuntime: queued writes wait while the stored token is withheld" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    ConfigManager::Update([](TrackerConfig& cfg) {
+        cfg.Domain = "a.example.com";
+        cfg.ApiToken = "stored";
+    });
+    REQUIRE(ConfigManager::UpdateConfigJson([](nlohmann::json& j) { j["domain"] = "http://a.example.com"; }));
+    ConfigManager::InvalidateCache();
+    REQUIRE(ConfigManager::Load().ApiTokenWithheld);
+
+    FakeOfflineQueueDeps deps;
+    PrimeCreatePipelineHappy(deps);
+    deps.BackendImpl->EnableCollaboration(true);
+    deps.BackendImpl->EnqueueCreateIssueSuccess("PROJ-42");
+    deps.BackendImpl->EnqueueUpdateIssueFieldsSuccess();
+    OfflineQueueService svc(deps);
+    PendingActionQueueService actions(deps);
+    REQUIRE(svc.QueueCreateOffline(MakeBasicCreateDraft()) > 0);
+    std::string err;
+    REQUIRE(svc.QueueFieldEditOffline("PROJ-1", "summary", nlohmann::json{{"summary", "v"}}.dump(), err,
+                                      std::string()) > 0);
+    REQUIRE(deps.CacheImpl->EnqueuePendingAction("Jira", PendingActionKindWire(PendingActionKind::CommentAdd), "PROJ-1",
+                                                 smatchet::pendingaction::BuildCommentActionPayload("hi", 1700000000),
+                                                 PendingActionState::kPending) > 0);
+    const auto tickAll = [&]() {
+        const auto now = std::chrono::steady_clock::now();
+        svc.RestartReplayTimersNow(now);
+        svc.TickOfflineCreates();
+        svc.TickOfflineFieldEdits();
+        actions.RestartReplayTimersNow(now);
+        actions.RequestSnapshotRefresh();
+        actions.Tick();
+    };
+    tickAll();
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 0u);
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 0u);
+    CHECK(deps.BackendImpl->AddCommentCalls().empty());
+    const std::vector<PendingFieldEditRecord> edits = deps.CacheImpl->LoadPendingFieldEdits();
+    REQUIRE(edits.size() == 1u);
+    CHECK(edits[0].Attempts == 0);
+    CHECK(svc.GetPendingCreateCount() == 1u);
+    CHECK(deps.CacheImpl->LoadPendingActions().size() == 1u);
+
+    ConfigManager::Update([](TrackerConfig& cfg) { cfg.ApiToken = "entered"; });
+    tickAll();
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 1u);
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 1u);
+    CHECK(deps.BackendImpl->AddCommentCalls().size() == 1u);
+    CHECK(svc.GetPendingCreateCount() == 0u);
+    CHECK(deps.CacheImpl->LoadPendingFieldEdits().empty());
+    CHECK(deps.CacheImpl->LoadPendingActions().empty());
+}
+
 // ---------------------------------------------------------------------------
 // Case 2 — Enqueue create-issue → drain 4xx → row stays in queue (4xx alone does NOT
 // dead-letter; only the cap does for the create path). [high-risk]
@@ -2038,6 +2094,40 @@ TEST_CASE("OfflineQueueServiceRuntime: a live create that fails on the network k
     const std::vector<PendingCreate> rows = deps.CacheImpl->LoadPendingCreates();
     REQUIRE(rows.size() == 1u);
     CHECK(rows[0].Payload.find(id) != std::string::npos); // the queued draft still names the staged copy
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a live create that fails keeps its file from another row's replay until it is "
+          "queued") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    const std::string id(32, 'a');
+    deps.Staged[id] = FakeOfflineQueueDeps::StagedFile{"/staged/a.png", 0, std::string(64, '0')};
+    PrimeCreatePipelineHappy(deps);
+    deps.BackendImpl->SetSupportsAttachments(true);
+    deps.BackendImpl->EnqueueCreateIssueFailure(TrackerErrorTransport("connection refused"));
+    // The queued row this draft was opened from is replayed meanwhile: it uploaded the file and its row is gone.
+    const auto otherRowDone = [&]() {
+        smatchet::sync::RemoveStagedCopiesNoLongerNamed(deps.CacheImpl.get(), deps, {id});
+    };
+    deps.OnOpenStaged = otherRowDone;
+    IssueDraft draft = MakeBasicCreateDraft();
+    draft.StagedAttachments.push_back(StagedDraftFile(id, "a.png"));
+    OfflineQueueService svc(deps);
+    {
+        const IssueCreateResult result = RunLive(deps, svc, draft);
+        REQUIRE_FALSE(result.Ok);
+        CHECK(deps.Staged.count(id) == 1u); // while the create was in flight
+        otherRowDone();
+        CHECK(deps.Staged.count(id) == 1u); // failed, not queued yet
+        REQUIRE(svc.QueueCreateOffline(draft) > 0);
+    }
+    otherRowDone();
+    CHECK(deps.Staged.count(id) == 1u); // the queued row names it now
+    for (const PendingCreate& row : deps.CacheImpl->LoadPendingCreates()) {
+        deps.CacheImpl->DeletePendingCreate(row.Id);
+    }
+    otherRowDone();
+    CHECK(deps.Staged.count(id) == 0u); // nothing uses it any more: no lease was left behind
 }
 
 TEST_CASE("OfflineQueueServiceRuntime: a live create holds its files once the active Jira site changed") {
