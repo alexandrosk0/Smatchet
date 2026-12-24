@@ -23,8 +23,8 @@
 #
 # Pending sites: a site that cannot have a marker yet is listed in PENDING below with the text its line holds and
 # the follow-up it waits on. It prints a WARN and does not fail. In that file every line with the same text is
-# pending; another kind of drag source still fails. `--strict` makes every WARN a failure; the follow-up flips it on
-# when the last pending site is marked.
+# pending; another kind of drag source still fails. `--strict` makes every WARN a failure. The list is empty now,
+# and tests/bats runs the real tree with `--strict`.
 #
 # Modes:
 #   (no args) | --check   check the repo (or $DRAG_KBD_ROOT, a git work tree).
@@ -50,8 +50,7 @@ DEVIATION_RE='SMATCHET_DEVIATION\(rule=drag-without-command;[^)]*reason='
 ID_RE='^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$'
 
 # "<path>|<text on the source line>|<what waits>". Overridable for the selftest.
-DEFAULT_PENDING='Source/Core/src/Ui/SmatchetViewsDashboardUi_widgets.cpp|BeginDragDropSource(|views-dashboard row reorder: rebind Alt+Up/Down to ui.list.* (shared-dropdown-recents lock)
-Source/Core/src/Ui/MarkdownPreviewRender.cpp|ImGuiTableFlags_Resizable|Markdown table columns: a cell cannot take the keyboard (debt/2026-12-24-markdown-table-column-keys.md)'
+DEFAULT_PENDING=''
 
 pending_reason() { # <path> <source-line-text>  -> prints the reason when that site is pending
     local want="$1" text="$2" line rest

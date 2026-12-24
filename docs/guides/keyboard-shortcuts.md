@@ -159,7 +159,6 @@ to one of them is flagged. A key listed under a window acts only while that wind
 | Preferences | `Enter` | Test the connection, or go to the first search result |
 | Preferences | `Esc` | Clear the settings search |
 | Views dashboard | `Up` / `Down` / `Enter` | Pick a view in the search box and open it |
-| Views dashboard | `Alt+Up` / `Alt+Down` | Move the focused row |
 | Scripts & Actions | `Ctrl+Enter` / `F5` | Run the open script |
 | Scripts & Actions | `Ctrl+Space` | Open the suggestion list |
 | Annotate | `Ctrl+Enter` | Process the callstack |
@@ -556,7 +555,7 @@ is a `Tab` or a click away. **Add site** does nothing for the first quarter seco
 
 Almost every drag has a command you can bind, so these do not need the mouse:
 
-- **Lists and splitters** (`ui.list.*`, `ui.splitter.*`): they act only on the list or divider in the window that has the keyboard. With none focused, the key does nothing. They still run while a dialog is open, because the lists and dividers they serve sit inside dialogs. So far: the Customize Toolbar button list (select a row with `Space` or `Enter`, then `Alt+Up`, `Alt+Down` or `Delete`), and the divider in the long-text editor's Split view, the MCP panel and the Scripts window. The Up, Down and Delete buttons in the toolbar editor name the command in their tooltips, so a rebind never leaves a stale hint.
+- **Lists and splitters** (`ui.list.*`, `ui.splitter.*`): they act only on the list or divider in the window that has the keyboard. With none focused, the key does nothing. They still run while a dialog is open, because the lists and dividers they serve sit inside dialogs. So far: the Customize Toolbar button list (select a row with `Space` or `Enter`, then `Alt+Up`, `Alt+Down` or `Delete`), the grid's sort rules, the rows of the Views dashboard's **Columns** and **Sort** tabs (`Alt+Up`, `Alt+Down`), and the divider in the long-text editor's Split view, the MCP panel and the Scripts window. The Up, Down and Delete buttons in the toolbar editor name the command in their tooltips, so a rebind never leaves a stale hint.
 - **Table columns** (`ui.table.*`): in a read-only table (audit log, performance, offline queue, Annotate, import preview, left-view history), move the keyboard to a column's header or cell, then press the key. In a row, that is the first column in view. On the last column of a table that fills its width, the divider on its left moves. The new width is kept like a dragged one. Tables inside comments and descriptions have no keyboard resize. The ticket grid has its own keys (`grid.column.*`).
 - **Panels** (`view.panel.grow`, `view.panel.shrink`): resize the bottom panel or a side bar by two text lines per press. They take a `panel` argument, `focused` (the default: the panel holding the focused window), `bottom`, `primary` or `secondary`, so a binding can name one. The size is clamped and saved like a splitter drag.
 - **Date pickers**: the popup opens with the keyboard on the chosen day. `PageUp` / `PageDown` move a month (with `Shift`, a year), `Home` / `End` go to the first / last day, `T` goes to today, and the arrows move between days. `Enter` picks the focused day, and `Ctrl+Enter` applies in the full picker. The **Today**, **Tomorrow** and **In a week** buttons set the day at once.
