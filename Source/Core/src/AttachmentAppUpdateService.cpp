@@ -21,6 +21,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "AttachmentOpenPolicyPure.h"
 #include "AttachmentUncachedStore.h"
 #include "AttachmentMimeUtils.h"
 #include "CacheBackendKeyPure.h"
@@ -217,7 +218,62 @@ bool IsUpdateUnsignedOverrideSet() {
         ToLowerAsciiCopy(TrimCopyAsciiWhitespace(smatchet::env::ReadVar("SMATCHET_UPDATE_ALLOW_UNSIGNED")));
     return value == "1" || value == "true" || value == "yes";
 }
+
+// Mark-of-the-Web: the `Zone.Identifier` alternate data stream a browser writes beside a download.
+// With it, Windows SmartScreen, the "this file came from another computer" prompt and Office Protected
+// View apply to the attachment exactly as if the user had downloaded it in a browser; without it a file
+// Smatchet wrote looks locally created and none of them fire. False when the stream could not be
+// written (a FAT or network volume has no data streams), and the caller then opens nothing directly.
+bool MarkDownloadedFromInternet(const std::wstring& widePath) {
+    const std::wstring streamPath = widePath + L":Zone.Identifier";
+    // C-ABI handle
+    const HANDLE stream = CreateFileW(streamPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
+                                      FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (stream == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    static const char kInternetZone[] = "[ZoneTransfer]\r\nZoneId=3\r\n";
+    const DWORD length = static_cast<DWORD>(sizeof(kInternetZone) - 1);
+    DWORD written = 0;
+    const BOOL wrote = WriteFile(stream, kInternetZone, length, &written, nullptr);
+    CloseHandle(stream);
+    return wrote != FALSE && written == length;
+}
 #endif
+
+// What "open" may do with the downloaded copy at `filePath`. The allow-list decides
+// (AttachmentOpenPolicyPure.h); on Windows a copy that cannot be marked as downloaded is never opened
+// directly either, because the OS warnings the mark switches on are part of what makes opening safe.
+smatchet::attachments::AttachmentOpenVerdict DecideAttachmentOpen(const std::string& filePath) {
+    smatchet::attachments::AttachmentOpenVerdict verdict = smatchet::attachments::ClassifyAttachmentForOpen(filePath);
+#if defined(_WIN32)
+    if (!MarkDownloadedFromInternet(smatchet::fileio::Utf8ToWide(filePath))) {
+        LOG_WARN("DecideAttachmentOpen: could not mark the download with its origin zone; showing it in its folder.");
+        verdict = smatchet::attachments::AttachmentOpenVerdict::RevealInFolder;
+    }
+#endif
+    return verdict;
+}
+
+// Show the folder that holds a downloaded attachment in the file manager. Opens a directory, never the
+// attachment: the user decides what to do with the file, with the operating system's own prompts.
+bool RevealAttachmentFolder(const std::string& filePath) {
+    const std::string folder = smatchet::attachments::AttachmentContainingFolder(filePath);
+    if (folder.empty()) {
+        return false;
+    }
+#if defined(_WIN32)
+    const std::wstring wideFolder = smatchet::fileio::Utf8ToWide(folder);
+    // "explore" is a folder-only verb: it cannot run a file even if the path were not a directory.
+    const HINSTANCE shellResult =
+        ShellExecuteW(nullptr, L"explore", wideFolder.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    return reinterpret_cast<intptr_t>(shellResult) > 32;
+#elif defined(__APPLE__)
+    return smatchet::system_opener::Launch("open", folder);
+#else
+    return smatchet::system_opener::Launch("xdg-open", folder);
+#endif
+}
 } // namespace
 
 AttachmentAppUpdateService::AttachmentAppUpdateService(IAttachmentAppUpdateDeps& deps) : deps_(deps) {}
@@ -322,6 +378,14 @@ void AttachmentAppUpdateService::OpenAttachment(const std::string& url, const st
     const std::string& outFilePath = downloaded.value().FilePath;
     const std::string& outMime = downloaded.value().Mime;
     if (deps_.Host().AttachmentViewer) {
+        // The host viewer hands the file to the OS open verb, so the same type gate applies.
+        if (DecideAttachmentOpen(outFilePath) != smatchet::attachments::AttachmentOpenVerdict::OpenInViewer) {
+            LOG_INFO("OpenAttachment: not a display-only file type; showing it in its folder.");
+            if (!RevealAttachmentFolder(outFilePath)) {
+                LOG_WARN("OpenAttachment: could not show the attachment folder.");
+            }
+            return;
+        }
         LOG_INFO("OpenAttachment: dispatching to host attachment viewer.");
         deps_.Host().AttachmentViewer(outFilePath, outMime, filename);
         return;
@@ -341,7 +405,7 @@ void AttachmentAppUpdateService::OpenAttachment(const std::string& url, const st
 
 bool AttachmentAppUpdateService::OpenAttachmentInSystemViewer(const std::string& url, const std::string& filename,
                                                               const std::string& mimeType, std::string* outError,
-                                                              bool* outFellBackToUrl) {
+                                                              bool* outFellBackToUrl, bool* outRevealedInFolder) {
     const auto setError = [outError](const std::string& message) {
         if (outError != nullptr) {
             *outError = message;
@@ -350,6 +414,9 @@ bool AttachmentAppUpdateService::OpenAttachmentInSystemViewer(const std::string&
     if (outFellBackToUrl != nullptr) {
         *outFellBackToUrl = false;
     }
+    if (outRevealedInFolder != nullptr) {
+        *outRevealedInFolder = false;
+    }
     if (url.empty()) {
         setError("Attachment has no URL.");
         return false;
@@ -357,14 +424,31 @@ bool AttachmentAppUpdateService::OpenAttachmentInSystemViewer(const std::string&
     Result<smatchet::attachments::LocalAttachment> downloaded = ResolveLocalAttachment(url, filename, mimeType);
     if (!downloaded.has_value()) {
         LOG_WARN("OpenAttachmentInSystemViewer: %s; falling back to URL open.", downloaded.error().c_str());
-        setError(downloaded.error());
+        const bool openedUrl = deps_.OpenUrl(url);
         if (outFellBackToUrl != nullptr) {
-            *outFellBackToUrl = true;
+            *outFellBackToUrl = openedUrl;
         }
-        deps_.OpenUrl(url);
+        setError(openedUrl ? downloaded.error()
+                           : SmatchetLocalization::Format(
+                                 "attachment.open.download_failed",
+                                 "The download failed (%s), and the link could not be opened in your browser either.",
+                                 downloaded.error().c_str()));
         return false;
     }
     const std::string& outFilePath = downloaded.value().FilePath;
+    // Only a display-only type reaches the open verb below; anything else is shown, not run.
+    if (DecideAttachmentOpen(outFilePath) != smatchet::attachments::AttachmentOpenVerdict::OpenInViewer) {
+        const bool revealed = RevealAttachmentFolder(outFilePath);
+        if (outRevealedInFolder != nullptr) {
+            *outRevealedInFolder = revealed;
+        }
+        if (!revealed) {
+            LOG_ERROR("OpenAttachmentInSystemViewer: could not show the folder for path=%s",
+                      TruncateForLog(outFilePath, 300).c_str());
+            setError("The file downloaded but its folder could not be shown.");
+        }
+        return revealed;
+    }
     bool launchOk = false;
 #if defined(_WIN32)
     // Wide API: the cache stores the file under its real (UTF-8) name, which an ANSI call would mangle

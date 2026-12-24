@@ -210,7 +210,7 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     // struct read + the const OpenUrl / RequestAppQuit forwards the attachment + installer paths use, and
     // the offline check the attachment cache consults.
     const HostCallbacks& Host() const override;
-    void OpenUrl(const std::string& url) const override;
+    bool OpenUrl(const std::string& url) const override;
     void RequestAppQuit() const override;
     bool IsTrackerOffline() const override;
 

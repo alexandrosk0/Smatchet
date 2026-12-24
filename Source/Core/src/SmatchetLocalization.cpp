@@ -1836,9 +1836,15 @@ const TranslationEntry kEntries[] = {
     {"toast.attachment.open", "Open attachment", u8"Ouvrir la pièce jointe"},
     {"attachment.open.url_fallback", "Download failed (%s) - opened \"%s\" in your browser instead.",
      u8"Téléchargement échoué (%s) - « %s » a été ouvert dans votre navigateur à la place."},
-    {"attachment.open.launch_failed", "Downloaded \"%s\" but couldn't open it: %s",
-     u8"« %s » a été téléchargé mais n'a pas pu être ouvert : %s"},
+    {"attachment.open.failed", "Couldn't open \"%s\": %s", u8"Impossible d'ouvrir « %s » : %s"},
+    {"attachment.open.revealed",
+     "\"%s\" is not a type Smatchet opens directly, so its folder is shown instead. Check the file before you run it.",
+     u8"« %s » n'est pas un type que Smatchet ouvre directement : son dossier est affiché à la place. "
+     u8"Vérifiez le fichier avant de l'exécuter."},
     {"attachment.open.downloading", "Downloading \"%s\"...", u8"Téléchargement de « %s »..."},
+    {"attachment.open.download_failed",
+     "The download failed (%s), and the link could not be opened in your browser either.",
+     u8"Le téléchargement a échoué (%s) et le lien n'a pas pu être ouvert dans votre navigateur non plus."},
     {"bugreport.preview_stale",
      "The preview is out of date - description changes since it was built won't be sent. Edit the preview "
      "(or reopen it) to include them.",

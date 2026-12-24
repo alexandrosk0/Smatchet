@@ -27,6 +27,8 @@ class FakeAttachmentAppUpdateDeps : public IAttachmentAppUpdateDeps {
     /// Recorded side effects.
     std::vector<std::string> OpenUrlCalls;
     int RequestAppQuitCalls = 0;
+    /// What OpenUrl reports: whether the launch started.
+    bool OpenUrlStarts = true;
     /// Scripted connectivity: what IsTrackerOffline reports.
     bool OfflineImpl = false;
 
@@ -34,9 +36,10 @@ class FakeAttachmentAppUpdateDeps : public IAttachmentAppUpdateDeps {
 
     const HostCallbacks& Host() const override { return HostImpl; }
 
-    void OpenUrl(const std::string& url) const override {
+    bool OpenUrl(const std::string& url) const override {
         // const interface method, mutable recorder — mirror the production adapter's const forwards.
         const_cast<FakeAttachmentAppUpdateDeps*>(this)->OpenUrlCalls.push_back(url);
+        return OpenUrlStarts;
     }
 
     void RequestAppQuit() const override { const_cast<FakeAttachmentAppUpdateDeps*>(this)->RequestAppQuitCalls++; }

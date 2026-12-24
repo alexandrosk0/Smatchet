@@ -596,6 +596,10 @@ class AppController : public IAppThreading,
     /** Opens a URL using the handler if set; otherwise falls back to default browser. */
     void OpenUrl(const std::string& url) const override;
 
+    /** The same; true when the launch was started or the URL was handed to the handler. A worker needs the answer:
+     *  the "Link not opened" toast is shown only for a call on the UI thread. */
+    bool TryOpenUrl(const std::string& url) const;
+
     /**
      * Optional host callback to hide the embedded overlay (e.g. Unreal plugin toggles Slate visibility).
      * Set by SmatchetImGuiHost; no-op when unset (standalone / tests).
@@ -681,7 +685,8 @@ class AppController : public IAppThreading,
      *  header for the outcome contract. Blocking network I/O. */
     // SMATCHET_DEVIATION(rule=duplication; reason=forwarder mirrors service header; owner=ui; revisit=2027-04-15)
     bool OpenAttachmentInSystemViewer(const std::string& url, const std::string& filename, const std::string& mimeType,
-                                      std::string* outError = nullptr, bool* outFellBackToUrl = nullptr);
+                                      std::string* outError = nullptr, bool* outFellBackToUrl = nullptr,
+                                      bool* outRevealedInFolder = nullptr);
     bool DownloadAttachmentForPreview(const std::string& url, const std::string& filename, const std::string& mimeType,
                                       std::string* outError) override; // default (=nullptr) lives on IAppAttachments
 

@@ -49,11 +49,16 @@ class AttachmentAppUpdateService {
     void OpenAttachment(const std::string& url, const std::string& filename, const std::string& mimeType);
 
     /// Fetch a local copy (ResolveLocalAttachment) then open it in the OS default app (matches the Unreal attachment
-    /// viewer). Download failure falls back to OpenUrl (reported via *outFellBackToUrl so the UI
-    /// can say so — P2-H8). Returns true only when the local viewer launch succeeded; failure
-    /// detail lands in *outError when provided.
+    /// viewer). Download failure falls back to OpenUrl (reported via *outFellBackToUrl when that started, so the UI
+    /// can say so — P2-H8). Only a display-only file type is handed to the OS open verb
+    /// (AttachmentOpenPolicyPure.h): the name and bytes are another person's, and the open verb runs
+    /// whatever the extension maps to. Any other type is shown in its folder and nothing is launched,
+    /// reported via *outRevealedInFolder. On Windows the copy is first marked as downloaded from the
+    /// Internet, so SmartScreen and Office Protected View apply to it. Returns true when the viewer was
+    /// launched or the folder was shown; failure detail lands in *outError when provided.
     bool OpenAttachmentInSystemViewer(const std::string& url, const std::string& filename, const std::string& mimeType,
-                                      std::string* outError = nullptr, bool* outFellBackToUrl = nullptr);
+                                      std::string* outError = nullptr, bool* outFellBackToUrl = nullptr,
+                                      bool* outRevealedInFolder = nullptr);
 
     /// Fetch a local copy of a supported image attachment and hand it to the in-app preview handler.
     /// Returns false (with an optional reason via outError) when no preview handler is set, the mime

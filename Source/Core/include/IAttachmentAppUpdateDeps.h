@@ -36,8 +36,9 @@ class IAttachmentAppUpdateDeps {
     virtual const HostCallbacks& Host() const = 0;
 
     /// URL-open fallback (scheme-allowlisted in the AppController body the adapter forwards to). Used
-    /// when no attachment handler path applies, or as the failure fallback after a failed download.
-    virtual void OpenUrl(const std::string& url) const = 0;
+    /// when no attachment handler path applies, or as the failure fallback after a failed download. True when
+    /// the launch was started (or the URL was handed to the host's opener).
+    virtual bool OpenUrl(const std::string& url) const = 0;
 
     /// Request the host quit the app — invoked after a downloaded installer launches successfully so
     /// the running instance exits before the installer replaces it. No-op when the host set no quit

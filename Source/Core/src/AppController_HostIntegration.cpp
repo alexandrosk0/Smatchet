@@ -58,20 +58,23 @@ void AppController::RequestAppQuit() const {
 
 void AppController::SetRuntimePluginHost(PluginHost* host) { runtimePluginHost_ = host; }
 
-void AppController::OpenUrl(const std::string& url) const {
+void AppController::OpenUrl(const std::string& url) const { TryOpenUrl(url); }
+
+bool AppController::TryOpenUrl(const std::string& url) const {
     if (url.empty()) {
-        return;
+        return false;
     }
     // The shared policy (ExternalUrlPolicyPure.h) allows only http(s) and mailto, parsed strictly; a refusal is
     // logged and toasted there. The host handler, when set, receives only URLs that passed it.
     if (hostCallbacks_.OpenUrl) {
         std::string launchUrl;
-        if (ExternalUrlOpen::PrepareOrNotify(url, "AppController::OpenUrl", launchUrl)) {
-            hostCallbacks_.OpenUrl(launchUrl);
+        if (!ExternalUrlOpen::PrepareOrNotify(url, "AppController::OpenUrl", launchUrl)) {
+            return false;
         }
-        return;
+        hostCallbacks_.OpenUrl(launchUrl);
+        return true;
     }
-    ExternalUrlOpen::Open(url, "AppController::OpenUrl");
+    return ExternalUrlOpen::Open(url, "AppController::OpenUrl");
 }
 
 // AddAutomationLogSink / ClearAutomationLogSinks moved to LuaAutomationHost in Phase 1A of

@@ -261,3 +261,21 @@ TEST_CASE("an attachment URL whose host is ambiguous is refused before anything 
     CheckAttachmentHost("https://evil.example\t.acme.atlassian.net/a.png", kHostRefused);
     CheckAttachmentHost("https://evil.example .acme.atlassian.net/a.png", kHostRefused);
 }
+
+TEST_CASE("a failed download says it was opened in the browser only when the browser was started (#2897)") {
+    smatchet_tests::TestEnvGuard env;
+    FakeAttachmentAppUpdateDeps deps;
+    AttachmentAppUpdateService svc(deps);
+    const std::string url = "https://elsewhere.example/a.png"; // refused before any request is made
+    std::string error;
+    bool fellBackToUrl = false;
+    CHECK_FALSE(svc.OpenAttachmentInSystemViewer(url, "a.png", "image/png", &error, &fellBackToUrl));
+    CHECK(fellBackToUrl);
+    CHECK(deps.OpenUrlCalls.size() == 1);
+
+    deps.OpenUrlStarts = false;
+    CHECK_FALSE(svc.OpenAttachmentInSystemViewer(url, "a.png", "image/png", &error, &fellBackToUrl));
+    CHECK_FALSE(fellBackToUrl);
+    CHECK(deps.OpenUrlCalls.size() == 2);
+    CHECK(error.find("browser") != std::string::npos);
+}

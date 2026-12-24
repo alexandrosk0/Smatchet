@@ -533,7 +533,7 @@ void GridContextDepsAdapter::RestartReplayTimers(std::chrono::steady_clock::time
 // (scheme-allowlist + null-handler guard live inside them).
 const HostCallbacks& GridContextDepsAdapter::Host() const { return app_.hostCallbacks_; }
 
-void GridContextDepsAdapter::OpenUrl(const std::string& url) const { app_.OpenUrl(url); }
+bool GridContextDepsAdapter::OpenUrl(const std::string& url) const { return app_.TryOpenUrl(url); }
 
 void GridContextDepsAdapter::RequestAppQuit() const { app_.RequestAppQuit(); }
 
