@@ -59,13 +59,10 @@ class ConnectivityMonitorService {
         lastTicketSyncWarningTransient_ = false;
     }
 
-    /// UI thread only: probe on the next tick instead of waiting out the interval (a live request
+    /// Any thread: probe on the next tick instead of waiting out the interval (a live request
     /// just failed at the transport level, or a test brought the network back). Goes through even
     /// while the app is background-idle.
-    void RequestProbeNow() {
-        nextProbeAt_ = std::chrono::steady_clock::now();
-        probeRequested_ = true;
-    }
+    void RequestProbeNow() { probeAsked_ = true; }
 
     /// One consolidated banner for field-catalog error/warning, ticket-list cache warning, and an
     /// optional session note (e.g. Views dashboard users-fetch warning). Pure given the catalog /
@@ -145,6 +142,8 @@ class ConnectivityMonitorService {
     bool pausedForIdle_ = false;
     /// An explicit probe request pending; bypasses the background-idle gate once.
     bool probeRequested_ = false;
+    /// RequestProbeNow was called; the next tick with no probe in flight turns it into probeRequested_.
+    std::atomic<bool> probeAsked_{false};
     std::future<TrackerReachabilityProbeResult> probeFuture_;
     std::atomic<TrackerConnectivityState> lastState_{TrackerConnectivityState::Unknown};
     std::string lastDiagnostic_;

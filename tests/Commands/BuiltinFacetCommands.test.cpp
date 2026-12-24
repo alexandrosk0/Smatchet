@@ -213,6 +213,8 @@ struct FakeOfflineQueue : IAppOfflineQueue {
     std::vector<std::int64_t> DeletedCreateIds;
     std::vector<std::int64_t> DeletedEditIds;
 
+    int ProbeRequests = 0;
+    void RequestTrackerProbeNow() override { ++ProbeRequests; }
     void TickOfflineCreates() override { ++CreateTicks; }
     void TickOfflineFieldEdits() override { ++EditTicks; }
     std::size_t GetPendingCreateCount() const override { return 1; }
@@ -1011,6 +1013,7 @@ TEST_CASE("offline.* — queue projections, replay ticks, dead-letter prune pass
         REQUIRE(r.Ok);
         CHECK(q.CreateTicks == 1);
         CHECK(q.EditTicks == 1);
+        CHECK(q.ProbeRequests == 1);
     }
     {
         const CommandResult r = reg.Dispatch("offline.prune_dead", {}, AutomationCtx(/*confirmed*/ true));

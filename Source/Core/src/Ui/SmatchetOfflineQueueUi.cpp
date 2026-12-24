@@ -9,6 +9,7 @@
 #include "Json/BoundedJsonParse.h"
 #include "MarkdownConvert.h"
 #include "MarkdownPreviewRender.h"
+#include "OfflineFirstPure.h"
 #include "TrackerHttpUtils.h"
 #include "SmatchetHelpMarker.h"
 #include "SmatchetLocalization.h"
@@ -877,6 +878,10 @@ static void DrawOfflineQueueToolbar(OfflineDrawCtx& ctx) {
         ctx.d.offlineQueuePanelStatusHasClearDeadline = false;
         // Restarts every queue's replay timer first, so a retry works while an outage pushed them out.
         ctx.app.RetryOfflineQueuesNow();
+        // Nothing is sent while the tracker is known to be down: ask at once whether it is back.
+        if (smatchet::offline::IsOfflineState(ctx.app.GetLastTrackerConnectivityState())) {
+            ctx.app.RequestTrackerProbeNow();
+        }
     }
     ImGui::SameLine();
     if (ImGui::Button("Clear failed rows##unifiedoff")) {

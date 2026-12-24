@@ -472,3 +472,21 @@ TEST_CASE("Issue create (#2871): the read-back is skipped once the settings name
     REQUIRE(cache->TryGetTicket(eng, "ENG-9", row));
     CHECK((row.GetFieldValue("summary") == "from the read-back") == (rereads == 1));
 }
+
+TEST_CASE("the offline queue waits only while the tracker is known to be down (#2977)") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    AppController app;
+    StartOnFirstSite(app);
+    GridContextDepsAdapter adapter(app);
+    const IOfflineQueueDeps& queueDeps = adapter;
+    using State = ITicketSyncDeps::ConnectivityState;
+    const auto waitsIn = [&](State state) {
+        adapter.SetLastTrackerConnectivityState(state);
+        return queueDeps.IsTrackerKnownDown();
+    };
+    CHECK(waitsIn(State::TransportDown));
+    CHECK(waitsIn(State::ServiceUnavailable));
+    CHECK_FALSE(waitsIn(State::Unknown));
+    CHECK_FALSE(waitsIn(State::AuthenticatedReachable));
+    CHECK_FALSE(waitsIn(State::ReachableAuthOrConfigError));
+}

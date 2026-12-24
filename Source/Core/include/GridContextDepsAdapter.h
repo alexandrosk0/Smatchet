@@ -127,6 +127,8 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     /// False until the controller has restored the owned id sets saved before the restart (RP-4).
     bool StaleDeleteRetentionReady() const override;
     /// Records THIS pane's kept ids under (cache backend key, pane id) so a sibling pane's sweep
+    bool IsTrackerKnownDown() const override;
+    void RequestConnectivityProbe() override;
     /// can subtract them even after the hidden-pane LRU has evicted this context's rows.
     void PublishOwnedTicketIds(const std::vector<std::string>& ids) override;
     void PublishViewListedIds(const std::vector<std::string>& ids) override;

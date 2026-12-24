@@ -18,6 +18,7 @@
 #include "LocalCacheManager.h"
 #include "Logger.h"
 #include "NetworkUsageTracker.h"
+#include "OfflineFirstPure.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetToast.h"
 
@@ -248,6 +249,12 @@ void GridContextDepsAdapter::SetCacheBackendKey(const std::string& key) { ctx().
 std::vector<std::string> GridContextDepsAdapter::TicketIdsRetainedByOtherContexts() const {
     return app_.CollectTicketIdsRetainedByOtherContexts(ctx());
 }
+
+bool GridContextDepsAdapter::IsTrackerKnownDown() const {
+    return smatchet::offline::IsOfflineState(app_.GetLastTrackerConnectivityState());
+}
+
+void GridContextDepsAdapter::RequestConnectivityProbe() { app_.RequestTrackerProbeNow(); }
 
 bool GridContextDepsAdapter::StaleDeleteRetentionReady() const {
     if (app_.PaneOwnedStaleDeleteReady_()) {

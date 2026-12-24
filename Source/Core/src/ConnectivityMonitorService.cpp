@@ -3,6 +3,7 @@
 #include "AppActivity.h"
 #include "CatalogOfflinePolicyPure.h"
 #include "ConnectivityProbeSchedule.h"
+#include "OfflineFirstPure.h"
 #include "IConnectivityDeps.h"
 
 #include <algorithm>
@@ -92,6 +93,7 @@ void ConnectivityMonitorService::ApplyTrackerConnectivityProbeResult(const std::
     lastState_ = next;
     // A fresh result answers any request that arrived while this probe was in flight.
     probeRequested_ = false;
+    probeAsked_ = false;
     lastDiagnostic_ = r.Diagnostic;
 
     if (prev != next) {
@@ -175,8 +177,9 @@ void ConnectivityMonitorService::TickTrackerConnectivityMonitor(const TrackerCon
 
     // Unfocused with no input for a while: nobody is looking, so no scheduled probe goes out. The
     // deadline keeps elapsing, so the first active frame probes immediately. An explicit request
-    // (a live request just failed at the transport level) still goes through.
-    const bool idle = smatchet::activity::IsBackgroundIdle(now);
+    // (a live request just failed at the transport level) still goes through. While the tracker is down the
+    // backed-off probes go on: queued offline work is sent only once a probe finds it back (#2977).
+    const bool idle = smatchet::activity::IsBackgroundIdle(now) && !smatchet::offline::IsOfflineState(GetLastState());
     if (idle != pausedForIdle_) {
         pausedForIdle_ = idle;
         if (idle) {
@@ -184,6 +187,10 @@ void ConnectivityMonitorService::TickTrackerConnectivityMonitor(const TrackerCon
         } else {
             LOG_INFO("ConnectivityMonitor: app active again; resuming tracker probes.");
         }
+    }
+    if (probeAsked_.exchange(false)) {
+        nextProbeAt_ = now;
+        probeRequested_ = true;
     }
     if ((idle && !probeRequested_) || now < nextProbeAt_) {
         return;

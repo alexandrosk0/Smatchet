@@ -74,6 +74,8 @@ void RegisterOfflineCommands(CommandRegistry& reg, IAppOfflineQueue& app) {
                                                     {{"pendingCreates", static_cast<int>(createCount)},
                                                      {"pendingFieldEdits", static_cast<int>(editCount)}}}});
                 }
+                // Nothing is sent to a tracker known to be down: ask at once whether it is back.
+                app.RequestTrackerProbeNow();
                 app.TickOfflineCreates();
                 app.TickOfflineFieldEdits();
                 return CommandResult::Success({{"triggered", true}});

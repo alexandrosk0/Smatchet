@@ -952,7 +952,7 @@ void OfflineQueueService::TickOfflineFieldEdits() {
     const LatchedReplayBackend latched = deps_.LatchReplayBackend();
     const std::string& backendKey = latched.CacheKey;
     // Asked for the latched site: a separate read could clear one site and send to another.
-    if (IsReplayPaused(backendKey)) {
+    if (deps_.IsTrackerKnownDown() || IsReplayPaused(backendKey)) {
         return;
     }
     // Capture-then-check token (issue #1081), re-checked before the post-replay RefreshLocalData below, so a replay
@@ -1130,6 +1130,9 @@ OfflineQueueService::EvaluateFieldEditConflict(const PendingFieldEditRecord& row
     // while the failure is transient, then asks the user, like a based edit.
     if (!fetchOk || freshTickets.empty()) {
         const bool transient = fetchOk ? true : fetchErrTransient;
+        if (fetchErrTransient) {
+            deps_.RequestConnectivityProbe(); // in an outage a based edit fails here, before its write is tried
+        }
         if (transient && !OfflineQueueReplayPolicy::ShouldArchive(row.Attempts + 1)) {
             // Transient + below cap: retry next tick (caller bumps attempts). Never a silent replay.
             LOG_INFO("TickOfflineFieldEdits: re-fetch unavailable (transient) issue=%s field=%s — retry next tick",
@@ -1382,6 +1385,7 @@ void OfflineQueueService::HandleFieldEditUpdateFailure(const PendingFieldEditRec
     // retryability directly; the Detail text is only for messages/audit.
     const std::string& err = updateErr.Detail;
     if (updateErr.IsRetryable()) {
+        deps_.RequestConnectivityProbe();
         const int nextAttempts = row.Attempts + 1;
         if (OfflineQueueReplayPolicy::ShouldArchive(nextAttempts)) {
             const std::string terminal =
@@ -1614,6 +1618,7 @@ void OfflineQueueService::FinishReplayedCreate(const PendingCreate& pc, ISyncCac
 
 void OfflineQueueService::RecordFailedCreate(const PendingCreate& pc, ISyncCache& cache,
                                              const IssueCreateResult& result, CreateReplayTally& tally) {
+    deps_.RequestConnectivityProbe();
     const int kMaxReplayAttempts = OfflineQueueReplayPolicy::kMaxReplayAttempts;
     const int nextAttempts = pc.Attempts + 1;
     // A create that may have been applied (its response lost) is never resent blind: it goes to the
@@ -1753,7 +1758,7 @@ void OfflineQueueService::TickOfflineCreates() {
     const LatchedReplayBackend latched = deps_.LatchReplayBackend();
     const std::string& capturedBackendKey = latched.CacheKey;
     // Asked for the latched site: a separate read could clear one site and send to another.
-    if (IsReplayPaused(capturedBackendKey)) {
+    if (deps_.IsTrackerKnownDown() || IsReplayPaused(capturedBackendKey)) {
         return;
     }
     const std::uint64_t capturedGeneration = latched.Generation;

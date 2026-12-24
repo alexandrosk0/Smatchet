@@ -251,6 +251,98 @@ TEST_CASE("OfflineQueueServiceRuntime: queued writes wait while the stored token
     CHECK(deps.CacheImpl->LoadPendingActions().empty());
 }
 
+// #2977: an outage longer than the replay hold used to run the passes against the unreachable tracker, so each row
+// used up its attempts and was set aside; nothing went out when the tracker came back.
+TEST_CASE("OfflineQueueServiceRuntime: a long outage uses up no attempt, and recovery sends everything (#2977)" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    PrimeCreatePipelineHappy(deps);
+    deps.BackendImpl->EnableCollaboration(true);
+    OfflineQueueService svc(deps);
+    PendingActionQueueService actions(deps);
+    REQUIRE(svc.QueueCreateOffline(MakeBasicCreateDraft()) > 0);
+    std::string err;
+    REQUIRE(svc.QueueFieldEditOffline("PROJ-1", "summary", nlohmann::json{{"summary", "v"}}.dump(), err,
+                                      std::string()) > 0);
+    REQUIRE(deps.CacheImpl->EnqueuePendingAction("Jira", PendingActionKindWire(PendingActionKind::CommentAdd), "PROJ-1",
+                                                 smatchet::pendingaction::BuildCommentActionPayload("hi", 1700000000),
+                                                 PendingActionState::kPending) > 0);
+    const auto tickAll = [&]() {
+        const auto now = std::chrono::steady_clock::now();
+        svc.RestartReplayTimersNow(now); // the hold ran out between two probes
+        svc.TickOfflineCreates();
+        svc.TickOfflineFieldEdits();
+        actions.RestartReplayTimersNow(now);
+        actions.RequestSnapshotRefresh();
+        actions.Tick();
+    };
+    deps.TrackerKnownDownImpl = true;
+    for (int pass = 0; pass < 8; ++pass) { // more passes than a row has attempts
+        tickAll();
+    }
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 0u);
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 0u);
+    CHECK(deps.BackendImpl->AddCommentCalls().empty());
+    CHECK(svc.GetPendingCreateCount() == 1u);
+    CHECK(svc.GetDeadPendingCreateCount() == 0u);
+    const std::vector<PendingFieldEditRecord> edits = deps.CacheImpl->LoadPendingFieldEdits();
+    REQUIRE(edits.size() == 1u);
+    CHECK(edits[0].Attempts == 0);
+
+    deps.BackendImpl->EnqueueCreateIssueSuccess("PROJ-42");
+    deps.BackendImpl->EnqueueUpdateIssueFieldsSuccess();
+    deps.TrackerKnownDownImpl = false;
+    tickAll();
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 1u);
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 1u);
+    CHECK(deps.BackendImpl->AddCommentCalls().size() == 1u);
+    CHECK(svc.GetPendingCreateCount() == 0u);
+    CHECK(deps.CacheImpl->LoadPendingFieldEdits().empty());
+    CHECK(deps.CacheImpl->LoadPendingActions().empty());
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a replay that cannot reach the tracker asks for a probe at once (#2977)" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    PrimeCreatePipelineHappy(deps);
+    deps.BackendImpl->EnableCollaboration(true);
+    std::string err;
+    SUBCASE("a create") {
+        OfflineQueueService svc(deps);
+        deps.BackendImpl->EnqueueCreateIssueFailure(TrackerErrorTransport("connect timeout"));
+        REQUIRE(svc.QueueCreateOffline(MakeBasicCreateDraft()) > 0);
+        svc.TickOfflineCreates();
+    }
+    SUBCASE("a field edit") {
+        OfflineQueueService svc(deps);
+        deps.BackendImpl->EnqueueUpdateIssueFieldsError(TrackerErrorTransport("connect timeout"));
+        REQUIRE(svc.QueueFieldEditOffline("PROJ-1", "summary", nlohmann::json{{"summary", "v"}}.dump(), err,
+                                          std::string()) > 0);
+        svc.TickOfflineFieldEdits();
+    }
+    SUBCASE("a field edit that is first checked against the tracker") {
+        OfflineQueueService svc(deps);
+        deps.BackendImpl->SetFetchIssuesForKeysError(TrackerErrorTransport("connect timeout"));
+        REQUIRE(svc.QueueFieldEditOffline("PROJ-1", "summary", nlohmann::json{{"summary", "v"}}.dump(), err,
+                                          std::string(), "old", /*hasOriginalValue=*/true) > 0);
+        svc.TickOfflineFieldEdits();
+        CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 0u);
+    }
+    SUBCASE("a comment") {
+        PendingActionQueueService actions(deps);
+        deps.BackendImpl->EnqueueAddCommentResult(TrackerErrorTransport("connect timeout"));
+        REQUIRE(
+            deps.CacheImpl->EnqueuePendingAction("Jira", PendingActionKindWire(PendingActionKind::CommentAdd), "PROJ-1",
+                                                 smatchet::pendingaction::BuildCommentActionPayload("hi", 1700000000),
+                                                 PendingActionState::kPending) > 0);
+        actions.RequestSnapshotRefresh();
+        actions.Tick();
+    }
+    CHECK(deps.ProbeRequests == 1);
+}
+
 // ---------------------------------------------------------------------------
 // Case 2 — Enqueue create-issue → drain 4xx → row stays in queue (4xx alone does NOT
 // dead-letter; only the cap does for the create path). [high-risk]

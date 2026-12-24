@@ -380,6 +380,35 @@ TEST_CASE("ConnectivityMonitorService launches no probe while background-idle, p
     CHECK(PumpUntilStateSettled(svc, cfg, TrackerConnectivityState::AuthenticatedReachable));
 }
 
+// Queued offline work waits for a probe to find the tracker back, so an outage is probed in the background too.
+TEST_CASE("ConnectivityMonitorService keeps probing a tracker that is down while background-idle (#2977)") {
+    ActivityHubReset reset;
+    FakeConnectivityDeps deps;
+    deps.Fake()->SetReachabilityResult(TrackerReachabilityProbeKind::TransportDown, "refused");
+    ConnectivityMonitorService svc(deps);
+    TrackerConfig cfg;
+    REQUIRE(PumpUntilStateSettled(svc, cfg, TrackerConnectivityState::TransportDown));
+    smatchet::activity::NoteFrame(/*focused=*/false, /*hadInput=*/false,
+                                  std::chrono::steady_clock::now() - smatchet::activity::kBackgroundIdleAfter -
+                                      std::chrono::seconds(1));
+    deps.Fake()->SetReachabilityResult(TrackerReachabilityProbeKind::AuthenticatedReachable, "ok");
+    // A deadline still ahead when set, so that it runs out by itself: one already due counts as an explicit request.
+    const auto tickPastDeadline = [&]() {
+        svc.SetNextProbeAt(std::chrono::steady_clock::now() + std::chrono::milliseconds(20));
+        for (int i = 0; i < 100; ++i) {
+            svc.TickTrackerConnectivityMonitor(cfg);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+    tickPastDeadline();
+    CHECK(svc.GetLastState() == TrackerConnectivityState::AuthenticatedReachable);
+
+    // Reachable again: the idle pause applies as before.
+    const std::size_t probes = deps.Fake()->ProbeReachabilityCallCount();
+    tickPastDeadline();
+    CHECK(deps.Fake()->ProbeReachabilityCallCount() == probes);
+}
+
 TEST_CASE("ConnectivityMonitorService explicit probe request passes the background-idle gate") {
     ActivityHubReset reset;
     FakeConnectivityDeps deps;

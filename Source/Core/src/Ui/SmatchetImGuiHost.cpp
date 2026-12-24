@@ -1006,6 +1006,11 @@ void SmatchetImGuiHost::TickApplicationWork() {
         return;
     }
     DrainCommandQueue(kMaxCommandsPerHostTick);
+    if (g_ui.cfgInitialized) {
+        // The draw does this too, but a hidden overlay is not drawn: replay waits while the tracker is known to be down
+        // (#2977), so something has to notice that it is back. The recovery latch stays for the draw, which refetches.
+        ImplData->App.TickTrackerConnectivityMonitor(g_ui.cfg);
+    }
     ImplData->App.TickOfflineCreates();
     ImplData->App.TickOfflineFieldEdits();
     ImplData->App.TickPendingActions();

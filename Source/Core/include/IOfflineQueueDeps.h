@@ -120,6 +120,14 @@ class IOfflineQueueDeps {
     /// ActiveTickets. Callable from worker threads (atomic load).
     virtual std::uint64_t BackendGeneration() const = 0;
 
+    /// True while the last reachability result says the tracker is down. The replay ticks then start no pass, so a long
+    /// outage does not use up a row's attempts (#2977); the probe that finds the tracker back restarts the timers. Any
+    /// thread.
+    virtual bool IsTrackerKnownDown() const { return false; }
+    /// A replay just failed: ask for a probe now, so that an outage nobody has noticed yet costs a row one attempt, not
+    /// all of them. Any thread.
+    virtual void RequestConnectivityProbe() {}
+
     /// Catalog of tracker fields used by `TickOfflineCreates` to build `IssueCreatePipeline`
     /// input. An immutable snapshot (never null): the background worker captures it as-is, and a
     /// concurrent catalog swap publishes a new generation instead of rewriting this one.
