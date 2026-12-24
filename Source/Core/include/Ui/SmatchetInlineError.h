@@ -52,6 +52,8 @@ inline bool ShouldShowParseError(bool fieldActiveOrEdited, bool textIsBlank) {
 /// empty. `Kind` is "error", "hint" or "overlay".
 std::string InlineErrorTextForTests();
 std::string InlineErrorKindForTests();
+/// The screen box of the overlay drawn in the current or the previous frame; false when none was.
+bool InlineErrorBoxForTests(ImVec2& boxMin, ImVec2& boxMax);
 /// Forgets what was drawn so a case starts clean.
 void ResetInlineErrorForTests();
 #endif
