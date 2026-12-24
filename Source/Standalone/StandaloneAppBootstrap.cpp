@@ -10,6 +10,7 @@
 
 #include "StandaloneAppBootstrap.h"
 
+#include "SmatchetCrashHandler.h"
 #include "StandaloneBoot_detail.h"
 #include "StandaloneTouchBridge.h"
 #include "Ui/TouchInputRouter.h"
@@ -561,6 +562,10 @@ bool Initialize(BootstrapContext& ctx, int argc, char** argv, HeadlessCliMode /*
     }
 
     SetupRuntimePaths(!ConfigManager::GetUserDataDirectory().empty());
+
+    // debug.dump_self's writer, before InitAppAndPlugins starts the server that can ask for it: a hung spawned
+    // instance is what the command is for.
+    smatchet::InstallSelfDumpProvider();
 
     const TrackerConfig windowStateCfg = ConfigManager::Load();
     int initialWindowW = std::max(320, windowStateCfg.WindowWidth);
