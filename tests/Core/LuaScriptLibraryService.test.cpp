@@ -161,6 +161,28 @@ TEST_CASE("LuaScriptLibraryService blocks an unapproved script and asks for the 
     CHECK(f.deps.ScriptingWindowRequests.load() == 1);
 }
 
+TEST_CASE("LuaScriptLibraryService hands back the approved bytes, and none on a refusal") {
+    Fixture f;
+    const std::string path = f.Script("a.lua", "print('v1')");
+    std::string bytes = "stale";
+    std::string reason;
+    CHECK_FALSE(f.service.ReadConsentedLuaScript(path, bytes, reason));
+    CHECK(bytes.empty());
+    CHECK(reason.find("not approved") != std::string::npos);
+    CHECK(f.deps.ScriptingWindowRequests.load() == 0);
+
+    REQUIRE(f.service.ApproveLuaScript("a.lua").has_value());
+    CHECK(f.service.ReadConsentedLuaScript(path, bytes, reason));
+    CHECK(bytes == "print('v1')");
+    CHECK(reason.empty());
+
+    bytes = "stale";
+    CHECK_FALSE(f.service.ReadConsentedLuaScript(f.deps.LatchedDir + "missing.lua", bytes, reason));
+    CHECK(bytes.empty());
+    CHECK(reason == "script could not be read for consent verification");
+    CHECK_FALSE(f.service.ReadConsentedLuaScript("", bytes, reason));
+}
+
 TEST_CASE("LuaScriptLibraryService refuses an unreadable or empty path") {
     Fixture f;
     std::string reason;

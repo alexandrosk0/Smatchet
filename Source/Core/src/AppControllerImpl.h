@@ -215,6 +215,10 @@ struct AppController::Impl {
     void InitLuaUi(sol::state& state);
     void PrepareFreshLuaState(sol::state& state);
     void ReplayActiveSetupScripts(sol::state& state, sol::environment& sandbox);
+    /// The script at `resolvedPath` compiled on `state` and not yet run; an invalid function with `outError`
+    /// set when it cannot be read, is not approved or is not Lua source. Read once: what was approved runs.
+    sol::protected_function LoadConsentedScript(sol::state& state, const std::string& resolvedPath,
+                                                std::string& outError);
 
     // ---- Automation worker (sol-typed; moved off AppController.h). ----
     void AutomationWorkerLoop();
