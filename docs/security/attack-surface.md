@@ -61,7 +61,7 @@ nlohmann's DOM parser is iterative, but destroying a deeply nested tree recurses
 - A new binding exposing filesystem, process or network access is default-deny and needs an explicit rationale.
 
 **MCP server hardening**
-- A command that runs Lua from its arguments, or approves a script to run, sets `GatedByMcpLua`, so it is refused over MCP while `mcpAllowLuaExecution` is off.
+- A command that runs Lua from its arguments, or approves a script to run, sets `GatedByMcpLua`, so it is refused over MCP while `mcpAllowLuaExecution` is off. `config.set` refuses to turn that setting on over MCP while it is off (`RefuseMcpLuaOptIn`): a client never lifts its own gate.
 - The default listen address stays loopback; flag any change to the default or to the `McpAllowRemote` gate.
 - The loopback Host / Origin check stays ahead of authentication.
 - No CORS wildcard when cross-origin is enabled.

@@ -123,7 +123,7 @@ If you are building a custom integration or debugging, the following endpoints a
 - **LAN Access**: If you enable **Bind on all interfaces (LAN)** in Preferences, the server will listen on `0.0.0.0`. 
 - **Authentication**: We strongly recommend setting an **Auth Token** if LAN access is enabled. Clients must provide this token via the `X-Smatchet-Token` HTTP header.
 - **Instruction Limits**: All custom Lua tool callbacks are subject to a **100,000 instruction limit** to prevent AI-triggered infinite loops or hangs.
-- **run_lua Gating**: `run_lua` is disabled by default and only appears in `tools/list` after you enable the dangerous opt-in in Preferences -> Connections -> MCP server. Saving Preferences restarts MCP so the toggle applies immediately. The same setting covers the `debug.lua_eval`, `debug.lua_log_test` and `lua.approve-script` commands: while it is off they are not listed and a call is refused, also when the CLI makes it.
+- **run_lua Gating**: `run_lua` is disabled by default and only appears in `tools/list` after you enable the dangerous opt-in in Preferences -> Connections -> MCP server. Saving Preferences restarts MCP so the toggle applies immediately. The same setting covers the `debug.lua_eval`, `debug.lua_log_test` and `lua.approve-script` commands: while it is off they are not listed and a call is refused, also when the CLI makes it. A client cannot turn the setting on for itself: `config.set` refuses that over MCP while it is off. The setting does not cover `automation.run-script`, `automation.run-flat` and `automation.reload-hooks`: with it off, a client can still run a script you have already approved.
 
 ---
 

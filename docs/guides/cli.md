@@ -478,7 +478,7 @@ Keys that require a plugin or app restart to take effect are noted.
 | `mcpEnabled` | bool | `false` | Start MCP plugin *(restart required)* |
 | `mcpPort` | int | `42360` | MCP listen port *(restart required)* |
 | `mcpAllowRemote` | bool | `false` | Bind all interfaces *(restart required)*. Turning it on needs confirmation from the CLI (`--yes`), MCP (`"__confirm": true` in the arguments) or Lua (`__confirm = true`); turning it off does not |
-| `mcpAllowLuaExecution` | bool | `false` | Allow `run_lua`, `debug.lua_eval`, `debug.lua_log_test` and `lua.approve-script` over MCP *(restart required)*. Turning it on needs confirmation from the CLI (`--yes`), MCP (`"__confirm": true` in the arguments) or Lua (`__confirm = true`); turning it off does not |
+| `mcpAllowLuaExecution` | bool | `false` | Allow `run_lua`, `debug.lua_eval`, `debug.lua_log_test` and `lua.approve-script` over MCP *(restart required)*. While it is off, turning it on over MCP is refused, confirmed or not. The CLI reaches the app over MCP, with `--spawn` too, so it is refused as well: turn it on in Preferences. A Lua script can turn it on with `__confirm = true`. Turning it off needs no confirmation |
 | `vsync` | bool | `true` | Vertical sync, applied immediately to a running instance. Accepts only a boolean: `true`, `false`, `on`, `off`, `1` or `0`; anything else is refused with a validation error and nothing is written (the same rule as every boolean key) |
 
 #### Changing the tracker site

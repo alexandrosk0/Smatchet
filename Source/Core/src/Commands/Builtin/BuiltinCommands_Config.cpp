@@ -153,7 +153,9 @@ const CfgKey* ConfigSetKeyTable() {
         {"mcpAllowRemote", "mcp_allow_remote", "restart required; turning it on from CLI, MCP or Lua requires --yes",
          kRestart},
         {"mcpAllowLuaExecution", "mcp_allow_lua_execution",
-         "restart required; turning it on from CLI, MCP or Lua requires --yes", kRestart},
+         "restart required; turn it on in Preferences: over MCP that is refused while it is off, from Lua it requires "
+         "--yes",
+         kRestart},
         // Ticket-change monitor (docs/plans/ticket-change-monitor.md). The enabled flag
         // is also flippable via the ergonomic `tickets.monitor on|off`; the interval is set
         // here. Both take effect on the next monitor tick (no restart).
@@ -219,9 +221,9 @@ bool RedirectsTrackerToken(const std::string& key) {
 // not widen that unseen. Those apply to the open window at once. Turning on mcpAllowRemote or mcpAllowLuaExecution
 // widens what the next start exposes (the LAN bind, the MCP run_lua tool), so an MCP client or a script must ask for it
 // explicitly and the log records who did (#2801). The caller supplies the confirmation itself, as for every destructive
-// command: this stops an unnoticed change, not a hostile caller. Turning either off only narrows it: no confirmation.
-// The tracker's site and type decide where the next start sends the tracker token, so they are confirmed too.
-// `val` is the normalized value: a real boolean for a boolean key.
+// command: this stops an unnoticed change, not a hostile caller (RefuseMcpLuaOptIn covers that for Lua). Turning either
+// off only narrows it: no confirmation. The tracker's site and type decide where the next start sends the tracker
+// token, so they are confirmed too. `val` is the normalized value: a real boolean for a boolean key.
 CommandResult RequireConfirmFromAutomation(const std::string& key, const nlohmann::json& val,
                                            const CommandContext& ctx) {
     if (!IsAutomationSource(ctx.Source) || ctx.ConfirmedDestructive) {
@@ -255,6 +257,21 @@ CommandResult RequireConfirmFromAutomation(const std::string& key, const nlohman
             "Re-run with --yes (CLI), \"__confirm\": true (MCP) or __confirm = true (Lua).");
     }
     return CommandResult::Success(nlohmann::json::object());
+}
+
+// An MCP client must not lift its own Lua gate: with mcpAllowLuaExecution on, the next start runs any Lua it sends.
+// While the server runs with the setting off, turning it on over MCP is refused, confirmed or not. Turning it off is
+// always allowed. `val` is the normalized value.
+CommandResult RefuseMcpLuaOptIn(const std::string& key, const nlohmann::json& val, const CommandContext& ctx) {
+    const bool turnsOnMcpLua = key == "mcpAllowLuaExecution" && val != nlohmann::json(false);
+    if (!RefusesLuaOverMcp(ctx.Source, turnsOnMcpLua, ctx.McpLuaAllowed)) {
+        return CommandResult::Success(nlohmann::json::object());
+    }
+    LOG_WARN("config.set: turning on '%s' refused over MCP", key.c_str());
+    return CommandResult::Failure(ErrorCode::HandlerError,
+                                  "Turning on '" + key + "' is refused over MCP: a client cannot give itself Lua.",
+                                  "A person can turn on 'Allow MCP run_lua tool' in Preferences. The CLI reaches the "
+                                  "app over MCP, so this applies to it too.");
 }
 
 CommandResult RunConfigSet(const LiveConfig& live, const nlohmann::json& args, const CommandContext& ctx) {
@@ -306,6 +323,10 @@ CommandResult RunConfigSet(const LiveConfig& live, const nlohmann::json& args, c
     const CommandResult typed = NormalizeNonIntegerValue(*found, key, rawVal, val);
     if (!typed.Ok) {
         return typed;
+    }
+    const CommandResult mayOptIn = RefuseMcpLuaOptIn(key, val, ctx);
+    if (!mayOptIn.Ok) {
+        return mayOptIn;
     }
     if (ctx.DryRun) {
         return CommandResult::Success({{"wouldDo", {{"cmdKey", key}, {"jsonKey", found->json}, {"value", val}}}});
@@ -372,7 +393,8 @@ void RegisterConfigSetCommand(CommandRegistry& reg, const LiveConfig& live) {
             PString("value",
                     "New value — plain string, bool (true/false), or integer. From CLI, MCP or Lua, "
                     "readOnlyMode, logMinLevel, logTrackerHttpBodies, domain, planeUrl, trackerType and turning on "
-                    "mcpAllowRemote or mcpAllowLuaExecution also need confirmation (--yes / __confirm).",
+                    "mcpAllowRemote or mcpAllowLuaExecution also need confirmation (--yes / __confirm). Over MCP, "
+                    "mcpAllowLuaExecution cannot be turned on while it is off.",
                     true),
         };
         reg.Register(std::move(c));

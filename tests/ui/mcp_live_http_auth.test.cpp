@@ -239,6 +239,16 @@ void RegisterLiveHttpAuthTest(ImGuiTestEngine* engine) {
                 IM_CHECK_EQ(httpRes->status, 200);
                 IM_CHECK(httpRes->body.find("mcpAllowLuaExecution") != std::string::npos);
             }
+            // A client cannot turn the setting on for itself either. The answer names the key in every case, so the
+            // refusal's own words are what tells it from a success or a confirmation request.
+            httpRes = cli.Post(
+                "/mcp/tools/call", h,
+                R"({"name":"config.set","arguments":{"key":"mcpAllowLuaExecution","value":"true","__confirm":true}})",
+                "application/json");
+            IM_CHECK(httpRes.error() == httplib::Error::Success);
+            IM_CHECK_EQ(httpRes->status, 200);
+            IM_CHECK(httpRes->body.find("is refused over MCP") != std::string::npos);
+            IM_CHECK_EQ(ConfigManager::LoadSaved().McpAllowLuaExecution, fx.OriginalCfg.McpAllowLuaExecution);
         }
 
         // 2. No token → 401 + WWW-Authenticate challenge.

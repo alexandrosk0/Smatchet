@@ -2174,6 +2174,7 @@ TEST_CASE("config.set turning on the MCP LAN bind or run_lua takes a confirmatio
         for (const CommandSource source : {CommandSource::Cli, CommandSource::Mcp, CommandSource::Lua}) {
             CommandContext ctx = AutomationCtx();
             ctx.Source = source;
+            ctx.McpLuaAllowed = true;                    // past the MCP opt-in refusal, which has its own test
             for (const char* on : {"true", "on", "1"}) { // every accepted spelling
                 CAPTURE(on);
                 const CommandResult refused = set(on, ctx);
@@ -2194,6 +2195,44 @@ TEST_CASE("config.set turning on the MCP LAN bind or run_lua takes a confirmatio
         REQUIRE(set("true", palette).Ok);
         CHECK(FileValue(key.second) == true);
     }
+}
+
+TEST_CASE("config.set — an MCP client cannot turn mcpAllowLuaExecution on for itself, confirmed or not") {
+    smatchet_tests::TestEnvGuard env;
+    LiveConfigRig rig;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterConfigCommands(reg, rig.Live());
+    const auto set = [&](const std::string& value, CommandSource source, bool confirmed, bool dryRun, bool luaAllowed) {
+        CommandContext ctx = AutomationCtx(confirmed, dryRun);
+        ctx.Source = source;
+        ctx.McpLuaAllowed = luaAllowed;
+        return reg.Dispatch("config.set", {{"key", "mcpAllowLuaExecution"}, {"value", value}}, ctx);
+    };
+    REQUIRE(set("false", CommandSource::Mcp, false, false, false).Ok); // turning it off stays open
+
+    for (const char* on : {"true", "on", "1"}) {
+        for (const bool confirmed : {false, true}) {
+            for (const bool dryRun : {false, true}) {
+                CAPTURE(on);
+                CAPTURE(confirmed);
+                CAPTURE(dryRun);
+                const CommandResult r = set(on, CommandSource::Mcp, confirmed, dryRun, false);
+                REQUIRE_FALSE(r.Ok);
+                CHECK(r.Error.Code == ErrorCode::HandlerError); // never ConfirmRequired: confirming cannot help
+            }
+        }
+    }
+    CHECK(FileValue("mcp_allow_lua_execution") == false);
+
+    // The CLI's own process and Lua keep the confirmed path; so does a server that already allows Lua.
+    for (const CommandSource source : {CommandSource::Cli, CommandSource::Lua}) {
+        CAPTURE(smatchet::cmd::CommandSourceString(source));
+        REQUIRE(set("true", source, true, false, false).Ok);
+        CHECK(FileValue("mcp_allow_lua_execution") == true);
+        REQUIRE(set("false", source, false, false, false).Ok);
+    }
+    REQUIRE(set("true", CommandSource::Mcp, true, false, true).Ok);
+    CHECK(FileValue("mcp_allow_lua_execution") == true);
 }
 
 TEST_CASE("config.set logs a warning naming who turned the MCP LAN bind or run_lua on (#2801)") {
@@ -2219,6 +2258,7 @@ TEST_CASE("config.set logs a warning naming who turned the MCP LAN bind or run_l
             CAPTURE(source.second);
             CommandContext ctx = AutomationCtx(/*confirmed*/ true);
             ctx.Source = source.first;
+            ctx.McpLuaAllowed = true;
             REQUIRE(set("true", ctx));
             const std::vector<std::string> logged = warnings();
             REQUIRE(logged.size() == 1u);
