@@ -221,6 +221,15 @@ TEST_SUITE("LeftViewHistoryPure") {
         CHECK(fields[1].second == "Y");
     }
 
+    TEST_CASE("a field cleared on the tracker does not show its saved value (#3213)") {
+        const std::unordered_map<std::string, std::string> saved{{"assignee", "Alice"}, {"labels", "ui"}};
+        const std::unordered_map<std::string, std::string> live{{"assignee", ""}, {"status", "Open"}};
+        const auto fields = MergeDetailFields(saved, live, {});
+        REQUIRE(fields.size() == 2);
+        CHECK(fields[0].first == "labels"); // the live read has no such key: the saved value stands
+        CHECK(fields[1].first == "status");
+    }
+
     TEST_CASE("details list no field without a value") {
         const std::unordered_map<std::string, std::string> saved{{"assignee", ""}, {"status", "Open"}};
         const std::unordered_map<std::string, std::string> live{{"assignee", ""}};
