@@ -41,7 +41,7 @@ struct JqlToLinearResult {
 /// Field names + operators are case-insensitive. Supported clauses (joined by
 /// AND; the filter keys are implicitly AND-ed):
 ///   assignee = currentUser()      -> { assignee: { isMe: { eq: true } } }
-///   assignee = "<name>"           -> { assignee: { name: { containsIgnoreCase } } }
+///   assignee = "<name>"           -> { assignee: { or: [ { name: { containsIgnoreCase } }, { displayName: … } ] } }
 ///   status = "X" / status in (..) -> { state: { name: { eq | in } } }
 ///   status != "X"                 -> { state: { name: { neq } } }
 ///   labels = "X" / labels in (..) -> { labels: { name: { eq | in } } }

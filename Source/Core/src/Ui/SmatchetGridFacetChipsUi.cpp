@@ -225,6 +225,38 @@ std::vector<std::string> CandidateValues(const GridFacetPaneSource& src, const G
     return out;
 }
 
+// The people a GitHub or Linear pane knows besides its saved roster, which neither tracker fills: the catalog's
+// assignee options (a Linear team's members), then the people named in the loaded rows, then those an earlier picker
+// listed (`remembered`, which this call brings up to date).
+std::vector<std::string> PeopleFromCatalogAndRows(const GridFacetPaneSource& src, const GridPane& pane,
+                                                  qf::FacetDialect dialect, const std::string& fieldId,
+                                                  std::vector<std::string>& remembered) {
+    static const std::string kCommitAuthorKey = "commit.author_name";
+    constexpr std::size_t kMaxRemembered = 500;
+    std::vector<std::string> out;
+    std::unordered_set<std::string> seen;
+    const std::shared_ptr<const std::vector<TrackerField>> catalog = src.Catalog(pane.id);
+    if (const TrackerField* f = FindCatalogField(catalog.get(), "assignee")) {
+        for (const TrackerFieldOption& o : f->AllowedValueOptions) {
+            gf::AppendWholeValue(o.Value, out, seen);
+        }
+    }
+    if (pane.ticketsSnapshot) {
+        const std::string rowKey = gf::PersonRowKey(dialect, fieldId);
+        for (const CachedTicket& t : *pane.ticketsSnapshot) {
+            const std::string& person = t.GetFieldValueRef(rowKey);
+            if (gf::PersonFromRowUsable(dialect, person, t.GetFieldValueRef(kCommitAuthorKey))) {
+                gf::AppendWholeValue(person, out, seen);
+            }
+        }
+    }
+    for (const std::string& person : remembered) {
+        gf::AppendWholeValue(person, out, seen);
+    }
+    remembered.assign(out.begin(), out.begin() + static_cast<std::ptrdiff_t>(std::min(out.size(), kMaxRemembered)));
+    return out;
+}
+
 void AddPickerOption(UiDrawSession::GridFacetPicker& pk, qf::FacetDialect dialect, const std::string& id,
                      const std::string& label, const std::vector<std::string>& current) {
     if (std::find(pk.Ids.begin(), pk.Ids.end(), id) != pk.Ids.end()) {
@@ -280,6 +312,14 @@ void BuildFacetPicker(const GridFacetPaneSource& src, UiDrawSession& d, const Gr
                 AddPickerOption(pk, dialect, value, u.DisplayName.empty() ? value : u.DisplayName, current);
             }
         }
+        if (dialect != qf::FacetDialect::Jql) { // a Jira row holds a name, and its clause needs the account id
+            std::vector<std::string>& remembered =
+                d.gridFacetPeopleSeen[src.CacheBackendKey(pane.id) + "|" + gf::PersonRowKey(dialect, fieldId)];
+            for (const std::string& v : PeopleFromCatalogAndRows(src, pane, dialect, fieldId, remembered)) {
+                AddPickerOption(pk, dialect, v, v, current);
+            }
+        }
+        pk.NoPeople = pk.Ids.size() <= 1; // only "Me"
     } else {
         for (const std::string& v : CandidateValues(src, pane, dialect, fieldId)) {
             AddPickerOption(pk, dialect, v, v, current);
@@ -346,6 +386,10 @@ void DrawFacetPicker(const GridFacetPaneSource& src, UiDrawSession& d, const Gri
     const bool offline = src.TrackerOffline();
     if (offline) {
         DataFreshnessCue::Draw(smatchet::offline::DataFreshness::CachedOffline);
+    }
+    if (pk.NoPeople) {
+        ImGui::TextDisabled(
+            "%s", SmatchetLocalization::T("gridfacet.no_people", "No other people are known for this pane yet."));
     }
     std::vector<smatchet::dropdown::Item> items(pk.Ids.size());
     for (std::size_t i = 0; i < pk.Ids.size(); ++i) {

@@ -20,7 +20,11 @@ TEST_CASE("TranslateJqlToLinearFilter — assignee currentUser + named") {
     CHECK(me.Filter["assignee"]["isMe"]["eq"] == true);
 
     JqlToLinearResult named = TranslateJqlToLinearFilter("assignee = \"jdoe\"");
-    CHECK(named.Filter["assignee"]["name"]["containsIgnoreCase"] == "jdoe");
+    // Either name matches: the grid shows displayName, so that is what the filter chip's picker writes.
+    const nlohmann::json want = nlohmann::json::parse(
+        R"([{"name":{"containsIgnoreCase":"jdoe"}},{"displayName":{"containsIgnoreCase":"jdoe"}}])");
+    CHECK(named.Filter["assignee"]["or"] == want);
+    CHECK(TranslateJqlToLinearFilter("reporter = \"jdoe\"").Filter["creator"]["or"] == want);
 }
 
 TEST_CASE("TranslateJqlToLinearFilter — status eq / neq / in") {

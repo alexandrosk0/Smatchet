@@ -219,6 +219,30 @@ inline std::string RowFieldKey(const std::string& fieldId) {
     return fieldId;
 }
 
+/// The row field that names the person of user field `fieldId`: a Linear row keeps the issue's creator, which the
+/// `reporter` condition filters by, under `author`.
+inline std::string PersonRowKey(query_facets::FacetDialect d, const std::string& fieldId) {
+    return d == query_facets::FacetDialect::LinearSubset && fieldId == "reporter" ? std::string("author") : fieldId;
+}
+
+/// Whether a person named in a loaded row can be written as a condition's value. A GitHub login has no space; a commit
+/// row whose author has no account holds the plain git name (`commitAuthorName`, empty on every other row), which no
+/// GitHub search finds.
+inline bool PersonFromRowUsable(query_facets::FacetDialect d, const std::string& value,
+                                const std::string& commitAuthorName) {
+    return d != query_facets::FacetDialect::GitHubSubset ||
+           (value.find(' ') == std::string::npos && (commitAuthorName.empty() || value != commitAuthorName));
+}
+
+/// Appends `value` to `out` as one value, once, whatever it holds (a person's name or a catalog option's name may
+/// have a comma in it). `seen` is as in AppendCellValues.
+inline void AppendWholeValue(const std::string& value, std::vector<std::string>& out,
+                             std::unordered_set<std::string>& seen) {
+    if (!value.empty() && seen.insert(value).second) {
+        out.push_back(value);
+    }
+}
+
 /// Appends each comma-separated, trimmed part of a row's cell text to `out` once (a labels cell holds several).
 /// `seen` holds every value already in `out`; it is kept by the caller so a scan over many rows stays O(1) per value.
 inline void AppendCellValues(const std::string& cell, std::vector<std::string>& out,

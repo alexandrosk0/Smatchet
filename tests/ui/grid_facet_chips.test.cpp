@@ -16,7 +16,7 @@
 //   7. A shown refusal goes when the unsaved-query strip's Discard puts the saved query back.
 //
 //   8. On a GitHub pane `is:closed` is a status chip, and a value picked in it replaces the clause.
-//   9. On a GitHub pane the assignee picker lists nobody from the catalog or the loaded rows today (#3190).
+//   9. On a GitHub pane the assignee picker lists the people of the loaded rows, or says that none are known.
 //
 // The Linear and Plane cases (a locked field, a disabled + Filter on Plane) and GitHub's single-select label picker
 // are pinned in bucket A (tests/Core/GridFacetChipsPure.test.cpp).
@@ -504,7 +504,8 @@ void RegisterGitHubStatusChip(ImGuiTestEngine* engine) {
     };
 }
 
-// Case 9 — what the people pickers of a GitHub pane list today (#3190): nobody of its catalog or its loaded rows.
+// Case 9 — the people pickers of a GitHub pane list the people of its loaded rows (no roster is ever fetched there),
+// and say so when nobody but the signed-in user is known.
 void RegisterGitHubPeopleFromRows(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "GridFacetChips", "GitHubPane_PeopleComeFromTheRows");
     t->TestFunc = [](ImGuiTestContext* ctx) {
@@ -512,6 +513,7 @@ void RegisterGitHubPeopleFromRows(ImGuiTestEngine* engine) {
         if (app == nullptr) {
             return;
         }
+        g_ui.gridFacetPeopleSeen.clear();
         two_tracker::GitHubPane gitHub;
         const bool open = gitHub.Open(ctx, *app);
         IM_CHECK_NO_RET(open);
@@ -530,6 +532,11 @@ void RegisterGitHubPeopleFromRows(ImGuiTestEngine* engine) {
                 const std::vector<std::string>& ids = g_ui.gridFacetPicker.Ids;
                 return std::find(ids.begin(), ids.end(), id) != ids.end();
             };
+            openPicker("assignee");
+            IM_CHECK_NO_RET(g_ui.gridFacetPicker.Open && g_ui.gridFacetPicker.NoPeople);
+            ctx->KeyPress(ImGuiKey_Escape);
+            ctx->Yield(2);
+
             // Linear's catalog names the team's members (GitHub's does not, but the picker reads both alike).
             TrackerFieldCatalogResult catalog = two_tracker::GitHubPane::StatusAndSummary();
             TrackerField assignee;
@@ -541,7 +548,7 @@ void RegisterGitHubPeopleFromRows(ImGuiTestEngine* engine) {
             catalog.Fields.push_back(assignee);
             IM_CHECK_NO_RET(gitHub.LoadCatalog(ctx, *app, catalog));
             openPicker("assignee");
-            IM_CHECK_NO_RET(g_ui.gridFacetPicker.Open && !listed("teammate"));
+            IM_CHECK_NO_RET(listed("teammate") && !g_ui.gridFacetPicker.NoPeople);
             ctx->KeyPress(ImGuiKey_Escape);
             ctx->Yield(2);
 
@@ -560,8 +567,27 @@ void RegisterGitHubPeopleFromRows(ImGuiTestEngine* engine) {
                 return !app->IsSyncPendingOrActive() && shown && shown->size() == 2;
             }));
             openPicker("assignee");
-            IM_CHECK_NO_RET(g_ui.gridFacetPicker.Open);
-            IM_CHECK_NO_RET(!listed("octocat") && !listed("monalisa") && !listed("hubot"));
+            IM_CHECK_NO_RET(listed("octocat") && listed("monalisa") && !listed("hubot"));
+            IM_CHECK_NO_RET(!g_ui.gridFacetPicker.NoPeople);
+            PickInOpenPicker(ctx, "octocat");
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return PaneQuery().find("octocat") != std::string::npos; }));
+
+            // The filter leaves only that person's rows; the others stay on offer.
+            std::vector<CachedTicket> filtered(1);
+            filtered[0].id = "ui-test-owner/ui-test-repo#1";
+            filtered[0].fieldValues["assignee"] = "octocat";
+            gitHub.Client()->SetFetchIssuesResult(std::move(filtered), /*fullSyncCompleted=*/true);
+            app->SyncWithBackend();
+            IM_CHECK_NO_RET(YieldUntil(ctx, [app] {
+                const std::shared_ptr<const std::vector<CachedTicket>>& shown = g_ui.focusedPane().ticketsSnapshot;
+                return !app->IsSyncPendingOrActive() && shown && shown->size() == 1;
+            }));
+            ctx->SetRef(window.c_str());
+            const int chip = ChipIndex("assignee");
+            IM_CHECK_NO_RET(chip >= 0);
+            ctx->ItemClick((std::string("facet_row/$$") + std::to_string(chip) + "/###facet_chip").c_str());
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(listed("monalisa"));
             ctx->KeyPress(ImGuiKey_Escape);
             ctx->Yield(2);
         }

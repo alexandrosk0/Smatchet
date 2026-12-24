@@ -1537,6 +1537,8 @@ const TranslationEntry kEntries[] = {
      "This tracker cannot read this value in a filter (a double quote, or a comma in a list)",
      u8"Ce tracker ne peut pas lire cette valeur dans un filtre (un guillemet, ou une virgule dans une liste)"},
     {"gridfacet.clear_all", "Clear all", u8"Tout effacer"},
+    {"gridfacet.no_people", "No other people are known for this pane yet.",
+     u8"Aucune autre personne n'est encore connue pour ce volet."},
     {"gridfacet.no_saved_values", "No saved values while the tracker is offline.",
      u8"Aucune valeur enregistrée tant que le tracker est hors ligne."},
     {"gridfacet.block.plane", "A Plane view query filters by issue key only, so it takes no filter conditions.",

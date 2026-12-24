@@ -160,7 +160,12 @@ void HandleAssignee(ClauseOp op, const std::string& value, const std::string& va
     if (op == kEq && valueLower == "currentuser()") {
         r.Filter[relation]["isMe"]["eq"] = true;
     } else if (op == kEq) {
-        r.Filter[relation]["name"]["containsIgnoreCase"] = value;
+        // The grid shows a person's displayName, falling back to `name`, so a value picked from it can be either.
+        nlohmann::json byName = nlohmann::json::object();
+        byName["name"]["containsIgnoreCase"] = value;
+        nlohmann::json byDisplayName = nlohmann::json::object();
+        byDisplayName["displayName"]["containsIgnoreCase"] = value;
+        r.Filter[relation]["or"] = nlohmann::json::array({byName, byDisplayName});
     } else {
         AddWarning(r, std::string("unsupported ") + relation + " operator");
     }

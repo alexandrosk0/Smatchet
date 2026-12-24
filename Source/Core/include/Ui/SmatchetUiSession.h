@@ -1173,6 +1173,7 @@ struct UiDrawSession {
         bool Multi = false;
         bool Dirty = false; ///< a tick-box list was changed since it opened
         bool Negated = false;
+        bool NoPeople = false; ///< a person field whose lists name nobody but the signed-in user
         int ChipIndex = -1;
         int Dialect = 0; ///< query_facets::FacetDialect the pane's query was read in
         std::string PaneId;
@@ -1188,6 +1189,9 @@ struct UiDrawSession {
         std::vector<char> Checked;
     };
     GridFacetPicker gridFacetPicker;
+    /// People the person pickers listed this session, by cache backend key and field: a filter on one person takes
+    /// everybody else's rows away, and those rows are the only list of people a GitHub pane has.
+    std::unordered_map<std::string, std::vector<std::string>> gridFacetPeopleSeen;
     std::string focusedPaneId;
     /// ticket-change-monitor: one-shot "scroll this ticket into view" latch. Set by
     /// FocusTicketInGrid (a Notification Center row click) alongside a focus reassignment to the
