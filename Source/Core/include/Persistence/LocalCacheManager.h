@@ -142,6 +142,9 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
      *  row stands for (a local field edit or enrichment of the same remote copy); `SaveTicket` would drop the
      *  meta and force the next delta sync to refetch the ticket. Off-interface (not on ISyncCache). */
     void SaveTicketKeepingSyncMeta(const std::string& backendKey, const CachedTicket& ticket);
+    /** Drops the tracker version recorded for a row and keeps the row: the next delta sync downloads the ticket even
+     *  when the tracker has not changed it. For a row that holds a value the tracker never got. Off-interface. */
+    void ForgetTicketVersion(const std::string& backendKey, const std::string& ticketId);
     std::vector<CachedTicket> GetTicketsByIds(const std::string& backendKey,
                                               const std::vector<std::string>& ids) override;
     void DeleteTickets(const std::string& backendKey, const std::vector<std::string>& ids) override;

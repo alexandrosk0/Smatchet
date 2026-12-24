@@ -39,9 +39,11 @@
 
 #include "AppController.h"
 #include "Commands/Scenarios/UiTestScenario.h"
+#include "FakeTrackerClient.h" // the issue is read again after "Use Theirs"
 #include "FakeNetworkSwitch.h" // hold the fixture tracker down so a resolved edit is not replayed mid-case
 #include "SmatchetUiSession.h"
 #include "Tracker/TrackerFieldValueParseExplain.h"
+#include "Types/TransitionsTypes.h"
 #include "Ui/SmatchetGridUiSupport.h"         // SmatchetOfflineConflictUnsavedHintShownForTest
 #include "Ui/SmatchetInlineError.h"           // InlineErrorKindForTests — the parser's reason is on screen
 #include "Ui/SmatchetOfflineQueueActionsUi.h" // SmatchetOfflineConflictDraft*ForTest
@@ -54,11 +56,14 @@
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib> // getenv — fixture / local-cache env gates
 #include <cstring>
 #include <memory>
 #include <string>
+#include <vector>
 
 // g_ui — the shared bag of UI-thread visibility flags / modal trigger state.
 extern UiDrawSession g_ui;
@@ -505,10 +510,12 @@ void CaseScalarCtrlEnterDoesNotPressFocusedButton(ImGuiTestContext* ctx, const K
     ctx->Yield(2);
     IM_CHECK_NO_RET(ImGui::GetActiveID() == 0);
     ctx->NavMoveTo("Use Theirs");
-    ctx->KeyDown(ImGuiKey_Enter);
-    const bool enterPressedTheirs = HeldKeyPressedButton(ctx, theirsId);
-    ctx->KeyUp(ImGuiKey_Enter);
+    ctx->KeyPress(ImGuiKey_Enter);
+    // The press drops the edit, which closes the resolver at once and holds the row for the Undo toast.
+    const bool enterPressedTheirs = YieldUntil(ctx, [] { return !WindowIsLive(kModalTitle); }, 30);
     IM_CHECK_NO_RET(enterPressedTheirs);
+    IM_CHECK_NO_RET(SmatchetOfflineConflictDiscardHeldForTest(c.EditId + kNotQueuedOffset));
+    IM_CHECK_NO_RET(SmatchetToastManager::Instance().UndoNewest());
 }
 
 // The first Esc only leaves the text box and keeps what was typed; the second keeps the
@@ -828,24 +835,19 @@ std::string QueuedPayload(const KeyboardCase& c) {
     return std::string();
 }
 
-// Alt+M / Alt+T resolve to mine / theirs, as Use Mine / Use Theirs do, and each button prints its key
-// (INPUT_UX_AUDIT.md #111). The fixture tracker is held down, so the re-queued edit stays queued and
-// its payload shows which side the key chose.
+// Alt+M / Alt+T pick mine / theirs, as Use Mine / Use Theirs do, and each button prints its key
+// (INPUT_UX_AUDIT.md #111). The fixture tracker is held down, so the edit Alt+M re-queues stays queued with my value.
+// Alt+T never queues the server's value (#3181): it drops the edit behind the Undo toast.
 void CasePickKeysResolveToEachSide(ImGuiTestContext* ctx, const KeyboardCase& c) {
     smatchet_tests::ScopedFakeNetworkReset networkReset;
     smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
-    const struct {
-        ImGuiKeyChord Chord;
-        const char* Chosen; // the side the key picks (kScalarJson: mine 5, theirs 8)
-        const char* Other;
-    } picks[] = {{ImGuiMod_Alt | ImGuiKey_M, "\"5\"", "\"8\""}, {ImGuiMod_Alt | ImGuiKey_T, "\"8\"", "\"5\""}};
-    for (const auto& pick : picks) {
+    for (const ImGuiKeyChord chord : {ImGuiMod_Alt | ImGuiKey_M, ImGuiMod_Alt | ImGuiKey_T}) {
         if (!OpenWithCaretIn(ctx, kScalarJson, c.EditId, kScalarField)) {
             return;
         }
         IM_CHECK_STR_EQ_NO_RET(smatchet::ui::KeyHintDrawnForTest("Use Mine").c_str(), "Alt+M");
         IM_CHECK_STR_EQ_NO_RET(smatchet::ui::KeyHintDrawnForTest("Use Theirs").c_str(), "Alt+T");
-        ctx->KeyPress(pick.Chord);
+        ctx->KeyPress(chord);
         const bool resolved = YieldUntil(ctx, [] { return !WindowIsLive(kModalTitle); }, 60);
         if (!resolved) {
             ctx->LogError("the pick key did not resolve the conflict");
@@ -856,9 +858,141 @@ void CasePickKeysResolveToEachSide(ImGuiTestContext* ctx, const KeyboardCase& c)
         }
         const std::string payload = QueuedPayload(c);
         IM_CHECK_NO_RET(!payload.empty());
-        IM_CHECK_NO_RET(payload.find(pick.Chosen) != std::string::npos);
-        IM_CHECK_NO_RET(payload.find(pick.Other) == std::string::npos);
+        IM_CHECK_NO_RET(payload.find("\"5\"") != std::string::npos); // kScalarJson: mine 5, theirs 8
+        IM_CHECK_NO_RET(payload.find("\"8\"") == std::string::npos);
     }
+    IM_CHECK_NO_RET(SmatchetOfflineConflictDiscardHeldForTest(c.EditId));
+    SmatchetToastManager::Instance().DismissAllLive(); // the Undo window ends
+    IM_CHECK_NO_RET(QueuedPayload(c).empty());
+}
+
+// Use Theirs, by click, in the scalar and in the text pane: no payload with the server's value is ever queued, Undo
+// brings the conflict back as it was, and once the toast settles no row is left, so replay has nothing to send.
+void CaseUseTheirsDropsTheEdit(ImGuiTestContext* ctx, const KeyboardCase& c) {
+    SmatchetToastManager& toasts = SmatchetToastManager::Instance();
+    if (MarkConflictAndFindRow(ctx, c) == nullptr) {
+        return;
+    }
+    const std::string queued = QueuedPayload(c);
+    IM_CHECK_NO_RET(!queued.empty());
+    for (const char* json : {kScalarJson, kTextJson}) {
+        const bool opened = OpenConflictModal(ctx, json, c.EditId);
+        IM_CHECK_NO_RET(opened);
+        if (!opened) {
+            return;
+        }
+        ctx->SetRef(kModalTitle);
+        ctx->ItemClick("Use Theirs");
+        const bool closed = YieldUntil(ctx, [] { return !WindowIsLive(kModalTitle); }, 30);
+        IM_CHECK_NO_RET(closed);
+        IM_CHECK_NO_RET(SmatchetOfflineConflictDiscardHeldForTest(c.EditId));
+        IM_CHECK_STR_EQ_NO_RET(QueuedPayload(c).c_str(), queued.c_str());
+        const bool lastPane = json == kTextJson;
+        if (!lastPane) {
+            IM_CHECK_NO_RET(toasts.UndoNewest());
+            IM_CHECK_NO_RET(!SmatchetOfflineConflictDiscardHeldForTest(c.EditId));
+            IM_CHECK_STR_EQ_NO_RET(QueuedPayload(c).c_str(), queued.c_str());
+        }
+    }
+    toasts.DismissAllLive();
+    IM_CHECK_NO_RET(QueuedPayload(c).empty());
+}
+
+// Once the discard settles, the issue is read again with the edited column, and what the app remembered about its
+// workflow and edit permissions goes with the old copy.
+void CaseUseTheirsRereadsTheIssue(ImGuiTestContext* ctx, const KeyboardCase& c) {
+    const std::shared_ptr<ITrackerBackend> backend = c.App->BackendShared();
+    smatchet_tests::FakeTrackerClient* const fake = dynamic_cast<smatchet_tests::FakeTrackerClient*>(backend.get());
+    IM_CHECK_NO_RET(fake != nullptr);
+    if (fake == nullptr || MarkConflictAndFindRow(ctx, c) == nullptr) {
+        return;
+    }
+    const std::string key = "SMAT-1"; // the issue of the host's queued edit
+    // Put the fixture's script back however the case ends.
+    struct RestoreScript {
+        smatchet_tests::FakeTrackerClient* Fake;
+        bool Transitions;
+        bool Ok;
+        std::vector<CachedTicket> Tickets;
+        ~RestoreScript() {
+            Fake->SetSupportsIssueTransitions(Transitions);
+            Fake->SetEditMetaVariesPerIssue(false);
+            Fake->SetFetchIssuesForKeysResult(Ok, Tickets);
+        }
+    } restore{fake, fake->SupportsIssueTransitions(), fake->FetchIssuesForKeysScriptedOk(),
+              fake->FetchIssuesForKeysScriptedTickets()};
+    CachedTicket theirs;
+    theirs.id = key;
+    theirs.fieldValues["summary"] = "theirs";
+    fake->SetFetchIssuesForKeysResult(true, {theirs});
+
+    TrackerFieldOption move;
+    move.Id = "31";
+    move.Value = "Done";
+    fake->SetIssueTransitions(key, {move});
+    fake->SetSupportsIssueTransitions(true);
+    TransitionsQuery query;
+    query.IssueId = key;
+    const auto liveTransitions = [&] {
+        return c.App->GetAvailableTransitionsForIssue(query, c.App->LatchPendingActionTarget()).fromLive;
+    };
+    c.App->EnsureIssueTransitionsLoaded(query, c.App->LatchPendingActionTarget());
+    IM_CHECK_NO_RET(YieldUntil(ctx, liveTransitions));
+
+    const auto editMetaReads = [&] {
+        const std::vector<std::string> keys = fake->FetchIssueEditMetaKeys();
+        return std::count(keys.begin(), keys.end(), key);
+    };
+    fake->SetIssueEditMetaSuccess(key, {{"summary", true}});
+    fake->SetEditMetaVariesPerIssue(true);
+    IM_CHECK_NO_RET(static_cast<bool>(c.App->RefreshIssueEditMeta(key)));
+    const std::ptrdiff_t editMetaBefore = editMetaReads();
+    c.App->WarmIssueEditMetaAsync(key);
+    ctx->Yield(5);
+    IM_CHECK_NO_RET(editMetaReads() == editMetaBefore); // remembered
+
+    const int readsBefore = fake->FetchIssuesForKeysCallsFor(key);
+    const bool opened = OpenConflictModal(ctx, kScalarJson, c.EditId);
+    IM_CHECK_NO_RET(opened);
+    if (!opened) {
+        return;
+    }
+    ctx->SetRef(kModalTitle);
+    ctx->ItemClick("Use Theirs");
+    IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !WindowIsLive(kModalTitle); }, 30));
+    IM_CHECK_NO_RET(fake->FetchIssuesForKeysCallsFor(key) == readsBefore); // not while Undo is offered
+    SmatchetToastManager::Instance().DismissAllLive();
+    IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return fake->FetchIssuesForKeysCallsFor(key) > readsBefore; }));
+
+    IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return !liveTransitions(); }));
+    IM_CHECK_NO_RET(YieldUntil(ctx, [&] {
+        c.App->WarmIssueEditMetaAsync(key);
+        return editMetaReads() > editMetaBefore;
+    }));
+}
+
+// Undo after "Use Theirs" brings back the text that was typed as well as the row.
+void CaseUseTheirsUndoKeepsWhatWasTyped(ImGuiTestContext* ctx, const KeyboardCase& c) {
+    SmatchetToastManager& toasts = SmatchetToastManager::Instance();
+    if (!OpenWithCaretIn(ctx, kTextJson, c.EditId, kTextField)) {
+        return;
+    }
+    ctx->SetRef(kModalTitle);
+    ctx->KeyChars("typed");
+    ctx->Yield(2);
+    const std::string typed = ResolvedText();
+    IM_CHECK_NO_RET(typed.find("typed") != std::string::npos);
+    ctx->ItemClick("Use Theirs");
+    const bool closed = YieldUntil(ctx, [] { return !WindowIsLive(kModalTitle); }, 30);
+    IM_CHECK_NO_RET(closed);
+    IM_CHECK_NO_RET(toasts.UndoNewest());
+    const bool reopened = OpenConflictModal(ctx, kTextJson, c.EditId);
+    IM_CHECK_NO_RET(reopened);
+    if (!reopened) {
+        return;
+    }
+    IM_CHECK_NO_RET(SmatchetOfflineConflictDraftRestoredForTest());
+    IM_CHECK_STR_EQ_NO_RET(ResolvedText().c_str(), typed.c_str());
 }
 
 // Opens the resolver on the case's conflict row as the `unverified` kind and clicks "Discard my edit".
@@ -970,6 +1104,9 @@ extern "C" void SmatchetRegisterOfflineConflictModalPanesTests(ImGuiTestEngine* 
     RegisterKeyboardCase(engine, "ConflictRow_EnterOpensResolver", CaseRowEnterOpensResolver);
     RegisterKeyboardCase(engine, "ConflictRow_ClickAndSpaceDoNotOpen", CaseRowClickAndSpaceDoNotOpen);
     RegisterKeyboardCase(engine, "Scalar_AltMAndAltTPickASide", CasePickKeysResolveToEachSide);
+    RegisterKeyboardCase(engine, "UseTheirs_DropsTheEdit", CaseUseTheirsDropsTheEdit);
+    RegisterKeyboardCase(engine, "UseTheirs_RereadsTheIssue", CaseUseTheirsRereadsTheIssue);
+    RegisterKeyboardCase(engine, "UseTheirs_UndoKeepsWhatWasTyped", CaseUseTheirsUndoKeepsWhatWasTyped);
     RegisterKeyboardCase(engine, "Unverified_DiscardMyEditUndo", CaseDiscardMyEditUndo);
 }
 

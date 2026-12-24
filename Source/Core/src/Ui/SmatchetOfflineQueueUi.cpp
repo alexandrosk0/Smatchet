@@ -595,6 +595,15 @@ static std::string UnifiedOfflineRowClipboardLine(const UnifiedOfflineRow& u) {
 // so a file-scope static is behaviour-identical to the former in-function static local.
 static std::unordered_set<std::string> g_selectedOfflineRowKeys;
 
+// A resolution that was typed and then cancelled, kept so that Cancel does not lose a hand merge. It lives
+// in the draft store (DraftStore.h, surface "offline.conflict", scope = the queue id), so it also survives
+// a restart. The entry's base is the field as the resolver opened it then (`g_conflictSeed`): the text
+// comes back only into a conflict that opens with the same seed, so it never lands on a conflict whose two
+// sides have changed, nor on another edit that was given the same queue id later.
+static const char* const kConflictDraftSurface = "offline.conflict";
+
+static std::string ConflictDraftScope(std::int64_t dbId) { return std::to_string(static_cast<long long>(dbId)); }
+
 // Conflict rows whose "Discard my edit" is still inside its Undo window, audit finding #116 (plan:
 // docs/plans/shipped/input-ux-w2-conflict-discard-undo.md). They stay queued, hidden from the panel, and are
 // deleted when the toast settles. A conflict row never replays, so holding it is safe. UI thread only.
@@ -607,6 +616,9 @@ enum class HeldDiscardState {
 struct HeldConflictDiscard {
     HeldDiscardState State = HeldDiscardState::UndoWindow;
     std::weak_ptr<ILookupCache> CacheAtDiscard; // the app's one local cache at the discard
+    std::string BackendKey;                     // the site and issue of the edit: read again once it is deleted
+    std::string IssueKey;
+    std::string FieldId;
 };
 
 static std::unordered_map<std::int64_t, HeldConflictDiscard> g_conflictDiscardHeld;
@@ -644,6 +656,9 @@ static void SettleHeldConflictDiscard(AppController& app, UiDrawSession& d, std:
         return;
     }
     it->second.State = HeldDiscardState::Deleted;
+    smatchet::drafts::Erase(kConflictDraftSurface, ConflictDraftScope(id));
+    // The grid still shows the discarded value: the edit was applied to the row when it was queued.
+    app.RefetchIssueOfSite(it->second.BackendKey, it->second.IssueKey, it->second.FieldId);
 }
 
 static bool IsHeldConflictDiscard(const UnifiedOfflineRow& row) {
@@ -1290,7 +1305,7 @@ static ConflictModalCtx ParseConflictModalCtx(const std::string& json) {
             struct TextMember {
                 const char* Key;
                 const char* Fallback;
-                std::string ConflictModalCtx::* Member;
+                std::string ConflictModalCtx::*Member;
             };
             static const TextMember kMembers[] = {
                 {"kind", "text", &ConflictModalCtx::Kind},        {"mine", "", &ConflictModalCtx::Mine},
@@ -1319,15 +1334,6 @@ static bool g_conflictEscUnsavedHint = false;           // Esc was pressed aroun
 static std::string g_conflictSeed;                      // the resolved field as opened: the "nothing typed" baseline
 static bool g_conflictDraftRestored = false;            // the field opened with a resolution kept from a Cancel
 static bool g_conflictPopupWasOpen = false;             // the resolver's popup was open at the end of the last draw
-
-// A resolution that was typed and then cancelled, kept so that Cancel does not lose a hand merge. It lives
-// in the draft store (DraftStore.h, surface "offline.conflict", scope = the queue id), so it also survives
-// a restart. The entry's base is the field as the resolver opened it then (`g_conflictSeed`): the text
-// comes back only into a conflict that opens with the same seed, so it never lands on a conflict whose two
-// sides have changed, nor on another edit that was given the same queue id later.
-static const char* const kConflictDraftSurface = "offline.conflict";
-
-static std::string ConflictDraftScope(std::int64_t dbId) { return std::to_string(static_cast<long long>(dbId)); }
 
 static void ResetConflictKeyboardState() {
     g_conflictFocusFieldPending = false;
@@ -1396,19 +1402,37 @@ static void FinishConflictModal(UiDrawSession& d, const char* statusMsg) {
     }
 }
 
-// "Discard my edit": close the resolver and hold the row behind an undoable toast (#116). Undo shows it
-// again; otherwise the toast's settle deletes it through DeletePendingFieldEdits, which writes the audit entry
-// (ADR-0016: dead letters stay failures-only). See SettleHeldConflictDiscard for the cache-recreate cases.
-// Known gap: a recreate that fails after closing the database reopens the same file as a new cache object,
-// so the settle drops the delete and the edit comes back as a conflict row (no data lost; discard it again).
+// "Discard my edit" and "Use Theirs": close the resolver and hold the row behind an undoable toast (#116). Nothing
+// is sent to the tracker, which already has "theirs", possibly in a newer version than the one the conflict
+// recorded (#3181). Undo shows the row again; otherwise the toast's settle deletes it through DeletePendingFieldEdits,
+// which writes the audit entry (ADR-0016: dead letters stay failures-only). See SettleHeldConflictDiscard for the
+// cache-recreate cases. Known gap: a recreate that fails after closing the database reopens the same file as a new
+// cache object, so the settle drops the delete and the edit comes back as a conflict row (no data lost; discard it
+// again).
 static void DiscardConflictEditWithUndo(AppController& app, UiDrawSession& d) {
     const std::int64_t id = d.conflictResolveDbId;
+    // A hand-merged text stays in the draft store until the row is deleted: the conflict can come back through Undo, a
+    // failed delete or a crash.
+    const std::string seed = g_conflictSeed;
+    const std::string typed = d.conflictResolveBuf.empty() ? seed : std::string(d.conflictResolveBuf.data());
     FinishConflictModal(d, nullptr);
     if (id == 0) {
         return;
     }
+    if (typed != seed) {
+        (void)smatchet::drafts::Put(kConflictDraftSurface, ConflictDraftScope(id), typed, seed);
+    }
     HeldConflictDiscard held;
     held.CacheAtDiscard = app.LookupCacheShared(); // LookupCacheShared is the app's one local cache
+    const std::shared_ptr<const OfflineQueueSnapshot> queues = app.GetOfflineQueueSnapshot();
+    for (const PendingFieldEditRecord& row : queues->PendingEdits) {
+        if (row.Id == id) {
+            held.BackendKey = row.BackendKey;
+            held.IssueKey = row.IssueKey;
+            held.FieldId = row.FieldId;
+            break;
+        }
+    }
     g_conflictDiscardHeld[id] = held;
     AppController* const appPtr = &app;
     UiDrawSession* const dp = &d;
@@ -1534,12 +1558,12 @@ static void TakeConflictCaretRequest() {
 }
 
 // Use Mine / Use Theirs, by click or by Alt+M / Alt+T, with each button naming its key. Shared by the text and
-// the scalar panes, so the two keep the same keys. `resolve` gets the chosen side's value. One side per frame,
+// the scalar panes, so the two keep the same keys. Calls `useMine` or `useTheirs`. One side per frame,
 // and none once the conflict is resolved: a click on one button with the other's chord in the same frame
 // resolves once, to the clicked side.
-template <typename Resolve>
-static void DrawConflictPickButtons(const UiDrawSession& d, const ConflictModalCtx& cc, const ConflictModalKeys& keys,
-                                    Resolve&& resolve) {
+template <typename UseMine, typename UseTheirs>
+static void DrawConflictPickButtons(const UiDrawSession& d, const ConflictModalKeys& keys, UseMine&& useMine,
+                                    UseTheirs&& useTheirs) {
     const bool mineClicked = smatchet::ui::KeyHintButton("Use Mine", "Alt+M", ImVec2(110, 0));
     ImGui::SameLine();
     const bool theirsClicked = smatchet::ui::KeyHintButton("Use Theirs", "Alt+T", ImVec2(110, 0));
@@ -1547,9 +1571,9 @@ static void DrawConflictPickButtons(const UiDrawSession& d, const ConflictModalC
         return;
     }
     if (mineClicked || (keys.UseMine && !theirsClicked)) {
-        resolve(cc.Mine);
+        useMine();
     } else if (theirsClicked || keys.UseTheirs) {
-        resolve(cc.Theirs);
+        useTheirs();
     }
 }
 
@@ -1617,7 +1641,7 @@ static void DrawConflictPaneText(OfflineDrawCtx& octx, const ConflictModalCtx& c
                                     kConflictNotRequeued);
     };
 
-    DrawConflictPickButtons(d, cc, keys, doResolve);
+    DrawConflictPickButtons(d, keys, [&] { doResolve(cc.Mine); }, [&] { DiscardConflictEditWithUndo(app, d); });
     ImGui::SameLine();
     const bool saveEnabled = !hasConflictMarkers;
     if (!saveEnabled)
@@ -1707,8 +1731,8 @@ static std::string ResolvedValueToSend(const std::string& typed, ScalarConflictK
 }
 
 // Scalar conflict pane (`kind:"scalar"`): mine vs theirs + an editable value. Use Mine / Use
-// Theirs / Save edited. Writes the chosen value as it is (no Markdown reconversion); an estimate is sent in its
-// canonical form ("1h 30m"), read the tolerant way first.
+// Theirs / Save edited. Use Theirs drops the queued edit; the others write the chosen value as it is (no Markdown
+// reconversion); an estimate is sent in its canonical form ("1h 30m"), read the tolerant way first.
 static void DrawConflictPaneScalar(OfflineDrawCtx& octx, const ConflictModalCtx& cc) {
     AppController& app = octx.app;
     UiDrawSession& d = octx.d;
@@ -1765,7 +1789,7 @@ static void DrawConflictPaneScalar(OfflineDrawCtx& octx, const ConflictModalCtx&
         HandleConflictRequeueResult(d, requeued, "Conflict resolved — edit re-queued for replay.", failure.c_str());
     };
 
-    DrawConflictPickButtons(d, cc, keys, doResolve);
+    DrawConflictPickButtons(d, keys, [&] { doResolve(cc.Mine); }, [&] { DiscardConflictEditWithUndo(app, d); });
     ImGui::SameLine();
     // Neither a key nor the button does anything once Use Mine or Use Theirs has resolved the conflict
     // earlier in this frame: the resolution text is gone by then.

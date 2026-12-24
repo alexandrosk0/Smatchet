@@ -415,6 +415,11 @@ void LocalCacheManager::deleteSyncMeta_(const ConnGuard& guard, const std::strin
     del.clearBindings();
 }
 
+void LocalCacheManager::ForgetTicketVersion(const std::string& backendKey, const std::string& ticketId) {
+    RunTxn_("ForgetTicketVersion",
+            [&](const ConnGuard& guard, SQLite::Database&) { deleteSyncMeta_(guard, backendKey, ticketId); });
+}
+
 std::unordered_map<std::string, TicketSyncMeta> LocalCacheManager::GetTicketSyncMeta(const std::string& backendKey) {
     try {
         const ConnGuard guard(*this, "GetTicketSyncMeta");

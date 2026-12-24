@@ -651,7 +651,7 @@ void AppController::SaveTicketThenRefresh_(GridLiveContext& ctx, std::uint64_t c
 }
 
 void AppController::ApplySavedRowToPane_(GridLiveContext& ctx, std::uint64_t capturedGeneration,
-                                         const std::string& capturedKey, const CachedTicket& ticket) {
+                                         const std::string& capturedKey, const CachedTicket& ticket, bool onlyIfShown) {
     if (localDataRefreshCounterForTest_) {
         localDataRefreshCounterForTest_->fetch_add(1, std::memory_order_relaxed);
     }
@@ -672,11 +672,14 @@ void AppController::ApplySavedRowToPane_(GridLiveContext& ctx, std::uint64_t cap
                       ticket.id.c_str(), ctx.PaneId.c_str(), capturedKey.c_str());
             return;
         }
+        const auto it = std::find_if(ctx.ActiveTickets.begin(), ctx.ActiveTickets.end(),
+                                     [&ticket](const CachedTicket& row) { return row.id == ticket.id; });
+        if (onlyIfShown && it == ctx.ActiveTickets.end()) {
+            return;
+        }
         // Taken inside the roster lock, after the save committed: a wholesale read that started earlier holds an
         // older copy of this row and is overlaid with it when it lands.
         const std::uint64_t ticketNo = ctx.localRefreshGate_.Begin();
-        const auto it = std::find_if(ctx.ActiveTickets.begin(), ctx.ActiveTickets.end(),
-                                     [&ticket](const CachedTicket& row) { return row.id == ticket.id; });
         if (it != ctx.ActiveTickets.end()) {
             *it = ticket;
         } else {
@@ -688,6 +691,10 @@ void AppController::ApplySavedRowToPane_(GridLiveContext& ctx, std::uint64_t cap
         ctx.localRefreshGate_.RecordSavedRow(ticketNo, capturedGeneration, capturedKey, ticket);
         LOG_TRACE("cache.rows: saved row '%s' applied to pane '%s' (%s, ticket=%llu)", ticket.id.c_str(),
                   ctx.PaneId.c_str(), appended ? "appended" : "replaced", static_cast<unsigned long long>(ticketNo));
+    }
+    if (onlyIfShown) {
+        NotifyLuaTicketDataChanged(); // which ids the pane owns is the sync's to say
+        return;
     }
     // The row belongs to this pane for good: record it, or the next refresh (which reads the recorded ids) would
     // leave it out. A no-op on a pane with no recorded set yet, which reads the whole namespace anyway. Appended

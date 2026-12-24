@@ -1202,3 +1202,117 @@ TEST_CASE("Jira site switch (#3311): offline, the focused pane shows the new sit
     app.SyncWithBackend(&siteA, &views); // and back
     CHECK(pumpUntilRows({"A-1"}));
 }
+
+/// Remembers the view columns the last read by key asked for.
+class FieldRecordingClient : public smatchet_tests::FakeTrackerClient {
+  public:
+    Result<std::vector<CachedTicket>, TrackerError> FetchIssuesForKeys(const TrackerConfig& cfg,
+                                                                       const std::vector<std::string>& issueKeys,
+                                                                       const ViewsStore& views) override {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            lastFields_ = views.Views.empty() ? std::vector<std::string>() : views.Views[0].Fields;
+        }
+        return smatchet_tests::FakeTrackerClient::FetchIssuesForKeys(cfg, issueKeys, views);
+    }
+    std::vector<std::string> LastFields() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return lastFields_;
+    }
+
+  private:
+    mutable std::mutex mutex_;
+    std::vector<std::string> lastFields_; // guarded by mutex_
+};
+
+// "Use Theirs" and "Discard my edit" drop the queued edit and then ask for this read: the row still holds the value
+// the edit had put on it, under a tracker version that says it is current.
+TEST_CASE("RefetchIssueOfSite (#3181): the row a dropped edit changed is read again for every pane of its site") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db;
+    const std::string site = smatchet::cache_keys::ResolvePaneCacheKey(ConfigManager::Load(), "Jira");
+    AppController app;
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    app.SetFocusedPane("pane-other");
+    GridLiveContext* const other = app.EnsurePaneContextLive("pane-other", "GitHub"); // the focused pane: another site
+    GridLiveContext* const pane = app.EnsurePaneContextLive("pane-1", "Jira");
+    REQUIRE(other != nullptr);
+    REQUIRE(pane != nullptr);
+    pane->SetCacheBackendKey(site);
+
+    const std::shared_ptr<ISyncCache> cache = GridContextDepsAdapter(app).CacheShared();
+    REQUIRE(cache);
+    CachedTicket mine = Row("A-1");
+    const char* const kVersion = "2026-01-02T03:04:05.000+0000";
+    mine.fieldValues["summary"] = "mine";
+    mine.fieldValues["updated"] = kVersion;
+    mine.fieldValues["team"] = "blue";
+    mine.fieldValues["comments"] = "2";
+    mine.fieldRichValues[kCommentThreadRichKey] = "[thread]";
+    TicketSyncMeta version;
+    version.RemoteUpdated = kVersion;
+    cache->SaveTicketsWithSyncMeta(site, {mine}, {version});
+    REQUIRE(cache->GetTicketSyncMeta(site).count("A-1") == 1u);
+
+    SUBCASE("a pane of the site is live: it shows the tracker's value though another pane has the focus") {
+        const std::shared_ptr<FieldRecordingClient> client = std::make_shared<FieldRecordingClient>();
+        CachedTicket theirs = Row("A-1");
+        theirs.fieldValues["summary"] = "theirs";
+        theirs.fieldValues["updated"] = kVersion;
+        theirs.fieldValues["comments"] = "2";
+        client->SetFetchIssuesForKeysResult(true, {theirs});
+        std::atomic_store(&pane->Backend, std::shared_ptr<ITrackerBackend>(client));
+        {
+            // Mid-sync: both rows are on screen, but no finished sync has recorded that the pane owns them.
+            std::lock_guard<std::mutex> lk(pane->activeTicketsMutex_);
+            pane->ActiveTickets = {mine, Row("A-2")};
+        }
+        app.SetPaneOwnedTicketIdsForTest(site, "pane-1", {});
+
+        app.RefetchIssueOfSite(site, "A-1", "summary");
+        CHECK(PumpUntil(app, [&]() {
+            const std::shared_ptr<const std::vector<CachedTicket>> rows = app.GetPaneTicketsSnapshot("pane-1");
+            return rows && rows->size() == 2u && rows->front().GetFieldValue("summary") == "theirs";
+        }));
+        CachedTicket saved;
+        REQUIRE(cache->TryGetTicket(site, "A-1", saved));
+        CHECK(saved.GetFieldValue("summary") == "theirs");
+        CHECK(saved.GetFieldValue("team") == "blue");                      // a column only another view asks for
+        CHECK(saved.fieldRichValues[kCommentThreadRichKey] == "[thread]"); // readable offline (Pillar 6)
+        CHECK(client->UpdateIssueFieldsCalls().empty());                   // nothing is written to the tracker
+        // Every column a pane of the site shows is asked for, and the edited one, though the active view has neither.
+        const std::vector<std::string> asked = client->LastFields();
+        CHECK(std::count(asked.begin(), asked.end(), "team") == 1);
+        CHECK(std::count(asked.begin(), asked.end(), "summary") == 1);
+    }
+    SUBCASE("the tracker cannot be reached: the row stays on screen and in the cache, without its version") {
+        const std::shared_ptr<smatchet_tests::FakeTrackerClient> client =
+            std::make_shared<smatchet_tests::FakeTrackerClient>();
+        const smatchet_tests::ScopedFakeNetworkReset networkReset;
+        client->AttachNetwork(&smatchet_tests::GlobalFakeNetwork());
+        smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
+        std::atomic_store(&pane->Backend, std::shared_ptr<ITrackerBackend>(client));
+        {
+            std::lock_guard<std::mutex> lk(pane->activeTicketsMutex_);
+            pane->ActiveTickets = {mine};
+        }
+        app.SetFocusedPane("pane-1"); // the in-flight question below is answered for the focused pane's site
+        app.RefetchIssueOfSite(site, "A-1", "summary");
+        CHECK(PumpUntil(app, [&]() { return smatchet_tests::GlobalFakeNetwork().CallsWhileDown() >= 1; }));
+        CHECK(PumpUntil(app, [&]() { return !app.IsBulkImportPrefetchInFlight("A-1"); }));
+        CHECK(cache->GetTicketSyncMeta(site).count("A-1") == 0u);
+        CachedTicket saved;
+        REQUIRE(cache->TryGetTicket(site, "A-1", saved));
+        CHECK(saved.GetFieldValue("summary") == "mine");
+        std::lock_guard<std::mutex> lk(pane->activeTicketsMutex_);
+        REQUIRE(pane->ActiveTickets.size() == 1u);
+        CHECK(pane->ActiveTickets.front().GetFieldValue("summary") == "mine");
+    }
+    SUBCASE("no pane can read it now: the row stays, and the next delta sync will download the issue") {
+        app.RefetchIssueOfSite(site, "A-1", "summary");
+        CHECK(PumpUntil(app, [&]() { return cache->GetTicketSyncMeta(site).count("A-1") == 0u; }));
+        CachedTicket saved;
+        REQUIRE(cache->TryGetTicket(site, "A-1", saved)); // Pillar 6: never wiped
+        CHECK(saved.GetFieldValue("summary") == "mine");
+    }
+}

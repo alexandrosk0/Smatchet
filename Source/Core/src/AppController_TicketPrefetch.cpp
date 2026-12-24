@@ -13,8 +13,11 @@
 
 #include "Config/CacheBackendKeyPure.h"
 #include "ConfigManager.h"
+#include "EditMetaCacheService.h"
 #include "LocalCacheManager.h" // direct: AppController.h fwd-decls LocalCacheManager (fan-in Phase 1); this TU calls Cache-> methods.
 #include "Logger.h"
+#include "IssueTransitionsCacheService.h"
+#include "LazyEnrichmentCarryForwardPure.h"
 #include "OfflineFirstPure.h" // kLookupRetryAfterSeconds — the failed-prefetch backoff
 #include "TicketSyncMeta.h"   // BuildSyncMeta: the version stored beside each prefetched row
 
@@ -80,7 +83,8 @@ void AppController::PrefetchIssueTicketsForKeys(const std::vector<std::string>& 
 
 void AppController::PrefetchIssueTicketsFrom(const std::shared_ptr<ITrackerBackend>& backend,
                                              const std::string& cacheBackendKey,
-                                             const std::vector<std::string>& issueKeys) {
+                                             const std::vector<std::string>& issueKeys,
+                                             const std::string& droppedFieldId) {
     if (!std::atomic_load(&Cache) || !backend) {
         return;
     }
@@ -117,8 +121,8 @@ void AppController::PrefetchIssueTicketsFrom(const std::shared_ptr<ITrackerBacke
         return;
     }
     try {
-        LaunchBackgroundTask([this, toFetch, inFlightKeys, backend, cacheBackendKey]() {
-            FetchAndCachePrefetchedTickets(toFetch, inFlightKeys, backend, cacheBackendKey);
+        LaunchBackgroundTask([this, toFetch, inFlightKeys, backend, cacheBackendKey, droppedFieldId]() {
+            FetchAndCachePrefetchedTickets(toFetch, inFlightKeys, backend, cacheBackendKey, droppedFieldId);
         });
     } catch (...) {
         // Nothing else would clear these, and a key left in flight blocks every later prefetch of it.
@@ -127,10 +131,84 @@ void AppController::PrefetchIssueTicketsFrom(const std::shared_ptr<ITrackerBacke
     }
 }
 
+void AppController::RefetchIssueOfSite(const std::string& cacheBackendKey, const std::string& issueKey,
+                                       const std::string& droppedFieldId) {
+    if (cacheBackendKey.empty() || issueKey.empty() || droppedFieldId.empty()) {
+        return;
+    }
+    std::shared_ptr<ITrackerBackend> backend;
+    {
+        std::lock_guard<std::mutex> mapLk(gridContextsMutex_);
+        for (const auto& entry : gridContexts_) {
+            LatchedBackend latched = entry.second->LatchBackend(); // the key mutex is a leaf lock
+            if (latched.Backend && latched.CacheKey == cacheBackendKey) {
+                backend = std::move(latched.Backend);
+                break;
+            }
+        }
+    }
+    try {
+        LaunchBackgroundTask([this, backend, cacheBackendKey, issueKey, droppedFieldId]() {
+            /* PILLAR2_WORKER_ONLY */ // est-latency: 1ms - one row delete, off the UI thread
+            try {
+                if (const std::shared_ptr<LocalCacheManager> cache = std::atomic_load(&Cache)) {
+                    cache->ForgetTicketVersion(cacheBackendKey, issueKey);
+                }
+            } catch (const std::exception& ex) {
+                LOG_WARN("AppController: could not drop the recorded version of %s: %s", issueKey.c_str(), ex.what());
+            }
+            // After the drop, which would otherwise take the version the fetched row is saved with.
+            PrefetchIssueTicketsFrom(backend, cacheBackendKey, {issueKey}, droppedFieldId); // null backend: no-op
+        });
+    } catch (const std::exception& ex) {
+        LOG_WARN("AppController: could not re-read %s: %s", issueKey.c_str(), ex.what());
+    }
+}
+
+// The columns to ask for when `keys` are read again after a dropped edit: all that the cached rows hold, which is what
+// the panes of the site show between them, and the edited one. The view on screen can belong to another tracker.
+static ViewsStore ViewOfCachedColumns(LocalCacheManager& cache, const std::string& cacheBackendKey,
+                                      const std::vector<std::string>& keys, const std::string& droppedFieldId) {
+    ViewDefinition view;
+    view.Id = "refetch";
+    for (const CachedTicket& row : cache.GetTicketsByIds(cacheBackendKey, keys)) {
+        view.Fields = smatchet::sync::UnionFields(view.Fields, smatchet::sync::FieldsOfRow(row));
+    }
+    view.Fields = smatchet::sync::UnionFields(view.Fields, {droppedFieldId});
+    ViewsStore store;
+    store.ActiveViewId = view.Id;
+    store.Views.push_back(std::move(view));
+    return store;
+}
+
+// The read replaces the cached row and can lack what a tracker leaves out of it, a comment thread for one. Fills that
+// in from the cached copy: the thread while the comment count is the same, and every column but `droppedFieldId` (which
+// may still hold the dropped edit) while the tracker's version is the same.
+static void KeepCachedColumns(LocalCacheManager& cache, const std::string& cacheBackendKey,
+                              const std::string& droppedFieldId, std::vector<CachedTicket>& fetched) {
+    for (CachedTicket& row : fetched) {
+        CachedTicket cached;
+        if (!cache.TryGetTicket(cacheBackendKey, row.id, cached)) {
+            continue;
+        }
+        smatchet::sync::LazyCommentFields comments;
+        if (smatchet::sync::SnapshotLazyCommentFields(cached, comments)) {
+            smatchet::sync::CarryForwardLazyCommentFields(comments, row);
+        }
+        const std::string& version = cached.GetFieldValueRef("updated");
+        if (!version.empty() && smatchet::sync::IsSameRemoteVersion(version, row.GetFieldValueRef("updated"))) {
+            cached.fieldValues.erase(droppedFieldId);
+            cached.fieldRichValues.erase(droppedFieldId);
+            row = smatchet::sync::MergeSameVersionRow(cached, row);
+        }
+    }
+}
+
 void AppController::FetchAndCachePrefetchedTickets(const std::vector<std::string>& toFetch,
                                                    const std::vector<std::string>& inFlightKeys,
                                                    const std::shared_ptr<ITrackerBackend>& backend,
-                                                   const std::string& cacheBackendKey) {
+                                                   const std::string& cacheBackendKey,
+                                                   const std::string& droppedFieldId) {
     // Safety net for the in-flight keys that PrefetchIssueTicketsFrom inserted: a key left in
     // the set blocks every future prefetch for it until restart, so it must be cleared on every
     // exit. The success path clears the keys inline below and disarms this guard; the guard exists
@@ -170,7 +248,10 @@ void AppController::FetchAndCachePrefetchedTickets(const std::vector<std::string
         return;
     }
 
-    ViewsStore views = ConfigManager::LoadViewsOrBootstrap(cfg);
+    const std::shared_ptr<LocalCacheManager> cachedRows = std::atomic_load(&Cache);
+    const ViewsStore views = !droppedFieldId.empty() && cachedRows
+                                 ? ViewOfCachedColumns(*cachedRows, cacheBackendKey, toFetch, droppedFieldId)
+                                 : ConfigManager::LoadViewsOrBootstrap(cfg);
 
     TrackerError err;
 
@@ -216,11 +297,47 @@ void AppController::FetchAndCachePrefetchedTickets(const std::vector<std::string
         return;
     }
 
+    if (!droppedFieldId.empty()) {
+        KeepCachedColumns(*cache, cacheBackendKey, droppedFieldId, tickets);
+    }
     // Fetched from the tracker just now: store each row with the version it carries (a plain SaveTicket would
     // drop the sync meta and make the next delta sync refetch the ticket).
     smatchet::sync::SaveFetchedRows(*cache, cacheBackendKey, tickets);
 
-    RefreshLocalData();
+    if (droppedFieldId.empty()) {
+        RefreshLocalData();
+    } else {
+        for (const std::string& key : toFetch) { // the version may have moved: what may be edited can differ now
+            if (transitions_) {
+                transitions_->InvalidateIssueTransitions(cacheBackendKey, key);
+            }
+            if (editMeta_) {
+                editMeta_->InvalidateIssueEditMeta(cacheBackendKey, key);
+            }
+        }
+        // Read back: a sync may have saved a newer copy meanwhile, which the save above keeps.
+        ShowRowsInPanesOfCacheKey_(cacheBackendKey, cache->GetTicketsByIds(cacheBackendKey, toFetch));
+    }
+}
+
+void AppController::ShowRowsInPanesOfCacheKey_(const std::string& cacheBackendKey,
+                                               const std::vector<CachedTicket>& rows) {
+    std::vector<std::pair<GridLiveContext*, std::uint64_t>> panes; // contexts are never freed while the app runs
+    {
+        std::lock_guard<std::mutex> mapLk(gridContextsMutex_);
+        for (const auto& entry : gridContexts_) {
+            // The generation is read before the key: a swap after it makes the apply drop its rows.
+            const std::uint64_t generation = entry.second->backendGeneration_.load();
+            if (entry.second->CacheBackendKeyCopy() == cacheBackendKey) {
+                panes.emplace_back(entry.second.get(), generation);
+            }
+        }
+    }
+    for (const std::pair<GridLiveContext*, std::uint64_t>& pane : panes) {
+        for (const CachedTicket& row : rows) {
+            ApplySavedRowToPane_(*pane.first, pane.second, cacheBackendKey, row, /*onlyIfShown=*/true);
+        }
+    }
 }
 
 bool AppController::IsBulkImportPrefetchInFlight(const std::string& issueKey) const {

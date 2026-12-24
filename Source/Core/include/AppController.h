@@ -1306,6 +1306,14 @@ class AppController : public IAppThreading,
     using PendingFieldEditDeleteSummary = ::PendingFieldEditDeleteSummary; // moved to Sync/OfflineQueueTypes.h
     PendingFieldEditDeleteSummary DeletePendingFieldEdits(const std::vector<std::int64_t>& ids);
 
+    /// Reads one issue again from the tracker site `cacheBackendKey` names, through any live pane on that site, and
+    /// updates the local copy and the panes that show it: a dropped queued edit of `droppedFieldId` leaves its value on
+    /// the row until then. No row is added to a pane or taken from it. The row's recorded
+    /// tracker version is dropped first, so when the read cannot run now (offline, no live pane on the site) the
+    /// site's next sync downloads the issue even if it has not changed. UI thread; the work runs on workers.
+    void RefetchIssueOfSite(const std::string& cacheBackendKey, const std::string& issueKey,
+                            const std::string& droppedFieldId);
+
     using DeadFieldEditDeleteSummary = ::DeadFieldEditDeleteSummary; // moved to Sync/OfflineQueueTypes.h
     DeadFieldEditDeleteSummary DeleteDeadPendingFieldEdits(const std::vector<std::int64_t>& deadIds) override;
 
@@ -1818,9 +1826,9 @@ class AppController : public IAppThreading,
     /// Worker (`ticketSaves_`), after `ticket` was written under `capturedKey`: puts the saved row into ctx's roster
     /// in memory (replacing it, or appending it when the pane did not show it) and records it in the refresh gate's
     /// overlay, so a wholesale read that started before the save cannot bring the older row back. Dropped when the
-    /// pane's backend generation moved since `capturedGeneration`.
+    /// pane's backend generation moved since `capturedGeneration`. `onlyIfShown`: a pane without the row is left alone.
     void ApplySavedRowToPane_(GridLiveContext& ctx, std::uint64_t capturedGeneration, const std::string& capturedKey,
-                              const CachedTicket& ticket);
+                              const CachedTicket& ticket, bool onlyIfShown = false);
     /// Worker (`ticketSaves_`): write `ticket` under `capturedKey` into the cache it was queued against, then apply
     /// the saved row to ctx's roster (ApplySavedRowToPane_).
     void SaveTicketThenRefresh_(GridLiveContext& ctx, std::uint64_t capturedGeneration, const std::string& capturedKey,
@@ -2330,16 +2338,21 @@ class AppController : public IAppThreading,
 
     /// Prefetch `issueKeys` from one latched backend into its cache namespace (not the focused pane's):
     /// e.g. a re-read after a write sent to a PendingActionTarget. Skips keys already in flight, and keys
-    /// whose last prefetch failed less than `kLookupRetryAfterSeconds` ago.
+    /// whose last prefetch failed less than `kLookupRetryAfterSeconds` ago. `droppedFieldId`: set by
+    /// RefetchIssueOfSite, whose rows only update the panes that show them.
     void PrefetchIssueTicketsFrom(const std::shared_ptr<ITrackerBackend>& backend, const std::string& cacheBackendKey,
-                                  const std::vector<std::string>& issueKeys);
+                                  const std::vector<std::string>& issueKeys,
+                                  const std::string& droppedFieldId = std::string());
     /// Background-task body of PrefetchIssueTicketsFrom: fetch the keys off the UI thread, clear
     /// their in-flight markers (`inFlightKeys`, as inserted), persist results under `cacheBackendKey`,
-    /// and refresh local data.
+    /// and refresh the grid.
     void FetchAndCachePrefetchedTickets(const std::vector<std::string>& toFetch,
                                         const std::vector<std::string>& inFlightKeys,
                                         const std::shared_ptr<ITrackerBackend>& backend,
-                                        const std::string& cacheBackendKey);
+                                        const std::string& cacheBackendKey, const std::string& droppedFieldId);
+    /// Worker: puts the saved `rows` into every live pane on `cacheBackendKey` that shows them, focused or not. The
+    /// roster is not read again: during a sync the recorded ids are older than the rows on screen.
+    void ShowRowsInPanesOfCacheKey_(const std::string& cacheBackendKey, const std::vector<CachedTicket>& rows);
 
     /// Memoised result of `ResolveFieldIconAssetPath` keyed on the raw path-or-url input.
     /// Resolution does 2-3 `fs::weakly_canonical` syscalls on identical inputs hot-path-per-frame
