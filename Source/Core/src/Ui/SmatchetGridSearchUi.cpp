@@ -241,25 +241,19 @@ SmatchetUI::ApplyQueryResult SmatchetUI::applyQueryToPaneView(AppController& app
         // view's query.
         return ApplyQueryResult::ViewUnavailable;
     }
-    ViewDefinition* mutableActive = ViewState.GetActiveViewMutable();
-    if (mutableActive == nullptr || mutableActive->Id != target.viewId) {
-        return ApplyQueryResult::ViewUnavailable;
-    }
     // Checked after the activation above, so a refused edit may still have switched the active view to the
     // pane's own view. That is the view the pane already shows, so nothing the user sees changes.
-    if (expectedQuery != nullptr && mutableActive->Jql != *expectedQuery) {
+    if (expectedQuery != nullptr && active->Jql != *expectedQuery) {
         return ApplyQueryResult::SourceChanged;
     }
-    // Snapshot BEFORE the mutation so the strip's Discard can restore the saved query.
-    SmatchetViewsDashboardUiDetail::SnapshotActiveViewIfNeeded(d, *mutableActive);
-    mutableActive->Jql = query;
-    ViewState.BumpRevision();
-    d.viewsDirty = true;
+    // Views keeps the saved query beside the live one: the strip's Discard restores it, and a save writes it.
+    ViewState.SetUnconfirmedQuery(query);
+    syncUnsavedQueryFlag(d);
     d.cfg.JqlQuery = query;
     // The search is the user's latest query action, so it replaces the Views editor's query as
     // a whole — box, draft and the draft's rebase base — never just the box, which would show one
     // query while Apply commits another.
-    if (d.viewDraftId == mutableActive->Id) {
+    if (d.viewDraftId == active->Id) {
         d.viewDraft.Jql = query;
         d.viewDraftBase.Jql = query;
     }

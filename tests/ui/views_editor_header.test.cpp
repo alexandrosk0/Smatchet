@@ -895,10 +895,66 @@ void CheckDashboardKeys(ImGuiTestContext* ctx, AppController* app, const std::st
     ctx->Yield(2);
 }
 
-// The strip a query edit raises over the grid: its Save button persists the view and takes the strip down.
-void CheckUnsavedStripSave(ImGuiTestContext* ctx) {
+// Applies `query` to the grid pane the way a chip edit does: the view then shows it and waits for Save or Discard.
+bool ApplyUnsavedQuery(ImGuiTestContext* ctx, const std::string& viewId, const char* query) {
+    IM_CHECK_NO_RET(YieldUntil(ctx, [&] {
+        g_ui.requestActiveProjectFocus = true;
+        return g_ui.focusedPane().viewId == viewId;
+    }));
+    g_ui.requestActiveProjectFocus = false;
+    ctx->Yield(2);
+    g_ui.paneDeferredActionPaneId = g_ui.focusedPane().id;
+    g_ui.paneDeferredActionKind = UiDrawSession::PaneDeferredActionKind::GridFacetApply;
+    g_ui.paneDeferredSearchText = query;
+    g_ui.paneDeferredFacetSource = g_ui.focusedPane().facetSource;
+    g_ui.paneDeferredFacetViewId = viewId;
+    const bool raised = YieldUntil(ctx, [] { return g_ui.viewsDirty; }, 60);
+    IM_CHECK_NO_RET(raised);
+    return raised;
+}
+
+std::string QueryOnDisk(const std::string& viewId) {
+    const PersistentViewsFile disk = ConfigManager::LoadPersistentViewsFromDisk();
+    for (const auto& backend : disk.Backends) {
+        for (const ViewDefinition& v : backend.second.Views) {
+            if (v.Id == viewId) {
+                return v.Jql;
+            }
+        }
+    }
+    return "<no such view>";
+}
+
+// The Views editor's Apply saves a grid search the editor took over. Without that the file keeps the old query and
+// the strip comes back.
+void CheckApplySavesGridSearch(ImGuiTestContext* ctx, const std::string& viewId) {
+    const char* const kQuery = "project = ZZAPPLY";
+    if (!ApplyUnsavedQuery(ctx, viewId, kQuery)) {
+        return;
+    }
+    IM_CHECK_NO_RET(QueryOnDisk(viewId) != kQuery);
+    g_ui.showViewsDashboard = true;
+    IM_CHECK_NO_RET(YieldUntil(ctx, [] {
+        g_ui.requestViewsDashboardFocus = true;
+        return ImGui::FindWindowByName(kViewsWindow) != nullptr;
+    }));
+    ctx->Yield(3);
+    ImGui::ClearActiveID();
+    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+    IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.viewsDirty; }, 60));
+    IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return QueryOnDisk(viewId) == kQuery; }));
+    ctx->Yield(3);
+    IM_CHECK_NO_RET(!g_ui.viewsDirty);
+}
+
+// The strip a query edit raises over the grid: its Save button writes the query and takes the strip down for good.
+void CheckUnsavedStripSave(ImGuiTestContext* ctx, const std::string& viewId) {
+    const char* const kQuery = "project = ZZSTRIP";
     g_ui.showViewsDashboard = false;
-    g_ui.viewsDirty = true;
+    if (!ApplyUnsavedQuery(ctx, viewId, kQuery)) {
+        return;
+    }
+    IM_CHECK_NO_RET(QueryOnDisk(viewId) != kQuery);
     ImGuiWindow* strip = nullptr;
     const bool stripUp = YieldUntil(ctx, [&] {
         g_ui.requestActiveProjectFocus = true;
@@ -918,9 +974,11 @@ void CheckUnsavedStripSave(ImGuiTestContext* ctx) {
         ctx->SetRef(strip);
         ctx->ItemClick("Save");
         IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.viewsDirty; }, 60));
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return QueryOnDisk(viewId) == kQuery; }));
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(!g_ui.viewsDirty);
     }
     g_ui.requestActiveProjectFocus = false;
-    g_ui.viewsDirty = false;
 }
 
 void RegisterDashboardKeysAndStrip(ImGuiTestEngine* engine) {
@@ -946,8 +1004,9 @@ void RegisterDashboardKeysAndStrip(ImGuiTestEngine* engine) {
         ctx->Yield(3); // the deferred create lands
         ctx->SetInputMode(ImGuiInputSource_Keyboard);
         CheckDashboardKeys(ctx, app, id);
+        CheckApplySavesGridSearch(ctx, id);
         ctx->SetInputMode(ImGuiInputSource_Mouse);
-        CheckUnsavedStripSave(ctx);
+        CheckUnsavedStripSave(ctx, id);
         g_ui.requestViewsDashboardFocus = false;
         nlohmann::json del;
         del["id"] = id;

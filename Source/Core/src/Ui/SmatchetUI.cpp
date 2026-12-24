@@ -1724,31 +1724,12 @@ SmatchetUI::~SmatchetUI() {
     }
     g_ui.viewLayoutSaveAt = std::chrono::steady_clock::time_point::max();
     try {
-        saveViewsKeepingConfirmedQuery(g_ui);
+        ViewState.Save(); // an unsaved search is left out of it
     } catch (const std::exception& ex) {
         LOG_ERROR("SmatchetUI: layout save at exit failed: %s", ex.what());
     } catch (...) {
         LOG_ERROR("SmatchetUI: layout save at exit failed (unknown exception)");
     }
-}
-
-bool SmatchetUI::saveViewsKeepingConfirmedQuery(UiDrawSession& d) {
-    if (!d.viewsDirty) {
-        ViewState.Save();
-        return true;
-    }
-    // An unconfirmed query edit sits in the same live ViewDefinition that Save() serializes whole,
-    // so write the view with the query the strip would restore on Discard, then put the live one
-    // back. Save() copies the store before returning; nothing keeps the swapped value.
-    ViewDefinition* active = ViewState.GetActiveViewMutable();
-    if (active == nullptr || !d.viewsHasOriginalSnapshot || active->Id != d.viewsOriginalSnapshot.Id) {
-        return false;
-    }
-    std::string liveJql = active->Jql;
-    active->Jql = d.viewsOriginalSnapshot.Jql;
-    ViewState.Save();
-    active->Jql = std::move(liveJql);
-    return true;
 }
 
 // End-of-frame coalesced persistence: debounced ViewState save, window-open prefs,
@@ -1773,11 +1754,7 @@ void SmatchetUI::drawEndOfFramePersistence(UiDrawSession& d) {
     if (std::chrono::steady_clock::now() >= g_ui.viewLayoutSaveAt) {
         g_ui.viewLayoutSaveAt = std::chrono::steady_clock::time_point::max();
         SMATCHET_UI_PERF_SCOPE("ViewState::SaveDebounced");
-        if (!saveViewsKeepingConfirmedQuery(g_ui)) {
-            // The query strip is up but its confirmed query is unknown, so a write could commit
-            // a query the user has not confirmed. Retry until the strip is resolved.
-            g_ui.viewLayoutSaveAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
-        }
+        ViewState.Save(); // an unsaved search is left out of it
     }
     smatchet::ui_detail::PersistWindowOpenPreferences(g_ui);
     if (g_ui.layoutForceDefaultsFrames > 0) {

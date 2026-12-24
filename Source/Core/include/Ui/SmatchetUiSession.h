@@ -1022,6 +1022,8 @@ struct UiDrawSession {
     /// "unsaved" state is the derived ViewDraftHasUnsavedEdits(viewDraft, *activeView)
     /// compare, computed fresh every frame, never stored.
     bool viewsDirty = false;
+    /// `viewsDirty` was raised for an edit Views holds, so it falls when that edit ends (syncUnsavedQueryFlag).
+    bool viewsDirtyFromStore = false;
     /// Frame-counted requests from the view.save_active / view.save_as_new / view.dashboard.* commands (the
     /// app-wide action keys, Ui/ActionKeysPure.h). The window that owns the action (the unsaved-query strip,
     /// the Views dashboard) consumes its request the frame it draws; SmatchetUI::dispatchKeybindings counts
@@ -1050,11 +1052,6 @@ struct UiDrawSession {
     std::string viewsPendingActivateId;
     bool viewsShowDeleteConfirm = false;
     bool viewsTitleEditing = false;
-    // Grid-side ONLY (paired with viewsDirty above): snapshot of the active view taken by
-    // applyQueryToPaneView right before it writes the new Jql, so the unsaved-QUERY strip's
-    // Discard button can restore it. Captured lazily, on the transition into dirty.
-    bool viewsHasOriginalSnapshot = false;
-    ViewDefinition viewsOriginalSnapshot;
     /// One-frame deferred view-create latch (Pillar 3 — crash fix). Views::Create
     /// push_backs into store.Views: a mid-frame create from a click handler
     /// ("+ New" / Ctrl+N / "Duplicate" / the grid "Save as new" modal) reallocates

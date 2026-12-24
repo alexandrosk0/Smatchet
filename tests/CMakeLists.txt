@@ -2774,6 +2774,10 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/AppControllerUnreadableConfig.posix.test.cpp
         # The same file runs in SmatchetTests: this is the binary that runs on Linux (#2898).
         Core/LayoutFileUnreadable.test.cpp
+        # The same file runs in SmatchetTests: the saved-views class, on Linux.
+        Core/ViewsClass.test.cpp
+        # view.next / view.activate / view.create sync the new view's query, not the old one's (#3084).
+        Commands/ViewCommandsSync.posix.test.cpp
         # The same through the UI session: EnsurePanesLoaded and PersistPanes (#2898).
         Core/PaneLayoutSession.posix.test.cpp
         # A Jira site switch re-arms every pane still on the previous Jira site to sync on the new one (#2446).

@@ -641,6 +641,16 @@ const std::vector<TicketGridColumn>& SmatchetUI::resolvePaneColumns(GridPane& pa
     return (source == PaneColumnsSource::SharedActive) ? gridFrameCtx_.columns : pane.cachedColumns;
 }
 
+void SmatchetUI::syncUnsavedQueryFlag(UiDrawSession& d) {
+    if (ViewState.HasUnconfirmedQuery()) {
+        d.viewsDirty = true;
+        d.viewsDirtyFromStore = true;
+    } else if (d.viewsDirtyFromStore) {
+        d.viewsDirty = false;
+        d.viewsDirtyFromStore = false;
+    }
+}
+
 // View-switch + grid-context-change bookkeeping. Split out of drawActiveProjectWindow under the
 // function-size cap; behaviour-identical (the body moved verbatim, writing gridSortEnvironmentChanged
 // back through the ctx reference instead of the former orchestrator local).
@@ -666,15 +676,16 @@ void SmatchetUI::applyActiveProjectViewChange(ActiveProjectDrawCtx& ctx) {
             // Active view switched — abandon an unsaved query edit that belonged to the old
             // view (no confirmation in the grid path; Views editor has its own modal).
             d.viewsDirty = false;
-            d.viewsHasOriginalSnapshot = false;
         }
     }
     if (!activeViewForGrid) {
         pane.lastGridActiveViewId.clear();
         if (pane.focused) {
             d.viewsDirty = false;
-            d.viewsHasOriginalSnapshot = false;
         }
+    }
+    if (pane.focused) {
+        syncUnsavedQueryFlag(d);
     }
 
     // Signature keyed on the pane's OWN identity (review HIGH-2 second part): using the
@@ -780,10 +791,10 @@ void SmatchetUI::drawActiveProjectUnsavedStrip(ActiveProjectDrawCtx& ctx) {
             d.cfg.JqlQuery = activeViewForGrid->Jql;
             d.cfg.SelectedFields = activeViewForGrid->Fields;
             d.viewsDirty = false;
-            d.viewsHasOriginalSnapshot = false;
             // Off the frame thread, like SyncWithCurrentView and Views::Save: a synchronous config write here
             // is a UI-thread file write (Pillar 2).
             smatchet::config_save::EnqueueTrackerConfig(d.cfg);
+            ViewState.ConfirmQuery();
             ViewState.Save();
             SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.view_saved", "View saved"),
                                                   activeViewForGrid->Name, ToastType::Success, 1500);
@@ -799,22 +810,12 @@ void SmatchetUI::drawActiveProjectUnsavedStrip(ActiveProjectDrawCtx& ctx) {
         }
         ImGui::SameLine();
         if (ImGui::Button("Discard")) {
-            // Restore only the Jql this strip actually gates, from the pre-dirty snapshot
-            // taken when the query-apply first dirtied it (SnapshotActiveViewIfNeeded, in
-            // applyQueryToPaneView). A wholesale `*mutableActiveForDiscard = snapshot`
-            // clobbers any layout (column width/order, sort, hide-parents, story-group) that
-            // autosaved into this same live ViewDefinition after the snapshot was taken —
-            // the snapshot is a point-in-time full copy, but layout keeps writing after it's
-            // taken (Cursor Bugbot finding). Narrowing the restore to Jql keeps Discard
-            // meaning exactly "undo the query edit", matching what the strip displays.
-            ViewDefinition* mutableActiveForDiscard = ViewState.GetActiveViewMutable();
-            if (mutableActiveForDiscard && d.viewsHasOriginalSnapshot) {
-                mutableActiveForDiscard->Jql = d.viewsOriginalSnapshot.Jql;
-            }
-            const ViewDefinition* restoreSource = mutableActiveForDiscard ? mutableActiveForDiscard : activeViewForGrid;
+            // Restores only the query: layout (column width and order, sort, hide-parents, story-group) autosaves
+            // into the same view while the strip is up, and the strip says nothing about it. Pointer-stable.
+            ViewState.DiscardUnconfirmedQuery();
+            const ViewDefinition* const activeNow = ViewState.GetActiveView();
+            const ViewDefinition* const restoreSource = activeNow != nullptr ? activeNow : activeViewForGrid;
             d.viewsDirty = false;
-            d.viewsHasOriginalSnapshot = false;
-            ViewState.BumpRevision(); // force grid to redraw columns/rows from the restored view
             // The query is what this strip gates, so restoring the definition must also
             // restore the visible rows: re-adopt the saved JQL and re-run it.
             if (d.cfg.JqlQuery != restoreSource->Jql) {
@@ -898,7 +899,6 @@ void SmatchetUI::drawActiveProjectSaveAsNewModal(ActiveProjectDrawCtx& ctx) {
             d.viewsPendingCreateToastMs = 1500;
             d.viewsPendingCreateAdoptCfg = true;
             d.viewsDirty = false;
-            d.viewsHasOriginalSnapshot = false;
             ImGui::CloseCurrentPopup();
         }
         smatchet::ui::EndDialog(s_saveAsNewDialog);

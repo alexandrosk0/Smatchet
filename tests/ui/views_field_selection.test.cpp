@@ -162,12 +162,10 @@ void RegisterFieldSetReseedDropsStale(ImGuiTestEngine* engine) {
     };
 }
 
-// The grid query strip's pre-edit snapshot is grid state. An editor reload (LoadBuffersFromView,
-// which the editor's Discard also runs) must leave it alone: dropping it while the strip is up left
-// the strip's Discard nothing to restore and wedged the layout autosave, which writes the view only
-// with the snapshot's confirmed query.
-void RegisterReseedKeepsGridQuerySnapshot(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "ViewsFieldSelection", "ReseedKeepsGridQuerySnapshot");
+// The grid's unsaved-query strip is grid state. An editor reload (LoadBuffersFromView, which the editor's
+// Discard also runs) must leave it up.
+void RegisterReseedKeepsUnsavedQueryStrip(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "ViewsFieldSelection", "ReseedKeepsUnsavedQueryStrip");
     t->TestFunc = [](ImGuiTestContext* ctx) {
         const AppController* app = SmatchetActiveUiTestAppController();
         if (app == nullptr) {
@@ -176,8 +174,6 @@ void RegisterReseedKeepsGridQuerySnapshot(ImGuiTestEngine* engine) {
         }
         ViewsDrawerStateGuard guard;
         const bool dirty = g_ui.viewsDirty;
-        const bool hasSnapshot = g_ui.viewsHasOriginalSnapshot;
-        const ViewDefinition snapshot = g_ui.viewsOriginalSnapshot;
         g_ui.cfg.UiMode = UiMode::Mobile;
         g_ui.cfg.TrackerType = "Plane";
         g_ui.cfg.BackendHasBeenReachable = true;
@@ -189,11 +185,7 @@ void RegisterReseedKeepsGridQuerySnapshot(ImGuiTestEngine* engine) {
         if (drawerLive) {
             ctx->Yield();
             ctx->Yield();
-            // The strip is up: an unconfirmed query with its pre-edit snapshot of this view.
-            g_ui.viewsDirty = true;
-            g_ui.viewsHasOriginalSnapshot = true;
-            g_ui.viewsOriginalSnapshot = g_ui.viewDraft;
-            g_ui.viewsOriginalSnapshot.Jql = "smatchet_confirmed_query_marker";
+            g_ui.viewsDirty = true; // the strip is up
 
             const std::string kSentinel = "smatchet_force_reseed_sentinel";
             bool reloaded = false;
@@ -205,12 +197,9 @@ void RegisterReseedKeepsGridQuerySnapshot(ImGuiTestEngine* engine) {
                 reloaded = g_ui.viewDraftId != kSentinel;
             }
             IM_CHECK_NO_RET(reloaded);
-            IM_CHECK_NO_RET(g_ui.viewsHasOriginalSnapshot);
-            IM_CHECK_NO_RET(g_ui.viewsOriginalSnapshot.Jql == "smatchet_confirmed_query_marker");
+            IM_CHECK_NO_RET(g_ui.viewsDirty);
         }
         g_ui.viewsDirty = dirty;
-        g_ui.viewsHasOriginalSnapshot = hasSnapshot;
-        g_ui.viewsOriginalSnapshot = snapshot;
     };
 }
 
@@ -218,7 +207,7 @@ void RegisterReseedKeepsGridQuerySnapshot(ImGuiTestEngine* engine) {
 
 extern "C" void SmatchetRegisterViewsFieldSelectionTests(ImGuiTestEngine* engine) {
     RegisterFieldSetReseedDropsStale(engine);
-    RegisterReseedKeepsGridQuerySnapshot(engine);
+    RegisterReseedKeepsUnsavedQueryStrip(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

@@ -80,13 +80,6 @@ void LoadBuffersFromView(UiDrawSession& d, const ViewDefinition& view) {
     SmatchetViewsDashboardUiDetail::CopyStringToBuffer(d.viewNameBuf, view.Name);
     SmatchetViewsDashboardUiDetail::CopyStringToBuffer(d.viewJqlEditor.buf, view.Jql);
     d.selectedColumnOrderIndex = -1;
-    // viewsHasOriginalSnapshot is the grid query strip's pre-edit copy of the view. Reloading the
-    // editor from the same view (its Discard) must keep it while the strip is up, or the strip's
-    // Discard has nothing to restore and the layout autosave cannot write the view. A snapshot of
-    // another view is stale here and goes.
-    if (d.viewsHasOriginalSnapshot && d.viewsOriginalSnapshot.Id != view.Id) {
-        d.viewsHasOriginalSnapshot = false;
-    }
     d.viewsKeyboardReorderRow = -1;
     d.viewsTitleEditing = false;
 }
@@ -1362,13 +1355,11 @@ void SmatchetUI::viewsApplyAndSync(AppController& app, UiDrawSession& d, const V
     }
     SyncViewsEditorDraft(d, *activeView);
     const ViewDefinition merged = MergeDraftEditsOntoSaved(d.viewDraft, *activeView);
+    ViewState.ConfirmQuery(); // Apply saves the query the editor shows, a grid search it adopted included
     if (ViewState.UpdateActive(merged)) {
         // UpdateActive persisted the whole view, including a query the grid search box applied
-        // (the draft adopted it on sync), so the grid's "not saved" strip no longer applies —
-        // and its pre-edit snapshot must go too, or a later strip Discard restores that stale
-        // query over the one just saved.
+        // (the draft adopted it on sync), so the grid's "not saved" strip no longer applies.
         d.viewsDirty = false;
-        d.viewsHasOriginalSnapshot = false;
         const ViewDefinition* saved = ViewState.GetActiveView();
         if (saved) {
             d.cfg.JqlQuery = saved->Jql;
@@ -1581,11 +1572,16 @@ static void ApplyPendingViewRestore(AppController& app, UiDrawSession& d, Views&
             keepActiveId = activeBefore->Id;
         }
     }
-    if (!views.Create(payload)) {
+    std::string createdId;
+    if (!keepActiveId.empty()) {
+        createdId = views.CreateInactive(payload); // the user stays on their view, with an unsaved search it may have
+    } else if (views.Create(payload)) {
+        createdId = views.GetStore().ActiveViewId;
+    } else {
         LOG_WARN("views: undo could not re-create view '%s'", payload.Id.c_str());
         return;
     }
-    const ViewDefinition* const restored = views.GetActiveView();
+    const ViewDefinition* const restored = views.Find(createdId);
     const std::string restoredId = restored ? restored->Id : payload.Id;
     const std::string restoredName = restored ? restored->Name : payload.Name;
     target.BackendKey = backendKey;
@@ -1594,11 +1590,7 @@ static void ApplyPendingViewRestore(AppController& app, UiDrawSession& d, Views&
     if (SmatchetViewsDashboardUiDetail::RebindPanesToRestoredView(d.gridPanes, d.focusedPaneId, target)) {
         SmatchetGridPaneWindows::MarkPanesDirty(d);
     }
-    if (!keepActiveId.empty() && views.Find(keepActiveId) != nullptr) {
-        // Create made the restored view active; stay on the view the user is on. The editor and the grid
-        // already show it.
-        views.Activate(keepActiveId);
-    } else {
+    if (keepActiveId.empty()) { // else the editor and the grid already show the active view
         RehomeOnActiveView(app, d, views);
     }
     LOG_INFO("views: undo restored view '%s' (active: '%s')", restoredId.c_str(),
@@ -1631,7 +1623,10 @@ void SmatchetUI::applyPendingViewDelete(AppController& app, UiDrawSession& d) {
     const bool deletingActive = targetId.empty() || targetId == activeIdBefore;
     // Taken before the erase: Undo puts this definition back, and the panes that showed it.
     const ViewDefinition* const doomed = ViewState.Find(deletingActive ? activeIdBefore : targetId);
-    const ViewDefinition removedView = doomed ? *doomed : ViewDefinition();
+    ViewDefinition removedView = doomed ? *doomed : ViewDefinition();
+    if (doomed) {
+        removedView.Jql = ViewState.SavedQueryOf(*doomed); // Undo restores the saved query, not a search on top of it
+    }
     const std::vector<std::string> paneIds =
         SmatchetViewsDashboardUiDetail::PaneIdsShowingView(d.gridPanes, removedView.Id);
     const bool ok = deletingActive ? ViewState.DeleteActive() : ViewState.Delete(targetId);

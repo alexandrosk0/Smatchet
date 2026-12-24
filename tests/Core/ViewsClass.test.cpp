@@ -344,3 +344,161 @@ TEST_CASE("CycleViewIndex: an unknown active view lands on the first going forwa
     CHECK(CycleViewIndex(4, 9, 1) == 0); // stale index past the end
     CHECK(CycleViewIndex(4, 9, -1) == 3);
 }
+
+namespace {
+
+/// The query smatchet_views.json holds for `id` in the Jira bucket.
+std::string SavedQuery(const std::string& id) {
+    const PersistentViewsFile disk = ConfigManager::LoadPersistentViewsFromDisk();
+    const auto bucket = disk.Backends.find("Jira");
+    REQUIRE(bucket != disk.Backends.end());
+    for (const ViewDefinition& v : bucket->second.Views) {
+        if (v.Id == id) {
+            return v.Jql;
+        }
+    }
+    return "<no such view>";
+}
+
+ViewDefinition NamedView(const std::string& name, const std::string& jql) {
+    ViewDefinition v;
+    v.Name = name;
+    v.Jql = jql;
+    return v;
+}
+
+/// Views "one" (saved query Q1) and "two" (Q2), "one" active and showing the unconfirmed query "searched".
+void LoadWithUnconfirmedSearch(Views& views) {
+    views.EnsureLoaded(MakeCfg("Jira"));
+    REQUIRE(views.Create(NamedView("two", "Q2")));
+    REQUIRE(views.Create(NamedView("one", "Q1")));
+    views.SetUnconfirmedQuery("searched");
+    REQUIRE(views.GetActiveView()->Jql == "searched");
+}
+
+} // namespace
+
+TEST_CASE("Views: a new view made while a search is unconfirmed leaves the original's saved query alone (#3085)" *
+          doctest::test_suite("[high-risk]")) {
+    smatchet_tests::TestEnvGuard env;
+    ViewsFileCleanup cleanup;
+    Views views;
+    LoadWithUnconfirmedSearch(views);
+
+    REQUIRE(views.Create(NamedView("temp", "searched")));
+    CHECK(SavedQuery("one") == "Q1");
+    CHECK(SavedQuery("temp") == "searched");
+    REQUIRE(views.Find("one") != nullptr);
+    CHECK(views.Find("one")->Jql == "Q1");
+    CHECK_FALSE(views.HasUnconfirmedQuery());
+}
+
+TEST_CASE("Views: switching to another view or tracker drops an unconfirmed search (#2918)") {
+    smatchet_tests::TestEnvGuard env;
+    ViewsFileCleanup cleanup;
+    SUBCASE("another view") {
+        Views views;
+        LoadWithUnconfirmedSearch(views);
+        REQUIRE(views.Activate("two"));
+        CHECK(SavedQuery("one") == "Q1");
+        CHECK(views.Find("one")->Jql == "Q1");
+    }
+    SUBCASE("another tracker and back") {
+        Views views;
+        LoadWithUnconfirmedSearch(views);
+        views.EnsureLoaded(MakeCfg("GitHub"));
+        views.Save();
+        CHECK(SavedQuery("one") == "Q1");
+        views.EnsureLoaded(MakeCfg("Jira"));
+        CHECK(views.Find("one")->Jql == "Q1");
+    }
+    SUBCASE("the same view keeps it") {
+        Views views;
+        LoadWithUnconfirmedSearch(views);
+        REQUIRE(views.Activate("one"));
+        CHECK(views.GetActiveView()->Jql == "searched");
+        CHECK(SavedQuery("one") == "Q1");
+    }
+}
+
+TEST_CASE("Views: no save writes an unconfirmed query, whichever view it is for (#3120)") {
+    smatchet_tests::TestEnvGuard env;
+    ViewsFileCleanup cleanup;
+    Views views;
+    LoadWithUnconfirmedSearch(views);
+
+    ViewDefinition layout = *views.GetActiveView();
+    layout.HideParents = !layout.HideParents;
+    REQUIRE(views.Update("one", layout));
+    CHECK(SavedQuery("one") == "Q1");
+    CHECK(views.GetActiveView()->Jql == "searched"); // still on screen, for the strip to keep or drop
+    CHECK(views.GetActiveView()->HideParents == layout.HideParents);
+
+    ViewDefinition other = *views.Find("two");
+    other.Name = "Two";
+    REQUIRE(views.Update("two", other));
+    CHECK(SavedQuery("one") == "Q1");
+
+    SUBCASE("confirmed, the search is the saved query") {
+        views.ConfirmQuery();
+        views.Save();
+        CHECK(SavedQuery("one") == "searched");
+    }
+    SUBCASE("an update that sets a query of its own replaces both") {
+        layout.Jql = "Q9";
+        REQUIRE(views.Update("one", layout));
+        CHECK_FALSE(views.HasUnconfirmedQuery());
+        CHECK(SavedQuery("one") == "Q9");
+    }
+    SUBCASE("deleting the view ends the edit") {
+        REQUIRE(views.Delete("one"));
+        CHECK_FALSE(views.HasUnconfirmedQuery());
+    }
+    SUBCASE("a link view never reuses the searched view, whose query is about to change back") {
+        bool created = false;
+        const ViewDefinition proto = NamedView("links", "searched");
+        views.AddOrFindInBucket("Jira", proto, MakeCfg("Jira"), created);
+        CHECK(created);
+        CHECK(SavedQuery("one") == "Q1");
+    }
+}
+
+TEST_CASE("Views: a second search keeps the query of record of the first (#3085)") {
+    smatchet_tests::TestEnvGuard env;
+    ViewsFileCleanup cleanup;
+    Views views;
+    LoadWithUnconfirmedSearch(views);
+    views.SetUnconfirmedQuery("searched again");
+    views.Save();
+    CHECK(SavedQuery("one") == "Q1");
+    CHECK(views.SavedQueryOf(*views.GetActiveView()) == "Q1");
+
+    SUBCASE("discard goes back to it, in memory and on disk") {
+        views.DiscardUnconfirmedQuery();
+        CHECK(views.GetActiveView()->Jql == "Q1");
+        CHECK(SavedQuery("one") == "Q1");
+        CHECK_FALSE(views.HasUnconfirmedQuery());
+    }
+    SUBCASE("a search for the saved query leaves nothing to save or discard") {
+        views.SetUnconfirmedQuery("Q1");
+        CHECK_FALSE(views.HasUnconfirmedQuery());
+    }
+}
+
+TEST_CASE("Views: deleting or restoring another view keeps the active view's unsaved search (#3085)") {
+    smatchet_tests::TestEnvGuard env;
+    ViewsFileCleanup cleanup;
+    Views views;
+    LoadWithUnconfirmedSearch(views);
+    const ViewDefinition removed = *views.Find("two");
+
+    REQUIRE(views.Delete("two"));
+    CHECK(views.GetActiveView()->Jql == "searched");
+    CHECK(views.HasUnconfirmedQuery());
+    const std::string restored = views.CreateInactive(removed);
+    CHECK(SavedQuery(restored) == "Q2");
+    CHECK(SavedQuery("one") == "Q1");
+    CHECK(views.GetStore().ActiveViewId == "one");
+    CHECK(views.GetActiveView()->Jql == "searched");
+    CHECK(views.HasUnconfirmedQuery());
+}

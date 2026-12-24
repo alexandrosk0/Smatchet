@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <utility>
 
 void Views::EnsureLoaded(const TrackerConfig& cfg) {
     if (!Loaded) {
@@ -49,11 +50,53 @@ const ViewDefinition* Views::Find(const std::string& id) const {
     return it != Slice_.Views.end() ? &*it : nullptr;
 }
 
+void Views::SetUnconfirmedQuery(const std::string& query) {
+    ViewDefinition* const active = GetActiveViewMutable();
+    if (active == nullptr) {
+        return;
+    }
+    if (UnconfirmedViewId_ != active->Id) {
+        UnconfirmedViewId_ = active->Id;
+        ConfirmedQuery_ = active->Jql;
+    }
+    active->Jql = query;
+    if (query == ConfirmedQuery_) {
+        ConfirmQuery();
+    }
+    Revision_.fetch_add(1);
+}
+
+void Views::ConfirmQuery() {
+    UnconfirmedViewId_.clear();
+    ConfirmedQuery_.clear();
+}
+
+void Views::RevertUnconfirmedQuery() {
+    if (!HasUnconfirmedQuery()) {
+        return;
+    }
+    const auto it = std::find_if(Slice_.Views.begin(), Slice_.Views.end(),
+                                 [&](const ViewDefinition& v) { return v.Id == UnconfirmedViewId_; });
+    if (it != Slice_.Views.end()) {
+        it->Jql = std::move(ConfirmedQuery_);
+    }
+    ConfirmQuery();
+}
+
+void Views::DiscardUnconfirmedQuery() {
+    RevertUnconfirmedQuery();
+    Revision_.fetch_add(1);
+    Save();
+}
+
 bool Views::Activate(const std::string& viewId) {
     auto it =
         std::find_if(Slice_.Views.begin(), Slice_.Views.end(), [&](const ViewDefinition& v) { return v.Id == viewId; });
     if (it == Slice_.Views.end()) {
         return false;
+    }
+    if (viewId != UnconfirmedViewId_) {
+        RevertUnconfirmedQuery();
     }
     Slice_.ActiveViewId = viewId;
     Revision_.fetch_add(1);
@@ -62,11 +105,19 @@ bool Views::Activate(const std::string& viewId) {
 }
 
 bool Views::Create(const ViewDefinition& prototype) {
+    RevertUnconfirmedQuery();
     Slice_.Views.push_back(PrepareNewView(prototype, Slice_.Views));
     Slice_.ActiveViewId = Slice_.Views.back().Id;
     Revision_.fetch_add(1);
     Save();
     return true;
+}
+
+std::string Views::CreateInactive(const ViewDefinition& prototype) {
+    Slice_.Views.push_back(PrepareNewView(prototype, Slice_.Views));
+    Revision_.fetch_add(1);
+    Save();
+    return Slice_.Views.back().Id;
 }
 
 namespace {
@@ -79,10 +130,12 @@ const ViewDefinition* FindViewBy(const std::vector<ViewDefinition>& views, const
 }
 
 /// The view `prototype` may reuse: the same query, and the same HideParents. A view that hides parents would hide an
-/// epic pasted together with one of its stories, so it is not reused for a prototype that shows them.
-const ViewDefinition* FindReusableView(const std::vector<ViewDefinition>& views, const ViewDefinition& prototype) {
+/// epic pasted together with one of its stories, so it is not reused for a prototype that shows them. Nor is
+/// `searchedViewId`, whose query is an unsaved search.
+const ViewDefinition* FindReusableView(const std::vector<ViewDefinition>& views, const ViewDefinition& prototype,
+                                       const std::string& searchedViewId = std::string()) {
     const auto it = std::find_if(views.begin(), views.end(), [&](const ViewDefinition& v) {
-        return v.Jql == prototype.Jql && v.HideParents == prototype.HideParents;
+        return v.Id != searchedViewId && v.Jql == prototype.Jql && v.HideParents == prototype.HideParents;
     });
     return it != views.end() ? &*it : nullptr;
 }
@@ -99,7 +152,7 @@ std::string Views::AddOrFindInBucket(const std::string& backendKey, const ViewDe
     if (!HasActiveBackend || key != ActiveBackendKey) {
         return AddOrFindInOtherBucket(key, prototype, cfg, outCreated);
     }
-    if (const ViewDefinition* existing = FindReusableView(Slice_.Views, prototype)) {
+    if (const ViewDefinition* existing = FindReusableView(Slice_.Views, prototype, UnconfirmedViewId_)) {
         return existing->Id;
     }
     Slice_.Views.push_back(PrepareNewView(prototype, Slice_.Views));
@@ -153,6 +206,9 @@ bool Views::Update(const std::string& id, const ViewDefinition& updated) {
         return false;
     }
     const std::string preservedId = it->Id;
+    if (preservedId == UnconfirmedViewId_ && updated.Jql != it->Jql) {
+        ConfirmQuery(); // the caller sets a query of its own, which replaces the unconfirmed one
+    }
     *it = updated;
     it->Id = preservedId;
     if (it->Name.empty()) {
@@ -179,6 +235,9 @@ bool Views::Delete(const std::string& id) {
     // (UX nit: deleting the last view used to jump back to the first).
     const bool wasActive = (id == Slice_.ActiveViewId);
     const std::size_t erasedIndex = static_cast<std::size_t>(it - Slice_.Views.begin());
+    if (id == UnconfirmedViewId_) {
+        ConfirmQuery();
+    }
     Slice_.Views.erase(it);
     if (wasActive) {
         if (!Slice_.Views.empty()) {
@@ -198,7 +257,15 @@ void Views::Save() {
     if (!Loaded || !HasActiveBackend) {
         return;
     }
-    ConfigManager::ViewsStoreToViewWorkspace(Slice_, Disk.Backends[ActiveBackendKey]);
+    ViewWorkspaceState& bucket = Disk.Backends[ActiveBackendKey];
+    ConfigManager::ViewsStoreToViewWorkspace(Slice_, bucket);
+    if (HasUnconfirmedQuery()) {
+        const auto it = std::find_if(bucket.Views.begin(), bucket.Views.end(),
+                                     [&](const ViewDefinition& v) { return v.Id == UnconfirmedViewId_; });
+        if (it != bucket.Views.end()) {
+            it->Jql = ConfirmedQuery_;
+        }
+    }
     // Pillar 2 (#2026): this used to re-read smatchet_views.json (DR13a out-of-band ToolbarAppend
     // merge) and atomically rewrite it INLINE — on the frame thread, on every Activate / Create /
     // UpdateActive / Delete, i.e. on every pane show/hide, which is what produced the logged
@@ -232,6 +299,7 @@ void Views::ApplyTrackerFromConfig(const TrackerConfig& cfg) {
         return;
     }
     if (HasActiveBackend && newKey != ActiveBackendKey) {
+        RevertUnconfirmedQuery();
         ConfigManager::ViewsStoreToViewWorkspace(Slice_, Disk.Backends[ActiveBackendKey]);
     }
     ActiveBackendKey = newKey;

@@ -60,8 +60,27 @@ class Views {
     /// active view could write a different pane's edits onto it).
     const ViewDefinition* Find(const std::string& id) const;
 
+    /// Puts `query` on the active view as an edit the user has not confirmed yet (a grid search). The grid shows it,
+    /// but every save of the store, whoever asks for it, writes the query the view had before the edit until
+    /// ConfirmQuery. A second edit keeps that query; one that puts it back ends the edit. Making another view active
+    /// (Activate, Create) or another backend's views current drops the edit. This class is the only record of it: the
+    /// "not saved" strip follows HasUnconfirmedQuery. Bumps the revision; does not save. No-op without an active view.
+    void SetUnconfirmedQuery(const std::string& query);
+    /// The query the view holds now is the one to save. Does not save.
+    void ConfirmQuery();
+    /// Puts the confirmed query back on its view and saves, which also repairs a file that holds another one.
+    void DiscardUnconfirmedQuery();
+    /// True for an edit of the active view; no other view can have one.
+    bool HasUnconfirmedQuery() const { return !UnconfirmedViewId_.empty(); }
+
     bool Activate(const std::string& viewId);
+    /// The query a save writes for `view`, which must be one of this store's.
+    const std::string& SavedQueryOf(const ViewDefinition& view) const {
+        return view.Id == UnconfirmedViewId_ ? ConfirmedQuery_ : view.Jql;
+    }
     bool Create(const ViewDefinition& prototype);
+    /// Create without making the new view active. Returns its id. Invalidates every ViewDefinition* like Create.
+    std::string CreateInactive(const ViewDefinition& prototype);
     /// Adds `prototype` to the views bucket `backendKey` WITHOUT activating it, or returns the id of the first view
     /// there whose Jql and HideParents equal the prototype's (outCreated = false; a view that hides parents is not
     /// reused for one that shows them). The id is made unique in that bucket as Create
@@ -100,6 +119,8 @@ class Views {
     bool IsFromUnreadableFile() const { return Disk.FromUnreadableFile; }
 
   private:
+    /// Ends an unconfirmed query edit by putting the confirmed query back on its view.
+    void RevertUnconfirmedQuery();
     void SaveBootstrap();
     void ApplyTrackerFromConfig(const TrackerConfig& cfg);
     static std::string BuildIdFromName(const std::string& name);
@@ -116,5 +137,8 @@ class Views {
     std::string ActiveBackendKey;
     PersistentViewsFile Disk;
     ViewsStore Slice_;
+    /// The view that shows a query the user has not confirmed (empty: none), and the query to save for it.
+    std::string UnconfirmedViewId_;
+    std::string ConfirmedQuery_;
     std::atomic<std::uint64_t> Revision_{0};
 };

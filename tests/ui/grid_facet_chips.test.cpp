@@ -375,6 +375,39 @@ bool ShowChipRefusal(ImGuiTestContext* ctx, smatchet_tests::FakeTrackerClient& f
     return refused;
 }
 
+// The unsaved-query strip is a child window of the pane's own window, named "<pane window>/##UnsavedQueryStrip_<id>".
+ImGuiWindow* FindUnsavedQueryStrip(const std::string& paneWindow) {
+    const std::string prefix = paneWindow + "/##UnsavedQueryStrip";
+    const ImGuiContext& g = *GImGui;
+    for (int i = 0; i < g.Windows.Size; ++i) {
+        ImGuiWindow* w = g.Windows[i];
+        if (w != nullptr && w->Name != nullptr && w->Active &&
+            std::strncmp(w->Name, prefix.c_str(), prefix.size()) == 0) {
+            return w;
+        }
+    }
+    return nullptr;
+}
+
+// Saves the query the pane shows, as the strip's Save does, so no unsaved search of this or an earlier case is left.
+void SettleUnsavedQuery(ImGuiTestContext* ctx) {
+    if (!g_ui.viewsDirty) {
+        return;
+    }
+    ImGuiWindow* strip = nullptr;
+    IM_CHECK_NO_RET(YieldUntil(ctx, [&strip] {
+        g_ui.requestActiveProjectFocus = true;
+        strip = FindUnsavedQueryStrip(g_ui.focusedPane().cachedWindowName);
+        return strip != nullptr || !g_ui.viewsDirty;
+    }));
+    g_ui.requestActiveProjectFocus = false;
+    if (strip != nullptr) {
+        ctx->SetRef(strip->ID);
+        ctx->ItemClick("Save");
+    }
+    IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.viewsDirty; }));
+}
+
 // Teardown: the fixture's rows again (set while no sync runs: the worker reads them unguarded), and the view's query
 // as it was.
 void RestoreAfterRefusal(ImGuiTestContext* ctx, AppController& app, smatchet_tests::FakeTrackerClient& fake,
@@ -387,8 +420,7 @@ void RestoreAfterRefusal(ImGuiTestContext* ctx, AppController& app, smatchet_tes
     }
     app.SyncWithBackend();
     IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return !app.IsSyncPendingOrActive(); }));
-    g_ui.viewsDirty = false;
-    g_ui.viewsHasOriginalSnapshot = false;
+    SettleUnsavedQuery(ctx);
     smatchet::ui::ResetInlineErrorForTests();
 }
 
@@ -424,20 +456,6 @@ void RegisterChipRefusalShownFromEmptyBox(ImGuiTestEngine* engine) {
     };
 }
 
-// The unsaved-query strip is a child window of the pane's own window, named "<pane window>/##UnsavedQueryStrip_<id>".
-ImGuiWindow* FindUnsavedQueryStrip(const std::string& paneWindow) {
-    const std::string prefix = paneWindow + "/##UnsavedQueryStrip";
-    const ImGuiContext& g = *GImGui;
-    for (int i = 0; i < g.Windows.Size; ++i) {
-        ImGuiWindow* w = g.Windows[i];
-        if (w != nullptr && w->Name != nullptr && w->Active &&
-            std::strncmp(w->Name, prefix.c_str(), prefix.size()) == 0) {
-            return w;
-        }
-    }
-    return nullptr;
-}
-
 // A shown refusal is about the query the chip applied; the unsaved-query strip's Discard puts the saved query back,
 // so the refusal goes with it even though the search box was never touched.
 void RegisterChipRefusalDroppedByDiscard(ImGuiTestEngine* engine) {
@@ -455,8 +473,7 @@ void RegisterChipRefusalDroppedByDiscard(ImGuiTestEngine* engine) {
         }
         const std::string base = PaneQuery();
         const std::string viewId = g_ui.focusedPane().viewId;
-        g_ui.viewsDirty = false; // the strip's Discard restores the query the chip apply snapshots, not an older one
-        g_ui.viewsHasOriginalSnapshot = false;
+        SettleUnsavedQuery(ctx); // Discard restores the saved query: make that the one shown now
         if (ShowChipRefusal(ctx, *fake, base, viewId)) {
             IM_CHECK_NO_RET(g_ui.viewsDirty); // the chip apply raised the Save / Discard strip
             ImGuiWindow* strip = FindUnsavedQueryStrip(g_ui.focusedPane().cachedWindowName);

@@ -176,14 +176,26 @@ void RegisterViewCurrentCommand(AppController& app, Views& views, CommandRegistr
     reg.Register(std::move(c));
 }
 
-// The view.activate effect, shared by view.next / view.previous: switch, persist, sync. UI thread only
-// (the callers hop there first).
+// Put the active view's query and fields into the session config, which every sync takes its query from, then sync.
+// Also queues the config save and pushes the navigation history, as the grid's own view switches do. UI thread only.
+void SyncActiveView(AppController& app, Views& views, smatchet::sync::SyncMode mode) {
+    const ViewDefinition* const active = views.GetActiveView();
+    if (active == nullptr) {
+        app.SyncWithBackend(nullptr, &views.GetStore()); // no view to take a query from: use what the config holds
+        return;
+    }
+    g_ui.cfg.JqlQuery = active->Jql;
+    g_ui.cfg.SelectedFields = active->Fields;
+    SyncWithCurrentView(app, g_ui, views.GetStore(), true, mode);
+}
+
+// The view.activate effect, shared by view.next / view.previous: switch (which persists the views) and sync.
+// UI thread only (the callers hop there first).
 CommandResult ActivateViewAndSync(AppController& app, Views& views, const std::string& id) {
     if (!views.Activate(id)) {
         return CommandResult::Failure(ErrorCode::NotFound, "View '" + id + "' not found.");
     }
-    views.Save();
-    app.SyncWithBackend(nullptr, &views.GetStore());
+    SyncActiveView(app, views, smatchet::sync::SyncMode::Delta);
     nlohmann::json out;
     out["activated"] = id;
     return CommandResult::Success(std::move(out));
@@ -352,19 +364,9 @@ void RegisterViewRefreshActiveCommand(AppController& app, Views& views, CommandR
     c.Handler = [&app, &views](const nlohmann::json& args, const CommandContext&) {
         const bool full = args.is_object() && args.value("full", false);
         // Reads the active view and writes the session config, so it runs on the UI thread, serialised with any
-        // concurrent Views Dashboard mutation. Same steps as the grid's Refresh button: put the view's query and
-        // fields into the config, then sync (which also pushes the navigation history and queues the config save).
+        // concurrent Views Dashboard mutation. Same steps as the grid's Refresh button.
         return RunOnUiThreadAsCommandResult(app, [&app, &views, full]() {
-            const ViewDefinition* active = views.GetActiveView();
-            if (active == nullptr) {
-                // No view to take a query from: re-sync with whatever the config holds.
-                app.SyncWithBackend(nullptr, &views.GetStore());
-            } else {
-                g_ui.cfg.JqlQuery = active->Jql;
-                g_ui.cfg.SelectedFields = active->Fields;
-                SyncWithCurrentView(app, g_ui, views.GetStore(), true,
-                                    full ? smatchet::sync::SyncMode::Full : smatchet::sync::SyncMode::Delta);
-            }
+            SyncActiveView(app, views, full ? smatchet::sync::SyncMode::Full : smatchet::sync::SyncMode::Delta);
             return CommandResult::Success({{"triggered", true}, {"full", full}});
         });
     };
@@ -495,7 +497,7 @@ void RegisterViewCreateCommand(AppController& app, Views& views, CommandRegistry
                 out["warning"] = "Both 'fields' and 'columns' were given; 'columns' took precedence.";
             }
             if (triggerSync) {
-                app.SyncWithBackend(nullptr, &views.GetStore());
+                SyncActiveView(app, views, smatchet::sync::SyncMode::Delta);
                 out["syncTriggered"] = true;
             }
             return CommandResult::Success(std::move(out));
@@ -627,6 +629,11 @@ void RegisterViewUpdateCommand(AppController& app, Views& views, CommandRegistry
                 return CommandResult::Success(std::move(wdOut));
             }
 
+            if (args.contains("jql") && args["jql"].is_string()) {
+                // The query set here is the saved one, so a grid search waiting for Save or Discard is over.
+                views.ConfirmQuery();
+                g_ui.viewsDirty = false;
+            }
             if (!views.UpdateActive(updated)) {
                 return CommandResult::Failure(ErrorCode::HandlerError, "Views::UpdateActive() failed.");
             }
@@ -804,8 +811,7 @@ void RegisterViewSetColumnWidthCommand(AppController& app, Views& views, Command
     reg.Register(std::move(c));
 }
 
-// Delete a view by id. Internally we activate it first (since Views only
-// exposes DeleteActive). Refuses to delete the last remaining view.
+// Delete a view by id. Refuses to delete the last remaining view.
 void RegisterViewDeleteCommand(AppController& app, Views& views, CommandRegistry& reg) {
     Command c;
     c.Name = "view.delete";
@@ -849,13 +855,9 @@ void RegisterViewDeleteCommand(AppController& app, Views& views, CommandRegistry
                     {{"wouldDo", {{"id", target->Id}, {"name", target->Name}, {"jql", target->Jql}}}});
             }
 
-            // Activate the target first (Views only exposes DeleteActive).
-            if (!views.Activate(id)) {
-                return CommandResult::Failure(ErrorCode::HandlerError,
-                                              "Could not activate view '" + id + "' for deletion.");
-            }
-            if (!views.DeleteActive()) {
-                return CommandResult::Failure(ErrorCode::HandlerError, "Views::DeleteActive() failed.");
+            // Not by activating it first: that would drop an unsaved search on the active view.
+            if (!views.Delete(id)) {
+                return CommandResult::Failure(ErrorCode::HandlerError, "Views::Delete() failed.");
             }
             return CommandResult::Success({{"deleted", id}});
         });

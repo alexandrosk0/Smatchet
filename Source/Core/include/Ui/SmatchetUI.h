@@ -394,10 +394,6 @@ class SmatchetUI {
     void drawSecondaryWindowsTail(AppController& app, UiDrawSession& d);
     void drawDockDebugOverlay(UiDrawSession& d);
     void drawEndOfFramePersistence(UiDrawSession& d);
-    /// Persists the views. While the grid's unsaved-query strip is up, the write carries the
-    /// confirmed query and the unconfirmed one stays in memory for the strip's Save/Discard.
-    /// Returns false (nothing written) when the confirmed query is unknown.
-    bool saveViewsKeepingConfirmedQuery(UiDrawSession& d);
 
     /// Hoisted Draw-body function-local `static`s. Behaviour-identical for this single
     /// SmatchetUI instance; promoting to members removes the statics so the section
@@ -665,6 +661,8 @@ class SmatchetUI {
     void drawActiveProjectGridCursorKeys(ActiveProjectDrawCtx& ctx);
     // View-switch + grid-context-change bookkeeping (resets unsaved-edit flags, recomputes
     // gridSortEnvironmentChanged). Split out of drawActiveProjectWindow under the function-size cap.
+    /// `viewsDirty`, which raises the unsaved-query strip, follows Views::HasUnconfirmedQuery, the owner of the edit.
+    void syncUnsavedQueryFlag(UiDrawSession& d);
     void applyActiveProjectViewChange(ActiveProjectDrawCtx& ctx);
     // The TicketGrid BeginTable block: setup / sort / rows / new-issue / post section helpers plus the
     // post-layout inside-table click detection. Split out of drawActiveProjectWindow under the cap.
