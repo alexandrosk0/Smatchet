@@ -9,6 +9,8 @@
 // ImGui context is needed (rendering is in DrawColoredCode, not covered here).
 
 #include "CodeColorView.h"
+#include "RegexFirstBytesPure.h"
+#include "TextEditor.h"
 
 #include <doctest/doctest.h>
 
@@ -325,6 +327,167 @@ TEST_CASE("CodeColorView::Tokenize — one very long token neither overflows the
                 expectedStart += t.length;
             }
             CHECK(expectedStart == static_cast<int>(src.size()));
+        }
+    }
+}
+
+TEST_CASE("CodeColorView::Tokenize — a pattern that keeps failing is dropped, the others go on" *
+          doctest::test_suite("[high-risk]")) {
+    // "99999..." is a numbered-list marker up to the missing dot: Markdown scans ahead at every digit.
+    ResetCacheForTest();
+    const std::string digits = std::string(200000, '9') + " `code`";
+    std::vector<Token> toks;
+    Tokenize(digits.data(), digits.size(), CodeLang::Markdown, toks);
+    REQUIRE(!toks.empty());
+    CHECK(toks.back().palette == TokenPalette::Number); // inline code
+    CHECK(toks.back().length == 6);
+
+    // Text that no pattern can start with costs no attempt, so what follows it is still coloured.
+    const std::string src = std::string(100000, '\\') + "\"key\"";
+    toks.clear();
+    Tokenize(src.data(), src.size(), CodeLang::Json, toks);
+    REQUIRE(!toks.empty());
+    CHECK(toks.back().palette == TokenPalette::String);
+    CHECK(toks.back().length == 5);
+}
+
+TEST_CASE("CodeColorView::Tokenize — a long block of ordinary code is coloured to its end") {
+    // Every operator misses a number pattern, so ordinary misses must not end the colouring,
+    // and a long string must stay one token: cut in two, it swaps the colours of the code after it.
+    struct Sample {
+        CodeLang Lang;
+        const char* Line;
+    };
+    const Sample samples[] = {
+        {CodeLang::Python,
+         "self.total = self.base.width * 0.5 - other.height + math.sqrt(x.y)\n"
+         "raise Error('a message of more than sixty characters, as long as people write them in code')\n"},
+        {CodeLang::Glsl, "vec3 c = mix(a.xyz, b.xyz, 0.5) * 0.25 - normalize(n.xyz + l.xyz);\n"},
+        {CodeLang::Lua,
+         "obj.pos.x = obj.pos.x + obj.vel.x * dt - obj.drag.x\n"
+         "print('a message of more than sixty characters, as long as people write them in code', x.y)\n"},
+        {CodeLang::Sql,
+         "INSERT INTO t VALUES (-1, 2.5, 'a value of more than sixty characters, as people store them', a.b);\n"},
+        {CodeLang::Markdown,
+         "- see [a link](https://example.com/a/path/that/is/longer/than/sixty/characters/in/all) * 1 - 2\n"},
+        {CodeLang::Json, "{\"offset\": -1.5, \"on\": true},\n"}};
+    for (const Sample& sample : samples) {
+        const std::string language = CanonicalName(sample.Lang);
+        CAPTURE(language);
+        std::string src;
+        while (src.size() < 100000) {
+            src += sample.Line;
+        }
+        ResetCacheForTest();
+        std::vector<Token> line;
+        Tokenize(sample.Line, std::strlen(sample.Line), sample.Lang, line);
+        std::vector<Token> toks;
+        Tokenize(src.data(), src.size(), sample.Lang, toks);
+        REQUIRE(toks.size() % line.size() == 0);
+        for (std::size_t i = 0; i < toks.size(); ++i) {
+            CAPTURE(i);
+            REQUIRE(toks[i].length == line[i % line.size()].length);
+            REQUIRE(toks[i].palette == line[i % line.size()].palette);
+        }
+    }
+}
+
+TEST_CASE("CodeColorView::Tokenize — how far ahead a string or a link is matched") {
+    const auto firstToken = [](const std::string& src, CodeLang lang) {
+        std::vector<Token> toks;
+        Tokenize(src.data(), src.size(), lang, toks);
+        REQUIRE(!toks.empty());
+        return toks.front();
+    };
+    ResetCacheForTest();
+    for (const CodeLang lang : {CodeLang::Lua, CodeLang::Sql}) {
+        const std::string language = CanonicalName(lang);
+        CAPTURE(language);
+        const Token longest = firstToken("'" + std::string(510, 'x') + "' y", lang);
+        CHECK(longest.palette == TokenPalette::String);
+        CHECK(longest.length == 512);
+        // An apostrophe in prose must not colour everything up to the next one, however far that is.
+        CHECK(firstToken("'" + std::string(511, 'x') + "' y", lang).palette != TokenPalette::String);
+    }
+
+    // The link pattern has missed often enough here to be on its short window.
+    const std::string link = "[a link](https://example.com/" + std::string(100, 'p') + ")";
+    std::string src;
+    for (int i = 0; i < 5000; ++i) {
+        src += "[ ";
+    }
+    src += "\n" + std::string(600, ' ') + link;
+    std::vector<Token> toks;
+    Tokenize(src.data(), src.size(), CodeLang::Markdown, toks);
+    REQUIRE(!toks.empty());
+    CHECK(toks.back().palette == TokenPalette::KnownIdentifier);
+    CHECK(toks.back().length == static_cast<int>(link.size()));
+}
+
+TEST_CASE("RegexFirstBytes: reads the first bytes of a pattern") {
+    const auto bytes = [](const char* pattern) {
+        const ByteSet set = RegexFirstBytes(pattern);
+        std::string out;
+        for (unsigned b = 0; b < 0x80; ++b) {
+            if (set.test(b)) {
+                out.push_back(static_cast<char>(b));
+            }
+        }
+        return out;
+    };
+    CHECK(bytes("abc") == "a");
+    CHECK(bytes("L?x+") == "Lx");
+    CHECK(bytes("[+-]?([0-3]+|[.]5)") == "+-.0123");
+    CHECK(bytes("^(-{3,}|\\*{3,}|_{3,})$") == "*-_");
+    CHECK(bytes("^[ \\t]*([-*+]|\\d+\\.)") == "\t *+-0123456789");
+    CHECK(bytes("a{0,2}b") == "ab");
+    CHECK(bytes("(a*)+b") == "ab");
+    CHECK(bytes("(a|)b") == "ab");
+    CHECK(bytes("'''[\\s\\S]*?'''") == "'"); // an any-byte class further on does not matter
+    CHECK(RegexFirstBytes("[^\"\\\\]").count() == 254);
+}
+
+TEST_CASE("RegexFirstBytes: a pattern it cannot read gets every byte" * doctest::test_suite("[high-risk]")) {
+    for (const char* pattern :
+         {"",        "a*",          "(?=a)b", "(?:a)",   "\\w",       "\\bword",   "\\x41",
+          "\\u0041", "[[:digit:]]", "[^\\d]", "[\\t-x]", "[a-\\x7a]", "[!-[.a.]]", "[]",
+          "(a",      "a)",          "[a",     "a{2",     "\\",        "\xC3\xA9",  "((((((((((a))))))))))",
+          ".x",      "|a"}) {
+        CAPTURE(pattern);
+        CHECK(RegexFirstBytes(pattern).all());
+    }
+}
+
+TEST_CASE("RegexFirstBytes: never rules out a byte that a vendored language's pattern matches" *
+          doctest::test_suite("[high-risk]")) {
+    using Ld = TextEditor::LanguageDefinition;
+    // What may follow the first byte, so that every pattern in use has some match.
+    static const char* const kTails[] = {"",   "x",    "0",   "1",  "x1F",  "\"", "a\"",  "'",     "a'",    "\\n'",
+                                         " #", " #if", "#if", "if", "*a**", "a*", "a`",   "~a~~",  "1. ",   "- ",
+                                         ". ", " ",    "--",  "**", "__",   ".5", "## a", "a](b)", "[a](b)"};
+    for (const Ld* ld : {&Ld::CPlusPlus(), &Ld::HLSL(), &Ld::GLSL(), &Ld::C(), &Ld::SQL(), &Ld::AngelScript(),
+                         &Ld::Lua(), &Ld::Markdown()}) {
+        CAPTURE(ld->mName);
+        for (const auto& entry : ld->mTokenRegexStrings) {
+            CAPTURE(entry.first);
+            const std::regex pattern(entry.first);
+            const ByteSet first = RegexFirstBytes(entry.first);
+            CHECK(!first.all()); // every pattern in use is read
+            int matchingBytes = 0;
+            for (unsigned b = 1; b < 256; ++b) {
+                CAPTURE(b);
+                for (const char* tail : kTails) {
+                    const std::string text = std::string(1, static_cast<char>(b)) + tail;
+                    std::cmatch m;
+                    if (std::regex_search(text.data(), text.data() + text.size(), m, pattern,
+                                          std::regex_constants::match_continuous)) {
+                        ++matchingBytes;
+                        CHECK(first.test(b));
+                        break;
+                    }
+                }
+            }
+            CHECK(matchingBytes > 0);
         }
     }
 }

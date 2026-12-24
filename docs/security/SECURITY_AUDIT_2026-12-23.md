@@ -40,7 +40,7 @@ Severity is rated for the single-user desktop model: **High** = code execution, 
 | M3 | A tracker address configured as `http://`, or without a scheme, sent credentials in clear for GitHub, Linear and Plane (Jira already upgraded) | Fixed: upgraded to `https://` except for this machine |
 | M4 | Links containing `user@` before the host were opened, allowing a link that displays one site and opens another | Fixed: refused as a deceptive host |
 | M5 | The Atlassian media host was accepted as an attachment host for every tracker type | Fixed: Jira only |
-| M6 | Syntax highlighting of ticket code blocks could overflow the stack on a long token | Fixed: patterns compiled once and matched in a bounded window |
+| M6 | Syntax highlighting of ticket code blocks could overflow the stack on a long token, or hold the window for seconds on a large block | Fixed: patterns compiled once, tried only where they can match, and matched in a bounded window with a bounded number of attempts |
 | M7 | A rich-text field with an unexpected JSON type threw out of the field editor | Fixed: type checked before use |
 | M8 | HTML and document-format tables and lists from ticket content could expand without bound | Fixed: caps on nesting, indentation and padded cells; linear escaping |
 | M9 | Results of background work were read on the UI thread without a guard in four panels; a failure terminated the application | Fixed: `Ui/GuardedFutureGet.h` converts a failure into an error state |
