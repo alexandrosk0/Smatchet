@@ -34,6 +34,7 @@
 #include "AppController.h"
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "ConfigManager.h"
+#include "LocalCommandLineSession.h"
 #include "McpJsonRpcPure.h"
 #include "McpPlugin.h"
 
@@ -71,6 +72,10 @@ struct LiveMcpFixture {
     std::atomic<bool> SseRelease{false};
     std::atomic<int> SseConnected{0};
     std::vector<std::thread> SseHolders;
+    // The rig starts this process with --spawn, so its MCP callers count as the user's own command line. Off here: the
+    // test's client has to look like one that reaches the user's open window.
+    const bool WasLocalCommandLine =
+        smatchet::session::detail::LaunchedByLocalCommandLineFlag().exchange(false, std::memory_order_relaxed);
 
     ~LiveMcpFixture() {
         SseRelease.store(true, std::memory_order_release);
@@ -92,6 +97,8 @@ struct LiveMcpFixture {
         if (CfgSnapshotted) {
             ConfigManager::Save(OriginalCfg);
         }
+        smatchet::session::detail::LaunchedByLocalCommandLineFlag().store(WasLocalCommandLine,
+                                                                          std::memory_order_relaxed);
     }
 };
 
@@ -230,12 +237,25 @@ void RegisterLiveHttpAuthTest(ImGuiTestEngine* engine) {
             // Lua execution is off: nothing that evaluates Lua is offered, and a call by name is refused.
             IM_CHECK(httpRes->body.find(R"("name":"debug.lua_)") == std::string::npos);
             IM_CHECK(httpRes->body.find(R"("name":"run_lua")") == std::string::npos);
+            // Nor is approving a script, whatever the setting.
+            IM_CHECK(httpRes->body.find(R"("name":"lua.approve-script")") == std::string::npos);
             httpRes = cli.Post("/mcp/tools/call", h,
                                R"({"name":"debug.lua_eval","arguments":{"code":"return 1","__confirm":true}})",
                                "application/json");
             IM_CHECK(httpRes.error() == httplib::Error::Success);
             IM_CHECK_EQ(httpRes->status, 200);
             IM_CHECK(httpRes->body.find("mcpAllowLuaExecution") != std::string::npos);
+            // A client cannot approve a script or turn the setting on for itself, though it confirms the call.
+            for (
+                const char* call :
+                {R"({"name":"lua.approve-script","arguments":{"script":"SmatchetHooks.lua","__confirm":true}})",
+                 R"({"name":"config.set","arguments":{"key":"mcpAllowLuaExecution","value":"true","__confirm":true}})"}) {
+                httpRes = cli.Post("/mcp/tools/call", h, call, "application/json");
+                IM_CHECK(httpRes.error() == httplib::Error::Success);
+                IM_CHECK_EQ(httpRes->status, 200);
+                IM_CHECK(httpRes->body.find("forbidden") != std::string::npos);
+            }
+            IM_CHECK_EQ(ConfigManager::LoadSaved().McpAllowLuaExecution, fx.OriginalCfg.McpAllowLuaExecution);
         }
 
         // 2. No token → 401 + WWW-Authenticate challenge.
