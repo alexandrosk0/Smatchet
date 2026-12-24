@@ -37,3 +37,5 @@
 {"ts":"2026-12-23T20:56:16Z","kind":"pr-comment","target":"alexandrosk0/Smatchet#2923","reason":"answer the two CodeRabbit threads and request a review of the fix","session":"","branch":"claude/vibrant-fermi-6p52bk","source":"config","schema":1}
 {"ts":"2026-12-24T03:15:05Z","kind":"issue","target":"alexandrosk0/smatchet","reason":"file the Use Mine offline conflict bug before fixing it","session":"","branch":"claude/lucid-goodall-lhyg70","source":"config","schema":1}
 {"ts":"2026-12-24T03:43:56Z","kind":"pr-comment","target":"alexandrosk0/Smatchet#3297","reason":"request the CodeRabbit review the CR gate asks for, and explain the test-first red","session":"","branch":"claude/lucid-goodall-lhyg70","source":"config","schema":1}
+{"ts":"2026-12-24T04:53:25Z","kind":"pr-comment","target":"3309","reason":"request the CodeRabbit review this repo does not start automatically","session":"","branch":"claude/modest-fermi-n4ogoh","source":"config","schema":1}
+{"ts":"2026-12-24T04:53:26Z","kind":"pr-comment","target":"3309","reason":"explain the stacked-PR test-first failure","session":"","branch":"claude/modest-fermi-n4ogoh","source":"config","schema":1}
