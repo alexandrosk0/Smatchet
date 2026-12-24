@@ -1055,8 +1055,8 @@ void RegisterFullTabBarToggleClick(ImGuiTestEngine* engine) {
 // --- an expanded window does not ask to be docked again --------------------
 // MCP Server and the assistant each carry their own "floating means broken, dock me
 // again" latch. Expanding undocks on purpose, so both must stay quiet until minimized.
-void CheckExpandDoesNotArmRedock(ImGuiTestContext* ctx, const char* title, bool UiDrawSession::*openFlag,
-                                 bool UiDrawSession::*focusFlag, bool (*redockAsked)()) {
+void CheckExpandDoesNotArmRedock(ImGuiTestContext* ctx, const char* title, bool UiDrawSession::* openFlag,
+                                 bool UiDrawSession::* focusFlag, bool (*redockAsked)()) {
     WindowExpandSessionGuard guard;
     const bool wasOpen = g_ui.*openFlag;
     const bool opened = OpenWindow(ctx, openFlag, focusFlag, title);
@@ -1192,6 +1192,9 @@ extern "C" void SmatchetRegisterWindowExpandTests(ImGuiTestEngine* engine) {
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)
     RegisterScriptingWindowHasToggle(engine);
 #endif
+#if defined(SMATCHET_WITH_MCP) || defined(SMATCHET_WITH_LUA_AUTOMATION)
+    RegisterFloatedToolWindowReturns(engine);
+#endif
     RegisterRelaunchQuitWhileExpanded(engine);
     RegisterRelaunchRestoresHome(engine);
     RegisterFullTabBarToggleClick(engine);
@@ -1200,9 +1203,6 @@ extern "C" void SmatchetRegisterWindowExpandTests(ImGuiTestEngine* engine) {
 #endif
 #if defined(SMATCHET_WITH_AI)
     RegisterAssistantExpandDoesNotArmRedock(engine);
-#endif
-#if defined(SMATCHET_WITH_MCP) || defined(SMATCHET_WITH_LUA_AUTOMATION)
-    RegisterFloatedToolWindowReturns(engine);
 #endif
 }
 
