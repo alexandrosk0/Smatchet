@@ -35,6 +35,7 @@
 #include <sol/sol.hpp>
 
 #include "Lua/LuaHookGuard.h"
+#include "Lua/LuaOsTime.h"
 
 #include <memory>
 #include <stdexcept>
@@ -68,7 +69,8 @@ class LuaHostFixture {
         // and DOES NOT open sol::lib::os. Mirror that here so the sandbox test's "os.execute
         // is nil" assertion holds.
         sol::table osSafe = state_.create_table();
-        osSafe.set_function("time", []() -> std::time_t { return std::time(nullptr); });
+        osSafe["time"] = &smatchet::lua::LuaOsTime;
+        osSafe["date"] = &smatchet::lua::LuaOsDate;
         osSafe.set_function("clock", []() -> double { return static_cast<double>(std::clock()) / CLOCKS_PER_SEC; });
         osSafe.set_function("difftime", [](std::time_t a, std::time_t b) -> double { return std::difftime(a, b); });
         state_["os"] = osSafe;

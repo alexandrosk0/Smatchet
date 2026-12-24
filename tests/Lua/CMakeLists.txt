@@ -36,6 +36,7 @@ add_executable(SmatchetLuaTests
     LuaIssueCreateResult.test.cpp
     # The table a script passes to create_issue (Lua/LuaIssueCreateSpec.h), with the draft code it calls.
     LuaIssueCreateSpec.test.cpp
+    LuaOsTime.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/IssueTableSerializer.cpp"
     # Phase 6b: link the lifted, ImGui-free production TU directly so the
     # round-trip test exercises the real `smatchet::lua::InitLuaCore` body

@@ -31,6 +31,7 @@
 #include "Logger.h"
 #include "Lua/LuaHookGuard.h"
 #include "StringUtil.h"
+#include "Lua/LuaOsTime.h"
 
 #include <algorithm>
 #include <cctype>
@@ -317,22 +318,10 @@ void InitLuaCore(sol::state& state, ILuaBindingHost* host) {
     // Expose only the safe time/date subset as a whitelist. A future Lua version
     // adding a new dangerous os.* fn won't silently leak in (blacklist would).
     sol::table osSafe = state.create_table();
-    osSafe.set_function("time", []() -> std::time_t { return std::time(nullptr); });
+    osSafe["time"] = &LuaOsTime;
+    osSafe["date"] = &LuaOsDate;
     osSafe.set_function("clock", []() -> double { return static_cast<double>(std::clock()) / CLOCKS_PER_SEC; });
     osSafe.set_function("difftime", [](std::time_t a, std::time_t b) -> double { return std::difftime(a, b); });
-    osSafe.set_function("date", [](sol::optional<std::string> fmt, sol::optional<std::time_t> t) -> std::string {
-        const std::time_t when = t.value_or(std::time(nullptr));
-        const std::string format = fmt.value_or(std::string("%c"));
-        std::tm tmbuf{};
-#if defined(_WIN32)
-        localtime_s(&tmbuf, &when);
-#else
-        localtime_r(&when, &tmbuf);
-#endif
-        char out[256] = {};
-        std::strftime(out, sizeof(out), format.c_str(), &tmbuf);
-        return std::string(out);
-    });
     state["os"] = osSafe;
 
     // Store the host per-state so glue functions resolve it via sol::this_state without a
