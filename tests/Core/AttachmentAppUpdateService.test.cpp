@@ -264,15 +264,18 @@ TEST_CASE("an attachment URL whose host is ambiguous is refused before anything 
     CheckAttachmentHost("https://evil.example .acme.atlassian.net/a.png", kHostRefused);
 }
 
-#if !defined(_WIN32)
-TEST_CASE("a cancelled installer download is not refused as cancelled before the platform check") {
+// ---- DownloadAndLaunchInstallerUpdate: cancelled before anything is fetched -----------------------
+// The same check runs during the download and again right before the installer starts.
+
+TEST_CASE("the installer is not fetched or started once the app is closing or the download was cancelled") {
     FakeAttachmentAppUpdateDeps deps;
     AttachmentAppUpdateService svc(deps);
-    const auto cancel = std::make_shared<std::atomic<bool>>(true);
+    const auto cancel = std::make_shared<std::atomic<bool>>(false);
+    SUBCASE("the app is closing") { deps.ShuttingDownImpl = true; }
+    SUBCASE("the user cancelled") { cancel->store(true); }
     const VoidResult r = svc.DownloadAndLaunchInstallerUpdate("https://updates.invalid/x-windows-setup.exe",
                                                               "x-windows-setup.exe", cancel);
     REQUIRE_FALSE(r.has_value());
-    CHECK(r.error() == "Installer updates are currently supported only on Windows.");
+    CHECK(r.error() == "Download cancelled.");
     CHECK(deps.RequestAppQuitCalls == 0);
 }
-#endif

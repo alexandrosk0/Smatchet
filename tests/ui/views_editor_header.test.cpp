@@ -1206,7 +1206,7 @@ int GridSortDirection() {
     return -1;
 }
 
-// Whether an edit in the Sort tab reaches the grid that shows the view.
+// The Sort tab sorts the grid at once: every edit reaches the pane that shows the view, not only the file.
 void CheckSortTabSortsGrid(ImGuiTestContext* ctx, AppController* app, const std::string& a) {
     if (!OpenEditorTab(ctx, app, a, "Sort")) {
         return;
@@ -1218,8 +1218,15 @@ void CheckSortTabSortsGrid(ImGuiTestContext* ctx, AppController* app, const std:
     ctx->SetRef(FindLiveEditorPane());
     ClickClearOfToasts(ctx, "##ViewsEditorTabs/Sort/+ Add sort key");
     ctx->ItemClick("//$FOCUSED/ID");
-    IM_CHECK_NO_RET(WaitWallClock(ctx, [&] { return !ViewOnDisk(a).SortSpecs.empty(); })); // the edit was made...
-    IM_CHECK_NO_RET(!gridSorted(1)); // ...and today the grid stays as it was
+    IM_CHECK_NO_RET(gridSorted(1));
+    const auto clickInRow = [ctx](const char* item) {
+        ctx->SetRef(FindLiveSidebarChild("/##SortScroll_"));
+        ClickClearOfToasts(ctx, std::string("$$0/") + item);
+    };
+    clickInRow("Asc");
+    IM_CHECK_NO_RET(gridSorted(2));
+    clickInRow("X");
+    IM_CHECK_NO_RET(gridSorted(0));
 }
 
 // Waits for the toast that names `viewName`, checks its title and type, and that the action raised no second one.
@@ -1318,7 +1325,8 @@ bool SetViewJql(ImGuiTestContext* ctx, AppController* app, const std::string& id
 
 const char* const kQueryField = "##ViewsEditorTabs/Filter/##JQLEmbedded";
 
-// What Ctrl+Enter in the query field and "Save & switch" do with a query that does not pass the check.
+// Ctrl+Enter in the query field runs once and by the same rule as the button: a query that does not pass the check is
+// neither saved nor reported as saved, a good one is saved once.
 void CheckQueryApplyKey(ImGuiTestContext* ctx, AppController* app, const std::string& a, const std::string& b) {
     IM_CHECK(SetViewJql(ctx, app, a, "project = AAA"));
     if (!OpenEditorTab(ctx, app, a, "Filter")) {
@@ -1336,23 +1344,29 @@ void CheckQueryApplyKey(ImGuiTestContext* ctx, AppController* app, const std::st
         ctx->Yield(5);
     };
     typeAndApply("project = (ABC");
-    IM_CHECK_STR_EQ_NO_RET(ViewJqlOf(ctx, app, a).c_str(), "project = (ABC"); // today it is saved
-    IM_CHECK_NO_RET(ToastsRaised("View saved") > 0);
+    IM_CHECK_STR_EQ_NO_RET(ViewJqlOf(ctx, app, a).c_str(), "project = AAA");
+    IM_CHECK_EQ_NO_RET(ToastsRaised("View saved"), 0);
+    IM_CHECK_EQ_NO_RET(ToastsRaised("Query not applied"), 1);
 
-    // "Save & switch" saves such a query as well, and leaves the view.
-    ctx->SetRef(FindLiveEditorPane());
-    ctx->ItemInput(kQueryField);
-    ctx->KeyCharsReplace("project = (ABD");
-    ctx->Yield(2);
+    // "Save & switch" with that query stays on the view, with the edit still in the editor.
     ImGui::ClearActiveID();
     ClickSidebarRow(ctx, b);
     ctx->ItemClick("//$FOCUSED/Save & switch");
     ctx->Yield(3);
-    IM_CHECK_STR_EQ_NO_RET(CurrentViewId(ctx, app).c_str(), b.c_str());
-    IM_CHECK_STR_EQ_NO_RET(ViewJqlOf(ctx, app, a).c_str(), "project = (ABD");
+    IM_CHECK_STR_EQ_NO_RET(CurrentViewId(ctx, app).c_str(), a.c_str());
+    IM_CHECK_STR_EQ_NO_RET(g_ui.viewDraft.Jql.c_str(), "project = (ABC");
+
+    typeAndApply("project = ABC");
+    IM_CHECK_STR_EQ_NO_RET(ViewJqlOf(ctx, app, a).c_str(), "project = ABC");
+    IM_CHECK_EQ_NO_RET(ToastsRaised("View saved"), 1);
+    IM_CHECK_EQ_NO_RET(ToastsRaised("Query not applied"), 0);
+
+    // The apply shortcut is the main Enter key; the keypad's applies as well, through the field.
+    typeAndApply("project = ABD", ImGuiKey_KeypadEnter);
+    IM_CHECK_STR_EQ_NO_RET(ViewJqlOf(ctx, app, a).c_str(), "project = ABD");
 }
 
-// Which query runs after a view that is not the active one is duplicated.
+// A copy of a view that is not the active one becomes active with its own query, not the one of the view before.
 void CheckDuplicateRunsItsQuery(ImGuiTestContext* ctx, AppController* app, const std::string& a, const std::string& b) {
     IM_CHECK(SetViewJql(ctx, app, b, "project = BBB"));
     IM_CHECK(SetViewJql(ctx, app, a, "project = AAA"));
@@ -1368,8 +1382,9 @@ void CheckDuplicateRunsItsQuery(ImGuiTestContext* ctx, AppController* app, const
     ctx->ItemClick("//$FOCUSED/Duplicate");
     ctx->Yield(3);
     IM_CHECK_EQ_NO_RET(static_cast<int>(ViewIdsInOrder(ctx, app).size()), static_cast<int>(before.size()) + 1);
-    const NavigationEntry* ran = g_ui.navHistory.Current();         // each sync pushes the query it runs
-    IM_CHECK_NO_RET(ran != nullptr && ran->Jql == "project = AAA"); // today not the copy's "project = BBB"
+    IM_CHECK_STR_EQ_NO_RET(g_ui.cfg.JqlQuery.c_str(), "project = BBB");
+    const NavigationEntry* ran = g_ui.navHistory.Current(); // each sync pushes the query it runs
+    IM_CHECK_NO_RET(ran != nullptr && ran->Jql == "project = BBB");
     for (const std::string& id : ViewIdsInOrder(ctx, app)) {
         if (std::find(before.begin(), before.end(), id) == before.end()) {
             nlohmann::json del;
@@ -1379,7 +1394,7 @@ void CheckDuplicateRunsItsQuery(ImGuiTestContext* ctx, AppController* app, const
     }
 }
 
-// What an edit does to a query longer than the field.
+// A long query survives an edit whole, and one longer than the field is shown but cannot be edited.
 void CheckLongQueries(ImGuiTestContext* ctx, AppController* app, const std::string& a) {
     std::string query = "project = AAA AND summary ~ \"" + std::string(900, 'x') + "\"";
     IM_CHECK(SetViewJql(ctx, app, a, query));
@@ -1389,13 +1404,19 @@ void CheckLongQueries(ImGuiTestContext* ctx, AppController* app, const std::stri
     ctx->SetRef(FindLiveEditorPane());
     ctx->ItemInput(kQueryField);
     ctx->KeyPress(ImGuiKey_End);
-    ctx->KeyPress(ImGuiKey_Backspace); // the full field takes no character more
+    ctx->KeyChars(" ");
     ctx->Yield(2);
-    const std::size_t kept = g_ui.viewDraft.Jql.size();
-    IM_CHECK_NO_RET(kept > 0 && kept + 1 < query.size()); // today everything past the field is cut
+    IM_CHECK_STR_EQ_NO_RET(g_ui.viewDraft.Jql.c_str(), (query + " ").c_str());
     ImGui::ClearActiveID();
-    g_ui.viewDraftId = kReseedSentinel; // drop the edit, or it would hold back the next view switch
+    ctx->Yield(2);
+
+    query = "project = AAA AND summary ~ \"" + std::string(sizeof(g_ui.viewJqlEditor.buf), 'y') + "\"";
+    IM_CHECK(SetViewJql(ctx, app, a, query));
+    g_ui.viewDraftId = kReseedSentinel; // drop the edit above, so the editor shows the stored query
     ctx->Yield(3);
+    ctx->SetRef(FindLiveEditorPane());
+    IM_CHECK_NO_RET(IsDisabled(ctx->ItemInfo(kQueryField)));
+    IM_CHECK_NO_RET(g_ui.viewDraft.Jql == query);
 }
 
 bool FieldCatalogFixtureActive() {
@@ -1421,7 +1442,7 @@ void RegisterEditorTabs(ImGuiTestEngine* engine) {
         }
         WithTwoViews(ctx, app, [&](const std::string& a, const std::string& b) { CheckFieldTicks(ctx, app, a, b); });
     };
-    ImGuiTest* sortGrid = IM_REGISTER_TEST(engine, "GridSpreadsheet", "ViewsEditor_SortTabAndTheGrid");
+    ImGuiTest* sortGrid = IM_REGISTER_TEST(engine, "GridSpreadsheet", "ViewsEditor_SortTabSortsGridAtOnce");
     sortGrid->TestFunc = [](ImGuiTestContext* ctx) {
         AppController* app = SmatchetActiveUiTestAppController();
         if (app == nullptr || !FieldCatalogFixtureActive()) {
@@ -1439,7 +1460,7 @@ void RegisterEditorTabs(ImGuiTestEngine* engine) {
         }
         WithTwoViews(ctx, app, [&](const std::string& a, const std::string&) { CheckSortTab(ctx, app, a); });
     };
-    ImGuiTest* applyKey = IM_REGISTER_TEST(engine, "ViewsEditorHeader", "FilterTab_CtrlEnterWithABrokenQuery");
+    ImGuiTest* applyKey = IM_REGISTER_TEST(engine, "ViewsEditorHeader", "FilterTab_CtrlEnterAppliesOnceOrRefuses");
     applyKey->TestFunc = [](ImGuiTestContext* ctx) {
         AppController* app = SmatchetActiveUiTestAppController();
         if (app == nullptr) {
@@ -1448,7 +1469,7 @@ void RegisterEditorTabs(ImGuiTestEngine* engine) {
         }
         WithTwoViews(ctx, app, [&](const std::string& a, const std::string& b) { CheckQueryApplyKey(ctx, app, a, b); });
     };
-    ImGuiTest* dup = IM_REGISTER_TEST(engine, "ViewsEditorHeader", "Duplicate_OfAnotherViewAndItsQuery");
+    ImGuiTest* dup = IM_REGISTER_TEST(engine, "ViewsEditorHeader", "Duplicate_RunsTheCopysQuery");
     dup->TestFunc = [](ImGuiTestContext* ctx) {
         AppController* app = SmatchetActiveUiTestAppController();
         if (app == nullptr) {
@@ -1458,7 +1479,7 @@ void RegisterEditorTabs(ImGuiTestEngine* engine) {
         WithTwoViews(ctx, app,
                      [&](const std::string& a, const std::string& b) { CheckDuplicateRunsItsQuery(ctx, app, a, b); });
     };
-    ImGuiTest* longQuery = IM_REGISTER_TEST(engine, "ViewsEditorHeader", "FilterTab_EditOfALongQuery");
+    ImGuiTest* longQuery = IM_REGISTER_TEST(engine, "ViewsEditorHeader", "FilterTab_LongQueryIsNotCut");
     longQuery->TestFunc = [](ImGuiTestContext* ctx) {
         AppController* app = SmatchetActiveUiTestAppController();
         if (app == nullptr) {

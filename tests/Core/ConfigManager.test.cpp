@@ -14,7 +14,9 @@
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
+#include <sstream>
 #include <string>
+#include <vector>
 
 TEST_CASE("ConfigManager::SetUserDataDirectory normalizes backslashes and trailing separator") {
     // Backslashes are converted to forward slashes; missing trailing slash is appended.
@@ -117,7 +119,7 @@ TEST_CASE("ConfigManager::EnsureDefaultImGuiSettingsFile creates imgui.ini under
     // Ensure clean slate.
     std::remove(imguiPath.c_str());
 
-    ConfigManager::EnsureDefaultImGuiSettingsFile();
+    ConfigManager::EnsureDefaultImGuiSettingsFile(TrackerConfig());
     std::ifstream f(imguiPath, std::ios::binary);
     CHECK(f.good());
 
@@ -128,25 +130,111 @@ TEST_CASE("ConfigManager::EnsureDefaultImGuiSettingsFile creates imgui.ini under
 
     // Second call is a no-op — file is not overwritten / mtime not bumped — but we just check
     // it still exists.
-    ConfigManager::EnsureDefaultImGuiSettingsFile();
+    ConfigManager::EnsureDefaultImGuiSettingsFile(TrackerConfig());
     std::ifstream f2(imguiPath, std::ios::binary);
     CHECK(f2.good());
     f2.close();
     std::remove(imguiPath.c_str());
 }
 
-TEST_CASE("the default imgui.ini ignores the configured panel side") {
+namespace {
+
+// The lines of the ini's docking section.
+std::vector<std::string> DockLines(const std::string& ini) {
+    std::vector<std::string> out;
+    std::istringstream in(ini.substr(ini.find("[Docking][Data]")));
+    std::string line;
+    while (std::getline(in, line)) {
+        if (line.find("ID=0x") != std::string::npos) {
+            out.push_back(line);
+        }
+    }
+    return out;
+}
+
+// Where the node `id` is declared in the section, -1 when it is not. A parent's first child in the list is its left
+// (or upper) one.
+int DockLineOf(const std::vector<std::string>& lines, const std::string& id) {
+    for (std::size_t i = 0; i < lines.size(); ++i) {
+        const std::string::size_type at = lines[i].find(" ID=" + id + " ");
+        if (at != std::string::npos) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
+} // namespace
+
+TEST_CASE("the default dock layout follows Panel Position and the primary side bar's side") {
+    TrackerConfig cfg;
+    const std::string standard = ConfigManager::GetDefaultImGuiDockLayoutIni();
+    CHECK(ConfigManager::DefaultImGuiDockLayoutIniFor(cfg) == standard);
+
+    for (const bool panelRight : {false, true}) {
+        for (const bool barRight : {false, true}) {
+            CAPTURE(panelRight);
+            CAPTURE(barRight);
+            cfg.PanelDockSide = panelRight ? TrackerConfig::PanelPosition::Right : TrackerConfig::PanelPosition::Bottom;
+            cfg.PrimarySideBarOnRight = barRight;
+            const std::string ini = ConfigManager::DefaultImGuiDockLayoutIniFor(cfg);
+            const std::vector<std::string> lines = DockLines(ini);
+            REQUIRE(lines.size() == DockLines(standard).size());
+            // Everything but the tree is the standard layout: each window keeps its dock slot.
+            CHECK(ini.substr(0, ini.find("[Docking][Data]")) == standard.substr(0, standard.find("[Docking][Data]")));
+
+            CHECK(lines[0].find(panelRight ? "Split=X" : "Split=Y") != std::string::npos);
+            // The panel is the far child of the dockspace: below, or on the right.
+            CHECK(DockLineOf(lines, "0x0000000A") > DockLineOf(lines, "0x00000009"));
+            // Both side bar columns are on the asked side of the grid.
+            const int grid = DockLineOf(lines, "0x00000002");
+            const int views = DockLineOf(lines, "0x00000008");
+            const int bar = DockLineOf(lines, "0x00000004");
+            const int centre = DockLineOf(lines, "0x00000001");
+            REQUIRE(grid >= 0);
+            REQUIRE(views >= 0);
+            REQUIRE(bar >= 0);
+            CHECK((views > grid) == barRight);
+            CHECK((bar > centre) == barRight);
+        }
+    }
+}
+
+TEST_CASE("the default imgui.ini on disk has the configured sides") {
     smatchet_tests::TestEnvGuard env;
     const std::string path = ConfigManager::GetImGuiSettingsPath();
     std::remove(path.c_str());
     TrackerConfig cfg;
     cfg.PanelDockSide = TrackerConfig::PanelPosition::Right;
-    ConfigManager::Save(cfg);
-    ConfigManager::EnsureDefaultImGuiSettingsFile();
+    ConfigManager::EnsureDefaultImGuiSettingsFile(cfg);
     std::ifstream f(path, std::ios::binary);
     const std::string contents((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     f.close();
-    CHECK(contents == ConfigManager::GetDefaultImGuiDockLayoutIni());
+    CHECK(contents == ConfigManager::DefaultImGuiDockLayoutIniFor(cfg));
+    std::remove(path.c_str());
+}
+
+TEST_CASE("PrepareImGuiSettingsForBoot rewrites an older layout with the configured sides and leaves a current one") {
+    smatchet_tests::TestEnvGuard env;
+    const std::string path = ConfigManager::GetImGuiSettingsPath();
+    const int current = ConfigManager::kCurrentLayoutSchemaVersion; // CHECK would odr-use the static member
+    const auto writeIni = [&path](const char* text) { std::ofstream(path, std::ios::binary) << text; };
+    const auto readIni = [&path] {
+        std::ifstream f(path, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    };
+    TrackerConfig cfg;
+    cfg.PrimarySideBarOnRight = false;
+    cfg.LayoutSchemaVersion = current - 1;
+    ConfigManager::Save(cfg);
+    writeIni("old");
+    ConfigManager::PrepareImGuiSettingsForBoot();
+    CHECK(readIni() == ConfigManager::DefaultImGuiDockLayoutIniFor(cfg));
+    CHECK(ConfigManager::Load().LayoutSchemaVersion == current);
+
+    writeIni("the user's own layout");
+    ConfigManager::PrepareImGuiSettingsForBoot();
+    CHECK(readIni() == "the user's own layout");
     std::remove(path.c_str());
     std::remove(ConfigManager::GetConfigPath().c_str());
 }

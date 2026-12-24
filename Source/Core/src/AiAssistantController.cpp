@@ -209,7 +209,8 @@ void AiAssistantController::RunRequest(const Request& req, const AiCancelToken& 
     // sequentially on this worker thread within one RunRequest, so a single
     // snapshot taken here is identical to the prior back-to-back reads — same
     // config values, loaded once — and is threaded through by const&.
-    const TrackerConfig cfg = ConfigManager::Load();
+    // Preferences queues its save: a waiting one is written first, so this turn uses the provider and key just saved.
+    const TrackerConfig cfg = ConfigManager::LoadAfterPendingSave();
     if (!RefreshProviderForTurn(cfg)) {
         state_.store(State::Errored, std::memory_order_release);
         return;

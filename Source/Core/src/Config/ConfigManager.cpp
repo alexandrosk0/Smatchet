@@ -188,7 +188,7 @@ constexpr char kDefaultImGuiDockLayoutIni[] =
 
 template <typename T> struct FieldDesc {
     const char* key;
-    T TrackerConfig::* member;
+    T TrackerConfig::*member;
 };
 
 // Plain string / bool / int fields: `cfg.member = j.value(key, cfg.member)` on Load,
@@ -504,6 +504,46 @@ void LoadScalarFields(const nlohmann::json& j, TrackerConfig& cfg) {
 
 const char* ConfigManager::GetDefaultImGuiDockLayoutIni() { return kDefaultImGuiDockLayoutIni; }
 
+std::string ConfigManager::DefaultImGuiDockLayoutIniFor(const TrackerConfig& cfg) {
+    const bool panelRight = cfg.PanelDockSide == TrackerConfig::PanelPosition::Right;
+    const std::string standard = kDefaultImGuiDockLayoutIni;
+    if (!panelRight && cfg.PrimarySideBarOnRight) {
+        return standard;
+    }
+    const std::string marker = "[Docking][Data]\n";
+    const std::size_t at = standard.find(marker);
+    if (at == std::string::npos) {
+        LOG_ERROR("ConfigManager: the default layout has no docking section; the chosen sides are not applied");
+        return standard;
+    }
+    // Same nodes as the standard tree. ImGui makes the node listed first under a parent the left (or upper) child, so
+    // a column moves to the other side by its place in the list. With the panel on the right the columns share the
+    // width with it, so they start narrower than in the standard tree.
+    const std::string side = panelRight ? "440" : "873";
+    const std::string rest = panelRight ? "880" : "1045";
+    const std::string area = panelRight ? "1320,965" : "1920,486";
+    const std::string sideBar =
+        "    DockNode      ID=0x00000004 Parent=0x00000009 SizeRef=" + side + ",987 Selected=0x74648FC6\n";
+    const std::string centre = "    DockNode      ID=0x00000001 Parent=0x00000009 SizeRef=" + rest + ",987 Split=X\n";
+    const std::string grid = "      DockNode    ID=0x00000002 Parent=0x00000001 SizeRef=700,987 CentralNode=1 "
+                             "HiddenTabBar=1 Selected=0x7EBEC904\n";
+    const std::string views = "      DockNode    ID=0x00000008 Parent=0x00000001 SizeRef=354,987 Selected=0x51577D15\n";
+
+    std::string out = standard.substr(0, at + marker.size());
+    out += "DockSpace         ID=0x08BD597D Window=0x1BBC0F80 Pos=0,22 Size=1920,965 Split=";
+    out += panelRight ? "X" : "Y";
+    out += " Selected=0x7EBEC904\n";
+    out += "  DockNode        ID=0x00000009 Parent=0x08BD597D SizeRef=" + area + " Split=X\n";
+    if (cfg.PrimarySideBarOnRight) {
+        out += centre + grid + views + sideBar;
+    } else {
+        out += sideBar + centre + views + grid;
+    }
+    out += panelRight ? "  DockNode        ID=0x0000000A Parent=0x08BD597D SizeRef=600,965 Selected=0x6A4695A4\n"
+                      : "  DockNode        ID=0x0000000A Parent=0x08BD597D SizeRef=1920,477 Selected=0x6A4695A4\n";
+    return out;
+}
+
 bool ConfigManager::JsonToInt(const nlohmann::json& v, int& out) { return smatchet::config_detail::JsonToInt(v, out); }
 
 bool ConfigManager::IsIntConfigKey(const std::string& jsonKey) {
@@ -538,7 +578,7 @@ bool ConfigManager::IsStringConfigKey(const std::string& jsonKey) {
 
 namespace {
 
-template <typename T> bool CopyMember(T TrackerConfig::* member, const TrackerConfig& from, TrackerConfig& to) {
+template <typename T> bool CopyMember(T TrackerConfig::*member, const TrackerConfig& from, TrackerConfig& to) {
     if (to.*member == from.*member) {
         return false;
     }

@@ -91,6 +91,18 @@ void LoadBuffersFromView(UiDrawSession& d, const ViewDefinition& view) {
     d.viewsTitleEditing = false;
 }
 
+// Only Jira queries are JQL: the other backends take field:value filters, where an apostrophe and a word
+// such as "in" are plain text.
+bool ViewsQueryIsJql(const UiDrawSession& d) {
+    return smatchet::tracker::BackendIndexFromType(d.cfg.TrackerType) == smatchet::tracker::kBackendJira;
+}
+
+TrackerParseExplain::ParseMessage CheckViewsQuery(const std::string& query, bool isJql,
+                                                  const std::vector<TrackerField>* catalog) {
+    return JqlQueryValidate::ValidateQuery(
+        query, isJql ? JqlQueryValidate::QueryDialect::Jql : JqlQueryValidate::QueryDialect::FieldValue, catalog);
+}
+
 // Bring the editor draft in line with the active view before anything reads it: reload on a
 // view switch, otherwise rebase it onto whatever the saved view became since the last sync
 // (grid column drag / resize / sort, Sort tab, grid search query, view.* commands). A part the
@@ -124,7 +136,7 @@ struct ViewsDashboardDrawCtx {
     const ViewDefinition* activeView;
     // Sidebar layout, computed once in the orchestrator and consumed by drawViewsSidebar.
     float sidebarWidth;
-    std::function<void()> applyAndSync;
+    std::function<bool()> applyAndSync; // false: refused, nothing was saved
     std::function<void()> discardChanges;
     std::function<void()> createNewView;
     std::function<void(const std::string&)> requestActivate;
@@ -324,7 +336,7 @@ void SmatchetUI::drawViewsSidebar(ViewsDashboardDrawCtx& ctx) {
 ViewsDashboardDrawCtx SmatchetUI::buildMobileViewsCtx(AppController& app, UiDrawSession& d,
                                                       const ViewDefinition* activeView, float sidebarWidth) {
     const ViewsStore& store = ViewState.GetStoreMutable();
-    auto applyAndSync = [this, &app, &d, activeView]() { viewsApplyAndSync(app, d, activeView); };
+    auto applyAndSync = [this, &app, &d, activeView]() { return viewsApplyAndSync(app, d, activeView); };
     auto discardChanges = [this, &d]() { viewsDiscardChanges(d); };
     auto activateView = [this, &app, &d](const std::string& id) { viewsActivateView(app, d, id); };
     auto requestActivate = [this, &app, &d, activeView](const std::string& id) {
@@ -457,7 +469,9 @@ void SmatchetUI::drawViewsEditorHeader(ViewsDashboardDrawCtx& ctx) {
             SmatchetInput::TextBuf("##ViewTitle", d.viewNameBuf, sizeof(d.viewNameBuf), titleOpts);
         if (title.committed || title.reverted) {
             d.viewsTitleEditing = false;
-            d.viewDraft.Name = d.viewNameBuf;
+            if (SmatchetViewsDashboardUiDetail::FitsBuffer(d.viewNameBuf, d.viewDraft.Name)) {
+                d.viewDraft.Name = d.viewNameBuf;
+            }
         }
     } else {
         ImGui::AlignTextToFramePadding();
@@ -531,7 +545,10 @@ void SmatchetUI::drawViewsFilterTab(ViewsDashboardDrawCtx& ctx) {
         ImGui::SetNextItemWidth(-FLT_MIN);
         // Buffer is a display mirror of d.viewDraft.Name — every keystroke lands directly on
         // the draft (column-view-save-simplification), no separate dirty flag to set.
-        if (ImGui::InputText("##ViewNameInput", d.viewNameBuf, sizeof(d.viewNameBuf))) {
+        const bool nameFits = SmatchetViewsDashboardUiDetail::FitsBuffer(d.viewNameBuf, d.viewDraft.Name);
+        if (ImGui::InputText("##ViewNameInput", d.viewNameBuf, sizeof(d.viewNameBuf),
+                             nameFits ? ImGuiInputTextFlags_None : ImGuiInputTextFlags_ReadOnly) &&
+            nameFits) {
             d.viewDraft.Name = d.viewNameBuf;
         }
 
@@ -558,15 +575,24 @@ void SmatchetUI::drawViewsFilterTab(ViewsDashboardDrawCtx& ctx) {
             ImGui::EndDisabled();
         }
 
-        char beforeJql[sizeof(d.viewJqlEditor.buf)];
-        std::memcpy(beforeJql, d.viewJqlEditor.buf, sizeof(beforeJql));
+        // A stored query longer than the field is shown, not edited: the field holds only its start, and an edit
+        // would save that start over the whole query.
+        const bool queryFits = SmatchetViewsDashboardUiDetail::FitsBuffer(d.viewJqlEditor.buf, d.viewDraft.Jql);
+        const std::string& beforeJql = currentJql;
+        ImGui::BeginDisabled(!queryFits);
         SmatchetViewsDashboardUiDetail::DrawJqlQueryEditorEmbedded(app, d, d.viewJqlEditor);
+        ImGui::EndDisabled();
+        if (!queryFits) {
+            ImGui::TextWrapped("%s", SmatchetLocalization::T("views.query_too_long",
+                                                             "This query is too long to edit here. It still runs as "
+                                                             "saved; change it with the view.update command."));
+        }
         // Compare content, not just length — a same-length edit ("abc" -> "xyz") still counts (#6).
         // The cosmetic id->name rewrite consumes its flag here so it never touches the draft
         // (typing needs focus, the rewrite needs no focus — the two can't co-occur in a frame).
         const bool semanticRewrite = d.viewJqlEditor.jqlBufSemanticRewrite;
         d.viewJqlEditor.jqlBufSemanticRewrite = false;
-        if (!semanticRewrite && std::strcmp(d.viewJqlEditor.buf, beforeJql) != 0) {
+        if (queryFits && !semanticRewrite && beforeJql != d.viewJqlEditor.buf) {
             // The buffer holds display names on Jira — persist the id-canonical query of
             // record (names reverse-mapped to account ids) into the draft, same conversion
             // the editor's Save used to apply once at commit time (BuildUpdatedView, now
@@ -582,10 +608,7 @@ void SmatchetUI::drawViewsFilterTab(ViewsDashboardDrawCtx& ctx) {
         static const void* s_checkedCatalog = nullptr;
         static std::size_t s_checkedCatalogSize = 0;
         static TrackerParseExplain::ParseMessage s_checkedProblem;
-        // Only Jira queries are JQL: the other backends take field:value filters, where an apostrophe and a word
-        // such as "in" are plain text.
-        const bool isJql =
-            smatchet::tracker::BackendIndexFromType(d.cfg.TrackerType) == smatchet::tracker::kBackendJira;
+        const bool isJql = ViewsQueryIsJql(d);
         const std::shared_ptr<const std::vector<TrackerField>> catalog = isJql ? app.GetAvailableFields() : nullptr;
         const std::size_t catalogSize = catalog ? catalog->size() : 0;
         if (s_checkedJql != isJql || s_checkedCatalog != catalog.get() || s_checkedCatalogSize != catalogSize ||
@@ -594,9 +617,7 @@ void SmatchetUI::drawViewsFilterTab(ViewsDashboardDrawCtx& ctx) {
             s_checkedCatalog = catalog.get();
             s_checkedCatalogSize = catalogSize;
             s_checkedText = d.viewJqlEditor.buf;
-            s_checkedProblem = JqlQueryValidate::ValidateQuery(
-                s_checkedText, isJql ? JqlQueryValidate::QueryDialect::Jql : JqlQueryValidate::QueryDialect::FieldValue,
-                catalog.get());
+            s_checkedProblem = CheckViewsQuery(s_checkedText, isJql, catalog.get());
         }
         smatchet::ui::DrawInlineParseError(s_checkedProblem);
         ImGui::TextDisabled(isPlane
@@ -605,12 +626,14 @@ void SmatchetUI::drawViewsFilterTab(ViewsDashboardDrawCtx& ctx) {
 
         if (d.viewJqlEditor.jqlWantsApplyFromEnter) {
             d.viewJqlEditor.jqlWantsApplyFromEnter = false;
-            if (JqlQueryValidate::IsBlockingQueryError(s_checkedProblem)) {
-                // Enter on a query that cannot be sent: the error under the editor stays, nothing is applied.
-                SmatchetToastManager::Instance().Push(
-                    SmatchetLocalization::T("gridsearch.query_refused", "Query not applied"),
-                    TrackerParseExplain::DescribeParseMessage(s_checkedProblem), ToastType::Warning);
-            } else {
+            // Ctrl+Enter is view.dashboard.apply unless the user moved it, and has then already run this frame. The
+            // binding is the main Enter key only, not the keypad's.
+            const std::vector<Keybinding>& binds = d.cfg.Keybindings.Bindings;
+            const bool commandRan = ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Enter, false) &&
+                                    std::any_of(binds.begin(), binds.end(), [](const Keybinding& b) {
+                                        return b.CommandId == "view.dashboard.apply" && b.HasHotkey("Ctrl+Enter");
+                                    });
+            if (!commandRan) {
                 ctx.applyAndSync();
             }
         }
@@ -975,6 +998,13 @@ void SmatchetUI::drawViewsSortTab(ViewsDashboardDrawCtx& ctx) {
     }
 }
 
+// After an edit of the view's sort keys: re-sort every pane that shows it, and arm the layout autosave.
+void SmatchetUI::commitViewsSortEdit(UiDrawSession& d, const std::string& viewId) {
+    ViewState.BumpRevision();
+    SmatchetViewsDashboardUiDetail::RequestSortReapply(d.gridPanes, viewId);
+    d.viewLayoutSaveAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
+}
+
 // Drag-reorderable per-key sort rows (handle + label + direction toggle + delete). Split out of
 // drawViewsSortTab under the function-size cap; behaviour-identical.
 void SmatchetUI::drawViewsSortRows(ViewsDashboardDrawCtx& ctx, ViewDefinition* mutableActive) {
@@ -1006,16 +1036,14 @@ void SmatchetUI::drawViewsSortRows(ViewsDashboardDrawCtx& ctx, ViewDefinition* m
         if (ImGui::SmallButton(dirLabel)) {
             dir = (dir + 1) % 3; // cycle —, Asc, Desc
             mutableActive->SortSpecs[static_cast<size_t>(i)].Direction = dir;
-            ViewState.BumpRevision();
-            d.viewLayoutSaveAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
+            commitViewsSortEdit(d, mutableActive->Id);
         }
         ImGui::SameLine();
         bool erased = false;
         if (ImGui::SmallButton("X")) {
             mutableActive->SortSpecs.erase(mutableActive->SortSpecs.begin() + i);
             keyOrder.erase(keyOrder.begin() + i);
-            ViewState.BumpRevision();
-            d.viewLayoutSaveAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
+            commitViewsSortEdit(d, mutableActive->Id);
             erased = true;
         }
         ImGui::EndGroup();
@@ -1045,8 +1073,7 @@ void SmatchetUI::drawViewsSortRows(ViewsDashboardDrawCtx& ctx, ViewDefinition* m
             }
         }
         mutableActive->SortSpecs = std::move(rebuilt);
-        ViewState.BumpRevision();
-        d.viewLayoutSaveAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
+        commitViewsSortEdit(d, mutableActive->Id);
     }
 }
 
@@ -1076,8 +1103,7 @@ void SmatchetUI::drawViewsAddSortKeyPopup(ViewsDashboardDrawCtx& ctx, ViewDefini
                     spec.ColumnKey = key;
                     spec.Direction = 1; // Asc by default
                     mutableActive->SortSpecs.push_back(spec);
-                    ViewState.BumpRevision();
-                    d.viewLayoutSaveAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
+                    commitViewsSortEdit(d, mutableActive->Id);
                     ImGui::CloseCurrentPopup();
                 }
             }
@@ -1106,15 +1132,14 @@ void SmatchetUI::drawViewsModals(ViewsDashboardDrawCtx& ctx) {
         ImGui::Spacing();
         const smatchet::dialogkeys::ConfirmPick pick = smatchet::ui::ConfirmFooter(
             s_discardDialog, smatchet::ui::UnsavedChangesFooter("Save & switch", "Discard & switch"));
-        if (pick == smatchet::dialogkeys::ConfirmPick::Primary) {
-            ctx.applyAndSync();
-        }
         if (pick == smatchet::dialogkeys::ConfirmPick::Primary ||
             pick == smatchet::dialogkeys::ConfirmPick::Alternate) {
-            if (!d.viewsPendingActivateId.empty()) {
+            // A refused save stays on this view: switching would drop the edits it did not keep.
+            const bool mayLeave = pick == smatchet::dialogkeys::ConfirmPick::Alternate || ctx.applyAndSync();
+            if (mayLeave && !d.viewsPendingActivateId.empty()) {
                 ctx.activateView(d.viewsPendingActivateId);
-                d.viewsPendingActivateId.clear();
             }
+            d.viewsPendingActivateId.clear();
             ImGui::CloseCurrentPopup();
         } else if (pick == smatchet::dialogkeys::ConfirmPick::Cancel) {
             d.viewsPendingActivateId.clear();
@@ -1199,7 +1224,7 @@ void SmatchetUI::drawViewsDashboardWindow(AppController& app, UiDrawSession& d, 
     }
 
     // Action helpers — closures so the tab bodies stay short; bodies live in the views* methods.
-    auto applyAndSync = [this, &app, &d, activeView]() { viewsApplyAndSync(app, d, activeView); };
+    auto applyAndSync = [this, &app, &d, activeView]() { return viewsApplyAndSync(app, d, activeView); };
     auto discardChanges = [this, &d]() { viewsDiscardChanges(d); };
     auto activateView = [this, &app, &d](const std::string& id) { viewsActivateView(app, d, id); };
     auto requestActivate = [this, &app, &d, activeView](const std::string& id) {
@@ -1356,29 +1381,41 @@ void SmatchetUI::drawViewsJiraDomainPicker(AppController& app, UiDrawSession& d)
 // grid. Layout comes from the live saved view (MergeDraftEditsOntoSaved), so Apply never reverts
 // a width/order/sort the grid autosaved while the editor was open. The draft is reloaded from
 // what actually landed (ViewState normalizes on write).
-void SmatchetUI::viewsApplyAndSync(AppController& app, UiDrawSession& d, const ViewDefinition* activeView) {
+bool SmatchetUI::viewsApplyAndSync(AppController& app, UiDrawSession& d, const ViewDefinition* activeView) {
     if (!activeView) {
-        return;
+        return false;
     }
     SyncViewsEditorDraft(d, *activeView);
-    const ViewDefinition merged = MergeDraftEditsOntoSaved(d.viewDraft, *activeView);
-    if (ViewState.UpdateActive(merged)) {
-        // UpdateActive persisted the whole view, including a query the grid search box applied
-        // (the draft adopted it on sync), so the grid's "not saved" strip no longer applies —
-        // and its pre-edit snapshot must go too, or a later strip Discard restores that stale
-        // query over the one just saved.
-        d.viewsDirty = false;
-        d.viewsHasOriginalSnapshot = false;
-        const ViewDefinition* saved = ViewState.GetActiveView();
-        if (saved) {
-            d.cfg.JqlQuery = saved->Jql;
-            d.cfg.SelectedFields = saved->Fields;
-            SmatchetViewsDashboardUiDetail::SyncWithCurrentView(app, d, ViewState.GetStore(), true);
-            LoadBuffersFromView(d, *saved);
-            SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.view_saved", "View saved"),
-                                                  saved->Name, ToastType::Success, 1800);
-        }
+    // A query that cannot be sent is neither saved nor run, whichever key or button asked; the error stays under the
+    // editor and the edits stay in it.
+    const bool isJql = ViewsQueryIsJql(d);
+    const std::shared_ptr<const std::vector<TrackerField>> catalog = isJql ? app.GetAvailableFields() : nullptr;
+    const TrackerParseExplain::ParseMessage problem = CheckViewsQuery(d.viewDraft.Jql, isJql, catalog.get());
+    if (JqlQueryValidate::IsBlockingQueryError(problem)) {
+        SmatchetToastManager::Instance().Push(SmatchetLocalization::T("gridsearch.query_refused", "Query not applied"),
+                                              TrackerParseExplain::DescribeParseMessage(problem), ToastType::Warning);
+        return false;
     }
+    const ViewDefinition merged = MergeDraftEditsOntoSaved(d.viewDraft, *activeView);
+    if (!ViewState.UpdateActive(merged)) {
+        return false;
+    }
+    // UpdateActive persisted the whole view, including a query the grid search box applied
+    // (the draft adopted it on sync), so the grid's "not saved" strip no longer applies —
+    // and its pre-edit snapshot must go too, or a later strip Discard restores that stale
+    // query over the one just saved.
+    d.viewsDirty = false;
+    d.viewsHasOriginalSnapshot = false;
+    const ViewDefinition* saved = ViewState.GetActiveView();
+    if (saved) {
+        d.cfg.JqlQuery = saved->Jql;
+        d.cfg.SelectedFields = saved->Fields;
+        SmatchetViewsDashboardUiDetail::SyncWithCurrentView(app, d, ViewState.GetStore(), true);
+        LoadBuffersFromView(d, *saved);
+        SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.view_saved", "View saved"), saved->Name,
+                                              ToastType::Success, 1800);
+    }
+    return true;
 }
 
 // Reload the draft from the store, discarding any in-progress edit. Former discardChanges
@@ -1458,7 +1495,7 @@ void SmatchetUI::viewsCreateNewView(AppController& app, UiDrawSession& d, const 
 // Consume the one-frame deferred view-create latch (see UiDrawSession::viewsPendingCreate).
 // Runs at the top of SmatchetUI::Draw, BEFORE any ViewDefinition* is resolved for the
 // frame, so the store mutation can never invalidate a live pointer.
-void SmatchetUI::applyPendingViewCreate(UiDrawSession& d) {
+void SmatchetUI::applyPendingViewCreate(AppController& app, UiDrawSession& d) {
     if (!d.viewsPendingCreate) {
         return;
     }
@@ -1471,6 +1508,11 @@ void SmatchetUI::applyPendingViewCreate(UiDrawSession& d) {
     d.viewsPendingCreateAdoptCfg = false;
     d.viewsPendingCreateToastTitle.clear();
     d.viewsPendingCreateToastMs = 1800;
+    // What the grid shows. Not d.cfg: a switch by key or command leaves the query of the view before it there.
+    const ViewDefinition* shown = ViewState.GetActiveView();
+    const bool hadView = shown != nullptr;
+    const std::string shownJql = hadView ? shown->Jql : std::string();
+    const std::vector<std::string> shownFields = hadView ? shown->Fields : std::vector<std::string>();
     const ViewDefinition* nowActive = SmatchetViewsDashboardUiDetail::ApplyPendingViewCreateCore(
         ViewState, d.viewsPendingCreate, d.viewsPendingCreatePayload);
     if (!nowActive) {
@@ -1481,6 +1523,13 @@ void SmatchetUI::applyPendingViewCreate(UiDrawSession& d) {
         d.cfg.JqlQuery = nowActive->Jql;
         d.cfg.SelectedFields = nowActive->Fields;
         ConfigManager::Save(d.cfg);
+    } else if (!hadView || shownJql != nowActive->Jql || shownFields != nowActive->Fields ||
+               d.cfg.JqlQuery != nowActive->Jql || d.cfg.SelectedFields != nowActive->Fields) {
+        // New from an edited query, or a copy of a view that is not the active one: the grid still holds the issues
+        // of the view that was active.
+        d.cfg.JqlQuery = nowActive->Jql;
+        d.cfg.SelectedFields = nowActive->Fields;
+        SmatchetViewsDashboardUiDetail::SyncWithCurrentView(app, d, ViewState.GetStore(), true);
     }
     SmatchetToastManager::Instance().Push(toastTitle, nowActive->Name, ToastType::Success, toastMs);
 }

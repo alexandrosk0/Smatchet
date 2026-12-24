@@ -26,11 +26,6 @@ struct TrackerConfig;
 namespace smatchet {
 namespace ui_detail {
 
-// Triggers a one-shot async app-update check via std::async. Called from the
-// startup branch in SmatchetUI::Draw and from the Help > "Check for Updates..."
-// menu item in SmatchetUI::drawMainMenuBar.
-void StartAppUpdateCheck(UiDrawSession& d, AppController& app, bool manual);
-
 // Mirrors the d.show* window-visibility flags into d.cfg.Show*Window and
 // persists via ConfigManager::Save when anything changed. Called from
 // SmatchetUI::Draw (end of frame) and the reset-layout helpers (Layout TU).

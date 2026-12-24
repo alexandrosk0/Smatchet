@@ -551,15 +551,26 @@ TEST_CASE_FIXTURE(ImGuiCtxFixture, "Density survives theme switch when re-applie
     CHECK(Vec2Eq(ImGui::GetStyle().FramePadding, compactFrame));
 }
 
-TEST_CASE_FIXTURE(ImGuiCtxFixture, "A density change drops the monitor's scale") {
+TEST_CASE_FIXTURE(ImGuiCtxFixture, "Density keeps the monitor's scale across a density change and a theme switch") {
     struct RestoreScale {
         ~RestoreScale() { SmatchetTheme::ReassertHostDensityScale(1.0f); }
     } restore;
     SmatchetTheme::ApplyStyle(ThemeId::SmatchetDark);
     SmatchetTheme::ReassertHostDensityScale(2.0f); // a 200 % monitor
+    const ImVec2 scaledDefault = ImGui::GetStyle().FramePadding;
+    REQUIRE(Vec2Eq(scaledDefault, ImVec2(12.0f, 8.0f)));
+
     smatchet::ui_density::ApplyDensityToImGuiStyle(TrackerConfig::UiDensity::Compact);
-    CHECK(Vec2Eq(ImGui::GetStyle().ItemSpacing, ImVec2(4.0f, 2.0f)));
-    CHECK(Vec2Eq(ImGui::GetStyle().FramePadding, ImVec2(4.0f, 2.0f)));
+    CHECK(Vec2Eq(ImGui::GetStyle().ItemSpacing, ImVec2(8.0f, 4.0f)));
+    CHECK(Vec2Eq(ImGui::GetStyle().FramePadding, ImVec2(8.0f, 4.0f)));
+
+    SmatchetTheme::ApplyStyle(ThemeId::NortonCommander);
+    smatchet::ui_density::ApplyDensityToImGuiStyle(TrackerConfig::UiDensity::Compact);
+    CHECK(Vec2Eq(ImGui::GetStyle().FramePadding, ImVec2(8.0f, 4.0f)));
+
+    // Back to Normal is what the theme set by itself, not half of it.
+    smatchet::ui_density::ApplyDensityToImGuiStyle(TrackerConfig::UiDensity::Normal);
+    CHECK(Vec2Eq(ImGui::GetStyle().FramePadding, scaledDefault));
 }
 
 TEST_CASE_FIXTURE(ImGuiCtxFixture, "ApplyDensityToImGuiStyle writes the documented constants") {

@@ -552,6 +552,13 @@ VoidResult AttachmentAppUpdateService::DownloadAndLaunchInstallerUpdate(
     if (downloadUrl.empty()) {
         return VoidResult::Err("Missing installer download URL.");
     }
+    // The dialog was closed, or the app is closing: nothing is downloaded or started any more.
+    const auto cancelled = [this, &cancelFlag]() {
+        return deps_.IsShuttingDown() || (cancelFlag && cancelFlag->load(std::memory_order_acquire));
+    };
+    if (cancelled()) {
+        return VoidResult::Err("Download cancelled.");
+    }
 #if defined(_WIN32)
     char tempPathBuf[MAX_PATH] = {};
     const DWORD tempPathLen = GetTempPathA(static_cast<DWORD>(sizeof(tempPathBuf)), tempPathBuf);
@@ -572,19 +579,20 @@ VoidResult AttachmentAppUpdateService::DownloadAndLaunchInstallerUpdate(
 
     cpr::Header headers{{"Accept", "application/octet-stream"}, {"User-Agent", "SmatchetUpdater/" + GetAppVersion()}};
     cpr::Redirect redirect(true, true);
-    bool cancelled = false;
     cpr::WriteCallback writeCb{[&](const std::string& data, intptr_t) -> bool {
-        if (cancelFlag && cancelFlag->load(std::memory_order_acquire)) {
-            cancelled = true;
+        if (cancelled()) {
             return false;
         }
         ofs.write(data.data(), static_cast<std::streamsize>(data.size()));
         return ofs.good();
     }};
-    cpr::Response resp =
-        cpr::Get(cpr::Url{downloadUrl}, headers, redirect, writeCb, cpr::ConnectTimeout{5000}, cpr::Timeout{120000});
+    // Called about once a second also while no bytes arrive, so a stalled transfer sees the cancel too.
+    cpr::ProgressCallback progressCb{
+        [&](cpr::cpr_off_t, cpr::cpr_off_t, cpr::cpr_off_t, cpr::cpr_off_t, intptr_t) -> bool { return !cancelled(); }};
+    cpr::Response resp = cpr::Get(cpr::Url{downloadUrl}, headers, redirect, writeCb, progressCb,
+                                  cpr::ConnectTimeout{5000}, cpr::Timeout{120000});
     ofs.close();
-    if (cancelled) {
+    if (cancelled()) {
         std::remove(localPath.c_str());
         return VoidResult::Err("Download cancelled.");
     }
@@ -618,6 +626,11 @@ VoidResult AttachmentAppUpdateService::DownloadAndLaunchInstallerUpdate(
                  static_cast<unsigned long>(trustStatus));
     }
 
+    // The signature check takes a moment: the dialog may have been closed, or the app told to quit, meanwhile.
+    if (cancelled()) {
+        std::remove(localPath.c_str());
+        return VoidResult::Err("Download cancelled.");
+    }
     const HINSTANCE openResult = ShellExecuteA(nullptr, "open", localPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     if (reinterpret_cast<intptr_t>(openResult) <= 32) {
         return VoidResult::Err("Failed to launch downloaded installer.");
@@ -628,7 +641,6 @@ VoidResult AttachmentAppUpdateService::DownloadAndLaunchInstallerUpdate(
 #else
     (void)assetName;
     (void)downloadUrl;
-    (void)cancelFlag;
     return VoidResult::Err("Installer updates are currently supported only on Windows.");
 #endif
 }

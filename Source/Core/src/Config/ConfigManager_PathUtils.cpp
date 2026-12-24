@@ -1100,7 +1100,7 @@ std::string ConfigManager::GetMobileImGuiSettingsPath() {
     return base + "imgui_mobile.ini";
 }
 
-bool ConfigManager::WriteDefaultImGuiSettingsFile() {
+bool ConfigManager::WriteDefaultImGuiSettingsFile(const TrackerConfig& cfg) {
     const std::string path = GetImGuiSettingsPath();
     std::lock_guard<std::mutex> lock(GetIoMutexRef());
     ScopedFileLock fileLock(path);
@@ -1110,11 +1110,11 @@ bool ConfigManager::WriteDefaultImGuiSettingsFile() {
         LOG_WARN("ConfigManager: could not write default ImGui layout '%s'.", path.c_str());
         return false;
     }
-    file << GetDefaultImGuiDockLayoutIni();
+    file << DefaultImGuiDockLayoutIniFor(cfg);
     return file.good();
 }
 
-void ConfigManager::EnsureDefaultImGuiSettingsFile() {
+void ConfigManager::EnsureDefaultImGuiSettingsFile(const TrackerConfig& cfg) {
     const std::string path = GetImGuiSettingsPath();
     {
         std::lock_guard<std::mutex> lock(GetIoMutexRef());
@@ -1124,7 +1124,18 @@ void ConfigManager::EnsureDefaultImGuiSettingsFile() {
             return;
         }
     }
-    WriteDefaultImGuiSettingsFile();
+    WriteDefaultImGuiSettingsFile(cfg);
+}
+
+void ConfigManager::PrepareImGuiSettingsForBoot() {
+    TrackerConfig bootCfg = Load();
+    if (bootCfg.LayoutSchemaVersion < kCurrentLayoutSchemaVersion) {
+        WriteDefaultImGuiSettingsFile(bootCfg);
+        bootCfg.LayoutSchemaVersion = kCurrentLayoutSchemaVersion;
+        Save(bootCfg);
+    } else {
+        EnsureDefaultImGuiSettingsFile(bootCfg);
+    }
 }
 
 bool ConfigManager::AtomicWriteTextFile(const std::string& path, const std::string& content) {

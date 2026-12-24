@@ -13,6 +13,7 @@
 #include "Ui/SmatchetSecretInput.h"
 #include "SmatchetUI.h"
 #include "ConfigManager.h"
+#include "ConfigSaveWorker.h"
 #include "SmatchetToast.h"
 #include "AiAssistantController.h"
 #include "AiClientFactory.h"
@@ -681,9 +682,9 @@ void RenderAgentsMdHarness(UiDrawSession& d, TrackerConfig& work, AssistantPrefs
 // tabs use, but fired explicitly. UI-thread-only.
 void CommitAssistantWorkingToConfig(AppController& app, UiDrawSession& d) {
     SmatchetPreferencesUiDetail::CopyAssistantAiFields(d.assistantPrefsWorking, d.cfg);
-    // Persist immediately (explicit Save semantics) + clear any pending
-    // debounced flag so a separate non-AI mutation doesn't double-write.
-    ConfigManager::Save(d.cfg);
+    // Handed to the save worker now, not after the autosave delay. The pending debounced flag is cleared so a
+    // separate non-AI mutation does not write twice. A write that fails raises its own notice.
+    smatchet::config_save::EnqueueTrackerConfig(d.cfg);
     d.prefsDirty = false;
     if (app.HasAiAssistantController()) {
         // agents.md paths may have changed — force a re-read on the next turn.
@@ -691,7 +692,7 @@ void CommitAssistantWorkingToConfig(AppController& app, UiDrawSession& d) {
     }
     LOG_INFO("Preferences: Assistant tab saved (providerKind=%d)", d.cfg.AiProviderKind);
     SmatchetToastManager::Instance().Push(SmatchetLocalization::T("prefs.assistant.saved_title", "Assistant settings"),
-                                          SmatchetLocalization::T("prefs.assistant.saved_body", "Saved to disk."),
+                                          SmatchetLocalization::T("prefs.assistant.saved_body", "Settings saved."),
                                           ToastType::Success, 1500);
 }
 

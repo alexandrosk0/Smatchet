@@ -241,8 +241,8 @@ std::string BuildAnnotateExportCsv();
 std::string BuildAnnotateExportJson();
 std::string BuildCallstackRowTsv(const AnnotateRow& row, size_t displayIndex);
 std::string BuildAnnotatedRowTsv(const P4AnnotatedLine& ln);
-std::string BuildAnnotateQuickCommentTemplate(const std::string& issueKey, const std::string& templateId,
-                                              const AnnotateRow& row, const std::vector<CommentTemplate>& templates);
+std::string BuildAnnotateQuickCommentTemplate(const std::string& issueKey, const CommentTemplate& commentTemplate,
+                                              const AnnotateRow& row);
 
 // --- Preferences-section helpers (AnnotateAnalysisUi_Preferences.cpp) ---
 // One body per AnnotateAnalysisUi::AnnotatePrefsSection. The owning Preferences page draws the

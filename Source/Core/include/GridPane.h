@@ -78,7 +78,7 @@ struct GridColumnRequest {
     int Frame = -1;     ///< ImGui frame the command ran in; -1 = no request.
 };
 
-/// Search-box capacity; matches JqlEditorState::buf so a typed query is never truncated.
+/// Search-box capacity. The box holds only what the user types into it, never a stored query.
 /// Plain `constexpr` — the posix/Android portability gate compiles this header at C++14.
 constexpr std::size_t kGridSearchBufSize = 512;
 

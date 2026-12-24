@@ -323,8 +323,9 @@ void SmatchetUI_ApplyDeferredLayoutReset(UiDrawSession& d) {
     //     the embedded string (single source of truth) rather than reading back the file we
     //     are about to write, so there is no flush/read race.
     //  2. Persist that same default to disk so the next launch loads it too.
-    ImGui::LoadIniSettingsFromMemory(ConfigManager::GetDefaultImGuiDockLayoutIni());
-    ConfigManager::WriteDefaultImGuiSettingsFile();
+    // The default keeps the sides the user chose in the View menu (Panel Position, Move Primary Side Bar).
+    ImGui::LoadIniSettingsFromMemory(ConfigManager::DefaultImGuiDockLayoutIniFor(d.cfg).c_str());
+    ConfigManager::WriteDefaultImGuiSettingsFile(d.cfg);
 
     //  3. Force-re-parent already-created windows. LoadIniSettings rebuilds node metadata
     //     but does NOT re-dock live windows — they keep their old DockId and float free.
@@ -413,7 +414,13 @@ void DrainUiDrawSessionFuturesBeforeAppTeardown(AppController& app) {
         d.prefsDirty = false;
     }
 
-    // DR8: the app-update-check worker (StartAppUpdateCheckAsync) captures AppController& by
+    // An installer still downloading must not hold up the quit: its task is joined later. The service itself refuses to
+    // start one once the app is closing.
+    if (d.installerDownloadCancel) {
+        d.installerDownloadCancel->store(true, std::memory_order_release);
+    }
+
+    // DR8: the app-update-check worker (StartAppUpdateCheck) captures AppController& by
     // reference. Its future was previously only joined by g_ui's static destructor, which runs
     // after main() returns and after AppController is gone — a use-after-free if a check is still
     // in flight at shutdown. Drain it here while AppController is still alive (teardown ordering).

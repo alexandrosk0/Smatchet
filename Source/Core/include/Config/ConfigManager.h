@@ -1079,6 +1079,10 @@ class ConfigManager {
     /// the worker's own drain — the snapshot may only ever be written from inside the write lock,
     /// which is what keeps it ordered against synchronous saves (#2191).
     static void FlushPendingTrackerSave();
+    /// `Load`, after writing a settings save that is still queued: for a worker that must not act on the values from
+    /// before it (a chat turn right after a new provider or key was saved). Blocks on the write lock and the disk, so
+    /// never on the UI thread. A snapshot that cannot be written is logged; the result is then what `Load` gives.
+    static TrackerConfig LoadAfterPendingSave();
     static AnnotateAnalysisConfig LoadAnnotateAnalysis();
     /// Read-modify-write of the `annotate_analysis` block. False when the write did not reach the disk
     /// (logged, and raised through TakeConfigWriteFailureNotice), or `b` holds defaults because the config
@@ -1112,8 +1116,15 @@ class ConfigManager {
     static bool JsonToInt(const nlohmann::json& v, int& out);
 
     static const char* GetDefaultImGuiDockLayoutIni();
-    static bool WriteDefaultImGuiSettingsFile();
-    static void EnsureDefaultImGuiSettingsFile();
+    /// The default layout with the panel and the primary side bar on the sides `cfg` asks for (PanelDockSide,
+    /// PrimarySideBarOnRight). The dock node ids are the same in every arrangement; the default sides give
+    /// GetDefaultImGuiDockLayoutIni() itself.
+    static std::string DefaultImGuiDockLayoutIniFor(const TrackerConfig& cfg);
+    static bool WriteDefaultImGuiSettingsFile(const TrackerConfig& cfg);
+    static void EnsureDefaultImGuiSettingsFile(const TrackerConfig& cfg);
+    /// Loads the config and makes GetImGuiSettingsPath() ready for ImGui: the default layout is written when the file
+    /// is missing or from an older kCurrentLayoutSchemaVersion. Every boot path calls it before it sets io.IniFilename.
+    static void PrepareImGuiSettingsForBoot();
 
     /** Normalize config tracker string to a stable backend bucket key (`Jira` or `Plane`). */
     static std::string NormalizeViewsBackendKey(const std::string& trackerType);

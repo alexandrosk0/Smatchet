@@ -312,7 +312,8 @@ struct GridUndoContext {
 /// an independent instance so their in-flight async user-search request-ids never
 /// collide (a shared id let one surface's stale completion clobber the other's).
 struct JqlEditorState {
-    char buf[512]{};
+    /** Room for the longest queries trackers accept in a URL; a longer stored one is shown read-only. */
+    char buf[8192]{};
     /** Last cursor/selection from JQL InputText callback (for autocomplete). */
     int jqlAcpLastCursor = 0;
     int jqlAcpLastSelectionStart = 0;
@@ -943,7 +944,7 @@ struct UiDrawSession {
     /// of viewDraft.Name, not itself the source of truth. Written on draft load/discard;
     /// read back into viewDraft.Name on commit (Enter / deactivate). Same relationship as
     /// viewJqlEditor.buf below.
-    char viewNameBuf[128]{};
+    char viewNameBuf[512]{};
     /// Dashboard Views JQL editor (buffer + autocomplete state), held in a reusable
     /// JqlEditorState. Its `.buf` is a display mirror of viewDraft.Jql — one write
     /// direction: buffer -> viewDraft.Jql on an edit frame (via
@@ -1331,7 +1332,8 @@ struct UiDrawSession {
 
     /// Installer-download worker state for `DrawAppUpdateModal` (Pillar 2 — finding #4).
     /// `installerDownloadInFlight` gates re-issue while the worker is running; `installerDownloadCancel`
-    /// is checked by the cpr write callback so closing the modal aborts the download.
+    /// is checked while the transfer runs and again before the installer is launched, so closing the modal or
+    /// quitting the app aborts the update.
     bool installerDownloadInFlight = false;
     std::shared_ptr<std::atomic<bool>> installerDownloadCancel;
 

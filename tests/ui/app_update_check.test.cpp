@@ -12,6 +12,7 @@
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "Interfaces/IAppMeta.h"
 #include "SmatchetUiSession.h"
+#include "../../Source/Core/src/Ui/SmatchetAppUpdateCheck.h"
 #include "../../Source/Core/src/Ui/SmatchetPreferencesUi_detail.h"
 
 #include "imgui.h"
@@ -169,9 +170,14 @@ void CheckPromptWaitsForDialog(ImGuiTestContext* ctx) {
     UpdateSessionGuard::LandCheck();
     ctx->Yield(5);
     IM_CHECK_NO_RET(!g_ui.appUpdateCheckInFlight); // the check is over
-    // Today the prompt opens at once, and that closes the dialog the user was typing in.
+    IM_CHECK(PopupUp(kTypingDialog));
+    IM_CHECK_NO_RET(!PopupUp(kUpdateTitle));
+    ctx->KeyChars(" typed"); // the caret is still in the field
+    ctx->Yield(2);
+    IM_CHECK_STR_EQ_NO_RET(g_typed, "half typed");
+
+    ctx->ItemClick("Done");
     IM_CHECK(YieldUntilUp(ctx, kUpdateTitle, true));
-    IM_CHECK_NO_RET(YieldUntilUp(ctx, kTypingDialog, false));
     ctx->KeyPress(ImGuiKey_Escape);
     IM_CHECK_NO_RET(YieldUntilUp(ctx, kUpdateTitle, false));
 }
@@ -187,7 +193,7 @@ void CheckCloseCancelsDownload(ImGuiTestContext* ctx) {
     IM_CHECK_NO_RET(!cancel->load());
     ctx->WindowClose(kUpdateTitle);
     IM_CHECK_NO_RET(YieldUntilUp(ctx, kUpdateTitle, false));
-    IM_CHECK_NO_RET(!cancel->load()); // today the download goes on
+    IM_CHECK_NO_RET(cancel->load());
 }
 
 void CheckMobileDrains(ImGuiTestContext* ctx) {
@@ -198,9 +204,8 @@ void CheckMobileDrains(ImGuiTestContext* ctx) {
     }
     IM_CHECK(g_ui.effectiveUiMode == EffectiveUiMode::Mobile);
     UpdateSessionGuard::LandCheck();
-    ctx->Yield(30);
-    IM_CHECK_NO_RET(!PopupUp(kUpdateTitle)); // today the mobile layout never takes the answer
-    IM_CHECK_NO_RET(g_ui.appUpdateCheckInFlight);
+    IM_CHECK_NO_RET(YieldUntilUp(ctx, kUpdateTitle, true));
+    IM_CHECK_NO_RET(!g_ui.appUpdateCheckInFlight);
 }
 
 using CheckFn = void (*)(ImGuiTestContext*);
@@ -217,12 +222,12 @@ template <CheckFn Check> void RunWithApp(ImGuiTestContext* ctx) {
 } // namespace
 
 extern "C" void SmatchetRegisterAppUpdateCheckTests(ImGuiTestEngine* engine) {
-    ImGuiTest* waits = IM_REGISTER_TEST(engine, "AppUpdate", "Prompt_ClosesTheOpenDialog");
+    ImGuiTest* waits = IM_REGISTER_TEST(engine, "AppUpdate", "Prompt_WaitsForTheOpenDialog");
     waits->GuiFunc = DrawTypingDialog;
     waits->TestFunc = RunWithApp<CheckPromptWaitsForDialog>;
-    IM_REGISTER_TEST(engine, "AppUpdate", "ClosingThePrompt_KeepsTheDownload")->TestFunc =
+    IM_REGISTER_TEST(engine, "AppUpdate", "ClosingThePrompt_CancelsTheDownload")->TestFunc =
         RunWithApp<CheckCloseCancelsDownload>;
-    IM_REGISTER_TEST(engine, "AppUpdate", "MobileLayout_LeavesTheCheckOpen")->TestFunc = RunWithApp<CheckMobileDrains>;
+    IM_REGISTER_TEST(engine, "AppUpdate", "MobileLayout_EndsTheCheck")->TestFunc = RunWithApp<CheckMobileDrains>;
 
     ImGuiTest* t = IM_REGISTER_TEST(engine, "AppUpdate", "CheckNow_OneCheckAtATime");
     t->GuiFunc = DrawPage;
@@ -239,8 +244,14 @@ extern "C" void SmatchetRegisterAppUpdateCheckTests(ImGuiTestEngine* engine) {
         ctx->ItemClick(kCheckButton);
         ctx->Yield(2);
         IM_CHECK_NO_RET(page.session.appUpdateCheckInFlight);
-        // Today the button stays on during the check (a second click would block the UI thread until it ends).
-        IM_CHECK_NO_RET((ctx->ItemInfo(kCheckButton).ItemFlags & ImGuiItemFlags_Disabled) == 0);
+        IM_CHECK_NO_RET((ctx->ItemInfo(kCheckButton).ItemFlags & ImGuiItemFlags_Disabled) != 0);
+
+        // No start replaces the running check, whichever surface asks, also when a screenshot scenario cleared the
+        // latch meanwhile. Before the guard this call would never return: the check is held.
+        smatchet::ui_detail::StartAppUpdateCheck(page.session, page.meta, true);
+        page.session.appUpdateCheckInFlight = false;
+        smatchet::ui_detail::StartAppUpdateCheck(page.session, page.meta, true);
+        IM_CHECK_NO_RET(!page.session.appUpdateCheckInFlight);
         page.meta.Release();
         page.session.appUpdateFuture.wait();
         IM_CHECK_EQ_NO_RET(page.meta.Checks(), 1);

@@ -1,7 +1,10 @@
 // toolbar_editor_scopes.test.cpp — bucket-E coverage for the two lists behind Customize Toolbar: the global toolbar and
 // the active tracker's own buttons.
 //
-//   TrackerEdit_LostWhenTheScopeChanges  a save writes only the scope on screen, so the edit of the other one is lost.
+//   A. TrackerButtons_LoadOffTheUiThread  the editor opens at once and the tracker scope waits for its list, which is
+//                                         read on a worker; the saved buttons then land in the editor.
+//   B. Save_WritesBothScopes              an edit in each scope is saved by one Save, whichever scope is on screen.
+//   C. BadArgsInOtherScope_KeepSaveOff    Save also waits for args in the edited scope that is not on screen.
 //
 // The editor is the real SmatchetToolbarUi modal, drawn from an instance of its own.
 
@@ -41,6 +44,8 @@ struct EditorHost {
     TrackerConfig cfg;
     AppController* app = nullptr;
     std::string trackerKey;
+    bool sawLoading = false;      // a frame was drawn while the tracker's list was still being read...
+    std::string tipsWhileLoading; // ...with these global and tracker buttons
 };
 std::unique_ptr<EditorHost> g_host;
 
@@ -51,8 +56,23 @@ void SubmitHost(ImGuiTestContext*) {
     ImGui::SetNextWindowSize(ImVec2(700.0f, 560.0f), ImGuiCond_Appearing);
     if (ImGui::Begin("SmatchetTest::ToolbarScopesHost", nullptr, ImGuiWindowFlags_NoSavedSettings)) {
         g_host->toolbar.DrawEditorOnlyForTest(*g_host->app, g_host->cfg);
+        if (!g_host->sawLoading && g_host->toolbar.EditorTrackerLoadingForTest()) {
+            g_host->sawLoading = true;
+            g_host->tipsWhileLoading = Tips(g_host->toolbar.EditorButtonsForTest()) + "|" +
+                                       Tips(g_host->toolbar.EditorTrackerButtonsForTest());
+        }
     }
     ImGui::End();
+}
+
+template <typename Pred> bool YieldUntil(ImGuiTestContext* ctx, Pred pred, int maxFrames = 600) {
+    for (int i = 0; i < maxFrames; ++i) {
+        if (pred()) {
+            return true;
+        }
+        ctx->Yield();
+    }
+    return pred();
 }
 
 // The file work of the test itself, off the UI thread like the app's.
@@ -122,6 +142,8 @@ class HostScope {
         }
         ImGui::ClosePopupsOverWindow(nullptr, false);
         ctx_->Yield(2);
+        // The posted completions hold a pointer to the toolbar, so its reads must have landed before it goes.
+        YieldUntil(ctx_, [] { return !g_host->toolbar.EditorTrackerLoadingForTest(); });
         ctx_->Yield(5);
         const ToolbarConfig toolbar = savedToolbar_;
         OnWorker(ctx_, [toolbar] {
@@ -134,10 +156,12 @@ class HostScope {
     HostScope& operator=(const HostScope&) = delete;
 
     bool Ready() const { return g_host != nullptr; }
-    void Open() {
+    // Opens the editor and waits for the tracker's list.
+    bool OpenLoaded() {
         g_host->toolbar.OpenEditor();
         ctx_->Yield(3);
         ctx_->SetRef((std::string("//") + TitleRef()).c_str());
+        return YieldUntil(ctx_, [] { return !g_host->toolbar.EditorTrackerLoadingForTest(); });
     }
 
   private:
@@ -147,31 +171,74 @@ class HostScope {
     ToolbarConfig savedToolbar_;
 };
 
-void CheckTrackerEditLost(ImGuiTestContext* ctx) {
+void CheckTrackerLoad(ImGuiTestContext* ctx) {
     HostScope host(ctx);
     if (!host.Ready()) {
         return;
     }
-    host.Open();
-    IM_CHECK_STR_EQ(Tips(g_host->toolbar.EditorButtonsForTest()).c_str(), "G");
-    const std::string type = g_host->app->GetTrackerBackend()->Connectivity().GetTrackerType();
-    ctx->ItemClick(("**/Current tracker: " + type + "##scopeTracker").c_str());
-    ctx->ItemClick("**/Duplicate"); // tracker: T -> TT
-    ctx->ItemClick("**/Global");
+    SmatchetToolbarUi& toolbar = g_host->toolbar;
+    toolbar.OpenEditor();
+    // Judged in the frame that opens the editor: it only starts the read, and the result is posted to a later frame.
+    IM_CHECK(YieldUntil(ctx, [&] { return !toolbar.EditorButtonsForTest().empty(); }, 5));
+    IM_CHECK(g_host->sawLoading);
+    IM_CHECK_STR_EQ(g_host->tipsWhileLoading.c_str(), "G|"); // the global list is there meanwhile
+
+    IM_CHECK(YieldUntil(ctx, [&] { return !toolbar.EditorTrackerLoadingForTest(); }));
+    IM_CHECK_STR_EQ(Tips(toolbar.EditorTrackerButtonsForTest()).c_str(), "T");
+}
+
+void CheckSaveBoth(ImGuiTestContext* ctx) {
+    HostScope host(ctx);
+    if (!host.Ready()) {
+        return;
+    }
+    IM_CHECK(host.OpenLoaded());
     ctx->ItemClick("**/Duplicate"); // global: G -> GG
     IM_CHECK_STR_EQ(Tips(g_host->toolbar.EditorButtonsForTest()).c_str(), "GG");
+    g_host->toolbar.EditorTrackerButtonsForTest().push_back(CommandButton("U")); // tracker: T -> TU, not on screen
+    ctx->Yield(2);
     ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
-    ctx->Yield(10);
+    ctx->Yield(2);
     IM_CHECK_STR_EQ(Tips(g_host->cfg.Toolbar.Buttons).c_str(), "GG");
-    IM_CHECK_STR_EQ(TrackerTipsOnDisk(ctx, g_host->trackerKey).c_str(), "T"); // today the tracker's edit is dropped
+    std::string onDisk;
+    for (int i = 0; i < 100 && onDisk != "TU"; ++i) { // the write runs on a worker of its own
+        onDisk = TrackerTipsOnDisk(ctx, g_host->trackerKey);
+        ctx->Yield(2);
+    }
+    IM_CHECK_STR_EQ(onDisk.c_str(), "TU");
+}
+
+void CheckBadArgsOtherScope(ImGuiTestContext* ctx) {
+    HostScope host(ctx);
+    if (!host.Ready()) {
+        return;
+    }
+    IM_CHECK(host.OpenLoaded());
+    ToolbarButton bad = CommandButton("B");
+    bad.ArgsJson = "{not json";
+    g_host->toolbar.EditorTrackerButtonsForTest().push_back(bad);
+    ctx->ItemClick("**/Duplicate"); // the global list alone could be saved
+    ctx->Yield(2);
+    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+    ctx->Yield(3);
+    IM_CHECK_STR_EQ(Tips(g_host->cfg.Toolbar.Buttons).c_str(), "G"); // nothing was written...
+    const ImGuiWindow* modal = ImGui::FindWindowByName(TitleRef());
+    IM_CHECK(modal != nullptr && modal->WasActive); // ...and the editor is still open
+    IM_CHECK_STR_EQ(TrackerTipsOnDisk(ctx, g_host->trackerKey).c_str(), "T");
 }
 
 } // namespace
 
 extern "C" void SmatchetRegisterToolbarEditorScopesTests(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "ToolbarEditorScopes", "TrackerEdit_LostWhenTheScopeChanges");
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "ToolbarEditorScopes", "TrackerButtons_LoadOffTheUiThread");
     t->GuiFunc = SubmitHost;
-    t->TestFunc = CheckTrackerEditLost;
+    t->TestFunc = CheckTrackerLoad;
+    t = IM_REGISTER_TEST(engine, "ToolbarEditorScopes", "Save_WritesBothScopes");
+    t->GuiFunc = SubmitHost;
+    t->TestFunc = CheckSaveBoth;
+    t = IM_REGISTER_TEST(engine, "ToolbarEditorScopes", "BadArgsInOtherScope_KeepSaveOff");
+    t->GuiFunc = SubmitHost;
+    t->TestFunc = CheckBadArgsOtherScope;
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

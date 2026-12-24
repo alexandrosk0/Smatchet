@@ -474,13 +474,15 @@ class SmatchetUI {
     void drawViewsSortTab(ViewsDashboardDrawCtx& ctx);
     // Sort-tab sub-sections split out of drawViewsSortTab under the function-size cap: the
     // drag-reorderable per-key rows, and the "+ Add sort key" popup picker.
+    void commitViewsSortEdit(UiDrawSession& d, const std::string& viewId);
     void drawViewsSortRows(ViewsDashboardDrawCtx& ctx, ViewDefinition* mutableActive);
     void drawViewsAddSortKeyPopup(ViewsDashboardDrawCtx& ctx, ViewDefinition* mutableActive);
     void drawViewsModals(ViewsDashboardDrawCtx& ctx);
     // Action + chrome helpers split out of drawViewsDashboardWindow under the function-size cap. The
     // five "views*" methods hold the former action-closure bodies (the lambdas bound into
     // ViewsDashboardDrawCtx now just forward to these); the banner + shortcut helpers are chrome.
-    void viewsApplyAndSync(AppController& app, UiDrawSession& d, const ViewDefinition* activeView);
+    /// False when nothing was saved: the query does not pass the check, or there is no active view.
+    bool viewsApplyAndSync(AppController& app, UiDrawSession& d, const ViewDefinition* activeView);
     void viewsDiscardChanges(UiDrawSession& d);
     /// kickSync=false: adopt the view identity (Activate + buffers + cfg JQL/fields + Save +
     /// nav history) WITHOUT the SyncWithCurrentView network re-fetch — used by the pane
@@ -521,7 +523,7 @@ class SmatchetUI {
     /// Pillar 3 crash fix: a mid-frame Views::Create reallocates store.Views and dangles every
     /// ViewDefinition* resolved earlier in the frame). Called at the top of Draw, BEFORE any
     /// view pointer is resolved for the frame. Defined in SmatchetViewsDashboardUi.cpp.
-    void applyPendingViewCreate(UiDrawSession& d);
+    void applyPendingViewCreate(AppController& app, UiDrawSession& d);
     /// Delete twin of applyPendingViewCreate — Views::DeleteActive erases from the same
     /// vector (same invalidation class). Defined in SmatchetViewsDashboardUi.cpp.
     void applyPendingViewDelete(AppController& app, UiDrawSession& d);

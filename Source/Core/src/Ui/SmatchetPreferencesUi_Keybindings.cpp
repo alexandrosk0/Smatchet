@@ -36,6 +36,7 @@
 
 #include "imgui.h"
 
+#include <algorithm>
 #include <cfloat>
 #include <cstddef>
 #include <cstdio>
@@ -402,6 +403,11 @@ void DrawSystemShortcutRow(const char* label, const char* combo) {
     ImGui::TextDisabled("%s", combo);
 }
 
+// A row added here carries no args and this editor cannot add any, so such a command would be refused on every press.
+bool NeedsArgs(const smatchet::cmd::Command& c) {
+    return std::any_of(c.Params.begin(), c.Params.end(), [](const smatchet::cmd::ParamSpec& p) { return p.Required; });
+}
+
 // True when any binding row already targets `commandId` (any args). Used to hide
 // already-listed commands from the "Add shortcut for a command..." picker.
 bool CommandHasRow(const std::vector<Keybinding>& binds, const std::string& commandId) {
@@ -444,8 +450,8 @@ bool DrawAddCommandPopup(IAppCommands& app, std::vector<Keybinding>& binds) {
     std::vector<smatchet::dropdown::Item> items;
     items.reserve(cachedAll.size());
     for (const smatchet::cmd::Command& c : cachedAll) {
-        if (CommandHasRow(binds, c.Name)) {
-            continue; // already listed in the table
+        if (CommandHasRow(binds, c.Name) || NeedsArgs(c)) {
+            continue; // already listed in the table, or a shortcut with no args could never run it
         }
         smatchet::dropdown::Item item;
         item.Id = c.Name.c_str();

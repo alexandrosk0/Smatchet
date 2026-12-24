@@ -273,9 +273,9 @@ std::string BuildAnnotateExportJson() {
     return root.dump(2);
 }
 
-std::string BuildAnnotateQuickCommentTemplate(const std::string& issueKey, const std::string& templateId,
-                                              const AnnotateRow& row, const std::vector<CommentTemplate>& templates) {
-    return AnnotateUiPure::BuildQuickCommentText(issueKey, templateId, RowView(row), templates);
+std::string BuildAnnotateQuickCommentTemplate(const std::string& issueKey, const CommentTemplate& commentTemplate,
+                                              const AnnotateRow& row) {
+    return AnnotateUiPure::BuildQuickCommentText(issueKey, commentTemplate, RowView(row));
 }
 
 ImVec4 ThCol(const float* c) { return ImVec4(c[0], c[1], c[2], c[3]); }

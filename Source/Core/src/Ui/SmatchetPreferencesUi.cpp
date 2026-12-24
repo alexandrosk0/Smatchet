@@ -578,7 +578,7 @@ bool SiteInputText(const char* label, char* buf, std::size_t bufSize, TrackerInp
     }
     if (!parse.Ok && buf[0] != '\0') {
         smatchet::ui::DrawInlineParseError(parse.Message);
-    } else if (g_siteRewriteNote.Buf == buf && !g_siteRewriteNote.Text.empty()) {
+    } else if (g_siteRewriteNote.Buf == buf && !g_siteRewriteNote.Text.empty() && g_siteRewriteNote.Text == buf) {
         ImGui::TextDisabled(
             "%s", SmatchetLocalization::Format("prefs.site.using", "Using %s", g_siteRewriteNote.Text.c_str()));
     }
@@ -661,6 +661,20 @@ int DrawTrackerBackendSelection(UiDrawSession& d) {
     return currentItem;
 }
 
+// The site a Jira domain field names, read like the first site's: a pasted board URL gives its host. Text that is no
+// site gives "": stored as typed, "a.atlassian.net@other.example" would send the first site's token to the other
+// host.
+std::string JiraSiteFromField(const char* text) {
+    TrackerInputNormalise::SiteUrlParse site =
+        TrackerInputNormalise::NormaliseSiteField(text, TrackerInputNormalise::SiteField::JiraDomain);
+    return site.Ok ? std::move(site.Value) : std::string();
+}
+
+// True when an extra site's Domain field holds text that JiraSiteFromField refuses.
+bool JiraSiteRefused(const UiDrawSession::JiraBackendEditRow& row) {
+    return row.domain[0] != '\0' && JiraSiteFromField(row.domain).empty();
+}
+
 void DrawTrackerJiraExtraBackends(UiDrawSession& d) {
     if (d.prefsFilter.ShowSetting("tracker.backend.jira_extra_sites")) {
         ImGui::Spacing();
@@ -674,7 +688,8 @@ void DrawTrackerJiraExtraBackends(UiDrawSession& d) {
             if (ConsumePreferencesRevealRow(d, row.domain)) {
                 ImGui::SetScrollHereY(0.25f);
             }
-            ImGui::InputText("Domain", row.domain, sizeof(row.domain), ImGuiInputTextFlags_CharsNoBlank);
+            SiteInputText("Domain", row.domain, sizeof(row.domain), TrackerInputNormalise::SiteField::JiraDomain,
+                          "other.atlassian.net");
             ImGui::InputTextWithHint(
                 "Email",
                 SmatchetLocalization::T("prefs.tracker.jira_extras.email_hint", "optional — defaults to first site"),
@@ -703,19 +718,26 @@ void DrawTrackerJiraExtraBackends(UiDrawSession& d) {
                 .enterCommitted;
         ImGui::SameLine();
         if (ImGui::Button(SmatchetLocalization::T("prefs.tracker.jira_extras.add", "Add Jira site")) || enterAdds) {
-            const std::string host = smatchet::jira_backends::NormalizeJiraHost(d.extraJiraAddDomainBuf);
-            bool dup = host.empty() || smatchet::jira_backends::HostsMatch(d.extraJiraAddDomainBuf, d.domainBuf);
+            const std::string typed = JiraSiteFromField(d.extraJiraAddDomainBuf);
+            bool dup = smatchet::jira_backends::NormalizeJiraHost(typed).empty() ||
+                       smatchet::jira_backends::HostsMatch(typed, d.domainBuf);
             for (std::size_t i = 0; !dup && i < d.extraJiraRows.size(); ++i) {
-                if (smatchet::jira_backends::HostsMatch(d.extraJiraAddDomainBuf, d.extraJiraRows[i].domain)) {
+                if (smatchet::jira_backends::HostsMatch(typed, d.extraJiraRows[i].domain)) {
                     dup = true;
                 }
             }
             if (!dup) {
                 UiDrawSession::JiraBackendEditRow row;
-                CopyStringToBuffer(row.domain, std::string(d.extraJiraAddDomainBuf));
+                CopyStringToBuffer(row.domain, typed);
                 d.extraJiraRows.push_back(row);
                 d.extraJiraAddDomainBuf[0] = '\0';
             }
+        }
+        // The reason a text is no site, while it is in the field.
+        const TrackerInputNormalise::SiteUrlParse addSite = TrackerInputNormalise::NormaliseSiteField(
+            d.extraJiraAddDomainBuf, TrackerInputNormalise::SiteField::JiraDomain);
+        if (!addSite.Ok && d.extraJiraAddDomainBuf[0] != '\0') {
+            smatchet::ui::DrawInlineParseError(addSite.Message);
         }
     }
 }
@@ -1139,9 +1161,21 @@ void CopyTrackerBuffersToConfig(const UiDrawSession& d, TrackerConfig& cfg) {
     previousHosts.reserve(d.extraJiraRows.size());
     for (std::size_t i = 0; i < d.extraJiraRows.size(); ++i) {
         JiraBackendInstance inst;
-        inst.Domain = d.extraJiraRows[i].domain;
+        inst.Domain = JiraSiteFromField(d.extraJiraRows[i].domain);
         inst.Email = d.extraJiraRows[i].email;
         inst.ApiToken = d.extraJiraRows[i].token;
+        if (JiraSiteRefused(d.extraJiraRows[i])) {
+            // A saved site keeps what it has, a new token included in the refusal; a new row is dropped, and so is
+            // a saved one whose own text is no site (stored before this check existed).
+            const std::string& saved = d.extraJiraRows[i].originalDomain;
+            const auto it =
+                std::find_if(cfg.JiraBackends.begin(), cfg.JiraBackends.end(), [&saved](const JiraBackendInstance& b) {
+                    return b.Domain == saved && !JiraSiteFromField(b.Domain.c_str()).empty();
+                });
+            if (it != cfg.JiraBackends.end()) {
+                inst = *it;
+            }
+        }
         extras.push_back(std::move(inst));
         previousHosts.push_back(d.extraJiraRows[i].originalDomain);
     }
@@ -1734,6 +1768,7 @@ void SmatchetUI::onPreferencesSaveAndSync(AppController& app, UiDrawSession& d) 
     const bool connectionEdited =
         d.trackerConnectionTouched || TrackerConnectionBuffers(d) != d.trackerConnectionLoaded;
     const std::size_t submittedExtras = d.extraJiraRows.size();
+    const bool extraRefused = std::any_of(d.extraJiraRows.begin(), d.extraJiraRows.end(), JiraSiteRefused);
     const std::string previousJiraSiteKey = smatchet::cache_keys::ActiveJiraSiteCacheKey(d.cfg);
     CopyTrackerBuffersToConfig(d, d.cfg);
     smatchet::jira_backends::ApplyActiveLiveFields(d.cfg);
@@ -1757,11 +1792,11 @@ void SmatchetUI::onPreferencesSaveAndSync(AppController& app, UiDrawSession& d) 
         row.originalDomain = d.cfg.JiraBackends[i].Domain;
         d.extraJiraRows.push_back(row);
     }
-    if (acceptedExtras < submittedExtras) {
+    if (extraRefused || acceptedExtras < submittedExtras) {
         SmatchetToastManager::Instance().Push(
             SmatchetLocalization::T("toast.jira_extra_rejected", "Jira site not saved"),
             SmatchetLocalization::T("toast.jira_extra_rejected.body",
-                                    "Empty or duplicate extra Jira domains were dropped."),
+                                    "Empty, invalid or duplicate extra Jira domains were not saved."),
             ToastType::Warning, 2500);
     }
     // First-run unlock: clear read-only AND latch reachability ONLY when the credentials being

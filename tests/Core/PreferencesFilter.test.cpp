@@ -237,14 +237,28 @@ TEST_CASE("PreferencesFilter — RecomputeMatchesNow drops a stale dynamic match
     CHECK(filter.ShowSetting(kBindingsId));
 }
 
-TEST_CASE("PreferencesFilter — a shortcut that matches as written keeps the letters-in-order matches beside it") {
+TEST_CASE("PreferencesFilter — a shortcut that matches as written leaves no letters-in-order matches beside it") {
     PreferencesFilter filter;
+    const char* const kBindingsId = "shortcuts.keyboard.bindings";
     filter.Update("close pane", "en"); // no setting holds both words; many hold the letters in order
-    const std::size_t fuzzy = filter.MatchCount();
-    REQUIRE(fuzzy > 1);
-    filter.AddDynamicMatch("shortcuts.keyboard.bindings");
-    CHECK(filter.MatchCount() >= fuzzy);
-    CHECK(filter.CategoryHasMatch("general"));
+    REQUIRE(filter.MatchCount() > 1);
+    REQUIRE(filter.CategoryHasMatch("general"));
+
+    filter.AddDynamicMatch(kBindingsId);
+    CHECK(filter.MatchCount() == 1);
+    CHECK(filter.ShowSetting(kBindingsId));
+    CHECK_FALSE(filter.CategoryHasMatch("general")); // so the nav rail opens Shortcuts
+    CHECK(filter.CategoryMatchCount("shortcuts") == 1);
+    filter.AddDynamicMatch(kBindingsId); // each frame does this
+    CHECK(filter.MatchCount() == 1);
+
+    // Settings that match as written stay next to it.
+    filter.Update("vsync", "en");
+    const std::size_t written = filter.MatchCount();
+    REQUIRE(filter.ShowSetting(kVsyncId));
+    filter.AddDynamicMatch(kBindingsId);
+    CHECK(filter.MatchCount() == written + 1);
+    CHECK(filter.ShowSetting(kVsyncId));
 }
 
 // --- Enter in the search box: the caret goes to the first match (RequestFocusOnFirstMatch) -----------

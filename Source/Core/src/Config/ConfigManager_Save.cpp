@@ -1056,6 +1056,15 @@ void ConfigManager::FlushPendingTrackerSave() {
     }
 }
 
+TrackerConfig ConfigManager::LoadAfterPendingSave() {
+    try {
+        FlushPendingTrackerSave();
+    } catch (const std::exception& ex) { // the snapshot cannot be serialized; callers are plain worker threads
+        LOG_ERROR("ConfigManager: writing the queued settings before a load failed: %s", ex.what());
+    }
+    return Load();
+}
+
 namespace {
 
 // After a failed Update: `cfg` settled Lua consent and the file does not hold that yet. A file that

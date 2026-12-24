@@ -48,4 +48,8 @@ class IAttachmentAppUpdateDeps {
     /// never downloaded is then reported as unavailable offline instead of waiting out the network
     /// (Pillar 6). Safe on any thread.
     virtual bool IsTrackerOffline() const = 0;
+
+    /// True once the app has begun to close: an installer still downloading is dropped instead of started after the
+    /// quit. Safe on any thread; shared with IEditMetaDeps (same signature, one adapter override).
+    virtual bool IsShuttingDown() const = 0;
 };

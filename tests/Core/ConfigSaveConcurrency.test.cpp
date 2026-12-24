@@ -1304,27 +1304,32 @@ TEST_CASE("a whole-image save never overrides consent keys in a file without an 
     CHECK(after.LuaScriptConsentInitialized);
 }
 
-TEST_CASE("Load does not see a settings save that is still queued") {
+TEST_CASE("LoadAfterPendingSave sees a settings save that is still queued") {
     smatchet_tests::TestEnvGuard env;
     TrackerConfig live;
     live.TrackerType = "Jira";
     ConfigManager::Save(live);
-    static bool s_taken = false;
-    s_taken = false;
+    static std::string s_email;
+    s_email = "new@example.invalid";
+    SUBCASE("written first") {}
+    SUBCASE("one that cannot be written does not throw") { s_email = "\xff\xfe"; }
+    static bool s_queued = false;
+    s_queued = true;
     smatchet::config_save_queue::SetTakePendingHook([](TrackerConfig& out) {
-        if (s_taken) {
+        if (!s_queued) {
             return false;
         }
-        s_taken = true;
+        s_queued = false;
         out = TrackerConfig();
         out.TrackerType = "Jira";
-        out.Email = "new@example.invalid";
+        out.Email = s_email;
         return true;
     });
-    const TrackerConfig got = ConfigManager::Load(); // what an Assistant turn reads
+    REQUIRE(ConfigManager::Load().Email.empty());
+    TrackerConfig got;
+    CHECK_NOTHROW(got = ConfigManager::LoadAfterPendingSave());
     smatchet::config_save_queue::SetTakePendingHook(nullptr);
-    CHECK(got.Email.empty());
-    CHECK_FALSE(s_taken);
+    CHECK(got.Email == (s_email[0] == 'n' ? s_email : std::string()));
 }
 
 TEST_CASE("Load never leaves an image from before a write in the cache") {

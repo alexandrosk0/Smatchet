@@ -125,10 +125,10 @@ bool HandleRowReorder(int rowIndex, std::vector<std::string>& order, int* keyboa
                     rowIndex < static_cast<int>(order.size()) && src != rowIndex) {
                     std::string moved = order[static_cast<size_t>(src)];
                     order.erase(order.begin() + src);
-                    int dst = rowIndex;
-                    if (src < dst) {
-                        --dst; // adjust for erase
-                    }
+                    // The row takes the place it was dropped on, in both directions. Dragging down, the rows
+                    // between have moved up by one, so the same index puts it after the target; one less would
+                    // leave the last place out of reach.
+                    const int dst = rowIndex;
                     order.insert(order.begin() + dst, std::move(moved));
                     if (keyboardFocusRow) {
                         *keyboardFocusRow = dst;
@@ -284,7 +284,9 @@ void DrawJqlProjectPill(AppController& app, UiDrawSession& d) {
         if (ev.Kind == smatchet::dropdown::EventKind::Picked && !ev.Id.empty()) {
             const std::string newJql = isPlane ? PlaneProjectScope::SetProjectInQuery(currentJql, ev.Id)
                                                : JqlProjectScope::SetProjectClause(currentJql, ev.Id);
-            CopyStringToBuffer(d.viewJqlEditor.buf, newJql);
+            if (FitsBuffer(d.viewJqlEditor.buf, newJql)) {
+                CopyStringToBuffer(d.viewJqlEditor.buf, newJql);
+            }
             // Only ever reached from the dashboard's Filter tab (drawProjectPill is
             // hard-bound to it) — its own before/after buffer diff picks up this mutation
             // and writes d.viewDraft.Jql; no flag to set here (column-view-save-

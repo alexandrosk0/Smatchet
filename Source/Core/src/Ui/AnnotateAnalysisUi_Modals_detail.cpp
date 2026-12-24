@@ -42,28 +42,9 @@ std::string ReplaceStringPlaceholder(std::string str, const std::string& placeho
     return str;
 }
 
-std::string BuildQuickCommentText(const std::string& issueKey, const std::string& templateId,
-                                  const AnnotateRowView& row, const std::vector<CommentTemplate>& templates) {
-    std::string text;
-    bool found = false;
-    auto it =
-        std::find_if(templates.begin(), templates.end(), [&templateId](const auto& t) { return t.Id == templateId; });
-    if (it != templates.end()) {
-        text = it->Text;
-        found = true;
-    }
-    if (!found) {
-        if (templateId == "need_repro") {
-            text = "Need repro details for {key} (annotate context: {path}:{line}, CL {cl}).";
-        } else if (templateId == "need_logs") {
-            text =
-                "Please attach logs/diagnostics for {key} to continue triage.\nReference: {function} @ {path}:{line}.";
-        } else {
-            text = "Triage handoff for {key}:\n- Suggested owner: {user}\n- Suspect location: {function} "
-                   "({path}:{line})\n- CL: {cl}";
-        }
-    }
-
+std::string BuildQuickCommentText(const std::string& issueKey, const CommentTemplate& commentTemplate,
+                                  const AnnotateRowView& row) {
+    std::string text = commentTemplate.Text;
     text = ReplaceStringPlaceholder(std::move(text), "{key}", issueKey);
     text = ReplaceStringPlaceholder(std::move(text), "{issueKey}", issueKey);
     text = ReplaceStringPlaceholder(std::move(text), "{path}", row.Path);

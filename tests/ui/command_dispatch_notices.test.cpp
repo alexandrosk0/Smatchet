@@ -1,10 +1,10 @@
 // command_dispatch_notices.test.cpp — bucket-E coverage for what the user sees when a toolbar button or a shortcut runs
 // something other than a plain command.
 //
-// These cases pin what happens today:
-//   Failure_IsOnlyLogged           a command that fails raises no notice.
-//   Destructive_DoesNothing        a destructive command neither asks nor runs.
-//   Shortcut_OnSettingsDoesNothing a shortcut on ui.settings / ui.toolbar_customize opens nothing.
+//   A. Failure_IsShownOnce          a command that fails raises one notice with its reason, however often it is
+//   pressed. B. Destructive_AsksFirst        a destructive command runs only after Run; Cancel, the default, runs
+//   nothing. C. Shortcut_OpensSettings       a shortcut on ui.settings / ui.toolbar_customize does what the button
+//   does.
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
@@ -25,6 +25,7 @@
 
 #include <atomic>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -36,16 +37,23 @@ extern "C" void SmatchetUiTestMarkKeybindingsDirty();
 namespace {
 
 const char* const kFailing = "zztest.dispatch.fails";
-const char* const kHarmless = "zztest.dispatch.harmless";
 const char* const kDestructive = "zztest.dispatch.destructive";
 const char* const kConfirmTitle = "Run this command?###CommandConfirm";
-std::atomic<int> g_failingRuns{0};
-std::atomic<int> g_harmlessRuns{0};
 std::atomic<int> g_destructiveRuns{0};
+std::atomic<bool> g_ranOnUiThread{false};
+std::thread::id g_uiThread;
+nlohmann::json g_destructiveData; // set while no run is in flight
 
 bool WindowIsLive(const char* name) {
     const ImGuiWindow* w = ImGui::FindWindowByName(name);
     return w != nullptr && w->WasActive;
+}
+
+bool WaitForWindow(ImGuiTestContext* ctx, const char* name, bool live) {
+    for (int i = 0; i < 60 && WindowIsLive(name) != live; ++i) {
+        ctx->Yield();
+    }
+    return WindowIsLive(name) == live;
 }
 
 void RegisterProbes(AppController& app) {
@@ -56,20 +64,10 @@ void RegisterProbes(AppController& app) {
     fails.Name = kFailing;
     fails.Summary = "Test: always fails";
     fails.Handler = [](const nlohmann::json&, const smatchet::cmd::CommandContext&) {
-        ++g_failingRuns;
         return smatchet::cmd::CommandResult::Failure(smatchet::cmd::ErrorCode::HandlerError, "The probe failed.",
                                                      "Try another one.");
     };
     app.Commands().Register(std::move(fails));
-
-    smatchet::cmd::Command harmless;
-    harmless.Name = kHarmless;
-    harmless.Summary = "Test: counts its runs";
-    harmless.Handler = [](const nlohmann::json&, const smatchet::cmd::CommandContext&) {
-        ++g_harmlessRuns;
-        return smatchet::cmd::CommandResult::Success(nlohmann::json::object());
-    };
-    app.Commands().Register(std::move(harmless));
 
     smatchet::cmd::Command destructive;
     destructive.Name = kDestructive;
@@ -77,7 +75,8 @@ void RegisterProbes(AppController& app) {
     destructive.Destructive = true;
     destructive.Handler = [](const nlohmann::json&, const smatchet::cmd::CommandContext&) {
         ++g_destructiveRuns;
-        return smatchet::cmd::CommandResult::Success(nlohmann::json::object());
+        g_ranOnUiThread = std::this_thread::get_id() == g_uiThread;
+        return smatchet::cmd::CommandResult::Success(g_destructiveData);
     };
     app.Commands().Register(std::move(destructive));
 }
@@ -90,13 +89,14 @@ void CheckFailure(ImGuiTestContext* ctx, AppController& app) {
     SmatchetToastManager& toasts = SmatchetToastManager::Instance();
     toasts.DismissAllLive();
     toasts.ClearHistory();
-    g_failingRuns = 0;
     Press(app, kFailing);
     ctx->Yield(2);
     Press(app, kFailing);
     ctx->Yield(2);
-    IM_CHECK_EQ_NO_RET(g_failingRuns.load(), 2);
-    IM_CHECK_NO_RET(toasts.History().empty()); // today only the log says that it failed
+    IM_CHECK_EQ(static_cast<int>(toasts.History().size()), 1);
+    const ToastHistoryEntry shown = toasts.History().front();
+    IM_CHECK_STR_EQ_NO_RET(shown.Title.c_str(), "Toolbar button not run");
+    IM_CHECK_STR_EQ_NO_RET(shown.Message.c_str(), "zztest.dispatch.fails: The probe failed.");
     toasts.DismissAllLive();
     toasts.ClearHistory();
 }
@@ -104,10 +104,72 @@ void CheckFailure(ImGuiTestContext* ctx, AppController& app) {
 void CheckDestructive(ImGuiTestContext* ctx, AppController& app) {
     SmatchetToastManager::Instance().DismissAllLive();
     g_destructiveRuns = 0;
+    g_uiThread = std::this_thread::get_id();
     Press(app, kDestructive);
-    ctx->Yield(10);
-    IM_CHECK_NO_RET(!WindowIsLive(kConfirmTitle));   // today nothing asks...
-    IM_CHECK_EQ_NO_RET(g_destructiveRuns.load(), 0); // ...and nothing runs
+    IM_CHECK(WaitForWindow(ctx, kConfirmTitle, true));
+    ctx->Yield(3);
+    ctx->KeyPress(ImGuiKey_Enter); // straight away: the keyboard starts on Cancel
+    IM_CHECK(WaitForWindow(ctx, kConfirmTitle, false));
+    ctx->Yield(2);
+    IM_CHECK_EQ(g_destructiveRuns.load(), 0);
+
+    Press(app, kDestructive);
+    IM_CHECK(WaitForWindow(ctx, kConfirmTitle, true));
+    ctx->Yield(3);
+    ctx->SetRef(kConfirmTitle);
+    ctx->ItemClick("Run");
+    IM_CHECK_NO_RET(WaitForWindow(ctx, kConfirmTitle, false));
+    for (int i = 0; i < 300 && g_destructiveRuns.load() == 0; ++i) {
+        ctx->Yield();
+    }
+    IM_CHECK_EQ_NO_RET(g_destructiveRuns.load(), 1);
+    IM_CHECK_NO_RET(!g_ranOnUiThread.load()); // such a command may wait for the tracker
+}
+
+// Says Run to the destructive probe, which then returns `data`; the newest toast is how it ended.
+void CheckEnding(ImGuiTestContext* ctx, AppController& app, const nlohmann::json& data, const char* title,
+                 const char* message, ToastType type) {
+    SmatchetToastManager& toasts = SmatchetToastManager::Instance();
+    toasts.DismissAllLive();
+    toasts.ClearHistory();
+    g_destructiveData = data;
+    Press(app, kDestructive);
+    IM_CHECK(WaitForWindow(ctx, kConfirmTitle, true));
+    ctx->Yield(3);
+    ctx->SetRef(kConfirmTitle);
+    ctx->ItemClick("Run");
+    for (int i = 0; i < 300 && toasts.History().size() < 2; ++i) { // "Running command", then the end
+        ctx->Yield();
+    }
+    IM_CHECK_EQ(static_cast<int>(toasts.History().size()), 2);
+    bool found = false;
+    for (const ToastHistoryEntry& e : toasts.History()) {
+        found = found || (e.Title == title && e.Message == message && e.Type == type);
+    }
+    IM_CHECK_NO_RET(found);
+    toasts.DismissAllLive();
+    toasts.ClearHistory();
+}
+
+void CheckEndings(ImGuiTestContext* ctx, AppController& app) {
+    using nlohmann::json;
+    CheckEnding(ctx, app, json::object(), "Command finished", kDestructive, ToastType::Success);
+    CheckEnding(ctx, app, json{{"ok", true}, {"queued", true}}, "Queued", kDestructive, ToastType::Info);
+    CheckEnding(ctx, app, json{{"saved", 1}, {"queued", 0}, {"failed", 2}, {"skipped", 3}}, "Command finished",
+                "zztest.dispatch.destructive: 2 failed, 0 queued, 3 skipped", ToastType::Error);
+    json results = json::object(); // ticket.set_fields: one entry per field
+    results["a"] = json{{"ok", false}, {"error", "no"}};
+    results["b"] = json{{"ok", true}, {"queued", true}};
+    results["c"] = json{{"ok", true}};
+    json perField = json::object();
+    perField["results"] = results;
+    CheckEnding(ctx, app, perField, "Command finished", "zztest.dispatch.destructive: 1 failed, 1 queued, 0 skipped",
+                ToastType::Error);
+    CheckEnding(ctx, app, json{{"ok", true}, {"queued", true}, {"needsReview", true}}, "Check whether it was done",
+                "zztest.dispatch.destructive: The tracker did not answer. Check the issue, then send or discard it in "
+                "the Offline Queue panel.",
+                ToastType::Warning);
+    g_destructiveData = json::object();
 }
 
 // Restores the bindings and the windows the shortcuts opened.
@@ -146,8 +208,6 @@ void CheckUiShortcuts(ImGuiTestContext* ctx, AppController&) {
     SessionGuard guard;
     Bind("ui.settings", "Ctrl+Alt+F9");
     Bind("ui.toolbar_customize", "Ctrl+Alt+F10");
-    Bind(kHarmless, "Ctrl+Alt+F11");
-    g_harmlessRuns = 0;
     const bool zen = g_ui.cfg.ZenMode;
     g_ui.cfg.ZenMode = true; // both work without the toolbar on screen
     g_ui.showPreferences = false;
@@ -155,17 +215,19 @@ void CheckUiShortcuts(ImGuiTestContext* ctx, AppController&) {
     ImGui::ClearActiveID();
     ctx->KeyPress(ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_F9);
     ctx->Yield(2);
-    IM_CHECK_NO_RET(!g_ui.showPreferences); // today only the toolbar button opens it
+    IM_CHECK_NO_RET(g_ui.showPreferences);
     g_ui.showPreferences = false;
     ctx->Yield(3);
     ctx->KeyPress(ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_F10);
     const char* const editor = "Customize Toolbar###SmatchetToolbarEditor";
-    ctx->Yield(10);
-    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_F11);
-    ctx->Yield(2);
+    const bool editorOpened = WaitForWindow(ctx, editor, true);
     g_ui.cfg.ZenMode = zen;
-    IM_CHECK_EQ_NO_RET(g_harmlessRuns.load(), 1); // the shortcuts do reach the dispatch
-    IM_CHECK_NO_RET(!WindowIsLive(editor));
+    IM_CHECK(editorOpened);
+    ctx->KeyPress(ImGuiKey_Escape);
+    if (!WaitForWindow(ctx, editor, false)) {
+        ctx->KeyPress(ImGuiKey_Escape);
+    }
+    IM_CHECK_NO_RET(WaitForWindow(ctx, editor, false));
 }
 
 using CheckFn = void (*)(ImGuiTestContext*, AppController&);
@@ -184,10 +246,10 @@ template <CheckFn Check> void RunWithApp(ImGuiTestContext* ctx) {
 } // namespace
 
 extern "C" void SmatchetRegisterCommandDispatchNoticesTests(ImGuiTestEngine* engine) {
-    IM_REGISTER_TEST(engine, "CommandDispatch", "Failure_IsOnlyLogged")->TestFunc = RunWithApp<CheckFailure>;
-    IM_REGISTER_TEST(engine, "CommandDispatch", "Destructive_DoesNothing")->TestFunc = RunWithApp<CheckDestructive>;
-    IM_REGISTER_TEST(engine, "CommandDispatch", "Shortcut_OnSettingsDoesNothing")->TestFunc =
-        RunWithApp<CheckUiShortcuts>;
+    IM_REGISTER_TEST(engine, "CommandDispatch", "Failure_IsShownOnce")->TestFunc = RunWithApp<CheckFailure>;
+    IM_REGISTER_TEST(engine, "CommandDispatch", "Destructive_AsksFirst")->TestFunc = RunWithApp<CheckDestructive>;
+    IM_REGISTER_TEST(engine, "CommandDispatch", "Destructive_SaysHowItEnded")->TestFunc = RunWithApp<CheckEndings>;
+    IM_REGISTER_TEST(engine, "CommandDispatch", "Shortcut_OpensSettings")->TestFunc = RunWithApp<CheckUiShortcuts>;
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

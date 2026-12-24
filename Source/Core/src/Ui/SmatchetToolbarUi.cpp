@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cfloat>
+#include <exception>
 #include <string>
 #include <utility>
 #include <vector>
@@ -46,8 +47,10 @@ using SmatchetInput::InputTextStdString;
 
 const int kArgsOk = static_cast<int>(smatchet::toolbar_editor::ArgsJsonStatus::Ok);
 
-// How long the "not run" notice for a button or shortcut with bad args stays up.
-const int kBadArgsNoticeMs = 6000;
+// How long the "not run" notice of a button or shortcut stays up.
+const int kNotRunNoticeMs = 6000;
+// The "running" and "finished" toasts of a command run from the confirm dialog.
+const int kCommandRunNoticeMs = 2500;
 
 // What is wrong with a button's args, in the user's words. The parser's own message is English-only.
 const char* ArgsStatusMessage(int status) {
@@ -97,8 +100,9 @@ void SmatchetToolbarUi::Draw(AppController& app, TrackerConfig& cfg) {
     if (cfg.Toolbar.Visible) {
         RenderBar(app, cfg);
     }
-    RenderEditor(app, cfg);
 }
+
+void SmatchetToolbarUi::DrawEditor(AppController& app, TrackerConfig& cfg) { RenderEditor(app, cfg); }
 
 void SmatchetToolbarUi::DispatchButton(AppController& app, const ToolbarButton& b) {
     if (b.Kind == ToolbarButtonKind::Separator) {
@@ -117,26 +121,251 @@ void SmatchetToolbarUi::DispatchButton(AppController& app, const ToolbarButton& 
         return;
     }
 
-    // ui.* pseudo-actions are handled in the UI layer (no registry command).
-    if (b.CommandId == "ui.toolbar_customize") {
+    if (RunUiAction(b.CommandId)) {
+        return;
+    }
+    smatchet::ui::DispatchCommandWithArgsText(app, b.CommandId, b.ArgsJson,
+                                              smatchet::ui::ArgsTextOrigin::ToolbarButton);
+}
+
+bool SmatchetToolbarUi::RunUiAction(const std::string& commandId) {
+    if (commandId == "ui.toolbar_customize") {
         requestEditorOpen_ = true;
-        return;
+        return true;
     }
-    if (b.CommandId == "ui.command_palette") {
+    if (commandId == "ui.command_palette") {
         g_ui.requestCommandPaletteOpen = true;
-        return;
+        return true;
     }
-    if (b.CommandId == "ui.settings") {
+    if (commandId == "ui.settings") {
         // Drive the live session flag, not cfg.ShowPreferencesWindow: PersistWindowOpenPreferences
         // copies g_ui.showPreferences over the cfg field at end of frame, so a cfg-only write was
         // reverted before the window ever drew (button appeared to do nothing).
         g_ui.showPreferences = true;
         g_ui.requestPreferencesFocus = true;
+        return true;
+    }
+    return false;
+}
+
+namespace {
+
+// A destructive command a button or shortcut asked for, waiting for the user's answer.
+struct PendingCommandConfirm {
+    std::string CommandId; // empty: nothing waits
+    std::string ArgsJson;
+    std::string Label;
+    smatchet::ui::ArgsTextOrigin Origin = smatchet::ui::ArgsTextOrigin::ToolbarButton;
+    bool Open = false; // the question is on ImGui's popup stack
+};
+PendingCommandConfirm s_commandConfirm; // UI thread only
+smatchet::ui::DialogScopeState s_commandConfirmDialog;
+
+std::string CommandLabel(AppController& app, const std::string& commandId) {
+    const smatchet::cmd::Command* c = app.Commands().FindLocked(commandId); // copied out at once, never kept
+    return c != nullptr && !c->Title.empty() ? c->Title : commandId;
+}
+
+const char* NotRunTitle(smatchet::ui::ArgsTextOrigin origin) {
+    return origin == smatchet::ui::ArgsTextOrigin::ToolbarButton
+               ? SmatchetLocalization::T("toolbar.bad_args.title", "Toolbar button not run")
+               : SmatchetLocalization::T("keybindings.bad_args.title", "Shortcut not run");
+}
+
+// One notice is enough while it is on screen: a shortcut on the mouse wheel would otherwise raise one per notch.
+// Asking the toast manager, not a timer, means a notice the user closed, or one pushed out by others, is raised again
+// on the next press. False when it is still up.
+bool PushNotRunNotice(const std::string& title, const std::string& body) {
+    SmatchetToastManager& toasts = SmatchetToastManager::Instance();
+    if (toasts.HasLive(title, body)) {
+        return false;
+    }
+    toasts.Push(title, body, ToastType::Warning, kNotRunNoticeMs);
+    return true;
+}
+
+void ReportCommandFailure(AppController& app, const std::string& commandId, const smatchet::cmd::CommandError& error,
+                          smatchet::ui::ArgsTextOrigin origin) {
+    // Ctrl+7 with three tabs open does nothing, as in a browser.
+    if (origin == smatchet::ui::ArgsTextOrigin::Shortcut && commandId == "pane.focus" &&
+        error.Code == smatchet::cmd::ErrorCode::NotFound) {
         return;
     }
+    std::string body = CommandLabel(app, commandId);
+    body += ": ";
+    body += error.Message.empty() ? SmatchetLocalization::T("cmdpalette.run_failed_unknown",
+                                                            "The command failed without an error message.")
+                                  : error.Message.c_str();
+    // error.Hint is left out: it is written for the command line ("Pass --id=<value>.").
+    PushNotRunNotice(NotRunTitle(origin), body);
+}
 
-    smatchet::ui::DispatchCommandWithArgsText(app, b.CommandId, b.ArgsJson,
-                                              smatchet::ui::ArgsTextOrigin::ToolbarButton);
+int ResultCount(const nlohmann::json& data, const char* key) {
+    const auto it = data.find(key);
+    return it != data.end() && it->is_number_integer() ? it->get<int>() : 0;
+}
+
+bool ResultFlag(const nlohmann::json& data, const char* key) {
+    const auto it = data.find(key);
+    return it != data.end() && it->is_boolean() && it->get<bool>();
+}
+
+struct WriteCounts {
+    int Failed = 0;
+    int Queued = 0;
+    int Skipped = 0;
+};
+
+// The rows or fields a command that returned Ok did not write: totals (ticket.set_field_bulk), or one entry per field
+// under "results" (ticket.set_fields).
+WriteCounts CountUnwritten(const nlohmann::json& data) {
+    WriteCounts counts;
+    counts.Failed = ResultCount(data, "failed");
+    counts.Queued = ResultCount(data, "queued");
+    counts.Skipped = ResultCount(data, "skipped");
+    const auto results = data.find("results");
+    if (results != data.end() && results->is_object()) {
+        for (const nlohmann::json& entry : *results) {
+            if (!entry.is_object()) {
+                continue;
+            }
+            if (!ResultFlag(entry, "ok")) {
+                ++counts.Failed;
+            } else if (ResultFlag(entry, "queued")) {
+                ++counts.Queued;
+            }
+        }
+    }
+    return counts;
+}
+
+// Says how a command that returned Ok ended: a ticket write may only be queued, wait for a check, or have failed in
+// part.
+void PushCommandFinishedNotice(const std::string& label, const nlohmann::json& data) {
+    std::string title = SmatchetLocalization::T("toolbar.confirm_command.done", "Command finished");
+    std::string body = label;
+    ToastType type = ToastType::Success;
+    if (data.is_object()) {
+        const WriteCounts counts = CountUnwritten(data);
+        if (ResultFlag(data, "needsReview")) {
+            title = SmatchetLocalization::T("toolbar.confirm_command.review", "Check whether it was done");
+            body += ": ";
+            body += SmatchetLocalization::T("toolbar.confirm_command.review_body",
+                                            "The tracker did not answer. Check the issue, then send or discard it in "
+                                            "the Offline Queue panel.");
+            type = ToastType::Warning;
+        } else if (ResultFlag(data, "queued")) {
+            title = SmatchetLocalization::T("toolbar.confirm_command.queued", "Queued");
+            type = ToastType::Info;
+        } else if (counts.Failed > 0 || counts.Queued > 0 || counts.Skipped > 0) {
+            body += ": ";
+            body += SmatchetLocalization::Format("toolbar.confirm_command.counts", "%d failed, %d queued, %d skipped",
+                                                 counts.Failed, counts.Queued, counts.Skipped);
+            type = counts.Failed > 0 ? ToastType::Error : ToastType::Warning;
+        }
+    }
+    SmatchetToastManager::Instance().Push(title, body, type,
+                                          type == ToastType::Success ? kCommandRunNoticeMs : kNotRunNoticeMs);
+}
+
+// Runs the command the user said Run to, on a worker like the MCP server's: such a command may send a request to the
+// tracker, and its handler goes to the UI thread by itself for what needs it. Its end is reported by a toast.
+void RunConfirmedCommand(AppController& app, const PendingCommandConfirm& confirmed) {
+    nlohmann::json args;
+    if (smatchet::toolbar_editor::ParseToolbarArgsJson(confirmed.ArgsJson, args) !=
+        smatchet::toolbar_editor::ArgsJsonStatus::Ok) {
+        return; // checked before the question was asked
+    }
+    SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toolbar.confirm_command.running", "Running command"),
+                                          confirmed.Label, ToastType::Info, kCommandRunNoticeMs);
+    app.LaunchBackgroundTask([&app, confirmed, args]() {
+        smatchet::cmd::CommandContext ctx;
+        ctx.ScenarioHost = &app;
+        ctx.Threading = &app;
+        ctx.Source = smatchet::cmd::CommandSource::Internal;
+        ctx.ConfirmedDestructive = true;
+        const smatchet::cmd::CommandResult r = app.Commands().Dispatch(confirmed.CommandId, args, ctx);
+        if (!r.Ok) {
+            LOG_WARN("Command \"%s\" failed after the user confirmed it: %s", confirmed.CommandId.c_str(),
+                     r.Error.Message.c_str());
+        }
+        const bool ok = r.Ok;
+        const smatchet::cmd::CommandError error = r.Error;
+        const nlohmann::json data = r.Data ? *r.Data : nlohmann::json();
+        app.PostToMainThread([&app, confirmed, ok, error, data]() {
+            if (!ok) {
+                ReportCommandFailure(app, confirmed.CommandId, error, confirmed.Origin);
+                return;
+            }
+            PushCommandFinishedNotice(confirmed.Label, data);
+        });
+    });
+}
+
+// The args the command will get, so two buttons for the same command can be told apart. Long ones scroll.
+void DrawConfirmArgs(const std::string& argsJson) {
+    if (argsJson.empty() || argsJson == "{}") {
+        return;
+    }
+    const ImVec2 pad = ImGui::GetStyle().WindowPadding;
+    const float width = ImGui::GetFontSize() * 28.0f;
+    const float textHeight =
+        ImGui::CalcTextSize(argsJson.c_str(), nullptr, false, width - 2.0f * pad.x - ImGui::GetStyle().ScrollbarSize).y;
+    const float height = std::min(textHeight, ImGui::GetTextLineHeight() * 8.0f) + 2.0f * pad.y;
+    if (ImGui::BeginChild("##CommandArgs", ImVec2(width, height), ImGuiChildFlags_Borders)) {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextUnformatted(argsJson.c_str());
+        ImGui::PopTextWrapPos();
+    }
+    ImGui::EndChild();
+}
+
+} // namespace
+
+void smatchet::ui::DrawCommandConfirmDialog(AppController& app) {
+    PendingCommandConfirm& pending = s_commandConfirm;
+    if (pending.CommandId.empty()) {
+        return;
+    }
+    static const char* const kPopup = "Run this command?###CommandConfirm";
+    if (!pending.Open) {
+        if (AnyModalDialogOpen()) {
+            return; // opening over another dialog would close it; the question waits
+        }
+        ImGui::OpenPopup(kPopup);
+        pending.Open = true;
+    } else if (!ImGui::IsPopupOpen(kPopup)) {
+        pending = PendingCommandConfirm(); // closed from outside: the same as Cancel
+        return;
+    }
+    if (!BeginDialog(s_commandConfirmDialog, kPopup, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        return;
+    }
+    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 28.0f);
+    ImGui::TextUnformatted(pending.Label.c_str());
+    if (pending.Label != pending.CommandId) {
+        ImGui::TextDisabled("%s", pending.CommandId.c_str());
+    }
+    DrawConfirmArgs(pending.ArgsJson);
+    ImGui::Spacing();
+    ImGui::TextUnformatted(SmatchetLocalization::T(
+        "toolbar.confirm_command.body", "This command can change or delete something and may not be undoable."));
+    ImGui::PopTextWrapPos();
+    ImGui::Separator();
+    const smatchet::dialogkeys::ConfirmPick pick = ConfirmFooter(
+        s_commandConfirmDialog, DestructiveFooter(SmatchetLocalization::T("toolbar.confirm_command.run", "Run")));
+    PendingCommandConfirm confirmed;
+    if (pick == smatchet::dialogkeys::ConfirmPick::Primary) {
+        confirmed = pending;
+        ImGui::CloseCurrentPopup();
+    }
+    if (pick != smatchet::dialogkeys::ConfirmPick::None) {
+        pending = PendingCommandConfirm();
+    }
+    EndDialog(s_commandConfirmDialog);
+    if (!confirmed.CommandId.empty()) {
+        RunConfirmedCommand(app, confirmed);
+    }
 }
 
 void smatchet::ui::DispatchCommandWithArgsText(AppController& app, const std::string& commandId,
@@ -148,9 +377,7 @@ void smatchet::ui::DispatchCommandWithArgsText(AppController& app, const std::st
         smatchet::toolbar_editor::ParseToolbarArgsJson(argsJson, args);
     if (argsStatus != smatchet::toolbar_editor::ArgsJsonStatus::Ok) {
         // Each localized string is copied before the next lookup, which may reuse the buffer.
-        const std::string title = fromToolbar
-                                      ? SmatchetLocalization::T("toolbar.bad_args.title", "Toolbar button not run")
-                                      : SmatchetLocalization::T("keybindings.bad_args.title", "Shortcut not run");
+        const std::string title = NotRunTitle(origin);
         const std::string body =
             fromToolbar
                 ? SmatchetLocalization::T("toolbar.bad_args.body",
@@ -159,17 +386,12 @@ void smatchet::ui::DispatchCommandWithArgsText(AppController& app, const std::st
                                                "The args for \"%s\" are not a valid JSON object. Clear the shortcut "
                                                "in Preferences, under Shortcuts.",
                                                commandId.c_str());
-        // One notice is enough while it is on screen: a shortcut on the mouse wheel would otherwise raise
-        // one per notch. The press is refused either way. Asking the toast manager, not a timer, means a
-        // notice the user closed, or one pushed out by others, is raised again on the next press.
-        SmatchetToastManager& toasts = SmatchetToastManager::Instance();
-        if (toasts.HasLive(title, body)) {
+        if (!PushNotRunNotice(title, body)) {
             LOG_DEBUG("%s: args for command \"%s\" are still not a valid JSON object; not run", who, commandId.c_str());
             return;
         }
         LOG_WARN("%s: args for command \"%s\" are not a valid JSON object (status %d); not run", who, commandId.c_str(),
                  static_cast<int>(argsStatus));
-        toasts.Push(title, body, ToastType::Warning, kBadArgsNoticeMs);
         return;
     }
     smatchet::cmd::CommandContext ctx;
@@ -177,7 +399,18 @@ void smatchet::ui::DispatchCommandWithArgsText(AppController& app, const std::st
     ctx.Threading = &app;
     ctx.Source = smatchet::cmd::CommandSource::Internal;
     const smatchet::cmd::CommandResult r = app.Commands().Dispatch(commandId, args, ctx);
+    if (!r.Ok && r.Error.Code == smatchet::cmd::ErrorCode::ConfirmRequired) {
+        // The registry refused a destructive command: ask, and run it only on the user's Run.
+        if (s_commandConfirm.CommandId.empty()) {
+            s_commandConfirm.CommandId = commandId;
+            s_commandConfirm.ArgsJson = argsJson;
+            s_commandConfirm.Label = CommandLabel(app, commandId);
+            s_commandConfirm.Origin = origin;
+        }
+        return;
+    }
     if (!r.Ok) {
+        ReportCommandFailure(app, commandId, r.Error, origin);
         LOG_WARN("%s: command \"%s\" failed: %s", who, commandId.c_str(), r.Error.Message.c_str());
     }
 }
@@ -469,19 +702,13 @@ void SmatchetToolbarUi::SyncEditorOpenRequest(AppController& app, TrackerConfig&
     editTrackerType_.clear();
     editTrackerKey_.clear();
     trackerEditBuf_.clear();
+    trackerEditLoading_ = false;
+    ++editorOpenCount_;
     const ITrackerBackend* be = app.GetTrackerBackend();
     if (be) {
         editTrackerType_ = be->Connectivity().GetTrackerType();
         editTrackerKey_ = ConfigManager::NormalizeViewsBackendKey(editTrackerType_);
-        editHasTracker_ = true;
-        // Pillar-2: intentionally synchronous — rare one-shot on explicit editor-open; sub-100ms single-file read,
-        // async would force a loading state into a modal that opens fully populated. Guard warn here is acceptable
-        // residue.
-        const PersistentViewsFile disk = ConfigManager::LoadPersistentViewsFromDisk();
-        const auto it = disk.Backends.find(editTrackerKey_);
-        if (it != disk.Backends.end()) {
-            trackerEditBuf_ = it->second.ToolbarAppend;
-        }
+        LoadEditorTrackerButtons(app);
     }
 
     if (requestEditSelect_ >= 0 && requestEditSelect_ < static_cast<int>(editBuf_.Buttons.size())) {
@@ -503,10 +730,43 @@ void SmatchetToolbarUi::SyncEditorOpenRequest(AppController& app, TrackerConfig&
         cmdNames_.push_back(c.Name);
         cmdTitles_.push_back(c.Title);
     }
-    argsCheck_.clear();
+    argsCheckGlobal_.clear();
+    argsCheckTracker_.clear();
     // WindowTitle appends "###SmatchetToolbarEditor" so the popup ID is stable across languages
     // (both OpenPopup and BeginPopupModal build the identical translated string).
     ImGui::OpenPopup(ToolbarEditorPopupTitle());
+}
+
+// The editor opens at once on the global list; the tracker's scope can be picked when its list is here. Nothing in it
+// can have been edited before that, so the loaded list replaces an empty one.
+void SmatchetToolbarUi::LoadEditorTrackerButtons(AppController& app) {
+    const std::uint64_t opened = editorOpenCount_;
+    const std::string key = editTrackerKey_;
+    // Lifetime: as in RefreshTrackerAppendCache. Set after the launch, which can throw.
+    app.LaunchBackgroundTask([this, &app, key, opened]() {
+        std::vector<ToolbarButton> loaded;
+        bool read = false;
+        try {
+            const PersistentViewsFile disk = ConfigManager::LoadPersistentViewsFromDisk();
+            const auto it = disk.Backends.find(key);
+            if (it != disk.Backends.end()) {
+                loaded = it->second.ToolbarAppend;
+            }
+            read = true;
+        } catch (const std::exception& ex) {
+            LOG_WARN("Toolbar editor: the tracker's buttons could not be loaded: %s", ex.what());
+        }
+        app.PostCompletionToMainThread([this, opened, read, loaded]() {
+            if (opened != editorOpenCount_) {
+                return; // the editor was opened again; that opening has its own read
+            }
+            trackerEditLoading_ = false;
+            editHasTracker_ = read;
+            trackerEditBuf_ = loaded;
+            editorOpenedTracker_ = loaded;
+        });
+    });
+    trackerEditLoading_ = true;
 }
 
 SmatchetToolbarUi::EditorCtx SmatchetToolbarUi::DrawEditorScopeSelector() {
@@ -525,7 +785,10 @@ SmatchetToolbarUi::EditorCtx SmatchetToolbarUi::DrawEditorScopeSelector() {
     ImGui::SameLine();
     {
         const std::string trackerLabel =
-            std::string(editHasTracker_
+            std::string(trackerEditLoading_
+                            ? SmatchetLocalization::Format("toolbar.editor.scope_tracker_loading",
+                                                           "Current tracker: %s (loading...)", editTrackerType_.c_str())
+                        : editHasTracker_
                             ? SmatchetLocalization::Format("toolbar.editor.scope_tracker", "Current tracker: %s",
                                                            editTrackerType_.c_str())
                             : SmatchetLocalization::T("toolbar.editor.scope_tracker_none", "Current tracker: (none)")) +
@@ -684,7 +947,7 @@ void SmatchetToolbarUi::DrawEditorButtonList(EditorCtx& ctx) {
         // A row whose args would not run is drawn in the error colour and says so in words, so the row
         // that keeps Save disabled can be found without the mouse and without the colour.
         const bool badArgs = buttons[i].Kind == ToolbarButtonKind::Command &&
-                             ArgsStatusAt(static_cast<std::size_t>(i), buttons[i].ArgsJson) != kArgsOk;
+                             ArgsStatusAt(editScope_, static_cast<std::size_t>(i), buttons[i].ArgsJson) != kArgsOk;
         const std::string shownLabel = smatchet::toolbar_editor::EditorRowLabelWithArgsCue(
             rowLabel, badArgs,
             badArgs ? SmatchetLocalization::T("toolbar.editor.row_bad_args", "(args not valid)") : "");
@@ -730,11 +993,12 @@ void SmatchetToolbarUi::DrawEditorButtonList(EditorCtx& ctx) {
     ImGui::EndChild();
 }
 
-int SmatchetToolbarUi::ArgsStatusAt(std::size_t i, const std::string& text) {
-    if (argsCheck_.size() <= i) {
-        argsCheck_.resize(i + 1);
+int SmatchetToolbarUi::ArgsStatusAt(EditScope scope, std::size_t i, const std::string& text) {
+    std::vector<ArgsCheckEntry>& checks = scope == EditScope::Tracker ? argsCheckTracker_ : argsCheckGlobal_;
+    if (checks.size() <= i) {
+        checks.resize(i + 1);
     }
-    ArgsCheckEntry& e = argsCheck_[i];
+    ArgsCheckEntry& e = checks[i];
     if (!e.Computed || e.Text != text) {
         nlohmann::json unused;
         e.Status = static_cast<int>(smatchet::toolbar_editor::ParseToolbarArgsJson(text, unused));
@@ -745,13 +1009,47 @@ int SmatchetToolbarUi::ArgsStatusAt(std::size_t i, const std::string& text) {
 }
 
 // Lua buttons and separators are skipped: their args text is never sent anywhere.
-int SmatchetToolbarUi::FirstInvalidArgsIndex(const std::vector<ToolbarButton>& buttons) {
+int SmatchetToolbarUi::FirstInvalidArgsIndex(EditScope scope) {
+    const std::vector<ToolbarButton>& buttons = ScopeButtons(scope);
     for (std::size_t i = 0; i < buttons.size(); ++i) {
-        if (buttons[i].Kind == ToolbarButtonKind::Command && ArgsStatusAt(i, buttons[i].ArgsJson) != kArgsOk) {
+        if (buttons[i].Kind == ToolbarButtonKind::Command && ArgsStatusAt(scope, i, buttons[i].ArgsJson) != kArgsOk) {
             return static_cast<int>(i);
         }
     }
     return -1;
+}
+
+bool SmatchetToolbarUi::ScopeEdited(EditScope scope) const {
+    if (scope == EditScope::Tracker) {
+        return !smatchet::toolbar_editor::SameToolbarButtons(trackerEditBuf_, editorOpenedTracker_);
+    }
+    return editBuf_.Visible != editorOpenedGlobal_.Visible ||
+           !smatchet::toolbar_editor::SameToolbarButtons(editBuf_.Buttons, editorOpenedGlobal_.Buttons);
+}
+
+void SmatchetToolbarUi::SaveEditedScopes(AppController& app, TrackerConfig& cfg) {
+    if (ScopeEdited(EditScope::Global)) {
+        cfg.Toolbar = editBuf_;
+        smatchet::config_save::EnqueueTrackerConfig(cfg);
+    }
+    if (editHasTracker_ && ScopeEdited(EditScope::Tracker)) {
+        // Pillar-2: offload the load-modify-save off the UI thread. The load + save stay
+        // co-located on one task so they remain ordered (no intra-pair read-after-write
+        // hazard) and only this backend's append list changes — its Views/ActiveViewId and
+        // every other backend bucket are preserved. Capture the key + a BY-VALUE copy of the
+        // edit buffer so no UI state is aliased across the worker thread. `&app`/`this` are
+        // app-lifetime: ~AppController joins all LaunchBackgroundTask threads before member
+        // destruction, and PostToMainThread no-ops after BeginShutdown(), so the
+        // cache-invalidation hop is safe to drop on exit.
+        const std::string trackerKey = editTrackerKey_;
+        const std::vector<ToolbarButton> trackerAppend = trackerEditBuf_;
+        app.LaunchBackgroundTask([&app, this, trackerKey, trackerAppend]() {
+            PersistentViewsFile disk = ConfigManager::LoadPersistentViewsFromDisk();
+            disk.Backends[trackerKey].ToolbarAppend = trackerAppend;
+            ConfigManager::SavePersistentViewsToDisk(disk);
+            app.PostToMainThread([this]() { trackerAppendCacheLoaded_ = false; });
+        });
+    }
 }
 
 // The command id field, and the button that opens the registry's command list: the shared filter list (type to
@@ -792,7 +1090,7 @@ void SmatchetToolbarUi::DrawEditorCommandPicker(ToolbarButton& b) {
 // its push and pop always pair; the message under the field uses the status after the edit.
 void SmatchetToolbarUi::DrawEditorArgsField(ToolbarButton& b) {
     const std::size_t idx = static_cast<std::size_t>(selected_);
-    const bool badBefore = ArgsStatusAt(idx, b.ArgsJson) != kArgsOk;
+    const bool badBefore = ArgsStatusAt(editScope_, idx, b.ArgsJson) != kArgsOk;
     const ImVec4 errCol = SmatchetTheme::GetActiveSemanticColors().ErrorText;
     if (badBefore) {
         // A frame border is drawn only at a size above zero, and the theme leaves it at zero.
@@ -805,7 +1103,7 @@ void SmatchetToolbarUi::DrawEditorArgsField(ToolbarButton& b) {
         ImGui::PopStyleColor();
         ImGui::PopStyleVar();
     }
-    const int status = ArgsStatusAt(idx, b.ArgsJson);
+    const int status = ArgsStatusAt(editScope_, idx, b.ArgsJson);
     if (status != kArgsOk) {
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextColored(errCol, "%s", ArgsStatusMessage(status));
@@ -899,44 +1197,38 @@ void SmatchetToolbarUi::DrawEditorFooter(AppController& app, EditorCtx& ctx, Tra
                                                          ImGui::GetFontSize(), style.FramePadding.x, 90.0f)
             .Width;
     ImGui::SameLine(ImGui::GetWindowWidth() - (saveWidth + style.ItemSpacing.x + 90.0f + style.WindowPadding.x));
-    // Save waits while a Command button in the list being saved has args that would not run. The tooltip
-    // names the row; a disabled item reports a hover only when asked with AllowWhenDisabled.
-    const int firstBadArgs = FirstInvalidArgsIndex(ctx.buttons);
+    // Save waits while a Command button in a list being saved has args that would not run: the list on screen
+    // first, then the other scope's when it was edited too. The tooltip names the row; a disabled item reports
+    // a hover only when asked with AllowWhenDisabled.
+    const EditScope otherScope = ctx.trackerScope ? EditScope::Global : EditScope::Tracker;
+    EditScope badScope = editScope_;
+    int firstBadArgs = FirstInvalidArgsIndex(editScope_);
+    if (firstBadArgs < 0 && ScopeEdited(otherScope)) {
+        badScope = otherScope;
+        firstBadArgs = FirstInvalidArgsIndex(otherScope);
+    }
     ImGui::BeginDisabled(firstBadArgs >= 0);
     const bool saveClicked =
         smatchet::ui::KeyHintButton(saveLabel, smatchet::ui::CtrlEnterKeyName(), ImVec2(90.0f, 0.0f));
     ImGui::EndDisabled();
     const bool savePressed = saveClicked || (ctx.submit && firstBadArgs < 0);
     if (firstBadArgs >= 0 && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled)) {
-        const std::string rowLabel =
-            smatchet::toolbar_editor::EditorRowLabel(ctx.buttons[static_cast<std::size_t>(firstBadArgs)], ctx.faLoaded);
-        ImGui::SetTooltip("%s", SmatchetLocalization::Format(
-                                    "toolbar.editor.save_blocked_args_row",
-                                    "Row %d (%s) has args that are not a valid JSON object. Fix them to save.",
-                                    firstBadArgs + 1, rowLabel.c_str()));
+        const std::string rowLabel = smatchet::toolbar_editor::EditorRowLabel(
+            ScopeButtons(badScope)[static_cast<std::size_t>(firstBadArgs)], ctx.faLoaded);
+        const char* tip =
+            badScope == editScope_
+                ? SmatchetLocalization::Format(
+                      "toolbar.editor.save_blocked_args_row",
+                      "Row %d (%s) has args that are not a valid JSON object. Fix them to save.", firstBadArgs + 1,
+                      rowLabel.c_str())
+                : SmatchetLocalization::Format("toolbar.editor.save_blocked_args_other_scope",
+                                               "In the other scope, row %d (%s) has args that are not a valid JSON "
+                                               "object. Fix them to save.",
+                                               firstBadArgs + 1, rowLabel.c_str());
+        ImGui::SetTooltip("%s", tip);
     }
     if (savePressed) {
-        if (ctx.trackerScope && editHasTracker_) {
-            // Pillar-2: offload the load-modify-save off the UI thread. The load + save stay
-            // co-located on one task so they remain ordered (no intra-pair read-after-write
-            // hazard) and only this backend's append list changes — its Views/ActiveViewId and
-            // every other backend bucket are preserved. Capture the key + a BY-VALUE copy of the
-            // edit buffer so no UI state is aliased across the worker thread. `&app`/`this` are
-            // app-lifetime: ~AppController joins all LaunchBackgroundTask threads before member
-            // destruction, and PostToMainThread no-ops after BeginShutdown(), so the
-            // cache-invalidation hop is safe to drop on exit.
-            const std::string trackerKey = editTrackerKey_;
-            const std::vector<ToolbarButton> trackerAppend = trackerEditBuf_;
-            app.LaunchBackgroundTask([&app, this, trackerKey, trackerAppend]() {
-                PersistentViewsFile disk = ConfigManager::LoadPersistentViewsFromDisk();
-                disk.Backends[trackerKey].ToolbarAppend = trackerAppend;
-                ConfigManager::SavePersistentViewsToDisk(disk);
-                app.PostToMainThread([this]() { trackerAppendCacheLoaded_ = false; });
-            });
-        } else {
-            cfg.Toolbar = editBuf_;
-            smatchet::config_save::EnqueueTrackerConfig(cfg);
-        }
+        SaveEditedScopes(app, cfg);
         ImGui::CloseCurrentPopup();
     }
     ImGui::SameLine();
@@ -978,10 +1270,7 @@ void SmatchetToolbarUi::RenderEditor(AppController& app, TrackerConfig& cfg) {
                                    ImGuiWindowFlags_NoSavedSettings)) {
         return;
     }
-    const bool unchanged =
-        editBuf_.Visible == editorOpenedGlobal_.Visible &&
-        smatchet::toolbar_editor::SameToolbarButtons(editBuf_.Buttons, editorOpenedGlobal_.Buttons) &&
-        smatchet::toolbar_editor::SameToolbarButtons(trackerEditBuf_, editorOpenedTracker_);
+    const bool unchanged = !ScopeEdited(EditScope::Global) && !ScopeEdited(EditScope::Tracker);
     editorUnchanged_ = unchanged;
     const smatchet::ui::DialogKeys keys = smatchet::ui::DialogReadKeys(editorDialog_, unchanged);
     // With an edit made, Esc first leaves a field; with no field to leave it asks before a reorder, a delete

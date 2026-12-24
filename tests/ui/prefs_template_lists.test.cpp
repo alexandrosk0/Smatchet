@@ -111,24 +111,23 @@ void ClickRowButton(ImGuiTestContext* ctx, int row, const char* label) {
 }
 
 void RegisterRowButtons(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "PrefsTemplateLists", "RowButtons_DoNotReactToClicks");
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "PrefsTemplateLists", "RowButtons_MoveAndDeleteReactToClicks");
     t->GuiFunc = DrawEditor;
     t->TestFunc = [](ImGuiTestContext* ctx) {
         EditorScope scope(ctx, {Template("a"), Template("b"), Template("c")});
-        // Today the row's own click area covers the buttons: the click selects the row and moves nothing.
-        ctx->SetRef(kWindow);
-        IM_CHECK_NO_RET(!ctx->ItemExists("**/##EditQuickTitle"));
-        ClickRowButton(ctx, 1, "\xE2\x96\xBC"); // down
-        IM_CHECK_STR_EQ(QuickIds().c_str(), "a,b,c");
-        ctx->SetRef(kWindow);
-        IM_CHECK_NO_RET(ctx->ItemExists("**/##EditQuickTitle"));
+        ClickRowButton(ctx, 0, "\xE2\x96\xBC"); // down
+        IM_CHECK_STR_EQ(QuickIds().c_str(), "b,a,c");
         ClickRowButton(ctx, 2, "\xE2\x96\xB2"); // up
-        IM_CHECK_STR_EQ(QuickIds().c_str(), "a,b,c");
+        IM_CHECK_STR_EQ(QuickIds().c_str(), "b,c,a");
+        ClickRowButton(ctx, 1, "\xE2\x9C\x96"); // delete: the first click only arms it
+        IM_CHECK_STR_EQ(QuickIds().c_str(), "b,c,a");
+        ClickRowButton(ctx, 1, "\xE2\x9C\x94?");
+        IM_CHECK_STR_EQ(QuickIds().c_str(), "b,a");
     };
 }
 
 void RegisterAddUniqueId(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "PrefsTemplateLists", "AddTwice_GivesTheSameIdTwice");
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "PrefsTemplateLists", "AddTwice_GivesTwoIds");
     t->GuiFunc = DrawEditor;
     t->TestFunc = [](ImGuiTestContext* ctx) {
         EditorScope scope(ctx, {});
@@ -136,7 +135,7 @@ void RegisterAddUniqueId(ImGuiTestEngine* engine) {
         ctx->ItemClick("**/+ Add New Template");
         ctx->ItemClick("**/+ Add New Template");
         ctx->Yield(2);
-        IM_CHECK_STR_EQ(QuickIds().c_str(), "new_template,new_template");
+        IM_CHECK_STR_EQ(QuickIds().c_str(), "new_template,new_template_2");
     };
 }
 

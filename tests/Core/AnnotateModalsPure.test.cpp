@@ -4,6 +4,7 @@
 // the shell's callback plumbing, this pins the formatting/matching logic around it).
 
 #include "Ui/AnnotateAnalysisUi_Modals_detail.h"
+#include "Ui/CommentTemplateListPure.h"
 
 #include "ConfigManager.h"
 #include "P4Annotate.h"
@@ -80,31 +81,33 @@ TEST_CASE("TSV rows — a cell that starts like a formula pastes as text (#2337)
     CHECK(BuildCallstackRowTsv(row, 4) == "5\t'@evil\t//depot/src/foo.cpp:42\t'+1 x\t12345\t2026-07-01");
 }
 
-TEST_CASE("quick-comment templates — configured template wins, builtin fallbacks, placeholders") {
+TEST_CASE("quick-comment text comes from the clicked template, with its placeholders expanded") {
     const AnnotateRowView row = SampleRow();
-    std::vector<CommentTemplate> templates;
     CommentTemplate custom;
     custom.Id = "need_repro";
-    custom.Text = "Custom for {issueKey} at {path}:{line} by {user} ({cl}) in {function}";
-    templates.push_back(custom);
+    custom.Text = "Custom for {issueKey} ({key}) at {path}:{line} by {user} ({cl}) in {function}";
+    CHECK(BuildQuickCommentText("PROJ-1", custom, row) ==
+          "Custom for PROJ-1 (PROJ-1) at //depot/src/foo.cpp:42 by jdoe (12345) in Foo::Bar");
 
-    {
-        const std::string t = BuildQuickCommentText("PROJ-1", "need_repro", row, templates);
-        CHECK(t == "Custom for PROJ-1 at //depot/src/foo.cpp:42 by jdoe (12345) in Foo::Bar");
+    // Two templates with one id: each gives its own text.
+    CommentTemplate twin = custom;
+    twin.Text = "Second for {key}";
+    CHECK(BuildQuickCommentText("PROJ-1", twin, row) == "Second for PROJ-1");
+}
+
+TEST_CASE("NextNewTemplateId — a new template never repeats an id in the list") {
+    using CommentTemplateListPure::NextNewTemplateId;
+    std::vector<CommentTemplate> templates;
+    const char* const expected[] = {"new_template", "new_template_2", "new_template_3"};
+    for (const char* id : expected) {
+        CommentTemplate t;
+        t.Id = NextNewTemplateId(templates);
+        CHECK(t.Id == id);
+        templates.push_back(t);
     }
-    {
-        // No configured match: need_logs falls back to its builtin text.
-        const std::string t = BuildQuickCommentText("PROJ-1", "need_logs", row, templates);
-        CHECK(t.find("Please attach logs/diagnostics for PROJ-1") == 0);
-        CHECK(t.find("Foo::Bar @ //depot/src/foo.cpp:42") != std::string::npos);
-    }
-    {
-        // Unknown id: generic triage-handoff shape.
-        const std::string t = BuildQuickCommentText("PROJ-1", "nosuch", row, templates);
-        CHECK(t.find("Triage handoff for PROJ-1") == 0);
-        CHECK(t.find("Suggested owner: jdoe") != std::string::npos);
-        CHECK(t.find("CL: 12345") != std::string::npos);
-    }
+    // A gap left by a delete or a rename is filled, never collided with.
+    templates.erase(templates.begin() + 1);
+    CHECK(NextNewTemplateId(templates) == "new_template_2");
 }
 
 TEST_CASE("ReplaceStringPlaceholder — every occurrence, no recursion into replacements") {

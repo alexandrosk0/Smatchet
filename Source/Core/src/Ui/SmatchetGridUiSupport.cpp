@@ -88,27 +88,6 @@ static std::string ResolveCommentTemplate(std::string text, const std::string& i
     return text;
 }
 
-static std::string BuildTemplateCommentBody(const std::string& issueKey, const std::string& templateId,
-                                            const std::vector<CommentTemplate>& templates) {
-    auto it =
-        std::find_if(templates.begin(), templates.end(), [&templateId](const auto& t) { return t.Id == templateId; });
-    if (it != templates.end()) {
-        return ResolveCommentTemplate(it->Text, issueKey);
-    }
-    if (templateId == "need_repro") {
-        return ResolveCommentTemplate("Need reproduction details for {key}:\n- Repro steps\n- Expected vs actual "
-                                      "result\n- Branch / CL / build\n- Environment details",
-                                      issueKey);
-    }
-    if (templateId == "need_logs") {
-        return ResolveCommentTemplate("Please attach diagnostic data for {key}:\n- Relevant logs\n- Callstack / crash "
-                                      "context\n- Local repro notes",
-                                      issueKey);
-    }
-    return ResolveCommentTemplate("Triage handoff for {key}:\n- Current owner: \n- Next action: \n- ETA: \n- Blockers:",
-                                  issueKey);
-}
-
 static void DrawAnnotateFromCallstackMenuIfAny(AppController* app, UiDrawSession* ui, const CachedTicket* row,
                                                const std::string& issueKey) {
     if (!app || !ui || !row || issueKey.empty()) {
@@ -475,8 +454,7 @@ void DrawGridCellRightClickPopups(const std::string& imguiStackId, const std::st
                         // preview or undo. Open the comments modal seeded with the
                         // resolved template instead; the user fills it in and posts from
                         // there (or discards).
-                        OpenCommentsModal(*app, issueKey,
-                                          BuildTemplateCommentBody(issueKey, t.Id, ui->cfg.QuickCommentTemplates),
+                        OpenCommentsModal(*app, issueKey, ResolveCommentTemplate(t.Text, issueKey),
                                           CommentsOpenFocus::Composer);
                     }
                 }

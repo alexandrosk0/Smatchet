@@ -35,35 +35,29 @@ TEST_CASE("Assistant Save/Discard keys resolve to French under fr-FR") {
     SmatchetLocalization::SetLanguage("fr-FR");
 
     SUBCASE("prefs.assistant.saved_title") {
-        const std::string fr =
-            SmatchetLocalization::T("prefs.assistant.saved_title", kSentinel);
+        const std::string fr = SmatchetLocalization::T("prefs.assistant.saved_title", kSentinel);
         CHECK(fr == u8"Paramètres de l'assistant");
         CHECK(fr != kSentinel);
     }
     SUBCASE("prefs.assistant.saved_body") {
-        const std::string fr =
-            SmatchetLocalization::T("prefs.assistant.saved_body", kSentinel);
-        CHECK(fr == u8"Enregistré sur le disque.");
+        const std::string fr = SmatchetLocalization::T("prefs.assistant.saved_body", kSentinel);
+        CHECK(fr == u8"Paramètres enregistrés.");
         CHECK(fr != kSentinel);
     }
     SUBCASE("prefs.assistant.unsaved") {
-        const std::string fr =
-            SmatchetLocalization::T("prefs.assistant.unsaved", kSentinel);
+        const std::string fr = SmatchetLocalization::T("prefs.assistant.unsaved", kSentinel);
         CHECK(fr == u8"Modifications non enregistrées");
         CHECK(fr != kSentinel);
     }
     SUBCASE("prefs.assistant.no_changes") {
-        const std::string fr =
-            SmatchetLocalization::T("prefs.assistant.no_changes", kSentinel);
+        const std::string fr = SmatchetLocalization::T("prefs.assistant.no_changes", kSentinel);
         CHECK(fr == u8"Aucune modification non enregistrée");
         CHECK(fr != kSentinel);
     }
     SUBCASE("prefs.footer.assistant.short") {
-        const std::string fr =
-            SmatchetLocalization::T("prefs.footer.assistant.short", kSentinel);
-        CHECK(fr ==
-              u8"Les réglages de l'assistant utilisent un Enregistrer / Annuler explicite. "
-              u8"Les modifications non enregistrées affichent un * sur l'onglet.");
+        const std::string fr = SmatchetLocalization::T("prefs.footer.assistant.short", kSentinel);
+        CHECK(fr == u8"Les réglages de l'assistant utilisent un Enregistrer / Annuler explicite. "
+                    u8"Les modifications non enregistrées affichent un * sur l'onglet.");
         CHECK(fr != kSentinel);
     }
 }
@@ -77,14 +71,10 @@ TEST_CASE("Assistant Save/Discard keys hold their English table value") {
     // table's own English string when fallback is null. Passing nullptr therefore
     // pins the committed English value for each key — and a missing/typo'd key
     // would return "" instead, failing loudly.
-    CHECK(std::string(SmatchetLocalization::T("prefs.assistant.saved_title", nullptr)) ==
-          "Assistant settings");
-    CHECK(std::string(SmatchetLocalization::T("prefs.assistant.saved_body", nullptr)) ==
-          "Saved to disk.");
-    CHECK(std::string(SmatchetLocalization::T("prefs.assistant.unsaved", nullptr)) ==
-          "Unsaved changes");
-    CHECK(std::string(SmatchetLocalization::T("prefs.assistant.no_changes", nullptr)) ==
-          "No unsaved changes");
+    CHECK(std::string(SmatchetLocalization::T("prefs.assistant.saved_title", nullptr)) == "Assistant settings");
+    CHECK(std::string(SmatchetLocalization::T("prefs.assistant.saved_body", nullptr)) == "Settings saved.");
+    CHECK(std::string(SmatchetLocalization::T("prefs.assistant.unsaved", nullptr)) == "Unsaved changes");
+    CHECK(std::string(SmatchetLocalization::T("prefs.assistant.no_changes", nullptr)) == "No unsaved changes");
     CHECK(std::string(SmatchetLocalization::T("prefs.footer.assistant.short", nullptr)) ==
           "Assistant settings use explicit Save / Discard. Unsaved edits show an * on the tab.");
 }

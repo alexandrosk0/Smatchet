@@ -149,6 +149,10 @@ template <size_t N> inline bool CopyStringToBuffer(char (&dst)[N], const std::st
     return str.size() <= cap;
 }
 
+/// Whether `str` fits a text field's buffer whole. A field that holds only its start must not write back: the edit
+/// would drop the rest.
+template <size_t N> inline bool FitsBuffer(const char (&)[N], const std::string& str) { return str.size() < N; }
+
 inline bool ContainsCaseInsensitive(const std::string& text, const std::string& needle) {
     if (needle.empty())
         return true;
@@ -214,6 +218,19 @@ template <typename Panes> std::vector<std::string> PaneIdsShowingView(const Pane
         }
     }
     return ids;
+}
+
+/// Asks every pane that shows `viewId` to take its sort from the view again on its next draw. ImGui keeps a
+/// table's own sort, so an edit of ViewDefinition::SortSpecs reaches the grid only through this request.
+template <typename Panes> void RequestSortReapply(Panes& panes, const std::string& viewId) {
+    if (viewId.empty()) {
+        return;
+    }
+    for (auto& pane : panes) {
+        if (pane.viewId == viewId) {
+            pane.forceApplySortSpecs = true;
+        }
+    }
 }
 
 /// View-delete Undo: whether the restored view becomes the active one. The active view is the focused pane's

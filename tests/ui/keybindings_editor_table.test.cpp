@@ -357,9 +357,9 @@ void RegisterFixedKeyWarning(ImGuiTestEngine* engine) {
     };
 }
 
-// The picker offers commands that need arguments, which a row added there cannot give.
-void RegisterAddOffersArgCommands(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "KeybindingsTable", "AddShortcutOffersCommandsThatNeedArgs");
+// The picker offers no command that needs arguments: a row added there has none to give it.
+void RegisterAddSkipsArgCommands(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "KeybindingsTable", "AddShortcutSkipsCommandsThatNeedArgs");
     t->GuiFunc = DrawTable;
     t->TestFunc = [](ImGuiTestContext* ctx) {
         if (!AppReady(ctx)) {
@@ -379,8 +379,10 @@ void RegisterAddOffersArgCommands(ImGuiTestEngine* engine) {
         std::vector<Keybinding>& rows = g_table->session.cfg.Keybindings.Bindings;
         IM_CHECK(SmatchetActiveUiTestAppController()->Commands().HasExact("ticket.set_field")); // it needs an id
         pick("ticket.set_field");
-        IM_CHECK_EQ(rows.size(), static_cast<std::size_t>(2)); // today it is offered and can only fail
-        IM_CHECK_STR_EQ(rows[1].CommandId.c_str(), "ticket.set_field");
+        IM_CHECK_EQ(rows.size(), static_cast<std::size_t>(1));
+        pick("app.fullscreen.toggle");
+        IM_CHECK_EQ(rows.size(), static_cast<std::size_t>(2));
+        IM_CHECK_STR_EQ(rows[1].CommandId.c_str(), "app.fullscreen.toggle");
     };
 }
 
@@ -393,7 +395,7 @@ extern "C" void SmatchetRegisterKeybindingsEditorTableTests(ImGuiTestEngine* eng
     RegisterRemoveCombo(engine);
     RegisterKeysDuringCapture(engine);
     RegisterFixedKeyWarning(engine);
-    RegisterAddOffersArgCommands(engine);
+    RegisterAddSkipsArgCommands(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

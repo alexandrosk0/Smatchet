@@ -82,12 +82,14 @@ TEST_CASE_FIXTURE(ImGuiCtxFixture, "SmatchetTheme::ApplyStyle Norton — inverte
     CHECK(ApproxEq(colors[ImGuiCol_ScrollbarGrabActive], 1.00f, 1.00f, 0.333f, 1.00f));
 }
 
-TEST_CASE_FIXTURE(ImGuiCtxFixture, "Norton: the body text is hard to read on buttons and lit rows") {
+TEST_CASE_FIXTURE(ImGuiCtxFixture, "Norton: labels stay readable on buttons, tabs and lit rows") {
     SmatchetTheme::ApplyStyle(ThemeId::NortonCommander);
     const ImVec4* colors = ImGui::GetStyle().Colors;
-    for (const ImGuiCol fill : {ImGuiCol_Button, ImGuiCol_HeaderHovered, ImGuiCol_FrameBgHovered}) {
+    for (const ImGuiCol fill : {ImGuiCol_Button, ImGuiCol_ButtonHovered, ImGuiCol_TabHovered, ImGuiCol_HeaderHovered,
+                                ImGuiCol_HeaderActive, ImGuiCol_FrameBgHovered, ImGuiCol_FrameBgActive}) {
         CAPTURE(ImGui::GetStyleColorName(fill));
-        CHECK(Contrast(colors[ImGuiCol_Text], colors[fill]) < 3.0f); // today; WCAG AA asks for 4.5
+        CHECK(colors[fill].w == doctest::Approx(1.0f));               // opaque, so the ratio is the one on screen
+        CHECK(Contrast(colors[ImGuiCol_Text], colors[fill]) >= 4.5f); // WCAG AA, normal text
     }
     // The mouse over a button still shows.
     CHECK_FALSE(ApproxEq(colors[ImGuiCol_ButtonHovered], colors[ImGuiCol_Button].x, colors[ImGuiCol_Button].y,

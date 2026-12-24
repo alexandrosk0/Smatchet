@@ -166,11 +166,12 @@ void RegisterLiveHostProbeVariant(ImGuiTestEngine* engine) {
     };
 }
 
-// Today a reset ignores the View menu's two side settings: the tree is the same whatever they say.
+// The View menu's two side settings reach the live dock tree through the same reset.
 void CheckSides(ImGuiTestContext* ctx, bool panelRight, bool barRight) {
     g_ui.cfg.PanelDockSide = panelRight ? TrackerConfig::PanelPosition::Right : TrackerConfig::PanelPosition::Bottom;
     g_ui.cfg.PrimarySideBarOnRight = barRight;
     SmatchetUI_ResetLayoutToDefault(g_ui);
+    const ImGuiAxis panelAxis = panelRight ? ImGuiAxis_X : ImGuiAxis_Y;
     const auto applied = [&] {
         const ImGuiDockNode* panel = ImGui::DockBuilderGetNode(SmatchetDockNodeIds::kBottomPanel);
         const ImGuiDockNode* views = ImGui::DockBuilderGetNode(SmatchetDockNodeIds::kViewsColumn);
@@ -179,8 +180,9 @@ void CheckSides(ImGuiTestContext* ctx, bool panelRight, bool barRight) {
             views->ParentNode == nullptr || bar->ParentNode == nullptr) {
             return false;
         }
-        return panel->ParentNode->SplitAxis == ImGuiAxis_Y && panel->ParentNode->ChildNodes[1] == panel &&
-               views->ParentNode->ChildNodes[1] == views && bar->ParentNode->ChildNodes[1] == bar;
+        const int side = barRight ? 1 : 0;
+        return panel->ParentNode->SplitAxis == panelAxis && panel->ParentNode->ChildNodes[1] == panel &&
+               views->ParentNode->ChildNodes[side] == views && bar->ParentNode->ChildNodes[side] == bar;
     };
     bool ok = false;
     for (int i = 0; i < 60 && !ok; ++i) {
@@ -192,8 +194,8 @@ void CheckSides(ImGuiTestContext* ctx, bool panelRight, bool barRight) {
     IM_CHECK_NO_RET(applied());
 }
 
-void RegisterSidesIgnoreSettings(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "ResetLayout", "SidesIgnoreTheViewMenu");
+void RegisterSidesFollowSettings(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "ResetLayout", "SidesFollowTheViewMenu");
     t->TestFunc = [](ImGuiTestContext* ctx) {
         const TrackerConfig::PanelPosition panelBefore = g_ui.cfg.PanelDockSide;
         const bool barBefore = g_ui.cfg.PrimarySideBarOnRight;
@@ -211,7 +213,7 @@ void RegisterSidesIgnoreSettings(ImGuiTestEngine* engine) {
 } // namespace
 
 extern "C" void SmatchetRegisterResetLayoutDockingTests(ImGuiTestEngine* engine) {
-    RegisterSidesIgnoreSettings(engine);
+    RegisterSidesFollowSettings(engine);
     RegisterDeferralContractVariant(engine);
     RegisterLiveHostProbeVariant(engine);
 }

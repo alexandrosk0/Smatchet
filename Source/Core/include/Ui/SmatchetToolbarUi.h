@@ -10,6 +10,7 @@
 // and the icon picker (also ImGui-free in its header).
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -30,20 +31,33 @@ enum class ArgsTextOrigin { ToolbarButton, Shortcut };
     Text that is not a JSON object is refused: a warning toast and a log line, and the command
     is not run. Running it with {} in their place would do something other than what the button
     or shortcut was set up to do. While that toast is still on screen a repeat of the same press
-    is refused without a second one. UI thread only. */
+    is refused without a second one. A command that fails raises the same kind of toast with its
+    reason. A destructive command is not run: the user is asked first (DrawCommandConfirmDialog);
+    `confirmed` is their answer, set by that dialog alone. UI thread only. */
 void DispatchCommandWithArgsText(AppController& app, const std::string& commandId, const std::string& argsJson,
                                  ArgsTextOrigin origin);
+
+/** Draws the "Run this command?" question of a destructive command a button or shortcut asked for. Every frame. */
+void DrawCommandConfirmDialog(AppController& app);
 
 } // namespace ui
 } // namespace smatchet
 
 class SmatchetToolbarUi {
   public:
-    /** Render the toolbar strip (when visible) plus any open editor/picker modals. */
+    /** Render the toolbar strip (when visible). */
     void Draw(AppController& app, TrackerConfig& cfg);
 
-    /** Open the Customize Toolbar editor on the next Draw() (Windows menu / pseudo-action). */
+    /** Render the Customize Toolbar editor and its pickers while open. Separate from Draw: a shortcut can open it
+     *  where the strip is not drawn (Zen mode, the mobile layout). */
+    void DrawEditor(AppController& app, TrackerConfig& cfg);
+
+    /** Open the Customize Toolbar editor on the next DrawEditor() (Windows menu / pseudo-action). */
     void OpenEditor();
+
+    /** Runs one of the ui.* actions that no registry command holds (open the palette, Preferences or this editor);
+     *  shared by the buttons and the shortcuts set on them. False when `commandId` is not one. */
+    bool RunUiAction(const std::string& commandId);
 
     /** Poll-and-clear the latched "Set shortcut…" request: returns the command id whose
      *  right-click menu fired the item since the last call (empty = none) and writes the
@@ -55,9 +69,11 @@ class SmatchetToolbarUi {
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
     /** Bucket-E seams: draw only the Customize Toolbar modal (no bar), and read what it edits. */
-    void DrawEditorOnlyForTest(AppController& app, TrackerConfig& cfg) { RenderEditor(app, cfg); }
+    void DrawEditorOnlyForTest(AppController& app, TrackerConfig& cfg) { DrawEditor(app, cfg); }
     const std::vector<ToolbarButton>& EditorButtonsForTest() const { return editBuf_.Buttons; }
     int EditorSelectedForTest() const { return selected_; }
+    bool EditorTrackerLoadingForTest() const { return trackerEditLoading_; }
+    std::vector<ToolbarButton>& EditorTrackerButtonsForTest() { return trackerEditBuf_; }
 #endif
 
   private:
@@ -80,6 +96,8 @@ class SmatchetToolbarUi {
     // calls balanced internally; the editor orchestrator only sequences them in order. See the
     // section-helper pattern in docs/guides/imgui-draw-pattern.md.
     void SyncEditorOpenRequest(AppController& app, TrackerConfig& cfg);
+    // Reads the tracker's own buttons on a worker and puts them in the open editor when they land.
+    void LoadEditorTrackerButtons(AppController& app);
     EditorCtx DrawEditorScopeSelector();
     void DrawEditorActionRow(EditorCtx& ctx);
     // The editor's move / remove of the selected button, shared by its Up / Down / Delete buttons and the
@@ -90,11 +108,18 @@ class SmatchetToolbarUi {
     void DrawEditorFieldEditor(EditorCtx& ctx);
     void DrawEditorCommandPicker(ToolbarButton& b);
     void DrawEditorArgsField(ToolbarButton& b);
-    // Status (a toolbar_editor::ArgsJsonStatus) of button `i`'s args text. Cached per index: the text is
-    // parsed again only when it differs from the text the cached status was computed for.
-    int ArgsStatusAt(std::size_t i, const std::string& text);
-    // Index of the first Command button whose args are not usable, or -1.
-    int FirstInvalidArgsIndex(const std::vector<ToolbarButton>& buttons);
+    // Status (a toolbar_editor::ArgsJsonStatus) of the args text of button `i` in `scope`'s list. Cached per
+    // index: the text is parsed again only when it differs from the text the cached status was computed for.
+    int ArgsStatusAt(EditScope scope, std::size_t i, const std::string& text);
+    // Index of the first Command button in `scope`'s list whose args are not usable, or -1.
+    int FirstInvalidArgsIndex(EditScope scope);
+    std::vector<ToolbarButton>& ScopeButtons(EditScope scope) {
+        return scope == EditScope::Tracker ? trackerEditBuf_ : editBuf_.Buttons;
+    }
+    // Whether the scope differs from what the editor opened with.
+    bool ScopeEdited(EditScope scope) const;
+    // Writes every edited scope, not only the one on screen.
+    void SaveEditedScopes(AppController& app, TrackerConfig& cfg);
     void DrawEditorFooter(AppController& app, EditorCtx& ctx, TrackerConfig& cfg);
     void DrawEditorDiscardQuestion();
     void DispatchButton(AppController& app, const ToolbarButton& b);
@@ -135,7 +160,9 @@ class SmatchetToolbarUi {
     std::vector<ToolbarButton> trackerEditBuf_; // edited copy of the active backend's ToolbarAppend (Tracker scope)
     std::string editTrackerType_;               // backend display name captured on open ("Jira"/"Plane"/"GitHub")
     std::string editTrackerKey_;                // normalized views-bucket key for that backend
-    bool editHasTracker_ = false;               // a backend was connected when the editor opened
+    bool editHasTracker_ = false;               // the tracker's list is loaded and can be edited
+    bool trackerEditLoading_ = false;           // its read is still running: the scope waits, with a cue
+    std::uint64_t editorOpenCount_ = 0;         // a read started for an earlier opening is dropped
     std::vector<std::string> cmdNames_;         // registry command names for the command picker
     std::vector<std::string> cmdTitles_;        // their titles: the list's dimmed text, also matched by its filter
     struct ArgsCheckEntry {
@@ -143,7 +170,9 @@ class SmatchetToolbarUi {
         int Status = 0;        // toolbar_editor::ArgsJsonStatus
         bool Computed = false; // false until the first lookup
     };
-    std::vector<ArgsCheckEntry> argsCheck_; // per button index of the edited scope; cleared when the editor opens
+    // Per scope, per button index; cleared when the editor opens.
+    std::vector<ArgsCheckEntry> argsCheckGlobal_;
+    std::vector<ArgsCheckEntry> argsCheckTracker_;
 
     // RenderBar cache of the active backend's ToolbarAppend (refreshed only on backend change).
     std::vector<ToolbarButton> trackerAppendCache_;

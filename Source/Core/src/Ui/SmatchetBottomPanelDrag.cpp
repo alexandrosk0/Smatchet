@@ -31,8 +31,8 @@ namespace {
 struct ClosableWindowEntry {
     const char* layoutKey;
     const char* sourceTitle;
-    bool UiDrawSession::* showFlag;
-    bool UiDrawSession::* focusFlag; // null when the window has no focus latch
+    bool UiDrawSession::*showFlag;
+    bool UiDrawSession::*focusFlag; // null when the window has no focus latch
 };
 
 const ClosableWindowEntry kClosableWindows[] = {
@@ -82,8 +82,8 @@ struct EdgePanelSpec {
     const char* revealTipFallback;
     const char* gripWindowName; // bottom panel only (side strips are draw-list overlays)
     const char* logName;
-    bool TrackerConfig::* cfgFlag; // persisted visibility flag kept in step (null: none)
-    EdgePanelDragState UiDrawSession::* state;
+    bool TrackerConfig::*cfgFlag; // persisted visibility flag kept in step (null: none)
+    EdgePanelDragState UiDrawSession::*state;
 };
 
 const EdgePanelSpec kBottomSpec = {SmatchetDockNodeIds::kBottomPanel,
@@ -139,6 +139,20 @@ const EdgePanelSpec kSecondarySideSpec = {SmatchetDockNodeIds::kSecondarySideBar
 
 const EdgePanelSpec* const kSideSpecs[] = {&kViewsSpec, &kPrimarySideSpec, &kSecondarySideSpec};
 
+// The bottom panel's node in a layout with Panel Position "Right": the same tabs, flag and remembered state as
+// kBottomSpec, handled as a right-hand column.
+const EdgePanelSpec kPanelRightSpec = {SmatchetDockNodeIds::kBottomPanel,
+                                       ImGuiAxis_X,
+                                       "log",
+                                       "panel.release_to_hide",
+                                       "Release to hide the panel",
+                                       "panel.drag_to_open_right",
+                                       "Drag left to open the panel",
+                                       nullptr,
+                                       "RightPanel",
+                                       &TrackerConfig::ShowPanel,
+                                       &UiDrawSession::bottomPanelDrag};
+
 bool CollapseEdgePanel(UiDrawSession& d, const EdgePanelSpec& spec);
 void ExpandEdgePanel(UiDrawSession& d, const EdgePanelSpec& spec, float desiredExtentPx);
 
@@ -153,6 +167,12 @@ ImGuiDockNode* EdgePanelNode(const EdgePanelSpec& spec) {
         return nullptr;
     }
     return node;
+}
+
+// The panel's spec for the live layout. The dock tree decides, not the setting: the user may have re-docked since.
+const EdgePanelSpec& PanelSpec() {
+    const ImGuiDockNode* node = EdgePanelNode(kBottomSpec);
+    return node != nullptr && node->ParentNode->SplitAxis == ImGuiAxis_X ? kPanelRightSpec : kBottomSpec;
 }
 
 bool NodeShowsContent(const ImGuiDockNode* node) {
@@ -211,7 +231,8 @@ bool FarEdge(const EdgePanelSpec& spec, const ImGuiViewport* vp, const ImGuiDock
 
 // True when a hidden side panel has something to give back, i.e. its grip is a candidate.
 bool SideGripCandidate(const EdgePanelSpec& spec, const ImGuiDockNode* node, const UiDrawSession& d) {
-    return node != nullptr && !NodeShowsContent(node) && !(d.*(spec.state)).restoreKeys.empty();
+    return node != nullptr && !NodeShowsContent(node) &&
+           (!(d.*(spec.state)).restoreKeys.empty() || spec.defaultRestoreKey != nullptr);
 }
 
 // Two hidden side panels can park their reveal grips at the same x (e.g. 0x08 and 0x04
@@ -221,7 +242,11 @@ bool SideGripCandidate(const EdgePanelSpec& spec, const ImGuiDockNode* node, con
 bool SideGripWinsAmongCoincident(const UiDrawSession& d, const EdgePanelSpec& spec, const ImGuiViewport* vp,
                                  float myEdge) {
     const unsigned mySeq = (d.*(spec.state)).collapseSeq;
-    for (const EdgePanelSpec* other : kSideSpecs) {
+    const EdgePanelSpec* const contenders[] = {&PanelSpec(), &kViewsSpec, &kPrimarySideSpec, &kSecondarySideSpec};
+    for (const EdgePanelSpec* other : contenders) {
+        if (other->axis != ImGuiAxis_X) {
+            continue; // the bottom panel's grip is a strip along the lower edge
+        }
         const ImGuiDockNode* otherNode = EdgePanelNode(*other);
         float otherEdge = 0.0f;
         if (other == &spec || !SideGripCandidate(*other, otherNode, d) || !FarEdge(*other, vp, otherNode, otherEdge)) {
@@ -692,9 +717,9 @@ bool IsPanelVisible() {
     return node != nullptr && NodeShowsContent(node);
 }
 
-void Collapse(UiDrawSession& d) { CollapseEdgePanel(d, kBottomSpec); }
+void Collapse(UiDrawSession& d) { CollapseEdgePanel(d, PanelSpec()); }
 
-void Expand(UiDrawSession& d, float desiredHeightPx) { ExpandEdgePanel(d, kBottomSpec, desiredHeightPx); }
+void Expand(UiDrawSession& d, float desiredHeightPx) { ExpandEdgePanel(d, PanelSpec(), desiredHeightPx); }
 
 namespace {
 
@@ -796,7 +821,7 @@ bool ExpandSideBar(UiDrawSession& d, SideBar bar) {
 namespace {
 
 const char* PanelName(const EdgePanelSpec& spec) {
-    if (&spec == &kBottomSpec) {
+    if (spec.nodeId == kBottomSpec.nodeId) {
         return "bottom";
     }
     return &spec == &kSecondarySideSpec ? "secondary" : "primary";
@@ -805,7 +830,7 @@ const char* PanelName(const EdgePanelSpec& spec) {
 // The first visible spec of a target; Focused walks every panel for the one holding the focused window.
 const EdgePanelSpec* ResolveNudgeSpec(PanelTarget target) {
     if (target == PanelTarget::Bottom) {
-        return &kBottomSpec;
+        return &PanelSpec();
     }
     if (target == PanelTarget::Secondary) {
         return &kSecondarySideSpec;
@@ -824,7 +849,7 @@ const EdgePanelSpec* ResolveNudgeSpec(PanelTarget target) {
         return nullptr;
     }
     if (WindowInsideNode(focused, kBottomSpec.nodeId)) {
-        return &kBottomSpec;
+        return &PanelSpec();
     }
     for (const EdgePanelSpec* side : kSideSpecs) {
         if (WindowInsideNode(focused, side->nodeId)) {
@@ -882,7 +907,7 @@ void Tick(UiDrawSession& d) {
     if (::ImGui::GetCurrentContext() == nullptr) {
         return;
     }
-    TickEdgePanel(d, kBottomSpec);
+    TickEdgePanel(d, PanelSpec());
     for (const EdgePanelSpec* side : kSideSpecs) {
         TickEdgePanel(d, *side);
     }
