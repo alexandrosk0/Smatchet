@@ -590,7 +590,7 @@ PlaneClient::FetchIssuesStreamedImpl(const BatchCallback& onBatch, const CancelC
     {
         std::lock_guard<std::recursive_mutex> lock(planeCacheMutex_);
         for (const auto& kv : localKeyToId) {
-            keyToId_[kv.first] = kv.second;
+            keyToId_[kv.first] = IssueTarget{planeProjectId, kv.second};
         }
     }
 
@@ -629,6 +629,32 @@ PlaneClient::FetchIssuesForKeys(const TrackerConfig& cfg, const std::vector<std:
     std::vector<CachedTicket> outTickets;
     if (issueKeys.empty()) {
         return FetchResult::Ok(std::move(outTickets));
+    }
+
+    // One key is asked for directly: Plane CE ignores the list filter below, so the list would be walked page by
+    // page (and stop at the page cap) for one issue. A 404 falls through to the list, for a server without this
+    // route; the list then reports a missing issue as an empty result.
+    const std::string identifier =
+        issueKeys.size() == 1 ? smatchet::plane::PlaneProjectIdentifierOfKey(issueKeys.front()) : std::string();
+    if (!identifier.empty() && !cfg.PlaneUrl.empty() && !cfg.PlaneWorkspaceSlug.empty() && !cfg.PlaneApiKey.empty()) {
+        const Result<nlohmann::json, TrackerError> item = FetchWorkItemByKey(cfg, issueKeys.front());
+        if (!item && item.error().Kind != TrackerErrorKind::NotFound) {
+            return FetchResult::Err(item.error());
+        }
+        if (item) {
+            std::vector<TrackerUser> users;
+            {
+                std::lock_guard<std::recursive_mutex> lock(planeCacheMutex_);
+                users = cachedUsers_;
+            }
+            outTickets = smatchet::plane::MapPlaneWorkItemsArrayToCachedTickets(
+                nlohmann::json::array({item.value()}), identifier, BuildPlaneUserLookups(users), nullptr);
+            if (outTickets.size() == 1 && outTickets.front().id == issueKeys.front()) {
+                return FetchResult::Ok(std::move(outTickets));
+            }
+            return FetchResult::Err(
+                TrackerErrorParse("Plane's answer for " + issueKeys.front() + " is not that issue."));
+        }
     }
 
     // §B4-v2: server-side narrowing. When every requested key parses to a Plane sequence_id

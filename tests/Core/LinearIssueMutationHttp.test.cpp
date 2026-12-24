@@ -566,3 +566,7 @@ TEST_CASE("Linear ListProjectsTyped — teams on success; a failure keeps its ki
         CHECK(listed.error().IsRetryable());
     }
 }
+
+TEST_CASE("Linear holds one assignee, so an assignee edit needs no re-read") {
+    CHECK_FALSE(LinearClient("", "").ReplacesAllAssignees());
+}

@@ -3,6 +3,9 @@
 // in shape. No HTTP, no PlaneClient instance.
 
 #include "PlaneIssueMappingPure.h"
+#include "Sync/TicketChangeDiffPure.h"
+#include "Ui/BulkFieldEditPure.h"
+#include "Ui/GridFacetChipsPure.h"
 
 #include <doctest/doctest.h>
 
@@ -187,7 +190,7 @@ TEST_CASE("MapPlaneWorkItemJsonToCachedTicket — assignee_details display_name 
     CHECK(GetField(t, "assignee") == "Alice From Details");
 }
 
-TEST_CASE("MapPlaneWorkItemJsonToCachedTicket — current gap: only the first of several assignees is shown") {
+TEST_CASE("MapPlaneWorkItemJsonToCachedTicket — every assignee is shown") {
     nlohmann::json issue;
     issue["id"] = "u";
     issue["sequence_id"] = 1;
@@ -204,7 +207,7 @@ TEST_CASE("MapPlaneWorkItemJsonToCachedTicket — current gap: only the first of
     }
 
     const CachedTicket t = MapPlaneWorkItemJsonToCachedTicket(issue, "P", users);
-    CHECK(GetField(t, "assignee") == "Alice");
+    CHECK(GetField(t, "assignee") == "Alice, Bob");
 }
 
 TEST_CASE("MapPlaneWorkItemJsonToCachedTicket — assignee id passthrough when no details and no lookup hit") {
@@ -577,4 +580,81 @@ TEST_CASE("BuildPlaneSequenceIdInFilter: any unparseable key abandons the whole 
 TEST_CASE("BuildPlaneSequenceIdInFilter: identifiers with internal dashes use the last segment") {
     // rfind('-') isolates the trailing sequence even when the project identifier contains a dash.
     CHECK(BuildPlaneSequenceIdInFilter({"MY-PROJ-42"}) == "42");
+}
+
+TEST_CASE("Plane person names never hold a comma, so a joined list splits back into the same people") {
+    CHECK(smatchet::plane::PlanePersonLabel("Doe, Jane") == "Doe Jane");
+    CHECK(smatchet::plane::PlanePersonLabel("Jane Doe") == "Jane Doe");
+    nlohmann::json issue = {{"id", "u"}, {"sequence_id", 1}};
+    issue["assignees"] =
+        nlohmann::json::array({{{"id", "u1"}, {"display_name", "Doe, Jane"}}, {{"id", "u2"}, {"display_name", "Bob"}}});
+    const CachedTicket t = MapPlaneWorkItemJsonToCachedTicket(issue, "SMT", {});
+    CHECK(GetField(t, "assignee") == "Bob, Doe Jane");
+    const auto ids =
+        smatchet::plane::ResolvePlaneIds({GetField(t, "assignee")}, {{"u1", "Doe Jane"}, {"u2", "Bob"}}, "member");
+    REQUIRE(ids.has_value());
+    CHECK(ids.value() == std::vector<std::string>{"u2", "u1"});
+}
+
+TEST_CASE("ResolvePlaneIds — ids and names in, ids out; nobody is dropped silently") {
+    const std::vector<smatchet::plane::UserDisplayLookup> known = {
+        {"u1", "Alice"}, {"u2", "Alex"}, {"u3", "Alex"}, {"l1", "ui, ux"}};
+    const std::string uuid = "11111111-aaaa-bbbb-cccc-000000000001";
+
+    CHECK(smatchet::plane::ResolvePlaneIds({"Alice", "u1", uuid}, known, "member").value() ==
+          std::vector<std::string>{"u1", uuid});
+    CHECK(smatchet::plane::ResolvePlaneIds({"ui, ux"}, known, "label").value() == std::vector<std::string>{"l1"});
+    CHECK(smatchet::plane::ResolvePlaneIds({""}, known, "member").value().empty());
+    CHECK(smatchet::plane::ResolvePlaneIds({"x, y"}, {}, "member").value() == std::vector<std::string>{"x", "y"});
+    const auto unknown = smatchet::plane::ResolvePlaneIds({"Alice, Zed"}, known, "member");
+    REQUIRE_FALSE(unknown.has_value());
+    CHECK(unknown.error().find("Zed") != std::string::npos);
+    CHECK_FALSE(smatchet::plane::ResolvePlaneIds({"Alex"}, known, "member").has_value()); // two people
+    CHECK_FALSE(smatchet::plane::ResolvePlaneIds({"Alice, Alex"}, known, "member").has_value());
+}
+
+TEST_CASE("Plane priorities and visible keys") {
+    CHECK(smatchet::plane::NormalizePlanePriority(" High ").value() == "high");
+    CHECK(smatchet::plane::NormalizePlanePriority("").value() == "none");
+    CHECK_FALSE(smatchet::plane::NormalizePlanePriority("P1").has_value());
+    CHECK(smatchet::plane::ToPlaneWireFields({{"priority", nullptr}}) == nlohmann::json{{"priority", "none"}});
+    CHECK(smatchet::plane::ToPlaneWireFields(nlohmann::json("text")) == nlohmann::json::object());
+    CHECK(smatchet::plane::PlaneProjectIdentifierOfKey("A-B-12") == "A-B");
+    for (const char* notAKey : {"", "#12", "SMT-", "-12", "SMT-1x", "11111111-aaaa-bbbb-cccc-000000000001"}) {
+        CHECK(smatchet::plane::PlaneProjectIdentifierOfKey(notAKey).empty());
+    }
+}
+
+TEST_CASE("Several assignees in one cell — the change monitor, the filter chips and bulk edit read every person") {
+    nlohmann::json issue = {{"id", "u"}, {"sequence_id", 1}};
+    issue["assignees"] = {"u1", "u2"};
+    const std::vector<UserDisplayLookup> users = {{"u1", "Bob"}, {"u2", "Alice"}, {"u3", "Carol"}};
+    const CachedTicket row = MapPlaneWorkItemJsonToCachedTicket(issue, "P", users);
+    const std::string cell = GetField(row, "assignee");
+    REQUIRE(cell == "Alice, Bob");
+    const std::vector<smatchet::SalientFieldRole> roster = {{"assignee", "Assignee"}};
+
+    issue["assignees"] = {"u2", "u1"};
+    const CachedTicket reordered = MapPlaneWorkItemJsonToCachedTicket(issue, "P", users);
+    CHECK(smatchet::DiffChangedTickets({row}, {reordered}, roster).empty());
+    issue["assignees"] = {"u2", "u1", "u3"};
+    const CachedTicket added = MapPlaneWorkItemJsonToCachedTicket(issue, "P", users);
+    const auto changes = smatchet::DiffChangedTickets({row}, {added}, roster);
+    REQUIRE(changes.size() == 1);
+    CHECK(changes.front().toValue == "Alice, Bob, Carol");
+
+    std::vector<std::string> chipValues;
+    smatchet::gridfacets::AppendCellValues(cell, chipValues);
+    CHECK(chipValues == std::vector<std::string>{"Alice", "Bob"});
+
+    TrackerField assignee;
+    assignee.Id = "assignee";
+    assignee.Family = TrackerFieldFamily::UserMulti;
+    TrackerFieldOption option;
+    option.Id = "u1";
+    option.Value = "Bob";
+    assignee.AllowedValueOptions.push_back(option);
+    CHECK(smatchet::grid::bulk::ClassifyBulkField(assignee) == smatchet::grid::bulk::BulkFieldKind::MultiChoice);
+    CHECK(smatchet::grid::bulk::ComputeValuesForRow(smatchet::grid::bulk::BulkMode::Remove, chipValues, {"Bob"},
+                                                    false) == std::vector<std::string>{"Alice"});
 }

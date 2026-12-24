@@ -190,3 +190,7 @@ TEST_CASE("JiraClient::AddIssueToSprint classifies the POST failure status into 
         CHECK_FALSE(err.IsRetryable());
     }
 }
+
+TEST_CASE("Jira holds one assignee, so an assignee edit needs no re-read") {
+    CHECK_FALSE(JiraClient().ReplacesAllAssignees());
+}

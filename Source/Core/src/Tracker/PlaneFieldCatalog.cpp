@@ -1,6 +1,7 @@
 #include "PlaneClient.h"
 #include "PlaneClient_Internal.h"
 #include "PlaneFieldCatalogPure.h"
+#include "PlaneIssueMappingPure.h"
 
 #include "Json/BoundedJsonParse.h"
 #include "Logger.h"
@@ -131,6 +132,17 @@ TrackerField MakeCoreField(const char* id, const char* name, const char* type, T
     return f;
 }
 
+TrackerField MakePriorityField() {
+    TrackerField f = MakeCoreField("priority", "Priority", "option", TrackerFieldFamily::SelectSingle, false);
+    for (const std::string& priority : smatchet::plane::PlanePriorities()) {
+        TrackerFieldOption option;
+        option.Id = priority;
+        option.Value = priority; // rows store the same spelling
+        f.AllowedValueOptions.push_back(std::move(option));
+    }
+    return f;
+}
+
 // Phase: fetch the `states` list, build the status field's options + the parallel (id, name) cache
 // pairs. Byte-for-byte mirror of the original inline states block. Appends a warning when nothing
 // parsed. Returns neutral id-plus-name pairs rather than the private nested CachedState struct, so
@@ -242,6 +254,7 @@ void FetchPlaneMembers(const std::string& planeApi, const TrackerConfig& cfg, co
             continue;
         if (tu.DisplayName.empty())
             tu.DisplayName = tu.AccountId; // Fallback to ID so it's not empty
+        tu.DisplayName = smatchet::plane::PlanePersonLabel(tu.DisplayName);
 
         outUsers.push_back(tu);
     }
@@ -435,14 +448,14 @@ Result<TrackerFieldCatalogResult, TrackerError> PlaneClient::FetchFieldCatalog(c
     fields.reserve(32);
     fields.push_back(MakeCoreField("summary", "Name", "string", TrackerFieldFamily::Text, false));
     fields.push_back(MakeCoreField("description", "Description", "string", TrackerFieldFamily::Text, false));
-    fields.push_back(MakeCoreField("priority", "Priority", "string", TrackerFieldFamily::Text, false));
+    fields.push_back(MakePriorityField());
 
     // States / cycles / labels phases return neutral (id, name) pairs; widen into the typed nested
     // caches (the private nested Cached structs) here, where those types are in scope.
     std::vector<std::pair<std::string, std::string>> statePairs;
     fields.push_back(FetchPlaneStatesField(planeApi, cfg, planeProjectId, headers, statePairs, warns));
 
-    fields.push_back(MakeCoreField("assignee", "Assignee", "user", TrackerFieldFamily::UserSingle, false));
+    fields.push_back(MakeCoreField("assignee", "Assignee", "user", TrackerFieldFamily::UserMulti, false));
 
     std::vector<std::pair<std::string, std::string>> cyclePairs;
     fields.push_back(FetchPlaneCyclesField(planeApi, cfg, planeProjectId, headers, cyclePairs, warns));
@@ -501,55 +514,12 @@ Result<TrackerFieldCatalogResult, TrackerError> PlaneClient::FetchFieldCatalog(c
 }
 
 Result<std::unordered_map<std::string, bool>, TrackerError>
-PlaneClient::FetchIssueEditMeta(const TrackerConfig& cfg, const std::string& /*issueKeyOrId*/) {
+PlaneClient::FetchIssueEditMeta(const TrackerConfig& /*cfg*/, const std::string& /*issueKeyOrId*/) {
+    // Plane v1 has no per-issue capability endpoint: report the built-in fields BuildFieldPayload can send. The
+    // server still has the last word on each update. Custom fields stay out, so they read as not editable.
     std::unordered_map<std::string, bool> outFieldIdCanEdit;
-    // Plane v1 has no per-issue capability endpoint; report every built-in field the mutation
-    // paths (`BuildCreatePayload`, `BuildUpdatePayload`, `AddIssueToSprint`) can serialize as
-    // editable. Server still gets the final say — a rejected update surfaces through the same
-    // error path as any other mutation failure.
-    for (const char* fieldId :
-         {"summary", "description", "priority", "status", "assignee", "labels", "sprint", "type", "parent"}) {
+    for (const char* fieldId : {"summary", "description", "priority", "status", "assignee", "labels", "sprint"}) {
         outFieldIdCanEdit[fieldId] = true;
-    }
-
-    // §C3 — report custom (work-item property) catalog fields as editable too. C4 made customs
-    // serializable under `properties.<uuid>` (BuildPlaneCustomProperties); without enumerating the
-    // UUIDs here, EditMetaCacheService::CanEditFieldForIssue treated every UUID not in this map as
-    // NON-editable (a loaded map denies unknown keys), so the field editor showed customs read-only
-    // even though the create/update payloads accept them. Enumerate the same custom catalog
-    // FetchFieldCatalog uses and mark each editable. Any resolve/fetch failure is non-fatal: the
-    // built-in map above still returns Ok (customs simply stay unreported, the prior behaviour) so a
-    // config/permission hiccup never regresses built-in editability.
-    const std::string projectKey = ExtractProjectFromQuery(cfg.JqlQuery);
-    if (!cfg.PlaneUrl.empty() && !cfg.PlaneWorkspaceSlug.empty() && !cfg.PlaneApiKey.empty() && !projectKey.empty()) {
-        const std::string planeApi = NormalizePlaneApiBase(cfg.PlaneUrl);
-        cpr::Header headers;
-        for (const auto& kv : BuildPlaneHeaders(cfg)) {
-            headers.insert({kv.first, kv.second});
-        }
-        std::string resolvedProjectId;
-        std::string resolvedProjectIdentifier;
-        std::string resolveError;
-        TrackerError resolveClassified;
-        if (ResolvePlaneProject(planeApi, cfg, projectKey, headers, resolvedProjectId, resolvedProjectIdentifier,
-                                &resolveError, &resolveClassified) &&
-            !resolvedProjectId.empty()) {
-            std::unordered_map<std::string, TrackerField> customs;
-            std::vector<std::string> warns;
-            FetchPlaneCustomFields(planeApi, cfg, resolvedProjectId, headers, customs, warns);
-            for (const auto& kv : customs) {
-                if (!kv.first.empty()) {
-                    outFieldIdCanEdit[kv.first] = true;
-                }
-            }
-            if (!warns.empty()) {
-                LOG_TRACE("PlaneClient::FetchIssueEditMeta: %zu custom-field warning(s) enumerating editables",
-                          warns.size());
-            }
-        } else {
-            LOG_TRACE("PlaneClient::FetchIssueEditMeta: could not resolve project for customs (%s); built-ins only",
-                      resolveError.c_str());
-        }
     }
     return Result<std::unordered_map<std::string, bool>, TrackerError>::Ok(std::move(outFieldIdCanEdit));
 }

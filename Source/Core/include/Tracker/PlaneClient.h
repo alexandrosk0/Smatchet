@@ -69,6 +69,7 @@ class PlaneClient : public ITrackerBackend,
 
     // SMATCHET_DEVIATION(rule=duplication; reason=interface-mandated override-signature symmetry across independent backend clients; owner=tracker-backend; revisit=never)
     TrackerError UpdateIssueFields(const std::string& issueId, const nlohmann::json& fields) override;
+    bool ReplacesAllAssignees() const override { return true; }
 
     Result<nlohmann::json, TrackerError> BuildFieldPayload(const TrackerField& field,
                                                            const std::vector<std::string>& values) override;
@@ -154,7 +155,13 @@ class PlaneClient : public ITrackerBackend,
     std::string planeProjectId_;
     std::string planeProjectIdentifier_;
 
-    std::unordered_map<std::string, std::string> keyToId_;
+    /// Where a work item's own routes live. The project is kept with the id because a key can belong to another
+    /// project than the active one.
+    struct IssueTarget {
+        std::string ProjectId;
+        std::string IssueId;
+    };
+    std::unordered_map<std::string, IssueTarget> keyToId_; // visual key -> target
     mutable std::recursive_mutex planeCacheMutex_;
 
     // Cancel flag for the in-flight FetchUserActivity run (checked inside the discovery
@@ -167,6 +174,38 @@ class PlaneClient : public ITrackerBackend,
     std::shared_ptr<std::atomic<bool>> mutationCancel_;
 
     static std::unordered_map<std::string, std::string> BuildPlaneHeaders(const TrackerConfig& cfg);
+
+    /// GET the one work item named by a visual key, workspace-wide, with assignees / labels / state expanded.
+    Result<nlohmann::json, TrackerError> FetchWorkItemByKey(const TrackerConfig& cfg,
+                                                            const std::string& visualKey) const;
+
+    /// The target of `issueKey` (a visual key or a UUID): from the loaded rows, else looked up by key. A UUID is in
+    /// the active project. Runs inside the sending call, on a worker. A failure keeps its kind and sets
+    /// RequestNotSent, since the write it is for was not sent.
+    Result<IssueTarget, TrackerError> ResolveIssueTarget(const TrackerConfig& cfg, const std::string& issueKey);
+
+    /// Replaces a visual key in `wire["parent"]` with the parent's UUID.
+    TrackerError ResolveParentInPlace(const TrackerConfig& cfg, nlohmann::json& wire);
+
+    /// UpdateIssueFields / CreateIssue / AddIssueToSprint without the Backend Audit entries.
+    TrackerError SendIssueUpdate(const std::string& issueId, const nlohmann::json& fields);
+    Result<std::string, TrackerError> SendIssueCreate(const nlohmann::json& fields);
+    TrackerError SendIssueToCycle(const TrackerConfig& cfg, const std::string& issueKey, const std::string& cycleId);
+
+    /// Polled by the retry loop of a write and of its lookups, so a worker unwinds promptly at shutdown (#1529). Holds
+    /// its own reference to the token, which keeps it alive across a backend swap. Empty when no token is installed.
+    std::function<bool()> CancelCheck() const;
+
+    /// Adds the fields a draft fills in to `payload`; a field it leaves out or blank is not sent.
+    TrackerError AddDraftFields(const IssueDraft& draft, const std::vector<TrackerField>& catalog,
+                                nlohmann::json& payload) const;
+
+    /// The ids behind the names or ids in `values`, checked against the loaded members / labels, or against
+    /// `field`'s options before the first catalog load.
+    Result<std::vector<std::string>> ResolveMemberIds(const TrackerField* field,
+                                                      const std::vector<std::string>& values) const;
+    Result<std::vector<std::string>> ResolveLabelIds(const TrackerField* field,
+                                                     const std::vector<std::string>& values) const;
 
     // Shared body behind FetchIssuesStreamed. `sequenceIdInFilter`, when non-empty, is passed to
     // Plane's work-items list as `sequence_id__in=<csv>` so the server returns only the requested

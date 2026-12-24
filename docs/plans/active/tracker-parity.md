@@ -88,18 +88,20 @@ Other places that assume Jira: catalog fixups run for every tracker but Plane (`
 
 ## Approach
 
-Fix each concrete client first (S1 to S4), then stop the shared code from promising what a tracker cannot do (S5, S6), then bring over the recent features one tracker at a time (S7 to S13). The shared interfaces already fit: most work is implementing existing virtuals, not adding new ones. Five small virtuals are added, each used at once by at least two trackers or needed to stop a wrong refusal or a doomed queue row.
+Fix each concrete client first (S1 to S4), then stop the shared code from promising what a tracker cannot do (S5, S6), then bring over the recent features one tracker at a time (S7 to S13). The shared interfaces already fit: most work is implementing existing virtuals, not adding new ones. Six small virtuals are added, each used at once by at least two trackers or needed to stop a wrong refusal, a doomed queue row or a silent removal of people.
 
 The trade-off: some features stay different on purpose. GitHub gets no attachments and no worklog, and reactions are not presented as votes.
 
 ## Interface contracts
 
-All are C++14, with a default that means "not offered". Approving this plan approves exactly these.
+All are C++14, with a default that means "not offered". Approving this plan approved these, except `ReplacesAllAssignees`, added in S2 (see Deviations).
 
 ```cpp
 // include/ITrackerIssueMutations.h
 /// True when a create must name an issue type.
 virtual bool RequiresIssueType() const { return false; }
+/// True when an issue takes several assignees, so writing `assignee` replaces the whole list. (Added in S2.)
+virtual bool ReplacesAllAssignees() const { return false; }
 
 // include/ITrackerCollaboration.h
 virtual bool SupportsWorklog() const { return false; }
@@ -116,6 +118,7 @@ virtual std::string BuildIssueKeyQuery(const TrackerConfig& cfg, const std::stri
 | Member | Implemented by | Path to its use |
 |---|---|---|
 | `RequiresIssueType` | Jira: true | `IssueCreatePipeline::Run` holds the target client and uses `required.RequiresIssueType && client.RequiresIssueType()`; this alone decides for offline replay, whose issue may belong to a tracker that is not focused. `AppController::GetRequiredFieldSet` reads it from the pane's backend for the row draft and quick create, so the form does not ask for it. |
+| `ReplacesAllAssignees` | Plane: true; GitHub in S3 | `FieldEditPipelineService`: the re-read before an online assignee write, the refusal to queue an edit the replay could not compare, and the sorted display text. Added in S2, after this plan was approved; see Deviations. |
 | `SupportsWorklog` | Jira: true | `CanSend` in `PendingActionQueueService.cpp`, reached from `SubmitOrQueue` and replay |
 | `SupportsWatch` | Jira: true; GitHub and Linear in S9 | Same as above |
 | `BuildQueryBrowseUrl` | Jira, GitHub | A new `AppController` accessor replaces the static `BuildJqlSearchUrl`; read by the views dashboard |
@@ -295,6 +298,7 @@ Slices are grouped so that each PR is pushed once; every slice still gets its ow
 Commits:
 
 - **S1** (#2882): characterization tests, then the create fix for GitHub and Linear.
+- **S2** (#2883): Plane shows and writes every assignee, sends the names its API has, and finds an issue by key.
 
 ## Deviations from plan
 
@@ -302,6 +306,18 @@ Commits:
 - **S1**: loading Linear's field list with a team key now reports why the team lookup failed (refused, unreadable, unknown key) instead of "no Linear team configured".
 - **S1**: a GitHub milestone lookup refused with a throttling 403 now counts as rate limiting, not a login failure, for edits as well as creates.
 - **S1**: the UI test that creates a row on the second-tracker pane is deferred to `docs/self-improvement/categories/test/2026-12-24-second-tracker-pane-create-ui-test.md`; it needs the Windows UI-test build. The sanitizer run covers the tracker HTTP tests on Linux; the full sanitizer builds are left to CI.
+- **S2**: the check before an assignee write also lets an edit through when people were only added since and the edit keeps them all. A second tick made while the first is still being sent looks like that; the planned rule would have refused it. Unticking in that window is still refused, with the current names.
+- **S2**: the check asks the tracker (`ReplacesAllAssignees()`), not the field's family: a field list saved by the previous version still calls Plane's assignee a single person until a live refresh succeeds (after 12 hours by default, configurable up to 30 days). This is a sixth interface member, beyond the five approved with the plan; it went in under autonomous mode after an `architect` pass. Rejected without it: refusing every assignee edit until the refresh (blocks normal edits after an upgrade); comparing the tracker's name in shared code (the pattern S1 removed for D1, and the cause of D9); reading the payload's shape (Plane would have to queue a list, which the conflict dialog cannot show).
+- **S2**: files beyond the list: `Source/Core/include/ITrackerIssueMutations.h`, `tests/support/FakeTrackerClient.h` and the Jira and Linear mutation tests (the default stays off) for that member, `Source/Core/src/Tracker/PlaneFieldCatalogPure.cpp` for read-only custom fields.
+- **For S3**: turn `ReplacesAllAssignees()` on for GitHub in the same commit as both readers (REST and GraphQL), with names sorted; send `assignee` as joined text so the conflict dialog can show it; ignore letter case in logins; decide the value for `GitHubFixtureBackend`.
+- **S2**: an assignee edit with no starting value is not queued offline, because the replay would have nothing to compare. An issue assigned to a name that two people share is refused.
+- **S2**: a payload keeps `assignee` as one comma-joined id text and is translated to `assignees` when sent, because the offline conflict dialog reads the value under the field's own id. Rows queued by older versions take the same path.
+- **S2**: the deletion probe does not look up an unknown key. Its 404 would also come from a server without the lookup route, and "deleted" erases the cached row; "still exists" is what the probe already answered.
+- **S2**: assignee names are stored sorted and with commas replaced by spaces, so neither a different order nor a comma in a name reads as a change.
+- **S2**: a create that names no priority no longer sends "medium"; Plane applies its own default. An issue type without a Plane id is left out, with a log line. Two people or labels with the same name are refused with a request for the id.
+- **S2**: the first sync cannot raise a change notice. Only the monitor's probe compares rows; its first tick only sets the starting point, and it is skipped while a sync runs. A probe that runs before the first sync succeeds can still report an issue that someone changed in that window with the old one-name text as its starting value.
+- **S2**: `PlaneCustomPropertyPure` has no caller now that custom fields are read-only. It stays, with its tests, for the slice that writes them.
+- **S2**: taking an issue out of its cycle is refused, as before; it needs Plane's removal route.
 - **Known limit, for S7**: a milestone title of 1 to 9 digits ("2024") is read as a milestone number, on create as on edit.
 - **Grouping**: PR A and PR B replace the planned one PR per slice, to use fewer CI runs.
 
