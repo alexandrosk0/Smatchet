@@ -115,7 +115,7 @@ void MaybeStartExecutableCheck(const AnnotatePrefsHost& host, ExecutableCheckRow
             } catch (const std::exception& e) {
                 check.Message = std::string("Could not check: ") + e.what();
             }
-            threading->PostToMainThread([rowPtr, check]() {
+            threading->PostCompletionToMainThread([rowPtr, check]() {
                 // One check per row at a time, so this is the answer the row is waiting for; a value saved
                 // meanwhile differs from checkedValue, which starts the next check.
                 rowPtr->inFlight = false;

@@ -276,7 +276,7 @@ static void DrawAppUpdateModal(AppController& app, UiDrawSession& d) {
                 const VoidResult r = app.DownloadAndLaunchInstallerUpdate(downloadUrl, assetName, cancelFlag);
                 const bool ok = r.has_value();
                 std::string err = ok ? std::string{} : r.error();
-                app.PostToMainThread([ok, err]() {
+                app.PostCompletionToMainThread([ok, err]() {
                     g_ui.installerDownloadInFlight = false;
                     g_ui.installerDownloadCancel.reset();
                     if (ok) {

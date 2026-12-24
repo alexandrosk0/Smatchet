@@ -234,7 +234,7 @@ void LaunchContextPrefill(AppController& app, UiDrawSession& d) {
                 LOG_WARN("QuickCreateIssueUi: host context snapshot rejected: %s", parseErr.c_str());
             }
         }
-        app.PostToMainThread([&d, text]() {
+        app.PostCompletionToMainThread([&d, text]() {
             if (!d.quickCreateDescUserEdited && !text->empty()) {
                 AssignBuf(d.quickCreateDescBuf, kQcDescBufCap, *text);
             }

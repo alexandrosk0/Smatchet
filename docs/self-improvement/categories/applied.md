@@ -1811,6 +1811,16 @@ Found by the SQ-5 code review (cache-hardening plan, `docs/plans/cache-hardening
 
 Status: applied (2026-12-22; was: open)
 
+- 2026-08-09 · code-review (PR #1993 CodeRabbit deferrals) · [debt] · P3 — Preferences render path takes the command-registry lock per keybinding-row label (`prefs-render-command-registry-snapshot`)
+  Details: CodeRabbit flagged (then withdrew as pre-existing) the render-thread `std::mutex` acquisitions in the Preferences keybindings surface: `CommandLabel` → `CommandRegistry::FindLocked` runs under the registry lock once per visible row per frame in `DrawKeybindingsSectionBody` (`SmatchetPreferencesUi_Keybindings.cpp`), and the query scan `AnyKeybindingRowMatchesQuery` uses the same path (PR #1993 reduced that scan from every-frame-while-searching to edges only, but did not remove the lock). The `.coderabbit.yaml` path instruction says `Smatchet*Ui*` render paths must not perform synchronous mutex locks; today's acquisitions are brief and uncontended in practice, so this is debt, not a defect.
+  Concrete next action: give `CommandRegistry` an immutable snapshot handle (e.g. `std::shared_ptr<const std::vector<Command>>` swapped on `Register`, or a revision-checked cached copy owned by the UI session) and route `CommandLabel` + `AnyKeybindingRowMatchesQuery` through it; drop the per-row `FindLocked`. ~2 h incl. a doctest that a concurrent `Register` during a scan neither blocks nor invalidates the snapshot.
+  Re-scoped 2026-10-04 (backlog-sweep-2026-10): the premise changed: FindLocked took NO lock, so the UI-thread lookups raced Register calls that debug.lua_eval / debug.lua_log_test can issue from an MCP or automation worker (TSan: 10 reports before, 0 after). FindLocked now takes the registry lock (backlog-sweep PR #2296). What remains is this entry's original cost concern — one uncontended lock per visible keybinding row per frame, in SmatchetPreferencesUi_Keybindings.cpp (a visual-glob file), whose :39-40 comment about a concurrent Register invalidating the pointer is now outdated.
+  Resolution: `CommandRegistry::Revision()` changes on every Register and is read without the lock;
+  `CommandLabelCache` keyed on it serves `CommandLabel`, so the table and the settings search take the registry lock
+  once per command id instead of once per row per frame. The outdated comment is gone. Covered in
+  `tests/Core/CommandRegistryConcurrency.test.cpp` (TSan subset).
+  Status: applied (2026-12-22; was: open)
+  Last-reviewed: 2026-12-22
 - 2026-12-22 · issue-2734-review · [debt] · P3 — An off-UI-thread write target can pair one client with another site's key, and a rebuilt client has no shutdown cancel token
 
 Details:
