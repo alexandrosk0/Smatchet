@@ -1101,6 +1101,19 @@ smatchet::ai::OutboundConsentInputs MeasureOutboundConsentInputs(AppController& 
     return in;
 }
 
+// Empties the message box after a send. While the box has the caret (a dictated message is sent that way), or on
+// the frame after it lost it, ImGui writes its own copy of the text back over the buffer: that copy goes too.
+void EmptyMessageBox() {
+    std::memset(s_inputCharBuf.data(), 0, s_inputCharBuf.size());
+    if (ImGuiInputTextState* const live = ImGui::GetInputTextState(s_inputItemId)) {
+        live->ReloadUserBufAndMoveToEnd();
+    }
+    ImGuiInputTextDeactivatedState& lastEdit = ImGui::GetCurrentContext()->InputTextDeactivatedState;
+    if (lastEdit.ID == s_inputItemId) {
+        lastEdit.ClearFreeMemory();
+    }
+}
+
 // Dispatch a chat turn — snapshot the input + context, call Submit, and on a
 // successful ack append the user message to history + arm autoscroll. Extracted
 // verbatim from the former dispatchSend lambda in DrawInputAndButtons.
@@ -1181,7 +1194,7 @@ void DispatchAiSend(AppController& app, UiDrawSession& d, const ViewDefinition* 
         smatchet::ai::chat_persist::EnqueueAppendAndTrim(std::move(persistCopy), newIdx, d.cfg.AssistantHistoryMaxRows);
     }
     d.assistantInputBuf.clear();
-    std::memset(s_inputCharBuf.data(), 0, s_inputCharBuf.size());
+    EmptyMessageBox();
     smatchet::drafts::Erase(kAssistantDraftSurface, std::string()); // sent: no unsent prompt to keep
     // NOTE — the `ctrl->Submit(...)` call was hoisted to the top of
     // `DispatchAiSend` (above) so the success/failure ack gates the

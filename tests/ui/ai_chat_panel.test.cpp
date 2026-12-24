@@ -23,6 +23,8 @@
 #include "AiTypes.h"
 #include "AppController.h"
 #include "Commands/Scenarios/UiTestScenario.h"
+#include "ConfigManager.h"
+#include "DictationInsertionRouter.h"
 #include "IconsFontAwesome6.h"         // ICON_FA_TRASH — mirrors the production header-button label
 #include "SmatchetChatPersistWorker.h" // chat_persist::EnqueueAppendAndTrim / Enqueue(ClearAll)
 #include "SmatchetImGuiFonts.h"        // SmatchetAreFaIconsLoaded
@@ -874,6 +876,65 @@ void RegisterOverlongPasteWarnsOnce(ImGuiTestEngine* engine) {
     };
 }
 
+#if defined(SMATCHET_WITH_WHISPER) // the router is a no-op stub without Whisper
+
+// A hands-free message leaves the box empty although the caret is in it (GitHub Issue #3229). The provider is a local
+// one on a closed port, so nothing leaves the machine and the turn ends with an error.
+void RegisterAutoSendEmptiesTheBox(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "AutoSend_EmptiesTheBoxUnderTheCaret");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        if (!app->HasAiAssistantController()) {
+            ctx->LogInfo("SKIP: no AI assistant controller");
+            return;
+        }
+        const TrackerConfig savedDisk = ConfigManager::Load();
+        TrackerConfig local = savedDisk;
+        local.AiProviderKind = 3; // native Ollama
+        local.AiOllamaBaseUrl = "http://127.0.0.1:9";
+        ConfigManager::Save(local);
+        // The panel's own copy as well: a save of it would put the old provider back on disk.
+        const int savedKind = g_ui.cfg.AiProviderKind;
+        const std::string savedUrl = g_ui.cfg.AiOllamaBaseUrl;
+        g_ui.cfg.AiProviderKind = local.AiProviderKind;
+        g_ui.cfg.AiOllamaBaseUrl = local.AiOllamaBaseUrl;
+        const bool savedConsent = g_ui.cfg.AssistantOutboundConsentShown;
+        g_ui.cfg.AssistantOutboundConsentShown = true;
+
+        MessageBoxCaseState saved;
+        const bool ready = StartMessageBoxCase(ctx, saved);
+        IM_CHECK_NO_RET(ready);
+        if (ready) {
+            IM_CHECK_NO_RET(TypeIntoMessageBox(ctx, "hands free works."));
+            g_dictationRouter.TriggerAiAssistantSend(); // what the plugin does after such a dictation
+            const bool sent = YieldUntil(
+                ctx,
+                [] {
+                    const std::vector<AiMessage>& h = g_ui.assistantHistory;
+                    return std::any_of(h.begin(), h.end(),
+                                       [](const AiMessage& m) { return m.Content == "hands free works."; });
+                },
+                60);
+            IM_CHECK_NO_RET(sent);
+            ctx->Yield(5);
+            IM_CHECK_STR_EQ_NO_RET(g_ui.assistantInputBuf.c_str(), "");
+            IM_CHECK_NO_RET(TypeIntoMessageBox(ctx, "next")); // and only the new text is in it
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.assistantInFlight; }, 1200));
+        }
+        g_ui.assistantLastError.clear();
+        g_ui.cfg.AssistantOutboundConsentShown = savedConsent;
+        g_ui.cfg.AiProviderKind = savedKind;
+        g_ui.cfg.AiOllamaBaseUrl = savedUrl;
+        ConfigManager::Save(savedDisk);
+        FinishMessageBoxCase(ctx, saved, ready);
+    };
+}
+#endif // SMATCHET_WITH_WHISPER
+
 #endif // SMATCHET_WITH_AI
 
 } // namespace
@@ -894,6 +955,9 @@ extern "C" void SmatchetRegisterAiChatPanelTests(ImGuiTestEngine* engine) {
     RegisterEscWhileReplyingStopsItKeepsCaret(engine);
     RegisterEscIdleNoCaretNoOp(engine);
     RegisterOverlongPasteWarnsOnce(engine);
+#if defined(SMATCHET_WITH_WHISPER)
+    RegisterAutoSendEmptiesTheBox(engine);
+#endif
 #endif
 }
 
