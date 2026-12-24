@@ -6,6 +6,7 @@
 #include "Views.h"
 #include "ViewColumnsPure.h"
 #include "ConfigManager.h"
+#include "ConfigSaveWorker.h"
 #include "Config/KeybindingsConfig.h" // BoundHotkeyDisplay
 #include "DataFreshnessCue.h"
 #include "JiraBackendInstancesPure.h"
