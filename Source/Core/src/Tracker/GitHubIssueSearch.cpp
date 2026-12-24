@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <utility>
 #include <vector>
@@ -36,6 +37,11 @@ namespace {
 // The page cap (limits::Get().GitHubSearchMaxPages) is clamped to 10 pages = 1000 items, the
 // GitHub REST search API hard limit. Surface a Warning when reached.
 constexpr int kGitHubPerPage = smatchet::search_guards::kPageSize;
+
+// Most results GitHub serves for one search, whatever the number of matches.
+constexpr std::size_t kGitHubSearchWindow = 1000;
+
+constexpr long kHttpConflict = 409;
 
 const char* const kPatMissingError =
     "GitHub PAT not configured (set Preferences > Tracker > Backend & credentials > Personal Access Token)";
@@ -178,6 +184,8 @@ struct GraphQlPageParse {
     bool Fatal = false;
     std::string Error;
     std::vector<CachedTicket> Tickets;
+    std::size_t NodeCount = 0;    // nodes served, before the mapper drops any
+    std::int64_t MatchCount = -1; // issueCount: every match, served or not; -1 when absent
     bool HasNext = false;
     std::string EndCursor;
 };
@@ -221,6 +229,11 @@ GraphQlPageParse ParseGraphQlSearchPage(const std::string& responseText, const s
     }
 
     out.Tickets = MapGraphQlNodesToTickets(nodes, owner, repo, includePullRequests);
+    out.NodeCount = nodes.size();
+    const auto matchIt = search.find("issueCount");
+    if (matchIt != search.end() && matchIt->is_number_integer()) {
+        out.MatchCount = matchIt->get<std::int64_t>();
+    }
 
     const nlohmann::json& pageInfo = search.value("pageInfo", nlohmann::json::object());
     {
@@ -238,6 +251,17 @@ GraphQlPageParse ParseGraphQlSearchPage(const std::string& responseText, const s
     return out;
 }
 
+// Put a rejected response on the caller's fetch-error out-params, the message and its classified twin alike.
+void ReportFetchHttpFailure(long statusCode, const std::string& detail, std::string* outFetchError,
+                            TrackerError* outFetchErrorStructured) {
+    if (outFetchError) {
+        *outFetchError = detail;
+    }
+    if (outFetchErrorStructured) {
+        *outFetchErrorStructured = ClassifyRejectedHttpStatus(statusCode, detail);
+    }
+}
+
 // Surface a fatal page-parse failure on the caller's out-params (split out of RunGraphQlIssueSearch to keep
 // that loop under the function-size cap).
 void ReportGraphQlParseFailure(const std::string& error, int page, std::string* outFetchError,
@@ -252,6 +276,16 @@ void ReportGraphQlParseFailure(const std::string& error, int page, std::string* 
     if (outFatal) {
         *outFatal = true;
     }
+}
+
+// True when the walk ended on the server's word (hasNextPage=false) although more rows match (#3315). GitHub
+// serves at most 1000 results for one search and then reports no further page; only issueCount says that
+// more match. Without a count, a walk that filled the whole window is not taken for a complete one.
+bool SearchWindowCutShort(std::size_t nodesServed, std::int64_t matchCount) {
+    if (matchCount < 0) {
+        return nodesServed >= kGitHubSearchWindow;
+    }
+    return static_cast<std::uint64_t>(matchCount) > nodesServed;
 }
 
 // github-commit-tracker-rows — run the GraphQL issue/PR search loop. Appends
@@ -271,6 +305,7 @@ bool RunGraphQlIssueSearch(const std::string& endpoint, const cpr::Header& heade
     bool reachedShortPage = false;
     std::string cursor;           // empty → page 1; subsequent pages use endCursor.
     size_t totalFetchedBytes = 0; // cumulative response size guard
+    std::size_t nodesServed = 0;
     const int kGitHubMaxPages = smatchet::search_guards::GitHubMaxPages();
     const size_t kGitHubMaxTotalFetchBytes = smatchet::search_guards::GitHubMaxTotalFetchBytes();
     const size_t kGitHubMaxResultCount = smatchet::search_guards::GitHubMaxResultCount();
@@ -289,18 +324,10 @@ bool RunGraphQlIssueSearch(const std::string& endpoint, const cpr::Header& heade
 
         if (resp.status_code != 200) {
             const std::string msg = ExtractGitHubErrorMessage(static_cast<int>(resp.status_code), resp.text);
-            if (outFetchError) {
-                *outFetchError =
-                    std::string("GitHub fetch error (HTTP ") + std::to_string(resp.status_code) + "): " + msg;
-            }
-            if (outFetchErrorStructured) {
-                // 2xx-other would map to Ok() in FromHttpStatus (FIX-1 precedent) — wrap Unknown.
-                const std::string detail =
-                    std::string("GitHub fetch error (HTTP ") + std::to_string(resp.status_code) + "): " + msg;
-                *outFetchErrorStructured = (resp.status_code >= 200 && resp.status_code < 300)
-                                               ? TrackerErrorUnknown(detail, static_cast<int>(resp.status_code))
-                                               : TrackerErrorFromHttpStatus(static_cast<int>(resp.status_code), detail);
-            }
+            ReportFetchHttpFailure(resp.status_code,
+                                   std::string("GitHub fetch error (HTTP ") + std::to_string(resp.status_code) +
+                                       "): " + msg,
+                                   outFetchError, outFetchErrorStructured);
             LOG_ERROR("GitHubIssueSearch::RunGraphQlIssueSearch GraphQL HTTP %ld on page %d: %s", resp.status_code,
                       page, msg.c_str());
             if (outFatal) {
@@ -342,8 +369,17 @@ bool RunGraphQlIssueSearch(const std::string& endpoint, const cpr::Header& heade
             isLastPage = true;
             stopLoop = true;
         }
+        nodesServed += parse.NodeCount;
         if (!hasNext) {
-            reachedShortPage = true;
+            reachedShortPage = !SearchWindowCutShort(nodesServed, parse.MatchCount);
+            if (!reachedShortPage) {
+                AppendOutWarning(outWarning,
+                                 "GitHub search returned " + std::to_string(nodesServed) + " of " +
+                                     (parse.MatchCount < 0 ? std::string("more") : std::to_string(parse.MatchCount)) +
+                                     " matches; further results not fetched. Narrow your view JQL to fit.");
+                LOG_WARN("GitHubIssueSearch::RunGraphQlIssueSearch: search window ended at %zu of %lld matches",
+                         nodesServed, static_cast<long long>(parse.MatchCount));
+            }
             isLastPage = true;
             stopLoop = true;
         } else if (page == kGitHubMaxPages) {
@@ -380,13 +416,15 @@ bool RunGraphQlIssueSearch(const std::string& endpoint, const cpr::Header& heade
 
 // github-commit-tracker-rows — fetch the most-recent page (≤100) of commits for
 // the configured repo via REST `/repos/{o}/{r}/commits`. Appends mapped commit
-// rows to `accum` + emits a single page via `emitPage`. Commit-fetch failure is
-// non-fatal: it appends a warning and returns false (fullSync not completed) so
-// the caller propagates FullSyncCompleted=false and cached rows aren't pruned.
+// rows to `accum` + emits a single page via `emitPage`. A failure returns false
+// (fullSync not completed), so the caller propagates FullSyncCompleted=false and
+// cached rows aren't pruned. `isOnlySource` says how a failure is reported: after
+// a completed issue search it is a warning, but when commits are the whole view
+// nothing was fetched, so it is the fetch error (#3310).
 bool RunCommitFetch(const std::string& baseUrl, const cpr::Header& headers, const std::string& owner,
-                    const std::string& repo, bool isFinalSource, std::vector<CachedTicket>& accum,
+                    const std::string& repo, bool isFinalSource, bool isOnlySource, std::vector<CachedTicket>& accum,
                     const std::function<void(const std::vector<CachedTicket>&, bool)>& emitPage,
-                    std::string* outWarning) {
+                    std::string* outFetchError, std::string* outWarning, TrackerError* outFetchErrorStructured) {
     const std::string url = baseUrl + BuildCommitListUrlSuffix(owner, repo, kGitHubPerPage);
     const limits::LimitsConfig lim = limits::Get();
     const cpr::Response resp =
@@ -395,9 +433,14 @@ bool RunCommitFetch(const std::string& baseUrl, const cpr::Header& headers, cons
 
     if (resp.status_code != 200) {
         const std::string msg = ExtractGitHubErrorMessage(static_cast<int>(resp.status_code), resp.text);
-        AppendOutWarning(outWarning, std::string("GitHub commit fetch failed (HTTP ") +
-                                         std::to_string(resp.status_code) + "): " + msg +
-                                         " — cached commit rows preserved.");
+        const std::string detail =
+            std::string("GitHub commit fetch failed (HTTP ") + std::to_string(resp.status_code) + "): " + msg;
+        // 409 is GitHub's answer for a repository without commits: the server was reached and nothing is wrong.
+        if (isOnlySource && resp.status_code != kHttpConflict) {
+            ReportFetchHttpFailure(resp.status_code, detail, outFetchError, outFetchErrorStructured);
+        } else {
+            AppendOutWarning(outWarning, detail + " — cached commit rows preserved.");
+        }
         LOG_ERROR("GitHubIssueSearch::RunCommitFetch HTTP %ld: %s", resp.status_code, msg.c_str());
         const std::vector<CachedTicket> empty;
         emitPage(empty, isFinalSource);
@@ -407,7 +450,17 @@ bool RunCommitFetch(const std::string& baseUrl, const cpr::Header& headers, cons
     // Bounded parse of the untrusted HTTP body (discarded on failure) — audit: unbounded-recursion-DoS.
     nlohmann::json parsed = smatchet::json_safe::ParseBoundedOrDiscarded(resp.text);
     if (parsed.is_discarded() || !parsed.is_array()) {
-        AppendOutWarning(outWarning, "GitHub commit fetch returned invalid JSON — cached commit rows preserved.");
+        const std::string detail = "GitHub commit fetch returned invalid JSON";
+        if (isOnlySource) {
+            if (outFetchError) {
+                *outFetchError = detail;
+            }
+            if (outFetchErrorStructured) {
+                *outFetchErrorStructured = TrackerErrorParse(detail);
+            }
+        } else {
+            AppendOutWarning(outWarning, detail + " — cached commit rows preserved.");
+        }
         LOG_ERROR("GitHubIssueSearch::RunCommitFetch invalid JSON / not an array");
         const std::vector<CachedTicket> empty;
         emitPage(empty, isFinalSource);
@@ -460,6 +513,9 @@ struct GitHubFetchSetup {
     std::string keyFilter;
 };
 
+// True when `query` already carries the `is:issue` term, as its own space-separated word.
+bool HasIssueQualifier(const std::string& query) { return (" " + query + " ").find(" is:issue ") != std::string::npos; }
+
 // Translate JQL once and build the GraphQL query + run flags. Warnings are
 // non-fatal and appended to `outWarning`; a translation failure sets
 // `outFetchError` and returns `fatal = true`.
@@ -501,6 +557,11 @@ GitHubFetchSetup BuildGitHubFetchSetup(const std::string& owner, const std::stri
     std::string graphQlQuery = translated.Query.empty() ? plan.effectiveQuery : translated.Query;
     if (graphQlQuery.empty()) {
         graphQlQuery = "is:issue is:open";
+    }
+    // Pull requests are dropped below when the view does not ask for them, but they would still use up the
+    // 1000-result window (#3315).
+    if (!plan.includePullRequests && plan.includeIssuesOrPullRequests && !HasIssueQualifier(graphQlQuery)) {
+        graphQlQuery += " is:issue";
     }
     // Append the change-monitor's native `updated:>=<ISO>` window (or any caller qualifier) to the
     // already-translated query so GitHub applies it server-side — idle change probes come back
@@ -636,7 +697,8 @@ FetchIssuesViaRestApi(const std::string& baseUrl, const std::string& pat, const 
 
     if (willRunCommits) {
         commitsFullSync =
-            RunCommitFetch(baseUrl, headers, owner, repo, /*isFinalSource=*/true, results, emit, outWarning);
+            RunCommitFetch(baseUrl, headers, owner, repo, /*isFinalSource=*/true, /*isOnlySource=*/!willRunIssues,
+                           results, emit, outFetchError, outWarning, outFetchErrorStructured);
     }
 
     // Safety net — if neither source emitted a terminal page (e.g. a
