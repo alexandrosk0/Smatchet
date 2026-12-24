@@ -51,10 +51,8 @@ struct GridRectSelection {
 
     /// Selects again the rows whose issue id is in KeepIssueIds. `idAt(row)` returns the id (const std::string&)
     /// shown at sort-order row `row`, for rows 0..rowCount-1. Stamps `sortSignature` so the selection counts as
-    /// valid for the current order. Returns the number of rows selected; none found drops KeepIssueIds, unless
-    /// `rowsAreCurrent` is false (the shown rows are about to be replaced, see Remap).
-    template <class IdAt>
-    int RestoreKeptRows(int rowCount, IdAt idAt, std::uint64_t sortSignature, bool rowsAreCurrent = true) {
+    /// valid for the current order. Returns the number of rows selected; none found drops KeepIssueIds.
+    template <class IdAt> int RestoreKeptRows(int rowCount, IdAt idAt, std::uint64_t sortSignature) {
         Rows.clear();
         for (int row = 0; row < rowCount; ++row) {
             if (KeepIssueIds.find(idAt(row)) != KeepIssueIds.end()) {
@@ -64,7 +62,7 @@ struct GridRectSelection {
         KeepRows = Rows;
         PrimaryRow = Rows.empty() ? -1 : *Rows.begin();
         SortSignature = sortSignature;
-        if (Rows.empty() && rowsAreCurrent) {
+        if (Rows.empty()) {
             KeepIssueIds.clear();
         }
         return static_cast<int>(Rows.size());
@@ -154,9 +152,8 @@ struct GridRectSelection {
     /// Re-expresses the selection and the range in a new order (a sort, a sync, a landed edit, a shrunk row set).
     /// Rows come back from KeepIssueIds, the range from RangeIssueIds / RangeFieldIds; whatever is no longer shown
     /// drops out. Stamps `sortSignature`. With `rowsAreCurrent` false the shown rows still describe older tickets (a
-    /// sync streams, and the projection waits), so a member that is not shown is kept for the next call; a
-    /// cell range of which nothing is shown still ends. An in-flight row drag ends (its indices describe the old
-    /// order).
+    /// sync streams, and the projection waits), so a member that is not shown is kept for the next call, as long
+    /// as another one is shown. An in-flight row drag ends (its indices describe the old order).
     template <class IdAt, class FieldAt>
     void Remap(int rowCount, IdAt idAt, int colCount, FieldAt fieldAt, std::uint64_t sortSignature,
                bool rowsAreCurrent = true) {
@@ -166,7 +163,7 @@ struct GridRectSelection {
             DragStartRow = -1;
             DragBaseRows.clear();
         }
-        RestoreKeptRows(rowCount, idAt, sortSignature, rowsAreCurrent);
+        RestoreKeptRows(rowCount, idAt, sortSignature);
         if (rowsAreCurrent) {
             ForgetHiddenRows(idAt);
         }

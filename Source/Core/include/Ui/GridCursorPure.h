@@ -187,7 +187,7 @@ constexpr std::size_t kMaxPasteBytes = 16u * 1024u * 1024u;
 struct PastePlan {
     std::vector<PasteCell> Cells;
     bool TooLarge = false; ///< past kMaxPasteBytes: nothing is planned
-    int Dropped = 0; ///< pasted values that fell outside the grid or past kMaxPasteCells
+    int Dropped = 0;       ///< pasted values that fell outside the grid or past kMaxPasteCells
 };
 
 namespace detail {
