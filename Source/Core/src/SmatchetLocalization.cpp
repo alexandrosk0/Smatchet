@@ -2275,7 +2275,7 @@ const TranslationEntry kEntries[] = {
     {"offline.conflict.hint.other", "Enter one of this field's own values.",
      u8"Saisissez l'une des valeurs propres à ce champ."},
     {"offline.conflict.mine_unknown", "This value cannot be shown. Use Mine sends it as queued.",
-     u8"Cette valeur ne peut pas être affichée. Use Mine l'envoie telle quelle."},
+     u8"Cette valeur ne peut pas être affichée. Le bouton Utiliser le mien l'envoie telle quelle."},
     {"offline.conflict.type_or_pick", "Type a value, or pick a side.",
      u8"Saisissez une valeur ou choisissez une version."},
     {"offline.conflict.kept_edit", "The edit is still waiting and your resolution is still here.",
