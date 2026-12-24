@@ -395,7 +395,9 @@ std::string SerializeTickets(const std::vector<CachedTicket>& tickets, const std
             }
             arr.push_back(std::move(obj));
         }
-        return arr.dump(2);
+        // A cached value can hold invalid UTF-8 (older versions cut history values inside a character), and a strict
+        // dump throws on it, inside the export window's draw.
+        return arr.dump(2, ' ', false, nlohmann::json::error_handler_t::replace);
     }
 
     const char delim = (fmt == Format::Tsv) ? '\t' : ',';

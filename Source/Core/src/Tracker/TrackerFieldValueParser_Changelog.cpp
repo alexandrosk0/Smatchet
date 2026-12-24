@@ -1,5 +1,6 @@
 // Companion TU of TrackerFieldValueParser.cpp (god-file-splits convention): same public header, no API change.
 // Jira changelog history formatting.
+#include "StringUtil.h"
 #include "TrackerFieldValueParser.h"
 #include "TrackerFieldValueParser_detail.h"
 #include "TrackerFieldValueUtils.h"
@@ -130,14 +131,8 @@ void ParseChangelogHistory(const nlohmann::json& history, size_t maxEntries, siz
             toValue = FormatChangelogTimeValue(toValue);
         }
 
-        if (fromValue.size() > maxValueLength) {
-            fromValue.resize(maxValueLength);
-            fromValue += "...";
-        }
-        if (toValue.size() > maxValueLength) {
-            toValue.resize(maxValueLength);
-            toValue += "...";
-        }
+        fromValue = TruncateUtf8WithEllipsis(fromValue, maxValueLength);
+        toValue = TruncateUtf8WithEllipsis(toValue, maxValueLength);
 
         if (entryCount > 0) {
             formatted << "\n";
@@ -178,10 +173,5 @@ std::string ParseChangelog(const nlohmann::json& histories) {
         return formatted.str();
     }
 
-    std::string raw = histories.dump();
-    if (raw.size() > kMaxRawChangelogChars) {
-        raw.resize(kMaxRawChangelogChars);
-        raw += "...";
-    }
-    return raw;
+    return TruncateUtf8WithEllipsis(histories.dump(), kMaxRawChangelogChars);
 }

@@ -459,3 +459,12 @@ TEST_CASE("ParseDrafts: well-formed JSON import still parses under the bounded c
     CHECK(r.Error.empty());
     REQUIRE(r.Rows.size() == 1);
 }
+
+// #2890: rows cached before the history cut was fixed still hold half a character.
+TEST_CASE("SerializeTickets JSON: invalid UTF-8 in a cached value is replaced, not thrown") {
+    CachedTicket ticket;
+    ticket.id = "PROJ-1";
+    ticket.fieldValues["history"] = "cut \xC3...";
+    const std::string out = SerializeTickets({ticket}, {"history"}, Format::Json);
+    CHECK(out.find("cut \xEF\xBF\xBD...") != std::string::npos);
+}
