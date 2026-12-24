@@ -701,6 +701,76 @@ void RegisterWorklogCtrlEnterFromDescription(ImGuiTestEngine* engine) {
     };
 }
 
+// #2981: a Time remaining that was typed and never confirmed with Enter is what Save sends.
+void RegisterWorklogTypedRemainingIsSent(ImGuiTestEngine* engine) {
+    ImGuiTest* t = RegisterWorklogDialogTest(engine, "WorklogDialog_TypedTimeRemaining_SentWithoutEnter");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!OpenWorklogDialogForTest(ctx)) {
+            return;
+        }
+        IM_CHECK_NO_RET(WaitForCaretInTimeSpent(ctx));
+        ctx->KeyChars("1h");
+        ImGuiWindow* dialog = WorklogDialogOnTop();
+        IM_CHECK_NO_RET(dialog != nullptr);
+        if (dialog != nullptr) {
+            ctx->SetRef(dialog->ID);
+            ctx->ItemClick("##WorklogDesc"); // closes the suggestions that opened under Time spent
+            ctx->Yield(2);
+            ctx->ItemClick("##WorklogTimeRemaining/##duration_input");
+            ctx->Yield(2);
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+            ctx->KeyChars("2h");
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(GetWorklogDialogSnapshotForTests().TimeRemainingManuallyEdited);
+            ctx->ItemClick("Save");
+            IM_CHECK_NO_RET(WorklogYieldUntil(ctx, 300, []() { return !GetWorklogDialogSnapshotForTests().Active; }));
+            const std::vector<RecordingWorklogMutations::Call> calls = g_worklogMutations.Calls();
+            IM_CHECK_NO_RET(calls.size() == 1);
+            if (calls.size() == 1) {
+                IM_CHECK_STR_EQ_NO_RET(calls.front().TimeRemaining.c_str(), "2h");
+                IM_CHECK_STR_EQ_NO_RET(calls.front().AdjustEstimate.c_str(), "new");
+            }
+        }
+        CloseWorklogDialog(ctx);
+    };
+}
+
+// #2981: a kept Time remaining corrected to the issue's own figure is still a typed one, because the kept Time spent
+// makes the dialog's figure another one.
+void RegisterWorklogRestoredRemainingCorrected(ImGuiTestEngine* engine) {
+    ImGuiTest* t = RegisterWorklogDialogTest(engine, "WorklogDialog_TypedTimeRemaining_CorrectedAfterRestore");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        smatchet::drafts::ResetForTests();
+        smatchet::drafts::Put("worklog.time", WorklogDraftScopeForTest(), "1h");
+        smatchet::drafts::Put("worklog.remaining", WorklogDraftScopeForTest(), "2h");
+        if (!OpenWorklogDialogForTest(ctx, /*keepDrafts=*/true)) {
+            return;
+        }
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(GetWorklogDialogSnapshotForTests().TimeRemaining.c_str(), "2h");
+        ImGuiWindow* dialog = WorklogDialogOnTop();
+        IM_CHECK_NO_RET(dialog != nullptr);
+        if (dialog != nullptr) {
+            ctx->SetRef(dialog->ID);
+            ctx->ItemClick("##WorklogTimeRemaining/##duration_input");
+            ctx->Yield(2);
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+            ctx->KeyChars("4h"); // what the issue has
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(GetWorklogDialogSnapshotForTests().TimeRemainingManuallyEdited);
+            ctx->ItemClick("Save");
+            IM_CHECK_NO_RET(WorklogYieldUntil(ctx, 300, []() { return !GetWorklogDialogSnapshotForTests().Active; }));
+            const std::vector<RecordingWorklogMutations::Call> calls = g_worklogMutations.Calls();
+            IM_CHECK_NO_RET(calls.size() == 1);
+            if (calls.size() == 1) {
+                IM_CHECK_STR_EQ_NO_RET(calls.front().TimeRemaining.c_str(), "4h");
+                IM_CHECK_STR_EQ_NO_RET(calls.front().AdjustEstimate.c_str(), "new");
+            }
+        }
+        CloseWorklogDialog(ctx);
+    };
+}
+
 // N. Save prints its key (Ctrl+Enter) and the empty description shows its placeholder inside the box,
 // which goes once something is typed (INPUT_UX_AUDIT.md #6). Fails if the dialog goes back to a plain
 // Save button or a bare multiline field.
@@ -828,38 +898,6 @@ void RegisterWorklogEscKeepsTypedDate(ImGuiTestEngine* engine) {
         CloseWorklogDialog(ctx);
     };
 }
-// Today: a Time remaining typed without Enter is not what is sent, and the estimate is adjusted by the tracker.
-void RegisterWorklogTodayRemaining(ImGuiTestEngine* engine) {
-    ImGuiTest* t = RegisterWorklogDialogTest(engine, "WorklogDialog_Today_TypedRemainingNeedsEnter");
-    t->TestFunc = [](ImGuiTestContext* ctx) {
-        if (!OpenWorklogDialogForTest(ctx)) {
-            return;
-        }
-        IM_CHECK_NO_RET(WaitForCaretInTimeSpent(ctx));
-        ctx->KeyChars("1h");
-        ImGuiWindow* dialog = WorklogDialogOnTop();
-        IM_CHECK_NO_RET(dialog != nullptr);
-        if (dialog != nullptr) {
-            ctx->SetRef(dialog->ID);
-            ctx->ItemClick("##WorklogDesc"); // closes the suggestions that opened under Time spent
-            ctx->Yield(2);
-            ctx->ItemClick("##WorklogTimeRemaining/##duration_input");
-            ctx->Yield(2);
-            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
-            ctx->KeyChars("2h");
-            ctx->Yield(2);
-            ctx->ItemClick("Save");
-            IM_CHECK_NO_RET(WorklogYieldUntil(ctx, 300, []() { return !GetWorklogDialogSnapshotForTests().Active; }));
-            const std::vector<RecordingWorklogMutations::Call> calls = g_worklogMutations.Calls();
-            IM_CHECK_NO_RET(calls.size() == 1);
-            if (calls.size() == 1) {
-                IM_CHECK_STR_EQ_NO_RET(calls.front().AdjustEstimate.c_str(), "auto");
-            }
-        }
-        CloseWorklogDialog(ctx);
-    };
-}
-
 // Today: a click on the start date opens the calendar over the field, and a start date that does not read is dropped
 // when Save is pressed: the worklog goes out with the date from before.
 void RegisterWorklogTodayDate(ImGuiTestEngine* engine) {
@@ -1607,7 +1645,8 @@ extern "C" void SmatchetRegisterDurationInlineEditCommitTests(ImGuiTestEngine* e
     RegisterWorklogCtrlEnterDoesNotPressFocusedButton(engine); // K: Ctrl+Enter with the cursor on Cancel
     RegisterWorklogEscKeepsTypedDate(engine);                  // L: Esc, start date typed into
     RegisterWorklogCancelKeepsEntry(engine);                   // M: Esc Esc keeps the entry, reopen restores
-    RegisterWorklogTodayRemaining(engine);
+    RegisterWorklogTypedRemainingIsSent(engine);
+    RegisterWorklogRestoredRemainingCorrected(engine);
     RegisterWorklogTodayDate(engine);
     RegisterWorklogSaveNamesItsKey(engine);                    // N: Save names Ctrl+Enter, placeholder
     RegisterWorklogKeptEntryStaysOnItsSite(engine);            // O: the kept entry is per tracker site

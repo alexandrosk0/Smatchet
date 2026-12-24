@@ -140,6 +140,12 @@ inline std::string WorklogRemainingDraftText(bool manuallyEdited, const std::str
     return manuallyEdited ? timeRemaining : std::string();
 }
 
+/// Whether the Time remaining box holds the user's own figure: some text, and not the one the dialog derived
+/// (`derived`). Clearing the box or typing the derived figure back gives the field back to the dialog.
+inline bool WorklogRemainingIsTyped(const std::string& text, const std::string& derived) {
+    return text != derived && text.find_first_not_of(" \t\r\n") != std::string::npos;
+}
+
 /// Draft-store scope of the Log work entry: the tracker site (the pane's cache backend key) plus the
 /// issue, so two sites that share an issue key never share a kept entry (#2505). Same shape as the
 /// comments box's scope.

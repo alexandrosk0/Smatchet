@@ -378,3 +378,14 @@ TEST_CASE("WorklogDraftScope: the kept Log work entry is per tracker site and is
     CHECK(WorklogDraftScope("Plane@host/ws", "PROJ-12") == "Plane@host/ws|PROJ-12");
     CHECK(WorklogDraftScope("", "PROJ-12") != "PROJ-12"); // never the bare issue id
 }
+
+// #2981: only Enter used to mark the field as typed, so Save sent the derived estimate instead.
+TEST_CASE("WorklogRemainingIsTyped: any text but the derived figure is the user's own") {
+    using smatchet::worklog::WorklogRemainingIsTyped;
+    CHECK(WorklogRemainingIsTyped("3h", "1h"));
+    CHECK(WorklogRemainingIsTyped("abc", "1h")); // unreadable text is typed too: Save must refuse it, not drop it
+    CHECK(WorklogRemainingIsTyped("0m", ""));
+    CHECK_FALSE(WorklogRemainingIsTyped("1h", "1h"));
+    CHECK_FALSE(WorklogRemainingIsTyped("", "1h"));
+    CHECK_FALSE(WorklogRemainingIsTyped("  ", "1h"));
+}
