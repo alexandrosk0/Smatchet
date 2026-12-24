@@ -72,6 +72,7 @@ void SmatchetUI::rebuildKeybindingCache(UiDrawSession& d) {
             pk.commandId = b.CommandId;
             pk.argsJson = b.ArgsJson;
             pk.actionIndex = static_cast<int>(i);
+            pk.repeats = b.CommandId == "ui.list.move_up" || b.CommandId == "ui.list.move_down";
             keybindingCache_.push_back(std::move(pk));
         }
     }
@@ -203,7 +204,7 @@ void SmatchetUI::dispatchKeybindings(AppController& app, UiDrawSession& d) {
     bool wheelFired = false;
     for (size_t i = 0; i < keybindingCache_.size(); ++i) {
         const ParsedKeybinding& pk = keybindingCache_[i];
-        if (!smatchet::ui::MatchHotkey(io, pk.hk)) {
+        if (!smatchet::ui::MatchHotkey(io, pk.hk, pk.repeats)) {
             continue;
         }
         // Audit #88: nothing runs behind a modal dialog. A command there could change or remove what the

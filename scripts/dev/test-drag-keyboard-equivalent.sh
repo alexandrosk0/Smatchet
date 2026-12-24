@@ -19,7 +19,7 @@
 #
 # Pending sites: a site in a file another open plan holds is listed in PENDING below with the follow-up it waits
 # on. It prints a WARN and does not fail, so the gate can land before the held files are free. `--strict` makes
-# every WARN a failure; the follow-up flips it on when the last pending site is marked.
+# every WARN a failure. The list is empty now, and tests/bats runs the real tree with `--strict`.
 #
 # Modes:
 #   (no args) | --check   check the repo (or $DRAG_KBD_ROOT, a git work tree).
@@ -45,7 +45,7 @@ DEVIATION_RE='SMATCHET_DEVIATION\(rule=drag-without-command;[^)]*reason='
 ID_RE='^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$'
 
 # Sites whose files another open plan holds. "<path>|<what waits>". Overridable for the selftest.
-DEFAULT_PENDING='Source/Core/src/Ui/SmatchetViewsDashboardUi_widgets.cpp|views-dashboard row reorder: rebind Alt+Up/Down to ui.list.* (shared-dropdown-recents lock)'
+DEFAULT_PENDING=''
 
 pending_reason() { # <path>  -> prints the reason when the path is pending
     local want="$1" line

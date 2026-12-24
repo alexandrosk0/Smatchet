@@ -238,6 +238,7 @@ class SmatchetUI {
         std::string commandId;
         std::string argsJson;
         int actionIndex = -1; // index into cfg.Keybindings.Bindings of the owning action
+        bool repeats = false; // fires again while the key is held: moving a row several places in a list
     };
     std::vector<ParsedKeybinding> keybindingCache_;
     // Wheel delta gathered across frames while a wheel binding's modifiers are held: a binding fires

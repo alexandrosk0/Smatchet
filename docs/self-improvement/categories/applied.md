@@ -1896,3 +1896,28 @@ Publish the backend and its key as one value (one `shared_ptr` to a pair, or bot
 
 Status: applied (2026-12-23; was: open) — #2871. `GridLiveContext::InstallBackend` publishes the client and its key under one lock and `LatchBackend` reads them back as one value; the write targets, live create, ticket prefetch and (through `IOfflineQueueDeps::LatchReplayBackend`) the three offline replay ticks use it. `GridContextDepsAdapter::SetBackend` passes the shutdown cancel token on, and `~AppController` raises it in builds without Lua too (#2895).
 Last-reviewed: 2026-12-22
+
+- 2026-12-05 · W3 filter S5 review (CodeRabbit, PR #2629) · [debt] · P3 — the query autocomplete's user search asks the focused pane's tracker, not the pane that launched it
+
+Details:
+`TrackerQueryAcp_TickDebouncedUserSearch` and `TrackerQueryAcp_TickAccountIdResolve`
+(`Source/Core/src/Ui/SmatchetAutocompleteUi.cpp`) start a worker that calls the `IAppUsers` facet
+(`SearchUsersByQuery`, `FetchUsersByAccountIds`). `AppController` answers both from the focused context
+(`SearchUsersByQueryTyped` through `callFocusedCollaboration_`), which it reads when the worker runs. Both
+hosts of the shell inherit that: the Views editor (since S4) and the grid search box (S5). The box with the
+caret is in the focused pane, so the trackers agree in practice. The gap is the moment between the launch and
+the worker's read: if focus moves to a pane on another tracker instance then, that tracker answers, and the
+first box's state keeps the rows when the caret comes back (its owner key did not change). A pick there could
+put the other instance's account id in a query sent to the first one. Same class as
+`2026-10-04-pane-display-value-resolution-uses-focused-backend.md` and
+`2026-11-13-dropdown-recents-scope-uses-focused-backend.md`.
+
+Fixed 2026-12-22 for the search: each box passes its own pane's cache backend key (`TrackerQueryAcp_TickPaneUserSearch`),
+sends nothing while another pane has the focus, and sends again a search the tracker layer refused because the focus had
+left. Covered by `GridSearch/Suggest_UserSearchLatchesThePaneItStartedFrom`.
+Fixed 2026-12-24 for the account-id lookup, the same way: `FetchUsersByAccountIdsForBackendTyped` refuses a pane on
+another site (it replaces the unbound `FetchUsersByAccountIds`, which nothing else called), and
+`TrackerQueryAcp_TickPaneAccountIdResolve` asks again, without using up a retry, when the focus had left. Covered by
+`GridSearch/Suggest_AccountIdLookupLatchesThePaneItStartedFrom` and the `Pane-bound account-id lookup` doctest.
+
+Status: applied
