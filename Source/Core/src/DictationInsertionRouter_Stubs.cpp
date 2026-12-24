@@ -56,12 +56,6 @@ void DictationInsertionRouter::InsertIntoFocusedInputText(const std::string& /*t
 void DictationInsertionRouter::RegisterInputTextWithItemId(char* /*buf*/, std::size_t /*cap*/, int* /*cursor*/,
                                                            unsigned int /*itemId*/) {}
 
-void DictationInsertionRouter::RegisterStringTarget(unsigned int /*itemId*/) {}
-
-void DictationInsertionRouter::UnregisterStringTarget(unsigned int /*itemId*/) {}
-
-std::string DictationInsertionRouter::TakeStringTargetText(unsigned int /*itemId*/) { return std::string(); }
-
 void DictationInsertionRouter::SetInputTextSelection(const char* /*buf*/, int /*selStart*/, int /*selEnd*/) {}
 
 int DictationInsertionRouter::ConsumedReloadCaret() const { return 0; }
@@ -71,6 +65,12 @@ bool DictationInsertionRouter::LastInsertEndedTheText() const { return false; }
 bool DictationInsertionRouter::SendIfDictationEndedTheMessage(const std::string& /*text*/, bool /*enabled*/) {
     return false;
 }
+
+void DictationInsertionRouter::RegisterStringTarget(unsigned int /*itemId*/) {}
+
+void DictationInsertionRouter::UnregisterStringTarget(unsigned int /*itemId*/) {}
+
+std::string DictationInsertionRouter::TakeStringTargetText(unsigned int /*itemId*/) { return std::string(); }
 
 std::size_t DictationInsertionRouter::RegisteredCountForTest() const { return 0; }
 

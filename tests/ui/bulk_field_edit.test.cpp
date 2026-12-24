@@ -45,7 +45,7 @@
 #include "Ui/SmatchetToast.h"
 #include "UiTestWriteScope.h"
 #include "../../Source/Core/src/Ui/SmatchetActiveProjectGridUi_Internal.h" // GridCellEditable, ActiveProjectDrawCtx
-#include "two_tracker_panes.h" // a GitHub pane beside the Jira one
+#include "two_tracker_panes.h"                                             // a GitHub pane beside the Jira one
 
 #include "imgui.h"
 #include "imgui_internal.h"

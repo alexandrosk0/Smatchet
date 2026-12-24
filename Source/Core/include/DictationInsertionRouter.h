@@ -39,6 +39,13 @@ class DictationInsertionRouter : public IDictationHost {
     /// which returns `ImGuiID` (a `typedef unsigned int`).
     void RegisterInputTextWithItemId(char* buf, std::size_t cap, int* cursor, unsigned int itemId);
 
+    /// Record where the caret is in the registered `buf`, as byte offsets into its text: the next splice
+    /// replaces [selStart, selEnd) and lands there. Equal offsets are a plain caret; a negative one means the
+    /// caret is unknown, and the splice goes to the end of the text. The offsets describe the text as it was
+    /// drawn, so they apply to the registration only, never to the sticky shadow, and a splice moves them past
+    /// its own text. No-op for a buffer that is not registered. A `Cursor` given at registration wins.
+    void SetInputTextSelection(const char* buf, int selStart, int selEnd);
+
     /// A focused field whose value is a `std::string`. The router keeps only the item id, never a pointer: a
     /// string moves its storage as it grows and its owner can go away between two frames. Text inserted while
     /// the field is the active item waits until the field is drawn next and takes it with
@@ -51,13 +58,6 @@ class DictationInsertionRouter : public IDictationHost {
 
     /// The text waiting for the string field `itemId`, once; empty when there is none.
     std::string TakeStringTargetText(unsigned int itemId);
-
-    /// Record where the caret is in the registered `buf`, as byte offsets into its text: the next splice
-    /// replaces [selStart, selEnd) and lands there. Equal offsets are a plain caret; a negative one means the
-    /// caret is unknown, and the splice goes to the end of the text. The offsets describe the text as it was
-    /// drawn, so they apply to the registration only, never to the sticky shadow, and a splice moves them past
-    /// its own text. No-op for a buffer that is not registered. A `Cursor` given at registration wins.
-    void SetInputTextSelection(const char* buf, int selStart, int selEnd);
 
     /// UI-thread variant of `InsertIntoFocusedInputText` that takes the
     /// caller's snapshot of `ImGui::GetActiveID()`. Prefers the registered
@@ -111,9 +111,9 @@ class DictationInsertionRouter : public IDictationHost {
 
     /// Register `buf` as the AI Assistant chat-input buffer. Same shape as
     /// `RegisterInputText` but additionally records the buf pointer in an
-    /// `aiAssistantBuf_` slot so `IsFocusedTargetAiAssistant` can answer
-    /// truthfully. Phase F — wires the auto-send-on-punctuation flow without
-    /// teaching the generic InputText hook about the AI Assistant.
+    /// `aiAssistantBuf_` slot, so an insert knows when it went into the AI
+    /// Assistant (`SendIfDictationEndedTheMessage`) without teaching the generic
+    /// InputText hook about it.
     void RegisterAiAssistantInputText(char* buf, std::size_t cap, int* cursor);
 
     /// Returns true when the splice target the next `InsertIntoFocusedInputText`
@@ -122,6 +122,7 @@ class DictationInsertionRouter : public IDictationHost {
     /// pointer matches the registered AI Assistant buffer. Cheap; safe to
     /// call after every insertion on the UI thread, with the `activeId` that insertion used: text that went to
     /// a string field was not meant for the AI Assistant, even when its (hidden) panel is still registered.
+    /// Auto-send does not ask this: it goes by the field the insert picked (`SendIfDictationEndedTheMessage`).
     bool IsFocusedTargetAiAssistant(unsigned int activeId = 0) const;
 
     /// Register a one-time send callback the router fires on auto-send. The
@@ -173,8 +174,10 @@ class DictationInsertionRouter : public IDictationHost {
     /// dropped. Auto-send asks it: a sentence dictated into the middle of a message does not finish the message.
     bool LastInsertEndedTheText() const;
 
-    /// Auto-send after the insert of `text`: when `enabled`, the target is the AI Assistant input, `text` ends a
-    /// sentence and it landed at the end of the message, fire the send callback. Returns whether it did. UI thread.
+    /// Auto-send after the insert of `text`: when `enabled`, that insert went into the AI Assistant input, `text`
+    /// ends a sentence and it landed at the end of the message, fire the send callback. It goes by the field the
+    /// insert picked, not by what is registered now: a hidden panel's input stays registered while the user
+    /// dictates elsewhere. Returns whether it sent. UI thread.
     bool SendIfDictationEndedTheMessage(const std::string& text, bool enabled);
 
     /// Test-and-clear the last non-zero id `ConsumePendingReloadItemId`
@@ -193,11 +196,11 @@ class DictationInsertionRouter : public IDictationHost {
         // call. `InsertIntoFocusedInputText(text, activeId)` prefers a matching
         // ItemId over the first-registered fallback.
         unsigned int ItemId = 0;
-        // A `RegisterStringTarget` entry (Buf is null): text waiting for the field to take it.
-        std::string Pending;
         // Selection as of the widget's last draw (SetInputTextSelection), or -1 when unknown.
         int SelStart = -1;
         int SelEnd = -1;
+        // A `RegisterStringTarget` entry (Buf is null): text waiting for the field to take it.
+        std::string Pending;
     };
 
     /// The first entry with a buffer to splice into, or null. Caller holds mutex_.
@@ -258,7 +261,8 @@ class DictationInsertionRouter : public IDictationHost {
     // splice path (which already holds entries mutex_) can set it without an
     // additional lock; drain is single-reader on the UI thread.
     std::atomic<unsigned int> pendingReloadItemId_{0u};
-    bool lastInsertEndedTheText_ = false; // guarded by mutex_
+    bool lastInsertEndedTheText_ = false;      // guarded by mutex_
+    bool lastInsertWasForAiAssistant_ = false; // guarded by mutex_
     // Where that widget's caret goes, stored before the id is armed.
     std::atomic<int> reloadCaret_{0};
     // The last non-zero id ConsumePendingReloadItemId returned, for

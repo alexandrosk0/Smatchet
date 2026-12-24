@@ -347,6 +347,7 @@ void DictationInsertionRouter::InsertIntoFocusedInputText(const std::string& tex
     // runner, or pre-#246 callers passing activeId=0).
     std::lock_guard<std::mutex> lock(mutex_);
     lastInsertEndedTheText_ = false;
+    lastInsertWasForAiAssistant_ = false;
     Entry* selected = nullptr;
     if (activeId != 0) {
         for (Entry& candidate : entries_) {
@@ -400,6 +401,10 @@ void DictationInsertionRouter::InsertIntoFocusedInputText(const std::string& tex
               activeId, entries_.size(), static_cast<const void*>(selected->Buf), selected->ItemId,
               selected->Buf == aiAssistantBuf_ ? 1 : 0, text.size());
     const bool usedShadowTarget = (selected == &shadowEntry);
+    // No item id: only the panel registered the input, the widget did not have the keyboard. Another active id:
+    // the user dictated into a field the router does not know, and the text only fell back to this one.
+    lastInsertWasForAiAssistant_ = !usedShadowTarget && selected->Buf == aiAssistantBuf_ && selected->ItemId != 0u &&
+                                   (activeId == 0u || activeId == selected->ItemId);
     SpliceTextIntoEntry(*selected, text, usedShadowTarget);
 }
 
@@ -548,8 +553,14 @@ void DictationInsertionRouter::TriggerAiAssistantSend() {
 }
 
 bool DictationInsertionRouter::SendIfDictationEndedTheMessage(const std::string& text, bool enabled) {
-    if (!enabled || !EndsWithSentencePunctuation(text) || !LastInsertEndedTheText() || !IsFocusedTargetAiAssistant()) {
+    if (!enabled || !EndsWithSentencePunctuation(text)) {
         return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!lastInsertEndedTheText_ || !lastInsertWasForAiAssistant_) {
+            return false;
+        }
     }
     TriggerAiAssistantSend();
     return true;
