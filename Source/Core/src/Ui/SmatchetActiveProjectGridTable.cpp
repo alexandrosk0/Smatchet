@@ -431,7 +431,7 @@ static void RebuildGridSortAndFilterProjection(GridPane& pane, const TrackerConf
 // the debounced disk-save; no dirty flag, no strip, no snapshot — a sort click is exactly the
 // class of reversible, low-stakes edit CaptureHeaderDragColumnOrder's own comment already
 // makes this argument for (another click cycles it right back).
-static void SyncHeaderSortClicksToView(UiDrawSession& d, ImGuiTableSortSpecs* sortSpecs,
+static void SyncHeaderSortClicksToView(UiDrawSession& d, const GridPane& pane, ImGuiTableSortSpecs* sortSpecs,
                                        const std::vector<TicketGridColumn>& columns, ViewDefinition& activeView) {
     std::vector<ViewSortSpec> newSpecs;
     for (int s = 0; s < sortSpecs->SpecsCount; ++s) {
@@ -459,6 +459,7 @@ static void SyncHeaderSortClicksToView(UiDrawSession& d, ImGuiTableSortSpecs* so
 
     if (changed) {
         activeView.SortSpecs = std::move(newSpecs);
+        smatchet::ui::FlagSortSpecsForPanesOnSameView(d.gridPanes, pane);
         d.viewLayoutSaveAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
     }
 }
@@ -1129,6 +1130,7 @@ void SmatchetUI::drawActiveProjectGridSort(ActiveProjectDrawCtx& ctx) {
 
     SMATCHET_UI_PERF_SCOPE("activeProject:grid.sort");
     ImGuiTableSortSpecs* sortSpecs = ImGui::TableGetSortSpecs();
+    const bool specsCameFromView = pane.forceApplySortSpecs;
     if (gridSortEnvironmentChanged || pane.forceApplySortSpecs) {
         pane.cachedSortValid = false;
         pane.forceApplySortSpecs = false;
@@ -1155,9 +1157,11 @@ void SmatchetUI::drawActiveProjectGridSort(ActiveProjectDrawCtx& ctx) {
         // exactly a repair-refused cross-backend pane (including the empty-viewId
         // one persisted from an empty bucket) — the states that must not mirror.
         const bool paneLiveFocused = pane.focused || d.paneWindowFocusedThisFrame == pane.id;
-        const bool viewIsPanesOwn = activeViewForGrid && activeViewForGrid->Id == pane.viewId;
-        if (paneLiveFocused && viewIsPanesOwn) {
-            SyncHeaderSortClicksToView(d, sortSpecs, columns, *activeViewForGrid);
+        const bool viewIsPanesOwn = PaneOwnsView(pane, activeViewForGrid);
+        // Rules the view just handed to the table are not mirrored back: the table holds no key whose direction is off,
+        // so the mirror would delete the row the views editor is showing.
+        if (paneLiveFocused && viewIsPanesOwn && !specsCameFromView) {
+            SyncHeaderSortClicksToView(d, pane, sortSpecs, columns, *activeViewForGrid);
         }
     }
     // Keyed on the PANE's snapshot revision (not the live revision) so a non-focused

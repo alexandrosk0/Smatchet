@@ -279,7 +279,8 @@ void DrawSortByPopupBody(UiDrawSession& d, ViewDefinition*& activeViewForGrid,
     sortChanged |= DrawAddSortRule(pane, specs, columns);
 
     if (sortChanged) {
-        d.pane().forceApplySortSpecs = true; // per-pane since Slice 2
+        pane.forceApplySortSpecs = true; // per-pane since Slice 2
+        smatchet::ui::FlagSortSpecsForPanesOnSameView(d.gridPanes, pane);
         // Autosaved (column-view-save-simplification): no dirty flag, no strip. See
         // ActiveProjectDrawCtx::requestedColumnWidths / the grid-table write-back for the
         // sibling width/order autosave; this popup edits SortSpecs/HideParents/StoryGroupSort
