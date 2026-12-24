@@ -33,12 +33,12 @@ struct Tree {
 
 TEST_CASE("PlanDocIndex: lists active plans, shipped plans and ADRs from anywhere inside the checkout (#3260)") {
     Tree t;
-    Put(t.root / "docs/plans/active/b.md", "b");
-    Put(t.root / "docs/plans/active/a.md", "a");
+    Put(t.root / "docs/plans/active/foo.md", "b");
+    Put(t.root / "docs/plans/active/bar.md", "a");
     Put(t.root / "docs/plans/active/notes.txt", "not a document");
     Put(t.root / "docs/plans/shipped/s.MD", "s");
     Put(t.root / "docs/adr/0001-x.md", "x");
-    Put(t.root / "docs/plans/deferred/d.md", "not scanned");
+    Put(t.root / "docs/plans/deferred/baz.md", "not scanned");
     fs::create_directories(t.root / "build/bin");
 
     const smatchet::plan_docs::IndexResult found = smatchet::plan_docs::BuildIndex(t.root / "build/bin");
@@ -47,7 +47,7 @@ TEST_CASE("PlanDocIndex: lists active plans, shipped plans and ADRs from anywher
     for (const std::string& file : found.files) {
         relative.push_back(file.substr(t.root.generic_string().size() + 1));
     }
-    CHECK(relative == std::vector<std::string>{"docs/plans/active/a.md", "docs/plans/active/b.md",
+    CHECK(relative == std::vector<std::string>{"docs/plans/active/bar.md", "docs/plans/active/foo.md",
                                                "docs/plans/shipped/s.MD", "docs/adr/0001-x.md"});
 }
 
