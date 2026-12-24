@@ -187,6 +187,14 @@ fi
 [ -f "$INSTALLED_UNINSTALLER" ] || die "Installed uninstaller missing: $INSTALLED_UNINSTALLER"
 uninstall_key_present || die "Uninstall registry key missing after install: $UNINSTALL_KEY"
 
+# An upgrade keeps the user's edited script: install over an edited one and look at it again.
+HOOKS_LUA="$INSTALL_DIR/Scripts/SmatchetHooks.lua"
+[ -f "$HOOKS_LUA" ] || die "Installed hooks script missing: $HOOKS_LUA"
+printf -- '-- edited by the installer smoke test\n' >"$HOOKS_LUA"
+MSYS_NO_PATHCONV=1 "$INSTALLER" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART || die "Reinstall exited non-zero."
+[ "$(cat "$HOOKS_LUA")" = "-- edited by the installer smoke test" ] \
+    || die "A reinstall replaced the edited hooks script: $HOOKS_LUA"
+
 INSTALLED_VERSION_JSON="$("$PYTHON" "$SCRIPT_DIR/test-windows-version-info.py" \
     "$INSTALLED_EXE" --expected-version "$EXPECTED_VERSION")" \
     || die "Installed exe version-info validation failed."
@@ -217,8 +225,15 @@ fi
 invoke_silent_uninstall_if_present
 sleep 1
 
+# Only the user-editable Lua scripts stay behind; they are the test's own copies here, so drop them.
 if [ -d "$INSTALL_DIR" ]; then
-    die "Install directory still exists after uninstall: $INSTALL_DIR"
+    # Relative paths: INSTALL_DIR holds backslashes, which a find pattern reads as escapes.
+    LEFTOVER="$(cd "$INSTALL_DIR" && find . -type f ! -path './Scripts/*.lua' | head -5)"
+    [ -z "$LEFTOVER" ] || die "Files left in the install directory after uninstall: $LEFTOVER"
+    [ -f "$HOOKS_LUA" ] || die "The uninstall deleted the edited hooks script: $HOOKS_LUA"
+    rm -rf "$INSTALL_DIR"
+else
+    die "The uninstall deleted the user's Lua scripts: $INSTALL_DIR/Scripts"
 fi
 if uninstall_key_present; then
     die "Uninstall registry key still exists after uninstall: $UNINSTALL_KEY"
@@ -258,7 +273,7 @@ summary = {
     "UserDataDirectory": os.environ["SMOKE_USER_DATA_DIR"],
     "UserDataFilesAfterLaunch": lines(os.environ["SMOKE_USER_DATA_LAUNCH"]),
     "UserDataFilesAfterUninstall": lines(os.environ["SMOKE_USER_DATA_UNINSTALL"]),
-    "InstallDirRemovedAfterUninstall": True,
+    "OnlyLuaScriptsKeptAfterUninstall": True,
 }
 print(json.dumps(summary, indent=2))
 PY
