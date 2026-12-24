@@ -9,8 +9,8 @@ The Views-dashboard row rebind and the drag check's `--strict` mode have landed.
   `SmatchetMcpServerUi.cpp` and the resize in `GestureKeyCommands.cpp` on a scratch branch and confirm each goes red.
   The other six cases were checked on 2026-12-24: each goes red when its key, command or default binding is broken.
 
-Already tracked elsewhere: column resize on read-only tables
-(`debt/2026-11-16-readonly-table-column-resize-keys.md`), the headless edge-panel gap
+Already tracked elsewhere: column keys for Markdown tables (`debt/2026-12-24-markdown-table-column-keys.md`,
+exempted in the source with a dated deviation), the headless edge-panel gap
 (`tooling/2026-11-17-bucket-e-headless-lane-realises-no-edge-panel.md`), the WindowExpand dock flake
 (`tooling/2026-11-17-bucket-e-windowexpand-dock-flake`); #29 / #30 belong to Wave 3.
 

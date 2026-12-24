@@ -37,6 +37,14 @@ namespace cmd {
 /// ImGui::Begin would report its item to a null engine and crash; this turns the hook off. Call on the UI thread, with
 /// the engine's context current.
 void DestroyUiTestEngine(ImGuiTestEngine*& engine);
+
+struct UiTestTally {
+    int Tested = 0;
+    int Passed = 0;
+    std::string Running; ///< "Category/Name" of the test in progress, empty when none is
+};
+/// Counts the finished tests. Unlike ImGuiTestEngine_GetResult, which asserts, it may be called while a test runs.
+UiTestTally TallyUiTests(ImGuiTestEngine* engine);
 #endif
 
 class UiTestScenario : public IScenario {

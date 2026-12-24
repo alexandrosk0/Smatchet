@@ -526,8 +526,8 @@ jobs:
           ui_test_capture 60 "$EXE" cmd app.version --spawn --yes
           rc="$UI_TEST_RC"
           out="$UI_TEST_OUTPUT"
-          # Reap the --spawn child: a healthy one gets 10 s to finish its teardown (the CLI does not wait
-          # for it); one still alive after that is killed with a ::warning:: rather than silently.
+          # Reap the --spawn child: the CLI waits 10 s for its teardown (and fails the run if it crashes);
+          # one still alive after 10 s more is killed with a ::warning:: rather than silently.
           ui_test_reap_lingering 10
           printf '%s\n' "$out"
           # The DX12 init line ("DX12 renderer initialised (adapter: ..., WARP
@@ -543,12 +543,8 @@ jobs:
             echo "::warning::dx12-smoke: no spawned-child log path found in output."
           fi
           if [ "$rc" -ne 0 ]; then
-            if printf '%s\n' "$out" | grep -Eq '"command"[[:space:]]*:[[:space:]]*"app\.version".*"ok"[[:space:]]*:[[:space:]]*true'; then
-              echo "::warning::dx12-smoke: app.version ok:true but the spawn wrapper exited $rc (teardown false-red)."
-            else
-              echo "::error::dx12-smoke FAILED — DX12/WARP renderer could not boot+become-reachable on ARM64." >&2
-              exit "$rc"
-            fi
+            echo "::error::dx12-smoke FAILED — DX12/WARP renderer could not boot, become reachable and exit cleanly on ARM64." >&2
+            exit "$rc"
           fi
           echo "dx12-smoke: OK — DX12/WARP renderer booted."
 
@@ -1391,7 +1387,7 @@ jobs:
     runs-on: windows-2022
     # 30 -> 45 -> 50 -> 65: build (~9.6m warm, ~12.5m cold on run 44917896468; 11.6m and 15.4m on runs
     # 48128395802 / 48126334405) + the retry-on-collapse test step (attempts=3, each
-    # up to ~430 s typical, <= ~660 s worst case, capped by `timeout -k 5 680`: the 560 s --timeout deadline plus the
+    # up to ~430 s typical, <= ~670 s worst case, capped by `timeout -k 5 680`: the 560 s --timeout deadline plus the
     # spawn's ready/dispatch/quit bounds; the cap and the taskkill reap after it bound the attempt's whole process tree)
     # can exceed 30m on a slow runner — on develop run
     # 28289436753 the ui_test.run step ran 20.1m on top of the ~9.6m build and hit
@@ -1568,7 +1564,7 @@ jobs:
             # feeds the "[spawn] scenario running" log line); --timeout alone bounds the suite.
             # The outer bound is 680 s (`timeout -k 5`, so the parent is KILLed by 685 s): worst
             # case for one attempt is the deadline plus the spawn's ready wait (30 s), dispatch
-            # (32 s) and quit POST (32 s), ~660 s, plus a few seconds of probe slack (attach
+            # (32 s), quit POST (32 s) and exit wait (10 s), ~670 s, plus a few seconds of probe slack (attach
             # probe, ready-probe overshoot). It stays above that deadline so the harness, not
             # coreutils, reports the failure. `timeout` kills only the parent; the taskkill after
             # the capture reaps the rest of the tree, so three worst-case attempts stay ~34 min.
@@ -1908,8 +1904,12 @@ jobs:
       # DataDependentWindowsSmoke group, whose new-issue draft-row cases (keys, the kept draft) skip
       # without the fixture. test-ui-offline-conflict-modal needs the fixture's SMAT-1 plus a throwaway
       # local cache, which its driver switches on itself. test-ui-window-relaunch launches the app three times on one
-      # profile and checks the dock layout the first launch saved at exit. test-ui-lua-run-limits runs the
-      # LuaRunLimits group, whose per-ticket case needs the fixture's loaded tickets.
+      # profile and checks the dock layout the first launch saved at exit. test-spawn-outcome checks that a crash
+      # after the result fails the `--spawn` run, that a UI-test run can be cancelled in the middle of a test, what
+      # `--spawn` does with a running app, a saved token and an app that is not ready in time.
+      # test-spawn-mcp-default-auth checks the token handshake with and without a saved token.
+      # test-ui-startup-config-toast starts the app on a settings file too large to open and checks its warning toast.
+      # test-ui-lua-run-limits runs the LuaRunLimits group, whose per-ticket case needs the fixture's loaded tickets.
       - name: Run grid search + grid panes + left-view history + data-dependent windows bucket-E (hard)
         if: ${{ !cancelled() }}
         shell: bash
@@ -1921,7 +1921,7 @@ jobs:
         run: |
           set -uo pipefail
           failed=0
-          for driver in test-ui-grid-search-apply test-ui-grid-pane-windows test-ui-left-view-history test-ui-bulk-field-edit test-ui-grid-spreadsheet test-ui-data-dependent-windows test-ui-jira-link-gesture test-ui-offline-conflict-modal test-ui-window-relaunch test-ui-lua-run-limits; do
+          for driver in test-ui-grid-search-apply test-ui-grid-pane-windows test-ui-left-view-history test-ui-bulk-field-edit test-ui-grid-spreadsheet test-ui-data-dependent-windows test-ui-jira-link-gesture test-ui-offline-conflict-modal test-ui-window-relaunch test-spawn-outcome test-spawn-mcp-default-auth test-ui-startup-config-toast test-ui-lua-run-limits; do
             attempts=2
             rc=1
             for attempt in $(seq 1 "$attempts"); do
@@ -2113,8 +2113,8 @@ jobs:
           export UI_TEST_TAG=mobile-texture-guard
           ui_test_capture 300 ./Smatchet.exe scenario.run --name=mobile-texture-guard --frames=8 --spawn --yes
           out="$UI_TEST_OUTPUT"
-          # Reap the --spawn child: a healthy one gets 10 s to finish its teardown (the CLI does not wait
-          # for it); one still alive after that is killed with a ::warning:: rather than silently.
+          # Reap the --spawn child: the CLI waits 10 s for its teardown (and fails the run if it crashes);
+          # one still alive after 10 s more is killed with a ::warning:: rather than silently.
           ui_test_reap_lingering 10
           echo "$out"
           # A non-zero exit (the timeout's 124/137 included) still fails the step, as it did when the
@@ -2211,12 +2211,9 @@ jobs:
       # The blocking smoke. NO continue-on-error: a launch failure REDS this job,
       # and the `Bucket launch-smoke (Mesa GL)` check-run conclusion reflects it.
       # `--spawn` boots the full GUI+MCP under Mesa GL; SMATCHET_SPAWN_READY_MS
-      # (30 s) is the app's ready window and the outer `timeout 45` is a hang-guard
-      # a margin above it. The teardown false-red guard (folded in from bucket-E /
-      # texture-guard) tolerates the historical case where app.version returns
-      # ok:true but the spawn wrapper exits nonzero on teardown — now fixed by
-      # #1370, but kept as defence-in-depth so a teardown regression does not red
-      # this blocking gate on an otherwise-healthy boot.
+      # (30 s) is the app's ready window; the outer `timeout 60` is a hang-guard above
+      # that window plus the 10 s the CLI waits for the app to exit. An app that crashes
+      # on the way out fails the smoke too: the CLI reports it as `child-died`.
       - name: Launch-smoke — provisioned exe must boot (Mesa GL)
         shell: bash
         env:
@@ -2226,27 +2223,23 @@ jobs:
         run: |
           set -euo pipefail
           EXE=build/ninja-iter-msvc/Smatchet.exe
-          echo "launch-smoke: $EXE cmd app.version --spawn --yes (ready<=30s, hang-guard 45s)"
+          echo "launch-smoke: $EXE cmd app.version --spawn --yes (ready<=30s, hang-guard 60s)"
           # Output to a FILE, not a `$(...)` pipe the --spawn child inherits and can hold open past the
           # hang-guard; then reap the child (infra 2026-12-11-bucket-e-timeout-520-does-not-bound-spawn-child).
           # shellcheck source=scripts/dev/lib/ui-test-driver.sh
           . scripts/dev/lib/ui-test-driver.sh
           export UI_TEST_TAG=launch-smoke
-          ui_test_capture 45 "$EXE" cmd app.version --spawn --yes
+          ui_test_capture 60 "$EXE" cmd app.version --spawn --yes
           rc="$UI_TEST_RC"
           out="$UI_TEST_OUTPUT"
-          # Reap the --spawn child: a healthy one gets 10 s to finish its teardown (the CLI does not wait
-          # for it); one still alive after that is killed with a ::warning:: rather than silently.
+          # Reap the --spawn child: the CLI waits 10 s for its teardown (and fails the run if it crashes);
+          # one still alive after 10 s more is killed with a ::warning:: rather than silently.
           ui_test_reap_lingering 10
           printf '%s\n' "$out"
           if [ "$rc" -ne 0 ]; then
-            if printf '%s\n' "$out" | grep -Eq '^\{.*"command"[[:space:]]*:[[:space:]]*"app\.version".*"ok"[[:space:]]*:[[:space:]]*true.*\}$'; then
-              echo "::warning::launch-smoke saw app.version ok:true but the spawn wrapper exited $rc; treating as teardown false-red (defence-in-depth; #1370 fixed the root cause)."
-            else
-              echo "::error::launch-smoke FAILED — $EXE could not boot+become-reachable under Mesa GL within the spawn-ready window." >&2
-              echo "  This is the dead-harness class (thin opengl32.dll loader / missing GL dep), NOT a flaky test." >&2
-              exit "$rc"
-            fi
+            echo "::error::launch-smoke FAILED — $EXE could not boot, become reachable and exit cleanly under Mesa GL." >&2
+            echo "  \"code\":\"child-died\" above means it crashed; no answer at all is the dead-harness class (thin opengl32.dll loader / missing GL dep). Neither is a flaky test." >&2
+            exit "$rc"
           fi
           echo "launch-smoke: OK — exe booted."
 

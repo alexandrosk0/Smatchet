@@ -244,6 +244,24 @@ EOF
     grep -q "kept the existing $pin/smatchet_config.json" <<<"$output"
 }
 
+@test "ui_test_isolate_home gives --spawn a port of its own, whatever the caller exported" {
+    cat > "$FIX/drv.sh" <<'EOF'
+. "$LIB"
+ui_test_isolate_home
+bash -c 'echo "port=$SMATCHET_MCP_PORT"'
+EOF
+    SMATCHET_MCP_PORT=39999 SMATCHET_TEST_PORT=45123 run bash "$FIX/drv.sh"
+    grep -qx 'port=45123' <<<"$output"
+    local port unset_or_zero # 39999 is outside the random range, so a kept caller port fails here
+    for unset_or_zero in "" 0; do
+        SMATCHET_MCP_PORT=39999 SMATCHET_TEST_PORT="$unset_or_zero" run bash "$FIX/drv.sh"
+        echo "$output"
+        port="$(sed -n 's/^port=//p' <<<"$output")"
+        [ "$port" -ge 40000 ]
+        [ "$port" -lt 60000 ]
+    done
+}
+
 # _mk_failing_rm — an `rm` shim that always fails, standing in for Windows
 # refusing the delete while the --spawn grandchild holds files open in the dir.
 _mk_failing_rm() {
@@ -651,6 +669,33 @@ EOF
     [ "$status" -eq 1 ]
     [ -z "$(ls -A "$FIX/own")" ]
     [ ! -e "$(head -1 "$FIX/seen.home")" ]
+}
+
+@test "every driver fails when the app crashed after its result" {
+    PYTHON="$(_py)" || skip "no working python"
+    export PYTHON
+    # What the CLI does then: `child-died` on stderr, nothing on stdout, exit 4.
+    cat > "$FIX/crash" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' '{"command":"ui_test.run","error":{"childExitCode":139,"code":"child-died","hint":"see the log","logTail":"[ui_test] Tests Result: OK (3/3 passed)","message":"crashed"},"ok":false}' >&2
+exit 4
+EOF
+    chmod +x "$FIX/crash"
+    cd "$REPO_ROOT"
+    local d name n=0 bad=0
+    for d in scripts/dev/test-ui-*.sh scripts/dev/test-ai-prefs-validator.sh; do
+        case "$d" in *-bats.sh) continue ;; esac
+        grep -q 'EXE' "$d" || grep -q 'exec bash' "$d" || continue
+        name="$(basename "$d")"
+        n=$((n + 1))
+        if CI="" SMATCHET_DEBUG_LOG="" UI_TEST_INI_WAIT_SECS=1 SMATCHET_EXE="$FIX/crash" SMATCHET_TEST_PORT=0 \
+            bash "$d" > "$FIX/out.$name" 2>&1 < /dev/null; then
+            echo "FAIL: $name passed although the app crashed"; tail -5 "$FIX/out.$name"; bad=1
+        fi
+    done
+    echo "checked $n driver(s)"
+    [ "$n" -ge 40 ]
+    [ "$bad" -eq 0 ]
 }
 
 @test "every bucket-E driver runs green against a passing stub and leaves no throwaway profile behind" {

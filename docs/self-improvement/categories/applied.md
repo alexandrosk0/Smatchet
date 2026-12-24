@@ -13,6 +13,73 @@
 
 <!-- Latest first. Append on archival. -->
 
+- 2026-12-17 · shortcut-parity · [debt] · P3 — the fixed-key texts and the Help menu item have no French entry
+
+Details:
+`docs/plans/shipped/shortcut-fixed-keys-help.md` added user-facing text that goes through `SmatchetLocalization::T`
+with an English fallback, but its French entries were not added: `Source/Core/src/SmatchetLocalization.cpp` was under
+another branch's plan-lock (`att-w3-s7a-draft-chips`) while the PR merged. Under fr-FR these texts show in English:
+
+- `menu.keyboard_shortcuts` ("Keyboard Shortcuts...", Help menu; French "Raccourcis clavier...").
+- `keybindings.editor.fixedClash` ("is also used by", the editor and quick-bind warning).
+- `keybindings.fixed.<id>`: one per row of `Config/FixedShortcuts.h` (the action names in System shortcuts and the warning).
+- `keybindings.scope.<key>`: the 14 place headings, keys in `FixedShortcutScopeText` (`Ui/SmatchetHotkeyCapture.cpp`).
+
+The old `keybindings.system.zenToggle`, `zenExit` and `paletteNav` entries lost their only callers; their French moves to
+the new `keybindings.fixed.*` keys and the three rows are deleted.
+
+Concrete next action:
+Once the lock is free, add the rows above to the table with French text and delete the three unused ones. A test that
+every `keybindings.fixed.<id>` and `keybindings.scope.*` key resolves under fr-FR would stop this recurring when a fixed
+key is added.
+
+Resolution: all the rows are in, the three unused `keybindings.system.*` rows are gone, and `tests/Core/LocalizationCoverage.test.cpp` fails when a fixed key, a place heading or any `T` / `Label` / `WindowTitle` / `Format` key has no French text. The scan found 72 more such texts; they have rows now.
+Status: applied
+Last-reviewed: 2026-12-23
+
+- 2026-11-26 · offline-conflict-esc-hint-fr-row · [debt] · P3 — The conflict resolver's Esc hint has no localization row; its old row is unused
+
+Details:
+The fix for #2510 reworded the conflict resolver's "not saved" hint (shown after an Esc around a typed resolution in
+`Source/Core/src/Ui/SmatchetOfflineQueueUi.cpp`, `ConflictEscUnsavedHintText`) so it makes the same promise as the
+Cancel message: a cancelled resolution is kept, also if Smatchet closes. The old wording said it was kept only until
+Smatchet closes, which stopped being true when cancelled resolutions moved into the persistent draft store.
+`Source/Core/src/SmatchetLocalization.cpp` was locked by another session, so the call site moved to a new key,
+`offline.conflict.esc_unsaved_kept`, that has no table row. `T()` returns the English call-site fallback in every
+language, so fr-FR shows the English text (and logs the one-time missing-translation warning). The old row
+`offline.conflict.esc_unsaved` in `SmatchetLocalization.cpp` is now unused, and its French column carries the same
+wrong promise. The same workaround was used for `offline.conflict.draft_saved` (see
+`2026-11-22-drafts-undo-deferred.md`, the fr-FR rows bullet).
+
+Concrete next action:
+When the lock on `SmatchetLocalization.cpp` lifts, add an English + French row for `offline.conflict.esc_unsaved_kept`
+(English column identical to the call-site fallback) and delete the unused `offline.conflict.esc_unsaved` row; run
+`bash agent-layer/agents/scripts/project/test-localization-drift.sh --diff origin/develop`.
+
+Resolution: rows added for `offline.conflict.esc_unsaved_kept` and `offline.conflict.draft_saved`; the unused `esc_unsaved` and `draft_kept` rows are gone.
+- 2026-11-16 · input-ux-w2-gesture-keys · [debt] · P3 — column resize on the read-only tables has no keyboard equivalent
+
+Details:
+The audit, performance, offline-queue, annotate, bulk-import and Markdown-preview tables set
+`ImGuiTableFlags_Resizable`, so their column dividers are mouse-drag only. `scripts/dev/test-drag-keyboard-equivalent.sh`
+does not look for that flag (it covers `BeginDragDropSource`, `IsMouseDragging`, `GetMouseDragDelta` and
+`ImGuiTableFlags_Reorderable`), because a keyboard resize here needs a table-generic command and a focused-column
+notion that the grid-column work (`grid.column.*`, deferred in `docs/plans/input-ux-w2-gesture-keys.md`) will define first.
+
+Concrete next action:
+- After the grid column commands land, add one `ui.table.column_grow` / `ui.table.column_shrink` pair on the same
+  focus-scoped latch (`Ui/GestureKeys.h`), consumed through a small helper that wraps `ImGui::TableSetColumnWidth` for
+  the focused table's current column, and add `ImGuiTableFlags_Resizable` to the script's pattern with each table marked.
+
+Resolution: `ui.table.column_grow` / `ui.table.column_shrink` (`Shift+Alt+=` / `Shift+Alt+-`) resize the column that holds
+the focused header or cell of eight read-only tables (all but the Markdown ones,
+`debt/2026-12-24-markdown-table-column-keys.md`), through `ResizeTableColumnFromKeys`
+(`Source/Core/include/Ui/GestureKeys.h`). `scripts/dev/test-drag-keyboard-equivalent.sh` now looks for
+`ImGuiTableFlags_Resizable`. Test: bucket-E `GestureKeys/TableColumn_KeysResizeFocused`.
+
+Status: applied
+Last-reviewed: 2026-12-23
+
 - 2026-11-26 · legacy-find-field-by-id-pinned-accessor · [debt] · P3 — `AppController::FindFieldById` survives as a per-thread pinned raw-pointer accessor for callers in four files
 
 Details:
@@ -1377,6 +1444,31 @@ Applied 2026-12-22. `tests/ui/bulk_field_edit.test.cpp` has both cases: `Status_
 
   Applied 2026-12-22. `GridPanes/CatalogCueSaysWhyAndRetryRecovers` in `tests/ui/grid_pane_windows.test.cpp` drives a GitHub pane beside a healthy Jira pane through Unavailable, AwaitingBackend and None, and the Jira pane through Unresolved. It checks the tooltip, where Retry sits in a wide and in a narrow pane, that Retry shows only for Unavailable, that a click fetches again, and one log line per change. Not drawn by a test: Loading (the fake answers at once) and NotLoaded; both keep their doctest coverage of `ChooseGridCatalogCue`. No case checks that the cue stays away from the welcome, loading and error states: those replace the table, and the cue is drawn with the table. How the cue looks is still a judgement for a person.
 
+# The unreadable-settings startup toast has no on-screen test and no French row
+
+- **Category**: test
+- **Priority**: P3
+- **Date**: 2026-12-23
+- **Observed on**: PR #2829 (Issue #2646)
+- **Status**: applied
+
+## What happened
+
+A settings file that exists but cannot be read now raises a startup toast (`config.unreadable`, text in `Source/Core/include/Ui/StartupConfigWarningText.h`). Unit tests cover when the warning is raised and which text is chosen. Nothing covers the toast on screen: it is longer than the damaged-file text and nobody has checked that it wraps and stays readable in its 12 s.
+
+`config.unreadable` also has no row in `SmatchetLocalization.cpp`, so French users see it in English. That file was under the `att-w3-s7b-comments` plan-lock when #2829 was written.
+
+## What would close it
+
+1. A bucket-E case that starts the app with a settings file over the 64 MiB read cap (unreadable on every platform) and asserts that the toast is shown with its full text inside the window.
+2. A French row for `config.unreadable` once the lock is released.
+
+## Resolution
+
+Applied 2026-12-23. `StartupConfigToast` in `tests/ui/startup_config_toast.test.cpp`, run by `scripts/dev/test-ui-startup-config-toast.sh` on a settings file just over the 64 MiB cap, checks that the app raises the toast, that every character of its text is drawn inside the toast and inside the window, in English and in French, and that the app leaves the file alone while it runs. The French row had already landed.
+
+Status: applied (2026-12-23; was: open)
+
 - 2026-06-07 · code-review (via orchestrator) · [test] · P2 — bucket-E coverage missing for multi-grid Slice-3 observable lifecycle (PR #975)
   Details: PR #975 (multi-grid Slice 3 — N concurrent live contexts, per-context catalog, visibility lifecycle) ships with bucket-A unit coverage only. The two user-observable lifecycle behaviours have no headless ImGui-Test-Engine coverage: (1) a non-focused but VISIBLE pane goes live and receives ticket updates (`EnsurePaneLiveSyncStarted` one-shot kick + `TickAllContexts` streaming apply); (2) a hidden pane's context is retired after the grace window and a reshow regenerates a fresh context (fresh initial-sync kick, catalog starts empty). Regressions in either would be silent — nothing red-flags a pane that stops syncing or a retired context that never regenerates.
   Concrete next action: use the `test-authoring` skill — two `tests/ui/*.test.cpp` bucket-E cases on the deterministic fake-tracker fixture: (a) open two panes, focus one, script a fetch for the non-focused visible pane, assert its grid rows update; (b) hide a pane past `kHiddenContextGrace` (or inject a short grace), assert context retirement (husk), reshow, assert a fresh context syncs from scratch. Cite PR #975.
@@ -1678,6 +1770,32 @@ Pick the next PR from the groups above. Delete each bullet as its PR lands, and 
 Status: applied (flipped at archival)
 Last-reviewed: 2026-12-17
 
+# A spawned UI-test run that crashes after writing its result still passes
+
+- **Category**: test
+- **Priority**: P2
+- **Date**: 2026-12-23
+- **Observed on**: a filtered `ui_test.run --spawn` (`DialogContract`) on Linux, and the code review of the fix.
+- **Status**: applied
+
+## What happened
+
+Filtered bucket-E runs crashed on the frame after the last test, because destroying the test engine left the ImGui item hook on. The fix is `DestroyUiTestEngine` in `Source/Core/src/Commands/Scenarios/UiTestScenario.cpp`. In a build without MCP the run is in-process, so the drivers saw the missing result and failed. Two gaps remain, the first read from the source only, the second reproduced in a small harness but not in the app:
+
+1. **The `--spawn` parent does not look at the child again once the result file exists.** `AwaitSpawnResultFile` returns `kExitOk` and the caller sends `app.quit` and returns `kExitOk` (`Source/Standalone/CliDispatch.cpp`). A child that dies in between is reported as a pass.
+2. **Cancelling in the middle of a test can assert before the teardown.** `UiTestScenario::OnCancel` calls `ImGuiTestEngine_GetResult`, which asserts while a test is running. In a build with asserts on, the timeout path then loses the partial results it exists to print.
+
+## Concrete next action
+
+- After `app.quit`, wait a bounded time for the child and report a crash exit code as a failure, with a test that makes the child exit non-zero after its result is written.
+- In `OnCancel`, stop the engine (or count the finished tests from the test list) before reading the result, with a run cancelled mid-test.
+
+## Resolution
+
+Applied 2026-12-23. After `app.quit` the `--spawn` parent waits up to 10 s for the app to exit and only then prints the result. An app that exits with a non-zero code fails the command: exit code 4 and a `child-died` error with the exit code and log tail, and no result on stdout (`Source/Standalone/CliSpawnExit.cpp`). An app still shutting down after 10 s is named on stderr and the run passes. `OnCancel` counts the finished tests from the test list and names the test it stopped, and destroying the engine now tells a test in progress to give up. Tests: `tests/Core/CliSpawnExit.test.cpp`, `scripts/dev/test-spawn-outcome.sh` for both cases on the real app, and a `child-died` stub in `tests/bats/ui_test_driver_lib.bats` that every driver must fail on.
+
+Status: applied (2026-12-23; was: open)
+
 - 2026-11-16 · input-ux-w2-text-field · [debt] · P2 — Dictation cannot target a std::string field, so composers stay on fixed buffers
 
 Details:
@@ -1707,6 +1825,50 @@ again. Tests: three router cases in `tests/Core/DictationInsertionRouter.test.cp
 `2026-11-16-text-field-migration-blocked-surfaces.md`.
 Status: applied (2026-12-22; was: open)
 Last-reviewed: 2026-12-22
+
+# `--spawn` scripts can run against the developer's running app and real profile
+
+- **Category**: test
+- **Priority**: P2
+- **Date**: 2026-12-21
+- **Observed on**: the PR that isolated `scripts/dev/test-command-contract.sh`.
+- **Status**: applied
+
+## What happened
+
+Two separate hazards, both seen on `test-command-contract.sh`:
+
+1. **Attach instead of spawn.** `cmd <name> --spawn` first talks to whatever answers on the resolved port (`--mcp-port`, `SMATCHET_MCP_PORT`, `instance.json` under the user-data dir, else the default) and launches its own instance only when nothing answers. With a Smatchet already running, a script that passes no `--mcp-port` drives that instance. `SMATCHET_TEST_PORT=<n>` in front of the command does nothing: the binary never reads it.
+2. **Real profile.** Without `SMATCHET_USER_DATA`, `main.cpp` dispatches `cmd` before it resolves the platform profile, so the CLI parent reads no saved MCP token and mints a spawn token, while the `--ephemeral` child loads the saved one: the handshake fails (HTTP 401) and the child is left running. App startup also writes config migrations into the profile. The log sink follows `LOCALAPPDATA`, not `SMATCHET_USER_DATA`.
+
+## Other scripts with the same gap (read from the source, not run)
+
+| Script under `scripts/dev/` | Profile isolated | `--mcp-port` |
+|---|---|---|
+| `test-ai-assistant.sh` | no | no (sets `SMATCHET_TEST_PORT`) |
+| `test-whisper-ai-assistant-autosend.sh` | no | no (sets `SMATCHET_TEST_PORT`) |
+| `test-whisper-roundtrip.sh` | no | no (sets `SMATCHET_TEST_PORT`) |
+| `test-ai-prefs-validator.sh` | no | no |
+| `test-grid-edit-perf-baseline.sh`, `test-grid-edit-perf-postfix.sh` | no | no |
+| `perf-run.sh` | no | no |
+| `test-callstack-tooltip-hover.sh` | no | yes |
+| `test-lua-error-log.sh` | no | yes |
+| `test-theme-roundtrip.sh` | no | yes |
+| `test-spawn-mcp-default-auth.sh` | yes | no |
+
+`local/manual-*.sh` also pass neither; the AI ones need the real profile's provider keys by design. `test-ui-automation-reload-hooks-race.sh` opts out of isolation with a stated reason.
+
+The bucket-E drivers isolate without moving `LOCALAPPDATA` (only `test-ui-window-expand.sh` passes `--shadow-platform-dirs`), so their app logs still land in `%LOCALAPPDATA%\Smatchet`.
+
+## What would close it
+
+Give each script the two things `test-command-contract.sh` now has: `ui_test_isolate_home` and an explicit `--mcp-port`. Extend the `tests/bats/ui_driver_filters.bats` preamble ratchet to every script that passes `--spawn`. Product side, worth a GitHub Issue: `cmd --spawn` should work on a machine with a saved token, a failed spawn handshake should stop the child it launched, and `--spawn` attaching to a running instance should say so.
+
+## Resolution
+
+Applied 2026-12-23. `ui_test_isolate_home` now also exports `SMATCHET_MCP_PORT` (`SMATCHET_TEST_PORT`, or a random port), so every script that calls it launches its own app even while another Smatchet answers on the default port. The scripts in the table that did not call it do now; `test-spawn-mcp-default-auth.sh`, which needs two profiles of its own, sets the port only. `tests/bats/ui_driver_filters.bats` fails on any script under `scripts/dev/` that passes `--spawn` without a profile and a port of its own. Checked on Linux with a second app running on the default port: each converted script launched its own. The product side (the saved token, the child left running after a failed handshake, and saying when `--spawn` attached) is a separate change to `Source/Standalone/`, on branch `claude/ui-test-crash-reporting`.
+
+Status: applied (2026-12-23; was: open)
 
 - 2026-05-28 · deep-audit · [debt] · P3 — Three minor architecture/coupling cleanups (code-health)
   Details: (1) Extracted services still depend on `AppController`'s nested result structs: `Source/Core/include/Sync/OfflineQueueService.h:32` `#include`s the full `AppController.h` and returns `AppController::DeadLetterRestoreSummary` / `*DeleteSummary` (:65-93) — behaviour is inverted via `IOfflineQueueDeps` but the data contract still lives on the god-object, so the service header can't compile standalone. (2) `Source/Core/src/PluginHost.cpp:124` constructs `McpPlugin` by name (`make_unique<McpPlugin>(port)`), the one core spot `IPlugin` isn't fully inverted — build-gated + ADR-0002-governed + dual-target-safe, but Source/Core isn't strictly plugin-agnostic. (3) `Source/Core/src/Tracker/DefaultTrackerBackendFactory.cpp:19-25` hides a synchronous `ConfigManager::Load()` disk-read inside `Create("github")` while the Jira/Plane branches construct arg-less — asymmetric, bakes credentials into the instance. All verified (deep-audit, adversarially confirmed).

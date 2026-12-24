@@ -373,6 +373,8 @@ struct TrackerConfig {
     bool MigratedTabKeysV1 = false;
     /// One-shot seed of the grid column and sort-rule keys (migrated_grid_column_keys_v1).
     bool MigratedGridColumnKeysV1 = false;
+    /// One-shot seed of the read-only tables' column keys, ui.table.* (migrated_table_column_keys_v1).
+    bool MigratedTableColumnKeysV1 = false;
     // One-shot migration flag: seeds the app-wide action keys (view.refresh_active F5 / Ctrl+R and its
     // full-download row, issue.new_draft, view.save_active, view.save_as_new, view.dashboard.new_view and
     // .apply), adds Ctrl+K to a command-palette row that still holds only Ctrl+Shift+P, and drops an
@@ -757,6 +759,9 @@ struct ViewWorkspaceState {
 
 /** Full smatchet_views.json on disk (version 2 with per-backend buckets). */
 struct PersistentViewsFile {
+    // As TrackerConfig::FromUnreadableFile: the file exists but could not be read, so this is empty or holds defaults,
+    // and SavePersistentViewsToDisk refuses it (#2898). Never persisted.
+    bool FromUnreadableFile = false;
     int Version = 2;
     std::unordered_map<std::string, ViewWorkspaceState> Backends;
 };
@@ -773,6 +778,7 @@ struct GridPaneDescriptor {
 
 /** Full smatchet_panes.json on disk: ordered pane list + the focused pane id. */
 struct PersistentPanesFile {
+    bool FromUnreadableFile = false; ///< As PersistentViewsFile::FromUnreadableFile; SavePanesToDisk refuses it.
     int Version = 1;
     std::vector<GridPaneDescriptor> Panes;
     std::string FocusedPaneId;
@@ -976,6 +982,12 @@ class ConfigManager {
     /// the damaged-file latch clears on read. "Unreadable" is decided by `live` alone: a read that failed for
     /// another caller, after or before the live config loaded well, put no defaults in use.
     static StartupConfigWarning TakeStartupConfigWarning(const TrackerConfig& live);
+    /// The next warning about smatchet_views.json or smatchet_panes.json (#2898); false when there is none. Cheap when
+    /// there is none, so the UI polls it every frame. A damaged file is reported by the load that finds it.
+    static bool TakeLayoutFileWarning(StartupConfigWarning& out);
+    /// Report that the session runs on defaults because the layout file `path` could not be read. For the code that
+    /// holds the session's views or panes: a read that failed for another caller put no lasting defaults in use.
+    static void NoteUnreadableLayoutFile(const std::string& path);
     /// The user config over the default-settings layer. `outUnreadable`, when given, tells whether the user config
     /// exists but could not be read, so what is returned says nothing about the user's settings.
     static nlohmann::json LoadMergedConfigJson(bool* outUnreadable = nullptr);
@@ -1126,7 +1138,8 @@ class ConfigManager {
 
     static PersistentViewsFile LoadPersistentViewsFromDisk();
     /// Whole-file write of smatchet_views.json. False when it did not reach the disk (logged, and raised
-    /// through TakeConfigWriteFailureNotice).
+    /// through TakeConfigWriteFailureNotice): a failed write, or a file that must be kept because it cannot be read.
+    /// A damaged file is copied beside itself first.
     static bool SavePersistentViewsToDisk(const PersistentViewsFile& disk);
     static void EnsureViewBucketBootstrapped(PersistentViewsFile& disk, const std::string& backendKey,
                                              const TrackerConfig& cfg, bool& outDirty);
@@ -1144,11 +1157,15 @@ class ConfigManager {
     // --- Grid panes (smatchet_panes.json — multi-grid-tabs Slice 2, ADR-0018) ---
     static std::string GetPanesPath();
     static PersistentPanesFile LoadPanesFromDisk();
-    static void SavePanesToDisk(const PersistentPanesFile& disk);
+    /// Whole-file write of smatchet_panes.json, with the rules of SavePersistentViewsToDisk. A refused `disk` that is
+    /// itself FromUnreadableFile raises no notice: the pane layout is saved without the user asking for it.
+    static bool SavePanesToDisk(const PersistentPanesFile& disk);
     /** Load smatchet_panes.json; when empty/absent, default-bootstrap exactly ONE pane
      *  from cfg.TrackerType + that backend's active view (zero-migration for existing
-     *  single-grid installs) and persist it. Never returns an empty pane list. */
-    static PersistentPanesFile LoadPanesOrBootstrap(const TrackerConfig& cfg);
+     *  single-grid installs). Writes nothing, so the UI thread may call it: `outBootstrapped` tells the caller to save
+     *  the new pane (config_save::EnqueuePersistentPanes). It is false when the panes or the views file
+     *  could not be read. Never returns an empty pane list. */
+    static PersistentPanesFile LoadPanesOrBootstrap(const TrackerConfig& cfg, bool* outBootstrapped = nullptr);
 
     // Crash-safe write: stages the bytes in a unique exclusive sibling (<path>.part-<pid>-<n>, owner-only,
     // fsync'ed) via fileio::WriteFileAtomically, then atomically renames it onto <path>. Used by
