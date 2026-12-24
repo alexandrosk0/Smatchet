@@ -51,7 +51,7 @@ if [ "$(uname -s)" = Linux ]; then EXE="$(readlink -f "$EXE")"; fi
 # profile somebody may be using. First content line decides, as in ConfigManager::GetStoragePreference.
 STORAGE_MARKER="$(dirname "$EXE")/smatchet_storage_mode.txt"
 if [ -f "$STORAGE_MARKER" ] &&
-    [ "$(tr -d '\r' <"$STORAGE_MARKER" | awk '!/^[ \t]*(#|$)/ { sub(/#.*/, ""); print tolower($1); exit }')" = portable ]; then
+    [ "$(tr '\r' ' ' <"$STORAGE_MARKER" | awk '!/^[ \t]*(#|$)/ { sub(/#.*/, ""); print tolower($1); exit }')" = portable ]; then
     echo "FAIL: $STORAGE_MARKER puts this build in portable mode; use a build without it." >&2
     echo "Passed: 0  Failed: 0"
     exit 2

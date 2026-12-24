@@ -131,3 +131,10 @@ teardown() { rm -rf "$FIX"; }
     [ "$status" -eq 2 ]
     [[ "$output" != *"launching the window"* ]]
 }
+
+@test "a carriage return ends the word in the marker, as it does for the app" {
+    printf 'portable\rshared\n' >"$FIX/smatchet_storage_mode.txt"
+    STUB_MODE=ok run bash "$DRIVER"
+    [ "$status" -eq 2 ]
+    [[ "$output" != *"launching the window"* ]]
+}
