@@ -71,6 +71,9 @@ class Views {
                                   const TrackerConfig& cfg, bool& outCreated);
     /// The slice for the active bucket, Disk for another; nullptr when absent. Valid until the next store mutation.
     const ViewDefinition* FindInBucket(const std::string& backendKey, const std::string& id) const;
+    /// Sets the query of the view `id` in the views bucket `backendKey`, loaded or not, in place (pointer-stable).
+    /// In memory only: the next save writes it. False when there is no such view.
+    bool RestoreQuery(const std::string& backendKey, const std::string& id, const std::string& jql);
     bool UpdateActive(const ViewDefinition& updated);
     /// Update the view named by `id` in place (pointer-stable — no resize, so it's exempt
     /// from the Create/DeleteActive deferral-latch rule in Ui/AGENTS.md), whether or not it

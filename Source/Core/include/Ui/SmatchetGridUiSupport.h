@@ -105,6 +105,38 @@ std::uint64_t ComputeGridSortSignature(const std::string& sortFingerprint, std::
 /// "Select All" item and the grid-local Ctrl+A handler so the two stay in sync.
 void GridSelectAllRows(GridPane& pane, const std::vector<CachedTicket>& tickets);
 
+/// True when `view`, resolved from the loaded views bucket, is `pane`'s own view and not a stand-in for it.
+inline bool PaneOwnsView(const GridPane& pane, const ViewDefinition* view) {
+    return view != nullptr && pane.viewBucketIsOwn && view->Id == pane.viewId;
+}
+
+/// Records the view and the query `pane` shows now. True when either differs from the last call's: an open new-issue
+/// draft then belongs to a view or a query that is gone. Allocates only on a change.
+inline bool UpdateDraftContext(GridPane& pane, const std::string& query) {
+    if (pane.draftContextKnown && pane.draftContextViewId == pane.viewId && pane.draftContextQuery == query) {
+        return false;
+    }
+    const bool changed = pane.draftContextKnown;
+    pane.draftContextViewId = pane.viewId;
+    pane.draftContextQuery = query;
+    pane.draftContextKnown = true;
+    return changed;
+}
+
+namespace smatchet {
+namespace ui {
+/// `changed` rewrote the sort rules of its view: every other pane showing that view applies them on its next draw, else
+/// its table keeps the old order and its next header click writes its own rules over the new ones.
+inline void FlagSortSpecsForPanesOnSameView(std::vector<GridPane>& panes, const GridPane& changed) {
+    for (GridPane& other : panes) {
+        if (&other != &changed && other.viewId == changed.viewId && other.backendKey == changed.backendKey) {
+            other.forceApplySortSpecs = true;
+        }
+    }
+}
+} // namespace ui
+} // namespace smatchet
+
 std::string BuildGridContextSignature(const ViewDefinition* view, const std::string& jqlQuery);
 void CancelUnfinishedNewIssueForGridChange(UiDrawSession& d);
 /// Folds a finished "+ New Issue" create into the draft row, its kept draft and the grid banners; nothing while none is
@@ -157,8 +189,9 @@ void DrawGridHeaderToolbar(AppController& app, UiDrawSession& d, ViewDefinition*
 /// AppController to it, so the chip row's TU does not include AppController.h.
 class GridFacetPaneSource {
   public:
-    /// The pane's resolved-view snapshot (the query its rows were fetched with), or null.
-    virtual std::shared_ptr<const ViewDefinition> ResolvedView(const std::string& paneId) const = 0;
+    /// The pane's own view as its tracker's views bucket holds it now, loaded or not, or null. Read it and drop it in
+    /// the same frame: a store change moves it.
+    virtual const ViewDefinition* StoredView(const GridPane& pane) const = 0;
     /// The pane's saved user roster.
     virtual const std::vector<TrackerUser>& Roster(const std::string& paneId) const = 0;
     /// The pane's field catalog, or null.

@@ -141,6 +141,18 @@ const ViewDefinition* Views::FindInBucket(const std::string& backendKey, const s
     return it != Disk.Backends.end() ? FindViewBy(it->second.Views, id, &ViewDefinition::Id) : nullptr;
 }
 
+bool Views::RestoreQuery(const std::string& backendKey, const std::string& id, const std::string& jql) {
+    ViewDefinition* view = const_cast<ViewDefinition*>(FindInBucket(backendKey, id)); // this object's own, not const
+    if (view == nullptr) {
+        return false;
+    }
+    if (view->Jql != jql) {
+        view->Jql = jql;
+        BumpRevision();
+    }
+    return true;
+}
+
 bool Views::UpdateActive(const ViewDefinition& updated) { return Update(Slice_.ActiveViewId, updated); }
 
 bool Views::Update(const std::string& id, const ViewDefinition& updated) {

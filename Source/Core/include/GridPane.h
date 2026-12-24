@@ -101,6 +101,10 @@ struct GridPane {
     /// viewId/backendKey still track the live context — only the label is pinned.
     bool titleOverridden = false;
 
+    /// False while the loaded views bucket belongs to another tracker than this pane. View ids are unique only within
+    /// one tracker's bucket, so an id match says nothing then. Set by SmatchetUI::resolvePaneView on every draw.
+    bool viewBucketIsOwn = true;
+
     SpreadsheetState gridState; ///< Active issue, cell edit state, rectangular selection.
     /// Grid-header search box: words/keys filter the loaded rows as typed, a structured query
     /// commits on Enter (GridSearchInputClassifier routes it; see GridSearchFiltersRows).
@@ -222,6 +226,9 @@ struct GridPane {
     std::uint64_t cachedColumnsViewsRevision = 0;
     std::string cachedColumnsViewId;
     bool cachedColumnsValid = false;
+    /// Whether that build read the pane's own catalog, or the focused tracker's while its own was still loading. The
+    /// two count their revisions apart, so the revision alone does not tell them apart.
+    bool cachedColumnsFromOwnCatalog = false;
     /// Column KEY SEQUENCE this pane's ImGui table was last drawn with — compared against the
     /// current frame's columns[] right after BeginTable so a change resets the table's
     /// DisplayOrder to identity (the double-permutation fix; see

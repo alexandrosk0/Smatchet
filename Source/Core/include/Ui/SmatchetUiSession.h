@@ -1055,6 +1055,8 @@ struct UiDrawSession {
     // Discard button can restore it. Captured lazily, on the transition into dirty.
     bool viewsHasOriginalSnapshot = false;
     ViewDefinition viewsOriginalSnapshot;
+    std::string viewsUnsavedQueryPaneId;         ///< the pane the unsaved query was applied in
+    std::string viewsOriginalSnapshotBackendKey; ///< the tracker whose bucket holds that view
     /// One-frame deferred view-create latch (Pillar 3 — crash fix). Views::Create
     /// push_backs into store.Views: a mid-frame create from a click handler
     /// ("+ New" / Ctrl+N / "Duplicate" / the grid "Save as new" modal) reallocates

@@ -21,6 +21,7 @@
 #include "SmatchetToast.h"
 #include "Ui/LinkGestureSession.h"
 #include "SmatchetUiSession.h"
+#include "SmatchetViewsDashboardUi_detail.h"
 #include "UiPerfMonitor.h"
 
 #include "imgui.h"
@@ -556,6 +557,29 @@ void SmatchetUI::drainPaneDeferredActions(AppController& app, UiDrawSession& d) 
     }
 }
 
+// The view being left gives up an unsaved query edit while its bucket is still the loaded one: EnsureLoaded copies the
+// bucket back as it is, unsaved query included. The pane it was applied in fetches the confirmed query again, or it
+// would show the dropped query's rows under the confirmed one.
+void SmatchetUI::dropUnsavedQueryOfLeftPane(AppController& app, UiDrawSession& d) {
+    if (!SmatchetViewsDashboardUiDetail::DropUnsavedQuery(d, ViewState)) {
+        return;
+    }
+    const ViewDefinition* view = ViewState.GetActiveView();
+    const GridPane* left = FindGridPaneById(d.gridPanes, d.viewsUnsavedQueryPaneId);
+    if (view == nullptr || left == nullptr || left->viewId != view->Id || view->Id != d.viewsOriginalSnapshot.Id) {
+        return;
+    }
+    LOG_INFO("GridPaneWindows: pane '%s' lost focus with an unsaved query; its view's saved query is fetched again",
+             left->id.c_str());
+    d.cfg.JqlQuery = view->Jql;
+    app.SyncPaneWithBackend(left->id, &d.cfg, &ViewState.GetStore());
+    app.RecordPaneSyncKick(left->id, view->Jql);
+    SmatchetToastManager::Instance().Push(
+        SmatchetLocalization::T("toast.search", "Search"),
+        SmatchetLocalization::T("grid.query.dropped", "The unsaved query was dropped. The view shows its saved query."),
+        ToastType::Info);
+}
+
 // Focused-pane <-> active-view reconciliation. Two directions:
 //   * focus SWITCH (pane drives): activate the pane's saved view; if the pane points
 //     at a different backend, update cfg and let the EXISTING sync chokepoint
@@ -577,6 +601,10 @@ void SmatchetUI::syncFocusedPaneWithActiveView(AppController& app, UiDrawSession
         const bool paneSyncLive = app.IsPaneSyncLive(pane.id);
         const std::string cfgKey = ConfigManager::NormalizeViewsBackendKey(d.cfg.TrackerType);
         const bool crossBackend = !pane.backendKey.empty() && pane.backendKey != cfgKey;
+        const ViewDefinition* leaving = ViewState.GetActiveView();
+        if (crossBackend || leaving == nullptr || leaving->Id != pane.viewId) {
+            dropUnsavedQueryOfLeftPane(app, d);
+        }
         if (crossBackend) {
             // Re-point the config at the pane's backend; the SESSION-level
             // lastViewsBackendKey delta (consumed in drawViewStateAndConnectivity —

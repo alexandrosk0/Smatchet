@@ -587,6 +587,7 @@ class SmatchetUI {
     // Per-frame steady-state sync for the focused pane: follows the active view
     // (viewId/title), and on a focus SWITCH activates the pane's view + lets the
     // sync path swap the backend (Slice-2: one live context, focused pane drives it).
+    void dropUnsavedQueryOfLeftPane(AppController& app, UiDrawSession& d);
     void syncFocusedPaneWithActiveView(AppController& app, UiDrawSession& d, GridPane& pane, bool focusSwitched);
     // Re-entrant per-pane grid window (Slice 2): renders ONE GridPane, using the
     // pane's own snapshot + sort/filter caches. Called once per visible pane per frame.

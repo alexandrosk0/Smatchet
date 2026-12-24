@@ -41,6 +41,7 @@
 #include "SmatchetHelpMarker.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetToast.h"
+#include "SmatchetViewsDashboardUi_detail.h"
 #include "SmatchetTheme.h"
 #include "Ui/SmatchetInput.h"
 #include "Ui/SmatchetPrefsSearchFocus.h"
@@ -1832,8 +1833,12 @@ void SmatchetUI::onPreferencesSaveAndSync(AppController& app, UiDrawSession& d) 
     }
     d.triggerCatalogRefetch = true;
     const std::string oldBackend = d.lastViewsBackendKey; // session-level (review HIGH-4)
-    ViewState.EnsureLoaded(d.cfg);
     const std::string newBackend = ConfigManager::NormalizeViewsBackendKey(d.cfg.TrackerType);
+    if (oldBackend != newBackend) {
+        // Before the other tracker's views load: they copy these back as they are, an unsaved query included.
+        SmatchetViewsDashboardUiDetail::DropUnsavedQuery(d, ViewState);
+    }
+    ViewState.EnsureLoaded(d.cfg);
     if (oldBackend != newBackend) {
         // In memory only: an empty SetFieldCatalog would also overwrite the offline snapshot. An in-flight
         // catalog fetch is left to finish (its result fails the backend-key guard and re-triggers the

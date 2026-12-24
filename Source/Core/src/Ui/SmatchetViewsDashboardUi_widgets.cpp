@@ -31,12 +31,35 @@
 
 namespace SmatchetViewsDashboardUiDetail {
 
+bool QuerySnapshotIsOf(const UiDrawSession& d, const ViewDefinition* view) {
+    return view != nullptr && d.viewsHasOriginalSnapshot && d.viewsOriginalSnapshot.Id == view->Id &&
+           d.viewsOriginalSnapshotBackendKey == ConfigManager::NormalizeViewsBackendKey(d.cfg.TrackerType);
+}
+
+bool DropUnsavedQuery(UiDrawSession& d, Views& views) {
+    const bool dropped =
+        d.viewsDirty && d.viewsHasOriginalSnapshot &&
+        views.RestoreQuery(d.viewsOriginalSnapshotBackendKey, d.viewsOriginalSnapshot.Id, d.viewsOriginalSnapshot.Jql);
+    d.viewsDirty = false;
+    d.viewsHasOriginalSnapshot = false;
+    return dropped;
+}
+void FlagSortSpecsOfView(UiDrawSession& d, const ViewDefinition& view) {
+    const std::string backendKey = ConfigManager::NormalizeViewsBackendKey(d.cfg.TrackerType);
+    for (GridPane& pane : d.gridPanes) {
+        if (pane.viewId == view.Id && pane.backendKey == backendKey) {
+            pane.forceApplySortSpecs = true;
+        }
+    }
+}
+
 // Capture the active view state on first access to enable detecting user changes.
 void SnapshotActiveViewIfNeeded(UiDrawSession& d, const ViewDefinition& view) {
-    if (d.viewsHasOriginalSnapshot) {
+    if (QuerySnapshotIsOf(d, &view)) {
         return;
     }
     d.viewsOriginalSnapshot = view;
+    d.viewsOriginalSnapshotBackendKey = ConfigManager::NormalizeViewsBackendKey(d.cfg.TrackerType);
     d.viewsHasOriginalSnapshot = true;
 }
 

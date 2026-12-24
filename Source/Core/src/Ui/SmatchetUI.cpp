@@ -889,8 +889,12 @@ static void ResetOnCacheSiteChange(AppController& app, UiDrawSession& d) {
 void SmatchetUI::drawViewStateAndConnectivity(AppController& app, UiDrawSession& d) {
     {
         SMATCHET_UI_PERF_SCOPE("ViewState::EnsureLoaded");
-        ViewState.EnsureLoaded(g_ui.cfg);
         const std::string bk = ConfigManager::NormalizeViewsBackendKey(d.cfg.TrackerType);
+        if (d.viewsDirty && d.viewsHasOriginalSnapshot && d.viewsOriginalSnapshotBackendKey != bk) {
+            // The tracker changed without a pane taking the focus: its unsaved query must not stay in the old views.
+            SmatchetViewsDashboardUiDetail::DropUnsavedQuery(d, ViewState);
+        }
+        ViewState.EnsureLoaded(g_ui.cfg);
         // SESSION-level backend-change detector (review HIGH-4): the state this reset
         // guards (catalog, initial sync, live context, view-editor buffers) is
         // session-scoped, so the delta must be too. Per-pane tracking went blind on
@@ -1756,7 +1760,7 @@ bool SmatchetUI::saveViewsKeepingConfirmedQuery(UiDrawSession& d) {
     // so write the view with the query the strip would restore on Discard, then put the live one
     // back. Save() copies the store before returning; nothing keeps the swapped value.
     ViewDefinition* active = ViewState.GetActiveViewMutable();
-    if (active == nullptr || !d.viewsHasOriginalSnapshot || active->Id != d.viewsOriginalSnapshot.Id) {
+    if (!SmatchetViewsDashboardUiDetail::QuerySnapshotIsOf(d, active)) {
         return false;
     }
     std::string liveJql = active->Jql;

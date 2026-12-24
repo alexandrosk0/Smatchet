@@ -697,8 +697,7 @@ static bool DrawHeaderRemoveColumnMenuItem(const GridPane& pane, const ViewDefin
         return false;
     }
     bool clicked = false;
-    if (paneView != nullptr && paneView->Id == pane.viewId &&
-        CanRemoveViewColumn(*paneView, pane.headerMenuColumnKey)) {
+    if (PaneOwnsView(pane, paneView) && CanRemoveViewColumn(*paneView, pane.headerMenuColumnKey)) {
         ImGui::Separator();
         clicked = ImGui::MenuItem(SmatchetLocalization::T("views.remove_column", "Remove column from view"));
     }
@@ -1037,7 +1036,7 @@ void SmatchetUI::drawActiveProjectGridSetup(ActiveProjectDrawCtx& ctx) {
     // and column-set gates): a fallback-resolved view (cross-backend unfocused pane) must
     // NOT push ITS widths onto this pane by shared column-key match — a non-owned pane uses
     // its own captured widths or the defaults, never the fallback's (review #986 class).
-    const bool widthsArePanesOwn = activeViewForGrid && activeViewForGrid->Id == ctx.pane.viewId;
+    const bool widthsArePanesOwn = PaneOwnsView(ctx.pane, activeViewForGrid);
     // Materialise column widths once (§3.1 item 56): avoids an EffectiveColumnWidth scan per
     // column per frame, AND is what drawActiveProjectGridPost compares its post-layout readback
     // against — see ActiveProjectDrawCtx::requestedColumnWidths.
@@ -1085,7 +1084,7 @@ void SmatchetUI::drawActiveProjectGridSetup(ActiveProjectDrawCtx& ctx) {
     // pane) must never push ITS SortSpecs onto this pane — shared column keys like
     // status/summary would match and re-sort the wrong grid. Same strict-Id discipline
     // as the sort WRITE mirror in drawActiveProjectGridSort.
-    if (activeViewForGrid && activeViewForGrid->Id == ctx.pane.viewId) {
+    if (PaneOwnsView(ctx.pane, activeViewForGrid)) {
         ImGuiTableSortSpecs* specs = ImGui::TableGetSortSpecs();
         const bool hasPersistedSort = !activeViewForGrid->SortSpecs.empty();
         const bool shouldApplyPersistedSort = specs && (gridSortEnvironmentChanged || ctx.pane.forceApplySortSpecs);
@@ -1172,7 +1171,10 @@ void SmatchetUI::drawActiveProjectGridSort(ActiveProjectDrawCtx& ctx) {
         pane.cachedSortValid = false;
     }
 
-    const GridHierarchyOptions hierarchy = HierarchyOptionsForView(activeViewForGrid);
+    // A pane on another tracker is drawn over the focused view as a stand-in: its own view's switches decide here.
+    const GridHierarchyOptions hierarchy = HierarchyOptionsForView(
+        PaneOwnsView(pane, activeViewForGrid) ? activeViewForGrid
+                                              : ViewState.FindInBucket(pane.backendKey, pane.viewId));
     const std::string fingerprint = BuildGridSortFingerprint(sortSpecs, hierarchy);
 
     // Compare RAW box text: a change that only flips the classification (plain words gaining an
@@ -1417,7 +1419,7 @@ void SmatchetUI::drawActiveProjectGridPost(ActiveProjectDrawCtx& ctx) {
     // view's Columns. Same class as the HIGH-1 sort-mirror guard in drawActiveProjectGridSort,
     // and the same argument makes Id equality sufficient: resolvePaneView's self-repair
     // already ran this draw, so a pane still mismatching here is exactly a repair-refused one.
-    const bool paneOwnsRenderedView = activeViewForGrid && activeViewForGrid->Id == ctx.pane.viewId;
+    const bool paneOwnsRenderedView = PaneOwnsView(ctx.pane, activeViewForGrid);
     if (paneOwnsRenderedView && ctx.pane.focused) {
         ViewDefinition* mutableActive = ViewState.GetActiveViewMutable();
         if (mutableActive && mutableActive->Id == ctx.pane.viewId) {

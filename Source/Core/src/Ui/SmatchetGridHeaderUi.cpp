@@ -425,8 +425,8 @@ void RefreshGridSearchValidation(const AppController& app, GridPane& pane,
 // whether or not the pane is focused (each pane counts its own request ids, so the focused pane's stats would be
 // another tracker's answer). A view switch drops a pending or shown answer: it was about another view's query. So
 // does any other change of the view's query once the answer shows (a Discard, the Views editor, User Info's "add to
-// query"), read from the chip row's memo of the pane's own view when that memo came from the live views store, not
-// the kick-time snapshot a pane on another tracker reads, which keeps the saved query through an unsaved apply; a
+// query"), read from the chip row's memo of the pane's own view when that memo came from the loaded view, not from the
+// stored bucket a pane on another tracker reads, which holds the confirmed query; a
 // pending answer is left alone, because that memo catches up with an apply only when the chip row next draws. An empty
 // box is no reason to drop it, because a facet chip applies from an empty box and arms this same watch; Esc, Clear and
 // an edit drop the answer where they change the box.
@@ -792,7 +792,7 @@ void DrawHeaderViewToolbar(AppController& app, UiDrawSession& d, ViewDefinition*
     // view's identity into the wrong pane's header. Strict-Id ownership (same discipline as
     // the columns/widths/sort gates): when not the pane's own, show the pane's OWN persisted
     // view name (pane.title) and never highlight a focused-bucket view as this pane's.
-    const bool headerViewIsPanesOwn = activeViewForGrid && activeViewForGrid->Id == pane.viewId;
+    const bool headerViewIsPanesOwn = PaneOwnsView(pane, activeViewForGrid);
     const char* headerViewLabel = headerViewIsPanesOwn
                                       ? activeViewForGrid->Name.c_str()
                                       : (!pane.title.empty() ? pane.title.c_str() : "(no active view)");
@@ -1191,9 +1191,9 @@ void DrawHeaderRightChips(AppController& app, UiDrawSession& d, ViewDefinition* 
 // The chip row's view of the app (SmatchetGridUiSupport.h): forwards each read to AppController.
 class AppFacetPaneSource final : public GridFacetPaneSource {
   public:
-    explicit AppFacetPaneSource(const AppController& app) : app_(app) {}
-    std::shared_ptr<const ViewDefinition> ResolvedView(const std::string& paneId) const override {
-        return app_.GetPaneResolvedView(paneId);
+    AppFacetPaneSource(const AppController& app, const Views& views) : app_(app), views_(views) {}
+    const ViewDefinition* StoredView(const GridPane& pane) const override {
+        return views_.FindInBucket(pane.backendKey, pane.viewId);
     }
     const std::vector<TrackerUser>& Roster(const std::string& paneId) const override {
         return app_.GetPaneAvailableUsers(paneId);
@@ -1206,6 +1206,7 @@ class AppFacetPaneSource final : public GridFacetPaneSource {
 
   private:
     const AppController& app_;
+    const Views& views_;
 };
 
 } // namespace
@@ -1244,7 +1245,7 @@ void DrawGridHeaderToolbar(AppController& app, UiDrawSession& d, ViewDefinition*
 
     // The facet chips are their own row, so the toolbar above keeps its layout; the line under the search box is an
     // overlay and may cover the row's start while it shows.
-    DrawGridFacetChips(AppFacetPaneSource(app), d, d.pane(), activeViewForGrid);
+    DrawGridFacetChips(AppFacetPaneSource(app, viewState), d, d.pane(), activeViewForGrid);
 
     ImGui::Separator();
 }

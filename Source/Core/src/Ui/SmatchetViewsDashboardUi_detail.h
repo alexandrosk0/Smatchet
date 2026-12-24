@@ -288,6 +288,15 @@ inline std::string FindViewName(const ViewsStore& store, const std::string& id, 
 
 void SyncWithCurrentView(AppController& app, UiDrawSession& d, const ViewsStore& store, bool pushHistory);
 
+/// True when the pre-edit snapshot was taken of `view`, a view of the loaded tracker. Ids repeat across trackers.
+bool QuerySnapshotIsOf(const UiDrawSession& d, const ViewDefinition* view);
+/// Ends an unsaved query edit: the edited view gets its confirmed query back, in whichever tracker's bucket it is, and
+/// the strip goes. Called before another view or tracker takes over. True when a query was put back; the rows of the
+/// pane it was applied in then still answer the dropped one.
+bool DropUnsavedQuery(UiDrawSession& d, Views& views);
+/// Every pane that shows `view` of the loaded tracker applies its sort rules on its next draw.
+void FlagSortSpecsOfView(UiDrawSession& d, const ViewDefinition& view);
+
 /// Snapshot the active view's full ViewDefinition into UiDrawSession on the first transition
 /// into dirty state. GRID-side only now (column-view-save-simplification): layout
 /// (widths/order/sort/hide-parents/story-group) autosaves and never snapshots; the sole

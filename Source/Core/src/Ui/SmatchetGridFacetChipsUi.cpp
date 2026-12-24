@@ -67,16 +67,11 @@ const char* FacetFieldLabel(const std::string& fieldId) {
     return fieldId.c_str();
 }
 
-// The pane's own view, or null. The focused view counts only when it is this pane's; otherwise the pane's resolved
-// snapshot (the query its rows were fetched with), held in `hold` for the frame.
+// The pane's own view, or null: the loaded view when it is this pane's, else the one its own tracker's bucket holds
+// now, so a Save, an applied query or a view switch made while the pane was focused shows here too.
 const ViewDefinition* PaneOwnView(const GridFacetPaneSource& src, const GridPane& pane,
-                                  const ViewDefinition* activeViewForGrid,
-                                  std::shared_ptr<const ViewDefinition>& hold) {
-    if (activeViewForGrid != nullptr && activeViewForGrid->Id == pane.viewId) {
-        return activeViewForGrid;
-    }
-    hold = src.ResolvedView(pane.id);
-    return hold && hold->Id == pane.viewId ? hold.get() : nullptr;
+                                  const ViewDefinition* activeViewForGrid) {
+    return PaneOwnsView(pane, activeViewForGrid) ? activeViewForGrid : src.StoredView(pane);
 }
 
 // A chip's value as shown: a Jira account id becomes the person's name from the saved roster, else stays the id.
@@ -517,8 +512,7 @@ void DrawGridFacetChips(const GridFacetPaneSource& src, UiDrawSession& d, GridPa
     qf::FacetDialect dialect = qf::FacetDialect::Jql;
     const bool hasDialect =
         gf::DialectForBackend(smatchet::gridsearch::GridSearchBackendFromKey(pane.backendKey), dialect);
-    std::shared_ptr<const ViewDefinition> hold;
-    const ViewDefinition* view = PaneOwnView(src, pane, activeViewForGrid, hold);
+    const ViewDefinition* view = PaneOwnView(src, pane, activeViewForGrid);
     pane.facetFromLiveView = view != nullptr && view == activeViewForGrid;
     if (view != nullptr) {
         RefreshFacetMemo(src, pane, *view, hasDialect, dialect);

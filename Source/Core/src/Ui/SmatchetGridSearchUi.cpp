@@ -93,8 +93,13 @@ std::string GridSearchRowFilterText(const GridPane& pane) {
     }
     // The same trimmed text the classification read: a pasted key with a trailing space must not
     // become a needle its own row fails to contain. A pasted issue link filters by the key inside it,
-    // because no row contains the link's text.
-    return gs::TicketKeyFromSearchInput(pane.gridSearchBuf, gs::GridSearchBackendFromKey(pane.backendKey));
+    // because no row contains the link's text. A link to another site keeps its text, so it matches no row here.
+    const gs::GridSearchBackend backend = gs::GridSearchBackendFromKey(pane.backendKey);
+    const std::string input = TrimCopyAsciiWhitespace(pane.gridSearchBuf);
+    if (IsLinkToAnotherSite(cfg, input, backend)) {
+        return input;
+    }
+    return gs::TicketKeyFromSearchInput(input, backend);
 }
 
 TrackerParseExplain::ParseMessage ValidateGridSearchQuery(const AppController& app, const GridPane& pane,
@@ -231,6 +236,10 @@ void SmatchetUI::applyGridFacetEdit(AppController& app, UiDrawSession& d, GridPa
 SmatchetUI::ApplyQueryResult SmatchetUI::applyQueryToPaneView(AppController& app, UiDrawSession& d, GridPane& target,
                                                               const std::string& query,
                                                               const std::string* expectedQuery) {
+    if (!target.backendKey.empty() && target.backendKey != ConfigManager::NormalizeViewsBackendKey(d.cfg.TrackerType)) {
+        // The loaded views are another tracker's: one of them can have the same id, and it must not get this query.
+        return ApplyQueryResult::ViewUnavailable;
+    }
     const ViewDefinition* active = ViewState.GetActiveView();
     if (active == nullptr || active->Id != target.viewId) {
         viewsActivateView(app, d, target.viewId, /*kickSync=*/false);
@@ -252,6 +261,7 @@ SmatchetUI::ApplyQueryResult SmatchetUI::applyQueryToPaneView(AppController& app
     }
     // Snapshot BEFORE the mutation so the strip's Discard can restore the saved query.
     SmatchetViewsDashboardUiDetail::SnapshotActiveViewIfNeeded(d, *mutableActive);
+    d.viewsUnsavedQueryPaneId = target.id;
     mutableActive->Jql = query;
     ViewState.BumpRevision();
     d.viewsDirty = true;

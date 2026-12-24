@@ -1506,6 +1506,8 @@ const TranslationEntry kEntries[] = {
      u8"Aucun titre ne contient tous les mots tels que saisis : correspondances proches affichées"},
     {"gridsearch.hint_keys", "Search issues: key, query (status = Done), or title text (Ctrl+F)",
      u8"Rechercher des tickets : clé, requête (status = Done) ou texte du titre (Ctrl+F)"},
+    {"grid.query.dropped", "The unsaved query was dropped. The view shows its saved query.",
+     u8"La requête non enregistrée a été abandonnée. La vue affiche sa requête enregistrée."},
     {"gridfacet.field.status", "Status", u8"Statut"},
     {"gridfacet.field.assignee", "Assignee", u8"Responsable"},
     {"gridfacet.field.labels", "Labels", u8"Étiquettes"},
