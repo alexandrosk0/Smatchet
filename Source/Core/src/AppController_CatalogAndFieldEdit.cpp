@@ -824,6 +824,7 @@ bool AppController::RefreshFieldCatalog(const TrackerConfig& cfg, const std::str
         ok = static_cast<bool>(catalogResult);
         if (ok) {
             catalog = std::move(catalogResult.value());
+            FieldCatalogCache::FillIncompleteOptionsFromSnapshot(fetchCfg, projectKey, catalog);
         } else {
             error = catalogResult.error().Detail;
             // N12 item 13b: classify at the flatten seam from the structured kind.

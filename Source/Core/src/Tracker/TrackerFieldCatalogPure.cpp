@@ -485,10 +485,10 @@ bool ExtractSprintBoardIdsFromPage(const nlohmann::json& boardsJson, std::set<in
     return boardsJson.value("isLast", false) || values.empty();
 }
 
-void CollectSprintOptionsFromPage(const nlohmann::json& sprintJson, std::set<std::string>& seenSprintIds,
+bool CollectSprintOptionsFromPage(const nlohmann::json& sprintJson, std::set<std::string>& seenSprintIds,
                                   std::vector<TrackerFieldOption>& outOptions) {
     if (!sprintJson.is_object() || !sprintJson.contains("values") || !sprintJson["values"].is_array()) {
-        return;
+        return true;
     }
     for (const auto& sprint : sprintJson["values"]) {
         if (!sprint.is_object() || !sprint.contains("id")) {
@@ -517,6 +517,8 @@ void CollectSprintOptionsFromPage(const nlohmann::json& sprintJson, std::set<std
         }
         outOptions.push_back(std::move(opt));
     }
+    const auto isLast = sprintJson.find("isLast");
+    return sprintJson["values"].empty() || (isLast != sprintJson.end() && isLast->is_boolean() && isLast->get<bool>());
 }
 
 } // namespace TrackerFieldCatalogPure

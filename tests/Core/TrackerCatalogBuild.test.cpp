@@ -16,6 +16,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -550,7 +551,7 @@ TEST_CASE("FetchIssueEditMeta result overload — 2xx-non-200 (202) yields Err w
     CHECK(metaResult.error().Detail.find("HTTP 202") != std::string::npos);
 }
 
-TEST_CASE("FetchFieldCatalog scoped — sprints: only the first page of a board is read") {
+TEST_CASE("FetchFieldCatalog scoped — sprints: every page of a board is read") {
     JiraCatalogHttpFixture fx;
     ScriptSprintProject(fx);
     // Two sprints a page, five sprints.
@@ -569,10 +570,10 @@ TEST_CASE("FetchFieldCatalog scoped — sprints: only the first page of a board 
     REQUIRE(catalog.has_value());
     const TrackerField* sprint = FindField(catalog.value().Fields, "customfield_10040");
     REQUIRE(sprint != nullptr);
-    CHECK(sprint->AllowedValueOptions.size() == 3);
+    CHECK(sprint->AllowedValueOptions.size() == 6);
 }
 
-TEST_CASE("FetchFieldCatalog scoped — sprints: a server error does not stop the walk over the boards") {
+TEST_CASE("FetchFieldCatalog scoped — sprints: a server error ends the walk over the boards") {
     JiraCatalogHttpFixture fx;
     ScriptSprintProject(fx);
     fx.ScriptJson(SprintPath(1), OneSprint(1));
@@ -581,5 +582,81 @@ TEST_CASE("FetchFieldCatalog scoped — sprints: a server error does not stop th
     JiraClient client;
     const auto catalog = client.FetchFieldCatalog(fx.Config(), "BLU");
     REQUIRE(catalog.has_value());
-    CHECK(fx.RequestCount(SprintPath(3)) == 1);
+    CHECK(fx.RequestCount(SprintPath(3)) == 0);
+    CHECK(FindField(catalog.value().Fields, "customfield_10040")->OptionsIncomplete);
+}
+
+TEST_CASE("FetchFieldCatalog — a field whose options may load later is marked, a refused one is not (#2933)") {
+    JiraCatalogHttpFixture fx;
+    ScriptSprintProject(fx);
+    for (int board = 1; board <= 3; ++board) {
+        fx.ScriptJson(SprintPath(board), OneSprint(board));
+    }
+    const auto incomplete = [&fx](const std::string& project) {
+        JiraClient client;
+        const auto catalog = client.FetchFieldCatalog(fx.Config(), project);
+        REQUIRE(catalog.has_value());
+        std::vector<std::string> ids;
+        for (const TrackerField& field : catalog.value().Fields) {
+            if (field.OptionsIncomplete) {
+                ids.push_back(field.Id);
+            }
+        }
+        return ids;
+    };
+    using Ids = std::vector<std::string>;
+    SUBCASE("nothing fails") { CHECK(incomplete("BLU").empty()); }
+    SUBCASE("a server error on the global lists") {
+        fx.ScriptStatus("/rest/api/3/priority", 503);
+        fx.ScriptStatus("/rest/api/3/status", 503);
+        CHECK(incomplete("BLU") == Ids{"priority", "status"});
+    }
+    SUBCASE("a refusal is final") {
+        fx.ScriptStatus("/rest/api/3/priority", 403);
+        fx.ScriptStatus("/rest/api/3/users/search", 403);
+        CHECK(incomplete("BLU").empty());
+    }
+    SUBCASE("the project's issue types replace a failed global list") {
+        fx.ScriptStatus("/rest/api/3/issuetype", 503);
+        CHECK(incomplete("BLU").empty());
+        CHECK(incomplete("") == Ids{"issuetype"});
+    }
+    SUBCASE("the project's own issue types fail") {
+        fx.ScriptStatus("/rest/api/3/project/BLU", 503);
+        CHECK(incomplete("BLU") == Ids{"issuetype"});
+    }
+    SUBCASE("the components fail") {
+        fx.ScriptStatus("/rest/api/3/project/BLU/component", 503);
+        CHECK(incomplete("BLU") == Ids{"components"});
+    }
+    SUBCASE("the users fail") {
+        fx.ScriptStatus("/rest/api/3/users/search", 503);
+        CHECK(incomplete("BLU") == Ids{"assignee", "customfield_10030"});
+    }
+    SUBCASE("the create metadata fails: every field without options") {
+        fx.ScriptStatus("/rest/api/3/issue/createmeta", 503);
+        const Ids ids = incomplete("BLU");
+        CHECK(std::find(ids.begin(), ids.end(), "customfield_10010") != ids.end());
+        CHECK(std::find(ids.begin(), ids.end(), "priority") == ids.end());
+        // Their own requests brought these after the failure.
+        CHECK(std::find(ids.begin(), ids.end(), "assignee") == ids.end());
+        CHECK(std::find(ids.begin(), ids.end(), "components") == ids.end());
+        CHECK(std::find(ids.begin(), ids.end(), "customfield_10040") == ids.end());
+    }
+}
+
+TEST_CASE("FetchFieldCatalog scoped — sprints: a server that ignores startAt is asked twice") {
+    JiraCatalogHttpFixture fx;
+    ScriptSprintProject(fx);
+    for (int board = 1; board <= 3; ++board) {
+        nlohmann::json page = OneSprint(board == 3 ? 1 : board); // board 3 shares a sprint with board 1
+        page.erase("isLast");
+        fx.ScriptJson(SprintPath(board), page);
+    }
+    JiraClient client;
+    const auto catalog = client.FetchFieldCatalog(fx.Config(), "BLU");
+    REQUIRE(catalog.has_value());
+    CHECK(FindField(catalog.value().Fields, "customfield_10040")->AllowedValueOptions.size() == 2);
+    CHECK(fx.RequestCount(SprintPath(1)) == 2);
+    CHECK(fx.RequestCount(SprintPath(3)) == 2);
 }

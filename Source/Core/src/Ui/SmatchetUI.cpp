@@ -34,6 +34,7 @@
 #include "Ui/SmatchetLinkGesture.h"
 #include "Ui/StartupConfigWarningText.h"
 #include "Logger.h"
+#include "FieldCatalogCache.h"
 #include "Sync/CatalogRestorePure.h"
 #include "Sync/LookupFreshnessPure.h"
 #include "TimeNowPure.h"
@@ -347,6 +348,7 @@ static void FetchGridFieldCatalogInto(FieldCatalogFetchResult& result, const Tra
         return;
     }
     catalog = std::move(catalogResult.value());
+    FieldCatalogCache::FillIncompleteOptionsFromSnapshot(fetchCfg, projectKey, catalog);
     result.Fields = std::move(catalog.Fields);
     result.Components = std::move(catalog.Components);
     result.IssueTypeMeta = std::move(catalog.IssueTypeMeta);
