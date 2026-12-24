@@ -1362,7 +1362,7 @@ const TranslationEntry kEntries[] = {
     {"toast.save_field_failed", "Failed to save Tracker field update.",
      u8"Impossible d'enregistrer la mise à jour du champ dans le suivi."},
 
-    // App-update check + modal (SmatchetUI.cpp).
+    // App-update check + modal (SmatchetUI_AppUpdate.cpp).
     {"toast.updates", "Updates", u8"Mises à jour"},
     {"updates.already_latest", "You are already on the latest release.", u8"Vous êtes déjà sur la dernière version."},
     {"updates.new_version", "New version found.", u8"Nouvelle version trouvée."},

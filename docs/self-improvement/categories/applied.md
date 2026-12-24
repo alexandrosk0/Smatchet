@@ -1883,6 +1883,7 @@ Status: applied (2026-12-22; was: open)
   `tests/Core/CommandRegistryConcurrency.test.cpp` (TSan subset).
   Status: applied (2026-12-22; was: open)
   Last-reviewed: 2026-12-22
+
 - 2026-12-22 · issue-2734-review · [debt] · P3 — An off-UI-thread write target can pair one client with another site's key, and a rebuilt client has no shutdown cancel token
 
 Details:
@@ -1910,7 +1911,7 @@ the worker's read: if focus moves to a pane on another tracker instance then, th
 first box's state keeps the rows when the caret comes back (its owner key did not change). A pick there could
 put the other instance's account id in a query sent to the first one. Same class as
 `2026-10-04-pane-display-value-resolution-uses-focused-backend.md` and
-`2026-11-13-dropdown-recents-scope-uses-focused-backend.md`.
+the 2026-11-13 dropdown-recents entry (fixed, in this file).
 
 Fixed 2026-12-22 for the search: each box passes its own pane's cache backend key (`TrackerQueryAcp_TickPaneUserSearch`),
 sends nothing while another pane has the focus, and sends again a search the tracker layer refused because the focus had
