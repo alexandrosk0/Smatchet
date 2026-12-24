@@ -45,6 +45,10 @@ std::string ResolvePaneCacheKey(const TrackerConfig& cfg, const std::string& pan
 /// none to disagree with.
 bool ConfigNamesCacheKeySite(const TrackerConfig& cfg, const std::string& key);
 
+/// Whether a read with `cfg` answers for the site `key` names. A Jira client reads the site it was built for whatever
+/// `cfg` says; the other clients read the site `cfg` names, which may have changed since the key was latched.
+bool ReadAnswersForCacheKey(const TrackerConfig& cfg, const std::string& key);
+
 /// Every cache key the configuration can still reach: the active tracker's key, the site key of every configured
 /// tracker (all Jira sites, Plane, GitHub, Linear) together with its legacy kind key, and the key each of `paneKeys`
 /// (the tracker kinds of the saved panes) resolves to. Deliberately over-inclusive and free of duplicates and empty

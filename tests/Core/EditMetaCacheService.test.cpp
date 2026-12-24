@@ -790,6 +790,55 @@ TEST_CASE("EditMetaCacheService: a saved scope older than 30 days is not restore
     }
 }
 
+// #2986: the warm-up is asked for by a draw, and a config read can wait on a save, so its task reads the config.
+TEST_CASE("EditMetaCacheService: the warm-up of one issue reads the config on its task, not on the caller") {
+    const smatchet_tests::TestEnvGuard env;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.Domain = "before.example.invalid";
+    ConfigManager::Save(cfg);
+
+    ParkingEditMetaDeps deps;
+    deps.Fake()->SetDefaultIssueEditMetaSuccess(kEditable);
+    EditMetaCacheService svc(deps);
+    ParkedTaskGuard parkedGuard(deps);
+    svc.WarmIssueEditMetaAsync("ABC-1");
+    REQUIRE(deps.Parked.size() == 1u);
+
+    cfg.Domain = "after.example.invalid";
+    ConfigManager::Save(cfg);
+    ConfigManager::InvalidateCache();
+    smatchet_tests::RequestedDomainLog::Reset();
+    deps.Parked[0]();
+    REQUIRE(deps.Fake()->FetchIssueEditMetaCallCount() == 1u);
+    const std::vector<std::string> asked = smatchet_tests::RequestedDomainLog::Snapshot();
+    REQUIRE(asked.size() == 1u);
+    CHECK(asked.front() == "after.example.invalid");
+}
+
+TEST_CASE("EditMetaCacheService: a warm-up whose site left the settings stores no other site's answer") {
+    const smatchet_tests::TestEnvGuard env;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.PlaneUrl = "https://plane.example.invalid";
+    cfg.PlaneWorkspaceSlug = "one";
+    ConfigManager::Save(cfg);
+
+    ParkingEditMetaDeps deps;
+    deps.CacheBackendKeyImpl = "Plane@plane.example.invalid/one";
+    deps.Fake()->SetDefaultIssueEditMetaSuccess(kEditable);
+    EditMetaCacheService svc(deps);
+    ParkedTaskGuard parkedGuard(deps);
+    svc.WarmIssueEditMetaAsync("ABC-1");
+    REQUIRE(deps.Parked.size() == 1u);
+
+    cfg.PlaneWorkspaceSlug = "two";
+    ConfigManager::Save(cfg);
+    ConfigManager::InvalidateCache();
+    deps.Parked[0]();
+    CHECK(deps.Fake()->FetchIssueEditMetaCallCount() == 0u);
+    svc.WarmIssueEditMetaAsync("ABC-1"); // the next frame: backed off
+    CHECK(deps.Parked.size() == 1u);
+}
+
 TEST_CASE("EditMetaCacheService: scope saves run in order off the calling thread and a superseded save is skipped") {
     ParkingEditMetaDeps deps;
     const auto store = std::make_shared<FakeLookupCache>();
@@ -1073,27 +1122,4 @@ TEST_CASE(
     svc.WarmIssueTypeEditMetaAtStartAsync(TrackerConfig()); // not backed off for 30 minutes: tried again at once
     CHECK(deps.Fake()->FetchIssueEditMetaCallCount() == 2u);
     CHECK_FALSE(svc.CanEditFieldForIssueWithType("Jira", "ABC-9", "labels", nullptr, "story"));
-}
-
-TEST_CASE("EditMetaCacheService today: the warm-up of one issue uses the config of the time it was asked for") {
-    const smatchet_tests::TestEnvGuard env;
-    TrackerConfig cfg = ConfigManager::Load();
-    cfg.Domain = "before.example.invalid";
-    ConfigManager::Save(cfg);
-
-    ParkingEditMetaDeps deps;
-    deps.Fake()->SetDefaultIssueEditMetaSuccess(kEditable);
-    EditMetaCacheService svc(deps);
-    ParkedTaskGuard parkedGuard(deps);
-    svc.WarmIssueEditMetaAsync("ABC-1");
-    REQUIRE(deps.Parked.size() == 1u);
-
-    cfg.Domain = "after.example.invalid";
-    ConfigManager::Save(cfg);
-    ConfigManager::InvalidateCache();
-    smatchet_tests::RequestedDomainLog::Reset();
-    deps.Parked[0]();
-    const std::vector<std::string> asked = smatchet_tests::RequestedDomainLog::Snapshot();
-    REQUIRE(asked.size() == 1u);
-    CHECK(asked.front() == "before.example.invalid");
 }

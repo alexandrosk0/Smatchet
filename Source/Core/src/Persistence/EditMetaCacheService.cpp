@@ -10,6 +10,7 @@
 #include "ITrackerFieldCatalog.h" // full def: FetchIssueEditMeta, IssueEditMetaVariesPerIssue
 #include "LearnedWorkflowPure.h"  // BuildScopedKey (in-flight / scope keys)
 #include "LookupPayloadsPure.h"   // the editmeta kinds + the permissions payload codec
+#include "Config/CacheBackendKeyPure.h"
 #include "Config/ConfigManager.h"
 #include "TrackerFieldValueUtils.h"
 #include "TrackerFieldSchema.h"
@@ -602,7 +603,11 @@ VoidResult EditMetaCacheService::LoadIssueEditMeta(const std::shared_ptr<ITracke
         }
     }
     const TrackerConfig cfg = configSnapshot ? *configSnapshot : ConfigManager::Load();
-    const FetchResult fetched = FetchEditMeta(catalog, cfg, issueId);
+    // The settings can move to another site between the ask and this read; its answer must not be stored under
+    // `backendKey`. No catalog is a failed fetch: loaded data stays and the backoff keeps a draw from asking each
+    // frame.
+    const bool sameSite = smatchet::cache_keys::ReadAnswersForCacheKey(cfg, backendKey);
+    const FetchResult fetched = FetchEditMeta(sameSite ? catalog : nullptr, cfg, issueId);
     const bool ok = fetched.Ok;
     // Only a representative answer (an editable field) speaks for the scope: one uneditable issue must not
     // narrow its siblings. The others keep their own entry.
@@ -615,7 +620,8 @@ VoidResult EditMetaCacheService::LoadIssueEditMeta(const std::shared_ptr<ITracke
               issueId.c_str(), static_cast<unsigned long long>(ticket.Gen), ok ? 1 : 0,
               hasScope ? project.c_str() : "-", issueTypeKey.c_str(), promote ? 1 : 0, scopeSeq != 0 ? 1 : 0,
               stale ? 1 : 0);
-    const std::string& fetchError = fetched.Error;
+    const std::string fetchError =
+        sameSite ? fetched.Error : std::string("The tracker settings changed, so edit permissions were not refreshed.");
     const IssueEditMetaCache& cache = fetched.Cache;
 
     if (!ok) {
@@ -773,16 +779,14 @@ void EditMetaCacheService::WarmIssueEditMetaAsync(const std::string& issueId) {
     std::shared_ptr<smatchet::LaunchClaim> claim;
     try {
         claim = std::make_shared<smatchet::LaunchClaim>([this, ticket]() { ReleaseIssueFetch(ticket); });
-        const TrackerConfig warmupTrackerCfg = ConfigManager::Load();
-        deps_.LaunchBackgroundTask(
-            [this, backend, backendKey, issueId, issueTypeKey, ticket, warmupTrackerCfg, claim]() {
-                if (!claim->TakeForRun()) {
-                    return;
-                }
-                // Best-effort async warmup: ignore fetch failure (issue stays optimistic) — discard VoidResult.
-                LoadIssueEditMeta(backend, backendKey, issueId, issueTypeKey, &warmupTrackerCfg, LoadMode::IssueOwn,
-                                  &ticket);
-            });
+        deps_.LaunchBackgroundTask([this, backend, backendKey, issueId, issueTypeKey, ticket, claim]() {
+            if (!claim->TakeForRun()) {
+                return;
+            }
+            // Best-effort async warmup: ignore fetch failure (issue stays optimistic) — discard VoidResult. The
+            // config is read here, by the load itself: the caller is a draw, and a read can wait on a save (#2986).
+            LoadIssueEditMeta(backend, backendKey, issueId, issueTypeKey, nullptr, LoadMode::IssueOwn, &ticket);
+        });
     } catch (const std::exception& ex) {
         LOG_WARN("EditMetaCacheService: editmeta warmup for %s did not start: %s", issueId.c_str(), ex.what());
         if (claim) {

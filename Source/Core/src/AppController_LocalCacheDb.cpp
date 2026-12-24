@@ -316,11 +316,18 @@ std::string AppController::ImportLegacyCacheForOpen_(const std::string& target,
 }
 
 AppController::StartupCacheOpenOutcome
-AppController::OpenStartupCacheOnWorker_(const StartupCacheOpenRequest& request) noexcept {
+AppController::OpenStartupCacheOnWorker_(StartupCacheOpenRequest request) noexcept {
     /* PILLAR2_WORKER_ONLY */ // est-latency: 50-25000 ms (open, busy wait, migrations, legacy sweeps)
     StartupCacheOpenOutcome outcome;
     outcome.OpenedPath = request.TargetPath;
     try {
+        if (request.ReadConfigOnWorker) {
+            const TrackerConfig cfg = ConfigManager::Load();
+            request.Rekeys = smatchet::cache_keys::LegacyCacheKeyRekeys(cfg);
+            if (request.ActiveTrackerType.empty()) {
+                request.ActiveTrackerType = cfg.TrackerType;
+            }
+        }
         const std::string openPath =
             ImportLegacyCacheForOpen_(request.TargetPath, request.LegacyCandidates, cacheRecreateAbort_, outcome);
         if (cacheRecreateAbort_.load()) {
@@ -605,10 +612,11 @@ VoidResult AppController::StartReopenLocalCache() {
     request.TargetPath = localCacheDbPath_;
     request.LegacyCandidates = legacyCacheCandidates_;
     request.FocusedCacheKey = focusedContext().CacheBackendKeyCopy();
-    request.Rekeys = smatchet::cache_keys::LegacyCacheKeyRekeys(ConfigManager::Load());
     ITrackerBackend* const backend = focusedContext().Backend.get();
-    request.ActiveTrackerType =
-        backend != nullptr ? backend->Connectivity().GetTrackerType() : ConfigManager::Load().TrackerType;
+    if (backend != nullptr) {
+        request.ActiveTrackerType = backend->Connectivity().GetTrackerType();
+    }
+    request.ReadConfigOnWorker = true; // a button handler: a config read can wait on a save (#2986)
     LaunchStartupCacheOpen_(std::move(request));
     return VoidOk();
 }

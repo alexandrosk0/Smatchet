@@ -2648,6 +2648,8 @@ class AppController : public IAppThreading,
         std::string FocusedCacheKey;
         std::vector<std::pair<std::string, std::string>> Rekeys;
         std::string ActiveTrackerType;
+        /// The worker fills `Rekeys`, and an empty `ActiveTrackerType`, from the config.
+        bool ReadConfigOnWorker = false;
     };
     /// What the open worker hands back to the UI thread.
     struct StartupCacheOpenOutcome {
@@ -2680,7 +2682,7 @@ class AppController : public IAppThreading,
                                                  const std::atomic<bool>& abort, StartupCacheOpenOutcome& outcome);
     /// Worker: opens the file (interruptible), runs the one-time migrations and sweeps, falls back to a memory-only
     /// cache when the file will not open. Never throws.
-    StartupCacheOpenOutcome OpenStartupCacheOnWorker_(const StartupCacheOpenRequest& request) noexcept;
+    StartupCacheOpenOutcome OpenStartupCacheOnWorker_(StartupCacheOpenRequest request) noexcept;
     /// UI thread, no SQLite: publishes the cache and the status, lifts the gate, refreshes what read the missing
     /// cache, and (after a retry) starts the full sync.
     void FinishStartupCacheOpen_(StartupCacheOpenOutcome outcome, bool isReopen);
