@@ -66,6 +66,8 @@ struct JqlToGitHubResult {
 ///   status = "Open"            → is:open
 ///   status = "Closed"          → is:closed
 ///   status != "Closed"         → is:open
+///   state:open / state:closed  → is:open / is:closed (!= inverts; other values
+///                                drop with a warning)
 ///   labels = "<label>"         → label:"<label>" (chained via space = AND)
 ///   text ~ "<phrase>"          → "<phrase>"
 ///   reporter = currentUser()   → author:@me

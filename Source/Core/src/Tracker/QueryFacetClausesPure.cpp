@@ -376,9 +376,10 @@ std::string FoldFieldName(FacetDialect d, const std::string& typedField) {
     return name;
 }
 
-/// GitHub's native "is:open" / "is:closed" say what `status = "Open"` / `"Closed"` translate to.
+/// GitHub's native "is:open" / "state:open" (and "closed") say what `status = "Open"` / `"Closed"` translate to.
 void ReadGitHubStateToken(RawClause& c) {
-    if (!EqualsIgnoreCaseAscii(c.Field, "is") || c.Values.size() != 1) {
+    const bool native = EqualsIgnoreCaseAscii(c.Field, "is") || EqualsIgnoreCaseAscii(c.Field, "state");
+    if (!native || c.Values.size() != 1) {
         return;
     }
     const bool open = EqualsIgnoreCaseAscii(c.Values.front(), "open");

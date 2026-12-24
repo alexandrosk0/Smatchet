@@ -278,6 +278,20 @@ void HandleStatusClause(const std::string& op, const std::string& value, std::st
     }
 }
 
+// Native GitHub-search `state:` qualifier. It says what `is:open` / `is:closed` say, so it is emitted in that
+// form. It takes GitHub's two values only; the JQL workflow names belong to `status`.
+void HandleStateClause(const std::string& op, const std::string& value, std::string& body, std::string& warning) {
+    const std::string lowerVal = ToLower(value);
+    if (op != "=" && op != "!=") {
+        AppendWarning(warning, "Unsupported operator '" + op + "' on state");
+    } else if (lowerVal != "open" && lowerVal != "closed") {
+        AppendWarning(warning, "Unknown 'state:' value '" + value + "' — ignored (use 'open' or 'closed')");
+    } else {
+        const bool wantsOpen = (lowerVal == "open") == (op == "=");
+        AppendQueryTerm(body, wantsOpen ? "is:open" : "is:closed");
+    }
+}
+
 // github-commit-tracker-rows — `type:` handling. op is already
 // normalized from ":" to "=" by the caller, so only "=" reaches here for the
 // shorthand + full-JQL forms alike.
@@ -407,6 +421,8 @@ void HandleFieldClause(const std::string& field, const std::string& op, const st
         HandleReporterClause(op, value, isCurrentUser, body, result.Warning);
     } else if (EqualsIgnoreCaseAscii(field, "status")) {
         HandleStatusClause(op, value, body, result.Warning);
+    } else if (EqualsIgnoreCaseAscii(field, "state")) {
+        HandleStateClause(op, value, body, result.Warning);
     } else if (EqualsIgnoreCaseAscii(field, "labels") || EqualsIgnoreCaseAscii(field, "label")) {
         HandleLabelsClause(op, value, body, result.Warning);
     } else if (EqualsIgnoreCaseAscii(field, "type")) {

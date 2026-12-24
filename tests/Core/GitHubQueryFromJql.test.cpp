@@ -489,3 +489,45 @@ TEST_CASE("TranslateJqlToGitHubSearch — key clause composes with other clauses
     CHECK(r.KeyFilter == "o/r#7");
     CHECK(r.Query == "is:open");
 }
+
+// #3022 — native GitHub `state:` qualifier. It used to be dropped as an unsupported JQL field, so a
+// `state:open` view also returned closed issues, and the warning turned the change probe off.
+
+TEST_CASE("TranslateJqlToGitHubSearch — state:open / state:closed filter like is: (#3022)") {
+    const auto open = TranslateJqlToGitHubSearch("state:open", "", "");
+    CHECK(open.Ok);
+    CHECK(open.Query == "is:open");
+    CHECK(open.Warning.empty());
+
+    const auto closed = TranslateJqlToGitHubSearch("STATE:CLOSED", "", "");
+    CHECK(closed.Ok);
+    CHECK(closed.Query == "is:closed");
+    CHECK(closed.Warning.empty());
+}
+
+TEST_CASE("TranslateJqlToGitHubSearch — state: combines with is:issue / is:pr (#3022)") {
+    const auto issues = TranslateJqlToGitHubSearch("is:issue state:open", "o", "r");
+    CHECK(issues.Query == "repo:o/r is:issue is:open");
+    CHECK(issues.IncludePullRequests == false);
+    CHECK(issues.Warning.empty());
+
+    const auto prs = TranslateJqlToGitHubSearch("is:pr state:closed", "o", "r");
+    CHECK(prs.Query == "repo:o/r is:pr is:closed");
+    CHECK(prs.IncludePullRequests == true);
+    CHECK(prs.Warning.empty());
+}
+
+TEST_CASE("TranslateJqlToGitHubSearch — state != inverts (#3022)") {
+    CHECK(TranslateJqlToGitHubSearch("state != closed", "", "").Query == "is:open");
+    CHECK(TranslateJqlToGitHubSearch("state != open", "", "").Query == "is:closed");
+}
+
+TEST_CASE("TranslateJqlToGitHubSearch — state takes open / closed only (#3022)") {
+    // `state:` is GitHub syntax, not a workflow status, so the JQL status names do not apply to it.
+    for (const char* q : {"state:done", "state:bogus", "state ~ open"}) {
+        CAPTURE(q);
+        const auto r = TranslateJqlToGitHubSearch(q, "", "");
+        CHECK(r.Query.empty());
+        CHECK(Contains(r.Warning, "state"));
+    }
+}
