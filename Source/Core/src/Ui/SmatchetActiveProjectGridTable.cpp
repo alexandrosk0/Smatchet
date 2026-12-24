@@ -1243,7 +1243,8 @@ static void RemapGridSelectionIdentity(GridPane& pane, const std::vector<CachedT
     const int shownRowCount = static_cast<int>(pane.filteredIndices.size());
     const int drawnColumnCount = static_cast<int>(columns.size());
     if (orderChanged || rowsShrunk) {
-        rectSel.Remap(shownRowCount, shownIds, drawnColumnCount, columnIds, gridSortSig);
+        rectSel.Remap(shownRowCount, shownIds, drawnColumnCount, columnIds, gridSortSig,
+                      pane.cachedSortTicketsRevision == pane.snapshotRevision);
     } else if (rectSel.SortSignature == gridSortSig) {
         rectSel.SyncRows(shownRowCount, shownIds); // a gesture (or a menu) changed Rows: mirror it by identity
     }
@@ -1282,6 +1283,7 @@ void SmatchetUI::drawActiveProjectGridRows(ActiveProjectDrawCtx& ctx) {
                                pane.filteredIndices.end());
     const bool rowsShrunk = pane.filteredIndices.size() != oldFilteredCount;
     const std::vector<size_t>& indicesToUse = pane.filteredIndices;
+    pane.gridState.BindBackend(ctx.cacheBackendKey);
     RemapGridSelectionIdentity(pane, tickets, columns, gridSortSig, rowsShrunk);
 
     // Per-frame cache: raw status string → highlight color. Avoids ToLowerAsciiCopy +

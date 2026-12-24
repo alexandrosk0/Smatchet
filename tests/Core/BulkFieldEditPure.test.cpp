@@ -554,3 +554,94 @@ TEST_CASE("GridRectSelection::Remap keeps the Shift anchor row on its issue") {
     sel.ClearAll();
     CHECK(sel.PrimaryIssueId.empty());
 }
+
+TEST_CASE("GridRectSelection::Remap: a selected row that left the view comes back unselected (#3159)") {
+    std::vector<std::string> ids = {"A-1", "A-2", "A-3"};
+    const std::vector<std::string> fields = {"key", "summary"};
+    const auto idAt = [&ids](int row) -> const std::string& { return ids[static_cast<std::size_t>(row)]; };
+    const auto fieldAt = [&fields](int col) -> const std::string& { return fields[static_cast<std::size_t>(col)]; };
+    GridRectSelection sel;
+    sel.Rows = {0, 1};
+    sel.SyncRows(3, idAt);
+
+    ids = {"A-1", "A-3"};
+    sel.Remap(2, idAt, 2, fieldAt, 2);
+    CHECK(sel.Rows == std::set<int>{0});
+    ids = {"A-1", "A-2", "A-3"};
+    sel.Remap(3, idAt, 2, fieldAt, 3);
+    CHECK(sel.Rows == std::set<int>{0});
+    CHECK(sel.KeepIssueIds == std::set<std::string>{"A-1"});
+}
+
+TEST_CASE("GridRectSelection::Remap: a range member that left the view comes back outside the range (#3159)") {
+    std::vector<std::string> ids = {"A-1", "A-2", "A-3"};
+    std::vector<std::string> fields = {"key", "priority", "summary"};
+    const auto idAt = [&ids](int row) -> const std::string& { return ids[static_cast<std::size_t>(row)]; };
+    const auto fieldAt = [&fields](int col) -> const std::string& { return fields[static_cast<std::size_t>(col)]; };
+    GridRectSelection sel;
+    sel.SetRange(0, 1, 2, 2, 3, idAt, 3, fieldAt);
+
+    ids = {"A-1", "A-3"};
+    fields = {"key", "summary"};
+    sel.Remap(2, idAt, 2, fieldAt, 2);
+    CHECK(sel.RectContains(0, 1));
+    CHECK(sel.RectContains(1, 1));
+    ids = {"A-1", "A-2", "A-3"};
+    fields = {"key", "priority", "summary"};
+    sel.Remap(3, idAt, 3, fieldAt, 3);
+    CHECK(sel.RectContains(0, 2));
+    CHECK_FALSE(sel.RectContains(1, 2)); // A-2 left the view once
+    CHECK_FALSE(sel.RectContains(0, 1)); // so did its priority column
+    CHECK(sel.RectContains(2, 2));
+}
+
+TEST_CASE("SpreadsheetState::BindBackend: another tracker or site starts with no selection (#3160)") {
+    const std::vector<std::string> ids = {"PROJ-1", "PROJ-2"};
+    const std::vector<std::string> fields = {"key", "summary"};
+    const auto idAt = [&ids](int row) -> const std::string& { return ids[static_cast<std::size_t>(row)]; };
+    const auto fieldAt = [&fields](int col) -> const std::string& { return fields[static_cast<std::size_t>(col)]; };
+    SpreadsheetState gs;
+    gs.BindBackend("Jira@site-a");
+    gs.RectSel.Rows = {0, 1};
+    gs.RectSel.SyncRows(2, idAt);
+    gs.SetActiveCell("PROJ-1", "summary", 0, 1, 1);
+    gs.RectSel.SetRange(0, 1, 1, 1, 2, idAt, 2, fieldAt);
+    gs.BulkCommand = GridBulkCommand::Clear;
+    gs.RequestKeyEdit(GridEditStart::Typed, "PROJ-1", "summary", "x");
+    gs.StartEditing("PROJ-1", 1, "text typed on site a");
+
+    gs.BindBackend("Jira@site-a"); // the same site: nothing changes
+    CHECK(gs.RectSel.Rows.size() == 2);
+    CHECK(gs.RectSel.Active);
+    CHECK(gs.ActiveIssueId == "PROJ-1");
+
+    gs.BindBackend("Jira@site-b"); // the same keys on another site are other issues
+    gs.RectSel.Remap(2, idAt, 2, fieldAt, 2);
+    CHECK_FALSE(gs.RectSel.HasAnySelection());
+    CHECK(gs.RectSel.KeepIssueIds.empty());
+    CHECK(gs.ActiveIssueId.empty());
+    CHECK(gs.BulkCommand == GridBulkCommand::None);
+    CHECK(gs.KeyEditKind == GridEditStart::None);
+    CHECK(gs.EditingId.empty());
+}
+
+TEST_CASE("GridRectSelection::Remap: rows that are still being synced lose no member (#3159)") {
+    std::vector<std::string> ids = {"A", "B"};
+    const std::vector<std::string> fields = {"key"};
+    const auto idAt = [&ids](int row) -> const std::string& { return ids[static_cast<std::size_t>(row)]; };
+    const auto fieldAt = [&fields](int col) -> const std::string& { return fields[static_cast<std::size_t>(col)]; };
+    GridRectSelection sel;
+    sel.Rows = {0, 1};
+    sel.SyncRows(2, idAt);
+    ids = {"B"}; // the row order still describes the older tickets, so A only seems gone
+    sel.Remap(1, idAt, 1, fieldAt, 2, /*rowsAreCurrent=*/false);
+    CHECK(sel.Rows.size() == 1);
+    ids = {"A", "B"};
+    sel.Remap(2, idAt, 1, fieldAt, 3);
+    CHECK(sel.Rows.size() == 2);
+    ids = {"B"};
+    sel.Remap(1, idAt, 1, fieldAt, 4);
+    ids = {"A", "B"};
+    sel.Remap(2, idAt, 1, fieldAt, 5);
+    CHECK(sel.Rows.size() == 1); // really gone: a later sync does not bring it back selected
+}

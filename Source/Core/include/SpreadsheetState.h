@@ -138,11 +138,25 @@ struct GridRectSelection {
         RangeMulti = (MaxRow() > MinRow()) || (MaxCol() > MinCol());
     }
 
+    /// A row that left the view is no longer selected, so it must not come back selected with a later sync.
+    template <class IdAt> void ForgetHiddenRows(IdAt idAt) {
+        if (Rows.size() >= KeepIssueIds.size()) {
+            return;
+        }
+        KeepIssueIds.clear();
+        for (int row : Rows) {
+            KeepIssueIds.insert(idAt(row));
+        }
+    }
+
     /// Re-expresses the selection and the range in a new order (a sort, a sync, a landed edit, a shrunk row set).
     /// Rows come back from KeepIssueIds, the range from RangeIssueIds / RangeFieldIds; whatever is no longer shown
-    /// drops out. Stamps `sortSignature`. An in-flight row drag ends (its indices describe the old order).
+    /// drops out. Stamps `sortSignature`. With `rowsAreCurrent` false the shown rows still describe older tickets (a
+    /// sync streams, and the projection waits), so a member that is not shown is kept for the next call. An in-flight
+    /// row drag ends (its indices describe the old order).
     template <class IdAt, class FieldAt>
-    void Remap(int rowCount, IdAt idAt, int colCount, FieldAt fieldAt, std::uint64_t sortSignature) {
+    void Remap(int rowCount, IdAt idAt, int colCount, FieldAt fieldAt, std::uint64_t sortSignature,
+               bool rowsAreCurrent = true) {
         if (Dragging || DragRowMode) {
             Dragging = false;
             DragRowMode = false;
@@ -150,6 +164,9 @@ struct GridRectSelection {
             DragBaseRows.clear();
         }
         RestoreKeptRows(rowCount, idAt, sortSignature);
+        if (rowsAreCurrent) {
+            ForgetHiddenRows(idAt);
+        }
         if (!PrimaryIssueId.empty()) {
             // The Shift anchor row follows its issue (RestoreKeptRows put it on the lowest selected row).
             for (int row : Rows) {
@@ -164,6 +181,8 @@ struct GridRectSelection {
         }
         RowInRange.assign(static_cast<size_t>(rowCount > 0 ? rowCount : 0), 0);
         ColInRange.assign(static_cast<size_t>(colCount > 0 ? colCount : 0), 0);
+        std::set<std::string> shownIssueIds; // the members still shown: only they stay in the range
+        std::set<std::string> shownFieldIds;
         int minRow = -1;
         int maxRow = -1;
         int minCol = -1;
@@ -178,6 +197,7 @@ struct GridRectSelection {
                 continue;
             }
             RowInRange[static_cast<size_t>(row)] = 1;
+            shownIssueIds.insert(id);
             minRow = minRow < 0 ? row : minRow;
             maxRow = row;
             anchorRow = (id == AnchorIssueId) ? row : anchorRow;
@@ -189,6 +209,7 @@ struct GridRectSelection {
                 continue;
             }
             ColInRange[static_cast<size_t>(col)] = 1;
+            shownFieldIds.insert(field);
             minCol = minCol < 0 ? col : minCol;
             maxCol = col;
             anchorCol = (field == AnchorFieldId) ? col : anchorCol;
@@ -197,6 +218,10 @@ struct GridRectSelection {
         if (minRow < 0 || minCol < 0) {
             Clear(); // every row or every column of the range left the view
             return;
+        }
+        if (rowsAreCurrent) {
+            RangeIssueIds.swap(shownIssueIds);
+            RangeFieldIds.swap(shownFieldIds);
         }
         // The corners are the bounding box of the members; the anchor / extent are where their identities now sit,
         // else the box corners (a missing anchor must not leave Shift+arrow growing from nowhere).
@@ -433,6 +458,29 @@ struct SpreadsheetState {
             }
         }
     }
+    /// Names the tracker, site and account the shown rows come from. The selection, the active cell, an open cell
+    /// editor and any pending key command are kept by issue key, and another site can have the same keys on other
+    /// issues, so a change drops them.
+    void BindBackend(const std::string& backendKey) {
+        if (BoundBackendKey == backendKey) {
+            return;
+        }
+        if (!BoundBackendKey.empty()) {
+            RectSel.ClearAll();
+            RectSel.KeepIssueIds.clear();
+            RectSel.KeepRows.clear();
+            ClearActiveCell();
+            ClearKeyEdit();
+            ClearBulkCommand();
+            ClearEditing();
+            PendingEditExit = GridEditExit::None;
+            EditRejectedIssueId.clear();
+            EditRejectedFieldId.clear();
+        }
+        BoundBackendKey = backendKey;
+    }
+    std::string BoundBackendKey;
+
     void ClearEditing() {
         EditingId = "";
         EditingFieldId = "";
