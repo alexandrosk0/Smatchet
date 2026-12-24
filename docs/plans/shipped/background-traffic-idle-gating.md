@@ -16,11 +16,12 @@ User question (2026-11-01): does Smatchet stop background updating once the app 
 | Same monitor, Unreal host | 120 s | **no** — nothing calls `SetWindowFocused`; `windowFocused_` defaults `true` | no |
 | Connectivity probe (`ConnectivityMonitorService::TickTrackerConnectivityMonitor`) | 90 s healthy / **20 s** degraded, forever | **no** | no |
 | Offline / pending-action replay | 30 s / 300 s, only while the queue is non-empty | n/a (intended) | n/a |
+| Retry of a failed pane sync (`AppController::EnsurePaneLiveSyncStarted`), and the probe each failure requests; missed by the original audit (#3306) | 30 s while the tracker is unreachable and the pane is visible | no | no (now yes) |
 | Standalone frame loop when minimized | uncapped: `glfwPollEvents` + DX12 skips `Present` at 0×0 | no | no |
 
 Android is already covered: `android_main.cpp` skips the whole frame (and therefore every tick) while unfocused or paused.
 
-**Intended outcome**: after this lands, an app left unfocused with no input for 5 minutes sends **no** periodic tracker requests (the change monitor already stops on unfocus; the probe now stops on background-idle), the probe is skipped whenever real traffic already proved reachability, an outage backs the probe off instead of hammering at 20 s, the Unreal host stops change polls when the editor is not the foreground app, and a minimized standalone window stops spinning a core.
+**Intended outcome**: after this lands, an app left unfocused with no input for 5 minutes sends **no** periodic tracker requests (the change monitor already stops on unfocus; the probe now stops on background-idle; the 30 s retry of a failed sync did not until #3306, so until then an unreachable tracker still got a full sync and a probe every 30 s), the probe is skipped whenever real traffic already proved reachability, an outage backs the probe off instead of hammering at 20 s, the Unreal host stops change polls when the editor is not the foreground app, and a minimized standalone window stops spinning a core.
 
 ## Approach
 

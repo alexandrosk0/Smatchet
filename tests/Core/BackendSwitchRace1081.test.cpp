@@ -217,16 +217,25 @@ TEST_CASE("issue #1081: ShouldKickInitialSync — failure-backoff window gates t
     const auto now = std::chrono::steady_clock::now();
 
     // Fresh context: never kicked, no retry window → kick.
-    CHECK(smatchet::ShouldKickInitialSync(now, false, std::chrono::steady_clock::time_point{}));
+    CHECK(smatchet::ShouldKickInitialSync(now, false, std::chrono::steady_clock::time_point{}, false));
     // Latched: already kicked → never re-kick regardless of the window.
-    CHECK_FALSE(smatchet::ShouldKickInitialSync(now, true, std::chrono::steady_clock::time_point{}));
-    CHECK_FALSE(smatchet::ShouldKickInitialSync(now, true, now + std::chrono::seconds(30)));
+    CHECK_FALSE(smatchet::ShouldKickInitialSync(now, true, std::chrono::steady_clock::time_point{}, false));
+    CHECK_FALSE(smatchet::ShouldKickInitialSync(now, true, now + std::chrono::seconds(30), false));
     // Failed session re-armed the latch AND opened a 30 s window: inside → no kick (this is
     // the storm fix — pre-fix the re-arm alone allowed a re-kick EVERY FRAME on fast-fail).
-    CHECK_FALSE(smatchet::ShouldKickInitialSync(now, false, now + std::chrono::seconds(30)));
+    CHECK_FALSE(smatchet::ShouldKickInitialSync(now, false, now + std::chrono::seconds(30), false));
     // Window elapsed → retry allowed.
-    CHECK(smatchet::ShouldKickInitialSync(now, false, now - std::chrono::seconds(1)));
-    CHECK(smatchet::ShouldKickInitialSync(now, false, now)); // boundary: now >= retryAfter
+    CHECK(smatchet::ShouldKickInitialSync(now, false, now - std::chrono::seconds(1), false));
+    CHECK(smatchet::ShouldKickInitialSync(now, false, now, false)); // boundary: now >= retryAfter
+}
+
+TEST_CASE("ShouldKickInitialSync (#3306): the retry of a failed sync waits while the app is idle in the background") {
+    const auto now = std::chrono::steady_clock::now();
+    const std::chrono::steady_clock::time_point elapsed = now - std::chrono::seconds(1);
+    CHECK_FALSE(smatchet::ShouldKickInitialSync(now, false, elapsed, true));
+    CHECK(smatchet::ShouldKickInitialSync(now, false, elapsed, false)); // the first active frame retries
+    // No failed session behind it: a pane's first sync is not periodic traffic.
+    CHECK(smatchet::ShouldKickInitialSync(now, false, std::chrono::steady_clock::time_point{}, true));
 }
 
 TEST_CASE("issue #1081: PaneSyncKickStillCurrent — stale-generation kick is dropped (no backend re-swap)") {

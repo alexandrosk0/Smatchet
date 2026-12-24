@@ -19,10 +19,13 @@
 namespace smatchet {
 
 /// True when EnsurePaneLiveSyncStarted should kick the pane's initial sync: the one-shot
-/// latch is not set AND the failure-backoff retry window (if any) has elapsed.
+/// latch is not set AND the failure-backoff retry window (if any) has elapsed. The retry of a failed session is
+/// periodic traffic while the tracker is down, so it waits while the app is idle in the background
+/// (activity::IsBackgroundIdle) and runs on the first active frame; a first sync or a re-arm by the user does not.
 inline bool ShouldKickInitialSync(std::chrono::steady_clock::time_point now, bool initialSyncKicked,
-                                  std::chrono::steady_clock::time_point syncRetryAfter) {
-    return !initialSyncKicked && now >= syncRetryAfter;
+                                  std::chrono::steady_clock::time_point syncRetryAfter, bool backgroundIdle) {
+    const bool retry = syncRetryAfter != std::chrono::steady_clock::time_point();
+    return !initialSyncKicked && now >= syncRetryAfter && !(retry && backgroundIdle);
 }
 
 /// True when a pane catalog fetch for `requestKey` (TrackerCacheBackendKey of the request's configuration) must wait

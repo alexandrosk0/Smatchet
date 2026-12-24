@@ -12,6 +12,7 @@
 // clang-format off
 // SMATCHET_DEVIATION(rule=app-controller-fan-in; reason=behavior-preserving TU split of AppController.cpp, a companion TU defining AppController pane-context methods needs the full class definition and adds no new coupling; owner=orchestrator; revisit=when AppController.h is narrowed per ADR-0020 / debt.md)
 #include "AppController.h"
+#include "AppActivity.h"
 #include "CacheBackendKeyPure.h"
 // clang-format on
 
@@ -469,8 +470,9 @@ void AppController::EnsurePaneLiveSyncStarted(const std::string& paneId, const T
     // Storm damping (issue #1081): a fast-failing backend re-armed initialSyncKicked every
     // failed session, and this per-frame kick site re-launched a full sync at frame rate.
     // The deps session-end hook opens a 30 s retry window (syncRetryAfter) — bail inside it.
-    if (!smatchet::ShouldKickInitialSync(std::chrono::steady_clock::now(), it->second->initialSyncKicked,
-                                         it->second->syncRetryAfter)) {
+    const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+    if (!smatchet::ShouldKickInitialSync(now, it->second->initialSyncKicked, it->second->syncRetryAfter,
+                                         smatchet::activity::IsBackgroundIdle(now))) {
         return;
     }
     it->second->initialSyncKicked = true;
