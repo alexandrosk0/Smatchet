@@ -298,3 +298,66 @@ TEST_CASE("FieldCatalogCache: TryLoadFirstFieldCatalogSnapshot loads the first c
                                                                         loadedIndex));
     }
 }
+
+namespace {
+
+std::vector<TrackerFieldOption> Roster(int count) {
+    std::vector<TrackerFieldOption> users;
+    for (int i = 0; i < count; ++i) {
+        TrackerFieldOption user;
+        user.Id = "712020:0f8fad5b-d9cb-469f-a165-" + std::to_string(100000000000LL + i);
+        user.Value = "Person Number " + std::to_string(i);
+        users.push_back(std::move(user));
+    }
+    return users;
+}
+
+TrackerField UserField(const std::string& id, const std::vector<TrackerFieldOption>& users) {
+    TrackerField field;
+    field.Id = id;
+    field.Name = id;
+    field.IsUserType = true;
+    field.Family = TrackerFieldFamily::UserSingle;
+    field.AllowedValueOptions = users;
+    for (const TrackerFieldOption& user : users) {
+        field.AllowedValues.push_back(user.Value);
+    }
+    return field;
+}
+
+std::string JiraKey(const std::string& project) {
+    TrackerConfig cfg;
+    cfg.TrackerType = "Jira";
+    cfg.Domain = "big.example";
+    return FieldCatalogCache::BuildFieldCatalogCacheKey(cfg, project);
+}
+
+bool SaveJira(const std::string& project, const std::vector<TrackerField>& fields, int maxProjects = 16) {
+    std::string error;
+    return FieldCatalogCache::SaveFieldCatalogSnapshot(JiraKey(project), "Jira", "big.example", project, maxProjects,
+                                                       fields, {}, {}, error);
+}
+
+std::vector<TrackerField> LoadJira(const std::string& project, std::int64_t* savedUnix = nullptr) {
+    std::vector<TrackerField> fields;
+    std::vector<TrackerComponent> components;
+    std::vector<TrackerIssueTypeCreateMeta> meta;
+    std::string error;
+    (void)FieldCatalogCache::TryLoadFieldCatalogSnapshot(JiraKey(project), fields, components, meta, error, savedUnix);
+    return fields;
+}
+
+} // namespace
+
+TEST_CASE("FieldCatalogCache: a site with 7,000 users and six user fields cannot be loaded again") {
+    smatchet_tests::TestEnvGuard env;
+    const std::vector<TrackerFieldOption> roster = Roster(7000);
+    std::vector<TrackerField> fields;
+    for (int i = 0; i < 6; ++i) {
+        fields.push_back(UserField("user_" + std::to_string(i), roster));
+    }
+    REQUIRE(SaveJira("ONE", fields));
+    REQUIRE(SaveJira("TWO", fields));
+    const std::vector<TrackerField> loaded = LoadJira("ONE");
+    CHECK(loaded.empty());
+}

@@ -95,3 +95,23 @@ TEST_CASE("TranslateJqlToLinearFilter — OR and unknown fields warn + drop") {
     CHECK(mixed.Filter["state"]["name"]["eq"] == "Open");
     CHECK(mixed.Warning.find("unsupported field") != std::string::npos);
 }
+
+TEST_CASE("TranslateJqlToLinearFilter — an OR after a list becomes part of its last item, with no warning") {
+    JqlToLinearResult r = TranslateJqlToLinearFilter("status in (Open, Done) OR assignee = currentUser()");
+    REQUIRE(r.Filter["state"]["name"]["in"].size() == 2);
+    CHECK(r.Filter["state"]["name"]["in"][0] == "Open");
+    CHECK(r.Filter["state"]["name"]["in"][1] != "Done");
+    CHECK(r.Warning.empty());
+}
+
+TEST_CASE("TranslateJqlToLinearFilter — of two conditions on one field the last one counts") {
+    JqlToLinearResult r = TranslateJqlToLinearFilter("labels = bug AND labels = ui AND labels = p1");
+    CHECK(r.Filter["labels"]["name"]["eq"] == "p1");
+    CHECK_FALSE(r.Filter.contains("and"));
+    CHECK(r.Warning.empty());
+}
+
+TEST_CASE("TranslateJqlToLinearFilter — every text field ends in the one search term") {
+    CHECK(TranslateJqlToLinearFilter("description ~ \"timeout\"").SearchTerm == "timeout");
+    CHECK(TranslateJqlToLinearFilter("summary ~ timeout").SearchTerm == "timeout");
+}

@@ -133,6 +133,35 @@ void ScriptScopedEndpoints(JiraCatalogHttpFixture& fx) {
                                                                        {{"id", "10003"}, {"name", "Bug"}}})}});
 }
 
+nlohmann::json SprintField() {
+    return nlohmann::json{{"id", "customfield_10040"},
+                          {"name", "Sprint"},
+                          {"schema",
+                           {{"type", "array"},
+                            {"items", "json"},
+                            {"custom", "com.pyxis.greenhopper.jira:gh-sprint"},
+                            {"customId", 10040}}}};
+}
+
+std::string SprintPath(int board) { return "/rest/agile/1.0/board/" + std::to_string(board) + "/sprint"; }
+
+// A scoped project with a sprint field and boards 1 to 3.
+void ScriptSprintProject(JiraCatalogHttpFixture& fx) {
+    nlohmann::json fields = BaselineFieldList();
+    fields.push_back(SprintField());
+    fx.ScriptJson("/rest/api/3/field", fields);
+    ScriptGlobalEnrichmentEndpoints(fx);
+    ScriptScopedEndpoints(fx);
+    fx.ScriptJson("/rest/api/3/users/search", nlohmann::json::array());
+    fx.ScriptJson("/rest/agile/1.0/board",
+                  nlohmann::json{{"isLast", true}, {"values", {{{"id", 1}}, {{"id", 2}}, {{"id", 3}}}}});
+}
+
+nlohmann::json OneSprint(int id) {
+    return nlohmann::json{{"isLast", true},
+                          {"values", {{{"id", id}, {"name", "Sprint " + std::to_string(id)}, {"state", "active"}}}}};
+}
+
 } // namespace
 
 TEST_CASE("FetchFieldCatalog unscoped — components stays dropdown-eligible with zero options (PR #672 pin)") {
@@ -519,4 +548,38 @@ TEST_CASE("FetchIssueEditMeta result overload — 2xx-non-200 (202) yields Err w
     CHECK(metaResult.error().Kind != TrackerErrorKind::None);
     CHECK_FALSE(metaResult.error().Detail.empty());
     CHECK(metaResult.error().Detail.find("HTTP 202") != std::string::npos);
+}
+
+TEST_CASE("FetchFieldCatalog scoped — sprints: only the first page of a board is read") {
+    JiraCatalogHttpFixture fx;
+    ScriptSprintProject(fx);
+    // Two sprints a page, five sprints.
+    fx.ScriptHandler(SprintPath(1), [](const httplib::Request& req) {
+        const int startAt = req.has_param("startAt") ? std::stoi(req.get_param_value("startAt")) : 0;
+        nlohmann::json values = nlohmann::json::array();
+        for (int id = startAt + 1; id <= startAt + 2 && id <= 5; ++id) {
+            values.push_back({{"id", id}, {"name", "Sprint " + std::to_string(id)}});
+        }
+        return nlohmann::json{{"isLast", startAt + 2 >= 5}, {"values", values}};
+    });
+    fx.ScriptStatus(SprintPath(2), 400); // a Kanban board has no sprints
+    fx.ScriptJson(SprintPath(3), OneSprint(9));
+    JiraClient client;
+    const auto catalog = client.FetchFieldCatalog(fx.Config(), "BLU");
+    REQUIRE(catalog.has_value());
+    const TrackerField* sprint = FindField(catalog.value().Fields, "customfield_10040");
+    REQUIRE(sprint != nullptr);
+    CHECK(sprint->AllowedValueOptions.size() == 3);
+}
+
+TEST_CASE("FetchFieldCatalog scoped — sprints: a server error does not stop the walk over the boards") {
+    JiraCatalogHttpFixture fx;
+    ScriptSprintProject(fx);
+    fx.ScriptJson(SprintPath(1), OneSprint(1));
+    fx.ScriptStatus(SprintPath(2), 503);
+    fx.ScriptJson(SprintPath(3), OneSprint(3));
+    JiraClient client;
+    const auto catalog = client.FetchFieldCatalog(fx.Config(), "BLU");
+    REQUIRE(catalog.has_value());
+    CHECK(fx.RequestCount(SprintPath(3)) == 1);
 }
