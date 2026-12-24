@@ -1,0 +1,294 @@
+// lua_script_run_limits.test.cpp — bucket-E tests for how the host loads and limits Lua: the console, the
+// MCP snippet and script runs, the automation jobs, and the setup scripts replayed on a fresh state. They run against
+// the live AppController because these entry points sit in TUs that need ImGui, which the doctest targets do not link.
+// The limit itself is covered by tests/Lua/LuaTimeout.test.cpp.
+//
+// Registered last: a setup script stays on the active list until the app exits, so the two setup cases
+// would add their errors to every later test that builds a fresh Lua state.
+
+#if defined(SMATCHET_BUILD_UI_TESTS) && defined(SMATCHET_WITH_LUA_AUTOMATION)
+
+// <limits> + <cstdint> before sol/sol.hpp: see LuaHookGuard.h.
+#include <limits>
+#include <cstdint>
+
+#include <sol/sol.hpp>
+
+#include "AppController.h"
+
+#include "imgui.h"
+#include "imgui_te_context.h"
+#include "imgui_te_engine.h"
+
+#include <ghc/filesystem.hpp>
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <chrono>
+#include <fstream>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <system_error>
+#include <vector>
+
+// Defined in Source/Core/src/Commands/Scenarios/UiTestScenario.cpp; the live AppController.
+AppController* SmatchetActiveUiTestAppController();
+
+namespace {
+
+/// `source` as a precompiled chunk, made on a state of its own; empty on failure.
+std::string PrecompiledChunk(const std::string& source) {
+    sol::state maker;
+    maker.open_libraries(sol::lib::base, sol::lib::string);
+    maker["source"] = source;
+    const sol::protected_function_result res =
+        maker.safe_script("return string.dump(load(source))", sol::script_pass_on_error);
+    return res.valid() ? res.get<std::string>() : std::string();
+}
+
+/// A script in the scripts folder, approved as written; revoked and deleted on destruction.
+class ScopedApprovedScript {
+  public:
+    ScopedApprovedScript(AppController& app, const std::string& name, const std::string& bytes)
+        : app_(app), name_(name), path_(ghc::filesystem::u8path(app.ResolveLuaScriptPath(name))) {
+        std::error_code ec;
+        createdDir_ = ghc::filesystem::create_directory(path_.parent_path(), ec);
+        {
+            std::ofstream out(path_.string(), std::ios::binary | std::ios::trunc);
+            out << bytes;
+        }
+        approved_ = app_.ApproveLuaScript(name_).has_value();
+    }
+    ~ScopedApprovedScript() {
+        app_.RevokeLuaScript(name_);
+        std::error_code ec;
+        ghc::filesystem::remove(path_, ec);
+        if (createdDir_) {
+            ghc::filesystem::remove(path_.parent_path(), ec); // only when empty
+        }
+    }
+    ScopedApprovedScript(const ScopedApprovedScript&) = delete;
+    ScopedApprovedScript& operator=(const ScopedApprovedScript&) = delete;
+    bool Approved() const { return approved_; }
+
+  private:
+    AppController& app_;
+    std::string name_;
+    ghc::filesystem::path path_;
+    bool createdDir_ = false;
+    bool approved_ = false;
+};
+
+/// The automation log, which gets the scripts' log_info lines and every Lua error. A sink cannot be taken
+/// out again, so there is one, added on first use and owned by the app from then on.
+class AutomationLog {
+  public:
+    static AutomationLog& Of(AppController& app) {
+        static const std::shared_ptr<AutomationLog> log = [&app]() {
+            const std::shared_ptr<AutomationLog> created = std::make_shared<AutomationLog>();
+            app.AddAutomationLogSink([created](const std::string& line) {
+                std::lock_guard<std::mutex> lock(created->mutex_);
+                created->lines_.push_back(line);
+            });
+            return created;
+        }();
+        return *log;
+    }
+    void Clear() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        lines_.clear();
+    }
+    int Count(const std::string& text) const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return static_cast<int>(std::count_if(lines_.begin(), lines_.end(), [&text](const std::string& line) {
+            return line.find(text) != std::string::npos;
+        }));
+    }
+    /// Lets the app run until a line with `text` arrives, for `seconds` at most.
+    bool WaitFor(ImGuiTestContext* ctx, const std::string& text, int seconds = 5) const {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+        while (Count(text) == 0) {
+            if (std::chrono::steady_clock::now() > deadline) {
+                return false;
+            }
+            ctx->Yield();
+        }
+        return true;
+    }
+
+  private:
+    mutable std::mutex mutex_;
+    std::vector<std::string> lines_;
+};
+
+void RegisterPrecompiledTextCase(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "LuaRunLimits", "PrecompiledSnippet");
+    t->TestFunc = [](ImGuiTestContext*) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        IM_CHECK(app != nullptr);
+        const std::string chunk = PrecompiledChunk("return 'ran'");
+        IM_CHECK(!chunk.empty());
+
+        std::string err;
+        std::string summary;
+        IM_CHECK(app->ExecuteLuaConsoleSnippet(chunk, err, summary));
+        IM_CHECK_STR_EQ(summary.c_str(), "ran");
+
+        const std::string ret = app->ExecuteLuaSnippetForMcp(chunk, nlohmann::json::object(), err);
+        IM_CHECK_STR_EQ(ret.c_str(), "ran");
+        app->ConsumeScriptingWindowRequest();
+    };
+}
+
+void RegisterPrecompiledFileCase(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "LuaRunLimits", "PrecompiledScriptFile");
+    t->TestFunc = [](ImGuiTestContext*) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        IM_CHECK(app != nullptr);
+        const char* const kName = "smatchet_ui_test_precompiled.lua";
+        const ScopedApprovedScript script(*app, kName, PrecompiledChunk("return 'ran'"));
+        IM_CHECK(script.Approved());
+
+        std::string err;
+        const std::string ret = app->ExecuteLuaScriptForMcp(kName, nlohmann::json::object(), err);
+        IM_CHECK_STR_EQ(ret.c_str(), "ran");
+    };
+}
+
+void RegisterPrecompiledJobCase(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "LuaRunLimits", "PrecompiledAutomationScript");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        IM_CHECK(app != nullptr);
+        AutomationLog& log = AutomationLog::Of(*app);
+        log.Clear();
+
+        const char* const kFlat = "smatchet_ui_test_precompiled_flat.lua";
+        const ScopedApprovedScript flat(*app, kFlat, PrecompiledChunk("log_info('flat probe ran')"));
+        IM_CHECK(flat.Approved());
+        app->RunFlatScriptAsync(kFlat);
+        IM_CHECK(log.WaitFor(ctx, "flat probe ran"));
+
+        const char* const kAuto = "smatchet_ui_test_precompiled_auto.lua";
+        const ScopedApprovedScript perTicket(
+            *app, kAuto, PrecompiledChunk("log_info('auto probe ran') function process_ticket() end"));
+        IM_CHECK(perTicket.Approved());
+        app->RunAutoScript(kAuto, {});
+        IM_CHECK(log.WaitFor(ctx, "auto probe ran"));
+        // The empty selection ends the job; wait for that, so the script outlives it.
+        IM_CHECK(log.WaitFor(ctx, "empty selection"));
+        app->ConsumeScriptingWindowRequest();
+    };
+}
+
+void RegisterCaughtJobLimitCase(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "LuaRunLimits", "AutomationScriptCatchesItsLimit");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        IM_CHECK(app != nullptr);
+        AutomationLog& log = AutomationLog::Of(*app);
+        log.Clear();
+
+        const char* const kName = "smatchet_ui_test_caught_limit.lua";
+        const ScopedApprovedScript script(*app, kName,
+                                          "local _, err = pcall(function() while true do end end)\n"
+                                          "log_info('caught probe: ' .. tostring(err))\n"
+                                          "log_info('caught probe outlasted its limit')\n");
+        IM_CHECK(script.Approved());
+        app->RunFlatScriptAsync(kName);
+        // A job may run 500 million instructions, which takes seconds in an unoptimized build.
+        IM_CHECK(log.WaitFor(ctx, "instruction budget exceeded", 60));
+        IM_CHECK(log.WaitFor(ctx, "caught probe outlasted its limit"));
+        app->ConsumeScriptingWindowRequest();
+    };
+}
+
+void RegisterSourceFileCase(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "LuaRunLimits", "ApprovedSourceFileRuns");
+    t->TestFunc = [](ImGuiTestContext*) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        IM_CHECK(app != nullptr);
+        const char* const kName = "smatchet_ui_test_source.lua";
+        // A BOM and a shebang line, as an editor or a Unix user may leave them.
+        const ScopedApprovedScript script(*app, kName, "\xEF\xBB\xBF#!/usr/bin/lua\nreturn 'ran ' .. args.who\n");
+        IM_CHECK(script.Approved());
+
+        nlohmann::json args = nlohmann::json::object();
+        args["who"] = "here";
+        std::string err;
+        const std::string ret = app->ExecuteLuaScriptForMcp(kName, args, err);
+        IM_CHECK_STR_EQ(ret.c_str(), "ran here");
+        IM_CHECK_STR_EQ(err.c_str(), "");
+    };
+}
+
+void RegisterPrecompiledSetupCase(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "LuaRunLimits", "PrecompiledSetupScript");
+    t->TestFunc = [](ImGuiTestContext*) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        IM_CHECK(app != nullptr);
+        AutomationLog& log = AutomationLog::Of(*app);
+        log.Clear();
+
+        const char* const kName = "smatchet_ui_test_precompiled_setup.lua";
+        const ScopedApprovedScript script(*app, kName, PrecompiledChunk("log_info('setup probe ran')"));
+        IM_CHECK(script.Approved());
+        app->RunLuaSetupScript(kName);
+        IM_CHECK_EQ(log.Count("setup probe ran"), 1);
+
+        // Any registered tool replays the setup scripts on a fresh state.
+        std::string err;
+        std::string summary;
+        IM_CHECK(app->ExecuteLuaConsoleSnippet(
+            "mcp.register_tool({ name = '__setup_probe_tool', description = 'probe', parameters_json = '{}' },\n"
+            "                  function() return '' end)\n",
+            err, summary));
+        app->ExecuteLuaMcpTool("__setup_probe_tool", "{}", err);
+        app->ConsumeScriptingWindowRequest();
+        IM_CHECK_EQ(log.Count("setup probe ran"), 2);
+    };
+}
+
+void RegisterReplayCase(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "LuaRunLimits", "SetupScriptReplayedOnFreshState");
+    t->TestFunc = [](ImGuiTestContext*) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        IM_CHECK(app != nullptr);
+        const char* const kName = "smatchet_ui_test_long_setup.lua";
+        const char* const kRegister = "mcp.register_tool({ name = '__long_setup_tool', description = 'probe',\n"
+                                      "                    parameters_json = '{}' }, function() return 'late' end)\n";
+        // The loop ends by itself, well past the limit of one run. The time stamp keeps the bytes unique.
+        const ScopedApprovedScript script(
+            *app, kName,
+            "-- " + std::to_string(std::chrono::system_clock::now().time_since_epoch().count()) +
+                "\nfor i = 1, 1000000 do end\n" + kRegister);
+        IM_CHECK(script.Approved());
+
+        // Stopped by the limit here, before it registers the tool, but on the active list from now on.
+        app->RunLuaSetupScript(kName);
+        std::string err;
+        std::string summary;
+        app->ExecuteLuaMcpTool("__long_setup_tool", "{}", err);
+        IM_CHECK(err.find("not found") != std::string::npos);
+        IM_CHECK(app->ExecuteLuaConsoleSnippet(kRegister, err, summary));
+
+        const std::string ret = app->ExecuteLuaMcpTool("__long_setup_tool", "{}", err);
+        app->ConsumeScriptingWindowRequest();
+        IM_CHECK_STR_EQ(ret.c_str(), "late"); // the replay has no limit
+    };
+}
+
+} // namespace
+
+extern "C" void SmatchetRegisterLuaScriptRunLimitsTests(ImGuiTestEngine* engine) {
+    RegisterPrecompiledTextCase(engine);
+    RegisterPrecompiledFileCase(engine);
+    RegisterPrecompiledJobCase(engine);
+    RegisterCaughtJobLimitCase(engine);
+    RegisterSourceFileCase(engine);
+    RegisterPrecompiledSetupCase(engine);
+    RegisterReplayCase(engine);
+}
+
+#endif // SMATCHET_BUILD_UI_TESTS && SMATCHET_WITH_LUA_AUTOMATION
