@@ -59,9 +59,7 @@ void RegisterBugReportCommands(CommandRegistry& reg, IAppMeta& app, IMainThreadP
             // Modal mode (no description) — flip the UI latch on the UI thread; no submit here.
             if (description.empty()) {
                 return RunOnUiThreadAsCommandResult(poster, [screenshot]() {
-                    g_ui.showBugReport = true;
-                    g_ui.bugReportOpenLatch = true;
-                    g_ui.bugReportInclScreenshot = screenshot;
+                    g_ui.OpenBugReportDialog(screenshot);
                     return CommandResult::Success({{"modalOpened", true}});
                 });
             }

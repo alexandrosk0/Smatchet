@@ -1499,28 +1499,38 @@ struct UiDrawSession {
     // All bugReport* fields are read/written ONLY on the UI thread (the worker posts
     // its result back via mainThreadDispatcher), so no extra synchronisation is needed.
     bool showBugReport = false;
-    bool bugReportOpenLatch = false;         // set when newly opened — drives first-frame focus
-    bool bugReportInclScreenshot = true;     // attach-screenshot checkbox (seeded from config)
-    bool bugReportPreviewOpen = false;       // egress-preview collapsible open
-    bool bugReportInFlight = false;          // submit in progress (capture handshake or worker)
-    bool bugReportShotPending = false;       // requested a screenshot; waiting for the capture to land
-    bool bugReportShotArmed = false;         // submit pressed — arm capture on the NEXT (modal-suppressed) frame
-    bool bugReportShotReady = false;         // standalone capture path signals completion here (UI-thread only)
-    bool bugReportShotDropped = false;       // with ShotReady: no PNG of a frame known to be redacted was written
-    double bugReportShotDeadline = 0.0;      // ImGui::GetTime() deadline — frees the modal if capture never lands
-    bool bugReportCrashMode = false;         // phase-2: pre-filled crash report
-    std::string bugReportCrashContext;       // phase-2: crash summary seeded into the description on next launch
-    std::string bugReportCrashDumpPath;      // phase-2: minidump to upload as a Release asset on submit
-    bool bugReportInclCrashDump = true;      // consent gate for that dump (see DrawCrashDumpConsent)
-    bool bugReportPreviewDirty = true;       // rebuild preview text only when inputs changed
-    bool bugReportPreviewSeeded = false;     // preview buffer has been built at least once (drives BodyOverride)
-    bool bugReportPreviewUserEdited = false; // user edited the preview — stop auto-regenerating from inputs
-    bool bugReportPreviewGenerating = false; // preview being built on a worker (GatherContext does disk I/O)
-    std::vector<char> bugReportDescBuf;      // lazy multiline description buffer
-    std::vector<char> bugReportPreviewBuf;   // editable egress preview = exactly what gets sent
-    std::string bugReportStagedShotPath;     // captured screenshot path (post-swap)
+    bool bugReportOpenLatch = false;           // set by every opener — brings the dialog to the front and focuses it
+    bool bugReportDrawnLastFrame = false;      // the dialog was open already: an opener only focuses it
+    bool bugReportInclScreenshot = true;       // attach-screenshot checkbox (seeded from config)
+    bool bugReportPreviewOpen = false;         // egress-preview collapsible open
+    bool bugReportInFlight = false;            // submit in progress (capture handshake or worker)
+    bool bugReportShotPending = false;         // requested a screenshot; waiting for the capture to land
+    bool bugReportShotArmed = false;           // submit pressed — arm capture on the NEXT (modal-suppressed) frame
+    bool bugReportShotReady = false;           // standalone capture path signals completion here (UI-thread only)
+    bool bugReportShotDropped = false;         // with ShotReady: no PNG of a frame known to be redacted was written
+    double bugReportShotDeadline = 0.0;        // ImGui::GetTime() deadline — frees the modal if capture never lands
+    bool bugReportCrashMode = false;           // phase-2: pre-filled crash report
+    std::string bugReportCrashContext;         // phase-2: crash summary seeded into the description on next launch
+    std::string bugReportCrashDumpPath;        // phase-2: minidump to upload as a Release asset on submit
+    bool bugReportInclCrashDump = true;        // consent gate for that dump (see DrawCrashDumpConsent)
+    bool bugReportPreviewDirty = true;         // rebuild preview text only when inputs changed
+    bool bugReportPreviewSeeded = false;       // preview buffer has been built at least once (drives BodyOverride)
+    bool bugReportPreviewUserEdited = false;   // user edited the preview — stop auto-regenerating from inputs
+    bool bugReportPreviewGenerating = false;   // preview being built on a worker (GatherContext does disk I/O)
+    std::uint64_t bugReportPreviewBuildId = 0; // the build whose result is wanted; an older one is dropped
+    std::vector<char> bugReportDescBuf;        // lazy multiline description buffer
+    std::vector<char> bugReportPreviewBuf;     // editable egress preview = exactly what gets sent
+    std::string bugReportStagedShotPath;       // captured screenshot path (post-swap)
     // What Submit sends, as the user saw it then: the screenshot takes some frames, and the inputs may change in them.
     std::shared_ptr<smatchet::diagnostics::BugReportOptions> bugReportSubmitOptions;
+    /// What the menu and the commands call. A dialog that is open, or still sending, keeps what the user chose in it.
+    void OpenBugReportDialog(bool includeScreenshot) {
+        if (!showBugReport && !bugReportInFlight) {
+            bugReportInclScreenshot = includeScreenshot;
+        }
+        showBugReport = true;
+        bugReportOpenLatch = true;
+    }
     std::shared_ptr<smatchet::diagnostics::SubmitResult> bugReportResult; // posted back from the worker
 
     // --- Quick-create issue popup (docs/plans/quick-create-issue-unreal-context.md) ---

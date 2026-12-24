@@ -21,7 +21,8 @@ namespace hostctx {
 /// calls from the game thread while the UI reads from the render thread).
 /// An empty string clears the snapshot. Oversized payloads (> the internal
 /// ~128 KB cap) are rejected and logged, keeping a hostile/buggy host from
-/// ballooning core memory. Bumps the revision on every accepted change.
+/// ballooning core memory; the snapshot before is cleared then, because it no
+/// longer describes the session. Bumps the revision on every accepted change.
 void SetSnapshotJson(const std::string& json);
 
 /// Copy of the latest accepted snapshot ("" when none). Thread-safe.

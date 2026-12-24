@@ -13,8 +13,8 @@ namespace hostctx {
 
 namespace {
 
-// Inbound cap: a full engine snapshot (400 log lines + actor list) measures in
-// the tens of KB; anything past this is a host-side bug, not real context.
+// Inbound cap. The Unreal plugin leaves out its oldest log lines to stay below, so a larger snapshot is a bug of the
+// host and not real context.
 const std::size_t kMaxSnapshotBytes = 128u * 1024u;
 
 std::mutex& StateMutex() {
@@ -38,6 +38,7 @@ void SetSnapshotJson(const std::string& json) {
     if (json.size() > kMaxSnapshotBytes) {
         LOG_WARN("EngineHostContext: rejecting oversized snapshot (%zu bytes, cap %zu)", json.size(),
                  kMaxSnapshotBytes);
+        SetSnapshotJson(std::string()); // no engine section is better than one from before
         return;
     }
     std::lock_guard<std::mutex> lock(StateMutex());

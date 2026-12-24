@@ -27,6 +27,37 @@ namespace {
 // serialize actors the popup would drop anyway.
 constexpr int32 kMaxSelectedActors = 25;
 
+// Smatchet refuses a snapshot over 128 KiB (EngineHostContext.cpp). The log lines get this much of it; the rest is for
+// the other fields, of which only the actor list can grow, up to the cap above.
+constexpr int32 kMaxLogTailJsonBytes = 80 * 1024;
+
+// The bytes `Line` takes in the UTF-8 JSON, quotes and comma included. Never less than the writer's own count.
+int32 JsonBytes(const FString& Line) {
+    int32 Bytes = FTCHARToUTF8(*Line).Length() + 3;
+    for (const TCHAR Ch : Line) {
+        if (Ch < TEXT(' ')) {
+            Bytes += 5; // written as a six-character escape at most
+        } else if (Ch == TEXT('"') || Ch == TEXT('\\')) {
+            Bytes += 1;
+        }
+    }
+    return Bytes;
+}
+
+// Index of the oldest line that still fits when the newest are kept first.
+int32 FirstLineThatFits(const TArray<FString>& Lines) {
+    int32 Bytes = 0;
+    int32 First = Lines.Num();
+    while (First > 0) {
+        Bytes += JsonBytes(Lines[First - 1]);
+        if (Bytes > kMaxLogTailJsonBytes) {
+            break;
+        }
+        --First;
+    }
+    return First;
+}
+
 // Resolve the world whose map/PIE state describes what the user is looking at:
 // the PIE world when playing, else the editor world, else the game world.
 UWorld* ResolveContextWorld() {
@@ -91,10 +122,11 @@ FString SmatchetHostContextCollector_BuildJson(const FSmatchetOutputLogTail* Log
     if (LogTail) {
         const TArray<FString> Lines = LogTail->SnapshotLines();
         if (Lines.Num() > 0) {
+            const int32 First = FirstLineThatFits(Lines);
             TArray<TSharedPtr<FJsonValue>> JsonLines;
-            JsonLines.Reserve(Lines.Num());
-            for (const FString& Line : Lines) {
-                JsonLines.Add(MakeShared<FJsonValueString>(Line));
+            JsonLines.Reserve(Lines.Num() - First);
+            for (int32 i = First; i < Lines.Num(); ++i) {
+                JsonLines.Add(MakeShared<FJsonValueString>(Lines[i]));
             }
             Root->SetArrayField(TEXT("logTail"), JsonLines);
         }

@@ -353,7 +353,9 @@ SubmitResult SubmitViaRelay(const ResolvedBugTarget& target, const BugReportOpti
     if (!target.RelayKey.empty()) {
         headers["x-relay-key"] = target.RelayKey;
     }
-    const cpr::Response resp = TrackerPostLogged("BugReportRelay", target.RelayUrl, headers, payload.dump());
+    const cpr::Response resp =
+        TrackerPostLogged("BugReportRelay", target.RelayUrl, headers,
+                          payload.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace));
 
     if (resp.status_code < 200 || resp.status_code >= 300) {
         std::string msg = "HTTP " + std::to_string(resp.status_code);

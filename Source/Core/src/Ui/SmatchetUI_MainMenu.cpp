@@ -977,10 +977,8 @@ void SmatchetUI::drawMenuBarHelpMenu(MainMenuDrawCtx& ctx) {
         }
         if (ImGui::MenuItem("Report a Bug...",
                             MenuShortcut(ctx, "app.bug_report.open", d.cfg.BugReportHotkey.c_str()).c_str())) {
-            d.showBugReport = true;
-            d.bugReportOpenLatch = true;
             // Opener owns the screenshot toggle — seed from config (the modal no longer does).
-            d.bugReportInclScreenshot = d.cfg.BugReportScreenshotDefault;
+            d.OpenBugReportDialog(d.cfg.BugReportScreenshotDefault);
         }
         if (ctx.trackerLocked)
             ImGui::EndDisabled();

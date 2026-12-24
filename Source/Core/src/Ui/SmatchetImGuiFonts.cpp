@@ -437,6 +437,8 @@ void SmatchetApplyImGuiFont(ImGuiIO& io, const std::string& fontName, float font
     }
 
     io.Fonts->Clear();
+    // Only the paths that merge the icon font set it again; without it the UI draws text labels.
+    g_FaIconsLoaded.store(false, std::memory_order_release);
     g_PreviewFonts = SmatchetPreviewFonts{};
     g_RedactActive = false; // a frame that swapped its fonts for the capture just lost them: it is no longer redacted
 

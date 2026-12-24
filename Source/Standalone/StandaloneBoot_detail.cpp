@@ -247,12 +247,18 @@ bool WriteBugReportPng(const std::string& path, std::vector<unsigned char>& rgb,
     return WriteCapturePng(path, rgb, w, h);
 }
 
-bool BugReportFrameIsRedacted(bool framePresented) {
-    if (framePresented && SmatchetRedactionFontsActive()) {
+bool BugReportFrameIsRedacted(GLFWwindow* window) {
+    int width = 0;
+    int height = 0;
+    glfwGetFramebufferSize(window, &width, &height);
+    const ImDrawData* const frame = ImGui::GetDrawData(); // null unless a frame was rendered
+    const bool presented =
+        width > 0 && height > 0 && frame != nullptr && frame->DisplaySize.x > 0.0f && frame->DisplaySize.y > 0.0f;
+    if (presented && SmatchetRedactionFontsActive()) {
         return true;
     }
     LOG_WARN("Bug report: no text-redacted frame to capture (presented=%d); the screenshot is dropped",
-             framePresented ? 1 : 0);
+             presented ? 1 : 0);
     return false;
 }
 

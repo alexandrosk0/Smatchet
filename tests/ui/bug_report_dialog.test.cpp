@@ -6,7 +6,9 @@
 
 #include "Config/ConfigManager.h"
 #include "Diagnostics/BugReportService.h"
+#include "Logger.h"
 #include "SmatchetImGuiFonts.h"
+#include "SmatchetToast.h"
 #include "SmatchetUiSession.h"
 #include "Ui/RedactionFont.h"
 
@@ -26,6 +28,9 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+// SmatchetImGuiFonts.cpp: rebuilds the atlas of `io` with the named font.
+void SmatchetApplyImGuiFont(ImGuiIO& io, const std::string& fontName, float fontSizePixels);
 
 namespace {
 
@@ -124,6 +129,8 @@ void ResetDialog() {
     d.bugReportPreviewSeeded = false;
     d.bugReportPreviewUserEdited = false;
     d.bugReportPreviewGenerating = false;
+    ++d.bugReportPreviewBuildId;
+    d.bugReportDrawnLastFrame = false;
     d.bugReportResult.reset();
 }
 
@@ -234,8 +241,6 @@ void RegisterRedactedShotIsSent(ImGuiTestEngine* engine) {
         IM_CHECK(YieldUntil(ctx, [] { return SmatchetRedactionFontsActive() || !g_ui.bugReportInFlight; }));
         // The captured frame is being drawn: its text is blocks, and what changes now is not what the user submitted.
         IM_CHECK_NO_RET(smatchet::ui::IsRedactionFont(ImGui::GetFont()));
-        IM_CHECK_NO_RET(smatchet::standalone::boot_detail::BugReportFrameIsRedacted(true));
-        IM_CHECK_NO_RET(!smatchet::standalone::boot_detail::BugReportFrameIsRedacted(false)); // minimised: an old frame
         g_ui.bugReportDescBuf.assign(64u, 'x');
         g_ui.bugReportDescBuf.back() = '\0';
         ctx->KeyUp(ImGuiMod_Ctrl | ImGuiKey_Enter);
@@ -245,6 +250,30 @@ void RegisterRedactedShotIsSent(ImGuiTestEngine* engine) {
         const nlohmann::json payload = relay.Payload(0);
         IM_CHECK_NO_RET(payload.value("censored", false));
         IM_CHECK_NO_RET(!payload.value("screenshotBase64", std::string()).empty());
+    };
+}
+
+// A minimised window presents no frame, so a capture would return the one before it, whose text is readable.
+void RegisterShotOfAnEmptyFrameIsDropped(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BugReportDialog", "Screenshot_IsDroppedWhenTheFrameHasNoSize");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        FakeRelay relay;
+        const DialogScope scope(relay.Url());
+        OpenDialog(ctx);
+        g_ui.bugReportInclScreenshot = true;
+        TypeDescription(ctx, "It broke");
+        OpenPreview(ctx);
+        ReplacePreview(ctx, "mine _(screenshot attached on submit)_ end");
+        ctx->KeyDown(ImGuiMod_Ctrl | ImGuiKey_Enter);
+        IM_CHECK(YieldUntil(ctx, [] { return SmatchetRedactionFontsActive() || !g_ui.bugReportInFlight; }));
+        IM_CHECK_NO_RET(SmatchetRedactionFontsActive());
+        ImGui::GetMainViewport()->Size = ImVec2(0.0f, 0.0f); // this frame only: NewFrame sets it again
+        ctx->KeyUp(ImGuiMod_Ctrl | ImGuiKey_Enter);
+        IM_CHECK(YieldUntil(ctx, [] { return !g_ui.bugReportInFlight; }));
+        IM_CHECK_EQ(relay.Count(), 0u);
+        IM_CHECK_NO_RET(g_ui.showBugReport);
+        IM_CHECK_NO_RET(g_ui.bugReportResult != nullptr && !g_ui.bugReportResult->Ok);
+        IM_CHECK_STR_EQ(g_ui.bugReportPreviewBuf.data(), "mine  end"); // it goes without the note, too
     };
 }
 
@@ -276,12 +305,219 @@ void RegisterUnredactedShotIsDropped(ImGuiTestEngine* engine) {
     };
 }
 
+void RegisterReopenKeepsEditedPreview(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BugReportDialog", "Reopen_KeepsWhatTheUserRemovedFromThePreview");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        FakeRelay relay;
+        const DialogScope scope(relay.Url());
+        OpenDialog(ctx);
+        TypeDescription(ctx, "It broke");
+        OpenPreview(ctx);
+        ReplacePreview(ctx, "only this");
+        OpenDialog(ctx); // an opener while it is open: it only comes to the front
+        IM_CHECK_STR_EQ(g_ui.bugReportPreviewBuf.data(), "only this");
+        ctx->ItemClose("Preview \\/ edit what will be sent");
+        ctx->ItemClick("Cancel");
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(!g_ui.showBugReport);
+        OpenDialog(ctx);
+        ClickSubmit(ctx);
+        IM_CHECK(YieldUntil(ctx, [&] { return relay.Count() == 1u && !g_ui.bugReportInFlight; }));
+        IM_CHECK_STR_EQ(Body(relay, 0).c_str(), "only this");
+    };
+}
+
+void RegisterRebuildPreview(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BugReportDialog", "Preview_RebuildAndLastWordsAreSent");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        FakeRelay relay;
+        const DialogScope scope(relay.Url());
+        OpenDialog(ctx);
+        TypeDescription(ctx, "first");
+        OpenPreview(ctx);
+        ReplacePreview(ctx, "x");
+        ctx->ItemClick("Rebuild preview");
+        IM_CHECK(YieldUntil(ctx, [] { return g_ui.bugReportPreviewSeeded; }));
+        IM_CHECK_NO_RET(std::string(g_ui.bugReportPreviewBuf.data()).find("first") != std::string::npos);
+        // Closed, the preview is not built again: what it holds lacks the words typed now.
+        ctx->ItemClose("Preview \\/ edit what will be sent");
+        ctx->ItemClick("##bugdesc");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_End);
+        ctx->KeyChars(" second");
+        ClickSubmit(ctx);
+        IM_CHECK(YieldUntil(ctx, [&] { return relay.Count() == 1u && !g_ui.bugReportInFlight; }));
+        IM_CHECK_NO_RET(Body(relay, 0).find("first second") != std::string::npos);
+    };
+}
+
+// An edit, or only the caret in the preview, while it is built again: the text on screen is never an old one that
+// counts as up to date (#3235).
+void RegisterPreviewInUseDuringRebuild(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BugReportDialog", "Preview_InUseWhileItIsBuiltAgain");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        FakeRelay relay;
+        const DialogScope scope(relay.Url());
+        const auto describe = [](const char* text) {
+            std::snprintf(g_ui.bugReportDescBuf.data(), g_ui.bugReportDescBuf.size(), "%s", text);
+            g_ui.bugReportPreviewDirty = true;
+        };
+        OpenDialog(ctx);
+        TypeDescription(ctx, "first");
+        OpenPreview(ctx);
+
+        ctx->ItemClick("##bugpreview"); // the caret, no edit
+        describe("second");
+        IM_CHECK(YieldUntil(ctx, [] { return !g_ui.bugReportPreviewDirty && !g_ui.bugReportPreviewGenerating; }));
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(!g_ui.bugReportPreviewUserEdited);
+        IM_CHECK_NO_RET(std::string(g_ui.bugReportPreviewBuf.data()).find("second") != std::string::npos);
+
+        describe("third");
+        IM_CHECK(YieldUntil(ctx, [] { return g_ui.bugReportPreviewGenerating; }));
+        g_ui.bugReportPreviewUserEdited = true; // an edit in the frame that started the build
+        IM_CHECK(YieldUntil(ctx, [] { return !g_ui.bugReportPreviewGenerating; }));
+        IM_CHECK_NO_RET(std::string(g_ui.bugReportPreviewBuf.data()).find("third") == std::string::npos);
+        IM_CHECK_NO_RET(g_ui.bugReportPreviewDirty); // the dialog says that it is out of date
+    };
+}
+
+void RegisterReopenWhileSending(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BugReportDialog", "Reopen_WhileSendingFilesNoSecondReport");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        FakeRelay relay;
+        const DialogScope scope(relay.Url());
+        relay.Hold(true);
+        OpenDialog(ctx);
+        TypeDescription(ctx, "It broke");
+        ClickSubmit(ctx);
+        IM_CHECK(YieldUntil(ctx, [&] { return relay.Count() == 1u; }));
+        g_ui.showBugReport = false; // the window's X
+        ctx->Yield(3);
+        OpenDialog(ctx);
+        IM_CHECK_NO_RET(g_ui.bugReportInFlight);
+        TypeDescription(ctx, " more"); // read-only until the answer is here
+        IM_CHECK_STR_EQ(g_ui.bugReportDescBuf.data(), "It broke");
+        ClickSubmit(ctx);
+        ctx->Yield(5);
+        relay.Hold(false);
+        IM_CHECK(YieldUntil(ctx, [] { return !g_ui.bugReportInFlight; }));
+        IM_CHECK_EQ(relay.Count(), 1u);
+        IM_CHECK_NO_RET(!g_ui.showBugReport);
+    };
+}
+
+void RegisterFailureWhileClosed(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BugReportDialog", "Failure_WhileClosedIsToastedAndStaysShown");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        FakeRelay relay;
+        const DialogScope scope(relay.Url());
+        relay.Hold(true);
+        relay.Fail(true);
+        SmatchetToastManager::Instance().ClearHistory();
+        OpenDialog(ctx);
+        TypeDescription(ctx, "It broke");
+        ClickSubmit(ctx);
+        IM_CHECK(YieldUntil(ctx, [&] { return relay.Count() == 1u; }));
+        g_ui.showBugReport = false;
+        relay.Hold(false);
+        IM_CHECK(YieldUntil(ctx, [] { return !g_ui.bugReportInFlight; }));
+        bool toasted = false;
+        for (const ToastHistoryEntry& entry : SmatchetToastManager::Instance().History()) {
+            toasted =
+                toasted || (entry.Type == ToastType::Error && entry.Message.find("relay says no") != std::string::npos);
+        }
+        IM_CHECK_NO_RET(toasted);
+        OpenDialog(ctx);
+        IM_CHECK_NO_RET(g_ui.bugReportResult != nullptr && !g_ui.bugReportResult->Ok);
+        IM_CHECK_STR_EQ(g_ui.bugReportDescBuf.data(), "It broke");
+        SmatchetToastManager::Instance().DismissAllLive();
+    };
+}
+
+void RegisterCrashDataEnds(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BugReportDialog", "Crash_DataIsNotInTheNextReport");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        FakeRelay relay;
+        const DialogScope scope(relay.Url());
+        g_ui.bugReportCrashMode = true;
+        g_ui.bugReportCrashContext = "Crash: test";
+        g_ui.bugReportCrashDumpPath = "/no/such/crash.dmp";
+        OpenDialog(ctx);
+        ClickSubmit(ctx);
+        IM_CHECK(YieldUntil(ctx, [&] { return relay.Count() == 1u && !g_ui.bugReportInFlight; }));
+        IM_CHECK_NO_RET(Body(relay, 0).find("Crash: test") != std::string::npos);
+        OpenDialog(ctx);
+        IM_CHECK_STR_EQ(g_ui.bugReportDescBuf.data(), "");
+        IM_CHECK_NO_RET(g_ui.bugReportCrashDumpPath.empty());
+    };
+}
+
+void RegisterEscKeepsDraft(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BugReportDialog", "Esc_KeepsTheTypedDescription");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const DialogScope scope("http://127.0.0.1:9/report"); // nothing is sent
+        OpenDialog(ctx);
+        TypeDescription(ctx, "a long story");
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(!g_ui.showBugReport);
+        IM_CHECK_STR_EQ(g_ui.bugReportDescBuf.data(), "a long story");
+        OpenDialog(ctx);
+        IM_CHECK_STR_EQ(g_ui.bugReportDescBuf.data(), "a long story");
+    };
+}
+
+void RegisterInvalidUtf8(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BugReportDialog", "Submit_SendsALogLineThatIsNotUtf8");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        FakeRelay relay;
+        const DialogScope scope(relay.Url());
+        LOG_INFO("bug report test: J\xFCrgen");
+        OpenDialog(ctx);
+        TypeDescription(ctx, "It broke");
+        ClickSubmit(ctx);
+        IM_CHECK(YieldUntil(ctx, [&] { return relay.Count() == 1u && !g_ui.bugReportInFlight; }));
+        IM_CHECK_NO_RET(!g_ui.showBugReport);
+    };
+}
+
+// The loop of a test run applies no font reload, so the rebuild runs on an ImGui context of its own.
+void RegisterFontChangeDropsIcons(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "ImGuiFonts", "BuiltInFont_ReportsThatThereAreNoIcons");
+    t->TestFunc = [](ImGuiTestContext* /*ctx*/) {
+        const bool loadedBefore = SmatchetAreFaIconsLoaded();
+        const SmatchetPreviewFonts fontsBefore = SmatchetGetPreviewFonts();
+        ImGuiContext* const appContext = ImGui::GetCurrentContext();
+        ImGuiContext* const ownContext = ImGui::CreateContext();
+        ImGui::SetCurrentContext(ownContext);
+        SmatchetSetFaIconsLoadedForTests(true); // as after a system font
+        SmatchetApplyImGuiFont(ImGui::GetIO(), "Built-in Default", 16.0f);
+        const bool loadedAfter = SmatchetAreFaIconsLoaded();
+        ImGui::SetCurrentContext(appContext);
+        // The app's own fonts are untouched, but the set it reads now names the other context's.
+        const_cast<SmatchetPreviewFonts&>(SmatchetGetPreviewFonts()) = fontsBefore;
+        ImGui::DestroyContext(ownContext);
+        SmatchetSetFaIconsLoadedForTests(loadedBefore);
+        IM_CHECK_NO_RET(!loadedAfter);
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterBugReportDialogTests(ImGuiTestEngine* engine) {
     RegisterEmptiedPreview(engine);
     RegisterRedactedShotIsSent(engine);
+    RegisterShotOfAnEmptyFrameIsDropped(engine);
     RegisterUnredactedShotIsDropped(engine);
+    RegisterReopenKeepsEditedPreview(engine);
+    RegisterRebuildPreview(engine);
+    RegisterPreviewInUseDuringRebuild(engine);
+    RegisterReopenWhileSending(engine);
+    RegisterFailureWhileClosed(engine);
+    RegisterCrashDataEnds(engine);
+    RegisterEscKeepsDraft(engine);
+    RegisterInvalidUtf8(engine);
+    RegisterFontChangeDropsIcons(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

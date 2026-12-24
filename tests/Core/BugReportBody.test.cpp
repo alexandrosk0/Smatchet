@@ -499,3 +499,26 @@ TEST_CASE("ComposeIssueTitle — a line the user took out of the preview is not 
     opts.BodyOverride = "## Report\nExport fails for Acme\n";
     CHECK(smatchet::diagnostics::ComposeIssueTitle(opts) == "[Bug] Export fails for Acme");
 }
+
+TEST_CASE("ComposeIssueBody and ComposeIssueTitle — bytes that are not UTF-8 never make the payload throw (#3232)") {
+    BugReportOptions opts;
+    opts.UserDescription = "J\xFCrgen";
+    ContextBundle bundle = PrivateBundle();
+    bundle.Env["summary"]["user_data_dir"] = "C:\\Users\\J\xFCrgen";
+    bundle.LogLines.push_back("bad \xE9 line");
+    const std::string body = ComposeIssueBody(opts, bundle, "", "");
+    CHECK(body.find("bad \xEF\xBF\xBD line") != std::string::npos);
+    CHECK_NOTHROW(nlohmann::json(body).dump());
+    CHECK_NOTHROW(nlohmann::json(smatchet::diagnostics::ComposeIssueTitle(opts)).dump());
+}
+
+TEST_CASE("BuildCrashContext — names the dump without its folder and leaves out empty parts") {
+    using smatchet::diagnostics::BuildCrashContext;
+    const std::string win = BuildCrashContext("SEH", "sync", "C:\\Users\\Jane Doe\\crashes\\c-1.dmp", "last line");
+    CHECK(win.find("Jane") == std::string::npos);
+    CHECK(win.find("Minidump: c-1.dmp (uploaded on submit)") != std::string::npos);
+    CHECK(win.find("Last activity: sync") != std::string::npos);
+    CHECK(win.find("last line") != std::string::npos);
+    CHECK(BuildCrashContext("SIGSEGV", "", "/home/jane/crashes/c-2.dmp", "").find("jane") == std::string::npos);
+    CHECK(BuildCrashContext("SIGSEGV", "", "", "") == "Crash: SIGSEGV");
+}

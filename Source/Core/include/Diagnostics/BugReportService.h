@@ -132,6 +132,11 @@ bool RepoResponseSaysPrivate(long statusCode, const std::string& responseBody);
 /// failed) yields a local-only note that still names no path.
 std::string BuildCrashDumpMarkdown(const std::string& dumpName, const std::string& url);
 
+/// The description a report of the previous run's crash starts with. It names the dump by its file name only: the
+/// folder holds the name of the OS user, and this text goes out with the report. Empty parts are left out.
+std::string BuildCrashContext(const std::string& reason, const std::string& breadcrumb, const std::string& dumpPath,
+                              const std::string& logTail);
+
 // ---- heavy (BugReportService.cpp — NOT linked into the doctest rig) ----
 
 /// Gather runtime context: app version, build tag, OS/arch, active tracker, UTC,

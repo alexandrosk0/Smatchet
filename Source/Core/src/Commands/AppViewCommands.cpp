@@ -341,9 +341,7 @@ void RegisterAppViewCommands(CommandRegistry& reg, IMainThreadPoster& app) {
         c.AsyncSafe = true;
         c.Handler = [&app](const nlohmann::json& /*args*/, const CommandContext& /*ctx*/) {
             return RunOnUiThreadAsCommandResult(app, []() {
-                g_ui.showBugReport = true;
-                g_ui.bugReportOpenLatch = true;
-                g_ui.bugReportInclScreenshot = g_ui.cfg.BugReportScreenshotDefault;
+                g_ui.OpenBugReportDialog(g_ui.cfg.BugReportScreenshotDefault);
                 return CommandResult::Success(nlohmann::json::object());
             });
         };

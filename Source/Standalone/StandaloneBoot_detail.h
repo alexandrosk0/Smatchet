@@ -94,10 +94,11 @@ bool WriteCapturePng(const std::string& path, const std::vector<unsigned char>& 
 /// written.
 bool WriteBugReportPng(const std::string& path, std::vector<unsigned char>& rgb, int w, int h);
 
-/// Whether the pixels on screen are those of a frame drawn with the redaction fonts. `framePresented` says that this
-/// iteration of the loop drew and presented one: a minimised window presents nothing, and a capture would then return
-/// the frame before it, whose text is readable. UI thread, before the fonts are swapped back.
-bool BugReportFrameIsRedacted(bool framePresented);
+/// Whether the pixels on screen are those of a frame drawn with the redaction fonts. A frame without a size (a
+/// minimised window) presents nothing, and a capture would then return the frame before it, whose text is readable:
+/// neither the frame just rendered nor `window` may be empty. UI thread, after ImGui::Render and before the fonts are
+/// swapped back.
+bool BugReportFrameIsRedacted(GLFWwindow* window);
 
 /// Ends the capture for a bug report. Fails closed: unless `saved`, the dialog reports it and sends nothing. UI thread.
 void FinishBugReportShot(bool saved);

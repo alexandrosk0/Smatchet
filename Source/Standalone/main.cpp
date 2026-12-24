@@ -109,8 +109,9 @@ static bool g_MainWindowShownAfterFirstFrame = false;
 // main.cpp reads requestFullScreenToggle and cfg.FullScreen after each frame.
 #include "SmatchetUiSession.h"
 #include "StartupTimeline.h"
-#include "Diagnostics/CrashSink.h" // log-a-bug-github phase 2 — crash marker + minidump survival
-#include "SmatchetCrashHandler.h"  // log-a-bug-github phase 2 — install OS crash handlers
+#include "Diagnostics/BugReportService.h" // BuildCrashContext
+#include "Diagnostics/CrashSink.h"        // log-a-bug-github phase 2 — crash marker + minidump survival
+#include "SmatchetCrashHandler.h"         // log-a-bug-github phase 2 — install OS crash handlers
 
 // GLFW Error Callback
 static void glfw_error_callback(int error, const char* description) {
@@ -744,7 +745,7 @@ static bool CaptureFrameRgb(GLFWwindow* window, MainBootState& boot, std::vector
 // Screenshot request from `debug.window.screenshot` — capture frame + write PNG
 // via stb_image_write. PNG keeps tests/golden/* repo bloat down (~40× smaller than
 // raw PPM-P6 on typical UI captures) and is readable by every image tool.
-static void HandleScreenshotRequest(GLFWwindow* window, MainBootState& boot, bool framePresented) {
+static void HandleScreenshotRequest(GLFWwindow* window, MainBootState& boot) {
     if (!g_ui.requestScreenshot) {
         return;
     }
@@ -755,7 +756,7 @@ static void HandleScreenshotRequest(GLFWwindow* window, MainBootState& boot, boo
     const bool bugReportShot = g_ui.requestScreenshotBugReport;
     g_ui.requestScreenshotBugReport = false;
     const std::string screenshotPath = g_ui.requestScreenshotPath;
-    if (bugReportShot && !smatchet::standalone::boot_detail::BugReportFrameIsRedacted(framePresented)) {
+    if (bugReportShot && !smatchet::standalone::boot_detail::BugReportFrameIsRedacted(window)) {
         smatchet::standalone::boot_detail::FinishBugReportShot(false);
         return;
     }
@@ -785,19 +786,8 @@ static void MaybePrimeCrashReport() {
         return;
     }
     const smatchet::diagnostics::CrashInfo ci = smatchet::diagnostics::CrashSinkConsume();
-    std::string ctx = "Crash: " + ci.Reason;
-    if (!ci.Breadcrumb.empty()) {
-        ctx += "\nLast activity: " + ci.Breadcrumb;
-    }
-    if (!ci.DumpPath.empty()) {
-        // The file name only: the folder holds the name of the OS user, and this text goes out with the report.
-        ctx += "\nMinidump: " + ghc::filesystem::path(ci.DumpPath).filename().string() + " (uploaded on submit)";
-    }
-    if (!ci.LogTail.empty()) {
-        ctx +=
-            "\n\n<details><summary>Log tail (crashed session)</summary>\n\n```\n" + ci.LogTail + "\n```\n\n</details>";
-    }
-    g_ui.bugReportCrashContext = ctx;
+    g_ui.bugReportCrashContext =
+        smatchet::diagnostics::BuildCrashContext(ci.Reason, ci.Breadcrumb, ci.DumpPath, ci.LogTail);
     g_ui.bugReportCrashDumpPath = ci.DumpPath; // uploaded as a Release asset on submit
     g_ui.bugReportCrashMode = true;
     g_ui.showBugReport = true;
@@ -844,9 +834,8 @@ static void ApplyPendingFontReload(const MainBootState& boot) {
 // present (plus the bucket-E post-swap hook). The renderer (GL vs DX12) is a
 // runtime branch on boot.renderer — call order is load-bearing (steady-state
 // render path); do not reorder. `syncInterval` is the resolved vsync interval
-// (0/1) the DX12 path passes to Present each frame. Returns whether the frame reached the window: nothing does while
-// it has no size (minimised).
-static bool RenderOneFrame(GLFWwindow* window, SmatchetUI& mainWindow, AppController& smatchetApp,
+// (0/1) the DX12 path passes to Present each frame.
+static void RenderOneFrame(GLFWwindow* window, SmatchetUI& mainWindow, AppController& smatchetApp,
                            PluginHost& pluginHost, const ImVec4& clear_color, MainBootState& boot, int syncInterval) {
     // Start the ImGui frame
     if (boot.renderer == smatchet::standalone::StandaloneRenderer::Dx12) {
@@ -918,7 +907,6 @@ static bool RenderOneFrame(GLFWwindow* window, SmatchetUI& mainWindow, AppContro
         ImGuiTestEngine_PostSwap(uiTestEngine);
     }
 #endif
-    return display_w > 0 && display_h > 0;
 }
 
 // Persist window state for next launch. Read maximized attrib directly; use the
@@ -1100,8 +1088,7 @@ static int RunFrameLoop(MainBootState& boot) {
             ApplyPendingFontReload(boot);
             // Alive until the end of this iteration, so the capture below still sees the redacted frame.
             const smatchet::standalone::boot_detail::RedactedFrameScope redactedFrame;
-            const bool framePresented =
-                RenderOneFrame(window, mainWindow, smatchetApp, pluginHost, clear_color, boot, syncInterval);
+            RenderOneFrame(window, mainWindow, smatchetApp, pluginHost, clear_color, boot, syncInterval);
 
             // Background-idle sample (AppActivity.h); the trail is this frame's input, test-engine included.
             smatchet::activity::NoteFrame(windowFocused, ImGui::GetCurrentContext()->InputEventsTrail.Size > 0,
@@ -1121,7 +1108,7 @@ static int RunFrameLoop(MainBootState& boot) {
 
             HandleFullScreenToggle(window);
             HandleResizeRequest(window);
-            HandleScreenshotRequest(window, boot, framePresented);
+            HandleScreenshotRequest(window, boot);
 
 #if defined(SMATCHET_START_HIDDEN_UNTIL_FIRST_FRAME)
             if (!g_MainWindowShownAfterFirstFrame) {

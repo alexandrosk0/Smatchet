@@ -223,7 +223,7 @@ static bool CaptureFrameRgb(BootstrapContext& ctx, std::vector<unsigned char>& r
     return true;
 }
 
-static void SmatchetWritePendingScreenshot(BootstrapContext& ctx, bool framePresented) {
+static void SmatchetWritePendingScreenshot(BootstrapContext& ctx) {
     if (!g_ui.requestScreenshot) {
         return;
     }
@@ -231,7 +231,7 @@ static void SmatchetWritePendingScreenshot(BootstrapContext& ctx, bool framePres
     g_ui.requestScreenshot = false;
     const bool bugReportShot = g_ui.requestScreenshotBugReport;
     g_ui.requestScreenshotBugReport = false;
-    if (bugReportShot && !boot_detail::BugReportFrameIsRedacted(framePresented)) {
+    if (bugReportShot && !boot_detail::BugReportFrameIsRedacted(ctx.window)) {
         boot_detail::FinishBugReportShot(false);
         return;
     }
@@ -744,7 +744,7 @@ void RunRenderLoop(BootstrapContext& ctx, const std::function<bool()>& shouldSto
             smatchet::StartupTimeline::Mark(smatchet::StartupMark::FirstFramePresented);
         }
         SmatchetApplyPendingWindowResize(ctx.window);
-        SmatchetWritePendingScreenshot(ctx, presented && display_w > 0 && display_h > 0);
+        SmatchetWritePendingScreenshot(ctx);
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
         if (ImGuiTestEngine* uiTestEngine = SmatchetActiveUiTestEngine()) {

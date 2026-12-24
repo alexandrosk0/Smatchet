@@ -25,17 +25,20 @@ TEST_CASE("An empty snapshot clears the stored value") {
     CHECK(GetSnapshotJson().empty());
 }
 
-TEST_CASE("An oversized snapshot is rejected and leaves state untouched") {
+// #2974: the snapshot from before the refused one no longer describes the session, so it must not go into a report.
+TEST_CASE("An oversized snapshot is rejected and clears the one before") {
     SetSnapshotJson(R"({"keep":"me"})");
     const std::uint64_t rev = Revision();
-    const std::string kept = GetSnapshotJson();
 
     // > the internal 128 KiB cap.
     const std::string huge(200u * 1024u, 'x');
     SetSnapshotJson(huge);
 
-    CHECK(GetSnapshotJson() == kept); // unchanged
-    CHECK(Revision() == rev);         // revision not bumped by a rejected push
+    CHECK(GetSnapshotJson().empty());
+    CHECK(Revision() > rev);
+    const std::uint64_t cleared = Revision();
+    SetSnapshotJson(huge); // the host repeats the push every second
+    CHECK(Revision() == cleared);
 }
 
 TEST_CASE("A payload exactly at the 128 KiB cap is accepted") {

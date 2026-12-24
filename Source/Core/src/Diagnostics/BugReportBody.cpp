@@ -173,6 +173,40 @@ bool RepoResponseSaysPrivate(long statusCode, const std::string& responseBody) {
     return it != j.end() && it->is_boolean() && it->get<bool>();
 }
 
+namespace {
+
+// A strict dump throws on text that is not UTF-8, and a path or a log line can hold some.
+std::string DumpReadable(const nlohmann::json& j) {
+    return j.dump(2, ' ', false, nlohmann::json::error_handler_t::replace);
+}
+
+// `text` with every byte that is not UTF-8 replaced, so that no JSON payload built from it can throw.
+std::string ToValidUtf8(const std::string& text) {
+    std::string error;
+    const nlohmann::json j = smatchet::json_safe::ParseBounded(
+        nlohmann::json(text).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace), error);
+    return error.empty() && j.is_string() ? j.get<std::string>() : std::string();
+}
+
+} // namespace
+
+std::string BuildCrashContext(const std::string& reason, const std::string& breadcrumb, const std::string& dumpPath,
+                              const std::string& logTail) {
+    std::string text = "Crash: " + reason;
+    if (!breadcrumb.empty()) {
+        text += "\nLast activity: " + breadcrumb;
+    }
+    if (!dumpPath.empty()) {
+        const std::size_t slash = dumpPath.find_last_of("/\\");
+        const std::string name = slash == std::string::npos ? dumpPath : dumpPath.substr(slash + 1);
+        text += "\nMinidump: " + name + " (uploaded on submit)";
+    }
+    if (!logTail.empty()) {
+        text += "\n\n<details><summary>Log tail (crashed session)</summary>\n\n```\n" + logTail + "\n```\n\n</details>";
+    }
+    return text;
+}
+
 std::string BuildCrashDumpMarkdown(const std::string& dumpName, const std::string& url) {
     const std::string name = dumpName.empty() ? std::string("crash.dmp") : dumpName;
     if (url.empty()) {
@@ -223,7 +257,7 @@ std::string BuildMarkdownBody(const BugReportOptions& opts, const ContextBundle&
     // Tail = audit + env blocks, each capped (audit dumps scale with the trail).
     std::ostringstream tail;
     if (bundle.AuditEvents.is_array() && !bundle.AuditEvents.empty()) {
-        std::string auditJson = bundle.AuditEvents.dump(2);
+        std::string auditJson = DumpReadable(bundle.AuditEvents);
         const bool auditCut = auditJson.size() > kAuditJsonCap;
         if (auditCut) {
             TruncateUtf8(auditJson, kAuditJsonCap);
@@ -233,7 +267,7 @@ std::string BuildMarkdownBody(const BugReportOptions& opts, const ContextBundle&
     }
     if (env.is_object() && env.contains("summary")) {
         tail << "<details><summary>Environment</summary>\n\n";
-        tail << "```json\n" << env["summary"].dump(2) << "\n```\n\n</details>\n\n";
+        tail << "```json\n" << DumpReadable(env["summary"]) << "\n```\n\n</details>\n\n";
     }
 
     const std::string headStr = head.str();
@@ -287,7 +321,7 @@ std::string BuildMarkdownBody(const BugReportOptions& opts, const ContextBundle&
 std::string ComposeIssueTitle(const BugReportOptions& opts) {
     const std::string firstLine = opts.UserDescription.substr(0, opts.UserDescription.find('\n'));
     const bool removed = opts.HasBodyOverride && opts.BodyOverride.find(firstLine) == std::string::npos;
-    return BuildIssueTitle(removed ? std::string() : firstLine);
+    return ToValidUtf8(BuildIssueTitle(removed ? std::string() : firstLine));
 }
 
 std::string ComposeIssueBody(const BugReportOptions& opts, const ContextBundle& bundle,
@@ -304,7 +338,7 @@ std::string ComposeIssueBody(const BugReportOptions& opts, const ContextBundle& 
     if (!dumpMarkdown.empty()) {
         body += "\n\n" + dumpMarkdown;
     }
-    return body;
+    return ToValidUtf8(body);
 }
 
 } // namespace diagnostics
