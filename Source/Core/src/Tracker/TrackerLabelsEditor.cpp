@@ -17,25 +17,12 @@
 #include <string>
 #include <vector>
 
-using TrackerLabelsPure::AppendCsvLabels;
 using TrackerLabelsPure::ContainsLabelCaseInsensitive;
 using TrackerLabelsPure::LabelsAfterComboEvent;
 using TrackerLabelsPure::ParseCsv;
 using TrackerLabelsPure::SortAndUniqueLabels;
 
 namespace {
-
-std::vector<std::string> CollectLabelSuggestions(const AppController& app, const CachedTicket& ticket,
-                                                 const std::string& currentValue) {
-    std::vector<std::string> labels;
-    AppendCsvLabels(labels, currentValue);
-    const auto ticketsSnap = app.GetActiveTicketsSnapshot();
-    for (const auto& candidate : *ticketsSnap) {
-        AppendCsvLabels(labels, candidate.GetFieldValue("labels"));
-    }
-    AppendCsvLabels(labels, ticket.GetFieldValue("labels"));
-    return SortAndUniqueLabels(std::move(labels));
-}
 
 // Draws the open labels-combo body through the shared dropdown in tick-box mode: clear-all, filter,
 // recent picks, and an 'Add "<text>"' row for a label that does not exist yet. `queue` applies the
@@ -66,9 +53,6 @@ void RenderLabelsFieldEditor(const AppController& app, const CachedTicket& ticke
         queueEdit(ticket.id, field, values);
     };
 
-    std::vector<std::string> selectedLabels = SortAndUniqueLabels(ParseCsv(currentValue));
-    const std::vector<std::string> suggestions = CollectLabelSuggestions(app, ticket, currentValue);
-
     const std::string preview = app.ResolveDisplayValue(field.Id, &field, currentValue);
     if (preview.empty() && !currentValue.empty()) {
         // Fallback if ResolveDisplayValue returns empty for non-empty value (should not happen with robust backends)
@@ -86,7 +70,10 @@ void RenderLabelsFieldEditor(const AppController& app, const CachedTicket& ticke
     ImGui::SetNextItemWidth(-FLT_MIN);
     if (ImGui::BeginCombo(comboId.c_str(), preview.c_str(),
                           ImGuiComboFlags_NoArrowButton | ImGuiComboFlags_HeightLargest)) {
-        DrawLabelsComboBody(selectedLabels, suggestions,
+        // Read only while the list is open: every visible labels cell runs this function on every frame.
+        static TrackerLabelsPure::SnapshotLabelPool s_pool;
+        const std::vector<std::string> selectedLabels = SortAndUniqueLabels(ParseCsv(currentValue));
+        DrawLabelsComboBody(selectedLabels, s_pool.SuggestionsFor(app.GetActiveTicketsSnapshot(), currentValue),
                             smatchet::recents::MakeScopeKey(app.FocusedCacheBackendKey(), field.Id), queue);
         ImGui::EndCombo();
     }

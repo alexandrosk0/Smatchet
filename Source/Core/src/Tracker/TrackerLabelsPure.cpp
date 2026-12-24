@@ -5,10 +5,36 @@
 #include <algorithm>
 #include <iterator>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
 namespace TrackerLabelsPure {
+
+namespace {
+
+// Takes `parts` out of `intended` and puts `label` in. A part that is also a label in `keep` stays, spelled as there:
+// the edited text can hold it in the case of the comma label it was cut from.
+void ReplacePartsWithLabel(const std::vector<std::string>& parts, const std::vector<std::string>& keep,
+                           const std::string& label, std::vector<std::string>& intended) {
+    std::vector<std::string> result;
+    result.reserve(intended.size() + 1);
+    for (std::string& value : intended) {
+        if (!ContainsLabelCaseInsensitive(parts, value)) {
+            result.push_back(std::move(value));
+            continue;
+        }
+        const auto own = std::find_if(keep.begin(), keep.end(),
+                                      [&](const std::string& held) { return LabelsEqualCaseInsensitive(held, value); });
+        if (own != keep.end()) {
+            result.push_back(*own);
+        }
+    }
+    result.push_back(label);
+    intended = std::move(result);
+}
+
+} // namespace
 
 std::vector<std::string> ParseCsv(const std::string& csv) {
     std::vector<std::string> result;
@@ -69,6 +95,101 @@ void AppendCsvLabels(std::vector<std::string>& out, const std::string& csv) {
     for (std::string& part : ParseCsv(csv)) {
         out.push_back(std::move(part));
     }
+}
+
+bool RejoinCurrentLabels(const std::vector<std::string>& current, std::vector<std::string>& intended,
+                         std::string& outUnclear) {
+    const std::vector<std::string> edited = intended;
+    for (const std::string& label : current) {
+        if (label.find(',') == std::string::npos || ContainsLabelCaseInsensitive(edited, label)) {
+            continue;
+        }
+        const std::vector<std::string> parts = ParseCsv(label);
+        bool anyLeft = false;
+        bool allLeft = !parts.empty();
+        bool unclear = false; // a part that is left was no label of its own, or one that is gone was
+        for (const std::string& part : parts) {
+            const bool left = ContainsLabelCaseInsensitive(edited, part);
+            anyLeft = anyLeft || left;
+            allLeft = allLeft && left;
+            unclear = unclear || left != ContainsLabelCaseInsensitive(current, part);
+        }
+        if (allLeft) {
+            ReplacePartsWithLabel(parts, current, label, intended);
+        } else if (anyLeft && unclear) {
+            outUnclear = label;
+            return false;
+        }
+    }
+    return true;
+}
+
+bool RejoinKnownLabels(const std::vector<std::string>& known, std::vector<std::string>& intended,
+                       std::string& outUnclear) {
+    const std::vector<std::string> edited = intended;
+    for (const std::string& label : known) {
+        if (label.find(',') == std::string::npos || ContainsLabelCaseInsensitive(edited, label)) {
+            continue;
+        }
+        const std::vector<std::string> parts = ParseCsv(label);
+        if (parts.empty() || !std::all_of(parts.begin(), parts.end(), [&](const std::string& part) {
+                return ContainsLabelCaseInsensitive(edited, part);
+            })) {
+            continue;
+        }
+        if (std::any_of(parts.begin(), parts.end(),
+                        [&](const std::string& part) { return ContainsLabelCaseInsensitive(known, part); })) {
+            outUnclear = label;
+            return false;
+        }
+        ReplacePartsWithLabel(parts, known, label, intended);
+    }
+    return true;
+}
+
+bool EditCutsKnownLabel(const std::vector<std::string>& known, const std::vector<std::string>& original,
+                        const std::vector<std::string>& intended, std::string& outUnclear) {
+    for (const std::string& label : known) {
+        if (label.find(',') == std::string::npos || ContainsLabelCaseInsensitive(intended, label)) {
+            continue;
+        }
+        const std::vector<std::string> parts = ParseCsv(label);
+        const auto held = [&](const std::string& part) { return ContainsLabelCaseInsensitive(original, part); };
+        const auto left = [&](const std::string& part) { return ContainsLabelCaseInsensitive(intended, part); };
+        if (!parts.empty() && std::all_of(parts.begin(), parts.end(), held) &&
+            std::any_of(parts.begin(), parts.end(), left) && !std::all_of(parts.begin(), parts.end(), left)) {
+            outUnclear = label;
+            return true;
+        }
+    }
+    return false;
+}
+
+std::vector<std::string> SnapshotLabelPool::SuggestionsFor(const Snapshot& tickets, const std::string& currentValue) {
+    if (!tickets) {
+        return SortAndUniqueLabels(ParseCsv(currentValue));
+    }
+    if (source_.lock() != tickets) {
+        // Drop exact repeats before the sort: a roster has many tickets and few distinct labels.
+        std::unordered_set<std::string> distinct;
+        for (const CachedTicket& ticket : *tickets) {
+            for (std::string& label : ParseCsv(ticket.GetFieldValueRef("labels"))) {
+                distinct.insert(std::move(label));
+            }
+        }
+        pooled_ = SortAndUniqueLabels(std::vector<std::string>(distinct.begin(), distinct.end()));
+        source_ = tickets;
+        ++rebuildCount_;
+    }
+    std::vector<std::string> suggestions = pooled_;
+    bool added = false;
+    for (std::string& label : ParseCsv(currentValue)) {
+        if (!ContainsLabelCaseInsensitive(suggestions, label)) {
+            suggestions.push_back(std::move(label));
+            added = true;
+        }
+    }
+    return added ? SortAndUniqueLabels(std::move(suggestions)) : suggestions;
 }
 
 LabelEventOutcome ApplyLabelEvent(std::vector<std::string>& labels, const std::string& id, bool create) {
