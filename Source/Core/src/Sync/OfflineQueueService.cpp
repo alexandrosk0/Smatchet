@@ -13,6 +13,7 @@
 #include "ITrackerIssueReader.h"
 #include "ISyncCache.h"
 #include "Json/BoundedJsonParse.h"
+#include "LaunchClaim.h"
 #include "Logger.h"
 #include "Sync/CacheRecreatingMessage.h"
 #include "Sync/PendingActionQueueService.h"
@@ -488,6 +489,7 @@ std::int64_t OfflineQueueService::QueueCreateOffline(const IssueDraft& draft, co
         BackendAuditTrail::AppendResult("offline_queue_create", "ui", std::string(), std::to_string(id), true,
                                         std::string(),
                                         nlohmann::json{{"pending_create_id", id}, {"draft", auditDraft}});
+        DropReplacedCreateAsync(draft.ReplacesPending, cache, stampKey); // after the insert: never without a row
         RefreshSnapshotAsync(true);
         return id;
     } catch (const std::exception& ex) {
@@ -1542,6 +1544,95 @@ bool IsOffSite(const std::string& backendKey) {
 
 } // namespace
 
+std::shared_ptr<const smatchet::sync::PendingCreateHold>
+OfflineQueueService::HoldPendingCreate(const PendingCreate& row) {
+    return createHolds_->TryHold(row);
+}
+
+bool OfflineQueueService::HoldsRowOf(const CreateHoldPtr& hold, ISyncCache* cache, const std::string& backendKey) {
+    if (!hold || cache == nullptr) {
+        return false;
+    }
+    const std::vector<PendingCreate> rows = cache->LoadPendingCreates();
+    return std::any_of(rows.begin(), rows.end(), [&](const PendingCreate& row) {
+        return hold->IsRow(row) && (backendKey.empty() || row.BackendKey == backendKey);
+    });
+}
+
+bool OfflineQueueService::DeleteReplacedRow(const CreateHoldPtr& hold, ISyncCache* cache,
+                                            const std::string& backendKey) {
+    if (!hold) {
+        return false;
+    }
+    const std::int64_t id = hold->PendingId();
+    try {
+        if (!HoldsRowOf(hold, cache, backendKey)) {
+            return false;
+        }
+        cache->DeletePendingCreate(id);
+        LOG_INFO("OfflineQueueService: queued create id=%lld replaced by the draft opened from it",
+                 static_cast<long long>(id));
+        BackendAuditTrail::AppendResult("offline_queue_delete", "ui", std::string(), std::to_string(id), true,
+                                        std::string(),
+                                        nlohmann::json{{"pending_create_id", id}, {"reason", "replaced_by_draft"}});
+        return true;
+    } catch (const std::exception& ex) {
+        createHolds_->HoldForGood(id); // its issue exists: sending the row as well would file it twice
+        LOG_ERROR("OfflineQueueService: queued create id=%lld could not be deleted after its draft was filed: %s",
+                  static_cast<long long>(id), ex.what());
+        return false;
+    }
+}
+
+void OfflineQueueService::DropReplacedCreate(const CreateHoldPtr& hold, ISyncCache* cache,
+                                             const std::string& backendKey) {
+    if (DeleteReplacedRow(hold, cache, backendKey)) {
+        RefreshSnapshotAsync(true);
+    }
+}
+
+void OfflineQueueService::DropReplacedCreateAsync(const CreateHoldPtr& hold, const std::shared_ptr<ISyncCache>& cache,
+                                                  const std::string& backendKey) {
+    if (!hold) {
+        return;
+    }
+    try {
+        // Unrun (the shutdown came first): the row must still go, or the next launch would send it next to its draft.
+        const std::shared_ptr<smatchet::LaunchClaim> claim = std::make_shared<smatchet::LaunchClaim>(
+            [this, hold, cache, backendKey]() { (void)DeleteReplacedRow(hold, cache.get(), backendKey); });
+        deps_.LaunchBackgroundTask([this, claim, hold, cache, backendKey]() {
+            /* PILLAR2_WORKER_ONLY */ // est-latency: 5ms, one read of the queued creates and one delete
+            if (claim->TakeForRun()) {
+                DropReplacedCreate(hold, cache.get(), backendKey);
+            }
+        });
+    } catch (const std::exception& ex) {
+        LOG_WARN("OfflineQueueService: no worker to delete a replaced create: %s", ex.what()); // the claim deleted it
+    }
+}
+
+void OfflineQueueService::ArchiveReplacedCreate(const IssueDraft& draft, ISyncCache* cache,
+                                                const std::string& backendKey, const std::string& error) {
+    if (!draft.ReplacesPending) {
+        return;
+    }
+    const std::int64_t id = draft.ReplacesPending->PendingId();
+    try {
+        if (!HoldsRowOf(draft.ReplacesPending, cache, backendKey)) {
+            return;
+        }
+        cache->ArchivePendingCreate(id, kAmbiguousCreateReason,
+                                    FormatOfflineQueueTerminalLine("draft_create", "issue_create",
+                                                                   kAmbiguousCreateReason,
+                                                                   std::string(kAmbiguousCreateHint) + " " + error));
+        RefreshSnapshotAsync(true);
+    } catch (const std::exception& ex) {
+        createHolds_->HoldForGood(id); // the issue may exist already
+        LOG_ERROR("OfflineQueueService: queued create id=%lld could not be archived after its draft's create: %s",
+                  static_cast<long long>(id), ex.what());
+    }
+}
+
 IssueCreateResult OfflineQueueService::RunLiveCreate(ITrackerIssueMutations& mutations, ISyncCache* cache,
                                                      const std::string& backendKey, const IssueDraft& draft,
                                                      const RequiredFieldSet& required,
@@ -1552,6 +1643,15 @@ IssueCreateResult OfflineQueueService::RunLiveCreate(ITrackerIssueMutations& mut
         IssueCreateResult refused;
         refused.Error = "The Jira site changed after this draft was opened. Wait for the grid to load the new site, "
                         "then create it again.";
+        return refused;
+    }
+    // The cache is withdrawn while it is repaired or recreated. The queued row this draft replaces could not be deleted
+    // then, and the replay would file the issue a second time.
+    if (draft.ReplacesPending && cache == nullptr) {
+        IssueCreateResult refused;
+        refused.Error =
+            "The local database is being rebuilt, and this draft replaces a queued create in it. Nothing was "
+            "sent. Wait a moment, then create it again.";
         return refused;
     }
     IssueDraft sending = draft;
@@ -1573,6 +1673,9 @@ IssueCreateResult OfflineQueueService::RunLiveCreate(ITrackerIssueMutations& mut
                                                         [&backendKey]() { return !IsOffSite(backendKey); });
     holds.clear();
     if (!result.Ok) {
+        if (IsAmbiguousCreateFailure(result)) {
+            ArchiveReplacedCreate(draft, cache, backendKey, result.Error);
+        }
         return result; // the draft, or the row it is queued as, still owns its files
     }
     if (!result.AttachmentLeftovers.empty()) {
@@ -1583,6 +1686,8 @@ IssueCreateResult OfflineQueueService::RunLiveCreate(ITrackerIssueMutations& mut
                  result.IssueKey.c_str(), result.AttachmentLeftovers.size(), leftovers.Queued, leftovers.Rejected,
                  leftovers.NeedsReview, leftovers.Lost.size());
     }
+    // After the leftovers have rows of their own: the replaced row can name the same copies.
+    DropReplacedCreate(draft.ReplacesPending, cache, backendKey);
     smatchet::sync::RemoveStagedCopiesNoLongerNamed(cache, deps_, result.UploadedStagedIds);
     return result;
 }
@@ -1744,6 +1849,21 @@ void OfflineQueueService::ReplayOneCreate(const PendingCreate& pc, ISyncCache* c
     RecordFailedCreate(pc, *cache, result, tally);
 }
 
+bool OfflineQueueService::ReplayCreateUnlessHeld(const PendingCreate& pc, ISyncCache* cache,
+                                                 ITrackerIssueMutations* mutations,
+                                                 const std::vector<TrackerField>& catalog,
+                                                 const std::string& backendKey, CreateReplayTally& tally) {
+    if (!createHolds_->TryTake(pc.Id)) {
+        return false; // open as a draft, which replaces the row or gives it back
+    }
+    const int settledBefore = tally.Successes + tally.Archived;
+    ReplayOneCreate(pc, cache, mutations, catalog, backendKey, deps_, tally);
+    if (tally.Successes + tally.Archived == settledBefore) {
+        createHolds_->GiveBack(pc.Id);
+    }
+    return true;
+}
+
 void OfflineQueueService::TickOfflineCreates() {
     // The view is loaded whatever the gates below say: the status bar and the queue panel read it too.
     if (!EnsureSnapshotLoaded()) {
@@ -1763,7 +1883,8 @@ void OfflineQueueService::TickOfflineCreates() {
     }
     const std::uint64_t capturedGeneration = latched.Generation;
     // Pillar 2: decided from the published view — no worker and no SQLite while nothing is queued here.
-    if (!HasReplayableRow(Snapshot()->PendingCreates, capturedBackendKey, [](const PendingCreate&) { return true; })) {
+    if (!HasReplayableRow(Snapshot()->PendingCreates, capturedBackendKey,
+                          [this](const PendingCreate& row) { return !createHolds_->IsHeld(row.Id); })) {
         return;
     }
     const std::shared_ptr<ISyncCache> cache = deps_.CacheShared();
@@ -1789,68 +1910,73 @@ void OfflineQueueService::TickOfflineCreates() {
 
     IOfflineQueueDeps& depsRef = deps_;
     try {
-        deps_.LaunchBackgroundTask([this, &depsRef, mutations2, cache, catalogCopy, capturedBackendKey,
-                                    capturedGeneration]() {
-            // Guarantees offlineReplayInFlight_ resets on every exit path from this lambda —
-            // normal return, an early return, OR an exception unwinding out of
-            // ReplayOneCreate (LaunchBackgroundTask's own top-level catch prevents a crash but
-            // does NOT run this lambda's tail) — see the ScopeExit doc comment / #6. Defaults
-            // to a conservative 30s retry delay; the normal-completion path below overwrites
-            // it with the tally-computed delay before the guard fires. The view is republished
-            // first, so the next tick decides from what this pass left.
-            std::chrono::seconds nextDelay{30};
-            ScopeExit resetInFlight([this, &nextDelay, cache]() {
-                PublishSnapshot(*cache);
-                const auto nextAt = std::chrono::steady_clock::now() + nextDelay;
-                std::lock_guard<std::mutex> lock(offlineReplayScheduleMutex_);
-                nextOfflineReplayAt_ = nextAt;
-                offlineReplayInFlight_ = false;
+        deps_.LaunchBackgroundTask(
+            [this, &depsRef, mutations2, cache, catalogCopy, capturedBackendKey, capturedGeneration]() {
+                // Guarantees offlineReplayInFlight_ resets on every exit path from this lambda —
+                // normal return, an early return, OR an exception unwinding out of
+                // ReplayOneCreate (LaunchBackgroundTask's own top-level catch prevents a crash but
+                // does NOT run this lambda's tail) — see the ScopeExit doc comment / #6. Defaults
+                // to a conservative 30s retry delay; the normal-completion path below overwrites
+                // it with the tally-computed delay before the guard fires. The view is republished
+                // first, so the next tick decides from what this pass left.
+                std::chrono::seconds nextDelay{30};
+                ScopeExit resetInFlight([this, &nextDelay, cache]() {
+                    PublishSnapshot(*cache);
+                    const auto nextAt = std::chrono::steady_clock::now() + nextDelay;
+                    std::lock_guard<std::mutex> lock(offlineReplayScheduleMutex_);
+                    nextOfflineReplayAt_ = nextAt;
+                    offlineReplayInFlight_ = false;
+                });
+
+                createHolds_->BeginPass(); // before the load: a row whose draft goes from here on is not taken
+                std::vector<PendingCreate> pending;
+                try {
+                    pending = cache->LoadPendingCreates();
+                } catch (const std::exception& ex) {
+                    LOG_ERROR("OfflineQueueService::TickOfflineCreates load failed: %s", ex.what());
+                    return;
+                }
+                // Backend-scoped replay (multi-grid Slice 1c): only rows queued against THIS context's
+                // backend are replayed; other backends' rows stay queued for their own context.
+                FilterRowsToReplayBackendKey(pending, capturedBackendKey, "TickOfflineCreates");
+
+                CreateReplayTally tally;
+                bool leftToDraft = false;
+                for (const auto& pc : pending) {
+                    if (depsRef.IsShuttingDown()) {
+                        break; // the rows stay queued, with no attempt spent
+                    }
+                    if (!ReplayCreateUnlessHeld(pc, cache.get(), mutations2.get(), *catalogCopy, capturedBackendKey,
+                                                tally)) {
+                        leftToDraft = true;
+                    }
+                }
+                if (tally.Successes > 0) {
+                    if (depsRef.BackendGeneration() == capturedGeneration) {
+                        // Pre-check above is only a cheap skip of the full-table cache read; the
+                        // checked overload re-checks the generation under activeTicketsMutex_
+                        // immediately before the swap-in (TOCTOU close).
+                        depsRef.RefreshLocalData(capturedGeneration);
+                    } else {
+                        LOG_INFO("OfflineQueueService::TickOfflineCreates skipped RefreshLocalData — backend "
+                                 "generation moved mid-replay (issue #1081); created rows stay cached under "
+                                 "backend key '%s'.",
+                                 capturedBackendKey.c_str());
+                    }
+                }
+                if (tally.Successes > 0 || tally.Failures > 0 || tally.Archived > 0 || tally.CacheOpFailures > 0) {
+                    LOG_INFO("OfflineQueueService: offline replay finished successes=%d failures=%d archived=%d "
+                             "cache_op_failures=%d",
+                             tally.Successes, tally.Failures, tally.Archived, tally.CacheOpFailures);
+                }
+                std::chrono::seconds delay{5};
+                if (!tally.RanCreate && !pending.empty() && !leftToDraft) {
+                    delay = std::chrono::seconds(300);
+                } else if (tally.Failures > 0 && tally.Successes == 0) {
+                    delay = std::chrono::seconds(30);
+                }
+                nextDelay = delay;
             });
-
-            std::vector<PendingCreate> pending;
-            try {
-                pending = cache->LoadPendingCreates();
-            } catch (const std::exception& ex) {
-                LOG_ERROR("OfflineQueueService::TickOfflineCreates load failed: %s", ex.what());
-                return;
-            }
-            // Backend-scoped replay (multi-grid Slice 1c): only rows queued against THIS context's
-            // backend are replayed; other backends' rows stay queued for their own context.
-            FilterRowsToReplayBackendKey(pending, capturedBackendKey, "TickOfflineCreates");
-
-            CreateReplayTally tally;
-            for (const auto& pc : pending) {
-                if (depsRef.IsShuttingDown()) {
-                    break; // the rows stay queued, with no attempt spent
-                }
-                ReplayOneCreate(pc, cache.get(), mutations2.get(), *catalogCopy, capturedBackendKey, depsRef, tally);
-            }
-            if (tally.Successes > 0) {
-                if (depsRef.BackendGeneration() == capturedGeneration) {
-                    // Pre-check above is only a cheap skip of the full-table cache read; the
-                    // checked overload re-checks the generation under activeTicketsMutex_
-                    // immediately before the swap-in (TOCTOU close).
-                    depsRef.RefreshLocalData(capturedGeneration);
-                } else {
-                    LOG_INFO("OfflineQueueService::TickOfflineCreates skipped RefreshLocalData — backend "
-                             "generation moved mid-replay (issue #1081); created rows stay cached under "
-                             "backend key '%s'.",
-                             capturedBackendKey.c_str());
-                }
-            }
-            if (tally.Successes > 0 || tally.Failures > 0 || tally.Archived > 0 || tally.CacheOpFailures > 0) {
-                LOG_INFO("OfflineQueueService: offline replay finished successes=%d failures=%d archived=%d "
-                         "cache_op_failures=%d",
-                         tally.Successes, tally.Failures, tally.Archived, tally.CacheOpFailures);
-            }
-            std::chrono::seconds delay{5};
-            if (!tally.RanCreate && !pending.empty()) {
-                delay = std::chrono::seconds(300);
-            } else if (tally.Failures > 0 && tally.Successes == 0) {
-                delay = std::chrono::seconds(30);
-            }
-            nextDelay = delay;
-        });
     } catch (const std::exception& ex) {
         LOG_WARN("OfflineQueueService: could not start a create replay pass: %s", ex.what());
         std::lock_guard<std::mutex> lock(offlineReplayScheduleMutex_);

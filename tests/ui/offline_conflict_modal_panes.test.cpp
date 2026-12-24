@@ -800,12 +800,8 @@ void CaseRowEnterOpensResolver(ImGuiTestContext* ctx, const KeyboardCase& c) {
     IM_CHECK_NO_RET(ImGui::GetFocusID() == rowId);
 }
 
-// A single click and Space only place the cursor on the row, as before.
-void CaseRowClickAndSpaceDoNotOpen(ImGuiTestContext* ctx, const KeyboardCase& c) {
-    const char* rowRef = MarkConflictAndFindRow(ctx, c);
-    if (rowRef == nullptr) {
-        return;
-    }
+// Puts the pointer on the part of the row that is on screen.
+void HoverVisibleRow(ImGuiTestContext* ctx, const char* rowRef) {
     // Not ItemClick: it aims at the middle of the row's rect, and the row spans every column, scrolled-out ones too. In
     // a narrow window (a 1024-pixel CI desktop) that point is past the table's right edge.
     ctx->ScrollToItemY(rowRef);
@@ -815,6 +811,54 @@ void CaseRowClickAndSpaceDoNotOpen(ImGuiTestContext* ctx, const KeyboardCase& c)
     ctx->MouseMoveToPos(visible.GetCenter());
     ctx->Yield();
     IM_CHECK_NO_RET(GImGui->HoveredId == row.ID);
+}
+
+// The row menu belongs to its row (#3257): when the row above it leaves the queue, the open menu stays with the row
+// it was opened on instead of passing to whatever row now has its place.
+void CaseRowMenuStaysWithItsRow(ImGuiTestContext* ctx, const KeyboardCase& c) {
+    std::string err;
+    const std::int64_t above =
+        c.App->QueueFieldEditOffline("SMAT-2", "summary", "{\"summary\":\"row above\"}", err, std::string());
+    IM_CHECK_NO_RET(above > 0);
+    const char* rowRef = MarkConflictAndFindRow(ctx, c);
+    if (rowRef == nullptr) {
+        c.App->DeletePendingFieldEdits({above});
+        return;
+    }
+    HoverVisibleRow(ctx, rowRef);
+    ctx->MouseClick(ImGuiMouseButton_Right);
+    const auto menuOf = []() -> ImGuiWindow* {
+        ImGuiContext& g = *GImGui;
+        ImGuiWindow* const w = g.OpenPopupStack.Size == 0 ? nullptr : g.OpenPopupStack.back().Window;
+        return w != nullptr && w->Active ? w : nullptr;
+    };
+    ImGuiWindow* menu = nullptr;
+    const bool opened = YieldUntil(ctx, [&] { return (menu = menuOf()) != nullptr; }, 30);
+    IM_CHECK_NO_RET(opened);
+    c.App->DeletePendingFieldEdits({above});
+    const bool gone = YieldUntil(ctx, [&] {
+        for (const PendingFieldEditRecord& row : c.App->GetOfflineQueueSnapshot()->PendingEdits) {
+            if (row.Id == above) {
+                return false;
+            }
+        }
+        return true;
+    });
+    IM_CHECK_NO_RET(gone);
+    ctx->Yield(3);
+    if (opened) {
+        IM_CHECK_NO_RET(menuOf() == menu);
+    }
+    ctx->PopupCloseAll();
+}
+
+// A single click and Space only place the cursor on the row, as before.
+void CaseRowClickAndSpaceDoNotOpen(ImGuiTestContext* ctx, const KeyboardCase& c) {
+    const char* rowRef = MarkConflictAndFindRow(ctx, c);
+    if (rowRef == nullptr) {
+        return;
+    }
+    HoverVisibleRow(ctx, rowRef);
     ctx->MouseClick(ImGuiMouseButton_Left);
     ctx->Yield(5);
     IM_CHECK_NO_RET(!WindowIsLive(kModalTitle));
@@ -1104,6 +1148,7 @@ extern "C" void SmatchetRegisterOfflineConflictModalPanesTests(ImGuiTestEngine* 
     RegisterKeyboardCase(engine, "ConflictRow_EnterOpensResolver", CaseRowEnterOpensResolver);
     RegisterKeyboardCase(engine, "ConflictRow_ClickAndSpaceDoNotOpen", CaseRowClickAndSpaceDoNotOpen);
     RegisterKeyboardCase(engine, "Scalar_AltMAndAltTPickASide", CasePickKeysResolveToEachSide);
+    RegisterKeyboardCase(engine, "Row_MenuStaysWithItsRow", CaseRowMenuStaysWithItsRow);
     RegisterKeyboardCase(engine, "UseTheirs_DropsTheEdit", CaseUseTheirsDropsTheEdit);
     RegisterKeyboardCase(engine, "UseTheirs_RereadsTheIssue", CaseUseTheirsRereadsTheIssue);
     RegisterKeyboardCase(engine, "UseTheirs_UndoKeepsWhatWasTyped", CaseUseTheirsUndoKeepsWhatWasTyped);

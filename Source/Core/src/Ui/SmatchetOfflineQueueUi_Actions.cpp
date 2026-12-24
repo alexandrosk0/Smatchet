@@ -306,9 +306,12 @@ void Draw(IAppPendingActions& app) {
         for (size_t i = 0; i < s_views.size(); ++i) {
             const ActionRowView& v = s_views[i];
             const bool held = !v.Dead && smatchet::cache_keys::IsHeldCacheKey(v.BackendKey, liveKeys);
-            ImGui::PushID(static_cast<int>(i));
+            // The row, not its place: a popup or a held button must not move to another action.
+            ImGui::PushID(v.Dead ? "dead" : "queued");
+            ImGui::PushID(reinterpret_cast<const void*>(static_cast<std::intptr_t>(v.Dead ? v.DeadId : v.Id)));
             ImGui::TableNextRow();
             DrawRow(app, v, held, nowMs);
+            ImGui::PopID();
             ImGui::PopID();
         }
         ImGui::EndTable();

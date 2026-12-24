@@ -2,6 +2,7 @@
 #define SMATCHET_ISSUE_DRAFT_H
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -9,6 +10,12 @@
 
 #include "LocalCacheManager.h"
 #include "TrackerFieldSchema.h"
+
+namespace smatchet {
+namespace sync {
+class PendingCreateHold;
+}
+} // namespace smatchet
 
 struct StagedAttachment {
     std::string AbsPath;
@@ -35,6 +42,9 @@ struct IssueDraft {
     std::string ExistingIssueKey;
     std::unordered_map<std::string, std::string> FieldValues;
     std::vector<StagedAttachment> StagedAttachments;
+    /** The queued create this draft was opened from, null for any other draft. The queue leaves that row alone while a
+     *  copy of the draft lives and deletes it once the draft is created or queued. Never written to JSON. */
+    std::shared_ptr<const smatchet::sync::PendingCreateHold> ReplacesPending;
 };
 
 struct RequiredFieldSet {

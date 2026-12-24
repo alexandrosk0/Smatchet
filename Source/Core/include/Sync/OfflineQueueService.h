@@ -33,6 +33,7 @@
 #include "Sync/OfflineQueueTypes.h"
 
 #include "CachedTicketTypes.h" // OfflineQueueSnapshot
+#include "Sync/PendingCreateHold.h"
 #include "Sync/SourcedSnapshot.h"
 
 namespace OfflineFieldEditMergeDetail {
@@ -130,6 +131,10 @@ class OfflineQueueService {
     /// Permanently remove active offline-queue rows by `pending_creates.id`.
     ::PendingQueueDeleteSummary DeletePendingCreates(const std::vector<std::int64_t>& pendingIds);
 
+    /// Keeps queued create `row` from being replayed while the result lives: put it in the draft the row was
+    /// opened as (IssueDraft::ReplacesPending). Null when the row is being sent or has just been sent. Any thread.
+    std::shared_ptr<const smatchet::sync::PendingCreateHold> HoldPendingCreate(const PendingCreate& row);
+
     /// Persist a tracker field payload for later replay when connectivity returns.
     /// `originalRichValue` is the rich (ADF/HTML) base for the 3-way merge; `originalValue` is
     /// the scalar display base for the 2-way `ServerMovedFromBase` compare (ADR-0016). Both
@@ -208,6 +213,27 @@ class OfflineQueueService {
                                  const std::string& legacyProjectKey = std::string());
 
   private:
+    using CreateHoldPtr = std::shared_ptr<const smatchet::sync::PendingCreateHold>;
+    /// The draft reached the tracker or the queue under `backendKey`: deletes the queued create it was opened from,
+    /// when that row belongs to the same site. A create sent to another site leaves the row queued for its own.
+    /// Worker: reads and writes the cache.
+    void DropReplacedCreate(const CreateHoldPtr& hold, ISyncCache* cache, const std::string& backendKey);
+    /// DropReplacedCreate on a worker, for a caller that may be the UI thread. The hold keeps the row from being sent
+    /// until it is gone; a task the shutdown skips still deletes it.
+    void DropReplacedCreateAsync(const CreateHoldPtr& hold, const std::shared_ptr<ISyncCache>& cache,
+                                 const std::string& backendKey);
+    /// DropReplacedCreate without the new queue view. True when it deleted the row.
+    bool DeleteReplacedRow(const CreateHoldPtr& hold, ISyncCache* cache, const std::string& backendKey);
+    /// The draft's create may have reached the tracker (its response was lost): moves the row it was opened from to
+    /// the failed list, so that closing the draft does not send the issue a second time.
+    void ArchiveReplacedCreate(const IssueDraft& draft, ISyncCache* cache, const std::string& backendKey,
+                               const std::string& error);
+    /// Whether `hold` is on a row of `cache` queued for `backendKey` (empty: any site).
+    static bool HoldsRowOf(const CreateHoldPtr& hold, ISyncCache* cache, const std::string& backendKey);
+    /// The queued creates open as drafts. Shared with the holds, which may outlive this service.
+    const std::shared_ptr<smatchet::sync::PendingCreateHolds> createHolds_ =
+        std::make_shared<smatchet::sync::PendingCreateHolds>();
+
     // --- TickOfflineFieldEdits replay helpers ---------------------------------------------
     // TickOfflineFieldEdits dispatches a background task whose body is a thin loop over these
     // per-row helpers. The helpers run off the UI thread (inside the launched task) and operate
@@ -321,6 +347,10 @@ class OfflineQueueService {
     void ReplayOneCreate(const PendingCreate& pc, ISyncCache* cache, ITrackerIssueMutations* mutations,
                          const std::vector<TrackerField>& catalog, const std::string& backendKey,
                          IOfflineQueueDeps& depsRef, CreateReplayTally& tally);
+    /// ReplayOneCreate, unless a draft holds the row: then false, and the row stays queued.
+    bool ReplayCreateUnlessHeld(const PendingCreate& pc, ISyncCache* cache, ITrackerIssueMutations* mutations,
+                                const std::vector<TrackerField>& catalog, const std::string& backendKey,
+                                CreateReplayTally& tally);
     /// The issue exists: queue the files it did not get, delete its row, then drop the uploaded copies.
     void FinishReplayedCreate(const PendingCreate& pc, ISyncCache& cache, const std::string& backendKey,
                               const IssueCreateResult& result, IOfflineQueueDeps& depsRef, CreateReplayTally& tally);

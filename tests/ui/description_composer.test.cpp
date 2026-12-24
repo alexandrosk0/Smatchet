@@ -20,6 +20,7 @@
 #include "PendingActionTypes.h"
 #include "SmatchetCommentsModalUi.h"
 #include "SmatchetUiSession.h"
+#include "Sync/PendingCreateHold.h"
 #include "TicketGridModel.h"
 #include "Ui/SmatchetFieldViewerModalUi.h"
 #include "Ui/SmatchetGridUiSupport.h"
@@ -837,6 +838,8 @@ bool OpenQueuedCreateAsDraft(ImGuiTestContext* ctx, PeopleFixture& people, const
         ctx->MouseUp();
         ctx->Yield(2);
     }
+    const std::shared_ptr<const smatchet::sync::PendingCreateHold> hold = g_ui.newIssueDraft.ReplacesPending;
+    IM_CHECK_NO_RET(hold != nullptr && hold->PendingId() == id); // the draft keeps the row from being sent too (#3256)
     people.App().DeletePendingCreates({id});
     IM_CHECK_RETV(row != nullptr, false);
     IM_CHECK_RETV(g_ui.newIssueDraft.FieldValues["summary"] == "Queued for Bob", false);

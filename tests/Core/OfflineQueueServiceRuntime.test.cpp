@@ -23,6 +23,7 @@
 #include "OfflineQueueReplayPolicy.h"
 #include "OfflineQueueService.h"
 #include "Sync/PendingActionQueueService.h"
+#include "Sync/PendingCreateHold.h"
 
 #include <doctest/doctest.h>
 
@@ -2257,4 +2258,169 @@ TEST_CASE("OfflineQueueServiceRuntime: a live create with files is refused once 
     CHECK_FALSE(IsOfflineQueueableFailure(result)); // the user creates it again; it is not queued for the old site
     CHECK(deps.BackendImpl->CreateIssueCallCount() == 0u);
     CHECK(deps.RemovedStagedIds.empty());
+}
+
+// A queued create opened as a draft (#3256): the row waits while the draft is open, and is replaced by it or replayed.
+TEST_CASE("OfflineQueueServiceRuntime: a queued create open as a draft is not replayed, and is again once it closes") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    PrimeCreatePipelineHappy(deps);
+    deps.BackendImpl->EnqueueCreateIssueSuccess("PROJ-42");
+    OfflineQueueService svc(deps);
+    const std::int64_t id = svc.QueueCreateOffline(MakeBasicCreateDraft());
+    REQUIRE(id > 0);
+    const PendingCreate row = svc.GetPendingCreates().at(0);
+    IssueDraft opened = MakeBasicCreateDraft("Corrected");
+    opened.ReplacesPending = svc.HoldPendingCreate(row);
+    REQUIRE(opened.ReplacesPending);
+
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineCreates();
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 0u);
+    CHECK(svc.GetPendingCreateCount() == 1u);
+
+    opened = IssueDraft(); // closed without creating anything
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineCreates();
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 1u);
+    CHECK(svc.GetPendingCreateCount() == 0u);
+    CHECK_FALSE(svc.HoldPendingCreate(row)); // sent: a list that still shows it cannot open it as a second issue
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: the draft of a queued create replaces the row when it is filed") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    PrimeCreatePipelineHappy(deps);
+    OfflineQueueService svc(deps);
+    const std::int64_t id = svc.QueueCreateOffline(MakeBasicCreateDraft("First text"));
+    REQUIRE(id > 0);
+    const std::string key = deps.CacheBackendKeyImpl;
+    const PendingCreate row = svc.GetPendingCreates().at(0);
+    IssueDraft opened = MakeBasicCreateDraft("Corrected");
+    opened.ReplacesPending = svc.HoldPendingCreate(row);
+    REQUIRE(opened.ReplacesPending);
+    const auto create = [&](const std::string& backendKey) {
+        return svc.RunLiveCreate(*deps.BackendImpl, deps.CacheImpl.get(), backendKey, opened, RequiredFieldSet(),
+                                 std::vector<TrackerField>());
+    };
+
+    SUBCASE("created") {
+        deps.BackendImpl->EnqueueCreateIssueSuccess("PROJ-42");
+        CHECK(create(key).Ok);
+        CHECK(svc.GetPendingCreateCount() == 0u);
+    }
+    SUBCASE("queued: the corrected text is the one that waits") {
+        const std::int64_t queued = svc.QueueCreateOffline(opened);
+        CHECK(queued > id);
+        const std::vector<PendingCreate> rows = svc.GetPendingCreates();
+        REQUIRE(rows.size() == 1u);
+        CHECK(rows[0].Id == queued);
+        CHECK(rows[0].Payload.find("Corrected") != std::string::npos);
+    }
+    SUBCASE("created after the cache was repaired while the draft was open") {
+        auto repaired = std::make_unique<smatchet_tests::FakeSyncCache>();
+        repaired->CopyPendingCreatesFrom(*deps.CacheImpl);
+        deps.CacheImpl = std::move(repaired);
+        deps.BackendImpl->EnqueueCreateIssueSuccess("PROJ-42");
+        CHECK(create(key).Ok);
+        CHECK(svc.GetPendingCreateCount() == 0u);
+    }
+    SUBCASE("while the cache is withdrawn for a repair: nothing is sent, so the row cannot become a second issue") {
+        const IssueCreateResult refused =
+            svc.RunLiveCreate(*deps.BackendImpl, nullptr, key, opened, RequiredFieldSet(), std::vector<TrackerField>());
+        CHECK_FALSE(refused.Ok);
+        CHECK_FALSE(IsOfflineQueueableFailure(refused)); // the user creates it again from the open draft
+        CHECK(deps.BackendImpl->CreateIssueCallCount() == 0u);
+        CHECK(svc.GetPendingCreateCount() == 1u);
+    }
+    SUBCASE("created on another site: the row stays queued for its own") {
+        deps.BackendImpl->EnqueueCreateIssueSuccess("OTHER-1");
+        CHECK(create("Jira@another-site.example").Ok);
+        CHECK(svc.GetPendingCreateCount() == 1u);
+    }
+    SUBCASE("refused: the row stays") {
+        deps.BackendImpl->EnqueueCreateIssueFailure("Field 'x' is required.");
+        CHECK_FALSE(create(key).Ok);
+        CHECK(svc.GetPendingCreateCount() == 1u);
+    }
+    SUBCASE("the response was lost: the row is not sent as well, it waits in the failed list") {
+        deps.BackendImpl->EnqueueCreateIssueFailure(TrackerErrorServer("HTTP 500: internal error", 500));
+        CHECK_FALSE(create(key).Ok);
+        CHECK(svc.GetPendingCreateCount() == 0u);
+        CHECK(svc.GetDeadPendingCreateCount() == 1u);
+    }
+}
+
+// "Queue offline" is a click: reading the queue and deleting the replaced row belongs on a worker (#3256).
+TEST_CASE("OfflineQueueServiceRuntime: queueing the draft of a queued create deletes the old row on a worker") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    PrimeCreatePipelineHappy(deps);
+    OfflineQueueService svc(deps);
+    REQUIRE(svc.QueueCreateOffline(MakeBasicCreateDraft("First text")) > 0);
+    IssueDraft opened = MakeBasicCreateDraft("Corrected");
+    opened.ReplacesPending = svc.HoldPendingCreate(svc.GetPendingCreates().at(0));
+    REQUIRE(opened.ReplacesPending);
+    const auto queuedRows = [&deps]() { return deps.CacheImpl->LoadPendingCreates(); };
+
+    // Keeps the first task, the delete; the others (the queue views' reread) run at once.
+    std::vector<std::function<void()>> tasks;
+    deps.BackgroundTaskRunner = [&tasks](std::function<void()> task) {
+        if (tasks.empty()) {
+            tasks.push_back(std::move(task));
+        } else {
+            task();
+        }
+    };
+
+    SUBCASE("the row waits for the worker, held although the draft is closed") {
+        const std::int64_t queued = svc.QueueCreateOffline(opened);
+        REQUIRE(queued > 0);
+        opened = IssueDraft();
+        CHECK(queuedRows().size() == 2u); // nothing was deleted on the calling thread
+
+        deps.BackendImpl->EnqueueCreateIssueSuccess("PROJ-42");
+        svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+        svc.TickOfflineCreates();
+        CHECK(deps.BackendImpl->CreateIssueCallCount() == 1u); // the corrected one only
+        REQUIRE(queuedRows().size() == 1u);
+        CHECK(queuedRows()[0].Payload.find("First text") != std::string::npos);
+
+        tasks.front()();
+        CHECK(queuedRows().empty());
+    }
+    SUBCASE("a task the shutdown skips still deletes the row") {
+        const std::int64_t queued = svc.QueueCreateOffline(opened);
+        CHECK(queuedRows().size() == 2u);
+        tasks.clear(); // destroyed without having run
+        REQUIRE(queuedRows().size() == 1u);
+        CHECK(queuedRows()[0].Id == queued);
+    }
+    SUBCASE("no worker could be started") {
+        deps.BackgroundTaskRunner = [](std::function<void()>) { throw std::runtime_error("no thread"); };
+        const std::int64_t queued = svc.QueueCreateOffline(opened);
+        REQUIRE(queuedRows().size() == 1u);
+        CHECK(queuedRows()[0].Id == queued);
+    }
+}
+
+TEST_CASE("PendingCreateHolds (#3256): a pass never takes a row whose draft went after the pass began") {
+    const auto holds = std::make_shared<smatchet::sync::PendingCreateHolds>();
+    PendingCreate row;
+    row.Id = 7;
+    row.CreatedAtEpochSec = 1000;
+    std::shared_ptr<const smatchet::sync::PendingCreateHold> draft = holds->TryHold(row);
+    REQUIRE(draft);
+    CHECK(draft->IsRow(row));
+    row.CreatedAtEpochSec = 2000; // a recreated cache gave the id to a new row
+    CHECK_FALSE(draft->IsRow(row));
+    holds->BeginPass(); // the pass loads the queue now, with row 7 still in it
+    draft.reset();      // the draft was filed, its row deleted, and the draft closed
+    CHECK_FALSE(holds->TryTake(7));
+    holds->BeginPass(); // the next load tells whether the row is still there
+    CHECK(holds->TryTake(7));
+
+    holds->HoldForGood(8); // filed, but the row could not be deleted
+    holds->BeginPass();
+    CHECK_FALSE(holds->TryTake(8));
 }

@@ -795,3 +795,7 @@ bool AppController::IsStreamingSyncActive() const {
 bool AppController::IsSyncPendingOrActive() const {
     return focusedContext().ticketSync_ && focusedContext().ticketSync_->HasPendingWork();
 }
+
+std::shared_ptr<const smatchet::sync::PendingCreateHold> AppController::HoldPendingCreate(const PendingCreate& row) {
+    return offlineQueue_ ? offlineQueue_->HoldPendingCreate(row) : nullptr;
+}

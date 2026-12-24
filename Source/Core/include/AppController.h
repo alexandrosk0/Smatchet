@@ -168,6 +168,11 @@ struct TrackerActivityProgress;
 struct ProjectComponentsLookup;
 struct TransitionsLookup;
 struct TransitionsQuery;
+namespace smatchet {
+namespace sync {
+class PendingCreateHold;
+}
+} // namespace smatchet
 
 namespace smatchet {
 namespace cmd {
@@ -1222,6 +1227,9 @@ class AppController : public IAppThreading,
     DeadLetterRestoreSummary RestoreDeadPendingCreates(const std::vector<std::int64_t>& originalIds);
     /** One-shot startup message from legacy max-attempt pending drop; empty if none. */
     std::string TakeLegacyPendingStartupBanner();
+
+    /// See `OfflineQueueService::HoldPendingCreate`; null without a queue service.
+    std::shared_ptr<const smatchet::sync::PendingCreateHold> HoldPendingCreate(const PendingCreate& row);
 
     using DeadLetterDeleteSummary = ::DeadLetterDeleteSummary; // moved to Sync/OfflineQueueTypes.h
     /** Permanently remove dead-letter rows by `pending_creates_dead.dead_id`. */

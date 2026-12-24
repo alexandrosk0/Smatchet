@@ -205,6 +205,15 @@ class FakeSyncCache : public ISyncCache {
         creates_.push_back(row);
         return row.Id;
     }
+    /// What a repair of the cache file does: the queued creates of `other` with their ids.
+    void CopyPendingCreatesFrom(FakeSyncCache& other) {
+        std::vector<PendingCreate> rows = other.LoadPendingCreates();
+        std::lock_guard<std::mutex> lk(m_);
+        for (const PendingCreate& row : rows) {
+            nextCreateId_ = std::max(nextCreateId_, row.Id + 1);
+        }
+        creates_ = std::move(rows);
+    }
     std::vector<PendingCreate> LoadPendingCreates() override {
         std::lock_guard<std::mutex> lk(m_);
         return creates_; // append-only + restore-appends-new-id => already FIFO by id ASC

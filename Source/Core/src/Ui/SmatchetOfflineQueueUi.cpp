@@ -232,9 +232,15 @@ static void OpenDeadLetterRowAsNewIssueDraft(UiDrawSession& d, const DeadPending
     ArmDeadLetterPanelStatus(d, buf);
 }
 
-static void OpenPendingCreateRowAsNewIssueDraft(UiDrawSession& d, const PendingCreate& row,
+static void OpenPendingCreateRowAsNewIssueDraft(AppController& app, UiDrawSession& d, const PendingCreate& row,
                                                 const std::string& paneKey) {
     if (!ReleaseRowForQueuedDraft(d, ArmOfflineQueuePanelStatus)) {
+        return;
+    }
+    // Held from replay for as long as the draft is open; creating or queueing the draft deletes the row (#3256).
+    const std::shared_ptr<const smatchet::sync::PendingCreateHold> hold = app.HoldPendingCreate(row);
+    if (!hold) {
+        ArmOfflineQueuePanelStatus(d, "Open as draft: this create is being sent right now.");
         return;
     }
 
@@ -260,6 +266,7 @@ static void OpenPendingCreateRowAsNewIssueDraft(UiDrawSession& d, const PendingC
     }
 
     KeepMentionsOfPane(parsed, row.BackendKey, paneKey);
+    parsed.ReplacesPending = hold;
     d.newIssueDraft = std::move(parsed);
     d.newIssueDraftActive = true;
     d.newIssueDraftEditBufs.clear();
@@ -269,8 +276,8 @@ static void OpenPendingCreateRowAsNewIssueDraft(UiDrawSession& d, const PendingC
 
     char buf[256];
     std::snprintf(buf, sizeof(buf),
-                  "Loaded queued offline create (id %lld) into new-issue draft — fix fields, then Create "
-                  "or leave queued.",
+                  "Loaded queued offline create (id %lld) into new-issue draft. Creating it on the same site "
+                  "replaces the queued one; closing the draft leaves it queued.",
                   static_cast<long long>(row.Id));
     ArmOfflineQueuePanelStatus(d, buf);
 }
@@ -968,7 +975,7 @@ static void OnContextCopyTsv(const std::vector<UnifiedOfflineRow>& picks) {
     }
 }
 
-static void OnContextOpenDraft(UiDrawSession& d, const std::vector<UnifiedOfflineRow>& picks,
+static void OnContextOpenDraft(AppController& app, UiDrawSession& d, const std::vector<UnifiedOfflineRow>& picks,
                                const std::string& paneKey) {
     const UnifiedOfflineRow* pick = nullptr;
     for (const auto& p : picks) {
@@ -978,7 +985,7 @@ static void OnContextOpenDraft(UiDrawSession& d, const std::vector<UnifiedOfflin
     }
     if (pick) {
         if (pick->kind == UnifiedOfflineKind::PendingCreate) {
-            OpenPendingCreateRowAsNewIssueDraft(d, UnifiedOfflineToPendingCreate(*pick), paneKey);
+            OpenPendingCreateRowAsNewIssueDraft(app, d, UnifiedOfflineToPendingCreate(*pick), paneKey);
         } else {
             OpenDeadLetterRowAsNewIssueDraft(d, UnifiedOfflineToDeadPendingCreate(*pick), paneKey);
         }
@@ -1073,7 +1080,7 @@ static void DrawOfflineRowContextMenu(OfflineDrawCtx& ctx, const UnifiedOfflineR
     if (hasCreates) {
         std::string act = (picks.size() == 1) ? "Open draft Issue Editor..." : "Open latest draft...";
         if (ImGui::MenuItem(act.c_str())) {
-            OnContextOpenDraft(d, picks, ctx.app.FocusedCacheBackendKey());
+            OnContextOpenDraft(ctx.app, d, picks, ctx.app.FocusedCacheBackendKey());
         }
     }
 
@@ -1267,7 +1274,7 @@ static void DrawOfflineQueueTable(OfflineDrawCtx& ctx) {
 
         for (size_t ri = 0; ri < rows.size(); ++ri) {
             const UnifiedOfflineRow& row = rows[ri];
-            ImGui::PushID(static_cast<int>(ri));
+            ImGui::PushID(row.key.c_str()); // the row, not its place: an open menu must not move to another row
             ImGui::TableNextRow();
             DrawOfflineQueueTableRow(ctx, row);
             ImGui::PopID();
