@@ -1,0 +1,450 @@
+# Plan — side-by-side grid panes on different Jira sites
+
+> **Slug**: `side-by-side-jira-sites`
+>
+> **Status**: `active` — a plan waiting for the user's approval. No product code has changed. Implementation starts only after the user approves this file.
+
+## Context
+
+Issue [#2445](https://github.com/alexandrosk0/Smatchet/issues/2445). A user with two Jira sites can configure both, but only one is active at a time. Picking the other site moves **every** Jira pane to it (`AppController::ResyncPanesOffActiveJiraSite`, `Source/Core/src/AppController_PaneContexts.cpp:593`). #2444 (`docs/plans/pane-picker-jira-sites.md`) added the site rows to the "+" menu but kept that rule, and #2212 (`docs/plans/multi-jira-backend-domains.md`) left a site per pane for later.
+
+**After this lands**: two or more grid panes, each on its own Jira site, are on screen at once. Each one shows, syncs, edits and queues against its own site, whichever pane has the focus.
+
+Most of the engine is ready. Each pane already owns its client, catalog, tickets and sync service (ADR-0018). The local database already separates sites: its key is `Jira@<host>#<hash of the account email>` (`Source/Core/src/Config/CacheBackendKeyPure.cpp:32`). A Jira client is bound to one site for all writes (`Source/Core/src/Tracker/JiraClient.cpp:62`). What is missing is the pane's own record of its site, and a list of places that still ask "which site is active?" instead of "which site is this pane's?".
+
+Evidence below was read at `develop` = `38e7162`.
+
+**Words used here**
+
+| Word | Meaning |
+|---|---|
+| Jira site | One Jira address, as a normalised host (`NormalizeJiraHost`). The host is unique: `jira_backends::AddExtra` refuses a second entry for it. |
+| pane site | The Jira site a grid pane belongs to. New. |
+| active site | `TrackerConfig::ActiveJiraDomain`. Today: the one site all Jira panes use. After this plan: the site of the Jira pane that last had the focus. |
+| cache key | Site plus account, the database namespace of tickets, lookups and queued writes. |
+| latched target | A client, its cache key, its generation and its pane id, read together once (`LatchedBackend`, `PendingActionTarget`). |
+
+## Approach
+
+**A pane gets a `site` field.** `backend_key` stays the tracker kind (`"Jira"`). One pure function turns (config, kind, site) into the config of that pane, and every pane path uses it. If the site is not configured, the function fails and the pane sends nothing. It never falls back to another site.
+
+**Writes keep the one existing safety mechanism.** #2923 and #3163 made the client and its cache key one value. This plan adds no second mechanism. It makes the remaining callers take that value from the pane that started the action, instead of from the focused pane.
+
+**The focused pane keeps driving the global config**, as it does today for the tracker kind (`Source/Core/src/Ui/SmatchetGridPaneWindows.cpp:585`). Moving the focus to a pane on another site updates `ActiveJiraDomain`. It no longer moves other panes. This is safe only once Jira reads are bound to the client's site as writes are, so that comes first.
+
+**The feature is switched on by the last product slice.** Before it, no code writes a pane site, so every earlier slice can ship without changing what a user with one or two sites sees, apart from fixing bugs.
+
+### The site's identity: a pane field or a longer backend key
+
+| | New pane field `site` (**recommended**) | `backend_key: "Jira:<host>"` |
+|---|---|---|
+| Current code that compares with `"Jira"` or picks the views bucket | Unchanged | All of it must learn the longer form: views bucket, credentials check, catalog shape, picker, commands |
+| Database | No change: `ResolvePaneCacheKey` gets the pane's config | No change if every caller resolves it first. A missed caller uses `"Jira:<host>"` itself as a database key, because `ResolvePaneCacheKey` returns any key with `:` unchanged (`CacheBackendKeyPure.cpp:150-157`) |
+| Older version reads the file | Ignores the field and opens the pane on the active site. Its writes go to the site it shows. | Takes it for an unknown tracker: it writes `tracker_type = "Jira:<host>"` to the settings, creates no client, and files cached rows and queued writes under a key that is never read again |
+| ADR-0018 decision 4 and the comment at `ConfigManager.h:770` | Deviates from "forward-compat to `<type>:<profileId>`"; both are updated in slice 3 | Matches |
+
+The field wins on the older-version row alone: the longer key can lose queued writes after a downgrade.
+
+### Migration
+
+| Data | What happens |
+|---|---|
+| `smatchet_panes.json` | One optional field, `"site"`. The file version stays 1. The parser already ignores fields it does not know and the save drops them (`ConfigManager_Panes.cpp:27-43`). |
+| Panes saved before this change | An empty site means "the only Jira site". While one site is configured the field stays empty, so the file of a single-site user does not change. When a second site exists, at load or when Preferences adds it, each Jira pane with an empty site is given the site that is active at that moment. |
+| An older version opens a new file | All Jira panes open on the active site. The first save drops the fields. After upgrading again, those panes are given the active site; the user picks the other site again. No ticket or queued write is lost: both live under the cache key, not in this file. |
+| `smatchet_views.json` | No change. Saved views stay in the one "Jira" bucket (`ConfigManager_Views.cpp:338`). See decision 2. |
+| Local database | No change. Tickets, lookups and queues are already keyed by site and account. |
+| Settings | No new field. `ActiveJiraDomain` keeps its name and format. |
+| A site is renamed in Preferences | Panes follow it, using the `previousHosts` that `ReplaceExtras` already receives (`JiraBackendInstancesPure.cpp:144`), plus the same mapping for the first site. |
+
+### Every place that assumes one active site
+
+Paths are under `Source/Core/`. "Read" means wrong data can be shown or saved; "write" means a change can go to an issue the person did not mean. No path was found that sends to the wrong host while it holds a correct latched target. The slice that fixes each row is in the last column.
+
+**Jira client** (`src/Tracker/`)
+
+| Where | Problem | Slice |
+|---|---|---|
+| `JiraClient.cpp:31` ProbeReachability, `:101` ListProjectsTyped (loads the global config itself), `:185` BuildBrowseUrl | Read: use the site of the config they get, not the client's | 1 |
+| `JiraIssueSearch.cpp:469` FetchIssuesStreamed, `:875` FetchViewRoster, `:899` FetchRosterForKeys, `:930` FetchChildRosterOfKeys, `:959` FetchIssueKeysForView, `:1039` ProbeIssueExists | Same | 1 |
+| `JiraUserAndMeta.cpp:30` users, `:137` watchers, `:322` votes, `:467` user search, `:490` and `:590` groups | Same | 1 |
+| `JiraActivityFeed.cpp:198` activity, `TrackerFieldCatalog.cpp:391` field catalog, `:459` components | Same | 1 |
+
+**Saved under the right site, fetched from the wrong one** (the wrong data survives a restart)
+
+| Where | Problem | Slice |
+|---|---|---|
+| `src/Persistence/ProjectComponentsCacheService.cpp:197` | Loads the global config and saves the answer under the pane's key | 1 |
+| `src/ProjectListLookup.cpp:98` | Same, for the project list | 1 |
+| `src/AppController_CatalogAndFieldEdit.cpp:1701` UpdateCachedCommentsFromThread | Finds the ticket by issue key alone in the focused pane, then saves the thread into it | 6 |
+
+**Keys, credentials and holds**
+
+| Where | Problem | Slice |
+|---|---|---|
+| `src/Config/CacheBackendKeyPure.cpp:81` JiraAccountEmail | Uses the active site's email for any site (#3014) | first |
+| `:159` ConfigNamesCacheKeySite | Knows only the active site, so `AppController_TicketPrefetch.cpp:51` and callers refuse the other one | 2 |
+| `:216` WaitsForWithheldToken | One withheld token pauses all Jira queues, and only the active token is looked at | 2 |
+| `include/Sync/MonitorProbeConfigPure.h:26` | A pane on a site without the focus keeps an old token after it is changed | 2 |
+| `src/Config/ConfigManager_Views.cpp:379` BackendCredentialsPresent | Checks only the active site's address and token | 2 |
+| `src/Sync/OfflineQueueService.cpp:1534`, `src/Sync/PendingActionQueueService.cpp:94` | Files for a site that is not active are held forever | 2 |
+
+**Panes and sync**
+
+| Where | Problem | Slice |
+|---|---|---|
+| `src/AppController_PaneContexts.cpp:342` EnsurePaneContextLive | Stamps the active site's key on every Jira pane | 3 |
+| `:411` view lookup in EnsurePaneLiveSyncStarted | A view that is not found runs another tracker's query (#3152) | first |
+| `:593-661` ResyncPanesOffActiveJiraSite | Moves every Jira pane to the active site | 8 |
+| `:750` PaneCacheBackendKey | Falls back to the focused pane's key when the pane has no context | 6 |
+| `src/Ui/SmatchetActiveProjectGridUi.cpp:379` | Builds the pane's config from the global one with only the tracker kind changed | 3 |
+| `src/Ui/SmatchetActiveProjectGridUi.cpp:407` | A pane with no rows yet shows the **focused** pane's rows | 6 |
+| `src/AppController.cpp:719` FetchIssuesForActiveView, `src/Commands/ViewCommands.cpp` view.activate and view.create | Sync the focused pane with the global config | 3 |
+| `src/AppController_TicketPrefetch.cpp:223`, `src/AppController_IssueCreateOffline.cpp:223` | Refresh the focused pane after another pane's fetch or create | 6 |
+
+**Connectivity and the offline queue**
+
+| Where | Problem | Slice |
+|---|---|---|
+| `src/ConnectivityMonitorService.cpp:198`, `include/ConnectivityMonitorService.h` | One state for the whole app, probed on the focused pane only. Site A down makes site B queue its writes, and an answer from B marks A as online. | 5 |
+| `src/AppController_PaneContexts.cpp:764`, `src/AppController_IssueCreateOffline.cpp:414`, `src/Ui/SmatchetActiveProjectGridUi.cpp:370` | Use that one state for the change monitor, for each write target, and for read-only of every pane | 5 |
+| `src/Sync/OfflineQueueService.cpp:952,1753`, `src/Sync/PendingActionQueueService.cpp:485` | Replay only the focused pane's site (#3303) | 4 |
+| `src/Sync/OfflineQueueService.cpp:1783` | A replayed create is checked against the focused pane's fields | 4 |
+
+**Services that follow the focus** (wired in `src/AppController_Init.cpp:161-240`)
+
+| Where | Problem | Slice |
+|---|---|---|
+| Edit permissions (EditMetaCacheService), components (ProjectComponentsCacheService), transitions (IssueTransitionsCacheService) | Their storage has the site in its key, but the calls take no pane. A cell in the other pane gets the focused site's answer. | 6 |
+| `src/AppController_CatalogAndFieldEdit.cpp:1599-1856` watchers, votes, people, groups | Fixed by slice 1, except `:1628` SearchUsersForBackendTyped, which refuses every site that is not active, so mention search is dead there | 6 |
+| `src/AttachmentAppUpdateService.cpp:252-265`, the attachment proxy in `Source/Plugins/Mcp/McpPlugin.cpp:459` | Only the active site's files may be opened. No token is sent elsewhere; the download is refused. | 6 |
+| `src/AppController_LeftViewHistory.cpp:67` | History of an issue that left the view says "not connected" on the other site | 6 |
+| `src/KnownJiraProjects.cpp`, `src/Ui/SmatchetComposerAssist.cpp:521`, `src/Ui/SmatchetCommentsModalUi.cpp:838` | Projects and mentions are checked for the active site only | 6 |
+| `src/Ui/SmatchetAutocompleteUi.cpp` TrackerQueryAcp_TickAccountIdResolve | Query suggestions: the search is already bound to its pane; the name lookup is not | 6 |
+
+**Editors, dialogs and focus changes**
+
+| Where | Problem | Slice |
+|---|---|---|
+| Quick Create (#3177), comments viewer (#3176), new-issue row (#3178), rejected values (#3000), selection (#3160), conflict dialog (#2979) | Write: the target is the pane with the focus when the person presses the button, or the issue key alone | first |
+| `src/Tracker/TrackerGridFieldDisplay.cpp:403` watch button | Write: focused pane, not the pane that draws the cell | 6 |
+| `src/Ui/AnnotateAnalysisUi_Window.cpp:910,934,967,1009` | Write: focused pane at the click | 6 |
+| `src/Ui/SmatchetUI.cpp:865` ResetOnCacheSiteChange | A focus move to another site throws away edits that are waiting and clears the catalog | 8 |
+| `src/Ui/SmatchetUI.cpp:1928` first sync, `src/Ui/SmatchetGridPaneWindows.cpp:649` | Compare or overwrite the pane by tracker kind only | 8 |
+| `src/Ui/SmatchetGridPaneWindows.cpp:258-268`, `src/Ui/SmatchetViewsDashboardUi.cpp:1288-1353` | The "+" menu and the Views "Domain" box switch the site for all panes | 8 |
+| `src/Ui/SmatchetPreferencesUi.cpp:1737-1860` | Saving compares the active site only and moves all panes | 7, 8 |
+
+**Commands, MCP, Lua and the assistant**
+
+| Where | Problem | Slice |
+|---|---|---|
+| `src/Commands/Builtin/BuiltinCommands_TicketMutations.cpp:93,117,153,203,235,554,726` | Write: every `ticket.*` command goes to the focused pane and takes only an issue key. Fields and target are two separate reads, so a focus change between them can pair one site's field ids with the other site. | 6 (one read), 9 (address) |
+| `src/AppController_LuaBindings_Draw.cpp:1312` ticket actions, `src/AppController_LuaBindings_Tickets.cpp:326` create_issue | Write: the script gets an issue key and looks up the focused pane when it runs | 6 |
+| `src/AppController_LuaBindings_Draw.cpp:607` drawn-field cache | Read: keyed by issue key and field, without the site | 6 |
+| `src/Commands/PaneCommands.cpp:28,195,311` | `pane.list` does not name the site, `pane.new` cannot choose it, `pane.reopen` compares kinds | 9 |
+| `src/Commands/Builtin/BuiltinCommands_Offline.cpp`, `McpPlugin.cpp:402,527,934,944` | Queue and ticket lists do not name the site, so equal issue keys look the same | 9 |
+| `src/AiContextBuilder.cpp:42,157,190` | The assistant gets tickets of two sites without the site | 9 |
+
+`UI_INVENTORY_PLACEHOLDER`
+
+### Write safety, stated as rules
+
+1. An action latches its target when the person **starts** it (opens the editor, presses the key, drops the file), from the pane that shows it. The target is never read again from the focus.
+2. The write is sent through that client and, if it must wait, queued under the cache key of the same target.
+3. Before sending, the pane must still have that generation. If it was closed or moved to another site, the text stays in the editor and the message says so.
+4. An undo or a retry uses the target stored with the edit (`FieldEditPipeline` already does).
+5. Replay takes rows by exact cache key and sends them with the client latched for that key. A key with no client stays queued.
+6. An issue key alone is never enough to choose a target. Two sites can both have `PROJ-1`.
+
+Paste is no exception: rows copied in one pane and pasted in another write to the pane that receives the paste. Account ids, option ids and sprint ids belong to one site, so a paste between sites uses the shown text and resolves it on the receiving site, as a paste between trackers does.
+
+### Credentials, offline, rate limits, frame time, memory
+
+- **Credentials**: already stored per site (`JiraBackends`); an extra site with an empty email or token uses the first site's (`ApplyActiveLiveFields`, `JiraBackendInstancesPure.cpp:103`). The pane config carries its own site's values. A withheld or refused token pauses only its own site. Two accounts on one site stay unsupported.
+- **Offline (Pillar 6)**: the state is kept per cache key. A pane whose site is unreachable shows its cached rows with the freshness cue, queues its writes, and the other pane works as usual. Its queue is sent when its own site answers again.
+- **Rate limits**: Jira limits each site separately, so two sites do not use up each other's limit, and `Retry-After` is already obeyed per request (`TrackerHttpClient.cpp:141`). A probe runs once per site with a visible pane, not once per pane, and the starts of probes and of the 120 s change checks are spread out. No global limiter is added.
+- **Frame time**: the count of visible panes decides the cost, not the count of sites. One copy of the whole settings object per visible pane and frame goes away (`SmatchetActiveProjectGridUi.cpp:379`): the pane config is built only when a sync starts. State lookups per frame are one atomic read per pane.
+- **Memory**: each open pane keeps its rows and catalog. Hidden panes beyond `HiddenPaneResidentCap` (4) are already released. A site adds one small state record.
+
+### What the person sees
+
+The mock-ups show layout, not final wording. Site labels appear only when two or more Jira sites are configured.
+
+Choosing the site when a pane is added:
+
+```
+[ + | v ]
+  +--------------------------------------+
+  | New Jira pane · acme.atlassian.net   |
+  | New Jira pane · beta.atlassian.net   |
+  | New GitHub pane                      |
+  +--------------------------------------+
+```
+
+Two sites at once. Each title carries the site, so it is also readable in a docked tab:
+
+```
++- My sprint · acme ----------------+  +- Bugs · beta ---------------------+
+| Synced 1 min ago                  |  | Synced 2 min ago                  |
+| PROJ-1  Fix login       Open      |  | PROJ-1  New invoice     Done      |
+| PROJ-2  Slow search     Review    |  | PROJ-7  Tax rounding    Open      |
++-----------------------------------+  +-----------------------------------+
+```
+
+The label is the first part of the host (`acme`). It becomes the whole host when two sites would get the same label. The tooltip has the full address and the account email.
+
+One site offline. The message and the queue count belong to that pane:
+
+```
++- My sprint · acme ----------------+  +- Bugs · beta (offline) -----------+
+| Synced 1 min ago                  |  | beta.atlassian.net can't be       |
+| PROJ-1  Fix login       Open      |  | reached. Showing issues saved     |
+|                                   |  | at 09:12. 2 changes wait.  [Retry]|
+|                                   |  | PROJ-1  New invoice     Done *    |
++-----------------------------------+  +-----------------------------------+
+```
+
+Signed out, that is, the token is missing, withheld or refused:
+
+```
++- Bugs · beta (signed out) ----------------------------+
+| beta.atlassian.net did not accept the saved token.    |
+| Showing saved issues. 2 changes wait.                 |
+| [Open Preferences]                                    |
++-------------------------------------------------------+
+```
+
+Removing a site in Preferences while it is in use:
+
+```
+Remove beta.atlassian.net?
+1 pane shows this site and 2 changes are waiting to be sent to it.
+The pane stays open with its saved issues, read-only. The changes
+are kept and are sent if you add the site again.
+                                   [Cancel] [Remove site]
+```
+
+A pane of a removed site:
+
+```
++- Bugs · beta (site removed) --------------------------+
+| beta.atlassian.net is no longer in Preferences.       |
+| [Add it again]  [Show another site v]  [Close pane]   |
++-------------------------------------------------------+
+```
+
+"Show another site" moves only this pane. Waiting changes stay with their site; they are never sent to the new one.
+
+### Other trackers
+
+The same design does **not** need to cover two GitHub, Plane or Linear connections, and this plan does not build for them. The settings hold one connection for each (`ConfigManager.h`), and `docs/plans/tracker-parity.md` lists several repositories, workspaces or teams at once as a non-goal. Slices 4 to 6 work by cache key and latched target, so they already help two panes on different trackers. The pane field is called `site`, not `jira_site`, because renaming a saved field later would cost a migration. Everything else is Jira-only until one of them gets a second connection.
+
+### Work already running
+
+**Must land first**
+
+| Issue | Why this plan needs it |
+|---|---|
+| #3014 | The other site's cache key is wrong when its email differs. Everything here depends on that key. |
+| #3152 | A pane whose view is missing must not run another query, above all not on another site |
+| #3177, #3176, #3178, #3000 | The editor or value must belong to the pane it was started from |
+| #3160 | Selection by cache key and issue key. Otherwise a bulk edit can hit the same key on the other site |
+| #2979 | Conflict resolution by the row's own site |
+| #3303 | Can be done by slice 4 or by its own session, but only in the form below |
+
+**Should be done in a particular way because of this plan**
+
+- **#3303**: replay once per **cache key**, not once per pane. Two panes can show the same site, and queued field edits and creates have no claim in the database (only `pending_actions` has), so one queue service per pane could send the same row twice.
+- **#3178**: bind the new-issue row to the pane it was opened from. Closing it when the focused pane's site differs would close it on every click into the other pane.
+- **#2979**: take the client and the catalog from the queued row's own key. If no open pane has it, keep the row and say so.
+
+**Useful, not blocking**: #2990 (group members by site), #3148 (people list by site), #3207 (a pasted link to another site), #3265 (an extra site's address stored whole).
+
+**Not needed any more after slice 8**: the class of bugs from "the other panes must follow the switch" ends, because nothing follows. #2899 is still a P1 for users today and should be fixed now; its cause goes away later. The debt entry about the blocking save on a site switch (`2026-11-16-jira-site-switch-blocking-save`) is closed by slices 1 and 8.
+
+**Independent**: #2928 and #2922 follow the same rule (a queued write belongs to where it was made) for Plane and Linear, which this plan does not touch. #3146 is independent too.
+
+**Open PRs that touch the same files**: #3165 (panes file), #2835 and #2820 (ask the drawn pane's tracker; they do part of slice 6), #2840 (splits `SmatchetUI.cpp` and `SmatchetViewsDashboardUi.cpp`), #3297 and #3309 (conflicts), #2925 and #3027. Slices 3 to 8 start after these are merged or closed.
+
+## Interface contracts
+
+New or changed, all C++14:
+
+- `Source/Core/include/Config/PaneSitePure.h` (new):
+  - `enum class PaneSiteStatus { Ok, SiteNotConfigured, SignedOut };`
+  - `PaneSiteStatus ResolvePaneConfig(const TrackerConfig& cfg, const std::string& backendKey, const std::string& site, TrackerConfig& out);` Copies `cfg`, sets `TrackerType`, and for Jira calls `jira_backends::SelectActive`. With `SiteNotConfigured`, `out` has no address, email or token, so a caller that ignores the status still cannot send.
+  - `bool StampPaneSites(std::vector<GridPaneDescriptor>& panes, const TrackerConfig& cfg);` and `bool RemapPaneSites(std::vector<GridPaneDescriptor>& panes, const std::vector<std::pair<std::string, std::string>>& renamedHosts);` Return true when something changed.
+- `GridPaneDescriptor::Site`, JSON `"site"`, written only when not empty (`ConfigManager.h:767`). `GridPane::site`, `ClosedPaneDescriptor::site`, and `PaneAddRequest::targetJiraDomain` now means "the new pane's site" and switches nothing.
+- `AppController::EnsurePaneContextLive(paneId, backendKey, site)` and `EnsurePaneLiveSyncStarted(paneId, backendKey, site, viewId)`. The second one builds the pane config itself, only when it starts a sync. `SeedNewPaneOwnedTicketIds` takes the pane config the same way.
+- `cache_keys::JiraKeyIsConfigured(cfg, cacheKey)`: true when a configured site and account have this key. It replaces `IsOffActiveJiraSite` in the queues' file holds. `ConfigNamesCacheKeySite` and `WaitsForWithheldToken` look up the key's own site.
+- `TrackerConfig::ApiTokenWithheld` stays the flag of the first site. Each `JiraBackendInstance` gets `TokenWithheld`, not saved, set where the token is withheld today (`ConfigManager_Secrets.cpp:243`).
+- `IOfflineQueueDeps::LatchReplayBackends()` returns `std::vector<LatchedReplayBackend>`, unique by cache key, the focused one first, without panes that have no client. `LatchedReplayBackend` also carries the pane id, the catalog snapshot (`shared_ptr<const std::vector<TrackerField>>`) and the refresh target. The queue services keep in-flight state and retry times per key.
+- `SiteConnectivity` (new, owned by `ConnectivityMonitorService`): one record per cache key with an atomic state, warning text and next probe time. `GridLiveContext` holds a `shared_ptr` to the record of its key. `StateFor(cacheKey)`, `BannerFor(cacheKey)`; the current no-argument getters answer for the focused key.
+- `IConnectivityDeps::LiveProbeTargets()` returns one latched client per key that has a visible pane.
+- Edit permissions, components and transitions: each read and refresh gets an overload that takes a `LatchedBackend`. The overloads without it stay for the focused pane.
+- Commands (slice 9): optional `site` on `pane.new` and on every `ticket.*` command; `site` in the results of `pane.list`, `tickets.*`, `offline.list_pending`. Additive for MCP. Lua tables of a ticket get `site`; `tracker.get_type` is unchanged.
+- No change to `ITrackerBackend`, its role interfaces, or the SQLite schema.
+
+Plumbing for a new pane's site: menu row (`NewPaneTarget`, `PaneBackendTargetsPure.h`) → `PaneAddRequest::targetJiraDomain` → `GridPane::site` → `EnsurePaneContextLive(…, site)` → `ResolvePaneConfig` → `TrackerCacheBackendKey(out)` → context key → the backend factory's `JiraClient(out)` → `siteHost_`.
+
+## Files to modify
+
+By slice, under `Source/Core/` unless shown otherwise.
+
+1. **Jira reads bound to the site**: `src/Tracker/JiraClient.cpp`, `src/Tracker/JiraIssueSearch.cpp`, `src/Tracker/JiraUserAndMeta.cpp`, `src/Tracker/JiraActivityFeed.cpp`, `src/Tracker/TrackerFieldCatalog.cpp`; tests `tests/Core/JiraClientSiteBinding.test.cpp`.
+2. **Keys, credentials and holds per site**: `{include,src}/Config/CacheBackendKeyPure.{h,cpp}`, `{include,src}/Config/JiraBackendInstancesPure.{h,cpp}`, `src/Config/ConfigManager_Secrets.cpp`, `src/Config/ConfigManager_Views.cpp`, `include/Sync/MonitorProbeConfigPure.h`, `src/Sync/OfflineQueueService.cpp`, `src/Sync/PendingActionQueueService.cpp`, `src/AppController_TicketPrefetch.cpp`.
+3. **The pane site**: new `{include,src}/Config/PaneSitePure.{h,cpp}`; `include/Config/ConfigManager.h`, `src/Config/ConfigManager_Panes.cpp`, `include/GridPane.h`, `src/Ui/SmatchetGridPaneWindows.cpp` (load and save only), `src/AppController_PaneContexts.cpp`, `include/AppController.h`, `src/Ui/SmatchetActiveProjectGridUi.cpp`, `src/AppController.cpp`, `src/Commands/ViewCommands.cpp`, `docs/adr/0018-multi-grid-pane-contexts.md`.
+4. **Replay per site**: `include/IOfflineQueueDeps.h`, `src/GridContextDepsAdapter.cpp`, `src/Sync/OfflineQueueService.cpp`, `src/Sync/PendingActionQueueService.cpp` and their headers; `tests/support/FakeOfflineQueueDeps.h`.
+5. **Connectivity per site**: `{include,src}/ConnectivityMonitorService.{h,cpp}`, `src/AppController_Connectivity.cpp`, `src/GridContextDepsAdapter.cpp`, `src/AppController_PaneContexts.cpp`, `src/AppController_IssueCreateOffline.cpp`, and the readers of the global state (the files of `GetLastTrackerConnectivityState` and `IsTrackerOffline`, 30-odd; listed by grep in the slice's first commit).
+6. **The rest of the per-pane calls**: the rows marked 6 above.
+7. **Site label, states, Preferences dialogs**: `src/Ui/SmatchetGridPaneWindows.cpp`, `src/Ui/SmatchetGridHeaderUi.cpp`, `src/Ui/SmatchetPreferencesUi.cpp`, `src/Ui/SmatchetLocalization.cpp`.
+8. **Switch on**: `src/Ui/SmatchetGridPaneWindows.cpp`, `src/Ui/SmatchetGridPaneWindows_detail.cpp`, `src/Ui/SmatchetUI.cpp`, `src/Ui/SmatchetViewsDashboardUi.cpp`, `src/Ui/SmatchetPreferencesUi.cpp`, `src/Ui/PaneBackendTargetsPure.cpp`, `src/AppController_PaneContexts.cpp` (delete the resync).
+9. **Commands, MCP, Lua, assistant**: `src/Commands/PaneCommands.cpp`, `src/Commands/Builtin/BuiltinCommands_TicketMutations.cpp`, `src/Commands/Builtin/BuiltinCommands_Offline.cpp`, `src/AppController_LuaBindings_Tickets.cpp`, `src/AppController_LuaStubs.cpp`, `src/AiContextBuilder.cpp`, `Source/Plugins/Mcp/McpPlugin.cpp`.
+
+New test files are added to `tests/CMakeLists.txt`. Core sources are found by the recursive glob.
+
+## Existing utilities reused
+
+- `LatchedBackend`, `GridLiveContext::LatchBackend` (`include/GridLiveContext.h:34`): the client with its key, the write-safety mechanism from #2923.
+- `AppController::LatchPendingActionTargetForPane` (`src/AppController_IssueCreateOffline.cpp:401`): the target for one pane.
+- `jira_backends::SelectActive` (`src/Config/JiraBackendInstancesPure.cpp:116`): puts one site's values into a config copy, or refuses.
+- `JiraClient::SiteConfig` (`src/Tracker/JiraClient.cpp:65`): the site binding that writes use and reads will use.
+- `cache_keys::JiraSiteCacheKey` and `IsHeldCacheKey` (`src/Config/CacheBackendKeyPure.cpp:121,203`): a site's key, and "this queue row has no configured site".
+- `BuildNewPaneTargets` (`src/Ui/PaneBackendTargetsPure.cpp`): the menu rows per site already exist.
+- `smatchet::config_save::EnqueueTrackerConfig`: the background save that a focus change to another tracker already uses.
+- Tests: `ScriptedTrackerBackendFactory.h`, `RequestedDomainLog.h`, `FakeOfflineQueueDeps.h`, `FakeConnectivityDeps.h` in `tests/support/`.
+
+## Extraction sizing (when this plan EXTRACTS or SPLITS code/docs)
+
+N/A — nothing is extracted. `AppController_PaneContexts.cpp`, `OfflineQueueService.cpp` and `SmatchetGridPaneWindows.cpp` are large; each slice checks the 1,200-line warning and puts new pure code in the new files.
+
+## UX Pillar callouts
+
+- **Pillar 1 (perf, 144 Hz / 6.94 ms steady-state)**: small gain (one settings copy per pane and frame removed) and one atomic read per pane added. Measured by the scenarios below.
+- **Pillar 2 (UI-thread never blocks > 100 ms without visible cue)**: gain. The site switch's save on the UI thread goes away; focus changes use the save worker.
+- **Pillar 3 (never crash)**: replay and probes run for several clients. Every worker holds a strong handle to its client (ADR-0012), and shutdown waits for all probe futures. ThreadSanitizer runs the new tests.
+- **Pillar 4 (accessibility — keyboard nav / font scaling / WCAG AA)**: the site and its state are shown as text, never by colour alone. Dialogs work from the keyboard.
+- **Pillar 5 (DRY)**: one resolver and one latched value; the per-pane overloads share the current bodies.
+- **Pillar 6 (offline-first)**: improved: one site's outage no longer changes the other. See "Credentials, offline".
+
+## Perf-review-system gates (mandatory when diff touches `Source_Core/`; else `N/A — <reason>`)
+
+1. **PR-fast CI** — **fires**: `side-by-side-2-grid` and `concurrent-sync` for slices 3 to 8, `priority-grid-scroll` and `cell-edit-burst` for the grid files. Slice 5 adds a scenario `side-by-side-2-sites` (two panes, two fake sites, one of them offline for half of the run). It joins `scripts/dev/perf-pr-fast-set.json` after its first CI baseline. Budget: no regression over the two-pane baseline, and p99 of a whole frame stays at or under 10.0 ms.
+2. **Pillar 2 static scanner** — **fires** for slice 8: a blocking save is removed. No slice adds a file or network call on the UI thread.
+3. **Dispatcher drain** — **fires** for slices 4 and 5: more workers post results. All panes still share the 4 ms budget in `TickAllContexts` (`AppController_PaneContexts.cpp:705`).
+4. **Visible-cue bucket-E harness** — N/A: no new stall over 100 ms.
+5. **Marker inventory** — N/A unless a slice adds a marker; then `docs/perf/MARKER_INVENTORY.md` is regenerated in the same PR.
+
+Memory: slice 5 records the process memory of the new scenario with 1, 2 and 4 panes and puts the numbers in its PR. No memory budget exists today, so this is a report, not a gate.
+
+## Risks / non-goals
+
+- **A place that still follows the focus is missed.** The most serious risk: an edit on the wrong issue. Mitigation: the inventory above; a test with two fake sites that both have `PROJ-1` and record every request with its host, run over every kind of write; in slice 6 the target getter without a pane is renamed to say "focused", so each caller is looked at again.
+- **Connectivity (slice 5) touches 30-odd files.** Mitigation: the old getters keep working for the focused site; readers move in small commits.
+- **Focus changes become frequent switches.** Clearing the catalog and refetching on each click would be slow and use up the rate limit. Slice 8 resets only when the **same** pane changes site, with a test that 20 focus changes send no request.
+- **A view does not fit the other site**: custom field ids and project names differ by site. The tracker's error is shown in the pane; the view is not changed. See decision 2.
+- **An older version drops the pane sites** when it saves. Accepted: no data is lost and it does not write to the wrong site.
+- **Two panes on one site** share the queue and the state record but have two clients. Replay and probes must be unique by key; tests in slices 4 and 5 cover it.
+- **Merge conflicts** with the 16 backlog sessions. Mitigation: slices 1 and 2 touch files few of them use; slice 3 starts after the Issues listed as first.
+- **Two build targets**: no GLFW or OpenGL in Core headers; each slice builds `SmatchetCore_DX12` too.
+- **Non-goals**: two accounts on one Jira site; two GitHub, Plane or Linear connections; moving or copying an issue between sites; one grid with issues of two sites; views per site; sending queued writes of a site that has no open pane.
+
+## Implementation handoff
+
+Each slice is one PR. "Tests first" land in the PR's first commit, before product code.
+
+| Slice | Depends on | Tests first | Visible change |
+|---|---|---|---|
+| 1 Jira reads stay on the client's site | — | `JiraClientSiteBinding`: each read listed above, called with the other site active, requests the client's host; a site removed from the settings sends nothing. Components and project list saved under a site come from that site. | Bug fixes only |
+| 2 Keys, credentials and holds per site | #3014 | `CacheBackendKeyPure`: withheld token of one site pauses only its key; `MonitorProbeConfig`: a new token reaches a pane without the focus; `OfflineQueue…`: a file for a configured, not active site is sent, for a removed one is held | Bug fixes only |
+| 3 The pane site and its resolver | 1, 2, #3152, #3165 | New `PaneSitePure`: resolve, stamp, remap, not configured gives an empty config. `ConfigManagerPanes`: round trip, old file, unknown site, single-site file unchanged byte for byte. `AppControllerJiraSiteSwitch`: two contexts with two sites sync at once, each request on its own host | None: nothing sets a site yet |
+| 4 Replay per site | 2, 3, #2979, #3303 | `OfflineQueueTwoBackendReplay`: two sites, focus on one, both queues are sent, each to its host; two panes on one site send a row once; one site offline does not hold the other; a create uses its own site's fields | Offline changes of a pane without the focus are sent |
+| 5 Connectivity per site | 3 | `ConnectivityMonitorService`: A down and B up; B's answer does not mark A online; one probe per site; probe starts are spread; shutdown with two probes in flight | An outage shows only in its own pane |
+| 6 Remaining per-pane reads and writes | 3, 5, #3000, #3160, #3176, #3177, #3178, PRs #2820 and #2835 | New `TwoSiteWriteTarget`: two fake sites, both with `PROJ-1`; edit, bulk edit, comment, worklog, watch, transition, paste, undo, create, attachment, Lua action, with a focus change between start and send. Each write reaches the starting pane's site and only it | Bug fixes only |
+| 7 Labels, states and dialogs | 3, 5 | Bucket E in `tests/ui/grid_pane_windows.test.cpp`: label with two sites, none with one; offline, signed-out and removed states; remove dialog with counts. Bucket A: the label rule | Outage and sign-in messages per pane |
+| 8 Switch on | 4, 5, 6, 7, 9 | `PaneAddRequest`, `PaneBackendTargets`: the new pane gets the site, no other pane moves. Bucket E: two panes on two sites, focus back and forth, edit in each; 20 focus changes send no request and lose no waiting edit; rename and remove a site | **The feature** |
+| 9 Commands, MCP, Lua, assistant | 3, 6 | Command tests: `site` argument, refusal when ambiguous, `site` in results; MCP schema test; assistant context names the site | New optional arguments |
+| 10 Soak and close | 8 | The scenario with two sites, a sanitizer run, a live check with two real sites | None |
+
+Order: **1 → 2 → 3 → 4 and 5 → 6 → 7 and 9 → 8 → 10**. Slices 1 and 2 are bug fixes on their own and can start at once after approval.
+
+Pre-resolved decisions per owner:
+
+- **Tracker** (1): the site choice stays inside the Jira client. No tracker interface changes.
+- **Config** (2, 3): no leaf rules file; the plan's contracts apply. An unknown site is never replaced by another.
+- **Sync** (4, 5): one queue service and one connectivity service per process stay; they work through a list of keys.
+- **Ui** (7, 8): no blocking call on the UI thread; every new text has its translation rows; visual changes need a person's look or a screenshot check.
+- **Commands and MCP** (9): only additive arguments and result fields.
+
+Slices 3 and 6 cross subsystems. Slice 3 must stay whole because a pane site that is stored but not used by the context would be wrong data; slice 6 may be split by service.
+
+## Verification
+
+- **Test-first (keep this bullet)**: the table above names the tests of each slice. Current behaviour to pin before slice 8 changes it: `AppControllerJiraSiteSwitch.posix.test.cpp` (all panes follow) is rewritten in the same commit that removes the rule.
+- **Bucket A (pure-logic doctest, `test-authoring` skill § Unit rig)**: `PaneSitePure`, `CacheBackendKeyPure`, `ConfigManagerPanes`, `PaneBackendTargets`, `ConnectivityMonitorService`, `OfflineQueueTwoBackendReplay`, `TwoSiteWriteTarget`.
+- **Bucket E (ImGui Test Engine, `cmake --build --preset ninja-ui-test-msvc`)**: `scripts/dev/test-ui-grid-pane-windows.sh`, with a new case for a pane opened offline on the other site.
+- **Bash-driver scenario / screenshot / sanitizer**: `side-by-side-2-sites`; ThreadSanitizer and AddressSanitizer for slices 4, 5 and 6; screenshots of each mock-up state for slice 7.
+- **Build gate**: `cmake --build --preset ninja-iter-msvc --target SmatchetStandalone SmatchetCore_DX12` (dual-target).
+- **Doc validation (blocks plan-doc PRs — keep this bullet)**: `scripts/dev/test-docs.sh`.
+- **Plan stress-test — `grill-with-docs` (keep this bullet)**: done for this file; see Review record.
+- **Manual residue**: needs a live Jira account and cannot be shown with fakes:
+  - Two real sites side by side for a working day: sync, edit, comment, attachment, offline and back.
+  - Two sites with **different** account emails, and two sites with the same account and one token.
+  - What Jira answers for a token that was revoked on one site only.
+  - A saved view with custom fields used on both sites.
+  - Real request counts against the limits with four panes.
+  This needs two test sites. If the user has only one, a free second Jira site is enough. An entry in `docs/self-improvement/categories/test/` is added with slice 8.
+
+## Open questions
+
+**For the user, with a recommendation for each**
+
+1. **May an older version forget the pane sites?** After going back to an older version, all Jira panes open on one site, and the choice is lost when that version saves. No issue or waiting change is lost. *Recommended: yes.*
+2. **Saved views: shared by all Jira sites, as today, or one list for each site?** Shared means that a view with a project or custom field of one site shows an error on the other. *Recommended: keep them shared now; look again after some use.*
+3. **A command, script or assistant tool changes `PROJ-1` while two sites are on screen and does not say which site.** *Recommended: refuse and list the sites. The other choice, using the focused pane, can change the wrong issue.*
+4. **Removing a site that still has panes or waiting changes.** *Recommended: ask first, keep the pane read-only with its saved issues, and keep the changes in case the site is added again.*
+5. **The "Domain" box in the Views window: change only the focused pane?** Today it moves all panes. *Recommended: yes, only the focused pane.*
+6. **Waiting changes of a site that has no open pane.** *Recommended: they wait until a pane of that site is opened, as today, and the queue window says so. Sending them in the background is possible later.*
+
+**Settled by the author** — see Review record.
+
+## Out of scope (flagged, not designed)
+
+**Deferral residue-sweep (keep this note)** — per `AGENTS.md` § Process rules § Scope-reduction edits: before finalising, grep `**/CONTEXT*.md`, `docs/adr/`, `agents/*.md`, and `docs/self-improvement/categories/` for stray references to anything deferred here, and revise or delete them. Found: ADR-0018 decision 4 and the comment at `ConfigManager.h:770`, both updated in slice 3.
+
+- Views per site: decision 2.
+- Two accounts on one Jira site: would need the account in the pane field. No request exists.
+- Two connections for GitHub, Plane or Linear: needs settings for a second connection first.
+- Copying an issue from one site to the other: a separate feature.
+- Background sending for sites without a pane: decision 6.
+
+## Review record
+
+`REVIEW_PLACEHOLDER`
+
+## Implementation log
+*(populated post-ship per `AGENTS.md` § Plan revision after implementation — bullet per shipped commit: `<sha> · <one-line summary>`)*
+
+## Deviations from plan
+*(populated post-ship — what changed, removed, or deferred relative to the original plan, with one-line rationale per item)*
+
+## Verification (actual)
+*(populated post-ship — what was actually tested + result, passed / failed / not-run)*
+
+## Archive (post-ship — DO IN THIS PR, never a follow-up)
+*The `git mv` is the step that reliably gets dropped (empirically ~62% of post-ship plans drifted stale-in-place). Bind it to the impl-log write: in the SAME PR that populates the three sections above —*
+1. *flip the § Status header to `shipped`,*
+2. *`git mv docs/plans/active/<slug>.md docs/plans/shipped/<slug>.md`,*
+   > **Keep the literal `<slug>` placeholder in this committed step — do NOT
+   > expand it to this plan's real filename.** Writing the actual basename here
+   > manufactures a `docs/plans/shipped/<name>.md` path that points at a file
+   > still living in `active/` (the move hasn't happened yet), which
+   > `test-plan-ref-integrity.sh` reports as a dangling self-reference. The gate
+   > carves out the *placeholder* form on the Archive `git mv` line; the
+   > expanded form defeats that carve-out. Run the literal command with your
+   > slug substituted at the shell — never bake the expansion into the file.
+3. *regen the index: `bash agents/scripts/core/test-plan-index.sh --fix`.*
+
+*No ref-sweep — references use the tier-less form `docs/plans/<slug>.md` (the gates resolve it against any tier; PR #890), so the move can't break them. Write new plan references tier-less.*
+
+*(Delete this `## Archive` block as part of step 2 — once moved to `shipped/`, the file is reference material and the checklist has served its purpose.)*
