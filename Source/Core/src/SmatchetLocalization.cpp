@@ -981,6 +981,7 @@ const TranslationEntry kEntries[] = {
     {"attachments.chip.preparing_many", "%zu files", u8"%zu fichiers"},
     {"attachments.chip.pasted", "Pasted", u8"Collé"},
     {"attachments.chip.not_attached", "Not attached", u8"Non joint"},
+    {"attachments.chip.gone", "The file is no longer available", u8"Le fichier n'est plus disponible"},
     {"attachments.chip.remove", "Remove this attachment", u8"Retirer cette pièce jointe"},
     {"attachments.chip.dismiss", "Dismiss", u8"Ignorer"},
     {"attachments.toast.title", "Attachments", u8"Pièces jointes"},
