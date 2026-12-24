@@ -1812,7 +1812,55 @@ void RegisterNewIssueDraftRowOverTwoTrackers(ImGuiTestEngine* engine) {
     };
 }
 
-// #3177: Quick Create opened on the Jira pane, then a GitHub pane takes the focus: Create sends the issue to GitHub.
+// A row and Quick Create opened before a tracker was set up belong to the first site set up: both stay open, Create is
+// not held back, and the row's text is kept under that site.
+void RegisterDraftsAdoptTheFirstSite(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DataDependentWindowsSmoke", "Drafts_BelongToTheFirstSiteSetUp");
+    t->GuiFunc = DrawDraftRowHost;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (!FixtureEnvSet() || app == nullptr || FocusedFakeClient(*app) == nullptr) {
+            ctx->LogInfo("SKIP: the fixture backend is not running");
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        const JiraSiteSwitch site(*app);
+        ClearNewIssueDraftForTest();
+        EraseQuickCreateDraftForTest();
+        IM_CHECK_NO_RET(site.ToNone(ctx));
+        s_drawDraftRowHost = true;
+        ctx->Yield(2);
+        ctx->WindowFocus("Draft row keys host");
+        const std::string noSiteScope = RowDraftScope();
+        IM_CHECK_NO_RET(OpenDraftWithNewIssueButton(ctx));
+        ctx->KeyChars("Before the setup");
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(OpenQuickCreateWithCaret(ctx));
+        ctx->KeyChars("Quick, before the setup");
+        ctx->Yield(2);
+        DeactivateFieldForTest(ctx);
+
+        IM_CHECK_NO_RET(site.To(ctx, "first.invalid"));
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(g_ui.newIssueDraftActive);
+        IM_CHECK_NO_RET(KeptDraftText("newissue.row", RowDraftScope().c_str()).find("Before the setup") !=
+                        std::string::npos);
+        IM_CHECK_STR_EQ_NO_RET(KeptDraftText("newissue.row", noSiteScope.c_str()).c_str(), "");
+        ctx->SetRef("Quick Create Issue");
+        IM_CHECK_NO_RET(!ctx->ItemExists("Move to the active tracker"));
+        IM_CHECK_STR_EQ_NO_RET(QuickCreateSummaryText().c_str(), "Quick, before the setup");
+
+        g_ui.showQuickCreateIssue = false;
+        EraseQuickCreateDraftForTest();
+        ClearNewIssueDraftForTest();
+        s_drawDraftRowHost = false;
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(site.Restore(ctx));
+    };
+}
+
+// #3177: Quick Create opened on the Jira pane, then a GitHub pane takes the focus. Nothing is created on GitHub: the
+// popup names the tracker the issue is for, and Create works again once the user moves the issue.
 void RegisterQuickCreateWaitsForItsTracker(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "DataDependentWindowsSmoke", "QuickCreate_WaitsForItsTracker");
     t->GuiFunc = ClearActiveIdGui;
@@ -1840,6 +1888,21 @@ void RegisterQuickCreateWaitsForItsTracker(ImGuiTestEngine* engine) {
         if (opened) {
             ctx->SetRef("Quick Create Issue");
             ctx->WindowFocus("");
+            IM_CHECK_NO_RET(ctx->ItemExists("Move to the active tracker"));
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+            ctx->Yield(3);
+            IM_CHECK_NO_RET(!g_ui.quickCreateInFlight);
+            IM_CHECK_NO_RET(!g_ui.quickCreateError.empty());
+            IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.ProjectKey.c_str(), "SMAT");
+            IM_CHECK_NO_RET(gitHub.Client()->CreateIssueCallCount() == 0);
+
+            ctx->ItemClick("Move to the active tracker");
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(!ctx->ItemExists("Move to the active tracker"));
+            IM_CHECK_NO_RET(g_ui.quickCreateDraft.ProjectKey != "SMAT"); // the other site's project is gone
+            IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateError.c_str(), "");
+            IM_CHECK_STR_EQ_NO_RET(QuickCreateSummaryText().c_str(), "Two trackers");
+            g_ui.quickCreateDraft.ProjectKey = "ui-test-owner/ui-test-repo";
             g_ui.quickCreateDraft.IssueTypeName = "Task"; // asked for on every tracker but Plane (#2882)
             ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
             IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.quickCreateInFlight || !g_ui.showQuickCreateIssue; }, 10));
@@ -2393,6 +2456,7 @@ extern "C" void SmatchetRegisterDataDependentWindowsSmokeTests(ImGuiTestEngine* 
     RegisterDraftDiscardQuestionsKeepOnEnter(engine);
     RegisterDraftFieldsKeepWhatIsGiven(engine);
     RegisterQuickCreateFollowsHostContext(engine);
+    RegisterDraftsAdoptTheFirstSite(engine);
     RegisterNewIssueDraftRowClosesOnSiteChange(engine);
     RegisterQuickCreateWaitsForItsTracker(engine);
     RegisterGridSearchFocusKeys(engine);

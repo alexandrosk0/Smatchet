@@ -6,6 +6,7 @@
 
 // SMATCHET_DEVIATION(rule=app-controller-fan-in; reason=popup needs the create pipeline (CreateIssueAsync/QueueCreateOffline/GetRequiredFieldSet/BuildDraftFromLastTicket) plus SmatchetProjectPicker::Draw which takes AppController&, same facet set as the grandfathered SmatchetNewIssueDraftUi.cpp; owner=quick-create-issue-unreal-context; revisit=2027-11-30)
 #include "AppController.h"
+#include "Config/CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "DraftStore.h"
 #include "Diagnostics/EngineContextFormat.h"
@@ -49,6 +50,16 @@ const std::size_t kQcDescBufCap = 64u * 1024u;
 // close.
 smatchet::ui::composer::ComposerAssistState s_quickCreateComposer;
 
+// The tracker site this issue is for (its cache key): the one focused when the popup opened. Its project, type and
+// people belong to that site, so with another one focused Create waits (#3177). Opened before a tracker was set up it
+// names no site, and the first one set up is taken (AdoptFirstSite).
+std::string s_quickCreateSiteKey;
+
+// The focused grid is on another tracker than the one this issue was started for.
+bool OtherTrackerFocused(const AppController& app) {
+    return !smatchet::cache_keys::StartedKeyCoversKey(s_quickCreateSiteKey, app.FocusedCacheBackendKey());
+}
+
 std::string BufText(const std::vector<char>& buf) {
     // Buffers are NUL-terminated by InputText/InputTextMultiline.
     return buf.empty() ? std::string() : std::string(buf.data());
@@ -56,7 +67,12 @@ std::string BufText(const std::vector<char>& buf) {
 
 // What Create waits for, naming only what is still missing: the disabled button's tooltip and the
 // message a Ctrl+Enter or Enter that cannot create yet leaves in the popup.
-const char* QuickCreateMissingReason(const UiDrawSession& d) {
+const char* QuickCreateMissingReason(const AppController& app, const UiDrawSession& d) {
+    if (OtherTrackerFocused(app)) {
+        return SmatchetLocalization::T("quickcreate.needs_own_tracker",
+                                       "Go back to the grid this issue was started on, or move the issue to the "
+                                       "active tracker.");
+    }
     const bool noSummary = BufText(d.quickCreateSummaryBuf).empty();
     const bool noProject = d.quickCreateDraft.ProjectKey.empty();
     if (noSummary && noProject) {
@@ -249,19 +265,72 @@ void ClearOpenArgs(UiDrawSession& d) {
     d.quickCreateArgIssueType.clear();
 }
 
+// Project and type as the last created issue on the focused tracker had them.
+void SeedProjectAndType(const AppController& app, UiDrawSession& d) {
+    const IssueDraft heuristics = app.BuildDraftFromLastTicket(d.cfg);
+    d.quickCreateDraft = IssueDraft{};
+    d.quickCreateDraft.ProjectKey = heuristics.ProjectKey;
+    d.quickCreateDraft.IssueTypeId = heuristics.IssueTypeId;
+    d.quickCreateDraft.IssueTypeName = heuristics.IssueTypeName;
+}
+
+// Opened before a tracker was set up: the first one focused since is the issue's own.
+void AdoptFirstSite(const AppController& app) {
+    const std::string focused = app.FocusedCacheBackendKey();
+    if (focused != s_quickCreateSiteKey && smatchet::cache_keys::StartedKeyCoversKey(s_quickCreateSiteKey, focused)) {
+        s_quickCreateSiteKey = focused;
+        smatchet::ui::composer::RelatchPane(s_quickCreateComposer, focused, app.FocusedBackendSupportsMentions());
+    }
+}
+
+// The notice's button: this issue is for the focused tracker from now on. Project and type start over, since they
+// name things of the other site; the texts stay, and mentions become plain names.
+void MoveToFocusedTracker(const AppController& app, UiDrawSession& d) {
+    const std::string newKey = app.FocusedCacheBackendKey();
+    if (!BufText(d.quickCreateDescBuf).empty()) {
+        AssignBuf(
+            d.quickCreateDescBuf, kQcDescBufCap,
+            smatchet::ui::composer::MentionTextFromStore(BufText(d.quickCreateDescBuf), s_quickCreateSiteKey, newKey));
+    }
+    s_quickCreateSiteKey = newKey;
+    smatchet::ui::composer::Reset(s_quickCreateComposer);
+    smatchet::ui::composer::LatchPane(s_quickCreateComposer, newKey, app.FocusedBackendSupportsMentions());
+    if (d.quickCreateDescUserEdited && !s_quickCreateSyncSuspended) {
+        // The sync notices a changed text only, and a text without mentions stays the same across the move.
+        smatchet::drafts::Put(kQuickCreateMentionSiteSurface, kQuickCreateDraftScope, newKey);
+    }
+    SeedProjectAndType(app, d);
+    d.quickCreateLastFetchedProjectKey = d.quickCreateDraft.ProjectKey;
+    d.quickCreateError.clear();
+    d.quickCreateQueueOffered = false;
+}
+
+// Shown while another tracker is focused: which one this issue is for, and the way to move it.
+void DrawOtherTrackerNotice(const AppController& app, UiDrawSession& d) {
+    const std::string site = smatchet::cache_keys::DescribeCacheBackendKey(s_quickCreateSiteKey);
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(SmatchetTheme::GetActiveSemanticColors().WarningText, "%s",
+                       SmatchetLocalization::Format("quickcreate.other_tracker",
+                                                    "This issue was started for %s, but the active grid uses another "
+                                                    "tracker.",
+                                                    site.c_str()));
+    ImGui::PopTextWrapPos();
+    if (!app.FocusedCacheBackendKey().empty() &&
+        ImGui::SmallButton(SmatchetLocalization::T("quickcreate.move_to_tracker", "Move to the active tracker"))) {
+        MoveToFocusedTracker(app, d);
+    }
+}
+
 // First-frame-open seed: allocate buffers, reset submit state, seed project/type
 // from the last-ticket draft heuristics, then apply (and clear) any prefills the
 // `issue.quick_create.open` command args carried.
 void SeedOnOpen(AppController& app, UiDrawSession& d) {
     // Closed with the window's X (not ResetAndClose): the next open starts on the box, not the preview.
     smatchet::ui::composer::Reset(s_quickCreateComposer);
-    smatchet::ui::composer::LatchPane(s_quickCreateComposer, app.FocusedCacheBackendKey(),
+    s_quickCreateSiteKey = app.FocusedCacheBackendKey();
+    smatchet::ui::composer::LatchPane(s_quickCreateComposer, s_quickCreateSiteKey,
                                       app.FocusedBackendSupportsMentions());
-    const IssueDraft heuristics = app.BuildDraftFromLastTicket(d.cfg);
-    d.quickCreateDraft = IssueDraft{};
-    d.quickCreateDraft.ProjectKey = heuristics.ProjectKey;
-    d.quickCreateDraft.IssueTypeId = heuristics.IssueTypeId;
-    d.quickCreateDraft.IssueTypeName = heuristics.IssueTypeName;
+    SeedProjectAndType(app, d);
     if (!d.quickCreateArgProject.empty()) {
         d.quickCreateDraft.ProjectKey = d.quickCreateArgProject;
     }
@@ -418,6 +487,10 @@ void PollCreateFuture(AppController& app, UiDrawSession& d) {
 }
 
 void OnSubmit(AppController& app, UiDrawSession& d) {
+    if (OtherTrackerFocused(app)) {
+        d.quickCreateError = QuickCreateMissingReason(app, d); // the create goes to the focused tracker
+        return;
+    }
     s_quickCreateSendKey = app.FocusedCacheBackendKey();
     d.quickCreateDraft.FieldValues["summary"] = BufText(d.quickCreateSummaryBuf);
     const std::string description = smatchet::ui::composer::TextForSend(
@@ -534,8 +607,8 @@ void DrawActions(AppController& app, UiDrawSession& d, const QuickCreateKeys& ke
     }
     ImGui::Separator();
 
-    const bool canSubmit =
-        !d.quickCreateInFlight && !BufText(d.quickCreateSummaryBuf).empty() && !d.quickCreateDraft.ProjectKey.empty();
+    const bool canSubmit = !d.quickCreateInFlight && !BufText(d.quickCreateSummaryBuf).empty() &&
+                           !d.quickCreateDraft.ProjectKey.empty() && !OtherTrackerFocused(app);
     if (!canSubmit) {
         ImGui::BeginDisabled();
     }
@@ -548,7 +621,7 @@ void DrawActions(AppController& app, UiDrawSession& d, const QuickCreateKeys& ke
         ImGui::EndDisabled();
         // A disabled Create says what it is waiting for (INPUT_UX_AUDIT.md #58).
         if (!d.quickCreateInFlight && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-            ImGui::SetTooltip("%s", QuickCreateMissingReason(d));
+            ImGui::SetTooltip("%s", QuickCreateMissingReason(app, d));
         }
     }
     ImGui::SameLine();
@@ -574,7 +647,7 @@ void DrawActions(AppController& app, UiDrawSession& d, const QuickCreateKeys& ke
     if (submitClicked || (canSubmit && (keys.Submit || summaryEnter))) {
         OnSubmit(app, d);
     } else if (!d.quickCreateInFlight && (keys.Submit || summaryEnter)) {
-        d.quickCreateError = QuickCreateMissingReason(d);
+        d.quickCreateError = QuickCreateMissingReason(app, d);
     }
     // Cancel and Esc close an empty popup at once and ask first when something is typed.
     if (!d.quickCreateInFlight && (cancelClicked || keys.Escape)) {
@@ -674,9 +747,17 @@ void SmatchetQuickCreateIssueUi_Draw(AppController& app, UiDrawSession& d) {
     smatchet::ui::composer::BeginFrame(s_quickCreateComposer);
     const QuickCreateKeys keys = ReadQuickCreateKeys();
 
+    AdoptFirstSite(app);
     DrawQuickCreateDraftNotice(app, d);
+    if (!d.quickCreateInFlight && OtherTrackerFocused(app)) {
+        DrawOtherTrackerNotice(app, d);
+    }
+    // The pickers list the focused tracker's projects and types: closed while the issue is for another one.
+    const bool otherTracker = OtherTrackerFocused(app);
+    ImGui::BeginDisabled(otherTracker);
     DrawProjectRow(app, d);
     DrawIssueTypeRow(app, d);
+    ImGui::EndDisabled();
 
     ImGui::TextUnformatted(SmatchetLocalization::T("quickcreate.summary", "Summary"));
     ImGui::SameLine(110.0f);
