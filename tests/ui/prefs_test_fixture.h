@@ -22,8 +22,6 @@
 #include "imgui_internal.h" // ImGuiWindow, FindWindowByName
 #include "imgui_te_context.h"
 
-extern UiDrawSession g_ui;
-
 namespace prefs_test {
 
 /// Yield until `pred()` holds, for at most `maxFrames` frames. False when it never did.

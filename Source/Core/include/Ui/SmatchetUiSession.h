@@ -1682,7 +1682,7 @@ inline void RequestForgetCachedProject(UiDrawSession& d, const FieldCatalogCache
 
 /// The UI session, defined in SmatchetUI.cpp. It belongs to the UI thread; a worker touches only the members that
 /// carry their own mutex or atomic. This is its one declaration: include this header instead of repeating the
-/// extern (tests/Core/UiSessionDeclaration.test.cpp checks Source/).
+/// extern (tests/Core/UiSessionDeclaration.test.cpp checks Source/ and tests/).
 extern UiDrawSession g_ui;
 
 /** Blocking join for audit file reload worker (no AppController capture). */

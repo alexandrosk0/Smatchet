@@ -49,11 +49,6 @@
 #include <cstring>
 #include <string>
 
-// g_ui — the shared bag of UI-thread visibility flags. ViewToggleCommands.cpp
-// flips these same fields to open/close panels; we set them directly here to
-// avoid threading a command dispatch through the test.
-extern UiDrawSession g_ui;
-
 namespace {
 
 // Yield frames until predicate returns true or the frame budget is exhausted.
@@ -91,7 +86,7 @@ bool WindowIsLive(const char* title) {
 // focus-request flag every frame until the window is live activates the tab
 // (the draw fn consumes the flag in one frame, so we re-arm in the predicate),
 // exactly mirroring how the Windows-menu open path brings a docked panel forward.
-void RunWindowRenderSmoke(ImGuiTestContext* ctx, bool UiDrawSession::*openFlag, bool UiDrawSession::*focusFlag,
+void RunWindowRenderSmoke(ImGuiTestContext* ctx, bool UiDrawSession::* openFlag, bool UiDrawSession::* focusFlag,
                           const char* windowTitle, const char* childItemRef) {
     const AppController* app = SmatchetActiveUiTestAppController();
     if (app == nullptr) {

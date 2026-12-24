@@ -36,9 +36,6 @@
 #include <system_error>
 #include <vector>
 
-// g_ui — the shared bag of UI-thread visibility flags (defined in SmatchetUI.cpp).
-extern UiDrawSession g_ui;
-
 namespace {
 
 // Yield frames until predicate returns true or the frame budget is exhausted.

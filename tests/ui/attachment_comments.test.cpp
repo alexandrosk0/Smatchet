@@ -37,8 +37,6 @@
 #include <utility>
 #include <vector>
 
-extern UiDrawSession g_ui;
-
 namespace {
 
 constexpr const char* kIssue = "OFF-1";

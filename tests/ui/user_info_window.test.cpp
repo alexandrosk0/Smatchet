@@ -48,11 +48,6 @@
 
 #include <string>
 
-// g_ui — the shared UI-thread state bag. The User Info window reads showUserInfo +
-// requestUserInfoFocus + the userInfo* staged-request fields + cfg.VcsFeedLayout exactly as
-// the grid right-click Open() path and the section radios write them.
-extern UiDrawSession g_ui;
-
 namespace {
 
 const char* kWindowTitle = "User Info";
