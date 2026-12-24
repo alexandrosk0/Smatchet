@@ -316,6 +316,35 @@ TEST_CASE("FetchFieldCatalog scoped — issue-type meta harvests required fields
     CHECK(issueType->AllowedValueOptions[0].Id == "10003");
 }
 
+namespace {
+
+// Two components, one per page, whatever maxResults asked for.
+nlohmann::json ShortComponentPage(const std::string& startAt) {
+    nlohmann::json values = nlohmann::json::array();
+    if (startAt == "0") {
+        values.push_back({{"id", "40001"}, {"name", "PageOne"}});
+    } else if (startAt == "1") {
+        values.push_back({{"id", "40002"}, {"name", "PageTwo"}});
+    }
+    return nlohmann::json{{"isLast", startAt != "0"}, {"values", values}};
+}
+
+} // namespace
+
+TEST_CASE("FetchProjectComponents — a page shorter than asked for does not skip rows (#3296)") {
+    JiraCatalogHttpFixture fx;
+    fx.ScriptHandler("/rest/api/3/project/BLU/component",
+                     [](const httplib::Request& req) { return ShortComponentPage(req.get_param_value("startAt")); });
+
+    JiraClient client;
+    const auto result = client.FetchProjectComponents(fx.Config(), "BLU");
+    REQUIRE(result);
+    REQUIRE(result.value().Options.size() == 2);
+    CHECK(result.value().Options[0].Value == "PageOne");
+    CHECK(result.value().Options[1].Value == "PageTwo");
+    CHECK(fx.RequestCount("/rest/api/3/project/BLU/component") == 2);
+}
+
 TEST_CASE("FetchFieldCatalog scoped — component endpoint paginates until isLast") {
     JiraCatalogHttpFixture fx;
     fx.ScriptJson("/rest/api/3/field", BaselineFieldList());
@@ -325,13 +354,8 @@ TEST_CASE("FetchFieldCatalog scoped — component endpoint paginates until isLas
         "/rest/api/3/project/BLU",
         nlohmann::json{{"key", "BLU"}, {"issueTypes", nlohmann::json::array({{{"id", "10002"}, {"name", "Task"}}})}});
     fx.ScriptHandler("/rest/api/3/project/BLU/component", [](const httplib::Request& req) {
-        const std::string startAt = req.get_param_value("startAt");
-        if (startAt == "0") {
-            return nlohmann::json{{"isLast", false},
-                                  {"values", nlohmann::json::array({{{"id", "40001"}, {"name", "PageOne"}}})}};
-        }
-        return nlohmann::json{{"isLast", true},
-                              {"values", nlohmann::json::array({{{"id", "40002"}, {"name", "PageTwo"}}})}};
+        // A server that caps the page below the requested size: the second page starts after the one row served.
+        return ShortComponentPage(req.get_param_value("startAt"));
     });
 
     JiraClient client;
