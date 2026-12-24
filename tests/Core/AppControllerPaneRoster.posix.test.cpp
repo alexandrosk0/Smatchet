@@ -163,15 +163,15 @@ TEST_CASE("pane roster: an edit of a shown row lands in the roster and in the ca
     CHECK(SortedIds(rig.App.GetActiveTicketsSnapshot()) == std::vector<std::string>({"A-1", "A-2"}));
 }
 
-TEST_CASE("pane roster: a refresh of an empty roster lists the owned rows in the order of their id text") {
+TEST_CASE("pane roster: a refresh of an empty roster lists the owned rows in the order the sync recorded") {
     Rig rig;
     rig.Adapter.CacheShared()->SaveTickets(kKey, {Row("A-10", "ten")});
     rig.Adapter.PublishOwnedTicketIds({"A-2", "A-10", "A-1"}); // the order the pane's sync recorded
     rig.App.RefreshLocalData();
-    CHECK(IdsInOrder(rig.App.GetActiveTicketsSnapshot()) == std::vector<std::string>({"A-1", "A-10", "A-2"}));
+    CHECK(IdsInOrder(rig.App.GetActiveTicketsSnapshot()) == std::vector<std::string>({"A-2", "A-10", "A-1"}));
 }
 
-TEST_CASE("pane roster: a refresh that lands on shown rows puts them in the order of their id text") {
+TEST_CASE("pane roster: a refresh that lands on shown rows keeps their order and puts new rows last") {
     Rig rig;
     rig.Adapter.CacheShared()->SaveTickets(kKey, {Row("A-10", "ten")});
     {
@@ -179,5 +179,5 @@ TEST_CASE("pane roster: a refresh that lands on shown rows puts them in the orde
         rig.Adapter.ActiveTickets() = {Row("A-1", "one"), Row("A-2", "two"), Row("A-10", "ten")};
     }
     rig.App.RefreshLocalData(); // no recorded set: the startup read of the whole namespace
-    CHECK(IdsInOrder(rig.App.GetActiveTicketsSnapshot()) == std::vector<std::string>({"A-1", "A-10", "A-2", "B-1"}));
+    CHECK(IdsInOrder(rig.App.GetActiveTicketsSnapshot()) == std::vector<std::string>({"A-1", "A-2", "A-10", "B-1"}));
 }

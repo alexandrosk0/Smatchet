@@ -4407,7 +4407,7 @@ std::vector<std::string> RosterIds(const std::vector<CachedTicket>& rows) {
 
 } // namespace
 
-TEST_CASE("Roster order: a completed sync leaves rows the pane already held where they were") {
+TEST_CASE("Roster order: a completed sync puts the rows the pane already held in the tracker's order") {
     FakeTicketSyncDeps deps;
     auto* fake = static_cast<FakeTrackerClient*>(deps.BackendImpl.get());
     // The rows a cache read put in the pane first, in id-text order; the tracker lists them in another order.
@@ -4422,6 +4422,44 @@ TEST_CASE("Roster order: a completed sync leaves rows the pane already held wher
     svc.SyncWithBackend(&cfg, &views);
     REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive() && svc.LastSessionStats().Valid; }));
 
-    CHECK(RosterIds(deps.ActiveTicketsImpl) == std::vector<std::string>({"ABC-1", "ABC-10", "ABC-2", "ABC-3"}));
+    const std::vector<std::string> listed = {"ABC-1", "ABC-2", "ABC-3", "ABC-10"};
+    CHECK(RosterIds(deps.ActiveTicketsImpl) == listed);
+    REQUIRE(deps.ActiveTicketsPublishedImpl != nullptr);
+    CHECK(RosterIds(*deps.ActiveTicketsPublishedImpl) == listed); // the snapshot the grid draws
+    CHECK(deps.OwnedIds == listed);                               // the order the next start's cache read shows
+    svc.CancelAndJoinActiveStreamingSync();
+}
+
+TEST_CASE("Roster order: a delta sync follows the tracker's list, with rows from outside it last") {
+    DeltaRig rig;
+    rig.Seed({Stamped("EPIC-1", "T1"), StampedChild("SUB-1", "EPIC-1", "T1"), Stamped("SUB-2", "T1")});
+    rig.deps.ActiveTicketsImpl = {MakeTicket("EPIC-1"), MakeTicket("SUB-1"), MakeTicket("SUB-2")};
+    // The changed row leads the tracker's list, though the unchanged ones are applied first.
+    rig.fake->SetRoster(MakeRoster({{"SUB-2", "T2"}, {"SUB-1", "T1"}}));
+    rig.fake->SetFetchIssuesForKeysResult(true, {Stamped("SUB-2", "T2", "fresh"), Stamped("EPIC-1", "T1")});
+
+    rig.Sync();
+    REQUIRE(rig.Settle());
+
+    CHECK(rig.svc.LastSessionStats().Mode == "delta");
+    const std::vector<std::string> expected = {"SUB-2", "SUB-1", "EPIC-1"};
+    CHECK(RosterIds(rig.deps.ActiveTicketsImpl) == expected);
+    CHECK(rig.deps.OwnedIds == expected);
+}
+
+TEST_CASE("Roster order: a sync that did not complete leaves the rows where they are") {
+    FakeTicketSyncDeps deps;
+    auto* fake = static_cast<FakeTrackerClient*>(deps.BackendImpl.get());
+    deps.ActiveTicketsImpl = {MakeTicket("ABC-1"), MakeTicket("ABC-10"), MakeTicket("ABC-2")};
+    fake->SetFetchIssuesResult({MakeTicket("ABC-2"), MakeTicket("ABC-1")}, /*fullSyncCompleted=*/false);
+
+    TicketSyncService svc(deps);
+    TrackerConfig cfg;
+    cfg.TrackerType = "fake";
+    ViewsStore views;
+    svc.SyncWithBackend(&cfg, &views);
+    REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive() && svc.LastSessionStats().Valid; }));
+
+    CHECK(RosterIds(deps.ActiveTicketsImpl) == std::vector<std::string>({"ABC-1", "ABC-10", "ABC-2"}));
     svc.CancelAndJoinActiveStreamingSync();
 }

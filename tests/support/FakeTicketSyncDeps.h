@@ -136,6 +136,9 @@ class FakeTicketSyncDeps : public ITicketSyncDeps {
         ViewListed = ids;
         ++ViewListedPublishes;
     }
+    /// What PublishOwnedTicketIds received last (the rows the pane owns, in roster order).
+    std::vector<std::string> OwnedIds;
+    void PublishOwnedTicketIds(const std::vector<std::string>& ids) override { OwnedIds = ids; }
     /// When set, launched tasks are parked in `DeferredTasks` instead of running inline, so a test can hold a
     /// background task "in flight" and run it (RunDeferredTasks) when it chooses.
     bool DeferBackgroundTasks = false;
