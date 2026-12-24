@@ -234,7 +234,12 @@ void RegisterDropThroughSeamUnclaimed(ImGuiTestEngine* engine) {
         ctx->Yield(2);
 
         IM_CHECK_NO_RET(g_ui.showPlanDocViewer);
-        IM_CHECK_EQ_NO_RET(static_cast<int>(toasts.History().size()), 1); // the .txt was not opened
+        // The .txt was not opened. Only that notice is counted: frames ran, so a background sync retry can add its own.
+        int notices = 0;
+        for (const ToastHistoryEntry& entry : toasts.History()) {
+            notices += entry.Message.find("1 of 2") != std::string::npos ? 1 : 0;
+        }
+        IM_CHECK_EQ_NO_RET(notices, 1);
         g_ui.showPlanDocViewer = false;
         toasts.DismissAllLive();
         ctx->Yield();
