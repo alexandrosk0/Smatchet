@@ -37,6 +37,16 @@ struct StagedUploadFile {
     std::shared_ptr<void> Hold;
 };
 
+/// Everything a replay pass needs to know about its tracker, taken in one step (IOfflineQueueDeps::LatchReplayBackend).
+/// The role handles keep the owning client alive, with the same lifetime contract as ReaderShared().
+struct LatchedReplayBackend {
+    std::shared_ptr<ITrackerIssueReader> Reader;          ///< null when there is no backend
+    std::shared_ptr<ITrackerIssueMutations> Mutations;    ///< null when there is none or it is unsupported
+    std::shared_ptr<ITrackerCollaboration> Collaboration; ///< null when there is none or it is unsupported
+    std::string CacheKey;         ///< the site the client was built for: the only rows a pass may send through it
+    std::uint64_t Generation = 0; ///< BackendGeneration() at the latch
+};
+
 /// What became of the files a created issue did not get.
 struct CreateLeftoverOutcome {
     std::size_t Queued = 0;        ///< replay sends them
@@ -76,6 +86,11 @@ class IOfflineQueueDeps {
     /// ReaderShared(). Null when there is no backend or it has no collaboration support. Used by
     /// PendingActionQueueService for live sends and replay.
     virtual std::shared_ptr<ITrackerCollaboration> CollaborationShared() const = 0;
+
+    /// The role handles, the cache key and the generation of ONE client, for a replay tick. A tick can run off the UI
+    /// thread (`offline.replay_now` over MCP), so separate reads could take one site's key and the next site's client
+    /// and send the first site's queued writes to the second (#2871). Any thread.
+    virtual LatchedReplayBackend LatchReplayBackend() const = 0;
 
     /// Backend-key namespace for LocalCacheManager ticket reads/writes done by replay
     /// (`IssueCreatePipeline::Run` seeds the cache after a successful create). Returns a copy —

@@ -170,6 +170,8 @@ inline FixedShortcutList FixedShortcuts() {
         {FixedScope::Dialog, "dialog_submit", "Submit the form", "Ctrl+Enter", nullptr},
         {FixedScope::Dialog, "dialog_cancel", "Cancel or close", "Esc", nullptr},
         {FixedScope::Dialog, "dialog_preview", "Long-text editor and Quick Create: preview", "Ctrl+P", nullptr},
+        {FixedScope::Dialog, "dialog_attach_paste", "Comments: attach the copied files or image",
+         "Ctrl+V / Shift+Insert", nullptr},
         {FixedScope::Dialog, "dialog_mine_theirs", "Merge-conflict resolver: Use Mine, Use Theirs", "Alt+M / Alt+T",
          nullptr},
     };
