@@ -390,10 +390,11 @@ struct JqlEditorState {
     /// a restored view's ids unnamed all session. Bounded so a genuinely broken config
     /// stops costing an HTTP call: after `kJqlIdResolveMaxFailures` the ids stay attempted.
     std::vector<std::string> jqlIdResolveInFlightIds;
-    /// The lookup in flight was started for an earlier owner of this editor: drop its answer.
+    /// The lookup in flight was started for an earlier owner or site of this editor: drop its answer.
     bool jqlIdResolveDiscard = false;
     double jqlIdResolveRetryAt = 0.0;
     int jqlIdResolveFailures = 0;
+    std::string jqlIdResolvePaneKey; ///< the pane key the fields above belong to
 
     /// Memo for the in-place id→name buffer rewrite. `jqlNameRewriteSource` is the exact
     /// (post-rewrite) buffer content the last pass ran on; the `jqlNameRewriteCatalog*` /

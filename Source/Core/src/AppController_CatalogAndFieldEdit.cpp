@@ -1638,6 +1638,26 @@ Result<std::vector<TrackerUser>, TrackerError> AppController::SearchUsersByQuery
 
 Result<std::vector<TrackerUser>, TrackerError>
 AppController::SearchUsersForBackendTyped(const std::string& expectedCacheBackendKey, const std::string& query) const {
+    return callPaneBoundPeople_("SearchUsersForBackendTyped", TruncateForLog(query, 120), expectedCacheBackendKey,
+                                [&query](ITrackerCollaboration& collab, const TrackerConfig& cfg) {
+                                    return collab.SearchUsersByQuery(cfg, query);
+                                });
+}
+
+Result<std::vector<TrackerUser>, TrackerError>
+AppController::FetchUsersByAccountIdsForBackendTyped(const std::string& expectedCacheBackendKey,
+                                                     const std::vector<std::string>& accountIds) const {
+    return callPaneBoundPeople_("FetchUsersByAccountIdsForBackendTyped", std::to_string(accountIds.size()) + " id(s)",
+                                expectedCacheBackendKey,
+                                [&accountIds](ITrackerCollaboration& collab, const TrackerConfig& cfg) {
+                                    return collab.FetchUsersByAccountIds(cfg, accountIds);
+                                });
+}
+
+Result<std::vector<TrackerUser>, TrackerError> AppController::callPaneBoundPeople_(
+    const char* what, const std::string& subject, const std::string& expectedCacheBackendKey,
+    const std::function<Result<std::vector<TrackerUser>, TrackerError>(ITrackerCollaboration&, const TrackerConfig&)>&
+        call) const {
     using CallResult = Result<std::vector<TrackerUser>, TrackerError>;
     // The config is loaded once: the Jira client takes its site and token from it, so the config that is checked
     // has to be the one that is sent.
@@ -1649,15 +1669,14 @@ AppController::SearchUsersForBackendTyped(const std::string& expectedCacheBacken
     TrackerError refused =
         smatchet::collab::PaneBoundSearchPrecondition(expectedCacheBackendKey, paneKey, requestJiraSiteKey);
     if (!refused.IsOk()) {
-        LOG_WARN("AppController::SearchUsersForBackendTyped refused: latched=%s pane=%s config=%s",
+        LOG_WARN("AppController::%s refused: latched=%s pane=%s config=%s", what,
                  smatchet::cache_keys::DescribeCacheBackendKey(expectedCacheBackendKey).c_str(),
                  smatchet::cache_keys::DescribeCacheBackendKey(paneKey).c_str(),
                  smatchet::cache_keys::DescribeCacheBackendKey(requestJiraSiteKey).c_str());
         return CallResult::Err(std::move(refused));
     }
     CallResult outcome = callCollaborationOn_<std::vector<TrackerUser>>(
-        ctx, "SearchUsersForBackendTyped", TruncateForLog(query, 120),
-        [&cfg, &query](ITrackerCollaboration& collab) { return collab.SearchUsersByQuery(cfg, query); });
+        ctx, what, subject, [&cfg, &call](ITrackerCollaboration& collab) { return call(collab, cfg); });
     // The key above and the backend the call latches are two reads, so a tracker change between them could pair the
     // latched key with another tracker's backend. Re-check the focused pane after the call and drop the ids rather
     // than credit them to the latched site.
@@ -1665,7 +1684,7 @@ AppController::SearchUsersForBackendTyped(const std::string& expectedCacheBacken
         TrackerError raced = smatchet::collab::PaneBoundSearchPrecondition(
             expectedCacheBackendKey, focusedContext().CacheBackendKeyCopy(), requestJiraSiteKey);
         if (!raced.IsOk()) {
-            LOG_WARN("AppController::SearchUsersForBackendTyped dropped: focused pane changed during the search");
+            LOG_WARN("AppController::%s dropped: focused pane changed during the call", what);
             return CallResult::Err(std::move(raced));
         }
     }
@@ -1679,30 +1698,6 @@ bool AppController::FocusedBackendSupportsMentions() const {
     }
     const ITrackerCollaboration* collaboration = backend->Collaboration();
     return collaboration != nullptr && collaboration->SupportsMentions();
-}
-
-Result<std::vector<TrackerUser>>
-AppController::FetchUsersByAccountIds(const std::vector<std::string>& accountIds) const {
-    using UsersResult = Result<std::vector<TrackerUser>>;
-    std::shared_ptr<ITrackerBackend> backend = std::atomic_load(
-        &focusedContext()
-             .Backend); // latch: live tracker swap (SetBackend) must not free the backend mid-call (ADR 0012)
-    if (!backend) {
-        return UsersResult::Err("Tracker backend is not initialized.");
-    }
-    if (!backend->Collaboration()) {
-        return UsersResult::Err("Tracker backend does not support collaboration features.");
-    }
-    const TrackerConfig cfg = ConfigManager::Load();
-    UsersResult outcome = smatchet::collab::CollaborationResultToResult<std::vector<TrackerUser>>(
-        backend->Collaboration()->FetchUsersByAccountIds(cfg, accountIds));
-    if (!outcome.has_value()) {
-        LOG_ERROR("AppController::FetchUsersByAccountIds failed ids=%zu err=%s", accountIds.size(),
-                  outcome.error().c_str());
-        return outcome;
-    }
-    requestDeferredLiveTrackerBackendSuccessNotify_();
-    return outcome;
 }
 
 Result<std::vector<TrackerIssueComment>> AppController::FetchIssueComments(const std::string& issueKey) {
