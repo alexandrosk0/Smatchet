@@ -106,6 +106,9 @@ void DrawReadyChips(IAppAttachmentStaging& staging, AttachmentChipStrip& strip, 
         ImGui::SameLine();
         if (RemoveButton("x##rma", "attachments.chip.remove", "Remove this attachment")) {
             if (!files[i].StagedId.empty()) {
+                if (strip.Hold) {
+                    strip.Hold->LetGo(files[i].StagedId); // first: a held copy is not deleted
+                }
                 staging.DiscardStaged({files[i].StagedId});
             }
             files.erase(files.begin() + static_cast<std::ptrdiff_t>(i));
@@ -300,6 +303,7 @@ void ForgetChips(AttachmentChipStrip& strip) {
     strip.Pending.clear();
     strip.Failures.clear();
     strip.Labels.clear();
+    strip.Hold.reset();
 }
 
 void DiscardChips(IAppAttachmentStaging& staging, AttachmentChipStrip& strip, std::vector<StagedAttachment>& files) {
@@ -309,6 +313,7 @@ void DiscardChips(IAppAttachmentStaging& staging, AttachmentChipStrip& strip, st
             ids.push_back(file.StagedId);
         }
     }
+    strip.Hold.reset(); // first: a held copy is not deleted
     staging.DiscardStaged(ids);
     files.clear();
     ForgetChips(strip);

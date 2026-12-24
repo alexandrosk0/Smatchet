@@ -749,12 +749,14 @@ bool RunTranscriptionPipeline_Worker(const std::vector<std::int16_t>& capturedPc
     if (requestedMode == "cloud") {
         effectiveMode = "cloud";
     } else if (requestedMode == "local") {
+        // "Local" is a promise that the recording stays on this machine: with no model installed
+        // the request fails, it is never sent to the cloud endpoint in its place ("auto" does that).
         if (!localPresent) {
-            outError = "local mode requested but no model installed; falling back to cloud";
-            effectiveMode = "cloud";
-        } else {
-            effectiveMode = "local";
+            outError = "local mode is selected but no speech model is installed; download a model in Preferences, "
+                       "or choose another dictation mode";
+            return false;
         }
+        effectiveMode = "local";
     } else {
         effectiveMode = localPresent ? "local" : "cloud";
     }

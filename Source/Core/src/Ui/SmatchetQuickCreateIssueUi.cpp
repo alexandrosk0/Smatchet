@@ -21,6 +21,7 @@
 #include "SmatchetTheme.h"
 #include "SmatchetToast.h"
 #include "SmatchetUiSession.h"
+#include "Ui/GuardedFutureGet.h"
 #include "SmatchetWindowExpand.h"
 #include "StringUtil.h"
 #include "Ui/SmatchetComposerAssist.h"
@@ -380,7 +381,7 @@ void PollCreateFuture(AppController& app, UiDrawSession& d) {
         d.quickCreateFuture.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
         return;
     }
-    const IssueCreateResult r = d.quickCreateFuture.get();
+    const IssueCreateResult r = smatchet::ui::GetFutureOr(d.quickCreateFuture, smatchet::ui::CreateResultForFailedTask);
     d.quickCreateInFlight = false;
     if (r.Ok) {
         SmatchetToastManager::Instance().Push(

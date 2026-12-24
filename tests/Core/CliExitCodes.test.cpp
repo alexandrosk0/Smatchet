@@ -36,6 +36,8 @@ TEST_CASE("ExitCodeForErrorCode maps every known code to its exit constant") {
     CHECK(ExitCodeForErrorCode("not-connected") == kExitNotConnected);
     CHECK(ExitCodeForErrorCode("transport") == kExitTransport);
     CHECK(ExitCodeForErrorCode("timeout") == kExitTimeout);
+    // Refused for who is asking: nothing ran, the same exit as an unconfirmed destructive call.
+    CHECK(ExitCodeForErrorCode("forbidden") == kExitConfirmRequired);
     CHECK(ExitCodeForErrorCode("child-died") == kExitHandler); // --spawn child crashed before its result landed
     CHECK(ExitCodeForErrorCode("dry-run-unsupported") == 9);   // no kExit* constant yet (see the mapper)
 }

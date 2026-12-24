@@ -2,6 +2,8 @@
 
 #include "MarkdownConvert.h"
 
+#include <algorithm>
+#include <cstddef>
 #include <string>
 
 using MarkdownConvert::HtmlSubsetToMarkdown;
@@ -333,4 +335,57 @@ TEST_CASE("MarkdownToHtml: a mention token is written as escaped plain @Name") {
     CHECK(html.find("href=\"https://e.com\"") != std::string::npos);
     CHECK(Html("[@**Jo**](mention:a%b)").find("<strong>") == std::string::npos);
     CHECK(Html("[@**Jo**](mention:a%b)").find("@Jo") != std::string::npos);
+}
+
+// ---------------------------------------------------------------------------
+// Remote ticket content must not make the converter's output grow without limit.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("HtmlSubsetToMarkdown: deeply nested lists do not multiply the output" * doctest::test_suite("[high-risk]")) {
+    // Each level used to add two spaces of indent to every item below it: 20,000 levels in 160 KB
+    // of HTML became hundreds of megabytes of spaces.
+    const std::size_t depth = 20000;
+    std::string html;
+    html.reserve(depth * 12);
+    for (std::size_t i = 0; i < depth; ++i) {
+        html += "<ul><li>x";
+    }
+    bool fellBack = false;
+    const std::string md = HtmlSubsetToMarkdown(html, &fellBack);
+    CHECK(fellBack); // nesting past the limit is reported, so the editor shows the raw value
+    CHECK(md.size() < html.size() * 16);
+}
+
+TEST_CASE("HtmlSubsetToMarkdown: one wide row does not pad every other row to its width" *
+          doctest::test_suite("[high-risk]")) {
+    // 3,000 one-cell rows and one 3,000-cell row: padding every row to the widest wrote 9 million cells.
+    std::string html = "<table><tr>";
+    for (int i = 0; i < 3000; ++i) {
+        html += "<td>a</td>";
+    }
+    html += "</tr>";
+    for (int i = 0; i < 3000; ++i) {
+        html += "<tr><td>b</td></tr>";
+    }
+    html += "</table>";
+    const std::string md = HtmlSubsetToMarkdown(html, nullptr);
+    CHECK(md.size() < html.size() * 4);
+    // No cell is lost: every 'a' and every 'b' is still there.
+    CHECK(std::count(md.begin(), md.end(), 'a') == 3000);
+    CHECK(std::count(md.begin(), md.end(), 'b') == 3000);
+}
+
+TEST_CASE("HtmlSubsetToMarkdown: an ordinary table is still padded and pipes are escaped") {
+    const std::string md =
+        HtmlSubsetToMarkdown("<table><tr><th>h1</th><th>h2</th></tr><tr><td>a|b</td></tr></table>", nullptr);
+    CHECK(md.find("| h1 | h2 |") != std::string::npos);
+    CHECK(md.find("| --- | --- |") != std::string::npos);
+    CHECK(md.find("| a\\|b |  |") != std::string::npos); // short row padded to two columns
+}
+
+TEST_CASE("HtmlSubsetToMarkdown: a cell made of pipes is escaped in one pass") {
+    const std::string cell(200000, '|');
+    const std::string md = HtmlSubsetToMarkdown("<table><tr><td>" + cell + "</td></tr></table>", nullptr);
+    CHECK(md.size() >= cell.size() * 2);
+    CHECK(md.size() < cell.size() * 2 + 64);
 }

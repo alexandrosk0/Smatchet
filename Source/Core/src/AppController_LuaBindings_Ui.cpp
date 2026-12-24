@@ -42,6 +42,7 @@
 
 #include "imgui.h"
 #include "Logger.h"
+#include "LuaImagePathPolicyPure.h"
 #include "SmatchetFieldIconRender.h"
 #include "StringUtil.h"
 #include "TicketGridModel.h"
@@ -280,6 +281,12 @@ void AppController::Impl::LuaImGuiTextBind(const std::string& s) { ImGui::TextUn
 void AppController::Impl::LuaImGuiTextUnformattedBind(const std::string& s) { ImGui::TextUnformatted(s.c_str()); }
 
 bool AppController::Impl::LuaImGuiImageBind(const std::string& path, float w, float h) {
+    // The same rule as the recorded imgui.image (LuaDrawList::Image): a script names a local asset,
+    // never a URL, so it cannot make the app send a request to a host of its choosing.
+    if (!LuaImagePathPolicyPure::IsAllowedLuaImagePath(path.c_str())) {
+        LOG_WARN("Lua imgui.image: refused an http(s) URL; only local asset paths are permitted from scripts.");
+        return false;
+    }
     return SmatchetFieldIconRender::DrawImagePathOrUrl(app_, path, w, h);
 }
 

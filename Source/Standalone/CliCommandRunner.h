@@ -14,7 +14,8 @@
 //   2  unknown-command
 //   3  missing-required-arg / validation-error
 //   4  handler-error / backend-error / not-found
-//   5  confirm-required (destructive without --yes)
+//   5  confirm-required (destructive without --yes), or forbidden (a local-user-only command or
+//      setting asked for through an open window; --spawn runs it)
 //   6  not-connected (no running instance)
 //   7  transport error
 //   8  timeout (spawn-mode wait exceeded)

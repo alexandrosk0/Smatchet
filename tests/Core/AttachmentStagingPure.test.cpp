@@ -2,6 +2,8 @@
 
 #include "AttachmentStagingPure.h"
 
+#include "AttachmentCachePure.h"
+
 #include <doctest/doctest.h>
 
 #include <set>
@@ -156,6 +158,33 @@ TEST_CASE("StagedMeta round-trips and a tampered one is refused") {
     CHECK_FALSE(ParseStagedMeta(head + "-1}", back));
     CHECK_FALSE(ParseStagedMeta(head + "18446744073709551615}", back));
     CHECK(ParseStagedMeta(head + "0}", back));
+}
+
+TEST_CASE("a staged upload saved before direction marks were dropped from names still resolves" *
+          doctest::test_suite("[high-risk]")) {
+    // Chat applications put U+200E in front of an exported file's name. An earlier version stored it as it
+    // was; refusing that entry now would lose an upload that waits in the offline queue.
+    const std::string sha = std::string(64, 'a');
+    const std::string legacyName = "\xE2\x80\x8EWhatsApp Image.jpg";
+    const std::string json = "{\"id\":\"" + kIdA + "\",\"fileName\":\"" + legacyName + "\",\"size\":1,\"sha256\":\"" +
+                             sha + "\",\"created\":5}";
+    StagedMeta back;
+    REQUIRE(ParseStagedMeta(json, back));
+    CHECK(back.FileName == legacyName);
+
+    using smatchet::attachments::IsStoredUploadFileName;
+    using smatchet::attachments::SanitizeFileName;
+    CHECK(IsStoredUploadFileName(legacyName));
+    CHECK(IsStoredUploadFileName("shot.png"));
+    // Every other part of the rule still holds for a stored name.
+    CHECK_FALSE(IsStoredUploadFileName("a/b"));
+    CHECK_FALSE(IsStoredUploadFileName("..\\a"));
+    CHECK_FALSE(IsStoredUploadFileName(".hidden"));
+    CHECK_FALSE(IsStoredUploadFileName("trailing."));
+    CHECK_FALSE(IsStoredUploadFileName("CON"));
+    CHECK_FALSE(IsStoredUploadFileName(""));
+    // A new name never carries the mark.
+    CHECK(SanitizeFileName(legacyName) == "WhatsApp Image.jpg");
 }
 
 TEST_CASE("StagedDataFileName never lets a user file take the metadata's name") {

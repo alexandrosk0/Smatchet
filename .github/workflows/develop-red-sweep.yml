@@ -1,0 +1,53 @@
+name: Develop red sweep
+
+# Keeps one GitHub Issue (label `build-break`) per check that has stayed red on
+# develop for 3 or more push runs, and closes it once the check is green. That
+# includes the push-only lanes no pull request runs: a red there blocks nothing, so
+# without a record it can stand for days (postmortems.md 2026-07-10, 2026-08-05).
+# Checks with "advisory" in their name are skipped.
+#
+# The logic is agents/scripts/core/develop-tip-required-green.sh --sweep. It
+# writes only to Issues that carry its own marker, and exits 1 when it cannot
+# read develop or write an Issue.
+
+on:
+  schedule:
+    - cron: '37 7 * * *'   # 07:37 UTC daily, off-peak
+  workflow_dispatch: {}
+
+concurrency:
+  group: develop-red-sweep   # two sweeps at once could each open the same Issue
+  cancel-in-progress: false
+
+permissions:
+  actions: read    # run history of each lane
+  checks: read     # check runs on develop commits
+  contents: read
+  issues: write
+
+env:
+  # Agent-layer indirection: the layer is the agent-layer/ submodule (every checkout
+  # here uses `submodules: recursive`); the project is the checkout root.
+  AGENT_LAYER_ROOT: agent-layer
+  PROJECT_ROOT: .
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  sweep:
+    name: Track standing reds on develop
+    runs-on: ubuntu-latest
+    timeout-minutes: 15   # the script starts no new history lookup after 4 minutes
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          ref: develop
+          persist-credentials: false
+
+      - name: Open, refresh or close the Issues
+        env:
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash "$AGENT_LAYER_ROOT/agents/scripts/core/develop-tip-required-green.sh" --sweep

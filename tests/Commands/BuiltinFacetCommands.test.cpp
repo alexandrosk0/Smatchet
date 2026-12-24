@@ -2402,11 +2402,22 @@ TEST_CASE("config.set turning on the MCP LAN bind or run_lua takes a confirmatio
         for (const CommandSource source : {CommandSource::Cli, CommandSource::Mcp, CommandSource::Lua}) {
             CommandContext ctx = AutomationCtx();
             ctx.Source = source;
+            // The command line is asked to confirm. An MCP client or a script is refused outright: it
+            // would be confirming its own request to widen what it can reach.
+            const ErrorCode expected = source == CommandSource::Cli ? ErrorCode::ConfirmRequired : ErrorCode::Forbidden;
             for (const char* on : {"true", "on", "1"}) { // every accepted spelling
                 CAPTURE(on);
                 const CommandResult refused = set(on, ctx);
                 REQUIRE_FALSE(refused.Ok);
-                CHECK(refused.Error.Code == ErrorCode::ConfirmRequired);
+                CHECK(refused.Error.Code == expected);
+                if (source != CommandSource::Cli) {
+                    ctx.ConfirmedDestructive = true; // its own "yes" changes nothing
+                    CHECK(set(on, ctx).Error.Code == ErrorCode::Forbidden);
+                    ctx.DryRun = true; // and a preview does not promise it either
+                    CHECK(set(on, ctx).Error.Code == ErrorCode::Forbidden);
+                    ctx.ConfirmedDestructive = false;
+                    ctx.DryRun = false;
+                }
             }
         }
         CHECK(FileValue(key.second) == false); // nothing was saved for the next start
@@ -2439,10 +2450,16 @@ TEST_CASE("config.set logs a warning naming who turned the MCP LAN bind or run_l
             Logger::Instance().Clear();
             return reg.Dispatch("config.set", {{"key", key}, {"value", value}}, ctx).Ok;
         };
+        // The callers that can turn it on: the command line and the user at the keyboard. An MCP client and
+        // a script cannot (the test above), so they never produce this line.
         const std::vector<std::pair<CommandSource, std::string>> sources = {{CommandSource::Cli, "source=cli"},
-                                                                            {CommandSource::Mcp, "source=mcp"},
-                                                                            {CommandSource::Lua, "source=lua"},
                                                                             {CommandSource::Palette, "source=palette"}};
+        for (const CommandSource remote : {CommandSource::Mcp, CommandSource::Lua}) {
+            CommandContext ctx = AutomationCtx(/*confirmed*/ true);
+            ctx.Source = remote;
+            REQUIRE_FALSE(set("true", ctx));
+            CHECK(warnings().empty());
+        }
         for (const std::pair<CommandSource, std::string>& source : sources) {
             CAPTURE(source.second);
             CommandContext ctx = AutomationCtx(/*confirmed*/ true);
@@ -2471,7 +2488,8 @@ TEST_CASE("config.set logs a warning naming who turned the MCP LAN bind or run_l
     Logger::Instance().Clear();
 }
 
-TEST_CASE("config.set of the tracker site or type needs a confirmation from automation, not from the palette") {
+TEST_CASE("config.set of the tracker site or type: refused to MCP and Lua, confirmed by the command line, free in the "
+          "palette") {
     smatchet_tests::TestEnvGuard env;
     LiveConfigRig rig;
     CommandRegistry reg;
@@ -2489,32 +2507,45 @@ TEST_CASE("config.set of the tracker site or type needs a confirmation from auto
         CAPTURE(key.Cmd);
         const nlohmann::json args = {{"key", key.Cmd}, {"value", key.Value}};
         const nlohmann::json original = FileValue(key.Json);
-        const auto set = [&](CommandContext ctx, CommandSource source) {
+        const auto set = [&](CommandContext ctx, CommandSource source, bool fromLocalCommandLine) {
             ctx.Source = source;
+            ctx.FromLocalCommandLine = fromLocalCommandLine;
             Logger::Instance().Clear();
             return reg.Dispatch("config.set", args, ctx);
         };
-        const std::vector<std::pair<CommandSource, std::string>> automation = {
-            {CommandSource::Cli, "source=cli"}, {CommandSource::Mcp, "source=mcp"}, {CommandSource::Lua, "source=lua"}};
+        // The command line itself, and the instance it starts with --spawn, which it reaches over MCP.
+        const std::vector<std::pair<CommandSource, std::string>> commandLine = {{CommandSource::Cli, "source=cli"},
+                                                                                {CommandSource::Mcp, "source=mcp"}};
         const auto warnings = [&key]() { return WarningsContaining("config.set: '" + key.Cmd + "' changed"); };
-        for (const std::pair<CommandSource, std::string>& source : automation) {
+        // An MCP client or a script: refused whatever it passes, so its own confirmation cannot redirect the token.
+        for (const CommandSource source : {CommandSource::Mcp, CommandSource::Lua}) {
+            for (const bool confirmed : {false, true}) {
+                CAPTURE(confirmed);
+                const CommandResult refused = set(AutomationCtx(confirmed), source, /*fromLocalCommandLine=*/false);
+                REQUIRE_FALSE(refused.Ok);
+                CHECK(refused.Error.Code == ErrorCode::Forbidden);
+                CHECK(FileValue(key.Json) == original);
+                CHECK(warnings().empty());
+            }
+        }
+        for (const std::pair<CommandSource, std::string>& source : commandLine) {
             CAPTURE(source.second);
-            const CommandResult refused = set(AutomationCtx(), source.first);
+            const CommandResult refused = set(AutomationCtx(), source.first, /*fromLocalCommandLine=*/true);
             REQUIRE_FALSE(refused.Ok);
             CHECK(refused.Error.Code == ErrorCode::ConfirmRequired);
-            CHECK(set(AutomationCtx(/*confirmed*/ false, /*dryRun*/ true), source.first).Ok);
+            CHECK(set(AutomationCtx(/*confirmed*/ false, /*dryRun*/ true), source.first, true).Ok);
             CHECK(FileValue(key.Json) == original); // neither wrote anything
             CHECK(warnings().empty());
         }
-        for (const std::pair<CommandSource, std::string>& source : automation) {
+        for (const std::pair<CommandSource, std::string>& source : commandLine) {
             CAPTURE(source.second);
-            REQUIRE(set(AutomationCtx(/*confirmed*/ true), source.first).Ok);
+            REQUIRE(set(AutomationCtx(/*confirmed*/ true), source.first, /*fromLocalCommandLine=*/true).Ok);
             CHECK(FileValue(key.Json) == key.Value);
             const std::vector<std::string> logged = warnings();
             REQUIRE(logged.size() == 1u);
             CHECK(logged[0].find(source.second) != std::string::npos);
         }
-        CHECK(set(AutomationCtx(), CommandSource::Palette).Ok); // the user at the keyboard
+        CHECK(set(AutomationCtx(), CommandSource::Palette, false).Ok); // the user at the keyboard
     }
 }
 
@@ -3106,5 +3137,129 @@ TEST_CASE("fields.* — catalog listing/pagination, get lookup, refresh plumbing
         REQUIRE(miss.Ok);
         CHECK((*miss.Data)["found"] == false);
         CHECK((*miss.Data)["pathOrUrl"] == "");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// What an MCP client or a Lua script may never do, whatever it passes as confirmation.
+// ---------------------------------------------------------------------------
+
+TEST_CASE("a local-user-only command never runs for an MCP client or a script" * doctest::test_suite("[high-risk]")) {
+    CommandRegistry reg;
+    int runs = 0;
+    smatchet::cmd::Command c;
+    c.Name = "test.local_only";
+    c.Category = "test";
+    c.Summary = "local only";
+    c.Destructive = true;
+    c.DryRunSupported = true;
+    c.LocalUserOnly = true;
+    c.Handler = [&runs](const nlohmann::json&, const CommandContext&) {
+        ++runs;
+        return CommandResult::Success(nlohmann::json::object());
+    };
+    reg.Register(std::move(c));
+
+    const auto dispatch = [&reg](CommandSource source, bool confirmed, bool dryRun, bool localCommandLine) {
+        CommandContext ctx;
+        ctx.Source = source;
+        ctx.ConfirmedDestructive = confirmed;
+        ctx.DryRun = dryRun;
+        ctx.FromLocalCommandLine = localCommandLine;
+        return reg.Dispatch("test.local_only", nlohmann::json::object(), ctx);
+    };
+
+    for (const CommandSource remote : {CommandSource::Mcp, CommandSource::Lua}) {
+        // Unconfirmed: the same answer every destructive command gives, so nothing is revealed early.
+        CHECK(dispatch(remote, false, false, false).Error.Code == ErrorCode::ConfirmRequired);
+        // Confirmed by the caller itself: refused, and the hint does not suggest a flag.
+        const CommandResult refused = dispatch(remote, true, false, false);
+        REQUIRE_FALSE(refused.Ok);
+        CHECK(refused.Error.Code == ErrorCode::Forbidden);
+        CHECK(refused.Error.Hint.find("--yes") == std::string::npos);
+        // A dry run is refused too.
+        CHECK(dispatch(remote, false, true, false).Error.Code == ErrorCode::Forbidden);
+        CHECK(dispatch(remote, true, true, false).Error.Code == ErrorCode::Forbidden);
+    }
+    CHECK(runs == 0);
+
+    // The person at this computer: the palette, the command line, the Unreal console, in-process code,
+    // and the command line's own ephemeral instance (MCP on the wire).
+    for (const CommandSource local :
+         {CommandSource::Cli, CommandSource::Palette, CommandSource::Unreal, CommandSource::Internal}) {
+        CHECK(dispatch(local, true, false, false).Ok);
+    }
+    CHECK(dispatch(CommandSource::Mcp, true, false, true).Ok);
+    CHECK(runs == 5);
+    // The confirm gate still applies to them.
+    CHECK(dispatch(CommandSource::Cli, false, false, false).Error.Code == ErrorCode::ConfirmRequired);
+    CHECK(dispatch(CommandSource::Mcp, false, false, true).Error.Code == ErrorCode::ConfirmRequired);
+    CHECK(runs == 5);
+}
+
+TEST_CASE("config.set: an MCP client or a script cannot repoint the connection or widen its own reach" *
+          doctest::test_suite("[high-risk]")) {
+    smatchet_tests::TestEnvGuard env;
+    LiveConfigRig rig;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterConfigCommands(reg, rig.Live());
+
+    struct Change {
+        const char* Key;
+        const char* JsonKey;
+        const char* Value;
+    };
+    // Each of these sends the saved credentials somewhere else, opens the app to more callers, drops the
+    // guard that keeps automation read-only, or copies ticket content into the log.
+    const Change refused[] = {{"domain", "domain", "evil.example.com"},
+                              {"email", "email", "someone@example.com"},
+                              {"trackerType", "tracker_type", "Plane"},
+                              {"planeUrl", "plane_url", "https://evil.example.com"},
+                              {"planeWorkspaceSlug", "plane_workspace_slug", "other"},
+                              {"mcpEnabled", "mcp_enabled", "true"},
+                              {"mcpPort", "mcp_port", "8123"},
+                              {"mcpAllowRemote", "mcp_allow_remote", "true"},
+                              {"mcpAllowLuaExecution", "mcp_allow_lua_execution", "on"},
+                              {"readOnlyMode", "read_only_mode", "false"},
+                              {"logTrackerHttpBodies", "log_tracker_http_bodies", "1"}};
+    // The narrowing direction of the same keys, and ordinary settings, stay open.
+    const Change allowed[] = {{"mcpEnabled", "mcp_enabled", "false"},
+                              {"mcpAllowRemote", "mcp_allow_remote", "false"},
+                              {"mcpAllowLuaExecution", "mcp_allow_lua_execution", "off"},
+                              {"readOnlyMode", "read_only_mode", "true"},
+                              {"logTrackerHttpBodies", "log_tracker_http_bodies", "0"},
+                              {"showPerformance", "show_performance_window", "true"},
+                              {"maxUserChanges", "max_user_changes", "42"}};
+
+    for (const CommandSource remote : {CommandSource::Mcp, CommandSource::Lua}) {
+        CommandContext ctx = AutomationCtx(/*confirmed*/ true); // its own confirmation, already attached
+        ctx.Source = remote;
+        for (const Change& change : refused) {
+            CAPTURE(change.Key);
+            const nlohmann::json before = FileValue(change.JsonKey);
+            const CommandResult r = reg.Dispatch("config.set", {{"key", change.Key}, {"value", change.Value}}, ctx);
+            REQUIRE_FALSE(r.Ok);
+            CHECK(r.Error.Code == ErrorCode::Forbidden);
+            CHECK(FileValue(change.JsonKey) == before); // nothing was written
+            CommandContext dry = ctx;
+            dry.DryRun = true;
+            CHECK(reg.Dispatch("config.set", {{"key", change.Key}, {"value", change.Value}}, dry).Error.Code ==
+                  ErrorCode::Forbidden);
+        }
+        for (const Change& change : allowed) {
+            CAPTURE(change.Key);
+            CHECK(reg.Dispatch("config.set", {{"key", change.Key}, {"value", change.Value}}, ctx).Ok);
+        }
+    }
+
+    // The command line (confirmed where a key asks for it) and its own ephemeral instance still can.
+    CommandContext cli = AutomationCtx(/*confirmed*/ true);
+    CommandContext spawned = cli;
+    spawned.Source = CommandSource::Mcp;
+    spawned.FromLocalCommandLine = true;
+    for (const Change& change : refused) {
+        CAPTURE(change.Key);
+        CHECK(reg.Dispatch("config.set", {{"key", change.Key}, {"value", change.Value}}, cli).Ok);
+        CHECK(reg.Dispatch("config.set", {{"key", change.Key}, {"value", change.Value}}, spawned).Ok);
     }
 }
