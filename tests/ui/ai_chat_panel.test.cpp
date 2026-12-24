@@ -40,6 +40,8 @@
 #include "imgui_te_engine.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -805,6 +807,123 @@ void RegisterEscIdleNoCaretNoOp(ImGuiTestEngine* engine) {
     };
 }
 
+// ---- The history's tail following (GitHub Issue #3188).
+
+// The scrolling child that holds the chat turns, or nullptr while it is not drawn.
+ImGuiWindow* HistoryChild() {
+    for (ImGuiWindow* w : GImGui->Windows) {
+        if (w->Active && std::strstr(w->Name, "/##AiAssistantHistory_") != nullptr) {
+            return w;
+        }
+    }
+    return nullptr;
+}
+
+void AppendTurn() {
+    const std::size_t i = g_ui.assistantHistory.size();
+    AiMessage m;
+    m.Role = (i % 2 == 0) ? "user" : "assistant";
+    m.Content = "message " + std::to_string(i) + "\n\nsecond paragraph\n\nthird paragraph";
+    g_ui.assistantHistory.push_back(m);
+    g_ui.assistantHistoryRowIds.push_back(0);
+}
+
+// Seeds a conversation much taller than the panel and opens it at its newest line.
+bool OpenLongConversation(ImGuiTestContext* ctx, MessageBoxCaseState& saved) {
+    if (!StartMessageBoxCase(ctx, saved)) {
+        return false;
+    }
+    g_ui.assistantHistory.clear();
+    g_ui.assistantHistoryRowIds.clear();
+    for (int i = 0; i < 40; ++i) {
+        AppendTurn();
+    }
+    g_ui.assistantAutoScrollAtTail = true;
+    return YieldUntil(
+        ctx,
+        [] {
+            const ImGuiWindow* h = HistoryChild();
+            return h != nullptr && h->ScrollMax.y > 200.0f && h->Scroll.y >= h->ScrollMax.y - 1.0f;
+        },
+        120);
+}
+
+// Whether the view reaches the newest line. That can take some frames: the end moves as estimated heights of
+// turns that come into view are replaced by real ones.
+bool ReachesNewestLine(ImGuiTestContext* ctx) {
+    return YieldUntil(ctx, [] { return HistoryChild()->Scroll.y >= HistoryChild()->ScrollMax.y - 1.0f; }, 30);
+}
+
+void RegisterHistoryScrollUpStays(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "History_ScrollUpStaysWhileTextArrives");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        MessageBoxCaseState saved;
+        const bool ready = OpenLongConversation(ctx, saved);
+        IM_CHECK_NO_RET(ready);
+        if (ready) {
+            // Text that arrives while the view is at the end keeps the newest line in view.
+            for (int i = 0; i < 5; ++i) {
+                AppendTurn();
+                ctx->Yield();
+            }
+            IM_CHECK_NO_RET(ReachesNewestLine(ctx));
+
+            // One small scroll up is enough to stay up, also while more text arrives.
+            const float up = HistoryChild()->Scroll.y - 60.0f;
+            ImGui::SetScrollY(HistoryChild(), up);
+            ctx->Yield(2);
+            const float endBefore = HistoryChild()->ScrollMax.y;
+            for (int i = 0; i < 5; ++i) {
+                AppendTurn();
+                ctx->Yield();
+            }
+            IM_CHECK_GT_NO_RET(HistoryChild()->ScrollMax.y, endBefore); // it did grow
+            IM_CHECK_LE_NO_RET(std::fabs(HistoryChild()->Scroll.y - up), 2.0f);
+
+            // Back at the end, following resumes.
+            ctx->Yield(2); // ScrollMax counts the last added turn one frame late
+            ImGui::SetScrollY(HistoryChild(), HistoryChild()->ScrollMax.y);
+            ctx->Yield(2);
+            AppendTurn();
+            ctx->Yield(2); // the new turn is laid out, so the old end is no longer the newest line
+            IM_CHECK_NO_RET(ReachesNewestLine(ctx));
+
+            // A send arms the following from anywhere.
+            ImGui::SetScrollY(HistoryChild(), 0.0f);
+            ctx->Yield(3);
+            IM_CHECK_LE_NO_RET(HistoryChild()->Scroll.y, 2.0f);
+            g_ui.assistantAutoScrollAtTail = true;
+            IM_CHECK_NO_RET(ReachesNewestLine(ctx));
+        }
+        FinishMessageBoxCase(ctx, saved, ready);
+    };
+}
+
+void RegisterPinJumpFromTheEndStays(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "PinJump_FromTheEndStaysOnTheMessage");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        MessageBoxCaseState saved;
+        const bool ready = OpenLongConversation(ctx, saved);
+        IM_CHECK_NO_RET(ready);
+        if (ready) {
+            const float end = HistoryChild()->ScrollMax.y;
+            g_ui.assistantScrollToMessageIndex = 0; // what a click on a pin-strip row sets
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.assistantScrollToMessageIndex < 0; }, 30));
+            ctx->Yield(10);
+            IM_CHECK_LE_NO_RET(HistoryChild()->Scroll.y, end * 0.25f);
+        }
+        FinishMessageBoxCase(ctx, saved, ready);
+    };
+}
+
 // ---- A paste longer than the message box holds (GitHub Issues #3187, #3226).
 
 std::size_t PasteWarningCount() {
@@ -987,6 +1106,8 @@ extern "C" void SmatchetRegisterAiChatPanelTests(ImGuiTestEngine* engine) {
     RegisterEscIdleHandsKeyboardBack(engine);
     RegisterEscWhileReplyingStopsItKeepsCaret(engine);
     RegisterEscIdleNoCaretNoOp(engine);
+    RegisterHistoryScrollUpStays(engine);
+    RegisterPinJumpFromTheEndStays(engine);
     RegisterOverlongPasteWarnsOnce(engine);
 #if defined(SMATCHET_WITH_WHISPER)
     RegisterDictationIntoTurnModel(engine);
