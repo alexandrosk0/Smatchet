@@ -890,13 +890,12 @@ void AppController::Impl::StartStagedAttachmentSweep() {
     try {
         app_.LaunchBackgroundTask([this]() {
             /* PILLAR2_WORKER_ONLY */ // est-latency: four small table reads and one directory scan, ~20 ms
-            std::set<std::string> referenced;
-            if (!CollectStagedReferences(referenced)) {
+            std::size_t removed = 0;
+            if (!attachmentStaging_->SweepUnused(TimeNowPure::NowUnixSeconds(), removed)) {
                 LOG_TRACE("staged attachments: sweep skipped (the queues cannot be read in full)");
                 return;
             }
-            const std::size_t removed = attachmentStaging_->SweepOrphans(referenced, TimeNowPure::NowUnixSeconds());
-            LOG_TRACE("staged attachments: sweep removed %zu, %zu referenced", removed, referenced.size());
+            LOG_TRACE("staged attachments: sweep removed %zu", removed);
         });
     } catch (const std::exception& ex) {
         LOG_WARN("AppController: the staged attachment sweep did not start: %s", ex.what());

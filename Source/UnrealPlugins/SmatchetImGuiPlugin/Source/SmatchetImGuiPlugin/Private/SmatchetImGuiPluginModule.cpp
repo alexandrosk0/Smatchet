@@ -26,6 +26,7 @@
 #include "SmatchetImGuiViewExtension.h"
 #include "SmatchetOutputLogTail.h"
 #include "SmatchetDefaults.h"
+#include "AttachmentOpenPolicyPure.h"
 #include "ExternalUrlPolicyPure.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogSmatchetImGuiPlugin, Log, All);
@@ -69,7 +70,16 @@ void SmatchetOpenUrlCallback(const char* UrlUtf8, void*) {
 }
 
 void SmatchetAttachmentViewerCallback(const char* LocalPathUtf8, const char*, const char*, void*) {
-    const FString Path(LocalPathUtf8 ? UTF8_TO_TCHAR(LocalPathUtf8) : TEXT(""));
+    // The core only calls this for a display-only file type (AttachmentOpenPolicyPure.h). Checked again
+    // here because this is the call that hands another person's file to the OS open verb.
+    const std::string LocalPath(LocalPathUtf8 ? LocalPathUtf8 : "");
+    if (smatchet::attachments::ClassifyAttachmentForOpen(LocalPath) !=
+        smatchet::attachments::AttachmentOpenVerdict::OpenInViewer) {
+        UE_LOG(LogTemp, Warning,
+               TEXT("SmatchetAttachmentViewerCallback refused a file type that is not display-only."));
+        return;
+    }
+    const FString Path(UTF8_TO_TCHAR(LocalPath.c_str()));
     FPlatformProcess::LaunchFileInDefaultExternalApplication(*Path);
 }
 

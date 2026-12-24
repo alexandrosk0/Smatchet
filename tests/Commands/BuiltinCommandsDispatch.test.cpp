@@ -487,13 +487,15 @@ TEST_CASE("builtins — diagnostics and test commands are marked developer-only,
     CHECK(marked > 0U);
 }
 
-TEST_CASE("builtins — the debug Lua commands are refused over MCP unless mcpAllowLuaExecution is on") {
+TEST_CASE("builtins — the debug Lua commands: never for an MCP client or a script, for --spawn only with the setting") {
     BuiltinsFixture fx;
     for (const char* name : {"debug.lua_eval", "debug.lua_log_test"}) {
         CAPTURE(name);
-        const auto dispatch = [&](CommandSource source, bool mcpLuaAllowed, bool confirmed, bool dryRun) {
+        const auto dispatch = [&](CommandSource source, bool mcpLuaAllowed, bool confirmed, bool dryRun,
+                                  bool fromLocalCommandLine = false) {
             CommandContext ctx = fx.Ctx;
             ctx.Source = source;
+            ctx.FromLocalCommandLine = fromLocalCommandLine;
             ctx.McpLuaAllowed = mcpLuaAllowed;
             ctx.ConfirmedDestructive = confirmed;
             ctx.DryRun = dryRun;
@@ -517,28 +519,39 @@ TEST_CASE("builtins — the debug Lua commands are refused over MCP unless mcpAl
         const CommandResult unconfirmed = dispatch(CommandSource::Mcp, true, false, false);
         REQUIRE_FALSE(unconfirmed.Ok);
         CHECK(unconfirmed.Error.Code == ErrorCode::ConfirmRequired); // the setting does not replace the confirmation
-        CHECK(reachedHandler(dispatch(CommandSource::Mcp, true, true, false)));
+        // With the setting on and a confirmation: still not for an MCP client or a script, only for the instance the
+        // user's own command line started.
+        const CommandResult client = dispatch(CommandSource::Mcp, true, true, false);
+        REQUIRE_FALSE(client.Ok);
+        CHECK(client.Error.Code == ErrorCode::Forbidden);
+        const CommandResult script = dispatch(CommandSource::Lua, true, true, false);
+        REQUIRE_FALSE(script.Ok);
+        CHECK(script.Error.Code == ErrorCode::Forbidden);
+        CHECK(reachedHandler(dispatch(CommandSource::Mcp, true, true, false, /*fromLocalCommandLine=*/true)));
+        const CommandResult spawnedSettingOff = dispatch(CommandSource::Mcp, false, true, false, true);
+        REQUIRE_FALSE(spawnedSettingOff.Ok);
+        CHECK(spawnedSettingOff.Error.Message.find("mcpAllowLuaExecution") != std::string::npos);
 
-        for (const CommandSource source : {CommandSource::Cli, CommandSource::Palette, CommandSource::Lua,
-                                           CommandSource::Unreal, CommandSource::Internal}) {
+        for (const CommandSource source :
+             {CommandSource::Cli, CommandSource::Palette, CommandSource::Unreal, CommandSource::Internal}) {
             CAPTURE(smatchet::cmd::CommandSourceString(source));
             CHECK(reachedHandler(dispatch(source, false, true, false)));
         }
     }
 }
 
-TEST_CASE("builtins — the MCP Lua gate covers every command that takes code, and script approval") {
+TEST_CASE("builtins — only the debug Lua commands evaluate Lua from their arguments") {
     BuiltinsFixture fx;
     std::vector<std::string> names;
     for (const Command& c : fx.Reg.All()) {
         const bool takesCode = std::any_of(c.Params.begin(), c.Params.end(),
                                            [](const ParamSpec& p) { return p.Name == "code" || p.Name == "lua"; });
         CAPTURE(c.Name);
-        CHECK(c.GatedByMcpLua == (takesCode || c.Name == "lua.approve-script")); // new code-taking commands must set it
-        if (c.GatedByMcpLua) {
+        CHECK(c.EvaluatesLua == takesCode); // a new command that takes code must set the flag too
+        if (c.EvaluatesLua) {
             names.push_back(c.Name);
         }
     }
     std::sort(names.begin(), names.end());
-    CHECK(names == std::vector<std::string>{"debug.lua_eval", "debug.lua_log_test", "lua.approve-script"});
+    CHECK(names == std::vector<std::string>{"debug.lua_eval", "debug.lua_log_test"});
 }

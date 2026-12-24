@@ -182,9 +182,11 @@ void RegisterAutomationListGlobalsCommand(CommandRegistry& reg, IAppAutomation& 
 // Shared builder for the two consent commands that take one required "script" arg and forward it
 // to a bool(IAppAutomation&, script, &err) action — collapses the approve/revoke boilerplate into
 // one skeleton (DRY) and returns the resultKey (e.g. "approved") on success.
+// `localUserOnly`: approving a script is the user's consent to run it with the app's bindings, so an
+// MCP client or a script must not be able to give that consent for them. Revoking only narrows.
 void RegisterLuaScriptConsentCommand(CommandRegistry& reg, IAppAutomation& app, const char* name, const char* desc,
                                      const char* paramDesc, const char* resultKey,
-                                     VoidResult (IAppAutomation::*action)(const std::string&), bool gatedByMcpLua) {
+                                     VoidResult (IAppAutomation::*action)(const std::string&), bool localUserOnly) {
     Command c = MakeCommand(name, desc, [&app, action, resultKey](const nlohmann::json& args, const CommandContext&) {
         const std::string script = args.value("script", std::string());
         if (script.empty()) {
@@ -198,7 +200,7 @@ void RegisterLuaScriptConsentCommand(CommandRegistry& reg, IAppAutomation& app, 
     });
     c.Idempotent = false;
     c.AsyncSafe = true;
-    c.GatedByMcpLua = gatedByMcpLua;
+    c.LocalUserOnly = localUserOnly;
     c.Params = {PString("script", paramDesc, true)};
     reg.Register(std::move(c));
 }
@@ -231,11 +233,11 @@ void RegisterAutomationCommands(CommandRegistry& reg, IAppAutomation& app, IMain
         "the script first — approval lets it drive the app's high-privilege Lua bindings. A later content "
         "change re-blocks it until re-approved.",
         "Scripts/*.lua basename to approve (e.g. 'SmatchetHooks.lua')", "approved", &IAppAutomation::ApproveLuaScript,
-        /*gatedByMcpLua=*/true);
+        /*localUserOnly=*/true);
     RegisterLuaScriptConsentCommand(reg, app, "lua.revoke-script",
                                     "Revoke a Scripts/*.lua approval so the consent gate blocks it again on next run.",
                                     "Scripts/*.lua basename to revoke", "revoked", &IAppAutomation::RevokeLuaScript,
-                                    /*gatedByMcpLua=*/false); // takes trust away: open to every source
+                                    /*localUserOnly=*/false);
     RegisterLuaListApprovalsCommand(reg, app);
 }
 

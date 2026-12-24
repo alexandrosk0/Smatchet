@@ -11,6 +11,7 @@
 #pragma once
 
 #include "AttachmentStagingPure.h"
+#include "StagedCopyLeases.h"
 #include "Tracker/IssueDraft.h"
 
 #include <cstdint>
@@ -38,6 +39,9 @@ struct AttachmentChipStrip {
     std::vector<std::uint64_t> Orphaned;
     /// Chip label by staged id (or by path for a file with none), built once.
     std::map<std::string, std::string> Labels;
+    /// After a failed create: keeps the draft's staged copies from being deleted by the replay of another row that
+    /// shares them (IssueCreateResult::StagedLease). Ends for one file with its chip, and for all with the strip.
+    staging::StagedCopyLeases::Lease Hold;
 };
 
 /// Starts copying `paths` into the store: one preparing chip until the copies land. `StageOrigin::Picker` only from
