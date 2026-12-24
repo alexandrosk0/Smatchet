@@ -27,7 +27,7 @@ fi
 
 PROMPT="${1:-Hello from Smatchet.}"
 echo "Running ai.send-once against Anthropic with prompt: $PROMPT"
-ui_test_capture "${UI_TEST_TIMEOUT:-240}" "$EXE" cmd ai.send-once --spawn --provider=anthropic --prompt="$PROMPT"
+ui_test_capture_or_fail "${UI_TEST_TIMEOUT:-240}" "$EXE" cmd ai.send-once --spawn --provider=anthropic --prompt="$PROMPT" || exit 1
 OUT="$UI_TEST_OUTPUT"
 
 echo "$OUT"

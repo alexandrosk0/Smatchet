@@ -25,7 +25,7 @@ if [ ! -x "$EXE" ]; then
 fi
 
 echo "Running ai.probe against Anthropic (via --spawn)..."
-ui_test_capture "${UI_TEST_TIMEOUT:-240}" "$EXE" cmd ai.probe --spawn --provider=anthropic
+ui_test_capture_or_fail "${UI_TEST_TIMEOUT:-240}" "$EXE" cmd ai.probe --spawn --provider=anthropic || exit 1
 OUT="$UI_TEST_OUTPUT"
 
 # Pretty-print and decide.

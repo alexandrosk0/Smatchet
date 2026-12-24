@@ -522,23 +522,6 @@ EOF
     grep -qx TIMED_OUT "$FIX/out"
 }
 
-@test "UI_TEST_STDERR_FILE keeps stderr out of UI_TEST_OUTPUT" {
-    cat > "$FIX/drv.sh" <<'EOF'
-. "$LIB"
-echo stale > "$FIX/err"
-UI_TEST_STDERR_FILE="$FIX/err" ui_test_capture 30 bash -c 'echo to-out; echo to-err >&2'
-echo "OUT=[$UI_TEST_OUTPUT]"
-echo "ERR=[$(cat "$FIX/err")]"
-ui_test_capture 30 bash -c 'echo to-out; echo to-err >&2'
-echo "MERGED=[${UI_TEST_OUTPUT//$'\n'/,}]"
-EOF
-    _run_bounded 30 "$FIX/out" bash "$FIX/drv.sh"
-    cat "$FIX/out"
-    grep -qx 'OUT=\[to-out\]' "$FIX/out"
-    grep -qx 'ERR=\[to-err\]' "$FIX/out"
-    grep -qx 'MERGED=\[to-out,to-err\]' "$FIX/out"
-}
-
 # A native Windows exe started from MSYS bash drops the append mode of an inherited handle, so two
 # separate opens of one file give stdout and stderr their own offsets and each overwrites the other.
 # The stub clears O_APPEND to do the same here.
@@ -1081,8 +1064,30 @@ STUB
     done
 }
 
+@test "the scripts that judge a run by its ok:true envelope FAIL one that was killed after printing it" {
+    PYTHON="$(_py)" || skip "no working python"
+    export PYTHON
+    cd "$REPO_ROOT"
+    local d rc
+    # 124 is what `timeout` reports for a kill.
+    printf '#!/usr/bin/env bash\necho '"'"'{"ok": true, "data": {}}'"'"'\nexit 124\n' > "$FIX/late"
+    printf '#!/usr/bin/env bash\necho '"'"'{"ok": true, "data": {}}'"'"'\n' > "$FIX/fine"
+    chmod +x "$FIX/late" "$FIX/fine"
+    for d in test-spawn-mcp-default-auth.sh local/manual-ai-anthropic-probe.sh local/manual-ai-anthropic-send.sh \
+        local/manual-ai-lmstudio-send.sh; do
+        echo "== $d"
+        rc=0; SMATCHET_EXE="$FIX/late" bash "scripts/dev/$d" > "$FIX/out" 2>&1 < /dev/null || rc=$?
+        cat "$FIX/out"
+        [ "$rc" -eq 1 ]
+        grep -q 'FAIL' "$FIX/out"
+        rc=0; SMATCHET_EXE="$FIX/fine" bash "scripts/dev/$d" > "$FIX/out" 2>&1 < /dev/null || rc=$?
+        cat "$FIX/out"
+        [ "$rc" -eq 0 ]
+    done
+}
+
 @test "capture: the combined mode shares one handle (2>&1), never opens its file twice" {
-    # Two opens of one file overwrite each other in a native Windows child; Linux hides it, so pin the text.
+    # Two opens of one file overwrite each other in a native Windows child. The behaviour is tested above; this pins the text.
     local body
     body="$(sed -n '/^ui_test_capture()/,/^}/p' "$LIB")"
     [[ "$body" == *'>"$out_file" 2>&1 </dev/null'* ]]

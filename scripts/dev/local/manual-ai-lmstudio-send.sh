@@ -35,7 +35,7 @@ fi
 PROMPT="${1:-Hello from Smatchet via LM Studio.}"
 echo "Running ai.send-once against OllamaOpenAiCompat with prompt: $PROMPT"
 echo "(Make sure your local OpenAI-compatible server is running, e.g. LM Studio on http://localhost:1234/v1)"
-ui_test_capture "${UI_TEST_TIMEOUT:-240}" "$EXE" cmd ai.send-once --spawn --provider=ollama-openai --prompt="$PROMPT"
+ui_test_capture_or_fail "${UI_TEST_TIMEOUT:-240}" "$EXE" cmd ai.send-once --spawn --provider=ollama-openai --prompt="$PROMPT" || exit 1
 OUT="$UI_TEST_OUTPUT"
 
 echo "$OUT"

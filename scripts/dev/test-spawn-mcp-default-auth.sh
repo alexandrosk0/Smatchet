@@ -63,6 +63,10 @@ run_spawn_phase() {
     ui_test_capture "${UI_TEST_TIMEOUT:-120}" "$EXE" cmd app.version --spawn --yes
     raw="$UI_TEST_OUTPUT"
     echo "$raw" | tail -25
+    if ui_test_timed_out; then
+        echo "FAIL ($label): --spawn was killed at its timeout, whatever it printed before." >&2
+        return 1
+    fi
 
     json_line="$(echo "$raw" | grep -oE '\{.*\}' | tail -1 || true)"
     if [ -z "$json_line" ]; then

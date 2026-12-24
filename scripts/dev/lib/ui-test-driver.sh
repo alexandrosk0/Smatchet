@@ -253,6 +253,18 @@ ui_test_capture() {
     return 0
 }
 
+ui_test_capture_or_fail() {
+    ui_test_capture "$@"
+    ui_test_timed_out || return 0
+    printf '%s\n' "$UI_TEST_OUTPUT" | tail -40
+    # The caller's own replay of the stderr file is skipped by its `|| exit`; the [spawn] lines
+    # there name the child's log.
+    if [ -n "${UI_TEST_STDERR_FILE:-}" ]; then tail -n 50 "$UI_TEST_STDERR_FILE" >&2 || true; fi
+    echo "FAIL: the run exceeded its ${1}s hard timeout (hung spawn?) and was killed." >&2
+    echo "Passed: 0  Failed: 1"
+    return 1
+}
+
 ui_test_probe() {
     local secs="$1" needle="$2" why=""
     shift 2
@@ -291,18 +303,6 @@ ui_test_reap_lingering() {
 }
 
 ui_test_timed_out() { [ "${UI_TEST_RC:-0}" -eq 124 ] || [ "${UI_TEST_RC:-0}" -eq 137 ]; }
-
-ui_test_capture_or_fail() {
-    ui_test_capture "$@"
-    ui_test_timed_out || return 0
-    printf '%s\n' "$UI_TEST_OUTPUT" | tail -40
-    # The caller's own replay of the stderr file is skipped by its `|| exit`; the [spawn] lines
-    # there name the child's log.
-    if [ -n "${UI_TEST_STDERR_FILE:-}" ]; then tail -n 50 "$UI_TEST_STDERR_FILE" >&2 || true; fi
-    echo "FAIL: the run exceeded its ${1}s hard timeout (hung spawn?) and was killed." >&2
-    echo "Passed: 0  Failed: 1"
-    return 1
-}
 
 ui_test_require_int() {
     local name="$1" value="${2-}" ok=1
