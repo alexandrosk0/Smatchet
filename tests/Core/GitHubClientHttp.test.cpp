@@ -8,10 +8,12 @@
 // real config file.
 // Characterization tests — they pin CURRENT behaviour of the shipped shell.
 
+#include "FieldEditPipelineService.h"
 #include "GitHubClient.h"
 #include "HttpRequestCapture.h"
 #include "JiraCatalogHttpFixture.h"
 #include "TestEnvGuard.h"
+#include "TrackerQuerySuggestCommon.h"
 
 #include <doctest/doctest.h>
 
@@ -92,10 +94,68 @@ TEST_CASE("GitHub probe — /rate_limit status → reachability-kind classificat
     }
     SUBCASE("404 is a base-URL config error, not TransportDown") {
         fx.ScriptStatus("/rate_limit", 404);
+        fx.ScriptStatus("/user", 404);
         const TrackerReachabilityProbeResult r = client.ProbeReachability(cfg);
         CHECK(r.Kind == TrackerReachabilityProbeKind::ReachableAuthOrConfigError);
         CHECK(r.Diagnostic.find("check Base URL") != std::string::npos);
     }
+    SUBCASE("429 says rate limited, not a wrong Base URL") {
+        fx.ScriptStatus("/rate_limit", 429);
+        const TrackerReachabilityProbeResult r = client.ProbeReachability(cfg);
+        CHECK(r.Kind == TrackerReachabilityProbeKind::ServiceUnavailable);
+        CHECK(r.Diagnostic.find("rate limited") != std::string::npos);
+        CHECK(r.Diagnostic.find("Base URL") == std::string::npos);
+        CHECK(fx.RequestCount("/user") == 0);
+    }
+}
+
+TEST_CASE("GitHub probe — an Enterprise Server with rate limits off is judged by /user (#3316)") {
+    JiraCatalogHttpFixture fx;
+    GitHubClient client("http://bogus.invalid", "ctor-pat");
+    const TrackerConfig cfg = GitHubConfig(fx);
+    fx.ScriptRaw("/rate_limit", 404, R"({"message":"Rate limiting is not enabled."})", "application/json");
+
+    SUBCASE("a valid token connects") {
+        fx.ScriptJson("/user", nlohmann::json{{"login", "octocat"}});
+        const TrackerReachabilityProbeResult r = client.ProbeReachability(cfg);
+        CHECK(r.Kind == TrackerReachabilityProbeKind::AuthenticatedReachable);
+    }
+    SUBCASE("an expired token is an auth error") {
+        fx.ScriptStatus("/user", 401);
+        const TrackerReachabilityProbeResult r = client.ProbeReachability(cfg);
+        CHECK(r.Kind == TrackerReachabilityProbeKind::ReachableAuthOrConfigError);
+        CHECK(r.Diagnostic.find("invalid or expired PAT") != std::string::npos);
+    }
+    SUBCASE("a 200 page that is not GitHub's stays a Base URL error") {
+        fx.ScriptRaw("/user", 200, "<html>login</html>", "text/html");
+        const TrackerReachabilityProbeResult r = client.ProbeReachability(cfg);
+        CHECK(r.Kind == TrackerReachabilityProbeKind::ReachableAuthOrConfigError);
+        CHECK(r.Diagnostic.find("check Base URL") != std::string::npos);
+    }
+    CHECK(fx.RequestCount("/user") == 1);
+}
+
+TEST_CASE("GitHub catalog — every built-in field an issue lets you edit can wait in the offline queue (#3299)") {
+    GitHubClient client("http://bogus.invalid", "pat");
+    TrackerConfig cfg; // no board configured, so neither call goes to the network
+    cfg.TrackerType = "github";
+    cfg.GitHubPat = "pat";
+    const auto catalog = client.FetchFieldCatalog(cfg, "o/r");
+    REQUIRE(catalog);
+    const auto editMeta = client.FetchIssueEditMeta(cfg, "o/r#7");
+    REQUIRE(editMeta);
+
+    int editable = 0;
+    for (const TrackerField& field : catalog.value().Fields) {
+        CAPTURE(field.Id);
+        const auto it = editMeta.value().find(field.Id);
+        const bool canEdit = it != editMeta.value().end() && it->second;
+        CHECK(FieldEditPipelineService::FieldEditSupportsOfflineQueue(field) == canEdit);
+        editable += canEdit ? 1 : 0;
+        // GitHub has no user search and no membersOf(), so the query box must not offer them.
+        CHECK_FALSE(tracker_query_suggest::IsQueryUserField(field));
+    }
+    CHECK(editable == 6);
 }
 
 TEST_CASE("GitHub comment post — wire shape and error taxonomy") {

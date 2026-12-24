@@ -9,6 +9,7 @@
 #include "GitHubIssueSearch.h"
 #include "GitHubIssueSearchMapping.h"
 #include "GitHubMutationPure.h"
+#include "GitHubNativeFieldFamilyPure.h"
 #include "GitHubProjectsV2.h"
 #include "GitHubQueryFromJql.h"
 #include "IssueDraft.h"
@@ -190,86 +191,113 @@ GitHubClient::FetchProjectV2ValuesForSync(const smatchet::github::GitHubRequestA
 
 std::string GitHubClient::GetTrackerType() const { return "github"; }
 
+namespace {
+
+TrackerReachabilityProbeResult ProbeResult(TrackerReachabilityProbeKind kind, std::string diagnostic) {
+    TrackerReachabilityProbeResult out;
+    out.Kind = kind;
+    out.Diagnostic = std::move(diagnostic);
+    return out;
+}
+
+// "HTTP 200", with the core quota when the /rate_limit body carries one. The quota is a nicety: a body that
+// does not parse still means the token was accepted.
+std::string DescribeRateLimitAnswer(const std::string& body) {
+    std::ostringstream oss;
+    oss << "HTTP 200";
+    try {
+        // Bounded parse — the try can't catch a depth-bomb's destructor-time SIGSEGV
+        // (audit: unbounded-recursion-DoS). Discarded on failure → the guards below skip.
+        const nlohmann::json j = smatchet::json_safe::ParseBoundedOrDiscarded(body);
+        if (j.contains("resources") && j["resources"].contains("core")) {
+            const auto& core = j["resources"]["core"];
+            const int limit = ParseJsonIntFieldLoose(core, "limit");
+            const int remaining = ParseJsonIntFieldLoose(core, "remaining");
+            oss << " (core " << remaining << "/" << limit << ")";
+        }
+    } catch (const std::exception&) {
+        // Body wasn't JSON or didn't carry the expected shape — banner still passes.
+    }
+    return oss.str();
+}
+
+// True when `body` is GitHub's answer to GET /user, not a page some other server sends with status 200.
+bool IsGitHubUserAnswer(const std::string& body) {
+    const nlohmann::json j = smatchet::json_safe::ParseBoundedOrDiscarded(body);
+    if (!j.is_object()) {
+        return false;
+    }
+    const auto login = j.find("login");
+    return login != j.end() && login->is_string();
+}
+
+TrackerReachabilityProbeResult ProbeBaseUrlError(long status) {
+    return ProbeResult(TrackerReachabilityProbeKind::ReachableAuthOrConfigError,
+                       "HTTP " + std::to_string(status) +
+                           " (check Base URL — expected https://api.github.com or https://<enterprise>/api/v3)");
+}
+
+// Classify a probe answer other than 200.
+TrackerReachabilityProbeResult ClassifyProbeFailure(const cpr::Response& resp) {
+    const long sc = resp.status_code;
+    // A bad PAT answers 401; a missing scope or a secondary rate limit answers 403. Both mean "you reached us
+    // but auth is off", with the same connectivity banner shape.
+    if (sc == 401) {
+        return ProbeResult(TrackerReachabilityProbeKind::ReachableAuthOrConfigError,
+                           "HTTP 401 (invalid or expired PAT)");
+    }
+    if (sc == 403) {
+        return ProbeResult(TrackerReachabilityProbeKind::ReachableAuthOrConfigError,
+                           "HTTP 403 (PAT missing scope, or secondary rate-limit)");
+    }
+    if (sc == 429) {
+        return ProbeResult(TrackerReachabilityProbeKind::ServiceUnavailable, "HTTP 429 (rate limited, retrying later)");
+    }
+    if (sc >= 500 && sc < 600) {
+        return ProbeResult(TrackerReachabilityProbeKind::ServiceUnavailable, "HTTP " + std::to_string(sc));
+    }
+    if (sc > 0 && sc < 500) {
+        return ProbeBaseUrlError(sc); // 404 / 4xx that aren't auth — typically a malformed Base URL.
+    }
+    return ProbeResult(TrackerReachabilityProbeKind::TransportDown,
+                       resp.error.message.empty() ? std::string("Unknown network error") : resp.error.message);
+}
+
+} // namespace
+
 TrackerReachabilityProbeResult GitHubClient::ProbeReachability(const TrackerConfig& cfg) {
-    // GET /rate_limit — cheap, always available even on free PATs, returns auth
-    // status + remaining quota. Maps HTTP codes to TrackerReachabilityProbeKind
-    // the same shape JiraClient::ProbeReachability uses so the connectivity
+    // GET /rate_limit — cheap, costs no quota, returns auth status + remaining quota. Maps HTTP codes to
+    // TrackerReachabilityProbeKind the same shape JiraClient::ProbeReachability uses so the connectivity
     // banner doesn't care which backend is active.
     // Issue #979 — resolve from the caller's live cfg so a PAT entered after this
     // client was constructed makes the very next probe succeed.
     const smatchet::github::GitHubRequestAuth auth = ResolveAuth(&cfg);
-    TrackerReachabilityProbeResult out;
     if (auth.Pat.empty()) {
-        out.Kind = TrackerReachabilityProbeKind::ReachableAuthOrConfigError;
-        out.Diagnostic = kPatMissingError;
-        return out;
+        return ProbeResult(TrackerReachabilityProbeKind::ReachableAuthOrConfigError, kPatMissingError);
     }
 
-    const std::string url = auth.BaseUrl + "/rate_limit";
     const cpr::Header headers = BuildGitHubHeaders(auth.Pat);
-    const cpr::Response resp =
-        TrackerGetLogged("GitHubClient", url, headers, TrackerProbeConnectTimeoutMs(), TrackerProbeOverallTimeoutMs());
-
-    const long sc = resp.status_code;
-    if (sc == 200) {
-        out.Kind = TrackerReachabilityProbeKind::AuthenticatedReachable;
-        // Extract core rate-limit numbers if the body parses; non-fatal on parse failure.
-        std::ostringstream oss;
-        oss << "HTTP 200";
-        try {
-            // Bounded parse — the try can't catch a depth-bomb's destructor-time SIGSEGV
-            // (audit: unbounded-recursion-DoS). Discarded on failure → the guards below skip.
-            const nlohmann::json j = smatchet::json_safe::ParseBoundedOrDiscarded(resp.text);
-            if (j.contains("resources") && j["resources"].contains("core")) {
-                const auto& core = j["resources"]["core"];
-                const int limit = ParseJsonIntFieldLoose(core, "limit");
-                const int remaining = ParseJsonIntFieldLoose(core, "remaining");
-                oss << " (core " << remaining << "/" << limit << ")";
-            }
-        } catch (const std::exception&) {
-            // Body wasn't JSON or didn't carry the expected shape — banner still passes.
-        }
-        out.Diagnostic = oss.str();
-        return out;
+    const auto get = [&auth, &headers](const char* path) {
+        return TrackerGetLogged("GitHubClient", auth.BaseUrl + path, headers, TrackerProbeConnectTimeoutMs(),
+                                TrackerProbeOverallTimeoutMs());
+    };
+    const cpr::Response quota = get("/rate_limit");
+    if (quota.status_code == 200) {
+        return ProbeResult(TrackerReachabilityProbeKind::AuthenticatedReachable, DescribeRateLimitAnswer(quota.text));
     }
-
-    if (sc == 401 || sc == 403) {
-        // 401 = bad PAT. 403 = scope-missing OR secondary rate-limit. Both are
-        // "you reached us but auth is off"; the connectivity banner shape is
-        // the same.
-        out.Kind = TrackerReachabilityProbeKind::ReachableAuthOrConfigError;
-        std::ostringstream oss;
-        oss << "HTTP " << sc;
-        if (sc == 401) {
-            oss << " (invalid or expired PAT)";
-        } else {
-            oss << " (PAT missing scope, or secondary rate-limit)";
-        }
-        out.Diagnostic = oss.str();
-        return out;
+    if (quota.status_code != 404) {
+        return ClassifyProbeFailure(quota);
     }
-
-    if (sc >= 500 && sc < 600) {
-        out.Kind = TrackerReachabilityProbeKind::ServiceUnavailable;
-        std::ostringstream oss;
-        oss << "HTTP " << sc;
-        out.Diagnostic = oss.str();
-        return out;
+    // A GitHub Enterprise Server with rate limits off (its default) answers /rate_limit with 404 whatever the
+    // token, so a wrong Base URL and a healthy server look the same here. /user tells them apart (#3316).
+    const cpr::Response user = get("/user");
+    if (user.status_code != 200) {
+        return ClassifyProbeFailure(user);
     }
-
-    if (sc > 0 && sc < 500) {
-        // 404 / 4xx that aren't auth — typically a malformed Base URL.
-        out.Kind = TrackerReachabilityProbeKind::ReachableAuthOrConfigError;
-        std::ostringstream oss;
-        oss << "HTTP " << sc << " (check Base URL — expected https://api.github.com or "
-            << "https://<enterprise>/api/v3)";
-        out.Diagnostic = oss.str();
-        return out;
+    if (!IsGitHubUserAnswer(user.text)) {
+        return ProbeBaseUrlError(quota.status_code);
     }
-
-    out.Kind = TrackerReachabilityProbeKind::TransportDown;
-    out.Diagnostic = resp.error.message.empty() ? std::string("Unknown network error") : resp.error.message;
-    return out;
+    return ProbeResult(TrackerReachabilityProbeKind::AuthenticatedReachable, "HTTP 200 (rate limits off)");
 }
 
 std::vector<CachedTicket> GitHubClient::FetchIssues(bool* outFullSyncCompleted, const TrackerConfig* configOverride,
@@ -410,7 +438,8 @@ Result<TrackerFieldCatalogResult, TrackerError> GitHubClient::FetchFieldCatalog(
         f.Id = id;
         f.Name = label;
         f.Type = type;
-        outCatalog.Fields.push_back(f);
+        f.Family = smatchet::github::NativeFieldFamily(f.Id);
+        outCatalog.Fields.push_back(std::move(f));
     };
     // Field IDs must match what GitHubIssueSearchMapping writes into
     // CachedTicket::fieldValues (summary/description/status/assignee/labels/
