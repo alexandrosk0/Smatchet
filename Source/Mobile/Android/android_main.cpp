@@ -14,6 +14,7 @@
 #include "SmatchetAndroidImeBridge.h"
 #include "SmatchetAndroidPlatform.h"
 #include "SmatchetAndroidSecretBridge.h"
+#include "SurfaceBringUpPure.h"
 
 #include "AppController.h"
 #include "Commands/Scenarios/IScenario.h"
@@ -588,7 +589,8 @@ void InitImGuiFirstTime(android_app* app, AndroidHostState& s) {
     SLOG("ImGui ready (density=%.2f fontScale=%.2f font=%.1fpx)", s.densityScale, s.fontScale, fontPx);
 }
 
-// item 12 (#1071): full GL-layer rebuild after an EGL_CONTEXT_LOST present failure. A GPU reset /
+// item 12 (#1071): full GL-layer rebuild after an EGL_CONTEXT_LOST present failure, or after a failed surface
+// bind to the kept context on INIT_WINDOW (#3142). Only with a live ImGui context. A GPU reset /
 // power-management event voids the EGLContext and every GL object it owned (ImGui's font texture +
 // shaders, the boot-panel program/VBO), so we shut the GL backend (its glDelete calls are harmless
 // no-ops on the lost context), drop the boot-panel's GL names WITHOUT glDelete (they're stale), tear
@@ -602,7 +604,7 @@ void InitImGuiFirstTime(android_app* app, AndroidHostState& s) {
 // APP_CMD_INIT_WINDOW does
 // a clean InitImGuiFirstTime rather than a half re-init.
 bool RecreateAfterContextLoss(android_app* app, AndroidHostState& s) {
-    SLOGE("EGL_CONTEXT_LOST on present — rebuilding GL context + surface (item 12)");
+    SLOGE("EGL context unusable — rebuilding GL context + surface (item 12)");
     const bool hadImgui = s.imguiReady;
     if (hadImgui) {
         ImGui_ImplOpenGL3_Shutdown();
@@ -619,7 +621,7 @@ bool RecreateAfterContextLoss(android_app* app, AndroidHostState& s) {
         return true;
     }
 
-    SLOGE("EGL_CONTEXT_LOST recovery deferred — no usable window/surface yet; full ImGui teardown");
+    SLOGE("EGL context recovery deferred — no usable window/surface yet; full ImGui teardown");
     if (hadImgui) {
         s.ime.Shutdown();
         ImGui_ImplAndroid_Shutdown();
@@ -842,20 +844,39 @@ void OnConfigChanged(android_app* app, AndroidHostState& s) {
     }
 }
 
+// The device side of smatchet::mobile::BringUpSurface.
+class SurfaceBringUpHost {
+  public:
+    SurfaceBringUpHost(android_app* app, AndroidHostState& s) : app_(app), s_(s) {}
+
+    bool HasContext() const { return s_.egl.HasContext(); }
+    bool CreateContext() { return s_.egl.CreateContext(); }
+    bool CreateSurface() { return s_.egl.CreateSurface(app_->window); }
+    bool ImGuiReady() const { return s_.imguiReady; }
+    bool RebuildWithImGui() { return RecreateAfterContextLoss(app_, s_); }
+    void DropContext() {
+        SLOGE("EGL context unusable before ImGui is up — rebuilding it");
+        s_.bootPanel.Invalidate();
+        s_.egl.Destroy();
+    }
+
+  private:
+    android_app* app_;
+    AndroidHostState& s_;
+};
+
 void OnAppCmd(android_app* app, int32_t cmd) {
     AndroidHostState& s = *static_cast<AndroidHostState*>(app->userData);
     switch (cmd) {
-    case APP_CMD_INIT_WINDOW:
+    case APP_CMD_INIT_WINDOW: {
         if (app->window == nullptr) {
             break;
         }
         // item 7 (#1053): bring up the EGL context + surface even when Core failed to boot, so the
         // raw-GL boot/error panel can render. ImGui is initialised only once Core is up; on a
         // boot failure hasSurface still flips true and the main loop paints the panel instead.
-        if (!s.egl.HasContext()) {
-            s.egl.CreateContext();
-        }
-        if (s.egl.HasContext() && s.egl.CreateSurface(app->window)) {
+        SurfaceBringUpHost bringUpHost(app, s);
+        if (smatchet::mobile::BringUpSurface(bringUpHost)) {
             s.hasSurface = true;
             s.bootPanelDrawn = false; // repaint the panel once on a freshly (re)created surface
             if (s.coreBooted) {
@@ -869,6 +890,7 @@ void OnAppCmd(android_app* app, int32_t cmd) {
             }
         }
         break;
+    }
     case APP_CMD_TERM_WINDOW:
         s.hasSurface = false;
         s.egl.DestroySurface(); // keep context + GL objects + ImGui ctx alive
