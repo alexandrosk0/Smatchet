@@ -268,6 +268,25 @@ TEST_CASE("PendingActionQueueService replay sends a queued comment once, marking
     CHECK(rig.Tracker().AddCommentCalls().size() == 1);
 }
 
+TEST_CASE("PendingActionQueueService replay (#2871): a tracker switch during the tick never sends the old tracker's "
+          "comment to the new one") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    rig.QueueComment("for the old tracker", PendingActionState::kPending);
+    rig.svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    rig.svc.RequestSnapshotRefresh();
+
+    const std::shared_ptr<smatchet_tests::FakeTrackerClient> oldTracker = rig.deps.BackendImpl;
+    const std::shared_ptr<smatchet_tests::FakeTrackerClient> newTracker =
+        std::make_shared<smatchet_tests::FakeTrackerClient>();
+    newTracker->EnableCollaboration(true);
+    rig.deps.OnBackendKeyRead = [&rig, newTracker]() { rig.deps.BackendImpl = newTracker; };
+    rig.svc.Tick();
+
+    CHECK(oldTracker->AddCommentCalls().size() == 1u);
+    CHECK(newTracker->AddCommentCalls().empty());
+}
+
 TEST_CASE("PendingActionQueueService replay retires an ambiguous comment already on the tracker, with no POST") {
     OfflineQueueTestEnvGuard env;
     Rig rig;

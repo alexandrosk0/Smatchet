@@ -156,6 +156,11 @@ std::string ResolvePaneCacheKey(const TrackerConfig& cfg, const std::string& pan
     return TrackerCacheBackendKey(paneCfg);
 }
 
+bool ConfigNamesCacheKeySite(const TrackerConfig& cfg, const std::string& key) {
+    const std::string kind = CacheBackendKeyKind(key);
+    return key == kind || ResolvePaneCacheKey(cfg, kind) == key;
+}
+
 std::vector<std::string> ConfiguredCacheBackendKeys(const TrackerConfig& cfg,
                                                     const std::vector<std::string>& paneKeys) {
     std::vector<std::string> keys;
