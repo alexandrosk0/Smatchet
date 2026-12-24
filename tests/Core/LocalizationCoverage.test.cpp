@@ -149,7 +149,7 @@ TEST_CASE("Localization coverage: every Preferences setting has a French label")
     const std::set<std::string> same = {"Mode", "URL"};
     std::size_t count = 0;
     const SmatchetPrefsSchema::PrefsSettingDesc* settings = SmatchetPrefsSchema::Settings(count);
-    REQUIRE(count > 100);
+    REQUIRE(count > 50); // the table is not empty; a build without AI, MCP and Whisper has about 100 rows
     for (std::size_t i = 0; i < count; ++i) {
         const std::string label = settings[i].LabelEn;
         const std::string english = label.substr(0, label.find("##"));
