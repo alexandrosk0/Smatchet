@@ -26,6 +26,13 @@ bool IsThrottled403(const cpr::Response& response) {
     return response.status_code == 403 && RetryAfterSecondsFrom(response) >= 0;
 }
 
+// True when the tracker answered with a success or redirect status, but the transfer then failed (the connection
+// dropped or the time limit passed inside the body): what arrived is not the whole answer. A refusal (4xx / 5xx) keeps
+// its status, which says more than the lost rest of its body.
+bool IsCutOffResponse(const cpr::Response& response) {
+    return response.error.code != cpr::ErrorCode::OK && response.status_code > 0 && response.status_code < 400;
+}
+
 // True only when the request provably never left this machine: no response, and cpr failed while
 // resolving the host / proxy or establishing the connection. A timeout, a send / receive error or an
 // empty response can follow a request the tracker already applied, so they never count.
@@ -41,7 +48,21 @@ TrackerHttpResult ClassifyTrackerResponse(const cpr::Response& response) {
     TrackerHttpResult out;
     out.Response = response;
 
-    const int status = static_cast<int>(response.status_code);
+    // A transfer that failed after an interim answer (100 Continue, while a large body was going out) got no final
+    // answer at all.
+    if (response.error.code != cpr::ErrorCode::OK && response.status_code < 200) {
+        out.Response.status_code = 0;
+    }
+    const int status = static_cast<int>(out.Response.status_code);
+
+    // libcurl reports the status line it read together with the error that ended the transfer. The kept status is how
+    // a write tells that the tracker did answer (TrackerShouldRetryIdempotentWrite).
+    if (IsCutOffResponse(out.Response)) {
+        out.Error = TrackerErrorTransport(response.error.message.empty() ? "The connection was lost during the reply."
+                                                                         : response.error.message,
+                                          status);
+        return out;
+    }
 
     // Build the detail string preferring the upstream body, then cpr's error message, then a
     // generic "HTTP <code>" so callers always have something to log / show.
@@ -104,9 +125,14 @@ TrackerReachabilityProbeResult ClassifyReachabilityProbe(const cpr::Response& re
         out.Diagnostic = "HTTP " + std::to_string(classified.Status());
         break;
     case TrackerErrorKind::Transport:
-    default:
         out.Kind = TrackerReachabilityProbeKind::TransportDown;
         out.Diagnostic = response.error.message.empty() ? classified.Error.Detail : response.error.message;
+        break;
+    default:
+        // Any other answer, such as a redirect to a new address or a sign-in page (never followed), comes from a
+        // reachable host: the configured address is what needs attention.
+        out.Kind = TrackerReachabilityProbeKind::ReachableAuthOrConfigError;
+        out.Diagnostic = "HTTP " + std::to_string(classified.Status()) + " (Unexpected answer; check the address)";
         break;
     }
     return out;

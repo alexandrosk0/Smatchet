@@ -63,7 +63,8 @@ struct TrackerHttpResult {
 /// InvalidRequest, status<=0 = Transport). Exception: a 403 carrying a `Retry-After` header is
 /// a throttle, not an auth failure (GitHub secondary rate limits / abuse detection respond
 /// this way), so it classifies RateLimited — retryable, and an offline-queueable transient for
-/// the field-edit chain instead of a hard credential error. The detail string is the upstream
+/// the field-edit chain instead of a hard credential error. A reply cut off inside its body (a cpr error next to a
+/// 1xx - 3xx status) is Transport with that status, never Ok. The detail string is the upstream
 /// body if non-empty, otherwise the cpr error message, otherwise a generic "HTTP <code>" string.
 TrackerHttpResult ClassifyTrackerResponse(const cpr::Response& response);
 
@@ -81,7 +82,8 @@ std::string DescribeRejectedResponse(const std::string& what, const cpr::Respons
 /// backend's `ProbeReachability` so the HTTP-status → probe-kind matrix lives in one place:
 /// 2xx → AuthenticatedReachable, 401/403 → ReachableAuthOrConfigError, 404/429/other-4xx →
 /// ReachableAuthOrConfigError (the host answered — don't flip the banner to offline), 5xx →
-/// ServiceUnavailable, transport (status ≤ 0) → TransportDown.
+/// ServiceUnavailable, transport (status ≤ 0) → TransportDown, any other answer (a redirect) →
+/// ReachableAuthOrConfigError.
 TrackerReachabilityProbeResult ClassifyReachabilityProbe(const cpr::Response& response);
 
 /// Retry loop wrapping a request function. Invokes `requestFn` up to `maxAttempts` times,

@@ -51,15 +51,16 @@ TEST_CASE("JiraClient::ProbeReachability — 404 / 429 (reachable, non-transport
     CHECK(ProbeWithStatus(429) == TrackerReachabilityProbeKind::ReachableAuthOrConfigError);
 }
 
-TEST_CASE("JiraClient::ProbeReachability — a redirect counts as offline (#2962)") {
+TEST_CASE("JiraClient::ProbeReachability — a redirect is a reachable host with a wrong address (#2962)") {
     for (const int status : {301, 302, 307}) {
         JiraCatalogHttpFixture fx;
         fx.ScriptRaw("/rest/api/3/myself", status, "<html>moved</html>", "text/html", "GET",
                      {{"Location", "https://elsewhere.invalid/login"}});
         JiraClient client;
         const TrackerReachabilityProbeResult probe = client.ProbeReachability(fx.Config());
-        CHECK(probe.Kind == TrackerReachabilityProbeKind::TransportDown);
-        CHECK(probe.Diagnostic.find("<html>") != std::string::npos);
+        CHECK(probe.Kind == TrackerReachabilityProbeKind::ReachableAuthOrConfigError);
+        CHECK(probe.Diagnostic.find("HTTP " + std::to_string(status)) == 0);
+        CHECK(probe.Diagnostic.find("<html>") == std::string::npos);
     }
 }
 

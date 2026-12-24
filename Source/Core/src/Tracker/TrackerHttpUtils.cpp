@@ -156,6 +156,12 @@ static cpr::Response ExecuteTrackerGet(const char* clientName, const std::string
     NetworkUsageTracker::Instance().Record(HttpTrafficKind::Tracker, NetworkUsageTracker::kEstimatedGetUploadBytes,
                                            response);
     LogTrackerHttpResult(clientName, "GET", url, response);
+    // A reply cut off inside its body is no answer to a read: callers test the status only, so give them the status of
+    // a lost connection, never a 200 with half a document.
+    if (response.error.code != cpr::ErrorCode::OK && response.status_code < 400) {
+        response.status_code = 0;
+        response.text.clear();
+    }
     return response;
 }
 
@@ -252,7 +258,7 @@ cpr::Response TrackerPostLogged(const char* clientName, const std::string& url, 
 
 cpr::Response TrackerPutLogged(const char* clientName, const std::string& url, const cpr::Header& headers,
                                const std::string& body, const std::function<bool()>& cancelled) {
-    // PUT is idempotent — safe to retry on Transport / 429 / 5xx (wrapper's default predicate).
+    // PUT is idempotent — safe to retry on Transport / 429 / 5xx.
     const auto connectMs = static_cast<std::int32_t>(TrackerConnectTimeoutMs());
     const auto overallMs = static_cast<std::int32_t>(TrackerOverallTimeoutMs());
     TrackerHttpResult result = TrackerHttpRequestWithRetry(
@@ -266,7 +272,7 @@ cpr::Response TrackerPutLogged(const char* clientName, const std::string& url, c
             LogTrackerHttpResult(clientName, "PUT", url, response);
             return ClassifyTrackerResponse(response);
         },
-        TrackerHttpDefaultMaxAttempts(), cancelled);
+        TrackerHttpDefaultMaxAttempts(), cancelled, TrackerShouldRetryIdempotentWrite);
     return std::move(result.Response);
 }
 
@@ -289,7 +295,7 @@ cpr::Response TrackerDeleteLogged(const char* clientName, const std::string& url
             LogTrackerHttpResult(clientName, "DELETE", url, response);
             return ClassifyTrackerResponse(response);
         },
-        TrackerHttpDefaultMaxAttempts(), cancelled);
+        TrackerHttpDefaultMaxAttempts(), cancelled, TrackerShouldRetryIdempotentWrite);
     return std::move(result.Response);
 }
 
@@ -309,7 +315,7 @@ cpr::Response TrackerPatchLogged(const char* clientName, const std::string& url,
             LogTrackerHttpResult(clientName, "PATCH", url, response);
             return ClassifyTrackerResponse(response);
         },
-        TrackerHttpDefaultMaxAttempts(), cancelled);
+        TrackerHttpDefaultMaxAttempts(), cancelled, TrackerShouldRetryIdempotentWrite);
     return std::move(result.Response);
 }
 

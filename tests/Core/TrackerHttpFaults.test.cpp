@@ -115,26 +115,28 @@ TEST_CASE("TrackerGetJson keeps the kind of every failure") {
     }
 }
 
-TEST_CASE("A reply cut off inside its body counts as the whole answer (#2929)") {
+TEST_CASE("A reply cut off inside its body is a connection error, never a success (#2929)") {
     JiraCatalogHttpFixture fx;
     const TrackerConfig cfg = fx.Config();
 
-    SUBCASE("GET: not retried, and the caller sees half a body") {
+    SUBCASE("GET: retried, and the caller sees no status and no half body") {
         fx.ScriptCutOff("/doc", 200, "{\"n\": 1");
         const cpr::Response resp = TrackerGetLogged("test", Url(fx, "/doc"), BuildTrackerHeaders(cfg));
-        CHECK(resp.status_code == 200);
-        CHECK(resp.text == "{\"n\": 1");
-        CHECK(fx.RequestCount("/doc") == 1);
+        CHECK(resp.status_code == 0);
+        CHECK(resp.text.empty());
+        CHECK(fx.RequestCount("/doc") == TrackerHttpDefaultMaxAttempts());
 
         const auto json = TrackerGetJson("test", Url(fx, "/doc"), BuildTrackerHeaders(cfg), "thing fetch");
         REQUIRE_FALSE(json.has_value());
-        CHECK(json.error().Kind == TrackerErrorKind::Parse);
+        CHECK(json.error().Kind == TrackerErrorKind::Transport);
+        CHECK_FALSE(json.error().RequestNotSent);
     }
-    SUBCASE("a download is Ok") {
+    SUBCASE("a download is not Ok") {
         fx.ScriptCutOff("/file", 200, "half a file");
         const TrackerDownloadResult download =
             TrackerDownloadLogged("test", Url(fx, "/file"), BuildTrackerHeaders(cfg), 1024 * 1024, 10000);
-        CHECK(download.Http.IsOk());
+        CHECK_FALSE(download.Http.IsOk());
+        CHECK(download.Http.Error.Kind == TrackerErrorKind::Transport);
         CHECK_FALSE(download.SizeExceeded);
     }
     SUBCASE("a write landed, so it is not sent again") {
@@ -151,19 +153,20 @@ TEST_CASE("A reply cut off inside its body counts as the whole answer (#2929)") 
         CHECK(TrackerPostLogged("test", Url(fx, "/create"), BuildTrackerHeaders(cfg, true), "{}").status_code == 201);
         CHECK(fx.RequestCount("/create") == 1);
     }
-    SUBCASE("a connectivity probe reports the tracker as reachable") {
+    SUBCASE("a connectivity probe reports the connection as down") {
         cpr::Response reply;
         reply.status_code = 200;
         reply.error.code = cpr::ErrorCode::NETWORK_RECEIVE_ERROR;
-        CHECK(ClassifyReachabilityProbe(reply).Kind == TrackerReachabilityProbeKind::AuthenticatedReachable);
+        CHECK(ClassifyReachabilityProbe(reply).Kind == TrackerReachabilityProbeKind::TransportDown);
     }
-    SUBCASE("only an interim answer arrived: an unknown error") {
+    SUBCASE("only an interim answer arrived: no answer, so an idempotent write may be sent again") {
         cpr::Response reply;
         reply.status_code = 100;
         reply.error.code = cpr::ErrorCode::NETWORK_SEND_FAILURE;
         const TrackerHttpResult result = ClassifyTrackerResponse(reply);
-        CHECK(result.Error.Kind == TrackerErrorKind::Unknown);
-        CHECK(result.Response.status_code == 100);
+        CHECK(result.Error.Kind == TrackerErrorKind::Transport);
+        CHECK(result.Response.status_code == 0);
+        CHECK(TrackerShouldRetryIdempotentWrite(result.Error));
     }
     SUBCASE("a refusal keeps its own kind") {
         fx.ScriptCutOff("/secret", 401, "{");

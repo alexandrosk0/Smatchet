@@ -42,7 +42,8 @@ struct TrackerError {
     /// message. Safe to log; safe to show via toast.
     std::string Detail;
     /// HTTP status if applicable (0 for non-HTTP errors like Parse / Cancelled). Useful for
-    /// logging and for the connectivity classifier.
+    /// logging and for the connectivity classifier. A Transport error carries one only when the tracker's reply
+    /// was cut off after its status line.
     int HttpStatus = 0;
     /// True only when the request provably never left this machine: a DNS, proxy-resolution or
     /// connect failure, or a precondition that failed before the send. An operation timeout or a
@@ -169,6 +170,12 @@ inline std::string DescribeRejectedHttpStatus(const std::string& what, long stat
 /// A transport kind alone cannot distinguish DNS failure from a lost response.
 inline bool TrackerShouldRetryPost(TrackerErrorKind kind, bool requestNotSent) noexcept {
     return kind == TrackerErrorKind::Transport && requestNotSent;
+}
+
+/// Retry an idempotent write (PUT / PATCH / DELETE) on the retryable kinds, except when only the body of the tracker's
+/// own answer was lost (Transport with a status): the write landed, and a second DELETE would report "not found".
+inline bool TrackerShouldRetryIdempotentWrite(const TrackerError& error) noexcept {
+    return error.IsRetryable() && !(error.IsTransport() && error.HttpStatus > 0);
 }
 
 /// Convert a kind to a stable short string for logging. Not user-facing.
