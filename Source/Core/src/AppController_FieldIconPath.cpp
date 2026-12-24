@@ -11,6 +11,9 @@
 // clang-format on
 
 #include "ConfigManager.h"
+#include "FieldIconPathScope.h"
+#include "Logger.h"
+#include "LuaImagePathPolicyPure.h"
 #include "TunableLimits.h"
 #include "StringUtil.h"
 
@@ -21,44 +24,8 @@
 
 namespace {
 
-bool FieldIconHasCaseInsensitivePrefix(const std::string& value, const std::string& prefix) {
-
-    if (prefix.empty() || value.size() < prefix.size()) {
-
-        return false;
-    }
-
-    for (size_t i = 0; i < prefix.size(); ++i) {
-
-        unsigned char a = static_cast<unsigned char>(value[i]);
-
-        unsigned char b = static_cast<unsigned char>(prefix[i]);
-
-        if (a >= 'A' && a <= 'Z') {
-
-            a = static_cast<unsigned char>(a - 'A' + 'a');
-        }
-
-        if (b >= 'A' && b <= 'Z') {
-
-            b = static_cast<unsigned char>(b - 'A' + 'a');
-        }
-
-        if (a != b) {
-
-            return false;
-        }
-    }
-
-    if (value.size() == prefix.size()) {
-
-        return true;
-    }
-
-    const char next = value[prefix.size()];
-
-    return next == '/' || next == '\\';
-}
+using smatchet::field_icon::HasFolderPrefix;
+using smatchet::field_icon::IsLexicallyInside;
 
 // True when absStr is inside the Lua scripts directory or the runtime-asset directory.
 // Both roots are weakly-canonicalised before the case-insensitive prefix compare.
@@ -70,7 +37,7 @@ bool FieldIconPathIsAllowed(const std::string& absStr, const std::string& luaScr
 
         const fs::path scriptsRoot = fs::weakly_canonical(fs::path(luaScriptsDirectory), ec);
 
-        if (!ec && FieldIconHasCaseInsensitivePrefix(absStr, scriptsRoot.string())) {
+        if (!ec && HasFolderPrefix(absStr, scriptsRoot.string())) {
 
             return true;
         }
@@ -84,7 +51,7 @@ bool FieldIconPathIsAllowed(const std::string& absStr, const std::string& luaScr
 
         const fs::path baseRoot = fs::weakly_canonical(fs::path(base), ec);
 
-        if (!ec && FieldIconHasCaseInsensitivePrefix(absStr, baseRoot.string())) {
+        if (!ec && HasFolderPrefix(absStr, baseRoot.string())) {
 
             return true;
         }
@@ -92,6 +59,25 @@ bool FieldIconPathIsAllowed(const std::string& absStr, const std::string& luaScr
         ec.clear();
     }
 
+    return false;
+}
+
+// The same roots by text alone, each as configured and in its real form. Only the roots themselves are looked up on
+// the disk, never `path`.
+bool FieldIconPathIsAllowedByText(const ghc::filesystem::path& path, const std::string& luaScriptsDirectory) {
+    for (const std::string& root : {luaScriptsDirectory, ConfigManager::GetRuntimeAssetDirectory()}) {
+        if (root.empty()) {
+            continue;
+        }
+        if (IsLexicallyInside(path, root)) {
+            return true;
+        }
+        std::error_code ec;
+        const ghc::filesystem::path real = ghc::filesystem::weakly_canonical(ghc::filesystem::path(root), ec);
+        if (!ec && IsLexicallyInside(path, real.string())) {
+            return true;
+        }
+    }
     return false;
 }
 
@@ -128,8 +114,19 @@ std::string AppController::ResolveFieldIconAssetPath(const std::string& pathOrUr
 
     std::error_code ec;
 
-    auto isAllowedPath = [&](const fs::path& absPath) -> bool {
-        return FieldIconPathIsAllowed(absPath.string(), luaScriptsDirectory_);
+    // The real path of `path` when it lies in an allowed folder, else empty. The text is checked first, so that a path
+    // outside those folders (another computer on Windows) is never looked up.
+    auto resolveAllowed = [&](const fs::path& path) -> std::string {
+        if (!LuaImagePathPolicyPure::IsNetworkOrDevicePath(t.c_str()) &&
+            FieldIconPathIsAllowedByText(path, luaScriptsDirectory_)) {
+            const fs::path real = fs::weakly_canonical(path, ec);
+            if (!ec && FieldIconPathIsAllowed(real.string(), luaScriptsDirectory_)) {
+                return real.string();
+            }
+        }
+        // Once per path: the caller keeps the answer.
+        LOG_WARN("Image path refused, it is not in the app folder or the Scripts folder: %s", t.c_str());
+        return std::string();
     };
 
     fs::path inp(t);
@@ -143,19 +140,14 @@ std::string AppController::ResolveFieldIconAssetPath(const std::string& pathOrUr
 
         std::string rel = t;
 
-        if (rel.size() >= 7 && FieldIconHasCaseInsensitivePrefix(rel, "Scripts")) {
+        if (rel.size() >= 7 && HasFolderPrefix(rel, "Scripts")) {
 
             rel = rel.size() == 7 ? std::string() : rel.substr(8);
         }
 
         const fs::path combined = fs::path(luaScriptsDirectory_) / fs::path(rel);
 
-        const fs::path absRel = fs::weakly_canonical(combined, ec);
-
-        std::string out;
-        if (!ec && isAllowedPath(absRel)) {
-            out = absRel.string();
-        }
+        const std::string out = resolveAllowed(combined);
         if (fieldIconAssetPathCache_.size() >= pathCacheCap) {
             fieldIconAssetPathCache_.clear();
         }
@@ -163,12 +155,7 @@ std::string AppController::ResolveFieldIconAssetPath(const std::string& pathOrUr
         return out;
     }
 
-    const fs::path abs = fs::weakly_canonical(inp, ec);
-
-    std::string out;
-    if (!ec && isAllowedPath(abs)) {
-        out = abs.string();
-    }
+    const std::string out = resolveAllowed(inp);
     if (fieldIconAssetPathCache_.size() >= pathCacheCap) {
         fieldIconAssetPathCache_.clear();
     }

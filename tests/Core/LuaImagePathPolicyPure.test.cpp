@@ -4,6 +4,7 @@
 // drive an arbitrary outbound HTTP GET (SSRF / exfil / tracking pixel). Only non-http(s) local asset
 // paths are permitted. Header-only predicate; no production .cpp to link.
 
+#include "FieldIconPathScope.h"
 #include "LuaImagePathPolicyPure.h"
 
 #include <doctest/doctest.h>
@@ -38,4 +39,27 @@ TEST_CASE("imgui.image policy handles empty and null safely") {
     CHECK(LuaImagePathPolicyPure::IsAllowedLuaImagePath(nullptr));
     CHECK_FALSE(LuaImagePathPolicyPure::IsHttpUrl(nullptr));
     CHECK_FALSE(LuaImagePathPolicyPure::IsHttpUrl(""));
+}
+
+TEST_CASE("Lua imgui.image refuses paths on another computer and device paths") {
+    CHECK_FALSE(LuaImagePathPolicyPure::IsAllowedLuaImagePath("//attacker.example/s/x.png"));
+    CHECK_FALSE(LuaImagePathPolicyPure::IsAllowedLuaImagePath("\\\\attacker.example\\s\\x.png"));
+    CHECK_FALSE(LuaImagePathPolicyPure::IsAllowedLuaImagePath("/\\attacker.example/s/x.png"));
+    CHECK_FALSE(LuaImagePathPolicyPure::IsAllowedLuaImagePath("  \\/attacker.example/s/x.png"));
+    CHECK_FALSE(LuaImagePathPolicyPure::IsAllowedLuaImagePath("\\\\?\\UNC\\attacker.example\\s\\x.png"));
+    CHECK_FALSE(LuaImagePathPolicyPure::IsAllowedLuaImagePath("\\\\.\\pipe\\x"));
+    CHECK(LuaImagePathPolicyPure::IsAllowedLuaImagePath("/"));
+    CHECK(LuaImagePathPolicyPure::IsAllowedLuaImagePath("Scripts//icon.png"));
+}
+
+TEST_CASE("An icon path is inside a folder by its text alone") {
+    using smatchet::field_icon::IsLexicallyInside;
+    const std::string root = "/opt/app/Scripts/";
+    CHECK(IsLexicallyInside("/opt/app/Scripts/icon.png", root));
+    CHECK(IsLexicallyInside("/opt/app/Scripts", root));
+    CHECK(IsLexicallyInside("/opt/app/other/../Scripts/a/./icon.png", root));
+    CHECK_FALSE(IsLexicallyInside("/opt/app/Scripts/../secret.png", root));
+    CHECK_FALSE(IsLexicallyInside("/opt/app/Scripts2/icon.png", root));
+    CHECK_FALSE(IsLexicallyInside("//attacker.example/s/x.png", root));
+    CHECK_FALSE(IsLexicallyInside("/opt/app/Scripts/icon.png", ""));
 }

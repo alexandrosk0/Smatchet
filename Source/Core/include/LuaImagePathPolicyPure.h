@@ -10,6 +10,9 @@
 // Internal field-icon-map / priority-icon URL fetches are unaffected — they never route through this
 // Lua binding.
 //
+// A path that starts with two slashes or backslashes is refused for the same reason: on Windows it names another
+// computer (`\\host\share`) or a device, and only looking at it opens a connection that sends the user's sign-in.
+//
 // Split into a header-only predicate so it is unit-testable on the desktop test build with no Lua
 // state, no sol2, and no AppController. The scheme check is whitespace-trimmed and ASCII
 // case-insensitive so `  HTTP://x` / `Https://x` cannot bypass it.
@@ -41,7 +44,21 @@ inline bool IsHttpUrl(const char* path) {
     return matchesPrefix(p, "http://") || matchesPrefix(p, "https://");
 }
 
-// True iff the path is permitted for the Lua imgui.image binding (i.e. it is not an http(s) URL).
-inline bool IsAllowedLuaImagePath(const char* path) { return !IsHttpUrl(path); }
+// True iff `path` (after trimming leading ASCII whitespace) starts with two slashes or backslashes, in any mix: a UNC
+// path, including the `\\?\` and `\\.\` forms. Pure; allocation-free.
+inline bool IsNetworkOrDevicePath(const char* path) {
+    if (path == nullptr) {
+        return false;
+    }
+    const char* p = path;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n' || *p == '\f' || *p == '\v') {
+        ++p;
+    }
+    const auto isSlash = [](char c) { return c == '/' || c == '\\'; };
+    return isSlash(p[0]) && isSlash(p[1]);
+}
+
+// True iff the path is permitted for the Lua imgui.image binding: not an http(s) URL and not on another computer.
+inline bool IsAllowedLuaImagePath(const char* path) { return !IsHttpUrl(path) && !IsNetworkOrDevicePath(path); }
 
 } // namespace LuaImagePathPolicyPure

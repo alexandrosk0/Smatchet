@@ -36,16 +36,16 @@
 --   ui.invalidate_field_cache_for(ticket_id, field_id)              -- drop one cell
 --
 -- Field icons (priority + custom) — these run AFTER the cached provider returns false:
---   register_field_icon_map(field_id, { ["high"] = "C:/path/icon.png", medium = "https://..." })
+--   register_field_icon_map(field_id, { ["high"] = "Scripts/art/my_icon.png", medium = "https://..." })
 --     Read-only grid: icon replaces text (hover for value). Editable SingleSelect: icon replaces closed-combo preview text.
 --     Built-in priority also uses shipped Scripts/art/priority/<slug>.png when present (offline), else Jira iconUrl / domain fetch.
---     Keys: normalized option text (lowercase). Values: absolute path, path under Scripts/,
---     or https URL (fetched with size cap + disk cache).
+--     Keys: normalized option text (lowercase). Values: a path under Scripts/ or
+--     the app's own folder, or https URL (fetched with size cap + disk cache). Other paths are refused.
 --   register_field_icon_map("My Field", { ... }, true)  -- third arg true = match by display name
 --   unregister_field_icon_map("priority")
 --   unregister_field_icon_map("My Field", true)
 --
---   draw:image(path_or_url, width, height)  -- use inside register_field_display_cached for full custom UI
+--   draw:image(path, width, height)  -- use inside register_field_display_cached for full custom UI
 --
 
 

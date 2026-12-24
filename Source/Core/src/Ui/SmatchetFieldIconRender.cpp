@@ -860,9 +860,8 @@ bool TryGetInlineFieldIconTexture(const AppController& app, const TrackerField& 
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)
     std::string mapPath;
     if (app.TryGetFieldIconMapTarget(field.Id, &field, rawValue, mapPath)) {
-        const std::string resolved = app.ResolveFieldIconAssetPath(mapPath);
-        const std::string& loadPath = resolved.empty() ? mapPath : resolved;
-        if (LoadTextureForResolvedPath(app, loadPath, outIcon, outError)) {
+        const std::string resolved = app.ResolveFieldIconAssetPath(mapPath); // empty = refused, so never opened
+        if (LoadTextureForResolvedPath(app, resolved, outIcon, outError)) {
             return true;
         }
         return false;
@@ -930,10 +929,9 @@ bool TryDrawFieldValueIcon(const AppController& app, const std::string& fieldId,
     // Icon maps replace the whole cell; never steal focus from editable SingleSelect / other editors.
     if (!allowCellEdits && app.TryGetFieldIconMapTarget(fieldId, field, rawValue, pathOrUrl)) {
         const std::string resolved = app.ResolveFieldIconAssetPath(pathOrUrl);
-        const std::string& loadPath = resolved.empty() ? pathOrUrl : resolved;
         std::string err;
         SmatchetLoadedIconTexture icon;
-        if (LoadTextureForResolvedPath(app, loadPath, icon, err)) {
+        if (LoadTextureForResolvedPath(app, resolved, icon, err)) {
             const float maxEdge = ImGui::GetFrameHeight();
             DrawLoadedIconWithLazyTooltip(icon, maxEdge, tooltipsEnabled, [&]() {
                 return field ? DisplayValueForTrackerDateField(fieldId, field, rawValue) : std::string(rawValue);
