@@ -2,12 +2,14 @@
 // docs/plans/shipped/log-a-bug-github.md § Phase 2.
 
 #include "CrashSink.h"
+#include "Logger.h"
 #include "ScopedTempDir.h"
 
 #include <doctest/doctest.h>
 #include <ghc/filesystem.hpp>
 
 #include <fstream>
+#include <iterator>
 #include <string>
 
 namespace fs = ghc::filesystem;
@@ -79,6 +81,37 @@ TEST_CASE("CrashSink — append-breadcrumb-line keeps the activity breadcrumb an
     const CrashInfo info = CrashSinkConsume();
     REQUIRE(info.Pending);
     CHECK(info.Breadcrumb == "editing grid\nterminate: system_error: thread ctor failed");
+}
+
+TEST_CASE("CrashSink — a caught fatal exception reaches the marker, the breadcrumb and the log file") {
+    const smatchet_tests::ScopedTempDir tmp("smatchet_crashsink_");
+    const std::string logPath = (fs::path(tmp.Path()) / "session.log").string();
+    Logger& log = Logger::Instance();
+    log.SetFileSinkPath(logPath);
+    CrashSinkInit(tmp.Path(), logPath);
+    CrashSinkBreadcrumb("editing grid");
+
+    CrashSinkRecordFatalException("frame loop broke");
+
+    std::ifstream in(logPath);
+    const std::string logged((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+    log.SetFileSinkPath("");
+    CHECK(logged.find("frame loop broke") != std::string::npos);
+
+    const CrashInfo info = CrashSinkConsume();
+    CHECK(info.Pending);
+    CHECK(info.Breadcrumb == "editing grid\nexception: frame loop broke");
+}
+
+TEST_CASE("CrashSink — a secret in an exception text does not reach the report") {
+    const smatchet_tests::ScopedTempDir tmp("smatchet_crashsink_");
+    CrashSinkInit(tmp.Path(), std::string());
+    CrashSinkRecordFatalException("GET failed: Authorization: Bearer sk-abc123def456ghi789jkl");
+
+    const CrashInfo info = CrashSinkConsume();
+    CHECK(info.Breadcrumb.find("GET failed") != std::string::npos);
+    CHECK(info.Breadcrumb.find("abc123def456") == std::string::npos);
 }
 
 TEST_CASE("CrashSink — append-breadcrumb-line tolerates null prefix/text") {

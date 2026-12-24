@@ -1,5 +1,6 @@
 #include "CrashSink.h"
 
+#include "Logger.h"
 #include "TextRedaction.h"
 
 #include <ghc/filesystem.hpp>
@@ -9,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <exception>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -226,6 +228,18 @@ void CrashSinkWriteMarkerAsyncSafe(const char* reason) noexcept {
 
 const char* CrashSinkPendingDumpPath() noexcept { return g_dumpPath; }
 
+void CrashSinkRecordFatalException(const char* what) noexcept {
+    // The marker first: it is what makes the next start offer a report.
+    CrashSinkWriteMarkerAsyncSafe("exception ended the frame loop");
+    CrashSinkAppendBreadcrumbLine("exception: ", what);
+    try {
+        LOG_ERROR("Exception ended the app: %s", what != nullptr ? what : "(no text)");
+        Logger::Instance().FlushFileSink();
+    } catch (const std::exception& e) {
+        CrashSinkAppendBreadcrumbLine("logging it failed: ", e.what());
+    }
+}
+
 bool CrashSinkHasPending() {
     if (g_markerPath[0] == '\0') {
         return false;
@@ -244,7 +258,8 @@ CrashInfo CrashSinkConsume() {
     if (info.Reason.empty()) {
         info.Reason = "unknown";
     }
-    info.Breadcrumb = ReadFileText(g_breadcrumbPath);
+    // An exception text can hold a token or a user folder, and the report that shows this can go public.
+    info.Breadcrumb = privacy::RedactLogText(ReadFileText(g_breadcrumbPath));
 
     // Tail the crashed session's log (path stashed at Init), redacted.
     if (!g_crashedLogPath.empty()) {
