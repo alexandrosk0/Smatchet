@@ -63,6 +63,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -563,6 +564,88 @@ static void RegisterDragSelects(ImGuiTestEngine* engine) {
                         gs.RectSel.RectContains(2, 1));
         IM_CHECK_NO_RET(!gs.RectSel.RectContains(0, 1) && !gs.RectSel.RectContains(4, 2));
         IM_CHECK_NO_RET(gs.ActiveRow == 1 && gs.ActiveCol == 1); // the press cell stays the active cell
+    };
+}
+
+// GridSpreadsheet/Gesture_ClickOverHiddenCellsLeavesThemAlone (#3219)
+// The part of a cell that is scrolled under the frozen key column or the header row takes no press: Ctrl+click on two
+// keys selects both rows, and a click on a header does not make the cell behind it active.
+static void RegisterClickOverHiddenCells(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Gesture_ClickOverHiddenCellsLeavesThemAlone");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = nullptr;
+        if (!PrepareGrid(ctx, &app)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        ctx->SetRef(kGridWindow);
+        const ImGuiTable* table = GridTable();
+        SPREADSHEET_REQUIRE(table != nullptr);
+        ImGuiWindow* body = table->InnerWindow;
+        ImGui::SetScrollX(body, (table->Columns[1].MaxX - table->Columns[1].MinX) * 0.5f);
+        ImGui::SetScrollY(body, 5.0f); // the first row is partly under the header
+        ctx->Yield(3);
+        table = GridTable();
+        SPREADSHEET_REQUIRE(table != nullptr && body->Scroll.x > 0.0f && body->Scroll.y > 0.0f);
+        SPREADSHEET_REQUIRE(table->Columns[1].MinX < table->Columns[0].MaxX); // half hidden under the key column
+
+        ImRect key;
+        SPREADSHEET_REQUIRE(CellRect(ctx, 2, 0, &key));
+        // The right end of the key column, over the hidden part of the summary cell.
+        const float x = table->Columns[0].MaxX - 6.0f;
+        ctx->KeyDown(ImGuiMod_Ctrl);
+        for (int row = 2; row <= 3; ++row) {
+            SPREADSHEET_REQUIRE(CellRect(ctx, row, 0, &key));
+            ctx->MouseMoveToPos(ImVec2(x, key.GetCenter().y));
+            ctx->MouseClick(0);
+            ctx->Yield(2);
+        }
+        ctx->KeyUp(ImGuiMod_Ctrl);
+        const std::set<int> rows(State().RectSel.Rows.begin(), State().RectSel.Rows.end());
+        IM_CHECK_NO_RET(rows.count(2) == 1 && rows.count(3) == 1);
+        IM_CHECK_NO_RET(State().ActiveCol <= 0); // the hidden summary cell did not become the active one
+
+        State().RectSel.Clear();
+        State().ClearActiveCell();
+        ctx->Yield(2);
+        // The lower edge of the header, over the hidden part of the first row; a press only, so the order stays.
+        table = GridTable();
+        SPREADSHEET_REQUIRE(table != nullptr);
+        const ImGuiTableInstanceData* instance = ImGui::TableGetInstanceData(const_cast<ImGuiTable*>(table), 0);
+        const float headerBottom = table->OuterRect.Min.y + instance->LastTopHeadersRowHeight;
+        ctx->MouseMoveToPos(ImVec2(table->Columns[2].MinX + 12.0f, headerBottom - 2.0f));
+        ctx->MouseDown(0);
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(State().ActiveIssueId.empty());
+        // Let go straight above the header: a release on it would sort, and a sideways move would reorder the columns.
+        ctx->MouseMoveToPos(ImVec2(ImGui::GetIO().MousePos.x, table->OuterRect.Min.y - 30.0f));
+        ctx->MouseUp(0);
+        ImGui::SetScrollX(body, 0.0f);
+        ImGui::SetScrollY(body, 0.0f);
+        ctx->Yield(3);
+    };
+}
+
+// GridSpreadsheet/Keys_PageStepIsTheSameScrolledDown (#3224)
+static void RegisterPageStepWhenScrolled(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Keys_PageStepIsTheSameScrolledDown");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = nullptr;
+        if (!PrepareGrid(ctx, &app)) {
+            return;
+        }
+        ctx->SetRef(kGridWindow);
+        const int atTop = State().PageRows;
+        const ImGuiTable* table = GridTable();
+        SPREADSHEET_REQUIRE(table != nullptr);
+        ImGuiWindow* body = table->InnerWindow;
+        SPREADSHEET_REQUIRE(body->ScrollMax.y > 40.0f);
+        ImGui::SetScrollY(body, body->ScrollMax.y);
+        ctx->Yield(3);
+        IM_CHECK_EQ_NO_RET(State().PageRows, atTop);
+        ImGui::SetScrollY(body, 0.0f);
+        ctx->Yield(3);
+        IM_CHECK_EQ_NO_RET(State().PageRows, atTop);
     };
 }
 
@@ -1934,6 +2017,8 @@ extern "C" void SmatchetRegisterGridSpreadsheetKeysTests(ImGuiTestEngine* engine
     RegisterGroupedBulkRedo(engine);
     RegisterEditMenu(engine);
     RegisterScrollIntoView(engine);
+    RegisterClickOverHiddenCells(engine);
+    RegisterPageStepWhenScrolled(engine);
     RegisterDragSelects(engine);
     RegisterIdentity(engine);
     RegisterSingleClickPreference(engine);

@@ -704,10 +704,12 @@ void SmatchetUI::handleActiveProjectCellRectSel(ActiveProjectDrawCtx& ctx, int r
     // a grid click, or the mouse-down changes the selection before the menu item (which fires on release) can read it
     // — "Set <Field> for N rows..." vanished under the cursor. A popup opened from this window counts as its child
     // under ImGui's popup hierarchy, so NoPopupHierarchy is required for the hovered-popup case to fail this test.
+    // The rect is clipped to the column's visible area: the part of a cell scrolled under the frozen key column, the
+    // header row or the scrollbar must not take a press that belongs to them.
     const bool hovering =
         ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows | ImGuiHoveredFlags_NoPopupHierarchy |
                                ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
-        ImGui::IsMouseHoveringRect(hitMin, hitMax, false);
+        ImGui::IsMouseHoveringRect(hitMin, hitMax);
     const bool mouseClick = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
 
     if (hovering && mouseClick && sel.Contains(rowIdx, colIdx)) {
