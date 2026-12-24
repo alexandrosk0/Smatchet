@@ -75,9 +75,3 @@
 {"ts":"2026-12-24T05:57:19Z","kind":"pr-comment","target":"3240","reason":"request the CodeRabbit review on the head that includes #3163 (merge-gates.md, autonomous mode step 2)","session":"","branch":"claude/compassionate-allen-d4d672","source":"config","schema":1}
 {"ts":"2026-12-24T06:08:57Z","kind":"issue","target":"preferences-storage-mode-override","reason":"file the Preferences storage-mode text bug that CodeRabbit raised on #3240","session":"","branch":"claude/compassionate-allen-d4d672","source":"config","schema":1}
 {"ts":"2026-12-24T06:11:31Z","kind":"pr-comment","target":"3240","reason":"reply to the CodeRabbit findings on feafbf3f and request a review of the fixes","session":"","branch":"claude/compassionate-allen-d4d672","source":"config","schema":1}
-{"ts":"2026-12-24T12:27:52Z","kind":"pr-comment","target":"#2813","reason":"point to the replacement PR #3335","session":"","branch":"claude/debt-batch-2","source":"config","schema":1}
-{"ts":"2026-12-24T12:27:53Z","kind":"pr-comment","target":"#2819","reason":"point to the replacement PR #3335","session":"","branch":"claude/debt-batch-2","source":"config","schema":1}
-{"ts":"2026-12-24T12:27:54Z","kind":"pr-comment","target":"#2820","reason":"point to the replacement PR #3335","session":"","branch":"claude/debt-batch-2","source":"config","schema":1}
-{"ts":"2026-12-24T12:27:55Z","kind":"pr-comment","target":"#2840","reason":"point to the replacement PR #3335","session":"","branch":"claude/debt-batch-2","source":"config","schema":1}
-{"ts":"2026-12-24T13:39:28Z","kind":"pr-comment","target":"#3335","reason":"request the one CodeRabbit review the CR findings gate asks for","session":"","branch":"claude/debt-batch-2","source":"config","schema":1}
-{"ts":"2026-12-24T13:40:25Z","kind":"pr-comment","target":"#3335","reason":"say what blocks the CR findings gate","session":"","branch":"claude/debt-batch-2","source":"config","schema":1}
