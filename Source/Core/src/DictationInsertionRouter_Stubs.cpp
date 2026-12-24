@@ -49,18 +49,30 @@ void DictationInsertionRouter::SetLastPeakAmplitude(float /*peak0to1*/) {}
 
 float DictationInsertionRouter::GetLastPeakAmplitude() const { return 0.0f; }
 
-void DictationInsertionRouter::InsertIntoFocusedInputText(const std::string& /*text*/) {}
+bool DictationInsertionRouter::InsertIntoFocusedInputText(const std::string& /*text*/) { return false; }
 
-void DictationInsertionRouter::InsertIntoFocusedInputText(const std::string& /*text*/, unsigned int /*activeId*/) {}
+bool DictationInsertionRouter::InsertIntoFocusedInputText(const std::string& /*text*/, unsigned int /*activeId*/) {
+    return false;
+}
 
 void DictationInsertionRouter::RegisterInputTextWithItemId(char* /*buf*/, std::size_t /*cap*/, int* /*cursor*/,
-                                                           unsigned int /*itemId*/) {}
+                                                           unsigned int /*itemId*/, int /*drawnFrame*/) {}
 
-void DictationInsertionRouter::RegisterStringTarget(unsigned int /*itemId*/) {}
+bool DictationInsertionRouter::OwnsBuffer(const char* /*buf*/) const { return false; }
 
-void DictationInsertionRouter::UnregisterStringTarget(unsigned int /*itemId*/) {}
+void DictationInsertionRouter::RegisterItemTarget(unsigned int /*itemId*/, int /*drawnFrame*/,
+                                                  bool /*takesTextWithoutCaret*/) {}
 
-std::string DictationInsertionRouter::TakeStringTargetText(unsigned int /*itemId*/) { return std::string(); }
+void DictationInsertionRouter::UnregisterItemTarget(unsigned int /*itemId*/) {}
+
+std::string DictationInsertionRouter::TakeItemTargetText(unsigned int /*itemId*/) { return std::string(); }
+
+void DictationInsertionRouter::DropTargetsNotDrawnSince(int /*frame*/) {}
+
+std::size_t DictationInsertionRouter::SpliceText(char* /*buf*/, std::size_t /*cap*/, int* /*cursor*/,
+                                                 const std::string& /*text*/) {
+    return 0;
+}
 
 std::size_t DictationInsertionRouter::RegisteredCountForTest() const { return 0; }
 

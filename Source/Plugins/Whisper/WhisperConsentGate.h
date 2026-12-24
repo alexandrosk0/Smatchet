@@ -76,6 +76,7 @@ enum class DictationFailure : int {
     Network,               // the speech service could not be reached
     ServiceError,          // any other HTTP status, or a reply that could not be read
     LocalModelUnavailable, // the local model is missing or could not be loaded
+    NoField,               // no text field had the keyboard when the text was ready
     Other,
     Count
 };

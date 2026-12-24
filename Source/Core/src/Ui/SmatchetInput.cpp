@@ -169,10 +169,11 @@ TextResult TextBuf(const char* label, char* buf, std::size_t bufSize, const Text
     TakeFocusOnAppear(ImGui::GetID(shownLabel), opts.focusOnAppear);
 
     const bool heldKeyboard = ImGui::GetActiveID() == ImGui::GetID(shownLabel);
-    r.edited = ImGui::InputTextWithHint(shownLabel, TranslatedHint(opts.hint), buf, bufSize, SingleLineFlags(opts),
-                                        opts.callback, opts.callbackUserData);
+    const ImGuiInputTextFlags flags = SingleLineFlags(opts);
+    SmatchetLocalizedImGui::DictatedField dictation(shownLabel, buf, bufSize, flags);
+    r.edited = dictation.EndDraw(ImGui::InputTextWithHint(shownLabel, TranslatedHint(opts.hint), buf, bufSize, flags,
+                                                          opts.callback, opts.callbackUserData));
     r.active = ImGui::IsItemActive();
-    SmatchetLocalizedImGui::HookDictationOnLastItem(buf, bufSize);
     ApplyEnd(r, ReadSingleLineEnd(heldKeyboard));
     if (r.committed && opts.trimOnCommit && ti::TrimEdgeWhitespace(buf, bufSize)) {
         r.edited = true;

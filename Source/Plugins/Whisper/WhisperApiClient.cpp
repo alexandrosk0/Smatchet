@@ -115,7 +115,8 @@ bool WhisperApiClient::Transcribe(const std::vector<std::uint8_t>& wavBytes,
                                   const std::string& apiKey,
                                   const std::string& language,
                                   std::string& outText,
-                                  std::string& outError) {
+                                  std::string& outError,
+                                  const StopCheck& stop) {
     outText.clear();
     outError.clear();
 
@@ -136,6 +137,11 @@ bool WhisperApiClient::Transcribe(const std::vector<std::uint8_t>& wavBytes,
     }
     if (wavBytes.empty()) {
         outError = "audio buffer is empty";
+        return false;
+    }
+
+    if (StopRequested(stop)) {
+        outError = "stopped";
         return false;
     }
 
@@ -169,11 +175,17 @@ bool WhisperApiClient::Transcribe(const std::vector<std::uint8_t>& wavBytes,
     // a 30-second clip; doubling that gives slack for network jitter.
     cpr::Response r = cpr::Post(cpr::Url{url}, headers, multipart,
                                 cpr::Redirect{smatchet::ai::pure::kAiFollowRedirects, false}, cpr::ConnectTimeout{5000},
-                                cpr::Timeout{60000});
+                                cpr::Timeout{60000},
+                                cpr::ProgressCallback{[&stop](cpr::cpr_off_t, cpr::cpr_off_t, cpr::cpr_off_t,
+                                                              cpr::cpr_off_t, intptr_t) { return !StopRequested(stop); }});
 
     NetworkUsageTracker::Instance().Record(HttpTrafficKind::Ai,
                                            static_cast<std::uint64_t>(wavBytes.size()), r);
 
+    if (StopRequested(stop)) {
+        outError = "stopped";
+        return false;
+    }
     if (r.error.code != cpr::ErrorCode::OK) {
         LOG_ERROR("WhisperApiClient: transport error - cpr code %d, message: %s",
                   static_cast<int>(r.error.code), r.error.message.c_str());

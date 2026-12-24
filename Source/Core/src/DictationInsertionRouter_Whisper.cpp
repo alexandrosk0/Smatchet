@@ -90,20 +90,12 @@ void DictationInsertionRouter::RegisterInputText(char* buf, std::size_t cap, int
     RegisterInputTextWithItemId(buf, cap, cursor, 0);
 }
 
-void DictationInsertionRouter::RegisterInputTextWithItemId(char* buf, std::size_t cap, int* cursor,
-                                                           unsigned int itemId) {
+void DictationInsertionRouter::RegisterInputTextWithItemId(char* buf, std::size_t cap, int* cursor, unsigned int itemId,
+                                                           int drawnFrame) {
     if (buf == nullptr || cap == 0) {
         return;
     }
     std::lock_guard<std::mutex> lock(mutex_);
-    // Update the sticky shadow — survives the wrapper's blur-time
-    // unregister so a slow transcription post-back still has a target.
-    shadowBuf_ = buf;
-    shadowCap_ = cap;
-    shadowCursor_ = cursor;
-    if (itemId != 0) {
-        shadowItemId_ = itemId;
-    }
     // Update-in-place when re-registering an already-tracked buffer — common in
     // ImGui frames where the same widget re-asserts its registration each draw.
     for (std::size_t i = 0; i < entries_.size(); ++i) {
@@ -116,6 +108,7 @@ void DictationInsertionRouter::RegisterInputTextWithItemId(char* buf, std::size_
             // practice since each buf has one owner).
             if (itemId != 0) {
                 entries_[i].ItemId = itemId;
+                entries_[i].DrawnFrame = drawnFrame;
             }
             return;
         }
@@ -125,7 +118,8 @@ void DictationInsertionRouter::RegisterInputTextWithItemId(char* buf, std::size_
     e.Cap = cap;
     e.Cursor = cursor;
     e.ItemId = itemId;
-    entries_.push_back(e);
+    e.DrawnFrame = drawnFrame;
+    entries_.push_back(std::move(e));
 }
 
 void DictationInsertionRouter::UnregisterInputText(char* buf) {
@@ -141,111 +135,130 @@ void DictationInsertionRouter::UnregisterInputText(char* buf) {
     if (aiAssistantBuf_ == buf) {
         aiAssistantBuf_ = nullptr;
     }
-    // Clear the sticky shadow too when its buf is the one being unregistered.
-    // Without this, closing the AI Assistant panel (which Unregister-s the chat
-    // input buffer) left `shadowBuf_` pointing at the now-detached buffer; a
-    // subsequent transcription with no other focused InputText would fall back
-    // to the shadow and silently splice into the closed panel's hidden buffer.
-    // The user-perceived bug was: "I dictated, the log says inserted N bytes,
-    // but I see nothing anywhere." See DictationInsertionRouter.test.cpp
-    // "shadow cleared when its buf is unregistered" for the regression gate.
-    if (shadowBuf_ == buf) {
-        shadowBuf_ = nullptr;
-        shadowCap_ = 0;
-        shadowCursor_ = nullptr;
-        shadowItemId_ = 0;
-    }
     auto it = std::remove_if(entries_.begin(), entries_.end(), [buf](const Entry& e) { return e.Buf == buf; });
     entries_.erase(it, entries_.end());
 }
 
-void DictationInsertionRouter::RegisterStringTarget(unsigned int itemId) {
+bool DictationInsertionRouter::OwnsBuffer(const char* buf) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return buf != nullptr &&
+           std::any_of(entries_.begin(), entries_.end(), [buf](const Entry& e) { return e.Buf == buf; });
+}
+
+DictationInsertionRouter::Entry* DictationInsertionRouter::FindItemTarget(unsigned int itemId) {
+    const auto it = std::find_if(entries_.begin(), entries_.end(),
+                                 [itemId](const Entry& e) { return e.Buf == nullptr && e.ItemId == itemId; });
+    return it != entries_.end() ? &*it : nullptr;
+}
+
+void DictationInsertionRouter::RegisterItemTarget(unsigned int itemId, int drawnFrame, bool takesTextWithoutCaret) {
     if (itemId == 0) {
         return;
     }
     std::lock_guard<std::mutex> lock(mutex_);
-    for (const Entry& e : entries_) {
-        if (e.Buf == nullptr && e.ItemId == itemId) {
-            return;
-        }
+    Entry* target = FindItemTarget(itemId);
+    if (target == nullptr) {
+        entries_.emplace_back();
+        target = &entries_.back();
+        target->ItemId = itemId;
     }
-    Entry e;
-    e.ItemId = itemId;
-    entries_.push_back(std::move(e));
+    target->DrawnFrame = drawnFrame;
+    target->TakesTextWithoutCaret = takesTextWithoutCaret;
 }
 
-void DictationInsertionRouter::UnregisterStringTarget(unsigned int itemId) {
+void DictationInsertionRouter::UnregisterItemTarget(unsigned int itemId) {
     std::lock_guard<std::mutex> lock(mutex_);
     auto it = std::remove_if(entries_.begin(), entries_.end(),
                              [itemId](const Entry& e) { return e.Buf == nullptr && e.ItemId == itemId; });
     entries_.erase(it, entries_.end());
 }
 
-std::string DictationInsertionRouter::TakeStringTargetText(unsigned int itemId) {
+std::string DictationInsertionRouter::TakeItemTargetText(unsigned int itemId) {
     std::string text;
-    std::lock_guard<std::mutex> lock(mutex_);
-    for (Entry& e : entries_) {
-        if (e.Buf == nullptr && e.ItemId == itemId) {
-            text.swap(e.Pending);
-            break;
-        }
+    if (!itemTextWaiting_.load(std::memory_order_acquire)) {
+        return text;
     }
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (Entry* const target = FindItemTarget(itemId)) {
+        text.swap(target->Pending);
+    }
+    const bool waiting =
+        std::any_of(entries_.begin(), entries_.end(), [](const Entry& e) { return !e.Pending.empty(); });
+    itemTextWaiting_.store(waiting, std::memory_order_release);
     return text;
 }
 
-DictationInsertionRouter::Entry* DictationInsertionRouter::FirstBufferEntry() {
-    for (Entry& e : entries_) {
-        if (e.Buf != nullptr) {
-            return &e;
-        }
+void DictationInsertionRouter::DropTargetsNotDrawnSince(int frame) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    auto it = std::remove_if(entries_.begin(), entries_.end(),
+                             [frame](const Entry& e) { return e.DrawnFrame != 0 && e.DrawnFrame < frame; });
+    entries_.erase(it, entries_.end());
+}
+
+const DictationInsertionRouter::Entry* DictationInsertionRouter::FirstBufferEntry() const {
+    const auto it = std::find_if(entries_.begin(), entries_.end(), [](const Entry& e) { return e.Buf != nullptr; });
+    return it != entries_.end() ? &*it : nullptr;
+}
+
+const DictationInsertionRouter::Entry* DictationInsertionRouter::SelectTarget(unsigned int activeId) const {
+    if (activeId != 0) {
+        const auto it =
+            std::find_if(entries_.begin(), entries_.end(), [activeId](const Entry& e) { return e.ItemId == activeId; });
+        return it != entries_.end() ? &*it : nullptr;
     }
-    return nullptr;
+    const auto focused =
+        std::find_if(entries_.begin(), entries_.end(), [](const Entry& e) { return e.TakesTextWithoutCaret; });
+    if (focused != entries_.end()) {
+        return &*focused;
+    }
+    // The AI Assistant panel registers its box in every frame it is open, also behind another dock tab. Only the item
+    // id says that the box was drawn with the focus; without one, text would go into a box the user does not see.
+    const char* const assistant = aiAssistantBuf_;
+    const auto buffer = std::find_if(entries_.begin(), entries_.end(), [assistant](const Entry& e) {
+        return e.Buf != nullptr && (e.Buf != assistant || e.ItemId != 0u);
+    });
+    return buffer != entries_.end() ? &*buffer : nullptr;
+}
+
+std::size_t DictationInsertionRouter::SpliceText(char* buf, std::size_t cap, int* cursor, const std::string& text) {
+    if (buf == nullptr || cap == 0) {
+        return 0;
+    }
+    std::size_t existing = BoundedStrlen(buf, cap);
+    if (existing == cap) {
+        // No NUL within the capacity: force one in, so the rest of the splice math is sound.
+        existing = cap - 1;
+        buf[existing] = '\0';
+    }
+    const std::size_t available = cap - existing - 1;
+    const std::size_t copyLen = Utf8SafeTruncate(text.data(), (std::min)(text.size(), available));
+    if (copyLen == 0) {
+        return 0;
+    }
+    const std::size_t insertAt = (cursor != nullptr && *cursor >= 0 && static_cast<std::size_t>(*cursor) <= existing)
+                                     ? static_cast<std::size_t>(*cursor)
+                                     : existing;
+    if (insertAt < existing) {
+        std::memmove(buf + insertAt + copyLen, buf + insertAt, existing - insertAt);
+    }
+    std::memcpy(buf + insertAt, text.data(), copyLen);
+    buf[existing + copyLen] = '\0';
+    if (cursor != nullptr) {
+        *cursor = static_cast<int>(insertAt + copyLen);
+    }
+    return copyLen;
 }
 
 void DictationInsertionRouter::Insert(const std::string& text) {
-    // Top-level insertion path — splice into the first registered buffer.
-    // Phase D contract: callers reaching this path have one active target
-    // (today: the post-transcription path uses InsertIntoFocusedInputText
-    // which already picks the focused buffer; Insert remains as a back-stop
-    // entry point for tests and future single-target callers).
+    // Back-stop entry point for tests and single-target callers: the first registered buffer.
     std::lock_guard<std::mutex> lock(mutex_);
-    Entry* const target = FirstBufferEntry();
+    const Entry* const target = FirstBufferEntry();
     if (target == nullptr) {
         LOG_DEBUG("DictationInsertionRouter::Insert: no registered target; dropping %zu bytes", text.size());
         return;
     }
-    Entry& e = *target;
-    std::size_t existing = BoundedStrlen(e.Buf, e.Cap);
-    if (existing == e.Cap) {
-        // Buffer lacks a NUL terminator within its registered capacity; force
-        // one in and clamp `existing` so the rest of the splice math is sound.
-        e.Buf[e.Cap - 1] = '\0';
-        existing = e.Cap - 1;
-    }
-    const std::size_t insertAt =
-        (e.Cursor != nullptr && *e.Cursor >= 0 && static_cast<std::size_t>(*e.Cursor) <= existing)
-            ? static_cast<std::size_t>(*e.Cursor)
-            : existing;
-    // Budget: leave room for at least one byte + terminator. UTF-8 truncation
-    // happens against the incoming text so we never split a code point.
-    if (existing + 1 >= e.Cap) {
-        LOG_DEBUG("DictationInsertionRouter::Insert: buffer at capacity (%zu/%zu); dropping", existing, e.Cap);
-        return;
-    }
-    const std::size_t available = e.Cap - existing - 1; // bytes free for new content.
-    std::size_t copyLen = (std::min)(text.size(), available);
-    copyLen = Utf8SafeTruncate(text.data(), copyLen);
-    if (copyLen == 0) {
-        return;
-    }
-    // Shift suffix right by copyLen bytes (when inserting in the middle).
-    if (insertAt < existing) {
-        std::memmove(e.Buf + insertAt + copyLen, e.Buf + insertAt, existing - insertAt);
-    }
-    std::memcpy(e.Buf + insertAt, text.data(), copyLen);
-    e.Buf[existing + copyLen] = '\0';
-    if (e.Cursor != nullptr) {
-        *e.Cursor = static_cast<int>(insertAt + copyLen);
+    if (SpliceText(target->Buf, target->Cap, target->Cursor, text) == 0) {
+        LOG_DEBUG("DictationInsertionRouter::Insert: buffer at capacity (%zu); dropping", target->Cap);
     }
 }
 
@@ -295,129 +308,38 @@ float DictationInsertionRouter::GetLastPeakAmplitude() const {
     return lastPeakAmplitude_.load(std::memory_order_acquire);
 }
 
-void DictationInsertionRouter::InsertIntoFocusedInputText(const std::string& text) {
-    // Legacy entry point — no caller-supplied active id; fall through to the
-    // explicit overload with activeId=0 (entries_.front() fallback path).
-    InsertIntoFocusedInputText(text, 0);
+bool DictationInsertionRouter::InsertIntoFocusedInputText(const std::string& text) {
+    return InsertIntoFocusedInputText(text, 0);
 }
 
-void DictationInsertionRouter::InsertIntoFocusedInputText(const std::string& text, unsigned int activeId) {
-    // UI-thread-only contract: callers post worker-thread completions back to
-    // the main thread via MainThreadDispatcher::PostToMainThread before
-    // invoking this method. Splices `text` into whichever registered buffer
-    // currently has ImGui focus; when no focused buffer is registered the
-    // call is a silent drop (the user will retry; no error toast).
-    //
-    // Selection: prefer the registered entry whose ItemId matches `activeId`
-    // (caller passes `ImGui::GetActiveID()`); fall back to `entries_.front()`
-    // (the first one with a buffer) when no entry matches (legacy contract — headless test driver, scenario
-    // runner, or pre-#246 callers passing activeId=0).
+bool DictationInsertionRouter::InsertIntoFocusedInputText(const std::string& text, unsigned int activeId) {
+    // UI-thread-only: workers post their completion to the main thread before they call this.
     std::lock_guard<std::mutex> lock(mutex_);
-    Entry* selected = nullptr;
-    if (activeId != 0) {
-        for (Entry& candidate : entries_) {
-            if (candidate.ItemId == activeId) {
-                selected = &candidate;
-                break;
-            }
+    const Entry* const selected = SelectTarget(activeId);
+    // Which field was picked is the one line that answers "I dictated and nothing landed where I expected".
+    if (selected == nullptr) {
+        LOG_DEBUG("DictationInsertionRouter: no field for activeId=%u among %zu; dropping %zu bytes", activeId,
+                  entries_.size(), text.size());
+        return false;
+    }
+    LOG_DEBUG("DictationInsertionRouter: activeId=%u entries=%zu picked itemId=%u ownedBuffer=%d isAiAssistant=%d "
+              "(%zu bytes)",
+              activeId, entries_.size(), selected->ItemId, selected->Buf != nullptr ? 1 : 0,
+              selected->Buf != nullptr && selected->Buf == aiAssistantBuf_ ? 1 : 0, text.size());
+    if (selected->Buf == nullptr) {
+        // The field takes the text itself when it is drawn next, so nothing here points into it.
+        if (Entry* const target = FindItemTarget(selected->ItemId)) {
+            target->Pending += text;
+            itemTextWaiting_.store(true, std::memory_order_release);
         }
+        return true;
     }
-    if (selected != nullptr && selected->Buf == nullptr) {
-        // A std::string field: it takes the text itself on its next draw, so nothing here points into it.
-        selected->Pending += text;
-        LOG_DEBUG("DictationInsertionRouter: %zu bytes wait for the string field itemId=%u", text.size(),
-                  selected->ItemId);
-        return;
+    // ImGui keeps its own copy of the text of an active field and would write that back over the splice; the pending
+    // id has the field re-read its buffer. An entry without an item id (a scenario, a test) has no such copy.
+    if (SpliceText(selected->Buf, selected->Cap, selected->Cursor, text) != 0 && selected->ItemId != 0u) {
+        pendingReloadItemId_.store(selected->ItemId, std::memory_order_release);
     }
-    if (selected == nullptr) {
-        selected = FirstBufferEntry();
-    }
-    // Sticky-shadow fallback when entries_ is empty (wrapper-hook blur
-    // unregistered the widget between hotkey-release and transcription
-    // completion). Materialise into a local Entry so the splice math
-    // below works unchanged. See header for the dangling-pointer
-    // discussion — risk is bounded because every Smatchet dictation
-    // surface uses caller-static buffers.
-    Entry shadowEntry;
-    if (selected == nullptr && shadowBuf_ != nullptr && shadowCap_ > 0) {
-        shadowEntry.Buf = shadowBuf_;
-        shadowEntry.Cap = shadowCap_;
-        shadowEntry.Cursor = shadowCursor_;
-        shadowEntry.ItemId = shadowItemId_;
-        selected = &shadowEntry;
-        LOG_DEBUG("DictationInsertionRouter::InsertIntoFocusedInputText: entries_ empty, "
-                  "using shadow target (buf=%p)",
-                  static_cast<const void*>(shadowEntry.Buf));
-    }
-    if (selected == nullptr) {
-        LOG_DEBUG("DictationInsertionRouter::InsertIntoFocusedInputText: no registered target "
-                  "and no shadow; dropping %zu bytes",
-                  text.size());
-        return;
-    }
-    // Boundary log — worker -> UI hand-off + which buffer was actually picked.
-    // This is the single most valuable diagnostic line for "I dictated but
-    // nothing landed in the field I expected": it confirms the splice target,
-    // the path taken (active-id match vs entries.front() vs shadow), and
-    // whether the AI Assistant chat input was the target. Kept permanent at
-    // LOG_DEBUG so verbose logs are opt-in but reachable without rebuilding.
-    LOG_DEBUG("DictationInsertionRouter: splice activeId=%u entries=%zu picked buf=%p itemId=%u "
-              "isAiAssistant=%d (%zu bytes)",
-              activeId, entries_.size(), static_cast<const void*>(selected->Buf), selected->ItemId,
-              selected->Buf == aiAssistantBuf_ ? 1 : 0, text.size());
-    const bool usedShadowTarget = (selected == &shadowEntry);
-    SpliceTextIntoEntry(*selected, text, usedShadowTarget);
-}
-
-void DictationInsertionRouter::SpliceTextIntoEntry(Entry& e, const std::string& text, bool usedShadowTarget) {
-    if (e.Buf == nullptr || e.Cap == 0) {
-        return;
-    }
-    std::size_t existing = BoundedStrlen(e.Buf, e.Cap);
-    if (existing == e.Cap) {
-        e.Buf[e.Cap - 1] = '\0';
-        existing = e.Cap - 1;
-    }
-    const std::size_t insertAt =
-        (e.Cursor != nullptr && *e.Cursor >= 0 && static_cast<std::size_t>(*e.Cursor) <= existing)
-            ? static_cast<std::size_t>(*e.Cursor)
-            : existing;
-    if (existing + 1 >= e.Cap) {
-        LOG_DEBUG("DictationInsertionRouter::InsertIntoFocusedInputText: buffer at capacity "
-                  "(%zu/%zu); dropping",
-                  existing, e.Cap);
-        return;
-    }
-    const std::size_t available = e.Cap - existing - 1;
-    std::size_t copyLen = (std::min)(text.size(), available);
-    copyLen = Utf8SafeTruncate(text.data(), copyLen);
-    if (copyLen == 0) {
-        return;
-    }
-    if (insertAt < existing) {
-        std::memmove(e.Buf + insertAt + copyLen, e.Buf + insertAt, existing - insertAt);
-    }
-    std::memcpy(e.Buf + insertAt, text.data(), copyLen);
-    e.Buf[existing + copyLen] = '\0';
-    if (e.Cursor != nullptr) {
-        *e.Cursor = static_cast<int>(insertAt + copyLen);
-    }
-    // Signal the InputText draw site that ImGui's internal state buffer needs
-    // a reload from `e.Buf`. Without this, when the splice target is the
-    // currently-focused widget ImGui ignores `buf` and overwrites it with the
-    // stale internal `state->TextA` later in the same frame, silently erasing
-    // the splice. See header comment on `pendingReloadItemId_`. We prefer
-    // `e.ItemId` (the entries_ id, real ImGui id when the wrapper hook
-    // captured it). `shadowItemId_` is only used as fallback when we actually
-    // selected via the shadow path — otherwise a stale shadow id could trigger
-    // an erroneous reload on a different widget that just happens to share the
-    // entries_.front() slot with ItemId=0 (panel-level idempotent register).
-    // A zero result means no consumer-side reload is needed (test driver or
-    // scenario runner with no live ImGui frame).
-    const unsigned int reloadId = (e.ItemId != 0u) ? e.ItemId : (usedShadowTarget ? shadowItemId_ : 0u);
-    if (reloadId != 0u) {
-        pendingReloadItemId_.store(reloadId, std::memory_order_release);
-    }
+    return true;
 }
 
 unsigned int DictationInsertionRouter::ConsumePendingReloadItemId() {
@@ -449,32 +371,10 @@ void DictationInsertionRouter::RegisterAiAssistantInputText(char* buf, std::size
 
 bool DictationInsertionRouter::IsFocusedTargetAiAssistant(unsigned int activeId) const {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (activeId != 0u && std::any_of(entries_.begin(), entries_.end(), [activeId](const Entry& e) {
-            return e.Buf == nullptr && e.ItemId == activeId;
-        })) {
-        return false; // InsertIntoFocusedInputText gave the text to that string field
-    }
-    // A string field never counts as the front: the fallback splice never picks one.
-    const auto it = std::find_if(entries_.begin(), entries_.end(), [](const Entry& e) { return e.Buf != nullptr; });
-    if (it == entries_.end() || aiAssistantBuf_ == nullptr) {
-        return false;
-    }
-    const Entry& front = *it;
-    if (front.Buf != aiAssistantBuf_) {
-        return false;
-    }
-    // Require a non-zero ItemId on the front entry. The AI Assistant panel
-    // registers the chat-input buffer once per frame (panel-level call) with
-    // ItemId=0 to keep the sticky shadow up to date; the wrapper-level
-    // InputTextMultiline hook then either re-registers with the real ImGui
-    // item id (when actually focused) or unregisters the buffer (when blurred).
-    // So front.ItemId != 0 is the cheap, race-free way to say "the AI input
-    // was genuinely the focused widget at last-frame end", which is the only
-    // state in which the auto-send-on-punctuation flow should fire. Without
-    // this gate, the panel-level idempotent re-register on a frame where the
-    // wrapper-unregister had not yet run could let auto-send misfire and ship
-    // the dictated text to the model without the user intending a send.
-    return front.ItemId != 0u;
+    // The panel registers the buffer without an id every frame; only the drawn, focused box adds its id. So an id says
+    // that the user really is in that box, which is the only state in which auto-send may fire.
+    const Entry* const target = SelectTarget(activeId);
+    return target != nullptr && target->Buf != nullptr && target->Buf == aiAssistantBuf_ && target->ItemId != 0u;
 }
 
 void DictationInsertionRouter::SetAiAssistantSendCallback(std::function<void()> cb) {

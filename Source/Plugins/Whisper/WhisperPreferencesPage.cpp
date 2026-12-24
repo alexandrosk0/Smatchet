@@ -31,6 +31,7 @@
 #include "WhisperConsentGate.h"
 #include "WhisperLocal.h"
 #include "WhisperPlugin.h"
+#include "WhisperStopCheck.h"
 #include "WindowsAudioCapture.h"
 #include <cpr/cpr.h>
 
@@ -330,8 +331,12 @@ void DrawWhisperHotkey(WhisperPlugin& plugin, UiDrawSession& d, WhisperPrefsTabS
             ImVec4(0.95f, 0.85f, 0.30f, 1.0f), "%s",
             SmatchetLocalization::T("whisper.preferences.hotkeyCapturing", "Press a key combo... (Esc to cancel)"));
 
-        // Esc cancels capture without clobbering the existing key.
-        if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        // Esc cancels capture without clobbering the existing key. So does moving on without a key: a click, a text
+        // field that takes the keyboard or another window. A shortcut typed there is not meant for this row, and the
+        // global hook would take it from every program.
+        const bool movedOn = ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::GetIO().WantTextInput ||
+                             !ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+        if (movedOn || ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
             state.capturing = false;
             state.hotkeyError.clear();
         } else {
@@ -413,7 +418,11 @@ void DrawWhisperTestConnection(IAppThreading& app, UiDrawSession& d, WhisperPref
                                               // (LaunchBackgroundTask); 15s total timeout.
                     cpr::Response r = cpr::Get(cpr::Url{"https://api.openai.com/v1/models"},
                                                cpr::Header{{"Authorization", std::string("Bearer ") + resolvedKey}},
-                                               cpr::ConnectTimeout{5000}, cpr::Timeout{15000});
+                                               cpr::ConnectTimeout{5000}, cpr::Timeout{15000},
+                                               cpr::ProgressCallback{[&app](cpr::cpr_off_t, cpr::cpr_off_t,
+                                                                            cpr::cpr_off_t, cpr::cpr_off_t, intptr_t) {
+                                                   return app.AcceptsPosts(); // false ends the request
+                                               }});
                     if (r.error.code != cpr::ErrorCode::OK) {
                         errMsg = std::string("transport: ") + r.error.message;
                     } else if (r.status_code < 200 || r.status_code >= 300) {
@@ -464,6 +473,11 @@ void DrawWhisperTestConnection(IAppThreading& app, UiDrawSession& d, WhisperPref
     }
 }
 
+// The tests below run on workers the shutdown joins: once the application closes, none of them goes on.
+smatchet::whisper::StopCheck StopWhenClosing(const IAppThreading& app) {
+    return [&app]() { return !app.AcceptsPosts(); };
+}
+
 // Background worker for the mic capture-smoke test: capture 3 s via WindowsAudioCapture, measure
 // peak amplitude, and post a classified result string back to the UI thread. Extracted from the
 // LaunchBackgroundTask lambda in DrawWhisperTestMicrophone (over-100-line decomposition); identical.
@@ -479,8 +493,11 @@ void RunMicCaptureTestWorker(IAppThreading& app, WhisperPrefsTabState* st) {
         });
         return;
     }
-    std::this_thread::sleep_for(std::chrono::seconds(3));
+    const bool waited = smatchet::whisper::WaitUnlessStopped(std::chrono::seconds(3), StopWhenClosing(app));
     cap.Stop();
+    if (!waited) {
+        return;
+    }
     std::vector<std::int16_t> pcm;
     cap.DrainCapturedPcm(pcm);
     std::int32_t peakAbs = 0;
@@ -632,19 +649,24 @@ WhisperE2ERoute ResolveE2ERoute(const TrackerConfig& cfgSnap) {
 // Pure transcription — runs the cloud or local backend over captured PCM. No
 // ImGui, no capture. Returns true on success; fills text / txErr.
 bool RunE2ETranscription(const WhisperE2ERoute& route, const TrackerConfig& cfgSnap,
-                         const std::vector<std::int16_t>& pcm, std::string& text, std::string& txErr) {
+                         const std::vector<std::int16_t>& pcm, const smatchet::whisper::StopCheck& stop,
+                         std::string& text, std::string& txErr) {
     const std::string lang = cfgSnap.WhisperLanguage.empty() ? std::string("en") : cfgSnap.WhisperLanguage;
     if (route.effectiveMode == "cloud") {
         // Encode + POST.
         const std::vector<std::uint8_t> wav =
             smatchet::whisper::pure::EncodeWav(pcm, smatchet::whisper::WindowsAudioCapture::kCaptureSampleRate, 1);
         smatchet::whisper::WhisperApiClient client;
-        return client.Transcribe(wav, route.resolvedKey, lang, text, txErr);
+        return client.Transcribe(wav, route.resolvedKey, lang, text, txErr, stop);
     }
     // Local — WhisperLocal::LoadModel + Transcribe on the int16 overload
     // (matches the worker pipeline path). When SMATCHET_WHISPER_LOCAL_BACKEND=OFF
     // the helper returns "local backend not built", which we surface verbatim so
     // the user knows to flip the sub-option.
+    if (smatchet::whisper::StopRequested(stop)) {
+        txErr = "stopped"; // the load alone can take seconds
+        return false;
+    }
     const std::string modelPath = route.modelDir + "/" + cfgSnap.WhisperModel + ".bin";
     smatchet::whisper::WhisperLocal local;
     std::string loadErr;
@@ -652,7 +674,7 @@ bool RunE2ETranscription(const WhisperE2ERoute& route, const TrackerConfig& cfgS
         txErr = std::string("LoadModel: ") + loadErr;
         return false;
     }
-    return local.Transcribe(pcm, lang, text, txErr);
+    return local.Transcribe(pcm, lang, text, txErr, stop);
 }
 
 // Background worker for the end-to-end transcription test: resolve route (fast-fail before capture),
@@ -694,8 +716,12 @@ void RunE2ETestWorker(IAppThreading& app, const TrackerConfig& cfgSnap, WhisperP
         });
         return;
     }
-    std::this_thread::sleep_for(std::chrono::seconds(4));
+    const smatchet::whisper::StopCheck stop = StopWhenClosing(app);
+    const bool waited = smatchet::whisper::WaitUnlessStopped(std::chrono::seconds(4), stop);
     cap.Stop();
+    if (!waited) {
+        return;
+    }
     std::vector<std::int16_t> pcm;
     cap.DrainCapturedPcm(pcm);
     app.PostToMainThread([modeForUi, st]() {
@@ -715,7 +741,7 @@ void RunE2ETestWorker(IAppThreading& app, const TrackerConfig& cfgSnap, WhisperP
     const std::size_t samples = pcm.size();
     std::string text;
     std::string txErr;
-    const bool ok = RunE2ETranscription(route, cfgSnap, pcm, text, txErr);
+    const bool ok = RunE2ETranscription(route, cfgSnap, pcm, stop, text, txErr);
 
     const std::string mode = effectiveMode;
     app.PostToMainThread([ok, txErr, text, samples, mode, st]() {

@@ -158,6 +158,8 @@ DictationFailureCopy CopyFor(DictationFailure kind) {
         {true, "whisper.fail.local_model.title", "Local model unavailable", "whisper.fail.local_model.body",
          "The local Whisper model could not be loaded. Download it again in Preferences > AI & Voice, or "
          "switch the mode to Cloud."},
+        {false, "whisper.fail.no_field.title", "No text field to type into", "whisper.fail.no_field.body",
+         "The text field was left before the text was ready. Click into a field and dictate again."},
         {true, "whisper.fail.other.title", "Dictation failed", "whisper.fail.other.body",
          "Dictation could not finish. The log has the details."},
     };

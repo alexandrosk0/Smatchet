@@ -7,9 +7,9 @@
 #include <nlohmann/json.hpp> // fan-in Phase 2: AppController.h closed the transitive json door (json_fwd); this TU uses nlohmann::json directly.
 #include "Commands/CommandRegistry.h"
 #include "Config/KeybindingsConfig.h"
-#include "DictationInsertionRouter.h"
 #include "Logger.h"
 #include "SmatchetLocalization.h"
+#include "SmatchetLocalizedImGui.h" // DictatedField
 #include "SmatchetTheme.h"
 #include "TextMatchPure.h"
 #include "Ui/SmatchetDialogScope.h"
@@ -109,12 +109,6 @@ void CommandPaletteUi::Open() {
     filtered_.clear();
     recentCount_ = 0;
     listStale_ = true;
-    // Register the filter buffer with the dictation router for the duration
-    // of the palette being open. The palette's ::ImGui::InputText call below
-    // bypasses the SmatchetLocalizedImGui wrapper (raw ImGui by design — the
-    // palette label is its own translation surface), so this explicit
-    // register / unregister is the only path that wires dictation up here.
-    g_dictationRouter.RegisterInputText(filterBuf_, sizeof(filterBuf_), nullptr);
 }
 
 void CommandPaletteUi::Close() { closePalette(true); }
@@ -135,7 +129,6 @@ void CommandPaletteUi::closePalette(bool returnFocus) {
     argFormBufs_.clear();
     argFormSeeds_.clear();
     clearScope();
-    g_dictationRouter.UnregisterInputText(filterBuf_);
 }
 
 void CommandPaletteUi::clearScope() {
@@ -491,7 +484,10 @@ bool CommandPaletteUi::drawArgInput(std::size_t i) {
         choices.emplace_back("false");
     }
     if (choices.empty()) {
-        return ImGui::InputTextWithHint(label.c_str(), p.Description.c_str(), buf.data(), buf.size());
+        SmatchetLocalizedImGui::DictatedField dictation(label.c_str(), buf.data(), buf.size(),
+                                                        ImGuiInputTextFlags_None);
+        return dictation.EndDraw(
+            ImGui::InputTextWithHint(label.c_str(), p.Description.c_str(), buf.data(), buf.size()));
     }
     const char* preview = buf[0] != '\0'           ? buf.data()
                           : !p.Description.empty() ? p.Description.c_str()
@@ -718,9 +714,10 @@ void CommandPaletteUi::Draw(AppController& app) {
         (std::max)(1.0f, (std::min)(ImGui::CalcItemWidth(), rowWidth - cancelWidth - style.ItemSpacing.x)));
     const char* filterHint = viewSwitcher_ ? SmatchetLocalization::T("cmdpalette.hint_view", "Type a view name...")
                                            : SmatchetLocalization::T("cmdpalette.hint", "Type a command or search...");
-    const bool filterChanged =
-        ImGui::InputTextWithHint("##cmdq", filterHint, filterBuf_, sizeof(filterBuf_),
-                                 ImGuiInputTextFlags_CallbackHistory, KeepArrowKeysInFilterInput);
+    const ImGuiInputTextFlags filterFlags = ImGuiInputTextFlags_CallbackHistory;
+    SmatchetLocalizedImGui::DictatedField dictation("##cmdq", filterBuf_, sizeof(filterBuf_), filterFlags);
+    const bool filterChanged = dictation.EndDraw(ImGui::InputTextWithHint(
+        "##cmdq", filterHint, filterBuf_, sizeof(filterBuf_), filterFlags, KeepArrowKeysInFilterInput));
     if (ImGui::IsItemActive()) {
         // A one-line input leaves PageUp/PageDown unowned, and ImGui's page navigation would then move
         // the keyboard off the query. Claimed here, they only page the highlight (moveSelectionByKeys).

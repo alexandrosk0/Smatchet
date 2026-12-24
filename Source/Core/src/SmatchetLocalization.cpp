@@ -946,6 +946,8 @@ const TranslationEntry kEntries[] = {
      u8"la requête n'a pas pu aboutir — vérifiez la clé API et réessayez"},
     {"bulk.create_failed_no_detail", "the Tracker rejected this row without details — check required fields and retry",
      u8"le suivi a rejeté cette ligne sans détails — vérifiez les champs obligatoires et réessayez"},
+    {"bulk.export_copied", "Copied %zu tickets (%zu bytes).", u8"%zu tickets copiés (%zu octets)."},
+    {"bulk.export_wrote", "Wrote %zu tickets (%zu bytes).", u8"%zu tickets écrits (%zu octets)."},
     {"bulk.file_open_failed", "Could not open \"%s\" — check that the file exists and is readable.",
      u8"Impossible d'ouvrir « %s » — vérifiez que le fichier existe et qu'il est lisible."},
     {"bulk.file_write_failed", "Could not write \"%s\" — check permissions and free space.",
@@ -1649,6 +1651,8 @@ const TranslationEntry kEntries[] = {
     {"grid.bulk.confirm_body", "Apply to %d rows? %d will be skipped.",
      u8"Appliquer à %d lignes ? %d seront ignorées."},
     {"grid.bulk.confirm_value", "Set %s to: %s", u8"Définir %s sur : %s"},
+    {"grid.bulk.confirm_add", "Add to %s: %s", u8"Ajouter à %s : %s"},
+    {"grid.bulk.confirm_remove", "Remove from %s: %s", u8"Retirer de %s : %s"},
     {"grid.bulk.skip_summary", "%d rows will be skipped", u8"%d lignes seront ignorées"},
     {"grid.bulk.skip_more", "+ %d more", u8"+ %d de plus"},
     {"grid.bulk.toast_skipped", "Skipped:", u8"Ignorées :"},
@@ -1845,10 +1849,15 @@ const TranslationEntry kEntries[] = {
      u8"« %s » a été téléchargé mais n'a pas pu être ouvert : %s"},
     {"attachment.open.downloading", "Downloading \"%s\"...", u8"Téléchargement de « %s »..."},
     {"bugreport.preview_stale",
-     "The preview is out of date - description changes since it was built won't be sent. Edit the preview "
-     "(or reopen it) to include them.",
-     u8"L'aperçu n'est plus à jour - les modifications de description faites depuis sa création ne seront "
-     u8"pas envoyées. Modifiez l'aperçu (ou rouvrez-le) pour les inclure."},
+     "The preview is out of date: changes since you edited it won't be sent. Edit the preview, or rebuild it "
+     "(your edits to it are lost), to include them.",
+     u8"L'aperçu n'est plus à jour : les changements faits depuis que vous l'avez modifié ne seront pas envoyés. "
+     u8"Modifiez l'aperçu, ou recréez-le (vos modifications y seront perdues), pour les inclure."},
+    {"bugreport.preview_failed",
+     "The preview could not be built. Submit sends the report without showing it to you first.",
+     u8"L'aperçu n'a pas pu être créé. L'envoi transmet le rapport sans vous le montrer d'abord."},
+    {"bugreport.preview_rebuild", "Rebuild preview", u8"Recréer l'aperçu"},
+    {"bugreport.not_sent", "The bug report was not sent: %s", u8"Le rapport de bug n'a pas été envoyé : %s"},
     {"bulk.run_import.tooltip",
      "Creates new issues and updates existing keys. Rows with no field changes vs the cached ticket are "
      "skipped (no tracker call). Re-running only retries rows that failed — rows already created or "
@@ -2128,6 +2137,10 @@ const TranslationEntry kEntries[] = {
     {"whisper.fail.network.body", "Check your connection, or install a local model to dictate offline.",
      u8"Vérifiez votre connexion, ou installez un modèle local pour dicter hors ligne."},
     {"whisper.fail.network.title", "Can't reach the speech service", u8"Service vocal injoignable"},
+    {"whisper.fail.no_field.body",
+     "The text field was left before the text was ready. Click into a field and dictate again.",
+     u8"Le champ de texte a été quitté avant que le texte soit prêt. Cliquez dans un champ et dictez à nouveau."},
+    {"whisper.fail.no_field.title", "No text field to type into", u8"Aucun champ de texte actif"},
     {"whisper.fail.no_key.body", "Add an OpenAI API key in Preferences > AI & Voice, or install a local model.",
      u8"Ajoutez une clé API OpenAI dans Préférences > IA et voix, ou installez un modèle local."},
     {"whisper.fail.no_key.title", "No speech API key", u8"Aucune clé API vocale"},

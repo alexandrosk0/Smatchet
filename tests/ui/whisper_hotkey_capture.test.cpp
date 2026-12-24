@@ -248,6 +248,39 @@ void RegisterInAppDispatch(ImGuiTestEngine* engine) {
     };
 }
 
+// #2907: a capture the user walked away from must not take the next shortcut typed elsewhere, such as Ctrl+V in the key
+// field: the global hook would swallow it in every program.
+void RegisterMovingOnEndsTheCapture(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "WhisperHotkey", "MovingOnEndsTheCapture");
+    t->GuiFunc = DrawReplica;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!CanRun(ctx)) {
+            return;
+        }
+        ReplicaScope scope(ctx);
+        IM_CHECK(!g_ui.preferencesBuffersLoaded); // the real Preferences window is closed
+
+        // A click into the API key field, then a paste.
+        IM_CHECK(Arm(ctx));
+        ctx->ItemClick("**/##WhisperApiKey");
+        ctx->Yield(2);
+        const bool armedInField = CaptureArmed(ctx);
+        PressInto(ctx, ImGuiMod_Ctrl | ImGuiKey_V);
+        IM_CHECK_STR_EQ(Hotkey().c_str(), kDefaultHotkey);
+        IM_CHECK(!armedInField);
+
+        // Another window takes the focus.
+        IM_CHECK(Arm(ctx));
+        ctx->WindowFocus("//Smatchet - Active Project");
+        ctx->Yield(2);
+        PressInto(ctx, ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_F10);
+        IM_CHECK_STR_EQ(Hotkey().c_str(), kDefaultHotkey);
+        ctx->WindowFocus((std::string("//") + kReplicaWindow).c_str());
+        ctx->Yield(2);
+        IM_CHECK(!CaptureArmed(ctx));
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterWhisperHotkeyCaptureTests(ImGuiTestEngine* engine) {
@@ -255,6 +288,7 @@ extern "C" void SmatchetRegisterWhisperHotkeyCaptureTests(ImGuiTestEngine* engin
     RegisterWeakCombos(engine);
     RegisterKeySet(engine);
     RegisterInAppDispatch(engine);
+    RegisterMovingOnEndsTheCapture(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS && SMATCHET_WITH_WHISPER

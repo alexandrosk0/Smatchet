@@ -16,6 +16,8 @@
 // own static function so the doctest rig can validate the parse without
 // linking cpr. Only Transcribe() itself reaches the network.
 
+#include "WhisperStopCheck.h"
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -62,12 +64,14 @@ class WhisperApiClient {
     /// Phase F language-aware overload. `language` is a two-letter ISO code
     /// (e.g. "en", "fr") forwarded to OpenAI's multipart `language` field;
     /// "auto" / empty omit the field so Whisper autodetects. All other
-    /// semantics match the no-arg `Transcribe` above.
+    /// semantics match the no-arg `Transcribe` above. When `stop` turns true
+    /// the request is not sent, or ends early, and the call returns false.
     bool Transcribe(const std::vector<std::uint8_t>& wavBytes,
                     const std::string& apiKey,
                     const std::string& language,
                     std::string& outText,
-                    std::string& outError);
+                    std::string& outError,
+                    const StopCheck& stop = StopCheck());
 };
 
 namespace pure {

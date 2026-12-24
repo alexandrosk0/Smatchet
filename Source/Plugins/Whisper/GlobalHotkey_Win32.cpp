@@ -135,33 +135,31 @@ struct GlobalHotkey_Win32::Impl {
 
 namespace {
 
-// Synthesize a benign non-modifier keystroke so Windows does not interpret
-// the user's Alt-down ... Alt-up pair (with our hotkey's main vk swallowed
-// in the middle) as a menu-activation trigger. VK_CANCEL (the Break key) is
-// rarely bound by apps and is a "non-modifier" from Windows' menu-activation
-// state-machine point of view — sending a down+up pair makes Alt look
-// paired and suppresses the focus-stealing menu-bar pop / system-menu pop.
-// Marked as injected via the LL hook's LLMHF_INJECTED flag check below so
-// our own hook ignores the synthetic event.
-void SuppressAltMenuActivationViaSyntheticKey() {
+// Marks the keys this file injects, so the hook can tell them from keys other programs inject: the on-screen keyboard,
+// a key remapper or a remote-control tool must be able to press the hotkey.
+constexpr ULONG_PTR kOwnInjectionTag = 0x534D5448; // "SMTH"
+
+// Windows opens the menu bar (or the Start menu) when Alt (or Win) is pressed and released with no other key between,
+// and the hook swallows the hotkey's own key. An injected key pair in between prevents it; see NeedsMenuNeutraliser.
+void SuppressMenuActivationViaSyntheticKey() {
     INPUT in[2];
     ZeroMemory(in, sizeof(in));
     in[0].type = INPUT_KEYBOARD;
-    in[0].ki.wVk = VK_CANCEL;
-    in[1].type = INPUT_KEYBOARD;
-    in[1].ki.wVk = VK_CANCEL;
+    in[0].ki.wVk = static_cast<WORD>(hotkey::kMenuNeutraliserVk);
+    in[0].ki.dwExtraInfo = kOwnInjectionTag;
+    in[1] = in[0];
     in[1].ki.dwFlags = KEYEVENTF_KEYUP;
-    SendInput(2, in, sizeof(INPUT));
+    if (SendInput(2, in, sizeof(INPUT)) != 2) {
+        LOG_WARN("GlobalHotkey_Win32: the menu-neutralising key was not sent, GetLastError=%lu", GetLastError());
+    }
 }
 
 LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
     bool swallow = false;
     if (nCode == HC_ACTION) {
         const KBDLLHOOKSTRUCT* k = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lParam);
-        // Skip events we synthesised ourselves (the Alt-neutraliser
-        // SendInput in SuppressAltMenuActivationViaSyntheticKey) so they
-        // don't bounce back through our press/release tracking.
-        if (k != nullptr && (k->flags & LLKHF_INJECTED) != 0) {
+        // Only the keys this file injected are skipped, not every injected key.
+        if (k != nullptr && (k->flags & LLKHF_INJECTED) != 0 && k->dwExtraInfo == kOwnInjectionTag) {
             return CallNextHookEx(nullptr, nCode, wParam, lParam);
         }
         if (k != nullptr) {
@@ -187,12 +185,9 @@ LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
                             // post-back). Auto-repeat downs are also swallowed
                             // to keep the keystroke fully contained.
                             swallow = true;
-                            // Also inject a synthetic non-modifier key so the
-                            // user's eventual Alt-release does not trigger
-                            // menu-bar focus (the "Alt alone" Windows
-                            // behaviour, since we just swallowed the only
-                            // non-modifier in their Alt+vk combo).
-                            SuppressAltMenuActivationViaSyntheticKey();
+                            if (hotkey::NeedsMenuNeutraliser(impl->hk)) {
+                                SuppressMenuActivationViaSyntheticKey();
+                            }
                         } else if (autoRepeat) {
                             // Already-pressed repeat of the hotkey vk while
                             // we own the press — swallow to avoid leaking

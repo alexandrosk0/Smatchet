@@ -224,6 +224,23 @@ TEST_CASE("HotkeyParse: empty segment from stray plus rejected") {
 
 TEST_CASE("HotkeyParse: Stringify on default-constructed hotkey is empty") { CHECK(Stringify(Hotkey()) == ""); }
 
+// #3122: the injected key goes to the program in front, with the user's modifiers held. It is needed only where Alt or
+// Win would open a menu, and must be a key that means nothing.
+TEST_CASE("NeedsMenuNeutraliser: only a hotkey with Alt or Win needs the injected key") {
+    namespace hk = smatchet::whisper::hotkey;
+    hk::Hotkey k;
+    k.vk = 0x20;
+    k.mods = hk::mod::kControl;
+    CHECK_FALSE(hk::NeedsMenuNeutraliser(k));
+    k.mods = hk::mod::kControl | hk::mod::kShift;
+    CHECK_FALSE(hk::NeedsMenuNeutraliser(k));
+    k.mods = hk::mod::kControl | hk::mod::kAlt;
+    CHECK(hk::NeedsMenuNeutraliser(k));
+    k.mods = hk::mod::kWin;
+    CHECK(hk::NeedsMenuNeutraliser(k));
+    CHECK(hk::kMenuNeutraliserVk != 0x03u); // Break: with Ctrl held it ends a console program
+}
+
 // INPUT_UX_AUDIT #81: the push-to-talk capture accepts a combo only with Ctrl, Alt or Win; Shift alone
 // (fires while typing capitals) and a bare key are refused, and the capture stays armed.
 TEST_CASE("IsAcceptableGlobalHotkey: needs Ctrl, Alt or Win; Shift alone is not a modifier here") {

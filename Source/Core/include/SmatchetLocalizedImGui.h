@@ -104,24 +104,39 @@ inline bool Combo(const char* label, int* current_item, const char* (*getter)(vo
                           popup_max_height_in_items);
 }
 
-// Dictation hook (Phase D): every routed InputText / InputTextMultiline /
-// InputTextWithHint call registers its buffer with the dictation router for
-// the lifetime of the widget's focus. Registration is idempotent (re-asserting
-// each frame is cheap) and the router's stub TU exports the same symbol as a
-// no-op shell, so call sites need no SMATCHET_WITH_WHISPER ifdefs. Cursor is
-// passed as nullptr — ImGui does not expose a per-widget byte cursor through
-// the C++14 surface; insertion lands at end-of-content, which is correct for
-// the four target surfaces (AI Assistant input, Command Palette filter,
-// long-text editor, focused-InputText catch-all). Tighter splice-at-cursor
-// for the multiline editor lands when an ImGuiInputTextCallback wire-up is
-// added (Phase E or later).
-// Defined out-of-line in SmatchetDictationHook.cpp (debt 2026-05-18) so this hot,
-// ~45-includer header carries only the declaration — the body's ImGui item-state
-// queries (IsItemActive / IsItemFocused / GetItemID) stay out of every TU that
-// merely draws a localized widget. Behaviour is identical to the prior inline body.
-void HookDictationOnLastItem(char* buf, std::size_t buf_size);
+// Dictation into a text field over a caller-owned buffer. Construct it right before the field is drawn, with the label
+// as ImGui gets it (already localized), and pass the field's result through EndDraw right after:
+//
+//     DictatedField dictation(...the label, buffer and flags...)
+//     return dictation.EndDraw(...the InputText call with the same arguments...)
+//
+// The router learns only the item id. Dictated text waits there until the field is drawn again and is put into `buf`
+// here, so it can only reach a buffer that is alive: `buf` may be a local of the calling function, and text for a field
+// that is not drawn any more is dropped. The text goes to the end of the content. EndDraw reports the insertion as an
+// edit, except for a field with ImGuiInputTextFlags_EnterReturnsTrue, where true means "submit". A read-only field
+// takes no text. UI thread, inside a frame; `buf` must stay valid until EndDraw. The router's stub TU keeps call sites
+// free of SMATCHET_WITH_WHISPER ifdefs.
+class DictatedField {
+  public:
+    DictatedField(const char* shownLabel, char* buf, std::size_t bufSize, ImGuiInputTextFlags flags);
+    DictatedField(const DictatedField&) = delete;
+    DictatedField& operator=(const DictatedField&) = delete;
 
-// The same for a field over a std::string, in two halves around its draw. Before: appends the dictated text
+    bool EndDraw(bool edited);
+
+  private:
+    char* buf_;
+    std::size_t bufSize_;
+    ImGuiID id_;
+    ImGuiInputTextFlags flags_;
+    bool dictated_ = false;
+};
+
+// Has ImGui read the buffer of text field `itemId` again after its owner changed it. ImGui keeps its own copy of the
+// text while the field is active and would write that back. Nothing happens for a field that is not active. UI thread.
+void ReloadFieldText(ImGuiID itemId);
+
+// DictatedField for a field over a std::string, in two halves around its draw. Before: appends the dictated text
 // waiting for the active field `itemId` to `value` and has ImGui reload the field; returns true when it changed
 // `value`. After: keeps the last item registered while it has the caret and drops it once it has not.
 bool TakeDictatedText(ImGuiID itemId, std::string& value);
@@ -131,35 +146,33 @@ void HookStringDictationOnLastItem(ImGuiID itemId);
 // buffer, but ImGui edits its own copy of an active field's text and would write that back on the next
 // keystroke; this asks the widget the router names to re-read its buffer. SmatchetUI calls it at the top of
 // its draw (before the overlays) and again after the in-frame dispatcher drain (where dictation post-backs
-// splice), before the panels draw, so every routed field is covered whichever panels are open. UI thread, inside a
-// frame. Defined in SmatchetDictationHook.cpp.
+// splice), before the panels draw, so every routed field is covered whichever panels are open. It also drops the fields
+// that were not drawn in the last frame, so text never waits for a field whose popup, row or window is gone. UI thread,
+// inside a frame. Defined in SmatchetDictationHook.cpp.
 void ApplyPendingDictationReload();
 
 inline bool InputText(const char* label, char* buf, size_t buf_size, ImGuiInputTextFlags flags = 0,
                       ImGuiInputTextCallback callback = nullptr, void* user_data = nullptr) {
-    const bool result =
-        ::ImGui::InputText(SmatchetLocalization::LabelFromSource(label), buf, buf_size, flags, callback, user_data);
-    HookDictationOnLastItem(buf, buf_size);
-    return result;
+    const char* const shown = SmatchetLocalization::LabelFromSource(label);
+    DictatedField dictation(shown, buf, buf_size, flags);
+    return dictation.EndDraw(::ImGui::InputText(shown, buf, buf_size, flags, callback, user_data));
 }
 
 inline bool InputTextMultiline(const char* label, char* buf, size_t buf_size, const ImVec2& size = ImVec2(0, 0),
                                ImGuiInputTextFlags flags = 0, ImGuiInputTextCallback callback = nullptr,
                                void* user_data = nullptr) {
-    const bool result = ::ImGui::InputTextMultiline(SmatchetLocalization::LabelFromSource(label), buf, buf_size, size,
-                                                    flags, callback, user_data);
-    HookDictationOnLastItem(buf, buf_size);
-    return result;
+    const char* const shown = SmatchetLocalization::LabelFromSource(label);
+    DictatedField dictation(shown, buf, buf_size, flags);
+    return dictation.EndDraw(::ImGui::InputTextMultiline(shown, buf, buf_size, size, flags, callback, user_data));
 }
 
 inline bool InputTextWithHint(const char* label, const char* hint, char* buf, size_t buf_size,
                               ImGuiInputTextFlags flags = 0, ImGuiInputTextCallback callback = nullptr,
                               void* user_data = nullptr) {
-    const bool result = ::ImGui::InputTextWithHint(SmatchetLocalization::LabelFromSource(label),
-                                                   SmatchetLocalization::TranslateSource(hint), buf, buf_size, flags,
-                                                   callback, user_data);
-    HookDictationOnLastItem(buf, buf_size);
-    return result;
+    const char* const shown = SmatchetLocalization::LabelFromSource(label);
+    DictatedField dictation(shown, buf, buf_size, flags);
+    return dictation.EndDraw(::ImGui::InputTextWithHint(shown, SmatchetLocalization::TranslateSource(hint), buf,
+                                                        buf_size, flags, callback, user_data));
 }
 
 inline bool InputInt(const char* label, int* v, int step = 1, int step_fast = 100, ImGuiInputTextFlags flags = 0) {

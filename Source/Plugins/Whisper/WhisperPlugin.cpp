@@ -31,6 +31,7 @@
 #include "WhisperConsentGate.h"
 #include "WhisperLocal.h"
 #include "WhisperPreferencesPage.h"
+#include "WhisperStopCheck.h"
 #include "WhisperSetupBanner.h"
 #include "WindowsAudioCapture.h"
 
@@ -38,7 +39,7 @@
 // imgui_internal.h for ImGuiContext::ActiveId access — ImGui 1.92's public
 // API does not expose `GetActiveID()`. The post-transcription splice path
 // snapshots ActiveId once on the UI thread to pick the correct registered
-// entry instead of always picking entries_.front(). Tracked under the
+// entry. Tracked under the
 // internal-API caveat: an ImGui major-version bump would need to revisit
 // this reach.
 #include "imgui_internal.h"
@@ -703,9 +704,9 @@ smatchet::cmd::Command BuildTranscribeOnceCommand() {
 // Returns true + populates `outText` on success; returns false + sets
 // `outError` on any failure (consent denied, no API key, no model, HTTP
 // error, etc). All branches log so a user-reported "nothing happened on
-// release" has a single grep target.
+// release" has a single grep target. Ends early, as a failure, when `stop` turns true.
 bool RunTranscriptionPipeline_Worker(const std::vector<std::int16_t>& capturedPcm, std::string& outText,
-                                     std::string& outError) {
+                                     std::string& outError, const smatchet::whisper::StopCheck& stop) {
     outText.clear();
     outError.clear();
     if (capturedPcm.empty()) {
@@ -766,6 +767,10 @@ bool RunTranscriptionPipeline_Worker(const std::vector<std::int16_t>& capturedPc
     const std::string langArg = cfg.WhisperLanguage.empty() ? std::string("en") : cfg.WhisperLanguage;
 
     if (effectiveMode == "local") {
+        if (smatchet::whisper::StopRequested(stop)) {
+            outError = "stopped"; // the load alone can take seconds
+            return false;
+        }
         const std::string modelPath = modelDir + "/" + cfg.WhisperModel + ".bin";
         smatchet::whisper::WhisperLocal local;
         std::string loadErr;
@@ -774,7 +779,7 @@ bool RunTranscriptionPipeline_Worker(const std::vector<std::int16_t>& capturedPc
             return false;
         }
         std::string err;
-        if (!local.Transcribe(shapedPcm, langArg, outText, err)) {
+        if (!local.Transcribe(shapedPcm, langArg, outText, err, stop)) {
             outError = err;
             return false;
         }
@@ -801,7 +806,7 @@ bool RunTranscriptionPipeline_Worker(const std::vector<std::int16_t>& capturedPc
     }
 
     smatchet::whisper::WhisperApiClient client;
-    return client.Transcribe(wavBytes, apiKey, langArg, outText, outError);
+    return client.Transcribe(wavBytes, apiKey, langArg, outText, outError, stop);
 }
 
 // Phase F — true when `text` ends with sentence-final punctuation, ignoring
@@ -958,10 +963,14 @@ void RunHotkeyRelease_Mock_Worker(WhisperPlugin::PhaseEState* state) {
             PostDictationFailure(app, fb::DictationFailure::NoSpeech);
             return;
         }
-        app->PostToMainThread([text]() {
+        app->PostToMainThread([app, text]() {
             ImGuiContext* gctx = ::ImGui::GetCurrentContext();
             const unsigned int activeId = gctx != nullptr ? static_cast<unsigned int>(gctx->ActiveId) : 0u;
-            g_dictationRouter.InsertIntoFocusedInputText(text, activeId);
+            if (!g_dictationRouter.InsertIntoFocusedInputText(text, activeId)) {
+                g_dictationRouter.SetTranscribing(false);
+                PostDictationFailure(app, fb::DictationFailure::NoField);
+                return;
+            }
             LOG_DEBUG("Whisper hotkey (mock): inserted %zu bytes of canned transcription", text.size());
             // Mirror production auto-send-on-punctuation gate — required for
             // scenario coverage of the AI Assistant hands-free chat round-trip.
@@ -1040,7 +1049,8 @@ void RunHotkeyRelease_Worker(WhisperPlugin::PhaseEState* state) {
     app->LaunchBackgroundTask([app, localState, pcmMove]() {
         std::string text;
         std::string err;
-        const bool ok = RunTranscriptionPipeline_Worker(pcmMove, text, err);
+        // The shutdown joins this worker, so it ends early once the application closes.
+        const bool ok = RunTranscriptionPipeline_Worker(pcmMove, text, err, [app]() { return app->IsShuttingDown(); });
         // Clear the in-flight flag inside the worker so the next press can
         // start without waiting on the dispatcher drain.
         localState->transcribeInFlight.store(false, std::memory_order_release);
@@ -1064,10 +1074,14 @@ void RunHotkeyRelease_Worker(WhisperPlugin::PhaseEState* state) {
         // re-read on the UI thread (cheap; ConfigManager has an in-memory
         // cache) to pick up any Preferences toggle that landed between the
         // hotkey press and the transcription completing.
-        app->PostToMainThread([text]() {
+        app->PostToMainThread([app, text]() {
             ImGuiContext* gctx = ::ImGui::GetCurrentContext();
             const unsigned int activeId = gctx != nullptr ? static_cast<unsigned int>(gctx->ActiveId) : 0u;
-            g_dictationRouter.InsertIntoFocusedInputText(text, activeId);
+            if (!g_dictationRouter.InsertIntoFocusedInputText(text, activeId)) {
+                g_dictationRouter.SetTranscribing(false);
+                PostDictationFailure(app, fb::DictationFailure::NoField);
+                return;
+            }
             LOG_DEBUG("Whisper hotkey: inserted %zu bytes of transcription", text.size());
             const TrackerConfig cfgPost = ConfigManager::Load();
             const bool isAiFocus = g_dictationRouter.IsFocusedTargetAiAssistant(activeId);

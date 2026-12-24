@@ -130,7 +130,7 @@ class WhisperAiAssistantAutosendScenario : public IScenario {
         // wrapper flavour. The AI flavour sets aiAssistantBuf_ (cheap
         // identity check for "is this the AI Assistant?"); the wrapper-
         // with-ItemId registration is what makes IsFocusedTargetAiAssistant()
-        // return true (entries_.front().ItemId != 0 + buf match).
+        // return true (an entry of that buffer with an item id).
         std::memset(g_autosendBuffer, 0, kAutosendBufferCap);
         g_autosendCursor = 0;
         g_dictationRouter.RegisterAiAssistantInputText(g_autosendBuffer, kAutosendBufferCap, &g_autosendCursor);
@@ -294,9 +294,7 @@ class WhisperAiAssistantAutosendScenario : public IScenario {
         }
         teardownDone_ = true;
         WhisperPlugin::ClearMockTranscription();
-        // Drop both registrations. Order matters only for the shadow-clear
-        // contract — both calls target the same buf, so the last
-        // UnregisterInputText clears the shadow.
+        // Drop both registrations of the buffer.
         g_dictationRouter.UnregisterInputText(g_autosendBuffer);
         g_dictationRouter.UnregisterInputText(g_autosendBuffer);
         // Best-effort drop of the auto-send callback. The router stores

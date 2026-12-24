@@ -6,9 +6,9 @@ next keystroke in every routed field. It kept insertion where it was, at the end
 "splice at the caret" as a non-goal.
 
 - The router's splice (`DictationInsertionRouter_Whisper.cpp`, `insertAt`) inserts at the registered entry's
-  cursor only when the entry has one. `SmatchetLocalizedImGui::HookDictationOnLastItem`
-  registers every routed field with a null cursor, so text goes to the end.
-- `SmatchetLocalizedImGui::ApplyPendingDictationReload` then calls `ReloadUserBufAndMoveToEnd`, which puts the
+  cursor only when the entry has one. `SmatchetLocalizedImGui::DictatedField` splices the text into every
+  routed field with a null cursor, so text goes to the end.
+- `SmatchetLocalizedImGui::ReloadFieldText` then calls `ReloadUserBufAndMoveToEnd`, which puts the
   caret after the end of the text, which is right only for an append.
 
 So a user who places the caret mid-sentence and dictates gets the words at the end of the field.

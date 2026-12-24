@@ -30,41 +30,49 @@ class DictationInsertionRouter : public IDictationHost {
     void Insert(const std::string& text) override;
     bool IsRecording() const override;
 
-    /// Like `RegisterInputText` but additionally records the ImGui item id
-    /// (`ImGui::GetItemID()` for the just-drawn widget). Phase F+ uses the id
-    /// so `InsertIntoFocusedInputText` can pick the *actually-focused* entry
-    /// via `ImGui::GetActiveID()` instead of unconditionally splicing into
-    /// the first registered one. `itemId` is `unsigned int` to avoid pulling
-    /// `imgui.h` into this header — values come from `ImGui::GetItemID()`
-    /// which returns `ImGuiID` (a `typedef unsigned int`).
-    void RegisterInputTextWithItemId(char* buf, std::size_t cap, int* cursor, unsigned int itemId);
+    /// Like `RegisterInputText` but additionally records the ImGui item id of the widget that draws the buffer, so
+    /// `InsertIntoFocusedInputText` can pick the field that has the caret. Only for a buffer whose owner registers it
+    /// itself, keeps it alive while it is registered and unregisters it before it goes (the AI Assistant input, the
+    /// long-text editor): the router writes through the pointer. Every other field is an item target (below).
+    /// `drawnFrame` is the ImGui frame the widget was drawn in, or 0 for a registration that
+    /// `DropTargetsNotDrawnSince` must leave alone. `itemId` is a plain `unsigned int` (an `ImGuiID`) to keep
+    /// `imgui.h` out of this header.
+    void RegisterInputTextWithItemId(char* buf, std::size_t cap, int* cursor, unsigned int itemId, int drawnFrame = 0);
 
-    /// A focused field whose value is a `std::string`. The router keeps only the item id, never a pointer: a
-    /// string moves its storage as it grows and its owner can go away between two frames. Text inserted while
-    /// the field is the active item waits until the field is drawn next and takes it with
-    /// `TakeStringTargetText`. Such an entry is only ever picked by an exact `activeId` match, never as a
-    /// fallback. Re-registering a tracked id does nothing. UI thread, like every InputText hook.
-    void RegisterStringTarget(unsigned int itemId);
+    /// True while `buf` is registered by its owner. UI thread.
+    bool OwnsBuffer(const char* buf) const;
 
-    /// Drop the string field (it lost the caret), with any text still waiting for it.
-    void UnregisterStringTarget(unsigned int itemId);
+    /// A text field known only by its ImGui item id. The router keeps no pointer to its value: a string moves its
+    /// storage as it grows, and a buffer can be a local of the function that draws it or go away with its row,
+    /// popup or window. Text for the field waits here until the field is drawn next and takes it with
+    /// `TakeItemTargetText`, so it can only ever land in storage that is alive. `drawnFrame` is the frame the field
+    /// was drawn in; draw it again and register it again, or `DropTargetsNotDrawnSince` drops it. A field that is
+    /// focused without the caret (keyboard navigation is on it) sets `takesTextWithoutCaret`. UI thread.
+    void RegisterItemTarget(unsigned int itemId, int drawnFrame, bool takesTextWithoutCaret = false);
 
-    /// The text waiting for the string field `itemId`, once; empty when there is none.
-    std::string TakeStringTargetText(unsigned int itemId);
+    /// Drop the item target (it lost the focus), with any text still waiting for it.
+    void UnregisterItemTarget(unsigned int itemId);
 
-    /// UI-thread variant of `InsertIntoFocusedInputText` that takes the
-    /// caller's snapshot of `ImGui::GetActiveID()`. Prefers the registered
-    /// entry whose `ItemId` matches `activeId` and falls back to the first
-    /// registered entry when no match exists (the legacy contract).
-    void InsertIntoFocusedInputText(const std::string& text, unsigned int activeId);
+    /// The text waiting for the item target `itemId`, once; empty when there is none.
+    std::string TakeItemTargetText(unsigned int itemId);
 
-    /// UI-thread-only entry point: splice `text` into whichever registered
-    /// InputText buffer currently has ImGui focus. No-op when no registered
-    /// InputText is focused. Phase B adds the signature so Phase D surfaces
-    /// (focused InputText, AI Assistant chat, grid long-text editor, Command
-    /// Palette) can wire up without re-touching the router header; full
-    /// splice-at-cursor + ImGui::GetActiveID() probing lands in Phase D.
-    void InsertIntoFocusedInputText(const std::string& text);
+    /// Drop every field last drawn before `frame`, with any text waiting for it: its popup, row or window closed
+    /// while it had the focus. Registrations without a frame stay. UI thread, once per frame.
+    void DropTargetsNotDrawnSince(int frame);
+
+    /// Insert as much of `text` as fits into the NUL-terminated `buf` of `cap` bytes, at `*cursor` when that is a
+    /// position in the text and at its end otherwise. Never splits a UTF-8 character, always leaves a terminator and
+    /// moves `*cursor` behind the inserted text. Returns the bytes inserted.
+    static std::size_t SpliceText(char* buf, std::size_t cap, int* cursor, const std::string& text);
+
+    /// Gives `text` to the field that has the keyboard; `activeId` is the caller's `ImGui::GetActiveID()`. A field
+    /// with that id gets it. With another active item nobody does: the text is dropped rather than written into a
+    /// field the user is not in. With no active item it goes to the item target that is focused without the caret,
+    /// else to the first registered buffer. False when no field takes the text.
+    bool InsertIntoFocusedInputText(const std::string& text, unsigned int activeId);
+
+    /// The same with no active item. For callers without an ImGui frame (scenarios, tests).
+    bool InsertIntoFocusedInputText(const std::string& text);
 
     /// Count of currently-registered InputText buffers. Test-only convenience.
     std::size_t RegisteredCountForTest() const;
@@ -109,12 +117,8 @@ class DictationInsertionRouter : public IDictationHost {
     /// teaching the generic InputText hook about the AI Assistant.
     void RegisterAiAssistantInputText(char* buf, std::size_t cap, int* cursor);
 
-    /// Returns true when the splice target the next `InsertIntoFocusedInputText`
-    /// would use is the AI Assistant chat input. Today the router picks the
-    /// first registered entry, so this returns whether that entry's buffer
-    /// pointer matches the registered AI Assistant buffer. Cheap; safe to
-    /// call after every insertion on the UI thread, with the `activeId` that insertion used: text that went to
-    /// a string field was not meant for the AI Assistant, even when its (hidden) panel is still registered.
+    /// True when `InsertIntoFocusedInputText` with this `activeId` picks the AI Assistant chat input and that box was
+    /// drawn with the focus. Call it after an insertion with the `activeId` the insertion used. UI thread.
     bool IsFocusedTargetAiAssistant(unsigned int activeId = 0) const;
 
     /// Register a one-time send callback the router fires on auto-send. The
@@ -166,53 +170,28 @@ class DictationInsertionRouter : public IDictationHost {
 
   private:
     struct Entry {
-        char* Buf = nullptr;
+        char* Buf = nullptr; // null for an item target
         std::size_t Cap = 0;
         int* Cursor = nullptr;
-        // ImGui::GetItemID() of the widget that registered this buf, or 0 for
-        // entries registered through the legacy `RegisterInputText(buf, cap, cursor)`
-        // call. `InsertIntoFocusedInputText(text, activeId)` prefers a matching
-        // ItemId over the first-registered fallback.
+        // The ImGui item id of the widget, or 0 for a buffer registered without one.
         unsigned int ItemId = 0;
-        // A `RegisterStringTarget` entry (Buf is null): text waiting for the field to take it.
-        std::string Pending;
+        // The frame the widget was last drawn in; 0 when the registration does not say.
+        int DrawnFrame = 0;
+        bool TakesTextWithoutCaret = false; // item target only
+        std::string Pending;                // item target only: text waiting for the field to take it
     };
 
-    /// The first entry with a buffer to splice into, or null. Caller holds mutex_.
-    Entry* FirstBufferEntry();
+    /// The entry `InsertIntoFocusedInputText` gives its text to, or null. Caller holds mutex_.
+    const Entry* SelectTarget(unsigned int activeId) const;
 
-    /// Splice `text` into entry `e` at its cursor (or end), UTF-8-safe and capacity-bounded,
-    /// then arm pendingReloadItemId_ so the focused InputText reloads. Caller holds mutex_.
-    void SpliceTextIntoEntry(Entry& e, const std::string& text, bool usedShadowTarget);
+    /// The first entry with a buffer to splice into, or null. Caller holds mutex_.
+    const Entry* FirstBufferEntry() const;
+
+    /// The item target `itemId`, or null. Caller holds mutex_.
+    Entry* FindItemTarget(unsigned int itemId);
 
     mutable std::mutex mutex_;
     std::vector<Entry> entries_;
-
-    // "Sticky shadow" of the most-recently-focused widget. The wrapper hook
-    // in SmatchetLocalizedImGui calls UnregisterInputText every frame the
-    // widget is blurred — that's correct for the per-frame entries_ vector
-    // but causes silent text-drop when a multi-second transcription pipeline
-    // finishes AFTER the wrapper has already blurred the widget. The shadow
-    // mirrors the last register so InsertIntoFocusedInputText can fall back
-    // to it when entries_ is empty / activeId no longer matches. Cleared
-    // only when the shadow's buf is the one being explicitly unregistered
-    // (panel-close paths) so dangling-pointer aliasing is impossible.
-    //
-    // CPP_CODE_AUDIT.md #21: this invariant only holds because every current
-    // registration site (AI Assistant chat input, long-text editor buffer,
-    // Command Palette filter, focused-InputText catch-all) uses a buffer whose
-    // lifetime is process-static. If a future caller ever registers a non-static
-    // (heap/stack) buffer WITHOUT calling UnregisterInputText before that buffer
-    // is freed, the shadow fallback can splice into freed memory. Accepted as
-    // latent/unreachable rather than fixed with a validity-token mechanism
-    // (would require an IDictationHost interface change for a path zero current
-    // callers exercise) — see docs/plans/shipped/cpp-code-audit-remediation.md
-    // § Deviations. Any new non-static-buffer registration site MUST call
-    // UnregisterInputText in its owner's destructor, not just on blur.
-    char* shadowBuf_ = nullptr;
-    std::size_t shadowCap_ = 0;
-    int* shadowCursor_ = nullptr;
-    unsigned int shadowItemId_ = 0;
 
     // Phase F — AI Assistant identification + auto-send hook. The router stores
     // the AI Assistant's char-buffer pointer separately from the generic
@@ -225,6 +204,8 @@ class DictationInsertionRouter : public IDictationHost {
     std::atomic<bool> recording_{false};
     std::atomic<bool> transcribing_{false};
     std::atomic<bool> discardRequested_{false};
+    // Set while any item target may have text waiting, so that a field drawn without one does not take the mutex.
+    std::atomic<bool> itemTextWaiting_{false};
     std::atomic<float> lastPeakAmplitude_{0.0f};
 
     // Set by `InsertIntoFocusedInputText` when a splice lands into a buf whose

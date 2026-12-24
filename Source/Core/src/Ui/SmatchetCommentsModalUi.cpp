@@ -8,7 +8,6 @@
 #include "Config/CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "DataFreshnessCue.h"
-#include "DictationInsertionRouter.h"
 #include "DraftStore.h"
 #include "ITrackerCollaboration.h"
 #include "Logger.h"
@@ -120,7 +119,7 @@ struct CommentsModalState {
     /// The post box was filled from a draft kept by an earlier open, and nothing was typed since.
     bool DraftRestored = false;
     /// The post box text as of the last draft hand-over (or as filled at open / cleared by a post).
-    /// Compared with PostBuf each frame so a dictation splice, which raises no edit event, is kept too.
+    /// Compared with PostBuf each frame, so every change is kept, whoever made it.
     std::string DraftSynced;
     /// The post box's ImGui id, as of the last draw: a clear from outside the draw reloads its text state.
     ImGuiID PostBoxId = 0;
@@ -174,14 +173,9 @@ std::vector<std::uint64_t> s_closedResolveTickets;
 
 bool OwnedByPost(const std::string& stagedId) { return s_postOwnedFiles.count(stagedId) != 0; }
 
-/// Resets the comments state. The post box registers PostBuf with the dictation router while it has the
-/// caret, and the router keeps that pointer past blur as its sticky target, so the buffer is unregistered
-/// before the reset frees it (the long-text editor's CloseLongTextEditor does the same).
+/// Resets the comments state.
 void ResetCommentsState() {
     smatchet::ui::composer::Reset(s_commentsComposer);
-    if (!s_CommentsState.PostBuf.empty()) {
-        g_dictationRouter.UnregisterInputText(s_CommentsState.PostBuf.data());
-    }
     // Tickets still out go to the file-static lists, or their copies would stay until the startup sweep.
     smatchet::ui::ForgetChips(s_CommentsState.Chips);
     s_closedStagingTickets.insert(s_closedStagingTickets.end(), s_CommentsState.Chips.Orphaned.begin(),
@@ -967,8 +961,8 @@ bool DrawCommentsPostInput(AppController& app, bool disabled, bool readOnlyMode)
     composer::DrawMentionPopup(app, s_commentsComposer, opts);
     if (!st.DraftScope.empty() && st.DraftSynced.compare(st.PostBuf.data()) != 0) {
         // Kept as it changes (an empty box erases the draft), so a close, a replace by another issue or
-        // a crash does not lose it. Compared by value, not IsItemEdited: a dictation splice writes the
-        // buffer without an edit event. A map update; the file is written off the UI thread.
+        // a crash does not lose it. Compared by value, not IsItemEdited, so a change made
+        // outside the box is kept too. A map update; the file is written off the UI thread.
         st.DraftRestored = false;
         st.DraftSynced = st.PostBuf.data();
         smatchet::drafts::Put(kCommentsDraftSurface, st.DraftScope, st.DraftSynced);

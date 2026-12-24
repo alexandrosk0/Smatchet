@@ -73,6 +73,7 @@ set(_SMATCHET_UI_TEST_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/filter_dropdown.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/bulk_field_edit.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/bug_report_dialog.test.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/dictation_fields.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/grid_spreadsheet_keys.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/grid_undo_wrong_target.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/mobile_views_confirm_modal.test.cpp"

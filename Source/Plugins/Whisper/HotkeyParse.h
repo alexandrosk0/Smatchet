@@ -79,6 +79,14 @@ bool Parse(const std::string& descriptor, Hotkey& out, std::string& outError);
 // armed (INPUT_UX_AUDIT #81).
 bool IsAcceptableGlobalHotkey(const Hotkey& hk);
 
+// True when holding `hk` leaves Alt or Win down: Windows opens the menu bar or the Start menu on their release unless
+// another key was seen in between, and the hook swallows the only one. With Ctrl or Shift alone nothing opens, and a
+// key injected while Ctrl is held can mean something to the program in front (Ctrl+Break ends a console program).
+bool NeedsMenuNeutraliser(const Hotkey& hk);
+
+// The key injected for that: a virtual-key code Windows leaves unassigned, so no program acts on it.
+constexpr unsigned kMenuNeutraliserVk = 0xE8;
+
 // Inverse of Parse — build a canonical descriptor string from a Hotkey. Token
 // order: `Ctrl`, `Alt`, `Shift`, `Win`, `<key>`. Single-letter keys are
 // upper-cased. Function keys come back as `F<n>`. Named keys round-trip to the

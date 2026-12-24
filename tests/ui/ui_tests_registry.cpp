@@ -63,6 +63,7 @@ extern "C" void SmatchetRegisterTolerantParseInlineErrorTests(ImGuiTestEngine* e
 extern "C" void SmatchetRegisterFilterDropdownTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterBulkFieldEditTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterBugReportDialogTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterDictationFieldTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterGridSpreadsheetKeysTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterGridUndoWrongTargetTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterMobileViewsConfirmModalTests(ImGuiTestEngine* engine);
@@ -165,6 +166,7 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
     SmatchetRegisterFilterDropdownTests(engine);
     SmatchetRegisterBulkFieldEditTests(engine);
     SmatchetRegisterBugReportDialogTests(engine);
+    SmatchetRegisterDictationFieldTests(engine);
     SmatchetRegisterGridSpreadsheetKeysTests(engine);
     SmatchetRegisterGridUndoWrongTargetTests(engine); // after the keys tests: it switches the tracker site
     SmatchetRegisterMobileViewsConfirmModalTests(engine);

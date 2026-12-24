@@ -120,7 +120,8 @@ bool WhisperLocal::Transcribe(const std::vector<float>& pcm, std::string& outTex
 bool WhisperLocal::Transcribe(const std::vector<float>& pcm,
                               const std::string& language,
                               std::string& outText,
-                              std::string& outError) {
+                              std::string& outError,
+                              const StopCheck& stop) {
     outError.clear();
     outText.clear();
 #if defined(SMATCHET_WHISPER_LOCAL_BACKEND) && SMATCHET_WHISPER_LOCAL_BACKEND
@@ -156,7 +157,19 @@ bool WhisperLocal::Transcribe(const std::vector<float>& pcm,
     wparams.no_context = true;
     wparams.single_segment = false;
 
+    // Asked between compute steps; true ends whisper_full with an error code.
+    wparams.abort_callback = [](void* user) { return StopRequested(*static_cast<const StopCheck*>(user)); };
+    wparams.abort_callback_user_data = const_cast<StopCheck*>(&stop);
+
+    if (StopRequested(stop)) {
+        outError = "stopped";
+        return false;
+    }
     const int rc = ::whisper_full(impl_->ctx.get(), wparams, pcm.data(), static_cast<int>(pcm.size()));
+    if (StopRequested(stop)) {
+        outError = "stopped";
+        return false;
+    }
     if (rc != 0) {
         outError = "whisper_full failed (rc=" + std::to_string(rc) + ")";
         return false;
@@ -176,6 +189,7 @@ bool WhisperLocal::Transcribe(const std::vector<float>& pcm,
 #else
     (void)pcm;
     (void)language;
+    (void)stop;
     outError = "local backend not built (set SMATCHET_WHISPER_LOCAL_BACKEND=ON to link whisper.cpp)";
     return false;
 #endif
@@ -188,7 +202,8 @@ bool WhisperLocal::Transcribe(const std::vector<std::int16_t>& pcmInt16, std::st
 bool WhisperLocal::Transcribe(const std::vector<std::int16_t>& pcmInt16,
                               const std::string& language,
                               std::string& outText,
-                              std::string& outError) {
+                              std::string& outError,
+                              const StopCheck& stop) {
     if (pcmInt16.empty()) {
         outError = "empty PCM payload";
         outText.clear();
@@ -203,7 +218,7 @@ bool WhisperLocal::Transcribe(const std::vector<std::int16_t>& pcmInt16,
     for (std::size_t i = 0; i < pcmInt16.size(); ++i) {
         floats[i] = static_cast<float>(pcmInt16[i]) * scale;
     }
-    return Transcribe(floats, language, outText, outError);
+    return Transcribe(floats, language, outText, outError, stop);
 }
 
 } // namespace whisper
