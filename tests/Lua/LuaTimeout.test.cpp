@@ -162,6 +162,19 @@ TEST_CASE("Lua timeout · xpcall keeps its results, its arguments and its handle
     CHECK(r.get<bool>());
 }
 
+TEST_CASE("Lua timeout · xpcall reports a failing handler as Lua's own does") {
+    const char* const kFailingHandler = "local ok, message = xpcall(error, function() error('again', 0) end, 'boom')\n"
+                                        "return tostring(ok) .. ' ' .. tostring(message)\n";
+    sol::state plain;
+    plain.open_libraries(sol::lib::base);
+    const std::string expected = plain.safe_script(kFailingHandler);
+
+    LuaHostFixture fx;
+    const std::string actual = fx.state().safe_script(kFailingHandler);
+    CHECK_EQ(expected, "false error in error handling");
+    CHECK_EQ(actual, expected);
+}
+
 TEST_CASE("Lua timeout · a guard inside a guarded script") {
     LuaHostFixture fx;
     sol::state& L = fx.state();

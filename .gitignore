@@ -162,3 +162,6 @@ coverage/
 
 # Verifier calibration traces (verifier-produce.py --record) — local evidence, never committed.
 .verifier-traces/
+
+# Left in the scripts folder when a UI test run is killed
+/scripts/smatchet_ui_test_*.lua

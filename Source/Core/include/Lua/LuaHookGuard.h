@@ -82,8 +82,11 @@ inline int XpcallUnwindFirst(lua_State* L) {
     }
     lua_pushboolean(L, 0);
     lua_pushvalue(L, 2);
-    lua_pushvalue(L, 4);   // the error
-    lua_pcall(L, 1, 1, 0); // an error in the handler becomes the result
+    lua_pushvalue(L, 4); // the error
+    if (lua_pcall(L, 1, 1, 0) != LUA_OK) {
+        lua_pop(L, 1);
+        lua_pushliteral(L, "error in error handling"); // as Lua's own xpcall for a handler that keeps failing
+    }
     return 2;
 }
 
