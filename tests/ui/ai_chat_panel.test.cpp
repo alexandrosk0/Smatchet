@@ -878,6 +878,39 @@ void RegisterOverlongPasteWarnsOnce(ImGuiTestEngine* engine) {
 
 #if defined(SMATCHET_WITH_WHISPER) // the router is a no-op stub without Whisper
 
+// Dictated text goes into the per-turn model field, whose buffer outlives the frame (GitHub Issue #3301).
+void RegisterDictationIntoTurnModel(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "Dictation_ReachesTheTurnModelField");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        const std::string savedModel = g_ui.assistantPerTurnModel;
+        g_ui.assistantPerTurnModel.clear();
+        const int savedKind = g_ui.cfg.AiProviderKind;
+        g_ui.cfg.AiProviderKind = 3; // native Ollama: no model list, so the row is a text field
+        MessageBoxCaseState saved;
+        const bool ready = StartMessageBoxCase(ctx, saved);
+        IM_CHECK_NO_RET(ready);
+        if (ready) {
+            const char* const modelRef = "**/##AiTurnModel";
+            const bool shown = ctx->ItemExists(modelRef);
+            IM_CHECK_NO_RET(shown);
+            if (shown) {
+                ctx->ItemInput(modelRef);
+                ctx->Yield(2);
+                g_dictationRouter.InsertIntoFocusedInputText("model-x", GImGui->ActiveId);
+                IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.assistantPerTurnModel == "model-x"; }, 30));
+                DropCaret(ctx);
+            }
+        }
+        g_ui.assistantPerTurnModel = savedModel;
+        g_ui.cfg.AiProviderKind = savedKind;
+        FinishMessageBoxCase(ctx, saved, ready);
+    };
+}
+
 // A hands-free message leaves the box empty although the caret is in it (GitHub Issue #3229). The provider is a local
 // one on a closed port, so nothing leaves the machine and the turn ends with an error.
 void RegisterAutoSendEmptiesTheBox(ImGuiTestEngine* engine) {
@@ -956,6 +989,7 @@ extern "C" void SmatchetRegisterAiChatPanelTests(ImGuiTestEngine* engine) {
     RegisterEscIdleNoCaretNoOp(engine);
     RegisterOverlongPasteWarnsOnce(engine);
 #if defined(SMATCHET_WITH_WHISPER)
+    RegisterDictationIntoTurnModel(engine);
     RegisterAutoSendEmptiesTheBox(engine);
 #endif
 #endif

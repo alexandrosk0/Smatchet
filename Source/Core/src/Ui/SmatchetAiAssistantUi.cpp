@@ -48,6 +48,7 @@
 // SmatchetLocalizedImGui::ApplyPendingDictationReload (#2458).
 #include "imgui_internal.h"
 #include "Ui/SmatchetDialogScope.h"
+#include "Ui/SmatchetInput.h"
 #include "SmatchetLocalizedImGui.h"
 // Routes all ImGui::* calls in this TU through the localization/wrapper namespace.
 #define ImGui SmatchetLocalizedImGui
@@ -1614,11 +1615,11 @@ void DrawPerTurnModelEffortRow(UiDrawSession& d) {
     if (modelRes.useFreeformInput) {
         // Provider has no published catalog (Ollama variants). Free-form
         // InputText sized to look like the Combo above.
-        char modelBuf[256] = {};
-        std::snprintf(modelBuf, sizeof(modelBuf), "%s", d.assistantPerTurnModel.c_str());
-        if (ImGui::InputTextWithHint("##AiTurnModel", "<default model>", modelBuf, sizeof(modelBuf))) {
-            d.assistantPerTurnModel = modelBuf;
-        }
+        // Over the string itself: a local buffer would be the target of a dictation that ends after this
+        // draw, which writes to it once it is gone.
+        SmatchetInput::TextOptions opts;
+        opts.hint = "<default model>";
+        SmatchetInput::Text("##AiTurnModel", d.assistantPerTurnModel, opts);
         ImGui::SetItemTooltip("Per-turn model override. Leave blank to use the Preferences-saved value for this "
                               "provider.");
     } else {
