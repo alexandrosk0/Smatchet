@@ -266,6 +266,13 @@ TEST_CASE("BuildProjectV2FieldValue — typed value objects per field family") {
         REQUIRE_FALSE(unknown);
         CHECK(unknown.error().find("no option") != std::string::npos);
     }
+    SUBCASE("single-select — an id wins over another option's name") {
+        TrackerField field = FieldById("pv2.priority");
+        field.AllowedValueOptions.front().Value = "opt2";
+        const auto r = BuildProjectV2FieldValue(field, {"opt2"});
+        REQUIRE(r);
+        CHECK(r.value() == nlohmann::json{{"singleSelectOptionId", "opt2"}});
+    }
     SUBCASE("empty / blank values → Ok(null) — the clear-mutation route") {
         const auto r = BuildProjectV2FieldValue(FieldById("pv2.team-notes"), {"  ", ""});
         REQUIRE(r);

@@ -28,7 +28,7 @@ enum class ChoiceRef : unsigned char {
 Result<std::vector<std::string>> ValuesFromText(const TrackerField& field, const std::string& text, ChoiceRef ref);
 
 /// True when an edit queued as `queued` (the value under the field's own key) takes a plain text in its place, for a
-/// field whose catalog entry is not loaded: only a string that is not itself a record id.
+/// field whose catalog entry is not loaded: only a string that is not itself a record id or a date.
 bool IsPlainTextValue(const nlohmann::json& queued);
 
 } // namespace tracker_field_text

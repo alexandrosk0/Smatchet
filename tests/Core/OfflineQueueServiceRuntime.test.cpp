@@ -1700,6 +1700,64 @@ TEST_CASE("OfflineQueueServiceRuntime: a Plane status label resolves to its stat
     }
 }
 
+// The catalog and the builder come from the focused view. An option of another site must not reach the row (#2979).
+TEST_CASE("OfflineQueueServiceRuntime: a resolution never takes an id from another site" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    SUBCASE("a status") {
+        RealShapeDeps deps("Plane@plane.example.com/acme");
+        TrackerField status = MakeField("status", TrackerFieldFamily::Status);
+        status.AllowedValueOptions = {MakeOption(kStateTodo, "Todo"), MakeOption(kStateReview, "In Review")};
+        deps.Fields = {status};
+        OfflineQueueService svc(deps);
+        const nlohmann::json queued = {{"state", kStateDone}};
+        RecordScalarConflict(deps, svc, "status", queued, "Todo", "In Review");
+
+        deps.CacheBackendKeyImpl = "Plane@plane.example.com/other";
+        CHECK(PayloadAfterResolve(svc, "In Review", false) == queued);
+        deps.CacheBackendKeyImpl = "Plane@plane.example.com/acme"; // back on the edit's own site
+        CHECK(PayloadAfterResolve(svc, "In Review", true) == nlohmann::json{{"state", kStateReview}});
+    }
+    SUBCASE("a date, and a switch between the two reads") {
+        RealShapeDeps deps("Jira@a.example.com");
+        TrackerField due = MakeField("duedate", TrackerFieldFamily::Date);
+        due.Type = "date";
+        deps.Fields = {due};
+        OfflineQueueService svc(deps);
+        const nlohmann::json queued = {{"duedate", "2026-12-20"}};
+        RecordScalarConflict(deps, svc, "duedate", queued, "2026-12-01", "2026-12-25");
+
+        deps.CacheBackendKeyImpl = "Jira@b.example.com";
+        CHECK(PayloadAfterResolve(svc, "next friday", false) == queued);
+        CHECK(PayloadAfterResolve(svc, "", false) == queued);
+        CHECK(PayloadAfterResolve(svc, "2026-12-25", false) == queued);
+        deps.CacheBackendKeyImpl = "Jira@a.example.com";
+        deps.OnBackendKeyRead = [&deps] { ++deps.BackendGenerationImpl; };
+        CHECK(PayloadAfterResolve(svc, "2026-12-25", false) == queued);
+        deps.OnBackendKeyRead = nullptr;
+        deps.Fields.clear(); // the edit's own site, but no catalog to check the date against
+        CHECK(PayloadAfterResolve(svc, "next friday", false) == queued);
+        deps.Fields = {due};
+        CHECK(PayloadAfterResolve(svc, "2026-12-25", true) == nlohmann::json{{"duedate", "2026-12-25"}});
+    }
+    SUBCASE("a sprint") {
+        StructuredFieldDeps deps;
+        TrackerField sprint = MakeField("customfield_sprint", TrackerFieldFamily::Sprint);
+        sprint.AllowedValueOptions = {MakeOption("43", "Sprint 43")};
+        deps.Fields = {sprint};
+        OfflineQueueService svc(deps);
+        std::string err;
+        const nlohmann::json queued = {{"sprint_add", "42"}};
+        const auto id = svc.QueueFieldEditOffline("PROJ-66", "customfield_sprint", queued.dump(), err, std::string(),
+                                                  "Sprint 41", true);
+        REQUIRE(id > 0);
+        deps.CacheBackendKeyImpl = "Jira@other.example.com";
+        CHECK_FALSE(svc.ResolveFieldEditConflict(id, "Sprint 43", std::string(), "scalar"));
+        REQUIRE(svc.GetPendingFieldEdits().size() == 1u);
+        CHECK(nlohmann::json::parse(svc.GetPendingFieldEdits().front().FieldsPayloadJson) == queued);
+    }
+}
+
 TEST_CASE("OfflineQueueServiceRuntime: taking a cleared Plane assignee queues null") {
     OfflineQueueTestEnvGuard guard;
     RealShapeDeps deps("Plane@plane.example.com/acme");

@@ -1030,6 +1030,7 @@ static bool IsResolvableConflictRow(const UnifiedOfflineRow& row) {
 static void RequestConflictResolve(UiDrawSession& d, const UnifiedOfflineRow& row) {
     d.conflictResolveDbId = row.dbId;
     d.conflictContextJson = row.conflictContextJson;
+    d.conflictBackendKey = row.backendKey;
     d.showConflictResolveModal = true;
 }
 
@@ -1400,6 +1401,7 @@ static void FinishConflictModal(UiDrawSession& d, const char* statusMsg) {
     d.conflictResolveError.clear();
     d.conflictResolveBuf.clear();
     d.conflictContextJson.clear();
+    d.conflictBackendKey.clear();
     d.conflictResolveDbId = 0;
     ResetConflictKeyboardState();
     ImGui::CloseCurrentPopup();
@@ -1685,6 +1687,25 @@ static TrackerParseExplain::ParseMessageId RejectionIdForKind(ScalarConflictKind
     }
 }
 
+// Why a chosen value was refused. Its options are read from the focused view, so an edit of another tracker site has
+// none to match; an estimate needs no options.
+static std::string ScalarRefusalText(const UiDrawSession& d, const AppController& app, ScalarConflictKind kind) {
+    std::string reason;
+    if (kind != ScalarConflictKind::Estimate && !d.conflictBackendKey.empty() &&
+        d.conflictBackendKey != app.FocusedCacheBackendKey()) {
+        reason = SmatchetLocalization::T(
+            "offline.conflict.other_site",
+            "This edit belongs to another tracker site. Focus a view of that site, then resolve it again.");
+    } else {
+        TrackerParseExplain::ParseMessage rejected;
+        rejected.Id = RejectionIdForKind(kind);
+        reason = TrackerParseExplain::DescribeParseMessage(rejected);
+    }
+    return reason + " " +
+           SmatchetLocalization::T("offline.conflict.kept_edit",
+                                   "The edit is still waiting and your resolution is still here.");
+}
+
 static const char* ScalarHintForKind(ScalarConflictKind kind) {
     switch (kind) {
     case ScalarConflictKind::Estimate:
@@ -1781,12 +1802,7 @@ static void DrawConflictPaneScalar(OfflineDrawCtx& octx, const ConflictModalCtx&
     };
     auto doResolve = [&](const std::string& chosen) {
         const bool requeued = app.ResolveFieldEditConflict(d.conflictResolveDbId, chosen, std::string(), "scalar");
-        TrackerParseExplain::ParseMessage rejected;
-        rejected.Id = RejectionIdForKind(kind);
-        const std::string failure =
-            TrackerParseExplain::DescribeParseMessage(rejected) + " " +
-            SmatchetLocalization::T("offline.conflict.kept_edit",
-                                    "The edit is still waiting and your resolution is still here.");
+        const std::string failure = requeued ? std::string() : ScalarRefusalText(d, app, kind);
         HandleConflictRequeueResult(d, requeued, "Conflict resolved — edit re-queued for replay.", failure.c_str());
     };
 

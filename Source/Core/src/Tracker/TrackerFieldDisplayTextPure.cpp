@@ -13,6 +13,14 @@ namespace tracker_field_text {
 
 namespace {
 
+// "2026-12-20", alone or before a time. A tracker takes a date field in this shape only.
+bool StartsWithIsoDate(const std::string& text) {
+    const std::string shape = "dddd-dd-dd";
+    return text.size() >= shape.size() && std::equal(shape.begin(), shape.end(), text.begin(), [](char want, char c) {
+               return want == 'd' ? (c >= '0' && c <= '9') : c == want;
+           });
+}
+
 const char kCascadingSeparator = '\x1f'; // "parentId\x1fchildId", see TrackerFieldPayloadPure::DecodeCascadingSelection
 
 using ValuesResult = Result<std::vector<std::string>>;
@@ -181,9 +189,14 @@ const TrackerFieldOption* FindTopLevel(const std::vector<TrackerFieldOption>& op
 }
 
 ValuesResult CascadingValue(const TrackerField& field, const std::string& text) {
+    std::vector<std::string> readings;
     if (const TrackerFieldOption* const parent = FindTopLevel(field.AllowedValueOptions, text)) {
-        return ValuesResult::Ok(std::vector<std::string>{OptionKey(*parent)});
+        readings.push_back(OptionKey(*parent));
+        if (parent->HasId(text)) {
+            return ValuesResult::Ok(std::move(readings));
+        }
     }
+    // A name can hold the separator itself, so every place it occurs is tried.
     const std::string separator = " > ";
     for (std::size_t at = text.find(separator); at != std::string::npos; at = text.find(separator, at + 1)) {
         const TrackerFieldOption* const parent = FindTopLevel(field.AllowedValueOptions, TrimCopy(text.substr(0, at)));
@@ -192,11 +205,14 @@ ValuesResult CascadingValue(const TrackerField& field, const std::string& text) 
         }
         if (const TrackerFieldOption* const child =
                 FindTopLevel(parent->Children, TrimCopy(text.substr(at + separator.size())))) {
-            return ValuesResult::Ok(
-                std::vector<std::string>{OptionKey(*parent) + kCascadingSeparator + OptionKey(*child)});
+            readings.push_back(OptionKey(*parent) + kCascadingSeparator + OptionKey(*child));
         }
     }
-    return ValuesResult::Err("the value is not one of the options of '" + field.Id + "'");
+    if (readings.size() > 1) {
+        return ValuesResult::Err("the text names more than one option of '" + field.Id + "'");
+    }
+    return readings.empty() ? ValuesResult::Err("the value is not one of the options of '" + field.Id + "'")
+                            : ValuesResult::Ok(std::move(readings));
 }
 
 } // namespace
@@ -228,7 +244,11 @@ ValuesResult ValuesFromText(const TrackerField& field, const std::string& text, 
 }
 
 bool IsPlainTextValue(const nlohmann::json& queued) {
-    return queued.is_string() && !jql_user_display::LooksLikeAccountId(queued.get_ref<const std::string&>());
+    if (!queued.is_string()) {
+        return false;
+    }
+    const std::string& text = queued.get_ref<const std::string&>();
+    return !jql_user_display::LooksLikeAccountId(text) && !StartsWithIsoDate(text);
 }
 
 } // namespace tracker_field_text

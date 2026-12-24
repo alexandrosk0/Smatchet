@@ -249,12 +249,22 @@ class OfflineQueueService {
     /// catalog snapshot's lifetime, so a concurrent catalog swap cannot free it. Used by scalar
     /// conflict-resolution (#854) to rebuild the structured payload via the production builder.
     std::shared_ptr<const TrackerField> FindCatalogField(const std::string& fieldId) const;
+    /// What a conflict resolution needs to turn text into `row`'s payload shape. Both are null when the active tracker
+    /// site is not the row's own (`OtherSite`: its fields and option ids mean nothing there, #2979) or its catalog
+    /// lacks the field; `Mutations` alone is null when that tracker takes no edits.
+    struct RowFieldSchema {
+        bool OtherSite = false;
+        std::shared_ptr<const TrackerField> Field;
+        std::shared_ptr<ITrackerIssueMutations> Mutations;
+    };
+    RowFieldSchema FieldSchemaForRow(const PendingFieldEditRecord& row) const;
     /// ResolveFieldEditConflict's `scalar` rebuild: `resolvedValue` in the field's own payload shape, into
     /// `payload`: a multi-value field gets one item per value and an option name its id. False (payload untouched)
     /// when the text cannot be mapped to the field's values or the field's builder rejects them — the edit stays
     /// suspended rather than replaying a shape the tracker would reject.
-    bool RebuildScalarResolutionPayload(const PendingFieldEditRecord& row, nlohmann::json& payload,
-                                        const std::string& payloadKey, const std::string& resolvedValue) const;
+    bool RebuildScalarResolutionPayload(const PendingFieldEditRecord& row, const RowFieldSchema& schema,
+                                        nlohmann::json& payload, const std::string& payloadKey,
+                                        const std::string& resolvedValue) const;
 
     /// Record a `kind:"unverified"` conflict (server value couldn't be read) and suspend the row.
     /// Context: `{kind:"unverified", mine, fieldId}`. Always returns Suspend.

@@ -768,7 +768,21 @@ std::shared_ptr<const TrackerField> OfflineQueueService::FindCatalogField(const 
     return std::shared_ptr<const TrackerField>(catalog, &(*it));
 }
 
-bool OfflineQueueService::RebuildScalarResolutionPayload(const PendingFieldEditRecord& row, nlohmann::json& payload,
+OfflineQueueService::RowFieldSchema OfflineQueueService::FieldSchemaForRow(const PendingFieldEditRecord& row) const {
+    RowFieldSchema schema;
+    LatchedReplayBackend latched = deps_.LatchReplayBackend();
+    std::shared_ptr<const TrackerField> field = FindCatalogField(row.FieldId);
+    // The catalog is not part of the latch: a switch in between could have loaded another site's.
+    schema.OtherSite = latched.CacheKey != row.BackendKey || deps_.BackendGeneration() != latched.Generation;
+    if (field && !schema.OtherSite) {
+        schema.Field = std::move(field);
+        schema.Mutations = std::move(latched.Mutations);
+    }
+    return schema;
+}
+
+bool OfflineQueueService::RebuildScalarResolutionPayload(const PendingFieldEditRecord& row,
+                                                         const RowFieldSchema& schema, nlohmann::json& payload,
                                                          const std::string& payloadKey,
                                                          const std::string& resolvedValue) const {
     // Scalar (#854): rebuild the payload through the SAME production builder the live edit path uses
@@ -788,9 +802,10 @@ bool OfflineQueueService::RebuildScalarResolutionPayload(const PendingFieldEditR
                  static_cast<long long>(row.Id), row.FieldId.c_str(), reason.c_str());
         return false;
     };
-    const std::shared_ptr<const TrackerField> field = FindCatalogField(row.FieldId);
-    const std::shared_ptr<ITrackerIssueMutations> mutations = field ? deps_.MutationsShared() : nullptr;
-    if (!mutations) {
+    if (schema.OtherSite) {
+        return keepSuspended("the active view is on another tracker site than the edit");
+    }
+    if (!schema.Field || !schema.Mutations) {
         const auto queued = payload.find(payloadKey);
         if (queued == payload.end() || !tracker_field_text::IsPlainTextValue(*queued)) {
             return keepSuspended("the field's options are not loaded");
@@ -799,11 +814,11 @@ bool OfflineQueueService::RebuildScalarResolutionPayload(const PendingFieldEditR
         return true;
     }
     const Result<std::vector<std::string>> values =
-        tracker_field_text::ValuesFromText(*field, resolvedValue, ChoiceRefFor(row.BackendKey));
+        tracker_field_text::ValuesFromText(*schema.Field, resolvedValue, ChoiceRefFor(row.BackendKey));
     if (!values) {
         return keepSuspended(values.error());
     }
-    Result<nlohmann::json, TrackerError> built = mutations->BuildFieldPayload(*field, values.value());
+    Result<nlohmann::json, TrackerError> built = schema.Mutations->BuildFieldPayload(*schema.Field, values.value());
     if (!built) {
         return keepSuspended(built.error().Detail);
     }
@@ -864,13 +879,12 @@ bool OfflineQueueService::ResolveFieldEditConflict(std::int64_t id, const std::s
                     if (newPayload.contains(altKey))
                         payloadKey = altKey;
                 }
+                const RowFieldSchema schema = isRichText ? RowFieldSchema() : FieldSchemaForRow(row);
                 nlohmann::json specialPayload;
                 const TrackerFieldPayloadPure::SpecialPayloadRebuild special =
-                    isRichText
-                        ? TrackerFieldPayloadPure::SpecialPayloadRebuild::NotSpecial
-                        : TrackerFieldPayloadPure::RebuildSpecialQueuedPayload(row.FieldId, newPayload,
-                                                                               FindCatalogField(row.FieldId).get(),
-                                                                               resolvedValue, specialPayload);
+                    isRichText ? TrackerFieldPayloadPure::SpecialPayloadRebuild::NotSpecial
+                               : TrackerFieldPayloadPure::RebuildSpecialQueuedPayload(
+                                     row.FieldId, newPayload, schema.Field.get(), resolvedValue, specialPayload);
                 if (special == TrackerFieldPayloadPure::SpecialPayloadRebuild::Unresolvable) {
                     LOG_WARN("OfflineQueueService::ResolveFieldEditConflict id=%lld field=%s — the chosen value is "
                              "not a known sprint or a non-empty estimate; the edit stays suspended",
@@ -885,7 +899,7 @@ bool OfflineQueueService::ResolveFieldEditConflict(std::int64_t id, const std::s
                     } else {
                         newPayload[payloadKey] = MarkdownConvert::MarkdownToHtml(resolvedValue);
                     }
-                } else if (!RebuildScalarResolutionPayload(row, newPayload, payloadKey, resolvedValue)) {
+                } else if (!RebuildScalarResolutionPayload(row, schema, newPayload, payloadKey, resolvedValue)) {
                     return false;
                 }
                 deps_.Cache()->ResolveFieldEditConflict(id, newPayload.dump());

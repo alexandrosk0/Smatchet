@@ -1,6 +1,7 @@
 #include "GitHubProjectsV2Pure.h"
 
 #include "StringUtil.h"
+#include "Tracker/TrackerFieldOptionLookup.h"
 
 #include <cctype>
 #include <cstdio>
@@ -447,13 +448,12 @@ Result<nlohmann::json, std::string> BuildProjectV2FieldValue(const TrackerField&
         return ValueResult::Ok(std::move(value));
     }
     case TrackerFieldFamily::SelectSingle: {
-        for (const auto& option : field.AllowedValueOptions) {
-            if (option.Id == raw || option.Value == raw) {
-                value["singleSelectOptionId"] = option.Id;
-                return ValueResult::Ok(std::move(value));
-            }
+        const TrackerFieldOption* const option = tracker_field_options::FindByIdOrName(field.AllowedValueOptions, raw);
+        if (option == nullptr) {
+            return ValueResult::Err("GitHub project field '" + field.Name + "' has no option named '" + raw + "'");
         }
-        return ValueResult::Err("GitHub project field '" + field.Name + "' has no option named '" + raw + "'");
+        value["singleSelectOptionId"] = option->Id;
+        return ValueResult::Ok(std::move(value));
     }
     default:
         return ValueResult::Err("GitHub project field '" + field.Name + "' is not editable in this slice");

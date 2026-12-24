@@ -162,6 +162,21 @@ TEST_CASE("ValuesFromText: a cascading select reads parent > child") {
     CHECK(Ok(f, "") == Values{""});
 }
 
+TEST_CASE("ValuesFromText: a cascading text with two readings is refused") {
+    TrackerFieldOption eu = Option("1", "EU");
+    eu.Children = {Option("11", "EEA > Oslo"), Option("12", "Paris")};
+    TrackerFieldOption eea = Option("2", "EU > EEA");
+    eea.Children = {Option("21", "Oslo")};
+    TrackerField f = Field(TrackerFieldFamily::CascadingSelect, {eu, eea});
+    CHECK(Refused(f, "EU > EEA > Oslo"));
+    CHECK(Ok(f, "EU > EEA") == Values{"2"});
+    CHECK(Ok(f, "EU > Paris") == Values{"1\x1f"
+                                        "12"});
+    f.AllowedValueOptions.push_back(Option("3", "EU > Paris"));
+    CHECK(Refused(f, "EU > Paris")); // a parent of that name, or Paris under EU
+    CHECK(Ok(f, "3") == Values{"3"});
+}
+
 TEST_CASE("ValuesFromText: free text is not trimmed, split or refused") {
     const TrackerField f = Field(TrackerFieldFamily::Text);
     CHECK(Ok(f, " a, b ") == Values{" a, b "});
@@ -173,6 +188,9 @@ TEST_CASE("IsPlainTextValue: only a queued text that is no record id") {
     CHECK(IsPlainTextValue(nlohmann::json("Old summary")));
     CHECK(IsPlainTextValue(nlohmann::json("")));
     CHECK_FALSE(IsPlainTextValue(nlohmann::json(kUuid)));
+    CHECK_FALSE(IsPlainTextValue(nlohmann::json("2026-12-20")));
+    CHECK_FALSE(IsPlainTextValue(nlohmann::json("2026-12-20T10:00:00.000+0000")));
+    CHECK(IsPlainTextValue(nlohmann::json("2026-12 plan")));
     CHECK_FALSE(IsPlainTextValue(nlohmann::json(nullptr)));
     CHECK_FALSE(IsPlainTextValue(nlohmann::json(5.0)));
     CHECK_FALSE(IsPlainTextValue(nlohmann::json::array({"a", "b"})));
