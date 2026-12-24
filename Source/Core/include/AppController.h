@@ -1669,6 +1669,9 @@ class AppController : public IAppThreading,
     /// its own query). Follows the issue-#1457 lock order: snapshot the context pointers under
     /// gridContextsMutex_, release it, THEN take each per-context activeTicketsMutex_.
     std::vector<std::string> CollectTicketIdsRetainedByOtherContexts(const GridLiveContext& self) const;
+    /// True while another pane of `self`'s site runs a sync, whose worker saves rows before the pane shows or records
+    /// them: a cleanup now would delete those (#3005). UI thread.
+    bool IsSiblingPaneSyncing_(const GridLiveContext& self) const;
     /// Published roster snapshot of every LIVE context, across all cache namespaces. Backs the
     /// editmeta-cache prune: that cache is process-wide, so pruning it to ONE pane's snapshot
     /// evicts entries the other panes' open editors still need. Returns shared_ptr snapshots (not

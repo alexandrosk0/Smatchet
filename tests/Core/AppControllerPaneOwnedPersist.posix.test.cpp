@@ -1237,6 +1237,42 @@ TEST_CASE("pane-owned ids: offline, a pane hidden past the grace window shows it
 }
 
 // The worker saves a batch before the pane shows it, so nothing yet tells another pane's cleanup to keep those rows.
+TEST_CASE("stale cleanup (#3005): a pane's cleanup waits while another pane of its site syncs") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Jira";
+    cfg.Domain = "shared.example.atlassian.net";
+    const std::string key = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    AppController app;
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    app.RestorePaneOwnedIdsForTest();
+    app.SetBackendFactory(std::make_unique<smatchet_tests::FakeTrackerBackendFactory>());
+    GridLiveContext* const syncing = app.EnsurePaneContextLive("pane-1", "Jira", cfg);
+    GridLiveContext* const sameSite = app.EnsurePaneContextLive("pane-2", "Jira", cfg);
+    GridLiveContext* const otherSite = app.EnsurePaneContextLive("pane-3", "GitHub", cfg);
+    REQUIRE((syncing != nullptr && sameSite != nullptr && otherSite != nullptr));
+    REQUIRE(sameSite->CacheBackendKeyCopy() == key);
+    const auto ready = [&app](GridLiveContext* ctx) {
+        return GridContextDepsAdapter(app, *ctx).StaleDeleteRetentionReady();
+    };
+    REQUIRE(ready(sameSite));
+
+    const ViewsStore views;
+    syncing->ticketSync_->SyncWithBackend(&cfg, &views); // runs until its results are applied by a tick below
+    REQUIRE(syncing->ticketSync_->IsSessionRunning());
+    REQUIRE(syncing->CacheBackendKeyCopy() == key);
+    CHECK_FALSE(ready(sameSite));
+    CHECK(ready(otherSite));
+    CHECK(ready(syncing)); // its own session does not hold up its own cleanup
+
+    REQUIRE(PumpUntil(app, [&]() {
+        syncing->ticketSync_->TickStreamingApply();
+        return !syncing->ticketSync_->IsSessionRunning();
+    }));
+    CHECK(ready(sameSite));
+}
+
 /// Remembers the view columns the last read by key asked for.
 class FieldRecordingClient : public smatchet_tests::FakeTrackerClient {
   public:

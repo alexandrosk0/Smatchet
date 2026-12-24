@@ -257,6 +257,9 @@ bool GridContextDepsAdapter::IsTrackerKnownDown() const {
 void GridContextDepsAdapter::RequestConnectivityProbe() { app_.RequestTrackerProbeNow(); }
 
 bool GridContextDepsAdapter::StaleDeleteRetentionReady() const {
+    if (app_.IsSiblingPaneSyncing_(ctx())) {
+        return false; // the last pane to finish cleans up for all of them
+    }
     if (app_.PaneOwnedStaleDeleteReady_()) {
         return true;
     }

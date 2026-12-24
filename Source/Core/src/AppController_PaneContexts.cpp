@@ -1251,6 +1251,18 @@ std::vector<std::string> AppController::CollectTicketIdsRetainedByOtherContexts(
         // Issue #1457 lock order: map mutex OUTERMOST, snapshot the pointers, release it BEFORE
         // taking ANY per-context mutex — including backendKeyMutex_ inside CacheBackendKeyCopy,
         // which is why the key filter happens after this scope. Retired contexts leave the map
+bool AppController::IsSiblingPaneSyncing_(const GridLiveContext& self) const {
+    const std::string selfKey = self.CacheBackendKeyCopy();
+    std::lock_guard<std::mutex> mapLk(gridContextsMutex_);
+    return std::any_of(gridContexts_.begin(), gridContexts_.end(),
+                       [&](const std::pair<const std::string, std::unique_ptr<GridLiveContext>>& entry) {
+                           const GridLiveContext* const other = entry.second.get();
+                           // The key mutex is a leaf lock.
+                           return other != nullptr && other != &self && other->ticketSync_ &&
+                                  other->ticketSync_->IsSessionRunning() && other->CacheBackendKeyCopy() == selfKey;
+                       });
+}
+
         // with their ActiveTickets already cleared (RetireHiddenPaneContexts above), so a pane
         // retired between the snapshot and the read contributes nothing rather than dangling.
         std::lock_guard<std::mutex> mapLk(gridContextsMutex_);

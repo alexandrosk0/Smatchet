@@ -165,6 +165,8 @@ class TicketSyncService {
     /// the service and, with it, the deps) while one is in flight. `AppController::retireExpiredHiddenContexts_`
     /// postpones on this, not on `IsActive()` (a views read is not a "sync running" for the status line). Any thread.
     bool HasPendingWork() const;
+    /// True from a session's start until the UI thread has applied all of its rows. Any thread.
+    bool IsSessionRunning() const;
 
     /// Reset stale-deletion state to empty. Called from `StartRecreateLocalCacheDatabase` after the
     /// SQLite file is replaced so the service doesn't try to delete tickets from a fresh DB.
@@ -511,6 +513,8 @@ class TicketSyncService {
     // Stamp of the FIRST empty full sync in the current streak; reset alongside the counter.
     // Steady (not system) clock so a wall-clock adjustment mid-streak cannot pass the floor early.
     std::chrono::steady_clock::time_point firstEmptyFullSyncAt_{};
+    /// The site and query the streak was counted for (#3007).
+    std::string emptyStreakScope_;
 
     /// How long the empty condition must persist before a mass deletion is trusted (#2143) — long
     /// enough to outlast a burst of sync kicks, short enough to converge unnoticed.
@@ -525,6 +529,11 @@ class TicketSyncService {
     /// `TickStreamingApply` and `ApplyIssueFetchPack` cannot drift on how the streak is kept.
     void NoteFullSyncEmptiness(bool fullSyncCompleted, bool keptNothing);
 
+  public:
+    /// TEST SEAM: make the current empty streak look `by` older, so a test need not wait out the floor.
+    void AgeEmptyFullSyncStreakForTest(std::chrono::milliseconds by) { firstEmptyFullSyncAt_ -= by; }
+
+  private:
     /// Wall-clock the current empty streak has persisted, or zero when no streak is open.
     std::chrono::milliseconds EmptyStreakElapsed() const;
 

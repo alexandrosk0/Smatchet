@@ -22,6 +22,7 @@
 #include "../support/FakeTrackerClient.h"
 
 #include "CachedTicketTypes.h"
+#include "Config/CacheBackendKeyPure.h"
 #include "Config/ConfigManager.h"
 #include "TicketSyncService.h"
 
@@ -227,5 +228,46 @@ TEST_CASE("TicketSyncService: a non-empty sync clears the empty streak and its s
     REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive(); }));
     CHECK(deps.CacheImpl->GetAllTicketIds("Jira").size() == 1);
 
+    svc.CancelAndJoinActiveStreamingSync();
+}
+
+TEST_CASE("TicketSyncService: an empty streak never carries over to another site or query (#3007)" *
+          doctest::test_suite("[high-risk]")) {
+    FakeTicketSyncDeps deps;
+    auto* fake = static_cast<FakeTrackerClient*>(deps.BackendImpl.get());
+    fake->SetFetchIssuesResult(std::vector<CachedTicket>{}, /*fullSyncCompleted=*/true);
+    TicketSyncService svc(deps);
+    TrackerConfig cfg;
+    cfg.TrackerType = "fake";
+    cfg.JqlQuery = "project = EMPTY";
+    ViewsStore views;
+    const auto sync = [&]() {
+        svc.SyncWithBackend(&cfg, &views, smatchet::sync::SyncMode::Full);
+        REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive(); }));
+    };
+    // A project that really is empty: the streak is long and old enough to be believed.
+    sync();
+    sync();
+    svc.AgeEmptyFullSyncStreakForTest(std::chrono::minutes(5));
+    deps.CacheImpl->SaveTicket("Jira", MakeTicket("KEEP-1"));
+
+    SUBCASE("another query: its first empty answer deletes nothing") {
+        cfg.JqlQuery = "project = FULL";
+        sync();
+        CHECK(deps.CacheImpl->GetAllTicketIds("Jira").size() == 1u);
+    }
+    SUBCASE("the same query on another site: its first empty answer deletes nothing") {
+        cfg.Domain = "second.atlassian.net";
+        const std::string secondSite = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+        REQUIRE(secondSite != deps.CacheBackendKeyImpl);
+        deps.CacheImpl->SaveTicket(secondSite, MakeTicket("KEEP-2"));
+        sync(); // the client built for the new site answers with an empty full list too
+        REQUIRE(deps.CacheBackendKeyImpl == secondSite);
+        CHECK(deps.CacheImpl->GetAllTicketIds(secondSite).size() == 1u);
+    }
+    SUBCASE("the same query again: the streak is believed and the rows go") {
+        sync();
+        CHECK(SpinUntil(svc, [&]() { return deps.CacheImpl->GetAllTicketIds("Jira").empty(); }));
+    }
     svc.CancelAndJoinActiveStreamingSync();
 }

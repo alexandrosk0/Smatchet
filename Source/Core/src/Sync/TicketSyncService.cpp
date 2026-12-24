@@ -181,6 +181,13 @@ bool TicketSyncService::ShouldSkipMassDeletionOnEmptyFullSync(std::size_t keepCo
 }
 
 void TicketSyncService::NoteFullSyncEmptiness(bool fullSyncCompleted, bool keptNothing) {
+    // An empty answer is repeated only by the same question: another site, account or query starts its own streak.
+    std::string scope = deps_.CacheBackendKey() + '\n' + sessionViewId_ + '\n' + sessionQuery_;
+    if (scope != emptyStreakScope_) {
+        emptyStreakScope_ = std::move(scope);
+        consecutiveEmptyFullSyncs_ = 0;
+        firstEmptyFullSyncAt_ = std::chrono::steady_clock::time_point{};
+    }
     if (fullSyncCompleted && keptNothing) {
         ++consecutiveEmptyFullSyncs_;
         if (consecutiveEmptyFullSyncs_ == 1) {
@@ -367,12 +374,12 @@ void TicketSyncService::ApplyIssueFetchPack(TrackerIssueFetchPack pack) {
     // times AND persisted EmptyFullSyncMinStreakElapsed() we trust it, so genuinely-empty projects
     // converge eventually without a burst of back-to-back empties qualifying (#2143).
     NoteFullSyncEmptiness(fullSyncCompleted, freshTickets.empty());
-    // The owned id sets saved before the restart are not restored yet (RP-4): the retention set below would miss the
-    // rows a pane that has not synced this session still owns. Defer the delete to a later full sync.
+    // Not ready: the retention set below would miss rows another pane still needs (see SeedStaleDeletionForSession).
+    // Defer the delete to a later full sync.
     const bool retentionReady = deps_.StaleDeleteRetentionReady();
     if (fullSyncCompleted && !retentionReady) {
-        LOG_INFO("TicketSyncService::ApplyIssueFetchPack deferred the stale delete: the saved pane-owned id sets are "
-                 "not restored yet.");
+        LOG_INFO("TicketSyncService::ApplyIssueFetchPack deferred the stale delete: the rows the other panes need "
+                 "are not all known yet.");
     }
     if (fullSyncCompleted && retentionReady) {
         std::unordered_set<std::string> keepIds;
@@ -829,12 +836,12 @@ void TicketSyncService::SeedStaleDeletionForSession(bool fullSyncCompleted, std:
         return;
     }
     if (!deps_.StaleDeleteRetentionReady()) {
-        // The owned id sets saved before the restart are not restored yet (RP-4), so the retention set would miss
-        // rows a pane that has not synced this session still owns. Nothing is seeded: a later full sync marks them
-        // again once the restore has settled.
+        // The retention set would miss rows another pane still needs: the owned id sets saved before the restart are
+        // not restored yet (RP-4), or another pane is syncing and has saved rows it does not show yet (#3005).
+        // Nothing is seeded: a later full sync marks them again.
         std::lock_guard<std::mutex> qLock(activeStreamingSync_.QueueMutex);
-        LOG_INFO("TicketSyncService::TickStreamingApply deferred the stale delete of %zu row(s): the saved "
-                 "pane-owned id sets are not restored yet.",
+        LOG_INFO("TicketSyncService::TickStreamingApply deferred the stale delete of %zu row(s): the rows "
+                 "the other panes need are not all known yet.",
                  activeStreamingSync_.BackgroundStaleIds.size());
         activeStreamingSync_.BackgroundStaleIds.clear();
         return;
@@ -954,8 +961,11 @@ void TicketSyncService::PublishViewListing(bool fullSyncCompleted) {
 }
 
 bool TicketSyncService::IsActive() const {
-    return activeStreamingSync_.Active.load() || activeStreamingSync_.ActiveSessionRunning.load() ||
-           isDeletingStale_.load() || deleteInFlight_->load();
+    return IsSessionRunning() || isDeletingStale_.load() || deleteInFlight_->load();
+}
+
+bool TicketSyncService::IsSessionRunning() const {
+    return activeStreamingSync_.Active.load() || activeStreamingSync_.ActiveSessionRunning.load();
 }
 
 bool TicketSyncService::HasPendingWork() const { return IsActive() || viewsLoadsInFlight_->load() > 0; }
