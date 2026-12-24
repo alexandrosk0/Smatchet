@@ -992,6 +992,9 @@ class AppController : public IAppThreading,
     /** Resolve a raw tracker value (e.g. accountId, label UUID) to a display name. */
     std::string ResolveDisplayValue(const std::string& fieldId, const TrackerField* field,
                                     const std::string& value) const;
+    /// UI thread. While pane `paneId` is drawn, ResolveDisplayValue asks that pane's tracker instead of the focused
+    /// one: a visible pane on another tracker would show raw ids. "" (or a pane with no tracker yet) = the focused one.
+    void SetDisplayValuePane(const std::string& paneId);
 
     std::string BuildIssueBrowseUrl(const TrackerConfig& cfg, const std::string& issueKey) const;
     static std::string BuildJqlSearchUrl(const TrackerConfig& cfg, const std::string& jql);
@@ -2156,6 +2159,8 @@ class AppController : public IAppThreading,
     /// worker and publishes them if the roster is still empty, the pane still has that backend, and no session has
     /// answered meanwhile. Does nothing while a pane sync kick is applying, which seeds the roster itself. UI thread.
     void seedRosterAfterBackendSwap_(GridLiveContext& ctx);
+    /// SetDisplayValuePane's context, null = the focused one. UI thread; a context is never freed while the app runs.
+    const GridLiveContext* displayValuePane_ = nullptr;
     /// The pane whose sync kick is being applied and brings its own cache seed; empty outside that call. UI thread.
     std::string paneKickSeeding_;
     /// Populate a pane context's OWN fieldCatalog after its first sync created the backend

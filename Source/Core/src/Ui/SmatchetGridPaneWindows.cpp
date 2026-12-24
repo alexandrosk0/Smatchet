@@ -165,11 +165,20 @@ namespace {
 
 /// RAII: routes shared grid helpers (header toolbar, cell support, new-issue
 /// draft) to THIS pane via UiDrawSession::pane() for the duration of one
-/// drawActiveProjectWindow call; resets on every exit path.
+/// drawActiveProjectWindow call, and value display to its tracker; resets on every exit path.
 struct ScopedActivePaneForDraw {
+    AppController& app;
     UiDrawSession& d;
-    ScopedActivePaneForDraw(UiDrawSession& session, GridPane& pane) : d(session) { d.activePaneForDraw = &pane; }
-    ~ScopedActivePaneForDraw() { d.activePaneForDraw = nullptr; }
+    ScopedActivePaneForDraw(AppController& a, UiDrawSession& session, GridPane& pane) : app(a), d(session) {
+        d.activePaneForDraw = &pane;
+        app.SetDisplayValuePane(pane.id);
+    }
+    ~ScopedActivePaneForDraw() {
+        d.activePaneForDraw = nullptr;
+        app.SetDisplayValuePane(std::string());
+    }
+    ScopedActivePaneForDraw(const ScopedActivePaneForDraw&) = delete;
+    ScopedActivePaneForDraw& operator=(const ScopedActivePaneForDraw&) = delete;
 };
 
 } // namespace
@@ -198,7 +207,7 @@ void SmatchetUI::drawGridPaneWindows(AppController& app, UiDrawSession& d) {
         SMATCHET_UI_PERF_SCOPE("pane.render");
         GridPane& pane = d.gridPanes[i];
         pane.focused = (pane.id == d.focusedPaneId);
-        ScopedActivePaneForDraw activePane(d, pane);
+        ScopedActivePaneForDraw activePane(app, d, pane);
         drawActiveProjectWindow(app, d, pane, trackerBanner);
         // A grid.search.focus request the header did not take this frame counts down and expires.
         if (pane.gridSearchFocusFramesLeft > 0) {

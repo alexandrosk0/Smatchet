@@ -954,11 +954,21 @@ std::string AppController::BuildIssueBrowseUrl(const TrackerConfig& cfg, const s
     return backend ? backend->Reader().BuildBrowseUrl(cfg, issueKey) : std::string();
 }
 
+void AppController::SetDisplayValuePane(const std::string& paneId) {
+    const std::map<std::string, std::unique_ptr<GridLiveContext>>::const_iterator it = gridContexts_.find(paneId);
+    displayValuePane_ = it != gridContexts_.end() ? it->second.get() : nullptr;
+}
+
 std::string AppController::ResolveDisplayValue(const std::string& fieldId, const TrackerField* field,
                                                const std::string& value) const {
-    std::shared_ptr<ITrackerBackend> backend = std::atomic_load(
-        &focusedContext()
-             .Backend); // latch: live tracker swap (SetBackend) must not free the backend mid-call (ADR 0012)
+    // latch: live tracker swap (SetBackend) must not free the backend mid-call (ADR 0012)
+    std::shared_ptr<ITrackerBackend> backend;
+    if (displayValuePane_ != nullptr) {
+        backend = std::atomic_load(&displayValuePane_->Backend);
+    }
+    if (!backend) {
+        backend = std::atomic_load(&focusedContext().Backend);
+    }
     if (!backend) {
         return value;
     }

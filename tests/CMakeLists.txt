@@ -2793,6 +2793,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/AppControllerBulkEditShutdown.posix.test.cpp
         # A pane's roster read (owned ids only) and the in-memory apply of a saved row (cache-hardening RP-2).
         Core/AppControllerPaneRoster.posix.test.cpp
+        # What a call reads or changes with several panes open: catalog project, user roster, cancel, value names.
+        Core/AppControllerPaneScope.posix.test.cpp
         # The daily namespace retention sweep as the controller runs it: due, owned file only, queue-safe (RP-5).
         Core/AppControllerCacheRetention.posix.test.cpp
         # Each pane's owned id set saved and restored across a restart, and the stale-delete hold (RP-4).
