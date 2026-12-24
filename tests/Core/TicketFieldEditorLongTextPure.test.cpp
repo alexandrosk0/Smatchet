@@ -346,3 +346,18 @@ TEST_CASE("ComputeLongTextSeed / ComputeRoundTripPreview: a mention survives") {
     CHECK(rt.Rendered == seed);
     CHECK_FALSE(rt.Lossy);
 }
+
+TEST_CASE("ClassifyRichValue: a non-string \"type\" is not ADF and does not throw" *
+          doctest::test_suite("[high-risk]")) {
+    // A tracker can return any JSON in a rich field. nlohmann's value() throws on a present key of
+    // another type, and this function is called from the draw path with nothing to catch it.
+    for (const char* rich : {R"({"type":5})", R"({"type":null})", R"({"type":["doc"]})", R"({"type":{"a":"doc"}})",
+                             R"({"type":true})", R"(  {"type":1.5})"}) {
+        CAPTURE(rich);
+        LongTextRichKind kind = LongTextRichKind::Adf;
+        CHECK_NOTHROW(kind = ClassifyRichValue(rich));
+        CHECK(kind == LongTextRichKind::None);
+        CHECK(TicketFieldEditorLongTextPure::RichValueToTooltipMarkdown(rich, "plain") == "plain");
+    }
+    CHECK(ClassifyRichValue(R"({"type":"doc","content":[]})") == LongTextRichKind::Adf);
+}

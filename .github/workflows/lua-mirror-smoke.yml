@@ -53,6 +53,10 @@ env:
   # Force JS actions onto Node 24 (Node 20 deprecated 2026-06-16).
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
+# Least privilege: the token every job gets unless the job asks for more below.
+permissions:
+  contents: read
+
 jobs:
   lua-mirror-smoke:
     name: Lua mirror smoke (reachability + sha256)

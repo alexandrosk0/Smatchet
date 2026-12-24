@@ -31,8 +31,8 @@ put() { printf '%b' "$2" > "$FIX/Source/Core/src/Ui/$1"; git -C "$FIX" add -A; }
     [[ "$output" == *"--selftest: PASS"* ]]
 }
 
-@test "the real tree is green" {
-    run bash "$GATE"
+@test "the real tree is green, with no drag source left pending" {
+    run bash "$GATE" --strict
     [ "$status" -eq 0 ]
     [[ "$output" == *"PASS"* ]]
 }
@@ -60,10 +60,10 @@ put() { printf '%b' "$2" > "$FIX/Source/Core/src/Ui/$1"; git -C "$FIX" add -A; }
 
 @test "a pending site passes, and --strict fails it" {
     put Row.cpp 'ImGui::BeginDragDropSource();\n'
-    run env DRAG_KBD_PENDING='Source/Core/src/Ui/Row.cpp|waits on a sibling' DRAG_KBD_ROOT="$FIX" bash "$GATE"
+    run env DRAG_KBD_PENDING='Source/Core/src/Ui/Row.cpp|BeginDragDropSource(|waits on a sibling' DRAG_KBD_ROOT="$FIX" bash "$GATE"
     [ "$status" -eq 0 ]
     [[ "$output" == *"pending: waits on a sibling"* ]]
-    run env DRAG_KBD_PENDING='Source/Core/src/Ui/Row.cpp|waits on a sibling' DRAG_KBD_ROOT="$FIX" bash "$GATE" --strict
+    run env DRAG_KBD_PENDING='Source/Core/src/Ui/Row.cpp|BeginDragDropSource(|waits on a sibling' DRAG_KBD_ROOT="$FIX" bash "$GATE" --strict
     [ "$status" -eq 1 ]
 }
 

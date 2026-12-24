@@ -19,7 +19,7 @@ namespace {
 // Restore the default UI language after a test that flips it, so global
 // localization state doesn't leak into later test cases in the same process.
 struct LanguageResetGuard {
-    ~LanguageResetGuard() { SmatchetLocalization::SetLanguage("en-US"); }
+    ~LanguageResetGuard() { SmatchetLocalization::SetLanguageWithoutOverrides("en-US"); }
 };
 
 } // namespace
@@ -28,7 +28,7 @@ TEST_CASE("Annotate context labels round-trip through TranslateSource") {
     LanguageResetGuard restore;
 
     // en-US: an English source with no translation returns unchanged.
-    SmatchetLocalization::SetLanguage("en-US");
+    SmatchetLocalization::SetLanguageWithoutOverrides("en-US");
     CHECK(std::string(SmatchetLocalization::TranslateSource("Add Annotate context comment")) ==
           "Add Annotate context comment");
     CHECK(std::string(SmatchetLocalization::TranslateSource("Assign and add Annotate context")) ==
@@ -36,7 +36,7 @@ TEST_CASE("Annotate context labels round-trip through TranslateSource") {
 
     // fr-FR: the capitalized live-UI source strings must now match the loc table and
     // translate with correct grammar ("d'annotation", not the old "contexte annotate").
-    SmatchetLocalization::SetLanguage("fr-FR");
+    SmatchetLocalization::SetLanguageWithoutOverrides("fr-FR");
     CHECK(std::string(SmatchetLocalization::TranslateSource("Add Annotate context comment")) ==
           u8"Ajouter un commentaire de contexte d'annotation");
     CHECK(std::string(SmatchetLocalization::TranslateSource("Assign and add Annotate context")) ==

@@ -2384,6 +2384,40 @@ TEST_CASE("OfflineQueueServiceRuntime: a live create that fails on the network k
     CHECK(rows[0].Payload.find(id) != std::string::npos); // the queued draft still names the staged copy
 }
 
+TEST_CASE("OfflineQueueServiceRuntime: a live create that fails keeps its file from another row's replay until it is "
+          "queued") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    const std::string id(32, 'a');
+    deps.Staged[id] = FakeOfflineQueueDeps::StagedFile{"/staged/a.png", 0, std::string(64, '0')};
+    PrimeCreatePipelineHappy(deps);
+    deps.BackendImpl->SetSupportsAttachments(true);
+    deps.BackendImpl->EnqueueCreateIssueFailure(TrackerErrorTransport("connection refused"));
+    // The queued row this draft was opened from is replayed meanwhile: it uploaded the file and its row is gone.
+    const auto otherRowDone = [&]() {
+        smatchet::sync::RemoveStagedCopiesNoLongerNamed(deps.CacheImpl.get(), deps, {id});
+    };
+    deps.OnOpenStaged = otherRowDone;
+    IssueDraft draft = MakeBasicCreateDraft();
+    draft.StagedAttachments.push_back(StagedDraftFile(id, "a.png"));
+    OfflineQueueService svc(deps);
+    {
+        const IssueCreateResult result = RunLive(deps, svc, draft);
+        REQUIRE_FALSE(result.Ok);
+        CHECK(deps.Staged.count(id) == 1u); // while the create was in flight
+        otherRowDone();
+        CHECK(deps.Staged.count(id) == 1u); // failed, not queued yet
+        REQUIRE(svc.QueueCreateOffline(draft) > 0);
+    }
+    otherRowDone();
+    CHECK(deps.Staged.count(id) == 1u); // the queued row names it now
+    for (const PendingCreate& row : deps.CacheImpl->LoadPendingCreates()) {
+        deps.CacheImpl->DeletePendingCreate(row.Id);
+    }
+    otherRowDone();
+    CHECK(deps.Staged.count(id) == 0u); // nothing uses it any more: no lease was left behind
+}
+
 TEST_CASE("OfflineQueueServiceRuntime: a live create holds its files once the active Jira site changed") {
     OfflineQueueTestEnvGuard guard;
     FakeOfflineQueueDeps deps;
