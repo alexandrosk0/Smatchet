@@ -380,6 +380,24 @@ TEST_CASE("LuaScriptLibraryService reports an approve or a revoke that could not
     (void)ConfigManager::TakeConfigWriteFailureNotice();
 }
 
+#if !defined(_WIN32) && !defined(__APPLE__) // file names there are always valid Unicode
+TEST_CASE("A script whose name is not UTF-8 cannot be approved, and does not stop the others") {
+    Fixture f;
+    const std::string bad = "caf\xE9.lua"; // Latin-1
+    f.Script(bad, "print('bad')");
+    const std::string good = f.Script("good.lua", "print('good')");
+    std::string reason;
+
+    f.service.SeedLuaScriptConsentIfNeeded(); // used to throw out of the app's start
+    CHECK(f.service.IsLuaScriptConsented(good, false, reason));
+
+    const VoidResult approved = f.service.ApproveLuaScript(bad);
+    REQUIRE_FALSE(approved.has_value());
+    CHECK(approved.error().find("UTF-8") != std::string::npos);
+    CHECK(f.service.ApproveLuaScript("good.lua").has_value());
+}
+#endif
+
 TEST_CASE("Revoking a script that moved and changed also drops the older version's approval") {
     Fixture f;
     const std::string path = f.Script("a.lua", "print('v2')");

@@ -36,6 +36,8 @@ class LuaScriptLibraryService {
     bool HasLuaScriptsDirectory() const;
     /// Sorted, de-duplicated *.lua file names (case-insensitive extension) directly under the root.
     std::vector<std::string> ListLuaScriptFiles() const;
+    /// The same for the folder `rootDir`, for a worker. File I/O; never throws.
+    static std::vector<std::string> ListLuaScriptFilesIn(const std::string& rootDir);
 
     /// Automation.lua contents (8 MiB cap, CR stripped); empty on any failure.
     std::string GetAutomationScriptContent();

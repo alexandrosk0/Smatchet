@@ -14,12 +14,14 @@
 #include "Logger.h"
 
 #include <ghc/filesystem.hpp>
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
 #include <exception>
 #include <fstream>
+#include <functional>
 #include <sstream>
 #include <string>
 #include <system_error>
@@ -56,6 +58,31 @@ bool ConsentDisabledByEnv() {
     std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     return v == "off" || v == "0" || v == "false" || v == "no";
 }
+
+// Whether nlohmann::json can write `text`: its writer throws on anything but well-formed UTF-8.
+bool IsValidUtf8(const std::string& text) {
+    try {
+        (void)nlohmann::json(text).dump();
+        return true;
+    } catch (const nlohmann::json::type_error&) {
+        return false;
+    }
+}
+
+// ConfigManager::Update for one consent change. False when it was not saved, also when saving threw.
+bool UpdateConsentConfig(const char* what, const std::function<void(TrackerConfig&)>& mutate) {
+    bool stored = false;
+    try {
+        ConfigManager::Update(mutate, &stored);
+    } catch (const std::exception& ex) {
+        LOG_ERROR("Lua consent: saving %s failed: %s", what, ex.what());
+        return false;
+    }
+    return stored;
+}
+
+// The config file is JSON, which holds only UTF-8, so an approval of any other path could never be saved.
+constexpr const char* kPathNotUtf8 = "the script's path has characters that are not valid UTF-8; rename the script";
 } // namespace
 
 LuaScriptLibraryService::LuaScriptLibraryService(ILuaScriptLibraryDeps& deps) : deps_(deps) {}
@@ -101,6 +128,10 @@ std::string LuaScriptLibraryService::ResolveLuaScriptPath(const std::string& fil
 bool LuaScriptLibraryService::HasLuaScriptsDirectory() const { return !LuaScriptsRootDirectory().empty(); }
 
 std::vector<std::string> LuaScriptLibraryService::ListLuaScriptFiles() const {
+    return ListLuaScriptFilesIn(LuaScriptsRootDirectory());
+}
+
+std::vector<std::string> LuaScriptLibraryService::ListLuaScriptFilesIn(const std::string& rootDir) {
 
     namespace fs = ghc::filesystem;
 
@@ -109,8 +140,6 @@ std::vector<std::string> LuaScriptLibraryService::ListLuaScriptFiles() const {
     try {
 
         std::error_code ec;
-
-        const std::string rootDir = LuaScriptsRootDirectory();
 
         if (rootDir.empty()) {
 
@@ -368,6 +397,9 @@ VoidResult LuaScriptLibraryService::ApproveLuaScriptImpl(const std::string& scri
     if (resolved.empty()) {
         return VoidResult::Err("Invalid or unresolvable script name: " + scriptName);
     }
+    if (!IsValidUtf8(resolved)) {
+        return VoidResult::Err(kPathNotUtf8);
+    }
     std::string bytes;
     if (!ReadLuaScriptBytesCapped(resolved, bytes)) {
         return VoidResult::Err("Script could not be read: " + resolved);
@@ -396,9 +428,8 @@ VoidResult LuaScriptLibraryService::ApproveLuaScriptImpl(const std::string& scri
     // Either way an approve that began before a revoke cannot outlive it. A fresh approve, which
     // snapshots after the revoke returned, is stored as usual.
     bool revokedMeanwhile = false;
-    bool stored = false;
-    ConfigManager::Update(
-        [this, &resolved, &sha, revokeSnapshot, &revokedMeanwhile](TrackerConfig& cfg) {
+    const bool stored = UpdateConsentConfig(
+        "an approval", [this, &resolved, &sha, revokeSnapshot, &revokedMeanwhile](TrackerConfig& cfg) {
             if (!revokeGate_.MayRunApprovedFrom(revokeSnapshot)) {
                 revokedMeanwhile = true;
                 return;
@@ -407,8 +438,7 @@ VoidResult LuaScriptLibraryService::ApproveLuaScriptImpl(const std::string& scri
             // Approving a specific script also settles the one-time seeding boundary — the user has
             // now made an explicit decision, so don't later auto-trust the whole directory over them.
             cfg.LuaScriptConsentInitialized = true;
-        },
-        &stored);
+        });
     if (revokedMeanwhile) {
         LOG_INFO("Lua consent: approve of %s not stored; a revoke overlapped it", resolved.c_str());
         return VoidResult::Err("a revoke happened while approving; approve again to trust this script");
@@ -446,8 +476,8 @@ VoidResult LuaScriptLibraryService::RevokeLuaScript(const std::string& scriptNam
         // In flight for the whole write, so a run queued after an approve that overlapped this revoke
         // never runs (see RevokeGate). A failed write only costs a skipped run the user can retry.
         const smatchet::lua_consent::RevokeGate::Scope revoking(revokeGate_);
-        ConfigManager::Update(
-            [&resolved, &currentSha](TrackerConfig& cfg) { // read-inside-the-write-lock (#2191)
+        stored = UpdateConsentConfig(
+            "a revoke", [&resolved, &currentSha](TrackerConfig& cfg) { // read-inside-the-write-lock (#2191)
                 cfg.ApprovedLuaScripts =
                     smatchet::lua_consent::WithoutApproval(cfg.ApprovedLuaScripts, resolved, currentSha);
                 // Then every approval with this file name: one stored under an old install folder for
@@ -458,8 +488,7 @@ VoidResult LuaScriptLibraryService::RevokeLuaScript(const std::string& scriptNam
                 // An explicit decision, like an approve: a seed still owed (its write failed) must not
                 // approve this script again at the next launch.
                 cfg.LuaScriptConsentInitialized = true;
-            },
-            &stored);
+            });
     }
     if (!stored) {
         // The approval is still on disk, so the script can still run: never report that as revoked.
@@ -502,6 +531,10 @@ void LuaScriptLibraryService::SeedLuaScriptConsentIfNeeded() {
         if (resolved.empty()) {
             continue;
         }
+        if (!IsValidUtf8(resolved)) {
+            LOG_WARN("Lua consent: a script whose path is not valid UTF-8 was left out of the one-time seed");
+            continue;
+        }
         std::string bytes;
         if (!ReadLuaScriptBytesCapped(resolved, bytes)) {
             continue;
@@ -509,20 +542,17 @@ void LuaScriptLibraryService::SeedLuaScriptConsentIfNeeded() {
         approvals.emplace_back(resolved, smatchet::lua_consent::FingerprintLuaScript(bytes));
     }
 
-    bool stored = false;
-    ConfigManager::Update(
-        [&approvals](TrackerConfig& cfg) {
-            // Re-checked inside the write lock: a concurrent seed (or an explicit approval that
-            // settled the boundary) must not be re-seeded over.
-            if (cfg.LuaScriptConsentInitialized) {
-                return;
-            }
-            for (const auto& a : approvals) {
-                cfg.ApprovedLuaScripts = smatchet::lua_consent::WithApproval(cfg.ApprovedLuaScripts, a.first, a.second);
-            }
-            cfg.LuaScriptConsentInitialized = true;
-        },
-        &stored);
+    const bool stored = UpdateConsentConfig("the one-time seed", [&approvals](TrackerConfig& cfg) {
+        // Re-checked inside the write lock: a concurrent seed (or an explicit approval that
+        // settled the boundary) must not be re-seeded over.
+        if (cfg.LuaScriptConsentInitialized) {
+            return;
+        }
+        for (const auto& a : approvals) {
+            cfg.ApprovedLuaScripts = smatchet::lua_consent::WithApproval(cfg.ApprovedLuaScripts, a.first, a.second);
+        }
+        cfg.LuaScriptConsentInitialized = true;
+    });
     if (!stored) {
         LOG_WARN("Lua consent: the one-time seed could not be saved; existing scripts are not trusted until approved");
         return;
