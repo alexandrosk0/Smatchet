@@ -13,6 +13,7 @@
 #include <nlohmann/json.hpp>
 
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -32,11 +33,13 @@ class IAppTicketMutations;
 class IAppSync;
 class IAppFields;
 struct TrackerConfig;
+enum class ToastType; // Ui/ToastHistoryPure.h
 
 namespace smatchet {
 namespace cmd {
 
 class CommandRegistry;
+class SerialWorkLane;
 
 namespace builtin_detail {
 
@@ -69,6 +72,49 @@ Command MakeCommand(std::string name, std::string summary,
 
 ParamSpec PInt(std::string name, std::string desc, long long defaultVal);
 ParamSpec PString(std::string name, std::string desc, bool required = false);
+
+// --- Blocking work started from the UI thread --------------------------------
+
+/// How the outcome of a command that ran in the background reaches the user.
+struct OutcomeToast {
+    std::string Title;
+    std::string Message;
+    ToastType Type;
+};
+
+/// A command body that waits: a network request, a database write, a large file. See `RunOffUiThread`.
+struct BlockingCommand {
+    std::string Name;  ///< the command id, for the log and the failure text
+    std::string Title; ///< the toast's title, already localized
+    /// The work. Runs on the calling thread or on a worker, so it holds everything by value except the facet it calls
+    /// and touches no UI-thread state.
+    std::function<CommandResult()> Work;
+    /// The toast for a successful result's data. Empty: `Title` and "Done".
+    std::function<OutcomeToast(const nlohmann::json& data)> Describe;
+    /// Runs when a quit destroys the task before its body ran: hand the user's write to the shutdown. Under the rules
+    /// of LaunchClaim's release (leaf locks only, launch nothing). Empty for work that writes nothing.
+    std::function<void()> OnUnrun;
+    /// Commands that share a lane run one after another in dispatch order. Set for writes to one ticket: a script's
+    /// second edit must not overtake its first. Null: the command gets a worker of its own.
+    std::shared_ptr<SerialWorkLane> Lane;
+    /// Extra fields of the immediate answer, next to `started`.
+    nlohmann::json Started = nlohmann::json::object();
+};
+
+/// The one path for a command that waits (Quality Pillar 2). Decided by the calling THREAD, not by the command source:
+/// on the UI thread with a frame loop (the palette, a menu, a shortcut, a toolbar button, a Lua ticket action) the work
+/// runs on a tracked worker, `{started: true}` is returned at once and the outcome comes back as a toast. Anywhere else
+/// the work runs here and its result is returned: MCP and the automation worker already wait on their own thread, and
+/// the one-shot in-process CLI has no frame loop to show a toast and exits as soon as the command returns.
+/// Check arguments and latch the target pane BEFORE the call, so a refusal is still shown inline and a later focus
+/// change cannot redirect the write.
+CommandResult RunOffUiThread(const CommandContext& ctx, BlockingCommand command);
+
+/// The toast for a read whose data carries its own `ok` / `error`: `message` on success, else the error.
+OutcomeToast ReadOutcomeToast(const std::string& title, const nlohmann::json& data, const std::string& message);
+
+/// Whether `RunOffUiThread` would hand work to a worker in this context.
+bool LeavesUiThread(const CommandContext& ctx);
 
 // --- Keeping the UI's live config in step with a command's file write --------
 

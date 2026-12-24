@@ -1015,7 +1015,11 @@ class AppController : public IAppThreading,
     /// Last-fetched user catalog. May be empty before the first catalog fetch completes
     /// or when the active backend doesn't surface a users endpoint.
     const std::vector<TrackerUser>& GetAvailableUsers() const { return fieldCatalog().AvailableUsers; }
-    const std::string& GetFieldCatalogError() const override { return fieldCatalog().LastTrackerFieldCatalogError; }
+    std::string GetFieldCatalogError() const override {
+        const GridContextFieldCatalog& catalog = fieldCatalog();
+        std::lock_guard<std::mutex> lock(catalog.availableFieldsMutex_);
+        return catalog.LastTrackerFieldCatalogError;
+    }
     const std::string& GetFieldCatalogWarning() const { return fieldCatalog().LastTrackerFieldCatalogWarning; }
     /** Set when a live JQL refresh failed with a transport-style error; UI may show cached tickets.
      *  Returns a const reference (callers bind a reference); delegates to ConnectivityMonitorService.
@@ -1187,7 +1191,8 @@ class AppController : public IAppThreading,
     /// offline queue on the same worker (Quality Pillar 6), under the backend latched at the call; the result
     /// then carries its QueuedOfflineId. For the New Issue draft and Bulk Import.
     std::future<IssueCreateResult>
-    CreateOrQueueIssueAsync(const IssueDraft& draft, smatchet::ui::CancelToken cancel = smatchet::ui::CancelToken());
+    CreateOrQueueIssueAsync(const IssueDraft& draft,
+                            smatchet::ui::CancelToken cancel = smatchet::ui::CancelToken()) override;
 
     /**
      * Persist `draft` to SQLite and return the queued row id. Useful when the
@@ -1417,6 +1422,9 @@ class AppController : public IAppThreading,
     /// IAppTicketMutations (#2700): keep the rows of a field-edit job a quit destroyed unrun. ~AppController queues
     /// them after the grid's unsent edits, once every background worker is joined. Any thread; one leaf lock.
     void StashUnrunFieldEdits(UnrunFieldEditJob job) override;
+    /// The same for a comment, worklog or create.
+    void StashUnrunWrite(UnrunWrite write) override;
+    std::shared_ptr<smatchet::cmd::SerialWorkLane> TicketWriteLane() override;
     /// Apply a saved or queued edit to `target`'s pane (UI thread; see FieldEditPipelineService).
     VoidResult ApplyFieldEditResult(const PendingActionTarget& target, const std::string& issueId,
                                     const FieldEditResult& result);
@@ -1843,11 +1851,11 @@ class AppController : public IAppThreading,
                                                   const TrackerField& field,
                                                   const std::vector<std::string>& values) const;
     /// ~AppController, after JoinBackgroundTasks: queue the grid's unsent edits (#2448), then the rows of every
-    /// field-edit job a quit destroyed unrun (#2700), on one joined worker.
+    /// field-edit job a quit destroyed unrun (#2700) and the other unrun writes (#2826), on one joined worker.
     void QueueUnsentFieldEditsAfterJoin_();
     /// That queueing's second half: the rows of `jobs`, in order, through QueueUnsentFieldEdits. A row that cannot be
     /// built is logged and lost on its own. Returns how many were queued. Worker.
-    std::size_t QueueUnrunFieldEditJobs_(FieldEditPipelineService& service, const std::vector<UnrunFieldEditJob>& jobs);
+    std::size_t QueueUnrunFieldEditJobs_(const std::vector<UnrunFieldEditJob>& jobs);
     /// Re-resolve focusedContextPtr_ from focusedPaneId_ (default-context fallback).
     void refreshFocusedContextPtr_();
     /// Atomic: workers (MCP / Lua / replay) read focusedContext() while the UI thread
@@ -1930,9 +1938,11 @@ class AppController : public IAppThreading,
     /// Any pane's live published snapshot (null when the pane has no live context yet).
     std::shared_ptr<const std::vector<CachedTicket>> GetPaneTicketsSnapshot(const std::string& paneId) const;
     /// Snapshot only when the pane still has the target's captured backend generation.
-    std::shared_ptr<const std::vector<CachedTicket>> TicketsSnapshotForTarget(const PendingActionTarget& target) const {
+    std::shared_ptr<const std::vector<CachedTicket>>
+    TicketsSnapshotForTarget(const PendingActionTarget& target) const override {
         return TicketsSnapshotForTarget_(target);
     }
+    void AddUnappliedFieldEdits(const PendingActionTarget& target, CachedTicket& ticket) const override;
     /// Per-pane ActiveTickets revision (0 when the pane has no live context).
     std::uint64_t GetPaneTicketsRevision(const std::string& paneId) const;
     /// The pane context's OWN resolved ViewDefinition (from its backend bucket), published

@@ -363,6 +363,7 @@ class RecordingWorklogMutations final : public IAppTicketMutations {
         return PendingActionSubmitResult();
     }
     void StashUnrunFieldEdits(UnrunFieldEditJob) override {}
+    void StashUnrunWrite(UnrunWrite) override {}
     PendingActionSubmitResult SubmitOrQueueComment(const PendingActionTarget&, const std::string&,
                                                    const std::string&) override {
         return PendingActionSubmitResult();
@@ -385,6 +386,9 @@ class RecordingWorklogMutations final : public IAppTicketMutations {
     }
     std::int64_t QueueCreateOffline(const IssueDraft&) override { return 0; }
     std::future<IssueCreateResult> CreateIssueAsync(const IssueDraft&, smatchet::ui::CancelToken) override {
+        return std::future<IssueCreateResult>();
+    }
+    std::future<IssueCreateResult> CreateOrQueueIssueAsync(const IssueDraft&, smatchet::ui::CancelToken) override {
         return std::future<IssueCreateResult>();
     }
     std::shared_ptr<const std::vector<CachedTicket>> GetActiveTicketsSnapshot() const override { return nullptr; }

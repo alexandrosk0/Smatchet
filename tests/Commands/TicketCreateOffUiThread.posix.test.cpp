@@ -104,6 +104,7 @@ class FakeFrameLoop : public IAppThreading {
 class GatedTracker : public IAppTicketMutations {
   public:
     bool CreateOk = true;
+    IssueCreateResult Failure; // what else a failed create reports (queued, may have landed, never started)
     std::int64_t QueuedId = 77;
     std::string QueueRefusal;
     // A refusal the app knows before any work: OfflineCreateRefusal's answer, and an up-front CreateIssueAsync
@@ -171,6 +172,14 @@ class GatedTracker : public IAppTicketMutations {
         return PendingActionSubmitResult();
     }
     void StashUnrunFieldEdits(UnrunFieldEditJob) override {}
+    void StashUnrunWrite(UnrunWrite write) override {
+        std::lock_guard<std::mutex> lock(mu_);
+        unrunWrites_.push_back(std::move(write));
+    }
+    std::vector<UnrunWrite> UnrunWrites() const {
+        std::lock_guard<std::mutex> lock(mu_);
+        return unrunWrites_;
+    }
     PendingActionSubmitResult SubmitOrQueueComment(const PendingActionTarget&, const std::string&,
                                                    const std::string&) override {
         return PendingActionSubmitResult();
@@ -210,7 +219,11 @@ class GatedTracker : public IAppTicketMutations {
     }
     // The tracker round trip stand-in: the returned future settles once the gate opens.
     std::string OfflineCreateRefusal() const override { return OfflinePrecheckRefusal; }
-    std::future<IssueCreateResult> CreateIssueAsync(const IssueDraft& draft, smatchet::ui::CancelToken) override {
+    std::future<IssueCreateResult> CreateIssueAsync(const IssueDraft&, smatchet::ui::CancelToken) override {
+        return std::future<IssueCreateResult>(); // ticket.create must queue a create the tracker cannot take (#3093)
+    }
+    std::future<IssueCreateResult> CreateOrQueueIssueAsync(const IssueDraft& draft,
+                                                           smatchet::ui::CancelToken) override {
         ++createCalls_;
         if (!LiveUpfrontRefusal.empty()) {
             std::promise<IssueCreateResult> refused;
@@ -229,12 +242,14 @@ class GatedTracker : public IAppTicketMutations {
         const std::shared_future<void> open = gateOpen_;
         const std::string key = draft.ProjectKey + "-101";
         const bool ok = CreateOk;
+        const IssueCreateResult failure = Failure;
         std::atomic<bool>* finished = &createFinished_;
-        return std::async(std::launch::async, [open, key, ok, finished]() {
+        return std::async(std::launch::async, [open, key, ok, failure, finished]() {
             IssueCreateResult r;
             if (open.wait_for(kGateTimeout) != std::future_status::ready) {
                 r.Error = "gate never opened";
             } else {
+                r = ok ? IssueCreateResult() : failure;
                 r.Ok = ok;
                 r.IssueKey = ok ? key : std::string();
                 r.Error = ok ? std::string() : std::string("backend down");
@@ -259,6 +274,7 @@ class GatedTracker : public IAppTicketMutations {
     std::thread::id queueThread_;
     std::string focusedKey_ = "jira:A";
     std::string queuedNamespace_;
+    std::vector<UnrunWrite> unrunWrites_;
 };
 
 // The palette's context: an explicit confirm (Shift+Enter) and the app's threading facet.
@@ -539,4 +555,63 @@ TEST_CASE("ticket.create inline (one-shot CLI) returns a create abandoned at shu
     CHECK(r.Error.Code == ErrorCode::BackendError);
     CHECK(r.Error.Message.find("abandoned") != std::string::npos);
     CHECK(ui.Launches() == 0);
+}
+
+TEST_CASE("ticket.create from the palette toasts a create the unreachable tracker sent to the offline queue (#3093)") {
+    SmatchetToastManager::Instance().ClearHistory();
+    GatedTracker tracker;
+    tracker.CreateOk = false;
+    tracker.Failure.QueuedOfflineId = 12;
+    FakeFrameLoop ui;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterTicketMutationCommands(reg, tracker);
+
+    REQUIRE(reg.Dispatch("ticket.create", kLiveArgs, PaletteCtx(ui)).Ok);
+    tracker.Open();
+    ui.JoinWorkers();
+    CHECK(ui.Drain() == 1);
+    const ToastHistoryEntry* toast = LastToast();
+    REQUIRE(toast != nullptr);
+    CHECK(toast->Title == SmatchetLocalization::T("toast.queued_offline", "Queued Offline"));
+    CHECK(toast->Type == ToastType::Info);
+
+    ui.FrameLoop = false; // the same outcome for a caller that waits
+    const CommandResult inlineRun = reg.Dispatch("ticket.create", kLiveArgs, PaletteCtx(ui));
+    REQUIRE(inlineRun.Ok);
+    CHECK((*inlineRun.Data)["queued"] == true);
+    CHECK((*inlineRun.Data)["offlineId"] == 12);
+}
+
+TEST_CASE("ticket.create queues a create the quit dropped before it started, under the pane it was made in (#3093)") {
+    GatedTracker tracker;
+    tracker.CreateOk = false;
+    tracker.Failure.NotStarted = true;
+    FakeFrameLoop ui;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterTicketMutationCommands(reg, tracker);
+
+    REQUIRE(reg.Dispatch("ticket.create", kLiveArgs, PaletteCtx(ui)).Ok);
+    tracker.Focus("plane:B");
+    tracker.Open();
+    ui.JoinWorkers();
+    CHECK(tracker.QueueCalls() == 1);
+    CHECK(tracker.QueuedNamespace() == "jira:A");
+}
+
+TEST_CASE("ticket.create warns that a create which timed out may exist, and never queues it (#3105)") {
+    GatedTracker tracker;
+    tracker.CreateOk = false;
+    tracker.Failure.ReplayMayDuplicate = true;
+    tracker.Open();
+    FakeFrameLoop ui;
+    ui.FrameLoop = false;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterTicketMutationCommands(reg, tracker);
+
+    const CommandResult r = reg.Dispatch("ticket.create", kLiveArgs, PaletteCtx(ui));
+    REQUIRE_FALSE(r.Ok);
+    CHECK_FALSE(r.Error.Hint.empty());
+    REQUIRE(r.Error.Details);
+    CHECK((*r.Error.Details)["mayHaveBeenCreated"] == true);
+    CHECK(tracker.QueueCalls() == 0);
 }

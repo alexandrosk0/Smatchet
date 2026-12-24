@@ -133,8 +133,8 @@ The `Ticket` object is passed to your automation scripts:
 
 - `ticket.id`: The Jira Issue Key (e.g., `PROJ-123`).
 - `ticket:get_field("field_id")`: Returns the raw value (usually a JSON string for complex fields or a raw text string) associated with that field.
-- `ticket:set_field("field_id", "value")`: Schedules an offline field edit for the Jira issue. Smatchet will sync this to the server in the background. Returns `(success, error_msg)`.
-- `ticket:transition("StatusName")`: Transitions the ticket to a new status (e.g. "Done"). Returns `(success, error_msg)`.
+- `ticket:set_field("field_id", "value")`: Schedules an offline field edit for the Jira issue. Smatchet will sync this to the server in the background. Returns `(success, error_msg)`. A script on the UI thread (a ticket action, a hook) gets `(true, "started")` at once: the edits are sent one after another in the order the script made them, and one that fails is shown as a toast. Other scripts wait and get `(true, "")`, `(true, "queued")` or `(false, reason)`.
+- `ticket:transition("StatusName")`: Transitions the ticket to a new status (e.g. "Done"). Returns the same as `set_field`, `(true, "started")` on the UI thread included.
 
 ### `smatchet` Module
 

@@ -23,7 +23,11 @@
 // AppController& satisfied by the fwd-decl in BuiltinCommands_Internal.h), so AppController.h
 // is dropped — one includer off the fan-in count with no facet needed.
 #include <nlohmann/json.hpp> // this TU constructs nlohmann::json directly.
+#include "Commands/IAppThreading.h"
 #include "Logger.h"
+#include "SmatchetLocalization.h"
+#include "StringUtil.h"
+#include "Ui/ToastHistoryPure.h" // ToastType
 
 #if defined(SMATCHET_WITH_AI)
 #include "AiClientFactory.h"
@@ -40,6 +44,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -54,8 +59,11 @@ using builtin_detail::MakeCommand;
 
 #if defined(SMATCHET_WITH_AI)
 
+using builtin_detail::BlockingCommand;
 using builtin_detail::PInt;
 using builtin_detail::PString;
+using builtin_detail::ReadOutcomeToast;
+using builtin_detail::RunOffUiThread;
 
 namespace {
 
@@ -216,6 +224,48 @@ void RegisterDumpRequestCommand(CommandRegistry& reg) {
     }
 }
 
+CommandResult RunProbe(const nlohmann::json& args) {
+    const std::string providerStr = args.value("provider", std::string("openai"));
+    AiProvider provider;
+    if (!ResolveProvider(providerStr, provider)) {
+        return CommandResult::Failure(ErrorCode::ValidationError, "unknown provider '" + providerStr + "'");
+    }
+    std::unique_ptr<IAiClient> client = AiClientFactory::MakeAiClient(provider);
+    if (!client) {
+        return CommandResult::Failure(ErrorCode::HandlerError,
+                                      std::string("no client implementation for provider '") + providerStr + "'");
+    }
+    const TrackerConfig cfg = ConfigManager::Load();
+    AiClientConfig clientCfg = smatchet::ai::BuildClientConfig(cfg, provider);
+    // Tight probe timeouts: don't hold the CLI on a half-open host.
+    clientCfg.ConnectTimeoutMs = 5000;
+    clientCfg.TotalTimeoutMs = 10000;
+    const std::string err = client->ProbeReachability(clientCfg);
+    nlohmann::json out;
+    out["provider"] = providerStr;
+    out["ok"] = err.empty();
+    out["error"] = err;
+    return CommandResult::Success(std::move(out));
+}
+
+// Both network commands: a provider may take the whole timeout to answer, so neither runs on the UI thread (#3092).
+CommandResult RunAiRequest(const CommandContext& ctx, const char* name, std::function<CommandResult()> work) {
+    BlockingCommand command;
+    command.Name = name;
+    command.Title = SmatchetLocalization::T("cmdpalette.ai_title", "AI provider");
+    command.Work = std::move(work);
+    command.Describe = [title = command.Title](const nlohmann::json& data) {
+        constexpr std::size_t kReplyShown = 300;
+        const std::string reply = data.value("final_content", std::string());
+        return ReadOutcomeToast(title, data,
+                                reply.empty()
+                                    ? SmatchetLocalization::Format("cmdpalette.ai_reachable", "%s answered.",
+                                                                   data.value("provider", std::string()).c_str())
+                                    : TruncateUtf8WithEllipsis(reply, kReplyShown));
+    };
+    return RunOffUiThread(ctx, std::move(command));
+}
+
 void RegisterProbeCommand(CommandRegistry& reg) {
     // --- ai.probe -----------------------------------------------------------
     {
@@ -223,29 +273,8 @@ void RegisterProbeCommand(CommandRegistry& reg) {
             "ai.probe",
             "Probe the chosen AI provider's reachability (IAiClient::ProbeReachability). Network call. Reads "
             "keys from ConfigManager::Load(); returns empty error on success.",
-            [](const nlohmann::json& args, const CommandContext&) {
-                const std::string providerStr = args.value("provider", std::string("openai"));
-                AiProvider provider;
-                if (!ResolveProvider(providerStr, provider)) {
-                    return CommandResult::Failure(ErrorCode::ValidationError, "unknown provider '" + providerStr + "'");
-                }
-                std::unique_ptr<IAiClient> client = AiClientFactory::MakeAiClient(provider);
-                if (!client) {
-                    return CommandResult::Failure(ErrorCode::HandlerError,
-                                                  std::string("no client implementation for provider '") + providerStr +
-                                                      "'");
-                }
-                const TrackerConfig cfg = ConfigManager::Load();
-                AiClientConfig clientCfg = smatchet::ai::BuildClientConfig(cfg, provider);
-                // Tight probe timeouts: don't hold the CLI on a half-open host.
-                clientCfg.ConnectTimeoutMs = 5000;
-                clientCfg.TotalTimeoutMs = 10000;
-                const std::string err = client->ProbeReachability(clientCfg);
-                nlohmann::json out;
-                out["provider"] = providerStr;
-                out["ok"] = err.empty();
-                out["error"] = err;
-                return CommandResult::Success(std::move(out));
+            [](const nlohmann::json& args, const CommandContext& ctx) {
+                return RunAiRequest(ctx, "ai.probe", [args]() { return RunProbe(args); });
             });
         ParamSpec providerParam = PString("provider", "openai|anthropic|ollama-openai|ollama-native|deepseek", true);
         providerParam.Enum = {"openai", "anthropic", "ollama-openai", "ollama-native", "deepseek"};
@@ -270,10 +299,10 @@ struct SendOnceResult {
 };
 
 // Run the synchronous SendStreaming call with a best-effort timeout watchdog,
-// collecting deltas + errors into `res`. Behaviour is byte-for-byte identical
-// to the inlined handler body it was extracted from.
+// collecting deltas + errors into `res`. `host` (may be null) is the app: the
+// call is cancelled once it shuts down, so a quit does not wait for the reply.
 void RunSendOnceStream(IAiClient& client, const AiClientConfig& clientCfg, const AiChatRequest& chatReq,
-                       SendOnceResult& res) {
+                       const IMainThreadPoster* host, SendOnceResult& res) {
     std::mutex collectMu;
 
     auto onDelta = [&](const AiStreamDelta& d) {
@@ -307,13 +336,13 @@ void RunSendOnceStream(IAiClient& client, const AiClientConfig& clientCfg, const
     std::atomic<bool> done{false};
     std::thread watchdog;
     if (clientCfg.TotalTimeoutMs > 0) {
-        watchdog = std::thread([&done, cancel, totalMs = clientCfg.TotalTimeoutMs]() {
+        watchdog = std::thread([&done, cancel, host, totalMs = clientCfg.TotalTimeoutMs]() {
             const auto start = std::chrono::steady_clock::now();
             while (!done.load(std::memory_order_acquire)) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 const auto elapsed =
                     std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
-                if (elapsed.count() > totalMs + 1000) {
+                if (elapsed.count() > totalMs + 1000 || (host != nullptr && !host->AcceptsPosts())) {
                     cancel->store(true, std::memory_order_release);
                     return;
                 }
@@ -337,7 +366,7 @@ void RunSendOnceStream(IAiClient& client, const AiClientConfig& clientCfg, const
     }
 }
 
-CommandResult RunSendOnce(const nlohmann::json& args) {
+CommandResult RunSendOnce(const nlohmann::json& args, const IMainThreadPoster* host) {
     const std::string providerStr = args.value("provider", std::string("openai"));
     AiProvider provider;
     if (!ResolveProvider(providerStr, provider)) {
@@ -370,7 +399,7 @@ CommandResult RunSendOnce(const nlohmann::json& args) {
     chatReq.History.push_back(std::move(userMsg));
 
     SendOnceResult res;
-    RunSendOnceStream(*client, clientCfg, chatReq, res);
+    RunSendOnceStream(*client, clientCfg, chatReq, host, res);
 
     nlohmann::json out;
     out["provider"] = providerStr;
@@ -380,6 +409,9 @@ CommandResult RunSendOnce(const nlohmann::json& args) {
     out["deltas_count"] = res.deltasCount;
     out["saw_final"] = res.sawFinal;
     out["error_message"] = res.errorMessage;
+    if (res.errored) {
+        out["error"] = res.errorMessage; // the name the other commands use
+    }
     // Cap response body excerpt to 1 KiB - the client already
     // redacted, but extra defence-in-depth against log spam if a
     // future provider returns a giant HTML stack trace.
@@ -399,7 +431,10 @@ void RegisterSendOnceCommand(CommandRegistry& reg) {
             "Send a single chat turn through the chosen AI provider synchronously. Collects streamed deltas + the "
             "final message. Network call. Reads keys from ConfigManager::Load(); returns HTTP status + body excerpt "
             "for failures so 400/401/429/5xx are diagnosable without spelunking the runtime log.",
-            [](const nlohmann::json& args, const CommandContext&) { return RunSendOnce(args); });
+            [](const nlohmann::json& args, const CommandContext& ctx) {
+                return RunAiRequest(ctx, "ai.send-once",
+                                    [args, host = ctx.Threading]() { return RunSendOnce(args, host); });
+            });
         ParamSpec providerParam = PString("provider", "openai|anthropic|ollama-openai|ollama-native|deepseek", true);
         providerParam.Enum = {"openai", "anthropic", "ollama-openai", "ollama-native", "deepseek"};
         ParamSpec timeoutParam = PInt("timeout-ms", "Total HTTP envelope timeout (ms). Default 30000.", 30000);

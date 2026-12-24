@@ -201,7 +201,7 @@ struct FakeSync : IAppSync {
     TrackerIssueFetchPack FetchIssuesForActiveView(const TrackerConfig*, const ViewsStore*) override { return Pack; }
     TrackerConnectivityState GetLastTrackerConnectivityState() const override { return State; }
     const std::string& GetLastTicketSyncWarning() const override { return SyncWarning; }
-    const std::string& GetFieldCatalogError() const override { return CatalogError; }
+    std::string GetFieldCatalogError() const override { return CatalogError; }
     smatchet::sync::SyncSessionStats GetLastSyncSessionStats() const override { return Stats; }
 
     smatchet::sync::SyncSessionStats Stats;
@@ -321,11 +321,19 @@ struct FakeMutations : IAppTicketMutations {
     }
     // A copy the caller owns: a handler that let the handle go before reading the field reads freed memory.
     std::shared_ptr<const TrackerField> FindFieldSnapshotById(const std::string& fieldId) const override {
+        LookupsAfterSends.push_back(SentIds.size());
         if (fieldId == "status") {
             return std::make_shared<const TrackerField>(StatusField);
         }
+        if (fieldId == "labels" && !LabelsField.Id.empty()) {
+            return std::make_shared<const TrackerField>(LabelsField);
+        }
         return nullptr;
     }
+    TrackerField LabelsField;                           ///< the "labels" lookup; no id: not in the catalog
+    mutable std::vector<std::size_t> LookupsAfterSends; ///< for each field lookup, how many edits were sent before it
+    std::vector<std::vector<std::string>> SentValues;   ///< the values of each SentIds entry
+    std::function<void(FakeMutations&)> AfterSend;      ///< runs after each sent edit, as a sync landing meanwhile
     static PendingActionSubmitResult Outcome(PendingActionSubmitResult::Kind kind, const char* rejection) {
         PendingActionSubmitResult r;
         r.K = kind;
@@ -345,6 +353,10 @@ struct FakeMutations : IAppTicketMutations {
         LastEditIssue = issueId;
         LastEditValues = values;
         SentIds.push_back(issueId);
+        SentValues.push_back(values);
+        if (AfterSend) {
+            AfterSend(*this);
+        }
         return Outcome(EditOutcome, "edit rejected");
     }
     PendingActionSubmitResult QueueFieldEditWithoutSending(const PendingActionTarget&, const std::string& issueId,
@@ -356,8 +368,12 @@ struct FakeMutations : IAppTicketMutations {
     }
     std::vector<UnrunFieldEditJob> UnrunJobs; ///< StashUnrunFieldEdits calls, in order
     void StashUnrunFieldEdits(UnrunFieldEditJob job) override { UnrunJobs.push_back(std::move(job)); }
-    PendingActionSubmitResult SubmitOrQueueComment(const PendingActionTarget&, const std::string&,
+    std::vector<UnrunWrite> UnrunWrites; ///< StashUnrunWrite calls, in order
+    void StashUnrunWrite(UnrunWrite write) override { UnrunWrites.push_back(std::move(write)); }
+    std::vector<TrackerConnectivityState> CommentConnectivity; ///< of each SubmitOrQueueComment's target
+    PendingActionSubmitResult SubmitOrQueueComment(const PendingActionTarget& target, const std::string&,
                                                    const std::string&) override {
+        CommentConnectivity.push_back(target.Connectivity);
         return Outcome(CommentOutcome, "comment rejected");
     }
     PendingActionSubmitResult SubmitOrQueueWorklog(const PendingActionTarget&, const std::string&,
@@ -373,7 +389,11 @@ struct FakeMutations : IAppTicketMutations {
         return QueuedId;
     }
     std::string QueueRefusal; // why a queue-offline create returned 0 (the recreating cache), empty for no reason
-    std::future<IssueCreateResult> CreateIssueAsync(const IssueDraft& draft, smatchet::ui::CancelToken) override {
+    std::future<IssueCreateResult> CreateIssueAsync(const IssueDraft&, smatchet::ui::CancelToken) override {
+        return std::future<IssueCreateResult>(); // ticket.create must queue a create the tracker cannot take (#3093)
+    }
+    std::future<IssueCreateResult> CreateOrQueueIssueAsync(const IssueDraft& draft,
+                                                           smatchet::ui::CancelToken) override {
         std::promise<IssueCreateResult> p;
         IssueCreateResult r;
         r.Ok = CreateOk;
@@ -450,7 +470,7 @@ struct FakeFields : IAppFields {
         ++RefreshCalls;
         return RefreshOk;
     }
-    const std::string& GetFieldCatalogError() const override { return CatalogError; }
+    std::string GetFieldCatalogError() const override { return CatalogError; }
     bool TryGetFieldIconMapTarget(const std::string& fieldId, const TrackerField*, const std::string& rawValue,
                                   std::string& outPathOrUrl) const override {
         LastIconFieldId = fieldId;
@@ -1526,6 +1546,204 @@ TEST_CASE("ticket.* mutations — catalog lookup, dry-run diff, worklog formatti
         REQUIRE_FALSE(fail.Ok);
         CHECK(fail.Error.Code == ErrorCode::BackendError);
     }
+}
+
+namespace {
+
+CachedTicket LabelledTicket(const std::string& id, const std::string& labels) {
+    CachedTicket ticket;
+    ticket.id = id;
+    ticket.fieldValues["labels"] = labels;
+    return ticket;
+}
+
+void UseLabelsField(FakeMutations& mut) {
+    mut.LabelsField.Id = "labels";
+    mut.LabelsField.Name = "Labels";
+    mut.LabelsField.Family = TrackerFieldFamily::Labels;
+}
+
+nlohmann::json AddLabelArgs(std::initializer_list<const char*> ids) {
+    nlohmann::json args = {{"field", "labels"}, {"mode", "add"}};
+    args["values"] = nlohmann::json::array({"urgent"});
+    args["ids"] = nlohmann::json::array();
+    for (const char* id : ids) {
+        args["ids"].push_back(id);
+    }
+    return args;
+}
+
+} // namespace
+
+TEST_CASE("ticket.set_field_bulk add never replaces the labels of a ticket whose view does not load them (#3083)") {
+    FakeMutations mut;
+    UseLabelsField(mut);
+    CachedTicket notLoaded; // a sync fetched the view's columns only, and Labels is not one of them
+    notLoaded.id = "PROJ-1";
+    notLoaded.fieldValues["status"] = "Open";
+    mut.Snapshot = std::make_shared<const std::vector<CachedTicket>>(
+        std::vector<CachedTicket>{notLoaded, LabelledTicket("PROJ-2", "")});
+    CommandRegistry reg;
+    smatchet::cmd::RegisterTicketMutationCommands(reg, mut);
+
+    OffUiThreading worker;
+    CommandContext ctx = AutomationCtx(/*confirmed*/ true);
+    ctx.Threading = &worker;
+    const CommandResult r = reg.Dispatch("ticket.set_field_bulk", AddLabelArgs({"PROJ-1", "PROJ-2"}), ctx);
+    REQUIRE(r.Ok);
+    CHECK((*r.Data)["skipped"] == 1);
+    CHECK((*r.Data)["rows"][0]["state"] == "skipped");
+    CHECK((*r.Data)["rows"][0]["message"].get<std::string>().find("does not load this field") != std::string::npos);
+    CHECK(mut.SentIds == std::vector<std::string>{"PROJ-2"}); // loaded and empty: safe to merge
+}
+
+TEST_CASE("ticket.set_field_bulk add merges with the labels the ticket has when its row is sent (#3104)") {
+    FakeMutations mut;
+    UseLabelsField(mut);
+    mut.Snapshot = std::make_shared<const std::vector<CachedTicket>>(
+        std::vector<CachedTicket>{LabelledTicket("PROJ-1", "a"), LabelledTicket("PROJ-2", "b")});
+    mut.AfterSend = [](FakeMutations& m) { // a sync brings a teammate's label while the job runs
+        m.Snapshot = std::make_shared<const std::vector<CachedTicket>>(
+            std::vector<CachedTicket>{LabelledTicket("PROJ-1", "a, urgent"), LabelledTicket("PROJ-2", "b, new")});
+    };
+    CommandRegistry reg;
+    smatchet::cmd::RegisterTicketMutationCommands(reg, mut);
+
+    OffUiThreading worker;
+    CommandContext ctx = AutomationCtx(/*confirmed*/ true);
+    ctx.Threading = &worker;
+    const CommandResult r = reg.Dispatch("ticket.set_field_bulk", AddLabelArgs({"PROJ-1", "PROJ-2"}), ctx);
+    REQUIRE(r.Ok);
+    REQUIRE(mut.SentValues.size() == 2);
+    CHECK(mut.SentValues[1] == std::vector<std::string>{"b", "new", "urgent"});
+}
+
+TEST_CASE("ticket.set_fields looks every field up before its first write (#3103)") {
+    FakeMutations mut;
+    UseLabelsField(mut);
+    CommandRegistry reg;
+    smatchet::cmd::RegisterTicketMutationCommands(reg, mut);
+    const nlohmann::json fields = {{"labels", "x"}, {"status", "Done"}};
+    const CommandResult r =
+        reg.Dispatch("ticket.set_fields", {{"id", "PROJ-1"}, {"fields", fields}}, AutomationCtx(/*confirmed*/ true));
+    REQUIRE(r.Ok);
+    CHECK(mut.SentIds.size() == 2);
+    CHECK(mut.LookupsAfterSends == std::vector<std::size_t>{0, 0});
+}
+
+TEST_CASE("ticket.set_fields fails when no field was written, and counts a partial failure (#3106)") {
+    FakeMutations mut;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterTicketMutationCommands(reg, mut);
+    const CommandContext yes = AutomationCtx(/*confirmed*/ true);
+    const nlohmann::json one = {{"status", "Done"}};
+    const nlohmann::json unknown = {{"nosuch", "x"}};
+    const nlohmann::json both = {{"status", "Done"}, {"nosuch", "x"}};
+
+    const CommandResult partial = reg.Dispatch("ticket.set_fields", {{"id", "PROJ-1"}, {"fields", both}}, yes);
+    REQUIRE(partial.Ok);
+    CHECK((*partial.Data)["saved"] == 1);
+    CHECK((*partial.Data)["failed"] == 1);
+    CHECK((*partial.Data)["failures"] == "nosuch: field not found");
+
+    const CommandResult none = reg.Dispatch("ticket.set_fields", {{"id", "PROJ-1"}, {"fields", unknown}}, yes);
+    REQUIRE_FALSE(none.Ok);
+    CHECK(none.Error.Code == ErrorCode::NotFound);
+
+    mut.EditOutcome = PendingActionSubmitResult::Kind::Failed;
+    const CommandResult rejected = reg.Dispatch("ticket.set_fields", {{"id", "PROJ-1"}, {"fields", one}}, yes);
+    REQUIRE_FALSE(rejected.Ok);
+    CHECK(rejected.Error.Code == ErrorCode::BackendError);
+    REQUIRE(rejected.Error.Details);
+    CHECK((*rejected.Error.Details)["results"]["status"]["error"] == "edit rejected");
+}
+
+TEST_CASE("no ticket write started on the UI thread sends anything there, and a quit loses none (#2826)") {
+    smatchet_tests::TestEnvGuard env; // a profile with no setup is read-only
+    FakeMutations mut;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterTicketMutationCommands(reg, mut);
+    HeldTaskThreading ui;
+    CommandContext ctx = AutomationCtx(/*confirmed*/ true);
+    ctx.Threading = &ui;
+    const nlohmann::json fields = {{"status", "Done"}};
+
+    SUBCASE("field edits") {
+        const std::vector<std::pair<std::string, nlohmann::json>> calls = {
+            {"ticket.set_field", {{"id", "PROJ-1"}, {"field", "status"}, {"value", "Done"}}},
+            {"ticket.transition", {{"id", "PROJ-1"}, {"toStatus", "Done"}}},
+            {"ticket.set_fields", {{"id", "PROJ-1"}, {"fields", fields}}}};
+        for (std::size_t i = 0; i < calls.size(); ++i) {
+            CAPTURE(calls[i].first);
+            const CommandResult r = reg.Dispatch(calls[i].first, calls[i].second, ctx);
+            CAPTURE(r.Error.Message);
+            REQUIRE(r.Ok);
+            CHECK((*r.Data)["started"] == true);
+            CHECK((*r.Data)["id"] == "PROJ-1");
+            REQUIRE(ui.Held);
+            CHECK(mut.SentIds.empty());
+            ui.Held = nullptr; // the quit destroys the task unrun
+            CHECK(mut.UnrunJobs.size() == i + 1);
+        }
+        CHECK(mut.SentIds.empty());
+    }
+    SUBCASE("a comment and a worklog are handed over as writes that queue without a request") {
+        REQUIRE(reg.Dispatch("ticket.add_comment", {{"id", "PROJ-1"}, {"body", "hi"}}, ctx).Ok);
+        ui.Held = nullptr;
+        REQUIRE(reg.Dispatch("ticket.add_worklog", {{"id", "PROJ-1"}, {"seconds", 60}}, ctx).Ok);
+        CHECK(mut.LastWorklogTimeSpent.empty());
+        ui.Held = nullptr;
+        CHECK(mut.CommentConnectivity.empty());
+        REQUIRE(mut.UnrunWrites.size() == 2);
+        mut.CommentOutcome = PendingActionSubmitResult::Kind::Queued;
+        CHECK(mut.UnrunWrites[0].QueueOffline());
+        CHECK(mut.CommentConnectivity ==
+              std::vector<TrackerConnectivityState>{TrackerConnectivityState::TransportDown});
+    }
+    SUBCASE("two writes run in the order they were made, on one worker") {
+        REQUIRE(reg.Dispatch("ticket.set_field", {{"id", "PROJ-1"}, {"field", "status"}, {"value", "A"}}, ctx).Ok);
+        const std::function<void()> worker = std::move(ui.Held);
+        ui.Held = nullptr;
+        REQUIRE(reg.Dispatch("ticket.transition", {{"id", "PROJ-2"}, {"toStatus", "B"}}, ctx).Ok);
+        CHECK_FALSE(ui.Held); // no second worker that could overtake the first
+        worker();
+        CHECK(mut.SentIds == std::vector<std::string>{"PROJ-1", "PROJ-2"});
+    }
+}
+
+TEST_CASE("the commands that ask a server leave the UI thread (#3092)") {
+    FakeUsers users;
+    FakeAttachments attachments;
+    FakeFields fields;
+    FakeMeta meta;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterUsersCommands(reg, users);
+    smatchet::cmd::RegisterAttachCommands(reg, attachments);
+    smatchet::cmd::RegisterFieldsCommands(reg, fields);
+    InlinePoster poster;
+    TrackerConfig liveConfig;
+    const bool liveConfigLoaded = true;
+    smatchet::cmd::RegisterAppCommands(reg, meta, poster, liveConfig, liveConfigLoaded);
+    HeldTaskThreading ui;
+    CommandContext ctx = AutomationCtx(/*confirmed*/ true);
+    ctx.Threading = &ui;
+    const std::vector<std::pair<std::string, nlohmann::json>> calls = {
+        {"users.search", {{"query", "hit"}}},
+        {"users.watchers", {{"ticketId", "PROJ-1"}}},
+        {"users.votes", {{"ticketId", "PROJ-1"}}},
+        {"attach.download_preview", {{"url", "https://t.example/a"}, {"filename", "a.png"}}},
+        {"fields.refresh_catalog", nlohmann::json::object()},
+        {"app.check_updates", nlohmann::json::object()}};
+    for (const auto& call : calls) {
+        CAPTURE(call.first);
+        const CommandResult r = reg.Dispatch(call.first, call.second, ctx);
+        REQUIRE(r.Ok);
+        CHECK((*r.Data)["started"] == true);
+        REQUIRE(ui.Held);
+        ui.Held();
+        ui.Held = nullptr;
+    }
+    CHECK(fields.RefreshCalls == 1);
 }
 
 // #2697: a quit mid-job must not lose the rows not sent yet. They go to the offline queue with no network request, in

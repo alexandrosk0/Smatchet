@@ -10,14 +10,20 @@
 #include "Interfaces/IAppAttachments.h"
 #include <nlohmann/json.hpp> // this TU constructs nlohmann::json directly.
 
+#include "SmatchetLocalization.h"
+#include "Ui/ToastHistoryPure.h" // ToastType
+
 #include <string>
 #include <utility>
 
 namespace smatchet {
 namespace cmd {
 
+using builtin_detail::BlockingCommand;
 using builtin_detail::MakeCommand;
+using builtin_detail::OutcomeToast;
 using builtin_detail::PString;
+using builtin_detail::RunOffUiThread;
 
 namespace {
 
@@ -35,6 +41,30 @@ CommandResult CheckAttachmentLink(const std::string& url) {
 }
 
 } // namespace
+
+// Downloads from the tracker, off the UI thread.
+static CommandResult StartPreviewDownload(IAppAttachments& app, const CommandContext& ctx, const nlohmann::json& args) {
+    const std::string url = args.value("url", std::string());
+    const std::string filename = args.value("filename", std::string());
+    const std::string mime = args.value("mimeType", std::string());
+    IAppAttachments* const appPtr = &app;
+    BlockingCommand command;
+    command.Name = "attach.download_preview";
+    command.Title = SmatchetLocalization::T("cmdpalette.preview_title", "Attachment preview");
+    command.Work = [appPtr, url, filename, mime]() {
+        std::string err;
+        if (!appPtr->DownloadAttachmentForPreview(url, filename, mime, &err)) {
+            return CommandResult::Failure(ErrorCode::HandlerError, "Download failed: " + err);
+        }
+        return CommandResult::Success({{"ok", true}});
+    };
+    command.Describe = [filename, title = command.Title](const nlohmann::json&) {
+        return OutcomeToast{title,
+                            SmatchetLocalization::Format("cmdpalette.preview_done", "Downloaded %s", filename.c_str()),
+                            ToastType::Success};
+    };
+    return RunOffUiThread(ctx, std::move(command));
+}
 
 void RegisterAttachCommands(CommandRegistry& reg, IAppAttachments& app) {
     {
@@ -60,19 +90,10 @@ void RegisterAttachCommands(CommandRegistry& reg, IAppAttachments& app) {
     }
 
     {
-        Command c =
-            MakeCommand("attach.download_preview", "Download an attachment to a local temp file for preview.",
-                        [&app](const nlohmann::json& args, const CommandContext&) {
-                            const std::string url = args.value("url", std::string());
-                            const std::string filename = args.value("filename", std::string());
-                            const std::string mime = args.value("mimeType", std::string());
-                            std::string err;
-                            const bool ok = app.DownloadAttachmentForPreview(url, filename, mime, &err);
-                            if (!ok) {
-                                return CommandResult::Failure(ErrorCode::HandlerError, "Download failed: " + err);
-                            }
-                            return CommandResult::Success({{"ok", true}});
-                        });
+        Command c = MakeCommand("attach.download_preview", "Download an attachment to a local temp file for preview.",
+                                [&app](const nlohmann::json& args, const CommandContext& ctx) {
+                                    return StartPreviewDownload(app, ctx, args);
+                                });
         c.Idempotent = false;
         c.Params = {
             PString("url", "Attachment URL.", true),

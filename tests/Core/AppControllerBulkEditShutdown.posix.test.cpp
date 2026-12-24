@@ -22,6 +22,7 @@
 #include "CachedTicketTypes.h"
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
+#include "Commands/SerialWorkLane.h"
 #include "Commands/IAppThreading.h"
 #include "ConfigManager.h"
 #include "Interfaces/IAppTicketMutations.h"
@@ -71,6 +72,7 @@ class CountingBackendFactory : public ITrackerBackendFactory {
   public:
     std::unique_ptr<ITrackerBackend> Create(const std::string&, const TrackerConfig&) override {
         auto client = std::unique_ptr<smatchet_tests::FakeTrackerClient>(new smatchet_tests::FakeTrackerClient());
+        client->EnableCollaboration(true);
         std::lock_guard<std::mutex> lock(mu_);
         clients_.push_back(client.get());
         return std::unique_ptr<ITrackerBackend>(std::move(client));
@@ -305,4 +307,135 @@ TEST_CASE("an unrun field-edit job stashed on a controller with no field-edit se
     }
     CHECK(logged);
     Logger::Instance().Clear();
+}
+
+TEST_CASE("a comment and a create a quit destroyed unrun are in the offline queue on the next start (#2826, #3093)") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db("writes_unrun_palette.sqlite");
+    {
+        CountingBackendFactory* factory = nullptr;
+        std::unique_ptr<AppController> app = MakeApp(db.Path, factory);
+        CommandRegistry reg;
+        smatchet::cmd::RegisterTicketMutationCommands(reg, *app);
+        PaletteThreading ui;
+
+        REQUIRE(
+            reg.Dispatch("ticket.set_field", {{"id", "PROJ-1"}, {"field", kFieldId}, {"value", "v"}}, ConfirmedCtx(ui))
+                .Ok);
+        ui.Held = nullptr;
+        REQUIRE(reg.Dispatch("ticket.add_comment", {{"id", "PROJ-1"}, {"body", "hi"}}, ConfirmedCtx(ui)).Ok);
+        ui.Held = nullptr;
+        REQUIRE(reg.Dispatch("ticket.create", {{"projectKey", "PROJ"}, {"summary", "s"}, {"offline", true}},
+                             ConfirmedCtx(ui))
+                    .Ok);
+        ui.Held = nullptr;
+    }
+    CHECK(QueuedIssueIds(db.Path) == std::vector<std::string>{"PROJ-1"});
+    LocalCacheManager reopened(db.Path);
+    CHECK(reopened.LoadPendingCreates().size() == 1);
+    CHECK(reopened.LoadPendingActions().size() == 1);
+}
+
+TEST_CASE("the second edit of one ticket builds on the first although no frame has applied it (#2826)") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db("edits_same_ticket.sqlite");
+    CountingBackendFactory* factory = nullptr;
+    std::unique_ptr<AppController> app = MakeApp(db.Path, factory);
+    CachedTicket ticket;
+    ticket.id = "PROJ-1";
+    ticket.fieldValues[kFieldId] = "a";
+    app->UpdateTicket(ticket); // saved on a worker, then published
+    REQUIRE(app->FlushPendingCacheWrites(std::chrono::seconds(20)));
+    REQUIRE(app->GetActiveTicketsSnapshot()->size() == 1);
+    PendingActionTarget offline = app->LatchPendingActionTarget();
+    offline.Connectivity = TrackerConnectivityState::TransportDown;
+    const std::shared_ptr<const TrackerField> field = app->FindFieldSnapshotById(kFieldId);
+    REQUIRE(field);
+
+    std::thread([&]() { // a lane worker: this thread, the UI thread, draws no frame between the two
+        CHECK(app->SubmitFieldEditOrQueue(offline, "PROJ-1", *field, {"b"}).K ==
+              PendingActionSubmitResult::Kind::Queued);
+        CHECK(app->SubmitFieldEditOrQueue(offline, "PROJ-1", *field, {"c"}).K ==
+              PendingActionSubmitResult::Kind::Queued);
+    })
+        .join();
+    {
+        LocalCacheManager reopened(db.Path);
+        const std::vector<PendingFieldEditRecord> rows = reopened.LoadPendingFieldEdits();
+        REQUIRE(rows.size() == 2);
+        CHECK(rows[0].OriginalValue == "a");
+        CHECK(rows[1].OriginalValue == "b"); // "a" would conflict with the user's own first edit on replay
+    }
+    while (app->mainThreadDispatcher.QueueLen() != 0) {
+        app->DrainMainThreadOnce();
+    }
+    REQUIRE(app->FlushPendingCacheWrites(std::chrono::seconds(20)));
+    CHECK(app->GetActiveTicketsSnapshot()->front().GetFieldValue(kFieldId) == "c");
+    CachedTicket copy = ticket;
+    app->AddUnappliedFieldEdits(offline, copy);
+    CHECK(copy.GetFieldValue(kFieldId) == "a"); // both were applied, so nothing is left to add
+}
+
+TEST_CASE("jobs a quit destroyed are queued as if each ran after the one before (#2826)") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db("unrun_same_ticket.sqlite");
+    {
+        CountingBackendFactory* factory = nullptr;
+        std::unique_ptr<AppController> app = MakeApp(db.Path, factory);
+        TrackerField labels;
+        labels.Id = "labels";
+        labels.Name = "Labels";
+        labels.Family = TrackerFieldFamily::Labels;
+        app->SetFieldCatalog({labels}, {}, std::string());
+        CachedTicket ticket;
+        ticket.id = "PROJ-1";
+        ticket.fieldValues["labels"] = "a";
+        app->UpdateTicket(ticket);
+        REQUIRE(app->FlushPendingCacheWrites(std::chrono::seconds(20)));
+
+        PaletteThreading threading; // holds the lane's worker, then drops it as a quit does
+        CommandRegistry reg;
+        smatchet::cmd::RegisterTicketMutationCommands(reg, *app);
+        const auto bulk = [&](const char* mode, const char* value) {
+            return reg.Dispatch("ticket.set_field_bulk",
+                                {{"ids", {"PROJ-1"}}, {"field", "labels"}, {"values", {value}}, {"mode", mode}},
+                                ConfirmedCtx(threading));
+        };
+        REQUIRE(bulk("add", "x").Ok);
+        REQUIRE(bulk("add", "y").Ok);
+        REQUIRE(bulk("remove", "x").Ok); // planned as "no x to remove" while the first add had not run
+        threading.Held = nullptr;
+    }
+    LocalCacheManager reopened(db.Path);
+    const std::vector<PendingFieldEditRecord> rows = reopened.LoadPendingFieldEdits();
+    REQUIRE(rows.size() == 3);
+    CHECK(rows[0].OriginalValue == "a");
+    CHECK(rows[1].OriginalValue.find('x') != std::string::npos);
+    CHECK(rows[1].FieldsPayloadJson.find("\"x\"") != std::string::npos); // the second add keeps the first one's label
+    CHECK(rows[2].OriginalValue.find('y') != std::string::npos);
+    CHECK(rows[2].FieldsPayloadJson.find("\"x\"") == std::string::npos);
+    CHECK(rows[2].FieldsPayloadJson.find("\"y\"") != std::string::npos);
+}
+
+TEST_CASE("jobs behind a worker that could not start are released, not lost") {
+    struct FailingLaunch : PaletteThreading {
+        std::function<void()> BeforeThrow;
+        void LaunchBackgroundTask(std::function<void()>) override {
+            BeforeThrow();
+            throw std::runtime_error("no thread");
+        }
+    } threading;
+    const auto lane = std::make_shared<smatchet::cmd::SerialWorkLane>();
+    int ran = 0;
+    std::vector<std::string> unrun;
+    const auto job = [&](const char* name) {
+        smatchet::cmd::SerialWorkLane::Job j;
+        j.Run = [&ran]() { ++ran; };
+        j.OnUnrun = [&unrun, name]() { unrun.push_back(name); };
+        return j;
+    };
+    threading.BeforeThrow = [&]() { lane->Submit(threading, job("second")); }; // arrives while the launch fails
+    CHECK_THROWS(lane->Submit(threading, job("first")));
+    CHECK(ran == 0);
+    CHECK(unrun == std::vector<std::string>{"second"}); // the first one's caller got the exception instead
 }

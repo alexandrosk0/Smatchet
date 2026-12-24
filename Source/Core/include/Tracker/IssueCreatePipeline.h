@@ -62,6 +62,8 @@ struct IssueCreateResult {
     /// > 0 when the tracker could not be reached and the draft was saved to the offline queue instead
     /// (AppController::CreateOrQueueIssueAsync, Quality Pillar 6): the queue row that creates it on reconnect.
     std::int64_t QueuedOfflineId = 0;
+    /// The create's task was destroyed before its body ran (the app is quitting): nothing was sent or queued.
+    bool NotStarted = false;
 };
 
 /// True when a failed create / update may go to the offline queue: the failure is retryable and sending

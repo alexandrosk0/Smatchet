@@ -3,13 +3,20 @@
 
 #include "BuiltinCommands_Internal.h"
 
-#include "Commands/IMainThreadPoster.h"
+#include "Commands/IAppThreading.h"
+#include "Commands/SerialWorkLane.h"
 #include "ConfigManager.h"
+#include "Logger.h"
+#include "SmatchetLocalization.h"
 #include "StringUtil.h"
+#include "Ui/SmatchetToast.h"
 
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
+#include <functional>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -155,6 +162,92 @@ Command MakeCommand(std::string name, std::string summary,
     c.Summary = std::move(summary);
     c.Handler = std::move(handler);
     return c;
+}
+
+bool LeavesUiThread(const CommandContext& ctx) {
+    return ctx.Threading != nullptr && ctx.Threading->IsOnUiThread() && ctx.Threading->HasFrameLoop();
+}
+
+OutcomeToast ReadOutcomeToast(const std::string& title, const nlohmann::json& data, const std::string& message) {
+    if (data.value("ok", true)) {
+        return {title, message, ToastType::Success};
+    }
+    return {title,
+            SmatchetLocalization::Format("cmdpalette.run_failed", "Could not run: %s",
+                                         data.value("error", std::string()).c_str()),
+            ToastType::Error};
+}
+
+namespace {
+
+OutcomeToast ToastForResult(const BlockingCommand& command, const CommandResult& result) {
+    if (!result.Ok) {
+        std::string why = command.Name + ": " + result.Error.Message;
+        if (!result.Error.Hint.empty()) {
+            why += " " + result.Error.Hint;
+        }
+        return {command.Title, SmatchetLocalization::Format("cmdpalette.run_failed", "Could not run: %s", why.c_str()),
+                ToastType::Error};
+    }
+    if (command.Describe) {
+        return command.Describe(result.Data ? *result.Data : nlohmann::json::object());
+    }
+    return {command.Title, SmatchetLocalization::Format("cmdpalette.run_done", "Done: %s", command.Name.c_str()),
+            ToastType::Success};
+}
+
+// Worker. Nothing escapes: a throw would only reach the task firewall's log, and the user would wait for a toast that
+// never comes.
+void RunAndReport(const BlockingCommand& command, IMainThreadPoster& poster) {
+    CommandResult result;
+    try {
+        result = command.Work();
+    } catch (const std::exception& ex) {
+        result = CommandResult::Failure(ErrorCode::HandlerError, ex.what());
+    } catch (...) { // catch-all-ok: reported to the user as a failed command
+        result = CommandResult::Failure(ErrorCode::HandlerError, "unknown error");
+    }
+    if (!result.Ok) {
+        LOG_WARN("%s: the background run failed: %s", command.Name.c_str(), result.Error.Message.c_str());
+    }
+    OutcomeToast toast{command.Title, result.Ok ? std::string() : result.Error.Message,
+                       result.Ok ? ToastType::Info : ToastType::Error};
+    try {
+        toast = ToastForResult(command, result);
+    } catch (const std::exception& ex) {
+        LOG_WARN("%s: its outcome could not be described: %s", command.Name.c_str(), ex.what());
+    }
+    // A completion post, so a droppable-task overflow cannot lose the outcome. The toast manager is UI-thread state.
+    poster.PostCompletionToMainThread(
+        [toast]() { SmatchetToastManager::Instance().Push(toast.Title, toast.Message, toast.Type, 6000); });
+}
+
+} // namespace
+
+CommandResult RunOffUiThread(const CommandContext& ctx, BlockingCommand command) {
+    if (!LeavesUiThread(ctx)) {
+        return command.Work();
+    }
+    nlohmann::json started = command.Started;
+    started["started"] = true;
+    const std::string name = command.Name;
+    IAppThreading* const threading = ctx.Threading;
+    const std::shared_ptr<SerialWorkLane> lane = command.Lane ? command.Lane : std::make_shared<SerialWorkLane>();
+    SerialWorkLane::Job job;
+    job.OnUnrun = command.OnUnrun;
+    const auto shared = std::make_shared<const BlockingCommand>(std::move(command));
+    job.Run = [threading, shared]() { RunAndReport(*shared, *threading); };
+    std::string why;
+    try {
+        lane->Submit(*threading, std::move(job));
+        return CommandResult::Success(std::move(started));
+    } catch (const std::exception& ex) {
+        why = ex.what();
+    } catch (...) { // catch-all-ok: returned as the command's failure below
+        why = "unknown error";
+    }
+    // Nothing ran and the user is told so here: the write is not the shutdown's to queue.
+    return CommandResult::Failure(ErrorCode::HandlerError, name + " could not start: " + why);
 }
 
 ParamSpec PInt(std::string name, std::string desc, long long defaultVal) {

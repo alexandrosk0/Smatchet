@@ -16,7 +16,9 @@
 #include "AppController.h"
 #include "AttachmentStagingStore.h"
 #include "AttachmentStagingTickets.h"
+#include "Commands/SerialWorkLane.h"
 #include "ClipboardAttachmentSource.h"
+#include "UnappliedFieldEdits.h"
 #include "FieldEditPipelineService.h" // UnsentFieldEdits (the edits a quit left unsent, queued after the worker join)
 #include "Interfaces/IAppTicketMutations.h" // UnrunFieldEditJob (a job a quit destroyed unrun, queued after the join)
 #include "ILuaScriptLibraryDeps.h"
@@ -76,11 +78,21 @@ struct AppController::Impl {
     /// The grid edits a quit left unsent (#2448): stashed by the UI-thread drain, queued by ~AppController after
     /// JoinBackgroundTasks.
     UnsentFieldEdits unsentFieldEdits_;
+    /// The edits workers made whose grid update has not run yet; the next edit of the same ticket is built on them.
+    UnappliedFieldEdits unappliedFieldEdits_;
     /// The rows of the field-edit jobs a quit destroyed unrun (#2700): stashed from any thread by the task's
     /// LaunchClaim, queued by ~AppController after JoinBackgroundTasks. `unrunFieldEditsTaken_` is set when that
     /// queueing takes them; a later stash is logged as lost. Both guarded by `unrunFieldEditsMutex_` (a leaf lock).
     std::mutex unrunFieldEditsMutex_;
     std::vector<UnrunFieldEditJob> unrunFieldEdits_;
+    std::vector<UnrunWrite> unrunWrites_; ///< the comments, worklogs and creates of the same kind (#2826); same mutex
+    /// See IAppTicketMutations::TicketWriteLane.
+    const std::shared_ptr<smatchet::cmd::SerialWorkLane> ticketWriteLane_ =
+        std::make_shared<smatchet::cmd::SerialWorkLane>();
+    /// The UI-thread half of SubmitFieldEditOrQueue: the edit goes to `ticketWriteLane_`, and its result says
+    /// `Started`.
+    PendingActionSubmitResult StartLuaFieldEdit(const PendingActionTarget& target, const std::string& issueId,
+                                                const TrackerField& field, const std::vector<std::string>& values);
     bool unrunFieldEditsTaken_ = false;
 
     /// LuaScriptLibraryService's deps: the two AppController members its moved bodies touch. A nested

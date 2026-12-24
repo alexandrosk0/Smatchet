@@ -8,6 +8,7 @@
 #include "Interfaces/IAppFields.h"
 #include <nlohmann/json.hpp>
 #include "ConfigManager.h"
+#include "SmatchetLocalization.h"
 #include "Tracker/TrackerFieldSchema.h"
 
 #include <memory>
@@ -18,10 +19,52 @@
 namespace smatchet {
 namespace cmd {
 
+using builtin_detail::BlockingCommand;
 using builtin_detail::MakeCommand;
 using builtin_detail::PaginateJsonArray;
 using builtin_detail::PInt;
 using builtin_detail::PString;
+using builtin_detail::ReadOutcomeToast;
+using builtin_detail::RunOffUiThread;
+
+namespace {
+
+// Several tracker requests: runs on a worker or on the caller's own thread, never on the UI thread.
+CommandResult RefreshCatalog(IAppFields& app) {
+    const TrackerConfig cfg = ConfigManager::Load();
+    const bool ok = app.RefreshFieldCatalog(cfg);
+    nlohmann::json out;
+    out["ok"] = ok;
+    out["fieldCount"] = static_cast<int>(app.GetAvailableFields()->size());
+    if (!ok) {
+        std::string error = app.GetFieldCatalogError();
+        if (error.empty()) {
+            // A dropped or skipped refresh records no pane error.
+            error = "The catalog refresh was not applied: the focused pane runs a tracker site the configuration does "
+                    "not name, or it switched tracker, was closed, had its catalog cleared or started a newer refresh "
+                    "while it ran.";
+        }
+        out["error"] = error;
+    }
+    return CommandResult::Success(std::move(out));
+}
+
+} // namespace
+
+// Asks the tracker, off the UI thread.
+static CommandResult StartCatalogRefresh(IAppFields& app, const CommandContext& ctx) {
+    IAppFields* const appPtr = &app;
+    BlockingCommand command;
+    command.Name = "fields.refresh_catalog";
+    command.Title = SmatchetLocalization::T("toast.tracker", "Tracker");
+    command.Work = [appPtr]() { return RefreshCatalog(*appPtr); };
+    command.Describe = [title = command.Title](const nlohmann::json& data) {
+        return ReadOutcomeToast(title, data,
+                                SmatchetLocalization::Format("cmdpalette.fields_refreshed", "%d fields loaded.",
+                                                             data.value("fieldCount", 0)));
+    };
+    return RunOffUiThread(ctx, std::move(command));
+}
 
 void RegisterFieldsCommands(CommandRegistry& reg, IAppFields& app) {
     {
@@ -73,26 +116,9 @@ void RegisterFieldsCommands(CommandRegistry& reg, IAppFields& app) {
     }
 
     {
-        Command c = MakeCommand("fields.refresh_catalog", "Re-fetch the tracker field catalog from the backend.",
-                                [&app](const nlohmann::json&, const CommandContext&) {
-                                    const TrackerConfig cfg = ConfigManager::Load();
-                                    const bool ok = app.RefreshFieldCatalog(cfg);
-                                    nlohmann::json out;
-                                    out["ok"] = ok;
-                                    out["fieldCount"] = static_cast<int>(app.GetAvailableFields()->size());
-                                    if (!ok) {
-                                        std::string error = app.GetFieldCatalogError();
-                                        if (error.empty()) {
-                                            // A dropped or skipped refresh records no pane error.
-                                            error = "The catalog refresh was not applied: the focused pane runs "
-                                                    "a tracker site the configuration does not name, or it "
-                                                    "switched tracker, was closed, had its catalog cleared or "
-                                                    "started a newer refresh while it ran.";
-                                        }
-                                        out["error"] = error;
-                                    }
-                                    return CommandResult::Success(std::move(out));
-                                });
+        Command c = MakeCommand(
+            "fields.refresh_catalog", "Re-fetch the tracker field catalog from the backend.",
+            [&app](const nlohmann::json&, const CommandContext& ctx) { return StartCatalogRefresh(app, ctx); });
         c.Idempotent = false;
         reg.Register(std::move(c));
     }

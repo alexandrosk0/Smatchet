@@ -102,7 +102,7 @@ class IAppSync {
                                                            const ViewsStore* viewsOverride = nullptr) = 0;
     virtual TrackerConnectivityState GetLastTrackerConnectivityState() const = 0;
     virtual const std::string& GetLastTicketSyncWarning() const = 0;
-    virtual const std::string& GetFieldCatalogError() const = 0;
+    virtual std::string GetFieldCatalogError() const = 0; ///< a copy: a worker may rewrite it
     /// What the focused pane's most recently finished sync session cost (mode, bodies fetched,
     /// requests, bytes, fallback reason). `Valid` is false until a session has finished. Non-pure
     /// so facet fakes need no stub; AppController answers from the focused pane's TicketSyncService.

@@ -21,11 +21,17 @@
 #include "PendingActionTypes.h" // PendingActionTarget / PendingActionSubmitResult (rank-0) — every write
 
 #include <cstdint>
+#include <functional>
 #include <future>
 #include <memory>
 #include <string>
 #include <vector>
 
+namespace smatchet {
+namespace cmd {
+class SerialWorkLane; // Commands/SerialWorkLane.h
+}
+} // namespace smatchet
 struct TrackerField;      // rank-3 Tracker/TrackerFieldSchema.h
 struct IssueDraft;        // rank-3 Tracker/IssueDraft.h
 struct IssueCreateResult; // rank-3 Tracker/IssueCreatePipeline.h
@@ -43,6 +49,18 @@ struct UnrunFieldEditJob {
     PendingActionTarget Target;
     std::shared_ptr<const TrackerField> Field; ///< never null
     std::vector<UnrunFieldEditRow> Rows;
+    /// Optional: builds the rows again when their turn comes, on the shutdown's worker, from what the jobs queued
+    /// before this one left. `Rows` is used when it is empty or throws.
+    std::function<std::vector<UnrunFieldEditRow>()> Replan;
+};
+
+/// A comment, worklog or create whose background task the app's quit destroyed before its body ran, so nothing was
+/// sent or queued. The shutdown calls `QueueOffline` on a worker once every background worker is joined.
+struct UnrunWrite {
+    std::string What; ///< for the log: the command and the ticket or project, never the text the user typed
+    /// Saves the write to the offline queue with no network request; false when the queue refused it. It must
+    /// capture values only, plus the facet the write goes through.
+    std::function<bool()> QueueOffline;
 };
 
 class IAppTicketMutations {
@@ -84,6 +102,12 @@ class IAppTicketMutations {
     /// LaunchClaim (LaunchClaim.h). Any thread; takes one leaf lock, sends nothing, launches nothing. A job handed
     /// over after the shutdown queued its rows is logged as lost.
     virtual void StashUnrunFieldEdits(UnrunFieldEditJob job) = 0;
+    /// The same for a write that is not a field edit. Queued in the order handed over.
+    virtual void StashUnrunWrite(UnrunWrite write) = 0;
+
+    /// The lane every scripted single-ticket write shares (`ticket.*` commands and the Lua `Ticket` methods), so they
+    /// reach the tracker in the order the script made them. Null: the caller uses a lane of its own.
+    virtual std::shared_ptr<smatchet::cmd::SerialWorkLane> TicketWriteLane() { return nullptr; }
     /// Comment on `issueKey` for `target`: sent now, or saved and replayed on reconnect when the tracker is
     /// unreachable (Quality Pillar 6). Blocks on the network while online — call it from a worker. Also
     /// declared on IAppPendingActions; AppController's one override serves both.
@@ -121,8 +145,27 @@ class IAppTicketMutations {
     // (AppController_LuaBindings, SmatchetNewIssueDraftUi) use the 1-arg form via static binding.
     virtual std::future<IssueCreateResult>
     CreateIssueAsync(const IssueDraft& draft, smatchet::ui::CancelToken cancel = smatchet::ui::CancelToken()) = 0;
+    /// CreateIssueAsync, except that a create the tracker could not be reached for is saved to the offline queue on
+    /// the same worker (Quality Pillar 6), under the backend latched at the call; the result then carries its
+    /// QueuedOfflineId. A result with `NotStarted` was never sent: the caller queues it.
+    virtual std::future<IssueCreateResult>
+    CreateOrQueueIssueAsync(const IssueDraft& draft,
+                            smatchet::ui::CancelToken cancel = smatchet::ui::CancelToken()) = 0;
 
     virtual std::shared_ptr<const std::vector<CachedTicket>> GetActiveTicketsSnapshot() const = 0;
+    /// The tickets of the pane `target` was latched from, as they are now, whichever pane holds focus; may be null.
+    /// Any thread. Default: the active tickets (an implementer with a single pane needs no override).
+    virtual std::shared_ptr<const std::vector<CachedTicket>>
+    TicketsSnapshotForTarget(const PendingActionTarget& target) const {
+        (void)target;
+        return GetActiveTicketsSnapshot();
+    }
+    /// Puts into `ticket`, a copy from that snapshot, the edits already saved or queued whose grid update waits for the
+    /// next frame. A write that merges with the current value calls it, or it would undo the edit before it.
+    virtual void AddUnappliedFieldEdits(const PendingActionTarget& target, CachedTicket& ticket) const {
+        (void)target;
+        (void)ticket;
+    }
 };
 
 #endif // SMATCHET_INTERFACES_IAPP_TICKET_MUTATIONS_H

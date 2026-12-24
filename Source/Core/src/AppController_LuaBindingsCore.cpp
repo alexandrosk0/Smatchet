@@ -66,12 +66,13 @@ static ILuaBindingHost* ResolveHost(sol::this_state L) {
 // AppController* -> ILuaBindingHost* cast site (`ResolveHost`) and the two field-edit
 // glues, which also report an edit saved to the offline queue.
 
-// Lua `ok, err` for a field edit: (true, "") when saved, (true, "queued") when the tracker was
+// Lua `ok, err` for a field edit: (true, "") when saved, (true, "started") when the script runs on the UI thread and a
+// worker sends the edit (its failure is shown as a toast), (true, "queued") when the tracker was
 // unreachable and the edit waits in the offline queue (Quality Pillar 6), (false, reason) otherwise.
 static std::tuple<bool, std::string> FieldEditLuaResult(const PendingActionSubmitResult& r) {
     switch (r.K) {
     case PendingActionSubmitResult::Kind::Sent:
-        return std::make_tuple(true, std::string());
+        return std::make_tuple(true, std::string(r.Started ? "started" : ""));
     case PendingActionSubmitResult::Kind::Queued:
         return std::make_tuple(true, std::string("queued"));
     case PendingActionSubmitResult::Kind::Failed:

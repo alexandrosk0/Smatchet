@@ -125,6 +125,9 @@ struct PendingActionSubmitResult {
     /// Queued but never resent on its own: a worklog whose send may have landed (a timeout or 5xx after the
     /// request went out) waits for the user to check the issue and send or discard it (`needs_review`).
     bool NeedsReview = false;
+    /// Handed to a background worker and not finished yet (a Lua edit made on the UI thread, #2826). `K` is Sent, for
+    /// "accepted"; the real outcome follows in the grid, or as a toast when it fails.
+    bool Started = false;
     std::string Error;
 };
 

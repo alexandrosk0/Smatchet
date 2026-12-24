@@ -60,7 +60,7 @@ The CLI attaches to a **running** Smatchet instance over its MCP HTTP endpoint. 
 |---|---|
 | Explicit flags | `--mcp-host=<host> --mcp-port=<port>` |
 | Environment | `SMATCHET_MCP_HOST` / `SMATCHET_MCP_PORT` |
-| `instance.json` | `<userData>/instance.json` written by the app on startup; PID is verified alive before the port is trusted |
+| `instance.json` | `<userData>/instance.json` written once the MCP server has its port, unless another running Smatchet of the profile is named in it (this one then stays unlisted until its MCP server restarts); PID is verified alive before the port is trusted |
 | Default | `127.0.0.1:42360` |
 
 **Enable MCP in the app** by setting `"mcp_enabled": true` in `smatchet_config.json`, or via:
@@ -311,15 +311,17 @@ Read-only queries against the active view's loaded ticket cache.
 
 Mutations — all destructive (`--yes`), dry-run supported where noted.
 
+From the palette, a palette shortcut or a script on the UI thread, a command that waits for the tracker, GitHub or an AI provider (`ticket.*` writes, `users.*`, `fields.refresh_catalog`, `attach.download_preview`, `app.check_updates`, `ai.probe`, `ai.send-once`) returns `{started:true, ...}` at once and shows its outcome as a toast. Edits, comments, worklogs and transitions are then sent one after another, in the order they were made; `ticket.create` runs beside them. The CLI and MCP wait for the result.
+
 | Command | Params | Notes |
 |---|---|---|
 | `ticket.set_field` | `id`, `field`, `value` *(all required)* | Update one field. Dry-run returns `{wouldDo:{ticket, field, from, to}}`. |
-| `ticket.set_fields` | `id` *(required)*, `fields` *(JSON object)* | Update multiple fields in one call. Dry-run supported. |
+| `ticket.set_fields` | `id` *(required)*, `fields` *(JSON object)* | Update multiple fields in one call. Returns `{results:{<field>:{ok, error, queued?, offlineId?}}, saved, queued, failed}`; when no field was saved or queued it fails, with the same data in `error.details`. Dry-run supported. |
 | `ticket.set_field_bulk` | `ids` *(JSON array, required, at most 500)*, `field` *(required)*, `value` or `values` *(JSON array)*, `mode?` (`replace` / `add` / `remove`) | Set one field on several tickets. Each ticket is a separate update: it is saved or queued offline, and audited like `ticket.set_field`. `add` / `remove` merge into a multi-value field (labels, components, multi-select). Returns `{rows:[{id, state, message?}], saved, queued, failed, skipped}`; from the palette it returns `{started:true, rowCount}` at once and saves in the background. Dry-run returns `{wouldDo:{rows:[{id, from, to, skip?}]}}`. |
 | `ticket.transition` | `id`, `toStatus` *(both required)* | Change status. Dry-run supported. |
 | `ticket.add_comment` | `id`, `body` *(both required)* | Post plain-text comment. |
 | `ticket.add_worklog` | `id`, `seconds` *(both required)*, `started?`, `comment?` | Log time. `seconds` is converted to `1h 30m` notation. |
-| `ticket.create` | `projectKey`, `summary` *(both required)*, `issueType?`, `offline?` | Create live (`{ok, issueKey}`) or queue offline (`{queued, offlineId}`). From the palette or a Lua ticket action it returns `{started:true, offline, projectKey}` at once, creates or queues in the background and shows the new key, or the error, as a toast. Dry-run supported. |
+| `ticket.create` | `projectKey`, `summary` *(both required)*, `issueType?`, `offline?` | Create live (`{ok, issueKey}`) or queue offline (`{queued, offlineId}`); a live create the tracker cannot be reached for is queued too. `error.details.mayHaveBeenCreated` means the tracker may have it: look before trying again. From the palette or a Lua ticket action it returns `{started:true, offline, projectKey}` at once, creates or queues in the background and shows the new key, or the error, as a toast. Dry-run supported. |
 
 ```bash
 # Two-phase safe field edit

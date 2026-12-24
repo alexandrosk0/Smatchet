@@ -234,7 +234,56 @@ PendingActionSubmitResult AppController::Impl::SubmitFieldEditOrQueue(const Pend
         result.Error = "Ticket has no retained tracker target";
         return result;
     }
+    if (app_.IsOnUiThread() && app_.HasFrameLoop()) {
+        return StartLuaFieldEdit(target, issueId, field, values);
+    }
     return app_.SubmitFieldEditOrQueue(target, issueId, field, values);
+}
+
+PendingActionSubmitResult AppController::Impl::StartLuaFieldEdit(const PendingActionTarget& target,
+                                                                 const std::string& issueId, const TrackerField& field,
+                                                                 const std::vector<std::string>& values) {
+    if (ConfigManager::Load().ReadOnlyMode) { // known up front: the script gets the refusal, not a toast later
+        PendingActionSubmitResult refused;
+        refused.Error = "Read-only mode is enabled in Preferences.";
+        return refused;
+    }
+    AppController* const app = &app_;
+    const auto shared = std::make_shared<const TrackerField>(field);
+    smatchet::cmd::SerialWorkLane::Job job;
+    job.Run = [app, target, issueId, shared, values]() {
+        PendingActionTarget now = target; // the tracker may have dropped since the script ran
+        now.Connectivity = app->GetLastTrackerConnectivityState();
+        const PendingActionSubmitResult r = app->IsShuttingDown()
+                                                ? app->QueueFieldEditWithoutSending(now, issueId, *shared, values)
+                                                : app->SubmitFieldEditOrQueue(now, issueId, *shared, values);
+        if (r.K != PendingActionSubmitResult::Kind::Failed) {
+            return; // the grid shows the new value; a toast per edit would flood a script that writes many tickets
+        }
+        LOG_WARN("Lua field edit failed: issue=%s field=%s: %s", issueId.c_str(), shared->Id.c_str(), r.Error.c_str());
+        const std::string message = SmatchetLocalization::Format("cmdpalette.run_failed", "Could not run: %s",
+                                                                 (issueId + ": " + r.Error).c_str());
+        app->PostCompletionToMainThread([message]() {
+            SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.lua_action", "Lua Action"), message,
+                                                  ToastType::Error, 6000);
+        });
+    };
+    job.OnUnrun = [app, target, issueId, shared, values]() {
+        UnrunFieldEditJob unrun;
+        unrun.Target = target;
+        unrun.Field = shared;
+        unrun.Rows.push_back(UnrunFieldEditRow{issueId, values});
+        app->StashUnrunFieldEdits(std::move(unrun));
+    };
+    PendingActionSubmitResult result;
+    try {
+        ticketWriteLane_->Submit(app_, std::move(job));
+        result.K = PendingActionSubmitResult::Kind::Sent;
+        result.Started = true;
+    } catch (const std::exception& ex) {
+        result.Error = std::string("the edit could not start: ") + ex.what();
+    }
+    return result;
 }
 
 std::tuple<sol::object, std::string> AppController::Impl::LuaGetTicketBind(sol::state_view sv,
