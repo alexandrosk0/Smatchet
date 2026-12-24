@@ -207,7 +207,12 @@ class FakeTicketSyncDeps : public ITicketSyncDeps {
     ITrackerConnectivity* BackendConnectivity() override {
         return BackendImpl ? &BackendImpl->Connectivity() : nullptr;
     }
-    void SetBackend(std::unique_ptr<ITrackerBackend> backend) override { BackendImpl = std::move(backend); }
+    void SetBackend(std::unique_ptr<ITrackerBackend> backend, const std::string& cacheKey) override {
+        BackendImpl = std::move(backend);
+        CacheBackendKeyImpl = cacheKey;
+    }
+    /// Arrange-only twin: the backend changes, the key stays (the production adapter has the same overload).
+    void SetBackend(std::unique_ptr<ITrackerBackend> backend) { BackendImpl = std::move(backend); }
     ITrackerBackendFactory* BackendFactory() override { return Factory.get(); }
     std::string CacheBackendKey() const override { return CacheBackendKeyImpl; }
     void SetCacheBackendKey(const std::string& key) override { CacheBackendKeyImpl = key; }

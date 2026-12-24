@@ -53,6 +53,22 @@ void PrimeCreateHappy(FakeOfflineQueueDeps& deps) {
     deps.Fields = {f};
 }
 
+/// The tracker the rows were queued for, and the one the pane is switched to in the middle of the tick.
+struct SwitchedTrackers {
+    std::shared_ptr<FakeTrackerClient> Old;
+    std::shared_ptr<FakeTrackerClient> New;
+};
+
+/// From now on the pane switches to another tracker as soon as its cache key has been read.
+SwitchedTrackers SwitchOnBackendKeyRead(FakeOfflineQueueDeps& deps) {
+    const SwitchedTrackers trackers{deps.BackendImpl, std::make_shared<FakeTrackerClient>()};
+    deps.OnBackendKeyRead = [&deps, trackers]() {
+        deps.BackendImpl = trackers.New;
+        deps.CacheBackendKeyImpl = "GitHub";
+    };
+    return trackers;
+}
+
 } // namespace
 
 TEST_CASE("offline create replay survives a backend swap mid-replay: completes against the latched backend" *
@@ -134,4 +150,43 @@ TEST_CASE("offline field-edit replay survives a swap-to-null (context-retirement
     }
     captured = nullptr;
     CHECK(oldWeak.expired());
+}
+
+TEST_CASE(
+    "offline create replay (#2871): a tracker switch during the tick never sends the old tracker's row to the new one" *
+    doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    PrimeCreateHappy(deps);
+    OfflineQueueService svc(deps);
+    REQUIRE(svc.QueueCreateOffline(MakeDraft("queued for the old tracker")) > 0);
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+
+    const SwitchedTrackers trackers = SwitchOnBackendKeyRead(deps);
+    trackers.Old->EnqueueCreateIssueSuccess("PROJ-9");
+    trackers.New->SetBuildCreatePayloadResult(true, nlohmann::json{{"fields", {{"summary", "X"}}}});
+    trackers.New->EnqueueCreateIssueSuccess("OTHER-1");
+    svc.TickOfflineCreates();
+
+    CHECK(trackers.Old->CreateIssueCallCount() == 1u);
+    CHECK(trackers.New->CreateIssueCallCount() == 0u);
+}
+
+TEST_CASE("offline field-edit replay (#2871): a tracker switch during the tick never sends the old tracker's row to "
+          "the new one" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    OfflineQueueService svc(deps);
+    std::string err;
+    REQUIRE(svc.QueueFieldEditOffline("PROJ-1", "summary", "{\"summary\":\"v\"}", err, std::string()) > 0);
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+
+    const SwitchedTrackers trackers = SwitchOnBackendKeyRead(deps);
+    trackers.Old->EnqueueUpdateIssueFieldsSuccess();
+    trackers.New->EnqueueUpdateIssueFieldsSuccess();
+    svc.TickOfflineFieldEdits();
+
+    CHECK(trackers.Old->UpdateIssueFieldsCallCount() == 1u);
+    CHECK(trackers.New->UpdateIssueFieldsCallCount() == 0u);
 }

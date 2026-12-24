@@ -360,3 +360,27 @@ TEST_CASE("Jira site switch: a catalog request or kick key for another Jira site
     CHECK_FALSE(IsOffActiveJiraSite("", siteA));      // no request, or no kick yet
     CHECK_FALSE(IsOffActiveJiraSite("Plane", siteA)); // another tracker's request is never superseded
 }
+
+TEST_CASE("ConfigNamesCacheKeySite: an answer may be saved under a key only while the settings name its site") {
+    using smatchet::cache_keys::ConfigNamesCacheKeySite;
+    TrackerConfig cfg;
+    cfg.TrackerType = "Linear";
+    cfg.LinearTeamKey = "ENG";
+    const std::string key = TrackerCacheBackendKey(cfg);
+    CHECK(ConfigNamesCacheKeySite(cfg, key));
+
+    cfg.TrackerType = "Jira"; // another tracker is active, but the Linear settings are the same
+    CHECK(ConfigNamesCacheKeySite(cfg, key));
+    cfg.LinearTeamKey = "OPS";
+    CHECK_FALSE(ConfigNamesCacheKeySite(cfg, key));
+    cfg.LinearTeamKey.clear();
+    CHECK_FALSE(ConfigNamesCacheKeySite(cfg, key));
+
+    cfg.PlaneUrl = "https://plane.example.com";
+    cfg.PlaneWorkspaceSlug = "one";
+    CHECK(ConfigNamesCacheKeySite(cfg, "Plane@plane.example.com/one"));
+    CHECK_FALSE(ConfigNamesCacheKeySite(cfg, "Plane@plane.example.com/two"));
+
+    CHECK(ConfigNamesCacheKeySite(cfg, "Linear")); // no site in the key
+    CHECK(ConfigNamesCacheKeySite(cfg, ""));
+}

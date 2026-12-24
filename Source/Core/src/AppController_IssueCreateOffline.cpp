@@ -160,8 +160,12 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
     }
 
     // Latch a strong handle for the worker: a live tracker swap (SetBackend) while the create
-    // runs would otherwise free the backend under the `mutations` pointer below (ADR 0012).
-    std::shared_ptr<ITrackerBackend> backend = std::atomic_load(&focusedContext().Backend);
+    // runs would otherwise free the backend under the `mutations` pointer below (ADR 0012). Its cache key comes from
+    // the same latch, since a create can start off the UI thread: the new ticket, or the queued draft, belongs to the
+    // site this backend was built for (#2871).
+    const LatchedBackend latched = focusedContext().LatchBackend();
+    const std::shared_ptr<ITrackerBackend>& backend = latched.Backend;
+    const std::string& cacheBackendKey = latched.CacheKey;
     if (!backend) {
         return refuse("Tracker backend is not initialized.");
     }
@@ -182,10 +186,6 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
     if (!mutations) {
         return refuse("Tracker backend does not support issue mutations.");
     }
-
-    // Snapshot the cache namespace on the UI thread — the worker must write the new ticket
-    // under the backend that produced it, even if a tracker swap lands mid-create (Slice 1b).
-    const std::string cacheBackendKey = focusedContext().CacheBackendKeyCopy();
 
     // `backend` is captured to keep the latched backend (and thus `mutations`) alive for the
     // duration of the worker, per ADR 0012.
@@ -222,10 +222,11 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
         if (result.Ok && !cancel.IsCancelled()) {
             RefreshLocalData();
             requestDeferredLiveTrackerBackendSuccessNotify_();
-            // Same hydration as the grid after Create: fetch server-truth fields and merge into SQLite.
+            // Same hydration as the grid after Create: fetch server-truth fields and merge into SQLite. From the
+            // tracker that created the issue: the focused pane may have moved to another one meanwhile.
             const std::string key = result.IssueKey;
             if (!key.empty()) {
-                PrefetchIssueTicketsForKeys({key}, true);
+                PrefetchIssueTicketsFrom(backend, cacheBackendKey, {key});
             }
         }
         promise->set_value(std::move(result));
@@ -381,10 +382,11 @@ namespace {
 // One pane lookup, so the interface, the queue namespace and the local update always name the same pane.
 PendingActionTarget LatchTargetFrom(const GridLiveContext& pane, TrackerConnectivityState connectivity) {
     PendingActionTarget target;
-    // Generation first: a backend swap between the two loads reads as a moved pane, never a stale match.
-    target.BackendGeneration = pane.backendGeneration_.load();
-    target.Backend = std::atomic_load(&pane.Backend); // a strong handle: alive while the write is in flight
-    target.BackendKey = pane.CacheBackendKeyCopy();
+    // One latch: this runs on MCP and automation threads while the UI thread may be switching sites (#2871).
+    LatchedBackend latched = pane.LatchBackend();
+    target.BackendGeneration = latched.Generation;
+    target.Backend = std::move(latched.Backend); // a strong handle: alive while the write is in flight
+    target.BackendKey = std::move(latched.CacheKey);
     target.PaneId = pane.PaneId;
     target.Connectivity = connectivity;
     return target;
