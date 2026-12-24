@@ -104,7 +104,7 @@ TEST_CASE("ShouldSkipMassDeletionOnEmptyFullSync: #2143 — a burst that reaches
     CHECK(TicketSyncService::ShouldSkipMassDeletionOnEmptyFullSync(0, 23, 2, 2, kBurst, kFloor));
     CHECK(TicketSyncService::ShouldSkipMassDeletionOnEmptyFullSync(0, 23, 9, 2, kBurst, kFloor));
     CHECK(TicketSyncService::ShouldSkipMassDeletionOnEmptyFullSync(0, 23, 2, 2, std::chrono::milliseconds::zero(),
-                                                                  kFloor));
+                                                                   kFloor));
 }
 
 TEST_CASE("ShouldSkipMassDeletionOnEmptyFullSync: the elapsed floor is inclusive at the boundary") {
@@ -112,7 +112,7 @@ TEST_CASE("ShouldSkipMassDeletionOnEmptyFullSync: the elapsed floor is inclusive
     // a streak that has run precisely the required duration converges rather than stalling a tick.
     CHECK_FALSE(TicketSyncService::ShouldSkipMassDeletionOnEmptyFullSync(0, 4, 2, 2, kFloor, kFloor));
     CHECK(TicketSyncService::ShouldSkipMassDeletionOnEmptyFullSync(0, 4, 2, 2, kFloor - std::chrono::milliseconds(1),
-                                                                  kFloor));
+                                                                   kFloor));
 }
 
 TEST_CASE("TicketSyncService streaming empty full-sync preserves the cache instead of wiping it" *

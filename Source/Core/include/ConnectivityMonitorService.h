@@ -19,6 +19,7 @@
 // TickTrackerConnectivityMonitor). No mutex — the std::future is the only cross-thread handle and
 // it stays owned by the single UI-thread FSM. The two std::atomic<bool> latches are read by UI
 // consumers on any frame. lastState_ is atomic because workers and the command/MCP threads read it.
+// probeAsked_ is atomic because any thread may ask for a probe; only the tick acts on it.
 // lastTicketSyncWarning_ has a second writer (TicketSyncService, via the adapter's re-pointed
 // SetLastTrackerTicketSyncWarning) but both writers run on the UI tick, so the string keeps a single
 // logical owner. The catalog-warning reads/clears go through the deps adapter UNLOCKED, preserving
