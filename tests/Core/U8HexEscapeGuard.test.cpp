@@ -30,7 +30,7 @@ using source_literal_scan::ReadFile;
 namespace {
 
 struct LanguageResetGuard {
-    ~LanguageResetGuard() { SmatchetLocalization::SetLanguage("en-US"); }
+    ~LanguageResetGuard() { SmatchetLocalization::SetLanguageWithoutOverrides("en-US"); }
 };
 
 // The exact bytes of "\xE2\x97\x8F REC" (U+25CF BLACK CIRCLE = E2 97 8F, a space, "REC"). A plain literal keeps
@@ -53,7 +53,7 @@ TEST_CASE("U8 numeric escapes: the recording labels are the exact bullet + REC b
     LanguageResetGuard reset;
     for (const char* lang : {"en-US", "fr-FR"}) {
         CAPTURE(lang);
-        SmatchetLocalization::SetLanguage(lang);
+        SmatchetLocalization::SetLanguageWithoutOverrides(lang);
         CHECK(std::strcmp(SmatchetLocalization::T("whisper.statusBar.recording", kRecBytes), kRecBytes) == 0);
         CHECK(std::strcmp(SmatchetLocalization::T("whisper.overlay.recordingLabel", kRecBytes), kRecBytes) == 0);
     }

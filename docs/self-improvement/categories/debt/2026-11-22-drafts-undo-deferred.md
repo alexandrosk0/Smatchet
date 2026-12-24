@@ -18,9 +18,6 @@ locks have since been released:
   `tests/Core/IssueDraft.test.cpp`.
 - **Dictation into the long-text editor** changes the buffer without a text-changed event, so it is not stored
   until the next typed edit.
-- **fr-FR rows** for the new draft and undo strings (they render the English fallback, including the create
-  drafts' `newissue.draft_restored*`, `quickcreate.draft_*` and `draft.kept_on_view_change`), and the unused old
-  `offline.conflict` "kept until Smatchet closes" row.
 
 Concrete next action:
 View-delete Undo, the conflict "Discard my edit" Undo (#116) and the create drafts shipped
@@ -31,5 +28,4 @@ is released, each in its own PR with a bucket-E case beside the existing `Offlin
 Delete each bullet as it lands.
 
 Status: open
-Last-reviewed: 2026-12-22 (the queue's "Open as draft" now settles a finished create; the fr-FR rows wait for the
-`SmatchetLocalization.cpp` plan-lock)
+Last-reviewed: 2026-12-23 (the queue's "Open as draft" now settles a finished create; the fr-FR rows are in)

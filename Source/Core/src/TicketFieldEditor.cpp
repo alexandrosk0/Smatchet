@@ -809,7 +809,7 @@ void RenderTextEditor(AppController& app, const CachedTicket& ticket, const Trac
     const std::string& display = preview.Text;
     const bool hasNewlineInValue = preview.HasMoreLines;
     const float regionAvail = (availWidth > 0.0f) ? availWidth : ImGui::GetContentRegionAvail().x;
-    const bool textCellClicked = ImGui::Selectable(display.c_str(), false, ImGuiSelectableFlags_AllowDoubleClick);
+    const bool textCellClicked = ImGui::SelectableRaw(display.c_str(), false, ImGuiSelectableFlags_AllowDoubleClick);
     if (ShouldOpenCellEditorOnGesture(textCellClicked, singleClickToEdit)) {
         state.StartEditingField(ticket.id, field.Id, currentValue);
     }

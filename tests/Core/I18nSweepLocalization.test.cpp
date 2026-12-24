@@ -19,7 +19,7 @@ namespace {
 // Restore the default UI language after a test that flips it, so global
 // localization state doesn't leak into later test cases in the same process.
 struct LanguageResetGuard {
-    ~LanguageResetGuard() { SmatchetLocalization::SetLanguage("en-US"); }
+    ~LanguageResetGuard() { SmatchetLocalization::SetLanguageWithoutOverrides("en-US"); }
 };
 
 const char* const kSentinel = "<<UNRESOLVED-FALLBACK>>";
@@ -28,7 +28,7 @@ const char* const kSentinel = "<<UNRESOLVED-FALLBACK>>";
 
 TEST_CASE("i18n-sweep keys resolve to French under fr-FR") {
     LanguageResetGuard restore;
-    SmatchetLocalization::SetLanguage("fr-FR");
+    SmatchetLocalization::SetLanguageWithoutOverrides("fr-FR");
 
     SUBCASE("toast titles") {
         CHECK(std::string(SmatchetLocalization::T("toast.updates", kSentinel)) == u8"Mises à jour");
@@ -85,13 +85,13 @@ TEST_CASE("i18n-sweep popup titles round-trip through the source map") {
     LanguageResetGuard restore;
 
     // en-US: sources with entries still return themselves unchanged.
-    SmatchetLocalization::SetLanguage("en-US");
+    SmatchetLocalization::SetLanguageWithoutOverrides("en-US");
     CHECK(std::string(SmatchetLocalization::TranslateSource("Update Available")) == "Update Available");
     CHECK(std::string(SmatchetLocalization::TranslateSource("Pick Icon")) == "Pick Icon");
 
     // fr-FR: the wrapper's WindowTitleFromSource translates the visible part by English
     // source; these are the strings whose OpenPopup/Begin pairing relies on "###" IDs.
-    SmatchetLocalization::SetLanguage("fr-FR");
+    SmatchetLocalization::SetLanguageWithoutOverrides("fr-FR");
     CHECK(std::string(SmatchetLocalization::TranslateSource("Update Available")) == u8"Mise à jour disponible");
     CHECK(std::string(SmatchetLocalization::TranslateSource("Pick Icon")) == u8"Choisir une icône");
     CHECK(std::string(SmatchetLocalization::TranslateSource("Details")) == u8"Détails");
@@ -101,7 +101,7 @@ TEST_CASE("i18n-sweep popup titles round-trip through the source map") {
 
 TEST_CASE("i18n-sweep quick-create popup keys resolve to French under fr-FR") {
     LanguageResetGuard restore;
-    SmatchetLocalization::SetLanguage("fr-FR");
+    SmatchetLocalization::SetLanguageWithoutOverrides("fr-FR");
 
     SUBCASE("popup body + toasts") {
         CHECK(std::string(SmatchetLocalization::T("toast.quick_create", kSentinel)) == u8"Création rapide");
@@ -126,7 +126,7 @@ TEST_CASE("i18n-sweep quick-create popup keys resolve to French under fr-FR") {
 
 TEST_CASE("View and Windows menu labels translate by English source under fr-FR") {
     LanguageResetGuard restore;
-    SmatchetLocalization::SetLanguage("fr-FR");
+    SmatchetLocalization::SetLanguageWithoutOverrides("fr-FR");
 
     // BeginMenu resolves by English reverse lookup, so the label IS the key.
     CHECK(std::string(SmatchetLocalization::TranslateSource("View")) == u8"Affichage");
@@ -152,7 +152,7 @@ TEST_CASE("status bar tooltips point at the View menu under fr-FR") {
         "Frame-rate metrics live in the Performance window.",
     };
 
-    SmatchetLocalization::SetLanguage("fr-FR");
+    SmatchetLocalization::SetLanguageWithoutOverrides("fr-FR");
     for (const char* source : sources) {
         const std::string french = SmatchetLocalization::TranslateSource(source);
         CHECK(french.find(u8"dans le menu Affichage") != std::string::npos);
@@ -162,7 +162,7 @@ TEST_CASE("status bar tooltips point at the View menu under fr-FR") {
 
 TEST_CASE("preferences nav rail categories translate by English source under fr-FR") {
     LanguageResetGuard restore;
-    SmatchetLocalization::SetLanguage("fr-FR");
+    SmatchetLocalization::SetLanguageWithoutOverrides("fr-FR");
 
     // DrawPrefsNav renders each category label through the localized-ImGui wrappers,
     // which resolve by English reverse lookup — the TitleEn string IS the key. Pin
@@ -182,7 +182,7 @@ TEST_CASE("preferences nav rail categories translate by English source under fr-
 
 TEST_CASE("input-ux wave 2 key names and tooltips resolve to French under fr-FR") {
     LanguageResetGuard restore;
-    SmatchetLocalization::SetLanguage("fr-FR");
+    SmatchetLocalization::SetLanguageWithoutOverrides("fr-FR");
 
     SUBCASE("submit keys") {
         CHECK(std::string(SmatchetLocalization::T("keys.ctrl_enter", kSentinel)) == u8"Ctrl+Entrée");
