@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <fstream>
 #include <memory>
 #include <mutex>
@@ -36,6 +37,18 @@
 AppController* SmatchetActiveUiTestAppController();
 
 namespace {
+
+bool FixtureEnvSet() {
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4996) // getenv: cross-platform — _dupenv_s is MSVC-only
+#endif
+    const bool set = std::getenv("SMATCHET_TEST_JIRA_BACKEND_FIXTURE") != nullptr;
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+    return set;
+}
 
 /// `source` as a precompiled chunk, made on a state of its own; empty on failure.
 std::string PrecompiledChunk(const std::string& source) {
@@ -204,6 +217,67 @@ void RegisterCaughtJobLimitCase(ImGuiTestEngine* engine) {
     };
 }
 
+void RegisterTicketsAfterLimitCase(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "LuaRunLimits", "TicketsAfterTheJobLimit");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!FixtureEnvSet()) {
+            ctx->LogInfo("SKIP: SMATCHET_TEST_JIRA_BACKEND_FIXTURE not set — no tickets to load");
+            return;
+        }
+        AppController* app = SmatchetActiveUiTestAppController();
+        IM_CHECK(app != nullptr);
+        app->SyncWithBackend();
+        for (int frame = 0; frame < 600 && app->IsSyncPendingOrActive(); ++frame) {
+            ctx->Yield();
+        }
+        const int tickets = static_cast<int>(app->GetActiveTickets().size());
+        IM_CHECK_GE(tickets, 2);
+
+        AutomationLog& log = AutomationLog::Of(*app);
+        log.Clear();
+        const char* const kName = "smatchet_ui_test_ticket_limit.lua";
+        // The first ticket uses up the job's limit, the others cost next to nothing.
+        const ScopedApprovedScript script(*app, kName,
+                                          "local first = true\n"
+                                          "function process_ticket(ticket)\n"
+                                          "    if first then first = false; while true do end end\n"
+                                          "    log_info('ticket probe ran')\n"
+                                          "end\n");
+        IM_CHECK(script.Approved());
+        app->RunAutoScript(kName, {}, /*processAll=*/true);
+        IM_CHECK(log.WaitFor(ctx, "instruction budget exceeded", 60));
+        IM_CHECK(log.WaitFor(ctx, "ticket probe ran"));
+        for (int frame = 0; frame < 600 && log.Count("ticket probe ran") < tickets - 1; ++frame) {
+            ctx->Yield();
+        }
+        IM_CHECK_EQ(log.Count("ticket probe ran"), tickets - 1); // the job goes on after its limit
+        app->ConsumeScriptingWindowRequest();
+    };
+}
+
+void RegisterConsoleLimitCase(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "LuaRunLimits", "ConsoleSnippetCatchesItsLimit");
+    t->TestFunc = [](ImGuiTestContext*) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        IM_CHECK(app != nullptr);
+        std::string err;
+        std::string summary;
+        IM_CHECK(
+            app->ExecuteLuaConsoleSnippet("pcall(function() while true do end end) return 'went on'", err, summary));
+        IM_CHECK_STR_EQ(summary.c_str(), "went on");
+        // The handler ends by itself, well past the limit of one run. This is the app's own xpcall.
+        IM_CHECK(app->ExecuteLuaConsoleSnippet("xpcall(function() while true do end end,\n"
+                                               "       function() for i = 1, 1000000 do end end)\n"
+                                               "return 'went on'",
+                                               err, summary));
+        IM_CHECK_STR_EQ(summary.c_str(), "went on");
+        // The next run starts with a limit of its own.
+        IM_CHECK(app->ExecuteLuaConsoleSnippet("return 'fresh'", err, summary));
+        IM_CHECK_STR_EQ(summary.c_str(), "fresh");
+        app->ConsumeScriptingWindowRequest();
+    };
+}
+
 void RegisterSourceFileCase(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "LuaRunLimits", "ApprovedSourceFileRuns");
     t->TestFunc = [](ImGuiTestContext*) {
@@ -286,6 +360,8 @@ extern "C" void SmatchetRegisterLuaScriptRunLimitsTests(ImGuiTestEngine* engine)
     RegisterPrecompiledFileCase(engine);
     RegisterPrecompiledJobCase(engine);
     RegisterCaughtJobLimitCase(engine);
+    RegisterTicketsAfterLimitCase(engine);
+    RegisterConsoleLimitCase(engine);
     RegisterSourceFileCase(engine);
     RegisterPrecompiledSetupCase(engine);
     RegisterReplayCase(engine);
