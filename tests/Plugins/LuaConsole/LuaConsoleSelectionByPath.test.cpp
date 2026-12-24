@@ -10,7 +10,7 @@
 //   - an empty selection resolves to -1.
 //
 // Anchors: Source/Plugins/LuaConsole/LuaConsolePlugin_detail.h,
-//          Source/Plugins/LuaConsole/LuaConsolePlugin.cpp (SaveCurrentScript).
+//          Source/Plugins/LuaConsole/LuaConsolePlugin.cpp (StartScriptSync).
 
 #include "LuaConsolePlugin_detail.h"
 
@@ -23,22 +23,10 @@ namespace {
 
 using lua_console_detail::ResolveSelectedScriptIndex;
 
-// Mirror of LuaConsolePlugin::SyncSelectionToList so the test asserts the full
-// caller policy (default-to-first vs clear) that guards against DR11, not just
-// the resolver in isolation.
+// The scan policy LuaConsolePlugin::SyncSelectionToList applies, with an editor that holds no script's text.
 void SyncSelection(const std::vector<std::string>& list, std::string& name, int& index) {
-    const int resolved = ResolveSelectedScriptIndex(list, name);
-    if (resolved >= 0) {
-        index = resolved;
-        return;
-    }
-    if (name.empty() && !list.empty()) {
-        index = 0;
-        name = list.front();
-        return;
-    }
-    index = -1;
-    name.clear();
+    name = lua_console_detail::SelectionAfterScan(list, name, "");
+    index = ResolveSelectedScriptIndex(list, name);
 }
 
 } // namespace
@@ -115,7 +103,7 @@ TEST_CASE("DR11: an unset selection defaults to the first entry, not a clear") {
 // placeholder with diskSnapshot_ re-baselined onto it, no read in flight and no refusal latched —
 // and a later SyncSelectionToList auto-selects an unrelated script, so Save truncates a real file.
 //
-// These exercise the production predicate LuaConsolePlugin::SaveCurrentScript calls, not a copy of
+// These exercise the production predicate LuaConsolePlugin::StartScriptSync calls, not a copy of
 // it. LuaConsolePlugin.cpp is ImGui-bound and outside the Linux compile lane, which is exactly why
 // the decision was extracted into the pure header.
 
@@ -162,4 +150,67 @@ TEST_CASE("#2042: a stale buffer is never written to a different selection") {
 TEST_CASE("#2042: an empty selection is never a save target, whatever the buffer holds") {
     CHECK_FALSE(EditorBufferMatchesSelection("A.lua", ""));
     CHECK_FALSE(EditorBufferMatchesSelection("", ""));
+}
+
+TEST_CASE("a scan that misses the open script keeps it selected while the editor holds its text") {
+    using lua_console_detail::SelectionAfterScan;
+    const std::vector<std::string> list = {"Automation.lua", "RunLua.lua"};
+    CHECK(SelectionAfterScan(list, "Foo.lua", "Foo.lua") == "Foo.lua");
+    CHECK(SelectionAfterScan({}, "Foo.lua", "Foo.lua") == "Foo.lua");
+    CHECK(SelectionAfterScan(list, "Foo.lua", "RunLua.lua") == "");
+    CHECK(SelectionAfterScan(list, "Foo.lua", "") == "");
+    CHECK(SelectionAfterScan(list, "", "") == "Automation.lua");
+    CHECK(SelectionAfterScan({}, "", "") == "");
+}
+
+TEST_CASE("Save and Run never write over a version the user has not agreed to lose") {
+    using lua_console_detail::DecideScriptSync;
+    using lua_console_detail::ScriptDiskView;
+    using lua_console_detail::ScriptSyncStep;
+
+    ScriptDiskView changed; // read fine, and neither the loaded version nor the editor text
+    CHECK(DecideScriptSync(changed, false) == ScriptSyncStep::TakeDisk);
+    CHECK(DecideScriptSync(changed, true) == ScriptSyncStep::AskOverwrite);
+    ScriptDiskView confirmed = changed;
+    confirmed.IsConfirmedVersion = true;
+    CHECK(DecideScriptSync(confirmed, true) == ScriptSyncStep::Write);
+
+    ScriptDiskView same;
+    same.IsLoadedVersion = true;
+    CHECK(DecideScriptSync(same, false) == ScriptSyncStep::Keep);
+    CHECK(DecideScriptSync(same, true) == ScriptSyncStep::Write);
+
+    ScriptDiskView editorText;
+    editorText.IsEditorText = true;
+    CHECK(DecideScriptSync(editorText, true) == ScriptSyncStep::Keep);
+
+    ScriptDiskView missing;
+    missing.Missing = true;
+    CHECK(DecideScriptSync(missing, false) == ScriptSyncStep::Write);
+
+    ScriptDiskView unreadable;
+    unreadable.Unreadable = true;
+    unreadable.IsConfirmedVersion = true;
+    CHECK(DecideScriptSync(unreadable, true) == ScriptSyncStep::Refuse);
+}
+
+TEST_CASE("the editor text is written without the line break the editor adds at the end") {
+    using lua_console_detail::EditorTextAsFile;
+    CHECK(EditorTextAsFile("return 1\n") == "return 1");
+    CHECK(EditorTextAsFile("return 1\n\n") == "return 1\n");
+    CHECK(EditorTextAsFile("\n") == "");
+    CHECK(EditorTextAsFile("") == "");
+}
+
+TEST_CASE("the editor shows every line end that Lua sees") {
+    using lua_console_detail::FileTextAsEditorText;
+    CHECK(FileTextAsEditorText("a\r\nb\r\n") == "a\nb\n");
+    CHECK(FileTextAsEditorText("-- tidy\rhidden()") == "-- tidy\nhidden()"); // Lua runs the second line
+    CHECK(FileTextAsEditorText("a\r\r\nb\r") == "a\n\nb\n");
+    CHECK(FileTextAsEditorText("") == "");
+}
+
+TEST_CASE("another script replaces the editor text only when that text is the saved one") {
+    CHECK(lua_console_detail::MayReplaceEditorText("return 1\n", "return 1\n"));
+    CHECK_FALSE(lua_console_detail::MayReplaceEditorText("return 1\n-- typed meanwhile\n", "return 1\n"));
 }

@@ -38,6 +38,7 @@ if(SMATCHET_WITH_LUA_AUTOMATION)
     target_include_directories(SmatchetPlugin_LuaConsole PUBLIC
             "${CMAKE_CURRENT_SOURCE_DIR}/Source/Plugins/LuaConsole")
     target_link_libraries(SmatchetPlugin_LuaConsole PUBLIC SmatchetCoreInterface ImGuiLib)
+    target_link_libraries(SmatchetPlugin_LuaConsole PUBLIC ghc_filesystem) # LuaScriptSync.h
     if(SMATCHET_WITH_MCP)
         target_link_libraries(SmatchetPlugin_LuaConsole PUBLIC SmatchetCoreMcpShim)
     endif()

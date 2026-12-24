@@ -8,6 +8,7 @@
 // shown rows through the pane's filtered rows.
 
 #include "GridPane.h"
+#include "PendingActionTypes.h"
 
 #include <algorithm>
 #include <set>
@@ -110,6 +111,90 @@ inline bool EditorBufferMatchesSelection(const std::string& editorContentName, c
     return editorContentName == selectedName;
 }
 
+/// The selection after a scan of the Scripts folder produced `scriptList`. A name that is still listed stays. One that
+/// is not stays too while the editor holds its text: a scan can miss a file (a share that hiccups, an editor that
+/// replaces the file by delete and rename), and moving the selection away would leave that text with no name to save it
+/// under. Otherwise nothing selected becomes the first entry, and a vanished script becomes nothing, never another
+/// file.
+inline std::string SelectionAfterScan(const std::vector<std::string>& scriptList, const std::string& selectedName,
+                                      const std::string& editorContentName) {
+    if (ResolveSelectedScriptIndex(scriptList, selectedName) >= 0 ||
+        EditorBufferMatchesSelection(editorContentName, selectedName)) {
+        return selectedName;
+    }
+    return (selectedName.empty() && !scriptList.empty()) ? scriptList.front() : std::string();
+}
+
+/// What the editor text is as a file. TextEditor::GetText ends every line with a line break, the last one too, so
+/// writing it as is would add an empty line to the file on every save (and change bytes the user had approved).
+inline std::string EditorTextAsFile(std::string editorText) {
+    if (!editorText.empty() && editorText.back() == '\n') {
+        editorText.pop_back();
+    }
+    return editorText;
+}
+
+/// The file text as the editor shows it, with one '\n' per line end. TextEditor would drop a carriage return without a
+/// trace, while Lua ends a line at one that stands alone: code after it would run without being seen.
+inline std::string FileTextAsEditorText(const std::string& bytes) {
+    std::string text;
+    text.reserve(bytes.size());
+    for (std::size_t i = 0; i < bytes.size(); ++i) {
+        if (bytes[i] != '\r') {
+            text.push_back(bytes[i]);
+            continue;
+        }
+        text.push_back('\n');
+        if (i + 1 < bytes.size() && bytes[i + 1] == '\n') {
+            ++i;
+        }
+    }
+    return text;
+}
+
+/// True when the editor still holds the text that was just saved, so showing another script loses nothing.
+inline bool MayReplaceEditorText(const std::string& editorText, const std::string& savedText) {
+    return editorText == savedText;
+}
+
+/// What the script file looked like when a Save or a Run compared it with the editor.
+struct ScriptDiskView {
+    bool Missing = false;            ///< no such file
+    bool Unreadable = false;         ///< a file is there, but it could not be read (or is over the size cap)
+    bool IsLoadedVersion = false;    ///< the bytes the editor loaded or last wrote
+    bool IsEditorText = false;       ///< the text the editor holds now
+    bool IsConfirmedVersion = false; ///< the changed version the user already agreed to overwrite
+};
+
+enum class ScriptSyncStep {
+    Keep,         ///< the file already holds the editor text: write nothing
+    Write,        ///< write the editor text
+    TakeDisk,     ///< the file is newer and the editor has no edits: show the file
+    AskOverwrite, ///< both changed: the user decides
+    Refuse        ///< the file cannot be compared, so it is not touched
+};
+
+/// Save and Run bring the file and the editor together first. A file changed by another program is never written over
+/// unless the user agreed to lose exactly that version.
+inline ScriptSyncStep DecideScriptSync(const ScriptDiskView& disk, bool editorHasEdits) {
+    if (disk.Unreadable) {
+        return ScriptSyncStep::Refuse;
+    }
+    if (disk.Missing) {
+        return ScriptSyncStep::Write;
+    }
+    if (disk.IsEditorText) {
+        return ScriptSyncStep::Keep;
+    }
+    if (disk.IsLoadedVersion) {
+        return editorHasEdits ? ScriptSyncStep::Write : ScriptSyncStep::Keep;
+    }
+    if (!editorHasEdits) {
+        return ScriptSyncStep::TakeDisk;
+    }
+    return disk.IsConfirmedVersion ? ScriptSyncStep::Write : ScriptSyncStep::AskOverwrite;
+}
+
 /// Join action names into the wrapped display string shown under the run row.
 inline std::string JoinRegisteredActionNames(const std::vector<std::string>& names) {
     std::string joined;
@@ -123,3 +208,36 @@ inline std::string JoinRegisteredActionNames(const std::vector<std::string>& nam
 }
 
 } // namespace lua_console_detail
+
+/// Outcome of an off-thread script read.
+/// Only `NotFound` (no file at that path) may seed the "-- New file" stub and arm Save.
+/// `ReadFailed` means a real file is there and we could not read it — a share violation, an AV
+/// or indexer holding the handle, an ACL denial, a network-share hiccup, or a truncated read —
+/// and stubbing over that is exactly the #2042 data loss (Save then truncates the real script).
+enum class LuaScriptReadStatus { Ok, NotFound, ReadFailed, TooLarge };
+
+/// What to do once the script file holds the text to save or run.
+enum class ScriptFollowUp { Save, RunHooks, RunOnSelection, RunInBackground, RunHere, SwitchScript };
+
+/// One Save or Run: the editor text is compared with the file and written on a worker (no file I/O on the render
+/// thread), then `Then` happens on the UI thread. Everything the follow-up needs is captured at the click, because the
+/// selection, the grid or the focused pane can change before the file is ready.
+struct ScriptSyncRequest {
+    std::string Name;
+    std::string Path;
+    std::string EditorText;           ///< as TextEditor returned it: the text the editor is clean against afterwards
+    std::string LoadedFingerprint;    ///< of the bytes the editor loaded or last wrote; empty for a new file
+    std::string OverwriteFingerprint; ///< of the changed version the user agreed to overwrite; empty otherwise
+    bool EditorHasEdits = false;
+    ScriptFollowUp Then = ScriptFollowUp::Save;
+    std::string SwitchTo;                 ///< SwitchScript only
+    std::vector<std::string> SelectedIds; ///< RunOnSelection only
+    PendingActionTarget Target;           ///< RunOnSelection only: the pane SelectedIds came from
+};
+
+struct ScriptSyncResult {
+    lua_console_detail::ScriptSyncStep Step = lua_console_detail::ScriptSyncStep::Refuse;
+    std::string DiskText;        ///< TakeDisk only
+    std::string DiskFingerprint; ///< of the bytes the file holds now; empty when unknown
+    std::string Error;           ///< Refuse only
+};

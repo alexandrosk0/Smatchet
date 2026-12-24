@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # test-ui-lua-run-limits.sh — bucket-E driver for how the host loads and limits Lua (group LuaRunLimits):
-# the console, MCP snippets and script runs, automation jobs, and replayed setup scripts. The case for the
+# the console, MCP snippets and script runs, automation jobs, and replayed setup scripts; and for the Scripting
+# window and the callbacks of scripts (group LuaScripting). The case for the
 # tickets left after a job's limit needs the fixture's loaded tickets, so it skips in the `--all` lane.
 # Invokes `ui_test.run` against an ephemeral spawn, parses the JSON envelope, and
 # reports Passed / Failed.
@@ -19,8 +20,7 @@ set -euo pipefail
 EXE="${SMATCHET_EXE:-build/ninja-ui-test-msvc/Smatchet.exe}"
 PY="${PYTHON:-python}"
 TEST_PORT="${SMATCHET_TEST_PORT:-58875}"
-# Substring filter matches every LuaRunLimits test.
-FILTER="${UI_TEST_FILTER:-LuaRunLimits}"
+FILTER="${UI_TEST_FILTER:-LuaRunLimits,LuaScripting}"
 
 if [ ! -f "$EXE" ]; then
     echo "FAIL: $EXE not found. Build with: cmake --build --preset ninja-ui-test-msvc --target SmatchetStandalone" >&2
@@ -33,6 +33,29 @@ ui_test_require_fresh_exe "$EXE" || exit 2
 # reads or writes the developer's real config / imgui.ini, and no first-run
 # banner or update modal sits over the widgets under test.
 ui_test_isolate_home --seed
+
+# LuaScripting/StartupActionIsACommand needs an action that the setup script registers while the app starts. The line is
+# added for this run only; the profile is new, so the app trusts the scripts it finds.
+export UI_TEST_STARTUP_ACTION="ui-test-startup-action"
+HOOKS="$(dirname "$EXE")/Scripts/SmatchetHooks.lua"
+HOOKS_BACKUP="$UI_TEST_HOME/SmatchetHooks.lua.before"
+restore_hooks() {
+    if [ -f "$HOOKS_BACKUP" ]; then
+        cp -p "$HOOKS_BACKUP" "$HOOKS" && rm -f "$HOOKS_BACKUP"
+    fi
+    return 0
+}
+if [ -f "$HOOKS" ]; then
+    HOME_TRAP="$(trap -p EXIT)" # the profile's own cleanup, which must still run, after the restore
+    HOME_TRAP="${HOME_TRAP#trap -- \'}"
+    HOME_TRAP="${HOME_TRAP%\' EXIT}"
+    # shellcheck disable=SC2064 # expanded now on purpose
+    trap "rc=\$?; set +e; restore_hooks; (exit \$rc); $HOME_TRAP" EXIT # that cleanup exits with the status it finds
+    # A run that was killed left its line behind; the copy to restore is without it.
+    grep -vF "\"$UI_TEST_STARTUP_ACTION\"" "$HOOKS" >"$HOOKS_BACKUP" || true
+    cp -p "$HOOKS_BACKUP" "$HOOKS"
+    printf '\nui.register_global_action("%s", "ui_test_startup_callback")\n' "$UI_TEST_STARTUP_ACTION" >>"$HOOKS"
+fi
 
 echo "[test-ui-lua-run-limits] launching ephemeral Smatchet (port $TEST_PORT)..."
 # ui_test_capture (lib/ui-test-driver.sh): output goes to a FILE under `timeout -k5`, so a --spawn
@@ -50,6 +73,7 @@ fi
 SMATCHET_TEST_JIRA_BACKEND_FIXTURE="$FIXTURE" ui_test_capture "$RUN_TIMEOUT" "$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes \
     --mcp-port="$TEST_PORT" --timeout="$CLI_TIMEOUT_MS"
 RAW_OUTPUT="$UI_TEST_OUTPUT"
+restore_hooks
 
 echo "$RAW_OUTPUT" | tail -40
 

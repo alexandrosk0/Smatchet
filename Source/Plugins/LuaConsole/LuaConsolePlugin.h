@@ -3,21 +3,11 @@
 #include "IPlugin.h"
 #include "LuaAutocompletePure.h"
 #include "LuaConsole.h"
+#include "LuaConsolePlugin_detail.h"
 #include "TextEditor.h"
 #include <future>
 #include <string>
 #include <vector>
-
-/// Outcome of an off-thread script read. File-scope rather than nested in LuaConsolePlugin so the
-/// anonymous-namespace reader in the .cpp can name it; a private nested enum would be unreachable
-/// from a free function.
-/// Only `NotFound` (no file at that path) may seed the "-- New file" stub and arm Save.
-/// `ReadFailed` means a real file is there and we could not read it — a share violation, an AV
-/// or indexer holding the handle, an ACL denial, a network-share hiccup, or a truncated read —
-/// and stubbing over that is exactly the #2042 data loss (Save then truncates the real script).
-/// `OpenFailed` is the worker's "could not open, cause unknown" — PollScriptLoad narrows it to
-/// NotFound or ReadFailed on the UI thread, where the enumerated script list is available.
-enum class LuaScriptReadStatus { Ok, NotFound, OpenFailed, ReadFailed, TooLarge };
 
 class LuaConsolePlugin : public IPlugin {
   public:
@@ -60,7 +50,7 @@ class LuaConsolePlugin : public IPlugin {
     /// PROVENANCE, distinct from `selectedScriptName_` (the user's current target): the two can
     /// diverge with no read in flight and no refusal latched — a result dropped by the
     /// name-mismatch bail in PollScriptLoad leaves the editor blank, and a later
-    /// SyncSelectionToList auto-selects an unrelated script (#2042). SaveCurrentScript writes only
+    /// SyncSelectionToList auto-selects an unrelated script (#2042). StartScriptSync writes only
     /// when the two agree, so a buffer that never loaded can never be written over a real file.
     std::string editorContentName_;
 
@@ -73,9 +63,10 @@ class LuaConsolePlugin : public IPlugin {
         /// worker must never look like "no file here, seed the placeholder". See
         /// LuaScriptReadStatus for why only NotFound may stub.
         LuaScriptReadStatus status = LuaScriptReadStatus::ReadFailed;
+        std::string fingerprint; ///< of the bytes read; empty unless `status` is Ok
     };
     std::future<ScriptLoadResult> scriptLoadFuture_;
-    /// A script read is running on the std::async worker. Also gates SaveCurrentScript: the editor
+    /// A script read is running on the std::async worker. Also gates StartScriptSync: the editor
     /// is blank during the in-flight window, so a save would truncate the file on disk.
     bool scriptLoadInFlight_ = false;
     /// Selection made WHILE a read was in flight. Re-kicked from PollScriptLoad rather than
@@ -88,12 +79,24 @@ class LuaConsolePlugin : public IPlugin {
     /// meantime must not mislabel an unrelated load as the user's reload.
     std::string reloadNoticeName_;
     /// Non-empty when the editor is blank for a script that was NOT read successfully — refused
-    /// (over the size cap), a worker throw, or a launch that never started. Gates SaveCurrentScript
+    /// (over the size cap), a worker throw, or a launch that never started. Gates StartScriptSync
     /// for the same reason `scriptLoadInFlight_` does: writing the blank buffer back would truncate
     /// a file that has real content. A string rather than a bool because the three causes need
     /// different guidance ("too large, use an external editor" vs "reopen it"), and a wrong message
     /// here points the user at the wrong remedy. Cleared on every fresh kick.
     std::string scriptLoadRefusedReason_;
+
+    /// Fingerprint of the bytes the editor loaded or last wrote; empty when that script has no file yet. A Save or a
+    /// Run compares the file with it, so a version written by another program is never lost.
+    std::string loadedFingerprint_;
+    /// The Save or Run whose file work is running. One at a time: the script controls are off meanwhile. The worker
+    /// owns a copy of what it needs, so this member stays valid for PollScriptSync.
+    ScriptSyncRequest syncRequest_;
+    std::future<ScriptSyncResult> syncFuture_;
+    bool syncInFlight_ = false;
+    /// The Save or Run waiting for the "changed on disk" question; `OverwriteFingerprint` holds the version found.
+    ScriptSyncRequest overwriteRequest_;
+    bool openOverwriteDialog_ = false;
 
     /// Clamped height for `BeginChild` (script pane) this frame.
     float luaAutomationScriptPaneHeightPx_ = 0.f;
@@ -121,10 +124,8 @@ class LuaConsolePlugin : public IPlugin {
 
     void EnsureLuaLanguageDef();
     void RefreshScriptList(const AppController& app, bool forceRescan = false);
-    /// Reconcile `selectedScriptName_` with the current `scriptList_`. Keeps the
-    /// name when its file is still present; defaults to the first entry only when
-    /// nothing has been selected yet; clears the selection when a tracked file
-    /// vanished (so a save cannot fall through to an unrelated file -- DR11).
+    /// Reconcile `selectedScriptName_` with the current `scriptList_`; the rules are in
+    /// lua_console_detail::SelectionAfterScan. Never moves a save to an unrelated file (DR11).
     void SyncSelectionToList();
     /// Blank the editor and kick the selected script's read onto a worker (Pillar 2: no file I/O
     /// on the render thread). Returns false only for the synchronous validation failures (no
@@ -142,7 +143,19 @@ class LuaConsolePlugin : public IPlugin {
     /// list and kick the editor read that early init could not start. No-op once the retry has
     /// fired, expired, or the editor already holds a script.
     void RetryEarlyScriptLoadIfNeeded(AppController& app);
-    bool SaveCurrentScript(const AppController& app, std::string& outErr);
+    /// Starts bringing the selected script's file and the editor together, then does `request.Then`. False with
+    /// `outErr` set when the editor text may not be written; true also when a Save or Run is already running, which
+    /// ignores this one.
+    bool StartScriptSync(const AppController& app, ScriptSyncRequest request, std::string& outErr);
+    void PollScriptSync(AppController& app);
+    /// Puts the synced state into the editor. False when the follow-up must not happen.
+    bool ApplyScriptSync(ScriptSyncRequest& request, ScriptSyncResult& result);
+    void FinishScriptSync(AppController& app, ScriptSyncRequest& request);
+    void RunScriptHere(AppController& app, const ScriptSyncRequest& request);
+    void SwitchToScript(const AppController& app, const std::string& name);
+    void StartSyncOrReport(const AppController& app, ScriptFollowUp then);
+    void DrawOverwriteDialog(const AppController& app);
+    void DrawUnsavedSwitchDialog(const AppController& app);
     void ApplyErrorMarkersFromMessage(const std::string& errMsg);
     void ClearErrorMarkers();
     /// Draws the suggestion list under the caret (rows_ ranked by acRows_) and applies a clicked row.

@@ -1168,6 +1168,12 @@ const TranslationEntry kEntries[] = {
     {"lua.output", "Smatchet Automation Output", u8"Sortie de l'automatisation Smatchet"},
     {"lua.save_switch", "Save changes to the current script before switching?",
      u8"Enregistrer les changements du script courant avant de changer ?"},
+    {"lua.overwrite_disk", "%s was changed on disk by another program, and you have unsaved edits.",
+     u8"%s a été modifié sur le disque par un autre programme, et vous avez des modifications non enregistrées."},
+    {"lua.overwrite_disk_choice", "Overwrite keeps your edits. Reload drops them and shows the version on disk.",
+     u8"Écraser garde vos modifications. Recharger les abandonne et affiche la version du disque."},
+    {"lua.overwrite", "Overwrite", u8"Écraser"},
+    {"lua.saving", "Saving...", u8"Enregistrement..."},
     {"lua.no_actions", "No global actions registered.", u8"Aucune action globale enregistrée."},
 
     {"annotate.click_cl", "Click to open this changelist in p4vc.",

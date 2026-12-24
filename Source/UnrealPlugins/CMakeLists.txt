@@ -38,6 +38,7 @@ if(WIN32)
         target_include_directories(SmatchetPlugin_LuaConsole_DX12 PUBLIC
                 "${CMAKE_CURRENT_SOURCE_DIR}/Source/Plugins/LuaConsole")
         target_link_libraries(SmatchetPlugin_LuaConsole_DX12 PUBLIC SmatchetCore_DX12 ImGuiLib_DX12)
+        target_link_libraries(SmatchetPlugin_LuaConsole_DX12 PRIVATE ghc_filesystem) # LuaScriptSync.h
         if(MSVC)
             target_compile_definitions(SmatchetPlugin_LuaConsole_DX12 PRIVATE _CRT_SECURE_NO_WARNINGS)
         endif()
