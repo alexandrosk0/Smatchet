@@ -41,6 +41,7 @@
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
+#include "Interfaces/IAppUsers.h"
 #include "AppController.h"
 #include "Commands/Scenarios/UiTestScenario.h" // SmatchetActiveUiTestAppController
 #include "FakeTrackerClient.h"                 // SetFetchIssuesError: the tracker refuses the next fetch
@@ -61,8 +62,10 @@
 #include "imgui_te_engine.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
 #include <cstdlib>
 #include <functional>
 #include <future>
@@ -909,7 +912,7 @@ class FakePaneSearchApp {
         std::lock_guard<std::mutex> lock(Mutex);
         return Focused;
     }
-    bool IsTrackerOffline() const { return false; }
+    bool IsTrackerOffline() const { return Offline; }
     Result<std::vector<TrackerUser>, TrackerError> SearchUsersForBackendTyped(const std::string& key,
                                                                               const std::string& query) const {
         using Found = Result<std::vector<TrackerUser>, TrackerError>;
@@ -927,6 +930,16 @@ class FakePaneSearchApp {
         user.DisplayName = "Ana";
         return Found::Ok({user});
     }
+    Result<std::vector<TrackerUser>, TrackerError>
+    FetchUsersByAccountIdsForBackendTyped(const std::string& key, const std::vector<std::string>& ids) const {
+        Result<std::vector<TrackerUser>, TrackerError> found = SearchUsersForBackendTyped(key, "");
+        if (found.has_value() && NoSuchId) {
+            found.value().clear();
+        } else if (found.has_value()) {
+            found.value()[0].AccountId = ids.front();
+        }
+        return found;
+    }
     void Set(const std::string& focused, bool hold, bool refuse = false) {
         std::lock_guard<std::mutex> lock(Mutex);
         Focused = focused;
@@ -938,6 +951,8 @@ class FakePaneSearchApp {
         std::lock_guard<std::mutex> lock(Mutex);
         return Asked;
     }
+    bool Offline = false;              // UI thread only
+    std::atomic<bool> NoSuchId{false}; // the id lookup answers with nobody
 
   private:
     mutable std::mutex Mutex;
@@ -1026,9 +1041,92 @@ void RegisterUserSearchLatchesItsPane(ImGuiTestEngine* engine) {
     };
 }
 
+// The id lookup asks through IAppUsers; this hands it to the fake above.
+struct IdLookupUsers : IAppUsers {
+    explicit IdLookupUsers(const FakePaneSearchApp& app) : App(app) {}
+    Result<std::vector<TrackerUser>> FetchIssueWatchers(const std::string&) const override {
+        return Result<std::vector<TrackerUser>>::Err("unused");
+    }
+    Result<TrackerIssueVotes> FetchIssueVotes(const std::string&) const override {
+        return Result<TrackerIssueVotes>::Err("unused");
+    }
+    Result<std::vector<TrackerUser>> SearchUsersByQuery(const std::string&) const override {
+        return Result<std::vector<TrackerUser>>::Err("unused");
+    }
+    Result<std::vector<TrackerUser>> FetchUsersByAccountIds(const std::vector<std::string>& ids) const override {
+        const auto found = App.FetchUsersByAccountIdsForBackendTyped("Jira@one", ids);
+        return found.has_value() ? Result<std::vector<TrackerUser>>::Ok(found.value())
+                                 : Result<std::vector<TrackerUser>>::Err(found.error().Detail);
+    }
+    const FakePaneSearchApp& App;
+};
+
+// The lookup of the account ids in a query: a failure is retried later and at last given up, an outage asks nothing and
+// starts afresh, and an id the tracker does not know costs one request.
+void RegisterAccountIdLookupRetries(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSearch", "Suggest_AccountIdLookupRetriesThenGivesUp");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        FakePaneSearchApp app;
+        const IdLookupUsers users(app);
+        JqlEditorState box; // after `app`: its running lookup is joined before the app goes
+        const std::string id = "712020:0a1b2c3d-1111-2222-3333-444455556666";
+        std::snprintf(box.buf, sizeof(box.buf), "assignee = \"%s\"", id.c_str());
+        const std::vector<TrackerUser> noCatalog;
+        const auto tick = [&] { TrackerQueryAcp_TickAccountIdResolve(users, noCatalog, app.IsTrackerOffline(), box); };
+        const auto asked = [&] { return static_cast<int>(app.AskedKeys().size()); };
+        const auto tickUntilAnswered = [&](int count) {
+            return YieldUntil(ctx, [&] {
+                tick();
+                return asked() == count && !box.jqlIdResolveInFlight;
+            });
+        };
+
+        app.Set("Jira@one", false, true);
+        const double before = ImGui::GetTime();
+        IM_CHECK(tickUntilAnswered(1));
+        IM_CHECK_EQ(box.jqlIdResolveFailures, 1);
+        IM_CHECK(box.jqlIdResolveRetryAt >= before + 2.0); // not on the next frame
+        box.jqlIdResolveRetryAt = before;                  // the wait is over
+        IM_CHECK(tickUntilAnswered(2));
+        IM_CHECK_EQ(box.jqlIdResolveFailures, 2);
+
+        box.jqlIdResolveFailures = 5; // the last retry
+        box.jqlIdResolveRetryAt = before;
+        IM_CHECK(tickUntilAnswered(3));
+        box.jqlIdResolveRetryAt = before;
+        for (int i = 0; i < 5; ++i) {
+            tick();
+            ctx->Yield();
+        }
+        IM_CHECK_EQ(asked(), 3); // given up
+
+        app.Set("Jira@one", false);
+        app.Offline = true;
+        tick();
+        IM_CHECK_EQ(asked(), 3);
+        IM_CHECK_EQ(box.jqlIdResolveFailures, 0);
+        app.Offline = false; // back online: the ids given up on are asked for again
+        IM_CHECK(tickUntilAnswered(4));
+        IM_CHECK_EQ(static_cast<int>(box.jqlAcpSearchResolvedUsers.size()), 1);
+        IM_CHECK_STR_EQ(box.jqlAcpSearchResolvedUsers[0].AccountId.c_str(), id.c_str());
+
+        app.NoSuchId = true;
+        const char* unknown = "712020:9f8e7d6c-1111-2222-3333-444455556666";
+        std::snprintf(box.buf, sizeof(box.buf), "assignee = \"%s\"", unknown);
+        IM_CHECK(tickUntilAnswered(5));
+        std::snprintf(box.buf, sizeof(box.buf), "assignee = \"%s\" ", unknown); // edited: scanned again
+        for (int i = 0; i < 5; ++i) {
+            tick();
+            ctx->Yield();
+        }
+        IM_CHECK_EQ(asked(), 5);
+    };
+}
+
 // Registration entry point — called once from SmatchetRegisterAllUiTests (ui_tests_registry.cpp)
 // to enroll the grid-search apply-path tests into the engine.
 extern "C" void SmatchetRegisterGridSearchApplyTests(ImGuiTestEngine* engine) {
+    RegisterAccountIdLookupRetries(engine);
     RegisterTitleSearchFiltersRows(engine);
     RegisterJqlReplacesViewQuery(engine);
     RegisterTicketKeyJumpsToLoadedRow(engine);
