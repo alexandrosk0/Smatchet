@@ -159,3 +159,47 @@ TEST_CASE("Plane activity feed — server errors") {
         CHECK(fx.RequestCount(fourth) == 0);
     }
 }
+
+TEST_CASE("Plane activity feed — a server error on the only issue in the window is not an empty feed") {
+    JiraCatalogHttpFixture fx;
+    ScriptTwoItems(fx);
+    fx.ScriptJson(kItems, nlohmann::json{{"results", {Item(1)}}});
+    fx.ScriptStatus(kFirst, 500);
+    PlaneClient client;
+    TrackerActivityProgress progress;
+    const auto r = client.FetchUserActivity(FeedConfig(fx), "user-1", "2026-01-01", "2026-01-31", kProject, progress);
+    REQUIRE_FALSE(r.has_value());
+    CHECK(r.error().Kind == TrackerErrorKind::ServerError);
+}
+
+TEST_CASE("Plane activity feed — a cancel ends the project lookup") {
+    // Declared before the fixture: its server thread uses them until it is joined.
+    std::atomic<bool> asked{false};
+    std::atomic<bool> release{false};
+    JiraCatalogHttpFixture fx;
+    ScriptTwoItems(fx);
+    fx.ScriptHandler("/api/v1/workspaces/ws/projects/", [&](const httplib::Request&) {
+        asked.store(true);
+        for (int i = 0; i < 400 && !release.load(); ++i) { // a server that is silent for up to 20 s
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        return nlohmann::json{{"results", nlohmann::json::array()}};
+    });
+    PlaneClient client;
+    TrackerActivityProgress progress;
+    std::thread closer([&]() {
+        while (!asked.load()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        client.ClearUserActivity();
+    });
+    const auto start = std::chrono::steady_clock::now();
+    const auto r = client.FetchUserActivity(FeedConfig(fx), "user-1", "2026-01-01", "2026-01-31", kProject, progress);
+    const auto took = std::chrono::steady_clock::now() - start;
+    release.store(true);
+    closer.join();
+    REQUIRE_FALSE(r.has_value());
+    CHECK(r.error().Kind == TrackerErrorKind::Cancelled);
+    CHECK(took < std::chrono::seconds(5));
+    CHECK(fx.RequestCount(kItems) == 0);
+}

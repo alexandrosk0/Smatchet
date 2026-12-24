@@ -245,6 +245,7 @@ void SmatchetUserInfoUi::launchActivityFetch(AppController& app) {
             // the backend's ClearUserActivity (signalled alongside this token by the
             // destructor / closeCleanup), which unblocks FetchPaneUserActivity from inside.
             if (cancel.IsCancelled()) {
+                p.Cancelled = true;
                 return p;
             }
             Result<std::vector<TrackerActivityEntry>> r =
@@ -253,9 +254,7 @@ void SmatchetUserInfoUi::launchActivityFetch(AppController& app) {
                 p.Entries = std::move(r.value());
             } else {
                 p.Error = r.error().empty() ? "Activity fetch failed." : r.error();
-                if (cancel.IsCancelled()) {
-                    p.Gen = -1; // no generation: the poll drops the result and keeps what the window had
-                }
+                p.Cancelled = cancel.IsCancelled();
             }
             return p;
         });
@@ -373,14 +372,7 @@ void SmatchetUserInfoUi::pollActivityFuture(AppController& app) {
         return;
     }
     try {
-        ActivityPayload p = activityFuture_.get();
-        if (p.Gen == generation_) {
-            // Pillar 6: a failed reload keeps the activity already on screen (same target: a retarget
-            // bumps the generation and resets it); the error shows above it.
-            if (!p.Error.empty() && p.Entries.empty()) {
-                p.Entries = std::move(activity_.Entries);
-            }
-            activity_ = std::move(p);
+        if (smatchet::ui::AdoptUserActivity(activity_, activityFuture_.get(), generation_)) {
             activityLoaded_ = true;
         }
     } catch (const std::exception& ex) {

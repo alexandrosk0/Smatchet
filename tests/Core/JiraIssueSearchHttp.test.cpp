@@ -800,3 +800,30 @@ TEST_CASE("JiraClient page fetch — the log says why Jira refused the query") {
     });
     CHECK(reasonLogged);
 }
+
+TEST_CASE("JiraClient::FetchIssuesStreamed — a cancel during the first page ends the sync with no further request") {
+    // Declared before the fixture: its server thread uses them until it is joined.
+    std::atomic<bool> asked{false};
+    std::atomic<bool> release{false};
+    JiraCatalogHttpFixture fx;
+    fx.ScriptHandler(kSearchPath, [&](const httplib::Request&) {
+        asked.store(true);
+        for (int i = 0; i < 400 && !release.load(); ++i) { // a server that is silent for up to 20 s
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        return nlohmann::json{{"issues", nlohmann::json::array()}};
+    });
+    JiraClient client;
+    const TrackerConfig cfg = fx.Config();
+    const ViewsStore views;
+    const auto start = std::chrono::steady_clock::now();
+    const TrackerIssueFetchSummary summary = client.FetchIssuesStreamed(
+        [](std::vector<CachedTicket>&&) {}, [&asked]() { return asked.load(); }, &cfg, &views);
+    const auto took = std::chrono::steady_clock::now() - start;
+    release.store(true);
+    CHECK(summary.FetchError.empty()); // stopped, not failed
+    CHECK_FALSE(summary.FullSyncCompleted);
+    CHECK(took < std::chrono::seconds(5));
+    CHECK(fx.RequestCount(kSearchPath) == 1);
+    CHECK(fx.RequestCount("/rest/api/3/myself") == 0); // no diagnosis of the empty result
+}

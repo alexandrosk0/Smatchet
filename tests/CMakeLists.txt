@@ -791,6 +791,8 @@ add_executable(SmatchetTests
     # a worker holding a raw controller pointer + cancel token, torn down mid-scan. Asserts
     # UAF-clean + fast (signal-then-join) teardown. Header-only (CancelToken.h).
     Core/UserInfoActivityCancelUaf.test.cpp
+    # What the User Info window does with a finished, failed, cancelled or outdated activity load. Header-only.
+    Core/UserActivityPayload.test.cpp
     Core/JqlProjectScope.test.cpp
     # Per-project Jira component dropdowns (PR #672) — pure coverage of issue-key-prefix
     # extraction, distinct-project collection, and per-project option-map lookup.
@@ -2777,6 +2779,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/JiraClientSiteBinding.test.cpp
         # The mention popup's people search never reaches, or credits its answer to, another site than the latched one.
         Core/AppControllerPaneBoundSearch.posix.test.cpp
+        # An activity scan ended by its closing window is neither logged as a failure nor counted as a live answer.
+        Core/AppControllerUserActivityCancel.posix.test.cpp
         # File-backed by design (named in .coderabbit.yaml's test rules): the cache recreate deletes and reopens
         # the database file, so this TU opens a real file inside the test env's temp directory.
         Core/AppControllerCacheRecreate.posix.test.cpp

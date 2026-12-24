@@ -6,6 +6,7 @@
 #include "TrackerFieldSchema.h"
 #include "CancelToken.h"
 #include "Ui/ShutdownCancelGate.h"
+#include "Ui/UserActivityPayload.h"
 #include "Vcs/VcsSubmission.h"
 
 #include <future>
@@ -64,11 +65,7 @@ class SmatchetUserInfoUi {
         std::string GitError;
         int Gen = 0;
     };
-    struct ActivityPayload {
-        std::vector<TrackerActivityEntry> Entries;
-        std::string Error;
-        int Gen = 0;
-    };
+    using ActivityPayload = smatchet::ui::UserActivityPayload;
     struct GroupsPayload {
         std::vector<std::string> Names;
         std::string Error;

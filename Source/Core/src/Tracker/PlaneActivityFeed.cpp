@@ -37,13 +37,13 @@ std::string IssueKeyForWorkItem(const nlohmann::json& item, const std::string& p
         projectIdentifier, smatchet::plane_detail::JsonFieldToString(item, "sequence_id"), issueId);
 }
 
-/// True for a failure that can meet every following request too: no connection, a refused key, a rate limit or a
+/// True for a failure that can meet the following requests too: no connection, a refused key, a rate limit or a
 /// server error. Anything else (a deleted issue, an unreadable reply) concerns the one issue.
 bool EndsActivityScan(const TrackerError& error) { return error.IsRetryable() || error.Kind == TrackerErrorKind::Auth; }
 
-/// Paginated per-issue /activities/ scan appending the actor's in-window entries. Returns the error when it must end
-/// the whole feed (EndsActivityScan); a problem of this issue alone is logged and the issue is skipped, which is Ok.
-/// A cancel is Ok too: the caller checks the flag itself.
+/// Paginated per-issue /activities/ scan appending the actor's in-window entries. Returns an EndsActivityScan
+/// error, of which the caller tolerates single server errors; a problem of this issue alone is logged and the issue is
+/// skipped, which is Ok. A cancel is Ok too: the caller checks the flag itself.
 TrackerError ScanIssueActivities(const std::string& listBase, const std::string& issueId, const cpr::Header& headers,
                                  const std::string& accountId, const std::string& dayFrom, const std::string& dayTo,
                                  const std::string& issueKey, const std::string& issueSummary,
@@ -89,8 +89,30 @@ TrackerError ScanIssueActivities(const std::string& listBase, const std::string&
     return TrackerError::Ok();
 }
 
+/// What the issues of one feed ended with. One issue that Plane cannot serve (a server error) must not hide the others;
+/// several in a row, or no issue served at all, mean that Plane itself is failing. Any other error ends the feed.
+struct IssueScanErrors {
+    static constexpr int MaxServerErrorsInARow = 3;
+    int ServerErrorsInARow = 0;
+    bool AnyServed = false;
+    TrackerError Last;
+
+    /// Takes the result of one issue's scan; true when it must end the feed.
+    bool EndsFeed(const TrackerError& scanError) {
+        if (scanError.IsOk()) {
+            AnyServed = true;
+            ServerErrorsInARow = 0;
+            return false;
+        }
+        Last = scanError;
+        return scanError.Kind != TrackerErrorKind::ServerError || ++ServerErrorsInARow >= MaxServerErrorsInARow;
+    }
+    bool ServedNone() const { return !AnyServed && !Last.IsOk(); }
+};
+
 } // namespace
 
+// SMATCHET_DEVIATION(rule=duplication; reason=same ITrackerActivity signature and opening guards as GitHubClient; the config checks differ per tracker; owner=tracker-backend; revisit=2027-11-18)
 Result<std::vector<TrackerActivityEntry>, TrackerError>
 PlaneClient::FetchUserActivity(const TrackerConfig& cfg, const std::string& accountId, const std::string& dayFrom,
                                const std::string& dayTo, const std::string& projectScope,
@@ -124,7 +146,11 @@ PlaneClient::FetchUserActivity(const TrackerConfig& cfg, const std::string& acco
     std::string resolveError;
     TrackerError resolveClassified;
     if (!smatchet::plane_detail::ResolvePlaneProject(planeApi, cfg, projectKey, headers, projectId, projectIdentifier,
-                                                     &resolveError, &resolveClassified)) {
+                                                     &resolveError, &resolveClassified,
+                                                     [this]() { return activityCancel_.load(); })) {
+        if (activityCancel_.load()) {
+            return FeedResult::Err(TrackerErrorCancelled());
+        }
         LOG_ERROR("PlaneClient: activity project resolve failed: %s", resolveError.c_str());
         // Classified at the resolve failure site (N12 slice 3).
         return FeedResult::Err(resolveClassified.IsOk() ? TrackerErrorUnknown(resolveError) : resolveClassified);
@@ -136,9 +162,7 @@ PlaneClient::FetchUserActivity(const TrackerConfig& cfg, const std::string& acco
     // Discovery: scan the project's work items (newest pages first is not guaranteed,
     // so the updated_at skip rule bounds the per-issue activity fetches instead).
     const int kMaxDiscoveryPages = smatchet::limits::Get().PlaneDiscoveryMaxPages; // bounded scan, not a full sync
-    // One issue Plane cannot serve must not hide the others; this many in a row mean that Plane itself is failing.
-    constexpr int kMaxServerErrorsInARow = 3;
-    int serverErrorsInARow = 0;
+    IssueScanErrors scanErrors;
     std::string cursor;
     for (int page = 1; page <= kMaxDiscoveryPages; ++page) {
         if (activityCancel_.load()) {
@@ -185,8 +209,7 @@ PlaneClient::FetchUserActivity(const TrackerConfig& cfg, const std::string& acco
                 TrackerError scanError =
                     ScanIssueActivities(listBase, issueId, headers, accountId, dayFrom, dayTo, issueKey, issueSummary,
                                         issueUrl, activityCancel_, outEntries);
-                serverErrorsInARow = scanError.Kind == TrackerErrorKind::ServerError ? serverErrorsInARow + 1 : 0;
-                if (!scanError.IsOk() && (serverErrorsInARow == 0 || serverErrorsInARow >= kMaxServerErrorsInARow)) {
+                if (scanErrors.EndsFeed(scanError)) {
                     return FeedResult::Err(std::move(scanError));
                 }
                 progress.Current.fetch_add(1);
@@ -198,6 +221,9 @@ PlaneClient::FetchUserActivity(const TrackerConfig& cfg, const std::string& acco
         }
     }
 
+    if (scanErrors.ServedNone() && !activityCancel_.load()) {
+        return FeedResult::Err(scanErrors.Last); // an empty feed would say that the user did nothing
+    }
     return smatchet::activityfeed::Finish(std::move(outEntries), activityCancel_.load());
 }
 

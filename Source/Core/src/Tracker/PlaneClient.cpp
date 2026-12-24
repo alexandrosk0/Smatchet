@@ -86,7 +86,7 @@ std::string JsonFieldToString(const nlohmann::json& obj, const char* key) {
 
 bool ResolvePlaneProject(const std::string& planeApi, const TrackerConfig& cfg, const std::string& projectKey,
                          const cpr::Header& headers, std::string& outId, std::string& outIdentifier,
-                         std::string* outError, TrackerError* outClassified) {
+                         std::string* outError, TrackerError* outClassified, const std::function<bool()>& cancelled) {
     const std::string projectsUrl = planeApi + "/api/v1/workspaces/" + cfg.PlaneWorkspaceSlug + "/projects/";
     std::string available;
     // The Plane cursor-pagination loop is the uniform tracker idiom; the per-page bodies differ, so a
@@ -101,7 +101,7 @@ bool ResolvePlaneProject(const std::string& planeApi, const TrackerConfig& cfg, 
         if (!cursor.empty()) {
             params.Add({"cursor", cursor});
         }
-        auto response = TrackerGetLogged("PlaneClient", projectsUrl, headers, params);
+        auto response = TrackerGetLogged("PlaneClient", projectsUrl, headers, params, cancelled);
         if (response.status_code != 200) {
             const std::string err = "Plane API error " + std::to_string(response.status_code) + " resolving project '" +
                                     projectKey + "': " + RedactHttpBodyForLog(response.text).substr(0, 300);

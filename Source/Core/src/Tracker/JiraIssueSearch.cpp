@@ -219,11 +219,14 @@ ProcessJiraSearchPage(int page, const std::string& responseText, const std::stri
 // Phase: when a 200-OK sync yields zero issues with no error, confirm which account the API sees.
 // Distinguishes authenticated-vs-anonymous 200 responses. Logs a WARN; no state mutation.
 void JiraDiagnoseZeroIssueResult(const TrackerConfig& cfg, const std::string& base, const cpr::Header& headers,
-                                 int fetchedPages) {
+                                 int fetchedPages, const std::function<bool()>& cancelled) {
     std::string who = cfg.Email;
     bool verifiedIdentity = false;
     std::string myselfUrl = base + "/rest/api/3/myself";
-    auto myselfResp = TrackerGetLogged("JiraClient", myselfUrl, headers);
+    auto myselfResp = TrackerGetLogged("JiraClient", myselfUrl, headers, cancelled);
+    if (cancelled && cancelled()) {
+        return; // the sync was told to stop: whatever came back says nothing about the account
+    }
     if (myselfResp.status_code == 200) {
         try {
             std::string parseErr;
@@ -532,8 +535,9 @@ TrackerIssueFetchSummary JiraClient::FetchIssuesStreamed(const BatchCallback& on
 
     summary.FullSyncCompleted = loop.endedCleanly && loop.fetchedPages > 0 && (!shouldCancel || !shouldCancel());
 
-    if (summary.FetchedCount == 0 && summary.FetchError.empty()) {
-        JiraDiagnoseZeroIssueResult(cfg, base, headers, loop.fetchedPages);
+    // A cancelled sync also ends with no issues and no error, but there is nothing to diagnose.
+    if (summary.FetchedCount == 0 && summary.FetchError.empty() && (!shouldCancel || !shouldCancel())) {
+        JiraDiagnoseZeroIssueResult(cfg, base, headers, loop.fetchedPages, shouldCancel);
     }
 
     return summary;
