@@ -554,7 +554,8 @@ class AppController : public IAppThreading,
     MainThreadDispatcher mainThreadDispatcher;
 
     /// Phase 4b of docs/plans/shipped/smatchet-merge-watcher.md — localhost HTTP receiver for
-    /// the merge-watcher daemon's in-app toast notifications. Bound 127.0.0.1:7679;
+    /// the merge-watcher daemon's in-app toast notifications. Off (null, no port open) unless the
+    /// user opts in with SMATCHET_MERGE_WATCH_NOTIFY=1; then bound 127.0.0.1:7679;
     /// HTTP runs on cpp-httplib worker thread; toast appends post via
     /// mainThreadDispatcher. Started in Initialize(); stopped at the top of
     /// ~AppController BEFORE the dispatcher's BeginShutdown so in-flight POST
@@ -681,7 +682,8 @@ class AppController : public IAppThreading,
      *  header for the outcome contract. Blocking network I/O. */
     // SMATCHET_DEVIATION(rule=duplication; reason=forwarder mirrors service header; owner=ui; revisit=2027-04-15)
     bool OpenAttachmentInSystemViewer(const std::string& url, const std::string& filename, const std::string& mimeType,
-                                      std::string* outError = nullptr, bool* outFellBackToUrl = nullptr);
+                                      std::string* outError = nullptr, bool* outFellBackToUrl = nullptr,
+                                      bool* outRevealedInFolder = nullptr);
     bool DownloadAttachmentForPreview(const std::string& url, const std::string& filename, const std::string& mimeType,
                                       std::string* outError) override; // default (=nullptr) lives on IAppAttachments
 

@@ -51,6 +51,10 @@ concurrency:
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
+# Least privilege: the token every job gets unless the job asks for more below.
+permissions:
+  contents: read
+
 jobs:
   mobile-emulator-smoke:
     name: Mobile — Android emulator smoke (x86_64, boot APK + first frame)

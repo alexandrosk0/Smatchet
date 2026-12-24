@@ -34,8 +34,9 @@ void AppController::OpenAttachment(const std::string& url, const std::string& fi
 
 bool AppController::OpenAttachmentInSystemViewer(const std::string& url, const std::string& filename,
                                                  const std::string& mimeType, std::string* outError,
-                                                 bool* outFellBackToUrl) {
-    return attachmentAppUpdate_->OpenAttachmentInSystemViewer(url, filename, mimeType, outError, outFellBackToUrl);
+                                                 bool* outFellBackToUrl, bool* outRevealedInFolder) {
+    return attachmentAppUpdate_->OpenAttachmentInSystemViewer(url, filename, mimeType, outError, outFellBackToUrl,
+                                                              outRevealedInFolder);
 }
 
 bool AppController::DownloadAttachmentForPreview(const std::string& url, const std::string& filename,

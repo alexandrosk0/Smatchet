@@ -81,6 +81,8 @@
 
 #include "SmatchetUI.h"
 #include "SmatchetToast.h"
+#include "EnvUtil.h"
+#include "MergeWatchNotifyPure.h"
 #include "SmatchetMergeWatchNotifyServer.h"
 #include "Ui/SmatchetFieldRender.h" // the free fn SetCallstackFieldIdHint declared here
 
@@ -612,8 +614,12 @@ void AppController::InitPlugins(const std::string& activeTrackerType) {
     // setup since the endpoint is independent of plugin state. Best-effort —
     // a bind failure (port-in-use, or no socket lib) logs a WARN and Smatchet
     // keeps running, so the daemon's shell bridge falls through to Windows native BurntToast.
-    mergeWatchNotifyServer_ = std::make_unique<SmatchetMergeWatchNotifyServer>();
-    mergeWatchNotifyServer_->Start(*this);
+    // Off unless the user opts in (SMATCHET_MERGE_WATCH_NOTIFY=1): the endpoint serves one developer
+    // tool, and an install that does not use it should not hold a listening port.
+    if (MergeWatchNotifyPure::IsMergeWatchNotifyOptedIn(smatchet::env::ReadVar("SMATCHET_MERGE_WATCH_NOTIFY"))) {
+        mergeWatchNotifyServer_ = std::make_unique<SmatchetMergeWatchNotifyServer>();
+        mergeWatchNotifyServer_->Start(*this);
+    }
 
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)
 
