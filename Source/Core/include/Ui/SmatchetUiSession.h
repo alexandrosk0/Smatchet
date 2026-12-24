@@ -1219,6 +1219,9 @@ struct UiDrawSession {
     /// request applied AFTER the pane loop (gridPanes never mutates mid-iteration).
     /// sourceId.empty() = no request; see PaneAddRequest for field semantics.
     PaneAddRequest paneAddRequest;
+    /// Pane requests of commands that came while `paneAddRequest` was taken (a script that opens several panes in one
+    /// frame). The host moves one into the latch per frame. Fill it through SmatchetGridPaneWindows::RequestPaneAdd.
+    std::deque<PaneAddRequest> paneAddQueue;
     /// Id of the pane the last applied PaneAddRequest created ("" when none was made); the link gesture reads it.
     std::string lastPaneAddCreatedId;
     /// The Jira link gesture (paste or drop of issue links): its stage, plan, consent and first-fetch watches.
@@ -1529,6 +1532,7 @@ struct UiDrawSession {
     // via mainThreadDispatcher and the create future is polled per frame.
     bool showQuickCreateIssue = false;
     bool quickCreateOpenLatch = false;       // set when newly opened — drives first-frame seed + focus
+    bool quickCreateRefocus = false;         // asked for again while open: raise and focus it, keep what it holds
     bool quickCreateInFlight = false;        // create submit in progress (future polled per frame)
     bool quickCreateQueueOffered = false;    // non-auto-queued failure — offer explicit "Queue offline"
     bool quickCreateCtxGenerating = false;   // engine-context prefill building on a worker
@@ -1591,6 +1595,9 @@ struct UiDrawSession {
     /// NOT route through this flag.
     bool prefsDirty = false;
     std::chrono::steady_clock::time_point prefsSaveDueAt{};
+    /// `cfg.ReadOnlyMode` as of the last frame (smatchet::ui::PublishReadOnlyChange).
+    bool readOnlySeen = false;
+    bool readOnlySeenValid = false;
 
     ~UiDrawSession();
 };

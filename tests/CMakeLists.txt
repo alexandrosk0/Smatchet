@@ -398,6 +398,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         # ConfigManager god-file split (god-file-splits plan): Save/Load/Secret bodies delegate
         # across these companion TUs via config_detail (the spine holds the field tables).
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Save.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Overrides.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Load.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/JiraBackendInstancesPure.cpp"
         # CommandRegistry lookup vs registration race: FindLocked (UI thread) against Register
@@ -525,6 +526,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         Core/OfflineQueueBackendSwap.test.cpp
         Core/ConfigSaveConcurrency.test.cpp
         Core/ConfigUnreadableFile.test.cpp
+        Core/ConfigDataLoss.test.cpp
         # Folder names outside ASCII at start-up: storage marker, default imgui.ini, first save (#3029, #3079).
         Core/ConfigBootPaths.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/OfflineQueueService.cpp"
@@ -731,6 +733,7 @@ add_executable(SmatchetTests
     Core/LocalizationFormatGuard.test.cpp
     Core/ConfigSaveConcurrency.test.cpp
     Core/ConfigUnreadableFile.test.cpp
+    Core/ConfigDataLoss.test.cpp
     Core/ConfigBootPaths.test.cpp
     Core/MainThreadDispatcherDrain.test.cpp
     Core/StringSinkList.test.cpp
@@ -1865,6 +1868,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager.cpp"
     # ConfigManager god-file split (god-file-splits plan): companion Save/Load/Secret TUs.
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Save.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Overrides.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Load.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/JiraBackendInstancesPure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/CacheBackendKeyPure.cpp"

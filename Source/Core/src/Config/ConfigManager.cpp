@@ -257,12 +257,16 @@ const FieldDesc<bool> kBoolFields[] = {
     {"delta_sync_enabled", &TrackerConfig::DeltaSyncEnabled},
     {"default_long_text_editor_preview", &TrackerConfig::DefaultLongTextEditorPreview},
     {"read_only_mode", &TrackerConfig::ReadOnlyMode},
+    {"read_only_mode_first_run", &TrackerConfig::ReadOnlyModeFirstRun},
     {"backend_has_been_reachable", &TrackerConfig::BackendHasBeenReachable},
     {"window_maximized", &TrackerConfig::WindowMaximized},
     {"show_preferences_window", &TrackerConfig::ShowPreferencesWindow},
     {"show_views_dashboard_window", &TrackerConfig::ShowViewsDashboardWindow},
     {"show_performance_window", &TrackerConfig::ShowPerformanceWindow},
     {"show_log_window", &TrackerConfig::ShowLogWindow},
+#if defined(SMATCHET_WITH_LUA_AUTOMATION)
+    {"show_lua_automation_window", &TrackerConfig::ShowLuaAutomationWindow},
+#endif
     {"vsync_enabled", &TrackerConfig::VsyncEnabled},
     {"log_p4_io", &TrackerConfig::LogP4Io},
     {"mcp_enabled", &TrackerConfig::McpEnabled},

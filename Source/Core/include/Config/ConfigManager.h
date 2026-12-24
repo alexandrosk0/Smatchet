@@ -14,6 +14,8 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -29,6 +31,12 @@
 #include "SmatchetThemeIds.h"
 #include "SmatchetUiModeIds.h"
 #include "ToolbarConfig.h"
+
+namespace smatchet {
+namespace config_detail {
+struct RunOverrides; // Config/ConfigManager_Internal.h
+} // namespace config_detail
+} // namespace smatchet
 
 struct CommentTemplate {
     std::string Id;
@@ -100,6 +108,17 @@ struct TrackerConfig {
     // inherit from [0] at resolve time. ActiveJiraDomain selects which origin Views - Jira
     // and the live JiraClient talk to (empty = [0]).
     std::vector<JiraBackendInstance> JiraBackends;
+    // In-memory only. Encrypted secrets of the file that this process could not decrypt, by their key there
+    // (`token_enc`, or jira_backends::UndecryptedTokenKey for an extra site). The value itself is empty then, which
+    // would otherwise mean "removed by the user": a save keeps the encrypted one while no new value was entered
+    // (#2953).
+    std::map<std::string, std::string> UndecryptedSecrets;
+    // In-memory only. The saved values behind what the environment or the command line set for this run; null when
+    // nothing was. A save writes the saved value for a setting that still has the value of the run (#3073).
+    std::shared_ptr<const smatchet::config_detail::RunOverrides> Overrides;
+    // In-memory only. This image was read from the file by ConfigManager::Update and waits for a retry: it says nothing
+    // about what the live config holds (#2896).
+    bool FromFileUpdate = false;
     std::string ActiveJiraDomain;
 
     // In-memory only. `Load` left the stored ApiToken / PlaneApiKey out because it was saved for another site than
@@ -212,6 +231,9 @@ struct TrackerConfig {
     bool DefaultLongTextEditorPreview = false;
     // When true, tracker-changing actions are disabled. Defaults on only for first launch with no setup config.
     bool ReadOnlyMode = false;
+    // True while ReadOnlyMode is on only because a first run starts that way. The first successful connection then
+    // turns it off. Any choice the user makes clears this, and a file without it holds the user's own choice (#2952).
+    bool ReadOnlyModeFirstRun = false;
     // True after at least one AuthenticatedReachable probe / live request has been observed.
     // Until then, the main UI is locked to Preferences -> Tracker so the user can finish setup.
     bool BackendHasBeenReachable = false;
@@ -1023,8 +1045,12 @@ class ConfigManager {
     /// config's old value writes `value` instead: until `ApplyKeyWrite` for `KeyEffect::Live`, until the restart for
     /// the others. A `Save` with any other value is a newer choice (made in Preferences, or a pane switch
     /// for the tracker type) and wins. Returns false, leaving `outWrite` alone, when the file could not be written.
+    /// A write queued for later passes the `ChoiceMark` of the moment the command ran: when the user has chosen the
+    /// key since, it changes nothing and returns true.
     static bool SetConfigKey(const std::string& jsonKey, const nlohmann::json& value, KeyEffect effect,
-                             KeyWrite* outWrite = nullptr);
+                             KeyWrite* outWrite = nullptr, const std::uint64_t* choiceMark = nullptr);
+    /// The number of keys chosen so far (`ChooseConfigKeys`).
+    static std::uint64_t ChoiceMark();
     /// What the next start loads: `Load` without the running values of `KeyEffect::Restart` keys. Environment
     /// overrides and clamps apply. Never waits for the config write lock.
     static TrackerConfig LoadSaved();
@@ -1032,6 +1058,22 @@ class ConfigManager {
     /// `live` then has. Pass null when the live config is not loaded yet: its first load reads the file. Never waits
     /// for another thread's config write: on `Busy` nothing changed, try again in a later frame.
     static KeyApply ApplyKeyWrite(const KeyWrite& write, TrackerConfig* live);
+    /// UI thread, no file access. The user set `jsonKey` of `live`, a key of `KeyEffect::Live`, as in Preferences;
+    /// the value is read as a load reads it. Save `live` next (config_save::EnqueueTrackerConfig).
+    static void SetLiveConfigKey(const std::string& jsonKey, const nlohmann::json& value, TrackerConfig& live);
+    /// The file as `ReadForReload` found it.
+    struct ReloadImage {
+        TrackerConfig Saved;
+        std::uint64_t Generation = 0; ///< the config cache's count of writes at the time
+    };
+    /// Any thread but the UI thread: writes a queued snapshot, then reads the file. False when either fails, and then
+    /// nothing may be adopted. `Load` keeps the running values; only `LoadSaved` sees the file's.
+    static bool ReadForReload(ReloadImage& out);
+    /// UI thread. Give `live` (null: not loaded yet) and `Load` the file's value of each of `jsonKeys`, and list in
+    /// `outChanged` those that changed `live`. A read-only mode that is on stays on. Never waits, as `ApplyKeyWrite`.
+    /// `Superseded`: a setting changed since the file was read, so read it again.
+    static KeyApply AdoptSavedKeys(const ReloadImage& image, const std::vector<std::string>& jsonKeys,
+                                   TrackerConfig* live, std::vector<std::string>& outChanged);
     /// UI thread, never waits. The user edited these keys in Preferences to the values `live` holds: the next whole
     /// save of the live config that reaches the file writes them and drops a value a command wrote for them before.
     /// Until then `Load` is unchanged, so a choice is never seen apart from the rest of its save (new credentials for
@@ -1097,6 +1139,14 @@ class ConfigManager {
 
     static TrackerConfig Load(const CliOverrides& cli = CliOverrides());
 
+    /// UI thread, never blocks. The user turned read-only mode on or off in the live config: every `Load` reports `on`
+    /// from now on, so the write guards follow at once, although the save is only queued. Queue that save next
+    /// (config_save::EnqueueTrackerConfig). Ends when a save with this value lands, or a command sets the mode.
+    static void PublishReadOnlyMode(bool on);
+    /// Any thread. True once the user, a command or the UI set the mode since the process started, written or not: the
+    /// first run's unlock must then leave it alone (#2952).
+    static bool ReadOnlyModeChosen();
+
     static std::string GetConfigPath();
     static std::string GetViewsPath();
     static std::string GetImGuiSettingsPath();
@@ -1143,6 +1193,11 @@ class ConfigManager {
     /// through TakeConfigWriteFailureNotice): a failed write, or a file that must be kept because it cannot be read.
     /// A damaged file is copied beside itself first.
     static bool SavePersistentViewsToDisk(const PersistentViewsFile& disk);
+    /// Load, change and save smatchet_views.json as one step: no other caller of this runs in between, so none can
+    /// write an older image over the change. The only way to change part of the file. `mutate` returns whether to save;
+    /// it runs with the lock held, so it must not call back into this. Blocking: worker threads only. False when the
+    /// save failed, as SavePersistentViewsToDisk reports it.
+    static bool UpdatePersistentViews(const std::function<bool(PersistentViewsFile&)>& mutate);
     static void EnsureViewBucketBootstrapped(PersistentViewsFile& disk, const std::string& backendKey,
                                              const TrackerConfig& cfg, bool& outDirty);
     static ViewsStore ViewWorkspaceToViewsStore(const ViewWorkspaceState& ws);

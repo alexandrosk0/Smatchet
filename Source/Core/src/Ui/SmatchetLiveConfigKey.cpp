@@ -2,8 +2,11 @@
 
 #include "Ui/SmatchetLiveConfigKey.h"
 
+#include "ConfigManager.h"
+#include "ConfigSaveWorker.h"
 #include "Logger.h"
 #include "SmatchetUiSession.h"
+#include "TrackerSetupPure.h"
 
 #include <cstddef>
 #include <string>
@@ -38,7 +41,34 @@ void SyncSessionWithConfigKey(UiDrawSession& d, const std::string& jsonKey) {
         d.maxUserChanges = d.cfg.MaxUserChanges;
     } else if (jsonKey == "vcs_feed_layout") {
         d.vcsFeedLayoutIndex = d.cfg.VcsFeedLayout == "separate" ? 1 : 0;
+    } else if (jsonKey == "read_only_mode") {
+        // The command told the write guards itself. Publishing it again could undo a newer command's choice.
+        d.readOnlySeen = d.cfg.ReadOnlyMode;
+        d.readOnlySeenValid = true;
     }
+}
+
+void PublishReadOnlyChange(UiDrawSession& d) {
+    if (!d.cfgInitialized) {
+        return;
+    }
+    const bool on = d.cfg.ReadOnlyMode;
+    if (d.readOnlySeenValid && d.readOnlySeen != on) {
+        ConfigManager::PublishReadOnlyMode(on);
+    }
+    d.readOnlySeen = on;
+    d.readOnlySeenValid = true;
+}
+
+void NoteFirstConnection(UiDrawSession& d) {
+    if (ConfigManager::ReadOnlyModeChosen()) {
+        d.cfg.ReadOnlyModeFirstRun = false;
+    }
+    if (TrackerSetupPure::ApplyFirstConnection(d.cfg)) {
+        LOG_INFO("Tracker setup works: the read-only mode of the first run is off");
+        PublishReadOnlyChange(d);
+    }
+    config_save::EnqueueTrackerConfig(d.cfg);
 }
 
 } // namespace ui

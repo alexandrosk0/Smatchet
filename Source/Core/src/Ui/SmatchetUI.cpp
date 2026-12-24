@@ -25,6 +25,7 @@
 #include "SmatchetAttachmentPreviewUi.h"
 #include "SmatchetTheme.h"
 #include "SmatchetUiDensity.h"
+#include "Ui/SmatchetLiveConfigKey.h"
 #include "Ui/ActionKeysPure.h"
 #include "Ui/PaneKeysPure.h"
 #include "Ui/SmatchetScriptsKeyboard.h"
@@ -964,8 +965,7 @@ void SmatchetUI::drawViewStateAndConnectivity(AppController& app, UiDrawSession&
     // confirmed reachable. Latches true forever; never re-locks on later launches.
     if (!g_ui.cfg.BackendHasBeenReachable &&
         app.GetLastTrackerConnectivityState() == AppController::TrackerConnectivityState::AuthenticatedReachable) {
-        g_ui.cfg.BackendHasBeenReachable = true;
-        ConfigManager::Save(g_ui.cfg);
+        smatchet::ui::NoteFirstConnection(g_ui);
     }
     auto clearStaleQueuedOfflineGridBanner = []() {
         // Stale green banner: "Queued offline…" is wrong once Jira is reachable again (probe or live API).
@@ -1761,6 +1761,7 @@ void SmatchetUI::drawEndOfFramePersistence(UiDrawSession& d) {
             ImGui::SaveIniSettingsToDisk(ConfigManager::GetImGuiSettingsPath().c_str());
         }
     }
+    smatchet::ui::PublishReadOnlyChange(g_ui); // after every panel that can change it, before its save
     // Coalesced ConfigManager::Save for SmatchetPreferencesUi widget mutations.
     // Each MarkPrefsDirty call arms `prefsDirty` + a ~100 ms debounce window;
     // we drain at end-of-frame (after all panels have drawn) so the write

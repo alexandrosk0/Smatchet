@@ -9,6 +9,7 @@
 // builtin-command registration and must not leak into other modules.
 
 #include "Commands/Command.h"
+#include "ConfigManager.h"
 
 #include <nlohmann/json.hpp>
 
@@ -31,7 +32,6 @@ class IAppTicketData;
 class IAppTicketMutations;
 class IAppSync;
 class IAppFields;
-struct TrackerConfig;
 
 namespace smatchet {
 namespace cmd {
@@ -81,16 +81,34 @@ struct LiveConfig {
     const bool& Loaded;
     /// Optional. Runs on the UI thread after `Config` took the new value of the given smatchet_config.json key.
     std::function<void(const std::string&)> OnKeyApplied;
+    /// Optional, UI thread. True while `Config` holds an edit that no queued save carries yet.
+    std::function<bool()> HasUnsavedEdits;
 };
 
 /// Change one config key that the running app uses at once: in the file AND in the UI's live config. The UI writes its
 /// whole live copy on the next unrelated settings change, so a file-only write would be undone by that save.
-/// The file is written on the calling thread, before success is reported, because the write guards and the workers
-/// read it. Off the UI thread the live copy follows in a posted task that nobody waits for: a host with a hidden
-/// overlay dispatches commands while nothing drains the posts, so a wait there would never end. Until that task runs,
-/// UI saves keep the new value in the file, and a newer write of the same key cancels it.
-/// Returns false when the file could not be written; nothing changed then.
-bool WriteLiveConfigKey(const LiveConfig& live, const std::string& jsonKey, const nlohmann::json& value);
+/// Off the UI thread the file is written on the calling thread, before success is reported, because the write guards
+/// and the workers read it. On the UI thread the live copy changes at once, as for a change made in Preferences, and
+/// the config-save worker writes it, so the frame never waits for the disk (#2891): the result is then `Queued`, and a
+/// write that fails raises the UI's write-failure notice. Off the UI thread the live copy follows in a posted task that
+/// nobody waits for: a host with a hidden overlay dispatches commands while nothing drains the posts, so a wait there
+/// would never end. Until that task runs, UI saves keep the new value in the file, and a newer write of the same key
+/// cancels it. On `Failed` nothing changed.
+enum class KeyWriteResult { Failed, Written, Queued };
+KeyWriteResult WriteLiveConfigKey(const LiveConfig& live, const std::string& jsonKey, const nlohmann::json& value);
+
+/// The same for a key the UI's live config does not take over (KeyEffect::Restart and KeyEffect::FileOnly).
+KeyWriteResult WriteFileConfigKey(const LiveConfig& live, const std::string& jsonKey, const nlohmann::json& value,
+                                  ConfigManager::KeyEffect effect);
+
+/// Read the config file again and give the UI's live config the file's value of each of `liveKeys`, so that its next
+/// save keeps an edit made by hand (#3070). On the UI thread the config-save worker reads the file: the result is then
+/// `Queued`. `Failed`: the file could not be read, and nothing changed.
+enum class ReloadResult { Failed, Done, Queued };
+ReloadResult ReloadLiveConfig(const LiveConfig& live, const std::vector<std::string>& liveKeys);
+
+/// Fill the result fields every key write reports: `written`, and `queued` when the write is still to come.
+void ReportKeyWrite(nlohmann::json& out, KeyWriteResult result);
 
 } // namespace builtin_detail
 
@@ -104,7 +122,7 @@ bool WriteLiveConfigKey(const LiveConfig& live, const std::string& jsonKey, cons
 void RegisterMetaCommands(CommandRegistry& reg);
 /// `liveConfig` and `liveConfigLoaded`: see `builtin_detail::LiveConfig`.
 void RegisterAppCommands(CommandRegistry& reg, IAppMeta& app, IMainThreadPoster& poster, TrackerConfig& liveConfig,
-                         const bool& liveConfigLoaded);
+                         const bool& liveConfigLoaded, std::function<void(const std::string&)> onKeyApplied = nullptr);
 void RegisterConfigCommands(CommandRegistry& reg, const builtin_detail::LiveConfig& live);
 void RegisterPerfCommands(CommandRegistry& reg, AppController& app);
 void RegisterTicketsCommands(CommandRegistry& reg, IAppTicketData& app);

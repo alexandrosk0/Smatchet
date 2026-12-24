@@ -18,6 +18,7 @@
 #include <atomic>
 #include <cstddef>
 #include <exception>
+#include <functional>
 #include <fstream>
 #include <iterator>
 #include <mutex>
@@ -229,8 +230,16 @@ nlohmann::json SerializeWorkspace(const ViewWorkspaceState& ws) {
     return j;
 }
 
-ViewWorkspaceState MakeDefaultViewWorkspaceForBackend(const std::string& backendKey, const TrackerConfig& cfg) {
+// Held across every load-change-save of smatchet_views.json (#3076). Taken before the IO mutex, never inside it.
+std::mutex& ViewsRmwMutexRef() {
+    static std::mutex mutex;
+    return mutex;
+}
+
+// `seedQuery`: the query of the new view; empty for the backend's own default.
+ViewWorkspaceState MakeDefaultViewWorkspaceForBackend(const std::string& backendKey, const std::string& seedQuery) {
     ViewWorkspaceState ws;
+    const std::string query = seedQuery.empty() ? std::string("assignee=currentUser()") : seedQuery;
     // Every default view is built the same way: name each field once, then let
     // NormalizeViewDefinition turn that into a complete Columns list (with "id" prepended and
     // every width defaulted) and derive Fields back out of it. Building Columns by hand for
@@ -256,7 +265,7 @@ ViewWorkspaceState MakeDefaultViewWorkspaceForBackend(const std::string& backend
         ViewDefinition v;
         v.Id = "github_default_view";
         v.Name = "Default GitHub View";
-        v.Jql = cfg.JqlQuery.empty() ? std::string("assignee=currentUser()") : cfg.JqlQuery;
+        v.Jql = query;
         v.Fields = {"summary", "description", "status", "assignee", "labels", "author", "created", "updated"};
         v.Columns = MigrateLegacyColumns(v.Fields, {}, {});
         NormalizeViewDefinition(v);
@@ -268,7 +277,7 @@ ViewWorkspaceState MakeDefaultViewWorkspaceForBackend(const std::string& backend
         ViewDefinition v;
         v.Id = "linear_default_view";
         v.Name = "Default Linear View";
-        v.Jql = cfg.JqlQuery.empty() ? std::string("assignee=currentUser()") : cfg.JqlQuery;
+        v.Jql = query;
         v.Fields = {"summary",  "description", "status",  "assignee", "labels",
                     "priority", "project",     "created", "updated"};
         v.Columns = MigrateLegacyColumns(v.Fields, {}, {});
@@ -281,7 +290,7 @@ ViewWorkspaceState MakeDefaultViewWorkspaceForBackend(const std::string& backend
     ViewDefinition defaultView;
     defaultView.Id = "default_view";
     defaultView.Name = "Default View";
-    defaultView.Jql = cfg.JqlQuery.empty() ? std::string("assignee=currentUser()") : cfg.JqlQuery;
+    defaultView.Jql = query;
     defaultView.Fields = {"summary",   "assignee",    "priority", "status",
                           "issuetype", "description", "created",  "updated"};
     defaultView.Columns = MigrateLegacyColumns(defaultView.Fields, {}, {});
@@ -397,7 +406,9 @@ void NoteLayoutFileGood(const std::string& path) {
 }
 
 bool WriteLayoutFile(const std::string& path, const nlohmann::json& content) {
-    const std::string text = content.dump(4);
+    // A view name or a pane title can come from a script and hold bytes that are not UTF-8. The strict dump throws on
+    // them, which stopped every later save of the file (#3074, #3075): store U+FFFD in their place.
+    const std::string text = content.dump(4, ' ', false, nlohmann::json::error_handler_t::replace);
     std::lock_guard<std::mutex> lock(GetIoMutexRef());
     ScopedFileLock fileLock(path);
     if (!ConfigManager::AtomicWriteTextFile(path, text)) {
@@ -524,6 +535,12 @@ bool ConfigManager::SavePersistentViewsToDisk(const PersistentViewsFile& disk) {
     return smatchet::config_detail::WriteLayoutFile(viewsPath, j);
 }
 
+bool ConfigManager::UpdatePersistentViews(const std::function<bool(PersistentViewsFile&)>& mutate) {
+    std::lock_guard<std::mutex> rmwLock(ViewsRmwMutexRef());
+    PersistentViewsFile disk = LoadPersistentViewsFromDisk();
+    return !mutate(disk) || SavePersistentViewsToDisk(disk);
+}
+
 void ConfigManager::EnsureViewBucketBootstrapped(PersistentViewsFile& disk, const std::string& backendKey,
                                                  const TrackerConfig& cfg, bool& outDirty) {
     ViewWorkspaceState& ws = disk.Backends[backendKey];
@@ -534,7 +551,12 @@ void ConfigManager::EnsureViewBucketBootstrapped(PersistentViewsFile& disk, cons
         }
         return;
     }
-    ws = MakeDefaultViewWorkspaceForBackend(backendKey, cfg);
+    // `cfg.JqlQuery` is the query of the view in use, so it belongs to the tracker in use. A file with views of another
+    // tracker means this one is new to the user, and that query is not in its language (#3077).
+    const bool otherTrackerInUse =
+        std::any_of(disk.Backends.begin(), disk.Backends.end(),
+                    [&backendKey](const auto& kv) { return kv.first != backendKey && !kv.second.Views.empty(); });
+    ws = MakeDefaultViewWorkspaceForBackend(backendKey, otherTrackerInUse ? std::string() : cfg.JqlQuery);
     outDirty = true;
 }
 
@@ -563,16 +585,22 @@ ViewsStore ConfigManager::LoadViewsOrBootstrap(const TrackerConfig& cfg) {
         bool dirty = false;
         EnsureViewBucketBootstrapped(disk, key, cfg, dirty);
         if (dirty && !disk.FromUnreadableFile) {
-            SavePersistentViewsToDisk(disk);
+            // Rare: once per tracker. Done again on a fresh read, so that a save made since the read above is kept.
+            (void)UpdatePersistentViews([&](PersistentViewsFile& fresh) {
+                bool freshDirty = false;
+                EnsureViewBucketBootstrapped(fresh, key, cfg, freshDirty);
+                disk = fresh;
+                return freshDirty && !fresh.FromUnreadableFile;
+            });
         }
         return ViewWorkspaceToViewsStoreImpl(disk.Backends[key]);
     } catch (const std::exception& ex) {
         LOG_ERROR("ConfigManager: LoadViewsOrBootstrap error: %s", ex.what());
         const std::string key = NormalizeViewsBackendKey(cfg.TrackerType);
-        return ViewWorkspaceToViewsStoreImpl(MakeDefaultViewWorkspaceForBackend(key, cfg));
+        return ViewWorkspaceToViewsStoreImpl(MakeDefaultViewWorkspaceForBackend(key, cfg.JqlQuery));
     } catch (...) {
         LOG_ERROR("ConfigManager: LoadViewsOrBootstrap error (unknown)");
         const std::string key = NormalizeViewsBackendKey(cfg.TrackerType);
-        return ViewWorkspaceToViewsStoreImpl(MakeDefaultViewWorkspaceForBackend(key, cfg));
+        return ViewWorkspaceToViewsStoreImpl(MakeDefaultViewWorkspaceForBackend(key, cfg.JqlQuery));
     }
 }

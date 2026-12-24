@@ -6,6 +6,7 @@
 #include "ConfigManager_Internal.h"
 
 #include "Config/TrackerConfigSaveQueue.h"
+#include "TextMatchPure.h"
 #include "Config/TrackerConfigSaveRepair.h"
 #include "JiraBackendInstancesPure.h"
 #include "Logger.h"
@@ -269,6 +270,8 @@ TrackerConfig RepairedForSave(const TrackerConfig& configIn) {
     return repaired;
 }
 
+const char* const kReadOnlyKey = "read_only_mode";
+
 // Who decides the Lua consent fields of an image being written.
 enum class ConsentSource {
     Disk,  // whole-image saves: keep what the file holds
@@ -334,6 +337,8 @@ struct RunningValues {
     std::string Path;                // the config file they belong to
     std::map<std::string, nlohmann::json> ByKey;
     std::map<std::string, nlohmann::json> Chosen;
+    std::map<std::string, std::uint64_t> ChosenAt; // the number of each key's last choice, also after its save
+    std::uint64_t Choices = 0;
     unsigned Settling = 0; // open SettleWindows
     std::uint64_t Seq = 0; // counts SettleWindow opens and closes
 };
@@ -348,8 +353,17 @@ void UsePathLocked(RunningValues& values, const std::string& path) {
     if (values.Path != path) {
         values.ByKey.clear();
         values.Chosen.clear();
+        values.ChosenAt.clear();
         values.Path = path;
     }
+}
+
+bool IsChosenAfter(const std::string& jsonKey, std::uint64_t mark) {
+    const std::string path = ConfigManager::GetConfigPath();
+    RunningValues& values = RunningValuesRef();
+    std::lock_guard<std::mutex> lock(values.Mutex);
+    const auto it = values.ChosenAt.find(jsonKey);
+    return values.Path == path && it != values.ChosenAt.end() && it->second > mark;
 }
 
 void DropChoice(const std::string& jsonKey) {
@@ -551,6 +565,23 @@ bool TakeWritablePendingLocked(TrackerConfig& out) {
     return true;
 }
 
+// Bytes that are not UTF-8 become U+FFFD, as in the views file.
+std::string ReplaceInvalidUtf8(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (std::size_t i = 0; i < s.size();) {
+        std::size_t len = 1;
+        const char32_t cp = smatchet::textmatch::DecodeUtf8(s.data() + i, s.size() - i, len);
+        if (cp >= smatchet::textmatch::kInvalidByteBase) {
+            out += "\xEF\xBF\xBD";
+        } else {
+            out.append(s, i, len);
+        }
+        i += (std::max)(len, static_cast<std::size_t>(1));
+    }
+    return out;
+}
+
 // Whole-image tracker write. The caller must already hold GetConfigRmwMutexRef(): every entry
 // point below takes it once and then sequences its writes inside that one critical section, which
 // is what totally orders a queued snapshot against the caller's own image (#2191).
@@ -570,6 +601,13 @@ bool ImageToJsonLocked(const TrackerConfig& configIn, ConsentSource consent, nlo
     // Put back any field a capture scenario has temporarily pinned — see RepairedForSave (#2047).
     TrackerConfig config = RepairedForSave(configIn);
     smatchet::jira_backends::PrepareForPersist(config);
+    smatchet::config_detail::RestoreSavedOverrides(config);
+    if (!smatchet::textmatch::IsValidUtf8(config.JqlQuery)) {
+        // Copied from the active view, whose file takes such bytes. Here they would fail every settings save.
+        config.JqlQuery = ReplaceInvalidUtf8(config.JqlQuery);
+    }
+    // While `j` still holds the sites its secrets were saved for.
+    smatchet::config_detail::RecordSitesOfKeptSecrets(j, config);
 
     // Table-driven plain scalar fields (string / bool / int / float). One source-of-truth row
     // per field in kStringFields / kBoolFields / kIntFields / kFloatFields — see LoadScalarFields.
@@ -579,9 +617,6 @@ bool ImageToJsonLocked(const TrackerConfig& configIn, ConsentSource consent, nlo
     // carried in from disk via LoadMergedConfigJson() are dropped.
     j.erase("project_key");
     j.erase("plane_project_id");
-#if defined(SMATCHET_WITH_LUA_AUTOMATION)
-    j["show_lua_automation_window"] = config.ShowLuaAutomationWindow;
-#endif
     // Dual-key on load (`log_tracker_http_bodies` / legacy `log_jira_http_bodies`); on save only
     // the current key is written. Not table-driven for that reason.
     j["log_tracker_http_bodies"] = config.LogTrackerHttpBodies;
@@ -665,7 +700,8 @@ bool BuildTrackerConfigJsonLocked(const TrackerConfig& configIn, ConsentSource c
     if (!ImageToJsonLocked(configIn, consent, j)) {
         return false;
     }
-    if (consent == ConsentSource::Disk) { // an Update image was read from the file, so it has the new values
+    // An Update image was read from the file, so it has the new values; its retry too.
+    if (consent == ConsentSource::Disk && !configIn.FromFileUpdate) {
         KeepPendingKeysLocked(j, settled);
     }
     return true;
@@ -688,6 +724,9 @@ bool WriteTrackerConfigLocked(const TrackerConfig& configIn, ConsentSource conse
     // Load could re-populate the cache from the pre-save file and leave that stale entry marked
     // valid after the new file landed, so every later Load returned old data.
     ConfigManager::InvalidateCache();
+    if (ok) {
+        smatchet::config_detail::ForgetPublishedReadOnlyIfSaved(j); // after the line above: `Load` has it from the file
+    }
     return ok;
 }
 
@@ -730,7 +769,8 @@ void ConfigManager::Save(const TrackerConfig& configIn) {
         throw;
     }
     if (!ok && !configIn.FromUnreadableFile) {
-        smatchet::config_save_queue::RequeueFailed(configIn, /*newChange=*/true);
+        // Repaired now: the owner of a pinned field may be gone by the time of the retry (#3078).
+        smatchet::config_save_queue::RequeueFailed(RepairedForSave(configIn), /*newChange=*/true);
     } else if (!ok && pendingFailed) {
         // `configIn` holds defaults and is never written (#2646), so it supersedes nothing: keep the snapshot.
         smatchet::config_save_queue::RequeueFailed(failedPending, /*newChange=*/false);
@@ -811,6 +851,7 @@ namespace {
 // wrote the queued snapshot in this critical section, and one queued since is newer than its own write.
 bool UpdateConfigJsonLocked(const std::function<void(nlohmann::json&)>& mutate, bool takePending = true) {
     bool ok = false;
+    nlohmann::json j;
     // A queued snapshot and this call's keys go to disk as ONE image, snapshot first then
     // `mutate`, the same result as draining then writing. Never two writes: if the snapshot's
     // write failed and were handed back while this call's write landed, its retry (a whole
@@ -820,7 +861,6 @@ bool UpdateConfigJsonLocked(const std::function<void(nlohmann::json&)>& mutate, 
     Settled settled;
     std::unique_ptr<SettleWindow> window;
     try {
-        nlohmann::json j;
         const bool haveBase = hasPending ? BuildTrackerConfigJsonLocked(pending, ConsentSource::Disk, settled, j)
                                          : smatchet::config_detail::LoadConfigWriteBase(j);
         if (haveBase) {
@@ -857,6 +897,9 @@ bool UpdateConfigJsonLocked(const std::function<void(nlohmann::json&)>& mutate, 
         smatchet::config_save_queue::RequeueFailed(pending, /*newChange=*/false);
     }
     ConfigManager::InvalidateCache();
+    if (ok && hasPending) {
+        smatchet::config_detail::ForgetPublishedReadOnlyIfSaved(j); // the live config's own value landed
+    }
     return ok;
 }
 
@@ -868,9 +911,12 @@ bool ConfigManager::UpdateConfigJson(const std::function<void(nlohmann::json&)>&
 }
 
 bool ConfigManager::SetConfigKey(const std::string& jsonKey, const nlohmann::json& value, KeyEffect effect,
-                                 KeyWrite* outWrite) {
+                                 KeyWrite* outWrite, const std::uint64_t* choiceMark) {
     static std::uint64_t lastNumber = 0; // guarded by the write lock, so numbers follow the order of the file writes
     std::lock_guard<std::mutex> rmwLock(GetConfigRmwMutexRef());
+    if (jsonKey == kReadOnlyKey) {
+        smatchet::config_detail::NoteReadOnlyChosen(); // before the write: the first connection may come meanwhile
+    }
     // A queued snapshot is a copy of the live config newer than the file. Write it first, so the value read below is
     // the one the live config holds.
     TrackerConfig failedPending;
@@ -905,6 +951,11 @@ bool ConfigManager::SetConfigKey(const std::string& jsonKey, const nlohmann::jso
             stale = choice->second;
         }
     }
+    if (choiceMark != nullptr && IsChosenAfter(jsonKey, *choiceMark)) {
+        LOG_INFO("ConfigManager: '%s' was changed in Preferences after the command, so the command's value is not used",
+                 jsonKey.c_str());
+        return true;
+    }
     // Before the write, so no `Load` in between takes the new value. `Load` keeps the saved value until the choice's
     // own save lands (CommitSettledLocked), as it would without this command.
     std::unique_ptr<RunningValueForWrite> running;
@@ -917,6 +968,9 @@ bool ConfigManager::SetConfigKey(const std::string& jsonKey, const nlohmann::jso
             [&](nlohmann::json& j) {
                 smatchet::config_detail::RecordSecretSiteBeforeChange(j, jsonKey);
                 j[jsonKey] = value;
+                if (jsonKey == kReadOnlyKey) {
+                    j["read_only_mode_first_run"] = false; // the user's own choice from now on (#2952)
+                }
             },
             /*takePending=*/false)) {
         return false;
@@ -924,7 +978,14 @@ bool ConfigManager::SetConfigKey(const std::string& jsonKey, const nlohmann::jso
     if (running) {
         running->Keep();
     }
-    DropChoice(jsonKey); // this write is newer than a Preferences choice still waiting for its save
+    if (jsonKey == kReadOnlyKey) {
+        smatchet::config_detail::ForgetPublishedReadOnly(); // this choice is newer
+    }
+    // This write is newer than a Preferences choice still waiting for its save, but not than one made after the command
+    // was queued: that one's save finds another value than `stale` and wins.
+    if (choiceMark == nullptr || !IsChosenAfter(jsonKey, *choiceMark)) {
+        DropChoice(jsonKey);
+    }
     const std::uint64_t number = ++lastNumber;
     // A file-only key is kept even when the value matches the old one: the live config's copy (the active view's query)
     // may differ, and a whole save would write that. A restart key written to the value the process runs is done, but
@@ -972,11 +1033,20 @@ SavedImageCache& SavedImageCacheRef() {
 
 } // namespace
 
+namespace {
+
+bool CacheBehindFile() {
+    std::lock_guard<std::mutex> lock(smatchet::config_detail::GetCacheMutexRef());
+    return smatchet::config_detail::GetCacheBehindFileRef();
+}
+
+} // namespace
+
 TrackerConfig ConfigManager::LoadSaved() {
     // `config.get` runs on the UI thread, so this reads the file only when a write has changed it since the last read,
     // as `Load` does, and never under the write lock. With nothing held back, `Load` gives the file's values; a cold
     // `Load` that migrates a legacy secret is the one case that still takes the write lock, once.
-    if (!smatchet::config_detail::HasRunningValues()) {
+    if (!smatchet::config_detail::HasRunningValues() && !CacheBehindFile()) {
         return Load();
     }
     SavedImageCache& cache = SavedImageCacheRef();
@@ -986,7 +1056,9 @@ TrackerConfig ConfigManager::LoadSaved() {
         generation = smatchet::config_detail::GetConfigCacheGenerationRef();
         std::lock_guard<std::mutex> cacheLock(cache.Mutex);
         if (cache.Valid && cache.Generation == generation) {
-            return cache.Config;
+            TrackerConfig kept = cache.Config;
+            smatchet::config_detail::ApplyPublishedReadOnly(kept); // its save is on the way
+            return kept;
         }
     }
     TrackerConfig saved = smatchet::config_detail::LoadTrackerConfigForUpdate();
@@ -999,7 +1071,14 @@ TrackerConfig ConfigManager::LoadSaved() {
         cache.Valid = true;
         cache.Config = saved;
     }
+    smatchet::config_detail::ApplyPublishedReadOnly(saved);
     return saved;
+}
+
+std::uint64_t ConfigManager::ChoiceMark() {
+    RunningValues& values = RunningValuesRef();
+    std::lock_guard<std::mutex> lock(values.Mutex);
+    return values.Choices;
 }
 
 void ConfigManager::ChooseConfigKeys(const TrackerConfig& live, const std::vector<std::string>& jsonKeys) {
@@ -1008,8 +1087,10 @@ void ConfigManager::ChooseConfigKeys(const TrackerConfig& live, const std::vecto
     }
     TrackerConfig persisted = RepairedForSave(live); // the values a save of `live` writes, sanitized as it does
     smatchet::jira_backends::PrepareForPersist(persisted);
+    smatchet::config_detail::RestoreSavedOverrides(persisted);
     nlohmann::json saved = nlohmann::json::object();
     smatchet::config_detail::SaveScalarFields(saved, persisted);
+    saved["log_tracker_http_bodies"] = persisted.LogTrackerHttpBodies; // in no field table, see ImageToJsonLocked
     RunningValues& values = RunningValuesRef();
     const std::string path = GetConfigPath();
     {
@@ -1022,9 +1103,22 @@ void ConfigManager::ChooseConfigKeys(const TrackerConfig& live, const std::vecto
                 continue;
             }
             values.Chosen[key] = *it;
+            values.ChosenAt[key] = ++values.Choices;
         }
     }
 }
+
+namespace {
+
+void CopyWrittenKey(const ConfigManager::KeyWrite& write, TrackerConfig& to) {
+    ConfigManager::CopyConfigKey(write.JsonKey, write.Image, to);
+    if (write.JsonKey == kReadOnlyKey) {
+        to.ReadOnlyModeFirstRun = write.Image.ReadOnlyModeFirstRun;
+    }
+    smatchet::config_detail::NoteKeySaved(write.JsonKey, write.Image, to);
+}
+
+} // namespace
 
 ConfigManager::KeyApply ConfigManager::ApplyKeyWrite(const KeyWrite& write, TrackerConfig* live) {
     // One critical section for the live copy, the queued snapshot and the table: a key written in between would
@@ -1039,11 +1133,103 @@ ConfigManager::KeyApply ConfigManager::ApplyKeyWrite(const KeyWrite& write, Trac
     if (it == keys.end() || it->second.number != write.Number) {
         return KeyApply::Superseded;
     }
+    if (live != nullptr && ChosenValues().count(write.JsonKey) != 0) {
+        return KeyApply::Superseded; // chosen since; the save that carries the choice settles the entry
+    }
     keys.erase(it);
     if (live != nullptr) {
-        CopyConfigKey(write.JsonKey, write.Image, *live);
-        smatchet::config_save_queue::PatchPending(
-            [&write](TrackerConfig& queued) { CopyConfigKey(write.JsonKey, write.Image, queued); });
+        CopyWrittenKey(write, *live);
+        smatchet::config_save_queue::PatchPending([&write](TrackerConfig& queued) { CopyWrittenKey(write, queued); });
+    }
+    return KeyApply::Applied;
+}
+
+bool ConfigManager::ReadForReload(ReloadImage& out) {
+    {
+        // What the user changed a moment ago is newer than the file. When it cannot be written, adopting the file's
+        // values would undo it.
+        std::lock_guard<std::mutex> rmwLock(GetConfigRmwMutexRef());
+        TrackerConfig failedPending;
+        if (DrainPendingTrackerLocked(failedPending)) {
+            smatchet::config_save_queue::RequeueFailed(failedPending, /*newChange=*/false);
+            return false;
+        }
+    }
+    {
+        // The cached image stays: a tracker call must not reach a hand-edited site, or send a hand-edited token to the
+        // old one, while the window still shows the old settings. LoadSaved reads the file again.
+        std::lock_guard<std::mutex> lock(smatchet::config_detail::GetCacheMutexRef());
+        out.Generation = ++smatchet::config_detail::GetConfigCacheGenerationRef();
+        smatchet::config_detail::GetCacheBehindFileRef() = smatchet::config_detail::GetHasCachedConfigRef();
+    }
+    out.Saved = smatchet::config_detail::LoadTrackerConfigForUpdate();
+    if (out.Saved.FromUnreadableFile) {
+        return false;
+    }
+    // A file with a typing error loads as defaults; those must not replace the running settings.
+    return smatchet::config_detail::ReadConfigFile(GetConfigPath()).State !=
+           smatchet::config_detail::ConfigFileState::Damaged;
+}
+
+namespace {
+
+// Copies the file's value of each key. Read-only mode is only ever turned on here: turning it off needs the
+// confirmation config.set asks for. True when `to` keeps a read-only mode the file does not have.
+bool AdoptKeys(const TrackerConfig& saved, const std::vector<std::string>& jsonKeys, TrackerConfig& to,
+               std::vector<std::string>* outChanged) {
+    bool keptReadOnly = false;
+    for (const std::string& key : jsonKeys) {
+        if (key == kReadOnlyKey) {
+            if (to.ReadOnlyMode && !saved.ReadOnlyMode) {
+                keptReadOnly = true;
+                continue;
+            }
+            to.ReadOnlyModeFirstRun = to.ReadOnlyModeFirstRun && saved.ReadOnlyModeFirstRun;
+        }
+        smatchet::config_detail::NoteKeySaved(key, saved, to);
+        if (ConfigManager::CopyConfigKey(key, saved, to) && outChanged != nullptr) {
+            outChanged->push_back(key);
+        }
+    }
+    return keptReadOnly;
+}
+
+} // namespace
+
+ConfigManager::KeyApply ConfigManager::AdoptSavedKeys(const ReloadImage& image,
+                                                      const std::vector<std::string>& jsonKeys, TrackerConfig* live,
+                                                      std::vector<std::string>& outChanged) {
+    std::unique_lock<std::mutex> rmwLock(GetConfigRmwMutexRef(), std::try_to_lock);
+    if (!rmwLock.owns_lock()) {
+        return KeyApply::Busy;
+    }
+    bool queued = false;
+    smatchet::config_save_queue::PatchPending([&queued](TrackerConfig&) { queued = true; });
+    if (queued) {
+        return KeyApply::Superseded;
+    }
+    bool keptReadOnly = false;
+    {
+        std::lock_guard<std::mutex> lock(smatchet::config_detail::GetCacheMutexRef());
+        if (smatchet::config_detail::GetConfigCacheGenerationRef() != image.Generation) {
+            return KeyApply::Superseded;
+        }
+        if (smatchet::config_detail::GetHasCachedConfigRef() &&
+            !smatchet::config_detail::GetCachedConfigRef().FromUnreadableFile) {
+            keptReadOnly = AdoptKeys(image.Saved, jsonKeys, smatchet::config_detail::GetCachedConfigRef(), nullptr);
+        }
+    }
+    const bool wasReadOnly = live != nullptr && live->ReadOnlyMode;
+    if (live != nullptr) {
+        keptReadOnly = AdoptKeys(image.Saved, jsonKeys, *live, &outChanged) || keptReadOnly;
+    }
+    if (keptReadOnly) {
+        LOG_WARN("config.reload: the file turns read-only mode off, which a reload does not do. Use config.set "
+                 "readOnlyMode off.");
+    }
+    if (keptReadOnly || (live != nullptr && live->ReadOnlyMode && !wasReadOnly)) {
+        // Over an older unsaved "off" as well. Keeping the mode on is not the user's choice of it (#2952).
+        smatchet::config_detail::PublishReadOnly(true, /*chosen=*/!keptReadOnly);
     }
     return KeyApply::Applied;
 }
@@ -1125,11 +1311,14 @@ TrackerConfig ConfigManager::Update(const std::function<void(TrackerConfig&)>& m
         mutate(failedPending);
         CopyLuaConsentFields(consentToKeep, failedPending);
         smatchet::config_save_queue::RequeueFailed(failedPending, /*newChange=*/true);
+        failedPending.FromFileUpdate = false; // the caller's copy is an ordinary image
         return failedPending; // the image the config converges to, not the disk image that lacks the snapshot
     }
     if (!ok && !cfg.FromUnreadableFile) { // such an image holds defaults: never retry it over the user's file (#2646)
         // Nothing was queued and this write failed: hand the mutated image to the worker to retry.
-        smatchet::config_save_queue::RequeueFailed(cfg, /*newChange=*/true);
+        TrackerConfig retry = RepairedForSave(cfg);
+        retry.FromFileUpdate = true;
+        smatchet::config_save_queue::RequeueFailed(retry, /*newChange=*/true);
     }
     return cfg;
 }

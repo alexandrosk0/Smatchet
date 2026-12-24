@@ -235,6 +235,8 @@ set(_fuzz_jira_closure
     "${_fuzz_core}/src/AdfToMarkdown.cpp"
     "${_fuzz_core}/src/Config/ConfigManager.cpp"
     "${_fuzz_core}/src/Config/ConfigManager_Save.cpp"
+    "${_fuzz_core}/src/Config/ConfigManager_Overrides.cpp"
+    "${_fuzz_core}/src/Tracker/TrackerInputNormalisePure.cpp"
     "${_fuzz_core}/src/Config/ConfigManager_Load.cpp"
     "${_fuzz_core}/src/Config/ConfigManager_Secrets.cpp"
     "${_fuzz_core}/src/Config/ConfigManager_PathUtils.cpp"

@@ -9,6 +9,7 @@
 #include "UiThreadAffinity.h"
 #include "NewIssueInheritDefaults.h"
 #include "SmatchetDefaults.h"
+#include "StringUtil.h"
 #include "TextMatchPure.h"
 #include "JiraBackendInstancesPure.h"
 
@@ -1095,8 +1096,10 @@ static void RouteTrackerEnvCredentials(TrackerConfig& cfg) {
                    [](char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; });
 
     // SMATCHET_TRACKER_TOKEN — tracker API credential (Jira ApiToken / Plane ApiKey / GitHub PAT / Linear key).
-    if (const char* envToken = std::getenv("SMATCHET_TRACKER_TOKEN")) {
-        if (envToken[0] != '\0') {
+    // Trimmed as Preferences trims them: `set NAME=value ` in a Windows shell keeps the trailing space.
+    if (const char* rawToken = std::getenv("SMATCHET_TRACKER_TOKEN")) {
+        const std::string envToken = TrimCopyAsciiWhitespace(rawToken);
+        if (!envToken.empty()) {
             if (trackerTypeLower == "plane") {
                 cfg.PlaneApiKey = envToken;
             } else if (trackerTypeLower == "github") {
@@ -1111,8 +1114,9 @@ static void RouteTrackerEnvCredentials(TrackerConfig& cfg) {
 
     // SMATCHET_TRACKER_BASE_URL — tracker origin URL (Jira→Domain / Plane→PlaneUrl / GitHub→GitHubBaseUrl /
     // Linear→LinearBaseUrl).
-    if (const char* envBase = std::getenv("SMATCHET_TRACKER_BASE_URL")) {
-        if (envBase[0] != '\0') {
+    if (const char* rawBase = std::getenv("SMATCHET_TRACKER_BASE_URL")) {
+        const std::string envBase = TrimCopyAsciiWhitespace(rawBase);
+        if (!envBase.empty()) {
             if (trackerTypeLower == "plane") {
                 cfg.PlaneUrl = envBase;
             } else if (trackerTypeLower == "github") {
@@ -1353,7 +1357,7 @@ namespace {
 // config file write; a read that finds one open waits for it to close. `skipRunningValues` (a read for a write, or of
 // the file alone): nothing is laid over the file, so there is nothing to pair.
 nlohmann::json ReadWithRunningValues(bool skipRunningValues, bool& hasSetupConfig, bool& hasRunningValues,
-                                     bool& unreadable) {
+                                     bool& unreadable, bool& damaged) {
     // A window still open after this is a stuck writer: read as things stand rather than stall the caller.
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     for (;;) {
@@ -1363,6 +1367,7 @@ nlohmann::json ReadWithRunningValues(bool skipRunningValues, bool& hasSetupConfi
         const smatchet::config_detail::ConfigFileRead user =
             smatchet::config_detail::ReadConfigFile(ConfigManager::GetConfigPath());
         unreadable = user.State == smatchet::config_detail::ConfigFileState::Unreadable;
+        damaged = user.State == smatchet::config_detail::ConfigFileState::Damaged;
         hasSetupConfig = !user.Json.empty();
         nlohmann::json j = smatchet::config_detail::MergeOverDefaultSettings(user.Json);
         std::uint64_t after = before;
@@ -1396,7 +1401,8 @@ void LoadFieldGroups(const nlohmann::json& j, TrackerConfig& cfg, SecretMigratio
     };
     loadGroup("scalar fields", [&] { LoadScalarFields(j, cfg); });
     loadGroup("secret fields", [&] { LoadSecretFields(j, cfg, migrate); });
-    // A group of its own: it must run even when the one above stopped half way.
+    // Groups of their own: they must run even when the one above stopped half way.
+    loadGroup("undecrypted secrets", [&] { smatchet::config_detail::NoteUndecryptedSecrets(j, cfg); });
     loadGroup("secret sites", [&] { smatchet::config_detail::WithholdSecretsOfOtherSites(j, cfg); });
     loadGroup("enum and clamped fields", [&] { LoadEnumAndClampedFields(j, cfg); });
 #if defined(SMATCHET_WITH_WHISPER)
@@ -1439,12 +1445,15 @@ void KeepLoadedImage(const TrackerConfig& cfg, std::uint64_t readGeneration) {
 }
 
 // What a profile with no user settings starts with, unless the default-settings layer says otherwise.
-void ApplyNoSetupDefaults(const nlohmann::json& j, bool hasSetupConfig, bool unreadable, TrackerConfig& cfg) {
+void ApplyNoSetupDefaults(const nlohmann::json& j, bool hasSetupConfig, bool unreadable, bool damaged,
+                          TrackerConfig& cfg) {
     if (hasSetupConfig) {
         return;
     }
     if (!j.contains("read_only_mode")) {
         cfg.ReadOnlyMode = true;
+        // Not when the file may have held a read-only mode the user chose: the first connection must not end that.
+        cfg.ReadOnlyModeFirstRun = !unreadable && !damaged;
     }
     if (unreadable) {
         // Not a first run: the startup notice explains it (#2646). Nor an old layout: the version is unknown and cannot
@@ -1481,7 +1490,8 @@ TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, bool forWriteLock
     bool hasSetupConfig = false;
     bool hasRunningValues = false;
     bool unreadable = false;
-    nlohmann::json j = ReadWithRunningValues(forWriteLock, hasSetupConfig, hasRunningValues, unreadable);
+    bool damaged = false;
+    nlohmann::json j = ReadWithRunningValues(forWriteLock, hasSetupConfig, hasRunningValues, unreadable, damaged);
     TrackerConfig cfg;
     cfg.FromUnreadableFile = unreadable;
     cfg.DbPath = SmatchetDefaults::kDefaultDbPath;
@@ -1500,7 +1510,7 @@ TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, bool forWriteLock
     // as the first instance and drop that site from jira_backends.
     smatchet::jira_backends::AdoptLoadedExtras(cfg);
 
-    ApplyNoSetupDefaults(j, hasSetupConfig, unreadable, cfg);
+    ApplyNoSetupDefaults(j, hasSetupConfig, unreadable, damaged, cfg);
 
     // AgentsMdGlobalPath default-at-Load (vs default-at-construct): blank in-memory state means
     // "user has not picked a path"; only here do we know the platform shared dir. Resolving at
@@ -1526,9 +1536,8 @@ TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, bool forWriteLock
     //   They are meant to take effect this process only. Re-saving AFTER overrides would write override values
     //   back to disk and pollute the next launch when the env/CLI is no longer set.
     // - Consequence: for the rest of this Load, in-memory cfg (and the cache filled at the bottom) hold
-    //   override-applied values while disk holds pre-override values. That divergence is intentional and matches
-    //   pre-split behavior. The standing limitation that any subsequent re-save with this cfg would write
-    //   override values to disk is a pre-existing concern outside the scope of this migration.
+    //   override-applied values while disk holds pre-override values. RecordOverrides keeps the latter, and a save of
+    //   this cfg writes them.
     // With running values in `j` it is not the file's content: the migration waits for the next start.
     if (migrate.Any() && !forWriteLock && !hasRunningValues && !RunLegacySecretMigration(cfg, j, migrate)) {
         // The file now holds a newer image (a queued snapshot, or another writer's): caching this one
@@ -1538,8 +1547,10 @@ TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, bool forWriteLock
 #endif
 
     // Env-var + CLI overrides (applied post-disk-read), then the final post-override clamps.
+    smatchet::config_detail::OverridableSettings saved = smatchet::config_detail::CaptureOverridable(cfg);
     ApplyOverridesAndClamps(cli, cfg);
     smatchet::config_detail::SettleWithheldSecrets(j, cfg, /*log=*/!forWriteLock);
+    smatchet::config_detail::RecordOverrides(std::move(saved), cfg);
     // Publish the tunable caps / timeouts so call sites without a config handle (pure helpers,
     // worker threads) read the same values via smatchet::limits::Get().
     smatchet::limits::Set(cfg.Limits);
@@ -1559,7 +1570,31 @@ TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, bool forWriteLock
 
 } // namespace
 
-TrackerConfig ConfigManager::Load(const CliOverrides& cli) { return LoadImpl(cli, /*forWriteLock=*/false); }
+TrackerConfig ConfigManager::Load(const CliOverrides& cli) {
+    using smatchet::config_detail::HasPublishedReadOnly;
+    bool published = HasPublishedReadOnly();
+    TrackerConfig cfg = LoadImpl(cli, /*forWriteLock=*/false);
+    // A published mode that ended during the read is in the file now, but this image may be older: read again.
+    for (int attempt = 0; published && !HasPublishedReadOnly() && attempt < 3; ++attempt) {
+        cfg = LoadImpl(cli, /*forWriteLock=*/false);
+        published = HasPublishedReadOnly();
+    }
+    smatchet::config_detail::ApplyPublishedReadOnly(cfg);
+    return cfg;
+}
+
+void ConfigManager::SetLiveConfigKey(const std::string& jsonKey, const nlohmann::json& value, TrackerConfig& live) {
+    nlohmann::json one = nlohmann::json::object();
+    one[jsonKey] = value;
+    TrackerConfig parsed = live;
+    SecretMigrationFlags unused;
+    LoadFieldGroups(one, parsed, unused); // the clamps and spellings a load applies
+    CopyConfigKey(jsonKey, parsed, live);
+    if (jsonKey == "read_only_mode") {
+        live.ReadOnlyModeFirstRun = false; // the user's own choice from now on (#2952)
+    }
+    smatchet::config_detail::NoteKeyChosen(jsonKey, live);
+}
 
 namespace smatchet {
 namespace config_detail {

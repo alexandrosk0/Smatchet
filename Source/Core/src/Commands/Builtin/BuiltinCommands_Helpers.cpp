@@ -5,11 +5,15 @@
 
 #include "Commands/IMainThreadPoster.h"
 #include "ConfigManager.h"
+#include "ConfigSaveWorker.h"
+#include "Logger.h"
 #include "StringUtil.h"
 
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <cstdint>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -189,11 +193,14 @@ void ApplyLiveKeyWrite(const LiveConfig& live, const ConfigManager::KeyWrite& wr
     }
 }
 
-} // namespace
-
-bool WriteLiveConfigKey(const LiveConfig& live, const std::string& jsonKey, const nlohmann::json& value) {
+// The part of a key write that needs the disk, on any thread. False when the file could not be written.
+bool WriteKeyNow(const LiveConfig& live, const std::string& jsonKey, const nlohmann::json& value,
+                 ConfigManager::KeyEffect effect, const std::uint64_t* choiceMark = nullptr) {
+    if (effect != ConfigManager::KeyEffect::Live) {
+        return ConfigManager::SetConfigKey(jsonKey, value, effect, nullptr, choiceMark);
+    }
     ConfigManager::KeyWrite write;
-    if (!ConfigManager::SetConfigKey(jsonKey, value, ConfigManager::KeyEffect::Live, &write)) {
+    if (!ConfigManager::SetConfigKey(jsonKey, value, effect, &write, choiceMark)) {
         return false;
     }
     if (live.Poster.IsOnUiThread()) {
@@ -202,6 +209,121 @@ bool WriteLiveConfigKey(const LiveConfig& live, const std::string& jsonKey, cons
         live.Poster.PostCompletionToMainThread([live, write]() { ApplyLiveKeyWrite(live, write); });
     }
     return true;
+}
+
+KeyWriteResult WriteKey(const LiveConfig& live, const std::string& jsonKey, const nlohmann::json& value,
+                        ConfigManager::KeyEffect effect) {
+    // Without a frame loop there is no frame to hold up, and the process exits right after the command.
+    if (!live.Poster.IsOnUiThread() || !live.Poster.HasFrameLoop() || !config_save::IsRunning()) {
+        return WriteKeyNow(live, jsonKey, value, effect) ? KeyWriteResult::Written : KeyWriteResult::Failed;
+    }
+    if (effect == ConfigManager::KeyEffect::Live && live.Loaded) {
+        // As if the user had set it in Preferences, so it takes its place among their own changes: a later one wins,
+        // and a save that fails is retried and reported like any other.
+        ConfigManager::SetLiveConfigKey(jsonKey, value, live.Config);
+        ConfigManager::ChooseConfigKeys(live.Config, {jsonKey});
+        if (jsonKey == "read_only_mode") {
+            ConfigManager::PublishReadOnlyMode(live.Config.ReadOnlyMode); // the write guards read the saved value
+        }
+        if (live.OnKeyApplied) {
+            live.OnKeyApplied(jsonKey);
+        }
+        config_save::EnqueueTrackerConfig(live.Config);
+        return KeyWriteResult::Queued;
+    }
+    const auto written = std::make_shared<bool>(false);     // read below only when the task ran on this thread
+    const std::uint64_t mark = ConfigManager::ChoiceMark(); // what the user chooses before the task runs is newer
+    const bool queued = config_save::RunTask([live, jsonKey, value, effect, written, mark]() {
+        *written = WriteKeyNow(live, jsonKey, value, effect, &mark);
+    });
+    if (queued) {
+        return KeyWriteResult::Queued;
+    }
+    return *written ? KeyWriteResult::Written : KeyWriteResult::Failed;
+}
+
+constexpr int kMaxReloadReads = 10; // a settings change during each of them: give up rather than read for ever
+
+ReloadResult StartReload(const LiveConfig& live, const std::vector<std::string>& liveKeys, int reads);
+
+// UI thread; a busy config lock is retried in the next frame, as in ApplyLiveKeyWrite.
+void ApplyReload(const LiveConfig& live, const std::shared_ptr<const ConfigManager::ReloadImage>& image,
+                 const std::vector<std::string>& liveKeys, int reads) {
+    const auto nextFrame = [&]() {
+        live.Poster.PostCompletionToMainThread(
+            [live, image, liveKeys, reads]() { ApplyReload(live, image, liveKeys, reads); });
+    };
+    if (live.HasUnsavedEdits && live.HasUnsavedEdits()) {
+        nextFrame(); // they are newer than the file; their save makes this image old, and it is read again below
+        return;
+    }
+    std::vector<std::string> changed;
+    const ConfigManager::KeyApply result =
+        ConfigManager::AdoptSavedKeys(*image, liveKeys, live.Loaded ? &live.Config : nullptr, changed);
+    if (result == ConfigManager::KeyApply::Busy) {
+        nextFrame();
+        return;
+    }
+    if (result == ConfigManager::KeyApply::Superseded) {
+        if (reads >= kMaxReloadReads) {
+            LOG_WARN("config.reload: the settings keep changing; the running settings stay as they are");
+        } else {
+            StartReload(live, liveKeys, reads + 1);
+        }
+        return;
+    }
+    if (live.OnKeyApplied) {
+        for (const std::string& jsonKey : changed) {
+            live.OnKeyApplied(jsonKey);
+        }
+    }
+}
+
+// Reads the file and hands it to the UI thread. False when it could not be read.
+bool ReadAndApply(const LiveConfig& live, const std::vector<std::string>& liveKeys, int reads) {
+    const auto image = std::make_shared<ConfigManager::ReloadImage>();
+    if (!ConfigManager::ReadForReload(*image)) {
+        LOG_WARN("config.reload: the settings file could not be read, or a change made in the app could not be saved "
+                 "first; the running settings stay as they are");
+        return false;
+    }
+    if (live.Poster.IsOnUiThread()) {
+        ApplyReload(live, image, liveKeys, reads);
+    } else {
+        live.Poster.PostCompletionToMainThread(
+            [live, image, liveKeys, reads]() { ApplyReload(live, image, liveKeys, reads); });
+    }
+    return true;
+}
+
+ReloadResult StartReload(const LiveConfig& live, const std::vector<std::string>& liveKeys, int reads) {
+    if (live.Poster.IsOnUiThread() && live.Poster.HasFrameLoop() && config_save::IsRunning() &&
+        config_save::RunTask([live, liveKeys, reads]() { ReadAndApply(live, liveKeys, reads); })) {
+        return ReloadResult::Queued;
+    }
+    return ReadAndApply(live, liveKeys, reads) ? ReloadResult::Done : ReloadResult::Failed;
+}
+
+} // namespace
+
+KeyWriteResult WriteLiveConfigKey(const LiveConfig& live, const std::string& jsonKey, const nlohmann::json& value) {
+    return WriteKey(live, jsonKey, value, ConfigManager::KeyEffect::Live);
+}
+
+KeyWriteResult WriteFileConfigKey(const LiveConfig& live, const std::string& jsonKey, const nlohmann::json& value,
+                                  ConfigManager::KeyEffect effect) {
+    return WriteKey(live, jsonKey, value, effect);
+}
+
+ReloadResult ReloadLiveConfig(const LiveConfig& live, const std::vector<std::string>& liveKeys) {
+    return StartReload(live, liveKeys, 1);
+}
+
+void ReportKeyWrite(nlohmann::json& out, KeyWriteResult result) {
+    out["written"] = result == KeyWriteResult::Written;
+    if (result == KeyWriteResult::Queued) {
+        out["queued"] = true;
+    }
 }
 
 } // namespace builtin_detail

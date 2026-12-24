@@ -13,6 +13,7 @@
 #include "Diagnostics/AboutInfo.h"
 
 #include <cstddef>
+#include <functional>
 #include <string>
 #include <utility>
 
@@ -89,7 +90,7 @@ void AddAboutFields(nlohmann::json& out, IAppMeta& app) {
 }
 
 CommandResult SetReadOnlyMode(const builtin_detail::LiveConfig& live, bool on) {
-    if (!builtin_detail::WriteLiveConfigKey(live, "read_only_mode", on)) {
+    if (builtin_detail::WriteLiveConfigKey(live, "read_only_mode", on) == builtin_detail::KeyWriteResult::Failed) {
         return CommandResult::Failure(ErrorCode::HandlerError,
                                       "app.set_readonly: the settings file could not be written (see the log)");
     }
@@ -99,8 +100,8 @@ CommandResult SetReadOnlyMode(const builtin_detail::LiveConfig& live, bool on) {
 } // namespace
 
 void RegisterAppCommands(CommandRegistry& reg, IAppMeta& app, IMainThreadPoster& poster, TrackerConfig& liveConfig,
-                         const bool& liveConfigLoaded) {
-    const builtin_detail::LiveConfig live{poster, liveConfig, liveConfigLoaded, nullptr};
+                         const bool& liveConfigLoaded, std::function<void(const std::string&)> onKeyApplied) {
+    const builtin_detail::LiveConfig live{poster, liveConfig, liveConfigLoaded, std::move(onKeyApplied), nullptr};
     {
         Command c = MakeCommand("app.version", "Application version + build metadata.",
                                 [&app](const nlohmann::json&, const CommandContext&) {

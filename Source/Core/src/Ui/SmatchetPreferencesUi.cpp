@@ -607,6 +607,7 @@ int DrawTrackerBackendSelection(UiDrawSession& d) {
 
     if (d.prefsFilter.ShowSetting("tracker.backend.read_only")) {
         if (ImGui::Checkbox("Read-only mode", &d.cfg.ReadOnlyMode)) {
+            d.cfg.ReadOnlyModeFirstRun = false; // the user's own choice from now on
             MarkPrefsDirty(d);
             d.prefsReadOnlyToggled = true;
         }

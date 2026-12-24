@@ -933,9 +933,10 @@ void SmatchetToolbarUi::DrawEditorFooter(AppController& app, EditorCtx& ctx, Tra
             const std::string trackerKey = editTrackerKey_;
             const std::vector<ToolbarButton> trackerAppend = trackerEditBuf_;
             app.LaunchBackgroundTask([&app, this, trackerKey, trackerAppend]() {
-                PersistentViewsFile disk = ConfigManager::LoadPersistentViewsFromDisk();
-                disk.Backends[trackerKey].ToolbarAppend = trackerAppend;
-                ConfigManager::SavePersistentViewsToDisk(disk);
+                (void)ConfigManager::UpdatePersistentViews([&](PersistentViewsFile& file) {
+                    file.Backends[trackerKey].ToolbarAppend = trackerAppend;
+                    return true; // a failure raises the write-failure notice
+                });
                 app.PostToMainThread([this]() { trackerAppendCacheLoaded_ = false; });
             });
         } else {

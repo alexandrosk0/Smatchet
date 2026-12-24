@@ -12,6 +12,9 @@ namespace jira_backends {
 /// Host used for equality / cache keys: scheme, path, port, and case stripped.
 std::string NormalizeJiraHost(const std::string& domain);
 
+/// The key in `TrackerConfig::UndecryptedSecrets` of the token of the extra site `domain`.
+std::string UndecryptedTokenKey(const std::string& domain);
+
 bool HostsMatch(const std::string& a, const std::string& b);
 
 /// Ensure JiraBackends[0] exists, seeded from Domain/Email/ApiToken when empty.
@@ -30,7 +33,7 @@ void AdoptLoadedExtras(TrackerConfig& cfg);
 void PrepareForPersist(TrackerConfig& cfg);
 
 /// Overlay Domain/Email/ApiToken with the active instance; empty extra email/token
-/// inherit from JiraBackends[0].
+/// inherit from JiraBackends[0]. An extra whose own token could not be decrypted inherits none.
 void ApplyActiveLiveFields(TrackerConfig& cfg);
 
 /// Select an existing instance by host. Returns false when the host is unknown.

@@ -315,3 +315,19 @@ TEST_CASE("FirstRunMenuLocked: locked only before the first connection and befor
     CHECK_FALSE(TrackerSetupPure::FirstRunMenuLocked(cfg, false));
     CHECK_FALSE(TrackerSetupPure::FirstRunMenuLocked(cfg, true));
 }
+
+TEST_CASE("ApplyFirstConnection: ends only the read-only mode a first run starts with (#2952)") {
+    TrackerConfig cfg;
+    cfg.ReadOnlyMode = true;
+    SUBCASE("of the first run") {
+        cfg.ReadOnlyModeFirstRun = true;
+        CHECK(TrackerSetupPure::ApplyFirstConnection(cfg));
+        CHECK_FALSE(cfg.ReadOnlyMode);
+    }
+    SUBCASE("chosen by the user") {
+        CHECK_FALSE(TrackerSetupPure::ApplyFirstConnection(cfg));
+        CHECK(cfg.ReadOnlyMode);
+    }
+    CHECK_FALSE(cfg.ReadOnlyModeFirstRun);
+    CHECK(cfg.BackendHasBeenReachable);
+}

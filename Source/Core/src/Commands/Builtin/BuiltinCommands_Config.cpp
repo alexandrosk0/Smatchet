@@ -8,10 +8,12 @@
 
 #include "ConfigManager.h"
 #include "Logger.h"
+#include "TextMatchPure.h"
 #include "VsyncControl.h"
 
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -21,10 +23,15 @@
 namespace smatchet {
 namespace cmd {
 
+using builtin_detail::KeyWriteResult;
 using builtin_detail::LiveConfig;
 using builtin_detail::MakeCommand;
 using builtin_detail::ObservedSmatchetEnv;
 using builtin_detail::PString;
+using builtin_detail::ReloadLiveConfig;
+using builtin_detail::ReloadResult;
+using builtin_detail::ReportKeyWrite;
+using builtin_detail::WriteFileConfigKey;
 using builtin_detail::WriteLiveConfigKey;
 
 namespace {
@@ -82,18 +89,6 @@ void RegisterConfigGetCommand(CommandRegistry& reg) {
                                     return CommandResult::Success(std::move(all));
                                 });
         c.Params = {PString("key", "Config key name (omit for all safe keys).")};
-        reg.Register(std::move(c));
-    }
-}
-
-void RegisterConfigReloadCommand(CommandRegistry& reg) {
-    {
-        Command c =
-            MakeCommand("config.reload", "Reload config from disk (picks up manual edits to smatchet_config.json).",
-                        [](const nlohmann::json&, const CommandContext&) {
-                            ConfigManager::Load(); // no-op cache flush in current impl; triggers disk read
-                            return CommandResult::Success({{"triggered", true}});
-                        });
         reg.Register(std::move(c));
     }
 }
@@ -172,6 +167,36 @@ const CfgKey* ConfigSetKeyTable() {
         {nullptr, nullptr, nullptr, kLive},
     };
     return kKeys;
+}
+
+void RegisterConfigReloadCommand(CommandRegistry& reg, const LiveConfig& live) {
+    std::vector<std::string> liveKeys;
+    for (const CfgKey* k = ConfigSetKeyTable(); k->cmd != nullptr; ++k) {
+        if (k->effect == ConfigManager::KeyEffect::Live) {
+            liveKeys.push_back(k->json);
+        }
+    }
+    Command c = MakeCommand("config.reload", "Reload config from disk (picks up manual edits to smatchet_config.json).",
+                            [live, liveKeys](const nlohmann::json&, const CommandContext&) {
+                                const ReloadResult result = ReloadLiveConfig(live, liveKeys);
+                                if (result == ReloadResult::Failed) {
+                                    return CommandResult::Failure(
+                                        ErrorCode::HandlerError,
+                                        "The settings file could not be read, or a change made in the app could not "
+                                        "be saved first. The running settings stay as they are.",
+                                        "See the log for the cause.");
+                                }
+                                nlohmann::json out;
+                                out["triggered"] = true;
+                                if (result == ReloadResult::Queued) {
+                                    out["queued"] = true;
+                                }
+                                return CommandResult::Success(std::move(out));
+                            });
+    c.Description = "Reads the file again. The open window takes over the settings that config.set applies at once; "
+                    "one that needs a restart is used from the next start, if no settings save of the open window "
+                    "writes its running value first (use config.set for those). It never turns read-only mode off.";
+    reg.Register(std::move(c));
 }
 
 // A boolean setting takes a boolean (on/off/1/0 spellings accepted) and a string setting takes text: a value of
@@ -266,6 +291,9 @@ CommandResult RunConfigSet(const LiveConfig& live, const nlohmann::json& args, c
     // Bounded parse: a config value is untrusted (CLI/MCP/Lua); a deeply-nested string
     // must not stack-overflow the recursive parser. ParseBounded never throws — an
     // oversized/too-deep or non-JSON value falls back to a plain string.
+    if (!smatchet::textmatch::IsValidUtf8(rawVal)) { // no JSON file can hold it, so every later save would fail
+        return CommandResult::Failure(ErrorCode::ValidationError, "The value is not valid UTF-8 text.");
+    }
     std::string parseErr;
     nlohmann::json val = json_safe::ParseBounded(rawVal, parseErr);
     if (!parseErr.empty()) {
@@ -314,9 +342,9 @@ CommandResult RunConfigSet(const LiveConfig& live, const nlohmann::json& args, c
     if (!confirmed.Ok) {
         return confirmed;
     }
-    const bool written = found->effect == ConfigManager::KeyEffect::Live
-                             ? WriteLiveConfigKey(live, found->json, val)
-                             : ConfigManager::SetConfigKey(found->json, val, found->effect);
+    const KeyWriteResult written = found->effect == ConfigManager::KeyEffect::Live
+                                       ? WriteLiveConfigKey(live, found->json, val)
+                                       : WriteFileConfigKey(live, found->json, val, found->effect);
     // Live apply: a running instance flips its swapchain on the next frame —
     // the file write above covers the next launch. Applied even when the write failed, as before #2641:
     // the failure below is about persistence only.
@@ -324,7 +352,7 @@ CommandResult RunConfigSet(const LiveConfig& live, const nlohmann::json& args, c
         smatchet::vsync::SetEnabled(val.get<bool>());
         LOG_DEBUG("config.set vsync — live hub set to %s", val.get<bool>() ? "enabled" : "disabled");
     }
-    if (!written) {
+    if (written == KeyWriteResult::Failed) {
         return CommandResult::Failure(ErrorCode::HandlerError,
                                       key == "vsync"
                                           ? "config.set: applied live, but the settings file could not be "
@@ -346,7 +374,7 @@ CommandResult RunConfigSet(const LiveConfig& live, const nlohmann::json& args, c
     out["key"] = key;
     out["jsonKey"] = found->json;
     out["value"] = val;
-    out["written"] = true;
+    ReportKeyWrite(out, written);
     if (found->hint && found->hint[0]) {
         out["hint"] = std::string(found->hint);
     }
@@ -408,7 +436,8 @@ CommandResult RunTicketsMonitor(const LiveConfig& live, const nlohmann::json& ar
             {{"wouldDo", {{"key", "ticket_change_monitor_enabled"}, {"value", decision.EnabledValue}}}});
     }
 
-    if (!WriteLiveConfigKey(live, "ticket_change_monitor_enabled", decision.EnabledValue)) {
+    const KeyWriteResult written = WriteLiveConfigKey(live, "ticket_change_monitor_enabled", decision.EnabledValue);
+    if (written == KeyWriteResult::Failed) {
         return CommandResult::Failure(ErrorCode::HandlerError,
                                       "tickets.monitor: the settings file could not be written (see the log)");
     }
@@ -418,7 +447,7 @@ CommandResult RunTicketsMonitor(const LiveConfig& live, const nlohmann::json& ar
     out["action"] = decision.EnabledValue ? "on" : "off";
     out["enabled"] = decision.EnabledValue;
     out["intervalSec"] = intervalSec;
-    out["written"] = true;
+    ReportKeyWrite(out, written);
     return CommandResult::Success(std::move(out));
 }
 
@@ -442,7 +471,7 @@ void RegisterTicketsMonitorCommand(CommandRegistry& reg, const LiveConfig& live)
 void RegisterConfigCommands(CommandRegistry& reg, const LiveConfig& live) {
     RegisterConfigPathCommand(reg);
     RegisterConfigGetCommand(reg);
-    RegisterConfigReloadCommand(reg);
+    RegisterConfigReloadCommand(reg, live);
     RegisterConfigSetCommand(reg, live);
     RegisterTicketsMonitorCommand(reg, live);
 }

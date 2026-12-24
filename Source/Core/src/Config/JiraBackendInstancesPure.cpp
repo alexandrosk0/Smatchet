@@ -44,6 +44,8 @@ std::string NormalizeJiraHost(const std::string& domain) {
     return ToLowerAsciiCopy(s);
 }
 
+std::string UndecryptedTokenKey(const std::string& domain) { return "jira_backends/" + NormalizeJiraHost(domain); }
+
 bool HostsMatch(const std::string& a, const std::string& b) {
     const std::string ha = NormalizeJiraHost(a);
     const std::string hb = NormalizeJiraHost(b);
@@ -110,7 +112,10 @@ void ApplyActiveLiveFields(TrackerConfig& cfg) {
     }
     cfg.Domain = inst->Domain;
     cfg.Email = inst->Email.empty() ? cfg.JiraBackends[0].Email : inst->Email;
-    cfg.ApiToken = inst->ApiToken.empty() ? cfg.JiraBackends[0].ApiToken : inst->ApiToken;
+    // A site with a token of its own never gets the first site's, not even while its own cannot be decrypted (#2953).
+    const bool inherits =
+        inst->ApiToken.empty() && cfg.UndecryptedSecrets.count(UndecryptedTokenKey(inst->Domain)) == 0;
+    cfg.ApiToken = inherits ? cfg.JiraBackends[0].ApiToken : inst->ApiToken;
 }
 
 bool SelectActive(TrackerConfig& cfg, const std::string& domain) {
@@ -154,11 +159,32 @@ bool ReplaceExtras(TrackerConfig& cfg, const std::vector<JiraBackendInstance>& e
             }
         }
     }
+    // Notes about tokens that could not be decrypted follow their row, like the active site: a renamed row must not
+    // start to use the first site's token. A removed row takes its note along.
+    std::map<std::string, std::string> notes;
+    if (previousHosts != nullptr) {
+        const std::string prefix = UndecryptedTokenKey(std::string());
+        for (auto it = cfg.UndecryptedSecrets.begin(); it != cfg.UndecryptedSecrets.end();) {
+            if (it->first.compare(0, prefix.size(), prefix) == 0) {
+                notes.insert(*it);
+                it = cfg.UndecryptedSecrets.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
     cfg.JiraBackends.resize(1);
     bool allAccepted = true;
     for (std::size_t i = 0; i < extras.size(); ++i) {
         if (!AddExtra(cfg, extras[i])) {
             allAccepted = false;
+            continue;
+        }
+        if (previousHosts != nullptr && i < previousHosts->size() && cfg.JiraBackends.back().ApiToken.empty()) {
+            const auto note = notes.find(UndecryptedTokenKey((*previousHosts)[i]));
+            if (note != notes.end()) {
+                cfg.UndecryptedSecrets[UndecryptedTokenKey(extras[i].Domain)] = note->second;
+            }
         }
     }
     if (activeHost.empty()) {

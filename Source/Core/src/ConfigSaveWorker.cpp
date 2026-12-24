@@ -13,7 +13,9 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <deque>
 #include <exception>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <set>
@@ -101,6 +103,7 @@ struct WorkerState {
     SnapshotSlot<PersistentPanesFile> panes;
     // Raw config-JSON keys, coalesced per key (latest value wins).
     std::map<std::string, nlohmann::json> rawKeysPending;
+    std::deque<std::function<void()>> tasks; // RunTask, first in first out
 
     // Retry state for #2641, per the policy note at the top of this file. Attempts count failed writes of
     // what is in the slot; an enqueue of that kind resets them. `retryNotBefore` holds every write back after a
@@ -118,14 +121,15 @@ WorkerState& State() {
 }
 
 bool HasPendingLocked(const WorkerState& s) {
-    return s.trackerDirty || s.annotate.dirty || s.views.dirty || s.panes.dirty || !s.rawKeysPending.empty();
+    return s.trackerDirty || s.annotate.dirty || s.views.dirty || s.panes.dirty || !s.rawKeysPending.empty() ||
+           !s.tasks.empty();
 }
 
 // Pending work the loop should wake for: a parked slot waits for the next enqueue, save or Stop().
 bool HasWorkLocked(const WorkerState& s) {
     return (s.trackerDirty && !s.trackerParked) || (s.annotate.dirty && !s.annotate.parked) ||
            (s.views.dirty && !s.views.parked) || (s.panes.dirty && !s.panes.parked) ||
-           (!s.rawKeysPending.empty() && !s.rawParked);
+           (!s.rawKeysPending.empty() && !s.rawParked) || !s.tasks.empty();
 }
 
 void ResetRetryStateLocked(WorkerState& s) {
@@ -274,11 +278,13 @@ bool WritePersistentViews(PersistentViewsFile disk) {
     }
     // DR13a: re-read and fold in any out-of-band ToolbarAppend writes before rewriting the whole
     // file from the caller's snapshot, or the toolbar editor's tracker-scope buttons are reverted.
-    const PersistentViewsFile fresh = ConfigManager::LoadPersistentViewsFromDisk();
-    smatchet::views_merge::MergePersistentViewsToolbarAppend(disk, fresh);
-    // Without that re-read the toolbar buttons in the file are unknown: refused now, tried again later (#2898).
-    disk.FromUnreadableFile = fresh.FromUnreadableFile;
-    return ConfigManager::SavePersistentViewsToDisk(disk);
+    return ConfigManager::UpdatePersistentViews([&disk](PersistentViewsFile& file) {
+        smatchet::views_merge::MergePersistentViewsToolbarAppend(disk, file);
+        // Without that re-read the toolbar buttons in the file are unknown: refused now, tried again later (#2898).
+        disk.FromUnreadableFile = file.FromUnreadableFile;
+        file = std::move(disk);
+        return true;
+    });
 }
 
 /// Put a snapshot in its slot as a new change: tried at once, with its own retry budget. Caller holds s.mtx.
@@ -353,9 +359,31 @@ void DrainSlot(WorkerState& s, SnapshotSlot<Snapshot>& slot, const char* what, W
     }
 }
 
+void RunTaskLogged(const std::function<void()>& task) {
+    try {
+        task();
+    } catch (const std::exception& ex) {
+        LOG_ERROR("config_save: a queued config task failed: %s", ex.what());
+    } catch (...) { // catch-all-ok: logged; a worker-thread throw must not terminate the process.
+        LOG_ERROR("config_save: a queued config task failed");
+    }
+}
+
+void RunQueuedTasks(WorkerState& s) {
+    std::deque<std::function<void()>> tasks;
+    {
+        std::lock_guard<std::mutex> lk(s.mtx);
+        tasks.swap(s.tasks);
+    }
+    for (const std::function<void()>& task : tasks) {
+        RunTaskLogged(task);
+    }
+}
+
 // Snapshot whatever is dirty (under lock, clearing the dirty flags), then write outside the lock so
 // file I/O never blocks an Enqueue. Both writes go through the atomic-RMW ConfigManager seam.
 void DrainOnce(WorkerState& s) {
+    RunQueuedTasks(s);
     std::map<std::string, nlohmann::json> rawKeys;
     {
         std::lock_guard<std::mutex> lk(s.mtx);
@@ -448,7 +476,7 @@ void WorkerLoop() {
                     s.cv.wait(lk);
                     continue;
                 }
-                if (std::chrono::steady_clock::now() >= s.retryNotBefore) {
+                if (!s.tasks.empty() || std::chrono::steady_clock::now() >= s.retryNotBefore) {
                     break;
                 }
                 // Backoff after a failed write (#2641); an enqueue or Stop() notifies, the loop re-checks.
@@ -701,6 +729,31 @@ void EnqueueConfigJsonKey(const std::string& key, const nlohmann::json& value) {
         (void)WriteConfigJsonKeys(one); // a failure raises the UI's write-failure notice (#2641)
     } catch (...) {                     // catch-all-ok: see above.
     }
+}
+
+bool IsRunning() {
+    auto& s = State();
+    std::lock_guard<std::mutex> lk(s.mtx);
+    return s.running;
+}
+
+bool RunTask(std::function<void()> task) {
+    auto& s = State();
+    bool queued = false;
+    {
+        std::lock_guard<std::mutex> lk(s.mtx);
+        if (s.running) {
+            s.tasks.push_back(std::move(task));
+            queued = true;
+        }
+    }
+    if (queued) {
+        s.cv.notify_one();
+        return true;
+    }
+    WaitForStoppingWorkerToExit(s);
+    RunTaskLogged(task);
+    return false;
 }
 
 } // namespace config_save

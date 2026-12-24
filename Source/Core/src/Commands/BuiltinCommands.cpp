@@ -51,11 +51,10 @@ void RegisterBuiltinCommands(CommandRegistry& reg, AppController& app) {
     // scattered in the original are merged into a single bucket TU; within
     // each bucket the original within-category order is preserved.
     RegisterMetaCommands(reg);
-    RegisterAppCommands(reg, app, app, g_ui.cfg, g_ui.cfgInitialized);
-    RegisterConfigCommands(
-        reg, builtin_detail::LiveConfig{app, g_ui.cfg, g_ui.cfgInitialized, [](const std::string& jsonKey) {
-                                            smatchet::ui::SyncSessionWithConfigKey(g_ui, jsonKey);
-                                        }});
+    const auto keyApplied = [](const std::string& jsonKey) { smatchet::ui::SyncSessionWithConfigKey(g_ui, jsonKey); };
+    RegisterAppCommands(reg, app, app, g_ui.cfg, g_ui.cfgInitialized, keyApplied);
+    RegisterConfigCommands(reg, builtin_detail::LiveConfig{app, g_ui.cfg, g_ui.cfgInitialized, keyApplied,
+                                                           [] { return g_ui.prefsDirty; }});
     RegisterPerfCommands(reg, app);
     RegisterTicketsCommands(reg, app);
     RegisterDebugCommands(reg, app, app);

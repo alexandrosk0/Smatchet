@@ -6,6 +6,7 @@
 #include "ConfigManager.h"
 #include "ConfigManager_Internal.h"
 
+#include "Config/JiraBackendInstancesPure.h"
 #include "JsonParseUtil.h"
 #include "Logger.h"
 #include "NewIssueInheritDefaults.h"
@@ -227,6 +228,8 @@ void ApplySecretPersist(nlohmann::json& j, const char* plainKey, const char* enc
 
 namespace {
 
+const char* const kBugReportPatEncKey = "bugreport_github_pat_enc";
+
 struct SiteBoundSecret {
     const char* PlainKey;
     const char* EncKey;
@@ -244,6 +247,112 @@ const SiteBoundSecret kSiteBoundSecrets[] = {
     {"plane_api_key", "plane_api_key_enc", "plane_api_key_site", "plane_url", "http://", &TrackerConfig::PlaneApiKey,
      &TrackerConfig::PlaneUrl, &TrackerConfig::PlaneApiKeyWithheld},
 };
+
+struct StoredSecret {
+    const char* EncKey;
+    std::string TrackerConfig::*Secret;
+};
+
+const StoredSecret kStoredSecrets[] = {
+    {"token_enc", &TrackerConfig::ApiToken},
+    {"plane_api_key_enc", &TrackerConfig::PlaneApiKey},
+    {"github_pat_enc", &TrackerConfig::GitHubPat},
+    {"linear_api_key_enc", &TrackerConfig::LinearApiKey},
+    {kBugReportPatEncKey, &TrackerConfig::BugReportGitHubPat},
+    {"mcp_auth_token_enc", &TrackerConfig::McpAuthToken},
+    {"ai_api_key_enc", &TrackerConfig::AiApiKey},
+    {"ai_anthropic_api_key_enc", &TrackerConfig::AiAnthropicApiKey},
+    {"ai_deepseek_api_key_enc", &TrackerConfig::AiDeepSeekApiKey},
+#if defined(SMATCHET_WITH_WHISPER)
+    {"whisper_api_key_enc", &TrackerConfig::WhisperApiKey},
+#endif
+};
+
+// True while `j` still holds the encrypted value that `config`'s load could not decrypt. Once another one is stored,
+// the note is out of date and an empty value means "removed" again.
+bool HoldsUndecrypted(const nlohmann::json& j, const TrackerConfig& config, const char* encKey) {
+    const auto it = config.UndecryptedSecrets.find(encKey);
+    return it != config.UndecryptedSecrets.end() && JsonStringFieldOr(j, encKey) == it->second;
+}
+
+// Copies the encrypted secrets of `j` that a save of `config` must not remove to `kept`, with their recorded site.
+void KeepUndecryptedSecrets(const nlohmann::json& j, const TrackerConfig& config, nlohmann::json& kept) {
+    if (config.UndecryptedSecrets.empty()) {
+        return;
+    }
+    for (const StoredSecret& s : kStoredSecrets) {
+        // The user's choice not to store the bug-report token still removes it.
+        const bool mayStore = config.BugReportPersistPat || std::strcmp(s.EncKey, kBugReportPatEncKey) != 0;
+        if (mayStore && (config.*s.Secret).empty() && HoldsUndecrypted(j, config, s.EncKey)) {
+            kept[s.EncKey] = j[s.EncKey];
+        }
+    }
+    for (const SiteBoundSecret& s : kSiteBoundSecrets) {
+        if (kept.contains(s.EncKey) && j.contains(s.SiteKey)) {
+            kept[s.SiteKey] = j[s.SiteKey];
+        }
+    }
+}
+
+// Where a secret without a recorded site goes. `Fallback` is asked when `Url` is empty, then `CloudUrl` counts.
+struct SecretDestination {
+    const char* EncKey;
+    const char* UrlKey;
+    std::string TrackerConfig::*Url;
+    const char* FallbackKey;
+    std::string TrackerConfig::*Fallback;
+    const char* CloudUrl;
+};
+
+const SecretDestination kSecretDestinations[] = {
+    {"github_pat_enc", "github_base_url", &TrackerConfig::GitHubBaseUrl, nullptr, nullptr, "https://api.github.com"},
+    {"linear_api_key_enc", "linear_base_url", &TrackerConfig::LinearBaseUrl, nullptr, nullptr,
+     "https://api.linear.app"},
+    {kBugReportPatEncKey, "bugreport_github_base_url", &TrackerConfig::BugReportGitHubBaseUrl, "github_base_url",
+     &TrackerConfig::GitHubBaseUrl, "https://api.github.com"},
+    {"ai_api_key_enc", "ai_base_url", &TrackerConfig::AiBaseUrl, nullptr, nullptr, ""},
+    {"ai_anthropic_api_key_enc", "ai_base_url", &TrackerConfig::AiBaseUrl, nullptr, nullptr, ""},
+    {"ai_deepseek_api_key_enc", "ai_deepseek_base_url", &TrackerConfig::AiDeepSeekBaseUrl, nullptr, nullptr, ""},
+};
+
+// `j` still holds the old addresses. An encrypted secret nobody could read must not come back later for a new one.
+void DropUndecryptedOfChangedSites(nlohmann::json& j, const TrackerConfig& config) {
+    const auto firstOf = [](const std::string& url, const std::string& fallback, const char* cloud) {
+        return SecretSiteOf(!url.empty() ? url : !fallback.empty() ? fallback : std::string(cloud));
+    };
+    for (const SecretDestination& s : kSecretDestinations) {
+        if (!HoldsUndecrypted(j, config, s.EncKey)) {
+            continue;
+        }
+        const bool hasFallback = s.FallbackKey != nullptr;
+        const std::string before =
+            firstOf(JsonStringFieldOr(j, s.UrlKey), hasFallback ? JsonStringFieldOr(j, s.FallbackKey) : std::string(),
+                    s.CloudUrl);
+        const std::string after = firstOf(config.*s.Url, hasFallback ? config.*s.Fallback : std::string(), s.CloudUrl);
+        if (before != after) {
+            LOG_WARN("ConfigManager: the address '%s' was changed while the saved '%s' could not be decrypted. That "
+                     "secret is removed, because it must not be sent to the new address.",
+                     s.UrlKey, s.EncKey);
+            j.erase(s.EncKey);
+        }
+    }
+}
+
+// The stored token of the extra site `domain`, when it is one the load could not decrypt and it was saved for exactly
+// this site; else empty.
+std::string UndecryptedExtraToken(const nlohmann::json& j, const TrackerConfig& config, const std::string& domain) {
+    const auto note = config.UndecryptedSecrets.find(smatchet::jira_backends::UndecryptedTokenKey(domain));
+    const auto sites = j.find("jira_backends");
+    if (note == config.UndecryptedSecrets.end() || sites == j.end() || !sites->is_array()) {
+        return std::string();
+    }
+    const std::string site = SecretSiteOf(domain);
+    const bool stored = std::any_of(sites->begin(), sites->end(), [&](const nlohmann::json& item) {
+        return item.is_object() && JsonStringFieldOr(item, "token_enc") == note->second &&
+               SecretSiteOf(JsonStringFieldOr(item, "domain")) == site;
+    });
+    return stored ? note->second : std::string();
+}
 
 // True when a save of `config` must leave the stored secret alone: the load withheld it and no new one was entered.
 bool KeepsWithheldSecret(const nlohmann::json& j, const TrackerConfig& config, const SiteBoundSecret& s) {
@@ -293,8 +402,10 @@ namespace {
 // SMATCHET_TRACKER_BASE_URL replaces the active tracker's site after the load, so the file's site says nothing about
 // where the token goes: give that tracker its stored token back.
 void RestoreSecretForEnvironmentSite(const nlohmann::json& j, TrackerConfig& cfg) {
-    const char* const envSite = std::getenv("SMATCHET_TRACKER_BASE_URL");
-    if (envSite == nullptr || envSite[0] == '\0') {
+    const char* const rawSite = std::getenv("SMATCHET_TRACKER_BASE_URL");
+    const std::string envSite =
+        rawSite != nullptr ? TrimCopyAsciiWhitespace(rawSite) : std::string(); // as it is routed
+    if (envSite.empty()) {
         return;
     }
     const std::string tracker = ToLowerAsciiCopy(cfg.TrackerType);
@@ -343,8 +454,9 @@ void RecordSecretSiteBeforeChange(nlohmann::json& j, const std::string& urlKey) 
 // (DPAPI-encrypted on Win32 with a plaintext fallback when protection fails; plaintext on other
 // platforms). One source-of-truth for the full secret/erase contract — see the inline notes.
 void SaveSecretsAndPurgeLegacy(nlohmann::json& j, const TrackerConfig& config) {
-    PurgeLegacyAgenticKeys(j);
     nlohmann::json kept = nlohmann::json::object();
+    KeepUndecryptedSecrets(j, config, kept); // before the purge below, which drops two of the keys
+    PurgeLegacyAgenticKeys(j);
     for (const SiteBoundSecret& s : kSiteBoundSecrets) {
         if (KeepsWithheldSecret(j, config, s)) {
 #if defined(__ANDROID__)
@@ -482,6 +594,28 @@ void LoadSecretFields(const nlohmann::json& j, TrackerConfig& cfg, SecretMigrati
 #endif
 }
 
+void NoteUndecryptedSecrets(const nlohmann::json& j, TrackerConfig& cfg) {
+    for (const StoredSecret& s : kStoredSecrets) {
+        const std::string stored = JsonStringFieldOr(j, s.EncKey);
+        if (!stored.empty() && (cfg.*s.Secret).empty()) {
+            LOG_WARN(
+                "ConfigManager: the saved '%s' could not be decrypted, so it is not used. It stays in the file until "
+                "a new value is entered.",
+                s.EncKey);
+            cfg.UndecryptedSecrets[s.EncKey] = stored;
+        }
+    }
+}
+
+void RecordSitesOfKeptSecrets(nlohmann::json& j, const TrackerConfig& config) {
+    DropUndecryptedOfChangedSites(j, config);
+    for (const SiteBoundSecret& s : kSiteBoundSecrets) {
+        if ((config.*s.Secret).empty() && (config.*s.Withheld || HoldsUndecrypted(j, config, s.EncKey))) {
+            RecordSecretSiteBeforeChange(j, s.UrlKey);
+        }
+    }
+}
+
 void LoadJiraBackendExtras(const nlohmann::json& j, TrackerConfig& cfg, SecretMigrationFlags& migrate) {
     (void)migrate;
     cfg.JiraBackends.clear();
@@ -519,6 +653,16 @@ void LoadJiraBackendExtras(const nlohmann::json& j, TrackerConfig& cfg, SecretMi
 #else
         inst.ApiToken = item.value("token", std::string{});
 #endif
+        const std::string stored = JsonStringFieldOr(item, "token_enc");
+        if (!stored.empty() && inst.ApiToken.empty()) {
+            LOG_WARN(
+                "ConfigManager: the saved token of an extra Jira site could not be decrypted, so it is not used. It "
+                "stays in the file until a new one is entered.");
+            cfg.UndecryptedSecrets[smatchet::jira_backends::UndecryptedTokenKey(inst.Domain)] = stored;
+        } else if (inst.ApiToken.empty() && item.value("token_withheld", nlohmann::json(false)) != false) {
+            // Its token was for another address of this site: it still does not get the first site's.
+            cfg.UndecryptedSecrets[smatchet::jira_backends::UndecryptedTokenKey(inst.Domain)] = std::string();
+        }
         cfg.JiraBackends.push_back(std::move(inst));
     }
 }
@@ -551,6 +695,15 @@ void SaveJiraBackendExtras(nlohmann::json& j, const TrackerConfig& config) {
             one["token"] = inst.ApiToken;
         }
 #endif
+        if (inst.ApiToken.empty()) {
+            const std::string stored = UndecryptedExtraToken(j, config, inst.Domain);
+            if (!stored.empty()) {
+                one["token_enc"] = stored;
+            } else if (config.UndecryptedSecrets.count(smatchet::jira_backends::UndecryptedTokenKey(inst.Domain)) !=
+                       0) {
+                one["token_withheld"] = true; // the next start must not take it for a site that shares the first token
+            }
+        }
         arr.push_back(std::move(one));
     }
     if (arr.empty()) {

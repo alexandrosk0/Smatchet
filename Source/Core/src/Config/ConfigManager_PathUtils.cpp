@@ -430,6 +430,11 @@ bool& GetHasCachedConfigRef() {
     return s_has;
 }
 
+bool& GetCacheBehindFileRef() {
+    static bool behind = false;
+    return behind;
+}
+
 std::uint64_t& GetConfigCacheGenerationRef() {
     static std::uint64_t s_generation = 0;
     return s_generation;
@@ -994,7 +999,13 @@ bool ConfigManager::WriteConfigJson(const nlohmann::json& j) {
     if (settlesLuaConsent) {
         sanitized["lua_script_consent_initialized"] = true;
     }
-    const std::string content = sanitized.dump(4);
+    std::string content;
+    try {
+        content = sanitized.dump(4);
+    } catch (const nlohmann::json::exception&) {
+        smatchet::config_detail::NoteConfigWriteOutcome(false); // nothing is saved, so the user has to hear of it
+        throw;
+    }
     const bool ok = AtomicWriteTextFile(path, content);
     if (!ok) {
         LOG_ERROR("ConfigManager: atomic write failed for '%s'", path.c_str());
@@ -1008,6 +1019,7 @@ bool ConfigManager::WriteConfigJson(const nlohmann::json& j) {
 void ConfigManager::InvalidateCache() {
     std::lock_guard<std::mutex> lock(GetCacheMutexRef());
     GetHasCachedConfigRef() = false;
+    smatchet::config_detail::GetCacheBehindFileRef() = false;
     ++smatchet::config_detail::GetConfigCacheGenerationRef();
 }
 

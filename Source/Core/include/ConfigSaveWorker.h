@@ -4,6 +4,7 @@
 #include "Config/ConfigManager.h" // TrackerConfig, AnnotateAnalysisConfig
 
 #include <chrono>
+#include <functional>
 #include <string>
 
 /// Single-thread coalescing config-save worker.
@@ -33,6 +34,9 @@ namespace config_save {
 
 /// Start the worker. Idempotent — a second `Start()` while running is logged + ignored.
 void Start();
+
+/// True from `Start()` until `Stop()` closes the intake: what is enqueued now does not run on the caller.
+bool IsRunning();
 
 /// Let the worker finish the write in flight and write every queued snapshot (latest per kind),
 /// then join the thread. Nothing queued is dropped. The intake stays open while the slots drain,
@@ -80,6 +84,12 @@ void EnqueuePersistentPanes(const PersistentPanesFile& disk);
 /// through `ConfigManager::UpdateConfigJson`, so a frame-thread caller (a splitter drag) never waits
 /// on the config write lock or the disk. Same not-running fallback as the other kinds.
 void EnqueueConfigJsonKey(const std::string& key, const nlohmann::json& value);
+
+/// Run `task` on the worker, after the tasks queued before it: for work on the config file that a UI-thread caller must
+/// not wait for and that no snapshot slot covers (a `config.set` key write, a reload). Returns true when it was queued;
+/// a queued task always runs, `Stop()` included. When the worker is not running it runs on the caller before this
+/// returns false. A task reports its own result; one that throws is logged.
+bool RunTask(std::function<void()> task);
 
 /// Test-only: the base retry backoff after a failed write (default 1000 ms; later retries wait 4x and
 /// 16x it). Pass 0 ms to restore the default. Production code never calls it.

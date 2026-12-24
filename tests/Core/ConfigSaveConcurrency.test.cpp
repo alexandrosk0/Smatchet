@@ -1576,3 +1576,29 @@ TEST_CASE("SaveAnnotateAnalysis and SavePersistentViewsToDisk report whether the
     CHECK_FALSE(ConfigManager::SaveAnnotateAnalysis(MakeAnnotate("p4-bad")));
     CHECK_FALSE(ConfigManager::SavePersistentViewsToDisk(MakeViews("view-bad")));
 }
+
+TEST_CASE("config_save::RunTask runs tasks in order off the caller's thread, and Stop drains them (#2891)") {
+    smatchet_tests::TestEnvGuard env;
+    StopWorkerOnExit stop;
+    smatchet::config_save::Start();
+    std::vector<int> order; // written by the worker only, read after Stop() joined it
+    std::atomic<bool> offCaller{true};
+    const std::thread::id caller = std::this_thread::get_id();
+    for (int i = 0; i < 8; ++i) {
+        CHECK(smatchet::config_save::RunTask([&order, &offCaller, caller, i]() {
+            offCaller = offCaller && std::this_thread::get_id() != caller;
+            order.push_back(i);
+            if (i == 3) {
+                throw std::runtime_error("a failing task does not end the worker");
+            }
+        }));
+    }
+    smatchet::config_save::Stop();
+    CHECK(offCaller);
+    CHECK(order == std::vector<int>{0, 1, 2, 3, 4, 5, 6, 7});
+
+    // Not running: the caller runs it, and is told so.
+    bool ran = false;
+    CHECK_FALSE(smatchet::config_save::RunTask([&ran, caller]() { ran = std::this_thread::get_id() == caller; }));
+    CHECK(ran);
+}

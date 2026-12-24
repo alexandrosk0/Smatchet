@@ -121,11 +121,22 @@ bool ApplyVerifiedSaveUnlock(TrackerConfig& cfg, std::string& verifiedFingerprin
     // in the same Preferences session is not cleared again by a stale verdict.
     verifiedFingerprint.clear();
     cfg.ReadOnlyMode = false;
+    cfg.ReadOnlyModeFirstRun = false;
     // Same edge, both flags. The pin is only ever set on an AuthenticatedReachable probe —
     // the identical verdict the connectivity monitor latches on (SmatchetUI.cpp, first-launch
     // gate) — so this is that same latch reached one tick earlier, not a weaker gate.
     cfg.BackendHasBeenReachable = true;
     return true;
+}
+
+bool ApplyFirstConnection(TrackerConfig& cfg) {
+    const bool unlock = cfg.ReadOnlyMode && cfg.ReadOnlyModeFirstRun;
+    if (unlock) {
+        cfg.ReadOnlyMode = false;
+    }
+    cfg.ReadOnlyModeFirstRun = false;
+    cfg.BackendHasBeenReachable = true;
+    return unlock;
 }
 
 } // namespace TrackerSetupPure

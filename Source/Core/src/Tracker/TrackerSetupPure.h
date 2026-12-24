@@ -73,4 +73,8 @@ bool ApplyVerifiedSaveUnlock(TrackerConfig& cfg, std::string& verifiedFingerprin
 /// treating every green probe on an already-set-up install as unsaved state.
 bool WouldApplyVerifiedSaveUnlock(const TrackerConfig& cfg, const std::string& verifiedFingerprint);
 
+/// The tracker accepted the credentials for the first time. Records that, and turns read-only mode off when it is on
+/// only because a first run starts that way (#2952); one the user chose stays. True when it was turned off.
+bool ApplyFirstConnection(TrackerConfig& cfg);
+
 } // namespace TrackerSetupPure

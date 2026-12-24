@@ -385,7 +385,7 @@ Smatchet.exe cmd ticket.create --projectKey=PROJ --summary="Fix auth bug" --offl
 |---|---|---|
 | `config.get` | `key?` | One key or all safe keys. Never exposes credentials. |
 | `config.set` | `key`, `value` *(both required)* | Persist to `smatchet_config.json`. See [Config overrides](#config-overrides). |
-| `config.reload` | — | Invalidate cache; next `Load()` re-reads from disk. |
+| `config.reload` | — | Read `smatchet_config.json` again. A running app takes over a hand edit of every setting `config.set` applies at once; an edit of a *restart required* key is used from the next start, unless a settings save of the running app writes its old value first (use `config.set` for those). It never turns read-only mode off: use `config.set readOnlyMode off --yes`. |
 | `config.path` | — | `{userData, runtimeAssets, imGuiSettings, env:{observed:[...]}}` |
 
 ---
@@ -442,6 +442,8 @@ Smatchet.exe cmd scenario.run --name=priority-grid-scroll --frames=300 --yes
 ## Config overrides
 
 `config.set` writes to `smatchet_config.json` and, in a running app, also updates the settings the UI holds in memory, so the change applies at once and the UI's next settings save keeps it. A key that a `SMATCHET_*` environment variable overrides keeps the variable's value.
+
+The result has `written: true` once the file holds the value. A call from the UI thread of a running app (the command palette, a Lua action) does not wait for the disk: it returns `written: false, queued: true`, the value is written a moment later, and a failed write shows the settings-not-saved notice.
 
 Keys marked *restart required* are only written to the file. The running app keeps using the old value until it restarts, and its settings saves leave the new value in the file; `config.get` reports the new value. Preferences shows these settings at their running value. Editing one there before the restart keeps what Preferences shows and drops the value `config.set` wrote, once that save reaches the file: an MCP setting counts on its own (changing only the port keeps a pending `mcpAllowLuaExecution`), while an edit of the tracker connection (site, login, type) counts for all of its keys, so new credentials never go to a site `config.set` left pending. A setting Preferences saves without an edit keeps the value `config.set` wrote.
 

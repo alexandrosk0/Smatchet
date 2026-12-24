@@ -278,6 +278,9 @@ bool& GetHasCachedConfigRef();
 // Bumped by every InvalidateCache(), under GetCacheMutexRef(). A Load() that started reading before
 // an invalidation must not store its older image after it: it would stay until the next write.
 std::uint64_t& GetConfigCacheGenerationRef();
+// True while the cached image keeps running values that a hand edit changed in the file (ConfigManager::ReadForReload).
+// Same mutex.
+bool& GetCacheBehindFileRef();
 std::string& GetRuntimeAssetDirectoryRef();
 std::string& GetUserDataDirectoryRef();
 
@@ -350,6 +353,49 @@ void WithholdSecretsOfOtherSites(const nlohmann::json& j, TrackerConfig& cfg);
 void SettleWithheldSecrets(const nlohmann::json& j, TrackerConfig& cfg, bool log);
 // Call before `urlKey` is overwritten in `j`: records the present site for a stored token that has no record yet.
 void RecordSecretSiteBeforeChange(nlohmann::json& j, const std::string& urlKey);
+
+// Secrets the file holds encrypted and this process could not decrypt (#2953). Call right after the secrets are read,
+// before anything empties one on purpose. `LoadJiraBackendExtras` notes those of the extra sites.
+void NoteUndecryptedSecrets(const nlohmann::json& j, TrackerConfig& cfg);
+// Call before the URLs of `config` are written to `j`: records the site of each stored secret that this save will keep
+// rather than write, so that the next load does not use it for another site.
+void RecordSitesOfKeptSecrets(nlohmann::json& j, const TrackerConfig& config);
+
+// What the environment and the command line set for this run (#3073). `CaptureOverridable` before they are applied,
+// `RecordOverrides` once they are settled; `RestoreSavedOverrides` on the copy a save writes.
+struct OverridableSettings {
+    std::vector<std::string> Strings;
+    std::vector<int> Ints;
+    std::vector<bool> Bools;
+    std::string ActiveJiraDomain; // follows an overridden first site; no setting of its own
+    bool ApiTokenWithheld = false;
+    bool PlaneApiKeyWithheld = false;
+};
+struct RunOverrides {
+    OverridableSettings Saved;
+    OverridableSettings Running;
+};
+OverridableSettings CaptureOverridable(const TrackerConfig& cfg);
+void RecordOverrides(OverridableSettings saved, TrackerConfig& cfg);
+// A tracker's token is never moved to another site: when the user changed the site, the saved token of the old one is
+// withheld (Jira, Plane) or left out (GitHub, Linear). A token the user entered in this run keeps the site it was
+// entered for.
+void RestoreSavedOverrides(TrackerConfig& config);
+// `to` took `jsonKey` from `from`, an image of the file: a later save of `to` writes the value the file has now. The
+// tracker's type, site and token are left alone, and the record of `from` is never taken whole: which tracker the
+// environment's site and token go to depends on the type at the time of the load, so it need not describe `to`.
+void NoteKeySaved(const std::string& jsonKey, const TrackerConfig& from, TrackerConfig& to);
+// The user set `jsonKey` of `cfg`: a save writes it, also when it equals the environment's value.
+void NoteKeyChosen(const std::string& jsonKey, TrackerConfig& cfg);
+
+// ConfigManager::PublishReadOnlyMode.
+void PublishReadOnly(bool on, bool chosen);
+void ApplyPublishedReadOnly(TrackerConfig& cfg);
+bool HasPublishedReadOnly();
+// ConfigManager::ReadOnlyModeChosen.
+void NoteReadOnlyChosen();
+void ForgetPublishedReadOnly();
+void ForgetPublishedReadOnlyIfSaved(const nlohmann::json& written);
 
 void LoadJiraBackendExtras(const nlohmann::json& j, TrackerConfig& cfg, SecretMigrationFlags& migrate);
 void SaveJiraBackendExtras(nlohmann::json& j, const TrackerConfig& config);
