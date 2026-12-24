@@ -1202,6 +1202,7 @@ add_executable(SmatchetTests
     # Rows a grid gesture acts on: the range's member rows and the bulk-edit menu's rows (Ui/GridSelectionRowsPure.h).
     # Header-only; no extra production .cpp.
     Core/GridSelectionRowsPure.test.cpp
+    Core/BulkExportRowsPure.test.cpp
     # Grid cell-cursor math (Ui/GridCursorPure.h), header-only; no extra production .cpp.
     Core/GridCursorPure.test.cpp
     # Grid undo history (Ui/GridUndoPure.h), header-only; no extra production .cpp.

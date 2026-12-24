@@ -105,6 +105,7 @@
 
 #include "AppController.h"
 #include "Commands/Scenarios/UiTestScenario.h"
+#include "Config/ConfigManager.h"
 #include "DraftStore.h" // the Quick Create and draft-row drafts (audit #51)
 #include "IssueDraft.h" // synthetic offline-create enqueue (case 8)
 #include "SmatchetUiSession.h"
@@ -118,8 +119,13 @@
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
+#include <ghc/filesystem.hpp>
+
+#include <cstdint>
+#include <cstdio>
 #include <cstdlib> // getenv — fixture-env gate (case 7)
 #include <future>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -295,6 +301,63 @@ void RegisterBulkExportWindowRenderSmoke(ImGuiTestEngine* engine) {
     t->TestFunc = [](ImGuiTestContext* ctx) {
         RunWindowRenderSmoke(ctx, &UiDrawSession::showBulkExport, &UiDrawSession::requestBulkExportFocus,
                              "Bulk export tickets", "##bulkExportPath");
+    };
+}
+
+// Save to file, then Load file, with a path that is not ASCII (#3327); a save that cannot be written says so and leaves
+// the earlier export alone (#3326). A folder stands in the way of the last write.
+void RegisterBulkExportFileRoundTrip(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DataDependentWindowsSmoke", "BulkExportImport_FileRoundTripAndFailure");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        namespace fs = ghc::filesystem;
+        const std::string dir = ConfigManager::GetUserDataDirectory() + u8"bulk_Pr\u00fcfung";
+        const std::string file = dir + u8"/Pr\u00fcfung.csv";
+        std::error_code ec;
+        fs::create_directories(fs::u8path(dir), ec);
+        IM_CHECK(!ec);
+        const auto save = [ctx](const std::string& path) {
+            std::snprintf(g_ui.bulkExportPathBuf, sizeof(g_ui.bulkExportPathBuf), "%s", path.c_str());
+            g_ui.bulkExportFeedback.clear();
+            g_ui.showBulkExport = true;
+            YieldUntil(ctx, [] {
+                g_ui.requestBulkExportFocus = true;
+                return WindowIsLive("Bulk export tickets");
+            });
+            ctx->SetRef("Bulk export tickets");
+            ctx->ItemClick("Save to file");
+            YieldUntil(ctx, [] { return !g_ui.bulkExportSaveInFlight && !g_ui.bulkExportFeedback.empty(); });
+        };
+        save(file);
+        IM_CHECK_NO_RET(g_ui.bulkExportFeedback.find("Wrote") == 0);
+        IM_CHECK_NO_RET(fs::is_regular_file(fs::u8path(file)));
+
+        save(dir); // the rename onto a folder fails
+        IM_CHECK_NO_RET(g_ui.bulkExportFeedback.find("Could not write") == 0);
+        IM_CHECK_NO_RET(fs::is_regular_file(fs::u8path(file)));
+        IM_CHECK_EQ(std::distance(fs::directory_iterator(fs::u8path(dir)), fs::directory_iterator()), 1);
+        g_ui.showBulkExport = false;
+
+        const auto load = [ctx](const std::string& path) {
+            std::snprintf(g_ui.bulkImportPathBuf, sizeof(g_ui.bulkImportPathBuf), "%s", path.c_str());
+            g_ui.bulkImportError.clear();
+            g_ui.bulkImportTextBuf.assign(1, '\0');
+            ctx->SetRef("Bulk Import Issues");
+            ctx->ItemClick("Load file");
+            YieldUntil(ctx, [] { return !g_ui.bulkImportLoadInFlight; });
+        };
+        g_ui.showBulkImport = true;
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] {
+            g_ui.requestBulkImportFocus = true;
+            return WindowIsLive("Bulk Import Issues");
+        }));
+        load(file);
+        IM_CHECK_STR_EQ(g_ui.bulkImportError.c_str(), "");
+        IM_CHECK_EQ(static_cast<std::uintmax_t>(g_ui.bulkImportTextBuf.size() - 1u), fs::file_size(fs::u8path(file)));
+        load(dir); // opens on POSIX, but cannot be read
+        IM_CHECK_NO_RET(!g_ui.bulkImportError.empty());
+        g_ui.showBulkImport = false;
+        ctx->Yield(2);
+        fs::remove_all(fs::u8path(dir), ec);
     };
 }
 
@@ -1642,6 +1705,7 @@ void RegisterOfflineQueuePanelRenderSmoke(ImGuiTestEngine* engine) {
 extern "C" void SmatchetRegisterDataDependentWindowsSmokeTests(ImGuiTestEngine* engine) {
     RegisterViewsDashboardWindowRenderSmoke(engine);
     RegisterBulkExportWindowRenderSmoke(engine);
+    RegisterBulkExportFileRoundTrip(engine);
     RegisterPlanDocViewerWindowRenderSmoke(engine);
     RegisterPerformanceWindowRenderSmoke(engine);
     RegisterAnnotateAnalysisWindowRenderSmoke(engine);

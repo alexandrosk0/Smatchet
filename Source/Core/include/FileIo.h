@@ -34,7 +34,7 @@ std::wstring Utf8ToWide(const std::string& s);
 struct AtomicWriteOptions {
     // POSIX: create the file mode 0600 and pin it with fchmod before the first byte is written, so a
     // secret-bearing or private file is never group/world readable. Windows: ignored (the profile
-    // directory's ACL applies).
+    // directory's ACL applies). When off, a new file gets the umask's mode and a replaced one keeps its own.
     bool OwnerOnly = true;
     // fsync the file before the rename and the parent directory after it (POSIX), FlushFileBuffers and a
     // write-through move (Windows), so a published file survives a crash or power loss. A failed file data

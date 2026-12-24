@@ -1328,6 +1328,46 @@ static void RegisterBulkConfirm(ImGuiTestEngine* engine) {
     };
 }
 
+// GridSpreadsheet/Bulk_EnterInTheConfirmOfAClearClearsNothing (#3302): the confirm of a write that empties cells opens
+// on Cancel, so Enter straight away keeps every value.
+static void RegisterBulkClearConfirmIsSafe(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Bulk_EnterInTheConfirmOfAClearClearsNothing");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = nullptr;
+        if (!PrepareGrid(ctx, &app)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        ctx->SetRef(kGridWindow);
+        SmatchetToastManager::Instance().DismissAllLive();
+        constexpr int kRows = 11;
+        const int priorityCol = ColumnOf("priority");
+        SPREADSHEET_REQUIRE(priorityCol == 3);
+        SPREADSHEET_REQUIRE(ActivateSummaryCell(ctx, 0));
+        IM_CHECK_NO_RET(PressMoves(ctx, ImGuiKey_RightArrow, 0, 2));
+        IM_CHECK_NO_RET(PressMoves(ctx, ImGuiKey_RightArrow, 0, priorityCol));
+        for (int i = 1; i < kRows; ++i) {
+            ctx->KeyPress(ImGuiKey_DownArrow | ImGuiMod_Shift);
+        }
+        ctx->Yield(2);
+        const std::vector<std::string> ids = IdsFrom(0, kRows);
+        std::vector<std::string> before;
+        for (const std::string& id : ids) {
+            before.push_back(ValueOf(*app, id, "priority"));
+        }
+        ctx->KeyPress(ImGuiKey_Delete);
+        SPREADSHEET_REQUIRE(StepUntil(ctx, 60, [] { return g_ui.pendingBulkConfirm.Active; }));
+        ctx->Yield(5);
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(60);
+        IM_CHECK_NO_RET(!g_ui.pendingBulkConfirm.Active);
+        for (std::size_t i = 0; i < ids.size(); ++i) {
+            IM_CHECK_NO_RET(ValueOf(*app, ids[i], "priority") == before[i]);
+        }
+        SmatchetToastManager::Instance().DismissAllLive();
+    };
+}
+
 static std::size_t CountToasts(const std::string& title, const std::string& message, ToastType type) {
     std::size_t count = 0;
     for (const ToastHistoryEntry& entry : SmatchetToastManager::Instance().History()) {
@@ -1830,6 +1870,7 @@ extern "C" void SmatchetRegisterGridSpreadsheetKeysTests(ImGuiTestEngine* engine
     RegisterPaste(engine);
     RegisterFillDown(engine);
     RegisterBulkConfirm(engine);
+    RegisterBulkClearConfirmIsSafe(engine);
     RegisterBulkConfirmSingleCellSkip(engine);
 }
 

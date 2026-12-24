@@ -127,6 +127,8 @@ void DrawGridBulkConfirm(AppController& app, UiDrawSession& d, const GridPane& p
     const std::string cancel = SmatchetLocalization::Label("grid.bulk.cancel", "Cancel", "kbd_bulk_cancel");
     spec.PrimaryLabel = apply.c_str();
     spec.CancelLabel = cancel.c_str();
+    // Enter straight away must not empty cells, nor overwrite what Ctrl+Z cannot bring back.
+    spec.PrimaryDestructive = pending.NotUndoable > 0 || smatchet::grid::bulk::ClearsAnyCell(pending.Columns);
     const smatchet::dialogkeys::ConfirmPick pick = smatchet::ui::ConfirmFooter(pending.Scope, spec);
     if (pick == smatchet::dialogkeys::ConfirmPick::Primary) {
         ImGui::CloseCurrentPopup();

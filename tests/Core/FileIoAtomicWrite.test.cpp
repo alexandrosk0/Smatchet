@@ -5,6 +5,7 @@
 
 #include "FileIo.h"
 
+#include "Logger.h"
 #include "ScopedTempDir.h"
 
 #include <doctest/doctest.h>
@@ -124,6 +125,14 @@ TEST_SUITE("FileIoAtomicWrite") {
         CHECK_FALSE(WriteFileAtomically(dir.File("nope/child.bin"), "x", 1, opt, err));
         CHECK_FALSE(err.empty());
         CHECK(ListNames(dir.Path()).empty());
+        // The log goes into bug reports, so it names the file and not the folders above it.
+        const std::vector<LogEntry> log = Logger::Instance().GetEntriesSnapshot();
+        const bool named = std::any_of(
+            log.begin(), log.end(), [](const LogEntry& e) { return e.message.find("child.bin") != std::string::npos; });
+        const bool foldersNamed = std::any_of(
+            log.begin(), log.end(), [](const LogEntry& e) { return e.message.find("nope") != std::string::npos; });
+        CHECK(named);
+        CHECK_FALSE(foldersNamed);
     }
 
     TEST_CASE("a failed publish removes the temp and leaves the target untouched") {
@@ -232,7 +241,7 @@ TEST_SUITE("FileIoAtomicWrite") {
         ::umask(oldMask);
         REQUIRE(secretOk);
         REQUIRE(sharedOk);
-        struct stat st{};
+        struct stat st {};
         REQUIRE(::stat(secret.c_str(), &st) == 0);
         CHECK((st.st_mode & 0777) == (S_IRUSR | S_IWUSR));
         REQUIRE(::stat(shared.c_str(), &st) == 0);
@@ -245,9 +254,45 @@ TEST_SUITE("FileIoAtomicWrite") {
         REQUIRE(Write(path, "old"));
         REQUIRE(::chmod(path.c_str(), 0644) == 0);
         REQUIRE(Write(path, "new"));
-        struct stat st{};
+        struct stat st {};
         REQUIRE(::stat(path.c_str(), &st) == 0);
         CHECK((st.st_mode & 0777) == (S_IRUSR | S_IWUSR));
+    }
+
+    TEST_CASE("POSIX: with OwnerOnly off, an overwrite keeps the mode of the old file") {
+        ScopedTempDir dir;
+        const std::string path = dir.File("export.csv");
+        smatchet::fileio::AtomicWriteOptions world;
+        world.OwnerOnly = false;
+        for (const mode_t mode : {static_cast<mode_t>(0600), static_cast<mode_t>(0664)}) {
+            std::string err;
+            REQUIRE(Write(path, "old"));
+            REQUIRE(::chmod(path.c_str(), mode) == 0);
+            REQUIRE(smatchet::fileio::WriteFileAtomically(path, "new", 3, world, err));
+            struct stat st = {};
+            REQUIRE(::stat(path.c_str(), &st) == 0);
+            CHECK((st.st_mode & 0777) == mode);
+        }
+    }
+
+    TEST_CASE("POSIX: the file of another user can make the new file closed but not open to others") {
+        ScopedTempDir dir;
+        const std::string path = dir.File("export.csv");
+        smatchet::fileio::AtomicWriteOptions world;
+        world.OwnerOnly = false;
+        for (const mode_t mode : {static_cast<mode_t>(0666), static_cast<mode_t>(0600)}) {
+            std::string err;
+            REQUIRE(Write(path, "old"));
+            REQUIRE(::chmod(path.c_str(), mode) == 0);
+            if (::chown(path.c_str(), 1, 1) != 0) {
+                MESSAGE("only root can give a file away; not checked here");
+                return;
+            }
+            REQUIRE(smatchet::fileio::WriteFileAtomically(path, "new", 3, world, err));
+            struct stat st = {};
+            REQUIRE(::stat(path.c_str(), &st) == 0);
+            CHECK((st.st_mode & 0777 & ~(mode & 0644)) == 0);
+        }
     }
 
     TEST_CASE("POSIX: a symlink planted at the next temp names is never written through") {
@@ -275,7 +320,7 @@ TEST_SUITE("FileIoAtomicWrite") {
         CHECK(ReadAll(path) == "SECRET");
         CHECK(ReadAll(decoy) == "decoy-contents");
         for (std::size_t i = 0; i < planted.size(); ++i) {
-            struct stat st{};
+            struct stat st {};
             CHECK(::lstat(planted[i].c_str(), &st) == 0); // the planted links are left alone
             CHECK(S_ISLNK(st.st_mode));
         }

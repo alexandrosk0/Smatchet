@@ -54,6 +54,12 @@ std::wstring Utf8ToWide(const std::string& s) {
 
 namespace {
 
+// The file name only. The path can be one the user typed (an export), and the log goes into bug reports.
+const char* NameForLog(const std::string& path) {
+    const std::string::size_type slash = path.find_last_of("/\\");
+    return path.c_str() + (slash == std::string::npos ? 0 : slash + 1);
+}
+
 constexpr const char* kTempMarker = ".part-";
 // A write retries with a fresh suffix when the exclusive create finds the name taken (a stale temp whose
 // pid was reused, or a name planted by another local user); more than this many collisions is hostile.
@@ -252,7 +258,7 @@ void SyncParentDirectory(const std::string& path) {
                                                          : path.substr(0, slash);
     const int dfd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (dfd < 0) {
-        LOG_WARN("FileIo: open parent dir '%s' for fsync failed errno=%d", dir.c_str(), errno);
+        LOG_WARN("FileIo: open parent dir of '%s' for fsync failed errno=%d", NameForLog(path), errno);
         return;
     }
     if (::fsync(dfd) != 0) {
@@ -260,7 +266,7 @@ void SyncParentDirectory(const std::string& path) {
         if (IsDataSyncUnsupportedErrno(err)) {
             WarnDataSyncUnsupportedOnce(static_cast<unsigned long>(err));
         } else {
-            LOG_WARN("FileIo: fsync on parent dir '%s' failed errno=%d", dir.c_str(), err);
+            LOG_WARN("FileIo: fsync on parent dir of '%s' failed errno=%d", NameForLog(path), err);
         }
     }
     ::close(dfd);
@@ -268,13 +274,23 @@ void SyncParentDirectory(const std::string& path) {
 
 bool WriteFileAtomicallyImpl(const std::string& path, const void* data, std::size_t size,
                              const AtomicWriteOptions& options, std::string& errOut) {
+    // The rename puts a new file in place of the old one: a file its owner had closed to others stays closed. The mode
+    // is taken over whole only from a file of this user and group. Another one can make the new file closed, not open.
+    const mode_t createMode = S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH;
+    struct stat old = {};
+    const bool replaces = !options.OwnerOnly && ::stat(path.c_str(), &old) == 0 && S_ISREG(old.st_mode);
+    const bool keepMode = replaces && old.st_uid == ::geteuid() && old.st_gid == ::getegid();
+    const mode_t oldMode = old.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO);
+    const mode_t mode = options.OwnerOnly ? (S_IRUSR | S_IWUSR)
+                        : keepMode        ? oldMode
+                        : replaces        ? (createMode & (oldMode | S_IRUSR | S_IWUSR))
+                                          : createMode;
     std::string tmp;
     int fd = -1;
     for (int attempt = 0; attempt < kMaxTempCollisions && fd < 0; ++attempt) {
         tmp = path + UniqueTempSuffix();
         // O_EXCL: never reuse or truncate an existing name. O_NOFOLLOW: a symlink planted at the name is
         // refused instead of followed (with O_EXCL it already fails EEXIST; kept as defence in depth).
-        const mode_t mode = options.OwnerOnly ? (S_IRUSR | S_IWUSR) : (S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
         fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode);
         if (fd < 0 && errno != EEXIST) {
             errOut = "open(temp) failed, errno=" + std::to_string(errno);
@@ -285,9 +301,10 @@ bool WriteFileAtomicallyImpl(const std::string& path, const void* data, std::siz
         errOut = "could not create a unique temp file";
         return false;
     }
-    // O_CREAT's mode is masked by umask; fchmod pins 0600 on the fd before any byte is written.
-    if (options.OwnerOnly && ::fchmod(fd, S_IRUSR | S_IWUSR) != 0) {
-        LOG_WARN("FileIo: fchmod 0600 on '%s' failed errno=%d; file may be group/world-readable", tmp.c_str(), errno);
+    // O_CREAT's mode is masked by umask; fchmod pins it on the fd before any byte is written.
+    if ((options.OwnerOnly || keepMode) && ::fchmod(fd, mode) != 0) {
+        LOG_WARN("FileIo: fchmod %03o on '%s' failed errno=%d; the file keeps the mode it was created with",
+                 static_cast<unsigned>(mode), NameForLog(tmp), errno);
     }
     int writeErrno = 0;
     const bool writeOk = WriteAllFd(fd, static_cast<const char*>(data), size, writeErrno);
@@ -394,7 +411,7 @@ bool WriteFileAtomically(const std::string& path, const void* data, std::size_t 
     } catch (...) {
         assignErrorNoThrow(errOut, "unknown exception", "");
     }
-    LOG_ERROR("FileIo: atomic write of '%s' failed: %s", path.c_str(), errOut.c_str());
+    LOG_ERROR("FileIo: atomic write of '%s' failed: %s", NameForLog(path), errOut.c_str());
     return false;
 }
 

@@ -172,6 +172,28 @@ std::string MixedValueLabel(const BulkFieldEditJob& job) {
 
 bool NeedsConfirm(int rowCount, int threshold) { return rowCount > threshold; }
 
+std::string ConfirmValueText(BulkMode mode, const std::string& field, const std::string& values) {
+    switch (mode) {
+    case BulkMode::Add:
+        return SmatchetLocalization::Format("grid.bulk.confirm_add", "Add to %s: %s", field.c_str(), values.c_str());
+    case BulkMode::Remove:
+        return SmatchetLocalization::Format("grid.bulk.confirm_remove", "Remove from %s: %s", field.c_str(),
+                                            values.c_str());
+    case BulkMode::Replace:
+        break;
+    }
+    return SmatchetLocalization::Format("grid.bulk.confirm_value", "Set %s to: %s", field.c_str(), values.c_str());
+}
+
+bool ClearsAnyCell(const std::vector<BulkColumnWrite>& columns) {
+    const auto clears = [](const BulkRowInput& row) {
+        return std::all_of(row.Values.begin(), row.Values.end(), [](const std::string& v) { return v.empty(); });
+    };
+    return std::any_of(columns.begin(), columns.end(), [&clears](const BulkColumnWrite& column) {
+        return std::any_of(column.Rows.begin(), column.Rows.end(), clears);
+    });
+}
+
 std::vector<std::string> BeforeValuesFor(const TrackerField& field, BulkFieldKind kind, const std::string& value) {
     if (value.empty()) {
         return std::vector<std::string>();

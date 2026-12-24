@@ -1,6 +1,7 @@
 #include "SmatchetUI.h"
 
 #include "AppController.h"
+#include "FileIo.h"
 #include "TrackerHttpUtils.h"
 #include "IssueDraft.h"
 #include "IssueTableSerializer.h"
@@ -10,6 +11,7 @@
 #include "SmatchetLocalization.h"
 #include "SmatchetProjectPicker.h"
 #include "SmatchetUiSession.h"
+#include "Ui/BulkExportRowsPure.h"
 #include "Ui/BulkImportAbandon.h"
 #include "Ui/BulkImportStatusPure.h"
 #include "Ui/SmatchetDialogScope.h"
@@ -17,6 +19,8 @@
 #include "SmatchetTheme.h"
 #include "SmatchetToast.h"
 #include "StringUtil.h"
+
+#include <ghc/filesystem.hpp>
 
 #include "imgui.h"
 #include "SmatchetLocalizedImGui.h"
@@ -26,10 +30,9 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <fstream>
+#include <cstddef>
 #include <memory>
 #include <set>
-#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -66,8 +69,16 @@ int BulkImportTextResizeCallback(ImGuiInputTextCallbackData* data) {
 
 bool ReadEntireFile(const std::string& path, std::string& outText, std::string& outError) {
     /* PILLAR2_WORKER_ONLY */ // est-latency: ~50ms — sole caller (line 172) inside app.LaunchBackgroundTask lambda.
-    std::ifstream f(path, std::ios::binary);
-    if (!f.good()) {
+    // u8path: the path was typed in ImGui, so it is UTF-8, which a narrow Windows path is not.
+    ghc::filesystem::ifstream f(ghc::filesystem::u8path(path), std::ios::binary);
+    std::string text;
+    if (f.is_open()) {
+        std::vector<char> chunk(64u * 1024u);
+        while (f.read(chunk.data(), static_cast<std::streamsize>(chunk.size())), f.gcount() > 0) {
+            text.append(chunk.data(), static_cast<std::size_t>(f.gcount()));
+        }
+    }
+    if (!f.is_open() || f.bad()) {
         // File NAME only — the picker already showed the user the directory; a full path in a
         // toast leaks the local filesystem layout into screenshots/bug reports.
         outError = SmatchetLocalization::Format("bulk.file_open_failed",
@@ -75,21 +86,23 @@ bool ReadEntireFile(const std::string& path, std::string& outText, std::string& 
                                                 FileNameOfPath(path).c_str());
         return false;
     }
-    std::stringstream ss;
-    ss << f.rdbuf();
-    outText = ss.str();
+    outText = std::move(text);
     return true;
 }
 
 bool WriteEntireFile(const std::string& path, const std::string& text, std::string& outError) {
-    std::ofstream f(path, std::ios::binary);
-    if (!f.good()) {
+    /* PILLAR2_WORKER_ONLY */ // est-latency: ~50ms; the sole caller is a LaunchBackgroundTask lambda.
+    // Takes the UTF-8 path, reports a full disk, and leaves an earlier export as it was when the write fails.
+    smatchet::fileio::AtomicWriteOptions options;
+    options.OwnerOnly = false; // the user's own export, in a folder of their choice
+    std::string why;
+    if (!smatchet::fileio::WriteFileAtomically(path, text.data(), text.size(), options, why)) {
+        LOG_WARN("Bulk export: the file was not written: %s", why.c_str());
         outError = SmatchetLocalization::Format("bulk.file_write_failed",
                                                 "Could not write \"%s\" — check permissions and free space.",
                                                 FileNameOfPath(path).c_str());
         return false;
     }
-    f.write(text.data(), static_cast<std::streamsize>(text.size()));
     return true;
 }
 
@@ -658,57 +671,25 @@ void SmatchetUI::drawBulkImportWindow(AppController& app, UiDrawSession& d) {
 
 namespace {
 
-// Build the serialised export text for the current grid selection (rectangle + key-column picks, or
-// all view rows when nothing is selected) in the chosen CSV/TSV/JSON format. Extracted from the
-// buildText lambda in drawBulkExportWindow under the function-size cap; behaviour-identical.
-std::string BuildBulkExportText(AppController& app, UiDrawSession& d) {
-    auto snap = app.GetActiveTicketsSnapshot();
-    std::vector<CachedTicket> tickets;
-    if (snap) {
-        // Match grid copy behavior: union rectangle rows and key-column row picks.
-        // Export used to only read RectSel.Rows, so shift-drag / rect-only selection exported all tickets.
-        // Export targets the FOCUSED pane's selection (ADR-0018 focused-pane semantics).
-        const GridPane& pane = d.focusedPane();
-        const auto& sel = pane.gridState.RectSel;
-        std::set<int> allRows;
-        if (sel.Active) {
-            for (int r = sel.MinRow(); r <= sel.MaxRow(); ++r) {
-                // A re-sort can split a range: only its member rows export, not the rows now between them.
-                if (r >= 0 && sel.RectContains(r, sel.MinCol())) {
-                    allRows.insert(r);
-                }
-            }
-        }
-        for (int r : sel.Rows) {
-            if (r >= 0) {
-                allRows.insert(r);
-            }
-        }
-        if (!allRows.empty()) {
-            const bool useSorted = !pane.filteredIndices.empty();
-            for (int row : allRows) {
-                const size_t logicalRow = static_cast<size_t>(row);
-                size_t ticketIndex = logicalRow;
-                if (useSorted) {
-                    if (logicalRow >= pane.filteredIndices.size()) {
-                        continue;
-                    }
-                    ticketIndex = pane.filteredIndices[logicalRow];
-                }
-                if (ticketIndex < snap->size()) {
-                    tickets.push_back((*snap)[ticketIndex]);
-                }
-            }
-        } else {
-            tickets = *snap;
-        }
-    }
+struct BulkExportPayload {
+    std::string Text;
+    std::size_t Tickets = 0;
+};
+
+// The export of the focused pane (ADR-0018): its selected rows, or all view rows when nothing is selected, in the
+// chosen CSV/TSV/JSON format.
+BulkExportPayload BuildBulkExport(AppController& app, UiDrawSession& d) {
+    const auto snap = app.GetActiveTicketsSnapshot();
+    const std::vector<CachedTicket> tickets = CollectBulkExportTickets(d.focusedPane(), snap.get());
     IssueTableSerializer::Format fmt = IssueTableSerializer::Format::Csv;
     if (d.bulkExportFormatSel == 1)
         fmt = IssueTableSerializer::Format::Tsv;
     else if (d.bulkExportFormatSel == 2)
         fmt = IssueTableSerializer::Format::Json;
-    return IssueTableSerializer::SerializeTickets(tickets, {}, fmt);
+    BulkExportPayload payload;
+    payload.Tickets = tickets.size();
+    payload.Text = IssueTableSerializer::SerializeTickets(tickets, {}, fmt);
+    return payload;
 }
 
 } // namespace
@@ -735,9 +716,10 @@ void SmatchetUI::drawBulkExportWindow(AppController& app, UiDrawSession& d) {
     ImGui::Combo("##bulkExportFmt", &d.bulkExportFormatSel, kFormats, IM_ARRAYSIZE(kFormats));
 
     if (ImGui::Button("Copy to clipboard")) {
-        const std::string text = BuildBulkExportText(app, d);
-        ImGui::SetClipboardText(text.c_str());
-        d.bulkExportFeedback = "Copied " + std::to_string(text.size()) + " bytes.";
+        const BulkExportPayload payload = BuildBulkExport(app, d);
+        ImGui::SetClipboardText(payload.Text.c_str());
+        d.bulkExportFeedback = SmatchetLocalization::Format("bulk.export_copied", "Copied %zu tickets (%zu bytes).",
+                                                            payload.Tickets, payload.Text.size());
     }
     ImGui::SameLine();
     // Pillar 2 — file write deferred to a worker. Serialised payload can be megabytes for grids
@@ -750,22 +732,24 @@ void SmatchetUI::drawBulkExportWindow(AppController& app, UiDrawSession& d) {
         ImGui::SameLine();
         ImGui::TextDisabled("Saving...");
     } else if (ImGui::Button("Save to file")) {
-        std::string text = BuildBulkExportText(app, d);
+        BulkExportPayload payload = BuildBulkExport(app, d);
         const std::string capturedPath = d.bulkExportPathBuf;
-        const size_t byteCount = text.size();
         d.bulkExportSaveInFlight = true;
         d.bulkExportSaveCancel = std::make_shared<std::atomic<bool>>(false);
         auto cancel = d.bulkExportSaveCancel;
-        app.LaunchBackgroundTask([&app, &d, capturedPath, text = std::move(text), byteCount, cancel]() mutable {
+        app.LaunchBackgroundTask([&app, &d, capturedPath, payload = std::move(payload), cancel]() {
             std::string err;
-            const bool ok = WriteEntireFile(capturedPath, text, err);
-            app.PostToMainThread([&d, ok, byteCount, err = std::move(err), cancel]() mutable {
+            const std::size_t tickets = payload.Tickets;
+            const std::size_t byteCount = payload.Text.size();
+            const bool ok = WriteEntireFile(capturedPath, payload.Text, err);
+            app.PostToMainThread([&d, ok, tickets, byteCount, err = std::move(err), cancel]() {
                 d.bulkExportSaveInFlight = false;
                 if (cancel && cancel->load()) {
                     return;
                 }
                 if (ok) {
-                    d.bulkExportFeedback = "Wrote " + std::to_string(byteCount) + " bytes.";
+                    d.bulkExportFeedback = SmatchetLocalization::Format(
+                        "bulk.export_wrote", "Wrote %zu tickets (%zu bytes).", tickets, byteCount);
                 } else {
                     d.bulkExportFeedback = err;
                 }

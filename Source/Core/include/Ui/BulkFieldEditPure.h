@@ -123,6 +123,13 @@ std::string MixedValueLabel(const BulkFieldEditJob& job);
 /// True when `rowCount` is above `threshold` (default kConfirmThreshold): the confirm step runs.
 bool NeedsConfirm(int rowCount, int threshold = kConfirmThreshold);
 
+/// The line of the confirm that says what Apply does with `values` (as shown) in `field`: set, add or remove them.
+std::string ConfirmValueText(BulkMode mode, const std::string& field, const std::string& values);
+
+/// True when a write of `columns` empties a cell. Its confirm then opens on the safe button, like every confirm that
+/// deletes something.
+bool ClearsAnyCell(const std::vector<BulkColumnWrite>& columns);
+
 /// A row's current value in the form the editors write: option ids for a choice field (resolved from the cached
 /// display string), the trimmed label strings for labels, the text itself for an Unsupported kind (a free value).
 /// Empty for an empty value; an entry it cannot resolve passes through as raw text (see AllEntriesResolve).

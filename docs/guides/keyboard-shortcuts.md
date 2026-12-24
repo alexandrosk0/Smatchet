@@ -312,7 +312,8 @@ keys:
 When a confirm opens, the keyboard is on its safe button if the action deletes or
 replaces something, or if it is a consent prompt. Otherwise it is on the action
 (**Save & switch**, **Save & Sync**, **Save**). So pressing `Enter` straight away never
-deletes anything. A destructive action button is red.
+deletes anything. A destructive action button is red. **Confirm bulk edit** opens on **Cancel**
+when it empties cells or when `Ctrl+Z` cannot restore some of them, and on **Apply** otherwise.
 
 The **Pick Icon** dialog opens with the caret in its search box. `Up` / `Down` highlight an icon in
 the grid, and `Left` / `Right` move the highlight once one is up (or while nothing is typed). `Enter`

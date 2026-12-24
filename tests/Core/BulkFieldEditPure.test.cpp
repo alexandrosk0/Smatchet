@@ -554,3 +554,23 @@ TEST_CASE("GridRectSelection::Remap keeps the Shift anchor row on its issue") {
     sel.ClearAll();
     CHECK(sel.PrimaryIssueId.empty());
 }
+
+TEST_CASE("ConfirmValueText names what Apply does (#3237)") {
+    CHECK(ConfirmValueText(BulkMode::Replace, "Labels", "backend") == "Set Labels to: backend");
+    CHECK(ConfirmValueText(BulkMode::Add, "Labels", "backend") == "Add to Labels: backend");
+    CHECK(ConfirmValueText(BulkMode::Remove, "Labels", "backend") == "Remove from Labels: backend");
+}
+
+TEST_CASE("ClearsAnyCell: a write that empties a cell, however the empty value is written (#3302)") {
+    BulkColumnWrite column;
+    BulkRowInput row;
+    row.Values = {"High"};
+    column.Rows = {row, row};
+    CHECK_FALSE(ClearsAnyCell({column}));
+    CHECK_FALSE(ClearsAnyCell({}));
+    BulkColumnWrite clearing = column;
+    clearing.Rows[1].Values = {""};
+    CHECK(ClearsAnyCell({column, clearing}));
+    clearing.Rows[1].Values.clear();
+    CHECK(ClearsAnyCell({clearing}));
+}

@@ -1,3 +1,4 @@
+#include "Ui/SmatchetDestructiveButton.h"
 #include "Ui/SmatchetBulkFieldEditPopup.h"
 
 // SMATCHET_DEVIATION(rule=app-controller-fan-in; reason=the popup calls seven AppController accessors (component options, connectivity, pane cache key, pane target latch, ticket snapshot) that no IApp* facet exposes together yet; owner=grid-engine; revisit=when the grid popups move onto a narrow IAppGrid facet per ADR-0020)
@@ -822,21 +823,35 @@ void DrawConfirmBody(PopupEnv& e) {
     ImGui::TextWrapped("%s",
                        SmatchetLocalization::Format("grid.bulk.confirm_body", "Apply to %d rows? %d will be skipped.",
                                                     summary.Remaining, summary.Skipped));
-    ImGui::TextWrapped("%s", SmatchetLocalization::Format("grid.bulk.confirm_value", "Set %s to: %s", fieldName.c_str(),
-                                                          ValuesLabel(*shown, req.PendingValues).c_str()));
+    ImGui::TextWrapped(
+        "%s",
+        smatchet::grid::bulk::ConfirmValueText(req.Mode, fieldName, ValuesLabel(*shown, req.PendingValues)).c_str());
     DrawSkippedRows(req.Preview);
     ImGui::Separator();
-    if (ImGui::Button(SmatchetLocalization::Label("grid.bulk.apply", "Apply", "bulk_confirm_apply"))) {
+    // Enter runs the default-focused button: Apply, but Cancel when Apply empties the field in every row.
+    const bool clears = req.Mode == smatchet::grid::bulk::BulkMode::Replace && req.PendingValues.empty();
+    if (clears) {
+        SmatchetPushDestructiveButtonColors();
+    }
+    const bool apply = ImGui::Button(SmatchetLocalization::Label("grid.bulk.apply", "Apply", "bulk_confirm_apply"));
+    if (clears) {
+        SmatchetPopDestructiveButtonColors();
+    } else {
+        ImGui::SetItemDefaultFocus();
+    }
+    if (apply) {
         StartBulkFieldEdit(e.App, e.D, req.PaneId, EffectiveField(e.App, req), req.IssueIds, req.PendingValues,
                            req.Mode, e.ReadOnly);
         req.Active = false;
         ImGui::CloseCurrentPopup();
     }
-    ImGui::SetItemDefaultFocus(); // Enter applies: the default-focused button of the confirm step
     ImGui::SameLine();
     if (ImGui::Button(SmatchetLocalization::Label("grid.bulk.cancel", "Cancel", "bulk_confirm_cancel"))) {
         req.Active = false;
         ImGui::CloseCurrentPopup();
+    }
+    if (clears) {
+        ImGui::SetItemDefaultFocus();
     }
 }
 

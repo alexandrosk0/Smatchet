@@ -1850,6 +1850,40 @@ static void RegisterTypedValues(ImGuiTestEngine* engine) {
     };
 }
 
+// BulkFieldEdit/Clear_ConfirmOpensOnCancel (#3302): clearing the labels of all twelve rows asks first, with the
+// keyboard on Cancel.
+static void RegisterClearConfirmIsSafe(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Clear_ConfirmOpensOnCancel");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        ctx->SetRef(kGridWindow);
+        SelectRows(FirstRows(kFixtureRows));
+        const std::size_t callsBefore = env.Fake->UpdateIssueFieldsCallCount();
+        const std::uint64_t jobId = g_ui.nextBulkJobId;
+        BULK_REQUIRE(OpenBulkPopup(ctx, "Labels", kFixtureRows, 2, kLabelsKey));
+        g_ui.bulkEditPopupRequest.Mode = smatchet::grid::bulk::BulkMode::Replace;
+        g_ui.bulkEditPopupRequest.Clear = true; // as the picker's Clear row leaves it
+        ctx->Yield(2);
+        ctx->ItemClick(PickApplyRef().c_str());
+        BULK_REQUIRE(StepUntil(
+            ctx, 60, [] { return g_ui.bulkEditPopupRequest.CurrentStage == BulkEditPopupRequest::Stage::Confirm; }));
+        ctx->Yield(5);
+        const std::string cancelRef = std::string("//$FOCUSED/") +
+                                      SmatchetLocalization::Label("grid.bulk.cancel", "Cancel", "bulk_confirm_cancel");
+        IM_CHECK_NO_RET(GImGui->NavId == ctx->ItemInfo(cancelRef.c_str()).ID); // what Enter takes
+        ctx->ItemClick(cancelRef.c_str());
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(!g_ui.bulkEditPopupRequest.Active);
+        IM_CHECK_NO_RET(FindJob(jobId) == nullptr);
+        IM_CHECK_NO_RET(env.Fake->UpdateIssueFieldsCallCount() == callsBefore);
+        SelectRows({});
+    };
+}
+
 // True when any update the fake backend saw after `from` carries `needle` in its payload.
 bool SawUpdateWith(const smatchet_tests::FakeTrackerClient& fake, std::size_t from, const char* needle) {
     const std::vector<smatchet_tests::UpdateIssueFieldsCall>& calls = fake.UpdateIssueFieldsCalls();
@@ -2082,6 +2116,7 @@ extern "C" void SmatchetRegisterBulkFieldEditTests(ImGuiTestEngine* engine) {
     RegisterKeyCellCopy(engine);
     RegisterPickSavesEveryRow(engine);
     RegisterConfirmStep(engine);
+    RegisterClearConfirmIsSafe(engine);
     RegisterOfflineQueues(engine);
     RegisterShutdownHandOff(engine);
     RegisterLabelsModeToggle(engine);
