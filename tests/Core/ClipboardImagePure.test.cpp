@@ -580,3 +580,32 @@ TEST_CASE("Utf16ToUtf8Strict: one to four bytes, lone surrogates fail") {
     CHECK(out.empty());
     CHECK_FALSE(cb::Utf16ToUtf8Strict(nullptr, 1, out));
 }
+
+TEST_CASE("ParseDibHeader: a second copy of the masks after a longer header is skipped (#2909)") {
+    const std::uint32_t headerSizes[] = {52u, 56u, 108u, 124u};
+    for (const std::uint32_t headerSize : headerSizes) {
+        CAPTURE(headerSize);
+        DibSpec s;
+        s.HeaderSize = headerSize;
+        s.Compression = 3u;
+        const std::vector<unsigned char> plain = MakeDib(s);
+        CHECK(Parse(plain).PixelOffset == headerSize);
+
+        // What Windows makes of a CF_BITMAP: header, the three masks again, pixels.
+        std::vector<unsigned char> repeated = plain;
+        repeated.insert(repeated.begin() + headerSize, plain.begin() + 40, plain.begin() + 52);
+        const cb::DibInfo info = Parse(repeated);
+        REQUIRE(info.Ok);
+        CHECK(info.PixelOffset == headerSize + 12u);
+
+        // First pixels that equal the masks, with no room for a copy: they are pixels.
+        s.Width = 3;
+        std::vector<unsigned char> lookalike = MakeDib(s);
+        std::copy(lookalike.begin() + 40, lookalike.begin() + 52, lookalike.begin() + headerSize);
+        CHECK(Parse(lookalike).PixelOffset == headerSize);
+        // Spare bytes that are not the masks: not a copy either.
+        std::vector<unsigned char> spare = plain;
+        spare.resize(spare.size() + 12u, 0u);
+        CHECK(Parse(spare).PixelOffset == headerSize);
+    }
+}

@@ -59,6 +59,8 @@ DibInfo DibError(const char* message) {
     return info;
 }
 
+constexpr std::size_t kMaskBytes = 12; // the red, green and blue mask
+
 // Fills the four masks of a BI_BITFIELDS header. outTrailingMaskBytes is 12 when
 // the masks follow a 40-byte header, 0 when they sit inside a longer header.
 // False when the trailing masks do not fit the block.
@@ -77,6 +79,14 @@ bool ReadBitfieldMasks(const unsigned char* data, std::size_t size, std::uint32_
     info.BlueMask = ReadU32LE(data + maskBase + 8);
     info.AlphaMask = headerSize >= 56 ? ReadU32LE(data + 52) : 0u;
     return true;
+}
+
+// True when a longer header, which holds the masks itself, is followed by a second copy of the three colour masks:
+// the CF_DIBV5 block Windows makes from a plain bitmap. Pixels that merely look like the masks do not count: the
+// block must have room for the copy beyond the `needed` bytes it has without one.
+bool RepeatsMasks(const unsigned char* data, std::size_t size, std::uint32_t headerSize, std::uint64_t needed) {
+    return headerSize > 40u && needed + kMaskBytes <= size &&
+           std::equal(data + 40, data + 40 + kMaskBytes, data + headerSize);
 }
 
 bool MasksUsable(const DibInfo& info) {
@@ -179,10 +189,14 @@ DibInfo ParseDibHeader(const unsigned char* data, std::size_t size, const Clipbo
     if (colorsUsed > kMaxDibColorTableEntries) {
         return DibError("The clipboard image format is not supported.");
     }
-    const std::uint64_t pixelOffset =
+    std::uint64_t pixelOffset =
         static_cast<std::uint64_t>(headerSize) + trailingMaskBytes + static_cast<std::uint64_t>(colorsUsed) * 4u;
     const std::uint64_t stride = ((static_cast<std::uint64_t>(info.Width) * info.BitCount + 31u) / 32u) * 4u;
-    const std::uint64_t needed = pixelOffset + stride * info.Height;
+    std::uint64_t needed = pixelOffset + stride * info.Height;
+    if (info.Bitfields && RepeatsMasks(data, size, headerSize, needed)) {
+        pixelOffset += kMaskBytes;
+        needed += kMaskBytes;
+    }
     if (needed > size) {
         return DibError("The clipboard image is truncated.");
     }
