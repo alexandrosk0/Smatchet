@@ -102,11 +102,13 @@ namespace {
 // Path / callback / pixel leaf helpers are shared with main.cpp via
 // StandaloneBoot_detail (de-dup of the dup_audit `duplication` WARN). Local
 // aliases keep the existing call sites readable + behaviour byte-identical.
+using boot_detail::ApplyUserDataEnvOverride;
 using boot_detail::EnsureDirectoryExists;
 using boot_detail::MarkdownFileDropCallback;
 using boot_detail::NormalizeDirectory;
 using boot_detail::PackRgbDropAlpha;
 using boot_detail::ResolveStandaloneUserDataDir;
+using boot_detail::UserDataEnvOverride;
 
 static void glfw_error_callback(int error, const char* description) {
     // ImGui's own paste asks GLFW for clipboard text, and GLFW raises "format unavailable" when the clipboard holds
@@ -252,29 +254,6 @@ static void SmatchetApplyPendingWindowResize(GLFWwindow* window) {
     const int h = std::max(240, g_ui.requestWindowHeight);
     glfwSetWindowSize(window, w, h);
     LOG_INFO("debug.window.resize: %dx%d", w, h);
-}
-
-// The SMATCHET_USER_DATA override, or null when it is unset or empty.
-const char* UserDataEnvOverride() {
-#ifdef _MSC_VER
-#pragma warning(push)
-#pragma warning(disable : 4996) // getenv: cross-platform — _dupenv_s is MSVC-only
-#endif
-    const char* envUserData = std::getenv("SMATCHET_USER_DATA");
-#ifdef _MSC_VER
-#pragma warning(pop)
-#endif
-    return (envUserData != nullptr && envUserData[0] != '\0') ? envUserData : nullptr;
-}
-
-// Honour SMATCHET_USER_DATA: normalize + ensure the dir exists + point ConfigManager at it.
-void ApplyUserDataEnvOverride() {
-    const char* envUserData = UserDataEnvOverride();
-    if (envUserData != nullptr) {
-        const std::string userDataDir = NormalizeDirectory(std::string(envUserData));
-        EnsureDirectoryExists(userDataDir);
-        ConfigManager::SetUserDataDirectory(userDataDir);
-    }
 }
 
 // Per-platform GLFW window hints; sets ctx.glslVersion. Window starts hidden.
