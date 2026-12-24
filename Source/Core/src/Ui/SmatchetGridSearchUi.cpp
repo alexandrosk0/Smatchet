@@ -9,7 +9,7 @@
 #include "RecentSelections.h"             // the box records an applied query for its recents list
 #include "Tracker/JqlQueryValidatePure.h" // a malformed query is refused with its reason (#63)
 #include "Tracker/JqlUserDisplayPure.h"   // RenderQueryWithAccountIds (Jira name→accountId)
-#include "Config/CacheBackendKeyPure.h" // LiveJiraDomain
+#include "Config/CacheBackendKeyPure.h"   // LiveJiraDomain
 #include "SmatchetGridUiSupport.h"
 #include "SmatchetToast.h"
 #include "SmatchetUiSession.h"

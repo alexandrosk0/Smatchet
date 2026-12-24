@@ -63,7 +63,6 @@ void StartAppUpdateCheck(UiDrawSession& d, AppController& app, bool manual);
 struct MainMenuDrawCtx {
     AppController& app;
     UiDrawSession& d;
-    const std::vector<CachedTicket>& tickets;
     const TrackerFieldCatalogIndex& catalogIndex;
     const std::vector<TicketGridColumn>& columns;
     bool hasSelection;
@@ -153,9 +152,7 @@ void SmatchetUI::drawMainMenuBar(AppController& app, UiDrawSession& d) {
     if (nortonMenuTint) {
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
     }
-    auto ticketsSnap = app.GetActiveTicketsSnapshot();
-    const std::vector<CachedTicket> emptyTickets;
-    const std::vector<CachedTicket>& tickets = ticketsSnap ? *ticketsSnap : emptyTickets;
+    const auto ticketsSnap = app.GetActiveTicketsSnapshot();
 
     // First-launch tracker gate: lock everything except Tools -> Preferences (which
     // hosts the Tracker tab) until the backend probe confirms a working connection, or
@@ -171,11 +168,10 @@ void SmatchetUI::drawMainMenuBar(AppController& app, UiDrawSession& d) {
 
     MainMenuDrawCtx ctx{app,
                         d,
-                        tickets,
                         *gridFrameCtx_.catalogIndex,
                         gridFrameCtx_.columns,
                         d.focusedPane().gridState.RectSel.HasAnySelection(),
-                        !tickets.empty(),
+                        ticketsSnap && !ticketsSnap->empty(),
                         trackerLocked,
                         trackerUnreachable};
 

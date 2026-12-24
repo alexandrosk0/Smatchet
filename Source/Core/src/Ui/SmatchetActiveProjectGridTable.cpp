@@ -1130,7 +1130,7 @@ void SmatchetUI::drawActiveProjectGridSort(ActiveProjectDrawCtx& ctx) {
 
     SMATCHET_UI_PERF_SCOPE("activeProject:grid.sort");
     ImGuiTableSortSpecs* sortSpecs = ImGui::TableGetSortSpecs();
-    const bool specsCameFromView = pane.forceApplySortSpecs;
+    const bool specsCameFromView = gridSortEnvironmentChanged || pane.forceApplySortSpecs;
     if (gridSortEnvironmentChanged || pane.forceApplySortSpecs) {
         pane.cachedSortValid = false;
         pane.forceApplySortSpecs = false;

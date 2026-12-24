@@ -573,6 +573,28 @@ TEST_CASE("GridRectSelection::Remap: a selected row that left the view comes bac
     CHECK(sel.KeepIssueIds == std::set<std::string>{"A-1"});
 }
 
+TEST_CASE("GridRectSelection::Remap: a selected row missing from old rows is selected again with the current ones") {
+    std::vector<std::string> order = {"A", "B"};
+    const auto idAt = [&order](int row) -> const std::string& { return order[static_cast<std::size_t>(row)]; };
+    const std::string field = "summary";
+    const auto fieldAt = [&field](int) -> const std::string& { return field; };
+    GridRectSelection sel;
+    sel.KeepIssueIds = {"B"};
+    sel.Remap(2, idAt, 1, fieldAt, 1);
+    REQUIRE(sel.Rows == std::set<int>{1});
+    order = {"A"}; // a sync streams: the only selected row is not in the rows shown for the moment
+    sel.Remap(1, idAt, 1, fieldAt, 2, /*rowsAreCurrent=*/false);
+    CHECK(sel.Rows.empty());
+    order = {"B", "A"};
+    sel.Remap(2, idAt, 1, fieldAt, 3);
+    CHECK(sel.Rows == std::set<int>{0});
+    order = {"A"}; // gone from the current rows: it stays unselected
+    sel.Remap(1, idAt, 1, fieldAt, 4);
+    order = {"B", "A"};
+    sel.Remap(2, idAt, 1, fieldAt, 5);
+    CHECK(sel.Rows.empty());
+}
+
 TEST_CASE("GridRectSelection::Remap: a range member that left the view comes back outside the range (#3159)") {
     std::vector<std::string> ids = {"A-1", "A-2", "A-3"};
     std::vector<std::string> fields = {"key", "priority", "summary"};
