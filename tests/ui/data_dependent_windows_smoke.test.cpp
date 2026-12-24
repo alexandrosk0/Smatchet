@@ -1022,7 +1022,7 @@ std::shared_ptr<smatchet_tests::FakeTrackerClient> FocusedFakeClient(const AppCo
     return std::dynamic_pointer_cast<smatchet_tests::FakeTrackerClient>(app.BackendShared());
 }
 
-// #3180: a row restored in a view without the Description column sends the description it inherited, not the kept one.
+// #3180: a row restored in a view without the Description column sends the kept description, not the one it inherited.
 void RegisterNewIssueDraftRowSendsHiddenKeptText(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "DataDependentWindowsSmoke", "NewIssueDraftRow_SendsKeptTextWithoutColumn");
     t->GuiFunc = DrawDraftRowHost;
@@ -1061,7 +1061,7 @@ void RegisterNewIssueDraftRowSendsHiddenKeptText(ImGuiTestEngine* engine) {
                     const auto& sent = fake->LastCreateFieldValues();
                     const auto description = sent.find("description");
                     IM_CHECK_STR_EQ_NO_RET(description != sent.end() ? description->second.c_str() : "(none)",
-                                           "another ticket's description");
+                                           "the typed description");
                 }
             }
         }
@@ -1083,7 +1083,7 @@ void DropScriptedCreateReplies(smatchet_tests::FakeTrackerClient& fake) {
     }
 }
 
-// #3254: a create that fails has emptied the parent cell the next Create reads.
+// #3254: a create that fails leaves the row as it was, so a second Create sends the same parent.
 void RegisterNewIssueDraftRowKeepsParent(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "DataDependentWindowsSmoke", "NewIssueDraftRow_SecondCreateKeepsParent");
     t->GuiFunc = DrawDraftRowHost;
@@ -1115,7 +1115,7 @@ void RegisterNewIssueDraftRowKeepsParent(ImGuiTestEngine* engine) {
                     600));
                 IM_CHECK_NO_RET(g_ui.newIssueDraftActive == (attempt == 0));
                 if (attempt == 0) { // the next Create reads the parent from here (NewIssueDraftPure.test.cpp)
-                    IM_CHECK_NO_RET(g_ui.newIssueDraft.FieldValues.count("parent") == 0);
+                    IM_CHECK_STR_EQ_NO_RET(g_ui.newIssueDraft.FieldValues["parent"].c_str(), "SMAT-1 - The parent");
                 }
             }
         }
@@ -1155,7 +1155,8 @@ struct JiraSiteSwitch {
     }
 };
 
-// #3178: a row started on one tracker site stays open when another site takes over, and its Create stays on.
+// #3178: the row belongs to the tracker site it was started on. Another site taking over closes a row
+// "+ New Issue" opened, typed text kept, and locks one the offline queue loaded until its own site is back.
 void RegisterNewIssueDraftRowClosesOnSiteChange(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "DataDependentWindowsSmoke", "NewIssueDraftRow_ClosesWhenTheSiteChanges");
     t->GuiFunc = DrawDraftRowHost;
@@ -1180,13 +1181,35 @@ void RegisterNewIssueDraftRowClosesOnSiteChange(ImGuiTestEngine* engine) {
             IM_CHECK_NO_RET(g_ui.newIssueDraftActive);
             IM_CHECK_NO_RET(site.To(ctx, "second.invalid"));
             ctx->Yield(2);
-            IM_CHECK_NO_RET(g_ui.newIssueDraftActive);
-            ctx->SetRef("Draft row keys host");
-            IM_CHECK_NO_RET((ctx->ItemInfo("**/Create").ItemFlags & ImGuiItemFlags_Disabled) == 0);
-            smatchet::drafts::Erase("newissue.row", RowDraftScope());
+            IM_CHECK_NO_RET(!g_ui.newIssueDraftActive);
+            IM_CHECK_NO_RET(KeptDraftText("newissue.row", firstScope.c_str()).find("For the first site") !=
+                            std::string::npos);
         }
+        g_ui.newIssueDraft = IssueDraft{}; // "Open as draft" in the offline queue: no caret request, nothing kept
+        g_ui.newIssueDraft.FieldValues["summary"] = "From queue";
+        g_ui.newIssueDraft.ProjectKey = "SMAT";
+        g_ui.newIssueDraft.IssueTypeName = "Bug";
+        g_ui.newIssueDraftActive = true;
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(g_ui.newIssueDraftActive);
+        const std::string secondScope = RowDraftScope();
+        IM_CHECK_NO_RET(site.To(ctx, "first.invalid"));
+        ctx->Yield(2);
+        // Nothing else holds its edits, so it stays, but nothing is sent to the other site.
+        const auto firstFake = FocusedFakeClient(*app);
+        IM_CHECK_NO_RET(firstFake != nullptr);
+        IM_CHECK_NO_RET(g_ui.newIssueDraftActive);
+        ctx->SetRef("Draft row keys host");
+        IM_CHECK_NO_RET((ctx->ItemInfo("**/Create").ItemFlags & ImGuiItemFlags_Disabled) != 0);
+        IM_CHECK_NO_RET((ctx->ItemInfo("**/Cancel").ItemFlags & ImGuiItemFlags_Disabled) == 0);
+        IM_CHECK_NO_RET(firstFake != nullptr && firstFake->CreateIssueCallCount() == 0);
+        IM_CHECK_NO_RET(site.To(ctx, "second.invalid"));
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(DraftEditBufText("summary").c_str(), "From queue");
+        IM_CHECK_NO_RET((ctx->ItemInfo("**/Create").ItemFlags & ImGuiItemFlags_Disabled) == 0);
 
         smatchet::drafts::Erase("newissue.row", firstScope);
+        smatchet::drafts::Erase("newissue.row", secondScope);
         ClearNewIssueDraftForTest();
         s_drawDraftRowHost = false;
         IM_CHECK_NO_RET(site.Restore(ctx));
@@ -1653,6 +1676,138 @@ void RegisterQuickCreateEscIgnoresOtherWindowsPopups(ImGuiTestEngine* engine) {
         IM_CHECK_NO_RET(!g_ui.showQuickCreateIssue);
         g_ui.showQuickCreateIssue = false;
         g_otherWindowShown = false;
+        ctx->Yield(2);
+    };
+}
+
+// A create already sent went to the row's own site: the row stays through a site change until its result is told, and
+// "+ New Issue" says to wait. A row left on another site after that never swallows the click.
+void RegisterNewIssueDraftRowWaitsForRunningCreate(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DataDependentWindowsSmoke", "NewIssueDraftRow_SiteChangeWaitsForCreate");
+    t->GuiFunc = DrawDraftRowHost;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (!FixtureEnvSet() || app == nullptr || FocusedFakeClient(*app) == nullptr) {
+            ctx->LogInfo("SKIP: the fixture backend is not running");
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        const JiraSiteSwitch site(*app);
+        ClearNewIssueDraftForTest();
+        IM_CHECK_NO_RET(site.To(ctx, "first.invalid"));
+        s_drawDraftRowHost = true;
+        ctx->Yield(2);
+        ctx->WindowFocus("Draft row keys host");
+        const std::string firstScope = RowDraftScope();
+        if (OpenDraftWithNewIssueButton(ctx)) {
+            ctx->KeyChars("Sent before the change");
+            g_ui.newIssueDraft.ProjectKey = "SMAT";
+            g_ui.newIssueDraft.IssueTypeName = "Bug";
+            ctx->Yield(2);
+            std::promise<IssueCreateResult> running; // every check in this block is _NO_RET, so it gets its value
+            g_ui.newIssueCreateFuture = running.get_future();
+            g_ui.newIssueCreateInFlight = true; // what Create does
+            IM_CHECK_NO_RET(site.To(ctx, "second.invalid"));
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(g_ui.newIssueDraftActive && g_ui.newIssueCreateInFlight);
+            StartNewIssueDraft(*app, g_ui, nullptr, {});
+            IM_CHECK_STR_EQ_NO_RET(DraftEditBufText("summary").c_str(), "Sent before the change");
+            IssueCreateResult refused;
+            refused.Error = "Component is required.";
+            running.set_value(refused);
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.newIssueCreateInFlight; }, 600));
+            IM_CHECK_NO_RET(g_ui.gridEditError.find("Component is required.") != std::string::npos);
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.newIssueDraftActive; }, 10));
+            IM_CHECK_NO_RET(KeptDraftText("newissue.row", firstScope.c_str()).find("Sent before the change") !=
+                            std::string::npos);
+        }
+        if (OpenDraftWithNewIssueButton(ctx)) {
+            ctx->KeyChars("Second site");
+            ctx->Yield(2);
+            DeactivateFieldForTest(ctx);
+            const std::string secondScope = RowDraftScope();
+            s_drawDraftRowHost = false; // the row is not drawn when the click comes
+            IM_CHECK_NO_RET(site.To(ctx, "third.invalid"));
+            StartNewIssueDraft(*app, g_ui, nullptr, {});
+            IM_CHECK_NO_RET(g_ui.newIssueDraftActive && g_ui.newIssueFocusSummaryPending);
+            IM_CHECK_NO_RET(g_ui.newIssueDraftEditBufs.empty());
+            IM_CHECK_NO_RET(KeptDraftText("newissue.row", secondScope.c_str()).find("Second site") !=
+                            std::string::npos);
+            smatchet::drafts::Erase("newissue.row", secondScope);
+        }
+        smatchet::drafts::Erase("newissue.row", firstScope);
+        ClearNewIssueDraftForTest();
+        s_drawDraftRowHost = false;
+        IM_CHECK_NO_RET(site.Restore(ctx));
+    };
+}
+
+// The same with a pane of another tracker taking the focus, which a grid also sees as a change of its own: a row from
+// the offline queue comes back unlocked with its text, and a running create's result is told.
+void RegisterNewIssueDraftRowOverTwoTrackers(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DataDependentWindowsSmoke", "NewIssueDraftRow_OtherTrackerTakesTheFocus");
+    t->GuiFunc = DrawDraftRowHost;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        const auto jira = app != nullptr ? FocusedFakeClient(*app) : nullptr;
+        if (!FixtureEnvSet() || jira == nullptr) {
+            ctx->LogInfo("SKIP: the fixture backend is not running");
+            return;
+        }
+        if (!BootFixtureActiveProjectGrid(ctx, *app)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        ClearNewIssueDraftForTest();
+        s_drawDraftRowHost = true;
+        ctx->Yield(2);
+        g_ui.newIssueDraft.FieldValues["summary"] = "Corrected in the row";
+        g_ui.newIssueDraft.FieldValues["environment"] = "Linux";
+        g_ui.newIssueDraft.ProjectKey = "SMAT";
+        g_ui.newIssueDraft.IssueTypeName = "Bug";
+        g_ui.newIssueDraftActive = true;
+        ctx->Yield(3);
+        {
+            two_tracker::GitHubPane gitHub;
+            const bool opened = gitHub.Open(ctx, *app);
+            IM_CHECK_NO_RET(opened);
+            ctx->Yield(3);
+            IM_CHECK_NO_RET(g_ui.newIssueDraftActive);
+            ctx->SetRef("Draft row keys host");
+            IM_CHECK_NO_RET((ctx->ItemInfo("**/Create").ItemFlags & ImGuiItemFlags_Disabled) != 0);
+            // The locked row draws no input: one made from this tracker's field list would outlive the lock and
+            // replace a later pick.
+            g_ui.newIssueDraftEditBufs.clear();
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(g_ui.newIssueDraftEditBufs.empty());
+            SmatchetToastManager& toasts = SmatchetToastManager::Instance();
+            toasts.ClearHistory();
+            StartNewIssueDraft(*app, g_ui, nullptr, {});
+            IM_CHECK_NO_RET(!toasts.History().empty());
+            IM_CHECK_NO_RET(opened && gitHub.Client()->CreateIssueCallCount() == 0);
+            IM_CHECK_NO_RET(gitHub.Close(ctx, *app));
+        }
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(g_ui.newIssueDraftActive);
+        IM_CHECK_STR_EQ_NO_RET(DraftEditBufText("summary").c_str(), "Corrected in the row");
+        ctx->SetRef("Draft row keys host");
+        IM_CHECK_NO_RET((ctx->ItemInfo("**/Create").ItemFlags & ImGuiItemFlags_Disabled) == 0);
+
+        std::promise<IssueCreateResult> running; // every check below is _NO_RET, so it gets its value
+        g_ui.newIssueCreateFuture = running.get_future();
+        g_ui.newIssueCreateInFlight = true; // what Create does
+        two_tracker::GitHubPane gitHub;
+        IM_CHECK_NO_RET(gitHub.Open(ctx, *app));
+        IM_CHECK_NO_RET(g_ui.newIssueCreateInFlight);
+        IssueCreateResult created;
+        created.Ok = true;
+        created.IssueKey = "SMAT-3178";
+        running.set_value(created);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.newIssueCreateInFlight; }, 600));
+        IM_CHECK_STR_EQ_NO_RET(g_ui.gridEditSuccess.c_str(), "Created SMAT-3178.");
+        IM_CHECK_NO_RET(gitHub.Close(ctx, *app));
+        ClearNewIssueDraftForTest();
+        s_drawDraftRowHost = false;
         ctx->Yield(2);
     };
 }
@@ -2231,6 +2386,8 @@ extern "C" void SmatchetRegisterDataDependentWindowsSmokeTests(ImGuiTestEngine* 
     RegisterNewIssueDraftRowKeptDraftSettled(engine);
     RegisterNewIssueDraftRowSendsHiddenKeptText(engine);
     RegisterNewIssueDraftRowKeepsParent(engine);
+    RegisterNewIssueDraftRowWaitsForRunningCreate(engine);
+    RegisterNewIssueDraftRowOverTwoTrackers(engine);
     RegisterNewIssueDraftRowCreateOutcomes(engine);
     RegisterQuickCreateCreateOutcomes(engine);
     RegisterDraftDiscardQuestionsKeepOnEnter(engine);

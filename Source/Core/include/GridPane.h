@@ -188,6 +188,7 @@ struct GridPane {
     // so a per-pane delta goes blind on A→B→A pane-focus hops (review HIGH-4).
     std::string lastGridActiveViewId;
     std::string lastGridContextSignature;
+    std::string lastOwnGridContextSignature; ///< the last one of the pane's own view, kept while it is frozen
 
     // Wheel-routing hysteresis for the grid table (per-pane — each table scrolls alone).
     int gridBottomHorizontalWheelSwallowsRemaining = 0;

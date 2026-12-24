@@ -106,7 +106,14 @@ std::uint64_t ComputeGridSortSignature(const std::string& sortFingerprint, std::
 void GridSelectAllRows(GridPane& pane, const std::vector<CachedTicket>& tickets);
 
 std::string BuildGridContextSignature(const ViewDefinition* view, const std::string& jqlQuery);
-void CancelUnfinishedNewIssueForGridChange(UiDrawSession& d);
+/// Closes the new-issue row because the grid under it changes, and says what became of its text. `leftSiteKey`: the
+/// tracker site the row was started on, when it closes because another one took the focus; empty for a view change.
+void CancelUnfinishedNewIssueForGridChange(UiDrawSession& d, const std::string& leftSiteKey = std::string());
+/// Closes a "+ New Issue" row when another tracker site than its own has the focus, typed text kept (#3178). A row the
+/// offline queue loaded stays, locked.
+void CloseNewIssueRowOfAnotherSite(const AppController& app, UiDrawSession& d);
+/// The open row is for another tracker than the focused one: says so in a toast and returns true.
+bool TellNewIssueRowIsForAnotherSite(const AppController& app, const UiDrawSession& d);
 /// Folds a finished "+ New Issue" create into the draft row, its kept draft and the grid banners; nothing while none is
 /// ready. The row calls it every frame; whoever replaces the row's draft calls it first.
 void PollNewIssueCreateResult(UiDrawSession& d);

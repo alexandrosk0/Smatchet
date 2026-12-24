@@ -9,6 +9,7 @@
 #include "ConfigManager.h"
 #include "FilterDropdown.h"
 #include "RecentSelections.h"
+#include "SmatchetToast.h"
 #include "SmatchetUiSession.h"
 #include "SmatchetTheme.h"
 #include "SmatchetViewsDashboardUi_detail.h"
@@ -1041,6 +1042,17 @@ void UpdateMcpChip(AppController& app, UiDrawSession& d, const TrackerConnectivi
 // not-yet-focused pane after the focus/view switch lands (multi-grid Slice 3, plan item 19).
 void StartNewIssueDraft(AppController& app, UiDrawSession& d, ViewDefinition* activeViewForGrid,
                         const std::vector<CachedTicket>& tickets) {
+    CloseNewIssueRowOfAnotherSite(app, d); // a row left on another tracker must not swallow this click
+    if (d.newIssueDraftActive && d.newIssueCreateInFlight) {
+        SmatchetToastManager::Instance().Push(
+            SmatchetLocalization::T("toast.new_issue", "New issue"),
+            SmatchetLocalization::T("draft.wait_for_create", "Wait until the issue being created is done."),
+            ToastType::Info);
+        return;
+    }
+    if (TellNewIssueRowIsForAnotherSite(app, d)) {
+        return;
+    }
     if (!d.newIssueDraftActive) {
         const CachedTicket* lastVisibleTicket = nullptr;
         if (!tickets.empty()) {

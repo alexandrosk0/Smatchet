@@ -5,6 +5,7 @@
 
 #include "AppController.h"
 #include "AnnotateAnalysisUi.h"
+#include "Config/CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "ConfigSaveWorker.h"
 #include "SmatchetInputModifierBridge.h"
@@ -821,7 +822,31 @@ bool NewIssueDraftHasUserContent(const UiDrawSession& d) {
     return false;
 }
 
-void CancelUnfinishedNewIssueForGridChange(UiDrawSession& d) {
+namespace {
+
+// Why the row closed, and what became of its text.
+std::string RowClosedText(bool kept, const std::string& leftSiteKey) {
+    if (leftSiteKey.empty()) {
+        return kept
+                   ? SmatchetLocalization::T("draft.kept_on_view_change",
+                                             "The view change closed your new-issue draft. + New Issue brings it back.")
+                   : SmatchetLocalization::T("draft.discarded_on_view_change",
+                                             "The in-progress new-issue draft was discarded by the view change.");
+    }
+    const std::string site = smatchet::cache_keys::DescribeCacheBackendKey(leftSiteKey);
+    return kept ? SmatchetLocalization::Format("draft.kept_on_site_change",
+                                               "Your new-issue draft for %s was closed. + New Issue in a grid of that "
+                                               "tracker brings it back.",
+                                               site.c_str())
+                : SmatchetLocalization::Format("draft.discarded_on_site_change",
+                                               "The new-issue draft for %s was discarded: the active grid uses "
+                                               "another tracker.",
+                                               site.c_str());
+}
+
+} // namespace
+
+void CancelUnfinishedNewIssueForGridChange(UiDrawSession& d, const std::string& leftSiteKey) {
     if (!d.newIssueDraftActive && !d.newIssueCreateInFlight) {
         return;
     }
@@ -830,13 +855,9 @@ void CancelUnfinishedNewIssueForGridChange(UiDrawSession& d) {
     // opened with "+ New Issue" keeps its typed text in the draft store (audit #51).
     const bool kept = KeepNewIssueRowDraftOnClose(d);
     if (d.newIssueDraftActive && NewIssueDraftHasUserContent(d)) {
-        SmatchetToastManager::Instance().Push(
-            SmatchetLocalization::T("toast.new_issue", "New issue"),
-            kept ? SmatchetLocalization::T("draft.kept_on_view_change",
-                                           "The view change closed your new-issue draft. + New Issue brings it back.")
-                 : SmatchetLocalization::T("draft.discarded_on_view_change",
-                                           "The in-progress new-issue draft was discarded by the view change."),
-            kept ? ToastType::Info : ToastType::Warning);
+        SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.new_issue", "New issue"),
+                                              RowClosedText(kept, leftSiteKey),
+                                              kept ? ToastType::Info : ToastType::Warning);
     }
     ForgetNewIssueRowDraft();
     d.newIssueDraftActive = false;

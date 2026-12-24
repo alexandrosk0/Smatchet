@@ -693,8 +693,15 @@ void SmatchetUI::applyActiveProjectViewChange(ActiveProjectDrawCtx& ctx) {
     }
     const bool gridContextChanged =
         !pane.lastGridContextSignature.empty() && gridContextSignature != pane.lastGridContextSignature;
-    if (gridContextChanged && pane.focused) {
-        CancelUnfinishedNewIssueForGridChange(d);
+    if (viewIsPanesOwn) {
+        // The new-issue row closes on a change of the pane's own view or query. The frozen signature a pane has while
+        // the focus moves between trackers is neither: the row settles a change of tracker itself
+        // (CloseNewIssueRowOfAnotherSite).
+        if (pane.focused && !pane.lastOwnGridContextSignature.empty() &&
+            pane.lastOwnGridContextSignature != gridContextSignature) {
+            CancelUnfinishedNewIssueForGridChange(d);
+        }
+        pane.lastOwnGridContextSignature = gridContextSignature;
     }
     pane.lastGridContextSignature = gridContextSignature;
 
