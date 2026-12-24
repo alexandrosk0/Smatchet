@@ -62,8 +62,8 @@ TEST_CASE("TranslateJqlToLinearFilter — project / team / text") {
     CHECK(TranslateJqlToLinearFilter("team = ENG").Filter["team"]["key"]["eq"] == "ENG");
 
     JqlToLinearResult txt = TranslateJqlToLinearFilter("text ~ \"crash on launch\"");
-    CHECK(txt.SearchTerm == "crash on launch");
-    CHECK_FALSE(txt.HasFilter());
+    CHECK(txt.Filter["or"] == nlohmann::json::array({{{"title", {{"containsIgnoreCase", "crash on launch"}}}},
+                                                     {{"description", {{"containsIgnoreCase", "crash on launch"}}}}}));
 }
 
 TEST_CASE("TranslateJqlToLinearFilter — AND combines into one filter (implicit AND)") {
@@ -96,22 +96,36 @@ TEST_CASE("TranslateJqlToLinearFilter — OR and unknown fields warn + drop") {
     CHECK(mixed.Warning.find("unsupported field") != std::string::npos);
 }
 
-TEST_CASE("TranslateJqlToLinearFilter — an OR after a list becomes part of its last item, with no warning") {
+TEST_CASE("TranslateJqlToLinearFilter — an OR after a list is refused, not folded into it (#2943)") {
     JqlToLinearResult r = TranslateJqlToLinearFilter("status in (Open, Done) OR assignee = currentUser()");
-    REQUIRE(r.Filter["state"]["name"]["in"].size() == 2);
-    CHECK(r.Filter["state"]["name"]["in"][0] == "Open");
-    CHECK(r.Filter["state"]["name"]["in"][1] != "Done");
-    CHECK(r.Warning.empty());
+    CHECK_FALSE(r.HasFilter());
+    CHECK(r.Warning.find("OR is not supported") != std::string::npos);
+
+    JqlToLinearResult rest = TranslateJqlToLinearFilter("status in (Open, \"Done, (really)\") garbage");
+    CHECK(rest.Filter["state"]["name"]["in"] == nlohmann::json::array({"Open", "Done, (really)"}));
+    CHECK(rest.Warning.find("garbage") != std::string::npos);
 }
 
-TEST_CASE("TranslateJqlToLinearFilter — of two conditions on one field the last one counts") {
+TEST_CASE("TranslateJqlToLinearFilter — two conditions on one field both count (#2943)") {
     JqlToLinearResult r = TranslateJqlToLinearFilter("labels = bug AND labels = ui AND labels = p1");
-    CHECK(r.Filter["labels"]["name"]["eq"] == "p1");
-    CHECK_FALSE(r.Filter.contains("and"));
+    CHECK(r.Filter["labels"]["name"]["eq"] == "bug");
+    REQUIRE(r.Filter["and"].size() == 2);
+    CHECK(r.Filter["and"][0]["labels"]["name"]["eq"] == "ui");
+    CHECK(r.Filter["and"][1]["labels"]["name"]["eq"] == "p1");
     CHECK(r.Warning.empty());
 }
 
-TEST_CASE("TranslateJqlToLinearFilter — every text field ends in the one search term") {
-    CHECK(TranslateJqlToLinearFilter("description ~ \"timeout\"").SearchTerm == "timeout");
-    CHECK(TranslateJqlToLinearFilter("summary ~ timeout").SearchTerm == "timeout");
+TEST_CASE("TranslateJqlToLinearFilter — each text field is searched where it says (#2943)") {
+    CHECK(TranslateJqlToLinearFilter("description ~ \"timeout\"").Filter ==
+          nlohmann::json{{"description", {{"containsIgnoreCase", "timeout"}}}});
+    CHECK(TranslateJqlToLinearFilter("summary ~ timeout").Filter ==
+          nlohmann::json{{"title", {{"containsIgnoreCase", "timeout"}}}});
+}
+
+TEST_CASE("TranslateJqlToLinearFilter — an apostrophe inside a list item is text; a list without an end warns") {
+    const JqlToLinearResult r = TranslateJqlToLinearFilter("labels in (won't-fix, bug)");
+    CHECK(r.Filter["labels"]["name"]["in"] == nlohmann::json::array({"won't-fix", "bug"}));
+    CHECK(r.Warning.empty());
+    CHECK(TranslateJqlToLinearFilter("labels in (\"open, bug)").Warning.find("has no end") != std::string::npos);
+    CHECK(TranslateJqlToLinearFilter("labels in (bug, ui").Warning.find("has no end") != std::string::npos);
 }

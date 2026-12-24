@@ -254,3 +254,27 @@ TEST_CASE("LinearClient::FetchIssuesStreamed — the class shim posts each page 
         CHECK(summary.Error.Kind == TrackerErrorKind::Auth);
     }
 }
+
+TEST_CASE("Linear fetch — repeated and either-or conditions are sent beside the team scope") {
+    JiraCatalogHttpFixture fx;
+    smatchet_tests::HttpRequestCapture capture;
+    fx.ScriptHandler(
+        kGraphQlPath,
+        [&capture](const httplib::Request& req) {
+            capture.Push(req.body);
+            return IssuesPage(nlohmann::json::array(), false, "");
+        },
+        "POST");
+    std::string fetchError;
+    smatchet::linear::FetchIssuesViaGraphQl(LoopbackUrl(fx), "k", "t1", "LIN",
+                                            "labels = bug AND labels = ui AND text ~ crash", nullptr, &fetchError,
+                                            nullptr, [](const std::vector<CachedTicket>&, bool) {});
+    CHECK(fetchError.empty());
+    const std::vector<std::string> bodies = capture.Snapshot();
+    REQUIRE(bodies.size() == 1);
+    const nlohmann::json filter = nlohmann::json::parse(bodies[0])["variables"]["filter"];
+    CHECK(filter["team"]["key"]["eq"] == "LIN");
+    CHECK(filter["labels"]["name"]["eq"] == "bug");
+    CHECK(filter["and"][0]["labels"]["name"]["eq"] == "ui");
+    CHECK(filter["or"].size() == 2);
+}

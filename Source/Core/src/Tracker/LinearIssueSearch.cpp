@@ -117,8 +117,7 @@ nlohmann::json BuildTeamScopeFilter(const std::string& teamId, const std::string
     return scope;
 }
 
-// Merge the team scope with the translated view-query filter (+ optional title
-// search term) into the single `filter` IssueFilter variable. Keys are
+// Merge the team scope with the translated view-query filter into the single `filter` IssueFilter variable. Keys are
 // implicitly AND-ed by Linear; on a key clash the view-query filter wins (it is
 // the more specific user intent). Translator warnings are appended to outWarning.
 nlohmann::json BuildIssueFilter(const std::string& teamId, const std::string& teamKey, const std::string& viewQuery,
@@ -133,9 +132,6 @@ nlohmann::json BuildIssueFilter(const std::string& teamId, const std::string& te
         for (nlohmann::json::const_iterator it = translated.Filter.begin(); it != translated.Filter.end(); ++it) {
             filter[it.key()] = it.value();
         }
-    }
-    if (!translated.SearchTerm.empty()) {
-        filter["title"]["containsIgnoreCase"] = translated.SearchTerm;
     }
     return filter;
 }
