@@ -149,6 +149,7 @@ void RegisterAppCommands(CommandRegistry& reg, IAppMeta& app, IMainThreadPoster&
                                     AddAboutFields(out, app);
                                     return CommandResult::Success(std::move(out));
                                 });
+        c.ResultIsAnswer = true;
         reg.Register(std::move(c));
     }
 

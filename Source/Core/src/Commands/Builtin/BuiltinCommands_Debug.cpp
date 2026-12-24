@@ -2,6 +2,7 @@
 // window resize / screenshot.
 
 #include "BuiltinCommands_Internal.h"
+#include "LuaLogCapture.h"
 
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
@@ -16,6 +17,7 @@
 #include "Diagnostics/LogTailSelect.h"
 #include "Diagnostics/SelfDump.h"
 #include "Logger.h"
+#include "ScopeExit.h"
 #include "SmatchetDockNodeIds.h"
 #include "SmatchetUI.h"
 #include "SmatchetUiSession.h"
@@ -27,9 +29,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <future>
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -305,8 +309,8 @@ static void RegisterDebugDumpSelfCommand(CommandRegistry& reg) {
 // Headless validation harness for the persistent-Lua-error feature. Installs
 // capture sinks via AddAutomationLogSink + AddAutomationErrorSink, runs the
 // snippet through ExecuteLuaConsoleSnippet, returns captured lines + the
-// scriptingWindowOpenRequested_ flag state. Sinks persist after the call —
-// intended for ephemeral --spawn instances which exit between assertions.
+// scriptingWindowOpenRequested_ flag state. The sinks stay registered after the
+// call but collect nothing any more.
 // The main Lua state is UI-thread-owned, while this command is dispatched from MCP /
 // automation workers too — so the whole body runs on the UI thread via
 // RunOnUiThreadAsCommandResult (inline when the caller already is the UI thread).
@@ -323,22 +327,25 @@ static void RegisterDebugLuaLogTestCommand(CommandRegistry& reg, IAppDebug& app,
                 return CommandResult::Failure(ErrorCode::ValidationError, "code required");
             }
             return RunOnUiThreadAsCommandResult(poster, [&app, code]() {
-                auto logCaptured = std::make_shared<std::vector<std::string>>();
-                auto errCaptured = std::make_shared<std::vector<std::string>>();
-                app.AddAutomationLogSink([logCaptured](const std::string& m) { logCaptured->push_back(m); });
-                app.AddAutomationErrorSink([errCaptured](const std::string& m) { errCaptured->push_back(m); });
+                const auto capture = std::make_shared<LuaLogCapture>();
+                std::vector<std::string> logLines;
+                std::vector<std::string> errLines;
+                const smatchet::ScopeExit endCapture([&]() { capture->Finish(logLines, errLines); });
+                app.AddAutomationLogSink([capture](const std::string& m) { capture->Log(m); });
+                app.AddAutomationErrorSink([capture](const std::string& m) { capture->Error(m); });
                 // Consume any prior request so we observe only this snippet's effect.
                 (void)app.ConsumeScriptingWindowRequest();
                 std::string outError;
                 std::string outResult;
                 const bool ok = app.ExecuteLuaConsoleSnippet(code, outError, outResult);
                 const bool windowReq = app.ConsumeScriptingWindowRequest();
+                capture->Finish(logLines, errLines);
                 nlohmann::json out;
                 out["ok_snippet"] = ok;
                 out["snippet_error"] = outError;
                 out["snippet_result"] = outResult;
-                out["log_lines"] = *logCaptured;
-                out["err_lines"] = *errCaptured;
+                out["log_lines"] = std::move(logLines);
+                out["err_lines"] = std::move(errLines);
                 out["window_requested"] = windowReq;
                 return CommandResult::Success(std::move(out));
             });
@@ -521,9 +528,68 @@ static void RegisterDebugWindowResizeCommand(CommandRegistry& reg, IMainThreadPo
     reg.Register(std::move(c));
 }
 
+namespace {
+
+// Ask the main loop for a screenshot and, off the UI thread, wait until the file is written or could not be. On the UI
+// thread the frame that takes it has not ended yet, so the answer there is `pending`.
+CommandResult RequestScreenshot(IMainThreadPoster& poster, const std::string& path) {
+    if (!poster.HasFrameLoop()) {
+        return CommandResult::Failure(ErrorCode::HandlerError, "A one-shot command draws no frame to capture.",
+                                      "Run it while Smatchet is running.");
+    }
+    const bool waits = !poster.IsOnUiThread();
+    const auto result = std::make_shared<std::promise<std::string>>();
+    std::future<std::string> written = result->get_future();
+    // requestScreenshotPath is a std::string the main loop reads each frame, so only the UI thread may write it.
+    const CommandResult requested = RunOnUiThreadAsCommandResult(poster, [path, waits, result]() {
+        if (g_ui.requestScreenshot) {
+            return CommandResult::Failure(ErrorCode::HandlerError, "Another screenshot is still being taken.",
+                                          "Try again after the next frame.");
+        }
+        g_ui.requestScreenshotPath = path;
+        g_ui.requestScreenshot = true;
+        g_ui.screenshotResult = waits ? result : nullptr;
+        g_ui.screenshotResultPath = path;
+        nlohmann::json out;
+        out["path"] = path;
+        if (!waits) {
+            out["pending"] = true;
+        }
+        return CommandResult::Success(std::move(out));
+    });
+    if (!waits || !requested.Ok) {
+        return requested;
+    }
+    constexpr std::chrono::seconds kPatience(10);
+    const auto deadline = std::chrono::steady_clock::now() + kPatience;
+    while (written.wait_for(std::chrono::milliseconds(50)) != std::future_status::ready) {
+        if (!poster.AcceptsPosts()) {
+            return CommandResult::Failure(ErrorCode::HandlerError, "Smatchet is closing; no screenshot was taken.");
+        }
+        if (std::chrono::steady_clock::now() < deadline) {
+            continue;
+        }
+        // Nothing takes it (a host without screenshots, a window that draws no frame): withdraw it, so that the next
+        // request is not refused for this one.
+        (void)RunOnUiThreadAsCommandResult(poster, [result]() {
+            if (g_ui.screenshotResult == result) {
+                g_ui.screenshotResult.reset();
+                g_ui.requestScreenshot = false;
+            }
+            return CommandResult::Success(nlohmann::json::object());
+        });
+        return CommandResult::Failure(ErrorCode::Timeout, "No screenshot was taken within 10 seconds.",
+                                      "Is the window minimized or hidden?");
+    }
+    const std::string error = written.get();
+    return error.empty() ? requested : CommandResult::Failure(ErrorCode::HandlerError, error);
+}
+
+} // namespace
+
 // --- debug.window.screenshot ------------------------------------------------
 // Sets a transient flag + path; the main loop polls and writes a PNG.
-// Standalone-only; on Unreal/DX12 the flag is set but never consumed.
+// Standalone-only; on Unreal/DX12 the flag is never consumed, so a waiting caller times out.
 static void RegisterDebugWindowScreenshotCommand(CommandRegistry& reg, IMainThreadPoster& poster) {
     Command c =
         MakeCommand("debug.window.screenshot", "Save a PNG screenshot of the current viewport.",
@@ -542,17 +608,14 @@ static void RegisterDebugWindowScreenshotCommand(CommandRegistry& reg, IMainThre
                                                     confinedPath, confineErr)) {
                             return CommandResult::Failure(ErrorCode::ValidationError, "path rejected: " + confineErr);
                         }
-                        // Marshal to the UI thread: requestScreenshotPath is a std::string
-                        // read by the standalone main loop each frame, so an unsynchronised
-                        // write from an MCP/Lua worker thread is a genuine data race (the
-                        // string buffer can reallocate under the reader — UB, not benign).
-                        return RunOnUiThreadAsCommandResult(poster, [confinedPath]() {
-                            g_ui.requestScreenshotPath = confinedPath;
-                            g_ui.requestScreenshot = true;
-                            nlohmann::json out;
-                            out["path"] = confinedPath;
-                            return CommandResult::Success(std::move(out));
-                        });
+                        // The capture creates no folders, and the path may name one under screenshots/ (#3100).
+                        std::error_code ec;
+                        ghc::filesystem::create_directories(ghc::filesystem::path(confinedPath).parent_path(), ec);
+                        if (ec) {
+                            return CommandResult::Failure(
+                                ErrorCode::HandlerError, "The screenshot folder could not be created: " + ec.message());
+                        }
+                        return RequestScreenshot(poster, confinedPath);
                     });
     c.Params = {
         PString("path", "Output file path (always written as PNG, whatever the extension).", /*required*/ true),

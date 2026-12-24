@@ -130,6 +130,7 @@ void RegisterTicketsGetCommand(CommandRegistry& reg, IAppTicketData& app) {
                                 "Verify the id matches the current view; use tickets.list_active to enumerate.");
                         });
         c.Params = {PString("id", "Ticket id (e.g. 'PROJ-1').", /*required*/ true)};
+        c.ResultIsAnswer = true;
         reg.Register(std::move(c));
     }
 }

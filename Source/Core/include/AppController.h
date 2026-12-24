@@ -1210,7 +1210,7 @@ class AppController : public IAppThreading,
      * Replay any queued offline creates. No-op when the queue is empty or the
      * backend is unreachable. Intended to be polled from the main tick.
      */
-    void TickOfflineCreates() override;
+    void TickOfflineCreates();
 
     /** Current depth of the offline create queue (SQLite row count). */
     size_t GetPendingCreateCount() const override;
@@ -1246,7 +1246,7 @@ class AppController : public IAppThreading,
                                        const std::string& originalValue = std::string(), bool hasOriginalValue = false);
 
     /** Replay queued offline field edits (rate-limited; called from UI tick). */
-    void TickOfflineFieldEdits() override;
+    void TickOfflineFieldEdits();
 
     // Pending-action queue (comments, worklogs, watches; Quality Pillar 6) — PendingActionQueueService
     // delegators. Every tracker comment, worklog and watch goes through them: sent now, or saved and
@@ -1294,6 +1294,7 @@ class AppController : public IAppThreading,
     void DeleteDeadPendingActions(const std::vector<std::int64_t>& deadIds) override;
     void SendPendingActionAgain(std::int64_t id) override;
     void RetryOfflineQueuesNow() override;
+    OfflineReplayStart ReplayOfflineQueuesNow(bool dryRun) override;
 
     std::vector<PendingFieldEditRecord> GetPendingFieldEdits() const override;
     std::vector<DeadPendingFieldEdit> GetDeadPendingFieldEdits() const override;

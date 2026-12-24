@@ -24,14 +24,16 @@
 
 struct DeadLetterDeleteSummary;
 struct DeadFieldEditDeleteSummary;
+struct OfflineReplayStart;
 
 class IAppOfflineQueue {
   public:
     virtual ~IAppOfflineQueue() = default;
 
-    /// Kick a replay attempt over the queued (pending) offline creates / field edits.
-    virtual void TickOfflineCreates() = 0;
-    virtual void TickOfflineFieldEdits() = 0;
+    /// Send every change queued for the focused pane's tracker now, comments and worklogs included, without waiting
+    /// for the replay timers, and say whether a pass starts. `dryRun` only reports. Reads the database: call it off
+    /// the UI thread.
+    virtual OfflineReplayStart ReplayOfflineQueuesNow(bool dryRun) = 0;
 
     /// Queued (not-yet-dead) offline work — inspection.
     virtual std::size_t GetPendingCreateCount() const = 0;

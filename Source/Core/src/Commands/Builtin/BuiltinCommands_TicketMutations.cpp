@@ -829,6 +829,7 @@ static void RegisterSetFieldBulkCommand(CommandRegistry& reg, IAppTicketMutation
             ParamSpec p;
             p.Name = "ids";
             p.Type = ParamType::Json;
+            p.JsonArray = true;
             p.Required = true;
             p.Description = "JSON array of ticket ids, e.g. [\"PROJ-1\",\"PROJ-2\"] (at most 500).";
             return p;
@@ -839,6 +840,7 @@ static void RegisterSetFieldBulkCommand(CommandRegistry& reg, IAppTicketMutation
             ParamSpec p;
             p.Name = "values";
             p.Type = ParamType::Json;
+            p.JsonArray = true;
             p.Description = "JSON array of values for a multi-value field, e.g. [\"ui\",\"backend\"].";
             return p;
         }()},

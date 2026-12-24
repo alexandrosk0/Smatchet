@@ -1,5 +1,7 @@
 #include "Commands/Command.h"
 
+#include "StringUtil.h"
+
 #include <sstream>
 #include <utility>
 
@@ -87,6 +89,47 @@ nlohmann::json CommandResult::ToWireJson(const std::string& commandName, bool dr
     return j;
 }
 
+std::string DumpWireJson(const nlohmann::json& wire, int indent) {
+    return wire.dump(indent, ' ', false, nlohmann::json::error_handler_t::replace);
+}
+
+bool ReportsFailure(const CommandResult& result, std::string& outError) {
+    outError.clear();
+    if (!result.Ok || !result.Data || !result.Data->is_object()) {
+        return false;
+    }
+    const nlohmann::json& data = *result.Data;
+    const auto ok = data.find("ok");
+    if (ok == data.end() || !ok->is_boolean() || ok->get<bool>()) {
+        return false; // an `error` alone can be an answer: sync.stats tells how the last sync ended
+    }
+    const auto error = data.find("error");
+    if (error != data.end() && error->is_string()) {
+        outError = error->get<std::string>();
+    }
+    return true;
+}
+
+std::string AnswerAsText(const nlohmann::json& data, std::size_t maxBytes) {
+    if (!data.is_object()) {
+        return TruncateUtf8WithEllipsis(DumpWireJson(data), maxBytes);
+    }
+    std::string text;
+    // Plain values first: keys are sorted, and one nested object would push the rest out of the text.
+    for (const bool nested : {false, true}) {
+        for (auto it = data.begin(); it != data.end() && text.size() <= maxBytes; ++it) {
+            if (it->is_structured() != nested) {
+                continue;
+            }
+            if (!text.empty()) {
+                text += ", ";
+            }
+            text += it.key() + ": " + (it->is_string() ? it->get<std::string>() : DumpWireJson(*it));
+        }
+    }
+    return TruncateUtf8WithEllipsis(text, maxBytes);
+}
+
 static const char* ParamTypeJsonName(ParamType t) {
     switch (t) {
     case ParamType::String:
@@ -108,7 +151,10 @@ nlohmann::json Command::BuildJsonSchema() const {
     nlohmann::json required = nlohmann::json::array();
     for (const ParamSpec& p : Params) {
         nlohmann::json one;
-        one["type"] = ParamTypeJsonName(p.Type);
+        one["type"] = p.JsonArray ? "array" : ParamTypeJsonName(p.Type);
+        if (p.JsonArray) {
+            one["items"] = nlohmann::json::object(); // any element; some clients reject an array without `items`
+        }
         if (!p.Description.empty()) {
             one["description"] = p.Description;
         }

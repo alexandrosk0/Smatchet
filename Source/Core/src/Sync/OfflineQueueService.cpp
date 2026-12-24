@@ -104,6 +104,27 @@ std::string FormatOfflineQueueTerminalLine(const char* action, const char* stage
     return out;
 }
 
+// Run one delete of failed rows (all or none) and record the outcome of each row. Returns the error, empty on success.
+std::string DeleteDeadRowsAudited(const char* operation, const char* idKey, const std::vector<std::int64_t>& deadIds,
+                                  const std::function<void()>& deleteAll) {
+    std::string error;
+    try {
+        deleteAll();
+    } catch (const std::exception& ex) {
+        error = ex.what();
+    } catch (...) { // catch-all-ok: reported below and to the caller
+        error = "Unknown exception.";
+    }
+    if (!error.empty()) {
+        LOG_ERROR("OfflineQueueService: %s of %zu row(s) failed: %s", operation, deadIds.size(), error.c_str());
+    }
+    for (const std::int64_t id : deadIds) {
+        BackendAuditTrail::AppendResult(operation, "ui", std::string(), std::to_string(id), error.empty(), error,
+                                        nlohmann::json{{idKey, id}});
+    }
+    return error;
+}
+
 // Skip leading ASCII whitespace, returning the index of the first non-space char (or size()).
 size_t FirstNonWhitespace(const std::string& s) {
     size_t i = 0;
@@ -582,29 +603,13 @@ OfflineQueueService::RestoreDeadPendingFieldEdits(const std::vector<std::int64_t
 
 ::DeadLetterDeleteSummary OfflineQueueService::DeleteDeadPendingCreates(const std::vector<std::int64_t>& deadIds) {
     ::DeadLetterDeleteSummary summary;
-    if (!deps_.Cache() || deadIds.empty()) {
+    const std::shared_ptr<ISyncCache> cache = deps_.CacheShared();
+    if (!cache || deadIds.empty()) {
         return summary;
     }
-    for (const std::int64_t id : deadIds) {
-        try {
-            deps_.Cache()->DeleteDeadPendingCreate(id);
-            ++summary.Deleted;
-            BackendAuditTrail::AppendResult("offline_dead_letter_delete", "ui", std::string(), std::to_string(id), true,
-                                            std::string(), nlohmann::json{{"dead_id", id}});
-        } catch (const std::exception& ex) {
-            LOG_ERROR("OfflineQueueService::DeleteDeadPendingCreates dead_id=%lld err=%s", static_cast<long long>(id),
-                      ex.what());
-            ++summary.Failed;
-            BackendAuditTrail::AppendResult("offline_dead_letter_delete", "ui", std::string(), std::to_string(id),
-                                            false, ex.what(), nlohmann::json{{"dead_id", id}});
-        } catch (...) {
-            LOG_ERROR("OfflineQueueService::DeleteDeadPendingCreates dead_id=%lld unknown exception",
-                      static_cast<long long>(id));
-            ++summary.Failed;
-            BackendAuditTrail::AppendResult("offline_dead_letter_delete", "ui", std::string(), std::to_string(id),
-                                            false, "Unknown exception.", nlohmann::json{{"dead_id", id}});
-        }
-    }
+    const std::string error = DeleteDeadRowsAudited("offline_dead_letter_delete", "dead_id", deadIds,
+                                                    [&]() { cache->DeleteDeadPendingCreates(deadIds); });
+    (error.empty() ? summary.Deleted : summary.Failed) = static_cast<int>(deadIds.size());
     RefreshSnapshotAsync(true);
     return summary;
 }
@@ -899,29 +904,13 @@ bool OfflineQueueService::ResolveFieldEditConflict(std::int64_t id, const std::s
 ::DeadFieldEditDeleteSummary
 OfflineQueueService::DeleteDeadPendingFieldEdits(const std::vector<std::int64_t>& deadIds) {
     ::DeadFieldEditDeleteSummary summary;
-    if (!deps_.Cache() || deadIds.empty()) {
+    const std::shared_ptr<ISyncCache> cache = deps_.CacheShared();
+    if (!cache || deadIds.empty()) {
         return summary;
     }
-    for (const std::int64_t id : deadIds) {
-        try {
-            deps_.Cache()->DeleteDeadPendingFieldEdit(id);
-            ++summary.Deleted;
-            BackendAuditTrail::AppendResult("offline_dead_field_edit_delete", "ui", std::string(), std::to_string(id),
-                                            true, std::string(), nlohmann::json{{"dead_field_edit_id", id}});
-        } catch (const std::exception& ex) {
-            LOG_ERROR("OfflineQueueService::DeleteDeadPendingFieldEdits dead_id=%lld err=%s",
-                      static_cast<long long>(id), ex.what());
-            ++summary.Failed;
-            BackendAuditTrail::AppendResult("offline_dead_field_edit_delete", "ui", std::string(), std::to_string(id),
-                                            false, ex.what(), nlohmann::json{{"dead_field_edit_id", id}});
-        } catch (...) {
-            LOG_ERROR("OfflineQueueService::DeleteDeadPendingFieldEdits dead_id=%lld unknown exception",
-                      static_cast<long long>(id));
-            ++summary.Failed;
-            BackendAuditTrail::AppendResult("offline_dead_field_edit_delete", "ui", std::string(), std::to_string(id),
-                                            false, "Unknown exception.", nlohmann::json{{"dead_field_edit_id", id}});
-        }
-    }
+    const std::string error = DeleteDeadRowsAudited("offline_dead_field_edit_delete", "dead_field_edit_id", deadIds,
+                                                    [&]() { cache->DeleteDeadPendingFieldEdits(deadIds); });
+    (error.empty() ? summary.Deleted : summary.Failed) = static_cast<int>(deadIds.size());
     RefreshSnapshotAsync(true);
     return summary;
 }
@@ -945,8 +934,8 @@ void OfflineQueueService::TickOfflineFieldEdits() {
     if (!EnsureSnapshotLoaded()) {
         return;
     }
-    // One latch for the key, the client and the generation: this tick also runs on an MCP thread
-    // (offline.replay_now), where a site switch between separate reads would send these rows to the other site (#2871).
+    // One latch for the key, the client and the generation: a site switch between separate reads would
+    // send these rows to the other site (#2871).
     // The role handles are strong (debt 2026-06-07): the background task below captures them, so a live backend swap
     // or pane-context retirement mid-replay cannot dangle them, and the replay completes against this client.
     const LatchedReplayBackend latched = deps_.LatchReplayBackend();
@@ -1744,12 +1733,11 @@ void OfflineQueueService::TickOfflineCreates() {
     if (!EnsureSnapshotLoaded()) {
         return;
     }
-    // Capture key + client + generation in ONE latch at work-capture time (issues #1081, #2871): this tick also runs
-    // on an MCP thread (offline.replay_now), where a site switch between separate reads would create these issues on
-    // the other site. The captured key is passed through ReplayOneCreate into IssueCreatePipeline::Run so a successful
-    // create seeds the cache under the backend the rows were QUEUED against — a write-time CacheBackendKey() re-read
-    // after a mid-replay swap landed Jira rows in the GitHub namespace (proven TOCTOU). The generation gates the
-    // post-replay RefreshLocalData.
+    // Capture key + client + generation in ONE latch at work-capture time (issues #1081, #2871): a site switch between
+    // separate reads would create these issues on the other site. The captured key is passed through ReplayOneCreate
+    // into IssueCreatePipeline::Run so a successful create seeds the cache under the backend the rows were QUEUED
+    // against — a write-time CacheBackendKey() re-read after a mid-replay swap landed Jira rows in the GitHub namespace
+    // (proven TOCTOU). The generation gates the post-replay RefreshLocalData.
     const LatchedReplayBackend latched = deps_.LatchReplayBackend();
     const std::string& capturedBackendKey = latched.CacheKey;
     // Asked for the latched site: a separate read could clear one site and send to another.

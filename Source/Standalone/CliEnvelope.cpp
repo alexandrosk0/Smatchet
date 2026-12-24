@@ -9,6 +9,7 @@
 // reaches the pipe at process exit and is lost if the process dies in teardown first.
 
 #include "CliCommandRunner_Internal.h"
+#include "Commands/Command.h" // DumpWireJson
 
 #include <nlohmann/json.hpp>
 
@@ -97,9 +98,10 @@ namespace {
 void WriteEnvelopeToStdout(const nlohmann::json& envelope, bool pretty, bool quiet) {
     if (!quiet) {
         try {
-            std::fprintf(stdout, "%s\n",
-                         pretty ? envelope.dump(2).c_str()
-                                : envelope.dump().c_str()); // CLI stdout — product output, not logging
+            std::fprintf(
+                stdout, "%s\n",
+                pretty ? smatchet::cmd::DumpWireJson(envelope, 2).c_str()
+                       : smatchet::cmd::DumpWireJson(envelope).c_str()); // CLI stdout — product output, not logging
         } catch (...) {          // catch-all-ok: serialize failure emits a handler-error envelope to stdout
             std::fprintf(stdout, // CLI stdout — product output, not logging
                          "{\"ok\":false,\"error\":{\"code\":\"handler-error\","
@@ -122,7 +124,8 @@ void WriteEnvelopeToStdout(const nlohmann::json& envelope, bool pretty, bool qui
                 std::fprintf(stdout, "%s\n",
                              it["name"].get<std::string>().c_str()); // CLI stdout — product output, not logging
             } else {
-                std::fprintf(stdout, "%s\n", it.dump().c_str()); // CLI stdout — product output, not logging
+                std::fprintf(stdout, "%s\n",
+                             smatchet::cmd::DumpWireJson(it).c_str()); // CLI stdout — product output, not logging
             }
         }
         return;
@@ -132,10 +135,11 @@ void WriteEnvelopeToStdout(const nlohmann::json& envelope, bool pretty, bool qui
         return;
     }
     if (data.is_number() || data.is_boolean() || data.is_null()) {
-        std::fprintf(stdout, "%s\n", data.dump().c_str()); // CLI stdout — product output, not logging
+        std::fprintf(stdout, "%s\n",
+                     smatchet::cmd::DumpWireJson(data).c_str()); // CLI stdout — product output, not logging
         return;
     }
-    std::fprintf(stdout, "%s\n", data.dump().c_str()); // CLI stdout — product output, not logging
+    std::fprintf(stdout, "%s\n", smatchet::cmd::DumpWireJson(data).c_str()); // CLI stdout — product output, not logging
 }
 
 } // namespace
@@ -150,7 +154,8 @@ void EmitEnvelope(const nlohmann::json& envelope, bool pretty, bool quiet) {
 
 void EmitErrorToStderr(const nlohmann::json& envelope) {
     // stderr is unbuffered (C11 7.21.3p7), so an error envelope never waits in a stdio buffer.
-    std::fprintf(stderr, "%s\n", envelope.dump().c_str()); // CLI stdout — product output, not logging
+    std::fprintf(stderr, "%s\n",
+                 smatchet::cmd::DumpWireJson(envelope).c_str()); // CLI stdout — product output, not logging
 }
 
 } // namespace detail

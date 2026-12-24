@@ -134,6 +134,27 @@ std::vector<std::string> CommandRegistry::FuzzyMatch(const std::string& query, s
 
 namespace {
 
+// Nothing but whitespace after the number: "60min" is not 60 (#3110).
+bool OnlyWhitespaceFrom(const std::string& text, std::size_t pos) {
+    return text.find_first_not_of(" \t\r\n", pos) == std::string::npos;
+}
+
+// A number typed as text. `parse` is std::stoll or std::stod behind one signature; both throw on a text without one.
+template <typename Parse> bool CoerceNumberText(const std::string& text, Parse parse, nlohmann::json& out) {
+    try {
+        std::size_t end = 0;
+        const auto value = parse(text, &end);
+        if (!OnlyWhitespaceFrom(text, end)) {
+            return false;
+        }
+        out = value;
+        return true;
+    } catch (const std::exception& ex) {
+        LOG_DEBUG("CommandRegistry: not a number: %s", ex.what());
+        return false;
+    }
+}
+
 bool CoerceJsonValue(const nlohmann::json& in, ParamType type, nlohmann::json& out, std::string& outErr) {
     switch (type) {
     case ParamType::String: {
@@ -154,14 +175,9 @@ bool CoerceJsonValue(const nlohmann::json& in, ParamType type, nlohmann::json& o
             return true;
         }
         if (in.is_string()) {
-            try {
-                long long v = std::stoll(in.get<std::string>());
-                out = v;
-                return true;
-            } catch (...) { // catch-all-ok: stoi on user command arg
-                outErr = "expected integer (parse failed)";
-                return false;
-            }
+            outErr = "expected integer (parse failed)";
+            const auto parse = [](const std::string& s, std::size_t* end) { return std::stoll(s, end); };
+            return CoerceNumberText(in.get<std::string>(), parse, out);
         }
         if (in.is_number_float()) {
             // Casting a double outside long long's range (or NaN) is undefined behaviour.
@@ -182,14 +198,9 @@ bool CoerceJsonValue(const nlohmann::json& in, ParamType type, nlohmann::json& o
             return true;
         }
         if (in.is_string()) {
-            try {
-                double v = std::stod(in.get<std::string>());
-                out = v;
-                return true;
-            } catch (...) { // catch-all-ok: stod on user command arg
-                outErr = "expected number (parse failed)";
-                return false;
-            }
+            outErr = "expected number (parse failed)";
+            const auto parse = [](const std::string& s, std::size_t* end) { return std::stod(s, end); };
+            return CoerceNumberText(in.get<std::string>(), parse, out);
         }
         outErr = "expected number";
         return false;

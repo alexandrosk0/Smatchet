@@ -139,8 +139,27 @@ TEST_CASE_TEMPLATE("ISyncCache: create dead-letters load newest-first; restore r
     CHECK(c->GetDeadPendingCreateCount() == 1u);
 
     // Discard the remaining dead row.
-    c->DeleteDeadPendingCreate(dead[0].DeadId);
+    c->DeleteDeadPendingCreates({dead[0].DeadId});
     CHECK(c->GetDeadPendingCreateCount() == 0u);
+}
+
+TEST_CASE_TEMPLATE("ISyncCache: failed rows are deleted together, an unknown id is skipped (#2985)", M, RealCacheMaker,
+                   FakeCacheMaker) {
+    auto c = M::Make();
+    for (int i = 0; i < 3; ++i) {
+        c->ArchivePendingCreate(c->EnqueuePendingCreate("Jira", "{}"), "retry_cap", "err");
+        c->ArchivePendingFieldEdit(c->EnqueuePendingFieldEdit("Jira", "PROJ-1", "summary", "{}"), "retry_cap", "err");
+    }
+    const std::vector<DeadPendingCreate> creates = c->LoadDeadPendingCreates();
+    const std::vector<DeadPendingFieldEdit> edits = c->LoadDeadPendingFieldEdits();
+    REQUIRE(creates.size() == 3u);
+    REQUIRE(edits.size() == 3u);
+    c->DeleteDeadPendingCreates({creates[0].DeadId, 987654, creates[2].DeadId});
+    c->DeleteDeadPendingFieldEdits({edits[1].DeadId, edits[2].DeadId});
+    REQUIRE(c->LoadDeadPendingCreates().size() == 1u);
+    CHECK(c->LoadDeadPendingCreates().front().DeadId == creates[1].DeadId);
+    REQUIRE(c->LoadDeadPendingFieldEdits().size() == 1u);
+    CHECK(c->LoadDeadPendingFieldEdits().front().DeadId == edits[0].DeadId);
 }
 
 // --- Pending field edits: FIFO + key + conflict mark/resolve + dead-letter restore ---
@@ -252,7 +271,7 @@ TEST_CASE_TEMPLATE("ISyncCache: dead-letter rows carry the key; restore re-queue
     const std::int64_t editId2 = c->EnqueuePendingFieldEdit("GitHub", "OWN/REPO#8", "title", "{}");
     c->ArchivePendingFieldEdit(editId2, "cap", "err");
     REQUIRE(c->LoadDeadPendingFieldEdits().size() == 2u);
-    c->DeleteDeadPendingFieldEdit(c->LoadDeadPendingFieldEdits().front().DeadId); // newest = editId2's
+    c->DeleteDeadPendingFieldEdits({c->LoadDeadPendingFieldEdits().front().DeadId}); // newest = editId2's
     REQUIRE(c->LoadDeadPendingFieldEdits().size() == 1u);
 
     REQUIRE(c->RestoreDeadPendingFieldEdit(editId));

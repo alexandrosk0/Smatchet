@@ -31,15 +31,18 @@
 #include "Commands/CommandPaletteUi.h"
 #include "Commands/CommandRegistry.h"
 #include "SmatchetLocalization.h"
+#include "Ui/SmatchetToast.h"
 
 #include "imgui.h"
 #include "imgui_internal.h" // ImGuiContext::Windows, ImGuiWindow::Scroll
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
+#include <algorithm>
 #include <cstring>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <nlohmann/json.hpp> // Command.h is json_fwd; this TU reads and builds nlohmann::json
 
@@ -725,6 +728,157 @@ void RegisterOutsideClickCloses(ImGuiTestEngine* engine) {
     };
 }
 
+// #3107: the argument field holds any length; a fixed 255-byte buffer cut a pasted comment silently.
+void RegisterLongArgumentIsNotCut(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "CommandPalette", "LongArgumentIsNotCut");
+    t->UserData = &g_recovery;
+    t->GuiFunc = [](ImGuiTestContext* ctx) { DrawHarness(ctx); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        EnsureFailCommand(*app);
+        g_runCount = 0;
+        g_lastValue.clear();
+        if (OpenPalette(ctx) == nullptr) {
+            return;
+        }
+        ctx->ItemInput("##cmdq");
+        ctx->KeyChars("zqxfail");
+        ctx->Yield(2);
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(3);
+        IM_CHECK(g_recovery.palette.IsArgFormOpen());
+        const std::string longText(700, 'x');
+        ImGui::SetClipboardText(longText.c_str());
+        ctx->ItemInput("##arg0");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_V);
+        ctx->Yield(2);
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(3);
+        IM_CHECK_EQ(g_runCount, 1);
+        IM_CHECK_EQ(g_lastValue.size(), longText.size());
+        ClosePalette(ctx);
+    };
+}
+
+const char* kSoftFailCmd = "buckete.palette.zqysoft_probe";
+const char* kAnswerCmd = "buckete.palette.zqyanswer_probe";
+
+// #3109: a Success that reports a failure in its data is shown as one, not closed over.
+void RegisterReportedFailureKeepsPalette(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "CommandPalette", "FailureReportedInTheResultIsShown");
+    t->UserData = &g_recovery;
+    t->GuiFunc = [](ImGuiTestContext* ctx) { DrawHarness(ctx); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        if (!app->Commands().HasExact(kSoftFailCmd)) {
+            smatchet::cmd::Command c;
+            c.Name = kSoftFailCmd;
+            c.Category = "buckete";
+            c.Summary = "Synthetic probe whose result reports a failure (zqysoft)";
+            c.Handler = [](const nlohmann::json&, const smatchet::cmd::CommandContext&) {
+                return smatchet::cmd::CommandResult::Success({{"ok", false}, {"error", kFailMessage}});
+            };
+            app->Commands().Register(std::move(c));
+        }
+        if (OpenPalette(ctx) == nullptr) {
+            return;
+        }
+        ctx->ItemInput("##cmdq");
+        ctx->KeyChars("zqysoft");
+        ctx->Yield(2);
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(3);
+        IM_CHECK(g_recovery.palette.IsOpen());
+        IM_CHECK(g_recovery.palette.DispatchError().find(kFailMessage) != std::string::npos);
+        ClosePalette(ctx);
+    };
+}
+
+// #3109: a command whose result is an answer shows it, because the palette closes.
+void RegisterAnswerIsShown(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "CommandPalette", "AnswerIsShownAsAToast");
+    t->UserData = &g_recovery;
+    t->GuiFunc = [](ImGuiTestContext* ctx) { DrawHarness(ctx); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        if (!app->Commands().HasExact(kAnswerCmd)) {
+            smatchet::cmd::Command c;
+            c.Name = kAnswerCmd;
+            c.Category = "buckete";
+            c.Summary = "Synthetic probe whose result is an answer (zqyanswer)";
+            c.ResultIsAnswer = true;
+            c.Handler = [](const nlohmann::json&, const smatchet::cmd::CommandContext&) {
+                return smatchet::cmd::CommandResult::Success({{"probe", "zqyanswered"}});
+            };
+            app->Commands().Register(std::move(c));
+        }
+        if (OpenPalette(ctx) == nullptr) {
+            return;
+        }
+        ctx->ItemInput("##cmdq");
+        ctx->KeyChars("zqyanswer");
+        ctx->Yield(2);
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(3);
+        IM_CHECK(!g_recovery.palette.IsOpen());
+        const std::vector<ToastHistoryEntry>& history = SmatchetToastManager::Instance().History();
+        IM_CHECK(std::any_of(history.begin(), history.end(), [](const ToastHistoryEntry& e) {
+            return e.Message.find("zqyanswered") != std::string::npos;
+        }));
+        ClosePalette(ctx);
+    };
+}
+
+// #3111: a blocked click on a destructive row leaves the keyboard with the search box, and Enter runs one command.
+void RegisterOneEnterRunsOneCommand(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "CommandPalette", "EnterAfterABlockedClickRunsOneCommand");
+    t->UserData = &g_recovery;
+    t->GuiFunc = [](ImGuiTestContext* ctx) { DrawHarness(ctx); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        EnsureDestructiveCommand(*app);
+        EnsureAlwaysFailCommand(*app);
+        g_destructiveRuns = 0;
+        g_alwaysFailRuns = 0;
+        if (OpenPalette(ctx) == nullptr) {
+            return;
+        }
+        ctx->ItemInput("##cmdq");
+        ctx->KeyChars("buckete.palette");
+        ctx->Yield(3);
+        ImGuiWindow* list = FindPaletteListWindow();
+        IM_CHECK(list != nullptr);
+        ctx->ItemClick(ImHashStr((std::string("###row_") + kDestructiveCmd).c_str(), 0, list->ID));
+        ctx->Yield(3);
+        IM_CHECK_EQ(g_destructiveRuns, 0);
+        IM_CHECK(!g_recovery.palette.DispatchError().empty());
+        IM_CHECK_EQ(GImGui->ActiveId, ctx->GetID("##cmdq"));
+
+        ctx->KeyDown(ImGuiMod_Shift);
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->KeyUp(ImGuiMod_Shift);
+        ctx->Yield(3);
+        IM_CHECK_EQ(g_destructiveRuns + g_alwaysFailRuns, 1);
+        ClosePalette(ctx);
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterCommandPaletteInputRecoveryTests(ImGuiTestEngine* engine) {
@@ -738,6 +892,10 @@ extern "C" void SmatchetRegisterCommandPaletteInputRecoveryTests(ImGuiTestEngine
     RegisterRecentsCountedApart(engine);
     RegisterArgFormChoicesAndBack(engine);
     RegisterOutsideClickCloses(engine);
+    RegisterLongArgumentIsNotCut(engine);
+    RegisterReportedFailureKeepsPalette(engine);
+    RegisterAnswerIsShown(engine);
+    RegisterOneEnterRunsOneCommand(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

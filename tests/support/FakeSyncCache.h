@@ -291,7 +291,12 @@ class FakeSyncCache : public ISyncCache {
         deadCreates_.erase(deadCreates_.begin() + idx);
         return true;
     }
-    void DeleteDeadPendingCreate(std::int64_t deadId) override {
+    void DeleteDeadPendingCreates(const std::vector<std::int64_t>& deadIds) override {
+        for (const std::int64_t deadId : deadIds) {
+            DeleteDeadPendingCreate(deadId);
+        }
+    }
+    void DeleteDeadPendingCreate(std::int64_t deadId) {
         std::lock_guard<std::mutex> lk(m_);
         for (size_t i = 0; i < deadCreates_.size(); ++i) {
             if (deadCreates_[i].DeadId == deadId) {
@@ -437,7 +442,12 @@ class FakeSyncCache : public ISyncCache {
         deadEdits_.erase(deadEdits_.begin() + idx);
         return true;
     }
-    void DeleteDeadPendingFieldEdit(std::int64_t deadId) override {
+    void DeleteDeadPendingFieldEdits(const std::vector<std::int64_t>& deadIds) override {
+        for (const std::int64_t deadId : deadIds) {
+            DeleteDeadPendingFieldEdit(deadId);
+        }
+    }
+    void DeleteDeadPendingFieldEdit(std::int64_t deadId) {
         std::lock_guard<std::mutex> lk(m_);
         for (size_t i = 0; i < deadEdits_.size(); ++i) {
             if (deadEdits_[i].DeadId == deadId) {

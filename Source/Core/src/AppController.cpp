@@ -784,7 +784,10 @@ TrackerIssueFetchPack AppController::FetchIssuesForActiveView(const TrackerConfi
     // alive across the blocking FetchIssues call (ADR 0012).
     std::shared_ptr<ITrackerBackend> backend = std::atomic_load(&focusedContext().Backend);
     if (!backend || !std::atomic_load(&Cache)) {
-
+        // Said, not returned as an empty view (#3102).
+        pack.FetchError = !backend ? "No tracker is connected, so nothing was fetched."
+                                   : "The local ticket database is not open, so nothing was fetched.";
+        pack.FetchErrorTransient = backend != nullptr; // the database opens again in moments, after a rebuild too
         return pack;
     }
 

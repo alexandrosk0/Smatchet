@@ -13,7 +13,9 @@
 #include "SmatchetTheme.h"
 #include "TextMatchPure.h"
 #include "Ui/SmatchetDialogScope.h"
+#include "Ui/SmatchetInput.h"
 #include "Ui/SmatchetMatchHighlight.h"
+#include "Ui/SmatchetToast.h"
 #include "ViewPickerPure.h"
 
 #include "imgui_internal.h" // SetKeyOwner: PageUp/PageDown stay with the list, not ImGui's page navigation
@@ -394,19 +396,14 @@ void CommandPaletteUi::dispatchSelected() {
             argFormBufs_.clear();
             argFormSeeds_.clear();
             for (size_t i = 0; i < cmd.Params.size(); ++i) {
-                argFormBufs_.emplace_back(256, '\0');
-                // Seed from default if present. A default that does not fit the field is left out
-                // rather than cut short: a truncated JSON value would fail, the registry's default would not.
+                // Seed from default if present.
                 std::string def;
                 if (cmd.Params[i].Default && !cmd.Params[i].Default->is_null()) {
                     const nlohmann::json& d = *cmd.Params[i].Default;
                     def = d.is_string() ? d.get<std::string>() : d.dump();
-                    if (def.size() > 255U) {
-                        def.clear();
-                    }
-                    std::memcpy(argFormBufs_.back().data(), def.c_str(), def.size());
                 }
-                argFormSeeds_.push_back(def);
+                argFormBufs_.push_back(def);
+                argFormSeeds_.push_back(std::move(def));
             }
             return;
         }
@@ -439,6 +436,12 @@ void CommandPaletteUi::drainPendingDispatch(AppController& app) {
     const nlohmann::json args = pendingDispatchArgs_ ? *pendingDispatchArgs_ : nlohmann::json::object();
     CommandResult r = app.Commands().Dispatch(pendingDispatchName_, args, ctx);
     pendingDispatchArgs_.reset();
+    // Some commands answer Success and say in the result that the work failed (#3109).
+    std::string resultError;
+    if (ReportsFailure(r, resultError)) {
+        r.Ok = false;
+        r.Error.Message = std::move(resultError);
+    }
     if (!r.Ok) {
         LOG_WARN("Palette: dispatch '%s' failed: %s", pendingDispatchName_.c_str(), r.Error.Message.c_str());
         // Stay open with whatever was typed: closing here would discard the argument
@@ -465,6 +468,12 @@ void CommandPaletteUi::drainPendingDispatch(AppController& app) {
     if (pendingDispatchViewRow_) {
         app.Commands().RecordRecent("view.switcher");
     }
+    const Command* const answered = app.Commands().FindLocked(pendingDispatchName_);
+    if (answered != nullptr && answered->ResultIsAnswer && r.Data) {
+        SmatchetToastManager::Instance().Push(answered->Title.empty() ? TitleCasedSlugFromCommandId(answered->Name)
+                                                                      : answered->Title,
+                                              AnswerAsText(*r.Data, 240), ToastType::Info, 8000);
+    }
     // Persist recents so they survive restarts.
     app.Commands().SaveRecents();
     closePalette(false);
@@ -483,7 +492,7 @@ void CommandPaletteUi::drawDispatchError() const {
 // text fields whose hint is the parameter's description.
 bool CommandPaletteUi::drawArgInput(std::size_t i) {
     const ParamSpec& p = argFormCmd_.Params[i];
-    std::vector<char>& buf = argFormBufs_[i];
+    std::string& value = argFormBufs_[i];
     const std::string label = "##arg" + std::to_string(i);
     std::vector<std::string> choices = p.Enum;
     if (choices.empty() && p.Type == ParamType::Bool) {
@@ -491,24 +500,25 @@ bool CommandPaletteUi::drawArgInput(std::size_t i) {
         choices.emplace_back("false");
     }
     if (choices.empty()) {
-        return ImGui::InputTextWithHint(label.c_str(), p.Description.c_str(), buf.data(), buf.size());
+        // The field grows with its text: a long comment or description is never cut (#3107).
+        SmatchetInput::TextOptions options;
+        options.hint = p.Description.c_str();
+        return SmatchetInput::Text(label.c_str(), value, options).edited;
     }
-    const char* preview = buf[0] != '\0'           ? buf.data()
+    const char* preview = !value.empty()           ? value.c_str()
                           : !p.Description.empty() ? p.Description.c_str()
                                                    : SmatchetLocalization::T("cmdpalette.arg_pick", "Pick a value");
     bool changed = false;
     if (ImGui::BeginCombo(label.c_str(), preview)) {
         // An optional argument can be left out again after a value was picked.
-        if (!p.Required &&
-            ImGui::Selectable(SmatchetLocalization::T("cmdpalette.arg_none", "(none)"), buf[0] == '\0')) {
-            std::fill(buf.begin(), buf.end(), '\0');
+        if (!p.Required && ImGui::Selectable(SmatchetLocalization::T("cmdpalette.arg_none", "(none)"), value.empty())) {
+            value.clear();
             changed = true;
         }
         for (const std::string& choice : choices) {
-            const bool current = std::strcmp(buf.data(), choice.c_str()) == 0;
+            const bool current = value == choice;
             if (ImGui::Selectable(choice.c_str(), current)) {
-                std::fill(buf.begin(), buf.end(), '\0');
-                std::memcpy(buf.data(), choice.c_str(), (std::min)(choice.size(), buf.size() - 1U));
+                value = choice;
                 changed = true;
             }
             if (current) {
@@ -554,7 +564,7 @@ void CommandPaletteUi::drawArgForm() {
 void CommandPaletteUi::drawArgFormButtons() {
     std::string missing;
     for (std::size_t i = 0; i < argFormCmd_.Params.size(); ++i) {
-        if (argFormCmd_.Params[i].Required && argFormBufs_[i][0] == '\0') {
+        if (argFormCmd_.Params[i].Required && argFormBufs_[i].empty()) {
             if (!missing.empty()) {
                 missing += ", ";
             }
@@ -577,7 +587,7 @@ void CommandPaletteUi::drawArgFormButtons() {
     if (run) {
         nlohmann::json args = nlohmann::json::object();
         for (std::size_t i = 0; i < argFormCmd_.Params.size(); ++i) {
-            const std::string val = argFormBufs_[i].data();
+            const std::string& val = argFormBufs_[i];
             if (!val.empty()) {
                 args[argFormCmd_.Params[i].Name] = val;
             }
@@ -632,8 +642,8 @@ void CommandPaletteUi::closeOnOutsideClick() {
         return;
     }
     for (std::size_t i = 0; argFormStep_ >= 0 && i < argFormBufs_.size(); ++i) {
-        const bool seeded = i < argFormSeeds_.size() && argFormSeeds_[i] == argFormBufs_[i].data();
-        if (argFormBufs_[i][0] != '\0' && !seeded) {
+        const bool seeded = i < argFormSeeds_.size() && argFormSeeds_[i] == argFormBufs_[i];
+        if (!argFormBufs_[i].empty() && !seeded) {
             return; // a value the user typed or picked
         }
     }
@@ -900,8 +910,11 @@ void CommandPaletteUi::drawCommandList(const ImGuiIO& io) {
         const std::string rowLabel =
             "###row_" + (viewRow ? "view:" + filteredViewIds_[static_cast<std::size_t>(i)] : c.Name);
         const ImVec2 textPos = ImGui::GetCursorScreenPos(); // a Selectable draws its label at the cursor
-        if (ImGui::Selectable(rowLabel.c_str(), isSelected, ImGuiSelectableFlags_None,
-                              ImVec2(0, ImGui::GetTextLineHeight()))) {
+        const bool activated = ImGui::Selectable(rowLabel.c_str(), isSelected, ImGuiSelectableFlags_None,
+                                                 ImVec2(0, ImGui::GetTextLineHeight()));
+        // Only a click runs a row here. Enter belongs to the highlighted row (handleListNavigation): ImGui's own
+        // keyboard cursor can stand on another one, and one key press must never start two commands (#3111).
+        if (activated && ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
             if (selected_ != i) {
                 dispatchError_.clear();
             }
@@ -910,6 +923,7 @@ void CommandPaletteUi::drawCommandList(const ImGuiIO& io) {
                 dispatchSelected();
             } else {
                 dispatchError_ = DestructiveBlockedMessage();
+                focusFilterPending_ = true; // the keys go back to the search box and the highlight it moves
             }
         }
         // A view row has no shortcut of its own to set, and its id is not something to learn here.

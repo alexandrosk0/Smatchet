@@ -15,6 +15,7 @@
 // Src-internal on purpose: the per-category registrars (RegisterTicketsCommands, …) are
 // declared next to their only production consumers; this harness is the test-side consumer.
 #include "../../Source/Core/src/Commands/Builtin/BuiltinCommands_Internal.h"
+#include "../../Source/Core/src/Commands/Builtin/LuaLogCapture.h"
 
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
@@ -208,13 +209,15 @@ struct FakeSync : IAppSync {
 };
 
 struct FakeOfflineQueue : IAppOfflineQueue {
-    int CreateTicks = 0;
-    int EditTicks = 0;
+    std::vector<bool> ReplayCalls; ///< the dryRun flag of each ReplayOfflineQueuesNow
+    OfflineReplayStart Replay;
     std::vector<std::int64_t> DeletedCreateIds;
     std::vector<std::int64_t> DeletedEditIds;
 
-    void TickOfflineCreates() override { ++CreateTicks; }
-    void TickOfflineFieldEdits() override { ++EditTicks; }
+    OfflineReplayStart ReplayOfflineQueuesNow(bool dryRun) override {
+        ReplayCalls.push_back(dryRun);
+        return Replay;
+    }
     std::size_t GetPendingCreateCount() const override { return 1; }
     std::vector<PendingCreate> GetPendingCreates() const override {
         PendingCreate pc;
@@ -1011,6 +1014,9 @@ TEST_CASE(
 
 TEST_CASE("offline.* — queue projections, replay ticks, dead-letter prune passes exact ids") {
     FakeOfflineQueue q;
+    q.Replay.Started = true;
+    q.Replay.Creates = 1;
+    q.Replay.Actions = 2;
     CommandRegistry reg;
     smatchet::cmd::RegisterOfflineCommands(reg, q);
 
@@ -1024,13 +1030,25 @@ TEST_CASE("offline.* — queue projections, replay ticks, dead-letter prune pass
         const CommandResult r = reg.Dispatch("offline.replay_now", {}, AutomationCtx(false, /*dryRun*/ true));
         REQUIRE(r.Ok);
         CHECK((*r.Data)["wouldDo"]["pendingCreates"] == 1);
-        CHECK(q.CreateTicks == 0);
+        CHECK(q.ReplayCalls == std::vector<bool>{true});
     }
     {
         const CommandResult r = reg.Dispatch("offline.replay_now", {}, AutomationCtx(/*confirmed*/ true));
         REQUIRE(r.Ok);
-        CHECK(q.CreateTicks == 1);
-        CHECK(q.EditTicks == 1);
+        CHECK((*r.Data)["triggered"] == true);
+        CHECK((*r.Data)["pendingActions"] == 2);
+        CHECK_FALSE(r.Data->contains("reason"));
+        CHECK(q.ReplayCalls == std::vector<bool>{true, false});
+    }
+    {
+        // Nothing starts: the answer says so and why, it never claims a replay (#2989).
+        q.Replay.Started = false;
+        q.Replay.Reason = "read-only";
+        q.Replay.Message = "Read-only mode is enabled in Preferences.";
+        const CommandResult r = reg.Dispatch("offline.replay_now", {}, AutomationCtx(/*confirmed*/ true));
+        REQUIRE(r.Ok);
+        CHECK((*r.Data)["triggered"] == false);
+        CHECK((*r.Data)["reason"] == "read-only");
     }
     {
         const CommandResult r = reg.Dispatch("offline.prune_dead", {}, AutomationCtx(/*confirmed*/ true));
@@ -1709,6 +1727,140 @@ TEST_CASE("no ticket write started on the UI thread sends anything there, and a 
         worker();
         CHECK(mut.SentIds == std::vector<std::string>{"PROJ-1", "PROJ-2"});
     }
+}
+
+TEST_CASE("offline.* never touch the database on the UI thread (#2985)") {
+    FakeOfflineQueue q;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterOfflineCommands(reg, q);
+    HeldTaskThreading ui;
+    for (const bool dryRun : {true, false}) {
+        CommandContext ctx = AutomationCtx(/*confirmed*/ true, dryRun);
+        ctx.Threading = &ui;
+        for (const char* name : {"offline.list_pending", "offline.replay_now", "offline.prune_dead"}) {
+            CAPTURE(name);
+            if (dryRun && std::string(name) == "offline.list_pending") {
+                continue; // read-only: it has no dry run
+            }
+            const std::size_t replays = q.ReplayCalls.size();
+            const CommandResult r = reg.Dispatch(name, {}, ctx);
+            REQUIRE(r.Ok);
+            CHECK((*r.Data)["started"] == true);
+            CHECK(q.ReplayCalls.size() == replays);
+            CHECK(q.DeletedCreateIds.empty());
+            REQUIRE(ui.Held);
+            const std::function<void()> work = std::move(ui.Held);
+            ui.Held = nullptr;
+            work();
+        }
+    }
+    CHECK(q.DeletedCreateIds == std::vector<std::int64_t>{31});
+}
+
+TEST_CASE("sync.fetch_active_view fails when nothing was fetched because of an error (#3102)") {
+    FakeSync sync;
+    TogglePoster poster;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterSyncCommands(reg, sync, poster);
+
+    sync.Pack.FetchError = "Could not resolve host";
+    sync.Pack.FetchErrorTransient = true;
+    const CommandResult failed = reg.Dispatch("sync.fetch_active_view", {}, AutomationCtx());
+    REQUIRE_FALSE(failed.Ok);
+    CHECK(failed.Error.Code == ErrorCode::BackendError);
+    CHECK(failed.Error.Message == "Could not resolve host");
+    REQUIRE(failed.Error.Details);
+    CHECK((*failed.Error.Details)["transient"] == true);
+
+    sync.Pack = TrackerIssueFetchPack();
+    const CommandResult empty = reg.Dispatch("sync.fetch_active_view", {}, AutomationCtx());
+    REQUIRE(empty.Ok); // a view that really has no tickets
+    CHECK((*empty.Data)["tickets"].empty());
+}
+
+TEST_CASE("a number argument with trailing text is refused, not cut (#3110)") {
+    CommandRegistry reg;
+    smatchet::cmd::Command c;
+    c.Name = "test.number";
+    c.Params.resize(2);
+    c.Params[0].Name = "i";
+    c.Params[0].Type = smatchet::cmd::ParamType::Int;
+    c.Params[1].Name = "n";
+    c.Params[1].Type = smatchet::cmd::ParamType::Number;
+    c.Handler = [](const nlohmann::json& args, const CommandContext&) { return CommandResult::Success(args); };
+    reg.Register(std::move(c));
+
+    for (const char* text : {"60min", "1h", "1e3", "12 3", "", "x"}) {
+        CAPTURE(text);
+        const CommandResult r = reg.Dispatch("test.number", {{"i", text}}, AutomationCtx());
+        REQUIRE_FALSE(r.Ok);
+        CHECK(r.Error.Code == ErrorCode::ValidationError);
+    }
+    for (const char* text : {"1.5h", "2,5", "abc"}) {
+        CAPTURE(text);
+        CHECK_FALSE(reg.Dispatch("test.number", {{"n", text}}, AutomationCtx()).Ok);
+    }
+    const CommandResult ok = reg.Dispatch("test.number", {{"i", " 60 "}, {"n", "1e3\n"}}, AutomationCtx());
+    REQUIRE(ok.Ok);
+    CHECK((*ok.Data)["i"] == 60);
+    CHECK((*ok.Data)["n"] == 1000.0);
+}
+
+TEST_CASE("list arguments are published as arrays (#3108)") {
+    FakeMutations mut;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterTicketMutationCommands(reg, mut);
+    const nlohmann::json bulk = reg.FindLocked("ticket.set_field_bulk")->BuildJsonSchema()["properties"];
+    CHECK(bulk["ids"]["type"] == "array");
+    CHECK(bulk["ids"]["items"].is_object());
+    CHECK(bulk["values"]["type"] == "array");
+    const nlohmann::json fields = reg.FindLocked("ticket.set_fields")->BuildJsonSchema()["properties"];
+    CHECK(fields["fields"]["type"] == "object");
+}
+
+TEST_CASE("a result that is not UTF-8 is repaired, not lost (#3101)") {
+    const CommandResult r = CommandResult::Success({{"line", "cut \xC3"}});
+    const nlohmann::json wire = r.ToWireJson("debug.log_tail");
+    CHECK_THROWS(wire.dump());
+    CHECK(smatchet::cmd::DumpWireJson(wire).find("cut \xEF\xBF\xBD") != std::string::npos);
+}
+
+TEST_CASE("a Success whose data reports a failure is recognised (#3109)") {
+    std::string error;
+    const auto reports = [&error](nlohmann::json data) {
+        return smatchet::cmd::ReportsFailure(CommandResult::Success(std::move(data)), error);
+    };
+    CHECK(reports({{"ok", false}, {"error", "Update check failed"}}));
+    CHECK(error == "Update check failed");
+    CHECK(reports({{"ok", false}}));
+    CHECK(error.empty());
+    CHECK_FALSE(reports({{"error", "timeout"}})); // sync.stats: how the last sync ended
+    CHECK_FALSE(reports({{"ok", true}, {"error", "a note"}}));
+    CHECK_FALSE(reports({{"error", ""}}));
+    CHECK_FALSE(reports({{"started", true}}));
+    CHECK_FALSE(reports(nlohmann::json::array()));
+
+    using smatchet::cmd::AnswerAsText;
+    CHECK(AnswerAsText({{"debug", false}, {"version", "1.2"}}, 240) == "debug: false, version: 1.2");
+    const nlohmann::json nestedFirst = {{"build", {{"type", std::string(300, 'x')}}}, {"version", "1.2"}};
+    CHECK(AnswerAsText(nestedFirst, 60).find("version: 1.2, build: ") == 0);
+    CHECK(AnswerAsText({{"text", std::string(500, 'x')}}, 40).size() == 40 + 3); // the "..."
+}
+
+TEST_CASE("the log collectors of debug.lua_log_test drop a line that comes after the command (#3099)") {
+    smatchet::cmd::LuaLogCapture capture;
+    std::vector<std::string> log;
+    std::vector<std::string> errors;
+    capture.Log("a");
+    capture.Error("b");
+    capture.Finish(log, errors);
+    CHECK(log == std::vector<std::string>{"a"});
+    CHECK(errors == std::vector<std::string>{"b"});
+    capture.Log("late");
+    capture.Error("late");
+    capture.Finish(log, errors);
+    CHECK(log.empty());
+    CHECK(errors.empty());
 }
 
 TEST_CASE("the commands that ask a server leave the UI thread (#3092)") {

@@ -8,6 +8,7 @@
 #include <winsock2.h>
 #endif
 
+#include "Ui/ScreenshotRequest.h"
 #include "StandaloneAppBootstrap.h"
 
 #include "StandaloneBoot_detail.h"
@@ -235,10 +236,12 @@ static void SmatchetWritePendingScreenshot(BootstrapContext& ctx) {
     std::vector<unsigned char> rgb;
     if (!CaptureFrameRgb(ctx, rgb, fw, fh) || fw <= 0 || fh <= 0 || screenshotPath.empty()) {
         LOG_ERROR("debug.window.screenshot: invalid framebuffer or empty path");
+        smatchet::ui::FinishScreenshotRequest(g_ui, screenshotPath, "The window has no visible frame to capture.");
         return;
     }
 
-    boot_detail::WriteCapturePng(screenshotPath, rgb, fw, fh);
+    const bool written = boot_detail::WriteCapturePng(screenshotPath, rgb, fw, fh);
+    smatchet::ui::FinishScreenshotRequest(g_ui, screenshotPath, written ? "" : "The PNG file could not be written.");
 }
 
 static void SmatchetApplyPendingWindowResize(GLFWwindow* window) {

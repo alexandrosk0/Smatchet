@@ -87,7 +87,8 @@ void ReportCaptureSizeContract(int capturedWidth, int capturedHeight);
 /// Encode `rgb` to `path` as a PNG at compression level 8, then record + verify the capture
 /// size. Shared tail of both boot paths' screenshot handlers, which otherwise carried
 /// byte-identical copies of the write/log/verify block.
-void WriteCapturePng(const std::string& path, const std::vector<unsigned char>& rgb, int w, int h);
+/// False when the file could not be written.
+bool WriteCapturePng(const std::string& path, const std::vector<unsigned char>& rgb, int w, int h);
 
 } // namespace boot_detail
 } // namespace standalone

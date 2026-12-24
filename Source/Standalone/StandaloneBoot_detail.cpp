@@ -220,17 +220,18 @@ void PackRgbDropAlpha(const unsigned char* rgbaSrc, int w, int h, bool flipVerti
     }
 }
 
-void WriteCapturePng(const std::string& path, const std::vector<unsigned char>& rgb, int w, int h) {
+bool WriteCapturePng(const std::string& path, const std::vector<unsigned char>& rgb, int w, int h) {
     stbi_write_png_compression_level = 8;
     const int rc = stbi_write_png(path.c_str(), w, h, 3, rgb.data(), w * 3);
     if (rc == 0) {
         LOG_ERROR("debug.window.screenshot: stbi_write_png failed for %s", path.c_str());
-        return;
+        return false;
     }
     g_ui.lastCaptureWidth = w;
     g_ui.lastCaptureHeight = h;
     LOG_INFO("debug.window.screenshot: saved %s (%dx%d, PNG)", path.c_str(), w, h);
     ReportCaptureSizeContract(w, h);
+    return true;
 }
 
 void ReportCaptureSizeContract(int capturedWidth, int capturedHeight) {

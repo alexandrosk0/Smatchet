@@ -24,6 +24,7 @@
 #include <cstdlib>
 #include <vector>
 #include <ghc/filesystem.hpp>
+#include "Ui/ScreenshotRequest.h"
 #include "Logger.h"
 
 #if defined(SMATCHET_START_HIDDEN_UNTIL_FIRST_FRAME)
@@ -763,6 +764,7 @@ static void HandleScreenshotRequest(GLFWwindow* window, MainBootState& boot) {
     int fw = 0;
     int fh = 0;
     std::vector<unsigned char> rgb;
+    std::string error = "The window has no visible frame to capture (is it minimized?).";
     if (CaptureFrameRgb(window, boot, rgb, fw, fh) && fw > 0 && fh > 0 && !screenshotPath.empty()) {
         // "Log a Bug" capture: downscale so the base64 PNG fits the relay
         // payload cap. A full-size frame is several times too big. Text
@@ -773,10 +775,11 @@ static void HandleScreenshotRequest(GLFWwindow* window, MainBootState& boot) {
             smatchet::imaging::DownscaleToMaxDimension(rgb, fw, fh, 3, 1280);
         }
         // Stride is recomputed inside from the (possibly downscaled) width.
-        boot_detail::WriteCapturePng(screenshotPath, rgb, fw, fh);
+        error = boot_detail::WriteCapturePng(screenshotPath, rgb, fw, fh) ? "" : "The PNG file could not be written.";
     } else {
         LOG_ERROR("debug.window.screenshot: invalid framebuffer or empty path");
     }
+    smatchet::ui::FinishScreenshotRequest(g_ui, screenshotPath, error);
     // Signal the bug-report modal regardless of capture success — on failure the
     // staged PNG is absent and the worker degrades gracefully; either way the
     // modal's handshake must unblock (never leave bugReportInFlight stuck).

@@ -399,6 +399,7 @@ std::vector<ParamSpec> ViewCreateParams() {
             ParamSpec p;
             p.Name = "fields";
             p.Type = ParamType::Json;
+            p.JsonArray = true;
             p.Description = "JSON array of field ids to display (default: empty). Superseded by "
                             "'columns' when both are given.";
             return p;
@@ -407,6 +408,7 @@ std::vector<ParamSpec> ViewCreateParams() {
             ParamSpec p;
             p.Name = "columns";
             p.Type = ParamType::Json;
+            p.JsonArray = true;
             p.Description = "Replacement ORDERED column list: a JSON array of key strings "
                             "(\"id\", \"field:<id>\") or {\"key\":...} objects. Takes precedence "
                             "over 'fields' when both are given — this is the full column set,"
@@ -528,6 +530,7 @@ std::vector<ParamSpec> ViewUpdateParams() {
             ParamSpec p;
             p.Name = "fields";
             p.Type = ParamType::Json;
+            p.JsonArray = true;
             p.Description = "Replacement JSON array of field ids. Superseded by 'columns' when "
                             "both are given; a field kept from the current set retains its "
                             "column position and width.";
@@ -537,6 +540,7 @@ std::vector<ParamSpec> ViewUpdateParams() {
             ParamSpec p;
             p.Name = "columns";
             p.Type = ParamType::Json;
+            p.JsonArray = true;
             p.Description = "Replacement ORDERED column list: a JSON array of key strings "
                             "(\"id\", \"field:<id>\") or {\"key\":...} objects. Takes precedence"
                             " over 'fields' when both are given. To reorder or resize without "
@@ -667,6 +671,7 @@ void RegisterViewSetColumnOrderCommand(AppController& app, Views& views, Command
             ParamSpec p;
             p.Name = "order";
             p.Type = ParamType::Json;
+            p.JsonArray = true;
             p.Required = true;
             p.Description = "JSON array of column keys (\"id\", \"field:<id>\") in the desired "
                             "display order.";

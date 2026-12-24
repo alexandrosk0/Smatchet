@@ -28,6 +28,7 @@
 #include "Interfaces/IAppTicketMutations.h"
 #include "LocalCacheManager.h"
 #include "Logger.h"
+#include "Sync/OfflineQueueTypes.h"
 #include "TrackerFieldSchema.h"
 
 #include <nlohmann/json.hpp>
@@ -438,4 +439,89 @@ TEST_CASE("jobs behind a worker that could not start are released, not lost") {
     CHECK_THROWS(lane->Submit(threading, job("first")));
     CHECK(ran == 0);
     CHECK(unrun == std::vector<std::string>{"second"}); // the first one's caller got the exception instead
+}
+
+TEST_CASE("debug.grid.edit-burst changes no ticket and queues nothing, with a tracker connected (#3095)") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db("edit_burst.sqlite");
+    std::size_t sent = 0;
+    {
+        CountingBackendFactory* factory = nullptr;
+        std::unique_ptr<AppController> app = MakeApp(db.Path, factory);
+        CachedTicket ticket;
+        ticket.id = "PROJ-1";
+        app->UpdateTicket(ticket);
+        CommandRegistry reg;
+        smatchet::cmd::RegisterPerfCommands(reg, *app);
+        const CommandResult r =
+            reg.Dispatch("debug.grid.edit-burst", {{"count", 5}, {"field", kFieldId}}, ConfirmedCtx(*app));
+        REQUIRE(r.Ok);
+        for (int i = 0; i < 100; ++i) { // the commits run on workers and report back
+            app->DrainMainThreadOnce();
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        sent = factory->UpdatesSent();
+    }
+    CHECK(sent == 0);
+    CHECK(QueuedIssueIds(db.Path).empty());
+}
+
+TEST_CASE("offline.replay_now says whether a replay starts and why not (#2989)") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db("replay_answer.sqlite");
+    CountingBackendFactory* factory = nullptr;
+    std::unique_ptr<AppController> app = MakeApp(db.Path, factory);
+    CHECK(app->ReplayOfflineQueuesNow(true).Reason == "nothing-queued");
+
+    PendingActionTarget offline = app->LatchPendingActionTarget();
+    offline.Connectivity = TrackerConnectivityState::TransportDown;
+    const std::shared_ptr<const TrackerField> field = app->FindFieldSnapshotById(kFieldId);
+    REQUIRE(field);
+    REQUIRE(app->SubmitFieldEditOrQueue(offline, "PROJ-1", *field, {"b"}).K == PendingActionSubmitResult::Kind::Queued);
+    REQUIRE(app->SubmitOrQueueComment(offline, "PROJ-1", "hi").K == PendingActionSubmitResult::Kind::Queued);
+    const OfflineReplayStart start = app->ReplayOfflineQueuesNow(true);
+    CHECK(start.Started);
+    CHECK(start.FieldEdits == 1);
+    CHECK(start.Actions == 1);
+
+    app->SetNoFrameLoop(true);
+    CHECK(app->ReplayOfflineQueuesNow(true).Reason == "no-frame-loop");
+    app->SetNoFrameLoop(false);
+
+    LocalCacheManager other(db.Path);
+    const std::vector<PendingActionRecord> actions = other.LoadPendingActions();
+    REQUIRE(actions.size() == 1);
+    // The app decides from its own view of the queue, so a row written past it waits for a command that rereads it.
+    const auto framesUntilSent = [&](int frames) {
+        for (int i = 0; i < frames && !other.LoadPendingActions().empty(); ++i) {
+            app->DrainMainThreadOnce();
+            app->TickPendingActions();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return other.LoadPendingActions().empty();
+    };
+    REQUIRE(framesUntilSent(10000)); // the frames send the queued comment on their own
+    const PendingActionRecord& sent = actions.front();
+    REQUIRE(other.EnqueuePendingAction(sent.BackendKey, sent.Kind, sent.IssueKey, sent.PayloadJson,
+                                       PendingActionState::kPending) > 0);
+    CHECK(app->ReplayOfflineQueuesNow(true).Started);
+    CHECK_FALSE(framesUntilSent(50)); // a dry run starts nothing
+    REQUIRE(app->ReplayOfflineQueuesNow(false).Started);
+    CHECK(framesUntilSent(10000));
+    for (const PendingFieldEditRecord& row : other.LoadPendingFieldEdits()) {
+        other.DeletePendingFieldEdit(row.Id);
+    }
+    for (const PendingActionRecord& row : other.LoadPendingActions()) {
+        other.DeletePendingAction(row.Id);
+    }
+    other.EnqueuePendingCreate("Jira@elsewhere", "{}");
+    const OfflineReplayStart held = app->ReplayOfflineQueuesNow(false);
+    CHECK_FALSE(held.Started);
+    CHECK(held.Reason == "held-rows");
+}
+
+TEST_CASE("a fetch with no tracker or no database says so instead of finding nothing (#3102)") {
+    smatchet_tests::TestEnvGuard env;
+    AppController app;
+    CHECK_FALSE(app.FetchIssuesForActiveView(nullptr, nullptr).FetchError.empty());
 }

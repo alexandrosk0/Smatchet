@@ -316,6 +316,7 @@ void RegisterSyncTrackerStatusCommand(CommandRegistry& reg, IAppSync& app) {
                                     out["fieldCatalogError"] = app.GetFieldCatalogError();
                                     return CommandResult::Success(std::move(out));
                                 });
+        c.ResultIsAnswer = true;
         reg.Register(std::move(c));
     }
 }
@@ -344,6 +345,16 @@ void RegisterSyncFetchActiveViewCommand(CommandRegistry& reg, IAppSync& app, IMa
                                 if (itS != t.fieldValues.end())
                                     one["summary"] = itS->second;
                                 items.push_back(std::move(one));
+                            }
+                            // Nothing fetched because of an error is a failure; a partial page keeps its tickets.
+                            if (items.empty() && !pack.FetchError.empty()) {
+                                CommandResult failed =
+                                    CommandResult::Failure(ErrorCode::BackendError, pack.FetchError,
+                                                           pack.FetchErrorTransient ? "Try again in a moment." : "");
+                                nlohmann::json details;
+                                details["transient"] = pack.FetchErrorTransient;
+                                failed.Error.Details = std::make_shared<nlohmann::json>(std::move(details));
+                                return failed;
                             }
                             nlohmann::json out;
                             out["tickets"] = std::move(items);
@@ -394,6 +405,7 @@ void RegisterSyncStatsCommand(CommandRegistry& reg, IAppSync& app, IMainThreadPo
                         });
                     });
     c.Idempotent = true;
+    c.ResultIsAnswer = true;
     reg.Register(std::move(c));
 }
 

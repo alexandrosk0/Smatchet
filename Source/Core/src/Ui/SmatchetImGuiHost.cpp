@@ -122,7 +122,7 @@ struct PendingHostCommand {
 std::string MakeCommandFailureResultJson(const std::string& commandName, smatchet::cmd::ErrorCode code,
                                          const std::string& message, const std::string& hint, bool dryRun) {
     smatchet::cmd::CommandResult r = smatchet::cmd::CommandResult::Failure(code, message, hint);
-    return r.ToWireJson(commandName, dryRun).dump();
+    return smatchet::cmd::DumpWireJson(r.ToWireJson(commandName, dryRun));
 }
 
 void StoreCompletedHostCommandResult(std::unordered_map<std::uint64_t, std::string>& completed,
@@ -1122,7 +1122,7 @@ void SmatchetImGuiHost::DrainCommandQueue(std::size_t maxCount) {
 
                 const smatchet::cmd::CommandResult result =
                     ImplData->App.Commands().Dispatch(req.CommandName, args, ctx);
-                resultJson = result.ToWireJson(req.CommandName, req.DryRun).dump();
+                resultJson = smatchet::cmd::DumpWireJson(result.ToWireJson(req.CommandName, req.DryRun));
             }
         } catch (const std::exception& ex) {
             // ParseBounded never throws (failures surface via parseErr above), so any

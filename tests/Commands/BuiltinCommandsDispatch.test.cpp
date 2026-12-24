@@ -21,7 +21,10 @@
 #include "Diagnostics/SelfDump.h" // dump_self path test installs a stub provider
 #include "Logger.h"               // debug.log_tail round-trip drives the Logger ring directly
 #include "ToolbarConfig.h"        // toolbar-defaults-resolve test
+#include "Ui/ScreenshotRequest.h"
+#include "../support/TestEnvGuard.h"
 
+#include <ghc/filesystem.hpp>
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
@@ -46,8 +49,14 @@ namespace {
 // One registry over a real (headless) AppController per test case. Registration itself
 // is the first assertion: CommandRegistry::Register throws on a duplicate name, so a
 // collision anywhere across the 24 builtin TUs fails construction loudly.
+// A controller that is never initialized counts every thread as a worker; OnUi makes this one the UI thread.
+struct ThreadChosenApp : AppController {
+    std::thread::id Ui;
+    bool IsOnUiThread() const override { return std::this_thread::get_id() == Ui; }
+};
+
 struct BuiltinsFixture {
-    AppController App;
+    ThreadChosenApp App;
     CommandRegistry Reg;
     CommandContext Ctx;
 
@@ -541,4 +550,96 @@ TEST_CASE("builtins — only the debug Lua commands evaluate Lua from their argu
     }
     std::sort(names.begin(), names.end());
     CHECK(names == std::vector<std::string>{"debug.lua_eval", "debug.lua_log_test"});
+}
+
+// #3100: the answer of debug.window.screenshot is the outcome of the capture, not of the request.
+TEST_CASE("builtins — debug.window.screenshot waits for the file and reports a capture that failed") {
+    smatchet_tests::TestEnvGuard env;
+    BuiltinsFixture fx;
+    std::atomic<bool> done{false};
+    CommandResult result = CommandResult::Failure(ErrorCode::HandlerError, "not run");
+    std::thread worker([&] {
+        result = fx.Reg.Dispatch("debug.window.screenshot", {{"path", "new-folder/shot.png"}}, fx.Ctx);
+        done.store(true);
+    });
+    // This thread is the main loop: it drains, then takes the requested capture as the end of a frame does.
+    std::string captured;
+    const auto frame = [&](const char* error) {
+        fx.App.mainThreadDispatcher.Drain();
+        if (g_ui.requestScreenshot) {
+            CHECK_FALSE(done.load()); // the file does not exist yet, so the command has not answered
+            captured = g_ui.requestScreenshotPath;
+            g_ui.requestScreenshot = false;
+            smatchet::ui::FinishScreenshotRequest(g_ui, captured, error);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    };
+    const char* error = "";
+    SUBCASE("written") {}
+    SUBCASE("not written") { error = "The PNG file could not be written."; }
+    for (int i = 0; i < 9000 && !done.load(); ++i) {
+        frame(error);
+    }
+    if (!done.load()) {
+        fx.App.mainThreadDispatcher.BeginShutdown();
+        fx.App.mainThreadDispatcher.Drain();
+    }
+    worker.join();
+    REQUIRE_FALSE(captured.empty());
+    const std::string folder = captured.substr(0, captured.find_last_of("/\\"));
+    CHECK(ghc::filesystem::is_directory(folder)); // the capture itself creates no folders
+    if (*error == '\0') {
+        REQUIRE(result.Ok);
+        CHECK((*result.Data)["path"] == captured);
+    } else {
+        REQUIRE_FALSE(result.Ok);
+        CHECK(result.Error.Message == error);
+    }
+}
+
+TEST_CASE("builtins — debug.window.screenshot on the UI thread answers pending and refuses a second one") {
+    smatchet_tests::TestEnvGuard env;
+    BuiltinsFixture fx;
+    fx.App.Ui = std::this_thread::get_id();
+    const CommandResult first = fx.Reg.Dispatch("debug.window.screenshot", {{"path", "a.png"}}, fx.Ctx);
+    REQUIRE(first.Ok);
+    CHECK((*first.Data)["pending"] == true);
+    const CommandResult second = fx.Reg.Dispatch("debug.window.screenshot", {{"path", "b.png"}}, fx.Ctx);
+    CHECK_FALSE(second.Ok); // it would have replaced the first one's file
+    CHECK(g_ui.requestScreenshotPath.find("a.png") != std::string::npos);
+    g_ui.requestScreenshot = false;
+
+    fx.App.SetNoFrameLoop(true); // a one-shot command: no frame will ever be captured
+    CHECK_FALSE(fx.Reg.Dispatch("debug.window.screenshot", {{"path", "c.png"}}, fx.Ctx).Ok);
+    CHECK_FALSE(g_ui.requestScreenshot);
+}
+
+// #3096: on the UI thread the frame's own settings save persists the flag, so the command must not write the file
+// there.
+TEST_CASE("builtins — perf.toggle_panel writes the settings file only off the UI thread") {
+    smatchet_tests::TestEnvGuard env;
+    BuiltinsFixture fx;
+    fx.App.Ui = std::this_thread::get_id();
+    const bool openBefore = g_ui.showPerformance;
+    const auto stored = []() { return ConfigManager::Load().ShowPerformanceWindow; };
+    REQUIRE_FALSE(stored());
+    const bool initializedBefore = g_ui.cfgInitialized;
+
+    g_ui.cfgInitialized = false; // no frame yet: the first one reads the flag from the file
+    REQUIRE(fx.Reg.Dispatch("perf.toggle_panel", {{"open", true}}, fx.Ctx).Ok);
+    CHECK(stored());
+    REQUIRE(fx.Reg.Dispatch("perf.toggle_panel", {{"open", false}}, fx.Ctx).Ok);
+    REQUIRE_FALSE(stored());
+
+    g_ui.cfgInitialized = true;
+    const CommandResult onUi = fx.Reg.Dispatch("perf.toggle_panel", {{"open", true}}, fx.Ctx);
+    REQUIRE(onUi.Ok);
+    CHECK(g_ui.showPerformance);
+    CHECK_FALSE(stored());
+
+    const CommandResult offUi = DispatchFromWorker(fx, "perf.toggle_panel", {{"open", true}}, fx.Ctx);
+    REQUIRE(offUi.Ok);
+    CHECK(stored());
+    g_ui.showPerformance = openBefore;
+    g_ui.cfgInitialized = initializedBefore;
 }

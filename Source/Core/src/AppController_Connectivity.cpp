@@ -1,5 +1,6 @@
 #include "AppController.h"
 
+#include "Config/CacheBackendKeyPure.h" // WaitsForWithheldToken
 #include "ConnectivityMonitorService.h"
 #include "EditMetaCacheService.h"
 #include "IssueTransitionsCacheService.h"
@@ -82,4 +83,57 @@ void AppController::RequestTrackerProbeNow() {
 const std::string& AppController::GetLastTicketSyncWarning() const {
     static const std::string kEmpty;
     return connectivity_ ? connectivity_->LastTicketSyncWarning() : kEmpty;
+}
+
+OfflineReplayStart AppController::ReplayOfflineQueuesNow(bool dryRun) {
+    OfflineReplayStart start;
+    const auto refuse = [&start](const char* reason, const char* message) {
+        start.Reason = reason;
+        start.Message = message;
+        return start;
+    };
+    const std::shared_ptr<LocalCacheManager> cache = std::atomic_load(&Cache);
+    if (!cache) {
+        return refuse("cache-unavailable", "The local database is not open.");
+    }
+    // One latch: the rows counted are the ones a pass started now would send (#2871).
+    const LatchedBackend latched = focusedContext().LatchBackend();
+    int held = 0;
+    const auto count = [&latched, &held](const std::string& rowKey, bool replayable, int& mine) {
+        ++(rowKey == latched.CacheKey && replayable ? mine : held);
+    };
+    for (const PendingCreate& row : cache->LoadPendingCreates()) {
+        count(row.BackendKey, true, start.Creates);
+    }
+    for (const PendingFieldEditRecord& row : cache->LoadPendingFieldEdits()) {
+        count(row.BackendKey, !row.HasMergeConflict, start.FieldEdits);
+    }
+    for (const PendingActionRecord& row : cache->LoadPendingActions()) {
+        count(row.BackendKey, row.State != PendingActionState::kNeedsReview, start.Actions);
+    }
+    if (!latched.Backend || latched.CacheKey.empty()) {
+        return refuse("no-tracker", "No tracker is connected.");
+    }
+    const TrackerConfig cfg = ConfigManager::Load();
+    if (cfg.ReadOnlyMode) {
+        return refuse("read-only", "Read-only mode is enabled in Preferences.");
+    }
+    if (smatchet::cache_keys::WaitsForWithheldToken(cfg, latched.CacheKey)) {
+        return refuse("token-withheld", "The tracker site changed: enter its token in Preferences first.");
+    }
+    if (start.Creates + start.FieldEdits + start.Actions == 0) {
+        return held == 0 ? refuse("nothing-queued", "Nothing is queued.")
+                         : refuse("held-rows", "The queued changes belong to another tracker or wait for your review "
+                                               "in the Offline Queue panel.");
+    }
+    if (!HasFrameLoop()) {
+        // The replay runs on the frame ticks, and a one-shot process ends before a pass could.
+        return refuse("no-frame-loop", "A one-shot command cannot send queued changes. Start Smatchet: it sends them "
+                                       "on its own, or run this command while it is running.");
+    }
+    start.Started = true;
+    if (!dryRun) {
+        PostCompletionToMainThread([this]() { RetryOfflineQueuesNow(); }); // the replay timers belong to that thread
+    }
+    return start;
 }

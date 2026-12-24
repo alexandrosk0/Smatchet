@@ -98,7 +98,8 @@ class ISyncCache {
     virtual std::vector<DeadPendingCreate> LoadDeadPendingCreates() = 0;
     virtual std::size_t GetDeadPendingCreateCount() = 0;
     virtual bool RestoreDeadPendingCreate(std::int64_t originalPendingId) = 0;
-    virtual void DeleteDeadPendingCreate(std::int64_t deadId) = 0;
+    /// Delete these failed creates in one transaction: all of them, or (on a throw) none. An unknown id is skipped.
+    virtual void DeleteDeadPendingCreates(const std::vector<std::int64_t>& deadIds) = 0;
 
     // --- Pending field edits ---
     // NOTE (ADR-0020): the default arguments below are part of the contract and MUST stay
@@ -118,7 +119,8 @@ class ISyncCache {
                                          const std::string& terminalError) = 0;
     virtual std::vector<DeadPendingFieldEdit> LoadDeadPendingFieldEdits() = 0;
     virtual bool RestoreDeadPendingFieldEdit(std::int64_t originalPendingId) = 0;
-    virtual void DeleteDeadPendingFieldEdit(std::int64_t deadId) = 0;
+    /// Like DeleteDeadPendingCreates.
+    virtual void DeleteDeadPendingFieldEdits(const std::vector<std::int64_t>& deadIds) = 0;
 
     // --- cache_meta flags (idempotent, set-once) ---
     virtual bool HasCacheMetaFlag(const std::string& key) = 0;

@@ -275,7 +275,7 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     bool RestoreDeadPendingFieldEdit(std::int64_t originalPendingId) override;
 
     /** Permanently remove a dead-letter row (user discard). */
-    void DeleteDeadPendingCreate(std::int64_t deadId) override;
+    void DeleteDeadPendingCreates(const std::vector<std::int64_t>& deadIds) override;
 
     std::int64_t EnqueuePendingFieldEdit(const std::string& backendKey, const std::string& issueKey,
                                          const std::string& fieldId, const std::string& fieldsPayloadJson,
@@ -292,7 +292,7 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     void ArchivePendingFieldEdit(std::int64_t id, const std::string& terminalReason,
                                  const std::string& terminalError) override;
     std::vector<DeadPendingFieldEdit> LoadDeadPendingFieldEdits() override;
-    void DeleteDeadPendingFieldEdit(std::int64_t deadId) override;
+    void DeleteDeadPendingFieldEdits(const std::vector<std::int64_t>& deadIds) override;
 
     // ILookupCache (LocalCacheManager_Lookup.cpp): offline read-side lookups, worker threads only.
     bool UpsertLookup(const std::string& backendKey, const std::string& kind, const std::string& cacheKey,

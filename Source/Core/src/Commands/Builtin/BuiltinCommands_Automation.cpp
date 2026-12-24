@@ -93,6 +93,7 @@ void RegisterAutomationRunScriptCommand(CommandRegistry& reg, IAppAutomation& ap
                             "= the job refuses to run (Issue #824: no silent mass-modify, no silent no-op).";
             p.Required = false;
             p.Type = ParamType::Json;
+            p.JsonArray = true;
             return p;
         }(),
         [] {
