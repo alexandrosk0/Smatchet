@@ -56,6 +56,10 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
   SCCACHE_DIR: ${{ github.workspace }}\.sccache
 
+# Least privilege: the token every job gets unless the job asks for more below.
+permissions:
+  contents: read
+
 jobs:
   windows-coverage:
     name: Coverage (windows-2022 + OpenCppCoverage)

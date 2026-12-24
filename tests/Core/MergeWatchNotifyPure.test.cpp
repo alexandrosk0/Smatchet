@@ -110,3 +110,40 @@ TEST_CASE("sanitization — control chars neutralised, whitespace kept, 500-byte
         CHECK(plan.Message == atCap);
     }
 }
+
+TEST_CASE("the endpoint listens only when the user opts in") {
+    using MergeWatchNotifyPure::IsMergeWatchNotifyOptedIn;
+    CHECK_FALSE(IsMergeWatchNotifyOptedIn("")); // unset: a normal install opens no port
+    CHECK_FALSE(IsMergeWatchNotifyOptedIn("0"));
+    CHECK_FALSE(IsMergeWatchNotifyOptedIn("false"));
+    CHECK_FALSE(IsMergeWatchNotifyOptedIn("off"));
+    CHECK_FALSE(IsMergeWatchNotifyOptedIn("2"));
+    CHECK_FALSE(IsMergeWatchNotifyOptedIn("enable"));
+    CHECK(IsMergeWatchNotifyOptedIn("1"));
+    CHECK(IsMergeWatchNotifyOptedIn("true"));
+    CHECK(IsMergeWatchNotifyOptedIn("YES"));
+    CHECK(IsMergeWatchNotifyOptedIn(" On\r\n"));
+}
+
+TEST_CASE("only a local tool's request is admitted: no Origin, loopback Host" * doctest::test_suite("[high-risk]")) {
+    using MergeWatchNotifyPure::IsLocalToolRequest;
+    CHECK(IsLocalToolRequest("127.0.0.1:7679", ""));
+    CHECK(IsLocalToolRequest("127.0.0.1", ""));
+    CHECK(IsLocalToolRequest("LocalHost:7679", ""));
+    CHECK(IsLocalToolRequest("[::1]:7679", ""));
+
+    // A web page open in the browser: every cross-origin POST carries an Origin.
+    CHECK_FALSE(IsLocalToolRequest("127.0.0.1:7679", "https://evil.example"));
+    CHECK_FALSE(IsLocalToolRequest("127.0.0.1:7679", "null"));
+    CHECK_FALSE(IsLocalToolRequest("127.0.0.1:7679", "http://127.0.0.1:7679"));
+    // DNS rebinding: the page's own hostname now resolves to loopback and arrives in Host.
+    CHECK_FALSE(IsLocalToolRequest("evil.example:7679", ""));
+    CHECK_FALSE(IsLocalToolRequest("127.0.0.1.evil.example:7679", ""));
+    CHECK_FALSE(IsLocalToolRequest("localhost.evil.example", ""));
+    CHECK_FALSE(IsLocalToolRequest("127.0.0.1:7679.evil.example", ""));
+    CHECK_FALSE(IsLocalToolRequest("127.0.0.1:", ""));
+    CHECK_FALSE(IsLocalToolRequest("127.0.0.1:76a9", ""));
+    CHECK_FALSE(IsLocalToolRequest("127.0.0.2", ""));
+    CHECK_FALSE(IsLocalToolRequest("", ""));
+    CHECK(MergeWatchNotifyPure::kMaxNotifyBodyBytes == 16u * 1024u);
+}

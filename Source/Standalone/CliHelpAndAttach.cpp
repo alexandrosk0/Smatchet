@@ -152,7 +152,7 @@ void PrintCliHelp(std::FILE* out, const std::string& mcpHost, int mcpPort) {
                  "  --mcp-host=<host>       Override MCP host (env SMATCHET_MCP_HOST / 127.0.0.1).\n"
                  "  --mcp-port=<int>        Override MCP port (env SMATCHET_MCP_PORT / instance.json / %d).\n"
                  "\n"
-                 "Exit codes: 0=ok 2=unknown-command 3=validation 4=handler 5=confirm-required\n"
+                 "Exit codes: 0=ok 2=unknown-command 3=validation 4=handler 5=confirm-required/forbidden\n"
                  "            6=not-connected 7=transport 8=timeout 9=dry-run-unsupported\n"
                  "\n"
                  "Notes:\n"

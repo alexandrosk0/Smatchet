@@ -7,17 +7,35 @@
 version: 2
 updates:
   - package-ecosystem: "github-actions"
-    # "/" scans .github/workflows/*.yml plus any action.yml in the repo (the cr-finding-gate
-    # composite under .github/actions/). Dependabot resolves the comment tag, not the bare SHA.
-    directory: "/"
+    # "/" scans .github/workflows/*.yml and a root action.yml only; the composite actions under
+    # .github/actions/ are named separately so their pinned `uses:` lines are bumped too.
+    # Dependabot resolves the comment tag, not the bare SHA.
+    directories:
+      - "/"
+      - "/.github/actions/*"
     schedule:
       interval: "weekly"
       day: "monday"
+    # Supply chain: a release is only proposed once it has been public for a week, so a hijacked or
+    # broken release has time to be noticed and withdrawn upstream before it reaches this repository.
+    # (Security updates are not delayed by a cooldown.)
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: "ci"
     open-pull-requests-limit: 5
     # One consolidated PR per run instead of up to 11 — less review churn for a solo maintainer.
+    # Two groups, because the auto-merge job holds any PR that bumps an action not published by
+    # GitHub (dependabot-auto-merge.yml): one group for all would let a single third-party bump
+    # hold every official one with it.
     groups:
-      github-actions:
+      github-published:
+        patterns:
+          - "actions/*"
+          - "github/*"
+      third-party:
         patterns:
           - "*"
+        exclude-patterns:
+          - "actions/*"
+          - "github/*"

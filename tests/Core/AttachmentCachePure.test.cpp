@@ -64,6 +64,33 @@ TEST_SUITE("AttachmentCachePure") {
         CHECK(SanitizeFileName(" . ") == "attachment");
     }
 
+    TEST_CASE("text-direction controls are dropped, so a name is stored in the order it reads") {
+        // U+202E (right-to-left override): a file manager would show `invoice<RLO>fdp.exe` as
+        // `invoiceexe.pdf`. Without the control the real extension is plain to see.
+        CHECK(SanitizeFileName("invoice\xE2\x80\xAE"
+                               "fdp.exe") == "invoicefdp.exe");
+        // Every control in the three ranges: U+200E/F, U+202A..E, U+2066..9.
+        CHECK(SanitizeFileName("a\xE2\x80\x8E\xE2\x80\x8F"
+                               "b\xE2\x80\xAA\xE2\x80\xAB\xE2\x80\xAC\xE2\x80\xAD"
+                               "c\xE2\x81\xA6\xE2\x81\xA7\xE2\x81\xA8\xE2\x81\xA9"
+                               "d.txt") == "abcd.txt");
+        // Neighbours stay: U+202F (narrow no-break space, in macOS screenshot names), U+2065, U+206A.
+        CHECK(SanitizeFileName("9.41\xE2\x80\xAF"
+                               "AM.png") == "9.41\xE2\x80\xAF"
+                                            "AM.png");
+        CHECK(SanitizeFileName("a\xE2\x81\xA5"
+                               "b\xE2\x81\xAA"
+                               "c") == "a\xE2\x81\xA5"
+                                       "b\xE2\x81\xAA"
+                                       "c");
+        // Ordinary multi-byte text is untouched, and a truncated sequence at the end is not misread.
+        CHECK(SanitizeFileName("r\xC3\xA9sum\xC3\xA9.pdf") == "r\xC3\xA9sum\xC3\xA9.pdf");
+        CHECK(SanitizeFileName("a\xE2\x80") == "a\xE2\x80");
+        // Still idempotent.
+        const std::string once = SanitizeFileName("x\xE2\x80\xAE\xE2\x80\xAEy.png");
+        CHECK(SanitizeFileName(once) == once);
+    }
+
     TEST_CASE("Windows device names get a prefix, lookalikes do not") {
         CHECK(SanitizeFileName("CON") == "_CON");
         CHECK(SanitizeFileName("con.txt") == "_con.txt");

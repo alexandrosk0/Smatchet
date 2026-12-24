@@ -16,6 +16,7 @@
 #include <nlohmann/json.hpp>
 #include "Json/LuaJsonConvert.h" // JsonToLua / LuaToJson — shared inline leaf
 #include "Lua/LuaHookGuard.h"
+#include "Lua/LuaSandboxEnv.h"
 #include <cmath>
 #include <stdexcept>
 #include <string>
@@ -121,7 +122,10 @@ bool LuaTruthy(const sol::object& o);
 std::string AsciiLowerCopy(std::string s);
 std::string TruncateForTrace(const std::string& s, std::size_t maxLen = 480);
 // JsonToLua / LuaToJson now live in Json/LuaJsonConvert.h (included above).
-sol::environment CreateSandboxEnvironment(sol::state& lua);
+// The sandbox environment and the source-text-only load mode live in Lua/LuaSandboxEnv.h (header-only,
+// ImGui-free, tested by tests/Lua/LuaSandbox.test.cpp); re-exported for the binding TUs.
+using smatchet::lua::CreateSandboxEnvironment;
+using smatchet::lua::kLuaSourceTextOnly;
 
 // smatchet_lua_init_detail — Lua binding glue entry points and the host resolver.
 // The god-file-split moved these definitions out of AppController_LuaBindings.cpp into
