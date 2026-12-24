@@ -37,7 +37,9 @@
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
+#include <algorithm>
 #include <string>
+#include <vector>
 
 // g_ui — the shared UI-thread state bag; the assistant panel reads/writes assistantHistory here.
 extern UiDrawSession g_ui;
@@ -801,6 +803,77 @@ void RegisterEscIdleNoCaretNoOp(ImGuiTestEngine* engine) {
     };
 }
 
+// ---- A paste longer than the message box holds (GitHub Issues #3187, #3226).
+
+std::size_t PasteWarningCount() {
+    const std::vector<ToastHistoryEntry>& all = SmatchetToastManager::Instance().History();
+    return static_cast<std::size_t>(
+        std::count_if(all.begin(), all.end(), [](const ToastHistoryEntry& e) { return e.Title == "Paste truncated"; }));
+}
+
+void RegisterOverlongPasteWarnsOnce(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "OverlongPaste_WarnsOnceAndShowsWhatIsKept");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        MessageBoxCaseState saved;
+        const bool ready = StartMessageBoxCase(ctx, saved);
+        IM_CHECK_NO_RET(ready);
+        if (ready) {
+            // The box holds 8191 bytes: after one leading 'a' that cut ends a two-byte character, after two
+            // it falls inside one.
+            std::string pasted = "a";
+            while (pasted.size() < 9000) {
+                pasted += "\xC3\xA9";
+            }
+            const std::string want = pasted.substr(0, 8191);
+            const std::string shifted = "aa" + pasted.substr(1);
+            const std::string wantShifted = shifted.substr(0, 8190);
+
+            SmatchetToastManager::Instance().DismissAllLive();
+            SmatchetToastManager::Instance().ClearHistory();
+            ctx->ItemInput(kAiInputRef);
+            ImGui::SetClipboardText(shifted.c_str());
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_V);
+            ctx->Yield(60);
+            IM_CHECK_EQ_NO_RET(PasteWarningCount(), static_cast<std::size_t>(1));
+            IM_CHECK_NO_RET(g_ui.assistantInputBuf == wantShifted); // no half character at the cut
+            const ImGuiID inputId = ctx->ItemInfo(kAiInputRef).ID;
+            const ImGuiInputTextState* state = ImGui::GetInputTextState(inputId);
+            IM_CHECK_NO_RET(state != nullptr && GImGui->ActiveId == inputId);
+            if (state != nullptr) {
+                IM_CHECK_NO_RET(std::string(state->TextA.Data) == g_ui.assistantInputBuf);
+            }
+
+            // Typing above a paste that fills the box keeps the caret there and does not warn per key.
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Home);
+            ctx->KeyChars("Explain: ");
+            ctx->Yield(10);
+            IM_CHECK_NO_RET(g_ui.assistantInputBuf.compare(0, 11, "Explain: aa") == 0);
+            IM_CHECK_EQ_NO_RET(PasteWarningCount(), static_cast<std::size_t>(1));
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_End);
+
+            // Room made at the end takes typed text again: the box and what is sent stay the same.
+            ctx->KeyPress(ImGuiKey_Backspace);
+            ctx->KeyChars("?");
+            ctx->Yield(3);
+            IM_CHECK_NO_RET(!g_ui.assistantInputBuf.empty() && g_ui.assistantInputBuf.back() == '?');
+
+            // The same with a cut that falls between characters: nothing extra is dropped.
+            IM_CHECK_NO_RET(ClearMessageBox(ctx));
+            ImGui::SetClipboardText(pasted.c_str());
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_V);
+            ctx->Yield(5);
+            IM_CHECK_NO_RET(g_ui.assistantInputBuf == want);
+            ImGui::SetClipboardText("");
+        }
+        SmatchetToastManager::Instance().DismissAllLive();
+        FinishMessageBoxCase(ctx, saved, ready);
+    };
+}
+
 #endif // SMATCHET_WITH_AI
 
 } // namespace
@@ -820,6 +893,7 @@ extern "C" void SmatchetRegisterAiChatPanelTests(ImGuiTestEngine* engine) {
     RegisterEscIdleHandsKeyboardBack(engine);
     RegisterEscWhileReplyingStopsItKeepsCaret(engine);
     RegisterEscIdleNoCaretNoOp(engine);
+    RegisterOverlongPasteWarnsOnce(engine);
 #endif
 }
 

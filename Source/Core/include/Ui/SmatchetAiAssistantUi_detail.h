@@ -69,6 +69,20 @@ inline std::size_t AiTruncatedPasteDroppedBytes(int requestedTextLen, int bufCap
     return static_cast<std::size_t>(requestedTextLen - usable);
 }
 
+/// How many bytes of `text` (`len` bytes) to keep so that at most `maxBytes` remain and no UTF-8 character
+/// is cut in half: a cut that lands inside a character moves back to that character's first byte. Text that
+/// already fits is kept whole.
+inline std::size_t AiUtf8KeepBytes(const char* text, std::size_t len, std::size_t maxBytes) {
+    if (text == nullptr || len <= maxBytes) {
+        return text == nullptr ? 0 : len;
+    }
+    std::size_t cut = maxBytes;
+    while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0u) == 0x80u) {
+        --cut;
+    }
+    return cut;
+}
+
 /// Maps the persisted `cfg.AiProviderKind` int onto the AiProvider enum,
 /// clamping any out-of-range value to OpenAi (same policy as
 /// AiPrefsValidator::ClampProvider).

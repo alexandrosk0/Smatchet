@@ -57,6 +57,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -90,6 +91,8 @@ bool s_inputCharBufSeeded = false;
 // by DrawInputAndButtons after the InputText call to raise the user-facing
 // truncation toast. Single-threaded UI-thread access — no atomic needed.
 std::size_t s_inputTruncatedDroppedBytes = 0;
+// The user was told that the box is full; typing on in a full box is not worth another toast per key.
+bool s_inputFullAnnounced = false;
 
 // Frame on which the user last asked for the panel (shortcut, Windows menu, side-bar reveal); -1 when
 // there is no request. The caret goes into the message box once from it. A panel that is merely
@@ -108,23 +111,39 @@ int s_panelOwnedKeyboardFrame = -1;
 // Esc presses that stopped a reply (read by the UI tests).
 int s_escStopCount = 0;
 
-// CallbackResize handler for the chat input. ImGui invokes this when a paste (or
-// the dictation splice-reload) would grow the text past the buffer capacity. The
-// stdlib pattern would resize a std::string here, but we keep a hard fixed cap
-// on purpose (the buffer is process-static and dictation-spliced). So instead of
-// growing we measure the would-be overflow via the pure
-// AiTruncatedPasteDroppedBytes helper, stash it for the draw code to toast, and
-// leave Buf and BufTextLen untouched — ImGui then clamps the insert to the
-// existing capacity exactly as it did before this callback existed
-// (behaviour-preserving for the non-overflow path).
+// The text ImGui is about to copy into the message box's buffer, or nullptr. A resize callback gets the
+// destination buffer, not the new text: that is in the edit state while the box has the caret, and in the
+// deactivated copy on the frame after it lost it.
+const char* TextBeingApplied(const ImGuiInputTextCallbackData& data) {
+    const ImGuiInputTextState* live = ImGui::GetInputTextState(data.ID);
+    if (live != nullptr && live->TextLen == data.BufTextLen && live->TextA.Size > data.BufTextLen) {
+        return live->TextA.Data;
+    }
+    const ImVector<char>& deactivated = ImGui::GetCurrentContext()->InputTextDeactivatedState.TextA;
+    return deactivated.Size == data.BufTextLen + 1 ? deactivated.Data : nullptr;
+}
+
+// CallbackResize handler for the chat input. ImGui calls it on every frame it copies its edit text into
+// s_inputCharBuf. That buffer has a fixed size on purpose (it is process-static and dictation-spliced), so
+// text past the cap is cut here, on a whole character, and the dropped byte count is stashed for the draw
+// code to toast. CallbackResize turns off ImGui's own insert-time cap, so after a cut the edit state still
+// holds the full text: it is told to reload from the buffer, else the box would show text that is never
+// sent and the same cut would be reported again on every frame.
 int InputBufferResizeCallback(ImGuiInputTextCallbackData* data) {
     if (data != nullptr && data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
-        // data->BufSize is the requested new capacity (capacity+1); BufTextLen is
-        // the desired text length in bytes (excludes the NUL). Both already exceed
-        // our fixed cap here, hence the callback firing.
-        const std::size_t dropped = smatchet::ai::AiTruncatedPasteDroppedBytes(data->BufTextLen, kInputBufCap);
-        if (dropped > 0) {
-            s_inputTruncatedDroppedBytes = dropped;
+        if (smatchet::ai::AiTruncatedPasteDroppedBytes(data->BufTextLen, kInputBufCap) > 0) {
+            const std::size_t wanted = static_cast<std::size_t>(data->BufTextLen);
+            const std::size_t room = static_cast<std::size_t>(kInputBufCap) - 1;
+            const char* const text = TextBeingApplied(*data);
+            const std::size_t keep = text != nullptr ? smatchet::ai::AiUtf8KeepBytes(text, wanted, room) : room;
+            s_inputTruncatedDroppedBytes = wanted - keep;
+            data->BufTextLen = static_cast<int>(keep); // ImGui copies this many bytes of its text into Buf
+            if (ImGuiInputTextState* live = ImGui::GetInputTextState(data->ID)) {
+                // The caret stays where it is, so text can still be typed above a paste that fills the box.
+                live->WantReloadUserBuf = true;
+                live->ReloadSelectionStart = live->ReloadSelectionEnd =
+                    (std::min)(live->GetCursorPos(), static_cast<int>(keep));
+            }
         }
         // #1699 — clamp the reported capacity back to our real fixed cap. We do NOT
         // resize Buf (it is the process-static s_inputCharBuf). Passing CallbackResize
@@ -135,8 +154,7 @@ int InputBufferResizeCallback(ImGuiInputTextCallbackData* data) {
         // capacity minus one, and ImStrncpy's that many bytes into Buf. If we left
         // BufSize enlarged (needed+1), that copy would write the full over-cap paste
         // into the fixed 8 KiB buffer — a static-buffer overflow. Resetting it to the
-        // real cap makes the applied length clamp to kInputBufCap-1 and the copy fit
-        // exactly; Buf and BufTextLen stay untouched.
+        // real cap makes the applied length clamp to kInputBufCap-1 and the copy fit.
         data->BufSize = kInputBufCap;
     }
     // Return 0: we did NOT resize Buf. ImGui copies at most kInputBufCap bytes.
@@ -1012,7 +1030,8 @@ void RestoreAssistantDraftOnce(UiDrawSession& d) {
     }
     smatchet::drafts::DraftEntry draft;
     if (smatchet::drafts::Get(kAssistantDraftSurface, std::string(), draft) && !draft.Text.empty()) {
-        d.assistantInputBuf = draft.Text.substr(0, static_cast<std::size_t>(kInputBufCap) - 1);
+        d.assistantInputBuf = draft.Text.substr(
+            0, smatchet::ai::AiUtf8KeepBytes(draft.Text.data(), draft.Text.size(), std::size_t{kInputBufCap - 1}));
     }
 }
 
@@ -1043,7 +1062,8 @@ void SeedInputBufferFromModel(UiDrawSession& d) {
                                                                           d.assistantInputBuf.size(), bytesDiffer);
     if (willSeed) {
         s_inputCharBufSeeded = true;
-        const size_t copy = (std::min)(d.assistantInputBuf.size(), s_inputCharBuf.size() - 1);
+        const size_t copy = smatchet::ai::AiUtf8KeepBytes(d.assistantInputBuf.data(), d.assistantInputBuf.size(),
+                                                          s_inputCharBuf.size() - 1);
         std::memcpy(s_inputCharBuf.data(), d.assistantInputBuf.data(), copy);
         s_inputCharBuf[copy] = '\0';
     }
@@ -1354,7 +1374,12 @@ bool DrawInputAndButtons(AppController& app, UiDrawSession& d, const ViewDefinit
     // Naming the dropped length restores visibility (UX Pillar) — the input has a
     // hard 8 KB cap and the over-cap suffix is gone. Rounded to whole KB for the
     // message; the title is a plain translated string.
-    if (s_inputTruncatedDroppedBytes > 0) {
+    constexpr std::size_t kMaxTypedBytes = 32; // what fast typing or an input method can add in one slow frame
+    if (d.assistantInputBuf.size() + 4 < static_cast<std::size_t>(kInputBufCap)) {
+        s_inputFullAnnounced = false;
+    }
+    if (s_inputTruncatedDroppedBytes > (s_inputFullAnnounced ? kMaxTypedBytes : 0u)) {
+        s_inputFullAnnounced = true;
         const int droppedKb = static_cast<int>((s_inputTruncatedDroppedBytes + 1023u) / 1024u); // round up, min 1 KB
         const int limitKb = kInputBufCap / 1024;
         SmatchetToastManager::Instance().Push(SmatchetLocalization::T("ai.paste_truncated.title", "Paste truncated"),
@@ -1364,8 +1389,8 @@ bool DrawInputAndButtons(AppController& app, UiDrawSession& d, const ViewDefinit
                                               ToastType::Warning, 5000);
         LOG_WARN("AiAssistantUi: paste truncated — %zu bytes dropped (input cap %d bytes).",
                  s_inputTruncatedDroppedBytes, kInputBufCap);
-        s_inputTruncatedDroppedBytes = 0;
     }
+    s_inputTruncatedDroppedBytes = 0;
 
     // Defense-in-depth recovery: if a prior turn left `assistantInFlight = true`
     // but the controller has since gone away (mid-shutdown, controller torn
