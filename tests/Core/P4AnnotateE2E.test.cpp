@@ -13,10 +13,14 @@
 
 #include <ghc/filesystem.hpp>
 
+#include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -51,6 +55,7 @@ TEST_CASE("P4AnnotateFile: happy path returns one P4AnnotatedLine per source lin
     CHECK(rows[1].User == "bob");
     CHECK(rows[2].Changelist == "12347");
     CHECK(rows[2].User == "carol");
+    CHECK(rows[2].Code == "  return 0;"); // indentation kept (#3156)
     CHECK(runner.CallCount() == 1);
 }
 
@@ -182,3 +187,130 @@ TEST_CASE("CheckP4Executable: a program named p4 that hangs is stopped by the pr
     ghc::filesystem::remove_all(dir, ec);
 }
 #endif
+
+namespace {
+
+std::string HelperPath(const char* name) {
+    std::string path = std::string(SMATCHET_TEST_HELPER_DIR) + "/" + name;
+#if defined(_WIN32)
+    path += ".exe";
+#endif
+    return path;
+}
+
+/// Sets an environment variable of this process for one scope and puts the old state back.
+class ScopedEnv {
+  public:
+    ScopedEnv(const char* name, const char* value) : name_(name) {
+        const char* const old = std::getenv(name);
+        had_ = old != nullptr;
+        old_ = had_ ? old : "";
+        Set(value);
+    }
+    ~ScopedEnv() { Set(had_ ? old_.c_str() : nullptr); }
+    ScopedEnv(const ScopedEnv&) = delete;
+    ScopedEnv& operator=(const ScopedEnv&) = delete;
+
+  private:
+    void Set(const char* value) {
+#if defined(_WIN32)
+        _putenv_s(name_.c_str(), value != nullptr ? value : "");
+#else
+        if (value != nullptr) {
+            ::setenv(name_.c_str(), value, 1);
+        } else {
+            ::unsetenv(name_.c_str());
+        }
+#endif
+    }
+    std::string name_;
+    std::string old_;
+    bool had_ = false;
+};
+
+/// What the p4 child sees as `name`; "<unset>" when it does not see it.
+std::string SeenByP4(const char* name) {
+    AnnotateAnalysisConfig cfg;
+    cfg.P4Executable = HelperPath("subproc_helper_env");
+    int code = -1;
+    std::string out;
+    std::string err;
+    REQUIRE(P4RunCommand(cfg, {name}, code, out, err));
+    return code == 0 ? out : "<unset>";
+}
+
+} // namespace
+
+TEST_CASE("P4RunCommand: p4 gets its own login variables, and no other secret (#3155)") {
+    const ScopedEnv passwd("P4PASSWD", "ticket-1");
+    const ScopedEnv agent("SSH_AUTH_SOCK", "/run/agent");
+    const ScopedEnv port("P4PORT", "ssl:host:1666");
+    const ScopedEnv token("GH_TOKEN", "gh-secret");
+    const ScopedEnv apiKey("SMATCHET_TEST_API_KEY", "api-secret");
+    CHECK(SeenByP4("P4PASSWD") == "ticket-1");
+    CHECK(SeenByP4("SSH_AUTH_SOCK") == "/run/agent");
+    CHECK(SeenByP4("P4PORT") == "ssl:host:1666");
+    CHECK(SeenByP4("GH_TOKEN") == "<unset>");
+    CHECK(SeenByP4("SMATCHET_TEST_API_KEY") == "<unset>");
+}
+
+TEST_CASE("P4RunCommand: a cancelled call never starts p4 (#3279)") {
+    int runs = 0;
+    AnnotateAnalysisConfig cfg;
+    cfg.P4RunOverride = [&runs](const std::vector<std::string>&, int& code, std::string&, std::string&) {
+        ++runs;
+        code = 0;
+        return true;
+    };
+    const P4CancelFlag cancel = std::make_shared<std::atomic<bool>>(true);
+    int code = 0;
+    std::string out;
+    std::string err;
+    CHECK_FALSE(P4RunCommand(cfg, {"users"}, code, out, err, 0, cancel));
+    CHECK(P4UserForEmail(cfg, "a@example.com", cancel).empty());
+    CHECK_FALSE(P4ChangesForUser(cfg, "a", 5, cancel).has_value());
+    CHECK(runs == 0);
+    cancel->store(false);
+    CHECK(P4RunCommand(cfg, {"users"}, code, out, err, 0, cancel));
+    CHECK(runs == 1);
+}
+
+TEST_CASE("P4RunCommand: cancelling stops a p4 that is running (#3279)") {
+    AnnotateAnalysisConfig cfg;
+    cfg.P4Executable = HelperPath("subproc_helper_sleep");
+    const P4CancelFlag cancel = std::make_shared<std::atomic<bool>>(false);
+    std::thread canceller([cancel]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        cancel->store(true);
+    });
+    int code = 0;
+    std::string out;
+    std::string err;
+    const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    CHECK_FALSE(P4RunCommand(cfg, {"30000"}, code, out, err, 0, cancel));
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(10));
+    canceller.join();
+}
+
+TEST_CASE("P4AnnotateLine: the snippet of an indented line has no indentation (#3156)") {
+    smatchet_tests::FakeP4Runner runner;
+    const AnnotateAnalysisConfig cfg = MakeCfgFromFixture(runner, "annotate_happy.json");
+    CHECK(P4AnnotateLine(cfg, "//depot/foo.cpp", 3, "").LineSnippet == "return 0;");
+}
+
+TEST_CASE("P4ChangelistDescribeCache: a cancelled describe is not remembered as an answer") {
+    int runs = 0;
+    AnnotateAnalysisConfig cfg;
+    cfg.P4RunOverride = [&runs](const std::vector<std::string>&, int& code, std::string& out, std::string&) {
+        ++runs;
+        code = 0;
+        out = "Change 7 by alice@ws on 2026/04/09\n\n\tFix\n";
+        return true;
+    };
+    P4ChangelistDescribeCache cache;
+    const P4CancelFlag cancel = std::make_shared<std::atomic<bool>>(true);
+    CHECK_FALSE(cache.GetOrFetch(cfg, "7", cancel).Loaded);
+    CHECK(runs == 0);
+    CHECK(cache.GetOrFetch(cfg, "7").Author == "alice");
+    CHECK(runs == 1);
+}

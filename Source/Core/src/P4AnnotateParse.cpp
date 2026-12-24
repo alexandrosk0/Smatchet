@@ -23,6 +23,22 @@ std::vector<std::string> SplitLines(const std::string& s) {
     return lines;
 }
 
+std::vector<std::string> SplitAnnotateLines(const std::string& s) {
+    std::vector<std::string> lines;
+    size_t begin = 0;
+    while (begin < s.size()) {
+        const size_t newline = s.find('\n', begin);
+        size_t end = newline == std::string::npos ? s.size() : newline;
+        const size_t next = newline == std::string::npos ? s.size() : newline + 1;
+        while (end > begin && s[end - 1] == '\r') {
+            --end;
+        }
+        lines.push_back(s.substr(begin, end - begin));
+        begin = next;
+    }
+    return lines;
+}
+
 void StripP4UserDomain(std::string& user) {
     const size_t at = user.find('@');
     if (at != std::string::npos) {
@@ -36,11 +52,12 @@ bool ParseAnnotateTextLine(const std::string& line, std::string& outCl, std::str
     outUser.clear();
     outAnnotDate.clear();
     outCode = line;
-    static const std::regex reUserColonCode(R"(^\s*(\d+)\s+(\S+)\s*:\s*(.*)$)");
+    // One separator character belongs to p4; everything after it is the source line, indentation included.
+    static const std::regex reUserColonCode(R"(^\s*(\d+)\s+(\S+)\s*:\s?(.*)$)");
     // Code may be empty (blank source line): "rev: user YYYY/MM/DD" with nothing after the date.
-    static const std::regex reRevUserDateCode(R"(^\s*(\d+)\s*:\s*(\S+)\s+(\S+)(?:\s+(.*))?$)");
-    static const std::regex reRevUserDateCodeNoColon(R"(^\s*(\d+)\s+(\S+)\s+(\S+)(?:\s+(.*))?$)");
-    static const std::regex revOnlyColonCode(R"(^\s*(\d+)\s*:\s*(.*)$)");
+    static const std::regex reRevUserDateCode(R"(^\s*(\d+)\s*:\s*(\S+)\s+(\S+)(?:\s(.*))?$)");
+    static const std::regex reRevUserDateCodeNoColon(R"(^\s*(\d+)\s+(\S+)\s+(\S+)(?:\s(.*))?$)");
+    static const std::regex revOnlyColonCode(R"(^\s*(\d+)\s*:\s?(.*)$)");
     std::smatch m;
     if (std::regex_match(line, m, reUserColonCode)) {
         outCl = m[1].str();

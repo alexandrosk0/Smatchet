@@ -26,14 +26,18 @@ constexpr size_t kP4LogMaxStdoutTrace = 8192;
 
 using P4AnnotateParse::ParseAnnotateTextLine;
 using P4AnnotateParse::ParseLatestChangeFromChangesOutput;
-using P4AnnotateParse::SplitLines;
+using P4AnnotateParse::SplitAnnotateLines;
 using P4AnnotateParse::StripP4UserDomain;
 
 bool P4RunCommand(const AnnotateAnalysisConfig& cfg, const std::vector<std::string>& args, int& outExitCode,
-                  std::string& outStdout, std::string& outStderr, int timeoutMs) {
+                  std::string& outStdout, std::string& outStderr, int timeoutMs, const P4CancelFlag& cancel) {
     outExitCode = -1;
     outStdout.clear();
     outStderr.clear();
+    if (cancel && cancel->load()) {
+        LOG_DEBUG("P4: not run, cancelled args=%s", JoinStrings(args, " ").c_str());
+        return false;
+    }
     // Runner-seam override (slice 3 of autonomous-debugging-no-creds). When a test
     // installs cfg.P4RunOverride, it short-circuits the real spawn path — the lambda
     // returns canned exit code + stdout + stderr from a fixture. Production behaviour
@@ -56,11 +60,13 @@ bool P4RunCommand(const AnnotateAnalysisConfig& cfg, const std::vector<std::stri
     opts.args = args;
     const smatchet::limits::LimitsConfig lim = smatchet::limits::Get();
     opts.timeoutMs = timeoutMs > 0 ? (std::min)(timeoutMs, lim.P4ProcessTimeoutMs) : lim.P4ProcessTimeoutMs;
-    // Don't hand p4 the parent's secret-bearing env vars (GH_TOKEN, API keys,
-    // tracker PATs, etc.) — p4 needs none of them (audit #15). P4PORT / P4USER
-    // / P4CLIENT / P4CONFIG, PATH, locale and HOME all survive the scrub, so the
-    // p4 client keeps resolving its connection and ticket exactly as before.
+    opts.cancelToken = cancel;
+    // Don't hand p4 the parent's secret-bearing env vars (GH_TOKEN, API keys, tracker PATs, etc.; audit #15).
+    // P4PORT / P4USER / P4CLIENT / P4CONFIG, PATH, locale and HOME have harmless names and survive the scrub. The
+    // two it would drop are p4's own way to log in: the password or ticket in P4PASSWD, and the key agent of a
+    // connection through ssh (P4PORT=rsh:ssh ...). They are kept for this child only (#3155).
     opts.scrubSensitiveEnv = true;
+    opts.keepSensitiveEnv = {"P4PASSWD", "SSH_AUTH_SOCK"};
     // Per-stream cap for both stdout and stderr (historical default 4 MB, now P4CaptureMaxMiB).
     const std::size_t captureBytesMax = smatchet::limits::MiB(lim.P4CaptureMaxMiB);
     opts.stdoutByteCap = captureBytesMax;
@@ -71,6 +77,10 @@ bool P4RunCommand(const AnnotateAnalysisConfig& cfg, const std::vector<std::stri
         return false;
     }
     SubprocessCapture::CaptureResult cap = std::move(capResult.value());
+    if (cap.cancelled) {
+        LOG_INFO("P4: cancelled after %lld ms", static_cast<long long>(cap.durationMs));
+        return false;
+    }
     outExitCode = cap.exitCode;
     outStdout = std::move(cap.stdoutText);
     outStderr = std::move(cap.stderrText);
@@ -146,7 +156,7 @@ P4ExecutableCheck CheckP4Executable(const AnnotateAnalysisConfig& cfg, const std
 }
 
 P4LineAnnotate P4AnnotateLine(const AnnotateAnalysisConfig& cfg, const std::string& depotOrPath, int oneBasedLine,
-                              const std::string& atChangelist) {
+                              const std::string& atChangelist, const P4CancelFlag& cancel) {
     P4LineAnnotate result;
     if (depotOrPath.empty() || oneBasedLine <= 0) {
         result.Error = "invalid path or line";
@@ -164,7 +174,7 @@ P4LineAnnotate P4AnnotateLine(const AnnotateAnalysisConfig& cfg, const std::stri
     int code = 0;
     std::string out;
     std::string err;
-    if (!P4RunCommand(cfg, args, code, out, err)) {
+    if (!P4RunCommand(cfg, args, code, out, err, 0, cancel)) {
         result.Error = "failed to run p4";
         LOG_WARN("P4AnnotateLine: failed to spawn p4 pathArg=%s line=%d", pathArg.c_str(), oneBasedLine);
         return result;
@@ -178,7 +188,7 @@ P4LineAnnotate P4AnnotateLine(const AnnotateAnalysisConfig& cfg, const std::stri
         int c2 = 0;
         std::string o2;
         std::string e2;
-        if (P4RunCommand(cfg, chArgs, c2, o2, e2) && c2 == 0) {
+        if (P4RunCommand(cfg, chArgs, c2, o2, e2, 0, cancel) && c2 == 0) {
             LOG_DEBUG("P4AnnotateLine: changes fallback success pathArg=%s", pathArg.c_str());
             return ParseLatestChangeFromChangesOutput(o2, e2);
         }
@@ -187,7 +197,7 @@ P4LineAnnotate P4AnnotateLine(const AnnotateAnalysisConfig& cfg, const std::stri
         return result;
     }
 
-    const std::vector<std::string> lines = SplitLines(out);
+    const std::vector<std::string> lines = SplitAnnotateLines(out);
     if (oneBasedLine <= 0 || static_cast<size_t>(oneBasedLine) > lines.size()) {
         result.Approximate = true;
         LOG_DEBUG("P4AnnotateLine: line out of annotate range (line=%zu annotateLines=%zu) pathArg=%s",
@@ -196,7 +206,7 @@ P4LineAnnotate P4AnnotateLine(const AnnotateAnalysisConfig& cfg, const std::stri
         int c2 = 0;
         std::string o2;
         std::string e2;
-        if (P4RunCommand(cfg, chArgs, c2, o2, e2) && c2 == 0) {
+        if (P4RunCommand(cfg, chArgs, c2, o2, e2, 0, cancel) && c2 == 0) {
             return ParseLatestChangeFromChangesOutput(o2, e2);
         }
         result.Error = "line out of range";
@@ -217,7 +227,7 @@ P4LineAnnotate P4AnnotateLine(const AnnotateAnalysisConfig& cfg, const std::stri
         int c2 = 0;
         std::string o2;
         std::string e2;
-        if (P4RunCommand(cfg, chArgs, c2, o2, e2) && c2 == 0) {
+        if (P4RunCommand(cfg, chArgs, c2, o2, e2, 0, cancel) && c2 == 0) {
             P4LineAnnotate fb = ParseLatestChangeFromChangesOutput(o2, e2);
             return fb;
         }
@@ -232,6 +242,7 @@ P4LineAnnotate P4AnnotateLine(const AnnotateAnalysisConfig& cfg, const std::stri
         result.Date = annDate;
     }
     constexpr size_t kMaxSnippet = 400;
+    codeLine = TrimCopy(codeLine); // one line on its own: its indentation says nothing
     if (codeLine.size() > kMaxSnippet) {
         result.LineSnippet = codeLine.substr(0, kMaxSnippet);
     } else {
@@ -242,7 +253,7 @@ P4LineAnnotate P4AnnotateLine(const AnnotateAnalysisConfig& cfg, const std::stri
 }
 
 Result<std::vector<P4AnnotatedLine>> P4AnnotateFile(const AnnotateAnalysisConfig& cfg, const std::string& depotOrPath,
-                                                    const std::string& atChangelist) {
+                                                    const std::string& atChangelist, const P4CancelFlag& cancel) {
     std::vector<P4AnnotatedLine> rows;
     if (depotOrPath.empty()) {
         LOG_WARN("P4AnnotateFile: empty depot path");
@@ -258,7 +269,7 @@ Result<std::vector<P4AnnotatedLine>> P4AnnotateFile(const AnnotateAnalysisConfig
     int code = 0;
     std::string out;
     std::string err;
-    if (!P4RunCommand(cfg, args, code, out, err)) {
+    if (!P4RunCommand(cfg, args, code, out, err, 0, cancel)) {
         LOG_WARN("P4AnnotateFile: failed to spawn p4 pathArg=%s", pathArg.c_str());
         return Result<std::vector<P4AnnotatedLine>>::Err("failed to run p4");
     }
@@ -269,7 +280,7 @@ Result<std::vector<P4AnnotatedLine>> P4AnnotateFile(const AnnotateAnalysisConfig
         return Result<std::vector<P4AnnotatedLine>>::Err(std::move(annotateError));
     }
 
-    const std::vector<std::string> lines = SplitLines(out);
+    const std::vector<std::string> lines = SplitAnnotateLines(out);
     LOG_DEBUG("P4AnnotateFile: parsed %zu lines pathArg=%s", lines.size(), pathArg.c_str());
     for (size_t i = 0; i < lines.size(); ++i) {
         P4AnnotatedLine row;
@@ -327,7 +338,7 @@ static bool SmatchetAddOneUtcCalendarDay(int y, int m, int d, int& oy, int& om, 
 }
 
 Result<std::string> P4FirstSubmittedChangelistOnCalendarDay(const AnnotateAnalysisConfig& cfg, int year, int month,
-                                                            int day) {
+                                                            int day, const P4CancelFlag& cancel) {
     using R = Result<std::string>;
     if (year < 1970 || year > 3000 || month < 1 || month > 12 || day < 1 || day > 31) {
         return R::Err("invalid calendar date");
@@ -348,7 +359,7 @@ Result<std::string> P4FirstSubmittedChangelistOnCalendarDay(const AnnotateAnalys
     int code = 0;
     std::string out;
     std::string err;
-    if (!P4RunCommand(cfg, args, code, out, err)) {
+    if (!P4RunCommand(cfg, args, code, out, err, 0, cancel)) {
         return R::Err("failed to run p4");
     }
     if (code != 0) {
@@ -365,7 +376,7 @@ Result<std::string> P4FirstSubmittedChangelistOnCalendarDay(const AnnotateAnalys
 }
 
 Result<std::vector<P4ChangeSummary>> P4ChangesForUser(const AnnotateAnalysisConfig& cfg, const std::string& p4User,
-                                                      int maxN) {
+                                                      int maxN, const P4CancelFlag& cancel) {
     using R = Result<std::vector<P4ChangeSummary>>;
     if (p4User.empty()) {
         return R::Err("empty p4 user");
@@ -375,7 +386,7 @@ Result<std::vector<P4ChangeSummary>> P4ChangesForUser(const AnnotateAnalysisConf
     int code = 0;
     std::string out;
     std::string err;
-    if (!P4RunCommand(cfg, args, code, out, err)) {
+    if (!P4RunCommand(cfg, args, code, out, err, 0, cancel)) {
         return R::Err("failed to run p4");
     }
     if (code != 0) {
@@ -386,7 +397,7 @@ Result<std::vector<P4ChangeSummary>> P4ChangesForUser(const AnnotateAnalysisConf
     return R::Ok(std::move(changes));
 }
 
-std::string P4UserForEmail(const AnnotateAnalysisConfig& cfg, const std::string& email) {
+std::string P4UserForEmail(const AnnotateAnalysisConfig& cfg, const std::string& email, const P4CancelFlag& cancel) {
     const std::string wanted = TrimCopy(email);
     if (wanted.empty()) {
         return std::string();
@@ -395,7 +406,7 @@ std::string P4UserForEmail(const AnnotateAnalysisConfig& cfg, const std::string&
     std::string out;
     std::string err;
     // `p4 users` prints "login <email> (FullName) accessed YYYY/MM/DD" per line.
-    if (!P4RunCommand(cfg, {"users"}, code, out, err) || code != 0) {
+    if (!P4RunCommand(cfg, {"users"}, code, out, err, 0, cancel) || code != 0) {
         LOG_DEBUG("P4UserForEmail: p4 users failed code=%d (%s)", code, err.c_str());
         return std::string();
     }
@@ -458,7 +469,7 @@ void P4ChangelistDescribeCache::StoreEntry(const std::string& changelist, Entry 
 }
 
 P4ChangelistDetails P4ChangelistDescribeCache::GetOrFetch(const AnnotateAnalysisConfig& cfg,
-                                                          const std::string& changelist) {
+                                                          const std::string& changelist, const P4CancelFlag& cancel) {
     if (changelist.empty()) {
         return P4ChangelistDetails();
     }
@@ -480,7 +491,11 @@ P4ChangelistDetails P4ChangelistDescribeCache::GetOrFetch(const AnnotateAnalysis
     std::string err;
     P4ChangelistDetails d;
     d.Loaded = true;
-    const bool ran = P4RunCommand(cfg, args, code, out, err);
+    const bool ran = P4RunCommand(cfg, args, code, out, err, 0, cancel);
+    if (!ran && cancel && cancel->load()) {
+        d.Loaded = false;
+        return d;
+    }
     if (!ran || code != 0) {
         d.Error = FormatP4CommandError("p4 describe failed", code, err);
         LOG_WARN("P4ChangelistDescribeCache: describe failed cl=%s err=%s", changelist.c_str(),

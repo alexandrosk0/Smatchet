@@ -289,3 +289,29 @@ TEST_CASE("IsChangelistUnknownAnswer: failures that may succeed later are not fi
     CHECK_FALSE(IsChangelistUnknownAnswer("Change 12 by alice unknown", "")); // not the "unknown" answer
     CHECK_FALSE(IsChangelistUnknownAnswer("", ""));
 }
+
+TEST_CASE("ParseAnnotateTextLine: the source line keeps its indentation in every shape (#3156)") {
+    std::string cl;
+    std::string user;
+    std::string date;
+    std::string code;
+    CHECK(ParseAnnotateTextLine("12: bob 2026/01/15     return ok;", cl, user, date, code));
+    CHECK(code == "    return ok;");
+    CHECK(ParseAnnotateTextLine("12: bob 2026/01/15 \t\treturn ok;  ", cl, user, date, code));
+    CHECK(code == "\t\treturn ok;  ");
+    CHECK(ParseAnnotateTextLine("12 bob 2026/01/15   x", cl, user, date, code));
+    CHECK(code == "  x");
+    CHECK(ParseAnnotateTextLine("12 bob:   x = 1;", cl, user, date, code));
+    CHECK(code == "  x = 1;");
+    CHECK(ParseAnnotateTextLine("99:   }", cl, user, date, code));
+    CHECK(code == "  }");
+    CHECK(ParseAnnotateTextLine("12: bob 2026/01/15", cl, user, date, code)); // an empty source line
+    CHECK(code.empty());
+}
+
+TEST_CASE("SplitAnnotateLines: only the line ending goes") {
+    using P4AnnotateParse::SplitAnnotateLines;
+    CHECK(SplitAnnotateLines("  a \r\n\tb\n\nc") == std::vector<std::string>{"  a ", "\tb", "", "c"});
+    CHECK(SplitAnnotateLines("").empty());
+    CHECK(SplitAnnotateLines("x\n") == std::vector<std::string>{"x"});
+}
