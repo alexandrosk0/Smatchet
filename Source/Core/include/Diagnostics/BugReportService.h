@@ -26,8 +26,11 @@ struct BugReportOptions {
     std::string UserDescription;
     std::string ScreenshotAbsPath; // filled by the standalone UI; empty otherwise (no live frame in CLI/MCP)
     std::string DumpAbsPath;       // phase-2 crash: minidump to upload as a GitHub Release asset
-    // When non-empty, this exact text is the issue body (the user-edited egress
-    // preview — WYSIWYG consent). When empty, the body is built via BuildMarkdownBody.
+    // With HasBodyOverride, BodyOverride is the issue body exactly as it is (the egress preview the user saw and may
+    // have edited: WYSIWYG consent), also when it is empty: the user then removed everything, and the generated body
+    // with the log, the environment and the audit events must not be sent in its place. Without it, the body is
+    // built via BuildMarkdownBody.
+    bool HasBodyOverride = false;
     std::string BodyOverride;
     bool IncludeScreenshot = true;
     bool Censored = false;
@@ -84,6 +87,15 @@ ResolvedBugTarget ResolveBugReportTarget(const TrackerConfig& cfg, const std::st
 /// is inserted verbatim (e.g. `![screenshot](url)` or a local-path note).
 std::string BuildMarkdownBody(const BugReportOptions& opts, const ContextBundle& bundle,
                               const std::string& screenshotMarkdown);
+
+/// The issue body to send: the user's own text when opts.HasBodyOverride (also when it is empty), else the one
+/// BuildMarkdownBody generates. The screenshot and minidump markdown, when non-empty, is added to either. Pure.
+std::string ComposeIssueBody(const BugReportOptions& opts, const ContextBundle& bundle,
+                             const std::string& screenshotMarkdown, const std::string& dumpMarkdown);
+
+/// The issue title to send: BuildIssueTitle of the description, or the neutral one when the user took that line out of
+/// the preview they send (opts.HasBodyOverride), so that it does not go out in the title either. Pure.
+std::string ComposeIssueTitle(const BugReportOptions& opts);
 
 /// Build the "[Bug] <first description line>" issue title, capped UTF-8-safely
 /// under GitHub's 256-char title limit (a longer title 422s the create — #989).

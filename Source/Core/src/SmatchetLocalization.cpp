@@ -665,6 +665,11 @@ const TranslationEntry kEntries[] = {
      "layout-preserving, no readable text. Icons + colour stay intact.",
      u8"La capture d'écran est prise avec tout le texte rendu en blocs (██) — nette, mise en "
      u8"page préservée, aucun texte lisible. Icônes et couleurs restent intactes."},
+    {"bugreport.shot_not_redacted",
+     "No screenshot with its text redacted could be taken, so there is no screenshot and nothing was "
+     "sent. Submit again to send the report without a screenshot.",
+     u8"Aucune capture d'écran au texte masqué n'a pu être prise : il n'y a pas de capture et rien n'a "
+     u8"été envoyé. Envoyez de nouveau pour transmettre le rapport sans capture d'écran."},
 
     // Update banner — shortened one-liner (no marker; only "standalone" dropped).
     {"update.banner.short", "A newer Smatchet release is available on GitHub.",

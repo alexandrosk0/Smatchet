@@ -2,7 +2,9 @@
 
 #include "Commands/Scenarios/ScenarioCaptureSizing.h"
 #include "ConfigManager.h"
+#include "Imaging/ScreenshotCensor.h"
 #include "Logger.h"
+#include "SmatchetImGuiFonts.h"
 #include "SmatchetUiSession.h"
 #include "Ui/SmatchetFileDrop.h"
 #include "Ui/SmatchetLinkGesture.h"
@@ -220,17 +222,56 @@ void PackRgbDropAlpha(const unsigned char* rgbaSrc, int w, int h, bool flipVerti
     }
 }
 
-void WriteCapturePng(const std::string& path, const std::vector<unsigned char>& rgb, int w, int h) {
+bool WriteCapturePng(const std::string& path, const std::vector<unsigned char>& rgb, int w, int h) {
     stbi_write_png_compression_level = 8;
     const int rc = stbi_write_png(path.c_str(), w, h, 3, rgb.data(), w * 3);
     if (rc == 0) {
         LOG_ERROR("debug.window.screenshot: stbi_write_png failed for %s", path.c_str());
-        return;
+        return false;
     }
     g_ui.lastCaptureWidth = w;
     g_ui.lastCaptureHeight = h;
     LOG_INFO("debug.window.screenshot: saved %s (%dx%d, PNG)", path.c_str(), w, h);
     ReportCaptureSizeContract(w, h);
+    return true;
+}
+
+bool WriteBugReportPng(const std::string& path, std::vector<unsigned char>& rgb, int w, int h) {
+    std::error_code ec;
+    ghc::filesystem::create_directories(ghc::filesystem::path(path).parent_path(), ec);
+    if (ec) {
+        LOG_WARN("Bug report: cannot create the screenshot folder: %s", ec.message().c_str());
+    }
+    const int kMaxDimension = 1280;
+    smatchet::imaging::DownscaleToMaxDimension(rgb, w, h, 3, kMaxDimension);
+    return WriteCapturePng(path, rgb, w, h);
+}
+
+bool BugReportFrameIsRedacted(bool framePresented) {
+    if (framePresented && SmatchetRedactionFontsActive()) {
+        return true;
+    }
+    LOG_WARN("Bug report: no text-redacted frame to capture (presented=%d); the screenshot is dropped",
+             framePresented ? 1 : 0);
+    return false;
+}
+
+void FinishBugReportShot(bool saved) {
+    g_ui.bugReportShotDropped = !saved;
+    g_ui.bugReportShotReady = true;
+}
+
+RedactedFrameScope::RedactedFrameScope() : active_(g_ui.requestRedactFontThisFrame) {
+    g_ui.requestRedactFontThisFrame = false;
+    if (active_) {
+        SmatchetPushRedactionFonts();
+    }
+}
+
+RedactedFrameScope::~RedactedFrameScope() {
+    if (active_) {
+        SmatchetPopRedactionFonts();
+    }
 }
 
 void ReportCaptureSizeContract(int capturedWidth, int capturedHeight) {

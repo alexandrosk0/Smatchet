@@ -223,22 +223,34 @@ static bool CaptureFrameRgb(BootstrapContext& ctx, std::vector<unsigned char>& r
     return true;
 }
 
-static void SmatchetWritePendingScreenshot(BootstrapContext& ctx) {
+static void SmatchetWritePendingScreenshot(BootstrapContext& ctx, bool framePresented) {
     if (!g_ui.requestScreenshot) {
         return;
     }
 
     g_ui.requestScreenshot = false;
+    const bool bugReportShot = g_ui.requestScreenshotBugReport;
+    g_ui.requestScreenshotBugReport = false;
+    if (bugReportShot && !boot_detail::BugReportFrameIsRedacted(framePresented)) {
+        boot_detail::FinishBugReportShot(false);
+        return;
+    }
+    bool saved = false;
     const std::string screenshotPath = g_ui.requestScreenshotPath;
     int fw = 0;
     int fh = 0;
     std::vector<unsigned char> rgb;
     if (!CaptureFrameRgb(ctx, rgb, fw, fh) || fw <= 0 || fh <= 0 || screenshotPath.empty()) {
         LOG_ERROR("debug.window.screenshot: invalid framebuffer or empty path");
-        return;
+    } else if (bugReportShot) {
+        saved = boot_detail::WriteBugReportPng(screenshotPath, rgb, fw, fh);
+    } else {
+        saved = boot_detail::WriteCapturePng(screenshotPath, rgb, fw, fh);
     }
-
-    boot_detail::WriteCapturePng(screenshotPath, rgb, fw, fh);
+    // Also after a failure: the dialog waits for this.
+    if (bugReportShot) {
+        boot_detail::FinishBugReportShot(saved);
+    }
 }
 
 static void SmatchetApplyPendingWindowResize(GLFWwindow* window) {
@@ -669,6 +681,9 @@ void RunRenderLoop(BootstrapContext& ctx, const std::function<bool()>& shouldSto
             ctx.app->mainThreadDispatcher.Drain();
         }
 
+        // Alive until the end of this iteration, so the capture below still sees the redacted frame.
+        const boot_detail::RedactedFrameScope redactedFrame;
+
         if (useDx12) {
             ctx.dx12->NewFrame();
         } else {
@@ -729,7 +744,7 @@ void RunRenderLoop(BootstrapContext& ctx, const std::function<bool()>& shouldSto
             smatchet::StartupTimeline::Mark(smatchet::StartupMark::FirstFramePresented);
         }
         SmatchetApplyPendingWindowResize(ctx.window);
-        SmatchetWritePendingScreenshot(ctx);
+        SmatchetWritePendingScreenshot(ctx, presented && display_w > 0 && display_h > 0);
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
         if (ImGuiTestEngine* uiTestEngine = SmatchetActiveUiTestEngine()) {

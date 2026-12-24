@@ -109,7 +109,6 @@ static bool g_MainWindowShownAfterFirstFrame = false;
 // main.cpp reads requestFullScreenToggle and cfg.FullScreen after each frame.
 #include "SmatchetUiSession.h"
 #include "StartupTimeline.h"
-#include "ScreenshotCensor.h"      // log-a-bug-github — mosaic censor for the screenshot capture
 #include "Diagnostics/CrashSink.h" // log-a-bug-github phase 2 — crash marker + minidump survival
 #include "SmatchetCrashHandler.h"  // log-a-bug-github phase 2 — install OS crash handlers
 
@@ -745,7 +744,7 @@ static bool CaptureFrameRgb(GLFWwindow* window, MainBootState& boot, std::vector
 // Screenshot request from `debug.window.screenshot` — capture frame + write PNG
 // via stb_image_write. PNG keeps tests/golden/* repo bloat down (~40× smaller than
 // raw PPM-P6 on typical UI captures) and is readable by every image tool.
-static void HandleScreenshotRequest(GLFWwindow* window, MainBootState& boot) {
+static void HandleScreenshotRequest(GLFWwindow* window, MainBootState& boot, bool framePresented) {
     if (!g_ui.requestScreenshot) {
         return;
     }
@@ -756,32 +755,27 @@ static void HandleScreenshotRequest(GLFWwindow* window, MainBootState& boot) {
     const bool bugReportShot = g_ui.requestScreenshotBugReport;
     g_ui.requestScreenshotBugReport = false;
     const std::string screenshotPath = g_ui.requestScreenshotPath;
-    if (bugReportShot && !screenshotPath.empty()) {
-        std::error_code mkec;
-        ghc::filesystem::create_directories(ghc::filesystem::path(screenshotPath).parent_path(), mkec);
+    if (bugReportShot && !smatchet::standalone::boot_detail::BugReportFrameIsRedacted(framePresented)) {
+        smatchet::standalone::boot_detail::FinishBugReportShot(false);
+        return;
     }
+    bool saved = false;
     int fw = 0;
     int fh = 0;
     std::vector<unsigned char> rgb;
     if (CaptureFrameRgb(window, boot, rgb, fw, fh) && fw > 0 && fh > 0 && !screenshotPath.empty()) {
-        // "Log a Bug" capture: downscale so the base64 PNG fits the relay
-        // payload cap. A full-size frame is several times too big. Text
-        // redaction already happened at render time via the font swap, so
-        // there is no CPU filter here. Gated on bugReportShot so golden and
-        // test captures keep their native resolution.
+        // Only a bug report shot is scaled down: golden and test captures keep their native resolution.
         if (bugReportShot) {
-            smatchet::imaging::DownscaleToMaxDimension(rgb, fw, fh, 3, 1280);
+            saved = smatchet::standalone::boot_detail::WriteBugReportPng(screenshotPath, rgb, fw, fh);
+        } else {
+            saved = smatchet::standalone::boot_detail::WriteCapturePng(screenshotPath, rgb, fw, fh);
         }
-        // Stride is recomputed inside from the (possibly downscaled) width.
-        boot_detail::WriteCapturePng(screenshotPath, rgb, fw, fh);
     } else {
         LOG_ERROR("debug.window.screenshot: invalid framebuffer or empty path");
     }
-    // Signal the bug-report modal regardless of capture success — on failure the
-    // staged PNG is absent and the worker degrades gracefully; either way the
-    // modal's handshake must unblock (never leave bugReportInFlight stuck).
+    // Also after a failure: the modal's handshake must unblock (never leave bugReportInFlight stuck).
     if (bugReportShot) {
-        g_ui.bugReportShotReady = true;
+        smatchet::standalone::boot_detail::FinishBugReportShot(saved);
     }
 }
 
@@ -796,7 +790,8 @@ static void MaybePrimeCrashReport() {
         ctx += "\nLast activity: " + ci.Breadcrumb;
     }
     if (!ci.DumpPath.empty()) {
-        ctx += "\nMinidump: " + ci.DumpPath + " (uploaded on submit)";
+        // The file name only: the folder holds the name of the OS user, and this text goes out with the report.
+        ctx += "\nMinidump: " + ghc::filesystem::path(ci.DumpPath).filename().string() + " (uploaded on submit)";
     }
     if (!ci.LogTail.empty()) {
         ctx +=
@@ -833,38 +828,26 @@ static void MarkFirstVisibleFrame() noexcept {
     smatchet::StartupTimeline::Mark(smatchet::StartupMark::FirstFramePresented);
 }
 
-// Render exactly one frame: poll events, apply any pending font reload, run the
-// redaction-font swap window, build + draw the ImGui frame via the SEH-guarded
+// Rebuild the font atlas when a font change is waiting. Before NewFrame, and before the redaction fonts are swapped in:
+// a rebuild replaces them.
+static void ApplyPendingFontReload(const MainBootState& boot) {
+    // GL owns its font texture as a backend device object; the DX12 backend rebuilds the atlas texture inside
+    // NewFrame, so only the GL path needs the explicit destroy/recreate here.
+    if (SmatchetCheckAndApplyFontReload() && boot.renderer == smatchet::standalone::StandaloneRenderer::OpenGL) {
+        ImGui_ImplOpenGL3_DestroyDeviceObjects();
+        ImGui_ImplOpenGL3_CreateDeviceObjects();
+    }
+}
+
+// Render exactly one frame: build + draw the ImGui frame via the SEH-guarded
 // bridge, clear with the active theme background, render the draw data, and
 // present (plus the bucket-E post-swap hook). The renderer (GL vs DX12) is a
 // runtime branch on boot.renderer — call order is load-bearing (steady-state
 // render path); do not reorder. `syncInterval` is the resolved vsync interval
-// (0/1) the DX12 path passes to Present each frame. Returns whether the
-// redaction font was pushed this frame so the caller can pop it after the
-// post-swap screenshot capture (the original ordering).
+// (0/1) the DX12 path passes to Present each frame. Returns whether the frame reached the window: nothing does while
+// it has no size (minimised).
 static bool RenderOneFrame(GLFWwindow* window, SmatchetUI& mainWindow, AppController& smatchetApp,
                            PluginHost& pluginHost, const ImVec4& clear_color, MainBootState& boot, int syncInterval) {
-    PumpPlatformEvents(window);
-
-    if (SmatchetCheckAndApplyFontReload()) {
-        // GL owns its font texture as a backend device object; the DX12 backend
-        // rebuilds the atlas texture inside NewFrame, so only the GL path needs
-        // the explicit destroy/recreate here.
-        if (boot.renderer == smatchet::standalone::StandaloneRenderer::OpenGL) {
-            ImGui_ImplOpenGL3_DestroyDeviceObjects();
-            ImGui_ImplOpenGL3_CreateDeviceObjects();
-        }
-    }
-
-    // font-redaction censor — if the bug-report modal armed a capture last frame,
-    // swap the whole UI to the redaction font BEFORE NewFrame so this (captured)
-    // frame renders all text as blocks. Popped after the screenshot capture below.
-    const bool redactThisFrame = g_ui.requestRedactFontThisFrame;
-    g_ui.requestRedactFontThisFrame = false;
-    if (redactThisFrame) {
-        SmatchetPushRedactionFonts();
-    }
-
     // Start the ImGui frame
     if (boot.renderer == smatchet::standalone::StandaloneRenderer::Dx12) {
         boot.dx12->NewFrame();
@@ -935,8 +918,7 @@ static bool RenderOneFrame(GLFWwindow* window, SmatchetUI& mainWindow, AppContro
         ImGuiTestEngine_PostSwap(uiTestEngine);
     }
 #endif
-
-    return redactThisFrame;
+    return display_w > 0 && display_h > 0;
 }
 
 // Persist window state for next launch. Read maximized attrib directly; use the
@@ -1114,7 +1096,11 @@ static int RunFrameLoop(MainBootState& boot) {
                 lastAppliedVsync = liveVsync;
             }
 
-            const bool redactThisFrame =
+            PumpPlatformEvents(window);
+            ApplyPendingFontReload(boot);
+            // Alive until the end of this iteration, so the capture below still sees the redacted frame.
+            const smatchet::standalone::boot_detail::RedactedFrameScope redactedFrame;
+            const bool framePresented =
                 RenderOneFrame(window, mainWindow, smatchetApp, pluginHost, clear_color, boot, syncInterval);
 
             // Background-idle sample (AppActivity.h); the trail is this frame's input, test-engine included.
@@ -1135,12 +1121,7 @@ static int RunFrameLoop(MainBootState& boot) {
 
             HandleFullScreenToggle(window);
             HandleResizeRequest(window);
-            HandleScreenshotRequest(window, boot);
-
-            // Restore normal fonts after the redacted capture frame (next frame is normal).
-            if (redactThisFrame) {
-                SmatchetPopRedactionFonts();
-            }
+            HandleScreenshotRequest(window, boot, framePresented);
 
 #if defined(SMATCHET_START_HIDDEN_UNTIL_FIRST_FRAME)
             if (!g_MainWindowShownAfterFirstFrame) {

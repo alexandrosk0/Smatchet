@@ -321,9 +321,8 @@ SubmitResult SubmitViaRelay(const ResolvedBugTarget& target, const BugReportOpti
 
     // The relay embeds the screenshot server-side, so the body carries no image
     // markdown here. WYSIWYG: a user-edited preview overrides the generated body.
-    const std::string body =
-        opts.BodyOverride.empty() ? BuildMarkdownBody(opts, bundle, std::string()) : opts.BodyOverride;
-    const std::string title = BuildIssueTitle(opts.UserDescription);
+    const std::string body = ComposeIssueBody(opts, bundle, std::string(), std::string());
+    const std::string title = ComposeIssueTitle(opts);
 
     std::string screenshotBase64;
     if (opts.IncludeScreenshot && !opts.ScreenshotAbsPath.empty()) {
@@ -541,22 +540,11 @@ SubmitResult SubmitBugReport(IAppMeta& app, const BugReportOptions& opts) {
 
     // WYSIWYG: when the user edited the egress preview, that text IS the body; we
     // still append the uploaded-screenshot + minidump markdown so they render.
-    std::string body;
-    if (!opts.BodyOverride.empty()) {
-        body = opts.BodyOverride;
-        if (!screenshotMarkdown.empty()) {
-            body += "\n\n" + screenshotMarkdown;
-        }
-    } else {
-        body = BuildMarkdownBody(opts, bundle, screenshotMarkdown);
-    }
-    if (!dumpMarkdown.empty()) {
-        body += "\n\n" + dumpMarkdown;
-    }
+    const std::string body = ComposeIssueBody(opts, bundle, screenshotMarkdown, dumpMarkdown);
 
     IssueDraft draft;
     draft.ProjectKey = target.Owner + "/" + target.Repo;
-    draft.FieldValues["summary"] = BuildIssueTitle(opts.UserDescription);
+    draft.FieldValues["summary"] = ComposeIssueTitle(opts);
     draft.FieldValues["description"] = body;
 
     GitHubClient devClient(target.BaseUrl, target.Pat);

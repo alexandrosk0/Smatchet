@@ -83,6 +83,7 @@ TEST_CASE("BackendAuditTrail: RedactText redacts sensitive keys") {
     CHECK(RedactText("apikey", "abc") == "[redacted]");
     CHECK(RedactText("Authorization", "Bearer xyz") == "[redacted]");
     CHECK(RedactText("summary", "Public summary") == "[redacted]"); // 'summary' is on the sensitive list
+    CHECK(RedactText("title", "GitHub and Linear name the summary so") == "[redacted]");
     CHECK(RedactText("description", "long text") == "[redacted]");
 }
 

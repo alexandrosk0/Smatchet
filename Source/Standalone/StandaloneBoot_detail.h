@@ -86,8 +86,34 @@ void ReportCaptureSizeContract(int capturedWidth, int capturedHeight);
 
 /// Encode `rgb` to `path` as a PNG at compression level 8, then record + verify the capture
 /// size. Shared tail of both boot paths' screenshot handlers, which otherwise carried
-/// byte-identical copies of the write/log/verify block.
-void WriteCapturePng(const std::string& path, const std::vector<unsigned char>& rgb, int w, int h);
+/// byte-identical copies of the write/log/verify block. False when the file could not be written.
+bool WriteCapturePng(const std::string& path, const std::vector<unsigned char>& rgb, int w, int h);
+
+/// Write the screenshot of a bug report. `rgb` is scaled down in place so the picture fits the relay's payload cap, and
+/// the staging folder is created. Only for a frame BugReportFrameIsRedacted let through. False when nothing was
+/// written.
+bool WriteBugReportPng(const std::string& path, std::vector<unsigned char>& rgb, int w, int h);
+
+/// Whether the pixels on screen are those of a frame drawn with the redaction fonts. `framePresented` says that this
+/// iteration of the loop drew and presented one: a minimised window presents nothing, and a capture would then return
+/// the frame before it, whose text is readable. UI thread, before the fonts are swapped back.
+bool BugReportFrameIsRedacted(bool framePresented);
+
+/// Ends the capture for a bug report. Fails closed: unless `saved`, the dialog reports it and sends nothing. UI thread.
+void FinishBugReportShot(bool saved);
+
+/// Draws one frame with the redaction fonts when the bug report dialog asked for it: construct it before
+/// ImGui::NewFrame, destroy it after the frame was captured. UI thread.
+class RedactedFrameScope {
+  public:
+    RedactedFrameScope();
+    ~RedactedFrameScope();
+    RedactedFrameScope(const RedactedFrameScope&) = delete;
+    RedactedFrameScope& operator=(const RedactedFrameScope&) = delete;
+
+  private:
+    bool active_;
+};
 
 } // namespace boot_detail
 } // namespace standalone

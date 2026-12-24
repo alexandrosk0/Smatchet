@@ -69,7 +69,8 @@
 namespace smatchet {
 namespace diagnostics {
 struct SubmitResult; // log-a-bug-github — held by shared_ptr in UiDrawSession
-struct AboutInfo;    // about-dialog-help-menu — held by shared_ptr in UiDrawSession
+struct BugReportOptions;
+struct AboutInfo; // about-dialog-help-menu — held by shared_ptr in UiDrawSession
 } // namespace diagnostics
 } // namespace smatchet
 
@@ -1505,6 +1506,7 @@ struct UiDrawSession {
     bool bugReportShotPending = false;       // requested a screenshot; waiting for the capture to land
     bool bugReportShotArmed = false;         // submit pressed — arm capture on the NEXT (modal-suppressed) frame
     bool bugReportShotReady = false;         // standalone capture path signals completion here (UI-thread only)
+    bool bugReportShotDropped = false;       // with ShotReady: no PNG of a frame known to be redacted was written
     double bugReportShotDeadline = 0.0;      // ImGui::GetTime() deadline — frees the modal if capture never lands
     bool bugReportCrashMode = false;         // phase-2: pre-filled crash report
     std::string bugReportCrashContext;       // phase-2: crash summary seeded into the description on next launch
@@ -1517,6 +1519,8 @@ struct UiDrawSession {
     std::vector<char> bugReportDescBuf;      // lazy multiline description buffer
     std::vector<char> bugReportPreviewBuf;   // editable egress preview = exactly what gets sent
     std::string bugReportStagedShotPath;     // captured screenshot path (post-swap)
+    // What Submit sends, as the user saw it then: the screenshot takes some frames, and the inputs may change in them.
+    std::shared_ptr<smatchet::diagnostics::BugReportOptions> bugReportSubmitOptions;
     std::shared_ptr<smatchet::diagnostics::SubmitResult> bugReportResult; // posted back from the worker
 
     // --- Quick-create issue popup (docs/plans/quick-create-issue-unreal-context.md) ---

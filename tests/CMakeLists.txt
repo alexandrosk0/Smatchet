@@ -1517,6 +1517,9 @@ add_executable(SmatchetTests
     # service (target/PAT resolution + markdown body) + redaction + censor. The
     # heavy half (BugReportService.cpp: cpr/host/AppController) is NOT linked here.
     Core/BugReportBody.test.cpp
+    # The screenshot censor font: every codepoint of every script draws the same block (#3171, #3172).
+    Core/RedactionFont.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/RedactionFont.cpp"
     # RedactLogLine scans vs the regex pipeline they replaced (#2304) + long-token inputs.
     Core/TextRedactionScan.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Diagnostics/BugReportBody.cpp"

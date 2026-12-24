@@ -439,3 +439,63 @@ TEST_CASE("BuildCrashDumpMarkdown — never names the local path") {
     // Empty name still produces a body-safe note rather than empty backticks.
     CHECK(BuildCrashDumpMarkdown("", "").find("crash.dmp") != std::string::npos);
 }
+
+// --------------------------------------------------------------------------
+// ComposeIssueBody: the text the user saw in the preview is what is sent (GitHub Issue #3173)
+// --------------------------------------------------------------------------
+
+namespace {
+
+ContextBundle PrivateBundle() {
+    ContextBundle bundle;
+    bundle.Env["version"] = "1.2.3";
+    bundle.Env["summary"] = nlohmann::json{{"user_data_dir", "/home/private-name/smatchet"}};
+    bundle.LogLines.push_back("[INFO] opened PRIV-42");
+    bundle.AuditEvents.push_back(nlohmann::json{{"op", "private-op"}});
+    return bundle;
+}
+
+} // namespace
+
+TEST_CASE("ComposeIssueBody — an emptied preview sends an empty body, never the generated one (#3173)") {
+    BugReportOptions opts;
+    opts.UserDescription = "It broke";
+    opts.HasBodyOverride = true;
+    CHECK(ComposeIssueBody(opts, PrivateBundle(), "", "").empty());
+
+    const std::string withFiles = ComposeIssueBody(opts, PrivateBundle(), "![screenshot](u)", "[Crash minidump](v)");
+    CHECK(withFiles.find("![screenshot](u)") != std::string::npos);
+    CHECK(withFiles.find("[Crash minidump](v)") != std::string::npos);
+    CHECK(withFiles.find("private-name") == std::string::npos);
+    CHECK(withFiles.find("PRIV-42") == std::string::npos);
+    CHECK(withFiles.find("private-op") == std::string::npos);
+}
+
+TEST_CASE("ComposeIssueBody — an edited preview is sent as it is") {
+    BugReportOptions opts;
+    opts.HasBodyOverride = true;
+    opts.BodyOverride = "only this";
+    CHECK(ComposeIssueBody(opts, PrivateBundle(), "", "") == "only this");
+}
+
+TEST_CASE("ComposeIssueBody — without a preview the body is generated") {
+    BugReportOptions opts;
+    opts.UserDescription = "It broke";
+    const std::string body = ComposeIssueBody(opts, PrivateBundle(), "![screenshot](u)", "[Crash minidump](v)");
+    CHECK(body.find("It broke") != std::string::npos);
+    CHECK(body.find("PRIV-42") != std::string::npos);
+    CHECK(body.find("![screenshot](u)") != std::string::npos);
+    CHECK(body.find("[Crash minidump](v)") != std::string::npos);
+}
+
+TEST_CASE("ComposeIssueTitle — a line the user took out of the preview is not the title either") {
+    BugReportOptions opts;
+    opts.UserDescription = "Export fails for Acme\nmore";
+    CHECK(smatchet::diagnostics::ComposeIssueTitle(opts) == "[Bug] Export fails for Acme");
+    opts.HasBodyOverride = true;
+    CHECK(smatchet::diagnostics::ComposeIssueTitle(opts) == "[Bug] Report from Smatchet");
+    opts.BodyOverride = "Export fails";
+    CHECK(smatchet::diagnostics::ComposeIssueTitle(opts) == "[Bug] Report from Smatchet");
+    opts.BodyOverride = "## Report\nExport fails for Acme\n";
+    CHECK(smatchet::diagnostics::ComposeIssueTitle(opts) == "[Bug] Export fails for Acme");
+}

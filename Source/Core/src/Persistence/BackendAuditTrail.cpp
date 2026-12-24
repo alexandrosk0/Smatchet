@@ -59,7 +59,7 @@ std::string NowLocalIso() {
 // (token/secret/password/apikey/authorization/security/github_pat) are never storable, no
 // exceptions. Identity/PII (accountid/email/assignee/reporter/creator/watchers/p4_user)
 // identifies humans — a diff of WHO changed is still visible via field_id + timestamps.
-// Free text (comment/description/summary/body/text) is arbitrary user prose that routinely
+// Free text (comment/description/summary/title/body/text) is arbitrary user prose that routinely
 // quotes the other two classes inline, so it inherits their treatment. Trimming any entry is
 // a privacy-stance product decision, not a bug fix — audit consumers that need value diffs
 // for non-PII fields (status/priority/labels/etc.) already get them.
@@ -76,7 +76,7 @@ bool LooksSensitiveKey(const std::string& key) {
            // Bundle B SH3 — GitHub PAT field names. Specific substrings to
            // avoid false positives on "path" / "patch" etc.
            k.find("github_pat") != std::string::npos || k.find("githubpat") != std::string::npos ||
-           k.find("watchers") != std::string::npos || k == "summary" || k == "body" || k == "text";
+           k.find("watchers") != std::string::npos || k == "summary" || k == "title" || k == "body" || k == "text";
 }
 
 /** Audit field-edits store the Jira field id in `field_id` and values under generic `before` / `after`. */

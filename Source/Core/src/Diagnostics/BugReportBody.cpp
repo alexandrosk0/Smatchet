@@ -284,5 +284,28 @@ std::string BuildMarkdownBody(const BugReportOptions& opts, const ContextBundle&
     return result;
 }
 
+std::string ComposeIssueTitle(const BugReportOptions& opts) {
+    const std::string firstLine = opts.UserDescription.substr(0, opts.UserDescription.find('\n'));
+    const bool removed = opts.HasBodyOverride && opts.BodyOverride.find(firstLine) == std::string::npos;
+    return BuildIssueTitle(removed ? std::string() : firstLine);
+}
+
+std::string ComposeIssueBody(const BugReportOptions& opts, const ContextBundle& bundle,
+                             const std::string& screenshotMarkdown, const std::string& dumpMarkdown) {
+    std::string body;
+    if (opts.HasBodyOverride) {
+        body = opts.BodyOverride;
+        if (!screenshotMarkdown.empty()) {
+            body += "\n\n" + screenshotMarkdown;
+        }
+    } else {
+        body = BuildMarkdownBody(opts, bundle, screenshotMarkdown);
+    }
+    if (!dumpMarkdown.empty()) {
+        body += "\n\n" + dumpMarkdown;
+    }
+    return body;
+}
+
 } // namespace diagnostics
 } // namespace smatchet

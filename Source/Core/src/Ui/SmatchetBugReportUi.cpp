@@ -24,6 +24,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <utility>
 
 // NOTE: no <filesystem> here on purpose — sync disk I/O on the UI thread is a
 // CRITICAL violation (Pillar 2). The screenshot capture + staging happens on the
@@ -54,22 +55,29 @@ std::string PendingShotStamp() {
 }
 #endif
 
-// Launch the worker submit for the given screenshot path (may be empty).
-void LaunchSubmit(IAppThreading& app, IAppMeta& meta, UiDrawSession& d, const std::string& shotPath) {
+// What the dialog shows now, as the report to send. The screenshot is added when it was taken.
+smatchet::diagnostics::BugReportOptions CollectReport(const UiDrawSession& d) {
     smatchet::diagnostics::BugReportOptions opts;
     opts.UserDescription = DescriptionText(d);
-    opts.IncludeScreenshot = !shotPath.empty();
-    opts.Censored = !shotPath.empty(); // every attached screenshot is font-redacted
-    opts.ScreenshotAbsPath = shotPath;
     // Crash mode: upload the minidump as a Release asset — but only with consent. Clearing the
     // path (rather than passing a flag) keeps the gate at the single point every submit path
     // reads, so neither the relay nor the direct uploader can attach a dump the user declined.
     opts.DumpAbsPath = d.bugReportInclCrashDump ? d.bugReportCrashDumpPath : std::string();
     // WYSIWYG consent: if the user opened (and possibly edited) the egress preview,
-    // that exact text is the issue body.
-    if (d.bugReportPreviewSeeded && !d.bugReportPreviewBuf.empty()) {
+    // that exact text is the issue body, also when the user emptied it.
+    opts.HasBodyOverride = (d.bugReportPreviewSeeded || d.bugReportPreviewUserEdited) && !d.bugReportPreviewBuf.empty();
+    if (opts.HasBodyOverride) {
         opts.BodyOverride = std::string(d.bugReportPreviewBuf.data());
     }
+    return opts;
+}
+
+// Launch the worker submit for the given screenshot path (may be empty).
+void LaunchSubmit(IAppThreading& app, IAppMeta& meta, UiDrawSession& d, smatchet::diagnostics::BugReportOptions opts,
+                  const std::string& shotPath) {
+    opts.IncludeScreenshot = !shotPath.empty();
+    opts.Censored = !shotPath.empty(); // every attached screenshot is font-redacted
+    opts.ScreenshotAbsPath = shotPath;
 
     app.LaunchBackgroundTask([&app, &meta, &d, opts]() {
         const smatchet::diagnostics::SubmitResult r = smatchet::diagnostics::SubmitBugReport(meta, opts);
@@ -103,7 +111,29 @@ void AdvanceShotHandshake(IAppThreading& app, IAppMeta& meta, UiDrawSession& d) 
     if (d.bugReportShotReady) {
         d.bugReportShotReady = false;
         d.bugReportShotPending = false;
-        LaunchSubmit(app, meta, d, d.bugReportStagedShotPath);
+        const std::shared_ptr<smatchet::diagnostics::BugReportOptions> submitOptions =
+            std::move(d.bugReportSubmitOptions);
+        d.bugReportSubmitOptions.reset();
+        if (d.bugReportShotDropped) {
+            // Fail closed: there is no picture of a frame known to be redacted. Send nothing yet: the user
+            // asked for a report with a screenshot and decides whether it goes without one.
+            d.bugReportShotDropped = false;
+            d.bugReportInFlight = false;
+            d.bugReportInclScreenshot = false;
+            d.bugReportPreviewDirty = true; // the preview says that a screenshot is attached
+            auto fail = std::make_shared<smatchet::diagnostics::SubmitResult>();
+            fail->Error = SmatchetLocalization::T(
+                "bugreport.shot_not_redacted",
+                "No screenshot with its text redacted could be taken, so there is no screenshot and nothing was "
+                "sent. Submit again to send the report without a screenshot.");
+            d.bugReportResult = fail;
+            return;
+        }
+        if (submitOptions) {
+            LaunchSubmit(app, meta, d, std::move(*submitOptions), d.bugReportStagedShotPath);
+        } else {
+            d.bugReportInFlight = false;
+        }
     } else if (d.bugReportShotArmed) {
         // The frame after Submit. The modal is suppressed THIS frame (an early exit in the
         // draw body skips it), so the captured frame won't contain the modal. Request the
@@ -113,6 +143,7 @@ void AdvanceShotHandshake(IAppThreading& app, IAppMeta& meta, UiDrawSession& d) 
         d.requestScreenshot = true;
         d.requestScreenshotBugReport = true;
         d.bugReportShotReady = false;
+        d.bugReportShotDropped = false;
         d.bugReportShotDeadline = ImGui::GetTime() + kShotCaptureTimeoutSec;
     } else if (ImGui::GetTime() > d.bugReportShotDeadline) {
         // Capture never landed (minimized window, zero-size framebuffer, …) — free the modal.
@@ -275,6 +306,7 @@ void OnSubmit(IAppThreading& app, IAppMeta& meta, UiDrawSession& d) {
         // ARM the capture — don't request it on this frame (the modal is still drawn
         // this frame, so capturing now would include it). The handshake requests the
         // capture next frame, where the modal is suppressed → a clean screenshot.
+        d.bugReportSubmitOptions = std::make_shared<smatchet::diagnostics::BugReportOptions>(CollectReport(d));
         d.bugReportStagedShotPath =
             ConfigManager::GetUserDataDirectory() + "bug_reports/_pending_" + PendingShotStamp() + ".png";
         d.bugReportShotReady = false;
@@ -287,11 +319,11 @@ void OnSubmit(IAppThreading& app, IAppMeta& meta, UiDrawSession& d) {
         d.bugReportShotDeadline = ImGui::GetTime() + kShotCaptureTimeoutSec + 2.0;
     } else {
         d.bugReportShotPending = false;
-        LaunchSubmit(app, meta, d, std::string());
+        LaunchSubmit(app, meta, d, CollectReport(d), std::string());
     }
 #else
     d.bugReportShotPending = false;
-    LaunchSubmit(app, meta, d, std::string());
+    LaunchSubmit(app, meta, d, CollectReport(d), std::string());
 #endif
 }
 

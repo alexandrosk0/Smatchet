@@ -41,8 +41,8 @@ struct SmatchetPreviewFonts {
     ImFont* Italic = nullptr;
     ImFont* BoldItalic = nullptr;
     ImFont* Mono = nullptr;
-    // Bug-report censor: renders every text codepoint as a U+2588 block (icons
-    // survive via merged FA). Falls back to Regular if the body font lacks U+2588.
+    // Bug-report censor (Ui/RedactionFont.h): draws every codepoint as a block; only the Font Awesome icons
+    // survive. The one pointer here that can be null: it never falls back to a readable font.
     ImFont* Redaction = nullptr;
 };
 
@@ -56,6 +56,10 @@ const SmatchetPreviewFonts& SmatchetGetPreviewFonts();
 // layout-preserving). Push BEFORE ImGui::NewFrame; Pop after the capture. No-op
 // when no Redaction font is available. Not re-entrant (one capture at a time).
 void SmatchetPushRedactionFonts();
+
+// True while the pushed redaction fonts are really the ones the frame is drawn with. A bug-report capture asks before
+// it writes the picture: false means the frame shows readable text, and the picture must not be kept or attached.
+bool SmatchetRedactionFontsActive();
 void SmatchetPopRedactionFonts();
 
 // True iff the Font Awesome 6 Solid TTF was successfully merged into the active

@@ -51,7 +51,7 @@ Per `AGENTS.md` § UX Pillars.
 
 - **Pillar 1 (perf, 144 Hz / 6.94 ms steady-state)**: no steady-state impact — the swap is a one-shot pointer repoint on a single user-triggered capture frame. The extra Redaction `ImFont` adds one-time atlas-bake cost + atlas memory, not per-frame work. Offscreen capture (slice 1) is one extra render pass on the capture frame only.
 - **Pillar 2 (UI-thread never blocks > 100 ms without visible cue)**: no new sync I/O on the UI thread; capture/encode already runs off the hot path. The offscreen pass is GPU-bound and one-frame.
-- **Pillar 3 (never crash)**: Redaction font falls back to `Regular` when the body font lacks U+2588 (capture degrades to un-redacted only if the fallback also lacks it — guard + WARN). `Push`/`Pop` is **not re-entrant** (one capture at a time) — pairing must survive an exception/early-return between push and capture, else `io.FontDefault` is left dangling at the Redaction font; bracket with RAII-style guaranteed pop.
+- **Pillar 3 (never crash)**: The redaction font is a loader of its own (`Ui/RedactionFont.h`) that draws every character but the icons as a block, so no body font can lack the glyph. A frame that was not drawn with it, or was never presented, gives no screenshot: the dialog says so and sends nothing. `Push`/`Pop` is **not re-entrant** (one capture at a time) — pairing must survive an exception/early-return between push and capture, else `io.FontDefault` is left dangling at the Redaction font; bracket with RAII-style guaranteed pop.
 - **Pillar 4 (accessibility — keyboard nav / font scaling / WCAG AA)**: largely N/A (diagnostic capture path, not interactive UI). Minor: killing the 1-frame `█` flash (slice 1) also removes a brief full-screen flash — a small photosensitivity win.
 
 ## Perf-review-system gates (diff touches `Source/Core/`)
@@ -96,6 +96,7 @@ Per `AGENTS.md` § Verification automation.
 *(populated post-ship per `AGENTS.md` § Plan revision after implementation — bullet per shipped commit)*
 
 - v1 baseline shipped under the parent feature: `71059e93` · font-redaction screenshot censor replaces mosaic (`SmatchetImGuiFonts` Redaction font + `Push`/`Pop`; modal drops Full/Censored radios; mosaic + `bugreport_censor_block` removed; downscale kept).
+- Follow-up (Issues #3171, #3172, #3173): the redaction font draws every glyph as a block again (`Ui/RedactionFont.h`, a font loader of its own), a shot is only written when the presented frame used that font, and an unredacted or failed shot stops the submit and says so. Text inside textures (avatars, attachment previews) is still not covered.
 
 ## Deviations from plan
 *(populated post-ship — what changed, removed, or deferred relative to the original plan)*
