@@ -20,17 +20,20 @@ namespace SubprocessCapturePure {
 /// vector). Backslashes preceding a literal quote must be doubled per
 /// the MSC quoting rules — see MSDN "Parsing C++ command-line arguments"
 /// and ParseCmdLineW.
-/// Returns the input unchanged when it contains no whitespace and no
+/// Returns the input unchanged when it contains no whitespace, no
 /// quote characters (the caller can paste it into a command line
-/// verbatim). Otherwise wraps it in double quotes and escapes embedded
+/// verbatim) and, for a batch file (`forBatch`), none of the `,;=` at which
+/// cmd.exe splits %1, %2 ... as well. Otherwise wraps it in double quotes and escapes embedded
 /// quotes and the backslash runs that precede them.
-std::string QuoteArgvWindows(const std::string& arg);
+std::string QuoteArgvWindows(const std::string& arg, bool forBatch = false);
 
 /// A Windows command line: QuoteArgvWindows(argv0) then each of `args`
 /// quoted the same way, space-separated, so argv[0..] round-trip through
-/// CommandLineToArgvW in the child. Byte-transparent (UTF-8 or ANSI in,
+/// CommandLineToArgvW in the child. With `forBatch` the program is always
+/// quoted: cmd.exe would split a path like C:\R&D\p4.bat. Byte-transparent (UTF-8 or ANSI in,
 /// same encoding out).
-std::string BuildCommandLineWindows(const std::string& argv0, const std::vector<std::string>& args);
+std::string BuildCommandLineWindows(const std::string& argv0, const std::vector<std::string>& args,
+                                    bool forBatch = false);
 
 /// Quote a single argv element per POSIX shell rules using single-quote
 /// wrapping. Single quotes are escaped via the `'\''` trick. Used for
@@ -38,6 +41,9 @@ std::string BuildCommandLineWindows(const std::string& argv0, const std::vector<
 /// a char*[] argv, so quoting there is purely cosmetic for log lines
 /// the user pastes back into a shell.
 std::string QuoteArgvPosix(const std::string& arg);
+
+/// UTF-8 to UTF-16, "" when `s` cannot be converted. Off Windows every byte is widened as it is (only tests call it).
+std::wstring Utf8ToWide(const std::string& s);
 
 /// Build a Windows CreateProcessW-style env block as a UTF-16 (wide)
 /// string of `KEY=VALUE\0KEY=VALUE\0\0` segments, double-null terminated.
@@ -62,11 +68,17 @@ int64_t RemainingTimeoutMs(std::chrono::steady_clock::time_point start, int64_t 
 /// a full allow-list). The match is case-insensitive and substring-based
 /// on the well-known secret-bearing tokens (TOKEN, SECRET, PASSWORD, KEY,
 /// CREDENTIAL, the `_PAT` Personal-Access-Token suffix, AUTH, SESSION,
-/// COOKIE, PRIVATE). PATH / SYSTEMROOT / TEMP / locale / HOME / P4* / GIT*
-/// survive so p4, git and the file-pickers keep working. Deliberately a
+/// COOKIE, PRIVATE). PATH / SYSTEMROOT / TEMP / locale / HOME and
+/// the P4* / GIT* names without such a word survive. Deliberately a
 /// drop-sensitive scrub rather than an allow-list: an allow-list risks
 /// silently breaking a tool that relies on an unlisted variable.
+/// P4PASSWD (PASSWD) and SSH_AUTH_SOCK (AUTH) do match: a caller whose child
+/// logs in with them names them in CaptureOptions::keepSensitiveEnv.
 bool IsSensitiveEnvName(const std::string& name);
+
+/// True if the scrub drops `name`: IsSensitiveEnvName, and not one of `keep`
+/// (compared without regard to ASCII case, as Windows names are).
+bool IsScrubbedEnvName(const std::string& name, const std::vector<std::string>& keep);
 
 /// Filter `parentEnv` (the inherited NAME=VALUE pairs the platform layer
 /// enumerated) down to the non-sensitive entries — every name for which

@@ -288,6 +288,37 @@ TEST_SUITE("ChildProcessSpawn::SpawnDetached") {
         std::remove(req.logPath.c_str());
     }
 
+    TEST_CASE("extra environment entries leave the inherited ones as they are, non-ASCII ones too (#2908)") {
+        // o-umlaut and Cyrillic: no single Windows code page has both.
+        const std::string expected = "J\xC3\xB6rg \xD0\x96";
+#if defined(_WIN32)
+        REQUIRE(SetEnvironmentVariableW(L"SMATCHET_TEST_INHERITED", L"J\x00F6rg \x0416") != 0);
+#else
+        REQUIRE(::setenv("SMATCHET_TEST_INHERITED", expected.c_str(), 1) == 0);
+#endif
+        const auto seenByChild = [](const char* name) {
+            ChildProcessSpawn::DetachedSpawnRequest req;
+            req.exePath = HelperPath("subproc_helper_env");
+            req.args.push_back(name);
+            req.logPath = UniqueTempLogPath("env");
+            req.extraEnv.emplace_back("SMATCHET_TEST_EXTRA", "added");
+            ChildProcessSpawn::DetachedSpawnResult spawned;
+            REQUIRE(ChildProcessSpawn::SpawnDetached(req, spawned));
+            ChildGuard child(spawned);
+            REQUIRE(child.WaitExit(10000));
+            const std::string seen = ReadWholeFile(req.logPath);
+            std::remove(req.logPath.c_str());
+            return seen;
+        };
+        CHECK(seenByChild("SMATCHET_TEST_INHERITED") == expected);
+        CHECK(seenByChild("SMATCHET_TEST_EXTRA") == "added");
+#if defined(_WIN32)
+        SetEnvironmentVariableW(L"SMATCHET_TEST_INHERITED", nullptr);
+#else
+        ::unsetenv("SMATCHET_TEST_INHERITED");
+#endif
+    }
+
     TEST_CASE("a pre-existing log path is refused, never written through") {
         const std::string planted = UniqueTempLogPath("planted");
         {

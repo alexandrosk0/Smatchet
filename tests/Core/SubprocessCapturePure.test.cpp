@@ -92,6 +92,12 @@ TEST_SUITE("SubprocessCapturePure::BuildCommandLineWindows") {
 
 TEST_SUITE("SubprocessCapturePure::QuoteArgvPosix") {
 
+    TEST_CASE("for a batch file the program is always quoted, and so are arguments cmd.exe would split") {
+        CHECK(SubprocessCapturePure::BuildCommandLineWindows("C:\\R&D\\p4.bat", {"a;b", "c"}, true) ==
+              "\"C:\\R&D\\p4.bat\" \"a;b\" c");
+        CHECK(SubprocessCapturePure::BuildCommandLineWindows("C:\\a b\\p4.bat", {}, true) == "\"C:\\a b\\p4.bat\"");
+    }
+
     TEST_CASE("empty argv element produces ''") { CHECK(SubprocessCapturePure::QuoteArgvPosix("") == "''"); }
 
     TEST_CASE("bare safe token is unchanged") {
@@ -234,6 +240,17 @@ TEST_SUITE("SubprocessCapturePure::IsSensitiveEnvName") {
 }
 
 TEST_SUITE("SubprocessCapturePure::ScrubSensitiveEnv") {
+
+    TEST_CASE("a name the caller keeps survives, in any case; the others still go (#3155)") {
+        using SubprocessCapturePure::IsScrubbedEnvName;
+        const std::vector<std::string> keep = {"P4PASSWD", "SSH_AUTH_SOCK"};
+        CHECK(IsScrubbedEnvName("P4PASSWD", {}));
+        CHECK_FALSE(IsScrubbedEnvName("P4PASSWD", keep));
+        CHECK_FALSE(IsScrubbedEnvName("p4passwd", keep));
+        CHECK_FALSE(IsScrubbedEnvName("PATH", keep));
+        CHECK(IsScrubbedEnvName("GH_TOKEN", keep));
+        CHECK(IsScrubbedEnvName("MY_P4PASSWD", keep));
+    }
 
     TEST_CASE("drops sensitive entries, preserves order of the rest") {
         std::vector<std::pair<std::string, std::string>> parent;

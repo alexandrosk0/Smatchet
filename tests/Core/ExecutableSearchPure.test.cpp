@@ -1,0 +1,90 @@
+// The rules for finding a program named without a folder on Windows (#3157): never in the current directory.
+
+#include "ExecutableSearchPure.h"
+
+#include <doctest/doctest.h>
+
+#include <set>
+#include <string>
+#include <vector>
+
+using smatchet::executable_search::FindInFolders;
+using smatchet::executable_search::IsBareName;
+using smatchet::executable_search::IsFullyQualified;
+using smatchet::executable_search::TrustedFolders;
+
+namespace {
+
+struct FakeDisk {
+    std::set<std::wstring> files;
+    bool operator()(const std::wstring& path) const { return files.count(path) != 0; }
+};
+
+std::vector<std::wstring> FromPathVariable(const std::wstring& path) { return TrustedFolders(L"", L"", L"", path); }
+
+} // namespace
+
+TEST_CASE("ExecutableSearch: only a path that does not depend on the current directory is fully qualified") {
+    CHECK(IsFullyQualified(L"C:\\Program Files\\Perforce"));
+    CHECK(IsFullyQualified(L"c:/tools"));
+    CHECK(IsFullyQualified(L"\\\\server\\share"));
+    CHECK_FALSE(IsFullyQualified(L""));
+    CHECK_FALSE(IsFullyQualified(L"."));
+    CHECK_FALSE(IsFullyQualified(L".."));
+    CHECK_FALSE(IsFullyQualified(L"tools"));
+    CHECK_FALSE(IsFullyQualified(L"\\tools"));   // the current drive's root
+    CHECK_FALSE(IsFullyQualified(L"C:"));        // that drive's current directory
+    CHECK_FALSE(IsFullyQualified(L"C:tools"));   // relative to it
+    CHECK_FALSE(IsFullyQualified(L"1:\\tools")); // not a drive letter
+    CHECK_FALSE(IsFullyQualified(L"\\\\"));
+}
+
+TEST_CASE("ExecutableSearch: a name with a folder or drive is not searched for") {
+    CHECK(IsBareName(L"p4"));
+    CHECK(IsBareName(L"p4.exe"));
+    CHECK_FALSE(IsBareName(L""));
+    CHECK_FALSE(IsBareName(L".\\p4.exe"));
+    CHECK_FALSE(IsBareName(L"bin/p4.exe"));
+    CHECK_FALSE(IsBareName(L"C:p4.exe"));
+}
+
+TEST_CASE("ExecutableSearch: PATH entries that mean the current directory are left out") {
+    CHECK(FromPathVariable(L";.;C:\\Perforce;;tools;C:rel;\\root;") == std::vector<std::wstring>{L"C:\\Perforce"});
+    CHECK(FromPathVariable(L"").empty());
+}
+
+TEST_CASE("ExecutableSearch: a quoted PATH entry loses its quotes and keeps its semicolon") {
+    const std::vector<std::wstring> expected{L"C:\\a;b", L"D:\\c"};
+    CHECK(FromPathVariable(L"\"C:\\a;b\";D:\\c") == expected);
+}
+
+TEST_CASE("ExecutableSearch: a quote without a partner does not swallow the entries after it") {
+    const std::vector<std::wstring> folders = FromPathVariable(L"C:\\a\";C:\\Perforce;C:\\b");
+    CHECK(folders == std::vector<std::wstring>{L"C:\\a", L"C:\\Perforce", L"C:\\b"});
+}
+
+TEST_CASE("ExecutableSearch: the app, system and Windows folders come before PATH") {
+    const std::vector<std::wstring> expected{L"C:\\App", L"C:\\Windows\\System32", L"C:\\Windows", L"D:\\p4"};
+    CHECK(TrustedFolders(L"C:\\App", L"C:\\Windows\\System32", L"C:\\Windows", L"D:\\p4") == expected);
+}
+
+TEST_CASE("ExecutableSearch: a planted p4.exe in the current directory is not found, the installed one is") {
+    FakeDisk disk;
+    disk.files = {L"p4.exe", L".\\p4.exe", L"C:\\Downloads\\p4.exe", L"C:\\Perforce\\p4.exe"};
+    const std::vector<std::wstring> folders = FromPathVariable(L".;;C:\\Perforce");
+    CHECK(FindInFolders(L"p4", folders, {L".exe"}, disk) == L"C:\\Perforce\\p4.exe");
+
+    disk.files.erase(L"C:\\Perforce\\p4.exe");
+    CHECK(FindInFolders(L"p4", folders, {L".exe"}, disk).empty());
+}
+
+TEST_CASE("ExecutableSearch: the extension is added only to a name without one, and the first match wins") {
+    FakeDisk disk;
+    disk.files = {L"C:\\a\\p4vc.bat", L"C:\\b\\p4vc.exe", L"C:\\b\\p4vc.bat", L"C:\\b\\p4vc"};
+    const std::vector<std::wstring> both{L"C:\\a\\", L"C:\\b"};
+    CHECK(FindInFolders(L"p4vc", both, {L".exe", L".bat"}, disk) == L"C:\\a\\p4vc.bat");
+    CHECK(FindInFolders(L"p4vc", {L"C:\\b"}, {L".exe", L".bat"}, disk) == L"C:\\b\\p4vc.exe");
+    CHECK(FindInFolders(L"p4vc.bat", {L"C:\\b"}, {L".exe"}, disk) == L"C:\\b\\p4vc.bat");
+    CHECK(FindInFolders(L"p4vc.com", {L"C:\\b"}, {L".exe"}, disk).empty());
+    CHECK(FindInFolders(L"C:\\b\\p4vc.exe", {L"C:\\b"}, {L".exe"}, disk).empty()); // not a bare name
+}

@@ -1,0 +1,115 @@
+#pragma once
+
+// Where a program named without a folder ("p4", "p4vc") may be started from on Windows. Pure C++14, no platform
+// headers, so the rules run on every host (tests/Core/ExecutableSearchPure.test.cpp); the Windows side is
+// SubprocessCapture::ResolveTrustedExecutable.
+//
+// SearchPathW, CreateProcessW and ShellExecuteW all look in the current directory for a bare name. The app may be
+// started from a downloaded folder, and a p4.exe lying there must not run (#3157). So the folders are listed
+// here, without the current directory, and a PATH entry that depends on it ("", ".", "tools", "\tools", "C:tools")
+// is left out as well.
+
+#include "StringUtil.h"
+
+#include <algorithm>
+#include <initializer_list>
+#include <string>
+#include <vector>
+
+namespace smatchet {
+namespace executable_search {
+
+inline bool IsSeparator(wchar_t c) { return c == L'\\' || c == L'/'; }
+
+/// True for a path that means the same folder whatever the current directory and drive are: `C:\...` or `\\server\...`.
+inline bool IsFullyQualified(const std::wstring& path) {
+    if (path.size() >= 3 && path[1] == L':' && IsSeparator(path[2])) {
+        const wchar_t drive = path[0];
+        return (drive >= L'A' && drive <= L'Z') || (drive >= L'a' && drive <= L'z');
+    }
+    return path.size() >= 3 && IsSeparator(path[0]) && IsSeparator(path[1]) && !IsSeparator(path[2]);
+}
+
+/// True for a name to search for; false for anything with a folder or drive in it, which names one file already.
+inline bool IsBareName(const std::wstring& name) {
+    return !name.empty() && name.find_first_of(L"\\/:") == std::wstring::npos;
+}
+
+/// True unless `exe` is a .exe or .com file. Windows starts a batch file through cmd.exe, which gives characters a
+/// meaning that argument quoting does not take away; a path without an extension may turn out to be one.
+inline bool MayRunThroughCmd(const std::string& exe) {
+    const std::string extension = exe.size() < 4 ? std::string() : ToLowerAsciiCopy(exe.substr(exe.size() - 4));
+    return extension != ".exe" && extension != ".com";
+}
+
+/// True when `value` holds a character cmd.exe acts on: it may start another program (`&`, `|`), redirect a file or
+/// expand a variable. Such a value is never handed to a batch file.
+inline bool HasCmdMetaCharacter(const std::string& value) {
+    return value.find_first_of("&|<>^%!\"\r\n") != std::string::npos;
+}
+
+/// The folders to search, in the order CreateProcessW uses minus the current directory: the app's own, the system
+/// and Windows folders, then PATH. `pathVariable` is the raw `;`-separated value; an entry may be in quotes, and a
+/// quoted entry may hold a `;`.
+inline std::vector<std::wstring> TrustedFolders(const std::wstring& appFolder, const std::wstring& systemFolder,
+                                                const std::wstring& windowsFolder, const std::wstring& pathVariable) {
+    std::vector<std::wstring> folders;
+    const auto add = [&folders](const std::wstring& folder) {
+        if (IsFullyQualified(folder)) {
+            folders.push_back(folder);
+        }
+    };
+    add(appFolder);
+    add(systemFolder);
+    add(windowsFolder);
+    // A quote without a partner means nothing; taken for an opening one it would swallow every entry after it.
+    const bool paired = std::count(pathVariable.begin(), pathVariable.end(), L'"') % 2 == 0;
+    std::wstring entry;
+    bool quoted = false;
+    for (const wchar_t c : pathVariable) {
+        if (c == L'"') {
+            quoted = paired && !quoted;
+        } else if (c == L';' && !quoted) {
+            add(entry);
+            entry.clear();
+        } else {
+            entry.push_back(c);
+        }
+    }
+    add(entry);
+    return folders;
+}
+
+/// The full path of the first `folder\name` that `isFile` accepts, or "" when there is none or `name` is not a bare
+/// name. A name without a dot is tried with each of `extensions` in turn within a folder, never as it is.
+template <typename IsFile>
+std::wstring FindInFolders(const std::wstring& name, const std::vector<std::wstring>& folders,
+                           std::initializer_list<const wchar_t*> extensions, IsFile isFile) {
+    if (!IsBareName(name)) {
+        return std::wstring();
+    }
+    const bool hasExtension = name.find(L'.') != std::wstring::npos;
+    for (const std::wstring& folder : folders) {
+        std::wstring base = folder;
+        if (base.empty() || !IsSeparator(base.back())) {
+            base.push_back(L'\\');
+        }
+        base += name;
+        if (hasExtension) {
+            if (isFile(base)) {
+                return base;
+            }
+            continue;
+        }
+        for (const wchar_t* extension : extensions) {
+            const std::wstring candidate = base + extension;
+            if (isFile(candidate)) {
+                return candidate;
+            }
+        }
+    }
+    return std::wstring();
+}
+
+} // namespace executable_search
+} // namespace smatchet

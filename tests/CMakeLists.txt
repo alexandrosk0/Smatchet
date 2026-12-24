@@ -1751,6 +1751,8 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/MarkdownPreviewRender.cpp"
     Core/SubprocessCapturePure.test.cpp
     Core/SubprocessCapture.test.cpp
+    # Where a program named without a folder may be started from on Windows: never the current directory (#3157).
+    Core/ExecutableSearchPure.test.cpp
     # Detached-spawn handle isolation (infra 2026-12-11-bucket-e-timeout-520-does-not-bound-
     # spawn-child): the child inherits only its stdio, never the parent's capture pipe.
     Core/ChildProcessSpawn.test.cpp
@@ -2553,15 +2555,18 @@ endif()
 add_executable(subproc_helper_exit _helpers/subproc_helper_exit.cpp)
 add_executable(subproc_helper_sleep _helpers/subproc_helper_sleep.cpp)
 add_executable(subproc_helper_flood _helpers/subproc_helper_flood.cpp)
+add_executable(subproc_helper_env _helpers/subproc_helper_env.cpp)
 target_compile_features(subproc_helper_exit PRIVATE cxx_std_14)
 target_compile_features(subproc_helper_sleep PRIVATE cxx_std_14)
 target_compile_features(subproc_helper_flood PRIVATE cxx_std_14)
+target_compile_features(subproc_helper_env PRIVATE cxx_std_14)
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     target_link_options(subproc_helper_exit PRIVATE -static-libgcc -static-libstdc++ -static)
     target_link_options(subproc_helper_sleep PRIVATE -static-libgcc -static-libstdc++ -static)
     target_link_options(subproc_helper_flood PRIVATE -static-libgcc -static-libstdc++ -static)
+    target_link_options(subproc_helper_env PRIVATE -static-libgcc -static-libstdc++ -static)
 endif()
-add_dependencies(SmatchetTests subproc_helper_exit subproc_helper_sleep subproc_helper_flood)
+add_dependencies(SmatchetTests subproc_helper_exit subproc_helper_sleep subproc_helper_flood subproc_helper_env)
 target_compile_definitions(SmatchetTests PRIVATE
     "SMATCHET_TEST_HELPER_DIR=\"$<TARGET_FILE_DIR:subproc_helper_exit>\"")
 

@@ -2221,25 +2221,27 @@ const TranslationEntry kEntries[] = {
      u8"Impossible de démarrer p4vc (%s). Indiquez l'exécutable p4vc dans Préférences > Connexions > Perforce, ou "
      u8"installez P4V."},
     {"p4v.fail.unsafe_value",
-     "The command was not run: this file or changelist has a double quote or ends in a backslash, which would break "
-     "the command line. Use the default p4vc command, or open the item in P4V yourself.",
-     u8"La commande n'a pas été exécutée : ce fichier ou cette liste de modifications contient un guillemet double ou "
-     u8"se termine par une barre oblique inverse, ce qui casserait la ligne de commande. Utilisez la commande p4vc par "
-     u8"défaut, ou ouvrez l'élément vous-même dans P4V."},
+     "The command was not run: this file or changelist has a character in it that would break the command line. Open "
+     "the item in P4V yourself.",
+     u8"La commande n'a pas été exécutée : ce fichier ou cette liste de modifications contient un caractère qui "
+     u8"casserait la ligne de commande. Ouvrez l'élément vous-même dans P4V."},
     {"p4v.fail.line_break",
      "The command was not run: it has a line break in it. Fix the command under Preferences > Connections > Perforce "
      "so it is on one line.",
      u8"La commande n'a pas été exécutée : elle contient un saut de ligne. Corrigez-la dans Préférences > Connexions > "
      u8"Perforce pour qu'elle tienne sur une ligne."},
     {"p4v.fail.parse",
-     "The command was not run: it must start with a program, like p4vc.exe timelapse {file}. Fix it under Preferences "
-     "> Connections > Perforce.",
+     "The command was not run: it must start with a program, like p4vc.exe timelapse \"{file}\". Fix it under "
+     "Preferences > Connections > Perforce.",
      u8"La commande n'a pas été exécutée : elle doit commencer par un programme, par exemple p4vc.exe timelapse "
-     u8"{file}. Corrigez-la dans Préférences > Connexions > Perforce."},
+     u8"\"{file}\". Corrigez-la dans Préférences > Connexions > Perforce."},
     {"p4v.fail.start_custom",
      "Could not start \"%s\". Check the program name in the command under Preferences > Connections > Perforce.",
      u8"Impossible de démarrer « %s ». Vérifiez le nom du programme dans la commande, sous Préférences > Connexions > "
      u8"Perforce."},
+    {"p4v.fail.web",
+     "The link in the command could not be opened. Check it under Preferences > Connections > Perforce.",
+     u8"Le lien de la commande n'a pas pu être ouvert. Vérifiez-le sous Préférences > Connexions > Perforce."},
     {"p4v.fail.windows_only", "Opening P4V from here only works on Windows.",
      u8"L'ouverture de P4V depuis ici ne fonctionne que sous Windows."},
     {"p4v.fail.generic", "P4V did not start. Check the P4V settings under Preferences > Connections > Perforce.",

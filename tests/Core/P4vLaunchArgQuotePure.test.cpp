@@ -145,7 +145,13 @@ TEST_SUITE("P4vLaunch::P4vCustomCommandFieldRejected") {
         CHECK_FALSE(P4vCustomCommandFieldRejected("C:\\src\\foo.cpp")); // interior backslashes are fine
         CHECK_FALSE(P4vCustomCommandFieldRejected("12345"));
         CHECK_FALSE(P4vCustomCommandFieldRejected(""));      // empty ends with no backslash
-        CHECK_FALSE(P4vCustomCommandFieldRejected("a b c")); // spaces are the template author's concern, not injection
+        CHECK_FALSE(P4vCustomCommandFieldRejected("a b c")); // one argument: BuildCustomCommand quotes it
+    }
+
+    TEST_CASE("a value that reads as an option, or has a line break, is rejected") {
+        CHECK(P4vCustomCommandFieldRejected("-phost:1666"));
+        CHECK(P4vCustomCommandFieldRejected("a\nb"));
+        CHECK_FALSE(P4vCustomCommandFieldRejected("a-b"));
     }
 
     TEST_CASE("an embedded double-quote is rejected (wrap-quote closure / arg injection)") {
@@ -161,5 +167,141 @@ TEST_SUITE("P4vLaunch::P4vCustomCommandFieldRejected") {
         CHECK(P4vCustomCommandFieldRejected("\\")); // lone backslash
         // An INTERIOR backslash (not trailing) must NOT be rejected (no over-blocking).
         CHECK_FALSE(P4vCustomCommandFieldRejected("C:\\path\\file.cpp"));
+    }
+}
+
+TEST_SUITE("P4vLaunch::BuildCustomCommand") {
+    using P4vLaunch::BuildCustomCommand;
+    using P4vLaunch::CustomCommand;
+    using Status = P4vLaunch::CustomCommand::Status;
+    using Args = std::vector<std::wstring>;
+
+    // What the started program gets as its arguments.
+    Args ArgvOf(const CustomCommand& command) {
+        return ParseCommandLineArgvW(std::wstring(command.Args.begin(), command.Args.end()));
+    }
+
+    TEST_CASE("a spaced path stays one argument whether or not the template quotes it (#3215)") {
+        const std::string file = "C:\\Work\\My Game\\Foo.cpp";
+        for (const char* commandTemplate : {"p4vc.exe timelapse {file}", "p4vc.exe timelapse \"{file}\""}) {
+            CAPTURE(commandTemplate);
+            const CustomCommand command = BuildCustomCommand(commandTemplate, file, 42, "7");
+            REQUIRE(command.Result == Status::Ok);
+            CHECK(command.Exe == "p4vc.exe");
+            CHECK(ArgvOf(command) == Args{L"timelapse", L"C:\\Work\\My Game\\Foo.cpp"});
+        }
+    }
+
+    TEST_CASE("text in a path cannot add options (#3215)") {
+        const CustomCommand command = BuildCustomCommand("p4vc timelapse {file}", "C:\\a.cpp -p host:1666", 1, "");
+        REQUIRE(command.Result == Status::Ok);
+        CHECK(ArgvOf(command) == Args{L"timelapse", L"C:\\a.cpp -p host:1666"});
+        CHECK(BuildCustomCommand("p4vc timelapse {file}", "-phost:1666", 1, "").Result == Status::UnsafeValue);
+        CHECK(BuildCustomCommand("p4vc change {cl}", "", 1, "-phost:1666").Result == Status::UnsafeValue);
+    }
+
+    TEST_CASE("a placeholder inside a larger argument stays part of it") {
+        const std::string file = "C:\\My Game\\a.cpp";
+        CHECK(ArgvOf(BuildCustomCommand("p -f={file}@{cl} -l{line}", file, 42, "7")) ==
+              Args{L"-f=C:\\My Game\\a.cpp@7", L"-l42"});
+        // Backslashes the template puts right before the value do not escape the quote added around it.
+        CHECK(ArgvOf(BuildCustomCommand("p C:\\root\\{file} next", "My Game", 1, "")) ==
+              Args{L"C:\\root\\My Game", L"next"});
+        // An escaped quote in the template is not the start of a quoted argument.
+        CHECK(ArgvOf(BuildCustomCommand("p \\\"{file} next", "a b", 1, "")) == Args{L"\"a b", L"next"});
+    }
+
+    TEST_CASE("a value without spaces and an empty one go in as they are") {
+        CHECK(BuildCustomCommand("p4vc timelapse -l {line} {file}", "//depot/a.cpp", 42, "").Args ==
+              "timelapse -l 42 //depot/a.cpp");
+        CHECK(BuildCustomCommand("p4vc change {cl}", "", 1, "").Args == "change ");
+    }
+
+    TEST_CASE("a value's own placeholder text is not filled in again") {
+        CHECK(BuildCustomCommand("p {file} {cl}", "{cl}", 1, "7").Args == "{cl} 7");
+    }
+
+    TEST_CASE("the program is the template's own text") {
+        const CustomCommand quoted = BuildCustomCommand("  \"C:\\Program Files\\p4vc.exe\"  change {cl} ", "", 1, "7");
+        CHECK(quoted.Exe == "C:\\Program Files\\p4vc.exe");
+        CHECK(quoted.Args == "change 7");
+        CHECK(BuildCustomCommand("p4v", "", 1, "").Exe == "p4v");
+        CHECK(BuildCustomCommand("", "", 1, "").Result == Status::NoProgram);
+        CHECK(BuildCustomCommand("\"unclosed arg", "", 1, "").Result == Status::NoProgram);
+        CHECK(BuildCustomCommand("\"\" arg", "", 1, "").Result == Status::NoProgram);
+        CHECK(BuildCustomCommand("{file} --run", "C:\\evil.exe", 1, "").Result == Status::NoProgram);
+        CHECK(BuildCustomCommand("{cl}", "", 1, "evil.exe").Result == Status::NoProgram);
+    }
+
+    TEST_CASE("a value or template that would break the command line is refused") {
+        CHECK(BuildCustomCommand("p \"{file}\"", "a\"b", 1, "").Result == Status::UnsafeValue);
+        CHECK(BuildCustomCommand("p \"{file}\"", "a\\", 1, "").Result == Status::UnsafeValue);
+        CHECK(BuildCustomCommand("p {file}", "a\nb", 1, "").Result == Status::UnsafeValue);
+        CHECK(BuildCustomCommand("p {file}\nq", "a", 1, "").Result == Status::LineBreak);
+    }
+}
+
+TEST_SUITE("P4vLaunch::cmd.exe") {
+    TEST_CASE("only a .exe or .com file is known not to go through cmd.exe") {
+        CHECK_FALSE(P4vLaunch::MayRunThroughCmd("C:\\p4\\p4vc.EXE"));
+        CHECK_FALSE(P4vLaunch::MayRunThroughCmd("x.com"));
+        CHECK(P4vLaunch::MayRunThroughCmd("C:\\p4\\p4vc.bat"));
+        CHECK(P4vLaunch::MayRunThroughCmd("p4vc.cmd"));
+        CHECK(P4vLaunch::MayRunThroughCmd("C:\\p4\\p4vc"));
+        CHECK(P4vLaunch::MayRunThroughCmd(""));
+    }
+
+    TEST_CASE("the characters cmd.exe acts on are found") {
+        CHECK(P4vLaunch::HasCmdMetaCharacter("C:\\a&calc.cpp"));
+        CHECK(P4vLaunch::HasCmdMetaCharacter("C:\\%TEMP%\\a.cpp"));
+        CHECK_FALSE(P4vLaunch::HasCmdMetaCharacter("C:\\My Game (x86)\\a-b_c.cpp"));
+    }
+}
+
+TEST_SUITE("P4vLaunch::custom command, joined quotes and other programs") {
+    using P4vLaunch::BuildCustomCommand;
+    using P4vLaunch::WouldRunAsCommand;
+
+    TEST_CASE("a value next to another quoted part stays one argument") {
+        CHECK(BuildCustomCommand("p \"C:\\my root\\sub\"{file}", "a -phost:1666 b", 1, "").Args ==
+              "\"C:\\my root\\suba -phost:1666 b\"");
+        CHECK(BuildCustomCommand("p \"C:\\my root\\\\\"{file}", "a b", 1, "").Args == "\"C:\\my root\\a b\"");
+        CHECK(BuildCustomCommand("p {file}{cl}", "a b", 1, "c d").Args == "\"a bc d\"");
+        CHECK(BuildCustomCommand("p {file}\" x y\" z", "a b", 1, "").Args == "\"a b x y\" z");
+        CHECK(BuildCustomCommand("p {file} \"x y\"", "a b", 1, "").Args == "\"a b\" \"x y\"");
+    }
+
+    TEST_CASE("a value with a character at which cmd.exe splits arguments is quoted") {
+        CHECK(BuildCustomCommand("p.bat {file}", "C:\\x;-phost:1666,y=z.cpp", 1, "").Args ==
+              "\"C:\\x;-phost:1666,y=z.cpp\"");
+    }
+
+    TEST_CASE("a web address opens as one, with the value encoded and the server its own") {
+        const P4vLaunch::CustomCommand swarm = BuildCustomCommand("https://swarm/changes/{cl}", "", 1, "7");
+        CHECK(swarm.Result == P4vLaunch::CustomCommand::Status::Ok);
+        CHECK(swarm.Url == "https://swarm/changes/7");
+        CHECK(swarm.Exe.empty());
+        CHECK(BuildCustomCommand("https://swarm/files/{file}?line={line}", "a b/c&d#e", 3, "").Url ==
+              "https://swarm/files/a%20b/c%26d%23e?line=3");
+        CHECK(BuildCustomCommand("https://{file}/x", "evil.example", 1, "").Url.empty());
+        CHECK(BuildCustomCommand("https://swarm{cl}/x", "", 1, "@evil.example").Url.empty());
+        CHECK(BuildCustomCommand("https://swarm{cl}", "", 1, ".evil.example").Url.empty());
+    }
+
+    TEST_CASE("a template that starts a shell gets only values the shell reads as text") {
+        const char* const shells[] = {
+            "cmd.exe", "C:\\Windows\\System32\\CMD.EXE", "cmd", "powershell.exe", "pwsh", "bash.exe", "wt.exe"};
+        for (const char* shell : shells) {
+            CAPTURE(shell);
+            CHECK(WouldRunAsCommand(shell, "C:\\a&calc&.cpp"));
+            CHECK(WouldRunAsCommand(shell, "a;calc"));
+            CHECK(WouldRunAsCommand(shell, "//depot/x -p rsh:calc.exe"));
+            CHECK(WouldRunAsCommand(shell, "$(calc)"));
+            CHECK(WouldRunAsCommand(shell, "a'b"));
+            CHECK_FALSE(WouldRunAsCommand(shell, "//depot/My Game/a-b_c.cpp"));
+            CHECK_FALSE(WouldRunAsCommand(shell, "12345"));
+        }
+        CHECK_FALSE(WouldRunAsCommand("C:\\p4\\p4vc.exe", "C:\\a&b.cpp"));
+        CHECK(WouldRunAsCommand("C:\\p4\\p4vc.bat", "C:\\a&b.cpp"));
     }
 }

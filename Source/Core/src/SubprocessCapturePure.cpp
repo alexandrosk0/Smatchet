@@ -11,8 +11,6 @@
 
 namespace SubprocessCapturePure {
 
-namespace {
-
 #if defined(_WIN32)
 // UTF-8 → UTF-16 conversion for env-block entries. We embed this helper
 // inside the pure TU rather than reusing the SubprocessCapture.cpp
@@ -49,16 +47,14 @@ std::wstring Utf8ToWide(const std::string& s) {
 }
 #endif
 
-} // namespace
-
-std::string QuoteArgvWindows(const std::string& arg) {
+std::string QuoteArgvWindows(const std::string& arg, bool forBatch) {
     // Empty argv element must still produce "" so the parser sees a
     // zero-length token rather than dropping it.
     if (arg.empty()) {
         return std::string("\"\"");
     }
     // Bare token without whitespace or quotes: no quoting needed.
-    if (arg.find_first_of(" \t\v\"") == std::string::npos) {
+    if (arg.find_first_of(forBatch ? " \t\v\",;=" : " \t\v\"") == std::string::npos) {
         return arg;
     }
     std::string out;
@@ -93,11 +89,14 @@ std::string QuoteArgvWindows(const std::string& arg) {
     return out;
 }
 
-std::string BuildCommandLineWindows(const std::string& argv0, const std::vector<std::string>& args) {
-    std::string cmd = QuoteArgvWindows(argv0);
+std::string BuildCommandLineWindows(const std::string& argv0, const std::vector<std::string>& args, bool forBatch) {
+    std::string cmd = QuoteArgvWindows(argv0, forBatch);
+    if (forBatch && cmd.front() != '"') {
+        cmd = '"' + cmd + '"'; // a path to a file: it does not end in a backslash
+    }
     for (size_t i = 0; i < args.size(); ++i) {
         cmd.push_back(' ');
-        cmd.append(QuoteArgvWindows(args[i]));
+        cmd.append(QuoteArgvWindows(args[i], forBatch));
     }
     return cmd;
 }
@@ -162,19 +161,28 @@ std::wstring BuildEnvBlockWindows(const std::vector<std::pair<std::string, std::
     return out;
 }
 
-bool IsSensitiveEnvName(const std::string& name) {
-    // Uppercase a copy for case-insensitive substring matching. Env names
-    // are conventionally ASCII; non-ASCII bytes pass through untouched and
-    // simply won't match a token.
-    std::string upper;
-    upper.reserve(name.size());
-    for (size_t i = 0; i < name.size(); ++i) {
-        char c = name[i];
-        if (c >= 'a' && c <= 'z') {
-            c = static_cast<char>(c - ('a' - 'A'));
-        }
-        upper.push_back(c);
+namespace {
+
+// Env names are conventionally ASCII; other bytes pass through untouched.
+std::string UpperAscii(std::string s) {
+    for (char& c : s) {
+        c = (c >= 'a' && c <= 'z') ? static_cast<char>(c - ('a' - 'A')) : c;
     }
+    return s;
+}
+
+} // namespace
+
+bool IsScrubbedEnvName(const std::string& name, const std::vector<std::string>& keep) {
+    if (!IsSensitiveEnvName(name)) {
+        return false;
+    }
+    const std::string upper = UpperAscii(name);
+    return std::none_of(keep.begin(), keep.end(), [&upper](const std::string& k) { return UpperAscii(k) == upper; });
+}
+
+bool IsSensitiveEnvName(const std::string& name) {
+    const std::string upper = UpperAscii(name);
     static const char* const kTokens[] = {"TOKEN", "SECRET",     "PASSWORD", "PASSWD", "APIKEY",  "API_KEY",   "KEY",
                                           "AUTH",  "CREDENTIAL", "SESSION",  "COOKIE", "PRIVATE", "PASSPHRASE"};
     for (size_t i = 0; i < sizeof(kTokens) / sizeof(kTokens[0]); ++i) {

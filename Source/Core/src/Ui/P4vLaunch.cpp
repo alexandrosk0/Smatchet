@@ -1,16 +1,17 @@
-// Extracted verbatim from AnnotateAnalysisUi_Launch.cpp (user-info-window Slice 1).
-// Logic, log lines and the annotate_allow_custom_commands gate are unchanged --
-// only the namespace moved (AnnotateInternal -> P4vLaunch).
+// The p4v / p4vc launcher (Windows). How a custom command template is filled in is pure: Ui/P4vLaunchArgQuotePure.h.
 
 #include "Ui/P4vLaunch.h"
 
 #include "Logger.h"
 #include "SmatchetLocalization.h"
-#include "StringUtil.h"
 #include "Ui/P4vLaunchArgQuotePure.h"
 #include "Ui/SmatchetToast.h"
 
 #ifdef _WIN32
+#include "ExecutableSearchPure.h"
+#include "Ui/ExternalUrlOpen.h"
+#include "SubprocessCapture.h"
+#include "SubprocessCapturePure.h"
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -18,6 +19,7 @@
 #include <shellapi.h>
 #endif
 
+#include <algorithm>
 #include <string>
 
 namespace P4vLaunch {
@@ -26,51 +28,7 @@ namespace P4vLaunch {
 
 namespace {
 
-std::wstring Utf8ToWide(const std::string& s) {
-    if (s.empty()) {
-        return std::wstring();
-    }
-    const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), nullptr, 0);
-    if (n <= 0) {
-        return std::wstring();
-    }
-    std::wstring w(static_cast<size_t>(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), &w[0], n);
-    return w;
-}
-
-void ReplacePlaceholder(std::string& s, const char* key, const std::string& val) {
-    const std::string k = key;
-    size_t pos = 0;
-    while ((pos = s.find(k, pos)) != std::string::npos) {
-        s.replace(pos, k.size(), val);
-        pos += val.size();
-    }
-}
-
-bool SplitCommandExecutableAndArgs(const std::string& command, std::string& outExe, std::string& outArgs) {
-    const std::string trimmed = TrimCopy(command);
-    if (trimmed.empty()) {
-        return false;
-    }
-    if (trimmed[0] == '"') {
-        const size_t quoteEnd = trimmed.find('"', 1);
-        if (quoteEnd == std::string::npos || quoteEnd <= 1) {
-            return false;
-        }
-        outExe = trimmed.substr(1, quoteEnd - 1);
-        outArgs = TrimCopy(trimmed.substr(quoteEnd + 1));
-        return !outExe.empty();
-    }
-    size_t split = 0;
-    while (split < trimmed.size() && trimmed[split] != ' ' && trimmed[split] != '\t' && trimmed[split] != '\r' &&
-           trimmed[split] != '\n') {
-        ++split;
-    }
-    outExe = trimmed.substr(0, split);
-    outArgs = split < trimmed.size() ? TrimCopy(trimmed.substr(split + 1)) : std::string();
-    return !outExe.empty();
-}
+using SubprocessCapturePure::Utf8ToWide;
 
 std::wstring QuoteWinArgWide(const std::wstring& arg) {
     // Delegate to the pure, unit-tested helper. The canonical CommandLineToArgvW
@@ -82,28 +40,57 @@ std::wstring QuoteWinArgWide(const std::wstring& arg) {
     return P4vLaunch::QuoteWinArgWidePure(arg);
 }
 
-std::wstring ResolveP4VcExecutableWide(const AnnotateAnalysisConfig& cfg) {
-    const std::string& exeUtf8 = cfg.P4VcExecutable.empty() ? std::string("p4vc") : cfg.P4VcExecutable;
-    std::wstring wexe = Utf8ToWide(exeUtf8);
-    if (wexe.find(L'\\') != std::wstring::npos || wexe.find(L'/') != std::wstring::npos) {
-        return wexe;
+// The program registered for `name` under "App Paths", where ShellExecuteW looks too (chrome.exe, devenv.exe), when it
+// is an existing file given by its full path; "" otherwise.
+std::wstring RegisteredProgram(std::wstring name) {
+    if (name.find(L'.') == std::wstring::npos) {
+        name += L".exe";
     }
-    // Resolve a bare p4vc name to its absolute path so ShellExecuteW launches a
-    // fully-qualified trusted binary rather than re-searching PATH (audit #16 —
-    // binary-planting surface). A resolution miss falls back to the bare name
-    // and warns so the residual PATH-launch is observable.
-    wchar_t found[MAX_PATH];
-    wchar_t* fname = nullptr;
-    if (SearchPathW(nullptr, wexe.c_str(), L".exe", MAX_PATH, found, &fname) > 0) {
-        return std::wstring(found);
+    const std::wstring key = L"Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\" + name;
+    const HKEY roots[] = {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+    for (const HKEY root : roots) {
+        wchar_t value[1024] = {};
+        DWORD bytes = sizeof(value);
+        if (RegGetValueW(root, key.c_str(), nullptr, RRF_RT_REG_SZ, nullptr, value, &bytes) != ERROR_SUCCESS) {
+            continue;
+        }
+        std::wstring path(value);
+        path.erase(std::remove(path.begin(), path.end(), L'"'), path.end());
+        const DWORD attributes = GetFileAttributesW(path.c_str());
+        if (smatchet::executable_search::IsFullyQualified(path) && attributes != INVALID_FILE_ATTRIBUTES &&
+            (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+            return path;
+        }
     }
-    LOG_WARN("P4vLaunch: could not resolve \"%s\" to an absolute path via SearchPathW; "
-             "falling back to PATH-based launch (binary-planting surface, audit #16)",
-             exeUtf8.c_str());
-    return wexe;
+    return std::wstring();
 }
 
+// The program to hand to ShellExecuteW: a path as given, a bare name as the full path of the installed program, and
+// "" when it is not installed. ShellExecuteW would look for a bare name in the current directory
+// and in the working directory given to it, here the folder of the annotated file (#3157).
+std::wstring ResolveProgram(const std::string& exeUtf8) {
+    const std::wstring name = Utf8ToWide(exeUtf8);
+    if (!smatchet::executable_search::IsBareName(name)) {
+        return name;
+    }
+    std::wstring found = SubprocessCapture::ResolveTrustedExecutable(name, {L".exe", L".com", L".bat", L".cmd"});
+    if (found.empty()) {
+        found = RegisteredProgram(name);
+    }
+    if (found.empty()) {
+        LOG_WARN(
+            "P4vLaunch: \"%s\" is not installed (searched the app, system, Windows and PATH folders and App Paths)",
+            exeUtf8.c_str());
+    }
+    return found;
+}
+
+// The folder of a file on a drive, or "" (keep ours). Not for `//server/share/...`: the path may be text from a ticket,
+// and starting a program there would contact whatever server it names.
 std::wstring WorkingDirWideForFile(const std::string& fileUtf8) {
+    if (fileUtf8.size() < 3 || fileUtf8[1] != ':') {
+        return std::wstring();
+    }
     const size_t slash = fileUtf8.find_last_of("\\/");
     if (slash == std::string::npos || slash == 0) {
         return std::wstring();
@@ -135,6 +122,7 @@ bool LaunchP4VcLike(const AnnotateAnalysisConfig& cfg, const std::string& timela
         }
         return false;
     };
+    SubprocessCapture::KeepCmdOutOfCurrentDirectory();
     const std::wstring workDir = WorkingDirWideForFile(file);
     const wchar_t* workDirPtr = workDir.empty() ? nullptr : workDir.c_str();
 
@@ -152,8 +140,27 @@ bool LaunchP4VcLike(const AnnotateAnalysisConfig& cfg, const std::string& timela
         }
     }
 
+    const std::string unsafeValue = SmatchetLocalization::T(
+        "p4v.fail.unsafe_value", "The command was not run: this file or changelist has a character in it that would "
+                                 "break the command line. Open the item in P4V yourself.");
     if (!customCmd) {
-        const std::wstring app = ResolveP4VcExecutableWide(cfg);
+        const std::string configured = cfg.P4VcExecutable.empty() ? std::string("p4vc") : cfg.P4VcExecutable;
+        const std::wstring app = ResolveProgram(configured);
+        const auto notStarted = [&fail, &configured]() {
+            return fail(SmatchetLocalization::Format(
+                "p4v.fail.start_p4vc",
+                "Could not start p4vc (%s). Set the p4vc executable under Preferences > Connections > Perforce, or "
+                "install P4V.",
+                configured.c_str()));
+        };
+        if (app.empty()) {
+            return notStarted();
+        }
+        const std::string& value = isTimelapse ? file : cl;
+        if (P4vLaunch::ReadsAsOption(value) || P4vLaunch::WouldRunAsCommand(WideToUtf8ForLog(app), value)) {
+            LOG_WARN("LaunchP4VcLike: refused, the file or changelist would be read as an option or by cmd.exe");
+            return fail(unsafeValue);
+        }
         std::wstring params;
         if (isTimelapse) {
             params = L"timelapse -l " + std::to_wstring(line) + L" " + QuoteWinArgWide(Utf8ToWide(file));
@@ -172,56 +179,54 @@ bool LaunchP4VcLike(const AnnotateAnalysisConfig& cfg, const std::string& timela
         if (r <= 32) {
             LOG_WARN("LaunchP4VcLike: ShellExecuteW failed, result=%lld GetLastError=%lu", static_cast<long long>(r),
                      static_cast<unsigned long>(GetLastError()));
-            return fail(SmatchetLocalization::Format(
-                "p4v.fail.start_p4vc",
-                "Could not start p4vc (%s). Set the p4vc executable under Preferences > Connections > Perforce, or "
-                "install P4V.",
-                WideToUtf8ForLog(app).c_str()));
+            return notStarted();
         }
         return true;
     }
 
-    std::string cmd;
-    if (isTimelapse) {
-        cmd = timelapseTemplate;
-    } else {
-        cmd = changeTemplate;
+    const P4vLaunch::CustomCommand command =
+        P4vLaunch::BuildCustomCommand(isTimelapse ? timelapseTemplate : changeTemplate, file, line, cl);
+    using Status = P4vLaunch::CustomCommand::Status;
+    if (command.Result == Status::UnsafeValue) {
+        LOG_WARN("LaunchP4VcLike: custom command rejected because a {file}/{cl} value would break its command line");
+        return fail(unsafeValue);
     }
-    // Placeholder values are substituted raw into a command line whose quoting
-    // structure the template author controls — we cannot re-quote per-arg here.
-    // A {file}/{cl} value containing a double-quote could close the template's
-    // wrap quote and inject arguments; a value ENDING IN A BACKSLASH escapes the
-    // template's closing wrap quote ("foo\") and shifts the argument boundary
-    // (#1712 — same trailing-backslash injection class QuoteWinArgWidePure guards
-    // on the helper path, but here the raw field is the vector). Reject both.
-    if (P4vLaunch::P4vCustomCommandFieldRejected(file) || P4vLaunch::P4vCustomCommandFieldRejected(cl)) {
-        LOG_WARN("LaunchP4VcLike: custom command rejected because a {file}/{cl} value contains a double-quote "
-                 "or ends with a backslash");
-        return fail(SmatchetLocalization::T("p4v.fail.unsafe_value",
-                                            "The command was not run: this file or changelist has a double quote "
-                                            "or ends in a backslash, which would break the command line. Use the "
-                                            "default p4vc command, or open the item in P4V yourself."));
-    }
-    ReplacePlaceholder(cmd, "{file}", file);
-    ReplacePlaceholder(cmd, "{line}", std::to_string(line));
-    ReplacePlaceholder(cmd, "{cl}", cl);
-    if (cmd.find('\r') != std::string::npos || cmd.find('\n') != std::string::npos) {
+    if (command.Result == Status::LineBreak) {
         LOG_WARN("LaunchP4VcLike: custom command rejected because it contains newline characters");
         return fail(SmatchetLocalization::T("p4v.fail.line_break",
                                             "The command was not run: it has a line break in it. Fix the command "
                                             "under Preferences > Connections > Perforce so it is on one line."));
     }
-    std::string exeUtf8;
-    std::string argsUtf8;
-    if (!SplitCommandExecutableAndArgs(cmd, exeUtf8, argsUtf8)) {
+    if (command.Result != Status::Ok) {
         LOG_WARN("LaunchP4VcLike: custom command parse failed. Expected: <exe> [args]");
         return fail(SmatchetLocalization::T("p4v.fail.parse",
                                             "The command was not run: it must start with a program, like "
-                                            "p4vc.exe timelapse {file}. Fix it under Preferences > Connections > "
+                                            "p4vc.exe timelapse \"{file}\". Fix it under Preferences > Connections > "
                                             "Perforce."));
     }
+    if (!command.Url.empty()) {
+        return ExternalUrlOpen::Open(command.Url, "LaunchP4VcLike") ||
+               fail(SmatchetLocalization::T("p4v.fail.web", "The link in the command could not be opened. Check it "
+                                                            "under Preferences > Connections > Perforce."));
+    }
+    const std::string& exeUtf8 = command.Exe;
+    const std::string& argsUtf8 = command.Args;
     LOG_INFO("LaunchP4VcLike (custom direct launch): exe=\"%s\" args=\"%s\"", exeUtf8.c_str(), argsUtf8.c_str());
-    const std::wstring wexe = Utf8ToWide(exeUtf8);
+    const auto notStarted = [&fail, &exeUtf8]() {
+        return fail(SmatchetLocalization::Format("p4v.fail.start_custom",
+                                                 "Could not start \"%s\". Check the program name in the command "
+                                                 "under Preferences > Connections > Perforce.",
+                                                 exeUtf8.c_str()));
+    };
+    const std::wstring wexe = ResolveProgram(exeUtf8);
+    if (wexe.empty()) {
+        return notStarted();
+    }
+    const std::string program = WideToUtf8ForLog(wexe);
+    if (P4vLaunch::WouldRunAsCommand(program, file) || P4vLaunch::WouldRunAsCommand(program, cl)) {
+        LOG_WARN("LaunchP4VcLike: refused, a batch file or shell would read part of a value as a command");
+        return fail(unsafeValue);
+    }
     const std::wstring wargs = Utf8ToWide(argsUtf8);
     SetLastError(0);
     const INT_PTR r = reinterpret_cast<INT_PTR>(
@@ -229,10 +234,7 @@ bool LaunchP4VcLike(const AnnotateAnalysisConfig& cfg, const std::string& timela
     if (r <= 32) {
         LOG_WARN("LaunchP4VcLike: ShellExecuteW(custom) failed, result=%lld GetLastError=%lu",
                  static_cast<long long>(r), static_cast<unsigned long>(GetLastError()));
-        return fail(SmatchetLocalization::Format("p4v.fail.start_custom",
-                                                 "Could not start \"%s\". Check the program name in the command "
-                                                 "under Preferences > Connections > Perforce.",
-                                                 exeUtf8.c_str()));
+        return notStarted();
     }
     return true;
 }

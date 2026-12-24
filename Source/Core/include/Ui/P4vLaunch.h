@@ -6,11 +6,12 @@
 #include <string>
 
 /**
- * p4v / p4vc launcher, extracted verbatim from AnnotateAnalysisUi_Launch.cpp so
- * non-Annotate windows (User Info window) can reuse it. Behaviour unchanged:
- * direct `p4vc timelapse|change` by default; custom command templates require
- * the `annotate_allow_custom_commands` config opt-in. Windows-only (returns
- * false elsewhere).
+ * p4v / p4vc launcher, shared by the Annotate and User Info windows. Direct
+ * `p4vc timelapse|change` by default; custom command templates require the
+ * `annotate_allow_custom_commands` config opt-in. A program given by name is
+ * looked up in the trusted folders and App Paths, never in the current
+ * directory, and a file or changelist that the program would read as an option
+ * or a command is refused. Windows-only (returns false elsewhere).
  */
 namespace P4vLaunch {
 

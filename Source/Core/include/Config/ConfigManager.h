@@ -817,7 +817,8 @@ struct AnnotateAnalysisConfig {
     P4RunCommandFn P4RunOverride;
     std::string P4Executable = "p4";
     std::string P4VcExecutable = "p4vc";
-    /** If non-empty, used instead of default `p4vc timelapse -l {line} {file}`. Placeholders: {file}, {line}, {cl}. */
+    /** If non-empty, used instead of the default p4vc call, e.g. `p4vc timelapse -l {line} "{file}"`. Placeholders:
+     *  {file}, {line}, {cl}. */
     std::string TimelapseCommandTemplate;
     /** If non-empty, used instead of default `p4vc change {cl}`. Placeholders: {cl}, {file}, {line}. */
     std::string ChangeCommandTemplate;
