@@ -40,6 +40,8 @@
 #include <string>
 #include <vector>
 
+extern "C" void SmatchetUiTestMarkKeybindingsDirty(); // Ui/SmatchetUI_Keybindings.cpp, UI-test builds only
+
 namespace {
 
 template <typename Pred> bool YieldUntil(ImGuiTestContext* ctx, Pred pred, int maxFrames = 300) {
@@ -606,6 +608,60 @@ bool DiscardConfirmOpen() {
     const ImGuiPopupData* top = GImGui->OpenPopupStack.Size > 0 ? &GImGui->OpenPopupStack.back() : nullptr;
     return top != nullptr && top->Window != nullptr && top->Window->ParentWindow != nullptr &&
            std::strcmp(top->Window->ParentWindow->Name, "Composer row host") == 0;
+}
+
+// Today a binding on Ctrl+B runs while a description box has the caret (the side bar toggle by default).
+void RegisterFormatKeys(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DescriptionComposer", "NewIssueRow_CtrlBRunsItsBinding");
+    t->GuiFunc = DrawRowHost;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: the app did not boot");
+            return;
+        }
+        ClearRow(*app);
+        const bool readOnlyBefore = g_ui.cfg.ReadOnlyMode;
+        const bool reachableBefore = g_ui.cfg.BackendHasBeenReachable;
+        const std::vector<Keybinding> bindingsBefore = g_ui.cfg.Keybindings.Bindings;
+        g_ui.cfg.ReadOnlyMode = true; // see s_drawRowHost
+        g_ui.cfg.BackendHasBeenReachable = true;
+        // The palette stands in for the side bar: whether a binding ran is plain to see.
+        Keybinding palette;
+        palette.CommandId = "ui.command_palette";
+        palette.Hotkeys = {"Ctrl+B"};
+        g_ui.cfg.Keybindings.Bindings = {palette};
+        SmatchetUiTestMarkKeybindingsDirty();
+        const auto paletteOpen = [] {
+            const ImGuiWindow* w = ImGui::FindWindowByName("##cmdpalette");
+            return w != nullptr && w->Active;
+        };
+        s_drawRowHost = true;
+        ctx->Yield(2);
+        ctx->WindowFocus("//Composer row host");
+        g_ui.newIssueDraft.ProjectKey = "OFF";
+        g_ui.newIssueDraftActive = true;
+        g_ui.newIssueFocusSummaryPending = true;
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return GImGui->ActiveId != 0 && !g_ui.newIssueFocusSummaryPending; }, 60));
+        ctx->SetRef("Composer row host");
+        ctx->ItemClick("row_host/description/##input");
+        ctx->KeyChars("word");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_B);
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(paletteOpen());
+        IM_CHECK_STR_EQ_NO_RET(RowDescText().c_str(), "word");
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(3);
+
+        g_ui.cfg.Keybindings.Bindings = bindingsBefore;
+        SmatchetUiTestMarkKeybindingsDirty();
+        ImGui::ClearActiveID();
+        ClearRow(*app);
+        s_drawRowHost = false;
+        g_ui.cfg.BackendHasBeenReachable = reachableBefore;
+        g_ui.cfg.ReadOnlyMode = readOnlyBefore;
+        ctx->Yield(2);
+    };
 }
 
 // The row's own keys around the template picker and the preview. Quick Create has other key handling, so its cases
@@ -1242,4 +1298,5 @@ extern "C" void SmatchetRegisterDescriptionComposerTests(ImGuiTestEngine* engine
     RegisterKeyClaimProbe(engine);
     RegisterTemplatePicker(engine);
     RegisterPreviewToggle(engine);
+    RegisterFormatKeys(engine);
 }
