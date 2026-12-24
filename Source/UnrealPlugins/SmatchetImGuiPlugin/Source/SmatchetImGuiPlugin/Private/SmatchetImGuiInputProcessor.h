@@ -27,7 +27,7 @@ class FSmatchetImGuiInputProcessor : public IInputProcessor {
     /** Call before UnregisterInputPreProcessor so editor tooltips are not left disabled. */
     void EnsureTooltipsRestored();
 
-    /** Call before UnregisterInputPreProcessor: removes the Windows pen tracker (see PushPointerSource). */
+    /** Call before UnregisterInputPreProcessor: removes the Windows message tracker (pen contacts and typed text). */
     void DetachPlatformHooks();
 
     virtual void Tick(const float DeltaTime, FSlateApplication& SlateApp, TSharedRef<ICursor> Cursor) override;
@@ -67,6 +67,8 @@ class FSmatchetImGuiInputProcessor : public IInputProcessor {
     void ForwardPointerPosition(const FVector2f& ClientPos);
     /** Second and later fingers are ignored (no multi-touch); the event is still consumed. */
     static bool IsSecondaryTouch(const FPointerEvent& PointerEvent);
+    /** True when WM_CHAR delivers the typed text, so the key events must not type it a second time. */
+    static bool TextComesFromWindowMessages();
     /** True when Ctrl/Alt/Cmd are held — ImGui handles shortcuts; do not inject InputQueueCharacters. */
     bool HasTextInputBlockingModifier(const FKeyEvent& InKeyEvent) const;
 

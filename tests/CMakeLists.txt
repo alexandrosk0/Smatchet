@@ -1761,6 +1761,8 @@ add_executable(SmatchetTests
     Core/PlanDocIndex.test.cpp
     # Android: bringing the drawing surface back on a context lost in the background (#3142).
     Core/SurfaceBringUpPure.test.cpp
+    # Unreal overlay: the characters a WM_CHAR stream types (#3286).
+    Core/UnrealTextInputPure.test.cpp
     # Detached-spawn handle isolation (infra 2026-12-11-bucket-e-timeout-520-does-not-bound-
     # spawn-child): the child inherits only its stdio, never the parent's capture pipe.
     Core/ChildProcessSpawn.test.cpp

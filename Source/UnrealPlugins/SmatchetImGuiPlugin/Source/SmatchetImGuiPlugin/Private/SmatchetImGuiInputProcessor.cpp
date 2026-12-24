@@ -14,6 +14,7 @@
 #include "Misc/Paths.h"
 #include "Slate/SceneViewport.h"
 #include "SmatchetImGuiHostC.h"
+#include "SmatchetTextInputPure.h"
 #include "Widgets/SWindow.h"
 #include "HAL/Platform.h"
 #if PLATFORM_WINDOWS
@@ -42,15 +43,31 @@ static int32 GSmatchetMouseButtonSessionDepth = 0;
 
 #if PLATFORM_WINDOWS
 /**
+ * True while the application the message tracker sits in is also the one Slate takes its key events from. Exactly
+ * one of the two then types: WM_CHAR when true, the key events otherwise (Slate's platform application was
+ * replaced, so its keys need not come from this process's windows).
+ */
+static bool WindowMessagesCarryText();
+
+/**
  * Slate reports a Windows pen contact as a touch event (WM_POINTER with PT_PEN goes through OnTouchStarted)
  * and FPointerEvent carries no pen flag. Registered message handlers see the raw WM_POINTER* message before
  * Slate's deferred dispatch, so this records whether the latest pointer contact came from a pen; the pen
  * then drives ImGui as a mouse instead of going through the finger gestures.
+ *
+ * It also takes the typed text from WM_CHAR. FKeyEvent's character is the key's untranslated one, so it types Q
+ * for AltGr+Q; WM_CHAR carries what the active layout makes of the key (#3286). The handlers run on the game
+ * thread, as the key events do.
  */
-class FSmatchetPenPointerTracker final : public IWindowsMessageHandler {
+class FSmatchetWindowsMessageTracker final : public IWindowsMessageHandler {
   public:
     virtual bool ProcessMessage(HWND, uint32 Msg, WPARAM WParam, LPARAM, int32&) override {
-        if (Msg == WM_POINTERDOWN || Msg == WM_POINTERUPDATE) {
+        if (Msg == WM_CHAR) {
+            const uint32 Character = TextAssembler.Push(static_cast<uint16>(WParam));
+            if (Character != 0 && Host && SmatchetHost_IsUiVisible(Host) != 0 && WindowMessagesCarryText()) {
+                SmatchetHost_AddInputCharacter(Host, Character);
+            }
+        } else if (Msg == WM_POINTERDOWN || Msg == WM_POINTERUPDATE) {
             POINTER_INPUT_TYPE Type = PT_POINTER;
             if (::GetPointerType(GET_POINTERID_WPARAM(WParam), &Type)) {
                 bPenActive = (Type == PT_PEN);
@@ -60,17 +77,28 @@ class FSmatchetPenPointerTracker final : public IWindowsMessageHandler {
     }
 
     bool bPenActive = false;
+    /** The host the typed text goes to; nullptr once the module lets go of it (DetachPlatformHooks). */
+    SmatchetImGuiHostHandle Host = nullptr;
+
+  private:
+    smatchet::unreal_input::Utf16TextAssembler TextAssembler;
 };
 
-static FSmatchetPenPointerTracker GSmatchetPenPointerTracker;
+static FSmatchetWindowsMessageTracker GSmatchetWindowsMessageTracker;
 
 /**
- * The platform application the pen tracker was added to. DetachPlatformHooks removes the handler from this
+ * The platform application the message tracker was added to. DetachPlatformHooks removes the handler from this
  * object, not from whatever Slate reports at shutdown: Pixel Streaming and the automation driver swap Slate's
  * platform application at runtime. Weak, so the module never keeps the application alive past
  * FSlateApplication::Shutdown.
  */
-static TWeakPtr<GenericApplication> GSmatchetPenTrackerApp;
+static TWeakPtr<GenericApplication> GSmatchetMessageTrackerApp;
+
+static bool WindowMessagesCarryText() {
+    const TSharedPtr<GenericApplication> TrackedApp = GSmatchetMessageTrackerApp.Pin();
+    return TrackedApp.IsValid() && FSlateApplication::IsInitialized() &&
+           FSlateApplication::Get().GetPlatformApplication().Get() == TrackedApp.Get();
+}
 
 /**
  * Returns App as the native FWindowsApplication, or nullptr when it is anything else. Engine modules build
@@ -127,28 +155,30 @@ FVector2f MapPointerToClientLocal(FSlateApplication& SlateApp, const FPointerEve
 
 FSmatchetImGuiInputProcessor::FSmatchetImGuiInputProcessor(SmatchetImGuiHostHandle InHost) : Host(InHost) {
 #if PLATFORM_WINDOWS
-    if (!GSmatchetPenTrackerApp.IsValid() && FSlateApplication::IsInitialized()) {
+    if (!GSmatchetMessageTrackerApp.IsValid() && FSlateApplication::IsInitialized()) {
         const TSharedPtr<GenericApplication> PlatformApp = FSlateApplication::Get().GetPlatformApplication();
         if (FWindowsApplication* WindowsApp = AsNativeWindowsApplication(PlatformApp.Get())) {
-            WindowsApp->AddMessageHandler(GSmatchetPenPointerTracker);
-            GSmatchetPenTrackerApp = PlatformApp;
+            WindowsApp->AddMessageHandler(GSmatchetWindowsMessageTracker);
+            GSmatchetMessageTrackerApp = PlatformApp;
         } else {
             UE_LOG(LogSmatchetImGuiInputProcessor, Log,
                    TEXT("Smatchet: Slate's platform application is not the native Windows application - pen "
-                        "contacts are handled as touch."));
+                        "contacts are handled as touch, and typed text comes from the key events."));
         }
     }
+    GSmatchetWindowsMessageTracker.Host = Host;
 #endif
 }
 
 void FSmatchetImGuiInputProcessor::DetachPlatformHooks() {
 #if PLATFORM_WINDOWS
-    if (const TSharedPtr<GenericApplication> TrackedApp = GSmatchetPenTrackerApp.Pin()) {
+    if (const TSharedPtr<GenericApplication> TrackedApp = GSmatchetMessageTrackerApp.Pin()) {
         // Only ever set to a native FWindowsApplication (see the constructor), so this downcast is exact.
-        static_cast<FWindowsApplication*>(TrackedApp.Get())->RemoveMessageHandler(GSmatchetPenPointerTracker);
+        static_cast<FWindowsApplication*>(TrackedApp.Get())->RemoveMessageHandler(GSmatchetWindowsMessageTracker);
     }
-    GSmatchetPenTrackerApp.Reset();
-    GSmatchetPenPointerTracker.bPenActive = false;
+    GSmatchetMessageTrackerApp.Reset();
+    GSmatchetWindowsMessageTracker.bPenActive = false;
+    GSmatchetWindowsMessageTracker.Host = nullptr;
 #endif
 }
 
@@ -337,12 +367,14 @@ bool FSmatchetImGuiInputProcessor::HandleKeyDownEvent(FSlateApplication& SlateAp
     const int32 ImGuiKey = ToImGuiKey(InKeyEvent);
     SmatchetHost_ApplyKeyChordDown(Host, ImGuiKey, ctrl, shift, alt, superKey);
 
-    // UE's IInputProcessor has no character callback; use FKeyEvent's character value instead.
+    // On Windows the text comes from WM_CHAR (FSmatchetWindowsMessageTracker). Elsewhere, and when the platform
+    // application is not the native one: UE's IInputProcessor has no character callback, so use FKeyEvent's
+    // character value instead.
     // This helps ImGui `InputText` widgets without implementing a custom Slate text input path.
     // GetCharacter() is uint32; avoid TCHAR (may be 16-bit) to prevent C4244 narrowing warnings.
     // Do not inject characters when modifiers are held — UE still returns 'v' for Ctrl+V and
     // ImGui would type it instead of pasting from the clipboard.
-    if (!HasTextInputBlockingModifier(InKeyEvent)) {
+    if (!TextComesFromWindowMessages() && !HasTextInputBlockingModifier(InKeyEvent)) {
         const uint32 Character = InKeyEvent.GetCharacter();
         if (Character != 0) {
             SmatchetHost_AddInputCharacter(Host, static_cast<unsigned int>(Character));
@@ -527,7 +559,7 @@ void FSmatchetImGuiInputProcessor::ForwardPointerPosition(const FVector2f& Clien
 
 void FSmatchetImGuiInputProcessor::PushPointerSource(const FPointerEvent& PointerEvent) {
 #if PLATFORM_WINDOWS
-    const bool bTouch = PointerEvent.IsTouchEvent() && !GSmatchetPenPointerTracker.bPenActive;
+    const bool bTouch = PointerEvent.IsTouchEvent() && !GSmatchetWindowsMessageTracker.bPenActive;
 #else
     const bool bTouch = PointerEvent.IsTouchEvent();
 #endif
@@ -539,7 +571,7 @@ void FSmatchetImGuiInputProcessor::PushPointerSource(const FPointerEvent& Pointe
     }
     bPointerIsTouch = bTouch;
     // 0 = ImGuiMouseSource_Mouse, 1 = ImGuiMouseSource_TouchScreen (SmatchetHost_SetMouseSource contract).
-    // A Windows pen arrives as a touch event too; FSmatchetPenPointerTracker sends it as a mouse.
+    // A Windows pen arrives as a touch event too; FSmatchetWindowsMessageTracker sends it as a mouse.
     SmatchetHost_SetMouseSource(Host, bTouch ? 1 : 0);
 }
 
@@ -655,6 +687,14 @@ int32 FSmatchetImGuiInputProcessor::ToImGuiKey(const FKeyEvent& InKeyEvent) cons
         return ImGuiKey_Backslash;
 
     return -1;
+}
+
+bool FSmatchetImGuiInputProcessor::TextComesFromWindowMessages() {
+#if PLATFORM_WINDOWS
+    return WindowMessagesCarryText();
+#else
+    return false;
+#endif
 }
 
 bool FSmatchetImGuiInputProcessor::HasTextInputBlockingModifier(const FKeyEvent& InKeyEvent) const {
