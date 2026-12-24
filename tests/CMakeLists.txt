@@ -1748,6 +1748,8 @@ add_executable(SmatchetTests
     # Pure-logic only (the ImGui-side render is bucket E). Links the same
     # MarkdownPreviewRender.cpp the production targets compile.
     Core/MarkdownPreviewPlan.test.cpp
+    # Layout, selection and copy of the preview, drawn in a headless ImGui context.
+    Core/MarkdownPreviewLayout.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/MarkdownPreviewRender.cpp"
     Core/SubprocessCapturePure.test.cpp
     Core/SubprocessCapture.test.cpp

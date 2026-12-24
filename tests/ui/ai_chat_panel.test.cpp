@@ -801,6 +801,98 @@ void RegisterEscIdleNoCaretNoOp(ImGuiTestEngine* engine) {
     };
 }
 
+// Ctrl+C in the chat history; what is on the clipboard after it.
+std::string CopyWithCtrlC(ImGuiTestContext* ctx) {
+    ImGui::SetClipboardText("");
+    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_C);
+    ctx->Yield(3);
+    const char* clip = ImGui::GetClipboardText();
+    return clip != nullptr ? clip : "";
+}
+
+constexpr int kLongHistoryTurns = 60;
+
+ImGuiWindow* HistoryWindow() {
+    for (ImGuiWindow* w : GImGui->Windows) {
+        if (w->Active && std::string(w->Name).find("##AiAssistantHistory") != std::string::npos) {
+            return w;
+        }
+    }
+    return nullptr;
+}
+
+void CheckSelectionWithTurnsOffScreen(ImGuiTestContext* ctx) {
+    IM_CHECK(OpenAssistantPanelWithInput(ctx));
+    ImGuiWindow* history = HistoryWindow();
+    IM_CHECK(history != nullptr);
+    IM_CHECK(history->ScrollMax.y > history->InnerRect.GetHeight() * 2.0f);
+    g_ui.assistantAutoScrollAtTail = false; // the panel follows new turns until the user scrolls up
+    ImGui::SetScrollY(history, history->InnerRect.GetHeight());
+    ctx->Yield(3);
+
+    // Drag from one piece of text near the bottom of the view to another one below it.
+    const ImRect view = history->InnerRect;
+    const auto moveToText = [&](ImVec2 from) {
+        for (float dy = 0.0f; dy < view.GetHeight() * 0.2f; dy += 4.0f) {
+            ctx->MouseMoveToPos(ImVec2(from.x, from.y + dy));
+            ctx->Yield();
+            if (ImGui::GetMouseCursor() == ImGuiMouseCursor_TextInput) {
+                return true;
+            }
+        }
+        return false;
+    };
+    IM_CHECK(moveToText(ImVec2(view.Min.x + 20.0f, view.Min.y + view.GetHeight() * 0.5f)));
+    ctx->MouseDown(0);
+    ctx->MouseMoveToPos(ImVec2(view.Min.x + 60.0f, view.Min.y + view.GetHeight() * 0.7f));
+    const bool endOnText = moveToText(ImGui::GetIO().MousePos);
+    ctx->MouseUp(0);
+    IM_CHECK(endOnText);
+    ctx->Yield(2);
+    const std::string dragged = CopyWithCtrlC(ctx);
+    IM_CHECK(dragged.find("word") != std::string::npos);
+
+    ImGui::SetScrollY(history, history->Scroll.y + view.GetHeight() * 0.4f);
+    ctx->Yield(3);
+    // A place among the drawn turns, not a text: with turns above no longer drawn it names other text.
+    IM_CHECK_NO_RET(CopyWithCtrlC(ctx) != dragged);
+
+    // Select all takes the drawn turns only.
+    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+    const std::string all = CopyWithCtrlC(ctx);
+    IM_CHECK_NO_RET(!all.empty());
+    IM_CHECK_NO_RET(all.find("word0 ") == std::string::npos);
+}
+
+// A selection in a long conversation, scrolled so that turns above it are off screen and not drawn.
+void RegisterSelectionWithTurnsOffScreen(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "Selection_WithTurnsOffScreen");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        const bool origOpen = g_ui.assistantPanelOpen;
+        const bool origWhisperSetup = g_ui.cfg.WhisperSetupCompleted;
+        g_ui.assistantHistory.clear();
+        for (int i = 0; i < kLongHistoryTurns; ++i) {
+            AiMessage turn;
+            turn.Role = i % 2 == 0 ? "user" : "assistant";
+            turn.Content = "word" + std::to_string(i) + " of turn " + std::to_string(i);
+            g_ui.assistantHistory.push_back(turn);
+        }
+        g_ui.assistantHistoryRowIds.assign(g_ui.assistantHistory.size(), 0);
+        g_ui.assistantHistoryHydrated = true;
+        CheckSelectionWithTurnsOffScreen(ctx);
+        g_ui.assistantHistory.clear();
+        g_ui.assistantHistoryRowIds.clear();
+        g_ui.assistantAutoScrollAtTail = true;
+        g_ui.assistantPanelOpen = origOpen;
+        g_ui.cfg.WhisperSetupCompleted = origWhisperSetup;
+        ctx->Yield();
+    };
+}
+
 #endif // SMATCHET_WITH_AI
 
 } // namespace
@@ -820,6 +912,7 @@ extern "C" void SmatchetRegisterAiChatPanelTests(ImGuiTestEngine* engine) {
     RegisterEscIdleHandsKeyboardBack(engine);
     RegisterEscWhileReplyingStopsItKeepsCaret(engine);
     RegisterEscIdleNoCaretNoOp(engine);
+    RegisterSelectionWithTurnsOffScreen(engine);
 #endif
 }
 

@@ -13,6 +13,9 @@
 #include "MarkdownPreviewRender.h"
 #include "SmatchetImGuiFonts.h"
 
+#include "imgui.h"
+#include "imgui_internal.h"
+
 #include <doctest/doctest.h>
 
 #include <cstdint>
@@ -25,6 +28,11 @@
 // transitive ImGui font-atlas / preview-font dependency stack.
 const SmatchetPreviewFonts& SmatchetGetPreviewFonts() {
     static SmatchetPreviewFonts s_stub;
+    // MarkdownPreviewLayout.test.cpp draws in a headless ImGui context: every style is that context's font there.
+    ImFont* font = ImGui::GetCurrentContext() != nullptr && ImGui::GetCurrentContext()->WithinFrameScope
+                       ? ImGui::GetFont()
+                       : nullptr;
+    s_stub.Regular = s_stub.Bold = s_stub.Italic = s_stub.BoldItalic = s_stub.Mono = font;
     return s_stub;
 }
 
