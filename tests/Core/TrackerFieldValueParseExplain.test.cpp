@@ -128,6 +128,11 @@ TEST_CASE("ParseDurationInput rejects what it cannot read and names the part tha
         {"abc", ParseMessageId::DurationUnexpectedText, "abc"},
         {"h", ParseMessageId::DurationUnexpectedText, "h"},
         {"2h xyz", ParseMessageId::DurationUnexpectedText, "xyz"},
+        // Separators with no number: not a zero estimate (#2950).
+        {",", ParseMessageId::DurationUnexpectedText, ","},
+        {"+", ParseMessageId::DurationUnexpectedText, "+"},
+        {"and", ParseMessageId::DurationUnexpectedText, "and"},
+        {" , + and ", ParseMessageId::DurationUnexpectedText, ", + and"},
         {"-1h", ParseMessageId::DurationNegative, ""},
         {"1h -30m", ParseMessageId::DurationNegative, ""},
         {"-.5h", ParseMessageId::DurationNegative, ""},
@@ -397,6 +402,11 @@ TEST_CASE("ParseIssueReference: keys, in any case") {
     }
 }
 
+TEST_CASE("ParseIssueReference does not take the key of an address inside a link") {
+    CHECK_FALSE(ParseIssueReference("acme.atlassian.net/login?dest=https://other.atlassian.net/browse/PROJ-7").Ok);
+    CHECK_FALSE(ParseIssueReference("https://acme.atlassian.net/go/https://other.atlassian.net").Ok);
+}
+
 TEST_CASE("ParseIssueReference rejects text that is not an issue and says which kind of miss it is") {
     const IssueReferenceParse blank = ParseIssueReference("   ");
     CHECK(blank.Empty);
@@ -546,12 +556,5 @@ TEST_CASE("ParseDurationInput never folds hours into days or weeks (the tracker'
         const DurationParse p = Dur(c.Input);
         CHECK(p.Ok);
         CHECK(p.Canonical == c.Canonical);
-    }
-}
-
-TEST_CASE("ParseDurationInput today: separators with no number read as zero") {
-    for (const char* text : {",", "+", "and"}) {
-        INFO("input: " << std::string(text));
-        CHECK(Dur(text).Ok);
     }
 }

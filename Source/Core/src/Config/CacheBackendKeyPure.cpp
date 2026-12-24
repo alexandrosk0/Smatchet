@@ -186,6 +186,44 @@ std::string CacheBackendKeyKind(const std::string& key) {
     return sep == std::string::npos ? key : key.substr(0, sep);
 }
 
+namespace {
+
+// The host users see: a hosted tracker's API and its web app differ only in the first label
+// ("api.linear.app" / "linear.app", "api.plane.so" / "app.plane.so").
+std::string WebHost(const std::string& host) {
+    const std::string label = host.substr(0, 4);
+    return label == "api." || label == "app." || label == "www." ? host.substr(4) : host;
+}
+
+// The host[:port] of a pasted link, or "" when it is not a plain one: a user part, an escape or a space could make
+// it read as another host than the one a browser opens.
+std::string PlainAuthority(const std::string& link) {
+    std::string::size_type begin = link.find("://");
+    begin = begin == std::string::npos || begin > link.find_first_of("/?#") ? 0 : begin + 3;
+    const std::string authority = link.substr(begin, link.find_first_of("/\\?#", begin) - begin);
+    const bool plain = std::none_of(authority.begin(), authority.end(),
+                                    [](unsigned char c) { return c <= ' ' || c == '@' || c == '%' || c == 0x7f; });
+    return plain ? authority : std::string();
+}
+
+} // namespace
+
+bool LinkIsOnAnotherSite(const std::string& link, const std::string& key) {
+    const std::string::size_type at = key.find('@');
+    if (at == std::string::npos) {
+        return false;
+    }
+    const std::string site = key.substr(at + 1, key.find_first_of("/#", at + 1) - at - 1);
+    if (site.empty()) {
+        return false;
+    }
+    const std::string linkHost = jira_backends::NormalizeJiraHost(PlainAuthority(link));
+    if (linkHost == site) {
+        return false;
+    }
+    return linkHost.empty() || CacheBackendKeyKind(key) == "Jira" || WebHost(linkHost) != WebHost(site);
+}
+
 std::string DescribeCacheBackendKey(const std::string& key) {
     const std::string::size_type sep = key.find_first_of("@:");
     if (sep == std::string::npos) {
