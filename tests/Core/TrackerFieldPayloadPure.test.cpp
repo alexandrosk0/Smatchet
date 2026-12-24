@@ -933,6 +933,99 @@ TEST_CASE("TrackerFieldPayloadPure: TryDescribeQueuedFieldValue names the user's
     CHECK_FALSE(TrackerFieldPayloadPure::TryDescribeQueuedFieldValue("status", json{{"summary", "x"}}, true, out));
 }
 
+TEST_CASE("TrackerFieldPayloadPure: TryDescribeQueuedFieldValueReadable shows the queued value as the grid does") {
+    const char* const kUuid = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
+    const auto option = [](const std::string& id, const std::string& value) {
+        TrackerFieldOption o;
+        o.Id = id;
+        o.Value = value;
+        return o;
+    };
+    const auto describe = [](const std::string& fieldId, const TrackerField* field, const json& payload) {
+        std::string out = "<unchanged>";
+        const bool ok = TrackerFieldPayloadPure::TryDescribeQueuedFieldValueReadable(fieldId, field, payload, out);
+        CHECK(ok == (out != "<unchanged>"));
+        return ok ? out : std::string("<none>");
+    };
+    TrackerField field;
+
+    SUBCASE("strings, arrays and cleared values") {
+        CHECK(describe("labels", nullptr, json{{"labels", {"a", "b"}}}) == "a, b");
+        CHECK(describe("labels", nullptr, json{{"labels", nullptr}}) == "");
+        CHECK(describe("labels", nullptr, json{{"labels", json::array()}}) == "");
+        CHECK(describe("summary", nullptr, json{{"summary", "New"}}) == "New");
+        CHECK(describe("description", nullptr, json{{"description_html", "<p>x</p>"}}) == "<p>x</p>");
+        field.Family = TrackerFieldFamily::Text;
+        CHECK(describe("summary", &field, json{{"summary", kUuid}}) == kUuid); // text the user typed
+    }
+    SUBCASE("options resolve through the catalog, or not at all") {
+        field.Family = TrackerFieldFamily::SelectMulti;
+        field.AllowedValueOptions = {option("1", "Red"), option("2", "Blue")};
+        const json both = {{"colour", {{{"id", "1"}}, {{"id", "2"}}}}};
+        CHECK(describe("colour", &field, both) == "Red, Blue");
+        CHECK(describe("colour", nullptr, both) == "<none>");
+        CHECK(describe("colour", &field, json{{"colour", {{{"id", "1"}}, {{"id", "9"}}}}}) == "<none>");
+        CHECK(describe("status", nullptr, json{{"status", {{"id", "31"}, {"name", "Done"}}}}) == "Done");
+        CHECK(describe("status", nullptr, json{{"status", {{"id", "31"}, {"name", "31"}}}}) == "<none>");
+        CHECK(describe("assignee", nullptr, json{{"assignee", {{"accountId", "712020:abc"}}}}) == "<none>");
+    }
+    SUBCASE("cascading select") {
+        TrackerFieldOption parent = option("10", "Hardware");
+        parent.Children = {option("11", "Laptop")};
+        field.Family = TrackerFieldFamily::CascadingSelect;
+        field.AllowedValueOptions = {parent};
+        CHECK(describe("kind", &field, json{{"kind", {{"id", "10"}, {"child", {{"id", "11"}}}}}}) ==
+              "Hardware > Laptop");
+        CHECK(describe("kind", &field, json{{"kind", {{"id", "10"}, {"child", {{"id", "12"}}}}}}) == "<none>");
+    }
+    SUBCASE("values under the tracker's own field name") {
+        field.Family = TrackerFieldFamily::Status;
+        field.AllowedValueOptions = {option(kUuid, "In Progress")};
+        CHECK(describe("status", &field, json{{"state", kUuid}}) == "In Progress");
+        CHECK(describe("status", &field, json{{"stateId", kUuid}}) == "In Progress");
+        CHECK(describe("status", nullptr, json{{"state", kUuid}}) == "<none>"); // never a bare record id
+        CHECK(describe("labels", &field, json{{"labelIds", {kUuid}}}) == "In Progress");
+        CHECK(describe("summary", nullptr, json{{"name", "New"}}) == "New");
+        CHECK(describe("summary", nullptr, json{{"title", "New"}}) == "New");
+        CHECK(describe("summary", nullptr, json{{"name", "New"}, {"state", "x"}}) == "<none>");
+        CHECK(describe("status", nullptr, json{{"summary", "x"}}) == "<none>");
+    }
+    SUBCASE("numbers") {
+        field.Family = TrackerFieldFamily::Number;
+        CHECK(describe("points", &field, json{{"points", 5.0}}) == "5");
+        CHECK(describe("points", &field, json{{"points", 2.5}}) == "2.5");
+        field.Family = TrackerFieldFamily::SelectSingle;
+        field.AllowedValueOptions = {option("2", "High")};
+        CHECK(describe("priority", &field, json{{"priority", 2}}) == "High");
+        CHECK(describe("priority", nullptr, json{{"priority", 2}}) == "<none>");
+    }
+    SUBCASE("GitHub Projects v2 values") {
+        const auto edit = [](const json& value) { return json{{"pv2.x", {{"fieldId", "PVTF_1"}, {"value", value}}}}; };
+        field.Family = TrackerFieldFamily::SelectSingle;
+        field.AllowedValueOptions = {option("f75ad846", "Todo")};
+        CHECK(describe("pv2.x", &field, edit(json{{"singleSelectOptionId", "f75ad846"}})) == "Todo");
+        CHECK(describe("pv2.x", &field, edit(json{{"singleSelectOptionId", "gone"}})) == "<none>");
+        CHECK(describe("pv2.x", nullptr, edit(json{{"text", "y"}})) == "y");
+        CHECK(describe("pv2.x", nullptr, edit(json{{"date", "2026-01-02"}})) == "2026-01-02");
+        CHECK(describe("pv2.x", nullptr, edit(nullptr)) == "");
+        CHECK(describe("pv2.x", nullptr, edit(json::object())) == "<none>");
+        field.Family = TrackerFieldFamily::Number;
+        CHECK(describe("pv2.x", &field, edit(json{{"number", 3.0}})) == "3");
+    }
+    SUBCASE("sprint and estimate payloads, and shapes nobody knows") {
+        field.Family = TrackerFieldFamily::Sprint;
+        field.AllowedValueOptions = {option("42", "Sprint 42")};
+        CHECK(describe("customfield_1", &field, json{{"sprint_add", "42"}}) == "Sprint 42");
+        CHECK(describe("customfield_1", nullptr, json{{"sprint_add", "42"}}) == "42");
+        const json estimate = {{"timetracking", {{"originalEstimate", "3d"}}}};
+        CHECK(describe("timeoriginalestimate", nullptr, estimate) == "3d");
+        CHECK(describe("timeestimate", nullptr, estimate) == "<none>");
+        CHECK(describe("notes", nullptr, json{{"notes", {{"type", "doc"}, {"content", json::array()}}}}) == "<none>");
+        CHECK(describe("x", nullptr, json{{"x", {{"a"}}}}) == "<none>"); // an array in an array
+        CHECK(describe("x", nullptr, json::array()) == "<none>");
+    }
+}
+
 TEST_CASE("TrackerFieldPayloadPure: RebuildSpecialQueuedPayload keeps the queued shape") {
     TrackerField sprint;
     sprint.Id = "customfield_sprint";

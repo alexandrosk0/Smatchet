@@ -198,6 +198,14 @@ bool DropUntouchedEstimate(const std::string& editedFieldId, nlohmann::json& pay
 bool TryDescribeQueuedFieldValue(const std::string& fieldId, const nlohmann::json& payload, bool stringifyStructured,
                                  std::string& out);
 
+/// The user's queued value for `fieldId` in the form the grid shows it: labels and multi-selects joined with ", ",
+/// an option / user / sprint id as its catalog label, a cascading select as "parent > child", a cleared value as "".
+/// Also finds a value stored under the tracker's own field name (Plane `state`, Linear `labelIds`). `field` is the
+/// catalog field, or null when it is not loaded. False, `out` unchanged, when the value cannot be read or would
+/// only show as an opaque id: the caller then says so and never shows another value in its place.
+bool TryDescribeQueuedFieldValueReadable(const std::string& fieldId, const TrackerField* field,
+                                         const nlohmann::json& payload, std::string& out);
+
 enum class SpecialPayloadRebuild : unsigned char {
     NotSpecial,   ///< not a sprint / estimate payload: the caller builds it the usual way
     Rebuilt,      ///< `out` holds the payload for `resolvedValue`

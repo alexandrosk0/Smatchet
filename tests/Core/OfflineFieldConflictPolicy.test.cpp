@@ -55,3 +55,12 @@ TEST_CASE("TrimWhitespace — strips leading + trailing ASCII whitespace") {
     CHECK(TrimWhitespace("   ").empty());
     CHECK(TrimWhitespace("").empty());
 }
+
+TEST_CASE("OfflineFieldConflictPolicy: a recorded mine is trusted only when it is the queued value") {
+    using OfflineFieldConflictPolicy::RecordedMineIsQueuedValue;
+    CHECK(RecordedMineIsQueuedValue(true, true, true, "a", "a")); // the context says so
+    CHECK_FALSE(RecordedMineIsQueuedValue(true, false, true, "a", ""));
+    CHECK(RecordedMineIsQueuedValue(false, false, true, "a", "b"));       // an older context: a value that was read
+    CHECK_FALSE(RecordedMineIsQueuedValue(false, false, true, "a", "a")); // the pre-edit value stood in for it
+    CHECK(RecordedMineIsQueuedValue(false, false, false, "", "5"));
+}

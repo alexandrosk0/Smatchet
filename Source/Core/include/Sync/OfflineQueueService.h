@@ -148,12 +148,13 @@ class OfflineQueueService {
     std::vector<DeadPendingFieldEdit> GetDeadPendingFieldEdits() const;
 
     /// Replace the queued payload with a user-resolved version and clear the conflict flag.
-    /// The edit will be retried on the next TickOfflineFieldEdits pass. `kind` (text|scalar|
+    /// The edit will be retried on the next TickOfflineFieldEdits pass. `kind` (text|scalar|scalar_mine|
     /// unverified, ADR-0016) selects how the resolution is applied: `text` reconverts
     /// `resolvedValue` Markdown→ADF/HTML via `richKind` into the payload key; `scalar` rebuilds
     /// the payload via the production `BuildFieldPayload` builder so a structured field keeps its
     /// `{"id":...}` / array shape (a bare display string dead-letters with HTTP 400 — #854; string
-    /// fields come back bare, verbatim write is the no-schema fallback); `unverified` ("Force
+    /// fields come back bare, verbatim write is the no-schema fallback); `scalar_mine` ("Use Mine") replays the
+    /// queued payload byte for byte and ignores `resolvedValue`; `unverified` ("Force
     /// Mine") replays the queued payload unchanged and only clears the conflict state + bases. A queued
     /// sprint / estimate edit is rebuilt in its own shape. Returns true when the edit was re-queued; false
     /// when it stays suspended (row gone, cache error, or a value that names no sprint / estimate).
@@ -262,7 +263,8 @@ class OfflineQueueService {
 
     /// Scalar 2-way conflict gate: compare the captured display base against the re-fetched
     /// display value via `ServerMovedFromBase`. On divergence records a `kind:"scalar"` conflict
-    /// and returns Suspend; otherwise Proceed.
+    /// and returns Suspend; otherwise Proceed. The context's `mine` is the queued value in readable form; when it
+    /// has none, `mineKnown` is false and there is no `mine`.
     FieldEditConflictOutcome ResolveFieldEditScalarConflict(const PendingFieldEditRecord& row,
                                                             const nlohmann::json& fieldsPayload,
                                                             const CachedTicket& fresh, ISyncCache* cache,
