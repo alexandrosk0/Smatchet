@@ -22,6 +22,7 @@
 #include "OfflineQueueReplayPolicy.h"
 #include "ScopeExit.h"
 #include "TextMerge.h"
+#include "Tracker/TrackerFieldDisplayTextPure.h"
 #include "TrackerFieldPayloadPure.h" // sprint_add + timetracking queued payloads
 
 #include <algorithm>
@@ -185,6 +186,13 @@ bool ScalarMinePayload(const PendingFieldEditRecord& row, std::string& out) {
     }
     out = row.FieldsPayloadJson;
     return true;
+}
+
+// Plane and Linear take only record ids for a status, label, user or cycle; Jira and GitHub also take some names.
+tracker_field_text::ChoiceRef ChoiceRefFor(const std::string& backendKey) {
+    const std::string kind = smatchet::cache_keys::CacheBackendKeyKind(backendKey);
+    return kind == "Plane" || kind == "Linear" ? tracker_field_text::ChoiceRef::IdOnly
+                                               : tracker_field_text::ChoiceRef::NameAllowed;
 }
 } // namespace
 
@@ -770,24 +778,36 @@ bool OfflineQueueService::RebuildScalarResolutionPayload(const PendingFieldEditR
     // retry -> dead-letter -> silent data loss). `mine`/`theirs` are display labels and `BuildValue`
     // resolves them (by id OR label) exactly as on a normal edit. Genuinely string-valued fields
     // (summary, free text) naturally come back as a bare string, so no special-casing is needed. The
-    // legacy verbatim write is the degraded fallback only when the field schema or the mutations
-    // builder is unavailable (so resolution still completes rather than no-ops). A value the builder
-    // REJECTS is never written verbatim: for a structured field that shape would dead-letter on replay.
+    // text is first mapped to the field's values (one per entry of a multi-value field, ids for option names).
+    // Without the field schema or the mutations builder the text is written as it is, and only over a queued plain
+    // text. A value that cannot be mapped, or that the builder REJECTS, is never written: that shape would
+    // dead-letter on replay.
+    const auto keepSuspended = [&row](const std::string& reason) {
+        LOG_WARN("OfflineQueueService::ResolveFieldEditConflict id=%lld field=%s — the chosen value cannot be sent "
+                 "(%s); the edit stays suspended",
+                 static_cast<long long>(row.Id), row.FieldId.c_str(), reason.c_str());
+        return false;
+    };
     const std::shared_ptr<const TrackerField> field = FindCatalogField(row.FieldId);
     const std::shared_ptr<ITrackerIssueMutations> mutations = field ? deps_.MutationsShared() : nullptr;
-    if (mutations) {
-        Result<nlohmann::json, TrackerError> built =
-            mutations->BuildFieldPayload(*field, std::vector<std::string>{resolvedValue});
-        if (!built) {
-            LOG_WARN("OfflineQueueService::ResolveFieldEditConflict id=%lld field=%s — BuildFieldPayload rejected "
-                     "the chosen value (%s); the edit stays suspended",
-                     static_cast<long long>(row.Id), row.FieldId.c_str(), built.error().Detail.c_str());
-            return false;
+    if (!mutations) {
+        const auto queued = payload.find(payloadKey);
+        if (queued == payload.end() || !tracker_field_text::IsPlainTextValue(*queued)) {
+            return keepSuspended("the field's options are not loaded");
         }
-        payload = std::move(built.value());
+        *queued = resolvedValue;
         return true;
     }
-    payload[payloadKey] = resolvedValue;
+    const Result<std::vector<std::string>> values =
+        tracker_field_text::ValuesFromText(*field, resolvedValue, ChoiceRefFor(row.BackendKey));
+    if (!values) {
+        return keepSuspended(values.error());
+    }
+    Result<nlohmann::json, TrackerError> built = mutations->BuildFieldPayload(*field, values.value());
+    if (!built) {
+        return keepSuspended(built.error().Detail);
+    }
+    payload = std::move(built.value());
     return true;
 }
 

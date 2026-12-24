@@ -153,11 +153,11 @@ class OfflineQueueService {
     /// `resolvedValue` Markdown→ADF/HTML via `richKind` into the payload key; `scalar` rebuilds
     /// the payload via the production `BuildFieldPayload` builder so a structured field keeps its
     /// `{"id":...}` / array shape (a bare display string dead-letters with HTTP 400 — #854; string
-    /// fields come back bare, verbatim write is the no-schema fallback); `scalar_mine` ("Use Mine") replays the
-    /// queued payload byte for byte and ignores `resolvedValue`; `unverified` ("Force
-    /// Mine") replays the queued payload unchanged and only clears the conflict state + bases. A queued
-    /// sprint / estimate edit is rebuilt in its own shape. Returns true when the edit was re-queued; false
-    /// when it stays suspended (row gone, cache error, or a value that names no sprint / estimate).
+    /// fields come back bare, and without the field's schema only a queued plain text is replaced); `scalar_mine` ("Use
+    /// Mine") replays the queued payload byte for byte and ignores `resolvedValue`; `unverified` ("Force Mine") replays
+    /// the queued payload unchanged and only clears the conflict state + bases. A queued sprint / estimate edit is
+    /// rebuilt in its own shape. Returns true when the edit was re-queued; false when it stays suspended (row gone,
+    /// cache error, or a value the field does not take).
     bool ResolveFieldEditConflict(std::int64_t id, const std::string& resolvedValue, const std::string& richKind,
                                   const std::string& kind = std::string("text"));
 
@@ -250,7 +250,8 @@ class OfflineQueueService {
     /// conflict-resolution (#854) to rebuild the structured payload via the production builder.
     std::shared_ptr<const TrackerField> FindCatalogField(const std::string& fieldId) const;
     /// ResolveFieldEditConflict's `scalar` rebuild: `resolvedValue` in the field's own payload shape, into
-    /// `payload`. False (payload untouched) when the field's builder rejects the value — the edit stays
+    /// `payload`: a multi-value field gets one item per value and an option name its id. False (payload untouched)
+    /// when the text cannot be mapped to the field's values or the field's builder rejects them — the edit stays
     /// suspended rather than replaying a shape the tracker would reject.
     bool RebuildScalarResolutionPayload(const PendingFieldEditRecord& row, nlohmann::json& payload,
                                         const std::string& payloadKey, const std::string& resolvedValue) const;

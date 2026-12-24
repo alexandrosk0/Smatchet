@@ -180,6 +180,10 @@ class RealShapeBackend : public smatchet_tests::FakeTrackerClient {
             if (field.Id == "labels") {
                 return PayloadResult::Ok(nlohmann::json{{"labels", values}});
             }
+            if (field.Id == "assignee") {
+                return PayloadResult::Ok(nlohmann::json::object(
+                    {{"assignee", values.empty() ? nlohmann::json(nullptr) : nlohmann::json(values.front())}}));
+            }
             return PayloadResult::Ok(nlohmann::json{{"state", values.empty() ? std::string() : values.front()}});
         }
         Result<nlohmann::json> built = TrackerFieldPayloadPure::BuildValue(field, values);
@@ -1649,7 +1653,7 @@ static nlohmann::json PayloadAfterResolve(OfflineQueueService& svc, const std::s
     return nlohmann::json::parse(row.FieldsPayloadJson);
 }
 
-TEST_CASE("OfflineQueueServiceRuntime: a multi-value scalar resolution (characterization)" *
+TEST_CASE("OfflineQueueServiceRuntime: a multi-value scalar resolution sends one item per value" *
           doctest::test_suite("[high-risk]")) {
     OfflineQueueTestEnvGuard guard;
     RealShapeDeps deps("Jira");
@@ -1665,15 +1669,12 @@ TEST_CASE("OfflineQueueServiceRuntime: a multi-value scalar resolution (characte
 
     SUBCASE("Use Theirs") {
         CHECK(PayloadAfterResolve(svc, ctx["theirs"].get<std::string>(), true) ==
-              nlohmann::json{{"customfield_10100", {{{"id", "Red, Blue"}}}}}); // today's bug: one item for two values
+              nlohmann::json{{"customfield_10100", {{{"id", "1"}}, {{"id", "2"}}}}});
     }
-    SUBCASE("a typed value that is not an option") {
-        CHECK(PayloadAfterResolve(svc, "Red, Purple", true) ==
-              nlohmann::json{{"customfield_10100", {{{"id", "Red, Purple"}}}}});
-    }
+    SUBCASE("a typed value that is not an option") { CHECK(PayloadAfterResolve(svc, "Red, Purple", false) == queued); }
 }
 
-TEST_CASE("OfflineQueueServiceRuntime: a Plane status label resolution (characterization)" *
+TEST_CASE("OfflineQueueServiceRuntime: a Plane status label resolves to its state id" *
           doctest::test_suite("[high-risk]")) {
     OfflineQueueTestEnvGuard guard;
     RealShapeDeps deps("Plane@plane.example.com/acme");
@@ -1686,21 +1687,28 @@ TEST_CASE("OfflineQueueServiceRuntime: a Plane status label resolution (characte
     RecordScalarConflict(deps, svc, "status", queued, "Todo", "In Review");
 
     SUBCASE("a label") {
-        CHECK(PayloadAfterResolve(svc, "In Review", true) ==
-              nlohmann::json{{"state", "In Review"}}); // today's bug: a label where Plane takes a state id
+        CHECK(PayloadAfterResolve(svc, "In Review", true) == nlohmann::json{{"state", kStateReview}});
     }
-    SUBCASE("a label no state has") {
-        CHECK(PayloadAfterResolve(svc, "Reviewed", true) == nlohmann::json{{"state", "Reviewed"}});
-    }
+    SUBCASE("a label no state has") { CHECK(PayloadAfterResolve(svc, "Reviewed", false) == queued); }
     SUBCASE("the states are not loaded") {
         deps.Fields.front().AllowedValueOptions.clear();
-        CHECK(PayloadAfterResolve(svc, "In Review", true) == nlohmann::json{{"state", "In Review"}});
+        CHECK(PayloadAfterResolve(svc, "In Review", false) == queued);
     }
     SUBCASE("no catalog at all") {
         deps.Fields.clear();
-        CHECK(PayloadAfterResolve(svc, "In Review", true) ==
-              nlohmann::json{{"state", kStateDone}, {"status", "In Review"}});
+        CHECK(PayloadAfterResolve(svc, "In Review", false) == queued);
     }
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: taking a cleared Plane assignee queues null") {
+    OfflineQueueTestEnvGuard guard;
+    RealShapeDeps deps("Plane@plane.example.com/acme");
+    TrackerField assignee = MakeField("assignee", TrackerFieldFamily::UserSingle);
+    assignee.IsUserType = true;
+    deps.Fields = {assignee};
+    OfflineQueueService svc(deps);
+    RecordScalarConflict(deps, svc, "assignee", nlohmann::json{{"assignee", kStateTodo}}, "Ann Lee", "");
+    CHECK(PayloadAfterResolve(svc, "", true) == nlohmann::json{{"assignee", nullptr}});
 }
 
 TEST_CASE("OfflineQueueServiceRuntime: a create the tracker provably did not apply stays queued") {
