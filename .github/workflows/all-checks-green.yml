@@ -30,7 +30,9 @@ name: All checks green
 # Security: workflow_run runs in the base repository with a write token, whatever
 # the PR contains. It runs the DEFAULT BRANCH's workflow, script and
 # project.config.json; never check out or execute a PR head here. Values from the
-# event reach the scripts through `env:` only.
+# event reach the scripts through `env:` only. The one exception is a manual run, which
+# uses the branch it is started on: that needs write access, and whoever has it can
+# already push a workflow that posts this check. Start it on develop.
 #
 # What triggers an evaluation:
 #   - workflow_run completed: the main path. `workflows:` has no wildcard, so EVERY
@@ -251,4 +253,22 @@ jobs:
           # The HOST's config: the mount carries the layer's own
           # project.config.json, whose required contexts are not this repo's.
           PC_CONFIG_FILE: ${{ github.workspace }}/project.config.json
-        run: bash "$AGENT_LAYER_ROOT/agents/scripts/core/all-checks-green.sh"
+        # The script publishes pending itself when a read fails. Many slow reads could still
+        # outlast the job, which would end with nothing published and an earlier green
+        # standing, so it is cut off (it normally takes seconds) and pending published here.
+        run: |
+          set -uo pipefail
+          rc=0
+          timeout -k 10 180 bash "$AGENT_LAYER_ROOT/agents/scripts/core/all-checks-green.sh" || rc=$?
+          case "$rc" in 124|137) ;; *) exit "$rc" ;; esac
+          echo "::error::the evaluation ran out of time; publishing pending. Re-run this job."
+          for attempt in 1 2 3; do
+            if timeout 30 gh api -X POST "repos/$ACG_REPO/check-runs" \
+              -f name="$ACG_SELF" -f head_sha="$ACG_SHA" -f status=in_progress -f external_id=acg:error -f details_url="$ACG_DETAILS_URL" \
+              -f 'output[title]=Evaluation ran out of time' \
+              -f 'output[summary]=GitHub answered too slowly. The aggregate stays pending until the next evaluation; re-run the job to retry.' \
+              --jq '"published pending: check run \(.id), app \(.app.id)"'; then exit 1; fi
+            echo "attempt $attempt of 3 failed" >&2
+          done
+          echo "::error::pending could not be published either; an earlier verdict on this head may be out of date"
+          exit 1
