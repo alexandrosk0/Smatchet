@@ -214,6 +214,8 @@ class FakeOfflineQueueDeps : public IOfflineQueueDeps {
         RemovedStagedIds.push_back(stagedId);
         Staged.erase(stagedId);
     }
+    smatchet::staging::StagedCopyLeases LeasesImpl;
+    smatchet::staging::StagedCopyLeases& StagedLeases() override { return LeasesImpl; }
     CreateLeftoverOutcome QueueCreateLeftovers(const std::string& backendKey, const std::string& issueKey,
                                                const IssueCreateResult& result) override {
         LeftoverCall call;

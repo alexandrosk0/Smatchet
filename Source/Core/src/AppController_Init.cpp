@@ -220,7 +220,7 @@ void AppController::WireCoreServices() {
         impl_->attachmentStaging_ = std::make_unique<smatchet::staging::AttachmentStagingStore>(
             ConfigManager::GetUserDataDirectory(), smatchet::filetime::NowEpochSeconds<std::chrono::system_clock>());
         impl_->attachmentStaging_->SetReferencedIdsProvider(
-            [this](std::set<std::string>& out) { return impl_->CollectStagedReferences(out); });
+            [this](std::set<std::string>& out) { return impl_->CollectStagedReferences(out); }, &impl_->stagedLeases_);
     }
     InitAttachmentStagingTickets_();
     // EditMetaCacheService — every editmeta delegator (CanEditFieldForIssue, EnsureIssueEditMetaLoaded,
