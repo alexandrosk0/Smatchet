@@ -66,6 +66,8 @@ class PluginHost {
 #if defined(SMATCHET_WITH_MCP)
     void RememberMcpSpawnToken(IPlugin& mcp);
     void HandOverMcpSpawnToken(IPlugin& mcp) const;
+    /// A pinned server cannot be turned off and on, so one whose listener gave up is replaced on the next sync.
+    bool McpNeedsRestart(IPlugin& mcp, const TrackerConfig& cfg) const;
 #endif
 
     std::vector<std::unique_ptr<IPlugin>> plugins_;

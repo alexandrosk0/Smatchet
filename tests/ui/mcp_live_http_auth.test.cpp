@@ -491,6 +491,78 @@ void RegisterSpawnedRestartTest(ImGuiTestEngine* engine) {
     };
 }
 
+// Holds a port the way another program would, so an MCP server on it cannot bind.
+class PortBlocker {
+  public:
+    explicit PortBlocker(int port) {
+        svr_.set_socket_options([](socket_t sock) {
+#if defined(_WIN32)
+            httplib::set_socket_opt(sock, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, 1);
+#else
+            httplib::set_socket_opt(sock, SOL_SOCKET, SO_REUSEADDR, 1);
+#endif
+        });
+        holds_ = svr_.bind_to_port("127.0.0.1", port);
+    }
+    ~PortBlocker() { Release(); }
+    bool Holds() const { return holds_; }
+    void Release() { svr_.stop(); }
+
+  private:
+    httplib::Server svr_;
+    bool holds_ = false;
+};
+
+// The launch port was busy. A pinned server cannot be turned off and on, so the next sync retries it; one that
+// listens is left alone.
+void RegisterPinnedBindRetryTest(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "McpLiveHttp", "SpawnedInstance_RetriesBusyPort");
+
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        TrackerConfig cfg = ConfigManager::Load();
+        if (app == nullptr || EnvironmentSetsBind() || !cfg.McpRequireTokenOnLoopback) {
+            ctx->LogInfo("SKIP: app not booted, SMATCHET_MCP_ALLOW_REMOTE is set, or loopback needs no token here");
+            return;
+        }
+        const char* const kSpawnToken = "bucket-e-spawn-token";
+        const int kPort = 41873;
+        cfg.McpAuthToken.clear();
+        cfg.McpAllowRemote = false;
+        cfg.McpEnabled = false; // the saved settings of a spawned instance
+        cfg.McpPort = kPort;
+
+        LiveMcpFixture fx; // restores the rig's instance.json after the host below stops
+        SnapshotInstanceJson(fx);
+        PortBlocker blocker(kPort);
+        IM_CHECK(blocker.Holds());
+
+        const SpawnTokenEnvGuard env(kSpawnToken);
+        int built = 0;
+        PluginHost host;
+        host.SetMcpPluginFactory([&built](int port, const TrackerConfig& live) {
+            ++built;
+            return McpPlugin::CreateStartingWith(port, live);
+        });
+        host.Register(McpPlugin::CreateStartingWith(kPort, cfg));
+        host.PinMcpEndpoint(kPort);
+        host.OnStart(*app);
+        for (int i = 0; i < 500 && !host.GetMcpServerStatus().ListenEnded; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        IM_CHECK(host.GetMcpServerStatus().ListenEnded);
+
+        blocker.Release();
+        host.SyncMcpPluginWithConfig(*app, cfg);
+        IM_CHECK_EQ(built, 1);
+        IM_CHECK_EQ(ToolsListStatus(kPort, kSpawnToken), 200);
+
+        host.SyncMcpPluginWithConfig(*app, cfg);
+        IM_CHECK_EQ(built, 1);
+        host.OnStop();
+    };
+}
+
 // The instance running this test was itself launched with --ephemeral, and its profile has MCP off: saving that profile
 // must leave the server its parent talks to running.
 void RegisterEphemeralLaunchPinTest(ImGuiTestEngine* engine) {
@@ -523,6 +595,7 @@ extern "C" void SmatchetRegisterMcpLiveHttpAuthTests(ImGuiTestEngine* engine) {
     RegisterStartWithTest(engine);
     RegisterAttachmentProxySiteTest(engine);
     RegisterSpawnedRestartTest(engine);
+    RegisterPinnedBindRetryTest(engine);
     RegisterEphemeralLaunchPinTest(engine);
 }
 

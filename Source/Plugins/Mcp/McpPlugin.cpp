@@ -111,6 +111,7 @@ struct McpPlugin::Impl {
     std::mutex shutdownMutex;
     std::condition_variable shutdownCv;
     std::atomic<bool> shuttingDown{false};
+    std::atomic<bool> listenEnded{false}; ///< McpServerStatus::ListenEnded; written by the listen thread
     // Concurrent-SSE bound (security synthesis #20). Each accepted SSE stream parks a worker
     // in the heartbeat wait-loop; the httplib pool is 8, so this caps how many of those
     // workers SSE may hold (CanAcceptSseConnection) and rejects the rest with 503 instead of
@@ -159,6 +160,7 @@ McpServerStatus McpPlugin::GetStatus() const {
     s.RoutesInstalled = impl_->routes_installed;
     s.ThreadJoinable = impl_->thread.joinable();
     s.ServerRunning = impl_->svr.is_running();
+    s.ListenEnded = impl_->listenEnded.load();
     return s;
 }
 
@@ -279,6 +281,7 @@ void McpPlugin::OnStart(AppController& app) {
     // Reset shutdown signal in case this plugin instance is being restarted
     // after a prior OnStop()/OnStart() cycle.
     impl_->shuttingDown.store(false);
+    impl_->listenEnded.store(false);
     TrackerConfig cfg = ConfigManager::Load();
     impl_->ApplyStartSettings(cfg);
     impl_->hasStartSettings = false; // a later start of this instance reads the file again
@@ -1181,6 +1184,7 @@ void McpPlugin::StartServerThread() {
                         appPtr->AppendMcpActivity("MCP: bind failed (port in use or permission denied).");
                     }
                     LOG_ERROR("MCP server: bind_to_port failed for %s:%d", impl_->bind_host.c_str(), port_);
+                    impl_->listenEnded.store(true);
                     return;
                 }
                 if (appPtr != nullptr) {
@@ -1203,6 +1207,7 @@ void McpPlugin::StartServerThread() {
                 }
                 LOG_ERROR("MCP server thread unknown error");
             }
+            impl_->listenEnded.store(true);
         });
     } catch (const std::exception& e) {
         if (appPtr != nullptr) {
@@ -1210,6 +1215,7 @@ void McpPlugin::StartServerThread() {
         }
         LOG_WARN("MCP server: listen thread spawn failed (%s); MCP server disabled this session", e.what());
         impl_->svr.stop();
+        impl_->listenEnded.store(true);
     }
 }
 

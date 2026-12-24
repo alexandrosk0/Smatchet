@@ -44,6 +44,13 @@ To connect a client (like Claude Desktop), use the following configuration patte
 > [!NOTE]
 > If you have set an authentication token in Smatchet, the client must include the `X-Smatchet-Token` header in its requests. Some standard MCP clients may require a proxy or custom shim to support this header.
 
+### Instances started with `--spawn`
+
+`Smatchet.exe cmd <command> --spawn` starts a hidden Smatchet (`--ephemeral`) when none is reachable, and talks to it over MCP. For that hidden instance:
+
+- **Port:** MCP stays on, on the port the instance was launched with, whatever **Enable MCP server** and **MCP Port** say. If that port was busy at launch, the next MCP change made in its Preferences tries it again.
+- **Token:** a token you set in **MCP auth token** is used first. With none set, the launching process passes a one-time token, and the instance keeps it when its MCP server restarts.
+
 ---
 
 ## 3. Built-in Tools

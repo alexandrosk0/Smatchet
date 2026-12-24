@@ -15,10 +15,6 @@ struct McpServerStatus {
     bool AuthRequired = false;
     bool RoutesInstalled = false;
     bool ThreadJoinable = false;
+    /** True once the listener has given up: the port was taken, the thread did not start, or listening ended. */
+    bool ListenEnded = false;
 };
-
-
-
-
-
-

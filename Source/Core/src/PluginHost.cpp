@@ -179,6 +179,18 @@ void PluginHost::HandOverMcpSpawnToken(IPlugin& mcp) const {
     }
 }
 
+bool PluginHost::McpNeedsRestart(IPlugin& mcp, const TrackerConfig& cfg) const {
+    if (mcp.NeedsRestart(cfg)) {
+        return true;
+    }
+    if (pinnedMcpPort_ == 0) {
+        return false;
+    }
+    IPluginMcpStatus* cap = QueryPluginCapability<IPluginMcpStatus>(mcp);
+    McpServerStatus status;
+    return cap != nullptr && cap->TryGetMcpStatusSnapshot(status) && status.ListenEnded;
+}
+
 void PluginHost::SyncMcpPluginWithConfig(AppController& app, const TrackerConfig& cfg) {
     if (pinnedMcpPort_ != 0 && (!cfg.McpEnabled || cfg.McpPort != pinnedMcpPort_)) {
         TrackerConfig pinned = cfg;
@@ -202,7 +214,7 @@ void PluginHost::SyncMcpPluginWithConfig(AppController& app, const TrackerConfig
     if (cfg.McpEnabled) {
         bool needFresh = !hasMcp;
         if (hasMcp) {
-            needFresh = plugins_[mcpIndex]->NeedsRestart(cfg);
+            needFresh = McpNeedsRestart(*plugins_[mcpIndex], cfg);
         }
 
         if (needFresh && !mcpFactory_) {
