@@ -690,6 +690,12 @@ void AppController::InitCommands() {
         commandRegistry_ = std::make_unique<smatchet::cmd::CommandRegistry>();
         commandRegistry_->LoadRecents();
         smatchet::cmd::RegisterBuiltinCommands(*commandRegistry_, *this);
+#if defined(SMATCHET_WITH_LUA_AUTOMATION)
+        // The setup script ran in InitPlugins, before there was a registry to add its actions to.
+        for (const std::string& action : GetLuaGlobalActionNames()) {
+            impl_->MirrorLuaGlobalActionCommand(action);
+        }
+#endif
     } catch (const std::exception& ex) {
         LOG_ERROR("AppController::Initialize: CommandRegistry init failed: %s", ex.what());
         // Surface as a degraded registry rather than aborting startup — CLI / MCP

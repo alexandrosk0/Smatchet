@@ -81,11 +81,45 @@ static std::tuple<bool, std::string> FieldEditLuaResult(const PendingActionSubmi
     return std::make_tuple(false, r.Error.empty() ? std::string("the tracker did not accept the edit") : r.Error);
 }
 
+// Set when the call would wait for the tracker on the thread that draws the window, which would freeze it.
+static std::string RefuseOnUiThread(const ILuaBindingHost& host, const char* what) {
+    if (!host.LuaRunsOnUiThread()) {
+        return std::string();
+    }
+    return std::string(what) + " waits for the tracker, so it cannot run here: the window would freeze. Put the call "
+                               "in a function registered with ui.register_global_action or ui.register_ticket_action, "
+                               "or in a script; those run in the background.";
+}
+
+// A create for the offline queue is written to the local cache and waits for no one.
+static bool IsOfflineCreate(const sol::table& spec) {
+    for (const char* key : {"offline", "queue_offline"}) {
+        const sol::object value = spec[key];
+        if (value.valid() && value.get_type() != sol::type::lua_nil) {
+            return value.get_type() != sol::type::boolean || value.as<bool>(); // truthy, as LuaCreateIssueBind reads it
+        }
+    }
+    return false;
+}
+
+// Why create_issue cannot run with `spec`, or empty. The type is checked here because sol2 checks the arguments of a
+// call only in unoptimised builds.
+static std::string RefuseCreateIssue(const ILuaBindingHost& host, const sol::object& spec) {
+    if (spec.get_type() != sol::type::table) {
+        return "create_issue needs a table";
+    }
+    return IsOfflineCreate(spec.as<sol::table>()) ? std::string() : RefuseOnUiThread(host, "create_issue");
+}
+
 std::tuple<bool, std::string> TicketSetFieldGlue(sol::this_state L, CachedTicket& t, const std::string& fieldId,
                                                  const std::string& val) {
     ILuaBindingHost* host = ResolveHost(L);
     if (!host) {
         return {false, "AppController not available for Ticket:set_field"};
+    }
+    std::string refusal = RefuseOnUiThread(*host, "Ticket:set_field");
+    if (!refusal.empty()) {
+        return std::make_tuple(false, std::move(refusal));
     }
     LOG_TRACE("Lua Ticket:set_field audit_source=%s issue=%s field=%s val_len=%zu", FieldEditAuditSource::Current(),
               t.id.c_str(), fieldId.c_str(), val.size());
@@ -104,6 +138,10 @@ std::tuple<bool, std::string> TicketTransitionGlue(sol::this_state L, CachedTick
     ILuaBindingHost* host = ResolveHost(L);
     if (!host) {
         return {false, "AppController not available for Ticket:transition"};
+    }
+    std::string refusal = RefuseOnUiThread(*host, "Ticket:transition");
+    if (!refusal.empty()) {
+        return std::make_tuple(false, std::move(refusal));
     }
     LOG_TRACE("Lua Ticket:transition audit_source=%s issue=%s status=%s", FieldEditAuditSource::Current(), t.id.c_str(),
               statusName.c_str());
@@ -127,11 +165,18 @@ std::tuple<sol::object, std::string> LuaGetTicketGlue(sol::this_state L, const s
     return host->LuaGetTicketBind(sol::state_view(L), issueId);
 }
 
-std::vector<CachedTicket> LuaGetActiveTicketsGlue(sol::this_state L) {
+/// A plain table, not the vector: sol2 gives a script the vector itself, and its erase and insert check no index.
+sol::table LuaGetActiveTicketsGlue(sol::this_state L) {
     ILuaBindingHost* host = ResolveHost(L);
-    if (!host)
-        return {};
-    return host->LuaGetActiveTicketsBind();
+    std::vector<CachedTicket> tickets;
+    if (host)
+        tickets = host->LuaGetActiveTicketsBind();
+    sol::table list = sol::state_view(L).create_table(static_cast<int>(tickets.size()), 0);
+    int index = 0;
+    for (CachedTicket& ticket : tickets) {
+        list.raw_set(++index, std::move(ticket));
+    }
+    return list;
 }
 
 std::tuple<sol::object, std::string> LuaDecodeJsonGlue(sol::this_state L, const std::string& s) {
@@ -147,23 +192,31 @@ void LuaMcpRegisterToolGlue(sol::this_state L, sol::table toolDef, sol::function
         host->LuaMcpRegisterToolBind(std::move(toolDef), std::move(callback));
 }
 
-std::tuple<sol::object, std::string> LuaCreateIssueGlue(sol::this_state L, sol::table spec) {
+std::tuple<sol::object, std::string> LuaCreateIssueGlue(sol::this_state L, sol::object spec) {
     ILuaBindingHost* host = ResolveHost(L);
     if (!host)
         return {sol::object(), "AppController not available for create_issue"};
-    return host->LuaCreateIssueBind(sol::state_view(L), std::move(spec));
+    std::string refusal = RefuseCreateIssue(*host, spec);
+    if (!refusal.empty())
+        return std::make_tuple(sol::object(), std::move(refusal));
+    return host->LuaCreateIssueBind(sol::state_view(L), spec.as<sol::table>());
 }
 
 // `tracker.get_type` is pure -- reads ConfigManager which has no transitive
 // ImGui / SQLite / cpr dependency.
 std::string LuaTrackerGetTypeGlue() { return TrimCopy(ConfigManager::Load().TrackerType); }
 
-std::tuple<std::string, std::string> LuaTrackerCreateIssueGlue(sol::this_state L, sol::table fields) {
+std::tuple<std::string, std::string> LuaTrackerCreateIssueGlue(sol::this_state L, sol::object fields) {
     ILuaBindingHost* host = ResolveHost(L);
     if (!host) {
         return {std::string(), std::string("AppController not available for tracker.create_issue")};
     }
-    std::tuple<sol::object, std::string> bindRet = host->LuaCreateIssueBind(sol::state_view(L), std::move(fields));
+    std::string refusal = RefuseCreateIssue(*host, fields);
+    if (!refusal.empty()) {
+        return std::make_tuple(std::string(), std::move(refusal));
+    }
+    std::tuple<sol::object, std::string> bindRet =
+        host->LuaCreateIssueBind(sol::state_view(L), fields.as<sol::table>());
     const std::string& preflightErr = std::get<1>(bindRet);
     const sol::object& resObj = std::get<0>(bindRet);
     if (!preflightErr.empty()) {
@@ -245,6 +298,12 @@ namespace lua {
 
 void InitLuaCore(sol::state& state, ILuaBindingHost* host) {
     state.open_libraries(sol::lib::base);
+    // Gone from the real globals, not only hidden by the script sandbox, so nothing that reaches the real globals finds
+    // them. The first four load code nobody approved; the others reach into tables behind the bindings' back.
+    for (const char* name : {"dofile", "loadfile", "load", "require", "collectgarbage", "setmetatable", "getmetatable",
+                             "rawset", "rawget", "rawequal", "rawlen"}) {
+        state[name] = sol::nil;
+    }
     InstallLimitedXpcall(state);
     state.open_libraries(sol::lib::string);
     state.open_libraries(sol::lib::table);
@@ -292,6 +351,9 @@ void InitLuaCore(sol::state& state, ILuaBindingHost* host) {
     state.new_usertype<CachedTicket>("Ticket", "id", &CachedTicket::id, "get_field", &CachedTicket::GetFieldValue,
                                      "set_field", &smatchet_lua_init_detail::TicketSetFieldGlue, "transition",
                                      &smatchet_lua_init_detail::TicketTransitionGlue);
+    // sol2 puts the type's destructor and constructor in this global. A script that calls the destructor frees an
+    // object that is still in use. The objects keep their methods without the global.
+    state["Ticket"] = sol::nil;
 
     sol::table smatchet = state.create_table();
     smatchet.set_function("get_ticket", &smatchet_lua_init_detail::LuaGetTicketGlue);

@@ -138,6 +138,43 @@ TEST_CASE("Lua bindings · smatchet.get_active_tickets exposes N-element list") 
     CHECK_EQ(ids, std::string("A-1,B-2,C-3,"));
 }
 
+TEST_CASE("Lua bindings · the ticket list is a plain table, so no call on it can reach C++ memory") {
+    CoreFixture fx;
+    CachedTicket a;
+    a.id = "A-1";
+    fx.host.ActiveTickets = {a};
+
+    sol::protected_function_result r = Run(fx.state(), R"(
+        local list = smatchet.get_active_tickets()
+        local erased = pcall(function() list:erase(1000000) end)
+        local kept = list[1]
+        list[1] = nil
+        list[1] = "x"
+        local next_fn = pairs(list)
+        local walked = pcall(next_fn, 1, 0)
+        return type(list), erased, walked, kept.id
+    )");
+    CHECK_EQ(r.get<std::string>(0), std::string("table"));
+    CHECK_FALSE(r.get<bool>(1));
+    CHECK_FALSE(r.get<bool>(2));
+    CHECK_EQ(r.get<std::string>(3), std::string("A-1"));
+}
+
+TEST_CASE("Lua bindings · a script cannot reach the constructor or destructor of a ticket") {
+    CoreFixture fx;
+    CachedTicket a;
+    a.id = "A-1";
+    fx.host.ActiveTickets = {a};
+
+    sol::protected_function_result r = Run(fx.state(), R"(
+        local t = smatchet.get_active_tickets()[1]
+        return Ticket == nil, t.__gc == nil, t.id
+    )");
+    CHECK(r.get<bool>(0));
+    CHECK(r.get<bool>(1));
+    CHECK_EQ(r.get<std::string>(2), std::string("A-1"));
+}
+
 // =============================================================================
 // log_info + decode_json
 // =============================================================================
@@ -602,4 +639,84 @@ TEST_CASE("Lua bindings · ai.* table is absent without InitLuaUi (off-UI-thread
         return ai == nil
     )");
     CHECK_EQ(r.get<bool>(), true);
+}
+
+// * doctest::test_suite("[high-risk]") -- these calls wait for the tracker, so on the thread that draws the window they
+// must refuse before anything reaches the host. A draw callback, a toolbar snippet and the console all run there.
+TEST_CASE("Lua bindings · calls that wait for the tracker are refused on the UI thread" *
+          doctest::test_suite("[high-risk]")) {
+    CoreFixture fx;
+    CachedTicket t;
+    t.id = "ABC-21";
+    fx.host.TicketsById[t.id] = t;
+    for (const char* id : {"priority", "status"}) {
+        TrackerField field;
+        field.Id = id;
+        fx.host.FieldsById[id] = field;
+    }
+    fx.host.RunsOnUiThread = true;
+
+    sol::protected_function_result r = Run(fx.state(), R"(
+        local tk = smatchet.get_ticket("ABC-21")
+        local ok1, err1 = tk:set_field("priority", "High")
+        local ok2, err2 = tk:transition("Done")
+        local res3, err3 = smatchet.create_issue({ summary = "x" })
+        local key4, err4 = tracker.create_issue({ summary = "x" })
+        assert(ok1 == false and ok2 == false and res3 == nil and key4 == "")
+        return err1, err2, err3, err4
+    )");
+    for (int i = 0; i < 4; ++i) {
+        CHECK(r.get<std::string>(i).find("ui.register_global_action") != std::string::npos);
+    }
+    CHECK(fx.host.SubmitFieldEditCalls.empty());
+    CHECK(fx.host.CreateIssueSpecKeys.empty());
+}
+
+TEST_CASE("Lua bindings · a create for the offline queue works on the UI thread") {
+    CoreFixture fx;
+    fx.host.RunsOnUiThread = true;
+    Run(fx.state(), "smatchet.create_issue({ summary = 'x', offline = true }) return 1");
+    CHECK_FALSE(fx.host.CreateIssueSpecKeys.empty());
+    fx.host.CreateIssueSpecKeys.clear();
+    Run(fx.state(), "smatchet.create_issue({ summary = 'x', offline = false, queue_offline = true }) return 1");
+    CHECK(fx.host.CreateIssueSpecKeys.empty()); // `offline` decides when both are given, so this one is live
+}
+
+TEST_CASE("Lua bindings · create_issue refuses what is not a table" * doctest::test_suite("[high-risk]")) {
+    CoreFixture fx;
+    sol::protected_function_result r = Run(fx.state(), R"(
+        local tk = {}
+        local _, err1 = smatchet.create_issue("x")
+        local _, err2 = tracker.create_issue(7)
+        local _, err3 = smatchet.create_issue()
+        local _, err4 = smatchet.create_issue(__smatchet_app)
+        return err1, err2, err3, err4
+    )");
+    for (int i = 0; i < 4; ++i) {
+        CHECK_EQ(r.get<std::string>(i), "create_issue needs a table");
+    }
+    CHECK(fx.host.CreateIssueSpecKeys.empty());
+}
+
+// The script sandbox hides these names; they must be missing from the real globals behind it too.
+TEST_CASE("Lua bindings · the real globals hold no way around the sandbox" * doctest::test_suite("[high-risk]")) {
+    CoreFixture fx;
+    for (const char* name : {"dofile", "loadfile", "load", "loadstring", "require", "io", "package", "debug",
+                             "setmetatable", "getmetatable", "rawset", "rawget", "collectgarbage"}) {
+        CAPTURE(name);
+        CHECK(Run(fx.state(), (std::string("return _G.") + name + " == nil").c_str()).get<bool>());
+    }
+}
+
+TEST_CASE("Lua bindings · a ticket inside a table argument is dropped, not read as a table" *
+          doctest::test_suite("[high-risk]")) {
+    CoreFixture fx;
+    CachedTicket t;
+    t.id = "ABC-1";
+    fx.host.TicketsById[t.id] = t;
+    CHECK(Run(fx.state(), R"(
+        local r = commands.invoke("nope", { ticket = smatchet.get_ticket("ABC-1"), app = __smatchet_app })
+        return r.ok == false
+    )")
+              .get<bool>());
 }

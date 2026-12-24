@@ -112,7 +112,12 @@ class FakeLuaBindingHost : public ILuaBindingHost {
     /// Empty function pointer -> default behaviour.
     std::function<std::tuple<sol::object, std::string>(sol::state_view, const std::string&)> DecodeJsonImpl;
 
+    /// What `LuaRunsOnUiThread` reports. Default: a background state, where the tracker calls are allowed.
+    bool RunsOnUiThread = false;
+
     // ----- ILuaBindingHost overrides -----
+
+    bool LuaRunsOnUiThread() const override { return RunsOnUiThread; }
 
     void LuaLogInfoBind(const std::string& msg) override { LoggedInfo.push_back(msg); }
 

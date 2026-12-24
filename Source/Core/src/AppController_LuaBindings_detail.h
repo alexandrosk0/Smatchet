@@ -101,6 +101,7 @@ class LuaDrawList {
     void OnDeactivated(sol::protected_function fn);
     void OnDeactivatedAfterEdit(sol::protected_function fn);
 
+    bool IsActive() const { return active_; }
     void Deactivate() { active_ = false; }
     std::vector<smatchet::lua::ImCmd> Take() { return std::move(cmds_); }
 

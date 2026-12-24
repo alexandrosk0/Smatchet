@@ -249,7 +249,8 @@ void AppController::Impl::LuaUnregisterFieldDisplayCachedByNameBind(const std::s
 
 void AppController::Impl::LuaRegisterFieldIconMapBind(const std::string& fieldKey, sol::table map,
                                                       sol::optional<bool> byName) {
-    if (fieldKey.empty() || !map.valid()) {
+    // sol2 also takes a C++ object for a table, and reading one as a table corrupts memory.
+    if (fieldKey.empty() || map.get_type() != sol::type::table) {
         return;
     }
     std::unordered_map<std::string, std::string> inner;
@@ -424,37 +425,57 @@ void AppController::Impl::LuaUiRegisterGlobalActionBind(const std::string& name,
             luaGlobalActions_.push_back({name, callbackFuncName});
         }
     }
-    // commandRegistry_ has its own internal locking; do NOT hold luaActionsMutex_ across this
-    // call. ExecuteLuaGlobalAction's handler closure does not re-enter luaActionsMutex_.
+    if (callbackFuncName.empty()) {
+        return;
+    }
+    // Not under luaActionsMutex_: the registry has its own lock.
+    MirrorLuaGlobalActionCommand(name);
+}
 
-    // Mirror into the unified command registry as a `lua.<name>` command so it is
-    // discoverable via CLI / MCP / Palette without extra registration. See plan §Lua.
-    if (app_.commandRegistry_) {
-        const std::string cmdName = "lua." + name;
-        // De-dup: if the action was already registered (e.g. script reloaded), remove the old one
-        // from the registry. There is no `Unregister` API (registrations are permanent for safety),
-        // so we skip re-registration when the exact name is already present.
-        if (!app_.commandRegistry_->HasExact(cmdName) && !name.empty() && !callbackFuncName.empty()) {
-            smatchet::cmd::Command c;
-            c.Name = cmdName;
-            c.Category = "lua";
-            c.Summary = "(Lua) " + name;
-            c.Description = "Lua global action registered via ui.register_global_action(\"" + name + "\", ...).";
-            c.Idempotent = false; // Lua actions may mutate state
-            c.AsyncSafe = true;
-            // Capture by value so the handler owns a copy of the callback name string.
-            const std::string cbName = callbackFuncName;
-            AppController* appPtr = &app_;
-            c.Handler = [appPtr, cbName](const nlohmann::json& /*args*/, const smatchet::cmd::CommandContext& /*ctx*/) {
-                appPtr->ExecuteLuaGlobalAction(cbName);
-                return smatchet::cmd::CommandResult::Success(nlohmann::json::object());
-            };
-            try {
-                app_.commandRegistry_->Register(std::move(c));
-            } catch (const std::exception& ex) {
-                LOG_WARN("LuaUiRegisterGlobalActionBind: could not register '%s' in registry: %s", cmdName.c_str(),
-                         ex.what());
-            }
+void AppController::Impl::MirrorLuaGlobalActionCommand(const std::string& name) {
+    // The action as a `lua.<name>` command, so the CLI, MCP and the palette find it. The setup script runs before the
+    // registry exists; InitCommands mirrors what it registered.
+    const std::string cmdName = "lua." + name;
+    if (!app_.commandRegistry_ || name.empty() || app_.commandRegistry_->HasExact(cmdName)) {
+        return; // one command per name serves every later registration under it
+    }
+    smatchet::cmd::Command c;
+    c.Name = cmdName;
+    c.Category = "lua";
+    c.Summary = "(Lua) " + name;
+    c.Description = "Lua global action registered via ui.register_global_action(\"" + name +
+                    "\", ...). Over MCP, from the command line and from the Unreal console it needs "
+                    "confirmation.";
+    c.Idempotent = false; // Lua actions may mutate state
+    c.AsyncSafe = true;
+    AppController* const app = &app_;
+    c.Handler = [app, name](const nlohmann::json& /*args*/, const smatchet::cmd::CommandContext& ctx) {
+        // What the action does is not known here, so a caller outside the app confirms it: MCP, the command line, and
+        // the Unreal console, whose strings can come from level content. In the app the person clicks it, or an
+        // approved script calls it.
+        const bool inApp = ctx.Source == smatchet::cmd::CommandSource::Palette ||
+                           ctx.Source == smatchet::cmd::CommandSource::Lua ||
+                           ctx.Source == smatchet::cmd::CommandSource::Internal;
+        if (!inApp && !ctx.ConfirmedDestructive) {
+            return smatchet::cmd::CommandResult::Failure(smatchet::cmd::ErrorCode::ConfirmRequired,
+                                                         "the Lua global action '" + name +
+                                                             "' can change tickets and requires explicit confirmation.",
+                                                         "Re-run with --yes (CLI) or \"__confirm\": true (MCP).");
         }
+        const std::vector<std::string> registered = app->GetLuaGlobalActionNames();
+        if (std::find(registered.begin(), registered.end(), name) == registered.end()) {
+            return smatchet::cmd::CommandResult::Failure(
+                smatchet::cmd::ErrorCode::NotFound, "the Lua global action '" + name + "' is no longer registered");
+        }
+        if (!inApp) {
+            LOG_WARN("Lua global action '%s' was run from outside the app, with confirmation.", name.c_str());
+        }
+        app->ExecuteLuaGlobalAction(name); // by action name: its callback may have been replaced since
+        return smatchet::cmd::CommandResult::Success(nlohmann::json::object());
+    };
+    try {
+        app_.commandRegistry_->Register(std::move(c));
+    } catch (const std::exception& ex) {
+        LOG_WARN("MirrorLuaGlobalActionCommand: could not register '%s' in registry: %s", cmdName.c_str(), ex.what());
     }
 }

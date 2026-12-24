@@ -124,6 +124,10 @@ struct AppController::Impl {
     /// ones no cell touched for a few seconds of frames, at most once per spacing window; a map still over twice
     /// the cap after that (every entry recently used) is cleared. Defined in AppController_LuaBindings_Draw.cpp.
     void SweepLuaFieldCacheIfOverCap(std::uint64_t frame);
+    /// Replays `entry`, the cache entry stored under `key`. A callback it fires may erase that entry or clear the
+    /// cache, so `entry` must not be used after the call.
+    void ReplayLuaFieldCacheEntry(const std::string& key, LuaFieldCacheEntry& entry, const std::string& issueId,
+                                  const std::string& fieldId);
     std::vector<LuaWindowEntry> luaWindows_;
     std::vector<PendingLuaWindowOp> pendingLuaWindowOps_;
     /// Snapshot of user-side providers displaced by a scenario register call (keyed by
@@ -176,6 +180,7 @@ struct AppController::Impl {
     std::tuple<sol::object, std::string> LuaGetTicketBind(sol::state_view sv, const std::string& issueId) override;
     std::vector<CachedTicket> LuaGetActiveTicketsBind() override;
     std::tuple<sol::object, std::string> LuaDecodeJsonBind(sol::state_view sv, const std::string& s) override;
+    bool LuaRunsOnUiThread() const override { return app_.IsOnUiThread(); }
     bool FindFieldById(const PendingActionTarget& target, const std::string& fieldId, TrackerField& out) const override;
     PendingActionSubmitResult SubmitFieldEditOrQueue(const PendingActionTarget& target, const std::string& issueId,
                                                      const TrackerField& field,
@@ -188,7 +193,7 @@ struct AppController::Impl {
     IAppThreading* ThreadingForCommandContext() override;
 
     /// Parse a Lua `mcp.register_tool` definition table into the name / description /
-    /// parametersSchema fields of `out` (does NOT set `callback`).
+    /// parametersSchema fields of `out`.
     static void ParseMcpToolDef(const sol::table& toolDef, smatchet::lua::McpToolDefinition& out);
 
     // ---- UI binds (resolved via __smatchet_app_ui = Impl*). sol-typed; moved off AppController.h. ----
@@ -205,6 +210,9 @@ struct AppController::Impl {
     void LuaUiUnregisterWindowBind(const std::string& name);
     void LuaUiRegisterTicketActionBind(const std::string& name, const std::string& callbackFuncName);
     void LuaUiRegisterGlobalActionBind(const std::string& name, const std::string& callbackFuncName);
+    /// Registers the global action `name` as the command `lua.<name>`; nothing when it already is one, or before the
+    /// command registry exists.
+    void MirrorLuaGlobalActionCommand(const std::string& name);
     void LuaUiInvalidateFieldCacheBind(sol::optional<std::string> ticketId, sol::optional<std::string> fieldId);
 
     /// TryRenderCachedLuaField helper — resolve the cell provider by field id, else by name.

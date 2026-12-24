@@ -37,13 +37,13 @@ namespace lua {
 /// Definition of a Lua-registered MCP tool. Relocated here from `AppController`
 /// (hardening #19c) so the MCP plugin + ILuaBindingHost surface can read tool
 /// metadata (name / description / parametersSchema) without pulling sol2 into
-/// AppController.h. `callback` is the sol::protected_function bound to the
-/// registering state; McpPlugin reads only the first three fields.
+/// AppController.h. No callback here: the list outlives the per-call states that
+/// replay setup scripts, and is copied and dropped on the MCP threads.
+/// `ExecuteLuaMcpTool` finds the callback by replaying the setup scripts.
 struct McpToolDefinition {
     std::string name;
     std::string description;
     nlohmann::json parametersSchema;
-    sol::protected_function callback;
 };
 
 } // namespace lua
@@ -87,6 +87,10 @@ class ILuaBindingHost {
 
     // --- JSON ---
     virtual std::tuple<sol::object, std::string> LuaDecodeJsonBind(sol::state_view sv, const std::string& s) = 0;
+
+    // --- Threading ---
+    /// True on the thread that draws the window. A binding that waits for the tracker refuses there.
+    virtual bool LuaRunsOnUiThread() const = 0;
 
     // --- Field edits (Ticket:set_field / Ticket:transition) ---
     virtual bool FindFieldById(const PendingActionTarget& target, const std::string& fieldId,

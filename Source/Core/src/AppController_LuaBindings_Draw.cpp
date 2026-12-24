@@ -565,6 +565,19 @@ void AppController::Impl::SweepLuaFieldCacheIfOverCap(std::uint64_t frame) {
     LOG_DEBUG("luaFieldCache_: swept %zu unused entries, %zu remain (cap %zu)", erased, luaFieldCache_.size(), cap);
 }
 
+void AppController::Impl::ReplayLuaFieldCacheEntry(const std::string& key, LuaFieldCacheEntry& entry,
+                                                   const std::string& issueId, const std::string& fieldId) {
+    // The commands are this call's own while they run: `ui.invalidate_field_cache` in a button callback erases the
+    // entry, and with it would go the commands and the callback itself.
+    std::vector<ImCmd> cmds = std::move(entry.cmds);
+    entry.cmds.clear();
+    ReplayCmdList(cmds, app_, lua, issueId, fieldId, entry.isReadOnly);
+    const auto it = luaFieldCache_.find(key);
+    if (it != luaFieldCache_.end()) {
+        it->second.cmds = std::move(cmds);
+    }
+}
+
 sol::protected_function* AppController::Impl::ResolveLuaFieldProvider(const std::string& fieldId,
                                                                       const TrackerField* fieldMeta) {
     const auto itId = fieldDisplayCachedProviders_.find(fieldId);
@@ -619,7 +632,7 @@ bool AppController::TryRenderCachedLuaField(const std::string& fieldId, const Ca
             entry.lastUsedFrame = frame;
             if (!entry.handled)
                 return false;
-            ReplayCmdList(entry.cmds, *this, lua, ticket.id, fieldId, entry.isReadOnly);
+            impl_->ReplayLuaFieldCacheEntry(key, entry, ticket.id, fieldId);
             return true;
         }
     }
@@ -661,12 +674,13 @@ bool AppController::TryRenderCachedLuaField(const std::string& fieldId, const Ca
     }
 
     const bool handled = entry.handled;
-    if (handled) {
-        // Replay the freshly-recorded list immediately so this frame paints.
-        ReplayCmdList(entry.cmds, *this, lua, ticket.id, fieldId, entry.isReadOnly);
-    }
     entry.lastUsedFrame = frame;
-    impl_->luaFieldCache_[key] = std::move(entry);
+    // Stored before its first replay: an invalidate from a callback of that replay must find it.
+    smatchet::lua::LuaFieldCacheEntry& stored = impl_->luaFieldCache_[key];
+    stored = std::move(entry);
+    if (handled) {
+        impl_->ReplayLuaFieldCacheEntry(key, stored, ticket.id, fieldId); // so this frame paints
+    }
     impl_->SweepLuaFieldCacheIfOverCap(frame);
     return handled;
 }
@@ -902,48 +916,28 @@ std::string AppController::ExecuteLuaMcpTool(const std::string& name, const std:
 
     LOG_TRACE("ExecuteLuaMcpTool: begin name=%s params_len=%zu", name.c_str(), paramsJson.size());
 
-    // The registered callback is a sol::protected_function bound to the UI-thread `lua`
-    // state and cannot be invoked from this httplib worker thread without a data race.
-    // Rebuild the tool on a fresh per-call state: replay the setup scripts with a
-    // call-local register_tool override that collects definitions into `localTools`
-    // (declared AFTER callState so its protected_function members tear down BEFORE the
-    // state — the protected_function-before-state invariant). The rebuilt callback is
-    // bound to callState; nothing here touches `lua`.
+    // The callback belongs to the state its setup script ran on, and the UI thread's `lua` must not be used from this
+    // httplib worker thread. So replay the setup scripts on a state of this call's own and keep the callback they
+    // register under `name` (the last one wins, as in the list). Declared after the state, so it is destroyed first.
     sol::state callState;
     impl_->PrepareFreshLuaState(callState);
-    std::vector<smatchet::lua::McpToolDefinition> localTools;
+    sol::protected_function callback;
 
     sol::table mcpTbl = callState["mcp"];
     if (mcpTbl.valid()) {
-        std::vector<smatchet::lua::McpToolDefinition>* sink = &localTools;
-        mcpTbl.set_function("register_tool", [sink](sol::table def, sol::function cb) {
-            if (!def.valid() || !cb.valid()) {
-                return;
+        const std::string* const wanted = &name;
+        sol::protected_function* const found = &callback;
+        mcpTbl.set_function("register_tool", [wanted, found](sol::table def, sol::function cb) {
+            if (def.valid() && cb.valid() && def.get_or<std::string>("name", "") == *wanted) {
+                *found = sol::protected_function(std::move(cb));
             }
-            smatchet::lua::McpToolDefinition d;
-            AppController::Impl::ParseMcpToolDef(def, d);
-            d.callback = sol::protected_function(std::move(cb));
-            sink->erase(std::remove_if(sink->begin(), sink->end(),
-                                       [&](const smatchet::lua::McpToolDefinition& x) { return x.name == d.name; }),
-                        sink->end());
-            sink->push_back(std::move(d));
         });
     }
 
     sol::environment sandbox = CreateSandboxEnvironment(callState);
     impl_->ReplayActiveSetupScripts(callState, sandbox);
-
-    sol::protected_function callback;
-    for (auto& t : localTools) {
-        if (t.name == name) {
-            callback = t.callback;
-            break;
-        }
-    }
     if (!callback.valid()) {
-        // Known to the shared registry but not produced by replaying the setup scripts —
-        // i.e. it was registered ad-hoc (e.g. by a prior run_lua snippet), so it cannot be
-        // rebuilt on a fresh state. Degenerate, already-racy usage; fail cleanly.
+        // In the shared registry, but the setup scripts do not register it (any more) on a fresh state.
         outError = "Tool not available (not defined by a setup script)";
         LOG_TRACE("ExecuteLuaMcpTool: not_rebuildable name=%s", name.c_str());
         return "";

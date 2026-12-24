@@ -161,6 +161,9 @@ sol::environment CreateSandboxEnvironment(sol::state& lua) {
     block("rawget");
     block("rawequal");
     block("rawlen");
+    // `_G` would otherwise be the real globals, where a script could replace a global, or the host pointer the bindings
+    // read, for everything that runs on this state. The module tables (`smatchet`, `table`, ...) are still shared.
+    sandbox["_G"] = sandbox;
     // `os` is intentionally NOT blocked — InitLuaCore replaced the standard lib with a
     // whitelist of safe time/date functions (time, clock, difftime, date). The global
     // `os` table is the safe one; the sandbox metatable falls through to it naturally.
@@ -188,6 +191,8 @@ AppController::Impl* ResolveApp(sol::this_state L) {
     }
     return appObj.as<AppController::Impl*>();
 }
+
+static void LuaMcpRegisterToolIgnoredGlue(sol::this_state /*L*/) {}
 
 } // namespace smatchet_lua_init_detail
 
@@ -225,20 +230,20 @@ void AppController::Impl::InitLuaUi(sol::state& state) {
     state.set_function("register_field_icon_map", &smatchet_lua_init_detail::LuaRegisterFieldIconMapGlue);
     state.set_function("unregister_field_icon_map", &smatchet_lua_init_detail::LuaUnregisterFieldIconMapGlue);
 
-    // Recorder usertype: only methods on this object may be called inside cached providers
-    // and window draw fns. Constructors disabled — the C++ side hands a shared_ptr to Lua at
-    // recording time and Deactivate()s it when done. Stashing the recorder past that point
-    // errors cleanly via the active_ flag.
-    // Lua-side construction of SmatchetDrawList is intentionally not exposed; C++ hands the
-    // recorder to providers via std::shared_ptr at recording time. Omitting `sol::call_constructor`
-    // is enough — sol2 won't synthesize a constructor binding from this list.
+    // Recorder usertype: only methods on this object may be called inside cached providers and window draw fns. The C++
+    // side hands a shared_ptr to Lua at recording time and Deactivate()s it when done. Stashing the recorder past that
+    // point errors cleanly via the active_ flag.
     state.new_usertype<LuaDrawList>(
         "SmatchetDrawList", "text", &LuaDrawList::Text, "text_unformatted", &LuaDrawList::TextUnformatted, "image",
         &LuaDrawList::Image, "progress_bar", &LuaDrawList::ProgressBar, "same_line", &LuaDrawList::SameLine,
         "separator", &LuaDrawList::Separator, "dummy", &LuaDrawList::Dummy, "push_color", &LuaDrawList::PushColor,
         "pop_color", &LuaDrawList::PopColor, "set_tooltip", &LuaDrawList::SetTooltip, "button", &LuaDrawList::Button,
         "input_text", &LuaDrawList::InputText, "on_deactivated", &LuaDrawList::OnDeactivated,
-        "on_deactivated_after_edit", &LuaDrawList::OnDeactivatedAfterEdit);
+        "on_deactivated_after_edit", &LuaDrawList::OnDeactivatedAfterEdit,
+        // Keep one property here. For a type with methods only, sol2 makes the metatable its own index, and then
+        // `draw.__gc` lets a script destroy the recorder while C++ still uses it. The global has it too (see `Ticket`).
+        "active", sol::property(&LuaDrawList::IsActive));
+    state["SmatchetDrawList"] = sol::nil;
 
     sol::table imgui = state.create_table();
     imgui.set_function("progress_bar", &smatchet_lua_init_detail::ImGuiProgressBarGlue);
@@ -325,7 +330,6 @@ void AppController::Impl::LuaMcpRegisterToolBind(sol::table toolDef, sol::functi
     }
     smatchet::lua::McpToolDefinition def;
     ParseMcpToolDef(toolDef, def);
-    def.callback = sol::protected_function(std::move(callback));
 
     std::lock_guard<std::mutex> lock(luaMcpToolsMutex_);
     luaMcpTools_.erase(std::remove_if(luaMcpTools_.begin(), luaMcpTools_.end(),
@@ -372,6 +376,10 @@ void AppController::Impl::PrepareFreshLuaState(sol::state& state) {
     // on these off-UI-thread states (no ImGui surface) — UI-mutating bindings stay
     // no-ops here (see smatchet::lua::InitLuaCore) — so set the UI alias directly.
     state["__smatchet_app_ui"] = this;
+    // The list MCP clients see is made by the setup scripts' run on the UI thread. A replay, or a snippet on this
+    // state, must not write to it: the state is gone when the call ends.
+    sol::table mcp = state["mcp"];
+    mcp.set_function("register_tool", &smatchet_lua_init_detail::LuaMcpRegisterToolIgnoredGlue);
 }
 
 sol::protected_function AppController::Impl::LoadConsentedScript(sol::state& state, const std::string& resolvedPath,
