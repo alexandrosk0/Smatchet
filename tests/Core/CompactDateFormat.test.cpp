@@ -2,7 +2,43 @@
 
 #include "CompactDateFormat.h"
 
+#include <cstdlib>
+#include <ctime>
 #include <string>
+
+namespace {
+
+void SetTz(const std::string& tz) {
+#if defined(_WIN32)
+    _putenv_s("TZ", tz.c_str()); // an empty value removes the variable
+    _tzset();
+#else
+    if (tz.empty()) {
+        unsetenv("TZ");
+    } else {
+        setenv("TZ", tz.c_str(), 1);
+    }
+    tzset();
+#endif
+}
+
+// Runs the scope in `tz` (POSIX form, so it needs no zone database) and puts the previous zone back.
+class ScopedTimeZone {
+  public:
+    explicit ScopedTimeZone(const char* tz) {
+        const char* const previous = std::getenv("TZ");
+        previous_ = previous != nullptr ? previous : "";
+        SetTz(tz);
+    }
+    ~ScopedTimeZone() { SetTz(previous_); }
+    ScopedTimeZone(const ScopedTimeZone&) = delete;
+    ScopedTimeZone& operator=(const ScopedTimeZone&) = delete;
+
+  private:
+    std::string previous_;
+};
+
+} // namespace
 
 // Coverage for FormatCompactJiraDateForDisplay's deterministic dispatch paths
 // (parse-failure passthrough + absolute_iso / absolute_friendly), captured as
@@ -23,16 +59,8 @@ TEST_CASE("FormatCompactJiraDateForDisplay — unparseable input passes through 
 }
 
 TEST_CASE("FormatCompactJiraDateForDisplay — absolute_iso renders local Y-M-D[ H:M:S]") {
-    // Date-only input -> date-only ISO. The value is parsed as UTC midnight and
-    // rendered in local time, so the day can shift by ±1 depending on the runner's
-    // timezone (e.g. "2026-03-15" -> "2026-03-14" under UTC-offset zones). Assert the
-    // stable shape + year-month rather than a TZ-dependent exact day.
-    const std::string dateOnly = FormatCompactJiraDateForDisplay("2026-03-15", "absolute_iso", 21);
-    REQUIRE(dateOnly.size() == 10); // "YYYY-MM-DD"
-    CHECK(dateOnly[4] == '-');
-    CHECK(dateOnly[7] == '-');
-    CHECK(dateOnly.substr(0, 7) == "2026-03");
-    CHECK((dateOnly == "2026-03-15" || dateOnly == "2026-03-14"));
+    // A date without a time is a calendar day: the runner's timezone never shifts it.
+    CHECK(FormatCompactJiraDateForDisplay("2026-03-15", "absolute_iso", 21) == "2026-03-15");
 
     // Datetime with explicit Z. The displayed value is local, so we assert the
     // stable shape (length + separators) rather than a TZ-dependent literal.
@@ -69,4 +97,23 @@ TEST_CASE("FormatCompactJiraDateForDisplay — relative path yields a non-empty 
     // Ends in a unit char from the {y,o,w,d,h,m} set.
     const char last = rel[rel.size() - 1];
     CHECK((last == 'y' || last == 'o' || last == 'w' || last == 'd' || last == 'h' || last == 'm'));
+}
+
+// #3087. Each raw string is used once: the display cache is keyed on it for two seconds.
+TEST_CASE("FormatCompactJiraDateForDisplay — a date without a time keeps its day in every timezone") {
+    SUBCASE("west of UTC") {
+        const ScopedTimeZone tz("EST5EDT");
+        CHECK(FormatCompactJiraDateForDisplay("2019-05-17", "compact", 21) == "May 17 '19");
+        CHECK(FormatCompactJiraDateForDisplay("2019-05-07", "compact", 21) == "May 7 '19");
+        CHECK(FormatCompactJiraDateForDisplay("2019-05-18", "absolute_iso", 21) == "2019-05-18");
+        CHECK(FormatCompactJiraDateForDisplay("2019-05-19", "absolute_friendly", 21) == "May 19, 2019");
+        // A value with a time is an instant and still follows the local zone (EDT, UTC-4).
+        CHECK(FormatCompactJiraDateForDisplay("2019-05-20T01:30:00Z", "absolute_iso", 21) == "2019-05-19 21:30:00");
+    }
+    SUBCASE("east of UTC") {
+        const ScopedTimeZone tz("JST-9");
+        CHECK(FormatCompactJiraDateForDisplay("2019-06-17", "compact", 21) == "Jun 17 '19");
+        CHECK(FormatCompactJiraDateForDisplay("2019-06-18", "absolute_iso", 21) == "2019-06-18");
+        CHECK(FormatCompactJiraDateForDisplay("2019-06-19T20:00:00Z", "absolute_iso", 21) == "2019-06-20 05:00:00");
+    }
 }
