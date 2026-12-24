@@ -476,8 +476,25 @@ void LocalCacheManager::SaveTicketsWithSyncMeta(const std::string& backendKey, c
 }
 
 void LocalCacheManager::SaveTicketKeepingSyncMeta(const std::string& backendKey, const CachedTicket& ticket) {
-    RunTxn_("SaveTicketKeepingSyncMeta",
-            [&](const ConnGuard& guard, SQLite::Database&) { writeTicketRows_(guard, backendKey, ticket); });
+    RunTxn_("SaveTicketKeepingSyncMeta", [&](const ConnGuard& guard, SQLite::Database&) {
+        TicketSyncMeta storedMeta;
+        CachedTicket storedRow;
+        TicketSyncMeta savedMeta;
+        savedMeta.RemoteUpdated = ticket.GetFieldValue("updated");
+        if (!readSyncMeta_(guard, backendKey, ticket.id, storedMeta)) {
+            writeTicketRows_(guard, backendKey, ticket);
+            return;
+        }
+        if (smatchet::sync::IsSameVersion(storedMeta, savedMeta) &&
+            readTicketRows_(guard, backendKey, ticket.id, storedRow)) {
+            // The caller's copy holds one pane's columns; the meta vouches for every pane's.
+            writeTicketRows_(guard, backendKey, smatchet::sync::MergeEditedRow(storedRow, ticket));
+            return;
+        }
+        // Another tracker version: the meta would vouch for a row it does not describe, so the next sync refetches.
+        writeTicketRows_(guard, backendKey, ticket);
+        deleteSyncMeta_(guard, backendKey, ticket.id);
+    });
 }
 
 std::vector<CachedTicket> LocalCacheManager::GetAllTickets(const std::string& backendKey) {

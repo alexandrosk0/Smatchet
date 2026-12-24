@@ -205,6 +205,30 @@ TEST_CASE("IsHeldCacheKey holds a row whose site no live pane uses") {
     CHECK(IsHeldCacheKey("Jira@a.atlassian.net#08168cd80dfd", std::vector<std::string>()));
 }
 
+TEST_CASE("JiraSiteCacheKey uses each site's own account, not the active one's (#3014)") {
+    TrackerConfig cfg = JiraConfig("first.atlassian.net", "a@example.com");
+    JiraBackendInstance extra;
+    extra.Domain = "second.atlassian.net";
+    extra.Email = "b@example.com";
+    REQUIRE(AddExtra(cfg, extra));
+    JiraBackendInstance inherits;
+    inherits.Domain = "third.atlassian.net";
+    REQUIRE(AddExtra(cfg, inherits));
+    std::vector<std::string> keys;
+    for (const char* domain : {"first.atlassian.net", "second.atlassian.net", "third.atlassian.net"}) {
+        TrackerConfig active = cfg;
+        REQUIRE(SelectActive(active, domain));
+        keys.push_back(ActiveJiraSiteCacheKey(active)); // what the site's rows are stored under
+    }
+    CHECK(keys[0] != keys[1]);
+    for (const char* active : {"first.atlassian.net", "second.atlassian.net", "third.atlassian.net"}) {
+        REQUIRE(SelectActive(cfg, active));
+        CHECK(JiraSiteCacheKey(cfg, "first.atlassian.net") == keys[0]);
+        CHECK(JiraSiteCacheKey(cfg, "https://second.atlassian.net") == keys[1]);
+        CHECK(JiraSiteCacheKey(cfg, "third.atlassian.net") == keys[2]);
+    }
+}
+
 TEST_CASE("ActiveJiraSiteCacheKey follows the active Jira site switch, whatever tracker is active (#2446)") {
     TrackerConfig cfg = JiraConfig("first.atlassian.net", "a@example.com");
     JiraBackendInstance extra;

@@ -103,6 +103,53 @@ TEST_CASE("AttachmentStagingStore: a file is copied, hashed and resolvable by it
     CHECK(CountEntries(store) == 0);
 }
 
+TEST_CASE("AttachmentStagingStore: a copy staged for another database is neither swept nor evicted (#2894)") {
+    ScopedTempDir data("staging_store_data_");
+    std::string foreign;
+    std::string own;
+    {
+        AttachmentStagingStore other(data.Path(), 0, Limits(1024, 10000));
+        other.SetOwner("another database");
+        const StageResult r = other.StageFromBytes(std::vector<unsigned char>(600, 'x'), "a.png", StageOrigin::Paste);
+        REQUIRE(r.Ok);
+        foreign = r.StagedId;
+    }
+    const std::int64_t later = static_cast<std::int64_t>(std::time(nullptr)) + 8 * 24 * 60 * 60;
+    AttachmentStagingStore store(data.Path(), later, Limits(1024, 2000));
+    const StageResult mine = store.StageFromBytes(std::vector<unsigned char>(600, 'y'), "b.png", StageOrigin::Paste);
+    REQUIRE(mine.Ok);
+    own = mine.StagedId;
+    std::string path;
+    std::uint64_t size = 0;
+
+    CHECK_FALSE(store.EvictForSpace({own}, later, 600)); // only the other database's copy could make room
+    CHECK(store.Resolve(foreign, path, size));
+    CHECK(store.SweepOrphans(std::set<std::string>(), later) == 1);
+    CHECK(store.Resolve(foreign, path, size));
+    CHECK_FALSE(store.Resolve(own, path, size));
+
+    store.SetOwner("another database"); // a run on that database cleans up its own copy
+    CHECK(store.SweepOrphans(std::set<std::string>(), later) == 1);
+    CHECK_FALSE(store.Resolve(foreign, path, size));
+}
+
+TEST_CASE("AttachmentStagingStore: a copy whose queue row moved to this database is no longer the other one's") {
+    ScopedTempDir data("staging_store_data_");
+    AttachmentStagingStore store(data.Path(), 1000, Limits(1024, 4096));
+    const StageResult r = store.StageFromBytes(std::vector<unsigned char>(600, 'x'), "a.png", StageOrigin::Paste);
+    REQUIRE(r.Ok);
+    const std::int64_t later = static_cast<std::int64_t>(std::time(nullptr)) + 8 * 24 * 60 * 60;
+    std::string path;
+    std::uint64_t size = 0;
+    {
+        AttachmentStagingStore taker(data.Path(), later, Limits(1024, 4096));
+        taker.SetOwner("the older database");
+        taker.AdoptReferenced({r.StagedId, "../elsewhere", "0123456789abcdef0123456789abcdef"});
+    }
+    CHECK(store.SweepOrphans(std::set<std::string>(), later) == 0);
+    CHECK(store.Resolve(r.StagedId, path, size));
+}
+
 TEST_CASE("AttachmentStagingStore: caps are checked before any byte is read") {
     ScopedTempDir data("staging_store_data_");
     ScopedTempDir src("staging_store_src_");
@@ -292,7 +339,7 @@ TEST_CASE("AttachmentStagingStore: entries and copies are owner-only (POSIX)") {
     AttachmentStagingStore store(data.Path(), 1000, Limits(1024, 4096));
     const StageResult r = store.StageFromPath(path, StageOrigin::Drop, nullptr);
     REQUIRE(r.Ok);
-    struct stat st{};
+    struct stat st {};
     REQUIRE(::stat((fs::u8path(store.RootDir()) / r.StagedId).c_str(), &st) == 0);
     CHECK((st.st_mode & 077) == 0);
     REQUIRE(::stat(r.AbsPath.c_str(), &st) == 0);

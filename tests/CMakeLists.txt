@@ -256,6 +256,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         Core/LocalCacheManagerPendingActionsPersist.test.cpp
         # One-time import of a legacy cache into its planned location (read-only source, init-lock, no-replace publish).
         Core/LocalCacheLocationMigration.test.cpp
+        Core/LocalCacheQueueSurvival.test.cpp
         # lookup_cache (Pillar 6 offline lookups), in-memory cases — LocalCacheManager_Lookup.cpp
         # linked below.
         Core/LocalCacheManagerLookup.test.cpp
@@ -287,6 +288,10 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_Salvage.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_Retention.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheLocationMigration.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_QueueCarryOver.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheQueueCopy.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheQueueLedger.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/DraftStore.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_CacheIdentity.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/IssueDraft.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Logger.cpp"
@@ -476,6 +481,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         Core/StatusComboOptionsPure.test.cpp
         Core/IssueTransitionsCacheService.test.cpp
         Core/OfflineFirstPure.test.cpp
+        Core/DraftStore.test.cpp
         Core/KeyedLookupCache.test.cpp
         Core/CatalogOfflinePolicyPure.test.cpp
         # Quality Pillar 6 lookups (offline-first S11): option / roster / permission payloads and the
@@ -1059,6 +1065,7 @@ add_executable(SmatchetTests
     Core/LocalCacheManagerSalvage.test.cpp
     # One-time import of a legacy cache into its planned location (read-only source, init-lock, no-replace publish).
     Core/LocalCacheLocationMigration.test.cpp
+    Core/LocalCacheQueueSurvival.test.cpp
     # Multi-grid Slice 1b (ADR-0018) — tickets_v2 backend-key namespacing: one-time copy
     # migration round-trip on a pre-migration fixture DB, idempotence via cache_meta flag,
     # and two-backend disjointness on a colliding numeric id. Links the production LCM TU
@@ -1608,6 +1615,7 @@ add_executable(SmatchetTests
     Core/IssueTransitionsCacheService.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/CommentBlobFormatPure.cpp"
     Core/OfflineFirstPure.test.cpp
+    Core/DraftStore.test.cpp
     Core/KeyedLookupCache.test.cpp
     Core/CatalogOfflinePolicyPure.test.cpp
     Core/FieldOptionsJsonPure.test.cpp
@@ -1851,6 +1859,10 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_Salvage.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_Retention.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheLocationMigration.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_QueueCarryOver.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheQueueCopy.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheQueueLedger.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/DraftStore.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_CacheIdentity.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/BackendAuditTrail.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/FieldEditAuditSource.cpp"

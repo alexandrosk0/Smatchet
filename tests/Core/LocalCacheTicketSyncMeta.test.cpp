@@ -84,6 +84,63 @@ TEST_SUITE("LocalCacheTicketSyncMeta") {
         CHECK(meta.at("A-1").SyncedAtEpochSec == 777);
     }
 
+    TEST_CASE("SaveTicketKeepingSyncMeta keeps the columns only another pane fetched (#3069)") {
+        SqliteMemFixture fx;
+        LocalCacheManager& cache = fx.Ref();
+        CachedTicket wide = Row("A-1", "T1");
+        wide.fieldValues["priority"] = "High";
+        wide.fieldValues["comment"] = "old text";
+        wide.fieldRichValues["description"] = "<p>d</p>";
+        wide.fieldRichValues[kCommentThreadRichKey] = "[old thread]";
+        cache.SaveTicketsWithSyncMeta("K", {wide}, {Meta("T1", {"comment", "priority", "summary", "updated"})});
+
+        cache.SaveTicketKeepingSyncMeta("K", Row("A-1", "T1", "edited locally"));
+        CachedTicket got;
+        REQUIRE(cache.TryGetTicket("K", "A-1", got));
+        CHECK(got.GetFieldValue("summary") == "edited locally");
+        CHECK(got.GetFieldValue("priority") == "High");
+        CHECK(got.fieldRichValues.count("description") == 1u);
+        CHECK(got.fieldRichValues.count(kCommentThreadRichKey) == 1u); // this save said nothing about comments
+        CHECK(cache.GetTicketSyncMeta("K").count("A-1") == 1u);
+
+        CachedTicket noComments = Row("A-1", "T1", "edited locally");
+        noComments.fieldValues["comment"] = "";
+        cache.SaveTicketKeepingSyncMeta("K", noComments);
+        CachedTicket after;
+        REQUIRE(cache.TryGetTicket("K", "A-1", after));
+        CHECK(after.fieldRichValues.count(kCommentThreadRichKey) == 0u); // removed on purpose: the merge keeps it gone
+        CHECK(after.fieldRichValues.count("description") == 1u);
+        CHECK(after.GetFieldValue("priority") == "High");
+    }
+
+    TEST_CASE("SaveTicketKeepingSyncMeta drops meta that names another version than the saved row (#3069)") {
+        SqliteMemFixture fx;
+        LocalCacheManager& cache = fx.Ref();
+        const std::string older = "2026-05-01T10:00:00.000+0000";
+        const std::string newer = "2026-05-02T10:00:00.000+0000";
+        cache.SaveTicketsWithSyncMeta("K", {Row("A-1", newer, "new")}, {Meta(newer, {"summary", "updated"})});
+        cache.SaveTicketKeepingSyncMeta("K", Row("A-1", older, "edited copy"));
+        CachedTicket got;
+        REQUIRE(cache.TryGetTicket("K", "A-1", got));
+        CHECK(got.GetFieldValue("summary") == "edited copy");
+        CHECK(cache.GetTicketSyncMeta("K").empty()); // refetched by the next delta sync
+    }
+
+    TEST_CASE("a failed cached write does not fail the next one (#3080)") {
+        SqliteMemFixture fx;
+        LocalCacheManager& cache = fx.Ref();
+        cache.SaveTicket("K", Row("A-1", "T1"));
+        LocalCacheManagerTestAccess::WithGuard(cache, [&](const LocalCacheManager::ConnGuard& guard) {
+            LocalCacheManagerTestAccess::Conn(cache, guard)
+                .exec("CREATE TRIGGER refuse BEFORE INSERT ON ticket_field_values_v2 WHEN NEW.ticket_id = 'BAD' "
+                      "BEGIN SELECT RAISE(FAIL, 'refused'); END");
+        });
+        CHECK_THROWS(cache.SaveTicket("K", Row("BAD", "T1")));
+        CHECK_NOTHROW(cache.SaveTicket("K", Row("A-2", "T1")));
+        CachedTicket got;
+        CHECK(cache.TryGetTicket("K", "A-2", got));
+    }
+
     TEST_CASE("DeleteTicket and DeleteTickets remove the meta with the row") {
         SqliteMemFixture fx;
         LocalCacheManager& cache = fx.Ref();

@@ -508,6 +508,16 @@ void AttachmentStagingStore::SetReferencedIdsProvider(std::function<bool(std::se
     referencedProvider_ = std::move(provider);
 }
 
+void AttachmentStagingStore::SetOwner(const std::string& owner) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    owner_ = owner;
+}
+
+std::string AttachmentStagingStore::Owner() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return owner_;
+}
+
 std::string AttachmentStagingStore::RootDir() const { return (fs::u8path(userDataDir_) / kStagingSubdir).u8string(); }
 
 bool AttachmentStagingStore::RootIsSafe() const {
@@ -587,6 +597,7 @@ std::vector<StagedEntryInfo> AttachmentStagingStore::ScanEntries(const std::set<
     if (!RootIsSafe()) {
         return out;
     }
+    const std::string owner = Owner();
     std::error_code ec;
     for (fs::directory_iterator it(fs::u8path(RootDir()), ec), end; !ec && it != end; it.increment(ec)) {
         StagedEntryInfo info;
@@ -614,6 +625,7 @@ std::vector<StagedEntryInfo> AttachmentStagingStore::ScanEntries(const std::set<
                        ParseStagedMeta(metaJson, meta) && meta.Id == info.Id;
         if (info.HasMeta) {
             info.CreatedAtSec = meta.CreatedAtSec;
+            info.OtherOwner = meta.Owner != owner;
         } else {
             std::error_code timeEc;
             const auto written = fs::last_write_time(it->path(), timeEc);
@@ -631,6 +643,33 @@ std::vector<StagedEntryInfo> AttachmentStagingStore::ScanEntries(const std::set<
         out.push_back(std::move(info));
     }
     return out;
+}
+
+void AttachmentStagingStore::AdoptReferenced(const std::set<std::string>& referencedIds) {
+    if (referencedIds.empty() || !RootIsSafe()) {
+        return;
+    }
+    const std::string owner = Owner();
+    for (const std::string& id : referencedIds) {
+        std::string metaPath;
+        std::string metaJson;
+        StagedMeta meta;
+        if (!IsStagedId(id) || LinkStateOf(fs::u8path(RootDir()) / id) != LinkState::NotLink ||
+            !ResolveEntryPath(id + "/" + kMetaFileName, metaPath) ||
+            !ReadSmallFile(metaPath, kMaxMetaBytes, metaJson) || !ParseStagedMeta(metaJson, meta) || meta.Id != id ||
+            meta.Owner == owner) {
+            continue;
+        }
+        meta.Owner = owner;
+        metaJson = SerializeStagedMeta(meta);
+        smatchet::fileio::AtomicWriteOptions options;
+        options.Durable = true;
+        std::string error;
+        if (metaJson.empty() ||
+            !smatchet::fileio::WriteFileAtomically(metaPath, metaJson.data(), metaJson.size(), options, error)) {
+            LOG_WARN("AttachmentStagingStore: %s keeps its old owner: %s", id.c_str(), error.c_str());
+        }
+    }
 }
 
 bool AttachmentStagingStore::ReserveSpace(const std::string& id, std::uint64_t bytes, std::string& outError) {
@@ -748,6 +787,7 @@ StageResult AttachmentStagingStore::StageFromPathImpl(const std::string& srcUtf8
     meta.Sha256 = hash.FinalHex();
     meta.Origin = StageOriginName(origin);
     meta.CreatedAtSec = NowSec();
+    meta.Owner = Owner();
     const std::string metaJson = SerializeStagedMeta(meta);
     smatchet::fileio::AtomicWriteOptions options;
     options.Durable = true;
@@ -815,6 +855,7 @@ StageResult AttachmentStagingStore::StageFromBytesImpl(const std::vector<unsigne
     meta.Sha256 = hash.FinalHex();
     meta.Origin = StageOriginName(origin);
     meta.CreatedAtSec = NowSec();
+    meta.Owner = Owner();
     const std::string metaJson = SerializeStagedMeta(meta);
     smatchet::fileio::AtomicWriteOptions options;
     options.Durable = true;

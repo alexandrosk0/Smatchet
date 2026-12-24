@@ -133,6 +133,18 @@ TEST_CASE("SameLocalPath: compares lexically") {
 #endif
 }
 
+TEST_CASE("CacheFileOwnerId: the default and a memory-only cache share one name, any other file has its own") {
+    using smatchet::persistence::CacheFileOwnerId;
+    const std::string dir = "/home/u/.smatchet";
+    CHECK(CacheFileOwnerId(dir + "/" + SmatchetDefaults::kDefaultDbPath, dir).empty());
+    CHECK(CacheFileOwnerId(":memory:", dir).empty());
+    const std::string other = CacheFileOwnerId("/data/other.sqlite", dir);
+    CHECK(other.size() == 64);
+    CHECK(other.find("other") == std::string::npos); // no path in the shared store
+    CHECK(CacheFileOwnerId("/data/x/../other.sqlite", dir) == other);
+    CHECK(CacheFileOwnerId("/data/third.sqlite", dir) != other);
+}
+
 TEST_CASE("IsDefaultCacheFile: only the file a start with no configured path opens") {
     using smatchet::persistence::IsDefaultCacheFile;
 #if defined(_WIN32)

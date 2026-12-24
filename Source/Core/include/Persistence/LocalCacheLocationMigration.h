@@ -9,7 +9,13 @@
 // cannot replace an existing file. An older build or a storage-mode switch back keeps working on its own copy. Every
 // first creator of the target (an import, an empty start) holds `<target>.init-lock`, so two Smatchet processes
 // starting together cannot both create it. When the copy cannot be made now the caller may open the legacy file itself
-// for the session. It must then switch off the RebuildCorruptFile open option, so a corrupt file is never moved aside.
+// for the session. It must then switch off the RebuildCorruptFile open option, so a corrupt file is never moved aside,
+// and keep `BorrowLease` for as long as that file is open: another process must not import it meanwhile.
+//
+// An older file that exists but cannot be read (locked, damaged, no access) does not stop the start and is not
+// forgotten: it goes on the target's owed list (LocalCacheQueueLedger.h) before the target is created, and the cache
+// takes its queue over when it can. A source whose queue was copied gets a record beside it, so its rows are not sent
+// twice when that file is used again. The states a stop can leave: docs/plans/local-cache-queue-survival.md.
 //
 // Worker thread only: it does file I/O and waits for locks.
 
@@ -17,6 +23,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -28,7 +35,7 @@ enum class LegacyCacheImportKind {
     Imported,             ///< the best legacy file was copied to the target
     CreatedEmpty,         ///< no legacy file exists; an empty target was created so later starts see it
     UseLegacyThisSession, ///< the copy could not be made now (a lock, a publish failure): open `OpenPath` instead
-    LegacyUnreadable,     ///< every legacy file is corrupt: an empty target was created (under the lock) to start fresh
+    LegacyUnreadable,     ///< no legacy file can be read: an empty target was created (under the lock) to start fresh
     Deferred ///< nothing was imported and the target must not be created this session (a lock that did not clear, an
              ///< I/O fault): open nothing durable; the next start tries again. `Detail` says why.
 };
@@ -40,9 +47,15 @@ struct LegacyCandidateInfo {
     std::int64_t TicketRows = 0;  ///< rows in tickets_v2 (or the legacy tickets table)
     std::int64_t MtimeSec = 0;
     std::string Error; ///< why it could not be read; empty when readable
-    /// Unreadable for a reason other than corruption: a lock another process holds, permissions, an I/O fault, an
-    /// interrupted probe. Such a file may be perfectly good, so it is never treated as corrupt.
+    /// Another process holds a lock on it: the file may be perfectly good, and a later try can succeed.
     bool Busy = false;
+    /// SQLite calls the file damaged.
+    bool Damaged = false;
+    /// Not one of ours (triggers, views, virtual tables): never read further, copied or borrowed.
+    bool Foreign = false;
+    /// Readable only as an unchanging file: a WAL-mode database in a folder this user cannot write to. It cannot be
+    /// borrowed.
+    bool ReadOnlyFolder = false;
 };
 
 struct LegacyCacheImportResult {
@@ -53,7 +66,11 @@ struct LegacyCacheImportResult {
     std::string LegacyPath;
     /// Other readable legacy files that were not imported, for the user to be told about.
     std::vector<std::string> OtherCandidates;
+    /// The ones among them that went on the target's owed list.
+    std::vector<std::string> OwedCandidates;
     std::string Detail;
+    /// UseLegacyThisSession: keep it as long as the file is open.
+    std::shared_ptr<void> BorrowLease;
 };
 
 struct LegacyCacheImportOptions {
@@ -80,6 +97,22 @@ LegacyCandidateInfo ProbeLegacyCandidate(const std::string& path, int busyBudget
 LegacyCacheImportResult ImportLegacyLocalCacheIfNeeded(const std::string& target,
                                                        const std::vector<std::string>& candidates,
                                                        const LegacyCacheImportOptions& options);
+
+enum class LegacyWorkingCopy {
+    Clean,   ///< a verified copy
+    Damaged, ///< a copy as it is, with whatever can still be read in it
+    NotNow,  ///< locked, no access, aborted: ask again later
+    Unusable ///< gone, or not a cache of ours
+};
+
+/// Copies the older cache at `source` to `working` (which must not exist) so its queue can be read from there. The
+/// source is never written. `hadWal` says whether `working` has a WAL. On any other outcome `why` says why.
+/// True when the folder of `path` takes no file from this user (permissions or a read-only volume): a database in it
+/// cannot be used as a live cache.
+bool IsReadOnlyFolder(const std::string& path);
+
+LegacyWorkingCopy CopyLegacyCacheForQueues(const std::string& source, const std::string& working,
+                                           const LegacyCacheImportOptions& options, bool& hadWal, std::string& why);
 
 } // namespace persistence
 } // namespace smatchet

@@ -11,6 +11,7 @@
 // Purely lexical: no filesystem access, so every rule is unit-testable without touching disk. The caller
 // supplies each base directory; an empty base means "unknown" and is skipped.
 
+#include "Sha256.h"
 #include "SmatchetDefaults.h"
 
 #include <ghc/filesystem.hpp>
@@ -143,6 +144,15 @@ inline bool IsDefaultCacheFile(const std::string& dbPath, const std::string& use
     LocalCacheDbPathInputs defaults;
     defaults.UserDataDir = userDataDir;
     return SameLocalPath(dbPath, PlanLocalCacheDbPath(defaults).Target);
+}
+
+/// Names the cache file `dbPath` in data its user-data directory shares with other databases, without holding the path
+/// itself. "" for the default cache, and for a memory-only one, whose rows end with the session.
+inline std::string CacheFileOwnerId(const std::string& dbPath, const std::string& userDataDir) {
+    if (dbPath.empty() || dbPath == ":memory:" || IsDefaultCacheFile(dbPath, userDataDir)) {
+        return std::string();
+    }
+    return hashing::Sha256Hex(ghc::filesystem::u8path(dbPath).lexically_normal().generic_u8string());
 }
 
 } // namespace persistence

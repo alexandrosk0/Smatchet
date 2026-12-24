@@ -30,6 +30,11 @@ namespace fileio {
 std::wstring Utf8ToWide(const std::string& s);
 #endif
 
+// `path` in UTF-8, for SQLite and ghc::filesystem::u8path. On Windows a folder that came from an ANSI API or from argv
+// is in the active code page, where a user name such as "Joerg" with an umlaut is not UTF-8; text that is valid UTF-8 is
+// returned as it is. Other platforms: the bytes as they are.
+std::string PathToUtf8(const std::string& path);
+
 // Options for WriteFileAtomically.
 struct AtomicWriteOptions {
     // POSIX: create the file mode 0600 and pin it with fchmod before the first byte is written, so a

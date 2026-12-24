@@ -27,6 +27,7 @@ std::int64_t LocalCacheManager::EnqueuePendingCreate(const std::string& backendK
         insert.bind(3, epoch);
         return lcm_detail::StepReturningId(insert);
     } catch (const std::exception& ex) {
+        NoteIfCorruption_("EnqueuePendingCreate", ex);
         LOG_ERROR("LocalCacheManager::EnqueuePendingCreate failed err=%s", ex.what());
         throw;
     }
@@ -51,6 +52,7 @@ std::vector<PendingCreate> LocalCacheManager::LoadPendingCreates() {
         }
         return results;
     } catch (const std::exception& ex) {
+        NoteIfCorruption_("LoadPendingCreates", ex);
         LOG_ERROR("LocalCacheManager::LoadPendingCreates failed err=%s", ex.what());
         throw;
     }
@@ -66,6 +68,7 @@ void LocalCacheManager::UpdatePendingCreate(std::int64_t id, int attempts, const
         update.bind(3, id);
         update.exec();
     } catch (const std::exception& ex) {
+        NoteIfCorruption_("UpdatePendingCreate", ex);
         LOG_ERROR("LocalCacheManager::UpdatePendingCreate failed id=%lld err=%s", static_cast<long long>(id),
                   ex.what());
         throw;
@@ -81,6 +84,7 @@ void LocalCacheManager::UpdatePendingCreatePayload(std::int64_t id, const std::s
         update.bind(2, id);
         update.exec();
     } catch (const std::exception& ex) {
+        NoteIfCorruption_("UpdatePendingCreatePayload", ex);
         LOG_ERROR("LocalCacheManager::UpdatePendingCreatePayload failed id=%lld err=%s", static_cast<long long>(id),
                   ex.what());
         throw;
@@ -95,6 +99,7 @@ void LocalCacheManager::DeletePendingCreate(std::int64_t id) {
         del.bind(1, id);
         del.exec();
     } catch (const std::exception& ex) {
+        NoteIfCorruption_("DeletePendingCreate", ex);
         LOG_ERROR("LocalCacheManager::DeletePendingCreate failed id=%lld err=%s", static_cast<long long>(id),
                   ex.what());
         throw;
@@ -146,6 +151,7 @@ void LocalCacheManager::ArchivePendingCreate(std::int64_t id, const std::string&
             del.exec();
         });
     } catch (const std::exception& ex) {
+        NoteIfCorruption_("ArchivePendingCreate", ex);
         LOG_ERROR("LocalCacheManager::ArchivePendingCreate failed id=%lld reason=%s err=%s", static_cast<long long>(id),
                   terminalReason.c_str(), ex.what());
         throw;
@@ -177,6 +183,7 @@ std::vector<DeadPendingCreate> LocalCacheManager::LoadDeadPendingCreates() {
         }
         return results;
     } catch (const std::exception& ex) {
+        NoteIfCorruption_("LoadDeadPendingCreates", ex);
         LOG_ERROR("LocalCacheManager::LoadDeadPendingCreates failed err=%s", ex.what());
         throw;
     }
@@ -193,6 +200,7 @@ size_t LocalCacheManager::GetDeadPendingCreateCount() {
         const int count = countQuery.getColumn(0).getInt();
         return count > 0 ? static_cast<size_t>(count) : 0u;
     } catch (const std::exception& ex) {
+        NoteIfCorruption_("GetDeadPendingCreateCount", ex);
         LOG_ERROR("LocalCacheManager::GetDeadPendingCreateCount failed err=%s", ex.what());
         throw;
     }
@@ -248,6 +256,7 @@ bool LocalCacheManager::RestoreDeadPendingCreate(const std::int64_t originalPend
                  static_cast<long long>(originalPendingId), static_cast<long long>(restoredDeadId));
         return true;
     } catch (const std::exception& ex) {
+        NoteIfCorruption_("RestoreDeadPendingCreate", ex);
         LOG_ERROR("LocalCacheManager::RestoreDeadPendingCreate failed original_id=%lld err=%s",
                   static_cast<long long>(originalPendingId), ex.what());
         throw;
@@ -265,6 +274,7 @@ void LocalCacheManager::DeleteDeadPendingCreate(const std::int64_t deadId) {
                      static_cast<long long>(deadId));
         }
     } catch (const std::exception& ex) {
+        NoteIfCorruption_("DeleteDeadPendingCreate", ex);
         LOG_ERROR("LocalCacheManager::DeleteDeadPendingCreate failed dead_id=%lld err=%s",
                   static_cast<long long>(deadId), ex.what());
         throw;
@@ -302,6 +312,7 @@ std::int64_t LocalCacheManager::EnqueuePendingFieldEdit(const std::string& backe
         insert.bind(8, epoch);
         return lcm_detail::StepReturningId(insert);
     } catch (const std::exception& ex) {
+        NoteIfCorruption_("EnqueuePendingFieldEdit", ex);
         LOG_ERROR("LocalCacheManager::EnqueuePendingFieldEdit failed err=%s", ex.what());
         throw;
     }
@@ -341,6 +352,7 @@ std::vector<PendingFieldEditRecord> LocalCacheManager::LoadPendingFieldEdits() {
         }
         return results;
     } catch (const std::exception& ex) {
+        NoteIfCorruption_("LoadPendingFieldEdits", ex);
         LOG_ERROR("LocalCacheManager::LoadPendingFieldEdits failed err=%s", ex.what());
         throw;
     }
@@ -356,6 +368,7 @@ void LocalCacheManager::UpdatePendingFieldEdit(std::int64_t id, int attempts, co
         update.bind(3, id);
         update.exec();
     } catch (const std::exception& ex) {
+        NoteIfCorruption_("UpdatePendingFieldEdit", ex);
         LOG_ERROR("LocalCacheManager::UpdatePendingFieldEdit failed id=%lld err=%s", static_cast<long long>(id),
                   ex.what());
         throw;
@@ -372,6 +385,7 @@ void LocalCacheManager::MarkFieldEditConflict(std::int64_t id, const std::string
         upd.bind(2, id);
         upd.exec();
     } catch (const std::exception& ex) {
+        NoteIfCorruption_("MarkFieldEditConflict", ex);
         LOG_ERROR("LocalCacheManager::MarkFieldEditConflict failed id=%lld err=%s", static_cast<long long>(id),
                   ex.what());
         throw;
@@ -390,6 +404,7 @@ void LocalCacheManager::ResolveFieldEditConflict(std::int64_t id, const std::str
         upd.bind(2, id);
         upd.exec();
     } catch (const std::exception& ex) {
+        NoteIfCorruption_("ResolveFieldEditConflict", ex);
         LOG_ERROR("LocalCacheManager::ResolveFieldEditConflict failed id=%lld err=%s", static_cast<long long>(id),
                   ex.what());
         throw;
@@ -404,6 +419,7 @@ void LocalCacheManager::DeletePendingFieldEdit(std::int64_t id) {
         del.bind(1, id);
         del.exec();
     } catch (const std::exception& ex) {
+        NoteIfCorruption_("DeletePendingFieldEdit", ex);
         LOG_ERROR("LocalCacheManager::DeletePendingFieldEdit failed id=%lld err=%s", static_cast<long long>(id),
                   ex.what());
         throw;
@@ -478,6 +494,7 @@ void LocalCacheManager::ArchivePendingFieldEdit(std::int64_t id, const std::stri
             del.exec();
         });
     } catch (const std::exception& ex) {
+        NoteIfCorruption_("ArchivePendingFieldEdit", ex);
         LOG_ERROR("LocalCacheManager::ArchivePendingFieldEdit failed id=%lld reason=%s err=%s",
                   static_cast<long long>(id), terminalReason.c_str(), ex.what());
         throw;
@@ -512,6 +529,7 @@ std::vector<DeadPendingFieldEdit> LocalCacheManager::LoadDeadPendingFieldEdits()
         }
         return results;
     } catch (const std::exception& ex) {
+        NoteIfCorruption_("LoadDeadPendingFieldEdits", ex);
         LOG_ERROR("LocalCacheManager::LoadDeadPendingFieldEdits failed err=%s", ex.what());
         throw;
     }
@@ -582,6 +600,7 @@ bool LocalCacheManager::RestoreDeadPendingFieldEdit(const std::int64_t originalP
                  static_cast<long long>(originalPendingId), static_cast<long long>(restoredDeadId));
         return true;
     } catch (const std::exception& ex) {
+        NoteIfCorruption_("RestoreDeadPendingFieldEdit", ex);
         LOG_ERROR("LocalCacheManager::RestoreDeadPendingFieldEdit failed original_id=%lld err=%s",
                   static_cast<long long>(originalPendingId), ex.what());
         throw;
@@ -599,6 +618,7 @@ void LocalCacheManager::DeleteDeadPendingFieldEdit(const std::int64_t deadId) {
                      static_cast<long long>(deadId));
         }
     } catch (const std::exception& ex) {
+        NoteIfCorruption_("DeleteDeadPendingFieldEdit", ex);
         LOG_ERROR("LocalCacheManager::DeleteDeadPendingFieldEdit failed dead_id=%lld err=%s",
                   static_cast<long long>(deadId), ex.what());
         throw;

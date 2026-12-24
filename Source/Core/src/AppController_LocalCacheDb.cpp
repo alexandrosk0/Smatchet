@@ -287,7 +287,14 @@ std::string AppController::ImportLegacyCacheForOpen_(const std::string& target,
     importOptions.Abort = &abort;
     const smatchet::persistence::LegacyCacheImportResult imported =
         smatchet::persistence::ImportLegacyLocalCacheIfNeeded(target, candidates, importOptions);
-    outcome.OtherLegacyCaches = imported.OtherCandidates;
+    for (std::size_t i = 0; i < imported.OtherCandidates.size(); ++i) {
+        const std::string& other = imported.OtherCandidates[i];
+        // An owed one is reported by the open below, and only when its queue could not be taken over there.
+        if (std::find(imported.OwedCandidates.begin(), imported.OwedCandidates.end(), other) ==
+            imported.OwedCandidates.end()) {
+            outcome.OtherLegacyCaches.push_back(other);
+        }
+    }
     LOG_TRACE("cache.open: legacy import decision=%s legacy='%s' open='%s' other_candidates=%zu (of %zu)",
               ImportKindName(imported.Kind), imported.LegacyPath.c_str(), imported.OpenPath.c_str(),
               imported.OtherCandidates.size(), candidates.size());
@@ -300,6 +307,7 @@ std::string AppController::ImportLegacyCacheForOpen_(const std::string& target,
         break;
     case smatchet::persistence::LegacyCacheImportKind::UseLegacyThisSession:
         outcome.UsingLegacyPath = true;
+        outcome.BorrowLease = imported.BorrowLease;
         outcome.LegacyPath = imported.LegacyPath;
         outcome.OpenedPath = imported.OpenPath;
         return imported.OpenPath;
@@ -331,7 +339,10 @@ AppController::OpenStartupCacheOnWorker_(const StartupCacheOpenRequest& request)
         options.Abort = &cacheRecreateAbort_;
         // An older location's file borrowed for this session is not ours to repair: a corrupt one is never moved aside.
         options.RebuildCorruptFile = !outcome.UsingLegacyPath;
+        options.KeepAlive = std::move(outcome.BorrowLease);
         std::shared_ptr<LocalCacheManager> cache = std::make_shared<LocalCacheManager>(openPath, options);
+        const std::vector<std::string>& owed = cache->OwedLegacyCaches();
+        outcome.OtherLegacyCaches.insert(outcome.OtherLegacyCaches.end(), owed.begin(), owed.end());
         if (cacheRecreateAbort_.load()) {
             outcome.Aborted = true;
             return outcome;
@@ -499,6 +510,10 @@ void AppController::FinishStartupCacheOpen_(StartupCacheOpenOutcome outcome, boo
         LOG_TRACE("cache.open: publish skipped (%s)", outcome.Aborted ? "aborted" : "shutting down");
         return;
     }
+    if (isReopen && !outcome.Opened && std::atomic_load(&Cache)) {
+        KeepSessionCacheAfterFailedRetry_(outcome);
+        return;
+    }
     std::atomic_store(&Cache, outcome.OpenedCache);
     smatchet::persistence::LocalCacheStatus status = GetLocalCacheStatus();
     status.Path = outcome.OpenedPath;
@@ -556,8 +571,12 @@ void AppController::FinishStartupCacheOpen_(StartupCacheOpenOutcome outcome, boo
     // for it before they read a pane's rows, and stale deletes wait for it too (StaleDeleteRetentionReady). Once it
     // has settled this posts the persist drain instead, for the marks that waited for a cache.
     LaunchPaneOwnedRestore_();
-    RefreshLocalDataAsync();
-    RereadOtherPanesFromCache_();
+    if (isReopen) {
+        ReadEmptyPanesAfterReopen_();
+    } else {
+        RefreshLocalDataAsync();
+        RereadOtherPanesFromCache_();
+    }
     // The saved user roster is read once per launch by the UI, on its first draw, which is before this open published
     // the cache: an offline start would show no roster for the whole session. Seed it now (a live roster is never
     // overridden).
@@ -568,6 +587,9 @@ void AppController::FinishStartupCacheOpen_(StartupCacheOpenOutcome outcome, boo
         // After a successful retry the focused pane's held request rides on the full sync started below; a retry that
         // failed again starts no sync, so nothing is folded.
         svc->EndCacheTeardown(isReopen && outcome.Opened && svc == focusedSync);
+    }
+    if (isReopen) {
+        RearmOtherPaneSyncs_(); // the file does not have what these panes fetched for the session
     }
     cacheRecreating_.store(false); // down before the follow-up sync starts
     SeedCacheRetentionSchedule_();
@@ -580,6 +602,40 @@ void AppController::FinishStartupCacheOpen_(StartupCacheOpenOutcome outcome, boo
         // The cold-start scenario reads it. A session-only fallback is not a cache open: it leaves the mark unset, so
         // no cache_open_ms row reads a fast ':memory:' degrade as an improvement.
         smatchet::StartupTimeline::Mark(smatchet::StartupMark::CacheOpenPublished);
+    }
+}
+
+void AppController::KeepSessionCacheAfterFailedRetry_(const StartupCacheOpenOutcome& outcome) {
+    // The memory-only cache holds everything this session fetched, and the one the retry made is empty: nothing on
+    // screen may change because the file still does not open (Pillar 6).
+    smatchet::persistence::LocalCacheStatus status = GetLocalCacheStatus();
+    status.State = smatchet::persistence::LocalCacheState::SessionOnly;
+    status.LastError = outcome.Error;
+    SetLocalCacheStatus_(status, true);
+    for (TicketSyncService* svc : CollectPaneSyncServices_()) {
+        svc->EndCacheTeardown(false);
+    }
+    // The syncs the retry stopped start again.
+    RearmOtherPaneSyncs_();
+    cacheRecreating_.store(false);
+    LOG_WARN("AppController: the local cache still does not open (%s); the session cache stays in use",
+             outcome.Error.c_str());
+}
+
+void AppController::ReadEmptyPanesAfterReopen_() {
+    // A pane with rows keeps them until its sync lands: they came from the tracker during this session, and the file
+    // holds older copies or none.
+    const auto isEmpty = [](GridLiveContext& ctx) {
+        std::lock_guard<std::mutex> lock(ctx.activeTicketsMutex_);
+        return ctx.ActiveTickets.empty();
+    };
+    if (isEmpty(focusedContext())) {
+        RefreshLocalDataAsync();
+    }
+    for (const auto& entry : gridContexts_) {
+        if (entry.second && entry.second.get() != &focusedContext() && isEmpty(*entry.second)) {
+            LaunchPaneReread_(*entry.second);
+        }
     }
 }
 
@@ -867,9 +923,9 @@ void AppController::MaybeStartCacheRetentionSweep_() {
 
 bool AppController::Impl::CollectStagedReferences(std::set<std::string>& out) {
     const smatchet::persistence::LocalCacheStatus status = app_.GetLocalCacheStatus();
-    // The store belongs to the user-data folder, so a run on another database (`--db-path`, SMATCHET_DB_PATH, memory)
-    // cannot tell which copies the usual database still needs.
-    if (!smatchet::persistence::IsDefaultCacheFile(status.Path, ConfigManager::GetUserDataDirectory())) {
+    // The store sweeps only the copies this run's own database staged (AttachmentStagingStore::SetOwner). A memory-only
+    // cache counts as the default one there, and cannot tell which copies the default database still needs.
+    if (status.Path.empty() || status.Path == ":memory:") {
         return false;
     }
     // A cache rebuilt in this launch may have lost queue rows that a repair can still bring back, and an older cache
@@ -889,8 +945,15 @@ void AppController::Impl::StartStagedAttachmentSweep() {
     }
     try {
         app_.LaunchBackgroundTask([this]() {
-            /* PILLAR2_WORKER_ONLY */ // est-latency: four small table reads and one directory scan, ~20 ms
+            /* PILLAR2_WORKER_ONLY */ // est-latency: eight small table reads and one directory scan, ~20 ms
             std::set<std::string> referenced;
+            const smatchet::persistence::LocalCacheStatus status = app_.GetLocalCacheStatus();
+            const std::shared_ptr<LocalCacheManager> cache = std::atomic_load(&app_.Cache);
+            if (cache && status.State == smatchet::persistence::LocalCacheState::Ready && !status.UsingLegacyPath) {
+                std::set<std::string> named;
+                (void)smatchet::sync::CollectStagedReferences(*cache, named); // each one it could read counts
+                attachmentStaging_->AdoptReferenced(named);
+            }
             if (!CollectStagedReferences(referenced)) {
                 LOG_TRACE("staged attachments: sweep skipped (the queues cannot be read in full)");
                 return;

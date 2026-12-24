@@ -152,10 +152,22 @@ TEST_CASE("import: rows still in the legacy file's WAL come across") {
         for (int i = 0; i < 5; ++i) {
             holder.exec("INSERT INTO pending_creates (payload) VALUES ('{}')");
         }
-        // The rows live in legacy.sqlite-wal while this connection stays open.
-        const LegacyCacheImportResult r = ImportLegacyLocalCacheIfNeeded(target, {legacy}, LegacyCacheImportOptions());
-        CHECK(r.Kind == LegacyCacheImportKind::Imported);
+        // The rows live in legacy.sqlite-wal while this connection stays open. That is a session at work: this one
+        // joins it in the same file, because a copy would send the queue a second time.
+        LegacyCacheImportOptions quick;
+        quick.BusyBudgetMs = 50;
+        const LegacyCacheImportResult r = ImportLegacyLocalCacheIfNeeded(target, {legacy}, quick);
+        CHECK(r.Kind == LegacyCacheImportKind::UseLegacyThisSession);
+        CHECK(r.OpenPath == legacy);
+        CHECK_FALSE(Exists(target));
+        fs::copy_file(legacy, dir.File("main"));
+        fs::copy_file(legacy + "-wal", dir.File("wal"));
     }
+    // What a killed session leaves behind.
+    fs::rename(dir.File("main"), legacy);
+    fs::rename(dir.File("wal"), legacy + "-wal");
+    CHECK(ImportLegacyLocalCacheIfNeeded(target, {legacy}, LegacyCacheImportOptions()).Kind ==
+          LegacyCacheImportKind::Imported);
     CHECK(CountIn(target, "pending_creates") == 5);
 }
 
@@ -261,7 +273,7 @@ TEST_CASE("import: any other publish failure uses the legacy file this session a
     CHECK(r.Kind == LegacyCacheImportKind::UseLegacyThisSession);
     CHECK(r.OpenPath == legacy);
     CHECK_FALSE(Exists(target));
-    CHECK(Leftovers(dir, "cache.sqlite").empty());
+    CHECK(Leftovers(dir, "cache.sqlite") == std::vector<std::string>{"cache.sqlite.borrowed"}); // held, nothing else
 }
 
 TEST_CASE(
@@ -310,7 +322,7 @@ TEST_CASE("import: a legacy file another process holds locked is used in place, 
     CHECK(r.Kind == LegacyCacheImportKind::UseLegacyThisSession);
     CHECK(r.OpenPath == legacy);
     CHECK_FALSE(Exists(target));
-    CHECK(Leftovers(dir, "cache.sqlite").empty());
+    CHECK(Leftovers(dir, "cache.sqlite") == std::vector<std::string>{"cache.sqlite.borrowed"}); // held, nothing else
     holder.exec("ROLLBACK");
 }
 
@@ -389,13 +401,16 @@ TEST_CASE("import: a locked legacy file is used in place when every readable one
     options.BusyBudgetMs = 50;
     const std::string target = dir.File("cache.sqlite");
 
-    const LegacyCacheImportResult r = ImportLegacyLocalCacheIfNeeded(target, {damaged, locked}, options);
+    LegacyCacheImportResult r = ImportLegacyLocalCacheIfNeeded(target, {damaged, locked}, options);
     CHECK(r.Kind == LegacyCacheImportKind::UseLegacyThisSession);
     CHECK(r.OpenPath == locked);
     CHECK(r.LegacyPath == locked);
     CHECK_FALSE(Exists(target)); // the next start imports again, the locked file's queue included
-    CHECK(Leftovers(dir, "cache.sqlite").empty());
+    CHECK(Leftovers(dir, "cache.sqlite") == std::vector<std::string>{"cache.sqlite.borrowed"}); // held, nothing else
     holder.exec("ROLLBACK");
+
+    r.BorrowLease.reset(); // that session ends
+    CHECK(Leftovers(dir, "cache.sqlite").empty());
 
     // Once the lock is gone the next start imports the queued writes.
     const LegacyCacheImportResult next = ImportLegacyLocalCacheIfNeeded(target, {damaged, locked}, options);

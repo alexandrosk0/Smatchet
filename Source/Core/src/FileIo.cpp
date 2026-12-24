@@ -9,6 +9,7 @@
 
 #include "Logger.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <cstdint>
@@ -50,6 +51,27 @@ std::wstring Utf8ToWide(const std::string& s) {
     MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, &w[0], n);
     return w;
 }
+
+std::string PathToUtf8(const std::string& path) {
+    const int bytes = static_cast<int>(path.size());
+    if (path.empty() || MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.data(), bytes, nullptr, 0) > 0) {
+        return path;
+    }
+    const int wideLen = MultiByteToWideChar(CP_ACP, 0, path.data(), bytes, nullptr, 0);
+    std::wstring wide(static_cast<std::size_t>((std::max)(wideLen, 0)), L'\0');
+    if (wideLen <= 0 || MultiByteToWideChar(CP_ACP, 0, path.data(), bytes, &wide[0], wideLen) != wideLen) {
+        return path;
+    }
+    const int utf8Len = WideCharToMultiByte(CP_UTF8, 0, wide.data(), wideLen, nullptr, 0, nullptr, nullptr);
+    std::string utf8(static_cast<std::size_t>((std::max)(utf8Len, 0)), '\0');
+    if (utf8Len <= 0 ||
+        WideCharToMultiByte(CP_UTF8, 0, wide.data(), wideLen, &utf8[0], utf8Len, nullptr, nullptr) != utf8Len) {
+        return path;
+    }
+    return utf8;
+}
+#else
+std::string PathToUtf8(const std::string& path) { return path; }
 #endif
 
 namespace {

@@ -31,6 +31,17 @@ static_assert(SQLITE_VERSION_NUMBER >= kMinSqliteVersionNumber, "LocalCacheManag
 /// SQLite hands back BUSY.
 constexpr long long kWriteRetryBudgetMs = 500;
 
+/// The interruptible open's busy handler state (OpenOptions::Abort).
+struct OpenBusyState {
+    const std::atomic<bool>* Abort = nullptr;
+    std::chrono::steady_clock::time_point Start = std::chrono::steady_clock::now();
+    bool AbortRequested() const { return Abort != nullptr && Abort->load(std::memory_order_acquire); }
+};
+
+/// Before `dbPath` is opened: when an earlier process stopped between moving a damaged database aside and moving its
+/// WAL, moves the WAL too. Throws when that cannot be done, because opening the path would then destroy it.
+void FinishInterruptedQuarantine(const std::string& dbPath);
+
 /// Milliseconds since `start` on the steady clock, for the `cache.db:` / `cache.retention:` trace lines.
 inline long long MsSince(std::chrono::steady_clock::time_point start) {
     return static_cast<long long>(
@@ -168,5 +179,16 @@ auto LocalCacheManager::RunTxn_(const char* op, Body&& body) -> decltype(body(st
             NoteIfCorruption_(op, ex);
             throw;
         }
+    }
+}
+
+template <typename Fn>
+auto LocalCacheManager::LoggedQueueOp_(const char* op, std::int64_t id, Fn&& fn) -> decltype(fn()) {
+    try {
+        return fn();
+    } catch (const std::exception& ex) {
+        NoteIfCorruption_(op, ex);
+        LOG_ERROR("LocalCacheManager::%s failed id=%lld err=%s", op, static_cast<long long>(id), ex.what());
+        throw;
     }
 }

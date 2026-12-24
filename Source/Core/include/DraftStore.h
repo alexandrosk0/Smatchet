@@ -19,9 +19,10 @@ namespace drafts {
 /// `<user data directory>smatchet_drafts.json`, next to smatchet_views.json.
 std::string DefaultPath();
 
-/// Starts the worker: it reads `path` once, merges it under any draft typed meanwhile, then writes the
-/// store back each time it changes (after typing pauses, at least every couple of seconds). Idempotent —
-/// a second Start while running is logged and ignored.
+/// Starts the worker: it reads `path`, merges it under any draft typed meanwhile, then writes the
+/// store back each time it changes (after typing pauses, at least every couple of seconds). Another window may
+/// use the same file: every write takes `<path>.lock`, reads the file again and merges what changed there. A file
+/// that cannot be read is never written over. Idempotent — a second Start while running is logged and ignored.
 void Start(const std::string& path);
 
 /// Writes a pending change, then joins the worker. Idempotent; safe when never started. After Stop the

@@ -58,6 +58,10 @@ class AttachmentStagingStore {
     /// Fixed caps (tests).
     AttachmentStagingStore(std::string userDataDir, std::int64_t sessionStartSec, StagingLimits limits);
 
+    /// Names the database this run queues into; "" (the start value) is the default one. The store is shared by every
+    /// database of the user-data folder, so a copy records its owner, and a run sweeps and evicts only its own.
+    void SetOwner(const std::string& owner);
+
     /// Fills the staged ids that queue rows reference; space eviction never removes them. Without a provider, or
     /// when it returns false (the rows could not be read), the store evicts nothing and refuses the new file
     /// instead. The provider runs on the staging worker while the store
@@ -86,6 +90,10 @@ class AttachmentStagingStore {
 
     /// Delete the entry of `stagedId` (only an id-shaped directory under the store root).
     void Remove(const std::string& stagedId);
+
+    /// Makes this run's database the owner of the copies its queue rows name: a row that came from another database
+    /// file takes its copy along, so the sweep of the database it left cannot delete it.
+    void AdoptReferenced(const std::set<std::string>& referencedIds);
 
     /// Delete every entry not in `referencedIds` that is older than kStagedOrphanGraceSec at `nowSec`,
     /// including an interrupted copy. Returns how many entries were removed.
@@ -119,6 +127,7 @@ class AttachmentStagingStore {
     bool RootIsSafe() const;
     bool ResolveEntryPath(const std::string& relativePath, std::string& out) const;
     std::string NewStagedId();
+    std::string Owner() const;
 
     const std::string userDataDir_;
     const std::int64_t sessionStartSec_;
@@ -126,10 +135,11 @@ class AttachmentStagingStore {
     const StagingLimits limits_; ///< used only when fixedLimits_
     /// Serializes "measure the store, then reserve" so two copies cannot both fit into the same room.
     std::mutex reserveMutex_;
-    mutable std::mutex mutex_; ///< guards reservedBytes_, inFlight_, referencedProvider_ and the id counter
+    mutable std::mutex mutex_; ///< guards reservedBytes_, inFlight_, referencedProvider_, owner_ and the id counter
     std::uint64_t reservedBytes_ = 0;
     std::set<std::string> inFlight_; ///< ids being copied; their bytes are counted in reservedBytes_
     std::function<bool(std::set<std::string>&)> referencedProvider_;
+    std::string owner_;
     std::uint64_t idCounter_ = 0;
 };
 

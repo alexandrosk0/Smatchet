@@ -13,12 +13,14 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <map>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace smatchet {
 namespace drafts {
@@ -143,6 +145,50 @@ class DraftMap {
         }
     }
 
+    /// Three-way merge of two copies that both started from `base`: a change made on one side only is taken, an erase
+    /// included. When both sides changed a draft, the newer text wins, and text wins over an erase.
+    static DraftMap Merge(const DraftMap& base, const DraftMap& mine, const DraftMap& theirs) {
+        std::vector<std::pair<const Key*, const DraftEntry*>> kept;
+        const auto consider = [&](const Key& key) {
+            const DraftEntry* const entry = PickMerged(base.Find(key), mine.Find(key), theirs.Find(key));
+            if (entry != nullptr) {
+                kept.emplace_back(&key, entry);
+            }
+        };
+        for (const auto& kv : mine.entries_) {
+            consider(kv.first);
+        }
+        for (const auto& kv : theirs.entries_) {
+            if (mine.entries_.count(kv.first) == 0) {
+                consider(kv.first);
+            }
+        }
+        // Oldest first, so that when both sides together are over a bound the oldest drafts are the ones dropped.
+        std::stable_sort(
+            kept.begin(), kept.end(),
+            [](const std::pair<const Key*, const DraftEntry*>& a, const std::pair<const Key*, const DraftEntry*>& b) {
+                return a.second->UpdatedUnixMs < b.second->UpdatedUnixMs;
+            });
+        DraftMap merged(mine.limits_);
+        for (const auto& kv : kept) {
+            merged.Put(kv.first->first, kv.first->second, kv.second->Text, kv.second->Base, kv.second->UpdatedUnixMs);
+        }
+        return merged;
+    }
+
+    /// True when both hold the same drafts (the times are not compared).
+    bool SameDrafts(const DraftMap& other) const {
+        if (entries_.size() != other.entries_.size()) {
+            return false;
+        }
+        for (const auto& kv : entries_) {
+            if (!SameEntry(&kv.second, other.Find(kv.first))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /// The file image. Invalid UTF-8 in a draft is written as U+FFFD instead of throwing.
     std::string ToJson() const {
         nlohmann::json drafts = nlohmann::json::array();
@@ -193,6 +239,32 @@ class DraftMap {
 
   private:
     using Key = std::pair<std::string, std::string>;
+
+    const DraftEntry* Find(const Key& key) const {
+        const auto it = entries_.find(key);
+        return it == entries_.end() ? nullptr : &it->second;
+    }
+
+    /// Null is "no draft".
+    static bool SameEntry(const DraftEntry* a, const DraftEntry* b) {
+        if (a == nullptr || b == nullptr) {
+            return a == b;
+        }
+        return a->Text == b->Text && a->Base == b->Base;
+    }
+
+    static const DraftEntry* PickMerged(const DraftEntry* base, const DraftEntry* mine, const DraftEntry* theirs) {
+        if (SameEntry(mine, base)) {
+            return theirs;
+        }
+        if (SameEntry(theirs, base) || theirs == nullptr) {
+            return mine;
+        }
+        if (mine == nullptr) {
+            return theirs;
+        }
+        return theirs->UpdatedUnixMs > mine->UpdatedUnixMs ? theirs : mine;
+    }
 
     bool KeyFits(const std::string& surface, const std::string& scope) const {
         return !surface.empty() && surface.size() <= limits_.MaxSurfaceBytes && scope.size() <= limits_.MaxScopeBytes;

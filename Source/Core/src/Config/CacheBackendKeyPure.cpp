@@ -76,13 +76,16 @@ std::string LinearKey(const TrackerConfig& cfg) {
     return "Linear@" + HostOr(cfg.LinearBaseUrl, kLinearDefaultApiHost) + "/" + team;
 }
 
-// The account a Jira site is used with: the live (resolved) email, else the instance's own, else the
-// first instance's, which an extra site inherits when it has none.
+// The account a Jira site is used with: for the active site the live (resolved) email, else the instance's own, else
+// the first instance's, which an extra site inherits when it has none.
 std::string JiraAccountEmail(const TrackerConfig& cfg, const std::string& domain) {
-    if (!TrimCopyAsciiWhitespace(cfg.Email).empty()) {
+    const JiraBackendInstance* inst = jira_backends::FindByHost(cfg, domain);
+    // The live email belongs to the active site only: another configured site may have another account.
+    const bool liveSite = inst == nullptr || jira_backends::NormalizeJiraHost(domain) ==
+                                                 jira_backends::NormalizeJiraHost(LiveJiraDomain(cfg));
+    if (liveSite && !TrimCopyAsciiWhitespace(cfg.Email).empty()) {
         return cfg.Email;
     }
-    const JiraBackendInstance* inst = jira_backends::FindByHost(cfg, domain);
     if (inst != nullptr && !inst->Email.empty()) {
         return inst->Email;
     }

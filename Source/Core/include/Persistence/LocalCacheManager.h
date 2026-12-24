@@ -21,6 +21,7 @@
 #include "ISyncCache.h"
 #include "OfflineQueueReplayPolicy.h"
 #include "Persistence/CacheRetentionPolicyPure.h"
+#include "Persistence/LocalCacheQueueLedger.h"
 #include "Persistence/LocalCacheStatusPure.h"
 
 #if defined(SMATCHET_WITH_AI)
@@ -87,9 +88,11 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
         /// fresh open that can still fail. A caller that then sees the constructor throw knows the queues live only
         /// in that copy. Must outlive the call.
         std::string* QuarantinedTo = nullptr;
-        /// The main file of an earlier quarantine to salvage the queues from after a normal open: a repair whose
-        /// fresh open failed is retried this way, so the queues are carried over instead of stranded.
-        std::string SalvageFrom;
+        /// The file reported corruption to an earlier object (CorruptionSuspected) and was not repaired since: the
+        /// latch starts raised, unless this open replaces the file.
+        bool CorruptionKnown = false;
+        /// Held as long as the connection is open (a borrowed older file's FileLease).
+        std::shared_ptr<void> KeepAlive;
         /// TEST SEAM: the constructor throws right after the file was moved aside (QuarantineExistingFile only).
         bool FailAfterQuarantineForTest = false;
     };
@@ -138,9 +141,10 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     std::unordered_map<std::string, TicketSyncMeta> GetTicketSyncMeta(const std::string& backendKey) override;
     void SaveTicketsWithSyncMeta(const std::string& backendKey, const std::vector<CachedTicket>& tickets,
                                  const std::vector<TicketSyncMeta>& metas, bool overwriteOlder = false) override;
-    /** Rewrites a row WITHOUT touching its sync meta. For a save that does not change which tracker version the
-     *  row stands for (a local field edit or enrichment of the same remote copy); `SaveTicket` would drop the
-     *  meta and force the next delta sync to refetch the ticket. Off-interface (not on ISyncCache). */
+    /** Saves one pane's locally edited copy of a row. Over a stored row of the same tracker version the sync meta
+     *  stays and the stored row's other columns are kept, so the next delta sync need not refetch the ticket. Over
+     *  another version the row is replaced and its meta dropped, so it is refetched. Off-interface (not on
+     *  ISyncCache). */
     void SaveTicketKeepingSyncMeta(const std::string& backendKey, const CachedTicket& ticket);
     std::vector<CachedTicket> GetTicketsByIds(const std::string& backendKey,
                                               const std::vector<std::string>& ids) override;
@@ -189,9 +193,12 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
 
     /// What the corrupt-file rebuild of THIS open did (`Rebuilt` is false when the file opened normally).
     const smatchet::persistence::LocalCacheRecoveryReport& RecoveryReport() const noexcept { return recovery_; }
-    /// True once a write transaction on this connection failed with a corruption code (`SQLITE_CORRUPT` /
-    /// `SQLITE_NOTADB`). A latch: it never clears on this object, because the file may be damaged even when the next
-    /// statement works; a repair opens a new manager. Any thread, no SQLite.
+    /// Older cache files whose queues this database still has to take over because they could not be read by this open
+    /// (another process holds them, no access). Every later open tries again. Fixed once the constructor returned.
+    const std::vector<std::string>& OwedLegacyCaches() const noexcept { return owedLegacyCaches_; }
+    /// True once a write transaction or a queue read or write on this connection failed with a corruption code
+    /// (`SQLITE_CORRUPT` / `SQLITE_NOTADB`). A latch: it never clears on this object, because the file may be damaged
+    /// even when the next statement works; a repair opens a new manager. Any thread, no SQLite.
     bool CorruptionSuspected() const noexcept { return corruptionSuspected_.load(std::memory_order_acquire); }
     /// The last rebuild recorded in the file, from this or an earlier launch. False when none was recorded.
     bool ReadLastRecoveryReport(smatchet::persistence::LocalCacheRecoveryReport& out);
@@ -342,9 +349,9 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     std::int64_t AppendChatMessage(const AiMessage& msg);
     /// Flips the `pinned` column for `id`. No-op + WARN if `id` is absent.
     void UpdateChatMessagePin(std::int64_t id, bool pinned);
-    /// Loads up to `cap` most-recent rows (sorted ascending by id so the UI displays
-    /// in chronological order). `outMessages[i]` and `outIds[i]` are parallel — the
-    /// row id at the same index identifies the SQLite row for that message.
+    /// Loads every pinned row plus the `cap` most-recent others, as TrimChatMessages keeps them (sorted ascending by id
+    /// so the UI displays in chronological order). `outMessages[i]` and `outIds[i]` are parallel — the row id at the
+    /// same index identifies the SQLite row for that message.
     void LoadChatMessages(std::size_t cap, std::vector<AiMessage>& outMessages, std::vector<std::int64_t>& outIds);
     /// Removes every row from the chat table (user-driven Clear Chat).
     void ClearChatMessages();
@@ -386,11 +393,34 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
                         const TicketSyncMeta& meta);
     /// Delete one ticket's rows + meta inside the caller's transaction.
     void deleteTicketRows_(const ConnGuard& guard, const std::string& backendKey, const std::string& ticketId);
-    /// Best effort, after a corrupt file was moved aside and replaced: copies the queue tables out of the quarantined
-    /// copy into the fresh cache and records what could and could not be carried over (`recovery_`, plus the
-    /// `last_corruption_recovery_v1` `cache_meta` value). Never throws.
-    void SalvageFromQuarantine_(const ConnGuard& guard, const std::string& quarantinedMain,
-                                const std::string& quarantinedWal, const std::string& reason) noexcept;
+    enum class CarryOver : std::uint8_t { Settled, StillOwed };
+    /// Takes over the queue rows of every file `<db>.queue-owed` names (LocalCacheManager_QueueCarryOver.cpp). What
+    /// cannot be taken over now stays in the list for the next open. Never throws.
+    void SettleOwedQueues_(const ConnGuard& guard) noexcept;
+    /// The same for one file, in one durable transaction that also stores the receipt, so a repeat copies nothing
+    /// twice.
+    CarryOver SettleOneOwedQueue_(const ConnGuard& guard, const smatchet::persistence::OwedQueueSource& source);
+    /// Opens the working copy at `workingPath` and copies its queue tables (LocalCacheManager_Salvage.cpp).
+    struct CarryRun {
+        bool HadWal = false;
+        bool Damaged = false;                ///< the user hears about it even when every row came across
+        bool Recorded = false;               ///< RecordRecovery_ ran, in the transaction that stored the receipt
+        std::vector<std::string> Incomplete; ///< tables that did not come across whole
+        std::int64_t QueuedRows = 0;
+    };
+    CarryOver CopyQueuesFromWorkingFile_(const ConnGuard& guard, const std::string& workingPath,
+                                         const smatchet::persistence::OwedQueueSource& source, CarryRun& run);
+    /// Makes the working copy. StillOwed when it cannot be made now; `skip` when there is nothing to copy from it.
+    CarryOver MakeWorkingCopy_(const smatchet::persistence::OwedQueueSource& source, const std::string& working,
+                               CarryRun& run, bool& skip);
+    /// The names of every table a salvage reads.
+    static std::vector<std::string> AllSalvageTables();
+    /// Settles what the state files and markers beside this database say about rows that moved to or from another one.
+    void SettleQueues_(const ConnGuard& guard, const OpenOptions& options);
+    /// Adds one damaged file's outcome to `recovery_` and stores the report.
+    void RecordRecovery_(const ConnGuard& guard, const smatchet::persistence::OwedQueueSource& source,
+                         const std::vector<std::string>& incomplete, std::int64_t queuedRows);
+    std::vector<std::string> owedLegacyCaches_;
     smatchet::persistence::LocalCacheRecoveryReport recovery_;
     /// True while the constructor runs and its caller asked it to stop (OpenOptions::Abort).
     bool OpenAbortRequested_() const;
@@ -412,15 +442,29 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     /// by an interrupted run into `ambiguous`; called from InitSchema.
     void InitPendingActionsSchema_(const ConnGuard& guard);
     /// Recover from a genuinely-corrupt cache file (ctor caught SQLITE_NOTADB / SQLITE_CORRUPT
-    /// from InitSchema): release the handle, quarantine the bad file + its WAL sidecars to
-    /// `<db>.corrupt-<ts>`, reopen a fresh DB on the same path, and re-init. A throw here is an
-    /// unrecoverable environment fault and propagates.
-    void RebuildFreshAfterCorruption(const ConnGuard& guard, const std::string& reason, const OpenOptions& options);
+    /// from InitSchema): note in `<db>.queue-owed` that its queues are owed, release the handle, quarantine the bad
+    /// file
+    /// + its WAL sidecars to `<db>.corrupt-<ts>`, reopen a fresh DB on the same path, and re-init. The constructor then
+    /// settles the debt. A throw here is an environment fault and propagates; whatever had moved by then is still owed.
+    /// (Re)opens the file at `dbPath_` as this object's connection.
+    void OpenAt_(const ConnGuard& guard);
+    /// Opens the path once more, now that nobody else is rebuilding it. False when the file there is still damaged.
+    bool AdoptIfRebuilt_(const ConnGuard& guard);
+    enum class RebuildCause : std::uint8_t {
+        Unreadable,  ///< the file does not open; another process may have rebuilt it meanwhile
+        QueueDamage, ///< it opens, but its queue tables are damaged
+        Repair       ///< the user asked for it
+    };
+    void RebuildFreshAfterCorruption(const ConnGuard& guard, const std::string& reason, const OpenOptions& options,
+                                     RebuildCause cause);
     /// Raises the corruption latch for a failed `op` (logged once per object, however many writes then fail).
     void NoteCorruption_(const char* op, const char* what) noexcept;
-    /// Raises the latch when `ex` carries a corruption code. For a write path that catches its own exceptions (the
-    /// retention vacuum) and so cannot rely on `RunTxn_` to do it.
-    void NoteIfCorruption_(const char* op, const SQLite::Exception& ex) noexcept;
+    /// Raises the latch when `ex` is SQLite's and carries a corruption code. For a path that catches its own exceptions
+    /// (the queues, the retention vacuum) and so cannot rely on `RunTxn_` to do it.
+    void NoteIfCorruption_(const char* op, const std::exception& ex) noexcept;
+    /// The queues' error contract: a failure raises the latch when it is corruption, is logged with its row id, and
+    /// goes on to the caller, which counts it.
+    template <typename Fn> auto LoggedQueueOp_(const char* op, std::int64_t id, Fn&& fn) -> decltype(fn());
     std::atomic<bool> corruptionSuspected_{false};
 
     /// Sets CloseSignal() when destroyed. Declared first so it is destroyed last: by then `db_` and every prepared
@@ -433,6 +477,9 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
         ~CloseNotifier() { Signal->Set(); }
     };
     CloseNotifier closeNotifier_;
+
+    /// OpenOptions::KeepAlive: declared before `db_`, so it goes after the connection is closed.
+    const std::shared_ptr<void> keepAlive_;
 
     /// On-disk cache path, retained so the ctor's corrupt-file rebuild can reopen the
     /// same location after quarantining the bad file. Declared before `db_` so it is

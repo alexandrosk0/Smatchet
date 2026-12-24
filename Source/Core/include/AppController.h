@@ -2440,7 +2440,7 @@ class AppController : public IAppThreading,
     std::vector<BackgroundWorker> backgroundWorkers_;
     mutable std::mutex backgroundWorkersMutex_;
     /// UpdateTicket's cache writes, in call order, off the UI thread (Pillar 2). Drains run as background
-    /// tasks, so JoinBackgroundTasks (cache recreate) waits for a drain already running. At shutdown the
+    /// tasks, and one already running holds the cache, which a recreate waits for. At shutdown the
     /// destructor flushes the queue before setting shuttingDown_, which would otherwise drop a queued drain.
     smatchet::SerialTaskQueue ticketSaves_{
         [this](std::function<void()> task) { LaunchBackgroundTask(std::move(task)); }};
@@ -2546,8 +2546,8 @@ class AppController : public IAppThreading,
     std::vector<TicketSyncService*> CollectPaneSyncServices_();
 
     // --- Cache recreate (StartRecreateLocalCacheDatabase) -------------------------------------------------
-    /// The worker body: join the handed-out sync threads, withdraw the cache on the UI thread, join the background
-    /// tasks, delete the files and open the new database, then post FinishCacheRecreate_.
+    /// The worker body: join the handed-out sync threads, withdraw the cache on the UI thread, wait (with a
+    /// limit) for its last holder, delete the files and open the new database, then post FinishCacheRecreate_.
     void RunCacheRecreateWorker_(std::shared_ptr<std::vector<std::thread>> syncThreads, std::string focusedCacheKey,
                                  bool repair, std::function<void(const smatchet::sync::CacheRecreateOutcome&)> onDone);
     /// The shared start of a recreate and a repair (UI thread): the gate, the refusals, the pane quiesce, the worker.
@@ -2565,6 +2565,12 @@ class AppController : public IAppThreading,
     /// put back in `Cache`) or its close, running on that owner's thread, does not finish in time (the file is
     /// reopened into `Cache`).
     bool ReleaseWithdrawnCache_(std::shared_ptr<LocalCacheManager> oldCache, std::string& outError);
+    /// Worker: the files are as they were, so open them again into `Cache`. `damaged`: they reported corruption.
+    void ReopenUnchangedCache_(bool damaged, std::string& outError);
+    /// UI thread: every live pane but the focused one syncs again on its next frame.
+    void RearmOtherPaneSyncs_();
+    /// UI thread, a "Retry opening" that worked: only panes that show nothing read the file.
+    void ReadEmptyPanesAfterReopen_();
     /// UI thread: re-read `ctx`'s rows from the local cache on a background task (generation-checked).
     void LaunchPaneReread_(GridLiveContext& ctx);
     /// UI thread: LaunchPaneReread_ for every live pane except the focused one (RefreshLocalDataAsync covers that).
@@ -2662,6 +2668,8 @@ class AppController : public IAppThreading,
         std::string LegacyPath;
         std::string ImportedFrom;
         std::vector<std::string> OtherLegacyCaches;
+        /// Keeps other processes from importing a borrowed older file; handed to the cache that opens it.
+        std::shared_ptr<void> BorrowLease;
         smatchet::persistence::LocalCacheRecoveryReport
             Recovery;         ///< a rebuild of this launch, else the last one recorded
         bool Aborted = false; ///< shutdown began: nothing is published
@@ -2684,6 +2692,8 @@ class AppController : public IAppThreading,
     /// UI thread, no SQLite: publishes the cache and the status, lifts the gate, refreshes what read the missing
     /// cache, and (after a retry) starts the full sync.
     void FinishStartupCacheOpen_(StartupCacheOpenOutcome outcome, bool isReopen);
+    /// UI thread, a "Retry opening" that failed: the session cache and every row on screen stay.
+    void KeepSessionCacheAfterFailedRetry_(const StartupCacheOpenOutcome& outcome);
     /// Namespace retention (RP-5). UI thread: starts the daily sweep on a worker when it is due and the cache is a
     /// file this process owns (state Ready, not a borrowed older file); a clock compare per frame otherwise.
     void MaybeStartCacheRetentionSweep_();

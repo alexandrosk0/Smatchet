@@ -117,6 +117,9 @@ std::string SerializeStagedMeta(const StagedMeta& meta) {
     try {
         nlohmann::json j{{"id", meta.Id},         {"fileName", meta.FileName}, {"size", meta.SizeBytes},
                          {"sha256", meta.Sha256}, {"origin", meta.Origin},     {"created", meta.CreatedAtSec}};
+        if (!meta.Owner.empty()) {
+            j["owner"] = meta.Owner;
+        }
         return j.dump();
     } catch (const std::exception&) { // catch-all-ok: dump throws only on invalid UTF-8; "" = cannot serialize
         return std::string();
@@ -153,6 +156,10 @@ bool ParseStagedMeta(const std::string& json, StagedMeta& out) {
     if (origin != j.end() && origin->is_string()) {
         m.Origin = origin->get<std::string>();
     }
+    const auto owner = j.find("owner");
+    if (owner != j.end() && owner->is_string()) {
+        m.Owner = owner->get<std::string>();
+    }
     const auto created = j.find("created");
     if (created == j.end() || !created->is_number_integer()) {
         return false;
@@ -178,7 +185,7 @@ std::vector<std::string> SelectOrphans(const std::vector<StagedEntryInfo>& entri
     graceSec = std::max<std::int64_t>(0, std::min<std::int64_t>(graceSec, kBound));
     std::vector<std::string> out;
     for (const auto& e : entries) {
-        if (!IsStagedId(e.Id) || referencedIds.count(e.Id) != 0) {
+        if (!IsStagedId(e.Id) || e.OtherOwner || referencedIds.count(e.Id) != 0) {
             continue;
         }
         // A creation time more than a day ahead of the clock was tampered with or skewed: without this it
@@ -203,7 +210,7 @@ std::vector<std::string> SelectEvictionsForSpace(const std::vector<StagedEntryIn
         used = (std::numeric_limits<std::uint64_t>::max() - used < e.SizeBytes)
                    ? std::numeric_limits<std::uint64_t>::max()
                    : used + e.SizeBytes;
-        if (IsStagedId(e.Id) && referencedIds.count(e.Id) == 0 && e.CreatedAtSec < sessionStartSec) {
+        if (IsStagedId(e.Id) && !e.OtherOwner && referencedIds.count(e.Id) == 0 && e.CreatedAtSec < sessionStartSec) {
             candidates.push_back(&e);
         }
     }
