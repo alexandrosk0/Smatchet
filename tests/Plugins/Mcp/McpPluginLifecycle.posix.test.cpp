@@ -164,7 +164,7 @@ TEST_CASE("an MCP server that cannot bind leaves the running one's instance.json
     AppController app;
     httplib::Server other; // another program on the port, with options that would let two servers share it
     const int port = other.bind_to_any_port("127.0.0.1");
-    const std::string foreign = R"({"pid":1,"port":50000})"; // another Smatchet on this profile
+    const std::string foreign = R"({"pid":1,"port":20157})"; // gone; no port the system lends out
     std::ofstream(InstancePath(), std::ios::binary) << foreign;
 
     std::unique_ptr<IPlugin> server = StartServer(app, port);
