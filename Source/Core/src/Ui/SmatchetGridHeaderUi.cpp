@@ -1043,14 +1043,7 @@ void UpdateMcpChip(AppController& app, UiDrawSession& d, const TrackerConnectivi
 void StartNewIssueDraft(AppController& app, UiDrawSession& d, ViewDefinition* activeViewForGrid,
                         const std::vector<CachedTicket>& tickets) {
     FollowNewIssueRowPane(app, d); // the row may not have been drawn since its pane closed
-    if (d.newIssueDraftActive && d.newIssueCreateInFlight) {
-        SmatchetToastManager::Instance().Push(
-            SmatchetLocalization::T("toast.new_issue", "New issue"),
-            SmatchetLocalization::T("draft.wait_for_create", "Wait until the issue being created is done."),
-            ToastType::Info);
-        return;
-    }
-    if (TellNewIssueRowIsElsewhere(app, d)) {
+    if (TellNewIssueRowIsBusy(app, d)) {
         return;
     }
     if (!d.newIssueDraftActive) {

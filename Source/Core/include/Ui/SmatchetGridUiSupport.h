@@ -113,8 +113,9 @@ void FollowNewIssueRowPane(const AppController& app, UiDrawSession& d);
 /// Whether a new view or query in the pane closes the open row: not a row of another pane, nor one waiting there for
 /// its own tracker.
 bool NewIssueRowClosesWithView(const AppController& app, const UiDrawSession& d, const std::string& paneId);
-/// The open row is for another tracker, or in another pane, than the focused one: says so in a toast, returns true.
-bool TellNewIssueRowIsElsewhere(const AppController& app, const UiDrawSession& d);
+/// No new row can open now, since a create still runs (also one whose row has closed) or the open row is for another
+/// tracker, or in another pane, than the focused one: says so in a toast and returns true.
+bool TellNewIssueRowIsBusy(const AppController& app, const UiDrawSession& d);
 /// Folds a finished "+ New Issue" create into the draft row, its kept draft and the grid banners; nothing while none is
 /// ready. The row calls it every frame; whoever replaces the row's draft calls it first.
 void PollNewIssueCreateResult(UiDrawSession& d);
@@ -126,10 +127,14 @@ bool NewIssueDraftHasUserContent(const UiDrawSession& d);
 /// The kept new-issue draft (SmatchetNewIssueDraftUi.cpp, INPUT_UX_AUDIT.md #51). The draft-store scope of
 /// the row's entry for the focused tracker connection.
 std::string NewIssueRowDraftScope(const AppController& app);
-/// Before a view change closes the row: stores its typed text one last time. True when that text is kept
-/// ("+ New Issue" brings it back); false for a row the offline queue loaded, an empty row, or one whose
-/// create is still running (that create's result settles the entry).
-bool KeepNewIssueRowDraftOnClose(const UiDrawSession& d);
+/// What becomes of the new-issue row's text when something other than its own buttons closes it.
+enum class RowCloseOutcome {
+    Lost,         ///< a row the offline queue loaded, or an empty one
+    Kept,         ///< "+ New Issue" brings it back
+    StillCreating ///< its create runs on; the result settles the kept text and is told in a toast
+};
+/// Before a view change closes the row: stores its typed text one last time and says what becomes of it.
+RowCloseOutcome KeepNewIssueRowDraftOnClose(const UiDrawSession& d);
 /// The row was closed by something other than its own buttons: the next row decides afresh whether it is kept.
 void ForgetNewIssueRowDraft();
 /// Tests: the vertical extent of the file-drop zone the draft row registered on its last drawn frame. False before any.

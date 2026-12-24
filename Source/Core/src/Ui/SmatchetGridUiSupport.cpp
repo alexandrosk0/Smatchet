@@ -824,11 +824,16 @@ bool NewIssueDraftHasUserContent(const UiDrawSession& d) {
 namespace {
 
 // Why the row closed, and what became of its text.
-const char* RowClosedText(bool kept) {
-    return kept ? SmatchetLocalization::T("draft.kept_on_view_change",
-                                          "The view change closed your new-issue draft. + New Issue brings it back.")
-                : SmatchetLocalization::T("draft.discarded_on_view_change",
-                                          "The in-progress new-issue draft was discarded by the view change.");
+const char* RowClosedText(RowCloseOutcome outcome) {
+    if (outcome == RowCloseOutcome::StillCreating) {
+        return SmatchetLocalization::T("draft.still_creating",
+                                       "The issue is still being created. The result will be shown here.");
+    }
+    return outcome == RowCloseOutcome::Kept
+               ? SmatchetLocalization::T("draft.kept_on_view_change",
+                                         "The view change closed your new-issue draft. + New Issue brings it back.")
+               : SmatchetLocalization::T("draft.discarded_on_view_change",
+                                         "The in-progress new-issue draft was discarded by the view change.");
 }
 
 } // namespace
@@ -840,10 +845,11 @@ void CancelUnfinishedNewIssueForGridChange(UiDrawSession& d) {
     // The grid path has no confirmation seam (the view/query is already switching), so a
     // draft with real content says where it went instead of vanishing silently (P2-H4). A row
     // opened with "+ New Issue" keeps its typed text in the draft store (audit #51).
-    const bool kept = KeepNewIssueRowDraftOnClose(d);
+    const RowCloseOutcome outcome = KeepNewIssueRowDraftOnClose(d);
     if (d.newIssueDraftActive && NewIssueDraftHasUserContent(d)) {
         SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.new_issue", "New issue"),
-                                              RowClosedText(kept), kept ? ToastType::Info : ToastType::Warning);
+                                              RowClosedText(outcome),
+                                              outcome == RowCloseOutcome::Lost ? ToastType::Warning : ToastType::Info);
     }
     ForgetNewIssueRowDraft();
     d.newIssueDraftActive = false;
