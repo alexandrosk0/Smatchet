@@ -1380,6 +1380,8 @@ add_executable(SmatchetTests
     Core/LuaSetupRegistrationsPure.test.cpp
     Core/CliArgCoercion.test.cpp
     Core/CliExitCodes.test.cpp
+    # Header-only (Source/Standalone/CliMcpCallFailure.h), against a loopback httplib server.
+    Core/CliMcpCallFailure.test.cpp
     # EmitEnvelope flushes stdout before returning (the Bucket-E lane read an unflushed, lost envelope as a collapse).
     Core/CliEnvelopeEmit.test.cpp
     # Source-aware destructive guard (security audit 2026-06-13 #2/#3). Pure
