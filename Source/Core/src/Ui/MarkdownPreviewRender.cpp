@@ -1082,6 +1082,130 @@ static void RenderPlanBlock(const PreviewPlan::Block& b, RenderState& r) {
     }
 }
 
+// Off-screen blocks measured per frame: a long document settles within a few frames instead of paying for all of
+// it in the first one.
+constexpr int kMeasuredOffScreenPerFrame = 64;
+
+// Brings `layout` in line with the plan and with the width and font of this frame. A size measured under others
+// stays as the estimate until the block is measured again.
+static void SyncPlanLayout(const PreviewPlan& plan, MarkdownPreviewRender::PlanLayout& layout, float wrapWidth) {
+    const float fontSize = ImGui::GetFontSize();
+    const int fontId = static_cast<int>(ImGui::GetFont()->FontId);
+    const bool fontChanged = layout.fontId != fontId || layout.fontSize != fontSize;
+    if (fontChanged) {
+        for (const PreviewPlan::Block& b : plan.blocks) {
+            b.wordsBuilt = false; // word widths were measured with the old font
+        }
+    }
+    if (fontChanged || layout.wrapWidth != wrapWidth) {
+        for (MarkdownPreviewRender::PlanLayout::BlockSize& size : layout.blocks) {
+            size.measured = false;
+        }
+    }
+    layout.blocks.resize(plan.blocks.size());
+    layout.wrapWidth = wrapWidth;
+    layout.fontSize = fontSize;
+    layout.fontId = fontId;
+}
+
+// Stands in for a block that is not drawn. Keeps the per-render table / code ids of the blocks after it.
+static void SkipPlanBlock(const PreviewPlan::Block& b, const ImVec2& size, RenderState& r) {
+    if (b.kind == PreviewPlan::Block::kTable) {
+        ++r.tableNextId;
+    } else if (b.kind == PreviewPlan::Block::kCode) {
+        ++r.codeBlockNextId;
+    }
+    if (r.selCtx) {
+        SelectableText::EndBlock(*r.selCtx);
+    }
+    ImGui::Dummy(size);
+}
+
+// True for the blocks worth skipping; the others change the indent or the text colour, or are a mere line.
+static bool PlanBlockHasSize(const PreviewPlan::Block& b) {
+    using BK = PreviewPlan::Block;
+    switch (b.kind) {
+    case BK::kPara:
+    case BK::kHeading:
+        return !b.runs.empty();
+    case BK::kCode:
+        return true;
+    case BK::kTable:
+        return !b.tableRows.empty() && b.tableColCount > 0;
+    default:
+        return false;
+    }
+}
+
+static void RenderPlanBlocksCulled(const PreviewPlan& plan, MarkdownPreviewRender::PlanLayout& layout, RenderState& r) {
+    ImGuiWindow* const window = ImGui::GetCurrentWindow();
+    if (window->SkipItems) {
+        return; // nothing is laid out in this frame, so nothing can be measured
+    }
+    SyncPlanLayout(plan, layout, r.fixedWrapWidth > 0.0f ? r.fixedWrapWidth : ImGui::GetContentRegionAvail().x);
+    const ImGuiContext& g = *ImGui::GetCurrentContext();
+    const bool navMoving = g.NavMoveScoringItems && g.NavWindow == window;
+    const bool drawAll = navMoving || (r.selCtx != nullptr && SelectableText::NeedsWholeText(*r.selCtx));
+    const int frame = ImGui::GetFrameCount();
+    const bool atEnd = window->ScrollMax.y > 0.0f && window->Scroll.y >= window->ScrollMax.y;
+    float grownAbove = 0.0f;  // what this frame's measuring adds above the view
+    float grownInView = 0.0f; // and in the view: a view at the end of the document stays there
+    const float spacingY = ImGui::GetStyle().ItemSpacing.y;
+    int toMeasure = kMeasuredOffScreenPerFrame;
+    for (std::size_t i = 0; i < plan.blocks.size(); ++i) {
+        const PreviewPlan::Block& b = plan.blocks[i];
+        if (!PlanBlockHasSize(b)) {
+            RenderPlanBlock(b, r);
+            continue;
+        }
+        MarkdownPreviewRender::PlanLayout::BlockSize& size = layout.blocks[i];
+        if (size.height <= spacingY) {
+            size.height = ImGui::GetTextLineHeightWithSpacing();
+        }
+        const ImVec2 start = ImGui::GetCursorScreenPos();
+        const bool inView = start.y < window->ClipRect.Max.y && start.y + size.height > window->ClipRect.Min.y;
+        if (!drawAll && !inView && (size.measured || toMeasure-- <= 0)) {
+            SkipPlanBlock(b, ImVec2(size.width, size.height - spacingY), r);
+            continue;
+        }
+        // The block's own extent, so that a wide code line keeps the horizontal scroll range while it is skipped.
+        const float outerMaxX = window->DC.CursorMaxPos.x;
+        window->DC.CursorMaxPos.x = start.x;
+        const bool above = start.y + size.height <= window->ClipRect.Min.y;
+        if (above) {
+            // Only measured: a block taller than it was must not reach into the view. A clip rect without a height
+            // would make a table skip its cells, so this one lies far off the screen instead.
+            constexpr float kFarAway = -1.0e6f;
+            ImGui::PushClipRect(ImVec2(window->ClipRect.Min.x, kFarAway),
+                                ImVec2(window->ClipRect.Max.x, kFarAway + 1.0f), false);
+        }
+        RenderPlanBlock(b, r);
+        if (above) {
+            ImGui::PopClipRect();
+        }
+        size.width = window->DC.CursorMaxPos.x - start.x;
+        const float height = ImGui::GetCursorScreenPos().y - start.y;
+        if (above) {
+            // The new height counts from the next frame on, together with the scroll that makes up for it, so the
+            // text in view stays where it is.
+            grownAbove += height - size.height;
+            ImGui::SetCursorScreenPos(ImVec2(ImGui::GetCursorScreenPos().x, start.y + size.height));
+        } else {
+            grownInView += height - size.height;
+        }
+        size.height = height;
+        // ImGui gives a table its final column widths only in the second frame it is drawn in.
+        size.measured = b.kind != PreviewPlan::Block::kTable || size.drawnFrame == frame - 1;
+        size.drawnFrame = frame;
+        window->DC.CursorMaxPos.x = (std::max)(outerMaxX, window->DC.CursorMaxPos.x);
+    }
+    window->DC.CursorMaxPos.y += grownAbove; // the scroll range of the next frame, or the scroll is cut short
+    const float scrollBy = atEnd ? grownAbove + grownInView : grownAbove;
+    if (scrollBy != 0.0f && window->ScrollTarget.y == FLT_MAX) {
+        window->Scroll.y += scrollBy; // not SetScrollY: a turn of the wheel would replace it in the next frame
+    }
+}
+
 } // namespace
 
 namespace MarkdownPreviewRender {
@@ -1145,8 +1269,12 @@ void RenderPlan(const PreviewPlan& plan, const Options& opts) {
         ownsSelCtx = true;
     }
 
-    for (std::size_t i = 0; i < plan.blocks.size(); ++i) {
-        RenderPlanBlock(plan.blocks[i], r);
+    if (opts.layout != nullptr) {
+        RenderPlanBlocksCulled(plan, *opts.layout, r);
+    } else {
+        for (std::size_t i = 0; i < plan.blocks.size(); ++i) {
+            RenderPlanBlock(plan.blocks[i], r);
+        }
     }
 
     if (ownsSelCtx) {

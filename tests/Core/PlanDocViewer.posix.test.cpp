@@ -1,0 +1,269 @@
+// The Plan Docs window in a headless ImGui context (the posix-core-check archive links the Ui code). Covers:
+//   #3261  a long document draws the blocks in view, not all of it, and lays out as if it had drawn them all
+//   #3263  opening the shown document again reads it again
+
+#include <doctest/doctest.h>
+
+#include "../support/HeadlessImGui.h"
+#include "../support/OfflineQueueTestEnv.h"
+
+#include "Ui/MarkdownPreviewRender.h"
+#include "Ui/SmatchetPlanDocViewerUi.h"
+#include "Ui/SmatchetUiSession.h"
+
+#include "imgui.h"
+#include "imgui_internal.h"
+
+#include <ghc/filesystem.hpp>
+
+#include <chrono>
+#include <cstddef>
+#include <cstring>
+#include <string>
+#include <thread>
+
+namespace {
+
+using smatchet_tests::HeadlessImGui;
+
+std::string LongDocument(int sections) {
+    std::string md;
+    for (int i = 0; i < sections; ++i) {
+        const std::string n = std::to_string(i);
+        md += "## Section " + n + "\n\nSome *styled* prose with `code` and a [link](https://example.com/" + n +
+              ") that is long enough to wrap in a narrow window, more than once if need be.\n\n";
+        md += "- item one of " + n + "\n- item two\n\n> quoted " + n + "\n\n";
+        md += "| a | b |\n|---|---|\n| a cell with enough words in it to wrap over several lines | " + n +
+              " and some more words that need a second line as well |\n\n```cpp\nint value" + n +
+              " = 0;\nreturn value" + n + ";\n```\n\n";
+    }
+    return md;
+}
+
+/// One child window that shows `plan`, as the viewer's body does.
+struct PlanWindow {
+    const MarkdownPreviewRender::PreviewPlan& plan;
+    MarkdownPreviewRender::PlanLayout* layout;
+    float scrollY = -1.0f; // >= 0: scroll there in the next frame
+    float width = 500.0f;
+    int vertices = 0;
+    float scrollNow = 0.0f;
+    float scrollMax = 0.0f;
+    std::size_t blocksAbove = 0; // blocks above the view, by the sizes the frame starts with
+    ImVec2 contentSize = ImVec2(0, 0);
+
+    void Frame(HeadlessImGui& gui) {
+        gui.Frame([this]() {
+            ImGui::SetNextWindowPos(ImVec2(0, 0));
+            ImGui::SetNextWindowSize(ImVec2(width, 400.0f));
+            ImGui::Begin("doc", nullptr, ImGuiWindowFlags_HorizontalScrollbar);
+            if (scrollY >= 0.0f) {
+                ImGui::SetScrollY(scrollY);
+                scrollY = -1.0f;
+            }
+            MarkdownPreviewRender::Options opts;
+            opts.selectableId = "##sel";
+            opts.layout = layout;
+            scrollNow = ImGui::GetScrollY();
+            scrollMax = ImGui::GetScrollMaxY();
+            blocksAbove = 0;
+            float y = 0.0f;
+            while (layout != nullptr && blocksAbove < layout->blocks.size() && y < scrollNow) {
+                y += layout->blocks[blocksAbove++].height;
+            }
+            MarkdownPreviewRender::RenderPlan(plan, opts);
+            vertices = ImGui::GetWindowDrawList()->VtxBuffer.Size;
+            contentSize = ImGui::GetCurrentWindow()->ContentSize;
+            ImGui::End();
+        });
+    }
+    void Settle(HeadlessImGui& gui) {
+        for (int i = 0; i < 60; ++i) {
+            Frame(gui);
+        }
+    }
+};
+
+bool WriteFile(const std::string& path, const std::string& text) {
+    ghc::filesystem::ofstream out(ghc::filesystem::path(path), std::ios::binary | std::ios::trunc);
+    out << text;
+    return out.good();
+}
+
+/// Height of what the viewer's body shows; 0 while it shows nothing.
+float BodyHeight() {
+    for (const ImGuiWindow* window : ImGui::GetCurrentContext()->Windows) {
+        if (std::strstr(window->Name, "##plan_doc_body") != nullptr) {
+            return window->ContentSize.y;
+        }
+    }
+    return 0.0f;
+}
+
+} // namespace
+
+TEST_CASE("RenderPlan with a layout: draws what is in view and keeps the full layout (#3261)") {
+    MarkdownPreviewRender::PreviewPlanPtr plan = MarkdownPreviewRender::MakePlan();
+    MarkdownPreviewRender::BuildPlan(LongDocument(200), *plan);
+    MarkdownPreviewRender::PlanLayout layout;
+    PlanWindow all{*plan, nullptr};
+    PlanWindow culled{*plan, &layout};
+
+    {
+        // A context of its own: ImGui remembers the column widths of a table it has seen.
+        HeadlessImGui other;
+        all.Settle(other);
+    }
+    HeadlessImGui gui;
+    culled.Settle(gui);
+    REQUIRE(all.vertices > 0);
+    CHECK(culled.vertices > 0);
+    CHECK(culled.contentSize.y == doctest::Approx(all.contentSize.y));
+    CHECK(culled.contentSize.x == doctest::Approx(all.contentSize.x));
+
+    // The same picture anywhere in the document: ImGui clips the glyphs of the full render to the same view.
+    for (const float at : {0.25f, 0.5f, 1.0f}) {
+        const float scrollMax = all.contentSize.y - 300.0f;
+        culled.scrollY = at * scrollMax;
+        culled.Frame(gui);
+        culled.Frame(gui);
+        CHECK(culled.vertices > 0);
+        CHECK(culled.contentSize.y == doctest::Approx(all.contentSize.y));
+    }
+}
+
+TEST_CASE("RenderPlan with a layout: a new width lays the document out again (#3261)") {
+    HeadlessImGui gui;
+    MarkdownPreviewRender::PreviewPlanPtr plan = MarkdownPreviewRender::MakePlan();
+    MarkdownPreviewRender::BuildPlan(LongDocument(60), *plan);
+    MarkdownPreviewRender::PlanLayout layout;
+    PlanWindow culled{*plan, &layout};
+    culled.Settle(gui);
+    culled.width = 260.0f;
+    culled.Settle(gui);
+
+    PlanWindow all{*plan, nullptr};
+    all.width = 260.0f;
+    all.Settle(gui);
+    CHECK(culled.contentSize.y == doctest::Approx(all.contentSize.y));
+}
+
+TEST_CASE("RenderPlan with a layout: measuring what is above the view does not move the text in it (#3261)") {
+    HeadlessImGui gui;
+    MarkdownPreviewRender::PreviewPlanPtr plan = MarkdownPreviewRender::MakePlan();
+    MarkdownPreviewRender::BuildPlan(LongDocument(300), *plan);
+    MarkdownPreviewRender::PlanLayout layout;
+    PlanWindow culled{*plan, &layout};
+    culled.Frame(gui);
+    culled.Frame(gui);
+    culled.scrollY = culled.contentSize.y * 0.8f;
+    culled.Frame(gui);
+    culled.Frame(gui);
+    const float scrollBefore = culled.scrollNow;
+    const std::size_t before = culled.blocksAbove;
+    culled.Settle(gui);
+    CHECK(culled.scrollNow > scrollBefore * 1.2f); // the estimates above were too small
+    CHECK(culled.blocksAbove == before);
+
+    // At the end of the document, too.
+    MarkdownPreviewRender::PlanLayout fresh;
+    PlanWindow atEnd{*plan, &fresh};
+    HeadlessImGui other;
+    atEnd.Frame(other);
+    atEnd.Frame(other);
+    atEnd.scrollY = 1.0e9f;
+    atEnd.Settle(other);
+    CHECK(atEnd.scrollMax > 0.0f);
+    CHECK(atEnd.scrollNow == atEnd.scrollMax);
+}
+
+TEST_CASE("RenderPlan with a layout: dragging the scrollbar draws only what is in view (#3261)") {
+    HeadlessImGui gui;
+    MarkdownPreviewRender::PreviewPlanPtr plan = MarkdownPreviewRender::MakePlan();
+    MarkdownPreviewRender::BuildPlan(LongDocument(200), *plan);
+    MarkdownPreviewRender::PlanLayout layout;
+    PlanWindow culled{*plan, &layout};
+    culled.Settle(gui);
+    const auto drawnNow = [&]() {
+        std::size_t n = 0;
+        for (const MarkdownPreviewRender::PlanLayout::BlockSize& size : layout.blocks) {
+            n += size.drawnFrame == ImGui::GetFrameCount() ? 1u : 0u;
+        }
+        return n;
+    };
+    culled.Frame(gui);
+    const std::size_t idle = drawnNow();
+    ImGuiIO& io = ImGui::GetIO();
+    io.AddMousePosEvent(497.0f, 200.0f); // the vertical scrollbar
+    culled.Frame(gui);
+    io.AddMouseButtonEvent(0, true);
+    culled.Frame(gui);
+    culled.Frame(gui);
+    CHECK(drawnNow() < idle * 3u);
+    io.AddMouseButtonEvent(0, false);
+    culled.Frame(gui);
+
+    io.AddMousePosEvent(60.0f, 200.0f); // the text: a selection may start here
+    culled.Frame(gui);
+    io.AddMouseButtonEvent(0, true);
+    culled.Frame(gui);
+    CHECK(drawnNow() > idle * 10u);
+}
+
+TEST_CASE("RenderPlan with a layout: Ctrl+A, Ctrl+C copies the text that is out of view too (#3261)") {
+    HeadlessImGui gui;
+    MarkdownPreviewRender::PreviewPlanPtr plan = MarkdownPreviewRender::MakePlan();
+    MarkdownPreviewRender::BuildPlan(LongDocument(100), *plan);
+    MarkdownPreviewRender::PlanLayout layout;
+    PlanWindow culled{*plan, &layout};
+    culled.Settle(gui);
+
+    ImGuiIO& io = ImGui::GetIO();
+    io.AddMousePosEvent(60.0f, 60.0f); // over the text
+    culled.Frame(gui);
+    for (const ImGuiKey key : {ImGuiKey_A, ImGuiKey_C}) {
+        io.AddKeyEvent(ImGuiMod_Ctrl, true);
+        io.AddKeyEvent(key, true);
+        culled.Frame(gui);
+        culled.Frame(gui);
+        io.AddKeyEvent(key, false);
+        io.AddKeyEvent(ImGuiMod_Ctrl, false);
+        culled.Frame(gui);
+        culled.Frame(gui);
+    }
+    const std::string copied = ImGui::GetClipboardText();
+    // The code lines stand for the text: the prose fonts are not loaded in this context, so prose is not selectable.
+    CHECK(copied.find("int value0 = 0;") != std::string::npos);
+    CHECK(copied.find("int value50 = 0;") != std::string::npos);
+    CHECK(copied.find("return value99;") != std::string::npos);
+}
+
+TEST_CASE("Plan Docs: opening the shown document again shows what it says now (#3263)") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    HeadlessImGui gui;
+    UiDrawSession session;
+    const std::string path = (ghc::filesystem::absolute(env.Dir()) / "notes.md").generic_string();
+    const auto drawUntil = [&](float minHeight) {
+        for (int i = 0; i < 500; ++i) {
+            gui.Frame([&]() { smatchet::DrawPlanDocViewer(session); });
+            if (BodyHeight() > minHeight) {
+                return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        return false;
+    };
+
+    REQUIRE(WriteFile(path, "one line\n"));
+    smatchet::PlanDocViewerOpenExternalFile(session, path);
+    REQUIRE(drawUntil(5.0f));
+    const float before = BodyHeight();
+
+    std::string longer;
+    for (int i = 0; i < 40; ++i) {
+        longer += "paragraph\n\n";
+    }
+    REQUIRE(WriteFile(path, longer));
+    smatchet::PlanDocViewerOpenExternalFile(session, path);
+    CHECK(drawUntil(before * 10.0f));
+}

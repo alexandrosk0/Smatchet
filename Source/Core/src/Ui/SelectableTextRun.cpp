@@ -19,6 +19,8 @@ namespace SelectableText {
 
 namespace {
 
+constexpr const char* kMenuPopup = "##selectable_text_menu";
+
 std::unordered_map<ImGuiID, Context>& ContextMap() {
     static std::unordered_map<ImGuiID, Context> s_map;
     return s_map;
@@ -122,6 +124,19 @@ Context& Begin(const char* strId) {
     return ctx;
 }
 
+bool NeedsWholeText(const Context& ctx) {
+    const bool selected = ctx.hasSelection && (ctx.selStartSeg != ctx.selEndSeg || ctx.selStartChar != ctx.selEndChar);
+    if (selected || ctx.dragging || ImGui::IsPopupOpen(kMenuPopup)) {
+        return true;
+    }
+    // A press on the scrollbar, and a press or a Ctrl key meant for another window, select nothing here.
+    const ImGuiIO& io = ImGui::GetIO();
+    const bool pressed = ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
+                         ImGui::GetCurrentWindow()->InnerRect.Contains(io.MouseClickedPos[ImGuiMouseButton_Left]);
+    return (pressed || (io.KeyCtrl && ImGui::IsKeyDown(ImGuiKey_A))) &&
+           (ImGui::IsWindowFocused() || ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem));
+}
+
 void EndBlock(Context& ctx) { ++ctx.currentBlockId; }
 
 void RegisterSegment(Context& ctx, const char* begin, const char* end, ImVec2 screenPos, float lineH, ImFont* font,
@@ -203,9 +218,9 @@ static void HandleSelectionKeyboardAndMenu(Context& ctx, bool hovered, bool sele
     // the popup with that same ID makes BeginPopupContextItem(NULL, RightButton)
     // pick it up. Inside the popup we offer Copy + Select All.
     if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
-        ImGui::OpenPopup("##selectable_text_menu");
+        ImGui::OpenPopup(kMenuPopup);
     }
-    if (ImGui::BeginPopup("##selectable_text_menu")) {
+    if (ImGui::BeginPopup(kMenuPopup)) {
         const bool canCopy = HasSelection(ctx);
         // Explicit wrapper calls (no TU-wide alias): this TU renders user text runs, so only
         // these two fixed menu labels route through localization.

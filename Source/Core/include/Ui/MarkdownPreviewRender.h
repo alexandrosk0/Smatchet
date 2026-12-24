@@ -115,6 +115,21 @@ PreviewPlanPtr MakePlan();
 std::uint64_t HashContent(const char* bytes, std::size_t len);
 inline std::uint64_t HashContent(const std::string& md) { return HashContent(md.data(), md.size()); }
 
+/// What RenderPlan remembers about a plan's blocks between frames, so a long document draws only the blocks in view
+/// (Options::layout). The caller keeps one per plan and replaces it with a new one together with the plan.
+struct PlanLayout {
+    struct BlockSize {
+        float width = 0.0f;
+        float height = 0.0f;   // incl. the trailing item spacing
+        bool measured = false; // false: `height` is an estimate, or was measured at another width
+        int drawnFrame = -1;   // ImGui frame the block was last drawn in
+    };
+    std::vector<BlockSize> blocks;
+    float wrapWidth = 0.0f;
+    float fontSize = 0.0f;
+    int fontId = 0; // ImFont::FontId: a rebuilt font may get the address of the old one
+};
+
 struct Options {
     Mode mode = Mode::Full;
     /// <=0 falls back to ImGui::GetContentRegionAvail().x at render time.
@@ -131,6 +146,11 @@ struct Options {
     /// Context spans many sequential Render() calls (one per message) so
     /// drag-select crosses message boundaries. Overrides `selectableId`.
     SelectableText::Context* existingSelCtx = nullptr;
+    /// When non-null, blocks outside the clip rect are replaced by spacers of their last size. Blocks not measured
+    /// yet get an estimate and are measured a few per frame. While the user selects or copies text every block is
+    /// drawn: a selection is held as positions in the whole text. So it is while the keyboard moves the focus, which
+    /// needs its targets out of view too.
+    PlanLayout* layout = nullptr;
 };
 
 /// Parse `md` into `outPlan`. No ImGui calls. Idempotent — calling twice with

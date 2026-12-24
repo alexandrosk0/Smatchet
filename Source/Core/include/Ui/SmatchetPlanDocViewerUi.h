@@ -2,7 +2,7 @@
 #define SMATCHET_PLAN_DOC_VIEWER_UI_H
 
 // Plan-doc viewer — read-only MarkdownPreviewRender surface over
-// docs/design/*.md + docs/adr/*.md, plus externally supplied markdown files
+// docs/plans/{active,shipped}/*.md + docs/adr/*.md, plus externally supplied markdown files
 // (drag-and-drop onto the app window, or the in-window "Open..." dialog).
 // Surface contract: one window keyed off `UiDrawSession::showPlanDocViewer`.
 // File picker (combo, scanned docs sorted alpha, then session-dropped files)

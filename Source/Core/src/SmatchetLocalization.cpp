@@ -2082,6 +2082,8 @@ const TranslationEntry kEntries[] = {
     {"plandoc.drop.rejected.one", "Only .md and .markdown files open here.",
      u8"Seuls les fichiers .md et .markdown s'ouvrent ici."},
     {"plandoc.drop.rejected.title", "File not opened", u8"Fichier non ouvert"},
+    {"plandoc.none", "No plan docs found under docs/plans or docs/adr.",
+     u8"Aucun document trouvé sous docs/plans ou docs/adr."},
     {"tabs.only_one.body", "This is the only tab.", u8"C'est le seul onglet."},
     {"tabs.only_one.title", "Tab not closed", u8"Onglet non fermé"},
     {"toolbar.bad_args.body", "Its args are not a valid JSON object. Fix them in Customize Toolbar.",

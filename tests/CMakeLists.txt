@@ -1755,6 +1755,8 @@ add_executable(SmatchetTests
     Core/SubprocessCapture.test.cpp
     # Where a program named without a folder may be started from on Windows: never the current directory (#3157).
     Core/ExecutableSearchPure.test.cpp
+    # Which documents the Plan Docs viewer lists (#3260), and reading one with a non-ASCII path (#3262).
+    Core/PlanDocIndex.test.cpp
     # Detached-spawn handle isolation (infra 2026-12-11-bucket-e-timeout-520-does-not-bound-
     # spawn-child): the child inherits only its stdio, never the parent's capture pipe.
     Core/ChildProcessSpawn.test.cpp
@@ -2819,6 +2821,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/AnnotateAnalysisUi.posix.test.cpp
         # User Info: a load a close cut short is loaded again (#3278); groups come from the pane's tracker (#3280).
         Core/UserInfoWindow.posix.test.cpp
+        # Plan Docs: only the blocks in view are drawn (#3261); opening the shown document reads it again (#3263).
+        Core/PlanDocViewer.posix.test.cpp
     )
     target_include_directories(SmatchetCommandsTests PRIVATE
         "${CMAKE_SOURCE_DIR}/Source/Core/include"
