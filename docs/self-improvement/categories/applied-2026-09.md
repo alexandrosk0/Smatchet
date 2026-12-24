@@ -325,7 +325,7 @@ Re-measured: 52 PRs have merged into `develop` since 2026-09-12. **The hatch is 
 
 So the volunteer behaviour this entry asks for showed up once, and the gate still could not tell a full disposition from a partial one. Action 1 should require the disposition to name **every** slug the failing run reported. `plan-lock-gate.sh` already prints one `overlaps the write set of plan-lock '<slug>'` line per overlap, so that is the enumerator. A bats case: a red run naming two slugs, plus a disposition naming one, must not downgrade.
 
-Upstream of #2280's override is a separate hole: lock release on close keys only on a `lock-slug:` body line. That is filed as [`2026-10-04-lock-release-on-close-keys-only-on-a-body-line.md`](tooling/2026-10-04-lock-release-on-close-keys-only-on-a-body-line.md).
+Upstream of #2280's override is a separate hole: lock release on close keys only on a `lock-slug:` body line. That is filed as [`2026-10-04-lock-release-on-close-keys-only-on-a-body-line.md`](applied-2026-10.md).
 
 Triggered-follow-up: when=pr-count:base=develop;since=2026-09-12;n=15; action=check whether the plan-lock hatch requires a disposition trail, and whether any PR merged on a bare plan-lock-out-of-band since; baseline=1 bare-label escape (#2160) with the reason unrecoverable, 2026-09-06; fired=2026-10-04
 
