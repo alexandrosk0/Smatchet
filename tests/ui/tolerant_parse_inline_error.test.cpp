@@ -85,13 +85,14 @@ bool CellEditing() { return g_cell.State.IsEditingField(kCellIssue, kCellField);
 void DrawCellHarness(ImGuiTestContext*) {
     ImGui::SetNextWindowSize(ImVec2(420, 160), ImGuiCond_Appearing);
     if (ImGui::Begin(kCellWindow, nullptr, ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings)) {
+        // Above the editor: the suggestions list opens below it and must not cover the "other cell".
+        if (ImGui::Button("Elsewhere##tolerant_cell")) {
+            ++g_cell.ElsewhereClicks;
+        }
         if (CellEditing()) {
             SmatchetTest_RenderTextInlineEdit(g_cell.Ticket, g_cell.Field, g_cell.State, g_cell.Edits);
         } else {
             ImGui::TextUnformatted("(not editing)");
-        }
-        if (ImGui::Button("Elsewhere##tolerant_cell")) {
-            ++g_cell.ElsewhereClicks;
         }
     }
     ImGui::End();

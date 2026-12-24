@@ -52,6 +52,7 @@
 #include "SpreadsheetState.h"                      // SpreadsheetState
 #include "TicketGridModel.h"                       // TicketGridColumn
 #include "TouchCellEditGesture.h"                  // the touch rules and their test switch
+#include "Tracker/TrackerFieldValueUtils.h"        // LoadDurationSuggestions
 #include "Tracker/TrackerGridFieldDisplay.h"       // TrackerGridFieldAsyncState
 #include "Tracker/TrackerFieldValueParseExplain.h" // the dialog and the field explain a bad time with it
 #include "TrackerFieldSchema.h"                    // TrackerField
@@ -133,14 +134,15 @@ void DrawDurationEditorHarness(ImGuiTestContext* ctx) {
     ImGui::SetNextWindowSize(ImVec2(420, 160), ImGuiCond_Appearing);
     if (ImGui::Begin("SmatchetTest::DurationInlineEdit", nullptr,
                      ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings)) {
+        // Above the editor: the suggestions list opens below it and must not cover the "other cell".
+        if (ImGui::Button("Elsewhere##other_cell")) {
+            ++s->elsewhereClicks;
+        }
         if (s->state.IsEditingField(kIssueId, kFieldId)) {
             // THE PRODUCTION CALL — duration widget, popup, dirty-check, session-end logic.
             SmatchetTest_RenderTextInlineEdit(s->ticket, s->field, s->state, s->pendingEdits);
         } else {
             ImGui::TextUnformatted("(not editing)");
-        }
-        if (ImGui::Button("Elsewhere##other_cell")) {
-            ++s->elsewhereClicks;
         }
     }
     ImGui::End();
@@ -296,6 +298,61 @@ void RegisterUnchangedExistingValueNoCommit(ImGuiTestEngine* engine) {
 
         // bug 1 (the load-bearing assertion): an unchanged existing value must NEVER PUT.
         IM_CHECK_EQ(static_cast<int>(g_state.pendingEdits.size()), 0);
+    };
+}
+
+// The suggestions list row that reads `text`, in whichever window shows it. Zero when no list shows it.
+ImGuiID SuggestionRow(ImGuiTestContext* ctx, const char* text) {
+    const ImGuiContext& g = *GImGui;
+    for (ImGuiWindow* w : g.Windows) {
+        if (!w->Active || std::string(w->Name) == "SmatchetTest::DurationInlineEdit") {
+            continue;
+        }
+        const ImGuiID id = ImHashStr(text, 0, w->ID);
+        if (ctx->ItemInfo(id, ImGuiTestOpFlags_NoError).ID != 0) {
+            return id;
+        }
+    }
+    return 0;
+}
+
+bool ClickSuggestionRow(ImGuiTestContext* ctx, const char* text) {
+    const ImGuiID id = SuggestionRow(ctx, text);
+    if (id == 0) {
+        return false;
+    }
+    ctx->MouseMoveToPos(ctx->ItemInfo(id).RectClipped.GetCenter());
+    ctx->MouseClick(0);
+    ctx->Yield(6); // the caret goes back to the field over the next frames
+    return true;
+}
+
+// D2. Down in the field opens the suggestions; clicking one puts it in the field, keeps the cell open and commits
+// nothing until Enter.
+void RegisterPickSuggestionThenCommit(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DurationInlineEdit", "PickSuggestion_FillsField_EnterCommits");
+    t->UserData = &g_state;
+    t->GuiFunc = [](ImGuiTestContext* ctx) { DrawDurationEditorHarness(ctx); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const std::vector<std::string> offered = TrackerFieldValueUtils::LoadDurationSuggestions();
+        IM_CHECK(!offered.empty());
+        ResetFixture("");
+        StartEditing("");
+        ctx->SetRef("SmatchetTest::DurationInlineEdit");
+        ctx->Yield(4);
+        if (SuggestionRow(ctx, offered.back().c_str()) == 0) {
+            ctx->KeyPress(ImGuiKey_DownArrow);
+            ctx->Yield(3);
+        }
+        IM_CHECK(ClickSuggestionRow(ctx, offered.back().c_str()));
+        IM_CHECK(IsEditing());
+        IM_CHECK_STR_EQ(g_state.state.EditBuffer, offered.back().c_str());
+        IM_CHECK_EQ(static_cast<int>(g_state.pendingEdits.size()), 0);
+
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(3);
+        IM_CHECK(!IsEditing());
+        IM_CHECK_EQ(static_cast<int>(g_state.pendingEdits.size()), 1);
     };
 }
 
@@ -1510,6 +1567,7 @@ extern "C" void SmatchetRegisterDurationInlineEditCommitTests(ImGuiTestEngine* e
     RegisterChangeThenCommit(engine);                          // B: type → Enter → exactly one commit
     RegisterEscapeCancelsNoCommit(engine);                     // C: Escape → no PUT, ends
     RegisterUnchangedExistingValueNoCommit(engine);            // D: existing unchanged → no PUT, ends
+    RegisterPickSuggestionThenCommit(engine);                  // D2: a picked suggestion fills the field
     RegisterWorklogOpensWithCaretInTimeSpent(engine);          // E: worklog dialog, caret on open
     RegisterWorklogEnterOnBadTimeSpent(engine);                // F: Enter on a bad value
     RegisterWorklogEnterSavesOnce(engine);                     // G: Enter saves once
