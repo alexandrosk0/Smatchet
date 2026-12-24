@@ -17,6 +17,7 @@
 
 #include <ghc/filesystem.hpp>
 
+#include <chrono>
 #include <fstream>
 #include <string>
 #include <system_error>
@@ -45,7 +46,9 @@ class ScopedProbeScript {
         std::error_code ec;
         createdDir_ = ghc::filesystem::create_directory(path_.parent_path(), ec);
         std::ofstream out(path_.string(), std::ios::binary | std::ios::trunc);
-        out << "function render_ui_test_probe() return true end\n";
+        // Different bytes on every run: a probe left by a killed run must not lend this one its approval.
+        out << "-- " << std::chrono::system_clock::now().time_since_epoch().count() << "\n"
+            << "function render_ui_test_probe() return true end\n";
         written_ = out.good();
     }
     ~ScopedProbeScript() {
@@ -86,17 +89,17 @@ struct RenderState {
 RenderState g_renderState;
 
 void RegisterNameCase(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "ScenarioLuaProvider", "StandardLibraryNameBinding");
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "ScenarioLuaProvider", "StandardLibraryNameIsRefused");
     t->TestFunc = [](ImGuiTestContext*) {
         AppController* app = SmatchetActiveUiTestAppController();
         IM_CHECK(app != nullptr);
 
-        // Today any global function is accepted, a standard-library one included.
+        // The name is a command argument: only cell-renderer names pass, never any other global.
         std::string err = "stale";
         const bool bound = app->ScenarioRegisterLuaCachedProvider(kField, "dofile", err);
         app->ScenarioUnregisterLuaCachedProvider(kField);
-        IM_CHECK(bound);
-        IM_CHECK_STR_EQ(err.c_str(), "");
+        IM_CHECK(!bound);
+        IM_CHECK(err.find("must start with \"render_\"") != std::string::npos);
     };
 }
 
@@ -131,7 +134,7 @@ void RegisterConsentCase(ImGuiTestEngine* engine) {
 }
 
 void RegisterWorkingDirectoryCase(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "ScenarioLuaProvider", "WorkingDirectoryScriptLookup");
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "ScenarioLuaProvider", "WorkingDirectoryScriptIsIgnored");
     t->TestFunc = [](ImGuiTestContext* ctx) {
         AppController* app = SmatchetActiveUiTestAppController();
         IM_CHECK(app != nullptr);
@@ -146,8 +149,9 @@ void RegisterWorkingDirectoryCase(ImGuiTestEngine* engine) {
         bool bound = true;
         const std::string err = RegisterProbe(*app, bound);
         IM_CHECK(!bound);
-        // Today a script under the working directory is found too (and then held to consent).
-        IM_CHECK(err.find(kProbeScript) != std::string::npos);
+        // Only the configured scripts root is searched: the probe is not even looked at.
+        IM_CHECK(err.find("not found or not callable") != std::string::npos);
+        IM_CHECK(err.find(kProbeScript) == std::string::npos);
     };
 }
 
@@ -198,8 +202,8 @@ void RegisterFuzzProviderCase(ImGuiTestEngine* engine) {
         IM_CHECK_EQ(s->calls, kRenderedCells);
         IM_CHECK_EQ(s->handled, kRenderedCells);
 
-        // Today the script runs in the main state, so its functions stay behind as globals.
-        IM_CHECK_STR_EQ(LuaTypeOf(*s->app, "render_fuzz_cell").c_str(), "function");
+        // The script ran in a sandbox, so its functions are not left behind as globals.
+        IM_CHECK_STR_EQ(LuaTypeOf(*s->app, "render_fuzz_cell").c_str(), "nil");
     };
 }
 
