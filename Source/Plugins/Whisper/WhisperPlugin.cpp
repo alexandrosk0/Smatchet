@@ -17,6 +17,7 @@
 #include "DictationInsertionRouter.h"
 #include "GlobalHotkey_Win32.h"
 #include "HotkeyParse.h"
+#include "HotkeyTapLatch.h"
 #include "Logger.h"
 #include "MainThreadDispatcher.h"
 #include "ModelCatalog.h"
@@ -127,6 +128,9 @@ struct WhisperPlugin::PhaseEState {
     // release worker has posted insertion (or given up). Prevents two
     // hotkey rounds racing two worker pipelines.
     std::atomic<bool> transcribeInFlight{false};
+
+    // Tap to start and stop (cfg.WhisperTapToToggle).
+    smatchet::whisper::HotkeyTapLatch tapLatch;
 };
 
 namespace {
@@ -1062,6 +1066,62 @@ void RunHotkeyRelease_Worker(WhisperPlugin::PhaseEState* state) {
     });
 }
 
+std::int64_t SteadyNowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+// The hotkey went down: start a clip, or end the one a tap left recording. Hook or command thread.
+void OnHotkeyDown(WhisperPlugin::PhaseEState* state) {
+    using smatchet::whisper::HotkeyTapLatch;
+    if (state->tapLatch.Press() == HotkeyTapLatch::OnPressDo::Stop) {
+        RunHotkeyRelease_Worker(state);
+        return;
+    }
+    RunHotkeyPress_Worker(state);
+    state->tapLatch.Started(SteadyNowMs());
+}
+
+// Ends a clip that a tap keeps recording when it reaches the longest clip length. Runs until the clip ended.
+void WatchLatchedClip_Worker(AppController* app, WhisperPlugin::PhaseEState* state, std::uint64_t clip,
+                             std::int64_t limitMs) {
+    using smatchet::whisper::HotkeyTapLatch;
+    while (!app->IsShuttingDown()) {
+        const HotkeyTapLatch::OnWatchDo todo = state->tapLatch.Watch(clip, SteadyNowMs(), limitMs);
+        if (todo == HotkeyTapLatch::OnWatchDo::Stop) {
+            LOG_INFO("Whisper hotkey: clip ended at the longest clip length (%lld ms)",
+                     static_cast<long long>(limitMs));
+            RunHotkeyRelease_Worker(state);
+            PostDictationFailure(app, fb::DictationFailure::ClipLimit);
+        }
+        if (todo != HotkeyTapLatch::OnWatchDo::Wait) {
+            return;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+}
+
+// The hotkey came up: end the clip, unless this was a tap that keeps recording. Hook or command thread.
+void OnHotkeyUp(WhisperPlugin::PhaseEState* state) {
+    using smatchet::whisper::HotkeyTapLatch;
+    const bool capturing = state->captureActive.load(std::memory_order_acquire) && g_dictationRouter.IsRecording();
+    const std::int64_t releasedAtMs = SteadyNowMs(); // before the settings are read, which can take a moment
+    const TrackerConfig cfg = ConfigManager::Load();
+    const HotkeyTapLatch::OnReleaseDo todo = state->tapLatch.Release(releasedAtMs, cfg.WhisperTapToToggle, capturing);
+    if (todo == HotkeyTapLatch::OnReleaseDo::KeepRecording) {
+        g_dictationRouter.SetRecordingLatched(true);
+        AppController* const app = state->app;
+        const std::uint64_t clip = state->tapLatch.LatchedClip();
+        const std::int64_t limitMs = smatchet::whisper::HotkeyLatchLimitMs(cfg.WhisperMaxClipSec);
+        if (app != nullptr) {
+            app->LaunchBackgroundTask(
+                [app, state, clip, limitMs]() { WatchLatchedClip_Worker(app, state, clip, limitMs); });
+        }
+    } else if (todo == HotkeyTapLatch::OnReleaseDo::Stop) {
+        RunHotkeyRelease_Worker(state);
+    }
+}
+
 smatchet::cmd::Command BuildSimulatePressCommand(WhisperPlugin::PhaseEState* state) {
     using smatchet::cmd::Command;
     using smatchet::cmd::CommandContext;
@@ -1095,7 +1155,7 @@ smatchet::cmd::Command BuildSimulatePressCommand(WhisperPlugin::PhaseEState* sta
         if (state == nullptr) {
             return CommandResult::Success(nlohmann::json{{"started", false}, {"error", "Phase E state unavailable"}});
         }
-        RunHotkeyPress_Worker(state);
+        OnHotkeyDown(state);
         nlohmann::json out;
         out["started"] = state->captureActive.load(std::memory_order_acquire);
         return CommandResult::Success(std::move(out));
@@ -1126,7 +1186,7 @@ smatchet::cmd::Command BuildSimulateReleaseCommand(WhisperPlugin::PhaseEState* s
         if (state == nullptr) {
             return CommandResult::Success(nlohmann::json{{"released", false}, {"error", "Phase E state unavailable"}});
         }
-        RunHotkeyRelease_Worker(state);
+        OnHotkeyUp(state);
         nlohmann::json out;
         out["released"] = true;
         return CommandResult::Success(std::move(out));
@@ -1195,8 +1255,8 @@ bool WhisperPlugin::ReregisterHotkey(const std::string& descriptor, std::string&
     phaseE_->hotkey.Unregister();
     PhaseEState* state = phaseE_.get();
     std::string regErr;
-    const bool ok = phaseE_->hotkey.Register(
-        hk, [state]() { RunHotkeyPress_Worker(state); }, [state]() { RunHotkeyRelease_Worker(state); }, regErr);
+    const bool ok =
+        phaseE_->hotkey.Register(hk, [state]() { OnHotkeyDown(state); }, [state]() { OnHotkeyUp(state); }, regErr);
     if (!ok) {
         outError = std::string("register: ") + regErr;
         LOG_WARN("WhisperPlugin::ReregisterHotkey: failed to re-install hotkey '%s': %s", descriptor.c_str(),
@@ -1213,6 +1273,15 @@ void WhisperPlugin::OnStart(AppController& app) {
     }
     phaseE_->app = &app;
     g_whisperPluginInstance = this;
+
+    // Esc or Cancel on the overlay while a tap keeps recording: no key release will come to end the capture.
+    PhaseEState* const discardState = phaseE_.get();
+    g_dictationRouter.SetDiscardCallback([discardState]() {
+        AppController* const owner = discardState->app;
+        if (discardState->tapLatch.CancelLatched() && owner != nullptr) {
+            owner->LaunchBackgroundTask([discardState]() { RunHotkeyRelease_Worker(discardState); });
+        }
+    });
 
     smatchet::cmd::CommandRegistry& reg = app.Commands();
     reg.Register(BuildStatusCommand(phaseE_.get()));
@@ -1238,9 +1307,9 @@ void WhisperPlugin::OnStart(AppController& app) {
                 // Hook thread — must not touch ImGui. Worker routines below
                 // are pure C++ / WASAPI; UI updates are routed via the
                 // dictation router atomic flag (polled on the UI thread).
-                RunHotkeyPress_Worker(state);
+                OnHotkeyDown(state);
             },
-            [state]() { RunHotkeyRelease_Worker(state); }, regErr);
+            [state]() { OnHotkeyUp(state); }, regErr);
         if (!ok) {
             LOG_WARN("WhisperPlugin: global hotkey '%s' registration failed: %s — push-to-talk "
                      "disabled (CLI / palette commands still work)",
@@ -1265,6 +1334,8 @@ void WhisperPlugin::OnStop() {
         // capture instance is destroyed, otherwise a late hook fire could
         // touch a half-destructed WindowsAudioCapture.
         phaseE_->hotkey.Unregister();
+        g_dictationRouter.SetDiscardCallback(nullptr);
+        phaseE_->tapLatch.CancelLatched();
         // Drain any active capture so the router's recording flag clears
         // before SmatchetUI's last frame.
         if (phaseE_->captureActive.exchange(false, std::memory_order_acq_rel)) {

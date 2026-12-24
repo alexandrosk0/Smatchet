@@ -37,6 +37,14 @@ void DictationInsertionRouter::SetRecording(bool /*active*/) {
 
 void DictationInsertionRouter::RequestDiscard() {}
 
+void DictationInsertionRouter::SetDiscardCallback(std::function<void()> /*cb*/) {}
+
+void DictationInsertionRouter::SetRecordingLatched(bool /*latched*/) {}
+
+bool DictationInsertionRouter::IsRecordingLatched() const { return false; }
+
+void DictationInsertionRouter::SetUnclaimedTextCallback(std::function<void(const std::string&)> /*cb*/) {}
+
 bool DictationInsertionRouter::TakeDiscardRequest() { return false; }
 
 void DictationInsertionRouter::ClearDiscardRequest() {}

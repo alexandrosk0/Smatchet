@@ -62,8 +62,8 @@ std::int64_t NowEpochSec();
 
 namespace feedback {
 
-/// Why a push-to-talk attempt ended without putting text anywhere. Also an index into the
-/// per-kind tables, so keep `Count` last.
+/// Why a push-to-talk attempt ended without putting text anywhere, or (ClipLimit) earlier than the user ended it. Also
+/// an index into the per-kind tables, so keep `Count` last.
 enum class DictationFailure : int {
     ConsentOff = 0,        // dictation not enabled, or its setup not finished
     CaptureStartFailed,    // the microphone could not be opened
@@ -77,6 +77,7 @@ enum class DictationFailure : int {
     ServiceError,          // any other HTTP status, or a reply that could not be read
     LocalModelUnavailable, // the local model is missing or could not be loaded
     Other,
+    ClipLimit, // a clip kept recording by a tap reached the longest clip length; its text still comes
     Count
 };
 

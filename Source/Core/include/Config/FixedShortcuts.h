@@ -149,6 +149,7 @@ inline FixedShortcutList FixedShortcuts() {
 
         {FixedScope::Assistant, "assistant_send", "Send the message", "Enter", nullptr},
         {FixedScope::Assistant, "assistant_newline", "New line", "Ctrl+Enter", nullptr},
+        {FixedScope::Assistant, "assistant_recall", "Earlier or later message, in the empty box", "Up / Down", nullptr},
         {FixedScope::Assistant, "assistant_stop", "Stop the reply, else leave the box", "Esc", nullptr},
 
         {FixedScope::OfflineQueue, "queue_resolve", "Open the merge-conflict resolver", "Enter", nullptr},

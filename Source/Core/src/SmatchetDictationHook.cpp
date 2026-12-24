@@ -34,6 +34,16 @@ void HookDictationOnLastItem(char* buf, std::size_t buf_size) {
     }
 }
 
+bool InputTextMultilineWithHint(const char* label, const char* hint, char* buf, size_t buf_size, const ImVec2& size,
+                                ImGuiInputTextFlags flags, ImGuiInputTextCallback callback, void* user_data) {
+    // ImGui's public InputTextMultiline takes no hint; the function under it does.
+    const bool result =
+        ::ImGui::InputTextEx(SmatchetLocalization::LabelFromSource(label), hint, buf, static_cast<int>(buf_size), size,
+                             flags | ImGuiInputTextFlags_Multiline, callback, user_data);
+    HookDictationOnLastItem(buf, buf_size);
+    return result;
+}
+
 bool TakeDictatedText(ImGuiID itemId, std::string& value) {
     if (::ImGui::GetActiveID() != itemId) {
         return false; // no longer being edited: the hook after the draw drops whatever still waits

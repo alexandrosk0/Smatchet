@@ -280,6 +280,8 @@ const PrefsSettingDesc kSettings[] = {
      "whisper voice dictation audio silence"},
     {"ai_voice.dictation.max_clip", "ai_voice.dictation",
      "Max clip length:", "whisper voice dictation audio recording length"},
+    {"ai_voice.dictation.tap_toggle", "ai_voice.dictation", "Tap the hotkey to start and stop recording",
+     "whisper voice dictation hotkey tap toggle latch hands-free"},
     {"ai_voice.dictation.auto_send", "ai_voice.dictation", "Auto-send AI chat on punctuation (\".\", \"!\", \"?\")",
      "whisper voice dictation auto send chat punctuation"},
     // ConditionalDraw: safe-true — icon button appears only after the setup

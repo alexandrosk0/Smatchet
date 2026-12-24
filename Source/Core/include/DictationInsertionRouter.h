@@ -87,8 +87,21 @@ class DictationInsertionRouter : public IDictationHost {
 
     /// Cancel the clip being recorded (Esc or Cancel on the recording overlay): the recording indicator
     /// goes off now, and the release that ends the press drops the audio instead of transcribing and
-    /// inserting it. UI thread; lock-free.
+    /// inserting it. UI thread.
     void RequestDiscard();
+
+    /// Runs on the UI thread after each RequestDiscard. The dictation plugin ends a latched recording with it: no
+    /// key release will come for one. Null removes it.
+    void SetDiscardCallback(std::function<void()> cb);
+
+    /// The recording goes on without the hotkey held (tap to start and stop), so the overlay tells the user to press
+    /// it again. SetRecording drops it. Any thread; lock-free.
+    void SetRecordingLatched(bool latched);
+    bool IsRecordingLatched() const;
+
+    /// Gets the dictated text no field took (none registered, none left recently), instead of the text being lost.
+    /// Runs on the UI thread, outside the router's lock.
+    void SetUnclaimedTextCallback(std::function<void(const std::string&)> cb);
 
     /// True once per requested discard, then false (test-and-clear). Read by the release worker after it
     /// stops the capture. Any thread; lock-free.
@@ -245,9 +258,12 @@ class DictationInsertionRouter : public IDictationHost {
     // splice target the AI Assistant?" answer.
     char* aiAssistantBuf_ = nullptr;
     std::function<void()> aiAssistantSendCb_;
+    std::function<void()> discardCb_;                         // guarded by mutex_
+    std::function<void(const std::string&)> unclaimedTextCb_; // guarded by mutex_
 
     // Set/read across threads — no mutex round-trip on the UI poll path.
     std::atomic<bool> recording_{false};
+    std::atomic<bool> recordingLatched_{false};
     std::atomic<bool> transcribing_{false};
     std::atomic<bool> discardRequested_{false};
     std::atomic<float> lastPeakAmplitude_{0.0f};

@@ -200,6 +200,7 @@ TEST_CASE("CopyFor: the text names the fix, and routine misses are not warnings"
     CHECK_FALSE(fb::CopyFor(fb::DictationFailure::Busy).warning);
     CHECK_FALSE(fb::CopyFor(fb::DictationFailure::NoSpeech).warning);
     CHECK_FALSE(fb::CopyFor(fb::DictationFailure::TooShort).warning);
+    CHECK_FALSE(fb::CopyFor(fb::DictationFailure::ClipLimit).warning);
     CHECK(fb::CopyFor(fb::DictationFailure::ConsentOff).warning);
     CHECK(fb::CopyFor(fb::DictationFailure::Network).warning);
 }

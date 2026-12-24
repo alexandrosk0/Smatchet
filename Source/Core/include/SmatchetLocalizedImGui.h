@@ -148,6 +148,10 @@ inline bool InputTextMultiline(const char* label, char* buf, size_t buf_size, co
     return result;
 }
 
+/// InputTextMultiline with a dim `hint` while the field is empty. `hint` is shown as given (already localized).
+bool InputTextMultilineWithHint(const char* label, const char* hint, char* buf, size_t buf_size, const ImVec2& size,
+                                ImGuiInputTextFlags flags, ImGuiInputTextCallback callback, void* user_data);
+
 inline bool InputTextWithHint(const char* label, const char* hint, char* buf, size_t buf_size,
                               ImGuiInputTextFlags flags = 0, ImGuiInputTextCallback callback = nullptr,
                               void* user_data = nullptr) {

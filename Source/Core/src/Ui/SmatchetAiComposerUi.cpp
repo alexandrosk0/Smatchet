@@ -1,0 +1,477 @@
+#include "Ui/SmatchetAiComposerUi.h"
+
+#if defined(SMATCHET_WITH_AI)
+
+#include "Ui/SmatchetAiAssistantUi_detail.h"
+
+#include "AiModelCatalog.h"
+#include "DictationInsertionRouter.h"
+#include "DraftStore.h"
+#include "SmatchetLocalization.h"
+#include "SmatchetUiSession.h"
+#include "StringUtil.h"
+#include "Ui/AiComposerPure.h"
+#include "Ui/AiPromptRecallPure.h"
+#include "Ui/AiSlashCommandPure.h"
+
+#include "imgui.h"
+#include "imgui_internal.h" // the text state of the active box
+#include "SmatchetLocalizedImGui.h"
+// Routes all ImGui::* calls in this TU through the localization/wrapper namespace.
+#define ImGui SmatchetLocalizedImGui
+
+#include <algorithm>
+#include <cstring>
+#include <vector>
+
+namespace smatchet {
+namespace ai {
+
+namespace {
+
+constexpr int kSlashRowsVisible = 6;
+constexpr std::size_t kQueuedPreviewBytes = 80;
+
+enum class Note { None, QueueFull, ClearBusy };
+
+/// Exactly one Assistant panel exists, so its box state is file-static like the text buffer in the panel's TU.
+struct ComposerState {
+    char* Buf = nullptr;
+    std::size_t Cap = 0;
+    ImGuiID ItemId = 0;
+    int CaretToEndUntilFrame = -1;
+
+    std::string Queued;
+    bool QueueHeld = false;       // could not be sent and did not fit back into the box
+    bool QueueFollowsBox = false; // it is the end of a restored draft that did not fit, so it belongs after the box
+    Note Shown = Note::None;
+    std::string NoteText; // what the box held when the note appeared
+
+    AiAutoSendCountdown AutoSend;
+
+    AiPromptRecall Recall;
+    int PrevCaret = 0; // the caret as of the last draw: the arrow has moved it by the time the callback runs
+    int Arrow = 0;     // this frame's Up (-1) or Down (1)
+
+    AiSlashList Slash;
+    std::string SlashText; // the text `Slash` was built from
+    int SlashSelected = 0;
+    bool SlashScroll = false;
+    bool SlashDismissed = false;
+    bool SlashTab = false;
+    int SlashClicked = -1;
+    bool ClearRequested = false;
+};
+ComposerState s_box;
+
+double Now() { return ::ImGui::GetTime(); }
+
+/// The waiting message and what is in the box, in the order they were written.
+std::string QueuedWithTyped(const std::string& typed) {
+    return s_box.QueueFollowsBox ? typed + s_box.Queued : AiJoinQueuedAndTyped(s_box.Queued, typed);
+}
+
+void ClearQueued() {
+    s_box.Queued.clear();
+    s_box.QueueHeld = false;
+    s_box.QueueFollowsBox = false;
+}
+
+bool BoxIsActive() { return s_box.ItemId != 0 && ::ImGui::GetActiveID() == s_box.ItemId; }
+
+void ShowNote(const UiDrawSession& d, Note note) {
+    s_box.Shown = note;
+    s_box.NoteText = d.assistantInputBuf;
+}
+
+void RebuildSlashList(const UiDrawSession& d) {
+    const std::string& text = d.assistantInputBuf;
+    if (text.empty() || text[0] != '/') {
+        s_box.SlashDismissed = false;
+        s_box.Slash = AiSlashList();
+        s_box.SlashText.clear();
+        return;
+    }
+    if (s_box.SlashDismissed) {
+        s_box.Slash = AiSlashList();
+        return;
+    }
+    if (text != s_box.SlashText) {
+        s_box.SlashSelected = 0;
+        s_box.SlashScroll = true;
+        s_box.SlashText = text;
+    }
+    s_box.Slash = BuildAiSlashList(text, KnownModels(AiResolveProvider(d.cfg.AiProviderKind)));
+    s_box.SlashSelected = (std::max)(0, (std::min)(s_box.SlashSelected, static_cast<int>(s_box.Slash.Rows.size()) - 1));
+}
+
+float SlashListHeight() {
+    if (!s_box.Slash.IsCommand) {
+        return 0.0f;
+    }
+    const int rows = (std::min)(kSlashRowsVisible, (std::max)(1, static_cast<int>(s_box.Slash.Rows.size())));
+    return ImGui::GetTextLineHeightWithSpacing() * static_cast<float>(rows) + ImGui::GetStyle().WindowPadding.y * 2.0f;
+}
+
+const char* NoteLabel(Note note) {
+    if (note == Note::QueueFull) {
+        return SmatchetLocalization::T("ai.queue.full", "Only one message can wait. Cancel it, or wait for the reply.");
+    }
+    return SmatchetLocalization::T("ai.slash.clear_busy",
+                                   "A reply is coming in. Stop it (Esc) or wait for it before clearing.");
+}
+
+/// The first line of the waiting message, shortened.
+std::string QueuedPreview() {
+    const std::size_t eol = s_box.Queued.find('\n');
+    const std::string line = s_box.Queued.substr(0, eol);
+    const bool more = eol != std::string::npos && line.size() <= kQueuedPreviewBytes;
+    return TruncateUtf8WithEllipsis(line, kQueuedPreviewBytes) + (more ? "..." : "");
+}
+
+void DrawQueuedRow(UiDrawSession& d) {
+    if (s_box.QueueHeld) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(SmatchetLocalization::Format("ai.queue.not_sent", "Not sent, the box is full: %s",
+                                                            QueuedPreview().c_str()));
+        return;
+    }
+    const bool cancel = ImGui::Button(SmatchetLocalization::Label("common.cancel", "Cancel", "AiQueueCancel"));
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {
+        ImGui::SetTooltip("%s", SmatchetLocalization::T("ai.queue.cancel_tip", "Put the text back in the box"));
+    }
+    ImGui::SameLine();
+    ImGui::TextUnformatted(SmatchetLocalization::Format("ai.queue.waiting", "Queued: %s", QueuedPreview().c_str()));
+    if (cancel) {
+        AiComposerGiveBackQueued(d);
+    }
+}
+
+void DrawAutoSendRow() {
+    const bool cancel = ImGui::Button(SmatchetLocalization::Label("common.cancel", "Cancel", "AiAutoSendCancel"));
+    ImGui::SameLine();
+    ImGui::TextUnformatted(SmatchetLocalization::T("ai.auto_send.waiting", "Sending\xE2\x80\xA6 Esc to cancel"));
+    if (cancel) {
+        s_box.AutoSend.Cancel();
+    }
+}
+
+std::string SlashRowText(const AiSlashRow& row) {
+    if (row.Kind == AiSlashKind::Clear) {
+        return std::string("/clear   ") + SmatchetLocalization::T("ai.slash.clear", "Clear the conversation");
+    }
+    if (row.Kind == AiSlashKind::Model) {
+        return std::string("/model   ") + SmatchetLocalization::T("ai.slash.model", "Pick the model for this chat");
+    }
+    return row.ModelId.empty() ? std::string(SmatchetLocalization::T("ai.slash.default_model", "Default model"))
+                               : row.ModelName;
+}
+
+void DrawSlashList() {
+    const float height = SlashListHeight() - ImGui::GetStyle().ItemSpacing.y;
+    if (ImGui::BeginChild("##AiSlashList", ImVec2(0.0f, height), ImGuiChildFlags_Borders, ImGuiWindowFlags_NoNav)) {
+        if (s_box.Slash.Rows.empty()) {
+            ImGui::TextDisabled("%s", SmatchetLocalization::T("ai.slash.no_model", "No model matches"));
+        }
+        for (std::size_t i = 0; i < s_box.Slash.Rows.size(); ++i) {
+            const int index = static_cast<int>(i);
+            const bool selected = index == s_box.SlashSelected;
+            const std::string label = SlashRowText(s_box.Slash.Rows[i]) + "##AiSlash" + std::to_string(index);
+            if (ImGui::SelectableRaw(label.c_str(), selected)) {
+                s_box.SlashClicked = index;
+            }
+            if (selected && s_box.SlashScroll) {
+                ImGui::SetScrollHereY();
+                s_box.SlashScroll = false;
+            }
+        }
+    }
+    ImGui::EndChild();
+}
+
+/// Up / Down inside the box, after ImGui has moved the caret for them.
+void HandleArrow(const UiDrawSession& d, ImGuiInputTextCallbackData* data) {
+    const int caretBefore = (std::min)(s_box.PrevCaret, data->BufTextLen);
+    if (!s_box.Slash.Rows.empty()) {
+        s_box.SlashSelected =
+            StepAiSlashSelection(s_box.SlashSelected, static_cast<int>(s_box.Slash.Rows.size()), s_box.Arrow > 0);
+        s_box.SlashScroll = true;
+        data->CursorPos = data->SelectionStart = data->SelectionEnd = caretBefore; // the list took the key
+        return;
+    }
+    const bool older = s_box.Arrow < 0;
+    const bool atEdge = older ? AiCaretOnFirstLine(data->Buf, caretBefore)
+                              : AiCaretOnLastLine(data->Buf, data->BufTextLen, caretBefore);
+    const std::string text(data->Buf, static_cast<std::size_t>(data->BufTextLen));
+    if (!atEdge || !s_box.Recall.Owns(text)) {
+        return;
+    }
+    std::string recalled;
+    if (s_box.Recall.Step(AiPromptsNewestFirst(d.assistantHistory, s_box.Cap - 1), text, older, recalled)) {
+        data->DeleteChars(0, data->BufTextLen);
+        data->InsertChars(0, recalled.c_str());
+        data->CursorPos = data->SelectionStart = data->SelectionEnd = data->BufTextLen;
+    }
+}
+
+struct InputCallbackContext {
+    const UiDrawSession* Session;
+    ImGuiInputTextCallback OnResize;
+};
+
+int ComposerInputCallback(ImGuiInputTextCallbackData* data) {
+    const InputCallbackContext& context = *static_cast<const InputCallbackContext*>(data->UserData);
+    if (data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
+        return context.OnResize(data);
+    }
+    if (data->EventFlag == ImGuiInputTextFlags_CallbackCompletion) {
+        s_box.SlashTab = true;
+        return 0;
+    }
+    if (data->EventFlag != ImGuiInputTextFlags_CallbackAlways) {
+        return 0;
+    }
+    if (s_box.CaretToEndUntilFrame >= ImGui::GetFrameCount()) {
+        data->CursorPos = data->SelectionStart = data->SelectionEnd = data->BufTextLen;
+        s_box.CaretToEndUntilFrame = -1;
+    }
+    if (s_box.Arrow != 0) {
+        HandleArrow(*context.Session, data);
+        s_box.Arrow = 0;
+    }
+    s_box.PrevCaret = data->CursorPos;
+    return 0;
+}
+
+} // namespace
+
+void AiComposerBind(char* buf, std::size_t cap) {
+    s_box.Buf = buf;
+    s_box.Cap = cap;
+}
+
+void AiComposerStoreDraft(const UiDrawSession& d) {
+    smatchet::drafts::Put(kAssistantDraftSurface, std::string(), QueuedWithTyped(d.assistantInputBuf));
+}
+
+void AiComposerSetText(UiDrawSession& d, const std::string& text) {
+    const std::size_t bytes = AiWholeCharBytes(text, s_box.Cap - 1);
+    std::memcpy(s_box.Buf, text.data(), bytes);
+    std::memset(s_box.Buf + bytes, 0, s_box.Cap - bytes);
+    d.assistantInputBuf.assign(s_box.Buf, bytes);
+    AiComposerStoreDraft(d);
+    if (s_box.ItemId == 0) {
+        return;
+    }
+    if (BoxIsActive()) {
+        if (ImGuiInputTextState* state = ::ImGui::GetInputTextState(s_box.ItemId)) {
+            state->ReloadUserBufAndMoveToEnd();
+        }
+    }
+    ImGuiContext& g = *::ImGui::GetCurrentContext();
+    if (g.InputTextDeactivatedState.ID == s_box.ItemId) {
+        g.InputTextDeactivatedState.ID = 0; // the text the box held when it lost the caret is stale now
+    }
+    s_box.CaretToEndUntilFrame = ImGui::GetFrameCount() + 3;
+}
+
+void AiComposerRestoreDraft(UiDrawSession& d, const std::string& text) {
+    const std::size_t bytes = AiWholeCharBytes(text, s_box.Cap - 1);
+    d.assistantInputBuf = text.substr(0, bytes);
+    if (bytes < text.size()) {
+        s_box.Queued = text.substr(bytes);
+        s_box.QueueHeld = true;
+        s_box.QueueFollowsBox = true;
+    }
+}
+
+float AiComposerBeginFrame(UiDrawSession& d) {
+    if (s_box.QueueHeld && d.assistantInputBuf.empty()) {
+        AiComposerGiveBackQueued(d); // there is room now
+    }
+    const bool noteOver = s_box.Shown == Note::QueueFull ? s_box.Queued.empty() : !d.assistantInFlight;
+    if (noteOver || s_box.NoteText != d.assistantInputBuf) {
+        s_box.Shown = Note::None;
+    }
+    RebuildSlashList(d);
+    const int rows =
+        (s_box.Queued.empty() ? 0 : 1) + (s_box.AutoSend.Active() ? 1 : 0) + (s_box.Shown == Note::None ? 0 : 1);
+    return ImGui::GetFrameHeightWithSpacing() * static_cast<float>(rows) + SlashListHeight();
+}
+
+void AiComposerDrawRows(UiDrawSession& d) {
+    if (!s_box.Queued.empty()) {
+        DrawQueuedRow(d);
+    }
+    if (s_box.AutoSend.Active()) {
+        DrawAutoSendRow();
+    }
+    if (s_box.Shown != Note::None) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(NoteLabel(s_box.Shown));
+    }
+    if (s_box.Slash.IsCommand) {
+        DrawSlashList();
+    }
+}
+
+bool AiComposerInput(UiDrawSession& d, float height, ImGuiInputTextFlags flags, ImGuiInputTextCallback onResize) {
+    s_box.Arrow = 0;
+    if (BoxIsActive() && ImGui::GetIO().KeyMods == ImGuiMod_None) {
+        const bool up = ImGui::IsKeyPressed(ImGuiKey_UpArrow);
+        const bool down = ImGui::IsKeyPressed(ImGuiKey_DownArrow);
+        s_box.Arrow = up == down ? 0 : (up ? -1 : 1);
+    }
+    s_box.SlashTab = false;
+    flags |= ImGuiInputTextFlags_CallbackAlways;
+    if (!s_box.Slash.Rows.empty()) {
+        flags |= ImGuiInputTextFlags_CallbackCompletion; // Tab picks from the list instead of leaving the box
+    }
+    InputCallbackContext context{&d, onResize};
+    const char* hint = SmatchetLocalization::T("ai.composer.hint", "Ask about your tickets. Type / for commands.");
+    const bool entered =
+        ImGui::InputTextMultilineWithHint("##AiAssistantInput", hint, s_box.Buf, s_box.Cap, ImVec2(-1.0f, height),
+                                          flags, &ComposerInputCallback, &context);
+    s_box.ItemId = ImGui::GetItemID();
+    return entered;
+}
+
+bool AiComposerRunSlashCommand(UiDrawSession& d, bool enterPressed) {
+    const int clicked = s_box.SlashClicked;
+    s_box.SlashClicked = -1;
+    if (clicked < 0 && !s_box.SlashTab && !enterPressed) {
+        return false;
+    }
+    RebuildSlashList(d); // the key can land on the frame that typed the last letter
+    if (!s_box.Slash.IsCommand) {
+        return false;
+    }
+    const int index = clicked >= 0 ? clicked : s_box.SlashSelected;
+    if (index >= static_cast<int>(s_box.Slash.Rows.size())) {
+        return true; // no such model: the text stays, and is not sent as a message
+    }
+    const AiSlashRow row = s_box.Slash.Rows[static_cast<std::size_t>(index)];
+    if (row.Kind == AiSlashKind::Model) {
+        AiComposerSetText(d, "/model ");
+        return true;
+    }
+    if (row.Kind == AiSlashKind::Clear && d.assistantInFlight) {
+        ShowNote(d, Note::ClearBusy); // same rule as the header's Clear button
+        return true;
+    }
+    if (row.Kind == AiSlashKind::Clear) {
+        s_box.ClearRequested = true;
+    } else {
+        d.assistantPerTurnModel = row.ModelId;
+    }
+    AiComposerSetText(d, std::string());
+    return true;
+}
+
+bool AiComposerClearPending() { return s_box.ClearRequested; }
+
+bool AiComposerTakeClearRequest() {
+    const bool requested = s_box.ClearRequested;
+    s_box.ClearRequested = false;
+    return requested;
+}
+
+bool AiComposerTakeEsc() {
+    const bool listOpen = s_box.Slash.IsCommand && BoxIsActive();
+    if ((!s_box.AutoSend.Active() && !listOpen) || !ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+        return false;
+    }
+    if (s_box.AutoSend.Active()) {
+        s_box.AutoSend.Cancel();
+    } else {
+        s_box.SlashDismissed = true;
+        s_box.Slash = AiSlashList();
+    }
+    return true;
+}
+
+bool AiComposerHasQueued() { return !s_box.Queued.empty(); }
+
+void AiComposerQueueBox(UiDrawSession& d) {
+    s_box.Queued = d.assistantInputBuf;
+    s_box.QueueHeld = false;
+    AiComposerSetText(d, std::string());
+}
+
+void AiComposerNoteQueueFull() {
+    s_box.Shown = Note::QueueFull;
+    s_box.NoteText = s_box.Buf;
+}
+
+void AiComposerGiveBackQueued(UiDrawSession& d) {
+    if (s_box.Queued.empty()) {
+        return;
+    }
+    // The buffer first: text dictated in this frame is there before it is in the copy.
+    const std::string typed = s_box.Buf[0] != '\0' ? std::string(s_box.Buf) : d.assistantInputBuf;
+    const std::string merged = QueuedWithTyped(typed);
+    if (merged.size() >= s_box.Cap) {
+        s_box.QueueHeld = true; // never cut: it stays visible until the box has room
+        return;
+    }
+    ClearQueued();
+    AiComposerSetText(d, merged);
+}
+
+void AiComposerAdvanceQueue(UiDrawSession& d, bool canSend, const std::function<bool(const std::string&)>& send) {
+    if (s_box.Queued.empty() || s_box.QueueHeld) {
+        return;
+    }
+    const bool complete = !d.assistantHistory.empty() &&
+                          AiLastReplyComplete(d.assistantHistory.back().Role, d.assistantHistory.back().Content);
+    const AiQueueStep step = DecideAiQueueStep(d.assistantInFlight, complete, canSend);
+    if (step == AiQueueStep::Wait) {
+        return;
+    }
+    if (step == AiQueueStep::Send && send(s_box.Queued)) {
+        ClearQueued();
+        AiComposerStoreDraft(d);
+        return;
+    }
+    AiComposerGiveBackQueued(d);
+}
+
+void AiComposerStartAutoSend(const UiDrawSession& d) {
+    RebuildSlashList(d);
+    if (!s_box.Slash.IsCommand) { // a command never goes out as a message; Enter runs it
+        s_box.AutoSend.Start(Now(), d.assistantInputBuf);
+    }
+}
+
+bool AiComposerAutoSendDue(const UiDrawSession& d) {
+    if (!s_box.AutoSend.Active()) {
+        return false;
+    }
+    if (g_dictationRouter.IsRecording() || g_dictationRouter.IsTranscribing()) {
+        s_box.AutoSend.Hold(Now()); // the user is dictating the next sentence
+    }
+    return s_box.AutoSend.Step(Now(), d.assistantInputBuf) == AiAutoSendStep::SendNow;
+}
+
+void AiComposerHoldAutoSend() { s_box.AutoSend.Hold(Now()); }
+
+void AiComposerPanelClosed(UiDrawSession& d) {
+    s_box.AutoSend.Cancel();
+    s_box.Shown = Note::None;
+    AiComposerGiveBackQueued(d);
+}
+
+AiComposerTestState AiComposerStateForTest() {
+    AiComposerTestState state;
+    state.Queued = s_box.Queued;
+    state.QueueHeld = s_box.QueueHeld;
+    state.AutoSendWaiting = s_box.AutoSend.Active();
+    state.SlashRows = static_cast<int>(s_box.Slash.Rows.size());
+    state.SlashSelected = s_box.SlashSelected;
+    return state;
+}
+
+} // namespace ai
+} // namespace smatchet
+
+#endif // SMATCHET_WITH_AI

@@ -93,7 +93,7 @@ N/A — no split is planned; a file near the 1,200-line ceiling gets its new cod
 - **Build gate**: `cmake --build --preset ninja-iter-msvc --target SmatchetStandalone SmatchetCore_DX12` (dual-target).
 - **Doc validation**: `scripts/dev/test-docs.sh`.
 - **Plan stress-test — `grill-with-docs`**: scope and terms were checked against the code and the 11 decisions; the outcome is the decisions list above.
-- **Manual residue**: tap-to-talk with a real microphone, and CJK input with a real IME, cannot run headless.
+- **Real devices**: tap-to-talk runs in bucket E with a canned transcription through the hotkey's own press and release paths. A real microphone and key, and CJK input with a real IME, are tracked in [`2026-12-24-input-ux-real-microphone-and-ime-lanes.md`](../../self-improvement/categories/test/2026-12-24-input-ux-real-microphone-and-ime-lanes.md).
 
 ## Open questions
 
@@ -107,7 +107,8 @@ None.
 *(populated post-ship)*
 
 ## Deviations from plan
-*(populated post-ship)*
+
+- **A, #102**: only the height and counter helper (`AiComposerSizePure.h`) and its tests. Wiring it into the box waits for the paste fixes of #3187 and #3226, which change the same callback; tracked in [`2026-12-24-assistant-box-height-not-wired.md`](../../self-improvement/categories/debt/2026-12-24-assistant-box-height-not-wired.md).
 
 ## Verification (actual)
 *(populated post-ship)*
