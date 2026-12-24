@@ -369,7 +369,7 @@ TEST_CASE("IssueDraftHelpers::ComputeFieldChanges includes parent change") {
     IssueDraft d;
     d.ParentKey = "PROJ-200";
     CachedTicket existing = MakeTicket("PROJ-1");
-    existing.fieldValues["parent"] = "PROJ-100";
+    existing.fieldValues["parent"] = "PROJ-100 - Some summary";
 
     auto changes = IssueDraftHelpers::ComputeFieldChanges(d, existing);
     REQUIRE_FALSE(changes.empty());
@@ -380,16 +380,16 @@ TEST_CASE("IssueDraftHelpers::ComputeFieldChanges includes parent change") {
     CHECK(it->NewValue == "PROJ-200");
 }
 
-TEST_CASE("IssueDraftHelpers::ComputeFieldChanges: a parent cell with a summary always differs (#3295)") {
+TEST_CASE("IssueDraftHelpers::ComputeFieldChanges: the same parent is no change (#3295)") {
     CachedTicket existing = MakeTicket("PROJ-1");
     existing.fieldValues["parent"] = "PROJ-100 - Some summary";
-    for (const char* cell : {"PROJ-100", " PROJ-100 "}) {
+    for (const char* cell : {"PROJ-100", " PROJ-100 ", "PROJ-100 - Some summary"}) {
         CAPTURE(cell);
         IssueDraft d;
         d.ParentKey = cell;
-        CHECK(IssueDraftHelpers::ComputeFieldChanges(d, existing).size() == 1u);
+        CHECK(IssueDraftHelpers::ComputeFieldChanges(d, existing).empty());
         IssueDraftHelpers::PruneUnchangedFields(d, existing);
-        CHECK(d.ParentKey == cell);
+        CHECK(d.ParentKey.empty());
     }
 }
 
@@ -421,7 +421,7 @@ TEST_CASE("IssueDraftHelpers::PruneUnchangedFields removes matches but keeps dra
     CachedTicket existing = MakeTicket("PROJ-1");
     existing.fieldValues["summary"] = "same";
     existing.fieldValues["priority"] = "Low";
-    existing.fieldValues["parent"] = "PROJ-100"; // matches draft.ParentKey -> cleared
+    existing.fieldValues["parent"] = "PROJ-100 - Some summary"; // matches draft.ParentKey -> cleared
 
     IssueDraftHelpers::PruneUnchangedFields(d, existing);
 

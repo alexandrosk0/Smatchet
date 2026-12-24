@@ -363,9 +363,11 @@ std::vector<FieldChange> ComputeFieldChanges(const IssueDraft& draft, const Cach
     }
 
     if (!draft.ParentKey.empty()) {
-        const std::string oldParent = TrimForDiff(existing.GetFieldValue("parent"));
-        if (TrimForDiff(draft.ParentKey) != oldParent) {
-            out.push_back(FieldChange{"parent", oldParent, draft.ParentKey});
+        // The cached value is "KEY - Summary"; the draft holds the key.
+        const std::string oldParent = ParentHierarchyPure::ParentKeyOf(existing);
+        const std::string newParent = ParentHierarchyPure::ParentKeyFromFieldValue(draft.ParentKey);
+        if (newParent != oldParent) {
+            out.push_back(FieldChange{"parent", oldParent, newParent});
         }
     }
 
@@ -394,8 +396,8 @@ void PruneUnchangedFields(IssueDraft& draft, const CachedTicket& existing) {
         }
     }
     if (!draft.ParentKey.empty()) {
-        const std::string oldParent = TrimForDiff(existing.GetFieldValue("parent"));
-        if (TrimForDiff(draft.ParentKey) == oldParent) {
+        if (ParentHierarchyPure::ParentKeyFromFieldValue(draft.ParentKey) ==
+            ParentHierarchyPure::ParentKeyOf(existing)) {
             draft.ParentKey.clear();
         }
     }
