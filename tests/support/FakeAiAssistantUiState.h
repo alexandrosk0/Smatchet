@@ -1,4 +1,4 @@
-// FakeAiAssistantUiState — header-only IAiAssistantUiState for the TSan hand-off test. Owns the 8
+// FakeAiAssistantUiState — header-only IAiAssistantUiState for the TSan hand-off test. Owns the
 // chat fields as plain members so the AiAssistantController can be exercised without g_ui/ImGui.
 // All access is on the "UI" (draining) thread inside posted lambdas, mirroring production.
 
@@ -19,6 +19,7 @@ class FakeAiAssistantUiState : public IAiAssistantUiState {
     bool AssistantHistoryHydrated() const override { return hydrated; }
     int AssistantHistoryMaxRows() const override { return maxRows; }
 
+    AiProvider AssistantProvider() const override { return AiProvider::OpenAi; }
     std::uint64_t BumpAssistantTurnGen() override { return ++turnGen; }
     void RollbackAssistantTurnGen() override { --turnGen; }
 
@@ -27,6 +28,9 @@ class FakeAiAssistantUiState : public IAiAssistantUiState {
     std::vector<std::int64_t>& AssistantHistoryRowIds() override { return historyRowIds; }
     std::string& AssistantLastError() override { return lastError; }
 
+    std::uint64_t& AssistantStreamOwner() override { return streamOwner; }
+
+    bool AssistantInFlight() const override { return inFlight; }
     void SetAssistantInFlight(bool v) override { inFlight = v; }
 
     // Test-visible state (read only after the worker is joined + the final Drain).
@@ -34,6 +38,7 @@ class FakeAiAssistantUiState : public IAiAssistantUiState {
     bool hydrated = false;
     int maxRows = 500;
     std::string streamBuf;
+    std::uint64_t streamOwner = 0;
     std::vector<AiMessage> history;
     std::vector<std::int64_t> historyRowIds;
     std::string lastError;

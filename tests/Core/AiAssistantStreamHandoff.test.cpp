@@ -28,6 +28,8 @@
 
 #include "AiClientFactory.h"
 #include "AiTypes.h"
+#include "ConfigManager.h"
+#include "IAiClient.h"
 #include "MainThreadDispatcher.h"
 
 #include <doctest/doctest.h>
@@ -208,6 +210,147 @@ TEST_CASE("AiAssistantController: Submit then Cancel racing the worker is race-f
     // + post-drain consistency rather than a specific stream result; TSan-cleanliness is the point.
     CHECK(ui.history.size() == ui.historyRowIds.size());
     CHECK(dispatcher.QueueLen() == 0u);
+}
+
+// ---- How a turn ends in the conversation. One thread: the test drains while the worker streams.
+
+namespace {
+
+// What the next client does on the worker: some text, then a final or an error.
+struct TurnScript {
+    std::string text;
+    std::string finishReason; // of the final delta
+    bool fail = false;        // report an error instead
+};
+TurnScript g_script;
+
+class TurnScriptClient final : public IAiClient {
+  public:
+    std::string GetProviderName() const override { return "script"; }
+    std::string ProbeReachability(const AiClientConfig&) override { return std::string(); }
+    void SendStreaming(const AiClientConfig&, const AiChatRequest&, const DeltaCallback& onDelta,
+                       const ErrorCallback& onError, const CancelToken&) override {
+        AiStreamDelta d;
+        d.TokenChunk = g_script.text;
+        onDelta(d); // well inside the flush window, so it is still held when the turn ends
+        if (g_script.fail) {
+            AiStreamError err;
+            err.Message = "connection reset";
+            onError(err);
+            return;
+        }
+        AiStreamDelta last;
+        last.IsFinal = true;
+        last.FinishReason = g_script.finishReason;
+        onDelta(last);
+    }
+};
+
+std::unique_ptr<IAiClient> MakeTurnScript(AiProvider /*provider*/) { return std::make_unique<TurnScriptClient>(); }
+
+int g_clientsLeft = 0;
+std::unique_ptr<IAiClient> MakeLimited(AiProvider provider) {
+    return g_clientsLeft-- > 0 ? MakeTurnScript(provider) : nullptr;
+}
+
+// Runs one turn to its end; `ui` holds the state the panel would show.
+void RunTurn(smatchet_tests::FakeAiAssistantUiState& ui, AiClientFactory::TestOverrideFn factory) {
+    AiClientFactory::SetTestOverride(factory);
+    MainThreadDispatcher dispatcher;
+    ui.hydrated = false;
+    ui.turnGen = 5;
+    ui.inFlight = true;
+    {
+        AiAssistantController controller(dispatcher, ui);
+        CHECK(controller.Submit(5, "q", std::vector<AiContextBlock>()));
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (ui.inFlight && std::chrono::steady_clock::now() < deadline) {
+            dispatcher.Drain();
+            std::this_thread::yield();
+        }
+    }
+    smatchet_tests::DrainAll(dispatcher);
+    AiClientFactory::SetTestOverride(nullptr);
+    CHECK_FALSE(ui.inFlight);
+    CHECK(ui.streamBuf.empty());
+    CHECK(ui.history.size() == ui.historyRowIds.size());
+}
+
+} // namespace
+
+TEST_CASE("AiAssistantController: a failed turn keeps the text that arrived and shows the error (#3134)") {
+    g_script = TurnScript{"half an ans", "", true};
+    smatchet_tests::FakeAiAssistantUiState ui;
+    RunTurn(ui, &MakeTurnScript);
+    REQUIRE(ui.history.size() == 1u);
+    CHECK(ui.history[0].Content == "half an ans\n[interrupted]");
+    CHECK(ui.lastError == "API Error: connection reset");
+}
+
+TEST_CASE("AiAssistantController: a reply that was cut off says so (#3133)") {
+    smatchet_tests::FakeAiAssistantUiState ui;
+    SUBCASE("complete") {
+        g_script = TurnScript{"done", "stop", false};
+        RunTurn(ui, &MakeTurnScript);
+        REQUIRE(ui.history.size() == 1u);
+        CHECK(ui.history[0].Content == "done");
+        CHECK(ui.lastError.empty());
+    }
+    SUBCASE("length limit") {
+        g_script = TurnScript{"the first par", "length", false};
+        RunTurn(ui, &MakeTurnScript);
+        REQUIRE(ui.history.size() == 1u);
+        CHECK(ui.history[0].Content == "the first par\n[cut off: the length limit was reached]");
+    }
+    SUBCASE("no text at all: a notice, and no empty message") {
+        g_script = TurnScript{"", "length", false};
+        RunTurn(ui, &MakeTurnScript);
+        CHECK(ui.history.empty());
+        CHECK(ui.lastError.find("no reply text") != std::string::npos);
+        CHECK(ui.lastError.find("length limit") != std::string::npos);
+    }
+}
+
+TEST_CASE("AiAssistantController: text another turn left behind is not mixed into this reply (#3135)") {
+    g_script = TurnScript{"mine", "stop", false};
+    smatchet_tests::FakeAiAssistantUiState ui;
+    ui.streamBuf = "theirs";
+    ui.streamOwner = 4;
+    RunTurn(ui, &MakeTurnScript);
+    REQUIRE(ui.history.size() == 2u);
+    CHECK(ui.history[0].Content == "theirs\n[interrupted]");
+    CHECK(ui.history[1].Content == "mine");
+}
+
+TEST_CASE("AiAssistantController: a turn whose provider cannot be built ends with an error") {
+    g_script = TurnScript{"unused", "stop", false};
+    // The config on disk may name another provider than the constructor's: whichever way, no second client.
+    smatchet_tests::FakeAiAssistantUiState ui;
+    AiClientFactory::SetTestOverride(&MakeLimited);
+    g_clientsLeft = 1;
+    MainThreadDispatcher dispatcher;
+    ui.hydrated = false;
+    ui.turnGen = 1;
+    ui.inFlight = true;
+    {
+        AiAssistantController controller(dispatcher, ui);
+        const TrackerConfig saved = ConfigManager::Load();
+        TrackerConfig other = saved;
+        other.AiProviderKind = saved.AiProviderKind == 1 ? 0 : 1;
+        ConfigManager::Save(other);
+        CHECK(controller.Submit(1, "q", std::vector<AiContextBlock>()));
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (ui.inFlight && std::chrono::steady_clock::now() < deadline) {
+            dispatcher.Drain();
+            std::this_thread::yield();
+        }
+        ConfigManager::Save(saved);
+    }
+    smatchet_tests::DrainAll(dispatcher);
+    AiClientFactory::SetTestOverride(nullptr);
+    CHECK_FALSE(ui.inFlight);
+    CHECK(ui.history.empty());
+    CHECK(ui.lastError.find("not available") != std::string::npos);
 }
 
 #endif // SMATCHET_WITH_AI

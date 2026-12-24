@@ -125,14 +125,30 @@ inline std::string ResolveChatModel(AiProvider provider, const std::string& mode
 /// Decide whether the worker-thread agents.md cache is still valid for a turn.
 /// Pure + `inline` (no I/O, no AppController coupling) so the test rig links it.
 /// Cache is reusable only when already populated AND every `LoadLayered` input is
-/// unchanged — both paths AND the auto-discover flag (omitting the flag served a
+/// unchanged — both paths, the auto-discover flag and the files' stamp (omitting the flag served a
 /// stale blob on auto-discovery toggle — the CodeRabbit finding fixed here).
 inline bool AgentsMdCacheStillValid(bool cacheValid, const std::string& cachedGlobalPath,
                                     const std::string& cachedProjectPath, bool cachedAutoDiscover,
                                     const std::string& cfgGlobalPath, const std::string& cfgProjectPath,
-                                    bool cfgAutoDiscover) {
+                                    bool cfgAutoDiscover, const std::string& cachedStamp,
+                                    const std::string& currentStamp) {
     return cacheValid && cachedGlobalPath == cfgGlobalPath && cachedProjectPath == cfgProjectPath &&
-           cachedAutoDiscover == cfgAutoDiscover;
+           cachedAutoDiscover == cfgAutoDiscover && cachedStamp == currentStamp;
+}
+
+/// Why a reply that ended with `finishReason` is not complete, or empty when it is. The reason strings are the
+/// ones OpenAI, Anthropic and Ollama send, plus "eof", which the clients use for a stream that just stopped.
+inline std::string ReplyCutOffNotice(const std::string& finishReason) {
+    if (finishReason == "length" || finishReason == "max_tokens" || finishReason == "model_context_window_exceeded") {
+        return "cut off: the length limit was reached";
+    }
+    if (finishReason == "content_filter" || finishReason == "refusal") {
+        return "stopped by the provider's content filter";
+    }
+    if (finishReason == "eof") {
+        return "the connection closed without an end-of-reply mark; this may be incomplete";
+    }
+    return std::string();
 }
 
 } // namespace pure
@@ -212,12 +228,6 @@ class AiAssistantController {
     /// UI-thread only. Returns the current state. Reads an atomic — cheap.
     State CurrentState() const { return state_.load(std::memory_order_acquire); }
 
-    /// Provider name from the cached client; empty if no provider is wired yet.
-    /// UI-thread safe — returns a snapshot copy under `providerStateMutex_` because the
-    /// worker thread rewrites `cachedProviderName_` whenever the user picks a different
-    /// provider in Preferences between turns.
-    std::string GetActiveProviderName() const;
-
     // --- Stable signature stubs for Phase E Lua glue. Always present so
     // AppController_LuaBindings.cpp can call them unconditionally regardless
     // of SMATCHET_WITH_AI — the controller-side body short-circuits when
@@ -255,6 +265,15 @@ class AiAssistantController {
         /// used to rebind the single shared `currentCancel_` while an earlier turn
         /// was still streaming, so Cancel()/the destructor flipped the wrong atom).
         AiCancelToken Cancel;
+    };
+
+    /// One turn's text that arrived but is not posted to the UI yet. Worker thread only; shared by the
+    /// turn's delta and error callbacks.
+    struct TurnStream {
+        explicit TurnStream(uint64_t turnGen) : TurnGen(turnGen) {}
+        const uint64_t TurnGen;
+        std::string Pending;
+        std::chrono::steady_clock::time_point LastPostAt = std::chrono::steady_clock::now();
     };
 
     void WorkerLoop();
@@ -305,12 +324,15 @@ class AiAssistantController {
     /// Build the per-delta callback: coalesces streamed chunks on the worker
     /// (flushing per 4 KB / 80 ms window or on the final delta), appends them to
     /// the UI stream buffer (4 MiB hard cap) and, on the final delta, commits
-    /// the assistant message to history + the persist queue.
-    IAiClient::DeltaCallback MakeOnDelta(uint64_t turnGen);
+    /// the assistant message to history + the persist queue, marked when the
+    /// provider says it was cut off. A final without any text is not stored; the
+    /// error strip says so.
+    IAiClient::DeltaCallback MakeOnDelta(const std::shared_ptr<TurnStream>& stream);
 
     /// Build the error/cancel callback: records the terminal state, then on the
-    /// UI thread either retains partial cancelled text or surfaces the API error.
-    IAiClient::ErrorCallback MakeOnError(uint64_t turnGen);
+    /// UI thread keeps the text that arrived as a "[cancelled]" / "[interrupted]"
+    /// reply and, for an error, sets the error strip.
+    IAiClient::ErrorCallback MakeOnError(const std::shared_ptr<TurnStream>& stream);
 
     /// Run `SendStreaming` inside the worker-thread try/catch, funnelling any
     /// thrown client exception through `onError` so UI state always recovers.
@@ -323,12 +345,11 @@ class AiAssistantController {
     // Provider state. Constructed at controller init and rebuilt by the worker thread
     // at the top of every `RunRequest` when `ProviderFromConfig(cfg)` returns a value
     // different from `cachedProvider_`, OR unconditionally when only the URL / key
-    // changed. The mutex guards reads from the UI thread (`GetActiveProviderName`,
-    // `Submit`'s log line) against writes from the worker (`RunRequest`'s swap).
+    // changed. The mutex guards reads from the UI thread (`Submit`) against writes from the worker (`RunRequest`'s
+    // swap).
     mutable std::mutex providerStateMutex_;
     std::unique_ptr<IAiClient> client_;
     AiProvider cachedProvider_ = AiProvider::OpenAi;
-    std::string cachedProviderName_;
     AiClientConfig clientConfig_;
 
     std::thread worker_;
@@ -370,6 +391,7 @@ class AiAssistantController {
     // Part of the cache key — toggling auto-discovery with paths unchanged must
     // invalidate the cache (LoadLayered's output depends on this flag).
     bool agentsMdCachedAutoDiscover_{false};
+    std::string agentsMdCachedStamp_; // AgentsMdLoader::LayerStamp at the time of the read
     std::atomic<bool> agentsMdCacheValid_{false};
 
     // F2 — model-change auto-clear. The worker thread caches the previous
