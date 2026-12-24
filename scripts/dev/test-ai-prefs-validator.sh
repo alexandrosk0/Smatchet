@@ -16,6 +16,9 @@ set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
+# shellcheck source=scripts/dev/lib/ui-test-driver.sh
+. scripts/dev/lib/ui-test-driver.sh
+
 EXE="${SMATCHET_EXE:-./build/ninja-iter-msvc/Smatchet.exe}"
 if [ ! -x "$EXE" ]; then
     # Fallback: look at common alternative locations a developer may have.
@@ -33,6 +36,9 @@ if [ ! -x "$EXE" ]; then
     echo "test-ai-prefs-validator: Smatchet.exe not built at any common preset"
     exit 2
 fi
+
+# Never the developer's running app or real profile.
+ui_test_isolate_home --seed --shadow-platform-dirs
 
 PASSED=0
 FAILED=0

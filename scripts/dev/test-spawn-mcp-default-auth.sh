@@ -100,6 +100,8 @@ trap cleanup EXIT
 # that opt-out. Also drop any ambient spawn token so it can't mask a break.
 unset SMATCHET_MCP_REQUIRE_TOKEN_ON_LOOPBACK
 unset SMATCHET_MCP_SPAWN_TOKEN
+# A port nobody answers on, or `--spawn` would ask the developer's running app instead of launching one.
+export SMATCHET_MCP_PORT="$((40000 + RANDOM % 20000))"
 
 # ---- Phase 1 run ----
 SMATCHET_USER_DATA="$(to_native "$TMP_EMPTY")"

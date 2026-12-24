@@ -1708,6 +1708,50 @@ again. Tests: three router cases in `tests/Core/DictationInsertionRouter.test.cp
 Status: applied (2026-12-22; was: open)
 Last-reviewed: 2026-12-22
 
+# `--spawn` scripts can run against the developer's running app and real profile
+
+- **Category**: test
+- **Priority**: P2
+- **Date**: 2026-12-21
+- **Observed on**: the PR that isolated `scripts/dev/test-command-contract.sh`.
+- **Status**: applied
+
+## What happened
+
+Two separate hazards, both seen on `test-command-contract.sh`:
+
+1. **Attach instead of spawn.** `cmd <name> --spawn` first talks to whatever answers on the resolved port (`--mcp-port`, `SMATCHET_MCP_PORT`, `instance.json` under the user-data dir, else the default) and launches its own instance only when nothing answers. With a Smatchet already running, a script that passes no `--mcp-port` drives that instance. `SMATCHET_TEST_PORT=<n>` in front of the command does nothing: the binary never reads it.
+2. **Real profile.** Without `SMATCHET_USER_DATA`, `main.cpp` dispatches `cmd` before it resolves the platform profile, so the CLI parent reads no saved MCP token and mints a spawn token, while the `--ephemeral` child loads the saved one: the handshake fails (HTTP 401) and the child is left running. App startup also writes config migrations into the profile. The log sink follows `LOCALAPPDATA`, not `SMATCHET_USER_DATA`.
+
+## Other scripts with the same gap (read from the source, not run)
+
+| Script under `scripts/dev/` | Profile isolated | `--mcp-port` |
+|---|---|---|
+| `test-ai-assistant.sh` | no | no (sets `SMATCHET_TEST_PORT`) |
+| `test-whisper-ai-assistant-autosend.sh` | no | no (sets `SMATCHET_TEST_PORT`) |
+| `test-whisper-roundtrip.sh` | no | no (sets `SMATCHET_TEST_PORT`) |
+| `test-ai-prefs-validator.sh` | no | no |
+| `test-grid-edit-perf-baseline.sh`, `test-grid-edit-perf-postfix.sh` | no | no |
+| `perf-run.sh` | no | no |
+| `test-callstack-tooltip-hover.sh` | no | yes |
+| `test-lua-error-log.sh` | no | yes |
+| `test-theme-roundtrip.sh` | no | yes |
+| `test-spawn-mcp-default-auth.sh` | yes | no |
+
+`local/manual-*.sh` also pass neither; the AI ones need the real profile's provider keys by design. `test-ui-automation-reload-hooks-race.sh` opts out of isolation with a stated reason.
+
+The bucket-E drivers isolate without moving `LOCALAPPDATA` (only `test-ui-window-expand.sh` passes `--shadow-platform-dirs`), so their app logs still land in `%LOCALAPPDATA%\Smatchet`.
+
+## What would close it
+
+Give each script the two things `test-command-contract.sh` now has: `ui_test_isolate_home` and an explicit `--mcp-port`. Extend the `tests/bats/ui_driver_filters.bats` preamble ratchet to every script that passes `--spawn`. Product side, worth a GitHub Issue: `cmd --spawn` should work on a machine with a saved token, a failed spawn handshake should stop the child it launched, and `--spawn` attaching to a running instance should say so.
+
+## Resolution
+
+Applied 2026-12-23. `ui_test_isolate_home` now also exports `SMATCHET_MCP_PORT` (`SMATCHET_TEST_PORT`, or a random port), so every script that calls it launches its own app even while another Smatchet answers on the default port. The scripts in the table that did not call it do now; `test-spawn-mcp-default-auth.sh`, which needs two profiles of its own, sets the port only. `tests/bats/ui_driver_filters.bats` fails on any script under `scripts/dev/` that passes `--spawn` without a profile and a port of its own. Checked on Linux with a second app running on the default port: each converted script launched its own. The product side (the saved token, the child left running after a failed handshake, and saying when `--spawn` attached) is a separate change to `Source/Standalone/`, on branch `claude/ui-test-crash-reporting`.
+
+Status: applied (2026-12-23; was: open)
+
 - 2026-05-28 · deep-audit · [debt] · P3 — Three minor architecture/coupling cleanups (code-health)
   Details: (1) Extracted services still depend on `AppController`'s nested result structs: `Source/Core/include/Sync/OfflineQueueService.h:32` `#include`s the full `AppController.h` and returns `AppController::DeadLetterRestoreSummary` / `*DeleteSummary` (:65-93) — behaviour is inverted via `IOfflineQueueDeps` but the data contract still lives on the god-object, so the service header can't compile standalone. (2) `Source/Core/src/PluginHost.cpp:124` constructs `McpPlugin` by name (`make_unique<McpPlugin>(port)`), the one core spot `IPlugin` isn't fully inverted — build-gated + ADR-0002-governed + dual-target-safe, but Source/Core isn't strictly plugin-agnostic. (3) `Source/Core/src/Tracker/DefaultTrackerBackendFactory.cpp:19-25` hides a synchronous `ConfigManager::Load()` disk-read inside `Create("github")` while the Jira/Plane branches construct arg-less — asymmetric, bakes credentials into the instance. All verified (deep-audit, adversarially confirmed).
   Concrete next action: (1) relocate the queue/dead-letter result structs to `Source/Core/include/Sync/OfflineQueueTypes.h` + re-export aliases on AppController for back-compat; (2) register a `PluginHost::SetMcpPluginFactory(...)` callback wired from bootstrap (mirror `ITrackerBackendFactory`); (3) pass a `TrackerConfig` snapshot into `Create(type, const TrackerConfig&)` or have `GitHubClient` read config lazily like Jira/Plane. Each ~1 h, independent.
