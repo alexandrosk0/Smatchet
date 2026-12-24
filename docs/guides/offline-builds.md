@@ -19,7 +19,7 @@ Pinned in [CMakeLists.txt](../../CMakeLists.txt), [cmake/ImGuiTestEngine.cmake](
 |---|---|---|---|
 | `json` | `nlohmann/json` | `v3.11.3` | `CMakeLists.txt` |
 | `cpr` | `libcpr/cpr` | `1.9.2` | `CMakeLists.txt` |
-| `sqlitecpp` | `SRombauts/SQLiteCpp` | `3.3.1` | `CMakeLists.txt` |
+| `sqlitecpp` | `SRombauts/SQLiteCpp` | `3.4.0` | `CMakeLists.txt` |
 | `httplib` | `yhirose/cpp-httplib` | `v0.14.1` | `CMakeLists.txt` |
 | `md4c` | `mity/md4c` | `release-0.5.2` | `CMakeLists.txt` |
 | `ghc_filesystem` | `gulrak/filesystem` | `v1.5.14` | `CMakeLists.txt` |
@@ -62,7 +62,7 @@ CMake honours `FETCHCONTENT_SOURCE_DIR_<NAME>` (uppercased dependency name) as a
 mkdir C:\offline-deps
 git clone --depth 1 --branch v3.11.3   https://github.com/nlohmann/json.git              C:\offline-deps\json
 git clone --depth 1 --branch 1.9.2     https://github.com/libcpr/cpr.git                 C:\offline-deps\cpr
-git clone --depth 1 --branch 3.3.1     https://github.com/SRombauts/SQLiteCpp.git        C:\offline-deps\sqlitecpp
+git clone --depth 1 --branch 3.4.0     https://github.com/SRombauts/SQLiteCpp.git        C:\offline-deps\sqlitecpp
 git clone --depth 1 --branch v0.14.1   https://github.com/yhirose/cpp-httplib.git        C:\offline-deps\httplib
 git clone --depth 1 --branch release-0.5.2 https://github.com/mity/md4c.git              C:\offline-deps\md4c
 git clone --depth 1 --branch v1.5.14   https://github.com/gulrak/filesystem.git          C:\offline-deps\ghc_filesystem

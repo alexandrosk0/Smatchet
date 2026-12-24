@@ -118,10 +118,110 @@ def parse_git_deps(root: Path):
     return deps
 
 
+# libcurl is pinned as a release archive, not a git ref (cpr 1.9.2 would otherwise bundle its own
+# 2021 copy). Its three pin values live in one CMake file and are read from there, so the bill of
+# materials cannot drift from what is built.
+CURL_PIN_FILE = "cmake/SmatchetThirdParty.cmake"
+_RE_CURL_VERSION = re.compile(r'^set\(SMATCHET_CURL_VERSION\s+"(\d+\.\d+\.\d+)"\)', re.M)
+_RE_CURL_SHA256 = re.compile(r'^set\(SMATCHET_CURL_SHA256\s+"([0-9a-f]{64})"\)', re.M)
+_RE_CURL_COMMIT = re.compile(r'^set\(SMATCHET_CURL_GIT_COMMIT\s+"([0-9a-f]{40})"\)', re.M)
+
+# SQLite ships inside SQLiteCpp as the amalgamation, with no pin of its own. The version is read
+# from the fetched header when the tree has been configured and must match the table below, so a
+# SQLiteCpp bump that changes SQLite cannot leave a stale entry behind. The commit is the
+# `version-<x.y.z>` tag of https://github.com/sqlite/sqlite, the key the OSV scan matches on.
+SQLITE_BUNDLED_VERSION = "3.53.4"
+SQLITE_BUNDLED_COMMIT = "b09c88c14082339b66c7b7158d609a771e64ca69"
+SQLITE_HEADER = ".fetchcontent-src/sqlitecpp-src/sqlite3/sqlite3.h"
+_RE_SQLITE_VERSION = re.compile(r'^#define\s+SQLITE_VERSION\s+"([\d.]+)"', re.M)
+
+
+class PinError(Exception):
+    """A pin the bill of materials must carry could not be read, or disagrees with the tree."""
+
+
+def parse_curl_pin(root: Path):
+    """The libcurl pin from CURL_PIN_FILE. Raises PinError when any of the three values is missing:
+    a bill of materials that silently omitted the HTTP stack would be worse than none."""
+    path = root / CURL_PIN_FILE
+    if not path.exists():
+        raise PinError(f"{CURL_PIN_FILE} not found")
+    text = path.read_text(encoding="utf-8", errors="replace")
+    version = _RE_CURL_VERSION.search(text)
+    sha256 = _RE_CURL_SHA256.search(text)
+    commit = _RE_CURL_COMMIT.search(text)
+    if not (version and sha256 and commit):
+        raise PinError(f"{CURL_PIN_FILE}: SMATCHET_CURL_VERSION / _SHA256 / _GIT_COMMIT not all present")
+    return {
+        "name": "curl",
+        "version": version.group(1),
+        "repo_url": "https://github.com/curl/curl",
+        "owner": "curl",
+        "repo": "curl",
+        "commit": commit.group(1),
+        "sha256": sha256.group(1),
+        "source_file": CURL_PIN_FILE,
+    }
+
+
+def sqlite_dep(root: Path):
+    """SQLite as bundled by SQLiteCpp. Raises PinError when a fetched header disagrees with the
+    recorded version; with no fetched tree (the usual CI case) the recorded version is used."""
+    header = root / SQLITE_HEADER
+    if header.exists():
+        found = _RE_SQLITE_VERSION.search(header.read_text(encoding="utf-8", errors="replace"))
+        if not found or found.group(1) != SQLITE_BUNDLED_VERSION:
+            seen = found.group(1) if found else "unreadable"
+            raise PinError(f"bundled SQLite is {seen}, gen-sbom.py records {SQLITE_BUNDLED_VERSION}: "
+                           "update SQLITE_BUNDLED_VERSION and SQLITE_BUNDLED_COMMIT")
+    return {
+        "name": "sqlite",
+        "version": SQLITE_BUNDLED_VERSION,
+        "repo_url": "https://github.com/sqlite/sqlite",
+        "owner": "sqlite",
+        "repo": "sqlite",
+        "commit": SQLITE_BUNDLED_COMMIT,
+        "source_file": "CMakeLists.txt (inside SQLiteCpp)",
+    }
+
+
 def supplemental_deps():
     """Deps NOT declared as git FetchContent — hand-tracked, kept in lockstep
     with CMakeLists.txt by review (each carries its source-line note)."""
     return [
+        {
+            # Source/Core/ThirdParty/stb: single-header image decoder and PNG writer, vendored.
+            # Versions are the ones in each header's first line. No commit is recorded, so the
+            # OSV scan lists these as unscanned; they decode attacker-supplied image bytes and
+            # are covered by size and dimension caps applied before the decode.
+            "name": "stb_image",
+            "version": "2.30",
+            "repo_url": "https://github.com/nothings/stb",
+            "owner": "nothings",
+            "repo": "stb",
+            "commit": None,
+            "source_file": "Source/Core/ThirdParty/stb/stb_image.h",
+        },
+        {
+            "name": "stb_image_write",
+            "version": "1.16",
+            "repo_url": "https://github.com/nothings/stb",
+            "owner": "nothings",
+            "repo": "stb",
+            "commit": None,
+            "source_file": "Source/Core/ThirdParty/stb/stb_image_write.h",
+        },
+        {
+            # Source/Core/ThirdParty/ImGuiColorTextEdit: vendored text editor widget, modified
+            # in-tree (no upstream version to cite).
+            "name": "ImGuiColorTextEdit",
+            "version": "vendored",
+            "repo_url": "https://github.com/BalazsJako/ImGuiColorTextEdit",
+            "owner": "BalazsJako",
+            "repo": "ImGuiColorTextEdit",
+            "commit": None,
+            "source_file": "Source/Core/ThirdParty/ImGuiColorTextEdit",
+        },
         {
             # CMakeLists.txt ~L720-777: plain-HTTP tarball, TOFU-pinned by sha256
             # (lua.org publishes no git ref / no checksum companion).
@@ -150,14 +250,15 @@ def supplemental_deps():
     ]
 
 
-def to_cyclonedx(deps):
+def to_cyclonedx(deps, app_version="0.0.0"):
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     components = []
     for d in deps:
         purl = None
-        if d.get("owner") and d.get("repo"):
-            ref = d["commit"] or d["version"]
-            purl = f"pkg:github/{d['owner']}/{d['repo']}@{ref}"
+        # A package URL names an exact upstream revision, so only a component pinned to a commit
+        # gets one. A vendored copy is identified by its name and version alone.
+        if d.get("owner") and d.get("repo") and d.get("commit"):
+            purl = f"pkg:github/{d['owner']}/{d['repo']}@{d['commit']}"
         props = [{"name": "smatchet:source-file", "value": d["source_file"]}]
         if d.get("commit"):
             props.append({"name": "smatchet:git-commit", "value": d["commit"]})
@@ -190,7 +291,7 @@ def to_cyclonedx(deps):
                 "type": "application",
                 "bom-ref": "pkg:github/alexandrosk0/Smatchet",
                 "name": "Smatchet",
-                "version": "0.0.0",
+                "version": app_version,
             },
         },
         "components": components,
@@ -201,15 +302,21 @@ def main():
     ap = argparse.ArgumentParser(description="Emit a CycloneDX SBOM from the CMake FetchContent pin set.")
     ap.add_argument("--output", "-o", help="Write to this path instead of stdout.")
     ap.add_argument("--repo-root", default=None, help="Repo root (default: two levels up from this script).")
+    ap.add_argument("--app-version", default="0.0.0",
+                    help="Version of the application this bill of materials describes (the release tag).")
     args = ap.parse_args()
 
     root = Path(args.repo_root) if args.repo_root else Path(__file__).resolve().parents[2]
-    deps = parse_git_deps(root) + supplemental_deps()
+    try:
+        deps = parse_git_deps(root) + [parse_curl_pin(root), sqlite_dep(root)] + supplemental_deps()
+    except PinError as e:
+        print(f"gen-sbom: ERROR — {e}", file=sys.stderr)
+        return 2
     if not deps:
         print("gen-sbom: ERROR — no dependencies parsed (CMake layout changed?)", file=sys.stderr)
         return 2
 
-    sbom = to_cyclonedx(deps)
+    sbom = to_cyclonedx(deps, args.app_version)
     text = json.dumps(sbom, indent=2)
     if args.output:
         Path(args.output).write_text(text + "\n", encoding="utf-8")

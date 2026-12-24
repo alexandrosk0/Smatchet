@@ -11,6 +11,7 @@
 #include "Tracker/TrackerQuerySuggestCommon.h"
 #include "Tracker/TrackerBackendKind.h"
 #include "SmatchetUiSession.h"
+#include "Ui/GuardedFutureGet.h"
 #include "SmatchetViewsDashboardUi_detail.h"
 #include "Logger.h"
 #include "SmatchetLocalization.h"
@@ -658,7 +659,12 @@ void TrackerQueryAcp_TickDebouncedUserSearch(const std::function<PaneUserSearch(
     // Poll any pending future first — non-blocking; consume result when ready and matching id.
     if (st.jqlAcpUserSearchFuture.valid() &&
         st.jqlAcpUserSearchFuture.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
-        JqlEditorState::JqlUserSearchResult result = st.jqlAcpUserSearchFuture.get();
+        JqlEditorState::JqlUserSearchResult result =
+            smatchet::ui::GetFutureOr(st.jqlAcpUserSearchFuture, [](const std::string& reason) {
+                JqlEditorState::JqlUserSearchResult failed; // Ok stays false: a failed lookup like any other
+                failed.Error = reason;
+                return failed;
+            });
         const uint64_t completedId = st.jqlAcpUserSearchInFlightId;
         st.jqlAcpUserSearchInFlightId = 0;
         // Drop stale results when the user typed past this request (armed id moved on).

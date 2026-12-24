@@ -25,7 +25,8 @@ Prebuilt binaries are published on the [GitHub Releases page](https://github.com
 |---|---|
 | `Smatchet-<tag>-windows-setup.exe` | **Recommended.** Windows installer — per-user install (no admin rights needed) into `%LOCALAPPDATA%\Programs\Smatchet`, with uninstall support and in-app update checks. |
 | `Smatchet-<tag>-windows-portable.zip` | Portable build — unzip anywhere and run `Smatchet.exe`. No installation, no registry changes. |
-| `Smatchet-<tag>-windows-light-portable.zip` | Portable "Light" build with automation-facing features (CLI command surface, MCP server, Lua) disabled. |
+| `Smatchet-<tag>-windows-light-portable.zip` | Portable "Light" build compiled without the MCP server, the AI assistant and Whisper dictation. Lua scripting and the command line remain. |
+| `SHA256SUMS.txt`, `Smatchet-<tag>-sbom.cdx.json` | Checksums of every asset and a CycloneDX bill of materials. Each release also carries signed build provenance; see [Verifying a release](docs/security/VERIFYING_RELEASES.md). |
 | `Smatchet-<tag>-unreal-plugin.zip` | The Unreal Engine editor plugin — see the [plugin install guide](scripts/publish/INSTALL_UNREAL_PLUGIN.md). |
 | `Smatchet-<tag>-source.zip` | Source archive of the tagged revision. |
 
@@ -66,6 +67,8 @@ Prebuilt binaries are published on the [GitHub Releases page](https://github.com
 - [MCP (Model Context Protocol) Guide](docs/guides/mcp.md): How to use Smatchet as an MCP server for AI agents.
 - [Parent Issue Hierarchy](docs/guides/parent-hierarchy.md): Story-group tree view, hide-parent-stories toggle, automatic missing-parent fetch, and per-backend parent support.
 - [Privacy Policy](PRIVACY.md): What data Smatchet stores locally, which services it contacts, and what a submitted bug report contains.
+- [Security Policy](SECURITY.md): How to report a vulnerability privately, supported versions, and how releases are made verifiable.
+- [Threat Model](docs/security/THREAT_MODEL.md), [Deployment and Hardening Guide](docs/security/ENTERPRISE_DEPLOYMENT.md), [Verifying a Release](docs/security/VERIFYING_RELEASES.md): For security teams evaluating Smatchet for an organisation. The latest review is the [December 2026 audit](docs/security/SECURITY_AUDIT_2026-12-23.md).
 - [Windows Signing Guide](scripts/publish/SIGNING.md): How to sign the standalone app and installer during release packaging.
 - [Installer Smoke Test Guide](scripts/publish/INSTALLER_SMOKE_TEST.md): Repeatable release validation for installer, portable ZIP, Unreal plugin ZIP, and Fab bundle.
 

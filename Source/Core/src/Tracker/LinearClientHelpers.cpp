@@ -1,4 +1,5 @@
 #include "LinearClientHelpers.h"
+#include "Tracker/TrackerHttpPure.h"
 
 #include "Json/BoundedJsonParse.h"
 
@@ -125,7 +126,8 @@ std::string NormalizeLinearApiUrl(const std::string& apiUrl) {
     if (normalized.empty()) {
         return kDefaultLinearApiUrl;
     }
-    return normalized;
+    // The API key rides on every request: never send it unencrypted to a host that is not this machine.
+    return TrackerHttpPure::UpgradeCleartextBase(normalized);
 }
 
 Result<bool, std::string> IsValidLinearApiUrl(const std::string& apiUrl) {
