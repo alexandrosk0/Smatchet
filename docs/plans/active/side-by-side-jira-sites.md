@@ -76,7 +76,7 @@ Paths are under `Source/Core/`. "Read" means wrong data can be shown or saved; "
 |---|---|---|
 | `src/Persistence/ProjectComponentsCacheService.cpp:197` | Loads the global config and saves the answer under the pane's key | 1 |
 | `src/ProjectListLookup.cpp:98` | Same, for the project list | 1 |
-| `src/AppController_CatalogAndFieldEdit.cpp:1701` UpdateCachedCommentsFromThread | Finds the ticket by issue key alone in the focused pane, then saves the thread into it | 6 |
+| `src/AppController_CatalogAndFieldEdit.cpp:1704` UpdateCachedCommentsFromThread | Finds the ticket by issue key alone in the focused pane, then saves the thread into it | 6 |
 
 **Keys, credentials and holds**
 
@@ -129,6 +129,20 @@ Paths are under `Source/Core/`. "Read" means wrong data can be shown or saved; "
 | Quick Create (#3177), comments viewer (#3176), new-issue row (#3178), rejected values (#3000), selection (#3160), conflict dialog (#2979) | Write: the target is the pane with the focus when the person presses the button, or the issue key alone | first |
 | `src/Tracker/TrackerGridFieldDisplay.cpp:403` watch button | Write: focused pane, not the pane that draws the cell | 6 |
 | `src/Ui/AnnotateAnalysisUi_Window.cpp:910,934,967,1009` | Write: focused pane at the click | 6 |
+| `src/Ui/SmatchetBulkTicketsUi.cpp:229` import of many issues | Write: rows are sent over many frames, each to the pane with the focus at that moment. A click into the other pane sends the rest of the import there. | 6 |
+| `src/Ui/SmatchetOfflineQueueUi.cpp:951,1056` "Open draft" on a queued create | Write: opens another site's draft in the focused pane | 6 |
+| `src/Ui/SmatchetActiveProjectGridUi.cpp:528` catalog of a pane, `src/TicketFieldEditor.cpp:382` component picker | Write: a pane without its own catalog shows the focused site's fields and options. `customfield_N` and option ids of two sites overlap, so a pick can write a wrong value. | 6 |
+| `src/Ui/SmatchetGridUiSupport.cpp:875` BuildCellKey | "Saving" and error marks, and the rejected text of #3000, are kept by issue and field without the site | first (#3000) |
+| `src/SmatchetGridFieldEditPipeline.cpp:732` | Replaces the edit's own online state with the global one just before sending; one edit at a time for all sites, so a slow site holds the other | 5 |
+| `src/Ui/SmatchetCommentsModalUi.cpp:303,407` | Reload uses the focused pane; waiting comments are matched by issue key only | 6 |
+| `src/Ui/SmatchetActiveProjectGridCells.cpp:117` comment tooltip | Can save one site's comments on the other site's row | 6 |
+| `src/Ui/SmatchetActiveProjectGridCells.cpp:338`, `src/Ui/SmatchetGridUiSupport.cpp:204`, `src/Ui/SmatchetGridSearchUi.cpp:58`, `src/Ui/SmatchetViewsDashboardUi.cpp:544` browser links | Open or copy the active site's address | 1, checked in 6 |
+| `src/Ui/SmatchetGridUiSupport.cpp:879` SyncWithCurrentView, `src/Ui/SmatchetUI.cpp:1939,2032` first sync and sync after an outage | Sync the focused pane with the global config, which moves it to the active site | 3 |
+| `src/Ui/SmatchetUI.cpp:387,1854,1998` catalog fetch | One fetch slot, always with the global config. A pane on another site never gets a fresh catalog. | 8 |
+| `src/Ui/SmatchetGridHeaderUi.cpp:1056` default issue type, `src/Ui/SmatchetProjectPicker.cpp:189` project list | One default for all sites; the list follows the focus while a dialog is open | 6 |
+| `src/Ui/SmatchetGridPaneWindows.cpp:77-90`, `src/Ui/SmatchetGridPaneWindows_detail.cpp:119,166` save, reopen, duplicate a pane | Keep the kind only | 3 |
+| `src/Ui/SmatchetGridPaneWindows.cpp:277-441` links dropped on the app | Refused or looked up for the active site only. Safe, but it must choose the right pane. | 8 |
+| `src/Ui/SmatchetFieldIconRender.cpp:46` priority icons | One site's address for all panes. Wrong pictures only. | 6 |
 | `src/Ui/SmatchetUI.cpp:865` ResetOnCacheSiteChange | A focus move to another site throws away edits that are waiting and clears the catalog | 8 |
 | `src/Ui/SmatchetUI.cpp:1928` first sync, `src/Ui/SmatchetGridPaneWindows.cpp:649` | Compare or overwrite the pane by tracker kind only | 8 |
 | `src/Ui/SmatchetGridPaneWindows.cpp:258-268`, `src/Ui/SmatchetViewsDashboardUi.cpp:1288-1353` | The "+" menu and the Views "Domain" box switch the site for all panes | 8 |
@@ -145,7 +159,7 @@ Paths are under `Source/Core/`. "Read" means wrong data can be shown or saved; "
 | `src/Commands/Builtin/BuiltinCommands_Offline.cpp`, `McpPlugin.cpp:402,527,934,944` | Queue and ticket lists do not name the site, so equal issue keys look the same | 9 |
 | `src/AiContextBuilder.cpp:42,157,190` | The assistant gets tickets of two sites without the site | 9 |
 
-`UI_INVENTORY_PLACEHOLDER`
+The import, "Open draft", watch and Lua rows can already go wrong today with a Jira pane next to a GitHub pane. They need not wait for this plan.
 
 ### Write safety, stated as rules
 
@@ -360,7 +374,7 @@ Each slice is one PR. "Tests first" land in the PR's first commit, before produc
 | 3 The pane site and its resolver | 1, 2, #3152, #3165 | New `PaneSitePure`: resolve, stamp, remap, not configured gives an empty config. `ConfigManagerPanes`: round trip, old file, unknown site, single-site file unchanged byte for byte. `AppControllerJiraSiteSwitch`: two contexts with two sites sync at once, each request on its own host | None: nothing sets a site yet |
 | 4 Replay per site | 2, 3, #2979, #3303 | `OfflineQueueTwoBackendReplay`: two sites, focus on one, both queues are sent, each to its host; two panes on one site send a row once; one site offline does not hold the other; a create uses its own site's fields | Offline changes of a pane without the focus are sent |
 | 5 Connectivity per site | 3 | `ConnectivityMonitorService`: A down and B up; B's answer does not mark A online; one probe per site; probe starts are spread; shutdown with two probes in flight | An outage shows only in its own pane |
-| 6 Remaining per-pane reads and writes | 3, 5, #3000, #3160, #3176, #3177, #3178, PRs #2820 and #2835 | New `TwoSiteWriteTarget`: two fake sites, both with `PROJ-1`; edit, bulk edit, comment, worklog, watch, transition, paste, undo, create, attachment, Lua action, with a focus change between start and send. Each write reaches the starting pane's site and only it | Bug fixes only |
+| 6 Remaining per-pane reads and writes | 3, 5, #3000, #3160, #3176, #3177, #3178, PRs #2820 and #2835 | New `TwoSiteWriteTarget`: two fake sites, both with `PROJ-1`; edit, bulk edit, comment, worklog, watch, transition, paste, undo, create, import of many issues, draft opened from the queue, attachment, Lua action, with a focus change between start and send. Each write reaches the starting pane's site and only it | Bug fixes only |
 | 7 Labels, states and dialogs | 3, 5 | Bucket E in `tests/ui/grid_pane_windows.test.cpp`: label with two sites, none with one; offline, signed-out and removed states; remove dialog with counts. Bucket A: the label rule | Outage and sign-in messages per pane |
 | 8 Switch on | 4, 5, 6, 7, 9 | `PaneAddRequest`, `PaneBackendTargets`: the new pane gets the site, no other pane moves. Bucket E: two panes on two sites, focus back and forth, edit in each; 20 focus changes send no request and lose no waiting edit; rename and remove a site | **The feature** |
 | 9 Commands, MCP, Lua, assistant | 3, 6 | Command tests: `site` argument, refusal when ambiguous, `site` in results; MCP schema test; assistant context names the site | New optional arguments |
