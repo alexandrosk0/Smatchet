@@ -2,7 +2,7 @@
 
 > **Slug**: `side-by-side-jira-sites`
 >
-> **Status**: `active` — a plan waiting for the user's approval. No product code has changed. Implementation starts only after the user approves this file.
+> **Status**: `active` — approved by the user on 2026-12-24, with the recommended answer to each of the six decisions in § Open questions. No product code has changed yet.
 
 ## Context
 
@@ -438,14 +438,14 @@ Slices 3 and 6 cross subsystems. Slice 3 must stay whole because a pane site tha
 
 ## Open questions
 
-**For the user, with a recommendation for each**
+None left. **Decided by the user on 2026-12-24: the recommended answer for all six.**
 
-1. **May an older version forget the pane sites?** After going back to an older version, all Jira panes open on one site, and the choice is lost when that version saves. No issue or waiting change is lost. *Recommended: yes.*
-2. **Saved views: shared by all Jira sites, as today, or one list for each site?** Shared means that a view with a project or custom field of one site shows an error on the other. *Recommended: keep them shared now; look again after some use.*
-3. **A command, script or assistant tool changes `PROJ-1` while two sites are on screen and does not say which site.** *Recommended: refuse and list the sites. The other choice, using the focused pane, can change the wrong issue.*
-4. **Removing a site that still has panes or waiting changes.** *Recommended: ask first, keep the pane read-only with its saved issues, and keep the changes in case the site is added again.*
-5. **The "Domain" box in the Views window: change only the focused pane?** Today it moves all panes. *Recommended: yes, only the focused pane.*
-6. **Waiting changes of a site that has no open pane.** *Recommended: they wait until a pane of that site is opened, as today, and the queue window says so. Sending them in the background is possible later.*
+1. **May an older version forget the pane sites?** After going back to an older version, all Jira panes open on one site, and the choice is lost when that version saves. No issue or waiting change is lost. *Decided: yes.*
+2. **Saved views: shared by all Jira sites, as today, or one list for each site?** Shared means that a view with a project or custom field of one site shows an error on the other. *Decided: keep them shared now; look again after some use.*
+3. **A command, script or assistant tool changes `PROJ-1` while two sites are on screen and does not say which site.** *Decided: refuse and list the sites. The other choice, using the focused pane, can change the wrong issue.*
+4. **Removing a site that still has panes or waiting changes.** *Decided: ask first, keep the pane read-only with its saved issues, and keep the changes in case the site is added again.*
+5. **The "Domain" box in the Views window: change only the focused pane?** Today it moves all panes. *Decided: yes, only the focused pane.*
+6. **Waiting changes of a site that has no open pane.** *Decided: they wait until a pane of that site is opened, as today, and the queue window says so. Sending them in the background is possible later.*
 
 **Settled by the author** — see Review record.
 
