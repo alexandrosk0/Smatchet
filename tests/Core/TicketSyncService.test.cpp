@@ -4394,3 +4394,34 @@ TEST_CASE("TicketSyncService: a requested sync counts as pending until the post 
     CHECK(SpinUntil(svc, [&]() { return !svc.HasPendingWork(); }));
     svc.CancelAndJoinActiveStreamingSync();
 }
+
+namespace {
+
+std::vector<std::string> RosterIds(const std::vector<CachedTicket>& rows) {
+    std::vector<std::string> ids;
+    for (const CachedTicket& row : rows) {
+        ids.push_back(row.id);
+    }
+    return ids;
+}
+
+} // namespace
+
+TEST_CASE("Roster order: a completed sync leaves rows the pane already held where they were") {
+    FakeTicketSyncDeps deps;
+    auto* fake = static_cast<FakeTrackerClient*>(deps.BackendImpl.get());
+    // The rows a cache read put in the pane first, in id-text order; the tracker lists them in another order.
+    deps.ActiveTicketsImpl = {MakeTicket("ABC-1"), MakeTicket("ABC-10"), MakeTicket("ABC-2")};
+    fake->SetFetchIssuesResult({MakeTicket("ABC-1"), MakeTicket("ABC-2"), MakeTicket("ABC-3"), MakeTicket("ABC-10")},
+                               /*fullSyncCompleted=*/true);
+
+    TicketSyncService svc(deps);
+    TrackerConfig cfg;
+    cfg.TrackerType = "fake";
+    ViewsStore views;
+    svc.SyncWithBackend(&cfg, &views);
+    REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive() && svc.LastSessionStats().Valid; }));
+
+    CHECK(RosterIds(deps.ActiveTicketsImpl) == std::vector<std::string>({"ABC-1", "ABC-10", "ABC-2", "ABC-3"}));
+    svc.CancelAndJoinActiveStreamingSync();
+}
