@@ -42,6 +42,14 @@ TrackerConfig LoadBootConfig(const ConfigManager::CliOverrides& cli);
 /// (falling back to the exe dir when the OS dir can't be resolved).
 std::string ResolveStandaloneUserDataDir(const std::string& exeDir);
 
+/// The SMATCHET_USER_DATA value, or null when it is unset or empty.
+const char* UserDataEnvOverride();
+
+/// Point ConfigManager at the SMATCHET_USER_DATA directory, creating it when missing; no-op when the
+/// variable is unset or empty. A boot path that also resolves the platform directory must call this
+/// after it: the last ConfigManager::SetUserDataDirectory wins.
+void ApplyUserDataEnvOverride();
+
 /// GLFW key callback that bridges Keypad-Enter to the standard Enter key before
 /// forwarding to ImGui's GLFW backend (so numpad Enter confirms dialogs).
 void KeypadEnterBridgeCallback(GLFWwindow* window, int key, int scancode, int action, int mods);

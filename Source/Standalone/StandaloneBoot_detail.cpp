@@ -124,6 +124,27 @@ std::string ResolveStandaloneUserDataDir(const std::string& exeDir) {
     return exeDir;
 }
 
+const char* UserDataEnvOverride() {
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4996) // getenv: cross-platform — _dupenv_s is MSVC-only
+#endif
+    const char* envUserData = std::getenv("SMATCHET_USER_DATA");
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+    return (envUserData != nullptr && envUserData[0] != '\0') ? envUserData : nullptr;
+}
+
+void ApplyUserDataEnvOverride() {
+    const char* envUserData = UserDataEnvOverride();
+    if (envUserData != nullptr) {
+        const std::string userDataDir = NormalizeDirectory(std::string(envUserData));
+        EnsureDirectoryExists(userDataDir);
+        ConfigManager::SetUserDataDirectory(userDataDir);
+    }
+}
+
 void KeypadEnterBridgeCallback(GLFWwindow* window, int key, int scancode, int action, int mods) {
     if (key == GLFW_KEY_KP_ENTER) {
         ImGui_ImplGlfw_KeyCallback(window, GLFW_KEY_ENTER, scancode, action, mods);
