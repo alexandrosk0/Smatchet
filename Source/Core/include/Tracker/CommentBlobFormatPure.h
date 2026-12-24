@@ -41,9 +41,9 @@ std::string EscapeMarkdownText(const std::string& text);
 /// fence. Balanced input is returned unchanged.
 std::string CloseOpenCodeFence(const std::string& md);
 
-/// A CommonMark fence line: at most 3 spaces of indent, then a run of 3 or more '`' or '~'. On a match, reports the
-/// indent, the fence character, the run length, and whether only white space follows the run (a closing fence needs
-/// that).
+/// A fence line as the preview reads it (md4c without indented code blocks): spaces, as many as there are, then a run
+/// of 3 or more '`' or '~'. On a match, reports the indent, the fence character, the run length, and whether only white
+/// space follows the run (a closing fence needs that).
 bool ParseFenceLine(const std::string& line, std::size_t& outIndent, char& outChar, std::size_t& outLen,
                     bool& outBareRun);
 

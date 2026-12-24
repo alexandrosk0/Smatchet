@@ -329,7 +329,7 @@ void RestoreLongTextDraft() {
     st.Buffer[copy] = '\0';
     st.DraftRestored = true;
     st.DraftBaseChanged = draft.Base != st.BufferSeedShown;
-    // The kept text is saved in the format it was typed in, whatever the ticket holds now.
+    // The kept text is shown in the format it was typed in, whatever the ticket holds now.
     st.DraftBase = draft.Base;
     st.SeedRawMode = st.RawMode;
     st.RawMode =

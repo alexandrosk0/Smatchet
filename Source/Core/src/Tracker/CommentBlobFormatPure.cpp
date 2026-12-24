@@ -171,6 +171,23 @@ std::vector<std::string> SplitLines(const std::string& text) {
 
 bool IsBlankLine(const std::string& line) { return line.find_first_not_of(" \t\r") == std::string::npos; }
 
+// `line` with every tab replaced by spaces up to the next column that is a multiple of four, so indents compare.
+std::string ExpandTabs(const std::string& line) {
+    if (line.find('\t') == std::string::npos) {
+        return line;
+    }
+    std::string out;
+    out.reserve(line.size() + 16);
+    for (const char c : line) {
+        if (c == '\t') {
+            out.append(4 - out.size() % 4, ' ');
+        } else {
+            out.push_back(c);
+        }
+    }
+    return out;
+}
+
 // Follows the code fences of a text, line by line. A fence can start right after list markers ("- ```"); its block then
 // ends with the item: at a line that is not indented to the item's text.
 struct FenceTracker {
@@ -179,36 +196,65 @@ struct FenceTracker {
     char fence = '\0';
     size_t length = 0; // 0: no block is open
     bool inList = false;
+    size_t listIndent = 0; // where the text of the last list item starts, while inList
     bool afterBlank = true;
     bool afterText = false; // the line above is text outside a list
 
+    bool ClosedBy(const std::string& line) const {
+        size_t lineIndent = 0;
+        char c = '\0';
+        size_t len = 0;
+        bool bareRun = false;
+        return ParseFenceLine(line, lineIndent, c, len, bareRun) && c == fence && len >= length && bareRun;
+    }
+
+    // Outside a block: reads the list markers the line starts with, and whether the line is in a list.
+    void TakeListMarkers(const std::string& line, size_t blanks, bool blankLine, bool wasAfterText) {
+        itemIndent = 0;
+        for (size_t at = blanks; at < line.size();) {
+            const size_t marker = ListMarkerLength(line, at);
+            if (marker == 0) {
+                break;
+            }
+            const auto isDigit = [&line](size_t i) { return line[i] >= '0' && line[i] <= '9'; };
+            if (wasAfterText && at == blanks && isDigit(at) && (line[at] != '1' || isDigit(at + 1))) {
+                break; // right after text, only a list that starts at 1 is one
+            }
+            at += marker;
+            itemIndent = at;
+        }
+        if (blankLine) {
+            return;
+        }
+        inList = itemIndent != 0 || (inList && (blanks != 0 || !afterBlank));
+        afterText = !inList && line[blanks] != '#';
+        if (itemIndent != 0) {
+            // After a marker alone on its line the text starts one blank on, however many blanks follow the marker.
+            listIndent = itemIndent < line.size() ? itemIndent : line.find_last_not_of(" \t\r") + 2;
+        } else if (!inList) {
+            listIndent = 0;
+        }
+    }
+
     // Takes the next line. True when it is a fence line, which includes one that does not close the open block.
-    bool Take(const std::string& line) {
+    bool Take(const std::string& rawLine) {
+        const std::string line = ExpandTabs(rawLine);
         const size_t blanks = (std::min)(line.find_first_not_of(' '), line.size());
         const bool blankLine = line.find_first_not_of(" \t\r") == std::string::npos;
         if (length != 0 && blanks < itemIndent && !blankLine) {
+            // The item ends, and its block with it. A closing fence there still belongs to the block.
+            const bool closes = ClosedBy(line);
             length = 0;
+            if (closes) {
+                afterText = false;
+                afterBlank = true;
+                return true;
+            }
         }
         const bool wasAfterText = afterText;
         afterText = false;
         if (length == 0) {
-            itemIndent = 0;
-            for (size_t at = blanks; at < line.size();) {
-                const size_t marker = ListMarkerLength(line, at);
-                if (marker == 0 || (marker > 5 && line.compare(at + marker - 5, 5, "     ") == 0)) {
-                    break; // text that far from its marker is indented code
-                }
-                const auto isDigit = [&line](size_t i) { return line[i] >= '0' && line[i] <= '9'; };
-                if (wasAfterText && at == blanks && isDigit(at) && (line[at] != '1' || isDigit(at + 1))) {
-                    break; // right after text, only a list that starts at 1 is one
-                }
-                at += marker;
-                itemIndent = at;
-            }
-        }
-        if (length == 0 && !blankLine) {
-            inList = itemIndent != 0 || (inList && (blanks != 0 || !afterBlank));
-            afterText = !inList && line[blanks] != '#';
+            TakeListMarkers(line, blanks, blankLine, wasAfterText);
         }
         afterBlank = blankLine;
         size_t lineIndent = 0;
@@ -222,6 +268,9 @@ struct FenceTracker {
         afterText = false;
         if (length == 0) {
             indent = itemIndent + lineIndent;
+            if (itemIndent == 0 && inList && blanks >= listIndent) {
+                itemIndent = listIndent; // below the item's first line, but still in the item
+            }
             fence = c;
             length = len;
         } else if (c == fence && len >= length && bareRun) {
@@ -372,13 +421,12 @@ TrackerIssueComment CommentFromThreadEntry(const nlohmann::json& entry) {
 
 } // namespace
 
-// A CommonMark fence line: <=3 spaces of indent, then a run of >=3 '`' or '~'. A backtick
-// run whose remainder contains a backtick is inline code, not a fence. On a match, reports
-// the indent, fence char, run length, and whether only whitespace follows the run (the
-// precondition for a CLOSING fence).
+// A fence line as the preview reads it (md4c without indented code blocks): any indent, then a run of >=3 '`' or '~'. A
+// backtick run whose remainder contains a backtick is inline code, not a fence. On a match, reports the indent, fence
+// char, run length, and whether only whitespace follows the run (the precondition for a CLOSING fence).
 bool ParseFenceLine(const std::string& line, size_t& outIndent, char& outChar, size_t& outLen, bool& outBareRun) {
     size_t i = 0;
-    while (i < line.size() && i < 3 && line[i] == ' ') {
+    while (i < line.size() && line[i] == ' ') {
         ++i;
     }
     if (i >= line.size() || (line[i] != '`' && line[i] != '~')) {

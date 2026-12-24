@@ -1,3 +1,4 @@
+#include "MarkdownConvert.h"
 #include "Tracker/CommentBlobFormatPure.h"
 #include "Tracker/CommentHtmlPure.h"
 
@@ -166,5 +167,28 @@ TEST_CASE("CommentHtmlToMarkdown stays fast on hostile input (#3168)") {
             CHECK(out.size() <= body.size() * 8);
             CHECK(took.count() < 2.0); // quadratic time over 200 KB takes far longer
         }
+    }
+}
+
+TEST_CASE("A comment never takes the one after it into its code block") {
+    const char* const bodies[] = {
+        "<td><td><td><td>```",  // removed tags leave blanks in front of the fence
+        "<b></b>    ```",       //
+        "    ```",              // the preview has no indented code: any indent opens a block
+        "hi\n\t```",            //
+        "- ```\n```",           // a closing fence outside the item still ends the block
+        "-\t```\n\tx",          // a tab after the marker
+        "-      ```\n       x", // many blanks after it
+        "-      ```\n       x\n       ```\nmore",
+        "-\t```\n    x\n    ```\nmore", // a tab goes to the next multiple of four
+        "- ```\n```\ntext\n2. ```\n   x\n   ```",
+        "- text\n    ```\n    code\n\nplain", // the item ends, and the block that was never closed with it
+        "1. Run:\n    ```\n    code\n\nThen it fails.",
+        "Steps:\n2. ```\n   x\n   ```",
+    };
+    for (const char* body : bodies) {
+        CAPTURE(body);
+        const std::string md = smatchet::tracker::CloseOpenCodeFence(CommentHtmlToMarkdown(body)) + "\n\nnext";
+        CHECK(MarkdownConvert::MarkdownToHtml(md).find("<p>next</p>") != std::string::npos);
     }
 }
