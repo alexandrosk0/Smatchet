@@ -250,15 +250,15 @@ EOF
 ui_test_isolate_home
 bash -c 'echo "port=$SMATCHET_MCP_PORT"'
 EOF
-    SMATCHET_MCP_PORT=42360 SMATCHET_TEST_PORT=45123 run bash "$FIX/drv.sh"
+    SMATCHET_MCP_PORT=39999 SMATCHET_TEST_PORT=45123 run bash "$FIX/drv.sh"
     grep -qx 'port=45123' <<<"$output"
-    local port unset_or_zero
+    local port unset_or_zero # 39999 is outside the random range, so a kept caller port fails here
     for unset_or_zero in "" 0; do
-        SMATCHET_MCP_PORT=42360 SMATCHET_TEST_PORT="$unset_or_zero" run bash "$FIX/drv.sh"
+        SMATCHET_MCP_PORT=39999 SMATCHET_TEST_PORT="$unset_or_zero" run bash "$FIX/drv.sh"
         echo "$output"
         port="$(sed -n 's/^port=//p' <<<"$output")"
-        [ "$port" -ge 40000 ] && [ "$port" -lt 60000 ]
-        [ "$port" -ne 42360 ] || skip "the random port was the default one"
+        [ "$port" -ge 40000 ]
+        [ "$port" -lt 60000 ]
     done
 }
 
