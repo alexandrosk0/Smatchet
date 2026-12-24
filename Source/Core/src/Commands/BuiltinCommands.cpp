@@ -70,7 +70,7 @@ void RegisterBuiltinCommands(CommandRegistry& reg, AppController& app) {
     RegisterAiCommands(reg, app);
     RegisterAutomationCommands(reg, app, app);
     RegisterBugReportCommands(reg, app, app);
-    RegisterUiInteractionCommands(reg, app);
+    RegisterUiInteractionCommands(reg, builtin_detail::LiveConfig{app, g_ui.cfg, g_ui.cfgInitialized, nullptr});
 
     RegisterViewToggleCommands(reg, app);
     RegisterAppViewCommands(reg, app);

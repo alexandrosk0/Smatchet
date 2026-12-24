@@ -18,9 +18,11 @@
 
 #include <nlohmann/json.hpp>
 
+#include <atomic>
 #include <cstddef>
 #include <memory>
 #include <string>
+#include <thread>
 
 using smatchet::cmd::CommandContext;
 using smatchet::cmd::CommandRegistry;
@@ -142,4 +144,40 @@ TEST_CASE("every copy the UI session keeps of a config.set key follows the confi
     sync("log_tracker_http_bodies");
     CHECK(Logger::Instance().GetLogTrackerHttpBodies() == !bodies);
     Logger::Instance().SetLogTrackerHttpBodies(bodies);
+}
+
+TEST_CASE("a zoom before the UI loaded its config changes only the font size in the file (#3091)") {
+    smatchet_tests::TestEnvGuard env;
+    TrackerConfig saved = ConfigManager::Load();
+    saved.Domain = "team.example.net";
+    saved.MaxUserChanges = 77;
+    saved.FontSizePt = 14;
+    ConfigManager::Save(saved);
+    LoadedSessionGuard session;
+    g_ui.cfg = TrackerConfig(); // what the session holds before its first frame
+    g_ui.cfgInitialized = false;
+    AppController app;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterBuiltinCommands(reg, app);
+
+    CommandContext ctx;
+    ctx.Source = CommandSource::Mcp;
+    std::atomic<bool> ok{false};
+    std::atomic<bool> done{false};
+    std::thread caller([&]() {
+        ok = reg.Dispatch("ui.zoom.in", nlohmann::json::object(), ctx).Ok;
+        done = true;
+    });
+    while (!done.load()) { // the frame loop: the command waits for it
+        app.DrainMainThreadOnce();
+        std::this_thread::yield();
+    }
+    caller.join();
+    CHECK(ok.load());
+
+    ConfigManager::InvalidateCache();
+    const TrackerConfig after = ConfigManager::LoadSaved();
+    CHECK(after.FontSizePt == 15);
+    CHECK(after.Domain == "team.example.net");
+    CHECK(after.MaxUserChanges == 77);
 }
