@@ -2825,6 +2825,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/UserInfoWindow.posix.test.cpp
         # Plan Docs: only the blocks in view are drawn (#3261); opening the shown document reads it again (#3263).
         Core/PlanDocViewer.posix.test.cpp
+        # History: "none" only when the tracker answered (#3225).
+        Core/HistoryViewer.posix.test.cpp
     )
     target_include_directories(SmatchetCommandsTests PRIVATE
         "${CMAKE_SOURCE_DIR}/Source/Core/include"

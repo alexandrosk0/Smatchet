@@ -1017,6 +1017,8 @@ const TranslationEntry kEntries[] = {
     {"comments.none", "No comments yet.", u8"Aucun commentaire pour l'instant."},
     {"history.title", "History", u8"Historique"},
     {"history.none", "No history recorded.", u8"Aucun historique enregistré."},
+    {"history.not_loaded", "The history of this issue is not loaded, so it is not known whether anything changed.",
+     u8"L'historique de ce ticket n'est pas chargé : on ne sait pas s'il y a eu des changements."},
     {"comments.fetch_failed", "Failed to load comments.", u8"Impossible de charger les commentaires."},
     {"freshness.refreshing", "Refreshing\xE2\x80\xA6", u8"Actualisation…"},
     {"freshness.cached_offline", "Offline \xE2\x80\x94 showing saved data",
