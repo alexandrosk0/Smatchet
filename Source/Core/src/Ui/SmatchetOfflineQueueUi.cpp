@@ -1290,7 +1290,7 @@ static ConflictModalCtx ParseConflictModalCtx(const std::string& json) {
             struct TextMember {
                 const char* Key;
                 const char* Fallback;
-                std::string ConflictModalCtx::* Member;
+                std::string ConflictModalCtx::*Member;
             };
             static const TextMember kMembers[] = {
                 {"kind", "text", &ConflictModalCtx::Kind},        {"mine", "", &ConflictModalCtx::Mine},
@@ -1568,7 +1568,7 @@ static void HandleConflictRequeueResult(UiDrawSession& d, bool requeued, const c
 }
 
 // Rich-text 3-way merge pane (legacy `kind:"text"`) — unchanged behaviour. Uses the orthogonal
-// `richKind` (adf|html) for reconversion at resolve.
+// `richKind` (adf|html|markdown) for reconversion at resolve.
 static void DrawConflictPaneText(OfflineDrawCtx& octx, const ConflictModalCtx& cc) {
     AppController& app = octx.app;
     UiDrawSession& d = octx.d;

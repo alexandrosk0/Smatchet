@@ -189,6 +189,17 @@ TEST_CASE("Linear update — a failure keeps its HTTP kind so an offline edit ca
         CHECK(err.Kind == TrackerErrorKind::ServerError);
         CHECK(err.IsRetryable());
     }
+    SUBCASE("a key Linear repeats in its error is not shown, logged or audited") {
+        SaveLoopbackLinearConfig(fx);
+        fx.ScriptJson(
+            kGraphQlPath,
+            nlohmann::json{{"errors", {{{"message", "refused: invalid Authorization: lin_api_reflected1234567890"}}}}},
+            "POST");
+        LinearClient client(LoopbackGraphQlUrl(fx), "fixture-key");
+        const TrackerError err = client.UpdateIssueFields("ENG-123", nlohmann::json{{"title", "x"}});
+        CHECK(err.Detail.find("refused") != std::string::npos);
+        CHECK(err.Detail.find("lin_api_reflected") == std::string::npos);
+    }
     SUBCASE("HTTP 401 stays a non-retryable Auth error") {
         SaveLoopbackLinearConfig(fx);
         fx.ScriptStatus(kGraphQlPath, 401, "POST");
@@ -645,6 +656,28 @@ TEST_CASE("Linear FetchFieldCatalog — a long option list is read page by page,
     REQUIRE(bodies.size() == expected);
     for (std::size_t i = 1; i < bodies.size(); ++i) {
         CHECK(nlohmann::json::parse(bodies[i])["variables"]["after"] == "after-id" + std::to_string(i));
+    }
+}
+
+TEST_CASE("Linear FetchFieldCatalog — a server that ignores the page size cannot flood an option list") {
+    JiraCatalogHttpFixture fx;
+    TrackerConfig cfg;
+    cfg.LinearBaseUrl = LoopbackGraphQlUrl(fx);
+    cfg.LinearApiKey = "live-key";
+    cfg.LinearTeamId = "team-uuid";
+    LinearClient client("http://bogus.invalid", "ctor-key");
+    nlohmann::json nodes = nlohmann::json::array();
+    for (int i = 0; i < 300; ++i) {
+        nodes.push_back({{"id", "id" + std::to_string(i)}, {"name", "n"}});
+    }
+    fx.ScriptJson(kGraphQlPath,
+                  nlohmann::json{{"data", {{"team", {{"id", "team-uuid"}, {"labels", {{"nodes", nodes}}}}}}}}, "POST");
+    const auto catalog = client.FetchFieldCatalog(cfg, "ENG");
+    REQUIRE(catalog.has_value());
+    for (const TrackerField& field : catalog.value().Fields) {
+        if (field.Id == "labels") {
+            CHECK(field.AllowedValueOptions.size() == 250);
+        }
     }
 }
 

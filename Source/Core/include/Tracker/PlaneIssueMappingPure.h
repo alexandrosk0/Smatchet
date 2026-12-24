@@ -107,10 +107,14 @@ std::string PlaneProjectIdentifierOfKey(const std::string& key);
 /// one text joined with ", ". The member list and the issue mapping both use it, so the two always match.
 std::string PlanePersonLabel(const std::string& displayName);
 
+/// The `noun` of ResolvePlaneIds for people.
+constexpr const char* kPlaneMemberNoun = "member";
+
 /// The ids behind `values`, each an id, a name from `known`, or several of either joined with commas. Duplicates
 /// are dropped and the order is kept. A value that names nothing in `known`, or several entries, is an error (the
 /// write must not go out without that person); with an empty `known` there is nothing to check against, so values
-/// pass through and Plane decides. `noun` names the kind in the message ("member", "label").
+/// pass through and Plane decides. `noun` names the kind in the message (kPlaneMemberNoun, "label"); a message about
+/// members names nobody, because it is kept in the audit trail.
 Result<std::vector<std::string>> ResolvePlaneIds(const std::vector<std::string>& values,
                                                  const std::vector<UserDisplayLookup>& known, const char* noun);
 

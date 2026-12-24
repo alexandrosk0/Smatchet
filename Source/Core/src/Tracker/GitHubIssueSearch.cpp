@@ -736,6 +736,9 @@ Result<std::vector<TrackerFieldOption>, TrackerError> FetchAssignablePeople(cons
         if (!people.value().is_array()) {
             return PeopleResult::Err(TrackerErrorParse("The assignee list of " + repository + " is not a list."));
         }
+        if (people.value().size() > kPerPage) {
+            break; // the server ignores the page size
+        }
         for (const nlohmann::json& person : people.value()) {
             const auto login = person.is_object() ? person.find("login") : person.end();
             if (login != person.end() && login->is_string() && !login->get_ref<const std::string&>().empty()) {

@@ -462,8 +462,15 @@ TEST_CASE("GitHub assignees — picked from the repository's people, or typed wh
         CHECK(field.AllowedValueOptions[0].Value == "bob");
     }
     SUBCASE("more people than a picker is given: text box") {
+        std::size_t people = 100;
+        std::size_t requests = 2;
+        SUBCASE("in pages") {}
+        SUBCASE("at once, from a server that ignores the page size") {
+            people = 101;
+            requests = 1;
+        }
         nlohmann::json page = nlohmann::json::array();
-        for (int i = 0; i < 100; ++i) {
+        for (std::size_t i = 0; i < people; ++i) {
             page.push_back({{"login", "u" + std::to_string(i)}});
         }
         fx.ScriptJson(path, page);
@@ -471,7 +478,7 @@ TEST_CASE("GitHub assignees — picked from the repository's people, or typed wh
         REQUIRE(catalog.has_value());
         CHECK(AssigneeFieldOf(catalog.value()).AllowedValueOptions.empty());
         CHECK(catalog.value().Warning.empty());
-        CHECK(fx.RequestCount(path) == 2);
+        CHECK(fx.RequestCount(path) == requests);
     }
     SUBCASE("no repository anywhere: nothing is asked") {
         CHECK(client.FetchFieldCatalog(cfg, "").has_value());

@@ -344,6 +344,9 @@ std::string PlanePersonLabel(const std::string& displayName) {
 
 namespace {
 
+// People are not named in an error text: it is kept in the audit trail, which bug reports copy.
+bool NamesPeople(const char* noun) { return std::string(noun) == kPlaneMemberNoun; }
+
 // Resolves one value that names a single entry. Empty `outError` and false = no such entry.
 bool ResolveOnePlaneId(const std::string& value, const std::vector<UserDisplayLookup>& known, const char* noun,
                        std::string& outId, std::string& outError) {
@@ -361,7 +364,9 @@ bool ResolveOnePlaneId(const std::string& value, const std::vector<UserDisplayLo
             continue;
         }
         if (byName != nullptr) {
-            outError = std::string("More than one Plane ") + noun + " is called '" + value + "'. Use the id instead.";
+            outError = NamesPeople(noun) ? std::string("A chosen name belongs to more than one Plane ") + noun
+                                         : std::string("More than one Plane ") + noun + " is called '" + value + "'";
+            outError += ". Use the id instead.";
             return false;
         }
         byName = &entry;
@@ -402,7 +407,8 @@ Result<std::vector<std::string>> ResolvePlaneIds(const std::vector<std::string>&
             } else if (known.empty()) {
                 add(part);
             } else {
-                return IdsResult::Err("'" + part + "' is not a known " + noun +
+                return IdsResult::Err((NamesPeople(noun) ? std::string("A chosen person") : "'" + part + "'") +
+                                      " is not a known " + noun +
                                       " of this Plane project. Check the spelling or refresh the field list.");
             }
         }

@@ -608,8 +608,11 @@ TEST_CASE("ResolvePlaneIds — ids and names in, ids out; nobody is dropped sile
     CHECK(smatchet::plane::ResolvePlaneIds({"x, y"}, {}, "member").value() == std::vector<std::string>{"x", "y"});
     const auto unknown = smatchet::plane::ResolvePlaneIds({"Alice, Zed"}, known, "member");
     REQUIRE_FALSE(unknown.has_value());
-    CHECK(unknown.error().find("Zed") != std::string::npos);
-    CHECK_FALSE(smatchet::plane::ResolvePlaneIds({"Alex"}, known, "member").has_value()); // two people
+    CHECK(unknown.error().find("Zed") == std::string::npos); // kept in the audit trail, so it names nobody
+    const auto shared = smatchet::plane::ResolvePlaneIds({"Alex"}, known, "member"); // two people
+    REQUIRE_FALSE(shared.has_value());
+    CHECK(shared.error().find("Alex") == std::string::npos);
+    CHECK(smatchet::plane::ResolvePlaneIds({"nope"}, known, "label").error().find("nope") != std::string::npos);
     CHECK_FALSE(smatchet::plane::ResolvePlaneIds({"Alice, Alex"}, known, "member").has_value());
 }
 

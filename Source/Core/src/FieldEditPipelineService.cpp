@@ -111,7 +111,8 @@ std::vector<std::string> ShownAssignees(const TrackerField& field, const ITracke
 }
 
 // Two people with one name cannot be told apart in a row, so an edit could swap one for the other. Returns false with
-// the reason in `outError` when `names`, the issue's assignees, hold such a name.
+// the reason in `outError` when `names`, the issue's assignees, hold such a name. The reason names nobody: it is kept
+// in the audit trail, which bug reports copy.
 bool AssigneeNamesAreDistinct(const std::string& issueId, const TrackerField& field,
                               const std::vector<std::string>& names, std::string& outError) {
     for (const std::string& name : names) {
@@ -121,8 +122,8 @@ bool AssigneeNamesAreDistinct(const std::string& issueId, const TrackerField& fi
                 continue;
             }
             if (firstId != nullptr) {
-                outError = "Not saved: " + issueId + " is assigned to '" + name +
-                           "', and more than one person has that name. Change its assignees on the tracker's own page.";
+                outError = "Not saved: an assignee of " + issueId +
+                           " shares a name with someone else. Change its assignees on the tracker's own page.";
                 return false;
             }
             firstId = &option.Id;
@@ -172,8 +173,8 @@ bool AssigneesAllowEdit(const FieldEditCommitRequest& req, ITrackerBackend& back
         now == wanted ||
         (req.HasOriginalValue ? now == base || (contains(now, base) && contains(wanted, now)) : contains(wanted, now));
     if (!allowed) {
-        out.Error = "Not saved: " + req.IssueId + " is now assigned to " + (now.empty() ? "nobody" : current) +
-                    ". Refresh the issue and edit it again.";
+        out.Error = "Not saved: the assignees of " + req.IssueId +
+                    " changed since this row was read. Refresh the issue and edit it again.";
         LOG_WARN("FieldEditPipelineService: assignee edit of issue=%s refused; the assignees changed since it was read",
                  req.IssueId.c_str());
     }

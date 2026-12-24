@@ -210,6 +210,10 @@ Result<PlaneClient::IssueTarget, TrackerError> PlaneClient::ResolveIssueTarget(c
         return TargetResult::Err(
             NotSent(TrackerErrorParse("Plane's answer for " + issueKey + " names no issue id or no project.")));
     }
+    if (JsonFieldToString(item.value(), "sequence_id") != issueKey.substr(issueKey.rfind('-') + 1)) {
+        return TargetResult::Err(
+            NotSent(TrackerErrorParse("Plane answered with another issue than " + issueKey + ".")));
+    }
     std::lock_guard<std::recursive_mutex> lock(planeCacheMutex_);
     keyToId_[issueKey] = target;
     return TargetResult::Ok(std::move(target));
@@ -322,7 +326,7 @@ Result<std::vector<std::string>> PlaneClient::ResolveMemberIds(const TrackerFiel
             return smatchet::plane::UserDisplayLookup{u.AccountId, u.DisplayName};
         });
     }
-    return smatchet::plane::ResolvePlaneIds(values, known, "member");
+    return smatchet::plane::ResolvePlaneIds(values, known, smatchet::plane::kPlaneMemberNoun);
 }
 
 Result<std::vector<std::string>> PlaneClient::ResolveLabelIds(const TrackerField* field,

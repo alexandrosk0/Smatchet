@@ -30,10 +30,10 @@ namespace linear {
 cpr::Header BuildLinearHeaders(const std::string& apiKey);
 
 /// POSTs one GraphQL document and returns the parsed answer. Err keeps the failure's kind: Transport / Auth / … for a
-/// failed request (RequestNotSent when it never left this machine), RateLimited for
-/// Linear's RATELIMITED code (sent with HTTP 400), InvalidRequest with Linear's message for other GraphQL
-/// `errors` on a 200, and Parse for an unreadable 200, whose mutation may have run. Worker threads only. Defined in
-/// LinearClient.cpp.
+/// failed request (RequestNotSent when it never left this machine), RateLimited for Linear's RATELIMITED code (sent
+/// with HTTP 400), ServerError for its internal error, InvalidRequest with Linear's message for other GraphQL `errors`,
+/// and Parse for an unreadable 200. After a ServerError or Parse the mutation may have run. Worker threads only.
+/// Defined in LinearClient.cpp.
 Result<nlohmann::json, TrackerError> PostLinearGraphQl(const std::string& apiUrl, const std::string& apiKey,
                                                        const std::string& document, const nlohmann::json& variables);
 

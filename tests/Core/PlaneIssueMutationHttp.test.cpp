@@ -157,6 +157,12 @@ TEST_CASE("Plane update — PATCH wire shape, visual-key cache, and error taxono
             fx.ScriptJson(kByKeyPath, nlohmann::json{{"id", kOtherIssueUuid}});
             expected = TrackerErrorKind::Parse;
         }
+        SUBCASE("an answer for another issue") {
+            nlohmann::json other = OtherItem();
+            other["sequence_id"] = 8;
+            fx.ScriptJson(kByKeyPath, other);
+            expected = TrackerErrorKind::Parse;
+        }
         SUBCASE("a text that is no key is not looked up") {
             key = "not a key";
             expected = TrackerErrorKind::InvalidRequest;

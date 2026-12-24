@@ -10,6 +10,7 @@
 #include "Tracker/StreamedFetchCollect.h"
 #include "TrackerFieldSchema.h"
 #include "TrackerHttpClient.h"
+#include "TrackerHttpPure.h"
 #include "TrackerHttpUtils.h"
 
 #include <cpr/cpr.h>
@@ -418,7 +419,11 @@ std::string AppendTeamOptions(const nlohmann::json& team, const TeamOptionList& 
     }
     const auto nodes = connection->find("nodes");
     if (nodes != connection->end() && nodes->is_array()) {
+        std::size_t read = 0;
         for (const nlohmann::json& node : *nodes) {
+            if (++read > static_cast<std::size_t>(kOptionsPerPage)) {
+                break; // more than was asked for; the grid copies this list often
+            }
             TrackerFieldOption option;
             option.Id = smatchet::linear::StringOrEmpty(node, "id");
             option.Value = smatchet::linear::StringOrEmpty(node, list.DisplayKey);
@@ -515,6 +520,7 @@ Result<nlohmann::json, TrackerError> PostLinearGraphQl(const std::string& apiUrl
     if (message.empty()) {
         message = ExtractLinearErrorMessage(static_cast<int>(resp.status_code), resp.text);
     }
+    message = RedactHttpBodyForLog(message); // Linear's own text: no reflected key, bounded length
     const TrackerErrorKind kind = LinearResponseErrorKind(parsed);
     if (kind == TrackerErrorKind::RateLimited || kind == TrackerErrorKind::ServerError) {
         return GraphQlResult::Err(MakeTrackerError(kind, std::move(message), static_cast<int>(resp.status_code)));

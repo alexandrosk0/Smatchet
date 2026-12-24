@@ -204,7 +204,7 @@ TEST_CASE("FieldEditPipelineService::CommitOrQueue re-reads a several-people ass
         server.fieldValues["assignee"] = "";
         request.OriginalValue = "";
     }
-    SUBCASE("changed meanwhile: nothing is written and the message names who is assigned") { writes = 0; }
+    SUBCASE("changed meanwhile: nothing is written") { writes = 0; }
     SUBCASE("a row cached with only the first name") {
         request.OriginalValue = "alice";
         request.Values = {"carol"};
@@ -236,8 +236,8 @@ TEST_CASE("FieldEditPipelineService::CommitOrQueue re-reads a several-people ass
     CHECK((o.Kind == FieldEditCommitKind::SavedOnline) == (writes == 1));
     CHECK(rig.fieldDeps.Enqueued.empty());
     if (writes == 0) {
-        const std::string now = server.fieldValues["assignee"].empty() ? "nobody" : "alice, bob";
-        CHECK(o.Error.find(server.id == "ABC-1" ? now : "was not found") != std::string::npos);
+        CHECK(o.Error.find(server.id == "ABC-1" ? "changed since" : "was not found") != std::string::npos);
+        CHECK(o.Error.find("alice") == std::string::npos); // kept in the audit trail, so it names nobody
     }
 }
 
@@ -316,7 +316,8 @@ TEST_CASE("FieldEditPipelineService::CommitOrQueue refuses assignees it cannot t
         rig.fieldDeps.Fake()->SetFetchIssuesForKeysResult(true, {server});
         const FieldEditCommitOutcome o = rig.svc.CommitOrQueue(request);
         CHECK(o.Kind == FieldEditCommitKind::Failed);
-        CHECK(o.Error.find("Alex") != std::string::npos);
+        CHECK(o.Error.find("shares a name") != std::string::npos);
+        CHECK(o.Error.find("Alex") == std::string::npos); // kept in the audit trail, so it names nobody
         CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 0);
     }
     SUBCASE("the same while offline: not queued") {
@@ -324,7 +325,8 @@ TEST_CASE("FieldEditPipelineService::CommitOrQueue refuses assignees it cannot t
         request.OriginalValue = "Alex";
         const FieldEditCommitOutcome o = rig.svc.CommitOrQueue(request);
         CHECK(o.Kind == FieldEditCommitKind::Failed);
-        CHECK(o.Error.find("Alex") != std::string::npos);
+        CHECK(o.Error.find("shares a name") != std::string::npos);
+        CHECK(o.Error.find("Alex") == std::string::npos); // kept in the audit trail, so it names nobody
         CHECK(rig.fieldDeps.Enqueued.empty());
     }
     SUBCASE("one person listed twice is still one person") {

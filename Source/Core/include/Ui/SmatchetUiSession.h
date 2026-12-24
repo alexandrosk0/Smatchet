@@ -140,7 +140,8 @@ struct PendingFieldEdit {
     std::string OriginalValue;
     /// True when OriginalValue is a CAPTURED scalar base (even if blank), distinguishing a genuinely
     /// empty captured base from "no base captured" so replay still conflict-checks it. Set at the
-    /// QueueEdit choke point for scalar edits; stays false for rich edits. See ADR-0016.
+    /// QueueEdit choke point for scalar edits, and by a long-text save when the tracker had no rich value; stays
+    /// false for an edit with a rich base. See ADR-0016.
     bool HasOriginalValue = false;
     /// The pane the edit was made in, latched when its pane enqueues it (#2260): the edit is sent to,
     /// queued for and applied in that pane even if focus moves first. Empty = the focused pane at dispatch.
