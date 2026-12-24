@@ -14,6 +14,23 @@
 
 namespace SmatchetGridPaneWindows {
 
+PersistentPanesFile BuildPersistedPanes(const std::vector<GridPane>& panes, const std::string& focusedPaneId,
+                                        bool panesFromUnreadableFile, bool viewsFromUnreadableFile) {
+    PersistentPanesFile disk;
+    disk.FromUnreadableFile = panesFromUnreadableFile || viewsFromUnreadableFile;
+    disk.FocusedPaneId = focusedPaneId;
+    disk.Panes.reserve(panes.size());
+    for (const auto& pane : panes) {
+        GridPaneDescriptor desc;
+        desc.Id = pane.id;
+        desc.Title = pane.title;
+        desc.BackendKey = pane.backendKey;
+        desc.ViewId = pane.viewId;
+        disk.Panes.push_back(std::move(desc));
+    }
+    return disk;
+}
+
 std::string GenerateUniquePaneId(const std::vector<GridPane>& panes) {
     for (int n = 2;; ++n) {
         const std::string candidate = "pane-" + std::to_string(n);

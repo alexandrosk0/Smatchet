@@ -91,7 +91,8 @@ TEST_CASE("ConfigManager panes: fresh install default-bootstraps ONE pane from c
     cfg.TrackerType = "Jira";
     cfg.JqlQuery = "";
 
-    const PersistentPanesFile disk = ConfigManager::LoadPanesOrBootstrap(cfg);
+    bool bootstrapped = false;
+    const PersistentPanesFile disk = ConfigManager::LoadPanesOrBootstrap(cfg, &bootstrapped);
     REQUIRE(disk.Panes.size() == 1);
     CHECK(disk.Panes[0].Id == "main");
     CHECK(disk.Panes[0].BackendKey == "Jira");
@@ -99,11 +100,15 @@ TEST_CASE("ConfigManager panes: fresh install default-bootstraps ONE pane from c
     CHECK(disk.Panes[0].ViewId == "default_view");
     CHECK(disk.Panes[0].Title == "Default View");
     CHECK(disk.FocusedPaneId == "main");
-    // Bootstrap persists — the file now exists on disk.
-    CHECK(FileExistsAt(ConfigManager::GetPanesPath()));
+    // The load runs on the UI thread, so it writes nothing: the caller queues the save.
+    CHECK(bootstrapped);
+    CHECK_FALSE(FileExistsAt(ConfigManager::GetPanesPath()));
+    CHECK_FALSE(FileExistsAt(ConfigManager::GetViewsPath()));
+    REQUIRE(ConfigManager::SavePanesToDisk(disk));
 
     // Idempotence: a second call re-reads the SAME pane (no second bootstrap).
-    const PersistentPanesFile again = ConfigManager::LoadPanesOrBootstrap(cfg);
+    const PersistentPanesFile again = ConfigManager::LoadPanesOrBootstrap(cfg, &bootstrapped);
+    CHECK_FALSE(bootstrapped);
     REQUIRE(again.Panes.size() == 1);
     CHECK(again.Panes[0].Id == "main");
     CHECK(again.FocusedPaneId == "main");

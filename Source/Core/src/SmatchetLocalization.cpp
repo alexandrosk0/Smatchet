@@ -756,6 +756,18 @@ const TranslationEntry kEntries[] = {
      "settings files are not locked.",
      u8"Certains paramètres n'ont pas pu être enregistrés sur le disque (voir le journal). Si le problème "
      u8"persiste, vérifiez l'espace disque libre et que les fichiers de paramètres ne sont pas verrouillés."},
+    {"layout.unreadable",
+     "The file with your saved views or panes (%s) could not be opened, so defaults are in use. To "
+     "protect it, changes to it are not saved in this session. Make sure no other program holds the "
+     "file and that you have access to it, then restart Smatchet.",
+     u8"Le fichier de vos vues ou volets enregistrés (%s) n'a pas pu être ouvert ; les valeurs par défaut sont "
+     u8"utilisées. Pour le protéger, ses modifications ne sont pas enregistrées pendant cette session. Vérifiez "
+     u8"qu'aucun autre programme n'utilise le fichier et que vous y avez accès, puis redémarrez Smatchet."},
+    {"layout.damaged",
+     "The file with your saved views or panes (%s) is damaged, so defaults are in use. Before it is "
+     "replaced, a copy is kept next to it with \"corrupt\" in its name.",
+     u8"Le fichier de vos vues ou volets enregistrés (%s) est endommagé ; les valeurs par défaut sont utilisées. "
+     u8"Avant son remplacement, une copie est conservée à côté, avec « corrupt » dans son nom."},
     {"updates.check_failed",
      "Update check failed — check your network connection and try again. You can also download releases from the "
      "GitHub page.",
@@ -1957,6 +1969,8 @@ const TranslationEntry kEntries[] = {
     {"toolbar.editor.scope_global", "Global", u8"Globale"},
     {"toolbar.editor.scope_tracker", "Current tracker: %s", u8"Suivi actuel : %s"},
     {"toolbar.editor.scope_tracker_none", "Current tracker: (none)", u8"Suivi actuel : (aucun)"},
+    {"toolbar.editor.scope_tracker_unreadable", "Current tracker: %s (saved buttons could not be read)",
+     u8"Suivi actuel : %s (les boutons enregistrés n'ont pas pu être lus)"},
     {"toolbar.editor.scope_tracker_hint", "Appended for %s, shown after the global toolbar.",
      u8"Ajouté pour %s, affiché après la barre d'outils globale."},
     {"toolbar.editor.scope_global_hint", "Global toolbar, shown for every tracker.",
