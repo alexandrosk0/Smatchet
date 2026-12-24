@@ -489,8 +489,8 @@ void AppController::RefreshLocalDataCheckedImpl_(GridLiveContext& ctx, const std
         // The namespace is shared by every pane (ADR-0018 decision 4), so a pane reads only the ids its own sync
         // recorded (and `admitId`, the row its caller just saved); only the ABSENCE of a recorded set is a cold
         // start where the whole namespace is the best seed (what the bootstrap refresh relies on). A recorded but
-        // EMPTY set is the retirement tombstone of a pane the user came back to (issue #2063): it renders empty
-        // until its own sync lands.
+        // EMPTY set is the retirement tombstone of a pane the user came back to (issue #2063): it shows what it held
+        // when it was retired (#2980) until its own sync lands, never another pane's rows.
         PaneRosterReadResult read = ReadPaneRosterFromCache_(*cache, cacheKey, ctx.PaneId, admitId);
         std::vector<CachedTicket> latestTickets = std::move(read.Rows);
         const bool hasOwned = read.HadOwnedSet;
@@ -713,7 +713,7 @@ AppController::PaneRosterReadResult AppController::ReadPaneRosterFromCache_(Loca
                                                                             const std::string& admitId) const {
     PaneRosterReadResult result;
     std::vector<std::string> owned;
-    result.HadOwnedSet = TryGetPaneOwnedTicketIds(cacheKey, paneId, owned);
+    result.HadOwnedSet = paneOwnedTicketIds_.TryGetForDisplay(cacheKey, paneId, owned);
     const smatchet::PaneRosterRead mode =
         smatchet::DecidePaneRosterRead(result.HadOwnedSet, owned.empty(), !admitId.empty());
     LOG_TRACE("cache.rows: roster read of pane '%s' key '%s': mode=%s owned=%zu admit=%d", paneId.c_str(),

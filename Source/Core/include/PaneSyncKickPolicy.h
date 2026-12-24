@@ -36,7 +36,8 @@ inline bool PaneCatalogKickMustPark(const std::string& installedKey, const std::
 /// True when a sync kick's cache seed (rows saved for `seedKey`) may be published into the pane: the pane's installed
 /// backend serves that site (`installedKey`). After a Jira site switch the kick's sync may only be queued behind the
 /// previous site's running session, leaving the old backend installed; publishing the new site's rows then would show
-/// them under the old site's backend. The new site's own sync fetch fills the grid once it starts. An empty key (not
+/// them under the old site's backend. The new site's saved rows are
+/// read when its own sync installs its backend (AppController::seedRosterAfterBackendSwap_). An empty key (not
 /// stamped yet) publishes as before.
 inline bool PaneSeedMatchesInstalledSite(const std::string& installedKey, const std::string& seedKey) {
     return !PaneCatalogKickMustPark(installedKey, seedKey);

@@ -175,6 +175,39 @@ TEST_CASE("CollectRetainedByOtherPanes unions siblings only, scoped to one cache
     CHECK_FALSE(Contains(retained, "OTHER-NS")); // stale-deletion is scoped by backend key
 }
 
+TEST_CASE("TryGetForDisplay gives a retired pane its last ids until its next sync answers (#2980)") {
+    smatchet::PaneOwnedTicketIdStore store;
+    std::vector<std::string> ids;
+    CHECK_FALSE(store.TryGetForDisplay("jira", "pane-1", ids)); // never recorded: a cold start
+    store.Set("jira", "pane-1", {"A-1", "A-2"});
+    store.Forget("pane-1");
+    REQUIRE(store.TryGetForDisplay("jira", "pane-1", ids));
+    CHECK(Sorted(ids) == std::vector<std::string>({"A-1", "A-2"}));
+    CHECK(store.CollectRetainedByOtherPanes("jira", "pane-2").empty()); // a retired pane pins nothing (#2049)
+
+    SUBCASE("a row added before the sync joins them, and a dropped one leaves them") {
+        REQUIRE(store.Add("jira", "pane-1", "A-3"));
+        store.Drop("jira", "pane-1", {"A-1"});
+        REQUIRE(store.TryGetForDisplay("jira", "pane-1", ids));
+        CHECK(Sorted(ids) == std::vector<std::string>({"A-2", "A-3"}));
+        store.Forget("pane-1"); // hidden again before it synced
+        REQUIRE(store.TryGetForDisplay("jira", "pane-1", ids));
+        CHECK(Sorted(ids) == std::vector<std::string>({"A-2", "A-3"}));
+    }
+    SUBCASE("a sync that answers with nothing leaves nothing") {
+        store.Set("jira", "pane-1", {});
+        REQUIRE(store.TryGetForDisplay("jira", "pane-1", ids));
+        CHECK(ids.empty());
+    }
+    SUBCASE("a new pane on the recycled id starts cold") {
+        store.Erase("pane-1");
+        CHECK_FALSE(store.TryGetForDisplay("jira", "pane-1", ids));
+        store.Set("jira", "pane-1", {"N-1"});
+        REQUIRE(store.TryGetForDisplay("jira", "pane-1", ids));
+        CHECK(ids == std::vector<std::string>({"N-1"}));
+    }
+}
+
 TEST_CASE("Erase removes the tombstone so a RECYCLED pane id starts cold (issue #2075 follow-up)") {
     // GenerateUniquePaneId hands back the lowest unused id, so closing pane-2 and clicking "+"
     // mints "pane-2" again. Retirement leaves a tombstone by design (#2063); without an erase on

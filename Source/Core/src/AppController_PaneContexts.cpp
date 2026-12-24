@@ -454,7 +454,7 @@ void AppController::EnsurePaneLiveSyncStarted(const std::string& paneId, const T
         // the grid, or a revived pane renders its siblings' tickets until its own sync lands —
         // which is the leak #2063 reports. Three cases, and the distinction matters:
         //   * recorded, non-empty  -> seed exactly those ids (the pane's last-synced rows).
-        //   * recorded, EMPTY      -> a retirement tombstone: seed nothing, render empty.
+        //   * recorded, EMPTY      -> a retired pane: seed what it held then (#2980), else nothing.
         //   * NOT recorded         -> never synced: the namespace read IS the best cold-start
         //                             seed available, which is the documented bootstrap fallback.
         // Fixing only the refresh path (AppController_CatalogAndFieldEdit.cpp) left this one
@@ -565,8 +565,8 @@ void AppController::applyPaneSyncKickOnMainThread_(const std::string& paneId, Tr
     // guard never wipes these rows before a real refresh confirms. Only seed an empty
     // ActiveTickets (a fresh / re-shown husk) so we never clobber rows already applied.
     // The seed is the kick's site's saved rows: publish it only when that site's backend is installed. A sync queued
-    // behind the previous site's running session (a Jira site switch) leaves the old backend in place; that sync's
-    // fetch fills the grid with the new site's rows once it starts.
+    // behind the previous site's running session (a Jira site switch) leaves the old backend in place; that sync reads
+    // the new site's saved rows itself once it installs the backend (seedRosterAfterBackendSwap_).
     if (!seedTickets.empty()) {
         std::map<std::string, std::unique_ptr<GridLiveContext>>::iterator seedIt = gridContexts_.find(paneId);
         if (seedIt != gridContexts_.end() &&

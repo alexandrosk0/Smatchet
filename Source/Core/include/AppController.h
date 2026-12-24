@@ -1686,8 +1686,8 @@ class AppController : public IAppThreading,
     void SetPaneOwnedTicketIds(const std::string& backendKey, const std::string& paneId,
                                const std::vector<std::string>& ids);
     /// False = this pane has NEVER recorded a set (true cold start → the caller may fall back to
-    /// the whole namespace). True with an empty `outIds` = a retired-and-revived pane, which must
-    /// render empty until its own sync lands (issue #2063).
+    /// the whole namespace). True with an empty `outIds` = a retired-and-revived pane, which must not
+    /// fall back to it (issue #2063).
     bool TryGetPaneOwnedTicketIds(const std::string& backendKey, const std::string& paneId,
                                   std::vector<std::string>& outIds) const;
     /// Atomic single-id append (issue #2050) — re-reads the entry under the store's lock, so a
@@ -1818,9 +1818,9 @@ class AppController : public IAppThreading,
         bool HadOwnedSet = false;
     };
     /// Worker: the rows pane `paneId` shows from `cache` under `cacheKey`. A recorded owned-id set (looked up once)
-    /// reads exactly those ids, plus `admitId` (empty = none), sorted by id; a recorded EMPTY set with no `admitId`
-    /// reads nothing (a retired pane renders empty, issue #2063); no recorded set (a cold start) reads the whole
-    /// namespace, the best seed available. Throws what the cache throws.
+    /// reads exactly those ids, plus `admitId` (empty = none), sorted by id; for a pane that was retired these include
+    /// the ids it held then (#2980); an EMPTY set with no `admitId` reads nothing (issue #2063); no recorded set (a
+    /// cold start) reads the whole namespace, the best seed available. Throws what the cache throws.
     PaneRosterReadResult ReadPaneRosterFromCache_(LocalCacheManager& cache, const std::string& cacheKey,
                                                   const std::string& paneId, const std::string& admitId) const;
     /// Worker (`ticketSaves_`), after `ticket` was written under `capturedKey`: puts the saved row into ctx's roster

@@ -13,7 +13,8 @@
 //                seed, so the caller falls back to an unfiltered read (the bootstrap refresh).
 //   * present  — the pane's last sync recorded exactly these ids; filter the read to them. An
 //                EMPTY present entry is a tombstone (the pane was retired and revived) and means
-//                "render nothing yet", NOT "fall back to the sibling union".
+//                "nothing of its own is recorded", NOT "fall back to the sibling union". What the pane held
+//                before is still readable for its next showing (TryGetForDisplay).
 // The store's own mutex is the INNERMOST lock in AppController's hierarchy — no other lock may be
 // taken while it is held, which is why every method here is self-contained.
 
@@ -46,7 +47,9 @@ class PaneOwnedTicketIdStore {
             return; // context not registered in gridContexts_ yet — nothing to key on
         }
         std::lock_guard<std::mutex> lock(mutex_);
-        std::vector<std::string>& entry = entries_[MakeKey(backendKey, paneId)];
+        const std::string key = MakeKey(backendKey, paneId);
+        lastShown_.erase(key); // the pane's own answer replaces what it showed before it was retired
+        std::vector<std::string>& entry = entries_[key];
         if (ids.empty() && emptiedFrom != nullptr && !entry.empty()) {
             emptiedFrom->swap(entry);
             entry.clear();
@@ -68,6 +71,29 @@ class PaneOwnedTicketIdStore {
             return false;
         }
         outIds = it->second;
+        return true;
+    }
+
+    /// TryGet for reading the pane's rows from the cache: the ids it held when it was retired are included until its
+    /// next sync answers, so a pane shown again has its rows at once, offline too (#2980). They pin nothing: a row
+    /// another pane's cleanup deleted meanwhile is simply not found.
+    bool TryGetForDisplay(const std::string& backendKey, const std::string& paneId,
+                          std::vector<std::string>& outIds) const {
+        outIds.clear();
+        if (paneId.empty()) {
+            return false;
+        }
+        const std::string key = MakeKey(backendKey, paneId);
+        std::lock_guard<std::mutex> lock(mutex_);
+        const std::map<std::string, std::vector<std::string>>::const_iterator it = entries_.find(key);
+        if (it == entries_.end()) {
+            return false;
+        }
+        outIds = it->second;
+        const std::map<std::string, std::vector<std::string>>::const_iterator last = lastShown_.find(key);
+        if (last != lastShown_.end()) {
+            outIds.insert(outIds.end(), last->second.begin(), last->second.end());
+        }
         return true;
     }
 
@@ -102,16 +128,23 @@ class PaneOwnedTicketIdStore {
             return false;
         }
         const std::set<std::string> drop(ids.begin(), ids.end());
+        const auto subtract = [&drop](std::vector<std::string>& from) {
+            from.erase(std::remove_if(from.begin(), from.end(),
+                                      [&drop](const std::string& id) { return drop.find(id) != drop.end(); }),
+                       from.end());
+        };
+        const std::string key = MakeKey(backendKey, paneId);
         std::lock_guard<std::mutex> lock(mutex_);
-        std::map<std::string, std::vector<std::string>>::iterator it = entries_.find(MakeKey(backendKey, paneId));
+        const std::map<std::string, std::vector<std::string>>::iterator last = lastShown_.find(key);
+        if (last != lastShown_.end()) {
+            subtract(last->second);
+        }
+        std::map<std::string, std::vector<std::string>>::iterator it = entries_.find(key);
         if (it == entries_.end() || it->second.empty()) {
             return false;
         }
-        std::vector<std::string>& owned = it->second;
-        owned.erase(std::remove_if(owned.begin(), owned.end(),
-                                   [&drop](const std::string& id) { return drop.find(id) != drop.end(); }),
-                    owned.end());
-        return owned.empty();
+        subtract(it->second);
+        return it->second.empty();
     }
 
     /// Retirement: the pane keeps nothing pinned, but is NOT forgotten. Keyed by pane id ACROSS
@@ -119,7 +152,7 @@ class PaneOwnedTicketIdStore {
     /// key that was live when its sync published, and erasing only the key that happens to be live
     /// at retirement leaves an orphan that pins tickets_v2 rows against every sibling's stale
     /// sweep forever. Each match is emptied rather than erased so the entry stays a tombstone
-    /// (issue #2063) — a revived pane must render empty until its own sync lands, not inherit the
+    /// (issue #2063) — a revived pane shows only what it held itself (TryGetForDisplay), and does not inherit the
     /// namespace-wide cold-start fallback and re-leak every sibling pane's rows into its grid.
     /// Every non-empty set it empties is moved into `*emptiedFrom` (when given), keyed by backend key.
     void Forget(const std::string& paneId, std::map<std::string, std::vector<std::string>>* emptiedFrom = nullptr) {
@@ -130,6 +163,11 @@ class PaneOwnedTicketIdStore {
         for (std::map<std::string, std::vector<std::string>>::iterator it = entries_.begin(); it != entries_.end();
              ++it) {
             if (KeyBelongsToPane(it->first, paneId)) {
+                if (!it->second.empty()) {
+                    // Added to, not replaced: a pane retired again before it synced still has its earlier rows.
+                    std::vector<std::string>& last = lastShown_[it->first];
+                    last.insert(last.end(), it->second.begin(), it->second.end());
+                }
                 if (emptiedFrom != nullptr && !it->second.empty()) {
                     (*emptiedFrom)[BackendKeyOf(it->first, paneId)].swap(it->second);
                 }
@@ -139,7 +177,7 @@ class PaneOwnedTicketIdStore {
     }
 
     /// Erase every trace of `paneId`, tombstone included. This is NOT the retirement path — that
-    /// is `Forget`, which deliberately leaves a tombstone so a revived pane renders empty instead
+    /// is `Forget`, which deliberately leaves a tombstone so a revived pane shows its own rows instead
     /// of inheriting the namespace-wide cold-start seed.
     /// This is the pane-CREATION path, and it exists because pane ids are RECYCLED:
     /// `GenerateUniquePaneId` walks `pane-2, pane-3, …` and hands back the lowest unused id, so
@@ -156,6 +194,7 @@ class PaneOwnedTicketIdStore {
         std::lock_guard<std::mutex> lock(mutex_);
         for (std::map<std::string, std::vector<std::string>>::iterator it = entries_.begin(); it != entries_.end();) {
             if (KeyBelongsToPane(it->first, paneId)) {
+                lastShown_.erase(it->first);
                 entries_.erase(it++);
             } else {
                 ++it;
@@ -237,6 +276,8 @@ class PaneOwnedTicketIdStore {
     /// lock while holding it.
     mutable std::mutex mutex_;
     std::map<std::string, std::vector<std::string>> entries_;
+    /// What a retired pane held, for its next showing only (TryGetForDisplay). Never retained, never saved.
+    std::map<std::string, std::vector<std::string>> lastShown_;
 };
 
 } // namespace smatchet

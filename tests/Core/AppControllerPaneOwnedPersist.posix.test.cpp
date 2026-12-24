@@ -1105,6 +1105,7 @@ TEST_CASE("pane-owned persistence: a cache published while the state still reads
 
 TEST_CASE("Jira site switch: a kick whose sync waits behind the old site's session does not publish its seed") {
     smatchet_tests::OfflineQueueTestEnvGuard env;
+    smatchet_tests::ScopedFakeNetworkReset network;
     TempDb db;
     TrackerConfig siteA = ConfigManager::Load();
     siteA.TrackerType = "Jira";
@@ -1121,7 +1122,7 @@ TEST_CASE("Jira site switch: a kick whose sync waits behind the old site's sessi
     SeedSavedSet(db.Path, keyB, "pane-9", {"B-1"});
     AppController app;
     REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
-    app.SetBackendFactory(std::make_unique<smatchet_tests::FakeTrackerBackendFactory>());
+    app.SetBackendFactory(std::unique_ptr<ITrackerBackendFactory>(new OfflineAwareBackendFactory()));
     GridLiveContext* pane = app.EnsurePaneContextLive("pane-9", "Jira");
     REQUIRE(pane != nullptr);
     int applies = 0;
@@ -1152,6 +1153,13 @@ TEST_CASE("Jira site switch: a kick whose sync waits behind the old site's sessi
     const bool siteBRowShown =
         rows && std::any_of(rows->begin(), rows->end(), [](const CachedTicket& t) { return t.id == "B-1"; });
     CHECK_FALSE(siteBRowShown); // never site B's rows under site A's backend
+
+    // #2899: once A's session ends, B's queued sync starts and the pane shows B's saved rows, offline too.
+    smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
+    CHECK(PumpUntil(app, [&]() {
+        app.TickAllContexts();
+        return pane->CacheBackendKeyCopy() == keyB && PaneRowIds(app, "pane-9") == Ids({"B-1"});
+    }));
 }
 
 TEST_CASE("Jira site switch (#3311): offline, the focused pane shows the new site's saved rows") {
@@ -1203,6 +1211,32 @@ TEST_CASE("Jira site switch (#3311): offline, the focused pane shows the new sit
     CHECK(pumpUntilRows({"A-1"}));
 }
 
+TEST_CASE("pane-owned ids: offline, a pane hidden past the grace window shows its rows when it returns (#2980)") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    smatchet_tests::ScopedFakeNetworkReset network;
+    TempDb db;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Jira";
+    cfg.Domain = "hide-show.example.atlassian.net";
+    const std::string key = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    {
+        LocalCacheManager seed(db.Path);
+        seed.SaveTickets(key, {Row("A-1"), Row("A-2"), Row("B-1")}); // B-1 belongs to another pane
+    }
+    AppController app;
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    app.SetBackendFactory(std::unique_ptr<ITrackerBackendFactory>(new OfflineAwareBackendFactory()));
+    smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
+    app.RestorePaneOwnedIdsForTest();
+    app.SetPaneOwnedTicketIdsForTest(key, "pane-9", {"A-1", "A-2"});
+    app.ForgetPaneOwnedTicketIdsForTest("pane-9"); // what the retirement of a hidden pane does
+
+    REQUIRE(app.EnsurePaneContextLive("pane-9", "Jira", cfg) != nullptr);
+    app.EnsurePaneLiveSyncStarted("pane-9", cfg, std::string());
+    CHECK(PumpUntil(app, [&]() { return PaneRowIds(app, "pane-9") == Ids({"A-1", "A-2"}); }));
+}
+
+// The worker saves a batch before the pane shows it, so nothing yet tells another pane's cleanup to keep those rows.
 /// Remembers the view columns the last read by key asked for.
 class FieldRecordingClient : public smatchet_tests::FakeTrackerClient {
   public:
