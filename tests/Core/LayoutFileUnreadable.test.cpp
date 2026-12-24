@@ -318,7 +318,8 @@ TEST_CASE("a damaged layout file is reported once and copied before it is replac
     (void)ConfigManager::LoadViewsOrBootstrap(JiraConfig());
     const std::vector<std::string> copies = DamagedCopies(env);
     REQUIRE(copies.size() == 1u);
-    CHECK(copies[0].find(path) == 0u);
+    // As paths, not text: on Windows the two spell their separators differently.
+    CHECK(fs::path(copies[0]).generic_string().find(fs::path(path).generic_string()) == 0u);
     CHECK(ReadBytes(copies[0], 4096) == damaged);
     CHECK_FALSE(ConfigManager::LoadPersistentViewsFromDisk().Backends.empty());
     CHECK_FALSE(ConfigManager::LoadPanesFromDisk().Panes.empty());
