@@ -10,6 +10,7 @@
 #include "SmatchetToast.h"
 #include "StringUtil.h"
 #include "SmatchetUiSession.h"
+#include "TicketFieldEditor.h"
 #include "TicketGridSortPure.h" // IsTrackerDateOrDateTimeField
 #include "TrackerHttpUtils.h"
 #include "Ui/BulkFieldEditPure.h"
@@ -396,6 +397,9 @@ void ApplyCommitResultOnUiThread(AppController& app, UiDrawSession& d, const Pen
     smatchet::grid::bulk::BulkRowState bulkState = smatchet::grid::bulk::BulkRowState::Failed;
     std::string bulkMessage;
 
+    if (result.CommitKind != FieldEditCommitResult::Kind::Failed) {
+        EraseSavedLongTextDraft(edit);
+    }
     if (result.CommitKind == FieldEditCommitResult::Kind::QueuedOffline) {
         // The worker already persisted the edit to the offline queue (CommitOrQueue); only the
         // optimistic local apply is left.
@@ -472,6 +476,7 @@ void ApplyCommitResultOnUiThread(AppController& app, UiDrawSession& d, const Pen
         feedback.FramesRemaining = 0;
         // The value the user typed, so reopening the cell puts it back in the editor with the message (#31).
         feedback.RejectedValue = bulkRow || edit.Values.empty() ? std::string() : edit.Values.front();
+        KeepUnsavedLongTextEdit(edit); // the long-text editor reads the draft instead
         d.cellFeedbackByKey[editKey] = feedback;
         SettleUndoChange(app, d, edit, false);
     }
@@ -624,6 +629,7 @@ void EnqueueGridFieldEdits(UiDrawSession& d, const std::vector<PendingFieldEdit>
         } else if (!pendingEdits.empty()) {
             d.gridEditSuccess.clear();
             d.gridEditError = "Edit skipped: Tracker is in read-only mode.";
+            std::for_each(pendingEdits.begin(), pendingEdits.end(), KeepUnsavedLongTextEdit);
         }
 
         // Pillar 6: only the user's own Read-only preference discards not-yet-sent edits. A tracker
@@ -634,6 +640,7 @@ void EnqueueGridFieldEdits(UiDrawSession& d, const std::vector<PendingFieldEdit>
             d.queuedFieldEdits.clear();
             for (const PendingFieldEdit& edit : discarded) {
                 DropUndoChange(d, edit);
+                KeepUnsavedLongTextEdit(edit);
                 if (edit.BulkJobId != 0) {
                     FoldBulkRowResult(d, edit.BulkJobId, edit.IssueId, smatchet::grid::bulk::BulkRowState::Failed,
                                       SmatchetLocalization::T("grid.bulk.fail_read_only", "read-only mode"));
@@ -772,6 +779,7 @@ void PumpGridFieldEdits(AppController& app, UiDrawSession& d, bool readOnlyMode)
             d.inFlightCommitStarted.reset(); // reported as not saved below: a quit must not queue it after all
             DropUndoChange(d, edit);
             d.gridEditSuccess.clear();
+            KeepUnsavedLongTextEdit(edit);
             d.gridEditError = "Could not start saving this edit; it was not saved. Edit the cell again to retry.";
             CellWriteFeedback failed;
             failed.State = CellWriteState::Error;

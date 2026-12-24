@@ -33,6 +33,7 @@
 #include "Commands/CommandRegistry.h"
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "Config/ConfigManager.h"
+#include "DraftStore.h"
 #include "FakeNetworkSwitch.h"
 #include "FakeTrackerClient.h"
 #include "FieldEditPipelineService.h" // UnsentFieldEdits (cleared after the shutdown hand-off case)
@@ -1214,6 +1215,57 @@ static void RegisterUndoToastButtonWaits(ImGuiTestEngine* engine) {
     };
 }
 
+// BulkFieldEdit/LongTextSave_DraftGoesOnceTheSaveIsThrough (#3003): the text of a description save stays in the draft
+// store until the pipeline has the result, and goes when the edit is saved or in the offline queue.
+static void RegisterLongTextSaveDraft(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "LongTextSave_DraftGoesOnceTheSaveIsThrough");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        smatchet_tests::ScopedFakeNetworkReset reset;
+        BucketE::UiTestWriteScope writeScope;
+        const auto idle = [] { return !g_ui.hasInFlightEdit && g_ui.queuedFieldEdits.empty(); };
+        BULK_REQUIRE(StepUntil(ctx, 600, idle));
+        const std::shared_ptr<const TrackerField> summary = env.App->FindFieldSnapshotById("summary");
+        BULK_REQUIRE(summary != nullptr);
+        PendingFieldEdit edit;
+        edit.IssueId = *IdsAtRows(EditableRows(1)).begin();
+        edit.Field = *summary;
+        edit.Target = env.App->LatchPendingActionTargetForPane(Pane().id);
+        edit.LongTextDraftScope = "test-site|" + edit.IssueId + "|summary";
+        edit.LongTextDraftBase = "before";
+        smatchet::drafts::DraftEntry stored;
+        const auto save = [&](const char* text) {
+            edit.Values = {text};
+            IM_CHECK_NO_RET(smatchet::drafts::Put("longtext", edit.LongTextDraftScope, text, "before"));
+            EnqueueGridFieldEdits(g_ui, {edit}, false);
+            IM_CHECK_NO_RET(smatchet::drafts::Get("longtext", edit.LongTextDraftScope, stored));
+            IM_CHECK_NO_RET(StepUntil(ctx, 600, idle));
+            IM_CHECK_NO_RET(!smatchet::drafts::Get("longtext", edit.LongTextDraftScope, stored));
+        };
+        const std::size_t callsBefore = env.Fake->UpdateIssueFieldsCallCount();
+        save("saved online");
+        IM_CHECK_NO_RET(env.Fake->UpdateIssueFieldsCallCount() == callsBefore + 1);
+
+        smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
+        IM_CHECK_NO_RET(WaitForConnectivity(ctx, *env.App, TrackerConnectivityState::TransportDown));
+        save("queued offline");
+        std::vector<std::int64_t> queued; // never leak the row into a retry or a later test
+        for (const PendingFieldEditRecord& rec : env.App->GetPendingFieldEdits()) {
+            if (rec.IssueKey == edit.IssueId && rec.FieldId == "summary") {
+                queued.push_back(rec.Id);
+            }
+        }
+        IM_CHECK_NO_RET(queued.size() == 1);
+        env.App->DeletePendingFieldEdits(queued);
+        IM_CHECK_NO_RET(env.Fake->UpdateIssueFieldsCallCount() == callsBefore + 1);
+        smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::Up);
+        IM_CHECK_NO_RET(WaitForConnectivity(ctx, *env.App, TrackerConnectivityState::AuthenticatedReachable));
+    };
+}
+
 // BulkFieldEdit/Labels_ModeToggleGatesApply: the Replace / Add / Remove radios set the request's mode, and Apply stays
 // disabled until something is ticked (or, in Replace mode, <clear all> is chosen).
 static void RegisterLabelsModeToggle(ImGuiTestEngine* engine) {
@@ -2242,6 +2294,7 @@ extern "C" void SmatchetRegisterBulkFieldEditTests(ImGuiTestEngine* engine) {
     RegisterLabelsSecondAdd(engine);
     RegisterUndoRowsThatLeft(engine);
     RegisterUndoToastButtonWaits(engine);
+    RegisterLongTextSaveDraft(engine);
     RegisterLabelsRemoveMode(engine);
     RegisterLabelsEnterKeepsModal(engine);
     RegisterLabelsEnterNothingTicked(engine);

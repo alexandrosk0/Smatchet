@@ -72,12 +72,7 @@ struct ActiveLongTextEditorState {
     /// Pretty-printed original rich payload (ADF JSON re-indented, or raw HTML) for the read-only
     /// source pane. Computed once at Open; empty when there is nothing worth showing.
     std::string OriginalRichPretty;
-    /// Cached save-fidelity assessment for the current buffer revision. Recomputed (with a fresh
-    /// round-trip) by RefreshSaveFidelityCache whenever the buffer changes, so the acknowledgement
-    /// gate + on-save toast are authoritative in every preview mode — including EditOnly, where the
-    /// preview pane's round-trip never runs — and never inherit a stale result. Reset on Open.
-    std::string LastFidelityInput;
-    bool LastFidelityAssessed = false;
+    /// The save-fidelity part of the round trip below: gates Save and feeds the on-save toast.
     bool LastFidelityRequireAck = false;
     bool LastFidelityLossPossible = false;
     std::string LastFidelitySummary;
@@ -112,13 +107,19 @@ struct ActiveLongTextEditorState {
     /// Last frame's scroll positions — used to mirror the pane the user scrolled in Split mode.
     float LastEditorScrollY = 0.0f;
     float LastPreviewScrollY = 0.0f;
-    /// Round-trip preview cache: Markdown -> ADF/HTML -> Markdown. Recomputed lazily when the
-    /// buffer changes (debounced 100 ms) so conversion loss surfaces before save.
+    /// Round trip of the buffer through the save converter: Markdown -> ADF/HTML -> Markdown. One result for the
+    /// preview pane, the acknowledgement gate and the on-save toast (RefreshRoundTrip): recomputed when typing
+    /// pauses, and always before a save.
     std::string LastRoundTripInput;
     std::string LastRoundTripOutput;
     bool LastRoundTripLossy = false;
-    bool RoundTripPending = false;
+    bool RoundTripValid = false;
+    /// The buffer changed and typing goes on: the text last seen, and when to convert it if it stays the same.
+    bool RoundTripWaiting = false;
+    std::string RoundTripWaitingFor;
     std::chrono::steady_clock::time_point RoundTripFireAt{};
+    /// The last change did not fit the buffer and was taken back; says so until a change fits.
+    bool ChangeRefusedTooLong = false;
     /// Pillar 2 — set while a worker thread computes the Markdown seed from a large rich value.
     /// Buffer holds a placeholder until the worker posts back via MainThreadDispatcher.
     bool LoadingMarkdown = false;
@@ -154,6 +155,7 @@ bool s_LongTextDiscardConfirmOpenForTests = false;
 // Latched by CommitLongTextEdit when it hands an edit to the grid pipeline; reset by each open.
 std::string s_LongTextLastCommitTargetBackendKeyForTests;
 std::string s_LongTextLastCommitTargetPaneIdForTests;
+int s_LongTextRoundTripRunsForTests = 0;
 #endif
 
 constexpr const char* kLongTextModalPopupId = "EditLongTextModal";
@@ -161,6 +163,9 @@ constexpr const char* kLongTextModalPopupId = "EditLongTextModal";
 constexpr const char* kLongTextDiscardPopupId = "Discard changes?###LongTextDiscardConfirm";
 // A dismissal this soon after a guarded re-open is not the user: give up instead of looping.
 constexpr int kLongTextReopenSettleFrames = 2;
+// The buffer must stay unchanged this long before its round trip is converted again: 15-28 ms for 40-64 KB of text,
+// too slow for every key press (#3004).
+constexpr int kLongTextRoundTripPauseMs = 250;
 
 using TicketFieldEditorLongTextPure::ClassifyRichValue;
 
@@ -283,6 +288,7 @@ bool AdoptLegacyLongTextDraft(smatchet::drafts::DraftEntry& out) {
     if (!smatchet::drafts::Get(kLongTextDraftSurface, legacy, kept)) {
         return false;
     }
+    kept.Text = TicketFieldEditorLongTextPure::NormalizeLineEndings(std::move(kept.Text));
     if (!st.LegacyDraftAdoptable) {
         LogHiddenLegacyLongTextDraftOnce(legacy);
         return false;
@@ -314,14 +320,23 @@ void RestoreLongTextDraft() {
     smatchet::drafts::DraftEntry draft;
     const bool found =
         smatchet::drafts::Get(kLongTextDraftSurface, st.DraftScope, draft) || AdoptLegacyLongTextDraft(draft);
-    if (!found || draft.Text.empty() || draft.Text == st.BufferSeedShown) {
+    draft.Text = TicketFieldEditorLongTextPure::NormalizeLineEndings(std::move(draft.Text));
+    if (!found || draft.Text.empty()) {
         return;
     }
-    const std::size_t copy = (std::min)(draft.Text.size(), ActiveLongTextEditorState::kBufferSize - 1);
-    std::memcpy(st.Buffer.data(), draft.Text.data(), copy);
-    st.Buffer[copy] = '\0';
+    if (draft.Text == st.BufferSeedShown) {
+        // The save of this text went through but its result was not seen (the app closed first): nothing to bring
+        // back, now or over a later change of the field.
+        EraseLongTextDraft();
+        return;
+    }
+    const std::string shown =
+        TicketFieldEditorLongTextPure::PlanSeedCopy(draft.Text, ActiveLongTextEditorState::kBufferSize).Shown;
+    std::memcpy(st.Buffer.data(), shown.data(), shown.size());
+    st.Buffer[shown.size()] = '\0';
     st.DraftRestored = true;
-    st.DraftBaseChanged = draft.Base != st.BufferSeedShown;
+    st.DraftBaseChanged =
+        TicketFieldEditorLongTextPure::NormalizeLineEndings(std::move(draft.Base)) != st.BufferSeedShown;
 }
 
 // "Use saved text": the buffer goes back to the seed and the kept edit is dropped.
@@ -383,6 +398,15 @@ void DrawLongTextBanners() {
         ImGui::PopStyleColor();
     }
 
+    if (s_ActiveLongTextState.ChangeRefusedTooLong) {
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.7f, 0.2f, 1.0f));
+        ImGui::TextWrapped(
+            "%s", SmatchetLocalization::T("longtext.too_long",
+                                          "This change does not fit, so it was not made: this editor holds up to 64 KB "
+                                          "of text. Shorten the text first, or edit it in the tracker."));
+        ImGui::PopStyleColor();
+    }
+
     // Format-fidelity banners. RawMode is the strongest signal — editing raw HTML directly.
     // DroppedAdfNodeTypes is informational: Markdown is missing some constructs but still editable.
     if (s_ActiveLongTextState.RawMode) {
@@ -425,6 +449,34 @@ void HandleLongTextPreviewModeHotkey(bool ctrlDown) {
     }
 }
 
+// The editor's text without the '\n' that TextEditor::GetText appends.
+std::string LongTextEditorText(const TextEditor& editor) {
+    std::string text = editor.GetText();
+    if (!text.empty() && text.back() == '\n') {
+        text.pop_back();
+    }
+    return text;
+}
+
+// After a change by the user: copies the editor's text to the buffer. A change that does not fit is taken back whole,
+// not cut: the end of the text would be lost and Save would write what is left (#3002).
+void TakeLongTextEditorChange(TextEditor& editor) {
+    ActiveLongTextEditorState& st = s_ActiveLongTextState;
+    constexpr std::size_t kMaxText = ActiveLongTextEditorState::kBufferSize - 1;
+    std::string text = LongTextEditorText(editor);
+    st.ChangeRefusedTooLong = text.size() > kMaxText;
+    while (text.size() > kMaxText && editor.CanUndo()) {
+        editor.Undo();
+        text = LongTextEditorText(editor);
+    }
+    if (text.size() > kMaxText) {
+        return; // no step to take back: the next frame loads the buffer into the editor again
+    }
+    std::memcpy(st.Buffer.data(), text.data(), text.size());
+    st.Buffer[text.size()] = '\0';
+    SaveLongTextDraft();
+}
+
 // Draws the Markdown text-editor pane (ImGuiColorTextEdit), syncing both ways against the modal
 // buffer per frame (dictation/async-seed reseed in, user typing copied out) and swapping the
 // language definition for callstack fields. Extracted from RenderLongTextModal; byte-identical.
@@ -461,13 +513,7 @@ void DrawLongTextEditorPane(const LongTextModalCtx& ctx) {
     }
     {
         const std::string bufferAsStr(s_ActiveLongTextState.Buffer.data());
-        const std::string editorAsStr = s_LongTextEditor.GetText();
-        // TextEditor::GetText() appends a trailing '\n'; strip it for round-trip comparison.
-        std::string editorTrimmed = editorAsStr;
-        if (!editorTrimmed.empty() && editorTrimmed.back() == '\n') {
-            editorTrimmed.pop_back();
-        }
-        if (bufferAsStr != editorTrimmed) {
+        if (bufferAsStr != LongTextEditorText(s_LongTextEditor)) {
             s_LongTextEditor.SetText(bufferAsStr);
             s_LongTextEditor.Colorize(0, -1);
         }
@@ -485,14 +531,7 @@ void DrawLongTextEditorPane(const LongTextModalCtx& ctx) {
     }
     s_LongTextEditor.Render("##LongTextEditorBuf", ImVec2(ctx.EditorW, ctx.InputH), false);
     if (s_LongTextEditor.IsTextChanged()) {
-        std::string newText = s_LongTextEditor.GetText();
-        if (!newText.empty() && newText.back() == '\n') {
-            newText.pop_back();
-        }
-        const std::size_t copy = (std::min)(newText.size(), ActiveLongTextEditorState::kBufferSize - 1);
-        std::memcpy(s_ActiveLongTextState.Buffer.data(), newText.data(), copy);
-        s_ActiveLongTextState.Buffer[copy] = '\0';
-        SaveLongTextDraft();
+        TakeLongTextEditorChange(s_LongTextEditor);
     }
 }
 
@@ -539,7 +578,45 @@ void DrawLongTextSplitter(const LongTextModalCtx& ctx) {
     ImGui::SameLine(0.0f, 0.0f);
 }
 
-// Draws the preview pane: debounced round-trip of the buffer through the save converter, lossy
+// Brings the round trip (what the save would store, shown again as Markdown) and the save-fidelity verdict up to date
+// with the buffer. While the text keeps changing the last result stands until typing pauses; `now` converts at once,
+// which a save needs. The unchanged case is one compare of the buffer, without a copy.
+void RefreshRoundTrip(bool now) {
+    ActiveLongTextEditorState& st = s_ActiveLongTextState;
+    const char* buf = st.Buffer.data();
+    if (st.RoundTripValid && st.LastRoundTripInput == buf) {
+        st.RoundTripWaiting = false;
+        return;
+    }
+    if (st.RoundTripValid && !now) {
+        const std::chrono::steady_clock::time_point time = std::chrono::steady_clock::now();
+        if (!st.RoundTripWaiting || st.RoundTripWaitingFor != buf) {
+            st.RoundTripWaiting = true;
+            st.RoundTripWaitingFor = buf;
+            st.RoundTripFireAt = time + std::chrono::milliseconds(kLongTextRoundTripPauseMs);
+            return;
+        }
+        if (time < st.RoundTripFireAt) {
+            return;
+        }
+    }
+#if defined(SMATCHET_BUILD_UI_TESTS)
+    ++s_LongTextRoundTripRunsForTests;
+#endif
+    st.LastRoundTripInput = buf;
+    RoundTripPreview rt = ComputeRoundTripPreview(st.RichKind, st.LastRoundTripInput);
+    TicketFieldEditorLongTextPure::LongTextSaveFidelity f = TicketFieldEditorLongTextPure::AssessLongTextSaveFidelity(
+        st.RawMode, st.DroppedAdfNodeTypes, rt.Lossy, st.SeedTruncated, rt.ConversionFailed);
+    st.LastRoundTripOutput = std::move(rt.Rendered);
+    st.LastRoundTripLossy = rt.Lossy;
+    st.LastFidelityRequireAck = f.RequireAck;
+    st.LastFidelityLossPossible = f.LossPossible;
+    st.LastFidelitySummary = std::move(f.ToastSummary);
+    st.RoundTripValid = true;
+    st.RoundTripWaiting = false;
+}
+
+// Draws the preview pane: the round trip of the buffer through the save converter (RefreshRoundTrip), lossy
 // banner, markdown (or callstack) render, and Split-mode scroll mirroring. Extracted from
 // RenderLongTextModal; byte-identical. Caller invokes only when the mode shows a preview.
 void DrawLongTextPreviewPane(const LongTextModalCtx& ctx) {
@@ -549,24 +626,8 @@ void DrawLongTextPreviewPane(const LongTextModalCtx& ctx) {
     // Capture the preview window pointer while it's current — BeginChild munges the name
     // so FindWindowByName won't match the literal id.
     ::ImGuiWindow* previewWin = ::ImGui::GetCurrentWindow();
-    const std::string md(s_ActiveLongTextState.Buffer.data());
-
-    // Round-trip the buffer through the same converter that runs on save
-    // (Markdown -> ADF / HTML -> Markdown), then render the result. Any conversion loss
-    // surfaces here before the user clicks Save. Debounced: arm a 100 ms timer on each
-    // buffer change; fire only when idle so rapid keystrokes don't re-convert every frame.
-    if (md != s_ActiveLongTextState.LastRoundTripInput && !s_ActiveLongTextState.RoundTripPending) {
-        s_ActiveLongTextState.RoundTripPending = true;
-        s_ActiveLongTextState.RoundTripFireAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
-    }
-    if (s_ActiveLongTextState.RoundTripPending &&
-        std::chrono::steady_clock::now() >= s_ActiveLongTextState.RoundTripFireAt) {
-        s_ActiveLongTextState.RoundTripPending = false;
-        RoundTripPreview rt = ComputeRoundTripPreview(s_ActiveLongTextState.RichKind, md);
-        s_ActiveLongTextState.LastRoundTripInput = md;
-        s_ActiveLongTextState.LastRoundTripOutput = std::move(rt.Rendered);
-        s_ActiveLongTextState.LastRoundTripLossy = rt.Lossy;
-    }
+    // The buffer as the save would store it: any conversion loss shows here before the user clicks Save.
+    RefreshRoundTrip(false);
     if (s_ActiveLongTextState.LastRoundTripLossy) {
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.75f, 0.3f, 1.0f));
         ImGui::TextUnformatted("(lossy round-trip — some constructs will be dropped on save)");
@@ -575,10 +636,10 @@ void DrawLongTextPreviewPane(const LongTextModalCtx& ctx) {
     }
     // Slice 7 of code-syntax-coloring-and-tooltips — when the active field
     // is the configured callstack field, render via the semantic callstack tokenizer instead
-    // of the markdown-prose pipeline. Use the raw buffer (md) rather than LastRoundTripOutput:
+    // of the markdown-prose pipeline. Use the raw buffer rather than LastRoundTripOutput:
     // the ADF/HTML converter mangles callstack punctuation, losing the tokens the colorizer needs.
     if (IsCallstackFieldId(s_ActiveLongTextState.Field.Id)) {
-        DrawColoredCallstackText(md.c_str());
+        DrawColoredCallstackText(s_ActiveLongTextState.Buffer.data());
     } else {
         MarkdownPreviewRender::Options previewOpts;
         previewOpts.selectableId = "##LongTextPreviewSel";
@@ -614,30 +675,6 @@ void DrawLongTextPreviewPane(const LongTextModalCtx& ctx) {
     }
 }
 
-// Recompute + cache the save-fidelity assessment for the current buffer if it changed since the
-// last assessment. Runs a fresh round-trip so the acknowledgement gate and the on-save toast are
-// authoritative in every mode (EditOnly included, where the preview never runs) and never reuse a
-// stale result. Cheap on the idle path — a string-compare cache hit when the buffer is unchanged.
-void RefreshSaveFidelityCache() {
-    ActiveLongTextEditorState& st = s_ActiveLongTextState;
-    const char* buf = st.Buffer.data();
-    // Cache-hit fast path: compare the cached input against the buffer's C-string without
-    // materializing a fresh 64 KB std::string every frame (this runs each footer frame).
-    if (st.LastFidelityAssessed && st.LastFidelityInput == buf) {
-        return;
-    }
-    const std::string md(buf);
-    const RoundTripPreview rt = ComputeRoundTripPreview(st.RichKind, md);
-    const TicketFieldEditorLongTextPure::LongTextSaveFidelity f =
-        TicketFieldEditorLongTextPure::AssessLongTextSaveFidelity(st.RawMode, st.DroppedAdfNodeTypes, rt.Lossy,
-                                                                  st.SeedTruncated, rt.ConversionFailed);
-    st.LastFidelityInput = md;
-    st.LastFidelityAssessed = true;
-    st.LastFidelityRequireAck = f.RequireAck;
-    st.LastFidelityLossPossible = f.LossPossible;
-    st.LastFidelitySummary = f.ToastSummary;
-}
-
 // Commits the edited buffer (diffed against the seed to skip null edits) into pendingEdits, raises
 // a formatting-loss warning toast when the save may drop constructs, then closes the modal.
 void CommitLongTextEdit(std::vector<PendingFieldEdit>& pendingEdits) {
@@ -656,6 +693,8 @@ void CommitLongTextEdit(std::vector<PendingFieldEdit>& pendingEdits) {
         edit.Values = {newValue};
         edit.Preformatted = s_ActiveLongTextState.RawMode;
         edit.OriginalRichValue = s_ActiveLongTextState.OriginalRichValue;
+        edit.LongTextDraftScope = s_ActiveLongTextState.DraftScope;
+        edit.LongTextDraftBase = seed;
         // Bound to the pane that opened the editor, with or without a tracker: the grid loop stamps only
         // unbound edits, so this one goes to the site the draft was kept for, whichever pane hosts the
         // modal (#2504). A pane with no tracker fails the send instead of moving to another pane.
@@ -667,19 +706,21 @@ void CommitLongTextEdit(std::vector<PendingFieldEdit>& pendingEdits) {
         s_LongTextLastCommitTargetPaneIdForTests = edit.Target.PaneId;
 #endif
         pendingEdits.push_back(std::move(edit));
+        // The text stays in the draft store until the write is through (EraseSavedLongTextDraft), so a refused save,
+        // or the app closing before the answer, does not lose it (#3003).
+        SaveLongTextDraft();
 
-        // Warn on save when the stored value may lose formatting. RefreshSaveFidelityCache brings
-        // the assessment current for this exact buffer (the footer already refreshed it this frame,
-        // so this is normally a cache hit) — authoritative regardless of preview mode.
-        RefreshSaveFidelityCache();
+        // Warn on save when the stored value may lose formatting. The footer brought the round trip up to date
+        // with this exact buffer before it let the save through.
         if (s_ActiveLongTextState.LastFidelityLossPossible) {
             SmatchetToastManager::Instance().Push(
                 SmatchetLocalization::T("toast.longtext_lossy_title", "Saved with formatting loss"),
                 s_ActiveLongTextState.FieldLabel + ": " + s_ActiveLongTextState.LastFidelitySummary + ".",
                 ToastType::Warning);
         }
+    } else {
+        EraseLongTextDraft();
     }
-    EraseLongTextDraft(); // saved (or nothing changed): no kept edit to bring back
     ImGui::CloseCurrentPopup();
     CloseLongTextEditor();
 }
@@ -743,10 +784,10 @@ void DrawLongTextFooter(const LongTextModalCtx& ctx, std::vector<PendingFieldEdi
 
     // Formatting-loss acknowledgement gate. When the save would drop constructs (truncation,
     // dropped ADF nodes, a lossy round-trip, or a converter failure) require an explicit "I
-    // understand" tick before Save is enabled. RefreshSaveFidelityCache makes the assessment
-    // authoritative for the current buffer in every mode; raw-HTML verbatim saves warn via toast
-    // but never gate here (RequireAck=false).
-    RefreshSaveFidelityCache();
+    // understand" tick before Save is enabled. While the user types this follows the text with a short delay; a
+    // save checks the exact text first. Raw-HTML verbatim saves warn via toast but never gate here
+    // (RequireAck=false).
+    RefreshRoundTrip(ctrlEnter);
     const bool blockSave = s_ActiveLongTextState.LoadingMarkdown ||
                            (s_ActiveLongTextState.LastFidelityRequireAck && !s_ActiveLongTextState.LossAcknowledged);
     if (s_ActiveLongTextState.LastFidelityRequireAck) {
@@ -800,8 +841,12 @@ void DrawLongTextFooter(const LongTextModalCtx& ctx, std::vector<PendingFieldEdi
         ImGui::EndDisabled();
 
     if (save) {
-        CommitLongTextEdit(pendingEdits);
-        return;
+        RefreshRoundTrip(true);
+        if (!s_ActiveLongTextState.LastFidelityRequireAck || s_ActiveLongTextState.LossAcknowledged) {
+            CommitLongTextEdit(pendingEdits);
+            return;
+        }
+        // The text just typed loses formatting: the acknowledgement shows from the next frame, nothing is saved yet.
     }
     bool closeNow = false;
     if (cancel) {
@@ -826,12 +871,13 @@ void DrawLongTextFooter(const LongTextModalCtx& ctx, std::vector<PendingFieldEdi
 // must already be sized (assign'd) by the caller before this runs. The truncation rule lives
 // in TicketFieldEditorLongTextPure::PlanSeedCopy so it stays unit-tested.
 void SeedLongTextBuffer(const std::string& seed) {
-    const TicketFieldEditorLongTextPure::LongTextSeedPlan plan =
-        TicketFieldEditorLongTextPure::PlanSeedCopy(seed, ActiveLongTextEditorState::kBufferSize);
+    const TicketFieldEditorLongTextPure::LongTextSeedPlan plan = TicketFieldEditorLongTextPure::PlanSeedCopy(
+        TicketFieldEditorLongTextPure::NormalizeLineEndings(seed), ActiveLongTextEditorState::kBufferSize);
     std::memcpy(s_ActiveLongTextState.Buffer.data(), plan.Shown.data(), plan.Shown.size());
     s_ActiveLongTextState.Buffer[plan.Shown.size()] = '\0';
     s_ActiveLongTextState.SeedTruncated = plan.Truncated;
     s_ActiveLongTextState.BufferSeedShown = plan.Shown;
+    s_ActiveLongTextState.RoundTripValid = false; // another document, maybe with other dropped nodes
 }
 
 // Latches the pane this open acts for and the draft scope that names its tracker site (#2504). Runs before
@@ -846,6 +892,7 @@ void BindLongTextOwner(const PendingActionTarget& owner, const std::vector<std::
 #if defined(SMATCHET_BUILD_UI_TESTS)
     s_LongTextLastCommitTargetBackendKeyForTests.clear();
     s_LongTextLastCommitTargetPaneIdForTests.clear();
+    s_LongTextRoundTripRunsForTests = 0;
 #endif
 }
 
@@ -887,14 +934,13 @@ void OpenLongTextEditor(IAppThreading& app, const PendingActionTarget& owner,
     s_ActiveLongTextState.DraftBaseChanged = false;
     s_ActiveLongTextState.FocusEditorPending = true;
     s_ActiveLongTextState.OriginalRichPretty.clear();
-    // Reset the round-trip preview + save-fidelity caches so no assessment leaks in from the
-    // previously-edited document (both keyed on the buffer, which we are about to reseed).
+    // Reset the round trip so no assessment leaks in from the previously-edited document.
     s_ActiveLongTextState.LastRoundTripInput.clear();
     s_ActiveLongTextState.LastRoundTripOutput.clear();
     s_ActiveLongTextState.LastRoundTripLossy = false;
-    s_ActiveLongTextState.RoundTripPending = false;
-    s_ActiveLongTextState.LastFidelityInput.clear();
-    s_ActiveLongTextState.LastFidelityAssessed = false;
+    s_ActiveLongTextState.RoundTripValid = false;
+    s_ActiveLongTextState.RoundTripWaiting = false;
+    s_ActiveLongTextState.ChangeRefusedTooLong = false;
     s_ActiveLongTextState.LoadGen = ++s_LongTextLoadGenCounter;
 
     // Large rich values are parsed on a worker to keep the UI thread responsive; small ones stay inline.
@@ -970,6 +1016,32 @@ void CloseLongTextEditor() {
     s_ActiveLongTextState = ActiveLongTextEditorState{};
 }
 
+void EraseSavedLongTextDraft(const PendingFieldEdit& edit) {
+    if (!edit.LongTextDraftScope.empty() && !edit.Values.empty()) {
+        smatchet::drafts::EraseIfText(kLongTextDraftSurface, edit.LongTextDraftScope, edit.Values.front());
+    }
+}
+
+void KeepUnsavedLongTextEdit(const PendingFieldEdit& edit) {
+    if (edit.LongTextDraftScope.empty() || edit.Values.empty()) {
+        return;
+    }
+    smatchet::drafts::DraftEntry newer;
+    if (smatchet::drafts::Get(kLongTextDraftSurface, edit.LongTextDraftScope, newer)) {
+        if (newer.Text != edit.Values.front()) {
+            // Typed or saved after this edit: the newer text stays, and it started from this one.
+            LOG_INFO("LongTextDraft: the edit of %s field '%s' was not saved; a newer unsaved text of it is kept",
+                     edit.IssueId.c_str(), edit.Field->Id.c_str());
+        }
+        return;
+    }
+    if (!smatchet::drafts::Put(kLongTextDraftSurface, edit.LongTextDraftScope, edit.Values.front(),
+                               edit.LongTextDraftBase)) {
+        LOG_WARN("LongTextDraft: the edit of %s field '%s' was not saved and is too large to keep (%zu bytes)",
+                 edit.IssueId.c_str(), edit.Field->Id.c_str(), edit.Values.front().size());
+    }
+}
+
 #if defined(SMATCHET_BUILD_UI_TESTS)
 LongTextEditorTestSnapshot SmatchetTest_GetLongTextEditorSnapshot() {
     LongTextEditorTestSnapshot snap;
@@ -984,6 +1056,7 @@ LongTextEditorTestSnapshot SmatchetTest_GetLongTextEditorSnapshot() {
     snap.DraftScope = s_ActiveLongTextState.DraftScope;
     snap.LastCommitTargetBackendKey = s_LongTextLastCommitTargetBackendKeyForTests;
     snap.LastCommitTargetPaneId = s_LongTextLastCommitTargetPaneIdForTests;
+    snap.RoundTripRuns = s_LongTextRoundTripRunsForTests;
     return snap;
 }
 #endif // SMATCHET_BUILD_UI_TESTS

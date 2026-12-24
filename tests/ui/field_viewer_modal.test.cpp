@@ -15,11 +15,13 @@
 #include "FakeTrackerClient.h"  // the posts the fixture tracker received
 #include "PendingActionTypes.h" // the pane the long-text editor acts for
 #include "SmatchetCommentsModalUi.h"
+#include "TicketFieldEditor.h"             // what a finished Save does with its draft
 #include "TicketFieldEditorLongTextPure.h" // LongTextDraftScope
 #include "TicketFieldEditor_detail.h"      // OpenLongTextEditor + its test snapshot
 #include "TrackerFieldSchema.h"
 #include "Types/ConnectivityTypes.h"
 #include "Ui/SmatchetFieldViewerModalUi.h"
+#include "Ui/SmatchetGridUiSupport.h" // CellWriteKey
 #include "Ui/SmatchetSubmitKeys.h"
 #include "Ui/SmatchetUiSession.h" // g_ui: the grid edit pipeline a long-text Save goes through
 #include "UiTestWriteScope.h"     // the fresh profile is read-only, which disables the inputs under test
@@ -1098,7 +1100,7 @@ static std::size_t ClearLongTextSaveTraces(AppController& app) {
     }
     g_ui.gridEditError.clear();
     g_ui.gridEditSuccess.clear();
-    g_ui.cellFeedbackByKey.erase("OFF-1|description");
+    g_ui.cellFeedbackByKey.erase(CellWriteKey(kLongTextSiteA, "OFF-1", "description"));
     return rows.size();
 }
 
@@ -1122,6 +1124,10 @@ static void RegisterLongTextSaveBindsToTheOpeningPane(ImGuiTestEngine* engine) {
         IM_CHECK_STR_EQ_NO_RET(saved.LastCommitTargetBackendKey.c_str(), kLongTextSiteA);
         IM_CHECK_STR_EQ_NO_RET(saved.LastCommitTargetPaneId.c_str(), kLongTextOpenerPane);
 
+        // Kept from the Save on, not only once it fails: closing the app before the answer loses nothing (#3003).
+        smatchet::drafts::DraftEntry stored;
+        IM_CHECK_NO_RET(smatchet::drafts::Get("longtext", LongTextScopeForTest(kLongTextSiteA), stored));
+
         // What reached the pipeline, past the grid loop that binds unbound edits to the hosting pane.
         IM_CHECK_NO_RET(YieldUntil(ctx, 30, []() { return LongTextSaveInPipeline() != nullptr; }));
         const PendingFieldEdit* reached = LongTextSaveInPipeline();
@@ -1137,21 +1143,93 @@ static void RegisterLongTextSaveBindsToTheOpeningPane(ImGuiTestEngine* engine) {
                                 [](const PendingFieldEdit& edit) { return edit.Target.PaneId == kLongTextOpenerPane; });
         }));
         IM_CHECK_NO_RET(ClearLongTextSaveTraces(*app) == 0);
-        smatchet::drafts::DraftEntry stored;
+
+        // The text was not saved, so it is kept (#3003) and the next open of the field puts it back.
+        IM_CHECK_NO_RET(smatchet::drafts::Get("longtext", LongTextScopeForTest(kLongTextSiteA), stored));
+        IM_CHECK_NO_RET(stored.Text.find("abc") != std::string::npos);
+        IM_CHECK_STR_EQ_NO_RET(stored.Base.c_str(), "seed text");
+        IM_CHECK_NO_RET(OpenLongTextAndWait(ctx, *app, "seed text", kLongTextSiteA));
+        IM_CHECK_NO_RET(SmatchetTest_GetLongTextEditorSnapshot().DraftRestored);
+        IM_CHECK_NO_RET(SmatchetTest_GetLongTextEditorSnapshot().Buffer.find("abc") != std::string::npos);
+        CloseLongTextForTest(ctx);
         IM_CHECK_NO_RET(!smatchet::drafts::Get("longtext", LongTextScopeForTest(kLongTextSiteA), stored));
+
+        // A save that went through erases its own text only, not one typed since.
+        PendingFieldEdit done;
+        done.LongTextDraftScope = LongTextScopeForTest(kLongTextSiteA);
+        done.Values = {"first"};
+        IM_CHECK_NO_RET(smatchet::drafts::Put("longtext", done.LongTextDraftScope, "second", "seed text"));
+        EraseSavedLongTextDraft(done);
+        IM_CHECK_NO_RET(smatchet::drafts::Get("longtext", done.LongTextDraftScope, stored));
+        KeepUnsavedLongTextEdit(done); // refused: the newer text stays
+        IM_CHECK_NO_RET(smatchet::drafts::Get("longtext", done.LongTextDraftScope, stored));
+        IM_CHECK_STR_EQ_NO_RET(stored.Text.c_str(), "second");
+        done.Values = {"second"};
+        EraseSavedLongTextDraft(done);
+        IM_CHECK_NO_RET(!smatchet::drafts::Get("longtext", done.LongTextDraftScope, stored));
+
+        // A kept text that the field holds by now is done with: it must not come back over a later change.
+        IM_CHECK_NO_RET(smatchet::drafts::Put("longtext", done.LongTextDraftScope, "seed text", "older text"));
+        IM_CHECK_NO_RET(OpenLongTextAndWait(ctx, *app, "seed text", kLongTextSiteA));
+        IM_CHECK_NO_RET(!SmatchetTest_GetLongTextEditorSnapshot().DraftRestored);
+        IM_CHECK_NO_RET(!smatchet::drafts::Get("longtext", done.LongTextDraftScope, stored));
+        CloseLongTextForTest(ctx);
     };
 }
 
-// OfflineFirst/LongText_Today_LineEndingsKept_LongPasteCut: "\r" stays in the editor's buffer, and a paste past 64 KB
-// cuts the end of the text.
-static void RegisterLongTextTodayLimits(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "LongText_Today_LineEndingsKept_LongPasteCut");
+// OfflineFirst/LongText_WindowsLineEndingsAreNoEdit (#3001): text with "\r\n" line ends is loaded once and is not an
+// edit by itself; what is typed goes in where the caret is.
+static void RegisterLongTextWindowsLineEndings(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "LongText_WindowsLineEndingsAreNoEdit");
     t->TestFunc = [](ImGuiTestContext* ctx) {
         SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
         IM_CHECK_NO_RET(OpenLongTextAndWait(ctx, *app, "one\r\ntwo", kLongTextSiteA));
-        IM_CHECK_STR_EQ_NO_RET(SmatchetTest_GetLongTextEditorSnapshot().Buffer.c_str(), "one\r\ntwo");
+        IM_CHECK_STR_EQ_NO_RET(SmatchetTest_GetLongTextEditorSnapshot().Buffer.c_str(), "one\ntwo");
+        IM_CHECK_NO_RET(!SmatchetTest_GetLongTextEditorSnapshot().Dirty);
+        ctx->Yield(4);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_End); // the start of the last line
+        ctx->KeyPress(ImGuiKey_End);
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(TypeIntoLongText(ctx, "abc"));
+        IM_CHECK_STR_EQ_NO_RET(SmatchetTest_GetLongTextEditorSnapshot().Buffer.c_str(), "one\ntwoabc");
         CloseLongTextForTest(ctx);
+    };
+}
 
+// OfflineFirst/LongText_TypingDoesNotConvertPerKey (#3004): the round trip through the tracker's format, which takes
+// 15-28 ms for a long text, runs when typing pauses and not for every key; the pause does bring it up to date.
+static void RegisterLongTextTypingDoesNotConvertPerKey(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "LongText_TypingDoesNotConvertPerKey");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        IM_CHECK_NO_RET(OpenLongTextAndWait(ctx, *app, "seed text", kLongTextSiteA));
+        ctx->Yield(4);
+        const int runsAtOpen = SmatchetTest_GetLongTextEditorSnapshot().RoundTripRuns;
+        IM_CHECK_NO_RET(runsAtOpen >= 1);
+        constexpr int kKeys = 20;
+        for (int i = 0; i < kKeys; ++i) {
+            ctx->KeyChars("a");
+        }
+        const int whileTyping = SmatchetTest_GetLongTextEditorSnapshot().RoundTripRuns - runsAtOpen;
+        IM_CHECK_NO_RET(SmatchetTest_GetLongTextEditorSnapshot().Buffer.find(std::string(kKeys, 'a')) !=
+                        std::string::npos);
+        IM_CHECK_NO_RET(whileTyping < kKeys / 2);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        IM_CHECK_NO_RET(YieldUntil(ctx, 100000, [&]() {
+            return SmatchetTest_GetLongTextEditorSnapshot().RoundTripRuns > runsAtOpen + whileTyping ||
+                   std::chrono::steady_clock::now() > deadline;
+        }));
+        IM_CHECK_NO_RET(SmatchetTest_GetLongTextEditorSnapshot().RoundTripRuns > runsAtOpen + whileTyping);
+        CloseLongTextForTest(ctx);
+    };
+}
+
+// OfflineFirst/LongText_TooLongPasteIsRefusedWhole (#3002): a paste that does not fit the editor changes nothing,
+// instead of cutting the end of the text, which Save would then write.
+static void RegisterLongTextTooLongPaste(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "LongText_TooLongPasteIsRefusedWhole");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
         std::string seed;
         while (seed.size() < 40 * 1024) {
             seed += "a line of the saved text\n";
@@ -1159,13 +1237,19 @@ static void RegisterLongTextTodayLimits(ImGuiTestEngine* engine) {
         seed += "the end";
         IM_CHECK_NO_RET(OpenLongTextAndWait(ctx, *app, seed.c_str(), kLongTextSiteA));
         IM_CHECK_NO_RET(TypeIntoLongText(ctx, "abc"));
+        const std::string before = SmatchetTest_GetLongTextEditorSnapshot().Buffer;
+
         const char* const kept = ImGui::GetClipboardText();
         const std::string clipboard = kept != nullptr ? kept : "";
         ImGui::SetClipboardText(seed.c_str());
         ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_V);
         ctx->Yield(4);
         ImGui::SetClipboardText(clipboard.c_str());
-        IM_CHECK_NO_RET(SmatchetTest_GetLongTextEditorSnapshot().Buffer.size() == 64 * 1024 - 1);
+        IM_CHECK_NO_RET(SmatchetTest_GetLongTextEditorSnapshot().Buffer == before);
+
+        // The editor still takes a change that fits.
+        IM_CHECK_NO_RET(TypeIntoLongText(ctx, "xyz"));
+        IM_CHECK_NO_RET(SmatchetTest_GetLongTextEditorSnapshot().Buffer.size() == before.size() + 3);
         CloseLongTextForTest(ctx);
     };
 }
@@ -1245,7 +1329,9 @@ extern "C" void SmatchetRegisterFieldViewerModalTests(ImGuiTestEngine* engine) {
     RegisterLongTextDraftStaysOnItsTrackerSite(engine);
     RegisterLongTextLegacyDraftOnlyWhenOneSiteIsOpen(engine);
     RegisterLongTextSaveBindsToTheOpeningPane(engine);
-    RegisterLongTextTodayLimits(engine);
+    RegisterLongTextWindowsLineEndings(engine);
+    RegisterLongTextTooLongPaste(engine);
+    RegisterLongTextTypingDoesNotConvertPerKey(engine);
     RegisterDraftStorePersistsAndReloads(engine);
 }
 

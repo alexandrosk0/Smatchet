@@ -60,6 +60,8 @@ struct LongTextEditorTestSnapshot {
     /// The target of the last edit the editor handed to the grid pipeline (latched at Save; reset per open).
     std::string LastCommitTargetBackendKey;
     std::string LastCommitTargetPaneId;
+    /// How often this open converted the text for the preview and the formatting check.
+    int RoundTripRuns = 0;
 };
 LongTextEditorTestSnapshot SmatchetTest_GetLongTextEditorSnapshot();
 #endif // SMATCHET_BUILD_UI_TESTS

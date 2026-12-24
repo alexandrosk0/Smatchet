@@ -2051,6 +2051,11 @@ const TranslationEntry kEntries[] = {
      u8"Les arguments de \"%s\" ne sont pas un objet JSON valide. Effacez le raccourci dans Préférences, sous "
      u8"Raccourcis."},
     {"keybindings.bad_args.title", "Shortcut not run", u8"Raccourci non exécuté"},
+    {"longtext.too_long",
+     "This change does not fit, so it was not made: this editor holds up to 64 KB of text. Shorten the text first, "
+     "or edit it in the tracker.",
+     u8"Cette modification ne tient pas et n'a pas été faite : cet éditeur accepte 64 Ko de texte au plus. "
+     u8"Raccourcissez d'abord le texte, ou modifiez-le dans le tracker."},
     {"longtext.discard_confirm.body", "You have unsaved changes in this field. Discard them?",
      u8"Ce champ contient des modifications non enregistrées. Les abandonner ?"},
     {"longtext.discard_confirm.discard", "Discard changes", u8"Abandonner les modifications"},

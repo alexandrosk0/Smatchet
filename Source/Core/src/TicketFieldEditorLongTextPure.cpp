@@ -108,12 +108,32 @@ std::string RichValueToTooltipMarkdown(const std::string& rich, const std::strin
     return md;
 }
 
+std::string NormalizeLineEndings(std::string text) {
+    if (text.find('\r') == std::string::npos) {
+        return text;
+    }
+    std::string out;
+    out.reserve(text.size());
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (text[i] != '\r') {
+            out.push_back(text[i]);
+        } else if (i + 1 == text.size() || text[i + 1] != '\n') {
+            out.push_back('\n'); // a lone "\r" ends a line too
+        }
+    }
+    return out;
+}
+
 LongTextSeedPlan PlanSeedCopy(const std::string& seed, std::size_t bufferCapacity) {
     LongTextSeedPlan plan;
     if (bufferCapacity == 0) {
         return plan;
     }
-    const std::size_t copyLen = (std::min)(seed.size(), bufferCapacity - 1);
+    std::size_t copyLen = (std::min)(seed.size(), bufferCapacity - 1);
+    // Back off past continuation bytes (0b10xxxxxx) so a cut lands on the start of a character.
+    while (copyLen > 0 && copyLen < seed.size() && (static_cast<unsigned char>(seed[copyLen]) & 0xC0u) == 0x80u) {
+        --copyLen;
+    }
     plan.Shown.assign(seed.data(), copyLen);
     plan.Truncated = seed.size() > copyLen;
     return plan;

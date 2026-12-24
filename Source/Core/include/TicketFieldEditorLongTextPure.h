@@ -70,8 +70,13 @@ RoundTripPreview ComputeRoundTripPreview(LongTextRichKind kind, const std::strin
 /// Falls back to `strippedFallback` when empty, plain, or HTML outside the supported subset.
 std::string RichValueToTooltipMarkdown(const std::string& rich, const std::string& strippedFallback);
 
+/// `text` with every line ending as a lone "\n". The text editor drops "\r", so a text that keeps one never equals
+/// what the editor holds, and would be loaded into it again on every frame (#3001).
+std::string NormalizeLineEndings(std::string text);
+
 /// What SeedLongTextBuffer (TicketFieldEditor_Modal.cpp) actually loads into the fixed-size
-/// edit buffer: the seed's first `bufferCapacity - 1` bytes plus whether anything was cut.
+/// edit buffer: at most the seed's first `bufferCapacity - 1` bytes, never cut inside a UTF-8 character, plus whether
+/// anything was cut.
 struct LongTextSeedPlan {
     std::string Shown;
     bool Truncated = false;

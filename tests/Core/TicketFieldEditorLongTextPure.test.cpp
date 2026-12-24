@@ -177,6 +177,29 @@ TEST_CASE("PlanSeedCopy: 128 KiB seed against the modal's real 64 KiB buffer") {
     CHECK(plan.Truncated == true);
 }
 
+TEST_CASE("PlanSeedCopy: a cut never splits a UTF-8 character") {
+    const std::string euro = "\xE2\x82\xAC"; // three bytes
+    const std::string seed = "ab" + euro + "c";
+    for (const std::size_t capacity : {std::size_t(4), std::size_t(5)}) {
+        const auto plan = TicketFieldEditorLongTextPure::PlanSeedCopy(seed, capacity);
+        CHECK(plan.Shown == "ab");
+        CHECK(plan.Truncated);
+    }
+    CHECK(TicketFieldEditorLongTextPure::PlanSeedCopy(seed, 6).Shown == "ab" + euro);
+    const auto whole = TicketFieldEditorLongTextPure::PlanSeedCopy(seed, seed.size() + 1);
+    CHECK(whole.Shown == seed);
+    CHECK_FALSE(whole.Truncated);
+}
+
+TEST_CASE("NormalizeLineEndings: every line ending becomes a lone newline") {
+    using TicketFieldEditorLongTextPure::NormalizeLineEndings;
+    CHECK(NormalizeLineEndings("a\r\nb\r\n") == "a\nb\n");
+    CHECK(NormalizeLineEndings("a\rb\r") == "a\nb\n");
+    CHECK(NormalizeLineEndings("a\r\r\nb") == "a\n\nb");
+    CHECK(NormalizeLineEndings("a\nb") == "a\nb");
+    CHECK(NormalizeLineEndings("").empty());
+}
+
 TEST_CASE("PlanSeedCopy: zero and one-byte capacities degrade to an empty plan") {
     CHECK(TicketFieldEditorLongTextPure::PlanSeedCopy("abc", 0).Shown.empty());
     const auto one = TicketFieldEditorLongTextPure::PlanSeedCopy("abc", 1);
@@ -345,10 +368,4 @@ TEST_CASE("ComputeLongTextSeed / ComputeRoundTripPreview: a mention survives") {
     const RoundTripPreview rt = ComputeRoundTripPreview(LongTextRichKind::Adf, seed);
     CHECK(rt.Rendered == seed);
     CHECK_FALSE(rt.Lossy);
-}
-
-TEST_CASE("PlanSeedCopy today: the cut can fall inside a UTF-8 character") {
-    const auto plan = TicketFieldEditorLongTextPure::PlanSeedCopy("ab\xE2\x82\xAC", 4);
-    CHECK(plan.Shown == "ab\xE2");
-    CHECK(plan.Truncated);
 }
