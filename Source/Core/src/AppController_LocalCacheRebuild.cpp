@@ -719,6 +719,40 @@ void AppController::RereadOtherPanesFromCache_() {
     }
 }
 
+namespace {
+
+// Re-arms the pane's first-sync latch (UI thread, like every write of these fields): a visible pane runs
+// EnsurePaneLiveSyncStarted each frame, so it syncs against the new database without being refocused. A pane whose
+// service already replayed a request held back by the gate (opened mid-recreate) is syncing: left alone.
+void RearmFirstSync(GridLiveContext& ctx) {
+    if (!ctx.ticketSync_ || !ctx.ticketSync_->HasPendingWork()) {
+        ctx.initialSyncKicked = false;
+        ctx.lastSyncedJql.clear();
+        ctx.syncRetryAfter = std::chrono::steady_clock::time_point();
+    }
+}
+
+} // namespace
+
+void AppController::KeepPaneRowsAndResyncAfterReopen_() {
+    GridLiveContext* const focused = &focusedContext();
+    for (std::map<std::string, std::unique_ptr<GridLiveContext>>::iterator it = gridContexts_.begin();
+         it != gridContexts_.end(); ++it) {
+        GridLiveContext& ctx = *it->second;
+        bool empty = false;
+        {
+            std::lock_guard<std::mutex> lock(ctx.activeTicketsMutex_);
+            empty = ctx.ActiveTickets.empty();
+        }
+        if (&ctx != focused) {
+            RearmFirstSync(ctx); // the caller starts the focused pane's sync itself
+        }
+        if (empty) {
+            LaunchPaneReread_(ctx); // nothing on screen to keep: show what the file has
+        }
+    }
+}
+
 void AppController::RefreshOtherPanesAfterCacheWipe_() {
     const bool haveCache = std::atomic_load(&Cache) != nullptr;
     GridLiveContext* const focused = &focusedContext();
@@ -728,14 +762,7 @@ void AppController::RefreshOtherPanesAfterCacheWipe_() {
         if (&ctx == focused) {
             continue;
         }
-        // Re-arm the pane's first-sync latch (UI thread, like every write of these fields): a visible pane runs
-        // EnsurePaneLiveSyncStarted each frame, so it syncs against the new database without being refocused. A pane
-        // whose service already replayed a request held back by the gate (opened mid-recreate) is syncing: left alone.
-        if (!ctx.ticketSync_ || !ctx.ticketSync_->HasPendingWork()) {
-            ctx.initialSyncKicked = false;
-            ctx.lastSyncedJql.clear();
-            ctx.syncRetryAfter = std::chrono::steady_clock::time_point();
-        }
+        RearmFirstSync(ctx);
         if (haveCache) {
             LaunchPaneReread_(ctx);
             continue;

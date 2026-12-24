@@ -493,13 +493,35 @@ void AppController::LaunchStartupCacheOpen_(StartupCacheOpenRequest request) {
     }
 }
 
+namespace {
+
+void WarnUnscopedPlaneViews(ITrackerBackend* backend,
+                            const std::vector<std::pair<std::string, std::string>>& viewQueries) {
+    if (backend == nullptr) {
+        return;
+    }
+    for (std::size_t i = 0; i < viewQueries.size(); ++i) {
+        if (backend->Connectivity().ExtractProjectFromQuery(viewQueries[i].second).empty()) {
+            LOG_WARN("Plane view '%s' has no project scope; pick a project in the view editor",
+                     viewQueries[i].first.c_str());
+        }
+    }
+}
+
+} // namespace
+
 void AppController::FinishStartupCacheOpen_(StartupCacheOpenOutcome outcome, bool isReopen) {
     // UI thread, and no SQLite or file I/O: the worker did all of it.
     if (outcome.Aborted || shuttingDown_.load()) {
         LOG_TRACE("cache.open: publish skipped (%s)", outcome.Aborted ? "aborted" : "shutting down");
         return;
     }
-    std::atomic_store(&Cache, outcome.OpenedCache);
+    // A retry that failed again brings an empty memory-only cache. The session already runs on one, which holds the
+    // rows on screen, so that one stays and nothing is read again (#3147).
+    const bool keepSessionCache = isReopen && !outcome.Opened && std::atomic_load(&Cache) != nullptr;
+    if (!keepSessionCache) {
+        std::atomic_store(&Cache, outcome.OpenedCache);
+    }
     smatchet::persistence::LocalCacheStatus status = GetLocalCacheStatus();
     status.Path = outcome.OpenedPath;
     status.State = outcome.SessionOnly ? smatchet::persistence::LocalCacheState::SessionOnly
@@ -525,15 +547,7 @@ void AppController::FinishStartupCacheOpen_(StartupCacheOpenOutcome outcome, boo
                       outcome.LegacyDropped);
         offlineQueue_->legacyPendingStartupBanner_ = buf;
     }
-    ITrackerBackend* const backend = focusedContext().Backend.get();
-    if (backend != nullptr) {
-        for (std::size_t i = 0; i < outcome.PlaneViewsToCheck.size(); ++i) {
-            if (backend->Connectivity().ExtractProjectFromQuery(outcome.PlaneViewsToCheck[i].second).empty()) {
-                LOG_WARN("Plane view '%s' has no project scope; pick a project in the view editor",
-                         outcome.PlaneViewsToCheck[i].first.c_str());
-            }
-        }
-    }
+    WarnUnscopedPlaneViews(focusedContext().Backend.get(), outcome.PlaneViewsToCheck);
 
     // The queue views and every pane's rows come from the cache that is now there.
     if (offlineQueue_) {
@@ -542,7 +556,7 @@ void AppController::FinishStartupCacheOpen_(StartupCacheOpenOutcome outcome, boo
     if (pendingActions_) {
         pendingActions_->RequestSnapshotRefresh();
     }
-    if (leftViewHistory_) {
+    if (leftViewHistory_ && !keepSessionCache) {
         if (isReopen) {
             leftViewHistory_->ResetForCacheRecreate(); // the rows on screen came from the memory-only cache
         } else {
@@ -556,8 +570,13 @@ void AppController::FinishStartupCacheOpen_(StartupCacheOpenOutcome outcome, boo
     // for it before they read a pane's rows, and stale deletes wait for it too (StaleDeleteRetentionReady). Once it
     // has settled this posts the persist drain instead, for the marks that waited for a cache.
     LaunchPaneOwnedRestore_();
-    RefreshLocalDataAsync();
-    RereadOtherPanesFromCache_();
+    if (isReopen && outcome.Opened) {
+        // The file holds older copies of the rows on screen, or none of them: they stay until each pane's sync lands.
+        KeepPaneRowsAndResyncAfterReopen_();
+    } else if (!keepSessionCache) {
+        RefreshLocalDataAsync();
+        RereadOtherPanesFromCache_();
+    }
     // The saved user roster is read once per launch by the UI, on its first draw, which is before this open published
     // the cache: an offline start would show no roster for the whole session. Seed it now (a live roster is never
     // overridden).

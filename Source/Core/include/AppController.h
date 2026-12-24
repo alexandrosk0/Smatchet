@@ -2101,6 +2101,10 @@ class AppController : public IAppThreading,
     /// the new database on a worker (or empties it when there is none) and re-arms its first-sync latch, so a visible
     /// pane syncs again on the next frame. The focused pane is refreshed and re-synced by FinishCacheRecreate_ itself.
     void RefreshOtherPanesAfterCacheWipe_();
+    /// UI thread, after Retry opened the cache file in place of the session's memory-only cache: every pane keeps the
+    /// rows it shows (a pane without rows reads the file) and the other panes' first syncs are re-armed. The caller
+    /// starts the focused pane's full sync.
+    void KeepPaneRowsAndResyncAfterReopen_();
     /// OS window focus latch (plan item 17). Defaults true so targets without a focus signal
     /// always poll. Written by SetWindowFocused (any thread), read by TickChangeMonitors.
     std::atomic<bool> windowFocused_{true};
