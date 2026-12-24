@@ -1473,7 +1473,11 @@ class AppController : public IAppThreading,
     Result<std::vector<TrackerUser>, TrackerError>
     SearchUsersForBackendTyped(const std::string& expectedCacheBackendKey, const std::string& query) const;
     bool FocusedBackendSupportsMentions() const override;
-    Result<std::vector<TrackerUser>> FetchUsersByAccountIds(const std::vector<std::string>& accountIds) const override;
+    /// The people behind `accountIds`, bound to one pane like SearchUsersForBackendTyped and refused the same way.
+    /// Blocks on the network: workers only.
+    Result<std::vector<TrackerUser>, TrackerError>
+    FetchUsersByAccountIdsForBackendTyped(const std::string& expectedCacheBackendKey,
+                                          const std::vector<std::string>& accountIds) const;
 
     /// issue-comments PR-A — off-UI read wrapper around
     /// `ITrackerCollaboration::FetchIssueComments`. Latches the focused backend,
@@ -2424,6 +2428,11 @@ class AppController : public IAppThreading,
     Result<T, TrackerError>
     callCollaborationOn_(const GridLiveContext& ctx, const char* what, const std::string& subject,
                          const std::function<Result<T, TrackerError>(ITrackerCollaboration&)>& call) const;
+    /// The people calls bound to one pane: the check, the call and the check after it (SearchUsersForBackendTyped).
+    Result<std::vector<TrackerUser>, TrackerError> callPaneBoundPeople_(
+        const char* what, const std::string& subject, const std::string& expectedCacheBackendKey,
+        const std::function<Result<std::vector<TrackerUser>, TrackerError>(ITrackerCollaboration&,
+                                                                           const TrackerConfig&)>& call) const;
     // Kept as a delegator: the adapter's ITicketSyncDeps::PushOfflineReplayTimersDuringTransportOutage
     // override forwards here, and AppController routes it on into the connectivity service (which adds
     // the transport-down delay + the null-queue-guarded deps push).
