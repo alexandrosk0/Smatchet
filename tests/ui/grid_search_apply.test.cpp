@@ -59,6 +59,7 @@
 #include "imgui_internal.h" // ImGuiWindow, FindWindowByName
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
+#include "imgui_te_internal.h" // ImGuiTestInputs: the second press of a double click
 
 #include <algorithm>
 #include <chrono>
@@ -787,8 +788,8 @@ bool SuggestionRowCentre(ImGuiTestContext* ctx, const char* label, ImVec2& centr
     return true;
 }
 
-// Case 11 — what a mouse click on a row of the list does today (#3189): the press ends the box's edit, the list goes,
-// and no row is picked.
+// Case 11 — a mouse click on a row of the list picks it, as Enter does: a recent query is applied, a suggestion is
+// inserted and the caret comes back. The press ends the box's edit in the same frame, before the list is drawn.
 void RegisterClickPicksRow(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSearch", "Suggest_ClickPicksRow");
     t->TestFunc = [](ImGuiTestContext* ctx) {
@@ -811,9 +812,8 @@ void RegisterClickPicksRow(ImGuiTestEngine* engine) {
         if (SuggestionRowCentre(ctx, kQuery, at)) {
             ctx->MouseMoveToPos(at);
             ctx->MouseClick(ImGuiMouseButton_Left);
-            ctx->Yield(10);
-            IM_CHECK_NO_RET(g_ui.cfg.JqlQuery.empty());
-            IM_CHECK_STR_EQ_NO_RET(g_ui.focusedPane().gridSearchBuf, "");
+            IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return g_ui.cfg.JqlQuery == kQuery; }));
+            IM_CHECK_STR_EQ_NO_RET(g_ui.focusedPane().gridSearchBuf, kQuery);
         }
         ReplaceGridSearch(ctx, "");
         smatchet::recents::EndSharedTestScope();
@@ -827,9 +827,43 @@ void RegisterClickPicksRow(ImGuiTestEngine* engine) {
         IM_CHECK_NO_RET(YieldUntil(ctx, [] { return GridSearchListShowing(); }));
         if (SuggestionRowCentre(ctx, "Status (status)", at)) {
             ctx->MouseMoveToPos(at);
-            ctx->MouseClick(ImGuiMouseButton_Left);
-            ctx->Yield(10);
-            IM_CHECK_STR_EQ_NO_RET(g_ui.focusedPane().gridSearchBuf, "sta");
+            ctx->MouseDown(ImGuiMouseButton_Left);
+            for (int step = 1; step <= 8; ++step) { // a hand that moves a little before it lets go
+                ctx->MouseMoveToPos(ImVec2(at.x + static_cast<float>(step), at.y));
+                ctx->Yield();
+            }
+            ctx->MouseUp(ImGuiMouseButton_Left);
+            IM_CHECK_NO_RET(
+                YieldUntil(ctx, [] { return std::strncmp(g_ui.focusedPane().gridSearchBuf, "status", 6) == 0; }));
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return GridSearchBoxActive(); }));
+            const ImGuiInputTextState* edit = ImGui::GetInputTextState(g_ui.focusedPane().gridSearchInputId);
+            IM_CHECK_NO_RET(edit != nullptr && !edit->HasSelection());
+
+            // The second press of a double click picks nothing more. "status i" lists IN, IS, IS NOT; once IS is
+            // picked the list is IS, IS NOT, so the mouse then rests on IS NOT.
+            ReplaceGridSearch(ctx, "status = 1 AND status i");
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return GridSearchListShowing(); }));
+            if (SuggestionRowCentre(ctx, "IS", at)) {
+                ctx->MouseMoveToPos(at);
+                ctx->MouseClick(ImGuiMouseButton_Left);
+                // The list is back, still within the double-click time.
+                IM_CHECK_NO_RET(YieldUntil(
+                    ctx,
+                    [] {
+                        return GridSearchBoxActive() && GridSearchListShowing() &&
+                               std::strcmp(g_ui.focusedPane().gridSearchBuf, "status = 1 AND status IS") == 0;
+                    },
+                    12));
+                // Through the raw input: MouseDown() clears the click time, so it never makes a double click.
+                ctx->Inputs->MouseButtonsValue = 1 << ImGuiMouseButton_Left;
+                ctx->Yield();
+                IM_CHECK_EQ_NO_RET(ImGui::GetMouseClickedCount(ImGuiMouseButton_Left), 2);
+                ctx->Yield();
+                ctx->Inputs->MouseButtonsValue = 0;
+                ctx->Yield(2);
+                IM_CHECK_NO_RET(YieldUntil(ctx, [] { return GridSearchBoxActive(); }));
+                IM_CHECK_STR_EQ_NO_RET(g_ui.focusedPane().gridSearchBuf, "status = 1 AND status IS");
+            }
         }
         ReplaceGridSearch(ctx, ""); // teardown
         g_ui.focusedPane().gridSearchBuf[0] = '\0';

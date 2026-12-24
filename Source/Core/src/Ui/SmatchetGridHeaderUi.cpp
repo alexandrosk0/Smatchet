@@ -516,8 +516,18 @@ bool DrawGridSearchSuggestions(const AppController& app, UiDrawSession& d, const
                                const ImVec2& rectMin, const ImVec2& rectSize, bool boxHot) {
     namespace gs = smatchet::gridsearch;
     JqlEditorState& acp = d.gridSearchAcp;
+    // A press on the list ends the box's edit in this same frame, before the list is drawn: without this last draw no
+    // row would ever see the click. The second press of a double click picks nothing more; it only keeps the caret.
+    const bool pressInList = ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
+                             acp.jqlAcpPopupMax.y > acp.jqlAcpPopupMin.y &&
+                             ImGui::IsMouseHoveringRect(acp.jqlAcpPopupMin, acp.jqlAcpPopupMax, false);
+    if (pressInList && ImGui::GetMouseClickedCount(ImGuiMouseButton_Left) > 1) {
+        acp.jqlAcpWantsJqlInputFocus = true;
+        return false;
+    }
     TrackerQueryAcp_TickPaneUserSearch(app, d.gridSearchAcpCacheKey, acp, meta, kind);
-    if (!boxHot || acp.jqlAcpListDismissed || built != modeNow || modeNow == gs::GridSearchSuggestMode::Off) {
+    if ((!boxHot && !pressInList) || acp.jqlAcpListDismissed || built != modeNow ||
+        modeNow == gs::GridSearchSuggestMode::Off) {
         return false;
     }
     std::vector<QuerySuggestion> merged = build.Items;
@@ -579,6 +589,9 @@ void DrawGridSearchModeGlyph(smatchet::gridsearch::GridSearchInputKind kind,
 // only by the box it came from.
 void TakeGridSearchFocusRequests(UiDrawSession& d, GridPane& pane, bool ownsAcp) {
     if (ownsAcp && d.gridSearchAcp.jqlAcpWantsJqlInputFocus) {
+        if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            return; // still the pick's press: the box would read a small move of the mouse as selecting its text
+        }
         d.gridSearchAcp.jqlAcpWantsJqlInputFocus = false;
         ImGui::SetKeyboardFocusHere();
         return;
