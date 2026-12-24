@@ -184,6 +184,8 @@ TEST_CASE("A comment never takes the one after it into its code block") {
         "- ```\n```\ntext\n2. ```\n   x\n   ```",
         "- text\n    ```\n    code\n\nplain", // the item ends, and the block that was never closed with it
         "1. Run:\n    ```\n    code\n\nThen it fails.",
+        "-   \n  ```\n  x\n\nplain", // a marker alone on its line: its text starts one blank on
+        "1. a\n  ```\n  x\n  ```",   // not indented to the item's text, so not in the item
         "Steps:\n2. ```\n   x\n   ```",
     };
     for (const char* body : bodies) {
