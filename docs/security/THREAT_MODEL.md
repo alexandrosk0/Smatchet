@@ -88,7 +88,7 @@ The update check asks GitHub for this repository's releases. An installer is dow
 
 ### 6. Secrets and data at rest
 
-A Jira token or Plane key is used only for the site it was saved for; after the site changes it has to be entered again. Credentials are stored in the user's configuration file: encrypted with the Windows user's DPAPI key on Windows and with the Android Keystore on Android; on Linux and macOS in a file readable only by the user (mode 0600). The cache, attachments, logs and crash dumps are ordinary files in the user's profile. Log lines pass through redaction for tokens, authorization headers, credentials in URLs and e-mail addresses before they are written.
+A Jira token or Plane key is used only for the site it was saved for; after the site changes it has to be entered again. Exceptions: an extra Jira site without its own token uses the first site's, `SMATCHET_TRACKER_BASE_URL` sends the stored token to the site it names, and a token saved by an older version is not tied to a site until it is saved again. Credentials are stored in the user's configuration file: encrypted with the Windows user's DPAPI key on Windows and with the Android Keystore on Android; on Linux and macOS in a file readable only by the user (mode 0600). The cache, attachments, logs and crash dumps are ordinary files in the user's profile. Log lines pass through redaction for tokens, authorization headers, credentials in URLs and e-mail addresses before they are written.
 
 *Residual risk:* anything running as the user can read these files; on Linux and macOS the credentials are not encrypted. Full-disk encryption and normal endpoint controls are assumed. Ticket content in the cache, logs and crash dumps is not redacted.
 

@@ -166,6 +166,12 @@ TEST_CASE("UpgradeCleartextBase: a base without a scheme is cleartext to libcurl
     // A "://" behind the host is not a scheme.
     CHECK(UpgradeCleartextBase("plane.example.com/a://b") == "https://plane.example.com/a://b");
     CHECK(UpgradeCleartextBase("plane.example.com?u=http://x") == "https://plane.example.com?u=http://x");
+    // Nor does it name the host: these go to plane.example.com, not to this machine.
+    CHECK(UpgradeCleartextBase("plane.example.com/login?next=http://localhost:3000") ==
+          "https://plane.example.com/login?next=http://localhost:3000");
+    CHECK(UpgradeCleartextBase("plane.example.com/a://127.0.0.1") == "https://plane.example.com/a://127.0.0.1");
+    CHECK(UpgradeCleartextBase("plane.example.com/x://") == "https://plane.example.com/x://");
+    CHECK(UpgradeCleartextBase("localhost:3000/a://plane.example.com") == "localhost:3000/a://plane.example.com");
     // This machine stays as written.
     CHECK(UpgradeCleartextBase("localhost:3000") == "localhost:3000");
     CHECK(UpgradeCleartextBase("127.0.0.1:8080/api") == "127.0.0.1:8080/api");

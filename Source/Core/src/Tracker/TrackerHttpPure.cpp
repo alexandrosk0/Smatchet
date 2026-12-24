@@ -12,21 +12,26 @@ namespace TrackerHttpPure {
 
 namespace {
 
+// "scheme://" in front of the authority. A "://" further on (in a path or a query) is not a scheme.
+bool HasScheme(const std::string& trimmed) {
+    const std::size_t sep = trimmed.find("://");
+    return sep != std::string::npos && sep > 0 && trimmed.find_first_of("/?#") == sep + 1;
+}
+
 // Strip scheme, userinfo, path/query, and an optional :port from a base URL, leaving the
 // bare host. Handles bracketed IPv6 (`[::1]:443`). Returns lowercased host.
 std::string HostFromBase(const std::string& rawBase) {
     std::string s = TrimCopyIsspace(rawBase);
-    const std::size_t scheme = s.find("://");
-    if (scheme != std::string::npos) {
-        s = s.substr(scheme + 3);
+    if (HasScheme(s)) {
+        s = s.substr(s.find("://") + 3);
     }
     // Cut at the first path/query/fragment delimiter.
     const std::size_t pathCut = s.find_first_of("/?#");
     if (pathCut != std::string::npos) {
         s = s.substr(0, pathCut);
     }
-    // Drop userinfo (user:pass@host). The last '@' ends it, as libcurl reads it: with the first one,
-    // "x@localhost:1@host" would pass for this machine.
+    // Drop userinfo (user:pass@host). libcurl refuses an address with two '@'; the last one counts
+    // here so that "x@localhost:1@host" never passes for this machine.
     const std::size_t at = s.rfind('@');
     if (at != std::string::npos) {
         s = s.substr(at + 1);
@@ -105,12 +110,6 @@ constexpr std::size_t kHttpPrefixLen = 7; // strlen("http://")
 
 bool HasHttpPrefix(const std::string& trimmed) {
     return ToLowerAsciiCopy(trimmed.substr(0, kHttpPrefixLen)) == "http://";
-}
-
-// "scheme://" in front of the authority. A "://" further on (in a path or a query) is not a scheme.
-bool HasScheme(const std::string& trimmed) {
-    const std::size_t sep = trimmed.find("://");
-    return sep != std::string::npos && sep > 0 && trimmed.find_first_of("/?#") == sep + 1;
 }
 
 } // namespace
