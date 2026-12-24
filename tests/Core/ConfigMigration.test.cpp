@@ -719,6 +719,40 @@ TEST_CASE("ConfigMigration grid column keys: flag set on disk skips the seed (re
     CHECK(cfg.Keybindings.FindBindingIndex("grid.sort.edit", "{}") < 0);
 }
 
+// --- Read-only table column keys — one-shot seed migration (migrated_table_column_keys_v1) ---
+
+TEST_CASE("ConfigMigration table column keys: seeds once, keeps a held chord with its owner") {
+    smatchet_tests::TestEnvGuard env;
+    WriteConfigRaw(env, R"json({"tracker_type":"Jira","migrated_grid_column_keys_v1":true,"keybindings":{"bindings":[
+        {"command_id":"view.toggle.log","hotkey":"Shift+Alt+=","args_json":"{}","enabled":true}
+    ]}})json");
+
+    const TrackerConfig cfg = ConfigManager::Load();
+
+    CHECK(cfg.MigratedTableColumnKeysV1 == true);
+    CHECK(cfg.Keybindings.FindBindingIndex("ui.table.column_grow", "{}") < 0); // the user's chord stays theirs
+    const int idx = cfg.Keybindings.FindBindingIndex("ui.table.column_shrink", "{}");
+    REQUIRE(idx >= 0);
+    CHECK(cfg.Keybindings.Bindings[static_cast<std::size_t>(idx)].PrimaryHotkey() == "Shift+Alt+-");
+    CHECK(cfg.Keybindings.FindBindingIndex("grid.column.widen", "{}") < 0); // the grid keys' own flag still holds
+}
+
+TEST_CASE("ConfigMigration table column keys: the flag survives a save, so a removed row stays removed") {
+    smatchet_tests::TestEnvGuard env;
+    WriteConfigRaw(env, R"json({"tracker_type":"Jira","keybindings":{"bindings":[]}})json");
+
+    TrackerConfig first = ConfigManager::Load();
+    const int idx = first.Keybindings.FindBindingIndex("ui.table.column_grow", "{}");
+    REQUIRE(idx >= 0);
+    first.Keybindings.Bindings.erase(first.Keybindings.Bindings.begin() + idx);
+    ConfigManager::Save(first);
+    ConfigManager::InvalidateCache();
+
+    const TrackerConfig second = ConfigManager::Load();
+    CHECK(second.MigratedTableColumnKeysV1 == true);
+    CHECK(second.Keybindings.FindBindingIndex("ui.table.column_grow", "{}") < 0);
+}
+
 // Dispatch fires every enabled binding whose chord matches a key press, so the seed must not put a
 // default onto a chord an enabled binding for another command already holds (#2507).
 
@@ -1022,6 +1056,11 @@ TEST_CASE("ConfigMigration fresh profile: marks every keybinding seed applied on
     CHECK(cfg.MigratedMultiHotkeyZoomV2 == true);
     CHECK(cfg.MigratedMultiHotkeyZoomV3 == true);
     CHECK(cfg.MigratedActionKeysV1 == true);
+    CHECK(cfg.MigratedTabKeysV1 == true);
+    CHECK(cfg.MigratedGridColumnKeysV1 == true);
+    CHECK(cfg.MigratedTableColumnKeysV1 == true);
+    CHECK(cfg.MigratedGlobalKeysV1 == true);
+    CHECK(cfg.MigratedShortcutsHelpV1 == true);
     CHECK(cfg.RepairedMigratedChordCollisionsV1 == true); // nothing ran before the flags, so nothing to repair
     // The rows the seeds would add are already there, so marking the flags loses nothing.
     CHECK(cfg.Keybindings.FindBindingIndex("ui.list.remove", "{}") >= 0);
@@ -1032,8 +1071,10 @@ TEST_CASE("ConfigMigration fresh profile: a seeded binding cleared in the first 
     smatchet_tests::TestEnvGuard env;
     WriteConfigRaw(env, "");
 
-    // One row from each seed that copies rows out of Defaults(): gesture, quick-create, grid search, action keys.
-    const char* const kClearedIds[] = {"ui.list.remove", "issue.quick_create.open", "grid.search.focus", "view.next"};
+    // One row from each seed that copies rows out of Defaults(): gesture, quick-create, grid search, action, table
+    // column keys.
+    const char* const kClearedIds[] = {"ui.list.remove", "issue.quick_create.open", "grid.search.focus", "view.next",
+                                       "ui.table.column_grow"};
 
     TrackerConfig first = ConfigManager::Load();
     for (const char* id : kClearedIds) {

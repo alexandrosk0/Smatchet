@@ -102,8 +102,8 @@ inline ConfirmPick ResolveConfirmEnter(bool enterPressed, bool dialogOwnsKeyboar
 /// App-wide shortcuts stay off while a modal dialog is up: a command run behind a confirm can change or
 /// remove the very thing the confirm is about. Only commands that change how the app looks, never what it
 /// holds, still run (zoom, fullscreen). The command palette is muted too. The focus-scoped gesture commands
-/// (ui.list.*, ui.splitter.*) also run: they reach only the list or divider that has the keyboard, and those
-/// sit inside dialogs (the Customize Toolbar button list, the long-text editor's divider).
+/// (ui.list.*, ui.splitter.*, ui.table.*) also run: they reach only the list, divider or table column that has the
+/// keyboard, and those sit inside dialogs (the Customize Toolbar button list, the long-text editor's divider).
 inline bool GlobalShortcutAllowedUnderModal(const char* commandId) {
     if (commandId == nullptr) {
         return false;

@@ -6,13 +6,13 @@ These were deferred while #2432 and #2434 held their files; both have merged, so
 
 - **Views-dashboard row reorder:** rebind its hardcoded Alt+Up / Alt+Down to `ui.list.*`
   (`SmatchetViewsDashboardUi_widgets.cpp`).
-- **`--strict` for the drag check:** `scripts/dev/test-drag-keyboard-equivalent.sh` still lists one unmarked
-  drag source (the Views-dashboard rows) as WARN-only; mark it and turn `--strict` on in CI.
+- **`--strict` for the drag check:** `scripts/dev/test-drag-keyboard-equivalent.sh` still lists two unmarked
+  drag sources as WARN-only: the Views-dashboard rows and the Markdown tables
+  (`debt/2026-12-24-markdown-table-column-keys.md`). Mark both, then turn `--strict` on in CI.
 - **Bucket-E mutation check not run** for `tests/ui/gesture_keys.test.cpp`: revert a consumer's take, a command's
   post or a default binding on a scratch branch and confirm each case goes red.
 
-Already tracked elsewhere: column resize on read-only tables
-(`debt/2026-11-16-readonly-table-column-resize-keys.md`), the headless edge-panel gap
+Already tracked elsewhere: the headless edge-panel gap
 (`tooling/2026-11-17-bucket-e-headless-lane-realises-no-edge-panel.md`), the WindowExpand dock flake
 (`tooling/2026-11-17-bucket-e-windowexpand-dock-flake`); #29 / #30 belong to Wave 3.
 

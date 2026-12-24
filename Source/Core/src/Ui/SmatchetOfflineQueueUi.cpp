@@ -14,6 +14,7 @@
 #include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h"
 #include "SmatchetToast.h"
+#include "Ui/GestureKeys.h"
 #include "Ui/ComposerMentionPure.h"
 #include "Ui/DialogKeysPure.h"
 #include "Ui/SmatchetSubmitKeys.h"
@@ -1229,6 +1230,7 @@ static void DrawOfflineQueueTable(OfflineDrawCtx& ctx) {
     std::vector<UnifiedOfflineRow>& rows = ctx.rows;
 
     const float tblH = OfflineAuxTableOuterHeight(rows.size());
+    // keyboard-equivalent: ui.table.column_grow, ui.table.column_shrink
     const ImGuiTableFlags flags = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable |
                                   ImGuiTableFlags_ScrollY | ImGuiTableFlags_ScrollX | ImGuiTableFlags_NoSavedSettings;
     if (ImGui::BeginTable("offlineQueueTbl", Col_COUNT, flags, ImVec2(0.0f, tblH))) {
@@ -1253,6 +1255,7 @@ static void DrawOfflineQueueTable(OfflineDrawCtx& ctx) {
             ImGui::PopID();
         }
         ImGui::EndTable();
+        smatchet::ui::ResizeTableColumnFromKeys("offlineQueueTbl");
     }
 }
 
