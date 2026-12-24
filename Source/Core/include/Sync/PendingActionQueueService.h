@@ -43,11 +43,11 @@ namespace sync {
 /// not be read; the set is then incomplete and must not be used to delete anything.
 bool CollectStagedReferences(ISyncCache& cache, std::set<std::string>& out);
 
-/// Worker only. Delete each copy in `stagedIds` that no queued or failed row names any more. A draft queued twice
-/// names one copy in two rows, so the row that used a copy cannot delete it alone. Call after the caller's own row is
-/// gone. When the rows cannot be read nothing is deleted; the startup sweep removes the copies later. Unlike the sweep
-/// (AppController::Impl::CollectStagedReferences) it does not check which cache file this is: it only removes ids its
-/// caller just used, which are random and named by no other user-data folder.
+/// Worker only. Delete each copy in `stagedIds` that no queued or failed row names and no live create leases. A draft
+/// queued twice names one copy in two rows, so the row that used a copy cannot delete it alone. Call after the caller's
+/// own row is gone. When the rows cannot be read nothing is deleted; the startup sweep removes the copies later. Unlike
+/// the sweep (AppController::Impl::CollectStagedReferences) it does not check which cache file this is: it only removes
+/// ids its caller just used, which are random and named by no other user-data folder.
 void RemoveStagedCopiesNoLongerNamed(ISyncCache* cache, IOfflineQueueDeps& deps,
                                      const std::vector<std::string>& stagedIds);
 } // namespace sync
