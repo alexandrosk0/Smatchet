@@ -2817,6 +2817,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         # The real Annotate window in a headless ImGui context: no UI-thread wait on a loading file (#3194), a stale
         # day lookup is dropped (#3200), Esc closes only the dialog (#3201).
         Core/AnnotateAnalysisUi.posix.test.cpp
+        # User Info: a load a close cut short is loaded again (#3278); groups come from the pane's tracker (#3280).
+        Core/UserInfoWindow.posix.test.cpp
     )
     target_include_directories(SmatchetCommandsTests PRIVATE
         "${CMAKE_SOURCE_DIR}/Source/Core/include"

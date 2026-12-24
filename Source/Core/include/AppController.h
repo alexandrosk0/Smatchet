@@ -1519,6 +1519,12 @@ class AppController : public IAppThreading,
                           const std::string& dayTo, const std::string& projectScope,
                           TrackerActivityProgress& progress) const;
 
+    /// Group names for `accountId` via the pane's ITrackerActivity: the account belongs to that pane's tracker,
+    /// whatever pane has the focus by now (#3280),
+    /// unless the pane has been closed: then the fallback above applies.
+    Result<std::vector<std::string>> FetchPaneUserGroupNames(const std::string& paneId,
+                                                             const std::string& accountId) const;
+
     /// Cancel the pane's in-flight FetchPaneUserActivity (safe from any thread; no-op
     /// when the pane has no activity role).
     void ClearPaneUserActivity(const std::string& paneId) const;
@@ -1659,6 +1665,10 @@ class AppController : public IAppThreading,
     /// (unknown id / retired mid-flight). Never null — the default context is permanent.
     GridLiveContext& paneContextOrFocused_(const std::string& paneId);
     const GridLiveContext& paneContextOrFocused_(const std::string& paneId) const;
+    /// `paneId`'s backend for a worker thread (Issue #1457): resolved as paneContextOrFocused_ does, but under
+    /// gridContextsMutex_ and latched there. The latch (ADR-0012) is all the caller carries across its blocking
+    /// call. May be null.
+    std::shared_ptr<ITrackerBackend> latchPaneBackendOffUi_(const std::string& paneId) const;
     /// Ticket ids held by every live context OTHER than `self` that shares `self`'s cache
     /// backend key. Backs `ITicketSyncDeps::TicketIdsRetainedByOtherContexts` so a pane's
     /// full-sync stale-deletion does not delete rows a sibling pane is displaying (the SQLite

@@ -28,7 +28,8 @@ void AppendError(std::string& outError, const std::string& msg) {
 } // namespace
 
 bool GitHubCommitsForUser(const TrackerConfig& cfg, const std::string& authorEmailOrLogin, int maxN,
-                          std::vector<VcsSubmission>& outCommits, std::string& outError) {
+                          std::vector<VcsSubmission>& outCommits, std::string& outError,
+                          const smatchet::ui::CancelToken& cancel) {
     outCommits.clear();
     outError.clear();
     if (cfg.GitHubPat.empty()) {
@@ -60,6 +61,10 @@ bool GitHubCommitsForUser(const TrackerConfig& cfg, const std::string& authorEma
         smatchet::github::ResolveGitHubRequestAuth(cfg.GitHubBaseUrl, cfg.GitHubPat, std::string());
     const cpr::Header headers = GitHubCommitFeedHeaders(auth.Pat);
     for (size_t i = 0; i < repos.size(); ++i) {
+        if (cancel.IsCancelled()) {
+            AppendError(outError, "cancelled");
+            return false;
+        }
         const size_t slash = repos[i].find('/');
         if (slash == std::string::npos || slash == 0 || slash + 1 >= repos[i].size()) {
             AppendError(outError, "bad repo entry '" + repos[i] + "' (want owner/repo)");
@@ -70,7 +75,8 @@ bool GitHubCommitsForUser(const TrackerConfig& cfg, const std::string& authorEma
         const std::string repo = repos[i].substr(slash + 1);
         const std::string url = auth.BaseUrl + smatchet::github::BuildCommitListUrlSuffix(owner, repo, capped) +
                                 "&author=" + UrlEncode(authorEmailOrLogin);
-        const cpr::Response resp = TrackerGetLogged("GitHubCommits", url, headers);
+        const cpr::Response resp =
+            TrackerGetLogged("GitHubCommits", url, headers, [&cancel]() { return cancel.IsCancelled(); });
         if (resp.status_code != 200) {
             AppendError(outError,
                         repos[i] + ": " +
@@ -81,6 +87,10 @@ bool GitHubCommitsForUser(const TrackerConfig& cfg, const std::string& authorEma
         std::vector<VcsSubmission> repoRows = ParseGitHubCommitListJson(resp.text);
         LOG_DEBUG("GitHubCommitsForUser: %s rows=%zu", repos[i].c_str(), repoRows.size());
         outCommits = MergeFeedsNewestFirst(outCommits, repoRows);
+    }
+    if (cancel.IsCancelled()) {
+        AppendError(outError, "cancelled");
+        return false;
     }
     if (outCommits.size() > static_cast<size_t>(capped)) {
         outCommits.resize(static_cast<size_t>(capped));

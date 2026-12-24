@@ -56,6 +56,10 @@ class CancelToken {
     /// still stops while the new worker runs against the new flag.
     void Reset() { flag_ = std::make_shared<std::atomic<bool>>(false); }
 
+    /// The flag itself, for a blocking call that takes one (`SubprocessCapture::CaptureOptions::cancelToken`,
+    /// `P4CancelFlag`). It stays tied to this token as it is now: a later Reset() does not move it along.
+    const std::shared_ptr<std::atomic<bool>>& Flag() const { return flag_; }
+
   private:
     std::shared_ptr<std::atomic<bool>> flag_;
 };

@@ -74,10 +74,12 @@ void SmatchetUserInfoUi::DrawWindow(AppController& app, UiDrawSession& d, bool* 
         }
         return;
     }
-    wasOpen_ = true;
     if (d.userInfoRequestPending) {
         adoptPendingRequest(app, d);
+    } else if (!wasOpen_) {
+        resumeInterruptedFetches(app, d);
     }
+    wasOpen_ = true;
     SmatchetWindowExpand::BeginWindow(d, "User Info");
     if (!ImGui::Begin("User Info", open)) {
         ImGui::End();
@@ -114,6 +116,9 @@ void SmatchetUserInfoUi::adoptPendingRequest(AppController& app, UiDrawSession& 
     email_ = d.userInfoEmail;
     accountId_ = d.userInfoAccountId;
     ++generation_;
+    vcsInterrupted_ = false;
+    activityInterrupted_ = false;
+    groupsInterrupted_ = false;
     vcs_ = VcsPayload();
     activity_ = ActivityPayload();
     groups_ = GroupsPayload();
@@ -125,23 +130,50 @@ void SmatchetUserInfoUi::adoptPendingRequest(AppController& app, UiDrawSession& 
     annotateCfg_ = ConfigManager::LoadAnnotateAnalysis();
     supportsActivity_ = app.PaneSupportsActivity(paneId_);
     activityDayFilter_ = d.cfg.UserActivityDayWindow > 0 ? d.cfg.UserActivityDayWindow : 30;
+    startVcsFetch(d);
+    if (supportsActivity_) {
+        startActivityFetch(app);
+        startGroupsFetch(app);
+    }
+}
+
+void SmatchetUserInfoUi::startVcsFetch(UiDrawSession& d) {
     if (vcsLoading_) {
         vcsRelaunch_ = true;
     } else {
         launchVcsFetch(d);
     }
-    if (supportsActivity_) {
-        if (activityLoading_) {
-            activityRelaunch_ = true;
-        } else {
-            launchActivityFetch(app);
-        }
-        if (groupsLoading_) {
-            groupsRelaunch_ = true;
-        } else {
-            launchGroupsFetch(app);
-        }
+}
+
+void SmatchetUserInfoUi::startActivityFetch(AppController& app) {
+    if (activityLoading_) {
+        activityRelaunch_ = true;
+    } else {
+        launchActivityFetch(app);
     }
+}
+
+void SmatchetUserInfoUi::startGroupsFetch(AppController& app) {
+    if (groupsLoading_) {
+        groupsRelaunch_ = true;
+    } else {
+        launchGroupsFetch(app);
+    }
+}
+
+void SmatchetUserInfoUi::resumeInterruptedFetches(AppController& app, UiDrawSession& d) {
+    if (vcsInterrupted_) {
+        startVcsFetch(d);
+    }
+    if (activityInterrupted_) {
+        startActivityFetch(app);
+    }
+    if (groupsInterrupted_) {
+        startGroupsFetch(app);
+    }
+    vcsInterrupted_ = false;
+    activityInterrupted_ = false;
+    groupsInterrupted_ = false;
 }
 
 void SmatchetUserInfoUi::launchVcsFetch(UiDrawSession& d) {
@@ -163,21 +195,23 @@ void SmatchetUserInfoUi::launchVcsFetch(UiDrawSession& d) {
     vcsFuture_ = std::async(std::launch::async, [gen, maxN, cutoff, email, gitAuthor, annotateCfg, cfg, cancel]() {
         VcsPayload p;
         p.Gen = gen;
-        // WS-A cooperative cancel: bail before the p4 round-trip if already abandoned.
+        // WS-A cooperative cancel: bail before the p4 round-trip if already abandoned. The p4 calls take the flag
+        // too, so a running p4 is stopped instead of holding the join until its timeout (#3279).
         if (cancel.IsCancelled()) {
             return p;
         }
         // Prefer the authoritative email->login map from `p4 users` (the p4 login often
         // differs from the email local-part, e.g. "alexk" for "alexkonstantonis@gmail.com");
         // fall back to the naive local-part strip when p4 has no matching user.
-        std::string p4User = P4UserForEmail(annotateCfg, email);
+        std::string p4User = P4UserForEmail(annotateCfg, email, cancel.Flag());
         if (p4User.empty()) {
             p4User = Vcs::P4UserFromEmail(email);
         }
         if (p4User.empty()) {
             p.P4Error = "No Perforce user (email unknown).";
         } else {
-            Result<std::vector<P4ChangeSummary>> changesResult = P4ChangesForUser(annotateCfg, p4User, maxN);
+            Result<std::vector<P4ChangeSummary>> changesResult =
+                P4ChangesForUser(annotateCfg, p4User, maxN, cancel.Flag());
             if (changesResult.has_value()) {
                 const std::vector<P4ChangeSummary>& changes = changesResult.value();
                 for (size_t i = 0; i < changes.size(); ++i) {
@@ -196,7 +230,7 @@ void SmatchetUserInfoUi::launchVcsFetch(UiDrawSession& d) {
         }
         std::vector<Vcs::VcsSubmission> commits;
         std::string gitErr;
-        if (Vcs::GitHubCommitsForUser(cfg, gitAuthor, maxN, commits, gitErr)) {
+        if (Vcs::GitHubCommitsForUser(cfg, gitAuthor, maxN, commits, gitErr, cancel)) {
             for (size_t i = 0; i < commits.size(); ++i) {
                 if (Vcs::KeepOnOrAfterCutoff(commits[i].Timestamp, cutoff)) {
                     p.GitRows.push_back(std::move(commits[i]));
@@ -270,17 +304,18 @@ void SmatchetUserInfoUi::launchGroupsFetch(AppController& app) {
     }
     groupsLoading_ = true;
     const int gen = generation_;
+    const std::string paneId = paneId_;
     const std::string accountId = accountId_;
     AppController* appPtr = &app;
     const smatchet::ui::CancelToken cancel = cancelGate_.Token();
-    groupsFuture_ = std::async(std::launch::async, [gen, accountId, appPtr, cancel]() {
+    groupsFuture_ = std::async(std::launch::async, [gen, paneId, accountId, appPtr, cancel]() {
         GroupsPayload p;
         p.Gen = gen;
         // WS-A (Pillar-3): bail before dereferencing appPtr if cancelled.
         if (cancel.IsCancelled()) {
             return p;
         }
-        Result<std::vector<std::string>> r = appPtr->FetchUserGroupNames(accountId);
+        Result<std::vector<std::string>> r = appPtr->FetchPaneUserGroupNames(paneId, accountId);
         if (r.has_value()) {
             p.Names = std::move(r.value());
         } else {
@@ -460,6 +495,16 @@ void SmatchetUserInfoUi::closeCleanup(AppController& app) {
     appForShutdownCancel_ = &app;
     LatchShutdownCancelHook();
     cancelGate_.SignalAndReset();
+    // A cancelled worker still returns what it had, without an error. The new generation drops that cut-short
+    // answer, so it never reads as "none", and the sections it was for load again on the next open (#3278). A group's
+    // members need no flag: a group with neither members nor an error is asked for when it is drawn.
+    ++generation_;
+    vcsInterrupted_ = vcsInterrupted_ || vcsLoading_;
+    activityInterrupted_ = activityInterrupted_ || activityLoading_;
+    groupsInterrupted_ = groupsInterrupted_ || groupsLoading_;
+    vcsRelaunch_ = false;
+    activityRelaunch_ = false;
+    groupsRelaunch_ = false;
     P4ClPreview::DetachInFlight();
 }
 

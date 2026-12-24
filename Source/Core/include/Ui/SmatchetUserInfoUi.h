@@ -83,6 +83,12 @@ class SmatchetUserInfoUi {
 
     // Lifecycle + fetch plumbing (SmatchetUserInfoUi.cpp).
     void adoptPendingRequest(AppController& app, UiDrawSession& d);
+    /// Reloads the sections whose load a close cut short.
+    void resumeInterruptedFetches(AppController& app, UiDrawSession& d);
+    /// Launch now, or once the worker still winding down has drained.
+    void startVcsFetch(UiDrawSession& d);
+    void startActivityFetch(AppController& app);
+    void startGroupsFetch(AppController& app);
     void launchVcsFetch(UiDrawSession& d);
     void launchActivityFetch(AppController& app);
     void launchGroupsFetch(AppController& app);
@@ -117,7 +123,7 @@ class SmatchetUserInfoUi {
     std::string email_;
     std::string accountId_;
     bool supportsActivity_ = false;
-    /// Bumped on every retarget; stale worker payloads (older Gen) are dropped.
+    /// Bumped on every retarget and close; stale worker payloads (older Gen) are dropped.
     int generation_ = 0;
 
     /// Point cancelGate_'s IO-cancel hook at the current pane. Called whenever
@@ -146,6 +152,10 @@ class SmatchetUserInfoUi {
     bool vcsRelaunch_ = false;
     bool activityRelaunch_ = false;
     bool groupsRelaunch_ = false;
+    // Still loading when the window closed: loaded again on the next open.
+    bool vcsInterrupted_ = false;
+    bool activityInterrupted_ = false;
+    bool groupsInterrupted_ = false;
 
     // Adopted (current-generation) payloads.
     VcsPayload vcs_;

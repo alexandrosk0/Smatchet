@@ -1745,12 +1745,22 @@ void AppController::UpdateCachedCommentsFromThread(const std::string& issueId,
 }
 
 Result<std::vector<std::string>> AppController::FetchUserGroupNames(const std::string& accountId) const {
+    return FetchPaneUserGroupNames(std::string(), accountId); // no pane has an empty id: the focused one answers
+}
+
+std::shared_ptr<ITrackerBackend> AppController::latchPaneBackendOffUi_(const std::string& paneId) const {
+    std::lock_guard<std::mutex> mapLk(gridContextsMutex_);
+    const auto it = gridContexts_.find(paneId);
+    const GridLiveContext* ctx = (it != gridContexts_.end()) ? it->second.get() : focusedContextPtr_.load();
+    return std::atomic_load(&ctx->Backend);
+}
+
+Result<std::vector<std::string>> AppController::FetchPaneUserGroupNames(const std::string& paneId,
+                                                                        const std::string& accountId) const {
     using GroupNamesResult = Result<std::vector<std::string>>;
-    std::shared_ptr<ITrackerBackend> backend = std::atomic_load(
-        &focusedContext()
-             .Backend); // latch: live tracker swap (SetBackend) must not free the backend mid-call (ADR 0012)
+    const std::shared_ptr<ITrackerBackend> backend = latchPaneBackendOffUi_(paneId);
     if (!backend) {
-        return GroupNamesResult::Err("Jira backend is not initialized.");
+        return GroupNamesResult::Err("Tracker backend is not initialized.");
     }
     if (!backend->Activity()) {
         return GroupNamesResult::Err("Tracker backend does not support activity features.");
@@ -1759,8 +1769,8 @@ Result<std::vector<std::string>> AppController::FetchUserGroupNames(const std::s
     GroupNamesResult outcome = smatchet::collab::CollaborationResultToResult<std::vector<std::string>>(
         backend->Activity()->FetchUserGroupNames(cfg, accountId));
     if (!outcome.has_value()) {
-        LOG_ERROR("AppController::FetchUserGroupNames failed account=%s err=%s", TruncateForLog(accountId, 40).c_str(),
-                  outcome.error().c_str());
+        LOG_ERROR("AppController::FetchPaneUserGroupNames failed pane=%s account=%s err=%s", paneId.c_str(),
+                  TruncateForLog(accountId, 40).c_str(), outcome.error().c_str());
         return outcome;
     }
     requestDeferredLiveTrackerBackendSuccessNotify_();
@@ -1779,17 +1789,7 @@ AppController::FetchPaneUserActivity(const std::string& paneId, const std::strin
                                      const std::string& dayFrom, const std::string& dayTo,
                                      const std::string& projectScope, TrackerActivityProgress& progress) const {
     using ActivityResult = Result<std::vector<TrackerActivityEntry>>;
-    // Issue #1457: this runs on the User Info activity std::async worker, so resolve the context
-    // under the map mutex (exact-id, fallback to the permanent focused context) and latch the
-    // backend shared_ptr inside the critical section. The latch (ADR-0012) is the only thing
-    // carried across the blocking fetch; the map mutex is released the moment the pointer is read.
-    std::shared_ptr<ITrackerBackend> backend;
-    {
-        std::lock_guard<std::mutex> mapLk(gridContextsMutex_);
-        std::map<std::string, std::unique_ptr<GridLiveContext>>::const_iterator it = gridContexts_.find(paneId);
-        const GridLiveContext* ctx = (it != gridContexts_.end()) ? it->second.get() : focusedContextPtr_.load();
-        backend = std::atomic_load(&ctx->Backend);
-    }
+    const std::shared_ptr<ITrackerBackend> backend = latchPaneBackendOffUi_(paneId);
     if (!backend) {
         return ActivityResult::Err("Tracker backend is not initialized.");
     }
