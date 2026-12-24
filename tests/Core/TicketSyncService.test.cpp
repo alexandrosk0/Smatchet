@@ -842,6 +842,44 @@ TEST_CASE("TicketSyncService swap matrix: empty tracker type defaults to Jira") 
     svc.CancelAndJoinActiveStreamingSync();
 }
 
+namespace {
+/// Records the cache key in force right after each backend install: what a write latched at that moment is filed under.
+class InstallKeyDeps : public FakeTicketSyncDeps {
+  public:
+    std::vector<std::string> KeysAtInstall;
+    void SetBackend(std::unique_ptr<ITrackerBackend> backend, const std::string& cacheKey) override {
+        FakeTicketSyncDeps::SetBackend(std::move(backend), cacheKey);
+        KeysAtInstall.push_back(CacheBackendKey());
+    }
+};
+} // namespace
+
+TEST_CASE("TicketSyncService site switch (#2871): the new client is installed together with its own site's cache key") {
+    InstallKeyDeps deps;
+    UseScriptedFactory(deps);
+    TicketSyncService svc(deps);
+    const ViewsStore views;
+
+    TrackerConfig siteA;
+    siteA.TrackerType = "Plane";
+    siteA.PlaneUrl = "https://api.plane.so";
+    siteA.PlaneWorkspaceSlug = "ws-a";
+    svc.SyncWithBackend(&siteA, &views);
+    svc.CancelAndJoinActiveStreamingSync();
+    const std::string keyA = deps.CacheBackendKey();
+    REQUIRE(deps.KeysAtInstall.size() == 1);
+
+    TrackerConfig siteB = siteA;
+    siteB.PlaneWorkspaceSlug = "ws-b";
+    svc.SyncWithBackend(&siteB, &views);
+    svc.CancelAndJoinActiveStreamingSync();
+    const std::string keyB = deps.CacheBackendKey();
+    CHECK(keyB != keyA);
+    REQUIRE(deps.KeysAtInstall.size() == 2);
+    CHECK(deps.KeysAtInstall[0] == keyA);
+    CHECK(deps.KeysAtInstall[1] == keyB); // never site B's client under site A's key, not even for a moment
+}
+
 TEST_CASE("TicketSyncService same-kind config change performs no backend swap and keeps active tickets") {
     FakeTicketSyncDeps deps;
     UseScriptedFactory(deps);
