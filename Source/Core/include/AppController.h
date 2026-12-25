@@ -1288,8 +1288,8 @@ class AppController : public IAppThreading,
     /// Replace the queued payload with a user-resolved version and clear the conflict flag.
     /// The edit will be retried on the next TickOfflineFieldEdits pass. `kind` (text|scalar|
     /// unverified, per ADR-0016) selects how the resolution is applied: `text` reconverts
-    /// `resolvedValue` Markdown→ADF/HTML via `richKind` into the payload key; `scalar` rebuilds the
-    /// payload for `resolvedValue` (the field's own shape; no Markdown conversion); `unverified` ("Force Mine")
+    /// `resolvedValue` Markdown→ADF/HTML via `richKind` (`markdown`: unchanged) into the payload key; `scalar` rebuilds
+    /// the payload for `resolvedValue` (the field's own shape; no Markdown conversion); `unverified` ("Force Mine")
     /// ignores `resolvedValue`, replays the existing queued payload (an Original Estimate edit without its copy
     /// of the remaining estimate) and clears the conflict state + bases. Returns true when the edit was re-queued;
     /// false when it stays suspended (see OfflineQueueService::ResolveFieldEditConflict).

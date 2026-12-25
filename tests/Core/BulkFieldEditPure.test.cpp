@@ -24,6 +24,7 @@ BulkRow MakeRow(const std::string& id, const std::string& before, BulkRowState s
 }
 
 struct FakeEdit {
+    std::string OriginalRichValue;
     std::string OriginalValue;
     bool HasOriginalValue = false;
 };
@@ -187,6 +188,19 @@ TEST_CASE("CaptureScalarBase records the display value and marks the base as cap
     CaptureScalarBase(std::string(), blank);
     CHECK(blank.OriginalValue.empty());
     CHECK(blank.HasOriginalValue);
+}
+
+TEST_CASE("CaptureLongTextBase always leaves a base: the rich value, or the opened text without one") {
+    FakeEdit rich;
+    CaptureLongTextBase("<p>old</p>", "old", rich);
+    CHECK(rich.OriginalRichValue == "<p>old</p>");
+    CHECK_FALSE(rich.HasOriginalValue);
+
+    FakeEdit plain;
+    CaptureLongTextBase(std::string(), "old", plain);
+    CHECK(plain.OriginalRichValue.empty());
+    CHECK(plain.OriginalValue == "old");
+    CHECK(plain.HasOriginalValue);
 }
 
 TEST_CASE("ClassifyBulkField follows the grid editor dispatch for choice fields") {
