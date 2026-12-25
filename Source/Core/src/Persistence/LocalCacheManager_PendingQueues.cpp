@@ -212,9 +212,8 @@ bool LocalCacheManager::RestoreDeadPendingCreate(const std::int64_t originalPend
                 const std::int64_t deadId = sel.getColumn(0).getInt64();
                 const std::string archivedPayload =
                     sel.getColumn(1).isNull() ? std::string() : std::string(sel.getColumn(1).getText());
-                // Fresh-create scrub applied to the archived payload INSIDE this transaction (the
-                // service used to pre-load + scrub outside it — an exception there could skip the
-                // scrub and restore a stale ExistingIssueKey verbatim). Unparseable payloads restore
+                // Fresh-create scrub applied to the archived payload INSIDE this transaction, so nothing
+                // can skip it; an update keeps its issue key (#2938). Unparseable payloads restore
                 // verbatim; the replay tick's parse path terminally dead-letters real garbage.
                 std::string parseErr;
                 const std::string payload = IssueDraftHelpers::ScrubFreshCreatePayload(archivedPayload, parseErr);

@@ -782,6 +782,8 @@ const TranslationEntry kEntries[] = {
      "-> General -> Local database.",
      u8"Le cache local est indisponible ; cette modification ne peut pas être appliquée. Redémarrez Smatchet ou "
      u8"vérifiez Préférences -> Général -> Base locale."},
+    {"offline.draft_is_update", "This entry changes %s. It cannot be opened as a new issue; retry it or discard it.",
+     u8"Cette entrée modifie %s. Elle ne peut pas être ouverte comme nouveau ticket ; réessayez-la ou abandonnez-la."},
     {"offline.cache_recreating",
      "The local database is being recreated, so this cannot be queued offline right now. Retry in a moment.",
      u8"La base de données locale est en cours de recréation : cela ne peut pas être mis en file hors ligne "

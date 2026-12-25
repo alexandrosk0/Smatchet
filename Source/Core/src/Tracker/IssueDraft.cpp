@@ -311,11 +311,23 @@ bool FromJson(const std::string& json, IssueDraft& outDraft, std::string& outErr
     }
 }
 
+std::string UpdatedIssueKey(const IssueDraft& draft) {
+    const std::string existing = TrimCopy(draft.ExistingIssueKey);
+    if (!existing.empty()) {
+        return existing;
+    }
+    const auto key = draft.FieldValues.find("key");
+    return key != draft.FieldValues.end() ? TrimCopy(key->second) : std::string();
+}
+
 std::string ScrubFreshCreatePayload(const std::string& payload, std::string& outParseError) {
     outParseError.clear();
     IssueDraft draft;
     if (!FromJson(payload, draft, outParseError)) {
         return payload; // verbatim — replay tick terminally dead-letters real garbage
+    }
+    if (!UpdatedIssueKey(draft).empty()) {
+        return payload; // an update stays one: without its key the replay would file a second issue (#2938)
     }
     draft.ExistingIssueKey.clear();
     draft.FieldValues.erase("issuekey");

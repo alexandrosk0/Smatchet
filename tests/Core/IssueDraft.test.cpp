@@ -488,6 +488,18 @@ TEST_CASE("IssueDraftHelpers::IsCreateSuppressedFieldId knows server-managed ids
     CHECK_FALSE(IssueDraftHelpers::IsCreateSuppressedFieldId("customfield_10042"));
 }
 
+TEST_CASE("IssueDraftHelpers::UpdatedIssueKey names the issue a queued draft changes (#2938)") {
+    IssueDraft draft;
+    CHECK(IssueDraftHelpers::UpdatedIssueKey(draft).empty());
+    draft.FieldValues["issuekey"] = "PROJ-1"; // the create pipeline does not read this one
+    draft.FieldValues["key"] = "  ";
+    CHECK(IssueDraftHelpers::UpdatedIssueKey(draft).empty());
+    draft.FieldValues["key"] = " PROJ-2 ";
+    CHECK(IssueDraftHelpers::UpdatedIssueKey(draft) == "PROJ-2");
+    draft.ExistingIssueKey = "PROJ-3";
+    CHECK(IssueDraftHelpers::UpdatedIssueKey(draft) == "PROJ-3");
+}
+
 TEST_CASE("IssueDraftHelpers::IsSpecialDraftFieldId knows project / issuetype / parent") {
     CHECK(IssueDraftHelpers::IsSpecialDraftFieldId("project"));
     CHECK(IssueDraftHelpers::IsSpecialDraftFieldId("issuetype"));

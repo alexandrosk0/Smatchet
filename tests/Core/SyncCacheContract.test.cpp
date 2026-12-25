@@ -202,7 +202,7 @@ TEST_CASE_TEMPLATE("ISyncCache: archive maps terminal fields; restore scrubs a f
     const std::int64_t a = c->EnqueuePendingCreate("Jira", "not-json");
     c->UpdatePendingCreate(a, 3, "row-error");
     c->ArchivePendingCreate(a, "cap", "");
-    const std::int64_t b = c->EnqueuePendingCreate("Jira", "{\"ExistingIssueKey\":\"PROJ-9\"}");
+    const std::int64_t b = c->EnqueuePendingCreate("Jira", "{\"fields\":{\"issuekey\":\"PROJ-9\"}}");
     c->ArchivePendingCreate(b, "rejected", "terminal-error");
     std::vector<DeadPendingCreate> dead = c->LoadDeadPendingCreates();
     REQUIRE(dead.size() == 2u);
@@ -213,12 +213,20 @@ TEST_CASE_TEMPLATE("ISyncCache: archive maps terminal fields; restore scrubs a f
     CHECK(dead[1].LastError == "row-error");
     CHECK(dead[1].Attempts == 3);
 
-    // Restore scrubs ExistingIssueKey (production IssueDraftHelpers::ScrubFreshCreatePayload —
-    // a restored row must never replay as an UPDATE of a stale key)...
+    // Restore scrubs a new issue's stray key field (production IssueDraftHelpers::ScrubFreshCreatePayload)...
     REQUIRE(c->RestoreDeadPendingCreate(b));
     std::vector<PendingCreate> active = c->LoadPendingCreates();
     REQUIRE(active.size() == 1u);
     CHECK(active[0].Payload.find("PROJ-9") == std::string::npos);
+    // ...an update keeps the key of the issue it is for (#2938)...
+    const std::string update = "{\"existingIssueKey\":\"PROJ-9\",\"fields\":{\"summary\":\"s\"}}";
+    const std::int64_t u = c->EnqueuePendingCreate("Jira", update);
+    c->ArchivePendingCreate(u, "cap", "");
+    REQUIRE(c->RestoreDeadPendingCreate(u));
+    active = c->LoadPendingCreates();
+    REQUIRE(active.size() == 2u);
+    CHECK(active[1].Payload == update);
+    c->DeletePendingCreate(active[1].Id);
     // ...and an unparseable payload restores verbatim (the replay tick dead-letters garbage).
     REQUIRE(c->RestoreDeadPendingCreate(a));
     active = c->LoadPendingCreates();

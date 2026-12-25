@@ -530,8 +530,8 @@ OfflineQueueService::RestoreDeadPendingCreates(const std::vector<std::int64_t>& 
     if (!deps_.Cache() || originalIds.empty()) {
         return summary;
     }
-    // Restored creates are re-queued as FRESH creates: the cache restore applies the
-    // `ExistingIssueKey` + issuekey/key scrub (`IssueDraftHelpers::ScrubFreshCreatePayload`)
+    // A new issue is re-queued as a FRESH create, an update as the update it was: the cache
+    // restore applies `IssueDraftHelpers::ScrubFreshCreatePayload`
     // INSIDE its own transaction (CR-951-1, CR-959) — atomic with the restore, no full
     // dead-table pre-load, and no exception path that can skip the scrub.
     for (const std::int64_t id : originalIds) {

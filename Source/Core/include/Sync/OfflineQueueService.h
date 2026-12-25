@@ -114,9 +114,9 @@ class OfflineQueueService {
 
     /// Move selected dead-letter rows back to the active offline queue (attempts reset to 0).
     /// Each row keeps its ORIGINAL `backend_key` (multi-grid Slice 1c) — never the focused
-    /// context's key — and is re-queued as a fresh create (`ExistingIssueKey` + issuekey/key
-    /// field values scrubbed, the dead-letter restore UI contract; the scrub itself runs
-    /// inside `LocalCacheManager::RestoreDeadPendingCreate`'s transaction, CR-959).
+    /// context's key. A new issue is re-queued without stray issuekey/key field values; an
+    /// update keeps the key of the issue it is for (#2938). The scrub runs inside
+    /// `LocalCacheManager::RestoreDeadPendingCreate`'s transaction, CR-959.
     ::DeadLetterRestoreSummary RestoreDeadPendingCreates(const std::vector<std::int64_t>& originalIds);
 
     /// Field-edit twin of `RestoreDeadPendingCreates`: move selected dead-letter field-edit

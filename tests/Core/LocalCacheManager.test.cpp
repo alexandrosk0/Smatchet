@@ -299,14 +299,30 @@ static_assert(std::is_same<decltype(&LocalCacheManager::RestoreDeadPendingCreate
               "RestoreDeadPendingCreate must take only the original pending id — a payload-override "
               "parameter would reopen the skipped-scrub exception path (CR-959)");
 
+TEST_CASE("LocalCacheManager: RestoreDeadPendingCreate restores an update as that update (#2938)") {
+    SqliteMemFixture fix;
+    IssueDraft draft;
+    draft.ProjectKey = "PROJ";
+    draft.ExistingIssueKey = "PROJ-9";
+    draft.FieldValues["summary"] = "changed offline";
+    const std::string payload = IssueDraftHelpers::ToJson(draft);
+    const std::int64_t id = fix.Ref().EnqueuePendingCreate("Jira", payload);
+    fix.Ref().ArchivePendingCreate(id, "max_attempts", "terminal");
+
+    REQUIRE(fix.Ref().RestoreDeadPendingCreate(id));
+
+    const auto active = fix.Ref().LoadPendingCreates();
+    REQUIRE(active.size() == 1);
+    CHECK(active[0].Payload == payload);
+}
+
 TEST_CASE("LocalCacheManager: RestoreDeadPendingCreate applies the fresh-create scrub inside its own "
-          "transaction (ExistingIssueKey cleared, issuekey/key field values erased)") {
+          "transaction (stray issuekey/key field values erased)") {
     SqliteMemFixture fix;
     IssueDraft draft;
     draft.ProjectKey = "PLANE";
-    draft.ExistingIssueKey = "PLANE-9";
     draft.FieldValues["issuekey"] = "PLANE-9";
-    draft.FieldValues["key"] = "PLANE-9";
+    draft.FieldValues["key"] = " ";
     draft.FieldValues["summary"] = "stale-key restore";
     const std::int64_t id = fix.Ref().EnqueuePendingCreate("Plane", IssueDraftHelpers::ToJson(draft));
     fix.Ref().ArchivePendingCreate(id, "max_attempts", "terminal");

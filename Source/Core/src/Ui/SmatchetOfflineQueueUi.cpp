@@ -950,13 +950,36 @@ static void OnContextCopyTsv(const std::vector<UnifiedOfflineRow>& picks) {
     }
 }
 
+// The issue a queued entry changes, "" for a new issue or a payload that does not parse (opening it reports that).
+static std::string IssueChangedByQueuedCreate(const UnifiedOfflineRow& row) {
+    IssueDraft queued;
+    std::string parseError;
+    return IssueDraftHelpers::FromJson(row.payload, queued, parseError) ? IssueDraftHelpers::UpdatedIssueKey(queued)
+                                                                        : std::string();
+}
+
 static void OnContextOpenDraft(UiDrawSession& d, const std::vector<UnifiedOfflineRow>& picks,
                                const std::string& paneKey) {
     const UnifiedOfflineRow* pick = nullptr;
+    std::string changed;
     for (const auto& p : picks) {
-        if (p.kind == UnifiedOfflineKind::PendingCreate || p.kind == UnifiedOfflineKind::DeadCreate) {
-            pick = &p;
+        if (p.kind != UnifiedOfflineKind::PendingCreate && p.kind != UnifiedOfflineKind::DeadCreate) {
+            continue;
         }
+        // The new-issue row would file a change of an existing issue as a second issue (#2938).
+        const std::string key = IssueChangedByQueuedCreate(p);
+        if (key.empty()) {
+            pick = &p;
+        } else {
+            changed = key;
+        }
+    }
+    if (!pick && !changed.empty()) {
+        ArmOfflineQueuePanelStatus(
+            d,
+            SmatchetLocalization::Format(
+                "offline.draft_is_update",
+                "This entry changes %s. It cannot be opened as a new issue; retry it or discard it.", changed.c_str()));
     }
     if (pick) {
         if (pick->kind == UnifiedOfflineKind::PendingCreate) {
@@ -987,8 +1010,8 @@ static void OnContextRestoreDeadCreates(OfflineDrawCtx& ctx, const std::vector<U
                                         bool maybeLanded) {
     // Key-preserving restore (CR-951-1): route through AppController::RestoreDeadPendingCreates
     // so the row keeps its ORIGINAL backend_key — re-queueing via QueueCreateOffline would
-    // re-stamp the focused context's key. The fresh-create scrub (ExistingIssueKey + issuekey/
-    // key field values) lives inside LocalCacheManager::RestoreDeadPendingCreate's transaction.
+    // re-stamp the focused context's key. The fresh-create scrub (an update keeps its key) lives
+    // inside LocalCacheManager::RestoreDeadPendingCreate's transaction.
     std::vector<std::int64_t> originalIds;
     for (const auto& p : picks) {
         if (p.kind != UnifiedOfflineKind::DeadCreate || IsDeadCreateMaybeLanded(p) != maybeLanded) {

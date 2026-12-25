@@ -796,9 +796,11 @@ const char* const kRowHost = "Composer row host";
 
 // Queues a create whose description mentions Bob for the site `backendKey`, then opens it with the queue row's menu
 // item. The tracker is down meanwhile, so the row is not replayed; it is deleted again before the tracker is back.
+// With `updates` the entry changes that issue instead: true when it was refused as a new issue.
 // `beforeClick` runs while the mouse button is down on the menu item, so what it does is new to the frame that opens.
 bool OpenQueuedCreateAsDraft(ImGuiTestContext* ctx, PeopleFixture& people, const std::string& backendKey,
-                             const std::function<void()>& beforeClick = std::function<void()>()) {
+                             const std::function<void()>& beforeClick = std::function<void()>(),
+                             const std::string& updates = std::string()) {
     smatchet_tests::ScopedFakeNetworkReset reset;
     smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
     IM_CHECK_RETV(people.WaitForConnectivity(ctx, TrackerConnectivityState::TransportDown), false);
@@ -807,6 +809,7 @@ bool OpenQueuedCreateAsDraft(ImGuiTestContext* ctx, PeopleFixture& people, const
     queued.IssueTypeName = "Task";
     queued.FieldValues["summary"] = "Queued for Bob";
     queued.FieldValues["description"] = kBobToken;
+    queued.ExistingIssueKey = updates;
     std::string error;
     const std::int64_t id = people.App().QueueCreateOffline(queued, backendKey, error);
     if (id <= 0) {
@@ -840,7 +843,12 @@ bool OpenQueuedCreateAsDraft(ImGuiTestContext* ctx, PeopleFixture& people, const
     }
     people.App().DeletePendingCreates({id});
     IM_CHECK_RETV(row != nullptr, false);
-    IM_CHECK_RETV(g_ui.newIssueDraft.FieldValues["summary"] == "Queued for Bob", false);
+    if (updates.empty()) {
+        IM_CHECK_RETV(g_ui.newIssueDraft.FieldValues["summary"] == "Queued for Bob", false);
+    } else {
+        IM_CHECK_RETV(!g_ui.newIssueDraftActive, false);
+        IM_CHECK_RETV(g_ui.offlineQueuePanelStatus.find(updates) != std::string::npos, false);
+    }
     smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::Up);
     return people.WaitForConnectivity(ctx, TrackerConnectivityState::AuthenticatedReachable);
 }
@@ -920,6 +928,11 @@ void RegisterPeopleQueuedCreate(ImGuiTestEngine* engine) {
         if (OpenQueuedCreateAsDraft(ctx, people, "Jira@other.example#1")) {
             IM_CHECK_STR_EQ_NO_RET(SendRow(ctx, people, kGridHost).c_str(), "Ask @Bob Offline");
         }
+
+        // #2938: a queued change of an existing issue is not opened as a new one.
+        ClearRow(people.App());
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(OpenQueuedCreateAsDraft(ctx, people, here, std::function<void()>(), "OFF-9"));
 
         // A row is open, latched while the tracker had mentions. The queued create replaces it without a closed frame
         // in between; what that row had latched must not vouch for this one.

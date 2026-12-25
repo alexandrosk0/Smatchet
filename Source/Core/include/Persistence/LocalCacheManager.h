@@ -262,11 +262,10 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
 
     /** Restore latest dead-letter row for this original pending id back to active queue
      * (attempts=0), preserving the row's original `backend_key` — never a focused context's
-     * key. The fresh-create scrub (`IssueDraftHelpers::ScrubFreshCreatePayload`: clear
-     * `ExistingIssueKey` + erase issuekey/key field values) is applied to the archived
-     * payload INSIDE the single restore transaction, so a restored row can never replay as
-     * an update of a stale key; an unparseable payload restores verbatim (the replay tick
-     * terminally dead-letters real garbage). */
+     * key. The fresh-create scrub (`IssueDraftHelpers::ScrubFreshCreatePayload`: a new
+     * issue loses stray issuekey/key field values, an update keeps its key) is applied to
+     * the archived payload INSIDE the single restore transaction; an unparseable payload restores verbatim (the replay
+     * tick terminally dead-letters real garbage). */
     bool RestoreDeadPendingCreate(std::int64_t originalPendingId) override;
 
     /** Restore latest dead-letter field-edit row for this original pending id back to the
