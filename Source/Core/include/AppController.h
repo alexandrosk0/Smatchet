@@ -1911,8 +1911,8 @@ class AppController : public IAppThreading,
     bool IsPaneSyncLive(const std::string& paneId) const;
     /// UI thread. After the active Jira site switched to the one `cfg` names (#2446): re-arm the first-sync latch of
     /// every pane context still on another Jira site or account, so the frame loop syncs it again on the active site.
-    /// The Jira client sends every request to the active site, so until it does such a pane shows one site's rows
-    /// while its writes reach the other. The sync's backend swap replaces its rows with the active site's cached ones;
+    /// Such a pane keeps its rows, its reads and its writes on the site its client was built for until that sync
+    /// runs. The sync's backend swap replaces its rows with the active site's cached ones;
     /// no rows or snapshots are cleared here. The focused context is left out when `skipFocused` (the caller syncs it
     /// itself); a hidden pane syncs when it is shown. Returns how many contexts were re-armed.
     ///

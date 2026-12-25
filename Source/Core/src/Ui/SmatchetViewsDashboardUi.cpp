@@ -1130,17 +1130,17 @@ bool SmatchetUI::switchActiveJiraSite(AppController& app, UiDrawSession& d, cons
     }
     LOG_INFO("switchActiveJiraSite: active Jira site -> '%s' (resyncFocused=%d)", d.cfg.ActiveJiraDomain.c_str(),
              resyncFocused ? 1 : 0);
-    // JiraClient cfg-less paths re-read the Load cache. A queued tracker write
-    // leaves that cache on the previous origin until the worker drains, so sync
-    // would talk to the old host. Blocking Save matches persist-before-sync.
+    // Client calls that take no configuration read the Load cache. A queued tracker
+    // write leaves that cache on the previous origin until the worker drains.
+    // Blocking Save matches persist-before-sync.
     ConfigManager::Save(d.cfg);
     if (resyncFocused) {
         // The catalog belongs to the focused pane: refetch only when that pane is on Jira.
         d.triggerCatalogRefetch = true;
         app.SyncWithBackend(&d.cfg, &ViewState.GetStore());
     }
-    // Every other Jira pane still holds the previous site's rows and the client bound to it, while its field catalog
-    // and lookups already follow the active site: sync each of them again on this site (#2446).
+    // Every other Jira pane still holds the previous site's rows and the client bound to it, so it stays
+    // on that site until it syncs: sync each of them again on this one (#2446).
     app.ResyncPanesOffActiveJiraSite(d.cfg, resyncFocused);
     return true;
 }

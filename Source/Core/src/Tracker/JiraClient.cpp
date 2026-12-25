@@ -28,8 +28,17 @@ std::string JiraClient::ExtractProjectFromQuery(const std::string& query) const 
     return JqlProjectScope::ExtractSingleProject(query);
 }
 
-TrackerReachabilityProbeResult JiraClient::ProbeReachability(const TrackerConfig& cfg) {
+TrackerReachabilityProbeResult JiraClient::ProbeReachability(const TrackerConfig& callerCfg) {
     TrackerReachabilityProbeResult out;
+    TrackerConfig siteCfg;
+    TrackerError siteError;
+    const TrackerConfig& cfg = SiteConfig(callerCfg, siteCfg, siteError);
+    if (!siteError.IsOk()) {
+        // A settings problem, like a missing token: the site was not asked, so it must not read as "offline".
+        out.Kind = TrackerReachabilityProbeKind::ReachableAuthOrConfigError;
+        out.Diagnostic = siteError.Detail;
+        return out;
+    }
     std::string authErr;
     if (!EnsureTrackerAuthConfig(cfg, authErr)) {
         out.Kind = TrackerReachabilityProbeKind::ReachableAuthOrConfigError;
@@ -99,9 +108,16 @@ void JiraClient::InvalidateListProjectsCache() {
 }
 
 ProjectListResult JiraClient::ListProjectsTyped() {
-    // The site and account the request would go to. The client outlives a change of the active site, so a cached
-    // list answers only for the site and account it was fetched for.
-    const TrackerConfig cfg = ConfigManager::Load();
+    // The callers save the answer under this client's site, so the list is read from that site whatever site is
+    // active. A client bound to no site follows the configuration: its cached list answers only for the site and
+    // account it was fetched for.
+    const TrackerConfig loaded = ConfigManager::Load();
+    TrackerConfig siteCfg;
+    TrackerError siteError;
+    const TrackerConfig& cfg = SiteConfig(loaded, siteCfg, siteError);
+    if (!siteError.IsOk()) {
+        return ProjectListResult::Err(siteError);
+    }
     const std::string siteKey = NormalizeBaseUrl(cfg.Domain) + '\n' + ToLowerAsciiCopy(cfg.Email);
 
     // Fast path: serve from cache when still warm.
@@ -183,8 +199,15 @@ ProjectListResult JiraClient::ListProjectsTyped() {
 }
 
 std::string JiraClient::BuildBrowseUrl(const TrackerConfig& cfg, const std::string& issueKey) const {
+    namespace sites = smatchet::jira_backends;
     if (cfg.Domain.empty() || issueKey.empty()) {
         return std::string();
     }
-    return NormalizeBaseUrl(cfg.Domain) + "/browse/" + issueKey;
+    if (siteHost_.empty() || sites::NormalizeJiraHost(cfg.Domain) == siteHost_) {
+        return NormalizeBaseUrl(cfg.Domain) + "/browse/" + issueKey;
+    }
+    // Drawing code calls this, so it looks the site up instead of copying the configuration (SiteConfig). No link is
+    // better than one to the same key on another site.
+    const JiraBackendInstance* const site = sites::FindByHost(cfg, siteHost_);
+    return site != nullptr ? NormalizeBaseUrl(site->Domain) + "/browse/" + issueKey : std::string();
 }

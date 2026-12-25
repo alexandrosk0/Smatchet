@@ -2,7 +2,7 @@
 
 > **Slug**: `side-by-side-jira-sites`
 >
-> **Status**: `active` — approved by the user on 2026-12-24, with the recommended answer to each of the six decisions in § Open questions. No product code has changed yet.
+> **Status**: `active` — approved by the user on 2026-12-24, with the recommended answer to each of the six decisions in § Open questions. Slice 1 is implemented; see § Implementation log.
 
 ## Context
 
@@ -431,13 +431,13 @@ Slices 3 and 6 cross subsystems. Slice 3 must stay whole because a pane site tha
 - **Build gate**: `cmake --build --preset ninja-iter-msvc --target SmatchetStandalone SmatchetCore_DX12` (dual-target).
 - **Doc validation (blocks plan-doc PRs — keep this bullet)**: `scripts/dev/test-docs.sh`.
 - **Plan stress-test — `grill-with-docs` (keep this bullet)**: done for this file; see Review record.
-- **Manual residue**: needs a live Jira account and cannot be shown with fakes:
+- **Live-account checks**, tracked in `docs/self-improvement/categories/test/2026-12-25-two-live-jira-sites-not-tested.md`. They cannot be shown with fakes:
   - Two real sites side by side for a working day: sync, edit, comment, attachment, offline and back.
   - Two sites with **different** account emails, and two sites with the same account and one token.
   - What Jira answers for a token that was revoked on one site only.
   - A saved view with custom fields used on both sites.
   - Real request counts against the limits with four panes.
-  This needs two test sites. If the user has only one, a free second Jira site is enough. An entry in `docs/self-improvement/categories/test/` is added with slice 9.
+  This needs two test sites. If the user has only one, a free second Jira site is enough. The part that fake sites can show becomes a bucket-E case in slice 9.
 
 ## Open questions
 
@@ -495,13 +495,22 @@ Not checked by the reviewer or by a run: two app windows on one profile, real ra
 | What does "retry" in an offline pane do? | It asks for a probe of that site only. |
 
 ## Implementation log
-*(populated post-ship per `AGENTS.md` § Plan revision after implementation — bullet per shipped commit: `<sha> · <one-line summary>`)*
+- Slice 1, `a25b875b` · tests that pin today's reads, which follow the active site
+- Slice 1, then · a test that pins one read being sent without a token
+- Slice 1, last · every Jira read, the reachability probe and the browse link stay on the client's own site
 
 ## Deviations from plan
+- **Slice 1: a client bound to no site still follows the configuration.** The plan has it refuse every request. The change needs `JiraClient.h`, `Tracker/AGENTS.md` and `JiraIssueMutationHttp.test.cpp`, all held by the plan-lock `parity-s1-issue-create`, and about 110 test uses of a client without a site. Do it once that lock is released, together with the comment on `cachedProjectsSite_` in `JiraClient.h` and the one-site rule in `Tracker/AGENTS.md`, which still speak of the active site.
+- **Slice 1: the reachability probe reports a removed site as a settings problem**, not as an outage, so the app does not go offline for it.
+- **Slice 1: files outside § Files to modify.** Comments that said the Jira client follows the active site are corrected in `AppController.h`, `AppController_CatalogAndFieldEdit.cpp`, `DefaultTrackerBackendFactory.cpp`, `SmatchetGridPaneWindows.cpp` and `SmatchetViewsDashboardUi.cpp`.
+- **Slice 1: `FetchIssueFieldChanges` checks for a token**, as every other read does. It used to send the request without one.
+- **Slice 1 leaves #2990 open, with one more way to reach it.** `FetchPaneGroupMembers` keeps group members by group name only. Between a site switch and the client swap (which waits for a running sync), a group opened in User Info is now read from the old site, and the pane keeps showing those members after the swap. Fix #2990 before slice 9.
 *(populated post-ship — what changed, removed, or deferred relative to the original plan, with one-line rationale per item)*
 
 ## Verification (actual)
-*(populated post-ship — what was actually tested + result, passed / failed / not-run)*
+- Slice 1, Linux build `posix-core-check`: `SmatchetCommandsTests` 280 of 280 cases pass. `SmatchetTests` 5608 of 5609 pass; the failing one, "UTF-8 value round-trips to UTF-16", checks 16-bit `wchar_t` text in a file this slice does not change.
+- Slice 1: the lint gate and `scripts/dev/test-docs.sh` pass.
+- Slice 1, not run: the MSVC and DX12 builds and the bucket-E tests, which need Windows. CI covers them.
 
 ## Archive (post-ship — DO IN THIS PR, never a follow-up)
 *The `git mv` is the step that reliably gets dropped (empirically ~62% of post-ship plans drifted stale-in-place). Bind it to the impl-log write: in the SAME PR that populates the three sections above —*

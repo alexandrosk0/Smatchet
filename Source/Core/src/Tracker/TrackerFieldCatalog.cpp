@@ -388,7 +388,7 @@ Result<TrackerFieldCatalogResult, TrackerError> JiraClient::FetchFieldCatalog(co
     return Result<TrackerFieldCatalogResult, TrackerError>::Ok(std::move(outCatalog));
 }
 
-bool JiraClient::FetchFieldCatalog(const TrackerConfig& cfg, const std::string& projectKey,
+bool JiraClient::FetchFieldCatalog(const TrackerConfig& callerCfg, const std::string& projectKey,
                                    std::vector<TrackerField>& outFields, std::vector<TrackerComponent>& outComponents,
                                    std::vector<TrackerIssueTypeCreateMeta>& outIssueTypeMeta, std::string& outError,
                                    TrackerError* outClassified) {
@@ -397,6 +397,16 @@ bool JiraClient::FetchFieldCatalog(const TrackerConfig& cfg, const std::string& 
     outIssueTypeMeta.clear();
     outError.clear();
 
+    TrackerConfig siteCfg;
+    TrackerError siteError;
+    const TrackerConfig& cfg = SiteConfig(callerCfg, siteCfg, siteError);
+    if (!siteError.IsOk()) {
+        outError = siteError.Detail;
+        if (outClassified) {
+            *outClassified = siteError;
+        }
+        return false;
+    }
     if (!EnsureTrackerAuthConfig(cfg, outError)) {
         if (outClassified) {
             *outClassified = TrackerErrorInvalidRequest(outError);
@@ -456,11 +466,17 @@ bool JiraClient::FetchFieldCatalog(const TrackerConfig& cfg, const std::string& 
     return true;
 }
 
-Result<TrackerProjectComponents, TrackerError> JiraClient::FetchProjectComponents(const TrackerConfig& cfg,
+Result<TrackerProjectComponents, TrackerError> JiraClient::FetchProjectComponents(const TrackerConfig& callerCfg,
                                                                                   const std::string& projectKey) {
     TrackerProjectComponents out;
     std::string outError;
 
+    TrackerConfig siteCfg;
+    TrackerError siteError;
+    const TrackerConfig& cfg = SiteConfig(callerCfg, siteCfg, siteError);
+    if (!siteError.IsOk()) {
+        return Result<TrackerProjectComponents, TrackerError>::Err(siteError);
+    }
     if (!EnsureTrackerAuthConfig(cfg, outError)) {
         return Result<TrackerProjectComponents, TrackerError>::Err(TrackerErrorInvalidRequest(std::move(outError)));
     }

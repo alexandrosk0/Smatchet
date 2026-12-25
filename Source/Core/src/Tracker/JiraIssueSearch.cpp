@@ -479,7 +479,12 @@ TrackerIssueFetchSummary JiraClient::FetchIssuesStreamed(const BatchCallback& on
         cfgStorage = ConfigManager::Load();
         cfgPtr = &cfgStorage;
     }
-    const TrackerConfig& cfg = *cfgPtr;
+    TrackerConfig siteCfg;
+    const TrackerConfig& cfg = SiteConfig(*cfgPtr, siteCfg, summary.Error);
+    if (!summary.Error.IsOk()) {
+        summary.FetchError = summary.Error.Detail;
+        return summary;
+    }
 
     if (cfg.ApiToken.empty() || cfg.Domain.empty()) {
         LOG_WARN("JiraClient: missing API token or domain; skipping FetchIssues.");
@@ -663,10 +668,9 @@ JiraClient::FetchChildrenOfKeysCancellable(const TrackerConfig& cfg, const std::
     return FetchChildrenOfKeysReportingTruncation(cfg, parentKeys, viewStore, shouldCancel, truncated);
 }
 
-Result<std::vector<CachedTicket>, TrackerError>
-JiraClient::FetchChildrenOfKeysReportingTruncation(const TrackerConfig& cfg, const std::vector<std::string>& parentKeys,
-                                                   const ViewsStore& viewStore, const CancelCallback& shouldCancel,
-                                                   bool& truncated) {
+Result<std::vector<CachedTicket>, TrackerError> JiraClient::FetchChildrenOfKeysReportingTruncation(
+    const TrackerConfig& callerCfg, const std::vector<std::string>& parentKeys, const ViewsStore& viewStore,
+    const CancelCallback& shouldCancel, bool& truncated) {
     using FetchResult = Result<std::vector<CachedTicket>, TrackerError>;
     truncated = false;
     std::vector<CachedTicket> outTickets;
@@ -674,8 +678,11 @@ JiraClient::FetchChildrenOfKeysReportingTruncation(const TrackerConfig& cfg, con
     if (parentKeys.empty()) {
         return FetchResult::Ok(std::move(outTickets));
     }
-    if (!EnsureTrackerAuthConfig(cfg, outError)) {
-        return FetchResult::Err(TrackerErrorAuth(outError));
+    TrackerConfig siteCfg;
+    TrackerError siteError;
+    const TrackerConfig& cfg = AuthedSiteConfig(callerCfg, siteCfg, siteError);
+    if (!siteError.IsOk()) {
+        return FetchResult::Err(siteError);
     }
 
     const std::vector<std::string> keys = DedupeIssueKeys(parentKeys);
@@ -779,16 +786,18 @@ JiraClient::FetchChildrenOfKeysReportingTruncation(const TrackerConfig& cfg, con
 
 // SMATCHET_DEVIATION(rule=duplication; reason=interface-mandated FetchIssuesChangedSince signature; owner=tracker-backend; revisit=never)
 Result<std::vector<CachedTicket>, TrackerError>
-JiraClient::FetchIssuesChangedSince(const TrackerConfig& cfg, const ViewsStore& views, std::chrono::seconds window,
-                                    const std::vector<std::string>& /*salientFields*/) {
+JiraClient::FetchIssuesChangedSince(const TrackerConfig& callerCfg, const ViewsStore& views,
+                                    std::chrono::seconds window, const std::vector<std::string>& /*salientFields*/) {
     using FetchResult = Result<std::vector<CachedTicket>, TrackerError>;
     // The lightweight change probe: wrap the pane's view JQL in a server-side `updated >= -Nm`
     // window so an idle poll returns a near-empty page instead of the whole view. We keep the
     // view's own field list (not just `salientFields`) so the cache rows patched from the result
     // stay complete — the `updated` filter is what makes this cheap, not narrowing the columns.
-    std::string outError;
-    if (!EnsureTrackerAuthConfig(cfg, outError)) {
-        return FetchResult::Err(TrackerErrorAuth(outError));
+    TrackerConfig siteCfg;
+    TrackerError siteError;
+    const TrackerConfig& cfg = AuthedSiteConfig(callerCfg, siteCfg, siteError);
+    if (!siteError.IsOk()) {
+        return FetchResult::Err(siteError);
     }
 
     const std::string base = NormalizeBaseUrl(cfg.Domain);
@@ -872,15 +881,18 @@ TrackerError RunJiraRosterQuery(const std::string& base, const cpr::Header& head
 constexpr std::size_t kJiraRosterKeysPerRequest = 40;
 } // namespace
 
-Result<TrackerRoster, TrackerError> JiraClient::FetchViewRoster(const TrackerConfig& cfg, const ViewsStore& /*views*/,
+Result<TrackerRoster, TrackerError> JiraClient::FetchViewRoster(const TrackerConfig& callerCfg,
+                                                                const ViewsStore& /*views*/,
                                                                 const CancelCallback& shouldCancel) {
     using RosterResult = Result<TrackerRoster, TrackerError>;
     // The view's full JQL with `fields=updated`: each issue rides back as its key and last-updated stamp
     // only. No expand, no comments - a page is a few dozen bytes per row, which is what lets a reload
     // learn which tickets changed without downloading any of them.
-    std::string outError;
-    if (!EnsureTrackerAuthConfig(cfg, outError)) {
-        return RosterResult::Err(TrackerErrorAuth(outError));
+    TrackerConfig siteCfg;
+    TrackerError siteError;
+    const TrackerConfig& cfg = AuthedSiteConfig(callerCfg, siteCfg, siteError);
+    if (!siteError.IsOk()) {
+        return RosterResult::Err(siteError);
     }
     const std::string jqlRaw =
         TrimJqlWhitespace(cfg.JqlQuery.empty() ? std::string("assignee=currentUser()") : cfg.JqlQuery);
@@ -896,13 +908,15 @@ Result<TrackerRoster, TrackerError> JiraClient::FetchViewRoster(const TrackerCon
     return RosterResult::Ok(std::move(roster));
 }
 
-Result<TrackerRoster, TrackerError> JiraClient::FetchRosterForKeys(const TrackerConfig& cfg,
+Result<TrackerRoster, TrackerError> JiraClient::FetchRosterForKeys(const TrackerConfig& callerCfg,
                                                                    const std::vector<std::string>& keys,
                                                                    const CancelCallback& shouldCancel) {
     using RosterResult = Result<TrackerRoster, TrackerError>;
-    std::string outError;
-    if (!EnsureTrackerAuthConfig(cfg, outError)) {
-        return RosterResult::Err(TrackerErrorAuth(outError));
+    TrackerConfig siteCfg;
+    TrackerError siteError;
+    const TrackerConfig& cfg = AuthedSiteConfig(callerCfg, siteCfg, siteError);
+    if (!siteError.IsOk()) {
+        return RosterResult::Err(siteError);
     }
     const std::vector<std::string> deduped = DedupeIssueKeys(keys);
     TrackerRoster roster;
@@ -927,13 +941,15 @@ Result<TrackerRoster, TrackerError> JiraClient::FetchRosterForKeys(const Tracker
     return RosterResult::Ok(std::move(roster));
 }
 
-Result<TrackerRoster, TrackerError> JiraClient::FetchChildRosterOfKeys(const TrackerConfig& cfg,
+Result<TrackerRoster, TrackerError> JiraClient::FetchChildRosterOfKeys(const TrackerConfig& callerCfg,
                                                                        const std::vector<std::string>& parentKeys,
                                                                        const CancelCallback& shouldCancel) {
     using RosterResult = Result<TrackerRoster, TrackerError>;
-    std::string outError;
-    if (!EnsureTrackerAuthConfig(cfg, outError)) {
-        return RosterResult::Err(TrackerErrorAuth(outError));
+    TrackerConfig siteCfg;
+    TrackerError siteError;
+    const TrackerConfig& cfg = AuthedSiteConfig(callerCfg, siteCfg, siteError);
+    if (!siteError.IsOk()) {
+        return RosterResult::Err(siteError);
     }
     const std::vector<std::string> deduped = DedupeIssueKeys(parentKeys);
     TrackerRoster roster;
@@ -956,16 +972,18 @@ Result<TrackerRoster, TrackerError> JiraClient::FetchChildRosterOfKeys(const Tra
     return RosterResult::Ok(std::move(roster));
 }
 
-Result<std::vector<std::string>, TrackerError> JiraClient::FetchIssueKeysForView(const TrackerConfig& cfg,
+Result<std::vector<std::string>, TrackerError> JiraClient::FetchIssueKeysForView(const TrackerConfig& callerCfg,
                                                                                  const ViewsStore& /*views*/) {
     using KeysResult = Result<std::vector<std::string>, TrackerError>;
     // Keys-only membership snapshot for the disappearance reconcile: the view's full JQL (NO
     // `updated` window — we need the whole current membership) with `fields=*none` so each issue
     // rides back as just its top-level key. A backend that rejects `*none` fails this fetch, which
     // the monitor treats as a non-destructive skip of the reconcile for this cycle.
-    std::string outError;
-    if (!EnsureTrackerAuthConfig(cfg, outError)) {
-        return KeysResult::Err(TrackerErrorAuth(outError));
+    TrackerConfig siteCfg;
+    TrackerError siteError;
+    const TrackerConfig& cfg = AuthedSiteConfig(callerCfg, siteCfg, siteError);
+    if (!siteError.IsOk()) {
+        return KeysResult::Err(siteError);
     }
 
     const std::string base = NormalizeBaseUrl(cfg.Domain);
@@ -1004,9 +1022,15 @@ Result<std::vector<std::string>, TrackerError> JiraClient::FetchIssueKeysForView
 }
 
 Result<std::vector<TrackerFieldChange>, TrackerError>
-JiraClient::FetchIssueFieldChanges(const TrackerConfig& cfg, const std::vector<std::string>& issueKeys,
+JiraClient::FetchIssueFieldChanges(const TrackerConfig& callerCfg, const std::vector<std::string>& issueKeys,
                                    const CancelCallback& shouldCancel) {
     using ChangesResult = Result<std::vector<TrackerFieldChange>, TrackerError>;
+    TrackerConfig siteCfg;
+    TrackerError siteError;
+    const TrackerConfig& cfg = AuthedSiteConfig(callerCfg, siteCfg, siteError);
+    if (!siteError.IsOk()) {
+        return ChangesResult::Err(siteError);
+    }
     std::vector<TrackerFieldChange> changes;
     const std::string base = NormalizeBaseUrl(cfg.Domain);
     const cpr::Header headers = BuildTrackerHeaders(cfg);
@@ -1036,22 +1060,23 @@ JiraClient::FetchIssueFieldChanges(const TrackerConfig& cfg, const std::vector<s
     return ChangesResult::Ok(std::move(changes));
 }
 
-Result<bool, TrackerError> JiraClient::ProbeIssueExists(const TrackerConfig& cfg, const std::string& issueKey) {
+Result<bool, TrackerError> JiraClient::ProbeIssueExists(const TrackerConfig& callerCfg, const std::string& issueKey) {
+    // SMATCHET_DEVIATION(rule=duplication; reason=every read opens by picking its site and returning on failure, which a helper cannot do for its caller; owner=tracker-backend; revisit=never)
     using ProbeResult = Result<bool, TrackerError>;
     // One cheap `GET /issue/{key}` to tell a deletion (404 → Ok(false)) apart from a ticket that
     // merely left the view (still 200 → Ok(true)). Any other non-200 is an inconclusive Err, which
     // the reconcile treats non-destructively (keeps the cache row).
-    std::string outError;
-    if (!EnsureTrackerAuthConfig(cfg, outError)) {
-        return ProbeResult::Err(TrackerErrorAuth(outError));
+    TrackerConfig siteCfg;
+    TrackerError siteError;
+    const TrackerConfig& cfg = AuthedSiteConfig(callerCfg, siteCfg, siteError);
+    if (!siteError.IsOk()) {
+        return ProbeResult::Err(siteError);
     }
     if (issueKey.empty()) {
         return ProbeResult::Err(TrackerErrorInvalidRequest("ProbeIssueExists: empty issue key"));
     }
-
-    const std::string base = NormalizeBaseUrl(cfg.Domain);
     const cpr::Header headers = BuildTrackerHeaders(cfg);
-    const std::string url = base + "/rest/api/3/issue/" + UrlEncode(issueKey) + "?fields=*none";
+    const std::string url = NormalizeBaseUrl(cfg.Domain) + "/rest/api/3/issue/" + UrlEncode(issueKey) + "?fields=*none";
     return TrackerHttpPure::ClassifyIssueExistsProbe(TrackerGetLogged("JiraClient", url, headers).status_code);
 }
 

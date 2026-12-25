@@ -6,6 +6,7 @@
 
 #include <doctest/doctest.h>
 
+#include "../support/FakeEditMetaDeps.h"
 #include "../support/FakeLookupCache.h"
 #include "../support/FakeTicketSyncDeps.h"
 #include "../support/FakeTrackerClient.h"
@@ -18,6 +19,8 @@
 #include "ITrackerBackend.h"
 #include "ITrackerBackendFactory.h"
 #include "JiraBackendInstancesPure.h"
+#include "LookupPayloadsPure.h"
+#include "ProjectComponentsCacheService.h"
 #include "ProjectListLookup.h"
 #include "TicketSyncService.h"
 
@@ -125,6 +128,18 @@ struct TwoSites {
     TrackerConfig Switch() {
         TrackerConfig cfg = ConfigManager::Load();
         REQUIRE(smatchet::jira_backends::SelectActive(cfg, New.Url("localhost")));
+        ConfigManager::Save(cfg);
+        const TrackerConfig live = ConfigManager::Load();
+        REQUIRE(live.Domain == New.Url("localhost"));
+        return live;
+    }
+
+    /// The user removes the site the client was built for; the other one is the only site left.
+    TrackerConfig RemoveOld() {
+        TrackerConfig cfg = ConfigManager::Load();
+        cfg.Domain = New.Url("localhost");
+        cfg.JiraBackends.clear();
+        cfg.ActiveJiraDomain.clear();
         ConfigManager::Save(cfg);
         const TrackerConfig live = ConfigManager::Load();
         REQUIRE(live.Domain == New.Url("localhost"));
@@ -241,13 +256,7 @@ TEST_CASE("#2734: the reads that decide a write follow the client's site too") {
 
 TEST_CASE("#2734: a write whose site was removed from the configuration is not sent anywhere") {
     TwoSites sites;
-    TrackerConfig cfg = ConfigManager::Load();
-    cfg.Domain = sites.New.Url("localhost"); // the only site left
-    cfg.JiraBackends.clear();
-    cfg.ActiveJiraDomain.clear();
-    ConfigManager::Save(cfg);
-    const TrackerConfig live = ConfigManager::Load();
-    REQUIRE(live.Domain == sites.New.Url("localhost"));
+    const TrackerConfig live = sites.RemoveOld();
 
     TrackerError err;
     std::string path;
@@ -399,9 +408,7 @@ nlohmann::json ProjectNamed(const std::string& key) {
 
 } // namespace
 
-// Pins today's behaviour, which looks wrong: every read follows the active site, so a client of the other site
-// answers with the issues, people and fields of a site it does not belong to.
-TEST_CASE("#2445: a read made after the active Jira site switched goes to the active site") {
+TEST_CASE("#2445: a read made after the active Jira site switched stays on the site its client was built for") {
     TwoSites sites;
     const TrackerConfig live = sites.Switch();
     for (const SiteRead& read : AllSiteReads()) {
@@ -409,22 +416,77 @@ TEST_CASE("#2445: a read made after the active Jira site switched goes to the ac
         const int oldBefore = sites.Old.Count(read.Path);
         const int newBefore = sites.New.Count(read.Path);
         read.Call(*sites.Client, live);
-        CHECK(sites.New.Count(read.Path) > newBefore);
-        CHECK(sites.Old.Count(read.Path) == oldBefore);
+        CHECK(sites.Old.Count(read.Path) > oldBefore);
+        CHECK(sites.New.Count(read.Path) == newBefore);
     }
 }
 
-TEST_CASE("#2445: the reachability probe and the browse link follow the active site") {
+TEST_CASE("#2445: a read whose site was removed from the configuration is not sent anywhere") {
     TwoSites sites;
-    const TrackerConfig live = sites.Switch();
-    CHECK(sites.Client->Connectivity().ProbeReachability(live).Kind ==
-          TrackerReachabilityProbeKind::AuthenticatedReachable);
-    CHECK(sites.New.Count("/rest/api/3/myself") == 1);
-    CHECK(sites.Old.Count("/rest/api/3/myself") == 0);
-    CHECK(sites.Client->Reader().BuildBrowseUrl(live, "SMT-1") == sites.New.Url("localhost") + "/browse/SMT-1");
+    const TrackerConfig live = sites.RemoveOld();
+    for (const SiteRead& read : AllSiteReads()) {
+        CAPTURE(read.Name);
+        const TrackerError err = read.Call(*sites.Client, live);
+        // Retryable, so what is cached for the site stays.
+        CHECK(err.Kind == TrackerErrorKind::Transport);
+        CHECK(err.RequestNotSent);
+        CHECK(sites.Old.Count(read.Path) == 0);
+        CHECK(sites.New.Count(read.Path) == 0);
+    }
 }
 
-TEST_CASE("#2445: the project list saved under the client's site comes from the active site") {
+TEST_CASE("#2445: a read without a token is not sent") {
+    TwoSites sites;
+    TrackerConfig edited = ConfigManager::Load();
+    edited.ApiToken.clear();
+    ConfigManager::Save(edited); // two of the reads take the saved configuration
+    const TrackerConfig cfg = ConfigManager::Load();
+    REQUIRE(cfg.ApiToken.empty());
+    REQUIRE(cfg.Domain == sites.Old.Url("127.0.0.1"));
+    for (const SiteRead& read : AllSiteReads()) {
+        CAPTURE(read.Name);
+        CHECK_FALSE(read.Call(*sites.Client, cfg).IsOk());
+        CHECK(sites.Old.Count(read.Path) == 0);
+        CHECK(sites.New.Count(read.Path) == 0);
+    }
+    CHECK(sites.Client->Reader().FetchIssueFieldChanges(cfg, {"SMT-1"}, []() { return false; }).error().Kind ==
+          TrackerErrorKind::Auth);
+}
+
+TEST_CASE("#2445: the reachability probe asks the client's own site, with that site's credentials") {
+    const std::string path = "/rest/api/3/myself";
+    TwoSites sites;
+    SUBCASE("after a switch") {
+        const TrackerConfig live = sites.Switch();
+        CHECK(sites.Client->Connectivity().ProbeReachability(live).Kind ==
+              TrackerReachabilityProbeKind::AuthenticatedReachable);
+        CHECK(sites.Old.Count(path) == 1);
+        CHECK(sites.New.Count(path) == 0);
+
+        const std::unique_ptr<ITrackerBackend> fresh = DefaultTrackerBackendFactory().Create("Jira", live);
+        fresh->Connectivity().ProbeReachability(live);
+        CHECK(sites.New.Count(path) == 1);
+        REQUIRE_FALSE(sites.Old.LastAuthorization().empty());
+        CHECK(sites.Old.LastAuthorization() != sites.New.LastAuthorization());
+    }
+    SUBCASE("a removed site is a settings problem, not an outage") {
+        const TrackerReachabilityProbeResult probe = sites.Client->Connectivity().ProbeReachability(sites.RemoveOld());
+        CHECK(probe.Kind == TrackerReachabilityProbeKind::ReachableAuthOrConfigError);
+        CHECK_FALSE(probe.Diagnostic.empty());
+        CHECK(sites.Old.Count(path) + sites.New.Count(path) == 0);
+    }
+}
+
+TEST_CASE("#2445: a browse link names the client's own site, or nothing once that site is removed") {
+    TwoSites sites;
+    const ITrackerIssueReader& reader = sites.Client->Reader();
+    const std::string expected = sites.Old.Url("127.0.0.1") + "/browse/SMT-1";
+    CHECK(reader.BuildBrowseUrl(ConfigManager::Load(), "SMT-1") == expected);
+    CHECK(reader.BuildBrowseUrl(sites.Switch(), "SMT-1") == expected);
+    CHECK(reader.BuildBrowseUrl(sites.RemoveOld(), "SMT-1").empty());
+}
+
+TEST_CASE("#2445: the project list saved under the client's site comes from that site") {
     TwoSites sites;
     sites.Old.Http.ScriptJson("/rest/api/3/project", ProjectNamed("OLD"));
     sites.New.Http.ScriptJson("/rest/api/3/project", ProjectNamed("NEW"));
@@ -437,17 +499,29 @@ TEST_CASE("#2445: the project list saved under the client's site comes from the 
     const smatchet::projects::ProjectListOutcome saved =
         smatchet::projects::LoadProjectList(sites.Client->Connectivity(), store, key, /*offline=*/true);
     REQUIRE(saved.Projects.size() == 1u);
-    CHECK(saved.Projects[0].key == "NEW");
+    CHECK(saved.Projects[0].key == "OLD");
 }
 
-// Pins today's behaviour, which looks wrong: every other read refuses a configuration without a token.
-TEST_CASE("#2445: a field-change read without a token is still sent") {
+TEST_CASE("#2445: the project components saved under the client's site come from that site") {
     TwoSites sites;
-    TrackerConfig cfg = ConfigManager::Load();
-    cfg.ApiToken.clear();
-    const int before = sites.Old.Count(kSearch);
-    sites.Client->Reader().FetchIssueFieldChanges(cfg, {"SMT-1"}, []() { return false; });
-    CHECK(sites.Old.Count(kSearch) == before + 1);
+    const std::string path = "/rest/api/3/project/SMT/component";
+    const auto componentNamed = [](const std::string& name) {
+        return nlohmann::json{{"values", {{{"id", "1"}, {"name", name}}}}, {"isLast", true}};
+    };
+    sites.Old.Http.ScriptJson(path, componentNamed("Old-site part"));
+    sites.New.Http.ScriptJson(path, componentNamed("New-site part"));
+    const std::string key = smatchet::cache_keys::ActiveJiraSiteCacheKey(ConfigManager::Load());
+    sites.Switch();
+    const std::shared_ptr<FakeLookupCache> store = std::make_shared<FakeLookupCache>();
+    smatchet_tests::FakeEditMetaDeps deps;
+    deps.BackendImpl = std::shared_ptr<ITrackerBackend>(std::move(sites.Client));
+    deps.LookupCacheImpl = store;
+    deps.CacheBackendKeyImpl = key;
+    ProjectComponentsCacheService service(deps);
+    service.EnsureComponentsLoaded("SMT");
+    const std::vector<LookupCacheRow> rows = store->LoadLookups(key, smatchet::lookup::kProjectComponentsKind);
+    REQUIRE(rows.size() == 1u);
+    CHECK(rows[0].PayloadJson.find("Old-site part") != std::string::npos);
 }
 
 namespace {

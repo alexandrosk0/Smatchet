@@ -180,20 +180,23 @@ std::vector<TrackerActivityEntry> EntriesFromIssueJson(const nlohmann::json& iss
 
 } // namespace JiraActivityFeed
 
+// SMATCHET_DEVIATION(rule=duplication; reason=interface-mandated FetchUserActivity signature; owner=tracker-backend; revisit=never)
 Result<std::vector<TrackerActivityEntry>, TrackerError>
-JiraClient::FetchUserActivity(const TrackerConfig& cfg, const std::string& accountId, const std::string& dayFrom,
+JiraClient::FetchUserActivity(const TrackerConfig& callerCfg, const std::string& accountId, const std::string& dayFrom,
                               const std::string& dayTo, const std::string& projectScope,
                               TrackerActivityProgress& progress) {
     using FeedResult = Result<std::vector<TrackerActivityEntry>, TrackerError>;
-    std::vector<TrackerActivityEntry> outEntries;
-    std::string outError;
-    if (!EnsureTrackerAuthConfig(cfg, outError)) {
-        return FeedResult::Err(TrackerErrorAuth(outError));
+    TrackerConfig siteCfg;
+    TrackerError siteError;
+    const TrackerConfig& cfg = AuthedSiteConfig(callerCfg, siteCfg, siteError);
+    if (!siteError.IsOk()) {
+        return FeedResult::Err(siteError);
     }
     if (accountId.empty()) {
-        return FeedResult::Ok(std::move(outEntries));
+        return FeedResult::Ok(std::vector<TrackerActivityEntry>());
     }
     activityCancel_.store(false);
+    std::vector<TrackerActivityEntry> outEntries;
 
     const std::string base = NormalizeBaseUrl(cfg.Domain);
     const cpr::Header headers = BuildTrackerHeaders(cfg);
@@ -236,7 +239,7 @@ JiraClient::FetchUserActivity(const TrackerConfig& cfg, const std::string& accou
             }
             nextPageToken = j.value("nextPageToken", std::string());
         } catch (const std::exception& ex) {
-            outError = std::string("activity search parse error: ") + ex.what();
+            const std::string outError = std::string("activity search parse error: ") + ex.what();
             LOG_ERROR("JiraClient: %s", outError.c_str());
             return FeedResult::Err(TrackerErrorParse(outError));
         }

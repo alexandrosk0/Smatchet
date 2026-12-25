@@ -1643,8 +1643,8 @@ Result<std::vector<TrackerUser>, TrackerError> AppController::callPaneBoundPeopl
     const std::function<Result<std::vector<TrackerUser>, TrackerError>(ITrackerCollaboration&, const TrackerConfig&)>&
         call) const {
     using CallResult = Result<std::vector<TrackerUser>, TrackerError>;
-    // The config is loaded once: the Jira client takes its site and token from it, so the config that is checked
-    // has to be the one that is sent.
+    // The config is loaded once: the Jira client takes its site's address and token from it, so the config that is
+    // checked has to be the one that is sent.
     const TrackerConfig cfg = ConfigManager::Load();
     const std::string requestJiraSiteKey = smatchet::cache_keys::ActiveJiraSiteCacheKey(cfg);
     // The key checked here and the backend called below are read from this one latched context.

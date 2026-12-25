@@ -27,10 +27,17 @@ void ParseTrackerUserObject(const nlohmann::json& user, TrackerUser& out) {
 
 } // namespace
 
-bool JiraClient::FetchUsers(const TrackerConfig& cfg, std::vector<TrackerUser>& outUsers, std::string& outError) {
+bool JiraClient::FetchUsers(const TrackerConfig& callerCfg, std::vector<TrackerUser>& outUsers, std::string& outError) {
     outUsers.clear();
     outError.clear();
 
+    TrackerConfig siteCfg;
+    TrackerError siteError;
+    const TrackerConfig& cfg = SiteConfig(callerCfg, siteCfg, siteError);
+    if (!siteError.IsOk()) {
+        outError = siteError.Detail;
+        return false;
+    }
     if (!EnsureTrackerAuthConfig(cfg, outError)) {
         return false;
     }
@@ -134,23 +141,25 @@ bool JiraClient::FetchUsers(const TrackerConfig& cfg, std::vector<TrackerUser>& 
     return true;
 }
 
-Result<std::vector<TrackerUser>, TrackerError> JiraClient::FetchIssueWatchers(const TrackerConfig& cfg,
+Result<std::vector<TrackerUser>, TrackerError> JiraClient::FetchIssueWatchers(const TrackerConfig& callerCfg,
                                                                               const std::string& issueKey) {
     using WatchersResult = Result<std::vector<TrackerUser>, TrackerError>;
     std::vector<TrackerUser> outWatchers;
     std::string outError;
 
-    if (!EnsureTrackerAuthConfig(cfg, outError)) {
-        return WatchersResult::Err(TrackerErrorAuth(outError));
+    TrackerConfig siteCfg;
+    TrackerError siteError;
+    const TrackerConfig& cfg = AuthedSiteConfig(callerCfg, siteCfg, siteError);
+    if (!siteError.IsOk()) {
+        return WatchersResult::Err(siteError);
     }
     if (issueKey.empty()) {
         return WatchersResult::Err(TrackerErrorInvalidRequest("Issue key is empty."));
     }
 
-    const std::string base = NormalizeBaseUrl(cfg.Domain);
     const cpr::Header headers = BuildTrackerHeaders(cfg);
 
-    const std::string url = base + "/rest/api/3/issue/" + UrlEncode(issueKey) + "/watchers";
+    const std::string url = NormalizeBaseUrl(cfg.Domain) + "/rest/api/3/issue/" + UrlEncode(issueKey) + "/watchers";
     auto response = TrackerGetLogged("JiraClient", url, headers);
     if (response.status_code != 200) {
         outError = "Failed to fetch watchers: HTTP " + std::to_string(response.status_code);
@@ -319,23 +328,25 @@ JiraClient::FetchIssueEditMeta(const TrackerConfig& callerCfg, const std::string
     return EditMetaResult::Ok(std::move(outFieldIdCanEdit));
 }
 
-Result<TrackerIssueVotes, TrackerError> JiraClient::FetchIssueVotes(const TrackerConfig& cfg,
+Result<TrackerIssueVotes, TrackerError> JiraClient::FetchIssueVotes(const TrackerConfig& callerCfg,
                                                                     const std::string& issueKey) {
     using VotesResult = Result<TrackerIssueVotes, TrackerError>;
     TrackerIssueVotes votes;
     std::string outError;
 
-    if (!EnsureTrackerAuthConfig(cfg, outError)) {
-        return VotesResult::Err(TrackerErrorAuth(outError));
+    TrackerConfig siteCfg;
+    TrackerError siteError;
+    const TrackerConfig& cfg = AuthedSiteConfig(callerCfg, siteCfg, siteError);
+    if (!siteError.IsOk()) {
+        return VotesResult::Err(siteError);
     }
     if (issueKey.empty()) {
         return VotesResult::Err(TrackerErrorInvalidRequest("Issue key is empty."));
     }
 
-    const std::string base = NormalizeBaseUrl(cfg.Domain);
     const cpr::Header headers = BuildTrackerHeaders(cfg);
 
-    const std::string url = base + "/rest/api/3/issue/" + UrlEncode(issueKey) + "/votes";
+    const std::string url = NormalizeBaseUrl(cfg.Domain) + "/rest/api/3/issue/" + UrlEncode(issueKey) + "/votes";
     auto response = TrackerGetLogged("JiraClient", url, headers);
     if (response.status_code != 200) {
         outError = "Failed to fetch votes: HTTP " + std::to_string(response.status_code);
@@ -464,12 +475,15 @@ bool FetchJiraUserArray(const char* endpoint, const std::string& url, const cpr:
 
 } // namespace
 
-Result<std::vector<TrackerUser>, TrackerError> JiraClient::SearchUsersByQuery(const TrackerConfig& cfg,
+Result<std::vector<TrackerUser>, TrackerError> JiraClient::SearchUsersByQuery(const TrackerConfig& callerCfg,
                                                                               const std::string& query) {
     using UsersResult = Result<std::vector<TrackerUser>, TrackerError>;
     std::vector<TrackerUser> outUsers;
-    if (cfg.ApiToken.empty() || cfg.Domain.empty()) {
-        return UsersResult::Err(TrackerErrorAuth("Missing Tracker domain or API token."));
+    TrackerConfig siteCfg;
+    TrackerError siteError;
+    const TrackerConfig& cfg = AuthedSiteConfig(callerCfg, siteCfg, siteError);
+    if (!siteError.IsOk()) {
+        return UsersResult::Err(siteError);
     }
     if (query.empty()) {
         return UsersResult::Ok(std::move(outUsers));
@@ -487,23 +501,24 @@ Result<std::vector<TrackerUser>, TrackerError> JiraClient::SearchUsersByQuery(co
 }
 
 // ITrackerActivity override (relocated from ITrackerCollaboration — one home per capability).
-Result<std::vector<std::string>, TrackerError> JiraClient::FetchUserGroupNames(const TrackerConfig& cfg,
+Result<std::vector<std::string>, TrackerError> JiraClient::FetchUserGroupNames(const TrackerConfig& callerCfg,
                                                                                const std::string& accountId) {
     using GroupsResult = Result<std::vector<std::string>, TrackerError>;
     std::vector<std::string> outGroupNames;
-    std::string outError;
-    if (!EnsureTrackerAuthConfig(cfg, outError)) {
-        return GroupsResult::Err(TrackerErrorAuth(outError));
+    TrackerConfig siteCfg;
+    TrackerError siteError;
+    const TrackerConfig& cfg = AuthedSiteConfig(callerCfg, siteCfg, siteError);
+    if (!siteError.IsOk()) {
+        return GroupsResult::Err(siteError);
     }
     if (accountId.empty()) {
         return GroupsResult::Ok(std::move(outGroupNames));
     }
 
-    const std::string base = NormalizeBaseUrl(cfg.Domain);
     const cpr::Header headers = BuildTrackerHeaders(cfg);
 
-    const std::string url =
-        base + "/rest/api/3/user?accountId=" + UrlEncode(accountId) + "&expand=groups,applicationRoles";
+    const std::string url = NormalizeBaseUrl(cfg.Domain) + "/rest/api/3/user?accountId=" + UrlEncode(accountId) +
+                            "&expand=groups,applicationRoles";
     const auto fetched = TrackerGetJsonOrLogError("JiraClient", url, headers, "user lookup",
                                                   "accountId=" + TruncateForLog(accountId, 40));
     if (!fetched) {
@@ -523,7 +538,7 @@ Result<std::vector<std::string>, TrackerError> JiraClient::FetchUserGroupNames(c
             }
         }
     } catch (const std::exception& ex) {
-        outError = std::string("user parse error: ") + ex.what();
+        const std::string outError = std::string("user parse error: ") + ex.what();
         LOG_ERROR("JiraClient: %s", outError.c_str());
         return GroupsResult::Err(TrackerErrorParse(outError));
     }
@@ -531,11 +546,14 @@ Result<std::vector<std::string>, TrackerError> JiraClient::FetchUserGroupNames(c
 }
 
 Result<std::vector<TrackerUser>, TrackerError>
-JiraClient::FetchUsersByAccountIds(const TrackerConfig& cfg, const std::vector<std::string>& accountIds) {
+JiraClient::FetchUsersByAccountIds(const TrackerConfig& callerCfg, const std::vector<std::string>& accountIds) {
     using UsersResult = Result<std::vector<TrackerUser>, TrackerError>;
     std::vector<TrackerUser> outUsers;
-    if (cfg.ApiToken.empty() || cfg.Domain.empty()) {
-        return UsersResult::Err(TrackerErrorAuth("Missing Tracker domain or API token."));
+    TrackerConfig siteCfg;
+    TrackerError siteError;
+    const TrackerConfig& cfg = AuthedSiteConfig(callerCfg, siteCfg, siteError);
+    if (!siteError.IsOk()) {
+        return UsersResult::Err(siteError);
     }
     if (accountIds.empty()) {
         return UsersResult::Ok(std::move(outUsers));
@@ -587,19 +605,20 @@ JiraClient::FetchUsersByAccountIds(const TrackerConfig& cfg, const std::vector<s
     return UsersResult::Ok(std::move(outUsers));
 }
 
-Result<std::vector<TrackerUser>, TrackerError> JiraClient::FetchGroupMembers(const TrackerConfig& cfg,
+Result<std::vector<TrackerUser>, TrackerError> JiraClient::FetchGroupMembers(const TrackerConfig& callerCfg,
                                                                              const std::string& groupName) {
     using MembersResult = Result<std::vector<TrackerUser>, TrackerError>;
     std::vector<TrackerUser> outMembers;
-    std::string outError;
-    if (!EnsureTrackerAuthConfig(cfg, outError)) {
-        return MembersResult::Err(TrackerErrorAuth(outError));
+    TrackerConfig siteCfg;
+    TrackerError siteError;
+    const TrackerConfig& cfg = AuthedSiteConfig(callerCfg, siteCfg, siteError);
+    if (!siteError.IsOk()) {
+        return MembersResult::Err(siteError);
     }
     if (groupName.empty()) {
         return MembersResult::Ok(std::move(outMembers));
     }
 
-    const std::string base = NormalizeBaseUrl(cfg.Domain);
     const cpr::Header headers = BuildTrackerHeaders(cfg);
 
     // GET /rest/api/3/group/member — paginated (startAt/maxResults, isLast terminator).
@@ -607,9 +626,9 @@ Result<std::vector<TrackerUser>, TrackerError> JiraClient::FetchGroupMembers(con
     const int kMaxPages = smatchet::limits::Get().JiraMembersMaxPages; // sanity bound for a UI roster
     std::unordered_set<std::string> seen;
     for (int page = 0; page < kMaxPages; ++page) {
-        const std::string url = base + "/rest/api/3/group/member?groupname=" + UrlEncode(groupName) +
-                                "&startAt=" + std::to_string(page * kPageSize) +
-                                "&maxResults=" + std::to_string(kPageSize);
+        const std::string url =
+            NormalizeBaseUrl(cfg.Domain) + "/rest/api/3/group/member?groupname=" + UrlEncode(groupName) +
+            "&startAt=" + std::to_string(page * kPageSize) + "&maxResults=" + std::to_string(kPageSize);
         const auto fetched = TrackerGetJsonOrLogError("JiraClient", url, headers, "group/member",
                                                       "group=" + TruncateForLog(groupName, 80));
         if (!fetched) {
@@ -635,7 +654,7 @@ Result<std::vector<TrackerUser>, TrackerError> JiraClient::FetchGroupMembers(con
             }
             isLast = j.value("isLast", true);
         } catch (const std::exception& ex) {
-            outError = std::string("group/member parse error: ") + ex.what();
+            const std::string outError = std::string("group/member parse error: ") + ex.what();
             LOG_ERROR("JiraClient: %s", outError.c_str());
             return MembersResult::Err(TrackerErrorParse(outError));
         }

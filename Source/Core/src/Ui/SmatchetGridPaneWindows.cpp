@@ -420,8 +420,8 @@ bool SmatchetUI::startLinkGestureProjectLookup(AppController& app, UiDrawSession
     request.LookupTtlSec = d.cfg.LookupCacheTtlSec;
     // The live project list is asked of the focused Jira backend (the one the project picker uses), for a text of
     // bare keys only; the job keeps the backend alive for as long as the worker runs.
-    // It must also be the active row's list: the Jira client sends to the live Domain and the picker files the answer
-    // under the focused pane's key, so both have to name the row the answer is credited to.
+    // It must also be the active row's list: the Jira client asks the site it was built for and the picker files the
+    // answer under the focused pane's key, so both have to name the row the answer is credited to.
     static const std::shared_ptr<std::atomic<bool>> liveInFlight = std::make_shared<std::atomic<bool>>(false);
     request.LiveInFlight = liveInFlight;
     std::shared_ptr<ITrackerBackend> backend = app.BackendShared();

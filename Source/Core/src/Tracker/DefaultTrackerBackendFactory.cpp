@@ -51,6 +51,6 @@ std::unique_ptr<ITrackerBackend> DefaultTrackerBackendFactory::Create(const std:
         WarnIfCleartextBase("Linear", cfg.LinearBaseUrl);
         return std::make_unique<LinearClient>(cfg.LinearBaseUrl, cfg.LinearApiKey);
     }
-    // Bound to the caller's live site, so a write still in flight when the active site changes stays on it (#2734).
+    // Bound to the caller's live site, so a request made after the active site changed stays on it (#2734, #2445).
     return std::make_unique<JiraClient>(cfg);
 }
