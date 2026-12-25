@@ -5,6 +5,9 @@
   (for example `capture_intent` `PROJ_DIR`, `merge_watcher` `GTMP`), so an inherited value would be deleted. The names are
   unlikely in an environment; the likely ones were fixed in the-unwilling-agentic-bunch#70.
   Concrete next action: end those teardowns with `return 0`, start every variable a teardown deletes empty at file level,
-  and add a lint for both shapes.
+  and add a lint over `agent-layer/tests/bats/*.bats` for both shapes: a `teardown()` whose last command is
+  `[ … ] && rm …`, and a variable deleted in `teardown()` without an empty start at file level. Known bad cases: the three
+  suites above for the first, `capture_intent` and `merge_watcher` for the second, all at layer commit 401e2df.
+  Also reword the host's `.github/workflows/shell-lint.yml`, whose comment and step name still say "5-rule".
   Status: open
   Last-reviewed: 2026-12-25
