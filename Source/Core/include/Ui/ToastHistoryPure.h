@@ -9,6 +9,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <vector>
@@ -30,6 +31,7 @@ struct ToastHistoryEntry {
     std::string Message;
     ToastType Type = ToastType::Info;
     ToastRowAction RowAction;
+    std::uint64_t UndoId = 0; ///< the undo its toast was pushed with, so a toast that is replaced replaces its entry
 };
 
 /// Append `entry` to `history`, evicting oldest-first so the ring never exceeds `cap`.

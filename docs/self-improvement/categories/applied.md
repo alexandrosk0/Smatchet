@@ -2463,6 +2463,18 @@ Publish the backend and its key as one value (one `shared_ptr` to a pair, or bot
 Status: applied (2026-12-23; was: open) — #2871. `GridLiveContext::InstallBackend` publishes the client and its key under one lock and `LatchBackend` reads them back as one value; the write targets, live create, ticket prefetch and (through `IOfflineQueueDeps::LatchReplayBackend`) the three offline replay ticks use it. `GridContextDepsAdapter::SetBackend` passes the shutdown cancel token on, and `~AppController` raises it in builds without Lua too (#2895).
 Last-reviewed: 2026-12-22
 
+- 2026-12-16 · templates-s4 · [debt] · P3 — Ctrl+B and Ctrl+I do nothing in the description and comment boxes
+
+Details:
+Audit #55 phase 3 asks for formatting shortcuts. `docs/plans/shipped/input-ux-w3-description-templates.md` left them out: a focused
+text field would have to own its Ctrl chords, and today the keybinding dispatcher may run a command bound to the same chord.
+
+Concrete next action:
+Plan the dispatcher rule first (a focused text field keeps its Ctrl chords), then wrap the selection in `**` / `*` from the
+composer's existing input callback in `SmatchetComposerAssist.cpp`.
+
+Status: applied (2026-12-24; was: open) — `FormatsText` in `Ui/ActionKeysPure.h` keeps the two chords from the keybinding dispatcher while a description or comment box has the caret, and `Ui/MarkdownFormatPure.h` wraps or unwraps the selection. Both keys are in `Config/FixedShortcuts.h` and `docs/guides/keyboard-shortcuts.md`.
+Last-reviewed: 2026-12-24
 - 2026-12-05 · W3 filter S5 review (CodeRabbit, PR #2629) · [debt] · P3 — the query autocomplete's user search asks the focused pane's tracker, not the pane that launched it
 
 Details:

@@ -610,9 +610,35 @@ bool DiscardConfirmOpen() {
            std::strcmp(top->Window->ParentWindow->Name, "Composer row host") == 0;
 }
 
-// Today a binding on Ctrl+B runs while a description box has the caret (the side bar toggle by default).
+// Audit #55: Ctrl+B and Ctrl+I mark the selection in a description box. In the inline row, which is not a dialog, the
+// app's own bindings on those chords must not run as well, and still run from any other field.
 void RegisterFormatKeys(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "DescriptionComposer", "NewIssueRow_CtrlBRunsItsBinding");
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DescriptionComposer", "QuickCreate_CtrlBAndCtrlIMarkTheSelection");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        IM_CHECK_NO_RET(OpenQuickCreate(ctx));
+        ctx->SetRef("Quick Create Issue");
+        ctx->ItemClick("##quickcreate_desc");
+        ctx->KeyChars("one two");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_LeftArrow);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_B);
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(DescText().c_str(), "one **two**");
+        // The word stays selected: italic goes inside the bold, and each second press takes its marks off again.
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_I);
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(DescText().c_str(), "one ***two***");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_B);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_I);
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(DescText().c_str(), "one two");
+        // One undo step per press.
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Z);
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(DescText().c_str(), "one *two*");
+        CloseQuickCreate(ctx);
+    };
+
+    t = IM_REGISTER_TEST(engine, "DescriptionComposer", "NewIssueRow_CtrlBIsTheBoxsAlone");
     t->GuiFunc = DrawRowHost;
     t->TestFunc = [](ImGuiTestContext* ctx) {
         AppController* app = SmatchetActiveUiTestAppController();
@@ -629,7 +655,7 @@ void RegisterFormatKeys(ImGuiTestEngine* engine) {
         // The palette stands in for the side bar: whether a binding ran is plain to see.
         Keybinding palette;
         palette.CommandId = "ui.command_palette";
-        palette.Hotkeys = {"Ctrl+B"};
+        palette.Hotkeys = {"Ctrl+B", "Ctrl+I"};
         g_ui.cfg.Keybindings.Bindings = {palette};
         SmatchetUiTestMarkKeybindingsDirty();
         const auto paletteOpen = [] {
@@ -646,10 +672,23 @@ void RegisterFormatKeys(ImGuiTestEngine* engine) {
         ctx->SetRef("Composer row host");
         ctx->ItemClick("row_host/description/##input");
         ctx->KeyChars("word");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_B);
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(RowDescText().c_str(), "**word**");
+        IM_CHECK_STR_EQ_NO_RET(g_ui.newIssueDraft.FieldValues["description"].c_str(), "**word**");
+        IM_CHECK_NO_RET(!paletteOpen());
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_I);
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(RowDescText().c_str(), "***word***");
+        IM_CHECK_NO_RET(!paletteOpen());
+
+        // From another field the binding runs and the description stays.
+        ctx->ItemClick("##row_host_filter");
         ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_B);
         ctx->Yield(3);
         IM_CHECK_NO_RET(paletteOpen());
-        IM_CHECK_STR_EQ_NO_RET(RowDescText().c_str(), "word");
+        IM_CHECK_STR_EQ_NO_RET(RowDescText().c_str(), "***word***");
         ctx->KeyPress(ImGuiKey_Escape);
         ctx->Yield(3);
 
@@ -1116,6 +1155,15 @@ void RegisterPeopleInComments(ImGuiTestEngine* engine) {
         ctx->Yield(3);
         IM_CHECK_STR_EQ_NO_RET(draft().c_str(), withPerson.c_str());
         IM_CHECK_NO_RET(GetCommentsModalSnapshotForTests().DraftRestored);
+
+        // Ctrl+B marks here too: a pair of marks around the caret, and off again.
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_End);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_B);
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(draft().c_str(), (withPerson + "****").c_str());
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_B);
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(draft().c_str(), withPerson.c_str());
 
         const std::size_t postsBefore = people.Fake().AddCommentCalls().size();
         ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);

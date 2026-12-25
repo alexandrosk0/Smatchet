@@ -195,6 +195,76 @@ void RegisterFocusLossOnUnreadableToasts(ImGuiTestEngine* engine) {
     };
 }
 
+// The reason is painted over every window, so it waits while the suggestions are under the field.
+void RegisterReasonWaitsForTheList(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "TolerantParse", "DurationCell_ReasonDoesNotCoverTheSuggestions");
+    t->GuiFunc = [](ImGuiTestContext* ctx) { DrawCellHarness(ctx); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        OpenCellAndType(ctx, "1.5x");
+        const std::string expected = ExplainedDuration("1.5x");
+        IM_CHECK_STR_EQ(smatchet::ui::InlineErrorTextForTests().c_str(), expected.c_str());
+        ctx->KeyPress(ImGuiKey_DownArrow); // the whole list
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ(smatchet::ui::InlineErrorTextForTests().c_str(), "");
+        ctx->KeyPress(ImGuiKey_Escape); // closes the list only
+        ctx->Yield(3);
+        IM_CHECK(CellEditing());
+        IM_CHECK_STR_EQ(smatchet::ui::InlineErrorTextForTests().c_str(), expected.c_str());
+
+        // The tracker's reason for a value it turned down does the same.
+        const std::string rejected = "3h";
+        const std::string message = "Estimate is not allowed here.";
+        ctx->KeyPress(ImGuiKey_Escape); // ends the edit above
+        ctx->Yield(3);
+        IM_CHECK(!CellEditing());
+        ResetCell();
+        g_cell.State.CellRejectedValue = &rejected;
+        g_cell.State.CellRejectedMessage = &message;
+        g_cell.State.StartEditingField(kCellIssue, kCellField, "1h");
+        ctx->Yield(4);
+        g_cell.State.CellRejectedValue = nullptr;
+        g_cell.State.CellRejectedMessage = nullptr;
+        IM_CHECK_STR_EQ(g_cell.State.EditText.c_str(), "3h");
+        IM_CHECK_STR_EQ(smatchet::ui::InlineErrorTextForTests().c_str(), message.c_str());
+        ctx->KeyPress(ImGuiKey_DownArrow);
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ(smatchet::ui::InlineErrorTextForTests().c_str(), "");
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(3);
+        IM_CHECK(CellEditing());
+        IM_CHECK_STR_EQ(smatchet::ui::InlineErrorTextForTests().c_str(), message.c_str());
+        ResetCell();
+    };
+}
+
+// A stored value longer than the duration box is shown cut. Untouched, it is no typing mistake; changed into text that
+// does not read, it is explained like any other. Neither is saved.
+void RegisterCutDurationIsNotATypingMistake(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "TolerantParse", "DurationCell_CutValueExplainedOnlyOnceTyped");
+    t->GuiFunc = [](ImGuiTestContext* ctx) { DrawCellHarness(ctx); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const std::string stored(600, 'q');
+        for (const bool typed : {false, true}) {
+            ResetCell();
+            g_cell.Ticket.fieldValues[kCellField] = stored;
+            g_cell.State.StartEditingField(kCellIssue, kCellField, stored);
+            ctx->Yield(4);
+            if (typed) {
+                ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+                ctx->KeyChars("3x");
+                ctx->Yield(2);
+            }
+            const std::string expected = typed ? ExplainedDuration("3x") : std::string();
+            IM_CHECK_STR_EQ_NO_RET(smatchet::ui::InlineErrorTextForTests().c_str(), expected.c_str());
+            ctx->KeyPress(ImGuiKey_Enter);
+            ctx->Yield(3);
+            IM_CHECK_EQ_NO_RET(CellEditing(), typed);
+            IM_CHECK_EQ_NO_RET(static_cast<int>(g_cell.Edits.size()), 0);
+        }
+        ResetCell();
+    };
+}
+
 // -----------------------------------------------------------------------------------------------------------
 // The generic date field
 // -----------------------------------------------------------------------------------------------------------
@@ -492,6 +562,8 @@ extern "C" void SmatchetRegisterTolerantParseInlineErrorTests(ImGuiTestEngine* e
     RegisterUnreadableDurationExplainedEnterKeepsEditing(engine); // 1: grid duration cell, unreadable then fixed
     RegisterNaturalDurationCommitsCanonical(engine);              // 2: "90 m" commits "1h 30m"
     RegisterFocusLossOnUnreadableToasts(engine);                  // 3: click away on "3x": nothing saved, toast
+    RegisterReasonWaitsForTheList(engine);                        // 3b: no reason over the suggestions
+    RegisterCutDurationIsNotATypingMistake(engine);               // 3c: a cut stored value
     RegisterDateTomorrowPreviewsAndCommits(engine);               // 4: generic date field, "tomorrow"
     RegisterDateUnreadableExplainedValueKept(engine);             // 5: generic date field, "32/13"
     RegisterGridDatePickerTypedRow(engine);                       // 6: grid date picker "Type a date" row

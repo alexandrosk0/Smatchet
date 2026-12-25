@@ -2,9 +2,11 @@
 // it: Annotate and Report a Bug (docs/audits/INPUT_UX_AUDIT.md #91). User Info has its own file.
 //
 // What it locks in:
-//   - Annotate: Esc with the window focused hides it.
-//   - Report a Bug: Esc in an empty description closes the window; Cancel keeps the typed description for the next
-//   open.
+//   - Annotate: Esc with the window focused hides it, and a pasted callstack is still there on the next open.
+//   - Annotate: Esc in its profile and assign dialogs closes the dialog only (issue #3201).
+//   - Report a Bug: Esc in an empty description closes the window; with text typed it leaves the field and the next Esc
+//   closes, and the description is there on the next open (issue #3236), as after Cancel.
+//   - A held Esc closes one window, not the one beneath it too.
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
@@ -20,7 +22,8 @@
 #include <algorithm>
 #include <string>
 
-extern UiDrawSession g_ui;
+extern "C" void SmatchetUiTestOpenAnnotateProfileDialog(); // Ui/AnnotateAnalysisUi_Window.cpp, UI-test builds only
+extern "C" void SmatchetUiTestOpenAnnotateAssignDialog();
 
 namespace {
 
@@ -94,6 +97,116 @@ void RegisterAnnotateEscHides(ImGuiTestEngine* engine) {
     };
 }
 
+void RegisterAnnotateEscKeepsCallstack(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "WindowEscapeKeys", "Annotate_EscKeepsThePastedCallstack");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        IM_CHECK(SmatchetActiveUiTestAppController() != nullptr);
+        IM_CHECK(OpenAnnotate(ctx));
+        const char* const field = "//###AnnotateAnalysisModal/**/##callstackpaste";
+        ctx->ItemClick(field);
+        ctx->KeyCharsReplace("Game!Foo::Bar()");
+        ctx->Yield(2);
+        ctx->KeyPress(ImGuiKey_Escape);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.showAnnotateAnalysis; }, 20));
+        IM_CHECK_NO_RET(OpenAnnotate(ctx));
+        // Not ItemReadAsString: it presses Esc itself, which closes this window.
+        ctx->ItemClick(field);
+        const ImGuiInputTextState* text = ImGui::GetInputTextState(GImGui->ActiveId);
+        IM_CHECK_STR_EQ_NO_RET(text != nullptr ? text->TextA.Data : "", "Game!Foo::Bar()");
+        ctx->KeyCharsReplace("");
+        ctx->Yield(2);
+        g_ui.showAnnotateAnalysis = false;
+        ctx->Yield(2);
+    };
+}
+
+// Keeps Esc down until it has repeated for a while (ImGui starts repeating after about a quarter of a second). Runs
+// `afterPress` a few frames into the press.
+template <typename Fn> void HoldEscape(ImGuiTestContext* ctx, Fn afterPress) {
+    ctx->KeyDown(ImGuiKey_Escape);
+    ctx->Yield(3);
+    afterPress();
+    YieldUntil(ctx, [] { return ImGui::GetKeyData(ImGuiKey_Escape)->DownDuration > 0.8f; }, 600);
+    ctx->KeyUp(ImGuiKey_Escape);
+    ctx->Yield(2);
+}
+
+void EscInDialogKeepsAnnotate(ImGuiTestContext* ctx, void (*openDialog)()) {
+    IM_CHECK(SmatchetActiveUiTestAppController() != nullptr);
+    IM_CHECK(OpenAnnotate(ctx));
+    openDialog();
+    const bool opened = YieldUntil(ctx, [] { return GImGui->OpenPopupStack.Size > 0; }, 30);
+    IM_CHECK_NO_RET(opened);
+    if (opened) {
+        ctx->Yield(3);
+        HoldEscape(ctx, [] {});
+        IM_CHECK_EQ_NO_RET(GImGui->OpenPopupStack.Size, 0);
+        IM_CHECK_NO_RET(g_ui.showAnnotateAnalysis);
+        // The window is back in charge of the key.
+        ctx->KeyPress(ImGuiKey_Escape);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.showAnnotateAnalysis; }, 20));
+    }
+    g_ui.showAnnotateAnalysis = false;
+    ctx->Yield(2);
+}
+
+void RegisterAnnotateDialogs(ImGuiTestEngine* engine) {
+    ImGuiTest* profile = IM_REGISTER_TEST(engine, "WindowEscapeKeys", "Annotate_EscInTheProfileDialogKeepsTheWindow");
+    profile->TestFunc = [](ImGuiTestContext* ctx) {
+        EscInDialogKeepsAnnotate(ctx, &SmatchetUiTestOpenAnnotateProfileDialog);
+    };
+    ImGuiTest* assign = IM_REGISTER_TEST(engine, "WindowEscapeKeys", "Annotate_EscInTheAssignDialogKeepsTheWindow");
+    assign->TestFunc = [](ImGuiTestContext* ctx) {
+        EscInDialogKeepsAnnotate(ctx, &SmatchetUiTestOpenAnnotateAssignDialog);
+    };
+}
+
+// Esc closes User Info and is still held when Annotate gets the keyboard.
+void RegisterHeldEscClosesOneWindow(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "WindowEscapeKeys", "UserInfo_HeldEscLeavesTheWindowBeneath");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        IM_CHECK(SmatchetActiveUiTestAppController() != nullptr);
+        IM_CHECK(OpenAnnotate(ctx));
+        g_ui.showUserInfo = true;
+        const bool live = YieldUntil(ctx, [] {
+            g_ui.requestUserInfoFocus = true;
+            return WindowIsLive("User Info");
+        });
+        IM_CHECK_NO_RET(live);
+        if (live) {
+            ctx->WindowFocus("//User Info");
+            ctx->Yield(2);
+            HoldEscape(ctx, [ctx] {
+                IM_CHECK_NO_RET(!g_ui.showUserInfo);
+                ctx->WindowFocus((std::string("//") + kAnnotateWindow).c_str());
+            });
+            IM_CHECK_NO_RET(g_ui.showAnnotateAnalysis);
+        }
+        g_ui.showUserInfo = false;
+        g_ui.showAnnotateAnalysis = false;
+        ctx->Yield(2);
+    };
+}
+
+void RegisterBugReportEscKeepsText(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "WindowEscapeKeys", "BugReport_EscKeepsTheTypedDescription");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        IM_CHECK(SmatchetActiveUiTestAppController() != nullptr);
+        IM_CHECK(OpenBugReport(ctx, /*clear=*/true));
+        ctx->KeyChars("it broke");
+        ctx->Yield(2);
+        HoldEscape(ctx, [] {}); // leaves the field; the held key does nothing more
+        IM_CHECK_NO_RET(g_ui.showBugReport);
+        IM_CHECK_NO_RET(!ActiveItemIn(kBugWindow));
+        IM_CHECK_STR_EQ_NO_RET(BugDescription().c_str(), "it broke");
+        ctx->KeyPress(ImGuiKey_Escape);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.showBugReport; }, 20));
+        IM_CHECK_NO_RET(OpenBugReport(ctx, /*clear=*/false));
+        IM_CHECK_STR_EQ_NO_RET(BugDescription().c_str(), "it broke");
+        CloseBugReport(ctx);
+    };
+}
+
 void RegisterBugReportEscOnEmpty(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "WindowEscapeKeys", "BugReport_EscOnEmptyDescriptionCloses");
     t->TestFunc = [](ImGuiTestContext* ctx) {
@@ -125,7 +238,11 @@ void RegisterBugReportCancelKeepsText(ImGuiTestEngine* engine) {
 
 extern "C" void SmatchetRegisterWindowEscapeKeysTests(ImGuiTestEngine* engine) {
     RegisterAnnotateEscHides(engine);
+    RegisterAnnotateEscKeepsCallstack(engine);
+    RegisterAnnotateDialogs(engine);
+    RegisterHeldEscClosesOneWindow(engine);
     RegisterBugReportEscOnEmpty(engine);
+    RegisterBugReportEscKeepsText(engine);
     RegisterBugReportCancelKeepsText(engine);
 }
 

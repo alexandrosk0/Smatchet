@@ -66,6 +66,56 @@ bool SmatchetToastManager::CommitUndo(std::uint64_t undoId) {
     return m_undo.Commit(undoId);
 }
 
+std::size_t SmatchetToastManager::FindUndoable(std::uint64_t undoId) const {
+    const auto now = std::chrono::steady_clock::now();
+    const auto it = std::find_if(m_toasts.begin(), m_toasts.end(), [&](const ToastNotification& t) {
+        return undoId != 0 && t.UndoId == undoId && (t.Sticky || now < t.Expiry);
+    });
+    return static_cast<std::size_t>(it - m_toasts.begin());
+}
+
+bool SmatchetToastManager::IsUndoLive(std::uint64_t undoId) const { return FindUndoable(undoId) < m_toasts.size(); }
+
+std::uint64_t SmatchetToastManager::ReplaceUndoable(std::uint64_t undoId, const std::string& title,
+                                                    const std::string& message, int durationMs,
+                                                    std::function<void()> undo) {
+    const std::size_t at = FindUndoable(undoId);
+    if (at == m_toasts.size()) {
+        return PushUndoable(title, message, durationMs, std::move(undo), std::function<void()>());
+    }
+    const std::uint64_t newId = m_undo.Add(std::move(undo), std::function<void()>());
+    ToastNotification toast = std::move(m_toasts[at]);
+    m_toasts.erase(m_toasts.begin() + static_cast<std::ptrdiff_t>(at));
+    toast.Title = title;
+    toast.Message = message;
+    toast.Expiry = std::chrono::steady_clock::now() + std::chrono::milliseconds(durationMs);
+    toast.UndoId = newId;
+    m_toasts.push_back(std::move(toast));
+    const auto kept = std::find_if(m_history.begin(), m_history.end(),
+                                   [undoId](const ToastHistoryEntry& entry) { return entry.UndoId == undoId; });
+    if (kept != m_history.end()) {
+        ToastHistoryEntry entry = std::move(*kept);
+        m_history.erase(kept);
+        entry.CreatedAt = std::chrono::system_clock::now();
+        entry.Title = title;
+        entry.Message = message;
+        entry.UndoId = newId;
+        m_history.push_back(std::move(entry));
+    }
+    m_undo.Commit(undoId); // last: a commit may push a toast of its own
+    return newId;
+}
+
+bool SmatchetToastManager::DismissUndoable(std::uint64_t undoId) {
+    if (undoId == 0) {
+        return false;
+    }
+    m_toasts.erase(std::remove_if(m_toasts.begin(), m_toasts.end(),
+                                  [undoId](const ToastNotification& t) { return t.UndoId == undoId; }),
+                   m_toasts.end());
+    return m_undo.Commit(undoId);
+}
+
 void SmatchetToastManager::PushImpl(const std::string& title, const std::string& message, ToastType type,
                                     int durationMs, ToastRowAction rowAction, bool runRowActionOnClick,
                                     std::uint64_t undoId, bool openCenterOnClick) {
@@ -105,6 +155,7 @@ void SmatchetToastManager::PushImpl(const std::string& title, const std::string&
     entry.Message = message;
     entry.Type = type;
     entry.RowAction = std::move(rowAction);
+    entry.UndoId = undoId;
     PushBoundedHistory(m_history, std::move(entry), HistoryCap());
 }
 

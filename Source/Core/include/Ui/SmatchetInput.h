@@ -111,6 +111,17 @@ struct MultilineResult {
 MultilineResult Multiline(const char* label, std::string& value, const ImVec2& size,
                           const MultilineOptions& opts = MultilineOptions());
 
+/// A growing single-line field for an editor that reads the keys itself (the grid's cell editor). The text is never cut
+/// without a word: it grows up to textinput::kMaxFieldChars characters (Ui/TextCapPure.h), a longer existing value
+/// stays whole and editable, and typing or pasting past the limit leaves the rest out and says so in a warning toast.
+/// `alwaysCallback` runs on every frame the field is active (ImGui's CallbackAlways). Returns what ImGui::InputText
+/// returns; the label is translated.
+bool GrowingText(const char* label, std::string& value, ImGuiInputTextFlags flags = 0,
+                 ImGuiInputTextCallback alwaysCallback = nullptr, void* callbackUserData = nullptr);
+
+/// The multiline form, with the same limit.
+bool GrowingMultiline(const char* label, std::string& value, const ImVec2& size, ImGuiInputTextFlags flags = 0);
+
 /// Esc in a search box clears the query and leaves the box. Call before drawing the box, with the item id
 /// it had last frame (0 before its first draw). ImGui's keyboard-nav cancel runs in NewFrame and has usually
 /// taken the caret out already on the Esc frame, so the box counts as the Esc target when it held the caret
@@ -122,6 +133,10 @@ bool ClearSearchOnEscape(ImGuiID searchId, char* buf);
 /// Empties a search box from outside its draw, also while it holds the caret: ImGui writes an active (or just
 /// deactivated) field's own copy back over a buffer changed behind it. `searchId` 0 only clears the buffer.
 void ClearSearch(ImGuiID searchId, char* buf);
+
+/// Takes the field `inputId` off the keyboard and drops ImGui's own copy of its text, for a caller that replaces the
+/// text behind it: that copy would be written back over the new one. 0 and a field without the caret are fine.
+void DropPendingEdit(ImGuiID inputId);
 
 /// A whole number in [lo, hi] typed into a box, with "(lo-hi)" shown after it. The value changes only
 /// when the edit ends (Enter, Tab, a click elsewhere, or a step button): a half-typed number is never

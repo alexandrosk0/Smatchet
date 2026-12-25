@@ -519,6 +519,7 @@ TrackerConfig MakeNonDefaultConfig() {
     c.QuickCreateCtxPieState = false;
     c.QuickCreateCtxSelectedActors = false;
     c.QuickCreateCtxLogTail = false;
+    c.CreateAnotherIssue = true;    // default false
     c.QuickCreateCtxLogLines = 120; // inside the [1, 300] clamp band
     JiraBackendInstance first;
     first.Domain = c.Domain;
@@ -652,6 +653,7 @@ TEST_CASE("ConfigManager Save/Load per-field round-trip preserves every persiste
     CHECK(out.QuickCreateCtxPieState == in.QuickCreateCtxPieState);
     CHECK(out.QuickCreateCtxSelectedActors == in.QuickCreateCtxSelectedActors);
     CHECK(out.QuickCreateCtxLogTail == in.QuickCreateCtxLogTail);
+    CHECK(out.CreateAnotherIssue == in.CreateAnotherIssue);
 
     // Ints.
     CHECK(out.GridEndWheelSwallowsBeforeHorizontal == in.GridEndWheelSwallowsBeforeHorizontal);

@@ -1,4 +1,5 @@
 // Every grid cell commit goes through this pipeline: Source/Core/src/Ui/AGENTS.md § Grid.
+#include "SmatchetGridSaveToast.h"
 #include "SmatchetGridUiSupport.h"
 
 #include "AppController.h"
@@ -294,7 +295,7 @@ void RunInverse(AppController& app, UiDrawSession& d, const smatchet::grid::undo
     const GridUndoContext context = ctxIt->second;
     d.gridUndoContext.erase(ctxIt);
     // The entry is spent, so its toast (when still up) loses the Undo button instead of keeping a dead one.
-    SmatchetToastManager::Instance().CommitUndo(context.ToastUndoId);
+    SettleTakenEntryToast(d, context.ToastUndoId);
     const std::vector<CellChange> inverse =
         FilterUndoConflicts(app, d, context, from, smatchet::grid::undo::Inverse(entry));
     if (inverse.empty()) {
@@ -345,46 +346,6 @@ void RunTaken(AppController& app, UiDrawSession& d, smatchet::grid::undo::Entry 
     } while (d.gridUndo.TakeMate(entry.GroupId, entry, from));
     d.gridUndo.EndGroup();
     PruneUndoContext(d);
-}
-
-// Puts the Undo button's toast on a landed entry and keeps its id, so taking the entry can remove the button.
-void PushUndoToast(AppController& app, UiDrawSession& d, std::uint64_t entryId, const std::string& title,
-                   const std::string& message, bool opensCenter = false, ToastType type = ToastType::Success,
-                   int durationMs = 6000, ToastRowAction rowAction = ToastRowAction()) {
-    UiDrawSession* session = &d;
-    AppController* controller = &app;
-    const std::uint64_t toastId = SmatchetToastManager::Instance().PushUndoable(
-        title, message, durationMs,
-        [session, controller, entryId]() { UndoGridEntryById(*controller, *session, entryId); },
-        std::function<void()>(), opensCenter, type, std::move(rowAction));
-    const std::map<std::uint64_t, GridUndoContext>::iterator ctx = d.gridUndoContext.find(entryId);
-    if (ctx != d.gridUndoContext.end()) {
-        ctx->second.ToastUndoId = toastId;
-    }
-}
-
-// The save succeeded: for a recorded single edit the toast carries Undo (replacing the plain "saved" toast), for an
-// undo's own commit it says so, and a bulk row stays quiet (its job's summary toast reports).
-void PushSavedToast(AppController& app, UiDrawSession& d, const PendingFieldEdit& edit, bool bulkRow) {
-    if (bulkRow) {
-        return;
-    }
-    if (edit.IsUndo) {
-        SmatchetToastManager::Instance().Push(
-            SmatchetLocalization::T("grid.undo.done_title", "Undone"),
-            SmatchetLocalization::T("grid.undo.done_message", "The previous value was restored."), ToastType::Success);
-        return;
-    }
-    const std::string title = edit.IsRedo ? SmatchetLocalization::T("grid.redo.done_title", "Redone")
-                                          : SmatchetLocalization::T("toast.success", "Success");
-    const std::string message =
-        edit.IsRedo ? SmatchetLocalization::T("grid.redo.done_message", "The change was applied again.")
-                    : SmatchetLocalization::T("toast.field_update_saved", "Field update saved to Tracker.");
-    if (edit.UndoEntryId == 0 || !d.gridUndo.Contains(edit.UndoEntryId)) {
-        SmatchetToastManager::Instance().Push(title, message, ToastType::Success);
-        return;
-    }
-    PushUndoToast(app, d, edit.UndoEntryId, title, message);
 }
 
 // Apply the final commit result on the UI thread. Runs from the

@@ -408,6 +408,9 @@ struct TrackerConfig {
     // command eligible.
     bool RepairedMigratedChordCollisionsV1 = false;
 
+    // "Create another" in the new-issue row and Quick Create: after a create the form stays open for the next issue.
+    bool CreateAnotherIssue = false;
+
     // --- Quick-create issue popup: engine-context prefill toggles ---
     // Which host-engine snapshot fields (pushed by the Unreal plugin) are folded into the
     // quick-create description prefill. Each maps to a Preferences checkbox; missing snapshot

@@ -239,25 +239,14 @@ void ProjectComponentsCacheService::FetchOne(const std::shared_ptr<ITrackerBacke
         return;
     }
     // Save after the live value is recorded, so a store failure can never cost the user the live list.
-    try {
-        store->UpsertLookup(backendKey, smatchet::lookup::kProjectComponentsKind, projectKey,
-                            smatchet::fieldoptions::SerializeFieldOptions(*fetched));
-    } catch (const std::exception& ex) {
-        LOG_WARN("ProjectComponentsCacheService: saving components for %s failed: %s", projectKey.c_str(), ex.what());
-    }
+    smatchet::offline::SaveFetchedList(
+        *store, backendKey, smatchet::lookup::kProjectComponentsKind, projectKey,
+        [&fetched]() { return smatchet::fieldoptions::SerializeFieldOptions(*fetched); });
 }
 
 void ProjectComponentsCacheService::EnsureSavedLoaded(const std::string& backendKey) {
     // SQLite read and JSON parse on a worker; SeedFromStore never overrides a list fetched live meanwhile.
-    smatchet::offline::LoadSavedRowsOnce(
-        deps_, savedLoad_, backendKey, smatchet::lookup::kProjectComponentsKind, "saved components",
-        [this](const std::string& key, const std::vector<LookupCacheRow>& rows) {
-            for (const LookupCacheRow& row : rows) {
-                std::vector<TrackerFieldOption> options;
-                if (!row.CacheKey.empty() && smatchet::fieldoptions::ParseFieldOptions(row.PayloadJson, options)) {
-                    cache_.SeedFromStore(EntryKey(key, row.CacheKey),
-                                         std::make_shared<const OptionsList>(std::move(options)));
-                }
-            }
-        });
+    smatchet::offline::LoadSavedListsOnce(deps_, savedLoad_, backendKey, smatchet::lookup::kProjectComponentsKind,
+                                          "saved components", cache_, smatchet::fieldoptions::ParseFieldOptions,
+                                          EntryKey);
 }

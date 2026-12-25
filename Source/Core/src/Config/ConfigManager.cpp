@@ -299,6 +299,7 @@ const FieldDesc<bool> kBoolFields[] = {
     {"quick_create_ctx_level", &TrackerConfig::QuickCreateCtxLevel},
     {"quick_create_ctx_pie_state", &TrackerConfig::QuickCreateCtxPieState},
     {"quick_create_ctx_selected_actors", &TrackerConfig::QuickCreateCtxSelectedActors},
+    {"create_another_issue", &TrackerConfig::CreateAnotherIssue},
     {"quick_create_ctx_log_tail", &TrackerConfig::QuickCreateCtxLogTail},
 };
 

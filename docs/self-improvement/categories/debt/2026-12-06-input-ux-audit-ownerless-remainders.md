@@ -15,13 +15,11 @@ A re-check of every finding in `docs/audits/INPUT_UX_AUDIT.md` against `origin/d
 
 **Typed field editors**
 
-- **#44** (partly done, effort S): Time still three DragInt fields labelled "Time (UTC wall)" (:492-500); swap for HH:MM text box like ##FriendlyTime (:828) in TrackerDateTimeFieldEditor.cpp.
 - **#46** (open, effort M): Filter suggestions by typed text, open with ImGuiWindowFlags_NoFocusOnAppearing, in TicketFieldEditor.cpp (+ TicketFieldEditor_Worklog.cpp caller).
 - **#47** (partly done, effort S): an empty date field opens on the local day; still no last-used duration/description chips in the worklog dialog (TicketFieldEditor_Worklog.cpp).
 
 **Issue creation and composing**
 
-- **#52** (open, effort S): "Create another" checkbox/chord: on r.Ok reseed via app.BuildDraftFromLastTicket, set newIssueFocusSummaryPending=true instead of closing (SmatchetNewIssueDraftUi.cpp ~:451, SmatchetQuickCreateIssueUi.cpp success path); persist flag in cfg.
 - **#57** (open, effort M): Browse button via app.RequestOpenFilePaths and auto-call BulkImportRunParse after Load/Paste in SmatchetBulkTicketsUi.cpp.
 
 **Search and filters**

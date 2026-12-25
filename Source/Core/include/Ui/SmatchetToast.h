@@ -53,6 +53,16 @@ class SmatchetToastManager {
     // until it expires). For an action that must be final before something else happens: a chat clear
     // before the next message is stored. False when `undoId` already settled.
     bool CommitUndo(std::uint64_t undoId);
+    // True while the toast of `undoId` is on screen with its Undo button.
+    bool IsUndoLive(std::uint64_t undoId) const;
+    // Updates a live undoable toast in place instead of pushing another: new text, a fresh lifetime and a new `undo`.
+    // The action it offered before settles as a commit. The toast becomes the newest one (Ctrl+Z takes it first), and
+    // the history keeps one entry for it. Returns the new undo id; when `undoId` is no longer live, a new toast is
+    // pushed.
+    std::uint64_t ReplaceUndoable(std::uint64_t undoId, const std::string& title, const std::string& message,
+                                  int durationMs, std::function<void()> undo);
+    // Settles one pending undo as a commit and takes its toast down. False when `undoId` already settled.
+    bool DismissUndoable(std::uint64_t undoId);
     // Undoes the newest undoable toast on screen (what Ctrl+Z does). False when there is none.
     bool UndoNewest();
     // Runs the commit of every pending undo now. Shutdown calls it while the services the commits write
@@ -114,6 +124,8 @@ class SmatchetToastManager {
     // Ctrl+Z: Render notes the press; ImGui's end-of-frame hook decides (ResolveUndoShortcut), once every
     // window of the frame has had its say on whether a text field has the keyboard.
     void HandleUndoShortcut();
+    // Index in m_toasts of the unexpired toast of `undoId`; m_toasts.size() when there is none.
+    std::size_t FindUndoable(std::uint64_t undoId) const;
 
     std::vector<ToastNotification> m_toasts;
     smatchet::undo::UndoLedger m_undo;
