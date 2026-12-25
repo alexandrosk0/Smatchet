@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <string>
@@ -47,6 +48,19 @@ template <typename Pred> bool YieldUntil(ImGuiTestContext* ctx, Pred pred) {
     return false;
 }
 
+/// The rig writes to the profile's config, so it runs only in the throwaway profile the drivers set up.
+bool CanRun() {
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4996) // getenv: cross-platform — _dupenv_s is MSVC-only
+#endif
+    const char* profile = std::getenv("SMATCHET_USER_DATA");
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+    return profile != nullptr && profile[0] != '\0' && SmatchetActiveUiTestAppController() != nullptr;
+}
+
 ImGuiWindow* EditorWindow() {
     for (ImGuiWindow* w : GImGui->Windows) {
         if (w->Active && std::strstr(w->Name, "##lua_text_editor") != nullptr) {
@@ -77,6 +91,9 @@ class ApproveClickRig {
         });
         ctx_->Yield(5);
         ctx_->SetRef("Scripting");
+        if (ready_) {
+            DropLeftoverEdits();
+        }
     }
     ~ApproveClickRig() {
         if (ready_ && !ctx_->IsError()) {
@@ -170,7 +187,33 @@ class ApproveClickRig {
     }
 
   private:
+    /// A case that failed can leave its edits or an open popup behind: the test engine ignores clicks once a check has
+    /// failed, so its own cleanup could not remove them.
+    void DropLeftoverEdits() const {
+        ctx_->PopupCloseAll();
+        Pick("Automation.lua");
+        ctx_->Yield(5);
+        if (GImGui->OpenPopupStack.Size > 0) { // it asks what to do with the unsaved edits
+            ctx_->ItemClick("//$FOCUSED/Discard");
+            ctx_->Yield(5);
+        }
+        // Picking the script that is already selected does nothing, so drop the edits there too.
+        ctx_->ItemClick("**/Reload from disk");
+        ctx_->Yield(5);
+    }
+    /// Waits for an approve that is still in progress: it could put its row back after the cleanup. Its row stays
+    /// hidden until then, and its run removes the row, so add the row until it shows.
+    void WaitForApprove(const char* name) const {
+        IM_CHECK_NO_RET(YieldUntil(ctx_, [&] {
+            app_.NotePendingLuaScriptApproval(name);
+            return IsPending(name);
+        }));
+    }
     void Reset() const {
+        WaitForApprove(kScript);
+#if defined(_WIN32)
+        WaitForApprove(kScriptOtherCase);
+#endif
         Delete();
         app_.ClearPendingLuaScriptApproval(kScript);
         (void)app_.RevokeLuaScript(kScript);
@@ -198,7 +241,7 @@ class ApproveClickRig {
 
 // Another script is open in the editor.
 void NotOpen(ImGuiTestContext* ctx) {
-    IM_CHECK(SmatchetActiveUiTestAppController() != nullptr);
+    IM_CHECK(CanRun());
     const ApproveClickRig rig(ctx);
     IM_CHECK(rig.Ready());
     rig.Pick("Automation.lua");
@@ -210,7 +253,7 @@ void NotOpen(ImGuiTestContext* ctx) {
 }
 
 void LoadedUnchanged(ImGuiTestContext* ctx) {
-    IM_CHECK(SmatchetActiveUiTestAppController() != nullptr);
+    IM_CHECK(CanRun());
     const ApproveClickRig rig(ctx);
     IM_CHECK(rig.Ready());
     IM_CHECK(rig.HoldBack(kVersionA));
@@ -224,7 +267,7 @@ void LoadedUnchanged(ImGuiTestContext* ctx) {
 
 // The file changed after the editor loaded it, and the new version was held back.
 void FileChangedAfterLoad(ImGuiTestContext* ctx) {
-    IM_CHECK(SmatchetActiveUiTestAppController() != nullptr);
+    IM_CHECK(CanRun());
     const ApproveClickRig rig(ctx);
     IM_CHECK(rig.Ready());
     IM_CHECK(rig.HoldBack(kVersionA));
@@ -240,7 +283,7 @@ void FileChangedAfterLoad(ImGuiTestContext* ctx) {
 
 // The script is picked, but its file could not be loaded: the editor is blank.
 void ReadFailed(ImGuiTestContext* ctx) {
-    IM_CHECK(SmatchetActiveUiTestAppController() != nullptr);
+    IM_CHECK(CanRun());
     const ApproveClickRig rig(ctx);
     IM_CHECK(rig.Ready());
     IM_CHECK(rig.HoldBack(kVersionA));
@@ -257,7 +300,7 @@ void ReadFailed(ImGuiTestContext* ctx) {
 
 // The script is picked and its read has not landed: the editor is blank.
 void StillLoading(ImGuiTestContext* ctx) {
-    IM_CHECK(SmatchetActiveUiTestAppController() != nullptr);
+    IM_CHECK(CanRun());
     const ApproveClickRig rig(ctx);
     IM_CHECK(rig.Ready());
     IM_CHECK(rig.HoldBack(kVersionA));
@@ -282,7 +325,7 @@ void StillLoading(ImGuiTestContext* ctx) {
 }
 
 void UnsavedEdits(ImGuiTestContext* ctx) {
-    IM_CHECK(SmatchetActiveUiTestAppController() != nullptr);
+    IM_CHECK(CanRun());
     const ApproveClickRig rig(ctx);
     IM_CHECK(rig.Ready());
     IM_CHECK(rig.HoldBack(kVersionA));
@@ -302,7 +345,7 @@ void UnsavedEdits(ImGuiTestContext* ctx) {
 
 // The picked file disappears, which clears the selection, but its text stays on screen.
 void NoLongerPicked(ImGuiTestContext* ctx) {
-    IM_CHECK(SmatchetActiveUiTestAppController() != nullptr);
+    IM_CHECK(CanRun());
     const ApproveClickRig rig(ctx);
     IM_CHECK(rig.Ready());
     IM_CHECK(rig.HoldBack(kVersionA));
@@ -321,7 +364,7 @@ void NoLongerPicked(ImGuiTestContext* ctx) {
 }
 
 void UnsavedEditsNoLongerPicked(ImGuiTestContext* ctx) {
-    IM_CHECK(SmatchetActiveUiTestAppController() != nullptr);
+    IM_CHECK(CanRun());
     const ApproveClickRig rig(ctx);
     IM_CHECK(rig.Ready());
     IM_CHECK(rig.HoldBack(kVersionA));
@@ -346,7 +389,7 @@ void UnsavedEditsNoLongerPicked(ImGuiTestContext* ctx) {
 #if defined(_WIN32)
 // The pending row and the file list spell the same file differently.
 void UnsavedEditsOtherCase(ImGuiTestContext* ctx) {
-    IM_CHECK(SmatchetActiveUiTestAppController() != nullptr);
+    IM_CHECK(CanRun());
     const ApproveClickRig rig(ctx);
     IM_CHECK(rig.Ready());
     IM_CHECK(rig.HoldBack(kVersionA, kScriptOtherCase));
@@ -354,6 +397,7 @@ void UnsavedEditsOtherCase(ImGuiTestContext* ctx) {
     rig.Pick(kScript);
     IM_CHECK(rig.EditorShows(kActionA));
     rig.Paste("-- edited");
+    IM_CHECK(rig.EditorShows("-- edited"));
 
     rig.ClickApprove();
     IM_CHECK(rig.WaitRan(kActionA)); // names compare with case, so the edits do not block the click
@@ -364,7 +408,7 @@ void UnsavedEditsOtherCase(ImGuiTestContext* ctx) {
 #endif
 
 void AfterSave(ImGuiTestContext* ctx) {
-    IM_CHECK(SmatchetActiveUiTestAppController() != nullptr);
+    IM_CHECK(CanRun());
     const ApproveClickRig rig(ctx);
     IM_CHECK(rig.Ready());
     IM_CHECK(rig.HoldBack(kVersionA));
@@ -385,7 +429,7 @@ void AfterSave(ImGuiTestContext* ctx) {
 
 // The editor keeps no '\r', so a line that ends in one runs into the next.
 void CarriageReturns(ImGuiTestContext* ctx) {
-    IM_CHECK(SmatchetActiveUiTestAppController() != nullptr);
+    IM_CHECK(CanRun());
     const ApproveClickRig rig(ctx);
     IM_CHECK(rig.Ready());
     IM_CHECK(rig.Write("-- one\r-- two\r\n-- three\n"));
