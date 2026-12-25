@@ -14,6 +14,7 @@
 #include "ComponentOptionsPickPure.h"
 #include "Config/CacheBackendKeyPure.h"
 #include "ConfigManager.h"
+#include "DefaultTrackerBackendFactory.h"
 #include "GridContextDepsAdapter.h"
 #include "GridContextFieldCatalogOps.h"
 #include "GridLiveContext.h"
@@ -116,6 +117,29 @@ bool ApplyGridCatalog(AppController& app, const TrackerConfig& cfg, const std::s
 }
 
 } // namespace
+
+TEST_CASE("AppController::GetRequiredFieldSet: which trackers make a new issue need an issue type") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    std::string trackerType;
+    bool needsType = false;
+    SUBCASE("Jira does") {
+        trackerType = "Jira";
+        needsType = true;
+    }
+    SUBCASE("Plane does not") { trackerType = "Plane"; }
+    SUBCASE("GitHub does not") { trackerType = "github"; }
+    SUBCASE("Linear does not") { trackerType = "Linear"; }
+    CAPTURE(trackerType);
+
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = trackerType;
+    ConfigManager::Save(cfg);
+    AppController app;
+    CHECK(app.GetRequiredFieldSet("P", std::string(), std::string()).RequiresIssueType); // no tracker yet: keep asking
+    GridContextDepsAdapter adapter(app);
+    adapter.SetBackend(DefaultTrackerBackendFactory().Create(trackerType, cfg));
+    CHECK(app.GetRequiredFieldSet("P", std::string(), std::string()).RequiresIssueType == needsType);
+}
 
 TEST_CASE("AppController::RefreshFieldCatalog applies a fetched catalog to the pane it fetched for") {
     // Control for the two drop cases below: with nothing moving mid-fetch the result lands.

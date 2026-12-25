@@ -7,11 +7,13 @@
 #include "PlaneJsonFieldPure.h"
 
 #include "Json/BoundedJsonParse.h"
+#include "StringUtil.h"
 
 #include <algorithm>
 #include <cctype>
 #include <string>
 #include <unordered_set>
+#include <utility>
 
 namespace smatchet {
 namespace plane {
@@ -49,34 +51,48 @@ std::string NestedDetailValue(const nlohmann::json& issue, const char* detailKey
     return JsonFieldToString(issue, baseKey);
 }
 
-// Assignee — id from `assignees[0]`, display name from `assignee_details[0].display_name`
-// or fall back to the `users` lookup vector. Mirrors the production fetcher exactly.
-std::string ResolvePlaneAssigneeName(const nlohmann::json& issue, const std::vector<UserDisplayLookup>& users) {
-    std::string assigneeId;
-    if (issue.contains("assignees") && issue["assignees"].is_array() && !issue["assignees"].empty()) {
-        const auto& first = issue["assignees"][0];
-        if (first.is_object()) {
-            assigneeId = JsonFieldToString(first, "id");
-        } else if (first.is_string()) {
-            assigneeId = first.get<std::string>();
+// Element `i` of the array `key`, or a null value when there is none.
+const nlohmann::json& ArrayElement(const nlohmann::json& issue, const char* key, std::size_t i) {
+    static const nlohmann::json kNull;
+    const auto it = issue.find(key);
+    return it != issue.end() && it->is_array() && i < it->size() ? (*it)[i] : kNull;
+}
+
+std::size_t ArraySize(const nlohmann::json& issue, const char* key) {
+    const auto it = issue.find(key);
+    return it != issue.end() && it->is_array() ? it->size() : 0;
+}
+
+// The name of assignee `i`: from the matching `assignee_details` entry, the expanded user object itself (Plane CE
+// answers `expand=assignees` that way), the member list, else the id.
+std::string PlaneAssigneeName(const nlohmann::json& issue, std::size_t i, const std::vector<UserDisplayLookup>& users) {
+    const nlohmann::json& person = ArrayElement(issue, "assignees", i);
+    const std::string id = person.is_string() ? person.get<std::string>() : JsonFieldToString(person, "id");
+    std::string name = JsonFieldToString(ArrayElement(issue, "assignee_details", i), "display_name");
+    if (name.empty()) {
+        name = JsonFieldToString(person, "display_name");
+    }
+    if (name.empty() && !id.empty()) {
+        const auto user =
+            std::find_if(users.begin(), users.end(), [&id](const UserDisplayLookup& u) { return u.AccountId == id; });
+        name = user != users.end() ? user->DisplayName : id;
+    }
+    return PlanePersonLabel(name);
+}
+
+// Every assignee's name, joined with ", ". Sorted, so a different order in Plane's answer is not a change.
+std::string ResolvePlaneAssigneeNames(const nlohmann::json& issue, const std::vector<UserDisplayLookup>& users) {
+    const std::size_t count = (std::max)(ArraySize(issue, "assignees"), ArraySize(issue, "assignee_details"));
+    std::vector<std::string> names;
+    names.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        std::string name = PlaneAssigneeName(issue, i, users);
+        if (!name.empty()) {
+            names.push_back(std::move(name));
         }
     }
-    std::string assigneeName = assigneeId;
-    if (issue.contains("assignee_details") && issue["assignee_details"].is_array() &&
-        !issue["assignee_details"].empty()) {
-        const auto& first = issue["assignee_details"][0];
-        if (first.is_object() && first.contains("display_name")) {
-            assigneeName = JsonFieldToString(first, "display_name");
-        }
-    }
-    if (assigneeName == assigneeId && !assigneeId.empty()) {
-        auto uIt = std::find_if(users.begin(), users.end(),
-                                [&](const UserDisplayLookup& u) { return u.AccountId == assigneeId; });
-        if (uIt != users.end()) {
-            assigneeName = uIt->DisplayName;
-        }
-    }
-    return assigneeName;
+    std::sort(names.begin(), names.end());
+    return JoinStrings(names, ", ");
 }
 
 // Labels — comma-separated display names. Prefer label_details, fall back to labels.
@@ -152,7 +168,7 @@ CachedTicket MapPlaneWorkItemJsonToCachedTicket(const nlohmann::json& issue, con
 
     MapPlaneIdentityFields(issue, projectIdentifier, ticket);
     ticket.fieldValues["status"] = NestedDetailValue(issue, "state_detail", "state", "id");
-    ticket.fieldValues["assignee"] = ResolvePlaneAssigneeName(issue, users);
+    ticket.fieldValues["assignee"] = ResolvePlaneAssigneeNames(issue, users);
     ticket.fieldValues["priority"] = JsonFieldToString(issue, "priority");
     ticket.fieldValues["sprint"] = NestedDetailValue(issue, "cycle_details", "cycle", "id");
     ticket.fieldValues["labels"] = ResolvePlaneLabelsString(issue);
@@ -237,8 +253,6 @@ std::string ExtractKeyFromPlaneQuery(const std::string& planeQueryJson) {
     return std::string();
 }
 
-namespace {
-
 // A canonical Plane work-item UUID (8-4-4-4-12 hex, lowercase or upper). We must NEVER treat a
 // bare UUID as a visual key: its final dash-segment is 12 hex chars that can, by chance, be all
 // decimal digits — which would otherwise slip past the "digit suffix" test below and send a
@@ -263,7 +277,31 @@ bool LooksLikePlaneUuid(const std::string& s) {
     return true;
 }
 
+namespace {
+
+// Splits `<identifier>-<sequence_id>` at the last '-'. False for a bare UUID (its last segment can be all digits),
+// a key with no '-', an empty identifier, or a suffix that is not all digits.
+bool SplitPlaneVisualKey(const std::string& key, std::string& outIdentifier, std::string& outSequence) {
+    const std::string::size_type dash = key.rfind('-');
+    if (LooksLikePlaneUuid(key) || dash == std::string::npos || dash == 0 || dash + 1 >= key.size()) {
+        return false;
+    }
+    if (!std::all_of(key.begin() + static_cast<std::string::difference_type>(dash) + 1, key.end(),
+                     [](char c) { return c >= '0' && c <= '9'; })) {
+        return false;
+    }
+    outIdentifier = key.substr(0, dash);
+    outSequence = key.substr(dash + 1);
+    return true;
+}
+
 } // namespace
+
+std::string PlaneProjectIdentifierOfKey(const std::string& key) {
+    std::string identifier;
+    std::string sequence;
+    return SplitPlaneVisualKey(key, identifier, sequence) ? identifier : std::string();
+}
 
 std::string BuildPlaneSequenceIdInFilter(const std::vector<std::string>& issueKeys) {
     if (issueKeys.empty()) {
@@ -273,27 +311,11 @@ std::string BuildPlaneSequenceIdInFilter(const std::vector<std::string>& issueKe
     std::unordered_set<std::string> seen;
     seen.reserve(issueKeys.size());
     for (const std::string& key : issueKeys) {
-        // The sequence_id is the numeric suffix after the last '-' (e.g. `SMT-123` → `123`).
-        // A bare UUID, a key with no '-', an empty suffix, an empty identifier prefix, or a
-        // non-digit suffix all mean "cannot map to a sequence_id" — abandon the whole filter
-        // so the caller does the unfiltered sweep rather than server-side-excluding an issue
-        // we still need. UUIDs are rejected explicitly (their last segment can be all digits).
-        if (LooksLikePlaneUuid(key)) {
-            return std::string();
-        }
-        const std::string::size_type dash = key.rfind('-');
-        if (dash == std::string::npos || dash == 0 || dash + 1 >= key.size()) {
-            return std::string();
-        }
-        const std::string suffix = key.substr(dash + 1);
-        bool allDigits = true;
-        for (char c : suffix) {
-            if (c < '0' || c > '9') {
-                allDigits = false;
-                break;
-            }
-        }
-        if (!allDigits) {
+        // Any key that names no sequence_id abandons the whole filter, so the caller does the unfiltered sweep
+        // rather than server-side-excluding an issue we still need.
+        std::string identifier;
+        std::string suffix;
+        if (!SplitPlaneVisualKey(key, identifier, suffix)) {
             return std::string();
         }
         if (seen.insert(suffix).second) {
@@ -304,6 +326,138 @@ std::string BuildPlaneSequenceIdInFilter(const std::vector<std::string>& issueKe
         }
     }
     return out;
+}
+
+std::string PlanePersonLabel(const std::string& displayName) {
+    if (displayName.find(',') == std::string::npos) {
+        return displayName;
+    }
+    std::string out;
+    for (const std::string& part : SplitAndTrim(displayName)) {
+        if (!out.empty()) {
+            out += ' ';
+        }
+        out += part;
+    }
+    return out;
+}
+
+namespace {
+
+// People are not named in an error text: it is kept in the audit trail, which bug reports copy.
+bool NamesPeople(const char* noun) { return std::string(noun) == kPlaneMemberNoun; }
+
+// Resolves one value that names a single entry. Empty `outError` and false = no such entry.
+bool ResolveOnePlaneId(const std::string& value, const std::vector<UserDisplayLookup>& known, const char* noun,
+                       std::string& outId, std::string& outError) {
+    if (LooksLikePlaneUuid(value)) {
+        outId = value;
+        return true;
+    }
+    const UserDisplayLookup* byName = nullptr;
+    for (const UserDisplayLookup& entry : known) {
+        if (entry.AccountId == value) {
+            outId = value;
+            return true;
+        }
+        if (entry.DisplayName != value || (byName != nullptr && byName->AccountId == entry.AccountId)) {
+            continue;
+        }
+        if (byName != nullptr) {
+            outError = NamesPeople(noun) ? std::string("A chosen name belongs to more than one Plane ") + noun
+                                         : std::string("More than one Plane ") + noun + " is called '" + value + "'";
+            outError += ". Use the id instead.";
+            return false;
+        }
+        byName = &entry;
+    }
+    if (byName == nullptr) {
+        return false;
+    }
+    outId = byName->AccountId;
+    return true;
+}
+
+} // namespace
+
+Result<std::vector<std::string>> ResolvePlaneIds(const std::vector<std::string>& values,
+                                                 const std::vector<UserDisplayLookup>& known, const char* noun) {
+    using IdsResult = Result<std::vector<std::string>>;
+    std::vector<std::string> ids;
+    const auto add = [&ids](std::string id) {
+        if (std::find(ids.begin(), ids.end(), id) == ids.end()) {
+            ids.push_back(std::move(id));
+        }
+    };
+    for (const std::string& value : values) {
+        std::string id;
+        std::string error;
+        if (ResolveOnePlaneId(value, known, noun, id, error)) { // before splitting: a label name may hold a comma
+            add(std::move(id));
+            continue;
+        }
+        if (!error.empty()) {
+            return IdsResult::Err(std::move(error));
+        }
+        for (const std::string& part : SplitAndTrim(value)) {
+            if (ResolveOnePlaneId(part, known, noun, id, error)) {
+                add(std::move(id));
+            } else if (!error.empty()) {
+                return IdsResult::Err(std::move(error));
+            } else if (known.empty()) {
+                add(part);
+            } else {
+                return IdsResult::Err((NamesPeople(noun) ? std::string("A chosen person") : "'" + part + "'") +
+                                      " is not a known " + noun +
+                                      " of this Plane project. Check the spelling or refresh the field list.");
+            }
+        }
+    }
+    return IdsResult::Ok(std::move(ids));
+}
+
+const std::vector<std::string>& PlanePriorities() {
+    static const std::vector<std::string> kPriorities = {"none", "low", "medium", "high", "urgent"};
+    return kPriorities;
+}
+
+Result<std::string> NormalizePlanePriority(const std::string& raw) {
+    const std::string value = ToLowerAsciiCopy(TrimCopy(raw));
+    if (value.empty()) {
+        return Result<std::string>::Ok("none");
+    }
+    const std::vector<std::string>& known = PlanePriorities();
+    if (std::find(known.begin(), known.end(), value) == known.end()) {
+        return Result<std::string>::Err("'" + raw +
+                                        "' is not a Plane priority. Use none, low, medium, high or urgent.");
+    }
+    return Result<std::string>::Ok(value);
+}
+
+nlohmann::json ToPlaneWireFields(const nlohmann::json& fields) {
+    if (!fields.is_object()) {
+        return nlohmann::json::object();
+    }
+    nlohmann::json wire = fields;
+    const auto assignee = wire.find("assignee");
+    if (assignee != wire.end()) {
+        nlohmann::json people = nlohmann::json::array();
+        if (assignee->is_string()) {
+            for (const std::string& id : SplitAndTrim(assignee->get<std::string>())) {
+                people.push_back(id);
+            }
+        } else if (assignee->is_array()) {
+            people = *assignee;
+        }
+        wire.erase(assignee);
+        wire["assignees"] = std::move(people);
+    }
+    const auto priority = wire.find("priority");
+    if (priority != wire.end() &&
+        (priority->is_null() || (priority->is_string() && priority->get<std::string>().empty()))) {
+        *priority = "none";
+    }
+    return wire;
 }
 
 } // namespace plane

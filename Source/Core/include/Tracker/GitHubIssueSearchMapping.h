@@ -72,13 +72,13 @@ void EnrichPullRequestFieldsFromJson(CachedTicket& ticket, const nlohmann::json&
 ///   - `__typename` is "Issue" or "PullRequest" (drives PR detection)
 ///   - `number`, `title`, `state` ("OPEN"/"CLOSED"/"MERGED"), `body`,
 ///     `createdAt`, `updatedAt`, `repository.{owner.login,name}`,
-///     `author{login}`, `assignees.nodes[0].login`, `labels.nodes[].name`,
+///     `author{login}`, `assignees.nodes[].login`, `labels.nodes[].name`,
 ///     `milestone.title`
 ///   - PR-only: `headRefName`, `baseRefName`, `mergeable`
 ///     ("MERGEABLE"/"CONFLICTING"/"UNKNOWN"), `isDraft`, `mergedAt`
 /// Output shape matches `/repos/{o}/{r}/issues` items: top-level `number`,
 /// `title`, `state` ("open"/"closed"), `body`, `created_at`, `updated_at`,
-/// `repository_url`, `user{login}`, `assignee{login}`, `labels[]{name}`,
+/// `repository_url`, `user{login}`, `assignees[]{login}`, `labels[]{name}`,
 /// `milestone{title}`, plus for PR nodes a `pull_request{url, merged_at}`
 /// marker sub-object. The companion `MapGraphQlPullRequestNodeToRestPrShape`
 /// returns the `/pulls/{n}` REST shape (`head.ref`, `base.ref`, `mergeable`,

@@ -393,6 +393,7 @@ void PollCreateFuture(AppController& app, UiDrawSession& d) {
     }
     if (IsOfflineQueueableFailure(r)) {
         // The tracker provably did not create it — stage the draft in the offline queue instead.
+        d.quickCreateDraft.QueuedAccount = r.QueuedAccount; // not the account the settings name by now
         std::string queueRefusal;
         if (app.QueueCreateOffline(d.quickCreateDraft, s_quickCreateSendKey, queueRefusal) > 0) {
             SmatchetToastManager::Instance().Push(

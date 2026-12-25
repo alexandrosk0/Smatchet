@@ -1,5 +1,8 @@
 #include "GitHubIssueSearch.h"
 
+#include "ConfigManager.h"
+#include "FieldCatalogCache.h"
+#include "GitHubClient.h"
 #include "GitHubClientHelpers.h"
 #include "GitHubFetchPlan.h"
 #include "GitHubIssueSearchMapping.h"
@@ -77,7 +80,7 @@ query($q: String!, $first: Int!, $after: String) {
         createdAt
         updatedAt
         author { login }
-        assignees(first: 1) { nodes { login } }
+        assignees(first: 10) { nodes { login } }
         labels(first: 50) { nodes { name } }
         milestone { title }
         comments { totalCount }
@@ -96,7 +99,7 @@ query($q: String!, $first: Int!, $after: String) {
         mergeable
         isDraft
         author { login }
-        assignees(first: 1) { nodes { login } }
+        assignees(first: 10) { nodes { login } }
         labels(first: 50) { nodes { name } }
         milestone { title }
         comments { totalCount }
@@ -709,5 +712,108 @@ FetchIssuesForKeysViaRestApi(const std::string& baseUrl, const std::string& pat,
     return FetchResult::Ok(std::move(outTickets));
 }
 
+namespace {
+
+// The logins that can be assigned in `repository`; empty when there are too many for a picker, which would hide the
+// rest. The grid copies the list for every visible cell on every frame, so the cap keeps that well inside a frame.
+Result<std::vector<TrackerFieldOption>, TrackerError> FetchAssignablePeople(const GitHubRequestAuth& auth,
+                                                                            const std::string& repository) {
+    using PeopleResult = Result<std::vector<TrackerFieldOption>, TrackerError>;
+    constexpr std::size_t kPerPage = 100;
+    constexpr int kMaxPages = 2;
+    const std::string url = auth.BaseUrl + "/repos/" + repository + "/assignees";
+    const cpr::Header headers = BuildGitHubHeaders(auth.Pat);
+    std::vector<TrackerFieldOption> options;
+    for (int page = 1; page <= kMaxPages; ++page) {
+        cpr::Parameters params;
+        params.Add({"per_page", std::to_string(kPerPage)});
+        params.Add({"page", std::to_string(page)});
+        const Result<nlohmann::json, TrackerError> people =
+            TrackerGetJson("GitHubClient", url, headers, "Listing the assignees of " + repository, params);
+        if (!people) {
+            return PeopleResult::Err(people.error());
+        }
+        if (!people.value().is_array()) {
+            return PeopleResult::Err(TrackerErrorParse("The assignee list of " + repository + " is not a list."));
+        }
+        if (people.value().size() > kPerPage) {
+            break; // the server ignores the page size
+        }
+        for (const nlohmann::json& person : people.value()) {
+            const auto login = person.is_object() ? person.find("login") : person.end();
+            if (login != person.end() && login->is_string() && !login->get_ref<const std::string&>().empty()) {
+                TrackerFieldOption option;
+                option.Id = login->get<std::string>();
+                option.Value = option.Id;
+                options.push_back(std::move(option));
+            }
+        }
+        if (people.value().size() < kPerPage) {
+            return PeopleResult::Ok(std::move(options));
+        }
+    }
+    LOG_INFO("GitHubClient: %s has too many possible assignees for a picker; the assignee is edited as text",
+             repository.c_str());
+    return PeopleResult::Ok(std::vector<TrackerFieldOption>());
+}
+
+// Reads the people of the catalog last saved for this configuration. False when none is saved.
+bool LoadSavedAssigneeOptions(const TrackerConfig& cfg, const std::string& projectKey,
+                              std::vector<TrackerFieldOption>& outOptions) {
+    std::vector<TrackerField> fields;
+    std::vector<TrackerComponent> components;
+    std::vector<TrackerIssueTypeCreateMeta> issueTypes;
+    std::string error;
+    std::size_t loadedIndex = 0;
+    const std::vector<std::string> keys = {FieldCatalogCache::BuildFieldCatalogCacheKey(cfg, projectKey),
+                                           FieldCatalogCache::BuildFieldCatalogCacheKey(cfg, std::string())};
+    if (!FieldCatalogCache::TryLoadFirstFieldCatalogSnapshot(keys, fields, components, issueTypes, error,
+                                                             loadedIndex)) {
+        return false;
+    }
+    const auto assignee =
+        std::find_if(fields.begin(), fields.end(), [](const TrackerField& f) { return f.Id == "assignee"; });
+    if (assignee != fields.end()) {
+        outOptions = std::move(assignee->AllowedValueOptions);
+    }
+    return true;
+}
+
+} // namespace
+
 } // namespace github
 } // namespace smatchet
+
+Result<std::string, TrackerError> GitHubClient::AddAssigneeOptions(const TrackerConfig& cfg,
+                                                                   const smatchet::github::GitHubRequestAuth& auth,
+                                                                   const std::string& projectKey,
+                                                                   TrackerField& assignee) {
+    using WarningResult = Result<std::string, TrackerError>;
+    const std::string repository = cfg.GitHubOwner.empty() || cfg.GitHubRepo.empty()
+                                       ? smatchet::github::ExtractGitHubProjectAnchor(projectKey)
+                                       : cfg.GitHubOwner + "/" + cfg.GitHubRepo;
+    if (auth.Pat.empty() || repository.empty()) {
+        return WarningResult::Ok(std::string());
+    }
+    auto people = smatchet::github::FetchAssignablePeople(auth, repository);
+    std::string warning;
+    if (people) {
+        assignee.AllowedValueOptions = std::move(people.value());
+    } else {
+        // The refreshed catalog replaces the saved one, so a failed read must not empty the list in it (Pillar 6).
+        const bool hasSavedCatalog =
+            smatchet::github::LoadSavedAssigneeOptions(cfg, projectKey, assignee.AllowedValueOptions);
+        if (hasSavedCatalog && people.error().IsTransport()) {
+            return WarningResult::Err(people.error());
+        }
+        LOG_WARN("GitHubClient: no assignee list for %s, using %zu saved people: %s", repository.c_str(),
+                 assignee.AllowedValueOptions.size(), people.error().Detail.c_str());
+        if (people.error().IsRetryable()) {
+            warning = "GitHub assignee list unavailable: " + people.error().Detail;
+        }
+    }
+    if (!assignee.AllowedValueOptions.empty()) {
+        assignee.Family = TrackerFieldFamily::UserMulti;
+    }
+    return WarningResult::Ok(std::move(warning));
+}

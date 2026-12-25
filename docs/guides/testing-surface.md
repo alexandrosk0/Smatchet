@@ -182,7 +182,7 @@ the `test-authoring` skill § Unit rig. The project facts they apply to:
 
 **Outside branch protection** — but NOT free-running: the all-gates-blocking flip
 (`MERGE_GATES_BLOCK_ALLOWLIST_RE="."`,
-[`merge-gates.d/00-common.sh`](../../agent-layer/agents/scripts/core/merge-gates.d/00-common.sh):42)
+[`merge-gates.d/00-common.sh`](../../agent-layer/agents/scripts/core/merge-gates.d/00-common.sh):43)
 makes the merge-poller block on EVERY check-run unless its name contains
 `advisory`. The only check exempt by name is `Mobile texture-guard smoke (…,
 advisory)`. What remains soft is *step-level*, inside otherwise-blocking checks:
