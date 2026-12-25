@@ -34,6 +34,21 @@ CommandResult CheckAttachmentLink(const std::string& url) {
                                   "Pass a complete https:// or http:// URL.");
 }
 
+// `opened` is false when the file is only shown in its folder; `outcome` names what the user sees.
+CommandResult OpenedResult(AttachmentOpenOutcome outcome) {
+    switch (outcome) {
+    case AttachmentOpenOutcome::OpenedInViewer:
+        return CommandResult::Success({{"opened", true}, {"outcome", "viewer"}});
+    case AttachmentOpenOutcome::OpenedInBrowser:
+        return CommandResult::Success({{"opened", true}, {"outcome", "browser"}});
+    case AttachmentOpenOutcome::ShownInFolder:
+        return CommandResult::Success({{"opened", false}, {"outcome", "folder"}});
+    case AttachmentOpenOutcome::NotOpened:
+        break;
+    }
+    return CommandResult::Failure(ErrorCode::HandlerError, "The attachment could not be opened. See the log.");
+}
+
 } // namespace
 
 void RegisterAttachCommands(CommandRegistry& reg, IAppAttachments& app) {
@@ -47,8 +62,7 @@ void RegisterAttachCommands(CommandRegistry& reg, IAppAttachments& app) {
                                     if (!link.Ok) {
                                         return link;
                                     }
-                                    app.OpenAttachment(url, filename, mime);
-                                    return CommandResult::Success({{"opened", true}});
+                                    return OpenedResult(app.OpenAttachment(url, filename, mime));
                                 });
         c.Destructive = true;
         c.Params = {

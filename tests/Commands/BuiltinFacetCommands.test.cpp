@@ -265,10 +265,13 @@ struct FakeAttachments : IAppAttachments {
     std::string OpenedFilename;
     std::string OpenedMime;
     bool DownloadOk = true;
-    void OpenAttachment(const std::string& url, const std::string& filename, const std::string& mimeType) override {
+    AttachmentOpenOutcome Outcome = AttachmentOpenOutcome::OpenedInViewer;
+    AttachmentOpenOutcome OpenAttachment(const std::string& url, const std::string& filename,
+                                         const std::string& mimeType) override {
         OpenedUrl = url;
         OpenedFilename = filename;
         OpenedMime = mimeType;
+        return Outcome;
     }
     bool DownloadAttachmentForPreview(const std::string&, const std::string&, const std::string&,
                                       std::string* outError) override {
@@ -1313,6 +1316,29 @@ TEST_CASE("attach.* — open forwards the triple; failed preview download is Han
         CHECK(fail.Error.Code == ErrorCode::HandlerError);
         CHECK(fail.Error.Message.find("disk full") != std::string::npos);
     }
+}
+
+TEST_CASE("attach.open — says what became of the file, not just that it was asked to open") {
+    FakeAttachments att;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterAttachCommands(reg, att);
+    const nlohmann::json args = {{"url", "https://t.example/a.exe"}, {"filename", "a.exe"}};
+    const auto open = [&](AttachmentOpenOutcome outcome) {
+        att.Outcome = outcome;
+        return reg.Dispatch("attach.open", args, AutomationCtx(/*confirmed*/ true));
+    };
+    const CommandResult viewer = open(AttachmentOpenOutcome::OpenedInViewer);
+    REQUIRE(viewer.Ok);
+    CHECK(viewer.Data->at("opened") == true);
+    CHECK(viewer.Data->at("outcome") == "viewer");
+    CHECK(open(AttachmentOpenOutcome::OpenedInBrowser).Data->at("outcome") == "browser");
+    const CommandResult folder = open(AttachmentOpenOutcome::ShownInFolder);
+    REQUIRE(folder.Ok);
+    CHECK(folder.Data->at("opened") == false);
+    CHECK(folder.Data->at("outcome") == "folder");
+    const CommandResult none = open(AttachmentOpenOutcome::NotOpened);
+    REQUIRE_FALSE(none.Ok);
+    CHECK(none.Error.Code == ErrorCode::HandlerError);
 }
 
 TEST_CASE("attach.open — a link the policy refuses fails visibly and is never opened") {

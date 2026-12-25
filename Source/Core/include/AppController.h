@@ -681,13 +681,14 @@ class AppController : public IAppThreading,
      * - Otherwise, for image mime types: downloads and offers in-app preview handler.
      * - If no host/in-app handler path is available: falls back to OpenUrl(url).
      */
-    void OpenAttachment(const std::string& url, const std::string& filename, const std::string& mimeType) override;
+    AttachmentOpenOutcome OpenAttachment(const std::string& url, const std::string& filename,
+                                         const std::string& mimeType) override;
     /** Forwarder to AttachmentAppUpdateService::OpenAttachmentInSystemViewer; see that
      *  header for the outcome contract. Blocking network I/O. */
     // SMATCHET_DEVIATION(rule=duplication; reason=forwarder mirrors service header; owner=ui; revisit=2027-04-15)
     bool OpenAttachmentInSystemViewer(const std::string& url, const std::string& filename, const std::string& mimeType,
                                       std::string* outError = nullptr, bool* outFellBackToUrl = nullptr,
-                                      bool* outRevealedInFolder = nullptr);
+                                      std::string* outRevealMessage = nullptr);
     bool DownloadAttachmentForPreview(const std::string& url, const std::string& filename, const std::string& mimeType,
                                       std::string* outError) override; // default (=nullptr) lives on IAppAttachments
 

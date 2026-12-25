@@ -8,6 +8,7 @@
 #include "../support/OfflineQueueTestEnv.h"
 
 #include "Ui/MarkdownPreviewRender.h"
+#include "Ui/SelectableTextRun.h"
 #include "Ui/SmatchetPlanDocViewerUi.h"
 #include "Ui/SmatchetUiSession.h"
 
@@ -51,6 +52,8 @@ struct PlanWindow {
     float scrollMax = 0.0f;
     std::size_t blocksAbove = 0; // blocks above the view, by the sizes the frame starts with
     ImVec2 contentSize = ImVec2(0, 0);
+    bool countWords = false; // instead of making the text selectable
+    std::size_t words = 0;
 
     void Frame(HeadlessImGui& gui) {
         gui.Frame([this]() {
@@ -62,7 +65,9 @@ struct PlanWindow {
                 scrollY = -1.0f;
             }
             MarkdownPreviewRender::Options opts;
+            SelectableText::Context counted;
             opts.selectableId = "##sel";
+            opts.existingSelCtx = countWords ? &counted : nullptr;
             opts.layout = layout;
             scrollNow = ImGui::GetScrollY();
             scrollMax = ImGui::GetScrollMaxY();
@@ -72,6 +77,7 @@ struct PlanWindow {
                 y += layout->blocks[blocksAbove++].height;
             }
             MarkdownPreviewRender::RenderPlan(plan, opts);
+            words = counted.segments.size();
             vertices = ImGui::GetWindowDrawList()->VtxBuffer.Size;
             contentSize = ImGui::GetCurrentWindow()->ContentSize;
             ImGui::End();
@@ -130,6 +136,85 @@ TEST_CASE("RenderPlan with a layout: draws what is in view and keeps the full la
         CHECK(culled.vertices > 0);
         CHECK(culled.contentSize.y == doctest::Approx(all.contentSize.y));
     }
+}
+
+TEST_CASE("RenderPlan with a layout: a long table draws the rows in view only, in the same place") {
+    std::string md = "| a | b |\n|---|---|\n";
+    for (int i = 0; i < 1500; ++i) {
+        const std::string n = std::to_string(i);
+        md += "| row " + n + " | " + (i % 3 == 0 ? "enough words in this one to need a second line or a third " : "") +
+              n + " |\n";
+    }
+    md += "\nafter the table\n";
+    MarkdownPreviewRender::PreviewPlanPtr plan = MarkdownPreviewRender::MakePlan();
+    MarkdownPreviewRender::BuildPlan(md, *plan);
+    struct Seen {
+        float scroll;
+        ImVec2 contentSize;
+        int vertices;
+        std::size_t words;
+    };
+    const auto look = [&plan](MarkdownPreviewRender::PlanLayout* layout) {
+        HeadlessImGui gui; // of its own: ImGui remembers the column widths of a table it has seen
+        PlanWindow window{*plan, layout};
+        window.countWords = true;
+        std::vector<Seen> seen;
+        for (const float width : {500.0f, 260.0f}) {
+            window.width = width;
+            window.Settle(gui);
+            for (const float at : {0.0f, 0.3f, 0.71f, 1.0f}) {
+                window.scrollY = at * window.scrollMax;
+                window.Frame(gui);
+                window.Frame(gui);
+                seen.push_back({window.scrollNow, window.contentSize, window.vertices, window.words});
+            }
+        }
+        return seen;
+    };
+    MarkdownPreviewRender::PlanLayout layout;
+    const std::vector<Seen> all = look(nullptr);
+    const std::vector<Seen> culled = look(&layout);
+    REQUIRE(all.size() == culled.size());
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        CAPTURE(i);
+        CHECK(culled[i].scroll == doctest::Approx(all[i].scroll));
+        CHECK(culled[i].contentSize.y == doctest::Approx(all[i].contentSize.y));
+        CHECK(culled[i].contentSize.x == doctest::Approx(all[i].contentSize.x));
+        CHECK(culled[i].vertices == all[i].vertices); // ImGui drops the glyphs of the full table that are out of view
+        CHECK(all[i].words > 3000);
+        CHECK(culled[i].words > 10);
+        CHECK(culled[i].words < 600);
+    }
+}
+
+TEST_CASE("RenderPlan with a layout: a long table that scrolls back into view does not draw all its rows again") {
+    std::string md = "| a | b |\n|---|---|\n";
+    for (int i = 0; i < 1500; ++i) {
+        md += "| row " + std::to_string(i) + " | some words |\n";
+    }
+    for (int i = 0; i < 100; ++i) {
+        md += "\nparagraph " + std::to_string(i) + "\n";
+    }
+    MarkdownPreviewRender::PreviewPlanPtr plan = MarkdownPreviewRender::MakePlan();
+    MarkdownPreviewRender::BuildPlan(md, *plan);
+    MarkdownPreviewRender::PlanLayout layout;
+    HeadlessImGui gui;
+    PlanWindow window{*plan, &layout};
+    window.countWords = true;
+    window.Settle(gui);
+    const std::size_t tableWords = window.words;
+    CHECK(tableWords < 600);
+    window.scrollY = window.scrollMax;
+    for (int i = 0; i < 5; ++i) {
+        window.Frame(gui);
+    }
+    CHECK(window.words != tableWords); // the table is out of view
+    window.scrollY = 0.0f;
+    for (int i = 0; i < 5; ++i) {
+        window.Frame(gui);
+        CHECK(window.words < 600);
+    }
+    CHECK(window.words == tableWords);
 }
 
 TEST_CASE("RenderPlan with a layout: a new width lays the document out again (#3261)") {

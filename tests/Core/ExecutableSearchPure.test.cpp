@@ -39,6 +39,39 @@ TEST_CASE("ExecutableSearch: only a path that does not depend on the current dir
     CHECK_FALSE(IsFullyQualified(L"\\\\"));
 }
 
+TEST_CASE("ExecutableSearch: a path that changes with the current directory is told from a full one and a bare name") {
+    using smatchet::executable_search::DependsOnCurrentDirectory;
+    for (const wchar_t* path : {L".\\p4.exe", L"..\\p4.exe", L"tools/p4.exe", L"\\tools\\p4.exe", L"C:p4.exe"}) {
+        CHECK(DependsOnCurrentDirectory(path));
+    }
+    for (const wchar_t* path : {L"", L"p4", L"p4.exe", L"C:\\tools\\p4.exe", L"\\\\server\\share\\p4.exe"}) {
+        CHECK_FALSE(DependsOnCurrentDirectory(path));
+    }
+}
+
+TEST_CASE("ExecutableSearch: one pair of quotes around a path is dropped") {
+    using smatchet::executable_search::WithoutQuotes;
+    CHECK(WithoutQuotes(L"\"C:\\Program Files\\p4vc.exe\"") == L"C:\\Program Files\\p4vc.exe");
+    CHECK(WithoutQuotes(L"p4vc") == L"p4vc");
+    CHECK(WithoutQuotes(L"\"p4vc") == L"\"p4vc");
+    CHECK(WithoutQuotes(L"\"") == L"\"");
+    CHECK(WithoutQuotes(L"\"\"").empty());
+}
+
+TEST_CASE("ExecutableSearch: a program setting starts a full path, searches for a name and refuses the rest") {
+    using smatchet::executable_search::ChooseProgram;
+    using Kind = smatchet::executable_search::ProgramChoice::Kind;
+    CHECK(ChooseProgram(L"p4vc").kind == Kind::Search);
+    CHECK(ChooseProgram(L"\"p4vc.exe\"").kind == Kind::Search);
+    CHECK(ChooseProgram(L"\"p4vc.exe\"").name == L"p4vc.exe");
+    CHECK(ChooseProgram(L"\"C:\\Program Files\\p4vc.exe\"").kind == Kind::FullPath);
+    CHECK(ChooseProgram(L"\"C:\\Program Files\\p4vc.exe\"").name == L"C:\\Program Files\\p4vc.exe");
+    for (const wchar_t* setting :
+         {L"", L".\\p4vc.exe", L"\".\\p4vc.exe\"", L"bin/p4vc.exe", L"\\p4vc.exe", L"C:p4vc.exe", L"shell:p4vc"}) {
+        CHECK(ChooseProgram(setting).kind == Kind::Refused);
+    }
+}
+
 TEST_CASE("ExecutableSearch: a name with a folder or drive is not searched for") {
     CHECK(IsBareName(L"p4"));
     CHECK(IsBareName(L"p4.exe"));

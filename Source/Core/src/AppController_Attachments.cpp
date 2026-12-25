@@ -28,15 +28,16 @@ void AppController::ShowAttachmentCollection(const std::vector<AttachmentDescrip
     attachmentAppUpdate_->ShowAttachmentCollection(attachments);
 }
 
-void AppController::OpenAttachment(const std::string& url, const std::string& filename, const std::string& mimeType) {
-    attachmentAppUpdate_->OpenAttachment(url, filename, mimeType);
+AttachmentOpenOutcome AppController::OpenAttachment(const std::string& url, const std::string& filename,
+                                                    const std::string& mimeType) {
+    return attachmentAppUpdate_->OpenAttachment(url, filename, mimeType);
 }
 
 bool AppController::OpenAttachmentInSystemViewer(const std::string& url, const std::string& filename,
                                                  const std::string& mimeType, std::string* outError,
-                                                 bool* outFellBackToUrl, bool* outRevealedInFolder) {
+                                                 bool* outFellBackToUrl, std::string* outRevealMessage) {
     return attachmentAppUpdate_->OpenAttachmentInSystemViewer(url, filename, mimeType, outError, outFellBackToUrl,
-                                                              outRevealedInFolder);
+                                                              outRevealMessage);
 }
 
 bool AppController::DownloadAttachmentForPreview(const std::string& url, const std::string& filename,

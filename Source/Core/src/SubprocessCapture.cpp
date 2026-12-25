@@ -155,9 +155,9 @@ bool IsExistingFile(const std::wstring& path) {
     return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
 }
 
-// The lpApplicationName for `argv0`: a path as given, a bare name through ResolveTrustedExecutable ("" when it is
-// in none of the trusted folders). Never the bare name itself, which CreateProcessW would look up in the current
-// directory first.
+// The lpApplicationName for `argv0`, which does not depend on the current directory: a path as given, a bare name
+// through ResolveTrustedExecutable ("" when it is in none of the trusted folders). Never the bare name itself, which
+// CreateProcessW would look up in the current directory first.
 std::wstring ResolveApplicationName(const std::string& argv0) {
     const std::wstring name = Utf8ToWide(argv0);
     return smatchet::executable_search::IsBareName(name) ? ResolveTrustedExecutable(name, {L".exe"}) : name;
@@ -442,6 +442,10 @@ BOOL StartWindowsChild(const CaptureOptions& opts, const std::wstring& appName, 
 
 bool RunWindows(const CaptureOptions& opts, CaptureResult& out, std::string& outError) {
     KeepCmdOutOfCurrentDirectory();
+    if (smatchet::executable_search::DependsOnCurrentDirectory(Utf8ToWide(opts.argv0))) {
+        outError = "\"" + opts.argv0 + "\" is not a full path; write the whole path or only the program name";
+        return false;
+    }
     const std::wstring appName = ResolveApplicationName(opts.argv0);
     if (appName.empty()) {
         outError = opts.argv0.empty() ? "empty argv0" : "could not find \"" + opts.argv0 + "\" on PATH";

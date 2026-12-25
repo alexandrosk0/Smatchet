@@ -199,10 +199,12 @@ TEST_CASE("an attachment that could run is shown in its folder, never handed to 
 
         std::string error;
         bool fellBackToUrl = true;
-        bool revealedInFolder = false;
+        std::string revealMessage;
         REQUIRE(service.OpenAttachmentInSystemViewer(kAttachmentUrl, name, "application/octet-stream", &error,
-                                                     &fellBackToUrl, &revealedInFolder));
-        CHECK(revealedInFolder);
+                                                     &fellBackToUrl, &revealMessage));
+        CHECK(revealMessage ==
+              AttachmentRevealMessage(smatchet::attachments::AttachmentOpenVerdict::RevealInFolder, name));
+        CHECK(revealMessage.find(name) != std::string::npos);
         CHECK_FALSE(fellBackToUrl);
         CHECK(error.empty());
         REQUIRE(TickUntilOpenersReaped(app));
@@ -227,10 +229,45 @@ TEST_CASE("a display-only attachment reports that it opened, not that it was rev
     const OnlyThisDirOnPath path(bin.Path());
     AppController app;
 
-    bool revealedInFolder = true;
+    std::string revealMessage = "stale";
     REQUIRE(service.OpenAttachmentInSystemViewer(kAttachmentUrl, "shot.png", "image/png", nullptr, nullptr,
-                                                 &revealedInFolder));
-    CHECK_FALSE(revealedInFolder);
+                                                 &revealMessage));
+    CHECK(revealMessage.empty());
     REQUIRE(TickUntilOpenersReaped(app));
     CHECK(OpenedArgument(bin.Path()).find("shot.png") != std::string::npos);
+}
+
+TEST_CASE("OpenAttachment tells a file that opened from one that was only shown in its folder") {
+    smatchet_tests::TestEnvGuard env;
+    smatchet_tests::FakeAttachmentAppUpdateDeps deps;
+    int viewed = 0;
+    deps.HostImpl.AttachmentViewer = [&viewed](const std::string&, const std::string&, const std::string&) {
+        ++viewed;
+    };
+    AttachmentAppUpdateService service(deps);
+    smatchet_tests::ScopedTempDir bin("smatchet_fake_opener_");
+    AppController app;
+
+    SeedSavedAttachment(service, "shot.png");
+    CHECK(service.OpenAttachment(kAttachmentUrl, "shot.png", "image/png") == AttachmentOpenOutcome::OpenedInViewer);
+    CHECK(viewed == 1);
+    SeedSavedAttachment(service, "setup.exe");
+    {
+        const OnlyThisDirOnPath path(bin.Path()); // no opener in it yet
+        CHECK(service.OpenAttachment(kAttachmentUrl, "setup.exe", "application/octet-stream") ==
+              AttachmentOpenOutcome::NotOpened);
+    }
+    InstallFakeOpener(bin.Path());
+    const OnlyThisDirOnPath path(bin.Path());
+    CHECK(service.OpenAttachment(kAttachmentUrl, "setup.exe", "application/octet-stream") ==
+          AttachmentOpenOutcome::ShownInFolder);
+    CHECK(viewed == 1);
+    REQUIRE(TickUntilOpenersReaped(app));
+}
+
+TEST_CASE("a copy that could not be marked as a download is explained differently from a type that is never opened") {
+    using smatchet::attachments::AttachmentOpenVerdict;
+    const std::string unmarked = AttachmentRevealMessage(AttachmentOpenVerdict::RevealUnmarked, "spec.docx");
+    CHECK(unmarked.find("\"spec.docx\" could not be marked as a download") == 0);
+    CHECK(unmarked != AttachmentRevealMessage(AttachmentOpenVerdict::RevealInFolder, "spec.docx"));
 }

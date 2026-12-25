@@ -66,11 +66,19 @@ std::wstring RegisteredProgram(std::wstring name) {
 }
 
 // The program to hand to ShellExecuteW: a path as given, a bare name as the full path of the installed program, and
-// "" when it is not installed. ShellExecuteW would look for a bare name in the current directory
-// and in the working directory given to it, here the folder of the annotated file (#3157).
-std::wstring ResolveProgram(const std::string& exeUtf8) {
-    const std::wstring name = Utf8ToWide(exeUtf8);
-    if (!smatchet::executable_search::IsBareName(name)) {
+// "" when it is not installed or the path depends on the current directory. ShellExecuteW would look for a bare name in
+// the current directory and in the working directory given to it, here the folder of the annotated file (#3157).
+std::wstring ResolveProgram(const std::string& exeUtf8, bool& refused) {
+    using Kind = smatchet::executable_search::ProgramChoice::Kind;
+    const smatchet::executable_search::ProgramChoice choice =
+        smatchet::executable_search::ChooseProgram(Utf8ToWide(exeUtf8));
+    const std::wstring& name = choice.name;
+    refused = choice.kind == Kind::Refused;
+    if (refused) {
+        LOG_WARN("P4vLaunch: \"%s\" is not a full path; not started", exeUtf8.c_str());
+        return std::wstring();
+    }
+    if (choice.kind == Kind::FullPath) {
         return name;
     }
     std::wstring found = SubprocessCapture::ResolveTrustedExecutable(name, {L".exe", L".com", L".bat", L".cmd"});
@@ -143,9 +151,17 @@ bool LaunchP4VcLike(const AnnotateAnalysisConfig& cfg, const std::string& timela
     const std::string unsafeValue = SmatchetLocalization::T(
         "p4v.fail.unsafe_value", "The command was not run: this file or changelist has a character in it that would "
                                  "break the command line. Open the item in P4V yourself.");
+    const auto relativePath = [&fail](const std::string& exeUtf8) {
+        return fail(SmatchetLocalization::Format(
+            "p4v.fail.relative_path",
+            "The command was not run: \"%s\" is not a full path. Under Preferences > Connections > Perforce, write "
+            "the whole path from the drive on, or only the program name.",
+            exeUtf8.c_str()));
+    };
+    bool refused = false; // the path depends on the current directory
     if (!customCmd) {
         const std::string configured = cfg.P4VcExecutable.empty() ? std::string("p4vc") : cfg.P4VcExecutable;
-        const std::wstring app = ResolveProgram(configured);
+        const std::wstring app = ResolveProgram(configured, refused);
         const auto notStarted = [&fail, &configured]() {
             return fail(SmatchetLocalization::Format(
                 "p4v.fail.start_p4vc",
@@ -154,7 +170,7 @@ bool LaunchP4VcLike(const AnnotateAnalysisConfig& cfg, const std::string& timela
                 configured.c_str()));
         };
         if (app.empty()) {
-            return notStarted();
+            return refused ? relativePath(configured) : notStarted();
         }
         const std::string& value = isTimelapse ? file : cl;
         if (P4vLaunch::ReadsAsOption(value) || P4vLaunch::WouldRunAsCommand(WideToUtf8ForLog(app), value)) {
@@ -218,9 +234,9 @@ bool LaunchP4VcLike(const AnnotateAnalysisConfig& cfg, const std::string& timela
                                                  "under Preferences > Connections > Perforce.",
                                                  exeUtf8.c_str()));
     };
-    const std::wstring wexe = ResolveProgram(exeUtf8);
+    const std::wstring wexe = ResolveProgram(exeUtf8, refused);
     if (wexe.empty()) {
-        return notStarted();
+        return refused ? relativePath(exeUtf8) : notStarted();
     }
     const std::string program = WideToUtf8ForLog(wexe);
     if (P4vLaunch::WouldRunAsCommand(program, file) || P4vLaunch::WouldRunAsCommand(program, cl)) {

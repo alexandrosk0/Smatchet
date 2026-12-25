@@ -35,6 +35,37 @@ inline bool IsBareName(const std::wstring& name) {
     return !name.empty() && name.find_first_of(L"\\/:") == std::wstring::npos;
 }
 
+/// True for a path with a folder or drive in it that names another file when the current directory or drive changes:
+/// `.\p4.exe`, `tools\p4.exe`, `\tools\p4.exe`, `C:p4.exe`.
+inline bool DependsOnCurrentDirectory(const std::wstring& path) {
+    return !path.empty() && !IsBareName(path) && !IsFullyQualified(path);
+}
+
+/// `path` without the one pair of quotes people put around a path with spaces.
+inline std::wstring WithoutQuotes(const std::wstring& path) {
+    const bool quoted = path.size() >= 2 && path.front() == L'"' && path.back() == L'"';
+    return quoted ? path.substr(1, path.size() - 2) : path;
+}
+
+/// How to start the program a setting names.
+struct ProgramChoice {
+    enum class Kind {
+        Refused,  // depends on the current directory
+        FullPath, // `name` is the file to start
+        Search,   // `name` is looked for in the trusted folders
+    };
+    Kind kind;
+    std::wstring name; // without quotes around it
+};
+
+inline ProgramChoice ChooseProgram(const std::wstring& setting) {
+    const std::wstring name = WithoutQuotes(setting);
+    if (IsBareName(name)) {
+        return {ProgramChoice::Kind::Search, name};
+    }
+    return {IsFullyQualified(name) ? ProgramChoice::Kind::FullPath : ProgramChoice::Kind::Refused, name};
+}
+
 /// True unless `exe` is a .exe or .com file. Windows starts a batch file through cmd.exe, which gives characters a
 /// meaning that argument quoting does not take away; a path without an extension may turn out to be one.
 inline bool MayRunThroughCmd(const std::string& exe) {

@@ -237,14 +237,9 @@ static bool DecodeWithStb(const unsigned char* bytes, size_t byteCount, std::vec
         outError = "Image dimensions exceed icon limit.";
         return false;
     }
-    // A header that cannot be read gets the cap of the largest icon.
-    const bool sized = w > 0 && h > 0;
-    const smatchet::ImageDecodeBudget budget(
-        smatchet::ImageDecodeBlockCap(sized ? w : kMaxIconDimension, sized ? h : kMaxIconDimension, byteCount));
-    w = 0;
-    h = 0;
-    channels = 0;
-    unsigned char* pix = stbi_load_from_memory(bytes, static_cast<int>(byteCount), &w, &h, &channels, STBI_rgb_alpha);
+    const int headerW = w;
+    const int headerH = h;
+    unsigned char* pix = smatchet::DecodeImageWithinBudget(bytes, byteCount, headerW, headerH, w, h);
     if (pix == nullptr || w <= 0 || h <= 0) {
         if (pix) {
             stbi_image_free(pix);
@@ -498,7 +493,30 @@ std::size_t IconCacheApproxBytes() {
 
 namespace smatchet {
 
-ImageDecodeBudget::ImageDecodeBudget(std::size_t blockCap) { t_decodeBlockCap = blockCap; }
-ImageDecodeBudget::~ImageDecodeBudget() { t_decodeBlockCap = std::numeric_limits<std::size_t>::max(); }
+namespace {
+
+// While one is alive, stb_image's allocations on this thread fail above `blockCap` bytes, which ends the decode with an
+// error. Not nestable.
+class ImageDecodeBudget {
+  public:
+    explicit ImageDecodeBudget(std::size_t blockCap) { t_decodeBlockCap = blockCap; }
+    ~ImageDecodeBudget() { t_decodeBlockCap = std::numeric_limits<std::size_t>::max(); }
+    ImageDecodeBudget(const ImageDecodeBudget&) = delete;
+    ImageDecodeBudget& operator=(const ImageDecodeBudget&) = delete;
+};
+
+} // namespace
+
+unsigned char* DecodeImageWithinBudget(const unsigned char* bytes, std::size_t size, int headerWidth, int headerHeight,
+                                       int& width, int& height) {
+    width = 0;
+    height = 0;
+    if (size > static_cast<std::size_t>(std::numeric_limits<int>::max()) || JpegHasTooManyScans(bytes, size)) {
+        return nullptr;
+    }
+    int channels = 0;
+    const ImageDecodeBudget budget(ImageDecodeBlockCap(headerWidth, headerHeight, size));
+    return stbi_load_from_memory(bytes, static_cast<int>(size), &width, &height, &channels, STBI_rgb_alpha);
+}
 
 } // namespace smatchet

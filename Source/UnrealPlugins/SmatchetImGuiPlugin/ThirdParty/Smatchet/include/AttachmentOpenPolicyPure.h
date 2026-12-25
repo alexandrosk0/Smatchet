@@ -28,10 +28,20 @@ namespace attachments {
 enum class AttachmentOpenVerdict {
     OpenInViewer,   // a display-only document, image, media or archive type: hand it to the open verb
     RevealInFolder, // any other type: show the file in its folder and launch nothing
+    RevealUnmarked, // a display-only type whose viewer protects the user only from a file marked as downloaded, and
+                    // this copy could not be marked: show it in its folder
 };
 
 inline const char* AttachmentOpenVerdictName(AttachmentOpenVerdict v) {
-    return v == AttachmentOpenVerdict::OpenInViewer ? "open-in-viewer" : "reveal-in-folder";
+    switch (v) {
+    case AttachmentOpenVerdict::OpenInViewer:
+        return "open-in-viewer";
+    case AttachmentOpenVerdict::RevealUnmarked:
+        return "reveal-unmarked";
+    case AttachmentOpenVerdict::RevealInFolder:
+        break;
+    }
+    return "reveal-in-folder";
 }
 
 /// The lower-cased extension of `fileName` without its dot; empty when the name has none. A byte outside
@@ -71,53 +81,62 @@ inline std::string AttachmentOpenExtension(const std::string& fileName) {
 
 /// OpenInViewer only for an extension on the display-only allow-list; RevealInFolder for everything else,
 /// a missing extension included. Takes a bare file name or a full path; only the last component counts.
-inline AttachmentOpenVerdict ClassifyAttachmentForOpen(const std::string& fileNameOrPath) {
+///
+/// `markedAsDownload` is false when the copy could not be given the mark a browser puts on a download (a FAT, exFAT
+/// or network volume has no place for it). Pictures, plain text, sound and video still open then: their viewers do
+/// nothing different for a marked file. A document or archive does not (RevealUnmarked): Office opens a marked one in
+/// Protected View, and unpacking a marked archive marks what comes out of it.
+inline AttachmentOpenVerdict ClassifyAttachmentForOpen(const std::string& fileNameOrPath,
+                                                       bool markedAsDownload = true) {
     // Types a viewer displays. Left out on purpose: anything that runs or scripts (exe, lnk, hta, js, bat,
     // ps1, msi, jar, ...), macro-capable office formats (doc, xls, ppt, rtf, docm, xlsm, pptm), markup a
     // browser would run from a local path (html, htm, svg, xml, mht), and disk images (iso, img, vhd).
-    static const char* const kDisplayOnly[] = {
-        // SMATCHET_DEVIATION(rule=duplication; reason=a table of string literals that only resembles the code-colouring keyword tables token for token; the lists are unrelated; owner=persistence; revisit=never)
+    struct DisplayOnlyType {
+        const char* extension;
+        bool needsDownloadMark;
+    };
+    static const DisplayOnlyType kDisplayOnly[] = {
         // images
-        "png",
-        "jpg",
-        "jpeg",
-        "gif",
-        "bmp",
-        "webp",
-        "tif",
-        "tiff",
+        {"png", false},
+        {"jpg", false},
+        {"jpeg", false},
+        {"gif", false},
+        {"bmp", false},
+        {"webp", false},
+        {"tif", false},
+        {"tiff", false},
         // text
-        "txt",
-        "log",
-        "md",
-        "csv",
-        "tsv",
-        "json",
+        {"txt", false},
+        {"log", false},
+        {"md", true},
+        {"csv", true},
+        {"tsv", true},
+        {"json", true},
         // documents
-        "pdf",
-        "docx",
-        "xlsx",
-        "pptx",
-        "odt",
-        "ods",
-        "odp",
+        {"pdf", true},
+        {"docx", true},
+        {"xlsx", true},
+        {"pptx", true},
+        {"odt", true},
+        {"ods", true},
+        {"odp", true},
         // audio and video
-        "mp3",
-        "wav",
-        "ogg",
-        "flac",
-        "m4a",
-        "mp4",
-        "m4v",
-        "webm",
-        "mov",
-        "mkv",
-        "avi",
+        {"mp3", false},
+        {"wav", false},
+        {"ogg", false},
+        {"flac", false},
+        {"m4a", false},
+        {"mp4", false},
+        {"m4v", false},
+        {"webm", false},
+        {"mov", false},
+        {"mkv", false},
+        {"avi", false},
         // archives: opening one lists its contents and runs nothing
-        "zip",
-        "7z",
-        "gz",
-        "tar",
+        {"zip", true},
+        {"7z", true},
+        {"gz", true},
+        {"tar", true},
     };
     const std::size_t slash = fileNameOrPath.find_last_of("/\\");
     const std::string fileName = slash == std::string::npos ? fileNameOrPath : fileNameOrPath.substr(slash + 1);
@@ -130,9 +149,10 @@ inline AttachmentOpenVerdict ClassifyAttachmentForOpen(const std::string& fileNa
     if (extension.empty()) {
         return AttachmentOpenVerdict::RevealInFolder;
     }
-    for (const char* const allowed : kDisplayOnly) {
-        if (extension == allowed) {
-            return AttachmentOpenVerdict::OpenInViewer;
+    for (const DisplayOnlyType& allowed : kDisplayOnly) {
+        if (extension == allowed.extension) {
+            return markedAsDownload || !allowed.needsDownloadMark ? AttachmentOpenVerdict::OpenInViewer
+                                                                  : AttachmentOpenVerdict::RevealUnmarked;
         }
     }
     return AttachmentOpenVerdict::RevealInFolder;

@@ -195,6 +195,11 @@ TEST_SUITE("SubprocessCapture::Run") {
         opts.timeoutMs = 10000;
         SetEnvironmentVariableW(L"PATH", (L".;;" + planted.oldPath).c_str());
         CHECK_FALSE(SubprocessCapture::Run(opts).has_value());
+        SubprocessCapture::CaptureOptions relative = opts;
+        relative.argv0 = ".\\smatchet_planted_tool.exe";
+        const Result<SubprocessCapture::CaptureResult> fromHere = SubprocessCapture::Run(relative);
+        REQUIRE_FALSE(fromHere.has_value());
+        CHECK(fromHere.error().find("is not a full path") != std::string::npos);
 
         // Installed, that is on PATH by its full path, it does run.
         SetEnvironmentVariableW(L"PATH", (planted.folder + L";" + planted.oldPath).c_str());

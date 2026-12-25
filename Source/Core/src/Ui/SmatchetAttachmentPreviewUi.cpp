@@ -357,10 +357,7 @@ static bool DecodeImageFileToRgba32(const std::string& path, std::vector<unsigne
 
     int w = 0;
     int h = 0;
-    int channels = 0;
-    const smatchet::ImageDecodeBudget budget(smatchet::ImageDecodeBlockCap(infoW, infoH, fileBytes.size()));
-    unsigned char* pix =
-        stbi_load_from_memory(fileBytes.data(), static_cast<int>(fileBytes.size()), &w, &h, &channels, STBI_rgb_alpha);
+    unsigned char* pix = smatchet::DecodeImageWithinBudget(fileBytes.data(), fileBytes.size(), infoW, infoH, w, h);
     if (pix == nullptr || w <= 0 || h <= 0) {
         if (pix != nullptr) {
             stbi_image_free(pix);
@@ -1027,23 +1024,18 @@ void SmatchetUI::drawAttachmentDetailsPane(AttachmentPreviewDrawCtx& ctx) {
         app.LaunchBackgroundTask([&app, openUrl, openFilename, openMime]() {
             std::string openError;
             bool fellBackToUrl = false;
-            bool revealedInFolder = false;
+            std::string revealMessage;
             const bool openedLocally = app.OpenAttachmentInSystemViewer(openUrl, openFilename, openMime, &openError,
-                                                                        &fellBackToUrl, &revealedInFolder);
+                                                                        &fellBackToUrl, &revealMessage);
             app.PostCompletionToMainThread([openUrl, openFilename, openError, openedLocally, fellBackToUrl,
-                                            revealedInFolder]() {
+                                            revealMessage]() {
                 if (g_ui.attachmentOpenInFlightUrl == openUrl) {
                     g_ui.attachmentOpenInFlightUrl.clear();
                 }
-                if (revealedInFolder) {
+                if (!revealMessage.empty()) {
                     // Say why the file did not open: a silent folder window reads as a bug.
                     SmatchetToastManager::Instance().Push(
-                        SmatchetLocalization::T("toast.attachment.open", "Open attachment"),
-                        SmatchetLocalization::Format(
-                            "attachment.open.revealed",
-                            "\"%s\" is not a type Smatchet opens directly, so its folder is shown instead. "
-                            "Check the file before you run it.",
-                            openFilename.c_str()),
+                        SmatchetLocalization::T("toast.attachment.open", "Open attachment"), revealMessage,
                         ToastType::Info);
                     return;
                 }

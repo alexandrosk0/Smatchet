@@ -96,17 +96,21 @@ TEST_CASE("OpenAttachment with no viewer/preview handler opens the URL directly"
     FakeAttachmentAppUpdateDeps deps;
     AttachmentAppUpdateService svc(deps);
 
-    svc.OpenAttachment("https://example.com/file.pdf", "file.pdf", "application/pdf");
+    CHECK(svc.OpenAttachment("https://example.com/file.pdf", "file.pdf", "application/pdf") ==
+          AttachmentOpenOutcome::OpenedInBrowser);
 
     REQUIRE(deps.OpenUrlCalls.size() == 1);
     CHECK(deps.OpenUrlCalls.front() == "https://example.com/file.pdf");
+    deps.OpenUrlStarts = false;
+    CHECK(svc.OpenAttachment("https://example.com/file.pdf", "file.pdf", "application/pdf") ==
+          AttachmentOpenOutcome::NotOpened);
 }
 
 TEST_CASE("OpenAttachment with an empty URL is a no-op") {
     FakeAttachmentAppUpdateDeps deps;
     AttachmentAppUpdateService svc(deps);
 
-    svc.OpenAttachment("", "x", "image/png");
+    CHECK(svc.OpenAttachment("", "x", "image/png") == AttachmentOpenOutcome::NotOpened);
 
     CHECK(deps.OpenUrlCalls.empty());
 }

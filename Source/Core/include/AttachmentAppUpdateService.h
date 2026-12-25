@@ -30,12 +30,17 @@
 #include <utility>
 #include <vector>
 
-#include "AttachmentDiskCache.h"   // attachment disk cache (Pillar 6)
-#include "SmatchetResult.h"        // VoidResult (DownloadAndLaunchInstallerUpdate)
-#include "Types/AppUpdateTypes.h"  // AppUpdateInfo
-#include "Types/AttachmentTypes.h" // AttachmentDescriptor
+#include "AttachmentDiskCache.h"        // attachment disk cache (Pillar 6)
+#include "SmatchetResult.h"             // VoidResult (DownloadAndLaunchInstallerUpdate)
+#include "Types/AppUpdateTypes.h"       // AppUpdateInfo
+#include "AttachmentOpenPolicyPure.h"   // AttachmentOpenVerdict
+#include "Interfaces/IAppAttachments.h" // AttachmentOpenOutcome
+#include "Types/AttachmentTypes.h"      // AttachmentDescriptor
 
 class IAttachmentAppUpdateDeps;
+
+/// What to tell the user when `filename` was only shown in its folder because of `verdict`, which is not OpenInViewer.
+std::string AttachmentRevealMessage(smatchet::attachments::AttachmentOpenVerdict verdict, const std::string& filename);
 
 class AttachmentAppUpdateService {
   public:
@@ -48,19 +53,20 @@ class AttachmentAppUpdateService {
     /// Open one attachment without leaking Basic-Auth headers to a browser: when a viewer/preview
     /// handler exists, fetch a local copy (ResolveLocalAttachment) then dispatch to the viewer (or in-app
     /// image preview); otherwise fall back to OpenUrl. Download failure also falls back to OpenUrl.
-    void OpenAttachment(const std::string& url, const std::string& filename, const std::string& mimeType);
+    AttachmentOpenOutcome OpenAttachment(const std::string& url, const std::string& filename,
+                                         const std::string& mimeType);
 
     /// Fetch a local copy (ResolveLocalAttachment) then open it in the OS default app (matches the Unreal attachment
     /// viewer). Download failure falls back to OpenUrl (reported via *outFellBackToUrl when that started, so the UI
     /// can say so — P2-H8). Only a display-only file type is handed to the OS open verb
     /// (AttachmentOpenPolicyPure.h): the name and bytes are another person's, and the open verb runs
     /// whatever the extension maps to. Any other type is shown in its folder and nothing is launched,
-    /// reported via *outRevealedInFolder. On Windows the copy is first marked as downloaded from the
-    /// Internet, so SmartScreen and Office Protected View apply to it. Returns true when the viewer was
+    /// and *outRevealMessage then says so and why (empty otherwise). On Windows the copy is first marked as downloaded
+    /// from the Internet, so SmartScreen and Office Protected View apply to it. Returns true when the viewer was
     /// launched or the folder was shown; failure detail lands in *outError when provided.
     bool OpenAttachmentInSystemViewer(const std::string& url, const std::string& filename, const std::string& mimeType,
                                       std::string* outError = nullptr, bool* outFellBackToUrl = nullptr,
-                                      bool* outRevealedInFolder = nullptr);
+                                      std::string* outRevealMessage = nullptr);
 
     /// Fetch a local copy of a supported image attachment and hand it to the in-app preview handler.
     /// Returns false (with an optional reason via outError) when no preview handler is set, the mime

@@ -1856,6 +1856,11 @@ const TranslationEntry kEntries[] = {
     {"attachment.open.url_fallback", "Download failed (%s) - opened \"%s\" in your browser instead.",
      u8"Téléchargement échoué (%s) - « %s » a été ouvert dans votre navigateur à la place."},
     {"attachment.open.failed", "Couldn't open \"%s\": %s", u8"Impossible d'ouvrir « %s » : %s"},
+    {"attachment.open.unmarked",
+     "\"%s\" could not be marked as a download, so opening it would skip the usual security warnings. Its folder is "
+     "shown instead. Check the file before you open it.",
+     u8"« %s » n'a pas pu être marqué comme téléchargé : l'ouvrir éviterait les avertissements de sécurité habituels. "
+     u8"Son dossier est affiché à la place. Vérifiez le fichier avant de l'ouvrir."},
     {"attachment.open.revealed",
      "\"%s\" is not a type Smatchet opens directly, so its folder is shown instead. Check the file before you run it.",
      u8"« %s » n'est pas un type que Smatchet ouvre directement : son dossier est affiché à la place. "
@@ -2262,6 +2267,12 @@ const TranslationEntry kEntries[] = {
      "Could not start \"%s\". Check the program name in the command under Preferences > Connections > Perforce.",
      u8"Impossible de démarrer « %s ». Vérifiez le nom du programme dans la commande, sous Préférences > Connexions > "
      u8"Perforce."},
+    {"p4v.fail.relative_path",
+     "The command was not run: \"%s\" is not a full path. Under Preferences > Connections > Perforce, write the whole "
+     "path from the drive on, or only the program name.",
+     u8"La commande n'a pas été exécutée : « %s » n'est pas un chemin complet. Sous Préférences > Connexions > "
+     u8"Perforce, "
+     u8"écrivez le chemin entier à partir du lecteur, ou seulement le nom du programme."},
     {"p4v.fail.web",
      "The link in the command could not be opened. Check it under Preferences > Connections > Perforce.",
      u8"Le lien de la commande n'a pas pu être ouvert. Vérifiez-le sous Préférences > Connexions > Perforce."},
