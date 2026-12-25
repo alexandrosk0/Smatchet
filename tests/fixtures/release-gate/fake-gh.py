@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""fake-gh.py — stands in for `gh` in tests/bats/release_gate.bats.
+
+Serves the REST paths scripts/publish/release-gate.py reads from saved snapshots,
+and records every POST. Driven by environment variables:
+
+  FAKE_GH_PHASES   space-separated snapshot files; the fake serves the first until
+                   the gate finishes one whole read (the commit-status call), then
+                   the next, and stays on the last.
+  FAKE_GH_STATE    directory for the phase counter and the POST log (`posts.log`).
+  FAKE_GH_FAIL_ON  substring of a path: that call exits 1.
+  FAKE_GH_FAIL_FIRST  number of calls that fail before calls start to succeed.
+  FAKE_GH_GARBAGE_ON  substring of a path: that call prints text that is not JSON.
+"""
+import json
+import os
+import sys
+from urllib.parse import parse_qs, urlsplit
+
+
+def main(argv):
+    if not argv or argv[0] != "api":
+        sys.stderr.write("fake-gh: only `api` is implemented\n")
+        return 2
+    args = argv[1:]
+    state = os.environ["FAKE_GH_STATE"]
+    path = args[-1]
+    counter = os.path.join(state, "calls")
+    calls = int(open(counter).read()) if os.path.exists(counter) else 0
+    open(counter, "w").write(str(calls + 1))
+    if calls < int(os.environ.get("FAKE_GH_FAIL_FIRST", "0")):
+        sys.stderr.write("fake-gh: HTTP 502\n")
+        return 1
+    if "-X" in args:
+        with open(os.path.join(state, "posts.log"), "a") as log:
+            log.write(" ".join(args) + "\n")
+        return 0
+    fail_on = os.environ.get("FAKE_GH_FAIL_ON")
+    if fail_on and fail_on in path:
+        sys.stderr.write("fake-gh: HTTP 500\n")
+        return 1
+    garbage_on = os.environ.get("FAKE_GH_GARBAGE_ON")
+    if garbage_on and garbage_on in path:
+        sys.stdout.write("<html>rate limited</html>\n")
+        return 0
+
+    phases = os.environ["FAKE_GH_PHASES"].split()
+    phase_file = os.path.join(state, "phase")
+    phase = int(open(phase_file).read()) if os.path.exists(phase_file) else 0
+    snapshot = json.load(open(phases[min(phase, len(phases) - 1)]))
+
+    parts = urlsplit(path)
+    query = parse_qs(parts.query)
+    per_page = int(query.get("per_page", ["30"])[0])
+    page = int(query.get("page", ["1"])[0])
+
+    def paged(items):
+        return items[(page - 1) * per_page: page * per_page]
+
+    route = parts.path
+    if route.endswith("/actions/runs"):
+        body = {"workflow_runs": paged(snapshot["runs"])}
+    elif route.endswith("/jobs"):
+        run_id = route.split("/")[-2]
+        body = {"jobs": paged(snapshot["jobs"].get(run_id, []))}
+    elif route.endswith("/check-runs"):
+        checks = [{"name": c["name"], "status": c["status"], "conclusion": c["conclusion"],
+                   "app": {"slug": c["app_slug"]}} for c in snapshot.get("check_runs", [])]
+        body = {"check_runs": paged(checks)}
+    elif route.endswith("/status"):
+        body = {"statuses": paged(snapshot.get("statuses", []))}
+        if len(body["statuses"]) < per_page:
+            open(phase_file, "w").write(str(phase + 1))  # one whole read is done
+    else:
+        sys.stderr.write("fake-gh: unexpected path %s\n" % path)
+        return 1
+    sys.stdout.write(json.dumps(body))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
