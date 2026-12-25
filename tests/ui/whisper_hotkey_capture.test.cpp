@@ -98,8 +98,8 @@ const std::string& Hotkey() { return g_replica->session.cfg.WhisperHotkey; }
 
 // Keeps the real Preferences window closed (the page's capture state is shared by every place that draws it) and
 // owns the replica's session for the length of one test. On a first-run profile the main menu reopens that window
-// every frame until the setup is skipped for the session. A check that fails while the capture is armed leaves it
-// armed: the page has no reset, and the engine sends no keys once a test has failed. The tests after it then fail too.
+// every frame until the setup is skipped for the session. The page drops a capture left armed once it
+// has not been drawn for a frame, so a test that fails with one armed does not spoil the next.
 struct ReplicaScope {
     explicit ReplicaScope(ImGuiTestContext* ctx)
         : prefsBackup(g_ui.showPreferences), skippedBackup(g_ui.trackerSetupSkipped) {
@@ -257,6 +257,28 @@ void RegisterInAppDispatch(ImGuiTestEngine* engine) {
 
         IM_CHECK(Arm(ctx));
         PressInto(ctx, ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_Space);
+        IM_CHECK_STR_EQ(Hotkey().c_str(), kDefaultHotkey);
+    };
+}
+
+// The page went away with a capture armed (another category, a closed window): it comes back with nothing armed, and a
+// combo pressed meanwhile or then is not written.
+void RegisterPageAwayDropsCapture(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "WhisperHotkey", "CaptureEndsWhenThePageGoesAway");
+    t->GuiFunc = DrawReplica;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!CanRun(ctx)) {
+            return;
+        }
+        ReplicaScope scope(ctx);
+        IM_CHECK(!g_ui.preferencesBuffersLoaded); // the real Preferences window is closed
+        IM_CHECK(Arm(ctx));
+        std::unique_ptr<ReplicaState> away = std::move(g_replica); // not drawn
+        ctx->Yield(5);
+        g_replica = std::move(away);
+        ctx->Yield(3);
+        IM_CHECK(!CaptureArmed(ctx));
+        PressInto(ctx, ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_F9);
         IM_CHECK_STR_EQ(Hotkey().c_str(), kDefaultHotkey);
     };
 }
@@ -439,6 +461,7 @@ extern "C" void SmatchetRegisterWhisperHotkeyCaptureTests(ImGuiTestEngine* engin
     RegisterWeakCombos(engine);
     RegisterKeySet(engine);
     RegisterInAppDispatch(engine);
+    RegisterPageAwayDropsCapture(engine);
     RegisterHotRebind(engine);
     RegisterMicrophoneProbe(engine);
     RegisterEndToEndProbe(engine);

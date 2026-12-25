@@ -1,6 +1,7 @@
 #include "TextMerge.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <iterator>
 #include <sstream>
 #include <vector>
@@ -253,6 +254,89 @@ MergeResult ThreeWayMerge(const std::string& base, const std::string& mine, cons
     flushBase(bSize);
 
     return {isClean, JoinLines(out)};
+}
+
+namespace {
+
+// Which of the user's own look-alike lines stand above the conflict's marker: it is
+// "opening, mine, separator, theirs, closing".
+enum class OwnLinesAbove { None, Mine, Both };
+
+struct MarkerKind {
+    const char* Text;
+    bool WholeLine;
+    OwnLinesAbove Above;
+};
+const MarkerKind kMarkerKinds[] = {
+    {"<<<<<<<", false, OwnLinesAbove::None},
+    {"=======", true, OwnLinesAbove::Mine}, // a longer rule is not the separator
+    {">>>>>>>", false, OwnLinesAbove::Both},
+};
+
+// Where each line of `s` that is a marker of this kind starts.
+std::vector<std::size_t> MarkerLines(const std::string& s, const MarkerKind& kind) {
+    std::vector<std::size_t> starts;
+    const std::string marker = kind.Text;
+    for (std::size_t at = s.find(marker); at != std::string::npos; at = s.find(marker, at + 1)) {
+        const std::size_t end = at + marker.size();
+        const bool startsLine = at == 0 || s[at - 1] == '\n';
+        const bool endsLine = end == s.size() || s[end] == '\n' || s[end] == '\r';
+        if (startsLine && (endsLine || !kind.WholeLine)) {
+            starts.push_back(at);
+        }
+    }
+    return starts;
+}
+
+} // namespace
+
+bool HasConflictMarkers(const std::string& text, const std::string& mine, const std::string& theirs) {
+    for (const MarkerKind& kind : kMarkerKinds) {
+        const std::size_t found = MarkerLines(text, kind).size();
+        if (found > 0 && found > MarkerLines(mine, kind).size() + MarkerLines(theirs, kind).size()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string WithoutConflictMarkers(const std::string& text, const std::string& mine, const std::string& theirs) {
+    std::vector<std::size_t> drop;
+    for (const MarkerKind& kind : kMarkerKinds) {
+        const std::vector<std::size_t> found = MarkerLines(text, kind);
+        const std::size_t inMine = MarkerLines(mine, kind).size();
+        const std::size_t own = inMine + MarkerLines(theirs, kind).size();
+        if (found.size() <= own) {
+            continue;
+        }
+        const std::size_t extra = found.size() - own;
+        const std::size_t first =
+            kind.Above == OwnLinesAbove::None ? 0 : (kind.Above == OwnLinesAbove::Mine ? inMine : own);
+        drop.insert(drop.end(), found.begin() + static_cast<std::ptrdiff_t>(first),
+                    found.begin() + static_cast<std::ptrdiff_t>(first + extra));
+    }
+    std::sort(drop.begin(), drop.end());
+
+    std::string out;
+    out.reserve(text.size());
+    std::size_t from = 0;
+    for (const std::size_t at : drop) {
+        out.append(text, from, at - from);
+        const std::size_t eol = text.find('\n', at);
+        if (eol == std::string::npos) { // the last line: its line break is the one before it
+            from = text.size();
+            if (!out.empty() && out.back() == '\n') {
+                out.pop_back();
+            }
+            if (!out.empty() && out.back() == '\r') {
+                out.pop_back();
+            }
+        } else {
+            from = eol + 1;
+        }
+    }
+    out.append(text, from, std::string::npos);
+    return out;
 }
 
 } // namespace TextMerge

@@ -12,10 +12,15 @@
 //   E. DashboardKeys_AltN_OnlyAltN         Alt+N creates a view in the Views dashboard; Ctrl+N and Ctrl+Shift+N
 //                                          do not (#151).
 //   F. Palette_CtrlK                       Ctrl+K opens the command palette; Ctrl+Shift+V does not.
-//   G. PasteAsPlainText_CtrlShiftV         Ctrl+Shift+V pastes into a text field, and opens no palette (#150).
+//   G. PasteAsPlainText_CtrlShiftV         Ctrl+Shift+V pastes into a text field and opens no palette (#150);
+//                                          held down, it repeats.
 //   H. DashboardKeys_WorkOnTheMobileViewsPage
 //                                          the mobile shell's Views page is the dashboard too: Alt+N creates a view
 //                                          there while the desktop window's show flag is off.
+//   I. TrackerKeys_WaitForAFirstConnection a key whose menu item is greyed out until a tracker connection has worked
+//                                          once does nothing then either.
+//   J. ZenMode_CountsOnlyItsOwnEscapes     an Esc that closes the palette is not the first of the two that leave Zen
+//                                          mode.
 //
 // Each case puts back what it touched through a scope guard, red or green.
 
@@ -112,6 +117,8 @@ struct ActionKeysGuard {
     UiMode uiMode = g_ui.cfg.UiMode;
     bool reachable = g_ui.cfg.BackendHasBeenReachable;
     bool readOnly = g_ui.cfg.ReadOnlyMode;
+    bool zen = g_ui.cfg.ZenMode;
+    bool setupSkipped = g_ui.trackerSetupSkipped;
     std::string jql = g_ui.cfg.JqlQuery;
     bool showViews = g_ui.showViewsDashboard;
     ActionKeysGuard() {
@@ -125,6 +132,8 @@ struct ActionKeysGuard {
         g_ui.requestActiveProjectFocus = false;
         g_ui.showViewsDashboard = showViews;
         g_ui.cfg.ReadOnlyMode = readOnly;
+        g_ui.cfg.ZenMode = zen;
+        g_ui.trackerSetupSkipped = setupSkipped;
         g_ui.cfg.JqlQuery = jql;
         g_ui.cfg.BackendHasBeenReachable = reachable;
         g_ui.cfg.UiMode = uiMode;
@@ -440,6 +449,15 @@ void RegisterPasteAsPlainText(ImGuiTestEngine* engine) {
         }
         IM_CHECK_NO_RET(pasted);
         IM_CHECK_NO_RET(!PaletteOpen());
+        // Held down, the chord pastes again and again, as Ctrl+V does. Dear ImGui stops the repeat when the modifiers
+        // it saw at the end of the last frame differ from the keys that are down, so this also pins that Shift is put
+        // back at the end of the frame. A build with asserts off has no other sign of that.
+        ctx->KeyHold(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_V, 0.6f);
+        int pastes = 0;
+        for (const char* at = g_ui.viewsSidebarSearchBuf; (at = std::strstr(at, "zzpasted")) != nullptr; ++at) {
+            ++pastes;
+        }
+        IM_CHECK_GE_NO_RET(pastes, 3); // the press above, the press of the hold, and at least one repeat
         std::snprintf(g_ui.viewsSidebarSearchBuf, sizeof(g_ui.viewsSidebarSearchBuf), "%s", savedSearch.c_str());
         ImGui::ClearActiveID();
         ctx->SetInputMode(ImGuiInputSource_Mouse);
@@ -497,6 +515,73 @@ void RegisterDashboardKeysMobile(ImGuiTestEngine* engine) {
     };
 }
 
+// ---- I. Keys that need a tracker -----------------------------------------------------------------------
+
+void RegisterTrackerKeysGate(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GlobalActionKeys", "TrackerKeys_WaitForAFirstConnection");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = BootedApp(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        ActionKeysGuard guard;
+        ctx->SetInputMode(ImGuiInputSource_Keyboard);
+        IM_CHECK_NO_RET(FocusGridPane(ctx));
+        const std::string viewJql = ViewJqlOf(ctx, app, CurrentViewId(ctx, app));
+        IM_CHECK_NO_RET(!viewJql.empty());
+        g_ui.trackerSetupSkipped = true; // the first-run setup stays away while the flag below is off
+        g_ui.cfg.BackendHasBeenReachable = false;
+        ctx->Yield(2);
+
+        g_ui.cfg.JqlQuery = kStaleQuery;
+        g_ui.navHistory.Push(NavigationEntry{kStaleQuery});
+        ImGui::ClearActiveID();
+        ctx->KeyPress(ImGuiKey_F5);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_K);
+        ctx->Yield(20);
+        IM_CHECK_NO_RET(!g_ui.cfg.BackendHasBeenReachable); // no sync of the app's own turned it on meanwhile
+        const NavigationEntry* cur = g_ui.navHistory.Current();
+        IM_CHECK_NO_RET(cur != nullptr && cur->Jql == kStaleQuery);
+        IM_CHECK_NO_RET(!PaletteOpen());
+
+        g_ui.cfg.BackendHasBeenReachable = true;
+        IM_CHECK_NO_RET(FocusGridPane(ctx));
+        CheckRefreshChord(ctx, app, ImGuiKey_F5, "F5", viewJql);
+        ctx->SetInputMode(ImGuiInputSource_Mouse);
+    };
+}
+
+// ---- J. Zen mode ---------------------------------------------------------------------------------------
+
+void RegisterZenEscapes(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GlobalActionKeys", "ZenMode_CountsOnlyItsOwnEscapes");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = BootedApp(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        ActionKeysGuard guard;
+        ctx->SetInputMode(ImGuiInputSource_Keyboard);
+        IM_CHECK_NO_RET(FocusGridPane(ctx));
+        ImGui::ClearActiveID();
+        g_ui.cfg.ZenMode = true;
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_K);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return PaletteOpen(); }));
+        ctx->Yield(3);
+
+        // Down-up-down of Esc well inside the half second the two presses may be apart: closes the palette, then
+        // counts as the first of two.
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->KeyPress(ImGuiKey_Escape);
+        IM_CHECK_NO_RET(!PaletteOpen());
+        IM_CHECK_NO_RET(g_ui.cfg.ZenMode);
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(!g_ui.cfg.ZenMode);
+        ctx->SetInputMode(ImGuiInputSource_Mouse);
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterGlobalActionKeysTests(ImGuiTestEngine* engine) {
@@ -508,6 +593,8 @@ extern "C" void SmatchetRegisterGlobalActionKeysTests(ImGuiTestEngine* engine) {
     RegisterPaletteKey(engine);
     RegisterPasteAsPlainText(engine);
     RegisterDashboardKeysMobile(engine);
+    RegisterTrackerKeysGate(engine);
+    RegisterZenEscapes(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

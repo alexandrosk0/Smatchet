@@ -18,8 +18,9 @@ The selection survives the edit. When the grid re-sorts after the first save, th
 | Single choice | Assignee, Priority, Status, single-select custom fields | One value from a searchable list |
 | Multi choice | Components, Versions, multi-select custom fields | Tick-box list with **Replace / Add / Remove** |
 | Labels | Labels | Tick-box list with **Replace / Add / Remove** |
+| Typed value | Summary and other plain text, numbers, durations, dates, date-times | The same input the cell's own editor uses, including the calendar for dates |
 
-Text, date, number, cascading and special columns are not offered yet; the menu item does not appear for them.
+Rich-text (ADF), cascading and special columns are not offered; the menu item does not appear for them.
 
 - **Replace** sets every row to exactly the ticked values.
 - **Add** keeps each row's existing values and adds the ticked ones.
@@ -47,6 +48,18 @@ If a transition is still refused at save time (a required field, a permission), 
 - **Read-only grid.** If the grid is read-only the dialog reports `Nothing was changed: the grid is read-only.` and sends nothing.
 - **A disallowed value still fails per row.** The tracker's own message appears in the summary for that row; the rest of the job continues.
 
+## Reverting a bulk edit
+
+A finished bulk edit can be taken back, and each row gets **its own** previous value, not one shared value.
+
+- **The toast's Undo button** on the summary toast. A job in which some rows failed keeps the button: it reverts only the rows that saved or queued.
+- **Right-click any cell → Revert last bulk edit (N rows)**. It takes back the newest bulk edit made in that pane, even when you edited single cells after it, and leaves those later edits alone. Pressing `Ctrl+Z` still undoes the newest step, whatever it was.
+- `Ctrl+Y` redoes a reverted bulk edit.
+
+A row you (or a sync) changed after the bulk edit is left alone, so a revert never overwrites newer work; so is a cell with a newer edit that is still being sent. A row whose previous value cannot be written back is not part of the revert. Offline, the old value is queued behind the new one and both replay in that order.
+
+A palette, Lua or MCP job (`ticket.set_field_bulk`) is reverted with `ticket.revert_bulk --jobId=N`: the job id is in the command's result, and on the toast of a job that ran in the background. It skips rows that changed since, rows that are not loaded in the focused view (a later change could not be seen), and rows whose previous value was not known or is rich text (description, environment), because writing back the flattened text would lose its formatting. Rows it could not write stay under the same job id, so you can run it again; rows it wrote are not reverted twice. It returns a new job id when it wrote at least one row, so a revert can itself be reverted. For people fields such as Assignee, only rows that had nobody before can be reverted this way, and once a sync shows the person's name instead of the account id the row is skipped, because the command cannot tell whether it changed. Jobs are remembered by the running app only, the newest 50 of them; run the command from a pane on the same tracker.
+
 ## Offline and failures
 
 Bulk edit never bypasses the offline queue.
@@ -64,13 +77,13 @@ Titled `Bulk edit: <field>`, with the counts that apply, for example `12 saved, 
 
 ## Command line, MCP and Lua
 
-The same job runs from the command registry as `ticket.set_field_bulk`: at most 500 ids, `field`, `value` or `values`, and `mode` (`replace`, `add`, `remove`). It needs `--yes` because it writes, supports `--dry-run`, and returns a result for each row. Details and examples: [cli.md](cli.md#command-catalogue), [mcp.md](mcp.md) and [lua.md](lua.md). Status values go through the same transition rules; a row that cannot make the move reports `failed` with the tracker's message.
+The same job runs from the command registry as `ticket.set_field_bulk`: at most 500 ids, `field`, `value` or `values`, and `mode` (`replace`, `add`, `remove`). It needs `--yes` because it writes, supports `--dry-run`, and returns a result for each row. Details and examples: [cli.md](cli.md#command-catalogue), [mcp.md](mcp.md) and [lua.md](lua.md). Status values go through the same transition rules; a row that cannot make the move reports `failed` with the tracker's message. `ticket.revert_bulk` takes a job back (see *Reverting a bulk edit*).
 
 ## Known limits
 
-- No Undo / Revert for a finished bulk edit yet.
+- Undo history and job ids are not kept across a restart.
+- Offline, a row whose queued edit is still waiting while a sync shows the old value may be taken as changed and left out of a revert.
 - No cancel button for a running job.
-- Text, date and number fields are not bulk-editable yet.
 - Rows are saved one after another, so a very large selection takes a while; the summary toast appears when the last row finishes.
 
 Design and status: [plans/active/bulk-edit-rows.md](../plans/active/bulk-edit-rows.md).
