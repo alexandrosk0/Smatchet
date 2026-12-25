@@ -48,7 +48,7 @@ setup() {
 }
 
 teardown() {
-    [ -n "${SANDBOX:-}" ] && rm -rf "$SANDBOX"
+    [ -z "${SANDBOX:-}" ] || rm -rf "$SANDBOX"
 }
 
 # commit_path <path> — create or append to <path> on the feature branch and commit.

@@ -17,7 +17,7 @@ setup() {
 }
 
 teardown() {
-    [ -n "${STUBDIR:-}" ] && rm -rf "$STUBDIR"
+    [ -z "${STUBDIR:-}" ] || rm -rf "$STUBDIR"
 }
 
 # Write a fake `gh` to $STUBDIR that echoes the given JSON for any `gh pr view`.
