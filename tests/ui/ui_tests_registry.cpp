@@ -21,7 +21,6 @@ extern "C" void SmatchetRegisterMcpLuaFreshStateRaceTests(ImGuiTestEngine* engin
 extern "C" void SmatchetRegisterLuaScriptRunLimitsTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterLuaApproveClickTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterAutomationReloadHooksRaceTests(ImGuiTestEngine* engine);
-extern "C" void SmatchetRegisterLuaApproveLoadedVersionTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterScenarioLuaProviderBindTests(ImGuiTestEngine* engine);
 #endif
 #if defined(SMATCHET_WITH_MCP)
@@ -131,7 +130,6 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)
     SmatchetRegisterMcpLuaFreshStateRaceTests(engine);
     SmatchetRegisterAutomationReloadHooksRaceTests(engine);
-    SmatchetRegisterLuaApproveLoadedVersionTests(engine);
     SmatchetRegisterScenarioLuaProviderBindTests(engine);
 #endif
 #if defined(SMATCHET_WITH_MCP)

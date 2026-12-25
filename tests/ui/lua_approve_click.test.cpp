@@ -1,6 +1,6 @@
-// lua_approve_click.test.cpp — what "Approve and run" in the Scripting window does today, in each state the editor can
-// be in when it is clicked (#2901). The approval rules behind it are bucket A (LuaScriptLibraryService.test.cpp); only
-// the real window decides whether the click is sent.
+// lua_approve_click.test.cpp — what "Approve and run" in the Scripting window does in each state the editor can be in
+// when it is clicked: it runs only the version the editor shows (#2901). The approval rules behind it are bucket A
+// (LuaScriptLibraryService.test.cpp); only the real window decides whether the click is sent, and with which version.
 
 #if defined(SMATCHET_BUILD_UI_TESTS) && defined(SMATCHET_WITH_LUA_AUTOMATION)
 
@@ -33,8 +33,10 @@ constexpr const char* kScriptOtherCase = "SMATCHET_UI_TEST_APPROVE_CLICK.lua"; /
 // show.
 constexpr const char* kVersionA = "ui.register_ticket_action('approve_click_A', 'none')\n";
 constexpr const char* kVersionB = "ui.register_ticket_action('approve_click_B', 'none')\n";
+constexpr const char* kVersionC = "ui.register_ticket_action('approve_click_C', 'none')\n";
 constexpr const char* kActionA = "approve_click_A";
 constexpr const char* kActionB = "approve_click_B";
+constexpr const char* kActionC = "approve_click_C";
 
 // Wall clock, not frames: a worker reads the file and writes the config while the run is not frame-limited.
 template <typename Pred> bool YieldUntil(ImGuiTestContext* ctx, Pred pred) {
@@ -123,15 +125,20 @@ class ApproveClickRig {
 
     /// Writes `bytes` and loads the setup script, so the approval check holds that version back.
     bool HoldBack(const std::string& bytes, const char* name = kScript) const {
-        if (!Write(bytes)) {
-            return false;
-        }
+        return Write(bytes) && HoldBackFile(name);
+    }
+    /// The same for the bytes the file holds now.
+    bool HoldBackFile(const char* name = kScript) const {
         app_.RunLuaSetupScript(name);
         return IsPending(name);
     }
     bool IsPending(const char* name = kScript) const {
         const std::vector<std::string> pending = app_.PendingLuaScriptApprovals();
         return std::find(pending.begin(), pending.end(), name) != pending.end();
+    }
+    bool IsApproved() const {
+        const std::vector<std::string> approved = app_.ListApprovedLuaScriptPaths();
+        return std::find(approved.begin(), approved.end(), path_) != approved.end();
     }
     bool Ran(const char* action) const {
         const std::vector<std::string> names = app_.GetLuaTicketActionNames();
@@ -163,6 +170,15 @@ class ApproveClickRig {
         IM_CHECK(EditorShows(text));
     }
     void ClickApprove() const { ctx_->ItemClick("**/Approve and run"); }
+    /// Clicks, and waits for the approve worker to refuse: the row comes back, and nothing ran. A click the window
+    /// blocks itself leaves a message in gridEditError; the worker reports in the window's own error panel.
+    bool ClickIsRefusedByWorker() const {
+        g_ui.gridEditError.clear();
+        ClickApprove();
+        ctx_->Yield(2); // the click was handled
+        return YieldUntil(ctx_, [&] { return IsPending(); }) && g_ui.gridEditError.empty() && !Ran(kActionA) &&
+               !Ran(kActionB);
+    }
 
     /// The editor belongs to the plugin, so read it as a user would: focus it, select all, copy.
     std::string EditorText() const {
@@ -225,7 +241,8 @@ class ApproveClickRig {
         std::string summary;
         // An empty callback unregisters the action.
         IM_CHECK_NO_RET(app_.ExecuteLuaConsoleSnippet("ui.register_ticket_action('approve_click_A', '') "
-                                                      "ui.register_ticket_action('approve_click_B', '')",
+                                                      "ui.register_ticket_action('approve_click_B', '') "
+                                                      "ui.register_ticket_action('approve_click_C', '')",
                                                       err, summary));
     }
 
@@ -276,9 +293,7 @@ void FileChangedAfterLoad(ImGuiTestContext* ctx) {
     IM_CHECK(rig.EditorShows(kActionA));
     IM_CHECK(rig.HoldBack(kVersionB));
 
-    rig.ClickApprove();
-    IM_CHECK(rig.WaitRan(kActionB)); // the held-back version decides, not the one on screen
-    IM_CHECK(!rig.Ran(kActionA));
+    IM_CHECK(rig.ClickIsRefusedByWorker()); // the held-back version is not the one on screen
 }
 
 // The script is picked, but its file could not be loaded: the editor is blank.
@@ -295,7 +310,9 @@ void ReadFailed(ImGuiTestContext* ctx) {
     IM_CHECK(rig.Write(kVersionA));
 
     rig.ClickApprove();
-    IM_CHECK(rig.WaitRan(kActionA)); // a blank editor does not stop the click
+    ctx->Yield(2);
+    IM_CHECK(rig.IsPending()); // the click was not sent
+    IM_CHECK(g_ui.gridEditError.find("could not be read") != std::string::npos);
 }
 
 // The script is picked and its read has not landed: the editor is blank.
@@ -319,9 +336,8 @@ void StillLoading(ImGuiTestContext* ctx) {
     ctx->MouseUp();
     ImGui::ActivateItemByID(approve);
     ctx->Yield();
-    IM_CHECK(!rig.IsPending()); // that frame sent the click
-    IM_CHECK(g_ui.gridEditError.empty());
-    IM_CHECK(rig.WaitRan(kActionA));
+    IM_CHECK(rig.IsPending()); // that frame did not send the click
+    IM_CHECK(g_ui.gridEditError.find("is still loading") != std::string::npos);
 }
 
 void UnsavedEdits(ImGuiTestContext* ctx) {
@@ -357,9 +373,7 @@ void NoLongerPicked(ImGuiTestContext* ctx) {
     IM_CHECK(rig.HoldBack(kVersionB));
     IM_CHECK(rig.EditorShows(kActionA));
 
-    rig.ClickApprove();
-    IM_CHECK(rig.WaitRan(kActionB)); // the held-back version decides, not the one on screen
-    IM_CHECK(!rig.Ran(kActionA));
+    IM_CHECK(rig.ClickIsRefusedByWorker()); // the held-back version is not the one on screen
     rig.PickAgain(kActionB);
 }
 
@@ -378,7 +392,9 @@ void UnsavedEditsNoLongerPicked(ImGuiTestContext* ctx) {
     IM_CHECK(rig.EditorShows("-- edited"));
 
     rig.ClickApprove();
-    IM_CHECK(rig.WaitRan(kActionA)); // the edits block only the picked script
+    ctx->Yield(2);
+    IM_CHECK(rig.IsPending()); // the click was not sent: the edits are still on screen
+    IM_CHECK(g_ui.gridEditError.find("has unsaved edits") != std::string::npos);
 
     // Put the loaded text back, so picking a script does not ask about unsaved edits.
     IM_CHECK(rig.EditorShows("-- edited"));
@@ -400,7 +416,9 @@ void UnsavedEditsOtherCase(ImGuiTestContext* ctx) {
     IM_CHECK(rig.EditorShows("-- edited"));
 
     rig.ClickApprove();
-    IM_CHECK(rig.WaitRan(kActionA)); // names compare with case, so the edits do not block the click
+    ctx->Yield(2);
+    IM_CHECK(rig.IsPending(kScriptOtherCase)); // the click was not sent: names compare without case
+    IM_CHECK(g_ui.gridEditError.find("has unsaved edits") != std::string::npos);
 
     ctx->ItemClick("**/Reload from disk"); // drops the edits
     IM_CHECK(rig.EditorShows(kActionA));
@@ -418,16 +436,13 @@ void AfterSave(ImGuiTestContext* ctx) {
     rig.Paste(kVersionB);
     ctx->ItemClick("**/Save");
 
-    // The held-back version is still A: the first click is refused, and the next one approves the saved text.
-    rig.ClickApprove();
-    IM_CHECK(YieldUntil(ctx, [&] { return rig.IsPending(); }));
-    IM_CHECK(!rig.Ran(kActionA) && !rig.Ran(kActionB));
-    ctx->Yield(2);
+    // The held-back version is still A, but the editor shows the text it saved: one click approves that.
     rig.ClickApprove();
     IM_CHECK(rig.WaitRan(kActionB));
+    IM_CHECK(!rig.Ran(kActionA));
 }
 
-// The editor keeps no '\r', so a line that ends in one runs into the next.
+// Lua ends a line at a lone '\r', so the editor shows a line break there.
 void CarriageReturns(ImGuiTestContext* ctx) {
     IM_CHECK(CanRun());
     const ApproveClickRig rig(ctx);
@@ -435,7 +450,42 @@ void CarriageReturns(ImGuiTestContext* ctx) {
     IM_CHECK(rig.Write("-- one\r-- two\r\n-- three\n"));
     rig.WaitForRescan();
     rig.Pick(kScript);
-    IM_CHECK(rig.EditorShows("-- one-- two\n-- three"));
+    IM_CHECK(rig.EditorShows("-- one\n-- two\n-- three"));
+}
+
+// The whole flow: refused until Reload shows the new version, then approved; the user's own Save needs no Reload.
+void OnlyTheVersionTheEditorShows(ImGuiTestContext* ctx) {
+    IM_CHECK(CanRun());
+    const ApproveClickRig rig(ctx);
+    IM_CHECK(rig.Ready());
+    // Raw bytes the editor does not keep: the fingerprint must come from the file, not from the text on screen.
+    IM_CHECK(rig.HoldBack("-- note\rui.register_ticket_action('approve_click_A', 'none')\r\n"));
+    rig.WaitForRescan();
+    rig.Pick(kScript);
+    IM_CHECK(rig.EditorShows("-- note\nui.register_ticket_action('approve_click_A'"));
+
+    // Another program writes B and the hooks reload: B is the version held back, the editor still shows A.
+    IM_CHECK(rig.HoldBack("ui.register_ticket_action('approve_click_B', 'none')\r\n"));
+    for (int click = 0; click < 2; ++click) {
+        IM_CHECK(rig.ClickIsRefusedByWorker());
+        IM_CHECK(!rig.IsApproved());
+        ctx->Yield(2); // the row is back on screen
+    }
+
+    ctx->ItemClick("**/Reload from disk");
+    IM_CHECK(rig.EditorShows(kActionB));
+    rig.ClickApprove();
+    IM_CHECK(rig.WaitRan(kActionB));
+    IM_CHECK(rig.IsApproved());
+    IM_CHECK(!rig.IsPending());
+
+    IM_CHECK(rig.EditorShows(kActionB));
+    rig.Paste(kVersionC);
+    ctx->ItemClick("**/Save");
+    IM_CHECK(rig.HoldBackFile());
+    ctx->Yield(2);
+    rig.ClickApprove();
+    IM_CHECK(rig.WaitRan(kActionC));
 }
 
 void RegisterCase(ImGuiTestEngine* engine, const char* name, ImGuiTestTestFunc func) {
@@ -459,6 +509,7 @@ extern "C" void SmatchetRegisterLuaApproveClickTests(ImGuiTestEngine* engine) {
     RegisterCase(engine, "ApproveClick_UnsavedEditsNoLongerPicked", UnsavedEditsNoLongerPicked);
     RegisterCase(engine, "ApproveClick_AfterSave", AfterSave);
     RegisterCase(engine, "EditorText_CarriageReturns", CarriageReturns);
+    RegisterCase(engine, "ApproveAndRun_OnlyTheVersionTheEditorShows", OnlyTheVersionTheEditorShows);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS && SMATCHET_WITH_LUA_AUTOMATION

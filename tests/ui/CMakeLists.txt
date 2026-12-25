@@ -31,7 +31,6 @@ set(_SMATCHET_UI_TEST_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/mcp_resources.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/mcp_prefs_commit_gate.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/automation_reload_hooks_race.test.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/lua_approve_loaded_version.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/lua_approve_click.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/scenario_lua_provider_bind.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ai_assistant_panel_dock_swap.test.cpp"
