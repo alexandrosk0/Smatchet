@@ -99,6 +99,17 @@ assert_guarded() {
     [ "$status" -ne 0 ]
 }
 
+@test "installer-smoke reg query with a /switch is guarded" {
+    # `reg query <key> /v UninstallString`: unguarded, MSYS rewrites /v into a path, reg exits 1
+    # and (under pipefail) the script dies the first time an installed copy is found: which is
+    # exactly when the previous release was installed first to compare file lists.
+    run grep -E 'reg[[:space:]]+query[^|]*[[:space:]]/[a-z]' scripts/publish/test-installer-smoke.sh
+    [ "$status" -eq 0 ]
+    run bash -c "grep -nE 'reg[[:space:]]+query[^|]*[[:space:]]/[a-z]' scripts/publish/test-installer-smoke.sh \
+        | grep -vE 'MSYS_NO_PATHCONV=1[[:space:]]+reg[[:space:]]+query'"
+    [ "$status" -ne 0 ]
+}
+
 @test "every cmd.exe invocation in tracked shell scripts is guarded" {
     # Matches an actual invocation (`cmd.exe` followed by a `/switch`), not a
     # mention inside a comment or a PowerShell string.

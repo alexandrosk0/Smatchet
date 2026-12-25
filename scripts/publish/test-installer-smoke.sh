@@ -132,7 +132,8 @@ uninstall_key_present() {
 invoke_silent_uninstall_if_present() {
     local uninstall_string
     uninstall_key_present || return 0
-    uninstall_string="$(reg query "$UNINSTALL_KEY" /v UninstallString 2>/dev/null \
+    # MSYS_NO_PATHCONV: Git Bash would rewrite /v into a path and reg would fail.
+    uninstall_string="$(MSYS_NO_PATHCONV=1 reg query "$UNINSTALL_KEY" /v UninstallString 2>/dev/null \
         | sed -n 's/.*UninstallString[[:space:]]*REG_[A-Z_]*[[:space:]]*//p' | head -1)"
     uninstall_string="${uninstall_string%$'\r'}"
     uninstall_string="${uninstall_string%\"}"
