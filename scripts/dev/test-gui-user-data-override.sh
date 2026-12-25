@@ -21,6 +21,7 @@
 #   2 — cannot run: binary or xvfb-run missing, or the build is in portable mode
 #
 # Env: SMATCHET_EXE, SMATCHET_TEST_PORT, GUI_LAUNCH_TIMEOUT (seconds per launch, default 90),
+# GUI_LAUNCH_RENDERER (gl or dx12, default gl; the release check sets dx12, the shipped default),
 #      GUI_LAUNCH_SECONDS (how long the window draws, default 3).
 
 set -euo pipefail
@@ -42,6 +43,15 @@ if [ ! -f "$EXE" ]; then
     echo "Passed: 0  Failed: 0"
     exit 2
 fi
+RENDERER="${GUI_LAUNCH_RENDERER:-gl}"
+case "$RENDERER" in
+    gl | dx12) ;;
+    *)
+        echo "FAIL: GUI_LAUNCH_RENDERER must be gl or dx12, got '$RENDERER'." >&2
+        echo "Passed: 0  Failed: 0"
+        exit 2
+        ;;
+esac
 ui_test_require_fresh_exe "$EXE" || exit 2
 EXE="$(cd "$(dirname "$EXE")" && pwd)/$(basename "$EXE")" # each launch changes the working directory
 # On Linux the app finds its own directory through /proc/self/exe, which follows symlinks.
@@ -90,7 +100,7 @@ launch() {
 
     echo "[gui-user-data] ($label) launching the window..."
     pushd "$root/cwd" >/dev/null
-    ui_test_capture "$LAUNCH_TIMEOUT" "${run_env[@]}" ${DISPLAY_WRAP[@]+"${DISPLAY_WRAP[@]}"} "$EXE" --renderer gl
+    ui_test_capture "$LAUNCH_TIMEOUT" "${run_env[@]}" ${DISPLAY_WRAP[@]+"${DISPLAY_WRAP[@]}"} "$EXE" --renderer "$RENDERER"
     popd >/dev/null
     # The line only the window's own frame loop prints: without it nothing below means anything.
     if [ "$UI_TEST_RC" -ne 0 ] || ! grep -q '\[fps-measure\] frames=' <<<"$UI_TEST_OUTPUT"; then

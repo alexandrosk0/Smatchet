@@ -11,6 +11,7 @@ and records every POST. Driven by environment variables:
   FAKE_GH_FAIL_ON  substring of a path: that call exits 1.
   FAKE_GH_FAIL_FIRST  number of calls that fail before calls start to succeed.
   FAKE_GH_GARBAGE_ON  substring of a path: that call prints text that is not JSON.
+  FAKE_GH_POST_ERRORS  set: every POST is logged (accepted) and then exits 1.
 """
 import json
 import os
@@ -34,6 +35,10 @@ def main(argv):
     if "-X" in args:
         with open(os.path.join(state, "posts.log"), "a") as log:
             log.write(" ".join(args) + "\n")
+        if os.environ.get("FAKE_GH_POST_ERRORS"):
+            # The request was accepted (it is in the log) and the answer was lost.
+            sys.stderr.write("fake-gh: HTTP 502\n")
+            return 1
         return 0
     fail_on = os.environ.get("FAKE_GH_FAIL_ON")
     if fail_on and fail_on in path:

@@ -214,7 +214,13 @@ if [ -n "${PREVIOUS_INSTALLER_PATH//[[:space:]]/}" ]; then
         || die "Could not list the previous release's installed files."
     [ -s "$PREVIOUS_LIST" ] || die "The previous release ($PREVIOUS_TAG) installed no files into $INSTALL_DIR."
     invoke_silent_uninstall_if_present
-    rm -rf "$INSTALL_DIR"
+    # Inno's uninstaller hands over to a temporary copy that is still deleting files when the
+    # registry key is already gone: give it a moment before insisting.
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        rm -rf "$INSTALL_DIR" 2>/dev/null && break
+        sleep 1
+    done
+    [ ! -e "$INSTALL_DIR" ] || die "Could not clear $INSTALL_DIR after uninstalling $PREVIOUS_TAG (a file is still in use)."
 fi
 
 INSTALLER_SIGNATURE="null"

@@ -344,11 +344,13 @@ def _judge_other_checks(snapshot):
 # --------------------------------------------------------------------------- GitHub
 
 
-def gh_api(args):
+def gh_api(args, attempts=None):
     """One `gh api` call, retried a few times. A failure that persists is a GateError:
-    the gate never guesses, but one bad gateway in a wait of hours must not end it."""
+    the gate never guesses, but one bad gateway in a wait of hours must not end it.
+    `attempts=1` is for a request that must not be repeated (a POST)."""
     command = [os.environ.get("RELEASE_GATE_GH", "gh"), "api"] + list(args)
-    attempts = max(1, int(os.environ.get("RELEASE_GATE_API_ATTEMPTS", "4")))
+    if attempts is None:
+        attempts = max(1, int(os.environ.get("RELEASE_GATE_API_ATTEMPTS", "4")))
     pause = float(os.environ.get("RELEASE_GATE_API_RETRY_SECONDS", "15"))
     failure = ""
     for attempt in range(1, attempts + 1):
@@ -425,17 +427,28 @@ def collect(manifest, repo, sha):
 
 
 def start_lane(repo, ref, manifest, blocker):
-    """Start a lane that never ran. Returns a line for the log."""
+    """Start a lane that never ran. Returns a line for the log.
+
+    The request is sent once. An error answer does not prove the lane was not started (a
+    gateway error can follow an accepted request), and sending it again could start a second
+    full run. So an error is logged and the caller waits as for a started lane: if no run
+    shows up within the grace period, the gate refuses and names the lane."""
     workflow = blocker["workflow"]
     if blocker["action"] == "rerun":
-        gh_api(["-X", "POST", "repos/%s/actions/runs/%d/rerun" % (repo, blocker["run_id"])])
-        return "re-ran cancelled run %d of %s" % (blocker["run_id"], workflow)
-    inputs = manifest["workflows"]["required"][workflow]["dispatch"].get("inputs", {})
-    args = ["-X", "POST", "-f", "ref=%s" % ref]
-    for key in sorted(inputs):
-        args += ["-f", "inputs[%s]=%s" % (key, inputs[key])]
-    gh_api(args + ["repos/%s/actions/workflows/%s/dispatches" % (repo, workflow)])
-    return "dispatched %s against %s" % (workflow, ref)
+        args = ["-X", "POST", "repos/%s/actions/runs/%d/rerun" % (repo, blocker["run_id"])]
+        done = "re-ran cancelled run %d of %s" % (blocker["run_id"], workflow)
+    else:
+        inputs = manifest["workflows"]["required"][workflow]["dispatch"].get("inputs", {})
+        args = ["-X", "POST", "-f", "ref=%s" % ref]
+        for key in sorted(inputs):
+            args += ["-f", "inputs[%s]=%s" % (key, inputs[key])]
+        args.append("repos/%s/actions/workflows/%s/dispatches" % (repo, workflow))
+        done = "dispatched %s against %s" % (workflow, ref)
+    try:
+        gh_api(args, attempts=1)
+    except GateError as error:
+        return "could not confirm that %s was started (%s); waiting to see whether a run appears" % (workflow, error)
+    return done
 
 
 # --------------------------------------------------------------------------- report

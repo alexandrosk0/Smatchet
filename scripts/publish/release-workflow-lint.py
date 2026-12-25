@@ -1,0 +1,354 @@
+#!/usr/bin/env python3
+"""release-workflow-lint.py -- keep the release gates wired the way they were reviewed.
+
+release.yml cannot run in pull-request CI, so its shape is checked as text instead. This reads
+.github/workflows/*.yml and scripts/publish/release-gate.json under --root and fails on anything
+that would let a release become public without its gates, or let a lane the gate relies on stop
+telling the truth:
+
+  release.yml
+    * the release is made public in the `publish` job only, and that job needs every gate job
+      and has no status function (`always()`, `failure()`, ...) in its `if`;
+    * the gate jobs always run: no `if` (a step may have `if: always()`, nothing else), no
+      `continue-on-error`, on the job or on a step;
+    * the lines that do the gating are there word for word (PINNED_LINES): the gate call and
+      its mode selection, the two R2 script calls, `ctest`, `--draft` on every published build,
+      the tag and tested-files checks before the release is made public;
+    * every later job needs `prove-commit` and checks out the commit id it resolved;
+    * every action is pinned by a full commit id, no expression is written into a `run:` script
+      (values reach a script through `env:`), and no job has more than read access by default.
+
+  CMakePresets.json
+    * `ninja-publish-test-msvc` exists as a configure, build and test preset, is Release + LTO,
+      has the test code on, and does not turn on an option the build refuses in Release/LTO.
+
+  the lanes the gate reads (release-gate.json)
+    * every workflow file is classified exactly once, every classified file exists;
+    * every trigger of a required or checked workflow is a known event;
+    * every job of a required workflow is listed as required or optional, and every listed job
+      exists;
+    * a required workflow can be dispatched, has no job-level `continue-on-error`, and never
+      checks out a fixed ref (it must test the commit it was started for);
+    * no required or checked workflow cancels a run that was not started by a pull request.
+
+Usage: release-workflow-lint.py [--root <repo root>]
+Exit:  0 clean · 1 findings (one per line) · 2 cannot read an input
+"""
+
+import argparse
+import json
+import os
+import re
+import sys
+
+try:
+    import yaml
+except ImportError:  # pragma: no cover - reported, not worked around
+    sys.stderr.write("release-workflow-lint: PyYAML is required (pip install pyyaml)\n")
+    sys.exit(2)
+
+GATE_JOBS = ("prove-commit", "release", "verify-shipped", "verify-release-tests")
+ALWAYS_RUN_JOBS = ("prove-commit", "verify-shipped", "verify-release-tests")
+PROVEN_SHA = "${{ needs.prove-commit.outputs.sha }}"
+PR_ONLY_CANCEL = "${{ github.event_name == 'pull_request' }}"
+STATUS_FUNCTIONS = re.compile(r"\b(always|failure|cancelled|success)\s*\(")
+PINNED_ACTION = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
+UNDRAFT = re.compile(r"--draft=false|\"draft\"\s*:\s*false|-[fF]\s+draft=false")
+# job -> lines that must be in one of its `run:` scripts, whole (indentation aside) and in this
+# order. An edit that neuters one of them (`|| true`, `if true`, another mode) no longer matches.
+PINNED_LINES = {
+    "prove-commit": [
+        "set -euo pipefail",
+        'if [ "$PARAM_ALLOW_UNPROVEN" = "true" ]; then',
+        "gate_args+=(--mode override)",
+        'elif [ "$PARAM_PUBLISH" = "true" ]; then',
+        "gate_args+=(--mode enforce --dispatch --wait-minutes 340)",
+        "else",
+        "gate_args+=(--mode report)",
+        "fi",
+        'python3 scripts/publish/release-gate.py "${gate_args[@]}"',
+    ],
+    "release": [
+        'if [ "${PARAM_PUBLISH:-}" = "true" ]; then',
+        "release_args+=(--publish)",
+        "release_args+=(--draft)",
+        'bash scripts/publish/release-github.sh "${release_args[@]}"',
+    ],
+    "verify-shipped": [
+        "set -euo pipefail",
+        'if [ "$PARAM_SIGN" = "true" ]; then verify_args+=(--require-valid-signatures); fi',
+        'if [ "$PARAM_PUBLISH" = "true" ]; then verify_args+=(--expect-latest); fi',
+        'bash scripts/publish/verify-shipped-binaries.sh "${verify_args[@]}"',
+    ],
+    "verify-release-tests": [
+        "cmake --preset ninja-publish-test-msvc",
+        "cmake --build --preset ninja-publish-test-msvc",
+        "ctest --preset ninja-publish-test-msvc --no-tests=error",
+        "bash scripts/publish/run-release-ui-suite.sh --exe build/ninja-publish-test-msvc/Smatchet.exe",
+    ],
+    "publish": [
+        "set -euo pipefail",
+        'if [ "$tag_commit" != "$PARAM_SHA" ]; then',
+        "exit 1",
+        "fi",
+        "python3 scripts/publish/release-gate.py assets-match \\",
+        '--sums tested-assets/SHA256SUMS.txt --assets "$RUNNER_TEMP/assets.json"',
+        'gh release edit "$PARAM_TAG" --repo "$GITHUB_REPOSITORY" --prerelease="$prerelease" --draft=false',
+    ],
+}
+TEST_PRESET = "ninja-publish-test-msvc"
+TEST_PRESET_ON = ("SMATCHET_ENABLE_LTO", "SMATCHET_BUILD_TESTS", "SMATCHET_BUILD_LUA_TESTS", "SMATCHET_BUILD_UI_TESTS")
+# Source/Core/CMakeLists.txt stops the configure when one of these is ON in a Release or LTO build.
+REFUSED_IN_RELEASE = ("SMATCHET_ENABLE_TEXTURE_FAULT_INJECTION",)
+WRITE_SCOPES_ALLOWED = {
+    "prove-commit": {"actions"},
+    "release": {"contents", "id-token", "attestations"},
+    "publish": {"contents"},
+}
+
+
+def load_yaml(path):
+    with open(path, "r", encoding="utf-8") as handle:
+        return yaml.safe_load(handle)
+
+
+def triggers(workflow):
+    # PyYAML reads the bare key `on` as the boolean True.
+    raw = workflow.get("on", workflow.get(True))
+    if isinstance(raw, str):
+        return [raw]
+    if isinstance(raw, list):
+        return list(raw)
+    if isinstance(raw, dict):
+        return list(raw.keys())
+    return []
+
+
+def needs_of(job):
+    needs = job.get("needs", [])
+    return [needs] if isinstance(needs, str) else list(needs or [])
+
+
+def steps_of(job):
+    return [step for step in (job.get("steps") or []) if isinstance(step, dict)]
+
+
+def lint_release(workflow, problems):
+    jobs = workflow.get("jobs") or {}
+    for name in GATE_JOBS + ("publish",):
+        if name not in jobs:
+            problems.append("release.yml: job `%s` is missing" % name)
+    if any(name not in jobs for name in GATE_JOBS + ("publish",)):
+        return
+
+    tag_patterns = ((workflow.get("on", workflow.get(True)) or {}).get("push") or {}).get("tags") or []
+    if not tag_patterns:
+        problems.append("release.yml: no `on.push.tags` trigger, so a tag push would not be gated at all")
+
+    default_permissions = workflow.get("permissions")
+    if default_permissions != {"contents": "read"}:
+        problems.append("release.yml: the workflow-level permissions must be exactly `contents: read`")
+
+    for job_name, job in jobs.items():
+        for step in steps_of(job):
+            run = step.get("run")
+            label = "release.yml: job `%s`, step `%s`" % (job_name, step.get("name", step.get("uses", "?")))
+            if isinstance(run, str):
+                if "${{" in run:
+                    problems.append(label + ": an expression is written into the script; pass it through `env:`")
+                if UNDRAFT.search(run) and job_name != "publish":
+                    problems.append(label + ": makes the release public outside the `publish` job")
+            uses = step.get("uses")
+            if isinstance(uses, str) and not uses.startswith("./") and not PINNED_ACTION.match(uses):
+                problems.append(label + ": action `%s` is not pinned by a full commit id" % uses)
+        allowed = WRITE_SCOPES_ALLOWED.get(job_name, set())
+        job_permissions = job.get("permissions")
+        if not isinstance(job_permissions, dict):
+            problems.append("release.yml: job `%s` must list its permissions one by one (found `%s`)"
+                            % (job_name, job_permissions))
+            job_permissions = {}
+        for scope, level in job_permissions.items():
+            if level == "write" and scope not in allowed:
+                problems.append("release.yml: job `%s` asks for `%s: write`, which it has no use for"
+                                % (job_name, scope))
+
+    publish = jobs["publish"]
+    if not any(UNDRAFT.search(step.get("run") or "") for step in steps_of(publish)):
+        problems.append("release.yml: job `publish` no longer makes the release public")
+    missing = [name for name in GATE_JOBS if name not in needs_of(publish)]
+    if missing:
+        problems.append("release.yml: job `publish` does not need %s, so it would run without waiting for it"
+                        % ", ".join("`%s`" % name for name in missing))
+    if STATUS_FUNCTIONS.search(str(publish.get("if", ""))):
+        problems.append("release.yml: job `publish` uses a status function in `if`; it would run after a failed gate")
+    if not any("assets-match" in (step.get("run") or "") for step in steps_of(publish)):
+        problems.append("release.yml: job `publish` no longer checks that the draft holds the tested files")
+
+    for name in ALWAYS_RUN_JOBS:
+        job = jobs[name]
+        if "if" in job:
+            problems.append("release.yml: gate job `%s` has an `if`; a skipped gate is not a passed gate" % name)
+        for step in steps_of(job):
+            if "if" in step and str(step["if"]).strip() not in ("always()", "${{ always() }}"):
+                problems.append("release.yml: job `%s`, step `%s` has an `if`; a skipped gate step is not a "
+                                "passed one (only `if: always()` is allowed here)" % (name, step.get("name", "?")))
+    for name, wanted in PINNED_LINES.items():
+        have = [line.strip() for step in steps_of(jobs[name]) for line in str(step.get("run") or "").splitlines()]
+        position = 0
+        for line in wanted:
+            try:
+                position = have.index(line, position) + 1
+            except ValueError:
+                problems.append("release.yml: job `%s` no longer has the line `%s` (whole, and in its place). "
+                                "It is part of a release gate: see PINNED_LINES in release-workflow-lint.py"
+                                % (name, line))
+                break
+    for name in GATE_JOBS:
+        job = jobs[name]
+        if job.get("continue-on-error"):
+            problems.append("release.yml: gate job `%s` has `continue-on-error`" % name)
+        for step in steps_of(job):
+            if step.get("continue-on-error"):
+                problems.append("release.yml: job `%s`, step `%s` has `continue-on-error`"
+                                % (name, step.get("name", "?")))
+        if name != "prove-commit" and "prove-commit" not in needs_of(job):
+            problems.append("release.yml: job `%s` does not need `prove-commit`" % name)
+    if needs_of(jobs["prove-commit"]):
+        problems.append("release.yml: job `prove-commit` must not wait for another job")
+    if "release" not in needs_of(jobs["verify-shipped"]):
+        problems.append("release.yml: job `verify-shipped` does not need `release` (it tests what that job built)")
+
+    for name in ("release", "verify-shipped", "verify-release-tests", "publish"):
+        checkouts = [step for step in steps_of(jobs[name]) if str(step.get("uses", "")).startswith("actions/checkout@")]
+        if not checkouts:
+            problems.append("release.yml: job `%s` has no checkout step" % name)
+        for step in checkouts:
+            if (step.get("with") or {}).get("ref") != PROVEN_SHA:
+                problems.append("release.yml: job `%s` does not check out the commit `prove-commit` resolved "
+                                "(`ref: %s`)" % (name, PROVEN_SHA))
+
+
+def lint_presets(presets, problems):
+    def find(kind):
+        return next((p for p in presets.get(kind) or [] if p.get("name") == TEST_PRESET), None)
+
+    configure = find("configurePresets")
+    for kind in ("configurePresets", "buildPresets", "testPresets"):
+        if find(kind) is None:
+            problems.append("CMakePresets.json: no `%s` entry under %s (release.yml builds and tests it)"
+                            % (TEST_PRESET, kind))
+    if configure is None:
+        return
+    cache = configure.get("cacheVariables") or {}
+    if cache.get("CMAKE_BUILD_TYPE") != "Release":
+        problems.append("CMakePresets.json: `%s` must be a Release build, like the build that ships" % TEST_PRESET)
+    for option in TEST_PRESET_ON:
+        if cache.get(option) != "ON":
+            problems.append("CMakePresets.json: `%s` must set %s=ON" % (TEST_PRESET, option))
+    for option in REFUSED_IN_RELEASE:
+        if cache.get(option) == "ON":
+            problems.append("CMakePresets.json: `%s` sets %s=ON, which the build refuses in Release/LTO; "
+                            "the preset could never configure" % (TEST_PRESET, option))
+
+
+def lint_lanes(workflows, manifest, problems):
+    classes = manifest.get("workflows") or {}
+    counted = set(manifest.get("counted_events") or [])
+    known_events = counted | set(manifest.get("ignored_events") or [])
+    seen = {}
+    for class_name in ("required", "checked", "ignored"):
+        for file_name in classes.get(class_name) or {}:
+            if file_name in seen:
+                problems.append("release-gate.json: %s is listed under both `%s` and `%s`"
+                                % (file_name, seen[file_name], class_name))
+            seen[file_name] = class_name
+    for file_name in sorted(set(workflows) - set(seen)):
+        problems.append("release-gate.json: workflow %s is not classified (required, checked or ignored). "
+                        "Add it with the others so the release gate knows what its verdict means" % file_name)
+    for file_name in sorted(set(seen) - set(workflows)):
+        problems.append("release-gate.json: %s is listed but .github/workflows/%s does not exist"
+                        % (file_name, file_name))
+
+    for file_name, class_name in sorted(seen.items()):
+        workflow = workflows.get(file_name)
+        if workflow is None or class_name == "ignored":
+            continue
+        events = triggers(workflow)
+        for event in events:
+            if event not in known_events:
+                problems.append("%s: trigger `%s` is neither a counted nor an ignored event in release-gate.json"
+                                % (file_name, event))
+        concurrency = workflow.get("concurrency")
+        if isinstance(concurrency, dict) and any(event in counted and event != "pull_request" for event in events):
+            cancel = concurrency.get("cancel-in-progress", False)
+            if cancel not in (False, PR_ONLY_CANCEL):
+                problems.append("%s: `cancel-in-progress: %s` can cancel a run on develop or a dispatched run; "
+                                "only `%s` (or false) is allowed" % (file_name, cancel, PR_ONLY_CANCEL))
+        if class_name != "required":
+            continue
+        entry = classes["required"][file_name] or {}
+        if "workflow_dispatch" not in events:
+            problems.append("%s: a required workflow needs a `workflow_dispatch` trigger (the gate dispatches it)"
+                            % file_name)
+        listed = set(entry.get("required_jobs") or []) | set(entry.get("optional_jobs") or [])
+        actual = set()
+        for job_id, job in (workflow.get("jobs") or {}).items():
+            job_name = job.get("name", job_id)
+            actual.add(job_name)
+            if job_name not in listed:
+                problems.append("%s: job `%s` is neither a required nor an optional job in release-gate.json"
+                                % (file_name, job_name))
+            if job.get("continue-on-error"):
+                problems.append("%s: job `%s` has `continue-on-error`; its failure would read as a pass"
+                                % (file_name, job_name))
+            for step in steps_of(job):
+                if not str(step.get("uses", "")).startswith("actions/checkout@"):
+                    continue
+                ref = (step.get("with") or {}).get("ref")
+                if ref is not None and "github." not in str(ref):
+                    problems.append("%s: job `%s` checks out the fixed ref `%s`; a dispatch against a tag "
+                                    "would test that ref instead of the tag" % (file_name, job_name, ref))
+        for job_name in sorted(listed - actual):
+            problems.append("release-gate.json: %s lists the job `%s`, which the workflow does not have"
+                            % (file_name, job_name))
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
+    parser.add_argument("--root", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+    options = parser.parse_args(argv)
+    workflow_dir = os.path.join(options.root, ".github", "workflows")
+    manifest_path = os.path.join(options.root, "scripts", "publish", "release-gate.json")
+    try:
+        workflows = {}
+        for file_name in sorted(os.listdir(workflow_dir)):
+            if file_name.endswith((".yml", ".yaml")):
+                workflows[file_name] = load_yaml(os.path.join(workflow_dir, file_name))
+        with open(manifest_path, "r", encoding="utf-8") as handle:
+            manifest = json.load(handle)
+        with open(os.path.join(options.root, "CMakePresets.json"), "r", encoding="utf-8") as handle:
+            presets = json.load(handle)
+    except (OSError, ValueError, yaml.YAMLError) as error:
+        sys.stderr.write("release-workflow-lint: cannot read the inputs: %s\n" % error)
+        return 2
+
+    problems = []
+    if "release.yml" not in workflows:
+        problems.append("release.yml: the file is missing")
+    else:
+        lint_release(workflows["release.yml"], problems)
+    lint_presets(presets, problems)
+    lint_lanes(workflows, manifest, problems)
+
+    if problems:
+        for problem in problems:
+            print(problem)
+        print("release-workflow-lint: %d finding(s). The release gates are described in "
+              "scripts/publish/SIGNING.md, 'What a release run checks'." % len(problems))
+        return 1
+    print("release-workflow-lint: OK (%d workflows)" % len(workflows))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -278,6 +278,27 @@
             }
         },
         {
+            "name": "ninja-publish-test-msvc",
+            "inherits": [
+                "_smatchet-msvc-base"
+            ],
+            "displayName": "Ninja Publish + Tests (MSVC, LTO)",
+            "description": "Release-gate sibling of ninja-publish-msvc: the same Release + LTO + fully-static-runtime code generation, with the doctest rigs and the ImGui Test Engine compiled in, so ctest and the UI suite run on optimised code before a release is made public (release.yml, job verify-release-tests). Never packaged or shipped. PCH stays ON because tests/ui has only ever been compiled with it; PCH changes build time, not generated code. The texture fault injector stays OFF: Source/Core/CMakeLists.txt refuses it in any Release or LTO build.",
+            "binaryDir": "${sourceDir}/build/ninja-publish-test-msvc",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_EXPORT_COMPILE_COMMANDS": "OFF",
+                "SMATCHET_USE_PCH": "ON",
+                "SMATCHET_ENABLE_LTO": "ON",
+                "SMATCHET_WINDOWS_FULLY_STATIC_RUNTIME": "ON",
+                "SMATCHET_BUILD_TESTS": "ON",
+                "SMATCHET_BUILD_LUA_TESTS": "ON",
+                "SMATCHET_BUILD_UI_TESTS": "ON",
+                "SMATCHET_DEBUG_VISIBLE_CUE_HARNESS": "ON",
+                "SMATCHET_AGENT_DEBUG": "ON"
+            }
+        },
+        {
             "name": "ninja-publish-light-msvc",
             "inherits": [
                 "_smatchet-msvc-base",
@@ -571,6 +592,16 @@
             ]
         },
         {
+            "name": "ninja-publish-test-msvc",
+            "configurePreset": "ninja-publish-test-msvc",
+            "inheritConfigureEnvironment": true,
+            "targets": [
+                "SmatchetStandalone",
+                "SmatchetTests",
+                "SmatchetLuaTests"
+            ]
+        },
+        {
             "name": "ninja-publish-light-msvc",
             "configurePreset": "ninja-publish-light-msvc",
             "inheritConfigureEnvironment": true,
@@ -685,6 +716,14 @@
         {
             "name": "ninja-publish-msvc",
             "configurePreset": "ninja-publish-msvc",
+            "inheritConfigureEnvironment": true,
+            "output": {
+                "outputOnFailure": true
+            }
+        },
+        {
+            "name": "ninja-publish-test-msvc",
+            "configurePreset": "ninja-publish-test-msvc",
             "inheritConfigureEnvironment": true,
             "output": {
                 "outputOnFailure": true

@@ -62,7 +62,7 @@ Every published release from this repository carries:
 - **A software bill of materials** (`Smatchet-<tag>-sbom.cdx.json`, CycloneDX) listing the pinned third-party components.
 - **Build provenance**: a Sigstore-signed attestation, recorded in a public transparency log, that the exact bytes were built by this repository's release workflow from a commit on the `develop` branch. It is independent of the code-signing certificate.
 
-[Verifying a release](docs/security/VERIFYING_RELEASES.md) gives the commands. Releases are built without restored caches, from a tag that must be on `develop`, and the release job runs in a GitHub deployment environment (`release`) where the maintainer approves each run.
+[Verifying a release](docs/security/VERIFYING_RELEASES.md) gives the commands. Releases are built without restored caches, from a tag that must be on `develop`, and the release job runs in a GitHub deployment environment (`release`) where the maintainer approves each run. A release is published only after every CI lane passed on the tagged commit and the packages attached to it passed their own tests; until then it is a draft that neither users nor the updater can see ([what a release run checks](scripts/publish/SIGNING.md#what-a-release-run-checks)).
 
 The built-in updater only downloads from this repository's GitHub releases over HTTPS and refuses an installer that is unsigned, revoked, or signed by a different publisher than the running application.
 

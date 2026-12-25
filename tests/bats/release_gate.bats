@@ -306,6 +306,28 @@ _posts() { cat "$W/state/posts.log" 2>/dev/null || true; }
     _posts | grep -q 'repos/o/r/actions/workflows/sanitizer-nightly.yml/dispatches'
 }
 
+@test "run: a dispatch whose answer was an error is not sent again, and the lane is waited for" {
+    # GitHub can accept a request and still answer 502. Sending it again would start a second
+    # full run; the gate sends each request once and looks for the run instead.
+    jq '(.jobs[][] | select(.name == "Sanitizer (ASAN via MSVC)") | .conclusion) = "skipped"' "$FIX/develop-6d471bd.json" > "$W/p1.json"
+    jq --arg id "$(_ci_run_id)" --arg sha "$SHA" '.runs += [{id: 999999999999, path: ".github/workflows/build-and-test.yml",
+        event: "workflow_dispatch", status: "completed", conclusion: "success", run_attempt: 1, head_sha: $sha}]
+        | .jobs["999999999999"] = .jobs[$id]' "$W/green.json" > "$W/p2.json"
+    export FAKE_GH_PHASES="$W/p1.json $W/p2.json"
+    FAKE_GH_POST_ERRORS=1 _gate_run --dispatch --wait-minutes 5
+    [ "$status" -eq 0 ] || { echo "$output"; _posts; false; }
+    [ "$(_posts | wc -l)" -eq 9 ] || { _posts; false; }
+    [[ "$output" == *"could not confirm that build-and-test.yml was started"* ]]
+}
+
+@test "run: a dispatch that failed and started nothing is refused after the grace period" {
+    jq '(.jobs[][] | select(.name == "Sanitizer (ASAN via MSVC)") | .conclusion) = "skipped"' "$FIX/develop-6d471bd.json" > "$W/p1.json"
+    export FAKE_GH_PHASES="$W/p1.json"
+    FAKE_GH_POST_ERRORS=1 RELEASE_GATE_START_GRACE_SECONDS=0 _gate_run --dispatch --wait-minutes 5
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [ "$(_posts | wc -l)" -eq 9 ] || { _posts; false; }
+}
+
 @test "run: without --dispatch nothing is started and the commit is refused" {
     export FAKE_GH_PHASES="$FIX/develop-6d471bd.json"
     _gate_run --wait-minutes 5

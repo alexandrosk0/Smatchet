@@ -60,11 +60,14 @@ Changed:
 
 8. `.github/workflows/release.yml` — `prove-commit`, `verify-shipped`, `verify-release-tests`, `publish` jobs; parameters become job outputs; the un-draft leaves the build job.
 9. `.github/workflows/build-and-test.yml` — concurrency; `full_run`; the x64 installer lane runs `verify-shipped-binaries.sh` on its unsigned build.
-10. `.github/workflows/{agentic-selftests,dep-cve-sbom,doc-validation,dup-scan,lua-mirror-smoke,mobile-emulator-smoke,mobile-security,pillar2-scan,scorecard,shell-lint}.yml` — concurrency only.
-11. `scripts/ci/detect-changes.sh` or the inline detect step — honour `full_run` (whichever holds the forcing logic).
+10. Every other `required` or `checked` workflow that cancelled in-flight runs (`agent-layer-integration`, `agentic-selftests`, `codeql`, `coverage`, `coverage-gate`, `dep-cve-sbom`, `doc-validation`, `dup-scan`, `fuzz-smoke`, `lua-mirror-smoke`, `mobile-emulator-smoke`, `mobile-security`, `perf-pr-fast`, `pillar2-scan`, `scorecard`, `shell-lint`, `tsan-linux-nightly`) — concurrency only: cancel a superseded pull-request run, nothing else.
+11. The inline detect step of `build-and-test.yml` — honours `full_run` in the existing event-forcing branch (the value arrives through `env:`); `scripts/ci/detect-changes.sh` is unchanged.
+11a. Nightly lanes the gate dispatches, so that a green check means the tagged commit passed: `monkey-nightly.yml` and `fresh-clone-configure-nightly.yml` no longer check out a fixed `ref: develop` (a dispatch against a tag tested develop's tip), get a per-ref concurrency group and file issues for develop only; `fuzz-smoke.yml` masks a crash only on pull requests (a dispatch used to be masked too) and gives a dispatch the nightly budget; `ui-monkey-nightly.yml` and `perf-full.yml` gain a last step that fails the run on a finding, a regression or a scenario that did not run (both used to stay green and file an issue), and `perf-full.yml` files issues and pushes baseline branches for develop only.
+11b. `scripts/dev/test-gui-user-data-override.sh` (`GUI_LAUNCH_RENDERER`, default `gl`) and `scripts/dev/test-first-run-fresh-profile.sh` (`FIRST_RUN_PACKAGE_DIR`: test an unpacked package as it is) — so the release check runs them against the shipped package on DX12.
+11c. `scripts/publish/release-workflow-lint.py` — the checks behind `release_workflow_shape.bats`.
 12. `scripts/publish/test-release-smoke.sh`, `scripts/publish/test-installer-smoke.sh` — file-list comparison, skip flags for packages the workflow does not build, light-build launch, required signatures.
 13. `CMakePresets.json` — `ninja-publish-test-msvc`.
-14. `scripts/publish/SIGNING.md`, `scripts/publish/INSTALLER_SMOKE_TEST.md`, `docs/security/VERIFYING_RELEASES.md` — the release path as it now is.
+14. `scripts/publish/SIGNING.md`, `scripts/publish/INSTALLER_SMOKE_TEST.md`, `docs/security/VERIFYING_RELEASES.md`, `SECURITY.md` § Release integrity — the release path as it now is.
 
 ## Existing utilities reused
 
@@ -97,8 +100,11 @@ N/A — the diff is CI configuration, scripts, one build preset and docs. No fil
 - **The UI suite or a probe fails on Release/LTO or DX12 the first time it runs there.** That is what the gate is for, but it would block the next release. Mitigation: the x64 installer lane runs the same shipped-binary script after every merge, and one dry run of `release.yml` (`publish=false`, `sign=false`) on this branch exercises both R2 jobs before the PR is called done.
 - **The UI suite runs on Mesa GL, not DX12.** The suite has never run on WARP and its render-dependent tests key on the llvmpipe environment. The variable this job adds is Release/LTO. DX12 coverage of the UI suite is audit slice 10 (needs a GPU runner).
 - **A `checked` workflow that a path filter skipped is accepted as absent.** Its last run on an earlier commit stands. Making all of them `required` needs a dispatch trigger on each and is left to the owner; the manifest is the one place to change it.
-- **Waiting costs wall-clock.** A commit with nothing proven waits for a full CI run plus the nightlies, about two hours, before the build starts. Dispatching before tagging removes the wait.
-- **`actions: write` on `prove-commit`.** Needed to dispatch. The job has no secrets, no environment and no checkout of anything but the tag.
+- **Waiting costs wall-clock.** A commit with nothing proven waits for a full CI run plus the nightlies before the build starts: two to four hours on a quiet queue. `prove-commit` has the hosted-runner ceiling (`timeout-minutes: 360`) and the script stops waiting at 340 minutes, naming what is still running. The gate is resumable: a second run of `release.yml` reads the lanes the first one started and does not start them again. Dispatching before tagging removes the wait.
+- **The proven commit is pinned by id.** `prove-commit` resolves the tag once; every later job checks out that commit id, the build refuses when the tag no longer peels to it, and `publish` checks again before the release becomes public.
+- **Known limits of "every other check"**, each one the owner's call and each changeable in the manifest alone: a `checked` workflow with no run on the commit is accepted as absent (the six push workflows with path filters have no dispatch trigger; `codeql`, `coverage` and `perf-pr-fast` only ever run on pull requests, so they are not evidence for a develop commit); the newest counted run of a workflow decides, so a later manual dispatch with weaker inputs supersedes an earlier run; `linear-live-smoke` passes when its sandbox key is not configured; a `pull_request` or `merge_group` run on the same commit id counts for a `required` workflow.
+- **The package baseline.** The develop installer lane compares with the `baseline:` release named in `package-contents-approved.txt`; only `release.yml` also requires that baseline to be the latest published release. After each release the owner sets `baseline:` to the new tag and empties the list.
+- **`actions: write` on `prove-commit`.** Needed to dispatch and to re-run a cancelled lane. The job has `contents: read`, `checks: read`, `statuses: read`, no secrets, no environment and no checkout of anything but the tag. `publish` is the only other job with a write scope it did not have before (`contents: write`, to make the draft public); the two test jobs are read-only.
 - **More `develop` CI minutes.** Runs are no longer cancelled, so a burst of merges runs every commit to the end. Asked for by R1.
 - Non-goals: R3 to R9; an ARM64 release; the Unreal plugin; changing branch protection.
 
@@ -113,7 +119,7 @@ N/A — single slice, this session. Order: plan, tests (red against the missing 
 - **Bucket E**: N/A — no UI change.
 - **Bash-driver scenario / screenshot / sanitizer**: `actionlint` and `shellcheck` on every changed workflow and script.
 - **Build gate**: `cmake --preset ninja-publish-test-msvc` cannot be configured in a Linux session; it is exercised by the dry run of `release.yml`.
-- **Live**: one manual dispatch of `release.yml` on this branch with `publish=false` and `sign=false`, if the session permits it. Nothing is published or signed.
+- **Live**: one manual dispatch of `release.yml` on this branch with `publish=false`, `sign=false` and `tag=<the branch head's 40-character commit id>` (a branch name with a slash is not usable in asset names), if the session permits it. Nothing is published or signed. A manual dispatch of `build-and-test.yml` on the branch exercises the installer lane with the shipped-binary checks.
 - **Doc validation (blocks plan-doc PRs — keep this bullet)**: `scripts/dev/test-docs.sh` green.
 - **Plan stress-test — `grill-with-docs` (keep this bullet)**: an Opus reviewer challenges this plan against the audit and the workflows; outcome recorded under Deviations.
 - **Manual residue**: none planned.
@@ -128,13 +134,19 @@ None for the implementer. For the owner, stated in the PR: whether path-filtered
 
 - R3 to R9 of the audit — separate plans.
 - A DX12 UI lane on a real GPU — audit slice 10.
-- Extracting the bucket-E run step of `build-and-test.yml` into a shared script — the release UI run uses its own small driver; unifying them is a follow-up.
+- Extracting the bucket-E run step of `build-and-test.yml` into a shared script — the release UI run uses its own small driver (`run-release-ui-suite.sh`, which reuses the lane's `ui-test-driver.sh` and `bucket-e-parse-counts.py`). Not planned: the lane's step also carries lane-status and retry bookkeeping the release run has no use for.
 
 ## Implementation log
 *(populated post-ship per `AGENTS.md` § Plan revision after implementation — bullet per shipped commit: `<sha> · <one-line summary>`)*
 
 ## Deviations from plan
-*(populated post-ship — what changed, removed, or deferred relative to the original plan, with one-line rationale per item)*
+*(what changed relative to the first committed version of this plan, with one-line rationale per item)*
+
+- **Plan stress-test outcome.** An Opus reviewer challenged the first version against the audit and the workflows. Adopted: the nightly-lane fixes (row 11a: without them a dispatched lane could be green without testing the tag, or green with a finding), the pinned commit id, the 360/340-minute bounds and the resumability note, the wider concurrency sweep (row 10), `full_run` inside the existing forcing branch (row 11), the probe-script overrides (row 11b), `SECURITY.md`, the least-privilege permission list, the baseline rule for the develop lane, and one unfiltered run listing in the gate (a per-event query made the unknown-event refusal unreachable). Recorded as limits for the owner instead of changed: the four items under Risks, "Known limits".
+- **PCH is ON in `ninja-publish-test-msvc`**, unlike `ninja-publish-msvc`. `tests/ui` has only ever been compiled with the precompiled header; PCH changes build time, not generated code.
+- **`release-workflow-lint.py` is a script of its own** (row 11c), not inline Python in the bats file, so a weakening case runs the same code CI runs on a copy of the tree.
+- **Code-review outcome** (Opus, separate context, on the whole diff). Fixed: the new preset turned on the texture fault injector, which `Source/Core/CMakeLists.txt` refuses in Release/LTO, so it could never configure (now off, and the lint checks the preset); the workflow lint passed several edits that remove a gate (it now pins the gating lines word for word, refuses an `if` on a gate step, and checks `--draft`; one test per weakening); `prove-commit` repeats the three cheap refusals of the build job before it starts waiting; a dispatch or re-run request is sent once (an error answer no longer repeats it); the uninstall cleanup in the installer smoke retries; the two "fail the run" steps are executed by their test, not grepped.
+- **A cancelled lane is re-run, not dispatched afresh** (`POST .../actions/runs/<id>/rerun`): the verdict then belongs to the original event (a push to develop), and no second run competes for the newest-run rule.
 
 ## Verification (actual)
 *(populated post-ship — what was actually tested + result, passed / failed / not-run)*

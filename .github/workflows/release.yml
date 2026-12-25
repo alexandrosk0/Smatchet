@@ -20,6 +20,24 @@ name: Release
 # and why Trusted Signing is the SmartScreen-reputation path, are in
 # scripts/publish/SIGNING.md.
 #
+# Two gates stand between a tag and a public release (scripts/publish/SIGNING.md,
+# "What a release run checks"):
+#
+#   R1, job prove-commit: the tagged commit is released only when every other
+#   check on that exact commit is present and successful. It reads the
+#   commit's workflow runs from the API, re-runs a cancelled lane, dispatches
+#   the nightly lanes against the tag, waits, and refuses on anything red,
+#   missing or unknown (scripts/publish/release-gate.py, lane list in
+#   release-gate.json). Nothing is built or signed before it passes.
+#
+#   R2, jobs verify-shipped and verify-release-tests: the release is created
+#   as a draft; the packages in it are then tested as they are (file lists
+#   against the previous release, install, launch, command-line probes,
+#   scenarios and screenshots on DX12), and ctest plus the UI suite run on a
+#   Release/LTO sibling build with the test code compiled in. Only the last
+#   job, publish, makes the draft public, and only when every job before it
+#   succeeded. A failed check leaves a draft that was never visible.
+#
 # release-github.sh refuses to --publish a tag that doesn't match the
 # CMakeLists.txt SmatchetApp VERSION (smatchet_version_tag) — bump the
 # version with scripts/publish/sync-release-version.sh and commit it BEFORE
@@ -73,6 +91,11 @@ on:
         type: boolean
         required: false
         default: false
+      allow_unproven_commit:
+        description: "DANGER: release a commit whose other checks are NOT all proven green (overrides the prove-commit gate). Manual runs only; the run summary records who asked and what was unproven. The tests of the shipped packages still run and still block."
+        type: boolean
+        required: false
+        default: false
       notes:
         description: "Release notes body. Leave empty to auto-generate from commits since the previous release — but note that the FIRST release has no previous release to diff against, so auto-generation spans the whole history and GitHub rejects it with 'body is too long (maximum is 125000 characters)'. Supply a short body for a bootstrap release."
         required: false
@@ -87,32 +110,34 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
-    name: Build, sign, and publish Windows release
-    runs-on: windows-2022
-    # A release compiles cold (no restored compiler or dependency cache, see
-    # the note above the build steps), so it needs more headroom than a cached
-    # CI build.
-    timeout-minutes: 120
-    # Deployment environment: the place to put a human approval in front of
-    # every signed release. Add yourself as a required reviewer under
-    # Settings > Environments > release and move the signing secrets there, so
-    # a tag push alone can no longer reach the signing credential
-    # (SECURITY.md, "Release integrity"). Until the environment has protection
-    # rules GitHub creates it empty and the job runs as before.
-    environment: release
+  # R1: release only a proven commit. Runs first; nothing is built, signed or
+  # uploaded until it passes. It holds no secret and cannot write to the
+  # repository: `actions: write` is what lets it re-run a cancelled lane and
+  # dispatch the nightly lanes against the tag.
+  prove-commit:
+    name: Prove the commit (every other check passed on it)
+    runs-on: ubuntu-24.04
+    # The slowest lanes it may have to start and wait for (a full build-and-test
+    # run, the nightly sanitizer and monkey lanes) take hours on a busy queue.
+    # 360 is the hosted-runner ceiling; the script stops waiting at 340 and says
+    # what is still running. A re-run of this workflow picks up where the lanes
+    # are, it does not start them again.
+    timeout-minutes: 360
     permissions:
-      contents: write
-      # Build provenance + SBOM attestations (Sigstore, keyless): id-token
-      # mints the short-lived signing identity, attestations stores the result.
-      id-token: write
-      attestations: write
-    env:
-      # Never route release compiles through a compiler cache (CMakeLists.txt
-      # picks up any ccache/sccache on PATH): every object in a signed binary
-      # is compiled in this run from the tagged source.
-      SMATCHET_NO_CCACHE: "1"
-
+      contents: read
+      actions: write
+      checks: read
+      statuses: read
+    outputs:
+      tag: ${{ steps.params.outputs.tag }}
+      sha: ${{ steps.commit.outputs.sha }}
+      publish: ${{ steps.params.outputs.publish }}
+      sign: ${{ steps.params.outputs.sign }}
+      draft: ${{ steps.params.outputs.draft }}
+      prerelease: ${{ steps.params.outputs.prerelease }}
+      allow_unsigned: ${{ steps.params.outputs.allow_unsigned }}
+      allow_unproven: ${{ steps.params.outputs.allow_unproven }}
+      signing_method: ${{ steps.params.outputs.signing_method }}
     steps:
       - name: Resolve release parameters
         id: params
@@ -125,6 +150,7 @@ jobs:
           INPUT_DRAFT: ${{ github.event.inputs.draft }}
           INPUT_PRERELEASE: ${{ github.event.inputs.prerelease }}
           INPUT_ALLOW_UNSIGNED: ${{ github.event.inputs.allow_unsigned_publish }}
+          INPUT_ALLOW_UNPROVEN: ${{ github.event.inputs.allow_unproven_commit }}
           INPUT_SIGNING_METHOD: ${{ github.event.inputs.signing_method }}
           TRUSTED_SIGNING_ENDPOINT: ${{ vars.SMATCHET_TRUSTED_SIGNING_ENDPOINT }}
         run: |
@@ -158,6 +184,10 @@ jobs:
           "draft=$($draft.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           "prerelease=$($prerelease.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           "allow_unsigned=$($allowUnsigned.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
+          # Same rule as allow_unsigned_publish: a tag push carries no inputs, so
+          # the override below can only ever come from a manual run.
+          $allowUnproven = $env:INPUT_ALLOW_UNPROVEN -eq 'true'
+          "allow_unproven=$($allowUnproven.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           # Which credential signs. 'auto' (and a tag push, which carries no
           # inputs context) prefers Azure Trusted Signing whenever the account
           # endpoint variable is configured: it is the SmartScreen-reputation
@@ -187,8 +217,122 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          submodules: recursive
           ref: ${{ steps.params.outputs.tag }}
+          # Full history: the default-branch check below needs it.
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Every later job checks out this commit id, not the tag name: a tag that
+      # is moved while the lanes run cannot swap the commit that was proven for
+      # another one. The build step and the publish job both refuse when the
+      # tag no longer points here.
+      - name: Resolve the commit under release
+        id: commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse 'HEAD^{commit}')"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Commit under release: $sha"
+
+      # The build job refuses these three after this job has passed. Asking
+      # here first costs seconds; finding out there costs the hours this job
+      # may spend starting and waiting for lanes. The build job keeps its own
+      # checks: this step is a courtesy, not the guard.
+      - name: Refuse early what the build job would refuse after the wait
+        shell: bash
+        env:
+          PARAM_TAG: ${{ steps.params.outputs.tag }}
+          PARAM_SHA: ${{ steps.commit.outputs.sha }}
+          PARAM_PUBLISH: ${{ steps.params.outputs.publish }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          if [ "$PARAM_PUBLISH" != "true" ]; then
+            echo "publish=false: nothing would be refused later."
+            exit 0
+          fi
+          if [ "${GITHUB_REF}" != "refs/tags/${PARAM_TAG}" ]; then
+            echo "::error::This run was started from '${GITHUB_REF}', not from the tag. Start a publishing run from the tag itself: push the tag, or choose the tag under 'Use workflow from' (gh workflow run release.yml --ref ${PARAM_TAG} -f tag=${PARAM_TAG})."
+            exit 1
+          fi
+          if ! git fetch origin "+refs/heads/${DEFAULT_BRANCH}:refs/remotes/origin/${DEFAULT_BRANCH}"; then
+            echo "::error::Failed to fetch '${DEFAULT_BRANCH}' from origin; cannot prove '${PARAM_TAG}' is on it."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$PARAM_SHA" "refs/remotes/origin/${DEFAULT_BRANCH}"; then
+            echo "::error::'${PARAM_TAG}' (${PARAM_SHA}) is not on '${DEFAULT_BRANCH}'; a release is made from the reviewed history only. Tag a commit that is on '${DEFAULT_BRANCH}'."
+            exit 1
+          fi
+          # shellcheck source=scripts/common/smatchet-cmake-common.sh
+          . scripts/common/smatchet-cmake-common.sh
+          expected_tag="$(smatchet_version_tag "$(smatchet_project_version "$PWD")")"
+          if [ "$expected_tag" != "$PARAM_TAG" ]; then
+            echo "::error::Tag '${PARAM_TAG}' does not match the version in CMakeLists.txt (${expected_tag}). Bump the version with scripts/publish/sync-release-version.sh, merge it, and tag that commit."
+            exit 1
+          fi
+
+      - name: Prove every other check on the commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PARAM_TAG: ${{ steps.params.outputs.tag }}
+          PARAM_SHA: ${{ steps.commit.outputs.sha }}
+          PARAM_PUBLISH: ${{ steps.params.outputs.publish }}
+          PARAM_ALLOW_UNPROVEN: ${{ steps.params.outputs.allow_unproven }}
+        run: |
+          set -euo pipefail
+          gate_args=(run --repo "$GITHUB_REPOSITORY" --sha "$PARAM_SHA" --ref "$PARAM_TAG"
+            --summary-file "$GITHUB_STEP_SUMMARY" --actor "$GITHUB_ACTOR")
+          if [ "$PARAM_ALLOW_UNPROVEN" = "true" ]; then
+            # Owner override, manual runs only. The script still reads and
+            # prints every lane; it records the override instead of refusing.
+            echo "::warning::allow_unproven_commit=true: releasing without proof that every check passed on $PARAM_SHA (requested by $GITHUB_ACTOR)."
+            gate_args+=(--mode override)
+          elif [ "$PARAM_PUBLISH" = "true" ]; then
+            gate_args+=(--mode enforce --dispatch --wait-minutes 340)
+          else
+            # Nothing becomes public in a publish=false run: report what a
+            # publishing run would decide, start nothing, block nothing.
+            gate_args+=(--mode report)
+          fi
+          python3 scripts/publish/release-gate.py "${gate_args[@]}"
+
+  release:
+    name: Build, sign, and upload the draft release
+    needs: prove-commit
+    runs-on: windows-2022
+    # A release compiles cold (no restored compiler or dependency cache, see
+    # the note above the build steps), so it needs more headroom than a cached
+    # CI build.
+    timeout-minutes: 120
+    # Deployment environment: the place to put a human approval in front of
+    # every signed release. Add yourself as a required reviewer under
+    # Settings > Environments > release and move the signing secrets there, so
+    # a tag push alone can no longer reach the signing credential
+    # (SECURITY.md, "Release integrity"). Until the environment has protection
+    # rules GitHub creates it empty and the job runs as before.
+    environment: release
+    permissions:
+      contents: write
+      # Build provenance + SBOM attestations (Sigstore, keyless): id-token
+      # mints the short-lived signing identity, attestations stores the result.
+      id-token: write
+      attestations: write
+    env:
+      # Never route release compiles through a compiler cache (CMakeLists.txt
+      # picks up any ccache/sccache on PATH): every object in a signed binary
+      # is compiled in this run from the tagged source.
+      SMATCHET_NO_CCACHE: "1"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          # The commit prove-commit judged, by id (see "Resolve the commit
+          # under release").
+          ref: ${{ needs.prove-commit.outputs.sha }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -206,11 +350,11 @@ jobs:
       # `v*` tag ruleset are what stand in the way of that (SECURITY.md,
       # "Release integrity").
       - name: Refuse a tag that is not on the default branch
-        if: ${{ steps.params.outputs.publish == 'true' || steps.params.outputs.sign == 'true' }}
+        if: ${{ needs.prove-commit.outputs.publish == 'true' || needs.prove-commit.outputs.sign == 'true' }}
         shell: bash
         env:
-          PARAM_TAG: ${{ steps.params.outputs.tag }}
-          PARAM_PUBLISH: ${{ steps.params.outputs.publish }}
+          PARAM_TAG: ${{ needs.prove-commit.outputs.tag }}
+          PARAM_PUBLISH: ${{ needs.prove-commit.outputs.publish }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
@@ -255,7 +399,7 @@ jobs:
           else { Write-Host "::warning::ISCC.exe not on PATH after choco; release-github.sh also searches fixed install dirs + the uninstall registry." }
 
       - name: Set up Azure Trusted Signing
-        if: ${{ steps.params.outputs.sign == 'true' && steps.params.outputs.signing_method == 'trusted-signing' }}
+        if: ${{ needs.prove-commit.outputs.sign == 'true' && needs.prove-commit.outputs.signing_method == 'trusted-signing' }}
         shell: pwsh
         env:
           TRUSTED_SIGNING_ENDPOINT: ${{ vars.SMATCHET_TRUSTED_SIGNING_ENDPOINT }}
@@ -332,7 +476,7 @@ jobs:
           Write-Host "Trusted Signing ready: account=$($env:TRUSTED_SIGNING_ACCOUNT) profile=$($env:TRUSTED_SIGNING_PROFILE)"
 
       - name: Decode signing certificate
-        if: ${{ steps.params.outputs.sign == 'true' && steps.params.outputs.signing_method == 'pfx' }}
+        if: ${{ needs.prove-commit.outputs.sign == 'true' && needs.prove-commit.outputs.signing_method == 'pfx' }}
         shell: pwsh
         env:
           SMATCHET_SIGN_PFX_BASE64: ${{ secrets.SMATCHET_SIGN_PFX_BASE64 }}
@@ -358,11 +502,11 @@ jobs:
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
           GH_TOKEN: ${{ github.token }}
-          PARAM_TAG: ${{ steps.params.outputs.tag }}
-          PARAM_SIGN: ${{ steps.params.outputs.sign }}
-          PARAM_PUBLISH: ${{ steps.params.outputs.publish }}
-          PARAM_PRERELEASE: ${{ steps.params.outputs.prerelease }}
-          PARAM_ALLOW_UNSIGNED: ${{ steps.params.outputs.allow_unsigned }}
+          PARAM_TAG: ${{ needs.prove-commit.outputs.tag }}
+          PARAM_SIGN: ${{ needs.prove-commit.outputs.sign }}
+          PARAM_PUBLISH: ${{ needs.prove-commit.outputs.publish }}
+          PARAM_PRERELEASE: ${{ needs.prove-commit.outputs.prerelease }}
+          PARAM_ALLOW_UNSIGNED: ${{ needs.prove-commit.outputs.allow_unsigned }}
           # Passed straight through rather than via GITHUB_OUTPUT: notes are
           # free text and may be multi-line, which needs heredoc delimiters to
           # survive a step output. Read via $env: below, never interpolated
@@ -490,7 +634,7 @@ jobs:
       - name: Generate SBOM (CycloneDX) for the tagged dependency set
         shell: bash
         env:
-          PARAM_TAG: ${{ steps.params.outputs.tag }}
+          PARAM_TAG: ${{ needs.prove-commit.outputs.tag }}
         run: |
           set -euo pipefail
           test -d out/release/assets
@@ -517,13 +661,13 @@ jobs:
           cat SHA256SUMS.txt
 
       - name: Attest build provenance for every release asset
-        if: ${{ steps.params.outputs.publish == 'true' }}
+        if: ${{ needs.prove-commit.outputs.publish == 'true' }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-checksums: out/release/assets/SHA256SUMS.txt
 
       - name: Attest the SBOM against the installer and portable builds
-        if: ${{ steps.params.outputs.publish == 'true' }}
+        if: ${{ needs.prove-commit.outputs.publish == 'true' }}
         # actions/attest directly, not the attest-sbom wrapper: the wrapper's
         # v4.1.0 splits the checksum list on the runner's own line ending
         # (CRLF on Windows), so the LF list written above would be read as one
@@ -531,14 +675,14 @@ jobs:
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-checksums: out/release/assets/SHA256SUMS.txt
-          sbom-path: out/release/assets/Smatchet-${{ steps.params.outputs.tag }}-sbom.cdx.json
+          sbom-path: out/release/assets/Smatchet-${{ needs.prove-commit.outputs.tag }}-sbom.cdx.json
 
       - name: Publish SHA256SUMS.txt and the SBOM with the release
-        if: ${{ steps.params.outputs.publish == 'true' }}
+        if: ${{ needs.prove-commit.outputs.publish == 'true' }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          PARAM_TAG: ${{ steps.params.outputs.tag }}
+          PARAM_TAG: ${{ needs.prove-commit.outputs.tag }}
         run: |
           set -euo pipefail
           gh release upload "$PARAM_TAG" \
@@ -546,28 +690,199 @@ jobs:
             "out/release/assets/Smatchet-${PARAM_TAG}-sbom.cdx.json" \
             --repo "$GITHUB_REPOSITORY" --clobber
 
-      # Last: everything a consumer needs to verify the release is in place.
-      - name: Make the release public
-        if: ${{ steps.params.outputs.publish == 'true' && steps.params.outputs.draft != 'true' }}
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PARAM_TAG: ${{ steps.params.outputs.tag }}
-          PARAM_PRERELEASE: ${{ steps.params.outputs.prerelease }}
-        run: |
-          set -euo pipefail
-          # The pre-release flag is set from this run: a draft left by an earlier, failed run may
-          # carry another value, and its files were replaced, not the release itself. Title and
-          # notes of such a draft are kept (SIGNING.md).
-          prerelease=false
-          if [ "${PARAM_PRERELEASE:-}" = "true" ]; then prerelease=true; fi
-          gh release edit "$PARAM_TAG" --repo "$GITHUB_REPOSITORY" --prerelease="$prerelease" --draft=false
-
-      - name: Upload release assets (for inspection)
+      # The release stays a draft here. The publish job below makes it public,
+      # after the jobs that test these exact files. The artifact is how those
+      # jobs get the files: a draft's assets are not downloadable without write
+      # access, and the test jobs have none.
+      - name: Upload release assets (tested by the jobs below)
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: smatchet-release-${{ steps.params.outputs.tag }}
+          name: smatchet-release-${{ needs.prove-commit.outputs.tag }}
           path: out/release/assets/*
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 14
+
+  # R2, part 1: test the bits that ship. The packages built above, unchanged:
+  # same zip, same installer, same signature, on DX12 (the shipped default;
+  # WARP on a hosted runner), where the ordinary CI lanes test another build
+  # on OpenGL. Runs in every mode, so a publish=false run shows what a real
+  # release would be told.
+  verify-shipped:
+    name: Test the packages that ship (DX12)
+    needs: [prove-commit, release]
+    runs-on: windows-2022
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          ref: ${{ needs.prove-commit.outputs.sha }}
+          persist-credentials: false
+
+      # signtool (signature checks) comes with the MSVC environment.
+      - name: Setup MSVC dev environment
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+
+      - name: Download the release assets built by this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: smatchet-release-${{ needs.prove-commit.outputs.tag }}
+          path: out/release/assets
+
+      - name: Test the packages and the shipped exe
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PARAM_TAG: ${{ needs.prove-commit.outputs.tag }}
+          PARAM_PUBLISH: ${{ needs.prove-commit.outputs.publish }}
+          PARAM_SIGN: ${{ needs.prove-commit.outputs.sign }}
+        run: |
+          set -euo pipefail
+          verify_args=(--release-dir out/release --repo "$GITHUB_REPOSITORY" --candidate-tag "$PARAM_TAG")
+          # A release tag names the version every package must report; a dry
+          # run on a commit id has no version to compare with.
+          if [[ "$PARAM_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+            verify_args+=(--expected-version "${PARAM_TAG#v}")
+          fi
+          # A signed run must hand out valid signatures, not merely attempt them.
+          if [ "$PARAM_SIGN" = "true" ]; then verify_args+=(--require-valid-signatures); fi
+          # A publishing run compares with the latest published release and
+          # refuses when the approved-changes file still names an older one.
+          if [ "$PARAM_PUBLISH" = "true" ]; then verify_args+=(--expect-latest); fi
+          bash scripts/publish/verify-shipped-binaries.sh "${verify_args[@]}"
+
+      - name: Upload the check logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verify-shipped-logs-${{ needs.prove-commit.outputs.tag }}
+          path: |
+            out/release/*.log
+            out/release/scenario-runs/
+            out/release/screenshots/
+            out/release/installer-smoke*/**/*.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # R2, part 2: the UI test engine and the unit-test rigs are not compiled
+  # into the exe that ships, so they run on a sibling: the same Release + LTO
+  # + static-runtime code generation with the test code enabled (preset
+  # ninja-publish-test-msvc). It catches what only optimised code does wrong.
+  # Runs beside the release job; it needs no secret and ships nothing, and it
+  # compiles without a compiler cache like the release build it stands in for.
+  verify-release-tests:
+    name: ctest and UI suite on a Release/LTO build
+    needs: prove-commit
+    runs-on: windows-2022
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    env:
+      SMATCHET_NO_CCACHE: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          ref: ${{ needs.prove-commit.outputs.sha }}
+          persist-credentials: false
+
+      - name: Setup MSVC dev environment
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+
+      - name: Fetch Font Awesome 6 Solid TTF (pinned + checksum-verified)
+        uses: ./.github/actions/fetch-fontawesome
+
+      - name: Configure ninja-publish-test-msvc
+        run: cmake --preset ninja-publish-test-msvc
+
+      - name: Build (Release, LTO, test code on)
+        run: cmake --build --preset ninja-publish-test-msvc
+
+      - name: Run ctest on the Release/LTO build
+        run: ctest --preset ninja-publish-test-msvc --no-tests=error
+
+      # The UI suite draws through Mesa's software OpenGL, like the Bucket-E
+      # lane: the test engine drives the GL backend, and DX12 is covered by
+      # verify-shipped on the real exe.
+      - name: Install Mesa software GL
+        uses: ./.github/actions/install-mesa-gl
+        with:
+          target-dir: build/ninja-publish-test-msvc
+
+      - name: Run the UI suite on the Release/LTO build
+        shell: bash
+        env:
+          SMATCHET_RENDERER: "gl"
+          GALLIUM_DRIVER: llvmpipe
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: bash scripts/publish/run-release-ui-suite.sh --exe build/ninja-publish-test-msvc/Smatchet.exe
+
+  # The only place a release becomes public. `needs` without `always()`: a
+  # failed, cancelled or skipped job above leaves this one skipped and the
+  # release a draft nobody saw. Do not publish such a draft by hand
+  # (scripts/publish/SIGNING.md, "When a release run fails").
+  publish:
+    name: Make the release public
+    needs: [prove-commit, release, verify-shipped, verify-release-tests]
+    if: ${{ needs.prove-commit.outputs.publish == 'true' && needs.prove-commit.outputs.draft != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prove-commit.outputs.sha }}
+          persist-credentials: false
+
+      - name: Download the tested release assets
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: smatchet-release-${{ needs.prove-commit.outputs.tag }}
+          path: tested-assets
+
+      - name: Make the release public
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PARAM_TAG: ${{ needs.prove-commit.outputs.tag }}
+          PARAM_SHA: ${{ needs.prove-commit.outputs.sha }}
+          PARAM_PRERELEASE: ${{ needs.prove-commit.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          # 1. The tag still points at the commit that was proven and tested.
+          tag_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${PARAM_TAG}" --jq '.object.sha + " " + .object.type')"
+          if [ "${tag_sha##* }" = "tag" ]; then
+            tag_commit="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${tag_sha%% *}" --jq '.object.sha')"
+          else
+            tag_commit="${tag_sha%% *}"
+          fi
+          if [ "$tag_commit" != "$PARAM_SHA" ]; then
+            echo "::error::Tag '${PARAM_TAG}' now points at ${tag_commit}, but this run proved, built and tested ${PARAM_SHA}. The release stays a draft. Delete the draft, then run the release again from the tag as it is now."
+            exit 1
+          fi
+          # 2. The draft holds exactly the files that were tested: same names,
+          #    same sha256. A draft is not served by the by-tag endpoint, so it
+          #    is picked out of the release list.
+          gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
+          python3 - "$RUNNER_TEMP/releases.json" "$PARAM_TAG" "$RUNNER_TEMP/assets.json" <<'PY'
+          import json, sys
+          releases = [r for r in json.load(open(sys.argv[1], encoding="utf-8")) if r.get("tag_name") == sys.argv[2]]
+          if len(releases) != 1:
+              sys.exit("expected exactly one release for tag %s among the 100 newest, found %d" % (sys.argv[2], len(releases)))
+          json.dump(releases[0].get("assets", []), open(sys.argv[3], "w", encoding="utf-8"))
+          PY
+          python3 scripts/publish/release-gate.py assets-match \
+            --sums tested-assets/SHA256SUMS.txt --assets "$RUNNER_TEMP/assets.json"
+          # 3. Public. The pre-release flag is set from this run: a draft left by an earlier,
+          #    failed run may carry another value, and its files were replaced, not the release
+          #    itself. Title and notes of such a draft are kept (SIGNING.md).
+          prerelease=false
+          if [ "${PARAM_PRERELEASE:-}" = "true" ]; then prerelease=true; fi
+          gh release edit "$PARAM_TAG" --repo "$GITHUB_REPOSITORY" --prerelease="$prerelease" --draft=false

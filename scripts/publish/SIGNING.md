@@ -149,12 +149,66 @@ Two rules of that workflow to know before a release:
 - **A publishing run starts from the tag.** A tag push does. A manual run must pick the tag under
   "Use workflow from" (`gh workflow run release.yml --ref v1.2.3 -f tag=v1.2.3`); one started from a
   branch is refused, because the build provenance records the ref the run was started from.
-- **The release is a draft until it can be verified.** It is created as a draft and made public by
-  the last step, after `SHA256SUMS.txt`, the SBOM and the attestations exist. If a run fails part
-  way, the draft stays hidden; run the workflow again and it replaces the draft's files. A published
+- **The release is a draft until it has been verified and tested.** It is created as a draft and
+  made public by the last job (`publish`), after `SHA256SUMS.txt`, the SBOM and the attestations
+  exist and after the packages in it passed their tests (next section). If a run fails part way,
+  the draft stays hidden; run the workflow again and it replaces the draft's files. A published
   release is never overwritten. A repeated run keeps the draft's title and notes; to change them,
   edit the draft on the releases page or delete it before running again. The pre-release flag
   always follows the run that publishes.
+
+### What a release run checks
+
+A tag push (or a manual run with `publish=true`) goes through five jobs. Each one has to succeed
+for the next to start; only the last makes anything public.
+
+| Job | What it does | It refuses when |
+|---|---|---|
+| `prove-commit` | Reads every workflow run on the tagged commit from the GitHub API. Re-runs a lane that was cancelled, dispatches a lane that never ran on this commit (a full `build-and-test` run with `full_run=true`, and the nightly lanes: sanitizers, monkey, UI monkey, perf, fresh-clone configure, TSan, Linear live smoke, fuzz), then waits up to 340 minutes. | any lane on the commit failed, is still missing or unfinished at the deadline, is one the gate has never been told about, or the API could not be read. A cancelled or skipped lane does not count as passed. |
+| `release` | Builds, signs and uploads the draft, with checksums, SBOM and attestations, from the commit id `prove-commit` resolved. | as before (version mismatch, tag not on `develop`, signing errors), or the tag no longer points at that commit. |
+| `verify-shipped` | Tests the packages from the draft as they are, on DX12: checksums, each package's file list against the previous release, the portable and light apps start, install / reinstall / uninstall, the command-line probes, the PR-fast scenarios and the screenshot scenarios against the shipped exe. With `sign=true` every exe and the installer must carry a valid signature. | any of it fails, or a file list changed without an approved entry (below). |
+| `verify-release-tests` | Builds the preset `ninja-publish-test-msvc` (the release's Release + LTO + static-runtime settings, with the test code compiled in, which the shipped exe does not have) and runs `ctest` and the whole UI suite on it. | a test fails, or the UI suite never ran. |
+| `publish` | Checks that the tag still points at the proven commit and that the draft holds exactly the tested files (same names, same SHA-256), then makes the release public. | either check fails. It does not run at all unless the four jobs above succeeded. |
+
+Which lanes `prove-commit` requires, which it only reads, and which it ignores (with the reason)
+is the list in `scripts/publish/release-gate.json`; the decision is
+`scripts/publish/release-gate.py`. A new workflow or a new job in a required workflow has to be
+added to that list in the same change, or `tests/bats/release_workflow_shape.bats` fails.
+
+Things to know before tagging:
+
+- **It takes hours, not minutes.** A commit whose own `build-and-test` run skipped a lane (a
+  docs-only or version-bump commit does) gets a full run dispatched, and the nightly lanes are
+  dispatched against the tag. Expect two to four hours on a quiet queue. If `prove-commit` runs
+  out of time it says which lanes are still running; start the release workflow again when they
+  have finished and it picks them up, it does not start them a second time.
+- **A red lane means a new commit.** Fix it on `develop`, tag the fixed commit. Re-running the
+  red lane on the same commit is right only when it was a confirmed flake; the gate then reads the
+  newest run.
+- **A changed package file list needs an approved entry.** `scripts/publish/package-contents-approved.txt`
+  names the previous release (`baseline: <tag>`) and lists every file that is meant to appear in
+  or disappear from a package since then. Anything else that differs stops the release. After a
+  release is published, set `baseline:` to its tag and empty the list
+  (`INSTALLER_SMOKE_TEST.md`, "Package contents").
+- **`publish=false` is a rehearsal.** `prove-commit` reports what it would decide without
+  starting or blocking anything, and both test jobs run on the unpublished build.
+
+### When a release run fails
+
+- The draft was never public: users and the in-app updater have not seen it.
+- **Do not publish the draft by hand.** A draft that exists after a failed run holds files that
+  were not proven or did not pass their tests. Fix the cause and run the workflow again (same tag
+  if the commit was fine and the failure was the environment, a new tag on a new commit
+  otherwise), or delete the draft.
+- The run summary of `prove-commit` has a table with one row per lane and a "what to do" column.
+
+### Overriding the commit proof
+
+A manual run can set `allow_unproven_commit=true`. `prove-commit` then still reads and prints
+every lane, records in the run summary who asked for the override and what was unproven, and lets
+the build start. Use it for a release that cannot wait for a lane that is broken for a reason
+unrelated to the product (a runner image, an expired sandbox key). It does not exist on a tag
+push, and it does not skip `verify-shipped` or `verify-release-tests`: nothing skips those.
 
 It picks the signing identity itself: **Azure Trusted Signing** when the
 `SMATCHET_TRUSTED_SIGNING_*` repository *variables* are configured, otherwise the
