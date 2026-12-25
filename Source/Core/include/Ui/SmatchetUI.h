@@ -7,6 +7,7 @@
 #include "SmatchetPreferencesUi_detail.h"
 #include "SmatchetThemeIds.h"
 #include "TicketGridModel.h"
+#include "Ui/DialogKeysPure.h"
 #include "Ui/ImGuiHotkey.h"
 #include "Ui/SmatchetHotkeyCapture.h"
 #include "Ui/SmatchetUserInfoUi.h"
@@ -114,8 +115,8 @@ class SmatchetUI {
 
     void Draw(AppController& app);
     /// End-of-frame work that must follow EVERY window of the frame, plugin windows included:
-    /// the Mobile->Desktop imgui.ini restore. Hosts call it after the plugin host's draw and
-    /// immediately before ImGui::Render(). Must be called on the UI thread.
+    /// the Mobile->Desktop imgui.ini restore, and Shift put back after a paste as plain text. Hosts call it after the
+    /// plugin host's draw and immediately before ImGui::Render(). Must be called on the UI thread.
     void EndFrame();
 
     // Forwarding shims for split-TU helpers in SmatchetPreferencesUi_*.cpp.
@@ -245,6 +246,8 @@ class SmatchetUI {
     // once per whole notch (|delta| >= 1), so a touchpad or high-resolution wheel that sends a small
     // delta every frame does not fire on every frame. Reset when no wheel binding matches.
     float wheelBindingAccum_ = 0.0f;
+    // Ctrl+Shift+V is held over a text field: this frame's windows see Ctrl+V, until EndFrame puts Shift back.
+    bool shiftHiddenForPaste_ = false;
     // Per-action frame stamp of the last dispatch, sized at cache-rebuild time (never
     // per frame) and written only on a match. Two alias combos of the SAME action can
     // land in one frame (Ctrl held while both '=' and keypad '+' arrive), and the
@@ -377,9 +380,8 @@ class SmatchetUI {
     // handleViewKeyboardShortcuts / handlePanelVisibilityShortcuts /
     // handleViewRevealShortcuts: each frame dispatchKeybindings matches the parsed
     // cfg.Keybindings table against the current ImGui input and routes a match through
-    // the command registry (the ui.command_palette pseudo-binding is handled inline so
-    // it can self-gate on BackendHasBeenReachable, matching the pre-migration palette
-    // toggle). The parse cache is rebuilt lazily when keybindingCacheDirty_ is set —
+    // the command registry (the ui.command_palette pseudo-binding is handled inline:
+    // the palette is a widget, not a command). The parse cache is rebuilt lazily when keybindingCacheDirty_ is set —
     // once after config load (drawInitConfigOnce) and on any future editor save.
     void dispatchKeybindings(AppController& app, UiDrawSession& d);
     void rebuildKeybindingCache(UiDrawSession& d);
@@ -404,8 +406,8 @@ class SmatchetUI {
         bool zenChordPrefixArmed = false;
         float zenChordTimeoutSec = 0.0f;
         // Esc Esc to exit Zen Mode.
-        int zenEscCount = 0;
-        float zenEscTimer = 0.0f;
+        smatchet::dialogkeys::ZenEscapes zenEscapes;
+        bool zenEscapeTakenLastFrame = false;
         // Dock-debug overlay LOG_DEBUG throttle (every 120 frames).
         int dockDebugLogFrame = 0;
     };

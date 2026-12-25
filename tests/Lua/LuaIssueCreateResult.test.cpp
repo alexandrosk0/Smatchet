@@ -33,6 +33,7 @@ TEST_CASE("LuaIssueCreateResult: a clean create has only ok, key and an empty er
     CHECK(t["error"].get<std::string>().empty());
     CHECK(IsNil(t, "missing_field_ids"));
     CHECK(IsNil(t, "attachment_failures"));
+    CHECK(IsNil(t, "attachments_queued"));
 }
 
 TEST_CASE("LuaIssueCreateResult: a refused create names the missing fields") {
@@ -49,16 +50,18 @@ TEST_CASE("LuaIssueCreateResult: a refused create names the missing fields") {
     CHECK(missing[2].get<std::string>() == "priority");
 }
 
-TEST_CASE("LuaIssueCreateResult: files that did not go up are listed with the reason") {
+TEST_CASE("LuaIssueCreateResult: files the queue sends later are counted beside the failures") {
     sol::state lua;
     IssueCreateResult r;
     r.Ok = true;
     r.IssueKey = "SMAT-8";
     r.AttachmentFailures = {{"a.png", "timed out"}, {"b.png", "too large"}};
+    r.AttachmentsQueued = 1;
     const sol::table t = Fill(lua, r);
     const sol::table failures = t["attachment_failures"];
     const sol::table first = failures[1];
     CHECK(first["path"].get<std::string>() == "a.png");
     CHECK(first["reason"].get<std::string>() == "timed out");
     CHECK(failures.size() == 2u);
+    CHECK(t["attachments_queued"].get<int>() == 1);
 }

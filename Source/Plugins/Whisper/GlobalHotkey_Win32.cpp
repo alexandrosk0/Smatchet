@@ -1,6 +1,5 @@
-// GlobalHotkey_Win32 implementation — Win32-only translation unit. The
-// Source/Plugins/Whisper subtree is CMake-conditional + Win32-gated so this file is
-// never visited on non-Windows builds.
+// GlobalHotkey_Win32 implementation. The OS hook exists on Windows only; elsewhere
+// registering fails, and only the test stand-in (SetFakeHookForTests) works.
 // Thread model:
 //   * Register() spawns a single message-pump thread (`hookThreadMain`).
 //   * That thread:
@@ -23,9 +22,11 @@
 #include <chrono>
 #include <condition_variable>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -333,12 +334,8 @@ void HookThreadMain(GlobalHotkey_Win32::Impl* impl) {
 
 } // namespace
 
-GlobalHotkey_Win32::GlobalHotkey_Win32() : impl_(std::make_unique<Impl>()) {} // pimpl — Impl complete here
-
-GlobalHotkey_Win32::~GlobalHotkey_Win32() { Unregister(); }
-
-bool GlobalHotkey_Win32::Register(const hotkey::Hotkey& hk, PressCallback onPress, ReleaseCallback onRelease,
-                                  std::string& outError) {
+bool GlobalHotkey_Win32::RegisterOsHook(const hotkey::Hotkey& hk, PressCallback onPress, ReleaseCallback onRelease,
+                                        std::string& outError) {
     outError.clear();
     if (impl_->registered.load(std::memory_order_acquire) || impl_->thread.joinable()) {
         outError = "hotkey already registered";
@@ -404,7 +401,7 @@ bool GlobalHotkey_Win32::Register(const hotkey::Hotkey& hk, PressCallback onPres
     return true;
 }
 
-void GlobalHotkey_Win32::Unregister() {
+void GlobalHotkey_Win32::UnregisterOsHook() {
     if (!impl_) {
         return;
     }
@@ -421,35 +418,85 @@ void GlobalHotkey_Win32::Unregister() {
     impl_->onRelease = ReleaseCallback();
 }
 
-bool GlobalHotkey_Win32::IsRegistered() const noexcept {
+bool GlobalHotkey_Win32::IsOsHookRegistered() const noexcept {
     return impl_ && impl_->registered.load(std::memory_order_acquire);
 }
 
 #else // !_WIN32
 
-// Stub for non-Windows hosts. The Source/Plugins/Whisper subtree is Windows-gated at
-// the CMake level so this branch is never linked, but the visible class needs
-// to exist for any future cross-platform smoke compile.
+// Stub for non-Windows hosts: there is no OS hook to install, so registering fails.
 
 struct GlobalHotkey_Win32::Impl {};
 
-GlobalHotkey_Win32::GlobalHotkey_Win32() : impl_(std::make_unique<Impl>()) {} // pimpl — Impl complete here
-GlobalHotkey_Win32::~GlobalHotkey_Win32() = default;
-
 // cppcheck-suppress functionStatic
-bool GlobalHotkey_Win32::Register(const hotkey::Hotkey& /*hk*/, PressCallback /*onPress*/,
-                                  ReleaseCallback /*onRelease*/, std::string& outError) {
+bool GlobalHotkey_Win32::RegisterOsHook(const hotkey::Hotkey& /*hk*/, PressCallback /*onPress*/,
+                                        ReleaseCallback /*onRelease*/, std::string& outError) {
     outError = "GlobalHotkey_Win32 is Windows-only";
     return false;
 }
 
 // cppcheck-suppress functionStatic
-void GlobalHotkey_Win32::Unregister() {}
+void GlobalHotkey_Win32::UnregisterOsHook() {}
 
 // cppcheck-suppress functionStatic
-bool GlobalHotkey_Win32::IsRegistered() const noexcept { return false; }
+bool GlobalHotkey_Win32::IsOsHookRegistered() const noexcept { return false; }
 
 #endif // _WIN32
+
+namespace {
+
+// UI thread only (see SetFakeHookForTests).
+std::shared_ptr<GlobalHotkey_Win32::FakeHook>& FakeHookSlot() {
+    static std::shared_ptr<GlobalHotkey_Win32::FakeHook> s;
+    return s;
+}
+
+} // namespace
+
+void GlobalHotkey_Win32::SetFakeHookForTests(std::shared_ptr<FakeHook> fake) { FakeHookSlot() = std::move(fake); }
+
+GlobalHotkey_Win32::GlobalHotkey_Win32() : impl_(std::make_unique<Impl>()) {} // pimpl — Impl complete here
+
+GlobalHotkey_Win32::~GlobalHotkey_Win32() { Unregister(); }
+
+bool GlobalHotkey_Win32::Register(const hotkey::Hotkey& hk, PressCallback onPress, ReleaseCallback onRelease,
+                                  std::string& outError) {
+    const std::shared_ptr<FakeHook> fake = FakeHookSlot();
+    if (fake == nullptr && fakeOwner_ == nullptr) {
+        return RegisterOsHook(hk, std::move(onPress), std::move(onRelease), outError);
+    }
+    if (fakeOwner_ != nullptr || IsOsHookRegistered()) {
+        outError = "hotkey already registered";
+        return false;
+    }
+    fakeCombo_ = hotkey::Stringify(hk);
+    fake->calls.push_back("register " + fakeCombo_);
+    outError = fake->registerError;
+    if (!outError.empty()) {
+        return false;
+    }
+    fake->onPress = std::move(onPress);
+    fake->onRelease = std::move(onRelease);
+    fakeOwner_ = fake;
+    fakeRegistered_.store(true, std::memory_order_release);
+    return true;
+}
+
+void GlobalHotkey_Win32::Unregister() {
+    if (fakeOwner_ != nullptr) {
+        fakeRegistered_.store(false, std::memory_order_release);
+        fakeOwner_->calls.push_back("unregister " + fakeCombo_);
+        fakeOwner_->onPress = PressCallback();
+        fakeOwner_->onRelease = ReleaseCallback();
+        fakeOwner_.reset();
+        return;
+    }
+    UnregisterOsHook();
+}
+
+bool GlobalHotkey_Win32::IsRegistered() const noexcept {
+    return fakeRegistered_.load(std::memory_order_acquire) || IsOsHookRegistered();
+}
 
 bool IsThisProcessForeground() {
 #if defined(_WIN32)

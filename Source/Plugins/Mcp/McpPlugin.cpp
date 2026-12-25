@@ -129,6 +129,7 @@ struct McpPlugin::Impl {
     std::mutex shutdownMutex;
     std::condition_variable shutdownCv;
     std::atomic<bool> shuttingDown{false};
+    std::atomic<bool> listenEnded{false}; ///< McpServerStatus::ListenEnded; written by the listen thread
     // Concurrent-SSE bound (security synthesis #20). Each accepted SSE stream parks a worker
     // in the heartbeat wait-loop; the httplib pool is 8, so this caps how many of those
     // workers SSE may hold (CanAcceptSseConnection) and rejects the rest with 503 instead of
@@ -140,9 +141,10 @@ struct McpPlugin::Impl {
     bool routes_installed = false;
     std::string bind_host = SmatchetDefaults::Mcp::kBindLocalhost;
     std::string auth_token;
-    // Spawn token adopted from SMATCHET_MCP_SPAWN_TOKEN on a prior OnStart (finding DR12a).
-    // Retained because the env var is scrubbed after first adoption, so a restart re-adopts
-    // this value instead of coming back tokenless and 401ing every parent request.
+    // Spawn token adopted from SMATCHET_MCP_SPAWN_TOKEN by this instance, or by the one it
+    // replaces (InheritSpawnToken). Retained because the env var is scrubbed after first
+    // adoption, so a restart re-adopts this value instead of coming back tokenless and
+    // 401ing every parent request (finding DR12a).
     std::string adopted_spawn_token;
     bool accept_spawn_token = false;   ///< AcceptSpawnToken was called
     std::string replaced_config_token; ///< the configured token that adopted_spawn_token stands in for
@@ -178,6 +180,7 @@ McpServerStatus McpPlugin::GetStatus() const {
     s.RoutesInstalled = impl_->routes_installed;
     s.ThreadJoinable = impl_->thread.joinable();
     s.ServerRunning = impl_->svr.is_running();
+    s.ListenEnded = impl_->listenEnded.load();
     return s;
 }
 
@@ -194,6 +197,22 @@ bool McpPlugin::LuaExecutionEnabledMatches(const bool enabled) const {
         return true;
     }
     return impl_->allow_lua_execution == enabled;
+}
+
+McpAdoptedSpawnToken McpPlugin::AdoptedSpawnToken() const {
+    McpAdoptedSpawnToken adopted;
+    if (impl_) {
+        adopted.Token = impl_->adopted_spawn_token;
+        adopted.ReplacedConfigToken = impl_->replaced_config_token;
+    }
+    return adopted;
+}
+
+void McpPlugin::InheritSpawnToken(const McpAdoptedSpawnToken& adopted) {
+    if (impl_) {
+        impl_->adopted_spawn_token = adopted.Token;
+        impl_->replaced_config_token = adopted.ReplacedConfigToken;
+    }
 }
 
 std::unique_ptr<IPlugin> McpPlugin::CreateStartingWith(int port, const TrackerConfig& live) {
@@ -297,6 +316,7 @@ void McpPlugin::OnStart(AppController& app) {
     // Reset shutdown signal in case this plugin instance is being restarted
     // after a prior OnStop()/OnStart() cycle.
     impl_->shuttingDown.store(false);
+    impl_->listenEnded.store(false);
     TrackerConfig cfg = ConfigManager::Load();
     impl_->ApplyStartSettings(cfg);
     impl_->hasStartSettings = false; // a later start of this instance reads the file again
@@ -304,10 +324,9 @@ void McpPlugin::OnStart(AppController& app) {
     // Spawn-handshake token adoption. McpRequireTokenOnLoopback is ON by default, so the CLI --spawn parent
     // hands its child a per-spawn random token in the inherited SMATCHET_MCP_SPAWN_TOKEN env var, and the child
     // requires exactly that one: every other local caller is still refused. It is used even when the profile has an
-    // mcp_auth_token, so the parent never needs that long-lived token. The adopted token is retained in
-    // impl_->adopted_spawn_token so a later start of this instance re-adopts it even though the env var below is
-    // scrubbed after the first read (finding DR12a). SyncMcpPluginWithConfig replaces the instance, so an MCP change
-    // in the child's Preferences ends the parent's access.
+    // mcp_auth_token, so the parent never needs that long-lived token. The env var below is scrubbed after the first
+    // read, so the adopted token is retained in impl_->adopted_spawn_token, and SyncMcpPluginWithConfig hands it to
+    // the instance that replaces this one (finding DR12a). A changed mcp_auth_token ends the parent's access.
 #ifdef _MSC_VER
 #pragma warning(push)
 #pragma warning(disable : 4996) // getenv: cross-platform — _dupenv_s is MSVC-only
@@ -1194,6 +1213,7 @@ void McpPlugin::StartServerThread() {
                         appPtr->AppendMcpActivity("MCP: bind failed (port in use or permission denied).");
                     }
                     LOG_ERROR("MCP server: bind_to_port failed for %s:%d", impl_->bind_host.c_str(), port_);
+                    impl_->listenEnded.store(true);
                     return;
                 }
                 if (appPtr != nullptr) {
@@ -1216,6 +1236,7 @@ void McpPlugin::StartServerThread() {
                 }
                 LOG_ERROR("MCP server thread unknown error");
             }
+            impl_->listenEnded.store(true);
         });
     } catch (const std::exception& e) {
         if (appPtr != nullptr) {
@@ -1223,6 +1244,7 @@ void McpPlugin::StartServerThread() {
         }
         LOG_WARN("MCP server: listen thread spawn failed (%s); MCP server disabled this session", e.what());
         impl_->svr.stop();
+        impl_->listenEnded.store(true);
     }
 }
 

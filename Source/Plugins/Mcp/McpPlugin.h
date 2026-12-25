@@ -51,6 +51,8 @@ class McpPlugin : public IPlugin, public IPluginMcpStatus {
         out = GetStatus();
         return true;
     }
+    McpAdoptedSpawnToken AdoptedSpawnToken() const override;
+    void InheritSpawnToken(const McpAdoptedSpawnToken& adopted) override;
 
     McpServerStatus GetStatus() const;
     /** Compare bound auth token to current config (for restart-on-change). */

@@ -47,6 +47,16 @@ ImGuiID CursorKeysOwner() {
 // Enter (or Space) as "activate the focused item" under the cell that is about to open its own editor.
 const ImGuiKey kEditKeys[] = {ImGuiKey_Enter, ImGuiKey_KeypadEnter, ImGuiKey_F2, ImGuiKey_Space};
 
+// Those of them that press a control: left to the new-issue row while the keyboard cursor is on one of its controls.
+bool IsActivateKey(ImGuiKey key) {
+    return key == ImGuiKey_Enter || key == ImGuiKey_KeypadEnter || key == ImGuiKey_Space;
+}
+
+bool AnyActivateKeyDown() {
+    return ImGui::IsKeyDown(ImGuiKey_Enter) || ImGui::IsKeyDown(ImGuiKey_KeypadEnter) ||
+           ImGui::IsKeyDown(ImGuiKey_Space);
+}
+
 struct CursorKey {
     ImGuiKey Key;
     cursor::Move Plain;
@@ -115,6 +125,7 @@ void GoToCell(SpreadsheetState& gs, const GridShownRowIds& shownIds, const GridD
     gs.ScrollToRow = row;
     gs.ScrollToCol = col;
     sel.SortSignature = sig;
+    ImGui::SetNavCursorVisible(false); // the keyboard is on this cell now, not on a toolbar control Tab had reached
 }
 
 // The cell move an edit exit stands for, indexed by GridEditExit (None, Down, Up, Right, Left).
@@ -152,8 +163,8 @@ void ApplyEditExit(ActiveProjectDrawCtx& ctx, const GridShownRowIds& shownIds, c
 // The text a key press types into a cell: the printable characters of this frame's input queue. Nothing while Ctrl or
 // Alt is held alone (a shortcut, not text; both together is AltGr, which types), and no Space with Shift (that is the
 // promote-row-to-selection chord).
-std::string TypedSeed(const ImGuiIO& io, bool shift) {
-    if (io.KeyCtrl != io.KeyAlt || io.InputQueueCharacters.Size == 0) {
+std::string TypedSeed(const ImGuiIO& io, bool shift, bool ctrl) {
+    if (ctrl != io.KeyAlt || io.InputQueueCharacters.Size == 0) {
         return std::string();
     }
     ImVector<ImWchar> kept;
@@ -176,8 +187,9 @@ std::string TypedSeed(const ImGuiIO& io, bool shift) {
 // each open through their own code). A key for a cell whose request is still pending extends that request
 // (SpreadsheetState::RequestKeyEdit). Returns true when the key was taken: a request made or extended, or an F2 / Enter
 // spent on a pending one.
+// `toolbarHasCursor`: Enter and Space belong to the toolbar control that shows the focus ring.
 bool RequestEditFromKeys(ActiveProjectDrawCtx& ctx, const GridDrawnColumnFieldIds& columnIds, const ImGuiIO& io,
-                         bool shift, bool ctrl, bool alt) {
+                         bool shift, bool ctrl, bool alt, bool toolbarHasCursor) {
     SpreadsheetState& gs = ctx.pane.gridState;
     if (gs.ActiveIssueId.empty() || !GridCellEditable(ctx, gs.ActiveRow, gs.ActiveCol)) {
         return false;
@@ -186,13 +198,13 @@ bool RequestEditFromKeys(ActiveProjectDrawCtx& ctx, const GridDrawnColumnFieldId
     std::string seed;
     if (!ctrl && !alt && !shift && ImGui::IsKeyPressed(ImGuiKey_F2, ImGuiInputFlags_None, CursorKeysOwner())) {
         kind = GridEditStart::CaretAtEnd;
-    } else if (!ctrl && !alt && !shift &&
+    } else if (!ctrl && !alt && !shift && !toolbarHasCursor &&
                (ImGui::IsKeyPressed(ImGuiKey_Enter, ImGuiInputFlags_None, CursorKeysOwner()) ||
                 ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, ImGuiInputFlags_None, CursorKeysOwner()))) {
         kind = GridEditStart::SelectAll;
     } else {
-        seed = TypedSeed(io, shift);
-        if (!seed.empty()) {
+        seed = TypedSeed(io, shift, ctrl);
+        if (!seed.empty() && !(toolbarHasCursor && seed[0] == ' ')) {
             kind = GridEditStart::Typed;
         }
     }
@@ -208,7 +220,7 @@ bool RequestEditFromKeys(ActiveProjectDrawCtx& ctx, const GridDrawnColumnFieldId
 // One arrow / Home / End / Page key press this frame, if any, applied to the active cell or (Shift) to the range.
 void ApplyCursorMoveKeys(ActiveProjectDrawCtx& ctx, const GridShownRowIds& shownIds,
                          const GridDrawnColumnFieldIds& columnIds, int rowCount, int colCount, std::uint64_t sig,
-                         bool shift, bool ctrl, bool alt) {
+                         bool shift, bool ctrl, bool alt, bool rowControlFocused) {
     SpreadsheetState& gs = ctx.pane.gridState;
     GridRectSelection& sel = gs.RectSel;
     const ImGuiID owner = CursorKeysOwner();
@@ -248,6 +260,9 @@ void ApplyCursorMoveKeys(ActiveProjectDrawCtx& ctx, const GridShownRowIds& shown
                 return;
             }
             GoToCell(gs, shownIds, columnIds, to.Row, to.Col, rowCount, colCount, sig);
+        }
+        if (rowControlFocused) {
+            ImGui::SetNavCursorVisible(false); // the user is on the cells now: the next Enter edits, it presses nothing
         }
         break; // one move per frame, so a held key repeats at ImGui's key-repeat rate
     }
@@ -328,13 +343,50 @@ bool SelectActiveColumn(SpreadsheetState& gs, const GridShownRowIds& shownIds, c
     return true;
 }
 
+// Whether Enter and Space are the new-issue row's this frame, as its draw left it on `gs` (reset here): plain keys
+// only, and a key the row took stays its own until it is up.
+bool RowTakesActivateKeys(SpreadsheetState& gs) {
+    const bool modified = ImGuiEffectiveKeyShift() || ImGuiEffectiveKeyCtrl() || ImGui::GetIO().KeyAlt;
+    const bool plain = gs.ActivateKeysElsewhere && !modified;
+    gs.ActivateKeysElsewhere = false;
+    gs.ActivateKeyHeldElsewhere = AnyActivateKeyDown() && (plain || gs.ActivateKeyHeldElsewhere);
+    return plain || gs.ActivateKeyHeldElsewhere;
+}
+
+void ClaimGridKeys(bool activateTaken) {
+    const ImGuiID owner = CursorKeysOwner();
+    for (const CursorKey& k : kCursorKeys) {
+        ImGui::SetKeyOwner(k.Key, owner);
+    }
+    for (const ImGuiKey key : kEditKeys) {
+        if (!activateTaken || !IsActivateKey(key)) {
+            ImGui::SetKeyOwner(key, owner);
+        }
+    }
+}
+
 } // namespace
+
+bool GridToolbarHasKeyboardCursor() {
+    const ImGuiContext& g = *ImGui::GetCurrentContext();
+    // By id: the cursor keys run after EndTable, so there is no current table here.
+    const ImGuiTable* table = ImGui::TableFindByID(ImGui::GetID("TicketGrid"));
+    // A child window inside the table (the new-issue row's attachment chips) is part of the grid, not of the toolbar.
+    return g.NavCursorVisible && g.NavId != 0 && g.NavWindow != nullptr && table != nullptr &&
+           table->InnerWindow != nullptr &&
+           !ImGui::IsWindowChildOf(g.NavWindow, table->InnerWindow, /*popup_hierarchy=*/false,
+                                   /*dock_hierarchy=*/false) &&
+           g.NavId != table->InnerWindow->ChildId;
+}
 
 void SmatchetUI::drawActiveProjectGridCursorKeys(ActiveProjectDrawCtx& ctx) {
     GridPane& pane = ctx.pane;
     SpreadsheetState& gs = pane.gridState;
     const bool deleteTaken = gs.DeleteKeyElsewhere; // set by this frame's draw of the control that has the focus
     gs.DeleteKeyElsewhere = false;
+    const bool rowControlFocused = gs.RowControlFocused; // likewise, by the new-issue row
+    gs.RowControlFocused = false;
+    const bool activateTaken = RowTakesActivateKeys(gs);
     // A key-edit request waits a few frames for its cell: the cell may first have to be scrolled into view (the active
     // cell can be off-screen after a re-sort or a mouse scroll), and then be laid out. One no cell took by then is
     // dropped (the cell is read-only or its column is hidden).
@@ -354,6 +406,10 @@ void SmatchetUI::drawActiveProjectGridCursorKeys(ActiveProjectDrawCtx& ctx) {
     }
     if (ctx.columns.empty() || pane.filteredIndices.empty()) {
         gs.PendingEditExit = GridEditExit::None;
+        // Ctrl+Enter's value belongs to one issue, not to a shown row: it is sent although a filter hides them all.
+        if (gs.BulkCommand == GridBulkCommand::ApplyValue) {
+            RunGridBulkCommand(ctx);
+        }
         gs.ClearBulkCommand();
         return;
     }
@@ -397,23 +453,21 @@ void SmatchetUI::drawActiveProjectGridCursorKeys(ActiveProjectDrawCtx& ctx) {
 
     // Claim every cursor and edit key under the grid's owner id (it must be set before ImGui's nav reads the key on the
     // NEXT frame, so it is renewed each frame the grid is eligible; ImGui releases a key's owner once the key is up).
-    const ImGuiID owner = CursorKeysOwner();
-    for (const CursorKey& k : kCursorKeys) {
-        ImGui::SetKeyOwner(k.Key, owner);
-    }
-    for (const ImGuiKey key : kEditKeys) {
-        ImGui::SetKeyOwner(key, owner);
-    }
+    // A toolbar control that shows the focus ring keeps Enter and Space, as a focused control of the new-issue row
+    // does.
+    const bool toolbarHasCursor = GridToolbarHasKeyboardCursor();
+    ClaimGridKeys(activateTaken || toolbarHasCursor);
 
     const bool shift = ImGuiEffectiveKeyShift();
     const bool ctrl = ImGuiEffectiveKeyCtrl();
     const bool alt = io.KeyAlt;
     if (ApplyGridChords(ctx, shift, ctrl, alt, deleteTaken) ||
-        SelectActiveColumn(gs, shownIds, columnIds, rowCount, colCount, sig, shift, ctrl, alt)) {
+        (!toolbarHasCursor && SelectActiveColumn(gs, shownIds, columnIds, rowCount, colCount, sig, shift, ctrl, alt))) {
         return;
     }
-    if (!busyLastFrame && RequestEditFromKeys(ctx, columnIds, io, shift, ctrl, alt)) {
+    if (!busyLastFrame && !gs.ActivateKeyHeldElsewhere &&
+        RequestEditFromKeys(ctx, columnIds, io, shift, ctrl, alt, toolbarHasCursor)) {
         return;
     }
-    ApplyCursorMoveKeys(ctx, shownIds, columnIds, rowCount, colCount, sig, shift, ctrl, alt);
+    ApplyCursorMoveKeys(ctx, shownIds, columnIds, rowCount, colCount, sig, shift, ctrl, alt, rowControlFocused);
 }

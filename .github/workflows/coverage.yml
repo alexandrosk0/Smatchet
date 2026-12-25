@@ -175,7 +175,7 @@ jobs:
       - name: Run ctest (sanity — must pass before coverage capture)
         if: steps.detect.outputs.run == 'true'
         working-directory: build/ninja-test-msvc
-        run: ctest --output-on-failure
+        run: ctest --output-on-failure --no-tests=error
 
       - name: Report sccache stats
         if: always() && steps.detect.outputs.run == 'true'

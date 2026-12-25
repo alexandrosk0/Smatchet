@@ -337,7 +337,14 @@ void RegisterToolbarEditorCommandPick(ImGuiTestEngine* engine) {
         ctx->Yield(3);
         IM_CHECK_NO_RET(g_ui.cfg.Toolbar.Buttons.size() == count);
         if (g_ui.cfg.Toolbar.Buttons.size() == count) {
-            IM_CHECK_STR_EQ_NO_RET(g_ui.cfg.Toolbar.Buttons.back().CommandId.c_str(), "view.list");
+            // The editor opens on the first button, and a new one goes right after the selected one.
+            const std::size_t at = before.Buttons.empty() ? 0 : 1;
+            IM_CHECK_STR_EQ_NO_RET(g_ui.cfg.Toolbar.Buttons[at].CommandId.c_str(), "view.list");
+            for (std::size_t i = 0; i < before.Buttons.size(); ++i) {
+                const std::size_t now = i < at ? i : i + 1;
+                IM_CHECK_STR_EQ_NO_RET(g_ui.cfg.Toolbar.Buttons[now].CommandId.c_str(),
+                                       before.Buttons[i].CommandId.c_str());
+            }
         }
         g_ui.cfg.Toolbar = before;
         CloseToolbarEditor(ctx);

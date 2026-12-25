@@ -24,4 +24,12 @@ struct MergeResult {
 
 MergeResult ThreeWayMerge(const std::string& base, const std::string& mine, const std::string& theirs);
 
+/// True while `text` still holds a marker line of a conflict between `mine` and `theirs`: a line starting with
+/// "<<<<<<<" or ">>>>>>>", or a "=======" line. Such lines can also be the user's own (a quoted mail, a Markdown
+/// heading), so each kind counts only when `text` has more of them than `mine` and `theirs` have together.
+bool HasConflictMarkers(const std::string& text, const std::string& mine, const std::string& theirs);
+
+/// `text` without the marker lines HasConflictMarkers counts; every other line stays as it is.
+std::string WithoutConflictMarkers(const std::string& text, const std::string& mine, const std::string& theirs);
+
 } // namespace TextMerge

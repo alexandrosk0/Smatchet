@@ -244,7 +244,7 @@ no-wedge hatch is defeated by the thing it hatches against.
 
 ## Relationship to the 2026-08-17 entry
 
-[`2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md`](process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md)
+[`2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md`](applied-2026-08.md)
 covers the **review-assurance ladder** — whether a review actually happened, and how three rungs
 each convert "not reviewed" into "reviewed, clean". This entry is the **gate mechanics** underneath
 it: even once you correctly refuse to score a non-review as a pass (which `cr-finding-gate` already
@@ -524,6 +524,118 @@ around. See also [`2026-08-18-cr-out-of-band-label-inert-until-gate-rerun.md`](a
 for the other half of the same session's un-wedging cost.
   Resolution: applied 2026-10-05 (backlog-sweep-2026-10, PR #2296) — merge-gates.sh writes the gate filter to a temp file and pipes the raw gh api graphql response through standalone jq -r -f whenever jq is on PATH (gh-failure vs jq-failure classification kept via PIPESTATUS; C2 + GH_ARGV_TOO_LONG arms unchanged); the jq-less gh --jq fallback stays under the argv budget bats case.
   Status: applied (2026-10-04)
+
+# `core.hooksPath` is set to an absolute path into the main checkout, so every worktree runs whatever revision of a hook `main` happens to have checked out
+
+- **Category**: tooling
+- **Priority**: P1
+- **Date**: 2026-08-19
+- **Found during**: verifying the stage-(B) refspec-scoping fix end-to-end ([PR #2131](https://github.com/alexandrosk0/Smatchet/pull/2131), `docs/plans/shipped/pre-push-refspec-scope.md`)
+
+## Symptom
+
+The fix that teaches `scripts/git-hooks/pre-push` stage (B) to stop refusing `refs/locks/*`
+deletes was merged to `develop` (`56f5be77`). The live proof was the routine
+`lock-release.sh` push from the just-merged checkout:
+
+```
+git push origin :refs/locks/pre-push-refspec-scope
+```
+
+It printed the full refusal banner the fix was supposed to remove:
+
+```
+pre-push: REFUSING push. … PR #2131 state: MERGED
+```
+
+Nothing was wrong with the fix. The hook that ran was not the fixed one.
+
+## Cause
+
+`core.hooksPath` in this clone is an **absolute** path into the **main** checkout:
+
+```
+$ git config --show-origin --get-all core.hooksPath
+file:C:/Dev/Smatchet/.git/config                                       C:\Dev\Smatchet\scripts\git-hooks
+file:C:/Dev/Smatchet/.git/worktrees/<id>/config.worktree               C:\Dev\Smatchet\scripts\git-hooks
+```
+
+So the hook body a worktree executes is a function of **whatever branch the main checkout
+is parked on** — not of the worktree's own tree, not of `origin/develop`. Main was sitting
+on `claude/peaceful-faraday-6jm1w5`, which predates the fix:
+
+```
+$ grep -c branch_content_push C:/Dev/Smatchet/scripts/git-hooks/pre-push   # installed
+0
+$ grep -c branch_content_push scripts/git-hooks/pre-push                   # worktree + origin/develop
+4
+```
+
+The path was **not** set by the installer.
+[`setup-harness.sh` `install_git_hooks()`](../../../agent-layer/agents/scripts/core/setup-harness.sh)
+sets the **relative** `target="scripts/git-hooks"`, and its third branch explicitly refuses
+to trample a differing value (`WARNING: core.hooksPath is '…' … Skipping.`). The absolute
+value was introduced out-of-band and is now sticky precisely because the installer will not
+overwrite it.
+
+The relative form does not have this defect. Git chdirs to the **worktree root** before
+running a hook, so a relative `core.hooksPath` resolves per-worktree. Verified directly —
+marker hook placed only in the worktree, invoked from a subdirectory, with no such directory
+in the main checkout:
+
+```
+$ (cd <worktree>/docs && GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath \
+     GIT_CONFIG_VALUE_0=tmp-hooktest git hook run pre-commit)
+MARKER: worktree copy ran
+$ ls C:/Dev/Smatchet/tmp-hooktest
+ls: cannot access 'C:/Dev/Smatchet/tmp-hooktest': No such file or directory
+```
+
+Working around it per-invocation needs the env form, because `git -c core.hooksPath=…` does
+not propagate into the git calls the hook itself makes:
+
+```
+GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath \
+GIT_CONFIG_VALUE_0=<worktree>/scripts/git-hooks git push …
+```
+
+## Why it matters
+
+Three distinct failures, none of which announce themselves:
+
+1. **A hook fix is not live for any session until `main`'s branch carries it.** Merging to
+   `develop` is not enough; the main checkout has to be moved. The repo's own concurrency
+   rule (§ Concurrent sessions — one worktree per session, never `checkout` in a shared
+   tree) means main is routinely parked on some unrelated agent branch for days.
+2. **It fails as a false negative on the fix, not as a config error.** The banner is the
+   hook's own correct output for the code it was running. The first and most natural reading
+   is "the fix does not work" — the actual diagnosis needs someone to think of grepping the
+   installed file, which is at a path nothing in the diff mentions.
+3. **It runs the wrong gate in the other direction too.** If main is parked on a branch with
+   a *stricter* or *broken* hook, every concurrent worktree inherits it, and vice versa — a
+   worktree can push past a guard `develop` currently enforces.
+
+## Proposed fix
+
+1. **Normalise the value to the relative form** (~2 min, plus a decision on how to roll it
+   out to existing clones): `git config --local core.hooksPath scripts/git-hooks`, and the
+   same for any `config.worktree`. Empirically verified above to resolve per-worktree.
+2. **Teach `install_git_hooks()` to repair an absolute path that points at this repo's own
+   `scripts/git-hooks`.** Today that value lands in the "custom path, skip" branch, which is
+   right for a genuinely foreign path and wrong for this one — it is the same directory,
+   spelled in the form that breaks worktrees. Rewrite it to the relative form and say so;
+   keep the WARN-and-skip for anything else.
+3. **Add a `doctor.sh` check** (`scripts/dev/doctor.sh`) asserting `core.hooksPath` is
+   relative — in both the shared local config and any `config.worktree`. This is the class of
+   defect that only ever surfaces mid-incident, so it wants a check that runs when nothing is
+   wrong.
+4. **Say it in `agent-layer/docs/agent-rules/process-rules.md` § Concurrent interactive sessions.** That
+   section already owns the "worktrees share one `.git`, so X leaks across sessions" hazards;
+   "the hook you run comes from main's branch, not yours" is the same shape and is missing.
+
+Re-scoped 2026-10-04 (backlog-sweep-2026-10): fixes 1-3 landed (backlog-sweep PR #2296: setup-harness.sh rewrites an absolute hooksPath that resolves to this repo's scripts/git-hooks to the relative form in the local config and every config.worktree — also via the new 'setup-harness.sh git-hooks' subcommand — and doctor.sh WARNs on an absolute value). Remaining: step 4, the agent-layer/docs/agent-rules/process-rules.md § Concurrent interactive sessions line (that file was in another session's plan-lock during the sweep). Existing clones heal on their next setup-harness run.
+
+  Resolution (2026-12-22): documented in the layer's `process-rules.md` (#58), effective with the agent-layer bump.
 
 # `cr-out-of-band` downgrades the CR gate but cannot clear the CR gate's own pending status — the label is inert until someone re-runs the workflow by hand
 
@@ -850,6 +962,64 @@ supply-chain risk and removes a single point of failure from five required jobs.
   Resolution: applied 2026-10-05 (backlog-sweep-2026-10, PR #2296) — the font is committed, so the fetch-fontawesome action now only verifies assets/fonts/fa-solid-900.ttf against the pinned FA_SHA256 (scripts/dev/verify-fontawesome.sh, fails closed with a named ::error); no network, no single source; all six call sites unchanged.
   Status: applied (2026-10-04)
 
+- 2026-08-18 · claude-code · [tooling] · P1 — shared shell tooling has no Windows lane, so a Windows-only exec-limit regression in the *merge gate itself* shipped green and disabled gate polling on every interactive session for ~5 days
+
+  Observed while trying to merge PR #2127. `safe-merge.sh 2127` refused with
+  `GH_API_DOWN` (rc 3) on a PR whose checks were all green; the poll log read
+  `gh: Argument list too long` three times. Not an outage — Windows caps a
+  `CreateProcess` command line at 32,767 characters, and
+  [`poll_merge_gates`](../../../agent-layer/agents/scripts/core/merge-gates.sh) was
+  passing **two** independently-growing payloads on argv: the spliced `--jq`
+  filter (24,865 chars after substitution) and the GraphQL document
+  (7,795 chars), 32,660 before the `gh` path, the flags and the other fields.
+  `d63a7009` (PR #2120) had grown
+  [`merge-gates.d/10-gate-filter.sh`](../../../agent-layer/agents/scripts/core/merge-gates.d/10-gate-filter.sh)
+  by 2,166 bytes, which was the straw; the sum had been ~2.2 KB under the cap
+  before it. Full RCA: [`postmortems.md`](../postmortems.md) § 2026-08-18.
+
+  The instance is fixed in that PR (document moved off argv via
+  `-F query=@"$QUERY_FILE"`, a `< 30,000` budget assertion on the substituted
+  filter, and an E2BIG arm that reports `GH_ARGV_TOO_LONG` instead of laundering
+  an exec failure into a GitHub outage). What remains is the **class**: the
+  suite that guards the merge gate runs only on `ubuntu-latest`, where `ARG_MAX`
+  is ~2 MB — roughly 60× the limit that was breached — so the platform hosting
+  every interactive orchestrator / `git-janitor` / `smatchet-merge-watcher`
+  session is the one platform nothing tests. Any Windows-specific fault in
+  `agents/scripts/**` (exec limits, `CreateProcess` quoting, `\r\n`, path
+  separators, missing coreutils) ships green the same way.
+
+  It failed closed, which is the only reason this is a P1 and not a P0:
+  `safe-merge.sh` refused rather than merging blind. But it refused *with the
+  wrong diagnosis*, and a permanent local fault reported as a transient remote
+  one is exactly the shape that gets an operator to reach for
+  `SKIP_MERGE_GATES` — a real gate bypass one bad inference away.
+
+  Proposed gate — **one Windows smoke lane for the shared shell tooling.** A
+  `windows-latest` job running the platform-sensitive subset of
+  `tests/bats/merge_gates.bats` (bats runs under Git-Bash / MSYS2) would have
+  reproduced this on the #2120 head instead of five days later on an unrelated
+  PR. It does not need to be the full suite or a required check to pay for
+  itself: the value is that *any* exec of the real `gh`-shaped command line
+  happens once on the platform with the tight limit.
+
+  Cheaper interim, already landed: the budget assertion is a **length** check,
+  not an exec, so it catches the Windows fault while running on Linux. That is
+  the right shape for a known limit — but it only covers the limit somebody
+  thought to write down, which is precisely the property that failed here.
+
+  Second-order, worth a separate look: `10-gate-filter.sh` is a 25 KB jq program
+  living in a shell string. Even with the document off argv it has only ~7.9 KB
+  before it hits the cap on its own (5.1 KB before it trips the new budget
+  assertion), and it grows every time the gate learns a new rule. `gh --jq` has no file form, so the durable fix is to stop
+  routing it through `gh` — pipe the raw response into a standalone `jq -f
+  merge-gates.jq` — which removes the ceiling entirely and makes the filter
+  diffable, lintable and testable as a file instead of as a quoted blob.
+  Re-scoped 2026-10-04 (backlog-sweep-2026-10): the in-repo jq -f extraction landed (backlog-sweep PR #2296: the gate filter leaves argv whenever standalone jq is on PATH). What remains is a windows-latest smoke lane running the platform-sensitive subset of tests/bats/merge_gates.bats under Git-Bash, so Windows-only exec/quoting/CRLF faults in agents/scripts/** stop shipping green — a CI addition that needs a live Windows run to validate.
+  Status: partially-applied (instance fixed 2026-08-18 in PR #2129; the Windows lane and the
+    `jq -f` extraction are both open)
+  Last-reviewed: 2026-10-04
+
+  Resolution (2026-12-22): the Windows lane exists in the layer (`.github/workflows/windows-shell-smoke.yml`, #58). It polls a merged PR through the real `gh.exe`, with jq and without, and runs the platform-sensitive bats cases.
 - 2026-08-18 · claude-code · [test] · P2 — `scripts/dev/test-lua-error-log.sh` wedges `test-all.sh` **forever**: the `--spawn` ephemeral child inherits the command-substitution pipe, so `$(...)` never returns after the parent CLI exits
 
   Hit twice on one machine, on two branches, in two worktrees, at the same time:
@@ -922,6 +1092,124 @@ Applied 2026-12-22. Already fixed at the source by #2709: `LaunchEphemeralInstan
   every UI mode the menu is drawn in) and the copy-to-clipboard round-trip.
 
   Applied 2026-12-22. `tests/ui/dialog_contract_forms.test.cpp` has `AboutCommandShowsFactsAndCopies` (`app.about.open`, the modal stays open, version and dependencies filled, an empty fact shows the placeholder, the report copies, closing drops the cached facts) and `AboutOpensFromHelp`, with the locked menu in `TrackerFirstRun/HelpAboutOpensWhileMenusAreLocked` (Help menu with the first-run lock on and off, Esc closes). There is no golden image: that needs a person to approve it, and the entry asked for a bucket-E case.
+# The CR rate-limit pause classifies the whole PR diff as "code", when the only thing CR has not reviewed is one markdown file
+
+- **Category**: process
+- **Priority**: P2
+- **Date**: 2026-08-18
+- **Status**: applied — 2026-12-22, the-unwilling-agentic-bunch#55: the poller line for a clean review of an older commit now says how many files came after it and whether they are docs only, and the rate-limit BLOCK text says that no commit was reviewed. A code delta is shown, not blocked: blocking it would make every fix push wait for a new review.
+- **Found during**: un-wedging [PR #2070](https://github.com/alexandrosk0/Smatchet/pull/2070) (`branch-protection-enforce-admins`)
+
+## Symptom
+
+PR #2070 blocked on `cr-rate-limit-code-pr-auto-pause` and needed an operator waiver
+(`cr-out-of-band` + `cr-disposition:cr-rate-limited`) to merge. The waiver attests the
+operator *"consciously merged past an incomplete review"*.
+
+The review was not meaningfully incomplete. CodeRabbit reviewed commit `a31fc8cc` in full
+at 13:01:47Z with **0 actionable findings**. The head at merge time was `91a31fc6` — one
+commit later, touching **one markdown file**. That single-file delta is what the quota
+exhaustion prevented CR from re-reviewing, and it is what the whole waiver ceremony was for.
+
+## Cause
+
+[`merge-gates.sh`](../../../agent-layer/agents/scripts/core/merge-gates.sh) (its `cr_rate_limited` / `pure_docs` branch) picks between
+two rate-limit outcomes on `pure_docs` (field 28), which is
+[`is-pure-docs-diff.sh`](../../../agent-layer/agents/scripts/core/is-pure-docs-diff.sh) run over the
+**entire PR diff** vs the merge base:
+
+```
+if pure_docs → CR gate auto-downgraded to WARN (no label needed; markdown is never compiled)
+else         → BLOCK pending CR re-review; waiver requires cr-out-of-band + cr-disposition
+```
+
+#2070's full diff contains `project.config.json`, `project.config.schema.json`,
+`setup-branch-protection.sh` and `tests/bats/*.bats` — so `pure_docs=false` and it took the
+CODE branch. But every one of those files had already been reviewed clean. The classifier
+answers *"is this PR code?"* when the question the pause is actually asking is
+*"is what CR has not seen code?"*
+
+The stated justification for the pure-docs downgrade — *"markdown is never compiled"* —
+applies exactly as well to the unreviewed delta as it does to a whole-PR docs diff. The
+scope is the bug, not the policy.
+
+## Proposed fix
+
+1. **Classify the unreviewed delta, not the PR.** The poller already resolves the SHA of
+   CR's last completed review (it must, to compute `STALE_*`). Run the same
+   `is-pure-docs-diff.sh` over `<last-reviewed-sha>..<head>` and use that for the
+   rate-limit branch, falling back to the whole-PR diff when no prior review exists
+   (never-reviewed → the current behaviour is right). ~0.5d incl. bats cases for
+   never-reviewed / docs-only-delta / code-delta.
+2. **Print the delta in the BLOCK line.** `BLOCK: CodeRabbit rate-limited on a CODE PR`
+   should name what is unreviewed (`3 files, 1 code` / `1 file, docs-only`) so the operator
+   can size the risk without reconstructing the review history by hand from PR timeline
+   comments — which is what this incident cost.
+
+## Why it matters
+
+Waivers are load-bearing only while they stay rare and mean something. An attestation the
+operator is pushed into for a one-markdown-file delta trains the reflex of applying
+`cr-out-of-band` + a disposition label without reading — and the next PR where the
+unreviewed delta really is a `Source/Core` change gets the same reflexive waiver. The gate
+spends its credibility on a case it did not need to block, and has none left for the case
+it did.
+
+Re-scoped 2026-10-04 (backlog-sweep-2026-10): the #2070 shape is pinned green (backlog-sweep PR #2296: prior-commit clean review → STALE_CLEAN; the code-PR pause is gated on cr_state==NONE). Remaining: the unreviewed-delta classifier and printing the delta in the BLOCK line — and the inverse: a STALE_CLEAN head currently passes whatever the unreviewed delta contains, code included.
+
+# Piping a gate script into `tail` reports the pipe's exit code, not the gate's
+
+- **Category**: process
+- **Priority**: P2
+- **Date**: 2026-08-18
+- **Status**: applied — 2026-12-22, the-unwilling-agentic-bunch#56: `process-rules.md` § Cadence + verification names `run-gate.sh` as the way to run any command whose exit code is the verdict.
+- **Found during**: verifying the #2110 fix — reading `test-all.sh` and `check-pr-intent.sh`
+  results while shipping [Issue #2110](https://github.com/alexandrosk0/Smatchet/issues/2110)
+
+## What happened
+
+Twice in one session the orchestrator ran a verification command as
+`bash <gate>.sh 2>&1 | tail -N` and read the reported status as the gate's result.
+
+1. `bash scripts/dev/test-all.sh 2>&1 | tail -45` reported **exit 0** on a run whose own
+   `AGGREGATE` line said `Failed: 36` and which printed `Missing binary — rebuild and retry`
+   (the suite's documented `exit 2`). The 0 was `tail`'s.
+2. `bash agent-layer/agents/scripts/core/check-pr-intent.sh <body> 2>&1 | tail -30` printed
+   `INTENT_EXIT=0` while the checker was reporting a MISSING review verdict.
+
+In case 1 the masked status was one step away from being recorded as a passing
+§ Verification row in a plan doc, on a run that had actually failed. `tail -N` also
+**discarded the failure identities**, so `Failed: 36` was unattributable and the whole
+~1 h suite had to be re-run with full capture.
+
+## Why it is not obvious
+
+- `set -euo pipefail` is a property of the *script being run*, not of the orchestrator's
+  own interactive invocation, so nothing upgrades the masked status.
+- The failure is silent and looks exactly like success — there is no error text to notice.
+- The habit is reinforced by every *informational* `| tail` that is genuinely harmless.
+
+## Fix shape
+
+For any command whose **exit code is the verdict** (gates, test suites, lint runners,
+`check-pr-intent.sh`, `merge-gates.sh`):
+
+- Redirect to a file and echo the status explicitly, rather than piping:
+  `{ bash <gate>.sh > out.log 2>&1; echo "EXIT=$?" >> out.log; }` — then read `out.log`.
+- If a pipe is unavoidable, `set -o pipefail` in the *invocation*, or read
+  `${PIPESTATUS[0]}` instead of `$?`.
+- Never truncate a failing run's output with `head`/`tail` before the failure identities
+  have been extracted — capture in full, then grep.
+
+## Candidate gate
+
+`agent-layer/agents/scripts/core/` verification wrappers could refuse to be piped when their exit code
+is the product — e.g. a `[ -t 1 ] || …` guard is too blunt, but a shared
+`run-gate.sh <script> <logfile>` helper that owns the redirect + `EXIT=` stamp would give
+the orchestrator one correct invocation shape to reach for, and make the masked-status
+form the unusual one.
+
+Re-scoped 2026-10-04 (backlog-sweep-2026-10): the helper landed (backlog-sweep PR #2296: agent-layer/agents/scripts/core/run-gate.sh [--name N] <log> -- <cmd…> writes the full output to the log, appends <NAME>_EXIT=<rc>, prints the verdict lines and exits with the gate's own rc; run_gate.bats). Remaining: point agent-layer/docs/agent-rules/process-rules.md § Cadence and verification at it as the canonical invocation (that file was in another session's plan-lock during the sweep).
 
 - 2026-08-17 · orchestrator · [infra] · P2 — the merge-gate poller collapses duplicate check-runs by name; GitHub does not, so a concurrency-cancelled twin reports GATES_PASSED and then 405s the merge
   Details: Hit on PR #2071 (head `90504efe0875`), a docs-only diff where every check
@@ -1104,7 +1392,7 @@ cases — a `refs/locks/<slug>` delete from a MERGED-PR checkout is allowed, a
 ## Why it matters
 
 The stale-lock class this compounds is filed separately
-([`2026-08-17-pr-body-rewrite-drops-lock-slug-marker.md`](tooling/2026-08-17-pr-body-rewrite-drops-lock-slug-marker.md)),
+([`2026-08-17-pr-body-rewrite-drops-lock-slug-marker.md`](applied-2026-08.md)),
 and the two chain: the automated release silently no-ops, and then the documented manual
 recovery is blocked by a hook that tells the operator they are almost certainly doing
 something wrong. The cost is not the extra env var — it is that reaching for
@@ -1231,6 +1519,217 @@ motivated this entry, and any sibling with the same shape has the same exposure.
 Triggered-follow-up: when=pr-count:base=develop;since=2026-08-17;n=20; action=re-check whether StubAiClientCancel or another wall-clock unit assertion has failed a required check again; baseline=1 observed flake and 1 observed pass on token-identical code, 2026-08-17 (PR #2090); fired=2026-10-06
   Resolution: applied 2026-10-06 (backlog-sweep-2026-10, PR #2296) — StubAiClientCancel.test.cpp's three wall-clock checks are advisory (WARN_LT / WARN_FALSE) while its behaviour checks stay hard (plus two new ones: every emitted delta reached onDelta; no final delta after cancel), and the file joined the Linux subset. 20/20 passes under full CPU saturation and with the test pinned to one busy CPU. Not swept: the sibling wall-clock CHECKs in BulkImportAbandonNonBlocking, CallstackParser, CancelToken, SubprocessCapture and UserInfoActivityCancelUaf tests (files under other sessions' locks at the time); the enumerator above still lists them.
   Status: applied (2026-10-06)
+
+# Every rung of the review-assurance ladder fails open
+
+- **Category**: process
+- **Priority**: P1
+- **Date**: 2026-08-17
+- **Observed on**: PR #2090 — `adversarial-code-review: 4 findings, all fixed` went green; an independent pass afterwards found 11, six of them defects in the diff; PR #2395 — one-line relay config merged with CodeRabbit `skipped`, Bugbot `neutral` and an `n/a` verdict line under the documented `cr-auto-review-disabled` waiver (no review of any kind; [postmortem](../postmortems.md#2026-11-10--pr-2395--override-cr-out-of-band--cr-dispositioncr-auto-review-disabled-on-a-one-line-relay-config-change-coderabbit-skipped)); PR #2392 — test-tooling diff merged after a manual CodeRabbit trigger came back `Review rate limited`, Bugbot `neutral`, under the `cr-auto-review-disabled` waiver (a six-round separate-context code-review agent did review it; [postmortem](../postmortems.md#2026-11-11--pr-2392--override-cr-out-of-band--cr-dispositioncr-auto-review-disabled-after-a-manual-coderabbit-trigger-was-rate-limited)); PR #2408 — test-tooling diff merged with CodeRabbit never reviewing it (under-10-stars notice only) and Bugbot at its usage limit, under the `cr-auto-review-disabled` waiver (a two-round separate-context code-review agent did review it; [postmortem](../postmortems.md#2026-11-12--pr-2408--override-cr-out-of-band--cr-dispositioncr-auto-review-disabled-on-a-test-tooling-diff-coderabbit-never-reviewed)); PR #2401 — UI refactor CodeRabbit did review (1 finding, fixed), merged under the same waiver because `merge-gates.sh` read the clean incremental review as `STALE_UNKNOWN` and the re-review was rate-limited ([postmortem](../postmortems.md#2026-11-12--pr-2401--override-cr-out-of-band--cr-dispositioncr-auto-review-disabled-after-coderabbit-reviewed-the-code-but-the-gate-read-its-clean-incremental-review-as-stale)); PR #2409 — grid-header UI change CodeRabbit never reviewed (rate-limited), merged under the same waiver with a three-round code review, all findings fixed ([postmortem](../postmortems.md#2026-11-12--pr-2409--override-cr-out-of-band--cr-dispositioncr-auto-review-disabled-on-a-grid-header-change-coderabbit-never-reviewed)); PR #2407 — large left-view feature CodeRabbit reviewed at an earlier head, with one later CI-wiring commit it did not see, merged under the same waiver as `merge-gates.sh` read the state as `STALE_UNKNOWN` ([postmortem](../postmortems.md#2026-11-12--pr-2407--override-cr-out-of-band--cr-dispositioncr-auto-review-disabled-after-coderabbit-reviewed-an-earlier-head-and-a-ci-wiring-commit-followed)); PR #2410 — strict-zone tracker fix CodeRabbit reviewed through its last code commit, with only develop merge-ins after, merged under the same waiver as `merge-gates.sh` read the clean follow-up review as `STALE_UNKNOWN` ([postmortem](../postmortems.md#2026-11-13--pr-2410--override-cr-out-of-band--cr-dispositioncr-auto-review-disabled-after-coderabbit-reviewed-the-last-code-commit-and-only-develop-merge-ins-followed)); PR #2430, #2432, #2433 — input-UX and picker UI changes merged under `cr-out-of-band`: #2430 rate-limited and never reviewed, #2432 reviewed through `dc588ba99` with three later code commits unseen (`STALE_UNKNOWN`), #2433 a summary only; each with a code-review agent verdict pinned to the merged head ([postmortem](../postmortems.md#2026-11-19--pr-2430-2432-2433--override-plan-lock-out-of-band-over-four-lock-crossings-two-of-them-merge-clean-against-the-holders-open-pr-plus-cr-out-of-band-on-all-three)); PR #2443, #2451, #2454 — input-UX, pane-picker and CI-pin changes merged under `cr-out-of-band` with CodeRabbit `skipped` on every merged head: #2443 and #2454 never reviewed (under-10-stars notice only), #2451 reviewed at `2fa0a82e5f` with one later code commit unseen; each with a code-review agent verdict pinned to the merged head ([postmortem](../postmortems.md#2026-11-20--pr-2443-2451-2454--override-cr-out-of-band-on-all-three-coderabbit-skipped-on-every-merged-head-plus-a-plan-lock-out-of-band-label-on-2443-that-its-merged-head-never-needed)); PR #2440, #2441 — input-UX Wave 2 pieces 4.6 and 4.5 merged under `cr-out-of-band` with CodeRabbit `skipped` on both merged heads, never reviewed (under-10-stars notice only); each with a code-review agent verdict pinned to the merged head ([postmortem](../postmortems.md#2026-11-20--pr-2440-2441--override-cr-out-of-band--plan-lock-out-of-band-on-both-coderabbit-skipped-on-both-merged-heads-plan-lock-gate-green-on-both)); PR #2437, #2438, #2485, #2490, #2492, #2493, #2494, #2495, #2496, #2497 — merged under `cr-out-of-band` with no CodeRabbit review of the merged head ([postmortem](../postmortems.md#2026-11-26--pr-2437-2438-2485-2490-2492-2493-2495-2496-2497--override-cr-out-of-band-on-all-nine-with-cr-dispositioncr-auto-review-disabled)); PR #2367, #2373, #2377, #2383, #2388, #2393, #2399, #2519 — merged under `cr-out-of-band` with CodeRabbit reporting `Review skipped` ([postmortem](../postmortems.md#2026-11-26--pr-2367-2373-2377-2383-2388-2393-2399-2519--override-cr-out-of-band-on-all-eight-with-cr-dispositioncr-auto-review-disabled)); 24 PRs merged 2026-11-27 and 2026-11-28 under `cr-out-of-band`, 23 of them with no CodeRabbit review recorded (see the 2026-11-28 entry in [`postmortems.md`](../postmortems.md)); PR #2547, #2552, #2555, #2556, #2557, #2559, #2562, #2565 — merged 2026-11-28 under `cr-out-of-band` with CodeRabbit `skipped` and no trigger comment (see the 2026-11-28 entry for those eight in [`postmortems.md`](../postmortems.md)); PR #2561, #2563, #2566, #2571, #2572, #2574 — merged 2026-11-28 and 2026-11-29 under `cr-out-of-band` with no CodeRabbit review recorded — and #2567, waived although CodeRabbit had reviewed it (see the 2026-11-29 entry in [`postmortems.md`](../postmortems.md)); PR #2569, #2575, #2576, #2578, #2581, #2582, #2583, #2584, #2586, #2587, #2588, #2593, #2594, #2599, #2610, #2612, #2613, #2616, #2618, #2619 and #2621 — merged 2026-11-29 to 2026-12-05 under the same waiver; CodeRabbit reviewed five of them on an earlier commit and none on the merged head, in the 2026-12-05 entry in [`postmortems.md`](../postmortems.md); PR #2631, #2640, #2655, #2657, #2672, #2674 and #2675 — merged 2026-12-06 to 2026-12-08 under the same waiver; CodeRabbit reviewed #2631 and #2655 on earlier commits and none of the seven on the merged head, in the 2026-12-08 entry in [`postmortems.md`](../postmortems.md); PR #2642, #2659, #2693 and #2695 — merged 2026-12-07 to 2026-12-11 under the same waiver with CodeRabbit `skipped` on every merged head, in the 2026-12-11 entry in [`postmortems.md`](../postmortems.md).
+- **Status**: applied — 2026-12-22, action 1 in the-unwilling-agentic-bunch#55: `record-review-verdict.sh` writes `; reviewer: <who>` on the verdict line, `self` by default. Action 2: the `CR findings (0 actionable)` status now fails while the OSS opt-in is not taken, and `All checks green (block-on-any-red)` blocks on it, so the skip no longer passes unseen. Actions 3 and 4 had landed.
+
+## What happened
+
+PR #2090's review posture looked complete and was not. Three things combined:
+
+1. The `adversarial-code-review:` line in the PR body was filled from a **self**-review conducted
+   while authoring the diff. It was a real review — it found four genuine defects and they were
+   fixed before push — but the author and the reviewer were the same pass over the same mental model.
+2. **CodeRabbit had not reviewed it.** Its StatusContext reports `success` with
+   `Review skipped: manual review required for this OSS repository`. A `success` that means "did
+   nothing" is indistinguishable, to any consumer reading conclusions, from one that means "reviewed
+   and found nothing". Note what this status does **not** mean: the review is **opt-in**, not
+   unavailable — CodeRabbit requires a manual trigger on repositories with fewer than 10 stars, and
+   `@coderabbitai review` obtains one on demand. Reading the skip as "no review is obtainable" is a
+   second, separate error, and the author of this entry made it before re-reading the bot's own
+   comment.
+3. **Cursor Bugbot returned `neutral`** — also not a review, also not a failure.
+
+So `CR finding gate` passed, and every visible signal said reviewed. An independent pass run later,
+on the same diff, returned **11 findings — six of them defects in the change itself**, including two
+regressions relative to base and one unsuppressable hard-FAIL shape
+(`revisit=2026-roadmap` firing absolute `deviation-overdue`). None were subtle
+enough to need luck: they were reachable by running the gate on eight one-line fixtures.
+
+## Three rungs, all failing open
+
+Chasing this on #2090 turned up not one weak check but a **ladder**, where every rung converts "not
+reviewed" into something a reader scores as "reviewed, clean". Each rung was verified against the
+source or observed live, not inferred.
+
+**Rung 1 — the verdict line is a presence check.** `check-pr-intent.sh` / the `Intent section` job
+regex-match `adversarial-code-review: N findings, …` and a `head=` binding. Nothing correlates that
+string with a review artifact — not a run id, not a reviewer identity, not a finding count anyone else
+produced. An author who self-reviews honestly and an author who types the line satisfy it identically.
+The script says so itself: *"This proves a claim was RECORDED, never that the review ran."* The
+head-binding half genuinely works — it invalidated the line on two pushes during this PR — but it
+binds *when* the claim was made, not *whether* it is true.
+
+**Rung 2 — the merge poller fast-passes the OSS skip.** `merge-gates.sh` field 23,
+`cr_review_skipped`: true when the `CodeRabbit` StatusContext is SUCCESS with description
+`Review skipped` and not the too-many-files size-skip. Its comment: *"A TERMINAL generic skip: CR
+processed the PR and declined an incremental review (docs-only / path-filtered / trivial diff). The
+NONE branch uses it to fast-pass."* So the skip is not merely ambiguous — it is **actively scored as a
+pass**. The justification assumes the skip is *content*-based. In this repository it is **policy**-based:
+CodeRabbit requires a manual trigger under 10 stars, so the identical skip lands on every PR regardless
+of content. A 1030-line gate-logic change and a typo fix produce the same signal, and the fast-pass
+reads both as "nothing worth reviewing" when they mean "nobody asked".
+
+(Note for future readers: CodeRabbit's own recalled learning states merge-gates *"blocks on
+review-skipped marker"*. That is inverted for the generic skip — `cr_size_skipped` is the hard block,
+`cr_review_skipped` is the fast-pass. Read the script, not the learning.)
+
+**Rung 3 — the opt-in path can fail while still looking pending.** Asking is possible, so this ladder
+should end in a real review. On #2090 it did not: two invocations
+(`8c278d40-fc8e-45c9-834b-840c70534e29`, `full review`, and `af5fbda5-9ea8-491d-8390-3dfea2f55af1`,
+`review`) were both acknowledged and both returned only *"An error occurred during the review process."*
+Worse, the first failure was published by **editing the acknowledgement comment in place** — a
+collapsed `<details>Action performed — Full review triggered</details>` became
+`<details>❌ Action failed — Review failed</details>` while the comment's visible first line still read
+"Full review requested for #2090". The webhook is `issue_comment.edited`, which most watchers ignore.
+A reader not diffing comment edits sees a review that looks in-flight, indefinitely.
+
+So the honest coverage on #2090 was: one `/code-review` pass (11 findings, 6 real defects) plus the
+author's self-review. **No external reviewer read it**, and three separate signals implied otherwise.
+
+## Why it matters
+
+This is the same fail-open shape #2090 exists to fix, one level up. `deviation-overdue` was green
+because the parser could not see 57% of the markers; the review ladder is green because no rung can see
+whether a review occurred. Both report on their own blind spot, and both fail in the reassuring
+direction — and the review ladder is what let the deviation fix ship with six defects in it, two of
+them regressions and one an unsuppressable repo-wide hard FAIL.
+
+The cost is not hypothetical: it lands on whoever reads the PR next and prices "reviewed" from the
+signals. On #2090 those signals were a green `CR finding gate`, a `CodeRabbit` context reading
+`success`, and a Bugbot `neutral` — three greens over zero external review.
+
+A separate mechanism, the `CR findings (0 actionable)` StatusContext posted by `cr-finding-gate.yml`,
+blocks `merge-gates.sh` through the CI bucket when it sits pending (the pending count takes no
+`$downgraded` subtraction, so no label reaches it). That was filed on `develop` via PR #2094 and is
+**not** the same thing as `cr_review_skipped` above — do not conflate them. This entry is about the
+review-assurance ladder.
+
+## Concrete next action
+
+1. **Distinguish "reviewed, clean" from "not reviewed".** Where the verdict line is parsed, require
+   evidence naming what ran — a reviewer identity, or a tool plus run id. A self-review is legitimate
+   and should stay allowed, but it should have to *say* it is one (`adversarial-code-review: self; N
+   findings…`), so the next reader can price it correctly. Enumerator: every PR body on `develop`
+   carrying an `adversarial-code-review:` line; today none records who reviewed.
+2. **Stop fast-passing a policy skip.** `merge-gates.sh` should distinguish "CR declined *this diff*"
+   from "the opt-in was never taken". The narrow fix is to exclude the
+   `manual review required for this OSS repository` description from the `cr_review_skipped`
+   fast-pass, so it routes through the NONE branch instead. The machinery to then obtain a review
+   already exists and is switched off: `nudge_coderabbit()` posts `@coderabbitai review` once per
+   HEAD, but the NONE-path counter defaults to **0 = DISABLED**. Setting it non-zero takes the opt-in
+   automatically. Enumerator: `grep -n 'cr_review_skipped\|nudge_coderabbit' agents/scripts/core/merge-gates.sh`.
+3. **Do not let a self-review satisfy the gate on a diff that changes gate logic.** A change to
+   `lint-rules.d/**` or `agents/scripts/core/**` alters what every other gate can see, which is
+   exactly where a blind spot is most expensive. Require a second pass for that path set.
+4. **Treat a failed review invocation as a first-class state.** A `Review failed` that is published by
+   editing a collapsed block in an older comment is indistinguishable from a review still running. If
+   the merge poller consults CR at all, it should treat "requested and failed" as *not reviewed*
+   rather than reading the acknowledgement as engagement.
+
+Replaying the motivating case: #2090 touches `lint-rules.d/**`, so (3) would have required the
+independent pass **before** push rather than hours after; (1) would have made the PR body say `self`
+where it implied otherwise; (2) would have surfaced the missing review instead of fast-passing it; and
+(4) would have caught that two requested reviews had already failed.
+
+**Twice-corrected entry, and worth saying why.** The first draft claimed the OSS skip meant a review
+was *unavailable*; the second claimed the skip *blocked* the merge poller. Both were wrong, and both
+errors came from reasoning about `merge-gates.sh` and CodeRabbit's behaviour without opening either
+source. That is precisely the failure mode the #2090 ledger records for its own verdicts — *an artifact
+that exists is not an artifact you have read* — reproduced here by the person writing it down.
+
+Triggered-follow-up: when=pr-count:base=develop;since=2026-08-17;n=25; action=check whether any PR carrying an adversarial-code-review line records who reviewed, and whether a lint-rules.d change has shipped on a self-review alone; baseline=0 of N record a reviewer as of 2026-08-17; fired=2026-10-18
+Follow-up check (2026-10-18): unchanged. 0 of about 25 sampled merged PRs (#2325-#2349 plus 7 lint-rules.d PRs) name a reviewer on their `adversarial-code-review:` line, and #2203's lint change shipped on a self-review per its own line. The entry's fix (a reviewer or run-id field the gate requires) is still open.
+
+Re-scoped 2026-10-04 (backlog-sweep-2026-10): action 4 landed (backlog-sweep PR #2296: in the OSS arm a CodeRabbit error reply after the human ask is a terminal failure naming the re-ask / waiver). Remaining: (1) the verdict line records no reviewer (a reviewer field in verdict_re, synced between check-pr-intent.sh and doc-validation.yml); (2) merge-gates.sh still fast-passes the OSS 'manual review required' skip via cr_review_skipped; (3) no second-pass requirement for gate-logic diffs.
+
+Action 3 landed 2026-11-04 (the-unwilling-agentic-bunch#17, host pointer bump plus the host `independent-review.yml` job):
+- A PR that touches the review-enforcement surface (`RA_ENFORCEMENT_GLOBS`) must carry an `independent-review: <reviewer>; N findings… (head=<sha>)` line. That surface covers `agents/scripts/core/**`, `agents/scripts/project/**` (so `lint-rules.d/**`), `scripts/dev/**`, `scripts/git-hooks/**`, `.github/**`, harness hooks, `project.config.json` and, in this repo, the `agent-layer` pointer.
+- The line must name a reviewer other than the PR author; self, placeholders and the PR author's login are rejected.
+- The line is bound to the PR head, and it is enforced by `Independent review (enforcement surface)` in both repos.
+- Same honest limit as the verdict line: it proves a claim was recorded for the head, not that the review ran.
+- Remaining: (1) and (2) above.
+# A PR-body rewrite deletes the `lock-slug:` marker and `Plan-lock cleanup` still reports success
+
+- **Category**: tooling
+- **Priority**: P1
+- **Date**: 2026-08-17
+- **Found during**: shipping [PR #2097](https://github.com/alexandrosk0/Smatchet/pull/2097) (`github-issue-body-empty-line`)
+
+## Symptom
+
+PR #2097 merged clean. The `Plan-lock cleanup` workflow ran, concluded **success**,
+and `refs/locks/github-issue-body-empty-line` was **still live** afterwards — found
+only because the closeout step happened to check. The run's only trace of the miss:
+
+```
+::notice::No 'lock-slug: <slug>' line found in PR body; no release.
+```
+
+Released by hand afterwards (`was bf0007015a6f65486449ff89561ae1e619907359`).
+
+## Cause
+
+The lock was claimed and the PR body *did* carry the bare `lock-slug:` line at PR-open
+time. Later in the same ship-loop the `Intent section` CI check went red, and the fix
+was a **full PR-body rewrite** (`gh pr edit --body`) adding the `## Intent` section and
+a head-bound review verdict. The rewrite composed a fresh body and did not carry the
+marker forward, so by merge time the string `lock-slug:` was absent entirely.
+
+The [`lock-cleanup.yml`](../../../.github/workflows/lock-cleanup.yml) parse step then
+took its no-match branch — `::notice::` + `exit 0` + `slug=` — and the delete step,
+gated on `steps.parse.outputs.slug != ''`, reported **skipped**. Green run, no release.
+
+## Why this is not the entry already on file
+
+[`2026-08-16-commented-lock-slug-marker-silently-skips-release.md`](applied.md)
+covers the *commented-out* marker (`<!-- lock-slug: … -->` — present but unanchored),
+and its proposed guard is explicitly keyed on that shape: *"when the body contains
+`lock-slug:` but the anchored regex matched nothing"*. **That guard cannot fire here** —
+the rewrite left no `lock-slug:` substring to detect. Same outcome (green run, stale
+lock), disjoint detection surface. A fix for the commented case ships believing the
+class is closed while this variant stays open.
+
+The defect both share: the workflow reads the PR body as the **sole** record of the
+claim, and a body is mutable by anything that edits it — CI-fix rewrites, template
+churn, a bot. `refs/locks/<slug>` itself already records the claiming branch, so the
+authoritative pairing exists outside the body and is never consulted.
+
+## Proposed fix
+
+1. **Stop treating the body as the claim record.** In the cleanup workflow, when the
+   body yields no slug, query `refs/locks/*` for a lock whose recorded claimant branch
+   equals `github.event.pull_request.head.ref`. A hit means the marker was lost, not
+   absent: `::error::` and release (or fail loudly, naming the slug). This covers the
+   commented, deleted, and never-written cases in one check, because it keys on the lock
+   instead of on the prose. ~0.5d incl. a bats case alongside the existing `EXPECTED_PAT`
+   assertions.
+2. **Make the body-edit path marker-preserving.** Any ship-loop step that rewrites a PR
+   body (Intent-gate remediation, verdict stamping) must re-read the existing body and
+   carry `lock-slug:` / `holds-lock:` forward, or refuse. Cheapest form: a
+   `gh pr edit --body` wrapper under `agent-layer/agents/scripts/core/` that diffs old→new for
+   dropped marker lines.
+3. **Assert at close, not days later.** The closeout sweep already knows the PR number;
+   have it verify no `refs/locks/*` names this branch after merge, so the miss surfaces
+   in the same turn instead of waiting for the 14-day staleness sweep.
+
+## Why it matters
+
+A stale lock is a live false-positive for every sibling session — Layer B of plan-lock
+enforcement (`scripts/git-hooks/pre-push` stage (C)) refuses contended pushes against it,
+so an unreleased lock blocks work on files nobody holds. And the signal shape is the worst
+available: the gate whose entire job is releasing the lock reports **success** while
+skipping the release — the "gate, don't trust" failure mode this repo files postmortems
+over.
+
+Re-scoped 2026-10-04 (backlog-sweep-2026-10): fixes 1 and 2 landed (backlog-sweep PR #2296: branch-keyed release at close; agent-layer/agents/scripts/core/lib/pr-body-edit.sh refuses a body that drops a lock-slug:/holds-lock: line, and ship-loops.md routes body rewrites through it). Remaining: fix 3, a closeout-sweep assertion that no refs/locks/* names the merged branch.
+
+  Resolution (2026-12-22): item 3 landed in the layer (#58): `git-janitor.sh` warns when the branch it deletes still holds a plan-lock.
 
 - 2026-08-16 · orchestrator · [infra] · P2 — four docs still describe the pre-all-gates-blocking world, so a reader planning CI-gating work inherits a blocker that no longer exists
   Details: the all-gates-blocking flip set `MERGE_GATES_BLOCK_ALLOWLIST_RE="."` (`agents/scripts/core/merge-gates.d/00-common.sh:42`) — every check-run blocks unless its NAME contains `advisory` — and neither bucket-C nor bucket-E carries a job-level `continue-on-error` any more (only the two documented step-level masks). Four places still said otherwise: (1) `testing-surface-roadmap.md:275-282` — Slice B's stated blocker false in all three clauses (Mesa exe boots; blanket `continue-on-error` gone; the allow-list itself retired); (2) `docs/guides/testing-surface.md` + (3) `infra.md:14` — "fully advisory to the merge-gate poller"; (4) refs to `infra.md` `bucket-mesa-exe-boot` pointing at the wrong file (entry moved here; premise falsified 2026-06-18 — exe boots ~2 s under llvmpipe, the ~26 s exit was the since-fixed `--spawn` exit-code bug).
@@ -1960,7 +2459,7 @@ something other than the behaviour it names).
     observation above: a `claude[bot]`-authored trigger drew nothing for 31
     min. Treat that as an unexplained result for that one app identity, not a
     policy, and read
-    [`2026-08-16-cr-gate-nudge-403-and-the-withdrawn-bot-identity-claim.md`](tooling/2026-08-16-cr-gate-nudge-403-and-the-withdrawn-bot-identity-claim.md)
+    [`2026-08-16-cr-gate-nudge-403-and-the-withdrawn-bot-identity-claim.md`](applied-2026-08.md)
     for the full timeline and the experiment that would settle it. Note this does NOT retract the
     `curl -X PATCH` advice in the sibling entry
     [`2026-08-16-verdict-head-hex-hand-copied-into-pr-body.md`](applied.md):
@@ -2365,6 +2864,222 @@ Follow-up check (2026-10-18): resolved. 0 SMATCHET_DEVIATION markers in Source/ 
 1. The 2026-09-30 / 10-01, 11-30 / 12-01 and 2026-12-31 cohorts were each re-evaluated in their own PR (#2272, #2275, #2280). Markers were retired where they exempted nothing, folded where the clone could be folded, set to `revisit=never` where standing, and otherwise staggered with a debt entry. Unwrapping the wrapped markers showed the 2026-12-31 cohort had been larger than the gate could see.
 2. The `deviation-cohort` WARN in `test-lint-rules.sh --diff` fires when a diff adds a marker on a date more than 8 markers already share (`SMATCHET_DEVIATION_COHORT_MAX`). The `--scan-revisit-cohorts` sweep lists every crowded date. The last such date, 2027-03-31 with 21 markers, was spread by group so that no date holds more than 8.
 3. `cpp-rules.md` states that `deviation-overdue` is a strict, whole-tree, merge-blocking rule, and the AGENTS.md contract-card row lists it as absolute.
+
+- 2026-08-16 · orchestrator · [tooling] · P1 — a `Review rate limited` CodeRabbit status is accepted as review evidence somewhere in the merge path: **48 PRs merged with the `CR findings (0 actionable)` context GREEN on a head CR never reviewed**, 38 of them code PRs that the documented CODE-PR pause should have blocked, and only 4 of the 48 carrying any override label
+  Details: found by a full-history sweep (2026-08-16) of every merged PR above
+    #500 — 1,416 PRs — reading each merged head SHA's status contexts plus CR's
+    reviews and comments on that same SHA (review evidence matched by
+    `commit_id == merged head sha`, so a review of an earlier head does not
+    count). 80 of the 1,416 merged with the CR gate context reporting `success`
+    and **no CR review node on the merged head at all**; 48 of those carry CR's
+    own `CodeRabbit` StatusContext with `state=success, description="Review rate
+    limited"` — CR stating in its own words that it did not review.
+    Merged 2026-07-22 (#1909) → 2026-08-11 (#1994). Only **4** (#1962, #1964,
+    #1965, #1977) carried `cr-out-of-band`, so 44 were not conscious overrides —
+    the operator was told the gate was green. 19 of the 48 got a rate-limit
+    notice comment on the head and nothing else; the rest got no CR output
+    whatsoever. Code-bearing, not docs: classified against the poller's own
+    `pure_docs` regex (`^(docs/|backlog/|agents/scripts/|.*[.]md$)`), **38 of the
+    48 are NOT pure-docs** — #1962 (bucket-C screenshot determinism, 14 code
+    files), #1989/#1994 (tracker-type resolution), #1992 (icon-upload latch),
+    #1984 (dock writes against a dead pane), #1957–#1960 (the PowerShell→bash
+    toolchain port), #1964/#1977 (the gate scripts themselves).
+    Two paths could produce this and the evidence does not separate them
+    post-hoc, so both need closing:
+    (a) **Server-side gate.** `.github/actions/cr-finding-gate/action.yml`
+    resolved any CR `SUCCESS` description to `post success "CodeRabbit completed
+    with no review on head (skipped/clean)"` until the `rate.?limit|limit
+    reached` branch (now action.yml:395) landed in #1996 on **2026-08-11
+    12:40Z**. 37 of the 38 code merges precede that timestamp. **#1994 does
+    not** — it merged 2026-08-11 21:45Z, nine hours after the fix, still green
+    on a rate-limited head; that single case needs a run-log check before the
+    server side is called closed.
+    (b) **Poller.** `agents/scripts/core/merge-gates.sh` documents the right
+    behaviour at :1340-1352 — `cr_rate_limited` + non-pure-docs + `cr_state=NONE`
+    → `cr_pass=false` (`cr-rate-limit-code-pr-auto-pause`) — but that block is
+    computed at :1339, *after* the `NONE` arm at :955-1036 has already set
+    `cr_pass=true` via the grace branches (:1013-1022 "status=SUCCESS but no
+    inline evidence after grace … assume status-only", :1029-1034
+    "grace-expired"). The later assignment does win, so the pause is reachable —
+    but any merge that did not run through this poller (native merge, GitHub
+    auto-merge on required contexts, `--admin`) never sees it at all, and the
+    required-context path is exactly (a).
+    Sibling note on the same block: the pure-docs auto-downgrade (:1341-1345)
+    counts `agents/scripts/**` as docs — "markdown is never compiled" is not true
+    of the shell that runs the merge gates. #1938 took that path.
+    Widened sweep (same day, re-run over all 1,416 merged PRs rather than only
+    the green-gate ones): the rate-limit class is **51**, not 48 — the extra 3
+    merged with the gate still `pending`, so they are also Class B of the sibling
+    entry. Split by whether CR ever reviewed *any* head of the PR: 28 were never
+    reviewed at all; 23 were reviewed on an earlier head, so real findings exist
+    but the merged diff was never seen.
+  Concrete next action: (1) verify #1994 against the #1996 action revision — if
+    the fixed action greened a `Review rate limited` head, the description match
+    is not reached on that code path and the bug is still live server-side;
+    (2) hoist the rate-limit verdict in `merge-gates.sh` so `cr_rate_limited` is
+    evaluated *inside* the `NONE` arm, before the grace branches assign
+    `cr_pass=true`, rather than relying on a later re-assignment — the grace
+    branches are the generic fail-open and should never see a head CR has
+    explicitly declined; (3) narrow the pure-docs auto-downgrade to exclude
+    `agents/scripts/**` (gate shell is executable, and a rate-limited review of a
+    gate change is precisely the review worth waiting for); (4) add
+    `cr_finding_gate` bats cases per CR description string — `Review rate
+    limited`, `Review skipped: manual review required…`, `Review skipped`,
+    `Review completed`, and a genuinely unknown string — asserting
+    PENDING/PENDING/SUCCESS/SUCCESS/SUCCESS, so the vocabulary cannot regress
+    silently again. Est ~0.5 d. **Partially shipped by #2036** (merged
+    2026-08-16, after this entry was written): the action now classifies
+    `manual review required` as a not-a-review marker and self-heals with a
+    `never-reviewed` nudge — but it matches that string only, so a
+    `Review rate limited` head is untouched by it — that string was #1996's
+    job, and #1994 is the open question about whether #1996 actually holds. Items (1)-(4) stand for the rate-limit vocabulary. Cross-ref: the
+    manual-review-required sibling, now archived in `applied.md` (fixed by
+    #2036; its 4 merged PRs are recorded there);
+    `2026-08-16-cr-gate-greens-with-no-cr-status-on-head.md` (third string: none
+    at all); #1996; #2004.
+  Re-scoped 2026-10-04 (backlog-sweep-2026-10): items 2-4 landed (backlog-sweep PR #2296: a rate-limited code PR blocks inside the CR NONE arm; agents/scripts/ left $pureDocs; bare 'Review skipped' and unknown descriptions pinned). Only item 1 remains: check #1994's cr-finding-gate run log against the #1996 action revision to confirm whether the server-side 'Review rate limited' match is reached on that code path — log forensics, not a code change.
+  Status: applied (flipped at archival)
+  Last-reviewed: 2026-10-04
+
+  Resolution (2026-12-22): item 1 answered. #1994's gate run (31324066707) finished 2026-08-09T16:32:59Z, before the rate-limit arm of #1996 landed on 2026-08-11, so it ran the old action. The current action has the arm and tests for it.
+
+- 2026-08-16 · orchestrator · [tooling] · P1 — absence of any CodeRabbit signal is resolved to *pass*, not *block*: 27 PRs merged with the CR gate GREEN while CR had posted **no review, no comment and no StatusContext at all** on the merged head — and a further 136 merged while the required `CR findings (0 actionable)` context was never green (82 of those with no CR signal either), so the required check is not, in practice, required
+  Details: same 2026-08-16 sweep as the two sibling entries — every merged PR
+    above #500 (1,416), each merged head SHA's status contexts plus CR reviews
+    and comments on that SHA.
+    **Class A — gate green, CR silent (27).** No `CodeRabbit` StatusContext
+    exists on the merged head and no CR review or comment landed on it, yet
+    `CR findings (0 actionable)` reads `success`. 14 carried `cr-out-of-band`
+    (conscious overrides, working as designed) and 3 are dependabot bumps
+    (#1582/#1902/#1926, exempt by policy). The remaining **10 are unlabelled and
+    unexplained**: #1727, #1731, #1737, #1748, #1767, #1781, #1782, #1784,
+    #1795, #1798 (2026-07-10 → 07-12, all docs/backlog reconcile PRs — low stakes
+    individually, but they prove the shape).
+    **Class B — merged on a never-green gate (136).** The required context was
+    still `pending` at merge on 136 PRs, `failure` on 5 (#746, #780, #904, #1155,
+    #1745), and absent entirely on 25 (pre-gate). Of the 136 pending, **82 also
+    had no CR StatusContext**: 1 in May, 11 in June, **70 in July**, tail
+    #1788–#1796. Earlier spot-checks (#1029, #1299) show the pending text
+    verbatim: *"awaiting CodeRabbit review on current head"* — merged anyway.
+    Mechanism, both surfaces fail open on absence:
+    - Poller: `agents/scripts/core/merge-gates.sh:1029-1034` — *"Grace window
+      expired without a review or SUCCESS status; treating NONE as pass"* →
+      `cr_pass=true`, WARN only. A stuck integration and a never-installed
+      reviewer are indistinguishable from a clean one after 10 polls
+      (`MERGE_GATES_CR_GRACE_POLLS`).
+    - Server side: `.github/actions/cr-finding-gate/action.yml` posts PENDING and
+      leaves it there when CR never reports — correct — but Class B shows a
+      pending required context did not stop 136 merges. Either the context is not
+      actually in `develop`'s required set, or those merges used `--admin` /
+      native merge. Branch protection is unreadable from an agent token
+      (`Resource not accessible by integration`), so this needs a maintainer to
+      confirm which.
+    The July concentration of Class B (70 of 82) overlaps the rate-limit cluster
+    in the sibling entry, i.e. the same CR-quota window produced both an
+    accepted-as-green fail-open and a merged-past-pending one.
+    **Class C — the self-improvement exemption (30 merged, 12 of them inside the
+    unreviewed-80).** Distinct from A and B and *deliberate*
+    (`merge-gates.sh:1443-1453`, mirrored in the action): a diff entirely under
+    `docs/self-improvement/**` greens the gate with `self-improvement-only diff
+    (N file(s)) — CR review exempt`, no review required. Recorded here not as a
+    bug but as the fourth way the gate reads green on an unreviewed head, so a
+    reader counting review coverage does not mistake these 30 for reviewed.
+    **Reproduced by the PR that files these entries.** #2038 (this filing) opened
+    2026-08-16 17:21Z; CR posted `Review skipped: manual review required for this
+    OSS repository`, Cursor Bugbot replied *"couldn't run — usage limit
+    reached"*, and the `CR finding gate` posted `success` at 17:23:11 on the
+    Class-C path — **green in under two minutes with neither reviewer having read
+    a line**. Both fallbacks being unavailable at once is the case the exemption
+    was never scoped against: it was justified as belt-and-suspenders beside a
+    `.coderabbit.yaml` path filter, on the assumption that a real review is
+    merely redundant here, not absent. A manual `@coderabbitai review` was
+    triggered on #2038 rather than merging on that green.
+  Concrete next action: (1) maintainer to dump `develop`'s required-status-check
+    set and confirm `CR findings (0 actionable)` is in it and that admin
+    enforcement is on — Class B is either a protection-config gap or an `--admin`
+    habit, and the fix differs; (2) make the poller's grace expiry terminal
+    instead of passing — after the window, block with the nudge already proven to
+    work (`@coderabbitai review`), and require `cr-out-of-band` + `cr-disposition`
+    to merge on a silent head, matching what the size-skip and rate-limit arms
+    already demand; a "CR never ran" head is exactly the case a label should have
+    to attest; (3) record the CR verdict string in `merge-snapshots.jsonl` (it
+    carries `gates`/`redChecks`/`overrideLabels` but nothing about review
+    evidence, which is why this needed a 1,416-PR API sweep to find at all) so
+    the next audit is a `jq` query; (4) add a `postmortem-owed` classifier for
+    "merged with the CR context pending" — Class B is a gate escape by the repo's
+    own definition and none of the 136 were filed as one. Est ~0.5 d for (2)+(3),
+    (1) is a maintainer action. Cross-ref:
+    `2026-08-16-cr-gate-greens-on-rate-limited-review.md`,
+    the manual-review-required sibling (archived in `applied.md`, fixed by
+    #2036),
+    `docs/adr/0017-merge-time-snapshot-ledger.md`.
+  Re-scoped 2026-10-04 (backlog-sweep-2026-10): items 2-4 landed (backlog-sweep PR #2296: NONE grace expiry is a terminal block waivable only by cr-out-of-band + cr-disposition, Dependabot github-actions bumps and self-improvement-only diffs keep their pass; safe-merge records crState in the ledger; postmortem-owed gains the cr-context-not-green trigger). Only item 1 remains: a maintainer confirms develop's required-status-check set and admin enforcement (not readable from an agent token).
+  Status: applied (flipped at archival)
+  Last-reviewed: 2026-10-04
+
+  Resolution (2026-12-22): `CR finding gate` and `All checks green (block-on-any-red)` are both required on develop, with enforcement for everyone, so a head with no CodeRabbit status cannot merge on silence.
+
+- 2026-08-16 · orchestrator · [tooling] · P2 — the CR finding gate's auto-nudge has never been able to POST (403, wrong permission axis); fixed in #2036, and the first end-to-end observation retracts the claim this entry originally carried — CodeRabbit DOES act on a `github-actions[bot]` trigger
+  Details: **What is settled.** The nudge POST 403'd
+    (`Resource not accessible by integration`) for as long as the feature has
+    existed, because
+    [`cr-finding-gate.yml`](../../../.github/workflows/cr-finding-gate.yml)
+    granted only `issues: write`; a comment on a PR needs
+    `pull-requests: write` — the fine-grained permission is keyed on target
+    type, not endpoint path, and the `/issues/{n}/comments` path is a decoy.
+    Fixed in #2036; the nudge now posts. Everything below only became
+    observable once it did.
+    **What this entry originally claimed, and why it is withdrawn.** The first
+    version concluded that CR ignores bot-authored triggers (loop prevention),
+    so the gate's self-heal was inert by construction. Direct evidence on this
+    same PR contradicts it. Full timeline, all 2026-08-16 on #2036:
+    - `17:02:37Z` CR posts its walkthrough — this opens a rate-limit window.
+    - `17:17:12Z` nudge by `github-actions[bot]` for `b3697f2a`. **No CR
+      response of any kind** — the observation the withdrawn claim was built on.
+    - `17:30:31Z` user trigger for `76aa640d` → `17:30:54Z` CR ack
+      (invocation `4196d89b`) addressed `@alexandrosk0`; that pass then hit the
+      review limit.
+    - `17:30:36Z` nudge by `github-actions[bot]` for the same head, 5 s after
+      the user trigger — no separate ack (plausibly coalesced).
+    - `18:42:01Z` user trigger → `18:42:02Z` nudge by `github-actions[bot]` for
+      `b818527b` → **two distinct CR invocations**: `9d6290ac` at `18:42:19Z`
+      reading "`@github-actions`[bot] Reviewing `#2036` at `b818527b`", and a
+      second, `6234e5f9` at `18:42:48Z` (an analysis-chain reply, on its face
+      to the user comment).
+    The load-bearing observation is `9d6290ac` on its own: CR opened an
+    invocation whose addressee is the bot, named the bot's head SHA, and
+    reviewed it. The blanket claim is therefore withdrawn, and so is its
+    corollary that the gate's self-heal can never work. The confound worth
+    stating plainly: a user trigger landed one second before the nudge, so this
+    proves CR *reads and answers* a bot comment — not yet that a bot comment
+    alone, with no user trigger in the same window, starts a review.
+    **What is still open.** The `17:17:12Z` silence is unexplained. The
+    cheapest hypothesis is quota, not identity: it landed ~15 min into the
+    window opened at `17:02:37Z`. That does not fully fit either — a
+    user-authored trigger inside the *same* window (`17:30:31Z`) still drew an
+    ack. If that asymmetry is real, identity changes how loudly CR *declines*,
+    not whether it honours a trigger. Separately, the sibling entry
+    [`2026-08-16-coderabbit-trigger-identity-and-rate-limit-noop.md`](applied.md)
+    records 31 min of silence on a `claude[bot]`-authored trigger with no such
+    confound; that is a *different app identity* and stays an open observation.
+    Its § (a) has been corrected in the same change to stop asserting the
+    general "CR ignores bot-authored comments" mechanism.
+  Concrete next action: (1) run the one clean experiment — on the next PR the
+    gate parks, let the nudge fire with **no** user trigger inside the same
+    hour, and record whether a review lands. That single observation separates
+    identity from quota, and it costs nothing but the discipline to wait and
+    write down the outcome. (2) Until it resolves, do NOT write a
+    "never trigger CR from a bot identity" rule into
+    [`merge-gates.md`](../../../agent-layer/docs/agent-rules/merge-gates.md) — a false rule in a
+    rule-doc costs more than an open question in the backlog, and the sibling
+    entry's action item (1) is on hold for exactly this reason. (3) Independent
+    of the outcome, make the gate's PENDING check description name the required
+    action, so a parked PR is self-explanatory whoever has to unpark it.
+  Re-scoped 2026-10-04 (backlog-sweep-2026-10): item 3 landed (backlog-sweep PR #2296: the window-exhausted and fallback PENDING descriptions name the human next step, ASCII ≤140 chars). Remaining: action 1, the clean experiment (let the gate's nudge fire with no human trigger in the same hour and record whether a review lands) — needs a live parked PR; action 2 stays in force — merge-gates.md now states the bot/human asymmetry as an observation, not a policy.
+  Status: applied (flipped at archival)
+  Last-reviewed: 2026-10-04
+
+  Resolution (2026-12-22): action 1 answered from history. Of 25 bot nudges with no human trigger nearby (2026-08-17 to 2026-08-19), none drew a review within 60 minutes; two drew an acknowledgement only (#2086, #2102). The gate already names the human next step, so nothing is left to build.
 
 # `cancel-in-progress: false` still collapses the PENDING queue — cr-finding-gate needs a decision
 
@@ -3026,7 +3741,7 @@ cannot be silently reintroduced.
   silently exempted from ever being nudged again.** The suppression is
   permanent and silent — the detector's output is indistinguishable from a
   genuinely clean window, which is the same "mask discards the verdict" shape as
-  [`2026-08-06-bucket-c-golden-mask-hides-stale-goldens.md`](tooling/2026-08-06-bucket-c-golden-mask-hides-stale-goldens.md).
+  [`2026-08-06-bucket-c-golden-mask-hides-stale-goldens.md`](applied-2026-08.md).
 
   Blast radius: this is the *detector for gate escapes*. A hole here doesn't
   leak one defect, it suppresses the mechanism that converts escapes into new
@@ -4166,6 +4881,188 @@ Open.
   Resolution: applied 2026-10-05 (backlog-sweep-2026-10, PR #2296) — scripts/dev/is-exe-fresh.sh takes repeatable --src dirs (Source/ + tests/ui/) and names the newest offending file; the shared driver helper exits 2 on a stale exe (opt-out SMATCHET_ALLOW_STALE_EXE=1, skipped under CI where the exe is a downloaded artifact) and every exe-launching driver calls it.
   Status: applied (2026-10-04)
 
+- 2026-08-06 · claude-code · [tooling] · P1 — bucket-C's sanctioned golden-diff step mask makes a *stale golden* indistinguishable from a *passing* one: a UI-pixel change ships, the capture stops matching, and nothing anywhere reports it
+
+  Observed while making the `user-info-*` screenshot scenarios deterministic
+  (PR #1962). Four `user-info-*` goldens deviate from a current capture at
+  `y=[8,19] x=[273,296]`, `linf=81` — the menu-bar "Help" label, dim
+  `(154,154,154)` in the golden vs bright `(232,232,232)` in the capture.
+  Cause: PR #1937 (About dialog) moved `drawMenuBarHelpMenu(ctx)` outside the
+  `trackerLocked` `BeginDisabled()` block
+  ([`SmatchetUI_MainMenu.cpp:142-174`](../../../Source/Core/src/Ui/SmatchetUI_MainMenu.cpp))
+  and regenerated no goldens. Three more goldens
+  (`code-syntax-coloring`, `command-palette-fuzzy`, `dock-gap-sentinel`,
+  `linf≈240`) are stale from an older theme-palette change — window background
+  `(15,15,15)` in the golden vs `(31,31,36)` in every capture; those files date
+  to 2026-05-26/31. Seven stale goldens, none of which ever produced a signal.
+
+  Mechanism. `AGENTS.md` § Merge gates lists bucket-C's golden diff as one of
+  three sanctioned step-level masks — the step runs, the diff fails, the mask
+  swallows the exit code, and the check reports green. The mask was justified by
+  scenario nondeterminism (a flaky capture must not block merge), and that
+  justification was real. But the mask is *total*: it discards the pass/fail
+  signal entirely rather than downgrading it. A golden that is stale for a
+  perfectly deterministic reason — a deliberate, permanent UI change the author
+  simply did not regenerate for — is reported exactly like a clean run. The gate
+  that exists to detect an unintended pixel change cannot report an intended one
+  either, so goldens rot silently and the rot is only ever found by someone
+  debugging something else.
+
+  Compounding: nothing else keys on it. `postmortem-owed.sh` looks for
+  merge-instant signals (non-SUCCESS checks, override labels, `Revert`, overdue
+  deviations); a masked step emits none, so no owe is raised. The staleness has
+  no expiry, no age nag, and no inventory — the only way to learn a golden is
+  three months out of date is to diff it by hand.
+
+  Proposed gate — **split reporting from blocking; never discard the verdict.**
+  Two parts, either useful alone:
+
+  1. **Report the diff even when the step is masked.** Have the bucket-C step
+     always write its per-scenario verdicts (`name`, `linf`, band `y=[a,b]`,
+     golden mtime) to a job-summary table / artifact regardless of the mask, and
+     have the PR checks surface it. A stale golden then shows up on the PR that
+     changed the pixels, attributable to that author, without gaining the power
+     to block a flaky lane.
+  2. **Graduate the now-deterministic subset to blocking.** PR #1962 removes the
+     three nondeterminism sources behind the `user-info-*` flake (pre-`Draw`
+     dispatcher-drain clobber, docked-tab focus, ephemeral update-modal focus
+     theft) and measures 0/20 deviations twice. The flakiness that justified the
+     mask no longer applies to that subset, so `user-info-*` can carry an
+     unmasked diff while the remaining scenarios stay masked pending their own
+     determinism work (the `ScenarioRunner::Tick` double-call is the known
+     outstanding cause for scenarios that draw in `OnFrame`).
+
+  Part 1 is the class fix and should land first — it converts *every* masked
+  step from "silently discards its verdict" into "reports it," which is the
+  property the other two sanctioned masks (fuzz-smoke's stochastic run, bucket-E's
+  Mesa per-test run) lack for the same reason. Part 2 is the instance ratchet.
+
+  **Status update 2026-08-15 — part 1 SHIPPED, part 2 still open.** The class fix
+  landed: `scripts/dev/test-screenshot-diff.sh` writes a per-scenario verdict row
+  (`scenario`, `verdict`, `linf`, `tol`, golden date, golden age in days) to its
+  golden-report file on **every** outcome — pass, fail, bootstrap, missing
+  capture, spawn failure — and the bucket-C job renders it into the job summary +
+  uploads it as an artefact from a step that is `if: always()` and exits 0 on
+  every branch, so reporting carries no blocking power. The two new steps sit
+  **after** the lane-integrity step on purpose: a reporting step that could fail
+  ahead of the teeth would skip them (lane-integrity carries no `if: always()`).
+  `tests/bats/bucket_lane_launch_smoke.bats` pins the rows on the failing path,
+  the git-sourced date on the passing path, the `-` fallback, and the opt-in (no
+  env var → no file).
+
+  **The date must come from git, not the filesystem** — caught by running the
+  first build of this on the real lane (PR #2023, run 31904156001), where every
+  row read `2026-08-15  0` while git dates those same goldens 2026-08-06/09. A
+  CI checkout stamps every file with the checkout time, so an mtime-based age
+  reports a months-old golden as brand new: the fresh-looking lie this report
+  exists to kill, reintroduced by the report itself. The driver now dates each
+  golden by the commit that last changed it and prints `-` when git cannot
+  answer (untracked / shallow clone), never a number; the bucket-C checkout
+  carries `fetch-depth: 0` so that history exists.
+
+  **First-run finding (feeds part 2):** that same run reported all seven
+  scenarios `fail` with `linf=-1` — the diff helper's *dimension mismatch*
+  sentinel, not a pixel delta. Under llvmpipe on the CI runner the captures do
+  not even match the goldens' dimensions, so part 2's ratchet cannot simply be
+  flipped on for `user-info-*`: the CI-native capture size has to be reconciled
+  first (or the ratchet scoped to a developer-GPU run). Lane status was `fail`,
+  not `broken` (8 passed / 7 failed — the non-diff assertions pass), so
+  lane-integrity stayed green and the mask swallowed all seven — exactly the
+  silent rot described above, now visible on every run.
+
+  **Reporting must not be able to block either** (CodeRabbit round 1 on #2023,
+  both findings accepted). `if-no-files-found: ignore` covers only an *absent*
+  file, so a genuine `upload-artifact` error (timeout, blob-storage 5xx) would
+  have redded this advisory lane *after* lane-integrity already passed — the
+  blocking power the design explicitly disclaims, reintroduced through the
+  publication path. Every pure-reporting step in the lane now carries
+  `continue-on-error: true` (the verdict report and its upload, plus the
+  pre-existing capture-PNG and child-log uploads, which had the same flaw), so
+  lane-integrity is the lane's only teeth by construction rather than by luck.
+  The lane's checkout also takes `persist-credentials: false`: it runs
+  branch-controlled code and needs only local `git log` reads, never an
+  authenticated fetch or push (zizmor `artipacked`).
+
+  Round 2 caught a *fourth* instance of the same class — the pre-existing
+  `Surface bucket-C spawned-child log` step, whose body sets `-uo pipefail` but
+  inherits `-e` from the Actions bash wrapper, so a failing `mkdir`/`cp`/`cat`
+  would red the lane after the teeth passed. Three such steps across two review
+  rounds is the signal that the property needs enforcing rather than re-arguing:
+  `bucket_lane_launch_smoke.bats` now asserts the **lane shape** — exactly one
+  lane-integrity step, it keeps its teeth, every step after it is
+  `continue-on-error`, and the checkout carries `fetch-depth: 0` (dating a golden
+  needs real history). The assertion was negative-tested: stripping
+  `continue-on-error` from one upload fails it by name.
+
+  Round 3 found the report contradicting its own driver: `dock-gap-sentinel`'s
+  pink-clear scan is a NON-diff assertion, so a pink failure incremented `FAILED`
+  while a clean image diff still wrote a `pass` row — the summary would have
+  called the scenario healthy on a run the driver failed. Non-diff assertion
+  results now propagate into the row as a distinct `fail-assert` verdict (its
+  `linf` column can look healthy, which is exactly why it needs its own token),
+  covering the bootstrap paths too. Negative-tested: with the fix reverted and
+  the test kept, the row reads `pass` and the assertion fails.
+
+  The rule generalises in
+  [`merge-gates.md`](../../../agent-layer/docs/agent-rules/merge-gates.md) § Sanctioned step-level
+  masks: *a mask may suppress blocking, never reporting* — the property the other
+  two sanctioned masks (fuzz-smoke's stochastic run, bucket-E's Mesa per-test
+  run) still lack, and the natural next application of this shape.
+  Part 2 (graduate the now-deterministic `user-info-*` subset to an unmasked
+  diff) is unchanged and still needs the golden regeneration below.
+
+  Prerequisite for both: the stale goldens need regenerating, which is
+  approval-gated by
+  [`golden-image-approval.md`](../../../agent-layer/docs/agent-rules/golden-image-approval.md) —
+  an unmasked gate over a stale golden is a red check, not a signal. PR #1962
+  cleared four of the seven with explicit approval (the `user-info-*` set), so
+  part 2's ratchet is unblocked for that subset. The remaining three
+  (`code-syntax-coloring`, `command-palette-fuzzy`, `dock-gap-sentinel`) are
+  still stale and still masked — they need their own determinism work first,
+  since the `ScenarioRunner::Tick` double-call
+  ([`debt/2026-08-06-scenario-runner-ticks-twice-per-frame.md`](applied.md))
+  double-draws any scenario that renders from `OnFrame`.
+  Re-scoped 2026-10-04 (backlog-sweep-2026-10): the 'regenerate the stale goldens first' prerequisite appears met — tests/golden/PROVENANCE.tsv lists all 7 goldens as CI-native (bootstrap run 32049223602, Mesa 24.2.5, 1920x1009 / 480x1009). What remains is evidence, not code: collect the masked step's per-scenario verdicts from recent bucket-C job summaries, and graduate the user-info-* scenarios to an unmasked diff only once they show deterministic passes. Not doable from a container that cannot read CI job summaries.
+  Update 2026-12-11 (part 2 applied, whole lane): the reporting from part 1 is what
+    made the bisect possible. The goldens landed CI-native in #2620 (bootstrap run
+    46279349001), then went stale twice while masked: #2629 (search-box placeholder
+    text) moved the four `user-info-*` scenes to L_inf 94-95 on its own PR runs, and
+    #2639 (facet-chip row) moved six scenes to 240. Both were intended UI changes
+    whose PRs merged past the advisory verdict. Every develop run 2026-12-05..11 gave
+    identical L_inf per scenario, so the lane is deterministic. With all seven
+    regenerated in #2711, the whole lane graduated (not only `user-info-*`): a
+    `Golden diff gate` step (`scripts/dev/check-bucket-c-golden-gate.sh`) blocks on
+    any non-`pass` row, on a soft-passed `bootstrap` of a missing golden, on a
+    missing/duplicate/unknown row, and on `check-golden-provenance.sh --strict`.
+  Status: applied (part 1 shipped 2026-08-15; part 2 shipped 2026-12-11 for all
+    seven scenarios)
+  Last-reviewed: 2026-12-11
+
+  Resolution (2026-12-22): both parts shipped (2026-08-15 and 2026-12-11).
+
+- 2026-08-06 · orchestrator · [tooling] · P3 — `review-panel-live-smoke`: `run-review.sh` ships with its headless harness invocations verified only against stub CLIs — no gate ever launches a real `claude` / `codex` / `cursor-agent` panel leg, so a vendor CLI flag change lands silently
+  Details: Phase 2 of `docs/plans/absorb-whip-process.md` ports the Whip review-panel launcher as
+    `agents/scripts/core/run-review.sh`. Its regression suite (`tests/bats/run_review.bats`, 16
+    cases) covers selection, outfile naming, roster parsing, stagger, watcher/LANDED accounting,
+    and guard integration — but every harness binary is a stub on `PATH`. The three real invocation
+    shapes are therefore contract-encoded but unverified end-to-end: `claude -p` with the composed
+    prompt; `codex exec -a never -s workspace-write`; `cursor-agent` given a prose ask citing the
+    reviewer SKILL.md. If any vendor renames a flag (Codex's sandbox/approval flags have churned
+    before), the launcher fails only at the next real panel run, not in CI — the exact class the
+    stubbed suite structurally cannot catch. Same shape as Whip's own residue note; carried across
+    with the port rather than silently dropped.
+  Concrete next action: add an opt-in live smoke modelled on the credentialled-lane pattern
+    (`2026-08-03-credentialled-setup-smoke.md`): a script (or bats case) that `SKIP`s unless
+    `SMATCHET_LIVE_PANEL_SMOKE=1`, then runs `run-review.sh` against a throwaway one-file work item
+    with a trivial prompt, one leg per harness actually installed, and asserts each selected leg
+    LANDS a non-empty outfile. Never in CI (needs vendor logins + spends real tokens); value is a
+    one-command reproducible check before relying on a fresh harness version. Est ~0.5 d.
+  Cross-ref: `agents/scripts/core/run-review.sh`; `tests/bats/run_review.bats`;
+    `docs/plans/shipped/absorb-whip-process.md` § Files to modify (Phase 2); `project.config.json` § review-panel.
+  Status: applied (flipped at archival)
+  Last-reviewed: 2026-08-06
+
+  Resolution (2026-12-22): `agents/scripts/core/review-panel-live-smoke.sh` in the layer (#58) runs one real leg per installed harness on a throwaway clone. It does nothing unless `SMATCHET_LIVE_PANEL_SMOKE=1`. Checked against stub CLIs only; a run with real vendor logins is the operator's to make.
 - 2026-08-06 · orchestrator · [test] · P2 — two undocumented bucket-E harness traps cost ~2h each this slice: (a) the **docked Preferences body stops being submitted** unless `g_ui.requestPreferencesFocus` is re-armed from `GuiFunc` on *every* frame, and (b) an open **`Update Available###AppUpdateAvailable`** modal silently blocks hover / nav / item-registration for every widget beneath it — including widgets in unrelated *floating replica* windows
   Details: Surfaced writing `tests/ui/prefs_search_filter.test.cpp` + `prefs_schema_coverage.test.cpp`
     (slice 3 of `preferences-ia-resegmentation-and-search`), and again re-triaging two pre-existing
@@ -4754,6 +5651,70 @@ by `scan_file_rules`, enforced whole-tree by `compute_wide_violations`) landed. 
 `revisit=`. Covered by `tests/fixtures/lint_rules/deviation-malformed.cpp` and four `lint_rules.bats`
 cases, each field check pinned by a mutation that fails them.
 
+- 2026-08-05 · claude-code · [tooling] · P2 — The Stop-hook dual-target syntax check has been running vacuously: without a `ninja-iter-clang` build dir it falls back to `cl.exe` with no VS Developer shell, fatals at the first system header, and never reaches first-party code
+
+  Observed while shipping the bucket-C screenshot determinism fixes. The lint drain
+  reported `[syntax-check FAIL: SmatchetCore_DX12] / ConfigManager_Load.cpp` with an
+  empty diagnostic body. An untouched control file (`SmatchetStatusBarUi.cpp`) failed
+  identically, so it was not the diff. The authoritative
+  `cmake --build build/ninja-iter-msvc` was clean throughout.
+
+  Cause chain in `.claude/hooks/lint-syntax-both.py`:
+
+  1. The script prefers `build/ninja-iter-clang/compile_commands.json` precisely
+     because clang-cl knows its own system headers and supports `-fsyntax-only`
+     natively. That preset is not configured on this host, so it falls back to
+     `build/ninja-iter-msvc` and invokes `cl.exe`.
+  2. Hook processes do not run under a VS Developer Environment, so `cl.exe` cannot
+     resolve standard headers. Compilation aborts at the first one —
+     `AppController.h(5): fatal error C1083: Cannot open include file: 'limits'` —
+     before any first-party token is parsed.
+  3. `<limits>` was missing from the `_FP_PATTERNS` system-header allow-list, so that
+     line was reported as a real diagnostic. Even had it been filtered, `cl.exe`
+     echoes the TU's bare filename on its own line and nothing filtered that, so a
+     fully-false-positive run still produced a body-less `FAIL` and exit 2.
+
+  The important part is not the noise, it is the **silence**: appending
+  `static void zzz_probe() { undeclared_symbol_probe(); }` to a real TU and running
+  the hook returned **rc=0**. The compile dies on the missing header long before the
+  undeclared identifier, so the gate cannot fail on first-party code at all. A gate
+  that reports FAIL on every file and PASS on a genuine error is worse than absent —
+  it trains operators to dismiss its output, and the dismissal is correct, which is
+  how a real dual-target divergence would slip through.
+
+  Partially addressed in the same PR (noise only, deliberately not the root cause):
+  added `limits`, `ctime`, `iomanip`, `initializer_list`, `exception`, `new`,
+  `typeinfo`, `condition_variable`, `future`, `forward_list`, `stack`, `queue`,
+  `ratio`, `system_error` to the allow-list, and filtered `cl.exe`'s bare-filename
+  banner line (comparing against `src.name`). `--selftest` extended with the
+  `<limits>` case; it still classifies the three real-error lines as real. This stops
+  the false alarm on every C++ edit. **It restores no detection** — there was none in
+  this environment to restore.
+
+  Proposed fix, in preference order:
+
+  1. Configure the `ninja-iter-clang` preset as part of harness setup
+     (`docs/harness/SETUP.md` / `scripts/dev/`), so the script's existing preferred
+     path is actually available. This is the design the script was written for.
+  2. Failing that, invoke the fallback `cl.exe` command through
+     `scripts/dev/with-msvc-env.sh` so the Developer Environment is present.
+
+  Either way the hook should **fail loudly when it cannot check anything** rather than
+  degrade to a silent pass: if every compile in the run aborted on a system-header
+  C1083, that is "check did not run", not "check passed". Emit a distinct one-line
+  WARN naming the missing preset and the fix, instead of exit 0.
+
+  Concrete next action: add a `ninja-iter-clang` configure step to the harness setup
+  path, then add a self-check to `lint-syntax-both.py` that distinguishes
+  "no first-party diagnostics" from "compilation never reached first-party code"
+  (e.g. all failures matched only FP patterns + banner ⇒ WARN "syntax check
+  inconclusive, configure ninja-iter-clang"). Pin the injected-error case in a test so
+  the gate's ability to fail is itself gated.
+
+  Status: applied (flipped at archival)
+  Last-reviewed: 2026-08-05
+
+  Resolution (2026-12-22): fixed in the layer (#58), effective with the agent-layer bump. A compile that failed only on toolchain noise prints `[syntax-check INCONCLUSIVE: ...]` instead of passing in silence (`test-lint-hook-split.sh`, test 13).
 # No bucket-E primitive can assert what the app persisted to `imgui.ini` at shutdown
 
 - **Category**: test

@@ -56,7 +56,9 @@ class WhisperPlugin : public IPlugin, public IPluginMainWindowBanner, public IPl
     /// sets this — it exists for the `whisper-dictation-roundtrip` scenario
     /// (Source/Core/src/Commands/Scenarios/WhisperDictationScenario.cpp) so
     /// regression tests can exercise the press → capture → transcribe → insert
-    /// pipeline end-to-end without mic hardware or network credits. Process-
+    /// pipeline end-to-end without mic hardware or network credits. The Preferences page's end-to-end test
+    /// returns the same text in place of the backend; it still opens the capture
+    /// device unless `WindowsAudioCapture::SetFakeDeviceForTests` is set. Process-
     /// wide singleton (one mock at a time); thread-safe (mutex-guarded copy).
     struct MockTranscription {
         std::string text;

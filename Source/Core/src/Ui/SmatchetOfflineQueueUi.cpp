@@ -1,4 +1,5 @@
 #include "SmatchetGridUiSupport.h"
+#include "DictationInsertionRouter.h"
 #include "DraftStore.h"
 
 #include "AppController.h"
@@ -10,6 +11,7 @@
 #include "MarkdownConvert.h"
 #include "MarkdownPreviewRender.h"
 #include "OfflineFieldConflictPolicy.h"
+#include "TextMerge.h"
 #include "TrackerHttpUtils.h"
 #include "SmatchetHelpMarker.h"
 #include "SmatchetLocalization.h"
@@ -1344,26 +1346,64 @@ static const char* const kConflictDraftSurface = "offline.conflict";
 
 static std::string ConflictDraftScope(std::int64_t dbId) { return std::to_string(static_cast<long long>(dbId)); }
 
+// The text Cancel said is too long to keep. Cancel again drops that text and no other; empty when nothing was said.
+static std::string g_conflictCancelWarnedText;
+
 static void ResetConflictKeyboardState() {
+    g_conflictCancelWarnedText.clear();
     g_conflictFocusFieldPending = false;
     g_conflictEscUnsavedHint = false;
     g_conflictDraftRestored = false;
     g_conflictSeed.clear();
 }
 
-// Keeps what the resolved field holds when it differs from what the resolver opened with. True when kept.
-static bool KeepConflictDraft(const UiDrawSession& d) {
+// Room the resolved field leaves for typing and pasting, on top of the text it opens with: ImGui drops a paste that
+// does not fit, and this is more than the text of any issue field.
+constexpr std::size_t kConflictTypingRoom = 1024u * 1024u;
+
+// Empties the field's buffer. The dictation router may hold a pointer to it, so it is told first.
+static void ReleaseConflictText(UiDrawSession& d) {
+    g_dictationRouter.UnregisterInputText(d.conflictResolveBuf.data());
+    d.conflictResolveBuf.clear();
+}
+
+// The text is another one now, so "press Cancel again" no longer stands: the next Cancel checks it afresh.
+static void ForgetConflictCancelWarning(UiDrawSession& d) {
+    if (!g_conflictCancelWarnedText.empty()) {
+        g_conflictCancelWarnedText.clear();
+        d.conflictResolveError.clear();
+    }
+}
+
+// Puts `text` into the resolved field, whole (#112), with room to type. The buffer is only replaced when it is too
+// small; no resize callback, because the dictation hook keeps the pointer each draw passes in.
+static void SetConflictText(UiDrawSession& d, const std::string& text) {
+    ForgetConflictCancelWarning(d);
+    const std::size_t need = text.size() + 1;
+    if (d.conflictResolveBuf.size() < need) {
+        ReleaseConflictText(d);
+        d.conflictResolveBuf.assign(need + kConflictTypingRoom, '\0');
+    }
+    std::memcpy(d.conflictResolveBuf.data(), text.c_str(), need);
+}
+
+enum class ConflictDraft { NothingTyped, Kept, TooLong };
+
+// Keeps what the resolved field holds when it differs from what the resolver opened with.
+static ConflictDraft KeepConflictDraft(const UiDrawSession& d) {
     if (d.conflictResolveDbId == 0 || d.conflictResolveBuf.empty()) {
-        return false;
+        return ConflictDraft::NothingTyped;
     }
     const std::string typed(d.conflictResolveBuf.data());
     const std::string scope = ConflictDraftScope(d.conflictResolveDbId);
     if (typed == g_conflictSeed) {
         smatchet::drafts::Erase(kConflictDraftSurface, scope);
-        return false;
+        return ConflictDraft::NothingTyped;
     }
     return smatchet::drafts::Put(kConflictDraftSurface, scope, typed,
-                                 OfflineFieldConflictPolicy::KeptResolutionBase(d.conflictEditKey, g_conflictSeed));
+                                 OfflineFieldConflictPolicy::KeptResolutionBase(d.conflictEditKey, g_conflictSeed))
+               ? ConflictDraft::Kept
+               : ConflictDraft::TooLong;
 }
 
 // On open, after the field is seeded: puts back the resolution kept for this edit, when the conflict
@@ -1382,9 +1422,7 @@ static void RestoreConflictDraft(UiDrawSession& d, const ConflictModalCtx& ctx) 
         smatchet::drafts::Erase(kConflictDraftSurface, scope);
         return;
     }
-    const std::size_t n = (std::min)(draft.Text.size(), d.conflictResolveBuf.size() - 1);
-    std::fill(d.conflictResolveBuf.begin(), d.conflictResolveBuf.end(), '\0');
-    std::memcpy(d.conflictResolveBuf.data(), draft.Text.data(), n);
+    SetConflictText(d, draft.Text);
     g_conflictDraftRestored = true;
 }
 
@@ -1396,16 +1434,14 @@ static void DropConflictDraft(UiDrawSession& d) {
     if (d.conflictResolveBuf.empty()) {
         return;
     }
-    const std::size_t n = (std::min)(g_conflictSeed.size(), d.conflictResolveBuf.size() - 1);
-    std::fill(d.conflictResolveBuf.begin(), d.conflictResolveBuf.end(), '\0');
-    std::memcpy(d.conflictResolveBuf.data(), g_conflictSeed.data(), n);
+    SetConflictText(d, g_conflictSeed);
     g_conflictFocusFieldPending = true;
 }
 
 static void FinishConflictModal(UiDrawSession& d, const char* statusMsg) {
     smatchet::drafts::Erase(kConflictDraftSurface, ConflictDraftScope(d.conflictResolveDbId));
     d.conflictResolveError.clear();
-    d.conflictResolveBuf.clear();
+    ReleaseConflictText(d);
     d.conflictContextJson.clear();
     d.conflictBackendKey.clear();
     d.conflictEditKey.clear();
@@ -1446,18 +1482,32 @@ static void DiscardConflictEditWithUndo(AppController& app, UiDrawSession& d) {
 // The resolver closes without a resolve: a resolution that was typed is kept for the next time this conflict
 // is opened, and the panel says so. The edit stays queued.
 static void KeepTypedAndResetConflict(UiDrawSession& d) {
-    const bool kept = KeepConflictDraft(d);
-    d.conflictResolveBuf.clear();
+    const ConflictDraft draft = KeepConflictDraft(d);
+    ReleaseConflictText(d);
     ResetConflictKeyboardState();
-    if (kept) {
+    if (draft == ConflictDraft::TooLong) {
+        ArmOfflineQueuePanelStatus(
+            d, SmatchetLocalization::T("offline.conflict.draft_too_long", "What you typed was too long to keep."));
+    } else if (draft == ConflictDraft::Kept) {
         ArmOfflineQueuePanelStatus(d, SmatchetLocalization::T("offline.conflict.draft_saved",
                                                               "What you typed is saved, also if Smatchet closes. "
                                                               "Open the conflict again to go on with it."));
     }
 }
 
-// Cancel, Close, and Esc with nothing typed: close the resolver.
+// Cancel, Close, and Esc with nothing typed: close the resolver. A text too long for the draft store is not dropped
+// on the first press: the resolver stays open and says so.
 static void CancelConflictModal(UiDrawSession& d) {
+    const std::string text = d.conflictResolveBuf.empty() ? std::string() : std::string(d.conflictResolveBuf.data());
+    const bool warned = !text.empty() && g_conflictCancelWarnedText == text; // dictated text reports no edit
+    if (!warned && KeepConflictDraft(d) == ConflictDraft::TooLong) {
+        g_conflictCancelWarnedText = text;
+        d.conflictResolveError =
+            SmatchetLocalization::T("offline.conflict.cancel_drops_text",
+                                    "This text is too long to keep for later. Save it, or press Cancel again to "
+                                    "close without it.");
+        return;
+    }
     ImGui::CloseCurrentPopup();
     KeepTypedAndResetConflict(d);
 }
@@ -1584,8 +1634,16 @@ static void HandleConflictRequeueResult(UiDrawSession& d, bool requeued, const c
     if (requeued) {
         FinishConflictModal(d, successMsg);
     } else {
+        g_conflictCancelWarnedText.clear(); // its message is replaced, so the next Cancel says it again
         d.conflictResolveError = failureMsg;
     }
+}
+
+// Why Save is off (#113): under the text, and on the disabled button.
+static const char* ConflictMarkersLeftText() {
+    return SmatchetLocalization::T("offline.conflict.markers_left",
+                                   "Remove the marker lines (<<<<<<<, ======= and >>>>>>>) before saving, or press "
+                                   "Keep both.");
 }
 
 // Rich-text 3-way merge pane (legacy `kind:"text"`) — unchanged behaviour. Uses the orthogonal
@@ -1618,16 +1676,19 @@ static void DrawConflictPaneText(OfflineDrawCtx& octx, const ConflictModalCtx& c
     ImGui::Spacing();
     ImGui::Text("Resolved (edit to remove conflict markers):");
     if (d.conflictResolveBuf.empty()) {
-        d.conflictResolveBuf.assign(64 * 1024, '\0');
+        SetConflictText(d, std::string());
     }
     TakeConflictCaretRequest();
-    ImGui::InputTextMultiline("##CRResolved", d.conflictResolveBuf.data(), d.conflictResolveBuf.size(),
-                              ImVec2(-FLT_MIN, resolvedH), ImGuiInputTextFlags_AllowTabInput);
+    if (ImGui::InputTextMultiline("##CRResolved", d.conflictResolveBuf.data(), d.conflictResolveBuf.size(),
+                                  ImVec2(-FLT_MIN, resolvedH), ImGuiInputTextFlags_AllowTabInput)) {
+        ForgetConflictCancelWarning(d);
+    }
 
-    const bool hasConflictMarkers = std::string(d.conflictResolveBuf.data()).find("<<<<<<<") != std::string::npos;
+    const bool hasConflictMarkers =
+        TextMerge::HasConflictMarkers(std::string(d.conflictResolveBuf.data()), cc.Mine, cc.Theirs);
     if (hasConflictMarkers) {
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.65f, 0.1f, 1.0f));
-        ImGui::TextUnformatted("Resolve all <<<<<<< markers before saving.");
+        ImGui::TextUnformatted(ConflictMarkersLeftText());
         ImGui::PopStyleColor();
     }
     ImGui::Spacing();
@@ -1647,6 +1708,9 @@ static void DrawConflictPaneText(OfflineDrawCtx& octx, const ConflictModalCtx& c
         smatchet::ui::KeyHintButton("Save resolved", smatchet::ui::CtrlEnterKeyName(), ImVec2(130, 0));
     if (!saveEnabled)
         ImGui::EndDisabled();
+    if (!saveEnabled && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+        ImGui::SetTooltip("%s", ConflictMarkersLeftText());
+    }
     // Ctrl+Enter saves under the same rule as the button: not while a conflict marker is left. Neither the
     // key nor the button does anything once Use Mine or Use Theirs has resolved the conflict earlier in this
     // frame: the resolution text is gone by then.
@@ -1657,6 +1721,15 @@ static void DrawConflictPaneText(OfflineDrawCtx& octx, const ConflictModalCtx& c
     }
     if (keyboardSave && (!saveEnabled || !d.conflictResolveError.empty())) {
         g_conflictFocusFieldPending = true; // turned down: the caret goes back into the text to fix it
+    }
+    ImGui::SameLine();
+    // Takes the marker lines out and keeps everything else, a half-done merge included. It does not save: the user
+    // still orders and trims the two versions.
+    if (ImGui::Button(SmatchetLocalization::T("offline.conflict.keep_both", "Keep both")) &&
+        d.conflictResolveDbId != 0) {
+        SetConflictText(
+            d, TextMerge::WithoutConflictMarkers(std::string(d.conflictResolveBuf.data()), cc.Mine, cc.Theirs));
+        g_conflictFocusFieldPending = true;
     }
     ImGui::SameLine();
     if (ImGui::Button("Cancel", ImVec2(80, 0)) || keys.Close) {
@@ -1781,7 +1854,7 @@ static void DrawConflictPaneScalar(OfflineDrawCtx& octx, const ConflictModalCtx&
     ImGui::Spacing();
     ImGui::Text("Resolved value (edit, or pick a side below):");
     if (d.conflictResolveBuf.empty()) {
-        d.conflictResolveBuf.assign(8 * 1024, '\0');
+        SetConflictText(d, std::string());
     }
     TakeConflictCaretRequest();
     ImGui::SetNextItemWidth(-FLT_MIN);
@@ -1789,6 +1862,9 @@ static void DrawConflictPaneScalar(OfflineDrawCtx& octx, const ConflictModalCtx&
     // key or a second click places the caret and keeps it.
     const bool enterSaves = ImGui::InputText("##SCResolved", d.conflictResolveBuf.data(), d.conflictResolveBuf.size(),
                                              ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+    if (ImGui::IsItemEdited()) {
+        ForgetConflictCancelWarning(d);
+    }
     ImGui::Spacing();
 
     // The kind of value this field takes: a hint while it reads, the parser's reason while it does not (#115).
@@ -1926,19 +2002,13 @@ static void DrawOfflineConflictModal(OfflineDrawCtx& octx) {
         const ConflictModalCtx seedCtx = ParseConflictModalCtx(d.conflictContextJson);
         if (!seedCtx.Valid) {
             // Malformed / unknown kind → non-actionable pane; no editable buffer to seed.
-            d.conflictResolveBuf.clear();
+            ReleaseConflictText(d);
         } else if (seedCtx.Kind == "scalar") {
-            d.conflictResolveBuf.assign(8 * 1024, '\0');
-            const size_t n = (std::min)(seedCtx.Mine.size(), static_cast<size_t>(8 * 1024 - 1));
-            std::memcpy(d.conflictResolveBuf.data(), seedCtx.Mine.data(), n);
+            SetConflictText(d, seedCtx.Mine);
         } else if (seedCtx.Kind == "unverified") {
-            d.conflictResolveBuf.clear();
+            ReleaseConflictText(d);
         } else {
-            const std::string seed =
-                "<<<<<<< mine\n" + seedCtx.Mine + "\n=======\n" + seedCtx.Theirs + "\n>>>>>>> theirs";
-            d.conflictResolveBuf.assign(64 * 1024, '\0');
-            const size_t n = (std::min)(seed.size(), static_cast<size_t>(64 * 1024 - 1));
-            std::memcpy(d.conflictResolveBuf.data(), seed.data(), n);
+            SetConflictText(d, "<<<<<<< mine\n" + seedCtx.Mine + "\n=======\n" + seedCtx.Theirs + "\n>>>>>>> theirs");
         }
         // Keyboard: the caret starts in the resolved field (the panes without one have nothing to type in),
         // and what the field holds now is the baseline for "nothing typed".
@@ -1987,7 +2057,7 @@ static void DrawOfflineConflictModal(OfflineDrawCtx& octx) {
     g_conflictPopupWasOpen = openNow;
     if (!d.conflictResolveBuf.empty()) {
         if (d.conflictResolveDbId == 0) {
-            d.conflictResolveBuf.clear();
+            ReleaseConflictText(d);
         } else if (wasOpen && !openNow) {
             // Closed by neither Cancel nor a resolve (both empty the field): another window took the focus.
             // FocusWindow / SetWindowFocus close every popup above that window (MCP pane.focus, a click the

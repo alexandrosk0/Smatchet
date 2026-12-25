@@ -806,20 +806,6 @@ bool RunTranscriptionPipeline_Worker(const std::vector<std::int16_t>& capturedPc
     return client.Transcribe(wavBytes, apiKey, langArg, outText, outError);
 }
 
-// Phase F — true when `text` ends with sentence-final punctuation, ignoring
-// trailing whitespace. Pure helper; the auto-send-on-punctuation post-insertion
-// path uses it to decide whether to fire the AI Assistant Send action.
-bool EndsWithSentencePunctuation(const std::string& text) {
-    for (std::size_t i = text.size(); i > 0; --i) {
-        const char c = text[i - 1];
-        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
-            continue;
-        }
-        return c == '.' || c == '!' || c == '?';
-    }
-    return false;
-}
-
 namespace fb = smatchet::whisper::feedback;
 
 // Repeated presses that fail the same way show one notice, not a stack of them.
@@ -970,12 +956,8 @@ void RunHotkeyRelease_Mock_Worker(WhisperPlugin::PhaseEState* state) {
             // Config is re-read here so the scenario can flip the pref between
             // press and release without restarting the plugin.
             const TrackerConfig cfgPost = ConfigManager::Load();
-            const bool isAiFocus = g_dictationRouter.IsFocusedTargetAiAssistant(activeId);
-            const bool endsPunct = EndsWithSentencePunctuation(text);
-            if (cfgPost.WhisperAutoSendOnPunctuation && isAiFocus && endsPunct) {
-                LOG_DEBUG("Whisper hotkey (mock): auto-send on punctuation triggered for AI "
-                          "Assistant");
-                g_dictationRouter.TriggerAiAssistantSend();
+            if (g_dictationRouter.SendIfDictationEndedTheMessage(text, cfgPost.WhisperAutoSendOnPunctuation)) {
+                LOG_DEBUG("Whisper hotkey (mock): auto-send on punctuation triggered for AI Assistant");
             }
             g_dictationRouter.SetTranscribing(false);
         });
@@ -1072,11 +1054,8 @@ void RunHotkeyRelease_Worker(WhisperPlugin::PhaseEState* state) {
             g_dictationRouter.InsertIntoFocusedInputText(text, activeId);
             LOG_DEBUG("Whisper hotkey: inserted %zu bytes of transcription", text.size());
             const TrackerConfig cfgPost = ConfigManager::Load();
-            const bool isAiFocus = g_dictationRouter.IsFocusedTargetAiAssistant(activeId);
-            const bool endsPunct = EndsWithSentencePunctuation(text);
-            if (cfgPost.WhisperAutoSendOnPunctuation && isAiFocus && endsPunct) {
+            if (g_dictationRouter.SendIfDictationEndedTheMessage(text, cfgPost.WhisperAutoSendOnPunctuation)) {
                 LOG_DEBUG("Whisper hotkey: auto-send on punctuation triggered for AI Assistant");
-                g_dictationRouter.TriggerAiAssistantSend();
             }
             // Indicator cleared here on the success path so the user sees
             // the splice land + the indicator vanish in the same frame.

@@ -29,6 +29,7 @@
 #include "ConfigManager.h"
 #include "FieldEditAuditSource.h"
 #include "Logger.h"
+#include "Lua/LuaHookGuard.h"
 #include "StringUtil.h"
 
 #include <algorithm>
@@ -245,6 +246,7 @@ namespace lua {
 
 void InitLuaCore(sol::state& state, ILuaBindingHost* host) {
     state.open_libraries(sol::lib::base);
+    InstallLimitedXpcall(state);
     state.open_libraries(sol::lib::string);
     state.open_libraries(sol::lib::table);
     // math is common in cell providers (math.floor for percent formatting). Without it,

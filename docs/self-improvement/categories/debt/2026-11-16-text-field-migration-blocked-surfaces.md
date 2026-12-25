@@ -47,5 +47,12 @@ lock-deferrals PR #2463).
 comment box, worklog description, AI composer, Quick Create and new-issue description. The comment box, the test
 registry and both CMake test lists wait on the `att-w3-s7b-comments` plan-lock.
 
+Dictated text goes in at the caret, or over the selection, only in fields on a fixed buffer. A `std::string` field
+gets it at the end (`SmatchetLocalizedImGui::TakeDictatedText`), and so do the long-text editor and the command palette
+search, which register their buffer without a caret (`TicketFieldEditor_Modal.cpp`, `CommandPaletteUi.cpp`). Give the
+string fields the caret before the composers move, or the composers lose it. The palette also registers without an item
+id, so while the AI panel is a hidden dock tab the router falls back to the AI input and the palette gets nothing;
+registering it with its id fixes that.
+
 Status: open
 Last-reviewed: 2026-12-22

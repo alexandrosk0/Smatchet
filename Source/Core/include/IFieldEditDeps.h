@@ -61,4 +61,9 @@ class IFieldEditDeps {
                                                  const std::string& fieldId, const std::string& fieldsPayloadJson,
                                                  const std::string& originalRichValue, const std::string& originalValue,
                                                  bool hasOriginalValue, std::string& outError) = 0;
+
+    /// Worker-safe: true when the offline queue holds an edit of this cell that has not been replayed yet. Reads
+    /// the queue itself, not the asynchronously refreshed snapshot, so a row enqueued a moment ago is seen.
+    virtual bool HasQueuedFieldEdit(const std::string& backendKey, const std::string& issueKey,
+                                    const std::string& fieldId) const = 0;
 };

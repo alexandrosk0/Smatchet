@@ -5,6 +5,7 @@
 - **Date**: 2026-12-08
 - **Observed on**: PR #2659 (#2446 fix), in the project `code-review` agent's pass.
 - **Status**: open
+- **Last-reviewed**: 2026-12-22 (needs the owner: the carve-out relaxes a blocking pillar rule, and the same kind of save was fixed as a bug in #2577, #2145 and #2026, so the alternative is to move these two saves to the worker as well)
 
 ## What happened
 

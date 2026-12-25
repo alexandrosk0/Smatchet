@@ -32,6 +32,11 @@ struct CopyRecord {
 /// True when `clipboard` is still the text of `copy` (carriage returns ignored).
 bool IsOwnCopy(const CopyRecord& copy, const std::string& clipboard);
 
+/// `clipboard` without the blank lines at its end; one line break stays, and a text of blank lines keeps the first.
+/// Text from another app often ends in a blank line, which would read as a row that empties the cells it lands on. Not
+/// for this app's own copy (IsOwnCopy), whose last row can be an empty cell.
+std::string WithoutFinalBlankLines(const std::string& clipboard);
+
 /// The stored date of the copied cell at (row, col), counted from the copy's first cell; empty when there is none.
 std::string ExactAt(const CopyRecord& copy, int row, int col);
 

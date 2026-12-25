@@ -22,3 +22,5 @@ Concrete next action:
 
 Status: open
 Last-reviewed: 2026-10-06
+
+  Last-reviewed: 2026-12-22 — the remaining steps are repository settings only the owner can change.

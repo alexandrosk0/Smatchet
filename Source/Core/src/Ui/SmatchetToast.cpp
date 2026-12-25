@@ -48,9 +48,9 @@ void SmatchetToastManager::PushOpensCenter(const std::string& title, const std::
 
 std::uint64_t SmatchetToastManager::PushUndoable(const std::string& title, const std::string& message, int durationMs,
                                                  std::function<void()> undo, std::function<void()> commit,
-                                                 bool opensCenter) {
+                                                 bool opensCenter, ToastType type, ToastRowAction rowAction) {
     const std::uint64_t undoId = m_undo.Add(std::move(undo), std::move(commit));
-    PushImpl(title, message, ToastType::Success, durationMs, ToastRowAction(), false, undoId, opensCenter);
+    PushImpl(title, message, type, durationMs, std::move(rowAction), false, undoId, opensCenter);
     return undoId;
 }
 
@@ -210,9 +210,10 @@ void SmatchetToastManager::ResolveUndoShortcut() {
     if (claimed) {
         return;
     }
-    // Ctrl+Z belongs to a text field while one is being typed in, to a modal while one is up, and to a
-    // shortcut capture while one is armed (it is the combo being bound, not an undo).
-    if (ImGui::GetIO().WantTextInput || ImGui::GetTopMostPopupModal() != nullptr ||
+    // Ctrl+Z belongs to a text field while one is being typed in, to a popup (a modal, a menu, a dropdown) while one
+    // is open, and to a shortcut capture while one is armed (it is the combo being bound, not an undo).
+    if (ImGui::GetIO().WantTextInput ||
+        ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel) ||
         (s_undoShortcutBlocker != nullptr && s_undoShortcutBlocker())) {
         return;
     }

@@ -13,9 +13,8 @@
 #include "FieldEditAuditSource.h"
 #include "Lua/LuaHookGuard.h"
 #include "Lua/LuaSandboxEnv.h"
-#include "LuaScriptConsent.h"
+#include "Lua/LuaSourceLoad.h"
 
-#include <memory>
 #include <string>
 
 namespace smatchet {
@@ -55,8 +54,7 @@ inline sol::protected_function LoadSandboxedFunction(sol::state& lua, sol::envir
                                                      const std::string& fnName, std::string& outError,
                                                      int instructionBudget = kLuaHookInstructionBudget) {
     outError.clear();
-    const std::string chunk = smatchet::lua_consent::LuaChunkTextForLoad(scriptBytes);
-    sol::load_result script = lua.load_buffer(chunk.data(), chunk.size(), "@" + path, kLuaSourceTextOnly);
+    sol::load_result script = LoadLuaSourceBytes(lua, scriptBytes, path);
     if (!script.valid()) {
         const sol::error err = script;
         outError = err.what();
@@ -66,10 +64,7 @@ inline sol::protected_function LoadSandboxedFunction(sol::state& lua, sol::envir
     CopySharedLibraryTables(lua, sandbox);
     sandbox.set_on(run);
     {
-        std::unique_ptr<LuaHookGuard> hook;
-        if (lua_gethook(lua.lua_state()) == nullptr) {
-            hook = std::make_unique<LuaHookGuard>(lua, instructionBudget);
-        }
+        const LuaHookGuard hook(lua, instructionBudget);
         FieldEditAuditSource::ScopedOverride luaSource(FieldEditAuditSource::kLua);
         const sol::protected_function_result res = run();
         if (!res.valid()) {

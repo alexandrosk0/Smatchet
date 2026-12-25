@@ -8,6 +8,8 @@
 // the thresholds and decisions here lets tests/Core pin the gesture contract without an
 // ImGui context.
 
+#include <string>
+
 namespace SmatchetBottomPanelDragPure {
 
 // Height of the reveal grip at the bottom of the work area when the panel is collapsed.
@@ -138,5 +140,10 @@ inline bool ShouldKeepRestoreKey(bool windowAlreadyOpen) { return !windowAlready
 // A side-bar config flag mirrors "anything visible afterwards": leftover tabs that survived
 // the collapse in ANY column of the group keep it true.
 inline bool SideBarFlagAfterCollapse(bool anyColumnHadLeftovers) { return anyColumnHadLeftovers; }
+
+// The hover tip of a hidden panel's strip: the gesture, and the key that does the same when one is bound.
+inline std::string RevealTipText(const std::string& gesture, const std::string& key) {
+    return key.empty() ? gesture : gesture + " (" + key + ")";
+}
 
 } // namespace SmatchetBottomPanelDragPure

@@ -4,8 +4,8 @@
 // the focused widget's ItemId in `pendingReloadItemId_` whenever a splice lands
 // while the widget is active, and the frame's one drain
 // (`SmatchetLocalizedImGui::ApplyPendingDictationReload`, #2458) calls
-// `ImGuiInputTextState::ReloadUserBufAndMoveToEnd()` before any panel draws. Without it, ImGui silently overwrites the
-// freshly-spliced `s_inputCharBuf` with its stale internal `state->TextA`. The pre-existing
+// `ImGuiInputTextState::ReloadUserBufAndKeepSelection()` before any panel draws. Without it, ImGui silently overwrites
+// the freshly-spliced `s_inputCharBuf` with its stale internal `state->TextA`. The pre-existing
 // `whisper-dictation-roundtrip` scenario can't cover this path: it registers its own static buffer (NOT the AI
 // Assistant chat input) and never focuses the AI input as an ImGui widget. This scenario closes the gap by composing
 // the production registration surface that the AI Assistant panel uses:

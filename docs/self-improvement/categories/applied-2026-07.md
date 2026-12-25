@@ -17,6 +17,62 @@
 
 <!-- Latest first. Appended by rotate-applied-md.sh only. -->
 
+# Bucket-C screenshot goldens are non-deterministic against a machine with cached backend config
+
+- **Date**: 2026-07-14
+- **Author**: orchestrator
+- **Category**: tooling
+- **Priority**: P2
+
+## What
+
+While bootstrapping the 4 new `user-info-*` bucket-C goldens (PR-10), the 3
+pre-existing goldens (`dock-gap-sentinel`, `command-palette-fuzzy`,
+`code-syntax-coloring`) failed `scripts/dev/test-screenshot-diff.sh` at **L∞
+240-245** against their committed PNGs — and their *self*-diff (two fresh
+captures on the same machine, back-to-back) was **L∞ 105-126**, i.e. they are
+non-deterministic *against themselves*. Root cause: the `--spawn` exe boots
+against this machine's **cached Jira/backend config** (`SMATCHET_USER_DATA`),
+so those scenarios render live grid rows + "Loading…" async + wall-clock-timed
+sync toasts that differ frame-to-frame. The committed goldens were captured on
+a different machine/config, so a fresh local `test-screenshot-diff.sh` can
+never pass for them. The advisory (continue-on-error) CI lane masks this.
+
+The 4 new `user-info-*` scenarios pass **L∞ 0** self-diff because they were
+authored with explicit determinism isolation (per-scenario empty
+`SMATCHET_USER_DATA` dir in the driver + `cfg.UiMode` pin + `DismissAllLive()`
+toast clear + empty-email/cleared-git fast-fail + `WhisperSetupCompleted` pin
+to drop the first-run consent banner). The 3 legacy scenarios have none of this.
+
+## Why it matters
+
+A golden that can't pass a fresh local capture is untrustworthy: a dev can't
+tell an intentional UI change from ambient-config noise, and the advisory lane
+green-washes it. The determinism recipe now proven for `user-info-*` is the fix.
+
+## Concrete next action
+
+1. Apply the same per-scenario `SMATCHET_USER_DATA` empty-dir isolation the
+   `user-info-*` driver branch uses to the 3 legacy scenarios in
+   `scripts/dev/test-screenshot-diff.sh` (widen the isolation `case` from
+   `user-info-*` to all screenshot scenarios), then re-bootstrap + commit their
+   goldens from an isolated run so they become machine-independent.
+2. Once all bucket-C goldens pass a fresh isolated self-diff, consider graduating
+   the CI lane from advisory → blocking (it currently masks this class).
+3. Document the determinism recipe (isolate config + pin UiMode + clear toasts +
+   fast-fail network legs + suppress first-run banners) in a test-authoring note
+   so the next golden author doesn't rediscover it (cost several capture rounds
+   here). Cross-ref: PR-10 `user-info-*` scenarios (`UserInfoScreenshotScenario.h`).
+
+## Status
+
+open (verified this session; the driver-isolation widen + legacy-golden
+re-bootstrap is the implementable fix)
+
+Re-scoped 2026-10-04 (backlog-sweep-2026-10): item 1 was already done (test-screenshot-diff.sh isolates every scenario) and item 3 landed (backlog-sweep PR #2296: golden determinism recipe in the test-authoring skill, Pattern C). Remaining: item 2, graduate the bucket-C golden-diff lane from masked to blocking once its CI-native captures prove deterministic — needs live CI evidence.
+
+  Resolution (2026-12-22): item 2 landed with #2711. The bucket-C golden diff blocks; it is no longer masked.
+
 - 2026-07-13 · orchestrator (mutation-smoke Phase 3 corpus expansion) · [test] · P2 — the Phase-3 mutation sweep (`docs/plans/mutation-smoke-gate.md`, 23 new mutants over the 13 TUs the pilot didn't reach) found **1 new genuine weak assertion**: `JiraErrorMessagePure.test.cpp` "cap never splits a multi-byte UTF-8 sequence" never executed the truncation backoff it documents
   Details: the test built a 200×'é' = exactly-400-byte message; `AppendCapped`'s `out.size() + candidate.size() <= kMaxJoinedErrorLen` (400) appended it whole, so the UTF-8 lead-byte backoff loop never ran and mutant JIRAERR-02 (`== 0x80u` → `!= 0x80u` in the continuation-byte test) survived. Same at-the-boundary-but-not-past-it shape as the pilot's MergeWatch-m3 finding — a test that stops exactly at a cap asserts nothing about the over-cap branch.
   Resolution: applied — test now uses 300×'é' (600 B, past the cap) and additionally asserts the trailing ellipsis marker (proof the truncation path engaged, so the case can never silently regress to a no-op again); JIRAERR-02 re-run SURVIVED → KILLED, suite 2150/2150 green. Guard kept in `scripts/dev/mutation-smoke-corpus.json` as a permanent regression guard.
@@ -117,6 +173,72 @@ open (documented; the merge-watcher auto-remedy + the cr-finding-gate status-eve
 implementable fixes)
   Resolution: superseded 2026-10-04 (backlog-sweep-2026-10) — friction A is handled (gate re-runs on CodeRabbit issue_comment and label events, success-without-review-node passes, budget-capped auto-nudge); friction B is detected (merge-gates.sh names the BLOCKED-with-unresolved-threads shape; pr-blocked-why.sh classifies threads). Auto-resolving outdated CodeRabbit threads was deliberately not built: it conflicts with the never-trust-Addressed rule and needs a human policy decision before re-filing.
   Status: applied (2026-10-04)
+
+# Splitting a script that relocates shared symbols: verify the whole blast radius, not just the file's own suite
+
+- **Date**: 2026-07-13
+- **Author**: orchestrator
+- **Category**: process
+- **Priority**: P2
+
+## What
+
+`merge-gates.sh` was split into an entry point + `merge-gates.d/` modules (#1823),
+relocating two load-bearing symbols out of the entry file: the block allow-list
+constant `MERGE_GATES_BLOCK_ALLOWLIST_RE` (→ `00-common.sh`) and the `GATE_FILTER`
+jq projection (→ `10-gate-filter.sh`). The split agent verified `merge_gates.bats`
+locally (164/164) and reported "all gates green" — but the PR landed on the CI bats
+lane **RED** and drew a **Security/Major CodeRabbit finding**. Two distinct classes
+of breakage that the file's own test suite could never surface:
+
+1. **Sibling drift-guards that read the original file.** `safe_admin_merge.bats`
+   grepped `merge-gates.sh` directly for the relocated constant; `postmortem_owed.bats`
+   built a fixture repo that copied `merge-gates.sh` but not the new `merge-gates.d/`
+   modules, so the fail-closed module loader aborted and `postmortem-owed.sh` refused
+   (false negative). Both are in *different* bats files (`safe_merge`, `safe_admin_merge`,
+   `postmortem_owed`) — none run by a `merge_gates.bats`-only local check.
+
+2. **Integrity/freshness guards that fingerprint the original file.** The #1428
+   self-freshness guard hashed only `${BASH_SOURCE[0]}` (the entry point). After the
+   split the load-bearing gate logic lived in the modules, so a stale/tampered
+   *module* passed the freshness check while enforcing out-of-date gate logic — a real
+   security regression. The same gap existed in `merge-watcher.py`'s
+   `_GATE_LOGIC_RELPATHS` drift detector. CodeRabbit caught it; the local verify did not.
+
+## Why it matters
+
+The blast radius of "split a file and move a shared symbol" is **everything that reads
+or fingerprints that file**, not "the file's own unit test." A `<file>.bats`-only local
+run is a false-confidence signal for a relocation change: by construction it exercises
+the moved-into-place behaviour, never the *cross-file assumptions* about where the
+symbol lives.
+
+## Concrete next action (process rule)
+
+When a change **relocates a shared symbol / constant / function** out of a file (any
+split, extraction, or god-file partition), before pushing:
+
+1. **Grep the repo for readers of the moved symbol AND the source path**, e.g.
+   `rg -n 'MERGE_GATES_BLOCK_ALLOWLIST_RE|GATE_FILTER|<oldpath>' tests/ agents/scripts/`
+   — every hit that greps/copies/sources the old file is a candidate breakage.
+2. **Run the full sibling suite set**, not just the file's own `*.bats`. For the
+   `agents/scripts/core/` gate family that means `merge_gates.bats` **plus**
+   `safe_merge.bats`, `safe_admin_merge.bats`, `postmortem_owed.bats`,
+   `merge_watcher.bats`, and `test-oob-label-impl.sh` — the suites that read the gate
+   files transitively.
+3. **Update every integrity/freshness/drift guard that fingerprints the old file** to
+   cover the new modules (here: the #1428 shell freshness guard's `_fresh_relpaths` +
+   `merge-watcher.py`'s `_GATE_LOGIC_RELPATHS`), and add a **static regression guard**
+   asserting each module appears in those lists (added to `merge_gates.bats` in #1823's
+   follow-up so a future module can't silently escape).
+
+Candidate automation: a `pre-ship` helper that, given a diff which deletes a
+top-level assignment/def and adds it under a sibling `*.d/` module, auto-greps for
+external readers of that symbol and warns if any live outside the changed files.
+
+## Status
+
+applied — 2026-12-22, the-unwilling-agentic-bunch#55: `relocated-symbol-readers.py` lists every unchanged file that still names the file a symbol was moved out of, and `process-rules.md` § Cadence + verification states the rule. Advisory; not wired into `pre-ship.sh`.
 
 # AI-chat bucket-E: input widget unreachable in the headless docked panel (blocks scenarios 4–5)
 
@@ -753,6 +875,18 @@ There's no cheap, standing signal that the **develop tip itself** has a RED requ
   Concrete next action: expose the per-client body/URL builders (the `OllamaBuildRequestBodyJson` pattern already exists in OllamaClient.cpp) and make `ai.dump-request` call them, deleting the debug mirrors; then add doctest coverage asserting the debug dump equals the production wire for each provider.
   Status: applied (2026-07-11 — the remaining drift surface is closed: new `AiWireIntrospect.h` exposes `smatchet::ai::{OpenAi,Anthropic,OllamaNative}BuildChatBodyJson` + `...ResolveChatUrl`, each a thin wrapper over the SAME anonymous-namespace `BuildChatBody`/`ResolveBaseUrl`/`JoinUrl` the live client dispatch uses. `ai.dump-request` builds an `AiChatRequest` and calls them; the `BuildAnthropicBody`/`BuildOpenAiBody`/`BuildOllamaNativeBody`/`ResolveEndpointUrl`/`StripOpenAiV1Suffix` mirrors in BuiltinCommands_Ai.cpp are deleted. Because the dump now shares the production builder, it can no longer drift OR drop history (the mirrors only ever emitted a single user turn). Doctest `tests/Core/AiWireIntrospect.test.cpp` locks the per-provider wire shape incl. the full system+multi-turn body. Dual-target compiled.)
   Last-reviewed: 2026-07-11
+
+- 2026-07-06 · orchestrator (agentic-infra audit 2026-07) · [tooling] · P2 — `test-lint-rules.sh` (~139 KB) and `merge-gates.sh` (~97 KB) are monoliths an agent cannot review as diffs
+  Details: the two most load-bearing harness scripts — the strict-zone lint scanner and the merge-gate poller — plus `build-and-test.yml` (~132 KB) are each effectively unreviewable in one sitting and are exactly the files an agent most needs to understand before trusting or extending a gate. The lint scanner at least carries `--selftest` + bats; the workflow has nothing equivalent. The shipped `split-scripts-build-vs-agentic` plan separated the *trees*, not the monolith internals. AGENTIC_INFRA_AUDIT.md finding C2.
+  Progress 2026-07-08: the `test-lint-rules.sh` half LANDED — decomposed from 2267 lines into a ~1030-line entry point (CLI, zone config, mode dispatch, unchanged contract) + 12 per-rule-family sourced modules under `agents/scripts/project/lint-rules.d/` (fail-closed explicit load list; modules resolve relative to the script so the `--diff` base-worktree scan keeps using the current scanner). Behaviour-preserving: every mode's output diffed byte-identical before/after (incl. `--selftest`, `--catalog`, `--full`, all `--scan-*`, `--diff origin/develop`); shell-lint target set + build-and-test.yml path-routing arms extended to cover `lint-rules.d/`; bats added for the fail-closed load + script-relative module resolution.
+  Concrete next action: the `build-and-test.yml` reviewability gap (the last of the three C2 legs) — the workflow still has nothing equivalent to a `--selftest` + bats net. Effort M (remaining).
+  Note (2026-07-13, agentic-infra-audit-review): the `merge-gates.sh` half (1506 lines, no `--selftest`, guarded by 164 `tests/bats/merge_gates.bats` cases) was DELIBERATELY NOT attempted in the Linux-container session — its only correctness net is "bats green at each step" and `bats` is absent there (the C3 environment-parity gap). Left open for a `windows-dev`/`ci` tier so the byte-identical-behaviour claim could be proven, not asserted.
+  Progress 2026-07-13 (windows-dev): the `merge-gates.sh` half LANDED. Decomposed from 1506 → 1249 lines into a thin entry point + two fail-closed sourced modules under a new `agents/scripts/core/merge-gates.d/` (explicit load list, script-relative via `BASH_SOURCE`, mirroring `lint-rules.d/`): `00-common.sh` (block-on-any-red allow-list constant + prompt-shim lazy-source + standalone `gh_pr_ready_idempotent`) and `10-gate-filter.sh` (the 31-field GATE_FILTER jq projection, relocated VERBATIM into a single-quoted `_MG_GATE_FILTER_TEMPLATE` global the entry point copies byte-for-byte). `tests/bats/merge_gates.bats` held **164/164** green at each extraction step; every CLI mode diffed byte-identical stdout+stderr+exit vs pristine `origin/develop`. The four gate-condition verdicts (CI/CR/Bugbot/user-comments) stayed INLINE — they are one indivisible stateful poll loop sharing ~15 per-poll locals + the `nudge_coderabbit` closure + cross-iteration streak counters, so threading them through a function boundary is the subtle-behaviour risk the split must not take; the win is measured at the source (the two biggest reviewable chunks — the 218-line jq program + the top-level helpers — are now named modules). The `#1428` freshness self-check stayed in the entry-point function so `hash-object "${BASH_SOURCE[0]}"` still resolves to `merge-gates.sh`. Coupled gate fixed same-PR: `test-oob-label-impl.sh` (which greps the `$downgraded` jq region + label bindings) extended to fall back to the sibling module; its 9-case selftest + real-tree parity pass. **`--selftest` bonus NOT added** — the file stays `source`-able (no top-level `exit`), so a `--selftest` would need a guarded direct-invocation path; deferred as its own small item if wanted.
+  Concrete remaining action: `build-and-test.yml` reviewability gap only (the merge-gates + lint-rules legs are both done).
+  Status: open (build-and-test.yml leg only; test-lint-rules + merge-gates legs DONE)
+  Last-reviewed: 2026-07-13
+
+  Resolution (2026-12-22): the remaining leg has its net. `build-and-test.yml` is covered by `tests/bats/detect_changes.bats`, `workflow_layer_paths.bats`, `workflow_event_payload.bats` and `bucket_lane_launch_smoke.bats`, and in the layer by `workflow_job_mask.bats`, `workflow_watchdog.bats` and `test-workflow-yaml.sh`.
 
 # Perf gate is required but its mean-budget teeth are still unarmed (step-5 calibration owed)
 

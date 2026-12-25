@@ -36,6 +36,7 @@
 #include "Tracker/JiraLinkGesturePure.h"
 #include "Ui/LinkGestureSession.h"
 #include "Ui/SmatchetFileDrop.h"
+#include "Ui/SmatchetHotkeyCapture.h"
 #include "Ui/SmatchetLinkGesture.h"
 #include "Ui/SmatchetToast.h"
 #include "UiTestWriteScope.h"
@@ -123,8 +124,12 @@ struct TextHost {
 };
 
 TextHost g_textHost;
+bool g_captureArmed = false; // a shortcut capture listens: noted every frame, as a capture control does
 
 void DrawTextHost(ImGuiTestContext* /*ctx*/) {
+    if (g_captureArmed) {
+        smatchet::ui::NoteHotkeyCaptureArmed();
+    }
     if (!g_textHost.Armed) {
         return;
     }
@@ -657,6 +662,24 @@ void CaseShiftInsertSameGating(ImGuiTestContext* ctx, Sandbox& sb) {
     IM_CHECK_NO_RET(GestureIdle());
     IM_CHECK_NO_RET(sb.NewPaneIds().empty());
     IM_CHECK_EQ_NO_RET(CountViewsWithJql(ListViews(ctx, sb.App()), KeyInJql({"LG-8"})), 0);
+}
+
+// #2719: Ctrl+V pressed into an armed shortcut capture is the combo being bound. The same key opens the link again once
+// nothing listens.
+void CasePasteWhileCapturing(ImGuiTestContext* ctx, Sandbox& sb) {
+    LINK_REQUIRE(FocusPrimaryNoSelection(ctx));
+    g_captureArmed = true;
+    ctx->Yield(2);
+    Paste(ctx, Link(kFirstHost, "LG-26"));
+    ctx->Yield(10);
+    g_captureArmed = false;
+    ctx->Yield(3);
+    IM_CHECK_NO_RET(GestureIdle());
+    IM_CHECK_NO_RET(sb.NewPaneIds().empty());
+    IM_CHECK_EQ_NO_RET(CountViewsWithJql(ListViews(ctx, sb.App()), KeyInJql({"LG-26"})), 0);
+    LINK_REQUIRE(FocusPrimaryNoSelection(ctx));
+    Paste(ctx, Link(kFirstHost, "LG-26"));
+    LINK_REQUIRE(sb.WaitOneNewPane());
 }
 
 void CasePasteNoJiraLink(ImGuiTestContext* ctx, Sandbox& sb) {
@@ -1354,6 +1377,7 @@ const LinkCase kCases[] = {
     {"Paste_WithActiveCell_DoesCellPaste_NoView", kBasicFixture, Sites::FirstOnly, CasePasteWithActiveCell},
     {"Paste_InTextField_InsertsText_NoView", kBasicFixture, Sites::FirstOnly, CasePasteInTextField},
     {"ShiftInsert_SameGating", kBasicFixture, Sites::FirstOnly, CaseShiftInsertSameGating},
+    {"Paste_IntoAnArmedShortcutCapture_NoView", kBasicFixture, Sites::FirstOnly, CasePasteWhileCapturing},
     {"Paste_NoJiraLink_NoChange", kBasicFixture, Sites::FirstOnly, CasePasteNoJiraLink},
     {"Drop_TextWithoutLink_Silent", kBasicFixture, Sites::FirstOnly, CaseDropTextWithoutLink},
     {"Drop_MdFile_OpensPlanDocs", kBasicFixture, Sites::FirstOnly, CaseDropMdFile},

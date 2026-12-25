@@ -36,6 +36,14 @@ struct ParsedCallstackFrame {
 /** Apply the longest matching PathRemaps prefix replacement (matching rules: header comment above). */
 std::string ApplyPathRemaps(std::string path, const std::vector<PathRemapRule>& remaps);
 
+enum class PathRemapProblem {
+    None,
+    NoFrom,   ///< a To with no From: the rule never applies
+    Repeated, ///< a later rule has the same From (as ApplyPathRemaps compares them), so this one never applies
+};
+/** Why rule `index` does nothing, for the settings page. */
+PathRemapProblem CheckPathRemap(const std::vector<PathRemapRule>& remaps, std::size_t index);
+
 bool FrameMatchesIgnoreKeywords(const ParsedCallstackFrame& frame, const std::vector<std::string>& keywords);
 
 /**

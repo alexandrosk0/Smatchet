@@ -1,0 +1,22 @@
+name: Report MSVC toolset
+description: >-
+  Records the MSVC toolset the job compiles with: a job-summary line for a
+  reader, and an `msvc-toolset` notice annotation for tooling (the REST API
+  serves check-run annotations, never job summaries). A hosted-image move changes
+  the toolset with no commit to blame, so comparing this line between the last
+  green and the first red run names that cause directly.
+  Run it after ilammy/msvc-dev-cmd. Report-only: it never fails the job.
+
+runs:
+  using: composite
+  steps:
+    - name: Record VCToolsVersion and cl version
+      shell: bash
+      run: |
+        # `cl` with no arguments prints its banner on stderr; `|| true` keeps a
+        # missing compiler a visible "unknown" rather than a failed step.
+        cl_banner="$(cl 2>&1 | head -n 1 | tr -d '\r' || true)"
+        cl_version="$(grep -oE '[0-9]+(\.[0-9]+){2,3}' <<<"$cl_banner" | head -n 1 || true)"
+        line="VCToolsVersion=${VCToolsVersion:-unknown} cl=${cl_version:-unknown} image=${ImageOS:-unknown}/${ImageVersion:-unknown}"
+        echo "::notice title=msvc-toolset::${line}"
+        echo "MSVC toolset: \`${line}\`" >> "$GITHUB_STEP_SUMMARY"

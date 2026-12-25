@@ -530,6 +530,21 @@ std::string ApplyPathRemaps(std::string path, const std::vector<PathRemapRule>& 
     return path;
 }
 
+PathRemapProblem CheckPathRemap(const std::vector<PathRemapRule>& remaps, std::size_t index) {
+    const std::string from = TrimCopyAsciiWhitespace(remaps[index].FromPrefix);
+    if (from.empty()) {
+        return TrimCopyAsciiWhitespace(remaps[index].ToPrefix).empty() ? PathRemapProblem::None
+                                                                       : PathRemapProblem::NoFrom;
+    }
+    for (std::size_t i = index + 1; i < remaps.size(); ++i) {
+        const std::string later = TrimCopyAsciiWhitespace(remaps[i].FromPrefix);
+        if (later.size() == from.size() && PathStartsWithRemapPrefix(from, later, StartsWithDriveLetter(from))) {
+            return PathRemapProblem::Repeated;
+        }
+    }
+    return PathRemapProblem::None;
+}
+
 bool FrameMatchesIgnoreKeywords(const ParsedCallstackFrame& frame, const std::vector<std::string>& keywords) {
     for (const std::string& kw : keywords) {
         if (kw.empty()) {

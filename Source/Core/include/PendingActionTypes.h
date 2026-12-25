@@ -126,6 +126,9 @@ struct PendingActionSubmitResult {
     /// request went out) waits for the user to check the issue and send or discard it (`needs_review`).
     bool NeedsReview = false;
     std::string Error;
+    /// A field edit that was sent or queued: the value as the ticket shows it now (empty: cleared).
+    std::string AppliedDisplay;
+    bool HasAppliedDisplay = false;
 };
 
 /// A file in the attachment staging store that is submitted together with a comment.

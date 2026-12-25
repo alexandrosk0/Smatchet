@@ -550,6 +550,8 @@ void SeedFromRejectedValue(const CachedTicket& ticket, const TrackerField& field
                                                                     sizeof(state.EditBuffer))) {
         LOG_DEBUG("Rejected value for field %s (%zu bytes) exceeds the inline editor buffer; keeping the live value",
                   field.Id.c_str(), rejected.size());
+    } else {
+        state.EditRejectedSeed = rejected;
     }
     state.EditRejectedMessage = state.CellRejectedMessage != nullptr ? *state.CellRejectedMessage : std::string();
     state.EditRejectedIssueId = ticket.id;
@@ -605,6 +607,30 @@ void ConcludeInlineEdit(const std::string& issueId, const TrackerField& field, S
     }
 }
 
+// A text field discards the queued characters on the frame it activates, so those typed before then would be lost: the
+// frame the cell opens, and the next one when a focus request lands. They go into the buffer instead. Over an
+// Enter-opened value, which is about to be selected whole, they replace it as they would a selection.
+void TakeCharactersBeforeActivation(SpreadsheetState& state) {
+    ImGuiIO& io = ImGui::GetIO();
+    if (ImGui::GetActiveID() != 0 || io.KeyCtrl != io.KeyAlt) {
+        return;
+    }
+    const auto printable = [](ImWchar c) {
+        return TicketFieldEditorDurationPopupPure::IsPrintableTypedChar(static_cast<unsigned int>(c));
+    };
+    if (std::none_of(io.InputQueueCharacters.begin(), io.InputQueueCharacters.end(), printable)) {
+        return;
+    }
+    if (state.PendingGridInputTextSelectAll) {
+        state.EditBuffer[0] = '\0';
+        state.PendingGridInputTextSelectAll = false;
+    }
+    TicketFieldEditorDurationPopupPure::SpliceTypedCharsIntoBuf(
+        io.InputQueueCharacters.Data, io.InputQueueCharacters.Size, state.EditBuffer, sizeof(state.EditBuffer));
+    state.PendingGridInputTextDeselect = true; // the caret goes to the end, after what was typed
+    io.InputQueueCharacters.resize(0);         // taken: nothing else may insert them a second time
+}
+
 // Draws the active inline single-line text editor for a non-ADF text cell and commits / cancels
 // the edit. Extracted from RenderTextEditor's editing branch; behaviour byte-identical (duration
 // fields route through the suggestion widget, plain fields through InputText). Caller has already
@@ -645,6 +671,7 @@ void RenderTextInlineEdit(const CachedTicket& ticket, const TrackerField& field,
         if (editJustStarted) {
             ImGui::SetKeyboardFocusHere();
         }
+        TakeCharactersBeforeActivation(state);
         EditCbUser cbUser{&state};
         explicitSubmit = ImGui::InputText("##textedit", state.EditBuffer, sizeof(state.EditBuffer),
                                           ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackAlways,
@@ -679,7 +706,11 @@ void RenderTextInlineEdit(const CachedTicket& ticket, const TrackerField& field,
     // the buffer against the live value would then read an untouched edit as dirty and fire a
     // spurious PUT. EditInitialValue is captured once at edit-start, so the dirty verdict reflects
     // only what the USER typed, never an out-of-band store change.
-    bool valueChanged = state.EditInitialValue != std::string(state.EditBuffer);
+    // A reseeded rejected value differs from that baseline without a keystroke: a click away does not send it again,
+    // Enter and Tab do.
+    const bool untouchedRejected =
+        !explicitSubmit && !state.EditRejectedSeed.empty() && state.EditRejectedSeed == state.EditBuffer;
+    bool valueChanged = !untouchedRejected && state.EditInitialValue != std::string(state.EditBuffer);
     if (isDuration && !escapePressed && (explicitSubmit || deactivated) && valueChanged) {
         if (durationUnreadable) {
             if (explicitSubmit) {
@@ -1188,7 +1219,7 @@ struct CellIdScope {
 // Text cells start the inline editor: F2 puts the caret at the end, Enter selects the value, and a typed character
 // replaces it; a typed seed on an F2 request (F2, then a character before the cell was drawn) is appended to the
 // value. Dropdown cells (single / multi select, cascading, labels) arm the popup, which opens on its next draw, and a
-// typed character is queued again so the dropdown's filter takes it. Date cells open their picker.
+// typed character is handed to the dropdown's filter. Date cells open their picker.
 // A typed seed counts as newer input than a value the tracker rejected: the editor opens on the live value plus the
 // seed, not on the rejected value (SeedFromRejectedValue reseeds only an untouched buffer). When the value plus the
 // seed does not fit the 511-byte edit buffer, the seed is dropped and F2 opens on the value alone; that limit is
@@ -1231,7 +1262,7 @@ void StartEditFromKey(const CachedTicket& ticket, const TicketGridColumn& column
         state.EditArmedKey = ticket.id + "::" + field.Id;
         state.EditArmedJustOpened = true;
         if (!seed.empty()) { // a Typed seed, or one an F2 request picked up while it waited
-            ImGui::GetIO().AddInputCharactersUTF8(seed.c_str());
+            smatchet::dropdown::TypeIntoNextOpen(seed);
         }
         break;
     default:
@@ -1351,7 +1382,7 @@ void TicketFieldEditor::RenderFieldCell(AppController& app, const CachedTicket& 
     // the Lua provider on a recorder which builds an opcode list we cache. See
     // docs/plans/shipped/lua-recorded-cmd-list.md and AppController::TryRenderCachedLuaField.
     // Passing `allowEdits` through means draw:input_text can't bypass grid-level edit-
-    // disabled states — read-only folds catalog + editmeta + allowEdits.
+    // disabled states — read-only folds catalog + allowEdits, which holds the editmeta answer.
     const bool handledByLua =
         app.TryRenderCachedLuaField(column.FieldId, ticket, currentValue, availWidth, field, allowEdits);
     if (handledByLua) {

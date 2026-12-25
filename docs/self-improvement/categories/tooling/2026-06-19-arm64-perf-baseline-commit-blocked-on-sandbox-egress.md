@@ -4,3 +4,5 @@
   Concrete next action (when a human picks it up, low urgency): (b) download the `perf-arm64-baselines-<run_id>` artifact from the Actions UI and commit the six `docs/perf/baselines/*.ci-windows-arm64.json` files after eyeballing them; OR (a) if an agent is to do it, first add `*.blob.core.windows.net` (or the specific `productionresultssa15.blob.core.windows.net`) to the environment's network egress allowlist, then fetch + commit. Until the seeds land the ARM64 perf job runs against freshly-bootstrapped baselines each time (no regression gating) — acceptable for now. The ARM64 perf PATH itself is already proven by the green bootstrap run; this is purely a seed-file commit. Est ~10 min. Cross-ref: dx12-standalone-win-arm64 § Verification (actual) Phase 3 (the deferred-by-design residual); #1424 (the bootstrap step + artifact upload); applied.md 2026-06-18 `windows-11-arm-runner-for-arm64-binary-validation` (the parent item, resolved).
   Status: deferred (by design — awaiting a human-reviewed bootstrap PR; not blocking)
   Last-reviewed: 2026-06-19
+
+  Last-reviewed: 2026-12-22 — needs a run on Windows ARM64 hardware and a commit of its baselines.

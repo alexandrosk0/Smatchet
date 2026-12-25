@@ -233,6 +233,9 @@ void SmatchetToolbarUi::RefreshTrackerAppendCache(AppController& app) {
 
 namespace {
 
+// The tooltip a new Command button starts with; picking its command replaces it.
+const char* NewButtonTooltip() { return SmatchetLocalization::T("toolbar.editor.new_button", "New button"); }
+
 // Puts the caret in the next field once, after Add command / Add Lua, not while the Enter that pressed the
 // button is still down (it would repeat into the field).
 bool TakeNewButtonCaret(bool& pending) {
@@ -492,16 +495,20 @@ void SmatchetToolbarUi::SyncEditorOpenRequest(AppController& app, TrackerConfig&
     requestEditSelect_ = -1;
     editorOpenedGlobal_ = editBuf_;
     editorOpenedTracker_ = trackerEditBuf_;
+    removed_ = RemovedButton();
     caretToNewButton_ = false;
     pendingListFocus_ = -1; // a cursor move left over from the last editing session must not land in this one
     cmdNames_.clear();
     cmdTitles_.clear();
+    cmdArgs_.clear();
     const std::vector<smatchet::cmd::Command> all = app.Commands().All();
     cmdNames_.reserve(all.size());
     cmdTitles_.reserve(all.size());
+    cmdArgs_.reserve(all.size());
     for (const smatchet::cmd::Command& c : all) {
         cmdNames_.push_back(c.Name);
         cmdTitles_.push_back(c.Title);
+        cmdArgs_.push_back(smatchet::toolbar_editor::CommandArgsSummary(c.Params));
     }
     argsCheck_.clear();
     // WindowTitle appends "###SmatchetToolbarEditor" so the popup ID is stable across languages
@@ -582,10 +589,31 @@ bool SmatchetToolbarUi::RemoveSelectedButton(std::vector<ToolbarButton>& buttons
     if (selected_ < 0 || selected_ >= count) {
         return false;
     }
+    removed_.Button = buttons[static_cast<std::size_t>(selected_)];
+    removed_.Index = selected_;
+    removed_.Scope = editScope_;
     buttons.erase(buttons.begin() + selected_);
     selected_ = buttons.empty() ? -1 : (std::min)(selected_, static_cast<int>(buttons.size()) - 1);
     pendingListFocus_ = selected_;
     return true;
+}
+
+void SmatchetToolbarUi::RestoreRemovedButton(std::vector<ToolbarButton>& buttons) {
+    if (removed_.Index < 0 || removed_.Scope != editScope_) {
+        return;
+    }
+    const int at = (std::min)(removed_.Index, static_cast<int>(buttons.size()));
+    buttons.insert(buttons.begin() + at, removed_.Button);
+    selected_ = at;
+    pendingListFocus_ = at;
+    removed_ = RemovedButton();
+}
+
+void SmatchetToolbarUi::InsertNewButton(std::vector<ToolbarButton>& buttons, const ToolbarButton& b) {
+    const int count = static_cast<int>(buttons.size());
+    const int at = (selected_ >= 0 && selected_ < count) ? selected_ + 1 : count;
+    buttons.insert(buttons.begin() + at, b);
+    selected_ = at;
 }
 
 void SmatchetToolbarUi::DrawEditorActionRow(EditorCtx& ctx) {
@@ -598,26 +626,23 @@ void SmatchetToolbarUi::DrawEditorActionRow(EditorCtx& ctx) {
     if (ImGui::Button(SmatchetLocalization::T("toolbar.editor.add_command", "Add command"))) {
         ToolbarButton b;
         b.Kind = ToolbarButtonKind::Command;
-        b.Tooltip = "New button";
-        buttons.push_back(b);
-        selected_ = static_cast<int>(buttons.size()) - 1;
+        b.Tooltip = NewButtonTooltip();
+        InsertNewButton(buttons, b);
         caretToNewButton_ = true;
     }
     ImGui::SameLine();
     if (ImGui::Button(SmatchetLocalization::T("toolbar.editor.add_lua", "Add Lua"))) {
         ToolbarButton b;
         b.Kind = ToolbarButtonKind::Lua;
-        b.Tooltip = "New Lua button";
-        buttons.push_back(b);
-        selected_ = static_cast<int>(buttons.size()) - 1;
+        b.Tooltip = SmatchetLocalization::T("toolbar.editor.new_lua_button", "New Lua button");
+        InsertNewButton(buttons, b);
         caretToNewButton_ = true;
     }
     ImGui::SameLine();
     if (ImGui::Button(SmatchetLocalization::T("toolbar.editor.add_separator", "Add separator"))) {
         ToolbarButton b;
         b.Kind = ToolbarButtonKind::Separator;
-        buttons.push_back(b);
-        selected_ = static_cast<int>(buttons.size()) - 1;
+        InsertNewButton(buttons, b);
     }
 
     const bool hasSel = selected_ >= 0 && selected_ < static_cast<int>(buttons.size());
@@ -656,6 +681,12 @@ void SmatchetToolbarUi::DrawEditorActionRow(EditorCtx& ctx) {
                   "Also on the keyboard with the list focused: ui.list.move_down (rebind it in Shortcuts)"));
     if (!hasSel) {
         ImGui::EndDisabled();
+    }
+    if (removed_.Index >= 0 && removed_.Scope == editScope_) {
+        ImGui::SameLine();
+        if (ImGui::Button(SmatchetLocalization::T("toolbar.editor.undo_delete", "Undo delete"))) {
+            RestoreRemovedButton(buttons);
+        }
     }
 
     ImGui::Separator();
@@ -759,11 +790,23 @@ int SmatchetToolbarUi::FirstInvalidArgsIndex(const std::vector<ToolbarButton>& b
     return -1;
 }
 
+int SmatchetToolbarUi::CommandIndex(const std::string& id) const {
+    const auto it = std::find(cmdNames_.begin(), cmdNames_.end(), id);
+    return it == cmdNames_.end() ? -1 : static_cast<int>(it - cmdNames_.begin());
+}
+
 // The command id field, and the button that opens the registry's command list: the shared filter list (type to
 // find, Up / Down, Enter). A new Command button opens it with the caret in its filter.
 void SmatchetToolbarUi::DrawEditorCommandPicker(ToolbarButton& b) {
     // DR23: std::string-backed — no truncation of a long command id.
     InputTextStdString(SmatchetLocalization::T("toolbar.editor.command_id", "Command id"), b.CommandId);
+    if (smatchet::toolbar_editor::IsUnknownCommandId(b.CommandId, IsUiPseudoCommand(b.CommandId), cmdNames_)) {
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextColored(SmatchetTheme::GetActiveSemanticColors().ErrorText, "%s",
+                           SmatchetLocalization::T("toolbar.editor.unknown_command",
+                                                   "No command has this id, so the button will not work."));
+        ImGui::PopTextWrapPos();
+    }
     const bool clicked = ImGui::Button(SmatchetLocalization::T("toolbar.editor.pick_command", "Pick a command..."));
     const bool forNewButton = TakeNewButtonCaret(caretToNewButton_);
     if (clicked || forNewButton) {
@@ -788,7 +831,15 @@ void SmatchetToolbarUi::DrawEditorCommandPicker(ToolbarButton& b) {
     options.EmptyText = SmatchetLocalization::T("toolbar.editor.no_command_match", "No matching commands.");
     const smatchet::dropdown::Event event = smatchet::dropdown::DrawBody(items, options);
     if (event.Kind == smatchet::dropdown::EventKind::Picked) {
+        const auto tooltipOf = [this](const std::string& id) {
+            const int i = CommandIndex(id);
+            return i < 0 ? std::string()
+                         : smatchet::toolbar_editor::CommandTooltip(cmdTitles_[static_cast<std::size_t>(i)], id);
+        };
+        const std::string replaced = tooltipOf(b.CommandId);
         b.CommandId = event.Id;
+        b.Tooltip =
+            smatchet::toolbar_editor::TooltipAfterPick(b.Tooltip, NewButtonTooltip(), replaced, tooltipOf(b.CommandId));
     }
     ImGui::EndPopup();
 }
@@ -805,7 +856,9 @@ void SmatchetToolbarUi::DrawEditorArgsField(ToolbarButton& b) {
         ImGui::PushStyleColor(ImGuiCol_Border, errCol);
     }
     // DR23: std::string-backed — no truncation of a long args-JSON payload.
-    InputTextStdString(SmatchetLocalization::T("toolbar.editor.args_json", "Args (JSON)"), b.ArgsJson);
+    SmatchetInput::TextOptions options;
+    options.hint = "{\"key\": \"value\"}";
+    SmatchetInput::Text(SmatchetLocalization::T("toolbar.editor.args_json", "Args (JSON)"), b.ArgsJson, options);
     if (badBefore) {
         ImGui::PopStyleColor();
         ImGui::PopStyleVar();
@@ -814,6 +867,15 @@ void SmatchetToolbarUi::DrawEditorArgsField(ToolbarButton& b) {
     if (status != kArgsOk) {
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextColored(errCol, "%s", ArgsStatusMessage(status));
+        ImGui::PopTextWrapPos();
+    }
+    const int command = CommandIndex(b.CommandId);
+    if (command >= 0) {
+        const std::string& args = cmdArgs_[static_cast<std::size_t>(command)];
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextDisabled(
+            "%s", args.empty() ? SmatchetLocalization::T("toolbar.editor.no_args", "This command takes no args.")
+                               : SmatchetLocalization::Format("toolbar.editor.args_taken", "Takes: %s", args.c_str()));
         ImGui::PopTextWrapPos();
     }
 }

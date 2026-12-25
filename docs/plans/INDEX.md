@@ -235,6 +235,7 @@ The table below is **auto-generated** by `agents/scripts/core/test-plan-index.sh
 | [`backlog-sweep-2026-10`](shipped/backlog-sweep-2026-10.md) | 2026-10-13 | Plan — backlog sweep 2026-10 (fix every entry fixable from a Linux container) |
 | [`touchscreen-support`](shipped/touchscreen-support.md) | 2026-10-31 | Plan — Touchscreen support (standalone + Unreal) |
 | [`background-traffic-idle-gating`](shipped/background-traffic-idle-gating.md) | 2026-11-02 | stop background tracker traffic when the app sits unfocused + idle — idle-gated connectivity probe, live-success probe push, outage backoff, Unreal focus feed, minimized frame throttle |
+| [`clang-cl-ubsan-lanes`](shipped/clang-cl-ubsan-lanes.md) | 2026-11-09 | Plan — UBSan + instrumented rig on the Windows clang-cl sanitizer lanes |
 | [`shared-dropdown-recents`](shipped/shared-dropdown-recents.md) | 2026-11-13 | Plan — Shared filter dropdown with recent picks |
 | [`input-ux-w2-dialog-contract`](shipped/input-ux-w2-dialog-contract.md) | 2026-11-16 | Plan — Input UX Wave 2: one dialog contract (audit § 4.1) |
 | [`input-ux-w2-text-field`](shipped/input-ux-w2-text-field.md) | 2026-11-16 | Plan — input UX Wave 2 piece 4.2: a shared text field |
@@ -244,6 +245,7 @@ The table below is **auto-generated** by `agents/scripts/core/test-plan-index.sh
 | [`input-ux-w2-tolerant-parsing`](shipped/input-ux-w2-tolerant-parsing.md) | 2026-11-19 | input UX Wave 2 piece 4.5 — one parse-and-explain layer (durations, dates, issue URLs, site URLs, queries) with a shared inline error under the field, plus a toast on every remaining silent failure |
 | [`input-ux-w2-drafts-undo`](shipped/input-ux-w2-drafts-undo.md) | 2026-11-20 | Plan — Input UX Wave 2, piece 4.3: drafts and undo |
 | [`input-ux-w2-gesture-keys`](shipped/input-ux-w2-gesture-keys.md) | 2026-11-20 | Plan — Input UX Wave 2, piece 4.6: keyboard equivalents for pointer gestures |
+| [`input-ux-w3-attachments-drop-paste`](shipped/input-ux-w3-attachments-drop-paste.md) | 2026-11-21 | Plan — input UX Wave 3: attachments by drop and paste on drafts and comments |
 | [`input-ux-w3-description-templates`](shipped/input-ux-w3-description-templates.md) | 2026-11-21 | Plan — Input UX Wave 3: templates, preview and mentions in descriptions |
 | [`input-ux-w3-filter-without-jql`](shipped/input-ux-w3-filter-without-jql.md) | 2026-11-21 | Plan — input UX Wave 3: filter without JQL |
 | [`input-ux-w3-grid-spreadsheet`](shipped/input-ux-w3-grid-spreadsheet.md) | 2026-11-21 | Plan — input UX Wave 3: the grid as a spreadsheet |

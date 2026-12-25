@@ -199,6 +199,11 @@ TEST_CASE("ShouldHideOnDragEnd hides only on a release while armed, and never af
     CHECK_FALSE(pure::ShouldHideOnDragEnd(false, false, true));
 }
 
+TEST_CASE("RevealTipText names the key only when one is bound") {
+    CHECK(pure::RevealTipText("Drag up to show the panel", "Ctrl+J") == "Drag up to show the panel (Ctrl+J)");
+    CHECK(pure::RevealTipText("Drag up to show the panel", "") == "Drag up to show the panel");
+}
+
 TEST_CASE("NudgeTargetExtent moves the extent by one step and holds it inside the parent split") {
     // Room both ways: the step is taken as asked.
     CHECK(pure::NudgeTargetExtent(300.0f, 32.0f, 40.0f, 900.0f) == doctest::Approx(332.0f));

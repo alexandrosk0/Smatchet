@@ -86,7 +86,7 @@ jobs:
 
       - name: Smoke each driver (-runs=0, loads seed corpus)
         working-directory: build/ninja-fuzzer-linux
-        run: ctest --output-on-failure
+        run: ctest --output-on-failure --no-tests=error
 
       - name: Time-boxed fuzz run
         id: fuzz

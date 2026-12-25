@@ -728,11 +728,13 @@ std::int64_t OfflineQueueService::QueueFieldEditOffline(const std::string& issue
 }
 
 std::vector<PendingFieldEditRecord> OfflineQueueService::GetPendingFieldEdits() const {
-    if (!deps_.Cache()) {
+    // Held for the read: workers call this, and a cache rebuild must not free the cache under them.
+    const std::shared_ptr<ISyncCache> cache = deps_.CacheShared();
+    if (!cache) {
         return {};
     }
     try {
-        return deps_.Cache()->LoadPendingFieldEdits();
+        return cache->LoadPendingFieldEdits();
     } catch (const std::exception& ex) {
         LOG_ERROR("OfflineQueueService::GetPendingFieldEdits failed: %s", ex.what());
         return {};

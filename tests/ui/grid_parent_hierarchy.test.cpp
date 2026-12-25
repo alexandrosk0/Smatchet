@@ -43,6 +43,7 @@
 #include "CachedTicketTypes.h" // CachedTicket
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "SmatchetUiSession.h"
+#include "_helpers/BucketEItem.h"
 
 #include "imgui.h"
 #include "imgui_internal.h" // ImGuiWindow, FindWindowByName — live-window probe
@@ -134,8 +135,7 @@ AppController* BootSyncPrimaryLive(ImGuiTestContext* ctx) {
 bool ClickSortByCheckbox(ImGuiTestContext* ctx, const char* checkboxRef) {
     if (!ctx->ItemExists(checkboxRef)) {
         ctx->ItemClick(kSortByButton);
-        const bool popupOpen = YieldUntil(ctx, [&] { return ctx->ItemExists(checkboxRef); }, 60);
-        if (!popupOpen) {
+        if (!smatchet_tests::RequireItem(ctx, checkboxRef)) {
             return false;
         }
     }

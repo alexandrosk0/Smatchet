@@ -279,3 +279,25 @@ TEST_CASE("History: Has says per pane and per stack whether the Edit menu's Undo
     h.ClearRedo("q"); // a new edit in the pane ends its redo chain
     CHECK_FALSE(h.Has("q", Stack::Redo));
 }
+
+TEST_CASE("History: the newest bulk entry is found under newer single edits, with its size and pending state") {
+    History h;
+    CHECK(h.PeekNewestBulk("p") == nullptr);
+    Entry bulkEntry = One("p", "A-1", "a", "b");
+    bulkEntry.BulkJobId = 7;
+    bulkEntry.Changes.push_back(Change("A-2", "summary", "c", "d"));
+    const std::uint64_t id = h.Push(std::move(bulkEntry));
+    h.Push(One("p", "A-3", "e", "f"));
+    h.Push(One("q", "A-4", "g", "h"));
+
+    REQUIRE(h.PeekNewestBulk("p") != nullptr);
+    CHECK(h.PeekNewestBulk("p")->Id == id);
+    CHECK(h.PeekNewestBulk("q") == nullptr);
+    CHECK(h.StepPending(id));
+    CHECK(h.StepIssueCount(id) == 2);
+    h.MarkLanded(id, "A-1", "summary", "b");
+    h.MarkLanded(id, "A-2", "summary", "d");
+    CHECK_FALSE(h.StepPending(id));
+    CHECK_FALSE(h.StepPending(9999));
+    CHECK(h.StepIssueCount(9999) == 0);
+}

@@ -31,6 +31,7 @@
 #include <ghc/filesystem.hpp>
 
 #include <fstream>
+#include <functional>
 #include <random>
 #include <string>
 #include <system_error>
@@ -246,6 +247,101 @@ void RegisterDropThroughSeamUnclaimed(ImGuiTestEngine* engine) {
     };
 }
 
+// A dropped file the viewer cannot read leaves the picker and raises one warning that names it.
+void RegisterDropUnreadableIsForgotten(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "PlanDocViewerExternalOpen", "Drop_Unreadable_WarnsAndLeavesThePicker");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SmatchetToastManager& toasts = SmatchetToastManager::Instance();
+        toasts.ClearHistory();
+        std::vector<std::string> dropped;
+        dropped.push_back("/smatchet-uitest-no-such-dir/missing_doc.md");
+        smatchet::PlanDocViewerOpenDroppedPaths(g_ui, dropped);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return !toasts.History().empty(); }));
+        if (!toasts.History().empty()) {
+            const ToastHistoryEntry& entry = toasts.History().back();
+            IM_CHECK_NO_RET(entry.Type == ToastType::Warning);
+            IM_CHECK_NO_RET(entry.Message.find("missing_doc.md") != std::string::npos);
+        }
+        // The row is gone, so nothing reads it again: no second warning.
+        ctx->Yield(30);
+        IM_CHECK_EQ_NO_RET(static_cast<int>(toasts.History().size()), 1);
+        g_ui.showPlanDocViewer = false;
+        toasts.DismissAllLive();
+        ctx->Yield();
+    };
+}
+
+// An unreadable file first in a drop: the viewer moves on to the next file of that drop.
+void RegisterDropUnreadableThenReadable(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "PlanDocViewerExternalOpen", "Drop_UnreadableFirst_ShowsTheNextOne");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const std::string mdPath = WriteTempMarkdownFile();
+        if (mdPath.empty()) {
+            ctx->LogInfo("SKIP: could not write a temp .md file for the drop probe");
+            return;
+        }
+        SmatchetToastManager& toasts = SmatchetToastManager::Instance();
+        toasts.ClearHistory();
+        const std::string missing = "/smatchet-uitest-no-such-dir/missing_first.md";
+        smatchet::PlanDocViewerOpenDroppedPaths(g_ui, {missing, mdPath});
+        IM_CHECK_STR_EQ_NO_RET(smatchet::PlanDocViewerSelectedPathForTest().c_str(), missing.c_str());
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return !toasts.History().empty(); }));
+        IM_CHECK_STR_EQ_NO_RET(smatchet::PlanDocViewerSelectedPathForTest().c_str(), mdPath.c_str());
+        g_ui.showPlanDocViewer = false;
+        toasts.DismissAllLive();
+        ctx->Yield();
+    };
+}
+
+// A drop while a text field has the caret does not open the viewer over it: a toast offers to.
+void RegisterDropWhileTypingKeepsCaret(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "PlanDocViewerExternalOpen", "Drop_WhileTyping_KeepsTheCaret");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const std::string mdPath = WriteTempMarkdownFile();
+        if (mdPath.empty()) {
+            ctx->LogInfo("SKIP: could not write a temp .md file for the drop probe");
+            return;
+        }
+        SmatchetToastManager& toasts = SmatchetToastManager::Instance();
+        toasts.ClearHistory();
+        g_ui.showPlanDocViewer = false;
+        g_ui.requestPlanDocViewerFocus = false;
+
+        std::vector<std::string> dropped;
+        dropped.push_back(mdPath);
+        dropped.push_back("/smatchet-uitest/picture.png");
+        const bool wantedText = ImGui::GetIO().WantTextInput;
+        ImGui::GetIO().WantTextInput = true; // what an active text field sets; the call reads it at once
+        smatchet::PlanDocViewerOpenDroppedPaths(g_ui, dropped);
+        ImGui::GetIO().WantTextInput = wantedText;
+
+        IM_CHECK_NO_RET(!g_ui.showPlanDocViewer);
+        IM_CHECK_NO_RET(!g_ui.requestPlanDocViewerFocus);
+        // One toast offers to open the document, the other says the picture stays out; neither claims it was opened.
+        std::function<void()> open;
+        for (const ToastHistoryEntry& entry : toasts.History()) {
+            IM_CHECK_NO_RET(entry.Message.find("Opened") == std::string::npos);
+            if (entry.RowAction) {
+                open = entry.RowAction;
+            }
+        }
+        IM_CHECK_EQ_NO_RET(static_cast<int>(toasts.History().size()), 2);
+        // Another file is dropped before the toast is clicked: the toast still opens its own.
+        const std::string laterPath = WriteTempMarkdownFile();
+        smatchet::PlanDocViewerOpenDroppedPaths(g_ui, {laterPath});
+        IM_CHECK_STR_EQ_NO_RET(smatchet::PlanDocViewerSelectedPathForTest().c_str(), laterPath.c_str());
+        g_ui.showPlanDocViewer = false;
+        if (open) {
+            open();
+        }
+        IM_CHECK_STR_EQ_NO_RET(smatchet::PlanDocViewerSelectedPathForTest().c_str(), mdPath.c_str());
+        IM_CHECK_NO_RET(g_ui.showPlanDocViewer); // the toast's action opened it
+        g_ui.showPlanDocViewer = false;
+        toasts.DismissAllLive();
+        ctx->Yield();
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterPlanDocViewerExternalOpenTests(ImGuiTestEngine* engine) {
@@ -254,6 +350,9 @@ extern "C" void SmatchetRegisterPlanDocViewerExternalOpenTests(ImGuiTestEngine* 
     RegisterDropMixed(engine);
     RegisterDropMarkdownOnly(engine);
     RegisterDropThroughSeamUnclaimed(engine);
+    RegisterDropUnreadableIsForgotten(engine);
+    RegisterDropUnreadableThenReadable(engine);
+    RegisterDropWhileTypingKeepsCaret(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

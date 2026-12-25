@@ -27,11 +27,11 @@
 
 set -euo pipefail
 
-EXE="${SMATCHET_EXE:-build/ninja-iter-msvc/Smatchet.exe}"
-PY="${PYTHON:-python}"
-
 # shellcheck source=scripts/dev/lib/ui-test-driver.sh
 . "$(dirname "$0")/lib/ui-test-driver.sh"
+
+EXE="${SMATCHET_EXE:-build/ninja-iter-msvc/Smatchet.exe}"
+PY="${PYTHON:-python}"
 
 if [ ! -f "$EXE" ]; then
     echo "FAIL: $EXE not found. Build with: cmake --build --preset ninja-iter-msvc --target SmatchetStandalone" >&2
@@ -59,9 +59,13 @@ run_spawn_phase() {
 
     local raw json_line ok errcode
     # Into a file, not a pipe: a spawned app that outlives the command would hold a pipe open forever.
-    ui_test_capture 90 "$EXE" cmd app.version --spawn --yes
+    ui_test_capture "${UI_TEST_TIMEOUT:-120}" "$EXE" cmd app.version --spawn --yes
     raw="$UI_TEST_OUTPUT"
     echo "$raw" | tail -25
+    if ui_test_timed_out; then
+        echo "FAIL ($label): --spawn was killed at its timeout, whatever it printed before." >&2
+        return 1
+    fi
 
     json_line="$(echo "$raw" | grep -oE '\{.*\}' | tail -1 || true)"
     if [ -z "$json_line" ]; then
