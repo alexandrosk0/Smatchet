@@ -21,6 +21,18 @@
 
 namespace {
 
+// Whether `text` ends with sentence-final punctuation, ignoring trailing whitespace.
+bool EndsWithSentencePunctuation(const std::string& text) {
+    for (std::size_t i = text.size(); i > 0; --i) {
+        const char c = text[i - 1];
+        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
+            continue;
+        }
+        return c == '.' || c == '!' || c == '?';
+    }
+    return false;
+}
+
 // Walk backwards from `len` to find the last byte index that is the start of a
 // complete UTF-8 code point given the bytes preceding it. Returns the largest
 // index `i` such that the prefix [0, i) is a complete UTF-8 string. UTF-8
@@ -75,6 +87,15 @@ std::size_t BoundedStrlen(const char* buf, std::size_t cap) {
     return n;
 }
 
+// `pos` moved back to the start of the code point it falls inside, and to `len` when it is past the text.
+std::size_t Utf8BoundaryAtOrBefore(const char* buf, std::size_t len, std::size_t pos) {
+    std::size_t i = (std::min)(pos, len);
+    while (i > 0 && i < len && (static_cast<unsigned char>(buf[i]) & 0xC0u) == 0x80u) {
+        --i;
+    }
+    return i;
+}
+
 } // namespace
 
 DictationInsertionRouter g_dictationRouter;
@@ -126,6 +147,18 @@ void DictationInsertionRouter::RegisterInputTextWithItemId(char* buf, std::size_
     e.Cursor = cursor;
     e.ItemId = itemId;
     entries_.push_back(e);
+}
+
+void DictationInsertionRouter::SetInputTextSelection(const char* buf, int selStart, int selEnd) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (Entry& e : entries_) {
+        if (e.Buf == buf) {
+            const bool known = selStart >= 0 && selEnd >= 0;
+            e.SelStart = known ? (std::min)(selStart, selEnd) : -1;
+            e.SelEnd = known ? (std::max)(selStart, selEnd) : -1;
+            return;
+        }
+    }
 }
 
 void DictationInsertionRouter::UnregisterInputText(char* buf) {
@@ -313,6 +346,8 @@ void DictationInsertionRouter::InsertIntoFocusedInputText(const std::string& tex
     // (the first one with a buffer) when no entry matches (legacy contract — headless test driver, scenario
     // runner, or pre-#246 callers passing activeId=0).
     std::lock_guard<std::mutex> lock(mutex_);
+    lastInsertEndedTheText_ = false;
+    lastInsertWasForAiAssistant_ = false;
     Entry* selected = nullptr;
     if (activeId != 0) {
         for (Entry& candidate : entries_) {
@@ -366,6 +401,10 @@ void DictationInsertionRouter::InsertIntoFocusedInputText(const std::string& tex
               activeId, entries_.size(), static_cast<const void*>(selected->Buf), selected->ItemId,
               selected->Buf == aiAssistantBuf_ ? 1 : 0, text.size());
     const bool usedShadowTarget = (selected == &shadowEntry);
+    // No item id: only the panel registered the input, the widget did not have the keyboard. Another active id:
+    // the user dictated into a field the router does not know, and the text only fell back to this one.
+    lastInsertWasForAiAssistant_ = !usedShadowTarget && selected->Buf == aiAssistantBuf_ && selected->ItemId != 0u &&
+                                   (activeId == 0u || activeId == selected->ItemId);
     SpliceTextIntoEntry(*selected, text, usedShadowTarget);
 }
 
@@ -378,29 +417,41 @@ void DictationInsertionRouter::SpliceTextIntoEntry(Entry& e, const std::string& 
         e.Buf[e.Cap - 1] = '\0';
         existing = e.Cap - 1;
     }
-    const std::size_t insertAt =
-        (e.Cursor != nullptr && *e.Cursor >= 0 && static_cast<std::size_t>(*e.Cursor) <= existing)
-            ? static_cast<std::size_t>(*e.Cursor)
-            : existing;
-    if (existing + 1 >= e.Cap) {
+    // [insertAt, replaceEnd) is what the text replaces: nothing at a plain caret.
+    std::size_t insertAt = existing;
+    std::size_t replaceEnd = existing;
+    if (e.Cursor != nullptr && *e.Cursor >= 0 && static_cast<std::size_t>(*e.Cursor) <= existing) {
+        insertAt = replaceEnd = static_cast<std::size_t>(*e.Cursor);
+    } else if (e.SelStart >= 0 && e.SelEnd >= e.SelStart) {
+        insertAt = Utf8BoundaryAtOrBefore(e.Buf, existing, static_cast<std::size_t>(e.SelStart));
+        replaceEnd = Utf8BoundaryAtOrBefore(e.Buf, existing, static_cast<std::size_t>(e.SelEnd));
+    }
+    const std::size_t kept = existing - (replaceEnd - insertAt);
+    if (kept + 1 >= e.Cap) {
         LOG_DEBUG("DictationInsertionRouter::InsertIntoFocusedInputText: buffer at capacity "
                   "(%zu/%zu); dropping",
                   existing, e.Cap);
         return;
     }
-    const std::size_t available = e.Cap - existing - 1;
+    const std::size_t available = e.Cap - kept - 1;
     std::size_t copyLen = (std::min)(text.size(), available);
     copyLen = Utf8SafeTruncate(text.data(), copyLen);
     if (copyLen == 0) {
         return;
     }
-    if (insertAt < existing) {
-        std::memmove(e.Buf + insertAt + copyLen, e.Buf + insertAt, existing - insertAt);
+    if (replaceEnd < existing) {
+        std::memmove(e.Buf + insertAt + copyLen, e.Buf + replaceEnd, existing - replaceEnd);
     }
     std::memcpy(e.Buf + insertAt, text.data(), copyLen);
-    e.Buf[existing + copyLen] = '\0';
+    e.Buf[kept + copyLen] = '\0';
+    lastInsertEndedTheText_ = replaceEnd == existing;
+    const int caret = static_cast<int>(insertAt + copyLen);
     if (e.Cursor != nullptr) {
-        *e.Cursor = static_cast<int>(insertAt + copyLen);
+        *e.Cursor = caret;
+    }
+    // A second splice before the widget draws again follows this one.
+    if (e.SelStart >= 0) {
+        e.SelStart = e.SelEnd = caret;
     }
     // Signal the InputText draw site that ImGui's internal state buffer needs
     // a reload from `e.Buf`. Without this, when the splice target is the
@@ -416,6 +467,7 @@ void DictationInsertionRouter::SpliceTextIntoEntry(Entry& e, const std::string& 
     // scenario runner with no live ImGui frame).
     const unsigned int reloadId = (e.ItemId != 0u) ? e.ItemId : (usedShadowTarget ? shadowItemId_ : 0u);
     if (reloadId != 0u) {
+        reloadCaret_.store(caret, std::memory_order_relaxed);
         pendingReloadItemId_.store(reloadId, std::memory_order_release);
     }
 }
@@ -426,6 +478,13 @@ unsigned int DictationInsertionRouter::ConsumePendingReloadItemId() {
         lastConsumedReloadItemId_.store(id, std::memory_order_release);
     }
     return id;
+}
+
+int DictationInsertionRouter::ConsumedReloadCaret() const { return reloadCaret_.load(std::memory_order_relaxed); }
+
+bool DictationInsertionRouter::LastInsertEndedTheText() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return lastInsertEndedTheText_;
 }
 
 unsigned int DictationInsertionRouter::TakeLastConsumedReloadItemIdForTest() {
@@ -491,4 +550,18 @@ void DictationInsertionRouter::TriggerAiAssistantSend() {
     if (cb) {
         cb();
     }
+}
+
+bool DictationInsertionRouter::SendIfDictationEndedTheMessage(const std::string& text, bool enabled) {
+    if (!enabled || !EndsWithSentencePunctuation(text)) {
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!lastInsertEndedTheText_ || !lastInsertWasForAiAssistant_) {
+            return false;
+        }
+    }
+    TriggerAiAssistantSend();
+    return true;
 }

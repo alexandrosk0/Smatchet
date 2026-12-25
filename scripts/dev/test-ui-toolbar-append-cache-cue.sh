@@ -21,8 +21,8 @@ set -euo pipefail
 EXE="${SMATCHET_EXE:-build/ninja-ui-test-msvc/Smatchet.exe}"
 PY="${PYTHON:-python}"
 TEST_PORT="${SMATCHET_TEST_PORT:-58752}"
-# imgui_test_engine filter is substring match, with a comma for "or". The file registers
-# the append-cache cue ("ToolbarAppendCue" test names) and the icon picker ("IconPicker").
+# imgui_test_engine filter is substring match, with a comma for "or": the append-cache cue
+# ("ToolbarAppendCue" test names) and the icon picker ("IconPicker", tests/ui/icon_picker.test.cpp).
 FILTER="${UI_TEST_FILTER:-ToolbarAppendCue,IconPicker}"
 
 if [ ! -f "$EXE" ]; then
@@ -38,8 +38,9 @@ ui_test_require_fresh_exe "$EXE" || exit 2
 ui_test_isolate_home --seed
 
 echo "[test-ui-toolbar-append-cache-cue] launching ephemeral Smatchet (port $TEST_PORT)..."
-RAW_OUTPUT="$("$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes \
-    --mcp-port="$TEST_PORT" 2>&1 || true)"
+ui_test_capture_or_fail "${UI_TEST_TIMEOUT:-240}" "$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes \
+    --mcp-port="$TEST_PORT" || exit 1
+RAW_OUTPUT="$UI_TEST_OUTPUT"
 
 echo "$RAW_OUTPUT" | tail -40
 
