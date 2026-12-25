@@ -441,7 +441,7 @@ void DrawWhisperTestConnection(IAppThreading& app, UiDrawSession& d, WhisperPref
                         SmatchetLocalization::T("prefs.whisper.test_internal_error",
                                                 "the request could not be completed — check the API key and try again");
                 }
-                app.PostToMainThread([okMsg, errMsg, st]() {
+                app.PostCompletionToMainThread([okMsg, errMsg, st]() {
                     st->testInFlight.store(false, std::memory_order_release);
                     if (errMsg.empty()) {
                         st->testResult = std::string(SmatchetLocalization::T(
@@ -486,7 +486,7 @@ void RunMicCaptureTestWorker(IAppThreading& app, WhisperPrefsTabState* st) {
     std::string startErr;
     if (!cap.Start(startErr)) {
         const std::string err = startErr.empty() ? std::string("capture start failed") : startErr;
-        app.PostToMainThread([err, st]() {
+        app.PostCompletionToMainThread([err, st]() {
             st->micTestInFlight.store(false, std::memory_order_release);
             st->micTestResult = std::string("Failed: ") + err;
             st->micTestResultType = 2;
@@ -509,7 +509,7 @@ void RunMicCaptureTestWorker(IAppThreading& app, WhisperPrefsTabState* st) {
     }
     const float peakNorm = static_cast<float>(peakAbs) / 32768.0f;
     const std::size_t samples = pcm.size();
-    app.PostToMainThread([samples, peakAbs, peakNorm, st]() {
+    app.PostCompletionToMainThread([samples, peakAbs, peakNorm, st]() {
         st->micTestInFlight.store(false, std::memory_order_release);
         char buf[256];
         if (samples == 0) {
@@ -688,7 +688,7 @@ void RunE2ETestWorker(IAppThreading& app, const TrackerConfig& cfgSnap, WhisperP
     const std::string effectiveMode = route.effectiveMode;
     if (!route.fastFail.empty()) {
         const std::string fastFail = route.fastFail;
-        app.PostToMainThread([fastFail, st]() {
+        app.PostCompletionToMainThread([fastFail, st]() {
             st->e2eInFlight.store(false, std::memory_order_release);
             st->e2eResult = std::string("Failed: ") + fastFail;
             st->e2eResultType = 2;
@@ -709,7 +709,7 @@ void RunE2ETestWorker(IAppThreading& app, const TrackerConfig& cfgSnap, WhisperP
     std::string err;
     if (!cap.Start(err)) {
         const std::string e = err.empty() ? std::string("capture start failed") : err;
-        app.PostToMainThread([e, st]() {
+        app.PostCompletionToMainThread([e, st]() {
             st->e2eInFlight.store(false, std::memory_order_release);
             st->e2eResult = std::string("Failed (capture): ") + e;
             st->e2eResultType = 2;
@@ -729,7 +729,7 @@ void RunE2ETestWorker(IAppThreading& app, const TrackerConfig& cfgSnap, WhisperP
         st->e2eResultType = 0;
     });
     if (pcm.empty()) {
-        app.PostToMainThread([st]() {
+        app.PostCompletionToMainThread([st]() {
             st->e2eInFlight.store(false, std::memory_order_release);
             st->e2eResult = "Failed: 0 PCM samples (mic / consent / format issue — "
                             "click Test microphone for narrower diagnosis)";
@@ -744,7 +744,7 @@ void RunE2ETestWorker(IAppThreading& app, const TrackerConfig& cfgSnap, WhisperP
     const bool ok = RunE2ETranscription(route, cfgSnap, pcm, stop, text, txErr);
 
     const std::string mode = effectiveMode;
-    app.PostToMainThread([ok, txErr, text, samples, mode, st]() {
+    app.PostCompletionToMainThread([ok, txErr, text, samples, mode, st]() {
         st->e2eInFlight.store(false, std::memory_order_release);
         char buf[1024];
         if (!ok) {

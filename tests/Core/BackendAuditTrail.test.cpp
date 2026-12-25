@@ -130,6 +130,15 @@ TEST_CASE("BackendAuditTrail: RedactJson recognises field-diff objects and redac
     CHECK(r[1]["after"].get<std::string>() == "High");
 }
 
+// #3328: the create event of GitHub and Linear, whose payloads name the summary `title`.
+TEST_CASE("BackendAuditTrail: the title of a created issue is redacted like a summary") {
+    const nlohmann::json payload = {{"title", "Private words"}, {"priority", 2}};
+    const std::string event = RedactJson(nlohmann::json{{"diff", MakeFieldDiffUnknownBefore(payload)}}).dump();
+    CHECK(event.find("Private words") == std::string::npos);
+    CHECK(event.find("[redacted]") != std::string::npos);
+    CHECK(event.find("priority") != std::string::npos);
+}
+
 TEST_CASE("BackendAuditTrail: MakeFieldDiffUnknownBefore builds an array of {field_id, before='unknown', after}") {
     nlohmann::json fields = {{"summary", "S"}, {"priority", "High"}};
     const auto diff = MakeFieldDiffUnknownBefore(fields);

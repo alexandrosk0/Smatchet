@@ -22,6 +22,10 @@
 #include <memory>
 #include <string>
 
+#include "SmatchetLocalizedImGui.h"
+// Routes all ImGui::* calls in this TU through the localization/wrapper namespace.
+#define ImGui SmatchetLocalizedImGui
+
 namespace AnnotateInternal {
 
 namespace {
@@ -115,7 +119,7 @@ void MaybeStartExecutableCheck(const AnnotatePrefsHost& host, ExecutableCheckRow
             } catch (const std::exception& e) {
                 check.Message = std::string("Could not check: ") + e.what();
             }
-            threading->PostToMainThread([rowPtr, check]() {
+            threading->PostCompletionToMainThread([rowPtr, check]() {
                 // One check per row at a time, so this is the answer the row is waiting for; a value saved
                 // meanwhile differs from checkedValue, which starts the next check.
                 rowPtr->inFlight = false;
@@ -196,7 +200,7 @@ void DrawExecutableRowTail(const AnnotatePrefsHost& host, const char* browseId, 
 void DrawJiraFieldCombo(const std::vector<TrackerField>& availableFields, const IAppTicketMutations& ticketMutations,
                         const AnnotateUiThemeColors& theme, const char* label, const char* tooltip,
                         std::string& cfgField, const char* idSuffix, const char* reason) {
-    std::string preview = "(none)";
+    std::string preview = SmatchetLocalization::T("common.none", "(none)");
     if (!cfgField.empty()) {
         const std::shared_ptr<const TrackerField> mf = ticketMutations.FindFieldSnapshotById(cfgField);
         preview = (mf && !mf->Name.empty()) ? (mf->Name + " (" + mf->Id + ")") : cfgField;
@@ -207,7 +211,7 @@ void DrawJiraFieldCombo(const std::vector<TrackerField>& availableFields, const 
     PopAnnotateLinkButtonColors();
     if (!open) {
         if (tooltip && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            ImGui::SetTooltip("%s", tooltip);
+            ImGui::SetTooltip("%s", SmatchetLocalization::TranslateSource(tooltip));
         }
         return;
     }
@@ -482,7 +486,8 @@ void DrawAnnotateColors(PreferencesFilter& filter) {
         if (!filter.ShowSetting(settingId)) {
             return;
         }
-        ImGui::ColorEdit4(label, c, ImGuiColorEditFlags_AlphaBar | ImGuiColorEditFlags_NoInputs);
+        ImGui::ColorEdit4(SmatchetLocalization::LabelFromSource(label), c,
+                          ImGuiColorEditFlags_AlphaBar | ImGuiColorEditFlags_NoInputs);
         if (ImGui::IsItemDeactivatedAfterEdit()) {
             // Off-thread the write like every sibling persist in this file (#565): the
             // synchronous ConfigManager::SaveAnnotateAnalysis was the lone UI-thread blocker
