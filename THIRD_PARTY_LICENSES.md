@@ -281,7 +281,7 @@ the public domain.
   Copyright (c) 2017-2021 Huu Nguyen\
   Copyright (c) 2022 libcpr and many other contributors
 - **SQLiteCpp** (<https://github.com/SRombauts/SQLiteCpp>)
-  Copyright (c) 2012-2023 Sebastien Rombauts (sebastien.rombauts@gmail.com)
+  Copyright (c) 2012-2026 Sebastien Rombauts (sebastien.rombauts@gmail.com)
 - **cpp-httplib** (<https://github.com/yhirose/cpp-httplib>)
   Copyright (c) 2017 yhirose
 - **md4c** (<https://github.com/mity/md4c>)
@@ -348,12 +348,12 @@ freely, subject to the following restrictions:
    distribution.
 ```
 
-## curl (<https://curl.se>), built with cpr, under the curl License
+## libcurl (<https://curl.se>), built with cpr, under the curl License
 
 ```text
 COPYRIGHT AND PERMISSION NOTICE
 
-Copyright (c) 1996 - 2021, Daniel Stenberg, <daniel@haxx.se>, and many
+Copyright (c) 1996 - 2026, Daniel Stenberg, <daniel@haxx.se>, and many
 contributors, see the THANKS file.
 
 All rights reserved.
