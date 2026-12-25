@@ -1909,6 +1909,7 @@ jobs:
       # `--spawn` does with a running app, a saved token and an app that is not ready in time.
       # test-spawn-mcp-default-auth checks the token handshake with and without a saved token.
       # test-ui-startup-config-toast starts the app on a settings file too large to open and checks its warning toast.
+      # test-ui-lua-run-limits runs the LuaRunLimits group, whose per-ticket case needs the fixture's loaded tickets.
       - name: Run grid search + grid panes + left-view history + data-dependent windows bucket-E (hard)
         if: ${{ !cancelled() }}
         shell: bash
@@ -1920,7 +1921,7 @@ jobs:
         run: |
           set -uo pipefail
           failed=0
-          for driver in test-ui-grid-search-apply test-ui-grid-pane-windows test-ui-left-view-history test-ui-bulk-field-edit test-ui-grid-spreadsheet test-ui-data-dependent-windows test-ui-jira-link-gesture test-ui-offline-conflict-modal test-ui-window-relaunch test-spawn-outcome test-spawn-mcp-default-auth test-ui-startup-config-toast; do
+          for driver in test-ui-grid-search-apply test-ui-grid-pane-windows test-ui-left-view-history test-ui-bulk-field-edit test-ui-grid-spreadsheet test-ui-data-dependent-windows test-ui-jira-link-gesture test-ui-offline-conflict-modal test-ui-window-relaunch test-spawn-outcome test-spawn-mcp-default-auth test-ui-startup-config-toast test-ui-lua-run-limits; do
             attempts=2
             rc=1
             for attempt in $(seq 1 "$attempts"); do

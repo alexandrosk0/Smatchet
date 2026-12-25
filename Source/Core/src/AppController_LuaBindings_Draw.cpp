@@ -49,6 +49,7 @@
 #include "imgui.h"
 #include "Logger.h"
 #include "Lua/LuaSandboxedFunctionLoad.h"
+#include "Lua/LuaSourceLoad.h"
 #include "LuaImagePathPolicyPure.h"
 #include "LuaScenarioProviderNamePure.h"
 #include "LuaScriptLibraryService.h"
@@ -921,7 +922,12 @@ std::string AppController::ExecuteLuaMcpTool(const std::string& name, const std:
     }
 
     sol::environment sandbox = CreateSandboxEnvironment(callState);
-    impl_->ReplayActiveSetupScripts(callState, sandbox);
+    const std::string refusal = impl_->ReplayActiveSetupScripts(callState, sandbox);
+    if (!refusal.empty()) {
+        outError = "Tool " + refusal;
+        LOG_TRACE("ExecuteLuaMcpTool: setup_stopped name=%s", name.c_str());
+        return "";
+    }
 
     sol::protected_function callback;
     for (auto& t : localTools) {
@@ -1063,13 +1069,9 @@ bool AppController::ExecuteLuaConsoleSnippet(const std::string& code, std::strin
     sol::protected_function func = script;
     sandbox.set_on(func);
 
-    lua_sethook(
-        lua.lua_state(), [](lua_State* L, lua_Debug* /*ar*/) { luaL_error(L, "Script execution timeout exceeded."); },
-        LUA_MASKCOUNT, 100000);
-
+    const LuaHookGuard hook(lua);
     FieldEditAuditSource::ScopedOverride luaSource(FieldEditAuditSource::kLua);
     sol::protected_function_result result = func();
-    lua_sethook(lua.lua_state(), nullptr, 0, 0);
 
     if (!result.valid()) {
         sol::error e = result;
@@ -1119,9 +1121,8 @@ std::string AppController::ExecuteLuaScriptForMcp(const std::string& scriptName,
     }
     // Consent gate: MCP runs on an httplib worker → non-interactive, fail closed. An unapproved
     // Scripts/*.lua cannot be run by name via the MCP run_lua(mode="script") surface.
-    std::string consentReason;
-    if (!IsLuaScriptConsented(path, /*interactive=*/false, consentReason)) {
-        outError = consentReason;
+    std::string bytes;
+    if (!luaScriptLibrary().ReadConsentedLuaScript(path, bytes, outError)) {
         LOG_TRACE("ExecuteLuaScriptForMcp: consent_blocked path=%s", path.c_str());
         return "";
     }
@@ -1140,7 +1141,7 @@ std::string AppController::ExecuteLuaScriptForMcp(const std::string& scriptName,
     sol::environment sandbox = CreateSandboxEnvironment(callState);
     sandbox["args"] = JsonToLua(callState, args);
 
-    sol::load_result script = callState.load_file(path, kLuaSourceTextOnly);
+    sol::load_result script = smatchet::lua::LoadLuaSourceBytes(callState, bytes, path);
     if (!script.valid()) {
         sol::error err = script;
         outError = err.what();
