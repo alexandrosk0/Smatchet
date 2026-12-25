@@ -49,6 +49,8 @@ class JiraClient : public ITrackerBackend,
     ITrackerCollaboration* Collaboration() override;
     ITrackerActivity* Activity() override;
     bool SupportsMentions() const override { return true; }
+    bool SupportsWorklog() const override { return true; }
+    bool SupportsWatch() const override { return true; }
     std::string GetTrackerType() const override { return "Jira"; }
     TrackerReachabilityProbeResult ProbeReachability(const TrackerConfig& cfg) override;
     bool FetchUsers(const TrackerConfig& cfg, std::vector<TrackerUser>& outUsers, std::string& outError);
@@ -77,6 +79,7 @@ class JiraClient : public ITrackerBackend,
     AttachFilesToIssue(const std::string& issueKey, const std::vector<std::string>& absolutePaths) override;
 
     bool SupportsAttachments() const override { return true; }
+    bool RequiresIssueType() const override { return true; }
     /// One multipart POST to /rest/api/3/issue/{key}/attachments, capped at the lower of
     /// attachment_upload_max_mib and the site's own limit (read once per client from /attachment/meta).
     Result<TrackerIssueAttachment, TrackerError> UploadIssueAttachment(const std::string& issueKey,
@@ -110,6 +113,8 @@ class JiraClient : public ITrackerBackend,
      */
     Result<std::unordered_map<std::string, bool>, TrackerError>
     FetchIssueEditMeta(const TrackerConfig& cfg, const std::string& issueKeyOrId) override;
+    std::string BuildQueryBrowseUrl(const TrackerConfig& cfg, const std::string& query) const override;
+    std::string BuildIssueKeyQuery(const std::string& issueKey) const override;
 
     /** GET /rest/api/3/issue/{issueKeyOrId}/transitions — Ok = available transition target statuses. */
     Result<std::vector<TrackerFieldOption>, TrackerError>

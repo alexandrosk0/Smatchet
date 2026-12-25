@@ -122,6 +122,22 @@ struct Rig {
 
 } // namespace
 
+TEST_CASE("Saved issue: a created issue shows at once in the pane it was created from (#2982)") {
+    Rig rig;
+    rig.Client->EnqueueCreateIssueSuccess("PROJ-9");
+    std::future<IssueCreateResult> create = rig.App.CreateIssueAsync(Draft());
+    SUBCASE("the pane keeps the focus") {}
+    SUBCASE("the focus moves while the create runs") { rig.App.SetFocusedPane("other"); }
+    REQUIRE(create.get().Ok);
+    CHECK(Shows(*rig.Pane, "PROJ-9"));
+    CHECK_FALSE(Shows(*rig.Other, "PROJ-9"));
+    // It belongs to the pane now: a later refresh keeps it, and still shows no sibling's row.
+    rig.App.SetFocusedPane("mine");
+    rig.App.RefreshLocalData();
+    CHECK(Shows(*rig.Pane, "PROJ-9"));
+    CHECK_FALSE(Shows(*rig.Pane, "B-1"));
+}
+
 TEST_CASE("Saved issue: an offline create sent later shows in the pane that replayed it (#2982)") {
     Rig rig;
     rig.Client->EnqueueCreateIssueSuccess("PROJ-9");
@@ -148,6 +164,31 @@ TEST_CASE("Saved issue: an updated issue outside the view is not added to it (#2
     rig.App.RefreshLocalData();
     CHECK(Shows(*rig.Pane, "A-1"));
     CHECK_FALSE(Shows(*rig.Pane, "OUT-5"));
+}
+
+TEST_CASE("Saved issue: a create that fails is queued with the account it was submitted with (#2882)") {
+    Rig rig;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.LinearTeamId.clear();
+    cfg.LinearApiKey = "first-workspace";
+    ConfigManager::Save(cfg);
+    const std::string key = "Linear@api.linear.app/ENG";
+    const std::string submittedWith = smatchet::cache_keys::QueuedCreateAccountMark(cfg, key);
+    REQUIRE_FALSE(submittedWith.empty());
+    const std::shared_ptr<CountingClient> linear = std::make_shared<CountingClient>("Linear");
+    (void)rig.Pane->InstallBackend(linear, key);
+    TrackerError unsent = TrackerErrorTransport("no connection");
+    unsent.RequestNotSent = true;
+    linear->EnqueueCreateIssueFailure(unsent);
+    linear->OnCreate = [cfg]() mutable { // the key is replaced while the request is out
+        cfg.LinearApiKey = "second-workspace";
+        ConfigManager::Save(cfg);
+    };
+    const IssueCreateResult result = rig.App.CreateOrQueueIssueAsync(Draft()).get();
+    REQUIRE(result.QueuedOfflineId > 0);
+    const std::vector<PendingCreate> rows = GridContextDepsAdapter(rig.App).CacheShared()->LoadPendingCreates();
+    REQUIRE(rows.size() == 1u);
+    CHECK(rows[0].Payload.find(submittedWith) != std::string::npos);
 }
 
 TEST_CASE("Saved issue: Bulk Import asks for a key outside the view once, not every frame (#2983)") {
@@ -186,6 +227,20 @@ TEST_CASE("Saved issue: Bulk Import asks for a key outside the view once, not ev
     rig.App.PrefetchIssueTicketsForKeys(keys, true);
     CHECK(WaitUntil([&]() { return rig.Client->Reads->load() == 3; }));
     REQUIRE(WaitUntil([&]() { return !rig.App.IsBulkImportPrefetchInFlight(key); }));
+}
+
+TEST_CASE("Saved issue: a re-read of a key without a row waits, and one of a known row always sends") {
+    Rig rig;
+    rig.Client->SetFetchIssuesForKeysResult(true, {Row("A-1", "one")});
+    const auto reread = [&rig](const std::string& key) {
+        rig.App.PrefetchIssueTicketsForKeys({key}, true);
+        REQUIRE(WaitUntil([&]() { return !rig.App.IsBulkImportPrefetchInFlight(key); }));
+        return rig.Client->Reads->load();
+    };
+    CHECK(reread("GONE-1") == 1); // deleted on the tracker
+    CHECK(reread("GONE-1") == 1); // some callers ask on every frame
+    CHECK(reread("A-1") == 2);
+    CHECK(reread("A-1") == 3);
 }
 
 TEST_CASE("Saved issue: a queued row's options come from an open pane on its own site (#2979)") {

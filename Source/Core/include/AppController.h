@@ -964,6 +964,14 @@ class AppController : public IAppThreading,
      *  under the right per-project cache entry. Empty projectKey ≡ unscoped, identical to the
      *  no-argument overload. */
     bool RefreshFieldCatalog(const TrackerConfig& cfg, const std::string& projectKey);
+    /// UI thread: loads `projectKey`'s catalog on a worker of `threading`, for the pane focused now. Focus may move
+    /// before the worker starts; the catalog still lands in this pane. The project pickers call this on a change.
+    void StartFieldCatalogRefresh(IAppThreading& threading, const TrackerConfig& cfg, const std::string& projectKey);
+    /// The refresh for the pane `latch` (LatchGridCatalogFetch) names, not the one focused when this runs. Nothing is
+    /// fetched, and false is returned, when the pane has switched tracker, been retired or had its catalog cleared
+    /// since the latch.
+    bool RefreshFieldCatalog(const GridCatalogFetchLatch& latch, const TrackerConfig& cfg,
+                             const std::string& projectKey);
     bool FetchFieldCatalog(const TrackerConfig& cfg, TrackerFieldCatalogResult& outCatalog,
                            std::string& outError) const;
     /** Scoped fetch overload. Used by the startup / view-switch catalog refresh in SmatchetUI
@@ -973,12 +981,12 @@ class AppController : public IAppThreading,
     bool FetchFieldCatalog(const TrackerConfig& cfg, const std::string& projectKey,
                            TrackerFieldCatalogResult& outCatalog, std::string& outError) const;
 
-    /** Resolve a raw tracker value (e.g. accountId, label UUID) to a display name. */
-    std::string ResolveDisplayValue(const std::string& fieldId, const TrackerField* field,
-                                    const std::string& value) const;
-
     std::string BuildIssueBrowseUrl(const TrackerConfig& cfg, const std::string& issueKey) const;
-    static std::string BuildJqlSearchUrl(const TrackerConfig& cfg, const std::string& jql);
+    /// The focused tracker's own search page for a view query; empty when it has none. Makes no request.
+    std::string BuildQueryBrowseUrl(const TrackerConfig& cfg, const std::string& query) const;
+    /// A view query, in the syntax of the tracker `backendKey` names, that lists only `issueKey`; empty when that
+    /// tracker cannot write one. Independent of the panes' live contexts, which a hidden pane loses. No I/O.
+    static std::string BuildIssueKeyQuery(const std::string& backendKey, const std::string& issueKey);
 
     /// The focused catalog as an immutable snapshot: the pointer is copied under the catalog mutex, so a catalog
     /// fetch, snapshot restore or backend switch landing on a worker thread swaps in a new generation instead of
@@ -1085,8 +1093,8 @@ class AppController : public IAppThreading,
     /// the banner; "Plane" also selects the Plane catalog fix-ups).
     void HandleFieldCatalogError(const std::string& error, bool errorTransient, const std::string& catalogCacheKey,
                                  const std::string& backendKey);
-    /// UI thread, as the grid starts its field-catalog fetch: latches the focused pane, its backend generation,
-    /// catalog epoch and cache namespace, for ApplyGridFieldCatalogResult.
+    /// UI thread, as a field-catalog fetch starts: latches the focused pane, its backend generation, catalog epoch
+    /// and cache namespace, for ApplyGridFieldCatalogResult or RefreshFieldCatalog.
     GridCatalogFetchLatch LatchGridCatalogFetch();
     /// True when `latch` was taken for the pane that is focused now (UI thread).
     bool IsGridCatalogFetchForFocusedPane(const GridCatalogFetchLatch& latch) const;
@@ -1305,8 +1313,8 @@ class AppController : public IAppThreading,
     /// Replace the queued payload with a user-resolved version and clear the conflict flag.
     /// The edit will be retried on the next TickOfflineFieldEdits pass. `kind` (text|scalar|
     /// unverified, per ADR-0016) selects how the resolution is applied: `text` reconverts
-    /// `resolvedValue` Markdown→ADF/HTML via `richKind` into the payload key; `scalar` rebuilds the
-    /// payload for `resolvedValue` (the field's own shape; no Markdown conversion); `unverified` ("Force Mine")
+    /// `resolvedValue` Markdown→ADF/HTML via `richKind` (`markdown`: unchanged) into the payload key; `scalar` rebuilds
+    /// the payload for `resolvedValue` (the field's own shape; no Markdown conversion); `unverified` ("Force Mine")
     /// ignores `resolvedValue`, replays the existing queued payload (an Original Estimate edit without its copy
     /// of the remaining estimate) and clears the conflict state + bases. Returns true when the edit was re-queued;
     /// false when it stays suspended (see OfflineQueueService::ResolveFieldEditConflict).
@@ -1537,10 +1545,8 @@ class AppController : public IAppThreading,
 
     /// Group-member lookup through the pane context's lazy GridContextGroupRoster cache
     /// (hit = no HTTP; miss = ITrackerActivity::FetchGroupMembers, then cached). `error()`
-    /// carries the user-facing message on no backend / no activity support / backend error. `forceReload` asks the
-    /// tracker again and replaces the cached answer.
-    Result<std::vector<TrackerUser>> FetchPaneGroupMembers(const std::string& paneId, const std::string& groupName,
-                                                           bool forceReload = false);
+    /// carries the user-facing message on no backend / no activity support / backend error.
+    Result<std::vector<TrackerUser>> FetchPaneGroupMembers(const std::string& paneId, const std::string& groupName);
 
   private:
     // DR6: shared_ptr (not unique_ptr) so off-UI-thread workers (Lua automation / MCP pool,
@@ -2357,10 +2363,6 @@ class AppController : public IAppThreading,
     /// `kLookupRetryAfterSeconds` ago.
     void PrefetchIssueTicketsFrom(const PendingActionTarget& target, const std::vector<std::string>& issueKeys,
                                   PrefetchPurpose purpose);
-    /// A re-read (Reread) for a caller that latched only the backend and its key: the focused pane when it still shows
-    /// that backend, else any open one that does.
-    void PrefetchIssueTicketsFrom(const std::shared_ptr<ITrackerBackend>& backend, const std::string& cacheBackendKey,
-                                  const std::vector<std::string>& issueKeys);
     /// Background-task body of PrefetchIssueTicketsFrom: fetch the keys off the UI thread, clear
     /// their in-flight markers (`inFlightKeys`, as inserted), persist results under the target's cache key,
     /// and show them in the target's pane: FillMissing adds them to it, Reread only updates the rows it has.

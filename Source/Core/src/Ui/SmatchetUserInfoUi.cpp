@@ -122,7 +122,6 @@ void SmatchetUserInfoUi::adoptPendingRequest(AppController& app, UiDrawSession& 
     groupsLoaded_ = false;
     membersCache_.clear();
     membersErrors_.clear();
-    membersReload_.clear();
     annotateCfg_ = ConfigManager::LoadAnnotateAnalysis();
     supportsActivity_ = app.PaneSupportsActivity(paneId_);
     activityDayFilter_ = d.cfg.UserActivityDayWindow > 0 ? d.cfg.UserActivityDayWindow : 30;
@@ -292,24 +291,21 @@ void SmatchetUserInfoUi::launchGroupsFetch(AppController& app) {
 }
 
 void SmatchetUserInfoUi::launchMembersFetch(AppController& app, const std::string& groupName) {
-    const bool loaded = membersCache_.count(groupName) != 0 && membersReload_.count(groupName) == 0;
-    if (membersLoading_ || loaded || membersErrors_.count(groupName) != 0) {
+    if (membersLoading_ || membersCache_.count(groupName) != 0 || membersErrors_.count(groupName) != 0) {
         return;
     }
     if (app.IsTrackerOffline()) {
         membersErrors_[groupName] = OfflineLookupError(); // Pillar 6: no request; the group offers Retry
-        membersReload_.erase(groupName);
         return;
     }
     membersLoading_ = true;
-    const bool forceReload = membersReload_.erase(groupName) != 0;
     membersFetchGroup_ = groupName;
     const int gen = generation_;
     membersFetchGeneration_ = gen;
     const std::string paneId = paneId_;
     AppController* appPtr = &app;
     const smatchet::ui::CancelToken cancel = cancelGate_.Token();
-    membersFuture_ = std::async(std::launch::async, [gen, paneId, groupName, forceReload, appPtr, cancel]() {
+    membersFuture_ = std::async(std::launch::async, [gen, paneId, groupName, appPtr, cancel]() {
         MembersPayload p;
         p.Gen = gen;
         p.GroupName = groupName;
@@ -317,7 +313,7 @@ void SmatchetUserInfoUi::launchMembersFetch(AppController& app, const std::strin
         if (cancel.IsCancelled()) {
             return p;
         }
-        Result<std::vector<TrackerUser>> r = appPtr->FetchPaneGroupMembers(paneId, groupName, forceReload);
+        Result<std::vector<TrackerUser>> r = appPtr->FetchPaneGroupMembers(paneId, groupName);
         if (r.has_value()) {
             p.Members = std::move(r.value());
         } else {

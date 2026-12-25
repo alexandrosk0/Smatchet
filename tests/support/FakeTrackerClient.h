@@ -263,6 +263,9 @@ class FakeTrackerClient : public ITrackerBackend,
             return Result<std::vector<CachedTicket>, TrackerError>::Err(network_->MakeError());
         }
         ++fetchIssuesForKeysCalls_;
+        if (OnRereadBySync) {
+            OnRereadBySync();
+        }
         fetchIssuesForKeysLastKeys_ = issueKeys;
         {
             std::lock_guard<std::mutex> lock(fetchIssuesForKeysByKeyMutex_);
@@ -495,6 +498,10 @@ class FakeTrackerClient : public ITrackerBackend,
         return Result<nlohmann::json, TrackerError>::Ok(nlohmann::json{{"values", std::move(arr)}});
     }
 
+    /// Default true: this fake stands in for Jira unless a test says otherwise.
+    bool RequiresIssueType() const override { return requiresIssueType_; }
+    bool ReplacesAllAssignees() const override { return replacesAllAssignees_; }
+
     Result<nlohmann::json, TrackerError> BuildCreatePayload(const IssueDraft& draft,
                                                             const std::vector<TrackerField>& /*catalog*/) override {
         ++buildCreatePayloadCalls_;
@@ -523,6 +530,12 @@ class FakeTrackerClient : public ITrackerBackend,
     void SetBrowseUrlBase(std::string base) { browseUrlBase_ = std::move(base); }
     std::string BuildBrowseUrl(const TrackerConfig& /*cfg*/, const std::string& issueKey) const override {
         return browseUrlBase_.empty() ? std::string() : browseUrlBase_ + issueKey;
+    }
+
+    /// Opt-in search page for a view query: empty keeps the default, a tracker without one. UI thread only.
+    void SetQueryBrowseUrlBase(std::string base) { queryBrowseUrlBase_ = std::move(base); }
+    std::string BuildQueryBrowseUrl(const TrackerConfig& /*cfg*/, const std::string& query) const override {
+        return queryBrowseUrlBase_.empty() ? std::string() : queryBrowseUrlBase_ + query;
     }
 
     // --- ITrackerFieldCatalog editmeta + per-project component surface ------------------------
@@ -734,6 +747,9 @@ class FakeTrackerClient : public ITrackerBackend,
             return Result<std::vector<TrackerIssueComment>, TrackerError>::Err(network_->MakeError());
         }
         ++fetchIssueCommentsCalls_;
+        if (OnRereadBySync) {
+            OnRereadBySync();
+        }
         if (!issueCommentsError_.IsOk()) {
             return Result<std::vector<TrackerIssueComment>, TrackerError>::Err(issueCommentsError_);
         }
@@ -794,7 +810,10 @@ class FakeTrackerClient : public ITrackerBackend,
     struct AddCommentCall {
         std::string IssueKey;
         std::string Body;
+        std::string LinearApiKey; // of the config the comment was sent with
     };
+    std::function<void()> OnAddComment;   // runs while a comment is being sent
+    std::function<void()> OnRereadBySync; // runs while a replay re-reads an issue or its comments
 
     TrackerError AddIssueCommentPlain(const TrackerConfig& cfg, const std::string& issueKey,
                                       const std::string& plainText) override {
@@ -805,6 +824,10 @@ class FakeTrackerClient : public ITrackerBackend,
         AddCommentCall call;
         call.IssueKey = issueKey;
         call.Body = plainText;
+        call.LinearApiKey = cfg.LinearApiKey;
+        if (OnAddComment) {
+            OnAddComment();
+        }
         addCommentCalls_.push_back(std::move(call));
         addCommentCallCount_.fetch_add(1, std::memory_order_release);
         std::shared_future<void> hold;
@@ -854,6 +877,9 @@ class FakeTrackerClient : public ITrackerBackend,
         return PopWriteReply(addWatcherReplies_);
     }
 
+    /// Default true, Jira's; SetSupportsWorklog/Watch(false) makes the fake a tracker without the feature.
+    bool SupportsWorklog() const override { return supportsWorklog_; }
+    bool SupportsWatch() const override { return supportsWatch_; }
     bool SupportsMentions() const override { return supportsMentions_.load(std::memory_order_acquire); }
 
     Result<std::vector<TrackerUser>, TrackerError> SearchUsersByQuery(const TrackerConfig& cfg,
@@ -1032,6 +1058,8 @@ class FakeTrackerClient : public ITrackerBackend,
         defaultAddIssueToSprint_.Error = error;
     }
 
+    void SetRequiresIssueType(bool value) { requiresIssueType_ = value; }
+    void SetReplacesAllAssignees(bool value) { replacesAllAssignees_ = value; }
     void SetBuildCreatePayloadResult(bool ok, nlohmann::json payload, const std::string& error = std::string()) {
         buildCreatePayloadOk_ = ok;
         buildCreatePayloadResult_ = std::move(payload);
@@ -1283,6 +1311,8 @@ class FakeTrackerClient : public ITrackerBackend,
     }
     const std::vector<AddWorklogCall>& AddWorklogCalls() const { return addWorklogCalls_; }
     void EnqueueAddWorklogResult(TrackerError error) { addWorklogReplies_.push_back(std::move(error)); }
+    void SetSupportsWorklog(bool on) { supportsWorklog_ = on; }
+    void SetSupportsWatch(bool on) { supportsWatch_ = on; }
     void SetSupportsMentions(bool on) { supportsMentions_.store(on, std::memory_order_release); }
     /// What SearchUsersByQuery returns for exactly `query`; any other query finds nobody.
     void SetUserSearchResult(const std::string& query, std::vector<TrackerUser> users) {
@@ -1332,6 +1362,7 @@ class FakeTrackerClient : public ITrackerBackend,
 
   private:
     std::string browseUrlBase_;
+    std::string queryBrowseUrlBase_;
     /// The next scripted reply for a collaboration write, else success.
     static TrackerError PopWriteReply(std::deque<TrackerError>& replies) {
         if (replies.empty()) {
@@ -1450,6 +1481,8 @@ class FakeTrackerClient : public ITrackerBackend,
     std::map<std::string, std::vector<TrackerIssueAttachment>> listedAttachments_;
 
     // BuildXPayload
+    bool requiresIssueType_ = true;
+    bool replacesAllAssignees_ = false;
     bool buildCreatePayloadOk_ = true;
     nlohmann::json buildCreatePayloadResult_ = nlohmann::json::object();
     std::string buildCreatePayloadError_;
@@ -1530,6 +1563,8 @@ class FakeTrackerClient : public ITrackerBackend,
     std::shared_future<void> uploadAttachmentHold_;
     std::mutex updateIssueFieldsHoldMutex_;
     std::shared_future<void> updateIssueFieldsHold_;
+    bool supportsWorklog_ = true;
+    bool supportsWatch_ = true;
     std::vector<AddWorklogCall> addWorklogCalls_;
     std::deque<TrackerError> addWorklogReplies_;
     std::vector<std::string> addWatcherCalls_;

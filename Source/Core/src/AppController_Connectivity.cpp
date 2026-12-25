@@ -127,8 +127,10 @@ void AppController::RunOfflineRowActionAsync(OfflineRowActionRequest request,
         return;
     }
     const auto rows = std::make_shared<const OfflineRowActionRequest>(std::move(request));
+    const std::weak_ptr<const void> database = SyncCacheShared();
     RunOfflineQueueWork_<OfflineRowActionResult>(
-        "row action", failed, [this, rows]() { return offlineQueue_->RunRowAction(*rows); }, std::move(onDone));
+        "row action", failed, [this, rows, database]() { return offlineQueue_->RunRowActionIn(database, *rows); },
+        std::move(onDone));
 }
 
 void AppController::ResolveFieldEditConflictAsync(FieldEditResolution resolution, std::function<void(bool)> onDone) {

@@ -159,7 +159,7 @@ class OfflineQueueService {
     /// Replace the queued payload with a user-resolved version and clear the conflict flag.
     /// The edit will be retried on the next TickOfflineFieldEdits pass. `kind` (text|scalar|scalar_mine|
     /// unverified, ADR-0016) selects how the resolution is applied: `text` reconverts
-    /// `resolvedValue` Markdown→ADF/HTML via `richKind` into the payload key; `scalar` rebuilds
+    /// `resolvedValue` Markdown→ADF/HTML via `richKind` (`markdown`: unchanged) into the payload key; `scalar` rebuilds
     /// the payload via the production `BuildFieldPayload` builder so a structured field keeps its
     /// `{"id":...}` / array shape (a bare display string dead-letters with HTTP 400 — #854; string
     /// fields come back bare, and without the field's schema only a queued plain text is replaced); `scalar_mine` ("Use
@@ -175,9 +175,10 @@ class OfflineQueueService {
     /// from 1 again, so the id would name another edit, and that one stays as it is.
     bool ResolveFieldEditConflictIn(const std::weak_ptr<const void>& database, const FieldEditResolution& resolution);
 
-    /// Every row of `request`, one after the other, through the methods of this class. A worker: each row can wait for
-    /// a locked database.
-    OfflineRowActionResult RunRowAction(const OfflineRowActionRequest& request);
+    /// Every row of `request`, one after the other, and only in `database`, the cache open when the user chose: a cache
+    /// recreated since gives the same ids to other rows. A worker: each row can wait for a locked database.
+    OfflineRowActionResult RunRowActionIn(const std::weak_ptr<const void>& database,
+                                          const OfflineRowActionRequest& request);
 
     /// Field-edit twin of `DeletePendingCreates`, with the same refusals.
     ::PendingFieldEditDeleteSummary DeletePendingFieldEdits(const std::vector<std::int64_t>& ids);
@@ -263,7 +264,8 @@ class OfflineQueueService {
     /// divergence, or unverifiable re-fetch) was recorded and the row must be skipped this pass.
     /// `RetryTransient` = a transient re-fetch failure for a based row that has not yet hit the
     /// attempt cap → bump attempts and try again next tick (never a silent replay).
-    enum class FieldEditConflictOutcome { Proceed, Suspend, RetryTransient };
+    /// `Held` = the settings named another site by the end of the re-fetch → skip, nothing recorded.
+    enum class FieldEditConflictOutcome { Proceed, Suspend, RetryTransient, Held };
 
     /// Pre-replay conflict gate. Dispatches rich (3-way text merge) vs scalar (2-way display
     /// compare) based on which base the row captured, performing the single server re-fetch and
@@ -272,7 +274,17 @@ class OfflineQueueService {
                                                        ISyncCache* cache, ITrackerIssueReader* reader,
                                                        FieldEditReplayTally& tally);
 
-    /// The bodies of ResolveFieldEditConflict and DeletePendingFieldEdits, on the cache the caller latched.
+    /// The bodies of the public methods of the same name, on the cache the caller latched.
+    ::DeadLetterRestoreSummary RestoreDeadPendingCreates_(const std::shared_ptr<ISyncCache>& cache,
+                                                          const std::vector<std::int64_t>& originalIds);
+    ::DeadFieldEditRestoreSummary RestoreDeadPendingFieldEdits_(const std::shared_ptr<ISyncCache>& cache,
+                                                                const std::vector<std::int64_t>& originalIds);
+    ::DeadLetterDeleteSummary DeleteDeadPendingCreates_(const std::shared_ptr<ISyncCache>& cache,
+                                                        const std::vector<std::int64_t>& deadIds);
+    ::DeadFieldEditDeleteSummary DeleteDeadPendingFieldEdits_(const std::shared_ptr<ISyncCache>& cache,
+                                                              const std::vector<std::int64_t>& deadIds);
+    ::PendingQueueDeleteSummary DeletePendingCreates_(const std::shared_ptr<ISyncCache>& cache,
+                                                      const std::vector<std::int64_t>& pendingIds);
     bool ResolveFieldEditConflict_(const std::shared_ptr<ISyncCache>& cache, const FieldEditResolution& resolution);
     ::PendingFieldEditDeleteSummary DeletePendingFieldEdits_(const std::shared_ptr<ISyncCache>& cache,
                                                              const std::vector<std::int64_t>& ids);
@@ -315,6 +327,10 @@ class OfflineQueueService {
                                   const std::string& baseMd, const std::string& mineMd, const std::string& theirsMd,
                                   ISyncCache* cache, FieldEditReplayTally& tally);
 
+    /// True when the settings name another site than the edit was queued for: it stays queued, no attempt spent, and
+    /// its error says why.
+    bool HoldFieldEditForOtherSite(const PendingFieldEditRecord& row, ISyncCache& cache, FieldEditReplayTally& tally);
+
     /// Replay a single queued field edit: attempt-cap gate, payload parse, 3-way merge, the
     /// tracker mutation, and the success / transport-retry / rejection / archive bookkeeping.
     void ReplayOneFieldEdit(const PendingFieldEditRecord& row, ISyncCache* cache, ITrackerIssueReader* reader,
@@ -352,10 +368,10 @@ class OfflineQueueService {
     /// true on success. The callable is taken by const ref (no forwarding-by-value copy).
     bool RunCreateCacheMutation(const char* action, std::int64_t id, const std::function<void()>& fn,
                                 CreateReplayTally& tally);
-    /// True when a row queued with another API key must not be sent now: an update waits, with the reason on the row; a
-    /// create goes to the failed list.
-    bool HoldBackForAccount(const PendingCreate& pc, const IssueDraft& draft, ISyncCache& cache,
-                            const std::string& backendKey, CreateReplayTally& tally);
+    /// True when the settings name another site or account than the create was queued for: it stays queued, no attempt
+    /// spent, and its error says why. `claimed`: this pass holds the row's claim, which is given back.
+    bool HoldCreate(const PendingCreate& pc, const IssueDraft& draft, ISyncCache& cache, const std::string& backendKey,
+                    bool claimed, CreateReplayTally& tally);
 
     /// Replay a single queued offline create: attempt-cap gate, payload parse, the create
     /// pipeline run, and the success / retry / archive bookkeeping. Runs off the UI thread.

@@ -114,7 +114,7 @@ struct PendingFieldEditRecord {
     bool HasMergeConflict = false;
     /// JSON blob populated when HasMergeConflict is true. Top-level `kind` ∈ {text, scalar,
     /// unverified} selects the conflict category (absent = legacy rich "text"); the rich `text`
-    /// shape additionally carries `richKind` ∈ {adf, html} for reconversion. See ADR-0016 /
+    /// shape additionally carries `richKind` ∈ {adf, html, markdown} for reconversion. See ADR-0016 /
     /// docs/plans/rich-text-editing-v2-remaining.md.
     std::string ConflictContextJson;
     int Attempts = 0;

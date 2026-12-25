@@ -7,6 +7,7 @@
 #include "LocalCacheManagerInternal.h"
 
 #include "Logger.h"
+#include "Sync/LazyEnrichmentCarryForwardPure.h"
 #include "Sync/RemoteVersionPure.h" // IsIncomingRowStale: SaveTicketsWithSyncMeta never rolls a row back
 #include "TimeNowPure.h"
 
@@ -138,6 +139,23 @@ void LocalCacheManager::SaveTickets(const std::string& backendKey, const std::ve
             deleteSyncMeta_(guard, backendKey, ticket.id); // see SaveTicket
         }
     });
+}
+
+std::vector<std::pair<std::string, std::string>> LocalCacheManager::readBoardFields_(const ConnGuard& guard,
+                                                                                     const std::string& backendKey,
+                                                                                     const std::string& ticketId) {
+    // Every key that starts with kBoardFieldPrefix ("pv2."): '/' follows '.', so this is a seek on the primary key.
+    auto& query = stmt(guard, stmt_get_board_fields_,
+                       "SELECT field_key, field_value FROM ticket_field_values_v2 "
+                       "WHERE backend_key = ? AND ticket_id = ? AND field_key >= 'pv2.' AND field_key < 'pv2/'");
+    query.bind(1, backendKey);
+    query.bind(2, ticketId);
+    std::vector<std::pair<std::string, std::string>> out;
+    while (query.executeStep()) {
+        out.emplace_back(query.getColumn(0).getText(), query.getColumn(1).getText()); // NULL reads as ""
+    }
+    query.reset(); // never leave a read cursor open across the caller's writes
+    return out;
 }
 
 bool LocalCacheManager::readTicketRows_(const ConnGuard& guard, const std::string& backendKey,
@@ -445,7 +463,18 @@ void LocalCacheManager::SaveTicketsWithSyncMeta(const std::string& backendKey, c
     const std::int64_t nowMs = TimeNowPure::NowUnixMs();
     RunTxn_("SaveTicketsWithSyncMeta", [&](const ConnGuard& guard, SQLite::Database&) {
         for (std::size_t i = 0; i < tickets.size(); ++i) {
-            const CachedTicket& ticket = tickets[i];
+            // A row without board fields says that the board was not read: keep the stored values. Here and not only
+            // in the callers, because a row may be in the cache alone.
+            std::vector<std::pair<std::string, std::string>> storedBoard;
+            if (!smatchet::sync::HasBoardFields(tickets[i])) {
+                storedBoard = readBoardFields_(guard, backendKey, tickets[i].id);
+            }
+            CachedTicket carried;
+            if (!storedBoard.empty()) {
+                carried = tickets[i];
+                smatchet::sync::CarryForwardBoardFields(storedBoard, carried);
+            }
+            const CachedTicket& ticket = storedBoard.empty() ? tickets[i] : carried;
             TicketSyncMeta meta = i < metas.size() ? metas[i] : TicketSyncMeta();
             if (meta.RemoteUpdated.empty()) {
                 writeTicketRows_(guard, backendKey, ticket); // unknown version: no meta, and drop a stale one

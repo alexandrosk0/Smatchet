@@ -13,6 +13,7 @@
 #include "AppController.h"
 #include "ConfigManager.h"
 #include "ConfigSaveWorker.h"
+#include "GridListEdit.h"
 #include "Config/CacheBackendKeyPure.h"
 #include "ITrackerBackend.h"
 #include "KnownJiraProjects.h"
@@ -391,6 +392,12 @@ bool SmatchetUI::linkGestureSiteSwitchSafe(AppController& app, UiDrawSession& d)
             return false;
         }
     }
+    for (const GridPane& pane : d.gridPanes) {
+        const std::shared_ptr<PendingFieldEdit>& open = pane.gridState.ListEdit.Edit; // ticks not queued yet
+        if (open && QueuedEditMayReachJira(d, *open)) {
+            return false;
+        }
+    }
     return true;
 }
 
@@ -488,6 +495,20 @@ void SmatchetUI::serviceLinkGestureWatches(AppController& app, UiDrawSession& d)
 void SmatchetUI::pumpGridFieldEditsOncePerFrame(AppController& app, UiDrawSession& d,
                                                 const TrackerConnectivityBannerForUi& banner) {
     const bool readOnlyMode = d.cfg.ReadOnlyMode || (banner.Kind == TrackerConnectivityBannerForUi::Level::Error);
+    // A cell's tick-box dropdown sends its ticks once it is gone (GridListEdit.h). Checked here for every pane, not
+    // in the pane's draw, so a pane hidden with its dropdown open sends them too. Only the user's own Read-only
+    // preference drops them: a tracker error banner holds queued edits.
+    std::vector<PendingFieldEdit> closedLists;
+    for (GridPane& pane : d.gridPanes) {
+        if (pane.open) {
+            smatchet::gridlist::FinishClosed(pane.gridState, ImGui::GetFrameCount(), closedLists);
+        } else {
+            smatchet::gridlist::FinishNow(pane.gridState, closedLists); // removed later this frame
+        }
+    }
+    if (!closedLists.empty()) {
+        EnqueueGridFieldEdits(d, closedLists, d.cfg.ReadOnlyMode);
+    }
     PumpGridFieldEdits(app, d, readOnlyMode);
 }
 

@@ -157,6 +157,58 @@ TEST_CASE("Offline queue rows: a replay sends nothing for an edit that changed a
     CHECK(left[0].FieldsPayloadJson == stored);
 }
 
+namespace {
+
+// A cache whose reread of the queued edits outlasts a change of the settings.
+class SlowRereadCache : public FakeSyncCache {
+  public:
+    std::function<void()> OnReread; ///< runs in the second read: the first one is the pass's own
+    std::vector<PendingFieldEditRecord> LoadPendingFieldEdits() override {
+        if (OnReread && ++reads_ == 2) {
+            OnReread();
+        }
+        return FakeSyncCache::LoadPendingFieldEdits();
+    }
+
+  private:
+    int reads_ = 0;
+};
+
+} // namespace
+
+TEST_CASE("Offline queue rows: an edit is not sent when the settings change to another site during its reread (#2996)" *
+          doctest::test_suite("[high-risk]")) {
+    RowActionsRig rig;
+    auto owned = std::make_unique<SlowRereadCache>();
+    SlowRereadCache* const cache = owned.get();
+    rig.Deps.CacheImpl = std::move(owned);
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Plane";
+    cfg.PlaneUrl = "https://plane.example.com";
+    cfg.PlaneWorkspaceSlug = "one";
+    ConfigManager::Save(cfg);
+    TrackerConfig other = cfg;
+    other.PlaneWorkspaceSlug = "two";
+    rig.Deps.CacheBackendKeyImpl = "Plane@plane.example.com/one";
+    const std::int64_t id = rig.QueueEdit("PROJ-1");
+    cache->OnReread = [&]() { ConfigManager::Save(other); };
+
+    rig.ReplayEdits();
+
+    CHECK(ConfigManager::Load().PlaneWorkspaceSlug == "two"); // the change came in the middle of the pass
+    CHECK(rig.Tracker->UpdateIssueFieldsCalls().empty());
+    cache->OnReread = nullptr;
+    REQUIRE(cache->LoadPendingFieldEdits().size() == 1u);
+    CHECK(cache->LoadPendingFieldEdits()[0].Attempts == 0);
+    CHECK(cache->LoadPendingFieldEdits()[0].LastError.find("another site") != std::string::npos);
+    CHECK(rig.Svc.DeletePendingFieldEdits({id + 1}).Missing == 1); // the send gate is open again
+
+    ConfigManager::Save(cfg);
+    rig.ReplayEdits();
+    CHECK(rig.Tracker->UpdateIssueFieldsCalls().size() == 1u);
+    CHECK(cache->LoadPendingFieldEdits().empty());
+}
+
 TEST_CASE("Offline queue rows: deleting the create that is being sent is refused (#2996)") {
     RowActionsRig rig;
     const std::int64_t id = rig.QueueCreate("one");
@@ -221,7 +273,15 @@ TEST_CASE("Offline queue rows: one panel action over several tables counts every
     request.RestoreCreates = {dead};
     request.DeleteDeadFieldEdits = {9002};
 
-    const OfflineRowActionResult result = rig.Svc.RunRowAction(request);
+    // A cache recreated since the click: the same ids are other rows there.
+    const std::shared_ptr<const void> before = std::make_shared<const int>(0);
+    const OfflineRowActionResult refused = rig.Svc.RunRowActionIn(before, request);
+    CHECK(refused.Done == 0);
+    CHECK(refused.Failed == 5);
+    CHECK(rig.Deps.CacheImpl->LoadPendingCreates().size() == 1u);
+    CHECK(rig.Deps.CacheImpl->LoadPendingFieldEdits().size() == 1u);
+
+    const OfflineRowActionResult result = rig.Svc.RunRowActionIn(rig.Deps.CacheShared(), request);
 
     CHECK(result.Done == 3);
     CHECK(result.Failed == 2);

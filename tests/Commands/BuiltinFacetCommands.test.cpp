@@ -209,7 +209,7 @@ struct FakeOfflineQueue : IAppOfflineQueue {
         PendingCreate pc;
         pc.Id = 11;
         pc.Attempts = 2;
-        pc.Payload = "{\"summary\":\"queued\"}";
+        pc.Payload = R"({"projectKey":"ENG","queuedAccount":"0123456789ab"})";
         return {pc};
     }
     std::vector<PendingFieldEditRecord> GetPendingFieldEdits() const override {
@@ -1004,6 +1004,7 @@ TEST_CASE("offline.* — queue projections, replay ticks, dead-letter prune pass
         const CommandResult r = reg.Dispatch("offline.list_pending", {}, AutomationCtx());
         REQUIRE(r.Ok);
         CHECK((*r.Data)["creates"]["items"][0]["id"] == 11);
+        CHECK((*r.Data)["creates"]["items"][0]["payload"] == R"({"projectKey":"ENG"})"); // the account mark stays out
         CHECK((*r.Data)["fieldEdits"]["items"][0]["ticketId"] == "PROJ-9");
     }
     {
@@ -2584,8 +2585,8 @@ TEST_CASE("config.set of the site leaves the stored token out of the next start 
     smatchet_tests::TestEnvGuard env;
     struct Backend {
         std::string Cmd;
-        std::string TrackerConfig::* Url;
-        std::string TrackerConfig::* Token;
+        std::string TrackerConfig::*Url;
+        std::string TrackerConfig::*Token;
         std::string Site;
     };
     const std::vector<Backend> backends = {

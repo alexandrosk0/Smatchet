@@ -71,8 +71,8 @@ below by **(frequency × cost × fix safety)**.
 ### B1 — `ResolveDisplayValue` per-cell-per-frame string allocation (grid) · TOP finding · FOLLOW-UP (correctness-gated)
 
 - **Where:** `RenderPlainTextCell` (`TicketFieldEditor.cpp:1345`) calls
-  `app.ResolveDisplayValue(fieldId, field, currentValue)` → `backend->Reader().ResolveDisplayValue(...)`
-  (`AppController_CatalogAndFieldEdit.cpp:227`), which **returns a `std::string` by value** (option-id
+  `ResolveDrawingPaneDisplayValue(app, fieldId, field, currentValue)` → `backend->Reader().ResolveDisplayValue(...)`
+  (`TicketFieldEditor_Modal.cpp`), which **returns a `std::string` by value** (option-id
   → display-name map resolution + a heap string copy) for **every plain-text cell, every frame**.
   Same call in the collapsed-editor previews (`TicketFieldEditor.cpp:627/739/757/782/895/924`).
 - **Frequency × cost:** HIGHEST of the findings — `rows × text-columns` per frame during

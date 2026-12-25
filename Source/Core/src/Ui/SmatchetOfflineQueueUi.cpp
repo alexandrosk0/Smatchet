@@ -350,7 +350,7 @@ static std::vector<UnifiedOfflineRow> BuildUnifiedOfflineRows(const std::vector<
         u.lastError = row.LastError;
         u.createdEpoch = row.CreatedAtEpochSec;
         u.archivedEpoch = 0;
-        u.payload = row.Payload;
+        u.payload = IssueDraftHelpers::WithoutQueuedAccount(row.Payload);
         u.backendKey = row.BackendKey;
         rows.push_back(std::move(u));
     }
@@ -367,7 +367,7 @@ static std::vector<UnifiedOfflineRow> BuildUnifiedOfflineRows(const std::vector<
         u.lastError = row.LastError;
         u.createdEpoch = row.CreatedAtEpochSec;
         u.archivedEpoch = row.ArchivedAtEpochSec;
-        u.payload = row.Payload;
+        u.payload = IssueDraftHelpers::WithoutQueuedAccount(row.Payload);
         u.backendKey = row.BackendKey;
         rows.push_back(std::move(u));
     }
@@ -1346,7 +1346,7 @@ static ConflictModalCtx ParseConflictModalCtx(const std::string& json) {
             struct TextMember {
                 const char* Key;
                 const char* Fallback;
-                std::string ConflictModalCtx::* Member;
+                std::string ConflictModalCtx::*Member;
             };
             static const TextMember kMembers[] = {
                 {"kind", "text", &ConflictModalCtx::Kind},        {"mine", "", &ConflictModalCtx::Mine},
@@ -1739,6 +1739,12 @@ static void ShowConflictResolveAnswer(UiDrawSession& d, bool resolverDrawn) {
     }
 }
 
+// Use Mine: the queued edit is sent exactly as it was queued. What the pane shows is only a view of it (a text as
+// Markdown), and converting that back can lose formatting.
+static void KeepMyQueuedEdit(AppController& app, UiDrawSession& d, bool byKey) {
+    StartConflictResolve(app, d, MakeResolution("scalar_mine"), kConflictRequeued, kConflictNotRequeued, byKey);
+}
+
 // Why Save is off (#113): under the text, and on the disabled button.
 static const char* ConflictMarkersLeftText() {
     return SmatchetLocalization::T("offline.conflict.markers_left",
@@ -1747,7 +1753,7 @@ static const char* ConflictMarkersLeftText() {
 }
 
 // Rich-text 3-way merge pane (legacy `kind:"text"`) — unchanged behaviour. Uses the orthogonal
-// `richKind` (adf|html) for reconversion at resolve.
+// `richKind` (adf|html|markdown) for reconversion at resolve.
 static void DrawConflictPaneText(OfflineDrawCtx& octx, const ConflictModalCtx& cc) {
     AppController& app = octx.app;
     UiDrawSession& d = octx.d;
@@ -1798,7 +1804,7 @@ static void DrawConflictPaneText(OfflineDrawCtx& octx, const ConflictModalCtx& c
                              kConflictNotRequeued, byKey);
     };
 
-    DrawConflictPickButtons(keys, [&] { doResolve(cc.Mine, false); }, [&] { doResolve(cc.Theirs, false); });
+    DrawConflictPickButtons(keys, [&] { KeepMyQueuedEdit(app, d, false); }, [&] { doResolve(cc.Theirs, false); });
     ImGui::SameLine();
     const bool saveEnabled = !hasConflictMarkers;
     if (!saveEnabled)
@@ -1975,9 +1981,7 @@ static void DrawConflictPaneScalar(OfflineDrawCtx& octx, const ConflictModalCtx&
         ImGui::TextDisabled("%s", ScalarHintForKind(kind));
     }
 
-    auto useMine = [&](bool byKey) {
-        StartConflictResolve(app, d, MakeResolution("scalar_mine"), kConflictRequeued, kConflictNotRequeued, byKey);
-    };
+    auto useMine = [&](bool byKey) { KeepMyQueuedEdit(app, d, byKey); };
     auto doResolve = [&](const std::string& chosen, bool byKey) {
         StartConflictResolve(app, d, MakeResolution("scalar", chosen), kConflictRequeued,
                              ScalarRefusalText(d, app, kind), byKey);

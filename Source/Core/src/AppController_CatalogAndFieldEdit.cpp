@@ -40,6 +40,7 @@
 #include "Tracker/CollaborationPreconditionPure.h" // shared, unit-tested collaboration preflight + error map
 #include "Tracker/CommentBlobFormatPure.h"         // shared Comments-cell tooltip blob formatter
 #include "FieldCatalogCache.h"
+#include "DefaultTrackerBackendFactory.h"
 #include "ITrackerActivity.h"
 #include "JiraClient.h"
 #include "ProjectResolver.h"
@@ -838,8 +839,32 @@ RequiredFieldSet AppController::GetCreateMetaFieldSet(const std::string& project
 bool AppController::RefreshFieldCatalog(const TrackerConfig& cfg) { return RefreshFieldCatalog(cfg, std::string()); }
 
 bool AppController::RefreshFieldCatalog(const TrackerConfig& cfg, const std::string& projectKey) {
-    // Runs on a background worker (the new-issue draft / picker catalog refresh). Latch the focused
-    // context ONCE and both read its backend and write its catalog through that latch: resolving focus
+    return RefreshFieldCatalog(LatchGridCatalogFetch(), cfg, projectKey);
+}
+
+void AppController::StartFieldCatalogRefresh(IAppThreading& threading, const TrackerConfig& cfg,
+                                             const std::string& projectKey) {
+    // Latched here, on the UI thread: on the worker, focus may already be on another pane.
+    const GridCatalogFetchLatch latch = LatchGridCatalogFetch();
+    // The background-task pool is joined at shutdown, before the panes go, so `this` outlives the task.
+    threading.LaunchBackgroundTask([this, latch, cfg, projectKey]() {
+        try {
+            RefreshFieldCatalog(latch, cfg, projectKey);
+        } catch (const std::exception& e) {
+            LOG_WARN("AppController: the background catalog refresh failed: %s", e.what());
+        } catch (...) {
+            LOG_WARN("AppController: the background catalog refresh failed");
+        }
+    });
+}
+
+bool AppController::RefreshFieldCatalog(const GridCatalogFetchLatch& latch, const TrackerConfig& cfg,
+                                        const std::string& projectKey) {
+    if (latch.Pane == nullptr) {
+        return false;
+    }
+    // Runs on a background worker (the new-issue draft / picker catalog refresh). Both read the pane's
+    // backend and write its catalog through the latch the caller took: resolving focus
     // again (a second focusedContext(), or SetFieldCatalog's fieldCatalog() at completion) would pair
     // one pane's backend with another pane's catalog, or land the result in whichever pane is focused
     // when the fetch finishes. The retired-context husk graveyard keeps the latched context valid for
@@ -847,13 +872,18 @@ bool AppController::RefreshFieldCatalog(const TrackerConfig& cfg, const std::str
     // result whose pane switched tracker, was retired, had its catalog cleared, or started a newer
     // refresh during the fetch. The project is pinned with the catalog it was fetched for, so the
     // catalog never claims a project whose answer has not landed.
-    GridLiveContext& ctx = focusedContext();
+    GridLiveContext& ctx = *latch.Pane;
     GridContextFieldCatalog& cat = ctx.fieldCatalog;
     CatalogWriteGuard guard;
     guard.Generation = &ctx.backendGeneration_;
-    guard.ExpectedGeneration = ctx.backendGeneration_.load();
+    guard.ExpectedGeneration = latch.PaneGeneration;
     guard.Epoch = &cat.CatalogEpoch;
-    guard.ExpectedEpoch = cat.CatalogEpoch.load();
+    guard.ExpectedEpoch = latch.CatalogEpoch;
+    if (!guard.Holds()) {
+        LOG_INFO("AppController::RefreshFieldCatalog: pane '%s' moved on before the fetch started; skipped",
+                 ctx.PaneId.c_str());
+        return false;
+    }
     TrackerConfig fetchCfg;
     const std::string paneKey = ctx.CacheBackendKeyCopy();
     if (!ResolvePaneFetchConfig(paneKey, cfg, projectKey, fetchCfg)) {
@@ -983,22 +1013,18 @@ std::string AppController::BuildIssueBrowseUrl(const TrackerConfig& cfg, const s
     return backend ? backend->Reader().BuildBrowseUrl(cfg, issueKey) : std::string();
 }
 
-std::string AppController::ResolveDisplayValue(const std::string& fieldId, const TrackerField* field,
-                                               const std::string& value) const {
-    std::shared_ptr<ITrackerBackend> backend = std::atomic_load(
+std::string AppController::BuildQueryBrowseUrl(const TrackerConfig& cfg, const std::string& query) const {
+    const std::shared_ptr<ITrackerBackend> backend = std::atomic_load(
         &focusedContext()
              .Backend); // latch: live tracker swap (SetBackend) must not free the backend mid-call (ADR 0012)
-    if (!backend) {
-        return value;
-    }
-    return backend->Reader().ResolveDisplayValue(fieldId, field, value);
+    return backend ? backend->Reader().BuildQueryBrowseUrl(cfg, query) : std::string();
 }
 
-std::string AppController::BuildJqlSearchUrl(const TrackerConfig& cfg, const std::string& jql) {
-    if (cfg.Domain.empty() || jql.empty()) {
-        return std::string();
-    }
-    return NormalizeBaseUrl(cfg.Domain) + "/issues/?jql=" + UrlEncode(jql);
+std::string AppController::BuildIssueKeyQuery(const std::string& backendKey, const std::string& issueKey) {
+    // The query needs the tracker's syntax only, so the client is built without any site or credentials. Never through
+    // an injected factory: a fixture one reads its file, and this runs on the UI thread.
+    const std::unique_ptr<ITrackerBackend> backend = DefaultTrackerBackendFactory().Create(backendKey, TrackerConfig());
+    return backend ? backend->Reader().BuildIssueKeyQuery(issueKey) : std::string();
 }
 
 void AppController::SetFieldCatalog(std::vector<TrackerField> fields, std::vector<TrackerComponent> components,
@@ -1900,51 +1926,68 @@ void AppController::ClearPaneUserActivity(const std::string& paneId) const {
 }
 
 Result<std::vector<TrackerUser>> AppController::FetchPaneGroupMembers(const std::string& paneId,
-                                                                      const std::string& groupName, bool forceReload) {
+                                                                      const std::string& groupName) {
     using MembersResult = Result<std::vector<TrackerUser>>;
-    // Issue #1457: this runs on a User Info std::async worker, so the context pointer is read under the map mutex
-    // (the UI thread retire-erases / emplaces). Exact id, falling back to the permanent focused context, mirroring
-    // paneContextOrFocused_. The map mutex is released BEFORE the per-context roster mutex, so the worker never holds
-    // both. The husk stays alive (ADR-0012 graveyard) even if retired mid-flight, so the pointer cannot dangle.
-    GridLiveContext* ctx = nullptr;
-    bool exactPane = false;
+    std::shared_ptr<ITrackerBackend> backend;
     {
-        std::lock_guard<std::mutex> mapLk(gridContextsMutex_);
-        std::map<std::string, std::unique_ptr<GridLiveContext>>::iterator it = gridContexts_.find(paneId);
-        exactPane = it != gridContexts_.end();
-        ctx = exactPane ? it->second.get() : focusedContextPtr_.load();
-    }
-    const LatchedBackend latched = ctx->LatchBackend(); // client and site as one value (ADR 0012, #2990)
-    if (!forceReload) {
-        std::vector<TrackerUser> held;
-        if (ctx->groupRoster.TryGet(latched.CacheKey, groupName, held)) {
-            return MembersResult::Ok(std::move(held)); // no HTTP, no success-notify
+        // Issue #1457: this runs on a User Info std::async worker, so snapshot the context pointer
+        // under the map mutex (the worker MUST NOT traverse gridContexts_ unguarded while the UI
+        // thread retire-erases / emplaces). Resolve exact-id, falling back to the permanent focused
+        // context, mirroring paneContextOrFocused_. Release the map mutex BEFORE the per-context
+        // roster mutex so the worker never holds both. The husk stays alive (ADR-0012 graveyard)
+        // even if retired mid-flight, so the latched pointer cannot dangle.
+        GridLiveContext* ctx = nullptr;
+        {
+            std::lock_guard<std::mutex> mapLk(gridContextsMutex_);
+            std::map<std::string, std::unique_ptr<GridLiveContext>>::iterator it = gridContexts_.find(paneId);
+            ctx = (it != gridContexts_.end()) ? it->second.get() : focusedContextPtr_.load();
         }
+        {
+            std::lock_guard<std::mutex> lock(ctx->groupRoster.rosterMutex_);
+            std::unordered_map<std::string, std::vector<TrackerUser>>::const_iterator hit =
+                ctx->groupRoster.MembersByGroup.find(groupName);
+            if (hit != ctx->groupRoster.MembersByGroup.end()) {
+                return MembersResult::Ok(
+                    hit->second); // cache hit — no HTTP, no success-notify (matches prior early-return)
+            }
+        }
+        backend = std::atomic_load(&ctx->Backend);
     }
-    if (!latched.Backend) {
+    if (!backend) {
         return MembersResult::Err("Tracker backend is not initialized.");
     }
-    if (!latched.Backend->Activity()) {
+    if (!backend->Activity()) {
         return MembersResult::Err("Tracker backend does not support activity features.");
     }
-    // The configuration must name the site this pane still shows: between a site change in Preferences and the pane's
-    // next sync it names the new one, whose members are not this pane's.
-    TrackerConfig cfg;
-    if (!ResolvePaneFetchConfig(latched.CacheKey, ConfigManager::Load(), std::string(), cfg)) {
-        return MembersResult::Err("The tracker site changed. Sync this grid, then try again.");
-    }
+    const TrackerConfig cfg = ConfigManager::Load();
     MembersResult outcome = smatchet::collab::CollaborationResultToResult<std::vector<TrackerUser>>(
-        latched.Backend->Activity()->FetchGroupMembers(cfg, groupName));
+        backend->Activity()->FetchGroupMembers(cfg, groupName));
     if (outcome.has_value()) {
         requestDeferredLiveTrackerBackendSuccessNotify_();
     } else {
         LOG_ERROR("AppController::FetchPaneGroupMembers failed pane=%s group=%s err=%s", paneId.c_str(),
                   TruncateForLog(groupName, 40).c_str(), outcome.error().c_str());
     }
-    // Only the pane that asked keeps the answer (a fallback pane's roster in the focused context would mix trackers),
-    // and only while it shows the site that answered. Writing into a retired husk is a harmless no-op.
-    if (exactPane && outcome.has_value() && ctx->LatchBackend().Generation == latched.Generation) {
-        ctx->groupRoster.Store(latched.CacheKey, groupName, outcome.value());
+    // Re-resolve for the write-back — the context may have been retired during the fetch.
+    // Exact-id only: caching a fallback pane's roster into the focused context would mix
+    // backends (the per-context invariant GridContextGroupRoster exists to keep).
+    // Issue #1457: snapshot the pointer under the map mutex (worker thread), then release it
+    // BEFORE the per-context roster mutex so the worker never holds map-mutex + roster-mutex
+    // together. Writing into a retired husk's roster is a harmless no-op (nobody reads it).
+    GridLiveContext* ctx = nullptr;
+    {
+        std::lock_guard<std::mutex> mapLk(gridContextsMutex_);
+        std::map<std::string, std::unique_ptr<GridLiveContext>>::iterator it = gridContexts_.find(paneId);
+        ctx = (it != gridContexts_.end()) ? it->second.get() : nullptr;
+    }
+    if (ctx) {
+        std::lock_guard<std::mutex> lock(ctx->groupRoster.rosterMutex_);
+        if (outcome.has_value()) {
+            ctx->groupRoster.MembersByGroup[groupName] = outcome.value();
+            ctx->groupRoster.LastGroupRosterError.clear();
+        } else {
+            ctx->groupRoster.LastGroupRosterError = outcome.error();
+        }
     }
     return outcome;
 }

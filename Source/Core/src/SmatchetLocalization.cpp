@@ -715,6 +715,11 @@ const TranslationEntry kEntries[] = {
     {"bulk.load_file", "Load file", u8"Charger un fichier"},
     {"bulk.paste_clipboard", "Paste clipboard", u8"Coller le presse-papiers"},
     {"bulk.parse_preview", "Parse preview", u8"Analyser l'aperçu"},
+    {"bulk.preview_stale",
+     "The text changed after this preview was made. Run import still sends the rows below; press Parse preview to read "
+     "the text again.",
+     u8"Le texte a changé depuis cet aperçu. Lancer l'import envoie toujours les lignes ci-dessous ; appuyez sur "
+     u8"Analyser l'aperçu pour relire le texte."},
     {"bulk.run_import", "Run import", u8"Lancer l'import"},
     {"bulk.source_help", "Paste / edit source text here (headers = field ids or display names):",
      u8"Collez / modifiez le texte source ici (en-têtes = IDs ou noms de champs) :"},
@@ -1025,7 +1030,6 @@ const TranslationEntry kEntries[] = {
     {"user_info.offline", "Not available offline \xE2\x80\x94 the tracker is unreachable.",
      u8"Indisponible hors ligne — le tracker est injoignable."},
     {"user_info.retry", "Retry", u8"Réessayer"},
-    {"user_info.reload_members", "Reload", u8"Recharger"},
 
     // issue-comments PR-A — backend-agnostic comments read/post modal + grid cell.
     {"comments.title", "Comments", u8"Commentaires"},
@@ -1063,6 +1067,8 @@ const TranslationEntry kEntries[] = {
     {"keys.ctrl_enter", "Ctrl+Enter", u8"Ctrl+Entrée"},
     {"annotate.callstack_placeholder", "Paste a callstack, then press Ctrl+Enter to process it",
      u8"Collez une pile d'appels, puis appuyez sur Ctrl+Entrée pour la traiter"},
+    {"annotate.callstack_no_frames", "No callstack frames recognised.", u8"Aucun appel reconnu dans la pile."},
+    {"annotate.callstack_frames", "Frames recognised: %zu", u8"Appels reconnus : %zu"},
     {"worklog.desc_placeholder", "What did you work on? (optional)", u8"Sur quoi avez-vous travaillé ? (facultatif)"},
     {"views.sidebar_search_tooltip", "Up/Down pick a view; Enter opens it, or the first view listed.",
      u8"Haut/Bas choisissent une vue ; Entrée l'ouvre, ou la première vue de la liste."},
@@ -1407,6 +1413,7 @@ const TranslationEntry kEntries[] = {
     {"userinfo.source_pane_gone", "Source pane is gone; cannot update its view query.",
      u8"Le panneau source a disparu ; impossible de mettre à jour la requête de sa vue."},
     {"userinfo.query_set", "View query set to %s.", u8"Requête de la vue définie sur %s."},
+    {"userinfo.query_unsupported", "This view cannot be narrowed to %s.", u8"Cette vue ne peut pas être limitée à %s."},
     {"userinfo.view_unavailable", "Target view is unavailable; cannot update query.",
      u8"La vue cible est indisponible ; impossible de mettre à jour la requête."},
 
@@ -2569,6 +2576,9 @@ const TranslationEntry kEntries[] = {
      u8"avant de le créer à nouveau."},
     {"quickcreate.draft_restored", "Restored your unsaved issue.", u8"Votre ticket non enregistré a été restauré."},
     {"quickcreate.draft_clear", "Clear", u8"Effacer"},
+    {"quickcreate.create_another", "Create another", u8"En créer un autre"},
+    {"quickcreate.create_another_tip", "Stay open after Create, empty, on the same project and type.",
+     u8"Reste ouvert après la création, vide, avec le même projet et le même type."},
     {"toast.undo", "Undo", u8"Annuler"},
     {"toast.undo_key", "Ctrl+Z", u8"Ctrl+Z"},
     {"toolbar.editor.no_such_icon", "No such icon. Pick... lists them.",

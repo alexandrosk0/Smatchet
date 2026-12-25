@@ -120,40 +120,12 @@ struct GridContextFieldCatalog {
 /// field catalog). Mutex-guarded like GridContextFieldCatalog and per-context for the same
 /// reason: rosters are backend-scoped, so two live different-backend panes must not share
 /// one copy. Filled lazily by the AppController group delegators; never persisted.
-class GridContextGroupRoster {
-  public:
-    /// The members held for `groupName` of the site `siteKey` names; false when none are. Any thread.
-    bool TryGet(const std::string& siteKey, const std::string& groupName, std::vector<TrackerUser>& out) const {
-        std::lock_guard<std::mutex> lock(rosterMutex_);
-        if (siteKey != siteKey_) {
-            return false;
-        }
-        const std::unordered_map<std::string, std::vector<TrackerUser>>::const_iterator hit =
-            membersByGroup_.find(groupName);
-        if (hit == membersByGroup_.end()) {
-            return false;
-        }
-        out = hit->second;
-        return true;
-    }
-
-    /// Keeps `members` for `groupName`. The groups of another site than `siteKey` are dropped first: a group with the
-    /// same name there has other people in it (#2990). Any thread.
-    void Store(const std::string& siteKey, const std::string& groupName, const std::vector<TrackerUser>& members) {
-        std::lock_guard<std::mutex> lock(rosterMutex_);
-        if (siteKey != siteKey_) {
-            membersByGroup_.clear();
-            siteKey_ = siteKey;
-        }
-        membersByGroup_[groupName] = members;
-    }
-
-  private:
-    /// Guards the members below.
+struct GridContextGroupRoster {
+    /// Guards both members below.
     mutable std::mutex rosterMutex_;
-    std::string siteKey_; ///< the cache key of the site the members came from
     /// FetchGroupMembers results keyed by group name (active users, deduped by AccountId).
-    std::unordered_map<std::string, std::vector<TrackerUser>> membersByGroup_;
+    std::unordered_map<std::string, std::vector<TrackerUser>> MembersByGroup;
+    std::string LastGroupRosterError;
 };
 
 /// Next backend-generation seed — one disjoint 2^32-wide band per context, so no two live contexts

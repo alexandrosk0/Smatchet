@@ -1,6 +1,7 @@
 // Queue delegators plus the live create launcher (LaunchIssueCreate_); new queue logic goes in the
 // services. Rules: Source/Core/src/Sync/AGENTS.md (Before you edit).
 #include "AppController.h"
+#include "Config/CacheBackendKeyPure.h"
 #include "ITrackerIssueMutations.h" // fan-in Phase 2: AppController.h fwd-decls it now; this TU calls Mutations() methods.
 
 #include "MarkdownConvert.h"
@@ -28,6 +29,7 @@
 #include <nlohmann/json.hpp>
 
 #include "BackendAuditTrail.h"
+#include "CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "IssueCreatePipeline.h"
 #include "IssueDraft.h"
@@ -67,31 +69,11 @@ IssueDraft AppController::BuildDraftFromLastTicket(const TrackerConfig& cfg) con
 
 RequiredFieldSet AppController::GetRequiredFieldSet(const std::string& projectKey, const std::string& issueTypeId,
                                                     const std::string& issueTypeName) const {
-    RequiredFieldSet result;
-    // DR6: guard the scan of AvailableIssueTypeMeta — SetFieldCatalog reassigns it on a
-    // background worker. The loop body only reads entry fields and never re-locks the guard,
-    // so holding it across the whole scan is deadlock-free.
-    const GridContextFieldCatalog& cat = fieldCatalog();
-    {
-        std::lock_guard<std::mutex> lk(cat.availableFieldsMutex_);
-        for (const auto& entry : cat.AvailableIssueTypeMeta) {
-            const bool projectMatch = entry.ProjectKey.empty() || projectKey.empty() || entry.ProjectKey == projectKey;
-            if (!projectMatch) {
-                continue;
-            }
-            const bool idMatch = !issueTypeId.empty() && entry.IssueTypeId == issueTypeId;
-            const bool nameMatch = !issueTypeName.empty() && entry.IssueTypeName == issueTypeName;
-            if (idMatch || nameMatch) {
-                result.FieldIds = entry.RequiredFieldIds;
-                result.IsSubtask = entry.IsSubtask;
-                break;
-            }
-        }
-    }
-    const auto cfg = ConfigManager::Load();
-    if (smatchet::tracker::IsPlaneBackendType(cfg.TrackerType)) {
-        result.RequiresIssueType = false;
-    }
+    RequiredFieldSet result = GetCreateMetaFieldSet(projectKey, issueTypeId, issueTypeName);
+    // The pane's own tracker decides. With no tracker yet, keep asking for a type.
+    const std::shared_ptr<ITrackerBackend> backend = std::atomic_load(&focusedContext().Backend);
+    ITrackerIssueMutations* const mutations = backend ? backend->Mutations() : nullptr;
+    result.RequiresIssueType = !mutations || mutations->RequiresIssueType();
     return result; // empty -> hard minimum only
 }
 
@@ -143,7 +125,6 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
     // DR6: take the catalog snapshot under its guard — SetFieldCatalog swaps in a new immutable
     // generation on a background worker, so the worker below keeps reading the one captured here.
     const std::shared_ptr<const std::vector<TrackerField>> catalogCopy = GetAvailableFields();
-    const RequiredFieldSet required = GetRequiredFieldSet(draft.ProjectKey, draft.IssueTypeId, draft.IssueTypeName);
     std::shared_ptr<std::promise<IssueCreateResult>> promise = std::make_shared<std::promise<IssueCreateResult>>();
     std::future<IssueCreateResult> future = promise->get_future();
 
@@ -155,7 +136,8 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
         return std::move(future);
     };
 
-    if (ConfigManager::Load().ReadOnlyMode) {
+    const TrackerConfig submitCfg = ConfigManager::Load();
+    if (submitCfg.ReadOnlyMode) {
         return refuse("Read-only mode is enabled in Preferences.");
     }
 
@@ -163,17 +145,20 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
     // runs would otherwise free the backend under the `mutations` pointer below (ADR 0012). Its cache key comes from
     // the same latch, since a create can start off the UI thread: the new ticket, or the queued draft, belongs to the
     // site this backend was built for (#2871).
-    const LatchedBackend latched = focusedContext().LatchBackend();
-    const std::shared_ptr<ITrackerBackend>& backend = latched.Backend;
-    const std::string& cacheBackendKey = latched.CacheKey;
+    const PendingActionTarget target = LatchPendingActionTarget();
+    const std::shared_ptr<ITrackerBackend>& backend = target.Backend;
     if (!backend) {
         return refuse("Tracker backend is not initialized.");
     }
+    // After the latch: this asks the pane's tracker, and a switch from here on no longer changes who gets the issue.
+    const RequiredFieldSet required = GetRequiredFieldSet(draft.ProjectKey, draft.IssueTypeId, draft.IssueTypeName);
 
     // Latched: the worker keeps the cache alive across the create even if a cache recreate withdraws it meanwhile.
     const std::shared_ptr<LocalCacheManager> cacheOwner = std::atomic_load(&Cache);
     LocalCacheManager* cache = cacheOwner.get();
     IssueDraft draftCopy = draft;
+    // The account at submit: the settings can change before a failed create is queued.
+    draftCopy.QueuedAccount = smatchet::cache_keys::QueuedCreateAccountMark(submitCfg, target.BackendKey);
 
     // Update path: prune fields whose draft value already matches cache so we don't
     // round-trip ADF descriptions (formatting loss), re-run no-op transitions for
@@ -187,10 +172,11 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
         return refuse("Tracker backend does not support issue mutations.");
     }
 
-    // `backend` is captured to keep the latched backend (and thus `mutations`) alive for the
+    // `target` is captured to keep the latched backend (and thus `mutations`) alive for the
     // duration of the worker, per ADR 0012.
-    LaunchBackgroundTask([this, promise, backend, mutations, cacheOwner, cache, cacheBackendKey, draftCopy, catalogCopy,
-                          required, cancel, queueOnNetworkFailure]() {
+    LaunchBackgroundTask([this, promise, target, mutations, cacheOwner, cache, draftCopy, catalogCopy, required, cancel,
+                          queueOnNetworkFailure]() {
+        const std::string& cacheBackendKey = target.BackendKey;
         // Cooperative cancel (WS-A): if the owner abandoned this create (bulk-import
         // `.clear()` / window-close / shutdown) before the worker started, return a
         // benign cancelled result without the network round-trip — and crucially
@@ -207,6 +193,7 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
             offlineQueue_
                 ? offlineQueue_->RunLiveCreate(*mutations, cache, cacheBackendKey, draftCopy, required, *catalogCopy)
                 : RunCreateWithoutStagedFiles(*mutations, cache, cacheBackendKey, draftCopy, required, *catalogCopy);
+        result.QueuedAccount = draftCopy.QueuedAccount;
         if (queueOnNetworkFailure && IsOfflineQueueableFailure(result) && !cancel.IsCancelled() && offlineQueue_) {
             // Pillar 6: unreachable tracker — queue the (pruned) draft for replay, off the UI thread,
             // under the namespace latched at submit.
@@ -220,13 +207,17 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
         // a cancel that landed while the create was in flight skips touching `this`
         // again, so a signalled shutdown drains fast (the result is still reported).
         if (result.Ok && !cancel.IsCancelled()) {
-            RefreshLocalData();
+            // In the pane the create was started from, wherever the focus is by now (#2982).
+            // An issue that was only updated is not new to it, and may be outside its view.
+            const bool isNew = IssueDraftHelpers::UpdatedIssueKey(draftCopy).empty();
+            ShowSavedTicketsInPane_(target,
+                                    isNew ? std::vector<std::string>{result.IssueKey} : std::vector<std::string>());
             requestDeferredLiveTrackerBackendSuccessNotify_();
             // Same hydration as the grid after Create: fetch server-truth fields and merge into SQLite. From the
             // tracker that created the issue: the focused pane may have moved to another one meanwhile.
             const std::string key = result.IssueKey;
             if (!key.empty()) {
-                PrefetchIssueTicketsFrom(backend, cacheBackendKey, {key});
+                PrefetchIssueTicketsFrom(target, {key}, isNew ? PrefetchPurpose::FillMissing : PrefetchPurpose::Reread);
             }
         }
         promise->set_value(std::move(result));
@@ -471,7 +462,7 @@ PendingActionSubmitResult AppController::SubmitOrQueueWorklog(const PendingActio
         // Re-read the time-tracking fields the worklog changed, from the tracker that received it. Best
         // effort: the worklog is already sent, so a failed start must not turn the result into Failed.
         try {
-            PrefetchIssueTicketsFrom(target.Backend, target.BackendKey, {issueId});
+            PrefetchIssueTicketsFrom(target, {issueId}, PrefetchPurpose::Reread);
         } catch (const std::exception& ex) {
             LOG_WARN("AppController: could not re-read %s after its worklog: %s", issueId.c_str(), ex.what());
         }

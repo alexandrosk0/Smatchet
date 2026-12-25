@@ -135,39 +135,6 @@ void AppController::PrefetchIssueTicketsFrom(const PendingActionTarget& target,
     }
 }
 
-void AppController::PrefetchIssueTicketsFrom(const std::shared_ptr<ITrackerBackend>& backend,
-                                             const std::string& cacheBackendKey,
-                                             const std::vector<std::string>& issueKeys) {
-    if (!backend) {
-        return;
-    }
-    const auto shows = [&](const PendingActionTarget& pane) {
-        return pane.Backend == backend && pane.BackendKey == cacheBackendKey;
-    };
-    PendingActionTarget target = LatchPendingActionTarget();
-    if (!shows(target)) {
-        std::vector<std::string> paneIds;
-        {
-            std::lock_guard<std::mutex> mapLk(gridContextsMutex_);
-            for (const auto& entry : gridContexts_) {
-                paneIds.push_back(entry.first);
-            }
-        }
-        for (const std::string& paneId : paneIds) {
-            target = LatchPendingActionTargetForPane(paneId);
-            if (shows(target)) {
-                break;
-            }
-        }
-    }
-    if (!shows(target)) { // its pane was closed or switched tracker: the rows are only stored
-        target = PendingActionTarget();
-        target.Backend = backend;
-        target.BackendKey = cacheBackendKey;
-    }
-    PrefetchIssueTicketsFrom(target, issueKeys, PrefetchPurpose::Reread);
-}
-
 void AppController::FetchAndCachePrefetchedTickets(const std::vector<std::string>& toFetch,
                                                    const std::vector<std::string>& inFlightKeys,
                                                    const PendingActionTarget& target, PrefetchPurpose purpose) {
@@ -229,7 +196,20 @@ void AppController::FetchAndCachePrefetchedTickets(const std::vector<std::string
         if (purpose == PrefetchPurpose::FillMissing) {
             NotePrefetchAnswered_(inFlightKeys);
         } else { // its rows may stay out of the view, so a later FillMissing must still ask
-            ErasePrefetchInFlight(bulkImportPrefetchKeysMutex_, bulkImportPrefetchKeysInFlight_, inFlightKeys);
+            // A key without a row (deleted, mistyped) waits like a failed one, because some callers ask every frame.
+            std::unordered_set<std::string> answered;
+            for (const CachedTicket& ticket : tickets) {
+                answered.insert(ticket.id);
+            }
+            const std::chrono::steady_clock::time_point retryAt =
+                std::chrono::steady_clock::now() + std::chrono::seconds(smatchet::offline::kLookupRetryAfterSeconds);
+            std::lock_guard<std::mutex> lock(bulkImportPrefetchKeysMutex_);
+            for (std::size_t i = 0; i < inFlightKeys.size(); ++i) {
+                if (answered.count(toFetch[i]) == 0) {
+                    bulkImportPrefetchRetryAfter_[inFlightKeys[i]] = retryAt;
+                }
+                bulkImportPrefetchKeysInFlight_.erase(inFlightKeys[i]);
+            }
         }
     } else {
         releaseWithBackoff();

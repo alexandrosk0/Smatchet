@@ -8,7 +8,7 @@
 
 #include "IssueDraft.h"
 #include "Logger.h"
-#include "PendingActionTypes.h" // kMaxSendingClaimLeaseSec
+#include "OfflineQueueReplayPolicy.h"
 
 #include <chrono>
 #include <exception>
@@ -149,12 +149,24 @@ bool LocalCacheManager::DiscardPendingCreate(std::int64_t id) {
             std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
                 .count();
         return RunTxn_("DiscardPendingCreate", [&](const ConnGuard&, SQLite::Database& db) {
-            // An unclaimed row has claimed_at 0, which is always further away than the lease. The distance, not the
-            // age: after a clock change a claim can lie in the future.
-            SQLite::Statement del(db, "DELETE FROM pending_creates WHERE id = ? AND abs(? - claimed_at) >= ?");
+            SQLite::Statement find(db, "SELECT claimed_at, payload FROM pending_creates WHERE id = ?");
+            find.bind(1, id);
+            if (!find.executeStep()) {
+                return false;
+            }
+            const std::int64_t claimedAt = find.getColumn(0).getInt64();
+            if (claimedAt != 0) {
+                IssueDraft draft;
+                std::string parseErr;
+                const bool readable = IssueDraftHelpers::FromJson(find.getColumn(1).getString(), draft, parseErr);
+                const std::size_t files = readable ? draft.StagedAttachments.size() : 0u;
+                if (OfflineQueueReplayPolicy::CreateClaimMayStillRun(now, claimedAt, files)) {
+                    return false;
+                }
+            }
+            find.reset();
+            SQLite::Statement del(db, "DELETE FROM pending_creates WHERE id = ?");
             del.bind(1, id);
-            del.bind(2, now);
-            del.bind(3, kMaxSendingClaimLeaseSec);
             return del.exec() > 0;
         });
     } catch (const std::exception& ex) {

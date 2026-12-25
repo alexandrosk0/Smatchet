@@ -11,6 +11,7 @@
 
 #include "../support/TempDbFile.h"
 
+#include "IssueDraft.h"
 #include "LocalCacheManager.h"
 #include "PendingActionTypes.h"
 
@@ -205,6 +206,21 @@ TEST_SUITE("LocalCacheManagerPendingActionsPersist") {
             raw.exec("UPDATE pending_creates SET claimed_at = claimed_at - 100000");
         }
         CHECK(mgr.DiscardPendingCreate(claimed));
+        // A create with a file is still being sent when one without would be long over.
+        IssueDraft draft;
+        draft.StagedAttachments.resize(1);
+        draft.StagedAttachments[0].AbsPath = "a.txt";
+        draft.StagedAttachments[0].FileName = "a.txt";
+        const std::int64_t withFile = mgr.EnqueuePendingCreate("Jira", IssueDraftHelpers::ToJson(draft));
+        REQUIRE(mgr.ClaimPendingCreate(withFile));
+        const auto ageClaim = [&tmp](std::int64_t seconds) {
+            SQLite::Database raw(tmp.Path(), SQLite::OPEN_READWRITE);
+            raw.exec("UPDATE pending_creates SET claimed_at = claimed_at - " + std::to_string(seconds));
+        };
+        ageClaim(kMaxSendingClaimLeaseSec + 60);
+        CHECK_FALSE(mgr.DiscardPendingCreate(withFile));
+        ageClaim(kMaxSendingClaimLeaseSec);
+        CHECK(mgr.DiscardPendingCreate(withFile));
         CHECK(mgr.LoadPendingCreates().empty());
     }
 

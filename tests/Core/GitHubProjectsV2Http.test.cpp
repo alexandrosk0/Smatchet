@@ -5,6 +5,7 @@
 // scripted handler routes by request-BODY content (which GraphQL document ran) —
 // unlike the REST fixtures that route by path.
 
+#include "FieldCatalogCache.h"
 #include "GitHubClient.h"
 #include "GitHubProjectsV2.h"
 #include "GitHubProjectsV2Pure.h"
@@ -17,6 +18,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include <atomic>
+#include <chrono>
 #include <string>
 #include <vector>
 
@@ -176,7 +179,8 @@ TEST_CASE("FetchProjectV2ItemValues — follows endCursor pagination and keys by
     CHECK(r.value().at("o/r#9")[0].second == "second");
 }
 
-TEST_CASE("GitHubClient FetchFieldCatalog — configured board appends pv2 columns; failure degrades to Warning") {
+TEST_CASE(
+    "GitHubClient FetchFieldCatalog — configured board appends pv2 columns; a missing board degrades to Warning") {
     smatchet_tests::TestEnvGuard guard;
     JiraCatalogHttpFixture fx;
     SaveLoopbackGitHubConfig(fx, 5);
@@ -203,18 +207,183 @@ TEST_CASE("GitHubClient FetchFieldCatalog — configured board appends pv2 colum
         REQUIRE(editMeta.value().count("pv2.priority") == 1);
         CHECK(editMeta.value().at("pv2.priority"));
     }
-    SUBCASE("board fetch failing → native catalog still loads, Warning set") {
+    SUBCASE("board out of reach and no saved board fields → the native fields load, so the grid can be edited") {
         fx.ScriptStatus(kGraphQlPath, 500, "POST");
         const auto r = client.FetchFieldCatalog(cfg, "o/r");
         REQUIRE(r);
         CHECK_FALSE(r.value().Fields.empty());
+        CHECK_FALSE(r.value().Warning.empty());
+    }
+    SUBCASE("board out of reach → an error, so the saved catalog and editmeta stay (#2934)") {
+        fx.ScriptStatus(kGraphQlPath, 500, "POST");
+        TrackerField saved;
+        saved.Id = "pv2.priority";
+        saved.Name = "Priority";
+        const FieldCatalogCache::FieldCatalogIndexIdentity index =
+            FieldCatalogCache::BuildFieldCatalogIndexIdentity(cfg);
+        std::string saveError;
+        REQUIRE(FieldCatalogCache::SaveFieldCatalogSnapshot(FieldCatalogCache::BuildFieldCatalogCacheKey(cfg, "o/r"),
+                                                            index.backend, index.endpoint, "o/r", 8, {saved}, {}, {},
+                                                            saveError));
+        const auto catalog = client.FetchFieldCatalog(cfg, "o/r");
+        REQUIRE_FALSE(catalog);
+        CHECK(catalog.error().IsRetryable());
+        const auto editMeta = client.FetchIssueEditMeta(cfg, "o/r#7");
+        REQUIRE_FALSE(editMeta);
+        CHECK(editMeta.error().IsRetryable());
+    }
+    SUBCASE("a refresh reads the board again, and keeps the last fields when that fails (#2960)") {
+        const auto fieldIds = [&client, &cfg]() {
+            std::vector<std::string> ids;
+            const auto r = client.FetchFieldCatalog(cfg, "o/r");
+            REQUIRE(r);
+            for (const auto& field : r.value().Fields) {
+                if (field.Id.compare(0, 4, "pv2.") == 0) {
+                    ids.push_back(field.Id);
+                }
+            }
+            return ids;
+        };
+        fx.ScriptJson(kGraphQlPath, CatalogResponse(), "POST");
+        CHECK(fieldIds().size() == 2);
+        nlohmann::json grown = CatalogResponse();
+        grown["data"]["organization"]["projectV2"]["fields"]["nodes"].push_back(
+            nlohmann::json{{"id", "PVTF_new"}, {"name", "Brand New"}, {"dataType", "TEXT"}});
+        fx.ScriptJson(kGraphQlPath, grown, "POST");
+        CHECK(fieldIds().size() == 3);
+        fx.ScriptStatus(kGraphQlPath, 500, "POST");
+        CHECK(fieldIds().size() == 3);
+    }
+    SUBCASE("no such board → native catalog still loads, Warning set") {
+        fx.ScriptJson(kGraphQlPath, nlohmann::json::parse(R"({"data": {"organization": null, "user": null},
+                                                "errors": [{"message": "nope"}]})"),
+                      "POST");
+        const auto r = client.FetchFieldCatalog(cfg, "o/r");
+        REQUIRE(r);
+        CHECK_FALSE(r.value().Fields.empty());
         CHECK(r.value().Warning.find("project #5") != std::string::npos);
+    }
+    SUBCASE("neither the people nor the board can be read → the Warning names both") {
+        fx.ScriptStatus("/repos/o/r/assignees", 503);
+        const auto peopleOnly = [&]() {
+            SaveLoopbackGitHubConfig(fx, 0);
+            const auto r = client.FetchFieldCatalog(ConfigManager::Load(), "o/r");
+            REQUIRE(r);
+            return r.value().Warning;
+        }();
+        REQUIRE_FALSE(peopleOnly.empty());
+        fx.ScriptStatus(kGraphQlPath, 500, "POST");
+        const auto r = client.FetchFieldCatalog(cfg, "o/r");
+        REQUIRE(r);
+        CHECK(r.value().Warning.find(peopleOnly) == 0);
+        CHECK(r.value().Warning.find("GitHub project #5") != std::string::npos);
     }
     SUBCASE("no board configured → no /graphql traffic at all") {
         SaveLoopbackGitHubConfig(fx, 0);
         const auto r = client.FetchFieldCatalog(ConfigManager::Load(), "o/r");
         REQUIRE(r);
         CHECK(fx.RequestCount(kGraphQlPath) == 0);
+    }
+}
+
+TEST_CASE("Projects v2 — a used-up GraphQL allowance is a retryable rate limit, not a refused edit (#2936)") {
+    JiraCatalogHttpFixture fx;
+    const char* response = R"({"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]})";
+    SUBCASE("hourly allowance") {}
+    SUBCASE("secondary limit") {
+        response = R"({"data":null,"errors":[{"message":"You have exceeded a secondary rate limit."}]})";
+    }
+    SUBCASE("the other spelling of the type") {
+        response = R"({"data":null,"errors":[{"type":"RATE_LIMIT","message":"limited"}]})";
+    }
+    SUBCASE("no type, only the text") {
+        response = R"({"data":null,"errors":[{"message":"API rate limit already exceeded for user ID 1."}]})";
+    }
+    fx.ScriptJson(kGraphQlPath, nlohmann::json::parse(response), "POST");
+
+    const TrackerError write =
+        smatchet::github::UpdateProjectV2FieldValue(BaseUrl(fx), "pat", "PVT_1", "I_1", "F_1", nullptr);
+    CHECK(write.Kind == TrackerErrorKind::RateLimited);
+    CHECK(write.IsRetryable());
+
+    // The board query tolerates errors[] for the owner kind that does not match; a rate limit is not one of them.
+    const auto catalog = smatchet::github::FetchProjectV2Catalog(BaseUrl(fx), "pat", "o", 1);
+    REQUIRE_FALSE(catalog);
+    CHECK(catalog.error().Kind == TrackerErrorKind::RateLimited);
+}
+
+TEST_CASE("Projects v2 — a validation error stays a refused edit (#2936)") {
+    JiraCatalogHttpFixture fx;
+    fx.ScriptJson(kGraphQlPath, nlohmann::json::parse(R"({"errors":[{"type":"VALIDATION","message":"Bad option"}]})"),
+                  "POST");
+    CHECK(smatchet::github::UpdateProjectV2FieldValue(BaseUrl(fx), "pat", "PVT_1", "I_1", "F_1", nullptr).Kind ==
+          TrackerErrorKind::InvalidRequest);
+}
+
+TEST_CASE("GitHubClient — every read of an issue brings its board values, or says that it could not (#2934, #2935)") {
+    smatchet_tests::TestEnvGuard guard;
+    JiraCatalogHttpFixture fx;
+    SaveLoopbackGitHubConfig(fx, 5);
+    GitHubClient client("http://bogus.invalid", "ctor-pat");
+    const TrackerConfig cfg = ConfigManager::Load();
+    fx.ScriptJson("/repos/o/r/issues/7", nlohmann::json{{"number", 7}, {"title", "seventh"}, {"state", "open"}});
+    std::atomic<bool> itemsFail{false};
+    fx.ScriptHandler(
+        kGraphQlPath,
+        [&itemsFail](const httplib::Request& req) {
+            if (req.body.find("organization(login:") != std::string::npos) {
+                return CatalogResponse();
+            }
+            if (req.body.find("search(") != std::string::npos) {
+                return nlohmann::json::parse(R"({"data":{"search":{"issueCount":2,"nodes":[
+                    {"__typename":"Issue","number":7,"title":"seventh","state":"OPEN",
+                     "repository":{"name":"r","owner":{"login":"o"}}},
+                    {"__typename":"Issue","number":8,"title":"not on the board","state":"OPEN",
+                     "repository":{"name":"r","owner":{"login":"o"}}}],
+                    "pageInfo":{"hasNextPage":false,"endCursor":""}}}})");
+            }
+            if (itemsFail) {
+                return nlohmann::json::parse(R"({"errors":[{"type":"RATE_LIMITED","message":"limit"}]})");
+            }
+            return nlohmann::json::parse(R"({"data":{"node":{"items":{"pageInfo":{"hasNextPage":true,"endCursor":"C"},
+                "nodes":[{"content":{"number":7,"repository":{"name":"r","owner":{"login":"o"}}},
+                          "fieldValues":{"nodes":[{"text":"ours","field":{"id":"PVTF_text"}}]}}]}}}})");
+        },
+        "POST");
+
+    SUBCASE("read by key: with the values, and without walking the rest of the board") {
+        const auto r = client.FetchIssuesForKeys(cfg, {"o/r#7"}, ViewsStore());
+        REQUIRE(r);
+        REQUIRE(r.value().size() == 1);
+        CHECK(r.value()[0].GetFieldValue("pv2.team-notes") == "ours");
+        CHECK(r.value()[0].fieldValues.count("pv2.priority") == 1); // read, and empty
+        CHECK(fx.RequestCount(kGraphQlPath) == 2);                  // the catalog and one page of items
+    }
+    SUBCASE("read by key while the board cannot be read: the issue without any board field") {
+        // The save of an assignee reads the issue first, and must not depend on the board.
+        itemsFail = true;
+        const auto r = client.FetchIssuesForKeys(cfg, {"o/r#7"}, ViewsStore());
+        REQUIRE(r);
+        REQUIRE(r.value().size() == 1);
+        CHECK(r.value()[0].GetFieldValue("summary") == "seventh");
+        CHECK(r.value()[0].fieldValues.count("pv2.team-notes") == 0);
+        CHECK(r.value()[0].fieldValues.count("pv2.priority") == 0);
+        CHECK_FALSE(client.FetchIssuesChangedSince(cfg, ViewsStore(), std::chrono::seconds(60), {}));
+    }
+    SUBCASE("changed-since probe") {
+        const auto r = client.FetchIssuesChangedSince(cfg, ViewsStore(), std::chrono::seconds(60), {});
+        REQUIRE(r);
+        REQUIRE(r.value().size() == 2);
+        CHECK(r.value()[0].GetFieldValue("pv2.team-notes") == "ours");
+    }
+    SUBCASE("view sync while the board cannot be read: rows without any board field") {
+        itemsFail = true;
+        std::string warning;
+        bool full = false;
+        const std::vector<CachedTicket> rows = client.FetchIssues(&full, &cfg, nullptr, nullptr, &warning, nullptr);
+        REQUIRE(rows.size() == 2);
+        CHECK(rows[0].fieldValues.count("pv2.team-notes") == 0);
+        CHECK(warning.find("project #5") != std::string::npos);
     }
 }
 

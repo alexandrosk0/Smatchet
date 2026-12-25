@@ -24,6 +24,7 @@
 //     pages). Drives pagination tests without a live server.
 
 #include "CachedTicketTypes.h"
+#include "SmatchetResult.h"
 
 #include <nlohmann/json.hpp>
 
@@ -83,6 +84,11 @@ std::string NextPaginationCursor(const nlohmann::json& listPayload);
 /// member" and "malformed JSON" — callers treat empty as "no key clause".
 std::string ExtractKeyFromPlaneQuery(const std::string& planeQueryJson);
 
+/// Inverse of `ExtractKeyFromPlaneQuery`: the structured query that lists one issue. Its project is the one the key
+/// names, which can differ from the view's; the project lookup accepts an identifier as well as a UUID. Empty for a
+/// key that names no project (a bare UUID).
+std::string BuildPlaneIssueKeyQuery(const std::string& issueKey);
+
 /// BACKLOG_CODE_REVIEW.md §B4-v2 — build the comma-joined `sequence_id__in` value
 /// for Plane's work-items list filter from a set of requested issue keys.
 /// Each visual key is `<identifier>-<sequence_id>` (e.g. `SMT-123`); the numeric
@@ -95,6 +101,38 @@ std::string ExtractKeyFromPlaneQuery(const std::string& planeQueryJson);
 /// order (stable, so the URL is deterministic for a given key set). Empty input
 /// returns "".
 std::string BuildPlaneSequenceIdInFilter(const std::vector<std::string>& issueKeys);
+
+/// True for the canonical 8-4-4-4-12 hex form Plane uses for every id.
+bool LooksLikePlaneUuid(const std::string& s);
+
+/// The `<identifier>` of a visual key such as `SMT-123`; empty when `key` is not one (a UUID, `#12`, free text).
+std::string PlaneProjectIdentifierOfKey(const std::string& key);
+
+/// A person's name as Smatchet stores and shows it: commas become spaces, because several assignees are stored in
+/// one text joined with ", ". The member list and the issue mapping both use it, so the two always match.
+std::string PlanePersonLabel(const std::string& displayName);
+
+/// The `noun` of ResolvePlaneIds for people.
+constexpr const char* kPlaneMemberNoun = "member";
+
+/// The ids behind `values`, each an id, a name from `known`, or several of either joined with commas. Duplicates
+/// are dropped and the order is kept. A value that names nothing in `known`, or several entries, is an error (the
+/// write must not go out without that person); with an empty `known` there is nothing to check against, so values
+/// pass through and Plane decides. `noun` names the kind in the message (kPlaneMemberNoun, "label"); a message about
+/// members names nobody, because it is kept in the audit trail.
+Result<std::vector<std::string>> ResolvePlaneIds(const std::vector<std::string>& values,
+                                                 const std::vector<UserDisplayLookup>& known, const char* noun);
+
+/// Plane's priorities, in the order they are offered.
+const std::vector<std::string>& PlanePriorities();
+
+/// `raw` as Plane spells it; an empty text is "none". An error names the five valid values.
+Result<std::string> NormalizePlanePriority(const std::string& raw);
+
+/// The body Plane takes for `fields`. An `assignee` entry (a comma-joined id text, one id as queued by older
+/// versions, null, or a list) becomes the `assignees` list, and an empty or null priority becomes "none". The
+/// queue keeps `assignee` as a text under the field's own id, so the conflict dialog can show and re-use it.
+nlohmann::json ToPlaneWireFields(const nlohmann::json& fields);
 
 } // namespace plane
 } // namespace smatchet

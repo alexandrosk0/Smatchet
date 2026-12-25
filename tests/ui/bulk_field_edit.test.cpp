@@ -28,6 +28,7 @@
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
 #include "AppController.h"
+#include "GridListEdit.h"
 #include "CachedTicketTypes.h"
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
@@ -1013,6 +1014,85 @@ static void RegisterShutdownHandOff(ImGuiTestEngine* engine) {
                 break;
             }
         }
+    };
+}
+
+// BulkFieldEdit/OpenDropdown_TicksSurvive*: the ticks of a cell's tick-box dropdown wait in the pane until it is gone.
+// The real grid host, closing the pane and quitting each take them; none may be lost. The dropdown's state is planted,
+// so no option list is needed.
+namespace {
+
+const char* const kTickedLabel = "uitest-ticked";
+
+void PlantTicks(AppController& app, GridPane& pane, const std::string& issueId, int drawnFrame) {
+    PendingFieldEdit edit;
+    edit.IssueId = issueId;
+    const std::shared_ptr<const TrackerField> labels = app.FindFieldSnapshotById(kLabelsField);
+    if (labels) {
+        edit.Field = *labels;
+    }
+    edit.Values = {kTickedLabel};
+    edit.Target = app.LatchPendingActionTarget();
+    std::vector<PendingFieldEdit> unused;
+    smatchet::gridlist::OpenValues(pane.gridState, issueId + "::" + kLabelsField, {}, drawnFrame, unused);
+    smatchet::gridlist::Collect(pane.gridState, std::move(edit));
+}
+
+bool TicksReachedTheQueue() {
+    const auto isTicked = [](const PendingFieldEdit& e) { return e.Values == std::vector<std::string>{kTickedLabel}; };
+    return (g_ui.hasInFlightEdit && isTicked(g_ui.inFlightEdit)) ||
+           std::any_of(g_ui.queuedFieldEdits.begin(), g_ui.queuedFieldEdits.end(), isTicked);
+}
+
+} // namespace
+
+static void RegisterOpenDropdownTicks(ImGuiTestEngine* engine) {
+    ImGuiTest* gone = IM_REGISTER_TEST(engine, "BulkFieldEdit", "OpenDropdown_TicksSurviveTheCellGoing");
+    gone->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        PlantTicks(*env.App, Pane(), IdAtRow(0), ImGui::GetFrameCount());
+        BULK_REQUIRE(StepUntil(ctx, 60, [] { return TicksReachedTheQueue(); }));
+        IM_CHECK_NO_RET(Pane().gridState.ListEdit.Key.empty());
+        IM_CHECK_NO_RET(StepUntil(ctx, 600, [] { return !g_ui.hasInFlightEdit && g_ui.queuedFieldEdits.empty(); }));
+    };
+
+    ImGuiTest* quit = IM_REGISTER_TEST(engine, "BulkFieldEdit", "OpenDropdown_TicksSurviveQuitting");
+    quit->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        BULK_REQUIRE(StepUntil(ctx, 600, [] { return !g_ui.hasInFlightEdit && g_ui.queuedFieldEdits.empty(); }));
+        const std::string issueId = IdAtRow(0);
+        PlantTicks(*env.App, Pane(), issueId, ImGui::GetFrameCount());
+        StashUnsentGridFieldEditsForShutdown(*env.App, g_ui); // no frame since: the dropdown is still open
+        const UnsentFieldEdits handedOff = env.App->StashUnsentFieldEdits(UnsentFieldEdits());
+        BULK_REQUIRE(handedOff.Waiting.size() == 1);
+        IM_CHECK_STR_EQ_NO_RET(handedOff.Waiting[0].IssueId.c_str(), issueId.c_str());
+        IM_CHECK_NO_RET(handedOff.Waiting[0].Values == std::vector<std::string>{kTickedLabel});
+    };
+
+    ImGuiTest* close = IM_REGISTER_TEST(engine, "BulkFieldEdit", "OpenDropdown_TicksSurviveClosingThePane");
+    close->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        ctx->SetRef(kGridWindow);
+        ctx->ItemClick("+##PaneAdd");
+        BULK_REQUIRE(StepUntil(ctx, 300, [] { return g_ui.gridPanes.size() == 2; }));
+        // Drawn "in the frame to come", as an open dropdown is: only the close itself may take the ticks.
+        PlantTicks(*env.App, g_ui.gridPanes[1], IdAtRow(0), ImGui::GetFrameCount());
+        g_ui.gridPanes[1].open = false;
+        BULK_REQUIRE(StepUntil(ctx, 300, [] { return TicksReachedTheQueue(); }));
+        IM_CHECK_NO_RET(StepUntil(ctx, 300, [] { return g_ui.gridPanes.size() == 1; }));
+        IM_CHECK_NO_RET(StepUntil(ctx, 600, [] { return !g_ui.hasInFlightEdit && g_ui.queuedFieldEdits.empty(); }));
     };
 }
 
@@ -2662,6 +2742,7 @@ extern "C" void SmatchetRegisterBulkFieldEditTests(ImGuiTestEngine* engine) {
 #endif
     RegisterOfflineQueues(engine);
     RegisterShutdownHandOff(engine);
+    RegisterOpenDropdownTicks(engine);
     RegisterLabelsModeToggle(engine);
     RegisterLabelsAddMode(engine);
     RegisterLabelsRemoveMode(engine);

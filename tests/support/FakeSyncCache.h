@@ -25,8 +25,8 @@
 
 #include "CachedTicketTypes.h"
 #include "ISyncCache.h"
-#include "IssueDraft.h"             // IssueDraftHelpers::ScrubFreshCreatePayload (shared with production restore)
-#include "PendingActionTypes.h"     // kMaxSendingClaimLeaseSec
+#include "IssueDraft.h" // IssueDraftHelpers::ScrubFreshCreatePayload (shared with production restore)
+#include "OfflineQueueReplayPolicy.h"
 #include "Sync/RemoteVersionPure.h" // IsIncomingRowStale: the same stale-row guard as LocalCacheManager
 #include "TimeNowPure.h"
 
@@ -255,7 +255,14 @@ class FakeSyncCache : public ISyncCache {
     bool DiscardPendingCreate(std::int64_t id) override {
         std::lock_guard<std::mutex> lk(m_);
         const PendingCreate* row = FindCreate(id);
-        if (!row || std::llabs(NowEpochSec() - row->ClaimedAtEpochSec) < kMaxSendingClaimLeaseSec) {
+        if (!row) {
+            return false;
+        }
+        IssueDraft draft;
+        std::string parseErr;
+        const std::size_t files =
+            IssueDraftHelpers::FromJson(row->Payload, draft, parseErr) ? draft.StagedAttachments.size() : 0u;
+        if (OfflineQueueReplayPolicy::CreateClaimMayStillRun(NowEpochSec(), row->ClaimedAtEpochSec, files)) {
             return false;
         }
         return EraseById(creates_, id);

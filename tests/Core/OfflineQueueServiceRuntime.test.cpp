@@ -21,8 +21,10 @@
 #include "PendingActionPolicyPure.h"
 #include "PendingActionTypes.h" // kMaxSendingClaimLeaseSec
 #include "IssueDraft.h"
+#include "MarkdownConvert.h"
 #include "OfflineQueueReplayPolicy.h"
 #include "OfflineQueueService.h"
+#include "StringUtil.h"
 #include "Sync/PendingActionQueueService.h"
 #include "Tracker/TrackerFieldPayloadPure.h"
 
@@ -33,6 +35,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -182,8 +185,7 @@ class RealShapeBackend : public smatchet_tests::FakeTrackerClient {
                 return PayloadResult::Ok(nlohmann::json{{"labels", values}});
             }
             if (field.Id == "assignee") {
-                return PayloadResult::Ok(nlohmann::json::object(
-                    {{"assignee", values.empty() ? nlohmann::json(nullptr) : nlohmann::json(values.front())}}));
+                return PayloadResult::Ok(nlohmann::json{{"assignee", JoinStrings(values, ", ")}});
             }
             return PayloadResult::Ok(nlohmann::json{{"state", values.empty() ? std::string() : values.front()}});
         }
@@ -203,6 +205,10 @@ class RealShapeDeps : public FakeOfflineQueueDeps {
     explicit RealShapeDeps(const std::string& backendKey)
         : Builder(std::make_shared<RealShapeBackend>(backendKey.compare(0, 5, "Plane") == 0)) {
         CacheBackendKeyImpl = backendKey;
+        TrackerConfig cfg = ConfigManager::Load(); // a Plane row is replayed only while the settings name its workspace
+        cfg.PlaneUrl = "https://plane.example.com";
+        cfg.PlaneWorkspaceSlug = "acme";
+        ConfigManager::Save(cfg);
     }
     std::shared_ptr<RealShapeBackend> Builder;
     std::shared_ptr<ITrackerIssueMutations> MutationsShared() const override { return Builder; }
@@ -667,6 +673,68 @@ TEST_CASE("OfflineQueueServiceRuntime: scalar conflict suspends with kind:scalar
     CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 0u);
 }
 
+// A description without a rich base: a tracker that stores plain Markdown (Linear), or one that was blank (Jira,
+// Plane). Both sides go through the dialog's text pane and back into the tracker's own format, whole and with
+// formatting.
+TEST_CASE("OfflineQueueServiceRuntime: a description changed on the tracker is resolved as a long text" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    const std::string longMine = "**mine** " + std::string(12 * 1024, 'x');
+    const std::string theirs = "a **bold** text";
+    CachedTicket fresh;
+    fresh.id = "ENG-1";
+    fresh.fieldValues["description"] = "a bold text";
+    std::string base;
+    std::string key = "description";
+    std::string richKind;
+    std::function<nlohmann::json(const std::string&)> stored;
+    SUBCASE("plain Markdown") {
+        base = "old text";
+        richKind = "markdown";
+        fresh.fieldValues["description"] = theirs;
+        stored = [](const std::string& md) { return nlohmann::json(md); };
+    }
+    SUBCASE("a Jira document") {
+        richKind = "adf";
+        stored = [](const std::string& md) { return MarkdownConvert::MarkdownToAdf(md); };
+        fresh.fieldRichValues["description"] = stored(theirs).dump();
+    }
+    SUBCASE("Plane HTML") {
+        key = "description_html";
+        richKind = "html";
+        stored = [](const std::string& md) { return nlohmann::json(MarkdownConvert::MarkdownToHtml(md)); };
+        fresh.fieldRichValues["description"] = stored(theirs).get<std::string>();
+    }
+    deps.BackendImpl->SetFetchIssuesForKeysResult(true, {fresh});
+
+    OfflineQueueService svc(deps);
+    std::string err;
+    const std::string payload = nlohmann::json{{key, stored(longMine)}}.dump();
+    const auto id = svc.QueueFieldEditOffline("ENG-1", "description", payload, err, std::string(), base, true);
+    REQUIRE(id > 0);
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineFieldEdits();
+
+    REQUIRE(svc.GetPendingFieldEdits().size() == 1u);
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 0u);
+    const auto suspended = svc.GetPendingFieldEdits().front();
+    REQUIRE(suspended.HasMergeConflict);
+    const nlohmann::json context = nlohmann::json::parse(suspended.ConflictContextJson);
+    CHECK(context["kind"] == "text");
+    CHECK(context["richKind"] == richKind);
+    REQUIRE(svc.ResolveFieldEditConflict(id, std::string(), std::string(), "scalar_mine")); // Use Mine: kept as queued
+    CHECK(svc.GetPendingFieldEdits().front().FieldsPayloadJson == payload);
+    CHECK_FALSE(svc.GetPendingFieldEdits().front().HasMergeConflict);
+    for (const char* side : {"mine", "theirs"}) {
+        const std::string chosen = context[side].get<std::string>();
+        REQUIRE(svc.ResolveFieldEditConflict(id, chosen, richKind, "text"));
+        const auto resolved = svc.GetPendingFieldEdits().front();
+        const nlohmann::json expected = {{key, stored(side == std::string("mine") ? longMine : theirs)}};
+        CHECK(nlohmann::json::parse(resolved.FieldsPayloadJson) == expected);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // ADR-0016 — Scalar, server unchanged: base == theirs → replay normally (no conflict).
 // ---------------------------------------------------------------------------
@@ -721,6 +789,45 @@ TEST_CASE("OfflineQueueServiceRuntime: permanent re-fetch failure with base → 
     CHECK(row.ConflictContextJson.find("\"kind\":\"unverified\"") != std::string::npos);
     CHECK(svc.GetDeadPendingFieldEdits().empty());
     CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 0u);
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a board field the server read lacks is read again, then asks the user (#2935)" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    CachedTicket fresh;
+    fresh.id = "o/r#7";
+    fresh.fieldValues["summary"] = "seventh"; // the issue was read, its board was not
+    deps.BackendImpl->SetFetchIssuesForKeysResult(true, {fresh}, "");
+
+    OfflineQueueService svc(deps);
+    std::string err;
+    const std::string payload = nlohmann::json{{"pv2.priority", "Low"}}.dump();
+    REQUIRE(svc.QueueFieldEditOffline("o/r#7", "pv2.priority", payload, err, std::string(), "High", true) > 0);
+
+    // The board may be back at the next try, so the edit waits first.
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineFieldEdits();
+    REQUIRE(svc.GetPendingFieldEdits().size() == 1u);
+    CHECK_FALSE(svc.GetPendingFieldEdits().front().HasMergeConflict);
+    CHECK(svc.GetPendingFieldEdits().front().Attempts == 1);
+
+    for (int tick = 1; tick < OfflineQueueReplayPolicy::kMaxReplayAttempts; ++tick) {
+        svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+        svc.TickOfflineFieldEdits();
+    }
+    REQUIRE(svc.GetPendingFieldEdits().size() == 1u);
+    const auto row = svc.GetPendingFieldEdits().front();
+    CHECK(row.HasMergeConflict);
+    CHECK(row.ConflictContextJson.find("\"kind\":\"unverified\"") != std::string::npos);
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 0u);
+
+    // Force Mine ends it: the edit goes out once, though the board still cannot be read.
+    REQUIRE(svc.ResolveFieldEditConflict(row.Id, "Low", std::string(), "unverified"));
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineFieldEdits();
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 1u);
+    CHECK(svc.GetPendingFieldEdits().empty());
 }
 
 TEST_CASE("OfflineQueueServiceRuntime: replay classifies by the structured kind, not the error text" *
@@ -1775,15 +1882,25 @@ TEST_CASE("OfflineQueueServiceRuntime: a resolution never takes an id from anoth
     }
 }
 
-TEST_CASE("OfflineQueueServiceRuntime: taking a cleared Plane assignee queues null") {
+TEST_CASE("OfflineQueueServiceRuntime: a Plane assignee conflict shows and takes every person") {
     OfflineQueueTestEnvGuard guard;
     RealShapeDeps deps("Plane@plane.example.com/acme");
-    TrackerField assignee = MakeField("assignee", TrackerFieldFamily::UserSingle);
+    TrackerField assignee = MakeField("assignee", TrackerFieldFamily::UserMulti);
     assignee.IsUserType = true;
+    assignee.AllowedValueOptions = {MakeOption(kStateTodo, "Ann Lee"), MakeOption(kStateReview, "Bo Ito")};
     deps.Fields = {assignee};
     OfflineQueueService svc(deps);
-    RecordScalarConflict(deps, svc, "assignee", nlohmann::json{{"assignee", kStateTodo}}, "Ann Lee", "");
-    CHECK(PayloadAfterResolve(svc, "", true) == nlohmann::json{{"assignee", nullptr}});
+    const std::string both = std::string(kStateTodo) + ", " + kStateReview;
+    SUBCASE("both people taken from the tracker") {
+        RecordScalarConflict(deps, svc, "assignee", nlohmann::json{{"assignee", kStateTodo}}, "", "Ann Lee, Bo Ito");
+        CHECK(PayloadAfterResolve(svc, "Ann Lee, Bo Ito", true) == nlohmann::json{{"assignee", both}});
+    }
+    SUBCASE("a cleared field taken from the tracker") {
+        RecordScalarConflict(deps, svc, "assignee", nlohmann::json{{"assignee", both}}, "Ann Lee", "");
+        const nlohmann::json ctx = nlohmann::json::parse(svc.GetPendingFieldEdits().front().ConflictContextJson);
+        CHECK(ctx.value("mine", std::string()) == "Ann Lee, Bo Ito");
+        CHECK(PayloadAfterResolve(svc, "", true) == nlohmann::json{{"assignee", ""}});
+    }
 }
 
 TEST_CASE("OfflineQueueServiceRuntime: a create the tracker provably did not apply stays queued") {
@@ -2041,6 +2158,7 @@ class LockedCreateCache : public smatchet_tests::FakeSyncCache {
     bool BrokenOutcome = false; ///< delete, release and archive
     bool BrokenClaim = false;
     bool OtherRunClaimsFirst = false;
+    std::function<void()> OnClaim;
     void DiscardAllCreates() {
         for (const PendingCreate& row : LoadPendingCreates()) {
             FakeSyncCache::DeletePendingCreate(row.Id);
@@ -2060,6 +2178,9 @@ class LockedCreateCache : public smatchet_tests::FakeSyncCache {
     }
     bool ClaimPendingCreate(std::int64_t id) override {
         ThrowIf(BrokenClaim);
+        if (OnClaim) {
+            OnClaim();
+        }
         return !OtherRunClaimsFirst && FakeSyncCache::ClaimPendingCreate(id);
     }
 
@@ -2109,6 +2230,16 @@ TEST_CASE("OfflineQueueServiceRuntime: a sent create whose row cannot be deleted
     CHECK(rig.Cache->LoadPendingCreates().empty());
     CHECK(rig.Cache->LoadDeadPendingCreates().empty());
     CHECK(rig.Deps.LeftoverCalls.size() == 1u); // the files the issue did not get are queued once
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a create another Smatchet claimed first is left to it (#2892)" *
+          doctest::test_suite("[high-risk]")) {
+    LockedCreateRig rig;
+    rig.Cache->OtherRunClaimsFirst = true; // after this pass read the row
+    ReplayCreatesAgain(*rig.Svc);
+    CHECK(rig.Sends() == 0u);
+    CHECK(rig.Cache->LoadPendingCreates().size() == 1u);
+    CHECK(rig.Cache->LoadDeadPendingCreates().empty());
 }
 
 TEST_CASE("OfflineQueueServiceRuntime: a file the locked database refused is queued once it is writable (#2892)" *
@@ -2447,6 +2578,112 @@ TEST_CASE("OfflineQueueServiceRuntime: a create with files queued for another Ji
     REQUIRE(rows.size() == 1u);
     CHECK(rows[0].Attempts == 0);
     CHECK(deps.Staged.count(id) == 1u);
+}
+
+namespace {
+
+// What a replay tick does with everything queued, run now.
+void ReplayQueuedNow(OfflineQueueService& svc) {
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineCreates();
+    svc.TickOfflineFieldEdits();
+}
+
+} // namespace
+
+TEST_CASE("OfflineQueueServiceRuntime: a Linear create queued by team key waits when the API key changed" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Linear";
+    cfg.LinearTeamKey = "ENG";
+    cfg.LinearApiKey = "lin_api_first_workspace";
+    ConfigManager::Save(cfg);
+    FakeOfflineQueueDeps deps;
+    PrimeCreatePipelineHappy(deps);
+    deps.CacheBackendKeyImpl = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    OfflineQueueService svc(deps);
+    REQUIRE(svc.QueueCreateOffline(MakeBasicCreateDraft()) > 0);
+
+    cfg.LinearApiKey = "lin_api_second_workspace"; // may hold another team ENG: the queue key is the same
+    ConfigManager::Save(cfg);
+    REQUIRE(smatchet::cache_keys::TrackerCacheBackendKey(cfg) == deps.CacheBackendKeyImpl);
+    ReplayQueuedNow(svc);
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 0u);
+    std::vector<PendingCreate> rows = deps.CacheImpl->LoadPendingCreates();
+    REQUIRE(rows.size() == 1u);
+    CHECK(rows[0].Attempts == 0);
+    CHECK(rows[0].LastError.find("API key") != std::string::npos); // the queue says why it waits
+    CHECK(rows[0].Payload.find("lin_api_") == std::string::npos);
+
+    cfg.LinearApiKey = "lin_api_first_workspace";
+    ConfigManager::Save(cfg);
+    ReplayQueuedNow(svc);
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 1u);
+
+    // A live create that failed after the switch keeps the account it was submitted with.
+    IssueDraft failed = MakeBasicCreateDraft();
+    failed.QueuedAccount = smatchet::cache_keys::QueuedCreateAccountMark(cfg, deps.CacheBackendKeyImpl);
+    cfg.LinearApiKey = "lin_api_second_workspace";
+    ConfigManager::Save(cfg);
+    REQUIRE(svc.QueueCreateOffline(failed) > 0);
+    ReplayQueuedNow(svc);
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 1u);
+    CHECK(deps.CacheImpl->LoadPendingCreates().size() == 1u);
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: nothing queued for a Plane workspace is sent while the settings name another" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Plane";
+    cfg.PlaneUrl = "https://plane.example.com";
+    cfg.PlaneWorkspaceSlug = "one";
+    ConfigManager::Save(cfg);
+    FakeOfflineQueueDeps deps;
+    PrimeCreatePipelineHappy(deps);
+    deps.CacheBackendKeyImpl = "Plane@plane.example.com/two"; // the new client is in place, its settings not saved yet
+    OfflineQueueService svc(deps);
+    std::string err;
+    REQUIRE(svc.QueueCreateOffline(MakeBasicCreateDraft()) > 0);
+    REQUIRE(svc.QueueFieldEditOffline("SMT-1", "summary", R"({"name":"x"})", err, std::string()) > 0);
+    ReplayQueuedNow(svc);
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 0u);
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 0u);
+    REQUIRE(deps.CacheImpl->LoadPendingCreates().size() == 1u);
+    CHECK(deps.CacheImpl->LoadPendingCreates()[0].Attempts == 0);
+    REQUIRE(deps.CacheImpl->LoadPendingFieldEdits().size() == 1u);
+    CHECK(deps.CacheImpl->LoadPendingFieldEdits()[0].Attempts == 0);
+
+    cfg.PlaneWorkspaceSlug = "two";
+    ConfigManager::Save(cfg);
+    ReplayQueuedNow(svc);
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 1u);
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 1u);
+
+    // A switch while an edit's issue is re-read for the conflict check.
+    CachedTicket fresh;
+    fresh.id = "SMT-2";
+    fresh.fieldValues["priority"] = "Low";
+    deps.BackendImpl->SetFetchIssuesForKeysResult(true, {fresh});
+    REQUIRE(svc.QueueFieldEditOffline("SMT-2", "priority", R"({"priority":"high"})", err, std::string(), "Low", true) >
+            0);
+    deps.BackendImpl->OnRereadBySync = [&cfg] {
+        cfg.PlaneWorkspaceSlug = "one";
+        ConfigManager::Save(cfg);
+    };
+    ReplayQueuedNow(svc);
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 1u);
+    REQUIRE(deps.CacheImpl->LoadPendingFieldEdits().size() == 1u);
+    CHECK(deps.CacheImpl->LoadPendingFieldEdits()[0].Attempts == 0);
+
+    // The same when the re-read value differs: the other site's value never becomes a conflict to resolve.
+    fresh.fieldValues["priority"] = "Urgent";
+    deps.BackendImpl->SetFetchIssuesForKeysResult(true, {fresh});
+    cfg.PlaneWorkspaceSlug = "two";
+    ConfigManager::Save(cfg);
+    ReplayQueuedNow(svc);
+    CHECK_FALSE(deps.CacheImpl->LoadPendingFieldEdits()[0].HasMergeConflict);
 }
 
 TEST_CASE("OfflineQueueServiceRuntime: a replayed create never uploads the stored path of a file with a staged id") {
@@ -2811,9 +3048,6 @@ TEST_CASE("OfflineQueueServiceRuntime: a create queued by team key is not sent o
     cfg.LinearApiKey = "first-workspace";
     ConfigManager::Save(cfg);
     FakeOfflineQueueDeps deps;
-    std::unique_ptr<LockedCreateCache> ownedCache = std::make_unique<LockedCreateCache>();
-    LockedCreateCache* const locked = ownedCache.get();
-    deps.CacheImpl = std::move(ownedCache);
     PrimeCreatePipelineHappy(deps);
     deps.BackendImpl->EnqueueCreateIssueSuccess("ENG-1");
     deps.CacheBackendKeyImpl = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
@@ -2834,12 +3068,12 @@ TEST_CASE("OfflineQueueServiceRuntime: a create queued by team key is not sent o
     }
     SUBCASE("the mark taken when the create was submitted wins over the key in use now") {
         IssueDraft submitted = MakeBasicCreateDraft();
-        submitted.QueuedAccountMark = "0123456789ab";
+        submitted.QueuedAccount = "0123456789ab";
         REQUIRE(svc.QueueCreateOffline(submitted) > 0);
         IssueDraft stored;
         std::string err;
         REQUIRE(IssueDraftHelpers::FromJson(deps.CacheImpl->LoadPendingCreates().at(1).Payload, stored, err));
-        CHECK(stored.QueuedAccountMark == "0123456789ab");
+        CHECK(stored.QueuedAccount == "0123456789ab");
         deps.CacheImpl->DeletePendingCreate(deps.CacheImpl->LoadPendingCreates().at(1).Id);
     }
     SUBCASE("an update of an issue waits for its own account") {
@@ -2863,32 +3097,75 @@ TEST_CASE("OfflineQueueServiceRuntime: a create queued by team key is not sent o
         CHECK(deps.ShownCreatedIssues.empty());                      // it is not new to the pane, which may not show it
         REQUIRE(svc.QueueCreateOffline(MakeBasicCreateDraft()) > 0); // for the common check below
     }
-    SUBCASE("another account: it waits in the failed list, and restoring it is the user's go-ahead") {
-        cfg.LinearApiKey = "second-workspace";
-        ConfigManager::Save(cfg);
-        REQUIRE(smatchet::cache_keys::TrackerCacheBackendKey(cfg) == deps.CacheBackendKeyImpl);
-        // A second Smatchet with the old key took the row after this pass read it: this pass leaves it alone.
-        locked->OtherRunClaimsFirst = true;
+    SUBCASE("another account: it waits in the queue, also after a restore, until its own key is back") {
+        TrackerConfig other = cfg;
+        other.LinearApiKey = "second-workspace";
+        ConfigManager::Save(other);
+        REQUIRE(smatchet::cache_keys::TrackerCacheBackendKey(other) == deps.CacheBackendKeyImpl);
         ReplayCreatesAgain(svc);
-        CHECK(deps.CacheImpl->LoadPendingCreates().size() == 1u);
-        CHECK(deps.CacheImpl->LoadDeadPendingCreates().empty());
-        locked->OtherRunClaimsFirst = false;
-        // The failed list cannot be written: the row is still known not to have been sent.
-        locked->BrokenOutcome = true;
-        ReplayCreatesAgain(svc);
-        // Tried again soon: until it has moved, only this process knows that nothing was sent.
-        CHECK(svc.NextCreateReplayAtForTest() - std::chrono::steady_clock::now() < std::chrono::seconds(60));
-        locked->BrokenOutcome = false;
-        ReplayCreatesAgain(svc);
+        REQUIRE(deps.CacheImpl->LoadPendingCreates().size() == 1u);
+        const PendingCreate waiting = deps.CacheImpl->LoadPendingCreates()[0];
+        CHECK(waiting.LastError.find("API key") != std::string::npos);
+        CHECK(waiting.Attempts == 0);
+        CHECK(waiting.ClaimedAtEpochSec == 0); // never claimed: no later pass takes it for a send that was cut off
+        deps.CacheImpl->ArchivePendingCreate(waiting.Id, "max_attempts", "x");
+        REQUIRE(svc.RestoreDeadPendingCreates({waiting.Id}).Restored == 1);
         ReplayCreatesAgain(svc);
         CHECK(deps.BackendImpl->CreateIssueCallCount() == 0u);
-        CHECK(deps.CacheImpl->LoadPendingCreates().empty());
-        const std::vector<DeadPendingCreate> dead = deps.CacheImpl->LoadDeadPendingCreates();
-        REQUIRE(dead.size() == 1u);
-        CHECK(dead[0].TerminalReason == "account_changed");
-        REQUIRE(svc.RestoreDeadPendingCreates({dead[0].OriginalId}).Restored == 1);
+        CHECK(deps.CacheImpl->LoadPendingCreates().size() == 1u);
+        ConfigManager::Save(cfg);
     }
     ReplayCreatesAgain(svc);
     CHECK(deps.BackendImpl->CreateIssueCallCount() == 1u);
     CHECK(deps.CacheImpl->LoadPendingCreates().empty());
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a create whose account changes around its claim is not sent (#2882)" *
+          doctest::test_suite("[high-risk]")) {
+    LockedCreateRig rig;
+    rig.Cache->DiscardAllCreates();
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Linear";
+    cfg.LinearTeamKey = "ENG";
+    cfg.LinearTeamId.clear();
+    cfg.LinearApiKey = "first-workspace";
+    ConfigManager::Save(cfg);
+    TrackerConfig other = cfg;
+    other.LinearApiKey = "second-workspace";
+    rig.Deps.CacheBackendKeyImpl = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    rig.Deps.BackendImpl->EnqueueCreateIssueSuccess("ENG-1");
+    const std::int64_t id = rig.Svc->QueueCreateOffline(MakeBasicCreateDraft());
+    REQUIRE(id > 0);
+    SUBCASE("during the claim: the row waits, unclaimed, and goes out with its own key") {
+        rig.Cache->OnClaim = [&]() { ConfigManager::Save(other); };
+        SUBCASE("the claim is given back at once") {
+            ReplayCreatesAgain(*rig.Svc);
+            REQUIRE(rig.Cache->LoadPendingCreates().size() == 1u);
+            const PendingCreate row = rig.Cache->LoadPendingCreates()[0];
+            CHECK(row.ClaimedAtEpochSec == 0);
+            CHECK(row.Attempts == 0);
+            CHECK(row.LastError.find("API key") != std::string::npos);
+        }
+        SUBCASE("the database is locked then: a later pass still knows that nothing was sent") {
+            rig.Cache->BrokenOutcome = true;
+            ReplayCreatesAgain(*rig.Svc);
+            rig.Cache->BrokenOutcome = false;
+            ReplayCreatesAgain(*rig.Svc);
+        }
+        CHECK(rig.Sends() == 0u);
+        CHECK(rig.Cache->LoadDeadPendingCreates().empty());
+        rig.Cache->OnClaim = nullptr;
+        ConfigManager::Save(cfg);
+        ReplayCreatesAgain(*rig.Svc);
+        CHECK(rig.Sends() == 1u);
+        CHECK(rig.Cache->LoadPendingCreates().empty());
+    }
+    SUBCASE("after a send that was cut off: the row is settled, not held and not sent") {
+        REQUIRE(rig.Cache->ClaimPendingCreate(id));
+        ConfigManager::Save(other);
+        ReplayCreatesAgain(*rig.Svc);
+        CHECK(rig.Sends() == 0u);
+        CHECK(rig.Cache->LoadPendingCreates().empty());
+        CHECK(rig.Cache->LoadDeadPendingCreates().size() == 1u);
+    }
 }
