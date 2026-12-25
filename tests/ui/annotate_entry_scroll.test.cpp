@@ -66,6 +66,7 @@ void RegisterOpensAtTargetLineOnce(ImGuiTestEngine* engine) {
         // A line the file does not have: the view stays at the top.
         SmatchetUiTestAnnotateEntryTabBegin(kLines, kLines + 1);
         ctx->Yield(6);
+        IM_CHECK_NO_RET(SmatchetUiTestAnnotateEntryTabScrolled()); // and nothing looks for the line again
         IM_CHECK_NO_RET(g_linesWindow != nullptr && g_linesWindow->Scroll.y == 0.0f);
         SmatchetUiTestAnnotateEntryTabEnd();
         g_linesWindow = nullptr;

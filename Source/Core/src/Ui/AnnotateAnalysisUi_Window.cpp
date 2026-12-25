@@ -782,27 +782,43 @@ void DrawEntryAnnotateTable(AnnotateDrawCtx& ctx, size_t ti, const AnnotateRow& 
     const float annRowHitH = ImGui::GetTextLineHeightWithSpacing();
     const ImU32 hlU32 = ImGui::ColorConvertFloat4ToU32(ThCol(theme.FindHighlight));
     EntryLineCtx lc{ctx.App, theme, row, targetLine, annRowHitH};
-    for (size_t lineIdx = 0; lineIdx < lines.size(); ++lineIdx) {
-        const P4AnnotatedLine& ln = lines[lineIdx];
-        ImGui::PushID(static_cast<int>(lineIdx));
-        ImGui::TableNextRow();
-        const bool hl = (ln.SourceLine == targetLine);
-        if (hl) {
-            ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg1, hlU32);
+    // Only the visible lines are drawn: a file can have thousands, and each one has its code tokenized. The target line
+    // is included until the view has scrolled to it once.
+    ImGuiListClipper clipper;
+    clipper.Begin(static_cast<int>(lines.size()));
+    if (ti < State().detailScrolled.size() && !State().detailScrolled[ti]) {
+        const auto target = std::find_if(lines.begin(), lines.end(), [targetLine](const P4AnnotatedLine& ln) {
+            return ln.SourceLine == targetLine;
+        });
+        if (target != lines.end()) {
+            clipper.IncludeItemByIndex(static_cast<int>(target - lines.begin()));
+        } else {
+            State().detailScrolled[ti] = true; // the file has no such line, so there is nothing to look for again
         }
+    }
+    while (clipper.Step()) {
+        for (int lineIdx = clipper.DisplayStart; lineIdx < clipper.DisplayEnd; ++lineIdx) {
+            const P4AnnotatedLine& ln = lines[static_cast<size_t>(lineIdx)];
+            ImGui::PushID(lineIdx);
+            ImGui::TableNextRow();
+            const bool hl = (ln.SourceLine == targetLine);
+            if (hl) {
+                ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg1, hlU32);
+            }
 
-        DrawEntryLineMarkAndLineCells(lc, ln, hl);
-        DrawEntryLineClCell(lc, ln);
-        DrawEntryLineUserCell(lc, ln, hl);
-        DrawEntryLineDateAndCodeCells(lc, ln);
-        DrawEntryLineCopyMenu(lc, ln);
+            DrawEntryLineMarkAndLineCells(lc, ln, hl);
+            DrawEntryLineClCell(lc, ln);
+            DrawEntryLineUserCell(lc, ln, hl);
+            DrawEntryLineDateAndCodeCells(lc, ln);
+            DrawEntryLineCopyMenu(lc, ln);
 
-        if (hl && ti < State().detailScrolled.size() && !State().detailScrolled[ti]) {
-            ImGui::SetScrollHereY(0.5f);
-            State().detailScrolled[ti] = true;
+            if (hl && ti < State().detailScrolled.size() && !State().detailScrolled[ti]) {
+                ImGui::SetScrollHereY(0.5f);
+                State().detailScrolled[ti] = true;
+            }
+
+            ImGui::PopID();
         }
-
-        ImGui::PopID();
     }
     ImGui::EndTable();
 }
