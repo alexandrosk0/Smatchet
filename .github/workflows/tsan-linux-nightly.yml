@@ -39,6 +39,7 @@ on:
       - 'Source/Core/src/GridLiveContext.cpp'
       - '.github/workflows/tsan-linux-nightly.yml'
       - '.github/actions/apt-install/**'
+      - '.github/actions/develop-cache/**'
 
 permissions:
   contents: read
@@ -71,7 +72,7 @@ jobs:
         run: clang++ --version
 
       - name: Cache FetchContent sources
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/develop-cache
         with:
           path: |
             .fetchcontent-src
@@ -91,7 +92,7 @@ jobs:
           # halt_on_error=1 → first race aborts non-zero (fail the gate);
           # second_deadlock_stack surfaces both stacks of a lock-order inversion.
           TSAN_OPTIONS: "halt_on_error=1 second_deadlock_stack=1"
-        run: ctest --output-on-failure
+        run: ctest --output-on-failure --no-tests=error
 
       - name: Mutation-smoke gate (assertion strength, Slice F)
         # BLOCKING: reuses the configured+built ninja-tsan-linux tree to run the
@@ -140,7 +141,7 @@ jobs:
           packages: clang lld libclang-rt-18-dev xorg-dev libgl1-mesa-dev
 
       - name: Cache FetchContent sources
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/develop-cache
         with:
           path: .fetchcontent-src
           key: ${{ runner.os }}-fetchcontent-tsan-app-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}

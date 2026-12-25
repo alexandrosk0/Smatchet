@@ -2,7 +2,7 @@
 
 **Status:** accepted (2026-12-11)
 
-A file a user drops, pastes or picks onto an issue draft or a comment is copied into the app's own staging store (`<user data>/staged_attachments/<staged id>/`) the moment it is attached. Drafts and offline-queue rows refer to the copy by its staged id, never to the user's original path. Plan: `docs/plans/active/input-ux-w3-attachments-drop-paste.md` (contracts 13 and 14).
+A file a user drops, pastes or picks onto an issue draft or a comment is copied into the app's own staging store (`<user data>/staged_attachments/<staged id>/`) the moment it is attached. Drafts and offline-queue rows refer to the copy by its staged id, never to the user's original path. Plan: `docs/plans/input-ux-w3-attachments-drop-paste.md` (contracts 13 and 14).
 
 Evidence:
 - Audit findings #54 and #137: an attachment staged on a draft, or queued while the tracker was unreachable, was a bare path. A file moved, renamed or deleted before the upload ran (a screenshot in a temp folder, a download that was cleaned up) failed the upload with no way to recover it.

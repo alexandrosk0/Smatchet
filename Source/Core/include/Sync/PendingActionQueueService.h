@@ -116,17 +116,20 @@ class PendingActionQueueService {
         int Successes = 0;
         int Failures = 0;
         bool TransportDown = false; ///< a send failed on the network: the pass stops there
-        bool OffSite = false;       ///< an upload was held because another Jira site is active
+        bool OffSite = false;       ///< an upload was held because another site or account is active
     };
 
-    SubmitOutcome Enqueue(PendingActionKind kind, const std::string& backendKey, const std::string& issueKey,
-                          const std::string& payloadJson, const char* state);
+    /// `cfg` is the config the action was submitted with: it names the account the row belongs to.
+    SubmitOutcome Enqueue(const TrackerConfig& cfg, PendingActionKind kind, const std::string& backendKey,
+                          const std::string& issueKey, const std::string& payloadJson, const char* state);
     /// One replay pass over this context's rows (worker). Returns the delay before the next pass.
     std::chrono::seconds RunReplayPass(ISyncCache& cache, const SendInterfaces& send, const std::string& backendKey);
-    void ReplayOne(ISyncCache& cache, const SendInterfaces& send, const TrackerConfig& cfg,
-                   const PendingActionRecord& row, ReplayTally& tally);
+    void ReplayOne(ISyncCache& cache, const SendInterfaces& send, const PendingActionRecord& row, ReplayTally& tally);
     /// True when a queued comment must wait because a file it refers to is still being uploaded.
     static bool WaitsForAttachments(ISyncCache& cache, const PendingActionRecord& row);
+    /// True when the settings name another site or account than the row was queued for: it stays queued, no attempt
+    /// spent, and its error says why.
+    static bool HoldForOtherAccount(ISyncCache& cache, const TrackerConfig& cfg, const PendingActionRecord& row);
     /// Persist this pass's `sending` claim on the row. False when another pass or process holds or changed it, or the
     /// write failed: the row is then not this pass's to check, write or send.
     bool ClaimRow(ISyncCache& cache, const PendingActionRecord& row, ReplayTally& tally);

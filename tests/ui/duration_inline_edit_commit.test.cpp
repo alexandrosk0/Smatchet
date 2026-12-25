@@ -35,6 +35,7 @@
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
+#include "GridListEdit.h"              // FinishClosed: the grid step that sends a closed dropdown's ticks
 #include "TicketFieldEditor.h"         // RenderFieldCell: the touch cases draw whole cells
 #include "TicketFieldEditor_detail.h"  // SmatchetTest_RenderTextInlineEdit forwarder
 #include "TicketFieldEditor_Worklog.h" // the worklog dialog + its test snapshot
@@ -55,6 +56,7 @@
 #include "Tracker/TrackerGridFieldDisplay.h"       // TrackerGridFieldAsyncState
 #include "Tracker/TrackerFieldValueParseExplain.h" // the dialog and the field explain a bad time with it
 #include "TrackerFieldSchema.h"                    // TrackerField
+#include "FakeTrackerClient.h"                     // a tracker per pane
 #include "Ui/SmatchetToast.h"                      // the toast a save result goes to when no dialog shows it
 
 #include "imgui.h"
@@ -72,6 +74,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 extern "C" void SmatchetUiTestMarkKeybindingsDirty(); // Ui/SmatchetUI_Keybindings.cpp, UI-test builds only
@@ -351,6 +354,10 @@ class RecordingWorklogMutations final : public IAppTicketMutations {
         if (it != m_PaneSites.end()) {
             target.BackendKey = it->second;
         }
+        const auto backend = m_PaneBackends.find(paneId);
+        if (backend != m_PaneBackends.end()) {
+            target.Backend = backend->second;
+        }
         return target;
     }
     PendingActionSubmitResult SubmitFieldEditOrQueue(const PendingActionTarget&, const std::string&,
@@ -402,6 +409,11 @@ class RecordingWorklogMutations final : public IAppTicketMutations {
     /// SetFocusedPane. Reset leaves them alone.
     void SetPaneSite(const std::string& paneId, const std::string& backendKey) { m_PaneSites[paneId] = backendKey; }
     void ClearPaneSites() { m_PaneSites.clear(); }
+    /// The tracker client of a named pane. UI-thread only, like SetPaneSite.
+    void SetPaneBackend(const std::string& paneId, std::shared_ptr<ITrackerBackend> backend) {
+        m_PaneBackends[paneId] = std::move(backend);
+    }
+    void ClearPaneBackends() { m_PaneBackends.clear(); }
     /// The last connectivity probe, as the controller reports it. Reset puts it back to reachable.
     void SetConnectivity(TrackerConnectivityState state) { m_Connectivity.store(state); }
     /// While held, a submit stays "in flight" (the worker waits) so a test can act during the save.
@@ -426,6 +438,7 @@ class RecordingWorklogMutations final : public IAppTicketMutations {
     std::string m_FocusedPaneId;
     std::string m_BackendKey;
     std::map<std::string, std::string> m_PaneSites;
+    std::map<std::string, std::shared_ptr<ITrackerBackend>> m_PaneBackends;
 };
 
 // TU-lifetime: the dialog's worker keeps a pointer to the facet until its submit returns.
@@ -1298,6 +1311,8 @@ void DrawTouchHost(ImGuiTestContext*) {
         g_touch->outside = ImVec2(pos.x + size.x - 20.0f, pos.y + 8.0f); // the title bar: no popup reaches up to it
     }
     ImGui::End();
+    // As the grid does after its panes drew: a tick-box dropdown that closed sends its ticks as one edit.
+    smatchet::gridlist::FinishClosed(g_touch->state, ImGui::GetFrameCount(), g_touch->pendingEdits);
 }
 
 bool TouchCellOpen(std::size_t i) {
@@ -1503,8 +1518,83 @@ void RegisterTouchCellEditors(ImGuiTestEngine* engine) {
 
 } // namespace
 
+// A tracker that knows the name behind every id, as Plane does for its users, states and cycles.
+class NamingTracker final : public smatchet_tests::FakeTrackerClient {
+  public:
+    explicit NamingTracker(std::string site) : m_Site(std::move(site)) {}
+    std::string ResolveDisplayValue(const std::string&, const TrackerField*, const std::string& value) const override {
+        return m_Site + ":" + value;
+    }
+
+  private:
+    std::string m_Site;
+};
+
+// U. Two panes on two trackers drawn in one frame: each names a value with its own tracker, and a pane with no tracker
+//    yet shows the value as stored.
+void RegisterDisplayValueFollowsTheDrawingPane(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DurationInlineEdit", "DisplayValueFollowsTheDrawingPane");
+    t->TestFunc = [](ImGuiTestContext*) {
+        RecordingWorklogMutations app;
+        app.SetPaneBackend("pane-a", std::make_shared<NamingTracker>("a"));
+        app.SetPaneBackend("pane-b", std::make_shared<NamingTracker>("b"));
+        GridPane panes[3];
+        panes[0].id = "pane-a";
+        panes[1].id = "pane-b";
+        panes[2].id = "pane-new";
+        GridPane* const previous = g_ui.activePaneForDraw;
+        std::string shown[4];
+        for (int i = 0; i < 3; ++i) {
+            g_ui.activePaneForDraw = &panes[i];
+            shown[i] = ResolveDrawingPaneDisplayValue(app, "assignee", nullptr, "id-1");
+        }
+        // The tracker of pane-b is switched away within the frame: nothing keeps the old client alive.
+        g_ui.activePaneForDraw = &panes[1];
+        (void)ResolveDrawingPaneDisplayValue(app, "assignee", nullptr, "id-1");
+        app.ClearPaneBackends();
+        shown[3] = ResolveDrawingPaneDisplayValue(app, "assignee", nullptr, "id-1");
+        g_ui.activePaneForDraw = previous;
+        IM_CHECK_STR_EQ(shown[0].c_str(), "a:id-1");
+        IM_CHECK_STR_EQ(shown[1].c_str(), "b:id-1");
+        IM_CHECK_STR_EQ(shown[2].c_str(), "id-1");
+        IM_CHECK_STR_EQ(shown[3].c_str(), "id-1");
+    };
+}
+
+// V. A second pane on a site takes the first pane's catalog, so its own client never fetched the lists behind an id and
+//    hands the id back. The cell names it from the catalog; an id the catalog does not list stays as stored.
+void RegisterDisplayValueFallsBackToTheCatalog(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DurationInlineEdit", "DisplayValueFallsBackToTheCatalog");
+    t->TestFunc = [](ImGuiTestContext*) {
+        RecordingWorklogMutations app;
+        app.SetPaneBackend("pane-a", std::make_shared<smatchet_tests::FakeTrackerClient>());
+        app.SetPaneBackend("pane-b", std::make_shared<NamingTracker>("b"));
+        TrackerFieldOption option;
+        option.Id = "uuid-1";
+        option.Value = "Named";
+        TrackerField field;
+        field.Id = "status";
+        field.AllowedValueOptions.push_back(option);
+        GridPane panes[2];
+        panes[0].id = "pane-a";
+        panes[1].id = "pane-b";
+        GridPane* const previous = g_ui.activePaneForDraw;
+        g_ui.activePaneForDraw = &panes[0];
+        const std::string listed = ResolveDrawingPaneDisplayValue(app, "status", &field, "uuid-1");
+        const std::string unlisted = ResolveDrawingPaneDisplayValue(app, "status", &field, "uuid-2");
+        g_ui.activePaneForDraw = &panes[1];
+        const std::string named = ResolveDrawingPaneDisplayValue(app, "status", &field, "uuid-1");
+        g_ui.activePaneForDraw = previous;
+        IM_CHECK_STR_EQ(listed.c_str(), "Named");
+        IM_CHECK_STR_EQ(unlisted.c_str(), "uuid-2");
+        IM_CHECK_STR_EQ(named.c_str(), "b:uuid-1"); // the tracker's own name wins
+    };
+}
+
 extern "C" void SmatchetRegisterDurationInlineEditCommitTests(ImGuiTestEngine* engine) {
     RegisterTouchCellEditors(engine);
+    RegisterDisplayValueFollowsTheDrawingPane(engine);
+    RegisterDisplayValueFallsBackToTheCatalog(engine);
     RegisterTextCellCtrlTab(engine);
     RegisterExitEmptyUnchangedNoCommit(engine);                // A: empty unchanged exit → no PUT, ends
     RegisterChangeThenCommit(engine);                          // B: type → Enter → exactly one commit

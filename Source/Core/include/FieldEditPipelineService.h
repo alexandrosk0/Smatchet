@@ -57,7 +57,18 @@ struct FieldEditCommitRequest {
     /// last probe when latched) decides queue-first vs network-first. An unbound request (empty PaneId: tests
     /// and tools) binds to the focused pane once, when CommitOrQueue starts.
     PendingActionTarget Target;
+    /// Set for a write that takes an earlier one back (undo, redo, revert). While the cell still has a queued edit
+    /// this one is queued behind it: sent directly, the replay of the older edit would overwrite it.
+    bool QueueBehindPending = false;
 };
+
+/// Makes `req` take an earlier write back: it compares with `written`, what that write left, and keeps the order.
+inline void UseWriteAsConflictBase(FieldEditCommitRequest& req, const std::string& written) {
+    req.OriginalValue = written;
+    req.OriginalRichValue.clear(); // the snapshot's, from before that write: replay would prefer it to `written`
+    req.HasOriginalValue = true;
+    req.QueueBehindPending = true;
+}
 
 enum class FieldEditCommitKind : unsigned char { Failed, SavedOnline, QueuedOffline };
 
