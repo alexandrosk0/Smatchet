@@ -1,6 +1,7 @@
 #include "TrackerHttpClient.h"
 
 #include "Logger.h"
+#include "StringUtil.h"
 #include "TrackerHttpPure.h"
 
 #include <algorithm>
@@ -20,10 +21,18 @@ long RetryAfterSecondsFrom(const cpr::Response& response) {
 }
 
 // A 403 carrying `Retry-After` is a throttle wearing an auth status code — GitHub's secondary rate
-// limits and abuse detection respond exactly this way. It is rate-limited (retryable, and refused
-// without acting), not a hard auth failure. A plain 403 without the header stays an auth failure.
+// limits and abuse detection respond exactly this way — and so is one that says the hourly allowance is
+// used up (`x-ratelimit-remaining: 0`). It is rate-limited (retryable, and refused without acting), not a
+// hard auth failure. Any other 403 stays an auth failure.
 bool IsThrottled403(const cpr::Response& response) {
-    return response.status_code == 403 && RetryAfterSecondsFrom(response) >= 0;
+    if (response.status_code != 403) {
+        return false;
+    }
+    if (RetryAfterSecondsFrom(response) >= 0) {
+        return true;
+    }
+    const cpr::Header::const_iterator remaining = response.header.find("x-ratelimit-remaining");
+    return remaining != response.header.end() && TrimCopyAsciiWhitespace(remaining->second) == "0";
 }
 
 // True when the tracker answered with a success or redirect status, but the transfer then failed (the connection

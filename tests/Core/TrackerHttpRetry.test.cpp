@@ -74,6 +74,17 @@ TEST_CASE("ClassifyTrackerResponse — 403 + Retry-After is a throttle, not an a
         const TrackerHttpResult r = ResultFromStatusWithRetryAfter(403, "Wed, 21 Oct 2026 07:28:00 GMT");
         CHECK(r.Error.Kind == TrackerErrorKind::Auth);
     }
+    SUBCASE("403 with the hourly allowance used up → RateLimited; with some left it stays Auth (#2937)") {
+        cpr::Response resp;
+        resp.status_code = 403;
+        resp.header["X-RateLimit-Remaining"] = "0";
+        CHECK(ClassifyTrackerResponse(resp).Error.Kind == TrackerErrorKind::RateLimited);
+        CHECK(ClassifyRejectedTrackerResponse(resp, "API rate limit exceeded").Kind == TrackerErrorKind::RateLimited);
+        resp.header["X-RateLimit-Remaining"] = "4999";
+        CHECK(ClassifyTrackerResponse(resp).Error.Kind == TrackerErrorKind::Auth);
+        resp.header["X-RateLimit-Remaining"] = "";
+        CHECK(ClassifyTrackerResponse(resp).Error.Kind == TrackerErrorKind::Auth);
+    }
     SUBCASE("plain 403 without the header stays Auth (real scope/credential failures)") {
         CHECK(ResultFromStatus(403).Error.Kind == TrackerErrorKind::Auth);
     }
