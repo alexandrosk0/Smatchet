@@ -38,6 +38,7 @@
 #include "FakeTrackerClient.h"
 #include "FieldEditPipelineService.h" // UnsentFieldEdits (cleared after the shutdown hand-off case)
 #include "GridPane.h"
+#include "LabelListCacheService.h"
 #include "SmatchetGridUiSupport.h" // ComputeGridSortSignature
 #include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h"
@@ -886,7 +887,7 @@ static void RegisterConfirmStep(ImGuiTestEngine* engine) {
         const std::size_t liveToasts = SmatchetToastManager::Instance().LiveCount();
         IM_CHECK_NO_RET(liveToasts >= 1);
         if (liveToasts >= 1) {
-            const std::string body = "//##toast_hit_" + std::to_string(liveToasts - 1) + "/body";
+            const std::string body = "//" + SmatchetToastManager::Instance().HitWindowName(liveToasts - 1) + "/body";
             IM_CHECK_NO_RET(ctx->ItemInfo(body.c_str(), ImGuiTestOpFlags_NoError).ID != 0);
             ctx->ItemClick(body.c_str());
             ctx->Yield(3);
@@ -2407,7 +2408,7 @@ static void RegisterRevertFailedJob(ImGuiTestEngine* engine) {
         const std::uint64_t revertJob = g_ui.nextBulkJobId;
         const std::size_t liveNow = SmatchetToastManager::Instance().LiveCount();
         BULK_REQUIRE(liveNow >= 1);
-        ctx->ItemClick(("//##toast_hit_" + std::to_string(liveNow - 1) + "/undo").c_str());
+        ctx->ItemClick(("//" + SmatchetToastManager::Instance().HitWindowName(liveNow - 1) + "/**/undo").c_str());
         ctx->Yield(3);
         BULK_REQUIRE(FindJob(revertJob) != nullptr);
         BULK_REQUIRE(WaitJobDone(ctx, revertJob));
@@ -2425,7 +2426,7 @@ static void RegisterRevertFailedJob(ImGuiTestEngine* engine) {
         BULK_REQUIRE(live >= 1);
         const std::function<void()> selectFailed = SmatchetToastManager::Instance().History().back().RowAction;
         g_ui.showNotificationCenterWindow = false;
-        ctx->ItemClick(("//##toast_hit_" + std::to_string(live - 1) + "/body").c_str());
+        ctx->ItemClick(("//" + SmatchetToastManager::Instance().HitWindowName(live - 1) + "/body").c_str());
         ctx->Yield(3);
         IM_CHECK_NO_RET(g_ui.showNotificationCenterWindow);
         BULK_REQUIRE(static_cast<bool>(selectFailed));
@@ -2731,6 +2732,109 @@ static void RegisterRevertSingleDate(ImGuiTestEngine* engine) {
     };
 }
 
+// BulkFieldEdit/Labels_PickerOffersTheTrackersLabels: a label that no loaded ticket has is offered from the tracker's
+// list for the project the rows are in, and picked with the tracker's spelling.
+static void RegisterLabelsFromTracker(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Labels_PickerOffersTheTrackersLabels");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        ctx->SetRef(kGridWindow);
+        env.Fake->SetLabelList({"Only-On-Tracker"}, /*perProject=*/true);
+        const std::set<int> rows = EditableRows(3);
+        SelectRows(rows);
+        BULK_REQUIRE(OpenBulkPopup(ctx, "Labels", 3, *rows.begin(), kLabelsKey));
+        IM_CHECK_NO_RET(g_ui.bulkEditPopupRequest.LabelProjectKeys == std::vector<std::string>{"SMAT"});
+        IM_CHECK_NO_RET(StepUntil(ctx, 600, [] {
+            const std::vector<std::string>& offered = g_ui.bulkEditPopupRequest.LabelSuggestions;
+            return std::find(offered.begin(), offered.end(), "Only-On-Tracker") != offered.end();
+        }));
+        IM_CHECK_NO_RET(env.Fake->FetchLabelsKeys() == std::vector<std::string>{"SMAT"});
+        PickByTyping(ctx, "only-on");
+        IM_CHECK_NO_RET(g_ui.bulkEditPopupRequest.Picked == std::vector<std::string>{"Only-On-Tracker"});
+        ctx->ItemClick(PickCancelRef().c_str());
+        ctx->Yield(2);
+        SelectRows({});
+    };
+}
+
+// BulkFieldEdit/Labels_PickerShowsAFailedFetch: when the tracker's labels could not be fetched, a line above the list
+// says so. Text has no item to look up, so its line is measured: the Apply button sits lower while it is there.
+static void RegisterLabelsPickerFetchFailure(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Labels_PickerShowsAFailedFetch");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        ctx->SetRef(kGridWindow);
+        env.Fake->SetLabelList({}, /*perProject=*/false); // the site's list: no other case has asked for it
+        env.Fake->SetLabelListError("no route to the labels");
+        const std::set<int> rows = EditableRows(3);
+        SelectRows(rows);
+        BULK_REQUIRE(OpenBulkPopup(ctx, "Labels", 3, *rows.begin(), kLabelsKey));
+        IM_CHECK_NO_RET(StepUntil(ctx, 600, [&env] {
+            return env.App->TrackerLabelsForProject("SMAT").lastError == "no route to the labels";
+        }));
+        const auto applyTop = [ctx] {
+            ctx->Yield(4); // the popup resizes over two frames
+            const ImGuiTestItemInfo apply = ctx->ItemInfo(PickApplyRef().c_str());
+            return apply.Window != nullptr ? apply.RectFull.Min.y - apply.Window->Pos.y : 0.0f;
+        };
+        const float withLine = applyTop();
+        env.Fake->ClearLabelList(); // nothing to wait for any more: no line
+        const float without = applyTop();
+        IM_CHECK_NO_RET(without > 0.0f);
+        IM_CHECK_NO_RET(withLine >= without + ImGui::GetTextLineHeight());
+        ctx->ItemClick(PickCancelRef().c_str());
+        ctx->Yield(2);
+        SelectRows({});
+    };
+}
+
+// BulkFieldEdit/LabelsCell_OffersTheTrackersLabels: the same list in one row's own labels cell.
+static void RegisterLabelsCellFromTracker(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "LabelsCell_OffersTheTrackersLabels");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        ctx->SetRef(kGridWindow);
+        env.Fake->SetLabelList({"Only-On-Tracker"}, /*perProject=*/true);
+        SelectRows({});
+        const int row = *EditableRows(1).begin();
+        std::set<std::string> want = LabelsOf(*env.App, IdAtRow(row));
+        want.insert("Only-On-Tracker");
+        const std::size_t callsBefore = env.Fake->UpdateIssueFieldsCallCount();
+
+        SmatchetToastManager::Instance().DismissAllLive();
+        ctx->PopupCloseAll();
+        ctx->Yield(2);
+        ImVec2 pos;
+        BULK_REQUIRE(CellCenter(ctx, kLabelsKey, row, &pos));
+        ctx->MouseMoveToPos(pos);
+        ctx->MouseClick(0);
+        BULK_REQUIRE(StepUntil(ctx, 30, [] { return GImGui->OpenPopupStack.Size > 0; }));
+        IM_CHECK_NO_RET(StepUntil(ctx, 600, [&env] {
+            const LabelListLookup known = env.App->TrackerLabelsForProject("SMAT");
+            return known.labels && !known.labels->empty();
+        }));
+        ctx->Yield(2);
+        PickByTyping(ctx, "only-on");
+        IM_CHECK_NO_RET(StepUntil(ctx, 600, [&] { return env.Fake->UpdateIssueFieldsCallCount() == callsBefore + 1; }));
+        if (env.Fake->UpdateIssueFieldsCallCount() > callsBefore) {
+            IM_CHECK_NO_RET(SentValues(env.Fake->UpdateIssueFieldsCalls()[callsBefore].Fields) == want);
+        }
+        ctx->PopupCloseAll();
+    };
+}
+
 extern "C" void SmatchetRegisterBulkFieldEditTests(ImGuiTestEngine* engine) {
     RegisterRevertBehindQueued(engine);
     RegisterRevertSparesUnsentEdit(engine);
@@ -2770,6 +2874,9 @@ extern "C" void SmatchetRegisterBulkFieldEditTests(ImGuiTestEngine* engine) {
     // Last: they leave live answers cached, which the per-group case above counts fetches against.
     RegisterStatusPickerAsksRowsTracker(engine);
     RegisterStatusComboAsksRowsTracker(engine);
+    RegisterLabelsFromTracker(engine);
+    RegisterLabelsCellFromTracker(engine);
+    RegisterLabelsPickerFetchFailure(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

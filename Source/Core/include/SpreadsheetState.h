@@ -379,19 +379,18 @@ struct SpreadsheetState {
     bool PendingGridInputTextDeselect = false;
     /** Enter opened the editor: select the whole value on its first active frame, so typing replaces it. */
     bool PendingGridInputTextSelectAll = false;
-    /** What the plain text cell editor holds. Grows with the text, so no value is too long to edit. */
+    /** The text being edited in a text cell, whole: the editor grows it as the user types. */
     std::string EditText;
-    /** The same for the duration and date editors, whose widgets write into a fixed buffer. */
+    /** The same start value in a fixed buffer, cut to fit: the duration and date editors type into this one. */
     char EditBuffer[512] = "";
-    /** The dirty-check baseline for the inline editor: the whole
-     *  value as it was at edit-start, captured once so the "did the user change it?" verdict is
-     *  stable: a background grid refresh / sync can mutate the field's live value mid-edit, and
-     *  comparing the edit against that live value would read an untouched edit as dirty → spurious
-     *  PUT. Captured in LoadEditValue, cleared in ClearEditing. */
+    /** The whole value at edit-start — the dirty-check baseline for the inline editor. Captured once so the "did the
+     *  user change it?" verdict is stable: a background grid refresh / sync can mutate the field's live value mid-edit,
+     *  and comparing the text against that live value would read an untouched edit as dirty → spurious PUT. Captured in
+     *  SeedEditText, cleared in ClearEditing. */
     std::string EditInitialValue;
     /** A cell whose last save the tracker rejected hands its rejected value and message to the editor that opens on it
      *  (input UX Wave 3, S3). The cell draw points these at the feedback entry for the span of its RenderFieldCell call
-     *  only (null otherwise); the text editor takes the value as its text on its first frame and keeps the message
+     *  only (null otherwise); the text editor copies the value into EditText on its first frame and keeps the message
      *  to draw under the field while it is open. */
     const std::string* CellRejectedValue = nullptr;
     const std::string* CellRejectedMessage = nullptr;
@@ -487,7 +486,7 @@ struct SpreadsheetState {
         EditingColumn = col;
         EditJustStarted = true;
         PendingGridInputTextDeselect = true;
-        LoadEditValue(val);
+        SeedEditText(val);
     }
 
     void StartEditingField(const std::string& id, const std::string& fieldId, const std::string& val) {
@@ -498,15 +497,16 @@ struct SpreadsheetState {
         PendingGridInputTextDeselect = true;
         PendingGridInputTextSelectAll = false; // Enter asks for it after this call
         EditRejectedSeed.clear();              // another cell's; the caller sets this cell's after this call
-        LoadEditValue(val);
+        SeedEditText(val);
     }
 
-    /// Type-to-edit: the editor holds `seed` (the typed text replaces the value) while the dirty baseline stays the
+    /// Type-to-edit: the text is `seed` (what was typed replaces the value) while the dirty baseline stays the
     /// original value, so an edit that ends equal to it never PUTs.
     void StartEditingFieldWithText(const std::string& id, const std::string& fieldId, const std::string& originalValue,
                                    const std::string& seed) {
         StartEditingField(id, fieldId, originalValue);
-        SetEditText(seed);
+        CopyToEditBuffer(seed);
+        EditText = seed;
     }
 
     void ClearBulkCommand() {
@@ -565,15 +565,14 @@ struct SpreadsheetState {
     GridListEdit ListEdit;
 
   private:
-    // Both holders, as the caller does not know which widget the cell will draw.
-    void SetEditText(const std::string& text) {
-        EditText = text;
-        std::snprintf(EditBuffer, sizeof(EditBuffer), "%s", text.c_str());
-    }
-
-    void LoadEditValue(const std::string& val) {
-        SetEditText(val);
+    void SeedEditText(const std::string& val) {
+        CopyToEditBuffer(val);
+        EditText = val;
         EditInitialValue = val;
+    }
+    void CopyToEditBuffer(const std::string& val) {
+        std::snprintf(EditBuffer, sizeof(EditBuffer), "%s", val.c_str());
+        EditBuffer[sizeof(EditBuffer) - 1] = '\0';
     }
 };
 

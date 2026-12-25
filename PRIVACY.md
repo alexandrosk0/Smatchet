@@ -56,14 +56,17 @@ By default, a report is sent to a relay service operated by the project
 the public [Smatchet GitHub repository](https://github.com/alexandrosk0/Smatchet/issues).
 The relay holds the GitHub credential, so no token is needed on your machine.
 
-Reporting has two modes, selected by the bug-report relay URL in Preferences:
+Reporting has two modes, selected by `bugreport_relay_url` in
+`%LocalAppData%\Smatchet\smatchet_config.json` (the Preferences window has no
+page for these settings; close Smatchet before you edit the file):
 
 - **Relay mode (the default)** — while a relay URL is set, reports go to that
   relay, which files the issue on your behalf. You may replace the project's
   relay with your own.
-- **Direct mode** — if you clear the relay URL, Smatchet instead files the issue
-  straight to a GitHub repository you configure, using a dedicated bug-report
-  token you supply. Note that clearing the relay does not stop reports from
+- **Direct mode** — if you set the relay URL to `""`, Smatchet instead files the
+  issue straight to the GitHub repository named by `bugreport_github_owner` and
+  `bugreport_github_repo`, using a dedicated bug-report token you supply in the
+  `SMATCHET_BUGREPORT_GITHUB_TOKEN` environment variable. Note that clearing the relay does not stop reports from
   leaving your machine; it changes where they go, and requires you to configure
   a destination repository and token.
 
@@ -130,8 +133,9 @@ you remain in control of it:
 - disable AI features, Whisper dictation, or the MCP server so those components
   make no network requests
 - turn off the automatic update check in Preferences → Updates
-- replace the bug-report relay endpoint with your own, or clear it to file
-  reports directly to a repository you control
+- replace the bug-report relay endpoint with your own, or set it to `""` to file
+  reports directly to a repository you control (`bugreport_relay_url` in
+  `smatchet_config.json`, see above)
 - for data already held by a connected service (Jira, GitHub, an AI provider),
   exercise your rights directly with that provider under their policy
 

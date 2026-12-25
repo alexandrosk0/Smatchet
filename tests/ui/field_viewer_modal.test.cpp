@@ -653,6 +653,27 @@ static void RegisterLongTextUntouchedEscCloses(ImGuiTestEngine* engine) {
     };
 }
 
+// OfflineFirst/LongText_CtrlBMarksTheSelection: Ctrl+B and Ctrl+I mark the text in the long-text editor too, the
+// change counts as an edit, and Ctrl+Z takes it back.
+static void RegisterLongTextFormatKeys(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "LongText_CtrlBMarksTheSelection");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        const auto text = []() { return std::string(SmatchetTest_GetLongTextEditorSnapshot().Buffer.c_str()); };
+        OpenLongTextForTest(*app, "seed text");
+        ctx->Yield(4);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_B);
+        IM_CHECK_NO_RET(YieldUntil(ctx, 30, [&]() { return text() == "**seed text**"; }));
+        IM_CHECK_NO_RET(SmatchetTest_GetLongTextEditorSnapshot().Dirty);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_I);
+        IM_CHECK_NO_RET(YieldUntil(ctx, 30, [&]() { return text() == "***seed text***"; }));
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Z);
+        IM_CHECK_NO_RET(YieldUntil(ctx, 30, [&]() { return text() == "**seed text**"; }));
+        CloseLongTextForTest(ctx);
+    };
+}
+
 // OfflineFirst/LongText_EscWithTextAsksAndKeeps: the editor opens with the caret in it; Esc with typed
 // text asks first, Esc again keeps editing, and the caret is back where it was.
 static void RegisterLongTextEscWithTextAsksAndKeeps(ImGuiTestEngine* engine) {
@@ -1222,6 +1243,7 @@ extern "C" void SmatchetRegisterFieldViewerModalTests(ImGuiTestEngine* engine) {
     RegisterCommentsPostButtonNamesKey(engine);
     RegisterLongTextUntouchedEscCloses(engine);
     RegisterLongTextEscWithTextAsksAndKeeps(engine);
+    RegisterLongTextFormatKeys(engine);
     RegisterLongTextCancelAsksDiscardCloses(engine);
     RegisterLongTextTitleBarCloseKeepsText(engine);
     RegisterCommentsDraftSurvivesReplace(engine);

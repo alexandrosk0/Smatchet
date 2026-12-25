@@ -66,6 +66,7 @@ class PlaneClient : public ITrackerBackend,
     std::string BuildBrowseUrl(const TrackerConfig& cfg, const std::string& issueKey) const override;
 
     void SetMutationCancelToken(std::shared_ptr<std::atomic<bool>> token) override;
+    std::string BuildIssueKeyQuery(const std::string& issueKey) const override;
 
     // SMATCHET_DEVIATION(rule=duplication; reason=interface-mandated override-signature symmetry across independent backend clients; owner=tracker-backend; revisit=never)
     TrackerError UpdateIssueFields(const std::string& issueId, const nlohmann::json& fields) override;

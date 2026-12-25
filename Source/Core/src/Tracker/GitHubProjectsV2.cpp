@@ -1,18 +1,48 @@
 #include "GitHubProjectsV2.h"
 
 #include "GitHubClientHelpers.h" // ExtractGitHubErrorMessage
-#include "GitHubIssueSearch.h"   // BuildGitHubHeaders / ResolveGraphQlEndpoint / ExtractGraphQlErrors
+#include "StringUtil.h"
+#include "GitHubIssueSearch.h" // BuildGitHubHeaders / ResolveGraphQlEndpoint / ExtractGraphQlErrors
 #include "Json/BoundedJsonParse.h"
 #include "TunableLimits.h"
 #include "Logger.h"
+#include "TrackerHttpClient.h"
 #include "TrackerHttpUtils.h"
 
 #include <cpr/cpr.h>
+
+#include <algorithm>
+#include <string>
 
 namespace smatchet {
 namespace github {
 
 namespace {
+
+// GitHub reports a used-up GraphQL allowance as HTTP 200 with an errors[] entry. The type is RATE_LIMITED or
+// RATE_LIMIT, and a secondary limit may have the message text only.
+bool HasRateLimitError(const nlohmann::json& parsed, const std::string& messages) {
+    const auto errors = parsed.find("errors");
+    if (errors == parsed.end() || !errors->is_array()) {
+        return false;
+    }
+    const bool typed = std::any_of(errors->begin(), errors->end(), [](const nlohmann::json& error) {
+        if (!error.is_object()) {
+            return false;
+        }
+        const auto type = error.find("type");
+        return type != error.end() && type->is_string() &&
+               (type->get_ref<const std::string&>() == "RATE_LIMITED" ||
+                type->get_ref<const std::string&>() == "RATE_LIMIT");
+    });
+    if (typed) {
+        return true;
+    }
+    const std::string text = ToLowerAsciiCopy(messages);
+    return text.find("secondary rate limit") != std::string::npos ||
+           text.find("rate limit exceeded") != std::string::npos ||
+           text.find("rate limit already exceeded") != std::string::npos;
+}
 
 // One GraphQL POST + bounded parse + HTTP/errors[] classification. `tolerateErrors`
 // lets the dual org/user project query pass when one half resolved (its other half
@@ -30,7 +60,7 @@ Result<nlohmann::json, TrackerError> RunProjectV2Query(const std::string& baseUr
     if (resp.status_code != 200) {
         const std::string msg = ExtractGitHubErrorMessage(static_cast<int>(resp.status_code), resp.text);
         LOG_ERROR("GitHubProjectsV2: GraphQL HTTP %ld — %s", resp.status_code, msg.c_str());
-        return QueryResult::Err(ClassifyRejectedHttpStatus(resp.status_code, msg));
+        return QueryResult::Err(ClassifyRejectedTrackerResponse(resp, msg));
     }
     // Bounded parse of the untrusted HTTP body (discarded on failure) — audit: unbounded-recursion-DoS.
     nlohmann::json parsed = smatchet::json_safe::ParseBoundedOrDiscarded(resp.text);
@@ -38,6 +68,10 @@ Result<nlohmann::json, TrackerError> RunProjectV2Query(const std::string& baseUr
         return QueryResult::Err(TrackerErrorParse("GitHub projectV2 GraphQL response was not a JSON object."));
     }
     const std::string gqlErrors = ExtractGraphQlErrors(parsed);
+    if (HasRateLimitError(parsed, gqlErrors)) {
+        LOG_WARN("GitHubProjectsV2: GraphQL rate limit — %s", gqlErrors.c_str());
+        return QueryResult::Err(TrackerErrorRateLimited("GitHub projectV2 GraphQL rate limit: " + gqlErrors));
+    }
     if (!gqlErrors.empty() && !tolerateErrors) {
         LOG_ERROR("GitHubProjectsV2: GraphQL errors — %s", gqlErrors.c_str());
         return QueryResult::Err(TrackerErrorInvalidRequest("GitHub projectV2 GraphQL error: " + gqlErrors));
@@ -78,7 +112,8 @@ Result<ProjectV2Catalog, TrackerError> FetchProjectV2Catalog(const std::string& 
 // SMATCHET_DEVIATION(rule=duplication; reason=definition signature repeats its declaration in GitHubProjectsV2.h; owner=tracker; revisit=never)
 Result<std::map<std::string, std::vector<std::pair<std::string, std::string>>>, TrackerError>
 FetchProjectV2ItemValues(const std::string& baseUrl, const std::string& pat, const std::string& projectNodeId,
-                         const std::vector<TrackerField>& catalogFields, std::string* outWarning) {
+                         const std::vector<TrackerField>& catalogFields, std::string* outWarning,
+                         const std::vector<std::string>& wantedKeys, const std::function<bool()>& shouldCancel) {
     using ValuesResult = Result<std::map<std::string, std::vector<std::pair<std::string, std::string>>>, TrackerError>;
     constexpr int kPerPage = 100;
     const int kMaxPages =
@@ -86,6 +121,9 @@ FetchProjectV2ItemValues(const std::string& baseUrl, const std::string& pat, con
     std::map<std::string, std::vector<std::pair<std::string, std::string>>> out;
     std::string cursor;
     for (int page = 1; page <= kMaxPages; ++page) {
+        if (shouldCancel && shouldCancel()) {
+            return ValuesResult::Err(TrackerErrorCancelled());
+        }
         nlohmann::json variables = nlohmann::json::object();
         variables["project"] = projectNodeId;
         variables["first"] = kPerPage;
@@ -106,7 +144,10 @@ FetchProjectV2ItemValues(const std::string& baseUrl, const std::string& pat, con
         for (auto& item : parsed.value().Items) {
             out[item.TicketKey] = std::move(item.Values);
         }
-        if (!parsed.value().HasNext || parsed.value().EndCursor.empty()) {
+        const bool allFound =
+            !wantedKeys.empty() && std::all_of(wantedKeys.begin(), wantedKeys.end(),
+                                               [&out](const std::string& key) { return out.count(key) != 0; });
+        if (allFound || !parsed.value().HasNext || parsed.value().EndCursor.empty()) {
             return ValuesResult::Ok(std::move(out));
         }
         cursor = parsed.value().EndCursor;

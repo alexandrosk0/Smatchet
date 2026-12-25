@@ -103,6 +103,11 @@ class JiraClient : public ITrackerBackend,
     Result<TrackerProjectComponents, TrackerError> FetchProjectComponents(const TrackerConfig& cfg,
                                                                           const std::string& projectKey) override;
 
+    /** GET /rest/api/3/label (paged) — every label in use on the site, cut at labels::kMaxListedLabels. */
+    Result<std::vector<std::string>, TrackerError> FetchLabels(const TrackerConfig& cfg,
+                                                               const std::string& projectKey) override;
+    bool SupportsLabelList() const override { return true; }
+
     std::string BuildBrowseUrl(const TrackerConfig& cfg, const std::string& issueKey) const override;
 
     /**
@@ -111,6 +116,8 @@ class JiraClient : public ITrackerBackend,
      */
     Result<std::unordered_map<std::string, bool>, TrackerError>
     FetchIssueEditMeta(const TrackerConfig& cfg, const std::string& issueKeyOrId) override;
+    std::string BuildQueryBrowseUrl(const TrackerConfig& cfg, const std::string& query) const override;
+    std::string BuildIssueKeyQuery(const std::string& issueKey) const override;
 
     /** GET /rest/api/3/issue/{issueKeyOrId}/transitions — Ok = available transition target statuses. */
     Result<std::vector<TrackerFieldOption>, TrackerError>

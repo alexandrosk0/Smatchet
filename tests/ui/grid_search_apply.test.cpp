@@ -901,6 +901,34 @@ void RegisterGitHubPaneEnterAppliesAndRecents(ImGuiTestEngine* engine) {
     };
 }
 
+// User Info's "Add to view query" writes the query of the pane's own tracker, and an issue that tracker cannot name
+// leaves the view's query alone: an empty query would list every issue.
+void RegisterGitHubPaneUserInfoAddToQuery(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSearch", "GitHubPane_UserInfoAddToViewQuery");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = PrepareGridSearch(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        IM_CHECK(YieldUntil(ctx, [] { return static_cast<bool>(g_ui.onUserInfoAddToQuery); }));
+        const std::string jiraQuery = g_ui.cfg.JqlQuery;
+        two_tracker::GitHubPane gitHub;
+        const bool open = gitHub.Open(ctx, *app);
+        IM_CHECK_NO_RET(open);
+        if (open) {
+            const std::string wanted = "key = \"ui-test-owner/ui-test-repo#7\"";
+            g_ui.onUserInfoAddToQuery(gitHub.Id(), "ui-test-owner/ui-test-repo#7");
+            IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return g_ui.cfg.JqlQuery == wanted; }));
+
+            g_ui.onUserInfoAddToQuery(gitHub.Id(), "ui-test-owner/ui-test-repo@a1b2c3d4"); // a commit row
+            ctx->Yield(10);
+            IM_CHECK_STR_EQ_NO_RET(g_ui.cfg.JqlQuery.c_str(), wanted.c_str());
+        }
+        IM_CHECK_NO_RET(gitHub.Close(ctx, *app));
+        IM_CHECK_STR_EQ_NO_RET(g_ui.cfg.JqlQuery.c_str(), jiraQuery.c_str()); // the Jira view kept its query
+    };
+}
+
 // Stands in for AppController in the people search: which pane is focused, and the tracker layer's rule that only the
 // focused pane is searched. The worker reads what the UI thread writes, hence the lock.
 class FakePaneSearchApp {
@@ -1204,6 +1232,7 @@ extern "C" void SmatchetRegisterGridSearchApplyTests(ImGuiTestEngine* engine) {
     RegisterCtrlTabOnHighlightedSuggestion(engine);
     RegisterGitHubPaneNamesIgnoredClauses(engine);
     RegisterGitHubPaneEnterAppliesAndRecents(engine);
+    RegisterGitHubPaneUserInfoAddToQuery(engine);
     RegisterUserSearchLatchesItsPane(engine);
 }
 

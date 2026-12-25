@@ -1,6 +1,7 @@
 #include "SmatchetUI.h"
 #include "SmatchetActiveProjectGridIds.h"
 #include "SmatchetActiveProjectGridUi_Internal.h"
+#include "SmatchetGridReadOnlyCue.h"
 #include "SmatchetGridPaneWindows.h" // detail::PaneViewSelfRepairAllowed (HIGH-1) + ChoosePaneColumnsSource
 #include "SmatchetGridUiSupport.h"
 #include "SmatchetViewsDashboardUi_detail.h"
@@ -537,6 +538,7 @@ void SmatchetUI::drawActiveProjectGridValueCell(ActiveProjectDrawCtx& ctx, const
         ctx.pane.gridState.CellRejectedValue = nullptr;
         ctx.pane.gridState.CellRejectedMessage = nullptr;
         ImGui::EndGroup();
+        DrawReadOnlyCellCue(ctx, column, allowEditsForCell);
         // Fields with a viewer window (History) open it on a plain left click: the release must not end
         // a drag (rect-selection) and Ctrl/Shift stay multi-select. The hover tooltip is unchanged.
         if (SmatchetFieldViewer::HasFieldViewer(column.FieldId)) {

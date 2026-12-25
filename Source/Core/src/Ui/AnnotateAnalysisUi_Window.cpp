@@ -1113,10 +1113,12 @@ void DrawAssignModalBody(AnnotateDrawCtx& ctx, const TrackerConfig& cfg, bool re
 // Enter straight away posts nothing, and Esc closes. Arrows reach the actions above Close.
 smatchet::ui::DialogScopeState s_assignDialog;
 smatchet::ui::DialogScopeState s_profileDialog;
+// The Annotate window itself: an Esc that closes one of the dialogs above is not also the window's.
+smatchet::ui::DialogScopeState s_windowKeys;
 
 // Esc closes the dialog. Read before any item of the dialog.
 void CloseOnEsc(smatchet::ui::DialogScopeState& s) {
-    if (smatchet::ui::DialogReadKeys(s, true, /*readSubmit=*/false).Esc == smatchet::dialogkeys::EscapeAction::Cancel) {
+    if (smatchet::ui::EscCloses(s)) {
         ImGui::CloseCurrentPopup();
     }
 }
@@ -1218,6 +1220,7 @@ void DrawAnnotateProfileModal(AnnotateDrawCtx& ctx) {
 
 void AnnotateAnalysisUi::DrawWindow(AppController& app, bool* pOpen, const std::string& selectedJiraIssueKey) {
     if (!pOpen || !*pOpen) {
+        s_windowKeys = smatchet::ui::DialogScopeState();
         // An Esc-hide with work in flight keeps the pasted callstack / results alive for
         // reopen (P2-H5); every other closed state still runs the full teardown.
         if (pOpen && !State().annotateHidePreservesState)
@@ -1230,6 +1233,7 @@ void AnnotateAnalysisUi::DrawWindow(AppController& app, bool* pOpen, const std::
     ImGui::SetNextWindowSize(ImVec2(640.0f, 480.0f), ImGuiCond_FirstUseEver);
     SmatchetWindowExpand::BeginWindow(g_ui, "Annotate###AnnotateAnalysisModal");
     if (!ImGui::Begin("Annotate###AnnotateAnalysisModal", pOpen, kPanelFlags)) {
+        s_windowKeys = smatchet::ui::DialogScopeState(); // collapsed or behind another tab
         if (!*pOpen) {
             CloseAnnotateModal(pOpen);
         }
@@ -1244,7 +1248,7 @@ void AnnotateAnalysisUi::DrawWindow(AppController& app, bool* pOpen, const std::
     }
     // Visible again: a subsequent explicit close (title-bar X / Close button) must wipe.
     State().annotateHidePreservesState = false;
-    if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+    if (smatchet::ui::EscCloses(s_windowKeys)) {
         // Esc is a reflexive "get this out of my way" — it must not destroy a pasted
         // callstack or computed annotation rows (P2-H5). With work present the window
         // just hides; the destructive reset stays on the explicit close paths.
@@ -1267,8 +1271,16 @@ void AnnotateAnalysisUi::DrawWindow(AppController& app, bool* pOpen, const std::
     DrawContent(app, &wantClose, selectedJiraIssueKey);
     if (wantClose)
         CloseAnnotateModal(pOpen);
+    smatchet::ui::RememberWindowKeys(s_windowKeys);
     ImGui::End();
 }
+
+#if defined(SMATCHET_BUILD_UI_TESTS)
+// Bucket-E seams (tests/ui/window_escape_keys.test.cpp): both dialogs open from an annotated row, which needs a p4
+// server.
+extern "C" void SmatchetUiTestOpenAnnotateProfileDialog() { State().openProfileModal = true; }
+extern "C" void SmatchetUiTestOpenAnnotateAssignDialog() { State().openAssignModal = true; }
+#endif
 
 void AnnotateAnalysisUi::DrawContent(AppController& app, bool* wantClose, const std::string& selectedJiraIssueKey) {
     ensureSettingsBuffersLoaded();

@@ -74,7 +74,9 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         # --- Pure-logic units (no threads) — prove the subset compiles + links
         #     under -fsanitize=thread end-to-end on the runner (pipeline de-risk).
         Core/TrackerLabelsPure.test.cpp
+        Core/TrackerLabelListPure.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerLabelsPure.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerLabelListPure.cpp"
         Core/TrackerDateTimePure.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerDateTimePure.cpp"
         # Input UX Wave 2 piece 4.5: the parse-and-explain layer (durations, dates, issue references,
@@ -365,6 +367,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LookupPayloadsPure.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/FieldOptionsJsonPure.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/ProjectComponentsCacheService.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LabelListCacheService.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/ProjectListLookup.cpp"
         # Which configured Jira site has which project, for bare issue keys (work item 02, design C10).
         "${CMAKE_SOURCE_DIR}/Source/Core/src/KnownJiraProjects.cpp"
@@ -489,6 +492,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         Core/FieldOptionsJsonPure.test.cpp
         Core/LookupPayloadsPure.test.cpp
         Core/ProjectComponentsCacheService.test.cpp
+        Core/LabelListCacheService.test.cpp
         Core/ProjectListLookup.test.cpp
         Core/KnownJiraProjects.test.cpp
         # Which saved lookup rows are served, and which are kept (header-only).
@@ -1165,6 +1169,7 @@ add_executable(SmatchetTests
     Core/P4ChangeQueriesResult.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/P4Annotate.cpp"
     Core/TrackerLabelsPure.test.cpp
+    Core/TrackerLabelListPure.test.cpp
     # WS2 / Issue #1068 — runtime TLS-trust seam (ResolveSslConfig + process-global CA-path
     # holder). Pure + cpr-free; links Source/Core/src/Tracker/TrackerHttpPure.cpp below.
     Core/TrackerHttpSslPure.test.cpp
@@ -1192,6 +1197,10 @@ add_executable(SmatchetTests
     # when nothing is configured. Header-only pure decision; no extra production .cpp to link.
     Core/LuaScriptsRootPure.test.cpp
     Core/TicketFieldEditorDurationPopupPure.test.cpp
+    # Growing text fields, the duration suggestions list, the worklog dialog's recent values. Header-only.
+    Core/TextCapPure.test.cpp
+    Core/DurationSuggestionsPure.test.cpp
+    Core/WorklogRecentsPure.test.cpp
     # Time-tracking sort comparator lifted from TicketGridModel.cpp (TEST_COVERAGE_GAP_MAP.md
     # Tier 1 #1) — dependency-light, so tests link it without the grid model's heavy deps.
     Core/TicketGridDurationSortPure.test.cpp
@@ -1219,6 +1228,9 @@ add_executable(SmatchetTests
     Core/GridCursorPure.test.cpp
     # Grid undo history (Ui/GridUndoPure.h), header-only; no extra production .cpp.
     Core/GridUndoPure.test.cpp
+    # The run of edits one "saved" toast stands for, and why a grid cell is read-only. Header-only.
+    Core/SavedToastRunPure.test.cpp
+    Core/GridReadOnlyPure.test.cpp
     # Edit menu enabled state (Ui/EditMenuPure.h): which Edit items are on (audit #159). Header-only.
     Core/EditMenuPure.test.cpp
     # ViewDefinition::Columns — the ordered-column-list model replacing ColumnOrder +
@@ -1296,6 +1308,8 @@ add_executable(SmatchetTests
     Core/ConfigManager.test.cpp
     Core/DescriptionTemplatePure.test.cpp
     Core/ComposerMentionPure.test.cpp
+    Core/MarkdownFormatPure.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/MarkdownFormatPure.cpp"
     Core/JiraBackendInstancesPure.test.cpp
     Core/CacheBackendKeyPure.test.cpp
     # TestEnvGuard extras persist. Same contract as ConfigManager.test.cpp and
@@ -1392,6 +1406,8 @@ add_executable(SmatchetTests
     Core/AiLuaPromptRateLimit.test.cpp
     Core/CliArgCoercion.test.cpp
     Core/CliExitCodes.test.cpp
+    # Header-only (Source/Standalone/CliMcpCallFailure.h), against a loopback httplib server.
+    Core/CliMcpCallFailure.test.cpp
     Core/CliSpawnExit.test.cpp
     # EmitEnvelope flushes stdout before returning (the Bucket-E lane read an unflushed, lost envelope as a collapse).
     Core/CliEnvelopeEmit.test.cpp
@@ -1628,6 +1644,7 @@ add_executable(SmatchetTests
     Core/FieldOptionsJsonPure.test.cpp
     Core/LookupPayloadsPure.test.cpp
     Core/ProjectComponentsCacheService.test.cpp
+    Core/LabelListCacheService.test.cpp
     Core/ProjectListLookup.test.cpp
     Core/KnownJiraProjects.test.cpp
     Core/AttachmentCachePure.test.cpp
@@ -1819,6 +1836,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/CallstackParser.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/P4AnnotateParse.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerLabelsPure.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerLabelListPure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerDateTimePure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldValueParseExplain.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldValueParseExplainText.cpp"
@@ -1914,6 +1932,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LookupPayloadsPure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/FieldOptionsJsonPure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/ProjectComponentsCacheService.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LabelListCacheService.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/ProjectListLookup.cpp"
     # Which configured Jira site has which project, for bare issue keys (work item 02, design C10).
     "${CMAKE_SOURCE_DIR}/Source/Core/src/KnownJiraProjects.cpp"
@@ -2200,7 +2219,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearIssueSearch.cpp"
     # Slice 2 (same plan) — the GitHub shells. GitHubIssueSearch.cpp is free functions;
     # GitHubClientHttp.test.cpp instantiates GitHubClient, whose vtable spans
-    # GitHubClient.cpp + GitHubActivityFeed.cpp (both linked here). Their pure/support
+    # GitHubClient.cpp + GitHubBrowseUrls.cpp + GitHubActivityFeed.cpp (all linked here). Their pure/support
     # deps (GitHubClientHelpers, GitHubQueryFromJql, GitHubFetchPlan,
     # GitHubIssueSearchMapping, GitHubCommentMappingPure, GitHubActivityFeedPure,
     # GitHubCommitsParse, LabelEditDiffPure, BackendAuditTrail) are all already linked.
@@ -2219,6 +2238,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubProjectsV2.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubIssueSearch.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubClient.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubBrowseUrls.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubActivityFeed.cpp"
     # Gap-map Tier-2 close-out — GitHubCommitsForUser, the last backend HTTP shell
     # outside the rig. Same loopback fixture; its deps (GitHubCommitsParse,
@@ -2658,6 +2678,7 @@ set(_smatchet_pure_sync_test_files
     # project-list lookup (S12) reach their lookup store through ILookupCache/FakeLookupCache only.
     Core/IssueTransitionsCacheService.test.cpp
     Core/ProjectComponentsCacheService.test.cpp
+    Core/LabelListCacheService.test.cpp
     Core/ProjectListLookup.test.cpp
     Core/KnownJiraProjects.test.cpp
     support/FakeEditMetaDeps.h
