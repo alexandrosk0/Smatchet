@@ -127,7 +127,7 @@
     5. `test-plan-index` / `test-docs` — need full git history (shallow-clone drift); already gated on full history by `doc-validation.yml`, so denylisting here loses no coverage (kept off to avoid a duplicate red).
     6. `test-doctor` — dev-env doctor demanding the Windows C++ toolchain (`cl.exe`/`clang-cl`); not an agentic gate.
   Concrete next action: (a) APPLIED by PR #1619 (block-on-any-red, 2026-07-05) — `Agentic self-tests (bats)` is in `project.config.json` § `branch_protection.required_contexts` and `setup-branch-protection.sh` was applied post-merge (`docs/plans/shipped/all-gates-blocking.md` § Verification); (b) APPLIED 2026-07-08 — denylist entries 1-4 hardened + retired from `CI_SKIP_RE` (merge-watcher watcher-root/env sandboxing, pr-status-watch re-verified green, lint-rules fixture + tree sweep, bucket-lane real-PNG stub); (c) SETTLED 2026-07-08 — the comment_audit `--fix HEAD` finding was a fixture bug, no `--fix` gap to split out; (d) capture a real runner `not ok` line for the 3 suites in 4b (scratch branch with a temporary un-skip on a non-required lane), then harden + retire them.
-  Status: open (residual: (d) — the 3 runner-checkout-sensitive suites in 4b)
+  Status: applied (2026-12-22; was: open, residual: (d) — the 3 runner-checkout-sensitive suites in 4b)
   Last-reviewed: 2026-07-08
 
   Resolution (2026-12-22): the last three suites (4b) are un-skipped in the layer's `scripts/dev/test-all.sh` (#58), so the layer's CI runs them on every PR. All three pass on Linux. The host copy of that file follows with the agent-layer bump. `test-plan-index`, `test-docs` and `test-doctor` stay skipped by design (items 5 and 6).

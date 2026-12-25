@@ -17,9 +17,10 @@
 #
 #   * ERA CHECKOUT: the case is frozen at its `repoRef`, but the prompt under test
 #     reads repo docs (AGENTS.md, the review checklist, the agent-layer/ mount). The
-#     harness therefore runs in a throwaway repository at `repoRef` (its history ends
-#     there, so the fix is not in it) with those docs, and the layer, replaced by the prompt-root side's own versions, so each side is
-#     measured with the files it would read in production. See --checkout.
+#     harness therefore runs in a throwaway repository at `repoRef`, whose history
+#     ends there, so the fix is not in it. The docs and the layer in that repository
+#     come from the prompt-root side, so each side is measured with the files it
+#     would read in production. See --checkout.
 #
 #   * HARNESS ADAPTER: `claude -p` print mode is ONE adapter behind a seam, not
 #     the canonical interface. --fake-runner emits a canned result so the runner
@@ -242,7 +243,7 @@ REF=""
 LAYER_REPO=""
 resolve_checkout() {
     REF="$(git -C "$REPO_ROOT" rev-parse -q --verify "$REPO_REF^{commit}" 2>/dev/null)" ||
-        die "the case's repoRef $REPO_REF is not in this clone; fetch it, or pass --checkout=none"
+        die "the case's repoRef $REPO_REF is not in this clone; fetch it (a PR's commit: git fetch origin refs/pull/<n>/head), or pass --checkout=none"
     if [ -n "$2" ]; then
         LAYER_REPO="$(find_layer_repo "$2")" ||
             die "agent-layer commit $2 is in no mounted agent-layer/; run 'git submodule update --init' in the prompt root, or fetch it there"
