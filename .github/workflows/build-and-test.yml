@@ -1442,15 +1442,15 @@ jobs:
     runs-on: windows-2022
     # 30 -> 45 -> 50 -> 65: build (~9.6m warm, ~12.5m cold on run 44917896468; 11.6m and 15.4m on runs
     # 48128395802 / 48126334405) + the retry-on-collapse test step (attempts=3, each
-    # up to ~430 s typical, <= ~670 s worst case, capped by `timeout -k 5 680`: the 560 s --timeout deadline plus the
+    # up to ~540 s typical, <= ~830 s worst case, capped by `timeout -k 5 840`: the 720 s --timeout deadline plus the
     # spawn's ready/dispatch/quit bounds; the cap and the taskkill reap after it bound the attempt's whole process tree)
     # can exceed 30m on a slow runner — on develop run
     # 28289436753 the ui_test.run step ran 20.1m on top of the ~9.6m build and hit
     # the 30-min cap (cancelled). A timeout is retried like a collapse, so three
     # worst-case attempts (~26m) on a ~17m pre-test path came to ~44m against 45:
     # 50m let all 3 retry attempts complete on the software-GL slow path. The
-    # deadline has since gone to 560 s: three worst-case attempts (~34m) on a
-    # ~20m pre-test path come to ~54m, so the cap is 65m. Coverage unchanged.
+    # deadline has since gone to 720 s: three worst-case attempts (~42m) on a
+    # ~20m pre-test path come to ~62m, so the cap is 65m. Coverage unchanged.
     # tests/bats/bucket_e_attempt_bound.bats fails when a bound is raised past this cap.
     # No job-level continue-on-error (all-gates-blocking flip): infra steps
     # (checkout / build / Mesa install / lane-integrity) red the check for real.
@@ -1620,18 +1620,20 @@ jobs:
             # {"code":"timeout"} from the parent. --timeout=400000 kept ~30%
             # headroom over that. The suite then grew to 567 tests, which used 333 s
             # (job 158017597912), and the UI tests added since need up to ~100 s more:
-            # --timeout=560000 keeps ~30% headroom over ~430 s. Every attempt now prints its
+            # --timeout=560000 kept ~30% headroom over ~430 s. The suite then grew to 752 tests,
+            # which used 523 s of it on develop (run 51777254598, job 160077070088), and about 20
+            # more followed: --timeout=720000 keeps ~33% headroom over ~540 s. Every attempt prints its
             # share of the deadline and warns from 85%, so the next raise need not start with a red lane.
             # --frames stays 5400: it is inert for ui_test.run once --timeout is set (it only
             # feeds the "[spawn] scenario running" log line); --timeout alone bounds the suite.
-            # The outer bound is 680 s (`timeout -k 5`, so the parent is KILLed by 685 s): worst
+            # The outer bound is 840 s (`timeout -k 5`, so the parent is KILLed by 845 s): worst
             # case for one attempt is the deadline plus the spawn's ready wait (30 s), dispatch
-            # (32 s), quit POST (32 s) and exit wait (10 s), ~670 s, plus a few seconds of probe slack (attach
+            # (32 s), quit POST (32 s) and exit wait (10 s), ~830 s, plus a few seconds of probe slack (attach
             # probe, ready-probe overshoot). It stays above that deadline so the harness, not
             # coreutils, reports the failure. `timeout` kills only the parent; the taskkill after
-            # the capture reaps the rest of the tree, so three worst-case attempts stay ~34 min.
-            attempt_bound_secs=680
-            deadline_ms=560000
+            # the capture reaps the rest of the tree, so three worst-case attempts stay ~42 min.
+            attempt_bound_secs=840
+            deadline_ms=720000
             echo "bucket-E: attempt ${attempt}/${attempts} — ui_test.run --all --frames=5400 --timeout=${deadline_ms} --spawn --yes"
             # A fresh profile per attempt: a finished or killed attempt persists its dock
             # layout (imgui.ini), config and SQLite cache, and the next attempt would boot
@@ -1705,7 +1707,7 @@ jobs:
             fi
             # A deadline trip without counts is not a collapse: the suite ran and was cut off. One slow
             # runner is worth a retry; a second trip means the suite no longer fits, and a third
-            # attempt would only spend another nine minutes on the same answer.
+            # attempt would only spend another twelve minutes on the same answer.
             if [ "$status" = "broken" ] && [ "$deadline_hit" -eq 1 ]; then
               status=timeout
               late="$(grep -a 'Tests Result:' "$attempt_childlog" 2>/dev/null | tail -1 | tr -d '\r' || true)"

@@ -13,11 +13,15 @@
 # Needs python3 with PyYAML.
 # ----------------------------------------------------------------------------
 
+# Not TMP: that name comes from the environment (Windows always sets it), and teardown also
+# runs when setup skips or fails before its mktemp, so it would delete the real directory.
+SANDBOX=""
+
 setup() {
     python3 -c 'import yaml' 2>/dev/null || skip "PyYAML unavailable"
     ROOT="$(cd "$BATS_TEST_DIRNAME/../.." && pwd)"
-    TMP="$(mktemp -d)"
-    cat > "$TMP/check.py" <<'PY'
+    SANDBOX="$(mktemp -d)"
+    cat > "$SANDBOX/check.py" <<'PY'
 import collections, glob, os, re, sys, yaml
 
 root = sys.argv[1]
@@ -88,14 +92,14 @@ sys.exit(1 if bad else 0)
 PY
 }
 
-teardown() { [ -z "${TMP:-}" ] || rm -rf "$TMP"; }
+teardown() { [ -z "$SANDBOX" ] || rm -rf "$SANDBOX"; }
 
 # A copy of the real workflows with one edit, which must change something.
 mutated() { # <file> <python expression over t, the file's text>
-    rm -rf "$TMP/r"; mkdir -p "$TMP/r/.github/actions"
-    cp -R "$ROOT/.github/workflows" "$TMP/r/.github/"
-    cp -R "$ROOT/.github/actions/develop-cache" "$TMP/r/.github/actions/"
-    python3 - "$TMP/r/.github/$1" "$2" <<'PY'
+    rm -rf "$SANDBOX/r"; mkdir -p "$SANDBOX/r/.github/actions"
+    cp -R "$ROOT/.github/workflows" "$SANDBOX/r/.github/"
+    cp -R "$ROOT/.github/actions/develop-cache" "$SANDBOX/r/.github/actions/"
+    python3 - "$SANDBOX/r/.github/$1" "$2" <<'PY'
 import sys
 t = open(sys.argv[1], encoding="utf-8").read()
 new = eval(sys.argv[2])
@@ -105,14 +109,14 @@ PY
 }
 
 flagged() { # <expected text>
-    run python3 "$TMP/check.py" "$TMP/r"
+    run python3 "$SANDBOX/check.py" "$SANDBOX/r"
     echo "$output"
     [ "$status" -eq 1 ]
     [[ "$output" == *"$1"* ]]
 }
 
 @test "every build cache is saved by develop only and restored by its own lane only" {
-    run python3 "$TMP/check.py" "$ROOT"
+    run python3 "$SANDBOX/check.py" "$ROOT"
     echo "$output"
     [ "$status" -eq 0 ]
 }
