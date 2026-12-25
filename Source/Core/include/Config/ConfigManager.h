@@ -562,6 +562,10 @@ struct TrackerConfig {
     // grandfathered to true on Load so an upgrade never silently breaks a proxy.
     bool AiAllowCustomEndpointOpenAi = false;
     bool AiAllowCustomEndpointAnthropic = false;
+    // The same consent for DeepSeek (api.deepseek.com) and for the local providers,
+    // Ollama native and OpenAI-compatible, whose own host is this machine.
+    bool AiAllowCustomEndpointDeepSeek = false;
+    bool AiAllowCustomEndpointOllama = false;
 
 #if defined(SMATCHET_WITH_WHISPER)
     // --- Whisper dictation (push-to-talk) — Phase A schema (additive; no schema bump). ---

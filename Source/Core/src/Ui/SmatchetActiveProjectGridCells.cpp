@@ -264,17 +264,17 @@ void DrawPendingRowCue(const smatchet::sync::PendingRowCue& cue, float keyOrigin
     NotePendingRowCueDrawn(issueKey, attention);
     // The key's Selectable spans the cell and owns the hover, so the label tests its own rect.
     if (ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax())) {
-        char tip[320];
-        std::snprintf(tip, sizeof(tip),
-                      attention ? SmatchetLocalization::T("grid.pending.not_sent_tip",
-                                                          "%d local change(s) to this issue will not be sent by "
-                                                          "themselves (failed, held for review or in conflict). "
-                                                          "Open the Offline Queue panel to retry, resolve or discard.")
-                                : SmatchetLocalization::T("grid.pending.queued_tip",
-                                                          "%d local change(s) to this issue are waiting to be sent "
-                                                          "to the tracker. The values shown are yours. See the "
-                                                          "Offline Queue panel."),
-                      cue.Count);
+        const char* const tip =
+            attention ? SmatchetLocalization::Format("grid.pending.not_sent_tip",
+                                                     "%d local change(s) to this issue will not be sent by "
+                                                     "themselves (failed, held for review or in conflict). "
+                                                     "Open the Offline Queue panel to retry, resolve or discard.",
+                                                     cue.Count)
+                      : SmatchetLocalization::Format("grid.pending.queued_tip",
+                                                     "%d local change(s) to this issue are waiting to be sent "
+                                                     "to the tracker. The values shown are yours. See the "
+                                                     "Offline Queue panel.",
+                                                     cue.Count);
         ImGui::SetTooltip("%s", tip);
     }
 }

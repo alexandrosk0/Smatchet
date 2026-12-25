@@ -994,6 +994,9 @@ if(SMATCHET_WITH_LUA_AUTOMATION)
     endforeach()
 
     target_include_directories(Smatchet_Lua_Internal PUBLIC "$<BUILD_INTERFACE:${LUA_SRC_DIR}/src>")
+    # sol2 checks the `self` of a method call only under this switch (Lua/LuaArgCheck.h). Every target that
+    # compiles sol2 must agree on it, so it also stands on SmatchetCoreInterface (Source/Core/CMakeLists.txt).
+    target_compile_definitions(Smatchet_Lua_Internal PUBLIC SOL_SAFE_USERTYPE=1)
 
     set(LUA_INCLUDE_DIR "${LUA_SRC_DIR}/src" CACHE PATH "" FORCE)
     set(LUA_LIBRARIES Smatchet_Lua_Internal CACHE STRING "" FORCE)
