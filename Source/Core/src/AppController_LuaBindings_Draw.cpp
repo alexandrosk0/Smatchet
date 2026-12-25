@@ -922,7 +922,12 @@ std::string AppController::ExecuteLuaMcpTool(const std::string& name, const std:
     }
 
     sol::environment sandbox = CreateSandboxEnvironment(callState);
-    impl_->ReplayActiveSetupScripts(callState, sandbox);
+    const std::string refusal = impl_->ReplayActiveSetupScripts(callState, sandbox);
+    if (!refusal.empty()) {
+        outError = "Tool " + refusal;
+        LOG_TRACE("ExecuteLuaMcpTool: setup_stopped name=%s", name.c_str());
+        return "";
+    }
 
     sol::protected_function callback;
     for (auto& t : localTools) {

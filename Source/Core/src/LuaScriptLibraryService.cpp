@@ -322,7 +322,7 @@ bool LuaScriptLibraryService::ReadConsentedLuaScript(const std::string& resolved
 }
 
 const char* const LuaScriptLibraryService::kConsentUnreadableReason =
-    "script could not be read for consent verification";
+    "script could not be read for consent verification (missing, unreadable or larger than 8 MiB)";
 
 bool LuaScriptLibraryService::ReadScriptBytesCapped(const std::string& resolvedPath, std::string& outBytes) {
     return ReadLuaScriptBytesCapped(resolvedPath, outBytes);

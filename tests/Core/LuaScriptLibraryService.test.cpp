@@ -185,8 +185,15 @@ TEST_CASE("LuaScriptLibraryService hands back the approved bytes, and none on a 
     bytes = "stale";
     CHECK_FALSE(f.service.ReadConsentedLuaScript(f.deps.LatchedDir + "missing.lua", bytes, reason));
     CHECK(bytes.empty());
-    CHECK(reason == "script could not be read for consent verification");
+    CHECK(reason == LuaScriptLibraryService::kConsentUnreadableReason);
     CHECK_FALSE(f.service.ReadConsentedLuaScript("", bytes, reason));
+
+    // The size limit holds whether or not approval is enforced, so the reason names it.
+    const LuaConsentEnvGuard consentOff("off");
+    const std::string large = f.Script("large.lua", std::string(8u * 1024u * 1024u + 1u, ' '));
+    CHECK_FALSE(f.service.ReadConsentedLuaScript(large, bytes, reason));
+    CHECK(bytes.empty());
+    CHECK(reason.find("8 MiB") != std::string::npos);
 }
 
 TEST_CASE("LuaScriptLibraryService refuses an unreadable or empty path") {
@@ -197,7 +204,7 @@ TEST_CASE("LuaScriptLibraryService refuses an unreadable or empty path") {
     CHECK(f.deps.ScriptingWindowRequests.load() == 0);
 
     CHECK_FALSE(f.service.IsLuaScriptConsented(f.deps.LatchedDir + "missing.lua", true, reason));
-    CHECK(reason == "script could not be read for consent verification");
+    CHECK(reason == LuaScriptLibraryService::kConsentUnreadableReason);
     CHECK(f.deps.ScriptingWindowRequests.load() == 1);
 }
 
