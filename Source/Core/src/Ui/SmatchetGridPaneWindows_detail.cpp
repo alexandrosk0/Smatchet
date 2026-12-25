@@ -277,8 +277,8 @@ PaneColumnsSource ChoosePaneColumnsSource(const std::string& paneViewId, const s
     // restart) is closed by the pane context's resolvedOwnView upgrade in
     // SmatchetUI::resolvePaneColumns. Per-pane catalog VALUE routing now lands via
     // ChoosePaneCatalogSource + resolvePaneCatalog (per-context catalog population fetches the
-    // pane's own backend catalog into GridLiveContext::fieldCatalog); backend Reader display
-    // resolution (ResolveDisplayValue) remains focused-backend-routed (separate follow-up).
+    // pane's own backend catalog into GridLiveContext::fieldCatalog); the names only a backend's
+    // Reader knows are asked of the drawing pane's backend (ResolveDrawingPaneDisplayValue).
     if (cachedColumnsValid && !paneViewId.empty() && cachedColumnsViewId == paneViewId) {
         return PaneColumnsSource::CachedFrozen;
     }

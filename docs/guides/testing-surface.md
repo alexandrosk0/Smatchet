@@ -57,7 +57,7 @@ infrastructure**, never "manual forever."
 | **A** Headless CLI probe | "fn X returns Y" / Lua outputs Z | `debug.<feature>_test` JSON + bash assert | required (non-UI subset) |
 | **B** Scenario + `perf.snapshot` | "frame ≤ N ms" / "cache hit 100%" | `IScenario` drives N frames, asserts rows | perf-fast subset required |
 | **C** Screenshot diff | "cell renders red" / "icon visible" | PNG sentinel-colour scan vs golden | lane blocks on broken harness; golden-diff verdict advisory (step mask) |
-| **D** Sanitizer build | "no UAF on shutdown" / "no leak" | run scenario under ASan (`ninja-msvc-asan`; every Windows ASan preset is ASan-only, UBSan needs a native-Clang build — [BUILD.md § Stack facts](../../BUILD.md#stack-facts)); exit code = assertion | required (Slice C) |
+| **D** Sanitizer build | "no UAF on shutdown" / "no leak" | run scenario under ASan (`ninja-msvc-asan`) or ASan + UBSan (`ninja-clang-asan`, clang-cl from LLVM 22 — [BUILD.md § Stack facts](../../BUILD.md#stack-facts)); exit code = assertion | required (Slice C) |
 | **E** ImGui Test Engine | "drag column" / "type → autocomplete" | drives real ImGui widget tree | lane blocks on broken harness and on per-test failures (llvmpipe-only tests self-skip) |
 
 ### 2.1 Bucket-E traps — docked Preferences + modals
@@ -182,7 +182,7 @@ the `test-authoring` skill § Unit rig. The project facts they apply to:
 
 **Outside branch protection** — but NOT free-running: the all-gates-blocking flip
 (`MERGE_GATES_BLOCK_ALLOWLIST_RE="."`,
-[`merge-gates.d/00-common.sh`](../../agent-layer/agents/scripts/core/merge-gates.d/00-common.sh):42)
+[`merge-gates.d/00-common.sh`](../../agent-layer/agents/scripts/core/merge-gates.d/00-common.sh):43)
 makes the merge-poller block on EVERY check-run unless its name contains
 `advisory`. The only check exempt by name is `Mobile texture-guard smoke (…,
 advisory)`. What remains soft is *step-level*, inside otherwise-blocking checks:
@@ -191,7 +191,7 @@ advisory)`. What remains soft is *step-level*, inside otherwise-blocking checks:
 |---|---|---|---|
 | **Bucket-C screenshot diff** | PR (`needs: windows-msvc`) | per-scenario golden-diff step mask (goldens are per-developer, 0/7 CI-native) — lane-integrity + zero-pass teeth DO block | visual regression verdict advisory until CI-native goldens |
 | **Bucket-E UI tests** | PR | nothing per-test since 2026-08-29 (PR #2161): lane-integrity fails on sentinel `status=fail`; the run step's `continue-on-error` masks only the unreliable exe exit code (4 llvmpipe-only tests self-skip) | — |
-| **Mobile texture-guard smoke (advisory)** | PR | whole check (name-exempt; `--spawn` child hangs ~half of runs under llvmpipe) | no mobile texture gating until hang fix + re-graduation |
+| **Mobile texture-guard smoke (advisory)** | PR | whole check (name-exempt; until 2026-12-22 its command lacked the `cmd` token and never ran the scenario) | no mobile texture gating until green runs of the corrected command + re-graduation |
 | **TSan (Linux)** | PR (paths-scoped) + nightly cron | not branch-`required` (path-filter deadlock) — but a red run still blocks the poller | data-race gating poller-level only |
 | **Sanitizer-nightly / perf-full / tsan nightly** | cron | backstop, not PR-gating | regressions surface next day |
 

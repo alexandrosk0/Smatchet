@@ -167,3 +167,5 @@ coverage/
 
 # Left behind only when tests/ui/lua_approve_loaded_version.test.cpp is killed mid-run (<build>/Scripts links here).
 scripts/zz_approve_loaded_version.lua
+# Left in the scripts folder when a UI test run is killed
+/scripts/smatchet_ui_test_*.lua

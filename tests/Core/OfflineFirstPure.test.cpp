@@ -203,6 +203,15 @@ TEST_SUITE("DraftMap") {
         CHECK(map.Get("comments", "PROJ-1", out));
     }
 
+    TEST_CASE("A long conflict text and the text it started from fit in one draft") {
+        DraftMap map{DraftLimits()};
+        const std::string both(300 * 1024, 'x');
+        CHECK(map.Put("offline.conflict", "7", both + "edited", both, 1) == PutResult::Stored);
+        DraftEntry out;
+        CHECK(map.Get("offline.conflict", "7", out));
+        CHECK(map.Put("offline.conflict", "8", std::string(2 * 1024 * 1024, 'x'), "", 2) == PutResult::Rejected);
+    }
+
     TEST_CASE("An entry over the size bound is rejected and the older draft under its key goes too") {
         DraftLimits limits;
         limits.MaxEntryBytes = 64;

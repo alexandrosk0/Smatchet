@@ -56,6 +56,33 @@ TEST_CASE("keys with no rule run from anywhere, and a null id never runs") {
     CHECK_FALSE(ActionKeyAllowed(nullptr, false, at));
 }
 
+TEST_CASE("a key needs the tracker exactly when its menu item does") {
+    using smatchet::ui::KeyNeedsTracker;
+    for (const char* id : {"ui.command_palette", "ui.open_view", "view.switcher", "view.refresh_active",
+                           "issue.new_draft", "view.toggle.bulk_import", "view.toggle.mcp_server"}) {
+        CAPTURE(id);
+        CHECK(KeyNeedsTracker(id, "{}"));
+    }
+    const std::string dashboard = "view.toggle.views_dashboard";
+    CHECK(KeyNeedsTracker(dashboard, "{\"action\":\"show\",\"via\":\"open_project_view\"}"));
+    CHECK_FALSE(KeyNeedsTracker(dashboard, "{\"action\":\"show\"}"));
+    CHECK_FALSE(KeyNeedsTracker("view.toggle.preferences", "{\"action\":\"show\"}"));
+    CHECK_FALSE(KeyNeedsTracker("view.toggle.log", "{}"));
+    CHECK_FALSE(KeyNeedsTracker("", ""));
+}
+
+TEST_CASE("the shipped Open Project View row needs the tracker and the Views dashboard row does not") {
+    int needs = 0;
+    int free = 0;
+    for (const Keybinding& b : KeybindingsConfig::Defaults().Bindings) {
+        if (b.CommandId == "view.toggle.views_dashboard") {
+            ++(smatchet::ui::KeyNeedsTracker(b.CommandId, b.ArgsJson) ? needs : free);
+        }
+    }
+    CHECK(needs == 1);
+    CHECK(free == 1);
+}
+
 TEST_CASE("Ctrl+Shift+V pastes only over a text field and only with exactly those modifiers") {
     CHECK(PastesAsPlainText(true, true, true, false, false, true));
     CHECK_FALSE(PastesAsPlainText(false, true, true, false, false, true));
@@ -90,6 +117,9 @@ TEST_CASE("a shortcut row's suffix tells rows of one command apart") {
     CHECK(KeybindingRowSuffix("pane.focus", "{\"index\":3}") == " (tab 3)");
     CHECK(KeybindingRowSuffix("pane.focus", "{\"last\":true}") == " (last tab)");
     CHECK(KeybindingRowSuffix("ui.zoom.in", "{}").empty());
+    CHECK(KeybindingRowSuffix("view.toggle.views_dashboard", "{\"action\":\"show\",\"via\":\"open_project_view\"}") ==
+          " (File menu)");
+    CHECK(KeybindingRowSuffix("view.toggle.views_dashboard", "{\"action\":\"show\"}").empty());
 }
 
 TEST_CASE("a button tooltip names every key bound to its command, and none for a cleared row") {

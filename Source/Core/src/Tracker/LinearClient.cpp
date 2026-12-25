@@ -4,16 +4,19 @@
 #include "Json/BoundedJsonParse.h"
 #include "LinearClientHelpers.h"
 #include "LinearIssueSearch.h"
+#include "LinearMutationPure.h"
 #include "LinearQueryFromJql.h"
 #include "Logger.h"
 #include "Tracker/StreamedFetchCollect.h"
 #include "TrackerFieldSchema.h"
 #include "TrackerHttpClient.h"
+#include "TrackerHttpPure.h"
 #include "TrackerHttpUtils.h"
 
 #include <cpr/cpr.h>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cctype>
 #include <cstddef>
 #include <map>
@@ -372,36 +375,113 @@ std::string LinearClient::BuildBrowseUrl(const TrackerConfig& /*cfg*/, const std
 
 namespace {
 
-// Append a select-like field built from a Linear `{nodes:[{id,name|displayName}]}`
-// collection. `valueKey` selects the display source ("name" or "displayName").
-void AddCatalogSelectField(TrackerFieldCatalogResult& catalog, const char* id, const char* name,
-                           TrackerFieldFamily family, const nlohmann::json& containerObj, const char* valueKey) {
+void AddCatalogTextField(TrackerFieldCatalogResult& catalog, const char* id, const char* name) {
     TrackerField f;
     f.Id = id;
     f.Name = name;
     f.Type = "string";
-    f.Family = family;
-    if (containerObj.is_object()) {
-        const nlohmann::json& nodes = containerObj.value("nodes", nlohmann::json::array());
-        if (nodes.is_array()) {
-            for (nlohmann::json::const_iterator it = nodes.begin(); it != nodes.end(); ++it) {
-                if (!it->is_object()) {
-                    continue;
-                }
-                TrackerFieldOption opt;
-                opt.Id = it->value("id", std::string());
-                opt.Value = it->value(valueKey, std::string());
-                if (opt.Value.empty()) {
-                    opt.Value = it->value("name", std::string());
-                }
-                f.AllowedValueOptions.push_back(opt);
-                if (!opt.Value.empty()) {
-                    f.AllowedValues.push_back(opt.Value);
-                }
+    f.Family = TrackerFieldFamily::Text; // without a family an offline edit cannot be queued
+    catalog.Fields.push_back(std::move(f));
+}
+
+// One of the team's option lists, and the catalog field it fills.
+struct TeamOptionList {
+    const char* Connection; // the GraphQL field of `team`
+    const char* NodeFields;
+    const char* DisplayKey; // which of them is shown; `name` when it is empty
+    const char* FieldId;
+    const char* FieldName;
+    TrackerFieldFamily Family;
+    // The most requests spent on the list. Labels get one: their cell is a multi-select, which copies its options for
+    // every visible row on every frame.
+    int MaxPages;
+};
+
+constexpr int kOptionsPerPage = 250; // the most Linear allows
+const TeamOptionList kTeamOptionLists[] = {
+    {"states", "id name type", "name", "status", "Status", TrackerFieldFamily::Status, 4},
+    {"members", "id name displayName", "displayName", "assignee", "Assignee", TrackerFieldFamily::UserSingle, 4},
+    {"labels", "id name", "name", "labels", "Labels", TrackerFieldFamily::Labels, 1},
+    {"projects", "id name", "name", "project", "Project", TrackerFieldFamily::SelectSingle, 4},
+};
+
+// `connection(first:…){nodes{…} pageInfo{…}}` for one option list.
+std::string TeamOptionSelection(const TeamOptionList& list, const char* afterArgument) {
+    return std::string(list.Connection) + "(first:" + std::to_string(kOptionsPerPage) + afterArgument + "){nodes{" +
+           list.NodeFields + "} pageInfo{hasNextPage endCursor}}";
+}
+
+// Appends the options of one page of `list`; returns the cursor of the next page, empty at the end.
+std::string AppendTeamOptions(const nlohmann::json& team, const TeamOptionList& list, TrackerField& field) {
+    const auto connection = team.find(list.Connection);
+    if (connection == team.end() || !connection->is_object()) {
+        return std::string();
+    }
+    const auto nodes = connection->find("nodes");
+    if (nodes != connection->end() && nodes->is_array()) {
+        std::size_t read = 0;
+        for (const nlohmann::json& node : *nodes) {
+            if (++read > static_cast<std::size_t>(kOptionsPerPage)) {
+                break; // more than was asked for; the grid copies this list often
             }
+            TrackerFieldOption option;
+            option.Id = smatchet::linear::StringOrEmpty(node, "id");
+            option.Value = smatchet::linear::StringOrEmpty(node, list.DisplayKey);
+            if (option.Value.empty()) {
+                option.Value = smatchet::linear::StringOrEmpty(node, "name");
+            }
+            if (option.Id.empty()) {
+                continue;
+            }
+            if (!option.Value.empty()) {
+                field.AllowedValues.push_back(option.Value);
+            }
+            field.AllowedValueOptions.push_back(std::move(option));
         }
     }
-    catalog.Fields.push_back(std::move(f));
+    return smatchet::linear::NextLinearCursor(*connection);
+}
+
+// The `team` object of a catalog answer.
+Result<nlohmann::json, TrackerError> FetchTeamOptions(const smatchet::linear::LinearRequestAuth& auth,
+                                                      const std::string& query, const nlohmann::json& variables) {
+    using TeamResult = Result<nlohmann::json, TrackerError>;
+    Result<nlohmann::json, TrackerError> answer =
+        smatchet::linear::PostLinearGraphQl(auth.ApiUrl, auth.ApiKey, query, variables);
+    if (!answer) {
+        LOG_ERROR("LinearClient::FetchFieldCatalog: %s", answer.error().Detail.c_str());
+        return answer;
+    }
+    const nlohmann::json::json_pointer teamPath("/data/team");
+    if (!answer.value().contains(teamPath) || !answer.value().at(teamPath).is_object()) {
+        return TeamResult::Err(TrackerErrorParse("Linear field-catalog response missing data.team"));
+    }
+    return TeamResult::Ok(std::move(answer.value().at(teamPath)));
+}
+
+// Reads the pages of `list` after the first one. A failed page fails the catalog: a cut list would replace the saved
+// full one (Pillar 6).
+TrackerError FetchRemainingTeamOptions(const smatchet::linear::LinearRequestAuth& auth, const std::string& teamId,
+                                       const TeamOptionList& list, std::string cursor, TrackerField& field) {
+    for (int page = 1; !cursor.empty(); ++page) {
+        if (page >= list.MaxPages) {
+            LOG_WARN("LinearClient: team %s has more %s than the %zu offered", teamId.c_str(), list.Connection,
+                     field.AllowedValueOptions.size());
+            break;
+        }
+        nlohmann::json variables = nlohmann::json::object();
+        variables["id"] = teamId;
+        variables["after"] = cursor;
+        const Result<nlohmann::json, TrackerError> team = FetchTeamOptions(
+            auth,
+            "query($id:String!,$after:String){ team(id:$id){ " + TeamOptionSelection(list, ", after:$after") + " } }",
+            variables);
+        if (!team) {
+            return team.error();
+        }
+        cursor = AppendTeamOptions(team.value(), list, field);
+    }
+    return TrackerError::Ok();
 }
 
 // Append the fixed 0–4 priority field (no fetch — plan § Approach).
@@ -421,135 +501,138 @@ void AddCatalogPriorityField(TrackerFieldCatalogResult& catalog) {
     catalog.Fields.push_back(std::move(f));
 }
 
-// Resolve the team UUID for the catalog query: cfg.LinearTeamId wins; otherwise
-// look up the team whose key matches projectKey (preferred) or cfg.LinearTeamKey
-// among the workspace teams. Returns empty when nothing resolves.
-std::string ResolveCatalogTeamId(const std::string& apiUrl, const std::string& apiKey, const std::string& teamIdCfg,
-                                 const std::string& teamKeyCfg, const std::string& projectKey,
-                                 TrackerError* outClassified = nullptr) {
-    if (!teamIdCfg.empty()) {
-        return teamIdCfg;
-    }
-    const std::string wantKey = !projectKey.empty() ? projectKey : teamKeyCfg;
-    if (wantKey.empty()) {
-        return "";
-    }
-    const std::string body = smatchet::linear::BuildGraphQLBody("query { teams(first: 100) { nodes { id key name } } }",
-                                                                nlohmann::json::object());
-    const cpr::Response resp = TrackerPostLogged("LinearClient", apiUrl, BuildLinearHeaders(apiKey), body);
+} // namespace
+
+namespace smatchet {
+namespace linear {
+
+Result<nlohmann::json, TrackerError> PostLinearGraphQl(const std::string& apiUrl, const std::string& apiKey,
+                                                       const std::string& document, const nlohmann::json& variables) {
+    using GraphQlResult = Result<nlohmann::json, TrackerError>;
+    /* PILLAR2_WORKER_ONLY */ // est-latency: 15000ms
+    const cpr::Response resp =
+        TrackerPostLogged("LinearClient", apiUrl, BuildLinearHeaders(apiKey), BuildGraphQLBody(document, variables));
+    LogRateLimitHeaders(resp.header);
     // Bounded parse of the untrusted HTTP body (discarded on failure) — audit: unbounded-recursion-DoS.
     nlohmann::json parsed = smatchet::json_safe::ParseBoundedOrDiscarded(resp.text);
-    std::string errorMessage;
-    if (resp.status_code != 200 || parsed.is_discarded() ||
-        smatchet::linear::LinearResponseHasErrors(parsed, errorMessage) || !parsed.is_object() ||
-        !parsed.contains("data") || !parsed["data"].is_object() || !parsed["data"].contains("teams")) {
-        if (outClassified && resp.status_code != 200) {
-            *outClassified = ClassifyRejectedHttpStatus(resp.status_code, "Linear team lookup failed (HTTP " +
-                                                                              std::to_string(resp.status_code) + ")");
-        }
-        return "";
+    std::string message;
+    const bool refused = !parsed.is_discarded() && LinearResponseHasErrors(parsed, message);
+    if (message.empty()) {
+        message = ExtractLinearErrorMessage(static_cast<int>(resp.status_code), resp.text);
     }
-    const nlohmann::json& nodes = parsed["data"]["teams"].value("nodes", nlohmann::json::array());
-    if (!nodes.is_array()) {
-        return "";
+    message = RedactHttpBodyForLog(message); // Linear's own text: no reflected key, bounded length
+    const TrackerErrorKind kind = LinearResponseErrorKind(parsed);
+    if (kind == TrackerErrorKind::RateLimited || kind == TrackerErrorKind::ServerError) {
+        return GraphQlResult::Err(MakeTrackerError(kind, std::move(message), static_cast<int>(resp.status_code)));
     }
-    for (nlohmann::json::const_iterator it = nodes.begin(); it != nodes.end(); ++it) {
-        if (it->is_object() && it->value("key", std::string()) == wantKey) {
-            return it->value("id", std::string());
-        }
+    if (resp.status_code != 200) {
+        return GraphQlResult::Err(ClassifyRejectedTrackerResponse(resp, message));
     }
-    return "";
+    if (parsed.is_discarded()) {
+        return GraphQlResult::Err(TrackerErrorParse(std::move(message)));
+    }
+    if (refused) {
+        return GraphQlResult::Err(TrackerErrorInvalidRequest(std::move(message)));
+    }
+    return GraphQlResult::Ok(std::move(parsed));
 }
 
-} // namespace
+Result<std::string, TrackerError> ResolveLinearTeamIdByKey(const std::string& apiUrl, const std::string& apiKey,
+                                                           const std::string& teamKey) {
+    using TeamResult = Result<std::string, TrackerError>;
+    const Result<nlohmann::json, TrackerError> answer = PostLinearGraphQl(
+        apiUrl, apiKey, "query { teams(first: 100) { nodes { id key name } } }", nlohmann::json::object());
+    if (!answer) {
+        TrackerError error = answer.error();
+        error.Detail = "Linear team lookup failed: " + error.Detail;
+        return TeamResult::Err(std::move(error));
+    }
+    const nlohmann::json& parsed = answer.value();
+    const nlohmann::json::json_pointer nodesPath("/data/teams/nodes");
+    if (!parsed.contains(nodesPath) || !parsed.at(nodesPath).is_array()) {
+        return TeamResult::Err(TrackerErrorParse("Linear team lookup returned an unreadable answer."));
+    }
+    const nlohmann::json& nodes = parsed.at(nodesPath);
+    const auto team = std::find_if(nodes.begin(), nodes.end(), [&teamKey](const nlohmann::json& node) {
+        return smatchet::linear::StringOrEmpty(node, "key") == teamKey;
+    });
+    const std::string teamId = team == nodes.end() ? std::string() : smatchet::linear::StringOrEmpty(*team, "id");
+    if (teamId.empty()) {
+        return TeamResult::Err(TrackerErrorInvalidRequest("Linear team '" + teamKey + "' was not found."));
+    }
+    return TeamResult::Ok(teamId);
+}
+
+} // namespace linear
+} // namespace smatchet
 
 Result<TrackerFieldCatalogResult, TrackerError> LinearClient::FetchFieldCatalog(const TrackerConfig& cfg,
                                                                                 const std::string& projectKey) {
     using CatalogResult = Result<TrackerFieldCatalogResult, TrackerError>;
-    // Per-team catalog: status (states), assignee (members), labels, project, +
+    // Per-team catalog: title, description, status (states), assignee (members), labels, project, +
     // the fixed priority enum. Option UUIDs in TrackerFieldOption::Id, display in
     // ::Value (plan § Approach). cfg-carrying — resolve from the live cfg (#979).
     const smatchet::linear::LinearRequestAuth auth = ResolveAuth(&cfg);
     if (auth.ApiKey.empty()) {
         return CatalogResult::Err(TrackerErrorAuth(kApiKeyMissingError));
     }
-    TrackerError teamClassified;
-    const std::string teamId = ResolveCatalogTeamId(auth.ApiUrl, auth.ApiKey, cfg.LinearTeamId, cfg.LinearTeamKey,
-                                                    projectKey, &teamClassified);
-    if (teamId.empty() && !teamClassified.IsOk()) {
-        return CatalogResult::Err(teamClassified);
-    }
+    std::string teamId = cfg.LinearTeamId;
     if (teamId.empty()) {
-        return CatalogResult::Err(TrackerErrorInvalidRequest(
-            "LinearClient::FetchFieldCatalog: no Linear team configured (set Preferences > Tracker > Backend & "
-            "credentials > Team Key, or Team)"));
+        const std::string& teamKey = !projectKey.empty() ? projectKey : cfg.LinearTeamKey;
+        if (teamKey.empty()) {
+            return CatalogResult::Err(TrackerErrorInvalidRequest(
+                "LinearClient::FetchFieldCatalog: no Linear team configured (set Preferences > Tracker > Backend & "
+                "credentials > Team Key, or Team)"));
+        }
+        Result<std::string, TrackerError> resolved =
+            smatchet::linear::ResolveLinearTeamIdByKey(auth.ApiUrl, auth.ApiKey, teamKey);
+        if (!resolved) {
+            return CatalogResult::Err(resolved.error());
+        }
+        teamId = std::move(resolved.value());
     }
 
-    const char* const kCatalogQuery =
-        "query($id:String!){ team(id:$id){ id key name "
-        "states{nodes{id name type}} labels{nodes{id name}} members{nodes{id name displayName}} "
-        "projects{nodes{id name}} } }";
+    std::string query = "query($id:String!){ team(id:$id){ id";
+    for (const TeamOptionList& list : kTeamOptionLists) {
+        query += " " + TeamOptionSelection(list, "");
+    }
+    query += " } }";
     nlohmann::json variables = nlohmann::json::object();
     variables["id"] = teamId;
-    const std::string body = smatchet::linear::BuildGraphQLBody(kCatalogQuery, variables);
-    const cpr::Response resp = TrackerPostLogged("LinearClient", auth.ApiUrl, BuildLinearHeaders(auth.ApiKey), body);
-    LogRateLimitHeaders(resp.header);
-
-    // Bounded parse of the untrusted HTTP body (discarded on failure) — audit: unbounded-recursion-DoS.
-    nlohmann::json parsed = smatchet::json_safe::ParseBoundedOrDiscarded(resp.text);
-    std::string errorMessage;
-    if (resp.status_code != 200 || parsed.is_discarded() ||
-        smatchet::linear::LinearResponseHasErrors(parsed, errorMessage)) {
-        const std::string msg =
-            errorMessage.empty()
-                ? smatchet::linear::ExtractLinearErrorMessage(static_cast<int>(resp.status_code), resp.text)
-                : errorMessage;
-        LOG_ERROR("LinearClient::FetchFieldCatalog: HTTP %ld — %s", resp.status_code, msg.c_str());
-        // This branch also fires on a 200 carrying GraphQL errors; ClassifyRejectedHttpStatus keeps that non-Ok.
-        return CatalogResult::Err(ClassifyRejectedHttpStatus(resp.status_code, msg));
-    }
-    if (!parsed.is_object() || !parsed.contains("data") || !parsed["data"].is_object() ||
-        !parsed["data"].contains("team") || !parsed["data"]["team"].is_object()) {
-        return CatalogResult::Err(TrackerErrorParse("Linear field-catalog response missing data.team"));
+    const Result<nlohmann::json, TrackerError> team = FetchTeamOptions(auth, query, variables);
+    if (!team) {
+        return CatalogResult::Err(team.error());
     }
 
-    const nlohmann::json& team = parsed["data"]["team"];
     TrackerFieldCatalogResult outCatalog;
-    AddCatalogSelectField(outCatalog, "status", "Status", TrackerFieldFamily::Status,
-                          team.value("states", nlohmann::json::object()), "name");
-    AddCatalogSelectField(outCatalog, "assignee", "Assignee", TrackerFieldFamily::UserSingle,
-                          team.value("members", nlohmann::json::object()), "displayName");
-    AddCatalogSelectField(outCatalog, "labels", "Labels", TrackerFieldFamily::Labels,
-                          team.value("labels", nlohmann::json::object()), "name");
+    AddCatalogTextField(outCatalog, "summary", "Title");
+    AddCatalogTextField(outCatalog, "description", "Description");
+    for (const TeamOptionList& list : kTeamOptionLists) {
+        TrackerField field;
+        field.Id = list.FieldId;
+        field.Name = list.FieldName;
+        field.Type = "string";
+        field.Family = list.Family;
+        const TrackerError rest =
+            FetchRemainingTeamOptions(auth, teamId, list, AppendTeamOptions(team.value(), list, field), field);
+        if (!rest.IsOk()) {
+            return CatalogResult::Err(rest);
+        }
+        outCatalog.Fields.push_back(std::move(field));
+    }
     AddCatalogPriorityField(outCatalog);
-    AddCatalogSelectField(outCatalog, "project", "Project", TrackerFieldFamily::SelectSingle,
-                          team.value("projects", nlohmann::json::object()), "name");
     LOG_INFO("LinearClient::FetchFieldCatalog: team=%s fields=%zu", teamId.c_str(), outCatalog.Fields.size());
     return CatalogResult::Ok(std::move(outCatalog));
 }
 
 Result<std::unordered_map<std::string, bool>, TrackerError>
-LinearClient::FetchIssueEditMeta(const TrackerConfig& cfg, const std::string& /*issueKeyOrId*/) {
+LinearClient::FetchIssueEditMeta(const TrackerConfig& /*cfg*/, const std::string& /*issueKeyOrId*/) {
     using EditMetaResult = Result<std::unordered_map<std::string, bool>, TrackerError>;
-    // Linear has no per-issue editmeta/permission API — every catalog field is
-    // editable with a write-scoped key. Return an all-true map for the catalog
-    // field ids so AppController caches a positive result and stops re-fetching
-    // per UI frame (mirrors GitHubClient's all-true rationale).
+    // Linear has no per-issue permission API: every catalog field is editable with a write-scoped key, and the
+    // field ids are fixed, so no request is made.
     std::unordered_map<std::string, bool> outFieldIdCanEdit;
-    Result<TrackerFieldCatalogResult, TrackerError> catalog = FetchFieldCatalog(cfg, std::string());
-    if (catalog) {
-        const std::vector<TrackerField>& fields = catalog.value().Fields;
-        for (std::size_t i = 0; i < fields.size(); ++i) {
-            outFieldIdCanEdit[fields[i].Id] = true;
-        }
-    } else {
-        // Catalog fetch failed (no team / transport) — fall back to the static
-        // field ids the mapper always writes so the grid still has a positive map.
-        const char* const kStaticEditable[] = {"summary", "description", "status", "assignee",
-                                               "labels",  "priority",    "project"};
-        for (const char* id : kStaticEditable) {
-            outFieldIdCanEdit[id] = true;
-        }
+    for (const char* id : {"summary", "description", "status", "assignee", "labels", "priority", "project"}) {
+        outFieldIdCanEdit[id] = true;
     }
     return EditMetaResult::Ok(std::move(outFieldIdCanEdit));
 }

@@ -97,7 +97,7 @@ bool MapPlanePropertyToField(const nlohmann::json& prop, TrackerField& out) {
     }
     const std::string pt = ToUpperAsciiCopy(JsonFieldToString(prop, "property_type"));
     out.IsCustom = true;
-    out.ReadOnly = prop.value("is_readonly", false);
+    out.ReadOnly = true; // custom values have their own endpoint, which Smatchet does not write yet
     if (prop.contains("is_required") && prop["is_required"].is_boolean()) {
         out.IsRequired = prop["is_required"].get<bool>();
     }

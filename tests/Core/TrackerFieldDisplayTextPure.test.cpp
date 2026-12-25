@@ -142,6 +142,18 @@ TEST_CASE("ValuesFromText: a status label becomes its id") {
     CHECK(Ok(unloaded, std::string(" ") + kUuid + " ", ChoiceRef::IdOnly) == Values{kUuid});
 }
 
+TEST_CASE("ValuesFromText: a name two people share is refused, their ids are not") {
+    TrackerField people = Field(TrackerFieldFamily::UserMulti,
+                                {Option("u1", "Alex Kim"), Option("u2", "Alex Kim"), Option("u3", "Bo Ito")});
+    people.IsUserType = true;
+    CHECK(Refused(people, "Alex Kim", ChoiceRef::IdOnly));
+    CHECK(Refused(people, "Bo Ito, Alex Kim", ChoiceRef::IdOnly));
+    CHECK(Ok(people, "u2, Bo Ito", ChoiceRef::IdOnly) == Values{"u2", "u3"});
+    people.Family = TrackerFieldFamily::UserSingle;
+    CHECK(Refused(people, "Alex Kim", ChoiceRef::IdOnly));
+    CHECK(Refused(people, "Alex Kim"));
+}
+
 TEST_CASE("ValuesFromText: a blank text clears a record with no values, not with an empty id") {
     TrackerField assignee = Field(TrackerFieldFamily::UserSingle);
     assignee.IsUserType = true;

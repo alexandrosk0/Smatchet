@@ -598,6 +598,29 @@ TEST_CASE("ResolveHighlight: stays on its own row, else follows the identity, el
     CHECK(ResolveHighlight(rows, more.data(), 4, nullptr, third, 99) == 3); // a stale index is not trusted
 }
 
+TEST_CASE("IsSameRow: a rebuilt list that puts another option at the index is not the same row") {
+    std::vector<ItemView> items = {MakeItem("a", "Alpha"), MakeItem("b", "Beta"), MakeItem("c", "Gamma")};
+    ModelInput in;
+    in.Items = items.data();
+    in.Count = 3;
+    std::vector<Row> rows;
+    BuildRows(in, rows);
+    RowIdentity beta;
+    IdentityOfRow(rows, items.data(), 3, nullptr, 1, beta);
+    CHECK(IsSameRow(rows, items.data(), 3, nullptr, beta, 1));
+    CHECK_FALSE(IsSameRow(rows, items.data(), 3, nullptr, beta, 0));
+    CHECK_FALSE(IsSameRow(rows, items.data(), 3, nullptr, beta, -1));
+    CHECK_FALSE(IsSameRow(rows, items.data(), 3, nullptr, beta, 3));
+    CHECK_FALSE(IsSameRow(rows, items.data(), 3, nullptr, RowIdentity(), 1)); // nothing was highlighted yet
+
+    // "Beta" leaves the list: "Gamma" takes its index, and the Space meant for "Beta" is not for it.
+    std::vector<ItemView> fewer = {items[0], items[2]};
+    in.Items = fewer.data();
+    in.Count = 2;
+    BuildRows(in, rows);
+    CHECK_FALSE(IsSameRow(rows, fewer.data(), 2, nullptr, beta, 1));
+}
+
 TEST_CASE("DecideHighlight: an untouched highlight is the default of the list as it is now") {
     // Filter "abby": "Crabby" contains it, "Zed" only by its secondary text. "Crabby" is the default.
     std::vector<ItemView> items = {MakeItem("1", "Crabby"), MakeItem("2", "Zed", "abby@example.com")};
