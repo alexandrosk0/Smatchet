@@ -574,6 +574,15 @@ TEST_CASE("FieldCatalogCache: saved components and issue types stand in only for
         REQUIRE(fetched.IssueTypeMeta.size() == 1);
         CHECK(fetched.IssueTypeMeta[0].IssueTypeName == "Bug");
     }
+    SUBCASE("a project key typed in lower case is the same project") {
+        TrackerFieldCatalogResult lower;
+        lower.Fields = {field("priority", true)};
+        REQUIRE(FieldCatalogCache::SaveFieldCatalogSnapshot(JiraKey("one"), "Jira", "big.example", "one", 16,
+                                                            {field("priority", false)}, {}, {issueType("ONE", "Bug")},
+                                                            error));
+        FieldCatalogCache::FillIncompleteOptionsFromSnapshot(JiraConfig(), "one", lower);
+        CHECK(lower.IssueTypeMeta.size() == 1);
+    }
     SUBCASE("issue types that loaded are left alone") {
         fetched.Fields = {field("priority", true)};
         fetched.IssueTypeMeta = {issueType("ONE", "Story")};
