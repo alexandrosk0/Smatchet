@@ -378,8 +378,7 @@ void DictationInsertionRouter::InsertIntoFocusedInputText(const std::string& tex
     // unregistered the widget between hotkey-release and transcription
     // completion). Materialise into a local Entry so the splice math
     // below works unchanged. See header for the dangling-pointer
-    // discussion — risk is bounded because every Smatchet dictation
-    // surface uses caller-static buffers.
+    // discussion: a registered buffer must outlive its registration.
     Entry shadowEntry;
     if (selected == nullptr && shadowBuf_ != nullptr && shadowCap_ > 0) {
         shadowEntry.Buf = shadowBuf_;

@@ -118,12 +118,15 @@ inline bool Combo(const char* label, int* current_item, const char* (*getter)(vo
 //
 // ImGui re-reads dictated text without reporting an edit, so the hook reports it: it returns true, and marks the
 // item edited, on the draw that shows text dictated into the field.
-bool HookDictationOnLastItem(char* buf, std::size_t buf_size);
+//
+// The router keeps `buf` until the field loses the focus or longer, so `buf` must outlive the frame. A field that
+// takes no text (`takesText` false, a read-only one) is never registered.
+bool HookDictationOnLastItem(char* buf, std::size_t buf_size, bool takesText = true);
 
 // What a routed field returns: ImGui's own result, or true for dictated text. A field that returns true on Enter
 // only keeps ImGui's result.
 inline bool RoutedInputResult(bool result, ImGuiInputTextFlags flags, char* buf, std::size_t buf_size) {
-    const bool dictated = HookDictationOnLastItem(buf, buf_size);
+    const bool dictated = HookDictationOnLastItem(buf, buf_size, (flags & ImGuiInputTextFlags_ReadOnly) == 0);
     return result || (dictated && (flags & ImGuiInputTextFlags_EnterReturnsTrue) == 0);
 }
 

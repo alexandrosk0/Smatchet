@@ -105,6 +105,7 @@
 
 #include "AppController.h"
 #include "Commands/Scenarios/UiTestScenario.h"
+#include "DictationInsertionRouter.h"
 #include "DraftStore.h" // the Quick Create and draft-row drafts (audit #51)
 #include "IssueDraft.h" // synthetic offline-create enqueue (case 8)
 #include "SmatchetUiSession.h"
@@ -1127,6 +1128,40 @@ void RegisterQuickCreateDraftKept(ImGuiTestEngine* engine) {
     };
 }
 
+#if defined(SMATCHET_WITH_WHISPER) // the router is a no-op stub without Whisper
+// Text dictated into the description, with nothing typed after it, is kept like typed text and makes Esc ask before
+// it is lost, also with an empty summary (Issue #3321).
+void RegisterQuickCreateKeepsDictatedText(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DataDependentWindowsSmoke", "QuickCreate_DictatedDescriptionIsKept");
+    t->GuiFunc = ClearActiveIdGui;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        g_ui.quickCreateArgSummary.clear();
+        g_ui.quickCreateArgDescription.clear();
+        EraseQuickCreateDraftForTest();
+        IM_CHECK_NO_RET(OpenQuickCreateWithCaret(ctx));
+        ctx->SetRef("Quick Create Issue");
+        ctx->ItemClick("##quickcreate_desc");
+        ctx->Yield(2);
+        g_ui.quickCreateDescUserEdited = false;
+        g_dictationRouter.InsertIntoFocusedInputText("Said body", ImGui::GetActiveID());
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(QuickCreateDescriptionText().c_str(), "Said body");
+        IM_CHECK_NO_RET(g_ui.quickCreateDescUserEdited); // the context prefill must not replace it
+        IM_CHECK_STR_EQ_NO_RET(KeptDraftText("quickcreate.description", "popup").c_str(), "Said body");
+
+        const int popupsBefore = GImGui->OpenPopupStack.Size;
+        DeactivateFieldForTest(ctx);
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(GImGui->OpenPopupStack.Size == popupsBefore + 1);
+        ClosePopupsAbove(popupsBefore);
+        EraseQuickCreateDraftForTest();
+        g_ui.showQuickCreateIssue = false;
+        ctx->Yield();
+    };
+}
+#endif
+
 // Audit #51: an open that passes its own text (summary=) neither restores nor rewrites the kept entry until
 // the user edits; a create that may have gone through marks the entry, and the next open says to check.
 void RegisterQuickCreateDraftArgsAndMaybeCreated(ImGuiTestEngine* engine) {
@@ -1651,6 +1686,9 @@ extern "C" void SmatchetRegisterDataDependentWindowsSmokeTests(ImGuiTestEngine* 
     RegisterQuickCreateCreateNamesItsKey(engine);
     RegisterQuickCreateSaysWhatIsMissing(engine);
     RegisterQuickCreateDraftKept(engine);
+#if defined(SMATCHET_WITH_WHISPER)
+    RegisterQuickCreateKeepsDictatedText(engine);
+#endif
     RegisterQuickCreateDraftArgsAndMaybeCreated(engine);
     RegisterQuickCreateCallerTextReplacesKeptDraft(engine);
     RegisterQuickCreateEscIgnoresOtherWindowsPopups(engine);

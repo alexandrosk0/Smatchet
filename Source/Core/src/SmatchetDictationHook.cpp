@@ -32,8 +32,8 @@ bool TakeReloadOfLastItem(ImGuiID itemId) {
 
 } // namespace
 
-bool HookDictationOnLastItem(char* buf, std::size_t buf_size) {
-    const bool active = ::ImGui::IsItemActive() || ::ImGui::IsItemFocused();
+bool HookDictationOnLastItem(char* buf, std::size_t buf_size, bool takesText) {
+    const bool active = takesText && (::ImGui::IsItemActive() || ::ImGui::IsItemFocused());
     if (active) {
         // Capture the just-drawn widget's ImGui id so the router can pick the
         // correct entry from multiple registered surfaces when
