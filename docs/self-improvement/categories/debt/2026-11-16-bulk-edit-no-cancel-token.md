@@ -20,4 +20,6 @@ Concrete next action:
   assert the job ends with the rest skipped.
 
 Status: open
-Last-reviewed: 2026-11-16
+Note (2026-12-22): still true. It needs a decision by a person: where the "Stop" control goes, and whether stopping
+also removes rows already queued offline.
+Last-reviewed: 2026-12-22

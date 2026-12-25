@@ -552,6 +552,7 @@ void SmatchetImGuiHost::initRegisterPlugins(const InitOptions& options, const Tr
     (void)cfg;
 #if defined(SMATCHET_WITH_MCP)
     {
+        ImplData->Plugins.SetMcpPluginFactory(&McpPlugin::CreateStartingWith);
         const int mcpPort = (cfg.McpPort >= 1 && cfg.McpPort <= 65535) ? cfg.McpPort : options.McpPort;
         if (cfg.McpEnabled) {
             ImplData->Plugins.Register(std::make_unique<McpPlugin>(mcpPort));

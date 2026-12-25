@@ -5,6 +5,7 @@
 #include "Commands/FuzzyMatch.h"
 #include "Commands/ParamBoundsPure.h"
 #include "ConfigManager.h"
+#include "ConfigSaveWorker.h"
 #include "TunableLimits.h"
 #include "Json/BoundedJsonParse.h"
 #include "JsonParseUtil.h"
@@ -13,7 +14,11 @@
 #include <cstdio>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <cstdint>
+#include <exception>
+#include <memory>
 #include <stdexcept>
 #include <utility>
 
@@ -22,7 +27,17 @@
 namespace smatchet {
 namespace cmd {
 
-CommandRegistry::CommandRegistry() = default;
+namespace {
+
+// Process-wide, so no two registries ever report the same revision.
+std::uint64_t NextRevision() noexcept {
+    static std::atomic<std::uint64_t> s_next{1};
+    return s_next.fetch_add(1, std::memory_order_relaxed);
+}
+
+} // namespace
+
+CommandRegistry::CommandRegistry() : revision_(NextRevision()) {}
 CommandRegistry::~CommandRegistry() = default;
 
 void CommandRegistry::Register(Command cmd) {
@@ -45,6 +60,7 @@ void CommandRegistry::Register(Command cmd) {
         }
     }
     byName_.emplace(cmd.Name, std::move(cmd));
+    revision_.store(NextRevision(), std::memory_order_release);
 }
 
 bool CommandRegistry::HasExact(const std::string& name) const {
@@ -351,12 +367,37 @@ CommandResult CommandRegistry::Dispatch(const std::string& name, const nlohmann:
                  snapshot.Name.c_str(), CommandSourceString(ctx.Source), ctx.ConfirmedDestructive ? 1 : 0,
                  ctx.DryRun ? 1 : 0);
     }
+    // Before the confirm gate: confirming cannot help, so do not ask for it.
+    if (RefusesLuaOverMcp(ctx.Source, snapshot.EvaluatesLua, ctx.McpLuaAllowed)) {
+        LOG_WARN("CommandRegistry: '%s' refused over MCP: mcpAllowLuaExecution is off", snapshot.Name.c_str());
+        return CommandResult::Failure(
+            ErrorCode::HandlerError,
+            "Command '" + snapshot.Name +
+                "' runs Lua and is disabled over MCP by configuration "
+                "(mcpAllowLuaExecution is off).",
+            "Run it from the command palette. A person can turn on 'Allow MCP run_lua tool' in "
+            "Preferences: an MCP client then has the run_lua tool, and the command line can "
+            "run this command with --spawn.");
+    }
     if (RequiresExplicitConfirm(ctx.Source, snapshot.Destructive, ctx.ConfirmedDestructive, ctx.DryRun)) {
         CommandResult r =
             CommandResult::Failure(ErrorCode::ConfirmRequired,
                                    "Command '" + snapshot.Name + "' is destructive and requires explicit confirmation.",
                                    "Re-run with --yes (or --dry-run to preview).");
         return r;
+    }
+
+    // (4b) local-user-only guard. After the confirm guard, so an unconfirmed destructive call still
+    // gets the same confirm-required answer as any other; a confirmed one is refused here, because
+    // the caller confirming its own call is the thing this stops. A dry run is refused too.
+    if (snapshot.LocalUserOnly && IsRemoteControl(ctx)) {
+        LOG_WARN("CommandRegistry: refused local-user-only command '%s' from source=%s", snapshot.Name.c_str(),
+                 CommandSourceString(ctx.Source));
+        return CommandResult::Failure(
+            ErrorCode::Forbidden, "Command '" + snapshot.Name + "' can only be run by the person using this computer.",
+            "Run it from the command palette, or from the command line with --spawn. It is not available "
+            "to MCP clients (a command line attached to an open window included) or to Lua scripts, and "
+            "no flag changes that.");
     }
 
     // (5) dry-run-unsupported guard.
@@ -414,63 +455,73 @@ std::vector<std::string> CommandRegistry::Recents(size_t limit) const {
     return out;
 }
 
-static std::string RecentsPath() { return ConfigManager::GetUserDataDirectory() + "cmd_recents.json"; }
+// Top-level key of the merged config JSON that holds the recent command names, newest first.
+static const char* const kRecentsConfigKey = "command_recents";
+
+// Where the recents lived before they moved into the config file; read once, never written.
+static std::string LegacyRecentsPath() { return ConfigManager::GetUserDataDirectory() + "cmd_recents.json"; }
+
+// The legacy file's document, or null when it is missing or unreadable.
+static nlohmann::json ReadLegacyRecents() {
+    const std::unique_ptr<std::FILE, int (*)(std::FILE*)> f(std::fopen(LegacyRecentsPath().c_str(), "rb"),
+                                                            &std::fclose);
+    if (!f) {
+        return nlohmann::json();
+    }
+    std::string content;
+    char buf[512];
+    std::size_t n = 0;
+    // The recents list is a short array of strings (capped at CommandRecentsMax). Bound
+    // the read at 64 KiB so a corrupt/hostile file can't balloon the heap before
+    // the bounded parse — well above any legitimate recents document.
+    constexpr std::size_t kRecentsReadCap = 64 * 1024;
+    while (content.size() <= kRecentsReadCap && (n = std::fread(buf, 1, sizeof(buf), f.get())) > 0) {
+        content.append(buf, n);
+    }
+    std::string parseErr;
+    nlohmann::json j = json_safe::ParseBounded(content, parseErr);
+    if (!parseErr.empty()) {
+        LOG_DEBUG("CommandRegistry: recents JSON parse failed; starting empty");
+        return nlohmann::json();
+    }
+    return j;
+}
 
 void CommandRegistry::SaveRecents() const {
     std::vector<std::string> snap;
     {
         std::lock_guard<std::mutex> lk(mutex_);
+        if (!persistRecents_) {
+            return;
+        }
         snap.assign(recents_.begin(), recents_.end());
     }
-    const std::string path = RecentsPath();
-    std::FILE* f = std::fopen(path.c_str(), "wb");
-    if (!f) {
-        LOG_WARN("CommandRegistry::SaveRecents: cannot open %s", path.c_str());
-        return;
-    }
-    nlohmann::json j = snap;
-    const std::string s = j.dump();
-    std::fwrite(s.data(), 1, s.size(), f);
-    std::fclose(f);
+    smatchet::config_save::EnqueueConfigJsonKey(kRecentsConfigKey, nlohmann::json(snap));
 }
 
 void CommandRegistry::LoadRecents() {
-    const std::string path = RecentsPath();
-    std::FILE* f = std::fopen(path.c_str(), "rb");
-    if (!f)
-        return;
-    std::string content;
-    char buf[512];
-    size_t n;
-    // The recents list is a short array of strings (capped at CommandRecentsMax). Bound
-    // the read at 64 KiB so a corrupt/hostile file can't balloon the heap before
-    // the bounded parse — well above any legitimate recents document.
-    constexpr size_t kRecentsReadCap = 64 * 1024;
-    while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) {
-        content.append(buf, n);
-        if (content.size() > kRecentsReadCap)
-            break;
-    }
-    std::fclose(f);
     try {
-        std::string parseErr;
-        const nlohmann::json j = json_safe::ParseBounded(content, parseErr);
-        if (!parseErr.empty()) {
-            LOG_DEBUG("CommandRegistry: recents JSON parse failed; starting empty");
+        bool configUnreadable = false;
+        const nlohmann::json config = ConfigManager::LoadMergedConfigJson(&configUnreadable);
+        {
+            std::lock_guard<std::mutex> lk(mutex_);
+            persistRecents_ = !configUnreadable;
+        }
+        const auto it = config.is_object() ? config.find(kRecentsConfigKey) : config.end();
+        const nlohmann::json names = it != config.end() ? *it : ReadLegacyRecents();
+        if (!names.is_array()) {
             return;
         }
-        if (!j.is_array())
-            return;
         std::lock_guard<std::mutex> lk(mutex_);
         recents_.clear();
-        const size_t recentsMax = static_cast<size_t>(limits::Get().CommandRecentsMax);
-        for (const auto& item : j) {
+        const std::size_t recentsMax = static_cast<std::size_t>(limits::Get().CommandRecentsMax);
+        for (const auto& item : names) {
             if (item.is_string() && recents_.size() < recentsMax) {
                 recents_.push_back(item.get<std::string>());
             }
         }
-    } catch (...) {
-        LOG_DEBUG("CommandRegistry: recents JSON parse failed; starting empty");
+    } catch (const std::exception& e) {
+        LOG_WARN("CommandRegistry: recent commands not loaded: %s", e.what());
     }
 }
 

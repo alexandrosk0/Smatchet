@@ -23,11 +23,6 @@
 #include <string>
 #include <utility>
 
-// Same g_ui singleton accessed by SmatchetUI.cpp / ViewToggleCommands.cpp —
-// file-static definition lives in SmatchetUI.cpp. extern avoids a getter on
-// AppController for what is a bag of UI state.
-extern UiDrawSession g_ui;
-
 namespace smatchet {
 namespace cmd {
 

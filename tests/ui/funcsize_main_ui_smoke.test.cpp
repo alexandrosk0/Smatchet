@@ -51,10 +51,6 @@
 #include <string>
 #include <vector>
 
-// g_ui — the shared bag of UI-thread visibility flags. ViewToggleCommands.cpp
-// flips these same fields to open/close panels; we set them directly here.
-extern UiDrawSession g_ui;
-
 namespace {
 
 template <typename Pred> bool YieldUntil(ImGuiTestContext* ctx, Pred pred, int maxFrames = 300) {
@@ -169,24 +165,34 @@ void RegisterMainMenuBarRenderSmoke(ImGuiTestEngine* engine) {
 // BeginPopupModal uses (SmatchetLocalization::WindowTitle joins with "###" for a
 // language-stable ID).
 const char* const kToolbarEditorTitle = "Customize Toolbar###SmatchetToolbarEditor";
+const char* const kToolbarDiscardTitle = "Discard changes?###SmatchetToolbarDiscard";
 
-// A live toast sits over the bottom right of the window, where the editor's footer buttons are, and takes the
-// mouse click meant for them. Which toast is up depends on runner speed, so clear them all before such a click.
+// A live toast sits over the bottom right of the window and takes a mouse click meant for what is under it.
+// Which toast is up depends on runner speed, so clear them all before a mouse click.
 void ClearToasts(ImGuiTestContext* ctx) {
     SmatchetToastManager::Instance().DismissAllLive();
     ctx->Yield(2); // the toast's hit window goes away the frame after it stops being drawn
 }
 
-// Closes the editor through its Cancel button: Save would persist the toolbar into
-// later tests.
+// Closes the editor without saving: Save would persist the toolbar into later tests. The editor's footer is
+// where toasts appear, and one raised while the mouse travels there takes the click even after ClearToasts,
+// so this goes by keyboard.
 void CloseToolbarEditor(ImGuiTestContext* ctx) {
     if (!WindowIsLive(kToolbarEditorTitle)) {
         return;
     }
-    ClearToasts(ctx);
-    ctx->SetRef(kToolbarEditorTitle);
-    ctx->ItemClick("Cancel");
-    YieldUntil(ctx, [] { return !WindowIsLive(kToolbarEditorTitle); }, 60);
+    // Esc may first close the command list or leave a field. Then it closes an unchanged editor, or asks
+    // about the edits.
+    for (int i = 0; i < 4 && WindowIsLive(kToolbarEditorTitle) && !WindowIsLive(kToolbarDiscardTitle); ++i) {
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(3);
+    }
+    if (WindowIsLive(kToolbarDiscardTitle)) {
+        ClearToasts(ctx);
+        ctx->SetRef(kToolbarDiscardTitle);
+        ctx->ItemClick("**/Discard");
+    }
+    IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !WindowIsLive(kToolbarEditorTitle); }, 60));
 }
 
 // Opens the editor and leaves the ref on it. False (checked or logged) when the app is
@@ -327,8 +333,7 @@ void RegisterToolbarEditorCommandPick(ImGuiTestEngine* engine) {
         ctx->Yield(2);
 
         const std::size_t count = before.Buttons.size() + 1;
-        ClearToasts(ctx);
-        ctx->ItemClick("Save");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter); // Save, by its key: a toast can cover the button
         ctx->Yield(3);
         IM_CHECK_NO_RET(g_ui.cfg.Toolbar.Buttons.size() == count);
         if (g_ui.cfg.Toolbar.Buttons.size() == count) {

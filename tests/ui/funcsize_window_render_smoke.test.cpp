@@ -46,10 +46,9 @@
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
-// g_ui — the shared bag of UI-thread visibility flags. ViewToggleCommands.cpp
-// flips these same fields to open/close panels; we set them directly here to
-// avoid threading a command dispatch through the test.
-extern UiDrawSession g_ui;
+#include <algorithm>
+#include <cstring>
+#include <string>
 
 namespace {
 
@@ -217,6 +216,204 @@ void RegisterScriptingWindowRenderSmoke(ImGuiTestEngine* engine) {
                              "Scripting", "##lua_script_pane");
     };
 }
+
+// --- Lua console autocomplete ---------------------------------------------
+// The decisions are bucket A (LuaAutocompletePure.test.cpp). These cases cover what only a live frame shows: the
+// popup gets its keys before the editor does, and a click on a row keeps the editor focused.
+
+// The suggestion rows' child window while the popup is up, else nullptr.
+ImGuiWindow* LuaSuggestionRows() {
+    for (ImGuiWindow* w : GImGui->Windows) {
+        if (w->Active && std::strstr(w->Name, "##lua_ac_rows") != nullptr) {
+            return w;
+        }
+    }
+    return nullptr;
+}
+
+ImGuiWindow* LuaEditorWindow() {
+    for (ImGuiWindow* w : GImGui->Windows) {
+        if (w->Active && std::strstr(w->Name, "##lua_text_editor") != nullptr) {
+            return w;
+        }
+    }
+    return nullptr;
+}
+
+bool LuaEditorFocused() {
+    const ImGuiWindow* editor = LuaEditorWindow();
+    return editor != nullptr && GImGui->NavWindow == editor;
+}
+
+// The editor belongs to the plugin, so its text is read the way a user would: select all, copy. The caret ends up at
+// the start of the last line (that is where this editor's Ctrl+End goes).
+std::string LuaEditorText(ImGuiTestContext* ctx) {
+    ImGui::SetClipboardText("");
+    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_C);
+    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_End);
+    const char* text = ImGui::GetClipboardText();
+    return text != nullptr ? text : "";
+}
+
+// Replaces the whole text with `word`, typed key by key.
+void TypeLuaWord(ImGuiTestContext* ctx, const char* word) {
+    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+    ctx->KeyPress(ImGuiKey_Delete);
+    ctx->KeyChars(word);
+}
+
+// Opens the console with its editor focused, runs `body`, then puts the text, the clipboard and the window back.
+// Nothing is saved to disk. The engine sends no keys once a check has failed, so a failing case leaves its word in.
+template <typename Body> void WithLuaEditor(ImGuiTestContext* ctx, Body body) {
+    if (SmatchetActiveUiTestAppController() == nullptr) {
+        ctx->LogInfo("SKIP: app not booted under UiTestScenario");
+        return;
+    }
+    const bool wasOpen = g_ui.showLuaAutomationWindow;
+    const char* clip = ImGui::GetClipboardText();
+    const std::string clipboard = clip != nullptr ? clip : "";
+    g_ui.showLuaAutomationWindow = true;
+    const bool live = YieldUntil(ctx, [] {
+        g_ui.requestLuaAutomationFocus = true;
+        return LuaEditorWindow() != nullptr;
+    });
+    IM_CHECK_NO_RET(live);
+    if (live) {
+        ctx->Yield(5); // the focus request above is spent before the click
+        // The editor has a minimum height, so a short panel cuts its bottom off: click the part that is on screen.
+        ImRect box = LuaEditorWindow()->InnerRect;
+        box.ClipWith(LuaEditorWindow()->OuterRectClipped);
+        ctx->MouseMoveToPos(ImVec2(box.GetCenter().x, (std::max)(box.GetCenter().y, box.Max.y - 10.0f)));
+        ctx->MouseClick();
+        const bool focused = YieldUntil(ctx, [] { return LuaEditorFocused(); }, 30);
+        if (!focused) {
+            const ImGuiContext& g = *GImGui;
+            const ImGuiWindow* now = LuaEditorWindow();
+            const ImRect after = now != nullptr ? now->InnerRect : ImRect();
+            ctx->LogError("visible editor (%.0f,%.0f)-(%.0f,%.0f), now %s(%.0f,%.0f)-(%.0f,%.0f), clicked (%.0f,%.0f), "
+                          "hovered '%s', nav '%s'",
+                          box.Min.x, box.Min.y, box.Max.x, box.Max.y, now != nullptr ? "" : "gone ", after.Min.x,
+                          after.Min.y, after.Max.x, after.Max.y, g.IO.MousePos.x, g.IO.MousePos.y,
+                          g.HoveredWindow != nullptr ? g.HoveredWindow->Name : "none",
+                          g.NavWindow != nullptr ? g.NavWindow->Name : "none");
+        }
+        IM_CHECK_NO_RET(focused);
+        if (focused) {
+            const std::string before = LuaEditorText(ctx);
+            body();
+            if (LuaSuggestionRows() != nullptr) {
+                ctx->KeyPress(ImGuiKey_Escape); // only then: with no popup, Esc leaves the editor
+            }
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+            ctx->KeyPress(ImGuiKey_Delete);
+            if (!before.empty()) {
+                ImGui::SetClipboardText(before.c_str());
+                ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_V);
+            }
+            IM_CHECK_STR_EQ_NO_RET(LuaEditorText(ctx).c_str(), before.c_str());
+        }
+    }
+    ImGui::SetClipboardText(clipboard.c_str());
+    g_ui.showLuaAutomationWindow = wasOpen;
+    ctx->Yield(2);
+}
+
+void RegisterLuaSuggestionKeys(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "LuaConsole", "Autocomplete_KeysGoToThePopupNotTheEditor");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        WithLuaEditor(ctx, [ctx] {
+            TypeLuaWord(ctx, "tos");
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return LuaSuggestionRows() != nullptr; }));
+            IM_CHECK_NO_RET(LuaEditorFocused()); // the popup must not take the keyboard
+
+            // Tab inserts the highlighted name. An editor that also saw the key would add a tab.
+            ctx->KeyPress(ImGuiKey_Tab);
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(LuaSuggestionRows() == nullptr);
+            IM_CHECK_STR_EQ_NO_RET(LuaEditorText(ctx).c_str(), "tostring");
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Z); // one step takes the insertion back
+            IM_CHECK_STR_EQ_NO_RET(LuaEditorText(ctx).c_str(), "tos");
+
+            // Down moves to the second row and Enter then inserts it, with no line break of its own.
+            TypeLuaWord(ctx, "to");
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return LuaSuggestionRows() != nullptr; }));
+            ctx->KeyPress(ImGuiKey_DownArrow);
+            ctx->KeyPress(ImGuiKey_Enter);
+            ctx->Yield(2);
+            const std::string second = LuaEditorText(ctx);
+            IM_CHECK_NO_RET(second == "tonumber" || second == "tostring");
+            TypeLuaWord(ctx, "to");
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return LuaSuggestionRows() != nullptr; }));
+            ctx->KeyPress(ImGuiKey_Tab);
+            ctx->Yield(2);
+            const std::string first = LuaEditorText(ctx);
+            IM_CHECK_NO_RET(first == "tonumber" || first == "tostring");
+            IM_CHECK_NO_RET(first != second);
+        });
+    };
+}
+
+void RegisterLuaSuggestionEscape(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "LuaConsole", "Autocomplete_EscStaysShutForTheWord");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        WithLuaEditor(ctx, [ctx] {
+            TypeLuaWord(ctx, "to");
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return LuaSuggestionRows() != nullptr; }));
+            ctx->KeyPress(ImGuiKey_Escape);
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(LuaSuggestionRows() == nullptr);
+            IM_CHECK_NO_RET(LuaEditorFocused()); // Esc closes the list only: the user is still typing
+            ctx->KeyChars("s");
+            const double until = ImGui::GetTime() + 0.5; // well past the popup's typing delay (0.15 s)
+            bool reopened = false;
+            while (ImGui::GetTime() < until) {
+                ctx->Yield();
+                reopened = reopened || LuaSuggestionRows() != nullptr;
+            }
+            IM_CHECK_NO_RET(!reopened);
+            IM_CHECK_STR_EQ_NO_RET(LuaEditorText(ctx).c_str(), "tos"); // the letter went to the end of that word
+            ctx->KeyPress(ImGuiKey_End);
+
+            // The next word opens it again, and Ctrl+Space opens it on an empty word.
+            for (const char* c : {" ", "p", "a", "i"}) {
+                ctx->KeyChars(c); // a frame each: the popup has to see the first word end
+                ctx->Yield();
+            }
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return LuaSuggestionRows() != nullptr; }));
+            ctx->KeyPress(ImGuiKey_Escape);
+            ctx->KeyChars(" ");
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(LuaSuggestionRows() == nullptr);
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Space);
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return LuaSuggestionRows() != nullptr; }, 30));
+        });
+    };
+}
+
+void RegisterLuaSuggestionClick(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "LuaConsole", "Autocomplete_ClickInsertsAndKeepsTheEditorFocused");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        WithLuaEditor(ctx, [ctx] {
+            TypeLuaWord(ctx, "tos");
+            const bool listed = YieldUntil(ctx, [] { return LuaSuggestionRows() != nullptr; });
+            IM_CHECK_NO_RET(listed);
+            if (!listed) {
+                return;
+            }
+            const ImRect rows = LuaSuggestionRows()->InnerRect;
+            ctx->MouseMoveToPos(ImVec2(rows.Min.x + 12.0f, rows.Min.y + ImGui::GetTextLineHeight() * 0.5f));
+            ctx->MouseDown();
+            ctx->Yield(3); // a real click spans frames: the popup has to outlive the press
+            IM_CHECK_NO_RET(LuaSuggestionRows() != nullptr);
+            ctx->MouseUp();
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(LuaSuggestionRows() == nullptr);
+            IM_CHECK_NO_RET(LuaEditorFocused());
+            IM_CHECK_STR_EQ_NO_RET(LuaEditorText(ctx).c_str(), "tostring");
+        });
+    };
+}
 #endif // SMATCHET_WITH_LUA_AUTOMATION
 
 // --- Bug Report window ---------------------------------------------------
@@ -265,6 +462,9 @@ extern "C" void SmatchetRegisterFuncSizeWindowRenderSmokeTests(ImGuiTestEngine* 
 #endif
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)
     RegisterScriptingWindowRenderSmoke(engine);
+    RegisterLuaSuggestionKeys(engine);
+    RegisterLuaSuggestionEscape(engine);
+    RegisterLuaSuggestionClick(engine);
 #endif
     RegisterBugReportWindowRenderSmoke(engine);
 }

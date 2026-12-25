@@ -2,13 +2,19 @@
 // runs. An Int param arriving as a JSON float outside long long's range (1e77 from an MCP, CLI
 // or Lua caller) must be rejected, never cast: that cast is undefined behaviour.
 
+#include "../support/TestEnvGuard.h"
+
 #include <doctest/doctest.h>
 
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
+#include "ConfigManager.h"
 
+#include <ghc/filesystem.hpp>
 #include <nlohmann/json.hpp>
 
+#include <cstdint>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -22,6 +28,10 @@ using smatchet::cmd::ParamSpec;
 using smatchet::cmd::ParamType;
 
 namespace {
+
+namespace fs = ghc::filesystem;
+
+constexpr std::uintmax_t kOverReadCap = 64u * 1024u * 1024u + 1u; // unreadable on every platform, also as root
 
 // Registers `test.int_echo`, whose handler echoes its coerced `n` argument.
 void RegisterIntEcho(CommandRegistry& reg) {
@@ -80,4 +90,78 @@ TEST_CASE("CommandRegistry: a run with RecordRecent off is not listed in recents
     const std::vector<std::string> recents = reg.Recents(8);
     REQUIRE(recents.size() == 1U);
     CHECK(recents.front() == "test.int_echo");
+}
+
+// The palette saves the recents on the frame thread: they go through the config-save worker, which writes
+// synchronously here because it is not running (as in the CLI).
+TEST_CASE("CommandRegistry: recents are kept in the config, newest first") {
+    smatchet_tests::TestEnvGuard env;
+    {
+        CommandRegistry reg;
+        reg.RecordRecent("a.first");
+        reg.RecordRecent("b.second");
+        reg.SaveRecents();
+    }
+    ConfigManager::InvalidateCache();
+    CommandRegistry next;
+    next.LoadRecents();
+    CHECK(next.Recents(8) == std::vector<std::string>{"b.second", "a.first"});
+}
+
+// The saved names are unknown in such a session, so its first palette command must not replace them (#2646).
+TEST_CASE("CommandRegistry: recents saved in a config that could not be read at load are not replaced") {
+    smatchet_tests::TestEnvGuard env;
+    const std::string path = ConfigManager::GetConfigPath();
+    {
+        CommandRegistry reg;
+        reg.RecordRecent("saved.one");
+        reg.SaveRecents();
+    }
+    const std::uintmax_t savedSize = fs::file_size(path);
+    std::vector<std::string> expected{"saved.one"};
+    SUBCASE("readable: the new command is added") { expected = {"new.one", "saved.one"}; }
+    SUBCASE("unreadable: the saved ones stay as they are") { fs::resize_file(path, kOverReadCap); }
+    CommandRegistry session;
+    session.LoadRecents();
+
+    fs::resize_file(path, savedSize); // readable again: only the session's own rule protects the file now
+    ConfigManager::InvalidateCache();
+    session.RecordRecent("new.one");
+    session.SaveRecents();
+    CHECK(session.Recents(1) == std::vector<std::string>{"new.one"});
+
+    CommandRegistry next;
+    next.LoadRecents();
+    CHECK(next.Recents(8) == expected);
+}
+
+TEST_CASE("CommandRegistry: recents of an older version are read from cmd_recents.json until the first save") {
+    smatchet_tests::TestEnvGuard env;
+    const std::string path = ConfigManager::GetUserDataDirectory() + "cmd_recents.json";
+    {
+        std::ofstream legacy(path, std::ios::binary);
+        legacy << "[\"old.one\", 7, \"old.two\"]";
+        REQUIRE(legacy.good());
+    }
+    CommandRegistry reg;
+    reg.LoadRecents();
+    CHECK(reg.Recents(8) == std::vector<std::string>{"old.one", "old.two"});
+
+    reg.RecordRecent("new.one");
+    reg.SaveRecents();
+    ConfigManager::InvalidateCache();
+    CommandRegistry next;
+    next.LoadRecents();
+    CHECK(next.Recents(8) == std::vector<std::string>{"new.one", "old.one", "old.two"});
+}
+
+TEST_CASE("CommandRegistry: a damaged cmd_recents.json loads as no recents") {
+    smatchet_tests::TestEnvGuard env;
+    {
+        std::ofstream legacy(ConfigManager::GetUserDataDirectory() + "cmd_recents.json", std::ios::binary);
+        legacy << "[\"cut off";
+    }
+    CommandRegistry reg;
+    reg.LoadRecents();
+    CHECK(reg.Recents(8).empty());
 }

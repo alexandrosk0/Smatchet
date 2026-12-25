@@ -20,16 +20,11 @@
 #include "Commands/Scenarios/ScenarioCaptureQuiesce.h"
 #include "Commands/Scenarios/ScenarioCaptureSizing.h"
 #include "Commands/Scenarios/ScenarioScreenshotPath.h"
+#include "Config/TrackerConfigSaveRepair.h"
 #include "Logger.h"
 #include "SmatchetUiSession.h"
 
 #include <string>
-
-// Same singleton extern shim as DockGapSentinelScenario.cpp + BuiltinCommands_
-// Debug.cpp — the SmatchetUiSession.h-side extern is gated on
-// SMATCHET_WITH_LUA_AUTOMATION while g_ui itself is defined unconditionally
-// in SmatchetUI.cpp.
-extern UiDrawSession g_ui;
 
 namespace smatchet {
 namespace cmd {
@@ -57,11 +52,13 @@ class CommandPaletteFuzzyScenario : public IScenario {
         // (no live tracker). SmatchetUI::Draw gates `commandPalette_.Draw`
         // behind that latch, so the palette never renders + our open request
         // is never consumed. Force the latch on for the scenario; restore in
-        // OnCancel/OnFinish so the user-config state is untouched. The
-        // production latch flow (SmatchetUI.cpp:422-425) only Save()s when
-        // the tracker is actually Authenticated — our in-memory flip never
-        // persists for ephemeral spawns.
+        // OnCancel/OnFinish so the user-config state is untouched. The field
+        // is persisted, so the repair hook keeps the forced value out of any
+        // config save issued before the restore runs.
         savedBackendReachable_ = g_ui.cfg.BackendHasBeenReachable;
+        const bool saved = savedBackendReachable_;
+        configRepairToken_ = config_repair::RegisterTrackerConfigRepair(
+            [saved](TrackerConfig& cfg) { cfg.BackendHasBeenReachable = saved; });
         g_ui.cfg.BackendHasBeenReachable = true;
         // Stage the open + filter request now; SmatchetUI::Draw will consume
         // it on its next frame (which is also the scenario's first OnFrame).
@@ -93,8 +90,7 @@ class CommandPaletteFuzzyScenario : public IScenario {
         // cancelled scenario doesn't pop the palette mid-stream for the user.
         g_ui.requestCommandPaletteOpen = false;
         g_ui.requestCommandPaletteFilter.clear();
-        g_ui.cfg.BackendHasBeenReachable = savedBackendReachable_;
-        RestoreCaptureQuiesce();
+        RestorePinnedState(savedBackendReachable_, configRepairToken_);
     }
 
     nlohmann::json OnFinish(IAppScenarioHost& /*app*/) override {
@@ -103,12 +99,11 @@ class CommandPaletteFuzzyScenario : public IScenario {
         // after the next SwapBuffers.
         g_ui.requestScreenshotPath = screenshotPath_;
         g_ui.requestScreenshot = true;
-        // Restore the backend-reachable latch we forced in OnStart (no-op for
-        // an already-reachable session; matches the OnCancel unwind path).
-        g_ui.cfg.BackendHasBeenReachable = savedBackendReachable_;
-        // Same unwind for the shared update-check suppression (see
-        // ScenarioCaptureQuiesce.h) — after the capture is staged, as above.
-        RestoreCaptureQuiesce();
+        // The captured frame is drawn after this returns, so the pins must outlive it.
+        // By value: the runner destroys this scenario as soon as OnFinish returns.
+        const bool saved = savedBackendReachable_;
+        const int token = configRepairToken_;
+        QueuePostCaptureRestore([saved, token] { RestorePinnedState(saved, token); });
 
         nlohmann::json out;
         out["scenario"] = Name();
@@ -122,11 +117,20 @@ class CommandPaletteFuzzyScenario : public IScenario {
     }
 
   private:
+    // Undo the backend-reachable latch forced in OnStart (no-op for an already reachable
+    // session) and the shared update-check suppression.
+    static void RestorePinnedState(bool backendReachable, int configRepairToken) {
+        g_ui.cfg.BackendHasBeenReachable = backendReachable;
+        config_repair::UnregisterTrackerConfigRepair(configRepairToken);
+        RestoreCaptureQuiesce();
+    }
+
     int warmupFrames_ = 8;
     ScenarioCaptureSize captureSize_;
     std::string filter_;
     std::string screenshotPath_;
     bool savedBackendReachable_ = false;
+    int configRepairToken_ = 0;
 };
 
 } // namespace

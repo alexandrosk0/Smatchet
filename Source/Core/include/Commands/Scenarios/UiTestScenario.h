@@ -31,6 +31,22 @@ struct ImGuiTestEngine; // opaque
 namespace smatchet {
 namespace cmd {
 
+#if defined(SMATCHET_BUILD_UI_TESTS)
+/// Stops and destroys `engine` (set to null) while the app's ImGui context lives on. The engine unbinds itself but
+/// leaves the context's item hook on when a lookup is still live (lookups outlast a run by a few frames), so the next
+/// ImGui::Begin would report its item to a null engine and crash; this turns the hook off. Call on the UI thread, with
+/// the engine's context current.
+void DestroyUiTestEngine(ImGuiTestEngine*& engine);
+
+struct UiTestTally {
+    int Tested = 0;
+    int Passed = 0;
+    std::string Running; ///< "Category/Name" of the test in progress, empty when none is
+};
+/// Counts the finished tests. Unlike ImGuiTestEngine_GetResult, which asserts, it may be called while a test runs.
+UiTestTally TallyUiTests(ImGuiTestEngine* engine);
+#endif
+
 class UiTestScenario : public IScenario {
   public:
     UiTestScenario();
@@ -95,7 +111,7 @@ AppController* SmatchetActiveUiTestAppController();
 // Requests that the live SmatchetUI mark its keybinding dispatch cache dirty (rebuild from
 // cfg.Keybindings on the next dispatchKeybindings). A bucket-E test uses this after programmatically
 // rebinding a hotkey so the NEW combo enters the dispatch cache — no other accessor reaches the live
-// SmatchetUI. Defined in Ui/SmatchetUI.cpp: sets a process-global flag the live instance consumes at
+// SmatchetUI. Defined in Ui/SmatchetUI_Keybindings.cpp: sets a process-global flag the live instance consumes at
 // the top of its next dispatchKeybindings (no cached SmatchetUI pointer, so nothing dangles if the
 // UI object is torn down between calls). No-op before the first dispatchKeybindings frame.
 extern "C" void SmatchetUiTestMarkKeybindingsDirty();

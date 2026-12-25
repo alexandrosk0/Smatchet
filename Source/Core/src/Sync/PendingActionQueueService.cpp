@@ -88,9 +88,9 @@ bool BackendCanSend(const PendingActionRecord& row, const ITrackerCollaboration*
     return !ParsePendingActionKind(row.Kind, kind) || CanSend(kind, collab, mutations);
 }
 
-// Every attachment request reads the configuration again, so after a switch to another Jira site, and before the pane
-// has synced with it, the file would go to that site's issue of the same key. Checked when a row is picked up, after
-// the tracker's attachment list is read, and right before the upload.
+// After a switch to another Jira site, and before the pane has synced with it, a file waits for the site it was queued
+// for. A Jira client keeps to the site it was built for (#2734); this also covers a switch to another account there.
+// Checked when a row is picked up, after the tracker's attachment list is read, and right before the upload.
 bool IsOffSiteUpload(PendingActionKind kind, const std::string& backendKey) {
     namespace keys = smatchet::cache_keys;
     return kind == PendingActionKind::AttachmentAdd &&
@@ -217,16 +217,13 @@ void RemoveStagedCopiesNoLongerNamed(ISyncCache* cache, IOfflineQueueDeps& deps,
     if (stagedIds.empty()) {
         return;
     }
-    std::set<std::string> named;
-    if (cache == nullptr || !CollectStagedReferences(*cache, named)) {
+    const bool read = deps.StagedLeases().DeleteUnused(
+        stagedIds,
+        [cache](std::set<std::string>& named) { return cache != nullptr && CollectStagedReferences(*cache, named); },
+        [&deps](const std::string& id) { deps.RemoveStagedAttachment(id); });
+    if (!read) {
         LOG_WARN("RemoveStagedCopiesNoLongerNamed: the queues could not be read; %zu staged file(s) left to the sweep",
                  stagedIds.size());
-        return;
-    }
-    for (const std::string& id : stagedIds) {
-        if (named.count(id) == 0) {
-            deps.RemoveStagedAttachment(id);
-        }
     }
 }
 
@@ -481,15 +478,17 @@ void PendingActionQueueService::Tick() {
         }
     }
     // Pillar 2: decide from the in-memory snapshot — no worker, no SQLite, while nothing is queued.
-    const std::string backendKey = deps_.CacheBackendKey();
+    // One latch: rows are picked by this key and sent through this client, which must be the same site's (#2871).
+    const LatchedReplayBackend latched = deps_.LatchReplayBackend();
+    const std::string& backendKey = latched.CacheKey;
     const std::shared_ptr<const PendingActionsSnapshot> snap = Snapshot();
     const std::int64_t nowSec = static_cast<std::int64_t>(std::time(nullptr));
     const ClaimLeases leases = CurrentClaimLeases();
     if (backendKey.empty() || snap->Pending.empty()) {
         return;
     }
-    const std::shared_ptr<ITrackerCollaboration> collab = deps_.CollaborationShared();
-    const std::shared_ptr<ITrackerIssueMutations> mutations = deps_.MutationsShared();
+    const std::shared_ptr<ITrackerCollaboration>& collab = latched.Collaboration;
+    const std::shared_ptr<ITrackerIssueMutations>& mutations = latched.Mutations;
     if (!collab && !mutations) {
         return;
     }
@@ -498,7 +497,8 @@ void PendingActionQueueService::Tick() {
         })) {
         return;
     }
-    if (ConfigManager::Load().ReadOnlyMode) {
+    const TrackerConfig cfg = ConfigManager::Load();
+    if (cfg.ReadOnlyMode || smatchet::cache_keys::WaitsForWithheldToken(cfg, backendKey)) {
         return;
     }
     {
@@ -613,26 +613,11 @@ void PendingActionQueueService::ReplayOne(ISyncCache& cache, const SendInterface
         ++tally.Failures;
         return;
     }
-    // A row whose `sending` claim ran out is taken over FIRST. A state check alone cannot do it (`sending` to `sending`
-    // always matches), so the take-over compares the claim this pass read: of two processes that read the same expired
-    // claim exactly one wins, and the winner is then the only one touching the row, including the tracker check and
-    // every write below (a loser's id-only write could otherwise undo the winner's live claim).
-    bool alreadyClaimed = false;
-    if (row.State == PendingActionState::kSending) {
-        try {
-            alreadyClaimed =
-                cache.TakeOverPendingActionClaim(row.Id, row.ClaimedAtEpochSec, row.Attempts, row.LastError);
-        } catch (const std::exception& ex) {
-            LOG_ERROR("PendingActionQueueService: taking over id=%lld failed: %s", static_cast<long long>(row.Id),
-                      ex.what());
-            ++tally.Failures;
-            return;
-        }
-        if (!alreadyClaimed) {
-            LOG_INFO("PendingActionQueueService: id=%lld was claimed or changed by another pass; left alone",
-                     static_cast<long long>(row.Id));
-            return;
-        }
+    // The row is claimed before anything else touches it, the tracker check of a possibly sent row included: every
+    // write below matches on the row id only, so a pass that does not hold the claim could undo another's live one.
+    // The persisted `sending` also marks the row if the process dies here: the next pass checks the tracker first.
+    if (!ClaimRow(cache, row, tally)) {
+        return;
     }
     // `sending` at the start of a pass means an earlier pass sent it but could not record the outcome.
     const bool maybeSent = row.State == PendingActionState::kAmbiguous || row.State == PendingActionState::kSending;
@@ -651,28 +636,7 @@ void PendingActionQueueService::ReplayOne(ISyncCache& cache, const SendInterface
         ResolveAmbiguousAttachment(cache, *send.Mutations, row, tally)) {
         return;
     }
-    // Claim the stored row before sending. The compare-and-set skips a row discarded or changed since
-    // this pass loaded its copy, and persists the in-flight marker: if the process dies mid-send, the
-    // next start turns the row ambiguous and checks the tracker instead of sending it twice.
-    bool claimed = alreadyClaimed;
-    if (!claimed) {
-        try {
-            claimed = cache.TransitionPendingAction(row.Id, row.State, PendingActionState::kSending, row.Attempts,
-                                                    row.LastError);
-        } catch (const std::exception& ex) {
-            LOG_ERROR("PendingActionQueueService: marking id=%lld as sending failed: %s",
-                      static_cast<long long>(row.Id), ex.what());
-            ++tally.Failures;
-            return;
-        }
-    }
-    if (!claimed) {
-        LOG_INFO("PendingActionQueueService: id=%lld was discarded or changed during the pass; not sent",
-                 static_cast<long long>(row.Id));
-        return;
-    }
-    LOG_TRACE("cache.queue: action id=%lld claimed (%s); sending", static_cast<long long>(row.Id),
-              alreadyClaimed ? "expired claim taken over" : "claimed now");
+    LOG_TRACE("cache.queue: action id=%lld claimed; sending", static_cast<long long>(row.Id));
     const TrackerError err =
         Dispatch(send.Collab, send.Mutations, deps_, cfg, kind, row.BackendKey, row.IssueKey, row.PayloadJson);
     LOG_TRACE("cache.queue: action id=%lld send %s", static_cast<long long>(row.Id), err.IsOk() ? "ok" : "failed");
@@ -692,6 +656,69 @@ void PendingActionQueueService::ReplayOne(ISyncCache& cache, const SendInterface
         return;
     }
     RemoveUploadedCopy(kind, row.PayloadJson); // only now: a row that is still stored may need the file again
+}
+
+bool PendingActionQueueService::ClaimRow(ISyncCache& cache, const PendingActionRecord& row, ReplayTally& tally) {
+    bool claimed = false;
+    try {
+        // A state check alone cannot take over an expired `sending` claim (`sending` to `sending` always matches), so
+        // the take-over compares the claim this pass read: of two processes that read the same one exactly one wins.
+        claimed = row.State == PendingActionState::kSending
+                      ? cache.TakeOverPendingActionClaim(row.Id, row.ClaimedAtEpochSec, row.Attempts, row.LastError)
+                      : cache.TransitionPendingAction(row.Id, row.State, PendingActionState::kSending, row.Attempts,
+                                                      row.LastError);
+    } catch (const std::exception& ex) {
+        LOG_ERROR("PendingActionQueueService: claiming id=%lld failed: %s", static_cast<long long>(row.Id), ex.what());
+        ++tally.Failures;
+        return false;
+    }
+    if (!claimed) {
+        LOG_INFO("PendingActionQueueService: id=%lld was claimed, discarded or changed during the pass; left alone",
+                 static_cast<long long>(row.Id));
+    }
+    return claimed;
+}
+
+bool PendingActionQueueService::RenewClaim(ISyncCache& cache, const PendingActionRecord& row, ReplayTally& tally) {
+    try {
+        for (const PendingActionRecord& stored : cache.LoadPendingActions()) {
+            if (stored.Id == row.Id) {
+                // The compare on the claim just read makes the renewal lose to a take-over in between.
+                if (stored.State == PendingActionState::kSending && stored.ClaimIsOwn &&
+                    cache.TakeOverPendingActionClaim(row.Id, stored.ClaimedAtEpochSec, row.Attempts, row.LastError)) {
+                    return true;
+                }
+                break;
+            }
+        }
+    } catch (const std::exception& ex) {
+        LOG_ERROR("PendingActionQueueService: renewing the claim on id=%lld failed: %s", static_cast<long long>(row.Id),
+                  ex.what());
+        ++tally.Failures;
+        return false;
+    }
+    LOG_INFO("PendingActionQueueService: id=%lld was discarded or taken over during its tracker check; left alone",
+             static_cast<long long>(row.Id));
+    return false;
+}
+
+bool PendingActionQueueService::ReleaseUnresolved(ISyncCache& cache, const PendingActionRecord& row) {
+    try {
+        cache.UpdatePendingAction(row.Id, PendingActionState::kAmbiguous, row.Attempts, row.LastError);
+        return true;
+    } catch (const std::exception& ex) {
+        // The row stays `sending`, which the next pass also checks before any resend.
+        LOG_ERROR("PendingActionQueueService: releasing the claim on id=%lld failed: %s",
+                  static_cast<long long>(row.Id), ex.what());
+        return false;
+    }
+}
+
+void PendingActionQueueService::NoteIfUnreachable(const TrackerError& error, ReplayTally& tally) {
+    // A cancel means the app is closing: like a lost connection, it ends the pass.
+    if (error.IsTransport() || error.Kind == TrackerErrorKind::Cancelled) {
+        tally.TransportDown = true;
+    }
 }
 
 void PendingActionQueueService::MoveToReview(ISyncCache& cache, const PendingActionRecord& row, const std::string& why,
@@ -747,6 +774,12 @@ bool PendingActionQueueService::ResolveAmbiguousComment(ISyncCache& cache, ITrac
     }
     Result<std::vector<TrackerIssueComment>, TrackerError> fetched = collab.FetchIssueComments(row.IssueKey);
     if (!fetched.has_value()) {
+        NoteIfUnreachable(fetched.error(), tally); // ends the pass even when the row is no longer this pass's
+    }
+    if (!RenewClaim(cache, row, tally)) {
+        return true; // no longer this pass's row: nothing below may write or send it
+    }
+    if (!fetched.has_value()) {
         // Unknown whether it landed, so it is not resent now. A failed check is not the tracker rejecting
         // the comment, so it stays ambiguous unless the check proves it can never be resolved.
         const TrackerError& err = fetched.error();
@@ -781,8 +814,15 @@ bool PendingActionQueueService::ResolveAmbiguousAttachment(ISyncCache& cache, IT
     }
     const Result<std::vector<TrackerIssueAttachment>, TrackerError> listed =
         mutations.ListIssueAttachments(row.IssueKey);
+    if (!listed.has_value()) {
+        NoteIfUnreachable(listed.error(), tally); // ends the pass even when the row is no longer this pass's
+    }
+    if (!RenewClaim(cache, row, tally)) {
+        return true; // no longer this pass's row: nothing below may write or send it
+    }
     if (IsOffSiteUpload(PendingActionKind::AttachmentAdd, row.BackendKey)) {
-        // The list may be the other site's, so it proves nothing. The row stays as it is for a later pass.
+        // The list may be the other site's, so it proves nothing. The row waits for a later pass.
+        (void)ReleaseUnresolved(cache, row);
         tally.OffSite = true;
         return true;
     }
@@ -833,17 +873,16 @@ bool PendingActionQueueService::RetireAlreadyApplied(ISyncCache& cache, const Pe
 void PendingActionQueueService::RecordFailure(ISyncCache& cache, const PendingActionRecord& row,
                                               const TrackerError& error, const char* retryState, ReplayTally& tally) {
     ++tally.Failures;
-    // A cancel means the app is closing: like a lost connection, it ends the pass.
+    NoteIfUnreachable(error, tally);
     const bool cancelled = error.Kind == TrackerErrorKind::Cancelled;
-    if (error.IsTransport() || cancelled) {
-        tally.TransportDown = true;
-    }
     if (retryState[0] == '\0') {
         if (error.ProvablyNotApplied()) {
             // The tracker refused this send, so the `sending` claim must not reach the archive: a restore
             // resumes from the stored state and would treat the row as possibly sent.
             try {
-                cache.UpdatePendingAction(row.Id, row.State, row.Attempts, row.LastError);
+                const bool interrupted = row.State == PendingActionState::kSending;
+                cache.UpdatePendingAction(row.Id, interrupted ? PendingActionState::kAmbiguous : row.State.c_str(),
+                                          row.Attempts, row.LastError);
             } catch (const std::exception& ex) {
                 // Archiving now would keep `sending`, which is exactly what this release prevents. Leave
                 // the row live: the next pass treats a `sending` row as ambiguous and handles it safely.

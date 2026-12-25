@@ -15,3 +15,5 @@ The native application is still reachable in that case: the wrappers forward `Ge
 ## Concrete next action
 
 - If pen input under Pixel Streaming or automation matters, register through the wrapped application: when the identity check fails, take `GetInputInterface()`, apply the same identity test to the object it returns, and remember that object (not the wrapper) in `GSmatchetPenTrackerApp`. Verify in a UBT build plus a manual run with Pixel Streaming 2 enabled.
+
+Last-reviewed: 2026-12-22 (needs an Unreal build and a manual Pixel Streaming run on Windows)

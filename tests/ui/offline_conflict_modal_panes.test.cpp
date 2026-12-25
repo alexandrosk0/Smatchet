@@ -40,11 +40,13 @@
 #include "AppController.h"
 #include "DictationInsertionRouter.h"
 #include "Commands/Scenarios/UiTestScenario.h"
+#include "DraftStore.h"
 #include "FakeNetworkSwitch.h" // hold the fixture tracker down so a resolved edit is not replayed mid-case
 #include "SmatchetUiSession.h"
 #include "Tracker/TrackerFieldValueParseExplain.h"
-#include "Ui/SmatchetGridUiSupport.h"         // SmatchetOfflineConflictUnsavedHintShownForTest
-#include "Ui/SmatchetInlineError.h"           // InlineErrorKindForTests — the parser's reason is on screen
+#include "Ui/SmatchetGridUiSupport.h" // SmatchetOfflineConflictUnsavedHintShownForTest
+#include "Ui/SmatchetInlineError.h"   // InlineErrorKindForTests — the parser's reason is on screen
+#include "OfflineFieldConflictPolicy.h"
 #include "Ui/SmatchetOfflineQueueActionsUi.h" // SmatchetOfflineConflictDraft*ForTest
 #include "Ui/SmatchetSubmitKeys.h"            // KeyHintDrawnForTest
 #include "Ui/SmatchetToast.h"                 // the "Edit discarded" Undo toast (#116)
@@ -60,9 +62,6 @@
 #include <cstring>
 #include <memory>
 #include <string>
-
-// g_ui — the shared bag of UI-thread visibility flags / modal trigger state.
-extern UiDrawSession g_ui;
 
 namespace {
 
@@ -120,6 +119,8 @@ void CancelConflictModal(ImGuiTestContext* ctx) {
     }
     g_ui.showConflictResolveModal = false;
     g_ui.conflictResolveDbId = 0;
+    g_ui.conflictBackendKey.clear();
+    g_ui.conflictEditKey.clear();
     g_ui.conflictContextJson.clear();
     g_ui.conflictResolveBuf.clear();
     YieldUntil(ctx, [] { return !WindowIsLive("ResolveMergeConflict"); });
@@ -127,6 +128,7 @@ void CancelConflictModal(ImGuiTestContext* ctx) {
 
 const char* const kHostTitle = "Smatchet - Active Project";
 const char* const kModalTitle = "ResolveMergeConflict";
+const char* const kQueuedSummary = "offline conflict modal pane test"; // the value the case's edit holds
 
 // Makes the host pane live. Returns the app, or nullptr (logged) when a gate is missing
 // or the pane never came up.
@@ -141,8 +143,8 @@ AppController* EnterConflictHost(ImGuiTestContext* ctx) {
         // The group's driver (test-ui-offline-conflict-modal.sh) says the cache is required: a run that
         // lost the opt-in fails, rather than passing with every case skipped.
         if (EnvSet("SMATCHET_UITEST_REQUIRE_LOCAL_CACHE")) {
-            IM_ERRORF("required gate missing: SMATCHET_UITEST_REQUIRE_LOCAL_CACHE is set but "
-                      "SMATCHET_UITEST_WITH_LOCAL_CACHE is not, so no case can reach the resolver");
+            IM_ERRORF("%s", "required gate missing: SMATCHET_UITEST_REQUIRE_LOCAL_CACHE is set but "
+                            "SMATCHET_UITEST_WITH_LOCAL_CACHE is not, so no case can reach the resolver");
             return nullptr;
         }
         ctx->LogInfo("SKIP: SMATCHET_UITEST_WITH_LOCAL_CACHE not set — no live local cache, so "
@@ -156,6 +158,12 @@ AppController* EnterConflictHost(ImGuiTestContext* ctx) {
         ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
         return nullptr;
     }
+
+    // The first-run Whisper setup banner (##WhisperSetupBanner) floats over the top of the window. On a short desktop
+    // the offline queue sits under it, and a click on one of its rows lands on the banner. The Notifications window
+    // covers the queue the same way when an earlier test left it open.
+    g_ui.cfg.WhisperSetupCompleted = true;
+    g_ui.showNotificationCenterWindow = false;
 
     // Make the host pane live: sync the fixture so tickets load + the docked
     // "Smatchet - Active Project" window activates (mirrors data_dependent case 8).
@@ -179,8 +187,8 @@ AppController* EnterConflictHost(ImGuiTestContext* ctx) {
 std::int64_t QueueConflictHostEdit(ImGuiTestContext* ctx, AppController* app) {
     std::string queueErr;
     const std::int64_t editId =
-        app->QueueFieldEditOffline("SMAT-1", "summary", "{\"summary\":\"offline conflict modal pane test\"}", queueErr,
-                                   std::string(), std::string("mine-original"), true);
+        app->QueueFieldEditOffline("SMAT-1", "summary", std::string("{\"summary\":\"") + kQueuedSummary + "\"}",
+                                   queueErr, std::string(), std::string("mine-original"), true);
     if (editId <= 0) {
         ctx->LogError("QueueFieldEditOffline returned %lld (err='%s') with read-only disabled + live "
                       "cache — the modal call site is unreachable; failing rather than faking green.",
@@ -198,6 +206,12 @@ std::int64_t QueueConflictHostEdit(ImGuiTestContext* ctx, AppController* app) {
         return WindowIsLive(kHostTitle);
     });
     IM_CHECK_NO_RET(stillLive);
+
+    // A toast left by start-up or an earlier case can sit over the resolver's buttons. The test engine then
+    // focuses the toast to move it out of the way, and that focus change closes the resolver. A click that lands
+    // on an error toast instead opens the Notifications window, which then covers the queue for every later case.
+    SmatchetToastManager::Instance().DismissAllLive();
+    ctx->Yield();
     return editId;
 }
 
@@ -298,10 +312,6 @@ void RunKeyboardCase(ImGuiTestContext* ctx, KeyboardCaseBody body) {
     if (c.EditId <= 0) {
         return;
     }
-    // A toast left by start-up or an earlier case can sit over the resolver's buttons. The test engine then
-    // focuses the toast to move it out of the way, and that focus change closes the resolver.
-    SmatchetToastManager::Instance().DismissAllLive();
-    ctx->Yield();
     // A case that cancels around typed text leaves that text kept for its queue id, and the next
     // case can be given the same id: each case starts with nothing kept.
     SmatchetOfflineConflictDraftsClearForTest();
@@ -393,11 +403,12 @@ const char* const kScalarSprintByIdJson =
 
 // Types a value into the scalar resolver on an id that is not queued, saves with Enter, and returns the
 // "turned down" text. Empty (checked) when the resolver did not open or the save did not run.
-std::string TurnedDownScalarSave(ImGuiTestContext* ctx, const char* contextJson, std::int64_t dbId) {
+std::string TurnedDownScalarSave(ImGuiTestContext* ctx, const char* contextJson, std::int64_t dbId,
+                                 const char* typed = "Sprint 99") {
     if (!OpenWithCaretIn(ctx, contextJson, dbId, kScalarField)) {
         return std::string();
     }
-    ctx->KeyCharsReplace("Sprint 99");
+    ctx->KeyCharsReplace(typed);
     ctx->KeyPress(ImGuiKey_Enter);
     const bool saveRan = YieldUntil(ctx, [] { return !g_ui.conflictResolveError.empty(); }, 30);
     IM_CHECK_NO_RET(saveRan);
@@ -421,6 +432,25 @@ void CaseScalarSprintKindFromContext(ImGuiTestContext* ctx, const KeyboardCase& 
     g_ui.conflictResolveError.clear();
     const std::string byId = TurnedDownScalarSave(ctx, kScalarSprintByIdJson, c.EditId + kNotQueuedOffset);
     IM_CHECK_NO_RET(byId.find(sprintText) == 0);
+}
+
+// A refused value of an edit queued for another tracker site says so: the value may be right there. An estimate needs
+// nothing from that site, so its own reason stays.
+void CaseScalarOtherSiteSaysSo(ImGuiTestContext* ctx, const KeyboardCase& c) {
+    const std::string otherSite = "This edit belongs to another tracker site.";
+    const std::int64_t dbId = c.EditId + kNotQueuedOffset;
+    const auto refusal = [&](const char* contextJson, const std::string& backendKey, const char* typed) {
+        CancelConflictModal(ctx);
+        SmatchetOfflineConflictDraftsClearForTest();
+        g_ui.conflictResolveError.clear();
+        g_ui.conflictBackendKey = backendKey;
+        return TurnedDownScalarSave(ctx, contextJson, dbId, typed);
+    };
+    IM_CHECK_NO_RET(refusal(kScalarSprintJson, "Jira@other.example.com", "Sprint 99").find(otherSite) == 0);
+    const std::string sameSite = refusal(kScalarSprintJson, c.App->FocusedCacheBackendKey(), "Sprint 99");
+    IM_CHECK_NO_RET(!sameSite.empty() && sameSite.find(otherSite) == std::string::npos);
+    const std::string estimate = refusal(kScalarEstimateJson, "Jira@other.example.com", "3d");
+    IM_CHECK_NO_RET(!estimate.empty() && estimate.find(otherSite) == std::string::npos);
 }
 
 // Ctrl+Enter does nothing while a conflict marker is left: the Save button is disabled then.
@@ -773,6 +803,10 @@ void CaseRowEnterOpensResolver(ImGuiTestContext* ctx, const KeyboardCase& c) {
         return;
     }
     IM_CHECK_NO_RET(g_ui.conflictResolveDbId == c.EditId);
+    IM_CHECK_STR_EQ_NO_RET(g_ui.conflictBackendKey.c_str(), c.App->FocusedCacheBackendKey().c_str());
+    const std::string editKey = OfflineFieldConflictPolicy::QueuedEditKey(
+        c.App->FocusedCacheBackendKey(), "SMAT-1", "summary", std::string("{\"summary\":\"") + kQueuedSummary + "\"}");
+    IM_CHECK_STR_EQ_NO_RET(g_ui.conflictEditKey.c_str(), editKey.c_str());
     ctx->SetRef(kModalTitle);
     const ImGuiID fieldId = ctx->GetID(kScalarField);
     const bool caret = YieldUntil(ctx, [&] { return ImGui::GetActiveID() == fieldId; }, 30);
@@ -786,107 +820,22 @@ void CaseRowEnterOpensResolver(ImGuiTestContext* ctx, const KeyboardCase& c) {
     IM_CHECK_NO_RET(ImGui::GetFocusID() == rowId);
 }
 
-const char* WindowName(const ImGuiWindow* w) { return w != nullptr ? w->Name : "<none>"; }
-
-void LogWindowGeometry(ImGuiTestContext* ctx, const char* tag, const char* role, const ImGuiWindow* w) {
-    if (w == nullptr) {
-        ctx->LogInfo("row-diag %s: %s window <none>", tag, role);
-        return;
-    }
-    ctx->LogInfo("row-diag %s: %s '%s' pos (%.1f,%.1f) size (%.1f,%.1f) outerClipped (%.1f,%.1f)-(%.1f,%.1f) "
-                 "clip (%.1f,%.1f)-(%.1f,%.1f) innerClip (%.1f,%.1f)-(%.1f,%.1f) scroll (%.1f,%.1f) max "
-                 "(%.1f,%.1f) wasActive %d hidden %d noMouse %d viewport 0x%08X",
-                 tag, role, w->Name, w->Pos.x, w->Pos.y, w->Size.x, w->Size.y, w->OuterRectClipped.Min.x,
-                 w->OuterRectClipped.Min.y, w->OuterRectClipped.Max.x, w->OuterRectClipped.Max.y, w->ClipRect.Min.x,
-                 w->ClipRect.Min.y, w->ClipRect.Max.x, w->ClipRect.Max.y, w->InnerClipRect.Min.x,
-                 w->InnerClipRect.Min.y, w->InnerClipRect.Max.x, w->InnerClipRect.Max.y, w->Scroll.x, w->Scroll.y,
-                 w->ScrollMax.x, w->ScrollMax.y, w->WasActive ? 1 : 0, w->Hidden ? 1 : 0,
-                 (w->Flags & ImGuiWindowFlags_NoMouseInputs) != 0 ? 1 : 0,
-                 w->Viewport != nullptr ? static_cast<unsigned>(w->Viewport->ID) : 0u);
-}
-
-// The reason ImGui's hover search (FindHoveredWindowEx) passes over `w`, or "" when it would take it.
-const char* HoverSkipReason(const ImGuiContext& g, const ImGuiWindow* w) {
-    if (!w->WasActive) {
-        return "not active";
-    }
-    if (w->Hidden) {
-        return "hidden";
-    }
-    if ((w->Flags & ImGuiWindowFlags_NoMouseInputs) != 0) {
-        return "no mouse inputs";
-    }
-    if (w->Viewport != g.MouseViewport) {
-        return "other viewport";
-    }
-    return "";
-}
-
-// Why the mouse does or does not reach the row where the test engine aims (the centre of its clipped rect):
-// the row, its window and the host, then, top to bottom, every window whose clipped rect holds the aim point
-// with the reason the hover search passes over it. Returns the window that search would pick there (the
-// moving window first, as ImGui does).
-const ImGuiWindow* LogRowHoverDiagnostics(ImGuiTestContext* ctx, const char* ref, const char* tag) {
-    const ImGuiContext& g = *ImGui::GetCurrentContext();
-    const ImGuiTestItemInfo info = ctx->ItemInfo(ref, ImGuiTestOpFlags_NoError);
-    const ImVec2 aim = info.RectClipped.GetCenter();
-    const ImGuiViewport* mainVp = ImGui::GetMainViewport();
-    ctx->LogInfo("row-diag %s: item 0x%08X full (%.1f,%.1f)-(%.1f,%.1f) clipped (%.1f,%.1f)-(%.1f,%.1f) aim "
-                 "(%.1f,%.1f) main viewport (%.0fx%.0f) mouse viewport 0x%08X",
-                 tag, info.ID, info.RectFull.Min.x, info.RectFull.Min.y, info.RectFull.Max.x, info.RectFull.Max.y,
-                 info.RectClipped.Min.x, info.RectClipped.Min.y, info.RectClipped.Max.x, info.RectClipped.Max.y, aim.x,
-                 aim.y, mainVp->Size.x, mainVp->Size.y,
-                 g.MouseViewport != nullptr ? static_cast<unsigned>(g.MouseViewport->ID) : 0u);
-    LogWindowGeometry(ctx, tag, "row window", info.Window);
-    LogWindowGeometry(ctx, tag, "host", ImGui::FindWindowByName(kHostTitle));
-    ctx->LogInfo("row-diag %s: activeId 0x%08X in '%s' nav '%s' hovered '%s' moving '%s' popups %d toasts %d", tag,
-                 g.ActiveId, WindowName(g.ActiveIdWindow), WindowName(g.NavWindow), WindowName(g.HoveredWindow),
-                 WindowName(g.MovingWindow), g.OpenPopupStack.Size,
-                 static_cast<int>(SmatchetToastManager::Instance().LiveCount()));
-
-    const ImGuiWindow* picked = nullptr;
-    if (g.MovingWindow != nullptr && (g.MovingWindow->Flags & ImGuiWindowFlags_NoMouseInputs) == 0) {
-        picked = g.MovingWindow;
-    }
-    const ImVec2 pad(ImMax(g.Style.TouchExtraPadding.x, g.Style.WindowBorderHoverPadding),
-                     ImMax(g.Style.TouchExtraPadding.y, g.Style.WindowBorderHoverPadding));
-    int listed = 0;
-    for (int i = g.Windows.Size - 1; i >= 0 && listed < 12; --i) {
-        const ImGuiWindow* w = g.Windows[i];
-        if (!w->OuterRectClipped.ContainsWithPad(aim, pad)) {
-            continue;
-        }
-        const char* skip = HoverSkipReason(g, w);
-        ++listed;
-        ctx->LogInfo("row-diag %s: under aim [%d] '%s'%s%s", tag, i, w->Name, skip[0] != '\0' ? " skipped: " : "",
-                     skip);
-        if (picked == nullptr && skip[0] == '\0') {
-            picked = w;
-        }
-    }
-    ctx->LogInfo("row-diag %s: hover search picks '%s'; the engine's FindHoveredWindowAtPos says '%s'", tag,
-                 WindowName(picked), WindowName(ctx->FindHoveredWindowAtPos(aim)));
-    return picked;
-}
-
 // A single click and Space only place the cursor on the row, as before.
 void CaseRowClickAndSpaceDoNotOpen(ImGuiTestContext* ctx, const KeyboardCase& c) {
     const char* rowRef = MarkConflictAndFindRow(ctx, c);
     if (rowRef == nullptr) {
         return;
     }
-    // Under Mesa in CI this click has hovered the host window instead of the row's table window. These lines
-    // name the window the hover search picks at the aim point, and why the row's own window was passed over.
-    const ImGuiWindow* rowWindow = ctx->ItemInfo(rowRef).Window;
-    const ImGuiWindow* picked = LogRowHoverDiagnostics(ctx, rowRef, "before click");
-    if (picked != rowWindow) {
-        ctx->LogWarning("row-diag: before the click the aim point is over '%s', not the row's window '%s'",
-                        WindowName(picked), WindowName(rowWindow));
-    }
-    ctx->ItemClick(rowRef);
-    if (ctx->IsError()) {
-        LogRowHoverDiagnostics(ctx, rowRef, "after failed click");
-    }
+    // Not ItemClick: it aims at the middle of the row's rect, and the row spans every column, scrolled-out ones too. In
+    // a narrow window (a 1024-pixel CI desktop) that point is past the table's right edge.
+    ctx->ScrollToItemY(rowRef);
+    const ImGuiTestItemInfo row = ctx->ItemInfo(rowRef);
+    ImRect visible = row.RectClipped;
+    visible.ClipWith(row.Window->InnerClipRect);
+    ctx->MouseMoveToPos(visible.GetCenter());
+    ctx->Yield();
+    IM_CHECK_NO_RET(GImGui->HoveredId == row.ID);
+    ctx->MouseClick(ImGuiMouseButton_Left);
     ctx->Yield(5);
     IM_CHECK_NO_RET(!WindowIsLive(kModalTitle));
 
@@ -907,16 +856,18 @@ std::string QueuedPayload(const KeyboardCase& c) {
 }
 
 // Alt+M / Alt+T resolve to mine / theirs, as Use Mine / Use Theirs do, and each button prints its key
-// (INPUT_UX_AUDIT.md #111). The fixture tracker is held down, so the re-queued edit stays queued and
-// its payload shows which side the key chose.
+// (INPUT_UX_AUDIT.md #111). Mine keeps the queued payload as it is and never rebuilds it from the text in the
+// dialog (#3291); theirs queues the server's value. The fixture tracker is held down, so the re-queued edit stays
+// queued and its payload shows which side the key chose.
 void CasePickKeysResolveToEachSide(ImGuiTestContext* ctx, const KeyboardCase& c) {
     smatchet_tests::ScopedFakeNetworkReset networkReset;
     smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
     const struct {
         ImGuiKeyChord Chord;
-        const char* Chosen; // the side the key picks (kScalarJson: mine 5, theirs 8)
+        const char* Chosen; // the side the key picks (the queued summary, or kScalarJson's theirs 8)
         const char* Other;
-    } picks[] = {{ImGuiMod_Alt | ImGuiKey_M, "\"5\"", "\"8\""}, {ImGuiMod_Alt | ImGuiKey_T, "\"8\"", "\"5\""}};
+    } picks[] = {{ImGuiMod_Alt | ImGuiKey_M, kQueuedSummary, "\"5\""},
+                 {ImGuiMod_Alt | ImGuiKey_T, "\"8\"", kQueuedSummary}};
     for (const auto& pick : picks) {
         if (!OpenWithCaretIn(ctx, kScalarJson, c.EditId, kScalarField)) {
             return;
@@ -937,6 +888,91 @@ void CasePickKeysResolveToEachSide(ImGuiTestContext* ctx, const KeyboardCase& c)
         IM_CHECK_NO_RET(payload.find(pick.Chosen) != std::string::npos);
         IM_CHECK_NO_RET(payload.find(pick.Other) == std::string::npos);
     }
+}
+
+// A queued value with no readable form (#3291): the pane has no Mine field, the value box opens empty, and Enter
+// there saves nothing, so it cannot clear the field. Alt+M still sends the edit as queued. The second context is
+// one written before `mineKnown` existed, whose `mine` is the value from before the edit.
+void CaseScalarUnknownMineKeepsQueuedPayload(ImGuiTestContext* ctx, const KeyboardCase& c) {
+    smatchet_tests::ScopedFakeNetworkReset networkReset;
+    smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
+    const char* const contexts[] = {"{\"kind\":\"scalar\",\"base\":\"a\",\"mineKnown\":false,\"theirs\":\"a, c\"}",
+                                    "{\"kind\":\"scalar\",\"base\":\"a\",\"mine\":\"a\",\"theirs\":\"a, c\"}"};
+    for (const char* contextJson : contexts) {
+        if (!OpenWithCaretIn(ctx, contextJson, c.EditId, kScalarField)) {
+            return;
+        }
+        IM_CHECK_NO_RET(!ctx->ItemExists("##SCMine"));
+        IM_CHECK_STR_EQ_NO_RET(ResolvedText().c_str(), "");
+        const std::string before = QueuedPayload(c);
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(WindowIsLive(kModalTitle));
+        IM_CHECK_NO_RET(QueuedPayload(c) == before);
+
+        ctx->KeyPress(ImGuiMod_Alt | ImGuiKey_M);
+        const bool resolved = YieldUntil(ctx, [] { return !WindowIsLive(kModalTitle); }, 60);
+        IM_CHECK_NO_RET(resolved);
+        if (!resolved) {
+            return;
+        }
+        IM_CHECK_NO_RET(QueuedPayload(c).find(kQueuedSummary) != std::string::npos);
+    }
+}
+
+// A resolution kept while an older context opened with the pre-edit value ("a") comes back, although the same
+// context now opens empty.
+void CaseScalarOlderContextRestoresKeptText(ImGuiTestContext* ctx, const KeyboardCase& c) {
+    IM_CHECK_NO_RET(smatchet::drafts::Put("offline.conflict", std::to_string(c.EditId), "a, b, c", "a"));
+    if (!OpenWithCaretIn(ctx, "{\"kind\":\"scalar\",\"base\":\"a\",\"mine\":\"a\",\"theirs\":\"a, c\"}", c.EditId,
+                         kScalarField)) {
+        return;
+    }
+    IM_CHECK_NO_RET(SmatchetOfflineConflictDraftRestoredForTest());
+    IM_CHECK_STR_EQ_NO_RET(ResolvedText().c_str(), "a, b, c");
+}
+
+// A queued value that cannot be shown opens an empty field, so the text in it does not tell two edits apart: what
+// was typed for one edit does not come back into another one that has the same queue id.
+void CaseScalarKeptTextStaysWithItsEdit(ImGuiTestContext* ctx, const KeyboardCase& c) {
+    const char* const kUnknownMineJson =
+        "{\"kind\":\"scalar\",\"base\":\"a\",\"mine\":\"\",\"mineKnown\":false,\"theirs\":\"b\"}";
+    const auto typeAndCancel = [&]() {
+        g_ui.conflictEditKey = "one";
+        if (!OpenWithCaretIn(ctx, kUnknownMineJson, c.EditId, kScalarField)) {
+            return false;
+        }
+        ctx->KeyChars("typed");
+        ctx->Yield(2);
+        ctx->SetRef(kModalTitle);
+        ctx->ItemClick("Cancel");
+        return YieldUntil(ctx, [] { return !WindowIsLive(kModalTitle); }, 30);
+    };
+    IM_CHECK_NO_RET(typeAndCancel());
+    IM_CHECK_NO_RET(OpenConflictModal(ctx, kUnknownMineJson, c.EditId));
+    ctx->Yield(2);
+    IM_CHECK_NO_RET(SmatchetOfflineConflictDraftRestoredForTest());
+    IM_CHECK_STR_EQ_NO_RET(ResolvedText().c_str(), "typed");
+    CancelConflictModal(ctx);
+
+    g_ui.conflictEditKey = "two";
+    IM_CHECK_NO_RET(OpenConflictModal(ctx, kUnknownMineJson, c.EditId));
+    ctx->Yield(2);
+    IM_CHECK_NO_RET(!SmatchetOfflineConflictDraftRestoredForTest());
+    IM_CHECK_NO_RET(ResolvedText().empty());
+}
+
+// Enter with nothing typed keeps the user's side: the queued payload is not rebuilt from the text in the box.
+void CaseScalarUntouchedEnterKeepsQueuedPayload(ImGuiTestContext* ctx, const KeyboardCase& c) {
+    smatchet_tests::ScopedFakeNetworkReset networkReset;
+    smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
+    if (!OpenWithCaretIn(ctx, kScalarJson, c.EditId, kScalarField)) {
+        return;
+    }
+    ctx->KeyPress(ImGuiKey_Enter);
+    const bool resolved = YieldUntil(ctx, [] { return !WindowIsLive(kModalTitle); }, 60);
+    IM_CHECK_NO_RET(resolved);
+    IM_CHECK_NO_RET(QueuedPayload(c).find(kQueuedSummary) != std::string::npos);
 }
 
 // Opens the resolver on the case's conflict row as the `unverified` kind and clicks "Discard my edit".
@@ -1102,6 +1138,7 @@ extern "C" void SmatchetRegisterOfflineConflictModalPanesTests(ImGuiTestEngine* 
     RegisterKeyboardCase(engine, "Scalar_EnterSaves", CaseScalarEnterSaves);
     RegisterKeyboardCase(engine, "Scalar_EstimateFieldValidatesAsTyped", CaseScalarEstimateFieldValidatesAsTyped);
     RegisterKeyboardCase(engine, "Scalar_SprintKindFromContext", CaseScalarSprintKindFromContext);
+    RegisterKeyboardCase(engine, "Scalar_OtherSiteSaysSo", CaseScalarOtherSiteSaysSo);
     RegisterKeyboardCase(engine, "Scalar_CtrlEnterDoesNotPressFocusedButton",
                          CaseScalarCtrlEnterDoesNotPressFocusedButton);
     RegisterKeyboardCase(engine, "Text_CtrlEnterBlockedByMarkers", CaseTextCtrlEnterBlockedByMarkers);
@@ -1120,6 +1157,10 @@ extern "C" void SmatchetRegisterOfflineConflictModalPanesTests(ImGuiTestEngine* 
     RegisterKeyboardCase(engine, "ConflictRow_EnterOpensResolver", CaseRowEnterOpensResolver);
     RegisterKeyboardCase(engine, "ConflictRow_ClickAndSpaceDoNotOpen", CaseRowClickAndSpaceDoNotOpen);
     RegisterKeyboardCase(engine, "Scalar_AltMAndAltTPickASide", CasePickKeysResolveToEachSide);
+    RegisterKeyboardCase(engine, "Scalar_UnknownMineKeepsQueuedPayload", CaseScalarUnknownMineKeepsQueuedPayload);
+    RegisterKeyboardCase(engine, "Scalar_UntouchedEnterKeepsQueuedPayload", CaseScalarUntouchedEnterKeepsQueuedPayload);
+    RegisterKeyboardCase(engine, "Scalar_OlderContextRestoresKeptText", CaseScalarOlderContextRestoresKeptText);
+    RegisterKeyboardCase(engine, "Scalar_KeptTextStaysWithItsEdit", CaseScalarKeptTextStaysWithItsEdit);
     RegisterKeyboardCase(engine, "Unverified_DiscardMyEditUndo", CaseDiscardMyEditUndo);
 }
 

@@ -53,7 +53,7 @@
 // unreliable for ItemClick in this repo's headless suite (see funcsize_preferences_
 // tabs.test.cpp). D drives the cache-rebuild integration through the same
 // MarkKeybindingsDirty() the editor calls, exposed via SmatchetUiTestMarkKeybindingsDirty()
-// (Ui/SmatchetUI.cpp, SMATCHET_BUILD_UI_TESTS only). E/F re-host the capture widgets at
+// (Ui/SmatchetUI_Keybindings.cpp, SMATCHET_BUILD_UI_TESTS only). E/F re-host the capture widgets at
 // full height in a SmatchetTest::… window (option (b)), so the click-through capture path
 // is exercised without the docked clipping. The constituent pure logic (SetBindingHotkey
 // upsert, FindKeybindingConflict, the ParseImGuiHotkey/StringifyImGuiHotkey round-trip,
@@ -74,6 +74,8 @@
 
 #include "SmatchetLocalization.h"
 
+#include "prefs_test_fixture.h" // OpenPreferences, ArmPreferencesFrame, YieldUntil, WindowIsLive
+
 #include "imgui.h"
 #include "imgui_internal.h" // ImGuiWindow, FindWindowByName — the proven real-window probe
 #include "imgui_te_context.h"
@@ -82,47 +84,12 @@
 #include <string>
 #include <vector>
 
-// g_ui — the shared bag of UI-thread visibility flags + the live TrackerConfig
-// (g_ui.cfg). We set showPreferences / requestPreferencesFocus and read
-// preferencesCategory / showDockDebug exactly as the real Windows menu / dispatch
-// paths do. Same handle the funcsize_preferences_tabs pilot drives.
-extern UiDrawSession g_ui;
-
 namespace {
 
-template <typename Pred> bool YieldUntil(ImGuiTestContext* ctx, Pred pred, int maxFrames = 300) {
-    for (int i = 0; i < maxFrames; ++i) {
-        ctx->Yield();
-        if (pred()) {
-            return true;
-        }
-    }
-    return false;
-}
-
-bool WindowIsLive(const char* title) {
-    const ImGuiWindow* win = ImGui::FindWindowByName(title);
-    return win != nullptr && win->Active;
-}
-
-// The app's update-available modal owns NavWindow and nulls HoveredWindow, so no
-// widget under it can be hovered, clicked or nav-activated — an ItemClick in a
-// replica window silently never lands. BeginPopupModal closes on a false p_open,
-// so clearing the flag every frame dismisses it for the run.
-void DismissAppUpdateModal() { g_ui.appUpdateModalOpen = false; }
-
-// Open Preferences and tick until its window is live (Active). Mirrors the pilot's
-// docked-window open recipe: re-arm the focus latch every frame until the docked
-// tab activates, since the draw fn consumes it in one frame.
-bool OpenPreferences(ImGuiTestContext* ctx) {
-    g_ui.showPreferences = true;
-    g_ui.requestPreferencesFocus = true;
-    ctx->SetRef("Preferences");
-    return YieldUntil(ctx, [&] {
-        g_ui.requestPreferencesFocus = true;
-        return WindowIsLive("Preferences");
-    });
-}
+using prefs_test::DismissAppUpdateModal;
+using prefs_test::OpenPreferences;
+using prefs_test::WindowIsLive;
+using prefs_test::YieldUntil;
 
 // --- Test A: editor body renders with a live conflict --------------------
 void RegisterEditorTabRendersWithLiveConflict(ImGuiTestEngine* engine) {
@@ -305,7 +272,7 @@ void RegisterZoomAliasCombosAdjustFontSize(ImGuiTestEngine* engine) {
 // The rebind→MarkKeybindingsDirty→rebuildKeybindingCache→new-combo-dispatches integration seam —
 // previously the documented residue: no accessor reached the live SmatchetUI to mark the dispatch
 // cache dirty after a programmatic edit, so a test could only fire the DEFAULT combos (Tests B/C).
-// SmatchetUiTestMarkKeybindingsDirty() (Ui/SmatchetUI.cpp, ui-tests only) is that seam. This closes
+// SmatchetUiTestMarkKeybindingsDirty() (Ui/SmatchetUI_Keybindings.cpp, ui-tests only) is that seam. This closes
 // the loop end-to-end: SetBindingHotkey upsert → dirty → rebuild → MatchHotkey on the NEW combo →
 // registry Dispatch → observable flip.
 void RegisterRebindThenNewComboFires(ImGuiTestEngine* engine) {

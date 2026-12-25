@@ -28,3 +28,7 @@ Not investigated. Leading guesses, cheapest to tell apart first:
 3. Add a wall-clock budget, so a run that cannot finish says so and names the phase it is in, rather than running silently. Add a note to the `code-review` agent that these gates are run through `pre-ship.sh`.
 
 **Done when**: both scripts finish with `--diff origin/develop` on Windows in under 60 s for a diff of about 10 files, and a bats case pins the budget message.
+
+Update 2026-12-22: fixed in the agent-layer repo by its PR #52, but not timed on Windows. Both scripts started one `git show` per first-party file; they now read the base only for changed files, and a run over `SMATCHET_AUDIT_BUDGET_SECS` (default 60) names its phase. On Linux the function-size run went from 31-37 s to 7-12 s and the duplication run from 31-36 s to 20-27 s. What is left needs a Windows machine: time both with `--diff origin/develop` after the pin bump, and archive this if each stays under 60 s.
+
+Last-reviewed: 2026-12-22

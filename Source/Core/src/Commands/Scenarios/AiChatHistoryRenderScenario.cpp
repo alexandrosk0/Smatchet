@@ -38,8 +38,6 @@
 #include <utility>
 #include <vector>
 
-extern UiDrawSession g_ui;
-
 namespace smatchet {
 namespace cmd {
 

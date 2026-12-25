@@ -8,7 +8,7 @@ name: Monkey nightly
 # ("last nightly was clean"); a failure auto-opens a `bug` issue carrying the seed, so
 # the finding replays with a single command: SmatchetMonkeyCli --seed=<N> --steps=<same>.
 #
-# Runs on ubuntu-latest (unlike sanitizer-nightly's windows-2022): the monkey links the
+# Runs on Linux (unlike sanitizer-nightly's windows-2022): the monkey links the
 # Linux-only SmatchetCore_PosixCheck archive. The posix-core-check preset + host clang
 # gives ASan AND UBSan (-fsanitize=address,undefined); no MSVC needed.
 
@@ -37,10 +37,8 @@ concurrency:
 jobs:
   monkey-nightly:
     name: Monkey nightly (Linux Clang ASan+UBSan)
-    # Pinned to ubuntu-24.04: same posix-core-check build as mobile-posix-core-check, which
-    # breaks on ubuntu-26.04 (cpr `callback.h` intptr_t). Drop with the 26.04 port
-    # (backlog: infra/2026-11-19-mobile-lanes-ubuntu-26-04-port).
-    runs-on: ubuntu-24.04
+    # Same image as mobile-posix-core-check, which builds the same preset on every PR.
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     steps:
       - name: Checkout develop

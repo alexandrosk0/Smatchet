@@ -11,4 +11,8 @@
   the user doesn't want parent hierarchy data at all) or measure the actual payload delta first and close
   this as observational if it's negligible. Low priority — flagged for awareness, not urgent.
   Status: open
-  Last-reviewed: 2026-09-07
+  Note (2026-12-22): still true. Asking for the links only when "Load parent issues" is on would help almost nobody,
+  because it is on by default, and would drop the parent of classic-project issues for people who turn it off. What
+  is left is measuring the extra payload on a real Jira site, which needs a live account. Close this if the cost is
+  negligible.
+  Last-reviewed: 2026-12-22

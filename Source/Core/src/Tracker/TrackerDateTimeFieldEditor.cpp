@@ -723,7 +723,7 @@ void RenderDateTimeFieldEditor(const CachedTicket& ticket, const TrackerField& f
         ResetTypedDateRow();
         TrackerDateTimePure::InitDatePickerWorking(currentValue, isDateOnly, session.Working, session.ViewYear,
                                                    session.ViewMonth, session.ForceTextMode);
-        if (SmatchetTouchEdit::kMobileTouchBuild) {
+        if (SmatchetTouchEdit::TouchBuild()) {
             // Touch: anchoring the picker at the touch point pins it to a screen edge and can clip the
             // Apply / Clear / Cancel footer off-screen (phone trap). Center it on the display instead.
             const ImVec2 disp = ImGui::GetIO().DisplaySize;

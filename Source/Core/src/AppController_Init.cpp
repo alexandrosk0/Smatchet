@@ -81,6 +81,8 @@
 
 #include "SmatchetUI.h"
 #include "SmatchetToast.h"
+#include "EnvUtil.h"
+#include "MergeWatchNotifyPure.h"
 #include "SmatchetMergeWatchNotifyServer.h"
 #include "Ui/SmatchetFieldRender.h" // the free fn SetCallstackFieldIdHint declared here
 
@@ -220,7 +222,7 @@ void AppController::WireCoreServices() {
         impl_->attachmentStaging_ = std::make_unique<smatchet::staging::AttachmentStagingStore>(
             ConfigManager::GetUserDataDirectory(), smatchet::filetime::NowEpochSeconds<std::chrono::system_clock>());
         impl_->attachmentStaging_->SetReferencedIdsProvider(
-            [this](std::set<std::string>& out) { return impl_->CollectStagedReferences(out); });
+            [this](std::set<std::string>& out) { return impl_->CollectStagedReferences(out); }, &impl_->stagedLeases_);
     }
     InitAttachmentStagingTickets_();
     // EditMetaCacheService — every editmeta delegator (CanEditFieldForIssue, EnsureIssueEditMetaLoaded,
@@ -473,6 +475,10 @@ std::string AppController::InitBackends(TrackerConfig& cfgOut) {
         if (ITrackerIssueMutations* mutations = ctx.Backend->Mutations()) {
             mutations->SetMutationCancelToken(automationShutdownCancel_);
         }
+        // The site this client is bound to: the user can switch sites before the first sync runs.
+        if (ctx.ticketSync_) {
+            ctx.ticketSync_->NoteInstalledBackendKey(ctx.CacheBackendKeyCopy());
+        }
         LOG_INFO("AppController: %s backend initialized.", ctx.Backend->Connectivity().GetTrackerType().c_str());
     }
 
@@ -608,8 +614,12 @@ void AppController::InitPlugins(const std::string& activeTrackerType) {
     // setup since the endpoint is independent of plugin state. Best-effort —
     // a bind failure (port-in-use, or no socket lib) logs a WARN and Smatchet
     // keeps running, so the daemon's shell bridge falls through to Windows native BurntToast.
-    mergeWatchNotifyServer_ = std::make_unique<SmatchetMergeWatchNotifyServer>();
-    mergeWatchNotifyServer_->Start(*this);
+    // Off unless the user opts in (SMATCHET_MERGE_WATCH_NOTIFY=1): the endpoint serves one developer
+    // tool, and an install that does not use it should not hold a listening port.
+    if (MergeWatchNotifyPure::IsMergeWatchNotifyOptedIn(smatchet::env::ReadVar("SMATCHET_MERGE_WATCH_NOTIFY"))) {
+        mergeWatchNotifyServer_ = std::make_unique<SmatchetMergeWatchNotifyServer>();
+        mergeWatchNotifyServer_->Start(*this);
+    }
 
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)
 
@@ -699,7 +709,9 @@ void AppController::InitCommands() {
     // Recent dropdown picks (RecentSelections.h): read once here; from now on a pick is saved through
     // the config-save worker, never on the frame thread. A failure leaves the list empty.
     try {
-        smatchet::recents::LoadSharedFromConfigJson(ConfigManager::LoadMergedConfigJson());
+        bool configUnreadable = false;
+        const nlohmann::json mergedConfig = ConfigManager::LoadMergedConfigJson(&configUnreadable);
+        smatchet::recents::LoadSharedFromConfigJson(mergedConfig, configUnreadable);
     } catch (const std::exception& ex) {
         LOG_WARN("AppController::Initialize: recent dropdown picks not loaded: %s", ex.what());
     }

@@ -28,7 +28,11 @@
 #include "Commands/CommandPaletteUi.h"
 #include "Commands/CommandRegistry.h"
 #include "Commands/Scenarios/UiTestScenario.h" // SmatchetActiveUiTestAppController
+#include "Config/ConfigManager.h"
+#include "Diagnostics/AboutInfo.h"
+#include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h"
+#include "TrackerSetupPure.h"
 #include "Ui/SmatchetDialogScope.h"
 #include "Ui/SmatchetToast.h" // SmatchetToastManager::DismissAllLive
 
@@ -39,11 +43,12 @@
 
 #include <nlohmann/json.hpp> // Command.h is json_fwd; this TU constructs nlohmann::json::object()
 
+#include <chrono>
 #include <cstring>
+#include <future>
 #include <string>
 #include <utility>
-
-extern UiDrawSession g_ui;
+#include <vector>
 
 namespace {
 
@@ -285,6 +290,70 @@ void CheckAboutKeys(ImGuiTestContext* ctx) {
     IM_CHECK(!g_ui.showAbout);
 }
 
+// The text of one read-only About value, read the way a user copies it: click, select all, copy.
+std::string CopyAboutValue(ImGuiTestContext* ctx, const char* ref) {
+    ImGui::SetClipboardText("");
+    ctx->ItemClick(ref);
+    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_C);
+    const char* text = ImGui::GetClipboardText();
+    return text != nullptr ? text : "";
+}
+
+// `app.about.open` shows the modal with real facts, an empty fact shows the placeholder, and the report copies.
+void CheckAboutCommandAndContents(ImGuiTestContext* ctx) {
+    AppController* app = SmatchetActiveUiTestAppController();
+    g_ui.appUpdateModalOpen = false;
+    // The handler hops to the UI thread and blocks on it, so it runs on a worker while this test steps frames.
+    std::future<bool> opened = std::async(std::launch::async, [app] {
+        smatchet::cmd::CommandContext cmdCtx;
+        return app->Commands().Dispatch("app.about.open", nlohmann::json::object(), cmdCtx).Ok;
+    });
+    while (opened.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
+        ctx->Yield();
+    }
+    IM_CHECK(opened.get());
+    IM_CHECK(YieldUntil(ctx, [] { return WindowIsLive(kAboutTitle); }, 60));
+    ctx->Yield(10); // the popup-open guard runs every frame; a wrong id would dismiss it here
+    IM_CHECK(WindowIsLive(kAboutTitle));
+    IM_CHECK(ImGui::GetTopMostPopupModal() == ImGui::FindWindowByName(kAboutTitle));
+    IM_CHECK(g_ui.aboutInfo != nullptr);
+    IM_CHECK(!g_ui.aboutInfo->Version.empty());
+    IM_CHECK(!g_ui.aboutInfo->Deps.empty());
+
+    ctx->SetRef(kAboutTitle);
+    IM_CHECK_STR_EQ(CopyAboutValue(ctx, "##about.version").c_str(), g_ui.aboutInfo->Version.c_str());
+    g_ui.aboutInfo->Runtime.Tracker.clear();
+    ctx->Yield(2);
+    const std::string placeholder = SmatchetLocalization::TranslateSource("unknown");
+    IM_CHECK_STR_EQ(CopyAboutValue(ctx, "AboutRuntimeFacts/tracker/##value").c_str(), placeholder.c_str());
+
+    ctx->ItemClick("Copy to Clipboard");
+    const std::string report = ImGui::GetClipboardText();
+    IM_CHECK(report.find(g_ui.aboutInfo->Version) != std::string::npos);
+
+    ctx->ItemClick("Close");
+    IM_CHECK(YieldUntil(ctx, [] { return !WindowIsLive(kAboutTitle); }, 30));
+    ctx->Yield();
+    IM_CHECK(g_ui.aboutInfo == nullptr); // the next open reads the facts again
+}
+
+// Help > About with the menus unlocked. The locked half is TrackerFirstRun/HelpAboutOpensWhileMenusAreLocked: the lock
+// only holds in a run whose tracker never answers.
+void CheckAboutInHelpMenu(ImGuiTestContext* ctx) {
+    const bool skippedBefore = g_ui.trackerSetupSkipped;
+    g_ui.appUpdateModalOpen = false;
+    g_ui.trackerSetupSkipped = true;
+    ctx->Yield(2);
+    IM_CHECK_NO_RET(!TrackerSetupPure::FirstRunMenuLocked(g_ui.cfg, g_ui.trackerSetupSkipped));
+    ctx->SetRef("##MainMenuBar");
+    ctx->MenuClick("Help/About Smatchet...");
+    IM_CHECK_NO_RET(YieldUntil(ctx, [] { return WindowIsLive(kAboutTitle); }, 60));
+    ctx->KeyPress(ImGuiKey_Escape);
+    IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !WindowIsLive(kAboutTitle); }, 30));
+    g_ui.trackerSetupSkipped = skippedBefore;
+}
+
 void OpenUpdatePrompt(ImGuiTestContext* ctx) {
     g_ui.appUpdateInfo = AppUpdateInfo();
     g_ui.appUpdateInfo.Ok = true;
@@ -318,6 +387,54 @@ void CheckUpdatePromptKeys(ImGuiTestContext* ctx) {
     IM_CHECK(!g_ui.appUpdateModalOpen);
     IM_CHECK(!g_ui.installerDownloadInFlight);
     IM_CHECK_STR_EQ(g_ui.cfg.UpdateSkipVersion.c_str(), skipBefore.c_str());
+}
+
+// The settings file, read from disk rather than from the load cache.
+TrackerConfig SavedConfig() {
+    ConfigManager::InvalidateCache();
+    return ConfigManager::Load();
+}
+
+// "Skip This Version" reaches the settings file, so the next start does not ask again.
+void CheckSkippedVersionIsSaved(ImGuiTestContext* ctx) {
+    const std::string skipBefore = g_ui.cfg.UpdateSkipVersion;
+    OpenUpdatePrompt(ctx);
+    ctx->SetRef(kUpdateTitle);
+    ctx->ItemClick("Skip This Version");
+    IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !WindowIsLive(kUpdateTitle); }, 30));
+    IM_CHECK_NO_RET(!g_ui.installerDownloadInFlight);
+    IM_CHECK_NO_RET(YieldUntil(ctx, [] { return SavedConfig().UpdateSkipVersion == "9.9.9-buckete"; }));
+
+    g_ui.cfg.UpdateSkipVersion = skipBefore;
+    ConfigManager::Save(g_ui.cfg);
+}
+
+// "Save as new view" makes the new view's query the saved one, so the next start opens on it.
+void CheckNewViewQueryIsSaved(ImGuiTestContext* ctx) {
+    const std::string jqlBefore = g_ui.cfg.JqlQuery;
+    const std::vector<std::string> fieldsBefore = g_ui.cfg.SelectedFields;
+    const std::string kJql = "project = BUCKETE ORDER BY created DESC";
+
+    // What the "Save as new view" dialog posts.
+    ViewDefinition created;
+    created.Name = "Bucket E saved query";
+    created.Jql = kJql;
+    created.Fields = {"summary"};
+    g_ui.viewsPendingCreatePayload = created;
+    g_ui.viewsPendingCreateToastTitle = "View created";
+    g_ui.viewsPendingCreateAdoptCfg = true;
+    g_ui.viewsPendingCreate = true;
+    IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return g_ui.cfg.JqlQuery == kJql; }, 30));
+    IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return SavedConfig().JqlQuery == kJql; }));
+
+    // Delete the view again (an empty id means the active one) and put the query back.
+    g_ui.viewsPendingDeleteId.clear();
+    g_ui.viewsPendingDeleteToastName = created.Name;
+    g_ui.viewsPendingDeleteActive = true;
+    IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.viewsPendingDeleteActive; }, 30));
+    g_ui.cfg.JqlQuery = jqlBefore;
+    g_ui.cfg.SelectedFields = fieldsBefore;
+    ConfigManager::Save(g_ui.cfg);
 }
 
 // The desktop layout, which has the toolbar, is up. False is a skip, logged.
@@ -455,10 +572,42 @@ extern "C" void SmatchetRegisterDialogContractFormTests(ImGuiTestEngine* engine)
         }
     };
 
+    t = IM_REGISTER_TEST(engine, "DialogContract", "AboutCommandShowsFactsAndCopies");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (AppBooted(ctx)) {
+            CheckAboutCommandAndContents(ctx);
+            if (g_ui.showAbout || WindowIsLive(kAboutTitle)) { // a failed check returns with the modal up
+                ctx->KeyPress(ImGuiKey_Escape);
+                YieldUntil(ctx, [] { return !WindowIsLive(kAboutTitle); }, 30);
+            }
+        }
+    };
+
+    t = IM_REGISTER_TEST(engine, "DialogContract", "AboutOpensFromHelp");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (AppBooted(ctx)) {
+            CheckAboutInHelpMenu(ctx);
+        }
+    };
+
     t = IM_REGISTER_TEST(engine, "DialogContract", "UpdatePromptStartsOnLater");
     t->TestFunc = [](ImGuiTestContext* ctx) {
         if (AppBooted(ctx)) {
             CheckUpdatePromptKeys(ctx);
+        }
+    };
+
+    t = IM_REGISTER_TEST(engine, "DialogContract", "SkippedVersionIsSaved");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (AppBooted(ctx)) {
+            CheckSkippedVersionIsSaved(ctx);
+        }
+    };
+
+    t = IM_REGISTER_TEST(engine, "DialogContract", "NewViewQueryIsSaved");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (AppBooted(ctx)) {
+            CheckNewViewQueryIsSaved(ctx);
         }
     };
 

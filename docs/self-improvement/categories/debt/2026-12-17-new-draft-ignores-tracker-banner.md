@@ -9,4 +9,4 @@ Decide whether the command should follow the button's gate (refuse with a messag
 both read one predicate.
 
 Status: open
-Last-reviewed: 2026-12-17
+Last-reviewed: 2026-12-22 (waits for a user decision: should the command refuse while the banner shows?)

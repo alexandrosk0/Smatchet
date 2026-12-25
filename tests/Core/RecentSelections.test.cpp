@@ -1,6 +1,10 @@
-#include <doctest/doctest.h>
+#include "../support/TestEnvGuard.h"
 
+#include "ConfigManager.h"
+#include "ConfigSaveWorker.h"
 #include "RecentSelections.h"
+
+#include <doctest/doctest.h>
 
 #include <nlohmann/json.hpp>
 
@@ -171,6 +175,22 @@ TEST_CASE("shared store: loading the merged config fills it from the recents key
     CHECK(smatchet::recents::SharedGet("t|assignee").empty());
 
     smatchet::recents::ResetSharedForTests(); // saving back off: later tests must not write a config file
+}
+
+TEST_CASE("shared store: picks are not saved after the config could not be read (#2646)") {
+    smatchet_tests::TestEnvGuard env;
+    smatchet::recents::ResetSharedForTests();
+    const auto savedAfterPick = [](bool configUnreadable) {
+        smatchet::config_save::Start();
+        smatchet::recents::LoadSharedFromConfigJson(nlohmann::json::object(), configUnreadable);
+        smatchet::recents::RecordAndPersist("t|field", "one");
+        CHECK(smatchet::recents::SharedGet("t|field") == Ids{"one"}); // kept in memory either way
+        smatchet::config_save::Stop();
+        return ConfigManager::LoadMergedConfigJson().contains(smatchet::recents::kConfigJsonKey);
+    };
+    CHECK_FALSE(savedAfterPick(true));
+    CHECK(savedAfterPick(false));
+    smatchet::recents::ResetSharedForTests();
 }
 
 TEST_CASE("shared store: a test scope starts empty and puts the earlier picks back when it ends") {

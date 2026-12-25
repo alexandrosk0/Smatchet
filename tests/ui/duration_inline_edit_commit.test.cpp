@@ -35,6 +35,7 @@
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
+#include "TicketFieldEditor.h"         // RenderFieldCell: the touch cases draw whole cells
 #include "TicketFieldEditor_detail.h"  // SmatchetTest_RenderTextInlineEdit forwarder
 #include "TicketFieldEditor_Worklog.h" // the worklog dialog + its test snapshot
 #include "Ui/SmatchetSubmitKeys.h"     // what the key-hint button and the placeholder drew
@@ -46,8 +47,12 @@
 #include "GridPane.h"                              // the pane the harness draws the dialog in
 #include "Interfaces/IAppTicketMutations.h"        // the facet the dialog saves through
 #include "PendingActionTypes.h"                    // PendingActionSubmitResult
+#include "RecentSelections.h"                      // the test scope of the picked options
 #include "SmatchetUiSession.h"                     // PendingFieldEdit; g_ui.activePaneForDraw
 #include "SpreadsheetState.h"                      // SpreadsheetState
+#include "TicketGridModel.h"                       // TicketGridColumn
+#include "TouchCellEditGesture.h"                  // the touch rules and their test switch
+#include "Tracker/TrackerGridFieldDisplay.h"       // TrackerGridFieldAsyncState
 #include "Tracker/TrackerFieldValueParseExplain.h" // the dialog and the field explain a bad time with it
 #include "TrackerFieldSchema.h"                    // TrackerField
 #include "Ui/SmatchetToast.h"                      // the toast a save result goes to when no dialog shows it
@@ -60,6 +65,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <future>
 #include <map>
 #include <memory>
@@ -68,7 +74,7 @@
 #include <thread>
 #include <vector>
 
-extern "C" void SmatchetUiTestMarkKeybindingsDirty(); // Ui/SmatchetUI.cpp, UI-test builds only
+extern "C" void SmatchetUiTestMarkKeybindingsDirty(); // Ui/SmatchetUI_Keybindings.cpp, UI-test builds only
 
 namespace {
 
@@ -1198,7 +1204,307 @@ static void RegisterTextCellCtrlTab(ImGuiTestEngine* engine) {
     };
 }
 
+// ============================================================================
+// Touch: how each cell editor opens, saves and is dismissed on a phone.
+// ============================================================================
+namespace {
+
+enum class TouchCommit { TypeAndEnter, PickByFilter, PickMenuItem, ClearButton };
+
+struct TouchCell {
+    const char* FieldId;
+    const char* Type;
+    TicketGridColumn::RenderPlan Plan;
+    const char* Value;
+    TouchCommit Commit;
+    std::vector<std::string> Queued; ///< what the commit gesture queues
+};
+
+const std::vector<TouchCell>& TouchCells() {
+    using Plan = TicketGridColumn::RenderPlan;
+    static const std::vector<TouchCell> cells = {
+        {"summary", "string", Plan::TextEditor, "Old", TouchCommit::TypeAndEnter, {"New"}},
+        {"customfield_single", "option", Plan::SingleSelect, "Alpha", TouchCommit::PickByFilter, {"b"}},
+        {"customfield_multi", "array", Plan::MultiSelect, "Alpha", TouchCommit::PickByFilter, {"a", "b"}},
+        {"customfield_cascade", "option", Plan::Cascading, "Alpha", TouchCommit::PickMenuItem, {"b\x1f"}},
+        {"labels", "array", Plan::Labels, "Alpha, Beta", TouchCommit::PickByFilter, {"Alpha"}},
+        {"duedate", "date", Plan::DateTimeEditor, "2026-03-04", TouchCommit::ClearButton, {}},
+    };
+    return cells;
+}
+
+struct TouchHost {
+    CachedTicket ticket;
+    std::vector<TrackerField> fields;
+    std::vector<TicketGridColumn> columns;
+    std::vector<ImVec2> cellPos;
+    SpreadsheetState state;
+    TrackerGridFieldAsyncState async;
+    std::vector<PendingFieldEdit> pendingEdits;
+    ImVec2 outside;
+};
+
+std::unique_ptr<TouchHost> g_touch;
+
+void ResetTouchHost() {
+    g_touch = std::make_unique<TouchHost>();
+    g_touch->ticket.id = "SMAT-7";
+    for (const TouchCell& cell : TouchCells()) {
+        TrackerField field;
+        field.Id = cell.FieldId;
+        field.Name = cell.FieldId;
+        field.Type = cell.Type;
+        TrackerFieldOption alpha;
+        alpha.Id = "a";
+        alpha.Value = "Alpha";
+        TrackerFieldOption beta;
+        beta.Id = "b";
+        beta.Value = "Beta";
+        field.AllowedValueOptions = {alpha, beta};
+        g_touch->fields.push_back(field);
+        TicketGridColumn column;
+        column.ColumnKind = TicketGridColumn::Kind::FieldValue;
+        column.FieldId = cell.FieldId;
+        column.Plan = cell.Plan;
+        column.CatalogResolved = true;
+        g_touch->columns.push_back(column);
+        g_touch->ticket.fieldValues[cell.FieldId] = cell.Value;
+    }
+    g_touch->cellPos.resize(TouchCells().size());
+}
+
+// Every editor kind in one window, drawn by the call the grid makes for its cells.
+void DrawTouchHost(ImGuiTestContext*) {
+    AppController* app = SmatchetActiveUiTestAppController();
+    if (g_touch == nullptr || app == nullptr) {
+        return;
+    }
+    ImGui::SetNextWindowPos(ImVec2(80, 80), ImGuiCond_Appearing);
+    ImGui::SetNextWindowSize(ImVec2(360, 420), ImGuiCond_Appearing);
+    if (ImGui::Begin("SmatchetTest::TouchCells", nullptr,
+                     ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings)) {
+        for (std::size_t i = 0; i < g_touch->columns.size(); ++i) {
+            g_touch->cellPos[i] = ImGui::GetCursorScreenPos();
+            const std::string& value = g_touch->ticket.fieldValues[g_touch->columns[i].FieldId];
+            TicketFieldEditor::RenderFieldCell(*app, g_touch->ticket, g_touch->columns[i], static_cast<int>(i),
+                                               &g_touch->fields[i], value, ImGui::GetContentRegionAvail().x,
+                                               /*tooltipsEnabled=*/false, /*allowEdits=*/true, g_touch->state,
+                                               g_touch->pendingEdits, g_touch->async, "ISO", 0,
+                                               /*singleClickToEdit=*/false, std::string(),
+                                               app->FocusedCacheBackendKey());
+        }
+        const ImVec2 pos = ImGui::GetWindowPos();
+        const ImVec2 size = ImGui::GetWindowSize();
+        g_touch->outside = ImVec2(pos.x + size.x - 20.0f, pos.y + 8.0f); // the title bar: no popup reaches up to it
+    }
+    ImGui::End();
+}
+
+bool TouchCellOpen(std::size_t i) {
+    const std::string& fieldId = g_touch->columns[i].FieldId;
+    return g_touch->state.IsEditingField(g_touch->ticket.id, fieldId) ||
+           g_touch->state.EditArmedKey == g_touch->ticket.id + "::" + fieldId;
+}
+
+bool AnyTouchCellOpen() { return !g_touch->state.EditingId.empty() || !g_touch->state.EditArmedKey.empty(); }
+
+// Presses a cell and holds until the long-press time has passed, or the editor opened; true when it opened.
+bool HoldTouchCell(ImGuiTestContext* ctx, std::size_t i, float dragX = 0.0f) {
+    const ImVec2 at(g_touch->cellPos[i].x + 6.0f, g_touch->cellPos[i].y + 6.0f);
+    ctx->MouseMoveToPos(at);
+    ctx->MouseDown(0);
+    if (dragX != 0.0f) {
+        ctx->MouseMoveToPos(ImVec2(at.x + dragX, at.y));
+    }
+    for (int frame = 0; frame < 600 && !TouchCellOpen(i) &&
+                        ImGui::GetIO().MouseDownDuration[0] < SmatchetTouchEdit::kCellLongPressOpenSeconds + 0.2f;
+         ++frame) {
+        ctx->Yield();
+    }
+    const bool opened = TouchCellOpen(i);
+    ctx->Yield(2); // the popup is up before the finger lifts
+    ctx->MouseUp(0);
+    ctx->Yield(2);
+    return opened && TouchCellOpen(i); // and lifting it does not close it
+}
+
+void CommitTouchCell(ImGuiTestContext* ctx, const TouchCell& cell) {
+    switch (cell.Commit) {
+    case TouchCommit::TypeAndEnter:
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+        ctx->KeyChars("New");
+        ctx->KeyPress(ImGuiKey_Enter);
+        break;
+    case TouchCommit::PickByFilter:
+        ctx->KeyChars("Beta");
+        ctx->Yield(2);
+        ctx->KeyPress(ImGuiKey_Enter);
+        break;
+    case TouchCommit::PickMenuItem:
+        ctx->ItemClick("//$FOCUSED/Beta");
+        break;
+    case TouchCommit::ClearButton:
+        ctx->ItemClick("//$FOCUSED/Clear");
+        break;
+    }
+    ctx->Yield(2);
+}
+
+void CloseTouchCell(ImGuiTestContext* ctx) {
+    for (int i = 0; i < 5 && AnyTouchCellOpen(); ++i) {
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(2);
+    }
+    IM_CHECK_NO_RET(!AnyTouchCellOpen());
+}
+
+// Runs `body` over a fresh host with the touch rules on, and switches them off again.
+void WithTouchRules(ImGuiTestContext* ctx, const std::function<void()>& body) {
+    ResetTouchHost();
+    smatchet::recents::BeginSharedTestScope(); // what the test picks is not a recent choice of the user's
+    bool& touch = SmatchetTouchEdit::TouchRulesForTests();
+    const bool before = touch;
+    touch = true;
+    ctx->Yield(2);
+    ctx->WindowFocus("//SmatchetTest::TouchCells");
+    body();
+    CloseTouchCell(ctx);
+    touch = before;
+    smatchet::recents::EndSharedTestScope();
+    g_touch.reset();
+}
+
+void CheckTouchOpenGesture(ImGuiTestContext* ctx) {
+    WithTouchRules(ctx, [ctx] {
+        for (std::size_t i = 0; i < TouchCells().size() && !ctx->IsError(); ++i) {
+            ctx->LogInfo("cell: %s", TouchCells()[i].FieldId);
+            // A tap, two quick taps and a drag belong to selecting and scrolling the grid.
+            ctx->MouseMoveToPos(ImVec2(g_touch->cellPos[i].x + 6.0f, g_touch->cellPos[i].y + 6.0f));
+            ctx->MouseClick(0);
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(!AnyTouchCellOpen());
+            ctx->MouseDoubleClick(0);
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(!AnyTouchCellOpen());
+            IM_CHECK_NO_RET(!HoldTouchCell(ctx, i, /*dragX=*/40.0f));
+            IM_CHECK_NO_RET(!AnyTouchCellOpen());
+
+            IM_CHECK_NO_RET(HoldTouchCell(ctx, i));
+            CloseTouchCell(ctx);
+        }
+        IM_CHECK_EQ_NO_RET(static_cast<int>(g_touch->pendingEdits.size()), 0);
+    });
+}
+
+// Changes the value without saving it: text is typed, the date picker moves a month on. The option lists save on pick.
+void EditTouchCell(ImGuiTestContext* ctx, const TouchCell& cell) {
+    if (cell.Commit == TouchCommit::TypeAndEnter) {
+        ctx->KeyChars("typed");
+    } else if (cell.Commit == TouchCommit::ClearButton) {
+        ctx->KeyPress(ImGuiKey_PageDown);
+        ctx->Yield(2);
+    }
+}
+
+void CheckTouchCommit(ImGuiTestContext* ctx) {
+    WithTouchRules(ctx, [ctx] {
+        for (std::size_t i = 0; i < TouchCells().size() && !ctx->IsError(); ++i) {
+            const TouchCell& cell = TouchCells()[i];
+            ctx->LogInfo("cell: %s", cell.FieldId);
+            g_touch->pendingEdits.clear();
+            IM_CHECK_NO_RET(HoldTouchCell(ctx, i));
+            CommitTouchCell(ctx, cell);
+            CloseTouchCell(ctx);
+            IM_CHECK_EQ_NO_RET(static_cast<int>(g_touch->pendingEdits.size()), 1);
+            if (!g_touch->pendingEdits.empty()) {
+                IM_CHECK_STR_EQ_NO_RET(g_touch->pendingEdits.front().Field.Id.c_str(), cell.FieldId);
+                IM_CHECK_NO_RET(g_touch->pendingEdits.front().Values == cell.Queued);
+            }
+        }
+
+        // Saving a value that did not change sends nothing.
+        g_touch->pendingEdits.clear();
+        IM_CHECK_NO_RET(HoldTouchCell(ctx, 0));
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(!AnyTouchCellOpen());
+        const std::size_t date = TouchCells().size() - 1;
+        IM_CHECK_NO_RET(HoldTouchCell(ctx, date));
+        ctx->ItemClick("//$FOCUSED/Apply");
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(!AnyTouchCellOpen());
+        IM_CHECK_EQ_NO_RET(static_cast<int>(g_touch->pendingEdits.size()), 0);
+
+        // A date moved by a month is sent by the same Apply.
+        IM_CHECK_NO_RET(HoldTouchCell(ctx, date));
+        EditTouchCell(ctx, TouchCells()[date]);
+        ctx->ItemClick("//$FOCUSED/Apply");
+        ctx->Yield(2);
+        IM_CHECK_EQ_NO_RET(static_cast<int>(g_touch->pendingEdits.size()), 1);
+        if (!g_touch->pendingEdits.empty()) {
+            IM_CHECK_NO_RET(g_touch->pendingEdits.front().Values == std::vector<std::string>{"2026-04-04"});
+        }
+    });
+}
+
+void CheckTouchDiscard(ImGuiTestContext* ctx) {
+    WithTouchRules(ctx, [ctx] {
+        for (std::size_t i = 0; i < TouchCells().size() && !ctx->IsError(); ++i) {
+            const TouchCell& cell = TouchCells()[i];
+            const bool isDate = cell.Commit == TouchCommit::ClearButton;
+            ctx->LogInfo("cell: %s", cell.FieldId);
+            // Back.
+            IM_CHECK_NO_RET(HoldTouchCell(ctx, i));
+            EditTouchCell(ctx, cell);
+            CloseTouchCell(ctx);
+            // A tap elsewhere; the date picker is a dialog, so there it is the Cancel button.
+            IM_CHECK_NO_RET(HoldTouchCell(ctx, i));
+            EditTouchCell(ctx, cell);
+            if (isDate) {
+                ctx->ItemClick("//$FOCUSED/Cancel");
+            } else {
+                ctx->MouseMoveToPos(g_touch->outside);
+                ctx->MouseClick(0);
+            }
+            ctx->Yield(3);
+            IM_CHECK_NO_RET(!AnyTouchCellOpen());
+            IM_CHECK_EQ_NO_RET(static_cast<int>(g_touch->pendingEdits.size()), 0);
+        }
+    });
+}
+
+// At the finger the picker would hang off the screen edge of a phone, with its buttons out of reach.
+void CheckTouchDatePickerIsCentered(ImGuiTestContext* ctx) {
+    WithTouchRules(ctx, [ctx] {
+        IM_CHECK_NO_RET(HoldTouchCell(ctx, TouchCells().size() - 1));
+        const ImGuiContext& g = *ImGui::GetCurrentContext();
+        IM_CHECK_NO_RET(g.OpenPopupStack.Size > 0);
+        const ImGuiWindow* picker = g.OpenPopupStack.Size > 0 ? g.OpenPopupStack.back().Window : nullptr;
+        IM_CHECK_NO_RET(picker != nullptr);
+        if (picker != nullptr) {
+            const ImVec2 center = picker->Rect().GetCenter();
+            IM_CHECK_LE_NO_RET(ImFabs(center.x - g.IO.DisplaySize.x * 0.5f), 2.0f);
+            IM_CHECK_LE_NO_RET(ImFabs(center.y - g.IO.DisplaySize.y * 0.5f), 2.0f);
+        }
+    });
+}
+
+void RegisterTouchCellEditors(ImGuiTestEngine* engine) {
+    const auto add = [engine](const char* name, ImGuiTestTestFunc body) {
+        ImGuiTest* t = IM_REGISTER_TEST(engine, "TouchCellEditor", name);
+        t->GuiFunc = DrawTouchHost;
+        t->TestFunc = body;
+    };
+    add("LongPressOpens_TapAndDragDoNot", CheckTouchOpenGesture);
+    add("SaveQueuesOneEdit_UnchangedQueuesNone", CheckTouchCommit);
+    add("BackAndTapAwayQueueNothing", CheckTouchDiscard);
+    add("DatePickerIsCentered", CheckTouchDatePickerIsCentered);
+}
+
+} // namespace
+
 extern "C" void SmatchetRegisterDurationInlineEditCommitTests(ImGuiTestEngine* engine) {
+    RegisterTouchCellEditors(engine);
     RegisterTextCellCtrlTab(engine);
     RegisterExitEmptyUnchangedNoCommit(engine);                // A: empty unchanged exit → no PUT, ends
     RegisterChangeThenCommit(engine);                          // B: type → Enter → exactly one commit

@@ -51,11 +51,6 @@
 #include <system_error>
 #include <utility>
 
-// g_ui is defined in SmatchetUI.cpp; the header-side extern is gated on
-// SMATCHET_WITH_LUA_AUTOMATION, so declare it unconditionally here — the same shim the
-// scenario TUs use.
-extern UiDrawSession g_ui;
-
 namespace smatchet {
 namespace standalone {
 namespace boot_detail {
@@ -127,6 +122,27 @@ std::string ResolveStandaloneUserDataDir(const std::string& exeDir) {
         return osDir;
     }
     return exeDir;
+}
+
+const char* UserDataEnvOverride() {
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4996) // getenv: cross-platform — _dupenv_s is MSVC-only
+#endif
+    const char* envUserData = std::getenv("SMATCHET_USER_DATA");
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+    return (envUserData != nullptr && envUserData[0] != '\0') ? envUserData : nullptr;
+}
+
+void ApplyUserDataEnvOverride() {
+    const char* envUserData = UserDataEnvOverride();
+    if (envUserData != nullptr) {
+        const std::string userDataDir = NormalizeDirectory(std::string(envUserData));
+        EnsureDirectoryExists(userDataDir);
+        ConfigManager::SetUserDataDirectory(userDataDir);
+    }
 }
 
 void KeypadEnterBridgeCallback(GLFWwindow* window, int key, int scancode, int action, int mods) {

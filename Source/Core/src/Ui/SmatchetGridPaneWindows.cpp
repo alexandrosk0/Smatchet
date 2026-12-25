@@ -22,6 +22,7 @@
 #include "Ui/LinkGestureSession.h"
 #include "SmatchetUiSession.h"
 #include "UiPerfMonitor.h"
+#include "UiThreadAffinity.h"
 
 #include "imgui.h"
 #include "SmatchetLocalizedImGui.h"
@@ -41,7 +42,20 @@ void EnsurePanesLoaded(UiDrawSession& d) {
     if (d.gridPanesLoaded || !d.cfgInitialized) {
         return;
     }
-    const PersistentPanesFile disk = ConfigManager::LoadPanesOrBootstrap(d.cfg);
+    // PILLAR2_INLINE // est-latency: ~0.5ms (by analogy with the views read in Views::EnsureLoaded, not measured). A
+    // one-shot read per process (the gridPanesLoaded latch) of one small JSON file, or two when no pane is saved: the
+    // first frame needs the layout. Nothing is written here. The project owner approved this read as an exception to
+    // the no-I/O-on-the-UI-thread rule for #2898. The guard tells the runtime gate that it is the reviewed one.
+    const UiThreadAffinity::ScopedAllowInlineRead allowInlineRead;
+    bool bootstrapped = false;
+    const PersistentPanesFile disk = ConfigManager::LoadPanesOrBootstrap(d.cfg, &bootstrapped);
+    if (bootstrapped) {
+        smatchet::config_save::EnqueuePersistentPanes(disk); // off the frame thread
+    }
+    d.gridPanesFromUnreadableFile = disk.FromUnreadableFile;
+    if (disk.FromUnreadableFile) {
+        ConfigManager::NoteUnreadableLayoutFile(ConfigManager::GetPanesPath());
+    }
     // Discard any frame-1 self-healed placeholder — nothing meaningful lives in a
     // pane's runtime state before the first pane-window draw.
     d.gridPanes.clear();
@@ -74,19 +88,9 @@ void EnsurePanesLoaded(UiDrawSession& d) {
     LOG_INFO("GridPaneWindows: loaded %zu pane(s), focused='%s'", d.gridPanes.size(), d.focusedPaneId.c_str());
 }
 
-void PersistPanes(const UiDrawSession& d) {
-    PersistentPanesFile disk;
-    disk.FocusedPaneId = d.focusedPaneId;
-    disk.Panes.reserve(d.gridPanes.size());
-    for (const auto& pane : d.gridPanes) {
-        GridPaneDescriptor desc;
-        desc.Id = pane.id;
-        desc.Title = pane.title;
-        desc.BackendKey = pane.backendKey;
-        desc.ViewId = pane.viewId;
-        disk.Panes.push_back(desc);
-    }
-    ConfigManager::SavePanesToDisk(disk);
+void PersistPanes(const UiDrawSession& d, bool viewsFromUnreadableFile) {
+    smatchet::config_save::EnqueuePersistentPanes(
+        BuildPersistedPanes(d.gridPanes, d.focusedPaneId, d.gridPanesFromUnreadableFile, viewsFromUnreadableFile));
 }
 
 void MarkPanesDirty(UiDrawSession& d) {
@@ -96,10 +100,10 @@ void MarkPanesDirty(UiDrawSession& d) {
     }
 }
 
-void DrainPanesSaveIfDue(UiDrawSession& d) {
+void DrainPanesSaveIfDue(UiDrawSession& d, bool viewsFromUnreadableFile) {
     if (d.gridPanesDirty && std::chrono::steady_clock::now() >= d.gridPanesSaveDueAt) {
         d.gridPanesDirty = false;
-        PersistPanes(d);
+        PersistPanes(d, viewsFromUnreadableFile);
     }
 }
 
@@ -146,10 +150,11 @@ bool ApplyPaneAddAndCloseRequests(AppController& app, UiDrawSession& d,
         }
     }
     if (!outcome.CreatedPaneId.empty()) {
-        // Pane ids are recycled, so a brand-new pane can land on a closed pane's id and inherit
-        // its retirement tombstone — which would answer "recorded, empty" to the seed lookup and
-        // leave the new pane permanently blank offline (only a completed non-empty full sync
-        // clears a tombstone). Erase, don't tombstone: a new pane has no history.
+        // Pane ids are recycled, so a brand-new pane can land on a closed pane's id. It must inherit
+        // neither that pane's leftover context (its rows would show until the new pane's first answer,
+        // and for as long as the tracker is offline) nor its retirement tombstone, which would answer
+        // "recorded, empty" to the seed lookup and leave the new pane blank offline (only a completed
+        // non-empty full sync clears a tombstone). Erase, don't tombstone: a new pane has no history.
         app.ErasePaneOwnedTicketIds(outcome.CreatedPaneId);
         SeedLinkGesturePane(app, d, outcome.CreatedPaneId);
     }
@@ -268,7 +273,7 @@ void SmatchetUI::drawGridPaneWindows(AppController& app, UiDrawSession& d) {
     if (SmatchetGridPaneWindows::ApplyPaneAddAndCloseRequests(app, d, ViewState.GetDiskBackends())) {
         SmatchetGridPaneWindows::MarkPanesDirty(d);
     }
-    SmatchetGridPaneWindows::DrainPanesSaveIfDue(d);
+    SmatchetGridPaneWindows::DrainPanesSaveIfDue(d, ViewState.IsFromUnreadableFile());
     serviceLinkGestureWatches(app, d);
 }
 
@@ -376,8 +381,8 @@ bool ServiceLinkWatch(AppController& app, UiDrawSession& d, smatchet::linkgestur
 
 bool SmatchetUI::linkGestureSiteSwitchSafe(AppController& app, UiDrawSession& d) {
     (void)app;
-    // The Jira client reads the saved site per request, so a write that is still being sent would go to the new
-    // site. The session knows these; a comment, transition or upload in flight has no flag here yet.
+    // A write that is still being sent stays on the site its client was built for (#2734), but its result would land
+    // on a pane that already shows the new site, so a link does not switch sites under one the session knows of.
     if (d.hasInFlightEdit || d.newIssueCreateInFlight || d.quickCreateInFlight || d.pendingBulkConfirm.Active) {
         return false;
     }

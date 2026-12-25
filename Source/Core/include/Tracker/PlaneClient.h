@@ -7,6 +7,7 @@
 #include "ITrackerFieldCatalog.h"
 #include "ITrackerIssueMutations.h"
 #include "ITrackerIssueReader.h"
+#include "Tracker/StreamedFetchCollect.h"
 #include "ConfigManager.h"
 #include <atomic>
 #include <chrono>
@@ -20,7 +21,7 @@
 
 // SMATCHET_DEVIATION(rule=duplication; reason=interface-mandated override-signature symmetry across independent backend clients; owner=tracker-backend; revisit=never)
 class PlaneClient : public ITrackerBackend,
-                    public ITrackerIssueReader,
+                    public smatchet::tracker::StreamedIssueReader,
                     public ITrackerConnectivity,
                     public ITrackerFieldCatalog,
                     public ITrackerIssueMutations,
@@ -39,12 +40,6 @@ class PlaneClient : public ITrackerBackend,
     TrackerReachabilityProbeResult ProbeReachability(const TrackerConfig& cfg) override;
 
     // SMATCHET_DEVIATION(rule=duplication; reason=interface-mandated override-signature symmetry across independent backend clients; owner=tracker-backend; revisit=never)
-    std::vector<CachedTicket> FetchIssues(bool* outFullSyncCompleted = nullptr,
-                                          const TrackerConfig* configOverride = nullptr,
-                                          const ViewsStore* viewsOverride = nullptr,
-                                          std::string* outFetchError = nullptr, std::string* outWarning = nullptr,
-                                          TrackerError* outFetchErrorStructured = nullptr) override;
-
     TrackerIssueFetchSummary FetchIssuesStreamed(const BatchCallback& onBatch, const CancelCallback& shouldCancel,
                                                  const TrackerConfig* configOverride = nullptr,
                                                  const ViewsStore* viewsOverride = nullptr) override;

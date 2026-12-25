@@ -131,6 +131,11 @@ class TicketSyncService {
     void SyncWithBackend(const TrackerConfig* configOverride, const ViewsStore* viewsOverride,
                          smatchet::sync::SyncMode mode = smatchet::sync::SyncMode::Delta);
 
+    /// UI thread, before the first sync. `cacheKey` is the key of the site the context's backend was built for outside
+    /// this service (the startup client), so a first sync that names another site rebuilds the client instead of
+    /// keeping one bound to the site the user left (#2734).
+    void NoteInstalledBackendKey(const std::string& cacheKey) { lastAppliedCacheKey_ = cacheKey; }
+
     /// Count of streaming sessions started by this service. A change-monitor probe captures it when it
     /// is issued and drops its result when it moved: a sync that began in between writes newer rows
     /// than the probe saw. Any thread.
@@ -388,13 +393,15 @@ class TicketSyncService {
     /// this session, then publish that set through `ITicketSyncDeps::PublishOwnedTicketIds` so a
     /// sibling pane's stale sweep can subtract it. The batch apply reads a cache namespace shared
     /// by every pane (ADR-0018 decision 4), so without this a pane can keep displaying rows only a
-    /// sibling's query covers. No-op unless the session completed a full sync that kept at least
-    /// one row. UI thread, once per session.
-    void ConvergeActiveTicketsToSessionKeepSet(bool fullSyncCompleted, std::size_t keptThisSession);
+    /// sibling's query covers. The rows are put in the order of `listed` (the view query's own ids, as the tracker
+    /// listed them), and the published set carries that order; a hierarchy row outside it goes last. No-op unless the
+    /// session completed a full sync that kept at least one row. UI thread, once per session.
+    void ConvergeActiveTicketsToSessionKeepSet(bool fullSyncCompleted, std::size_t keptThisSession,
+                                               const std::vector<std::string>& listed);
 
-    /// Phase 4d: hand the ids the view's own query returned to the deps once a COMPLETE session finished (a
+    /// Phase 4d: hand `listed`, the ids the view's own query returned, to the deps once a COMPLETE session finished (a
     /// partial answer is not a listing of the view). UI thread, once per session.
-    void PublishViewListing(bool fullSyncCompleted);
+    void PublishViewListing(bool fullSyncCompleted, std::vector<std::string> listed);
 
     ITicketSyncDeps& deps_;
     std::atomic<std::uint64_t> currentFetchRequestId_{0};
@@ -523,8 +530,8 @@ class TicketSyncService {
     /// Wall-clock the current empty streak has persisted, or zero when no streak is open.
     std::chrono::milliseconds EmptyStreakElapsed() const;
 
-    /// Cache key (tracker site and account, #2268) the live client was last synced for; empty
-    /// until the first sync. A same-kind change of site or account recreates the client and
-    /// clears the in-memory tickets when this differs.
+    /// Cache key (tracker site and account, #2268) the live client was built or last synced for; empty
+    /// until the first sync of a context that starts without a client. A same-kind change of site or account recreates
+    /// the client and clears the in-memory tickets when this differs.
     std::string lastAppliedCacheKey_;
 };

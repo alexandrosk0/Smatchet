@@ -15,3 +15,5 @@ The existing `Comments_DraftSurvivesReplaceAndComesBack` (`tests/ui/field_viewer
 ## What to do
 
 Reproduce on `develop` with a bucket-E case that reopens a replaced Comments viewer and presses Ctrl+Enter as soon as `ComposerActive` is true. If a user can lose the key the same way (the caret is shown in the box while the key does nothing), find where the reopen frames drop it (`OpenOrBringBackModalPopup` / the dialog scope's first frames) and fix it; if only the test engine's timing can hit it, close this as a test-timing note.
+
+Last-reviewed: 2026-12-22. Still open: `SmatchetCommentsModalUi.cpp`, where the fix would go, is locked by the attachments work (`att-w3-s7b-comments`). Reproduce it once that lands.

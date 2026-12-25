@@ -2,7 +2,8 @@ name: Mobile emulator smoke
 
 # WS5 item 18 (docs/plans/mobile-mvp-completion.md) — boot the debug APK on
 # an x86_64 Android emulator and assert the native shell reaches first-frame
-# readiness ("ImGui ready" in logcat). This is the only CI job that exercises the
+# readiness ("ImGui ready" in logcat), then turn the screen to landscape and back and
+# assert the same process is still alive. This is the only CI job that exercises the
 # real EGL/GLES3 surface + frame loop end-to-end on a (software-rendered) GPU; the
 # .so-link and assembleDebug jobs stop at link/package time.
 #
@@ -50,14 +51,15 @@ concurrency:
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
+# Least privilege: the token every job gets unless the job asks for more below.
+permissions:
+  contents: read
+
 jobs:
   mobile-emulator-smoke:
     name: Mobile — Android emulator smoke (x86_64, boot APK + first frame)
-    # Pinned to ubuntu-24.04, NOT ubuntu-latest: ubuntu-latest flipped to ubuntu-26.04 on
-    # 2026-11-18 (CMake 4.4): the NDK link line picks up host `-lzstd -l:libjitterentropy.a`
-    # (suspected CMake 4 FindOpenSSL / pkg-config). Stopgap until the 26.04 port
-    # lands (backlog: infra/2026-11-19-mobile-lanes-ubuntu-26-04-port).
-    runs-on: ubuntu-24.04
+    # An explicit image, NOT ubuntu-latest: that label moves to a new release with no commit here.
+    runs-on: ubuntu-26.04
     timeout-minutes: 60
     permissions:
       contents: read

@@ -296,10 +296,9 @@ bool LuaScriptLibraryService::IsLuaScriptBytesConsented(const std::string& resol
         return true;
     }
 
-    outReason =
-        "Lua script is not approved — review it, then approve it before it can run "
-        "(command: lua.approve-script, or set lua_script_consent_enforced to false in smatchet_config.json). Path: " +
-        resolvedPath;
+    outReason = "Lua script is not approved — review it, then approve it before it can run "
+                "(lua.approve-script in the command palette). Path: " +
+                resolvedPath;
     LOG_WARN("Lua consent: blocked unapproved script path=%s", resolvedPath.c_str());
     if (interactive) {
         deps_.RequestScriptingWindowOpen();
@@ -317,13 +316,38 @@ bool LuaScriptLibraryService::ReadScriptBytesCapped(const std::string& resolvedP
 VoidResult LuaScriptLibraryService::ApproveLuaScript(const std::string& scriptName) {
     std::string resolved;
     std::string bytes;
-    return ApproveLuaScriptReturningBytes(scriptName, RevokeSnapshot(), resolved, bytes);
+    return ApproveLuaScriptImpl(scriptName, /*onlyVersion=*/nullptr, RevokeSnapshot(), resolved, bytes);
 }
 
 VoidResult LuaScriptLibraryService::ApproveLuaScriptReturningBytes(const std::string& scriptName,
+                                                                   const std::string& heldBackVersion,
                                                                    std::uint64_t revokeSnapshot,
                                                                    std::string& outResolvedPath,
                                                                    std::string& outBytes) {
+    return ApproveLuaScriptImpl(scriptName, &heldBackVersion, revokeSnapshot, outResolvedPath, outBytes);
+}
+
+std::string LuaScriptLibraryService::HeldBackVersion(const std::string& scriptName) const {
+    const std::string resolved = ResolveLuaScriptPath(scriptName);
+    std::lock_guard<std::mutex> lock(heldBackMutex_);
+    const auto it = heldBack_.find(resolved);
+    return it == heldBack_.end() ? std::string() : it->second;
+}
+
+bool LuaScriptLibraryService::CheckSetupScriptConsent(const std::string& resolvedPath, const std::string& bytes,
+                                                      std::string& outReason) {
+    if (IsLuaScriptBytesConsented(resolvedPath, bytes, /*interactive=*/false, outReason)) {
+        return true;
+    }
+    const std::string sha = smatchet::lua_consent::FingerprintLuaScript(bytes);
+    std::lock_guard<std::mutex> lock(heldBackMutex_);
+    heldBack_[resolvedPath] = sha;
+    return false;
+}
+
+VoidResult LuaScriptLibraryService::ApproveLuaScriptImpl(const std::string& scriptName, const std::string* onlyVersion,
+                                                         std::uint64_t revokeSnapshot, std::string& outResolvedPath,
+                                                         std::string& outBytes) {
     const std::string resolved = ResolveLuaScriptPath(scriptName);
     if (resolved.empty()) {
         return VoidResult::Err("Invalid or unresolvable script name: " + scriptName);
@@ -333,6 +357,19 @@ VoidResult LuaScriptLibraryService::ApproveLuaScriptReturningBytes(const std::st
         return VoidResult::Err("Script could not be read: " + resolved);
     }
     const std::string sha = smatchet::lua_consent::FingerprintLuaScript(bytes);
+    if (onlyVersion != nullptr && *onlyVersion != sha) {
+        // The click approved the version held back then. Other bytes on disk now (an edit by another
+        // program, or by the user in the Scripting editor) were never shown as the version to approve:
+        // refuse once, and make them the version the next click approves.
+        {
+            std::lock_guard<std::mutex> lock(heldBackMutex_);
+            heldBack_[resolved] = sha;
+        }
+        LOG_INFO("Lua consent: %s changed since it was held back; not approved", resolved.c_str());
+        return VoidResult::Err(
+            scriptName +
+            " changed since it was held back for approval; use Reload from disk to review it, then approve again");
+    }
 
     // Update, not Load-modify-Save: the read happens inside the config write lock, so a UI config
     // change landing between the two can no longer be clobbered by this one-field edit (#2191).

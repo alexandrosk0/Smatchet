@@ -26,6 +26,30 @@ void HookDictationOnLastItem(char* buf, std::size_t buf_size) {
     }
 }
 
+bool TakeDictatedText(ImGuiID itemId, std::string& value) {
+    if (::ImGui::GetActiveID() != itemId) {
+        return false; // no longer being edited: the hook after the draw drops whatever still waits
+    }
+    const std::string text = g_dictationRouter.TakeStringTargetText(itemId);
+    if (text.empty()) {
+        return false;
+    }
+    value += text;
+    // An active field keeps its own copy of the text and would write that back over the new value.
+    if (ImGuiInputTextState* state = ::ImGui::GetInputTextState(itemId)) {
+        state->ReloadUserBufAndMoveToEnd();
+    }
+    return true;
+}
+
+void HookStringDictationOnLastItem(ImGuiID itemId) {
+    if (::ImGui::IsItemActive()) {
+        g_dictationRouter.RegisterStringTarget(itemId);
+    } else {
+        g_dictationRouter.UnregisterStringTarget(itemId);
+    }
+}
+
 void ApplyPendingDictationReload() {
     const unsigned int pendingReloadId = g_dictationRouter.ConsumePendingReloadItemId();
     if (pendingReloadId == 0u) {

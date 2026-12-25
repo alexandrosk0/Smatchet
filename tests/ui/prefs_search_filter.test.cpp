@@ -23,6 +23,8 @@
 #include "Ui/SmatchetPrefsSearchFocus.h"
 #include "../../Source/Core/src/Ui/SmatchetPreferencesUi_detail.h"
 
+#include "prefs_test_fixture.h" // OpenPreferences, ArmPreferencesFrame, YieldUntil, WindowIsLive
+
 #include "imgui.h"
 #include "imgui_internal.h" // ImGuiWindow, FindWindowByName, ImHashStr — real-window/id probes
 #include "imgui_te_context.h"
@@ -34,39 +36,22 @@
 #include <nlohmann/json.hpp>
 #include <string>
 
-extern UiDrawSession g_ui;
-
 namespace {
+
+using prefs_test::WindowIsLive;
+using prefs_test::YieldUntil;
 
 const char* const kDisplaySection = "appearance.display";
 const char* const kVsyncLabel = "Enable vsync";
 const char* const kControlLabel = "Ask before layout-resetting changes";
 
-// Preferences is a docked window. Its tab loses selection unless
-// g_ui.requestPreferencesFocus is re-armed, and beginPreferencesWindow consumes
-// the latch in a single frame — one un-armed frame makes Begin() return false
-// and the whole body, every widget under test, stops being submitted.
-//
-// Re-arming from the test coroutine is NOT enough: ItemExists/ItemClick yield
-// frames internally, and those frames would run un-armed, so the widget is
-// never re-submitted while the engine's info task is pending and no ref can
-// ever resolve. GuiFunc runs on EVERY frame while the test is active, so arming
-// there keeps the body alive across engine-internal yields too.
+// Set while a test needs the Preferences body kept alive (prefs_test_fixture.h, trap 1).
 bool g_armPreferences = false;
 
-void ArmPreferencesFrame() {
-    if (!g_armPreferences) {
-        return;
+void ArmPreferencesIfWanted() {
+    if (g_armPreferences) {
+        prefs_test::ArmPreferencesFrame();
     }
-    g_ui.requestPreferencesFocus = true;
-    // A section collapsed in an earlier run is persisted, and a collapsed
-    // section never runs its body — that would read as "the filter hid it".
-    g_ui.prefsCollapsedSections.clear();
-    g_ui.prefsCollapsedLoaded = true;
-    // The update-available modal grabs nav and inhibits hovering everywhere
-    // else, so no widget under it can be activated. BeginPopupModal closes on a
-    // false p_open, so clearing the flag dismisses it for the run.
-    g_ui.appUpdateModalOpen = false;
 }
 
 /// Resolve a settings widget to its raw ImGui id.
@@ -85,21 +70,6 @@ ImGuiID SettingItemId(const char* sectionId, const char* label) {
         return ImHashStr(label, 0, ImHashStr(sectionId, 0, win->ID));
     }
     return 0;
-}
-
-template <typename Pred> bool YieldUntil(ImGuiTestContext* ctx, Pred pred, int maxFrames = 300) {
-    for (int i = 0; i < maxFrames; ++i) {
-        ctx->Yield();
-        if (pred()) {
-            return true;
-        }
-    }
-    return false;
-}
-
-bool WindowIsLive(const char* title) {
-    const ImGuiWindow* win = ImGui::FindWindowByName(title);
-    return win != nullptr && win->Active;
 }
 
 bool OpenPreferences(ImGuiTestContext* ctx) {
@@ -127,7 +97,7 @@ void SetQuery(ImGuiTestContext* ctx, const char* query) {
 
 void RegisterPrefsSearchFilter(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "PrefsSearchFilter", "QueryLeavesOnlyTheLiveMatchingWidget");
-    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { ArmPreferencesFrame(); };
+    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { ArmPreferencesIfWanted(); };
     t->TestFunc = [](ImGuiTestContext* ctx) {
         AppController* app = SmatchetActiveUiTestAppController();
         if (app == nullptr) {
@@ -329,7 +299,7 @@ bool FocusSearchWithChord(ImGuiTestContext* ctx) {
 void RegisterPrefsSearchKeys(ImGuiTestEngine* engine) {
     // Ctrl+Shift+, (preferences.search.focus) puts the caret in the box from wherever it is.
     ImGuiTest* t = IM_REGISTER_TEST(engine, "PrefsSearchFilter", "SearchKeys_ChordFocusesTheSearchBox");
-    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { ArmPreferencesFrame(); };
+    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { ArmPreferencesIfWanted(); };
     t->TestFunc = [](ImGuiTestContext* ctx) {
         if (SmatchetActiveUiTestAppController() == nullptr) {
             ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
@@ -345,7 +315,7 @@ void RegisterPrefsSearchKeys(ImGuiTestEngine* engine) {
 
     // Esc in the box clears the query and leaves the box.
     t = IM_REGISTER_TEST(engine, "PrefsSearchFilter", "SearchKeys_EscClearsTheQueryAndLeavesTheBox");
-    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { ArmPreferencesFrame(); };
+    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { ArmPreferencesIfWanted(); };
     t->TestFunc = [](ImGuiTestContext* ctx) {
         if (SmatchetActiveUiTestAppController() == nullptr) {
             ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
@@ -373,7 +343,7 @@ void RegisterPrefsSearchKeys(ImGuiTestEngine* engine) {
     // matched widget is focused, never pressed. Where ImGui's navigation lands depends on how a test drives
     // window focus, so this asserts the decision (the hook ran) and the effect that matters (nothing changed).
     t = IM_REGISTER_TEST(engine, "PrefsSearchFilter", "SearchKeys_EnterFocusesTheFirstMatchWithoutChangingIt");
-    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { ArmPreferencesFrame(); };
+    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { ArmPreferencesIfWanted(); };
     t->TestFunc = [](ImGuiTestContext* ctx) {
         if (SmatchetActiveUiTestAppController() == nullptr) {
             ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
@@ -403,7 +373,7 @@ void RegisterPrefsSearchKeys(ImGuiTestEngine* engine) {
     // The command opens a closed Preferences window with the caret in the search box (palette, CLI, MCP and
     // Lua reach the same handler).
     t = IM_REGISTER_TEST(engine, "PrefsSearchFilter", "SearchFocusCommand_OpensPreferencesInTheSearchBox");
-    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { ArmPreferencesFrame(); };
+    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { ArmPreferencesIfWanted(); };
     t->TestFunc = [](ImGuiTestContext* ctx) {
         AppController* app = SmatchetActiveUiTestAppController();
         if (app == nullptr) {
@@ -429,7 +399,7 @@ void RegisterPrefsSearchKeys(ImGuiTestEngine* engine) {
 
     // app.shortcuts.open from inside the search box: the query goes, and the box does not write it back.
     t = IM_REGISTER_TEST(engine, "PrefsSearchFilter", "ShortcutsCommand_DropsAQueryBeingTyped");
-    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { ArmPreferencesFrame(); };
+    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { ArmPreferencesIfWanted(); };
     t->TestFunc = [](ImGuiTestContext* ctx) {
         AppController* app = SmatchetActiveUiTestAppController();
         if (app == nullptr) {
@@ -457,7 +427,7 @@ void RegisterPrefsSearchKeys(ImGuiTestEngine* engine) {
 
     // F1 from inside the search box (#158): the list opens with the query gone and the caret in the page's filter.
     t = IM_REGISTER_TEST(engine, "PrefsSearchFilter", "ShortcutsKey_F1_LandsInTheShortcutFilter");
-    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { ArmPreferencesFrame(); };
+    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { ArmPreferencesIfWanted(); };
     t->TestFunc = [](ImGuiTestContext* ctx) {
         if (SmatchetActiveUiTestAppController() == nullptr) {
             ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
@@ -553,7 +523,7 @@ void RegisterPrefsSearchKeys(ImGuiTestEngine* engine) {
 
     // "?" (Shift+/) opens the list, but not while a field or the Scripts editor has the caret.
     t = IM_REGISTER_TEST(engine, "PrefsSearchFilter", "ShortcutsKey_QuestionMark_WaitsForNoCaret");
-    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { ArmPreferencesFrame(); };
+    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { ArmPreferencesIfWanted(); };
     t->TestFunc = [](ImGuiTestContext* ctx) {
         if (SmatchetActiveUiTestAppController() == nullptr) {
             ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
@@ -580,7 +550,7 @@ void RegisterPrefsSearchKeys(ImGuiTestEngine* engine) {
 
     // The System shortcuts section draws every fixed key, under one heading per place (#153).
     t = IM_REGISTER_TEST(engine, "PrefsSearchFilter", "ShortcutsPage_ListsEveryFixedKey");
-    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { ArmPreferencesFrame(); };
+    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { ArmPreferencesIfWanted(); };
     t->TestFunc = [](ImGuiTestContext* ctx) {
         if (SmatchetActiveUiTestAppController() == nullptr) {
             ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
@@ -607,7 +577,7 @@ void RegisterPrefsSearchKeys(ImGuiTestEngine* engine) {
 
     // A query is about one visit: closing Preferences clears it.
     t = IM_REGISTER_TEST(engine, "PrefsSearchFilter", "ClosingPreferences_ClearsTheQuery");
-    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { ArmPreferencesFrame(); };
+    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { ArmPreferencesIfWanted(); };
     t->TestFunc = [](ImGuiTestContext* ctx) {
         if (SmatchetActiveUiTestAppController() == nullptr) {
             ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");

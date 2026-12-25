@@ -112,7 +112,6 @@ static bool g_MainWindowShownAfterFirstFrame = false;
 #include "ScreenshotCensor.h"      // log-a-bug-github — mosaic censor for the screenshot capture
 #include "Diagnostics/CrashSink.h" // log-a-bug-github phase 2 — crash marker + minidump survival
 #include "SmatchetCrashHandler.h"  // log-a-bug-github phase 2 — install OS crash handlers
-extern UiDrawSession g_ui;
 
 // GLFW Error Callback
 static void glfw_error_callback(int error, const char* description) {
@@ -254,21 +253,7 @@ static void WireUserDataAndLogSink(MainBootState& boot) {
     // Applied here, before ConfigManager::Load(), so the config file, SQLite DB,
     // views, recents, and instance.json all resolve under the overridden path.
     // Stable API: see docs/plans/active/applied/command-system-plan.md §"Environment contract".
-    {
-#ifdef _MSC_VER
-#pragma warning(push)
-#pragma warning(disable : 4996) // getenv: cross-platform — _dupenv_s is MSVC-only
-#endif
-        const char* envUserData = std::getenv("SMATCHET_USER_DATA");
-#ifdef _MSC_VER
-#pragma warning(pop)
-#endif
-        if (envUserData && envUserData[0] != '\0') {
-            const std::string userDataDir = NormalizeDirectory(std::string(envUserData));
-            EnsureDirectoryExists(userDataDir);
-            ConfigManager::SetUserDataDirectory(userDataDir);
-        }
-    }
+    boot_detail::ApplyUserDataEnvOverride();
 
     // Default file-sink wire — addresses the debug-investigation backlog entry at
     // docs/self-improvement/categories/tooling.md "Smatchet Logger has no
@@ -336,8 +321,9 @@ static void WireUserDataAndLogSink(MainBootState& boot) {
 }
 
 // Resolve the runtime-asset dir (exe dir) + the writable user-data dir from the
-// running executable's path. Runs BEFORE window creation so the saved window
-// pos/size/maximized state in config can drive the initial window hints.
+// running executable's path; SMATCHET_USER_DATA overrides the latter. Runs BEFORE
+// window creation so the saved window pos/size/maximized state in config can drive
+// the initial window hints.
 static void ResolveExeAndUserDataDirs() {
     // Shared with the hidden-window bootstrap (StandaloneBoot_detail) — was a
     // file-local lambda, identical body.
@@ -392,6 +378,9 @@ static void ResolveExeAndUserDataDirs() {
         }
     }
 #endif
+
+    // The branches above set the platform (or portable) directory, so the override goes last.
+    boot_detail::ApplyUserDataEnvOverride();
 }
 
 // GLFW init + crash-handler install + window creation. Resolves exe/user-data

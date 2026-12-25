@@ -162,7 +162,7 @@ SharedState& Shared() {
 
 } // namespace
 
-void LoadSharedFromConfigJson(const nlohmann::json& mergedConfig) {
+void LoadSharedFromConfigJson(const nlohmann::json& mergedConfig, bool configUnreadable) {
     RecentSelectionStore loaded;
     try {
         if (mergedConfig.is_object()) {
@@ -181,7 +181,7 @@ void LoadSharedFromConfigJson(const nlohmann::json& mergedConfig) {
     SharedState& shared = Shared();
     std::lock_guard<std::mutex> lk(shared.Mtx);
     shared.Store = std::move(loaded);
-    shared.Persist = true;
+    shared.Persist = !configUnreadable;
 }
 
 void RecordAndPersist(const std::string& scope, const std::string& id) {

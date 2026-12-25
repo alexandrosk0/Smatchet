@@ -3,6 +3,7 @@
 #include "IPlugin.h"
 #include "PluginCapabilities.h"
 #include "PluginCapabilitiesPure.h"
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -44,7 +45,15 @@ class PluginHost {
     std::vector<smatchet::plugins::PreferencesPageEntry> CollectPreferencesPages(const char* categoryId) const;
 
 #if defined(SMATCHET_WITH_MCP)
-    /** Add/remove MCP plugin when config changes (UI thread; after first OnStart). */
+    /// Builds the MCP plugin for a listen port and the settings it starts with. The core never names the
+    /// concrete plugin: the program that links it supplies this.
+    using McpPluginFactory = std::function<std::unique_ptr<IPlugin>(int port, const TrackerConfig& cfg)>;
+
+    /// Set once by the host program while it registers its plugins, whether MCP starts enabled or not.
+    void SetMcpPluginFactory(McpPluginFactory factory);
+
+    /** Add/remove MCP plugin when config changes (UI thread; after first OnStart). Without a factory a
+     *  running plugin is left as it is, and the failure is logged and shown in the MCP activity list. */
     void SyncMcpPluginWithConfig(AppController& app, const TrackerConfig& cfg);
     McpServerStatus GetMcpServerStatus() const;
 #endif
@@ -56,6 +65,7 @@ class PluginHost {
     std::vector<std::string> disabledPages_;   ///< plugin Ids whose preferences page threw
     std::vector<std::string> disabledBanners_; ///< plugin Ids whose banner threw
 #if defined(SMATCHET_WITH_MCP)
+    McpPluginFactory mcpFactory_;
     bool on_start_completed_ = false;
 #endif
 };

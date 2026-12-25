@@ -19,11 +19,13 @@
 #include "ConfigManager.h"
 #include "LocalCacheManager.h"
 #include "LookupPayloadsPure.h"
+#include "SmatchetUiSession.h"
 
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <future>
 #include <memory>
 #include <string>
 #include <thread>
@@ -41,7 +43,37 @@ void LaunchChain(AppController& app, const std::shared_ptr<std::atomic<long>>& r
     });
 }
 
+using UserSearchResult = JqlEditorState::JqlUserSearchResult;
+
+// A user search still running at quit.
+std::future<UserSearchResult> StartSlowSearch(const std::shared_ptr<std::atomic<int>>& ended) {
+    return std::async(std::launch::async, [ended]() {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        ended->fetch_add(1);
+        return UserSearchResult();
+    });
+}
+
 } // namespace
+
+// The searches read the app's tracker, so a query box's worker must end before the app does. Both boxes run two: the
+// suggestion search and the account-id lookup.
+TEST_CASE("~AppController joins the user searches of the grid box and the Views editor") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    const auto ended = std::make_shared<std::atomic<int>>(0);
+    {
+        const std::unique_ptr<AppController> app = std::make_unique<AppController>();
+        for (JqlEditorState* box : {&g_ui.gridSearchAcp, &g_ui.viewJqlEditor}) {
+            box->jqlAcpUserSearchFuture = StartSlowSearch(ended);
+            box->jqlIdResolveFuture = StartSlowSearch(ended);
+        }
+    } // ~AppController
+    CHECK(ended->load() == 4);
+    for (JqlEditorState* box : {&g_ui.gridSearchAcp, &g_ui.viewJqlEditor}) {
+        CHECK_FALSE(box->jqlAcpUserSearchFuture.valid());
+        CHECK_FALSE(box->jqlIdResolveFuture.valid());
+    }
+}
 
 TEST_CASE("~AppController joins tasks that background workers launch while shutdown begins (#2308)") {
     smatchet_tests::OfflineQueueTestEnvGuard env;

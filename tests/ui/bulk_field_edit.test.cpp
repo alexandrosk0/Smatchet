@@ -43,6 +43,7 @@
 #include "Ui/BulkFieldEditPure.h"
 #include "Ui/SmatchetToast.h"
 #include "UiTestWriteScope.h"
+#include "two_tracker_panes.h" // a GitHub pane beside the Jira one
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -60,8 +61,6 @@
 #include <set>
 #include <string>
 #include <vector>
-
-extern UiDrawSession g_ui;
 
 // A check whose failure must stop the test: later lines dereference what it guards.
 #define BULK_REQUIRE(cond)                                                                                             \
@@ -549,6 +548,64 @@ bool Setup(ImGuiTestContext* ctx, Env* env) {
     const bool ready = PrepareGrid(ctx, env->App);
     IM_CHECK_NO_RET(ready);
     return ready;
+}
+
+// Narrows the view to status and summary, so the status cell stays where a click can reach it.
+bool ShowStatusAndSummary(ImGuiTestContext* ctx, AppController* app) {
+    nlohmann::json fields = nlohmann::json::array();
+    fields.push_back("status");
+    fields.push_back("summary");
+    if (!RunCommand(ctx, app, "view.update", {{"fields", fields}}).Ok ||
+        !StepUntil(ctx, 300, [] { return IndexOfKey(kStatusKey) >= 0 && IndexOfKey(kSummaryKey) >= 0; })) {
+        return false;
+    }
+    ctx->Yield(10);
+    return true;
+}
+
+// The pane that is made the focused one on every frame, while the Jira pane keeps the keyboard. Null: nothing is held.
+const two_tracker::GitHubPane* g_heldPane = nullptr;
+
+void HoldPaneFocusGuiFunc(ImGuiTestContext* /*ctx*/) {
+    if (g_heldPane != nullptr) {
+        g_heldPane->HoldFocusThisFrame();
+    }
+}
+
+// Sets up the #2489 state: the Jira grid is in front with its status column, a GitHub pane exists beside it, and the
+// Jira tracker answers "no transitions", so that a picker opened now asks it nothing yet.
+bool SetupTwoTrackers(ImGuiTestContext* ctx, const Env& env, two_tracker::GitHubPane& gitHub) {
+    env.Fake->SetSupportsIssueTransitions(false);
+    if (!ShowStatusAndSummary(ctx, env.App) || !gitHub.Open(ctx, *env.App) || !gitHub.LoadCatalog(ctx, *env.App)) {
+        return false;
+    }
+    ctx->WindowFocus((std::string("//") + kGridWindow).c_str());
+    const std::string home = Pane().id;
+    const bool front = StepUntil(ctx, 600, [&] {
+        return g_ui.focusedPaneId == home && g_ui.cfg.TrackerType == "Jira" && LiveTicketGrid() != nullptr &&
+               static_cast<int>(Pane().filteredIndices.size()) == kFixtureRows && !env.App->IsSyncPendingOrActive();
+    });
+    ctx->SetRef(kGridWindow);
+    ctx->Yield(10);
+    return front;
+}
+
+// Focuses the GitHub pane while the Jira pane stays in front, then lets the Jira tracker offer a move for `ids`.
+bool FocusGitHubThenOfferMoves(ImGuiTestContext* ctx, const Env& env, const two_tracker::GitHubPane& gitHub,
+                               const std::vector<std::string>& ids) {
+    g_heldPane = &gitHub;
+    const bool focused = StepUntil(ctx, 60, [&] {
+        return g_ui.focusedPaneId == gitHub.Id() &&
+               env.App->BackendShared()->Connectivity().GetTrackerType() == "GitHub";
+    });
+    TrackerFieldOption done;
+    done.Id = "21";
+    done.Value = "Done";
+    for (const std::string& id : ids) {
+        env.Fake->SetIssueTransitions(id, {done});
+    }
+    env.Fake->SetSupportsIssueTransitions(true);
+    return focused;
 }
 
 } // namespace
@@ -1305,12 +1362,7 @@ static void RegisterStatusCommonMoves(ImGuiTestEngine* engine) {
         BucketE::UiTestWriteScope writeScope;
         ctx->SetRef(kGridWindow);
         // Status and summary only: a third column would push the status cell toward the edge the clicks must reach.
-        nlohmann::json fields = nlohmann::json::array();
-        fields.push_back("status");
-        fields.push_back("summary");
-        BULK_REQUIRE(RunCommand(ctx, env.App, "view.update", {{"fields", fields}}).Ok);
-        BULK_REQUIRE(StepUntil(ctx, 300, [] { return IndexOfKey(kStatusKey) >= 0 && IndexOfKey(kSummaryKey) >= 0; }));
-        ctx->Yield(10);
+        BULK_REQUIRE(ShowStatusAndSummary(ctx, env.App));
 
         const std::set<int> rows = FirstRows(3);
         SelectRows(rows);
@@ -1363,6 +1415,85 @@ static void RegisterStatusCommonMoves(ImGuiTestEngine* engine) {
     };
 }
 
+// BulkFieldEdit/Status_AsksTheRowsTrackerWhileAnotherPaneIsFocused (#2489): the bulk status picker asks the tracker of
+// the pane its rows are in. The focused pane is on GitHub, which has no transitions, so asking the focused tracker
+// would answer "not applicable" and fetch nothing.
+static void RegisterStatusPickerAsksRowsTracker(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Status_AsksTheRowsTrackerWhileAnotherPaneIsFocused");
+    t->GuiFunc = HoldPaneFocusGuiFunc;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        const std::shared_ptr<ITrackerBackend> keepJira = env.App->BackendShared(); // env.Fake points into it
+        BucketE::UiTestWriteScope writeScope;
+        two_tracker::GitHubPane gitHub;
+        const bool ready = SetupTwoTrackers(ctx, env, gitHub);
+        IM_CHECK_NO_RET(ready);
+        if (ready) {
+            const std::set<int> rows = {6, 7,
+                                        8}; // no other case asks about these: a cached answer would hide the fetch
+            SelectRows(rows);
+            const std::set<std::string> ids = IdsAtRows(rows);
+            const bool open = OpenBulkPopup(ctx, "Status", 3, *rows.begin(), kStatusKey);
+            IM_CHECK_NO_RET(open);
+            const auto before = env.Fake->FetchIssueTransitionsCalls();
+            IM_CHECK_NO_RET(
+                FocusGitHubThenOfferMoves(ctx, env, gitHub, std::vector<std::string>(ids.begin(), ids.end())));
+            IM_CHECK_NO_RET(StepUntil(ctx, 300, [&] { return env.Fake->FetchIssueTransitionsCalls() >= before + 3; }));
+            IM_CHECK_NO_RET(StepUntil(ctx, 300, [] {
+                const BulkEditPopupRequest::StatusPickCache& c = g_ui.bulkEditPopupRequest.StatusCache;
+                return c.Applicable && c.From == smatchet::statuscombo::StatusOptionsSource::Live;
+            }));
+            IM_CHECK_NO_RET(g_ui.bulkEditPopupRequest.Active && g_ui.focusedPaneId == gitHub.Id());
+            ctx->KeyPress(ImGuiKey_Escape);
+            ctx->Yield(2);
+        }
+        g_heldPane = nullptr;
+        SelectRows({});
+        IM_CHECK_NO_RET(gitHub.Close(ctx, *env.App));
+    };
+}
+
+// BulkFieldEdit/StatusCombo_AsksTheRowsTrackerWhileAnotherPaneIsFocused (#2489): the same for one cell's status combo.
+static void RegisterStatusComboAsksRowsTracker(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "StatusCombo_AsksTheRowsTrackerWhileAnotherPaneIsFocused");
+    t->GuiFunc = HoldPaneFocusGuiFunc;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        const std::shared_ptr<ITrackerBackend> keepJira = env.App->BackendShared(); // env.Fake points into it
+        BucketE::UiTestWriteScope writeScope;
+        two_tracker::GitHubPane gitHub;
+        const bool ready = SetupTwoTrackers(ctx, env, gitHub);
+        IM_CHECK_NO_RET(ready);
+        const int kRow = 5; // no other case asks about it: a cached answer would hide the fetch
+        ImVec2 cell;
+        const bool onScreen = ready && CellCenter(ctx, kStatusKey, kRow, &cell);
+        IM_CHECK_NO_RET(onScreen);
+        if (onScreen) {
+            SelectRows({});
+            const std::string id = IdAtRow(kRow);
+            // The click comes second: a focus switch closes an open combo, but a cell clicked in a pane that is not
+            // focused yet opens its combo while the other pane still is.
+            IM_CHECK_NO_RET(FocusGitHubThenOfferMoves(ctx, env, gitHub, {id}));
+            const auto before = env.Fake->FetchIssueTransitionsCalls();
+            const int popupsBefore = GImGui->OpenPopupStack.Size;
+            ctx->MouseMoveToPos(cell);
+            ctx->MouseClick(ImGuiMouseButton_Left);
+            IM_CHECK_NO_RET(StepUntil(ctx, 300, [&] { return env.Fake->FetchIssueTransitionsCalls() > before; }));
+            IM_CHECK_NO_RET(GImGui->OpenPopupStack.Size > popupsBefore && g_ui.focusedPaneId == gitHub.Id());
+            ctx->KeyPress(ImGuiKey_Escape);
+            ctx->Yield(2);
+        }
+        g_heldPane = nullptr;
+        IM_CHECK_NO_RET(gitHub.Close(ctx, *env.App));
+    };
+}
+
 // BulkFieldEdit/Status_NoCommonMoveOffersNoneOfThem: two rows script moves that share nothing (the rows' own status,
 // Open, aside), so neither "In Progress" nor "Closed" is offered and an Enter on either picks nothing.
 static void RegisterStatusNoCommonMove(ImGuiTestEngine* engine) {
@@ -1374,12 +1505,7 @@ static void RegisterStatusNoCommonMove(ImGuiTestEngine* engine) {
         }
         BucketE::UiTestWriteScope writeScope;
         ctx->SetRef(kGridWindow);
-        nlohmann::json fields = nlohmann::json::array();
-        fields.push_back("status");
-        fields.push_back("summary");
-        BULK_REQUIRE(RunCommand(ctx, env.App, "view.update", {{"fields", fields}}).Ok);
-        BULK_REQUIRE(StepUntil(ctx, 300, [] { return IndexOfKey(kStatusKey) >= 0 && IndexOfKey(kSummaryKey) >= 0; }));
-        ctx->Yield(10);
+        BULK_REQUIRE(ShowStatusAndSummary(ctx, env.App));
 
         const std::set<int> rows = FirstRows(2);
         SelectRows(rows);
@@ -1435,12 +1561,7 @@ static void RegisterStatusOfflineCatalog(ImGuiTestEngine* engine) {
         smatchet_tests::ScopedFakeNetworkReset reset;
         BucketE::UiTestWriteScope writeScope;
         ctx->SetRef(kGridWindow);
-        nlohmann::json fields = nlohmann::json::array();
-        fields.push_back("status");
-        fields.push_back("summary");
-        BULK_REQUIRE(RunCommand(ctx, env.App, "view.update", {{"fields", fields}}).Ok);
-        BULK_REQUIRE(StepUntil(ctx, 300, [] { return IndexOfKey(kStatusKey) >= 0 && IndexOfKey(kSummaryKey) >= 0; }));
-        ctx->Yield(10);
+        BULK_REQUIRE(ShowStatusAndSummary(ctx, env.App));
 
         const std::set<int> rows = FirstRows(3);
         SelectRows(rows);
@@ -1477,12 +1598,7 @@ static void RegisterStatusFetchesPerGroup(ImGuiTestEngine* engine) {
         }
         BucketE::UiTestWriteScope writeScope;
         ctx->SetRef(kGridWindow);
-        nlohmann::json fields = nlohmann::json::array();
-        fields.push_back("status");
-        fields.push_back("summary");
-        BULK_REQUIRE(RunCommand(ctx, env.App, "view.update", {{"fields", fields}}).Ok);
-        BULK_REQUIRE(StepUntil(ctx, 300, [] { return IndexOfKey(kStatusKey) >= 0 && IndexOfKey(kSummaryKey) >= 0; }));
-        ctx->Yield(10);
+        BULK_REQUIRE(ShowStatusAndSummary(ctx, env.App));
 
         const std::set<int> rows = FirstRows(12);
         SelectRows(rows);
@@ -1975,6 +2091,9 @@ extern "C" void SmatchetRegisterBulkFieldEditTests(ImGuiTestEngine* engine) {
     RegisterStatusNoCommonMove(engine);
     RegisterStatusOfflineCatalog(engine);
     RegisterStatusFetchesPerGroup(engine);
+    // Last: they leave live answers cached, which the per-group case above counts fetches against.
+    RegisterStatusPickerAsksRowsTracker(engine);
+    RegisterStatusComboAsksRowsTracker(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

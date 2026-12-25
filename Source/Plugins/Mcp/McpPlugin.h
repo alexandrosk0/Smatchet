@@ -26,6 +26,12 @@ class McpPlugin : public IPlugin, public IPluginMcpStatus {
     /// config, so a restart never opens remote access under the token being replaced. The port comes from the
     /// constructor.
     void StartWith(const TrackerConfig& live);
+    /// Lets the next OnStart run on the one-time token in SMATCHET_MCP_SPAWN_TOKEN, in place of the configured one.
+    /// Only the app that `cmd --spawn` launched may: any other app ignores the variable, so a value left in the
+    /// environment never replaces the operator's token.
+    void AcceptSpawnToken();
+    /// A plugin on `port` that starts with `live` (StartWith): what the host programs give PluginHost as its factory.
+    static std::unique_ptr<IPlugin> CreateStartingWith(int port, const TrackerConfig& live);
 
     const char* Id() const override { return "mcp"; }
     void OnStart(AppController& app) override;

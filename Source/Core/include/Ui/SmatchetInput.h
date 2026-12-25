@@ -19,10 +19,9 @@
 // wrappers do, so a call site passes the same strings it passed to ImGui::InputText. Plain ::ImGui
 // inside: safe to include above or below a TU's `#define ImGui SmatchetLocalizedImGui` line.
 //
-// Dictation: only TextBuf registers with the dictation router. The router splices into a char
-// buffer it keeps a pointer to, and a std::string moves its storage when it grows, so a std::string
-// field takes no dictated text until the router can target a string (debt entry
-// 2026-11-16-dictation-router-string-target).
+// Dictation: every field takes dictated text while it has the caret, at the end of its value. TextBuf
+// lets the router splice into its buffer. Text and Multiline append the text themselves on their next
+// draw, because a std::string moves its storage as it grows and the router must not point into it.
 //
 // UI-thread only. Each call draws exactly one InputText; read the result before drawing anything else.
 

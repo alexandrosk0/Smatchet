@@ -3,6 +3,8 @@
 
 #include "Commands/Command.h"
 
+#include <atomic>
+#include <cstdint>
 #include <deque>
 #include <mutex>
 #include <string>
@@ -50,6 +52,10 @@ class CommandRegistry {
     /// existence test, `Contains` is enough.
     const Command* FindLocked(const std::string& name) const;
 
+    /// Changes on every successful Register, without taking the registry lock. Values are never 0 and never
+    /// shared by two registries of the process, so a cached lookup keyed on it cannot outlive its registry.
+    std::uint64_t Revision() const noexcept { return revision_.load(std::memory_order_acquire); }
+
     /// Thread-safe copy of all registered commands (alphabetical by name).
     std::vector<Command> All() const;
 
@@ -70,9 +76,11 @@ class CommandRegistry {
     /// Most-recent-first names (up to `limit`).
     std::vector<std::string> Recents(size_t limit = 16) const;
 
-    /// Persist recents deque to `<userData>/cmd_recents.json`.
+    /// Hands the recents to the config-save worker (key `command_recents`), so the frame thread never waits on the
+    /// disk; a newer save always lands last. Does nothing when the last LoadRecents could not read the config.
     void SaveRecents() const;
-    /// Load recents deque from `<userData>/cmd_recents.json` (silently ignores missing file).
+    /// Load the recents from the config, or from the older `<userData>/cmd_recents.json` when the config has none.
+    /// When the config file exists but cannot be read, the saved names are unknown, so saving stays off (#2646).
     void LoadRecents();
 
   private:
@@ -85,6 +93,8 @@ class CommandRegistry {
     std::unordered_map<std::string, Command> byName_;
     std::unordered_map<std::string, std::string> aliasToName_;
     std::deque<std::string> recents_;
+    std::atomic<std::uint64_t> revision_;
+    bool persistRecents_ = true; ///< false after a load from an unreadable config; guarded by `mutex_`
 };
 
 } // namespace cmd

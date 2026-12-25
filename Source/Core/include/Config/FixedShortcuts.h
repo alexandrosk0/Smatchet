@@ -134,7 +134,6 @@ inline FixedShortcutList FixedShortcuts() {
 
         {FixedScope::ViewsDashboard, "views_search", "Pick a view in the search box and open it", "Up / Down / Enter",
          nullptr},
-        {FixedScope::ViewsDashboard, "views_reorder", "Move the focused row", "Alt+Up / Alt+Down", nullptr},
 
         {FixedScope::Scripts, "scripts_run", "Run the open script", "Ctrl+Enter / F5", nullptr},
         {FixedScope::Scripts, "scripts_suggest", "Open the suggestion list", "Ctrl+Space", nullptr},
@@ -170,6 +169,8 @@ inline FixedShortcutList FixedShortcuts() {
         {FixedScope::Dialog, "dialog_submit", "Submit the form", "Ctrl+Enter", nullptr},
         {FixedScope::Dialog, "dialog_cancel", "Cancel or close", "Esc", nullptr},
         {FixedScope::Dialog, "dialog_preview", "Long-text editor and Quick Create: preview", "Ctrl+P", nullptr},
+        {FixedScope::Dialog, "dialog_attach_paste", "Comments: attach the copied files or image",
+         "Ctrl+V / Shift+Insert", nullptr},
         {FixedScope::Dialog, "dialog_mine_theirs", "Merge-conflict resolver: Use Mine, Use Theirs", "Alt+M / Alt+T",
          nullptr},
     };

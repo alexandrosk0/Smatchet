@@ -74,7 +74,7 @@ def git(*args: str) -> str:
     try:
         out = subprocess.run(
             ["git", "-C", str(REPO), *args],
-            capture_output=True, text=True, timeout=15,
+            capture_output=True, encoding="utf-8", errors="replace", timeout=15,
         )
         return out.stdout.strip()
     except (OSError, subprocess.SubprocessError):
@@ -147,7 +147,7 @@ def collect_backlog() -> dict:
     try:
         out = subprocess.run(
             ["bash", str(LAYER / "agents/scripts/core/test-backlog-counts.sh"), "--list"],
-            capture_output=True, text=True, timeout=30, cwd=str(REPO),
+            capture_output=True, encoding="utf-8", errors="replace", timeout=30, cwd=str(REPO),
         )
         for line in out.stdout.splitlines():
             m = re.match(r"\s*([a-z]+)\s+(\d+)\s*$", line)
