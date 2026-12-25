@@ -215,9 +215,8 @@ else
         FAIL=$((FAIL + 1))
         ;;
     esac
-    true &
-    GONE_PID=$!
-    wait "$GONE_PID"
+    # From python, not $!: under Git Bash that is not the process id Windows knows.
+    GONE_PID="$("$PY" -c 'import os; print(os.getpid())' | tr -d '\r')"
     printf '{"pid":%s,"port":%s}' "$GONE_PID" "$DEFAULT_PORT" > "$TMP_CONFIGURED/instance.json"
     expect_token "instance.json of a process that is gone: token withheld" none
     printf '{"pid":%s,"port":%s}' "$(cat "$LISTENER_READY")" "$DEFAULT_PORT" > "$TMP_CONFIGURED/instance.json"
