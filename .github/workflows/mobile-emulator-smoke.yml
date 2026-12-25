@@ -31,6 +31,7 @@ on:
       - ".github/workflows/mobile-emulator-smoke.yml"
       - ".github/scripts/mobile-emulator-smoke.sh"
       - ".github/actions/apt-install/**"
+      - ".github/actions/develop-cache/**"
       - ".github/actions/android-gradle-cache/**"
   push:
     branches: [develop]
@@ -42,6 +43,7 @@ on:
       - ".github/workflows/mobile-emulator-smoke.yml"
       - ".github/scripts/mobile-emulator-smoke.sh"
       - ".github/actions/apt-install/**"
+      - ".github/actions/develop-cache/**"
       - ".github/actions/android-gradle-cache/**"
 
 concurrency:
@@ -170,7 +172,7 @@ jobs:
           test -f "${OPENSSL_PREFIX}/include/openssl/opensslv.h" || { echo "::error::opensslv.h missing"; exit 1; }
 
       - name: Cache FetchContent _deps (emulator-x86_64)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/develop-cache
         with:
           path: .fetchcontent-src
           key: ${{ runner.os }}-fetchcontent-android-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
