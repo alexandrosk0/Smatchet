@@ -43,8 +43,6 @@
 #include <thread>
 #include <vector>
 
-extern UiDrawSession g_ui;
-
 namespace {
 
 const char* const kRowHost = "Attachment row host";

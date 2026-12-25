@@ -18,8 +18,8 @@ TEST_PORT="${SMATCHET_TEST_PORT:-58734}"
 # "CallstackTooltipHover" matches all three registered variants.
 FILTER="${UI_TEST_FILTER:-CallstackTooltipHover}"
 
-# Shared bucket-E helpers: ui_test_require_counts (sourced only for the count guard — this older
-# twin of test-ui-callstack-tooltip-hover.sh still runs without the staleness / profile preamble).
+# Shared bucket-E helpers: the throwaway profile and the count guard (this older
+# twin of test-ui-callstack-tooltip-hover.sh still runs without the staleness guard).
 # shellcheck source=scripts/dev/lib/ui-test-driver.sh
 . "$(dirname "$0")/lib/ui-test-driver.sh"
 
@@ -27,6 +27,8 @@ if [ ! -f "$EXE" ]; then
     echo "FAIL: $EXE not found. Build with: cmake --build --preset ninja-ui-test-msvc --target SmatchetStandalone" >&2
     exit 2
 fi
+
+ui_test_isolate_home --seed --shadow-platform-dirs
 
 echo "[test-callstack-tooltip-hover] launching ephemeral Smatchet (port $TEST_PORT)..."
 ui_test_capture_or_fail "${UI_TEST_TIMEOUT:-240}" "$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes \

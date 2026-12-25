@@ -23,6 +23,7 @@
 #include "OfflineQueueReplayPolicy.h"
 #include "OfflineQueueService.h"
 #include "Sync/PendingActionQueueService.h"
+#include "Tracker/TrackerFieldPayloadPure.h"
 
 #include <doctest/doctest.h>
 
@@ -166,6 +167,56 @@ class StructuredFieldDeps : public FakeOfflineQueueDeps {
     std::shared_ptr<StructuredFieldBackend> Structured{std::make_shared<StructuredFieldBackend>()};
     std::shared_ptr<ITrackerIssueMutations> MutationsShared() const override { return Structured; }
 };
+
+// Builds payloads as the real clients do: Jira through TrackerFieldPayloadPure::BuildValue, Plane by putting the
+// first value under `state` unmapped (PlaneClient::BuildFieldPayload).
+class RealShapeBackend : public smatchet_tests::FakeTrackerClient {
+  public:
+    explicit RealShapeBackend(bool plane) : plane_(plane) {}
+    Result<nlohmann::json, TrackerError> BuildFieldPayload(const TrackerField& field,
+                                                           const std::vector<std::string>& values) override {
+        using PayloadResult = Result<nlohmann::json, TrackerError>;
+        if (plane_) {
+            if (field.Id == "labels") {
+                return PayloadResult::Ok(nlohmann::json{{"labels", values}});
+            }
+            if (field.Id == "assignee") {
+                return PayloadResult::Ok(nlohmann::json::object(
+                    {{"assignee", values.empty() ? nlohmann::json(nullptr) : nlohmann::json(values.front())}}));
+            }
+            return PayloadResult::Ok(nlohmann::json{{"state", values.empty() ? std::string() : values.front()}});
+        }
+        Result<nlohmann::json> built = TrackerFieldPayloadPure::BuildValue(field, values);
+        if (!built) {
+            return PayloadResult::Err(TrackerErrorInvalidRequest(built.error()));
+        }
+        return PayloadResult::Ok(nlohmann::json::object({{field.Id, std::move(built.value())}}));
+    }
+
+  private:
+    bool plane_;
+};
+
+class RealShapeDeps : public FakeOfflineQueueDeps {
+  public:
+    explicit RealShapeDeps(const std::string& backendKey)
+        : Builder(std::make_shared<RealShapeBackend>(backendKey.compare(0, 5, "Plane") == 0)) {
+        CacheBackendKeyImpl = backendKey;
+    }
+    std::shared_ptr<RealShapeBackend> Builder;
+    std::shared_ptr<ITrackerIssueMutations> MutationsShared() const override { return Builder; }
+};
+
+TrackerFieldOption MakeOption(const std::string& id, const std::string& value) {
+    TrackerFieldOption o;
+    o.Id = id;
+    o.Value = value;
+    return o;
+}
+
+const char* const kStateTodo = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
+const char* const kStateDone = "3f2504e0-4f89-41d3-9a0c-0305e82c3302";
+const char* const kStateReview = "3f2504e0-4f89-41d3-9a0c-0305e82c3303";
 
 } // namespace
 
@@ -960,12 +1011,9 @@ TEST_CASE("OfflineQueueServiceRuntime: #854 scalar resolve on structured field r
 }
 
 // ---------------------------------------------------------------------------
-// #854 — "Use Mine" direction (keep the user's queued value): the resolved display label is the
-// user's own value, so rebuilding it through the same production builder reproduces the SAME
-// structured object the queue already held — it survives as an object, never flattened. (The UI
-// passes a display string with kind:"scalar" for all three scalar buttons, so the service treats
-// every direction identically by re-running the builder; "Use Mine" re-deriving the same shape is
-// the correctness guarantee.)
+// #854 — a typed value that names the user's own option: rebuilding it through the production builder
+// keeps the structured object shape, never a flattened label. (Use Mine does not come this way: it
+// re-queues the stored payload as `scalar_mine`, #3291.)
 // ---------------------------------------------------------------------------
 TEST_CASE("OfflineQueueServiceRuntime: #854 scalar resolve on structured field keeps object payload (mine)" *
           doctest::test_suite("[high-risk]")) {
@@ -980,7 +1028,7 @@ TEST_CASE("OfflineQueueServiceRuntime: #854 scalar resolve on structured field k
     REQUIRE(err.empty());
     REQUIRE(id > 0);
 
-    // "Use Mine" passes the user's own display label ("Low").
+    // "Save value" passes the typed display label ("Low").
     svc.ResolveFieldEditConflict(id, "Low", std::string(), "scalar");
 
     REQUIRE(svc.GetPendingFieldEdits().size() == 1u);
@@ -1431,6 +1479,117 @@ TEST_CASE("OfflineQueueServiceRuntime: a sprint conflict on a custom field id re
     CHECK(ctx.value("fieldKind", std::string()) == "sprint");
 }
 
+// Queues one edit whose captured base is `base`, makes the server's value `theirs`, and replays: the conflict
+// context recorded for it. The edit stays suspended, with its payload as it was queued.
+static nlohmann::json RecordScalarConflict(FakeOfflineQueueDeps& deps, OfflineQueueService& svc,
+                                           const std::string& fieldId, const nlohmann::json& payload,
+                                           const std::string& base, const std::string& theirs) {
+    CachedTicket fresh;
+    fresh.id = "PROJ-70";
+    fresh.fieldValues[fieldId] = theirs;
+    deps.BackendImpl->SetFetchIssuesForKeysResult(true, {fresh});
+    std::string err;
+    REQUIRE(svc.QueueFieldEditOffline("PROJ-70", fieldId, payload.dump(), err, std::string(), base, true) > 0);
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineFieldEdits();
+    REQUIRE(svc.GetPendingFieldEdits().size() == 1u);
+    const auto row = svc.GetPendingFieldEdits().front();
+    REQUIRE(row.HasMergeConflict);
+    CHECK(nlohmann::json::parse(row.FieldsPayloadJson) == payload);
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 0u);
+    return nlohmann::json::parse(row.ConflictContextJson);
+}
+
+// Use Mine on that conflict, then the next replay: what the tracker is sent.
+static nlohmann::json SentAfterUseMine(FakeOfflineQueueDeps& deps, OfflineQueueService& svc) {
+    REQUIRE(svc.ResolveFieldEditConflict(svc.GetPendingFieldEdits().front().Id, std::string(), std::string(),
+                                         "scalar_mine"));
+    const auto row = svc.GetPendingFieldEdits().front();
+    CHECK_FALSE(row.HasMergeConflict);
+    CHECK_FALSE(row.HasOriginalValue); // the base is cleared, so the replay does not ask again
+    deps.BackendImpl->EnqueueUpdateIssueFieldsSuccess();
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineFieldEdits();
+    CHECK(svc.GetPendingFieldEdits().empty());
+    REQUIRE(deps.BackendImpl->UpdateIssueFieldsCallCount() == 1u);
+    return deps.BackendImpl->UpdateIssueFieldsCalls().front().Fields;
+}
+
+// #3291: the dialog offered the value from before the edit as the user's own, and Use Mine sent it.
+TEST_CASE("OfflineQueueServiceRuntime: a labels conflict offers the queued labels as mine, and Use Mine sends them" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    deps.Fields = {MakeField("labels", TrackerFieldFamily::Labels)};
+    OfflineQueueService svc(deps);
+    const nlohmann::json payload = {{"labels", {"a", "b"}}};
+    const nlohmann::json ctx = RecordScalarConflict(deps, svc, "labels", payload, "a", "a, c");
+    CHECK(ctx["base"] == "a");
+    CHECK(ctx["mineKnown"] == true);
+    CHECK(ctx["mine"] == "a, b");
+    CHECK(ctx["theirs"] == "a, c");
+    CHECK(SentAfterUseMine(deps, svc) == payload);
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a queued value with no readable form is never replaced by the pre-edit one" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    std::string fieldId;
+    nlohmann::json payload;
+    SUBCASE("an option id, catalog not loaded") {
+        fieldId = "priority";
+        payload = {{"priority", {{"id", "3"}}}};
+    }
+    SUBCASE("a record id under the tracker's own field name") {
+        fieldId = "status";
+        payload = {{"state", "3f2504e0-4f89-41d3-9a0c-0305e82c3301"}};
+    }
+    OfflineQueueService svc(deps);
+    const nlohmann::json ctx = RecordScalarConflict(deps, svc, fieldId, payload, "Low", "High");
+    CHECK(ctx["mineKnown"] == false);
+    CHECK_FALSE(ctx.contains("mine"));
+    CHECK(SentAfterUseMine(deps, svc) == payload);
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: Use Mine keeps an edit suspended when its payload holds nothing to send") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    OfflineQueueService svc(deps);
+    std::string stored;
+    std::string fieldId = "labels";
+    SUBCASE("not JSON") { stored = "{broken"; }
+    SUBCASE("no field") { stored = "{}"; }
+    SUBCASE("an estimate payload without the edited estimate") {
+        fieldId = "timeoriginalestimate";
+        stored = nlohmann::json{{"timetracking", {{"remainingEstimate", "1d"}}}}.dump();
+    }
+    std::string err;
+    const auto id = svc.QueueFieldEditOffline("PROJ-71", fieldId, stored, err, std::string(), "a", true);
+    REQUIRE(id > 0);
+    CHECK_FALSE(svc.ResolveFieldEditConflict(id, std::string(), std::string(), "scalar_mine"));
+    REQUIRE(svc.GetPendingFieldEdits().size() == 1u);
+    CHECK(svc.GetPendingFieldEdits().front().FieldsPayloadJson == stored);
+    CHECK(svc.GetPendingFieldEdits().front().HasOriginalValue);
+}
+
+// The estimate the user did not edit is still re-read before the kept payload is sent.
+TEST_CASE("OfflineQueueServiceRuntime: Use Mine on an estimate sends the tracker's current other estimate") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    OfflineQueueService svc(deps);
+    const nlohmann::json payload = {{"timetracking", {{"originalEstimate", "3d"}, {"remainingEstimate", "1d"}}}};
+    const nlohmann::json ctx = RecordScalarConflict(deps, svc, "timeoriginalestimate", payload, "2d", "5d");
+    CHECK(ctx["mine"] == "3d");
+    CachedTicket fresh;
+    fresh.id = "PROJ-70";
+    fresh.fieldValues["timeoriginalestimate"] = "5d";
+    fresh.fieldValues["timeestimate"] = "4h";
+    deps.BackendImpl->SetFetchIssuesForKeysResult(true, {fresh});
+    CHECK(SentAfterUseMine(deps, svc) ==
+          nlohmann::json{{"timetracking", {{"originalEstimate", "3d"}, {"remainingEstimate", "4h"}}}});
+}
+
 // Resolving a sprint / estimate conflict rebuilds the payload in its own shape; a value that names no
 // sprint leaves the edit suspended (and says so) instead of queueing a payload the tracker rejects.
 TEST_CASE("OfflineQueueServiceRuntime: resolving a sprint or estimate conflict keeps its payload shape" *
@@ -1479,6 +1638,150 @@ TEST_CASE("OfflineQueueServiceRuntime: resolving a sprint or estimate conflict k
 
     CHECK_FALSE(svc.ResolveFieldEditConflict(estimateId, "", std::string(), "scalar")); // clearing is unsupported
     CHECK_FALSE(svc.ResolveFieldEditConflict(999999, "x", std::string(), "scalar"));    // no such row
+}
+
+// Resolves the one suspended edit to `text` (typed, or the server's value on Use Theirs) and returns the payload the
+// row then holds. `accepted` says whether the resolution was taken; a refused one leaves the row suspended.
+static nlohmann::json PayloadAfterResolve(OfflineQueueService& svc, const std::string& text, bool accepted) {
+    REQUIRE(svc.GetPendingFieldEdits().size() == 1u);
+    const std::int64_t id = svc.GetPendingFieldEdits().front().Id;
+    CHECK(svc.ResolveFieldEditConflict(id, text, std::string(), "scalar") == accepted);
+    REQUIRE(svc.GetPendingFieldEdits().size() == 1u);
+    const auto row = svc.GetPendingFieldEdits().front();
+    CHECK(row.HasMergeConflict == !accepted);
+    CHECK(row.HasOriginalValue == !accepted);
+    return nlohmann::json::parse(row.FieldsPayloadJson);
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a multi-value scalar resolution sends one item per value" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    RealShapeDeps deps("Jira");
+    TrackerField colours = MakeField("customfield_10100", TrackerFieldFamily::SelectMulti);
+    colours.Type = "array";
+    colours.ItemsType = "option";
+    colours.IsArray = true;
+    colours.AllowedValueOptions = {MakeOption("1", "Red"), MakeOption("2", "Blue"), MakeOption("3", "Green")};
+    deps.Fields = {colours};
+    OfflineQueueService svc(deps);
+    const nlohmann::json queued = {{"customfield_10100", {{{"id", "3"}}}}};
+    const nlohmann::json ctx = RecordScalarConflict(deps, svc, "customfield_10100", queued, "Red", "Red, Blue");
+
+    SUBCASE("Use Theirs") {
+        CHECK(PayloadAfterResolve(svc, ctx["theirs"].get<std::string>(), true) ==
+              nlohmann::json{{"customfield_10100", {{{"id", "1"}}, {{"id", "2"}}}}});
+    }
+    SUBCASE("a typed value that is not an option") { CHECK(PayloadAfterResolve(svc, "Red, Purple", false) == queued); }
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a Plane status label resolves to its state id" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    RealShapeDeps deps("Plane@plane.example.com/acme");
+    TrackerField status = MakeField("status", TrackerFieldFamily::Status);
+    status.AllowedValueOptions = {MakeOption(kStateTodo, "Todo"), MakeOption(kStateDone, "Done"),
+                                  MakeOption(kStateReview, "In Review")};
+    deps.Fields = {status};
+    OfflineQueueService svc(deps);
+    const nlohmann::json queued = {{"state", kStateDone}};
+    RecordScalarConflict(deps, svc, "status", queued, "Todo", "In Review");
+
+    SUBCASE("a label") {
+        CHECK(PayloadAfterResolve(svc, "In Review", true) == nlohmann::json{{"state", kStateReview}});
+    }
+    SUBCASE("a label no state has") { CHECK(PayloadAfterResolve(svc, "Reviewed", false) == queued); }
+    SUBCASE("the states are not loaded") {
+        deps.Fields.front().AllowedValueOptions.clear();
+        CHECK(PayloadAfterResolve(svc, "In Review", false) == queued);
+    }
+    SUBCASE("no catalog at all") {
+        deps.Fields.clear();
+        CHECK(PayloadAfterResolve(svc, "In Review", false) == queued);
+    }
+}
+
+// The catalog and the builder come from the focused view. An option of another site must not reach the row (#2979).
+TEST_CASE("OfflineQueueServiceRuntime: a resolution never takes an id from another site" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    SUBCASE("a status") {
+        RealShapeDeps deps("Plane@plane.example.com/acme");
+        TrackerField status = MakeField("status", TrackerFieldFamily::Status);
+        status.AllowedValueOptions = {MakeOption(kStateTodo, "Todo"), MakeOption(kStateReview, "In Review")};
+        deps.Fields = {status};
+        OfflineQueueService svc(deps);
+        const nlohmann::json queued = {{"state", kStateDone}};
+        RecordScalarConflict(deps, svc, "status", queued, "Todo", "In Review");
+
+        deps.CacheBackendKeyImpl = "Plane@plane.example.com/other";
+        CHECK(PayloadAfterResolve(svc, "In Review", false) == queued);
+        deps.CacheBackendKeyImpl = "Plane@plane.example.com/acme"; // back on the edit's own site
+        CHECK(PayloadAfterResolve(svc, "In Review", true) == nlohmann::json{{"state", kStateReview}});
+    }
+    SUBCASE("a date, and a switch between the two reads") {
+        RealShapeDeps deps("Jira@a.example.com");
+        TrackerField due = MakeField("duedate", TrackerFieldFamily::Date);
+        due.Type = "date";
+        deps.Fields = {due};
+        OfflineQueueService svc(deps);
+        const nlohmann::json queued = {{"duedate", "2026-12-20"}};
+        RecordScalarConflict(deps, svc, "duedate", queued, "2026-12-01", "2026-12-25");
+
+        deps.CacheBackendKeyImpl = "Jira@b.example.com";
+        CHECK(PayloadAfterResolve(svc, "next friday", false) == queued);
+        CHECK(PayloadAfterResolve(svc, "", false) == queued);
+        CHECK(PayloadAfterResolve(svc, "2026-12-25", false) == queued);
+        deps.CacheBackendKeyImpl = "Jira@a.example.com";
+        deps.OnBackendKeyRead = [&deps] { ++deps.BackendGenerationImpl; };
+        CHECK(PayloadAfterResolve(svc, "2026-12-25", false) == queued);
+        deps.OnBackendKeyRead = nullptr;
+        deps.Fields.clear(); // the edit's own site, but no catalog to check the date against
+        CHECK(PayloadAfterResolve(svc, "next friday", false) == queued);
+        deps.Fields = {due};
+        CHECK(PayloadAfterResolve(svc, "2026-12-25", true) == nlohmann::json{{"duedate", "2026-12-25"}});
+    }
+    SUBCASE("a sprint") {
+        StructuredFieldDeps deps;
+        TrackerField sprint = MakeField("customfield_sprint", TrackerFieldFamily::Sprint);
+        sprint.AllowedValueOptions = {MakeOption("43", "Sprint 43")};
+        deps.Fields = {sprint};
+        OfflineQueueService svc(deps);
+        std::string err;
+        const nlohmann::json queued = {{"sprint_add", "42"}};
+        const auto id = svc.QueueFieldEditOffline("PROJ-66", "customfield_sprint", queued.dump(), err, std::string(),
+                                                  "Sprint 41", true);
+        REQUIRE(id > 0);
+        deps.CacheBackendKeyImpl = "Jira@other.example.com";
+        CHECK_FALSE(svc.ResolveFieldEditConflict(id, "Sprint 43", std::string(), "scalar"));
+        CHECK_FALSE(svc.ResolveFieldEditConflict(id, "7", std::string(), "scalar")); // may be a sprint's name there
+        REQUIRE(svc.GetPendingFieldEdits().size() == 1u);
+        CHECK(nlohmann::json::parse(svc.GetPendingFieldEdits().front().FieldsPayloadJson) == queued);
+    }
+    SUBCASE("an estimate needs nothing from the site") {
+        StructuredFieldDeps deps;
+        OfflineQueueService svc(deps);
+        std::string err;
+        const nlohmann::json queued = {{"timetracking", {{"originalEstimate", "1d"}}}};
+        const auto id =
+            svc.QueueFieldEditOffline("PROJ-67", "timeoriginalestimate", queued.dump(), err, std::string(), "2d", true);
+        REQUIRE(id > 0);
+        deps.CacheBackendKeyImpl = "Jira@other.example.com";
+        CHECK(svc.ResolveFieldEditConflict(id, "3d", std::string(), "scalar"));
+        REQUIRE(svc.GetPendingFieldEdits().size() == 1u);
+        CHECK(nlohmann::json::parse(svc.GetPendingFieldEdits().front().FieldsPayloadJson) ==
+              nlohmann::json{{"timetracking", {{"originalEstimate", "3d"}}}});
+    }
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: taking a cleared Plane assignee queues null") {
+    OfflineQueueTestEnvGuard guard;
+    RealShapeDeps deps("Plane@plane.example.com/acme");
+    TrackerField assignee = MakeField("assignee", TrackerFieldFamily::UserSingle);
+    assignee.IsUserType = true;
+    deps.Fields = {assignee};
+    OfflineQueueService svc(deps);
+    RecordScalarConflict(deps, svc, "assignee", nlohmann::json{{"assignee", kStateTodo}}, "Ann Lee", "");
+    CHECK(PayloadAfterResolve(svc, "", true) == nlohmann::json{{"assignee", nullptr}});
 }
 
 TEST_CASE("OfflineQueueServiceRuntime: a create the tracker provably did not apply stays queued") {

@@ -25,6 +25,9 @@ if [ ! -f "$EXE" ]; then
     exit 2
 fi
 
+# Never the developer's running app or real profile.
+ui_test_isolate_home --seed --shadow-platform-dirs
+
 echo "[test-grid-edit-perf-baseline] capturing baseline ($COUNT iterations)..."
 ui_test_capture_or_fail "${UI_TEST_TIMEOUT:-240}" "$EXE" cmd debug.grid.edit-burst --count="$COUNT" --spawn --yes || exit 2
 RAW_OUTPUT="$UI_TEST_OUTPUT"

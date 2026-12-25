@@ -10,6 +10,7 @@
 #include "SmatchetLocalization.h"
 #include "SmatchetProjectPicker.h"
 #include "SmatchetUiSession.h"
+#include "Ui/GestureKeys.h"
 #include "Ui/GuardedFutureGet.h"
 #include "Ui/BulkImportAbandon.h"
 #include "Ui/BulkImportStatusPure.h"
@@ -322,7 +323,7 @@ void DrawBulkImportSourceToolbar(AppController& app, UiDrawSession& d) {
         app.LaunchBackgroundTask([&app, &d, capturedPath, cancel]() {
             std::string text, err;
             const bool ok = ReadEntireFile(capturedPath, text, err);
-            app.PostToMainThread([&d, ok, text = std::move(text), err = std::move(err), cancel]() mutable {
+            app.PostCompletionToMainThread([&d, ok, text = std::move(text), err = std::move(err), cancel]() mutable {
                 d.bulkImportLoadInFlight = false;
                 if (cancel && cancel->load()) {
                     return;
@@ -384,12 +385,9 @@ void DrawBulkImportParseControls(AppController& app, UiDrawSession& d) {
         ImGui::TextUnformatted(
             SmatchetLocalization::T("bulkImport.chooseProject.title", "Choose target project for bulk import"));
         ImGui::Separator();
-        std::string backendKind;
-        std::string endpoint;
-        SmatchetProjectPicker::ResolveBackendKindAndEndpoint(d.cfg, backendKind, endpoint);
         ImGui::SetNextItemWidth(360.0f);
         smatchet::ui::DialogFocusHere(s_bulkImportProjectDialog);
-        SmatchetProjectPicker::Draw("bulk_project", d.bulkImportProjectPickerState, app, backendKind, endpoint,
+        SmatchetProjectPicker::Draw("bulk_project", d.bulkImportProjectPickerState, app, d.cfg,
                                     d.bulkImportProjectModalChosenKey);
         ImGui::Separator();
         smatchet::ui::ConfirmFooterSpec footer;
@@ -577,6 +575,7 @@ void DrawBulkImportPreviewRow(AppController& app, UiDrawSession& d, size_t i,
 
 /** The scrollable preview table (header + all parsed rows). */
 void DrawBulkImportPreviewTable(AppController& app, UiDrawSession& d, const std::vector<CachedTicket>* ticketsSnap) {
+    // keyboard-equivalent: ui.table.column_grow, ui.table.column_shrink
     if (ImGui::BeginTable("bulkImportPreview", 5,
                           ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY |
                               ImGuiTableFlags_Resizable,
@@ -593,6 +592,7 @@ void DrawBulkImportPreviewTable(AppController& app, UiDrawSession& d, const std:
             DrawBulkImportPreviewRow(app, d, i, ticketsSnap);
         }
         ImGui::EndTable();
+        smatchet::ui::ResizeTableColumnFromKeys("bulkImportPreview");
     }
 }
 
@@ -760,7 +760,7 @@ void SmatchetUI::drawBulkExportWindow(AppController& app, UiDrawSession& d) {
         app.LaunchBackgroundTask([&app, &d, capturedPath, text = std::move(text), byteCount, cancel]() mutable {
             std::string err;
             const bool ok = WriteEntireFile(capturedPath, text, err);
-            app.PostToMainThread([&d, ok, byteCount, err = std::move(err), cancel]() mutable {
+            app.PostCompletionToMainThread([&d, ok, byteCount, err = std::move(err), cancel]() mutable {
                 d.bulkExportSaveInFlight = false;
                 if (cancel && cancel->load()) {
                     return;

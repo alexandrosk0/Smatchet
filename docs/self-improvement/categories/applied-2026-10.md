@@ -239,6 +239,26 @@ Replayed on #2313, the gate gives three WARNs and no red.
 Separately, `lock-claim.sh` should drop write-set entries under `.claude/worktrees/<id>/`. `shutdown-cancel-all-pane-syncs` lists every path twice, once with that prefix, and those entries can never match a repo path.
 
   Resolution (2026-12-22): fixed by the layer's #47: an overlap that merges cleanly is a warning. Effective with the agent-layer bump.
+- 2026-10-06 · agent-surface flip review · [debt] · P3 — two command help strings still name `agents/scripts/core/dump-triage.sh` at the host root
+
+Details:
+After the flip the dump triage script lives in the `agent-layer/` mount, so it is at
+`agent-layer/agents/scripts/core/dump-triage.sh` from the host root. Two help strings in
+`Source/Core/src/Commands/Builtin/BuiltinCommands_Debug.cpp` (`debug.thread_dump`'s note and
+`debug.dump_self`'s description) still give the old path, and so does a comment in
+`Source/Core/include/Diagnostics/SelfDump.h`. `docs/guides/cli.md` already names the new one. The flip
+PR kept product C++ out of its diff, because any `Source/Core/` change trips the test-delta gate.
+
+Concrete next action:
+- Change both strings and the `SelfDump.h` comment to `agent-layer/agents/scripts/core/dump-triage.sh`.
+  In `tests/Commands/BuiltinCommandsDispatch.test.cpp`, the `debug.dump_self` case already looks the
+  command up; add a check that its `Description` names the new path. That test satisfies the test-delta
+  gate, so no override label is needed.
+
+Resolution: both help strings and the `SelfDump.h` comment name `agent-layer/agents/scripts/core/dump-triage.sh`;
+`tests/Commands/BuiltinCommandsDispatch.test.cpp` pins the path in both.
+Status: applied (2026-12-22; was: open)
+Last-reviewed: 2026-12-22
 
 - 2026-10-06 · orchestrator · [test] · P3 — Field-catalog race tests never run under TSan, and the failure handler's lock re-checks have no injection seam
 
@@ -627,6 +647,48 @@ are also unreliable to search, because per-entry blocks sit under whichever mont
 The prologue-filter PR worked around it by archiving with a copy of the script outside
 `agent-layer/agents/scripts/core/`: `ROTATE` is resolved next to the script, so the copy skips rotation. It
 then ran `test-markdown-links.sh --all` itself.
+- 2026-10-01 · deviation renewal (markers expiring 2026-11-30 / 12-01) · [debt] · P3 — Three window-layout repair helpers duplicate one dock-repair shape
+
+Details:
+`SmatchetUI::repairTopLevelWindow` (`Source/Core/src/Ui/SmatchetUI_Layout.cpp`),
+`RepairMcpWindowLayout` (`Source/Core/src/Ui/SmatchetMcpServerUi.cpp`) and `RepairLuaWindowLayout`
+(`Source/Plugins/LuaConsole/LuaConsolePlugin.cpp`) all do the same thing after `Begin`:
+
+- return early when the window is docked or expanded;
+- arm the re-dock latch (`pendingReDockWindows`) unless the mouse is down or just released;
+- snap a too-small or off-screen floating window back to a default rect.
+
+They differ in data: the layout key, the minimum size, the size they grow to, and the fallback
+position. `repairTopLevelWindow` also differs in control flow: it arms the latch only when
+`EnsureDockSlotAlive(DefaultDockSlotForLayoutKey(key))` finds a live slot, and then returns without
+snapping the rect (it snaps only when no live slot exists). The MCP and Lua helpers arm with no
+slot check and still snap in the same frame. `PrepareMcpWindowLayout` and `PrepareLuaWindowLayout`
+repeat the same pairing before `Begin`. Three duplication markers exempt the clone today:
+`LuaConsolePlugin.cpp` inside `RepairLuaWindowLayout`, and `SmatchetMcpServerUi.cpp` above
+`ClampMcpWindowPos` and in `PrepareMcpWindowLayout` (all revisit 2027-03-31).
+
+Merging them is not a mechanical refactor. The MCP repair also fires during a layout reset
+(`layoutForceDefaultsFrames`) while the Lua one does not, and each window grows to a different
+size. A shared helper changes window geometry unless those differences become parameters. The Lua
+console is a plugin TU, but it already includes Core's `SmatchetWindowExpand.h`,
+`SmatchetDockNodeIds.h` and `SmatchetUiSession.h`, so a shared helper adds no new layer edge.
+
+Concrete next action:
+Add one helper next to `repairTopLevelWindow` that takes a small spec (layout key, minimum size,
+grow-to size, fallback rect, whether layout reset forces the rect, and whether the arm is gated on a
+live dock slot and returns without snapping) and use it from the three call sites, keeping each
+window's current numbers and control flow. Cover it with the bucket-E window-layout tests
+(`tests/ui/window_expand.test.cpp`, the dock-slot tests) and check the MCP and Lua windows in the
+bucket-C captures. Then remove all three duplication markers.
+
+Resolution: `SmatchetToolWindowLayout::Prepare` / `Repair` (`Ui/SmatchetToolWindowLayout.h`) take a small spec and
+serve the MCP and Lua windows, each with its own numbers; the three duplication markers are gone.
+`repairTopLevelWindow` stays separate: its rect rule comes from a table of windows and it returns without snapping,
+so sharing it would couple two different rules. Covered by `WindowExpand/FloatedToolWindowReturnsToBottomPanel`
+(written against the old code first) and `ToolWindowLayout_FloatingRect`.
+Status: applied (2026-12-22; was: open)
+Last-reviewed: 2026-12-22
+
 - 2026-10-03 · deviation renewal (markers expiring 2026-12-31) · [debt] · P3 — Jira and Plane collect streamed batches with the same three lambdas
 
 Details:
@@ -646,6 +708,36 @@ Move the three call sites onto it with their HTTP-fixture tests, then delete the
 Resolution: `Tracker/StreamedFetchCollect.h` has `CollectStreamedTickets` and the `StreamedIssueReader` base, which
 implements `FetchIssues` over `FetchIssuesStreamed`. `JiraClient` and `PlaneClient` derive from it, and their
 changed-since probes use the collector. The role interface is unchanged.
+Status: applied (2026-12-22; was: open)
+Last-reviewed: 2026-12-22
+
+- 2026-10-03 · deviation renewal (wrapped-marker sweep) · [debt] · P3 — two UI translation units sit well past the 1,200-line advisory ceiling
+
+Details:
+`Source/Core/src/Ui/SmatchetUI.cpp` (1,628 lines) and `Source/Core/src/Ui/SmatchetViewsDashboardUi.cpp`
+(1,351 lines) are the only first-party TUs that silence `tu-line-ceiling` with a marker. Both markers used
+to be wrapped across lines and carried slug revisits ("next dedicated SmatchetUI.cpp file-split pass",
+"next touch of this file") that nothing enforced. The Views file has been touched by several PRs since
+its marker said "next touch", and has grown from about 15 lines over the ceiling to 151. Both markers
+are now one line with dated revisits (`SmatchetViewsDashboardUi.cpp` 2027-04-30, `SmatchetUI.cpp`
+2027-06-30), so `deviation-overdue` brings them back.
+
+Concrete next action:
+- `SmatchetViewsDashboardUi.cpp`: move the view actions (`viewsApplyAndSync`, `viewsDiscardChanges`,
+  `viewsActivateView`, `viewsRequestActivate`, `viewsCreateNewView`, `applyPendingViewCreate`,
+  `applyPendingViewDelete`, `handleViewsDashboardShortcuts`) into a companion
+  `SmatchetViewsDashboardUi_actions.cpp`. Keep the draw functions where they are, next to the existing
+  `_widgets.cpp` / `_detail.h` split. Delete the marker.
+- `SmatchetUI.cpp`: move the app-update check and modal (`StartAppUpdateCheck`, `DrainAppUpdateCheck`,
+  `DrawAppUpdateModal`) and the keybinding block (`rebuildKeybindingCache`, `dispatchKeybindings`,
+  `drawQuickBindPopup`) into companion TUs beside `SmatchetUI_Layout.cpp` / `SmatchetUI_MainMenu.cpp`.
+  Delete the marker once the TU is under 1,200 lines.
+- Both are moves only: no behaviour change, verified by the bucket-E UI lanes and the bucket-C captures.
+
+Resolution: Fixed: both files are under 1,200 lines and their markers are gone. `SmatchetUI.cpp` gave its
+app-update, keybinding and field-catalog blocks to `SmatchetUI_AppUpdate.cpp`, `SmatchetUI_Keybindings.cpp` and
+`SmatchetUI_Catalog.cpp`; `SmatchetViewsDashboardUi.cpp` gave its view actions and its mobile hosts to
+`_actions.cpp` and `_mobile.cpp`. Two settings saves in the moved code also went to the background save worker.
 Status: applied (2026-12-22; was: open)
 Last-reviewed: 2026-12-22
 
