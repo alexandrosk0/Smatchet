@@ -153,6 +153,40 @@ setup/action/expected detail is preserved in git history at
 
 Applied 2026-12-22. Worked through V1-V22 against the current code. Covered by existing cases: V1, V5, V6, V9 (`ViewsEditorHeader`, `DialogContract`), V3 for the shared row-reorder code (`ColumnsReorder` drag cases), V11 (`JiraDeterministic/GridHeaderDrag...`, `GridColumnKeys...`), V21/V22 (`JqlSuggestEnginePure` doctests). New here: V2 and V5 with all answers (`GridSpreadsheet/ViewsEditor_FieldTicksSurviveSwitch`), V4 (`ColumnsReorder_AltArrowsMoveOneRow`, which found that one `Alt+Down` carried the row to the end of the list; fixed), V7 (`ViewsEditorHeader/SortTab_KeyAddedSteppedRemoved`), V8 (`ViewsEditorHeader/SidebarSplitter_DragIsSaved`, which found that dragging the sidebar splitter never saved the width; fixed), V10 (`ViewsEditorHeader/Toasts_OnePerActionNamingTheView`). Obsolete: the Fields-pane half of V8 (that splitter is gone; only the unused `views_fields_split_ratio` setting is left) and V12-V20, since layout changes save on their own now and the strip is only for an unsaved query (`SmatchetUI::saveViewsKeepingConfirmedQuery`).
 
+- 2026-08-09 · code-review (PR #1993 CodeRabbit deferrals) · [debt] · P3 — localization tests drive `SetLanguage`, which probes `Locales/<lang>.json` on disk (`localization-test-no-io-seam`)
+  Details: Every fr-FR localization test (`I18nSweepLocalization`, `AboutLocalization`, `AnnotateLocalization`, `PrefsAssistantLocalization`, `UiModeIds`) calls `SmatchetLocalization::SetLanguage("fr-FR")`, whose `LoadOverridesLocked` reads `<runtime-assets>/Locales/fr-FR.json` via `ConfigManager::LoadJsonFile`. In the test rig the file is absent so the override map stays empty and the built-in French column is what's asserted — correct today, but the tests technically violate the tests-no-disk-I/O path rule, and a stray override file on a dev machine could silently change what they verify (flagged by CodeRabbit on PR #1993; skipped there as pre-existing suite-wide pattern).
+  Concrete next action: add a no-I/O seam — e.g. `SetLanguageForTest(code)` that skips `LoadOverridesLocked`, or a settable override-loader hook defaulting to the disk loader — migrate the five test files to it, and keep one out-of-`tests/Core` case covering the real override-file load path. ~1 h.
+  Resolution: `SetLanguageWithoutOverrides` switches the language without reading `Locales/<lang>.json`; the tests in `tests/Core` use it. One case in `tests/Core/LocalizationCoverage.test.cpp` still drives `SetLanguage` with a real override file in a temporary folder.
+  Status: applied
+  Last-reviewed: 2026-12-23
+
+- 2026-08-06 · orchestrator · [debt] · P3 — `AnnotateAnalysisUi_Preferences.cpp` preference **body strings are still unlocalized**: the Preferences IA re-segmentation localized the new category/section titles it added but deliberately left every pre-existing widget label in that TU as an English literal
+  Details: The TU is the one prefs page that never adopted `SmatchetLocalization` — it neither
+    `#define ImGui SmatchetLocalizedImGui`s (the implicit English-literal lookup path the other prefs
+    TUs use) nor calls `SmatchetLocalization::T()` explicitly, so its labels are hard English while
+    every sibling category translates. This was scoped out up-front in
+    `docs/plans/shipped/preferences-ia-resegmentation-and-search.md` § Out of scope ("Localizing the
+    existing Annotate preference body strings (deferred, backlogged)") and recorded again in that
+    plan's § Deviations from plan, which owes this entry.
+    Second-order effect worth noting: `PreferencesFilter` indexes each setting's *translated* label,
+    so under a non-English `cfg.UiLanguage` the Annotate settings are only findable by their English
+    text (or by the descriptor `Keywords`, which are English by design). The filter is correct; the
+    labels are the gap.
+  Concrete next action: route the TU through `SmatchetLocalizedImGui` the same way
+    `SmatchetPreferencesUi_Local.cpp` does (a `#define ImGui SmatchetLocalizedImGui` at the top plus
+    the `SmatchetLocalization.cpp` rows for each surviving label), rather than sprinkling explicit
+    `T()` calls — the define is the established shape in this family and keeps the diff to the string
+    table. Watch the format-string hazard while doing it: a translated / non-literal string passed as
+    a `Text`-family *fmt* argument routes through `TranslateSourceAsFormat` with an empty va_list, so
+    those call sites need `"%s"`. Est ~2h including the string rows.
+  Cross-ref: `Source/Core/src/Ui/AnnotateAnalysisUi_Preferences.cpp`;
+    `Source/Core/src/Ui/SmatchetPreferencesUi_Local.cpp` (the reference shape);
+    `Source/Core/include/SmatchetLocalizedImGui.h`; `Source/Core/src/SmatchetLocalization.cpp`;
+    `docs/plans/shipped/preferences-ia-resegmentation-and-search.md` § Out of scope + § Deviations.
+  Resolution: the file now draws through `SmatchetLocalizedImGui` like its siblings, with a French row for each label, help line and tooltip, and every Preferences setting label has one too. `tests/Core/LocalizationCoverage.test.cpp` checks the setting labels. The p4 check's lines that carry a path or a version ("File not found: ...") stay in English.
+  Status: applied
+  Last-reviewed: 2026-12-23
+
 - 2026-08-20 · orchestrator · [process] · P2 — UI feature sourced from a runtime-populated cache shipped non-functional in its headline flow (#2148 → #2149): trace the cache's producers (incl. empty/error paths), prefer interaction-time data capture, and never merge past an outstanding visual-validation pause on a bare "merge"
   Details: The #2148 `reads as` echo named accountIds only via `GetAvailableUsers()` + session search results; the catalog's user list is legitimately empty (warning-only fetch failure, cache-restored catalog), so the headline flow (select user → see name) rendered nothing. Green everywhere: pure tests stocked the catalog by construction, bucket-C/E goldens don't cover the query editor. The autocomplete row the user clicked carried both id and name the whole time — capture at the interaction point needed no cache and no network (what #2149 does). The visual-validation exception (AGENTS.md pause 5) was flagged open on every status update yet a bare "merge" executed without restating it.
   Concrete next action: (1) one sentence in `docs/agent-rules/ship-loops.md` § Visual-validation exception: a pending visual verdict survives a bare "merge" — restate the unverified behavior and require an explicit merge-anyway. (2) review-checklist line (code-review agent prompt or `docs/agent-rules/cpp-rules.md` § Quality): UI output read from an app-owned cache ⇒ PR body enumerates the cache's producers + the empty-state behavior; "renders nothing" is a finding unless intended. (3) promote the postmortem's eval case (postmortems.md 2026-08-20) into the subagent-eval suite.
@@ -5924,6 +5958,44 @@ Applied 2026-12-22. Item 1 is `scripts/dev/test-ui-window-relaunch.sh`: it quits
   Resolution: applied 2026-10-05 (backlog-sweep-2026-10, PR #2296) — the agent-proposal-store driver is deleted (no AgentProposal/ProposalStore code remains); the omnibar driver is now test-ui-grid-search-apply.sh (FILTER=GridSearch, 3 live cases); tests/bats/ui_driver_filters.bats asserts every driver's default filter names a string literal in tests/ui and goes red on a reintroduced orphan.
   Status: applied (2026-10-04; was: open)
   Last-reviewed: 2026-10-04
+
+- 2026-08-04 · claude-code · [debt] · P3 — Two CodeRabbit Majors on the About dialog (PR #1937), deferred by user direction
+
+  Details: CodeRabbit reviewed PR #1937 (Help > About dialog) and filed 10 actionable
+  findings. The user directed "ignore cr" in-session, so the CR gate was waived via
+  `cr-out-of-band` + a `cr-disposition:` PR-body marker. Eight findings were Minor or
+  scope-declined; the two Major ones are recorded here so the waiver does not lose them.
+
+  (1) **`GatherAboutInfo` runs synchronously on the render thread**
+      (`Source/Core/src/Ui/SmatchetAboutUi.cpp:213`). CR asked for a future + loading
+      state + teardown drain. Declined on the merits, not deferred-by-oversight: the
+      call is a once-per-open snapshot (guarded by `aboutOpenLatch || !aboutInfo`), not
+      per-frame, and `ConfigManager` is itself cached — nowhere near the 100 ms Pillar 2
+      threshold. Recorded because the *reasoning* is what would rot: if `GatherAboutInfo`
+      ever grows a network probe (an update check, a license fetch) the once-per-open
+      argument stops holding and the async rewrite becomes correct.
+      Trigger to revisit: any new I/O added to `diagnostics::GatherAboutInfo`.
+
+  (2) **`tests/Core/AboutInfo.test.cpp` exercises disk-backed config reads**
+      (lines 172, 177, 183, 200). Accepted as a real violation of the `tests/**` path
+      instruction that doctest units must not touch on-disk I/O surfaces — the doctest
+      lane is meant to be pure-logic (the doctest rig refuses SQLite/HTTP/ImGui surfaces for
+      the same reason). It passes today because `GatherAboutInfo` degrades gracefully
+      when the config path is absent, which makes it a latent flake on a machine with an
+      unexpected config rather than a hard failure.
+
+  Concrete next action: for (2), split the assertions — keep the pure `ParseDepManifest`
+  / `BuildAboutReportText` coverage in the doctest driven by synthetic `AboutInfo`
+  values, and move the real-`GatherAboutInfo` smoke assertion to the bats lane
+  (`tests/bats/about_buildinfo.bats` already drives the CLI end-to-end via
+  `app.version --json`, which is the right home for a config-touching check). For (1),
+  no action unless the revisit trigger fires.
+
+  Re-scoped 2026-10-06 (backlog-sweep-2026-10): GatherAboutInfo takes a supplied TrackerConfig, so its doctests no longer read the on-disk config (PR #2296). Remaining: (1) the synchronous GatherAboutInfo call moves off the UI thread when it gains any new I/O (that is its trigger).
+  Resolution: item (2) landed with PR #2296. Item (1) was only a revisit trigger, so the trigger now stands where
+  the I/O would be added: the `GatherAboutInfo` comment in `Diagnostics/AboutInfo.h`.
+  Status: applied (2026-12-22; was: open)
+  Last-reviewed: 2026-12-22
 
 # Empty-body CodeRabbit reply reviews defeat the CR gate's StatusContext fallback
 

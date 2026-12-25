@@ -96,8 +96,6 @@ extern "C" const char* SmatchetUiTestAnnotateP4Exe();
 extern "C" const char* SmatchetUiTestAnnotateP4ExeVerdict();
 extern "C" void SmatchetUiTestAnnotateP4ExeSetText(const char* text);
 
-extern UiDrawSession g_ui;
-
 namespace {
 
 // --- Replica pref-form state ---------------------------------------------

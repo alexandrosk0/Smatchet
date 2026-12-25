@@ -1,5 +1,6 @@
 #include "SmatchetLeftViewHistoryUi.h"
 
+#include "Ui/GestureKeys.h"
 #include "CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "DataFreshnessCue.h"
@@ -255,6 +256,7 @@ void DrawGrid(WindowState& state, const smatchet::LeftViewHistoryService& histor
         }
         return;
     }
+    // keyboard-equivalent: ui.table.column_grow, ui.table.column_shrink
     const ImGuiTableFlags flags = ImGuiTableFlags_Resizable | ImGuiTableFlags_Hideable | ImGuiTableFlags_RowBg |
                                   ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_ScrollY;
     if (!::ImGui::BeginTable("##left_view_grid", kLeftViewColumnCount, flags, ImVec2(0.0f, height))) {
@@ -270,6 +272,7 @@ void DrawGrid(WindowState& state, const smatchet::LeftViewHistoryService& histor
         }
     }
     ::ImGui::EndTable();
+    smatchet::ui::ResizeTableColumnFromKeys("##left_view_grid");
 }
 
 void DrawDetailsStatus(const smatchet::LeftViewRecord& row, const smatchet::LeftViewDetails& details,

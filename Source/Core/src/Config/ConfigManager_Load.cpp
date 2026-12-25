@@ -286,6 +286,7 @@ const char* const kActionKeyIds[] = {"preferences.search.focus", "view.next", "v
 const char* const kTabKeyIds[] = {"pane.close", "pane.new", "pane.next", "pane.prev", "pane.focus"};
 const char* const kGridColumnKeyIds[] = {"grid.column.move_left", "grid.column.move_right", "grid.column.narrow",
                                          "grid.column.widen", "grid.sort.edit"};
+const char* const kTableColumnKeyIds[] = {"ui.table.column_grow", "ui.table.column_shrink"};
 const char* const kGlobalKeyIds[] = {"view.refresh_active", "issue.new_draft",         "view.save_active",
                                      "view.save_as_new",    "view.dashboard.new_view", "view.dashboard.apply"};
 
@@ -309,6 +310,7 @@ const SeededCommandIds kSeededCommandIds[] = {
     {"migrated_action_keys_v1", kActionKeyIds, std::extent<decltype(kActionKeyIds)>::value},
     {"migrated_tab_keys_v1", kTabKeyIds, std::extent<decltype(kTabKeyIds)>::value},
     {"migrated_grid_column_keys_v1", kGridColumnKeyIds, std::extent<decltype(kGridColumnKeyIds)>::value},
+    {"migrated_table_column_keys_v1", kTableColumnKeyIds, std::extent<decltype(kTableColumnKeyIds)>::value},
     {"migrated_global_keys_v1", kGlobalKeyIds, std::extent<decltype(kGlobalKeyIds)>::value},
     {"migrated_shortcuts_help_v1", kShortcutsHelpIds, std::extent<decltype(kShortcutsHelpIds)>::value},
 };
@@ -768,31 +770,41 @@ void MigrateTabKeysV1(const nlohmann::json& j, TrackerConfig& cfg) {
     cfg.MigratedTabKeysV1 = true;
 }
 
-// One-shot migration: seed the grid column and sort-rule keys into a config saved before those commands
-// existed, under the same rules as MigrateActionKeysV1.
-void MigrateGridColumnKeysV1(const nlohmann::json& j, TrackerConfig& cfg) {
-    cfg.MigratedGridColumnKeysV1 = j.value("migrated_grid_column_keys_v1", false);
-    if (cfg.MigratedGridColumnKeysV1) {
-        return;
-    }
+// Seeds the "{}" default of each command in `ids` that the config has no row for, skipping chords an enabled
+// binding already holds (the MigrateActionKeysV1 rules).
+template <std::size_t N>
+void SeedMissingDefaultRows(TrackerConfig& cfg, const char* const (&ids)[N], const char* flag) {
     const KeybindingsConfig defaults = KeybindingsConfig::Defaults();
     int seeded = 0;
-    for (const char* commandId : kGridColumnKeyIds) {
+    for (const char* commandId : ids) {
         const int di = defaults.FindBindingIndex(commandId, "{}");
         if (di < 0 || cfg.Keybindings.FindBindingIndex(commandId, "{}") >= 0) {
             continue;
         }
-        if (SeedDefaultRowSkippingHeldChords(cfg.Keybindings, defaults.Bindings[static_cast<std::size_t>(di)],
-                                             "migrated_grid_column_keys_v1")) {
+        if (SeedDefaultRowSkippingHeldChords(cfg.Keybindings, defaults.Bindings[static_cast<std::size_t>(di)], flag)) {
             ++seeded;
         }
     }
     if (seeded > 0) {
-        LOG_INFO("ConfigManager: seeded %d grid column / sort keybinding(s) into an existing config "
-                 "(migrated_grid_column_keys_v1)",
-                 seeded);
+        LOG_INFO("ConfigManager: seeded %d keybinding(s) into an existing config (%s)", seeded, flag);
+    }
+}
+
+// One-shot migration: seed the grid column and sort-rule keys into a config saved before those commands
+// existed, under the same rules as MigrateActionKeysV1.
+void MigrateGridColumnKeysV1(const nlohmann::json& j, TrackerConfig& cfg) {
+    if (!j.value("migrated_grid_column_keys_v1", false)) {
+        SeedMissingDefaultRows(cfg, kGridColumnKeyIds, "migrated_grid_column_keys_v1");
     }
     cfg.MigratedGridColumnKeysV1 = true;
+}
+
+// One-shot migration: the same for the read-only tables' column keys.
+void MigrateTableColumnKeysV1(const nlohmann::json& j, TrackerConfig& cfg) {
+    if (!j.value("migrated_table_column_keys_v1", false)) {
+        SeedMissingDefaultRows(cfg, kTableColumnKeyIds, "migrated_table_column_keys_v1");
+    }
+    cfg.MigratedTableColumnKeysV1 = true;
 }
 
 // One-shot migration: seed the Keyboard Shortcuts keys (F1 and ?, INPUT_UX_AUDIT.md #158) into a config saved before
@@ -882,6 +894,7 @@ void MarkKeybindingMigrationsAppliedForFreshProfile(TrackerConfig& cfg) {
     cfg.MigratedActionKeysV1 = true;
     cfg.MigratedTabKeysV1 = true;
     cfg.MigratedGridColumnKeysV1 = true;
+    cfg.MigratedTableColumnKeysV1 = true;
     cfg.MigratedGlobalKeysV1 = true;
     cfg.MigratedShortcutsHelpV1 = true;
     // Nothing ran before these flags, so there is no collision for RepairMigratedChordCollisionsV1 to undo.
@@ -1073,6 +1086,7 @@ void LoadListFields(const nlohmann::json& j, TrackerConfig& cfg) {
     MigrateActionKeysV1(j, cfg);
     MigrateTabKeysV1(j, cfg);
     MigrateGridColumnKeysV1(j, cfg);
+    MigrateTableColumnKeysV1(j, cfg);
     MigrateGlobalKeysV1(j, cfg);
     MigrateShortcutsHelpV1(j, cfg);
     // Last, after every seed and widening (see the function for why).

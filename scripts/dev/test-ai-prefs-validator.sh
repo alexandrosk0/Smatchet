@@ -37,6 +37,9 @@ if [ ! -x "$EXE" ]; then
     exit 2
 fi
 
+# Never the developer's running app or real profile.
+ui_test_isolate_home --seed --shadow-platform-dirs
+
 PASSED=0
 FAILED=0
 

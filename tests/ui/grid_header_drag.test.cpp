@@ -56,8 +56,6 @@
 #include <utility>
 #include <vector>
 
-extern UiDrawSession g_ui;
-
 namespace {
 
 const char* const kGridWindow = "Smatchet - Active Project";

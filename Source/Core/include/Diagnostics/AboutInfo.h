@@ -104,7 +104,9 @@ std::string FormatAboutGitLine(const AboutGitInfo& git);
 /// Assemble everything. `appVersion` / `githubRepo` come from
 /// AppController::GetAppVersion() / GetGitHubReleaseRepo() ("owner/repo").
 /// Reads ConfigManager (disk-backed config) — call once on dialog open and
-/// cache, never per frame.
+/// cache, never per frame. The dialog calls this on the UI thread, which is fine
+/// for one read of an already loaded config; a gather that gains any other I/O
+/// (an update check, a license fetch) must move to a worker with a loading state.
 AboutInfo GatherAboutInfo(const std::string& appVersion, const std::string& githubRepo);
 
 /// The same with the tracker config supplied rather than loaded: `cfg.TrackerType`

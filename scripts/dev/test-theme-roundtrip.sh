@@ -46,14 +46,16 @@ EXE="${SMATCHET_EXE:-build/ninja-iter-msvc/Smatchet.exe}"
 PY="${PYTHON:-python}"
 PORT_FRESH="${SMATCHET_TEST_PORT_FRESH:-$((40000 + RANDOM % 10000))}"
 PORT_RT="${SMATCHET_TEST_PORT_RT:-$((50000 + RANDOM % 10000))}"
-TMP_DIR="${TMPDIR:-/tmp}/smatchet-theme-roundtrip-$$"
-mkdir -p "$TMP_DIR"
-trap 'rm -rf "$TMP_DIR"' EXIT
 
 if [ ! -f "$EXE" ]; then
     echo "FAIL: $EXE not found. Build with: cmake --build --preset ninja-iter-msvc --target SmatchetStandalone" >&2
     exit 2
 fi
+
+# Never the developer's real profile. The captures live in the throwaway one and go with it.
+ui_test_isolate_home --seed --shadow-platform-dirs
+TMP_DIR="$UI_TEST_HOME/captures"
+mkdir -p "$TMP_DIR"
 
 extract_field() {
     local field="$1"
@@ -65,6 +67,7 @@ extract_field() {
 run_capture() {
     local label="$1" scen="$2" port="$3" out_png="$4" extra_args="${5:-}"
     echo "=== $label ($scen) ==="
+    rm -f "$out_png" # a pinned profile keeps the last run's captures
     # Intentional word-split: caller passes extra_args as a single string,
     # we split here into a positional array so the exe sees discrete args.
     local extra_args_arr=()
