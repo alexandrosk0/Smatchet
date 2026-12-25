@@ -361,7 +361,7 @@ _posts() { cat "$W/state/posts.log" 2>/dev/null || true; }
     RELEASE_GATE_START_GRACE_SECONDS=0 _gate_run --dispatch --wait-minutes 5
     [ "$status" -eq 1 ]
     _posts | grep -q 'repos/o/r/actions/runs/51832403570/rerun'
-    ! _posts | grep -q dispatches
+    [ "$(_posts | grep -c dispatches || true)" -eq 0 ] || { _posts; false; }
     [[ "$output" == *"never appeared"* ]]
 }
 
