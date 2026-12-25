@@ -2095,20 +2095,19 @@ const TranslationEntry kEntries[] = {
     {"offline.conflict.start_over", "Start over", u8"Recommencer"},
     {"offline.conflict.cancel_drops_text",
      "This text is too long to keep for later. Save it, or press Cancel again to close without it.",
-     u8"Ce texte est trop long pour être conservé. Enregistrez-le, ou cliquez de nouveau sur Annuler pour fermer sans "
-     u8"le garder."},
+     u8"Ce texte est trop long pour être gardé. Enregistrez-le, ou appuyez encore sur Annuler pour fermer sans lui."},
     {"offline.conflict.draft_too_long", "What you typed was too long to keep.",
-     u8"Votre saisie était trop longue pour être conservée."},
+     u8"Votre saisie était trop longue pour être gardée."},
     {"offline.conflict.keep_both", "Keep both", u8"Garder les deux"},
     {"offline.conflict.markers_left",
      "Remove the marker lines (<<<<<<<, ======= and >>>>>>>) before saving, or press Keep both.",
-     u8"Supprimez les lignes de marqueurs (<<<<<<<, ======= et >>>>>>>) avant d'enregistrer, ou cliquez sur Garder les "
+     u8"Retirez les lignes de marqueurs (<<<<<<<, ======= et >>>>>>>) avant d'enregistrer, ou appuyez sur Garder les "
      u8"deux."},
     {"plandoc.drop.mixed.body", "Opened %d of %d files. The rest are not .md or .markdown files.",
      u8"%d fichier(s) sur %d ouvert(s). Les autres ne sont pas des fichiers .md ou .markdown."},
     {"plandoc.drop.mixed.title", "Some files not opened", u8"Certains fichiers non ouverts"},
     {"plandoc.drop.mixed.waiting", "%d of %d files are in Plan Docs. The rest are not .md or .markdown files.",
-     u8"%d fichier(s) sur %d dans Plan Docs. Les autres ne sont pas des fichiers .md ou .markdown."},
+     u8"%d fichiers sur %d sont dans Plan Docs. Les autres ne sont ni .md ni .markdown."},
     {"plandoc.drop.unreadable.body", "Couldn't read %s. It may have moved, or another program has it locked.",
      u8"Impossible de lire %s. Le fichier a peut-être été déplacé, ou un autre programme le verrouille."},
     {"plandoc.drop.unreadable.title", "File not opened", u8"Fichier non ouvert"},
@@ -2445,20 +2444,20 @@ const TranslationEntry kEntries[] = {
     {"toast.longtext_lossy_title", "Saved with formatting loss", u8"Enregistré avec perte de mise en forme"},
     {"worklog.draft_restored", "Restored your unsaved entry.", u8"Votre saisie non enregistrée a été restaurée."},
     {"worklog.draft_clear", "Clear", u8"Effacer"},
-    {"annotate.remap.preview", "Preview", u8"Aperçu"},
-    {"annotate.remap.preview_no_change", "No rule changes this path.", u8"Aucune règle ne modifie ce chemin."},
     {"annotate.change_cmd.placeholders", "Placeholders: {cl} {file} {line}", u8"Variables : {cl} {file} {line}"},
     {"annotate.ignore.rule",
-     "Hides every frame whose text, function or path contains one of these, for example: Engine/Source, FMemory. Upper "
-     "and lower case are the same.",
-     u8"Masque chaque frame dont le texte, la fonction ou le chemin contient l'un de ces mots, par exemple : "
+     "Hides every frame whose text, function or path contains one of these, for example: Engine/Source, FMemory. "
+     "Upper and lower case are the same.",
+     u8"Masque chaque appel dont le texte, la fonction ou le chemin contient l'un de ces mots, par exemple : "
      u8"Engine/Source, FMemory. Majuscules et minuscules sont équivalentes."},
-    {"annotate.max_frames.range", "1 to 500", u8"De 1 à 500"},
+    {"annotate.max_frames.range", "1 to 500", u8"1 à 500"},
     {"annotate.remap.duplicate", "A rule below has the same \"from\", so this one does nothing.",
-     u8"Une règle plus bas a le même « de » : celle-ci ne fait donc rien."},
+     u8"Une règle plus bas a le même « de » : celle-ci est sans effet."},
     {"annotate.remap.no_from", "Fill in \"from\": this rule does nothing.",
-     u8"Remplissez « de » : cette règle ne fait rien."},
+     u8"Remplissez « de » : cette règle est sans effet."},
     {"annotate.remap.undo_remove", "Undo remove", u8"Annuler la suppression"},
+    {"annotate.remap.preview", "Preview", u8"Aperçu"},
+    {"annotate.remap.preview_no_change", "No rule changes this path.", u8"Aucune règle ne modifie ce chemin."},
     {"grid.welcome.title", "Welcome to Smatchet", u8"Bienvenue dans Smatchet"},
     {"grid.welcome.blurb",
      "Smatchet is a fast desktop grid for your issue tracker. Connect a backend and "

@@ -172,12 +172,11 @@ TEST_CASE("Localization coverage: every text of the Annotate settings page has a
         "C",                                         // extern "C"
         " (",                                        // around a field id
         "-> ",                                       // before a remapped path
+        "p4vc.exe timelapse \"{file}\"",             // example command
+        "p4vc.exe change {cl}",                      // example command
+        "D:/Work/Game",                              // example path
         "Could not check: ",                         // before an error's own text
         "Perforce executable check not started: %s", // log line
-        // Examples shown in an empty field: the same in every language.
-        "D:/Work/Game",
-        "p4vc.exe change {cl}",
-        "p4vc.exe timelapse \"{file}\"",
     };
     std::set<std::string> shown = {"from", "to"}; // the two one-word labels with no capital
     for (const auto& literal : source_literal_scan::ExtractLiterals(source)) {
