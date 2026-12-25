@@ -220,13 +220,19 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
         // a cancel that landed while the create was in flight skips touching `this`
         // again, so a signalled shutdown drains fast (the result is still reported).
         if (result.Ok && !cancel.IsCancelled()) {
-            RefreshLocalData();
-            requestDeferredLiveTrackerBackendSuccessNotify_();
-            // Same hydration as the grid after Create: fetch server-truth fields and merge into SQLite. From the
-            // tracker that created the issue: the focused pane may have moved to another one meanwhile.
-            const std::string key = result.IssueKey;
-            if (!key.empty()) {
-                PrefetchIssueTicketsFrom(backend, cacheBackendKey, {key});
+            // The issue exists: a refresh that throws must not turn "Created" into "may have been created" (#2900).
+            try {
+                RefreshLocalData();
+                requestDeferredLiveTrackerBackendSuccessNotify_();
+                // Same hydration as the grid after Create: fetch server-truth fields and merge into SQLite. From the
+                // tracker that created the issue: the focused pane may have moved to another one meanwhile.
+                const std::string key = result.IssueKey;
+                if (!key.empty()) {
+                    PrefetchIssueTicketsFrom(backend, cacheBackendKey, {key});
+                }
+            } catch (const std::exception& ex) {
+                LOG_ERROR("AppController: %s was created, but showing it failed: %s", result.IssueKey.c_str(),
+                          ex.what());
             }
         }
         promise->set_value(std::move(result));

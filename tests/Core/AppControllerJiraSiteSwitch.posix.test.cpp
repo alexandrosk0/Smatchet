@@ -22,6 +22,9 @@
 #include "IssueCreatePipeline.h"
 #include "IssueDraft.h"
 #include "JiraClient.h"
+#include "Ui/GuardedFutureGet.h"
+
+#include <SQLiteCpp/SQLiteCpp.h>
 
 #include <ghc/filesystem.hpp>
 
@@ -155,7 +158,7 @@ class RecordingJiraFactory : public ITrackerBackendFactory {
 };
 
 /// Starts `app` on first.atlassian.net and returns its factory, which has built the startup client.
-RecordingJiraFactory* StartOnFirstSite(AppController& app) {
+RecordingJiraFactory* StartOnFirstSite(AppController& app, const std::string& dbPath = ":memory:") {
     TrackerConfig cfg = ConfigManager::Load();
     cfg.TrackerType = "Jira";
     cfg.Domain = "first.atlassian.net";
@@ -167,7 +170,7 @@ RecordingJiraFactory* StartOnFirstSite(AppController& app) {
     RecordingJiraFactory* const factory = owned.get();
     app.SetBackendFactory(std::move(owned));
     app.SetLegacyCacheImportEnabled(false);
-    app.Initialize(":memory:", "Jira");
+    app.Initialize(dbPath, "Jira");
     REQUIRE(app.WaitForLocalCacheOpen(std::chrono::seconds(20)));
     REQUIRE(factory->Built.size() == 1u);
     return factory;
@@ -411,6 +414,29 @@ TEST_CASE(
     }
     CHECK(pane.First->Rereads->load() == 1);
     CHECK(pane.Second->Rereads->load() == 0);
+}
+
+TEST_CASE("Issue create (#2900): an issue that was created is reported so when the local refresh fails") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    const std::string path = env.DirWithSep() + "create_refresh.db";
+    AppController app;
+    StartOnFirstSite(app, path);
+    std::unique_ptr<SwitchingCreateClient> owned = std::make_unique<SwitchingCreateClient>();
+    owned->EnqueueCreateIssueSuccess("PROJ-9");
+    // The refresh after the create reads this table, and throws without it.
+    owned->OnMutations = [&path]() {
+        SQLite::Database other(path, SQLite::OPEN_READWRITE);
+        other.setBusyTimeout(5000);
+        other.exec("ALTER TABLE tickets_v2 RENAME TO tickets_away");
+    };
+    GridContextDepsAdapter(app).SetBackend(std::move(owned), "site-a");
+
+    std::future<IssueCreateResult> created = app.CreateIssueAsync(DraftForCreate());
+    const IssueCreateResult result =
+        smatchet::ui::GetFutureOr(created, smatchet::ui::CreateResultForFailedTask); // as the windows take it
+    INFO("create error: ", result.Error);
+    CHECK(result.Ok);
+    CHECK(result.IssueKey == "PROJ-9");
 }
 
 TEST_CASE("Issue create (#2871): the read-back is skipped once the settings name another team than the ticket's") {
