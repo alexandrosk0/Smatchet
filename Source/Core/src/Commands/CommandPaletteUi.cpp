@@ -725,6 +725,10 @@ void CommandPaletteUi::Draw(AppController& app) {
         ImGui::SetKeyOwner(ImGuiKey_PageUp, ImGui::GetItemID());
         ImGui::SetKeyOwner(ImGuiKey_PageDown, ImGui::GetItemID());
         filterChanged |= SmatchetLocalizedImGui::HookDictationOnLastItem(filterBuf_, sizeof(filterBuf_));
+    } else {
+        // Enter in the draw that is the first to show dictated text takes the caret out, and the list has to re-rank
+        // before Enter picks from it. Not the whole hook: it would undo Open()'s registration of the filter.
+        filterChanged |= SmatchetLocalizedImGui::TakeDictatedEditOfLastItem();
     }
     if (filterChanged) {
         // A new query re-ranks the list, so the old index now names an unrelated row:

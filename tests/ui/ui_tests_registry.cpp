@@ -102,6 +102,7 @@ extern "C" void SmatchetRegisterWhisperHotkeyCaptureTests(ImGuiTestEngine* engin
 #if defined(SMATCHET_WITH_AI)
 extern "C" void SmatchetRegisterAiAssistantPanelDockSwapTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterAiChatPanelTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterAiComposerTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterAiAssistantEnterSendTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterAiAssistantInputPasteOverflowTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterAiPrefsAutosaveFlowTests(ImGuiTestEngine* engine);
@@ -210,6 +211,7 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
 #if defined(SMATCHET_WITH_AI)
     SmatchetRegisterAiAssistantPanelDockSwapTests(engine);
     SmatchetRegisterAiChatPanelTests(engine);
+    SmatchetRegisterAiComposerTests(engine);
     SmatchetRegisterAiAssistantEnterSendTests(engine);
     SmatchetRegisterAiAssistantInputPasteOverflowTests(engine);
     SmatchetRegisterAiPrefsAutosaveFlowTests(engine);

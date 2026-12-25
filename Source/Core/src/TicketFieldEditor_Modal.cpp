@@ -223,8 +223,8 @@ std::string ComputeOriginalRichPretty(LongTextRichKind kind, const std::string& 
 // Draws a collapsible, read-only view of the ORIGINAL rich payload (pretty ADF JSON or raw HTML)
 // so the user can consult the source the Markdown editor was derived from on high-risk paths —
 // the raw-HTML fallback, or an ADF document with nodes dropped from the Markdown. Read-only: the
-// buffer is never written back (ImGuiInputTextFlags_ReadOnly), and it bypasses the localized
-// InputTextMultiline wrapper so the dictation router never targets this display-only field.
+// buffer is never written back (ImGuiInputTextFlags_ReadOnly), and the flag also keeps the
+// display-only field off the dictation router.
 void DrawLongTextSourcePane() {
     const ActiveLongTextEditorState& st = s_ActiveLongTextState;
     // Only meaningful when there is an original payload AND a fidelity concern to inspect.
@@ -449,6 +449,33 @@ std::string TakeLongTextDictation(const LongTextModalCtx& ctx) {
     return g_dictationRouter.TakeStringTargetText(s_ActiveLongTextState.DictationId);
 }
 
+// The part of `dictated` that fits in the modal buffer next to `keptBytes` of its text. Says so when that is not all:
+// StoreLongTextEdit would otherwise drop the end of the document.
+std::string FitLongTextDictation(const std::string& dictated, std::size_t keptBytes) {
+    std::string fits =
+        TicketFieldEditorLongTextPure::FitInsertion(dictated, keptBytes, ActiveLongTextEditorState::kBufferSize);
+    if (fits.size() < dictated.size()) {
+        LOG_WARN("Long-text editor: dropped %zu dictated bytes that do not fit", dictated.size() - fits.size());
+        SmatchetToastManager::Instance().Push(
+            SmatchetLocalization::T("longtext.dictation_cut.title", "Dictated text cut short"),
+            SmatchetLocalization::T("longtext.dictation_cut.body", "The text has reached the editor's size limit."),
+            ToastType::Warning);
+    }
+    return fits;
+}
+
+// Puts dictated text into the editor at its caret or over its selection.
+void InsertLongTextDictation(TextEditor& editor, const LongTextModalCtx& ctx) {
+    const std::string dictated = TakeLongTextDictation(ctx);
+    if (dictated.empty()) {
+        return;
+    }
+    // GetText() ends in a newline the buffer does not hold.
+    const std::size_t shown = editor.GetText().size();
+    const std::size_t replaced = 1 + (editor.HasSelection() ? editor.GetSelectedText().size() : 0);
+    editor.ReplaceSelection(FitLongTextDictation(dictated, shown > replaced ? shown - replaced : 0));
+}
+
 // Draws the Markdown text-editor pane (ImGuiColorTextEdit), syncing both ways against the modal
 // buffer per frame (async seed in, user typing and dictation copied out) and swapping the
 // language definition for callstack fields. Extracted from RenderLongTextModal; byte-identical.
@@ -517,7 +544,7 @@ void DrawLongTextEditorPane(const LongTextModalCtx& ctx) {
     }
     s_LongTextEditor.Render("##LongTextEditorBuf", ImVec2(ctx.EditorW, ctx.InputH), false);
     // After Render, which clears the changed flag as it starts.
-    s_LongTextEditor.ReplaceSelection(TakeLongTextDictation(ctx));
+    InsertLongTextDictation(s_LongTextEditor, ctx);
     if (s_LongTextEditor.IsTextChanged()) {
         std::string newText = s_LongTextEditor.GetText();
         if (!newText.empty() && newText.back() == '\n') {
@@ -1125,7 +1152,8 @@ void TicketFieldEditor::RenderLongTextModal(std::vector<PendingFieldEdit>& pendi
             // No caret to see: the text goes to the end, and the preview shows it.
             const std::string dictated = TakeLongTextDictation(ctx);
             if (!dictated.empty()) {
-                StoreLongTextEdit(std::string(s_ActiveLongTextState.Buffer.data()) + dictated);
+                const std::string text(s_ActiveLongTextState.Buffer.data());
+                StoreLongTextEdit(text + FitLongTextDictation(dictated, text.size()));
             }
         }
         if (ctx.EffectiveMode == PreviewModeT::Split) {

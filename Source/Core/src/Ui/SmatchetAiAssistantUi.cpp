@@ -49,6 +49,8 @@
 // SmatchetLocalizedImGui::ApplyPendingDictationReload (#2458).
 #include "imgui_internal.h"
 #include "Ui/SmatchetDialogScope.h"
+#include "Ui/AiComposerPure.h"
+#include "Ui/SmatchetAiComposerUi.h"
 #include "SmatchetLocalizedImGui.h"
 // Routes all ImGui::* calls in this TU through the localization/wrapper namespace.
 #define ImGui SmatchetLocalizedImGui
@@ -951,7 +953,7 @@ void ResetChatPanelState(UiDrawSession& d) {
 
 // Only called while no reply is coming in (the Clear button is disabled then): a reply that lands inside
 // the undo window would be stored after the turns held here, and the delayed delete would take it too.
-// Every other writer of the history is a send, and DispatchAiSend settles the clear first.
+// Every other writer of the history is a send, and SendAiTurn settles the clear first.
 void ClearConversationWithUndo(UiDrawSession& d) {
     SettleChatClearUndo(); // an earlier clear is final before this one starts
     if (d.assistantHistory.empty()) {
@@ -997,9 +999,6 @@ void ClearConversationWithUndo(UiDrawSession& d) {
         });
 }
 
-/// The draft store surface of the message box (DraftStore.h): one draft, no scope.
-constexpr const char* kAssistantDraftSurface = "assistant";
-
 /// Once per run, when the draft store has finished reading its file: an unsent prompt kept by an earlier
 /// run goes into the (still empty) model-side buffer, from where the seed below copies it into the box.
 void RestoreAssistantDraftOnce(UiDrawSession& d) {
@@ -1012,8 +1011,8 @@ void RestoreAssistantDraftOnce(UiDrawSession& d) {
         return; // text arrived another way (Lua, dictation) before the draft: that is newer
     }
     smatchet::drafts::DraftEntry draft;
-    if (smatchet::drafts::Get(kAssistantDraftSurface, std::string(), draft) && !draft.Text.empty()) {
-        d.assistantInputBuf = draft.Text.substr(0, static_cast<std::size_t>(kInputBufCap) - 1);
+    if (smatchet::drafts::Get(smatchet::ai::kAssistantDraftSurface, std::string(), draft) && !draft.Text.empty()) {
+        smatchet::ai::AiComposerRestoreDraft(d, draft.Text);
     }
 }
 
@@ -1082,11 +1081,12 @@ smatchet::ai::OutboundConsentInputs MeasureOutboundConsentInputs(AppController& 
     return in;
 }
 
-// Dispatch a chat turn — snapshot the input + context, call Submit, and on a
-// successful ack append the user message to history + arm autoscroll. Extracted
-// verbatim from the former dispatchSend lambda in DrawInputAndButtons.
-void DispatchAiSend(AppController& app, UiDrawSession& d, const ViewDefinition* activeView,
-                    AiAssistantController* ctrl) {
+// Send `text` as a chat turn — snapshot the context, call Submit, and on a
+// successful ack append the user message to history + arm autoscroll. Returns
+// whether the turn was taken. The message box is the caller's: the text can come
+// from it or from the message that waited for the last reply.
+bool SendAiTurn(AppController& app, UiDrawSession& d, const ViewDefinition* activeView, AiAssistantController* ctrl,
+                const std::string& text) {
     // NOTE — the previous implementation flipped `assistantInFlight = true`
     // here unconditionally, BEFORE calling `ctrl->Submit(...)`. When Submit
     // short-circuited (no live client / queue shuttingDown), the flag
@@ -1096,28 +1096,13 @@ void DispatchAiSend(AppController& app, UiDrawSession& d, const ViewDefinition* 
     // successful ack. On failure we surface a recoverable error strip and
     // leave the input buffer intact so the user can retry.
     if (ctrl == nullptr) {
-        // Belt-and-braces — the sendDisabled predicate above already
-        // gates this, but a future caller of `DispatchAiSend` might skip
-        // the gate. Keep the early-out so the function is safe in
-        // isolation.
+        // Belt-and-braces — the sendDisabled predicate already gates this,
+        // but a future caller might skip the gate. Keep the early-out so the
+        // function is safe in isolation.
         d.assistantLastError = "AI assistant unavailable — try again after restarting Smatchet.";
-        return;
-    }
-    // First-send outbound-context consent gate (security.md 2026-05-17 P2). On a
-    // fresh profile, before any provider POST, disclose exactly which workspace
-    // blocks (and how many bytes) are about to leave the machine. Measure the
-    // real context now, stash it for the modal, raise the modal, and return
-    // WITHOUT dispatching — the input buffer is left intact. The modal's accept
-    // button records consent (persisted) and re-enters DispatchAiSend, where the
-    // gate now passes and the turn sends with the user's text still in place.
-    if (smatchet::ai::ShouldRequireOutboundConsent(d.cfg.AssistantOutboundConsentShown)) {
-        d.assistantConsentRows =
-            smatchet::ai::BuildOutboundConsentRows(MeasureOutboundConsentInputs(app, d, activeView));
-        ImGui::OpenPopup(kOutboundConsentPopupId);
-        return;
+        return false;
     }
     const uint64_t turnGen = ++d.assistantTurnGen;
-    const std::string snapshotInput = d.assistantInputBuf;
     std::vector<AiContextBlock> context = BuildSendContext(app, d, activeView);
     // Phase C: build the 5-block auto-context snapshot on the UI thread (where
     // all the source state lives) and pass it through Submit. The controller
@@ -1125,26 +1110,25 @@ void DispatchAiSend(AppController& app, UiDrawSession& d, const ViewDefinition* 
     // calling IAiClient::SendStreaming. Disabled blocks contribute empty bodies
     // — the controller skips empty-body entries when emitting tag wrappers.
     const bool accepted =
-        ctrl->Submit(turnGen, snapshotInput, std::move(context), d.assistantPerTurnModel, d.assistantPerTurnEffort);
+        ctrl->Submit(turnGen, text, std::move(context), d.assistantPerTurnModel, d.assistantPerTurnEffort);
     if (!accepted) {
         // Submit rejected the turn (no live client or controller shutting
         // down). Roll back the turn-gen bump so a subsequent successful
         // Submit lands on a monotonically-fresh value, and surface a
-        // user-facing recovery hint via assistantLastError. The input
-        // buffer is left intact (the input mirror at the top of this
-        // function keeps the typed text alive) so the user can retry
-        // after fixing their provider configuration in Preferences.
+        // user-facing recovery hint via assistantLastError. The caller
+        // keeps the text so the user can retry after fixing their
+        // provider configuration in Preferences.
         --d.assistantTurnGen;
         d.assistantLastError =
             "No active AI provider — open Preferences and pick a configured provider, then press Send again.";
-        return;
+        return false;
     }
     d.assistantInFlight = true;
     d.assistantStreamBuf.clear();
     d.assistantLastError.clear();
     AiMessage userMsg;
     userMsg.Role = "user";
-    userMsg.Content = d.assistantInputBuf;
+    userMsg.Content = text;
     userMsg.CreatedAtUnixMs = smatchet::ai::NowUnixMs();
     // Phase 3 of ai-chat-claude-desktop-parity. Take an Append snapshot BEFORE
     // moving the message into the history vector — the worker copy survives
@@ -1161,15 +1145,53 @@ void DispatchAiSend(AppController& app, UiDrawSession& d, const ViewDefinition* 
         // the cost is one O(N) erase on the worker side, not a SQLite DELETE per send.
         smatchet::ai::chat_persist::EnqueueAppendAndTrim(std::move(persistCopy), newIdx, d.cfg.AssistantHistoryMaxRows);
     }
-    d.assistantInputBuf.clear();
-    std::memset(s_inputCharBuf.data(), 0, s_inputCharBuf.size());
-    smatchet::drafts::Erase(kAssistantDraftSurface, std::string()); // sent: no unsent prompt to keep
-    // NOTE — the `ctrl->Submit(...)` call was hoisted to the top of
-    // `DispatchAiSend` (above) so the success/failure ack gates the
-    // `assistantInFlight = true` flip + the history Append. Reaching this
-    // point implies Submit returned true; nothing left to do other than
-    // arm autoscroll.
     d.assistantAutoScrollAtTail = true;
+    return true;
+}
+
+// Send what is in the message box. The box is emptied only once the turn is taken.
+void DispatchAiSend(AppController& app, UiDrawSession& d, const ViewDefinition* activeView,
+                    AiAssistantController* ctrl) {
+    // First-send outbound-context consent gate (security.md 2026-05-17 P2). On a
+    // fresh profile, before any provider POST, disclose exactly which workspace
+    // blocks (and how many bytes) are about to leave the machine. Measure the
+    // real context now, stash it for the modal, raise the modal, and return
+    // WITHOUT dispatching — the input buffer is left intact. The modal's accept
+    // button records consent (persisted) and re-enters DispatchAiSend, where the
+    // gate now passes and the turn sends with the user's text still in place.
+    if (ctrl != nullptr && smatchet::ai::ShouldRequireOutboundConsent(d.cfg.AssistantOutboundConsentShown)) {
+        d.assistantConsentRows =
+            smatchet::ai::BuildOutboundConsentRows(MeasureOutboundConsentInputs(app, d, activeView));
+        ImGui::OpenPopup(kOutboundConsentPopupId);
+        return;
+    }
+    if (SendAiTurn(app, d, activeView, ctrl, d.assistantInputBuf)) {
+        smatchet::ai::AiComposerSetText(d, std::string());
+    }
+}
+
+// The message that waits for the reply. Runs every frame the panel is open, its tab shown or not.
+void AdvanceQueuedMessage(AppController& app, UiDrawSession& d, const ViewDefinition* activeView) {
+    if (!smatchet::ai::AiComposerHasQueued()) {
+        return;
+    }
+    AiAssistantController* ctrl = app.HasAiAssistantController() ? &app.GetAiAssistantController() : nullptr;
+    const bool canSend = ctrl != nullptr && d.assistantHistoryHydrated &&
+                         !smatchet::ai::ShouldRequireOutboundConsent(d.cfg.AssistantOutboundConsentShown);
+    smatchet::ai::AiComposerAdvanceQueue(d, canSend, app.IsWindowFocused(), [&](const std::string& text) {
+        return SendAiTurn(app, d, activeView, ctrl, text);
+    });
+}
+
+// Stop the reply. The user is taking over, so nothing is sent on its own: a waiting message goes back into the box, and
+// dictated text stays there.
+void StopReply(UiDrawSession& d, AiAssistantController* ctrl) {
+    if (ctrl != nullptr) {
+        ctrl->Cancel();
+    }
+    s_pendingAutoSend.store(false, std::memory_order_release);
+    smatchet::ai::AiComposerStopAutoSend();
+    smatchet::ai::AiComposerGiveBackQueued(d);
 }
 
 // First-send outbound-context consent modal (security.md 2026-05-17 P2). Opened
@@ -1268,10 +1290,11 @@ bool TakeAssistantCaretRequest() {
 // what was typed.
 // - Only while the panel itself has the keyboard, this frame and the one before. A popup above the
 //   panel keeps its Esc, and the Esc that closes such a popup does nothing here.
+// - A dictated message is about to be sent, or the command list is open: that is what Esc ends.
 // - A reply is coming in: stop it. The caret and the typed text stay.
 // - Idle with the caret in the box: leave the box. LeaveAssistantInput does that after the box has
 //   drawn, so text that dictation put in on this frame is kept too.
-smatchet::ai::AiEscAction ReadAssistantEsc(const UiDrawSession& d, AiAssistantController* ctrl) {
+smatchet::ai::AiEscAction ReadAssistantEsc(UiDrawSession& d, AiAssistantController* ctrl) {
     const int frame = ImGui::GetFrameCount();
     if (s_caretRequestFrame < 0 && !ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) {
         s_focusReturnWindowId = 0; // the user went elsewhere themselves: nothing to hand back to
@@ -1283,15 +1306,16 @@ smatchet::ai::AiEscAction ReadAssistantEsc(const UiDrawSession& d, AiAssistantCo
         s_panelOwnedKeyboardFrame = frame;
     }
     const bool caretInInput = s_inputItemId != 0 && ImGui::GetActiveID() == s_inputItemId;
+    const bool taken = smatchet::ai::AiComposerTakeEsc();
     const smatchet::ai::AiEscAction esc =
-        smatchet::ai::DecideAssistantEsc(ImGui::IsKeyPressed(ImGuiKey_Escape, false), ownsNow && ownedLastFrame,
-                                         d.assistantInFlight, ctrl != nullptr, caretInInput);
-    if (esc != smatchet::ai::AiEscAction::None && caretInInput) {
+        smatchet::ai::DecideAssistantEsc(!taken && ImGui::IsKeyPressed(ImGuiKey_Escape, false),
+                                         ownsNow && ownedLastFrame, d.assistantInFlight, ctrl != nullptr, caretInInput);
+    if ((taken || esc != smatchet::ai::AiEscAction::None) && caretInInput) {
         // The message box does not see this Esc, so it neither puts old text back nor drops the caret.
         ImGui::SetKeyOwner(ImGuiKey_Escape, ImGuiKeyOwner_Any, ImGuiInputFlags_LockThisFrame);
     }
     if (esc == smatchet::ai::AiEscAction::StopReply) {
-        ctrl->Cancel();
+        StopReply(d, ctrl);
         ++s_escStopCount;
     }
     return esc;
@@ -1309,6 +1333,50 @@ void LeaveAssistantInput() {
     }
 }
 
+// Send what is in the box, or have it wait for the reply that is coming in. `onItsOwn`: the auto-send does it.
+void SubmitBox(AppController& app, UiDrawSession& d, const ViewDefinition* activeView, AiAssistantController* ctrl,
+               smatchet::ai::AiSubmitAction action, bool onItsOwn = false) {
+    if (action == smatchet::ai::AiSubmitAction::Send) {
+        DispatchAiSend(app, d, activeView, ctrl);
+    } else if (action == smatchet::ai::AiSubmitAction::Queue) {
+        smatchet::ai::AiComposerQueueBox(d, onItsOwn);
+    } else if (action == smatchet::ai::AiSubmitAction::QueueFull) {
+        smatchet::ai::AiComposerNoteQueueFull();
+    }
+}
+
+// The Send button (Queue while a reply is coming in), Cancel for the reply, and the key hint.
+void DrawSendAndCancel(AppController& app, UiDrawSession& d, const ViewDefinition* activeView,
+                       AiAssistantController* ctrl, smatchet::ai::AiSubmitAction action) {
+    const bool disabled =
+        action == smatchet::ai::AiSubmitAction::Ignore || action == smatchet::ai::AiSubmitAction::QueueFull;
+    ImGui::BeginDisabled(disabled);
+    const bool pressed = d.assistantInFlight
+                             ? ImGui::Button(SmatchetLocalization::Label("ai.queue.button", "Queue", "AiQueueSend"))
+                             : ImGui::Button("Send");
+    ImGui::EndDisabled();
+    if (d.assistantInFlight) {
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip("%s",
+                              SmatchetLocalization::T("ai.queue.button_tip", "Send it when the reply ends (Enter)"));
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel")) {
+            StopReply(d, ctrl);
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {
+            ImGui::SetTooltip("%s", SmatchetLocalization::T("ai.cancel.tooltip", "Stop the reply (Esc)"));
+        }
+    }
+    if (pressed && !smatchet::ai::AiComposerRunSlashCommand(d, true)) {
+        SubmitBox(app, d, activeView, ctrl, action);
+    }
+
+    // Compact help so the keybinding is discoverable on first view.
+    ImGui::SameLine();
+    ImGui::TextDisabled("Enter sends, Ctrl+Enter = newline");
+}
+
 // Returns true when the user submitted (Enter pressed without Ctrl). Sends are dispatched here so
 // the keyboard path matches the Send button click; the input buffer is cleared + focus restored.
 bool DrawInputAndButtons(AppController& app, UiDrawSession& d, const ViewDefinition* activeView) {
@@ -1318,6 +1386,8 @@ bool DrawInputAndButtons(AppController& app, UiDrawSession& d, const ViewDefinit
 
     AiAssistantController* ctrl = app.HasAiAssistantController() ? &app.GetAiAssistantController() : nullptr;
     const smatchet::ai::AiEscAction esc = ReadAssistantEsc(d, ctrl);
+    AdvanceQueuedMessage(app, d, activeView);
+    smatchet::ai::AiComposerDrawRows(d);
 
     // Pillar 4 (aspirational keyboard-nav): Enter sends, Ctrl+Enter inserts newline.
     // ImGuiInputTextFlags_CtrlEnterForNewLine inverts the default multiline Enter
@@ -1332,9 +1402,7 @@ bool DrawInputAndButtons(AppController& app, UiDrawSession& d, const ViewDefinit
     if (TakeAssistantCaretRequest()) {
         ImGui::SetKeyboardFocusHere(); // the next item: the message box
     }
-    const bool enterSubmitted =
-        ImGui::InputTextMultiline("##AiAssistantInput", s_inputCharBuf.data(), s_inputCharBuf.size(),
-                                  ImVec2(-1.0f, inputH), inputFlags, &InputBufferResizeCallback);
+    const bool enterSubmitted = smatchet::ai::AiComposerInput(d, inputH, inputFlags, &InputBufferResizeCallback);
     s_inputItemId = ImGui::GetItemID();
     if (esc == smatchet::ai::AiEscAction::LeaveInput) {
         LeaveAssistantInput();
@@ -1348,7 +1416,7 @@ bool DrawInputAndButtons(AppController& app, UiDrawSession& d, const ViewDefinit
     if (d.assistantInputBuf != s_inputCharBuf.data()) {
         d.assistantInputBuf.assign(s_inputCharBuf.data());
         // Kept as it is typed (an empty box erases it): a restart or a crash does not lose a long prompt.
-        smatchet::drafts::Put(kAssistantDraftSurface, std::string(), d.assistantInputBuf);
+        smatchet::ai::AiComposerStoreDraft(d);
     }
 
     // Surface any paste/splice truncation the resize callback flagged this frame.
@@ -1381,14 +1449,22 @@ bool DrawInputAndButtons(AppController& app, UiDrawSession& d, const ViewDefinit
         d.assistantInFlight = false;
     }
 
-    const bool sendDisabled = smatchet::ai::DecideSendDisabled(d.assistantInFlight, d.assistantInputBuf.empty(),
-                                                               ctrl != nullptr, !d.assistantHistoryHydrated);
-
-    auto dispatchSend = [&]() { DispatchAiSend(app, d, activeView, ctrl); };
+    // Asked anew each time: a send or a command earlier in this frame empties the box.
+    const auto submitAction = [&]() {
+        const bool sendDisabled = smatchet::ai::DecideSendDisabled(false, d.assistantInputBuf.empty(), ctrl != nullptr,
+                                                                   !d.assistantHistoryHydrated);
+        return smatchet::ai::DecideAiSubmit(d.assistantInFlight, sendDisabled, smatchet::ai::AiComposerHasQueued());
+    };
 
     bool submittedByKey = false;
-    if (enterSubmitted && !sendDisabled) {
-        dispatchSend();
+    if (smatchet::ai::AiComposerRunSlashCommand(d, enterSubmitted)) {
+        // Enter or a click took the caret out of the box. Not for /clear: a caret taken back would close the question
+        // it asks.
+        if (ImGui::GetActiveID() != s_inputItemId && !smatchet::ai::AiComposerClearPending()) {
+            ImGui::SetKeyboardFocusHere(-1);
+        }
+    } else if (enterSubmitted && submitAction() != smatchet::ai::AiSubmitAction::Ignore) {
+        SubmitBox(app, d, activeView, ctrl, submitAction());
         // Re-focus the same multiline input so the user can keep typing without
         // clicking back in. -1 targets the previously-submitted item.
         ImGui::SetKeyboardFocusHere(-1);
@@ -1398,41 +1474,18 @@ bool DrawInputAndButtons(AppController& app, UiDrawSession& d, const ViewDefinit
     // Phase F — auto-send-on-punctuation hand-off. `s_pendingAutoSend` is set
     // by the dictation router callback (registered in
     // SmatchetDrawAiAssistantPanel) after a Whisper transcription lands on the
-    // AI Assistant input AND ends with sentence-final punctuation. Defer the
-    // dispatch by one frame (we observe the flag here, AFTER the InputText
-    // call this frame, so the buffer mirror in `d.assistantInputBuf` is fresh).
-    const bool pendingObserved = s_pendingAutoSend.exchange(false, std::memory_order_acq_rel);
-    if (pendingObserved && !sendDisabled) {
-        dispatchSend();
-        ImGui::SetKeyboardFocusHere(-1);
-        submittedByKey = true;
+    // AI Assistant input AND ends with sentence-final punctuation. It is read
+    // here, AFTER the InputText call this frame, so the buffer mirror in
+    // `d.assistantInputBuf` is fresh. The message is sent after a short wait
+    // that Esc or an edit ends (AiComposerStartAutoSend).
+    if (s_pendingAutoSend.exchange(false, std::memory_order_acq_rel)) {
+        smatchet::ai::AiComposerStartAutoSend(d);
+    }
+    if (smatchet::ai::AiComposerAutoSendDue(d, app.IsWindowFocused())) {
+        SubmitBox(app, d, activeView, ctrl, submitAction(), /*onItsOwn=*/true);
     }
 
-    if (sendDisabled) {
-        ImGui::BeginDisabled();
-    }
-    if (ImGui::Button("Send")) {
-        dispatchSend();
-    }
-    if (sendDisabled) {
-        ImGui::EndDisabled();
-    }
-
-    if (d.assistantInFlight) {
-        ImGui::SameLine();
-        if (ImGui::Button("Cancel")) {
-            if (ctrl) {
-                ctrl->Cancel();
-            }
-        }
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {
-            ImGui::SetTooltip("%s", SmatchetLocalization::T("ai.cancel.tooltip", "Stop the reply (Esc)"));
-        }
-    }
-
-    // Compact help so the keybinding is discoverable on first view.
-    ImGui::SameLine();
-    ImGui::TextDisabled("Enter sends, Ctrl+Enter = newline");
+    DrawSendAndCancel(app, d, activeView, ctrl, submitAction());
 
     // Render the first-send consent modal here so it shares this window's id
     // stack with the OpenPopup raised inside DispatchAiSend's gate. No-op until
@@ -1511,10 +1564,11 @@ void DrawAssistantHeaderRow(AppController& app, UiDrawSession& d) {
         // Not while a reply is coming in: it would be stored after the cleared turns (see
         // ClearConversationWithUndo). Stop the reply first (Esc), or wait for it.
         ImGui::BeginDisabled(d.assistantInFlight);
-        if (ImGui::SmallButton(clearLabel)) {
+        const bool clearPressed = ImGui::SmallButton(clearLabel);
+        ImGui::EndDisabled();
+        if (clearPressed || smatchet::ai::AiComposerTakeClearRequest()) { // the button, or /clear in the box
             ImGui::OpenPopup("##ConfirmClearChat");
         }
-        ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
             ImGui::SetTooltip("%s", d.assistantInFlight
                                         ? "A reply is coming in. Stop it (Esc) or wait for it before clearing."
@@ -1531,7 +1585,11 @@ void DrawAssistantHeaderRow(AppController& app, UiDrawSession& d) {
             smatchet::ui::ConfirmFooterSpec spec = smatchet::ui::DestructiveFooter("Clear");
             spec.ButtonSize = ImVec2(120, 0);
             if (smatchet::ui::ConfirmFooter(s_clearChatDialog, spec) == smatchet::dialogkeys::ConfirmPick::Primary) {
-                ClearConversationWithUndo(d);
+                if (d.assistantInFlight) { // a reply started behind the question
+                    smatchet::ai::AiComposerNoteClearBusy(d);
+                } else {
+                    ClearConversationWithUndo(d);
+                }
                 ImGui::CloseCurrentPopup();
             }
             smatchet::ui::EndDialog(s_clearChatDialog);
@@ -1643,8 +1701,34 @@ void RegisterAssistantDictationInput() {
     if (!s_autoSendCallbackRegistered) {
         s_autoSendCallbackRegistered = true;
         g_dictationRouter.SetAiAssistantSendCallback(
-            []() { s_pendingAutoSend.store(true, std::memory_order_release); });
+            []() { s_pendingAutoSend.store(smatchet::ai::AiComposerTakesAutoSend(), std::memory_order_release); });
     }
+}
+
+// Dictated text that no text field took: show the panel and put the text in the message box, where the user can see
+// it, rather than lose it. It is never sent on its own. While a dialog or a menu is open the panel stays as it is:
+// focusing it would close them, with anything in them that is not kept as a draft. A notice says where the text went.
+void RegisterUnclaimedDictation(UiDrawSession& d) {
+    static bool s_registered = false;
+    if (s_registered) {
+        return;
+    }
+    s_registered = true;
+    UiDrawSession* const dp = &d; // the app's one session object
+    g_dictationRouter.SetUnclaimedTextCallback([dp](const std::string& text) {
+        SeedInputBufferFromModel(*dp); // a draft of an earlier run comes first
+        smatchet::ai::AiComposerSetText(*dp, smatchet::ai::AiAppendDictated(s_inputCharBuf.data(), text));
+        if (ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) {
+            SmatchetToastManager::Instance().Push(
+                SmatchetLocalization::T("ai.dictation_kept.title", "Dictated text kept"),
+                SmatchetLocalization::T("ai.dictation_kept.body",
+                                        "No field took the dictated text. It is in the Assistant's message box."),
+                ToastType::Info, 6000);
+            return;
+        }
+        dp->assistantPanelOpen = true;
+        dp->requestAssistantFocus = true;
+    });
 }
 
 // Pillar 2 (UI never freezes): dock-integrated window — ImGui's dock manager
@@ -1723,6 +1807,8 @@ int SmatchetAiAssistantEscStopCountForTest() { return s_escStopCount; }
 void SmatchetDrawAiAssistantPanel(AppController& app, UiDrawSession& d, const ViewDefinition* activeView,
                                   bool embedded) {
     HydrateFromConfigOnce(app, d);
+    smatchet::ai::AiComposerBind(s_inputCharBuf.data(), s_inputCharBuf.size());
+    RegisterUnclaimedDictation(d);
     // In embedded mode (dual-ui slice 4) the mobile AI page draws this body straight into the
     // mobile page child, so the open-state gate and the surrounding dock-window chrome are both
     // bypassed. The desktop path below stays unchanged from the pre-slice-4 flow.
@@ -1734,6 +1820,8 @@ void SmatchetDrawAiAssistantPanel(AppController& app, UiDrawSession& d, const Vi
             // call is the belt to the wrapper's suspenders.
             g_dictationRouter.UnregisterInputText(s_inputCharBuf.data());
             s_caretRequestFrame = -1;
+            s_pendingAutoSend.store(false, std::memory_order_release);
+            smatchet::ai::AiComposerPanelClosed(d);
             // Persist a closed state at most once per close event (idempotent if already false).
             PersistOpenStateImmediate(d);
             return;
@@ -1779,6 +1867,7 @@ void SmatchetDrawAiAssistantPanel(AppController& app, UiDrawSession& d, const Vi
             // transcribed text. The buffer stays alive (static storage); the
             // registration is dropped only when the panel actually closes
             // (`!d.assistantPanelOpen`) at the top of this function.
+            AdvanceQueuedMessage(app, d, activeView);
             PersistOpenStateImmediate(d);
             return;
         }
@@ -1809,7 +1898,8 @@ void SmatchetDrawAiAssistantPanel(AppController& app, UiDrawSession& d, const Vi
     // explicit anti-jitter contract.
     const float checkboxRowH = ImGui::GetFrameHeightWithSpacing();
     const float toastRowH = ImGui::GetTextLineHeightWithSpacing();
-    DrawHistoryArea(app, d, avail.y - checkboxRowH - toastRowH);
+    const float composerRowsH = smatchet::ai::AiComposerBeginFrame(d);
+    DrawHistoryArea(app, d, avail.y - checkboxRowH - toastRowH - composerRowsH);
     DrawErrorStrip(d);
     DrawContextBlockCheckboxes(d);
     DrawInputAndButtons(app, d, activeView);

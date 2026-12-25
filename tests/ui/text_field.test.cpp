@@ -14,7 +14,9 @@
 #include "DictationInsertionRouter.h"
 #include "Ui/SmatchetDialogScope.h" // the dialog contract (piece 4.1) the field must work inside
 #include "SmatchetLocalizedImGui.h" // the routed InputText
-#include "Ui/SmatchetInput.h"       // the shared text field under test
+#include "SmatchetUiSession.h"
+#include "Ui/SmatchetAiComposerUi.h" // AiComposerSetText
+#include "Ui/SmatchetInput.h"        // the shared text field under test
 
 #include "../../Source/Core/src/Ui/SmatchetPreferencesUi_detail.h" // DrawCommentTemplateBodyField
 
@@ -478,9 +480,19 @@ static void RegisterTextFieldTakesDictation(ImGuiTestEngine* engine) {
         ctx->Yield(2);
         IM_CHECK_STR_EQ(g_textProbe.composer.c_str(), ("line" + spoken + "?late").c_str());
 
-        ctx->ItemClick("Sink##TextField"); // no field has the caret: the text goes nowhere, now or later
+        ctx->ItemClick("Sink##TextField"); // no field has the caret: no field gets the text, now or later
         ctx->Yield();
-        dictate("lost");
+#if defined(SMATCHET_WITH_AI)
+        const std::string assistantText = g_ui.assistantInputBuf;
+#endif
+        const bool assistantOpen = g_ui.assistantPanelOpen;
+        dictate("unclaimed");
+        g_ui.assistantPanelOpen = assistantOpen; // the app offers such text in the Assistant's message box
+        g_ui.requestAssistantFocus = false;
+#if defined(SMATCHET_WITH_AI)
+        smatchet::ai::AiComposerSetText(g_ui, assistantText);
+#endif
+        ctx->Yield(2);
         ctx->ItemClick("##Composer");
         ctx->Yield(2);
         IM_CHECK_STR_EQ(g_textProbe.composer.c_str(), ("line" + spoken + "?late").c_str());
@@ -495,9 +507,10 @@ static void RegisterReadOnlyFieldTakesNoDictation(ImGuiTestEngine* engine) {
         ImGui::SetNextWindowSize(ImVec2(420, 160), ImGuiCond_Appearing);
         if (ImGui::Begin("SmatchetTest::ReadOnlyField", nullptr,
                          ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings)) {
-            char shown[] = "server value";
+            char shown[] = "server value"; // one buffer each: the router tells fields apart by their buffer
+            char shownLines[] = "server\nvalue";
             SmatchetLocalizedImGui::InputText("##Shown", shown, sizeof(shown), ImGuiInputTextFlags_ReadOnly);
-            SmatchetLocalizedImGui::InputTextMultiline("##ShownLines", shown, sizeof(shown), ImVec2(200, 50),
+            SmatchetLocalizedImGui::InputTextMultiline("##ShownLines", shownLines, sizeof(shownLines), ImVec2(200, 50),
                                                        ImGuiInputTextFlags_ReadOnly);
         }
         ImGui::End();

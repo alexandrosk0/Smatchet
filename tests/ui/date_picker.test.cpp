@@ -316,6 +316,16 @@ bool FocusCompactField(ImGuiTestContext* ctx, const char* ref) {
     return WaitFor(ctx, [id] { return GImGui->ActiveId == id; });
 }
 
+// The fields the dictation router knows while neither compact field has the keyboard. A window that opens gives its
+// first field the keyboard focus, which is enough to register it, so a count taken before a click elsewhere proves
+// nothing.
+std::size_t RoutedFieldsWithKeyboardElsewhere(ImGuiTestContext* ctx) {
+    ctx->SetRef(kCompactWindow);
+    ctx->ItemClick("Elsewhere##date_picker");
+    ctx->Yield(2);
+    return g_dictationRouter.RegisteredCountForTest();
+}
+
 void RegisterCompactTests(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "DatePicker", "Compact_DayClickQuickPickEsc");
     t->GuiFunc = DrawCompactHarness;
@@ -361,7 +371,7 @@ void RegisterCompactTests(ImGuiTestEngine* engine) {
     t->TestFunc = [](ImGuiTestContext* ctx) {
         ResetCompact(kSeedDate, false);
         ctx->Yield(2);
-        const std::size_t routed = g_dictationRouter.RegisteredCountForTest();
+        const std::size_t routed = RoutedFieldsWithKeyboardElsewhere(ctx);
         IM_CHECK(FocusCompactField(ctx, "##DP/##FriendlyDate"));
         ctx->Yield(2);
         IM_CHECK_EQ(g_dictationRouter.RegisteredCountForTest(), routed); // its text is on the stack: never routed
@@ -381,7 +391,7 @@ void RegisterCompactTests(ImGuiTestEngine* engine) {
     t->TestFunc = [](ImGuiTestContext* ctx) {
         ResetCompact(kSeedDateTime, true);
         ctx->Yield(2);
-        const std::size_t routed = g_dictationRouter.RegisteredCountForTest();
+        const std::size_t routed = RoutedFieldsWithKeyboardElsewhere(ctx);
         IM_CHECK(FocusCompactField(ctx, "##DP/##FriendlyTime"));
         ctx->Yield(2);
         IM_CHECK_EQ(g_dictationRouter.RegisteredCountForTest(), routed); // its text is on the stack: never routed

@@ -371,6 +371,7 @@ void RegisterExecutableRowCheck(ImGuiTestEngine* engine) {
 // text. A visit that changes nothing saves nothing, so a list longer than the field holds is not cut short.
 void RegisterIgnoreListSavesDictation(ImGuiTestEngine* engine) {
     static std::string s_dictateBeforeDraw;
+    static bool s_leaveBeforeDraw = false;
     ImGuiTest* t = IM_REGISTER_TEST(engine, "AnnotatePrefs", "IgnoreListSavesDictatedText");
     t->GuiFunc = [](ImGuiTestContext*) {
         // The desktop loop's order: the drained transcription splices, the reload runs, then the panels draw.
@@ -378,6 +379,10 @@ void RegisterIgnoreListSavesDictation(ImGuiTestEngine* engine) {
             g_dictationRouter.InsertIntoFocusedInputText(s_dictateBeforeDraw, ImGui::GetActiveID());
             SmatchetLocalizedImGui::ApplyPendingDictationReload();
             s_dictateBeforeDraw.clear();
+            if (s_leaveBeforeDraw) {
+                s_leaveBeforeDraw = false;
+                ImGui::ClearActiveID(); // as when a control drawn earlier takes the caret in this very frame
+            }
         }
         ImGui::SetNextWindowSize(ImVec2(720.0f, 420.0f), ImGuiCond_Appearing);
         if (ImGui::Begin("SmatchetTest::AnnotateAnalysisHost", nullptr, ImGuiWindowFlags_NoSavedSettings)) {
@@ -405,6 +410,15 @@ void RegisterIgnoreListSavesDictation(ImGuiTestEngine* engine) {
         ctx->ItemClick("Max frames");
         ctx->Yield(2);
         IM_CHECK_EQ_NO_RET(SmatchetUiTestAnnotateIgnoreCount(), 4); // one, two, four, five
+
+        // Also when the caret leaves before the field has drawn the text once.
+        ctx->ItemClick(field);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_End);
+        ctx->Yield(2);
+        s_leaveBeforeDraw = true;
+        s_dictateBeforeDraw = ",six";
+        ctx->Yield(3);
+        IM_CHECK_EQ_NO_RET(SmatchetUiTestAnnotateIgnoreCount(), 5);
         SmatchetUiTestAnnotateIgnoreEnd();
     };
 }

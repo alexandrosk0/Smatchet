@@ -9,6 +9,7 @@
 #include "AppController.h"
 #include "CachedTicketTypes.h"
 #include "DictationInsertionRouter.h" // a dictation splice into the comment box
+#include "Ui/SmatchetToast.h"         // the notice that dictated text was cut
 #include "DraftStore.h"
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "FakeNetworkSwitch.h"
@@ -734,6 +735,45 @@ static void RegisterLongTextDictationGoesInAtTheCaret(ImGuiTestEngine* engine) {
     };
 }
 
+// OfflineFirst/LongText_DictationNeverPushesTextOut: dictated text that does not fit the editor is cut short, at a
+// whole character. The text already there stays, up to its last byte, and the edit can still be undone.
+static void RegisterLongTextDictationKeepsTheEnd(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "LongText_DictationNeverPushesTextOut");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        const std::size_t limit = 64 * 1024 - 1; // what the editor's buffer holds
+        std::string seed;
+        while (seed.size() + 80 < limit) {
+            seed += std::string(79, 'x') + "\n";
+        }
+        seed += std::string(limit - 4 - 3 - seed.size(), 'y') + "END"; // room for four more bytes
+        OpenLongTextForTest(*app, seed.c_str());
+        ctx->Yield(4);
+
+        g_dictationRouter.InsertIntoFocusedInputText("abc\xC3\xA9 more",
+                                                     ImGui::GetActiveID()); // e-acute: bytes 4 and 5
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(SmatchetTest_GetLongTextEditorSnapshot().Buffer == "abc" + seed);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Z);
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(SmatchetTest_GetLongTextEditorSnapshot().Buffer == seed);
+
+        // Over a selection, the room of the selected text counts too.
+        ctx->KeyPress(ImGuiMod_Shift | ImGuiKey_DownArrow); // the first line: 80 bytes
+        ctx->Yield(2);
+        const std::string spoken(100, 'z');
+        g_dictationRouter.InsertIntoFocusedInputText(spoken, ImGui::GetActiveID());
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(SmatchetTest_GetLongTextEditorSnapshot().Buffer == std::string(84, 'z') + seed.substr(80));
+        const char* const title = SmatchetLocalization::T("longtext.dictation_cut.title", "Dictated text cut short");
+        const char* const body =
+            SmatchetLocalization::T("longtext.dictation_cut.body", "The text has reached the editor's size limit.");
+        IM_CHECK_NO_RET(SmatchetToastManager::Instance().HasLive(title, body));
+        SmatchetToastManager::Instance().DismissAllLive();
+        CloseLongTextForTest(ctx);
+    };
+}
+
 // OfflineFirst/LongText_DictationIgnoresTheLastFieldsSelection: one text editor serves every field. The selection the
 // last field left behind is not what dictated text replaces in the next one, which may be shorter.
 static void RegisterLongTextDictationIgnoresLastSelection(ImGuiTestEngine* engine) {
@@ -1365,6 +1405,7 @@ extern "C" void SmatchetRegisterFieldViewerModalTests(ImGuiTestEngine* engine) {
     RegisterCommentsDraftSurvivesReplace(engine);
 #if defined(SMATCHET_WITH_WHISPER)
     RegisterLongTextDictationGoesInAtTheCaret(engine);
+    RegisterLongTextDictationKeepsTheEnd(engine);
     RegisterLongTextDictationIgnoresLastSelection(engine);
     RegisterLongTextDictationWaits(engine);
     RegisterCommentsDictatedTextIsKept(engine);

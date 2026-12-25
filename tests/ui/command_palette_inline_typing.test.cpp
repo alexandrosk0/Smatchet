@@ -63,6 +63,7 @@ namespace {
 const char* kCmdAlpha = "buckete.palette.zqxinline_alpha";
 const char* kCmdBeta = "buckete.palette.other_beta";
 const char* kUniqueQuery = "zqxinline"; // substring of kCmdAlpha only
+int g_alphaRuns = 0;                    // times kCmdAlpha ran
 
 // Register the two synthetic commands into the live registry once. Idempotent:
 // HasExact guards the throw-on-duplicate Register so re-entry (sibling test, or a
@@ -76,6 +77,7 @@ void EnsureSyntheticCommands(AppController& app) {
         c.Category = "buckete";
         c.Summary = "Synthetic palette filter probe (alpha)";
         c.Handler = [](const nlohmann::json&, const smatchet::cmd::CommandContext&) {
+            ++g_alphaRuns;
             return smatchet::cmd::CommandResult::Success(nlohmann::json::object());
         };
         reg.Register(std::move(c));
@@ -214,10 +216,34 @@ void RegisterDictationNarrowsFilter(ImGuiTestEngine* engine) {
         IM_CHECK_STR_EQ_NO_RET(g_state.palette.FilteredName(0), kCmdAlpha);
         IM_CHECK_STR_EQ_NO_RET(hiddenAiInput, "");
 
+        // Without the caret (an Enter that is refused takes it out) the open palette still takes dictated text.
+        g_dictationRouter.UnregisterInputText(hiddenAiInput);
+        const std::size_t routed = g_dictationRouter.RegisteredCountForTest();
+        ImGui::ClearActiveID();
+        ctx->Yield(2);
+        IM_CHECK_EQ_NO_RET(g_dictationRouter.RegisteredCountForTest(), routed);
+        s_dictateAfterDraw = " more";
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(g_state.palette.FilterText(), "zqxinli morene"); // where the caret was
+        ctx->ItemClick("##cmdq");
+
+        // Enter in the very frame that first shows dictated text: the caret leaves the field in that draw, and Enter
+        // still runs the best match for the new text, not for the old one.
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+        ctx->KeyChars("palette.other_beta");
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(g_state.palette.FilteredName(0), kCmdBeta);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+        const int runsBefore = g_alphaRuns;
+        s_dictateAfterDraw = kUniqueQuery;
+        ctx->Yield(); // put in the buffer after this draw; the next one shows it and gets the Enter
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(3);
+        IM_CHECK_EQ_NO_RET(g_alphaRuns, runsBefore + 1);
+
         g_state.palette.Close();
         g_state.opened = false;
         g_state.app = nullptr;
-        g_dictationRouter.UnregisterInputText(hiddenAiInput);
         ctx->Yield();
     };
 }

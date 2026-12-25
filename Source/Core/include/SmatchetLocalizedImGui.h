@@ -105,7 +105,7 @@ inline bool Combo(const char* label, int* current_item, const char* (*getter)(vo
 }
 
 // Dictation hook (Phase D): every routed InputText / InputTextMultiline /
-// InputTextWithHint call registers its buffer with the dictation router for
+// InputTextMultilineWithHint / InputTextWithHint call registers its buffer with the dictation router for
 // the lifetime of the widget's focus. Registration is idempotent (re-asserting
 // each frame is cheap) and the router's stub TU exports the same symbol as a
 // no-op shell, so call sites need no SMATCHET_WITH_WHISPER ifdefs. The hook
@@ -122,6 +122,9 @@ inline bool Combo(const char* label, int* current_item, const char* (*getter)(vo
 // The router keeps `buf` until the field loses the focus or longer, so `buf` must outlive the frame. A field that
 // takes no text (`takesText` false, a read-only one) is never registered.
 bool HookDictationOnLastItem(char* buf, std::size_t buf_size, bool takesText = true);
+
+// The reporting half of the hook alone, for a field that stays registered while it does not have the caret.
+bool TakeDictatedEditOfLastItem();
 
 // What a routed field returns: ImGui's own result, or true for dictated text. A field that returns true on Enter
 // only keeps ImGui's result.
@@ -158,6 +161,10 @@ inline bool InputTextMultiline(const char* label, char* buf, size_t buf_size, co
                                                     flags, callback, user_data);
     return RoutedInputResult(result, flags, buf, buf_size);
 }
+
+/// InputTextMultiline with a dim `hint` while the field is empty. `hint` is shown as given (already localized).
+bool InputTextMultilineWithHint(const char* label, const char* hint, char* buf, size_t buf_size, const ImVec2& size,
+                                ImGuiInputTextFlags flags, ImGuiInputTextCallback callback, void* user_data);
 
 inline bool InputTextWithHint(const char* label, const char* hint, char* buf, size_t buf_size,
                               ImGuiInputTextFlags flags = 0, ImGuiInputTextCallback callback = nullptr,

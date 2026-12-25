@@ -3,7 +3,7 @@
 #include "imgui_internal.h" // ImGuiInputTextState: the caret, and the reload
 
 // Out-of-line definition of the dictation focus-hook, moved off the hot,
-// ~45-includer SmatchetLocalizedImGui.h header (debt 2026-05-18). The three routed
+// ~45-includer SmatchetLocalizedImGui.h header (debt 2026-05-18). The four routed
 // InputText wrappers in that header call this once per draw; keeping the body here
 // means the ImGui item-state queries (IsItemActive / IsItemFocused / GetItemID) and
 // the router splice compile in one TU instead of every TU that includes the header.
@@ -26,6 +26,10 @@ bool TakeReloadOfLastItem(ImGuiID itemId) {
     s_reloadedItem = 0;
     if (::ImGui::IsItemActive()) {
         ::ImGui::MarkItemEdited(itemId);
+    } else if (GImGui->DeactivatedItemData.ID == itemId) {
+        // The caret left before this draw: IsItemDeactivatedAfterEdit() has to say so. Only now, after the draw: a
+        // field marked before it gets ImGui's older copy of the text written back over the dictated one.
+        GImGui->DeactivatedItemData.HasBeenEditedBefore = true;
     }
     return true;
 }
@@ -55,6 +59,17 @@ bool HookDictationOnLastItem(char* buf, std::size_t buf_size, bool takesText) {
         g_dictationRouter.UnregisterInputText(buf);
     }
     return TakeReloadOfLastItem(::ImGui::GetItemID());
+}
+
+bool TakeDictatedEditOfLastItem() { return TakeReloadOfLastItem(::ImGui::GetItemID()); }
+
+bool InputTextMultilineWithHint(const char* label, const char* hint, char* buf, size_t buf_size, const ImVec2& size,
+                                ImGuiInputTextFlags flags, ImGuiInputTextCallback callback, void* user_data) {
+    // ImGui's public InputTextMultiline takes no hint; the function under it does.
+    const bool result =
+        ::ImGui::InputTextEx(SmatchetLocalization::LabelFromSource(label), hint, buf, static_cast<int>(buf_size), size,
+                             flags | ImGuiInputTextFlags_Multiline, callback, user_data);
+    return RoutedInputResult(result, flags, buf, buf_size);
 }
 
 bool TakeDictatedText(ImGuiID itemId, std::string& value) {
