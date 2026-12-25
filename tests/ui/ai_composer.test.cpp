@@ -435,6 +435,25 @@ void RegisterSlashCommands(ImGuiTestEngine* engine) {
         IM_CHECK(YieldUntil(ctx, [] { return !WindowIsLive("##ConfirmClearChat"); }));
         ctx->SetRef("Smatchet Assistant");
     };
+
+    ImGuiTest* escMany = IM_REGISTER_TEST(engine, "AiComposer", "SlashList_EnterAfterEscReopensAListOfSeveral");
+    escMany->TestFunc = [](ImGuiTestContext* ctx) {
+        ComposerCase c(ctx);
+        IM_CHECK(c.Ready());
+        SeedHistory(/*turnCount=*/2, /*pinFirst=*/false);
+        IM_CHECK(TypeIntoMessageBox(ctx, "/"));
+        ctx->Yield(2);
+        IM_CHECK_EQ(AiComposerStateForTest().SlashRows, 2); // /clear and /model
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(2);
+        IM_CHECK_EQ(AiComposerStateForTest().SlashRows, 0);
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(2);
+        IM_CHECK_EQ(AiComposerStateForTest().SlashRows, 2); // shown again, nothing picked unseen
+        IM_CHECK_STR_EQ(g_ui.assistantInputBuf.c_str(), "/");
+        IM_CHECK(!WindowIsLive("##ConfirmClearChat"));
+        IM_CHECK_EQ(c.Turns(), 0);
+    };
 }
 
 #if defined(SMATCHET_WITH_WHISPER)

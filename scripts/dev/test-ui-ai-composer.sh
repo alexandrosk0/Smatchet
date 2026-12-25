@@ -18,6 +18,9 @@ EXE="${SMATCHET_EXE:-build/ninja-ui-test-msvc/Smatchet.exe}"
 PY="${PYTHON:-python}"
 TEST_PORT="${SMATCHET_TEST_PORT:-58797}"
 FILTER="${UI_TEST_FILTER:-AiComposer}"
+# Wall-clock budget of the --spawn run. Without --timeout the CLI derives about 40 s from the frame count, and this suite
+# waits out several real countdowns, so it takes longer than that on a busy machine.
+SPAWN_TIMEOUT_MS="${UI_TEST_SPAWN_TIMEOUT_MS:-240000}"
 
 if [ ! -f "$EXE" ]; then
     echo "FAIL: $EXE not found. Build with: cmake --build --preset ninja-ui-test-msvc --target SmatchetStandalone" >&2
@@ -32,7 +35,7 @@ ui_test_require_fresh_exe "$EXE" || exit 2
 ui_test_isolate_home --seed
 
 echo "[test-ui-ai-composer] launching ephemeral Smatchet (port $TEST_PORT)..."
-RAW_OUTPUT="$("$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes \
+RAW_OUTPUT="$("$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes --timeout="$SPAWN_TIMEOUT_MS" \
     --mcp-port="$TEST_PORT" 2>&1 || true)"
 
 echo "$RAW_OUTPUT" | tail -40

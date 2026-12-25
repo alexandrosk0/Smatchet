@@ -349,10 +349,14 @@ bool AiComposerRunSlashCommand(UiDrawSession& d, bool enterPressed) {
     if (clicked < 0 && !s_box.SlashTab && !enterPressed) {
         return false;
     }
-    s_box.SlashDismissed = false; // Esc closed the list, but Enter still runs the command
-    RebuildSlashList(d);          // the key can land on the frame that typed the last letter
+    const bool listWasClosed = s_box.SlashDismissed; // by Esc; Enter still runs the command
+    s_box.SlashDismissed = false;
+    RebuildSlashList(d); // the key can land on the frame that typed the last letter
     if (!s_box.Slash.IsCommand) {
         return false;
+    }
+    if (listWasClosed && s_box.Slash.Rows.size() > 1) {
+        return true; // several rows match and the user cannot see which one is next: show the list again first
     }
     const int index = clicked >= 0 ? clicked : s_box.SlashSelected;
     if (index >= static_cast<int>(s_box.Slash.Rows.size())) {
