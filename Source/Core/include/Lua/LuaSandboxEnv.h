@@ -11,8 +11,8 @@
 //  1. HardenLuaGlobals removes from the REAL global table the primitives no script needs and a hostile
 //     one wants: `dofile` / `loadfile` / `loadstring` (read and run any file), `string.dump` (produce
 //     bytecode) and binary-chunk loading through `load`. Lua 5.3 does not verify bytecode, so a script
-//     that can load a crafted binary chunk can corrupt memory and run native code. `load` stays, for
-//     source text only.
+//     that can load a crafted binary chunk can corrupt memory and run native code. A state that has
+//     `load` keeps it for source text only; InitLuaCore has already removed it from the app's states.
 //
 //  2. CreateSandboxEnvironment builds the environment a script runs in. It falls back to the real
 //     globals for reads, so every global that must not be reachable is shadowed with `false`, and `_G`

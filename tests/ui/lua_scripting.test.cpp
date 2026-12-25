@@ -6,6 +6,8 @@
 #include "AppController.h"
 #include "ILuaBindingHost.h"
 #include "Lua/LuaRunTarget.h"
+#include "LuaConsole.h"
+#include "LuaConsolePlugin.h"
 #include "Logger.h"
 #include "SmatchetFieldIconRender.h"
 #include "TrackerFieldSchema.h"
@@ -33,6 +35,7 @@
 #include <memory>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <vector>
 
 // Defined in Source/Core/src/Commands/Scenarios/UiTestScenario.cpp; the live AppController.
@@ -350,6 +353,59 @@ std::shared_ptr<std::atomic<int>> CountLogLines(AppController& app, const std::s
     return count;
 }
 
+struct ConsoleVars {
+    LuaConsole Console;
+    int DrawnFrames = 0;
+};
+
+/// A script on a worker reports while the panel is drawn. A missing lock shows up in an ASan build, though not in every
+/// run, and no CI lane runs the UI tests in one: run it there by hand after a change to LuaConsole (#2902).
+void RegisterConsoleTakesWorkerLines(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "LuaScripting", "WorkerLinesArriveWhileThePanelIsDrawn");
+    t->SetVarsDataType<ConsoleVars>();
+    t->GuiFunc = [](ImGuiTestContext* ctx) {
+        ConsoleVars& vars = ctx->GetVars<ConsoleVars>();
+        ImGui::SetNextWindowSize(ImVec2(500.0f, 400.0f));
+        if (ImGui::Begin("Lua console test", nullptr, ImGuiWindowFlags_NoSavedSettings)) {
+            vars.Console.DrawPanelContents();
+            ++vars.DrawnFrames;
+        }
+        ImGui::End();
+    };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        ConsoleVars& vars = ctx->GetVars<ConsoleVars>();
+        LuaConsole& console = vars.Console;
+        const int drawnBefore = vars.DrawnFrames;
+        std::atomic<bool> stop{false};
+        std::future<void> worker = std::async(std::launch::async, [&console, &stop] {
+            for (int i = 0; !stop.load(); ++i) {
+                console.AddError("error " + std::to_string(i)); // over the cap, so old lines are dropped as well
+                console.AddLog("line " + std::to_string(i));
+                std::this_thread::sleep_for(std::chrono::microseconds(50)); // let the panel have the lock
+            }
+            console.AddError("last error");
+        });
+        ctx->Yield(60);
+        stop.store(true);
+        worker.get();
+        IM_CHECK_GT(vars.DrawnFrames, drawnBefore + 30);
+        IM_CHECK_NO_RET(console.AllText().find("last error") != std::string::npos);
+    };
+}
+
+void RegisterConsoleOutlivesItsWindow(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "LuaScripting", "ScriptLinesAfterTheWindowIsGone");
+    t->TestFunc = [](ImGuiTestContext*) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        IM_CHECK(app != nullptr);
+        {
+            LuaConsolePlugin plugin;
+            plugin.OnEarlyInit(*app); // adds its sinks, which nothing takes out again
+        }
+        IM_CHECK(RunLua(*app, "log_info('ui_test line after the window is gone')"));
+    };
+}
+
 void RegisterCellCallbackInvalidatesCache(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "LuaScripting", "CellButtonMayInvalidateItsOwnCell");
     t->SetVarsDataType<CellVars>();
@@ -661,6 +717,12 @@ void RegisterReloadDropsRemoved(ImGuiTestEngine* engine) {
         IM_CHECK_NO_RET(!HasAction(*app, "ui_test gone") && !HasTool(*app, "ui_test_gone"));
         IM_CHECK_NO_RET(YieldUntil(ctx, [] { return ActiveWindowNamed("ui_test gone window") == nullptr; }));
 
+        // A scenario that looks for a cell provider runs the script again. Its registrations stay the script's.
+        std::string err;
+        IM_CHECK_NO_RET(!app->ScenarioRegisterLuaCachedProvider("summary", "render_ui_test_missing", {kSetup}, err));
+        IM_CHECK_NO_RET(err.find("does not define a global function") != std::string::npos); // so it did run
+        IM_CHECK_NO_RET(HasAction(*app, "ui_test keep"));
+
         setup.Write("return 1");
         IM_CHECK(ApproveAndSetUp(*app, kSetup).has_value());
         IM_CHECK_NO_RET(!HasAction(*app, "ui_test keep"));
@@ -792,6 +854,8 @@ extern "C" void SmatchetRegisterLuaScriptingTests(ImGuiTestEngine* engine) {
     RegisterCleanRunLeavesBytes(engine);
     RegisterMissingFileCanBeSaved(engine);
     RegisterVanishedFileKeepsEdits(engine);
+    RegisterConsoleTakesWorkerLines(engine);
+    RegisterConsoleOutlivesItsWindow(engine);
     RegisterCellCallbackInvalidatesCache(engine);
     RegisterSnippetToolsStayOut(engine);
     RegisterReplayedToolsStayOut(engine);

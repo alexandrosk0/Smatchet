@@ -464,12 +464,13 @@ This section is for contributors changing the C++ side of the Lua surface. The b
 
 | File | Holds |
 | :--- | :--- |
-| `AppController_LuaBindings.cpp` | State setup, the sandbox and timeout hook, `mcp.register_tool` parsing |
+| `AppController_LuaBindings.cpp` | State setup, the job and timeout hooks, `mcp.register_tool` parsing |
 | `AppController_LuaBindingsCore.cpp` | The ImGui-free glues on `ILuaBindingHost` (testable with a fake host) |
 | `AppController_LuaBindings_{Ui,Ai,Tickets,Draw}.cpp` | The `ui` / `ai` / ticket glues and the `draw` recorder + replay |
 | `AppController_LuaStubs.cpp` | No-op stubs that link when Lua is compiled out |
 | `LuaAutomationHost.cpp` | Automation log and error sinks |
 | `Source/Core/include/Lua/LuaHookGuard.h` | The RAII instruction-count hook (`kLuaHookInstructionBudget`), and the `xpcall` scripts get |
+| `Source/Core/include/Lua/LuaSandboxEnv.h` | The sandbox a script runs in, and what is taken out of the real globals |
 | `Source/Core/include/Lua/LuaSourceLoad.h` | Compiles the bytes of a script file that was already read and consent-checked |
 | `Source/Core/include/Lua/LuaSandboxedFunctionLoad.h` | Runs consent-checked script bytes in a sandbox and returns one function they define (scenario cell providers) |
 

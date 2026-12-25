@@ -24,8 +24,7 @@ namespace {
 // the library", which manifests in Lua as the global table entry being absent
 // (i.e. nil), NOT as a thrown error.
 bool ExprIsNil(sol::state& L, const std::string& expr) {
-    sol::protected_function_result r = L.safe_script(std::string("return ") + expr,
-                                                     sol::script_pass_on_error);
+    sol::protected_function_result r = L.safe_script(std::string("return ") + expr, sol::script_pass_on_error);
     if (!r.valid()) {
         return false;
     }
@@ -86,9 +85,7 @@ TEST_CASE("Lua sandbox · dynamic code-load globals are absent") {
 // implicit conversion ambiguates against std::string's multiple ctors under GCC
 // 16, so we go through .get<std::string>() explicitly.
 namespace {
-std::string ResultAsString(sol::protected_function_result& r) {
-    return r.get<std::string>();
-}
+std::string ResultAsString(sol::protected_function_result& r) { return r.get<std::string>(); }
 } // namespace
 
 // * doctest::test_suite("[high-risk]") — sandbox closure invariant. If production's
@@ -157,8 +154,7 @@ TEST_CASE("Lua sandbox · script syntax error returns recoverable result, not pa
     // The panic handler installed in LuaHostFixture throws std::runtime_error.
     // A malformed script should NEVER reach panic — sol's safe_script wraps the
     // parse + run in pcall and returns an invalid protected_function_result.
-    sol::protected_function_result r = L.safe_script("invalid lua syntax {{{",
-                                                     sol::script_pass_on_error);
+    sol::protected_function_result r = L.safe_script("invalid lua syntax {{{", sol::script_pass_on_error);
     CHECK_FALSE(r.valid());
 }
 
@@ -167,8 +163,7 @@ TEST_CASE("Lua sandbox · runtime error in script returns recoverable result") {
     sol::state& L = fx.state();
 
     // Indexing nil is a runtime error. Must be catchable by the host.
-    sol::protected_function_result r = L.safe_script("local x = nil; return x.y",
-                                                     sol::script_pass_on_error);
+    sol::protected_function_result r = L.safe_script("local x = nil; return x.y", sol::script_pass_on_error);
     CHECK_FALSE(r.valid());
 }
 
@@ -272,7 +267,7 @@ TEST_CASE("Lua sandbox env · no bytecode in or out" * doctest::test_suite("[hig
         L.load_buffer(signature.data(), signature.size(), "binary", smatchet::lua::kLuaSourceTextOnly);
     CHECK_FALSE(binary.valid());
 
-    // In, script side: the real `load` (what unsandboxed, user-approved hook scripts see) takes source
+    // In, script side: the real `load` (what a state without InitLuaCore has) takes source
     // text only, whatever mode the caller asks for.
     sol::protected_function_result viaLoad =
         L.safe_script("local f, err = load('\\27LuaS', 'chunk', 'b'); return f == nil and tostring(err) or 'loaded'",

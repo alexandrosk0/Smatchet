@@ -34,6 +34,7 @@
 #include <ghc/filesystem.hpp>
 #include <limits>
 #include <mutex>
+#include <set>
 #include <string>
 #include <tuple>
 #include <unordered_map>
@@ -724,18 +725,23 @@ sol::protected_function AppController::Impl::LoadScenarioProviderFromScripts(
             outLoadError = path + ": " + reason;
             continue;
         }
+        // The top level of a setup script runs again here. What it registers stays that script's, so that a later
+        // reload still finds and drops what is gone from the file.
+        std::set<LuaRegistration> registered;
+        sol::protected_function fn;
         try {
+            const SetupRegistrationScope registering(*this, registered);
             sol::environment sandbox = CreateSandboxEnvironment(lua);
-            sol::protected_function fn =
-                smatchet::lua::LoadSandboxedFunction(lua, sandbox, bytes, path, luaFnName, reason);
-            if (fn.valid()) {
-                LOG_INFO("ScenarioRegisterLuaCachedProvider: auto-loaded %s", path.c_str());
-                return fn;
-            }
-            outLoadError = path + ": " + reason;
+            fn = smatchet::lua::LoadSandboxedFunction(lua, sandbox, bytes, path, luaFnName, reason);
         } catch (const std::exception& ex) {
-            outLoadError = path + ": " + ex.what();
+            reason = ex.what();
         }
+        setupRegistrations_[fname].insert(registered.begin(), registered.end());
+        if (fn.valid()) {
+            LOG_INFO("ScenarioRegisterLuaCachedProvider: auto-loaded %s", path.c_str());
+            return fn;
+        }
+        outLoadError = path + ": " + reason;
     }
     return sol::protected_function();
 }
