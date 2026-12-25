@@ -399,3 +399,13 @@ TEST_CASE("ClassifyRichValue: a non-string \"type\" is not ADF and does not thro
     }
     CHECK(ClassifyRichValue(R"({"type":"doc","content":[]})") == LongTextRichKind::Adf);
 }
+
+TEST_CASE("ClassifyRichValue: HTML with text above its first tag is still HTML (#3314)") {
+    CHECK(ClassifyRichValue("Intro line\n<p>x</p><iframe src=\"y\"></iframe>") == LongTextRichKind::Html);
+    CHECK(ClassifyRichValue("a <!-- c --> b") == LongTextRichKind::Html);
+    CHECK(ClassifyRichValue("a < b, 1 <2, x<") == LongTextRichKind::None);
+    CHECK(ClassifyRichValue("{\"text\":\"<b>x</b>\"}") == LongTextRichKind::None);
+
+    // A draft without a format can be Markdown that mentions a tag.
+    CHECK_FALSE(TicketFieldEditorLongTextPure::LongTextDraftIsRawHtml("", "use an <iframe> here", "new seed", false));
+}

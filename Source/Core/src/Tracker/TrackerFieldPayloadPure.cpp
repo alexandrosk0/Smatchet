@@ -1055,6 +1055,22 @@ bool TryDescribeQueuedFieldValueReadable(const std::string& fieldId, const Track
     return true;
 }
 
+const std::string* FindHtmlValue(const std::string& fieldId, const nlohmann::json& payload) {
+    if (!payload.is_object()) {
+        return nullptr;
+    }
+    const auto it = payload.find(fieldId + "_html");
+    return it != payload.end() ? it->get_ptr<const std::string*>() : nullptr;
+}
+
+bool SetHtmlValue(const std::string& fieldId, const std::string& html, nlohmann::json& payload) {
+    if (FindHtmlValue(fieldId, payload) == nullptr) {
+        return false;
+    }
+    payload[fieldId + "_html"] = html;
+    return true;
+}
+
 const char* OtherEstimateFieldId(const std::string& fieldId) {
     if (fieldId == "timeoriginalestimate") {
         return "timeestimate";

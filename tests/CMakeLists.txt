@@ -548,6 +548,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         "${CMAKE_SOURCE_DIR}/Source/Core/src/MarkdownToAdf.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/MarkdownToHtml.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/AdfToMarkdown.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/TicketFieldEditorLongTextPure.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/IssueCreatePipeline.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/IssueCreatePipelineHelpers.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldPayload.cpp"

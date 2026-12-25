@@ -45,6 +45,10 @@ struct FieldEditCommitRequest {
     std::string IssueId;
     TrackerField Field;
     std::vector<std::string> Values;
+    /// The value was edited as HTML in the long-text editor and is sent as it is, not read as Markdown. Only the
+    /// editor knows: HTML and Markdown that mentions a tag can read the same. Both a live and a queued edit use the
+    /// payload built from this request.
+    bool ValueIsHtml = false;
     /// Conflict bases persisted with a queued edit (ADR-0016): rich for ADF/HTML fields, scalar display otherwise.
     std::string OriginalRichValue;
     std::string OriginalValue;

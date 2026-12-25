@@ -1121,6 +1121,12 @@ static const PendingFieldEdit* LongTextSaveInPipeline() {
     return nullptr;
 }
 
+// True while an edit made in the test's opener pane still waits in the grid pipeline.
+static bool LongTextSaveQueued() {
+    return std::any_of(g_ui.queuedFieldEdits.begin(), g_ui.queuedFieldEdits.end(),
+                       [](const PendingFieldEdit& edit) { return edit.Target.PaneId == kLongTextOpenerPane; });
+}
+
 // Leaves no trace of the case's failed Save for later cases: nothing queued or kept for the fake site, no
 // banner, no cell feedback. Returns how many offline rows the Save left for the fake site (expected none).
 static std::size_t ClearLongTextSaveTraces(AppController& app) {
@@ -1169,17 +1175,42 @@ static void RegisterLongTextSaveBindsToTheOpeningPane(ImGuiTestEngine* engine) {
         if (reached != nullptr) {
             IM_CHECK_STR_EQ_NO_RET(reached->Target.PaneId.c_str(), kLongTextOpenerPane);
             IM_CHECK_STR_EQ_NO_RET(reached->Target.BackendKey.c_str(), kLongTextSiteA);
+            IM_CHECK_NO_RET(!reached->Preformatted); // Markdown
         }
 
         // The send fails for want of a backend; wait for it to settle, then leave nothing behind.
-        IM_CHECK_NO_RET(YieldUntil(ctx, 600, []() {
-            return !g_ui.hasInFlightEdit &&
-                   std::none_of(g_ui.queuedFieldEdits.begin(), g_ui.queuedFieldEdits.end(),
-                                [](const PendingFieldEdit& edit) { return edit.Target.PaneId == kLongTextOpenerPane; });
-        }));
+        IM_CHECK_NO_RET(YieldUntil(ctx, 600, []() { return !g_ui.hasInFlightEdit && !LongTextSaveQueued(); }));
         IM_CHECK_NO_RET(ClearLongTextSaveTraces(*app) == 0);
         smatchet::drafts::DraftEntry stored;
         IM_CHECK_NO_RET(!smatchet::drafts::Get("longtext", LongTextScopeForTest(kLongTextSiteA), stored));
+    };
+}
+
+// OfflineFirst/LongText_RawModeSaveSaysItIsHtml (#3314): a text with no Markdown form is edited as HTML, and the edit
+// that reaches the grid pipeline says so. Nothing later guesses it from the text.
+static void RegisterLongTextRawModeSaveSaysItIsHtml(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "LongText_RawModeSaveSaysItIsHtml");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        IM_CHECK_NO_RET(YieldUntil(ctx, 600, []() { return !g_ui.hasInFlightEdit; }));
+        g_ui.inFlightEdit = PendingFieldEdit(); // only this case's Save may match below
+
+        OpenLongTextForTest(*app, "seed", kLongTextSiteA, kLongTextOpenerPane, BothLongTextSites(),
+                            "<p>seed</p><iframe src=\"x\"></iframe>");
+        IM_CHECK_NO_RET(YieldUntil(ctx, 30, []() { return SmatchetTest_GetLongTextEditorSnapshot().Active; }));
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(SmatchetTest_GetLongTextEditorSnapshot().RawMode);
+        IM_CHECK_NO_RET(TypeIntoLongText(ctx, "abc"));
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+        IM_CHECK_NO_RET(YieldUntil(ctx, 30, []() { return LongTextSaveInPipeline() != nullptr; }));
+        const PendingFieldEdit* reached = LongTextSaveInPipeline();
+        if (reached != nullptr) {
+            IM_CHECK_NO_RET(reached->Preformatted);
+        }
+
+        // The send fails for want of a backend; wait for it to settle, then leave nothing behind.
+        IM_CHECK_NO_RET(YieldUntil(ctx, 600, []() { return !g_ui.hasInFlightEdit && !LongTextSaveQueued(); }));
+        IM_CHECK_NO_RET(ClearLongTextSaveTraces(*app) == 0);
     };
 }
 
@@ -1259,6 +1290,7 @@ extern "C" void SmatchetRegisterFieldViewerModalTests(ImGuiTestEngine* engine) {
     RegisterLongTextDraftStaysOnItsTrackerSite(engine);
     RegisterLongTextLegacyDraftOnlyWhenOneSiteIsOpen(engine);
     RegisterLongTextSaveBindsToTheOpeningPane(engine);
+    RegisterLongTextRawModeSaveSaysItIsHtml(engine);
     RegisterDraftStorePersistsAndReloads(engine);
 }
 

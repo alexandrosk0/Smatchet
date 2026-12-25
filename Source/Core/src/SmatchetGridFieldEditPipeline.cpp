@@ -695,6 +695,7 @@ FieldEditCommitRequest BuildGridCommitRequest(AppController& app, const PendingF
     req.IssueId = edit.IssueId;
     req.Field = edit.Field;
     req.Values = edit.Values;
+    req.ValueIsHtml = edit.Preformatted;
     req.OriginalRichValue = edit.OriginalRichValue;
     req.OriginalValue = edit.OriginalValue;
     req.HasOriginalValue = edit.HasOriginalValue;

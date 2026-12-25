@@ -22,6 +22,7 @@
 #include "OfflineQueueReplayPolicy.h"
 #include "ScopeExit.h"
 #include "TextMerge.h"
+#include "TicketFieldEditorLongTextPure.h"
 #include "Tracker/TrackerFieldDisplayTextPure.h"
 #include "TrackerFieldPayloadPure.h" // sprint_add + timetracking queued payloads
 
@@ -221,7 +222,8 @@ std::string RichToMarkdown(const std::string& rich) {
             // untrusted queued payloads (mirrors the pre-refactor merge-path catch).
         }
     }
-    if (i < rich.size() && rich[i] == '<') {
+    if (TicketFieldEditorLongTextPure::ClassifyRichValue(rich) ==
+        TicketFieldEditorLongTextPure::LongTextRichKind::Html) {
         bool fell = false;
         return MarkdownConvert::HtmlSubsetToMarkdown(rich, &fell);
     }
@@ -810,7 +812,8 @@ bool OfflineQueueService::RebuildScalarResolutionPayload(const PendingFieldEditR
         if (queued == payload.end() || !tracker_field_text::IsPlainTextValue(*queued)) {
             return keepSuspended("the field's options are not loaded");
         }
-        *queued = resolvedValue;
+        // `<fieldId>_html` holds HTML; the dialog shows it, and reads what is typed, as Markdown.
+        *queued = payloadKey == row.FieldId ? resolvedValue : MarkdownConvert::MarkdownToHtml(resolvedValue);
         return true;
     }
     const Result<std::vector<std::string>> values =
@@ -1258,6 +1261,16 @@ OfflineQueueService::ResolveFieldEditScalarConflict(const PendingFieldEditRecord
     std::string mine;
     const bool mineKnown =
         TrackerFieldPayloadPure::TryDescribeQueuedFieldValueReadable(fid, catalogField.get(), fieldsPayload, mine);
+    if (const std::string* const queuedHtml = TrackerFieldPayloadPure::FindHtmlValue(fid, fieldsPayload)) {
+        // Shown as the Markdown an edit is written in, which is what a value typed in the dialog is read as. HTML with
+        // no such form is shown as it is; "Use Mine" sends the queued HTML either way.
+        bool fellBack = false;
+        std::string markdown = MarkdownConvert::HtmlSubsetToMarkdown(*queuedHtml, &fellBack);
+        if (!fellBack) {
+            markdown.erase(markdown.find_last_not_of('\n') + 1);
+            mine = std::move(markdown);
+        }
+    }
     LOG_WARN("TickOfflineFieldEdits: scalar conflict issue=%s field=%s — suspending replay pending user resolution",
              row.IssueKey.c_str(), fid.c_str());
     nlohmann::json ctx;

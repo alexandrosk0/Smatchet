@@ -189,6 +189,9 @@ bool FieldEditPipelineService::TryBuildFieldEditPayloadForNetwork(
         auto payloadResult = backend->Mutations()->BuildFieldPayload(field, req.Values);
         if (payloadResult) {
             valuePayload = std::move(payloadResult.value());
+            if (req.ValueIsHtml && !req.Values.empty()) {
+                TrackerFieldPayloadPure::SetHtmlValue(field.Id, req.Values.front(), valuePayload);
+            }
             built = true;
         } else {
             outError = payloadResult.error().Detail;

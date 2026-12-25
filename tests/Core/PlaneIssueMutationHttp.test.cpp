@@ -9,7 +9,9 @@
 #include "HttpRequestCapture.h"
 #include "IssueDraft.h"
 #include "JiraCatalogHttpFixture.h"
+#include "MarkdownConvert.h"
 #include "PlaneClient.h"
+#include "TrackerFieldPayloadPure.h"
 #include "TestEnvGuard.h"
 
 #include <doctest/doctest.h>
@@ -220,4 +222,38 @@ TEST_CASE("Plane comments — post converts markdown to comment_html; fetch maps
         REQUIRE_FALSE(comments.has_value());
         CHECK(comments.error().Kind == TrackerErrorKind::NotFound);
     }
+}
+
+TEST_CASE("Plane description edit: only the caller says whether the text is HTML or Markdown (#3314)") {
+    PlaneClient client;
+    TrackerField field;
+    field.Id = "description";
+    const auto build = [&client, &field](const std::vector<std::string>& values) {
+        auto built = client.BuildFieldPayload(field, values);
+        REQUIRE(built.has_value());
+        return built.value();
+    };
+    // Markdown that starts with a tag, as a description holding the text "<b>x</b>" is edited, was sent as HTML.
+    CHECK(build({"<b>x</b>"}) == nlohmann::json{{"description_html", "<p>&lt;b&gt;x&lt;/b&gt;</p>"}});
+    CHECK(build({}) == nlohmann::json{{"description_html", ""}});
+    // Text that looks like HTML stays text from the tracker through an edit and back.
+    for (const char* stored : {"<p>&lt;i&gt;x&lt;/i&gt;</p>", "<p>\t&lt;i&gt;x&lt;/i&gt;</p><p>hello</p>"}) {
+        CAPTURE(stored);
+        const std::string sent =
+            build({MarkdownConvert::HtmlSubsetToMarkdown(stored, nullptr)})["description_html"].get<std::string>();
+        CHECK(sent.find("&lt;i&gt;x&lt;/i&gt;") != std::string::npos);
+        CHECK(sent.find("<i>") == std::string::npos);
+    }
+
+    // Raw HTML with text typed above the first tag was escaped into visible tags.
+    const std::string raw = "Intro line\n<p>x</p><iframe src=\"y\"></iframe>";
+    nlohmann::json payload = build({raw});
+    REQUIRE(TrackerFieldPayloadPure::SetHtmlValue("description", raw, payload));
+    CHECK(payload == nlohmann::json{{"description_html", raw}});
+
+    // A field without HTML keeps the value the builder made.
+    field.Id = "summary";
+    nlohmann::json name = build({"<b>x</b>"});
+    CHECK_FALSE(TrackerFieldPayloadPure::SetHtmlValue("summary", "<b>x</b>", name));
+    CHECK(name == nlohmann::json{{"name", "<b>x</b>"}});
 }

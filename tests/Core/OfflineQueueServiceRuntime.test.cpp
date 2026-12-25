@@ -666,6 +666,62 @@ TEST_CASE("OfflineQueueServiceRuntime: scalar conflict suspends with kind:scalar
     CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 0u);
 }
 
+// Queued HTML is shown as Markdown, because a value typed in the dialog is read as Markdown. HTML with no such form is
+// shown as it is. "Use Mine" sends the queued HTML either way (#3314).
+TEST_CASE("OfflineQueueServiceRuntime: a scalar conflict on queued HTML keeps it HTML" *
+          doctest::test_suite("[high-risk]")) {
+    struct Case {
+        const char* html;
+        const char* mine;
+    };
+    for (const Case& c : {Case{"<p>a <strong>b</strong></p>", "a **b**"},
+                          Case{"<p>a</p><iframe></iframe>", "<p>a</p><iframe></iframe>"}}) {
+        CAPTURE(c.html);
+        // Use Mine; a typed value; a typed value while the field catalog is not loaded.
+        for (const int step : {0, 1, 2}) {
+            CAPTURE(step);
+            const bool useMine = step == 0;
+            const bool catalogLoaded = step != 2;
+            OfflineQueueTestEnvGuard guard;
+            StructuredFieldDeps deps;
+            if (catalogLoaded) {
+                deps.Fields = {MakeField("description", TrackerFieldFamily::Text)};
+            }
+            CachedTicket fresh;
+            fresh.id = "PROJ-51";
+            fresh.fieldValues["description"] = "server text";
+            deps.BackendImpl->SetFetchIssuesForKeysResult(true, {fresh});
+
+            OfflineQueueService svc(deps);
+            std::string err;
+            const std::string payload = nlohmann::json{{"description_html", c.html}}.dump();
+            const auto id = svc.QueueFieldEditOffline("PROJ-51", "description", payload, err, std::string(), "", true);
+            REQUIRE(err.empty());
+            svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+            svc.TickOfflineFieldEdits();
+
+            REQUIRE(svc.GetPendingFieldEdits().size() == 1u);
+            const nlohmann::json context =
+                nlohmann::json::parse(svc.GetPendingFieldEdits().front().ConflictContextJson);
+            CHECK(context.value("mine", std::string()) == c.mine);
+
+            REQUIRE(svc.ResolveFieldEditConflict(id, useMine ? "" : "typed **text**", std::string(),
+                                                 useMine ? "scalar_mine" : "scalar"));
+            REQUIRE(svc.GetPendingFieldEdits().size() == 1u);
+            const nlohmann::json resolved = nlohmann::json::parse(svc.GetPendingFieldEdits().front().FieldsPayloadJson);
+            if (useMine) {
+                CHECK(resolved == nlohmann::json{{"description_html", c.html}});
+            } else if (!catalogLoaded) {
+                CHECK(resolved["description_html"].get<std::string>().find("typed <strong>text</strong>") !=
+                      std::string::npos);
+            } else {
+                // The builder gets the Markdown, which is what it reads.
+                CHECK(resolved["description"].value("id", std::string()) == "typed **text**");
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // ADR-0016 — Scalar, server unchanged: base == theirs → replay normally (no conflict).
 // ---------------------------------------------------------------------------

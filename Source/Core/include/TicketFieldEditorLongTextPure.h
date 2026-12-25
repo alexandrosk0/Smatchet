@@ -24,8 +24,8 @@ enum class LongTextRichKind { None, Adf, Html };
 /**
  * Determine whether a stored rich payload looks like ADF JSON or HTML. Returns None when the
  * input is empty or unrecognizable (caller falls back to the stripped text). Cheap leading
- * whitespace skip; first non-space byte decides: `{` triggers a non-throwing JSON parse to
- * confirm `type == "doc"`, `<` is treated as HTML on inspection-only basis. Worst case is
+ * whitespace skip; a leading `{` triggers a non-throwing JSON parse to confirm `type == "doc"`,
+ * and a leading `<`, or a tag or comment anywhere after leading text, is HTML. Worst case is
  * one short JSON parse on the leading payload — milliseconds.
  */
 LongTextRichKind ClassifyRichValue(const std::string& rich);

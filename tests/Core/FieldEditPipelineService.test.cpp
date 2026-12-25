@@ -396,6 +396,42 @@ TEST_CASE("FieldEditPipelineService::CommitOrQueue queues an offline edit with n
     CHECK(o.Apply.UpdatedDisplayValues.at("status") == "2");
 }
 
+TEST_CASE("FieldEditPipelineService::CommitOrQueue sends HTML edited as HTML as it is, live and queued (#3314)") {
+    // A backend that stores HTML, as Plane does.
+    class HtmlFieldBackend : public FakeTrackerClient {
+      public:
+        Result<nlohmann::json, TrackerError> BuildFieldPayload(const TrackerField& field,
+                                                               const std::vector<std::string>& values) override {
+            return Result<nlohmann::json, TrackerError>::Ok(
+                nlohmann::json{{field.Id + "_html", "converted " + values.front()}});
+        }
+    };
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    rig.fieldDeps.BackendImpl = std::make_shared<HtmlFieldBackend>();
+    rig.editMetaDeps.BackendImpl = rig.fieldDeps.BackendImpl;
+    rig.editMetaDeps.Fake()->SetDefaultIssueEditMetaSuccess({{"summary", true}});
+    const std::string typed = "Intro\n<p>x</p>";
+    for (const bool isHtml : {true, false}) {
+        CAPTURE(isHtml);
+        FieldEditCommitRequest req = MakeCommit(MakeTextField("summary"), {typed}, kOffline);
+        req.Target.Backend = rig.fieldDeps.BackendImpl;
+        req.ValueIsHtml = isHtml;
+        rig.fieldDeps.Enqueued.clear();
+        CHECK(rig.svc.CommitOrQueue(req).Kind == FieldEditCommitKind::QueuedOffline);
+        REQUIRE(rig.fieldDeps.Enqueued.size() == 1);
+        const nlohmann::json queued = nlohmann::json::parse(rig.fieldDeps.Enqueued.front().FieldsPayloadJson);
+        CHECK(queued == nlohmann::json{{"summary_html", isHtml ? typed : "converted " + typed}});
+
+        req.Target.Connectivity = kOnline;
+        const FieldEditCommitOutcome live = rig.svc.CommitOrQueue(req);
+        CHECK(live.Kind == FieldEditCommitKind::SavedOnline);
+        CHECK(live.Apply.UpdatedDisplayValues.at("summary") == typed);
+        // The replay sends what a live save sends.
+        CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCalls().back().Fields == queued);
+    }
+}
+
 TEST_CASE("FieldEditPipelineService::CommitOrQueue queues an offline sprint edit as sprint_add" *
           doctest::test_suite("[high-risk]")) {
     OfflineQueueTestEnvGuard env;

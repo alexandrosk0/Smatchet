@@ -16,7 +16,6 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
-#include <cctype>
 #include <cpr/cpr.h>
 #include <cstdio>
 #include <iterator>
@@ -205,22 +204,10 @@ Result<nlohmann::json, TrackerError> PlaneClient::BuildFieldPayload(const Tracke
     if (field.Id == "summary") {
         outPayload["name"] = values.empty() ? "" : values[0];
     } else if (field.Id == "description") {
-        // Modal editor produces Markdown; convert to the HTML subset Plane accepts. Empty input
-        // round-trips to empty string. The modal's raw-mode save (kicks in for HTML the converter
-        // can't safely round-trip) ships verbatim — sniffed by "starts with `<` and contains
-        // a closing tag", which is essentially never true for real user-typed Markdown. See
-        // docs/plans/rich-text-editing-v2-remaining.md.
-        const std::string& md = values.empty() ? std::string() : values[0];
-        if (md.empty()) {
-            outPayload["description_html"] = std::string();
-        } else {
-            size_t firstNonWs = 0;
-            while (firstNonWs < md.size() && std::isspace(static_cast<unsigned char>(md[firstNonWs])))
-                ++firstNonWs;
-            const bool looksLikeRawHtml =
-                firstNonWs < md.size() && md[firstNonWs] == '<' && md.find("</") != std::string::npos;
-            outPayload["description_html"] = looksLikeRawHtml ? md : MarkdownConvert::MarkdownToHtml(md);
-        }
+        // Always Markdown: whether text is HTML cannot be seen in it. The field-edit pipeline puts HTML that was
+        // edited as HTML in place of this value (TrackerFieldPayloadPure::SetHtmlValue).
+        const std::string md = values.empty() ? std::string() : values[0];
+        outPayload["description_html"] = md.empty() ? std::string() : MarkdownConvert::MarkdownToHtml(md);
     } else if (field.Id == "priority") {
         outPayload["priority"] = values.empty() ? "medium" : values[0];
     } else if (field.Id == "status") {

@@ -206,6 +206,13 @@ bool TryDescribeQueuedFieldValue(const std::string& fieldId, const nlohmann::jso
 bool TryDescribeQueuedFieldValueReadable(const std::string& fieldId, const TrackerField* field,
                                          const nlohmann::json& payload, std::string& out);
 
+/// The HTML a payload holds for `fieldId` (under `fieldId`_html), or nullptr when it holds none.
+const std::string* FindHtmlValue(const std::string& fieldId, const nlohmann::json& payload);
+
+/// Puts `html`, text the user edited as HTML, in place of the value FindHtmlValue finds. False, `payload` unchanged,
+/// when there is none: the tracker takes no HTML for this field.
+bool SetHtmlValue(const std::string& fieldId, const std::string& html, nlohmann::json& payload);
+
 enum class SpecialPayloadRebuild : unsigned char {
     NotSpecial,   ///< not a sprint / estimate payload: the caller builds it the usual way
     Rebuilt,      ///< `out` holds the payload for `resolvedValue`

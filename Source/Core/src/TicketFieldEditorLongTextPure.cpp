@@ -41,11 +41,15 @@ LongTextRichKind ClassifyRichValue(const std::string& rich) {
         ++i;
     if (i >= rich.size())
         return LongTextRichKind::None;
-    if (rich[i] == '{' && IsAdfDocumentJson(rich)) {
-        return LongTextRichKind::Adf;
+    if (rich[i] == '{') {
+        return IsAdfDocumentJson(rich) ? LongTextRichKind::Adf : LongTextRichKind::None;
     }
-    if (rich[i] == '<') {
-        return LongTextRichKind::Html;
+    // Text may stand before the first tag: an edit of the HTML itself can put it there.
+    for (std::size_t lt = rich.find('<', i); lt != std::string::npos; lt = rich.find('<', lt + 1)) {
+        const char next = lt + 1 < rich.size() ? rich[lt + 1] : '\0';
+        if (lt == i || next == '/' || next == '!' || (next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z')) {
+            return LongTextRichKind::Html;
+        }
     }
     return LongTextRichKind::None;
 }
@@ -168,7 +172,9 @@ bool LongTextDraftIsRawHtml(const std::string& format, const std::string& draftB
         return seedIsRaw;
     }
     bool raw = false;
-    if (ClassifyRichValue(draftBase) == LongTextRichKind::Html) {
+    // Such a draft may be Markdown that mentions a tag, so only a text that starts with one is tried as HTML.
+    const std::size_t first = draftBase.find_first_not_of(" \t\r\n");
+    if (first != std::string::npos && draftBase[first] == '<') {
         try {
             MarkdownConvert::HtmlSubsetToMarkdown(draftBase, &raw);
         } catch (const std::exception&) {

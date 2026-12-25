@@ -967,6 +967,7 @@ static void RegisterShutdownHandOff(ImGuiTestEngine* engine) {
             edit.IssueId = tickets[i % tickets.size()].id;
             edit.Field = *priority;
             edit.Values = {"High"};
+            edit.Preformatted = i % 2 == 0;
             edit.Target = target;
             edit.BulkJobId = 1;
             g_ui.queuedFieldEdits.push_back(std::move(edit));
@@ -989,7 +990,7 @@ static void RegisterShutdownHandOff(ImGuiTestEngine* engine) {
             const FieldEditCommitRequest& req = handedOff.Waiting[i];
             const bool sameRow = req.IssueId == tickets[i % tickets.size()].id && req.Field.Id == kPriorityField &&
                                  req.Values == std::vector<std::string>{"High"} && req.Target.PaneId == target.PaneId &&
-                                 req.Target.BackendKey == target.BackendKey;
+                                 req.Target.BackendKey == target.BackendKey && req.ValueIsHtml == (i % 2 == 0);
             IM_CHECK_NO_RET(sameRow); // every row, in the order it was waiting, bound to the pane it was made in
             if (!sameRow) {
                 break;

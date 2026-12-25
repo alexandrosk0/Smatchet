@@ -27,6 +27,14 @@ TEST_CASE("RichToMarkdown: plain (non-ADF, non-HTML) text passes through unchang
     CHECK(RichToMarkdown("just some text") == "just some text");
 }
 
+TEST_CASE("RichToMarkdown: HTML with text above its first tag is converted (#3314)") {
+    const std::string md = RichToMarkdown("Intro\n<p>x <em>new</em></p>");
+    CHECK(md.find("Intro") != std::string::npos);
+    CHECK(md.find("*new*") != std::string::npos);
+    CHECK(md.find('<') == std::string::npos);
+    CHECK(RichToMarkdown("a < b") == "a < b");
+}
+
 TEST_CASE("RichToMarkdown: malformed JSON beginning with '{' falls through to passthrough") {
     // Not valid JSON -> parse throws internally -> neither ADF nor HTML -> returned as-is.
     const std::string malformed = "{not valid json";
