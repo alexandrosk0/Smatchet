@@ -164,6 +164,18 @@ struct GridPane {
     std::vector<std::string> facetChipText;
     std::string facetOtherText;
     std::string facetOtherLabel; ///< that chip's button label, with its "###" id
+    /// Where the focus goes after a chip was removed, so that the next Delete does not reach the grid's cells (#2913):
+    /// the chip that takes its place, or the "+ Filter" button when none is left. The grid gets no Delete meanwhile.
+    struct FacetRemoval {
+        int WaitUntilFrame = -1;     ///< until this ImGui frame the query without the chip is awaited; -1 = no wait
+        int ChipIndex = -1;          ///< the removed chip
+        std::size_t ChipsBefore = 0; ///< chips drawn when it was removed
+        bool OnAddButton = false;    ///< the focus went to "+ Filter", which keeps Delete until the user moves on
+        std::string ViewId;          ///< the view and the active cell at that moment: others mean the user moved on
+        std::string ActiveIssueId;
+        std::string ActiveFieldId;
+    };
+    FacetRemoval facetRemoval;
     /// Frames left to open this pane's "+ Filter" menu (the grid.search.add_filter command); consumed by the chip row.
     int gridFacetMenuFramesLeft = 0;
     /// Set by grid.sort.edit: the ImGui frame it ran in, so the header opens its Sort By popup (GridKeyRequestLive);

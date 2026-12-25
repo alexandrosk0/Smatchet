@@ -27,9 +27,11 @@
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
 #include "Commands/Scenarios/UiTestScenario.h" // SmatchetActiveUiTestAppController
-#include "FakeTrackerClient.h"                 // SetFetchIssuesError: the tracker refuses the chip's query
+#include "FakeTrackerClient.h" // SetFetchIssuesError: the tracker refuses the chip's query
 #include "GridPane.h"
 #include "ITrackerBackend.h"
+#include "SmatchetLocalization.h"
+#include "SmatchetToast.h"
 #include "SmatchetUiSession.h" // UiDrawSession, focusedPane(), the deferred-action latch
 #include "Tracker/QueryFacetClausesPure.h"
 #include "Tracker/TrackerFieldValueParseExplain.h"
@@ -214,6 +216,70 @@ void RegisterAddAndRemoveStatusChip(ImGuiTestEngine* engine) {
 
         Latch(original, PaneQuery(), g_ui.focusedPane().viewId); // teardown
         IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return PaneQuery() == original; }));
+    };
+}
+
+// Whether the grid tried to empty cells: summary is required, so Delete on it leaves this notice and writes nothing.
+bool GridClearWasTried() {
+    const std::vector<ToastHistoryEntry>& all = SmatchetToastManager::Instance().History();
+    return std::any_of(all.begin(), all.end(), [](const ToastHistoryEntry& entry) {
+        return entry.Title == SmatchetLocalization::T("grid.clear.title", "Clear cells");
+    });
+}
+
+// Delete on a chip hands the focus to the next one, then to "+ Filter": the Delete after the last chip never clears the
+// grid's active cell (#2913).
+void RegisterDeleteTwiceSparesTheGrid(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridFacetChips", "DeleteAfterTheLastChipSparesTheGrid");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (PrepareChips(ctx) == nullptr) {
+            return;
+        }
+        const std::string original = PaneQuery();
+        IM_CHECK_NO_RET(ApplyTypedQuery(ctx, "status = \"Open\" AND priority = \"High\""));
+        IM_CHECK(g_ui.focusedPane().facetChipText.size() == 2);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.focusedPane().filteredIndices.empty(); }));
+
+        // The summary cell of the first row is active: Delete on it is refused with a notice, so nothing is written.
+        GridPane& pane = g_ui.focusedPane();
+        const std::vector<std::string>& keys = pane.lastDrawnColumnKeys;
+        const auto summary = std::find(keys.begin(), keys.end(), "field:summary");
+        IM_CHECK(summary != keys.end() && pane.ticketsSnapshot && !pane.filteredIndices.empty());
+        pane.gridState.ActiveIssueId = (*pane.ticketsSnapshot)[pane.filteredIndices.front()].id;
+        pane.gridState.ActiveFieldId = "summary";
+        ctx->Yield(2);
+        IM_CHECK(pane.gridState.ActiveCol == static_cast<int>(summary - keys.begin()));
+
+        ctx->SetRef(kPrimaryWindow);
+        const ImGuiTestItemInfo chip =
+            ctx->ItemInfo((std::string("facet_row/$$1/") + g_ui.focusedPane().facetChipText[1]).c_str());
+        IM_CHECK(chip.ID != 0 && chip.Window != nullptr);
+        ImGui::SetFocusID(chip.ID, chip.Window);
+        ctx->Yield();
+        SmatchetToastManager::Instance().DismissAllLive();
+        SmatchetToastManager::Instance().ClearHistory();
+        ctx->KeyPress(ImGuiKey_Delete);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.focusedPane().facetChipText.size() == 1; }));
+        ctx->Yield(2);
+        ctx->KeyPress(ImGuiKey_Delete); // the chip that is left took the focus
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.focusedPane().facetChipText.empty(); }));
+        ctx->Yield(2);
+        const ImGuiTestItemInfo add = ctx->ItemInfo("facet_row/###facet_add");
+        IM_CHECK_NO_RET(add.ID != 0 && GImGui->NavId == add.ID);
+        ctx->KeyPress(ImGuiKey_Delete);
+        ctx->Yield(5);
+        IM_CHECK_NO_RET(!GridClearWasTried());
+        const std::string empty = PaneQuery();
+
+        // Another cell picked: the grid has Delete again.
+        pane.gridState.ActiveIssueId.clear();
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(!pane.facetRemoval.OnAddButton);
+
+        pane.gridState.ClearActiveCell();
+        Latch(original, empty, pane.viewId); // teardown
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return PaneQuery() == original; }));
+        SmatchetToastManager::Instance().DismissAllLive();
     };
 }
 
@@ -597,6 +663,7 @@ void RegisterGitHubPeopleFromRows(ImGuiTestEngine* engine) {
 
 extern "C" void SmatchetRegisterGridFacetChipsTests(ImGuiTestEngine* engine) {
     RegisterAddAndRemoveStatusChip(engine);
+    RegisterDeleteTwiceSparesTheGrid(engine);
     RegisterStaleEditDroppedSecondEditApplied(engine);
     RegisterOrQueryWrapsAndChipRemoves(engine);
     RegisterSecondOfTwoChipsEdited(engine);
