@@ -261,6 +261,28 @@ void RegisterInAppDispatch(ImGuiTestEngine* engine) {
     };
 }
 
+// The page went away with a capture armed (another category, a closed window): it comes back with nothing armed, and a
+// combo pressed meanwhile or then is not written.
+void RegisterPageAwayDropsCapture(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "WhisperHotkey", "CaptureEndsWhenThePageGoesAway");
+    t->GuiFunc = DrawReplica;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!CanRun(ctx)) {
+            return;
+        }
+        ReplicaScope scope(ctx);
+        IM_CHECK(!g_ui.preferencesBuffersLoaded); // the real Preferences window is closed
+        IM_CHECK(Arm(ctx));
+        std::unique_ptr<ReplicaState> away = std::move(g_replica); // not drawn
+        ctx->Yield(5);
+        g_replica = std::move(away);
+        ctx->Yield(3);
+        IM_CHECK(!CaptureArmed(ctx));
+        PressInto(ctx, ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_F9);
+        IM_CHECK_STR_EQ(Hotkey().c_str(), kDefaultHotkey);
+    };
+}
+
 bool PageShows(const std::string& text) { return g_replica->pageText.find(text) != std::string::npos; }
 
 // Puts a recording stand-in in place of the OS hook. On the way out the default combo goes back on the real one.
@@ -429,28 +451,6 @@ void RegisterEndToEndProbe(ImGuiTestEngine* engine) {
 
         device.Set({0, 1200, -16384, 300});
         IM_CHECK(ProbeReports(ctx, kEndToEndButton, "[3/3] OK (cloud, 4 samples): \"ship the build\""));
-    };
-}
-
-// The page went away with a capture armed (another category, a closed window): it comes back with nothing armed, and a
-// combo pressed meanwhile or then is not written.
-void RegisterPageAwayDropsCapture(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "WhisperHotkey", "CaptureEndsWhenThePageGoesAway");
-    t->GuiFunc = DrawReplica;
-    t->TestFunc = [](ImGuiTestContext* ctx) {
-        if (!CanRun(ctx)) {
-            return;
-        }
-        ReplicaScope scope(ctx);
-        IM_CHECK(!g_ui.preferencesBuffersLoaded); // the real Preferences window is closed
-        IM_CHECK(Arm(ctx));
-        std::unique_ptr<ReplicaState> away = std::move(g_replica); // not drawn
-        ctx->Yield(5);
-        g_replica = std::move(away);
-        ctx->Yield(3);
-        IM_CHECK(!CaptureArmed(ctx));
-        PressInto(ctx, ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_F9);
-        IM_CHECK_STR_EQ(Hotkey().c_str(), kDefaultHotkey);
     };
 }
 

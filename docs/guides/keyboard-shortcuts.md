@@ -121,7 +121,8 @@ frame — no restart.
 ## Fixed keys
 
 These keys are not rebindable. The editor's **System shortcuts** section shows the same list, and binding a command
-to one of them is flagged. A key listed under a window acts only while that window has the keyboard.
+to one of them is flagged. A key listed under a window acts only while that window has the keyboard. An `Esc` that
+closes a popup or the command palette, or leaves a text field, does not count towards `Esc Esc`.
 
 | Where | Keys | Action |
 |---|---|---|
