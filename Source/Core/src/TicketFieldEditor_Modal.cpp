@@ -23,6 +23,7 @@
 #include "Tracker/TrackerFieldOptionLookup.h"
 #include "Ui/DialogKeysPure.h"
 #include "Ui/GestureKeys.h"
+#include "Ui/BulkFieldEditPure.h"
 #include "Ui/SmatchetDialogScope.h"
 
 #include "Ui/SmatchetModalPopupOpen.h"
@@ -655,7 +656,8 @@ void CommitLongTextEdit(std::vector<PendingFieldEdit>& pendingEdits) {
         edit.Field = s_ActiveLongTextState.Field;
         edit.Values = {newValue};
         edit.Preformatted = s_ActiveLongTextState.RawMode;
-        edit.OriginalRichValue = s_ActiveLongTextState.OriginalRichValue;
+        smatchet::grid::bulk::CaptureLongTextBase(s_ActiveLongTextState.OriginalRichValue,
+                                                  s_ActiveLongTextState.OriginalStrippedValue, edit);
         // Bound to the pane that opened the editor, with or without a tracker: the grid loop stamps only
         // unbound edits, so this one goes to the site the draft was kept for, whichever pane hosts the
         // modal (#2504). A pane with no tracker fails the send instead of moving to another pane.

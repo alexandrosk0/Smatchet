@@ -969,6 +969,18 @@ TEST_CASE("TrackerFieldPayloadPure: TryDescribeQueuedFieldValueReadable shows th
         CHECK(describe("status", nullptr, json{{"status", {{"id", "31"}, {"name", "31"}}}}) == "<none>");
         CHECK(describe("assignee", nullptr, json{{"assignee", {{"accountId", "712020:abc"}}}}) == "<none>");
     }
+    SUBCASE("several assignees queued as one text") {
+        const std::string other = "9b2c1f7e-0d5a-4c1b-8f7d-2a6e5b4c3d21";
+        const json people = {{"assignee", kUuid + (", " + other)}};
+        field.Family = TrackerFieldFamily::UserMulti;
+        field.AllowedValueOptions = {option(kUuid, "Ann"), option(other, "Bo")};
+        CHECK(describe("assignee", &field, people) == "Ann, Bo");
+        CHECK(describe("assignee", nullptr, people) == "<none>"); // never bare account ids
+        field.AllowedValueOptions.pop_back();
+        CHECK(describe("assignee", &field, people) == "<none>"); // nor a partial list
+        CHECK(describe("assignee", nullptr, json{{"assignee", "octocat, hubot"}}) == "octocat, hubot");
+        CHECK(describe("assignee", &field, json{{"assignee", ""}}) == "");
+    }
     SUBCASE("cascading select") {
         TrackerFieldOption parent = option("10", "Hardware");
         parent.Children = {option("11", "Laptop")};
