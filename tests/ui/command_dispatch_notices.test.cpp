@@ -29,8 +29,6 @@
 #include <utility>
 #include <vector>
 
-extern UiDrawSession g_ui;
-
 // Ui/SmatchetUI.cpp: rebuilds the live key dispatch cache from g_ui.cfg.
 extern "C" void SmatchetUiTestMarkKeybindingsDirty();
 

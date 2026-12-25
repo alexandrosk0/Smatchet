@@ -292,7 +292,7 @@ void RunConfirmedCommand(AppController& app, const PendingCommandConfirm& confir
         const bool ok = r.Ok;
         const smatchet::cmd::CommandError error = r.Error;
         const nlohmann::json data = r.Data ? *r.Data : nlohmann::json();
-        app.PostToMainThread([&app, confirmed, ok, error, data]() {
+        app.PostCompletionToMainThread([&app, confirmed, ok, error, data]() {
             if (!ok) {
                 ReportCommandFailure(app, confirmed.CommandId, error, confirmed.Origin);
                 return;

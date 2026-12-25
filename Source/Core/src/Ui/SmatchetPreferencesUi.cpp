@@ -1502,6 +1502,8 @@ void SavePrefsStagedEdits(SmatchetUI& ui, AppController& app, UiDrawSession& d) 
 #endif
 }
 
+constexpr const char* kPrefsCloseGuardPopup = "Unsaved changes###PrefsTrackerCloseGuard";
+
 // Ctrl+S while the Preferences window (or one of its child panes) holds keyboard focus.
 bool PrefsSaveShortcutPressed(const UiDrawSession& d) {
     // The close gate armed the guard modal earlier this frame; it opens further down, so the
@@ -2205,11 +2207,12 @@ void SmatchetUI::drawPreferencesWindow(AppController& app, UiDrawSession& d, boo
     // Connect (#76): the probe came back green. Save the way Save & Sync would, but only while the
     // fields still hold the values that were verified; an edit during the probe leaves the green
     // verdict, the "changed since last test" line and the Save & Sync button to the user.
-    // Not under the close guard: "Discard" there must still have something to discard.
+    // Not under the close guard: "Discard" there must still have something to discard. prefsTrackerCloseGuardOpen
+    // only asks for the dialog and is cleared as it opens, so an open dialog is asked for by name.
     if (d.trackerPrefsConnectSavePending) {
         d.trackerPrefsConnectSavePending = false;
-        if (!d.prefsTrackerCloseGuardOpen && d.preferencesBuffersLoaded &&
-            !d.trackerPrefsTestVerifiedFingerprint.empty()) {
+        const bool closeGuardUp = d.prefsTrackerCloseGuardOpen || ImGui::IsPopupOpen(kPrefsCloseGuardPopup);
+        if (!closeGuardUp && d.preferencesBuffersLoaded && !d.trackerPrefsTestVerifiedFingerprint.empty()) {
             TrackerConfig toSave = d.cfg;
             CopyTrackerBuffersToConfig(d, toSave);
             if (TrackerSetupPure::CredentialFingerprint(toSave) == d.trackerPrefsTestVerifiedFingerprint) {
@@ -2231,12 +2234,12 @@ void SmatchetUI::drawPreferencesWindow(AppController& app, UiDrawSession& d, boo
     // with the dirty state resolved (resetPreferencesWindowState drops the buffers, so
     // the gate's re-check short-circuits instead of reopening the modal forever).
     if (d.prefsTrackerCloseGuardOpen) {
-        ImGui::OpenPopup("Unsaved changes###PrefsTrackerCloseGuard");
+        ImGui::OpenPopup(kPrefsCloseGuardPopup);
         d.prefsTrackerCloseGuardOpen = false;
     }
     // Keys: smatchet::ui::ConfirmFooter. Saving is not destructive, so Enter saves; Esc keeps editing.
     static smatchet::ui::DialogScopeState s_closeGuardDialog;
-    if (smatchet::ui::BeginDialog(s_closeGuardDialog, "Unsaved changes###PrefsTrackerCloseGuard", nullptr,
+    if (smatchet::ui::BeginDialog(s_closeGuardDialog, kPrefsCloseGuardPopup, nullptr,
                                   ImGuiWindowFlags_AlwaysAutoResize)) {
         // Name the domain that is actually dirty: the Tracker wording is kept verbatim for the
         // Tracker-only case; an uncommitted MCP field (#2133) and the Assistant's staged edits

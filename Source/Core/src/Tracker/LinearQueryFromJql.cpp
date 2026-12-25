@@ -1,5 +1,6 @@
 #include "LinearQueryFromJql.h"
 
+#include "LinearClientHelpers.h"
 #include "StringUtil.h"
 
 #include <cctype>
@@ -221,6 +222,33 @@ void HandlePriority(ClauseOp op, const std::string& value, const std::string& va
     }
 }
 
+// `key` and `team` both name the team. Returns false, leaving the filter as it is, when the query already asks for
+// another one: the last write would silently turn ENG-12 into OPS-12.
+bool SetTeamKey(const std::string& teamKey, JqlToLinearResult& r) {
+    const nlohmann::json::const_iterator team = r.Filter.find("team");
+    if (team != r.Filter.end() && team->at("key").at("eq") != teamKey) {
+        return false;
+    }
+    r.Filter["team"]["key"]["eq"] = teamKey;
+    return true;
+}
+
+// `key = ENG-12`: Linear has no key filter, so the key is sent as its team and number.
+void HandleKey(ClauseOp op, const std::string& value, JqlToLinearResult& r) {
+    ParsedLinearIssueKey parsed;
+    if (op != kEq) {
+        AddWarning(r, "unsupported key operator");
+    } else if (!ParseLinearIssueKey(value, parsed)) {
+        AddWarning(r, "key value '" + value + "' is not a Linear issue key");
+    } else if (r.Filter.contains("number") && r.Filter["number"]["eq"] != parsed.Number) {
+        AddWarning(r, "key '" + value + "' differs from the query's other key and was dropped");
+    } else if (!SetTeamKey(parsed.TeamKey, r)) {
+        AddWarning(r, "key '" + value + "' is outside the query's team or key and was dropped");
+    } else {
+        r.Filter["number"]["eq"] = parsed.Number;
+    }
+}
+
 bool IsTextField(const std::string& field) {
     return field == "text" || field == "summary" || field == "title" || field == "description";
 }
@@ -272,11 +300,13 @@ void ProcessClause(const std::string& clauseRaw, JqlToLinearResult& r) {
         } else {
             AddWarning(r, "unsupported project operator");
         }
+    } else if (field == "key" || field == "issuekey") {
+        HandleKey(op, value, r);
     } else if (field == "team") {
-        if (op == kEq) {
-            r.Filter["team"]["key"]["eq"] = value;
-        } else {
+        if (op != kEq) {
             AddWarning(r, "unsupported team operator");
+        } else if (!SetTeamKey(value, r)) {
+            AddWarning(r, "team '" + value + "' differs from the query's other team or key and was dropped");
         }
     } else if (op == kContains && IsTextField(field)) {
         r.SearchTerm = value;

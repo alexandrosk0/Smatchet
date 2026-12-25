@@ -610,7 +610,21 @@ void CheckTitleRename(ImGuiTestContext* ctx, AppController* app, const std::vect
     ctx->ItemClick("Rename");
     IM_CHECK_NO_RET(TypeIntoTitle(ctx, "x", ImGuiKey_Escape));
     IM_CHECK_STR_EQ_NO_RET(g_ui.viewDraft.Name.c_str(), before.c_str());
-    g_ui.viewDraftId = kReseedSentinel; // drop the unapplied rename
+
+    // Ctrl+Enter with the caret still in the field saves the typed name, trimmed like Enter does.
+    ctx->ItemClick("Rename");
+    IM_CHECK(YieldUntil(ctx, [] { return g_ui.viewsTitleEditing; }, 30));
+    ctx->Yield(2);
+    ctx->KeyChars("renamed and applied ");
+    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+    ctx->Yield(3);
+    IM_CHECK_NO_RET(!g_ui.viewsTitleEditing);
+    nlohmann::json args;
+    args["id"] = created[0];
+    const smatchet::cmd::CommandResult saved = RunCommand(ctx, app, "view.get", args);
+    IM_CHECK(saved.Ok && saved.Data);
+    IM_CHECK_STR_EQ_NO_RET(saved.Data->value("name", std::string()).c_str(), "renamed and applied");
+    g_ui.viewDraftId = kReseedSentinel; // drop an edit a failed check left
     ctx->Yield(2);
 }
 
@@ -1416,6 +1430,66 @@ void CheckLongQueries(ImGuiTestContext* ctx, AppController* app, const std::stri
     IM_CHECK_NO_RET(g_ui.viewDraft.Jql == query);
 }
 
+// "Open in browser" follows the tracker: only Jira has a search page to open, and with a
+// Jira domain set the button must not send another tracker's query there.
+void CheckQueryLabelAndBrowser(ImGuiTestContext* ctx) {
+    ViewsDashboardStateGuard guard;
+    const std::string domain = g_ui.cfg.Domain;
+    g_ui.cfg.UiMode = UiMode::Desktop;
+    g_ui.cfg.Domain = "jira.invalid";
+    g_ui.cfg.BackendHasBeenReachable = true;
+    for (const char* tracker : {"Jira", "GitHub", "Linear"}) {
+        g_ui.cfg.TrackerType = tracker;
+        g_ui.viewDraftId = kReseedSentinel;
+        g_ui.showViewsDashboard = true;
+        const bool live = YieldUntil(ctx, [] {
+            g_ui.requestViewsDashboardFocus = true;
+            return FindLiveEditorPane() != nullptr;
+        });
+        IM_CHECK_NO_RET(live);
+        if (!live) {
+            break;
+        }
+        ctx->SetRef(FindLiveEditorPane());
+        ctx->ItemClick("##ViewsEditorTabs/Filter");
+        std::snprintf(g_ui.viewJqlEditor.buf, sizeof(g_ui.viewJqlEditor.buf), "%s", "status = Open");
+        ctx->Yield(2);
+        const ImGuiTestItemInfo open = ctx->ItemInfo("##ViewsEditorTabs/Filter/Open in browser");
+        const bool isJira = std::strcmp(tracker, "Jira") == 0;
+        IM_CHECK_NO_RET(open.ID != 0);
+        if (IsDisabled(open) == isJira) {
+            ctx->LogError("Open in browser on %s: disabled=%d", tracker, IsDisabled(open) ? 1 : 0);
+        }
+        IM_CHECK_NO_RET(IsDisabled(open) != isJira);
+    }
+    g_ui.cfg.Domain = domain;
+}
+
+// "Add to view query" in the User Info window writes the query in the form of the pane's own tracker: on Plane a JSON
+// object that keeps the view's project.
+void CheckAddToQueryOnPlane(ImGuiTestContext* ctx, AppController* app, const std::string& viewId) {
+    IM_CHECK(static_cast<bool>(g_ui.onUserInfoAddToQuery));
+    const std::string planeQuery = R"({"project_id":"p-1","state":"open"})";
+    IM_CHECK(RunCommand(ctx, app, "view.activate", {{"id", viewId}}).Ok);
+    IM_CHECK(RunCommand(ctx, app, "view.update", {{"id", viewId}, {"jql", planeQuery}}).Ok);
+    const std::string paneId = g_ui.focusedPaneId;
+    const bool onPlane = YieldUntil(ctx, [&] {
+        const GridPane* pane = FindGridPaneById(g_ui.gridPanes, paneId);
+        return pane != nullptr && pane->backendKey == "Plane" && pane->viewId == viewId;
+    });
+    IM_CHECK(onPlane);
+
+    const bool queryUnsaved = g_ui.viewsDirty;
+    g_ui.onUserInfoAddToQuery(paneId, "PROJ-7");
+    const nlohmann::json applied = nlohmann::json::parse(g_ui.cfg.JqlQuery, nullptr, false);
+    if (applied != nlohmann::json({{"project_id", "p-1"}, {"key", "PROJ-7"}})) {
+        ctx->LogError("query on the Plane pane: %s", g_ui.cfg.JqlQuery.c_str());
+    }
+    IM_CHECK_NO_RET(applied == nlohmann::json({{"project_id", "p-1"}, {"key", "PROJ-7"}}));
+    g_ui.viewsDirty = queryUnsaved; // the view is deleted with the test
+    g_ui.viewsHasOriginalSnapshot = false;
+}
+
 bool FieldCatalogFixtureActive() {
 #ifdef _MSC_VER
 #pragma warning(push)
@@ -1456,6 +1530,30 @@ void RegisterEditorTabs(ImGuiTestEngine* engine) {
             return;
         }
         WithTwoViews(ctx, app, [&](const std::string& a, const std::string&) { CheckSortTab(ctx, app, a); });
+    };
+    ImGuiTest* addToQuery = IM_REGISTER_TEST(engine, "ViewsEditorHeader", "UserInfo_AddToQueryFitsPlane");
+    addToQuery->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        const std::string query = g_ui.cfg.JqlQuery;
+        const auto fields = g_ui.cfg.SelectedFields;
+        ViewsDashboardStateGuard guard;
+        g_ui.cfg.TrackerType = "Plane";
+        ctx->Yield(3); // the views and the focused pane follow the tracker
+        WithTwoViews(ctx, app, [&](const std::string& a, const std::string&) { CheckAddToQueryOnPlane(ctx, app, a); });
+        g_ui.cfg.JqlQuery = query;
+        g_ui.cfg.SelectedFields = fields;
+    };
+    ImGuiTest* browser = IM_REGISTER_TEST(engine, "ViewsEditorHeader", "FilterTab_OpenInBrowserIsForJira");
+    browser->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        CheckQueryLabelAndBrowser(ctx);
     };
     ImGuiTest* applyKey = IM_REGISTER_TEST(engine, "ViewsEditorHeader", "FilterTab_CtrlEnterAppliesOnceOrRefuses");
     applyKey->TestFunc = [](ImGuiTestContext* ctx) {

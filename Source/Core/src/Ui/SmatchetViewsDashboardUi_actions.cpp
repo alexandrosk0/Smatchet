@@ -15,6 +15,7 @@
 #include "SmatchetToast.h"
 #include "SmatchetUiSession.h"
 #include "SmatchetViewsDashboardUi_detail.h"
+#include "StringUtil.h"
 #include "Tracker/JqlQueryValidatePure.h"
 #include "TrackerFieldSchema.h"
 #include "Ui/SmatchetGridPaneWindows.h"
@@ -99,6 +100,14 @@ bool SmatchetUI::viewsApplyAndSync(AppController& app, UiDrawSession& d, const V
         return false;
     }
     SyncViewsEditorDraft(d, *activeView);
+    // The Apply key runs before the title field draws, so a name still being typed is only in its buffer. Take it the
+    // way Enter there would; a blank one keeps the old name.
+    if (d.viewsTitleEditing && SmatchetViewsDashboardUiDetail::FitsBuffer(d.viewNameBuf, d.viewDraft.Name)) {
+        std::string typedName = TrimCopyAsciiWhitespace(d.viewNameBuf);
+        if (!typedName.empty()) {
+            d.viewDraft.Name = std::move(typedName);
+        }
+    }
     // A query that cannot be sent is neither saved nor run, whichever key or button asked; the error stays under the
     // editor and the edits stay in it.
     const bool isJql = ViewsQueryIsJql(d);

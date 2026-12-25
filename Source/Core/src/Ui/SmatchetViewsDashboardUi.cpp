@@ -366,15 +366,18 @@ void SmatchetUI::drawViewsFilterTab(ViewsDashboardDrawCtx& ctx) {
         ImGui::Spacing();
         const bool isPlane = smatchet::tracker::IsPlaneBackendType(d.cfg.TrackerType);
         ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted(isPlane ? "Plane filter" : "JQL");
+        // Only Jira has a search page BuildJqlSearchUrl can address; the Jira site must not get another tracker's
+        // query.
+        const bool isJql = SmatchetViewsDashboardUiDetail::ViewsQueryIsJql(d);
+        ImGui::TextUnformatted(isPlane ? "Plane filter" : (isJql ? "JQL" : "Query"));
         ImGui::SameLine();
         const std::string currentJql(d.viewJqlEditor.buf);
-        const bool disableOpenJql = currentJql.empty() || d.cfg.Domain.empty() || isPlane;
+        const bool disableOpenJql = currentJql.empty() || d.cfg.Domain.empty() || !isJql;
         if (disableOpenJql) {
             ImGui::BeginDisabled();
         }
         if (ImGui::SmallButton(isPlane ? "Open##Query" : "Open in browser")) {
-            if (!isPlane) {
+            if (isJql) {
                 // The buffer holds display names on Jira — hand the browser the id-canonical
                 // query (names reverse-mapped) so the search matches what the view runs.
                 app.OpenUrl(app.BuildJqlSearchUrl(d.cfg, TrackerQueryAcp_CanonicalQueryForApply(
@@ -419,7 +422,6 @@ void SmatchetUI::drawViewsFilterTab(ViewsDashboardDrawCtx& ctx) {
         static const void* s_checkedCatalog = nullptr;
         static std::size_t s_checkedCatalogSize = 0;
         static TrackerParseExplain::ParseMessage s_checkedProblem;
-        const bool isJql = ViewsQueryIsJql(d);
         const std::shared_ptr<const std::vector<TrackerField>> catalog = isJql ? app.GetAvailableFields() : nullptr;
         const std::size_t catalogSize = catalog ? catalog->size() : 0;
         if (s_checkedJql != isJql || s_checkedCatalog != catalog.get() || s_checkedCatalogSize != catalogSize ||

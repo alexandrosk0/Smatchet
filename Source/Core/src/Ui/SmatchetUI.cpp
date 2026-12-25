@@ -24,6 +24,7 @@
 #include "SmatchetUiDensity.h"
 #include "Ui/TouchInputRouter.h"
 #include "Ui/SmatchetDialogScope.h"
+#include "Ui/IssueKeyQueryPure.h"
 #include "Ui/SmatchetFileDrop.h"
 #include "Ui/SmatchetLinkGesture.h"
 #include "Ui/StartupConfigWarningText.h"
@@ -951,8 +952,10 @@ void SmatchetUI::userInfoAddToQuery(AppController& app, UiDrawSession& d, const 
             ToastType::Warning);
         return;
     }
-    // Per-backend key clause: Plane filter syntax vs Jira JQL.
-    const std::string query = (target->backendKey == "plane") ? ("key:" + issueKey) : ("key = \"" + issueKey + "\"");
+    const ViewDefinition* const paneView = ViewState.FindInBucket(target->backendKey, target->viewId);
+    const std::string query =
+        smatchet::gridsearch::BuildIssueKeyQuery(smatchet::gridsearch::GridSearchBackendFromKey(target->backendKey),
+                                                 paneView ? paneView->Jql : std::string(), issueKey);
     // Shared apply path (slice 2b) — same core the grid search box drives. Each variant maps
     // to this command's own User-Info toast copy; UpdateFailed stays a silent no-op to match
     // the original behaviour (ViewState.UpdateActive false → no toast).

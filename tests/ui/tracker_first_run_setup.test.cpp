@@ -1591,6 +1591,28 @@ static void RegisterConnectSavesVerified(ImGuiTestEngine* engine) {
             IM_CHECK_NO_RET(!g_ui.trackerPrefsConnectSavePending);
             IM_CHECK_NO_RET(!flipCommitted());
 
+            // The check comes back green while the close dialog asks what to do with the edits: nothing is saved
+            // under it, now or after "Keep editing".
+            const char* const closeGuard = "Unsaved changes###PrefsTrackerCloseGuard";
+            const auto guardUp = [closeGuard] {
+                const ImGuiWindow* w = ImGui::FindWindowByName(closeGuard);
+                return w != nullptr && w->WasActive;
+            };
+            g_ui.trackerPrefsTestVerifiedFingerprint = TrackerSetupPure::CredentialFingerprint(g_ui.cfg);
+            g_ui.showPreferences = false;
+            IM_CHECK_NO_RET(YieldUntil(ctx, guardUp, 30));
+            g_ui.trackerPrefsConnectSavePending = true;
+            ctx->Yield(3);
+            IM_CHECK_NO_RET(!g_ui.trackerPrefsConnectSavePending);
+            IM_CHECK_NO_RET(!flipCommitted());
+            if (guardUp()) {
+                ctx->SetRef(closeGuard);
+                ctx->ItemClick("Keep editing");
+                ctx->Yield(3);
+            }
+            IM_CHECK_NO_RET(!guardUp());
+            IM_CHECK_NO_RET(!flipCommitted());
+
             // The pin of the fields as they stand (the buffers load the app's own credentials): Connect
             // saves, which commits the staged edit with them.
             g_ui.trackerPrefsTestVerifiedFingerprint = TrackerSetupPure::CredentialFingerprint(g_ui.cfg);

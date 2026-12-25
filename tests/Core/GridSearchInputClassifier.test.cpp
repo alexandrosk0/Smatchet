@@ -1,10 +1,12 @@
 #include <doctest/doctest.h>
 
 #include "Ui/GridSearchInputClassifier.h"
+#include "Ui/IssueKeyQueryPure.h"
 
 #include <string>
 
 using smatchet::gridsearch::AppliesAsRowFilter;
+using smatchet::gridsearch::BuildIssueKeyQuery;
 using smatchet::gridsearch::ClassifyGridSearchInput;
 using smatchet::gridsearch::GridSearchBackend;
 using smatchet::gridsearch::GridSearchBackendFromKey;
@@ -252,4 +254,19 @@ TEST_CASE("A pasted link the backend cannot open is not a ticket key") {
     CHECK_FALSE(LooksLikePastedIssueUrl("https://wiki.acme.com/display/ENG/Release-2", GridSearchBackend::Jira));
     CHECK(ClassifyGridSearchInput("https://wiki.acme.com/display/ENG/Release-2", GridSearchBackend::Jira) !=
           GridSearchInputKind::TicketKey);
+}
+
+TEST_CASE("The one-issue query is written in the pane tracker's own form (#2887)") {
+    CHECK(BuildIssueKeyQuery(GridSearchBackend::Jira, "", "PROJ-1") == "key = \"PROJ-1\"");
+    CHECK(BuildIssueKeyQuery(GridSearchBackend::Linear, "status = Open", "ENG-1") == "key = \"ENG-1\"");
+    CHECK(BuildIssueKeyQuery(GridSearchBackend::GitHub, "", "o/r#1") == "key = \"o/r#1\"");
+
+    // Plane keeps the project it fetches from and drops the rest of the old filter.
+    const auto plane = GridSearchBackendFromKey("Plane");
+    CHECK(
+        nlohmann::json::parse(BuildIssueKeyQuery(plane, R"({"project_id":"p-1","state":"open","key":"X-9"})", "X-1")) ==
+        nlohmann::json::parse(R"({"project_id":"p-1","key":"X-1"})"));
+    CHECK(BuildIssueKeyQuery(plane, "", "X-1") == R"({"key":"X-1"})");
+    CHECK(BuildIssueKeyQuery(plane, "not json", "X-1") == R"({"key":"X-1"})");
+    CHECK(BuildIssueKeyQuery(plane, R"({"project":7})", "X-\xff") == "{\"key\":\"X-\xEF\xBF\xBD\"}");
 }

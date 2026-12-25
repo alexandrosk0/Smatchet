@@ -66,6 +66,32 @@ TEST_CASE("TranslateJqlToLinearFilter — project / team / text") {
     CHECK_FALSE(txt.HasFilter());
 }
 
+TEST_CASE("TranslateJqlToLinearFilter — an issue key becomes its team and number (#2887)") {
+    for (const char* query : {"key = \"ENG-12\"", "issuekey = ENG-12"}) {
+        CAPTURE(query);
+        const JqlToLinearResult r = TranslateJqlToLinearFilter(query);
+        CHECK(r.Filter["team"]["key"]["eq"] == "ENG");
+        CHECK(r.Filter["number"]["eq"] == 12);
+        CHECK(r.Warning.empty());
+    }
+    for (const char* query : {"key = 12", "key != ENG-12", "key = \"owner/repo#12\""}) {
+        CAPTURE(query);
+        const JqlToLinearResult r = TranslateJqlToLinearFilter(query);
+        CHECK_FALSE(r.HasFilter());
+        CHECK(r.Warning.find("key") != std::string::npos);
+    }
+
+    // A team that contradicts the key is dropped with a warning; it must not turn ENG-12 into OPS-12.
+    const JqlToLinearResult clash = TranslateJqlToLinearFilter("key = ENG-12 AND team = OPS");
+    CHECK(clash.Filter["team"]["key"]["eq"] == "ENG");
+    CHECK(clash.Filter["number"]["eq"] == 12);
+    CHECK(clash.Warning.find("OPS") != std::string::npos);
+    const JqlToLinearResult twoKeys = TranslateJqlToLinearFilter("key = ENG-12 AND key = ENG-13");
+    CHECK(twoKeys.Filter["number"]["eq"] == 12);
+    CHECK(twoKeys.Warning.find("ENG-13") != std::string::npos);
+    CHECK(TranslateJqlToLinearFilter("team = ENG AND key = ENG-12").Warning.empty());
+}
+
 TEST_CASE("TranslateJqlToLinearFilter — AND combines into one filter (implicit AND)") {
     JqlToLinearResult r =
         TranslateJqlToLinearFilter("assignee = currentUser() AND status = \"Open\" AND priority = High");
