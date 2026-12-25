@@ -50,6 +50,10 @@ inline void FillIssueCreateResultTable(sol::state_view sv, const IssueCreateResu
         result["field_failures"] = failures;
         result["fields_queued"] = r.FieldsQueued;
     }
+    if (r.AttachmentsQueued > 0) {
+        // Of the files above, the ones the offline queue sends later: a script must not attach those again.
+        result["attachments_queued"] = r.AttachmentsQueued;
+    }
 }
 
 } // namespace lua
