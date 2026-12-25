@@ -1021,8 +1021,8 @@ the parser reads Outside diff range comments (4) here" "$NO_COMMENTS")")" = "$cl
     [ "$(verdict "$f")" = "oss-manual-trigger-fail" ]
 }
 
-@test "workflow grants checks access (write includes read) so the token can see CodeRabbit's check-run" {
-    grep -qE '^  checks: write$' "$WF"
+@test "workflow grants checks:read so the token can see CodeRabbit's check-run" {
+    grep -qE '^  checks: read$' "$WF"
 }
 
 @test "checkrun: the GraphQL query asks for CheckRun fields and the app slug" {
