@@ -27,10 +27,12 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <future>
 #include <string>
 
 #include "ITrackerConnectivity.h"    // TrackerReachabilityProbeResult / TrackerReachabilityProbeKind
+#include "StringUtil.h"              // TruncateUtf8WithEllipsis
 #include "Sync/SyncTypes.h"          // TrackerConnectivityBannerForUi
 #include "Types/ConnectivityTypes.h" // TrackerConnectivityState
 
@@ -98,8 +100,9 @@ class ConnectivityMonitorService {
     /// connectivity state through these (N per-pane adapters → this one global service).
     /// `transient` travels with the message from the fetch seam that classified it (N12 slice 1)
     /// so the degraded-probe-interval check never re-classifies the composed text.
+    /// Kept short: the text can quote a tracker's answer of any size, and the banner redacts it again on every frame.
     void SetLastTicketSyncWarning(const std::string& message, bool transient) {
-        lastTicketSyncWarning_ = message;
+        lastTicketSyncWarning_ = TruncateUtf8WithEllipsis(message, kMaxTicketSyncWarningBytes);
         lastTicketSyncWarningTransient_ = transient && !message.empty();
     }
     void SetLastState(TrackerConnectivityState state) { lastState_.store(state); }
@@ -166,6 +169,8 @@ class ConnectivityMonitorService {
     // un-repointed writer fail to compile. Second logical writer is TicketSyncService via the
     // adapter's re-pointed SetLastTicketSyncWarning; both run on the UI tick.
     std::string lastTicketSyncWarning_;
+    /// Far above the 240 characters the redactor shows, so a token cut at the end is never visible.
+    static constexpr std::size_t kMaxTicketSyncWarningBytes = 4096;
     /// Whether lastTicketSyncWarning_ stems from a transport-shaped failure — set with the
     /// message (same single-writer UI-tick discipline as the string; see the class comment).
     bool lastTicketSyncWarningTransient_ = false;

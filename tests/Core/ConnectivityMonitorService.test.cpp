@@ -510,3 +510,12 @@ TEST_CASE("ConnectivityMonitorService: a refused refresh is not shown as offline
     svc.ForgetTransientTicketSyncWarning();
     CHECK(svc.LastTicketSyncWarning().empty());
 }
+
+TEST_CASE("ConnectivityMonitorService: a huge tracker answer is not kept whole for the banner (#3008)") {
+    FakeConnectivityDeps deps;
+    ConnectivityMonitorService svc(deps);
+    const std::string prefix = "Showing cached issues — live refresh did not complete: ";
+    svc.SetLastTicketSyncWarning(prefix + std::string(4u * 1024u * 1024u, 'x'), /*transient=*/false);
+    CHECK(svc.LastTicketSyncWarning().size() < 5000u);
+    CHECK(svc.GetBannerForUi(nullptr).RefreshRefused); // still recognised
+}
