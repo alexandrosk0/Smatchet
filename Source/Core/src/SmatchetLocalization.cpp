@@ -2285,6 +2285,10 @@ const TranslationEntry kEntries[] = {
      u8"Cette valeur ne peut pas être affichée. Le bouton Utiliser le mien l'envoie telle quelle."},
     {"offline.conflict.type_or_pick", "Type a value, or pick a side.",
      u8"Saisissez une valeur ou choisissez une version."},
+    {"offline.conflict.other_site",
+     "This edit belongs to another tracker site. Focus a view of that site, then resolve it again.",
+     u8"Cette modification appartient à un autre site de suivi. Activez une vue de ce site, puis résolvez-la à "
+     u8"nouveau."},
     {"offline.conflict.kept_edit", "The edit is still waiting and your resolution is still here.",
      u8"La modification est toujours en attente et votre résolution est conservée."},
     {"link_gesture.toast.title", "Jira links", u8"Liens Jira"},

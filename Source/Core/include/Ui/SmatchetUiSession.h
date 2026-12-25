@@ -486,6 +486,8 @@ struct UiDrawSession {
     bool showConflictResolveModal = false;
     std::int64_t conflictResolveDbId = 0; ///< DB id of the pending_field_edit with the conflict.
     std::string conflictContextJson;      ///< JSON blob: {base,mine,theirs,richKind}
+    std::string conflictBackendKey;       ///< Tracker site key the conflicted edit was queued for.
+    std::string conflictEditKey;          ///< Hash of site, issue, field and payload: tells queued edits apart.
     /// Editor buffer for the "resolved" pane in the conflict modal (~64 KB, lazy-allocated).
     std::vector<char> conflictResolveBuf;
     std::string conflictResolveError; ///< Re-queue failure displayed without discarding the edited value.

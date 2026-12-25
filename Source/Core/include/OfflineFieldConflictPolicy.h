@@ -10,6 +10,8 @@
 // ids, ADF) and plays no part in the detection decision; it is shown in the resolve
 // modal for the user's benefit only.
 
+#include "Sha256.h"
+
 #include <cstddef>
 #include <string>
 
@@ -85,6 +87,31 @@ inline bool RecordedMineIsQueuedValue(bool hasFlag, bool flag, bool hasBase, con
         return flag;
     }
     return !hasBase || mine != base;
+}
+
+/// Tells one queued edit from another: a hash of its site, issue, field and payload.
+inline std::string QueuedEditKey(const std::string& site, const std::string& issue, const std::string& field,
+                                 const std::string& payload) {
+    return smatchet::hashing::Sha256Hex(site + '\n' + issue + '\n' + field + '\n' + payload);
+}
+
+/// The base stored with a resolution kept from a Cancel: which queued edit it was typed for (`editKey`, one line)
+/// and what the field held when it opened (`seed`).
+inline std::string KeptResolutionBase(const std::string& editKey, const std::string& seed) {
+    return "edit:" + editKey + "\n" + seed;
+}
+
+/// Whether a kept resolution with this `base` belongs to the conflict that now opens. A queue id alone does not
+/// say so: a recreated cache gives the same ids out again. A base without an edit key is the seed alone (an older
+/// build wrote it). It counts when it is not empty, against the seed or against `untrustedMine`, the text such a
+/// build opened with where this one opens empty (RecordedMineIsQueuedValue). An empty one fits any conflict that
+/// opens empty, so it proves nothing.
+inline bool KeptResolutionBelongs(const std::string& base, const std::string& editKey, const std::string& seed,
+                                  const std::string& untrustedMine) {
+    if (base == KeptResolutionBase(editKey, seed)) {
+        return true;
+    }
+    return !base.empty() && (base == seed || base == untrustedMine);
 }
 
 } // namespace OfflineFieldConflictPolicy
