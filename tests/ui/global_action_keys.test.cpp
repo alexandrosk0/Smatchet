@@ -12,7 +12,8 @@
 //   E. DashboardKeys_AltN_OnlyAltN         Alt+N creates a view in the Views dashboard; Ctrl+N and Ctrl+Shift+N
 //                                          do not (#151).
 //   F. Palette_CtrlK                       Ctrl+K opens the command palette; Ctrl+Shift+V does not.
-//   G. PasteAsPlainText_CtrlShiftV         Ctrl+Shift+V pastes into a text field, and opens no palette (#150).
+//   G. PasteAsPlainText_CtrlShiftV         Ctrl+Shift+V pastes into a text field and opens no palette (#150);
+//                                          held down, it pastes once.
 //   H. DashboardKeys_WorkOnTheMobileViewsPage
 //                                          the mobile shell's Views page is the dashboard too: Alt+N creates a view
 //                                          there while the desktop window's show flag is off.
@@ -440,6 +441,14 @@ void RegisterPasteAsPlainText(ImGuiTestEngine* engine) {
         }
         IM_CHECK_NO_RET(pasted);
         IM_CHECK_NO_RET(!PaletteOpen());
+        // Held down, the chord pastes once: Dear ImGui stops the repeat, because Shift is missing from the modifiers
+        // it saw at the end of the last frame.
+        ctx->KeyHold(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_V, 0.6f);
+        int pastes = 0;
+        for (const char* at = g_ui.viewsSidebarSearchBuf; (at = std::strstr(at, "zzpasted")) != nullptr; ++at) {
+            ++pastes;
+        }
+        IM_CHECK_EQ_NO_RET(pastes, 2); // the press above and the press of the hold
         std::snprintf(g_ui.viewsSidebarSearchBuf, sizeof(g_ui.viewsSidebarSearchBuf), "%s", savedSearch.c_str());
         ImGui::ClearActiveID();
         ctx->SetInputMode(ImGuiInputSource_Mouse);
