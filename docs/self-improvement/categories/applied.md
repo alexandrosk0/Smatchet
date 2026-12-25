@@ -2650,3 +2650,58 @@ Reproduce on `develop` with a bucket-E case that reopens a replaced Comments vie
 
 Resolution: test timing, not an app bug, and not about reopening: a first open does the same. Dear ImGui drops the key on the first two frames the caret is in the box: a text field reads no keys on the frame it becomes active, asks for its shortcuts on the next, and gets them on the one after. The text stays in the box, so a second press posts it. `DescriptionComposer/Comments_CtrlEnterPostsRightAfterTheCaretLands` checks that the key posts from the third frame on, on a first open and after a replace. Its driver, `test-ui-description-composer.sh`, now runs in the Jira fixture job.
 Last-reviewed: 2026-12-25
+
+# The Whisper banner's "Download + enable" button has no bucket-E case
+
+- **Category**: test
+- **Priority**: P3
+- **Date**: 2026-12-23
+- **Status**: applied (2026-12-25)
+
+## What happened
+
+`tests/ui/whisper_setup_banner.test.cpp` covers "No thanks", Zen mode and the answered state, but no test clicks "Download + enable". The consent check behind it is unit-tested (`tests/Plugins/Whisper/ModelDownloaderConsent.test.cpp`); what the click does to the config and the banner is not. Clicking it for real starts a model download.
+
+## Concrete next action
+
+Draw the banner through `WhisperPlugin::DrawMainWindowBanner` with an `IAppThreading` that keeps the background task instead of running it, click the button, and check the model, the enabled flag, the consent stamp and the progress state. The downloader is a process-wide static that then stays "running", so it also needs a way for a test to finish or reset it without the network.
+
+Applied 2026-12-25. `WhisperSetupBanner/DownloadStampsConsentAndShowsProgress` draws the banner through the plugin host with an `IAppThreading` that keeps the task, clicks "Enable" and "Download + enable", and checks the model, the enabled flag, the consent stamp, the save request and the progress view. No reset was needed in the product code: the test puts a directory where the `.partial` file belongs, so the real worker, run at the end, stops before any request and the downloader is free again. The driver now also redirects the platform folder, where models are stored.
+
+# No test checks that every field a tracker lets you edit can wait in the offline queue
+
+- **Category**: test
+- **Priority**: P2
+- **Date**: 2026-12-24
+- **Observed on**: the review of tracker parity slice S4 (#2885).
+- **Status**: applied (2026-12-25)
+
+## What happened
+
+A catalog field without a `Family` keeps `TrackerFieldFamily::Unknown`, and `FieldEditPipelineService::FieldEditSupportsOfflineQueue` then refuses to queue its edits. Linear's new title and description had this fault until the review found it, and GitHub's built-in fields have always had it (#3299). The backend tests check field ids and options, and the queue tests build their own fields, so neither can see it.
+
+## Concrete next action
+
+- Add one test that takes the field catalog of each tracker client from the HTTP fixtures and checks `FieldEditSupportsOfflineQueue` for every field that is not read-only and that `FetchIssueEditMeta` marks editable.
+- In the same test, check that `TryDescribeQueuedFieldValueReadable` finds the queued text in each `BuildFieldPayload` result, which is what the offline conflict dialog shows.
+- Check too that the editor which commits each such field leaves a conflict base, rich or scalar. The long-text editor left none for a tracker without rich text, and only the review of the whole branch saw it.
+
+Applied 2026-12-25. `tests/Core/EditableFieldsQueueOffline.test.cpp` takes the field catalog and the editable set of the four real clients from a loopback server and queues an edit of every editable field through `FieldEditPipelineService`. Jira names its editable fields per issue, so its case has one field of every kind the queue takes. It checks that the queue takes the field, that the row holds a conflict base from each of the two editor captures, and that the conflict dialog can read the queued value. GitHub's five built-in fields are listed there as the known gap of #3299; the test fails when that list no longer matches.
+
+# No UI test creates an issue on a GitHub or Linear pane
+
+- **Category**: test
+- **Priority**: P2
+- **Date**: 2026-12-24
+- **Observed on**: Issue #2882 (tracker parity, slice S1)
+- **Status**: applied (2026-12-25)
+
+## What happened
+
+Creating an issue on GitHub or Linear was refused for lack of an issue type, and no test showed it. S1 fixes the create and pins it with HTTP and pipeline tests. The plan (`docs/plans/active/tracker-parity.md` § Verification) also promised a UI test, which needs the Windows UI-test build and was not written with S1.
+
+## What would close it
+
+A bucket-E case on the second-tracker pane (`tests/ui/two_tracker_panes.h`): fill the new-issue row with a title and no issue type, submit, and check that the create reaches that pane's tracker and the row appears.
+
+Applied 2026-12-25. `GridPanes/SecondTracker_CreatesWithoutAnIssueType` opens a GitHub pane beside the Jira one, types a title into its new-issue row, leaves the issue type empty and presses Create. The create reaches the GitHub client only, and the row appears in that pane. It runs on Linux too.
