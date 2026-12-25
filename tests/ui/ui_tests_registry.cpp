@@ -19,6 +19,7 @@ extern "C" void SmatchetRegisterHelpMarkerKeyboardFocusTests(ImGuiTestEngine* en
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)
 extern "C" void SmatchetRegisterMcpLuaFreshStateRaceTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterLuaScriptRunLimitsTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterLuaApproveClickTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterAutomationReloadHooksRaceTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterScenarioLuaProviderBindTests(ImGuiTestEngine* engine);
 #endif
@@ -227,7 +228,9 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
     SmatchetRegisterWhisperAiAssistantAutosendTests(engine);
 #endif
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)
-    SmatchetRegisterLuaScriptRunLimitsTests(engine); // last: leaves a setup script on the active list
+    // last: both leave setup scripts on the active list
+    SmatchetRegisterLuaScriptRunLimitsTests(engine);
+    SmatchetRegisterLuaApproveClickTests(engine);
 #endif
 }
 
