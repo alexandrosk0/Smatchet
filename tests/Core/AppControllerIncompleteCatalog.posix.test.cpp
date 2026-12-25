@@ -1,6 +1,7 @@
-// AppController::RefreshFieldCatalog when Jira answers the field list but not every option list (#2933): the pane gets
-// the saved options for what is missing, and the saved copy keeps them. Linked into SmatchetCommandsTests: it needs the
-// real (headless) AppController, which only the posix-core-check archive provides.
+// The three catalog fetches (RefreshFieldCatalog, a pane's own, the grid's) when Jira answers the field list but not
+// every option list (#2933): the pane gets the saved options for what is missing, and the saved copy keeps them. Linked
+// into SmatchetCommandsTests: it needs the real (headless) AppController, which only the posix-core-check archive
+// provides.
 
 #include <doctest/doctest.h>
 
@@ -11,9 +12,12 @@
 #include "ConfigManager.h"
 #include "FieldCatalogCache.h"
 #include "GridContextDepsAdapter.h"
+#include "Ui/SmatchetUiSession.h"
 
+#include <chrono>
 #include <memory>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -75,4 +79,41 @@ TEST_CASE("AppController::RefreshFieldCatalog keeps the saved options for a list
         FieldCatalogCache::BuildFieldCatalogCacheKey(ConfigManager::Load(), std::string()), saved, components,
         issueTypeMeta, error));
     CHECK(PriorityOptions(saved) == std::vector<std::string>{"High", "Low"});
+}
+
+TEST_CASE("Pane catalog: a list that could not be loaded keeps the saved options") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    AppController app;
+    const TrackerConfig cfg = ConfigManager::Load();
+    GridLiveContext* const pane =
+        app.EnsurePaneContextLive("pane-incomplete", ConfigManager::NormalizeViewsBackendKey(cfg.TrackerType));
+    REQUIRE(pane != nullptr);
+    REQUIRE(RefreshWith(app, PriorityCatalog({"High", "Low"}, false)));
+    REQUIRE_FALSE(app.IsPaneFieldCatalogPopulated("pane-incomplete"));
+    auto backend = std::make_unique<smatchet_tests::FakeTrackerClient>();
+    backend->SetFieldCatalogResult(PriorityCatalog({}, true));
+    GridContextDepsAdapter paneAdapter(app, *pane);
+    paneAdapter.SetBackend(std::move(backend));
+
+    app.KickPaneCatalogFetchForTest("pane-incomplete", cfg, std::string());
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (!app.IsPaneFieldCatalogPopulated("pane-incomplete") && std::chrono::steady_clock::now() < deadline) {
+        app.mainThreadDispatcher.Drain();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    REQUIRE(app.IsPaneFieldCatalogPopulated("pane-incomplete"));
+    CHECK(PriorityOptions(*app.GetPaneAvailableFields("pane-incomplete")) == std::vector<std::string>{"High", "Low"});
+}
+
+TEST_CASE("Grid catalog: a list that could not be loaded keeps the saved options") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    AppController app;
+    REQUIRE(RefreshWith(app, PriorityCatalog({"High", "Low"}, false)));
+    const auto backend = std::make_shared<smatchet_tests::FakeTrackerClient>();
+    backend->SetFieldCatalogResult(PriorityCatalog({}, true));
+
+    FieldCatalogFetchResult result;
+    FetchGridFieldCatalogInto(result, ConfigManager::Load(), std::string(), backend, app.FocusedCacheBackendKey());
+    REQUIRE(result.Ok);
+    CHECK(PriorityOptions(result.Fields) == std::vector<std::string>{"High", "Low"});
 }

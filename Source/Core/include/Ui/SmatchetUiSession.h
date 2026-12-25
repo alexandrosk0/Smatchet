@@ -254,6 +254,11 @@ struct FieldCatalogFetchResult {
     std::string Warning;
 };
 
+/// The grid's catalog fetch: fills `result`, which the UI thread applies. Sends requests, so it runs on a worker only.
+void FetchGridFieldCatalogInto(FieldCatalogFetchResult& result, const TrackerConfig& fetchCfg,
+                               const std::string& activeViewJql, const std::shared_ptr<ITrackerBackend>& latchedBackend,
+                               const std::string& cacheBackendKey);
+
 /** Worker-built snapshot for Backend Audit window (applied on UI thread). */
 struct AuditDisplayCachePayload {
     std::vector<nlohmann::json> Events;

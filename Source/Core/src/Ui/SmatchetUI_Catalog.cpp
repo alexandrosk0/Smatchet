@@ -39,11 +39,9 @@ static std::string ResolveCatalogProjectKey(const std::shared_ptr<ITrackerBacken
                                             std::string());
 }
 
-// The grid's catalog fetch, run on a worker: fills `result`, which the UI thread applies.
-static void FetchGridFieldCatalogInto(FieldCatalogFetchResult& result, const TrackerConfig& fetchCfg,
-                                      const std::string& activeViewJql,
-                                      const std::shared_ptr<ITrackerBackend>& latchedBackend,
-                                      const std::string& cacheBackendKey) {
+void FetchGridFieldCatalogInto(FieldCatalogFetchResult& result, const TrackerConfig& fetchCfg,
+                               const std::string& activeViewJql, const std::shared_ptr<ITrackerBackend>& latchedBackend,
+                               const std::string& cacheBackendKey) {
     result.BackendKey = ConfigManager::NormalizeViewsBackendKey(fetchCfg.TrackerType);
     result.CacheBackendKey = cacheBackendKey;
     const std::shared_ptr<ITrackerBackend> backend = latchedBackend;
