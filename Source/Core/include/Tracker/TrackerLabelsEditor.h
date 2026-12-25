@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-class AppController;
+class IAppTicketData;
 struct PendingFieldEdit;
 
 namespace TrackerLabelsEditor {
@@ -21,7 +21,7 @@ using QueueLabelEditFn =
 /// `queueEdit` gets the whole new label set at each tick (the caller collects it, GridListEdit.h); an edit another
 /// cell left unfinished goes to `pendingEdits`.
 /// `cacheBackendKey` is the drawn pane's AppController::PaneCacheBackendKey; it scopes the Recent section.
-void RenderLabelsFieldEditor(const AppController& app, const CachedTicket& ticket, const TrackerField& field,
+void RenderLabelsFieldEditor(const IAppTicketData& tickets, const CachedTicket& ticket, const TrackerField& field,
                              const std::string& currentValue, const std::string& preview,
                              const QueueLabelEditFn& queueEdit, SpreadsheetState& state,
                              std::vector<PendingFieldEdit>& pendingEdits, const std::string& cacheBackendKey,

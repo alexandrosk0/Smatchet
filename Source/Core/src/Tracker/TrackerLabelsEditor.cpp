@@ -1,8 +1,7 @@
 #include "TrackerLabelsEditor.h"
-// SMATCHET_DEVIATION(rule=no-appcontroller-include-in-domain; reason=the labels editor reads the active-tickets snapshot, resolves display values and the backend key through the AppController it is handed, and no single narrower IApp* interface covers all three; owner=tracker; revisit=2027-05-28)
-#include "AppController.h"
 #include "FilterDropdown.h"
 #include "GridListEdit.h"
+#include "Interfaces/IAppTicketData.h"
 #include "RecentSelections.h"
 #include "StringUtil.h"
 #include "TrackerOptionDropdown.h"
@@ -26,11 +25,11 @@ using TrackerLabelsPure::SortAndUniqueLabels;
 
 namespace {
 
-std::vector<std::string> CollectLabelSuggestions(const AppController& app, const CachedTicket& ticket,
+std::vector<std::string> CollectLabelSuggestions(const IAppTicketData& tickets, const CachedTicket& ticket,
                                                  const std::string& currentValue) {
     std::vector<std::string> labels;
     AppendCsvLabels(labels, currentValue);
-    const auto ticketsSnap = app.GetActiveTicketsSnapshot();
+    const auto ticketsSnap = tickets.GetActiveTicketsSnapshot();
     for (const auto& candidate : *ticketsSnap) {
         AppendCsvLabels(labels, candidate.GetFieldValue("labels"));
     }
@@ -60,7 +59,7 @@ namespace TrackerLabelsEditor {
 
 bool IsLabelsField(const std::string& fieldId) { return ToLowerAsciiCopy(fieldId) == "labels"; }
 
-void RenderLabelsFieldEditor(const AppController& app, const CachedTicket& ticket, const TrackerField& field,
+void RenderLabelsFieldEditor(const IAppTicketData& tickets, const CachedTicket& ticket, const TrackerField& field,
                              const std::string& currentValue, const std::string& preview,
                              const QueueLabelEditFn& queueEdit, SpreadsheetState& state,
                              std::vector<PendingFieldEdit>& pendingEdits, const std::string& cacheBackendKey,
@@ -69,7 +68,7 @@ void RenderLabelsFieldEditor(const AppController& app, const CachedTicket& ticke
         queueEdit(ticket.id, field, values);
     };
 
-    const std::vector<std::string> suggestions = CollectLabelSuggestions(app, ticket, currentValue);
+    const std::vector<std::string> suggestions = CollectLabelSuggestions(tickets, ticket, currentValue);
 
     const std::string comboId = "##LabelsMultiSelect_" + ticket.id + "_" + field.Id;
     const std::string editorKey = ticket.id + "::" + field.Id;

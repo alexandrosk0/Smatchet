@@ -186,6 +186,7 @@ Applied 2026-12-22. Worked through V1-V22 against the current code. Covered by e
   Resolution: the file now draws through `SmatchetLocalizedImGui` like its siblings, with a French row for each label, help line and tooltip, and every Preferences setting label has one too. `tests/Core/LocalizationCoverage.test.cpp` checks the setting labels. The p4 check's lines that carry a path or a version ("File not found: ...") stay in English.
   Status: applied
   Last-reviewed: 2026-12-23
+
 # Inline grid-cell editor lacks the required-field glyph
 
 - **Category**: debt · **Priority**: P3 (fold-in) · **Filed**: 2026-08-29 (migrated from

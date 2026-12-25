@@ -883,8 +883,9 @@ std::string ResolveDrawingPaneDisplayValue(const IAppTicketMutations& mutations,
     const std::shared_ptr<ITrackerBackend> backend = s_Latched.Backend.lock();
     std::string shown = backend ? backend->Reader().ResolveDisplayValue(fieldId, field, value) : value;
     // A pane that took its catalog from another pane of the same site has a client that fetched no lists of its own,
-    // so it hands an id back unchanged. The catalog the cell was given still names it.
-    if (field != nullptr && !value.empty() && shown == value) {
+    // so it hands a status or sprint id back unchanged. The catalog the cell was given still names it. Only these two:
+    // their lists are short, and scanning a user list for every cell of every frame costs milliseconds.
+    if (field != nullptr && (field->Id == "status" || field->Id == "sprint") && !value.empty() && shown == value) {
         const TrackerFieldOption* option = tracker_field_options::FindById(field->AllowedValueOptions, value);
         if (option != nullptr && !option->Value.empty()) {
             shown = option->Value;
