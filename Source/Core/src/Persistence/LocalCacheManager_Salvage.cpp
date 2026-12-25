@@ -453,27 +453,6 @@ void CopyAllSalvageTables(const LocalCacheManager::ConnGuard& guard, SQLite::Dat
     LOG_TRACE("cache.db: salvage fix-ups done: %d sending action(s) marked ambiguous", madeAmbiguous);
 }
 
-/// What the older file's own record must say from now on: its rows, as they were there, are in this database.
-smatchet::persistence::QueueCopyRecord DescribeCarriedRows(const LocalCacheManager::ConnGuard& guard,
-                                                           SQLite::Database& db, const std::string& token,
-                                                           const std::string& target,
-                                                           const smatchet::persistence::QueueIdShifts& shifts) {
-    smatchet::persistence::QueueCopyRecord record;
-    record.Token = token;
-    record.Target = target;
-    for (smatchet::persistence::QueueIdShifts::const_iterator it = shifts.begin(); it != shifts.end(); ++it) {
-        const std::string from = " FROM main." + it->first + " WHERE id > " + std::to_string(it->second);
-        smatchet::persistence::CopiedQueueRows rows;
-        rows.MaxId =
-            QueryId(guard, db, "SELECT COALESCE(MAX(id), " + std::to_string(it->second) + ")" + from) - it->second;
-        rows.MaxCreatedAt = QueryId(guard, db, "SELECT COALESCE(MAX(created_at), 0)" + from);
-        if (rows.MaxId > 0) {
-            record.Tables[it->first] = rows;
-        }
-    }
-    return record;
-}
-
 /// Puts `record` first in the older file's list and stores it.
 bool AnnounceCopy(const std::string& source, const smatchet::persistence::QueueCopyRecord& record,
                   std::vector<smatchet::persistence::QueueCopyRecord> copies) {
@@ -533,7 +512,9 @@ LocalCacheManager::CopyQueuesFromWorkingFile_(const ConnGuard& guard, const std:
             guard, db, *other, !legacy, [this]() { return OpenAbortRequested_(); }, run.Incomplete, run.QueuedRows,
             shifts);
         if (legacy) {
-            record = DescribeCarriedRows(guard, db, source.Token, dbPath_, shifts);
+            record.Token = source.Token;
+            record.Target = dbPath_;
+            record.Tables = smatchet::persistence::DescribeQueueRows(db, shifts);
         }
         for (std::size_t i = 0; !copies.empty() && i < smatchet::persistence::kQueueTablePairCount; ++i) {
             // Rows an even earlier copy took elsewhere may have been sent there: the user decides.

@@ -41,7 +41,7 @@ struct OwedQueueSource {
     std::vector<std::string> Copies;
 };
 
-/// The copied rows of one queue table, as they were in the SOURCE file.
+/// The copied rows of one queue table and of its failed list, as they were in the SOURCE file.
 struct CopiedQueueRows {
     std::int64_t MaxId = 0;
     /// Newest `created_at` among them (0 when the table has none): a file recreated later starts its ids again, and its

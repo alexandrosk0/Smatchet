@@ -77,6 +77,11 @@ void MakeCache(const std::string& path, int rows) {
     }
 }
 
+void FailCreate(const std::string& path, std::int64_t id) {
+    LocalCacheManager cache(path);
+    cache.ArchivePendingCreate(id, "rejected", "no");
+}
+
 LegacyCacheImportOptions Quick() {
     LegacyCacheImportOptions options;
     options.BusyBudgetMs = 50;
@@ -208,6 +213,40 @@ TEST_CASE("queue survival I6: the queue of a cache that was locked during the im
     CHECK(Access::QueryInt(old, kLive) == 3);
     LocalCacheManager cache(target);
     CHECK(Access::QueryInt(cache, kLive) == 2);
+}
+
+TEST_CASE("queue survival I6: failed rows of a cache that arrives later go back with it") {
+    TempDir dir;
+    const std::string best = dir.File("best.sqlite");
+    const std::string locked = dir.File("locked.sqlite");
+    const std::string target = dir.File("new.sqlite");
+    MakeCache(best, 2);
+    FailCreate(best, 2);
+    MakeCache(locked, 3);
+    FailCreate(locked, 3);
+    {
+        SQLite::Database holder(locked, SQLite::OPEN_READWRITE);
+        holder.exec("PRAGMA locking_mode = EXCLUSIVE");
+        holder.exec("BEGIN EXCLUSIVE");
+        REQUIRE(ImportLegacyLocalCacheIfNeeded(target, {best, locked}, Quick()).Kind ==
+                LegacyCacheImportKind::Imported);
+        holder.exec("ROLLBACK");
+    }
+    {
+        LocalCacheManager cache(target); // the ids of the late rows are shifted past its own
+        CHECK(Access::QueryInt(cache, kLive) == 3);
+        CHECK(Access::QueryInt(cache, kDead) == 2);
+    }
+    {
+        LocalCacheManager old(locked);
+        CHECK(Access::QueryInt(old, kLive) == 2);
+        CHECK(Access::QueryInt(old, kDead) == 1);
+        CHECK(Access::QueryInt(old, "SELECT original_id FROM pending_creates_dead") == 3);
+    }
+    LocalCacheManager cache(target);
+    CHECK(Access::QueryInt(cache, kLive) == 1);
+    CHECK(Access::QueryInt(cache, kDead) == 1);
+    CHECK(Access::QueryInt(cache, "SELECT original_id FROM pending_creates_dead") == 2);
 }
 
 TEST_CASE("queue survival I7: while one session borrows the older file, another one does not import it (#3063)") {
@@ -504,6 +543,62 @@ TEST_CASE("queue survival: a row that failed over there comes back once") {
     LocalCacheManager cache(target);
     CHECK(Access::QueryInt(cache, kLive) == 0);
     CHECK(Access::QueryInt(cache, kDead) == 0);
+}
+
+TEST_CASE("queue survival: rows that had failed before the copy are never in two failed lists") {
+    for (int kind = 0; kind < 3; ++kind) {
+        CAPTURE(kind);
+        TempDir dir;
+        const std::string source = dir.File("old.sqlite");
+        const std::string target = dir.File("new.sqlite");
+        MakeCache(source, 3);
+        int failed = 1;
+        if (kind == 0) { // above every row still queued
+            FailCreate(source, 3);
+        } else if (kind == 1) { // with nothing left queued
+            FailCreate(source, 1);
+            FailCreate(source, 2);
+            FailCreate(source, 3);
+            failed = 3;
+        } else { // newer than every row still queued
+            {
+                SQLite::Database raw(source, SQLite::OPEN_READWRITE);
+                raw.exec("UPDATE pending_creates SET created_at = created_at + 100 WHERE id = 1");
+            }
+            FailCreate(source, 1);
+        }
+        REQUIRE(ImportLegacyLocalCacheIfNeeded(target, {source}, Quick()).Kind == LegacyCacheImportKind::Imported);
+        SUBCASE("going back brings them along") {
+            {
+                LocalCacheManager old(source);
+                CHECK(Access::QueryInt(old, kLive) == 3 - failed);
+                CHECK(Access::QueryInt(old, kDead) == failed);
+            }
+            LocalCacheManager cache(target);
+            CHECK(Access::QueryInt(cache, kLive) == 0);
+            CHECK(Access::QueryInt(cache, kDead) == 0);
+            CHECK(cache.EnqueuePendingCreate(kSite, "{}") > 3); // no id is handed out twice
+        }
+        SUBCASE("they stay with a target that is in use") {
+            LocalCacheManager running(target);
+            LocalCacheManager old(source);
+            CHECK(Access::QueryInt(running, kDead) == failed);
+            CHECK(Access::QueryInt(old, kLive) == 0);
+            CHECK(Access::QueryInt(old, kDead) == 0);
+        }
+        SUBCASE("a row restored over there is sent from there only") {
+            {
+                LocalCacheManager cache(target);
+                REQUIRE(cache.RestoreDeadPendingCreate(
+                    Access::QueryInt(cache, "SELECT MIN(original_id) FROM pending_creates_dead")));
+            }
+            LocalCacheManager old(source);
+            CHECK(Access::QueryInt(old, kDead) == failed - 1);
+            CHECK(Access::QueryInt(old, kLive) == 3 - failed);
+            LocalCacheManager cache(target);
+            CHECK(Access::QueryInt(cache, kLive) == 1);
+        }
+    }
 }
 
 TEST_CASE("queue survival: a WAL without its database is never destroyed") {

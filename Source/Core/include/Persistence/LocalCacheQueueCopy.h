@@ -63,8 +63,9 @@ bool IsPlainTable(SQLite::Database& db, const std::string& table);
 /// adopt would run on every later write.
 bool HoldsForeignSchema(SQLite::Database& db);
 
-/// What identifies the live queue rows now in `db`; tables without rows are left out.
-std::map<std::string, CopiedQueueRows> DescribeLiveQueueRows(SQLite::Database& db);
+/// What identifies the queue rows now in `db` whose ids lie above `shifts`, by their live table; a table without any is
+/// left out. The failed rows count by the live id they had: they move, and must be found again, with the live ones.
+std::map<std::string, CopiedQueueRows> DescribeQueueRows(SQLite::Database& db, const QueueIdShifts& shifts);
 
 /// Stores "the rows of copy `token` are in this database" in `cache_meta` (created when an old file has none). Part of
 /// the caller's transaction, if one is open.

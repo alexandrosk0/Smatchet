@@ -143,6 +143,8 @@ None.
 - The first version took rows back in two commits and copied from files another session could have open. Two reviews
   found stops where a row was lost or sent twice; hence the `queue_lent` marker, `SoleUse` and the fingerprint.
 - An older file that another session has open is used for the session and no longer imported.
+- A copy record covers the failed rows by the live id they had. At first it covered only the ids still queued, so a row
+  that had failed before the copy stayed in both failed lists.
 - Not done: checking the owner of a file on Windows.
 
 ## Verification (actual)

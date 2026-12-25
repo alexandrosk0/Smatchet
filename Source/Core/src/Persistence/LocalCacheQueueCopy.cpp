@@ -264,11 +264,12 @@ const CopiedQueueRows* RowsOf(const QueueCopyRecord& record, const char* table) 
     return rows == record.Tables.end() ? nullptr : &rows->second;
 }
 
-/// The failed rows moved with the live ones: left here too, the user could send both.
-void DropFailedRows(SQLite::Database& db, const QueueTablePair& pair, const CopiedQueueRows* rows, std::int64_t shift) {
+/// The failed rows go with the live ones: left here too, the user could send both.
+void DropFailedRows(SQLite::Database& db, const QueueTablePair& pair, const CopiedQueueRows* rows, std::int64_t shift,
+                    bool checkCreated) {
     if (rows != nullptr && IsPlainTable(db, pair.Dead)) {
         db.exec(std::string("DELETE FROM ") + pair.Dead + " WHERE " +
-                CopiedRowsWhere("original_id", *rows, shift, false));
+                CopiedRowsWhere("original_id", *rows, shift, checkCreated));
     }
 }
 
@@ -340,7 +341,7 @@ void TakeQueueBack(SQLite::Database& db, const QueueCopyRecord& record, OtherDat
             other.Db->exec(std::string("DELETE FROM ") + live + " WHERE " +
                            CopiedRowsWhere("id", rows->second, other.Shifts[live], false));
         }
-        DropFailedRows(*other.Db, kQueueTablePairs[i], RowsOf(record, live), other.Shifts[live]);
+        DropFailedRows(*other.Db, kQueueTablePairs[i], RowsOf(record, live), other.Shifts[live], false);
     }
     DeleteMeta(*other.Db, kLentPrefix + record.Token);
     other.Db->exec("COMMIT");
@@ -360,6 +361,7 @@ void LeaveQueueThere(SQLite::Database& db, const QueueCopyRecord& record) {
         if (rows != nullptr) {
             dropped += db.exec(std::string("DELETE FROM ") + kQueueTablePairs[i].Live + " WHERE " +
                                CopiedRowsWhere("id", *rows, 0, true));
+            DropFailedRows(db, kQueueTablePairs[i], rows, 0, true);
         }
     }
     txn.commit();
@@ -425,25 +427,40 @@ bool HoldsForeignSchema(SQLite::Database& db) {
     return foreign.executeStep() && foreign.getColumn(0).getInt64() != 0;
 }
 
-std::map<std::string, CopiedQueueRows> DescribeLiveQueueRows(SQLite::Database& db) {
+std::map<std::string, CopiedQueueRows> DescribeQueueRows(SQLite::Database& db, const QueueIdShifts& shifts) {
     std::map<std::string, CopiedQueueRows> tables;
     for (std::size_t i = 0; i < kQueueTablePairCount; ++i) {
-        const char* const table = kQueueTablePairs[i].Live;
-        if (!IsPlainTable(db, table)) {
-            continue;
+        const QueueTablePair& pair = kQueueTablePairs[i];
+        const QueueIdShifts::const_iterator by = shifts.find(pair.Live);
+        const std::int64_t shift = by == shifts.end() ? 0 : by->second;
+        CopiedQueueRows rows;
+        bool datedAll = true;
+        const char* const parts[][2] = {{pair.Live, "id"}, {pair.Dead, "original_id"}};
+        for (std::size_t part = 0; part < sizeof(parts) / sizeof(parts[0]); ++part) {
+            const std::string table = parts[part][0];
+            const std::string id = parts[part][1];
+            if (!IsPlainTable(db, table)) {
+                continue;
+            }
+            const std::vector<std::string> columns = ColumnNames(db, table);
+            if (!Contains(columns, id)) {
+                continue; // not a queue table of ours
+            }
+            const bool dated = Contains(columns, "created_at");
+            datedAll = datedAll && dated;
+            const std::string first = std::to_string(shift);
+            SQLite::Statement q(db, "SELECT COALESCE(MAX(" + id + "), " + first + "), " +
+                                        (dated ? "COALESCE(MAX(created_at), 0)" : "0") + " FROM " + table + " WHERE " +
+                                        id + " > " + first + " AND " + id +
+                                        " <= " + std::to_string(shift + kMaxQueueNumber));
+            if (q.executeStep()) {
+                rows.MaxId = (std::max)(rows.MaxId, static_cast<std::int64_t>(q.getColumn(0).getInt64()) - shift);
+                rows.MaxCreatedAt = (std::max)(rows.MaxCreatedAt, static_cast<std::int64_t>(q.getColumn(1).getInt64()));
+            }
         }
-        const std::vector<std::string> columns = ColumnNames(db, table);
-        if (!Contains(columns, "id")) {
-            continue; // not a queue table of ours
-        }
-        const bool hasCreated = Contains(columns, "created_at");
-        SQLite::Statement q(db, std::string("SELECT COALESCE(MAX(id), 0), ") +
-                                    (hasCreated ? "COALESCE(MAX(created_at), 0)" : "0") + " FROM " + table);
-        if (q.executeStep() && q.getColumn(0).getInt64() > 0) {
-            CopiedQueueRows rows;
-            rows.MaxId = q.getColumn(0).getInt64();
-            rows.MaxCreatedAt = q.getColumn(1).getInt64();
-            tables[table] = rows;
+        if (rows.MaxId > 0) {
+            rows.MaxCreatedAt = datedAll ? rows.MaxCreatedAt : 0;
+            tables[pair.Live] = rows;
         }
     }
     return tables;
@@ -703,7 +720,7 @@ void ResolveLentQueues(SQLite::Database& db, const std::string& dbPath) {
             if (answer == Lender::TookThem) {
                 db.exec(std::string("DELETE FROM ") + pair.Live + " WHERE " +
                         CopiedRowsWhere("id", *rows, shifts[pair.Live], false));
-                DropFailedRows(db, pair, rows, shifts[pair.Live]);
+                DropFailedRows(db, pair, rows, shifts[pair.Live], false);
             } else {
                 (void)ParkCopiedRows(db, pair, *rows, shifts[pair.Live],
                                      IsFollowableTarget(taker, dbPath) ? taker : "");

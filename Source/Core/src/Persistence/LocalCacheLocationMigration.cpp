@@ -691,7 +691,7 @@ bool StampCopy(const std::string& tmp, const std::string& source, QueueCopyRecor
             SQLite::Database db(tmp, SQLite::OPEN_READWRITE);
             db.exec("PRAGMA trusted_schema = OFF");
             ResolveLentQueues(db, source);
-            record.Tables = DescribeLiveQueueRows(db);
+            record.Tables = DescribeQueueRows(db, QueueIdShifts());
             if (!record.Tables.empty()) {
                 SQLite::Transaction txn(db);
                 WriteQueueReceipt(db, record.Token, QueueIdShifts());
