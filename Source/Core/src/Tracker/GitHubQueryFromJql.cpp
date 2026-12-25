@@ -428,6 +428,7 @@ void HandleFieldClause(const std::string& field, const std::string& op, const st
                           "key value '" + value + "' is not a canonical owner/repo#N GitHub issue key — dropped");
         } else {
             result.KeyFilter = FormatGitHubIssueKey(parsed.Owner, parsed.Repo, parsed.Number);
+            result.IncludePullRequests = true; // the number can be a pull request's: do not drop the row it names
         }
     } else {
         AppendWarning(result.Warning, std::string("Unsupported JQL field '") + field + "' dropped");

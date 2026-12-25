@@ -303,6 +303,20 @@ std::string PlaneProjectIdentifierOfKey(const std::string& key) {
     return SplitPlaneVisualKey(key, identifier, sequence) ? identifier : std::string();
 }
 
+std::string BuildPlaneIssueKeyQuery(const std::string& issueKey) {
+    // The project lookup and the key filter compare exactly, and Plane's identifiers are uppercase.
+    const std::string key = ToUpperAsciiCopy(issueKey);
+    const std::string identifier = PlaneProjectIdentifierOfKey(key);
+    if (identifier.empty()) {
+        return std::string();
+    }
+    nlohmann::json query = nlohmann::json::object();
+    query["project_id"] = identifier;
+    query["key"] = key;
+    // `replace`: a key that is not valid UTF-8 must not throw on the UI thread.
+    return query.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+}
+
 std::string BuildPlaneSequenceIdInFilter(const std::vector<std::string>& issueKeys) {
     if (issueKeys.empty()) {
         return std::string();

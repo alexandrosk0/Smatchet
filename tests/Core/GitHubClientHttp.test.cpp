@@ -301,3 +301,35 @@ TEST_CASE("GitHub streamed fetch — a cancel drops the batch, a failed page fil
         CHECK(summary.Error.Kind == TrackerErrorKind::Auth);
     }
 }
+
+TEST_CASE("GitHubClient: the search page of a query") {
+    const GitHubClient client("http://bogus.invalid", "pat");
+    TrackerConfig cfg;
+    cfg.GitHubBaseUrl = "https://api.github.com";
+    cfg.GitHubOwner = "o";
+    cfg.GitHubRepo = "r";
+    cfg.Domain = "acme.atlassian.net"; // a configured Jira site must not leak into the address
+
+    CHECK(client.BuildQueryBrowseUrl(cfg, "status = Open") ==
+          "https://github.com/search?q=repo%3Ao%2Fr%20is%3Aopen&type=issues");
+    CHECK(client.BuildQueryBrowseUrl(cfg, "type:pr") ==
+          "https://github.com/search?q=repo%3Ao%2Fr%20is%3Apr&type=pullrequests");
+    CHECK(client.BuildQueryBrowseUrl(cfg, "is:merged") ==
+          "https://github.com/search?q=repo%3Ao%2Fr%20is%3Amerged&type=pullrequests");
+    CHECK(client.BuildQueryBrowseUrl(cfg, "type:all") == "https://github.com/search?q=repo%3Ao%2Fr&type=issues");
+    CHECK(client.BuildQueryBrowseUrl(cfg, "key = \"o/r#7\"") == "https://github.com/o/r/issues/7");
+    CHECK(client.BuildQueryBrowseUrl(cfg, "type:commit").empty());
+    CHECK(client.BuildQueryBrowseUrl(cfg, "").empty());
+    CHECK(client.BuildQueryBrowseUrl(cfg, "labels = \"unclosed").empty());
+
+    cfg.GitHubBaseUrl = "https://git.acme.com/api/v3";
+    CHECK(client.BuildQueryBrowseUrl(cfg, "status = Open") ==
+          "https://git.acme.com/search?q=repo%3Ao%2Fr%20is%3Aopen&type=issues");
+}
+
+TEST_CASE("GitHubClient: the query for one issue") {
+    const GitHubClient client("http://bogus.invalid", "pat");
+    CHECK(client.BuildIssueKeyQuery("o/r#7") == "key = \"o/r#7\"");
+    CHECK(client.BuildIssueKeyQuery("o/r@a1b2c3d4").empty()); // a commit row
+    CHECK(client.BuildIssueKeyQuery("PROJ-1").empty());
+}

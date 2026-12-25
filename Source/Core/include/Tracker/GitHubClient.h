@@ -84,6 +84,8 @@ class GitHubClient : public ITrackerBackend,
     Result<TrackerFieldCatalogResult, TrackerError> FetchFieldCatalog(const TrackerConfig& cfg,
                                                                       const std::string& projectKey) override;
     std::string BuildBrowseUrl(const TrackerConfig& cfg, const std::string& issueKey) const override;
+    std::string BuildQueryBrowseUrl(const TrackerConfig& cfg, const std::string& query) const override;
+    std::string BuildIssueKeyQuery(const std::string& issueKey) const override;
     TrackerError UpdateIssueFields(const std::string& issueId, const nlohmann::json& fields) override;
     bool ReplacesAllAssignees() const override { return true; }
     TrackerError UpdateField(const std::string& issueId, const TrackerField& field,

@@ -433,15 +433,27 @@ bool HasRepeatedField(FacetDialect d, const std::vector<RawClause>& clauses) {
     return false;
 }
 
+/// True for a Linear key clause the translator applies: the key brings its own team, so no `team` clause counts.
+bool IsLinearKeyClause(const std::string& query, FacetDialect d, const RawClause& c) {
+    return d == FacetDialect::LinearSubset && !c.Group &&
+           (EqualsIgnoreCaseAscii(c.Field, "key") || EqualsIgnoreCaseAscii(c.Field, "issuekey")) &&
+           IgnoredClauseNote(query.substr(c.At, c.Len), d).empty();
+}
+
 void SortClauses(const std::string& query, FacetDialect d, const std::vector<std::string>& facetFieldIds,
                  std::vector<RawClause>& raw, FacetParse& out) {
+    if (Contains(facetFieldIds, "team") && std::any_of(raw.begin(), raw.end(), [&query, d](const RawClause& c) {
+            return IsLinearKeyClause(query, d, c);
+        })) {
+        out.LockedFieldIds.push_back("team");
+    }
     for (RawClause& c : raw) {
         if (d == FacetDialect::GitHubSubset) {
             ReadGitHubStateToken(c);
         }
         const std::string id = c.Group ? std::string() : CanonicalFacetField(d, c.Field);
         const bool facet = !id.empty() && Contains(facetFieldIds, id);
-        if (facet && IsChipClause(query, d, id, c)) {
+        if (facet && !Contains(out.LockedFieldIds, id) && IsChipClause(query, d, id, c)) {
             FacetClause clause;
             clause.FieldId = id;
             clause.Op = c.Op;
