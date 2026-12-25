@@ -13,26 +13,31 @@ name: All checks green
 #
 # How it reports: nothing here waits. Each time another workflow finishes on a PR
 # head, `evaluate` reads that head's workflow runs, check runs and statuses once
-# and publishes the verdict as a check run named `All checks green
-# (block-on-any-red)` on the head: in_progress while anything is pending, then
-# success or failure. Until the first evaluation the required context is absent,
+# and publishes the verdict as a commit status named `All checks green
+# (block-on-any-red)` on the head: pending while anything is, then success or
+# failure. Until the first evaluation the required context is absent,
 # which blocks a merge as well. The rules live in the layer's
 # agents/scripts/core/all-checks-green.sh (bats: tests/bats/all_checks_green.bats).
 #
 # The marker below tells the required-context parity gate that this workflow
-# publishes the context through the Checks API; no job carries the name.
+# publishes the context as a commit status; no job carries the name.
 # ci-required-context: api-reported All checks green (block-on-any-red)
 #
-# It has to be a check run created with GITHUB_TOKEN: branch protection pins the
-# context to the GitHub Actions app (project.config.json § required_checks_app_id),
-# and the merge-gates poller skips the aggregate by check-run name.
+# Not a check run made through the API: GitHub puts one in any Actions check suite of
+# the commit and reads a required check only from the latest suite of each workflow, so
+# a green can leave the PR blocked (seen on #2870). A status is in no suite. It has to be
+# created with GITHUB_TOKEN: branch protection pins the context to the GitHub Actions
+# app (project.config.json § required_checks_app_id).
+#
+# Heads pushed before this workflow carry a job's check run of the same name. GitHub
+# then wants both green: re-run that old job if it is red, or push a new head.
 #
 # Security: workflow_run runs in the base repository with a write token, whatever
 # the PR contains. It runs the DEFAULT BRANCH's workflow, script and
 # project.config.json; never check out or execute a PR head here. Values from the
 # event reach the scripts through `env:` only. The one exception is a manual run, which
 # uses the branch it is started on: that needs write access, and whoever has it can
-# already push a workflow that posts this check. Start it on develop.
+# already push a workflow that posts this status. Start it on develop.
 #
 # What triggers an evaluation:
 #   - workflow_run completed: the main path. `workflows:` has no wildcard, so EVERY
@@ -202,8 +207,8 @@ jobs:
     permissions:
       contents: read       # checkout of the gate script
       actions: read        # GET actions/runs?head_sha=
-      checks: write        # GET the head's check runs, publish the aggregate
-      statuses: read       # GET commits/{sha}/status
+      checks: read         # GET the head's check runs
+      statuses: write      # GET commits/{sha}/status, publish the aggregate
       pull-requests: read  # GET open PRs: head SHA, labels, body
     steps:
       # No `ref:`: on workflow_run / check_run / status this is the default branch.
@@ -219,8 +224,7 @@ jobs:
           sparse-checkout: agent-layer
 
       # The script publishes pending itself when it cannot read the head, but it does
-      # not exist if the checkout failed. Uses nothing from the checkout. The next
-      # evaluation takes over this run (external_id acg:*).
+      # not exist if the checkout failed. Uses nothing from the checkout.
       - name: Checkout failed - put the aggregate back to pending
         if: failure()
         env:
@@ -231,11 +235,15 @@ jobs:
           DETAILS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          gh api -X POST "repos/$REPO/check-runs" \
-            -f name="$SELF" -f head_sha="$SHA" -f status=in_progress -f external_id=acg:error -f details_url="$DETAILS_URL" \
-            -f 'output[title]=Evaluation did not start' \
-            -f 'output[summary]=The checkout of the gate script failed. The aggregate stays pending until the next evaluation; re-run the job to retry.' \
-            --jq '"published pending: check run \(.id), app \(.app.id)"'
+          for attempt in 1 2 3; do
+            if timeout 30 gh api -X POST "repos/$REPO/statuses/$SHA" \
+              -f context="$SELF" -f state=pending -f target_url="$DETAILS_URL" \
+              -f description='Evaluation did not start (checkout failed). Re-run the job to retry' \
+              --jq '"published pending: status \(.id) by \(.creator.login)"'; then exit 0; fi
+            echo "attempt $attempt of 3 failed" >&2
+          done
+          echo "::error::pending could not be published; an earlier verdict on this head may be out of date"
+          exit 1
 
       - name: Evaluate every other check once and publish the verdict
         env:
@@ -255,8 +263,7 @@ jobs:
           PC_CONFIG_FILE: ${{ github.workspace }}/project.config.json
         # The script publishes pending itself when a read fails, but not when it cannot
         # start or when many slow reads outlast the job: an earlier green would then stand.
-        # So it is cut off (it normally takes seconds) and any error publishes pending here;
-        # a second pending run does no harm, the next green finishes both.
+        # So it is cut off (it normally takes seconds) and any error publishes pending here.
         # `9>&1 | cat` waits for a `gh` call that outlives the cut-off (at most its own 30 s):
         # a verdict it was writing must land before this pending one, not after it.
         run: |
@@ -266,11 +273,10 @@ jobs:
           [ "$rc" -ne 0 ] || exit 0
           echo "::error::the evaluation failed or ran out of time (exit $rc); publishing pending. Re-run this job."
           for attempt in 1 2 3; do
-            if timeout 30 gh api -X POST "repos/$ACG_REPO/check-runs" \
-              -f name="$ACG_SELF" -f head_sha="$ACG_SHA" -f status=in_progress -f external_id=acg:error -f details_url="$ACG_DETAILS_URL" \
-              -f 'output[title]=Evaluation did not finish' \
-              -f 'output[summary]=The evaluation failed or ran out of time. The aggregate stays pending until the next evaluation; re-run the job to retry.' \
-              --jq '"published pending: check run \(.id), app \(.app.id)"'; then exit 1; fi
+            if timeout 30 gh api -X POST "repos/$ACG_REPO/statuses/$ACG_SHA" \
+              -f context="$ACG_SELF" -f state=pending -f target_url="$ACG_DETAILS_URL" \
+              -f description='Evaluation failed or ran out of time. Re-run the job to retry' \
+              --jq '"published pending: status \(.id) by \(.creator.login)"'; then exit 1; fi
             echo "attempt $attempt of 3 failed" >&2
           done
           echo "::error::pending could not be published either; an earlier verdict on this head may be out of date"

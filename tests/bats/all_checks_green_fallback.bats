@@ -22,9 +22,18 @@ open(out + "/order", "w").write("%s|%s" % (steps[i - 1].get("uses", "").split("@
 open(out + "/self", "w", encoding="utf-8").write("%s|%s" % (steps[i]["env"]["SELF"], steps[-1]["env"]["ACG_SELF"]))
 PY
     mkdir -p "$BATS_TEST_TMPDIR/bin" "$BATS_TEST_TMPDIR/empty"
-    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" > "$GH_LOG"\nexit "${GH_RC:-0}"\n' > "$BATS_TEST_TMPDIR/bin/gh"
+    # Logs its arguments and every call; the first $GH_FAILS calls fail.
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" > "$GH_LOG"\necho call >> "$GH_LOG.calls"\n[ "$(wc -l < "$GH_LOG.calls")" -gt "${GH_FAILS:-0}" ]\n' > "$BATS_TEST_TMPDIR/bin/gh"
     chmod +x "$BATS_TEST_TMPDIR/bin/gh"
     export GH_LOG="$BATS_TEST_TMPDIR/gh.log" REPO=o/r SHA=abc SELF="All checks green (block-on-any-red)" DETAILS_URL=https://example.invalid/run
+}
+
+# pending_posted — the last call posted the aggregate as pending on the head.
+pending_posted() {
+    local l
+    for l in repos/o/r/statuses/abc "context=$SELF" state=pending; do grep -qxF "$l" "$GH_LOG" || return 1; done
+    # GitHub refuses a longer one.
+    [ "$(sed -n 's/^description=//p' "$GH_LOG" | wc -m)" -le 141 ]
 }
 
 run_step() { cd "$BATS_TEST_TMPDIR/empty" && PATH="$BATS_TEST_TMPDIR/bin:$PATH" run bash -e "$BATS_TEST_TMPDIR/step.sh"; }
@@ -32,22 +41,21 @@ run_step() { cd "$BATS_TEST_TMPDIR/empty" && PATH="$BATS_TEST_TMPDIR/bin:$PATH" 
 @test "a failed checkout publishes the aggregate as pending, from an empty workspace" {
     run_step
     [ "$status" -eq 0 ]
-    grep -qxF "repos/o/r/check-runs" "$GH_LOG"
-    grep -qxF "name=$SELF" "$GH_LOG"
-    grep -qxF "head_sha=abc" "$GH_LOG"
-    grep -qxF "status=in_progress" "$GH_LOG"
-    # acg:* is what lets the next evaluation update this run instead of adding one.
-    grep -qxF "external_id=acg:error" "$GH_LOG"
-    run grep -c '^conclusion=' "$GH_LOG"
-    [ "$output" = "0" ]
+    pending_posted
+    [ "$(wc -l < "$GH_LOG.calls")" -eq 1 ]
 }
 
-@test "a fallback that cannot publish fails its step" {
-    GH_RC=1 run_step
+@test "a fallback whose write is refused tries again, and fails its step after three" {
+    GH_FAILS=2 run_step
+    [ "$status" -eq 0 ]
+    [ "$(wc -l < "$GH_LOG.calls")" -eq 3 ]
+    rm "$GH_LOG.calls"
+    GH_FAILS=3 run_step
     [ "$status" -ne 0 ]
+    [ "$(wc -l < "$GH_LOG.calls")" -eq 3 ]
 }
 
-@test "the fallback sits between the checkout and the evaluation, under the same check name" {
+@test "the fallback sits between the checkout and the evaluation, under the same name" {
     # After the evaluation it would also fire on the script's own, already published, errors.
     [ "$(cat "$BATS_TEST_TMPDIR/order")" = "actions/checkout|True" ]
     [ "$(cat "$BATS_TEST_TMPDIR/self")" = "$SELF|$SELF" ]
@@ -59,7 +67,6 @@ run_evaluate() {
     local root="$BATS_TEST_TMPDIR/layer"
     mkdir -p "$root/agents/scripts/core"
     printf '%s\n' "$1" > "$root/agents/scripts/core/all-checks-green.sh"
-    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" > "$GH_LOG"\necho call >> "$GH_LOG.calls"\n[ "$(wc -l < "$GH_LOG.calls")" -gt "${GH_FAILS:-0}" ]\n' > "$BATS_TEST_TMPDIR/bin/gh"
     sed 's/timeout -k 10 150 /timeout -k 1 1 /' "$BATS_TEST_TMPDIR/evaluate.sh" > "$BATS_TEST_TMPDIR/fast.sh"
     ! cmp -s "$BATS_TEST_TMPDIR/evaluate.sh" "$BATS_TEST_TMPDIR/fast.sh"
     rm -f "$GH_LOG" "$GH_LOG.calls"
@@ -74,13 +81,7 @@ run_evaluate() {
         run_evaluate "$body"
         [ "$status" -eq 1 ]
         [ "$(wc -l < "$GH_LOG.calls")" -eq 1 ]
-        grep -qxF "repos/o/r/check-runs" "$GH_LOG"
-        grep -qxF "name=$SELF" "$GH_LOG"
-        grep -qxF "head_sha=abc" "$GH_LOG"
-        grep -qxF "status=in_progress" "$GH_LOG"
-        grep -qxF "external_id=acg:error" "$GH_LOG"
-        run grep -c '^conclusion=' "$GH_LOG"
-        [ "$output" = "0" ]
+        pending_posted
     done
     # A refused write is tried three times in all.
     GH_FAILS=2 run_evaluate 'sleep 20'
@@ -104,7 +105,7 @@ run_evaluate() {
     # The script can also stop before it has read, or published, anything.
     run_evaluate 'exit 2'
     [ "$status" -eq 1 ]
-    grep -qxF "status=in_progress" "$GH_LOG"
+    pending_posted
     run_evaluate 'echo verdict; exit 0'
     [ "$status" -eq 0 ]
     [ "$output" = verdict ]
@@ -136,7 +137,7 @@ PY
 import sys, yaml
 wf = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
 read = {k: "read" for k in ("contents", "actions", "checks", "pull-requests", "statuses")}
-want = {"resolve": read, "evaluate": {**read, "checks": "write"}}
+want = {"resolve": read, "evaluate": {**read, "statuses": "write"}}
 got = {name: job.get("permissions") for name, job in wf["jobs"].items()}
 print(got)
 sys.exit(wf["permissions"] != {} or {k: got[k] for k in want} != want or set(got) != set(want))

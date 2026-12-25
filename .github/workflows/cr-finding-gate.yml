@@ -53,11 +53,8 @@ permissions:
   statuses: write
   # CodeRabbit reports as a check-run. Without checks:read the token sees no
   # CheckRun nodes in statusCheckRollup and the check-runs REST call fails,
-  # so the gate would read ABSENT on every head. write: the first step below puts
-  # `All checks green (block-on-any-red)` back to pending. This token also reaches the
-  # PR's copy of the action below. No new power: whoever can push a branch here can
-  # already grant it in the workflow file, and a fork's token is read-only.
-  checks: write
+  # so the gate would read ABSENT on every head.
+  checks: read
   # The auto-nudge POSTs one `@coderabbitai review` / `full review` comment
   # (once per head, budget-capped — see maybe_nudge_review in the action).
   #
@@ -131,10 +128,10 @@ jobs:
       # taken back, the Intent section removed, a PR reopened, a branch moved back to an
       # earlier commit. This job is required and runs on every such change: queued, it blocks
       # the merge at once, with no runner held. Before it can pass, it puts the aggregate back
-      # to pending; its end triggers the evaluation that takes that check run over
-      # (external_id acg:*). First and without any checked-out code. If the write fails three
-      # times, the job fails and the merge stays blocked. Not on a fork's PR: its token
-      # cannot write, so this required job could never pass.
+      # to pending; its end triggers the evaluation that decides again. First and without
+      # any checked-out code. If the write fails three times, the job fails and the merge
+      # stays blocked. Not on a fork's PR: its token cannot write, so this required job
+      # could never pass.
       - name: PR opened or changed - put the aggregate back to pending
         if: >-
           github.event_name == 'pull_request' && github.event.pull_request.state == 'open' &&
@@ -148,11 +145,10 @@ jobs:
         run: |
           set -euo pipefail
           for attempt in 1 2 3; do
-            if timeout 30 gh api -X POST "repos/$REPO/check-runs" \
-              -f name="$SELF" -f head_sha="$SHA" -f status=in_progress -f external_id=acg:reset -f details_url="$DETAILS_URL" \
-              -f 'output[title]=The pull request was opened or changed' \
-              -f 'output[summary]=Pending until the head is evaluated again. The end of this CR finding gate run triggers that.' \
-              --jq '"published pending: check run \(.id), app \(.app.id)"'; then exit 0; fi
+            if timeout 30 gh api -X POST "repos/$REPO/statuses/$SHA" \
+              -f context="$SELF" -f state=pending -f target_url="$DETAILS_URL" \
+              -f description='The pull request was opened or changed; evaluated again when this gate ends' \
+              --jq '"published pending: status \(.id) by \(.creator.login)"'; then exit 0; fi
             echo "attempt $attempt of 3 failed" >&2
             [ "$attempt" = 3 ] || sleep "$(( attempt * 5 ))"
           done

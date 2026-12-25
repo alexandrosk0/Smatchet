@@ -124,3 +124,34 @@ STUB
     [ "$status" -eq 0 ]
     [[ "$output" != *"PR #8"* ]]
 }
+
+# A commit status has a state and a context, no status, conclusion or name.
+@test "--once: a red commit status is RED, a pending one holds, except a pending All-checks-green" {
+    local st ci='{"name":"Windows + MSVC","status":"COMPLETED","conclusion":"SUCCESS"}' ok='[{"author":{"login":"coderabbitai"},"state":"APPROVED","body":""}]'
+    for st in SUCCESS PENDING; do
+        _stub_gh "{\"state\":\"OPEN\",\"statusCheckRollup\":[$ci,{\"context\":\"All checks green (block-on-any-red)\",\"state\":\"$st\"}],\"reviews\":$ok}"
+        run env PATH="$STUBDIR:$PATH" bash "$SCRIPT" --once 7
+        [ "$status" -eq 0 ]
+        [[ "$output" == *"PR #7 all green + CR clear"* ]]
+    done
+    _stub_gh "{\"state\":\"OPEN\",\"statusCheckRollup\":[$ci,{\"context\":\"ext\",\"state\":\"SUCCESS\"}],\"reviews\":$ok}"
+    run env PATH="$STUBDIR:$PATH" bash "$SCRIPT" --once 7
+    [[ "$output" == *"PR #7 all green + CR clear"* ]]
+    _stub_gh "{\"state\":\"OPEN\",\"statusCheckRollup\":[$ci,{\"context\":\"ext\",\"state\":\"PENDING\"}],\"reviews\":$ok}"
+    run env PATH="$STUBDIR:$PATH" bash "$SCRIPT" --once 7
+    [[ "$output" != *"PR #7"* ]]
+    # The aggregate's red stands for reds this watch does not list, a cancelled check here.
+    local red='{"name":"Shell lint","status":"COMPLETED","conclusion":"CANCELLED"}' name
+    for name in "ext/scan" "All checks green (block-on-any-red)"; do
+        for st in FAILURE ERROR; do
+            _stub_gh "{\"state\":\"OPEN\",\"statusCheckRollup\":[$ci,$red,{\"context\":\"$name\",\"state\":\"$st\"}],\"reviews\":$ok}"
+            run env PATH="$STUBDIR:$PATH" bash "$SCRIPT" --once 7
+            [[ "$output" == *"RED"*"$name"* ]]
+            [[ "$output" != *"all green"* ]]
+        done
+    done
+    # A CodeRabbit red is reported from the review, not as a CI failure.
+    _stub_gh "{\"state\":\"OPEN\",\"headRefOid\":\"H\",\"statusCheckRollup\":[$ci,{\"context\":\"CR findings (0 actionable)\",\"state\":\"FAILURE\"}],\"reviews\":[{\"author\":{\"login\":\"coderabbitai\"},\"state\":\"COMMENTED\",\"commit\":{\"oid\":\"H\"},\"body\":\"**Actionable comments posted: 2**\"}]}"
+    run env PATH="$STUBDIR:$PATH" bash "$SCRIPT" --once 7
+    [[ "$output" == *"CodeRabbit has 2 actionable"* ]]
+}

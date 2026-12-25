@@ -181,6 +181,11 @@ fi
 # and mis-emit "RED: <count>"). US (0x1f) never appears in a GitHub check name.
 SEP=$'\037'
 
+# A commit status that sums up the other checks, CodeRabbit's included. Not counted as
+# pending: it would hide "CI green but CodeRabbit ...". Its red is shown: it covers what
+# the list below leaves out, such as a cancelled check.
+AGGREGATE="All checks green (block-on-any-red)"
+
 # Poll one PR via gh; echo "state<SEP>failed<SEP>ci_pending<SEP>cr" or return 1 on gh error.
 # ci_pending EXCLUDES CodeRabbit-type checks (they gate via the review parse, not
 # the rollup) so "CI green" can be reached while the CR check is still pending.
@@ -207,8 +212,10 @@ poll_pr() { # $1=pr
         | ($labels | any(. == "tests-out-of-band")) as $oobTests
         | ($labels | any(. == "perf-out-of-band")) as $oobPerf
         | [ .statusCheckRollup[]?
-            | select(.conclusion=="FAILURE" or .conclusion=="TIMED_OUT" or .conclusion=="STARTUP_FAILURE")
             | (.name // .context) as $name
+            # A commit status has a state, no conclusion. The CodeRabbit ones are judged from the review.
+            | select(.conclusion=="FAILURE" or .conclusion=="TIMED_OUT" or .conclusion=="STARTUP_FAILURE"
+                     or ((.state=="FAILURE" or .state=="ERROR") and ($name | test("coderabbit|CR finding";"i") | not)))
             | select(($req | any(. == $name))
                      or (($name | test($allow; "i"))
                          and (($name | ascii_downcase | contains("advisory")) | not)))
@@ -216,7 +223,9 @@ poll_pr() { # $1=pr
             | select(($oobPerf and ($name | startswith("Perf PR-fast"))) | not)
             | $name ]
         | join(", ")')"
-    ci_pending="$(printf '%s' "$j" | jq -r '[.statusCheckRollup[]? | select(.status!="COMPLETED") | (.name // .context) | select(test("coderabbit|CR finding";"i") | not)] | length')"
+    ci_pending="$(printf '%s' "$j" | jq -r --arg aggregate "$AGGREGATE" '[.statusCheckRollup[]?
+        | select(if .state then (.state | IN("PENDING", "EXPECTED")) else .status != "COMPLETED" end)
+        | (.name // .context) | select(. != $aggregate and (test("coderabbit|CR finding";"i") | not))] | length')"
     head="$(printf '%s' "$j" | jq -r '.headRefOid // ""')"
     crstate="$(printf '%s' "$j" | jq -r '[.reviews[]? | select(.author.login | test("coderabbit";"i"))] | last | .state // ""')"
     crbody="$(printf '%s' "$j" | jq -r '[.reviews[]? | select(.author.login | test("coderabbit";"i"))] | last | .body // ""')"
