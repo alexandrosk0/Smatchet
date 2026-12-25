@@ -105,3 +105,4 @@
 {"ts":"2026-12-24T18:05:13Z","kind":"issue","target":"plane-label-id-before-name","reason":"file the Plane label finding from #3309; plan-lock parity-s1-issue-create holds the file","session":"","branch":"claude/modest-fermi-n4ogoh","source":"config","schema":1}
 {"ts":"2026-12-24T15:49:18Z","kind":"pr-comment","target":"PR 3298","reason":"reply to CodeRabbit's four findings and request one review of the final code","session":"","branch":"claude/lua-script-run-limits","source":"config","schema":1}
 {"ts":"2026-12-25T02:38:30Z","kind":"pr-comment","target":"alexandrosk0/smatchet#3298","reason":"answer CodeRabbit's second review: setup guard added, xpcall retry declined","session":"","branch":"claude/lua-script-run-limits","source":"config","schema":1}
+{"ts":"2026-12-25T15:32:34Z","kind":"pr-comment","target":"3349","reason":"request the CodeRabbit review and answer its threads","session":"","branch":"claude/modest-fermi-n4ogoh","source":"config","schema":1}
