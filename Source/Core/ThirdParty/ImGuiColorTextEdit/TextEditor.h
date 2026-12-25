@@ -342,7 +342,7 @@ class TextEditor {
     Coordinates FindNextWord(const Coordinates& aFrom) const;
     int GetCharacterIndex(const Coordinates& aCoordinates) const;
     int GetCharacterColumn(int aLine, int aIndex) const;
-    size_t ByteOffsetOf(const Coordinates& aAt) const;       // Smatchet
+    size_t ByteOffsetOf(const Coordinates& aAt) const;   // Smatchet
     Coordinates CoordinatesOfByte(size_t aOffset) const; // Smatchet
     int GetLineCharacterCount(int aLine) const;
     int GetLineMaxColumn(int aLine) const;
