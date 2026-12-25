@@ -213,6 +213,11 @@ std::chrono::milliseconds TicketSyncService::EmptyStreakElapsed() const {
                                                                  firstEmptyFullSyncAt_);
 }
 
+bool TicketSyncService::EmptyAnswerTrusted() const {
+    return consecutiveEmptyFullSyncs_ >= kEmptyFullSyncWipeThreshold &&
+           EmptyStreakElapsed() >= EmptyFullSyncMinStreakElapsed();
+}
+
 std::vector<std::string>
 TicketSyncService::FilterStaleIdsRetainedElsewhere(const std::vector<std::string>& staleIds,
                                                    const std::vector<std::string>& retainedElsewhere) {
@@ -760,7 +765,7 @@ void TicketSyncService::FinalizeStreamingSessionIfDone() {
         std::lock_guard<std::mutex> qLock(activeStreamingSync_.QueueMutex);
         listed.swap(activeStreamingSync_.ViewListedIds);
     }
-    ConvergeActiveTicketsToSessionKeepSet(fullSyncCompleted, keptThisSession, listed);
+    ConvergeActiveTicketsToSessionKeepSet(fullSyncCompleted && (keptThisSession != 0 || EmptyAnswerTrusted()), listed);
     PublishViewListing(fullSyncCompleted, std::move(listed));
 
     LOG_INFO("TicketSyncService::TickStreamingApply finished sync session. saved_or_kept=%zu total_stale=%zu "
@@ -897,12 +902,13 @@ void TicketSyncService::SeedStaleDeletionForSession(bool fullSyncCompleted, std:
     }
 }
 
-void TicketSyncService::ConvergeActiveTicketsToSessionKeepSet(bool fullSyncCompleted, std::size_t keptThisSession,
+void TicketSyncService::ConvergeActiveTicketsToSessionKeepSet(bool answerTrusted,
                                                               const std::vector<std::string>& listed) {
-    // Only a completed full sync knows the whole answer for this pane's query, and only a
-    // non-empty one is trusted (a zero-keep full sync is the suspect case SeedStaleDeletionForSession
-    // refuses to act on — pruning here would empty the grid on the same transient glitch).
-    if (!fullSyncCompleted || keptThisSession == 0) {
+    // Only a completed full sync knows the whole answer for this pane's query, and an empty one counts only once it
+    // has held (EmptyAnswerTrusted): pruning on the first would empty the grid on a transient glitch, the case
+    // SeedStaleDeletionForSession refuses to act on too. An accepted empty answer must act here as well: the stale
+    // delete keeps the rows a sibling pane holds, and this pane would list them for good (#3006).
+    if (!answerTrusted) {
         return;
     }
     // KeepIds is read without QueueMutex on purpose: the streaming worker has already exited by the
@@ -942,6 +948,9 @@ void TicketSyncService::ConvergeActiveTicketsToSessionKeepSet(bool fullSyncCompl
                      "%zu remain, reordered=%d).",
                      dropped, rows.size(), reordered ? 1 : 0);
         }
+    }
+    if (ownedIds.empty() && !keep.empty()) {
+        return; // rows were kept but none reached the roster (a failed cache read): not "the view is empty"
     }
     // Published OUTSIDE the roster lock: the adapter reads the context's backend key under its own
     // mutex, and activeTicketsMutex_ must stay the innermost of that pair.

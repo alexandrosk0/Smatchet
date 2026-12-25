@@ -1429,6 +1429,19 @@ void AppController::SetPaneOwnedTicketIds(const std::string& backendKey, const s
     PostPaneOwnedPersistDrain_();
 }
 
+void AppController::RecordPaneOwnsNothing_(const std::string& backendKey, const std::string& paneId) {
+    if (paneId.empty()) {
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(paneOwnedDirtyMutex_);
+        paneOwnedTicketIds_.Set(backendKey, paneId, std::vector<std::string>());
+        NotePaneOwnedLiveKeyLocked_(paneId, backendKey);
+        NotePaneOwnedDroppedLocked_(paneId, backendKey, std::vector<std::string>(), /*emptiedStore=*/true);
+    }
+    PostPaneOwnedPersistDrain_();
+}
+
 bool AppController::TryGetPaneOwnedTicketIds(const std::string& backendKey, const std::string& paneId,
                                              std::vector<std::string>& outIds) const {
     return paneOwnedTicketIds_.TryGet(backendKey, paneId, outIds);

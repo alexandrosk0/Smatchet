@@ -1718,6 +1718,9 @@ class AppController : public IAppThreading,
     /// owns the (innermost) lock and is where the state machine is unit-tested.
     void SetPaneOwnedTicketIds(const std::string& backendKey, const std::string& paneId,
                                const std::vector<std::string>& ids);
+    /// The tracker's accepted answer for the pane is no rows: records an empty set and saves it empty, so a restart
+    /// shows nothing instead of the pane's last non-empty set (#3006). Any thread.
+    void RecordPaneOwnsNothing_(const std::string& backendKey, const std::string& paneId);
     /// False = this pane has NEVER recorded a set (true cold start → the caller may fall back to
     /// the whole namespace). True with an empty `outIds` = a retired-and-revived pane, which must not
     /// fall back to it (issue #2063).
@@ -1744,7 +1747,8 @@ class AppController : public IAppThreading,
     /// process by one blocking restore across every backend. Set/Add/Drop/Forget mark the pane Changed, Erase marks
     /// it Erased. The saved rows keep the pane's last non-empty set under the backend key its latest Set published
     /// under (an emptying Set and a retirement keep it; a Drop removes the dropped ids from it, and a Drop that empties
-    /// the set saves an empty set under that key: a restart then shows nothing in the pane, not every pane's rows).
+    /// the set, or an accepted empty answer of the tracker, saves an empty set under that key: a restart then shows
+    /// nothing in the pane, not every pane's rows).
     /// Lock order: paneOwnedRestoreMutex_ -> paneOwnedDirtyMutex_ -> the store's mutex (innermost). Every store change
     /// the saved rows follow runs under paneOwnedDirtyMutex_ together with its mark, so a restore or a drain never
     /// sees one without the other. The connection guard is taken under paneOwnedRestoreMutex_ only, never under

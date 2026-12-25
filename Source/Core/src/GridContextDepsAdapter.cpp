@@ -287,6 +287,10 @@ smatchet::sync::TrackerTrafficSample GridContextDepsAdapter::SampleTrackerTraffi
 
 void GridContextDepsAdapter::PublishOwnedTicketIds(const std::vector<std::string>& ids) {
     GridLiveContext& c = ctx();
+    if (ids.empty()) {
+        app_.RecordPaneOwnsNothing_(c.CacheBackendKeyCopy(), c.PaneId);
+        return;
+    }
     app_.SetPaneOwnedTicketIds(c.CacheBackendKeyCopy(), c.PaneId, ids);
 }
 

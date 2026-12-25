@@ -1451,3 +1451,28 @@ TEST_CASE("RefetchIssueOfSite (#3181): the row a dropped edit changed is read ag
         CHECK(saved.GetFieldValue("summary") == "mine");
     }
 }
+
+TEST_CASE("pane-owned persistence: a pane whose view became empty stays empty after a restart (#3006)") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db;
+    {
+        AppController app;
+        REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+        app.RestorePaneOwnedIdsForTest();
+        GridLiveContext* const pane = app.EnsurePaneContextLive("pane-1", "Jira");
+        REQUIRE(pane != nullptr);
+        pane->SetCacheBackendKey(kJira);
+        GridContextDepsAdapter adapter(app, *pane);
+        adapter.PublishOwnedTicketIds({"A-1"});
+        REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
+        adapter.PublishOwnedTicketIds({}); // the sync accepted the tracker's empty answer
+        REQUIRE(app.FlushPaneOwnedPersistForTest(kFlush));
+        CHECK(SavedEmpty(app, "pane-1"));
+    }
+    AppController app;
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    app.RestorePaneOwnedIdsForTest();
+    bool present = false;
+    CHECK(Owned(app, kJira, "pane-1", present).empty());
+    CHECK(present); // recorded empty, not "never synced"
+}

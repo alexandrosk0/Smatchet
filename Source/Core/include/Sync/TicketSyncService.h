@@ -396,10 +396,10 @@ class TicketSyncService {
     /// sibling pane's stale sweep can subtract it. The batch apply reads a cache namespace shared
     /// by every pane (ADR-0018 decision 4), so without this a pane can keep displaying rows only a
     /// sibling's query covers. The rows are put in the order of `listed` (the view query's own ids, as the tracker
-    /// listed them), and the published set carries that order; a hierarchy row outside it goes last. No-op unless the
-    /// session completed a full sync that kept at least one row. UI thread, once per session.
-    void ConvergeActiveTicketsToSessionKeepSet(bool fullSyncCompleted, std::size_t keptThisSession,
-                                               const std::vector<std::string>& listed);
+    /// listed them), and the published set carries that order; a hierarchy row outside it goes last. No-op unless
+    /// `answerTrusted`: the session completed a full sync that kept at least one row, or an empty one that
+    /// EmptyAnswerTrusted accepts, which empties the roster and records an empty set. UI thread, once per session.
+    void ConvergeActiveTicketsToSessionKeepSet(bool answerTrusted, const std::vector<std::string>& listed);
 
     /// Phase 4d: hand `listed`, the ids the view's own query returned, to the deps once a COMPLETE session finished (a
     /// partial answer is not a listing of the view). UI thread, once per session.
@@ -538,6 +538,11 @@ class TicketSyncService {
   private:
     /// Wall-clock the current empty streak has persisted, or zero when no streak is open.
     std::chrono::milliseconds EmptyStreakElapsed() const;
+
+    /// True when the view really is empty, not a glitch: the same question was answered with nothing
+    /// kEmptyFullSyncWipeThreshold times in a row over at least EmptyFullSyncMinStreakElapsed() (what
+    /// ShouldSkipMassDeletionOnEmptyFullSync asks before it lets the stale rows go).
+    bool EmptyAnswerTrusted() const;
 
     /// Cache key (tracker site and account, #2268) the live client was built or last synced for; empty
     /// until the first sync of a context that starts without a client. A same-kind change of site or account recreates
