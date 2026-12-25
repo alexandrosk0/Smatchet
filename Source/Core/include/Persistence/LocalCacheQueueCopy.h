@@ -63,6 +63,15 @@ bool IsPlainTable(SQLite::Database& db, const std::string& table);
 /// adopt would run on every later write.
 bool HoldsForeignSchema(SQLite::Database& db);
 
+/// True when the rollback journal beside `dbPath` names a further file, or is no regular file. SQLite writes the former
+/// only for a transaction over several attached databases, which no version of this app makes: such a database is not
+/// opened for writing.
+bool JournalNamesAnotherFile(const std::string& dbPath);
+
+/// True when a queue table of `db` holds an id outside [1, kMaxQueueNumber], or has handed one out: no id this app
+/// gives is there, and rows of another file could not be numbered after it.
+bool HoldsImpossibleQueueIds(SQLite::Database& db);
+
 /// What identifies the queue rows now in `db` whose ids lie above `shifts`, by their live table; a table without any is
 /// left out. The failed rows count by the live id they had: they move, and must be found again, with the live ones.
 std::map<std::string, CopiedQueueRows> DescribeQueueRows(SQLite::Database& db, const QueueIdShifts& shifts);

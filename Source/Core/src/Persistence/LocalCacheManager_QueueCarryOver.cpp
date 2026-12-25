@@ -29,6 +29,7 @@
 #include <vector>
 
 #if !defined(_WIN32)
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -208,9 +209,24 @@ void FinishInterruptedQuarantine(const std::string& dbPath) {
     LOG_WARN("LocalCacheManager: moved the WAL left at '%s' to '%s'", dbPath.c_str(), to.c_str());
 }
 
+void PrepareDatabaseFile(const std::string& dbPath) {
+    if (smatchet::persistence::JournalNamesAnotherFile(dbPath)) {
+        throw std::runtime_error("the database is not opened: the file '" + dbPath + "-journal' names another file");
+    }
+#if !defined(_WIN32)
+    if (!dbPath.empty() && dbPath != ":memory:") { // SQLite would create it readable for every user of the machine
+        const int fd = ::open(dbPath.c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (fd >= 0) {
+            (void)::close(fd);
+        } // else it is there already, or the open below says what is wrong
+    }
+#endif
+}
+
 } // namespace lcm_detail
 
 void LocalCacheManager::OpenAt_(const ConnGuard& guard) {
+    lcm_detail::PrepareDatabaseFile(dbPath_);
     conn(guard) = SQLite::Database(dbPath_, SQLite::OPEN_READWRITE | SQLite::OPEN_CREATE | SQLite::OPEN_FULLMUTEX);
     ApplyWalPragmas(guard);
 }

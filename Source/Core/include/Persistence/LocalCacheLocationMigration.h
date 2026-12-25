@@ -15,7 +15,7 @@
 // An older file that exists but cannot be read (locked, damaged, no access) does not stop the start and is not
 // forgotten: it goes on the target's owed list (LocalCacheQueueLedger.h) before the target is created, and the cache
 // takes its queue over when it can. A source whose queue was copied gets a record beside it, so its rows are not sent
-// twice when that file is used again. The states a stop can leave: docs/plans/local-cache-queue-survival.md.
+// twice when that file is used again. The states a stop can leave: docs/plans/active/local-cache-queue-survival.md.
 //
 // Worker thread only: it does file I/O and waits for locks.
 

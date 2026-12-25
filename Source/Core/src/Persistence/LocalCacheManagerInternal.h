@@ -42,6 +42,10 @@ struct OpenBusyState {
 /// WAL, moves the WAL too. Throws when that cannot be done, because opening the path would then destroy it.
 void FinishInterruptedQuarantine(const std::string& dbPath);
 
+/// Before every open of the cache file for writing: refuses one with a journal this app cannot have written, and
+/// creates a missing file readable for its user only.
+void PrepareDatabaseFile(const std::string& dbPath);
+
 /// Milliseconds since `start` on the steady clock, for the `cache.db:` / `cache.retention:` trace lines.
 inline long long MsSince(std::chrono::steady_clock::time_point start) {
     return static_cast<long long>(

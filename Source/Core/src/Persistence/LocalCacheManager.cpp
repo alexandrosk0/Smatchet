@@ -214,6 +214,9 @@ const std::string& PrepareOpen(const std::string& dbPath, bool ownFile) {
     if (ownFile && dbPath != ":memory:") {
         lcm_detail::FinishInterruptedQuarantine(dbPath);
     }
+    if (dbPath != ":memory:") {
+        lcm_detail::PrepareDatabaseFile(dbPath);
+    }
     return dbPath;
 }
 

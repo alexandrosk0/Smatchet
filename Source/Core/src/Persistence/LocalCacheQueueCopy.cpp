@@ -145,12 +145,14 @@ void DeleteMeta(SQLite::Database& db, const std::string& key) {
     erase.exec();
 }
 
-/// Every `cache_meta` entry whose key starts with `prefix`, by the rest of its key.
+/// Every `cache_meta` entry whose key starts with `prefix`, by the rest of its key. Bounded: each one costs file
+/// checks, this app leaves one or two, and the file may come from elsewhere.
 std::map<std::string, std::string> MetaWithPrefix(SQLite::Database& db, const std::string& prefix) {
     std::map<std::string, std::string> found;
     std::string end = prefix;
     ++end[end.size() - 1]; // the first key after all of them: ':' becomes ';'
-    SQLite::Statement q(db, "SELECT key, value FROM cache_meta WHERE key >= ? AND key < ?");
+    SQLite::Statement q(db, "SELECT key, value FROM cache_meta WHERE key >= ? AND key < ? "
+                            "AND length(value) <= 65536 LIMIT 256");
     q.bind(1, prefix);
     q.bind(2, end);
     while (q.executeStep()) {
@@ -212,6 +214,10 @@ OtherDatabase OpenOtherDatabase(const QueueCopyRecord& record, const std::string
     }
     std::vector<QueueCopyRecord> onward;
     if (!IsOwnRegularFile(record.Target) || !ReadQueueCopies(record.Target, onward)) {
+        return other;
+    }
+    if (JournalNamesAnotherFile(record.Target)) {
+        LOG_WARN("LocalCacheQueueCopy: '%s' is not opened: its journal names another file", record.Target.c_str());
         return other;
     }
     bool inUse = false;
@@ -416,15 +422,69 @@ void BindColumn(SQLite::Statement& insert, int index, const SQLite::Column& colu
 
 bool IsPlainTable(SQLite::Database& db, const std::string& table) {
     SQLite::Statement q(db, "SELECT 1 FROM main.sqlite_master WHERE type = 'table' AND name = ? AND rootpage > 0 "
-                            "AND sql NOT LIKE 'CREATE VIRTUAL%'");
+                            "AND sql LIKE 'CREATE TABLE %'");
     q.bind(1, table);
     return q.executeStep();
 }
 
 bool HoldsForeignSchema(SQLite::Database& db) {
     SQLite::Statement foreign(db, "SELECT COUNT(*) FROM main.sqlite_master WHERE type IN ('trigger', 'view') OR "
-                                  "(type = 'table' AND (rootpage = 0 OR sql LIKE 'CREATE VIRTUAL%'))");
+                                  "(type = 'table' AND (rootpage = 0 OR sql NOT LIKE 'CREATE TABLE %'))");
     return foreign.executeStep() && foreign.getColumn(0).getInt64() != 0;
+}
+
+bool JournalNamesAnotherFile(const std::string& dbPath) {
+    static const unsigned char kJournalMagic[8] = {0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7};
+    std::error_code ec;
+    fs::path main = fs::u8path(dbPath);
+    if (fs::is_symlink(fs::symlink_status(main, ec))) {
+        const fs::path real = fs::canonical(main, ec); // SQLite keeps the journal beside the real file
+        main = ec ? main : real;
+    }
+    const fs::path journal = fs::u8path(main.u8string() + "-journal");
+    const fs::file_type type = fs::symlink_status(journal, ec).type();
+    if (type == fs::file_type::not_found) {
+        return false;
+    }
+    if (type != fs::file_type::regular) {
+        return true; // a link, a pipe: SQLite never makes one
+    }
+    fs::ifstream in(journal, std::ios::binary);
+    unsigned char tail[sizeof(kJournalMagic)] = {};
+    in.seekg(-static_cast<std::streamoff>(sizeof(tail)), std::ios::end);
+    in.read(reinterpret_cast<char*>(tail), sizeof(tail));
+    return in.good() && std::equal(tail, tail + sizeof(tail), kJournalMagic);
+}
+
+bool HoldsImpossibleQueueIds(SQLite::Database& db) {
+    const std::string outside = " NOT BETWEEN 1 AND " + std::to_string(kMaxQueueNumber);
+    const bool sequences = IsPlainTable(db, "sqlite_sequence");
+    for (std::size_t i = 0; i < kQueueTablePairCount; ++i) {
+        const QueueTablePair& pair = kQueueTablePairs[i];
+        const char* const ids[][2] = {{pair.Live, "id"}, {pair.Dead, "original_id"}, {pair.Dead, "dead_id"}};
+        for (std::size_t k = 0; k < sizeof(ids) / sizeof(ids[0]); ++k) {
+            const std::string table = ids[k][0];
+            const std::string column = ids[k][1];
+            if (!IsPlainTable(db, table) || !Contains(ColumnNames(db, table), column)) {
+                continue;
+            }
+            SQLite::Statement q(db, "SELECT 1 FROM main." + table + " WHERE " + column + outside + " LIMIT 1");
+            if (q.executeStep()) {
+                return true;
+            }
+        }
+        if (sequences) {
+            SQLite::Statement q(db,
+                                "SELECT 1 FROM main.sqlite_sequence WHERE name IN (?, ?) AND seq NOT BETWEEN 0 AND " +
+                                    std::to_string(kMaxQueueNumber) + " LIMIT 1");
+            q.bind(1, pair.Live);
+            q.bind(2, pair.Dead);
+            if (q.executeStep()) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 std::map<std::string, CopiedQueueRows> DescribeQueueRows(SQLite::Database& db, const QueueIdShifts& shifts) {

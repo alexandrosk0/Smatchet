@@ -415,6 +415,10 @@ void CopyAllSalvageTables(const LocalCacheManager::ConnGuard& guard, SQLite::Dat
                              std::string("SELECT COALESCE(MAX(seq), 0) FROM main.sqlite_sequence WHERE "
                                          "name = '") +
                                  pair.Dead + "'");
+        if (shift.Live > smatchet::persistence::kMaxQueueNumber ||
+            shift.Dead > smatchet::persistence::kMaxQueueNumber) {
+            throw std::runtime_error("this database has no ids left for the rows of another one"); // they stay owed
+        }
         shifts[pair.Live] = shift.Live;
         byTable[pair.Live] = shift;
         byTable[pair.Dead] = shift;

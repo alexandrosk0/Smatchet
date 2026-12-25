@@ -601,6 +601,132 @@ TEST_CASE("queue survival: rows that had failed before the copy are never in two
     }
 }
 
+TEST_CASE("queue survival: a database whose journal names another file is not opened for writing") {
+    TempDir dir;
+    const std::string source = dir.File("old.sqlite");
+    const std::string target = dir.File("new.sqlite");
+    const std::string tail = std::string("\xd9\xd5\x05\xf9\x20\xa1\x63\xd7", 8);
+    MakeCache(source, 2);
+    SUBCASE("the cache itself") {
+        Write(source + "-journal", std::string(512, 'x') + tail);
+        CHECK_THROWS_AS(LocalCacheManager cache(source), std::exception);
+        CHECK(fs::exists(source + "-journal"));
+        fs::remove(source + "-journal");
+        LocalCacheManager cache(source);
+        CHECK(Access::QueryInt(cache, kLive) == 2);
+    }
+    SUBCASE("the database a queue was copied to") {
+        REQUIRE(ImportLegacyLocalCacheIfNeeded(target, {source}, Quick()).Kind == LegacyCacheImportKind::Imported);
+        Write(target + "-journal", std::string(512, 'x') + tail);
+        LocalCacheManager old(source);
+        CHECK(Access::QueryInt(old, kLive) == 0);
+        CHECK(Access::QueryInt(old, kDead) == 2);
+        CHECK(fs::exists(target + "-journal"));
+    }
+    SUBCASE("an older cache that is owed") {
+        OwedQueueSource owed;
+        owed.SourceKind = OwedQueueSource::Kind::Legacy;
+        owed.Token = NewQueueToken();
+        owed.Main = source;
+        owed.Reason = "test";
+        std::string error;
+        REQUIRE(WriteOwedQueues(target, {owed}, error));
+        Write(source, "not a database, so its bytes are taken");
+        Write(source + "-journal", std::string(512, 'x') + tail);
+        LocalCacheManager cache(target);
+        CHECK(OwedCount(target) == 1);
+    }
+    SUBCASE("an ordinary journal does not matter") {
+        Write(source + "-journal", tail + std::string(512, 'x'));
+        LocalCacheManager cache(source);
+        CHECK(Access::QueryInt(cache, kLive) == 2);
+    }
+}
+
+TEST_CASE("queue survival: ids at the end of the range do not cost another cache its queue") {
+    TempDir dir;
+    const std::string best = dir.File("best.sqlite");
+    const std::string other = dir.File("other.sqlite");
+    const std::string target = dir.File("new.sqlite");
+    MakeCache(best, 3);
+    MakeCache(other, 2);
+    {
+        SQLite::Database raw(best, SQLite::OPEN_READWRITE);
+        raw.exec("INSERT INTO pending_creates (id, payload, created_at) VALUES (9223372036854775806, '{}', 1)");
+    }
+    (void)ImportLegacyLocalCacheIfNeeded(target, {best, other}, Quick());
+    LocalCacheManager cache(target);
+    CHECK(Access::QueryInt(cache, kLive) == 5);
+    CHECK(cache.EnqueuePendingCreate(kSite, "{}") > 0);
+}
+
+TEST_CASE("queue survival: a database without ids left keeps the other queue owed") {
+    TempDir dir;
+    const std::string db = dir.File("cache.sqlite");
+    const std::string late = dir.File("late.sqlite");
+    MakeCache(late, 2);
+    MakeCache(db, 1);
+    {
+        SQLite::Database raw(db, SQLite::OPEN_READWRITE);
+        SQLite::Statement insert(raw, "INSERT INTO pending_creates (id, payload, created_at) VALUES (?, '{}', 1)");
+        insert.bind(1, static_cast<std::int64_t>(kMaxQueueNumber + 1));
+        insert.exec();
+    }
+    OwedQueueSource owed;
+    owed.SourceKind = OwedQueueSource::Kind::Legacy;
+    owed.Token = NewQueueToken();
+    owed.Main = late;
+    owed.Reason = "test";
+    std::string error;
+    REQUIRE(WriteOwedQueues(db, {owed}, error));
+    LocalCacheManager cache(db);
+    CHECK(Access::QueryInt(cache, kLive) == 2); // its own rows only, and nothing half copied
+    CHECK(OwedCount(db) == 1);
+    CHECK(cache.OwedLegacyCaches() == std::vector<std::string>{late});
+}
+
+TEST_CASE("queue survival: one open looks at a bounded number of markers in an imported file") {
+    TempDir dir;
+    const std::string db = dir.File("cache.sqlite");
+    const char* const markers = "SELECT COUNT(*) FROM cache_meta WHERE key LIKE 'queue_source:%'";
+    MakeCache(db, 1);
+    {
+        SQLite::Database raw(db, SQLite::OPEN_READWRITE);
+        raw.exec("INSERT INTO cache_meta (key, value) VALUES ('queue_source:long', printf('%.*c', 65537, 'x'))");
+        raw.exec("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 300) "
+                 "INSERT INTO cache_meta (key, value) SELECT 'queue_source:' || i, 'nowhere' FROM n");
+    }
+    {
+        LocalCacheManager cache(db);
+        CHECK(Access::QueryInt(cache, markers) == 1 + 300 - 256);
+    }
+    LocalCacheManager cache(db);
+    CHECK(Access::QueryInt(cache, markers) == 1); // the oversized one is never read
+}
+
+TEST_CASE("queue survival: only a table with ordinary schema text is taken for one") {
+    SQLite::Database db(":memory:", SQLite::OPEN_READWRITE | SQLite::OPEN_CREATE);
+    db.exec("CREATE TABLE plain (id INTEGER)");
+    CHECK(IsPlainTable(db, "plain"));
+    CHECK_FALSE(HoldsForeignSchema(db));
+    db.exec("PRAGMA writable_schema = ON");
+    db.exec("UPDATE sqlite_master SET sql = 'CREATE' || char(10) || 'VIRTUAL TABLE plain USING other' "
+            "WHERE name = 'plain'");
+    CHECK_FALSE(IsPlainTable(db, "plain"));
+    CHECK(HoldsForeignSchema(db));
+}
+
+#if !defined(_WIN32)
+TEST_CASE("queue survival: a new database is readable for its user only") {
+    TempDir dir;
+    const std::string db = dir.File("cache.sqlite");
+    LocalCacheManager cache(db);
+    struct stat info;
+    REQUIRE(::stat(db.c_str(), &info) == 0);
+    CHECK((info.st_mode & 0777) == 0600);
+}
+#endif
+
 TEST_CASE("queue survival: a WAL without its database is never destroyed") {
     TempDir dir;
     const std::string db = dir.File("cache.sqlite");

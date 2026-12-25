@@ -468,6 +468,10 @@ CopyOutcome CopyCandidate(const std::string& src, bool readOnlyFolder, const std
                 detail = kForeignSchemaDetail;
                 return CopyOutcome::Foreign;
             }
+            if (HoldsImpossibleQueueIds(destination)) {
+                detail = "its queue holds ids this app never gives";
+                return CopyOutcome::Corrupt; // the salvage takes the rows that can be numbered
+            }
         }
         SyncFileBestEffort(tmp);
         return CopyOutcome::Done;
@@ -1044,6 +1048,10 @@ LegacyWorkingCopy CopyLegacyCacheForQueues(const std::string& source, const std:
         (GateCandidate(Sidecar(source, "-journal"), options.MaxFileBytes, walWhy) != CandidateGate::Eligible ||
          !CopyFilePrivately(Sidecar(source, "-journal"), Sidecar(working, "-journal"), walWhy))) {
         why = "its journal cannot be read: " + walWhy;
+        return LegacyWorkingCopy::NotNow;
+    }
+    if (JournalNamesAnotherFile(working)) {
+        why = "its journal names another file";
         return LegacyWorkingCopy::NotNow;
     }
     return outcome == CopyOutcome::Corrupt ? LegacyWorkingCopy::Damaged : LegacyWorkingCopy::Clean;
