@@ -350,7 +350,7 @@ static std::vector<UnifiedOfflineRow> BuildUnifiedOfflineRows(const std::vector<
         u.lastError = row.LastError;
         u.createdEpoch = row.CreatedAtEpochSec;
         u.archivedEpoch = 0;
-        u.payload = row.Payload;
+        u.payload = IssueDraftHelpers::WithoutQueuedAccount(row.Payload);
         u.backendKey = row.BackendKey;
         rows.push_back(std::move(u));
     }
@@ -367,7 +367,7 @@ static std::vector<UnifiedOfflineRow> BuildUnifiedOfflineRows(const std::vector<
         u.lastError = row.LastError;
         u.createdEpoch = row.CreatedAtEpochSec;
         u.archivedEpoch = row.ArchivedAtEpochSec;
-        u.payload = row.Payload;
+        u.payload = IssueDraftHelpers::WithoutQueuedAccount(row.Payload);
         u.backendKey = row.BackendKey;
         rows.push_back(std::move(u));
     }
@@ -1588,6 +1588,14 @@ static void HandleConflictRequeueResult(UiDrawSession& d, bool requeued, const c
     }
 }
 
+// Use Mine: the queued edit is sent exactly as it was queued. What the pane shows is only a view of it (a text as
+// Markdown), and converting that back can lose formatting.
+static void KeepMyQueuedEdit(AppController& app, UiDrawSession& d) {
+    const bool requeued =
+        app.ResolveFieldEditConflict(d.conflictResolveDbId, std::string(), std::string(), "scalar_mine");
+    HandleConflictRequeueResult(d, requeued, "Conflict resolved — edit re-queued for replay.", kConflictNotRequeued);
+}
+
 // Rich-text 3-way merge pane (legacy `kind:"text"`) — unchanged behaviour. Uses the orthogonal
 // `richKind` (adf|html|markdown) for reconversion at resolve.
 static void DrawConflictPaneText(OfflineDrawCtx& octx, const ConflictModalCtx& cc) {
@@ -1638,7 +1646,7 @@ static void DrawConflictPaneText(OfflineDrawCtx& octx, const ConflictModalCtx& c
                                     kConflictNotRequeued);
     };
 
-    DrawConflictPickButtons(d, keys, [&] { doResolve(cc.Mine); }, [&] { doResolve(cc.Theirs); });
+    DrawConflictPickButtons(d, keys, [&] { KeepMyQueuedEdit(app, d); }, [&] { doResolve(cc.Theirs); });
     ImGui::SameLine();
     const bool saveEnabled = !hasConflictMarkers;
     if (!saveEnabled)
@@ -1801,12 +1809,7 @@ static void DrawConflictPaneScalar(OfflineDrawCtx& octx, const ConflictModalCtx&
         ImGui::TextDisabled("%s", ScalarHintForKind(kind));
     }
 
-    auto useMine = [&] {
-        const bool requeued =
-            app.ResolveFieldEditConflict(d.conflictResolveDbId, std::string(), std::string(), "scalar_mine");
-        HandleConflictRequeueResult(d, requeued, "Conflict resolved — edit re-queued for replay.",
-                                    kConflictNotRequeued);
-    };
+    auto useMine = [&] { KeepMyQueuedEdit(app, d); };
     auto doResolve = [&](const std::string& chosen) {
         const bool requeued = app.ResolveFieldEditConflict(d.conflictResolveDbId, chosen, std::string(), "scalar");
         const std::string failure = requeued ? std::string() : ScalarRefusalText(d, app, kind);

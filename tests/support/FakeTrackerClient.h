@@ -263,6 +263,9 @@ class FakeTrackerClient : public ITrackerBackend,
             return Result<std::vector<CachedTicket>, TrackerError>::Err(network_->MakeError());
         }
         ++fetchIssuesForKeysCalls_;
+        if (OnRereadBySync) {
+            OnRereadBySync();
+        }
         fetchIssuesForKeysLastKeys_ = issueKeys;
         {
             std::lock_guard<std::mutex> lock(fetchIssuesForKeysByKeyMutex_);
@@ -738,6 +741,9 @@ class FakeTrackerClient : public ITrackerBackend,
             return Result<std::vector<TrackerIssueComment>, TrackerError>::Err(network_->MakeError());
         }
         ++fetchIssueCommentsCalls_;
+        if (OnRereadBySync) {
+            OnRereadBySync();
+        }
         if (!issueCommentsError_.IsOk()) {
             return Result<std::vector<TrackerIssueComment>, TrackerError>::Err(issueCommentsError_);
         }
@@ -798,7 +804,10 @@ class FakeTrackerClient : public ITrackerBackend,
     struct AddCommentCall {
         std::string IssueKey;
         std::string Body;
+        std::string LinearApiKey; // of the config the comment was sent with
     };
+    std::function<void()> OnAddComment;   // runs while a comment is being sent
+    std::function<void()> OnRereadBySync; // runs while a replay re-reads an issue or its comments
 
     TrackerError AddIssueCommentPlain(const TrackerConfig& cfg, const std::string& issueKey,
                                       const std::string& plainText) override {
@@ -809,6 +818,10 @@ class FakeTrackerClient : public ITrackerBackend,
         AddCommentCall call;
         call.IssueKey = issueKey;
         call.Body = plainText;
+        call.LinearApiKey = cfg.LinearApiKey;
+        if (OnAddComment) {
+            OnAddComment();
+        }
         addCommentCalls_.push_back(std::move(call));
         addCommentCallCount_.fetch_add(1, std::memory_order_release);
         std::shared_future<void> hold;

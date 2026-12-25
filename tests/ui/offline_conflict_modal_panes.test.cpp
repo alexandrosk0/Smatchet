@@ -889,6 +889,21 @@ void CasePickKeysResolveToEachSide(ImGuiTestContext* ctx, const KeyboardCase& c)
     }
 }
 
+// Alt+M on a long text sends the edit as it was queued, not the pane's Markdown view converted back.
+void CaseTextUseMineKeepsQueuedPayload(ImGuiTestContext* ctx, const KeyboardCase& c) {
+    smatchet_tests::ScopedFakeNetworkReset networkReset;
+    smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
+    if (!OpenWithCaretIn(ctx, kTextJson, c.EditId, kTextField)) {
+        return;
+    }
+    const std::string before = QueuedPayload(c);
+    ctx->KeyPress(ImGuiMod_Alt | ImGuiKey_M);
+    const bool resolved = YieldUntil(ctx, [] { return !WindowIsLive(kModalTitle); }, 60);
+    IM_CHECK_NO_RET(resolved);
+    IM_CHECK_NO_RET(!before.empty());
+    IM_CHECK_STR_EQ_NO_RET(QueuedPayload(c).c_str(), before.c_str());
+}
+
 // A queued value with no readable form (#3291): the pane has no Mine field, the value box opens empty, and Enter
 // there saves nothing, so it cannot clear the field. Alt+M still sends the edit as queued. The second context is
 // one written before `mineKnown` existed, whose `mine` is the value from before the edit.
@@ -1073,6 +1088,7 @@ extern "C" void SmatchetRegisterOfflineConflictModalPanesTests(ImGuiTestEngine* 
                          CaseScalarCtrlEnterDoesNotPressFocusedButton);
     RegisterKeyboardCase(engine, "Text_CtrlEnterBlockedByMarkers", CaseTextCtrlEnterBlockedByMarkers);
     RegisterKeyboardCase(engine, "Text_CtrlEnterSavesWhenClean", CaseTextCtrlEnterSavesWhenClean);
+    RegisterKeyboardCase(engine, "Text_AltMKeepsQueuedPayload", CaseTextUseMineKeepsQueuedPayload);
     RegisterKeyboardCase(engine, "Text_EscKeepsTypedText", CaseTextEscKeepsTypedText);
     RegisterKeyboardCase(engine, "Text_EscHintAgreesWithCancelMessage", CaseTextEscHintAgreesWithCancelMessage);
     RegisterKeyboardCase(engine, "Text_EscAfterClickIntoReadOnlyPane", CaseTextEscAfterClickIntoReadOnlyPane);

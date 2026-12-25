@@ -220,6 +220,11 @@ std::vector<std::string> MissingRequiredFields(const IssueDraft& draft, const Re
     return out;
 }
 
+namespace {
+constexpr const char* kQueuedAccountKey = "queuedAccount";
+constexpr std::size_t kMaxDraftJsonBytes = 64u * 1024u * 1024u; // a long description; the config reader's cap
+} // namespace
+
 std::string ToJson(const IssueDraft& draft) {
     nlohmann::json j = nlohmann::json::object();
     j["projectKey"] = draft.ProjectKey;
@@ -228,6 +233,9 @@ std::string ToJson(const IssueDraft& draft) {
     j["parentKey"] = draft.ParentKey;
     if (!draft.ExistingIssueKey.empty()) {
         j["existingIssueKey"] = draft.ExistingIssueKey;
+    }
+    if (!draft.QueuedAccount.empty()) {
+        j[kQueuedAccountKey] = draft.QueuedAccount;
     }
     nlohmann::json fields = nlohmann::json::object();
     for (const auto& kv : draft.FieldValues) {
@@ -252,13 +260,29 @@ std::string ToJson(const IssueDraft& draft) {
     return j.dump();
 }
 
+std::string WithoutQueuedAccount(const std::string& json) {
+    // Cut out as text: the queue panel calls this for every row it draws, where a parse of a long draft is too slow.
+    // ToJson sorts its keys, so the mark follows "projectKey" and anything a user typed; quotes inside a string are
+    // escaped and never match.
+    const std::string prefix = std::string(",\"") + kQueuedAccountKey + "\":\"";
+    const std::size_t start = json.rfind(prefix);
+    const std::size_t end = start == std::string::npos ? start : json.find('"', start + prefix.size());
+    if (end == std::string::npos) {
+        return json;
+    }
+    std::string out;
+    out.reserve(json.size());
+    out.append(json, 0, start).append(json, end + 1, std::string::npos);
+    return out;
+}
+
 bool FromJson(const std::string& json, IssueDraft& outDraft, std::string& outError) {
     outDraft = IssueDraft{};
     outError.clear();
     // The blob is a stored offline-queue payload, so parse bounded (this never throws). A queued create
     // can carry a long description: allow the config reader's 64 MiB, not the 4 MiB default, so it loads.
     std::string parseErr;
-    nlohmann::json j = smatchet::json_safe::ParseBounded(json, parseErr, 64u * 1024u * 1024u);
+    nlohmann::json j = smatchet::json_safe::ParseBounded(json, parseErr, kMaxDraftJsonBytes);
     if (!parseErr.empty()) {
         outError = parseErr;
         return false;
@@ -270,6 +294,7 @@ bool FromJson(const std::string& json, IssueDraft& outDraft, std::string& outErr
         outDraft.IssueTypeName = j.value("issueTypeName", std::string());
         outDraft.ParentKey = j.value("parentKey", std::string());
         outDraft.ExistingIssueKey = j.value("existingIssueKey", std::string());
+        outDraft.QueuedAccount = j.value("queuedAccount", std::string());
         if (j.contains("fields") && j["fields"].is_object()) {
             for (auto it = j["fields"].begin(); it != j["fields"].end(); ++it) {
                 if (it.value().is_string()) {

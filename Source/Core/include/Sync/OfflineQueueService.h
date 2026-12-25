@@ -235,7 +235,8 @@ class OfflineQueueService {
     /// divergence, or unverifiable re-fetch) was recorded and the row must be skipped this pass.
     /// `RetryTransient` = a transient re-fetch failure for a based row that has not yet hit the
     /// attempt cap → bump attempts and try again next tick (never a silent replay).
-    enum class FieldEditConflictOutcome { Proceed, Suspend, RetryTransient };
+    /// `Held` = the settings named another site by the end of the re-fetch → skip, nothing recorded.
+    enum class FieldEditConflictOutcome { Proceed, Suspend, RetryTransient, Held };
 
     /// Pre-replay conflict gate. Dispatches rich (3-way text merge) vs scalar (2-way display
     /// compare) based on which base the row captured, performing the single server re-fetch and
@@ -295,6 +296,10 @@ class OfflineQueueService {
                                   const std::string& payloadKey, bool isAdf, const TextMerge::MergeResult& merged,
                                   const std::string& baseMd, const std::string& mineMd, const std::string& theirsMd,
                                   ISyncCache* cache, FieldEditReplayTally& tally);
+
+    /// True when the settings name another site than the edit was queued for: it stays queued, no attempt spent, and
+    /// its error says why.
+    bool HoldFieldEditForOtherSite(const PendingFieldEditRecord& row, ISyncCache& cache, FieldEditReplayTally& tally);
 
     /// Replay a single queued field edit: attempt-cap gate, payload parse, 3-way merge, the
     /// tracker mutation, and the success / transport-retry / rejection / archive bookkeeping.

@@ -496,7 +496,7 @@ void OfflineQueueService::SweepOneLegacyPendingCreate(ISyncCache& cache, const P
             cache.DeletePendingCreate(pc.Id);
             ++tally.DeadLettered;
             LOG_WARN("Sweep: pending_create id=%lld dropped (archive unavailable). payload_preview=%.200s",
-                     static_cast<long long>(pc.Id), pc.Payload.c_str());
+                     static_cast<long long>(pc.Id), IssueDraftHelpers::WithoutQueuedAccount(pc.Payload).c_str());
         } catch (const std::exception& ex2) {
             LOG_ERROR("Sweep: DeletePendingCreate fallback failed id=%lld err=%s", static_cast<long long>(pc.Id),
                       ex2.what());
@@ -541,15 +541,19 @@ std::int64_t OfflineQueueService::QueueCreateOffline(const IssueDraft& draft, co
         }
         return 0;
     }
-    const std::string payload = IssueDraftHelpers::ToJson(draft);
+    // The enqueuing context's backend namespace (multi-grid Slice 1c) — replay strictly matches this key, so a create
+    // queued under Jira never replays against Plane.
+    const std::string stampKey = backendKey.empty() ? deps_.CacheBackendKey() : backendKey;
+    IssueDraft queued = draft;
+    if (queued.QueuedAccount.empty()) { // a live create that failed brings the account it was submitted with
+        queued.QueuedAccount = smatchet::cache_keys::QueuedCreateAccountMark(ConfigManager::Load(), stampKey);
+    }
+    const std::string payload = IssueDraftHelpers::ToJson(queued);
     // The live queue payload above is the FULL, unredacted draft — replay must reconstruct the
     // real field values. The audit copy is a SEPARATE, structurally-redacted view of the same
     // draft (security #10): `auditDraft` is the only form that touches the audit trail.
-    const nlohmann::json auditDraft = MakeAuditDraft(payload);
+    const nlohmann::json auditDraft = MakeAuditDraft(IssueDraftHelpers::WithoutQueuedAccount(payload));
     try {
-        // Stamp the enqueuing context's backend namespace (multi-grid Slice 1c) — replay
-        // strictly matches this key, so a create queued under Jira never replays against Plane.
-        const std::string stampKey = backendKey.empty() ? deps_.CacheBackendKey() : backendKey;
         LOG_TRACE("OfflineQueueService::QueueCreateOffline: stamping namespace=%s (%s) project=%s", stampKey.c_str(),
                   backendKey.empty() ? "focused pane at insert" : "latched by caller", draft.ProjectKey.c_str());
         const std::int64_t id = cache->EnqueuePendingCreate(stampKey, payload);
@@ -878,12 +882,12 @@ bool OfflineQueueService::ResolveFieldEditConflict(std::int64_t id, const std::s
     ScopeExit republish([this]() { RefreshSnapshotAsync(true); });
     // ADR-0016 resolution shapes. A rich `text` resolution reconverts the resolved Markdown to
     // ADF/HTML via `richKind` (`markdown` keeps it as it is) and writes it into the payload key. A `scalar` resolution
-    // rebuilds the payload through the production `BuildFieldPayload` builder so structured fields keep their
-    // `{"id":...}` / array shape (#854 — a bare display string dead-letters with HTTP 400). An `unverified` resolution
-    // ("Force Mine") keeps the original queued payload, minus an Original Estimate edit's copy of the remaining
-    // estimate. A queued sprint / estimate edit is rebuilt in its own shape (sprint id / `timetracking` object). A
-    // `scalar_mine` resolution ("Use Mine") keeps the queued payload as it is: the dialog's text can lack the user's
-    // value, or name it in a form the builder does not take (#3291).
+    // rebuilds the payload through the production `BuildFieldPayload` builder so structured fields keep
+    // their `{"id":...}` / array shape (#854 — a bare display string dead-letters with HTTP 400).
+    // An `unverified` resolution ("Force Mine") keeps the original queued payload, minus an Original Estimate
+    // edit's copy of the remaining estimate. A queued sprint / estimate edit is rebuilt in its own shape (sprint id /
+    // `timetracking` object). A `scalar_mine` resolution ("Use Mine") keeps the queued payload as it is: the
+    // dialog's text can lack the user's value, or name it in a form the builder does not take (#3291).
     const bool isUnverified = (kind == "unverified");
     const bool isScalarMine = (kind == "scalar_mine");
     const bool isRichText = (kind != "scalar" && !isUnverified && !isScalarMine);
@@ -1227,6 +1231,11 @@ OfflineQueueService::EvaluateFieldEditConflict(const PendingFieldEditRecord& row
                  row.FieldId.c_str());
     }
 
+    if (HoldFieldEditForOtherSite(row, *cache, tally)) {
+        return FieldEditConflictOutcome::Held; // the settings changed during the re-read: it may be another site's
+                                               // issue
+    }
+
     // An estimate edit with no captured base takes this path too when its payload carries the untouched
     // sibling estimate as queued: replaying it unverified could overwrite a newer server value. It retries
     // while the failure is transient, then asks the user, like a based edit.
@@ -1397,6 +1406,21 @@ bool OfflineQueueService::ApplyOrRecordMergeResult(const PendingFieldEditRecord&
     return true;
 }
 
+bool OfflineQueueService::HoldFieldEditForOtherSite(const PendingFieldEditRecord& row, ISyncCache& cache,
+                                                    FieldEditReplayTally& tally) {
+    const std::string hold = smatchet::cache_keys::QueuedSiteHoldReason(ConfigManager::Load(), row.BackendKey);
+    if (hold.empty()) {
+        return false;
+    }
+    LOG_INFO("OfflineQueueService: field edit id=%lld left queued: %s", static_cast<long long>(row.Id), hold.c_str());
+    if (row.LastError != hold) {
+        (void)RunFieldEditCacheMutation(
+            "hold_pending_field_edit", row.Id, [&]() { cache.UpdatePendingFieldEdit(row.Id, row.Attempts, hold); },
+            tally);
+    }
+    return true;
+}
+
 void OfflineQueueService::ReplayOneFieldEdit(const PendingFieldEditRecord& row, ISyncCache* cache,
                                              ITrackerIssueReader* reader, ITrackerIssueMutations* mutations,
                                              IOfflineQueueDeps& depsRef, FieldEditReplayTally& tally) {
@@ -1417,6 +1441,10 @@ void OfflineQueueService::ReplayOneFieldEdit(const PendingFieldEditRecord& row, 
         } else {
             ++tally.Failures;
         }
+        return;
+    }
+
+    if (HoldFieldEditForOtherSite(row, *cache, tally)) {
         return;
     }
 
@@ -1441,6 +1469,9 @@ void OfflineQueueService::ReplayOneFieldEdit(const PendingFieldEditRecord& row, 
     tally.RanUpdate = true;
 
     const FieldEditConflictOutcome conflict = EvaluateFieldEditConflict(row, fieldsPayload, cache, reader, tally);
+    if (conflict == FieldEditConflictOutcome::Held) {
+        return; // no attempt spent
+    }
     if (conflict == FieldEditConflictOutcome::Suspend) {
         // A rich, scalar, or unverified conflict was recorded — the row stays suspended for the
         // user to resolve before it replays.
@@ -1821,6 +1852,16 @@ void OfflineQueueService::ReplayOneCreate(const PendingCreate& pc, ISyncCache* c
             ++tally.Failures;
         }
         return;
+    }
+    const std::string hold =
+        smatchet::cache_keys::QueuedWriteHoldReason(ConfigManager::Load(), backendKey, draft.QueuedAccount);
+    if (!hold.empty()) {
+        LOG_INFO("OfflineQueueService: create id=%lld left queued: %s", static_cast<long long>(pc.Id), hold.c_str());
+        if (pc.LastError != hold) {
+            (void)RunCreateCacheMutation(
+                "hold_pending_create", pc.Id, [&]() { cache->UpdatePendingCreate(pc.Id, pc.Attempts, hold); }, tally);
+        }
+        return; // no attempt spent: it is sent once the settings name its site and account again
     }
     if (!draft.StagedAttachments.empty() && IsOffSite(backendKey)) {
         LOG_INFO("OfflineQueueService: create id=%lld has files for another Jira site; left queued",
