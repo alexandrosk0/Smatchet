@@ -8,13 +8,13 @@
 #include "LuaScriptLibraryService.h"
 #include "LuaScriptSync.h"
 #include "Logger.h"
-#include "SmatchetDockNodeIds.h"
 #include "SmatchetThemedTextEditorPalette.h"
 #include "SmatchetUiSession.h"
 #include "SmatchetWindowExpand.h"
 #include "Ui/GestureKeys.h"
 #include "Ui/SmatchetScriptsKeyboard.h"
 #include "Ui/SmatchetSubmitKeys.h"
+#include "Ui/SmatchetToolWindowLayout.h"
 #include "imgui.h"
 // SetKeyOwner (keeps the popup's keys from the editor). Must come before the ImGui macro below.
 #include "imgui_internal.h"
@@ -58,75 +58,15 @@ void SaveLuaLayoutDebounced(float scriptPaneHeightPx) {
     s_lastWrite = now;
 }
 
-ImVec2 ClampLuaWindowPos(const ImVec2& pos, const ImVec2& size) {
-    const ImGuiViewport* vp = ImGui::GetMainViewport();
-    if (!vp) {
-        return pos;
-    }
-    const float maxX = (std::max)(vp->WorkPos.x, vp->WorkPos.x + vp->WorkSize.x - size.x);
-    const float maxY = (std::max)(vp->WorkPos.y, vp->WorkPos.y + vp->WorkSize.y - size.y);
-    return ImVec2((std::max)(vp->WorkPos.x, (std::min)(pos.x, maxX)),
-                  (std::max)(vp->WorkPos.y, (std::min)(pos.y, maxY)));
-}
-
-void PrepareLuaWindowLayout(UiDrawSession& d) {
-    // 0 when the bottom panel is gone; docking there would mint an orphan node that only
-    // looks docked (EnsureDockSlotAlive). The arm below is left unconsumed in that case so
-    // the redock still fires once the node is back.
-    const ImGuiID slot = SmatchetDockNodeIds::EnsureDockSlotAlive(SmatchetDockNodeIds::kBottomPanel);
-    if (slot != 0) {
-        if (d.pendingReDockWindows.erase("scripting") > 0) {
-            ImGui::SetNextWindowDockID(slot, ImGuiCond_Always);
-        } else if (!ImGui::IsMouseDown(0) && !ImGui::IsMouseReleased(0)) {
-            ImGui::SetNextWindowDockID(slot, ImGuiCond_FirstUseEver);
-        }
-    }
-    const ImGuiViewport* vp = ImGui::GetMainViewport();
-    if (!vp) {
-        ImGui::SetNextWindowSize(ImVec2(650.0f, 720.0f), ImGuiCond_FirstUseEver);
-        return;
-    }
-    const ImVec2 size((std::min)(700.0f, (std::max)(520.0f, vp->WorkSize.x * 0.42f)),
-                      (std::min)(780.0f, (std::max)(520.0f, vp->WorkSize.y * 0.82f)));
-    const ImVec2 pos(vp->WorkPos.x + vp->WorkSize.x - size.x - 24.0f, vp->WorkPos.y + 48.0f);
-    ImGui::SetNextWindowPos(ClampLuaWindowPos(pos, size), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(size, ImGuiCond_FirstUseEver);
-}
-
-void RepairLuaWindowLayout(UiDrawSession& d) {
-    // An expanded window is deliberately undocked, and it is pinned fullscreen every frame
-    // by SmatchetWindowExpand::BeginWindow. Arming the re-dock latch here would fight that
-    // pin and also strand a forced redock that fires after the minimize.
-    // The re-dock-latch + off-screen-rect repair below has the same shape as RepairMcpWindowLayout and
-    // SmatchetUI::repairTopLevelWindow, with per-window ids, sizes and clamps that differ, so merging them
-    // changes window geometry. Tracked in
-    // docs/self-improvement/categories/debt/2026-10-01-dock-window-layout-repair-helpers.md.
-    // SMATCHET_DEVIATION(rule=duplication; reason=per-window dock-repair shape, consolidation backlogged; owner=orchestrator; revisit=2027-03-31)
-    if (ImGui::IsWindowDocked() || SmatchetWindowExpand::IsCurrentWindowExpanded(d)) {
-        return;
-    }
-    if (!ImGui::IsMouseDown(0) && !ImGui::IsMouseReleased(0)) {
-        d.pendingReDockWindows.insert("scripting");
-    }
-    const ImGuiViewport* vp = ImGui::GetMainViewport();
-    if (!vp) {
-        return;
-    }
-    ImVec2 size = ImGui::GetWindowSize();
-    const ImVec2 pos = ImGui::GetWindowPos();
-    const bool tooSmall = size.x < 420.0f || size.y < 360.0f;
-    const bool offscreen = pos.x > vp->WorkPos.x + vp->WorkSize.x - 96.0f ||
-                           pos.y > vp->WorkPos.y + vp->WorkSize.y - 72.0f || pos.x + size.x < vp->WorkPos.x + 96.0f ||
-                           pos.y + size.y < vp->WorkPos.y + 72.0f;
-    if (!tooSmall && !offscreen) {
-        return;
-    }
-    size.x = (std::min)((std::max)(size.x, 520.0f), vp->WorkSize.x * 0.92f);
-    size.y = (std::min)((std::max)(size.y, 520.0f), vp->WorkSize.y * 0.88f);
-    const ImVec2 fallback(vp->WorkPos.x + vp->WorkSize.x - size.x - 24.0f, vp->WorkPos.y + 48.0f);
-    ImGui::SetWindowPos(ClampLuaWindowPos(fallback, size), ImGuiCond_Always);
-    ImGui::SetWindowSize(size, ImGuiCond_Always);
-}
+const SmatchetToolWindowLayout::Spec kScriptingWindow = {
+    "scripting",            // LayoutKey
+    ImVec2(0.42f, 0.82f),   // ViewportShare
+    ImVec2(520.0f, 520.0f), // MinSize
+    ImVec2(700.0f, 780.0f), // MaxSize
+    ImVec2(650.0f, 720.0f), // NoViewportSize
+    ImVec2(420.0f, 360.0f), // RepairBelow
+    false,                  // FollowsLayoutReset
+};
 
 static std::vector<std::string> BuildAutocompleteCandidates(const std::vector<std::string>& scriptNames) {
     std::vector<std::string> out;
@@ -886,7 +826,7 @@ void LuaConsolePlugin::OnEarlyInit(AppController& app) {
 }
 
 bool LuaConsolePlugin::BeginLuaWindow(bool wantFocus) {
-    PrepareLuaWindowLayout(g_ui);
+    SmatchetToolWindowLayout::Prepare(g_ui, kScriptingWindow);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(12, 12));
 
     SmatchetWindowExpand::BeginWindow(g_ui, "Scripting");
@@ -905,7 +845,7 @@ bool LuaConsolePlugin::BeginLuaWindow(bool wantFocus) {
         ImGui::SetWindowFocus();
         g_ui.requestLuaAutomationFocus = false;
     }
-    RepairLuaWindowLayout(g_ui);
+    SmatchetToolWindowLayout::Repair(g_ui, kScriptingWindow);
 
     if (g_ui.requestScriptingEditorTabFocus) {
         tabSel_ = 0;

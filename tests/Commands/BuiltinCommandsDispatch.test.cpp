@@ -352,6 +352,18 @@ TEST_CASE("builtins — debug.dump_self reports the capability as absent with no
     CHECK_FALSE((*r.Data)["reason"].get<std::string>().empty());
 }
 
+TEST_CASE("builtins — the self-dump help names the triage script where a host checkout has it") {
+    BuiltinsFixture fx;
+    const std::string script = "agent-layer/agents/scripts/core/dump-triage.sh";
+    const Command* dumpSelf = fx.Reg.FindLocked("debug.dump_self");
+    REQUIRE(dumpSelf != nullptr);
+    CHECK(dumpSelf->Description.find(script) != std::string::npos);
+
+    const CommandResult r = fx.Reg.Dispatch("debug.thread_dump", nlohmann::json::object(), fx.Ctx);
+    REQUIRE(r.Ok);
+    CHECK((*r.Data)["note"].get<std::string>().find(script) != std::string::npos);
+}
+
 TEST_CASE("builtins — debug.dump_self writes outside the crash dir, so it cannot evict crash dumps") {
     // CrashSink rotates <userData>crashes/ to the 5 newest *.dmp. If on-demand captures
     // landed there, five diagnostic dumps would silently evict every archived

@@ -1770,6 +1770,67 @@ Pick the next PR from the groups above. Delete each bullet as its PR lands, and 
 Status: applied (flipped at archival)
 Last-reviewed: 2026-12-17
 
+- 2026-11-13 · shared-dropdown-recents review · [debt] · P3 — grid cell pickers key their recent picks by the focused pane's tracker, not the pane being drawn
+
+Details:
+The single-select, multi-select and labels cell editors build the recents scope with
+`app.FocusedCacheBackendKey()` (`Source/Core/src/TicketFieldEditor.cpp`, the two
+`smatchet::recents::MakeScopeKey` calls; `Source/Core/src/Tracker/TrackerLabelsEditor.cpp`, one call).
+The grid's own context for a pane is `PaneCacheBackendKey(pane.id)`. With two panes on different tracker
+instances, a pick made in a cell of the pane that does not hold focus is recorded under the other
+instance's scope. Option ids are often small numbers ("3", "10000") that exist on both instances, so
+the Recent section there can list a value nobody picked on that instance. Same class as
+`2026-10-04-pane-display-value-resolution-uses-focused-backend.md`.
+
+The project picker (`Source/Core/src/Ui/SmatchetProjectPicker.cpp`) has a split of its own: its project
+list, its recents scope and the backend the create forms submit to are all the focused tracker's
+(`LaunchIssueCreate_` latches `focusedContext()`), while its saved-catalog rows are matched on the
+callers' `d.cfg` (`ResolveBackendKindAndEndpoint(cfg, …)`), the configured-tracker snapshot of
+`ConfigManager::Load()`. That `backendKind`/`endpoint` pair also shapes the live list: it picks the row
+key (`detail::AllProjectKey`: the id for Plane, `key` otherwise) and the label (`MakeRowLabel`). When the
+focused pane is not the configured tracker, the popup lists the focused tracker's projects plus the
+configured tracker's saved-catalog rows, and with a Jira config over a focused Plane pane the live rows
+key on an empty `key` and are dropped. The Recent seed only takes keys the
+focused tracker's list holds, so every seeded row is a valid pick there; a key that exists on both
+trackers (say "PROJ") can still be seeded on the strength of its use on the other one. Scoping the
+recents by `d.cfg` instead would be wrong (it breaks the match with the list and the submit target).
+
+Concrete next action:
+- Carry the drawn pane's cache backend key into `TicketFieldEditor::DispatchEditorByPlan` (it already
+  receives the ticket and the field) and into `TrackerLabelsEditor`'s draw call, and build the scope
+  from it. Add a doctest on the scope a two-pane fixture produces, or a bucket-E case with two panes.
+- Resolve `SmatchetProjectPicker`'s `backendKind`/`endpoint` from the focused pane's connection (not
+  `d.cfg`) for the row keys, labels and saved-catalog rows alike, so the list, the saved-catalog rows and
+  the recents scope name the tracker the create submits to.
+
+Resolution: `TicketFieldEditor::RenderFieldCell` and `TrackerLabelsEditor::RenderLabelsFieldEditor` take the drawn
+pane's cache backend key and scope the recent picks by it. `SmatchetProjectPicker::Draw` takes the configuration and
+resolves the tracker kind and endpoint from the focused pane's key (`detail::IdentityForCacheKey`), so the list, the
+saved-catalog rows and the recents name one tracker. Covered by `FilterDropdown/Cell_RecentsFollowTheDrawnPane` and
+doctests in `tests/Core/ProjectPickerFilter.test.cpp`.
+Status: applied (2026-12-22; was: open)
+Last-reviewed: 2026-12-22
+
+- 2026-11-13 · shared-dropdown-recents review · [debt] · P3 — the project picker copies and rebuilds its whole row list on every frame its popup is open
+
+Details:
+`SmatchetProjectPicker::Draw` (`Source/Core/src/Ui/SmatchetProjectPicker.cpp`) calls
+`DrawProjectListStatus` and `BuildProjectRows` each frame while the combo is open: a copy of the fetched
+project list, a key and a label string per project, and a scan of that list for each saved-catalog row
+(at most 16). Before the shared dropdown the copy ran only while the "All projects" section was
+expanded; now the list is always shown, so it runs for the whole time the popup is open. It is
+invisible on a tracker with tens of projects and an allocation load per frame on a site with thousands.
+
+Concrete next action:
+- Keep the built rows in the picker `State`, keyed on the fetch generation and the saved-catalog
+  generation, and rebuild only when either changes. Measure the open-popup frame with a 5,000-project
+  fixture before and after (`perf-measure` skill).
+
+Resolution: The picker `State` keeps the built rows and rebuilds them only when the project list, the saved-catalog
+rows or the tracker change; the fetched list is no longer copied per frame. The per-frame work left is the
+dropdown's own item list, which holds pointers into those rows. No 5,000-project timing was taken.
+Status: applied (2026-12-22; was: open)
+Last-reviewed: 2026-12-22
 # A spawned UI-test run that crashes after writing its result still passes
 
 - **Category**: test
@@ -1973,6 +2034,17 @@ Found by the SQ-5 code review (cache-hardening plan, `docs/plans/cache-hardening
 
 Status: applied (2026-12-22; was: open)
 
+- 2026-08-09 · code-review (PR #1993 CodeRabbit deferrals) · [debt] · P3 — Preferences render path takes the command-registry lock per keybinding-row label (`prefs-render-command-registry-snapshot`)
+  Details: CodeRabbit flagged (then withdrew as pre-existing) the render-thread `std::mutex` acquisitions in the Preferences keybindings surface: `CommandLabel` → `CommandRegistry::FindLocked` runs under the registry lock once per visible row per frame in `DrawKeybindingsSectionBody` (`SmatchetPreferencesUi_Keybindings.cpp`), and the query scan `AnyKeybindingRowMatchesQuery` uses the same path (PR #1993 reduced that scan from every-frame-while-searching to edges only, but did not remove the lock). The `.coderabbit.yaml` path instruction says `Smatchet*Ui*` render paths must not perform synchronous mutex locks; today's acquisitions are brief and uncontended in practice, so this is debt, not a defect.
+  Concrete next action: give `CommandRegistry` an immutable snapshot handle (e.g. `std::shared_ptr<const std::vector<Command>>` swapped on `Register`, or a revision-checked cached copy owned by the UI session) and route `CommandLabel` + `AnyKeybindingRowMatchesQuery` through it; drop the per-row `FindLocked`. ~2 h incl. a doctest that a concurrent `Register` during a scan neither blocks nor invalidates the snapshot.
+  Re-scoped 2026-10-04 (backlog-sweep-2026-10): the premise changed: FindLocked took NO lock, so the UI-thread lookups raced Register calls that debug.lua_eval / debug.lua_log_test can issue from an MCP or automation worker (TSan: 10 reports before, 0 after). FindLocked now takes the registry lock (backlog-sweep PR #2296). What remains is this entry's original cost concern — one uncontended lock per visible keybinding row per frame, in SmatchetPreferencesUi_Keybindings.cpp (a visual-glob file), whose :39-40 comment about a concurrent Register invalidating the pointer is now outdated.
+  Resolution: `CommandRegistry::Revision()` changes on every Register and is read without the lock;
+  `CommandLabelCache` keyed on it serves `CommandLabel`, so the table and the settings search take the registry lock
+  once per command id instead of once per row per frame. The outdated comment is gone. Covered in
+  `tests/Core/CommandRegistryConcurrency.test.cpp` (TSan subset).
+  Status: applied (2026-12-22; was: open)
+  Last-reviewed: 2026-12-22
+
 - 2026-12-22 · issue-2734-review · [debt] · P3 — An off-UI-thread write target can pair one client with another site's key, and a rebuilt client has no shutdown cancel token
 
 Details:
@@ -2000,7 +2072,7 @@ the worker's read: if focus moves to a pane on another tracker instance then, th
 first box's state keeps the rows when the caret comes back (its owner key did not change). A pick there could
 put the other instance's account id in a query sent to the first one. Same class as
 `2026-10-04-pane-display-value-resolution-uses-focused-backend.md` and
-`2026-11-13-dropdown-recents-scope-uses-focused-backend.md`.
+the 2026-11-13 dropdown-recents entry (fixed, in this file).
 
 Fixed 2026-12-22 for the search: each box passes its own pane's cache backend key (`TrackerQueryAcp_TickPaneUserSearch`),
 sends nothing while another pane has the focus, and sends again a search the tracker layer refused because the focus had
