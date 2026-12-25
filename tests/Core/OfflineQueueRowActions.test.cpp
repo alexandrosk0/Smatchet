@@ -418,3 +418,59 @@ TEST_CASE("Conflict resolver: a run whose answer never comes does not block the 
     CHECK_FALSE(run.InProgress());
     CHECK(run.Start(smatchet::ui::ConflictResolveRun::Pick()));
 }
+
+namespace {
+
+class UnreadableEditsCache : public FakeSyncCache {
+  public:
+    std::vector<PendingFieldEditRecord> LoadPendingFieldEdits() override {
+        throw std::runtime_error("database disk image is malformed");
+    }
+};
+
+} // namespace
+
+TEST_CASE("Offline queue rows: a queue that cannot be read may hold an earlier edit of the cell" *
+          doctest::test_suite("[high-risk]")) {
+    RowActionsRig rig;
+    const std::string site = rig.Deps.CacheBackendKeyImpl;
+    CHECK_FALSE(rig.Svc.MayHaveQueuedFieldEdit(site, "PROJ-1", "summary"));
+    rig.QueueEdit("PROJ-1");
+    CHECK(rig.Svc.MayHaveQueuedFieldEdit(site, "PROJ-1", "summary"));
+    CHECK_FALSE(rig.Svc.MayHaveQueuedFieldEdit(site, "PROJ-2", "summary"));
+    CHECK_FALSE(rig.Svc.MayHaveQueuedFieldEdit(site, "PROJ-1", "priority"));
+    CHECK_FALSE(rig.Svc.MayHaveQueuedFieldEdit("Jira@other.example", "PROJ-1", "summary"));
+
+    // An undo sent past the edit that waits would be overwritten when that edit replays.
+    rig.Deps.CacheImpl = std::make_unique<UnreadableEditsCache>();
+    CHECK(rig.Svc.MayHaveQueuedFieldEdit(site, "PROJ-1", "summary"));
+    rig.Deps.CacheImpl.reset(); // withdrawn for a repair, which keeps the queue on disk
+    CHECK(rig.Svc.MayHaveQueuedFieldEdit(site, "PROJ-1", "summary"));
+}
+
+TEST_CASE("Conflict resolver: a refused save takes the Cancel warning back") {
+    smatchet::ui::ConflictCancelWarning warning;
+    const std::string text = "a text too long to keep";
+    CHECK_FALSE(warning.WarnedAbout(text));
+    CHECK_FALSE(warning.WarnedAbout(std::string())); // nothing typed is never "warned about"
+
+    warning.Warn(text);
+    CHECK(warning.Shown());
+    CHECK(warning.WarnedAbout(text));
+    CHECK_FALSE(warning.WarnedAbout(text + " and more"));
+
+    // The reason takes the warning's place, so the next Cancel must warn again and not drop the text.
+    std::string line = "press Cancel again";
+    warning.ShowRefusal(line, "not saved");
+    CHECK(line == "not saved");
+    CHECK_FALSE(warning.WarnedAbout(text));
+    CHECK_FALSE(warning.Shown());
+}
+
+TEST_CASE("Conflict resolver: a refusal shown in the panel still says that the typed text was dropped") {
+    using smatchet::ui::PanelAnswerText;
+    CHECK(PanelAnswerText(false, "ok", "refused", "too long", "too long") == "refused too long");
+    CHECK(PanelAnswerText(false, "ok", "refused", "another message", "too long") == "refused");
+    CHECK(PanelAnswerText(false, "ok", "refused", "", "") == "refused");
+    CHECK(PanelAnswerText(true, "ok", "refused", "too long", "too long") == "ok"); // the text was saved
+}

@@ -75,5 +75,36 @@ class ConflictResolveRun {
     bool requeued_ = false;
 };
 
+/// What the panel says about an answer that came after the resolver was closed. `shown` is its text so far: when the
+/// close said that the typed text was dropped (`droppedNote`), a refusal must not hide that.
+inline std::string PanelAnswerText(bool requeued, const std::string& successMsg, const std::string& refusal,
+                                   const std::string& shown, const std::string& droppedNote) {
+    if (requeued) {
+        return successMsg;
+    }
+    return !shown.empty() && shown == droppedNote ? refusal + " " + droppedNote : refusal;
+}
+
+/// "This text is too long to keep, press Cancel again": which text was warned about. It lives in the resolver's one
+/// message line, so whatever writes that line must call `Forget`: a warning nobody can see must not let a Cancel drop
+/// the text. UI thread only.
+class ConflictCancelWarning {
+  public:
+    void Warn(const std::string& text) { text_ = text; }
+    void Forget() { text_.clear(); }
+    bool Shown() const { return !text_.empty(); }
+    /// By content, because dictated text reports no edit.
+    bool WarnedAbout(const std::string& text) const { return !text.empty() && text_ == text; }
+
+    /// A refused save writes its reason into the line.
+    void ShowRefusal(std::string& line, const std::string& reason) {
+        Forget();
+        line = reason;
+    }
+
+  private:
+    std::string text_;
+};
+
 } // namespace ui
 } // namespace smatchet

@@ -462,6 +462,7 @@ void CaseTextCtrlEnterBlockedByMarkers(ImGuiTestContext* ctx, const KeyboardCase
     ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
     ctx->Yield(5);
     IM_CHECK_NO_RET(WindowIsLive(kModalTitle));
+    IM_CHECK_NO_RET(!SmatchetOfflineConflictResolvingForTest()); // no save is on its way, and none was answered
     IM_CHECK_NO_RET(g_ui.conflictResolveError.empty());
     IM_CHECK_STR_EQ_NO_RET(ResolvedText().c_str(), before.c_str());
     // Turned down: the caret is back in the text, where the markers are fixed.
@@ -1058,6 +1059,7 @@ void CaseTextKeepBothClearsMarkers(ImGuiTestContext* ctx, const KeyboardCase& c)
     ctx->KeyCharsReplace("hand merged\n=======\nb");
     ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
     ctx->Yield(5);
+    IM_CHECK_NO_RET(!SmatchetOfflineConflictResolvingForTest());
     IM_CHECK_NO_RET(g_ui.conflictResolveError.empty()); // no save was tried
     IM_CHECK_NO_RET(WindowIsLive(kModalTitle));
 

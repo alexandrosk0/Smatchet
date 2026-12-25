@@ -1398,10 +1398,10 @@ static const char* const kConflictDraftSurface = "offline.conflict";
 static std::string ConflictDraftScope(std::int64_t dbId) { return std::to_string(static_cast<long long>(dbId)); }
 
 // The text Cancel said is too long to keep. Cancel again drops that text and no other; empty when nothing was said.
-static std::string g_conflictCancelWarnedText;
+static smatchet::ui::ConflictCancelWarning g_conflictCancelWarning;
 
 static void ResetConflictKeyboardState() {
-    g_conflictCancelWarnedText.clear();
+    g_conflictCancelWarning.Forget();
     g_conflictFocusFieldPending = false;
     g_conflictEscUnsavedHint = false;
     g_conflictDraftRestored = false;
@@ -1420,8 +1420,8 @@ static void ReleaseConflictText(UiDrawSession& d) {
 
 // The text is another one now, so "press Cancel again" no longer stands: the next Cancel checks it afresh.
 static void ForgetConflictCancelWarning(UiDrawSession& d) {
-    if (!g_conflictCancelWarnedText.empty()) {
-        g_conflictCancelWarnedText.clear();
+    if (g_conflictCancelWarning.Shown()) {
+        g_conflictCancelWarning.Forget();
         d.conflictResolveError.clear();
     }
 }
@@ -1530,6 +1530,10 @@ static void DiscardConflictEditWithUndo(AppController& app, UiDrawSession& d) {
         [appPtr, dp, id]() { SettleHeldConflictDiscard(*appPtr, *dp, id); });
 }
 
+static const char* ConflictTextTooLongText() {
+    return SmatchetLocalization::T("offline.conflict.draft_too_long", "What you typed was too long to keep.");
+}
+
 // The resolver closes without a resolve: a resolution that was typed is kept for the next time this conflict
 // is opened, and the panel says so. The edit stays queued.
 static void KeepTypedAndResetConflict(UiDrawSession& d) {
@@ -1537,8 +1541,7 @@ static void KeepTypedAndResetConflict(UiDrawSession& d) {
     ReleaseConflictText(d);
     ResetConflictKeyboardState();
     if (draft == ConflictDraft::TooLong) {
-        ArmOfflineQueuePanelStatus(
-            d, SmatchetLocalization::T("offline.conflict.draft_too_long", "What you typed was too long to keep."));
+        ArmOfflineQueuePanelStatus(d, ConflictTextTooLongText());
     } else if (draft == ConflictDraft::Kept) {
         ArmOfflineQueuePanelStatus(d, SmatchetLocalization::T("offline.conflict.draft_saved",
                                                               "What you typed is saved, also if Smatchet closes. "
@@ -1550,9 +1553,9 @@ static void KeepTypedAndResetConflict(UiDrawSession& d) {
 // on the first press: the resolver stays open and says so.
 static void CancelConflictModal(UiDrawSession& d) {
     const std::string text = d.conflictResolveBuf.empty() ? std::string() : std::string(d.conflictResolveBuf.data());
-    const bool warned = !text.empty() && g_conflictCancelWarnedText == text; // dictated text reports no edit
+    const bool warned = g_conflictCancelWarning.WarnedAbout(text);
     if (!warned && KeepConflictDraft(d) == ConflictDraft::TooLong) {
-        g_conflictCancelWarnedText = text;
+        g_conflictCancelWarning.Warn(text);
         d.conflictResolveError =
             SmatchetLocalization::T("offline.conflict.cancel_drops_text",
                                     "This text is too long to keep for later. Save it, or press Cancel again to "
@@ -1693,7 +1696,7 @@ static void StartConflictResolve(AppController& app, UiDrawSession& d, FieldEdit
     if (!running) {
         return;
     }
-    g_conflictCancelWarnedText.clear(); // its message goes, so the next Cancel says it again
+    g_conflictCancelWarning.Forget(); // its message goes, so the next Cancel says it again
     d.conflictResolveError.clear();
     resolution.Id = d.conflictResolveDbId;
     app.ResolveFieldEditConflictAsync(std::move(resolution),
@@ -1721,14 +1724,15 @@ static void ShowConflictResolveAnswer(UiDrawSession& d, bool resolverDrawn) {
             smatchet::drafts::Erase(kConflictDraftSurface, ConflictDraftScope(answer.Of.DbId));
         }
         ArmOfflineQueuePanelStatus(
-            d, answer.Requeued ? answer.Of.SuccessMsg
-                               : std::string(SmatchetLocalization::T(
-                                     "offline.conflict.not_requeued",
-                                     "The edit could not be re-queued. It is still in the queue, as a conflict.")));
+            d, smatchet::ui::PanelAnswerText(
+                   answer.Requeued, answer.Of.SuccessMsg,
+                   SmatchetLocalization::T("offline.conflict.not_requeued",
+                                           "The edit could not be re-queued. It is still in the queue, as a conflict."),
+                   d.offlineQueuePanelStatus, ConflictTextTooLongText()));
     } else if (answer.Requeued) {
         FinishConflictModal(d, answer.Of.SuccessMsg.c_str());
     } else {
-        d.conflictResolveError = answer.Of.FailureMsg;
+        g_conflictCancelWarning.ShowRefusal(d.conflictResolveError, answer.Of.FailureMsg);
         if (answer.Of.CaretBackOnRefusal) {
             g_conflictFocusFieldPending = true; // back in the field, to fix it
         }
@@ -2175,6 +2179,8 @@ void SmatchetOfflineConflictDraftsClearForTest() {
     smatchet::drafts::EraseSurface(kConflictDraftSurface);
     g_conflictDraftRestored = false;
 }
+
+bool SmatchetOfflineConflictResolvingForTest() { return g_conflictResolveRun.InProgress(); }
 
 int SmatchetOfflineConflictDiscardHeldCountForTest() { return static_cast<int>(g_conflictDiscardHeld.size()); }
 

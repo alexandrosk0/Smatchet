@@ -35,6 +35,8 @@ bool SmatchetOfflineConflictDraftRestoredForTest();
 void SmatchetOfflineConflictDraftsClearForTest();
 /// The text of the resolver's "not saved" hint, shown after an Esc around a typed resolution.
 const char* SmatchetOfflineConflictUnsavedHintTextForTest();
+/// True while a worker writes a resolution, and until its answer is shown.
+bool SmatchetOfflineConflictResolvingForTest();
 /// Conflict rows held by "Discard my edit" while its Undo toast is live (#116), and whether `id` is one.
 int SmatchetOfflineConflictDiscardHeldCountForTest();
 bool SmatchetOfflineConflictDiscardHeldForTest(std::int64_t id);

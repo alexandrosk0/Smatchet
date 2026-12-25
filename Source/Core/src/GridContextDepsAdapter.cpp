@@ -21,7 +21,6 @@
 #include "SmatchetLocalization.h"
 #include "SmatchetToast.h"
 
-#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -548,13 +547,7 @@ std::int64_t GridContextDepsAdapter::EnqueueOfflineFieldEdit(const std::string& 
 
 bool GridContextDepsAdapter::HasQueuedFieldEdit(const std::string& backendKey, const std::string& issueKey,
                                                 const std::string& fieldId) const {
-    if (!app_.offlineQueue_) {
-        return false;
-    }
-    const std::vector<PendingFieldEditRecord> rows = app_.offlineQueue_->GetPendingFieldEdits();
-    return std::any_of(rows.begin(), rows.end(), [&](const PendingFieldEditRecord& row) {
-        return row.BackendKey == backendKey && row.IssueKey == issueKey && row.FieldId == fieldId;
-    });
+    return app_.offlineQueue_ && app_.offlineQueue_->MayHaveQueuedFieldEdit(backendKey, issueKey, fieldId);
 }
 
 // ---- IConnectivityDeps ----------------------------------------------------------------

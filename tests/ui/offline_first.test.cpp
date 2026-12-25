@@ -145,7 +145,8 @@ TransitionsQuery MakeTransitionsQuery(const char* issueId, const char* issueType
     q.IssueId = issueId;
     q.ProjectKey = "OFF";
     q.IssueTypeKey = issueType;
-    q.FromStatusKey = "1"; // "To Do" in the fixture catalog
+    q.FromStatusKey = "1"; // in the fixture catalog
+    q.FromStatusName = "To Do";
     return q;
 }
 
@@ -217,13 +218,17 @@ static void RegisterOfflineFirstStatusComboOfflineShowsOptions(ImGuiTestEngine* 
         const TransitionsLookup live = app->GetAvailableTransitionsForIssue(online, app->LatchPendingActionTarget());
         IM_CHECK_NO_RET(live.applicable);
         IM_CHECK_NO_RET(live.options.size() == 2);
+        // Saved for offline use once a second read has confirmed the status they start from (#3017).
+        const TransitionsQuery sameEdge = MakeTransitionsQuery("OFF-2", "bug");
+        IM_CHECK_NO_RET(YieldUntil(ctx, 300, [app, &sameEdge]() {
+            return app->GetAvailableTransitionsForIssue(sameEdge, app->LatchPendingActionTarget()).fromLearned;
+        }));
 
         // Offline: wait until the app knows it, then look up an issue that was never fetched.
         smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
         IM_CHECK_NO_RET(WaitForConnectivity(ctx, *app, TrackerConnectivityState::TransportDown));
         smatchet_tests::GlobalFakeNetwork().ResetCounters();
 
-        const TransitionsQuery sameEdge = MakeTransitionsQuery("OFF-2", "bug");
         app->EnsureIssueTransitionsLoaded(sameEdge, app->LatchPendingActionTarget());
         const TransitionsQuery unseenEdge = MakeTransitionsQuery("OFF-9", "task");
         app->EnsureIssueTransitionsLoaded(unseenEdge, app->LatchPendingActionTarget());

@@ -148,6 +148,11 @@ class OfflineQueueService {
                                        const std::string& originalValue = std::string(), bool hasOriginalValue = false,
                                        const std::string& backendKey = std::string());
 
+    /// False only when the queue was read and holds no edit of this cell. An unreadable queue answers true: a write
+    /// sent past an edit that waits in it would be overwritten when that edit replays. Reads SQLite: a worker.
+    bool MayHaveQueuedFieldEdit(const std::string& backendKey, const std::string& issueKey,
+                                const std::string& fieldId) const;
+
     std::vector<PendingFieldEditRecord> GetPendingFieldEdits() const;
     std::vector<DeadPendingFieldEdit> GetDeadPendingFieldEdits() const;
 

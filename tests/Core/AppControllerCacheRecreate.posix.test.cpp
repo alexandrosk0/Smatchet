@@ -636,3 +636,21 @@ TEST_CASE("AppController cache recreate: shutting down with a parked gate joins 
         REQUIRE(app.IsCacheGateParkedForTest());
     } // a hang or std::terminate here fails the test: the destructor joins the parked threads
 }
+
+TEST_CASE("AppController: an undo is told that an earlier edit may wait when the queue cannot be read") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db;
+    AppController app;
+    GridContextDepsAdapter adapter(app);
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    const std::shared_ptr<ISyncCache> cache = adapter.CacheShared();
+    REQUIRE(cache);
+    CHECK_FALSE(adapter.HasQueuedFieldEdit("Jira", "PROJ-1", "summary"));
+
+    sqlite3* raw = nullptr;
+    REQUIRE(sqlite3_open(db.Path.c_str(), &raw) == SQLITE_OK);
+    const int dropped = sqlite3_exec(raw, "DROP TABLE pending_field_edits", nullptr, nullptr, nullptr);
+    sqlite3_close(raw);
+    REQUIRE(dropped == SQLITE_OK);
+    CHECK(adapter.HasQueuedFieldEdit("Jira", "PROJ-1", "summary"));
+}

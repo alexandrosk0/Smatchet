@@ -852,6 +852,24 @@ TEST_SUITE("IssueTransitionsCacheService learned-edge tombstones") {
         CHECK(offline.options.empty());
     }
 
+    TEST_CASE("moves are saved when the tracker reports the status by name, as Jira does") {
+        for (const bool named : {true, false}) {
+            CAPTURE(named);
+            FakeEditMetaDeps deps;
+            SetUpJiraLike(deps);
+            ScriptServerStatus(deps, "To Do");
+            IssueTransitionsCacheService svc(deps);
+            TransitionsQuery query = Query("PROJ-1");
+            query.FromStatusName = named ? "to do" : "";
+            svc.EnsureIssueTransitionsLoaded(query);
+
+            deps.ConnectivityImpl = TrackerConnectivityState::TransportDown;
+            const TransitionsLookup offline = svc.GetAvailableTransitions(Query("PROJ-2"));
+            CHECK(offline.fromLearned == named); // without a name the status cannot be confirmed
+            CHECK(offline.options.size() == (named ? 2u : 0u));
+        }
+    }
+
     TEST_CASE("an edge learned again after an erase is offered again") {
         FakeEditMetaDeps deps;
         deps.Fake()->SetSupportsIssueTransitions(true);

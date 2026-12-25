@@ -731,6 +731,25 @@ std::int64_t OfflineQueueService::QueueFieldEditOffline(const std::string& issue
     }
 }
 
+bool OfflineQueueService::MayHaveQueuedFieldEdit(const std::string& backendKey, const std::string& issueKey,
+                                                 const std::string& fieldId) const {
+    const std::shared_ptr<ISyncCache> cache = deps_.CacheShared();
+    if (!cache) {
+        return true; // withdrawn for a repair, or one that failed: the queue is still on disk
+    }
+    try {
+        const std::vector<PendingFieldEditRecord> rows = cache->LoadPendingFieldEdits();
+        return std::any_of(rows.begin(), rows.end(), [&](const PendingFieldEditRecord& row) {
+            return row.BackendKey == backendKey && row.IssueKey == issueKey && row.FieldId == fieldId;
+        });
+    } catch (const std::exception& ex) {
+        LOG_WARN("OfflineQueueService: the queue could not be read, so an earlier edit of issue=%s field=%s may wait "
+                 "in it: %s",
+                 issueKey.c_str(), fieldId.c_str(), ex.what());
+        return true;
+    }
+}
+
 std::vector<PendingFieldEditRecord> OfflineQueueService::GetPendingFieldEdits() const {
     // Held for the read: workers call this, and a cache rebuild must not free the cache under them.
     const std::shared_ptr<ISyncCache> cache = deps_.CacheShared();
