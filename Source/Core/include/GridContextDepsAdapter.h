@@ -192,6 +192,8 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
                                          const std::string& fieldId, const std::string& fieldsPayloadJson,
                                          const std::string& originalRichValue, const std::string& originalValue,
                                          bool hasOriginalValue, std::string& outError) override;
+    bool HasQueuedFieldEdit(const std::string& backendKey, const std::string& issueKey,
+                            const std::string& fieldId) const override;
 
     // ---- IConnectivityDeps ------------------------------------------------------------
     // IsShuttingDown() is shared with IEditMetaDeps (same signature) — the override above

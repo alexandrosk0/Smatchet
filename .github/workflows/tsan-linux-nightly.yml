@@ -91,7 +91,7 @@ jobs:
           # halt_on_error=1 → first race aborts non-zero (fail the gate);
           # second_deadlock_stack surfaces both stacks of a lock-order inversion.
           TSAN_OPTIONS: "halt_on_error=1 second_deadlock_stack=1"
-        run: ctest --output-on-failure
+        run: ctest --output-on-failure --no-tests=error
 
       - name: Mutation-smoke gate (assertion strength, Slice F)
         # BLOCKING: reuses the configured+built ninja-tsan-linux tree to run the

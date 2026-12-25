@@ -735,14 +735,6 @@ class AppController : public IAppThreading,
     // silently-dropped script cannot run the app's high-privilege Lua bindings unseen. See
     // docs/agent-rules and the LuaScriptConsent.h pure core.
 
-    /// Consent decision for a resolved Scripts/*.lua path. Reads the file, fingerprints it, and
-    /// checks it against the persisted approvals (honoring the config kill-switch + the
-    /// SMATCHET_LUA_CONSENT=off env override). Returns true if execution may proceed. On refusal
-    /// returns false with a user-facing reason in outReason; when interactive it also raises the
-    /// scripting-window request so the UI can surface the approval affordance. Fail-closed: an
-    /// unreadable / oversized file is refused.
-    bool IsLuaScriptConsented(const std::string& resolvedPath, bool interactive, std::string& outReason);
-
     /// Approve a Scripts/*.lua file BY BASENAME at its current content, persisting the fingerprint
     /// so subsequent runs are permitted (until the content changes). Returns false with outError
     /// on an invalid name / unreadable file. Deliberate user action (CLI / console / palette).
@@ -1424,6 +1416,9 @@ class AppController : public IAppThreading,
     PendingActionSubmitResult QueueFieldEditWithoutSending(const PendingActionTarget& target,
                                                            const std::string& issueId, const TrackerField& field,
                                                            const std::vector<std::string>& values) override;
+    PendingActionSubmitResult SubmitFieldEditWithBase(const PendingActionTarget& target, const std::string& issueId,
+                                                      const TrackerField& field, const std::vector<std::string>& values,
+                                                      const std::string& base, bool queueOnly) override;
     /// Worker-safe commit-or-queue seam (FieldEditPipelineService::CommitOrQueue, Quality Pillar 6):
     /// queue-first while the tracker is offline, else network-first with a queue fallback. The types
     /// are only forward-declared here; callers include FieldEditPipelineService.h.
@@ -1864,7 +1859,7 @@ class AppController : public IAppThreading,
     /// (queueOnly) only queue it, then apply a saved or queued edit locally on the UI thread.
     PendingActionSubmitResult SubmitFieldEdit_(const PendingActionTarget& target, const std::string& issueId,
                                                const TrackerField& field, const std::vector<std::string>& values,
-                                               bool queueOnly);
+                                               bool queueOnly, const std::string* base = nullptr);
     /// The commit request for that edit: `target` (the focused pane's when it names none) and the conflict base and
     /// estimate / issue-type snapshots from the ticket as that pane shows it. Any thread.
     FieldEditCommitRequest BuildFieldEditRequest_(const PendingActionTarget& target, const std::string& issueId,

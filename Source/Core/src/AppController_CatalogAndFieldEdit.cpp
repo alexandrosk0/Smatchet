@@ -1560,6 +1560,13 @@ PendingActionSubmitResult AppController::QueueFieldEditWithoutSending(const Pend
     return SubmitFieldEdit_(target, issueId, field, values, true);
 }
 
+PendingActionSubmitResult AppController::SubmitFieldEditWithBase(const PendingActionTarget& target,
+                                                                 const std::string& issueId, const TrackerField& field,
+                                                                 const std::vector<std::string>& values,
+                                                                 const std::string& base, bool queueOnly) {
+    return SubmitFieldEdit_(target, issueId, field, values, queueOnly, &base);
+}
+
 FieldEditCommitRequest AppController::BuildFieldEditRequest_(const PendingActionTarget& target,
                                                              const std::string& issueId, const TrackerField& field,
                                                              const std::vector<std::string>& values) const {
@@ -1582,8 +1589,12 @@ FieldEditCommitRequest AppController::BuildFieldEditRequest_(const PendingAction
 
 PendingActionSubmitResult AppController::SubmitFieldEdit_(const PendingActionTarget& target, const std::string& issueId,
                                                           const TrackerField& field,
-                                                          const std::vector<std::string>& values, bool queueOnly) {
+                                                          const std::vector<std::string>& values, bool queueOnly,
+                                                          const std::string* base) {
     FieldEditCommitRequest req = BuildFieldEditRequest_(target, issueId, field, values);
+    if (base != nullptr) {
+        UseWriteAsConflictBase(req, *base);
+    }
     // queueOnly sends nothing: the quit path, where no frame runs any more and the row replays on the next start.
     FieldEditCommitOutcome outcome = queueOnly ? fieldEdit_->QueueWithoutSending(req) : fieldEdit_->CommitOrQueue(req);
 
@@ -1596,6 +1607,11 @@ PendingActionSubmitResult AppController::SubmitFieldEdit_(const PendingActionTar
     }
     result.K = outcome.Kind == FieldEditCommitKind::QueuedOffline ? PendingActionSubmitResult::Kind::Queued
                                                                   : PendingActionSubmitResult::Kind::Sent;
+    const auto shownIt = outcome.Apply.UpdatedDisplayValues.find(field.Id);
+    if (shownIt != outcome.Apply.UpdatedDisplayValues.end()) {
+        result.AppliedDisplay = shownIt->second;
+        result.HasAppliedDisplay = true;
+    }
     // The local update and the probe request touch UI-thread state: run them there.
     const PendingActionTarget applyTarget = req.Target;
     const bool probeNow = outcome.QueuedAfterTransportFailure;

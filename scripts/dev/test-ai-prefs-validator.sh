@@ -47,7 +47,8 @@ FAILED=0
 # having Smatchet already running. The command returns OK envelope even when
 # validation itself reports errors — "did the command run" is the gate here,
 # not "is the user's config valid".
-OUT="$("$EXE" cmd ai.validate-prefs --spawn 2>&1)" || true
+ui_test_capture_or_fail "${UI_TEST_TIMEOUT:-240}" "$EXE" cmd ai.validate-prefs --spawn || exit 1
+OUT="$UI_TEST_OUTPUT"
 
 if echo "$OUT" | grep -q '"command".*"ai.validate-prefs"' \
    && echo "$OUT" | grep -q '"errors"' \
