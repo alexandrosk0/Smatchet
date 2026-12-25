@@ -367,10 +367,11 @@ GitHubClient::FetchIssuesChangedSince(const TrackerConfig& cfg, const ViewsStore
     if (!fetchError.empty()) {
         return FetchResult::Err(structured.IsOk() ? TrackerErrorUnknown(fetchError) : structured);
     }
-    // A capped (warning) or incomplete walk is not an authoritative changed-since snapshot — refuse
-    // it so the membership reconcile never acts on a truncated view (mirrors the default impl).
-    if (!fullSync || !fetchWarning.empty()) {
-        return FetchResult::Err(TrackerErrorUnknown("changed-since probe returned a partial/warned fetch"));
+    // An incomplete walk is not an authoritative changed-since snapshot — refuse it so the membership reconcile never
+    // acts on a truncated view (mirrors the default impl). Every cap clears `fullSync`; a warning alone can be about a
+    // complete list, such as a dropped ORDER BY (#2941).
+    if (!fullSync) {
+        return FetchResult::Err(TrackerErrorUnknown("changed-since probe returned a partial fetch"));
     }
     return FetchResult::Ok(std::move(results));
 }

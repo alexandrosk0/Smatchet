@@ -179,11 +179,12 @@ class ITrackerIssueReader {
             return Result<std::vector<CachedTicket>, TrackerError>::Err(classified.IsOk() ? TrackerErrorUnknown(err)
                                                                                           : classified);
         }
-        // A capped/partial or warned fetch is NOT an authoritative view snapshot; treating it as
-        // one would let the membership reconcile raise spurious LeftView removals. Bail instead.
-        if (!full || !warn.empty()) {
-            return Result<std::vector<CachedTicket>, TrackerError>::Err(
-                TrackerErrorUnknown("FetchIssuesChangedSince default received a partial/warned fetch"));
+        // A capped or partial fetch is NOT an authoritative view snapshot; treating it as one would let the
+        // membership reconcile raise spurious LeftView removals. `full` alone says so: a warning can also be about a
+        // complete list (an ORDER BY the tracker ignores), which would then be refused on every check (#2941).
+        if (!full) {
+            return Result<std::vector<CachedTicket>, TrackerError>::Err(TrackerErrorUnknown(
+                "FetchIssuesChangedSince default received a partial fetch" + (warn.empty() ? warn : ": " + warn)));
         }
         return Result<std::vector<CachedTicket>, TrackerError>::Ok(std::move(tickets));
     }
@@ -202,11 +203,11 @@ class ITrackerIssueReader {
             return Result<std::vector<std::string>, TrackerError>::Err(classified.IsOk() ? TrackerErrorUnknown(err)
                                                                                          : classified);
         }
-        // Partial/warned fetch → not an authoritative membership set; refuse rather than feed the
-        // reconcile a truncated key list that would look like tickets having left the view.
-        if (!full || !warn.empty()) {
-            return Result<std::vector<std::string>, TrackerError>::Err(
-                TrackerErrorUnknown("FetchIssueKeysForView default received a partial/warned fetch"));
+        // Partial fetch → not an authoritative membership set; refuse rather than feed the reconcile a truncated
+        // key list that would look like tickets having left the view. A warning alone does not make it one (#2941).
+        if (!full) {
+            return Result<std::vector<std::string>, TrackerError>::Err(TrackerErrorUnknown(
+                "FetchIssueKeysForView default received a partial fetch" + (warn.empty() ? warn : ": " + warn)));
         }
         std::vector<std::string> keys;
         keys.reserve(tickets.size());

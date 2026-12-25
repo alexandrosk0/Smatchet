@@ -17,6 +17,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <chrono>
 #include <string>
 #include <vector>
 
@@ -299,5 +300,28 @@ TEST_CASE("GitHub streamed fetch — a cancel drops the batch, a failed page fil
         CHECK_FALSE(summary.FullSyncCompleted);
         CHECK_FALSE(summary.FetchError.empty());
         CHECK(summary.Error.Kind == TrackerErrorKind::Auth);
+    }
+}
+
+TEST_CASE("GitHub changed-since probe — a complete list with a warning is used, a cut one is refused (#2941)") {
+    JiraCatalogHttpFixture fx;
+    TrackerConfig cfg = GitHubConfig(fx);
+    cfg.JqlQuery = "status = open ORDER BY updated DESC"; // the dropped ORDER BY is a warning
+    GitHubClient client("http://bogus.invalid", "pat");
+    const auto probe = [&]() {
+        return client.FetchIssuesChangedSince(cfg, ViewsStore(), std::chrono::seconds(120), {});
+    };
+    SUBCASE("complete") {
+        fx.ScriptJson("/graphql", SinglePageSearch(), "POST");
+        const auto changed = probe();
+        REQUIRE(changed.has_value());
+        REQUIRE(changed.value().size() == 1u);
+        CHECK(changed.value()[0].id == "o/r#5");
+    }
+    SUBCASE("cut short: the next page has no cursor") {
+        nlohmann::json page = SinglePageSearch();
+        page["data"]["search"]["pageInfo"]["hasNextPage"] = true;
+        fx.ScriptJson("/graphql", page, "POST");
+        CHECK_FALSE(probe().has_value());
     }
 }

@@ -61,4 +61,26 @@ TEST_SUITE("TrackerIssueReaderDefaults") {
         CHECK(keys.error().Kind == TrackerErrorKind::Unknown);
         CHECK(keys.error().Detail == "legacy failure text");
     }
+
+    TEST_CASE("a complete list with a warning is used, an incomplete one is refused (#2941)") {
+        FakeTrackerClient client;
+        CachedTicket row;
+        row.id = "L-1";
+        bool complete = false;
+        SUBCASE("complete") { complete = true; }
+        SUBCASE("incomplete") { complete = false; }
+        client.SetFetchIssuesResult({row}, complete, std::string(), "ORDER BY is ignored");
+
+        const auto keys = client.Reader().FetchIssueKeysForView(TrackerConfig(), ViewsStore());
+        const auto changed =
+            client.Reader().FetchIssuesChangedSince(TrackerConfig(), ViewsStore(), std::chrono::seconds(300), {});
+        REQUIRE(keys.has_value() == complete);
+        REQUIRE(changed.has_value() == complete);
+        if (complete) {
+            CHECK(keys.value() == std::vector<std::string>{"L-1"});
+            CHECK(changed.value().size() == 1u);
+        } else {
+            CHECK(keys.error().Detail.find("ORDER BY is ignored") != std::string::npos);
+        }
+    }
 }
