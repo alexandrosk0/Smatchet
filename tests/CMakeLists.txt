@@ -2815,6 +2815,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/AppControllerPaneScope.posix.test.cpp
         # The daily namespace retention sweep as the controller runs it: due, owned file only, queue-safe (RP-5).
         Core/AppControllerCacheRetention.posix.test.cpp
+        # What becomes of a cached issue the pane's query no longer returns (#3169).
+        Core/AppControllerCacheRowRetention.posix.test.cpp
         # Each pane's owned id set saved and restored across a restart, and the stale-delete hold (RP-4).
         Core/AppControllerPaneOwnedPersist.posix.test.cpp
         # Bare issue keys: which configured Jira site has which project, over the real local cache (work item 02).
