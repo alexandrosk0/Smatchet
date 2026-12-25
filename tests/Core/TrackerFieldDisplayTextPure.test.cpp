@@ -75,6 +75,11 @@ TEST_CASE("ValuesFromText: a comma inside an option name does not split it") {
     users.AllowedValueOptions = {Option("1", "Red"), Option("2", "Blue"), Option("3", "Red, Blue")};
     CHECK(Refused(users, "Red, Blue")); // one option or two
     CHECK(Ok(users, "3") == Values{"3"});
+
+    users.AllowedValueOptions.push_back(Option("4", "Red, Blue")); // the shared name must not leave "Red" and "Blue"
+    CHECK(Refused(users, "Red, Blue"));
+    CHECK(Refused(users, "Red, Red, Blue"));
+    CHECK(Ok(users, "3, 4, Red") == Values{"3", "4", "1"});
 }
 
 TEST_CASE("ValuesFromText: values the loaded options do not name") {
@@ -154,15 +159,18 @@ TEST_CASE("ValuesFromText: a name two people share is refused, their ids are not
     CHECK(Refused(people, "Alex Kim"));
 }
 
-TEST_CASE("ValuesFromText: current gap — a name that options share is guessed or sent as text") {
-    const std::vector<TrackerFieldOption> cores = {Option("7", "Core"), Option("8", "Core")};
-    CHECK(Ok(ArrayField(TrackerFieldFamily::SelectMulti, "component", cores), "Core") == Values{"Core"});
-    CHECK(Ok(Field(TrackerFieldFamily::Status, cores), "Core") == Values{"Core"});
-    CHECK(Ok(Field(TrackerFieldFamily::CascadingSelect, cores), "Core") == Values{"7"});
-    const TrackerField colours =
-        ArrayField(TrackerFieldFamily::SelectMulti, "option",
-                   {Option("1", "Red"), Option("2", "Blue"), Option("3", "Red, Blue"), Option("4", "Red, Blue")});
-    CHECK(Ok(colours, "Red, Blue") == Values{"1", "2"});
+TEST_CASE("ValuesFromText: a shared name is refused where an unlisted name is sent as text") {
+    // The payload builder looks a name up again and takes the first option that has it.
+    const std::vector<TrackerFieldOption> options = {Option("7", "Core"), Option("8", "Core"), Option("9", "Docs")};
+    const TrackerField components = ArrayField(TrackerFieldFamily::SelectMulti, "component", options);
+    CHECK(Refused(components, "Core"));
+    CHECK(Refused(components, "Docs, Core"));
+    CHECK(Ok(components, "Docs, 8") == Values{"9", "8"});
+    CHECK(Ok(components, "Unlisted") == Values{"Unlisted"});
+
+    const TrackerField status = Field(TrackerFieldFamily::Status, options);
+    CHECK(Refused(status, "Core"));
+    CHECK(Ok(status, "8") == Values{"8"});
 }
 
 TEST_CASE("ValuesFromText: a blank text clears a record with no values, not with an empty id") {
@@ -202,6 +210,24 @@ TEST_CASE("ValuesFromText: a cascading text with two readings is refused") {
     f.AllowedValueOptions.push_back(Option("3", "EU > Paris"));
     CHECK(Refused(f, "EU > Paris")); // a parent of that name, or Paris under EU
     CHECK(Ok(f, "3") == Values{"3"});
+}
+
+TEST_CASE("ValuesFromText: a cascading name that options share is refused unless only one reading fits") {
+    TrackerFieldOption first = Option("1", "EU");
+    first.Children = {Option("11", "Paris"), Option("12", "Oslo"), Option("13", "Oslo")};
+    TrackerFieldOption second = Option("2", "EU");
+    second.Children = {Option("21", "Paris"), Option("22", "Rome")};
+    const TrackerField f = Field(TrackerFieldFamily::CascadingSelect, {first, second});
+    CHECK(Refused(f, "EU"));
+    CHECK(Refused(f, "EU > Paris")); // under either parent
+    CHECK(Refused(f, "EU > Oslo"));  // two children of one parent
+    CHECK(Ok(f, "EU > Rome") == Values{"2\x1f"
+                                       "22"});
+    CHECK(Ok(f, "2") == Values{"2"});
+    CHECK(Ok(f, "2 > Paris") == Values{"2\x1f"
+                                       "21"});
+    CHECK(Ok(f, "1 > 13") == Values{"1\x1f"
+                                    "13"});
 }
 
 TEST_CASE("ValuesFromText: free text is not trimmed, split or refused") {

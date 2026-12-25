@@ -1060,12 +1060,15 @@ TEST_CASE("TrackerFieldPayloadPure: RebuildSpecialQueuedPayload keeps the queued
                                                                "Sprint 4, Sprint 5",
                                                                out) == SpecialPayloadRebuild::Unresolvable);
 
-    // Current gap: of two sprints with the same name, the first is queued.
+    // Two boards can each have a sprint of the same name: only its id tells which.
     s43.Id = "53";
     sprint.AllowedValueOptions.push_back(s43);
     CHECK(TrackerFieldPayloadPure::RebuildSpecialQueuedPayload(sprint.Id, json{{"sprint_add", "42"}}, &sprint,
-                                                               "Sprint 43", out) == SpecialPayloadRebuild::Rebuilt);
-    CHECK(out == json{{"sprint_add", "43"}});
+                                                               " Sprint 43 ",
+                                                               out) == SpecialPayloadRebuild::Unresolvable);
+    CHECK(TrackerFieldPayloadPure::RebuildSpecialQueuedPayload(sprint.Id, json{{"sprint_add", "42"}}, &sprint, "53",
+                                                               out) == SpecialPayloadRebuild::Rebuilt);
+    CHECK(out == json{{"sprint_add", "53"}});
 
     const json estimate = {{"timetracking", {{"originalEstimate", "3d"}, {"remainingEstimate", "1d"}}}};
     CHECK(TrackerFieldPayloadPure::RebuildSpecialQueuedPayload("timeestimate", estimate, nullptr, "6h", out) ==

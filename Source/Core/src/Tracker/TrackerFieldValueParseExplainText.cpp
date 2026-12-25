@@ -101,12 +101,13 @@ std::string DescribeParseMessage(const ParseMessage& msg) {
                       WithoutFinalStop(msg.Arg).c_str());
 
     case ParseMessageId::ConflictValueRejectedSprint:
-        return T("parse.conflict.sprint", "That sprint was not found. Enter a sprint's name or its id.");
+        return T("parse.conflict.sprint",
+                 "That sprint was not found, or several have that name. Enter a sprint's name or its id.");
     case ParseMessageId::ConflictValueRejectedEstimate:
         return T("parse.conflict.estimate", "That estimate cannot be used. Enter a time like 3d or 2h 30m.");
     case ParseMessageId::ConflictValueRejectedGeneric:
-        return T("parse.conflict.generic",
-                 "That value cannot be used for this field. Enter one of the field's own values.");
+        return T("parse.conflict.generic", "That value cannot be used for this field. Enter one of the field's own "
+                                           "values, or its id if several share that name.");
     }
     return std::string();
 }
