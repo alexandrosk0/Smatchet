@@ -11,6 +11,7 @@
 #include "LuaScriptConsent.h"
 
 #include <algorithm>
+#include <fstream>
 #include <set>
 #include <string>
 #include <vector>
@@ -111,6 +112,34 @@ inline bool EditorBufferMatchesSelection(const std::string& editorContentName, c
     return editorContentName == selectedName;
 }
 
+/// True when two script names mean the same file. Windows and macOS ignore case in file names; elsewhere `m.lua` and
+/// `M.lua` are two files, so the text shown for one says nothing about the other. (On a Linux mount that ignores case
+/// the other spelling counts as not open, and only its held-back version can be approved.)
+inline bool SameScriptFile(const std::string& a, const std::string& b) {
+#if defined(_WIN32) || defined(__APPLE__)
+    return smatchet::lua_consent::LuaScriptBasenameKey(a) == smatchet::lua_consent::LuaScriptBasenameKey(b);
+#else
+    return a == b;
+#endif
+}
+
+/// Replaces the file with `content`. True only when every byte was handed to the system: a full disk can show up as
+/// late as the flush in close(), and the caller records a true result as the text on disk.
+inline bool WriteFileAll(const std::string& path, const std::string& content, std::string& err) {
+    std::ofstream o(path, std::ios::binary | std::ios::trunc);
+    if (!o) {
+        err = "Could not write: " + path;
+        return false;
+    }
+    o << content;
+    o.close();
+    if (o.fail()) {
+        err = "Write failed (disk full or I/O error): " + path;
+        return false;
+    }
+    return true;
+}
+
 /// What the plugin knows about its editor when the user clicks Approve and run.
 struct ApproveEditorState {
     std::string selectedName;    ///< the script picked in the File list
@@ -130,15 +159,14 @@ enum class ApproveClick {
 
 /// Decides an Approve and run click on `name`. Every state where `name` is picked but its text is not on screen is
 /// refused: falling back to the held-back version there would approve bytes the user never saw (#2901).
-/// Names match without case, so a file listed under two spellings counts as open under both. `diskSnapshot` is what
+/// A file listed under two spellings (see SameScriptFile) counts as open under both. `diskSnapshot` is what
 /// Save last wrote, copied only when that is the version to approve. No hashing here: this runs on the UI thread.
 inline ApproveClick DecideApproveClick(const std::string& name, const ApproveEditorState& editor,
                                        const std::string& diskSnapshot,
                                        smatchet::lua_consent::EditorScriptVersion& outVersion) {
     outVersion = smatchet::lua_consent::EditorScriptVersion();
-    const std::string key = smatchet::lua_consent::LuaScriptBasenameKey(name);
-    const bool shown = smatchet::lua_consent::LuaScriptBasenameKey(editor.contentName) == key;
-    const bool picked = smatchet::lua_consent::LuaScriptBasenameKey(editor.selectedName) == key;
+    const bool shown = SameScriptFile(editor.contentName, name);
+    const bool picked = SameScriptFile(editor.selectedName, name);
     if (!shown && !picked) {
         return ApproveClick::Send; // NotOpen: the held-back version decides
     }
@@ -160,9 +188,16 @@ inline ApproveClick DecideApproveClick(const std::string& name, const ApproveEdi
 
 /// Text to show for the raw bytes of a script. The editor drops every '\r', but Lua ends a line (and a comment) at a
 /// lone one, so `-- note\r<code>` would show as a single comment while <code> runs. Show that '\r' as a line break.
+/// Lua reads "\r\n" and "\n\r" as one line end each, and so does the editor: those pairs stay as they are.
 inline std::string EditorTextForScript(std::string raw) {
     for (size_t i = 0; i < raw.size(); ++i) {
-        if (raw[i] == '\r' && (i + 1 == raw.size() || raw[i + 1] != '\n')) {
+        if (raw[i] != '\r' && raw[i] != '\n') {
+            continue;
+        }
+        const char other = raw[i] == '\r' ? '\n' : '\r';
+        if (i + 1 < raw.size() && raw[i + 1] == other) {
+            ++i; // a pair: one line end
+        } else {
             raw[i] = '\n';
         }
     }

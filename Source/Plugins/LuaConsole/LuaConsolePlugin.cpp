@@ -105,20 +105,6 @@ LuaScriptReadStatus ReadFileAll(const std::string& path, std::string& out) {
     return LuaScriptReadStatus::Ok;
 }
 
-bool WriteFileAll(const std::string& path, const std::string& content, std::string& err) {
-    std::ofstream o(path, std::ios::binary | std::ios::trunc);
-    if (!o) {
-        err = "Could not write: " + path;
-        return false;
-    }
-    o << content;
-    if (!o.good()) {
-        err = "Write failed (disk full or I/O error): " + path;
-        return false;
-    }
-    return true;
-}
-
 static std::vector<std::string> BuildAutocompleteCandidates(const std::vector<std::string>& scriptNames) {
     std::vector<std::string> out;
     const TextEditor::LanguageDefinition& def = TextEditor::LanguageDefinition::Lua();
@@ -443,7 +429,7 @@ bool LuaConsolePlugin::SaveCurrentScript(const AppController& app, std::string& 
         return false;
     }
     const std::string body = luaEditor_.GetText();
-    if (!WriteFileAll(path, body, outErr)) {
+    if (!lua_console_detail::WriteFileAll(path, body, outErr)) {
         return false;
     }
     diskSnapshot_ = body;

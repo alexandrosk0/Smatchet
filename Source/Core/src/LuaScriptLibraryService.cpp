@@ -369,18 +369,23 @@ VoidResult LuaScriptLibraryService::ApproveLuaScriptImpl(const std::string& scri
     if (resolved.empty()) {
         return VoidResult::Err("Invalid or unresolvable script name: " + scriptName);
     }
+    // Refusing a version the editor sent leaves none approvable without the editor: neither the bytes on disk now nor
+    // the ones held back before were shown. Clicks the window refuses itself never get here and drop nothing.
+    const auto dropHeldBack = [this, &resolved]() {
+        std::lock_guard<std::mutex> lock(heldBackMutex_);
+        heldBack_.erase(resolved);
+    };
     std::string bytes;
     if (!ReadLuaScriptBytesCapped(resolved, bytes)) {
+        if (fromEditor) {
+            dropHeldBack();
+        }
         return VoidResult::Err("Script could not be read: " + resolved);
     }
     const std::string sha = smatchet::lua_consent::FingerprintLuaScript(bytes);
     if (onlyVersion != nullptr && *onlyVersion != sha && fromEditor) {
-        // The editor shows other text than the file holds. Keep refusing until it reloads, and leave no version
-        // approvable without the editor: neither these bytes nor the ones held back before were shown.
-        {
-            std::lock_guard<std::mutex> lock(heldBackMutex_);
-            heldBack_.erase(resolved);
-        }
+        // The editor shows other text than the file holds. Keep refusing until it reloads.
+        dropHeldBack();
         LOG_INFO("Lua consent: %s is not the version open in the editor; not approved", resolved.c_str());
         return VoidResult::Err(scriptName + " on disk is not the version shown in the Scripting editor; use Reload "
                                             "from disk to review it, then approve again");

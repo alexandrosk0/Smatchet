@@ -15,6 +15,7 @@
 #include <ghc/filesystem.hpp>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <string>
@@ -424,6 +425,20 @@ TEST_CASE("Approve and run approves only the version open in the Scripting edito
         WriteFile(f.scripts.File("a.lua"), "print('v1')\r\n"); // held back at the start, never in the editor
         REQUIRE_FALSE(click(EditorScriptVersion{}).has_value());
         CHECK(f.service.ListApprovedLuaScriptPaths().empty());
+    }
+    SUBCASE("a click with the editor open that cannot read the file also drops the held-back version") {
+        std::remove(f.scripts.File("a.lua").c_str());
+        REQUIRE_FALSE(click(loaded("print('v1')\r\n")).has_value());
+        CHECK(f.service.HeldBackVersion("a.lua").empty());
+        WriteFile(f.scripts.File("a.lua"), "print('v1')\r\n");
+        REQUIRE_FALSE(click(EditorScriptVersion{}).has_value()); // the user switched to another script
+        CHECK(f.service.ListApprovedLuaScriptPaths().empty());
+    }
+    SUBCASE("a click without the editor that cannot read the file keeps the held-back version") {
+        std::remove(f.scripts.File("a.lua").c_str());
+        REQUIRE_FALSE(click(EditorScriptVersion{}).has_value());
+        WriteFile(f.scripts.File("a.lua"), "print('v1')\r\n");
+        CHECK(click(EditorScriptVersion{}).has_value());
     }
     SUBCASE("saved in the editor: approved without a second click, unless the file changed since") {
         EditorScriptVersion saved;

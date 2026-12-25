@@ -214,11 +214,15 @@ TEST_CASE("Approve and run approves only the text the editor shows (#2901)") {
         CHECK(v.Source == EditorScriptVersion::Kind::NotOpen);
         CHECK(VersionToApprove(v, "held-back") == "held-back");
     }
-    SUBCASE("a second spelling of the same file counts as open") {
+    SUBCASE("a name in another case is the open file only where file names ignore case") {
         editor.selectedName = "M.LUA";
         editor.contentName = "M.LUA";
         CHECK(DecideApproveClick("m.lua", editor, "", v) == ApproveClick::Send);
+#if defined(_WIN32) || defined(__APPLE__)
         CHECK(VersionToApprove(v, "held-back") == "sha-of-raw-file");
+#else
+        CHECK(VersionToApprove(v, "held-back") == "held-back"); // another file: the editor says nothing about it
+#endif
     }
 }
 
@@ -227,4 +231,20 @@ TEST_CASE("The editor shows a line break wherever Lua ends a line") {
     CHECK(EditorTextForScript("a\r\nb\n") == "a\r\nb\n");
     CHECK(EditorTextForScript("a\r\rb\r") == "a\n\nb\n");
     CHECK(EditorTextForScript("").empty());
+    // "\n\r" is one line end too: a second one would add a line to a long string when the editor saves.
+    CHECK(EditorTextForScript("a\n\rb") == "a\n\rb");
+    CHECK(EditorTextForScript("a\n\r\nb") == "a\n\r\nb");
+    CHECK(EditorTextForScript("a\n\r\rb") == "a\n\r\nb");
+    CHECK(EditorTextForScript("a\r\n\rb") == "a\r\n\nb");
+}
+
+TEST_CASE("Saving a script reports a write that failed") {
+    std::string err;
+    CHECK_FALSE(lua_console_detail::WriteFileAll("no_such_directory/a.lua", "x", err));
+    CHECK(err.find("Could not write") != std::string::npos);
+#if defined(__linux__)
+    // Every write to /dev/full fails as on a full disk. A short text fails only when close() flushes it.
+    CHECK_FALSE(lua_console_detail::WriteFileAll("/dev/full", "print('x')", err));
+    CHECK(err.find("Write failed") != std::string::npos);
+#endif
 }
