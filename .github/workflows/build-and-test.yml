@@ -19,6 +19,10 @@ permissions:
 # cold cache, never a broken build. Each MSVC build job installs the sccache binary
 # (mozilla-actions/sccache-action) + caches $SCCACHE_DIR. Disable with
 # SMATCHET_NO_CCACHE=1.
+# Only develop saves these caches and the FetchContent sources; PR runs restore them
+# (.github/actions/develop-cache says why). The Windows jobs share one copy of the
+# sources, saved by windows-msvc, and fetch what it lacks. Each lane's object key must
+# not start with another lane's restore prefix: tests/bats/workflow_build_caches.bats.
 env:
   # Agent-layer indirection: the layer is the agent-layer/ submodule (every checkout
   # here uses `submodules: recursive`); the project is the checkout root.
@@ -26,6 +30,10 @@ env:
   PROJECT_ROOT: .
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
   SCCACHE_DIR: ${{ github.workspace }}\.sccache
+  # Each save carries the restored objects forward, so without a cap a lane's cache only
+  # grows, against 10 GB for the whole repository. About 1.5 times one clean build (450 MB
+  # for the largest lane without its own value); the publish builds below set theirs.
+  SCCACHE_CACHE_SIZE: 700M
   # Pin the standalone renderer to OpenGL workflow-wide so EVERY headless exe
   # launch renders through Mesa software GL — bucket-C screenshot-diff (incl. the
   # scenario.run buried in scripts/dev/test-screenshot-diff.sh), bucket-E,
@@ -245,19 +253,21 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
 
       - name: Cache sccache objects (msvc)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ github.workspace }}\.sccache
-          key: ${{ runner.os }}-sccache-msvc-${{ github.sha }}
+          key: ${{ runner.os }}-sccache-msvc-x64-dev-${{ github.sha }}
           restore-keys: |
-            ${{ runner.os }}-sccache-msvc-
+            ${{ runner.os }}-sccache-msvc-x64-dev-
 
       - name: Cache FetchContent _deps (msvc)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: deps
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .fetchcontent-src
           key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
           restore-keys: |
+            ${{ runner.os }}-fetchcontent-msvc-
             ${{ runner.os }}-fetchcontent-
 
       - name: Toolchain pre-flight (doctor.sh)
@@ -276,8 +286,27 @@ jobs:
       - name: Configure ninja-test-msvc
         run: cmake --preset ninja-test-msvc
 
+      # The only save of the sources every Windows job shares, so it does not wait for the
+      # build: develop runs are often cancelled by the next merge. The key is the restore
+      # step's, because hashFiles would now also hash the CMakeLists.txt of the sources.
+      - name: Save FetchContent _deps (msvc)
+        if: github.ref == 'refs/heads/develop' && steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .fetchcontent-src
+          key: ${{ steps.deps.outputs.cache-primary-key }}
+
       - name: Build test binaries (MSVC)
         run: cmake --build --preset ninja-test-msvc
+
+      # Saved here and not at the end of the job, so that a failed test or the job's time
+      # limit cannot lose the objects; the app build adds few that are cacheable.
+      - name: Save sccache objects (msvc)
+        if: github.ref == 'refs/heads/develop'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ github.workspace }}\.sccache
+          key: ${{ runner.os }}-sccache-msvc-x64-dev-${{ github.sha }}
 
       - name: Run ctest (MSVC)
         working-directory: build/ninja-test-msvc
@@ -373,21 +402,21 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
 
       - name: Cache sccache objects (msvc-arm64)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/develop-cache
         with:
           path: ${{ github.workspace }}\.sccache
-          key: ${{ runner.os }}-sccache-msvc-arm64-${{ github.sha }}
+          key: ${{ runner.os }}-sccache-msvc-arm64-cross-${{ github.sha }}
           restore-keys: |
-            ${{ runner.os }}-sccache-msvc-arm64-
+            ${{ runner.os }}-sccache-msvc-arm64-cross-
 
       - name: Cache FetchContent _deps (msvc-arm64)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .fetchcontent-src
-          # Sources are arch-independent; fall back to the shared prefix so this
-          # leg can restore the x64 job's already-fetched dependency sources.
-          key: ${{ runner.os }}-fetchcontent-msvc-arm64-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          # Sources are arch-independent, so this leg restores the x64 job's copy.
+          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
           restore-keys: |
+            ${{ runner.os }}-fetchcontent-msvc-
             ${{ runner.os }}-fetchcontent-
 
       - name: Fetch Font Awesome 6 Solid TTF (pinned + checksum-verified)
@@ -435,6 +464,8 @@ jobs:
     runs-on: windows-11-arm
     timeout-minutes: 60
 
+    env:
+      SCCACHE_CACHE_SIZE: 1100M
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -454,7 +485,7 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
 
       - name: Cache sccache objects (msvc-arm64-native)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/develop-cache
         with:
           path: ${{ github.workspace }}\.sccache
           key: ${{ runner.os }}-sccache-msvc-arm64-native-${{ github.sha }}
@@ -462,7 +493,7 @@ jobs:
             ${{ runner.os }}-sccache-msvc-arm64-native-
 
       - name: Cache FetchContent _deps (msvc-arm64-native)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/develop-cache
         with:
           path: .fetchcontent-src
           # Drive-isolated namespace: `runner.os` is "Windows" for BOTH the
@@ -625,6 +656,8 @@ jobs:
     runs-on: windows-11-arm
     timeout-minutes: 75
 
+    env:
+      SCCACHE_CACHE_SIZE: 1100M
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -655,7 +688,7 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
 
       - name: Cache sccache objects (msvc-arm64-installer)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/develop-cache
         with:
           path: ${{ github.workspace }}\.sccache
           # Share the native leg's object cache (same ninja-publish-msvc-arm64
@@ -665,7 +698,7 @@ jobs:
             ${{ runner.os }}-sccache-msvc-arm64-native-
 
       - name: Cache FetchContent _deps (msvc-arm64-installer)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/develop-cache
         with:
           path: .fetchcontent-src
           # Same drive-isolated `winarm64native` namespace as the native build leg
@@ -768,6 +801,8 @@ jobs:
     permissions:
       contents: read
 
+    env:
+      SCCACHE_CACHE_SIZE: 1600M
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -785,7 +820,7 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
 
       - name: Cache sccache objects (msvc-x64-installer)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/develop-cache
         with:
           path: ${{ github.workspace }}\.sccache
           # Dedicated namespace — the ninja-publish-msvc (LTO) preset's objects
@@ -795,11 +830,12 @@ jobs:
             ${{ runner.os }}-sccache-msvc-x64-installer-
 
       - name: Cache FetchContent _deps (msvc-x64-installer)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .fetchcontent-src
           key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
           restore-keys: |
+            ${{ runner.os }}-fetchcontent-msvc-
             ${{ runner.os }}-fetchcontent-
 
       - name: Fetch Font Awesome 6 Solid TTF (pinned + checksum-verified)
@@ -918,7 +954,7 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
 
       - name: Cache sccache objects (msvc-light)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/develop-cache
         with:
           path: ${{ github.workspace }}\.sccache
           key: ${{ runner.os }}-sccache-msvc-light-${{ github.sha }}
@@ -926,11 +962,12 @@ jobs:
             ${{ runner.os }}-sccache-msvc-light-
 
       - name: Cache FetchContent _deps (msvc-light)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-msvc-light-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
           restore-keys: |
+            ${{ runner.os }}-fetchcontent-msvc-
             ${{ runner.os }}-fetchcontent-
 
       # Smatchet "light" feature set (the _smatchet-light-features profile):
@@ -1405,15 +1442,15 @@ jobs:
     runs-on: windows-2022
     # 30 -> 45 -> 50 -> 65: build (~9.6m warm, ~12.5m cold on run 44917896468; 11.6m and 15.4m on runs
     # 48128395802 / 48126334405) + the retry-on-collapse test step (attempts=3, each
-    # up to ~430 s typical, <= ~670 s worst case, capped by `timeout -k 5 680`: the 560 s --timeout deadline plus the
+    # up to ~540 s typical, <= ~830 s worst case, capped by `timeout -k 5 840`: the 720 s --timeout deadline plus the
     # spawn's ready/dispatch/quit bounds; the cap and the taskkill reap after it bound the attempt's whole process tree)
     # can exceed 30m on a slow runner — on develop run
     # 28289436753 the ui_test.run step ran 20.1m on top of the ~9.6m build and hit
     # the 30-min cap (cancelled). A timeout is retried like a collapse, so three
     # worst-case attempts (~26m) on a ~17m pre-test path came to ~44m against 45:
     # 50m let all 3 retry attempts complete on the software-GL slow path. The
-    # deadline has since gone to 560 s: three worst-case attempts (~34m) on a
-    # ~20m pre-test path come to ~54m, so the cap is 65m. Coverage unchanged.
+    # deadline has since gone to 720 s: three worst-case attempts (~42m) on a
+    # ~20m pre-test path come to ~62m, so the cap is 65m. Coverage unchanged.
     # tests/bats/bucket_e_attempt_bound.bats fails when a bound is raised past this cap.
     # No job-level continue-on-error (all-gates-blocking flip): infra steps
     # (checkout / build / Mesa install / lane-integrity) red the check for real.
@@ -1436,7 +1473,7 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
 
       - name: Cache sccache objects (ui-test)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/develop-cache
         with:
           path: ${{ github.workspace }}\.sccache
           key: ${{ runner.os }}-sccache-ui-test-${{ github.sha }}
@@ -1444,11 +1481,12 @@ jobs:
             ${{ runner.os }}-sccache-ui-test-
 
       - name: Cache FetchContent _deps (ui-test preset)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-ui-test-msvc-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
           restore-keys: |
+            ${{ runner.os }}-fetchcontent-msvc-
             ${{ runner.os }}-fetchcontent-
 
       - name: Configure ninja-ui-test-msvc
@@ -1582,18 +1620,20 @@ jobs:
             # {"code":"timeout"} from the parent. --timeout=400000 kept ~30%
             # headroom over that. The suite then grew to 567 tests, which used 333 s
             # (job 158017597912), and the UI tests added since need up to ~100 s more:
-            # --timeout=560000 keeps ~30% headroom over ~430 s. Every attempt now prints its
+            # --timeout=560000 kept ~30% headroom over ~430 s. The suite then grew to 752 tests,
+            # which used 523 s of it on develop (run 51777254598, job 160077070088), and about 20
+            # more followed: --timeout=720000 keeps ~33% headroom over ~540 s. Every attempt prints its
             # share of the deadline and warns from 85%, so the next raise need not start with a red lane.
             # --frames stays 5400: it is inert for ui_test.run once --timeout is set (it only
             # feeds the "[spawn] scenario running" log line); --timeout alone bounds the suite.
-            # The outer bound is 680 s (`timeout -k 5`, so the parent is KILLed by 685 s): worst
+            # The outer bound is 840 s (`timeout -k 5`, so the parent is KILLed by 845 s): worst
             # case for one attempt is the deadline plus the spawn's ready wait (30 s), dispatch
-            # (32 s), quit POST (32 s) and exit wait (10 s), ~670 s, plus a few seconds of probe slack (attach
+            # (32 s), quit POST (32 s) and exit wait (10 s), ~830 s, plus a few seconds of probe slack (attach
             # probe, ready-probe overshoot). It stays above that deadline so the harness, not
             # coreutils, reports the failure. `timeout` kills only the parent; the taskkill after
-            # the capture reaps the rest of the tree, so three worst-case attempts stay ~34 min.
-            attempt_bound_secs=680
-            deadline_ms=560000
+            # the capture reaps the rest of the tree, so three worst-case attempts stay ~42 min.
+            attempt_bound_secs=840
+            deadline_ms=720000
             echo "bucket-E: attempt ${attempt}/${attempts} — ui_test.run --all --frames=5400 --timeout=${deadline_ms} --spawn --yes"
             # A fresh profile per attempt: a finished or killed attempt persists its dock
             # layout (imgui.ini), config and SQLite cache, and the next attempt would boot
@@ -1616,15 +1656,15 @@ jobs:
             echo "bucket-E: attempt ${attempt}/${attempts} used ${attempt_secs}s of the $((deadline_ms / 1000))s --timeout deadline (${attempt_pct}%, spawn and quit included)."
             if ui_test_timed_out; then
               # Killed at the outer bound: no envelope, so the parse below falls back to the child
-              # log's `Tests Result` line when it has one (accepted as ok/fail, as on the CLI's own
-              # deadline path) and otherwise records a collapse (status=broken) that the loop retries.
+              # log's `Tests Result` line when it has one (accepted as ok/fail) and otherwise
+              # records a collapse (status=broken) that the loop retries.
               echo "::warning::bucket-E: attempt ${attempt}/${attempts} hit the ${attempt_bound_secs}s per-attempt bound (rc=${rc}); killed, reaping its process tree."
             elif grep -q 'scenario did not finish within expected time' <<<"$out"; then
               # The CLI's own deadline. Named here so an outgrown --timeout is not read as test failures.
               # The parse below takes no counts for it: the parent's error envelope wins over the child log.
               deadline_hit=1
               deadline_hits=$((deadline_hits + 1))
-              echo "::warning::bucket-E: attempt ${attempt}/${attempts} hit the ${deadline_ms} ms --timeout deadline (rc=${rc}): the CLI stopped waiting before the suite reported. Read the counts below for any test failure; if every attempt does this, the suite has outgrown the deadline."
+              echo "::warning::bucket-E: attempt ${attempt}/${attempts} hit the ${deadline_ms} ms --timeout deadline (rc=${rc}): the CLI stopped waiting before the suite reported. The 'child log at the deadline' line below says whether the suite had finished, and how many tests failed; if every attempt does this, the suite has outgrown the deadline."
             elif [ "$attempt_pct" -ge 85 ]; then
               echo "::warning::bucket-E: attempt ${attempt}/${attempts} used ${attempt_pct}% of its --timeout deadline. Raise deadline_ms (and attempt_bound_secs with it) or shorten the suite before it trips."
             fi
@@ -1667,7 +1707,7 @@ jobs:
             fi
             # A deadline trip without counts is not a collapse: the suite ran and was cut off. One slow
             # runner is worth a retry; a second trip means the suite no longer fits, and a third
-            # attempt would only spend another nine minutes on the same answer.
+            # attempt would only spend another twelve minutes on the same answer.
             if [ "$status" = "broken" ] && [ "$deadline_hit" -eq 1 ]; then
               status=timeout
               late="$(grep -a 'Tests Result:' "$attempt_childlog" 2>/dev/null | tail -1 | tr -d '\r' || true)"
@@ -1739,7 +1779,7 @@ jobs:
               printf 'BROKEN-LANE: %s\n' "Bucket-E UI tests (Mesa headless GL)" >> "$GITHUB_STEP_SUMMARY"
             fi
             if [ "$status" = "timeout" ]; then
-              echo "::error::lane-integrity — bucket-E ran out of time: the CLI got no result before its --timeout deadline. The run step's 'child log at the deadline' lines say whether the suite had finished, and with which failures; compare its 'used N s' lines with deadline_ms." >&2
+              echo "::error::lane-integrity — bucket-E ran out of time: the CLI got no result before its --timeout deadline. The run step's 'child log at the deadline' lines say whether the suite had finished, and how many tests failed; compare its 'used N s' lines with deadline_ms." >&2
               exit 1
             fi
             echo "::error::lane-integrity — bucket-E is BROKEN (Passed:0 Failed>0). Every UI test failed: dead harness, not a regression." >&2
@@ -1822,7 +1862,7 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
 
       - name: Cache sccache objects (jira-fixture ui-test)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/develop-cache
         with:
           path: ${{ github.workspace }}\.sccache
           key: ${{ runner.os }}-sccache-ui-test-${{ github.sha }}
@@ -1830,11 +1870,12 @@ jobs:
             ${{ runner.os }}-sccache-ui-test-
 
       - name: Cache FetchContent _deps (ui-test preset)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-ui-test-msvc-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
           restore-keys: |
+            ${{ runner.os }}-fetchcontent-msvc-
             ${{ runner.os }}-fetchcontent-
 
       - name: Configure ninja-ui-test-msvc
@@ -1967,8 +2008,11 @@ jobs:
       # after the result fails the `--spawn` run, that a UI-test run can be cancelled in the middle of a test, what
       # `--spawn` does with a running app, a saved token and an app that is not ready in time.
       # test-spawn-mcp-default-auth checks the token handshake with and without a saved token.
-      # test-ui-startup-config-toast starts the app on a settings file too large to open and checks its warning toast.
+      # test-ui-startup-config-toast starts the app on settings, views and panes files too large to open and checks
+      # their warning toasts.
       # test-ui-lua-run-limits runs the LuaRunLimits group, whose per-ticket case needs the fixture's loaded tickets.
+      # test-ui-description-composer overrides the fixture below with offline-first.json, which its people and comments
+      # cases need.
       - name: Run grid search + grid panes + left-view history + data-dependent windows bucket-E (hard)
         if: ${{ !cancelled() }}
         shell: bash
@@ -1980,7 +2024,7 @@ jobs:
         run: |
           set -uo pipefail
           failed=0
-          for driver in test-ui-grid-search-apply test-ui-grid-pane-windows test-ui-left-view-history test-ui-bulk-field-edit test-ui-grid-spreadsheet test-ui-data-dependent-windows test-ui-jira-link-gesture test-ui-offline-conflict-modal test-ui-window-relaunch test-spawn-outcome test-spawn-mcp-default-auth test-ui-startup-config-toast test-ui-lua-run-limits; do
+          for driver in test-ui-grid-search-apply test-ui-grid-pane-windows test-ui-left-view-history test-ui-bulk-field-edit test-ui-grid-spreadsheet test-ui-data-dependent-windows test-ui-jira-link-gesture test-ui-offline-conflict-modal test-ui-window-relaunch test-spawn-outcome test-spawn-mcp-default-auth test-ui-startup-config-toast test-ui-lua-run-limits test-ui-description-composer; do
             attempts=2
             rc=1
             for attempt in $(seq 1 "$attempts"); do
@@ -2136,7 +2180,7 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
 
       - name: Cache sccache objects (texture-guard)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/develop-cache
         with:
           path: ${{ github.workspace }}\.sccache
           key: ${{ runner.os }}-sccache-ui-test-${{ github.sha }}
@@ -2144,11 +2188,12 @@ jobs:
             ${{ runner.os }}-sccache-ui-test-
 
       - name: Cache FetchContent _deps (ui-test preset)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-ui-test-msvc-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
           restore-keys: |
+            ${{ runner.os }}-fetchcontent-msvc-
             ${{ runner.os }}-fetchcontent-
 
       - name: Configure ninja-ui-test-msvc (texture-fault-injection ON)
@@ -2219,12 +2264,8 @@ jobs:
           # harness (no faults logged) reports passed:0 -> hard-fail (the bucket-lane guard).
           # `python` parses the envelope's data.ok; the launch-smoke above already proved the
           # exe starts, so a parse failure here is a real scenario regression, not a dead exe.
-          echo "$out" | python -c "import sys,json,re
-          raw=sys.stdin.read()
-          m=re.search(r'\{.*\}', raw, re.S)
-          assert m, 'no JSON envelope in scenario output'
-          env=json.loads(m.group(0))
-          data=env.get('data', env)
+          echo "$out" | python "${{ github.workspace }}/scripts/dev/lib/cli_envelope.py" | python -c "import sys,json
+          data=json.load(sys.stdin)
           passed=data.get('passed', 0); failed=data.get('failed', 0); ok=data.get('ok', False)
           print('[texture-guard] passed=%s failed=%s ok=%s' % (passed, failed, ok))
           assert not (passed == 0 and failed > 0), 'dead-harness: passed==0 && failed>0'
@@ -2381,7 +2422,7 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
 
       - name: Cache sccache objects (msvc-asan)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/develop-cache
         with:
           path: ${{ github.workspace }}\.sccache
           key: ${{ runner.os }}-sccache-msvc-asan-${{ github.sha }}
@@ -2389,11 +2430,12 @@ jobs:
             ${{ runner.os }}-sccache-msvc-asan-
 
       - name: Cache FetchContent _deps (msvc-asan)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-msvc-asan-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
           restore-keys: |
+            ${{ runner.os }}-fetchcontent-msvc-
             ${{ runner.os }}-fetchcontent-
 
       # The ninja-msvc-asan preset now sets SMATCHET_BUILD_TESTS=ON +
@@ -2536,7 +2578,7 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
 
       - name: Cache sccache objects (clang-ubsan-pr)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/develop-cache
         with:
           path: ${{ github.workspace }}\.sccache
           key: ${{ runner.os }}-sccache-clang-ubsan-pr-${{ github.sha }}
@@ -2544,11 +2586,12 @@ jobs:
             ${{ runner.os }}-sccache-clang-ubsan-pr-
 
       - name: Cache FetchContent _deps (clang-ubsan-pr)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-clang-ubsan-pr-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
           restore-keys: |
+            ${{ runner.os }}-fetchcontent-msvc-
             ${{ runner.os }}-fetchcontent-
 
       # Configure with Whisper + LuaAutomation off — fast/portable subset matching
@@ -2643,20 +2686,13 @@ jobs:
       - name: Setup sccache (object cache)
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
 
-      - name: Cache sccache objects (packaging-smoke)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ github.workspace }}\.sccache
-          key: ${{ runner.os }}-sccache-packaging-smoke-${{ github.sha }}
-          restore-keys: |
-            ${{ runner.os }}-sccache-packaging-smoke-
-
       - name: Cache FetchContent _deps (packaging-smoke)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-packaging-smoke-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
           restore-keys: |
+            ${{ runner.os }}-fetchcontent-msvc-
             ${{ runner.os }}-fetchcontent-
 
       # Configure with the Unreal-iteration preset. SMATCHET_UNREAL_THIRDPARTY_DIR
@@ -2810,7 +2846,7 @@ jobs:
           packages: clang lld xorg-dev libgl1-mesa-dev
 
       - name: Cache FetchContent _deps (posix-core-check)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/develop-cache
         with:
           path: .fetchcontent-src
           key: ${{ runner.os }}-fetchcontent-posixcheck-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
@@ -2953,7 +2989,7 @@ jobs:
           ls -l "${OPENSSL_PREFIX}/lib"
 
       - name: Cache FetchContent _deps (android-ndk)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/develop-cache
         with:
           path: .fetchcontent-src
           key: ${{ runner.os }}-fetchcontent-android-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
@@ -3083,7 +3119,7 @@ jobs:
           test -f "${OPENSSL_PREFIX}/lib/libcrypto.a" || { echo "::error::libcrypto.a missing"; exit 1; }
 
       - name: Cache FetchContent _deps (android-ndk)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/develop-cache
         with:
           path: .fetchcontent-src
           key: ${{ runner.os }}-fetchcontent-android-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
