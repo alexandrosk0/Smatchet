@@ -82,6 +82,28 @@ Result<TrackerFieldPayloadPure::TimetrackingEstimateEdit> BuildEstimateEdit(cons
         req.RemainingEstimateSnapshot);
 }
 
+// The document a built payload writes to `fieldId`, in the form the issue mappers cache it: a Jira ADF object as
+// its JSON text, Plane's `<field>_html` as the HTML. Any other payload writes no document.
+void PutRichValueFromPayload(const std::string& fieldId, const nlohmann::json& fieldsPayload,
+                             std::unordered_map<std::string, std::string>& richValues) {
+    if (!fieldsPayload.is_object()) {
+        return;
+    }
+    const auto valueIt = fieldsPayload.find(fieldId);
+    if (valueIt != fieldsPayload.end() && valueIt->is_object()) {
+        const auto typeIt = valueIt->find("type");
+        if (typeIt != valueIt->end() && typeIt->is_string() && typeIt->get_ref<const std::string&>() == "doc") {
+            // Typed text can hold invalid UTF-8; a strict dump would throw on it.
+            richValues[fieldId] = valueIt->dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+        }
+        return;
+    }
+    const auto htmlIt = fieldsPayload.find(fieldId + "_html");
+    if (htmlIt != fieldsPayload.end() && htmlIt->is_string() && !htmlIt->get_ref<const std::string&>().empty()) {
+        richValues[fieldId] = htmlIt->get<std::string>();
+    }
+}
+
 // Flattens a failed mutation's kind into `out`: retryable (transport / 5xx / rate limit) or cancelled by the shutdown
 // token before a request or its retry was sent (raised while a quit joins the workers). CommitOrQueue queues both; a
 // rejection is reported.
@@ -263,6 +285,7 @@ FieldEditResult FieldEditPipelineService::SubmitFieldEditNetworkOnly(const Field
 
     result.Ok = true;
     result.UpdatedDisplayValues = std::move(displayValues);
+    PutRichValueFromPayload(req.Field.Id, fieldsPayload, result.UpdatedRichValues);
     deps_.RequestDeferredLiveTrackerBackendSuccessNotify();
     return result;
 }
@@ -398,6 +421,7 @@ bool FieldEditPipelineService::TryPrepareOfflineFieldEdit(const FieldEditCommitR
     }
     outResult.Ok = true;
     outResult.UpdatedDisplayValues = std::move(displayValues);
+    PutRichValueFromPayload(req.Field.Id, fieldsPayload, outResult.UpdatedRichValues);
     return true;
 }
 
@@ -549,6 +573,13 @@ VoidResult FieldEditPipelineService::ApplyFieldEditResult(const PendingActionTar
     CachedTicket updatedTicket = *ticketIt;
     for (const auto& pair : result.UpdatedDisplayValues) {
         updatedTicket.fieldValues[pair.first] = pair.second;
+        // Readers and the next edit's conflict base prefer the rich value, so the old one must not outlive the edit.
+        const auto richIt = result.UpdatedRichValues.find(pair.first);
+        if (richIt != result.UpdatedRichValues.end()) {
+            updatedTicket.fieldRichValues[pair.first] = richIt->second;
+        } else {
+            updatedTicket.fieldRichValues.erase(pair.first);
+        }
     }
     deps_.UpdateTicketFor(bound, updatedTicket);
     return VoidOk();

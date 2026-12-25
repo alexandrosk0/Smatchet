@@ -24,6 +24,9 @@ struct FieldEditResult {
     /// the conflict base, so sending it again is safe even when an earlier, failed attempt may have landed.
     bool ErrorCancelled = false;
     std::unordered_map<std::string, std::string> UpdatedDisplayValues;
+    /// The document this edit writes (ADF JSON text or HTML), by field id, for fields the tracker stores as one.
+    /// Applied to CachedTicket::fieldRichValues; a field updated without an entry here loses its old rich value.
+    std::unordered_map<std::string, std::string> UpdatedRichValues;
 };
 
 #endif // SMATCHET_TYPES_FIELD_EDIT_TYPES_H

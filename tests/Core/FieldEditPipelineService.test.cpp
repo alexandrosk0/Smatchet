@@ -739,3 +739,72 @@ TEST_CASE("QueueUnsentFieldEdits with nothing unsent queues nothing") {
     CHECK(summary.NotQueued == 0);
     CHECK(rig.fieldDeps.Enqueued.empty());
 }
+
+namespace {
+
+// Answers BuildFieldPayload with the one-field payload the test names, as the Jira and Plane builders shape it.
+class DocumentPayloadClient : public FakeTrackerClient {
+  public:
+    nlohmann::json Payload;
+    Result<nlohmann::json, TrackerError> BuildFieldPayload(const TrackerField&,
+                                                           const std::vector<std::string>&) override {
+        return Result<nlohmann::json, TrackerError>::Ok(Payload);
+    }
+};
+
+} // namespace
+
+// #2978: the editor, the tooltip and the next edit's conflict base all prefer the rich value, so it must follow a save.
+TEST_CASE("FieldEditPipelineService replaces the cached rich value with the document that was sent" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    CachedTicket& row = rig.fieldDeps.ActiveTicketsImpl.front();
+    row.fieldValues["description"] = "old";
+    row.fieldRichValues["description"] = R"({"type":"doc","text":"old"})";
+    row.fieldRichValues["environment"] = "untouched";
+    const std::shared_ptr<DocumentPayloadClient> client = std::make_shared<DocumentPayloadClient>();
+    client->SetDefaultIssueEditMetaSuccess({{"description", true}});
+    const nlohmann::json sentDoc = {{"type", "doc"}, {"text", "new"}};
+
+    FieldEditCommitRequest req = MakeCommit(MakeTextField("description"), {"new"}, kOnline);
+    req.Target = rig.fieldDeps.FocusedTarget();
+    req.Target.Backend = client;
+    const auto commit = [&](TrackerConnectivityState connectivity) {
+        req.Target.Connectivity = connectivity;
+        const FieldEditCommitOutcome o = rig.svc.CommitOrQueue(req);
+        REQUIRE(o.Kind != FieldEditCommitKind::Failed);
+        REQUIRE(rig.svc.ApplyFieldEditResult(req.Target, "ABC-1", o.Apply).has_value());
+        REQUIRE(rig.fieldDeps.UpdatedTickets.size() == 1);
+        return rig.fieldDeps.UpdatedTickets.front();
+    };
+
+    SUBCASE("a Jira document saved online") {
+        client->Payload["description"] = sentDoc;
+        const CachedTicket saved = commit(kOnline);
+        CHECK(saved.GetFieldRichValue("description") == sentDoc.dump());
+        CHECK(saved.GetFieldValue("description") == "new");
+        CHECK(saved.GetFieldRichValue("environment") == "untouched");
+
+        FieldEditCommitRequest next;
+        next.Field = MakeTextField("description");
+        FieldEditPipelineService::CaptureTicketSnapshots(saved, true, next);
+        CHECK(next.OriginalRichValue == sentDoc.dump());
+    }
+    SUBCASE("a Jira document queued offline") {
+        client->Payload["description"] = sentDoc;
+        CHECK(commit(kOffline).GetFieldRichValue("description") == sentDoc.dump());
+    }
+    SUBCASE("Plane HTML") {
+        client->Payload["description_html"] = "<p>new</p>";
+        CHECK(commit(kOnline).GetFieldRichValue("description") == "<p>new</p>");
+    }
+    SUBCASE("a cleared document leaves no old text behind") {
+        client->Payload["description"] = nullptr;
+        CHECK(commit(kOnline).fieldRichValues.count("description") == 0);
+    }
+    SUBCASE("cleared Plane HTML leaves no old text behind") {
+        client->Payload["description_html"] = "";
+        CHECK(commit(kOffline).fieldRichValues.count("description") == 0);
+    }
+}
