@@ -445,4 +445,5 @@ TEST_CASE("query_facets: IgnoredClauseNote speaks for the translators") {
     }
     CHECK(IgnoredClauseNote("sprint = 5 OR x = 1", FacetDialect::Jql).empty());
     CHECK_FALSE(IgnoredClauseNote("labels = \"unclosed", FacetDialect::GitHubSubset).empty());
+    CHECK(IgnoredClauseNote("key = \"ENG-42\"", FacetDialect::LinearSubset).empty());
 }

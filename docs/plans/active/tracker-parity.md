@@ -112,7 +112,7 @@ virtual bool SupportsWatch() const { return false; }
 /// The service's own search page for a view query; empty when there is none.
 virtual std::string BuildQueryBrowseUrl(const TrackerConfig& cfg, const std::string& query) const { return {}; }
 /// A view query, in this tracker's syntax, that returns exactly this issue; empty when it cannot be written.
-virtual std::string BuildIssueKeyQuery(const TrackerConfig& cfg, const std::string& issueKey) const { return {}; }
+virtual std::string BuildIssueKeyQuery(const std::string& issueKey) const { return {}; }
 ```
 
 | Member | Implemented by | Path to its use |
@@ -122,7 +122,7 @@ virtual std::string BuildIssueKeyQuery(const TrackerConfig& cfg, const std::stri
 | `SupportsWorklog` | Jira: true | `CanSend` in `PendingActionQueueService.cpp`, reached from `SubmitOrQueue` and replay |
 | `SupportsWatch` | Jira: true; GitHub and Linear in S9 | Same as above |
 | `BuildQueryBrowseUrl` | Jira, GitHub | A new `AppController` accessor replaces the static `BuildJqlSearchUrl`; read by the views dashboard |
-| `BuildIssueKeyQuery` | All four | `Ui/SmatchetUI.cpp:1554`, through the **target pane's** backend. It takes `cfg` because Plane's query also carries the project. |
+| `BuildIssueKeyQuery` | All four | `Ui/SmatchetUI.cpp:1554`, through a client of the **target pane's** tracker. Plane reads the project from the key (see Deviations). |
 
 Existing virtuals gain real bodies: `FetchIssueComments`, `UploadIssueAttachment`, `ListIssueAttachments`, `SearchUsersByQuery`, `AddIssueWatcher`, `FetchIssueWatchers`, `BuildUpdatePayload`, `FetchChildrenOfKeys`, `FetchIssuesChangedSince`, `ProbeIssueExists`, `FetchIssueFieldChanges`.
 
@@ -301,6 +301,7 @@ Commits:
 - **S2** (#2883): Plane shows and writes every assignee, sends the names its API has, and finds an issue by key.
 - **S3** (#2884): GitHub shows every assignee and offers the repository's people to pick from.
 - **S4** (#2885): Linear titles and descriptions can be edited, long option lists are read page by page, and comments can be read and wait offline.
+- **S6** (#2887): tests on unchanged code, then "Open in browser" asks the tracker for its own search page, and the User Info action writes a query the pane's tracker understands.
 
 ## Deviations from plan
 
@@ -341,6 +342,13 @@ Commits:
 - **S2**: `PlaneCustomPropertyPure` has no caller now that custom fields are read-only. It stays, with its tests, for the slice that writes them.
 - **S2**: taking an issue out of its cycle is refused, as before; it needs Plane's removal route.
 - **Known limit, for S7**: a milestone title of 1 to 9 digits ("2024") is read as a milestone number, on create as on edit.
+- **S6**: `BuildIssueKeyQuery` takes no configuration. Plane's project comes from the key itself, so an issue of another project than the view's is found too; the project lookup accepts the short identifier.
+- **S6**: a tracker that cannot write the query (a commit row, a bare id) now gets a message, and the view keeps its query. An empty query would have listed every issue.
+- **S6**: the search page of a GitHub view that names one issue is that issue's page, because GitHub's search has no key qualifier. A commits-only view has none, so the button is off.
+- **S6**: the User Info query is asked from a client made for the pane's tracker, not from the pane's live backend, because a pane hidden for 30 seconds has none.
+- **S6**: a GitHub view query for one key now also shows a pull request. In a Linear query the key wins over a `team` clause that names another team, with a warning.
+- **S6**, not done: the UI test of the button and the label; it needs the Windows UI-test build (`docs/self-improvement/categories/test/2026-12-25-views-dashboard-query-label-ui-test.md`). Pasted Plane links are still read as plain text in the search box.
+- **S6**, not checked against live trackers: the GitHub search address and Linear's `number` filter in a view query (the read by key already sends the same filter).
 - **Grouping**: PR A and PR B replace the planned one PR per slice, to use fewer CI runs.
 
 ## Verification (actual)

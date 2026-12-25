@@ -2461,13 +2461,34 @@ TEST_CASE("Jira site switch offline: the cleared catalog comes back from the act
     CHECK_FALSE(status.InFlight);
 }
 
-TEST_CASE("The view query's search page is the Jira site's, whatever tracker the view belongs to") {
+TEST_CASE("A query's search page is the focused tracker's; an issue's query is in the named tracker's syntax") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    AppController app;
     TrackerConfig cfg;
-    cfg.TrackerType = "GitHub";
     cfg.Domain = "acme.atlassian.net";
-    CHECK(AppController::BuildJqlSearchUrl(cfg, "project = A") ==
-          "https://acme.atlassian.net/issues/?jql=project%20%3D%20A");
-    CHECK(AppController::BuildJqlSearchUrl(cfg, "").empty());
-    cfg.Domain.clear();
-    CHECK(AppController::BuildJqlSearchUrl(cfg, "project = A").empty());
+    cfg.GitHubBaseUrl = "https://api.github.com";
+    cfg.GitHubOwner = "o";
+    cfg.GitHubRepo = "r";
+    CHECK(app.BuildQueryBrowseUrl(cfg, "status = Open").empty()); // no tracker yet
+
+    GridLiveContext* const jiraPane = app.EnsurePaneContextLive("jira-pane", "Jira");
+    GridLiveContext* const gitHubPane = app.EnsurePaneContextLive("github-pane", "GitHub");
+    REQUIRE(jiraPane != nullptr);
+    REQUIRE(gitHubPane != nullptr);
+    DefaultTrackerBackendFactory factory;
+    std::atomic_store(&jiraPane->Backend, std::shared_ptr<ITrackerBackend>(factory.Create("Jira", cfg)));
+    std::atomic_store(&gitHubPane->Backend, std::shared_ptr<ITrackerBackend>(factory.Create("GitHub", cfg)));
+    app.SetFocusedPane("jira-pane");
+    CHECK(app.BuildQueryBrowseUrl(cfg, "status = Open") ==
+          "https://acme.atlassian.net/issues/?jql=status%20%3D%20Open");
+    app.SetFocusedPane("github-pane");
+    CHECK(app.BuildQueryBrowseUrl(cfg, "status = Open") ==
+          "https://github.com/search?q=repo%3Ao%2Fr%20is%3Aopen&type=issues");
+
+    // Asked by tracker, not by pane: a pane hidden for a while has no live context, and its view is still updated.
+    CHECK(AppController::BuildIssueKeyQuery("Jira", "PROJ-1") == "key = \"PROJ-1\"");
+    CHECK(AppController::BuildIssueKeyQuery("Linear", "ENG-1") == "key = \"ENG-1\"");
+    CHECK(AppController::BuildIssueKeyQuery("GitHub", "o/r#7") == "key = \"o/r#7\"");
+    CHECK(AppController::BuildIssueKeyQuery("GitHub", "PROJ-1").empty());
+    CHECK(AppController::BuildIssueKeyQuery("Plane", "PROJ-1") == R"({"key":"PROJ-1","project_id":"PROJ"})");
 }

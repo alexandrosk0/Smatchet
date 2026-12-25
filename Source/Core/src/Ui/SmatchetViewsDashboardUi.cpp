@@ -359,25 +359,23 @@ void SmatchetUI::drawViewsFilterTab(ViewsDashboardDrawCtx& ctx) {
         ImGui::Spacing();
         const bool isPlane = smatchet::tracker::IsPlaneBackendType(d.cfg.TrackerType);
         ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted(isPlane ? "Plane filter" : "JQL");
+        // Only Jira queries are JQL: the other backends take field:value filters, where an apostrophe and a word
+        // such as "in" are plain text.
+        const bool isJql =
+            smatchet::tracker::BackendIndexFromType(d.cfg.TrackerType) == smatchet::tracker::kBackendJira;
+        ImGui::TextUnformatted(isPlane ? "Plane filter" : (isJql ? "JQL" : "Query"));
         ImGui::SameLine();
         const std::string currentJql(d.viewJqlEditor.buf);
-        const bool disableOpenJql = currentJql.empty() || d.cfg.Domain.empty() || isPlane;
-        if (disableOpenJql) {
-            ImGui::BeginDisabled();
+        // No address (Plane and Linear have no search page, or nothing to search for): the button stays off.
+        ImGui::BeginDisabled(app.BuildQueryBrowseUrl(d.cfg, currentJql).empty());
+        if (ImGui::SmallButton("Open in browser")) {
+            // The buffer holds display names on Jira — hand the browser the id-canonical
+            // query (names reverse-mapped) so the search matches what the view runs.
+            app.OpenUrl(app.BuildQueryBrowseUrl(
+                d.cfg, TrackerQueryAcp_CanonicalQueryForApply(d.cfg.TrackerType, *app.GetAvailableFields(),
+                                                              app.GetAvailableUsers(), d.viewJqlEditor, currentJql)));
         }
-        if (ImGui::SmallButton(isPlane ? "Open##Query" : "Open in browser")) {
-            if (!isPlane) {
-                // The buffer holds display names on Jira — hand the browser the id-canonical
-                // query (names reverse-mapped) so the search matches what the view runs.
-                app.OpenUrl(app.BuildJqlSearchUrl(d.cfg, TrackerQueryAcp_CanonicalQueryForApply(
-                                                             d.cfg.TrackerType, *app.GetAvailableFields(),
-                                                             app.GetAvailableUsers(), d.viewJqlEditor, currentJql)));
-            }
-        }
-        if (disableOpenJql) {
-            ImGui::EndDisabled();
-        }
+        ImGui::EndDisabled();
 
         char beforeJql[sizeof(d.viewJqlEditor.buf)];
         std::memcpy(beforeJql, d.viewJqlEditor.buf, sizeof(beforeJql));
@@ -403,10 +401,6 @@ void SmatchetUI::drawViewsFilterTab(ViewsDashboardDrawCtx& ctx) {
         static const void* s_checkedCatalog = nullptr;
         static std::size_t s_checkedCatalogSize = 0;
         static TrackerParseExplain::ParseMessage s_checkedProblem;
-        // Only Jira queries are JQL: the other backends take field:value filters, where an apostrophe and a word
-        // such as "in" are plain text.
-        const bool isJql =
-            smatchet::tracker::BackendIndexFromType(d.cfg.TrackerType) == smatchet::tracker::kBackendJira;
         const std::shared_ptr<const std::vector<TrackerField>> catalog = isJql ? app.GetAvailableFields() : nullptr;
         const std::size_t catalogSize = catalog ? catalog->size() : 0;
         if (s_checkedJql != isJql || s_checkedCatalog != catalog.get() || s_checkedCatalogSize != catalogSize ||
@@ -420,9 +414,10 @@ void SmatchetUI::drawViewsFilterTab(ViewsDashboardDrawCtx& ctx) {
                 catalog.get());
         }
         smatchet::ui::DrawInlineParseError(s_checkedProblem);
-        ImGui::TextDisabled(isPlane
-                                ? "field:value AND field:value  ·  Up/Down list  ·  Enter/Tab pick  ·  Esc close list"
-                                : "JQL tokens + catalog  ·  Up/Down list  ·  Enter/Tab pick  ·  Esc close list");
+        ImGui::TextDisabled(
+            isPlane ? "field:value AND field:value  ·  Up/Down list  ·  Enter/Tab pick  ·  Esc close list"
+                    : (isJql ? "JQL tokens + catalog  ·  Up/Down list  ·  Enter/Tab pick  ·  Esc close list"
+                             : "Query tokens + catalog  ·  Up/Down list  ·  Enter/Tab pick  ·  Esc close list"));
 
         if (d.viewJqlEditor.jqlWantsApplyFromEnter) {
             d.viewJqlEditor.jqlWantsApplyFromEnter = false;
