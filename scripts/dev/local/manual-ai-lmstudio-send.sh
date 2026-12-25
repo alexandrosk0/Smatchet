@@ -21,7 +21,10 @@
 
 set -euo pipefail
 
-cd "$(dirname "$0")/../.."
+# shellcheck source=scripts/dev/lib/ui-test-driver.sh
+. "$(dirname "$0")/../lib/ui-test-driver.sh"
+
+cd "$(dirname "$0")/../../.."
 
 EXE="${SMATCHET_EXE:-./build/ninja-iter-msvc/Smatchet.exe}"
 if [ ! -x "$EXE" ]; then
@@ -32,7 +35,8 @@ fi
 PROMPT="${1:-Hello from Smatchet via LM Studio.}"
 echo "Running ai.send-once against OllamaOpenAiCompat with prompt: $PROMPT"
 echo "(Make sure your local OpenAI-compatible server is running, e.g. LM Studio on http://localhost:1234/v1)"
-OUT="$("$EXE" cmd ai.send-once --spawn --provider=ollama-openai --prompt="$PROMPT" 2>&1)" || true
+ui_test_capture_or_fail "${UI_TEST_TIMEOUT:-240}" "$EXE" cmd ai.send-once --spawn --provider=ollama-openai --prompt="$PROMPT" || exit 1
+OUT="$UI_TEST_OUTPUT"
 
 echo "$OUT"
 

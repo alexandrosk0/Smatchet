@@ -5,3 +5,5 @@
   Re-scoped 2026-10-04 (backlog-sweep-2026-10): the optional hardening landed (backlog-sweep PR #2296: the autosync-skipped note distinguishes 'PLAN_INDEX_PAT rejected (expired/revoked) → rotate' from 'PLAN_INDEX_PAT absent'). Rotating the secret is still an admin task.
   Status: open
   Last-reviewed: 2026-10-04
+
+  Last-reviewed: 2026-12-22 — needs a repository admin to rotate the `PLAN_INDEX_PAT` secret.

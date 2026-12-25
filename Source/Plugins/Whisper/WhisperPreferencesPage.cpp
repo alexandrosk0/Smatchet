@@ -12,6 +12,7 @@
 #include "ConfigManager.h"
 #include "Ui/PreferencesSectionChrome.h"
 #include "Ui/SmatchetSecretInput.h"
+#include "Ui/ActionKeysPure.h"        // KeybindingRowSuffix
 #include "Ui/SmatchetHotkeyCapture.h" // shared capture + conflict check (#81)
 #include "Ui/ImGuiHotkey.h"
 #include "Commands/IAppThreading.h"
@@ -57,6 +58,7 @@ namespace {
 struct WhisperPrefsTabState {
     // Hotkey capture.
     bool capturing = false;
+    int lastDrawnFrame = -1; ///< a capture left armed when the page was closed is dropped on return
     std::string hotkeyError;
     // An in-app shortcut on the same combo (#81): both fire, so the row says which one.
     std::string hotkeyConflict;
@@ -291,9 +293,11 @@ void CommitCapturedHotkey(WhisperPlugin& plugin, UiDrawSession& d, WhisperPrefsT
         LOG_INFO("Whisper preferences: hot rebind applied to '%s'", newDescriptor.c_str());
         // The global hook swallows its combo before the app sees it, so a Shortcuts action on the same combo stops
         // firing while push-to-talk holds it: say which action that is.
-        const std::string clash =
-            smatchet::ui::FindKeybindingConflict(d.cfg.Keybindings.Bindings, imguiCombo, std::string(), std::string());
+        std::string clashArgs;
+        std::string clash = smatchet::ui::FindKeybindingConflict(d.cfg.Keybindings.Bindings, imguiCombo, std::string(),
+                                                                 std::string(), &clashArgs);
         if (!clash.empty()) {
+            clash += smatchet::ui::KeybindingRowSuffix(clash, clashArgs); // two rows can share one command
             state.hotkeyConflict = SmatchetLocalization::Format(
                 "whisper.preferences.hotkeyConflictTaken",
                 "Push-to-talk takes this combo: the Shortcuts action \"%s\" will not run.", clash.c_str());
@@ -313,6 +317,13 @@ void DrawWhisperHotkey(WhisperPlugin& plugin, UiDrawSession& d, WhisperPrefsTabS
         std::snprintf(state.hotkeyDisplay, sizeof(state.hotkeyDisplay), "%s", d.cfg.WhisperHotkey.c_str());
         state.hotkeyDisplaySeeded = true;
     }
+
+    const int frame = ImGui::GetFrameCount();
+    if (state.capturing && state.lastDrawnFrame >= 0 && frame - state.lastDrawnFrame > 1) {
+        state.capturing = false; // the page was away: the user is not pressing a combo for it any more
+        state.hotkeyError.clear();
+    }
+    state.lastDrawnFrame = frame;
 
     if (!state.capturing) {
         ImGui::TextDisabled("%s", state.hotkeyDisplay);
@@ -633,6 +644,14 @@ WhisperE2ERoute ResolveE2ERoute(const TrackerConfig& cfgSnap) {
 // ImGui, no capture. Returns true on success; fills text / txErr.
 bool RunE2ETranscription(const WhisperE2ERoute& route, const TrackerConfig& cfgSnap,
                          const std::vector<std::int16_t>& pcm, std::string& text, std::string& txErr) {
+    // Test seam, as in the hotkey release path: the canned text stands in for the cloud or local backend, so
+    // nothing is uploaded and no model is loaded. Only tests and the whisper scenarios arm it.
+    if (WhisperPlugin::MockTranscriptionActive()) {
+        const WhisperPlugin::MockTranscription mock = WhisperPlugin::CurrentMockTranscription();
+        std::this_thread::sleep_for(mock.delay);
+        text = mock.text;
+        return true;
+    }
     const std::string lang = cfgSnap.WhisperLanguage.empty() ? std::string("en") : cfgSnap.WhisperLanguage;
     if (route.effectiveMode == "cloud") {
         // Encode + POST.
