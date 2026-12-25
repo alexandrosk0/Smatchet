@@ -243,6 +243,27 @@ void RegisterGridTests(ImGuiTestEngine* engine) {
         IM_CHECK_STR_EQ(QueuedValue().c_str(), "2026-11-20");
     };
 
+    // Today: Ctrl+Enter also presses the button under the keyboard cursor, so the picked day is lost.
+    t = IM_REGISTER_TEST(engine, "DatePicker", "Grid_Today_CtrlEnterPressesTheFocusedButton");
+    t->GuiFunc = DrawGridHarness;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        ResetGrid("date");
+        IM_CHECK(OpenGrid(ctx, kSeedDate));
+        ctx->ItemClick(NovemberDay(20).c_str());
+        ctx->NavMoveTo("Clear");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+        IM_CHECK(GridClosed(ctx));
+        IM_CHECK_STR_EQ(QueuedValue().c_str(), "");
+
+        const std::string today = LocalDatePlus(0);
+        IM_CHECK(OpenGrid(ctx, kSeedDate));
+        ctx->ItemClick(NovemberDay(20).c_str());
+        ctx->NavMoveTo(QuickPickRef(0, "calendar.today", "Today").c_str());
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+        IM_CHECK(GridClosed(ctx));
+        IM_CHECK(IsDatePlus(QueuedValue(), today, 0));
+    };
+
     t = IM_REGISTER_TEST(engine, "DatePicker", "Grid_TimeFooterAndRawIso");
     t->GuiFunc = DrawGridHarness;
     t->TestFunc = [](ImGuiTestContext* ctx) {

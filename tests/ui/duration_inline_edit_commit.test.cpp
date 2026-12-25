@@ -596,6 +596,7 @@ class RecordingWorklogMutations final : public IAppTicketMutations {
         std::string TargetBackendKey;
         /// What the send-or-queue route was told about the tracker.
         TrackerConnectivityState TargetConnectivity = TrackerConnectivityState::Unknown;
+        std::string Started;
     };
 
     using IAppTicketMutations::QueueCreateOffline;
@@ -641,11 +642,12 @@ class RecordingWorklogMutations final : public IAppTicketMutations {
     // Runs on the dialog's worker thread.
     PendingActionSubmitResult SubmitOrQueueWorklog(const PendingActionTarget& target, const std::string& issueId,
                                                    const std::string& timeSpent, const std::string&, const std::string&,
-                                                   const std::string& workDescription, const std::string&) override {
+                                                   const std::string& workDescription,
+                                                   const std::string& started) override {
         {
             std::lock_guard<std::mutex> lock(m_Mutex);
-            m_Calls.push_back(
-                Call{issueId, timeSpent, workDescription, target.PaneId, target.BackendKey, target.Connectivity});
+            m_Calls.push_back(Call{issueId, timeSpent, workDescription, target.PaneId, target.BackendKey,
+                                   target.Connectivity, started});
         }
         while (m_Hold.load()) {
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
@@ -1100,6 +1102,50 @@ void RegisterWorklogEscKeepsTypedDate(ImGuiTestEngine* engine) {
         CloseWorklogDialog(ctx);
     };
 }
+
+// Today: a click on the start date opens the calendar over the field, and a start date that does not read is dropped
+// when Save is pressed: the worklog goes out with the date from before.
+void RegisterWorklogTodayDate(ImGuiTestEngine* engine) {
+    ImGuiTest* t = RegisterWorklogDialogTest(engine, "WorklogDialog_Today_ClickOpensCalendar_UnreadableDateDropped");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!OpenWorklogDialogForTest(ctx)) {
+            return;
+        }
+        IM_CHECK_NO_RET(WaitForCaretInTimeSpent(ctx));
+        ctx->KeyChars("1h");
+        ImGuiWindow* dialog = WorklogDialogOnTop();
+        IM_CHECK_NO_RET(dialog != nullptr);
+        if (dialog != nullptr) {
+            ctx->SetRef(dialog->ID);
+            const char* const dateRef = "##WorklogDateStarted/##FriendlyDate";
+            const ImGuiID dateId = ctx->GetID(dateRef);
+            ctx->ItemClick("##WorklogDesc"); // closes the suggestions that opened under Time spent
+            ctx->Yield(2);
+            ctx->ItemClick(dateRef);
+            ctx->Yield(3);
+            IM_CHECK_NO_RET(WorklogDialogOnTop() == nullptr); // the calendar is on top
+            ctx->KeyPress(ImGuiKey_Escape);
+            ctx->Yield(3);
+            IM_CHECK_NO_RET(WorklogDialogOnTop() == dialog);
+            ctx->NavMoveTo(dateRef);
+            ctx->NavInput(); // Enter on the keyboard cursor: the caret goes into the date field
+            IM_CHECK_NO_RET(WorklogYieldUntil(ctx, 10, [dateId]() { return GImGui->ActiveId == dateId; }));
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+            ctx->KeyChars("yesterdy");
+            ctx->Yield(2);
+            ctx->ItemClick("Save");
+            IM_CHECK_NO_RET(WorklogYieldUntil(ctx, 300, []() { return !GetWorklogDialogSnapshotForTests().Active; }));
+            const std::vector<RecordingWorklogMutations::Call> calls = g_worklogMutations.Calls();
+            IM_CHECK_NO_RET(calls.size() == 1);
+            if (calls.size() == 1) {
+                const std::string& started = calls.front().Started; // a date and time, not the typed text
+                IM_CHECK_NO_RET(started.size() > 10 && started[4] == '-' && started[7] == '-' && started[10] == 'T');
+            }
+        }
+        CloseWorklogDialog(ctx);
+    };
+}
+
 // M. Cancel (or the second Esc) with something typed keeps it: the entry is stored as it is typed, and
 // the next open of the same issue puts it back with a line that says so. Clear drops it.
 void RegisterWorklogCancelKeepsEntry(ImGuiTestEngine* engine) {
@@ -2074,6 +2120,7 @@ extern "C" void SmatchetRegisterDurationInlineEditCommitTests(ImGuiTestEngine* e
     RegisterWorklogEscKeepsTypedText(engine);                  // J: Esc, text typed
     RegisterWorklogCtrlEnterDoesNotPressFocusedButton(engine); // K: Ctrl+Enter with the cursor on Cancel
     RegisterWorklogEscKeepsTypedDate(engine);                  // L: Esc, start date typed into
+    RegisterWorklogTodayDate(engine);
     RegisterWorklogCancelKeepsEntry(engine);                   // M: Esc Esc keeps the entry, reopen restores
     RegisterWorklogSaveNamesItsKey(engine);                    // N: Save names Ctrl+Enter, placeholder
     RegisterWorklogKeptEntryStaysOnItsSite(engine);            // O: the kept entry is per tracker site
