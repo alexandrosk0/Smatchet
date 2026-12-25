@@ -8,15 +8,19 @@
 // real config file.
 // Characterization tests — they pin CURRENT behaviour of the shipped shell.
 
+#include "FieldEditPipelineService.h"
 #include "GitHubClient.h"
 #include "HttpRequestCapture.h"
+#include "IssueDraft.h"
 #include "JiraCatalogHttpFixture.h"
 #include "TestEnvGuard.h"
+#include "TrackerQuerySuggestCommon.h"
 
 #include <doctest/doctest.h>
 
 #include <nlohmann/json.hpp>
 
+#include <atomic>
 #include <string>
 #include <vector>
 
@@ -92,10 +96,68 @@ TEST_CASE("GitHub probe — /rate_limit status → reachability-kind classificat
     }
     SUBCASE("404 is a base-URL config error, not TransportDown") {
         fx.ScriptStatus("/rate_limit", 404);
+        fx.ScriptStatus("/user", 404);
         const TrackerReachabilityProbeResult r = client.ProbeReachability(cfg);
         CHECK(r.Kind == TrackerReachabilityProbeKind::ReachableAuthOrConfigError);
         CHECK(r.Diagnostic.find("check Base URL") != std::string::npos);
     }
+    SUBCASE("429 says rate limited, not a wrong Base URL") {
+        fx.ScriptStatus("/rate_limit", 429);
+        const TrackerReachabilityProbeResult r = client.ProbeReachability(cfg);
+        CHECK(r.Kind == TrackerReachabilityProbeKind::ServiceUnavailable);
+        CHECK(r.Diagnostic.find("rate limited") != std::string::npos);
+        CHECK(r.Diagnostic.find("Base URL") == std::string::npos);
+        CHECK(fx.RequestCount("/user") == 0);
+    }
+}
+
+TEST_CASE("GitHub probe — an Enterprise Server with rate limits off is judged by /user (#3316)") {
+    JiraCatalogHttpFixture fx;
+    GitHubClient client("http://bogus.invalid", "ctor-pat");
+    const TrackerConfig cfg = GitHubConfig(fx);
+    fx.ScriptRaw("/rate_limit", 404, R"({"message":"Rate limiting is not enabled."})", "application/json");
+
+    SUBCASE("a valid token connects") {
+        fx.ScriptJson("/user", nlohmann::json{{"login", "octocat"}});
+        const TrackerReachabilityProbeResult r = client.ProbeReachability(cfg);
+        CHECK(r.Kind == TrackerReachabilityProbeKind::AuthenticatedReachable);
+    }
+    SUBCASE("an expired token is an auth error") {
+        fx.ScriptStatus("/user", 401);
+        const TrackerReachabilityProbeResult r = client.ProbeReachability(cfg);
+        CHECK(r.Kind == TrackerReachabilityProbeKind::ReachableAuthOrConfigError);
+        CHECK(r.Diagnostic.find("invalid or expired PAT") != std::string::npos);
+    }
+    SUBCASE("a 200 page that is not GitHub's stays a Base URL error") {
+        fx.ScriptRaw("/user", 200, "<html>login</html>", "text/html");
+        const TrackerReachabilityProbeResult r = client.ProbeReachability(cfg);
+        CHECK(r.Kind == TrackerReachabilityProbeKind::ReachableAuthOrConfigError);
+        CHECK(r.Diagnostic.find("check Base URL") != std::string::npos);
+    }
+    CHECK(fx.RequestCount("/user") == 1);
+}
+
+TEST_CASE("GitHub catalog — every built-in field an issue lets you edit can wait in the offline queue (#3299)") {
+    GitHubClient client("http://bogus.invalid", "pat");
+    TrackerConfig cfg; // no board configured, so neither call goes to the network
+    cfg.TrackerType = "github";
+    cfg.GitHubPat = "pat";
+    const auto catalog = client.FetchFieldCatalog(cfg, "o/r");
+    REQUIRE(catalog);
+    const auto editMeta = client.FetchIssueEditMeta(cfg, "o/r#7");
+    REQUIRE(editMeta);
+
+    int editable = 0;
+    for (const TrackerField& field : catalog.value().Fields) {
+        CAPTURE(field.Id);
+        const auto it = editMeta.value().find(field.Id);
+        const bool canEdit = it != editMeta.value().end() && it->second;
+        CHECK(FieldEditPipelineService::FieldEditSupportsOfflineQueue(field) == canEdit);
+        editable += canEdit ? 1 : 0;
+        // GitHub has no user search and no membersOf(), so the query box must not offer them.
+        CHECK_FALSE(tracker_query_suggest::IsQueryUserField(field));
+    }
+    CHECK(editable == 6);
 }
 
 TEST_CASE("GitHub comment post — wire shape and error taxonomy") {
@@ -133,12 +195,34 @@ TEST_CASE("GitHub comment post — wire shape and error taxonomy") {
         CHECK(err.Kind == TrackerErrorKind::Auth);
         CHECK(fx.RequestCount(commentsPath) == 0);
     }
+    SUBCASE("a 403 with Retry-After is a rate limit, so a queued comment is sent again (#2937)") {
+        fx.ScriptRaw(commentsPath, 403, R"({"message":"secondary rate limit"})", "application/json", "POST",
+                     httplib::Headers{{"Retry-After", "1"}});
+        const TrackerError err = client.AddIssueCommentPlain(cfg, "o/r#7", "text");
+        CHECK(err.Kind == TrackerErrorKind::RateLimited);
+        CHECK(err.IsRetryable());
+    }
     SUBCASE("422 maps to InvalidRequest carrying the extracted GitHub message") {
         fx.ScriptRaw(commentsPath, 422, R"({"message":"Validation Failed"})", "application/json", "POST");
         const TrackerError err = client.AddIssueCommentPlain(cfg, "o/r#7", "text");
         CHECK(err.Kind == TrackerErrorKind::InvalidRequest);
         CHECK(err.Detail == "Validation Failed");
     }
+}
+
+TEST_CASE("GitHub create — a project key that is no plain owner/repo is refused before any request (#3329)") {
+    GitHubClient client("http://bogus.invalid", "ctor-pat");
+    IssueDraft draft;
+    draft.FieldValues["summary"] = "t";
+    for (const char* key : {"o/r/../../user", "../r", "o/..", "o/r?x=1", "o/r#1", "o r/x", "o/", "/r"}) {
+        CAPTURE(key);
+        draft.ProjectKey = key;
+        const auto payload = client.BuildCreatePayload(draft, {});
+        REQUIRE_FALSE(payload.has_value());
+        CHECK(payload.error().Kind == TrackerErrorKind::InvalidRequest);
+    }
+    draft.ProjectKey = "my-org/my.repo_1";
+    CHECK(client.BuildCreatePayload(draft, {}).has_value());
 }
 
 TEST_CASE("GitHub streamed fetch — the class shim wires pages, summary, and live-cfg auth") {
@@ -284,12 +368,28 @@ TEST_CASE("GitHub streamed fetch — a cancel drops the batch, a failed page fil
     int batches = 0;
     const auto onBatch = [&batches](std::vector<CachedTicket>&&) { ++batches; };
 
-    SUBCASE("cancelled before the page is posted: counted, not posted") {
+    SUBCASE("cancelled before the first page: no request, no error, no full sync (#2919)") {
         fx.ScriptJson("/graphql", SinglePageSearch(), "POST");
         const TrackerIssueFetchSummary summary =
             client.FetchIssuesStreamed(onBatch, []() { return true; }, &cfg, nullptr);
         CHECK(batches == 0);
-        CHECK(summary.FetchedCount == 1);
+        CHECK(fx.RequestCount("/graphql") == 0);
+        CHECK(summary.FetchError.empty());
+        CHECK_FALSE(summary.FullSyncCompleted);
+    }
+    SUBCASE("cancelled while the page is on its way: the page is not posted") {
+        std::atomic<bool> cancelled{false};
+        fx.ScriptHandler(
+            "/graphql",
+            [&cancelled](const httplib::Request&) {
+                cancelled = true;
+                return SinglePageSearch();
+            },
+            "POST");
+        const TrackerIssueFetchSummary summary =
+            client.FetchIssuesStreamed(onBatch, [&cancelled]() { return cancelled.load(); }, &cfg, nullptr);
+        CHECK(batches == 0);
+        CHECK_FALSE(summary.FullSyncCompleted);
     }
     SUBCASE("401: error text and its kind reach the summary") {
         fx.ScriptStatus("/graphql", 401, "POST");

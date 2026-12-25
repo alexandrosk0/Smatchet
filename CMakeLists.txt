@@ -1113,6 +1113,14 @@ if(SMATCHET_WITH_LUA_AUTOMATION)
             "static const std::string g_t = std::string(\"sol.gc\").append(detail::smatchet_type_identity_suffix<T>());"
             "sol2 sol.hpp metatable key g_t (re-run cleanup)")
 
+        # Lua is built as C++ here, so lua_error() is a C++ throw. Two function trampolines catch it with
+        # "catch (...)" and replace the script's error text with "caught (...) exception" (#3289). Rethrow:
+        # Lua's own protected call takes the error, as it does for a plain C function.
+        smatchet_patch_or_die(_sol2_single_patched
+            "catch (...) {\n\t\t\t\tcall_exception_handler(L, optional<const std::exception&>(nullopt), \"caught (...) exception\");\n\t\t\t}"
+            "catch (...) {\n\t\t\t\tthrow; // smatchet: a Lua error keeps its text\n\t\t\t}"
+            "sol2 sol.hpp trampolines rethrow Lua errors")
+
         if(NOT _sol2_single_patched STREQUAL _sol2_single_contents)
             file(WRITE "${_sol2_single_header}" "${_sol2_single_patched}")
         endif()
