@@ -102,6 +102,7 @@ set(_SMATCHET_UI_TEST_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/gesture_keys.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/toolbar_editor_scopes.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/command_dispatch_notices.test.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/date_picker.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/global_action_keys.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/whisper_ai_assistant_autosend.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/sync_stall_visible_cue.test.cpp"
