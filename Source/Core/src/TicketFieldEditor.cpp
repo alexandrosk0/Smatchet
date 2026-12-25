@@ -809,7 +809,7 @@ void RenderTextEditor(AppController& app, const CachedTicket& ticket, const Trac
     const std::string& display = preview.Text;
     const bool hasNewlineInValue = preview.HasMoreLines;
     const float regionAvail = (availWidth > 0.0f) ? availWidth : ImGui::GetContentRegionAvail().x;
-    const bool textCellClicked = ImGui::Selectable(display.c_str(), false, ImGuiSelectableFlags_AllowDoubleClick);
+    const bool textCellClicked = ImGui::SelectableRaw(display.c_str(), false, ImGuiSelectableFlags_AllowDoubleClick);
     if (ShouldOpenCellEditorOnGesture(textCellClicked, singleClickToEdit)) {
         state.StartEditingField(ticket.id, field.Id, currentValue);
     }
@@ -872,8 +872,8 @@ void RenderSingleSelectComboBody(const CachedTicket& ticket, const TrackerField&
 
 void RenderSingleSelectEditor(const AppController& app, const CachedTicket& ticket, const TrackerField& field,
                               const std::string& currentValue, SpreadsheetState& state,
-                              std::vector<PendingFieldEdit>& pendingEdits, bool tooltipsEnabled,
-                              bool singleClickToEdit) {
+                              std::vector<PendingFieldEdit>& pendingEdits, bool tooltipsEnabled, bool singleClickToEdit,
+                              const std::string& cacheBackendKey) {
     const float cellAvail = ImGui::GetContentRegionAvail().x;
     SmatchetLoadedIconTexture overlayIcon{};
     std::string overlayLoadErr;
@@ -943,7 +943,7 @@ void RenderSingleSelectEditor(const AppController& app, const CachedTicket& tick
             }
         }
         RenderSingleSelectComboBody(ticket, field, currentValue, pendingEdits,
-                                    smatchet::recents::MakeScopeKey(app.FocusedCacheBackendKey(), field.Id),
+                                    smatchet::recents::MakeScopeKey(cacheBackendKey, field.Id),
                                     opts->empty() && app.FieldCatalogLacksProjectScope(), opts);
         ImGui::EndCombo();
     }
@@ -1027,7 +1027,7 @@ smatchet::components::ComponentOptionsPick PickRowComponents(AppController& app,
 void RenderMultiSelectEditor(AppController& app, const CachedTicket& ticket, const TrackerField& field,
                              const std::string& currentValue, SpreadsheetState& state,
                              std::vector<PendingFieldEdit>& pendingEdits, bool tooltipsEnabled, bool singleClickToEdit,
-                             const std::string& catalogProjectKey) {
+                             const std::string& catalogProjectKey, const std::string& cacheBackendKey) {
     // The grid components MultiSelect is scoped to THIS row's own Jira project, as PickProjectComponents
     // (TicketFieldEditor.h) explains. Every other field keeps the global AllowedValueOptions.
     const std::vector<TrackerFieldOption>* opts = &field.AllowedValueOptions;
@@ -1070,7 +1070,7 @@ void RenderMultiSelectEditor(AppController& app, const CachedTicket& ticket, con
         // mislead there; every other project-scoped multi-select (versions, custom options) gets it.
         const bool catalogUnscoped = field.Id != "components" && opts->empty() && app.FieldCatalogLacksProjectScope();
         RenderMultiSelectComboBody(
-            ticket, field, pendingEdits, smatchet::recents::MakeScopeKey(app.FocusedCacheBackendKey(), field.Id), opts,
+            ticket, field, pendingEdits, smatchet::recents::MakeScopeKey(cacheBackendKey, field.Id), opts,
             optionsFreshness, rowComponents.lastError, selectedSet, catalogUnscoped,
             field.Id == "components" ? &app : nullptr,
             field.Id == "components" ? smatchet::ExtractIssueKeyPrefix(ticket.id) : std::string());
@@ -1344,7 +1344,7 @@ void TicketFieldEditor::RenderFieldCell(AppController& app, const CachedTicket& 
                                         SpreadsheetState& state, std::vector<PendingFieldEdit>& pendingEdits,
                                         TrackerGridFieldAsyncState& trackerGridAsync,
                                         const std::string& dateFormatOption, int thresholdDays, bool singleClickToEdit,
-                                        const std::string& catalogProjectKey) {
+                                        const std::string& catalogProjectKey, const std::string& cacheBackendKey) {
     SMATCHET_UI_PERF_SCOPE("RenderFieldCell");
     CellIdScope cellIds(ticket.id.c_str(), column.FieldId.c_str(), columnIndex);
     // Cached recorded-cmd-list dispatch: cache hit replays in ~5 µs / cell; miss invokes
@@ -1373,20 +1373,19 @@ void TicketFieldEditor::RenderFieldCell(AppController& app, const CachedTicket& 
     }
 
     if (DispatchEditorByPlan(app, ticket, column, field, currentValue, availWidth, tooltipsEnabled, allowEdits, state,
-                             pendingEdits, dateFormatOption, thresholdDays, singleClickToEdit, catalogProjectKey)) {
+                             pendingEdits, dateFormatOption, thresholdDays, singleClickToEdit, catalogProjectKey,
+                             cacheBackendKey)) {
         return;
     }
 
     TicketFieldEditorWorklog::RenderTimeTrackingModal(app, app, ticket, column.FieldId);
 }
 
-bool TicketFieldEditor::DispatchEditorByPlan(AppController& app, const CachedTicket& ticket,
-                                             const TicketGridColumn& column, const TrackerField* field,
-                                             const std::string& currentValue, float availWidth, bool tooltipsEnabled,
-                                             bool allowEdits, SpreadsheetState& state,
-                                             std::vector<PendingFieldEdit>& pendingEdits,
-                                             const std::string& dateFormatOption, int thresholdDays,
-                                             bool singleClickToEdit, const std::string& catalogProjectKey) {
+bool TicketFieldEditor::DispatchEditorByPlan(
+    AppController& app, const CachedTicket& ticket, const TicketGridColumn& column, const TrackerField* field,
+    const std::string& currentValue, float availWidth, bool tooltipsEnabled, bool allowEdits, SpreadsheetState& state,
+    std::vector<PendingFieldEdit>& pendingEdits, const std::string& dateFormatOption, int thresholdDays,
+    bool singleClickToEdit, const std::string& catalogProjectKey, const std::string& cacheBackendKey) {
     auto renderPlainText = [&](bool disabled) {
         RenderPlainTextCell(app, ticket, column, field, currentValue, availWidth, tooltipsEnabled, dateFormatOption,
                             thresholdDays, disabled, catalogProjectKey);
@@ -1423,7 +1422,7 @@ bool TicketFieldEditor::DispatchEditorByPlan(AppController& app, const CachedTic
             [&](const std::string& issueId, const TrackerField& fld, const std::vector<std::string>& values) {
                 QueueEdit(issueId, fld, values, pendingEdits, currentValue);
             },
-            state, singleClickToEdit);
+            state, cacheBackendKey, singleClickToEdit);
         return true;
     case TicketGridColumn::RenderPlan::Cascading:
         if (!allowEdits) {
@@ -1439,7 +1438,7 @@ bool TicketFieldEditor::DispatchEditorByPlan(AppController& app, const CachedTic
             return true;
         }
         RenderMultiSelectEditor(app, ticket, *field, currentValue, state, pendingEdits, tooltipsEnabled,
-                                singleClickToEdit, catalogProjectKey);
+                                singleClickToEdit, catalogProjectKey, cacheBackendKey);
         return true;
     case TicketGridColumn::RenderPlan::SingleSelect:
         if (!allowEdits) {
@@ -1447,7 +1446,7 @@ bool TicketFieldEditor::DispatchEditorByPlan(AppController& app, const CachedTic
             return true;
         }
         RenderSingleSelectEditor(app, ticket, *field, currentValue, state, pendingEdits, tooltipsEnabled,
-                                 singleClickToEdit);
+                                 singleClickToEdit, cacheBackendKey);
         return true;
     case TicketGridColumn::RenderPlan::DateTimeEditor:
         if (!allowEdits) {

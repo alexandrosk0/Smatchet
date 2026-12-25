@@ -1179,6 +1179,7 @@ static void RenderTableBlock(const PreviewPlan::Block& b, RenderState& r) {
             tableWidth / static_cast<float>(b.tableColCount) - ImGui::GetStyle().CellPadding.x * 2.0f;
         cellWrapWidth = (std::max)({evenShare, (std::min)(WidestTableWord(b, r), tableWidth), 1.0f});
     }
+    // SMATCHET_DEVIATION(rule=drag-without-command; reason=cells cannot take focus; owner=orchestrator; revisit=2027-03-17)
     const ImGuiTableFlags flags = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg |
                                   (fitContent ? ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoHostExtendX
                                               : ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_Resizable);

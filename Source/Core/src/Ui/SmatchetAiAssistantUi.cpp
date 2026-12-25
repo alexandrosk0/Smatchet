@@ -210,7 +210,7 @@ void HydrateFromConfigOnce(AppController& app, UiDrawSession& d) {
             std::vector<AiMessage> loaded;
             std::vector<std::int64_t> ids;
             appPtr->LoadAiChatMessages(cap, loaded, ids);
-            appPtr->PostToMainThread([loaded = std::move(loaded), ids = std::move(ids)]() mutable {
+            appPtr->PostCompletionToMainThread([loaded = std::move(loaded), ids = std::move(ids)]() mutable {
                 g_ui.assistantHistory = std::move(loaded);
                 g_ui.assistantHistoryRowIds = std::move(ids);
                 g_ui.assistantHistoryHydrated = true;
@@ -218,7 +218,7 @@ void HydrateFromConfigOnce(AppController& app, UiDrawSession& d) {
         } catch (...) {
             // Graceful degradation — leave hydrated false so further dispatches no-op
             // until the next session retries. The LCM already logged the LOG_WARN.
-            appPtr->PostToMainThread([]() { g_ui.assistantHistoryHydrated = true; });
+            appPtr->PostCompletionToMainThread([]() { g_ui.assistantHistoryHydrated = true; });
         }
     });
 }
@@ -1694,18 +1694,17 @@ void ApplyAssistantDocking(UiDrawSession& d, bool& needsReDock) {
         // request there would silently lose a swap the user asked for and make them click
         // again. Both flags live on UiDrawSession (session-only, never persisted), so the
         // cost of holding one is two map lookups a frame until a slot exists.
-        if (targetDockId != 0) {
-            ImGui::SetNextWindowDockID(targetDockId, ImGuiCond_Always);
+        if (SmatchetDockNodeIds::DockNextWindow(targetDockId, true)) {
             d.assistantPendingSideSwap = false;
             needsReDock = false;
             d.assistantSideFallback =
                 smatchet::ai::AiAssistantSideFallbackAfterDock(wantSecondary, targetDockId == secondaryDockId);
         }
-    } else if (targetDockId != 0 && !ImGui::IsMouseDown(0) && !ImGui::IsMouseReleased(0)) {
+    } else {
         // Deliberately NOT recording the fallback here (#2171): FirstUseEver is a no-op for a
         // window restored from imgui.ini, so `targetDockId` says nothing about where the panel
         // is. RecordAssistantSideFromLiveDock reads the real dock node after Begin instead.
-        ImGui::SetNextWindowDockID(targetDockId, ImGuiCond_FirstUseEver);
+        SmatchetDockNodeIds::DockNextWindow(targetDockId, false);
     }
 }
 
