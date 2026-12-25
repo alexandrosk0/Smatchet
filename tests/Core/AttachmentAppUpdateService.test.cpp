@@ -7,7 +7,7 @@
 //
 // Scope note: the network paths (CheckForAppUpdate, DownloadAndLaunchInstallerUpdate, and the
 // download step inside OpenAttachment / OpenAttachmentInSystemViewer / DownloadAttachmentForPreview)
-// make live cpr calls and cannot run in a hermetic unit, except up to a refused loopback connection. These tests cover
+// make live cpr calls and cannot run in a hermetic unit. These tests cover
 // the deterministic, pre-download decision logic that is reachable without a network: the collection-handler dispatch,
 // the no-handler URL fallback, and the preview-handler early-rejection branches. The compile-time
 // version helpers are covered too (non-empty contract).
@@ -28,6 +28,8 @@
 #include <windows.h>
 #endif
 
+#include <atomic>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -285,6 +287,7 @@ TEST_CASE("a failed download says it was opened in the browser only when the bro
 
 #if defined(_WIN32)
 TEST_CASE("the installer can be written to a temporary folder outside the system code page (#2973)") {
+    smatchet_tests::TestEnvGuard env;
     const wchar_t* const names[] = {L"TMP", L"TEMP"};
     std::wstring old[2];
     for (int i = 0; i < 2; ++i) {
@@ -302,17 +305,20 @@ TEST_CASE("the installer can be written to a temporary folder outside the system
 
     FakeAttachmentAppUpdateDeps deps;
     AttachmentAppUpdateService svc(deps);
-    // Nothing listens on port 1, so this ends at the download, which starts only once the file is open.
+    // Cancelled from the start: no request is sent, and that answer comes only once the file has been created.
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.UpdateGithubRepo = "owner/repo";
+    ConfigManager::Save(cfg);
     const VoidResult result =
-        svc.DownloadAndLaunchInstallerUpdate("http://127.0.0.1:1/x.exe", "x-windows-setup.exe", nullptr);
+        svc.DownloadAndLaunchInstallerUpdate("https://github.com/owner/repo/releases/download/v1/x-windows-setup.exe",
+                                             "x-windows-setup.exe", std::make_shared<std::atomic<bool>>(true));
 
     for (int i = 0; i < 2; ++i) {
         SetEnvironmentVariableW(names[i], old[i].empty() ? nullptr : old[i].c_str());
     }
     const bool leftEmpty = RemoveDirectoryW(dir.c_str()) != FALSE; // the partial file was deleted
     REQUIRE_FALSE(result.has_value());
-    INFO(result.error());
-    CHECK(result.error().find("Failed to download installer") != std::string::npos);
+    CHECK(result.error() == "Download cancelled.");
     CHECK(leftEmpty);
     CHECK(deps.RequestAppQuitCalls == 0);
 }

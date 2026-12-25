@@ -61,8 +61,6 @@
 #include <string>
 #include <vector>
 
-extern UiDrawSession g_ui; // defined in the UI TU; app-backed tests read and write it directly
-
 namespace {
 
 bool TooltipIsShown() {

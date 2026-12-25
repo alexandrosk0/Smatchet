@@ -101,7 +101,8 @@ std::string ExtractHostFromUrl(const std::string& url) {
 }
 
 // SMATCHET_DEVIATION(rule=duplication; reason=the MCP plugin keeps its own copy and Core cannot depend on a plugin; owner=orchestrator; revisit=2027-07-20)
-bool IsAllowedJiraAttachmentHost(const std::string& host, const std::string& jiraDomain) {
+bool IsAllowedJiraAttachmentHost(const std::string& host, const std::string& jiraDomain,
+                                 const std::string& trackerType) {
     if (host.empty() || jiraDomain.empty()) {
         return false;
     }
@@ -112,7 +113,9 @@ bool IsAllowedJiraAttachmentHost(const std::string& host, const std::string& jir
     if (host.size() > suffix.size() && host.compare(host.size() - suffix.size(), suffix.size(), suffix) == 0) {
         return true;
     }
-    return host == "api.media.atlassian.com";
+    // Atlassian's media host, for Jira only: the request carries the tracker's credential, and another
+    // tracker's token has no business at an Atlassian host.
+    return host == "api.media.atlassian.com" && ToLowerAsciiCopy(trackerType) == "jira";
 }
 
 // The bytes of an allowlisted attachment. The caller has checked the URL (HTTPS, allowlisted host); this
@@ -144,7 +147,7 @@ Result<smatchet::attachments::FetchedAttachment, TrackerError> FetchAllowlistedA
     // (limited SSRF), so re-validate the effective url libcurl landed on, mirroring the post-redirect host
     // recheck in Whisper/ModelDownloader.cpp. An empty or unparseable host fails closed.
     const std::string finalHost = ExtractHostFromUrl(download.Http.Response.url.str());
-    if (finalHost.empty() || !IsAllowedJiraAttachmentHost(finalHost, jiraDomain)) {
+    if (finalHost.empty() || !IsAllowedJiraAttachmentHost(finalHost, jiraDomain, cfg.TrackerType)) {
         return FetchResult::Err(TrackerErrorInvalidRequest("Attachment redirected to a non-allowlisted host."));
     }
     if (!download.Http.IsOk()) {
@@ -180,29 +183,254 @@ std::string FileNameFromUrl(const std::string& url) {
 }
 
 #if defined(_WIN32)
-// Verify the downloaded installer's Authenticode signature chain (no UI, no online revocation
-// fetch — the machine may be mid-update on a flaky network; a revoked-but-cached cert still
-// fails). Returns the raw WinVerifyTrust status; kInstallerTrustOk (0) means the signature is
-// valid and chains to a trusted root.
-long VerifyInstallerAuthenticodeStatus(const std::wstring& widePath) {
+bool IsUpdateUnsignedOverrideSet(); // defined below, with the other environment switches
+
+// Closes a Win32 file handle on scope exit.
+class ScopedFileHandle {
+  public:
+    explicit ScopedFileHandle(HANDLE handle) : handle_(handle) {}
+    ~ScopedFileHandle() {
+        if (Valid()) {
+            CloseHandle(handle_);
+        }
+    }
+    ScopedFileHandle(const ScopedFileHandle&) = delete;
+    ScopedFileHandle& operator=(const ScopedFileHandle&) = delete;
+    bool Valid() const { return handle_ != INVALID_HANDLE_VALUE && handle_ != nullptr; }
+    HANDLE Get() const { return handle_; }
+
+  private:
+    HANDLE handle_; // C-ABI handle
+};
+
+// The outcome of one Authenticode verification: the raw WinVerifyTrust status (kInstallerTrustOk, 0,
+// means the signature is valid and chains to a trusted root) and, when it verified, the X.500 subject
+// of the certificate that signed the file.
+struct AuthenticodeResult {
+    long Status = static_cast<long>(0x80004005UL); // E_FAIL until verified
+    std::string SignerSubject;
+};
+
+std::string WideToUtf8ForSubject(const std::wstring& wide) {
+    if (wide.empty()) {
+        return std::string();
+    }
+    const int bytes =
+        WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
+    if (bytes <= 0) {
+        return std::string();
+    }
+    std::string out(static_cast<size_t>(bytes), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()), &out[0], bytes, nullptr, nullptr);
+    return out;
+}
+
+// The subject of the signing certificate of a file WinVerifyTrust has just verified. `stateData` is
+// WINTRUST_DATA::hWVTStateData, still open. Empty when the provider data holds no signer certificate.
+std::string SignerSubjectFromVerifiedState(HANDLE stateData) {
+    if (stateData == nullptr) {
+        return std::string();
+    }
+    CRYPT_PROVIDER_DATA* const provider = WTHelperProvDataFromStateData(stateData);
+    if (provider == nullptr) {
+        return std::string();
+    }
+    CRYPT_PROVIDER_SGNR* const signer = WTHelperGetProvSignerFromChain(provider, 0, FALSE, 0);
+    if (signer == nullptr) {
+        return std::string();
+    }
+    const CRYPT_PROVIDER_CERT* const signerCert = WTHelperGetProvCertFromChain(signer, 0);
+    if (signerCert == nullptr || signerCert->pCert == nullptr || signerCert->pCert->pCertInfo == nullptr) {
+        return std::string();
+    }
+    CERT_NAME_BLOB* const subject = &signerCert->pCert->pCertInfo->Subject;
+    const DWORD chars = CertNameToStrW(X509_ASN_ENCODING, subject, CERT_X500_NAME_STR, nullptr, 0);
+    if (chars <= 1) {
+        return std::string();
+    }
+    std::wstring wide(static_cast<size_t>(chars), L'\0');
+    const DWORD written = CertNameToStrW(X509_ASN_ENCODING, subject, CERT_X500_NAME_STR, &wide[0], chars);
+    if (written <= 1) {
+        return std::string();
+    }
+    wide.resize(static_cast<size_t>(written) - 1); // drop the terminating NUL the count includes
+    return WideToUtf8ForSubject(wide);
+}
+
+// Verify a file's Authenticode signature chain with no UI. `file` may be an open handle to the same
+// path, so the bytes verified are the bytes of that handle; pass INVALID_HANDLE_VALUE to verify by
+// path alone. With `checkRevocation` the chain (root excluded) is looked up in the issuers' revocation
+// lists, which may need the network; without it only cached data is used.
+AuthenticodeResult VerifyAuthenticode(const std::wstring& widePath, HANDLE file, bool checkRevocation) {
+    AuthenticodeResult out;
     WINTRUST_FILE_INFO fileInfo = {};
     fileInfo.cbStruct = sizeof(fileInfo);
     fileInfo.pcwszFilePath = widePath.c_str();
+    fileInfo.hFile = (file == INVALID_HANDLE_VALUE) ? nullptr : file;
 
     WINTRUST_DATA trustData = {};
     trustData.cbStruct = sizeof(trustData);
     trustData.dwUIChoice = WTD_UI_NONE;
-    trustData.fdwRevocationChecks = WTD_REVOKE_NONE;
+    trustData.fdwRevocationChecks = checkRevocation ? WTD_REVOKE_WHOLECHAIN : WTD_REVOKE_NONE;
     trustData.dwUnionChoice = WTD_CHOICE_FILE;
     trustData.pFile = &fileInfo;
     trustData.dwStateAction = WTD_STATEACTION_VERIFY;
-    trustData.dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL;
+    trustData.dwProvFlags = checkRevocation ? WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT : WTD_CACHE_ONLY_URL_RETRIEVAL;
 
     GUID policy = WINTRUST_ACTION_GENERIC_VERIFY_V2;
     const LONG status = WinVerifyTrust(nullptr, &policy, &trustData);
+    out.Status = static_cast<long>(status);
+    if (out.Status == smatchet::app_update::kInstallerTrustOk) {
+        out.SignerSubject = SignerSubjectFromVerifiedState(trustData.hWVTStateData);
+    }
     trustData.dwStateAction = WTD_STATEACTION_CLOSE;
     WinVerifyTrust(nullptr, &policy, &trustData);
-    return static_cast<long>(status);
+    return out;
+}
+
+// The downloaded installer's verification: with the revocation lookup, and without it when that
+// lookup could not be done (a proxy that blocks the revocation servers). A certificate reported
+// revoked is a normal failing status and is never retried.
+AuthenticodeResult VerifyDownloadedInstaller(const std::wstring& widePath, HANDLE file) {
+    const AuthenticodeResult withRevocation = VerifyAuthenticode(widePath, file, /*checkRevocation=*/true);
+    if (!smatchet::app_update::IsInstallerRevocationUnreachable(withRevocation.Status)) {
+        return withRevocation;
+    }
+    LOG_WARN("VerifyDownloadedInstaller: the revocation servers could not be reached (status=0x%08lx); verifying "
+             "the signature without that lookup.",
+             static_cast<unsigned long>(withRevocation.Status));
+    return VerifyAuthenticode(widePath, file, /*checkRevocation=*/false);
+}
+
+// The signer of the application that is running this update: what the installer's signer is compared
+// with. `outSigned` is false for a build that carries no valid signature (a developer build).
+std::string RunningAppSignerSubject(bool& outSigned) {
+    outSigned = false;
+    std::wstring exePath(32768, L'\0');
+    const DWORD length = GetModuleFileNameW(nullptr, &exePath[0], static_cast<DWORD>(exePath.size()));
+    if (length == 0 || length >= exePath.size()) {
+        return std::string();
+    }
+    exePath.resize(length);
+    const AuthenticodeResult self = VerifyAuthenticode(exePath, INVALID_HANDLE_VALUE, /*checkRevocation=*/false);
+    if (self.Status != smatchet::app_update::kInstallerTrustOk || self.SignerSubject.empty()) {
+        return std::string();
+    }
+    outSigned = true;
+    return self.SignerSubject;
+}
+
+// Downloads the installer to `localPath`. Stops at the size cap, on cancel, and when the download ends
+// anywhere but GitHub's release hosts. On failure the partial file is removed and the reason returned.
+VoidResult DownloadInstallerFile(const std::string& downloadUrl, const std::wstring& localPath,
+                                 const std::string& appVersion, const std::shared_ptr<std::atomic<bool>>& cancelFlag) {
+    ghc::filesystem::ofstream ofs(ghc::filesystem::path(localPath), std::ios::binary | std::ios::trunc);
+    if (!ofs.is_open()) {
+        return VoidResult::Err("Failed to create installer download file: " +
+                               ghc::filesystem::path(localPath).u8string());
+    }
+    if (cancelFlag && cancelFlag->load(std::memory_order_acquire)) {
+        ofs.close();
+        DeleteFileW(localPath.c_str());
+        return VoidResult::Err("Download cancelled.");
+    }
+    cpr::Header headers{{"Accept", "application/octet-stream"}, {"User-Agent", "SmatchetUpdater/" + appVersion}};
+    // Follow GitHub's redirect to its file host; nothing here carries credentials to forward.
+    cpr::Redirect redirect(true, false);
+    bool cancelled = false;
+    bool tooLarge = false;
+    std::size_t received = 0;
+    cpr::WriteCallback writeCb{[&](const std::string& data, intptr_t) -> bool {
+        if (cancelFlag && cancelFlag->load(std::memory_order_acquire)) {
+            cancelled = true;
+            return false;
+        }
+        if (data.size() > smatchet::app_update::kMaxInstallerBytes - received) {
+            tooLarge = true;
+            return false;
+        }
+        received += data.size();
+        ofs.write(data.data(), static_cast<std::streamsize>(data.size()));
+        return ofs.good();
+    }};
+    cpr::Response resp =
+        cpr::Get(cpr::Url{downloadUrl}, headers, redirect, writeCb, cpr::ConnectTimeout{5000}, cpr::Timeout{120000});
+    ofs.close();
+    std::string failure;
+    if (cancelled) {
+        failure = "Download cancelled.";
+    } else if (tooLarge) {
+        failure = "Update was not applied: the installer is larger than the updater accepts.";
+    } else if (resp.error.code != cpr::ErrorCode::OK || resp.status_code < 200 || resp.status_code >= 300) {
+        failure = "Failed to download installer.";
+        if (!resp.error.message.empty()) {
+            failure += " " + resp.error.message;
+        } else if (resp.status_code > 0) {
+            failure += " HTTP " + std::to_string(resp.status_code);
+        }
+    } else if (!smatchet::app_update::IsTrustedInstallerFinalUrl(resp.url.str())) {
+        LOG_ERROR("DownloadInstallerFile: the download was redirected outside GitHub's release hosts.");
+        failure = "Update was not applied: the download was redirected to a host that is not GitHub's.";
+    }
+    if (!failure.empty()) {
+        DeleteFileW(localPath.c_str());
+        return VoidResult::Err(failure);
+    }
+    return VoidOk();
+}
+
+// Verifies the downloaded installer and starts it. The file is held open, shared for reading only,
+// from before the verification until after the launch, so the bytes that were verified are the bytes
+// that run: nothing can rewrite or replace the file in between. A file that fails is removed.
+VoidResult VerifyAndLaunchInstaller(const std::wstring& localPath, const std::string& filenameForLog) {
+    std::string refusal;
+    bool launched = false;
+    {
+        const ScopedFileHandle held(CreateFileW(localPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+        if (!held.Valid()) {
+            refusal = "Update was not applied: the downloaded installer could not be opened for verification.";
+        } else {
+            // GitHub HTTPS authenticates the transport, not the file: a replaced release asset would
+            // otherwise run with the user's rights. The signature must chain to a trusted root, must
+            // not be revoked, and must be the publisher's (the signer of this running application).
+            // The env override (release-pipeline validation with self-signed certificates) forgives
+            // everything except a signature that does not match the file's bytes.
+            const AuthenticodeResult verified = VerifyDownloadedInstaller(localPath, held.Get());
+            const bool allowUnsignedOverride = IsUpdateUnsignedOverrideSet();
+            if (smatchet::app_update::ShouldLaunchDownloadedInstaller(verified.Status, allowUnsignedOverride,
+                                                                      refusal)) {
+                bool runningSigned = false;
+                const std::string runningSubject = RunningAppSignerSubject(runningSigned);
+                std::string publisherError;
+                const bool publisherOk = smatchet::app_update::InstallerPublisherAccepted(
+                    verified.SignerSubject, runningSigned, runningSubject, publisherError);
+                if (!publisherOk && !allowUnsignedOverride) {
+                    refusal = publisherError;
+                } else if (verified.Status != smatchet::app_update::kInstallerTrustOk || !publisherOk) {
+                    LOG_WARN("VerifyAndLaunchInstaller: SMATCHET_UPDATE_ALLOW_UNSIGNED override active — launching "
+                             "an installer that failed verification (status=0x%08lx publisherOk=%d).",
+                             static_cast<unsigned long>(verified.Status), publisherOk ? 1 : 0);
+                }
+            }
+            if (refusal.empty()) {
+                const HINSTANCE openResult =
+                    ShellExecuteW(nullptr, L"open", localPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                launched = reinterpret_cast<intptr_t>(openResult) > 32;
+            } else {
+                LOG_ERROR("VerifyAndLaunchInstaller: refusing installer status=0x%08lx asset=%s",
+                          static_cast<unsigned long>(verified.Status), TruncateForLog(filenameForLog, 200).c_str());
+            }
+        }
+    } // the handle is released here, after the launch (or before the failed file is removed)
+    if (!refusal.empty()) {
+        DeleteFileW(localPath.c_str());
+        return VoidResult::Err(refusal);
+    }
+    if (!launched) {
+        return VoidResult::Err("Failed to launch downloaded installer.");
+    }
+    return VoidOk();
 }
 
 bool IsUpdateUnsignedOverrideSet() {
@@ -306,7 +534,7 @@ AttachmentAppUpdateService::ResolveLocalAttachment(const std::string& url, const
     }
     // Checked before the cache too, so a saved copy is only ever served for the tracker now configured.
     const std::string jiraDomain = NormalizeDomain(cfg.Domain);
-    if (!IsAllowedJiraAttachmentHost(ExtractHostFromUrl(url), jiraDomain)) {
+    if (!IsAllowedJiraAttachmentHost(ExtractHostFromUrl(url), jiraDomain, cfg.TrackerType)) {
         return LocalResult::Err("Attachment host is not allowlisted.");
     }
     smatchet::attachments::AttachmentRequest request;
@@ -539,7 +767,7 @@ AppUpdateInfo AttachmentAppUpdateService::CheckForAppUpdate(bool includePrerelea
     CappedBodyAccumulator body(kMaxUpdateCheckBytes);
     cpr::WriteCallback writeCb{[&body](const std::string& data, intptr_t) { return body.Append(data); }};
 
-    cpr::Response response = cpr::Get(cpr::Url{url}, headers, cpr::Redirect{true, true}, writeCb,
+    cpr::Response response = cpr::Get(cpr::Url{url}, headers, cpr::Redirect{true, false}, writeCb,
                                       cpr::ConnectTimeout{5000}, cpr::Timeout{15000});
     if (body.Exceeded()) {
         out.Error = "Update check failed: GitHub response exceeds the maximum allowed size.";
@@ -599,8 +827,15 @@ AppUpdateInfo AttachmentAppUpdateService::CheckForAppUpdate(bool includePrerelea
                 }
                 const std::string assetName = asset.value("name", std::string());
                 if (assetName.find("-windows-setup.exe") != std::string::npos) {
+                    const std::string assetUrl = asset.value("browser_download_url", std::string());
+                    // Only a release file of this repository on github.com is offered as an update.
+                    if (!smatchet::app_update::IsTrustedInstallerDownloadUrl(assetUrl, repo)) {
+                        LOG_WARN("CheckForAppUpdate: ignoring an installer asset whose address is outside the "
+                                 "release repository.");
+                        continue;
+                    }
                     out.InstallerAsset.Name = assetName;
-                    out.InstallerAsset.DownloadUrl = asset.value("browser_download_url", std::string());
+                    out.InstallerAsset.DownloadUrl = assetUrl;
                     break;
                 }
             }
@@ -628,6 +863,15 @@ VoidResult AttachmentAppUpdateService::DownloadAndLaunchInstallerUpdate(
     if (downloadUrl.empty()) {
         return VoidResult::Err("Missing installer download URL.");
     }
+    // The address comes from the release listing, a remote response: only a release asset of the
+    // configured repository on github.com is fetched.
+    const TrackerConfig cfg = ConfigManager::Load();
+    const std::string repo = cfg.UpdateGithubRepo.empty() ? GetGitHubReleaseRepo() : cfg.UpdateGithubRepo;
+    if (!smatchet::app_update::IsTrustedInstallerDownloadUrl(downloadUrl, repo)) {
+        LOG_ERROR("DownloadAndLaunchInstallerUpdate: refusing a download address outside the release repository.");
+        return VoidResult::Err("Update was not applied: the download address is not a release file of " + repo +
+                               " on github.com.");
+    }
 #if defined(_WIN32)
     // Wide API throughout: the temporary folder holds the user name, and the ANSI call replaces every letter the
     // system code page lacks with '?', a path that cannot be created.
@@ -643,70 +887,19 @@ VoidResult AttachmentAppUpdateService::DownloadAndLaunchInstallerUpdate(
     // setup.exe" cannot escape %TEMP% and be ShellExecute-launched from an arbitrary location.
     const std::string filename = smatchet::app_update::SanitizeInstallerFilename(rawFilename);
     const std::wstring localPath = std::wstring(tempPathBuf, tempPathLen) + smatchet::fileio::Utf8ToWide(filename);
-    ghc::filesystem::ofstream ofs(ghc::filesystem::path(localPath), std::ios::binary | std::ios::trunc);
-    if (!ofs.is_open()) {
-        return VoidResult::Err("Failed to create installer download file: " +
-                               ghc::filesystem::path(localPath).u8string());
-    }
 
-    cpr::Header headers{{"Accept", "application/octet-stream"}, {"User-Agent", "SmatchetUpdater/" + GetAppVersion()}};
-    cpr::Redirect redirect(true, true);
-    bool cancelled = false;
-    cpr::WriteCallback writeCb{[&](const std::string& data, intptr_t) -> bool {
-        if (cancelFlag && cancelFlag->load(std::memory_order_acquire)) {
-            cancelled = true;
-            return false;
-        }
-        ofs.write(data.data(), static_cast<std::streamsize>(data.size()));
-        return ofs.good();
-    }};
-    cpr::Response resp =
-        cpr::Get(cpr::Url{downloadUrl}, headers, redirect, writeCb, cpr::ConnectTimeout{5000}, cpr::Timeout{120000});
-    ofs.close();
-    if (cancelled) {
-        DeleteFileW(localPath.c_str());
-        return VoidResult::Err("Download cancelled.");
+    const VoidResult downloaded = DownloadInstallerFile(downloadUrl, localPath, GetAppVersion(), cancelFlag);
+    if (!downloaded.has_value()) {
+        return downloaded;
     }
-    if (resp.error.code != cpr::ErrorCode::OK || resp.status_code < 200 || resp.status_code >= 300) {
-        DeleteFileW(localPath.c_str());
-        std::string msg = "Failed to download installer.";
-        if (!resp.error.message.empty()) {
-            msg += " " + resp.error.message;
-        } else if (resp.status_code > 0) {
-            msg += " HTTP " + std::to_string(resp.status_code);
-        }
-        return VoidResult::Err(msg);
+    const VoidResult launched = VerifyAndLaunchInstaller(localPath, filename);
+    if (!launched.has_value()) {
+        return launched;
     }
-
-    // GitHub HTTPS authenticates the transport, not the artifact: a compromised release asset (or
-    // tampered bytes anywhere upstream) would otherwise run with full user rights. Fail closed on
-    // any Authenticode outcome other than a signature chaining to a trusted root; the env override
-    // (release-pipeline validation with self-signed certs) forgives everything except a bad digest.
-    const long trustStatus = VerifyInstallerAuthenticodeStatus(localPath);
-    const bool allowUnsignedOverride = IsUpdateUnsignedOverrideSet();
-    std::string trustError;
-    if (!smatchet::app_update::ShouldLaunchDownloadedInstaller(trustStatus, allowUnsignedOverride, trustError)) {
-        DeleteFileW(localPath.c_str());
-        LOG_ERROR("DownloadAndLaunchInstallerUpdate: refusing unverified installer status=0x%08lx asset=%s",
-                  static_cast<unsigned long>(trustStatus), TruncateForLog(filename, 200).c_str());
-        return VoidResult::Err(trustError);
-    }
-    if (trustStatus != smatchet::app_update::kInstallerTrustOk) {
-        LOG_WARN("DownloadAndLaunchInstallerUpdate: SMATCHET_UPDATE_ALLOW_UNSIGNED override active — launching "
-                 "installer that failed Authenticode verification (status=0x%08lx).",
-                 static_cast<unsigned long>(trustStatus));
-    }
-
-    const HINSTANCE openResult = ShellExecuteW(nullptr, L"open", localPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-    if (reinterpret_cast<intptr_t>(openResult) <= 32) {
-        return VoidResult::Err("Failed to launch downloaded installer.");
-    }
-
     deps_.RequestAppQuit();
     return VoidOk();
 #else
     (void)assetName;
-    (void)downloadUrl;
     (void)cancelFlag;
     return VoidResult::Err("Installer updates are currently supported only on Windows.");
 #endif

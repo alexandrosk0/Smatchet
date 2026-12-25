@@ -42,8 +42,6 @@
 #include <string>
 #include <vector>
 
-extern UiDrawSession g_ui;
-
 namespace {
 
 using prefs_test::OpenPreferences;

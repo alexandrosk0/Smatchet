@@ -80,13 +80,13 @@ class AppStagingTicketBackend final : public smatchet::staging::IStagingTicketBa
         return impl_.attachmentStaging_ && impl_.attachmentStaging_->Resolve(stagedId, outAbsPath, outSizeBytes);
     }
     void RemoveIfUnreferenced(const std::string& stagedId) override {
-        std::set<std::string> named;
-        if (!impl_.attachmentStaging_ || !impl_.CollectStagedReferences(named)) {
-            return; // the queues could not be read: the sweep removes it once nothing names it
+        if (!impl_.attachmentStaging_) {
+            return;
         }
-        if (named.count(stagedId) == 0) {
-            impl_.attachmentStaging_->Remove(stagedId);
-        }
+        // When the queues cannot be read the sweep removes it, once nothing names it.
+        impl_.stagedLeases_.DeleteUnused(
+            {stagedId}, [this](std::set<std::string>& named) { return impl_.CollectStagedReferences(named); },
+            [this](const std::string& id) { impl_.attachmentStaging_->Remove(id); });
     }
     smatchet::ClipboardReadResult ReadClipboard(const smatchet::ClipboardReadLimits& limits) override {
         std::shared_ptr<smatchet::IClipboardAttachmentSource> source;

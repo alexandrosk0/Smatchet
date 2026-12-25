@@ -23,9 +23,11 @@
 // (declared after it, destroyed after it).
 
 #include <atomic>
+#include <cstddef>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "AttachmentDiskCache.h"   // attachment disk cache (Pillar 6)
@@ -175,7 +177,145 @@ inline std::string DescribeInstallerTrustStatus(long status) {
     if (status == kInstallerTrustSecurityPolicy) {
         return std::string("signature verification was blocked by local security policy");
     }
+    if (status == static_cast<long>(0x800B010CUL)) { // CERT_E_REVOKED (kInstallerTrustRevoked)
+        return std::string("the installer's signing certificate has been revoked by its issuer");
+    }
     return std::string("signature verification failed (status ") + std::to_string(status) + ")";
+}
+
+// Revocation. The installer's chain is checked against the publisher's revocation lists, so a signing
+// certificate that was stolen and then revoked no longer passes. A machine that cannot reach the
+// revocation servers (a proxy that blocks them, common inside an organisation) gets a soft answer:
+// the chain is verified again without the lookup, and that result decides. A certificate that IS
+// reported revoked never passes.
+const long kInstallerTrustRevoked = static_cast<long>(0x800B010CUL);           // CERT_E_REVOKED
+const long kInstallerTrustRevocationFailure = static_cast<long>(0x800B010EUL); // CERT_E_REVOCATION_FAILURE
+const long kInstallerTrustRevocationOffline = static_cast<long>(0x80092013UL); // CRYPT_E_REVOCATION_OFFLINE
+const long kInstallerTrustNoRevocationCheck = static_cast<long>(0x80092012UL); // CRYPT_E_NO_REVOCATION_CHECK
+
+/// True when the status says the revocation lookup itself could not be done (not that it said "revoked").
+inline bool IsInstallerRevocationUnreachable(long statusWithRevocation) {
+    return statusWithRevocation == kInstallerTrustRevocationFailure ||
+           statusWithRevocation == kInstallerTrustRevocationOffline ||
+           statusWithRevocation == kInstallerTrustNoRevocationCheck;
+}
+
+// Publisher pin. "Signed by someone Windows trusts" is not "signed by Smatchet's publisher": any
+// code-signing certificate from any authority passes the chain check. The installer must also carry
+// the same signer subject as the application that is running the update. A build that is not itself
+// signed (a developer build) has nothing to compare against and falls back to the chain check alone.
+// On refusal, outError carries the user-facing reason.
+inline bool InstallerPublisherAccepted(const std::string& installerSignerSubject, bool runningAppSigned,
+                                       const std::string& runningAppSignerSubject, std::string& outError) {
+    outError.clear();
+    if (!runningAppSigned) {
+        return true;
+    }
+    if (!installerSignerSubject.empty() && installerSignerSubject == runningAppSignerSubject) {
+        return true;
+    }
+    outError = "Update was not applied: the installer is not signed by the publisher of this application. "
+               "The downloaded installer was discarded. Download the update from the project's releases page "
+               "and check its signature before running it.";
+    return false;
+}
+
+// Where the installer may come from. The release listing is a remote response: the download address
+// in it is checked before anything is fetched, and the address the download ended at (after
+// redirects) is checked before the file is looked at.
+
+/// Largest installer the updater will download; the transfer is cut off beyond it.
+const std::size_t kMaxInstallerBytes = 512u * 1024u * 1024u;
+
+/// Splits a strict `https://host/path` URL into its lower-cased host and its path. False for any
+/// other scheme, user info (`user@`), an explicit port, an empty or malformed host, a backslash, or
+/// a space or control byte anywhere.
+inline bool SplitStrictHttpsUrl(const std::string& url, std::string& outHost, std::string& outPath) {
+    outHost.clear();
+    outPath.clear();
+    static const char kScheme[] = "https://";
+    const std::size_t schemeLen = sizeof(kScheme) - 1;
+    if (url.size() <= schemeLen || url.compare(0, schemeLen, kScheme) != 0) {
+        return false;
+    }
+    for (const char ch : url) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        if (c <= 0x20u || c == 0x7Fu || ch == '\\') {
+            return false;
+        }
+    }
+    const std::size_t hostEnd = url.find_first_of("/?#", schemeLen);
+    std::string host = url.substr(schemeLen, hostEnd == std::string::npos ? std::string::npos : hostEnd - schemeLen);
+    if (host.empty() || host.front() == '.' || host.back() == '.' || host.front() == '-') {
+        return false;
+    }
+    for (char& ch : host) {
+        if (ch >= 'A' && ch <= 'Z') {
+            ch = static_cast<char>(ch - 'A' + 'a');
+        }
+        const bool ok = (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '.' || ch == '-';
+        if (!ok) { // also refuses '@' (user info) and ':' (a port)
+            return false;
+        }
+    }
+    outHost = std::move(host);
+    if (hostEnd != std::string::npos && url[hostEnd] == '/') {
+        const std::size_t pathEnd = url.find_first_of("?#", hostEnd);
+        outPath = url.substr(hostEnd, pathEnd == std::string::npos ? std::string::npos : pathEnd - hostEnd);
+    }
+    return true;
+}
+
+/// True for the address of a release asset of `ownerRepo` ("owner/name") on github.com:
+/// `https://github.com/<owner>/<name>/releases/download/<tag>/<file>`. Owner and name compare without
+/// regard to ASCII case, as GitHub does. A path with a `.` or `..` segment, or an encoded dot, slash
+/// or backslash, is refused: it could resolve to another repository's asset.
+inline bool IsTrustedInstallerDownloadUrl(const std::string& url, const std::string& ownerRepo) {
+    std::string host;
+    std::string path;
+    if (!SplitStrictHttpsUrl(url, host, path) || host != "github.com") {
+        return false;
+    }
+    const auto lower = [](std::string s) {
+        for (char& ch : s) {
+            if (ch >= 'A' && ch <= 'Z') {
+                ch = static_cast<char>(ch - 'A' + 'a');
+            }
+        }
+        return s;
+    };
+    const std::size_t slash = ownerRepo.find('/');
+    if (slash == std::string::npos || slash == 0 || slash + 1 >= ownerRepo.size() ||
+        ownerRepo.find('/', slash + 1) != std::string::npos) {
+        return false;
+    }
+    const std::string lowerPath = lower(path);
+    const std::string prefix = "/" + lower(ownerRepo) + "/releases/download/";
+    if (lowerPath.compare(0, prefix.size(), prefix) != 0) {
+        return false;
+    }
+    if (lowerPath.find("/./") != std::string::npos || lowerPath.find("/../") != std::string::npos ||
+        lowerPath.find("//") != std::string::npos || lowerPath.find("%2e") != std::string::npos ||
+        lowerPath.find("%2f") != std::string::npos || lowerPath.find("%5c") != std::string::npos) {
+        return false;
+    }
+    // "<tag>/<file>": exactly two non-empty segments after the prefix.
+    const std::string rest = lowerPath.substr(prefix.size());
+    const std::size_t sep = rest.find('/');
+    return sep != std::string::npos && sep != 0 && sep + 1 < rest.size() &&
+           rest.find('/', sep + 1) == std::string::npos && rest.substr(0, sep) != ".." && rest.substr(sep + 1) != "..";
+}
+
+/// True when a download that started at a trusted address also ended at one: github.com itself or
+/// the hosts GitHub serves release files from.
+inline bool IsTrustedInstallerFinalUrl(const std::string& finalUrl) {
+    std::string host;
+    std::string path;
+    if (!SplitStrictHttpsUrl(finalUrl, host, path)) {
+        return false;
+    }
+    return host == "github.com" || host == "objects.githubusercontent.com" ||
+           host == "release-assets.githubusercontent.com";
 }
 
 // Decide whether the downloaded installer may be launched given its Authenticode verification
