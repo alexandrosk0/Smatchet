@@ -80,6 +80,7 @@ static bool g_MainWindowShownAfterFirstFrame = false;
 #include "AppController.h"
 #include <nlohmann/json.hpp> // fan-in Phase 2: AppController.h closed the transitive json door (json_fwd); this TU uses nlohmann::json directly.
 #include "CliCommandRunner.h"
+#include "FrameLoopException.h"
 #include "StandaloneAppBootstrap.h"
 #include "StandaloneBoot_detail.h"
 #include "StandaloneTouchBridge.h"
@@ -1149,16 +1150,9 @@ static int RunFrameLoop(MainBootState& boot) {
 
         mainWindowOwner.reset();
         smatchet::standalone::ShutdownApplication(bootCtx);
-    } catch (const std::exception& ex) {
-        smatchet::diagnostics::CrashSinkRecordFatalException(ex.what());
-        ::fprintf(stderr, "Exception caught in entry point: %s\n", ex.what()); // CLI stdout — for a terminal start
-        smatchet::standalone::ShutdownApplication(bootCtx);
-        exitCode = 1;
-    } catch (...) { // catch-all-ok: top-level entry-point reporter — recorded below
-        smatchet::diagnostics::CrashSinkRecordFatalException("unknown exception type");
-        ::fprintf(stderr, "Unknown exception caught in entry point.\n"); // CLI stdout — for a terminal start
-        smatchet::standalone::ShutdownApplication(bootCtx);
-        exitCode = 1;
+    } catch (...) { // catch-all-ok: the helper records it and names the exit code
+        exitCode = smatchet::standalone::EndAfterFrameLoopException(
+            [&bootCtx] { smatchet::standalone::ShutdownApplication(bootCtx); });
     }
 
     // 5. Cleanup

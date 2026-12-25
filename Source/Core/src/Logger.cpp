@@ -3,6 +3,7 @@
 #include "TunableLimits.h"
 #include "Privacy/TextRedaction.h"
 #include "StringUtil.h"
+#include "WorkerStopFlag.h"
 
 #include <algorithm>
 #include <cctype>
@@ -274,12 +275,7 @@ void Logger::StopFileSinkWorkerLocked() {
         m_fileSinkQueue.clear();
         return;
     }
-    {
-        // Under the mutex the worker waits with: set outside it, the flag and the notify can both fall between
-        // the worker's predicate check and its wait, and the worker then sleeps through the join below (#3154).
-        std::lock_guard<std::mutex> sinkLock(m_fileSinkMutex);
-        m_fileSinkShutdown.store(true, std::memory_order_release);
-    }
+    smatchet::SetWorkerStopFlag(m_fileSinkMutex, m_fileSinkShutdown);
     m_fileSinkCv.notify_all();
     m_fileSinkAckCv.notify_all();
     m_fileSinkThread.join();
