@@ -248,6 +248,38 @@ std::string BulkSummaryText(const BulkSummary& s) {
     return out;
 }
 
+std::string BulkAffectedText(const BulkFieldEditJob& job, std::size_t maxKeys) {
+    std::string out;
+    const auto appendLine = [&](BulkRowState state, const char* label) {
+        std::string keys;
+        std::size_t count = 0;
+        for (const BulkRow& row : job.Rows) {
+            if (row.State != state) {
+                continue;
+            }
+            if (count < maxKeys) {
+                keys += (keys.empty() ? " " : ", ") + row.IssueId;
+            }
+            ++count;
+        }
+        if (count == 0) {
+            return;
+        }
+        if (count > maxKeys) {
+            keys += " ";
+            keys += SmatchetLocalization::Format("grid.bulk.skip_more", "+ %d more", static_cast<int>(count - maxKeys));
+        }
+        if (!out.empty()) {
+            out += "\n";
+        }
+        out += label + keys;
+    };
+    appendLine(BulkRowState::Saved, SmatchetLocalization::T("grid.bulk.toast_saved", "Saved:"));
+    appendLine(BulkRowState::Queued, SmatchetLocalization::T("grid.bulk.toast_queued", "Queued:"));
+    appendLine(BulkRowState::Failed, SmatchetLocalization::T("grid.bulk.toast_failed", "Failed:"));
+    return out;
+}
+
 std::string BulkSkippedText(const BulkFieldEditJob& job, std::size_t maxLines) {
     std::string out;
     std::size_t skipped = 0;

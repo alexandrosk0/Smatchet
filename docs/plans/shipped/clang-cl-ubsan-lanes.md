@@ -1,8 +1,9 @@
 # Plan — UBSan + instrumented rig on the Windows clang-cl sanitizer lanes
+<!-- plan-date: 2026-11-09 -->
 
 > **Slug**: `clang-cl-ubsan-lanes` (matches this file's basename without `.md`).
 >
-> **Status**: `active`
+> **Status**: `shipped`
 
 ## Context
 
@@ -63,7 +64,7 @@ None.
 
 ## Out of scope (flagged, not designed)
 
-- `ctest --no-tests=error` across every other workflow (backlog item (d)) beyond the job touched here.
+- `ctest --no-tests=error` across every other workflow (backlog item (d)) beyond the job touched here. Done 2026-12-22, held by `tests/bats/workflow_test_commands.bats`.
 
 ## Implementation log
 
@@ -83,3 +84,5 @@ None.
 - CI on the runner's LLVM 20.1.8: this PR. **It never ran** — the lane's Core-delta gate skipped "Sanitizer (UBSan via Clang)" on #2400 (no `Source/Core` C++ in the diff). Its first real run, on later PRs, crashed in `LaunchIntoSlot`'s catch block (`AsyncLoadGatePure.h:86`): clang-cl 19/20 miscompile the ASan frame around a catch funclet. The lane now installs a pinned LLVM 22.1.6 (`.github/actions/setup-pinned-llvm`), and `cmake/Sanitizers.cmake` refuses clang-cl < 22 under asan.
 
 ## Archive (post-ship — DO IN THIS PR, never a follow-up)
+
+- Archived 2026-12-22 with the last backlog items: (c) the wording in `BUILD.md` and `docs/guides/testing-surface.md`, (d) `--no-tests=error` on every workflow `ctest` call. The lane has run the instrumented rig on the pinned LLVM 22.1.6 since #2415.

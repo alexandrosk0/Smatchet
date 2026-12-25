@@ -178,12 +178,13 @@ struct BulkEditPopupRequest {
     // Draw-time state, rebuilt when the popup opens.
     smatchet::grid::bulk::BulkFieldEditJob Preview; ///< rows with before-values and pre-flight skips; no values yet
     smatchet::grid::bulk::BulkMode Mode = smatchet::grid::bulk::BulkMode::Replace;
-    std::vector<std::string> Picked;           ///< multi-value fields: the ticked option ids
-    std::vector<std::string> PendingValues;    ///< the values waiting for the confirm step
-    bool Clear = false;                        ///< the pending apply clears the field
-    std::string FreeText;                      ///< date / text / number / duration fields: the typed value ("" clears)
-    smatchet::ui::DialogScopeState Scope;      ///< the picker dialog's keyboard state (Esc cancels, the caret returns)
-    std::vector<std::string> LabelSuggestions; ///< labels fields: every label seen in the pane's tickets
+    std::vector<std::string> Picked;        ///< multi-value fields: the ticked option ids
+    std::vector<std::string> PendingValues; ///< the values waiting for the confirm step
+    bool Clear = false;                     ///< the pending apply clears the field
+    std::string FreeText;                   ///< date / text / number / duration fields: the typed value ("" clears)
+    smatchet::ui::DialogScopeState Scope;   ///< the picker dialog's keyboard state (Esc cancels, the caret returns)
+    smatchet::ui::DialogScopeState ConfirmScope; ///< the confirm step's, a dialog of its own
+    std::vector<std::string> LabelSuggestions;   ///< labels fields: every label seen in the pane's tickets
     /// The status field only: one transitions query per row the job will touch, taken when the popup opens (project,
     /// issue type and current status of the row), so the picker offers the moves every one of them allows.
     std::vector<TransitionsQuery> StatusQueries;

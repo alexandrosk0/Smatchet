@@ -50,6 +50,12 @@ int FirstOfMonthWeekday0Sun(int year, int month);
  */
 ParsedJiraDateTime TodayUtcParsed(bool includeTime);
 
+/**
+ * What an empty picker opens on. A date-only field gets today on the user's own calendar: near midnight, far from UTC,
+ * the UTC day is the user's yesterday or tomorrow. A date-time field is edited as UTC, so it gets the UTC time now.
+ */
+ParsedJiraDateTime EmptyPickerSeed(bool isDateOnly);
+
 /** Days since 1970-01-01 of a proleptic Gregorian date (H. Hinnant's days_from_civil); any year, no platform time
  * functions. */
 long long DaysFromCivil(int y, int m, int d);
@@ -123,9 +129,9 @@ bool ParseFriendlyTime(const std::string& s, int& outH, int& outM);
  * Seed the date-picker working state when an edit session starts (lifted byte-identical from
  * TrackerDateTimeFieldEditor.cpp's InitDatePickerWorking — gap map Tier 1 #4). Three modes:
  * parseable `currentValue` → working = parsed (day clamped to the view month); empty →
- * working = today (UTC; wall-time iff `!isDateOnly`); non-empty unparseable → only
- * `forceTextMode` flips true (working / view outputs untouched, matching the widget's
- * raw-ISO fallback branch).
+ * working = today (the user's local day when `isDateOnly`, else UTC with the wall time);
+ * non-empty unparseable → only `forceTextMode` flips true (working / view outputs untouched,
+ * matching the widget's raw-ISO fallback branch).
  */
 void InitDatePickerWorking(const std::string& currentValue, bool isDateOnly, ParsedJiraDateTime& working, int& viewYear,
                            int& viewMonth, bool& forceTextMode);

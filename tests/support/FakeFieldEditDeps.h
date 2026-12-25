@@ -102,6 +102,16 @@ class FakeFieldEditDeps : public IFieldEditDeps {
 
     void RequestDeferredLiveTrackerBackendSuccessNotify() const override { ++DeferredNotifyCalls; }
 
+    bool HasQueuedFieldEdit(const std::string& backendKey, const std::string& issueKey,
+                            const std::string& fieldId) const override {
+        for (const EnqueuedEdit& e : Enqueued) {
+            if (e.BackendKey == backendKey && e.IssueKey == issueKey && e.FieldId == fieldId) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     std::int64_t EnqueueOfflineFieldEdit(const std::string& backendKey, const std::string& issueKey,
                                          const std::string& fieldId, const std::string& fieldsPayloadJson,
                                          const std::string& originalRichValue, const std::string& originalValue,

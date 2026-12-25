@@ -17,7 +17,7 @@ A re-check of every finding in `docs/audits/INPUT_UX_AUDIT.md` against `origin/d
 
 - **#44** (partly done, effort S): Time still three DragInt fields labelled "Time (UTC wall)" (:492-500); swap for HH:MM text box like ##FriendlyTime (:828) in TrackerDateTimeFieldEditor.cpp.
 - **#46** (open, effort M): Filter suggestions by typed text, open with ImGuiWindowFlags_NoFocusOnAppearing, in TicketFieldEditor.cpp (+ TicketFieldEditor_Worklog.cpp caller).
-- **#47** (open, effort S): Seed empty picker from TodayLocalDate (TrackerDateTimeFieldEditor.cpp) and add last-used duration/description chips to worklog dialog (TicketFieldEditor_Worklog.cpp).
+- **#47** (partly done, effort S): an empty date field opens on the local day; still no last-used duration/description chips in the worklog dialog (TicketFieldEditor_Worklog.cpp).
 
 **Issue creation and composing**
 
@@ -34,7 +34,6 @@ A re-check of every finding in `docs/audits/INPUT_UX_AUDIT.md` against `origin/d
 
 **Cross-cutting keyboard and dialogs**
 
-- **#85** (partly done, effort S): Ui/SmatchetBulkFieldEditPopup.cpp:645,665 still raw BeginPopupModal with no Esc handling (the "closed with Esc" comments are wrong, ImGui modals ignore Esc); migrate to BeginDialog/ConfirmFooter. (The QuickBind popup's Esc landed with #77 in #2681.)
 - **#90** (partly done, effort L): Confirms were kept in front of undoable actions (view-delete confirm still says "This cannot be undone", SmatchetViewsDashboardUi.cpp:1082); queued-row discard (SmatchetOfflineQueueUi.cpp:1944, _Actions.cpp:218) and layout reset (SmatchetUI_MainMenu.cpp:509) have no Undo; needs a Sync/ archive-restore entry point.
 - **#91** (partly done, effort M): Per-TU Esc reads remain: TicketFieldEditor.cpp:658 (repeat on), Ui/SmatchetUserInfoUi.cpp:87 (repeat on), SmatchetBugReportUi.cpp:352, SmatchetQuickCreateIssueUi.cpp:313, AnnotateAnalysisUi_Window.cpp:1219, Commands/CommandPaletteUi.cpp:367,510; route through DialogReadKeys or pass repeat=false.
 - **#94** (partly done, effort S): Safe-button wording still varies: "Keep" (SmatchetOfflineQueueUi.cpp:1944, _Actions.cpp:218, SmatchetLeftViewHistoryUi.cpp:242, SmatchetNotificationCenterUi.cpp:74), "Keep my shortcuts" (SmatchetPreferencesUi_Keybindings.cpp:201), "Keep writing" (SmatchetCommentsModalUi.cpp:735); unify to Cancel or "Keep editing".
@@ -51,33 +50,14 @@ A re-check of every finding in `docs/audits/INPUT_UX_AUDIT.md` against `origin/d
 
 **Offline conflict resolver**
 
-- **#112** (open, effort S): Switch ##CRResolved to std::string+CallbackResize or add size warning/seed-fit in Source/Core/src/Ui/SmatchetOfflineQueueUi.cpp.
-- **#113** (open, effort S): Check all 3 markers, add Accept both + tooltip on disabled Save in Source/Core/src/Ui/SmatchetOfflineQueueUi.cpp DrawConflictPaneText.
 - **#114** (open, effort M): Line diff child + Copy to resolved buttons in Source/Core/src/Ui/SmatchetOfflineQueueUi.cpp DrawConflictPaneText.
-
-**Toolbar editor**
-
-- **#122** (partly done, effort S): No undo for Delete (RemoveSelectedButton erases at once); push PushUndoable toast or one-slot stash in TB.
-- **#123** (open, effort S): Hint text/example and per-command arg metadata line under Args; edit TB (+ SmatchetInput hint variant).
-- **#124** (open, effort S): 'Unknown command' line + optional Save warn in DrawEditorCommandPicker (TB).
-- **#126** (open, effort S): Insert at selected_+1, T() the defaults, fill Tooltip from picked command (TB:~796); edit TB.
-
-**Annotate settings and path remaps**
-
-- **#129** (open, effort S): Placeholder legend + example hint under Changelist field (AP), optional token-insert buttons.
-- **#130** (partly done, effort S): Remove (AP:309, erase AP:~320) still immediate, no Undo link/toast; edit AP.
-- **#133** (open, effort S): InputTextWithHint, red on empty/duplicate From, defer persist until From non-empty (AP).
-- **#134** (open, effort S): TextDisabled match-semantics line + sample hint in AP; optional 'N of M hidden'.
-- **#135** (open, effort S): DelayShort tooltip 'clamped 1..500' in AP.
 
 **File drop and drag gestures**
 
-- **#139** (open, effort S): Defer focus request when io.WantTextInput and toast with Open action (PD:PlanDocViewerOpenExternalFiles).
-- **#140** (open, effort S): Always-visible 2-3 px cue while collapsed and append MenuShortcut(view.panel.bottom, Ctrl+J) to tooltip (BP).
-- **#142** (open, effort S): On async load failure of a dropped path, toast + erase from s.droppedFiles (PD, on load-result handler).
+- **#140** (partly done, effort S): the tip names the shortcut now; still no resting 2-3 px cue while a panel is collapsed (`DrawRevealGrip`, SmatchetBottomPanelDrag.cpp). It changes what every collapsed layout looks like, so a person has to approve it and any golden image it touches.
 
 Concrete next action:
 One PR per surface, each with a bucket-E case beside the surface's existing tests. Delete each bullet as its finding lands and move the finding to Done in § 9 of the audit; archive this entry when it is empty.
 
 Status: open
-Last-reviewed: 2026-12-09
+Last-reviewed: 2026-12-22
