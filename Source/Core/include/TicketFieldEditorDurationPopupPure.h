@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <string>
 
 // Pure focus/commit decisions for the duration-suggestions editor (DrawDurationFieldWithSuggestions
 // in TicketFieldEditor.cpp), split out so the popup-close and type-to-edit policies are
@@ -32,9 +33,41 @@ inline bool ShouldPullFocusForTypedChar(bool anyItemActive, bool focusAlreadyPen
     return !anyItemActive && !focusAlreadyPending && hasPrintableQueuedChar;
 }
 
-// Appends the printable chars of a typed-character queue snapshot onto the end of buf as UTF-8.
-// A minimal encoder lives here so the header stays ImGui-free for the desktop test build; it is
-// equivalent to ImTextCharToUtf8 for valid scalar values. Non-printables and codepoints above
+// Encodes a typed character as UTF-8 into enc and returns its byte count; 0 for one that is not text (a control code,
+// or above U+10FFFF). A minimal encoder lives here so the header stays ImGui-free for the desktop test build; it is
+// equivalent to ImTextCharToUtf8 for valid scalar values.
+inline size_t EncodeTypedChar(unsigned int c, char (&enc)[4]) {
+    if (!IsPrintableTypedChar(c) || c > 0x10FFFF) {
+        return 0;
+    }
+    size_t n = 0;
+    if (c < 0x80) {
+        enc[n++] = static_cast<char>(c);
+    } else if (c < 0x800) {
+        enc[n++] = static_cast<char>(0xC0 | (c >> 6));
+        enc[n++] = static_cast<char>(0x80 | (c & 0x3F));
+    } else if (c < 0x10000) {
+        enc[n++] = static_cast<char>(0xE0 | (c >> 12));
+        enc[n++] = static_cast<char>(0x80 | ((c >> 6) & 0x3F));
+        enc[n++] = static_cast<char>(0x80 | (c & 0x3F));
+    } else {
+        enc[n++] = static_cast<char>(0xF0 | (c >> 18));
+        enc[n++] = static_cast<char>(0x80 | ((c >> 12) & 0x3F));
+        enc[n++] = static_cast<char>(0x80 | ((c >> 6) & 0x3F));
+        enc[n++] = static_cast<char>(0x80 | (c & 0x3F));
+    }
+    return n;
+}
+
+// Appends the printable chars of a typed-character queue snapshot onto the end of a std::string field's value.
+inline void AppendTypedChars(const unsigned int* queueChars, int queueCount, std::string& value) {
+    for (int i = 0; queueChars != nullptr && i < queueCount; ++i) {
+        char enc[4];
+        value.append(enc, EncodeTypedChar(queueChars[i], enc));
+    }
+}
+
+// The same onto the end of a fixed buffer. Non-printables and codepoints above
 // U+10FFFF are skipped; encoding stops at the first char that would not fit alongside the
 // terminator, keeping whatever already landed. buf stays NUL-terminated. Returns true if at least
 // one char landed — the caller then marks the buffer manually-edited and arms the caret-to-end
@@ -53,26 +86,10 @@ inline bool SpliceTypedCharsIntoBuf(const unsigned int* queueChars, int queueCou
     }
     bool splicedAny = false;
     for (int i = 0; i < queueCount; ++i) {
-        const unsigned int c = queueChars[i];
-        if (!IsPrintableTypedChar(c) || c > 0x10FFFF) {
-            continue;
-        }
         char enc[4];
-        size_t n = 0;
-        if (c < 0x80) {
-            enc[n++] = static_cast<char>(c);
-        } else if (c < 0x800) {
-            enc[n++] = static_cast<char>(0xC0 | (c >> 6));
-            enc[n++] = static_cast<char>(0x80 | (c & 0x3F));
-        } else if (c < 0x10000) {
-            enc[n++] = static_cast<char>(0xE0 | (c >> 12));
-            enc[n++] = static_cast<char>(0x80 | ((c >> 6) & 0x3F));
-            enc[n++] = static_cast<char>(0x80 | (c & 0x3F));
-        } else {
-            enc[n++] = static_cast<char>(0xF0 | (c >> 18));
-            enc[n++] = static_cast<char>(0x80 | ((c >> 12) & 0x3F));
-            enc[n++] = static_cast<char>(0x80 | ((c >> 6) & 0x3F));
-            enc[n++] = static_cast<char>(0x80 | (c & 0x3F));
+        const size_t n = EncodeTypedChar(queueChars[i], enc);
+        if (n == 0) {
+            continue;
         }
         if (len + n + 1 > bufSize) {
             break; // would not fit with the terminator — keep what already landed

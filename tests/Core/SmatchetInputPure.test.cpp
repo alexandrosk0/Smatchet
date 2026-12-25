@@ -28,6 +28,34 @@ TEST_CASE("GrowStringForEdit sizes the string to the new length and hands back i
     CHECK(s.empty());
 }
 
+TEST_CASE("InsertOverSelection puts text at the caret or over the selection and returns the caret after it") {
+    std::string s = "one three";
+    CHECK(ti::InsertOverSelection(s, 4, 4, "two ") == 8u);
+    CHECK(s == "one two three");
+    CHECK(ti::InsertOverSelection(s, 7, 4, "2") == 5u); // a selection made right to left
+    CHECK(s == "one 2 three");
+    CHECK(ti::InsertOverSelection(s, 0, 0, "") == 0u);
+    CHECK(s == "one 2 three");
+
+    // Offsets outside the text are its end.
+    CHECK(ti::InsertOverSelection(s, -1, -1, "!") == s.size());
+    CHECK(ti::InsertOverSelection(s, 500, 900, "?") == s.size());
+    CHECK(s == "one 2 three!?");
+    CHECK(ti::InsertOverSelection(s, 3, 900, "") == 3u);
+    CHECK(s == "one");
+}
+
+TEST_CASE("InsertOverSelection never splits a UTF-8 character") {
+    std::string s = "a\xC3\xA9"
+                    "b";                                // a, e-acute, b
+    CHECK(ti::InsertOverSelection(s, 2, 2, "x") == 2u); // inside the accented character: before it
+    CHECK(s == "ax\xC3\xA9"
+               "b");
+    CHECK(ti::InsertOverSelection(s, 4, 4, "y") == 5u); // right after it
+    CHECK(s == "ax\xC3\xA9"
+               "yb");
+}
+
 TEST_CASE("TrimEdgeWhitespace strips space, tab, CR and LF from both ends of a string") {
     std::string s = " \t host.example.com\r\n";
     CHECK(ti::TrimEdgeWhitespace(s));

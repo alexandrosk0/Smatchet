@@ -31,6 +31,7 @@
 #include "TicketFieldEditorDurationPopupPure.h"
 #include "Ui/FieldPreviewLinePure.h"
 #include "Ui/SmatchetInlineError.h"
+#include "Ui/SmatchetInput.h"
 #include "Ui/SmatchetRequiredMark.h"
 #include "Ui/SmatchetToast.h"
 #include "Tracker/TrackerFieldValueParseExplain.h"
@@ -554,17 +555,19 @@ bool InlineEditTabPressed(bool editJustStarted) {
 
 // The last save of this cell was rejected: the editor opens on the value the user typed, with the tracker's message
 // under it, so the value is fixed rather than retyped (#31). A typed character that opened the editor (type-to-edit)
-// is the user's newer input and is kept. A rejected value too long for the inline buffer is not seeded cut short
+// is the user's newer input and is kept. A rejected duration too long for its fixed buffer is not seeded cut short
 // (committing it would drop the end of the text, #2600): the editor keeps the live value and still shows the message.
 void SeedFromRejectedValue(const CachedTicket& ticket, const TrackerField& field, SpreadsheetState& state,
-                           bool editJustStarted) {
-    if (!editJustStarted || state.CellRejectedValue == nullptr ||
-        state.EditInitialValue != std::string(state.EditBuffer)) {
+                           bool editJustStarted, bool isDuration) {
+    if (!editJustStarted || state.CellRejectedValue == nullptr || state.EditInitialValue != state.EditText) {
         return;
     }
     const std::string& rejected = *state.CellRejectedValue;
-    if (!TicketFieldEditorCommitPolicyPure::SeedRejectedValueIfFits(rejected.data(), rejected.size(), state.EditBuffer,
-                                                                    sizeof(state.EditBuffer))) {
+    if (!isDuration) {
+        state.EditText = rejected;
+        state.EditRejectedSeed = rejected;
+    } else if (!TicketFieldEditorCommitPolicyPure::SeedRejectedValueIfFits(
+                   rejected.data(), rejected.size(), state.EditBuffer, sizeof(state.EditBuffer))) {
         LOG_DEBUG("Rejected value for field %s (%zu bytes) exceeds the inline editor buffer; keeping the live value",
                   field.Id.c_str(), rejected.size());
     } else {
@@ -596,6 +599,7 @@ struct InlineEditEnd {
     bool ApplyToSelection = false; ///< Ctrl+Enter
     bool JustStarted = false;
     GridEditExit ExitAfter = GridEditExit::None;
+    std::string Text; ///< what the editor holds
 };
 
 // Commits, cancels or ends the edit. Ctrl+Enter writes nothing here: it leaves the value as a bulk command, which the
@@ -609,11 +613,11 @@ void ConcludeInlineEdit(const std::string& issueId, const TrackerField& field, S
         state.BulkCommand = GridBulkCommand::ApplyValue;
         state.BulkIssueId = issueId;
         state.BulkFieldId = field.Id;
-        state.BulkValue = state.EditBuffer;
+        state.BulkValue = end.Text;
         state.ClearEditing();
     } else if (!end.LoadedTruncated && ShouldCommitInlineFieldEdit(end.ExplicitSubmit, end.Deactivated,
                                                                    SmatchetTouchEdit::TouchBuild(), end.ValueChanged)) {
-        QueueEdit(issueId, field, {state.EditBuffer}, pendingEdits, originalValue);
+        QueueEdit(issueId, field, {end.Text}, pendingEdits, originalValue);
         state.ClearEditing();
         state.PendingEditExit = end.ExitAfter;
     } else if (ShouldEndInlineEdit(end.Escape, end.ExplicitSubmit, end.Deactivated)) {
@@ -625,7 +629,7 @@ void ConcludeInlineEdit(const std::string& issueId, const TrackerField& field, S
 }
 
 // A text field discards the queued characters on the frame it activates, so those typed before then would be lost: the
-// frame the cell opens, and the next one when a focus request lands. They go into the buffer instead. Over an
+// frame the cell opens, and the next one when a focus request lands. They go into the value instead. Over an
 // Enter-opened value, which is about to be selected whole, they replace it as they would a selection.
 void TakeCharactersBeforeActivation(SpreadsheetState& state) {
     ImGuiIO& io = ImGui::GetIO();
@@ -639,24 +643,61 @@ void TakeCharactersBeforeActivation(SpreadsheetState& state) {
         return;
     }
     if (state.PendingGridInputTextSelectAll) {
-        state.EditBuffer[0] = '\0';
+        state.EditText.clear();
         state.PendingGridInputTextSelectAll = false;
     }
-    TicketFieldEditorDurationPopupPure::SpliceTypedCharsIntoBuf(
-        io.InputQueueCharacters.Data, io.InputQueueCharacters.Size, state.EditBuffer, sizeof(state.EditBuffer));
+    TicketFieldEditorDurationPopupPure::AppendTypedChars(io.InputQueueCharacters.Data, io.InputQueueCharacters.Size,
+                                                         state.EditText);
     state.PendingGridInputTextDeselect = true; // the caret goes to the end, after what was typed
     io.InputQueueCharacters.resize(0);         // taken: nothing else may insert them a second time
 }
 
+// What the open duration editor holds. A typed duration is read the tolerant way ("1.5h", "90 m", "1:30"); one that
+// does not read is explained under the field while the user types and is never committed (#38). An untouched value is
+// left alone: a tracker figure this reader cannot parse is not the user's typo.
+struct DurationEditRead {
+    /// DR23: the stored value was longer than the fixed buffer and was cut short on seed. Committing the cut copy would
+    /// overwrite the field and lose the rest, so it is neither read nor committed.
+    bool LoadedTruncated = false;
+    bool Unreadable = false;
+    TrackerParseExplain::DurationParse Typed;
+};
+
+DurationEditRead ReadDurationEdit(const SpreadsheetState& state) {
+    DurationEditRead read;
+    read.LoadedTruncated = InlineEditLoadedTruncated(state.EditInitialValue.size(), sizeof(state.EditBuffer));
+    if (!read.LoadedTruncated && state.EditInitialValue != state.EditBuffer) {
+        read.Typed =
+            TrackerParseExplain::ParseDurationInput(state.EditBuffer, TrackerParseExplain::BareNumberUnit::Minutes);
+        read.Unreadable = !read.Typed.Ok && !read.Typed.Empty;
+    }
+    return read;
+}
+
+// The edit of a duration that does not read ends or was submitted: nothing is saved.
+void RefuseUnreadableDuration(const TrackerField& field, SpreadsheetState& state,
+                              const TrackerParseExplain::ParseMessage& message, bool explicitSubmit) {
+    if (explicitSubmit) {
+        // Enter on text that does not read: stay in the field with the explanation under it.
+        RequestDurationFieldRefocus("##textedit_duration");
+        return;
+    }
+    // Focus left the cell: the caret cannot be kept, so say why nothing was saved.
+    SmatchetToastManager::Instance().Push(SmatchetLocalization::T("field_editor.duration_not_saved", "Time not saved"),
+                                          (field.Name.empty() ? field.Id : field.Name) + ": " +
+                                              TrackerParseExplain::DescribeParseMessage(message),
+                                          ToastType::Warning);
+    state.ClearEditing();
+}
+
 // Draws the active inline single-line text editor for a non-ADF text cell and commits / cancels
-// the edit. Extracted from RenderTextEditor's editing branch; behaviour byte-identical (duration
-// fields route through the suggestion widget, plain fields through InputText). Caller has already
-// verified state.IsEditingField(ticket.id, field.Id) for a non-ADF field.
+// the edit. Duration fields route through the suggestion widget, plain fields through SmatchetInput::Text. Caller has
+// already verified state.IsEditingField(ticket.id, field.Id) for a non-ADF field.
 void RenderTextInlineEdit(const CachedTicket& ticket, const TrackerField& field, SpreadsheetState& state,
                           std::vector<PendingFieldEdit>& pendingEdits) {
     const bool editJustStarted = state.EditJustStarted;
     const bool isDuration = IsTimeDurationField(field.Id);
-    SeedFromRejectedValue(ticket, field, state, editJustStarted);
+    SeedFromRejectedValue(ticket, field, state, editJustStarted, isDuration);
     bool explicitSubmit = false;
     bool deactivated = false;
     bool tabPressed = false;
@@ -690,72 +731,53 @@ void RenderTextInlineEdit(const CachedTicket& ticket, const TrackerField& field,
         }
         TakeCharactersBeforeActivation(state);
         EditCbUser cbUser{&state};
-        explicitSubmit = ImGui::InputText("##textedit", state.EditBuffer, sizeof(state.EditBuffer),
-                                          ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackAlways,
-                                          InputTextCallback_ClearSelectOnEditOpen, static_cast<void*>(&cbUser));
+        SmatchetInput::TextOptions opts;
+        opts.flags = ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackAlways;
+        opts.callback = InputTextCallback_ClearSelectOnEditOpen;
+        opts.callbackUserData = &cbUser;
+        explicitSubmit = SmatchetInput::Text("##textedit", state.EditText, opts).enterPressed;
         // IsItemDeactivated (not ...AfterEdit): a focus-loss ENDS the edit session even when the
         // value was not modified, so clicking another cell after merely refocusing closes the
         // editor. The dirty check below ensures an unchanged value still never PUTs.
         deactivated = !editJustStarted && ImGui::IsItemDeactivated();
         tabPressed = InlineEditTabPressed(editJustStarted);
         explicitSubmit = explicitSubmit || tabPressed;
+        if (tabPressed) {
+            // The edit ends while the field is still the active item, so no later draw would take it off the router.
+            g_dictationRouter.UnregisterStringTarget(ImGui::GetItemID());
+        }
     }
     const GridEditExit exitAfter = explicitSubmit ? EditExitForKey(tabPressed) : GridEditExit::None;
 
     const bool escapePressed = ImGui::IsKeyPressed(ImGuiKey_Escape);
     DrawRejectedMessage(state, escapePressed, isDuration, durationRectMin, durationRectMax);
-    // A typed duration is read the tolerant way ("1.5h", "90 m", "1:30"); one that does not read is explained
-    // under the field while the user types and is never committed (#38). An untouched value is left alone: a
-    // tracker figure this reader cannot parse is not the user's typo.
-    const bool durationEdited = isDuration && state.EditInitialValue != std::string(state.EditBuffer);
-    const TrackerParseExplain::DurationParse typedDuration =
-        durationEdited
-            ? TrackerParseExplain::ParseDurationInput(state.EditBuffer, TrackerParseExplain::BareNumberUnit::Minutes)
-            : TrackerParseExplain::DurationParse();
-    const bool durationUnreadable = durationEdited && !typedDuration.Ok && !typedDuration.Empty;
-    if (durationUnreadable) {
-        smatchet::ui::DrawInlineParseErrorBelowRect(typedDuration.Message, durationRectMin, durationRectMax);
+    const DurationEditRead duration = isDuration ? ReadDurationEdit(state) : DurationEditRead();
+    if (duration.Unreadable) {
+        smatchet::ui::DrawInlineParseErrorBelowRect(duration.Typed.Message, durationRectMin, durationRectMax);
     }
-    const std::string originalValue = ticket.GetFieldValue(field.Id);
-    // Dirty check against the buffer's start content (state.EditInitialValue) — the value as loaded
+    std::string text = isDuration ? std::string(state.EditBuffer) : state.EditText;
+    // Dirty check against the editor's start content (state.EditInitialValue) — the value as loaded
     // when the edit opened — NOT the live field value. They are the same today (both GetFieldValue),
     // but a background grid refresh / sync can mutate the field's stored value mid-edit; comparing
-    // the buffer against the live value would then read an untouched edit as dirty and fire a
+    // the text against the live value would then read an untouched edit as dirty and fire a
     // spurious PUT. EditInitialValue is captured once at edit-start, so the dirty verdict reflects
     // only what the USER typed, never an out-of-band store change.
     // A reseeded rejected value differs from that baseline without a keystroke: a click away does not send it again,
     // Enter and Tab do.
-    const bool untouchedRejected =
-        !explicitSubmit && !state.EditRejectedSeed.empty() && state.EditRejectedSeed == state.EditBuffer;
-    bool valueChanged = !untouchedRejected && state.EditInitialValue != std::string(state.EditBuffer);
+    const bool untouchedRejected = !explicitSubmit && !state.EditRejectedSeed.empty() && state.EditRejectedSeed == text;
+    bool valueChanged = !untouchedRejected && state.EditInitialValue != text;
     if (isDuration && !escapePressed && (explicitSubmit || deactivated) && valueChanged) {
-        if (durationUnreadable) {
-            if (explicitSubmit) {
-                // Enter on text that does not read: stay in the field with the explanation under it.
-                RequestDurationFieldRefocus("##textedit_duration");
-                return;
-            }
-            // Focus left the cell: the caret cannot be kept, so say why nothing was saved.
-            SmatchetToastManager::Instance().Push(
-                SmatchetLocalization::T("field_editor.duration_not_saved", "Time not saved"),
-                (field.Name.empty() ? field.Id : field.Name) + ": " +
-                    TrackerParseExplain::DescribeParseMessage(typedDuration.Message),
-                ToastType::Warning);
-            state.ClearEditing();
+        if (duration.Unreadable) {
+            RefuseUnreadableDuration(field, state, duration.Typed.Message, explicitSubmit);
             return;
         }
-        if (typedDuration.Ok && typedDuration.Canonical.size() < sizeof(state.EditBuffer)) {
+        if (duration.Typed.Ok) {
             // Commit the spelling the tracker and the sort already understand: "90 m" becomes "1h 30m".
-            std::memcpy(state.EditBuffer, typedDuration.Canonical.c_str(), typedDuration.Canonical.size() + 1);
-            valueChanged = state.EditInitialValue != std::string(state.EditBuffer);
+            text = duration.Typed.Canonical;
+            valueChanged = state.EditInitialValue != text;
         }
     }
-    // DR23: if the stored value was longer than EditBuffer it was truncated on seed. Committing the
-    // truncated copy would silently overwrite the field, destroying the untruncated tail — refuse the
-    // commit (the value stays intact) and warn. The single-line inline cap stays; edit long values in
-    // the long-text modal, which loads the full document.
-    const bool loadedTruncated = InlineEditLoadedTruncated(originalValue.size(), sizeof(state.EditBuffer));
-    if (loadedTruncated && ImGui::IsItemHovered()) {
+    if (duration.LoadedTruncated && ImGui::IsItemHovered()) {
         ImGui::SetTooltip("%s", SmatchetLocalization::T("field_editor.inline_too_long",
                                                         "Value too long to edit inline — the change will not be "
                                                         "saved (it would truncate the field). Edit it elsewhere."));
@@ -765,11 +787,12 @@ void RenderTextInlineEdit(const CachedTicket& ticket, const TrackerField& field,
     end.Deactivated = deactivated;
     end.ValueChanged = valueChanged;
     end.Escape = escapePressed;
-    end.LoadedTruncated = loadedTruncated;
+    end.LoadedTruncated = duration.LoadedTruncated;
     end.ApplyToSelection = explicitSubmit && !tabPressed && ImGuiEffectiveKeyCtrl();
     end.JustStarted = editJustStarted;
     end.ExitAfter = exitAfter;
-    ConcludeInlineEdit(ticket.id, field, state, pendingEdits, originalValue, end);
+    end.Text = std::move(text);
+    ConcludeInlineEdit(ticket.id, field, state, pendingEdits, ticket.GetFieldValue(field.Id), end);
 }
 
 // Draws the hover preview tooltip for a display-mode text cell. Description-like fields render
@@ -823,7 +846,7 @@ void RenderTextEditor(AppController& app, const CachedTicket& ticket, const Trac
     // (ticket.id + field.Id on the ImGui ID stack). Literal short labels below stay collision-free.
 
     // ADF / long-text fields (Jira description/environment, Plane description, custom textarea/wiki-renderer
-    // fields) are too constrained by the inline 512-byte single-line InputText. Route them through the modal
+    // fields) are too constrained by the inline single-line field. Route them through the modal
     // editor singleton: the cell stays in display mode, the modal owns the lifecycle. v1: plain-text round-trip.
     // v2 (see docs/plans/rich-text-editing-v2-remaining.md) layers Markdown <-> ADF/HTML fidelity on top.
     if (TrackerFieldPayload::FieldUsesAdfDocument(field)) {
@@ -1240,8 +1263,8 @@ struct CellIdScope {
 // value. Dropdown cells (single / multi select, cascading, labels) arm the popup, which opens on its next draw, and a
 // typed character is handed to the dropdown's filter. Date cells open their picker.
 // A typed seed counts as newer input than a value the tracker rejected: the editor opens on the live value plus the
-// seed, not on the rejected value (SeedFromRejectedValue reseeds only an untouched buffer). When the value plus the
-// seed does not fit the 511-byte edit buffer, the seed is dropped and F2 opens on the value alone; that limit is
+// seed, not on the rejected value (SeedFromRejectedValue reseeds only an untouched edit). When a duration plus the
+// seed does not fit its 511-byte edit buffer, the seed is dropped and F2 opens on the value alone; that limit is
 // accepted.
 // A request for another cell stays for it; the caller drops what no cell took.
 void StartEditFromKey(const CachedTicket& ticket, const TicketGridColumn& column, const TrackerField& field,
@@ -1257,10 +1280,10 @@ void StartEditFromKey(const CachedTicket& ticket, const TicketGridColumn& column
         if (kind == GridEditStart::Typed && !TrackerFieldPayload::FieldUsesAdfDocument(field)) {
             state.StartEditingFieldWithText(ticket.id, field.Id, currentValue, seed);
         } else if (kind == GridEditStart::CaretAtEnd && !seed.empty() &&
-                   currentValue.size() + seed.size() < sizeof(state.EditBuffer) &&
+                   (!IsTimeDurationField(field.Id) || currentValue.size() + seed.size() < sizeof(state.EditBuffer)) &&
                    !TrackerFieldPayload::FieldUsesAdfDocument(field)) {
-            // F2 then a typed character: the text is appended and the caret stays at the end. Only when the whole
-            // result fits the buffer, so a cut never splits a UTF-8 sequence of the seed.
+            // F2 then a typed character: the text is appended and the caret stays at the end. For a duration only when
+            // the whole result fits its buffer, so a cut never splits a UTF-8 sequence of the seed.
             state.StartEditingFieldWithText(ticket.id, field.Id, currentValue, currentValue + seed);
             state.PendingGridInputTextDeselect = true;
             state.PendingGridInputTextSelectAll = false;

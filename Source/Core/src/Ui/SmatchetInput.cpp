@@ -35,6 +35,29 @@ int StdStringResizeCallback(ImGuiInputTextCallbackData* data) {
     return 0;
 }
 
+// Text's callback: grows the string itself and hands every other event to the caller's callback.
+struct StringFieldCallback {
+    std::string* Value;
+    ImGuiInputTextCallback Next;
+    void* NextUserData;
+};
+
+int StringFieldCallbackThunk(ImGuiInputTextCallbackData* data) {
+    const auto* field = static_cast<const StringFieldCallback*>(data->UserData);
+    if (data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
+        data->Buf = ti::GrowStringForEdit(*field->Value, data->BufTextLen);
+        return 0;
+    }
+    if (field->Next == nullptr) {
+        return 0;
+    }
+    void* const own = data->UserData;
+    data->UserData = field->NextUserData;
+    const int result = field->Next(data);
+    data->UserData = own;
+    return result;
+}
+
 // ImGui takes an int buffer size; a string can in principle hold more.
 int StringBufSize(const std::string& str) {
     const std::size_t want = str.capacity() + 1u;
@@ -137,7 +160,6 @@ bool InputTextMultilineStdString(const char* label, std::string& str, const ImVe
 }
 
 TextResult Text(const char* label, std::string& value, const TextOptions& opts) {
-    IM_ASSERT(opts.callback == nullptr && "TextOptions::callback is for TextBuf");
     const char* shownLabel = SmatchetLocalization::LabelFromSource(label);
     TakeFocusOnAppear(ImGui::GetID(shownLabel), opts.focusOnAppear);
 
@@ -146,10 +168,14 @@ TextResult Text(const char* label, std::string& value, const TextOptions& opts) 
     TextResult r;
     const bool heldKeyboard = ImGui::GetActiveID() == id;
     const bool dictated = SmatchetLocalizedImGui::TakeDictatedText(id, value);
-    r.edited = ImGui::InputTextWithHint(
+    StringFieldCallback callback = {&value, opts.callback, opts.callbackUserData};
+    const bool returned = ImGui::InputTextWithHint(
         shownLabel, TranslatedHint(opts.hint), StringBuf(value), static_cast<std::size_t>(StringBufSize(value)),
-        SingleLineFlags(opts) | ImGuiInputTextFlags_CallbackResize, StdStringResizeCallback, &value);
-    r.edited = r.edited || dictated;
+        SingleLineFlags(opts) | ImGuiInputTextFlags_CallbackResize, StringFieldCallbackThunk, &callback);
+    // With EnterReturnsTrue ImGui's return value means the Enter, not a change of the text.
+    const bool returnsEnter = (opts.flags & ImGuiInputTextFlags_EnterReturnsTrue) != 0;
+    r.enterPressed = returnsEnter && returned;
+    r.edited = (returnsEnter ? ImGui::IsItemEdited() : returned) || dictated;
     r.active = ImGui::IsItemActive();
     SmatchetLocalizedImGui::HookStringDictationOnLastItem(id);
     ApplyEnd(r, ReadSingleLineEnd(heldKeyboard));

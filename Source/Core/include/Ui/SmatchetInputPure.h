@@ -20,6 +20,29 @@ inline char* GrowStringForEdit(std::string& s, int newLength) {
     return const_cast<char*>(s.c_str());
 }
 
+/// `pos` as an offset into `s`: a negative or past-the-end one is the end, and one inside a UTF-8 code point moves back
+/// to its start.
+inline std::size_t TextOffset(const std::string& s, int pos) {
+    if (pos < 0 || static_cast<std::size_t>(pos) >= s.size()) {
+        return s.size();
+    }
+    std::size_t at = static_cast<std::size_t>(pos);
+    while (at > 0 && (static_cast<unsigned char>(s[at]) & 0xC0u) == 0x80u) {
+        --at;
+    }
+    return at;
+}
+
+/// Puts `text` into `s` over the selection between the two byte offsets (in either order; equal ones are a plain
+/// caret). Returns the offset just after it, where the caret goes next.
+inline std::size_t InsertOverSelection(std::string& s, int selStart, int selEnd, const std::string& text) {
+    const std::size_t a = TextOffset(s, selStart);
+    const std::size_t b = TextOffset(s, selEnd);
+    const std::size_t from = a < b ? a : b;
+    s.replace(from, (a < b ? b : a) - from, text);
+    return from + text.size();
+}
+
 /// The edge whitespace a committed value sheds: space, tab, CR, LF (the TrimCopyAsciiWhitespace set).
 inline bool IsTrimmedEdgeChar(char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
 

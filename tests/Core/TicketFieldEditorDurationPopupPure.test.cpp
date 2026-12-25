@@ -165,3 +165,14 @@ TEST_CASE("ShouldRearmFocusOnPopupClose: pending focus-return or no close -> no 
     CHECK_FALSE(ShouldRearmFocusOnPopupClose(true, /*focusReturnPending=*/true, true, false));
     CHECK_FALSE(ShouldRearmFocusOnPopupClose(/*popupJustClosed=*/false, false, true, false));
 }
+
+TEST_CASE("AppendTypedChars: every printable lands at the end of the string, whatever its length") {
+    using TicketFieldEditorDurationPopupPure::AppendTypedChars;
+    std::string value(600, 'v');
+    const unsigned int queue[] = {'a', 0x1B, 0xE9, 0x7F, 0x20AC, 0x1F600, 0x110000, 'z'};
+    AppendTypedChars(queue, 8, value);
+    CHECK(value == std::string(600, 'v') + "a\xC3\xA9\xE2\x82\xAC\xF0\x9F\x98\x80z");
+    AppendTypedChars(nullptr, 3, value);
+    AppendTypedChars(queue, 0, value);
+    CHECK(value.size() == 611u);
+}

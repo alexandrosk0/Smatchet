@@ -45,6 +45,7 @@
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
+#include "DictationInsertionRouter.h"
 #include "AppController.h"
 #include "CachedTicketTypes.h"
 #include "Commands/Scenarios/UiTestScenario.h"
@@ -720,7 +721,7 @@ static void RegisterEditOpens(ImGuiTestEngine* engine) {
         ctx->KeyPress(ImGuiKey_F2);
         ctx->Yield(4);
         IM_CHECK_NO_RET(EditingSummaryAt(2));
-        IM_CHECK_NO_RET(original == State().EditBuffer);
+        IM_CHECK_NO_RET(original == State().EditText);
         ctx->KeyPress(ImGuiKey_Escape);
         ctx->Yield(3);
         IM_CHECK_NO_RET(State().EditingId.empty());
@@ -733,7 +734,7 @@ static void RegisterEditOpens(ImGuiTestEngine* engine) {
         IM_CHECK_NO_RET(EditingSummaryAt(2));
         ctx->KeyChars("zz");
         ctx->Yield(2);
-        IM_CHECK_NO_RET(std::string(State().EditBuffer) == "zz");
+        IM_CHECK_NO_RET(State().EditText == "zz");
         ctx->KeyPress(ImGuiKey_Escape);
         ctx->Yield(3);
         IM_CHECK_NO_RET(State().EditingId.empty() && SummaryOf(*app, IdAtRow(2)) == original);
@@ -745,7 +746,7 @@ static void RegisterEditOpens(ImGuiTestEngine* engine) {
         ctx->KeyChars("qr");
         ctx->Yield(4);
         IM_CHECK_NO_RET(EditingSummaryAt(2));
-        IM_CHECK_NO_RET(std::string(State().EditBuffer) == "qr");
+        IM_CHECK_NO_RET(State().EditText == "qr");
         IM_CHECK_NO_RET(State().EditInitialValue == original);
         ctx->KeyPress(ImGuiKey_Escape);
         ctx->Yield(3);
@@ -757,6 +758,86 @@ static void RegisterEditOpens(ImGuiTestEngine* engine) {
         ctx->KeyChars("q");
         ctx->Yield(4);
         IM_CHECK_NO_RET(State().EditingId.empty() && State().EditArmedKey.empty());
+    };
+}
+
+// GridSpreadsheet/Edit_LongTextIsEditedAndSavedWhole
+// A value longer than the 511 bytes the cell editor used to hold is typed, saved, opened again and edited without
+// losing a byte.
+static void RegisterEditLongText(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Edit_LongTextIsEditedAndSavedWhole");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = nullptr;
+        if (!PrepareGrid(ctx, &app)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        ctx->SetRef(kGridWindow);
+        SPREADSHEET_REQUIRE(ActivateSummaryCell(ctx, 5));
+        const std::string id = IdAtRow(5);
+        const std::string original = SummaryOf(*app, id);
+        const auto saved = [&](const std::string& want) {
+            return StepUntil(ctx, 900, [&] { return SummaryOf(*app, id) == want; });
+        };
+        std::string longText;
+        while (longText.size() < 700) {
+            longText += "word" + std::to_string(longText.size()) + " ";
+        }
+        longText += "end";
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(4);
+        SPREADSHEET_REQUIRE(State().EditingId == id);
+        ctx->KeyChars(longText.c_str());
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(State().EditText == longText);
+        ctx->KeyPress(ImGuiKey_Enter);
+        SPREADSHEET_REQUIRE(saved(longText));
+
+        // Opened again and left alone, it is still whole; one more character is saved with all of it.
+        SPREADSHEET_REQUIRE(ActivateSummaryCell(ctx, 5));
+        ctx->KeyPress(ImGuiKey_F2);
+        ctx->Yield(4);
+        SPREADSHEET_REQUIRE(State().EditingId == id);
+        IM_CHECK_NO_RET(State().EditText == longText);
+#if defined(SMATCHET_WITH_WHISPER)
+        // Dictated text goes in at the caret of the cell.
+        ctx->KeyPress(ImGuiKey_Home);
+        ctx->Yield();
+        g_dictationRouter.InsertIntoFocusedInputText("Said ", ImGui::GetActiveID());
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(State().EditingId == id);
+        IM_CHECK_NO_RET(State().EditText == "Said " + longText);
+        longText = "Said " + longText;
+        ctx->KeyPress(ImGuiKey_End);
+#endif
+        ctx->KeyChars("!");
+        ctx->Yield(2);
+        ctx->KeyPress(ImGuiKey_Enter);
+        IM_CHECK_NO_RET(saved(longText + "!"));
+
+        // A long value the tracker refused comes back whole too.
+        const std::string key = BuildCellKey(id, "summary");
+        CellWriteFeedback rejected;
+        rejected.State = CellWriteState::Error;
+        rejected.Message = "Summary is too long.";
+        rejected.RejectedValue = longText + " refused";
+        g_ui.cellFeedbackByKey[key] = rejected;
+        SPREADSHEET_REQUIRE(ActivateSummaryCell(ctx, 5));
+        ctx->KeyPress(ImGuiKey_F2);
+        ctx->Yield(4);
+        SPREADSHEET_REQUIRE(State().EditingId == id);
+        IM_CHECK_NO_RET(State().EditText == longText + " refused");
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(3);
+        g_ui.cellFeedbackByKey.erase(key);
+
+        SPREADSHEET_REQUIRE(ActivateSummaryCell(ctx, 5));
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(4);
+        ctx->KeyChars(original.c_str());
+        ctx->KeyPress(ImGuiKey_Enter);
+        IM_CHECK_NO_RET(saved(original));
+        SmatchetToastManager::Instance().DismissAllLive();
     };
 }
 
@@ -830,7 +911,7 @@ static void RegisterEditOnClippedColumn(ImGuiTestEngine* engine) {
         ctx->KeyChars("b");
         ctx->Yield(6);
         IM_CHECK_NO_RET(EditingSummaryAt(2));
-        IM_CHECK_NO_RET(std::string(State().EditBuffer) == "ab");
+        IM_CHECK_NO_RET(State().EditText == "ab");
         IM_CHECK_NO_RET(State().EditInitialValue == original);
         ctx->KeyPress(ImGuiKey_Escape);
         ctx->Yield(3);
@@ -866,7 +947,7 @@ static void RegisterEditF2ThenTypedOnClippedColumn(ImGuiTestEngine* engine) {
         ctx->KeySetEx(ImGuiKey_F2, false, 0.0f);
         ctx->Yield(6);
         IM_CHECK_NO_RET(EditingSummaryAt(2));
-        IM_CHECK_NO_RET(std::string(State().EditBuffer) == original + "b");
+        IM_CHECK_NO_RET(State().EditText == original + "b");
         IM_CHECK_NO_RET(State().EditInitialValue == original);
         ctx->KeyPress(ImGuiKey_Escape);
         ctx->Yield(3);
@@ -880,7 +961,7 @@ static void RegisterEditF2ThenTypedOnClippedColumn(ImGuiTestEngine* engine) {
         ctx->KeySetEx(ImGuiKey_F2, false, 0.0f);
         ctx->Yield(6);
         IM_CHECK_NO_RET(EditingSummaryAt(2));
-        IM_CHECK_NO_RET(std::string(State().EditBuffer) == "a");
+        IM_CHECK_NO_RET(State().EditText == "a");
         IM_CHECK_NO_RET(State().EditInitialValue == original);
         ctx->KeyPress(ImGuiKey_Escape);
         ctx->Yield(3);
@@ -1168,7 +1249,7 @@ static void RegisterRejectedValue(ImGuiTestEngine* engine) {
         ctx->KeyPress(ImGuiKey_F2);
         ctx->Yield(4);
         SPREADSHEET_REQUIRE(State().EditingId == a);
-        IM_CHECK_NO_RET(std::string(State().EditBuffer) == "a title the tracker refused");
+        IM_CHECK_NO_RET(State().EditText == "a title the tracker refused");
         IM_CHECK_NO_RET(State().EditRejectedMessage == "Summary is too long.");
         ctx->KeyPress(ImGuiKey_Escape);
         ctx->Yield(4);
@@ -1180,7 +1261,7 @@ static void RegisterRejectedValue(ImGuiTestEngine* engine) {
         ctx->KeyPress(ImGuiKey_F2);
         ctx->Yield(4);
         SPREADSHEET_REQUIRE(State().EditingId == a);
-        IM_CHECK_NO_RET(std::string(State().EditBuffer) == original);
+        IM_CHECK_NO_RET(State().EditText == original);
         IM_CHECK_NO_RET(State().EditRejectedMessage.empty());
         ctx->KeyPress(ImGuiKey_Escape);
         ctx->Yield(4);
@@ -1841,7 +1922,7 @@ static void RegisterTypingAfterEsc(ImGuiTestEngine* engine) {
         }
         ctx->Yield(4);
         IM_CHECK_NO_RET(EditingSummaryAt(2));
-        IM_CHECK_STR_EQ_NO_RET(State().EditBuffer, "abcde");
+        IM_CHECK_STR_EQ_NO_RET(State().EditText.c_str(), "abcde");
         ctx->KeyPress(ImGuiKey_Escape);
         ctx->Yield(3);
 
@@ -1854,7 +1935,7 @@ static void RegisterTypingAfterEsc(ImGuiTestEngine* engine) {
         ctx->KeyChars("y");
         ctx->Yield(4);
         IM_CHECK_NO_RET(EditingSummaryAt(2));
-        IM_CHECK_STR_EQ_NO_RET(State().EditBuffer, "xy");
+        IM_CHECK_STR_EQ_NO_RET(State().EditText.c_str(), "xy");
         ctx->KeyPress(ImGuiKey_Escape);
         ctx->Yield(3);
     };
@@ -1955,7 +2036,7 @@ static void RegisterRejectedClickAway(ImGuiTestEngine* engine) {
         g_ui.cellFeedbackByKey[key] = rejected;
         ctx->KeyPress(ImGuiKey_F2);
         ctx->Yield(4);
-        SPREADSHEET_REQUIRE(State().EditingId == id && std::string(State().EditBuffer) == "refused once");
+        SPREADSHEET_REQUIRE(State().EditingId == id && State().EditText == "refused once");
         SPREADSHEET_REQUIRE(ClickCell(ctx, 2, 0));
         ctx->Yield(60);
         IM_CHECK_NO_RET(State().EditingId.empty());
@@ -2169,6 +2250,7 @@ extern "C" void SmatchetRegisterGridSpreadsheetKeysTests(ImGuiTestEngine* engine
     RegisterCacheReadOrder(engine);
     RegisterSingleClickPreference(engine);
     RegisterEditOpens(engine);
+    RegisterEditLongText(engine);
     RegisterEditOpensDropdown(engine);
     RegisterEditOnClippedColumn(engine);
     RegisterEditF2ThenTypedOnClippedColumn(engine);

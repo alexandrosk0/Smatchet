@@ -19,9 +19,10 @@
 // wrappers do, so a call site passes the same strings it passed to ImGui::InputText. Plain ::ImGui
 // inside: safe to include above or below a TU's `#define ImGui SmatchetLocalizedImGui` line.
 //
-// Dictation: every field takes dictated text while it has the caret, at the end of its value. TextBuf
-// lets the router splice into its buffer. Text and Multiline append the text themselves on their next
-// draw, because a std::string moves its storage as it grows and the router must not point into it.
+// Dictation: every field takes dictated text while it has the caret, at the caret or over the
+// selection. TextBuf lets the router splice into its buffer. Text and Multiline put the text in
+// themselves on their next draw, because a std::string moves its storage as it grows and the router must not point into
+// it.
 //
 // UI-thread only. Each call draws exactly one InputText; read the result before drawing anything else.
 
@@ -58,8 +59,8 @@ struct TextOptions {
     bool refocusAfterEnter = false;
     /// Extra ImGui flags (CharsNoBlank, ...). The field's own flags are added on top.
     ImGuiInputTextFlags flags = 0;
-    /// ImGui input-text callback and its user data, for TextBuf only (Text grows its string through a
-    /// callback of its own). Set the matching Callback* bits in `flags`.
+    /// ImGui input-text callback and its user data. Set the matching Callback* bits in `flags`, except
+    /// CallbackResize: Text grows its string itself and never passes that event on.
     ImGuiInputTextCallback callback = nullptr;
     void* callbackUserData = nullptr;
 };
@@ -70,6 +71,9 @@ struct TextResult {
     bool active = false;         ///< the field has the keyboard (a half-typed value is in it)
     bool committed = false;      ///< the edit ended this frame by anything but an Esc the field itself took
     bool enterCommitted = false; ///< ... on a bare Enter (no modifier): run the field's action
+    /// Text with ImGuiInputTextFlags_EnterReturnsTrue only: ImGui took an Enter this frame, whatever the
+    /// modifiers, for a caller that gives Shift+Enter or Ctrl+Enter a meaning of its own.
+    bool enterPressed = false;
     /// The edit ended on Esc and the field itself took that Esc: the text is back to its value at
     /// activation. When a dialog's DialogReadKeys took the Esc first and left the field, the text is kept
     /// and the end reports as `committed` instead (so trim runs and a caller that saves on `committed` saves).

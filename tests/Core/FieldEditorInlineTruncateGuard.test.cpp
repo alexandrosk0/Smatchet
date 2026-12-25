@@ -6,7 +6,8 @@
 #include <cstring>
 #include <string>
 
-// DR23 — the inline cell text editor seeds the stored value into a fixed char[512] buffer. When the
+// DR23 — the inline duration editor seeds the stored value into a fixed char[512] buffer (a plain text cell uses a
+// std::string). When the
 // stored value needs the whole buffer its tail is dropped on seed; committing that truncated copy
 // would silently overwrite the tracker field. InlineEditLoadedTruncated is ANDed into the commit
 // gate to refuse such a commit (the value is preserved) and surface a warning. The single-line hard

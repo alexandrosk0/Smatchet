@@ -5,7 +5,7 @@ A re-check of every finding in `docs/audits/INPUT_UX_AUDIT.md` against `origin/d
 
 **Text-entry primitives**
 
-- **#2** (partly done, effort M): Worklog description and grid EditBuffer still clip silently; move to std::string / add counter + dropped-bytes toast in TicketFieldEditor_Worklog.cpp and SubmitMultilineInput.
+- **#2** (partly done, effort M): The worklog description still clips silently; move to std::string / add counter + dropped-bytes toast in TicketFieldEditor_Worklog.cpp and SubmitMultilineInput.
 - **#11** (open, effort M): Add lazy CJK font merge behind a preference in src/Ui/SmatchetImGuiFonts.cpp (+ IME position check in the platform backend).
 
 **Grid**

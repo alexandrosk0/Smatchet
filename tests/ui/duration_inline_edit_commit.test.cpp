@@ -277,8 +277,8 @@ void RegisterEscapeCancelsNoCommit(ImGuiTestEngine* engine) {
 // so there is NO raw-vs-formatted split. The two invariants under test are the real remaining bugs:
 //   - bug "stuck editor" (focus-loss must END an UNCHANGED duration edit): the duration widget's
 //     deactivation now flows through IsItemDeactivated() (not ...AfterEdit, which fires only after a
-//     real edit). An existing value opens with NO auto-popup, so a single click-away deactivates the
-//     input and ends the session. NO Escape fallback here — the IM_CHECK(!IsEditing()) below has
+//     real edit). A click away, which may first close the suggestions popup, ends the
+//     session. NO Escape fallback here — the IM_CHECK(!IsEditing()) below has
 //     teeth: against the pre-fix ...AfterEdit it stays open and FAILS.
 //   - bug "no-op PUT" (unchanged value must NEVER commit): the dirty check (valueChanged) keeps the
 //     session-end from queuing an edit.
@@ -299,6 +299,49 @@ void RegisterUnchangedExistingValueNoCommit(ImGuiTestEngine* engine) {
 
         // bug 1 (the load-bearing assertion): an unchanged existing value must NEVER PUT.
         IM_CHECK_EQ(static_cast<int>(g_state.pendingEdits.size()), 0);
+    };
+}
+
+// ============================================================================
+// D2. A stored duration longer than the editor's fixed buffer: its cut copy is never committed.
+// ============================================================================
+void RegisterTooLongStoredValueNeverCommits(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DurationInlineEdit", "TooLongStoredValue_NeverCommits");
+    t->UserData = &g_state;
+    t->GuiFunc = [](ImGuiTestContext* ctx) { DrawDurationEditorHarness(ctx); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        std::string stored = "1h";
+        while (stored.size() < 600) {
+            stored += " 1h";
+        }
+        ctx->SetRef("SmatchetTest::DurationInlineEdit");
+        for (const bool enter : {true, false}) {
+            ResetFixture(stored);
+            StartEditing(stored);
+            ctx->Yield(2);
+            IM_CHECK(IsEditing());
+            // A sync shortens the stored value meanwhile: what counts is the value the editor was opened on.
+            g_state.ticket.fieldValues[kFieldId] = "2h";
+            ctx->Yield(2);
+            if (enter) {
+                // The suggestions popup opens with the editor and has the keyboard: a click on the field closes it. By
+                // position, because moving to the item by name raises its window, which closes the popup as a click
+                // away.
+                const ImVec2 field = ctx->ItemInfo("##textedit_duration/##duration_input").RectFull.GetCenter();
+                for (int i = 0; i < 6 && ImGui::GetActiveID() == 0; ++i) {
+                    ctx->MouseMoveToPos(field);
+                    ctx->MouseClick(0);
+                    ctx->Yield(2);
+                }
+                IM_CHECK(ImGui::GetActiveID() != 0);
+                ctx->KeyPress(ImGuiKey_Enter);
+                ctx->Yield(2);
+            } else {
+                IM_CHECK(ClickAwayUntilEnded(ctx));
+            }
+            IM_CHECK(!IsEditing());
+            IM_CHECK_EQ(static_cast<int>(g_state.pendingEdits.size()), 0);
+        }
     };
 }
 
@@ -1600,6 +1643,7 @@ extern "C" void SmatchetRegisterDurationInlineEditCommitTests(ImGuiTestEngine* e
     RegisterChangeThenCommit(engine);                          // B: type → Enter → exactly one commit
     RegisterEscapeCancelsNoCommit(engine);                     // C: Escape → no PUT, ends
     RegisterUnchangedExistingValueNoCommit(engine);            // D: existing unchanged → no PUT, ends
+    RegisterTooLongStoredValueNeverCommits(engine);            // D2: too long for the buffer → no PUT, ends
     RegisterWorklogOpensWithCaretInTimeSpent(engine);          // E: worklog dialog, caret on open
     RegisterWorklogEnterOnBadTimeSpent(engine);                // F: Enter on a bad value
     RegisterWorklogEnterSavesOnce(engine);                     // G: Enter saves once
