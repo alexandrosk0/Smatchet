@@ -32,6 +32,7 @@
 #include "imgui_te_engine.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
@@ -331,6 +332,190 @@ void TypeInQuickCreateDescription(ImGuiTestContext* ctx, const char* text) {
     ctx->ItemClick("##quickcreate_desc");
     ctx->KeyChars(text);
     ctx->Yield(2);
+}
+
+// INPUT_UX_AUDIT #52, "Create another": the popup after its issue was sent. All checks are _NO_RET, so the tick, the
+// kept drafts and the network come back whatever failed.
+std::string QuickCreateSummary() {
+    return g_ui.quickCreateSummaryBuf.empty() ? std::string() : std::string(g_ui.quickCreateSummaryBuf.data());
+}
+
+class CreateAnotherTick {
+  public:
+    explicit CreateAnotherTick(bool on) : saved_(g_ui.cfg.QuickCreateAnother) { g_ui.cfg.QuickCreateAnother = on; }
+    ~CreateAnotherTick() { g_ui.cfg.QuickCreateAnother = saved_; }
+    CreateAnotherTick(const CreateAnotherTick&) = delete;
+    CreateAnotherTick& operator=(const CreateAnotherTick&) = delete;
+
+  private:
+    bool saved_;
+};
+
+// Types a summary into the focused box, picks the project and presses Ctrl+Enter; returns once the create is settled.
+void SendQuickCreate(ImGuiTestContext* ctx, const char* summary) {
+    ctx->KeyChars(summary);
+    g_ui.quickCreateDraft.ProjectKey = "OFF";
+    g_ui.quickCreateDraft.IssueTypeId = "77";
+    g_ui.quickCreateDraft.IssueTypeName = "Kept type";
+    ctx->Yield(2);
+    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+    IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.quickCreateInFlight; }, 600));
+    ctx->Yield(3);
+}
+
+void CheckReadyForTheNextIssue(ImGuiTestContext* ctx) {
+    IM_CHECK_NO_RET(g_ui.showQuickCreateIssue);
+    IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateError.c_str(), "");
+    IM_CHECK_STR_EQ_NO_RET(QuickCreateSummary().c_str(), "");
+    IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.ProjectKey.c_str(), "OFF");
+    IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.IssueTypeId.c_str(), "77");
+    IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.IssueTypeName.c_str(), "Kept type");
+    ctx->KeyChars("Second"); // no click needed
+    ctx->Yield(2);
+    IM_CHECK_STR_EQ_NO_RET(QuickCreateSummary().c_str(), "Second");
+}
+
+void RegisterCreateAnother(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DescriptionComposer", "CreateAnother_StaysOpenForTheNextIssue");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        PeopleFixture people(ctx);
+        if (!people.Ready()) {
+            return;
+        }
+        BucketE::UiTestWriteScope writable; // a fresh profile is read-only
+        {
+            const CreateAnotherTick on(true);
+            const std::size_t before = people.Fake().CreateIssueCalls().size();
+            IM_CHECK_NO_RET(OpenQuickCreate(ctx));
+            SendQuickCreate(ctx, "First");
+            IM_CHECK_EQ_NO_RET(people.Fake().CreateIssueCalls().size(), before + 1);
+            CheckReadyForTheNextIssue(ctx);
+            CloseQuickCreate(ctx);
+            ctx->Yield(3);
+        }
+        const CreateAnotherTick off(false);
+        IM_CHECK_NO_RET(OpenQuickCreate(ctx));
+        SendQuickCreate(ctx, "Third");
+        IM_CHECK_NO_RET(!g_ui.showQuickCreateIssue);
+        CloseQuickCreate(ctx);
+    };
+}
+
+// Offline the issue goes to the queue, and the popup is ready for the next one just the same (Quality Pillar 6).
+void RegisterCreateAnotherOffline(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DescriptionComposer", "CreateAnother_StaysOpenWhenQueuedOffline");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        PeopleFixture people(ctx);
+        if (!people.Ready()) {
+            return;
+        }
+        BucketE::UiTestWriteScope writable; // a fresh profile is read-only
+        const CreateAnotherTick on(true);
+        std::vector<std::int64_t> earlier;
+        for (const PendingCreate& row : people.App().GetPendingCreates()) {
+            earlier.push_back(row.Id);
+        }
+        {
+            smatchet_tests::ScopedFakeNetworkReset reset;
+            smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
+            IM_CHECK_NO_RET(people.WaitForConnectivity(ctx, TrackerConnectivityState::TransportDown));
+            IM_CHECK_NO_RET(OpenQuickCreate(ctx));
+            SendQuickCreate(ctx, "Queued first");
+            CheckReadyForTheNextIssue(ctx);
+            // Dropped again while still offline, so the queue does not send it into the shared fixture.
+            std::vector<std::int64_t> added;
+            for (const PendingCreate& row : people.App().GetPendingCreates()) {
+                if (std::find(earlier.begin(), earlier.end(), row.Id) == earlier.end()) {
+                    added.push_back(row.Id);
+                }
+            }
+            IM_CHECK_EQ_NO_RET(added.size(), static_cast<std::size_t>(1));
+            people.App().DeletePendingCreates(added);
+            CloseQuickCreate(ctx);
+        }
+        IM_CHECK_NO_RET(people.WaitForConnectivity(ctx, TrackerConnectivityState::AuthenticatedReachable));
+    };
+}
+
+char s_elsewhere[64] = "";
+
+void DrawElsewhere(ImGuiTestContext*) {
+    ImGui::SetNextWindowSize(ImVec2(260.0f, 80.0f), ImGuiCond_Appearing);
+    if (ImGui::Begin("Create another elsewhere", nullptr, ImGuiWindowFlags_NoSavedSettings)) {
+        ImGui::InputText("##elsewhere", s_elsewhere, sizeof(s_elsewhere));
+    }
+    ImGui::End();
+}
+
+// A create lands while the user types in another window, or after the popup was closed: neither takes the keyboard.
+// A draft kept from before an open that passed its own text is not put into the next issue.
+void RegisterCreateAnotherLeavesTheRestAlone(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DescriptionComposer", "CreateAnother_LeavesOtherFieldsAndDraftsAlone");
+    t->GuiFunc = DrawElsewhere;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const CreateAnotherTick on(true);
+        s_elsewhere[0] = '\0';
+        const auto send = [](std::promise<IssueCreateResult>& sent) {
+            g_ui.quickCreateFuture = sent.get_future();
+            g_ui.quickCreateInFlight = true; // what Submit does
+        };
+        IssueCreateResult landed;
+        landed.Ok = true;
+        landed.IssueKey = "TEST-3";
+
+        IM_CHECK_NO_RET(OpenQuickCreate(ctx));
+        ctx->KeyChars("First");
+        {
+            std::promise<IssueCreateResult> sent;
+            send(sent);
+            ctx->ItemClick("//Create another elsewhere/##elsewhere");
+            ctx->KeyChars("typed ");
+            sent.set_value(landed);
+            ctx->Yield(4);
+            ctx->KeyChars("on");
+            ctx->Yield(2);
+        }
+        IM_CHECK_STR_EQ_NO_RET(s_elsewhere, "typed on");
+        IM_CHECK_NO_RET(g_ui.showQuickCreateIssue);
+        IM_CHECK_STR_EQ_NO_RET(QuickCreateSummary().c_str(), "");
+        CloseQuickCreate(ctx);
+        ctx->Yield(3);
+
+        IM_CHECK_NO_RET(OpenQuickCreate(ctx));
+        {
+            std::promise<IssueCreateResult> sent;
+            send(sent);
+            ImGui::ClearActiveID();
+            g_ui.showQuickCreateIssue = false;
+            ctx->Yield(2);
+            sent.set_value(landed);
+            ctx->Yield(4);
+        }
+        IM_CHECK_NO_RET(!g_ui.showQuickCreateIssue);
+        CloseQuickCreate(ctx);
+        ctx->Yield(3);
+
+        smatchet::drafts::Put("quickcreate.summary", "popup", "Mine");
+        smatchet::drafts::Put("quickcreate.description", "popup", "My text");
+        g_ui.quickCreateArgSummary = "From the caller";
+        g_ui.showQuickCreateIssue = true;
+        g_ui.quickCreateOpenLatch = true;
+        ctx->Yield(4);
+        IM_CHECK_STR_EQ_NO_RET(QuickCreateSummary().c_str(), "From the caller");
+        {
+            std::promise<IssueCreateResult> sent;
+            send(sent);
+            sent.set_value(landed);
+            ctx->Yield(4);
+        }
+        IM_CHECK_NO_RET(g_ui.showQuickCreateIssue);
+        IM_CHECK_STR_EQ_NO_RET(QuickCreateSummary().c_str(), "");
+        IM_CHECK_STR_EQ_NO_RET(DescText().c_str(), "");
+        smatchet::drafts::DraftEntry kept;
+        IM_CHECK_NO_RET(smatchet::drafts::Get("quickcreate.summary", "popup", kept) && kept.Text == "Mine");
+        CloseQuickCreate(ctx);
+        ctx->Yield(3);
+    };
 }
 
 void RegisterPeopleKeys(ImGuiTestEngine* engine) {
@@ -1240,6 +1425,9 @@ extern "C" void SmatchetRegisterDescriptionComposerTests(ImGuiTestEngine* engine
     RegisterPeopleQueuedCreate(engine);
     RegisterQueuedCreateOverAFinishedOne(engine);
     RegisterKeyClaimProbe(engine);
+    RegisterCreateAnother(engine);
+    RegisterCreateAnotherOffline(engine);
+    RegisterCreateAnotherLeavesTheRestAlone(engine);
     RegisterTemplatePicker(engine);
     RegisterPreviewToggle(engine);
 }
