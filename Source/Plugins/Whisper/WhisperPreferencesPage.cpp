@@ -633,6 +633,14 @@ WhisperE2ERoute ResolveE2ERoute(const TrackerConfig& cfgSnap) {
 // ImGui, no capture. Returns true on success; fills text / txErr.
 bool RunE2ETranscription(const WhisperE2ERoute& route, const TrackerConfig& cfgSnap,
                          const std::vector<std::int16_t>& pcm, std::string& text, std::string& txErr) {
+    // Test seam, as in the hotkey release path: the canned text stands in for the cloud or local backend, so
+    // nothing is uploaded and no model is loaded. Only tests and the whisper scenarios arm it.
+    if (WhisperPlugin::MockTranscriptionActive()) {
+        const WhisperPlugin::MockTranscription mock = WhisperPlugin::CurrentMockTranscription();
+        std::this_thread::sleep_for(mock.delay);
+        text = mock.text;
+        return true;
+    }
     const std::string lang = cfgSnap.WhisperLanguage.empty() ? std::string("en") : cfgSnap.WhisperLanguage;
     if (route.effectiveMode == "cloud") {
         // Encode + POST.
