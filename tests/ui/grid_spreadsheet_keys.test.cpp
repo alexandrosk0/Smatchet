@@ -60,14 +60,13 @@
 #include "imgui_te_internal.h" // ImGuiTestInput: a key and its character in one frame
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <set>
 #include <string>
 #include <vector>
-
-extern UiDrawSession g_ui;
 
 namespace {
 
@@ -188,9 +187,12 @@ bool PrepareGrid(ImGuiTestContext* ctx, AppController** app) {
     }
     (*app)->SyncWithBackend();
     ctx->SetRef(kGridWindow);
+    // The rows of an earlier test are on screen already, so the row count alone does not say this sync has ended. One
+    // still running would put its answer over a cell the test edits (the fixture's issues carry no `updated` stamp).
     const bool live = StepUntil(ctx, 900, [&] {
         g_ui.requestActiveProjectFocus = true;
-        return GridTable() != nullptr && !g_ui.gridPanes.empty() && ColumnCount() > 2 && Pane().ticketsSnapshot &&
+        return !(*app)->IsSyncPendingOrActive() && GridTable() != nullptr && !g_ui.gridPanes.empty() &&
+               ColumnCount() > 2 && Pane().ticketsSnapshot &&
                static_cast<int>(Pane().filteredIndices.size()) == kFixtureRows;
     });
     IM_CHECK_NO_RET(live);
@@ -713,6 +715,31 @@ static void RegisterIdentity(ImGuiTestEngine* engine) {
         ctx->KeyPress(ImGuiKey_A | ImGuiMod_Ctrl);
         ctx->KeyPress(ImGuiKey_Delete);
         ctx->Yield(3);
+    };
+}
+
+// GridSpreadsheet/Order_ACacheReadKeepsTheTrackersRowOrder
+static void RegisterCacheReadOrder(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Order_ACacheReadKeepsTheTrackersRowOrder");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = nullptr;
+        if (!PrepareGrid(ctx, &app)) {
+            return;
+        }
+        // The read the app starts at launch, which a slow machine can finish after the first sync. No column is
+        // sorted, so the grid must go on showing the order the tracker listed, not the order of the cached keys' text.
+        const std::uint64_t revisionBefore = Pane().snapshotRevision;
+        app->RefreshLocalDataAsync();
+        SPREADSHEET_REQUIRE(StepUntil(ctx, 900, [&] { return Pane().snapshotRevision != revisionBefore; }));
+        ctx->Yield(4);
+        for (int row = 0; row < kFixtureRows; ++row) {
+            const std::string expected = "SMAT-" + std::to_string(row + 1);
+            if (IdAtRow(row) != expected) {
+                ctx->LogError("row %d shows %s, the tracker listed %s", row, IdAtRow(row).c_str(), expected.c_str());
+                IM_CHECK_NO_RET(false);
+                return;
+            }
+        }
     };
 }
 
@@ -1842,8 +1869,8 @@ static void CloseOpenMenu(ImGuiTestContext* ctx) {
     ctx->Yield(2);
 }
 
-// The items of the open menu, found by their label. A one-by-one `ItemInfo` lookup only sees an item a frame after it is
-// first asked for; gathering the popup's items once sees them all in the current frame.
+// The items of the open menu, found by their label. A one-by-one `ItemInfo` lookup only sees an item a frame after it
+// is first asked for; gathering the popup's items once sees them all in the current frame.
 static bool OpenMenuItem(ImGuiTestContext* ctx, const char* name, ImGuiTestItemInfo* out) {
     ImGuiTestItemList items;
     ctx->GatherItems(&items, "//$FOCUSED", 2);
@@ -2021,6 +2048,7 @@ extern "C" void SmatchetRegisterGridSpreadsheetKeysTests(ImGuiTestEngine* engine
     RegisterPageStepWhenScrolled(engine);
     RegisterDragSelects(engine);
     RegisterIdentity(engine);
+    RegisterCacheReadOrder(engine);
     RegisterSingleClickPreference(engine);
     RegisterEditOpens(engine);
     RegisterSearchKeyOpensNoEditor(engine);

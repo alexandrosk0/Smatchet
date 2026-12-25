@@ -54,8 +54,6 @@
 #include <utility>
 #include <vector>
 
-extern UiDrawSession g_ui;
-
 namespace {
 
 template <typename Pred> bool YieldUntil(ImGuiTestContext* ctx, Pred pred, int maxFrames = 300) {
@@ -1171,14 +1169,18 @@ static void RegisterPaneSaveAtExit(ImGuiTestEngine* engine) {
         pane.title = "Closed right after the rename";
         g_ui.gridPanesDirty = false;
         SmatchetGridPaneWindows::MarkPanesDirty(g_ui);
-        SmatchetGridPaneWindows::FlushPanesSave(g_ui); // what ~SmatchetUI does; no frame ran since the change
+        // What ~SmatchetUI does; no frame ran since the change.
+        SmatchetGridPaneWindows::FlushPanesSave(g_ui, /*viewsFromUnreadableFile=*/false);
         IM_CHECK_NO_RET(!g_ui.gridPanesDirty);
-        const PersistentPanesFile disk = ConfigManager::LoadPanesFromDisk();
-        IM_CHECK_NO_RET(!disk.Panes.empty() && disk.Panes.front().Title == "Closed right after the rename");
+        // The save worker writes it (at exit it is stopped, and the write is made at once).
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] {
+            const PersistentPanesFile disk = ConfigManager::LoadPanesFromDisk();
+            return !disk.Panes.empty() && disk.Panes.front().Title == "Closed right after the rename";
+        }));
         pane.title = title;
         pane.titleOverridden = overridden;
         SmatchetGridPaneWindows::MarkPanesDirty(g_ui);
-        SmatchetGridPaneWindows::FlushPanesSave(g_ui);
+        SmatchetGridPaneWindows::FlushPanesSave(g_ui, /*viewsFromUnreadableFile=*/false);
     };
 }
 

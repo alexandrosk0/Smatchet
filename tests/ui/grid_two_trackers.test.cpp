@@ -23,8 +23,6 @@
 #include <set>
 #include <string>
 
-extern UiDrawSession g_ui;
-
 namespace {
 
 using two_tracker::YieldUntil;

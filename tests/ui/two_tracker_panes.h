@@ -25,8 +25,6 @@
 #include <memory>
 #include <string>
 
-extern UiDrawSession g_ui;
-
 namespace two_tracker {
 
 template <typename Pred> bool YieldUntil(ImGuiTestContext* ctx, Pred pred, int maxFrames = 600) {

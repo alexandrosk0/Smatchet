@@ -12,6 +12,7 @@
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "DraftStore.h"
 #include "FakeTrackerClient.h"
+#include "GridContextDepsAdapter.h"
 #include "IssueDraft.h"
 #include "SmatchetUiSession.h"
 #include "TicketGridModel.h"
@@ -33,14 +34,14 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <future>
 #include <memory>
 #include <random>
+#include <set>
 #include <string>
 #include <system_error>
 #include <thread>
 #include <vector>
-
-extern UiDrawSession g_ui;
 
 namespace {
 
@@ -967,6 +968,24 @@ bool CopyDeleted(ImGuiTestContext* ctx, const std::string& path) {
                                 300);
 }
 
+bool IsLeased(AppController& app, const std::string& stagedId) {
+    std::set<std::string> leased;
+    GridContextDepsAdapter(app).StagedLeases().AddLeased(leased);
+    return leased.count(stagedId) != 0;
+}
+
+// The row's create comes back failed: the tracker could not be reached, and the draft could not be queued by itself.
+void FailRowCreate(AppController& app, const std::string& stagedId) {
+    IssueCreateResult failed;
+    failed.Error = "connection refused";
+    failed.ErrorTransient = true;
+    failed.StagedLease = GridContextDepsAdapter(app).StagedLeases().Acquire({stagedId});
+    std::promise<IssueCreateResult> create;
+    create.set_value(std::move(failed));
+    g_ui.newIssueCreateFuture = create.get_future();
+    g_ui.newIssueCreateInFlight = true;
+}
+
 // A chip's remove button and "Discard draft" both delete the app's copy; the file the user pasted stays.
 void RegisterRemoveAndDiscardDeleteTheCopy(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "AttachmentDraftRow", "RemoveAndDiscard_DeleteTheStagedCopy");
@@ -986,7 +1005,10 @@ void RegisterRemoveAndDiscardDeleteTheCopy(ImGuiTestEngine* engine) {
         files.FilePaths.push_back(source.Path());
         row.App().SetClipboardAttachmentSourceForTests(std::make_unique<FakeClipboard>(filesProbe, files));
         const auto oneFile = [] { return g_ui.newIssueDraft.StagedAttachments.size() == 1; };
-        for (const bool discard : {false, true}) {
+        // The remove button, "Clear all" and "Discard draft", each on a draft whose create has just failed: the failed
+        // create's hold keeps the copy from everyone else, and never from the user's own removal.
+        for (const char* how : {"**/x##rma", "**/Clear all##clratt", "**/Discard draft"}) {
+            const bool discard = std::strcmp(how, "**/Discard draft") == 0;
             if (!OpenRow(ctx, "")) {
                 break;
             }
@@ -997,23 +1019,73 @@ void RegisterRemoveAndDiscardDeleteTheCopy(ImGuiTestEngine* engine) {
                 break;
             }
             const std::string copy = g_ui.newIssueDraft.StagedAttachments[0].AbsPath;
+            const std::string id = g_ui.newIssueDraft.StagedAttachments[0].StagedId;
             std::error_code ec;
             IM_CHECK_NO_RET(ghc::filesystem::exists(ghc::filesystem::u8path(copy), ec));
+            FailRowCreate(row.App(), id);
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(g_ui.newIssueQueueFallbackVisible);
+            IM_CHECK_NO_RET(IsLeased(row.App(), id));
             ctx->SetRef(kRowHost);
             if (discard) {
                 ctx->ItemClick("**/Cancel");
                 ctx->Yield(2);
-                ctx->ItemClick("**/Discard draft");
+                ctx->ItemClick(how);
                 ctx->Yield(2);
                 IM_CHECK_NO_RET(!g_ui.newIssueDraftActive);
             } else {
-                ctx->ItemClick("**/x##rma");
+                ctx->ItemClick(how);
                 ctx->Yield(2);
                 IM_CHECK_NO_RET(g_ui.newIssueDraftActive);
             }
             IM_CHECK_NO_RET(g_ui.newIssueDraft.StagedAttachments.empty());
             IM_CHECK_NO_RET(CopyDeleted(ctx, copy));
+            IM_CHECK_NO_RET(!IsLeased(row.App(), id));
             IM_CHECK_NO_RET(ghc::filesystem::exists(ghc::filesystem::u8path(source.Path()), ec));
+        }
+        row.App().SetClipboardAttachmentSourceForTests(smatchet::MakePlatformClipboardAttachmentSource());
+        CloseRow(ctx, row.App());
+    };
+}
+
+// Create pressed again after a failure: once it succeeds, the uploaded file's staged copy goes.
+void RegisterSendAgainDeletesTheCopy(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AttachmentDraftRow", "SendAgain_DeletesTheStagedCopy");
+    t->GuiFunc = DrawRowHost;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        RowFixture row(ctx);
+        if (!row.Ready()) {
+            return;
+        }
+        BucketE::UiTestWriteScope writable;
+        g_ui.cfg.ReadOnlyMode = true; // the scope cleared it: only the test's own table draws the row
+        const TempFile source("again.txt", "hello");
+        row.Fake().SetSupportsAttachments(true);
+        ClearRow(row.App());
+        smatchet::ClipboardAttachmentProbe filesProbe;
+        filesProbe.HasFiles = true;
+        smatchet::ClipboardReadResult files;
+        files.K = smatchet::ClipboardReadResult::Kind::Files;
+        files.FilePaths.push_back(source.Path());
+        row.App().SetClipboardAttachmentSourceForTests(std::make_unique<FakeClipboard>(filesProbe, files));
+        if (OpenRow(ctx, "Row sent again")) {
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_V);
+            const bool landed = YieldUntil(ctx, [] { return g_ui.newIssueDraft.StagedAttachments.size() == 1; }, 300);
+            IM_CHECK_NO_RET(landed);
+            if (landed) {
+                const std::string copy = g_ui.newIssueDraft.StagedAttachments[0].AbsPath;
+                const std::string id = g_ui.newIssueDraft.StagedAttachments[0].StagedId;
+                FailRowCreate(row.App(), id);
+                ctx->Yield(2);
+                IM_CHECK_NO_RET(IsLeased(row.App(), id));
+                const std::size_t before = row.Fake().CreateIssueCalls().size();
+                ctx->SetRef(kRowHost);
+                ctx->ItemClick("**/Create");
+                IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.newIssueCreateInFlight; }, 600));
+                IM_CHECK_EQ_NO_RET(row.Fake().CreateIssueCalls().size(), before + 1);
+                IM_CHECK_NO_RET(g_ui.gridEditSuccess.rfind("Created ", 0) == 0);
+                IM_CHECK_NO_RET(CopyDeleted(ctx, copy));
+            }
         }
         row.App().SetClipboardAttachmentSourceForTests(smatchet::MakePlatformClipboardAttachmentSource());
         CloseRow(ctx, row.App());
@@ -1359,6 +1431,7 @@ extern "C" void SmatchetRegisterAttachmentDraftRowTests(ImGuiTestEngine* engine)
     RegisterPasteUnsupported(engine);
     RegisterDiscardAsksWhilePreparing(engine);
     RegisterRemoveAndDiscardDeleteTheCopy(engine);
+    RegisterSendAgainDeletesTheCopy(engine);
     RegisterClearAllWhilePreparing(engine);
     RegisterPickerAddsChip(engine);
     RegisterContextMenuPicker(engine);

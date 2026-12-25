@@ -30,16 +30,22 @@ namespace SmatchetGridPaneWindows {
 void EnsurePanesLoaded(UiDrawSession& d);
 
 /// Serialize d.gridPanes + d.focusedPaneId back to smatchet_panes.json.
-void PersistPanes(const UiDrawSession& d);
+/// Queues the save. `viewsFromUnreadableFile` is Views::IsFromUnreadableFile of the session's views.
+void PersistPanes(const UiDrawSession& d, bool viewsFromUnreadableFile);
+
+/// The file image PersistPanes saves. It is marked as never to be written when the panes, or the views they name, are
+/// defaults because their file could not be read (#2898): panes rebound to default views would replace the user's.
+PersistentPanesFile BuildPersistedPanes(const std::vector<GridPane>& panes, const std::string& focusedPaneId,
+                                        bool panesFromUnreadableFile, bool viewsFromUnreadableFile);
 
 /// Arm the debounced panes save (mirrors MarkPrefsDirty — ~500 ms window).
 void MarkPanesDirty(UiDrawSession& d);
 
 /// Flush the debounced save when due. Called once per frame by the host.
-void DrainPanesSaveIfDue(UiDrawSession& d);
+void DrainPanesSaveIfDue(UiDrawSession& d, bool viewsFromUnreadableFile);
 
 /// Writes a panes save that is still waiting for its window, at exit. Does nothing when none is pending. Never throws.
-void FlushPanesSave(UiDrawSession& d);
+void FlushPanesSave(UiDrawSession& d, bool viewsFromUnreadableFile);
 
 /// "pane-N" id not colliding with any existing pane id.
 std::string GenerateUniquePaneId(const std::vector<GridPane>& panes);

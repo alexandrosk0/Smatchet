@@ -46,9 +46,9 @@ reviews:
     - '!docs/plans/active/_plan-locks-archive.md'
     - '!docs/self-improvement/**'
     - '!.session-context*'
-    - '!.claude/**'
-    - '!.codex/**'
-    - '!.cursor/**'
+    ## The harness directories (.claude/, .codex/, .cursor/) are NOT excluded: they are
+    ## gitignored, so a file that shows up in one of them in a pull request was force-added, and
+    ## such a file can configure what an agent runs on the maintainer's machine. Review it.
     - '!**/*.min.js'
     - '!**/*.lock'
     ## The agent layer moved to the agent-layer/ submodule

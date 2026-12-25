@@ -50,8 +50,6 @@
 #include <string>
 #include <vector>
 
-extern UiDrawSession g_ui;
-
 namespace {
 
 namespace qf = query_facets;

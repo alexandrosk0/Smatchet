@@ -23,6 +23,7 @@
 #include "SmatchetUiSession.h"
 #include "SmatchetViewsDashboardUi_detail.h"
 #include "UiPerfMonitor.h"
+#include "UiThreadAffinity.h"
 
 #include "imgui.h"
 #include "SmatchetLocalizedImGui.h"
@@ -42,7 +43,20 @@ void EnsurePanesLoaded(UiDrawSession& d) {
     if (d.gridPanesLoaded || !d.cfgInitialized) {
         return;
     }
-    const PersistentPanesFile disk = ConfigManager::LoadPanesOrBootstrap(d.cfg);
+    // PILLAR2_INLINE // est-latency: ~0.5ms (by analogy with the views read in Views::EnsureLoaded, not measured). A
+    // one-shot read per process (the gridPanesLoaded latch) of one small JSON file, or two when no pane is saved: the
+    // first frame needs the layout. Nothing is written here. The project owner approved this read as an exception to
+    // the no-I/O-on-the-UI-thread rule for #2898. The guard tells the runtime gate that it is the reviewed one.
+    const UiThreadAffinity::ScopedAllowInlineRead allowInlineRead;
+    bool bootstrapped = false;
+    const PersistentPanesFile disk = ConfigManager::LoadPanesOrBootstrap(d.cfg, &bootstrapped);
+    if (bootstrapped) {
+        smatchet::config_save::EnqueuePersistentPanes(disk); // off the frame thread
+    }
+    d.gridPanesFromUnreadableFile = disk.FromUnreadableFile;
+    if (disk.FromUnreadableFile) {
+        ConfigManager::NoteUnreadableLayoutFile(ConfigManager::GetPanesPath());
+    }
     // Discard any frame-1 self-healed placeholder — nothing meaningful lives in a
     // pane's runtime state before the first pane-window draw.
     d.gridPanes.clear();
@@ -75,19 +89,9 @@ void EnsurePanesLoaded(UiDrawSession& d) {
     LOG_INFO("GridPaneWindows: loaded %zu pane(s), focused='%s'", d.gridPanes.size(), d.focusedPaneId.c_str());
 }
 
-void PersistPanes(const UiDrawSession& d) {
-    PersistentPanesFile disk;
-    disk.FocusedPaneId = d.focusedPaneId;
-    disk.Panes.reserve(d.gridPanes.size());
-    for (const auto& pane : d.gridPanes) {
-        GridPaneDescriptor desc;
-        desc.Id = pane.id;
-        desc.Title = pane.title;
-        desc.BackendKey = pane.backendKey;
-        desc.ViewId = pane.viewId;
-        disk.Panes.push_back(desc);
-    }
-    ConfigManager::SavePanesToDisk(disk);
+void PersistPanes(const UiDrawSession& d, bool viewsFromUnreadableFile) {
+    smatchet::config_save::EnqueuePersistentPanes(
+        BuildPersistedPanes(d.gridPanes, d.focusedPaneId, d.gridPanesFromUnreadableFile, viewsFromUnreadableFile));
 }
 
 void MarkPanesDirty(UiDrawSession& d) {
@@ -97,20 +101,20 @@ void MarkPanesDirty(UiDrawSession& d) {
     }
 }
 
-void DrainPanesSaveIfDue(UiDrawSession& d) {
+void DrainPanesSaveIfDue(UiDrawSession& d, bool viewsFromUnreadableFile) {
     if (d.gridPanesDirty && std::chrono::steady_clock::now() >= d.gridPanesSaveDueAt) {
         d.gridPanesDirty = false;
-        PersistPanes(d);
+        PersistPanes(d, viewsFromUnreadableFile);
     }
 }
 
-void FlushPanesSave(UiDrawSession& d) {
+void FlushPanesSave(UiDrawSession& d, bool viewsFromUnreadableFile) {
     if (!d.gridPanesLoaded || !d.gridPanesDirty) {
         return;
     }
     d.gridPanesDirty = false;
     try {
-        PersistPanes(d);
+        PersistPanes(d, viewsFromUnreadableFile);
     } catch (const std::exception& ex) {
         LOG_ERROR("GridPaneWindows: panes save at exit failed: %s", ex.what());
     } catch (...) {
@@ -284,7 +288,7 @@ void SmatchetUI::drawGridPaneWindows(AppController& app, UiDrawSession& d) {
     if (SmatchetGridPaneWindows::ApplyPaneAddAndCloseRequests(app, d, ViewState.GetDiskBackends())) {
         SmatchetGridPaneWindows::MarkPanesDirty(d);
     }
-    SmatchetGridPaneWindows::DrainPanesSaveIfDue(d);
+    SmatchetGridPaneWindows::DrainPanesSaveIfDue(d, ViewState.IsFromUnreadableFile());
     serviceLinkGestureWatches(app, d);
 }
 

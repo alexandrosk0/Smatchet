@@ -23,6 +23,9 @@ void Views::EnsureLoaded(const TrackerConfig& cfg) {
         // inline one, so it does not log a violation at every startup.
         const UiThreadAffinity::ScopedAllowInlineRead allowInlineRead;
         Disk = ConfigManager::LoadPersistentViewsFromDisk();
+        if (Disk.FromUnreadableFile) {
+            ConfigManager::NoteUnreadableLayoutFile(ConfigManager::GetViewsPath());
+        }
         Loaded = true;
     }
     ApplyTrackerFromConfig(cfg);
@@ -218,6 +221,14 @@ void Views::Save() {
     smatchet::config_save::EnqueuePersistentViews(Disk);
 }
 
+void Views::SaveBootstrap() {
+    // Defaults standing in for an unreadable file would be refused, with a failure notice for a change the user did
+    // not make (#2898).
+    if (!Disk.FromUnreadableFile) {
+        smatchet::config_save::EnqueuePersistentViews(Disk); // off the frame thread — see Save() above
+    }
+}
+
 void Views::ApplyTrackerFromConfig(const TrackerConfig& cfg) {
     const std::string newKey = ConfigManager::NormalizeViewsBackendKey(cfg.TrackerType);
     if (HasActiveBackend && newKey == ActiveBackendKey) {
@@ -227,8 +238,7 @@ void Views::ApplyTrackerFromConfig(const TrackerConfig& cfg) {
             if (dirty) {
                 Slice_ = ConfigManager::ViewWorkspaceToViewsStore(Disk.Backends[ActiveBackendKey]);
                 Revision_.fetch_add(1);
-                // Pillar 2 (#2026): bootstrap write off the frame thread — see Save() above.
-                smatchet::config_save::EnqueuePersistentViews(Disk);
+                SaveBootstrap();
             }
         }
         return;
@@ -241,8 +251,7 @@ void Views::ApplyTrackerFromConfig(const TrackerConfig& cfg) {
     bool dirty = false;
     ConfigManager::EnsureViewBucketBootstrapped(Disk, ActiveBackendKey, cfg, dirty);
     if (dirty) {
-        // Pillar 2 (#2026): backend-swap bootstrap write off the frame thread — see Save() above.
-        smatchet::config_save::EnqueuePersistentViews(Disk);
+        SaveBootstrap();
     }
     Slice_ = ConfigManager::ViewWorkspaceToViewsStore(Disk.Backends[ActiveBackendKey]);
     Revision_.fetch_add(1);
