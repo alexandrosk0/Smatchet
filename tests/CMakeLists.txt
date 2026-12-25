@@ -419,6 +419,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         # FileIo module; both the Config writers and BackendAuditTrail resolve it here.
         "${CMAKE_SOURCE_DIR}/Source/Core/src/FileIo.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Views.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Panes.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ToolbarConfig.cpp"
         # ConfigManager's deeper closure: Load() round-trips the keybindings block
         # (KeybindingsConfig::Defaults/SetBindingHotkey/FindBindingIndex + its
@@ -469,6 +470,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         Core/TrackerIssueExistsProbe.test.cpp
         Core/Tracker2xxErrorGuard.test.cpp
         Core/BulkImportStatusPure.test.cpp
+        Core/TrackerFieldDisplayTextPure.test.cpp
         Core/TrackerFieldPayloadPure.test.cpp
         # Quality Pillar 6 comments (offline-first S7): sync carry-forward of the saved thread and
         # the comments-modal seed pick (header-only; the thread codec is CommentBlobFormatPure).
@@ -495,6 +497,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         Core/LookupFreshnessPure.test.cpp
         # The attachment disk cache (S13) and the shared download body cap.
         Core/AttachmentCachePure.test.cpp
+        Core/AttachmentOpenPolicyPure.test.cpp
         Core/AttachmentDiskCache.test.cpp
         Core/AttachmentStagingPure.test.cpp
         Core/AttachmentStagingStore.test.cpp
@@ -552,6 +555,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/IssueCreatePipeline.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/IssueCreatePipelineHelpers.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldPayload.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldDisplayTextPure.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldPayloadPure.cpp"
         # TrackerFieldPayloadPure date<->API formatting: the pure half of CompactDateFormat
         # (TryParseJiraDateTime / FormatJiraDateOrDateTimeForApi), split out of the ImGui-bound
@@ -716,6 +720,7 @@ add_executable(SmatchetTests
     # user-facing-text-i18n-sweep — pin a sample of the keys added for literals that
     # previously bypassed the lookup (toasts, palette, toolbar editor, mobile shell).
     Core/I18nSweepLocalization.test.cpp
+    Core/LocalizationCoverage.test.cpp
     # #2591 - the local-database repair/recreate report strings, the sync toast and the Preferences > General
     # strings that stayed English under fr-FR (Sync/CacheRecreateReportText.h; SmatchetLocalization.cpp linked below).
     Core/CacheRebuildReportLocalization.test.cpp
@@ -1183,6 +1188,8 @@ add_executable(SmatchetTests
     Core/LuaAutomationHookPolicyPure.test.cpp
     # SSRF guard — Lua imgui.image http(s)-URL refusal allowlist. Header-only pure predicate.
     Core/LuaImagePathPolicyPure.test.cpp
+    # Which Lua function names a scenario may bind as a cell provider. Header-only.
+    Core/LuaScenarioProviderNamePure.test.cpp
     # issue #2144 — Lua scripts-root derivation: answerable before Initialize latches
     # luaScriptsDirectory_ (plugin OnEarlyInit runs first), and empty rather than cwd-relative
     # when nothing is configured. Header-only pure decision; no extra production .cpp to link.
@@ -1236,6 +1243,7 @@ add_executable(SmatchetTests
     Core/MergeWatchNotifyPure.test.cpp
     Core/IsDescriptionLikeFieldId.test.cpp
     Core/SmatchetFieldViewerKindPure.test.cpp
+    Core/TrackerFieldDisplayTextPure.test.cpp
     Core/TrackerFieldPayloadPure.test.cpp
     Core/TrackerFieldCatalogPure.test.cpp
     Core/TicketSyncService.test.cpp
@@ -1385,6 +1393,7 @@ add_executable(SmatchetTests
     Core/AiLuaPromptRateLimit.test.cpp
     Core/CliArgCoercion.test.cpp
     Core/CliExitCodes.test.cpp
+    Core/CliSpawnExit.test.cpp
     # EmitEnvelope flushes stdout before returning (the Bucket-E lane read an unflushed, lost envelope as a collapse).
     Core/CliEnvelopeEmit.test.cpp
     # Source-aware destructive guard (security audit 2026-06-13 #2/#3). Pure
@@ -1624,6 +1633,7 @@ add_executable(SmatchetTests
     Core/ProjectListLookup.test.cpp
     Core/KnownJiraProjects.test.cpp
     Core/AttachmentCachePure.test.cpp
+    Core/AttachmentOpenPolicyPure.test.cpp
     Core/AttachmentUncachedStore.test.cpp
     Core/AttachmentDiskCache.test.cpp
     # input-ux-w3-attachments-drop-paste S2 — staging store decisions + file work.
@@ -1824,6 +1834,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/JqlUserDisplayPure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneQuerySuggestEnginePure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/MergeWatchNotifyPure.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldDisplayTextPure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldPayloadPure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldCatalogPure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/JqlProjectScope.cpp"
@@ -2105,6 +2116,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/AiPrefsValidator.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Standalone/CliArgCoercion.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Standalone/CliExitCodes.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Standalone/CliSpawnExit.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Standalone/CliEnvelope.cpp"
     # Natural-order key/issuekey sort — exercises CompareIssueKeyNatural
     # (inline in StringUtil.h) which CompareFieldValuesForSort dispatches to.
@@ -2248,6 +2260,8 @@ add_executable(SmatchetTests
     # default-pane bootstrap (plan item 13) + GridPane per-pane sort-cache isolation
     # (plan items 7/10). ConfigManager_Panes.cpp is the new production TU.
     Core/ConfigManagerPanes.test.cpp
+    # smatchet_views.json / smatchet_panes.json that cannot be read (#2898).
+    Core/LayoutFileUnreadable.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Panes.cpp"
     # PR #962 review fixes — pure pane-request core (close sweep focus-reassignment
     # report, min-1 invariant, "+" duplicate, cross-backend view self-repair gate).
@@ -2781,6 +2795,10 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/AppControllerFieldCatalog.posix.test.cpp
         # A settings file that cannot be read at startup: saved recent picks survive, and the toast text (#2646).
         Core/AppControllerUnreadableConfig.posix.test.cpp
+        # The same file runs in SmatchetTests: this is the binary that runs on Linux (#2898).
+        Core/LayoutFileUnreadable.test.cpp
+        # The same through the UI session: EnsurePanesLoaded and PersistPanes (#2898).
+        Core/PaneLayoutSession.posix.test.cpp
         # A Jira site switch re-arms every pane still on the previous Jira site to sync on the new one (#2446).
         Core/AppControllerJiraSiteSwitch.posix.test.cpp
         # The same file runs in SmatchetTests: this is the binary that runs on Linux.

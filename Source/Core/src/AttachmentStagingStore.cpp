@@ -503,9 +503,11 @@ AttachmentStagingStore::AttachmentStagingStore(std::string userDataDir, std::int
 
 StagingLimits AttachmentStagingStore::Limits() const { return fixedLimits_ ? limits_ : StagingLimits::FromTunables(); }
 
-void AttachmentStagingStore::SetReferencedIdsProvider(std::function<bool(std::set<std::string>&)> provider) {
+void AttachmentStagingStore::SetReferencedIdsProvider(std::function<bool(std::set<std::string>&)> provider,
+                                                      StagedCopyLeases* leases) {
     std::lock_guard<std::mutex> lock(mutex_);
     referencedProvider_ = std::move(provider);
+    leases_ = leases;
 }
 
 void AttachmentStagingStore::SetOwner(const std::string& owner) {
@@ -675,11 +677,6 @@ void AttachmentStagingStore::AdoptReferenced(const std::set<std::string>& refere
 bool AttachmentStagingStore::ReserveSpace(const std::string& id, std::uint64_t bytes, std::string& outError) {
     std::lock_guard<std::mutex> serial(reserveMutex_);
     const std::uint64_t capBytes = Limits().StoreCapBytes;
-    std::function<bool(std::set<std::string>&)> provider;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        provider = referencedProvider_;
-    }
     for (int attempt = 0; attempt < 2; ++attempt) {
         // Snapshot the copies in flight and their reservation together: a copy that finishes after this
         // point is excluded from the scan but still counted through the snapshot's reservation.
@@ -701,7 +698,8 @@ bool AttachmentStagingStore::ReserveSpace(const std::string& id, std::uint64_t b
             return true;
         }
         std::set<std::string> referenced;
-        if (attempt == 0 && provider && provider(referenced)) {
+        std::unique_lock<std::mutex> noNewLease;
+        if (attempt == 0 && CollectInUse(noNewLease, referenced)) {
             EvictForSpaceSerialized(referenced, sessionStartSec_, bytes);
         }
     }
@@ -998,6 +996,32 @@ std::size_t AttachmentStagingStore::SweepOrphans(const std::set<std::string>& re
         LOG_INFO("AttachmentStagingStore: swept %zu unreferenced staged file(s)", doomed.size());
     }
     return doomed.size();
+}
+
+bool AttachmentStagingStore::CollectInUse(std::unique_lock<std::mutex>& noNewLease, std::set<std::string>& out) {
+    std::function<bool(std::set<std::string>&)> provider;
+    StagedCopyLeases* leases = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        provider = referencedProvider_;
+        leases = leases_;
+    }
+    if (leases != nullptr) {
+        noNewLease = leases->LockForDeletion();
+        leases->AddLeased(out); // before the queues: a lease goes only once its row is written
+    }
+    return provider && provider(out);
+}
+
+bool AttachmentStagingStore::SweepUnused(std::int64_t nowSec, std::size_t& outRemoved) {
+    outRemoved = 0;
+    std::set<std::string> inUse;
+    std::unique_lock<std::mutex> noNewLease;
+    if (!CollectInUse(noNewLease, inUse)) {
+        return false;
+    }
+    outRemoved = SweepOrphans(inUse, nowSec);
+    return true;
 }
 
 bool AttachmentStagingStore::EvictForSpace(const std::set<std::string>& referencedIds, std::int64_t sessionStartSec,

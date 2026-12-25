@@ -488,3 +488,25 @@ TEST_CASE("startup cache open: a second retry while the first retry's worker is 
     std::error_code ec;
     ghc::filesystem::remove_all(dir, ec);
 }
+
+TEST_CASE("startup cache open: the one-time Plane view check is not used up by an unreadable views file (#2898)") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db("startup_plane_sweep.sqlite");
+    const std::string viewsPath = ConfigManager::GetViewsPath();
+    std::ofstream(viewsPath, std::ios::binary) << "{}";
+    const auto openOnce = [&db]() {
+        AppController app;
+        app.StartStartupCacheOpenForTest(db.Path, "Plane@test#1");
+        REQUIRE(app.WaitForLocalCacheOpen(std::chrono::seconds(20)));
+    };
+    const auto checkUsedUp = [&db]() {
+        return LocalCacheManager(db.Path).HasCacheMetaFlag("legacy_plane_view_swept_v1");
+    };
+
+    ghc::filesystem::resize_file(viewsPath, 64u * 1024u * 1024u + 1u); // over the read cap: unreadable everywhere
+    openOnce();
+    CHECK_FALSE(checkUsedUp());
+    ghc::filesystem::resize_file(viewsPath, 2u);
+    openOnce();
+    CHECK(checkUsedUp());
+}

@@ -739,8 +739,12 @@ runs:
         # --- Is CodeRabbit installed? (probe .coderabbit.yaml/.yml) ------------
         # Fall through to PASS when CR is not installed — same posture as
         # merge-gates.sh (a repo without CR must not be blocked by this gate).
-        # Probe at the PR head SHA (not the default branch) so a PR that
-        # adds/removes .coderabbit.y*ml is evaluated against its own state.
+        # Probe at the PR head SHA first, so a PR that ADDS .coderabbit.y*ml is
+        # evaluated against its own state. A PR that removes it is caught by the
+        # default-branch probe below. That closes the delete-the-config route only: a PR
+        # can still narrow what CodeRabbit reads by editing the config, and this action runs
+        # from the PR's own checkout. A diff that touches .coderabbit.y*ml or this action
+        # therefore needs the owner's review (AGENTS.md, "Outside contributions").
         #
         # H12 (fail-closed): a confirmed HTTP 404 means the file is truly absent
         # → cr_installed=false. ANY other non-zero exit (auth, network, 5xx,
@@ -769,6 +773,22 @@ runs:
           fi
         elif [ "$yaml_probe" = err ]; then
           echo "WARN: .coderabbit.yaml probe failed with non-404 error; assuming CR installed (fail closed)" >&2
+        fi
+        # A pull request must not be able to switch its own review off: if the head has no
+        # CodeRabbit config but the repository's default branch does, the PR is deleting (or
+        # renaming) it, and the gate still applies. Only a repository with no config on either
+        # side is "not installed". A failed lookup counts as installed (fail closed), as above.
+        if [ "$cr_installed" = false ]; then
+          probe_default_404() {
+            local path="$1" out rc=0
+            out=$(gh api "repos/${OWNER}/${REPO}/contents/${path}" 2>&1 >/dev/null) || rc=$?
+            if [ "$rc" -eq 0 ]; then echo ok; return; fi
+            if printf '%s' "$out" | grep -q "HTTP 404"; then echo 404; else echo err; fi
+          }
+          if [ "$(probe_default_404 .coderabbit.yaml)" != 404 ] || [ "$(probe_default_404 .coderabbit.yml)" != 404 ]; then
+            echo "WARN: head ${SHA:0:12} has no CodeRabbit config but the default branch does (or could not be read); the gate still applies" >&2
+            cr_installed=true
+          fi
         fi
         if [ "$cr_installed" = false ]; then
           post success "CodeRabbit not installed — gate not applicable"

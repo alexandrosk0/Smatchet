@@ -148,7 +148,7 @@ bool ParseStagedMeta(const std::string& json, StagedMeta& out) {
     m.FileName = name->get<std::string>();
     m.SizeBytes = size->get<std::uint64_t>();
     m.Sha256 = sha->get<std::string>();
-    if (!IsStagedId(m.Id) || m.FileName.empty() || smatchet::attachments::SanitizeFileName(m.FileName) != m.FileName ||
+    if (!IsStagedId(m.Id) || m.FileName.empty() || !smatchet::attachments::IsStoredUploadFileName(m.FileName) ||
         StagedDataFileName(m.FileName) != m.FileName || !IsSha256Hex(m.Sha256)) {
         return false;
     }

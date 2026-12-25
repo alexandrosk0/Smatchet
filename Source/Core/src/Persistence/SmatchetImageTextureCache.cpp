@@ -203,13 +203,18 @@ static bool DecodeWithStb(const unsigned char* bytes, size_t byteCount, std::vec
     // nothing) so a malicious oversized image is rejected before the full stbi_load decode/alloc
     // (memory-pressure DoS, SECURITY_AUDIT_2026-06-13 synthesis #9). Overflow-safe pixel-budget
     // math lives in the pure IconDimensionsWithinCap helper.
-    if (stbi_info_from_memory(bytes, static_cast<int>(byteCount), &w, &h, &channels) != 0) {
-        if (!smatchet::IconDimensionsWithinCap(w, h, kMaxIconDimension, kMaxIconPixelBytes)) {
-            LOG_WARN("Image rejected before decode: dimensions %dx%d exceed icon limit (%d) or pixel budget.", w, h,
-                     kMaxIconDimension);
-            outError = "Image dimensions exceed icon limit.";
-            return false;
-        }
+    // Fail closed: when the header cannot be read the size is unknown, and the decode below would
+    // allocate for whatever the file claims. stbi_info and stbi_load use different code paths, so one
+    // failing does not mean the other will.
+    if (stbi_info_from_memory(bytes, static_cast<int>(byteCount), &w, &h, &channels) == 0) {
+        outError = "stb_image: image header could not be read.";
+        return false;
+    }
+    if (!smatchet::IconDimensionsWithinCap(w, h, kMaxIconDimension, kMaxIconPixelBytes)) {
+        LOG_WARN("Image rejected before decode: dimensions %dx%d exceed icon limit (%d) or pixel budget.", w, h,
+                 kMaxIconDimension);
+        outError = "Image dimensions exceed icon limit.";
+        return false;
     }
     w = 0;
     h = 0;
