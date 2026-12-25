@@ -12,6 +12,7 @@
 
 #include "ConfigManager.h"
 #include "FieldIconPathScope.h"
+#include "FileIo.h"
 #include "Logger.h"
 #include "LuaImagePathPolicyPure.h"
 #include "TunableLimits.h"
@@ -45,7 +46,7 @@ bool FieldIconPathIsAllowed(const std::string& absStr, const std::string& luaScr
         ec.clear();
     }
 
-    const std::string base = ConfigManager::GetRuntimeAssetDirectory();
+    const std::string base = smatchet::fileio::PathAsUtf8(ConfigManager::GetRuntimeAssetDirectory());
 
     if (!base.empty()) {
 
@@ -65,7 +66,8 @@ bool FieldIconPathIsAllowed(const std::string& absStr, const std::string& luaScr
 // The same roots by text alone, each as configured and in its real form. Only the roots themselves are looked up on
 // the disk, never `path`.
 bool FieldIconPathIsAllowedByText(const ghc::filesystem::path& path, const std::string& luaScriptsDirectory) {
-    for (const std::string& root : {luaScriptsDirectory, ConfigManager::GetRuntimeAssetDirectory()}) {
+    for (const std::string& root :
+         {luaScriptsDirectory, smatchet::fileio::PathAsUtf8(ConfigManager::GetRuntimeAssetDirectory())}) {
         if (root.empty()) {
             continue;
         }

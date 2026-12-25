@@ -795,7 +795,7 @@ void LuaConsolePlugin::OnEarlyInit(AppController& app) {
         }
         /* PILLAR2_WORKER_ONLY */ // est-latency: ~1ms — plugin Initialize() runs at startup, not in the render loop; no
                                   // frame budget applies.
-        std::ifstream f(p, std::ios::binary);
+        ghc::filesystem::ifstream f(ghc::filesystem::u8path(p), std::ios::binary);
         return f.is_open();
     };
     LOG_INFO("LuaConsolePlugin: Automation.lua resolved=\"%s\" readable=%s", autoPath.c_str(),

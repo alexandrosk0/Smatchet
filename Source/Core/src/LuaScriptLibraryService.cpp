@@ -8,6 +8,7 @@
 
 #include "ILuaScriptLibraryDeps.h"
 #include "ConfigManager.h"      // ConfigManager::AtomicWriteTextFile — hardened temp-then-rename writer
+#include "FileIo.h"             // smatchet::fileio::PathAsUtf8 — the host may publish the root in the ANSI code page
 #include "EnvUtil.h"            // smatchet::env::ReadVar — portable getenv (SMATCHET_LUA_CONSENT kill-switch)
 #include "LuaScriptConsent.h"   // consent decision core (path + sha-256 fingerprints)
 #include "LuaScriptsRootPure.h" // scripts-root derivation shared with the pre-Initialize path (#2144)
@@ -34,7 +35,7 @@ namespace {
 // automation-script editor uses; scripts are small.
 bool ReadLuaScriptBytesCapped(const std::string& resolvedPath, std::string& outBytes) {
     constexpr std::streamoff kMaxLuaScriptBytes = 8ll * 1024 * 1024;
-    std::ifstream ifs(resolvedPath, std::ios::binary);
+    ghc::filesystem::ifstream ifs(ghc::filesystem::u8path(resolvedPath), std::ios::binary);
     if (!ifs.is_open()) {
         return false;
     }
@@ -92,8 +93,9 @@ std::string LuaScriptLibraryService::LuaScriptsRootDirectory() const {
     // The latched member wins once Initialize has assigned it; before that (plugin OnEarlyInit,
     // #2144) the same root is derived from the runtime asset directory the host published during
     // bootstrap. Still empty — never cwd-relative — when no asset directory is configured.
-    return smatchet::lua_scripts::ResolveScriptsRoot(deps_.LatchedLuaScriptsDirectory(),
-                                                     ConfigManager::GetRuntimeAssetDirectory());
+    // In UTF-8, as every reader below, the listing and the config file (which keeps approved paths) expect it (#2904).
+    return smatchet::fileio::PathAsUtf8(smatchet::lua_scripts::ResolveScriptsRoot(
+        deps_.LatchedLuaScriptsDirectory(), ConfigManager::GetRuntimeAssetDirectory()));
 }
 
 std::string LuaScriptLibraryService::ResolveLuaScriptPath(const std::string& filename) const {
@@ -222,7 +224,7 @@ std::string LuaScriptLibraryService::GetAutomationScriptContent() {
     if (path.empty())
         return "";
 
-    std::ifstream ifs(path, std::ios::binary);
+    ghc::filesystem::ifstream ifs(ghc::filesystem::u8path(path), std::ios::binary);
 
     if (!ifs.is_open())
         return "";

@@ -20,6 +20,16 @@
 #include <string>
 #include <vector>
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 using smatchet_tests::DataSyncFaultScope;
 using smatchet_tests::FakeLuaScriptLibraryDeps;
 using smatchet_tests::ScopedTempDir;
@@ -28,7 +38,7 @@ using smatchet_tests::TestEnvGuard;
 namespace {
 
 void WriteFile(const std::string& path, const std::string& bytes) {
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    ghc::filesystem::ofstream out(ghc::filesystem::u8path(path), std::ios::binary | std::ios::trunc);
     REQUIRE(out.is_open());
     out << bytes;
 }
@@ -147,6 +157,48 @@ TEST_CASE("LuaScriptLibraryService lists *.lua files sorted, case-insensitive, r
     CHECK(files[0] == "B.lua");
     CHECK(files[1] == "a.LUA");
 }
+
+// Names in UTF-8 throughout; on Windows a narrow stream would read these bytes in the ANSI code page (#2904).
+TEST_CASE("LuaScriptLibraryService lists, approves and reads a script with a non-ASCII folder and name") {
+    LuaConsentEnvGuard consentEnv(nullptr);
+    Fixture f;
+    const std::string folder = f.scripts.Path() + "/M\xC3\xBCller";
+    ghc::filesystem::create_directory(ghc::filesystem::u8path(folder));
+    f.deps.LatchedDir = folder + "/";
+    const std::string name = "H\xC3\xA4kchen.lua";
+    WriteFile(folder + "/" + name, "return 1");
+
+    REQUIRE(f.service.ListLuaScriptFiles() == std::vector<std::string>{name});
+    const std::string path = f.service.ResolveLuaScriptPath(name);
+    std::string bytes;
+    CHECK(LuaScriptLibraryService::ReadScriptBytesCapped(path, bytes));
+    CHECK(bytes == "return 1");
+    CHECK(f.service.ApproveLuaScript(name).has_value());
+    std::string reason;
+    CHECK(f.service.IsLuaScriptConsented(path, false, reason));
+
+    std::string error;
+    CHECK(f.service.SaveAutomationScriptContent("return 2", error));
+    CHECK(f.service.GetAutomationScriptContent() == "return 2");
+}
+
+#if defined(_WIN32)
+TEST_CASE("LuaScriptLibraryService turns a scripts root in the ANSI code page into UTF-8") {
+    // The program folder as GetModuleFileNameA returns it. A code page without this letter cannot name the folder.
+    char ansi[8] = {};
+    BOOL lost = FALSE;
+    const bool utf8Page = GetACP() == CP_UTF8; // there the letter is UTF-8 already, and lpUsedDefaultChar is refused
+    REQUIRE(WideCharToMultiByte(CP_ACP, utf8Page ? 0 : WC_NO_BEST_FIT_CHARS, L"\u00FC", -1, ansi, sizeof(ansi), nullptr,
+                                utf8Page ? nullptr : &lost) > 0);
+    Fixture f;
+    f.deps.LatchedDir = std::string("C:/M") + ansi + "ller/Scripts/";
+    if (lost == FALSE) {
+        CHECK(f.service.LuaScriptsRootDirectory() == "C:/M\xC3\xBCller/Scripts/");
+    }
+    f.deps.LatchedDir = "C:/M\xC3\xBCller/Scripts/"; // a host that publishes UTF-8
+    CHECK(f.service.LuaScriptsRootDirectory() == f.deps.LatchedDir);
+}
+#endif
 
 TEST_CASE("LuaScriptLibraryService blocks an unapproved script and asks for the window only when interactive") {
     Fixture f;

@@ -52,6 +52,30 @@ std::wstring Utf8ToWide(const std::string& s) {
 }
 #endif
 
+std::string PathAsUtf8(const std::string& path) {
+#if defined(_WIN32)
+    if (path.empty() || MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.c_str(), -1, nullptr, 0) > 0) {
+        return path;
+    }
+    const int wideLen = MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, path.c_str(), -1, nullptr, 0);
+    if (wideLen <= 1) {
+        return path;
+    }
+    std::wstring wide(static_cast<std::size_t>(wideLen), L'\0'); // both lengths count the terminator
+    MultiByteToWideChar(CP_ACP, MB_ERR_INVALID_CHARS, path.c_str(), -1, &wide[0], wideLen);
+    const int len = WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    if (len <= 1) {
+        return path;
+    }
+    std::string utf8(static_cast<std::size_t>(len), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), -1, &utf8[0], len, nullptr, nullptr);
+    utf8.resize(static_cast<std::size_t>(len - 1));
+    return utf8;
+#else
+    return path;
+#endif
+}
+
 namespace {
 
 constexpr const char* kTempMarker = ".part-";

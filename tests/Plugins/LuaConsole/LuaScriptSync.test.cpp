@@ -21,13 +21,13 @@ using smatchet::lua_consent::FingerprintLuaScript;
 namespace {
 
 void Put(const std::string& path, const std::string& bytes) {
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    ghc::filesystem::ofstream out(ghc::filesystem::u8path(path), std::ios::binary | std::ios::trunc);
     REQUIRE(out.is_open());
     out << bytes;
 }
 
 std::string Get(const std::string& path) {
-    std::ifstream in(path, std::ios::binary);
+    ghc::filesystem::ifstream in(ghc::filesystem::u8path(path), std::ios::binary);
     return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
 }
 
@@ -52,6 +52,15 @@ TEST_CASE("Script sync writes the edited text and reports the new version") {
     CHECK(result.Step == ScriptSyncStep::Write);
     CHECK(Get(path) == "return 2");
     CHECK(result.DiskFingerprint == FingerprintLuaScript("return 2"));
+}
+
+TEST_CASE("Script sync reads and writes a script whose name is not ASCII") {
+    const smatchet_tests::ScopedTempDir dir("smatchet_script_sync");
+    const std::string path = dir.File("H\xC3\xA4kchen.lua");
+    Put(path, "return 1");
+    const ScriptSyncResult result = SyncScriptFile(Edited(path, "return 1", "return 2"));
+    CHECK(result.Step == ScriptSyncStep::Write);
+    CHECK(Get(path) == "return 2");
 }
 
 TEST_CASE("Script sync keeps the old script when the write fails, and says so") {

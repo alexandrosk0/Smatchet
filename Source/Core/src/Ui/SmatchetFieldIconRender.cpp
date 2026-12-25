@@ -3,6 +3,7 @@
 #include "AppController.h"
 #include "CappedBodyAccumulator.h"
 #include "ConfigManager.h"
+#include "FileIo.h"
 #include "LaunchClaim.h"
 #include "Logger.h"
 #include "TunableLimits.h"
@@ -71,7 +72,7 @@ std::string TryBundledPriorityPngPath(const std::string& slug) {
     if (slug.empty() || !SlugIsKnown(slug)) {
         return std::string();
     }
-    const std::string base = ConfigManager::GetRuntimeAssetDirectory();
+    const std::string base = smatchet::fileio::PathAsUtf8(ConfigManager::GetRuntimeAssetDirectory());
     if (base.empty()) {
         return std::string();
     }
@@ -860,8 +861,8 @@ bool TryGetInlineFieldIconTexture(const AppController& app, const TrackerField& 
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)
     std::string mapPath;
     if (app.TryGetFieldIconMapTarget(field.Id, &field, rawValue, mapPath)) {
-        // An empty result is a refusal (a path outside the scripts folder, or one that does not
-        // resolve): the raw path is never loaded in its place.
+        // An empty result is a refusal (a path outside the app folder and the scripts folder, or one
+        // that does not resolve): the raw path is never loaded in its place.
         const std::string resolved = app.ResolveFieldIconAssetPath(mapPath);
         if (resolved.empty()) {
             outError = "Icon path is not an allowed asset path.";

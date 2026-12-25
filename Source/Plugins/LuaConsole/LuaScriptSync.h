@@ -22,7 +22,7 @@ namespace lua_console_detail {
 /// any time on a network share or behind a virus scanner.
 inline LuaScriptReadStatus ReadScriptFile(const std::string& path, std::string& out) {
     constexpr std::streamoff kMaxLuaScriptBytes = 8ll * 1024 * 1024;
-    std::ifstream f(path, std::ios::binary);
+    ghc::filesystem::ifstream f(ghc::filesystem::u8path(path), std::ios::binary);
     if (!f) {
         // Missing only when the disk says so. A share that is away or a file someone else holds is there but
         // unreadable, and must never look like a new, empty script.

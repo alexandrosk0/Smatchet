@@ -30,6 +30,11 @@ namespace fileio {
 std::wstring Utf8ToWide(const std::string& s);
 #endif
 
+// `path` as UTF-8. On Windows a path that is not UTF-8 is read as the active code page, which is what the host's
+// narrow Win32 calls return for the program folder; text that is already UTF-8 comes back as it is, and so does a path
+// that cannot be converted. Everywhere else `path` is returned unchanged.
+std::string PathAsUtf8(const std::string& path);
+
 // Options for WriteFileAtomically.
 struct AtomicWriteOptions {
     // POSIX: create the file mode 0600 and pin it with fchmod before the first byte is written, so a
