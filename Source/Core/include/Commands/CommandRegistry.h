@@ -3,6 +3,8 @@
 
 #include "Commands/Command.h"
 
+#include <atomic>
+#include <cstdint>
 #include <deque>
 #include <mutex>
 #include <string>
@@ -50,6 +52,10 @@ class CommandRegistry {
     /// existence test, `Contains` is enough.
     const Command* FindLocked(const std::string& name) const;
 
+    /// Changes on every successful Register, without taking the registry lock. Values are never 0 and never
+    /// shared by two registries of the process, so a cached lookup keyed on it cannot outlive its registry.
+    std::uint64_t Revision() const noexcept { return revision_.load(std::memory_order_acquire); }
+
     /// Thread-safe copy of all registered commands (alphabetical by name).
     std::vector<Command> All() const;
 
@@ -87,6 +93,7 @@ class CommandRegistry {
     std::unordered_map<std::string, Command> byName_;
     std::unordered_map<std::string, std::string> aliasToName_;
     std::deque<std::string> recents_;
+    std::atomic<std::uint64_t> revision_;
     bool persistRecents_ = true; ///< false after a load from an unreadable config; guarded by `mutex_`
 };
 

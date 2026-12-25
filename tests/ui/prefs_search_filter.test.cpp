@@ -38,8 +38,6 @@
 #include <nlohmann/json.hpp>
 #include <string>
 
-extern UiDrawSession g_ui;
-
 namespace {
 
 using prefs_test::WindowIsLive;

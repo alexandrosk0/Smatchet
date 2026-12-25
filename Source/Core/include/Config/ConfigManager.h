@@ -395,6 +395,8 @@ struct TrackerConfig {
     bool MigratedTabKeysV1 = false;
     /// One-shot seed of the grid column and sort-rule keys (migrated_grid_column_keys_v1).
     bool MigratedGridColumnKeysV1 = false;
+    /// One-shot seed of the read-only tables' column keys, ui.table.* (migrated_table_column_keys_v1).
+    bool MigratedTableColumnKeysV1 = false;
     // One-shot migration flag: seeds the app-wide action keys (view.refresh_active F5 / Ctrl+R and its
     // full-download row, issue.new_draft, view.save_active, view.save_as_new, view.dashboard.new_view and
     // .apply), adds Ctrl+K to a command-palette row that still holds only Ctrl+Shift+P, and drops an

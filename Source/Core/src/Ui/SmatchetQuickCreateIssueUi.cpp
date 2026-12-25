@@ -21,6 +21,7 @@
 #include "SmatchetTheme.h"
 #include "SmatchetToast.h"
 #include "SmatchetUiSession.h"
+#include "Ui/GuardedFutureGet.h"
 #include "SmatchetWindowExpand.h"
 #include "StringUtil.h"
 #include "Ui/SmatchetComposerAssist.h"
@@ -233,7 +234,7 @@ void LaunchContextPrefill(AppController& app, UiDrawSession& d) {
                 LOG_WARN("QuickCreateIssueUi: host context snapshot rejected: %s", parseErr.c_str());
             }
         }
-        app.PostToMainThread([&d, text]() {
+        app.PostCompletionToMainThread([&d, text]() {
             if (!d.quickCreateDescUserEdited && !text->empty()) {
                 AssignBuf(d.quickCreateDescBuf, kQcDescBufCap, *text);
             }
@@ -380,7 +381,7 @@ void PollCreateFuture(AppController& app, UiDrawSession& d) {
         d.quickCreateFuture.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
         return;
     }
-    const IssueCreateResult r = d.quickCreateFuture.get();
+    const IssueCreateResult r = smatchet::ui::GetFutureOr(d.quickCreateFuture, smatchet::ui::CreateResultForFailedTask);
     d.quickCreateInFlight = false;
     if (r.Ok) {
         SmatchetToastManager::Instance().Push(
@@ -450,12 +451,8 @@ void DrawProjectRow(AppController& app, UiDrawSession& d) {
     ImGui::SameLine(110.0f);
     ImGui::SetNextItemWidth(-FLT_MIN);
     const TrackerConfig& cfg = d.cfg;
-    std::string backendKind;
-    std::string endpoint;
-    SmatchetProjectPicker::ResolveBackendKindAndEndpoint(cfg, backendKind, endpoint);
     std::string selected = d.quickCreateDraft.ProjectKey;
-    if (!SmatchetProjectPicker::Draw("quick_create_project", d.quickCreateProjectPickerState, app, backendKind,
-                                     endpoint, selected)) {
+    if (!SmatchetProjectPicker::Draw("quick_create_project", d.quickCreateProjectPickerState, app, cfg, selected)) {
         return;
     }
     d.quickCreateDraft.ProjectKey = selected;

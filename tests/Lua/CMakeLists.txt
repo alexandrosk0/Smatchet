@@ -35,6 +35,8 @@ add_executable(SmatchetLuaTests
     # The table create_issue returns for a live create (Lua/LuaIssueCreateResult.h). Header-only.
     LuaIssueCreateResult.test.cpp
     LuaWindowSetting.test.cpp
+    # Sandboxed load of a scenario's cell provider (Lua/LuaSandboxedFunctionLoad.h). Header-only.
+    LuaSandboxedFunctionLoad.test.cpp
     # Phase 6b: link the lifted, ImGui-free production TU directly so the
     # round-trip test exercises the real `smatchet::lua::InitLuaCore` body
     # (per the Phase-5 mcp-pure recipe -- production .cpp on the test target's

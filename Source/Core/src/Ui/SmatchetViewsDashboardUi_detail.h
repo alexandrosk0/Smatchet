@@ -7,9 +7,12 @@
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <unordered_set>
 #include <vector>
+
+struct Keybinding;
 
 class AppController;
 struct UiDrawSession;
@@ -288,6 +291,13 @@ inline std::string FindViewName(const ViewsStore& store, const std::string& id, 
 
 void SyncWithCurrentView(AppController& app, UiDrawSession& d, const ViewsStore& store, bool pushHistory);
 
+/// Loads the Views editor's draft and its text buffers from a saved view, dropping any edit in progress.
+void LoadBuffersFromView(UiDrawSession& d, const ViewDefinition& view);
+
+/// Brings the draft in line with the active view before anything reads it (a view switch reloads it, else it is
+/// rebased), keeping what the user edited.
+void SyncViewsEditorDraft(UiDrawSession& d, const ViewDefinition& active);
+
 /// Embedded JQL editor for the Filter tab — input + clear + autocomplete
 /// popup. The surrounding tab provides its own label and "open in browser"
 /// chrome. The popup is drawn as part of this call. `drawProjectPill` appends
@@ -307,9 +317,13 @@ bool DrawHorizontalSplitter(const char* id, float* widthLeft, float minLeft, flo
 /// source for the payload type "VIEWS_REORDER_ROW" carrying the row index.
 void DrawDragHandle(const char* id, int rowIndex, const char* payloadType);
 
+/// The words after "Column order": how to move a row, with the keys now bound to ui.list.move_up / move_down. Only the
+/// drag is named when one of them has no key.
+std::string ColumnOrderHint(const std::vector<Keybinding>& bindings);
+
 /// Begins a drag-and-drop target on the previously drawn item that accepts the
 /// "VIEWS_REORDER_ROW" payload and reorders entries in `order` accordingly.
-/// Also handles Alt+Up / Alt+Down for the focused row when keyboardFocusRow ==
+/// Also takes ui.list.move_up / ui.list.move_down for the focused row when keyboardFocusRow ==
 /// rowIndex, swapping with neighbour and updating *keyboardFocusRow.
 /// Returns true if the order was mutated this frame (caller can mark dirty).
 bool HandleRowReorder(int rowIndex, std::vector<std::string>& order, int* keyboardFocusRow, const char* payloadType);
@@ -320,3 +334,20 @@ bool HandleRowReorder(int rowIndex, std::vector<std::string>& order, int* keyboa
 void TickDragDropAutoScroll();
 
 } // namespace SmatchetViewsDashboardUiDetail
+
+// Shared per-frame state for the drawViewsDashboardWindow section helpers (function-size
+// decomposition). SmatchetUI::buildViewsCtx makes it once per frame, action closures included, so the
+// tab bodies stay layout-only; it is passed by reference into each section helper.
+struct ViewsDashboardDrawCtx {
+    AppController& app;
+    UiDrawSession& d;
+    const ViewsStore& store;
+    const ViewDefinition* activeView;
+    // Sidebar layout, computed once in the orchestrator and consumed by drawViewsSidebar.
+    float sidebarWidth;
+    std::function<void()> applyAndSync;
+    std::function<void()> discardChanges;
+    std::function<void()> createNewView;
+    std::function<void(const std::string&)> requestActivate;
+    std::function<void(const std::string&)> activateView;
+};

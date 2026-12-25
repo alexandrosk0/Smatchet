@@ -20,6 +20,7 @@ setup() {
     cat >"$SMATCHET_EXE" <<'STUB'
 #!/usr/bin/env bash
 platform="$XDG_CONFIG_HOME/Smatchet"
+[ "$(uname -s)" != Darwin ] || platform="$HOME/Library/Application Support/Smatchet"
 dir="${SMATCHET_USER_DATA:-$platform}"
 import=1
 [ -z "${SMATCHET_USER_DATA:-}" ] || import=0
@@ -99,4 +100,48 @@ teardown() { rm -rf "$FIX"; }
 @test "a missing binary is exit 2, not a pass" {
     SMATCHET_EXE="$FIX/none" run bash "$DRIVER"
     [ "$status" -eq 2 ]
+}
+
+@test "on macOS the platform profile is under Library/Application Support" {
+    mkdir "$FIX/bin"
+    printf '#!/usr/bin/env bash\necho Darwin\n' >"$FIX/bin/uname"
+    chmod +x "$FIX/bin/uname"
+    export PATH="$FIX/bin:$PATH"
+    STUB_MODE=ok run bash "$DRIVER"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Passed: 4  Failed: 0"* ]]
+    STUB_MODE=also-platform run bash "$DRIVER"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"Application Support/Smatchet/imgui.ini"* ]]
+}
+
+@test "a portable build is refused before any launch" {
+    printf '# comment\r\n  Portable\r\n' >"$FIX/smatchet_storage_mode.txt"
+    STUB_MODE=ok run bash "$DRIVER"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"smatchet_storage_mode.txt puts this build in portable mode"* ]]
+    [[ "$output" != *"launching the window"* ]]
+}
+
+@test "a build whose marker says shared still runs" {
+    printf 'shared\n# or: portable\n' >"$FIX/smatchet_storage_mode.txt"
+    STUB_MODE=ok run bash "$DRIVER"
+    [ "$status" -eq 0 ]
+}
+
+@test "a portable build behind a symlink is refused too" {
+    [ "$(uname -s)" = Linux ] || skip "only Linux resolves the exe path through symlinks"
+    mkdir "$FIX/link"
+    ln -s "$SMATCHET_EXE" "$FIX/link/Smatchet"
+    printf 'portable\n' >"$FIX/smatchet_storage_mode.txt"
+    SMATCHET_EXE="$FIX/link/Smatchet" STUB_MODE=ok run bash "$DRIVER"
+    [ "$status" -eq 2 ]
+    [[ "$output" != *"launching the window"* ]]
+}
+
+@test "a carriage return ends the word in the marker, as it does for the app" {
+    printf 'portable\rshared\n' >"$FIX/smatchet_storage_mode.txt"
+    STUB_MODE=ok run bash "$DRIVER"
+    [ "$status" -eq 2 ]
+    [[ "$output" != *"launching the window"* ]]
 }

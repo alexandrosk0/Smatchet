@@ -217,7 +217,7 @@ void SmatchetToolbarUi::RefreshTrackerAppendCache(AppController& app) {
         if (it != disk.Backends.end()) {
             append = it->second.ToolbarAppend;
         }
-        app.PostToMainThread([this, key, append]() {
+        app.PostCompletionToMainThread([this, key, append]() {
             // Apply only if this load is still the current one — a newer backend switch (or a forced
             // reload that re-kicked under a different key) supersedes an older in-flight result.
             if (trackerAppendLoadInFlightKey_ != key) {
@@ -937,7 +937,7 @@ void SmatchetToolbarUi::DrawEditorFooter(AppController& app, EditorCtx& ctx, Tra
                     file.Backends[trackerKey].ToolbarAppend = trackerAppend;
                     return true; // a failure raises the write-failure notice
                 });
-                app.PostToMainThread([this]() { trackerAppendCacheLoaded_ = false; });
+                app.PostCompletionToMainThread([this]() { trackerAppendCacheLoaded_ = false; });
             });
         } else {
             cfg.Toolbar = editBuf_;

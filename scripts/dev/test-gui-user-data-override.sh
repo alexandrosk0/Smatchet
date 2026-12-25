@@ -14,12 +14,13 @@
 #   non-ascii    — no SMATCHET_USER_DATA, and the platform profile and working directory have
 #                  letters outside ASCII: the launch must start and use that profile (#3029).
 #
-# On Linux without a DISPLAY it runs under xvfb-run.
+# On Linux without a DISPLAY it runs under xvfb-run. The app log is not part of the profile
+# (SMATCHET_DEBUG_LOG places it), so it is kept apart and not checked.
 #
 # Exit codes:
 #   0 — every launch used the expected directory
 #   1 — a launch failed or used another directory
-#   2 — binary (or xvfb-run) missing
+#   2 — cannot run: binary or xvfb-run missing, or the build is in portable mode
 #
 # Env: SMATCHET_EXE, SMATCHET_TEST_PORT, GUI_LAUNCH_TIMEOUT (seconds per launch, default 90),
 #      GUI_LAUNCH_SECONDS (how long the window draws, default 3).
@@ -34,6 +35,9 @@ TEST_PORT="${SMATCHET_TEST_PORT:-58893}"
 LAUNCH_TIMEOUT="${GUI_LAUNCH_TIMEOUT:-90}"
 CACHE_FILE="Smatchet_LocalCache.sqlite"
 PROFILE_FILES=(smatchet_config.json imgui.ini "$CACHE_FILE" crashes/session_log.txt)
+# The platform profile below the fake home (ConfigManager::GetPlatformSharedUserDataDirectory).
+PLATFORM_PROFILE=platform/Smatchet
+if [ "$(uname -s)" = Darwin ]; then PLATFORM_PROFILE="platform/Library/Application Support/Smatchet"; fi
 
 if [ ! -f "$EXE" ]; then
     echo "FAIL: $EXE not found. Build with: cmake --build --preset ninja-iter-msvc --target SmatchetStandalone" >&2
@@ -42,6 +46,18 @@ if [ ! -f "$EXE" ]; then
 fi
 ui_test_require_fresh_exe "$EXE" || exit 2
 EXE="$(cd "$(dirname "$EXE")" && pwd)/$(basename "$EXE")" # each launch changes the working directory
+# On Linux the app finds its own directory through /proc/self/exe, which follows symlinks.
+if [ "$(uname -s)" = Linux ]; then EXE="$(readlink -f "$EXE")"; fi
+
+# A portable build keeps its profile beside the exe, so the `default` launch would write into a
+# profile somebody may be using. First content line decides, as in ConfigManager::GetStoragePreference.
+STORAGE_MARKER="$(dirname "$EXE")/smatchet_storage_mode.txt"
+if [ -f "$STORAGE_MARKER" ] &&
+    [ "$(tr '\r' ' ' <"$STORAGE_MARKER" | awk '!/^[ \t]*(#|$)/ { sub(/#.*/, ""); print tolower($1); exit }')" = portable ]; then
+    echo "FAIL: $STORAGE_MARKER puts this build in portable mode; use a build without it." >&2
+    echo "Passed: 0  Failed: 0"
+    exit 2
+fi
 
 DISPLAY_WRAP=()
 if [ "$(uname -s)" = Linux ] && [ -z "${DISPLAY:-}" ]; then
@@ -130,7 +146,7 @@ verdict() {
 
 rc=0
 launch override override || rc=1
-[ "$rc" -ne 0 ] || uses_profile override "$WORK/override/override" "$WORK/override/platform/Smatchet" || rc=1
+[ "$rc" -ne 0 ] || uses_profile override "$WORK/override/override" "$WORK/override/$PLATFORM_PROFILE" || rc=1
 verdict override "$rc"
 
 OLDER_CACHE="$WORK/override/override/$CACHE_FILE"
@@ -143,7 +159,7 @@ fi
 rc=0
 launch default none "$OLDER_CACHE" || rc=1
 if [ "$rc" -eq 0 ]; then
-    uses_profile default "$WORK/default/platform/Smatchet" "$WORK/default/override" || rc=1
+    uses_profile default "$WORK/default/$PLATFORM_PROFILE" "$WORK/default/override" || rc=1
     older_cache_import default yes || rc=1
 fi
 verdict default "$rc"
@@ -151,7 +167,7 @@ verdict default "$rc"
 rc=0
 launch older-cache override "$OLDER_CACHE" || rc=1
 if [ "$rc" -eq 0 ]; then
-    uses_profile older-cache "$WORK/older-cache/override" "$WORK/older-cache/platform/Smatchet" || rc=1
+    uses_profile older-cache "$WORK/older-cache/override" "$WORK/older-cache/$PLATFORM_PROFILE" || rc=1
     older_cache_import older-cache no || rc=1
 fi
 verdict older-cache "$rc"
@@ -159,7 +175,7 @@ verdict older-cache "$rc"
 rc=0
 NON_ASCII="non-ascii-$(printf 'J\303\274rgen-\320\226')" # u-umlaut and a Cyrillic letter: no one ANSI code page has both
 launch "$NON_ASCII" none || rc=1
-[ "$rc" -ne 0 ] || uses_profile non-ascii "$WORK/$NON_ASCII/platform/Smatchet" "$WORK/$NON_ASCII/override" || rc=1
+[ "$rc" -ne 0 ] || uses_profile non-ascii "$WORK/$NON_ASCII/$PLATFORM_PROFILE" "$WORK/$NON_ASCII/override" || rc=1
 verdict non-ascii "$rc"
 
 echo "Passed: $PASS  Failed: $FAIL"

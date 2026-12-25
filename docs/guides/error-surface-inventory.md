@@ -27,7 +27,7 @@
 | Sync warning (`lastTicketSyncWarning_`) | `TicketSyncService.cpp` | "Showing cached issues — …: " + fetchError | parse-failure fetchError now fixed text ("unreadable response"), detail logged |
 | Offline queue errors | `OfflineQueueService.cpp` → grid banner | fixed literals + `ex.what()` | "Cache is not initialized." → actionable; `ex.what()` off the UI (logged) |
 | Config load failure | `ConfigManager` (was **silent** — log-only, defaults loaded) | — | one-shot startup toast via `TakeStartupConfigWarning()` (file name only) |
-| App-update check | `SmatchetUI.cpp` + `AttachmentAppUpdateService.cpp` → "Updates" toast | `ex.what()` / literals | localized what+next message; exception detail logged |
+| App-update check | `SmatchetUI_AppUpdate.cpp` + `AttachmentAppUpdateService.cpp` → "Updates" toast | `ex.what()` / literals | localized what+next message; exception detail logged |
 | AI test-connection (Prefs → Assistant) | `SmatchetPreferencesUi_Assistant.cpp` | redacted provider error; raw `ex.what()` on internal errors | internal-error branch now localized + logged |
 | Whisper test-connection (Prefs → Whisper) | `Source/Plugins/Whisper/WhisperPreferencesPage.cpp` | transport/HTTP literals; raw `ex.what()` | same fix |
 | Push-to-talk dictation that types nothing | `WhisperPlugin.cpp` (was **silent**: log-only) | — | one toast per failure kind (dictation off, no microphone, too short, still transcribing, no speech, no key, key rejected, rate limit, network, service error, local model), fixed localized text that names the fix; raw error stays in the log; never sticky; same kind not repeated within 4 s; a press made in another application while dictation was never turned on stays silent |

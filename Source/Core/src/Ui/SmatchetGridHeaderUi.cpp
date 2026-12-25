@@ -1227,7 +1227,9 @@ void DrawGridHeaderToolbar(AppController& app, UiDrawSession& d, ViewDefinition*
 
     // Mirror the icon-only button's rendered width: the FA glyph when the icon font
     // is loaded, else the "+ New Issue" text fallback (see DrawHeaderRightChips).
-    const char* newIssueBtnVisible = SmatchetAreFaIconsLoaded() ? ICON_FA_PEN_TO_SQUARE : "+ New Issue";
+    const char* newIssueBtnVisible = SmatchetAreFaIconsLoaded()
+                                         ? ICON_FA_PEN_TO_SQUARE
+                                         : SmatchetLocalization::T("new_issue.add_button", "+ New Issue");
     chips.btnW = ImGui::CalcTextSize(newIssueBtnVisible).x + ImGui::GetStyle().FramePadding.x * 2.0f;
     chips.between = ImGui::GetStyle().ItemSpacing.x * 2.5f;
 

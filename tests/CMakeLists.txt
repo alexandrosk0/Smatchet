@@ -466,6 +466,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         Core/TrackerIssueExistsProbe.test.cpp
         Core/Tracker2xxErrorGuard.test.cpp
         Core/BulkImportStatusPure.test.cpp
+        Core/TrackerFieldDisplayTextPure.test.cpp
         Core/TrackerFieldPayloadPure.test.cpp
         # Quality Pillar 6 comments (offline-first S7): sync carry-forward of the saved thread and
         # the comments-modal seed pick (header-only; the thread codec is CommentBlobFormatPure).
@@ -491,6 +492,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         Core/LookupFreshnessPure.test.cpp
         # The attachment disk cache (S13) and the shared download body cap.
         Core/AttachmentCachePure.test.cpp
+        Core/AttachmentOpenPolicyPure.test.cpp
         Core/AttachmentDiskCache.test.cpp
         Core/AttachmentStagingPure.test.cpp
         Core/AttachmentStagingStore.test.cpp
@@ -551,6 +553,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/IssueCreatePipeline.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/IssueCreatePipelineHelpers.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldPayload.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldDisplayTextPure.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldPayloadPure.cpp"
         # TrackerFieldPayloadPure date<->API formatting: the pure half of CompactDateFormat
         # (TryParseJiraDateTime / FormatJiraDateOrDateTimeForApi), split out of the ImGui-bound
@@ -715,6 +718,7 @@ add_executable(SmatchetTests
     # user-facing-text-i18n-sweep — pin a sample of the keys added for literals that
     # previously bypassed the lookup (toasts, palette, toolbar editor, mobile shell).
     Core/I18nSweepLocalization.test.cpp
+    Core/LocalizationCoverage.test.cpp
     # #2591 - the local-database repair/recreate report strings, the sync toast and the Preferences > General
     # strings that stayed English under fr-FR (Sync/CacheRecreateReportText.h; SmatchetLocalization.cpp linked below).
     Core/CacheRebuildReportLocalization.test.cpp
@@ -1183,6 +1187,8 @@ add_executable(SmatchetTests
     Core/LuaAutomationHookPolicyPure.test.cpp
     # SSRF guard — Lua imgui.image http(s)-URL refusal allowlist. Header-only pure predicate.
     Core/LuaImagePathPolicyPure.test.cpp
+    # Which Lua function names a scenario may bind as a cell provider. Header-only.
+    Core/LuaScenarioProviderNamePure.test.cpp
     # issue #2144 — Lua scripts-root derivation: answerable before Initialize latches
     # luaScriptsDirectory_ (plugin OnEarlyInit runs first), and empty rather than cwd-relative
     # when nothing is configured. Header-only pure decision; no extra production .cpp to link.
@@ -1236,6 +1242,7 @@ add_executable(SmatchetTests
     Core/MergeWatchNotifyPure.test.cpp
     Core/IsDescriptionLikeFieldId.test.cpp
     Core/SmatchetFieldViewerKindPure.test.cpp
+    Core/TrackerFieldDisplayTextPure.test.cpp
     Core/TrackerFieldPayloadPure.test.cpp
     Core/TrackerFieldCatalogPure.test.cpp
     Core/TicketSyncService.test.cpp
@@ -1385,6 +1392,7 @@ add_executable(SmatchetTests
     Core/AiLuaPromptRateLimit.test.cpp
     Core/CliArgCoercion.test.cpp
     Core/CliExitCodes.test.cpp
+    Core/CliSpawnExit.test.cpp
     # EmitEnvelope flushes stdout before returning (the Bucket-E lane read an unflushed, lost envelope as a collapse).
     Core/CliEnvelopeEmit.test.cpp
     # Source-aware destructive guard (security audit 2026-06-13 #2/#3). Pure
@@ -1623,6 +1631,7 @@ add_executable(SmatchetTests
     Core/ProjectListLookup.test.cpp
     Core/KnownJiraProjects.test.cpp
     Core/AttachmentCachePure.test.cpp
+    Core/AttachmentOpenPolicyPure.test.cpp
     Core/AttachmentUncachedStore.test.cpp
     Core/AttachmentDiskCache.test.cpp
     # input-ux-w3-attachments-drop-paste S2 — staging store decisions + file work.
@@ -1823,6 +1832,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/JqlUserDisplayPure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneQuerySuggestEnginePure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/MergeWatchNotifyPure.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldDisplayTextPure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldPayloadPure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldCatalogPure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/JqlProjectScope.cpp"
@@ -2101,6 +2111,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/AiPrefsValidator.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Standalone/CliArgCoercion.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Standalone/CliExitCodes.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Standalone/CliSpawnExit.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Standalone/CliEnvelope.cpp"
     # Natural-order key/issuekey sort — exercises CompareIssueKeyNatural
     # (inline in StringUtil.h) which CompareFieldValuesForSort dispatches to.

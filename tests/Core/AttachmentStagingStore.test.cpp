@@ -167,10 +167,16 @@ TEST_CASE("AttachmentStagingStore: the store cap evicts only unreferenced entrie
     // The queues could not be read: nothing may be evicted, so the new file is refused.
     store.SetReferencedIdsProvider([](std::set<std::string>&) { return false; });
     CHECK_FALSE(store.StageFromPath(path, StageOrigin::Drop, nullptr).Ok);
-    store.SetReferencedIdsProvider([keptId](std::set<std::string>& out) {
+    const auto provider = [keptId](std::set<std::string>& out) {
         out.insert(keptId);
         return true;
-    });
+    };
+    // A live create uses the other one although no row names it: it is not evicted either.
+    smatchet::staging::StagedCopyLeases leases;
+    smatchet::staging::StagedCopyLeases::Lease lease = leases.Acquire({oldId});
+    store.SetReferencedIdsProvider(provider, &leases);
+    CHECK_FALSE(store.StageFromPath(path, StageOrigin::Drop, nullptr).Ok);
+    lease.reset();
     const StageResult first = store.StageFromPath(path, StageOrigin::Drop, nullptr);
     REQUIRE(first.Ok);
     std::string p;
@@ -279,7 +285,20 @@ TEST_CASE("AttachmentStagingStore: the sweep removes old unreferenced entries an
     CHECK(store.Resolve(a, p, s));
     CHECK_FALSE(store.Resolve(b, p, s));
     CHECK(fs::exists(fs::u8path(store.RootDir()) / "not-an-entry", ec));
+    // Named by no queue row, but a live create uses it: the sweep leaves it until the create is done.
+    smatchet::staging::StagedCopyLeases leases;
+    smatchet::staging::StagedCopyLeases::Lease lease = leases.Acquire({a});
+    std::size_t removed = 0;
+    CHECK_FALSE(store.SweepUnused(now, removed)); // no way to read the queues yet
+    store.SetReferencedIdsProvider([](std::set<std::string>&) { return true; }, &leases);
+    CHECK(store.SweepUnused(now, removed));
+    CHECK(removed == 0);
+    CHECK(store.Resolve(a, p, s));
+    lease.reset();
+    CHECK(store.SweepUnused(now, removed));
+    CHECK(removed == 1);
     // Inside the grace nothing goes.
+    REQUIRE(store.StageFromPath(path, StageOrigin::Drop, nullptr).Ok);
     CHECK(store.SweepOrphans({}, static_cast<std::int64_t>(std::time(nullptr))) == 0);
 }
 

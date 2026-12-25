@@ -1,5 +1,5 @@
 // mobile_view_quick_switcher.test.cpp — bucket-E regression coverage for the mobile touch view
-// quick-switcher band (drawMobileViewQuickSwitcher, SmatchetViewsDashboardUi.cpp), which P1.2
+// quick-switcher band (drawMobileViewQuickSwitcher, SmatchetViewsDashboardUi_mobile.cpp), which P1.2
 // (#1549) shipped under a tests-out-of-band Test-delta dismissal with only on-emulator screenshot
 // verification. Closes the deferred test obligation (categories/test/2026-06-23-mobile-view-switcher
 // -bucket-e.md) now that the bucket-E harness runs locally.
@@ -38,9 +38,6 @@
 #include "imgui_te_engine.h"
 
 #include <string>
-
-// g_ui — the shared UI-thread state bag; the band's closures read/write these same fields.
-extern UiDrawSession g_ui;
 
 namespace {
 

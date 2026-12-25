@@ -115,11 +115,14 @@ const CfgKey* ConfigSetKeyTable() {
     constexpr ConfigManager::KeyEffect kFileOnly = ConfigManager::KeyEffect::FileOnly;
     constexpr ConfigManager::KeyEffect kRestart = ConfigManager::KeyEffect::Restart;
     static const char* const kSiteHint = "restart required to reconnect; a stored token is not sent to a changed site "
-                                         "until it is entered again; from CLI, MCP or Lua requires --yes";
+                                         "until it is entered again; from the command line requires --yes; "
+                                         "not settable from MCP or Lua";
     static const CfgKey kKeys[] = {
-        {"readOnlyMode", "read_only_mode", "from CLI, MCP or Lua requires --yes, like app.set_readonly", kLive},
+        {"readOnlyMode", "read_only_mode",
+         "from the command line requires --yes, like app.set_readonly; MCP and Lua can turn it on, never off", kLive},
         {"logMinLevel", "log_min_level", "from CLI, MCP or Lua requires --yes", kLive},
-        {"logTrackerHttpBodies", "log_tracker_http_bodies", "from CLI, MCP or Lua requires --yes", kLive},
+        {"logTrackerHttpBodies", "log_tracker_http_bodies",
+         "from the command line requires --yes; MCP and Lua can turn it off, never on", kLive},
         {"showPerformance", "show_performance_window", "", kLive},
         {"showLogWindow", "show_log_window", "", kLive},
         {"enableFieldOverflowTooltips", "field_overflow_tooltips", "", kLive},
@@ -128,13 +131,16 @@ const CfgKey* ConfigSetKeyTable() {
         {"loadParentIssues", "load_parent_issues", "takes effect on next sync", kLive},
         {"defaultLongTextEditorPreview", "default_long_text_editor_preview", "", kLive},
         {"jqlQuery", "jql", "a running window syncs its active view's query instead", kFileOnly},
+        // The five connection keys decide where the saved credentials go: not settable from MCP or Lua.
         {"domain", "domain", kSiteHint, kRestart},
-        {"email", "email", "restart required to reconnect", kRestart},
+        {"email", "email", "restart required to reconnect; not settable from MCP or Lua", kRestart},
         // projectKey / planeProjectId writable keys no longer exist. Project is now
         // per-operation. Pass it on ticket.create (required) or pick via the in-app picker.
-        {"trackerType", "tracker_type", "restart required; from CLI, MCP or Lua requires --yes", kRestart},
+        {"trackerType", "tracker_type",
+         "restart required; from the command line requires --yes; not settable from MCP or Lua", kRestart},
         {"planeUrl", "plane_url", kSiteHint, kRestart},
-        {"planeWorkspaceSlug", "plane_workspace_slug", "restart required to reconnect", kRestart},
+        {"planeWorkspaceSlug", "plane_workspace_slug", "restart required to reconnect; not settable from MCP or Lua",
+         kRestart},
         // User Info window keys — previously UI-only-settable; this closes the
         // CLI/MCP/Lua parity gap. String + int fields read back through ConfigManager's
         // kStringFields / kIntFields tables; values take effect on the next config load / sync.
@@ -143,12 +149,14 @@ const CfgKey* ConfigSetKeyTable() {
         {"userActivityDayWindow", "user_activity_day_window", "integer; next sync", kLive},
         {"maxUserChanges", "max_user_changes", "integer; next sync", kLive},
         {"vcsFeedLayout", "vcs_feed_layout", "unified|separate; applies immediately", kLive},
-        {"mcpEnabled", "mcp_enabled", "restart required", kRestart},
-        {"mcpPort", "mcp_port", "restart required", kRestart},
-        {"mcpAllowRemote", "mcp_allow_remote", "restart required; turning it on from CLI, MCP or Lua requires --yes",
+        {"mcpEnabled", "mcp_enabled", "restart required; MCP and Lua can turn it off, never on", kRestart},
+        {"mcpPort", "mcp_port", "restart required; not settable from MCP or Lua", kRestart},
+        {"mcpAllowRemote", "mcp_allow_remote",
+         "restart required; turning it on requires --yes from the command line and is refused from MCP and Lua",
          kRestart},
         {"mcpAllowLuaExecution", "mcp_allow_lua_execution",
-         "restart required; turning it on from CLI, MCP or Lua requires --yes", kRestart},
+         "restart required; turning it on requires --yes from the command line and is refused from MCP and Lua",
+         kRestart},
         // Ticket-change monitor (docs/plans/ticket-change-monitor.md). The enabled flag
         // is also flippable via the ergonomic `tickets.monitor on|off`; the interval is set
         // here. Both take effect on the next monitor tick (no restart).
@@ -233,6 +241,47 @@ bool WidensMcpExposure(const std::string& key, const nlohmann::json& val) {
     return (key == "mcpAllowRemote" || key == "mcpAllowLuaExecution") && val != nlohmann::json(false);
 }
 
+// Changes an MCP client or a Lua script may never make, whatever it passes as confirmation
+// (IsRemoteControl): each one lets that caller widen what it can reach, so its own "yes" decides
+// nothing. The person at the keyboard makes them in Preferences, the palette or the command line
+// (`cmd config.set ... --spawn`).
+//  - the connection keys: where, and as whom, the saved tracker credentials are sent from the next start.
+//    A script that repoints `domain` receives the API token.
+//  - turning the MCP server on, moving its port, binding it to the LAN, turning on run_lua.
+//  - turning read-only mode off, which is the guard that keeps automation from changing tickets.
+//  - turning on request/response body logging, which copies ticket content into a file.
+// Turning any of these off, or back to the narrower setting, stays open to every caller.
+// `val` is the normalized value: a real boolean for a boolean key.
+bool IsLocalUserOnlyConfigChange(const std::string& key, const nlohmann::json& val) {
+    static const char* const kConnectionKeys[] = {"domain", "email", "trackerType", "planeUrl", "planeWorkspaceSlug"};
+    for (const char* connectionKey : kConnectionKeys) {
+        if (key == connectionKey) {
+            return true;
+        }
+    }
+    if (key == "mcpPort") {
+        return true;
+    }
+    const bool turnsOn = val != nlohmann::json(false);
+    if (key == "mcpEnabled" || key == "logTrackerHttpBodies" || WidensMcpExposure(key, val)) {
+        return turnsOn;
+    }
+    return key == "readOnlyMode" && !turnsOn;
+}
+
+CommandResult RefuseLocalUserOnlyChange(const std::string& key, const nlohmann::json& val, const CommandContext& ctx) {
+    if (!IsRemoteControl(ctx) || !IsLocalUserOnlyConfigChange(key, val)) {
+        return CommandResult::Success(nlohmann::json::object());
+    }
+    LOG_WARN("config.set: refused '%s' from source=%s (a change only the local user makes)", key.c_str(),
+             CommandSourceString(ctx.Source));
+    return CommandResult::Failure(
+        ErrorCode::Forbidden, "Setting '" + key + "' to this value can only be done by the person using this computer.",
+        "Change it in Preferences, or from the command line with --spawn. It is not available to MCP "
+        "clients (a command line attached to an open window included) or to Lua scripts, and no flag "
+        "changes that.");
+}
+
 // True for a key that decides where the next start sends the tracker token. For trackerType that is the
 // SMATCHET_TRACKER_TOKEN one, which goes to whichever tracker is selected.
 bool RedirectsTrackerToken(const std::string& key) {
@@ -244,7 +293,9 @@ bool RedirectsTrackerToken(const std::string& key) {
 // not widen that unseen. Those apply to the open window at once. Turning on mcpAllowRemote or mcpAllowLuaExecution
 // widens what the next start exposes (the LAN bind, the MCP run_lua tool), so an MCP client or a script must ask for it
 // explicitly and the log records who did (#2801). The caller supplies the confirmation itself, as for every destructive
-// command: this stops an unnoticed change, not a hostile caller. Turning either off only narrows it: no confirmation.
+// command: this stops an unnoticed change, not a hostile caller, which is why the changes that widen what a caller can
+// reach are refused outright for an MCP client or a script before this runs (RefuseLocalUserOnlyChange); what is left
+// here is the command line. Turning either off only narrows it: no confirmation.
 // The tracker's site and type decide where the next start sends the tracker token, so they are confirmed too.
 // `val` is the normalized value: a real boolean for a boolean key.
 CommandResult RequireConfirmFromAutomation(const std::string& key, const nlohmann::json& val,
@@ -270,14 +321,14 @@ CommandResult RequireConfirmFromAutomation(const std::string& key, const nlohman
             "Turning on '" + key +
                 "' widens what the MCP server exposes from the next start and requires explicit "
                 "confirmation.",
-            "Re-run with --yes (CLI), \"__confirm\": true (MCP) or __confirm = true (Lua).");
+            "Re-run with --yes.");
     }
     if (RedirectsTrackerToken(key)) {
         return CommandResult::Failure(
             ErrorCode::ConfirmRequired,
             "Setting '" + key +
                 "' changes where the tracker token is sent from the next start and requires explicit confirmation.",
-            "Re-run with --yes (CLI), \"__confirm\": true (MCP) or __confirm = true (Lua).");
+            "Re-run with --yes.");
     }
     return CommandResult::Success(nlohmann::json::object());
 }
@@ -334,6 +385,11 @@ CommandResult RunConfigSet(const LiveConfig& live, const nlohmann::json& args, c
     const CommandResult typed = NormalizeNonIntegerValue(*found, key, rawVal, val);
     if (!typed.Ok) {
         return typed;
+    }
+    // Before the dry-run answer: a preview must not promise a change this caller can never make.
+    const CommandResult allowedHere = RefuseLocalUserOnlyChange(key, val, ctx);
+    if (!allowedHere.Ok) {
+        return allowedHere;
     }
     if (ctx.DryRun) {
         return CommandResult::Success({{"wouldDo", {{"cmdKey", key}, {"jsonKey", found->json}, {"value", val}}}});
@@ -398,9 +454,12 @@ void RegisterConfigSetCommand(CommandRegistry& reg, const LiveConfig& live) {
             // The handler parses JSON (for bools/ints) then falls back to treating
             // the input as a plain string so users don't need to escape quotes.
             PString("value",
-                    "New value — plain string, bool (true/false), or integer. From CLI, MCP or Lua, "
-                    "readOnlyMode, logMinLevel, logTrackerHttpBodies, domain, planeUrl, trackerType and turning on "
-                    "mcpAllowRemote or mcpAllowLuaExecution also need confirmation (--yes / __confirm).",
+                    "New value — plain string, bool (true/false), or integer. readOnlyMode, logMinLevel and "
+                    "logTrackerHttpBodies need confirmation (--yes / __confirm). An MCP client or a Lua script can "
+                    "never change domain, email, trackerType, planeUrl, planeWorkspaceSlug or mcpPort, turn on "
+                    "mcpEnabled, mcpAllowRemote, mcpAllowLuaExecution or logTrackerHttpBodies, or turn off "
+                    "readOnlyMode; from the command line domain, planeUrl, trackerType and turning on mcpAllowRemote "
+                    "or mcpAllowLuaExecution need --yes.",
                     true),
         };
         reg.Register(std::move(c));

@@ -228,6 +228,10 @@ set(_fuzz_jira_closure
     "${_fuzz_core}/src/Persistence/AttachmentCachePure.cpp"
     "${_fuzz_core}/src/Tracker/JiraCommentMappingPure.cpp"
     "${_fuzz_core}/src/Tracker/GitHubClientHelpers.cpp"
+    # GitHubClientHelpers upgrades a cleartext base address (TrackerHttpPure), whose only other
+    # dependency is AiErrorRedact.
+    "${_fuzz_core}/src/Tracker/TrackerHttpPure.cpp"
+    "${_fuzz_core}/src/AiErrorRedact.cpp"
     "${_fuzz_core}/src/Tracker/CommentBlobFormatPure.cpp"
     "${_fuzz_core}/src/MarkdownConvert.cpp"
     "${_fuzz_core}/src/MarkdownToAdf.cpp"

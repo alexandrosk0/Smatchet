@@ -21,6 +21,7 @@
 #include "ConfigManager.h"
 #include "FileIo.h"
 #include "ITrackerBackendFactory.h"
+#include "LocalCommandLineSession.h"
 #include "LuaAutomationHost.h"
 #include "OfflineQueueService.h"
 #include "PluginHost.h"
@@ -381,7 +382,11 @@ bool InitAppAndPlugins(BootstrapContext& ctx, const TrackerConfig& cfg, const bo
         if (wantMcp) {
             const int mcpPort =
                 (cfg.McpPort >= 1 && cfg.McpPort <= 65535) ? cfg.McpPort : SmatchetDefaults::Mcp::kDefaultPort;
-            ctx.pluginHost->Register(std::make_unique<McpPlugin>(mcpPort));
+            auto mcp = std::make_unique<McpPlugin>(mcpPort);
+            if (forceMcp) {
+                mcp->AcceptSpawnToken(); // --ephemeral
+            }
+            ctx.pluginHost->Register(std::move(mcp));
         }
 #else
         (void)forceMcp; // MCP compiled out — forceMcp has no consumer in this build.
@@ -604,6 +609,11 @@ bool Initialize(BootstrapContext& ctx, int argc, char** argv, HeadlessCliMode /*
     // Latch the ephemeral-spawn identity for the whole session (see
     // UiDrawSession::ephemeralSession). forceMcp is set exactly by `--ephemeral`.
     g_ui.ephemeralSession = forceMcp;
+    if (forceMcp) {
+        // Before the plugins start: the MCP server reads this to mark the commands it receives as the
+        // local command line's.
+        smatchet::session::MarkLaunchedByLocalCommandLine();
+    }
     if (InitAppAndPlugins(ctx, cfg, forceMcp, err)) {
         return true;
     }

@@ -32,6 +32,8 @@ int ExitCodeForErrorCode(const std::string& code) {
         return kExitHandler;
     if (code == "confirm-required")
         return kExitConfirmRequired;
+    if (code == "forbidden")
+        return kExitConfirmRequired; // refused for who is asking; like an unconfirmed destructive call, nothing ran
     if (code == "not-connected")
         return kExitNotConnected;
     if (code == "transport")
