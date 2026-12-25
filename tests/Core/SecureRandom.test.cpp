@@ -1,6 +1,6 @@
 // SecureRandomHex: length, alphabet, and no repeat.
 
-#include "doctest_smatchet.h"
+#include <doctest/doctest.h>
 
 #include "SecureRandom.h"
 

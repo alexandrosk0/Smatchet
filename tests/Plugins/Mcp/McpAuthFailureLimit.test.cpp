@@ -1,6 +1,6 @@
 // Limit on wrong MCP tokens per remote address (McpAuthFailureLimitPure.h). No sockets, no clock.
 
-#include "doctest_smatchet.h"
+#include <doctest/doctest.h>
 
 #include "McpAuthFailureLimitPure.h"
 

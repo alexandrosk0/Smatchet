@@ -1,6 +1,6 @@
 // Values that become p4 / p4vc arguments (P4ArgumentPure.h).
 
-#include "doctest_smatchet.h"
+#include <doctest/doctest.h>
 
 #include "P4ArgumentPure.h"
 

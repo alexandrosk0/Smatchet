@@ -416,19 +416,20 @@ TEST_CASE("AiPrefsValidator: OllamaOpenAiCompat resolves its model from the Open
     CHECK(sawCompatModelKey);
 }
 
-TEST_CASE("AiPrefsValidator: AiBaseUrl is validated for non-Ollama providers (DeepSeek)") {
-    // CheckBaseUrls validates AiBaseUrl unconditionally; a malformed value errors
-    // even when the active provider is DeepSeek (which reads its own DeepSeek URL).
+TEST_CASE("AiPrefsValidator: DeepSeek is judged by its own base URL, not by another provider's") {
     TrackerConfig cfg = DefaultCfg();
     cfg.AiProviderKind = 4; // DeepSeek
     cfg.AiDeepSeekApiKey = "sk-fake";
     cfg.AiModelDeepSeek = "deepseek-chat";
-    cfg.AiBaseUrl = "not-a-url";
+    cfg.AiBaseUrl = "not-a-url"; // a leftover DeepSeek never reads; checked again once its provider is selected
+    CHECK(smatchet::ai::ValidateAiPrefs(cfg).IsOk());
+
+    cfg.AiDeepSeekBaseUrl = "not-a-url";
     const auto v = smatchet::ai::ValidateAiPrefs(cfg);
     CHECK_FALSE(v.IsOk());
     bool sawBaseIssue = false;
     for (const auto& iss : v.Issues) {
-        if (iss.FieldKey == smatchet::ai::PrefsFieldKey::kAiBaseUrl &&
+        if (iss.FieldKey == smatchet::ai::PrefsFieldKey::kAiDeepSeekBaseUrl &&
             iss.Severity == smatchet::ai::PrefsSeverity::Error) {
             sawBaseIssue = true;
         }
