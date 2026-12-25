@@ -66,6 +66,46 @@ ToastType TypeForState(const std::string& state) {
 
 namespace MergeWatchNotifyPure {
 
+bool IsMergeWatchNotifyOptedIn(const std::string& envValue) {
+    std::string value;
+    for (const char ch : envValue) {
+        if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') {
+            continue;
+        }
+        value.push_back(ch >= 'A' && ch <= 'Z' ? static_cast<char>(ch - 'A' + 'a') : ch);
+    }
+    return value == "1" || value == "true" || value == "yes" || value == "on";
+}
+
+bool IsLocalToolRequest(const std::string& hostHeader, const std::string& originHeader) {
+    if (!originHeader.empty()) {
+        return false; // only a browser sends Origin; curl and scripts do not
+    }
+    std::string host;
+    for (const char ch : hostHeader) {
+        host.push_back(ch >= 'A' && ch <= 'Z' ? static_cast<char>(ch - 'A' + 'a') : ch);
+    }
+    static const char* const kLoopbackNames[] = {"127.0.0.1", "localhost", "[::1]"};
+    for (const char* name : kLoopbackNames) {
+        const std::string loopback(name);
+        if (host == loopback) {
+            return true;
+        }
+        // "<name>:<port>": digits only after the colon, at least one.
+        if (host.size() > loopback.size() + 1 && host.compare(0, loopback.size(), loopback) == 0 &&
+            host[loopback.size()] == ':') {
+            bool digits = true;
+            for (std::size_t i = loopback.size() + 1; i < host.size(); ++i) {
+                digits = digits && host[i] >= '0' && host[i] <= '9';
+            }
+            if (digits) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 NotifyPlan PlanMergeWatchNotify(const std::string& body) {
     NotifyPlan plan;
     // Pillar 3: depth/node-bounded parse + validate before any toast dispatch. The

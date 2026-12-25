@@ -20,6 +20,7 @@
 #include "SmatchetFieldRender.h"
 #include "SmatchetProjectPicker.h"
 #include "SmatchetUiSession.h"
+#include "Ui/GuardedFutureGet.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetTheme.h"
 #include "SmatchetToast.h"
@@ -435,6 +436,8 @@ void TrySubmitNewIssueDraft(AppController& app, UiDrawSession& d) {
             IssueDraftHelpers::MapFieldIdsToNames(d.newIssueMissingFieldIds, *app.GetAvailableFields());
         d.gridEditError = std::string(kMissingRequiredBanner) + JoinStrings(names, ", ");
     } else {
+        // The worker takes its own lease. Two would keep the copies of a create that then succeeds.
+        s_rowChips.Hold.reset();
         // Unreachable tracker: the create worker saves the draft to the offline queue (Quality Pillar 6).
         d.newIssueCreateFuture = app.CreateOrQueueIssueAsync(NewIssueDraftForSend(app, d));
         d.newIssueCreateInFlight = true;
@@ -926,12 +929,8 @@ void DrawDraftFieldColumnCell(AppController& app, UiDrawSession& d, const std::v
 
     // Project gets the dedicated picker (recent picks + the tracker's projects + cached ones).
     if (fieldId == "project") {
-        std::string backendKind;
-        std::string endpoint;
-        SmatchetProjectPicker::ResolveBackendKindAndEndpoint(cfg, backendKind, endpoint);
         std::string sel = d.newIssueDraft.ProjectKey;
-        if (SmatchetProjectPicker::Draw("draft_project", d.newIssueProjectPickerState, app, backendKind, endpoint,
-                                        sel)) {
+        if (SmatchetProjectPicker::Draw("draft_project", d.newIssueProjectPickerState, app, cfg, sel)) {
             d.newIssueDraft.ProjectKey = sel;
             d.newIssueDraft.FieldValues[fieldId] = sel;
             d.newIssueQueueFallbackVisible = false;
@@ -1054,7 +1053,8 @@ void HandleDraftRowPaste(AppController& app, const UiDrawSession& d) {
 void PollNewIssueCreateResult(UiDrawSession& d) {
     if (d.newIssueCreateInFlight && d.newIssueCreateFuture.valid() &&
         d.newIssueCreateFuture.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-        IssueCreateResult r = d.newIssueCreateFuture.get();
+        IssueCreateResult r =
+            smatchet::ui::GetFutureOr(d.newIssueCreateFuture, smatchet::ui::CreateResultForFailedTask);
         d.newIssueCreateInFlight = false;
         // Created or queued, also when a view change closed the row meanwhile: the kept entry must not come
         // back on the next "+ New Issue", or the issue would be filed twice.
@@ -1077,6 +1077,7 @@ void PollNewIssueCreateResult(UiDrawSession& d) {
         } else if (r.QueuedOfflineId > 0) {
             FinishQueuedNewIssueDraft(d, "Offline detected; queued offline.");
         } else {
+            s_rowChips.Hold = std::move(r.StagedLease); // until the draft is queued, sent again or discarded
             d.newIssueMissingFieldIds = r.MissingFieldIds;
             if (IsOfflineQueueableFailure(r)) {
                 // The tracker was unreachable and the automatic queue write failed: offer it again.

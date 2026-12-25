@@ -1,11 +1,16 @@
 #pragma once
 
-// MCP status capability. Included only from MCP-gated translation units.
+// MCP status capability. Included only under SMATCHET_WITH_MCP.
 
 #include "McpServerStatus.h"
 #include "PluginCapabilities.h"
 
 #include <string>
+
+struct McpAdoptedSpawnToken {
+    std::string Token;               ///< empty when none was adopted
+    std::string ReplacedConfigToken; ///< the configured token it stands in for; a different one ends its use
+};
 
 class IPluginMcpStatus {
   public:
@@ -16,9 +21,9 @@ class IPluginMcpStatus {
 
     /// The `--spawn` token this instance adopted from its environment, empty when it adopted none. The environment
     /// no longer holds it, so PluginHost carries it to the instance that replaces this one.
-    virtual std::string AdoptedSpawnToken() const { return std::string(); }
+    virtual McpAdoptedSpawnToken AdoptedSpawnToken() const { return McpAdoptedSpawnToken(); }
     /// Gives a new instance, before OnStart, the token an earlier one adopted.
-    virtual void InheritSpawnToken(const std::string& /*token*/) {}
+    virtual void InheritSpawnToken(const McpAdoptedSpawnToken& /*adopted*/) {}
 
   protected:
     ~IPluginMcpStatus() = default;

@@ -28,6 +28,15 @@ class TicketSyncService;
 struct TrackerConfig;
 struct ViewDefinition;
 
+/// A pane's tracker client with the cache key of the site it was built for, read as one value
+/// (GridLiveContext::LatchBackend). A write that is sent through `Backend` and queued under `CacheKey` can then never
+/// be filed under another site.
+struct LatchedBackend {
+    std::shared_ptr<ITrackerBackend> Backend; ///< strong handle, alive while the caller holds it; may be null
+    std::string CacheKey;
+    std::uint64_t Generation = 0; ///< backendGeneration_ when latched
+};
+
 /// Per-context in-memory field-catalog block (multi-grid Slice 3, plan item 17 +
 /// slice1-design § 3.1). Moved verbatim out of AppController: the block is mutex-guarded but
 /// SEMANTICALLY single-backend — two live different-backend panes sharing one copy would
@@ -126,10 +135,12 @@ struct GridLiveContext {
     /// Shared (not unique) so off-thread workers can capture a strong handle that survives
     /// a live tracker swap freeing this slot. All reads latch via atomic load, all writes go
     /// through atomic store/exchange — shared_ptr is not concurrently copy-safe. See ADR 0012.
+    /// A caller that also needs the cache key takes both from LatchBackend(), and a live swap goes through
+    /// InstallBackend(): two separate accesses can pair one site's client with the other site's key.
     std::shared_ptr<ITrackerBackend> Backend;
 
-    /// Backend-generation token (issue #1081): bumped by GridContextDepsAdapter::SetBackend
-    /// (after the atomic_exchange) and by AppController::retireExpiredHiddenContexts_. In-flight
+    /// Backend-generation token (issue #1081): bumped by InstallBackend (after the slot
+    /// swap) and by AppController::retireExpiredHiddenContexts_. In-flight
     /// workers capture the value at work-capture time and re-check it immediately before
     /// applying results into this context — a mismatch means the backend was swapped/retired
     /// mid-flight and the stale apply is dropped (capture-then-check; cancel/await was rejected:
@@ -182,6 +193,11 @@ struct GridLiveContext {
         std::lock_guard<std::mutex> lk(backendKeyMutex_);
         backendKey = key;
     }
+    /// The live client and its cache key as one value: a swap on the UI thread is seen whole or not at all. Any thread.
+    LatchedBackend LatchBackend() const;
+    /// Publishes `backend` and the key of the site it was built for as one step, and bumps the generation. Returns the
+    /// client it replaced, for the caller to retire (ADR 0012). UI thread.
+    std::shared_ptr<ITrackerBackend> InstallBackend(std::shared_ptr<ITrackerBackend> backend, const std::string& key);
     /// Resolved field-catalog cache key for this context (backend, endpoint, project).
     /// Declared in Slice 1a; consumed when the catalog moves per-context in Slice 3.
     std::string catalogKey;
@@ -318,7 +334,8 @@ struct GridLiveContext {
     smatchet::sync::ChangeMonitorPaneState monitorState;
 
   private:
-    /// Guarded by backendKeyMutex_ — see CacheBackendKeyCopy/SetCacheBackendKey above.
+    /// Guarded by backendKeyMutex_ — see CacheBackendKeyCopy/SetCacheBackendKey above. InstallBackend holds the same
+    /// mutex across the Backend slot swap, which is what lets LatchBackend read both as one value.
     std::string backendKey;
     mutable std::mutex backendKeyMutex_;
 

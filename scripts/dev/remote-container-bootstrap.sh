@@ -4,12 +4,12 @@
 # workaround (infra 2026-07-05-remote-container-fetchcontent-403).
 #
 # The container's network policy allows `git clone` but returns 403 for GitHub
-# release-asset / codeload tarball downloads, so cpr's internal FetchContent of
-# curl-7.80.0.tar.xz fails at configure; glfw's configure additionally needs
+# release-asset / codeload tarball downloads, so the FetchContent download of the
+# pinned curl release archive fails at configure; glfw's configure additionally needs
 # xorg-dev + libgl1-mesa-dev (glfw never *builds* in this preset, but its
 # find_package(X11 REQUIRED) runs). Steps (validated in the 2026-07-05 session):
-#   1. shallow git clone of curl at cpr's pinned tag into
-#      .fetchcontent-src/curl-manual (tag mirrors the 403'd tarball version)
+#   1. shallow git clone of curl at the pinned version's tag (SMATCHET_CURL_VERSION in
+#      cmake/SmatchetThirdParty.cmake) into .fetchcontent-src/curl-manual
 #   2. apt-get install xorg-dev libgl1-mesa-dev
 #   3. cmake --preset posix-core-check -DFETCHCONTENT_SOURCE_DIR_CURL=<clone>
 #
@@ -34,12 +34,20 @@ case "${1:-}" in
     *) echo "usage: remote-container-bootstrap.sh [--no-configure]" >&2; exit 2 ;;
 esac
 
+# The curl version comes from the one place it is pinned, so this clone cannot fall behind it.
+CURL_VERSION="$(sed -n 's/^set(SMATCHET_CURL_VERSION "\([0-9][0-9.]*\)")$/\1/p' cmake/SmatchetThirdParty.cmake)"
+if [ -z "$CURL_VERSION" ]; then
+    echo "remote-container-bootstrap: SMATCHET_CURL_VERSION not found in cmake/SmatchetThirdParty.cmake" >&2; exit 1
+fi
+CURL_TAG="curl-${CURL_VERSION//./_}"
 CURL_SRC="$ROOT/.fetchcontent-src/curl-manual"
-if [ -d "$CURL_SRC/.git" ]; then
-    echo "remote-container-bootstrap: curl-manual clone present — skipping ($CURL_SRC)"
+if [ -d "$CURL_SRC/.git" ] && [ "$(git -C "$CURL_SRC" describe --tags --exact-match 2>/dev/null)" = "$CURL_TAG" ]; then
+    echo "remote-container-bootstrap: curl-manual clone present at $CURL_TAG — skipping ($CURL_SRC)"
 else
-    echo "remote-container-bootstrap: cloning curl-7_80_0 (the 403'd tarball's tag) ..."
-    git clone --depth 1 --branch curl-7_80_0 https://github.com/curl/curl.git "$CURL_SRC" || {
+    # A clone left at an earlier pin is replaced: configuring against it would build the old libcurl.
+    rm -rf "$CURL_SRC"
+    echo "remote-container-bootstrap: cloning $CURL_TAG ..."
+    git clone --depth 1 --branch "$CURL_TAG" https://github.com/curl/curl.git "$CURL_SRC" || {
         echo "remote-container-bootstrap: curl-manual clone failed" >&2; exit 1; }
 fi
 

@@ -13,7 +13,7 @@ class IAppThreading;
 struct TrackerConfig;
 struct UiDrawSession;
 #if defined(SMATCHET_WITH_MCP)
-#include "McpServerStatus.h"
+#include "PluginMcpStatusCapability.h" // McpAdoptedSpawnToken, McpServerStatus
 #endif
 
 class PluginHost {
@@ -74,8 +74,8 @@ class PluginHost {
     std::vector<std::string> disabledPages_;   ///< plugin Ids whose preferences page threw
     std::vector<std::string> disabledBanners_; ///< plugin Ids whose banner threw
 #if defined(SMATCHET_WITH_MCP)
-    int pinnedMcpPort_ = 0;     ///< PinMcpEndpoint; 0 = the settings decide
-    std::string mcpSpawnToken_; ///< token an MCP plugin adopted, for the one that replaces it
+    int pinnedMcpPort_ = 0;              ///< PinMcpEndpoint; 0 = the settings decide
+    McpAdoptedSpawnToken mcpSpawnToken_; ///< token an MCP plugin adopted, for the one that replaces it
     McpPluginFactory mcpFactory_;
     bool on_start_completed_ = false;
 #endif

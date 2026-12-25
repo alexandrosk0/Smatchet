@@ -167,8 +167,8 @@ void PluginHost::SetMcpPluginFactory(McpPluginFactory factory) { mcpFactory_ = s
 
 void PluginHost::RememberMcpSpawnToken(IPlugin& mcp) {
     IPluginMcpStatus* cap = QueryPluginCapability<IPluginMcpStatus>(mcp);
-    const std::string adopted = cap != nullptr ? cap->AdoptedSpawnToken() : std::string();
-    if (!adopted.empty()) {
+    const McpAdoptedSpawnToken adopted = cap != nullptr ? cap->AdoptedSpawnToken() : McpAdoptedSpawnToken();
+    if (!adopted.Token.empty()) {
         mcpSpawnToken_ = adopted;
     }
 }

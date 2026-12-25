@@ -40,8 +40,6 @@
 #include <string>
 #include <vector>
 
-extern UiDrawSession g_ui;
-
 namespace {
 
 template <typename Pred> bool YieldUntil(ImGuiTestContext* ctx, Pred pred, int maxFrames = 300) {
@@ -622,6 +620,9 @@ void RegisterRowTemplateAndPreviewKeys(ImGuiTestEngine* engine) {
             return;
         }
         ClearRow(*app);
+        // An earlier case's toasts can cover the description box: the runner's desktop narrows the app window, and an
+        // error toast stays until it is dismissed.
+        SmatchetToastManager::Instance().DismissAllLive();
         const bool readOnlyBefore = g_ui.cfg.ReadOnlyMode;
         g_ui.cfg.ReadOnlyMode = true; // see s_drawRowHost
         g_ui.cfg.DescriptionTemplates = {{"tpl_one", "Alpha template", "ALPHA BODY", ""},

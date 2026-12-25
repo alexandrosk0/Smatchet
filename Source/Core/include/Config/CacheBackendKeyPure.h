@@ -40,6 +40,11 @@ std::vector<std::pair<std::string, std::string>> LegacyCacheKeyRekeys(const Trac
 /// ':') and an empty key are returned as they are.
 std::string ResolvePaneCacheKey(const TrackerConfig& cfg, const std::string& paneKey);
 
+/// True when `cfg` still names the site `key` was built for, so an answer fetched with `cfg` may be saved under `key`.
+/// The site fields are what counts, not which tracker is active. A key without a site (a bare kind, or empty) names
+/// none to disagree with.
+bool ConfigNamesCacheKeySite(const TrackerConfig& cfg, const std::string& key);
+
 /// Every cache key the configuration can still reach: the active tracker's key, the site key of every configured
 /// tracker (all Jira sites, Plane, GitHub, Linear) together with its legacy kind key, and the key each of `paneKeys`
 /// (the tracker kinds of the saved panes) resolves to. Deliberately over-inclusive and free of duplicates and empty

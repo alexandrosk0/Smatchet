@@ -389,14 +389,10 @@ AppController::~AppController() {
         impl_->automationWorkerShuttingDown_.store(true);
     }
 
-    // Abort any in-flight blocking tracker mutation the worker is parked inside (UpdateIssueFields →
-    // TrackerPut/Patch/PostLogged). The retry/backoff loop polls this token before each attempt and at
-    // 50 ms granularity during backoff (#1529), so a job blocked in synchronous tracker glue — which
-    // executes no Lua and so never fires the count-hook — stops retrying immediately and unwinds. A
-    // single already-issued HTTP request still runs to its own TrackerOverallTimeoutMs(), but the
-    // pathological case (up to maxAttempts × timeout of serial retries) is gone, so the unconditional
-    // join() below completes within one request timeout at most — not the multi-retry worst case — and
-    // still without .detach (the worker returns from the cancelled call and breaks its loop).
+    // Abort any blocking tracker mutation the worker is parked inside. The retry loop polls this token before each
+    // attempt and every 50 ms of backoff (#1529), so a job in synchronous tracker glue, where the Lua count-hook never
+    // fires, unwinds. A request already sent still runs to its own TrackerOverallTimeoutMs(), so the unconditional
+    // join() below takes one request timeout at most, not every retry of it, and needs no .detach.
     automationShutdownCancel_->store(true);
 
     impl_->automationJobCv_.notify_all();
@@ -426,6 +422,9 @@ AppController::~AppController() {
         impl_->automationWorker_.join();
     }
 
+#else
+    // The joins below still wait for a field write or an upload blocked in the tracker client (#2895).
+    automationShutdownCancel_->store(true);
 #endif
 
     // Join UiDrawSession std::async futures that captured this controller (via static `g_ui`) before

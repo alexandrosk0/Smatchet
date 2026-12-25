@@ -86,8 +86,10 @@ class ITicketSyncDeps {
     /// backend-swap logic. Returns null when no backend is active.
     virtual ITrackerConnectivity* BackendConnectivity() = 0;
     /// Swap the active backend (e.g. when the user changes tracker type from Jira to Plane).
-    /// Takes ownership; passing `nullptr` clears the backend.
-    virtual void SetBackend(std::unique_ptr<ITrackerBackend> backend) = 0;
+    /// Takes ownership; passing `nullptr` clears the backend. `cacheKey` names the site the client was built for and
+    /// is published with it as one value, so a write latched on another thread during the swap never pairs one site's
+    /// client with the other site's key (#2871).
+    virtual void SetBackend(std::unique_ptr<ITrackerBackend> backend, const std::string& cacheKey) = 0;
     /// Factory for creating fresh `ITrackerBackend` instances when the tracker type changes.
     /// May be null if `Initialize` has not yet wired the default factory.
     virtual ITrackerBackendFactory* BackendFactory() = 0;
@@ -95,8 +97,8 @@ class ITicketSyncDeps {
     /// ADR-0018 decision 4). Returns a copy — callable from worker threads while the UI thread
     /// rewrites the key on a tracker swap. Shared (same override) with `IOfflineQueueDeps`.
     virtual std::string CacheBackendKey() const = 0;
-    /// Re-stamp the namespace after a backend-kind swap (`SwapBackendIfTrackerChanged`). The
-    /// value MUST be `ConfigManager::NormalizeViewsBackendKey` output.
+    /// Stamp the namespace of a context whose backend stays (`SwapBackendIfTrackerChanged`); a swap passes its key to
+    /// `SetBackend` instead. The value MUST be `TrackerCacheBackendKey` output (Config/CacheBackendKeyPure.h).
     virtual void SetCacheBackendKey(const std::string& key) = 0;
     /// Ticket ids currently held by the OTHER live grid panes sharing this cache namespace.
     /// A full sync marks every cache row its OWN query did not return as stale, which is only
@@ -114,9 +116,9 @@ class ITicketSyncDeps {
     /// a later full sync instead of deleting them. Any thread. Defaulted true so the test fakes and
     /// single-context deps keep deleting as before.
     virtual bool StaleDeleteRetentionReady() const { return true; }
-    /// Record the ticket ids THIS pane's own sync just kept, so a sibling's stale-deletion sweep
-    /// can subtract them (see `TicketIdsRetainedByOtherContexts` above for why that subtraction
-    /// exists). Published once per completed full-sync session on the UI thread. Distinct from the
+    /// Record the ticket ids THIS pane's own sync just kept, in roster order (the next cache read lists the rows in
+    /// it), so a sibling's stale-deletion sweep can subtract them (see `TicketIdsRetainedByOtherContexts` above for why
+    /// that subtraction exists). Published once per completed full-sync session on the UI thread. Distinct from the
     /// context's in-memory `ActiveTickets` because that vector is swapped away when the hidden-pane
     /// LRU evicts a pane whose cache rows survive — the recorded set outlives the eviction and is
     /// dropped only on 30 s retirement. Defaulted no-op so the test fakes need no stub.
