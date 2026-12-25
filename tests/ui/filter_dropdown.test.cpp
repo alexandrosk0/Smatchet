@@ -22,6 +22,7 @@
 //      moved goes to the best match of the new list.
 //  12. The project picker (SmatchetProjectPicker::Draw) reads and records its recent picks under the
 //      focused tracker: the one its project list and the create it feeds belong to.
+//      A grid cell's recent picks are those of the pane it is drawn in, focused or not.
 //  13. Tick-box lists: Space toggles the highlighted row (empty filter, or after an arrow key moved the
 //      highlight since the filter last changed; otherwise Space is typed); Enter finishes, first acting on
 //      the highlighted row when a filter is typed and nothing was toggled for it (pick or create), and
@@ -47,6 +48,10 @@
 #include "FilterDropdown.h"
 #include "RecentSelections.h"
 #include "SmatchetProjectPicker.h"
+#include "SmatchetUiSession.h"
+#include "SpreadsheetState.h"
+#include "TicketFieldEditor.h"
+#include "TicketGridModel.h"
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -744,8 +749,11 @@ void DrawPickerHarness() {
         AppController* app = SmatchetActiveUiTestAppController();
         if (app != nullptr) {
             ImGui::SetNextItemWidth(320.0f);
-            if (SmatchetProjectPicker::Draw("uitest_project", g_pickerState, *app, "Plane",
-                                            "https://plane.uitest.invalid|other", g_picker.selected)) {
+            TrackerConfig cfg;
+            cfg.TrackerType = "Plane";
+            cfg.PlaneUrl = "https://plane.uitest.invalid";
+            cfg.PlaneWorkspaceSlug = "other";
+            if (SmatchetProjectPicker::Draw("uitest_project", g_pickerState, *app, cfg, g_picker.selected)) {
                 g_picker.changed = true;
             }
         }
@@ -779,6 +787,109 @@ void RegisterProjectPickerRecentsFollowTheFocusedTracker(ImGuiTestEngine* engine
         const std::vector<std::string> otherRecents = smatchet::recents::SharedGet(otherScope);
         IM_CHECK_EQ(static_cast<int>(otherRecents.size()), 1); // the pick was not written to the other tracker
         IM_CHECK_STR_EQ(otherRecents.empty() ? "" : otherRecents[0].c_str(), "OTHERONE");
+    };
+}
+
+// ============================================================================
+// R2. A select, multi-select or labels cell of a grid pane that does not hold the focus: its pick is
+//     recorded under that pane's tracker. Option ids like "3" exist on several trackers, so a shared list
+//     would offer foreign values.
+// ============================================================================
+const char* kCellWindowRef = "SmatchetTest::CellRecents";
+const char* kUnfocusedPaneKey = "Jira@uitest-other.invalid";
+
+struct CellFixture {
+    TrackerField field;
+    TicketGridColumn::RenderPlan plan = TicketGridColumn::RenderPlan::SingleSelect;
+    SpreadsheetState state;
+    std::vector<PendingFieldEdit> edits;
+};
+
+CellFixture g_cell;
+
+TrackerField MakeCellField(const char* id, TrackerFieldFamily family) {
+    TrackerField field;
+    field.Id = id;
+    field.Name = "UI test select";
+    field.Family = family;
+    for (int i = 0; i < 3; ++i) {
+        TrackerFieldOption option;
+        option.Id = std::to_string(i + 1);
+        option.Value = kLabels[i];
+        field.AllowedValueOptions.push_back(option);
+    }
+    return field;
+}
+
+void DrawCellHarness() {
+    ImGui::SetNextWindowSize(ImVec2(460, 120), ImGuiCond_Appearing);
+    if (ImGui::Begin(kCellWindowRef, nullptr, ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings)) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app != nullptr) {
+            CachedTicket ticket;
+            ticket.id = "UIT-1";
+            ticket.fieldValues["labels"] = "Alpha,Gamma"; // what a labels cell suggests
+            TicketGridColumn column;
+            column.ColumnKind = TicketGridColumn::Kind::FieldValue;
+            column.FieldId = g_cell.field.Id;
+            column.Plan = g_cell.plan;
+            TicketFieldEditor::RenderFieldCell(*app, ticket, column, 0, &g_cell.field, std::string(), 300.0f,
+                                               /*tooltipsEnabled=*/false, /*allowEdits=*/true, g_cell.state,
+                                               g_cell.edits, g_ui.trackerGridAsync, std::string(), 0,
+                                               /*singleClickToEdit=*/true, std::string(), kUnfocusedPaneKey);
+        }
+    }
+    ImGui::End();
+}
+
+// Pick "Gamma" in the cell and check whose recents got it. `pickedId` is what that cell stores for the row.
+void PickInCellAndCheckRecents(ImGuiTestContext* ctx, const char* fieldId, TrackerFieldFamily family,
+                               TicketGridColumn::RenderPlan plan, const char* pickedId) {
+    ResetFixture(/*multiSelect=*/false);
+    g_cell = CellFixture();
+    g_cell.field = MakeCellField(fieldId, family);
+    g_cell.plan = plan;
+    AppController* app = SmatchetActiveUiTestAppController();
+    IM_CHECK(app != nullptr);
+    ctx->Yield(2);
+    ImGuiWindow* window = ctx->GetWindowByRef(kCellWindowRef);
+    IM_CHECK(window != nullptr);
+    // The cell is the window's only item: click just inside the content's top-left corner.
+    ctx->MouseMoveToPos(ImVec2(window->ContentRegionRect.Min.x + 12.0f, window->ContentRegionRect.Min.y + 8.0f));
+    ctx->MouseClick(0);
+    ctx->Yield(4);
+    ctx->KeyChars("gam");
+    ctx->Yield(2);
+    ctx->KeyPress(ImGuiKey_Enter);
+    ctx->Yield(2);
+
+    IM_CHECK_EQ(static_cast<int>(g_cell.edits.size()), 1);
+    const std::vector<std::string> drawn =
+        smatchet::recents::SharedGet(smatchet::recents::MakeScopeKey(kUnfocusedPaneKey, fieldId));
+    IM_CHECK_EQ(static_cast<int>(drawn.size()), 1);
+    IM_CHECK_STR_EQ(drawn.empty() ? "" : drawn[0].c_str(), pickedId);
+    IM_CHECK(
+        smatchet::recents::SharedGet(smatchet::recents::MakeScopeKey(app->FocusedCacheBackendKey(), fieldId)).empty());
+}
+
+void RegisterCellRecentsFollowTheDrawnPane(ImGuiTestEngine* engine) {
+    ImGuiTest* single = RegisterDropdownTest(engine, "Cell_RecentsFollowTheDrawnPane");
+    single->GuiFunc = [](ImGuiTestContext*) { DrawCellHarness(); };
+    single->TestFunc = [](ImGuiTestContext* ctx) {
+        PickInCellAndCheckRecents(ctx, "customfield_uitest", TrackerFieldFamily::SelectSingle,
+                                  TicketGridColumn::RenderPlan::SingleSelect, "3");
+    };
+    ImGuiTest* multi = RegisterDropdownTest(engine, "Cell_MultiSelectRecentsFollowTheDrawnPane");
+    multi->GuiFunc = [](ImGuiTestContext*) { DrawCellHarness(); };
+    multi->TestFunc = [](ImGuiTestContext* ctx) {
+        PickInCellAndCheckRecents(ctx, "customfield_uimulti", TrackerFieldFamily::SelectMulti,
+                                  TicketGridColumn::RenderPlan::MultiSelect, "3");
+    };
+    ImGuiTest* labels = RegisterDropdownTest(engine, "Cell_LabelsRecentsFollowTheDrawnPane");
+    labels->GuiFunc = [](ImGuiTestContext*) { DrawCellHarness(); };
+    labels->TestFunc = [](ImGuiTestContext* ctx) {
+        PickInCellAndCheckRecents(ctx, "labels", TrackerFieldFamily::SelectMulti, TicketGridColumn::RenderPlan::Labels,
+                                  "Gamma");
     };
 }
 
@@ -1110,6 +1221,7 @@ extern "C" void SmatchetRegisterFilterDropdownTests(ImGuiTestEngine* engine) {
     RegisterEnterThatOpensDoesNotPick(engine);                   // P: the Enter that opens the combo is not a pick
     RegisterReplacedOptionsRefreshDefault(engine);               // Q: options replaced, same row count
     RegisterProjectPickerRecentsFollowTheFocusedTracker(engine); // R: project picker recents follow the focused tracker
+    RegisterCellRecentsFollowTheDrawnPane(engine);               // R2: a cell's recents follow its own pane
     RegisterMultiSelectSpaceToggleEnterFinishes(engine);         // S: Space toggles, Enter finishes
 }
 

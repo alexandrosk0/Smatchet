@@ -34,8 +34,6 @@
 #include <unordered_map>
 #include <vector>
 
-extern UiDrawSession g_ui;
-
 namespace {
 
 // Per-test seed + observation state. Lives in TU-local globals because the

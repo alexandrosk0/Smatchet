@@ -123,11 +123,6 @@
 #include <string>
 #include <vector>
 
-// g_ui — the shared bag of UI-thread visibility flags. ViewToggleCommands.cpp
-// flips these same fields to open/close panels; we set them directly here to
-// avoid threading a command dispatch through the test.
-extern UiDrawSession g_ui;
-
 namespace {
 
 // Yield frames until predicate returns true or the frame budget is exhausted.
@@ -196,7 +191,7 @@ bool UiTestWithLocalCache() {
 //                 uses the full buffer; for windows with "###id" only the suffix
 //                 matters for FindWindowByName).
 // `childItemRef` — bare item label (resolved relative to SetRef(windowTitle)).
-void RunWindowRenderSmoke(ImGuiTestContext* ctx, bool UiDrawSession::*openFlag, bool UiDrawSession::*focusFlag,
+void RunWindowRenderSmoke(ImGuiTestContext* ctx, bool UiDrawSession::* openFlag, bool UiDrawSession::* focusFlag,
                           const char* windowTitle, const char* childItemRef) {
     const AppController* app = SmatchetActiveUiTestAppController();
     if (app == nullptr) {

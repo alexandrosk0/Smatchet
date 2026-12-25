@@ -57,7 +57,7 @@ struct MainMenuDrawCtx;
 
 /// Shared per-frame state for the section helpers that decompose
 /// SmatchetUI::drawViewsDashboardWindow. Defined at namespace scope in
-/// SmatchetViewsDashboardUi.cpp (the only TU that constructs it); forward-declared here so
+/// SmatchetViewsDashboardUi_detail.h (for the Views window and the mobile shell); forward-declared here so
 /// the private section-helper member signatures can name it. Holds references to the active
 /// view, store, and the action closures captured once at the top of the frame.
 struct ViewsDashboardDrawCtx;
@@ -344,27 +344,21 @@ class SmatchetUI {
     void drawMobileGridDetail(AppController& app, UiDrawSession& d, GridPane* focused);
     void drawMobileEnsureIniAttached(UiDrawSession& d);
     void drawMobileRestoreDesktopIni(UiDrawSession& d);
-    // Slice 6 — the mobile drawer's saved-views section. Defined in
-    // SmatchetViewsDashboardUi.cpp so it can rebuild the file-local
-    // ViewsDashboardDrawCtx + activate closures and reuse drawViewsSidebar
-    // verbatim; selecting a view closes the drawer.
+    // The mobile drawer's saved-views section: the desktop sidebar (drawViewsSidebar), whose view pick also closes
+    // the drawer. Defined in SmatchetViewsDashboardUi_mobile.cpp.
     void drawMobileDrawerViews(AppController& app, UiDrawSession& d);
     // P1.2 — touch view quick-switcher band drawn in the Grid page's chrome (between the app
     // bar and the content dock). A horizontal-scroll strip of saved-view tabs (active one
     // highlighted) + a trailing New-view button, routing through the same dirty-aware
     // viewsRequestActivate / viewsCreateNewView the drawer uses. Defined in
-    // SmatchetViewsDashboardUi.cpp where the ViewState store + activate helpers are local.
+    // SmatchetViewsDashboardUi_mobile.cpp.
     // bandHeight is the switcher-band height reserved by drawMobileShell.
     void drawMobileViewQuickSwitcher(AppController& app, UiDrawSession& d, float bandHeight);
-    // Builds the per-frame ViewsDashboardDrawCtx shared by the two mobile Views paths
-    // (drawer sidebar + the confirm modals), so neither rebuilds the closure set. Defined
-    // in SmatchetViewsDashboardUi.cpp where ViewsDashboardDrawCtx is fully visible; the
-    // reference members bind to app/d/the ViewState store, all of which outlive the frame.
-    // sidebarWidth is caller-supplied: the drawer path passes its live content-region
-    // width, the modal-only path passes 0 (it may run outside a live window, so
-    // GetContentRegionAvail must not be queried there; the modals ignore the width).
-    ViewsDashboardDrawCtx buildMobileViewsCtx(AppController& app, UiDrawSession& d, const ViewDefinition* activeView,
-                                              float sidebarWidth);
+    // Builds the per-frame ViewsDashboardDrawCtx: the Views window, the mobile drawer and the mobile dialogs share it.
+    // Its reference members bind to app, d and the ViewState store, which outlive the frame. The dialogs pass a
+    // sidebarWidth of 0: they ignore it and may run outside a window.
+    ViewsDashboardDrawCtx buildViewsCtx(AppController& app, UiDrawSession& d, const ViewDefinition* activeView,
+                                        float sidebarWidth, bool closeDrawerOnActivate);
     // Renders the Views discard/delete-confirm modals at mobile-shell level every frame.
     // Must live OUTSIDE the drawer-open branch: the drawer's drawViewsSidebar latches the
     // confirm flags and closes the drawer on a dirty switch (#1117), so the consuming
@@ -521,10 +515,10 @@ class SmatchetUI {
     /// Consumes the one-frame deferred view-create latch (UiDrawSession::viewsPendingCreate —
     /// Pillar 3 crash fix: a mid-frame Views::Create reallocates store.Views and dangles every
     /// ViewDefinition* resolved earlier in the frame). Called at the top of Draw, BEFORE any
-    /// view pointer is resolved for the frame. Defined in SmatchetViewsDashboardUi.cpp.
+    /// view pointer is resolved for the frame. Defined in SmatchetViewsDashboardUi_actions.cpp.
     void applyPendingViewCreate(UiDrawSession& d);
     /// Delete twin of applyPendingViewCreate — Views::DeleteActive erases from the same
-    /// vector (same invalidation class). Defined in SmatchetViewsDashboardUi.cpp.
+    /// vector (same invalidation class). Defined in SmatchetViewsDashboardUi_actions.cpp.
     void applyPendingViewDelete(AppController& app, UiDrawSession& d);
     /// The Jira link gesture (work item 02, Ui/LinkGestureSession.h), top of Draw after the view latches: takes
     /// a pasted or dropped text, plans it, and moves the gesture through consent, the edit drain, the view and
