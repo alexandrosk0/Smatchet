@@ -3,12 +3,8 @@
 Details:
 The shortcut-capture PR (INPUT_UX_AUDIT #78 and #81) left these, found by its code review:
 
-- **Catalog rows.** The new `keybindings.editor.conflict*`, `clearedToast*`, `resetRow*` and
-  `whisper.preferences.hotkeyError*` / `hotkeyConflictTaken` keys, and the first-run PR's `tracker.setup.*` /
-  `prefs.tracker.connect.*` / `prefs.tracker.test.changed` keys, have no rows in `SmatchetLocalization.cpp`
-  `kEntries`, so French shows the English call-site text. The old `whisper.preferences.hotkeyErrorModifiersOnly`
-  row (it says Shift counts as a modifier) is now unused. The Perforce path rows' "Browse..." and "Checking..."
-  have none either.
+- **An unused catalog row.** `whisper.preferences.hotkeyErrorModifiersOnly` in `SmatchetLocalization.cpp` (it says
+  Shift counts as a modifier) has no caller since `hotkeyErrorModifiersOnly2`: delete it.
 - **Whisper conflict line** names the Shortcuts action by command id, not its label, and is computed only when a
   combo is captured: an existing collision is not shown when the page opens. For the nine `pane.focus` rows
   (#2767) the editor's table-wide "conflicts with" line and the quick-bind
@@ -32,4 +28,4 @@ The shortcut-capture PR (INPUT_UX_AUDIT #78 and #81) left these, found by its co
 Fixed 2026-12-22: the two Views dashboard rows read apart, a Whisper capture left armed is dropped when its page was
 away, the Jira link paste ignores an armed capture, and the push-to-talk clash line carries the row suffix.
 
-Last-reviewed: 2026-12-22 (the catalog rows wait for the `SmatchetLocalization.cpp` plan-lock; the rest is open)
+Last-reviewed: 2026-12-25 (the French rows are in; the rest is open)
