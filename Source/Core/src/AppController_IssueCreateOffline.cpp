@@ -3,6 +3,7 @@
 #include "AppController.h"
 #include "ITrackerIssueMutations.h" // fan-in Phase 2: AppController.h fwd-decls it now; this TU calls Mutations() methods.
 
+#include "LaunchClaim.h"
 #include "MarkdownConvert.h"
 #include "OfflineQueueService.h"
 #include "PendingActionPolicyPure.h"
@@ -187,10 +188,21 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
         return refuse("Tracker backend does not support issue mutations.");
     }
 
+    // A task a quit destroys before its body runs settles the future as not started, so the caller can tell it from a
+    // create that threw half way and may have reached the tracker (a broken promise).
+    const std::shared_ptr<smatchet::LaunchClaim> claim = std::make_shared<smatchet::LaunchClaim>([promise]() {
+        IssueCreateResult unrun;
+        unrun.NotStarted = true;
+        unrun.Error = "the create was abandoned before it started (the app is shutting down).";
+        promise->set_value(std::move(unrun));
+    });
     // `backend` is captured to keep the latched backend (and thus `mutations`) alive for the
     // duration of the worker, per ADR 0012.
-    LaunchBackgroundTask([this, promise, backend, mutations, cacheOwner, cache, cacheBackendKey, draftCopy, catalogCopy,
-                          required, cancel, queueOnNetworkFailure]() {
+    LaunchBackgroundTask([this, claim, promise, backend, mutations, cacheOwner, cache, cacheBackendKey, draftCopy,
+                          catalogCopy, required, cancel, queueOnNetworkFailure]() {
+        if (!claim->TakeForRun()) {
+            return;
+        }
         // Cooperative cancel (WS-A): if the owner abandoned this create (bulk-import
         // `.clear()` / window-close / shutdown) before the worker started, return a
         // benign cancelled result without the network round-trip — and crucially

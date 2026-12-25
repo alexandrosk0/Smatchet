@@ -337,6 +337,46 @@ TEST_CASE("a comment and a create a quit destroyed unrun are in the offline queu
     CHECK(reopened.LoadPendingActions().size() == 1);
 }
 
+TEST_CASE("a live create the quit drops before it starts is in the offline queue on the next start (#3093)") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db("live_create_unrun.sqlite");
+    CommandResult answer;
+    CommandRegistry reg;
+    McpPoolThreading pool;
+    {
+        CountingBackendFactory* factory = nullptr;
+        std::unique_ptr<AppController> app = MakeApp(db.Path, factory);
+        smatchet::cmd::RegisterTicketMutationCommands(reg, *app);
+        AppController* const raw = app.get();
+        // A worker the quit joins. It creates only once the quit drops new tasks, so the create never starts.
+        std::atomic<bool> started{false};
+        app->LaunchBackgroundTask([raw, &reg, &pool, &answer, &started]() {
+            started.store(true);
+            const auto dropsNewTasks = [raw]() {
+                const auto ran = std::make_shared<std::atomic<bool>>(false);
+                raw->LaunchBackgroundTask([ran]() { ran->store(true); });
+                while (ran.use_count() > 1) {
+                    std::this_thread::yield(); // the probe is running or about to
+                }
+                std::atomic_thread_fence(std::memory_order_acquire); // use_count() is a relaxed read
+                return !ran->load();
+            };
+            while (!dropsNewTasks()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            answer = reg.Dispatch("ticket.create", {{"projectKey", "PROJ"}, {"summary", "s"}}, ConfirmedCtx(pool));
+        });
+        while (!started.load()) { // a quit that came first would drop this worker instead
+            std::this_thread::yield();
+        }
+        app.reset(); // the quit, while `started` is alive
+    }
+    REQUIRE(answer.Ok);
+    CHECK((*answer.Data)["queued"] == true);
+    LocalCacheManager reopened(db.Path);
+    CHECK(reopened.LoadPendingCreates().size() == 1);
+}
+
 TEST_CASE("the second edit of one ticket builds on the first although no frame has applied it (#2826)") {
     smatchet_tests::OfflineQueueTestEnvGuard env;
     TempDb db("edits_same_ticket.sqlite");
