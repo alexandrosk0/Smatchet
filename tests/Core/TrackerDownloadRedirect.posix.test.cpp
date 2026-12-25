@@ -194,3 +194,49 @@ TEST_CASE("DecideRedirect keeps the credentials on one origin and refuses a step
     CHECK(DecideRedirect(from, "/b") == RedirectStep::Refuse);
     CHECK(DecideRedirect(from, "") == RedirectStep::Refuse);
 }
+
+TEST_CASE("a Location header is judged as the server sent it, before any library tidies it" *
+          doctest::test_suite("[high-risk]")) {
+    using smatchet::url_authority::AnyLocationHeaderIsAmbiguous;
+    using smatchet::url_authority::IsAmbiguousLocation;
+
+    // libcurl 8 resolves "https://site@other/" to "https://other/": the resolved target alone hides the user name.
+    CHECK(IsAmbiguousLocation("https://jira.example@evil.example/b"));
+    CHECK(IsAmbiguousLocation("  http://user:pw@127.0.0.1/file"));
+    CHECK(IsAmbiguousLocation("//user@evil.example/b"));
+    CHECK(IsAmbiguousLocation("https://jira.example\\@evil.example/"));
+    CHECK(IsAmbiguousLocation("https://jira.example%2f.evil.example/"));
+    CHECK(IsAmbiguousLocation("custom+scheme://a@b/"));
+    // libcurl reads one to three slashes or backslashes after the scheme as the start of the host.
+    CHECK(IsAmbiguousLocation("https:/a@b/"));
+    CHECK(IsAmbiguousLocation("https:///a@b/"));
+    CHECK(IsAmbiguousLocation("https:\\\\a@b/"));
+    CHECK(IsAmbiguousLocation("\\\\a@b/"));
+
+    CHECK_FALSE(IsAmbiguousLocation("https://jira.example/b"));
+    CHECK_FALSE(IsAmbiguousLocation("https://jira.example:8443 "));
+    CHECK_FALSE(IsAmbiguousLocation("https://[::1]:8080/b"));
+    CHECK_FALSE(IsAmbiguousLocation("//media.example/b"));
+    // A relative reference has no authority: an '@' or a URL in its path or query is only data.
+    CHECK_FALSE(IsAmbiguousLocation("/b?next=https://a@b/"));
+    CHECK_FALSE(IsAmbiguousLocation("user@example/b"));
+    CHECK_FALSE(IsAmbiguousLocation("/a@b"));
+    CHECK_FALSE(IsAmbiguousLocation("https:"));
+    CHECK_FALSE(IsAmbiguousLocation("https:a@b")); // no slash: libcurl refuses it, and it names no host
+    CHECK_FALSE(IsAmbiguousLocation("https:/jira.example/b"));
+    CHECK_FALSE(IsAmbiguousLocation("a b.png"));
+    CHECK_FALSE(IsAmbiguousLocation(""));
+    CHECK_FALSE(IsAmbiguousLocation("   "));
+
+    CHECK(AnyLocationHeaderIsAmbiguous("HTTP/1.1 302 Found\r\nLocation: https://a@b/\r\n\r\n"));
+    CHECK(AnyLocationHeaderIsAmbiguous("HTTP/1.1 302 Found\nlocation:https://a@b/\n"));
+    CHECK(AnyLocationHeaderIsAmbiguous("LOCATION: https://a@b/")); // no line end at all
+    // Whichever of two the library acts on, one ambiguous header refuses the redirect.
+    CHECK(AnyLocationHeaderIsAmbiguous("Location: https://b/\r\nLocation: https://a@b/\r\n"));
+    CHECK(AnyLocationHeaderIsAmbiguous("Location: https://a@b/\r\nLocation: https://b/\r\n"));
+
+    CHECK_FALSE(AnyLocationHeaderIsAmbiguous("HTTP/1.1 302 Found\r\nLocation: https://b/c\r\n\r\n"));
+    CHECK_FALSE(AnyLocationHeaderIsAmbiguous("Content-Location: https://a@b/\r\nLocation: /c\r\n"));
+    CHECK_FALSE(AnyLocationHeaderIsAmbiguous("X-Note: Location: https://a@b/\r\n"));
+    CHECK_FALSE(AnyLocationHeaderIsAmbiguous(""));
+}

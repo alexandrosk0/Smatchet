@@ -51,14 +51,16 @@ TEST_CASE("IsLoopbackHostHeader rejects rebind / forged Host values (fail closed
     CHECK_FALSE(IsLoopbackHostHeader("[::1"));
 }
 
-TEST_CASE("IsAllowedMcpOrigin accepts absent/null/loopback and rejects cross-origin") {
+TEST_CASE("IsAllowedMcpOrigin accepts absent/loopback and rejects null and cross-origin") {
     // Legitimate local clients: no Origin at all.
     CHECK(IsAllowedMcpOrigin(""));
     CHECK(IsAllowedMcpOrigin("   "));
 
-    // Sandboxed / file origins serialize to the literal "null".
-    CHECK(IsAllowedMcpOrigin("null"));
-    CHECK(IsAllowedMcpOrigin("NULL")); // case-folded.
+    // A sandboxed iframe on any web page (and a file:// page) sends the literal "null": a browser
+    // context of unknown provenance, refused like any other foreign origin.
+    CHECK_FALSE(IsAllowedMcpOrigin("null"));
+    CHECK_FALSE(IsAllowedMcpOrigin("NULL")); // case-folded.
+    CHECK_FALSE(IsAllowedMcpOrigin(" null "));
 
     // Loopback origins (http/https, with/without port, IPv6) are fine.
     CHECK(IsAllowedMcpOrigin("http://127.0.0.1:42360"));
@@ -120,7 +122,8 @@ TEST_CASE("ResolveSseCorsOrigin echoes a vetted Origin only on the loopback bind
 
     // Loopback bind: echo exactly the request Origin (already vetted by Authorize).
     CHECK(ResolveSseCorsOrigin("http://127.0.0.1:42360", true) == "http://127.0.0.1:42360");
-    CHECK(ResolveSseCorsOrigin("null", true) == "null");
+    // "null" is the origin of a sandboxed or file-loaded page: never vetted, so never echoed.
+    CHECK(ResolveSseCorsOrigin("null", true).empty());
 
     // No Origin header (native MCP client): no CORS header on either bind.
     CHECK(ResolveSseCorsOrigin("", true).empty());

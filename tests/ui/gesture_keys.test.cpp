@@ -3,7 +3,7 @@
 // live SmatchetUI::dispatchKeybindings -> command registry -> consumer chain; none calls a command or a
 // handler directly.
 //
-//   A. CommandsRegisteredAndBound      the seven commands are registered and have a default binding.
+//   A. CommandsRegisteredAndBound      the nine commands are registered and have a default binding.
 //   B. ToolbarList_KeysMoveAndRemove   Alt+Down / Alt+Up (Alt held first, as a person presses it) reorder and
 //                                      Delete removes in the Customize Toolbar list (#122), hosted from the real
 //                                      SmatchetToolbarUi.
@@ -18,6 +18,11 @@
 //   F. PathRemaps_AddFocusesAndEnter   Add path remap puts the caret in the new row; Enter in the last filled
 //                                      "to" adds the next row and focuses it (#130).
 //   G. ReadOnlyText_CtrlAFromFocus     Ctrl+A selects a keyboard-focused run with the mouse elsewhere (#12).
+//   H. TableColumn_KeysResizeFocused   Shift+Alt+= / Shift+Alt+- resize the column whose header or cell has the
+//                                      keyboard, and nothing when that is outside the table or in a fixed column.
+//      TableColumn_LastOfFillingTable  the same in a scrolling table with a stretch column, the last column included.
+//      TableColumn_RowWiderThanTheView  a spanning row in a table that scrolls sideways.
+//      TableColumn_PerformanceWindow   the same on the Performance window's own table.
 //
 // Each case puts back what it touched (bindings, collapsed panel, config value, the toolbar modal), red or green,
 // through a scope guard, so a sibling case starts from the same state; the panel case's grow and shrink net to zero,
@@ -40,6 +45,7 @@
 #include "Tracker/TrackerDateTimePure.h"
 #include "Ui/SmatchetBottomPanelDrag.h"
 #include "Ui/SmatchetMcpServerUi.h"
+#include "Ui/GestureKeys.h"
 #include "ui_test_skip.h" // SmatchetUiTestIsHeadlessSoftwareGl
 #include "Ui/SmatchetToolbarUi.h"
 #include "Ui/SelectableTextRun.h"
@@ -48,6 +54,7 @@
 #include "imgui_internal.h"
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
+#include "imgui_te_utils.h" // TableGetHeaderID
 
 #include <nlohmann/json.hpp>
 
@@ -57,8 +64,6 @@
 #include <string>
 #include <utility>
 #include <vector>
-
-extern UiDrawSession g_ui;
 
 // Seams in Ui/AnnotateAnalysisUi_Preferences.cpp (SMATCHET_BUILD_UI_TESTS only).
 extern "C" void SmatchetUiTestDrawAnnotatePathRemaps();
@@ -124,9 +129,9 @@ void PressWithAltHeld(ImGuiTestContext* ctx, ImGuiKey key) {
 
 // --- A: registered and bound ------------------------------------------------------------------------------
 
-const char* const kGestureCommands[] = {"ui.list.move_up",  "ui.list.move_down",  "ui.list.remove",
-                                        "ui.splitter.grow", "ui.splitter.shrink", "view.panel.grow",
-                                        "view.panel.shrink"};
+const char* const kGestureCommands[] = {"ui.list.move_up",   "ui.list.move_down",    "ui.list.remove",
+                                        "ui.splitter.grow",  "ui.splitter.shrink",   "view.panel.grow",
+                                        "view.panel.shrink", "ui.table.column_grow", "ui.table.column_shrink"};
 
 void RegisterCommandsRegisteredAndBound(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "GestureKeys", "CommandsRegisteredAndBound");
@@ -681,6 +686,205 @@ void RegisterReadOnlyTextSelectAll(ImGuiTestEngine* engine) {
     };
 }
 
+// --- H: a read-only table's columns ------------------------------------------------------------------------------
+
+constexpr const char* kTableWindow = "SmatchetTest::GestureTableHost";
+bool g_tableHostArmed = false;
+float g_tableWidths[3] = {0.0f, 0.0f, 0.0f};
+
+void SubmitTableHost(ImGuiTestContext* ctx) {
+    IM_UNUSED(ctx);
+    if (!g_tableHostArmed) {
+        return;
+    }
+    ImGui::SetNextWindowSize(ImVec2(700.0f, 460.0f), ImGuiCond_Always);
+    if (ImGui::Begin(kTableWindow, nullptr, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking)) {
+        ImGui::Button("Outside");
+        const ImGuiTableFlags flags = ImGuiTableFlags_Borders | ImGuiTableFlags_Resizable |
+                                      ImGuiTableFlags_NoSavedSettings | ImGuiTableFlags_SizingFixedFit;
+        if (ImGui::BeginTable("gesture_tbl", 3, flags)) {
+            ImGui::TableSetupColumn("First", ImGuiTableColumnFlags_WidthFixed, 120.0f);
+            ImGui::TableSetupColumn("Second", ImGuiTableColumnFlags_WidthFixed, 150.0f);
+            ImGui::TableSetupColumn("Locked", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_NoResize, 90.0f);
+            ImGui::TableHeadersRow();
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            ImGui::Selectable("cell one");
+            ImGui::TableSetColumnIndex(1);
+            ImGui::Selectable("cell two");
+            for (int i = 0; i < 3; ++i) {
+                g_tableWidths[i] = ImGui::GetCurrentContext()->CurrentTable->Columns[i].WidthGiven;
+            }
+            ImGui::EndTable();
+            smatchet::ui::ResizeTableColumnFromKeys("gesture_tbl");
+        }
+        // The shape most product tables have: scrolling rows, a stretch column, a fixed last one.
+        if (ImGui::BeginTable("gesture_fill_tbl", 3,
+                              ImGuiTableFlags_Borders | ImGuiTableFlags_Resizable | ImGuiTableFlags_NoSavedSettings |
+                                  ImGuiTableFlags_ScrollY,
+                              ImVec2(0.0f, 120.0f))) {
+            ImGui::TableSetupScrollFreeze(0, 1);
+            ImGui::TableSetupColumn("Id", ImGuiTableColumnFlags_WidthFixed, 80.0f);
+            ImGui::TableSetupColumn("Text", ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableSetupColumn("Last", ImGuiTableColumnFlags_WidthFixed, 140.0f);
+            ImGui::TableHeadersRow();
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(2);
+            ImGui::Selectable("fill last");
+            ImGui::EndTable();
+            smatchet::ui::ResizeTableColumnFromKeys("gesture_fill_tbl");
+        }
+        // The offline queue's shape in a narrow pane: columns wider than the view, rows that span them all.
+        if (ImGui::BeginTable("gesture_wide_tbl", 3,
+                              ImGuiTableFlags_Borders | ImGuiTableFlags_Resizable | ImGuiTableFlags_NoSavedSettings |
+                                  ImGuiTableFlags_ScrollX | ImGuiTableFlags_ScrollY,
+                              ImVec2(0.0f, 120.0f))) {
+            ImGui::TableSetupColumn("Wide A", ImGuiTableColumnFlags_WidthFixed, 500.0f);
+            ImGui::TableSetupColumn("Wide B", ImGuiTableColumnFlags_WidthFixed, 900.0f);
+            ImGui::TableSetupColumn("Wide C", ImGuiTableColumnFlags_WidthFixed, 900.0f);
+            ImGui::TableHeadersRow();
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            ImGui::Selectable("wide row", false, ImGuiSelectableFlags_SpanAllColumns);
+            ImGui::EndTable();
+            smatchet::ui::ResizeTableColumnFromKeys("gesture_wide_tbl");
+        }
+    }
+    ImGui::End();
+}
+
+void RegisterTableColumnKeys(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GestureKeys", "TableColumn_KeysResizeFocused");
+    t->GuiFunc = SubmitTableHost;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (ArmApp(ctx) == nullptr) {
+            return;
+        }
+        ScopeExit cleanup([] { g_tableHostArmed = false; });
+        g_tableHostArmed = true;
+        ctx->Yield(3);
+        ctx->SetRef(kTableWindow);
+        const ImGuiKeyChord wider = ImGuiMod_Shift | ImGuiMod_Alt | ImGuiKey_Equal;
+        const ImGuiKeyChord narrower = ImGuiMod_Shift | ImGuiMod_Alt | ImGuiKey_Minus;
+
+        const auto header = [ctx](const char* column) {
+            return TableGetHeaderID(ImGui::TableFindByID(ctx->GetID("gesture_tbl")), column);
+        };
+
+        // A cell: its own column moves, the others keep their width.
+        ctx->NavMoveTo("**/cell two");
+        const float first = g_tableWidths[0];
+        const float second = g_tableWidths[1];
+        ctx->KeyPress(wider);
+        ctx->Yield(3);
+        IM_CHECK_GT(g_tableWidths[1], second + 1.0f);
+        IM_CHECK_EQ(g_tableWidths[0], first);
+
+        // A header: one step in, one step back.
+        ctx->NavMoveTo(header("First"));
+        ctx->KeyPress(wider);
+        ctx->Yield(3);
+        IM_CHECK_GT(g_tableWidths[0], first + 1.0f);
+        ctx->KeyPress(narrower);
+        ctx->Yield(3);
+        IM_CHECK_EQ(g_tableWidths[0], first);
+
+        // A column that cannot be dragged, and an item outside the table: nothing moves.
+        const float grown = g_tableWidths[1];
+        ctx->NavMoveTo(header("Locked"));
+        ctx->KeyPress(wider);
+        ctx->Yield(3);
+        ctx->NavMoveTo("Outside");
+        ctx->KeyPress(wider);
+        ctx->Yield(3);
+        IM_CHECK_EQ(g_tableWidths[0], first);
+        IM_CHECK_EQ(g_tableWidths[1], grown);
+        IM_CHECK_EQ(g_tableWidths[2], 90.0f);
+    };
+}
+
+// Moves the keyboard to `item`, which is in column `n` of `table`, and presses wider, then narrower: the column
+// grows, then goes back to where it was.
+void CheckGrowsAndShrinksBack(ImGuiTestContext* ctx, ImGuiTable* table, int n, ImGuiTestRef item) {
+    ctx->NavMoveTo(item);
+    const float before = table->Columns[n].WidthGiven;
+    ctx->KeyPress(ImGuiMod_Shift | ImGuiMod_Alt | ImGuiKey_Equal);
+    ctx->Yield(3);
+    IM_CHECK_GT(table->Columns[n].WidthGiven, before + 8.0f);
+    ctx->KeyPress(ImGuiMod_Shift | ImGuiMod_Alt | ImGuiKey_Minus);
+    ctx->Yield(3);
+    IM_CHECK_LE(ImFabs(table->Columns[n].WidthGiven - before), 2.0f); // widths are rounded to whole pixels
+}
+
+void RegisterTableLastColumnKeys(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GestureKeys", "TableColumn_LastOfFillingTable");
+    t->GuiFunc = SubmitTableHost;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (ArmApp(ctx) == nullptr) {
+            return;
+        }
+        ScopeExit cleanup([] { g_tableHostArmed = false; });
+        g_tableHostArmed = true;
+        ctx->Yield(3);
+        ctx->SetRef(kTableWindow);
+        ImGuiTable* table = ImGui::TableFindByID(ctx->GetID("gesture_fill_tbl"));
+        IM_CHECK(table != nullptr);
+        CheckGrowsAndShrinksBack(ctx, table, 2, "**/fill last");
+        CheckGrowsAndShrinksBack(ctx, table, 2, TableGetHeaderID(table, "Last"));
+        CheckGrowsAndShrinksBack(ctx, table, 1, TableGetHeaderID(table, "Text"));
+        CheckGrowsAndShrinksBack(ctx, table, 0, TableGetHeaderID(table, "Id"));
+    };
+}
+
+// A row wider than the view has its middle out of sight. The first column in view is the one that moves.
+void RegisterTableWideRowKeys(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GestureKeys", "TableColumn_RowWiderThanTheView");
+    t->GuiFunc = SubmitTableHost;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (ArmApp(ctx) == nullptr) {
+            return;
+        }
+        ScopeExit cleanup([] { g_tableHostArmed = false; });
+        g_tableHostArmed = true;
+        ctx->Yield(3);
+        ctx->SetRef(kTableWindow);
+        ImGuiTable* table = ImGui::TableFindByID(ctx->GetID("gesture_wide_tbl"));
+        IM_CHECK(table != nullptr);
+        CheckGrowsAndShrinksBack(ctx, table, 0, "**/wide row");
+
+        ImGui::SetScrollX(table->InnerWindow, 700.0f);
+        ctx->Yield(3);
+        IM_CHECK_GT(table->InnerWindow->Scroll.x, 600.0f);
+        const float hidden = table->Columns[0].WidthGiven;
+        const float inView = table->Columns[1].WidthGiven;
+        ctx->KeyPress(ImGuiMod_Shift | ImGuiMod_Alt | ImGuiKey_Equal);
+        ctx->Yield(3);
+        IM_CHECK_EQ(table->Columns[0].WidthGiven, hidden);
+        IM_CHECK_GT(table->Columns[1].WidthGiven, inView + 8.0f);
+    };
+}
+
+// A table the app ships, through the window it is in.
+void RegisterPerformanceTableKeys(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GestureKeys", "TableColumn_PerformanceWindow");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (ArmApp(ctx) == nullptr) {
+            return;
+        }
+        const bool shown = g_ui.showPerformance;
+        ScopeExit cleanup([shown] { g_ui.showPerformance = shown; });
+        g_ui.showPerformance = true;
+        g_ui.requestPerformanceFocus = true;
+        const auto table = [ctx] {
+            return ImGui::TableFindByID(ctx->GetID("//Performance/PerformanceTabs/CPU/UiPerfTable"));
+        };
+        IM_CHECK(YieldUntil(ctx, [&] { return table() != nullptr; }));
+        ctx->Yield(3);
+        CheckGrowsAndShrinksBack(ctx, table(), 0, TableGetHeaderID(table(), "Scope"));
+        CheckGrowsAndShrinksBack(ctx, table(), 6, TableGetHeaderID(table(), "Total Calls"));
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterGestureKeysTests(ImGuiTestEngine* engine) {
@@ -694,6 +898,10 @@ extern "C" void SmatchetRegisterGestureKeysTests(ImGuiTestEngine* engine) {
     RegisterCalendarKeys(engine);
     RegisterPathRemapKeys(engine);
     RegisterReadOnlyTextSelectAll(engine);
+    RegisterTableColumnKeys(engine);
+    RegisterTableLastColumnKeys(engine);
+    RegisterTableWideRowKeys(engine);
+    RegisterPerformanceTableKeys(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

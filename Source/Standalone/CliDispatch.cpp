@@ -9,7 +9,6 @@
 #include "Commands/CommandRegistry.h"
 #include "Commands/Scenarios/IScenario.h"
 #include "Commands/Scenarios/SpawnOutLogBasename.h"
-#include "ConfigManager.h"
 #include "Json/BoundedJsonParse.h"
 #include "SmatchetDefaults.h"
 
@@ -106,11 +105,9 @@ McpReadyStatus WaitForMcpReady(const std::string& host, int port, int timeoutMs,
 /// Phase 1 of SpawnAndRun: discover exe path, bind a free port, launch ephemeral instance,
 /// and wait until its MCP endpoint is reachable. Returns kExitOk on success; an error exit
 /// code on failure (error envelope already emitted to stderr). Fills host and port out-params.
-/// `provisionToken` is injected into the child env (empty when an operator-configured token is
-/// reused, so the child keeps its own); `requestToken` is the token the child will actually
-/// require, sent on the readiness probe.
+/// `requestToken` is injected into the child env, so the child requires it, and sent on the readiness probe.
 int SpawnAndRunSetup(const std::string& commandName, std::string& outHost, int& outPort,
-                     const std::string& provisionToken, const std::string& requestToken, SpawnedChild& outChild) {
+                     const std::string& requestToken, SpawnedChild& outChild) {
     const std::string exePath = GetExePath();
     if (exePath.empty()) {
         nlohmann::json env;
@@ -133,7 +130,7 @@ int SpawnAndRunSetup(const std::string& commandName, std::string& outHost, int& 
 
     std::fprintf(stderr, "[spawn] launching ephemeral instance on port %d ...\n",
                  port); // CLI stdout — product output, not logging
-    if (!LaunchEphemeralInstance(exePath, port, &outChild, provisionToken)) {
+    if (!LaunchEphemeralInstance(exePath, port, &outChild, requestToken)) {
         nlohmann::json env;
         env["ok"] = false;
         env["command"] = commandName;
@@ -173,6 +170,8 @@ int SpawnAndRunSetup(const std::string& commandName, std::string& outHost, int& 
     std::fprintf(stderr, "[spawn] waiting for MCP ready (up to %d s) ...\n",
                  readyTimeoutMs / 1000); // CLI stdout — product output, not logging
     const McpReadyStatus ready = WaitForMcpReady(host, port, readyTimeoutMs, requestToken);
+    if (ready != McpReadyStatus::Ready)
+        StopSpawnedChild(outChild); // unusable, and one that rejects the token cannot be asked to quit
     if (ready == McpReadyStatus::AuthRejected) {
         nlohmann::json env;
         env["ok"] = false;
@@ -300,7 +299,7 @@ static std::string ReadChildLogTailSanitized(const std::string& logPath, size_t 
 /// otherwise emits the child-died / timeout error envelope, quits the spawned app, and
 /// returns the failing exit code.
 static int AwaitSpawnResultFile(httplib::Client& cli, const std::string& commandName, const std::string& outPath,
-                                int scenarioWaitMs, const SpawnedChild& child) {
+                                int scenarioWaitMs, SpawnedChild& child) {
     bool fileReady = false;
     bool childDied = false;
     int childExitCode = 0;
@@ -328,24 +327,11 @@ static int AwaitSpawnResultFile(httplib::Client& cli, const std::string& command
         return kExitOk;
     }
     if (childDied) {
-        nlohmann::json errEnv;
-        errEnv["ok"] = false;
-        errEnv["command"] = commandName;
-        nlohmann::json err;
-        err["code"] = "child-died";
-        err["message"] = "--spawn: ephemeral instance exited (code " + std::to_string(childExitCode) +
-                         ") before writing the scenario result.";
-        err["childExitCode"] = childExitCode;
-        if (!child.logPath.empty()) {
-            err["hint"] = "The child crashed after dispatch (often an assert/teardown failure) — "
-                          "read its captured output: " +
-                          child.logPath;
-            const std::string tail = ReadChildLogTailSanitized(child.logPath, 2048);
-            if (!tail.empty())
-                err["logTail"] = tail;
-        }
-        errEnv["error"] = std::move(err);
-        EmitErrorToStderr(errEnv);
+        EmitErrorToStderr(
+            MakeChildDiedEnvelope(commandName,
+                                  "--spawn: ephemeral instance exited (code " + std::to_string(childExitCode) +
+                                      ") before writing the scenario result.",
+                                  childExitCode, child.logPath, ReadChildLogTailSanitized(child.logPath, 2048)));
         // Uniform teardown (harmless no-op against a dead child): every failure path quits.
         PostAppQuitBestEffort(cli);
         return kExitHandler;
@@ -364,18 +350,17 @@ static int AwaitSpawnResultFile(httplib::Client& cli, const std::string& command
 
 /// Phase 3 of SpawnAndRun: handle async scenario.run result.
 /// Waits for the output file — watching child liveness via AwaitSpawnResultFile — reads
-/// it, and emits the result envelope. Returns kExitOk on success; 8 (timeout) or
-/// kExitHandler on failure.
+/// it, and hands the result envelope back in outEnvelope: it is printed only once the child
+/// has shut down cleanly. Returns kExitOk on success; 8 (timeout) or kExitHandler on failure.
 /// Sends app.quit on every failure path so the orchestrator's early-return is safe.
 /// userScreenshotPath: C1 parent-fulfill. When non-empty, the trusted --spawn parent
 /// asked for a screenshot at this (often absolute) path but sent the child a confine-safe
 /// basename instead (the child rejects absolute / '..' paths). After the child reports its
 /// confined capture path, copy it back to the user's requested location and rewrite the
 /// emitted screenshotPath so the envelope still names the path the caller asked for.
-int SpawnAndRunHandleAsync(const ParsedArgs& pa, httplib::Client& cli, const std::string& commandName,
-                           const std::string& outPath, int frames, int scenarioWaitMs,
-                           const std::string& requestedOutLog, const std::string& userScreenshotPath,
-                           const SpawnedChild& child) {
+int SpawnAndRunHandleAsync(httplib::Client& cli, const std::string& commandName, const std::string& outPath, int frames,
+                           int scenarioWaitMs, const std::string& requestedOutLog,
+                           const std::string& userScreenshotPath, SpawnedChild& child, nlohmann::json& outEnvelope) {
     std::fprintf(stderr, "[spawn] scenario running (%d frames / ~%d s) ...\n", frames,
                  frames / 60); // CLI stdout — product output, not logging
     const int waitResult = AwaitSpawnResultFile(cli, commandName, outPath, scenarioWaitMs, child);
@@ -461,11 +446,7 @@ int SpawnAndRunHandleAsync(const ParsedArgs& pa, httplib::Client& cli, const std
         // satisfying #1566); the trusted parent now fulfils the caller's absolute target.
         RelocateChildOutLog(requestedOutLog, SafeString(fileData, "outLog"));
 
-        nlohmann::json resultEnv;
-        resultEnv["ok"] = true;
-        resultEnv["command"] = commandName;
-        resultEnv["data"] = fileData;
-        EmitEnvelope(resultEnv, pa.pretty, pa.quiet);
+        outEnvelope = MakeResultEnvelope(commandName, std::move(fileData));
     } catch (...) { // catch-all-ok: result file not valid JSON -> handler-error envelope + app.quit
         nlohmann::json errEnv;
         errEnv["ok"] = false;
@@ -480,10 +461,11 @@ int SpawnAndRunHandleAsync(const ParsedArgs& pa, httplib::Client& cli, const std
 }
 
 /// Phase 4 of SpawnAndRun: handle a synchronous (non-async) command result.
-/// Emits the envelope and returns an exit code. On error, also sends app.quit.
+/// A failure is printed here and app.quit sent; a success is left for the caller to print once
+/// the child has shut down cleanly.
 int SpawnAndRunHandleSync(const ParsedArgs& pa, httplib::Client& cli, const nlohmann::json& envelope) {
-    EmitEnvelope(envelope, pa.pretty, pa.quiet);
     if (!SafeBool(envelope, "ok", false)) {
+        EmitEnvelope(envelope, pa.pretty, pa.quiet);
         const nlohmann::json errObj = SafeObject(envelope, "error");
         const std::string code = SafeString(errObj, "code");
         PostAppQuitBestEffort(cli);
@@ -532,24 +514,44 @@ nlohmann::json ExtractEnvelopeFromMcpResult(const nlohmann::json& body) {
     return *result;
 }
 
+/// Phase 5 of SpawnAndRun: quit the child, wait for it to go, and print the command's result. A child that exits with a
+/// non-zero code crashed after producing the result (or while shutting down), so the run is reported as `child-died`
+/// instead. One that is still shutting down when the wait ends is named on stderr and is not a failure.
+static int SpawnAndRunFinish(const ParsedArgs& pa, httplib::Client& cli, const std::string& commandName,
+                             const nlohmann::json& envelope, SpawnedChild& child) {
+    const int kQuitWaitMs = 10000;
+    std::fprintf(stderr, "[spawn] sending app.quit ...\n"); // CLI stdout — product output, not logging
+    PostAppQuitBestEffort(cli);
+    int exitCode = 0;
+    const SpawnShutdown shutdown = AwaitSpawnedChildExit([&child](int& code) { return PollSpawnedChild(child, code); },
+                                                         kQuitWaitMs, /*pollMs=*/50, exitCode);
+    const int runExitCode = ExitCodeForSpawnShutdown(shutdown);
+    if (runExitCode != kExitOk) {
+        EmitErrorToStderr(MakeChildDiedEnvelope(commandName,
+                                                "--spawn: ephemeral instance crashed (exit code " +
+                                                    std::to_string(exitCode) + ") after producing its result.",
+                                                exitCode, child.logPath,
+                                                ReadChildLogTailSanitized(child.logPath, 2048)));
+        return runExitCode;
+    }
+    if (shutdown == SpawnShutdown::StillRunning) {
+        std::fprintf(stderr, "[spawn] WARN: ephemeral instance is still shutting down after %d s\n",
+                     kQuitWaitMs / 1000); // CLI stdout — product output, not logging
+    }
+    EmitEnvelope(envelope, pa.pretty, pa.quiet);
+    return kExitOk;
+}
+
 /// Full spawn-attach-run flow invoked when --spawn is set and no instance is reachable.
 /// Launches a hidden ephemeral app instance, sends the command, waits for results, quits the app.
 int SpawnAndRun(const ParsedArgs& pa, const std::string& commandName, const nlohmann::json& argsToSendRaw) {
     std::string host;
     int port = 0;
     bool spawnedReady = false;
-    // Per-spawn MCP auth token, split into two roles so --spawn works under the secure
-    // McpRequireTokenOnLoopback default for BOTH config shapes:
-    //   * No operator token configured (fresh / secure default): mint a 128-bit
-    //     ephemeral token, inject it into the child env (provisionToken) so the child
-    //     adopts + requires it, and send it on every request (requestToken).
-    //   * Operator token configured: the child requires THAT token, so send the
-    //     configured token and provision nothing — injecting a different token would
-    //     make the child 401 the parent (the configured-token regression CR flagged).
-    const TrackerConfig spawnCfg = ConfigManager::Load();
-    const bool haveConfiguredToken = !spawnCfg.McpAuthToken.empty();
-    const std::string requestToken = haveConfiguredToken ? spawnCfg.McpAuthToken : SpawnAuthToken();
-    const std::string provisionToken = haveConfiguredToken ? std::string() : requestToken;
+    // Per-spawn MCP auth token: injected into the child's env, which then requires it (also when the profile has a
+    // token of its own), and sent on every request. The operator's own token is never read or sent here, so whoever
+    // else could answer on the child's port learns nothing of lasting use.
+    const std::string requestToken = SpawnAuthToken();
     try {
         // outPath + a relative outLog are forwarded RAW — child-side confinement resolves them
         // under <userData>, which both processes agree on without CWD translation (the old CLI-CWD
@@ -575,7 +577,7 @@ int SpawnAndRun(const ParsedArgs& pa, const std::string& commandName, const nloh
         // Phase 1: launch ephemeral instance and wait for MCP ready. The child tracker
         // (process handle/pid + log path) feeds the async wait's child-died detection.
         SpawnedChild child;
-        const int setupResult = SpawnAndRunSetup(commandName, host, port, provisionToken, requestToken, child);
+        const int setupResult = SpawnAndRunSetup(commandName, host, port, requestToken, child);
         if (setupResult != kExitOk)
             return setupResult;
         spawnedReady = true;
@@ -608,21 +610,22 @@ int SpawnAndRun(const ParsedArgs& pa, const std::string& commandName, const nloh
         if (isAsync) {
             // Phase 3: wait for the output file and emit the result.
             const std::string outPath = SafeString(envData, "outPath");
-            resultCode = SpawnAndRunHandleAsync(pa, cli, commandName, outPath, frames, scenarioWaitMs, requestedOutLog,
-                                                userScreenshotPath, child);
+            nlohmann::json resultEnvelope;
+            resultCode = SpawnAndRunHandleAsync(cli, commandName, outPath, frames, scenarioWaitMs, requestedOutLog,
+                                                userScreenshotPath, child, resultEnvelope);
             if (resultCode != kExitOk)
                 return resultCode; // async helper sends app.quit on every failure path
+            envelope = std::move(resultEnvelope);
         } else {
-            // Phase 4: synchronous command — emit directly.
+            // Phase 4: synchronous command.
             resultCode = SpawnAndRunHandleSync(pa, cli, envelope);
             if (resultCode != kExitOk)
                 return resultCode; // sync helper already sent app.quit on error
         }
 
-        // Phase 5 (quit): send app.quit to the spawned instance (app.quit is Destructive → __confirm:true).
-        std::fprintf(stderr, "[spawn] sending app.quit ...\n"); // CLI stdout — product output, not logging
-        PostAppQuitBestEffort(cli);
-        return kExitOk;
+        // Phase 5 (quit): send app.quit to the spawned instance (app.quit is Destructive → __confirm:true),
+        // then print the result, unless the child crashed on the way out.
+        return SpawnAndRunFinish(pa, cli, commandName, envelope, child);
     } catch (const std::exception& e) {
         if (spawnedReady)
             PostAppQuitBestEffort(host, port, requestToken);

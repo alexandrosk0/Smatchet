@@ -18,7 +18,6 @@
 #include <memory>
 #include <string>
 
-extern UiDrawSession g_ui;
 std::unique_ptr<smatchet::cmd::IScenario> MakeCodeSyntaxColoringScenario();
 std::unique_ptr<smatchet::cmd::IScenario> MakeCommandPaletteFuzzyScenario();
 std::unique_ptr<smatchet::cmd::IScenario> MakeDockGapSentinelScenario();
