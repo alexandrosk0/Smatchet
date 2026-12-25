@@ -221,6 +221,32 @@ closes the false-positive class.
   Resolution: verified-in-tree 2026-10-04 (backlog-sweep-2026-10) — dup_audit.py grandfathers clones between files whose normalized token streams are unchanged at base and head (the boundary-drift case), with selftest coverage; nothing left to do.
   Status: applied (2026-10-04)
 
+- 2026-11-17 · dropdown-recents-w1 · [debt] · P3 — FilterDropdown: mouse movement does not clear `KeyNavigated`, and a Space press can toggle the wrong row for one frame
+
+Details:
+PR #2432 (shared dropdown recents + type-to-filter + tick-box Space/Enter) merged with two CodeRabbit second-round
+findings deferred on purpose (owner direction: get the PR in, defer what is left). Both are in
+`Source/Core/src/FilterDropdown.cpp`:
+
+- Mouse move never clears `st.KeyNavigated`, so after an arrow-key move the keyboard highlight keeps
+  winning over a hovered row until the filter text changes. Hover should hand the highlight back to the mouse.
+- One-frame Space race (thread `discussion_r4586638903`): if the keyboard-navigated row disappears on the frame
+  Space is pressed, `SpaceToggles` has already returned true before `st.KeyNavigated` is cleared (about
+  line 583), and the toggle at about line 767 then acts on the replacement default row even when it does
+  not match the filter. The toggle decision has to be evaluated against the updated highlight.
+
+A prepared patch for both is `dropdown-2432-deferred-cr-fixes.patch` in the side-session notes folder of session
+`local_05cefdbc-3277-4e93-89b8-32d4d9a66166` (outside the repo, machine-local; re-derive from the two
+descriptions above if it is gone).
+
+Concrete next action:
+Apply the patch (or re-implement), add a bucket-E case to `scripts/dev/test-ui-filter-dropdown.sh`
+(arrow to a row, hover another, Space toggles the hovered one; filter the navigated row away and press Space in
+the same frame toggles nothing that fails the filter), run the dropdown and bulk-field-edit suites.
+
+Status: applied (flipped at archival)
+Last-reviewed: 2026-11-17
+
 # `postmortem-owed.sh` judges a merged PR by a `CR findings` context posted after the merge
 
 - **Category**: tooling
@@ -526,6 +552,31 @@ Require `revisit=` to start with an ISO date (`YYYY-MM-DD`), optionally followed
 ## Resolution
 
 Fixed in the agent-layer repo by its PR #52, as a warning and not a failure: `deviation-undated` names an added marker whose `revisit=` is neither a date nor `never`. Existing prose markers are left alone because only added lines are read.
+
+Last-reviewed: 2026-12-22
+
+# Bucket-E under headless Mesa never realises an edge panel, so the keyboard panel-resize case cannot run there
+
+- **Category**: tooling
+- **Priority**: P3
+- **Date**: 2026-11-17
+- **Observed on**: PR #2440, `Bucket-E UI tests (Mesa headless GL)`, case `GestureKeys/PanelResize_KeysNudgeAVisiblePanel`. The case's own log line read `bottom node=0 parent=0 isVisible=0 windows=-1 showLog=1`, and no side bar was visible either.
+- **Status**: applied (2026-12-22; was: open)
+
+## What happened
+
+`view.panel.grow` / `view.panel.shrink` (piece 4.6) resize the bottom panel or a side bar through `SmatchetBottomPanelDrag::NudgePanelExtent`. The bucket-E case that presses the keys needs a realised, visible dock node. In the headless software-GL lane it has none: `DockBuilderGetNode(kBottomPanel)` is null at that point, and `SmatchetBottomPanelDrag::Expand` only sets show flags, so it cannot make one. `tests/ui/reset_layout_docking.test.cpp` already records the same property ("In Mesa-headless none are realized even when healthy") and skips on it.
+
+The case now skips with a logged reason when the headless lane realises no node, and fails on a real-GL run. The keys, the command and the panel handlers are therefore not exercised end to end in CI. What does run: the bounds of the nudge (`NudgeTargetExtent` doctests, Linux and MSVC), command registration and the default bindings (bucket-E case A), and the `panel=focused`-with-no-panel result.
+
+## Concrete next action
+
+- Add a bucket-E primitive that gives a test a live bottom panel under the headless lane: either a seam that builds the default dock tree for the test (the `DockBuilder` calls the default layout makes, then a settle), or a headless-realisable fixture node that `EdgePanelNode` accepts (a parent and a host window).
+- Then drop the skip in `PanelResize_KeysNudgeAVisiblePanel` and run the mutation check on `NudgePanelExtent`.
+
+## Resolution
+
+The case no longer skips. When the bottom dock node is missing it resets the layout to the default and opens the panel, which gives the headless lane a live panel (that repair came with an earlier change; only the skip was left). CI shows it works: in the bucket-E jobs of runs 50923365877 (develop) and 51124417601 the case resets the layout, resizes the bottom panel, and passes both key checks. The mutation check on `NudgePanelExtent` was not run: no Linux build of the UI tests exists.
 
 Last-reviewed: 2026-12-22
 
@@ -1333,6 +1384,20 @@ Applied 2026-12-22. Root cause of the open case: the CI desktop is 1024 pixels w
 
 Resolution: applied 2026-11-28 (cache-hardening wave, follow-up PR to #2548). (1) `AppController::SetLocalDataRefreshCounterForTest` counts each grid re-read the cache refresh makes; `AppControllerShutdown.posix` now asserts `0` re-reads after the tail flush runs a stranded `UpdateTicket` save. Mutation-checked: with the `shuttingDown_` early return in `SaveTicketThenRefresh_` disabled the case fails (`1 == 0`). (2) Bucket-E case `OfflineFirst/UsersRoster_SavesInOrder` added to `tests/ui/offline_first.test.cpp` (twenty stale rosters then the fixture roster; the restored roster is the newest and no stale account appears). It does not build or run in the Linux container; CI's bucket-E lane is its proof.
 
+- 2026-12-11 · input-ux-prefs-remainders · [debt] · P3 — After "Skip for now", tracker hotkeys still fire although their menu items are greyed out
+
+Details:
+"Skip for now (read-only)" (INPUT_UX_AUDIT #83) lifts the first-run menu lock for the session but leaves
+`BackendHasBeenReachable` false, so `SmatchetUI_MainMenu.cpp` greys out Open Project View, Import Issues,
+Bulk Import and MCP Server. Their shortcuts (Ctrl+O, Ctrl+Shift+I, Ctrl+Shift+K) still go through
+`dispatchKeybindings` in `SmatchetUI.cpp` to the registry commands, which do not check reachability; only
+`ui.command_palette` gates itself. Before the skip the gap existed too, but the forced Preferences window hid it.
+
+Fix: gate the same commands in the dispatcher (or in the commands' own enable predicate) on the reachability flag
+the menu reads, so a hotkey and its menu item agree. Found by the code review of the first-run PR.
+
+Status: applied (2026-12-22; was: open)
+
 # The plan CI-proof gate reads the `_*.md` meta-files in `docs/plans/active/` as plans
 
 - **Category**: tooling
@@ -1706,6 +1771,34 @@ The failure needs other tasks queued ahead of the catalog install and a pass tha
 
 Once `batch28-grid-drafts` releases the file, include `../support/DrainDispatcher.h` there and call `smatchet_tests::DrainAll(app.mainThreadDispatcher)` in `SettleCatalogRestore`.
 
+- 2026-11-25 · input-ux-w3-grid-spreadsheet · [debt] · P2 — Grid key-edit (Wave 3, S2) review mediums: Enter/Space claimed with no editable cell, typed characters lost, dropdown type-to-edit untested
+
+Details:
+The code-review of S2 (PR #2483, `SmatchetActiveProjectGridKeys.cpp`) found three Medium items that merged unchanged:
+
+- **Enter / Space / F2 / KeypadEnter are owner-claimed every eligible frame** (`kEditKeys`, `SmatchetActiveProjectGridKeys.cpp`
+  near the claim at line ~305), even with no active cell or a read-only one. ImGui nav activation needs no key owner, so Enter or
+  Space on any other focusable item in the grid window (toolbar, ID selectable) does nothing. Claim the keys only when the active
+  cell passes `GridCellEditable`.
+- **Fast typing can lose characters.** While a `KeyEdit` request waits (an off-screen cell scrolls in, up to 3 frames) a second
+  typed character overwrites `KeyEditSeed`, so the first is lost; a character landing in the frame the editor opens, before the
+  InputText is active, is dropped. The test only covers `qr` typed in one frame. Append to the pending seed when the request
+  targets the same cell.
+- **Dropdown type-to-edit test gap** (`tests/ui/grid_spreadsheet_keys.test.cpp` near line 747): the case asserts only that the popup
+  opens; nothing pins that the re-queued character (`AddInputCharactersUTF8`) reaches the dropdown filter, which
+  `docs/guides/keyboard-shortcuts.md` promises.
+
+Five Low nits came with it: `GridCellEditable` runs every eligible frame before any key is known pressed; `StartEditingField`
+does not reset `PendingGridInputTextSelectAll`; `InlineEditTabPressed` ignores Ctrl (Ctrl+Tab in a cell editor commits and
+moves, and blocks ImGui window switching); `TypedSeed` reads `io.KeyCtrl` / `io.KeyAlt` instead of `ImGuiEffectiveKeyCtrl`
+(Unreal host); the editable RenderPlan set is listed twice (`GridCellEditable` and `StartEditFromKey`).
+
+Concrete next action:
+One PR on `SmatchetActiveProjectGridKeys.cpp` / `TicketFieldEditor.cpp` / `SpreadsheetState.h`: the editable-gated owner claim,
+the seed append, a bucket-E case that types into a dropdown cell and asserts the filter text, then the Low nits.
+
+Status: applied (2026-12-22; was: open)
+Last-reviewed: 2026-11-25
 # Whisper preferences hardware probes have no bucket-E seam
 
 - **Category**: test
@@ -1825,6 +1918,91 @@ Applied 2026-12-22. `DescriptionComposer/NewIssueRow_TemplatePreviewAndEsc` (`te
 ## Concrete next action
 
 Add a startup sweep of the config folder using `fileio::IsTempSiblingOf` for each config file name, with a grace age so a concurrent writer's live temp is never removed.
+
+- 2026-11-26 · input-ux-w2-dictation-drain · [debt] · P3 — Dictation appends at the end of a field, not at the caret
+
+Details:
+`docs/plans/shipped/input-ux-w2-dictation-drain.md` (Wave 2 leftover, PR #2496) made dictated text survive the
+next keystroke in every routed field. It kept insertion where it was, at the end of the text: the plan lists
+"splice at the caret" as a non-goal.
+
+- The router's splice (`DictationInsertionRouter_Whisper.cpp`, `insertAt`) inserts at the registered entry's
+  cursor only when the entry has one. `SmatchetLocalizedImGui::HookDictationOnLastItem`
+  registers every routed field with a null cursor, so text goes to the end.
+- `SmatchetLocalizedImGui::ApplyPendingDictationReload` then calls `ReloadUserBufAndMoveToEnd`, which puts the
+  caret after the end of the text, which is right only for an append.
+
+So a user who places the caret mid-sentence and dictates gets the words at the end of the field.
+
+Why debt and not a GitHub Issue: appending has been the insertion behaviour since dictation shipped, and the plan
+kept it on purpose. Nothing regressed and no text is lost. If a user reports it as a bug, open an Issue
+(`area:` the dictation subsystem) and link it here.
+
+Concrete next action:
+Have the hook pass the active widget's caret (`ImGuiInputTextState::GetCursorPos()`, or the selection when there
+is one) to the router. Splice there and replace a selection. Reload with the caret after the inserted text
+(`ReloadUserBufAndKeepSelection` with the selection set to that point), not at the end. Extend
+`OfflineFirst/Comments_DictatedTextIsKeptAsDraft` with a caret-in-the-middle case.
+
+Status: applied (2026-12-22; was: open)
+
+- 2026-11-24 · left-view-history-stale-ci-step-name · [debt] · P3 — An active plan quotes a CI step name that PR #2486 renamed
+
+Details:
+`docs/plans/active/left-view-history-grid.md` (§ Deviations, the "CI wiring for the bucket-E driver, landed late"
+bullet) quotes the `.github/workflows/build-and-test.yml` step as "Run grid search + grid panes + left-view history
+bucket-E (hard)". PR #2486 (Input UX Wave 2 create drafts, merged as 4eed00a06) added the data-dependent windows
+driver to that step and renamed it to "Run grid search + grid panes + left-view history + data-dependent windows
+bucket-E (hard)". That plan sits under another plan's lock, so it was not edited from here. Nothing breaks; a reader
+searching the workflow for the quoted name finds no match.
+
+Concrete next action: the next time `left-view-history-grid` updates its plan, change the quoted step name to the
+current one (or drop the quote and name the driver `test-ui-left-view-history` only).
+
+Status: applied (2026-12-22; was: open)
+Last-reviewed: 2026-12-22
+
+- 2026-11-17 · dropdown-recents-w1 · [debt] · P3 — Deferred review findings from PR #2432 (4 Medium, 9 Low): coverage gaps and small contract drift
+
+Details:
+The pre-merge adversarial code review of PR #2432 (head 9e03b4a0b00e) returned 13 findings, 0 critical, 0 high.
+All were deferred on purpose. Grouped by theme:
+
+Test coverage:
+- No bucket-E case for the bulk-edit multi-value (tick-box) picker in `Source/Core/src/Ui/SmatchetBulkFieldEditPopup.cpp`.
+- No bucket-E case for the splice caller, for the footer hints, or for the seeding glue.
+
+Duplication / structure:
+- `ResolveOptionList` duplicates what `PickRowComponents` already does (DRY, Pillar 5).
+- `DrawActions` is at 27 branches (cap 30) and `RegisterSetFieldBulkCommand` is 109 lines (cap 120): split before the next feature touches them.
+
+Dialog and popup contract:
+- The bulk confirm dialog sits outside the #2437 dialog contract; the #2435 discard confirms are outside it too.
+- Ctrl+F calls `SetWindowFocus`, which closes non-modal popups.
+- `HostIsModal` is not documented in `Source/Core/include/FilterDropdown.h` and needs a contract note there, and Enter in a modal-hosted tick-box dropdown does nothing.
+- The quick-create `IsPopupOpen` check looks at any window, not just the quick-create popup.
+
+Behaviour edges:
+- `CanEditFieldForIssue` reads the focused pane's backend key rather than the issue's own backend.
+- The 160-byte UTF-8 trim was flagged in review (Low); re-read it and confirm it cannot split a multi-byte sequence.
+- The #2434 deferrals have no backlog entries of their own.
+
+Checked 2026-12-22. Landed now: the bulk confirm uses the shared dialog and closes on Esc, and grid cells ask their own
+pane's tracker whether a field may be edited. Landed earlier: the tick-box bulk cases (`BulkFieldEdit/Labels_*`), the
+footer-hint case, one shared components list, the `HostIsModal` note with Enter meaning Done, Ctrl+F leaving open popups
+alone, and the UTF-8 trim that steps back to a character start. Quick create has no `IsPopupOpen` check any more, and the
+two long functions are under their caps, which the size gate enforces.
+
+Left out: separate cases for the splice caller and the seeding glue (only their pure parts are tested), and the #2434
+deferrals, which never got entries and were not looked up again. The two draft discard confirms that still draw their
+own buttons (New Issue, Quick Create) are listed in `debt/2026-11-22-dialog-contract-deferred.md`.
+
+Concrete next action:
+Take them in the order coverage, DRY, contract notes. Delete each bullet as it lands; close this entry when empty.
+The bulk-edit follow-ups belong to the `bulk-edit-finish` session, so check with it before touching the bulk popup.
+
+Status: applied (2026-12-22; was: open)
+Last-reviewed: 2026-12-22
 
 # No `test-ui-*.sh` driver checks that the ui_test.run counts are integers
 

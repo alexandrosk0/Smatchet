@@ -198,6 +198,8 @@ if r.data.rows then
         print(row.id, row.state, row.message or "")
     end
 end
+-- Take the job back: every row gets its own previous value.
+commands.invoke("ticket.revert_bulk", { jobId = r.data.jobId, __confirm = true })
 ```
 
 ```lua

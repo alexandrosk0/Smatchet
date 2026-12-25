@@ -41,6 +41,7 @@ extern "C" void SmatchetRegisterDataDependentWindowsSmokeTests(ImGuiTestEngine* 
 extern "C" void SmatchetRegisterDescriptionComposerTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterAttachmentDraftRowTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterAttachmentCommentsTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterAttachmentEndToEndTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterPlanDocViewerExternalOpenTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterNotificationCenterTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterLocalCacheNoticeTests(ImGuiTestEngine* engine);
@@ -145,6 +146,7 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
     SmatchetRegisterDescriptionComposerTests(engine);
     SmatchetRegisterAttachmentDraftRowTests(engine);
     SmatchetRegisterAttachmentCommentsTests(engine);
+    SmatchetRegisterAttachmentEndToEndTests(engine);
     SmatchetRegisterPlanDocViewerExternalOpenTests(engine);
     SmatchetRegisterNotificationCenterTests(engine);
     SmatchetRegisterLocalCacheNoticeTests(engine);

@@ -2006,6 +2006,44 @@ jobs:
           done
           exit "$failed"
 
+      # Attachments: drop, paste, chips, keyboard and offline replay on the new-issue row and in the
+      # comments window. The drivers set their own fixture (offline-first.json) and local cache, so this
+      # step deliberately has no fixture env.
+      - name: Run attachment bucket-E (hard)
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          GALLIUM_DRIVER: llvmpipe
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          SMATCHET_EXE: build/ninja-ui-test-msvc/Smatchet.exe
+        run: |
+          set -uo pipefail
+          failed=0
+          for driver in test-ui-attachment-draft-row test-ui-attachment-comments test-ui-attachment-end-to-end; do
+            attempts=2
+            rc=1
+            for attempt in $(seq 1 "$attempts"); do
+              echo "${driver}: attempt ${attempt}/${attempts}"
+              # Actions runs bash with -e: capture the rc instead of letting a failure end the step.
+              rc=0
+              bash "scripts/dev/${driver}.sh" || rc=$?
+              # Reap a --spawn child that outlived its parent, so the next run cannot collide with it.
+              taskkill //F //IM Smatchet.exe //T >/dev/null 2>&1 || true
+              # exit 2 = binary missing or stale — a config error, never retried.
+              if [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ]; then
+                break
+              fi
+              if [ "$attempt" -lt "$attempts" ]; then
+                echo "::warning::${driver}: attempt ${attempt}/${attempts} failed (rc=$rc), retrying (Mesa first-frame flake absorber)."
+              fi
+            done
+            if [ "$rc" -ne 0 ]; then
+              echo "::error::${driver}: bucket-E FAILED (rc=$rc)." >&2
+              failed=1
+            fi
+          done
+          exit "$failed"
+
       # Offline-first bucket-E (Quality Pillar 6): the OfflineFirst group against offline-first.json.
       # The wrapper sets the fixture + filter itself, so this step deliberately has no fixture env.
       - name: Run offline-first bucket-E (hard)

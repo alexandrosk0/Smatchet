@@ -479,3 +479,25 @@ EOF
     grep -q ':: piped ::' <<<"$output"
     ! grep -q ':: fine ::' <<<"$output"
 }
+
+@test "the offline-first driver gives its run more than the CLI's default 40 s, and an override still wins" {
+    _need_yaml # without it this case would pass alone and hide that the rest of the file skipped
+    # The stub stands in for Smatchet.exe: it reports the budget it was handed and a passing envelope.
+    cat > "$SANDBOX/fake-smatchet" <<'EOF'
+#!/usr/bin/env bash
+echo "budget=${SMATCHET_SPAWN_TIMEOUT_MS:-unset}"
+echo '{"command":"ui_test.run","data":{"failed":0,"passed":1,"tested":1},"ok":true}'
+EOF
+    chmod +x "$SANDBOX/fake-smatchet"
+    cd "$REPO_ROOT"
+    run env -u SMATCHET_SPAWN_TIMEOUT_MS CI=true PYTHON="$PY3" SMATCHET_EXE="$SANDBOX/fake-smatchet" \
+        bash scripts/dev/test-ui-offline-first.sh
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"budget=120000"* ]]
+    run env SMATCHET_SPAWN_TIMEOUT_MS=7000 CI=true PYTHON="$PY3" SMATCHET_EXE="$SANDBOX/fake-smatchet" \
+        bash scripts/dev/test-ui-offline-first.sh
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"budget=7000"* ]]
+}

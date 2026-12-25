@@ -1399,6 +1399,9 @@ class AppController : public IAppThreading,
     PendingActionSubmitResult QueueFieldEditWithoutSending(const PendingActionTarget& target,
                                                            const std::string& issueId, const TrackerField& field,
                                                            const std::vector<std::string>& values) override;
+    PendingActionSubmitResult SubmitFieldEditWithBase(const PendingActionTarget& target, const std::string& issueId,
+                                                      const TrackerField& field, const std::vector<std::string>& values,
+                                                      const std::string& base, bool queueOnly) override;
     /// Worker-safe commit-or-queue seam (FieldEditPipelineService::CommitOrQueue, Quality Pillar 6):
     /// queue-first while the tracker is offline, else network-first with a queue fallback. The types
     /// are only forward-declared here; callers include FieldEditPipelineService.h.
@@ -1833,7 +1836,7 @@ class AppController : public IAppThreading,
     /// (queueOnly) only queue it, then apply a saved or queued edit locally on the UI thread.
     PendingActionSubmitResult SubmitFieldEdit_(const PendingActionTarget& target, const std::string& issueId,
                                                const TrackerField& field, const std::vector<std::string>& values,
-                                               bool queueOnly);
+                                               bool queueOnly, const std::string* base = nullptr);
     /// The commit request for that edit: `target` (the focused pane's when it names none) and the conflict base and
     /// estimate / issue-type snapshots from the ticket as that pane shows it. Any thread.
     FieldEditCommitRequest BuildFieldEditRequest_(const PendingActionTarget& target, const std::string& issueId,

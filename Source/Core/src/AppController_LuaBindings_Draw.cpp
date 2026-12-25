@@ -600,8 +600,9 @@ bool AppController::TryRenderCachedLuaField(const std::string& fieldId, const Ca
         return false;
 
     const bool catalogReadOnly = fieldMeta ? fieldMeta->ReadOnly : false;
-    const bool editMetaReadOnly = !CanEditFieldForIssue(ticket.id, fieldId, fieldMeta);
-    const bool isReadOnly = catalogReadOnly || editMetaReadOnly || !allowEdits;
+    // `allowEdits` already holds the tracker's per-issue answer, asked of the drawing pane's own tracker. Asking again
+    // here would ask the focused pane's.
+    const bool isReadOnly = catalogReadOnly || !allowEdits;
     const std::string fieldName = fieldMeta ? fieldMeta->Name : std::string();
     const int intAvailWidth = static_cast<int>(std::lround(availWidth));
     const std::uint64_t curProviderGen = luaProviderGen_.load();

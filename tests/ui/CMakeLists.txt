@@ -52,6 +52,7 @@ set(_SMATCHET_UI_TEST_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/description_composer.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/attachment_draft_row.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/attachment_comments.test.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/attachment_end_to_end.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/plan_doc_viewer_external_open.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/notification_center.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/local_cache_notice.test.cpp"

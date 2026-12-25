@@ -7,6 +7,7 @@
 #include "SmatchetPreferencesUi_detail.h"
 #include "SmatchetThemeIds.h"
 #include "TicketGridModel.h"
+#include "Ui/DialogKeysPure.h"
 #include "Ui/ImGuiHotkey.h"
 #include "Ui/SmatchetHotkeyCapture.h"
 #include "Ui/SmatchetUserInfoUi.h"
@@ -379,9 +380,8 @@ class SmatchetUI {
     // handleViewKeyboardShortcuts / handlePanelVisibilityShortcuts /
     // handleViewRevealShortcuts: each frame dispatchKeybindings matches the parsed
     // cfg.Keybindings table against the current ImGui input and routes a match through
-    // the command registry (the ui.command_palette pseudo-binding is handled inline so
-    // it can self-gate on BackendHasBeenReachable, matching the pre-migration palette
-    // toggle). The parse cache is rebuilt lazily when keybindingCacheDirty_ is set —
+    // the command registry (the ui.command_palette pseudo-binding is handled inline:
+    // the palette is a widget, not a command). The parse cache is rebuilt lazily when keybindingCacheDirty_ is set —
     // once after config load (drawInitConfigOnce) and on any future editor save.
     void dispatchKeybindings(AppController& app, UiDrawSession& d);
     void rebuildKeybindingCache(UiDrawSession& d);
@@ -406,8 +406,8 @@ class SmatchetUI {
         bool zenChordPrefixArmed = false;
         float zenChordTimeoutSec = 0.0f;
         // Esc Esc to exit Zen Mode.
-        int zenEscCount = 0;
-        float zenEscTimer = 0.0f;
+        smatchet::dialogkeys::ZenEscapes zenEscapes;
+        bool zenEscapeTakenLastFrame = false;
         // Dock-debug overlay LOG_DEBUG throttle (every 120 frames).
         int dockDebugLogFrame = 0;
     };

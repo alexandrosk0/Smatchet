@@ -495,8 +495,8 @@ void SmatchetUI::drawPreWindowOverlays(AppController& app, UiDrawSession& d) {
     // Rebindable keyboard shortcuts (replaces the former hardcoded handle*Shortcuts plus
     // the inline dock-debug Ctrl+Alt+D, F11, palette-toggle, and bug-report polls). Runs
     // first so a bound hotkey is dispatched before any sub-window can swallow the key
-    // event. ui.command_palette is special-cased inside dispatchKeybindings so it can
-    // self-gate on BackendHasBeenReachable.
+    // event. ui.command_palette is special-cased inside dispatchKeybindings (the palette is a
+    // widget, not a registry command).
     dispatchKeybindings(app, d);
 
     // Unified Command System: palette window render. The Ctrl+Shift+P open/close is
@@ -801,22 +801,17 @@ void SmatchetUI::drawChromeAndModeToggles(AppController& app, UiDrawSession& d) 
             d.cfg.ZenMode = !d.cfg.ZenMode;
         }
     }
-    // Esc Esc to exit Zen Mode. Counter / timer hoisted to drawBodyState_.
-    if (d.cfg.ZenMode) {
-        drawBodyState_.zenEscTimer += ::ImGui::GetIO().DeltaTime;
-        if (drawBodyState_.zenEscTimer > 0.5f) {
-            drawBodyState_.zenEscCount = 0;
-            drawBodyState_.zenEscTimer = 0.0f;
-        }
-        if (::ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
-            ++drawBodyState_.zenEscCount;
-            drawBodyState_.zenEscTimer = 0.0f;
-            if (drawBodyState_.zenEscCount >= 2) {
-                d.cfg.ZenMode = false;
-                drawBodyState_.zenEscCount = 0;
-            }
-        }
+    // Esc Esc to exit Zen Mode; an Esc that closes a popup or the command palette (which is no ImGui popup), or leaves
+    // a text field, does not count (audit #93).
+    const bool escapeTakenNow =
+        ::ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel) ||
+        commandPalette_.IsOpen() || ::ImGui::GetIO().WantTextInput;
+    if (d.cfg.ZenMode && drawBodyState_.zenEscapes.Step(::ImGui::IsKeyPressed(ImGuiKey_Escape, false),
+                                                        escapeTakenNow || drawBodyState_.zenEscapeTakenLastFrame,
+                                                        ::ImGui::GetIO().DeltaTime)) {
+        d.cfg.ZenMode = false;
     }
+    drawBodyState_.zenEscapeTakenLastFrame = escapeTakenNow;
 }
 
 // All secondary windows + the legacy startup banner, drawn after the menu bar / toolbar.
