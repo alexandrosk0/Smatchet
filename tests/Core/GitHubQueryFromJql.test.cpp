@@ -522,6 +522,19 @@ TEST_CASE("TranslateJqlToGitHubSearch — state != inverts (#3022)") {
     CHECK(TranslateJqlToGitHubSearch("state != open", "", "").Query == "is:closed");
 }
 
+TEST_CASE("TranslateJqlToGitHubSearch — state: on a commits-only view warns (#3022)") {
+    // Commit rows come from the REST commit list, which takes no state filter. Without a warning the
+    // change probe would treat the unfiltered fetch as a filtered one.
+    for (const char* q : {"type:commit state:open", "state:closed type:commit"}) {
+        CAPTURE(q);
+        const auto r = TranslateJqlToGitHubSearch(q, "o", "r");
+        CHECK(r.IncludeCommits == true);
+        CHECK(Contains(r.Warning, "state"));
+    }
+    // type:all also runs the issue search, where the state filter does apply.
+    CHECK(TranslateJqlToGitHubSearch("type:all state:open", "o", "r").Warning.empty());
+}
+
 TEST_CASE("TranslateJqlToGitHubSearch — state takes open / closed only (#3022)") {
     // `state:` is GitHub syntax, not a workflow status, so the JQL status names do not apply to it.
     for (const char* q : {"state:done", "state:bogus", "state ~ open"}) {

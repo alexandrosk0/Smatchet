@@ -280,15 +280,16 @@ void HandleStatusClause(const std::string& op, const std::string& value, std::st
 
 // Native GitHub-search `state:` qualifier. It says what `is:open` / `is:closed` say, so it is emitted in that
 // form. It takes GitHub's two values only; the JQL workflow names belong to `status`.
-void HandleStateClause(const std::string& op, const std::string& value, std::string& body, std::string& warning) {
+void HandleStateClause(const std::string& op, const std::string& value, std::string& body, JqlToGitHubResult& result) {
     const std::string lowerVal = ToLower(value);
     if (op != "=" && op != "!=") {
-        AppendWarning(warning, "Unsupported operator '" + op + "' on state");
+        AppendWarning(result.Warning, "Unsupported operator '" + op + "' on state");
     } else if (lowerVal != "open" && lowerVal != "closed") {
-        AppendWarning(warning, "Unknown 'state:' value '" + value + "' — ignored (use 'open' or 'closed')");
+        AppendWarning(result.Warning, "Unknown 'state:' value '" + value + "' — ignored (use 'open' or 'closed')");
     } else {
         const bool wantsOpen = (lowerVal == "open") == (op == "=");
         AppendQueryTerm(body, wantsOpen ? "is:open" : "is:closed");
+        result.HasStateQualifier = true;
     }
 }
 
@@ -422,7 +423,7 @@ void HandleFieldClause(const std::string& field, const std::string& op, const st
     } else if (EqualsIgnoreCaseAscii(field, "status")) {
         HandleStatusClause(op, value, body, result.Warning);
     } else if (EqualsIgnoreCaseAscii(field, "state")) {
-        HandleStateClause(op, value, body, result.Warning);
+        HandleStateClause(op, value, body, result);
     } else if (EqualsIgnoreCaseAscii(field, "labels") || EqualsIgnoreCaseAscii(field, "label")) {
         HandleLabelsClause(op, value, body, result.Warning);
     } else if (EqualsIgnoreCaseAscii(field, "type")) {
@@ -559,6 +560,10 @@ JqlToGitHubResult TranslateJqlToGitHubSearch(const std::string& jql, const std::
 
     std::string body; // accumulator for the translated terms (excluding repo: prefix)
     TranslateClauses(tokens, body, result);
+    // Checked after the walk so the clause order does not matter.
+    if (result.HasStateQualifier && !result.IncludeIssuesOrPullRequests) {
+        AppendWarning(result.Warning, "'state:' does not filter commit rows");
+    }
 
     result.Query = ComposeQuery(owner, repo, body);
     return result;

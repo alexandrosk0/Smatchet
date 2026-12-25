@@ -44,6 +44,8 @@ struct JqlToGitHubResult {
     /// should run. False only for `type:commit` (commits-only). Default true
     /// preserves the issues/PRs path.
     bool IncludeIssuesOrPullRequests = true;
+    /// True when a `state:` clause added a filter term.
+    bool HasStateQualifier = false;
     /// github-commit-tracker-rows — true when commit rows should be fetched via
     /// the REST `/repos/{o}/{r}/commits` path. Set for `type:commit` and
     /// `type:all`/`type:any`. Default false preserves issues-only behavior.
