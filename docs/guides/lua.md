@@ -170,7 +170,7 @@ Legacy shape for examples that use `tracker.get_type()` / `tracker.create_issue(
 
 ### `commands` Module
 
-Calls any command in the unified command registry — the same registry behind the CLI, the Command Palette, and the MCP tools. One registration surfaces a command on every frontend, so anything you can run as `Smatchet.exe cmd <name>` is reachable here.
+Calls any command in the unified command registry — the same registry behind the CLI, the Command Palette, and the MCP tools. One registration surfaces a command on every frontend, so almost anything you can run as `Smatchet.exe cmd <name>` is reachable here. The exception is the small set of local-user-only commands and settings ([CLI guide](cli.md#local-user-only-commands-and-settings)): a script that calls one gets `error.code = "forbidden"`, and `__confirm` does not change that.
 
 | Function | Description |
 | :--- | :--- |
@@ -179,6 +179,8 @@ Calls any command in the unified command registry — the same registry behind t
 This includes the `view.*` (saved-view CRUD, `view.refresh_active{full=true}`, `view.save_active`, `view.dashboard.*`) and `pane.*` (grid-pane scripting) groups, and `issue.new_draft`. The pane group: `pane.list`, `pane.focus{id=...}` (or `{index=N}`, 1-based, or `{last=true}`), `pane.next` / `pane.prev`, `pane.new` / `pane.duplicate` / `pane.split{direction=...}` (direction advisory), `pane.close{id=...}` (focused pane when omitted), `pane.reopen` (the last closed pane, up to five), and `pane.rename{title=..., id=...}` (session-scoped label override).
 
 **Destructive commands require explicit confirmation.** Lua is a non-UI automation source: a command flagged destructive (e.g. `view.delete`, `cache.recreate`, `app.quit`) is **blocked** with `error.code = "confirm-required"` unless the args table carries `__confirm = true`. This must be a deliberate per-call flag — the binding never auto-confirms on your behalf (security audit 2026-06-13 #2/#3). Use `__dry_run = true` to preview without mutating.
+
+**Do not forward an MCP tool's arguments to `commands.invoke`.** The call then comes from your approved script, with whatever `__confirm` the client put in, and checks that apply only to MCP callers do not see the client. Call fixed command names from a tool.
 
 ```lua
 -- Destructive: must pass __confirm explicitly, else confirm-required.
@@ -431,6 +433,7 @@ This section is for contributors changing the C++ side of the Lua surface. The b
 | `AppController_LuaStubs.cpp` | No-op stubs that link when Lua is compiled out |
 | `LuaAutomationHost.cpp` | Automation log and error sinks |
 | `Source/Core/include/Lua/LuaHookGuard.h` | The RAII instruction-count hook (`kLuaHookInstructionBudget`) |
+| `Source/Core/include/Lua/LuaSandboxedFunctionLoad.h` | Runs consent-checked script bytes in a sandbox and returns one function they define (scenario cell providers) |
 
 `Source/Core/CMakeLists.txt` compiles the six `AppController_LuaBindings*.cpp` sources only when `SMATCHET_WITH_LUA_AUTOMATION` is ON and `AppController_LuaStubs.cpp` only when it is OFF.
 
@@ -448,5 +451,5 @@ This section is for contributors changing the C++ side of the Lua surface. The b
 
 1. Build the Lua-ON app: `cmake --build --preset ninja-iter-msvc --target SmatchetStandalone`.
 2. Check the Lua-OFF side: `cmake --preset posix-core-check` then `cmake --build --preset posix-core-check` (Linux, compiles the stubs without linking), or configure as the CI ASan lanes do (`cmake --preset ninja-msvc-asan -DSMATCHET_WITH_WHISPER=OFF -DSMATCHET_WITH_LUA_AUTOMATION=OFF`) and build that preset to link the stubs.
-3. Exercise the binding: `Smatchet.exe cmd debug.lua_eval --code="return 1 + 1" --yes`, or `bash scripts/dev/test-lua-error-log.sh` for the log and error sinks. The sandbox, timeout and stub-sentinel tests live in `tests/Lua/` (built with `SMATCHET_BUILD_LUA_TESTS=ON`).
+3. Exercise the binding: `Smatchet.exe cmd debug.lua_eval --code="return 1 + 1" --spawn --yes` (the command is local-user-only, so it runs in a spawned instance, not through an open window; the CLI reaches that instance over MCP, so turn on **Allow MCP run_lua tool (dangerous)** first), or `bash scripts/dev/test-lua-error-log.sh` for the log and error sinks. The sandbox, timeout and stub-sentinel tests live in `tests/Lua/` (built with `SMATCHET_BUILD_LUA_TESTS=ON`).
 4. Report the binding name and signature, the stub (or why none is needed), and any per-frame trade-off comment.

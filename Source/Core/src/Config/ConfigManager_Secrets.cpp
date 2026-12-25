@@ -6,9 +6,11 @@
 #include "ConfigManager.h"
 #include "ConfigManager_Internal.h"
 
+#include "JsonParseUtil.h"
 #include "Logger.h"
 #include "NewIssueInheritDefaults.h"
 #include "SmatchetDefaults.h"
+#include "StringUtil.h"
 
 // Full nlohmann::json is needed here because we (a) define CommentTemplate's friend serializers
 // and (b) construct json values in the view-disk helpers and the per-method bodies below. The
@@ -223,12 +225,147 @@ void ApplySecretPersist(nlohmann::json& j, const char* plainKey, const char* enc
     }
 }
 
+namespace {
+
+struct SiteBoundSecret {
+    const char* PlainKey;
+    const char* EncKey;
+    const char* SiteKey;
+    const char* UrlKey;
+    const char* DefaultScheme; // see SecretSiteOf
+    std::string TrackerConfig::*Secret;
+    std::string TrackerConfig::*Url;
+    bool TrackerConfig::*Withheld;
+};
+
+const SiteBoundSecret kSiteBoundSecrets[] = {
+    {"token", "token_enc", "token_site", "domain", "https://", &TrackerConfig::ApiToken, &TrackerConfig::Domain,
+     &TrackerConfig::ApiTokenWithheld},
+    {"plane_api_key", "plane_api_key_enc", "plane_api_key_site", "plane_url", "http://", &TrackerConfig::PlaneApiKey,
+     &TrackerConfig::PlaneUrl, &TrackerConfig::PlaneApiKeyWithheld},
+};
+
+// True when a save of `config` must leave the stored secret alone: the load withheld it and no new one was entered.
+bool KeepsWithheldSecret(const nlohmann::json& j, const TrackerConfig& config, const SiteBoundSecret& s) {
+    return config.*s.Withheld && (config.*s.Secret).empty() && j.contains(s.SiteKey);
+}
+
+} // namespace
+
+std::string SecretSiteOf(const std::string& url, const char* defaultScheme) {
+    std::string authority = TrimCopyAsciiWhitespace(SanitizeConfigStringValue(url));
+    if (authority.empty()) {
+        return std::string();
+    }
+    std::string scheme = defaultScheme;
+    if (authority.compare(0, 8, "https://") == 0) {
+        scheme = "https://";
+        authority.erase(0, 8);
+    } else if (authority.compare(0, 7, "http://") == 0) {
+        scheme = "http://";
+        authority.erase(0, 7);
+    }
+    const std::string::size_type slash = authority.find('/');
+    // An empty host ("https:///x") or a second scheme ("HTTPS://x"): HTTP clients read those differently, so keep it
+    // all.
+    if (slash != std::string::npos && slash != 0 && authority[slash - 1] != ':') {
+        authority.resize(slash);
+    }
+    return scheme + ToLowerAsciiCopy(std::move(authority));
+}
+
+void WithholdSecretsOfOtherSites(const nlohmann::json& j, TrackerConfig& cfg) {
+    for (const SiteBoundSecret& s : kSiteBoundSecrets) {
+        if ((cfg.*s.Secret).empty() || !j.contains(s.SiteKey)) {
+            continue;
+        }
+        const nlohmann::json& site = j[s.SiteKey];
+        if (site.is_string() && site.get_ref<const std::string&>() == SecretSiteOf(cfg.*s.Url, s.DefaultScheme)) {
+            continue;
+        }
+        (cfg.*s.Secret).clear();
+        cfg.*s.Withheld = true;
+    }
+}
+
+namespace {
+
+// SMATCHET_TRACKER_BASE_URL replaces the active tracker's site after the load, so the file's site says nothing about
+// where the token goes: give that tracker its stored token back.
+void RestoreSecretForEnvironmentSite(const nlohmann::json& j, TrackerConfig& cfg) {
+    const char* const envSite = std::getenv("SMATCHET_TRACKER_BASE_URL");
+    if (envSite == nullptr || envSite[0] == '\0') {
+        return;
+    }
+    const std::string tracker = ToLowerAsciiCopy(cfg.TrackerType);
+    if (tracker == "github" || tracker == "linear") {
+        return;
+    }
+    const SiteBoundSecret& s = kSiteBoundSecrets[tracker == "plane" ? 1 : 0];
+    // A --backend-type override comes after the variable was routed: then it named another tracker's site.
+    if (!(cfg.*s.Withheld) || !(cfg.*s.Secret).empty() || cfg.*s.Url != envSite) {
+        return;
+    }
+    TrackerConfig stored;
+    SecretMigrationFlags unused;
+    try {
+        LoadSecretFields(j, stored, unused);
+    } catch (const std::exception& ex) { // the fields read before the bad one are kept, as in the load itself
+        LOG_WARN("ConfigManager: reading the stored tracker token again stopped early: %s", ex.what());
+    }
+    cfg.*s.Secret = std::move(stored.*s.Secret);
+}
+
+} // namespace
+
+void SettleWithheldSecrets(const nlohmann::json& j, TrackerConfig& cfg, bool log) {
+    RestoreSecretForEnvironmentSite(j, cfg);
+    for (const SiteBoundSecret& s : kSiteBoundSecrets) {
+        cfg.*s.Withheld = cfg.*s.Withheld && (cfg.*s.Secret).empty();
+        if (log && cfg.*s.Withheld) {
+            LOG_WARN("ConfigManager: '%s' changed since the tracker token was saved, so the token is not used. Check "
+                     "the site in Preferences, then enter the token again.",
+                     s.UrlKey);
+        }
+    }
+}
+
+void RecordSecretSiteBeforeChange(nlohmann::json& j, const std::string& urlKey) {
+    for (const SiteBoundSecret& s : kSiteBoundSecrets) {
+        if (urlKey == s.UrlKey && !j.contains(s.SiteKey) &&
+            !(JsonStringFieldOr(j, s.PlainKey).empty() && JsonStringFieldOr(j, s.EncKey).empty())) {
+            j[s.SiteKey] = SecretSiteOf(JsonStringFieldOr(j, s.UrlKey), s.DefaultScheme);
+        }
+    }
+}
+
 // Purges legacy keys carried over from LoadMergedConfigJson() and writes the secret fields
 // (DPAPI-encrypted on Win32 with a plaintext fallback when protection fails; plaintext on other
 // platforms). One source-of-truth for the full secret/erase contract — see the inline notes.
 void SaveSecretsAndPurgeLegacy(nlohmann::json& j, const TrackerConfig& config) {
     PurgeLegacyAgenticKeys(j);
+    nlohmann::json kept = nlohmann::json::object();
+    for (const SiteBoundSecret& s : kSiteBoundSecrets) {
+        if (KeepsWithheldSecret(j, config, s)) {
+#if defined(__ANDROID__)
+            const char* const keys[] = {s.EncKey, s.SiteKey}; // plaintext never goes back to disk there
+#else
+            const char* const keys[] = {s.PlainKey, s.EncKey, s.SiteKey};
+#endif
+            for (const char* key : keys) {
+                if (j.contains(key)) {
+                    kept[key] = j[key];
+                }
+            }
+        }
+        if ((config.*s.Secret).empty()) {
+            j.erase(s.SiteKey);
+        } else {
+            j[s.SiteKey] = SecretSiteOf(config.*s.Url, s.DefaultScheme);
+        }
+    }
     WriteSecretFields(j, config);
+    j.update(kept);
 }
 
 // All DPAPI-encrypted secret fields with their legacy-plaintext fallback + migration flagging.

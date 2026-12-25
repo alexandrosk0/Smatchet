@@ -30,7 +30,7 @@ using P4AnnotateParse::SplitLines;
 using P4AnnotateParse::StripP4UserDomain;
 
 bool P4RunCommand(const AnnotateAnalysisConfig& cfg, const std::vector<std::string>& args, int& outExitCode,
-                  std::string& outStdout, std::string& outStderr) {
+                  std::string& outStdout, std::string& outStderr, int timeoutMs) {
     outExitCode = -1;
     outStdout.clear();
     outStderr.clear();
@@ -55,7 +55,7 @@ bool P4RunCommand(const AnnotateAnalysisConfig& cfg, const std::vector<std::stri
     opts.argv0 = exe;
     opts.args = args;
     const smatchet::limits::LimitsConfig lim = smatchet::limits::Get();
-    opts.timeoutMs = lim.P4ProcessTimeoutMs;
+    opts.timeoutMs = timeoutMs > 0 ? (std::min)(timeoutMs, lim.P4ProcessTimeoutMs) : lim.P4ProcessTimeoutMs;
     // Don't hand p4 the parent's secret-bearing env vars (GH_TOKEN, API keys,
     // tracker PATs, etc.) — p4 needs none of them (audit #15). P4PORT / P4USER
     // / P4CLIENT / P4CONFIG, PATH, locale and HOME all survive the scrub, so the
@@ -92,7 +92,8 @@ bool P4RunCommand(const AnnotateAnalysisConfig& cfg, const std::vector<std::stri
     return true;
 }
 
-P4ExecutableCheck CheckP4Executable(const AnnotateAnalysisConfig& cfg, const std::string& path, bool runVersion) {
+P4ExecutableCheck CheckP4Executable(const AnnotateAnalysisConfig& cfg, const std::string& path, bool runVersion,
+                                    int probeTimeoutMs) {
     P4ExecutableCheck r;
     const std::string exe = path.empty() && runVersion ? std::string("p4") : path;
     if (exe.empty()) {
@@ -105,6 +106,7 @@ P4ExecutableCheck CheckP4Executable(const AnnotateAnalysisConfig& cfg, const std
             r.Message = "File not found: " + exe;
             return r;
         }
+        r.FileFound = true;
     } else if (!runVersion) {
         r.Ok = true; // a bare name is looked up on PATH when it is used
         return r;
@@ -124,7 +126,7 @@ P4ExecutableCheck CheckP4Executable(const AnnotateAnalysisConfig& cfg, const std
     int code = -1;
     std::string out;
     std::string err;
-    if (!P4RunCommand(probeCfg, {"-V"}, code, out, err)) {
+    if (!P4RunCommand(probeCfg, {"-V"}, code, out, err, probeTimeoutMs)) {
         r.Message = "p4 did not run: could not start " + exe;
         return r;
     }

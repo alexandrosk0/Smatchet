@@ -1,7 +1,9 @@
+// SMATCHET_DEVIATION(rule=tu-line-ceiling; reason=comments window TU over the 1,200-line advisory ceiling after attachments S7b; split in debt 2026-12-21-comments-modal-tu-split; owner=orchestrator; revisit=2027-06-30)
 #include "SmatchetCommentsModalUi.h"
 
 #include "AiChatTimestamp.h"
 #include "AppController.h"
+#include "AttachmentStagingPure.h"
 #include "CachedTicketTypes.h"
 #include "Config/CacheBackendKeyPure.h"
 #include "ConfigManager.h"
@@ -15,13 +17,16 @@
 #include "PendingActionPolicyPure.h"
 #include "PendingActionTypes.h"
 #include "ScopeExit.h"
-#include "Ui/PendingActionSubmitAsync.h"
 #include "SmatchetLocalization.h"
 #include "Tracker/CommentBlobFormatPure.h"
+#include "Tracker/IssueDraft.h"
+#include "Ui/PendingActionSubmitAsync.h"
+#include "Ui/SmatchetAttachmentChips.h"
 #include "Ui/SmatchetCommentsModalGenPure.h"
 #include "Ui/SmatchetCommentsModalSeedPure.h"
 #include "Ui/SmatchetComposerAssist.h"
 #include "Ui/SmatchetFieldViewerModalUi.h"
+#include "Ui/SmatchetFileDrop.h"
 #include "Ui/SmatchetHeightCulledList.h"
 #include "Ui/SmatchetSubmitKeys.h"
 #include "Ui/SmatchetToast.h"
@@ -36,6 +41,7 @@
 #include <cstring>
 #include <exception>
 #include <memory>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -118,10 +124,29 @@ struct CommentsModalState {
     std::string DraftSynced;
     /// The post box's ImGui id, as of the last draw: a clear from outside the draw reloads its text state.
     ImGuiID PostBoxId = 0;
+
+    /// Files staged for this comment (dropped on the window, pasted in the box): the composer owns them until a post
+    /// hands them off. Kept in the draft store beside the text, under kCommentsAttachmentsDraftSurface.
+    std::vector<StagedAttachment> Files;
+    smatchet::ui::AttachmentChipStrip Chips;
+    /// Files kept by an earlier open, being checked on a worker (ResolveStagedAsync) before they show as chips.
+    std::vector<StagedAttachment> Restoring;
+    std::uint64_t RestoreTicket = 0;
+    bool RestorePending = false;
+    /// Kept files an earlier open's post still owns (its result has not landed): no chip, never discarded, and Post
+    /// waits until the result says which went out (forgotten) and which failed (back as chips).
+    std::vector<StagedAttachment> HeldByPost;
+    /// The chip list as last handed to the draft store (or as restored at open), and the staged ids it names.
+    std::string ChipsSynced;
+    std::vector<std::string> ChipsSyncedIds;
 };
 
 /// The draft store surface of the post box (DraftStore.h).
 constexpr const char* kCommentsDraftSurface = "comments";
+
+/// The draft store surface of the post box's staged files (ChipsDraftText), under the same scope as the text,
+/// following the text draft's lifecycle.
+constexpr const char* kCommentsAttachmentsDraftSurface = "comments_attachments";
 
 /// Tracker site and issue: two sites never share a draft for the same key.
 std::string CommentsDraftScope(const std::string& backendKey, const std::string& issueId) {
@@ -138,6 +163,17 @@ smatchet::ui::composer::ComposerAssistState s_commentsComposer;
 /// pinned Gen to 1 and made the stale-guard inert (#1713). Each dispatch takes the next value.
 int s_genCounter = 0;
 
+/// Staged ids owned by a post whose result has not landed. Outside CommentsModalState so a close and reopen of the
+/// same issue, which restores the kept chip list, never offers or discards a file a post still owns (contract 7).
+std::set<std::string> s_postOwnedFiles;
+/// Tickets of a closed window: files still being prepared (discarded when they land; a closed window never shows
+/// them) and checks of kept files (dropped when they land). Drained at the next open and while one is open; files
+/// that land after the last close are left to the startup sweep.
+std::vector<std::uint64_t> s_closedStagingTickets;
+std::vector<std::uint64_t> s_closedResolveTickets;
+
+bool OwnedByPost(const std::string& stagedId) { return s_postOwnedFiles.count(stagedId) != 0; }
+
 /// Resets the comments state. The post box registers PostBuf with the dictation router while it has the
 /// caret, and the router keeps that pointer past blur as its sticky target, so the buffer is unregistered
 /// before the reset frees it (the long-text editor's CloseLongTextEditor does the same).
@@ -145,6 +181,13 @@ void ResetCommentsState() {
     smatchet::ui::composer::Reset(s_commentsComposer);
     if (!s_CommentsState.PostBuf.empty()) {
         g_dictationRouter.UnregisterInputText(s_CommentsState.PostBuf.data());
+    }
+    // Tickets still out go to the file-static lists, or their copies would stay until the startup sweep.
+    smatchet::ui::ForgetChips(s_CommentsState.Chips);
+    s_closedStagingTickets.insert(s_closedStagingTickets.end(), s_CommentsState.Chips.Orphaned.begin(),
+                                  s_CommentsState.Chips.Orphaned.end());
+    if (s_CommentsState.RestorePending) {
+        s_closedResolveTickets.push_back(s_CommentsState.RestoreTicket);
     }
     s_CommentsState = CommentsModalState{};
 }
@@ -221,7 +264,8 @@ void ApplyCommentsLoadUpdate(AppController& app, const std::string& issueId, Com
 }
 
 void PostCommentsLoadUpdate(AppController* appPtr, int gen, const std::string& issueId, CommentsLoadUpdate update) {
-    appPtr->PostToMainThread([appPtr, gen, issueId, update = std::move(update)]() mutable {
+    // A completion: the final update alone clears FetchInFlight, so a queue overflow must not drop it.
+    appPtr->PostCompletionToMainThread([appPtr, gen, issueId, update = std::move(update)]() mutable {
         if (SmatchetCommentsModalGen::CallbackIsStale(s_CommentsState.Active, s_CommentsState.Gen, gen,
                                                       s_CommentsState.IssueId, issueId)) {
             return;
@@ -512,15 +556,199 @@ void DrawCommentsThreadPane(AppController& app, smatchet::offline::DataFreshness
     DrawPendingComments(); // the user's own queued comments show whatever the tracker's thread state
 }
 
+/// The draft store text of the staged files, in the queued create's format (IssueDraftHelpers::ToJson: only its
+/// attachment list is filled), so a kept file carries its size and SHA-256 like a draft row's. Empty when there are
+/// none, so the stored entry is erased.
+std::string ChipsDraftText(const std::vector<StagedAttachment>& files) {
+    IssueDraft holder;
+    for (const StagedAttachment& file : files) {
+        if (!file.StagedId.empty()) { // only the app's own copies are kept: a path from elsewhere is not the composer's
+            holder.StagedAttachments.push_back(file);
+        }
+    }
+    return holder.StagedAttachments.empty() ? std::string() : IssueDraftHelpers::ToJson(holder);
+}
+
+/// The files of a stored chip list. A list that does not parse is skipped and logged: its files are left to the
+/// sweep, and the comment's text is restored as usual.
+std::vector<StagedAttachment> ParseChipsDraft(const std::string& text) {
+    IssueDraft holder;
+    std::string error;
+    if (!IssueDraftHelpers::FromJson(text, holder, error)) {
+        LOG_WARN("CommentsModal: a kept list of attached files could not be read: %s", error.c_str());
+        return std::vector<StagedAttachment>();
+    }
+    std::vector<StagedAttachment> files;
+    for (StagedAttachment& file : holder.StagedAttachments) {
+        if (!file.StagedId.empty()) {
+            files.push_back(std::move(file));
+        }
+    }
+    return files;
+}
+
+/// The staged ids a post handed off (sent or queued): from then on the queue owns them.
+std::vector<std::string> HandedOffIds(const std::vector<AttachmentSubmitOutcome>& perFile) {
+    std::vector<std::string> ids;
+    for (const AttachmentSubmitOutcome& outcome : perFile) {
+        if (outcome.K != PendingActionSubmitResult::Kind::Failed) {
+            ids.push_back(outcome.StagedId);
+        }
+    }
+    return ids;
+}
+
+/// Drops the files named in `ids` from `files` without discarding them.
+void ForgetFiles(std::vector<StagedAttachment>& files, const std::vector<std::string>& ids) {
+    files.erase(std::remove_if(files.begin(), files.end(),
+                               [&ids](const StagedAttachment& file) {
+                                   return std::find(ids.begin(), ids.end(), file.StagedId) != ids.end();
+                               }),
+                files.end());
+}
+
+/// A post that failed after some files went out: the kept chip list no longer offers those files, whether or not the
+/// window is still open.
+void ForgetFilesInChipsDraft(const std::string& draftScope, const std::vector<std::string>& ids) {
+    smatchet::drafts::DraftEntry kept;
+    if (ids.empty() || draftScope.empty() ||
+        !smatchet::drafts::Get(kCommentsAttachmentsDraftSurface, draftScope, kept)) {
+        return;
+    }
+    std::vector<StagedAttachment> files = ParseChipsDraft(kept.Text);
+    ForgetFiles(files, ids);
+    smatchet::drafts::Put(kCommentsAttachmentsDraftSurface, draftScope, ChipsDraftText(files));
+}
+
+/// The kept files checked at open: each one still in the store becomes a chip; one that is gone becomes a failed chip
+/// that can only be removed. No disk access here: the worker checked them.
+void PollRestoredChips(AppController& app) {
+    CommentsModalState& st = s_CommentsState;
+    std::vector<StagedAttachmentEvent> events;
+    if (!st.RestorePending || !app.PollStaged(st.RestoreTicket, events)) {
+        return;
+    }
+    st.RestorePending = false;
+    for (const StagedAttachment& kept : st.Restoring) {
+        const auto found = std::find_if(events.begin(), events.end(), [&kept](const StagedAttachmentEvent& event) {
+            return event.StagedId == kept.StagedId;
+        });
+        if (found != events.end() && found->Ok) {
+            StagedAttachment file = kept;
+            file.AbsPath = found->AbsPath;
+            st.Files.push_back(std::move(file));
+        } else {
+            st.Chips.Failures.push_back(
+                {smatchet::ui::ChipLabel(kept.FileName, kept.SizeBytes),
+                 SmatchetLocalization::T("attachments.chip.gone", "The file is no longer available")});
+        }
+    }
+    st.Restoring.clear();
+}
+
+/// Keeps the chip list in the draft store as it changes.
+void SyncChipsDraft() {
+    CommentsModalState& st = s_CommentsState;
+    if (st.DraftScope.empty()) {
+        return;
+    }
+    // The whole list: files a post still holds and kept files still being checked stay in it beside the ready ones,
+    // so a file added meanwhile is kept too. Compared by staged id each frame; the text is built only on a change.
+    std::vector<std::string> ids;
+    for (const std::vector<StagedAttachment>* list : {&st.HeldByPost, &st.Restoring, &st.Files}) {
+        for (const StagedAttachment& file : *list) {
+            ids.push_back(file.StagedId);
+        }
+    }
+    if (ids == st.ChipsSyncedIds) {
+        return;
+    }
+    st.ChipsSyncedIds = std::move(ids);
+    std::vector<StagedAttachment> all = st.HeldByPost;
+    all.insert(all.end(), st.Restoring.begin(), st.Restoring.end());
+    all.insert(all.end(), st.Files.begin(), st.Files.end());
+    std::string text = ChipsDraftText(all);
+    if (text != st.ChipsSynced) {
+        st.ChipsSynced = std::move(text);
+        smatchet::drafts::Put(kCommentsAttachmentsDraftSurface, st.DraftScope, st.ChipsSynced);
+    }
+}
+
+/// Tickets left by a closed window: copies that land are discarded, checks that land are dropped.
+void DrainClosedTickets(AppController& app) {
+    smatchet::ui::DrainOrphanTickets(app, s_closedStagingTickets);
+    std::vector<StagedAttachmentEvent> events;
+    for (std::size_t i = 0; i < s_closedResolveTickets.size();) {
+        if (app.PollStaged(s_closedResolveTickets[i], events)) {
+            s_closedResolveTickets.erase(s_closedResolveTickets.begin() + static_cast<std::ptrdiff_t>(i));
+        } else {
+            ++i;
+        }
+    }
+}
+
+/// Once a frame while the window is open: kept files checked, staged files landed, the chip list kept.
+void TickCommentChips(AppController& app) {
+    DrainClosedTickets(app);
+    PollRestoredChips(app);
+    smatchet::ui::PollChips(app, s_CommentsState.Chips, s_CommentsState.Files);
+    SyncChipsDraft();
+}
+
+/// The comment cannot be posted while a file is still being prepared or a kept file is being checked.
+bool CommentFilesPreparing() {
+    return smatchet::ui::AnyChipPreparing(s_CommentsState.Chips) || s_CommentsState.RestorePending ||
+           !s_CommentsState.HeldByPost.empty();
+}
+
+/// What a post carried, for its result: the text and the chip list as they were when it went out, and what became of
+/// each file.
+struct PostedComment {
+    std::string Body;
+    std::string ChipsText;
+    std::vector<StagedAttachment> Files;
+    std::vector<AttachmentSubmitOutcome> PerFile;
+};
+
 /// UI-thread end of a post: toast what actually happened (posted, saved offline, or failed). A posted
 /// or queued comment clears the box — a queued one shows in the thread from the queue snapshot — and a
 /// posted one reloads the thread. Only the same open of this issue's modal is touched (OpenGen).
+/// Files that went out (sent or queued) are forgotten, never discarded, whatever the result: on a failure the text
+/// and the other files stay, and the toast names the file that was refused.
 void ApplyCommentPostResult(AppController& app, const std::string& issueId, int openGen, const std::string& draftScope,
-                            const std::string& postedBody, const PendingActionSubmitResult& result) {
+                            const PostedComment& posted, const PendingActionSubmitResult& result) {
+    const std::string& postedBody = posted.Body;
+    const std::vector<std::string> handedOff = HandedOffIds(posted.PerFile);
+    for (const StagedAttachment& file : posted.Files) {
+        s_postOwnedFiles.erase(file.StagedId);
+    }
     if (result.K != PendingActionSubmitResult::Kind::Failed && !draftScope.empty()) {
         // Sent or saved to the queue: the draft is done, whether or not the modal is still open. Only
-        // while it still holds what was posted: text typed since stays.
+        // while it still holds what was posted: text typed since stays, and so do files added since.
         smatchet::drafts::EraseIfText(kCommentsDraftSurface, draftScope, postedBody);
+        if (!posted.ChipsText.empty()) {
+            smatchet::drafts::EraseIfText(kCommentsAttachmentsDraftSurface, draftScope, posted.ChipsText);
+        }
+    }
+    ForgetFilesInChipsDraft(draftScope, handedOff);
+    if (s_CommentsState.Active && s_CommentsState.DraftScope == draftScope) {
+        // The files that went out belong to the queue now.
+        ForgetFiles(s_CommentsState.Files, handedOff);
+        // A later open held this post's files: the ones that did not go out are the composer's again.
+        std::vector<StagedAttachment>& held = s_CommentsState.HeldByPost;
+        for (std::size_t i = 0; i < held.size();) {
+            const std::string& heldId = held[i].StagedId;
+            const bool ours = std::any_of(posted.Files.begin(), posted.Files.end(),
+                                          [&heldId](const StagedAttachment& f) { return f.StagedId == heldId; });
+            if (!ours) {
+                ++i;
+                continue;
+            }
+            if (std::find(handedOff.begin(), handedOff.end(), held[i].StagedId) == handedOff.end()) {
+                s_CommentsState.Files.push_back(held[i]);
+            }
+            held.erase(held.begin() + static_cast<std::ptrdiff_t>(i));
+        }
     }
     switch (result.K) {
     case PendingActionSubmitResult::Kind::Sent:
@@ -550,7 +778,10 @@ void ApplyCommentPostResult(AppController& app, const std::string& issueId, int 
         // through, clear it, or the box invites posting it twice (#2459).
         if (SmatchetCommentsModalGen::PostedBodyRestoredAsDraft(
                 result.K != PendingActionSubmitResult::Kind::Failed, s_CommentsState.Active, s_CommentsState.DraftScope,
-                draftScope, s_CommentsState.DraftRestored, s_CommentsState.PostBuf.data(), postedBody)) {
+                draftScope, s_CommentsState.DraftRestored,
+                // A closed window has no post box (PostBuf is empty): a null data() must not become a string.
+                s_CommentsState.PostBuf.empty() ? std::string() : std::string(s_CommentsState.PostBuf.data()),
+                postedBody)) {
             s_CommentsState.PostBuf.assign(CommentsModalState::kPostBufferSize, '\0');
             s_CommentsState.DraftSynced.clear(); // the draft was settled above
             s_CommentsState.DraftRestored = false;
@@ -570,6 +801,7 @@ void ApplyCommentPostResult(AppController& app, const std::string& issueId, int 
     if (result.K != PendingActionSubmitResult::Kind::Failed) {
         s_CommentsState.PostBuf.assign(CommentsModalState::kPostBufferSize, '\0');
         s_CommentsState.DraftSynced.clear(); // the draft was settled by ApplyCommentPostResult
+        s_CommentsState.Chips.Failures.clear();
     }
     if (result.K == PendingActionSubmitResult::Kind::Sent) {
         ReloadComments(app, /*forceNetwork=*/false);
@@ -579,8 +811,8 @@ void ApplyCommentPostResult(AppController& app, const std::string& issueId, int 
 /// Post on a worker (Pillar 2): sent now, or saved to the pending-action queue when the tracker is
 /// unreachable (Pillar 6). As with the load, PostInFlight is published only after the launch returned
 /// and the worker always posts a result, a throw included, so Post can never stay disabled.
-void KickCommentPost(AppController& app, const std::string& issueId, const std::string& body, int openGen,
-                     const std::string& draftScope) {
+void KickCommentPost(AppController& app, const std::string& issueId, const std::string& body,
+                     const std::vector<StagedAttachment>& files, int openGen, const std::string& draftScope) {
     AppController* appPtr = &app;
     // Latched at Post: the comment goes to this pane's tracker even if focus moves before the worker runs.
     const PendingActionTarget target = app.LatchPendingActionTarget();
@@ -588,20 +820,36 @@ void KickCommentPost(AppController& app, const std::string& issueId, const std::
     // configuration can mean a disk read). `body` stays what the box held: the kept draft is compared against it.
     const bool mentionsSupported = s_commentsComposer.mention.Supported;
     const std::string latchedKey = s_commentsComposer.mention.BackendKey;
+    std::vector<PendingAttachmentRef> refs;
+    for (const StagedAttachment& file : files) {
+        refs.push_back({file.StagedId, file.FileName, file.SizeBytes, file.Sha256});
+    }
+    // Written by the worker before it posts the result, read by the result on this thread.
+    const auto posted = std::make_shared<PostedComment>();
+    posted->Body = body;
+    posted->ChipsText = ChipsDraftText(files);
+    posted->Files = files;
     try {
         smatchet::ui::SubmitPendingActionAsync(
             app,
-            [appPtr, target, issueId, body, mentionsSupported, latchedKey]() {
+            [appPtr, target, issueId, body, refs, posted, mentionsSupported, latchedKey]() {
                 /* PILLAR2_WORKER_ONLY */ // est-latency: <1ms cached config, a config file read after a Save
                 const std::string sendBody = smatchet::ui::composer::MentionTextForSend(
                     body, mentionsSupported, latchedKey, target.BackendKey,
                     smatchet::cache_keys::ActiveJiraSiteCacheKey(ConfigManager::Load()));
-                return appPtr->SubmitOrQueueComment(target, issueId, sendBody);
+                if (refs.empty()) {
+                    return appPtr->SubmitOrQueueComment(target, issueId, sendBody);
+                }
+                // Each file is uploaded (or queued) first; the comment waits for any that were queued.
+                return appPtr->SubmitOrQueueCommentWithAttachments(target, issueId, sendBody, refs, &posted->PerFile);
             },
-            [appPtr, issueId, openGen, draftScope, body](const PendingActionSubmitResult& result) {
-                ApplyCommentPostResult(*appPtr, issueId, openGen, draftScope, body, result);
+            [appPtr, issueId, openGen, draftScope, posted](const PendingActionSubmitResult& result) {
+                ApplyCommentPostResult(*appPtr, issueId, openGen, draftScope, *posted, result);
             });
         s_CommentsState.PostInFlight = true;
+        for (const StagedAttachment& file : files) {
+            s_postOwnedFiles.insert(file.StagedId); // released by the result, which always comes
+        }
     } catch (const std::exception& ex) {
         LOG_WARN("CommentsModal: could not start posting a comment on %s: %s", issueId.c_str(), ex.what());
         SmatchetToastManager::Instance().Push(
@@ -615,6 +863,42 @@ void KickCommentPost(AppController& app, const std::string& issueId, const std::
         SmatchetToastManager::Instance().Push(SmatchetLocalization::T("comments.posting_title", "Posting comment"),
                                               issueId.c_str(), ToastType::Info);
     }
+}
+
+/// Ctrl+V or Shift+Insert in the post box with copied files or an image on the clipboard: they become chips. Text on
+/// the clipboard wins, so a text paste is never turned into a file; ImGui pastes it. The box is disabled while a post
+/// is in flight, so a paste never meets one.
+void HandleCommentsPaste(AppController& app) {
+    if (smatchet::ui::FilePastePressed(app)) {
+        smatchet::ui::StageChipClipboard(app, s_CommentsState.Chips);
+    }
+}
+
+/// The drop zone is the whole comments window: a drop anywhere on it attaches to the comment being written and never
+/// reaches the Plan Docs viewer behind it. The body is drawn inside the field viewer shell's child region, so the zone
+/// is the root window's rect (title bar and Close row included); the hover outline is drawn on the body.
+void HandleCommentsDrop(AppController& app, bool readOnlyMode) {
+    const ImGuiWindow* window = ImGui::GetCurrentWindowRead();
+    if (window == nullptr || window->RootWindow == nullptr) {
+        return;
+    }
+    const ImRect zone = window->RootWindow->Rect();
+    std::vector<std::string> dropped;
+    if (!smatchet::ui::FileDropZone("comments window", zone.Min.x, zone.Min.y, zone.Max.x, zone.Max.y, dropped)) {
+        return;
+    }
+    if (readOnlyMode) {
+        return; // taken, so nothing opens behind the window; the post box says why it is disabled
+    }
+    if (!app.FocusedBackendSupportsAttachments()) {
+        smatchet::ui::ToastAttachmentsUnsupported();
+        return;
+    }
+    if (s_CommentsState.PostInFlight) {
+        smatchet::ui::ToastAttachmentsWaitForSend();
+        return;
+    }
+    smatchet::ui::StageChipFiles(app, s_CommentsState.Chips, dropped, smatchet::staging::StageOrigin::Drop);
 }
 
 /// True when the post box holds something worth posting (not blank, not only whitespace).
@@ -677,6 +961,9 @@ bool DrawCommentsPostInput(AppController& app, bool disabled, bool readOnlyMode)
         composer::InputCallback(), composer::CallbackUserData(s_commentsComposer));
     st.ComposerActive = ImGui::IsItemActive();
     st.PostBoxId = ImGui::GetItemID();
+    if (st.ComposerActive && !disabled) {
+        HandleCommentsPaste(app);
+    }
     composer::NoteInput(s_commentsComposer);
     composer::DrawMentionPopup(app, s_commentsComposer, opts);
     if (!st.DraftScope.empty() && st.DraftSynced.compare(st.PostBuf.data()) != 0) {
@@ -703,6 +990,9 @@ void DrawCommentsPostBox(AppController& app, bool readOnlyMode) {
             "%s", SmatchetLocalization::T("comments.disabled_readonly", "(disabled while offline/read-only)"));
     } else if (s_CommentsState.PostInFlight) {
         ImGui::TextDisabled("%s", SmatchetLocalization::T("comments.posting", "Posting comment..."));
+    } else if (CommentFilesPreparing()) {
+        ImGui::TextDisabled("%s",
+                            SmatchetLocalization::T("attachments.wait_preparing", "Wait until the files are ready"));
     } else if (app.IsTrackerOffline()) {
         ImGui::TextDisabled("%s", SmatchetLocalization::T("comments.post_offline_hint",
                                                           "Offline \xE2\x80\x94 your comment will be saved and "
@@ -717,7 +1007,9 @@ void DrawCommentsPostBox(AppController& app, bool readOnlyMode) {
         ImGui::BeginDisabled();
     }
     const bool ctrlEnter = DrawCommentsPostInput(app, disabled, readOnlyMode);
-    const bool hasText = PostBufHasText();
+    smatchet::ui::DrawChipStrip("##CommentChips", app, s_CommentsState.Chips, s_CommentsState.Files, disabled);
+    // A comment needs text (the tracker posts no empty comment), and waits for files still being prepared.
+    const bool hasText = PostBufHasText() && !CommentFilesPreparing();
     ImGui::BeginDisabled(!hasText);
     // The button names its key; read-only mode has no key to name.
     const bool clicked =
@@ -732,7 +1024,7 @@ void DrawCommentsPostBox(AppController& app, bool readOnlyMode) {
     if ((clicked || ctrlEnter) && s_CommentsState.PostEnabled) {
         const bool fromKeyboard = ctrlEnter && !clicked;
         KickCommentPost(app, s_CommentsState.IssueId, std::string(s_CommentsState.PostBuf.data()),
-                        s_CommentsState.OpenGen, s_CommentsState.DraftScope);
+                        s_CommentsState.Files, s_CommentsState.OpenGen, s_CommentsState.DraftScope);
         // Sent from the keyboard: the caret returns when the result arrives, or at once when the
         // post could not start.
         s_CommentsState.PostSentFromKeyboard = fromKeyboard && s_CommentsState.PostInFlight;
@@ -751,6 +1043,8 @@ void DrawCommentsPostBox(AppController& app, bool readOnlyMode) {
 /// order is irrelevant — cleanup runs from OnClose, never a destructor.
 class CommentsViewerContent final : public IFieldViewerContent {
   public:
+    explicit CommentsViewerContent(AppController& app) : app_(app) {}
+
     std::string Title() const override { return SmatchetLocalization::T("comments.title", "Comments"); }
 
     // Before the shell reads Esc: the people popup's Esc closes only the popup, and Ctrl+P toggles the preview.
@@ -758,36 +1052,65 @@ class CommentsViewerContent final : public IFieldViewerContent {
 
     void DrawBody(AppController& app, bool readOnlyMode) override {
         SyncPendingComments(app);
+        TickCommentChips(app);
         const smatchet::offline::DataFreshness freshness = CurrentCommentsFreshness(app);
         DrawCommentsStatusLine(app, freshness);
 
-        // Reserve room for the footer (composer bar + post box + button + status line).
+        // Reserve room for the footer (composer bar + post box + chip strip + button + status line).
+        const CommentsModalState& st = s_CommentsState;
+        const bool stripShown = !st.Files.empty() || !st.Chips.Pending.empty() || !st.Chips.Failures.empty();
         const float footerH = 80.0f + ImGui::GetFrameHeightWithSpacing() * 2.0f +
-                              ImGui::GetTextLineHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y * 3.0f;
+                              ImGui::GetTextLineHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y * 3.0f +
+                              (stripShown ? smatchet::ui::ChipStripHeight() : 0.0f);
         const float threadH = ImGui::GetContentRegionAvail().y - footerH;
         ImGui::BeginChild("##CommentsThread", ImVec2(-FLT_MIN, threadH > 0.0f ? threadH : 0.0f), true);
         DrawCommentsThreadPane(app, freshness);
         ImGui::EndChild();
 
         DrawCommentsPostBox(app, readOnlyMode);
+        HandleCommentsDrop(app, readOnlyMode);
     }
 
-    bool HasUnsavedInput() const override { return s_CommentsState.PostBuf.data()[0] != '\0'; }
+    // Typed text, or a file attached, being prepared or kept from an earlier open.
+    bool HasUnsavedInput() const override {
+        const CommentsModalState& st = s_CommentsState;
+        return st.PostBuf.data()[0] != '\0' || !st.Files.empty() || CommentFilesPreparing() || !st.Restoring.empty();
+    }
     const char* DiscardConfirmTitle() const override { return "Discard comment?"; }
     const char* DiscardConfirmText() const override {
         return SmatchetLocalization::T("comments.discard_confirm", "Discard the comment you're writing?");
     }
     const char* DiscardButtonLabel() const override { return "Discard comment"; }
     const char* KeepButtonLabel() const override { return "Keep writing"; }
-    // The user chose to throw the comment away: the kept draft goes with it. A plain close, a replace by
-    // another viewer or an exit keeps it for the next open.
+    // The user chose to throw the comment away: the kept draft goes with it, and so do its files, which were never
+    // handed off. A post in flight owns its files, so they are only forgotten. A plain close, a replace by another
+    // viewer or an exit keeps the draft and its files for the next open.
     void OnDiscard() override {
-        if (!s_CommentsState.DraftScope.empty()) {
-            smatchet::drafts::Erase(kCommentsDraftSurface, s_CommentsState.DraftScope);
+        CommentsModalState& st = s_CommentsState;
+        if (!st.DraftScope.empty()) {
+            smatchet::drafts::Erase(kCommentsDraftSurface, st.DraftScope);
+            smatchet::drafts::Erase(kCommentsAttachmentsDraftSurface, st.DraftScope);
         }
+        if (st.PostInFlight) {
+            st.Files.clear();
+            smatchet::ui::ForgetChips(st.Chips);
+            return;
+        }
+        // Kept files being checked are the composer's: those a post owns went to HeldByPost at open, and are left
+        // to the post.
+        std::vector<std::string> kept;
+        for (const StagedAttachment& file : st.Restoring) {
+            kept.push_back(file.StagedId);
+        }
+        app_.DiscardStaged(kept);
+        st.Restoring.clear();
+        smatchet::ui::DiscardChips(app_, st.Chips, st.Files);
     }
     // Resets s_CommentsState, so Active=false drops any late load / post post-back.
     void OnClose() override { CloseCommentsModal(); }
+
+  private:
+    AppController& app_;
 };
 
 } // namespace
@@ -796,7 +1119,7 @@ void OpenCommentsModal(AppController& app, const std::string& issueId, const std
                        CommentsOpenFocus focus) {
     // First: replacing a viewer runs its OnClose, which (for a previous Comments open) resets
     // s_CommentsState — that must happen before this open seeds the state below.
-    OpenFieldViewer(std::make_unique<CommentsViewerContent>(), issueId, "comments");
+    OpenFieldViewer(std::make_unique<CommentsViewerContent>(app), issueId, "comments");
     ResetCommentsState();
     s_CommentsState.IssueId = issueId;
     s_CommentsState.Active = true;
@@ -827,6 +1150,32 @@ void OpenCommentsModal(AppController& app, const std::string& issueId, const std
         }
     }
     s_CommentsState.DraftSynced = s_CommentsState.PostBuf.data(); // what the open filled in is not an edit
+    // Files kept with the draft come back as chips once a worker has checked they are still in the store. A template
+    // replaces only the text.
+    DrainClosedTickets(app);
+    smatchet::drafts::DraftEntry keptChips;
+    if (smatchet::drafts::Get(kCommentsAttachmentsDraftSurface, s_CommentsState.DraftScope, keptChips)) {
+        s_CommentsState.ChipsSynced = keptChips.Text;
+        // A file a post still owns (closed while it was being posted) is held, not checked: no chip, never
+        // discarded, until the post's result says whether it went out.
+        for (StagedAttachment& file : ParseChipsDraft(keptChips.Text)) {
+            (OwnedByPost(file.StagedId) ? s_CommentsState.HeldByPost : s_CommentsState.Restoring)
+                .push_back(std::move(file));
+        }
+        for (const std::vector<StagedAttachment>* list : {&s_CommentsState.HeldByPost, &s_CommentsState.Restoring}) {
+            for (const StagedAttachment& file : *list) {
+                s_CommentsState.ChipsSyncedIds.push_back(file.StagedId);
+            }
+        }
+        if (!s_CommentsState.Restoring.empty()) {
+            std::vector<std::string> ids;
+            for (const StagedAttachment& file : s_CommentsState.Restoring) {
+                ids.push_back(file.StagedId);
+            }
+            s_CommentsState.RestoreTicket = app.ResolveStagedAsync(ids);
+            s_CommentsState.RestorePending = true;
+        }
+    }
     CommentsLoadRequest req;
     req.IssueId = issueId;
     req.Gen = s_CommentsState.Gen;
@@ -866,6 +1215,14 @@ CommentsModalSnapshot GetCommentsModalSnapshotForTests() {
     snap.DraftRestored = s_CommentsState.DraftRestored;
     if (!s_CommentsState.PostBuf.empty()) {
         snap.PostDraft = s_CommentsState.PostBuf.data();
+    }
+    snap.AttachedFiles = s_CommentsState.Files.size();
+    snap.PreparingFiles = s_CommentsState.Chips.Pending.size() + (s_CommentsState.RestorePending ? 1u : 0u);
+    snap.FailedFiles = s_CommentsState.Chips.Failures.size();
+    snap.HeldByPostFiles = s_CommentsState.HeldByPost.size();
+    snap.ClosedTickets = s_closedStagingTickets.size() + s_closedResolveTickets.size();
+    for (const StagedAttachment& file : s_CommentsState.Files) {
+        snap.AttachedPaths.push_back(file.AbsPath);
     }
     return snap;
 }

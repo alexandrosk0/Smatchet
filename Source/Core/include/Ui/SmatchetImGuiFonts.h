@@ -65,3 +65,9 @@ void SmatchetPopRedactionFonts();
 // check this flag and fall back to short text labels (`Copy`, `Pin`, `×`)
 // instead of icon glyphs. Phase 4 of ai-chat-claude-desktop-parity.
 bool SmatchetAreFaIconsLoaded();
+
+#if defined(SMATCHET_BUILD_UI_TESTS)
+// Makes SmatchetAreFaIconsLoaded() answer `loaded`, so a test can reach the text-label fallback. UI thread.
+// The caller puts the previous answer back; the glyphs in the atlas do not change.
+void SmatchetSetFaIconsLoadedForTests(bool loaded);
+#endif

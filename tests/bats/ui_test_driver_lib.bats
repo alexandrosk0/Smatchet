@@ -17,7 +17,7 @@
 # SMATCHET_ALLOW_STALE_EXE / CI skip / relative exe path); ui_test_reap_lingering
 # (grace for a normal teardown, kill + warning after it, no-op off Windows); ui_test_capture
 # (wedge-proof against an inherited pipe, timeout -> 124, TERM-ignoring child
-# -> 137); the timeout-as-FAILED-row contract in a
+# -> 137); ui_test_probe (found / absent / no answer, and the drivers on it); the timeout-as-FAILED-row contract in a
 # migrated driver and scripts/dev/test-lua-error-log.sh; and an end-to-end run
 # of every driver against a passing stub.
 #
@@ -70,7 +70,7 @@ _py() {
 _mk_env_stub() {
     cat > "$1" <<'EOF'
 #!/usr/bin/env bash
-env | grep -E '^(SMATCHET_USER_DATA|SMATCHET_UPDATE_CHECK|SMATCHET_DB_PATH|LOCALAPPDATA|APPDATA|XDG_CONFIG_HOME)=' \
+env | grep -E '^(SMATCHET_USER_DATA|SMATCHET_UPDATE_CHECK|SMATCHET_UITEST_FAIL_HOLLOW_RUN|SMATCHET_DB_PATH|LOCALAPPDATA|APPDATA|XDG_CONFIG_HOME)=' \
     | sort > "${STUB_ENV_OUT:-/dev/null}.$$"
 # STUB_LOG_MODE: clean (default) | nomarker (no line of the gesture) | none (no log at all);
 # STUB_LOG_EXTRA: one more line for the log.
@@ -167,6 +167,22 @@ EOF
     grep -qx "SMATCHET_DB_PATH=$home/Smatchet_LocalCache.sqlite" "$FIX"/env.*
 }
 
+@test "isolate_home asks the exe to fail a run whose every case skipped; a driver may switch it off after" {
+    _mk_env_stub "$FIX/stub"
+    cat > "$FIX/drv.sh" <<'EOF'
+. "$LIB"
+ui_test_isolate_home
+STUB_ENV_OUT="$FIX/env.on" "$FIX/stub" >/dev/null
+export SMATCHET_UITEST_FAIL_HOLLOW_RUN=0
+STUB_ENV_OUT="$FIX/env.off" "$FIX/stub" >/dev/null
+EOF
+    run bash "$FIX/drv.sh"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    grep -qx "SMATCHET_UITEST_FAIL_HOLLOW_RUN=1" "$FIX"/env.on*
+    grep -qx "SMATCHET_UITEST_FAIL_HOLLOW_RUN=0" "$FIX"/env.off*
+}
+
 @test "isolate_home --seed writes the configured-profile seed" {
     cat > "$FIX/drv.sh" <<'EOF'
 . "$LIB"
@@ -226,6 +242,24 @@ EOF
     [ "$status" -eq 0 ]
     [ "$(cat "$pin/smatchet_config.json")" = '{"read_only_mode": true, "kept": "yes"}' ]
     grep -q "kept the existing $pin/smatchet_config.json" <<<"$output"
+}
+
+@test "ui_test_isolate_home gives --spawn a port of its own, whatever the caller exported" {
+    cat > "$FIX/drv.sh" <<'EOF'
+. "$LIB"
+ui_test_isolate_home
+bash -c 'echo "port=$SMATCHET_MCP_PORT"'
+EOF
+    SMATCHET_MCP_PORT=39999 SMATCHET_TEST_PORT=45123 run bash "$FIX/drv.sh"
+    grep -qx 'port=45123' <<<"$output"
+    local port unset_or_zero # 39999 is outside the random range, so a kept caller port fails here
+    for unset_or_zero in "" 0; do
+        SMATCHET_MCP_PORT=39999 SMATCHET_TEST_PORT="$unset_or_zero" run bash "$FIX/drv.sh"
+        echo "$output"
+        port="$(sed -n 's/^port=//p' <<<"$output")"
+        [ "$port" -ge 40000 ]
+        [ "$port" -lt 60000 ]
+    done
 }
 
 # _mk_failing_rm — an `rm` shim that always fails, standing in for Windows
@@ -606,6 +640,64 @@ STUB
     grep -qE "Passed: 4  Failed: [1-9]" "$FIX/out"
 }
 
+@test "every bucket-E case spells a skip the way the runner counts it" {
+    # ClassifyUiTestSkip (UiTestOutcomeFormat.cpp) reads "SKIP: "; any other case counts as a test that ran.
+    cd "$REPO_ROOT"
+    local found
+    found="$(grep -rniE 'Log(Info|Warning|Debug|Error)\([^)]*"skip(ped)?:' tests/ui --include='*.cpp' --include='*.h' | grep -v '"SKIP: ' || true)"
+    [ -z "$found" ] || { echo "write these as \"SKIP: <reason>\":"; echo "$found"; return 1; }
+    [ "$(grep -rlF '"SKIP: ' tests/ui | wc -l)" -ge 20 ]
+}
+
+@test "test-lua-error-log.sh turns Lua over MCP on in a throwaway profile only" {
+    PYTHON="$(_py)" || skip "no working python"
+    export PYTHON
+    cat > "$FIX/stub" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$SMATCHET_USER_DATA" >> "$STUB_OUT.home"
+cat "$SMATCHET_USER_DATA/smatchet_config.json" >> "$STUB_OUT.config"
+printf '%s\n' '{"ok":true,"data":{}}'
+EOF
+    chmod +x "$FIX/stub"
+    cd "$REPO_ROOT"
+    mkdir "$FIX/own"
+    SMATCHET_USER_DATA="$FIX/own" STUB_OUT="$FIX/seen" SMATCHET_EXE="$FIX/stub" SMATCHET_TEST_PORT=0 \
+        bash scripts/dev/test-lua-error-log.sh > "$FIX/out" 2>&1 || true # the stub's empty data fails the assertions
+    cat "$FIX/out"
+    grep -q '"mcp_allow_lua_execution": true' "$FIX/seen.config"
+    run grep -qxF "$FIX/own" "$FIX/seen.home"
+    [ "$status" -eq 1 ]
+    [ -z "$(ls -A "$FIX/own")" ]
+    [ ! -e "$(head -1 "$FIX/seen.home")" ]
+}
+
+@test "every driver fails when the app crashed after its result" {
+    PYTHON="$(_py)" || skip "no working python"
+    export PYTHON
+    # What the CLI does then: `child-died` on stderr, nothing on stdout, exit 4.
+    cat > "$FIX/crash" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' '{"command":"ui_test.run","error":{"childExitCode":139,"code":"child-died","hint":"see the log","logTail":"[ui_test] Tests Result: OK (3/3 passed)","message":"crashed"},"ok":false}' >&2
+exit 4
+EOF
+    chmod +x "$FIX/crash"
+    cd "$REPO_ROOT"
+    local d name n=0 bad=0
+    for d in scripts/dev/test-ui-*.sh scripts/dev/test-ai-prefs-validator.sh; do
+        case "$d" in *-bats.sh) continue ;; esac
+        grep -q 'EXE' "$d" || grep -q 'exec bash' "$d" || continue
+        name="$(basename "$d")"
+        n=$((n + 1))
+        if CI="" SMATCHET_DEBUG_LOG="" UI_TEST_INI_WAIT_SECS=1 SMATCHET_EXE="$FIX/crash" SMATCHET_TEST_PORT=0 \
+            bash "$d" > "$FIX/out.$name" 2>&1 < /dev/null; then
+            echo "FAIL: $name passed although the app crashed"; tail -5 "$FIX/out.$name"; bad=1
+        fi
+    done
+    echo "checked $n driver(s)"
+    [ "$n" -ge 40 ]
+    [ "$bad" -eq 0 ]
+}
+
 @test "every bucket-E driver runs green against a passing stub and leaves no throwaway profile behind" {
     PYTHON="$(_py)" || skip "no working python"
     export PYTHON
@@ -614,6 +706,8 @@ STUB
     local d name n=0 bad=0 home
     for d in scripts/dev/test-ui-*.sh; do
         case "$d" in *-bats.sh) continue ;; esac
+        # Needs an exe that writes imgui.ini at exit: its own cases below.
+        [ "$(basename "$d")" != test-ui-window-relaunch.sh ] || continue
         grep -q 'lib/ui-test-driver.sh\|ui-test-home: opt-out' "$d" || continue
         name="$(basename "$d")"
         rm -f "$FIX"/env.*
@@ -624,6 +718,8 @@ STUB
             bash "$d" > "$FIX/out.$name" 2>&1 < /dev/null; then
             echo "FAIL: $name exited non-zero against a passing stub"; tail -5 "$FIX/out.$name"; bad=1; continue
         fi
+        # The drivers that keep the real profile owe this one too.
+        grep -qx "SMATCHET_UITEST_FAIL_HOLLOW_RUN=1" "$FIX"/env.* || { echo "FAIL: $name lets an all-skipped run pass"; bad=1; }
         if grep -qE '^[[:space:]]*ui_test_isolate_home' "$d" || grep -q 'exec bash' "$d"; then
             home="$(sed -n 's/^SMATCHET_USER_DATA=//p' "$FIX"/env.* 2>/dev/null | head -n 1)"
             [ -n "$home" ] || { echo "FAIL: $name ran the exe without SMATCHET_USER_DATA"; bad=1; continue; }
@@ -634,6 +730,50 @@ STUB
     echo "ran $n driver(s)"
     [ "$n" -ge 10 ]
     [ "$bad" -eq 0 ]
+}
+
+# _relaunch <saved DockId> [<passed> <failed> of the stepless launch, default 0 2] — runs the relaunch driver against a
+# stub that passes one case in each stepped launch and, on the quit launch, saves Log with that dock id (CRLF, as
+# Windows writes it) beside another window docked in the central node. Output lands in $FIX/out.rl; the launches' steps and filters in $FIX/rl.
+_relaunch() {
+    cat > "$FIX/rlstub" <<'EOF'
+#!/usr/bin/env bash
+name=""
+for a in "$@"; do case "$a" in --name=*) name="${a#--name=}" ;; esac; done
+echo "$SMATCHET_UITEST_RELAUNCH_STEP $name $SMATCHET_USER_DATA" >> "$FIX/rl"
+if [ "$SMATCHET_UITEST_RELAUNCH_STEP" = quit ]; then
+    printf '[Window][Log]\r\nPos=0,0\r\nDockId=%s,1\r\n\r\n[Window][Other]\r\nDockId=0x00000002,0\r\n\r\n' "$STUB_DOCK_ID" > "$SMATCHET_USER_DATA/imgui.ini"
+fi
+counts='"passed":1,"failed":0'
+[ "$SMATCHET_UITEST_RELAUNCH_STEP" != none ] || counts="\"passed\":$STUB_NONE_PASSED,\"failed\":$STUB_NONE_FAILED"
+printf '%s\n' "{\"ok\":true,\"command\":\"ui_test.run\",\"data\":{$counts}}"
+EOF
+    chmod +x "$FIX/rlstub"
+    rm -f "$FIX/rl"
+    local rc=0
+    CI="" STUB_DOCK_ID="$1" STUB_NONE_PASSED="${2:-0}" STUB_NONE_FAILED="${3:-2}" UI_TEST_INI_WAIT_SECS=1 SMATCHET_EXE="$FIX/rlstub" SMATCHET_TEST_PORT=0 \
+        bash scripts/dev/test-ui-window-relaunch.sh > "$FIX/out.rl" 2>&1 < /dev/null || rc=$?
+    return "$rc"
+}
+
+@test "the relaunch driver boots on one profile, and fails on another saved dock node or on a hollow run that passed" {
+    PYTHON="$(_py)" || skip "no working python"
+    export PYTHON
+    cd "$REPO_ROOT"
+    local rc=0
+    _relaunch 0x00000002 || rc=$?
+    [ "$rc" -eq 0 ] || { cat "$FIX/out.rl"; false; }
+    [ "$(cut -d' ' -f1,2 "$FIX/rl" | paste -sd,)" = "quit RelaunchQuit,relaunch RelaunchBoot,none Relaunch" ]
+    [ "$(cut -d' ' -f3 "$FIX/rl" | sort -u | wc -l)" -eq 1 ]
+
+    rc=0; _relaunch 0x00000009 || rc=$?
+    [ "$rc" -eq 1 ] || { cat "$FIX/out.rl"; false; }
+    grep -q "did not save Log's own dock node" "$FIX/out.rl"
+    [ "$(wc -l < "$FIX/rl")" -eq 1 ]
+
+    rc=0; _relaunch 0x00000002 2 0 || rc=$?
+    [ "$rc" -eq 1 ] || { cat "$FIX/out.rl"; false; }
+    grep -q "launch 'none': passed=2 failed=0" "$FIX/out.rl"
 }
 
 # _lg_scan <log-mode> <extra-log-line> — runs the link-gesture driver against the stub; its output lands in
@@ -778,4 +918,126 @@ _env_stub() {
             > "$FIX/out" 2>&1 < /dev/null || rc=$?
         [ "$rc" -eq "$want" ] || { echo "envelope $env: exit $rc, wanted $want"; cat "$FIX/out"; false; }
     done
+}
+
+# ---------------------------------------------------------------------------
+# ui_test_probe: "feature off" (SKIP) is never confused with "no answer" (FAIL)
+# ---------------------------------------------------------------------------
+
+# _probe <stub> [timeout] — run the probe for "whisper.status"; status in $status.
+_probe() {
+    run bash -c '. "$LIB"; UI_TEST_TAG=probe; ui_test_probe "$1" "\"whisper.status\"" "$2" cmd commands.list --spawn' \
+        _ "${2:-10}" "$1"
+}
+
+# _mk_answer_stub <path> <exit-code> <stdout> [stderr] — a fake exe with a fixed answer; records its env.
+_mk_answer_stub() {
+    {
+        printf '#!/usr/bin/env bash\n'
+        printf 'env | grep "^SMATCHET_USER_DATA=" > "%s"\n' "$FIX/answer.env"
+        printf 'printf "%%s\\n" %q >&2\n' "${4:-}"
+        printf 'printf "%%s\\n" %q\n' "$3"
+        printf 'exit %s\n' "$2"
+    } > "$1"
+    chmod +x "$1"
+}
+
+@test "probe: 0 when the exe lists the needle, 1 when it answers without it" {
+    _mk_answer_stub "$FIX/on" 0 '{"ok":true,"data":{"commands":[{"name":"whisper.status"}]}}'
+    _probe "$FIX/on"
+    [ "$status" -eq 0 ]
+    _mk_answer_stub "$FIX/off" 0 '{"ok":true,"data":{"commands":[{"name":"app.quit"}]}}'
+    _probe "$FIX/off"
+    [ "$status" -eq 1 ]
+}
+
+@test "probe: 2 on a non-zero exit, an ok:false envelope, no envelope, or a timeout" {
+    _mk_answer_stub "$FIX/rc" 3 '{"ok":true,"data":{"commands":[{"name":"whisper.status"}]}}'
+    _probe "$FIX/rc"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"probe failed (exit 3)"* ]]
+    _mk_answer_stub "$FIX/notok" 0 '{"ok":false,"error":{"message":"HTTP 401"}}'
+    _probe "$FIX/notok"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"no ok:true envelope"* ]]
+    [[ "$output" == *"HTTP 401"* ]]
+    _mk_answer_stub "$FIX/silent" 0 ''
+    _probe "$FIX/silent"
+    [ "$status" -eq 2 ]
+    _mk_hang_stub "$FIX/hang"
+    _probe "$FIX/hang" 1
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"no answer within 1s"* ]]
+}
+
+@test "capture: UI_TEST_STDERR_FILE keeps stderr out of UI_TEST_OUTPUT" {
+    _mk_answer_stub "$FIX/both" 0 'the envelope' '[spawn] noise'
+    run bash -c '. "$LIB"; UI_TEST_STDERR_FILE="$FIX/err"; ui_test_capture 10 "$FIX/both"; printf "<%s>" "$UI_TEST_OUTPUT"'
+    [ "$status" -eq 0 ]
+    [ "$output" = "<the envelope>" ]
+    grep -qx '\[spawn\] noise' "$FIX/err"
+}
+
+@test "the probing scenario drivers FAIL when the probe gets no answer, SKIP only when the feature is absent" {
+    PYTHON="$(_py)" || skip "no working python"
+    export PYTHON
+    cd "$REPO_ROOT"
+    local d rc
+    _mk_answer_stub "$FIX/rejected" 1 '{"ok":false}' '--spawn: ephemeral instance rejected the MCP auth token (HTTP 401)'
+    _mk_answer_stub "$FIX/off" 0 '{"ok":true,"data":{"commands":[],"scenarios":[]}}'
+    _mk_hang_stub "$FIX/hang"
+    for d in test-whisper-ai-assistant-autosend.sh test-whisper-roundtrip.sh test-ai-assistant.sh; do
+        echo "== $d"
+        rc=0; SMATCHET_EXE="$FIX/rejected" bash "scripts/dev/$d" > "$FIX/out" 2>&1 < /dev/null || rc=$?
+        cat "$FIX/out"
+        [ "$rc" -eq 1 ]
+        grep -q 'FAIL: could not ask' "$FIX/out"
+        grep -q 'HTTP 401' "$FIX/out"
+        ! grep -q 'SKIP' "$FIX/out" || false
+        # The run used a throwaway profile, removed on exit.
+        [ -s "$FIX/answer.env" ]
+        [ ! -e "$(sed 's/^SMATCHET_USER_DATA=//' "$FIX/answer.env")" ]
+
+        rc=0; SMATCHET_EXE="$FIX/off" bash "scripts/dev/$d" > "$FIX/out" 2>&1 < /dev/null || rc=$?
+        cat "$FIX/out"
+        [ "$rc" -eq 0 ]
+        grep -q 'SKIP' "$FIX/out"
+
+        SMATCHET_EXE="$FIX/hang" SMATCHET_PROBE_TIMEOUT_SECS=1 \
+            _run_bounded 30 "$FIX/out" bash "scripts/dev/$d"
+        cat "$FIX/out"
+        [ "$RC" -eq 1 ]
+        grep -q 'no answer within 1s' "$FIX/out"
+    done
+}
+
+@test "the probing scenario drivers FAIL a run that was killed after it printed a passing envelope" {
+    PYTHON="$(_py)" || skip "no working python"
+    export PYTHON
+    cd "$REPO_ROOT"
+    local d rc
+    # Answers the probe, then "passes" the scenario but exits 124, what `timeout` reports for a kill.
+    cat > "$FIX/late" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+    *scenario.run*) echo '{"ok":true,"data":{"passed":true}}'; exit 124 ;;
+esac
+echo '{"ok":true,"data":{"commands":[{"name":"whisper.status"}],"scenarios":["ai-assistant-send-s2-s4-s5"]}}'
+STUB
+    chmod +x "$FIX/late"
+    for d in test-whisper-ai-assistant-autosend.sh test-whisper-roundtrip.sh test-ai-assistant.sh; do
+        echo "== $d"
+        rc=0; SMATCHET_EXE="$FIX/late" bash "scripts/dev/$d" > "$FIX/out" 2>&1 < /dev/null || rc=$?
+        cat "$FIX/out"
+        [ "$rc" -eq 1 ]
+        grep -q 'ran past its 180 s limit' "$FIX/out"
+    done
+}
+
+@test "capture: the combined mode shares one handle (2>&1), never opens its file twice" {
+    # Two opens of one file overwrite each other in a native Windows child; Linux hides it, so pin the text.
+    local body
+    body="$(sed -n '/^ui_test_capture()/,/^}/p' "$LIB")"
+    [[ "$body" == *'>"$out_file" 2>&1 </dev/null'* ]]
+    ! grep -q '2>>\?"$out_file"' <<<"$body" || false
 }

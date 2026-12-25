@@ -135,7 +135,6 @@ PlaneClient::FetchUserActivity(const TrackerConfig& cfg, const std::string& acco
     // so the updated_at skip rule bounds the per-issue activity fetches instead).
     const int kMaxDiscoveryPages = smatchet::limits::Get().PlaneDiscoveryMaxPages; // bounded scan, not a full sync
     std::string cursor;
-    std::string outError;
     for (int page = 1; page <= kMaxDiscoveryPages; ++page) {
         if (activityCancel_.load()) {
             break; // window closed — return what we have
@@ -144,20 +143,12 @@ PlaneClient::FetchUserActivity(const TrackerConfig& cfg, const std::string& acco
         if (!cursor.empty()) {
             params.Add({"cursor", cursor});
         }
-        auto resp = TrackerGetLogged("PlaneClient", listBase, headers, params);
-        if (resp.status_code != 200) {
-            outError = "activity discovery failed: HTTP " + std::to_string(resp.status_code);
-            LOG_ERROR("PlaneClient: %s account=%s", outError.c_str(), TruncateForLog(accountId, 40).c_str());
-            return FeedResult::Err(ClassifyRejectedHttpStatus(resp.status_code, outError));
+        const auto fetched = TrackerGetJsonOrLogError("PlaneClient", listBase, headers, "activity discovery",
+                                                      "account=" + TruncateForLog(accountId, 40), params);
+        if (!fetched) {
+            return FeedResult::Err(fetched.error());
         }
-        std::string parseErr;
-        // SMATCHET_DEVIATION(rule=duplication; reason=tracker GET/ParseBounded error-handling idiom; debt 2026-09-30-tracker-get-parse-error-handling-helper; owner=tracker-backend; revisit=2027-04-30)
-        nlohmann::json listPayload = smatchet::json_safe::ParseBounded(resp.text, parseErr);
-        if (!parseErr.empty()) {
-            outError = std::string("activity discovery parse error: ") + parseErr;
-            LOG_ERROR("PlaneClient: %s", outError.c_str());
-            return FeedResult::Err(TrackerErrorParse(outError));
-        }
+        const nlohmann::json& listPayload = fetched.value();
         // json::value(key, default) throws type_error on a non-object; guard the
         // discovery payload the same way before reading "results".
         if (!listPayload.is_object()) {

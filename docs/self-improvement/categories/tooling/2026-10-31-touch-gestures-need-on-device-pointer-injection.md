@@ -19,3 +19,7 @@ The gesture router (`Source/Core/src/Ui/TouchInputRouter.cpp`) is covered by uni
 - **Unreal:** add a UE Automation spec that calls `FSlateApplication::Get().OnTouchStarted / OnTouchMoved / OnTouchEnded` and asserts host state after `BeginFrame` (for example a new `SmatchetHost_GetLastMouseSource` probe plus `io.MouseDown[0]`).
 
 Until then both are manual checks on a touchscreen device.
+
+Update 2026-12-22: still open. Needs a Windows desktop session for `InjectSyntheticPointerInput`, and an Unreal Editor for the automation spec. A Linux cloud session has neither.
+
+Last-reviewed: 2026-12-22

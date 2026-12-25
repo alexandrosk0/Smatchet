@@ -23,8 +23,7 @@
 #include <algorithm>
 #include <string>
 
-extern UiDrawSession g_ui;
-
+// SMATCHET_DEVIATION(rule=duplication; reason=per-scenario scaffold (includes, namespace, IScenario head) shared with ConcurrentSyncScenario; owner=command-system; revisit=never)
 namespace smatchet {
 namespace cmd {
 

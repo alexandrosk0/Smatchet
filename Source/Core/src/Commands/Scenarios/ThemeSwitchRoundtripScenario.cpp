@@ -25,19 +25,15 @@
 #include "Commands/Scenarios/IScenario.h"
 
 #include <nlohmann/json.hpp> // fan-in Phase 2: AppController.h closed the transitive json door (json_fwd); this TU uses nlohmann::json directly.
+#include "Commands/Scenarios/ScenarioCaptureQuiesce.h"
 #include "Commands/Scenarios/ScenarioScreenshotPath.h"
+#include "Config/TrackerConfigSaveRepair.h"
 #include "ConfigManager.h"
 #include "Logger.h"
 #include "SmatchetThemeIds.h"
 #include "SmatchetUiSession.h"
 
 #include <string>
-
-// Same singleton extern shim as DockGapSentinelScenario.cpp + BuiltinCommands_
-// Debug.cpp — the SmatchetUiSession.h-side extern is gated on
-// SMATCHET_WITH_LUA_AUTOMATION while g_ui itself is defined unconditionally
-// in SmatchetUI.cpp.
-extern UiDrawSession g_ui;
 
 namespace smatchet {
 namespace cmd {
@@ -100,12 +96,12 @@ class ThemeSwitchRoundtripScenario : public IScenario {
         if (!ConfineScenarioScreenshotPathInPlace("theme-switch-roundtrip", screenshotPath_, outErr))
             return;
 
-        // Capture the user's theme so OnFinish/OnCancel can restore it. This
-        // scenario deliberately mutates cfg.Theme in-memory; the ephemeral
-        // spawn flow never persists cfg, but on a long-lived dev session
-        // (re-using one Smatchet instance for repeated runs) we must leave
-        // the user's pick untouched.
+        // Keep the user's theme for OnFinish/OnCancel to restore. The field is persisted, so the
+        // repair hook keeps the scenario's themes out of any config save issued before that.
         savedTheme_ = g_ui.cfg.Theme;
+        const ThemeId saved = savedTheme_;
+        configRepairToken_ =
+            config_repair::RegisterTrackerConfigRepair([saved](TrackerConfig& cfg) { cfg.Theme = saved; });
 
         // Force the scenario's known starting theme so the diff is byte-stable
         // even when the user-saved cfg.Theme differs. SmatchetUI::Draw's
@@ -145,7 +141,7 @@ class ThemeSwitchRoundtripScenario : public IScenario {
     void OnCancel(IAppScenarioHost& /*app*/) override {
         // Restore the user's theme on cancellation so a Ctrl-C mid-run doesn't
         // leave the live UI on NortonCommander.
-        g_ui.cfg.Theme = savedTheme_;
+        RestoreTheme(savedTheme_, configRepairToken_);
     }
 
     nlohmann::json OnFinish(IAppScenarioHost& /*app*/) override {
@@ -153,24 +149,14 @@ class ThemeSwitchRoundtripScenario : public IScenario {
         // CommandPaletteFuzzyScenario — the post-swap handler in
         // Source/Standalone/main.cpp will write the PNG after the next
         // SwapBuffers.
-        // DELIBERATELY DO NOT restore savedTheme_ here. The screenshot fires
-        // in the post-swap handler one frame AFTER OnFinish returns. If we
-        // flip cfg.Theme back to savedTheme_ now, SmatchetUI::Draw's
-        // `cfg.Theme != lastAppliedTheme_` check fires on the NEXT frame and
-        // SmatchetTheme::ApplyStyle(savedTheme_) runs BEFORE the screenshot
-        // capture — so the captured PNG would be of the restored theme, not
-        // the post-roundtrip SmatchetDark we just spent the scenario landing
-        // on. The diff against the golden would then be non-deterministic
-        // (depends on whatever cfg.Theme the spawn launched with).
-        // On ephemeral spawn instances this is a non-issue — the process
-        // exits immediately after the screenshot fires + cfg is never
-        // persisted. On a long-running dev session re-using one Smatchet
-        // process for repeated scenario.run calls, the user keeps the
-        // SmatchetDark theme the scenario landed on and can switch back via
-        // Preferences. The deterministic capture is far more valuable than
-        // the auto-restore convenience.
         g_ui.requestScreenshotPath = screenshotPath_;
         g_ui.requestScreenshot = true;
+        // The frame drawn after this returns is the one captured, and it must still show the
+        // SmatchetDark the scenario landed on, so the user's theme comes back one frame later.
+        // By value: the runner destroys this scenario as soon as OnFinish returns.
+        const ThemeId saved = savedTheme_;
+        const int token = configRepairToken_;
+        QueuePostCaptureRestore([saved, token] { RestoreTheme(saved, token); });
 
         nlohmann::json out;
         out["scenario"] = Name();
@@ -184,12 +170,18 @@ class ThemeSwitchRoundtripScenario : public IScenario {
     }
 
   private:
+    static void RestoreTheme(ThemeId theme, int configRepairToken) {
+        g_ui.cfg.Theme = theme;
+        config_repair::UnregisterTrackerConfigRepair(configRepairToken);
+    }
+
     int warmupA_ = 6;
     int warmupB_ = 6;
     int warmupReturn_ = 6;
     bool skipSwitch_ = false;
     std::string screenshotPath_;
     ThemeId savedTheme_ = ThemeId::SmatchetDark;
+    int configRepairToken_ = 0;
 };
 
 } // namespace

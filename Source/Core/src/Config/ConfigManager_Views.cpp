@@ -16,14 +16,15 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstddef>
 #include <exception>
 #include <fstream>
 #include <iterator>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
-using smatchet::config_detail::GetIoMutexRef;
 using smatchet::fileio::ScopedFileLock;
 
 namespace {
@@ -333,7 +334,107 @@ void from_json(const nlohmann::json& j, CommentTemplate& t) {
     t.ProjectKey = (pk != j.end() && pk->is_string()) ? pk->get<std::string>() : std::string();
 }
 
+namespace {
+
+// Throws on content it does not accept.
+void ParsePersistentViews(const nlohmann::json& j, PersistentViewsFile& disk) {
+    if (j.empty()) {
+        return;
+    }
+    if (j.contains("backends") && j["backends"].is_object()) {
+        disk.Version = j.contains("version") && j["version"].is_number_integer() ? j["version"].get<int>() : 2;
+        for (auto it = j["backends"].begin(); it != j["backends"].end(); ++it) {
+            if (!it.value().is_object()) {
+                continue;
+            }
+            disk.Backends[it.key()] = ParseWorkspaceObject(it.value());
+        }
+        return;
+    }
+    // Legacy v1: top-level active_view_id + views → Jira bucket.
+    disk.Backends[SmatchetDefaults::kDefaultBackendType] = ParseWorkspaceObject(j);
+}
+
+struct LayoutFileNotes {
+    std::mutex Mutex;
+    std::set<std::string> DamagedPaths; // reported since their last good read
+    std::vector<ConfigManager::StartupConfigWarning> Pending;
+    std::atomic<bool> HasPending{false}; // lets a poll with nothing pending skip the mutex
+};
+
+LayoutFileNotes& LayoutNotes() {
+    static LayoutFileNotes notes;
+    return notes;
+}
+
+// Caller holds notes.Mutex.
+void AddLayoutWarningLocked(LayoutFileNotes& notes, const std::string& path, bool unreadable) {
+    ConfigManager::StartupConfigWarning warning;
+    const std::size_t slash = path.find_last_of("/\\");
+    warning.FileName = slash == std::string::npos ? path : path.substr(slash + 1);
+    warning.Unreadable = unreadable;
+    notes.Pending.push_back(warning);
+    notes.HasPending.store(true, std::memory_order_release);
+}
+
+} // namespace
+
+namespace smatchet {
+namespace config_detail {
+
+void NoteLayoutFileDamaged(const std::string& path) {
+    LayoutFileNotes& notes = LayoutNotes();
+    std::lock_guard<std::mutex> lock(notes.Mutex);
+    if (notes.DamagedPaths.insert(path).second) {
+        AddLayoutWarningLocked(notes, path, false);
+    }
+}
+
+void NoteLayoutFileGood(const std::string& path) {
+    LayoutFileNotes& notes = LayoutNotes();
+    std::lock_guard<std::mutex> lock(notes.Mutex);
+    notes.DamagedPaths.erase(path);
+}
+
+bool WriteLayoutFile(const std::string& path, const nlohmann::json& content) {
+    const std::string text = content.dump(4);
+    std::lock_guard<std::mutex> lock(GetIoMutexRef());
+    ScopedFileLock fileLock(path);
+    if (!ConfigManager::AtomicWriteTextFile(path, text)) {
+        LOG_ERROR("ConfigManager: atomic write failed for '%s'", path.c_str());
+        // The UI's write-failure cue (#2641). Failure only: the episode is the settings file's, so a
+        // layout write that lands must not end it while settings writes keep failing.
+        NoteConfigWriteOutcome(false);
+        return false;
+    }
+    return true;
+}
+
+} // namespace config_detail
+} // namespace smatchet
+
 // ConfigManager — view-store public methods.
+
+void ConfigManager::NoteUnreadableLayoutFile(const std::string& path) {
+    LayoutFileNotes& notes = LayoutNotes();
+    std::lock_guard<std::mutex> lock(notes.Mutex);
+    AddLayoutWarningLocked(notes, path, true);
+}
+
+bool ConfigManager::TakeLayoutFileWarning(StartupConfigWarning& out) {
+    LayoutFileNotes& notes = LayoutNotes();
+    if (!notes.HasPending.load(std::memory_order_acquire)) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(notes.Mutex);
+    if (notes.Pending.empty()) {
+        return false;
+    }
+    out = notes.Pending.front();
+    notes.Pending.erase(notes.Pending.begin());
+    notes.HasPending.store(!notes.Pending.empty(), std::memory_order_release);
+    return true;
+}
 
 std::string ConfigManager::NormalizeViewsBackendKey(const std::string& trackerType) {
     std::string t;
@@ -394,44 +495,17 @@ PersistentViewsFile ConfigManager::LoadPersistentViewsFromDisk() {
     // Pillar-2 gate (close-gate-gaps Slice 1a): blocking (lock + ScopedFileLock + sync ifstream
     // + JSON parse) — must not run on the UI render thread (#611). Warn-only for now.
     UiThreadAffinity::WarnIfOnUiThread("ConfigManager::LoadPersistentViewsFromDisk");
-    PersistentViewsFile disk;
-    disk.Version = 2;
-    const std::string viewsPath = GetViewsPath();
-    // CPP_CODE_AUDIT.md #11: was a bare `ifstream >> j` (nlohmann's stream-extraction operator
-    // drives the same recursive-descent parser as `json::parse`) — a deeply-nested
-    // smatchet_views.json stack-overflows the recursive ~json teardown. LoadJsonFile is the
-    // hardened sibling (bounded parse + 64 MiB read cap + its own locking — do NOT also take
-    // GetIoMutexRef()/ScopedFileLock here, LoadJsonFile already does and the mutex is
-    // non-recursive).
-    try {
-        const nlohmann::json j = LoadJsonFile(viewsPath);
-        if (j.empty()) {
-            return disk;
-        }
-        if (j.contains("backends") && j["backends"].is_object()) {
-            disk.Version = j.contains("version") && j["version"].is_number_integer() ? j["version"].get<int>() : 2;
-            for (auto it = j["backends"].begin(); it != j["backends"].end(); ++it) {
-                if (!it.value().is_object()) {
-                    continue;
-                }
-                disk.Backends[it.key()] = ParseWorkspaceObject(it.value());
-            }
-            return disk;
-        }
-        // Legacy v1: top-level active_view_id + views → Jira bucket.
-        disk.Backends[SmatchetDefaults::kDefaultBackendType] = ParseWorkspaceObject(j);
-        return disk;
-    } catch (const std::exception& ex) {
-        LOG_ERROR("ConfigManager: failed to parse views '%s': %s", viewsPath.c_str(), ex.what());
-        return disk;
-    } catch (...) {
-        LOG_ERROR("ConfigManager: failed to parse views '%s' with unknown exception", viewsPath.c_str());
-        return disk;
-    }
+    // Bounded parse, 64 MiB read cap and its own locking: do NOT also take GetIoMutexRef() / ScopedFileLock here, the
+    // mutex is non-recursive.
+    return smatchet::config_detail::LoadLayoutFile<PersistentViewsFile>(GetViewsPath(), ParsePersistentViews);
 }
 
-void ConfigManager::SavePersistentViewsToDisk(const PersistentViewsFile& disk) {
+bool ConfigManager::SavePersistentViewsToDisk(const PersistentViewsFile& disk) {
     const std::string viewsPath = GetViewsPath();
+    if (!smatchet::config_detail::MayReplaceLayoutFile(viewsPath, disk, ParsePersistentViews)) {
+        smatchet::config_detail::NoteConfigWriteOutcome(false); // as a failed write does
+        return false;
+    }
     nlohmann::json j;
     j["version"] = 2;
     j["backends"] = nlohmann::json::object();
@@ -447,15 +521,7 @@ void ConfigManager::SavePersistentViewsToDisk(const PersistentViewsFile& disk) {
         }
         j["backends"][bk] = SerializeWorkspace(it->second);
     }
-    std::lock_guard<std::mutex> lock(GetIoMutexRef());
-    ScopedFileLock fileLock(viewsPath);
-    const std::string content = j.dump(4);
-    if (!AtomicWriteTextFile(viewsPath, content)) {
-        LOG_ERROR("ConfigManager: atomic write failed for views file '%s'", viewsPath.c_str());
-        // The UI's write-failure cue (#2641). Failure only: the episode is the settings file's, so a
-        // views write that lands must not end it while settings writes keep failing.
-        smatchet::config_detail::NoteConfigWriteOutcome(false);
-    }
+    return smatchet::config_detail::WriteLayoutFile(viewsPath, j);
 }
 
 void ConfigManager::EnsureViewBucketBootstrapped(PersistentViewsFile& disk, const std::string& backendKey,
@@ -496,7 +562,7 @@ ViewsStore ConfigManager::LoadViewsOrBootstrap(const TrackerConfig& cfg) {
         const std::string key = NormalizeViewsBackendKey(cfg.TrackerType);
         bool dirty = false;
         EnsureViewBucketBootstrapped(disk, key, cfg, dirty);
-        if (dirty) {
+        if (dirty && !disk.FromUnreadableFile) {
             SavePersistentViewsToDisk(disk);
         }
         return ViewWorkspaceToViewsStoreImpl(disk.Backends[key]);

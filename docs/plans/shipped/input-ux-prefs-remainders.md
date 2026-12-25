@@ -244,7 +244,7 @@ and `docs/self-improvement/categories/` for stray references to anything deferre
   armed, Undo dropping an armed capture, among others) are filed in
   `docs/self-improvement/categories/debt/2026-12-11-shortcut-capture-follow-ups.md`.
 - PR 3: Browse side effects, the verdict-vs-field mismatch, the 120 s probe timeout and localization are filed in
-  `docs/self-improvement/categories/debt/2026-12-11-p4-path-row-follow-ups.md`.
+  the backlog entry `2026-12-11-p4-path-row-follow-ups` (fixed 2026-12-22, archived in `applied.md`).
 
 ## Verification (actual)
 - PR 1: unit rig `*FirstMissing*,*FirstRunMenu*,*NeedsSetup*,*Fingerprint*,*VerifiedSave*` 14 cases / 269 assertions

@@ -90,6 +90,9 @@ clang-tidy <changed .cpp> -- -std=c++14 -ISource/Core/include   # only when no c
 clang-format --dry-run --Werror <changed .cpp/.h>
 python3 agent-layer/agents/scripts/core/dup_audit.py --diff origin/develop
 python3 agent-layer/agents/scripts/core/function_size_audit.py --diff origin/develop
+bash scripts/dev/test-docs.sh      # diff touches *.md, *.sh, *.json, *.yml or the agent-layer pointer
 ```
 
-The last two are the DRY and function-size gates: blocking in CI, missed by the three analyzers above, read-only and seconds-fast (the full `test-lint-rules.sh --diff` takes 10+ minutes). Report each new clone or cap breach as a finding. In the agent-layer repo itself, drop the `agent-layer/` prefix.
+`test-docs.sh` checks the citations and links in those files; `test-all.sh --ci` skips it. It scans tracked files only, so run it after `git add`.
+
+The two audits are the DRY and function-size gates: blocking in CI, missed by the analyzers above, read-only and seconds-fast (the full `test-lint-rules.sh --diff` takes 10+ minutes). Report each new clone or cap breach as a finding. In the agent-layer repo itself, drop the `agent-layer/` prefix.

@@ -280,8 +280,8 @@ SmatchetStandalone` → exit 0; `bash scripts/dev/test-ui-window-expand.sh` (eph
 **That is a no-regression result, not coverage of the four fixes.** All 9 registered cases
 predate them, and none puts a tab under the toggle slot or drives an expanded MCP/Assistant
 window through its repair path — so the MAJOR-severity tab/toggle overlap fix in particular
-ships green but untested. Both gaps are automatable and are backlogged for `test-author` at
-[`categories/test/2026-08-07-window-expand-overlap-and-redock-guards.md`](../../self-improvement/categories/test/2026-08-07-window-expand-overlap-and-redock-guards.md).
+ships green but untested. Both gaps were closed on 2026-12-22
+([archived entry](../../self-improvement/categories/applied-2026-08.md)).
 
 **Spun out, not fixed here.** The user asked for an audit of the class *"restore can't
 re-dock and falls back to a floating window at the old rect — looks docked, isn't; the

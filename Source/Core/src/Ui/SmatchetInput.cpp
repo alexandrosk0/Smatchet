@@ -5,7 +5,7 @@
 #include "Ui/SmatchetInput.h"
 
 #include "SmatchetLocalization.h"
-#include "SmatchetLocalizedImGui.h" // HookDictationOnLastItem (fixed buffers only)
+#include "SmatchetLocalizedImGui.h" // the dictation hooks
 #include "Ui/DialogKeysPure.h"
 #include "Ui/SmatchetInputPure.h"
 #include "Ui/SmatchetSecretInput.h" // SmatchetTextInputCommittedWithEnter
@@ -141,12 +141,17 @@ TextResult Text(const char* label, std::string& value, const TextOptions& opts) 
     const char* shownLabel = SmatchetLocalization::LabelFromSource(label);
     TakeFocusOnAppear(ImGui::GetID(shownLabel), opts.focusOnAppear);
 
+    const ImGuiID id = ImGui::GetID(shownLabel);
+
     TextResult r;
-    const bool heldKeyboard = ImGui::GetActiveID() == ImGui::GetID(shownLabel);
+    const bool heldKeyboard = ImGui::GetActiveID() == id;
+    const bool dictated = SmatchetLocalizedImGui::TakeDictatedText(id, value);
     r.edited = ImGui::InputTextWithHint(
         shownLabel, TranslatedHint(opts.hint), StringBuf(value), static_cast<std::size_t>(StringBufSize(value)),
         SingleLineFlags(opts) | ImGuiInputTextFlags_CallbackResize, StdStringResizeCallback, &value);
+    r.edited = r.edited || dictated;
     r.active = ImGui::IsItemActive();
+    SmatchetLocalizedImGui::HookStringDictationOnLastItem(id);
     ApplyEnd(r, ReadSingleLineEnd(heldKeyboard));
     if (r.committed && opts.trimOnCommit && ti::TrimEdgeWhitespace(value)) {
         r.edited = true;
@@ -194,9 +199,15 @@ MultilineResult Multiline(const char* label, std::string& value, const ImVec2& s
     const ImGuiID id = ImGui::GetID(shownLabel);
 
     MultilineResult r;
+    // Before the Esc below clears the active id: text dictated on that very frame is kept too.
+    const bool dictated = SmatchetLocalizedImGui::TakeDictatedText(id, value);
     // ImGui would revert the whole edit on this Esc; take the field off the keyboard first instead.
     if (ti::MultilineEscLeavesField(ImGui::GetActiveID() == id, ImGui::IsKeyPressed(ImGuiKey_Escape, false))) {
         ImGui::ClearActiveID();
+        ImGuiInputTextDeactivatedState& kept = ImGui::GetCurrentContext()->InputTextDeactivatedState;
+        if (dictated && kept.ID == id) {
+            kept.ClearFreeMemory(); // ImGui's own copy, from before the dictation, would be written back over it
+        }
         r.leftField = true;
     }
     TakeFocusOnAppear(id, opts.focusOnAppear);
@@ -204,7 +215,9 @@ MultilineResult Multiline(const char* label, std::string& value, const ImVec2& s
     r.edited = ImGui::InputTextEx(shownLabel, TranslatedHint(opts.hint), StringBuf(value), StringBufSize(value), size,
                                   opts.flags | ImGuiInputTextFlags_Multiline | ImGuiInputTextFlags_CallbackResize,
                                   StdStringResizeCallback, &value);
+    r.edited = r.edited || dictated;
     r.active = ImGui::IsItemActive();
+    SmatchetLocalizedImGui::HookStringDictationOnLastItem(id);
     const ImGuiIO& io = ImGui::GetIO();
     r.submitted = ti::MultilineSubmitted(ImGui::IsItemDeactivated(),
                                          ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||

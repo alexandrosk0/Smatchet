@@ -103,6 +103,15 @@
         }
       }
     },
+    "plan_locks": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Plan-lock enforcement knobs (agents/scripts/core/lock-table-cache.sh).",
+      "properties": {
+        "_doc": { "type": "string" },
+        "generated_paths": { "type": "array", "items": { "type": "string" } }
+      }
+    },
     "branch_protection": {
       "type": "object",
       "additionalProperties": false,

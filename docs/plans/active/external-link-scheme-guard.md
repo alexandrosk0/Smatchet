@@ -17,7 +17,7 @@ One header-only pure validator, `smatchet::urlpolicy::CheckExternalUrl` in `Sour
 ## Interface contracts
 
 - New `smatchet::urlpolicy::CheckExternalUrl(const std::string&) -> ExternalUrlCheck { verdict, scheme }` and `ExternalUrlVerdictName(verdict)` (pure, header-only).
-- New `ExternalUrlOpen::CheckOrNotify(url, caller) -> bool` and `ExternalUrlOpen::Open(url, caller) -> bool` (Ui TU). No existing signature changes; `AppController::OpenUrl` keeps its signature and host-callback behaviour.
+- New `ExternalUrlOpen::CheckOrNotify(url, caller) -> bool` (since #2703 `PrepareOrNotify(url, caller, outLaunchUrl)`, which also encodes the URL for the launch) and `ExternalUrlOpen::Open(url, caller) -> bool` (Ui TU). No existing signature changes; `AppController::OpenUrl` keeps its signature and host-callback behaviour.
 
 ## Files to modify
 
@@ -41,7 +41,7 @@ N/A — no over-cap file is split.
 ## UX Pillar callouts
 
 - **Pillar 1**: no impact — a linear scan of the URL on click only.
-- **Pillar 2**: a click on Linux/macOS now starts `xdg-open` / `open` from the click handler (the preview did nothing there before; `AppController::OpenUrl` click handlers used `fork()`). The launcher uses `posix_spawnp`, which does not copy the page tables, and never waits: finished openers are reaped with `WNOHANG` on the next launch. The spawn is the only cost on the UI thread.
+- **Pillar 2**: a click on Linux/macOS now starts `xdg-open` / `open` from the click handler (the preview did nothing there before; `AppController::OpenUrl` click handlers used `fork()`). The launcher uses `posix_spawnp`, which does not copy the page tables, and never waits: finished openers are reaped with `WNOHANG`, once per frame (`SystemOpener.cpp`, #2702). The spawn is the only cost on the UI thread.
 - **Pillar 3**: no impact — the validator does not throw beyond `std::string` allocation. Invalid UTF-8 after the scheme becomes U+FFFD in the wide conversion (no `MB_ERR_INVALID_CHARS`), which cannot change the already-checked ASCII scheme or introduce a backslash or control character.
 - **Pillar 4**: no impact.
 

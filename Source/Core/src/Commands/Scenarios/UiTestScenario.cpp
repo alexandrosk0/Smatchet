@@ -15,6 +15,7 @@
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 #include "imgui.h"
+#include "imgui_internal.h" // ImGuiContext::TestEngineHookItems
 #include "imgui_te_engine.h"
 #include "imgui_te_context.h"
 #include "Ui/TouchInputRouter.h"
@@ -116,6 +117,23 @@ std::vector<UiTestOutcomeRow> ExtractUiTestFailureRows(ImGuiTestEngine* engine) 
     return rows;
 }
 
+// Count the cases that passed by skipping (a "SKIP: ..." line in their log).
+UiTestSkipCounts CountUiTestSkips(ImGuiTestEngine* engine) {
+    UiTestSkipCounts counts;
+    if (engine == nullptr) {
+        return counts;
+    }
+    ImVector<ImGuiTest*> tests;
+    ImGuiTestEngine_GetTestList(engine, &tests);
+    for (int i = 0; i < tests.Size; ++i) {
+        ImGuiTest* test = tests[i];
+        if (test != nullptr && test->Output.Status == ImGuiTestStatus_Success) {
+            counts.Add(ClassifyUiTestSkip(test->Output.Log.GetText()));
+        }
+    }
+    return counts;
+}
+
 // Dump EVERY registered test's verbose Output.Log (not only failures) to `path`.
 // Unlike the stdout summary (failures-only, truncated to 2000 chars) this is the
 // full per-test trace the bucket-E bash drivers `cat` on failure. Best-effort:
@@ -164,8 +182,8 @@ void DumpAllUiTestLogs(ImGuiTestEngine* engine, const std::string& path) {
 // FormatUiTestOutcome so the whole block is ONE write -- the single strict-zone
 // printf exemption site for this TU.
 void EmitUiTestOutcome(int tested, int passed, const std::string& filter, bool queued,
-                       const std::vector<UiTestOutcomeRow>& failures) {
-    const std::string text = FormatUiTestOutcome(tested, passed, filter, queued, failures);
+                       const std::vector<UiTestOutcomeRow>& failures, int skipped = 0) {
+    const std::string text = FormatUiTestOutcome(tested, passed, filter, queued, failures, skipped);
     std::fprintf(stdout, "%s", text.c_str()); // CLI stdout -- spawn-log diagnostic capture (LOG_* can't reach the
                                               // spawn-redirected child stdout)
     std::fflush(stdout);
@@ -191,36 +209,86 @@ bool HasQueuedOrRunningUiTest(ImGuiTestEngine* engine) {
 
 } // namespace
 
+#if defined(SMATCHET_BUILD_UI_TESTS)
+void DestroyUiTestEngine(ImGuiTestEngine*& engine) {
+    ImGuiContext* const uiCtx = ImGui::GetCurrentContext();
+    const bool bound = uiCtx != nullptr && uiCtx->TestEngine == engine;
+    // Stop runs a test in progress to its end but does not tell it to give up, so one that loops until aborted never
+    // ends.
+    ImGuiTestEngine_AbortCurrentTest(engine);
+    ImGuiTestEngine_Stop(engine);
+    if (g_active_engine.load(std::memory_order_acquire) == engine) {
+        g_active_engine.store(nullptr, std::memory_order_release);
+        g_active_app.store(nullptr, std::memory_order_release);
+    }
+    ImGuiTestEngine_DestroyContext(engine);
+    engine = nullptr;
+    if (bound) {
+        uiCtx->TestEngineHookItems = false;
+    }
+}
+
+UiTestTally TallyUiTests(ImGuiTestEngine* engine) {
+    UiTestTally tally;
+    if (engine == nullptr) {
+        return tally;
+    }
+    ImVector<ImGuiTest*> tests;
+    ImGuiTestEngine_GetTestList(engine, &tests);
+    for (int i = 0; i < tests.Size; ++i) {
+        const ImGuiTest* test = tests[i];
+        if (test == nullptr || test->Output.Status == ImGuiTestStatus_Unknown ||
+            test->Output.Status == ImGuiTestStatus_Queued) {
+            continue;
+        }
+        if (test->Output.Status == ImGuiTestStatus_Running) {
+            tally.Running = std::string(test->Category ? test->Category : "") + "/" + (test->Name ? test->Name : "");
+            continue;
+        }
+        ++tally.Tested;
+        if (test->Output.Status == ImGuiTestStatus_Success) {
+            ++tally.Passed;
+        }
+    }
+    return tally;
+}
+#endif
+
 UiTestScenario::UiTestScenario() = default;
 UiTestScenario::~UiTestScenario() {
 #if defined(SMATCHET_BUILD_UI_TESTS)
     if (engine_ != nullptr) {
         // Defensive -- OnFinish / OnCancel should have torn down already.
-        ImGuiTestEngine_Stop(engine_);
-        ImGuiTestEngine_DestroyContext(engine_);
-        engine_ = nullptr;
+        DestroyUiTestEngine(engine_);
     }
-    g_active_engine.store(nullptr, std::memory_order_release);
-    g_active_app.store(nullptr, std::memory_order_release);
 #endif
 }
 
 namespace {
-// Opt-in: when SMATCHET_UITEST_WITH_LOCAL_CACHE=1, stand up a throwaway in-memory
-// LocalCacheManager so the offline-queue service constructs and the offline-queue
-// UI's populated path (DataDependentWindowsSmoke case 8) self-activates. Default
-// OFF — existing scenarios see no behaviour change.
-bool UiTestWantsLocalCache() {
+// True when the environment variable is exactly "1".
+bool EnvFlagIsOne(const char* name) {
 #ifdef _MSC_VER
 #pragma warning(push)
 #pragma warning(disable : 4996) // getenv: cross-platform — _dupenv_s is MSVC-only
 #endif
-    const char* v = std::getenv("SMATCHET_UITEST_WITH_LOCAL_CACHE");
+    const char* v = std::getenv(name);
 #ifdef _MSC_VER
 #pragma warning(pop)
 #endif
     return v != nullptr && v[0] == '1' && v[1] == '\0';
 }
+
+// Opt-in: when SMATCHET_UITEST_WITH_LOCAL_CACHE=1, stand up a throwaway in-memory
+// LocalCacheManager so the offline-queue service constructs and the offline-queue
+// UI's populated path (DataDependentWindowsSmoke case 8) self-activates. Default
+// OFF — existing scenarios see no behaviour change.
+bool UiTestWantsLocalCache() { return EnvFlagIsOne("SMATCHET_UITEST_WITH_LOCAL_CACHE"); }
+
+#if defined(SMATCHET_BUILD_UI_TESTS)
+// Opt-in, exported by every bucket-E driver (scripts/dev/lib/ui-test-driver.sh): a run in which
+// every case skipped reports failed, not passed.
+bool UiTestFailsHollowRun() { return EnvFlagIsOne("SMATCHET_UITEST_FAIL_HOLLOW_RUN"); }
+#endif
 } // namespace
 
 void UiTestScenario::OnStart(IAppScenarioHost& app, const nlohmann::json& args, std::string& outErr) {
@@ -394,12 +462,18 @@ nlohmann::json UiTestScenario::OnFinish(IAppScenarioHost& /*app*/) {
         // Mirror the outcome to stdout (captured by the --spawn child-log) BEFORE
         // tearing the engine down. Extract the failure rows here (the only
         // ImGui-touching step), then emit via the pure formatter with one write.
-        EmitUiTestOutcome(tested_, passed_, filter_, startedQueue_, ExtractUiTestFailureRows(engine_));
-        ImGuiTestEngine_Stop(engine_);
-        g_active_engine.store(nullptr, std::memory_order_release);
-        g_active_app.store(nullptr, std::memory_order_release);
-        ImGuiTestEngine_DestroyContext(engine_);
-        engine_ = nullptr;
+        std::vector<UiTestOutcomeRow> failureRows = ExtractUiTestFailureRows(engine_);
+        const UiTestSkipCounts skips = CountUiTestSkips(engine_);
+        if (UiTestFailsHollowRun() && IsHollowUiTestRun(tested_, passed_, skips)) {
+            const char* const why = "every case skipped, so nothing was tested; the SKIP lines in the per-test log "
+                                    "(--outLog) name the missing fixture, variable or capability";
+            failureRows.push_back(UiTestOutcomeRow{"hollow-run", filter_, why});
+            out["failures"].push_back({{"category", "hollow-run"}, {"name", filter_}, {"log", why}});
+            passed_ = 0;
+        }
+        out["skipped"] = skips.Total();
+        EmitUiTestOutcome(tested_, passed_, filter_, startedQueue_, failureRows, skips.Total());
+        DestroyUiTestEngine(engine_);
     } else {
         // No engine at OnFinish (creation failed in OnStart, or already torn
         // down). Without this the spawn-log stays empty on that failure path.
@@ -434,21 +508,16 @@ void UiTestScenario::OnCancel(IAppScenarioHost& /*app*/) {
         // before teardown, so a cancelled run is never a silent 0-byte log. One
         // exempt emit through the pure formatter; the CANCELLED marker rides as
         // the first row so it stays in the same single write.
-        int tested = 0;
-        int passed = 0;
-        ImGuiTestEngine_GetResult(engine_, tested, passed);
+        const UiTestTally tally = TallyUiTests(engine_);
         std::vector<UiTestOutcomeRow> rows;
-        rows.push_back(UiTestOutcomeRow{"CANCELLED", "timeout/watchdog -- partial results", ""});
+        rows.push_back(UiTestOutcomeRow{"CANCELLED", "timeout/watchdog -- partial results",
+                                        tally.Running.empty() ? std::string() : "while running " + tally.Running});
         std::vector<UiTestOutcomeRow> failures = ExtractUiTestFailureRows(engine_);
         for (UiTestOutcomeRow& r : failures) {
             rows.push_back(std::move(r));
         }
-        EmitUiTestOutcome(tested, passed, filter_, startedQueue_, rows);
-        ImGuiTestEngine_Stop(engine_);
-        g_active_engine.store(nullptr, std::memory_order_release);
-        g_active_app.store(nullptr, std::memory_order_release);
-        ImGuiTestEngine_DestroyContext(engine_);
-        engine_ = nullptr;
+        EmitUiTestOutcome(tally.Tested, tally.Passed, filter_, startedQueue_, rows);
+        DestroyUiTestEngine(engine_);
     }
 #endif
 }

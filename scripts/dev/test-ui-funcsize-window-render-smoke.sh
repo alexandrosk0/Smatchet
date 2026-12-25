@@ -30,7 +30,11 @@ TEST_PORT="${SMATCHET_TEST_PORT:-58765}"
 # single-flag top-level windows: Log / Audit / Preferences / MCP Server / Bug
 # Report) and "FuncSizePreferencesTabs" (the per-tab body cycle) — so a single
 # substring run drives every Phase-0 green-class structural test.
-FILTER="${UI_TEST_FILTER:-FuncSize}"
+# "LuaConsole" adds the script editor's suggestion popup cases, which live in the same test file.
+FILTER="${UI_TEST_FILTER:-FuncSize,LuaConsole}"
+# Wall-clock budget of the --spawn run. Without --timeout the CLI derives about 40 s from the frame count, and this suite
+# comes close to that on a busy machine.
+SPAWN_TIMEOUT_MS="${UI_TEST_SPAWN_TIMEOUT_MS:-120000}"
 
 if [ ! -f "$EXE" ]; then
     echo "FAIL: $EXE not found. Build with: cmake --build --preset ninja-ui-test-msvc --target SmatchetStandalone" >&2
@@ -45,7 +49,7 @@ ui_test_require_fresh_exe "$EXE" || exit 2
 ui_test_isolate_home --seed
 
 echo "[test-ui-funcsize-window-render-smoke] launching ephemeral Smatchet (port $TEST_PORT)..."
-RAW_OUTPUT="$("$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes \
+RAW_OUTPUT="$("$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes --timeout="$SPAWN_TIMEOUT_MS" \
     --mcp-port="$TEST_PORT" 2>&1 || true)"
 
 echo "$RAW_OUTPUT" | tail -40

@@ -178,7 +178,7 @@ void RegisterAutomationReloadHooksRaceVariant(ImGuiTestEngine* engine) {
         auto* s = static_cast<RaceTestState*>(ctx->Test->UserData);
         s->app = SmatchetActiveUiTestAppController();
         if (s->app == nullptr) {
-            ctx->LogWarning("skip: SmatchetActiveUiTestAppController() returned nullptr");
+            ctx->LogWarning("SKIP: SmatchetActiveUiTestAppController() returned nullptr");
             return;
         }
 

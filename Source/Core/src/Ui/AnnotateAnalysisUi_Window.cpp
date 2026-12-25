@@ -15,6 +15,7 @@
 #include "SmatchetWindowExpand.h"
 #include "TrackerDateTimeFieldEditor.h"
 #include "TrackerFieldSchema.h"
+#include "Ui/GestureKeys.h"
 #include "Ui/P4ClPreview.h"
 #include "Ui/P4vLaunch.h"
 #include "Ui/PendingActionSubmitAsync.h"
@@ -142,9 +143,9 @@ void DrawCallstackViewToggle(AnnotateDrawCtx& ctx, bool streamlinedHide) {
     ImGui::Text("Callstack Frames: %zu", ctx.NRow);
     const ImGuiStyle& stBtn = ImGui::GetStyle();
     const float padH = stBtn.FramePadding.x * 2.f;
-    const float callstackViewBtnW = (std::max)(
-        ImGui::CalcTextSize("Show Raw Text").x + padH,
-        (std::max)(ImGui::CalcTextSize("Show Table").x + padH, ImGui::CalcTextSize("Show raw callstack…").x + padH));
+    const float callstackViewBtnW = (std::max)(ImGui::CalcTextSize("Show Raw Text").x + padH,
+                                               (std::max)(ImGui::CalcTextSize("Show Table").x + padH,
+                                                          ImGui::CalcTextSize("Show raw callstack…").x + padH));
     if (!streamlinedHide) {
         ImGui::SameLine();
         PushAnnotateLinkButtonColors(theme);
@@ -190,7 +191,7 @@ void DrawCallstackProcessControls(AnnotateDrawCtx& ctx) {
                                    "callstack source field under Preferences → Annotate → Tracker field mapping, and "
                                    "the P4 tools under Preferences → Connections → Perforce.");
     ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("Before changelist");
+    ImGui::TextUnformatted(SmatchetLocalization::T("annotate.before_changelist", "Before changelist"));
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
         ImGui::SetTooltip("Optional: run annotate as of this Perforce changelist.");
     }
@@ -209,7 +210,7 @@ void DrawCallstackProcessControls(AnnotateDrawCtx& ctx) {
     }
     ImGui::SameLine();
     ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("or day");
+    ImGui::TextUnformatted(SmatchetLocalization::T("annotate.or_day", "or day"));
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
         ImGui::SetTooltip("Resolve a calendar day to its first submitted changelist.");
     }
@@ -508,6 +509,7 @@ void DrawCallstackTable(AnnotateDrawCtx& ctx) {
     ImGui::BeginChild("##annotate_callstack_tbl_scroll", ImVec2(0.f, tblScrollH), ImGuiChildFlags_None,
                       ImGuiWindowFlags_None);
     const float locColW = 250.f;
+    // keyboard-equivalent: ui.table.column_grow, ui.table.column_shrink
     if (ImGui::BeginTable("annotate_tbl", 6,
                           ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable,
                           ImVec2(-1.f, 0.f))) {
@@ -533,6 +535,7 @@ void DrawCallstackTable(AnnotateDrawCtx& ctx) {
             ImGui::PopID();
         }
         ImGui::EndTable();
+        smatchet::ui::ResizeTableColumnFromKeys("annotate_tbl");
     }
     ImGui::EndChild();
 }
@@ -823,10 +826,12 @@ void DrawAnnotateEntryTab(AnnotateDrawCtx& ctx, size_t ti) {
         ImGui::TextColored(ThCol(theme.StatusError), "%s", State().detailData[ti].Error.c_str());
     } else if (ti < State().detailData.size() &&
                ImGui::BeginTable("ann", 6,
+                                 // keyboard-equivalent: ui.table.column_grow, ui.table.column_shrink
                                  ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable |
                                      ImGuiTableFlags_ScrollY,
                                  ImVec2(0, ImGui::GetContentRegionAvail().y - 8.f))) {
         DrawEntryAnnotateTable(ctx, ti, row);
+        smatchet::ui::ResizeTableColumnFromKeys("ann");
     }
 }
 
@@ -1108,7 +1113,7 @@ void DrawAnnotateAssignModal(AnnotateDrawCtx& ctx) {
     }
     CloseOnEsc(s_assignDialog);
     const TrackerConnectivityBannerForUi jiraBanner = app.GetTrackerConnectivityBannerForUi(nullptr);
-    const TrackerConfig cfg = ConfigManager::Load();
+    const TrackerConfig& cfg = g_ui.cfg; // the session's copy: this runs every frame, so no disk read here
     ImGui::TextUnformatted(State().assignTitle.c_str());
     ImGui::Separator();
     if (cfg.ReadOnlyMode) {

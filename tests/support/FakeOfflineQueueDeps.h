@@ -89,7 +89,30 @@ class FakeOfflineQueueDeps : public IOfflineQueueDeps {
         ITrackerCollaboration* collab = BackendImpl ? BackendImpl->Collaboration() : nullptr;
         return collab ? std::shared_ptr<ITrackerCollaboration>(BackendImpl, collab) : nullptr;
     }
-    std::string CacheBackendKey() const override { return CacheBackendKeyImpl; }
+    /// Built from the role accessors above, so a subclass that overrides one of them is honoured here too.
+    LatchedReplayBackend LatchReplayBackend() const override {
+        LatchedReplayBackend out;
+        out.Reader = ReaderShared();
+        out.Mutations = MutationsShared();
+        out.Collaboration = CollaborationShared();
+        out.CacheKey = CacheBackendKeyImpl;
+        out.Generation = BackendGenerationImpl;
+        NotifyBackendKeyRead();
+        return out;
+    }
+    std::string CacheBackendKey() const override {
+        const std::string key = CacheBackendKeyImpl;
+        NotifyBackendKeyRead();
+        return key;
+    }
+    /// Runs right after each read of the cache key, alone or in a latch. A test switches the backend here: what a
+    /// tracker switch on the UI thread does to a tick that offline.replay_now runs on an MCP thread (#2871).
+    std::function<void()> OnBackendKeyRead;
+    void NotifyBackendKeyRead() const {
+        if (OnBackendKeyRead) {
+            OnBackendKeyRead();
+        }
+    }
     /// Set by a test to model the cache-recreate gate (the test also resets `CacheImpl`, as the withdraw does).
     bool CacheRecreatingImpl = false;
     bool IsCacheRecreating() const override { return CacheRecreatingImpl; }
@@ -191,6 +214,8 @@ class FakeOfflineQueueDeps : public IOfflineQueueDeps {
         RemovedStagedIds.push_back(stagedId);
         Staged.erase(stagedId);
     }
+    smatchet::staging::StagedCopyLeases LeasesImpl;
+    smatchet::staging::StagedCopyLeases& StagedLeases() override { return LeasesImpl; }
     CreateLeftoverOutcome QueueCreateLeftovers(const std::string& backendKey, const std::string& issueKey,
                                                const IssueCreateResult& result) override {
         LeftoverCall call;

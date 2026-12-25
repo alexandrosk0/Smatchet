@@ -70,3 +70,47 @@ TEST_CASE("A successful GET makes exactly one request") {
     CHECK(resp.status_code == 200);
     CHECK(fx.RequestCount("/ok") == 1);
 }
+
+TEST_CASE("TrackerGetJson keeps the kind of every failure") {
+    JiraCatalogHttpFixture fx;
+    const TrackerConfig cfg = fx.Config();
+    const auto fetch = [&](const std::string& url) {
+        return TrackerGetJson("test", url, BuildTrackerHeaders(cfg), "thing fetch");
+    };
+
+    SUBCASE("a 403 with Retry-After is a throttle, not an auth failure") {
+        fx.ScriptRaw("/thing", 403, "{}", "application/json", "GET", {{"Retry-After", "0"}});
+        const auto r = fetch(Url(fx, "/thing"));
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().Kind == TrackerErrorKind::RateLimited);
+        CHECK(r.error().IsRetryable());
+        CHECK(r.error().HttpStatus == 403);
+        CHECK(r.error().Detail.find("thing fetch") == 0);
+    }
+    SUBCASE("a plain 403 stays Auth") {
+        fx.ScriptStatus("/thing", 403);
+        const auto r = fetch(Url(fx, "/thing"));
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().Kind == TrackerErrorKind::Auth);
+    }
+    SUBCASE("an unreachable host is Transport, says why, and was never sent") {
+        const auto r = fetch("http://127.0.0.1:1/thing");
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().Kind == TrackerErrorKind::Transport);
+        CHECK(r.error().HttpStatus == 0);
+        CHECK(r.error().RequestNotSent);
+        const std::string generic = "thing fetch failed: HTTP 0";
+        CHECK(r.error().Detail.find("thing fetch") == 0);
+        CHECK(r.error().Detail.size() > generic.size()); // the transport message follows
+    }
+    SUBCASE("invalid JSON is Parse; a valid body comes back parsed") {
+        fx.ScriptRaw("/thing", 200, "<html>", "text/html");
+        const auto bad = fetch(Url(fx, "/thing"));
+        REQUIRE_FALSE(bad.has_value());
+        CHECK(bad.error().Kind == TrackerErrorKind::Parse);
+        fx.ScriptRaw("/thing", 200, "{\"n\": 1}", "application/json");
+        const auto good = fetch(Url(fx, "/thing"));
+        REQUIRE(good.has_value());
+        CHECK(good.value().value("n", 0) == 1);
+    }
+}

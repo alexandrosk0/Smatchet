@@ -37,6 +37,7 @@
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "SmatchetUiModeIds.h"
 #include "SmatchetUiSession.h"
+#include "Ui/SmatchetToast.h"
 
 #include <string>
 
@@ -44,11 +45,6 @@
 #include "imgui_internal.h" // ImGuiWindow, FindWindowByName — proven real-window probe
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
-
-// g_ui — the shared bag of UI-thread state; ViewToggleCommands.cpp flips these
-// same fields. We set them directly to avoid threading a command dispatch through
-// the test (same pattern as data_dependent_windows_smoke.test.cpp).
-extern UiDrawSession g_ui;
 
 namespace {
 
@@ -312,6 +308,10 @@ void RegisterMouseOnNonDefaultButton(ImGuiTestEngine* engine) {
         }
         // A click on a button that does not hold the keyboard registers: the opening focus is placed once,
         // not again on every frame, so it does not take the press away from the clicked button.
+        // A toast drawn over the button would be focused by the engine to clear the way, which closes the modal
+        // unanswered.
+        SmatchetToastManager::Instance().DismissAllLive();
+        ctx->Yield(2);
         ctx->SetRef("Discard changes?");
         ctx->ItemClick("Cancel");
         IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !WindowIsLive("Discard changes?"); }, 30));

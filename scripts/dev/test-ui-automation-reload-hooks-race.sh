@@ -67,6 +67,7 @@ fi
 ui_test_require_fresh_exe "$EXE" || exit 2
 
 # ui-test-home: opt-out — the race drives RunLuaSetupScript, whose script-consent gate reads the profile; an empty one can refuse the hook script before the main lua_State is touched, hollowing the ASan oracle.
+export SMATCHET_UITEST_FAIL_HOLLOW_RUN=1 # ui_test_isolate_home exports this for the others
 
 echo "[test-ui-automation-reload-hooks-race] launching ephemeral Smatchet (exe=$EXE port=$TEST_PORT)..."
 export ASAN_OPTIONS="${ASAN_OPTIONS:-abort_on_error=1:halt_on_error=1:symbolize=1}"

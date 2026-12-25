@@ -20,3 +20,5 @@ The fixture-backed bucket-E group `JiraLinkGesture` (38 cases) already covers th
 ## What would close it
 
 Run the steps once on the matching setup (a second Cloud site, an X11 session, the Unreal plugin) and record the result on a PR or here; or automate the X11 drag and the Unreal paste once those lanes exist (the Windows drag shipped in [03-windows-link-drag](../../../work/closed/03-windows-link-drag.md)).
+
+Last-reviewed: 2026-12-22. Still open: the steps need a second real Atlassian Cloud site, a real browser drag on an X11 desktop, and the Unreal host. None of them exists in CI or in a cloud session.

@@ -51,9 +51,13 @@ struct LoadedSessionGuard {
     LoadedSessionGuard& operator=(const LoadedSessionGuard&) = delete;
 };
 
-bool SetKey(CommandRegistry& reg, const char* key, const char* value) {
+bool SetKey(CommandRegistry& reg, const char* key, const char* value, bool confirmed = false) {
     CommandContext ctx;
     ctx.Source = CommandSource::Mcp;
+    // The command line's own instance (`cmd config.set ... --spawn`): an MCP client of the user's window
+    // may not set a connection key such as trackerType.
+    ctx.FromLocalCommandLine = true;
+    ctx.ConfirmedDestructive = confirmed;
     return reg.Dispatch("config.set", {{"key", key}, {"value", value}}, ctx).Ok;
 }
 
@@ -82,7 +86,7 @@ TEST_CASE("config.set reaches the running UI's session, including the copies it 
     const std::string tracker = g_ui.cfg.TrackerType;
     REQUIRE(SetKey(reg, "showPerformance", show ? "true" : "false"));
     REQUIRE(SetKey(reg, "maxUserChanges", "77"));
-    REQUIRE(SetKey(reg, "trackerType", "Plane"));
+    REQUIRE(SetKey(reg, "trackerType", "Plane", /*confirmed=*/true));
     app.DrainMainThreadOnce();
 
     CHECK(g_ui.cfg.ShowPerformanceWindow == show);

@@ -190,10 +190,13 @@ Result<std::vector<TrackerUser>, TrackerError> JiraClient::FetchIssueWatchers(co
     return WatchersResult::Ok(std::move(outWatchers));
 }
 
-TrackerError JiraClient::AddIssueWatcher(const TrackerConfig& cfg, const std::string& issueKey) {
+TrackerError JiraClient::AddIssueWatcher(const TrackerConfig& callerCfg, const std::string& issueKey) {
     std::string outError;
-    if (!EnsureTrackerAuthConfig(cfg, outError)) {
-        return TrackerErrorAuth(outError);
+    TrackerConfig siteCfg;
+    TrackerError siteError;
+    const TrackerConfig& cfg = AuthedSiteConfig(callerCfg, siteCfg, siteError);
+    if (!siteError.IsOk()) {
+        return siteError;
     }
     if (issueKey.empty()) {
         outError = "Issue key is empty.";
@@ -256,11 +259,17 @@ TrackerError JiraClient::AddIssueWatcher(const TrackerConfig& cfg, const std::st
 }
 
 Result<std::unordered_map<std::string, bool>, TrackerError>
-JiraClient::FetchIssueEditMeta(const TrackerConfig& cfg, const std::string& issueKeyOrId) {
+JiraClient::FetchIssueEditMeta(const TrackerConfig& callerCfg, const std::string& issueKeyOrId) {
     using EditMetaResult = Result<std::unordered_map<std::string, bool>, TrackerError>;
     std::unordered_map<std::string, bool> outFieldIdCanEdit;
     std::string outError;
 
+    TrackerConfig siteCfg;
+    TrackerError siteError;
+    const TrackerConfig& cfg = SiteConfig(callerCfg, siteCfg, siteError);
+    if (!siteError.IsOk()) {
+        return EditMetaResult::Err(siteError);
+    }
     if (!EnsureTrackerAuthConfig(cfg, outError)) {
         return EditMetaResult::Err(TrackerErrorInvalidRequest(std::move(outError)));
     }
@@ -495,22 +504,14 @@ Result<std::vector<std::string>, TrackerError> JiraClient::FetchUserGroupNames(c
 
     const std::string url =
         base + "/rest/api/3/user?accountId=" + UrlEncode(accountId) + "&expand=groups,applicationRoles";
-    // SMATCHET_DEVIATION(rule=duplication; reason=tracker GET/ParseBounded error-handling idiom; debt 2026-09-30-tracker-get-parse-error-handling-helper; owner=tracker-backend; revisit=2027-04-30)
-    auto resp = TrackerGetLogged("JiraClient", url, headers);
-    if (resp.status_code != 200) {
-        outError = "user lookup failed: HTTP " + std::to_string(resp.status_code);
-        LOG_ERROR("JiraClient: %s accountId=%s", outError.c_str(), TruncateForLog(accountId, 40).c_str());
-        return GroupsResult::Err(ClassifyRejectedHttpStatus(resp.status_code, outError));
+    const auto fetched = TrackerGetJsonOrLogError("JiraClient", url, headers, "user lookup",
+                                                  "accountId=" + TruncateForLog(accountId, 40));
+    if (!fetched) {
+        return GroupsResult::Err(fetched.error());
     }
 
     try {
-        std::string parseErr;
-        auto j = smatchet::json_safe::ParseBounded(resp.text, parseErr);
-        if (!parseErr.empty()) {
-            outError = std::string("user parse error: ") + parseErr;
-            LOG_ERROR("JiraClient: %s", outError.c_str());
-            return GroupsResult::Err(TrackerErrorParse(outError));
-        }
+        const nlohmann::json& j = fetched.value();
         if (j.contains("groups") && j["groups"].is_object()) {
             const auto& g = j["groups"];
             if (g.contains("items") && g["items"].is_array()) {
@@ -583,7 +584,6 @@ JiraClient::FetchUsersByAccountIds(const TrackerConfig& cfg, const std::vector<s
             startAt += pageCount;
         }
     }
-    // SMATCHET_DEVIATION(rule=duplication; reason=FetchGroupMembers opening (signature, result alias, auth guard) shared with GitHubClient; debt 2026-09-30-tracker-get-parse-error-handling-helper; owner=tracker-backend; revisit=2027-05-14)
     return UsersResult::Ok(std::move(outUsers));
 }
 
@@ -610,23 +610,15 @@ Result<std::vector<TrackerUser>, TrackerError> JiraClient::FetchGroupMembers(con
         const std::string url = base + "/rest/api/3/group/member?groupname=" + UrlEncode(groupName) +
                                 "&startAt=" + std::to_string(page * kPageSize) +
                                 "&maxResults=" + std::to_string(kPageSize);
-        // SMATCHET_DEVIATION(rule=duplication; reason=Jira GET-reject prologue (message, log line, ClassifyRejectedHttpStatus) shared with FetchUserActivity; debt 2026-09-30-tracker-get-parse-error-handling-helper; owner=tracker-backend; revisit=2027-04-30)
-        auto resp = TrackerGetLogged("JiraClient", url, headers);
-        if (resp.status_code != 200) {
-            outError = "group/member failed: HTTP " + std::to_string(resp.status_code);
-            LOG_ERROR("JiraClient: %s group=%s", outError.c_str(), TruncateForLog(groupName, 80).c_str());
-            return MembersResult::Err(ClassifyRejectedHttpStatus(resp.status_code, outError));
+        const auto fetched = TrackerGetJsonOrLogError("JiraClient", url, headers, "group/member",
+                                                      "group=" + TruncateForLog(groupName, 80));
+        if (!fetched) {
+            return MembersResult::Err(fetched.error());
         }
 
         bool isLast = true;
         try {
-            std::string parseErr;
-            auto j = smatchet::json_safe::ParseBounded(resp.text, parseErr);
-            if (!parseErr.empty()) {
-                outError = std::string("group/member parse error: ") + parseErr;
-                LOG_ERROR("JiraClient: %s", outError.c_str());
-                return MembersResult::Err(TrackerErrorParse(outError));
-            }
+            const nlohmann::json& j = fetched.value();
             const auto values = j.value("values", nlohmann::json::array());
             if (values.is_array()) {
                 for (const auto& node : values) {

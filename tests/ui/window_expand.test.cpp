@@ -29,7 +29,8 @@
 
 #include "AppController.h"
 #include "Commands/Scenarios/UiTestScenario.h"
-#include "Logger.h"     // splitter-drag case reports its phases to the app log
+#include "Logger.h" // splitter-drag case reports its phases to the app log
+#include "SmatchetDockNodeIds.h"
 #include "SmatchetUI.h" // selectDockedTab — SetNextWindowFocus cannot raise a docked tab (imgui#2304)
 #include "SmatchetUiSession.h"
 #include "SmatchetWindowExpand.h"
@@ -39,9 +40,9 @@
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
-// g_ui — the shared bag of UI-thread visibility flags, flipped by
-// ViewToggleCommands.cpp for the same windows the Windows menu opens.
-extern UiDrawSession g_ui;
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 
 namespace {
 
@@ -178,7 +179,7 @@ int DisplayIndex(const char* title) {
 // visibility flag and re-arm the focus request every frame until the tab
 // activates (an inactive dock tab's Begin() returns false, so the window never
 // becomes live). Returns false if it never came up.
-bool OpenWindow(ImGuiTestContext* ctx, bool UiDrawSession::*openFlag, bool UiDrawSession::*focusFlag,
+bool OpenWindow(ImGuiTestContext* ctx, bool UiDrawSession::* openFlag, bool UiDrawSession::* focusFlag,
                 const char* title) {
     g_ui.*openFlag = true;
     return YieldUntil(ctx, [&] {
@@ -852,6 +853,52 @@ void RegisterSplitterDragAfterMinimizeKeepsDocking(ImGuiTestEngine* engine) {
     };
 }
 
+// --- a tool window the user floated goes back to its slot -------------------
+// The MCP Server and Scripting windows re-arm their redock while they float, so undocking one from the
+// bottom panel lasts only until the mouse is released.
+#if defined(SMATCHET_WITH_MCP) || defined(SMATCHET_WITH_LUA_AUTOMATION)
+void CheckFloatedWindowReturnsToBottomPanel(ImGuiTestContext* ctx, bool UiDrawSession::* openFlag,
+                                            bool UiDrawSession::* focusFlag, const char* title, const char* layoutKey) {
+    const bool wasOpen = g_ui.*openFlag;
+    const bool opened = OpenWindow(ctx, openFlag, focusFlag, title);
+    IM_CHECK_NO_RET(opened);
+    if (opened) {
+        ImGuiWindow* win = ImGui::FindWindowByName(title);
+        const auto inBottomPanel = [win] {
+            return win->DockNode != nullptr &&
+                   SmatchetDockNodeIds::DockNodeIsWithinSlot(win->DockNode->ID, SmatchetDockNodeIds::kBottomPanel);
+        };
+        IM_CHECK_NO_RET(YieldUntil(ctx, inBottomPanel));
+
+        ImGui::DockContextQueueUndockWindow(ImGui::GetCurrentContext(), win);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [win] { return win->DockNode == nullptr; }, kSettleFrames));
+        IM_CHECK_NO_RET(YieldUntil(ctx, inBottomPanel, kSettleFrames));
+        // The request that brought it back is spent, or it would keep forcing the slot.
+        IM_CHECK_NO_RET(
+            YieldUntil(ctx, [layoutKey] { return g_ui.pendingReDockWindows.count(layoutKey) == 0; }, kSettleFrames));
+    }
+    g_ui.*openFlag = wasOpen;
+    ctx->Yield(2);
+}
+
+void RegisterFloatedToolWindowReturns(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "WindowExpand", "FloatedToolWindowReturnsToBottomPanel");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (BootedAppOrSkip(ctx) == nullptr) {
+            return;
+        }
+#if defined(SMATCHET_WITH_MCP)
+        CheckFloatedWindowReturnsToBottomPanel(ctx, &UiDrawSession::showMcpServerWindow,
+                                               &UiDrawSession::requestMcpServerFocus, "MCP Server", "mcp");
+#endif
+#if defined(SMATCHET_WITH_LUA_AUTOMATION)
+        CheckFloatedWindowReturnsToBottomPanel(ctx, &UiDrawSession::showLuaAutomationWindow,
+                                               &UiDrawSession::requestLuaAutomationFocus, "Scripting", "scripting");
+#endif
+    };
+}
+#endif
+
 // --- every dockable window is wired, not just the ones we happened to try ---
 // The Scripting window was the one registered dock-slot window that never called
 // BeginWindow/DrawToggle, so its node queued NO button while Scripting was the
@@ -930,6 +977,201 @@ void RegisterScriptingWindowHasToggle(ImGuiTestEngine* engine) {
 
 #endif // SMATCHET_WITH_LUA_AUTOMATION
 
+// --- a FULL tab bar still leaves the toggle clickable ---------------------
+// ReserveTabBarSlot submits a trailing spacing item so the central tabs, hit boxes
+// included, stop short of the toggle (ImGui::TabItemSpacing, an internal API). Only a
+// bar with more tabs than room can show that reservation regressing: with space to
+// spare no tab ever reaches the toggle.
+const int kFillerCount = 16;
+ImGuiID g_fillerNode = 0;
+
+// Runs at the end of the frame: a window docked before the app has submitted its dockspace is undocked at once, and a
+// test's GuiFunc runs that early.
+void DrawFillerTabs(ImGuiContext* /*ctx*/, ImGuiContextHook* /*hook*/) {
+    for (int i = 0; i < kFillerCount; ++i) {
+        char name[64];
+        std::snprintf(name, sizeof(name), "Window expand filler tab %02d", i);
+        ImGui::SetNextWindowDockID(g_fillerNode, ImGuiCond_Always);
+        ImGui::Begin(name, nullptr, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing);
+        ImGui::End();
+    }
+}
+
+void RegisterFullTabBarToggleClick(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "WindowExpand", "FullTabBarLeavesTheToggleClickable");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (BootedAppOrSkip(ctx) == nullptr) {
+            return;
+        }
+        WindowExpandSessionGuard guard;
+        const bool opened = OpenWindow(ctx, &UiDrawSession::showLogWindow, &UiDrawSession::requestLogFocus, kLogWindow);
+        const ImGuiWindow* win = ImGui::FindWindowByName(kLogWindow);
+        const bool docked = opened && win != nullptr && win->DockNode != nullptr;
+        IM_CHECK_NO_RET(docked); // the default layout docks Log in the bottom panel
+        if (!docked) {
+            return;
+        }
+
+        g_fillerNode = win->DockNode->ID;
+        ImGuiContextHook hook;
+        hook.Type = ImGuiContextHookType_EndFramePre;
+        hook.Callback = DrawFillerTabs;
+        const ImGuiID hookId = ImGui::AddContextHook(GImGui, &hook);
+        const bool full = YieldUntil(ctx, [&] {
+            SmatchetUI::selectDockedTab(kLogWindow);
+            const ImGuiTabBar* bar = (win->DockNode != nullptr) ? win->DockNode->TabBar : nullptr;
+            return bar != nullptr && bar->Tabs.Size > kFillerCount && bar->SelectedTabId == win->TabId &&
+                   bar->WidthAllTabsIdeal > bar->BarRect.GetWidth();
+        });
+        IM_CHECK_NO_RET(full);
+        ctx->Yield(3); // let the bar lay out with the selection settled
+        if (full && win->DockNode != nullptr && win->DockNode->TabBar != nullptr) {
+            const ImGuiID toggleId = ToggleIdSeededBy(win->DockNode->ID);
+            const ImGuiTestItemInfo toggle = ctx->ItemInfo(ImGuiTestRef(toggleId));
+            IM_CHECK_NO_RET(toggle.ID == toggleId);
+            // Tabs are clipped, for drawing and for hits, at ScrollingRectMaxX.
+            IM_CHECK_NO_RET(win->DockNode->TabBar->ScrollingRectMaxX <= toggle.RectFull.Min.x + kRectEpsilon);
+            if (toggle.ID == toggleId) {
+                // The left edge is where an overlapping tab would take the click.
+                ctx->MouseMoveToPos(ImVec2(toggle.RectFull.Min.x + 2.0f, toggle.RectFull.GetCenter().y));
+                ctx->Yield();
+                IM_CHECK_NO_RET(GImGui->HoveredId == toggleId);
+                IM_CHECK_NO_RET(win->DockNode->TabBar->SelectedTabId == win->TabId);
+                ctx->MouseClick(0);
+                IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return CoversWorkArea(kLogWindow); }, 60));
+                IM_CHECK_NO_RET(g_ui.windowExpand.ExpandedId == static_cast<unsigned int>(win->ID));
+            }
+        }
+        ImGui::RemoveContextHook(GImGui, hookId);
+        ctx->Yield(3);
+    };
+}
+
+#if defined(SMATCHET_WITH_MCP) || defined(SMATCHET_WITH_AI)
+// --- an expanded window does not ask to be docked again --------------------
+// MCP Server and the assistant each carry their own "floating means broken, dock me
+// again" latch. Expanding undocks on purpose, so both must stay quiet until minimized.
+void CheckExpandDoesNotArmRedock(ImGuiTestContext* ctx, const char* title, bool UiDrawSession::* openFlag,
+                                 bool UiDrawSession::* focusFlag, bool (*redockAsked)()) {
+    WindowExpandSessionGuard guard;
+    const bool wasOpen = g_ui.*openFlag;
+    const bool opened = OpenWindow(ctx, openFlag, focusFlag, title);
+    IM_CHECK_NO_RET(opened);
+    // A first open can take a few frames to land in its node.
+    const bool docked = opened && YieldUntil(ctx, [&] { return Capture(title).dockId != 0u; }, 60);
+    IM_CHECK_NO_RET(docked);
+    if (docked) {
+        const Placement before = Capture(title);
+        SmatchetWindowExpand::ToggleWindow(g_ui, title);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return CoversWorkArea(title); }));
+        redockAsked(); // the assistant's probe starts watching here
+        for (int i = 0; i < kSettleFrames; ++i) {
+            ctx->Yield();
+            // An armed latch is consumed by the next prepare pass, so look every frame.
+            IM_CHECK_NO_RET(!redockAsked());
+            IM_CHECK_NO_RET(CoversWorkArea(title));
+        }
+        SmatchetWindowExpand::ToggleWindow(g_ui, title);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return PlacementRestored(title, before); }));
+    }
+    g_ui.*openFlag = wasOpen;
+}
+#endif
+
+#if defined(SMATCHET_WITH_MCP)
+void RegisterMcpExpandDoesNotArmRedock(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "WindowExpand", "McpServerExpandDoesNotArmTheRedock");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (BootedAppOrSkip(ctx) != nullptr) {
+            CheckExpandDoesNotArmRedock(ctx, "MCP Server", &UiDrawSession::showMcpServerWindow,
+                                        &UiDrawSession::requestMcpServerFocus,
+                                        [] { return g_ui.pendingReDockWindows.count("mcp") != 0; });
+        }
+    };
+}
+#endif
+
+#if defined(SMATCHET_WITH_AI)
+void RegisterAssistantExpandDoesNotArmRedock(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "WindowExpand", "AssistantExpandDoesNotArmTheRedock");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (BootedAppOrSkip(ctx) != nullptr) {
+            // Its latch is file-static and the fullscreen pin hides the dock write it causes, but that write also
+            // records which side the panel went to: -1 when it is the preferred one. So hold another valid value.
+            // (It writes 0, the value held, only when the secondary side is preferred and missing.)
+            const int fallbackBefore = g_ui.assistantSideFallback;
+            const bool secondaryBefore = g_ui.cfg.AssistantPanelOnSecondarySide;
+            g_ui.cfg.AssistantPanelOnSecondarySide = false;
+            CheckExpandDoesNotArmRedock(ctx, "Smatchet Assistant", &UiDrawSession::assistantPanelOpen,
+                                        &UiDrawSession::requestAssistantFocus, [] {
+                                            const bool asked = g_ui.assistantSideFallback != 0;
+                                            g_ui.assistantSideFallback = 0;
+                                            return asked;
+                                        });
+            g_ui.cfg.AssistantPanelOnSecondarySide = secondaryBefore;
+            g_ui.assistantSideFallback = fallbackBefore;
+        }
+    };
+}
+#endif
+
+// --- what the app writes at exit: quit, relaunch, look -----------------------
+// The only two cases that span two launches. scripts/dev/test-ui-window-relaunch.sh runs one,
+// waits for the app to exit, and runs the other on the same profile, so the second reads the
+// imgui.ini the first wrote. SMATCHET_UITEST_RELAUNCH_STEP says which launch this is; without
+// it both skip, because in one process they would prove nothing.
+bool IsRelaunchStep(ImGuiTestContext* ctx, const char* step) {
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4996) // getenv: cross-platform — _dupenv_s is MSVC-only
+#endif
+    const char* v = std::getenv("SMATCHET_UITEST_RELAUNCH_STEP");
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+    if (v != nullptr && std::strcmp(v, step) == 0) {
+        return true;
+    }
+    ctx->LogInfo("SKIP: SMATCHET_UITEST_RELAUNCH_STEP is not '%s' — run scripts/dev/test-ui-window-relaunch.sh", step);
+    return false;
+}
+
+// The home the user chose for Log: the central node, not its default bottom panel. Losing the
+// placement at exit would bring it back in the bottom panel.
+const ImGuiID kChosenHome = SmatchetDockNodeIds::kCentralNode;
+
+void RegisterRelaunchQuitWhileExpanded(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "RelaunchLayout", "RelaunchQuit_LeavesLogExpanded");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!IsRelaunchStep(ctx, "quit") || BootedAppOrSkip(ctx) == nullptr) {
+            return;
+        }
+        // No session guard: this launch must exit with the window still expanded.
+        IM_CHECK(OpenWindow(ctx, &UiDrawSession::showLogWindow, &UiDrawSession::requestLogFocus, kLogWindow));
+        // From here only the exit may write imgui.ini. The rate alone does not stop a save the boot already armed: that
+        // one would land with Log docked and pass for the exit's.
+        ImGui::GetIO().IniSavingRate = 3600.0f;
+        GImGui->SettingsDirtyTimer = 0.0f;
+        ImGui::DockBuilderDockWindow(kLogWindow, kChosenHome);
+        IM_CHECK(YieldUntil(ctx, [] { return Capture(kLogWindow).dockId == kChosenHome; }));
+        SmatchetWindowExpand::ToggleWindow(g_ui, kLogWindow);
+        IM_CHECK(YieldUntil(ctx, [] { return CoversWorkArea(kLogWindow); }));
+    };
+}
+
+void RegisterRelaunchRestoresHome(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "RelaunchLayout", "RelaunchBoot_LogIsBackInItsChosenNode");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!IsRelaunchStep(ctx, "relaunch") || BootedAppOrSkip(ctx) == nullptr) {
+            return;
+        }
+        IM_CHECK(OpenWindow(ctx, &UiDrawSession::showLogWindow, &UiDrawSession::requestLogFocus, kLogWindow));
+        ctx->Yield(kSettleFrames); // the re-dock repair pass gets its chance to move it
+        IM_CHECK(!CoversWorkArea(kLogWindow));
+        IM_CHECK_EQ(Capture(kLogWindow).dockId, static_cast<unsigned int>(kChosenHome));
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterWindowExpandTests(ImGuiTestEngine* engine) {
@@ -945,6 +1187,18 @@ extern "C" void SmatchetRegisterWindowExpandTests(ImGuiTestEngine* engine) {
     RegisterMainPaneExpandsWithTitleBar(engine);
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)
     RegisterScriptingWindowHasToggle(engine);
+#endif
+#if defined(SMATCHET_WITH_MCP) || defined(SMATCHET_WITH_LUA_AUTOMATION)
+    RegisterFloatedToolWindowReturns(engine);
+#endif
+    RegisterRelaunchQuitWhileExpanded(engine);
+    RegisterRelaunchRestoresHome(engine);
+    RegisterFullTabBarToggleClick(engine);
+#if defined(SMATCHET_WITH_MCP)
+    RegisterMcpExpandDoesNotArmRedock(engine);
+#endif
+#if defined(SMATCHET_WITH_AI)
+    RegisterAssistantExpandDoesNotArmRedock(engine);
 #endif
 }
 

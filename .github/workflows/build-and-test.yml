@@ -526,8 +526,8 @@ jobs:
           ui_test_capture 60 "$EXE" cmd app.version --spawn --yes
           rc="$UI_TEST_RC"
           out="$UI_TEST_OUTPUT"
-          # Reap the --spawn child: a healthy one gets 10 s to finish its teardown (the CLI does not wait
-          # for it); one still alive after that is killed with a ::warning:: rather than silently.
+          # Reap the --spawn child: the CLI waits 10 s for its teardown (and fails the run if it crashes);
+          # one still alive after 10 s more is killed with a ::warning:: rather than silently.
           ui_test_reap_lingering 10
           printf '%s\n' "$out"
           # The DX12 init line ("DX12 renderer initialised (adapter: ..., WARP
@@ -543,12 +543,8 @@ jobs:
             echo "::warning::dx12-smoke: no spawned-child log path found in output."
           fi
           if [ "$rc" -ne 0 ]; then
-            if printf '%s\n' "$out" | grep -Eq '"command"[[:space:]]*:[[:space:]]*"app\.version".*"ok"[[:space:]]*:[[:space:]]*true'; then
-              echo "::warning::dx12-smoke: app.version ok:true but the spawn wrapper exited $rc (teardown false-red)."
-            else
-              echo "::error::dx12-smoke FAILED — DX12/WARP renderer could not boot+become-reachable on ARM64." >&2
-              exit "$rc"
-            fi
+            echo "::error::dx12-smoke FAILED — DX12/WARP renderer could not boot, become reachable and exit cleanly on ARM64." >&2
+            exit "$rc"
           fi
           echo "dx12-smoke: OK — DX12/WARP renderer booted."
 
@@ -1389,20 +1385,21 @@ jobs:
     name: Bucket-E UI tests (Mesa headless GL)
     needs: windows-msvc
     runs-on: windows-2022
-    # 30 -> 45 -> 50: build (~9.6m warm, ~12.5m cold on run 44917896468; 11.6m and 15.4m on runs
+    # 30 -> 45 -> 50 -> 65: build (~9.6m warm, ~12.5m cold on run 44917896468; 11.6m and 15.4m on runs
     # 48128395802 / 48126334405) + the retry-on-collapse test step (attempts=3, each
-    # up to ~310 s typical, <= ~500 s worst case, capped by `timeout -k 5 520`: the 400 s --timeout deadline plus the
+    # up to ~430 s typical, <= ~670 s worst case, capped by `timeout -k 5 680`: the 560 s --timeout deadline plus the
     # spawn's ready/dispatch/quit bounds; the cap and the taskkill reap after it bound the attempt's whole process tree)
     # can exceed 30m on a slow runner — on develop run
     # 28289436753 the ui_test.run step ran 20.1m on top of the ~9.6m build and hit
     # the 30-min cap (cancelled). A timeout is retried like a collapse, so three
     # worst-case attempts (~26m) on a ~17m pre-test path came to ~44m against 45:
-    # 50m lets all 3 retry attempts complete on the software-GL slow path, at the
-    # ~45-50 ceiling. Coverage unchanged.
+    # 50m let all 3 retry attempts complete on the software-GL slow path. The
+    # deadline has since gone to 560 s: three worst-case attempts (~34m) on a
+    # ~20m pre-test path come to ~54m, so the cap is 65m. Coverage unchanged.
     # No job-level continue-on-error (all-gates-blocking flip): infra steps
     # (checkout / build / Mesa install / lane-integrity) red the check for real.
     # The RUN step below keeps its step-level mask BY DESIGN — see its comment.
-    timeout-minutes: 50
+    timeout-minutes: 65
 
     steps:
       - name: Checkout
@@ -1559,18 +1556,20 @@ jobs:
             # parent wall-clock on a PR run (48128395802); 425 tests exceeded the
             # 300 s deadline (~310 s parent wall-clock) on all three attempts of run
             # 48126334405, each with 425/425 passed in the child log but
-            # {"code":"timeout"} from the parent. --timeout=400000 keeps ~30%
-            # headroom over that.
+            # {"code":"timeout"} from the parent. --timeout=400000 kept ~30%
+            # headroom over that. The suite then grew to 567 tests, which used 333 s
+            # (job 158017597912), and the UI tests added since need up to ~100 s more:
+            # --timeout=560000 keeps ~30% headroom over ~430 s.
             # --frames stays 5400: it is inert for ui_test.run once --timeout is set (it only
             # feeds the "[spawn] scenario running" log line); --timeout alone bounds the suite.
-            # The outer bound is 520 s (`timeout -k 5`, so the parent is KILLed by 525 s): worst
+            # The outer bound is 680 s (`timeout -k 5`, so the parent is KILLed by 685 s): worst
             # case for one attempt is the deadline plus the spawn's ready wait (30 s), dispatch
-            # (32 s) and quit POST (32 s), ~500 s, plus a few seconds of probe slack (attach
+            # (32 s), quit POST (32 s) and exit wait (10 s), ~670 s, plus a few seconds of probe slack (attach
             # probe, ready-probe overshoot). It stays above that deadline so the harness, not
             # coreutils, reports the failure. `timeout` kills only the parent; the taskkill after
-            # the capture reaps the rest of the tree, so three worst-case attempts stay ~27 min.
-            attempt_bound_secs=520
-            echo "bucket-E: attempt ${attempt}/${attempts} — ui_test.run --all --frames=5400 --timeout=400000 --spawn --yes"
+            # the capture reaps the rest of the tree, so three worst-case attempts stay ~34 min.
+            attempt_bound_secs=680
+            echo "bucket-E: attempt ${attempt}/${attempts} — ui_test.run --all --frames=5400 --timeout=560000 --spawn --yes"
             # A fresh profile per attempt: a finished or killed attempt persists its dock
             # layout (imgui.ini), config and SQLite cache, and the next attempt would boot
             # on that instead of a first-launch layout (WindowExpand/SplitterDrag... failed
@@ -1582,7 +1581,7 @@ jobs:
             attempt_home_native="$(cygpath -m "$attempt_home" 2>/dev/null || printf '%s' "$attempt_home")"
             # ui_test_capture always returns 0 (status in UI_TEST_RC), so `bash -e` cannot end the loop here.
             SMATCHET_USER_DATA="$attempt_home_native" SMATCHET_DB_PATH="$attempt_home_native/Smatchet_LocalCache.sqlite" \
-              ui_test_capture "$attempt_bound_secs" ./Smatchet.exe cmd ui_test.run --all --frames=5400 --timeout=400000 --spawn --yes
+              ui_test_capture "$attempt_bound_secs" ./Smatchet.exe cmd ui_test.run --all --frames=5400 --timeout=560000 --spawn --yes
             rc="$UI_TEST_RC"
             out="$UI_TEST_OUTPUT"
             if ui_test_timed_out; then
@@ -1903,8 +1902,13 @@ jobs:
       # filter that matched nothing. test-ui-left-view-history overrides the basic-grid.json fixture
       # below with its own left-view-history.json. test-ui-data-dependent-windows runs the
       # DataDependentWindowsSmoke group, whose new-issue draft-row cases (keys, the kept draft) skip
-      # without the fixture. test-ui-offline-conflict-modal is not in this loop yet: two of its cases
-      # fail under Mesa (docs/self-improvement/categories/test/2026-11-27-conflict-modal-panes-two-cases-fail-under-mesa.md).
+      # without the fixture. test-ui-offline-conflict-modal needs the fixture's SMAT-1 plus a throwaway
+      # local cache, which its driver switches on itself. test-ui-window-relaunch launches the app three times on one
+      # profile and checks the dock layout the first launch saved at exit. test-spawn-outcome checks that a crash
+      # after the result fails the `--spawn` run, that a UI-test run can be cancelled in the middle of a test, what
+      # `--spawn` does with a running app, a saved token and an app that is not ready in time.
+      # test-spawn-mcp-default-auth checks the token handshake with and without a saved token.
+      # test-ui-startup-config-toast starts the app on a settings file too large to open and checks its warning toast.
       - name: Run grid search + grid panes + left-view history + data-dependent windows bucket-E (hard)
         if: ${{ !cancelled() }}
         shell: bash
@@ -1916,7 +1920,7 @@ jobs:
         run: |
           set -uo pipefail
           failed=0
-          for driver in test-ui-grid-search-apply test-ui-grid-pane-windows test-ui-left-view-history test-ui-bulk-field-edit test-ui-grid-spreadsheet test-ui-data-dependent-windows test-ui-jira-link-gesture; do
+          for driver in test-ui-grid-search-apply test-ui-grid-pane-windows test-ui-left-view-history test-ui-bulk-field-edit test-ui-grid-spreadsheet test-ui-data-dependent-windows test-ui-jira-link-gesture test-ui-offline-conflict-modal test-ui-window-relaunch test-spawn-outcome test-spawn-mcp-default-auth test-ui-startup-config-toast; do
             attempts=2
             rc=1
             for attempt in $(seq 1 "$attempts"); do
@@ -2108,8 +2112,8 @@ jobs:
           export UI_TEST_TAG=mobile-texture-guard
           ui_test_capture 300 ./Smatchet.exe scenario.run --name=mobile-texture-guard --frames=8 --spawn --yes
           out="$UI_TEST_OUTPUT"
-          # Reap the --spawn child: a healthy one gets 10 s to finish its teardown (the CLI does not wait
-          # for it); one still alive after that is killed with a ::warning:: rather than silently.
+          # Reap the --spawn child: the CLI waits 10 s for its teardown (and fails the run if it crashes);
+          # one still alive after 10 s more is killed with a ::warning:: rather than silently.
           ui_test_reap_lingering 10
           echo "$out"
           # A non-zero exit (the timeout's 124/137 included) still fails the step, as it did when the
@@ -2160,7 +2164,8 @@ jobs:
   # Graduated 2026-06-18 after #1370 fixed the `--spawn` teardown exit-code bug:
   # the launch-smoke step has been reliably `success` across the last 6 runs, so
   # the WARN-first advisory calibration (2026-06-15) is over. NO continue-on-error
-  # anywhere in this job — its check-run conclusion IS the launch-smoke verdict.
+  # anywhere in this job — its check-run conclusion IS the launch-smoke verdict,
+  # together with the window launch's profile-directory check (the last step).
   #
   # Mirrors the bucket-C provisioning path: download the same `Smatchet.exe`
   # artefact windows-msvc uploads, install the 3-DLL Mesa software-GL set beside
@@ -2205,12 +2210,9 @@ jobs:
       # The blocking smoke. NO continue-on-error: a launch failure REDS this job,
       # and the `Bucket launch-smoke (Mesa GL)` check-run conclusion reflects it.
       # `--spawn` boots the full GUI+MCP under Mesa GL; SMATCHET_SPAWN_READY_MS
-      # (30 s) is the app's ready window and the outer `timeout 45` is a hang-guard
-      # a margin above it. The teardown false-red guard (folded in from bucket-E /
-      # texture-guard) tolerates the historical case where app.version returns
-      # ok:true but the spawn wrapper exits nonzero on teardown — now fixed by
-      # #1370, but kept as defence-in-depth so a teardown regression does not red
-      # this blocking gate on an otherwise-healthy boot.
+      # (30 s) is the app's ready window; the outer `timeout 60` is a hang-guard above
+      # that window plus the 10 s the CLI waits for the app to exit. An app that crashes
+      # on the way out fails the smoke too: the CLI reports it as `child-died`.
       - name: Launch-smoke — provisioned exe must boot (Mesa GL)
         shell: bash
         env:
@@ -2220,29 +2222,38 @@ jobs:
         run: |
           set -euo pipefail
           EXE=build/ninja-iter-msvc/Smatchet.exe
-          echo "launch-smoke: $EXE cmd app.version --spawn --yes (ready<=30s, hang-guard 45s)"
+          echo "launch-smoke: $EXE cmd app.version --spawn --yes (ready<=30s, hang-guard 60s)"
           # Output to a FILE, not a `$(...)` pipe the --spawn child inherits and can hold open past the
           # hang-guard; then reap the child (infra 2026-12-11-bucket-e-timeout-520-does-not-bound-spawn-child).
           # shellcheck source=scripts/dev/lib/ui-test-driver.sh
           . scripts/dev/lib/ui-test-driver.sh
           export UI_TEST_TAG=launch-smoke
-          ui_test_capture 45 "$EXE" cmd app.version --spawn --yes
+          ui_test_capture 60 "$EXE" cmd app.version --spawn --yes
           rc="$UI_TEST_RC"
           out="$UI_TEST_OUTPUT"
-          # Reap the --spawn child: a healthy one gets 10 s to finish its teardown (the CLI does not wait
-          # for it); one still alive after that is killed with a ::warning:: rather than silently.
+          # Reap the --spawn child: the CLI waits 10 s for its teardown (and fails the run if it crashes);
+          # one still alive after 10 s more is killed with a ::warning:: rather than silently.
           ui_test_reap_lingering 10
           printf '%s\n' "$out"
           if [ "$rc" -ne 0 ]; then
-            if printf '%s\n' "$out" | grep -Eq '^\{.*"command"[[:space:]]*:[[:space:]]*"app\.version".*"ok"[[:space:]]*:[[:space:]]*true.*\}$'; then
-              echo "::warning::launch-smoke saw app.version ok:true but the spawn wrapper exited $rc; treating as teardown false-red (defence-in-depth; #1370 fixed the root cause)."
-            else
-              echo "::error::launch-smoke FAILED — $EXE could not boot+become-reachable under Mesa GL within the spawn-ready window." >&2
-              echo "  This is the dead-harness class (thin opengl32.dll loader / missing GL dep), NOT a flaky test." >&2
-              exit "$rc"
-            fi
+            echo "::error::launch-smoke FAILED — $EXE could not boot, become reachable and exit cleanly under Mesa GL." >&2
+            echo "  \"code\":\"child-died\" above means it crashed; no answer at all is the dead-harness class (thin opengl32.dll loader / missing GL dep). Neither is a flaky test." >&2
+            exit "$rc"
           fi
           echo "launch-smoke: OK — exe booted."
+
+      # The smoke above boots the --ephemeral path. This starts the window a user gets, which resolves
+      # its profile directory separately (main.cpp) and once ignored SMATCHET_USER_DATA there (#3167).
+      - name: Window launch honours SMATCHET_USER_DATA
+        shell: bash
+        env:
+          SMATCHET_EXE: build/ninja-iter-msvc/Smatchet.exe
+          TMPDIR: ${{ github.workspace }}/build/tmp
+          GALLIUM_DRIVER: llvmpipe
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          mkdir -p "${TMPDIR}"
+          bash scripts/dev/test-gui-user-data-override.sh
 
   sanitizer-asan:
     name: Sanitizer (ASAN via MSVC)
@@ -2402,7 +2413,8 @@ jobs:
     needs: [changes, windows-msvc]
     if: ${{ needs.changes.outputs.source_core_cpp == 'true' }}
     runs-on: windows-2022
-    timeout-minutes: 45
+    # An uncached build alone takes about 37 minutes, then ctest runs: 45 cancelled the job in the middle of its tests.
+    timeout-minutes: 70
 
     steps:
       - name: Checkout
@@ -2668,11 +2680,8 @@ jobs:
     name: Mobile — POSIX core compile gate (Linux clang)
     needs: changes
     if: ${{ needs.changes.outputs.code == 'true' && needs.changes.outputs.android_only != 'true' }}
-    # Pinned to ubuntu-24.04, NOT ubuntu-latest: ubuntu-latest flipped to ubuntu-26.04 on
-    # 2026-11-18 (clang 21, newer libstdc++), where bundled cpr 1.9.2 `callback.h` fails with
-    # `unknown type name 'intptr_t'` (no <cstdint>). Stopgap until the 26.04 port lands
-    # (backlog: infra/2026-11-19-mobile-lanes-ubuntu-26-04-port).
-    runs-on: ubuntu-24.04
+    # An explicit image, NOT ubuntu-latest: that label moves to a new release with no commit here.
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
       contents: read
@@ -2750,11 +2759,8 @@ jobs:
     name: Mobile — Android NDK arm64-v8a (.so configure+link)
     needs: changes
     if: ${{ needs.changes.outputs.code == 'true' }}
-    # Pinned to ubuntu-24.04, NOT ubuntu-latest: ubuntu-latest flipped to ubuntu-26.04 on
-    # 2026-11-18 (CMake 4.4): the NDK link line picks up host `-lzstd -l:libjitterentropy.a`
-    # (suspected CMake 4 FindOpenSSL / pkg-config). Stopgap until the 26.04 port
-    # lands (backlog: infra/2026-11-19-mobile-lanes-ubuntu-26-04-port).
-    runs-on: ubuntu-24.04
+    # An explicit image, NOT ubuntu-latest: that label moves to a new release with no commit here.
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     permissions:
       contents: read
@@ -2879,8 +2885,8 @@ jobs:
     # mobile-android-ndk; restored OpenSSL cache wins.
     needs: [changes, mobile-android-ndk]
     if: ${{ needs.changes.outputs.code == 'true' }}
-    # Pinned to ubuntu-24.04 with mobile-android-ndk (same 26.04 NDK link break; see there).
-    runs-on: ubuntu-24.04
+    # An explicit image, NOT ubuntu-latest: that label moves to a new release with no commit here.
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     permissions:
       contents: read

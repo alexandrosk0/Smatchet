@@ -55,8 +55,11 @@ Smatchet_LocalCache.sqlite-shm
 *.log
 imgui.ini
 smatchet_config.json
+smatchet_config.json.corrupt-*
 smatchet_views.json
+smatchet_views.json.corrupt-*
 smatchet_panes.json
+smatchet_panes.json.corrupt-*
 smatchet_backend_audit.jsonl
 smatchet_field_catalog_cache.json
 

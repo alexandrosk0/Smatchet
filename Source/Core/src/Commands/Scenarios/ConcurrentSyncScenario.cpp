@@ -23,8 +23,6 @@
 #include <algorithm>
 #include <string>
 
-extern UiDrawSession g_ui;
-
 namespace smatchet {
 namespace cmd {
 

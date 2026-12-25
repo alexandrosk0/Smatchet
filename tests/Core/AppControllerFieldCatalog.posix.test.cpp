@@ -673,6 +673,29 @@ TEST_CASE("AppController::HandleFieldCatalogError drops a restore when the pane 
     CHECK(app.GetFieldCatalogError().empty());
 }
 
+TEST_CASE("AppController::HandleFieldCatalogError keeps a catalog that landed while the saved one was read") {
+    // The failure saw an empty pane and queued the restore; a live catalog lands before the restore does. Neither the
+    // saved catalog nor the "nothing loaded" failure may replace it: the banner is decided on the live catalog.
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    AppController app;
+    GridContextDepsAdapter adapter(app);
+    const TrackerConfig cfg = ConfigManager::Load();
+    SaveFooSnapshotAndClear(app, adapter, cfg);
+
+    app.HandleFieldCatalogError("tracker unreachable", true, FieldCatalogCache::BuildFieldCatalogCacheKey(cfg, "FOO"),
+                                "Jira");
+    REQUIRE(app.IsFieldCatalogRestoring());
+    app.SetFieldCatalog(CatalogWithField("customfield_live").Fields, {}, {}, std::string());
+    SettleCatalogRestore(app);
+
+    CHECK_FALSE(app.IsFieldCatalogRestoring());
+    CHECK(HasField(*app.GetAvailableFields(), "customfield_live"));
+    CHECK_FALSE(HasField(*app.GetAvailableFields(), "customfield_foo"));
+    CHECK(app.GetFieldCatalogError().empty());
+    CHECK(app.GetFieldCatalogWarning() ==
+          "Offline: using cached Jira field catalog. Last fetch failed: tracker unreachable");
+}
+
 TEST_CASE("AppController::IsFieldCatalogRestoring is per pane: a restore for one pane does not show on another") {
     smatchet_tests::OfflineQueueTestEnvGuard env;
     AppController app;

@@ -12,8 +12,11 @@
 // in a URL, and browsers drop tab, CR and LF, so either can disguise where a link really goes. http and
 // https need two slashes and a non-empty host; mailto needs a non-empty address and may not carry a file-attach
 // parameter; the whole URL is capped at kMaxExternalUrlBytes. The scheme is matched case-insensitively. Bytes from 0x80
-// up are allowed after the scheme (an IRI host or path). Header-only so the Unreal plugin shares the same check through
-// its curated include set.
+// up are allowed after the scheme (an IRI host or path), but an http(s) authority may not hold an invisible or
+// text-direction character, literal or percent-encoded, nor a "user@" part: either would show one host and open
+// another. An allowed URL
+// goes through EncodeExternalUrlForLaunch on its way to the launcher. Header-only so the Unreal plugin shares the same
+// check through its curated include set.
 
 #include <cstddef>
 #include <string>
@@ -34,6 +37,7 @@ enum class ExternalUrlVerdict {
     MissingHost,      // http(s) without `//` or with an empty host
     MissingAddress,   // `mailto:` with no address before any `?` or `#`
     MailtoAttachment, // a mailto parameter that some mail clients read as "attach this local file"
+    DeceptiveHost,    // http(s) with an invisible or text-direction character, or a "user@" part, before the path
 };
 
 struct ExternalUrlCheck {
@@ -54,9 +58,9 @@ inline const char* ExternalUrlVerdictName(ExternalUrlVerdict v) {
         "missing-host",
         "missing-address",
         "mailto-attachment",
+        "deceptive-host",
     };
-    static_assert(sizeof(kNames) / sizeof(kNames[0]) ==
-                      static_cast<std::size_t>(ExternalUrlVerdict::MailtoAttachment) + 1,
+    static_assert(sizeof(kNames) / sizeof(kNames[0]) == static_cast<std::size_t>(ExternalUrlVerdict::DeceptiveHost) + 1,
                   "ExternalUrlVerdictName: one name per verdict");
     const std::size_t i = static_cast<std::size_t>(v);
     return i < sizeof(kNames) / sizeof(kNames[0]) ? kNames[i] : "unknown";
@@ -96,6 +100,84 @@ inline bool HasNonEmptyHost(const std::string& url, std::size_t pos) {
     const std::size_t colon = url.find(':', pos);
     const std::size_t hostEnd = (colon != std::string::npos && colon < end) ? colon : end;
     return hostEnd > pos;
+}
+
+// True when the http(s) authority that starts at `pos` has a "userinfo@" part. A link such as
+// `https://accounts.example.com@203.0.113.7/login` shows a trusted name first and goes to the host
+// after the '@'; browsers warn about or strip it, and a ticket link never needs it.
+inline bool AuthorityHasUserInfo(const std::string& url, std::size_t pos) {
+    std::size_t end = url.find_first_of("/?#", pos);
+    if (end == std::string::npos) {
+        end = url.size();
+    }
+    const std::size_t at = url.find('@', pos);
+    return at != std::string::npos && at < end;
+}
+
+inline int HexValue(char c) {
+    if (c >= '0' && c <= '9') {
+        return c - '0';
+    }
+    if (c >= 'a' && c <= 'f') {
+        return c - 'a' + 10;
+    }
+    return (c >= 'A' && c <= 'F') ? c - 'A' + 10 : -1;
+}
+
+// Code points that draw nothing or reorder the text around them: soft hyphen, combining grapheme joiner,
+// Arabic letter mark, Hangul fillers, Mongolian variation selectors and vowel separator, zero-width space /
+// joiners / direction marks, line and paragraph separators, embeddings and overrides, word joiner and
+// invisible operators, isolates and deprecated format controls, variation selectors, BOM, the blank
+// Braille pattern, and the tag block.
+inline bool IsInvisibleOrBidi(unsigned long cp) {
+    return cp == 0x00AD || cp == 0x034F || cp == 0x061C || cp == 0x115F || cp == 0x1160 ||
+           (cp >= 0x180B && cp <= 0x180F) || (cp >= 0x200B && cp <= 0x200F) || (cp >= 0x2028 && cp <= 0x202E) ||
+           (cp >= 0x2060 && cp <= 0x206F) || cp == 0x2800 || cp == 0x3164 || (cp >= 0xFE00 && cp <= 0xFE0F) ||
+           cp == 0xFEFF || cp == 0xFFA0 || (cp >= 0xE0000 && cp <= 0xE0FFF);
+}
+
+// True when the authority that starts at `pos` (just past "//", userinfo and port included) holds such a
+// character. Browsers percent-decode a host, so `%E2%80%8B` counts as the character it spells. Every code
+// point above takes two to four UTF-8 bytes; other sequences are skipped byte by byte.
+inline bool AuthorityHasInvisibleOrBidi(const std::string& url, std::size_t pos) {
+    std::size_t end = url.find_first_of("/?#", pos);
+    if (end == std::string::npos) {
+        end = url.size();
+    }
+    std::string bytes;
+    bytes.reserve(end - pos);
+    for (std::size_t i = pos; i < end; ++i) {
+        if (url[i] == '%' && end - i > 2 && HexValue(url[i + 1]) >= 0 && HexValue(url[i + 2]) >= 0) {
+            bytes.push_back(static_cast<char>(HexValue(url[i + 1]) * 16 + HexValue(url[i + 2])));
+            i += 2;
+        } else {
+            bytes.push_back(url[i]);
+        }
+    }
+    const auto at = [&bytes](std::size_t i) -> unsigned long {
+        return i < bytes.size() ? static_cast<unsigned char>(bytes[i]) : 0UL;
+    };
+    for (std::size_t i = 0; i < bytes.size(); ++i) {
+        const unsigned long b0 = at(i);
+        const unsigned long b1 = at(i + 1);
+        const unsigned long b2 = at(i + 2);
+        const unsigned long b3 = at(i + 3);
+        if ((b1 & 0xC0U) != 0x80U) {
+            continue;
+        }
+        if ((b0 & 0xE0U) == 0xC0U && IsInvisibleOrBidi(((b0 & 0x1FU) << 6) | (b1 & 0x3FU))) {
+            return true;
+        }
+        if ((b0 & 0xF0U) == 0xE0U && (b2 & 0xC0U) == 0x80U &&
+            IsInvisibleOrBidi(((b0 & 0x0FU) << 12) | ((b1 & 0x3FU) << 6) | (b2 & 0x3FU))) {
+            return true;
+        }
+        if ((b0 & 0xF8U) == 0xF0U && (b2 & 0xC0U) == 0x80U && (b3 & 0xC0U) == 0x80U &&
+            IsInvisibleOrBidi(((b0 & 0x07U) << 18) | ((b1 & 0x3FU) << 12) | ((b2 & 0x3FU) << 6) | (b3 & 0x3FU))) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // True when a mailto query names a parameter that could attach a local file. Several mail clients have
@@ -181,6 +263,10 @@ inline ExternalUrlCheck CheckExternalUrl(const std::string& url) {
             out.verdict = ExternalUrlVerdict::MissingHost;
             return out;
         }
+        if (detail::AuthorityHasInvisibleOrBidi(url, rest + 2) || detail::AuthorityHasUserInfo(url, rest + 2)) {
+            out.verdict = ExternalUrlVerdict::DeceptiveHost;
+            return out;
+        }
         out.verdict = ExternalUrlVerdict::Allowed;
         return out;
     }
@@ -204,6 +290,46 @@ inline ExternalUrlCheck CheckExternalUrl(const std::string& url) {
 
 inline bool IsExternalUrlAllowed(const std::string& url) {
     return CheckExternalUrl(url).verdict == ExternalUrlVerdict::Allowed;
+}
+
+// An allowed URL as it is handed to a launcher. The characters RFC 3986 never allows in a URL but
+// CheckExternalUrl lets through are percent-encoded, because a launcher or the handler it starts may build a
+// command line from the URL, where a quote ends the argument. Existing escapes and bytes from 0x80 up are left
+// alone, so encoding twice changes nothing.
+inline std::string EncodeExternalUrlForLaunch(const std::string& url) {
+    static const char kHex[] = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(url.size());
+    for (const char ch : url) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        const bool unsafe = c <= 0x20 || c == 0x7F || c == '"' || c == '<' || c == '>' || c == '\\' || c == '^' ||
+                            c == '`' || c == '{' || c == '|' || c == '}';
+        if (unsafe) {
+            out.push_back('%');
+            out.push_back(kHex[c >> 4]);
+            out.push_back(kHex[c & 0x0FU]);
+        } else {
+            out.push_back(ch);
+        }
+    }
+    return out;
+}
+
+// Check `url` and write its launch form to `outLaunchUrl` (empty unless the verdict is Allowed). The encoded form
+// is checked too: encoding can push a URL over the length cap or put a '%' in a mailto parameter name, and a host
+// opener that repeats the check would then refuse it silently.
+inline ExternalUrlCheck PrepareExternalUrlForLaunch(const std::string& url, std::string& outLaunchUrl) {
+    outLaunchUrl.clear();
+    ExternalUrlCheck check = CheckExternalUrl(url);
+    if (check.verdict != ExternalUrlVerdict::Allowed) {
+        return check;
+    }
+    std::string encoded = EncodeExternalUrlForLaunch(url);
+    check = CheckExternalUrl(encoded);
+    if (check.verdict == ExternalUrlVerdict::Allowed) {
+        outLaunchUrl.swap(encoded);
+    }
+    return check;
 }
 
 } // namespace urlpolicy
