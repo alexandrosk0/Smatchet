@@ -459,6 +459,7 @@ TEST_CASE("TranslateJqlToGitHubSearch — key clause populates KeyFilter, no que
     const auto r = TranslateJqlToGitHubSearch("key = \"alexandrosk0/Smatchet#42\"", "", "");
     CHECK(r.Ok);
     CHECK(r.KeyFilter == "alexandrosk0/Smatchet#42");
+    CHECK(r.IncludePullRequests); // the number can be a pull request's
     CHECK(r.Query.empty());
     CHECK(r.Warning.empty());
 }
@@ -488,4 +489,29 @@ TEST_CASE("TranslateJqlToGitHubSearch — key clause composes with other clauses
     CHECK(r.Ok);
     CHECK(r.KeyFilter == "o/r#7");
     CHECK(r.Query == "is:open");
+}
+
+// #2942 — an unquoted value was cut at the first character that is no identifier character.
+TEST_CASE("TranslateJqlToGitHubSearch — an unquoted value keeps / + : and non-ASCII letters (#2942)") {
+    const auto query = [](const std::string& q) {
+        const auto r = TranslateJqlToGitHubSearch(q, "", "");
+        CAPTURE(q);
+        CHECK(r.Ok);
+        CHECK(r.Warning.empty());
+        return r.Query;
+    };
+    CHECK(query("label:kind/bug") == "label:kind/bug");
+    CHECK(query("label:C++") == "label:\"C++\"");
+    CHECK(query("label:area:ui") == "label:\"area:ui\"");
+    CHECK(query("labels = \xC3\xBC"
+                "bung is:open") == "label:\"\xC3\xBC"
+                                   "bung\" is:open");
+    CHECK(query("author:app/dependabot") == "author:app/dependabot");
+    // A text to search for never becomes a qualifier or an exclusion, typed with or without quotes.
+    CHECK(query("text ~ is:closed") == "\"is:closed\"");
+    CHECK(query("text ~ \"repo:other/x\"") == "\"repo:other/x\"");
+    CHECK(query("summary ~ -foo") == "\"-foo\"");
+    CHECK(query("assignee = \"*\"") == "assignee:*"); // assigned to anyone
+    // What ends a value: a space, a comma, a closing parenthesis. currentUser() is still a call.
+    CHECK(query("(label:C++) AND assignee = currentUser()") == "label:\"C++\" assignee:@me");
 }

@@ -1417,6 +1417,7 @@ const TranslationEntry kEntries[] = {
     {"userinfo.source_pane_gone", "Source pane is gone; cannot update its view query.",
      u8"Le panneau source a disparu ; impossible de mettre à jour la requête de sa vue."},
     {"userinfo.query_set", "View query set to %s.", u8"Requête de la vue définie sur %s."},
+    {"userinfo.query_unsupported", "This view cannot be narrowed to %s.", u8"Cette vue ne peut pas être limitée à %s."},
     {"userinfo.view_unavailable", "Target view is unavailable; cannot update query.",
      u8"La vue cible est indisponible ; impossible de mettre à jour la requête."},
 

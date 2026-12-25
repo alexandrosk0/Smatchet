@@ -85,7 +85,7 @@ All flags apply to every `cmd` invocation.
 | `--yes` | Confirm a destructive command. Without it the command exits **5** (`confirm-required`) and never prompts. It does not unlock a [local-user-only](#local-user-only-commands-and-settings) command. |
 | `--dry-run` | Preview a mutation: validate args, compute the `wouldDo` diff, return without mutating. Commands without dry-run support exit **9** (`dry-run-unsupported`). |
 | `--tokens` | Estimate output size in tokens (`bytes ÷ 4`, ±30%) and print `{tokens_estimate, bytes}` to stderr. No stdout. Use to pre-check before pulling large results into agent context. |
-| `--timeout=<ms>` | Cap async wait; passed as `__timeout_ms` to the server. Default: `SMATCHET_SPAWN_TIMEOUT_MS` or no cap. |
+| `--timeout=<ms>` | Cap async wait; passed as `__timeout_ms` to the server. Default: `SMATCHET_SPAWN_TIMEOUT_MS` or no cap; without a cap the CLI waits up to 10 minutes for the answer. |
 | `--mcp-host=<host>` | Override the MCP host (default: `127.0.0.1` / `SMATCHET_MCP_HOST`). |
 | `--mcp-port=<int>` | Override the MCP port (default: `SMATCHET_MCP_PORT` / `instance.json` / `42360`). |
 | `--help` / `-h` | After a command name: print human-readable schema. Without a name: print this flag summary. |
@@ -114,8 +114,8 @@ Stable across versions. Agents should branch on these.
 | `4` | Handler error, backend error, or not found |
 | `5` | Confirm required — destructive command without `--yes`. Also `forbidden`: a [local-user-only](#local-user-only-commands-and-settings) command or setting asked for through an open window; `--yes` does not change that, `--spawn` does |
 | `6` | Not connected — no running instance reachable |
-| `7` | Transport error — HTTP failed after connecting |
-| `8` | Timeout — async wait exceeded `--timeout` |
+| `7` | Transport error — HTTP failed after connecting; the command may have run |
+| `8` | Timeout — no answer or no result within the wait; the command may still be running |
 | `9` | Dry-run unsupported — `--dry-run` passed to a read-only command |
 
 ---

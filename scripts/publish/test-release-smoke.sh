@@ -127,6 +127,18 @@ print(value)
 PY
 }
 
+# The files a package must hold beside its exe: the Lua scripts the guide says are included, and
+# the third-party notices and the icon font.
+require_package_files() {
+    local dir="$1" zip="$2" name
+    for name in Automation.lua LuaRecorderFuzz.lua RunLua.lua SmatchetHooks.lua; do
+        [ -f "$dir/Scripts/$name" ] || die "Scripts/$name is missing from $zip"
+    done
+    for name in LICENSE THIRD_PARTY_LICENSES.md fa-solid-900.ttf; do
+        [ -s "$dir/$name" ] || die "$name is missing from $zip"
+    done
+}
+
 # Globs stay arch-agnostic: release-github.sh stamps an "-arm64" arch token into
 # the middle of every Windows asset name, so '*windows-portable.zip' would miss
 # every ARM64 release. The portable glob excludes the light zip explicitly.
@@ -150,6 +162,7 @@ new_clean_directory "$PORTABLE_DIR"
 expand_archive "$PORTABLE_ZIP" "$PORTABLE_DIR"
 PORTABLE_EXE="$PORTABLE_DIR/Smatchet.exe"
 [ -f "$PORTABLE_EXE" ] || die "Portable zip does not contain Smatchet.exe: $PORTABLE_ZIP"
+require_package_files "$PORTABLE_DIR" "$PORTABLE_ZIP"
 PORTABLE_VERSION_JSON="$("$PYTHON" "$SCRIPT_DIR/test-windows-version-info.py" \
     "$PORTABLE_EXE" --expected-version "$EXPECTED_VERSION")"
 
@@ -163,7 +176,7 @@ if [ "$SKIP_LIGHT_STANDALONE" -eq 0 ]; then
     LIGHT_VERSION_JSON="$("$PYTHON" "$SCRIPT_DIR/test-windows-version-info.py" \
         "$LIGHT_EXE" --expected-version "$EXPECTED_VERSION" \
         --expected-file-description "Smatchet Light Standalone")"
-    [ -d "$LIGHT_DIR/Scripts" ] || die "Light portable zip does not contain a Scripts directory."
+    require_package_files "$LIGHT_DIR" "$LIGHT_ZIP"
 
     # The light build must expose the command surface minus every ai.* command,
     # so an unknown-command exit 2 from ai.send-once is the positive assertion
@@ -202,6 +215,8 @@ new_clean_directory "$PLUGIN_DIR"
 expand_archive "$PLUGIN_ZIP" "$PLUGIN_DIR"
 UPLUGIN="$PLUGIN_DIR/SmatchetImGuiPlugin/SmatchetImGuiPlugin.uplugin"
 [ -f "$UPLUGIN" ] || die "Plugin zip does not contain SmatchetImGuiPlugin.uplugin: $PLUGIN_ZIP"
+[ -s "$PLUGIN_DIR/SmatchetImGuiPlugin/THIRD_PARTY_LICENSES.md" ] \
+    || die "Plugin zip does not contain THIRD_PARTY_LICENSES.md: $PLUGIN_ZIP"
 PLUGIN_VERSION_NAME="$(json_field "$UPLUGIN" VersionName)"
 PLUGIN_VERSION_NUMBER="$(json_field "$UPLUGIN" Version)"
 if [ -n "${EXPECTED_VERSION//[[:space:]]/}" ] && [ "$PLUGIN_VERSION_NAME" != "$EXPECTED_VERSION" ]; then

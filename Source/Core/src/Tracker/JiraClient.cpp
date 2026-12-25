@@ -7,6 +7,7 @@
 #include "Json/BoundedJsonParse.h"
 #include "JqlProjectScope.h"
 #include "Logger.h"
+#include "ProjectResolver.h"
 #include "TrackerHttpClient.h"
 #include "TrackerHttpUtils.h"
 
@@ -187,4 +188,16 @@ std::string JiraClient::BuildBrowseUrl(const TrackerConfig& cfg, const std::stri
         return std::string();
     }
     return NormalizeBaseUrl(cfg.Domain) + "/browse/" + issueKey;
+}
+
+std::string JiraClient::BuildQueryBrowseUrl(const TrackerConfig& cfg, const std::string& query) const {
+    if (cfg.Domain.empty() || query.empty()) {
+        return std::string();
+    }
+    return NormalizeBaseUrl(cfg.Domain) + "/issues/?jql=" + UrlEncode(query);
+}
+
+std::string JiraClient::BuildIssueKeyQuery(const std::string& issueKey) const {
+    // Only a real key: a quote in the text would otherwise end the JQL string.
+    return smatchet::ExtractIssueKeyPrefix(issueKey).empty() ? std::string() : "key = \"" + issueKey + "\"";
 }

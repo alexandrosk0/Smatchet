@@ -9,7 +9,7 @@
 #
 # Mirrors test-ui-grid-pane-windows.sh: injects the deterministic Jira fixture via
 # SMATCHET_TEST_JIRA_BACKEND_FIXTURE so the focused pane renders real tickets
-# (SMAT-1/SMAT-2); without it both groups SKIP.
+# (SMAT-1/SMAT-2); without it every group SKIPs.
 #
 # Exit codes:
 #   0 — every test passed
@@ -26,8 +26,9 @@ EXE="${SMATCHET_EXE:-build/ninja-ui-test-msvc/Smatchet.exe}"
 PY="${PYTHON:-python}"
 TEST_PORT="${SMATCHET_TEST_PORT:-58772}"
 # imgui_test_engine filter: the GridSearch group (tests/ui/grid_search_apply.test.cpp) and the GridFacetChips group
-# (tests/ui/grid_facet_chips.test.cpp), which has no driver of its own and skips without this fixture.
-FILTER="${UI_TEST_FILTER:-GridSearch,GridFacetChips}"
+# (tests/ui/grid_facet_chips.test.cpp), which has no driver of its own and skips without this fixture. So does the
+# ViewsQueryTab group (tests/ui/views_editor_header.test.cpp).
+FILTER="${UI_TEST_FILTER:-GridSearch,GridFacetChips,ViewsQueryTab}"
 FIXTURE_DIR="${SMATCHET_FIXTURE_DIR:-tests/fixtures/jira_backend}"
 FIXTURE="${SMATCHET_TEST_JIRA_BACKEND_FIXTURE:-$FIXTURE_DIR/basic-grid.json}"
 
@@ -56,7 +57,7 @@ echo "  fixture: $FIXTURE"
 # child that outlives the CLI cannot hold a `$(...)` pipe open forever (infra
 # 2026-12-11-bucket-e-timeout-520-does-not-bound-spawn-child). A killed run prints no envelope and
 # fails below like any other. Override the bound via UI_TEST_TIMEOUT.
-# --timeout: without it the CLI allows both groups 40 s together (600 frames), which slow software GL can outgrow.
+# --timeout: without it the CLI allows all groups 40 s together (600 frames), which slow software GL can outgrow.
 SPAWN_TIMEOUT_MS="${UI_TEST_SPAWN_TIMEOUT_MS:-180000}"
 RUN_TIMEOUT="${UI_TEST_TIMEOUT:-$((SPAWN_TIMEOUT_MS / 1000 + 180))}"
 SMATCHET_TEST_JIRA_BACKEND_FIXTURE="$FIXTURE" ui_test_capture "$RUN_TIMEOUT" \
