@@ -10,6 +10,7 @@
 #include "SmatchetLocalization.h"
 #include "SmatchetProjectPicker.h"
 #include "SmatchetUiSession.h"
+#include "Ui/GestureKeys.h"
 #include "Ui/GuardedFutureGet.h"
 #include "Ui/BulkImportAbandon.h"
 #include "Ui/BulkImportStatusPure.h"
@@ -574,6 +575,7 @@ void DrawBulkImportPreviewRow(AppController& app, UiDrawSession& d, size_t i,
 
 /** The scrollable preview table (header + all parsed rows). */
 void DrawBulkImportPreviewTable(AppController& app, UiDrawSession& d, const std::vector<CachedTicket>* ticketsSnap) {
+    // keyboard-equivalent: ui.table.column_grow, ui.table.column_shrink
     if (ImGui::BeginTable("bulkImportPreview", 5,
                           ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY |
                               ImGuiTableFlags_Resizable,
@@ -590,6 +592,7 @@ void DrawBulkImportPreviewTable(AppController& app, UiDrawSession& d, const std:
             DrawBulkImportPreviewRow(app, d, i, ticketsSnap);
         }
         ImGui::EndTable();
+        smatchet::ui::ResizeTableColumnFromKeys("bulkImportPreview");
     }
 }
 

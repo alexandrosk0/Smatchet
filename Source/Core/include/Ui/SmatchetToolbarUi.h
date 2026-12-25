@@ -141,7 +141,7 @@ class SmatchetToolbarUi {
     std::vector<ToolbarButton> trackerEditBuf_; // edited copy of the active backend's ToolbarAppend (Tracker scope)
     std::string editTrackerType_;               // backend display name captured on open ("Jira"/"Plane"/"GitHub")
     std::string editTrackerKey_;                // normalized views-bucket key for that backend
-    bool editHasTracker_ = false;               // a backend was connected when the editor opened
+    bool editHasTracker_ = false;               // on open: a backend was connected and its saved buttons were read
     std::vector<std::string> cmdNames_;         // registry command names for the command picker
     std::vector<std::string> cmdArgs_;          // their parameters, as the line under the args field shows them
     // The last button Delete took out while this editor is open; Index -1 = none. One step: a second Delete

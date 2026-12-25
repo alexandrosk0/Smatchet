@@ -93,9 +93,11 @@ const TranslationEntry kEntries[] = {
     {"menu.select_all", "Select All", u8"Tout sélectionner"},
     {"menu.clear_selection", "Clear Selection", u8"Effacer la sélection"},
     {"menu.undo", "Undo", u8"Annuler"},
+    {"menu.keyboard_shortcuts", "Keyboard Shortcuts...", u8"Raccourcis clavier..."},
     {"menu.redo", "Redo", u8"Rétablir"},
     {"menu.cut", "Cut", u8"Couper"},
     {"menu.exit", "Exit", u8"Quitter"},
+    {"menu.tools", "Tools", u8"Outils"},
     {"menu.issues", "Issues", u8"Tickets"},
     {"menu.import_issues", "Import Issues...", u8"Importer des tickets..."},
     {"menu.export_issues", "Export Issues...", u8"Exporter des tickets..."},
@@ -234,9 +236,6 @@ const TranslationEntry kEntries[] = {
     {"keybindings.editor.rebindButton", "Click to rebind", u8"Cliquer pour modifier"},
     {"keybindings.editor.capturing", "Press a key combo... (Esc to cancel)",
      u8"Appuyez sur une combinaison... (Échap pour annuler)"},
-    {"keybindings.system.zenToggle", "Toggle Zen mode", u8"Basculer le mode Zen"},
-    {"keybindings.system.zenExit", "Exit Zen mode", u8"Quitter le mode Zen"},
-    {"keybindings.system.paletteNav", "Command palette navigation", u8"Navigation dans la palette de commandes"},
     {"keybindings.quickbind.title", "Set shortcut", u8"Définir le raccourci"},
     {"keybindings.quickbind.forCommand", "Shortcut for:", u8"Raccourci pour :"},
     {"keybindings.quickbind.conflict", "Already bound to:", u8"Déjà attribué à :"},
@@ -688,6 +687,9 @@ const TranslationEntry kEntries[] = {
     {"views.system_fields", "System Fields", u8"Champs système"},
     {"views.custom_fields", "Custom Fields", u8"Champs personnalisés"},
     {"views.id_always_selected", "ID (id, always selected)", u8"ID (id, toujours sélectionné)"},
+    {"views.columns.drag_hint", "— drag the handle", u8"— faites glisser la poignée"},
+    {"views.columns.drag_or_keys_hint", "— drag the handle, or select a row and press %s / %s",
+     u8"— faites glisser la poignée, ou sélectionnez une ligne et appuyez sur %s / %s"},
     {"views.column_order", "Column Order", u8"Ordre des colonnes"},
     {"views.remove_column_hint", "(right-click a grid column header to remove it from the view)",
      u8"(clic droit sur un en-tête de colonne de la grille pour la retirer de la vue)"},
@@ -756,6 +758,18 @@ const TranslationEntry kEntries[] = {
      "settings files are not locked.",
      u8"Certains paramètres n'ont pas pu être enregistrés sur le disque (voir le journal). Si le problème "
      u8"persiste, vérifiez l'espace disque libre et que les fichiers de paramètres ne sont pas verrouillés."},
+    {"layout.unreadable",
+     "The file with your saved views or panes (%s) could not be opened, so defaults are in use. To "
+     "protect it, changes to it are not saved in this session. Make sure no other program holds the "
+     "file and that you have access to it, then restart Smatchet.",
+     u8"Le fichier de vos vues ou volets enregistrés (%s) n'a pas pu être ouvert ; les valeurs par défaut sont "
+     u8"utilisées. Pour le protéger, ses modifications ne sont pas enregistrées pendant cette session. Vérifiez "
+     u8"qu'aucun autre programme n'utilise le fichier et que vous y avez accès, puis redémarrez Smatchet."},
+    {"layout.damaged",
+     "The file with your saved views or panes (%s) is damaged, so defaults are in use. Before it is "
+     "replaced, a copy is kept next to it with \"corrupt\" in its name.",
+     u8"Le fichier de vos vues ou volets enregistrés (%s) est endommagé ; les valeurs par défaut sont utilisées. "
+     u8"Avant son remplacement, une copie est conservée à côté, avec « corrupt » dans son nom."},
     {"updates.check_failed",
      "Update check failed — check your network connection and try again. You can also download releases from the "
      "GitHub page.",
@@ -993,6 +1007,7 @@ const TranslationEntry kEntries[] = {
     {"attachments.replay_created_title", "Created %s", u8"%s créé"},
 
     {"new_issue.add", "+ New issue", u8"+ Nouveau ticket"},
+    {"new_issue.add_button", "+ New Issue", u8"+ Nouveau ticket"},
     {"new_issue.new", "[new]", u8"[nouveau]"},
     {"new_issue.create_failed_queue", "Create failed. Queue instead?", u8"Création échouée. Mettre en file ?"},
     {"new_issue.queue_offline", "Queue offline", u8"Mettre en file hors ligne"},
@@ -1198,6 +1213,8 @@ const TranslationEntry kEntries[] = {
     {"annotate.show_table", "Show Table", u8"Afficher le tableau"},
     {"annotate.show_raw", "Show Raw Text", u8"Afficher le texte brut"},
     {"annotate.at_changelist", "Before changelist (optional)", u8"Avant la changelist (facultatif)"},
+    {"annotate.before_changelist", "Before changelist", u8"Avant la changelist"},
+    {"annotate.or_day", "or day", u8"ou jour"},
     {"annotate.process", "Process", u8"Traiter"},
     {"annotate.assign_user", "Assign issue to user", u8"Assigner le ticket à l'utilisateur"},
     {"annotate.add_context_comment", "Add Annotate context comment",
@@ -1362,7 +1379,7 @@ const TranslationEntry kEntries[] = {
     {"toast.save_field_failed", "Failed to save Tracker field update.",
      u8"Impossible d'enregistrer la mise à jour du champ dans le suivi."},
 
-    // App-update check + modal (SmatchetUI.cpp).
+    // App-update check + modal (SmatchetUI_AppUpdate.cpp).
     {"toast.updates", "Updates", u8"Mises à jour"},
     {"updates.already_latest", "You are already on the latest release.", u8"Vous êtes déjà sur la dernière version."},
     {"updates.new_version", "New version found.", u8"Nouvelle version trouvée."},
@@ -1449,7 +1466,7 @@ const TranslationEntry kEntries[] = {
     {"quickcreate.refresh_locked", "Description edited — refresh disabled.",
      u8"Description modifiée — actualisation désactivée."},
     {"quickcreate.full_flow_hint", "Fields beyond this popup are required — use \"+ New issue\" in the grid.",
-     u8"Des champs hors de cette fenêtre sont requis — utilisez « + New issue » dans la grille."},
+     u8"Des champs hors de cette fenêtre sont requis — utilisez « + Nouveau ticket » dans la grille."},
     {"quickcreate.prefs.tabTitle", "Unreal", u8"Unreal"},
     {"quickcreate.prefs.intro",
      "The quick-create issue popup (%s) prefills its description with context from the running Unreal Engine "
@@ -1969,6 +1986,8 @@ const TranslationEntry kEntries[] = {
     {"toolbar.editor.scope_global", "Global", u8"Globale"},
     {"toolbar.editor.scope_tracker", "Current tracker: %s", u8"Suivi actuel : %s"},
     {"toolbar.editor.scope_tracker_none", "Current tracker: (none)", u8"Suivi actuel : (aucun)"},
+    {"toolbar.editor.scope_tracker_unreadable", "Current tracker: %s (saved buttons could not be read)",
+     u8"Suivi actuel : %s (les boutons enregistrés n'ont pas pu être lus)"},
     {"toolbar.editor.scope_tracker_hint", "Appended for %s, shown after the global toolbar.",
      u8"Ajouté pour %s, affiché après la barre d'outils globale."},
     {"toolbar.editor.scope_global_hint", "Global toolbar, shown for every tracker.",
@@ -1994,7 +2013,7 @@ const TranslationEntry kEntries[] = {
     {"calendar.keys_hint", "T today, PageUp / PageDown a month, Shift a year, Home / End the month's first / last day",
      u8"T aujourd'hui, Page préc. / Page suiv. un mois, Maj une année, Début / Fin premier / dernier jour du mois"},
     {"annotate.remap.enter_adds_hint", "Enter in the last row's \"to\" field adds the next rule",
-     u8"Entrée dans le champ « to » de la dernière ligne ajoute la règle suivante"},
+     u8"Entrée dans le champ « vers » de la dernière ligne ajoute la règle suivante"},
     {"toolbar.kind.command", "Command", u8"Commande"},
     {"toolbar.kind.lua", "Lua", u8"Lua"},
     {"toolbar.kind.separator", "Separator", u8"Séparateur"},
@@ -2065,24 +2084,37 @@ const TranslationEntry kEntries[] = {
      u8"Ce champ contient des modifications non enregistrées. Les abandonner ?"},
     {"longtext.discard_confirm.discard", "Discard changes", u8"Abandonner les modifications"},
     {"longtext.discard_confirm.keep", "Keep editing", u8"Continuer la saisie"},
-    {"offline.conflict.draft_kept",
-     "What you typed is kept until Smatchet closes. Open the conflict again to go on with it.",
-     u8"Votre saisie est conservée jusqu'à la fermeture de Smatchet. Rouvrez le conflit pour la reprendre."},
     {"offline.conflict.draft_restored", "This is what you typed here before you cancelled.",
      u8"Voici ce que vous aviez saisi ici avant d'annuler."},
-    {"offline.conflict.esc_unsaved",
-     "Your resolution is not saved. Save it, or click Cancel to come back to it later: it is kept until Smatchet "
-     "closes.",
-     u8"Votre résolution n'est pas enregistrée. Enregistrez-la, ou cliquez sur Annuler pour y revenir plus tard : elle "
-     u8"est conservée jusqu'à la fermeture de Smatchet."},
     {"offline.conflict.keys_scalar", "Enter saves. Esc leaves the field and keeps what you typed.",
      u8"Entrée enregistre. Échap quitte le champ et conserve votre saisie."},
     {"offline.conflict.keys_text", "Ctrl+Enter saves. Esc leaves the text box and keeps what you typed.",
      u8"Ctrl+Entrée enregistre. Échap quitte la zone de texte et conserve votre saisie."},
+    {"offline.conflict.use_mine", "Use Mine", u8"Utiliser le mien"},
+    {"offline.conflict.use_theirs", "Use Theirs", u8"Utiliser le leur"},
     {"offline.conflict.start_over", "Start over", u8"Recommencer"},
+    {"offline.conflict.cancel_drops_text",
+     "This text is too long to keep for later. Save it, or press Cancel again to close without it.",
+     u8"Ce texte est trop long pour être conservé. Enregistrez-le, ou cliquez de nouveau sur Annuler pour fermer sans "
+     u8"le garder."},
+    {"offline.conflict.draft_too_long", "What you typed was too long to keep.",
+     u8"Votre saisie était trop longue pour être conservée."},
+    {"offline.conflict.keep_both", "Keep both", u8"Garder les deux"},
+    {"offline.conflict.markers_left",
+     "Remove the marker lines (<<<<<<<, ======= and >>>>>>>) before saving, or press Keep both.",
+     u8"Supprimez les lignes de marqueurs (<<<<<<<, ======= et >>>>>>>) avant d'enregistrer, ou cliquez sur Garder les "
+     u8"deux."},
     {"plandoc.drop.mixed.body", "Opened %d of %d files. The rest are not .md or .markdown files.",
      u8"%d fichier(s) sur %d ouvert(s). Les autres ne sont pas des fichiers .md ou .markdown."},
     {"plandoc.drop.mixed.title", "Some files not opened", u8"Certains fichiers non ouverts"},
+    {"plandoc.drop.mixed.waiting", "%d of %d files are in Plan Docs. The rest are not .md or .markdown files.",
+     u8"%d fichier(s) sur %d dans Plan Docs. Les autres ne sont pas des fichiers .md ou .markdown."},
+    {"plandoc.drop.unreadable.body", "Couldn't read %s. It may have moved, or another program has it locked.",
+     u8"Impossible de lire %s. Le fichier a peut-être été déplacé, ou un autre programme le verrouille."},
+    {"plandoc.drop.unreadable.title", "File not opened", u8"Fichier non ouvert"},
+    {"plandoc.drop.waiting.body", "%s is in Plan Docs. Click here to open it.",
+     u8"%s est dans Plan Docs. Cliquez ici pour l'ouvrir."},
+    {"plandoc.drop.waiting.title", "File ready to read", u8"Fichier prêt à lire"},
     {"plandoc.drop.rejected.many", "None of the %d files were opened: only .md and .markdown files open here.",
      u8"Aucun des %d fichiers n'a été ouvert : seuls les fichiers .md et .markdown s'ouvrent ici."},
     {"plandoc.drop.rejected.one", "Only .md and .markdown files open here.",
@@ -2101,6 +2133,13 @@ const TranslationEntry kEntries[] = {
     {"toolbar.editor.args_too_big", "Args are too large or too deeply nested.",
      u8"Les arguments sont trop volumineux ou trop imbriqués."},
     {"toolbar.editor.no_command_match", "No matching commands.", u8"Aucune commande correspondante."},
+    {"toolbar.editor.args_taken", "Takes: %s", u8"Accepte : %s"},
+    {"toolbar.editor.new_button", "New button", u8"Nouveau bouton"},
+    {"toolbar.editor.new_lua_button", "New Lua button", u8"Nouveau bouton Lua"},
+    {"toolbar.editor.no_args", "This command takes no args.", u8"Cette commande n'accepte aucun argument."},
+    {"toolbar.editor.undo_delete", "Undo delete", u8"Annuler la suppression"},
+    {"toolbar.editor.unknown_command", "No command has this id, so the button will not work.",
+     u8"Aucune commande n'a cet identifiant : le bouton ne fonctionnera pas."},
     {"toolbar.editor.row_bad_args", "(args not valid)", u8"(arguments non valides)"},
     {"toolbar.editor.save_blocked_args_row", "Row %d (%s) has args that are not a valid JSON object. Fix them to save.",
      u8"La ligne %d (%s) a des arguments qui ne sont pas un objet JSON valide. Corrigez-les pour enregistrer."},
@@ -2276,6 +2315,14 @@ const TranslationEntry kEntries[] = {
      u8"Un sprint prend son nom ou son identifiant."},
     {"offline.conflict.hint.other", "Enter one of this field's own values.",
      u8"Saisissez l'une des valeurs propres à ce champ."},
+    {"offline.conflict.mine_unknown", "This value cannot be shown. Use Mine sends it as queued.",
+     u8"Cette valeur ne peut pas être affichée. Le bouton Utiliser le mien l'envoie telle quelle."},
+    {"offline.conflict.type_or_pick", "Type a value, or pick a side.",
+     u8"Saisissez une valeur ou choisissez une version."},
+    {"offline.conflict.other_site",
+     "This edit belongs to another tracker site. Focus a view of that site, then resolve it again.",
+     u8"Cette modification appartient à un autre site de suivi. Activez une vue de ce site, puis résolvez-la à "
+     u8"nouveau."},
     {"offline.conflict.kept_edit", "The edit is still waiting and your resolution is still here.",
      u8"La modification est toujours en attente et votre résolution est conservée."},
     {"link_gesture.toast.title", "Jira links", u8"Liens Jira"},
@@ -2381,6 +2428,388 @@ const TranslationEntry kEntries[] = {
      "its own e-mail and API token.",
      u8"La clé réutilisée de votre premier site Jira n'y a pas été acceptée. La ligne du site dans Préférences > "
      u8"Suivi accepte son propre e-mail et son propre jeton d'API."},
+    {"lua.errors_header", "Lua Errors", u8"Erreurs Lua"},
+    {"lua.clear_errors", "Clear Errors", u8"Effacer les erreurs"},
+    {"field_editor.inline_too_long",
+     "Value too long to edit inline — the change will not be "
+     "saved (it would truncate the field). Edit it elsewhere.",
+     u8"Valeur trop longue pour être modifiée ici — la modification ne sera pas enregistrée (elle tronquerait le "
+     u8"champ). Modifiez-la ailleurs."},
+    {"longtext.draft_restored", "Restored your unsaved edit from an earlier session.",
+     u8"Votre modification non enregistrée d'une session précédente a été restaurée."},
+    {"longtext.draft_base_changed",
+     "The saved text changed since you started this edit; saving "
+     "replaces it with yours.",
+     u8"Le texte enregistré a changé depuis le début de cette modification ; enregistrer le remplace par le vôtre."},
+    {"longtext.draft_use_saved", "Use saved text", u8"Utiliser le texte enregistré"},
+    {"toast.longtext_lossy_title", "Saved with formatting loss", u8"Enregistré avec perte de mise en forme"},
+    {"worklog.draft_restored", "Restored your unsaved entry.", u8"Votre saisie non enregistrée a été restaurée."},
+    {"worklog.draft_clear", "Clear", u8"Effacer"},
+    {"annotate.remap.preview", "Preview", u8"Aperçu"},
+    {"annotate.remap.preview_no_change", "No rule changes this path.", u8"Aucune règle ne modifie ce chemin."},
+    {"annotate.change_cmd.placeholders", "Placeholders: {cl} {file} {line}", u8"Variables : {cl} {file} {line}"},
+    {"annotate.ignore.rule",
+     "Hides every frame whose text, function or path contains one of these, for example: Engine/Source, FMemory. Upper "
+     "and lower case are the same.",
+     u8"Masque chaque frame dont le texte, la fonction ou le chemin contient l'un de ces mots, par exemple : "
+     u8"Engine/Source, FMemory. Majuscules et minuscules sont équivalentes."},
+    {"annotate.max_frames.range", "1 to 500", u8"De 1 à 500"},
+    {"annotate.remap.duplicate", "A rule below has the same \"from\", so this one does nothing.",
+     u8"Une règle plus bas a le même « de » : celle-ci ne fait donc rien."},
+    {"annotate.remap.no_from", "Fill in \"from\": this rule does nothing.",
+     u8"Remplissez « de » : cette règle ne fait rien."},
+    {"annotate.remap.undo_remove", "Undo remove", u8"Annuler la suppression"},
+    {"grid.welcome.title", "Welcome to Smatchet", u8"Bienvenue dans Smatchet"},
+    {"grid.welcome.blurb",
+     "Smatchet is a fast desktop grid for your issue tracker. Connect a backend and "
+     "your issues appear here.",
+     u8"Smatchet est une grille de bureau rapide pour votre outil de suivi des tickets. Connectez un backend et vos "
+     u8"tickets s'affichent ici."},
+    {"grid.welcome.step",
+     "To get started, pick a backend in Preferences > Tracker and "
+     "paste its API credentials:",
+     u8"Pour commencer, choisissez un backend dans Préférences > Suivi et collez ses identifiants d'API :"},
+    {"grid.welcome.open_prefs", "Open Preferences", u8"Ouvrir les Préférences"},
+    {"grid.welcome.gate_note", "The rest of the app unlocks once a connection succeeds.",
+     u8"Le reste de l'application se déverrouille dès qu'une connexion réussit."},
+    {"grid.state.loading", "Loading issues", u8"Chargement des tickets"},
+    {"grid.state.loading.detail", "Fetching this view's issues from the backend.",
+     u8"Récupération des tickets de cette vue depuis le backend."},
+    {"grid.state.error", "Couldn't load issues", u8"Impossible de charger les tickets"},
+    {"grid.state.error.retry", "Retry", u8"Réessayer"},
+    {"grid.state.error.open_prefs", "Open Preferences", u8"Ouvrir les Préférences"},
+    {"grid.state.filter_no_match", "No issues match the filter.", u8"Aucun ticket ne correspond au filtre."},
+    {"grid.state.clear_filter", "Clear filter", u8"Effacer le filtre"},
+    {"grid.state.no_results", "No issues match this view.", u8"Aucun ticket ne correspond à cette vue."},
+    {"grid.state.edit_view", "Edit view...", u8"Modifier la vue..."},
+    {"assistant.chat_cleared", "Conversation cleared", u8"Conversation effacée"},
+    {"assistant.chat_cleared_body", "Undo brings it back.", u8"Annuler la rétablit."},
+    {"assistant.chat_restore_refused", "Conversation not restored", u8"Conversation non rétablie"},
+    {"assistant.chat_restore_refused_body", "New messages were added after it was cleared.",
+     u8"De nouveaux messages ont été ajoutés après son effacement."},
+    {"attachment.thumbnails.loading", "loading thumbnails...", u8"chargement des miniatures..."},
+    {"bugreport.crash_dump_warning",
+     "%s is uploaded with this report. It contains the crash stack — including "
+     "stack memory, which may hold fragments of what you had open. The preview "
+     "below shows the report text only, never the dump's contents.",
+     u8"%s est envoyé avec ce rapport. Il contient la pile du plantage — y compris la mémoire de la pile, qui peut "
+     u8"contenir des fragments de ce que vous aviez ouvert. L'aperçu ci-dessous montre uniquement le texte du rapport, "
+     u8"jamais le contenu du vidage."},
+    {"comments.draft_restored", "Draft restored from your last session on this issue.",
+     u8"Brouillon restauré depuis votre dernière session sur ce ticket."},
+    {"pane.backend.picker.tooltip", "Open a new pane on a different tracker backend",
+     u8"Ouvrir un nouveau volet sur un autre backend de suivi"},
+    {"draft.kept_on_view_change", "The view change closed your new-issue draft. + New Issue brings it back.",
+     u8"Le changement de vue a fermé votre brouillon de ticket. + Nouveau ticket le rouvre."},
+    {"keybindings.editor.fixedClash", "is also used by", u8"est aussi utilisé par"},
+    {"newissue.draft_restored_maybe_created",
+     "Restored your unsaved issue. Its last Create may have gone through: check the tracker before "
+     "creating it again.",
+     u8"Votre ticket non enregistré a été restauré. Sa dernière création a peut-être abouti : vérifiez dans le suivi "
+     u8"avant de le créer à nouveau."},
+    {"newissue.draft_restored", "Restored your unsaved issue. Cancel discards it.",
+     u8"Votre ticket non enregistré a été restauré. Annuler l'abandonne."},
+    {"offline.conflict.discard_failed", "The edit could not be discarded; it is still queued.",
+     u8"La modification n'a pas pu être abandonnée ; elle est toujours en file."},
+    {"offline.conflict.discarded", "Edit discarded", u8"Modification abandonnée"},
+    {"offline.conflict.discarded_body", "Undo puts it back in the offline queue.",
+     u8"Annuler la remet dans la file hors ligne."},
+    {"offline.conflict.draft_saved",
+     "What you typed is saved, also if Smatchet closes. "
+     "Open the conflict again to go on with it.",
+     u8"Votre saisie est enregistrée, même si Smatchet se ferme. Rouvrez le conflit pour la reprendre."},
+    {"offline.conflict.esc_unsaved_kept",
+     "Your resolution is not saved. Save it, or click Cancel to come back to it "
+     "later: it is kept, also if Smatchet closes.",
+     u8"Votre résolution n'est pas enregistrée. Enregistrez-la, ou cliquez sur Annuler pour y revenir plus tard : elle "
+     u8"est conservée, même si Smatchet se ferme."},
+    {"prefs.tracker.test.fill_field", "Fill in this field first: ", u8"Remplissez d'abord ce champ : "},
+    {"prefs.tracker.connect.button", "Connect", u8"Connecter"},
+    {"prefs.tracker.connect.tooltip", "Test the connection, then save and sync.",
+     u8"Teste la connexion, puis enregistre et synchronise."},
+    {"prefs.tracker.test.changed", "Credentials changed since last test.",
+     u8"Identifiants modifiés depuis le dernier test."},
+    {"tracker.setup.body.connect",
+     "1. Pick a backend.  2. Fill in the credentials below.  "
+     "3. Press Connect: it tests the connection, then saves and "
+     "unlocks the rest of the app.",
+     u8"1. Choisissez un backend. 2. Remplissez les identifiants ci-dessous. 3. Appuyez sur Connecter : la connexion "
+     u8"est testée, puis les réglages sont enregistrés et le reste de l'application se déverrouille."},
+    {"tracker.setup.skip", "Skip for now (read-only)", u8"Passer pour l'instant (lecture seule)"},
+    {"toast.tracker_setup_skipped", "Read-only until you connect", u8"Lecture seule jusqu'à la connexion"},
+    {"toast.tracker_setup_skipped.body", "Connect from Tools > Preferences > Tracker when you are ready.",
+     u8"Connectez-vous depuis Outils > Préférences > Suivi quand vous serez prêt."},
+    {"tracker.setup.skip.tooltip",
+     "Unlocks the menus for this session; close Preferences to "
+     "look around. Nothing is sent to a tracker until you "
+     "connect.",
+     u8"Déverrouille les menus pour cette session ; fermez les Préférences pour explorer. Rien n'est envoyé à un outil "
+     u8"de suivi avant la connexion."},
+    {"keybindings.editor.conflictAsk", "%s is used by %s.", u8"%s est utilisé par %s."},
+    {"keybindings.editor.conflictReplace", "Replace###kbConflictReplace", u8"Remplacer###kbConflictReplace"},
+    {"keybindings.editor.conflictReplaceTip", "Use it here and take it off the other action",
+     u8"L'utiliser ici et le retirer de l'autre action"},
+    {"keybindings.editor.conflictKeepBoth", "Keep both###kbConflictKeepBoth", u8"Garder les deux###kbConflictKeepBoth"},
+    {"keybindings.editor.conflictKeepBothTip", "Both actions run on this combo",
+     u8"Les deux actions s'exécutent avec cette combinaison"},
+    {"keybindings.editor.conflictCancel", "Cancel###kbConflictCancel", u8"Annuler###kbConflictCancel"},
+    {"keybindings.editor.clearedToast", "Shortcut cleared", u8"Raccourci effacé"},
+    {"keybindings.editor.clearedToastAll", "Every combo for this action was removed.",
+     u8"Toutes les combinaisons de cette action ont été retirées."},
+    {"keybindings.editor.clearedToastOne", "The combo was removed.", u8"La combinaison a été retirée."},
+    {"keybindings.editor.resetRow", "Reset###kbResetRow", u8"Réinitialiser###kbResetRow"},
+    {"keybindings.editor.resetRowTooltip", "Back to the default: %s", u8"Revenir à la valeur par défaut : %s"},
+    {"quickcreate.draft_restored_maybe_created",
+     "Restored your unsaved issue. Its last Create may have gone "
+     "through: check the tracker before creating it again.",
+     u8"Votre ticket non enregistré a été restauré. Sa dernière création a peut-être abouti : vérifiez dans le suivi "
+     u8"avant de le créer à nouveau."},
+    {"quickcreate.draft_restored", "Restored your unsaved issue.", u8"Votre ticket non enregistré a été restauré."},
+    {"quickcreate.draft_clear", "Clear", u8"Effacer"},
+    {"toast.undo", "Undo", u8"Annuler"},
+    {"toast.undo_key", "Ctrl+Z", u8"Ctrl+Z"},
+    {"toolbar.editor.no_such_icon", "No such icon. Pick... lists them.",
+     u8"Icône introuvable. Choisir... en affiche la liste."},
+    {"whisper.statusBar.transcribing", "◐ Transcribing...", u8"◐ Transcription..."},
+    {"whisper.statusBar.transcribingTooltip",
+     "Transcribing captured audio — text will appear in the "
+     "last-focused input field when done",
+     u8"Transcription de l'audio capturé — le texte apparaîtra dans le dernier champ de saisie actif une fois "
+     u8"terminée"},
+    {"toast.view_restore_refused", "View not restored", u8"Vue non rétablie"},
+    {"toast.view_restore_refused_body", "The tracker changed since the view was deleted.",
+     u8"L'outil de suivi a changé depuis la suppression de la vue."},
+    {"toast.view_restored", "View restored", u8"Vue rétablie"},
+    {"whisper.preferences.hotkeyErrorKey",
+     "That key cannot be a push-to-talk key. Try a letter, a digit, "
+     "an F-key or Space.",
+     u8"Cette touche ne peut pas servir à l'appui-pour-parler. Essayez une lettre, un chiffre, une touche F ou "
+     u8"Espace."},
+    {"whisper.preferences.hotkeyErrorModifiersOnly2",
+     "Hold Ctrl, Alt or Win with the key (Shift alone is not enough: "
+     "it would fire while typing capitals).",
+     u8"Maintenez Ctrl, Alt ou Win avec la touche (Maj seule ne suffit pas : elle se déclencherait en tapant des "
+     u8"majuscules)."},
+    {"whisper.preferences.hotkeyConflictTaken",
+     "Push-to-talk takes this combo: the Shortcuts action \"%s\" will not run.",
+     u8"L'appui-pour-parler prend cette combinaison : l'action de raccourci « %s » ne s'exécutera pas."},
+    {"whisper.preferences.testMic.button", "Test microphone (3 s)", u8"Tester le microphone (3 s)"},
+    {"whisper.preferences.testE2E.button", "Test end-to-end (capture 4 s + transcribe)",
+     u8"Test de bout en bout (capture 4 s + transcription)"},
+    {"keybindings.fixed.zen_toggle", "Toggle Zen mode", u8"Basculer le mode Zen"},
+    {"keybindings.fixed.zen_exit", "Exit Zen mode", u8"Quitter le mode Zen"},
+    {"keybindings.fixed.toast_undo", "Undo the action of the newest notification",
+     u8"Annuler l'action de la notification la plus récente"},
+    {"keybindings.fixed.jira_links_paste", "Open the Jira links on the clipboard",
+     u8"Ouvrir les liens Jira du presse-papiers"},
+    {"keybindings.fixed.window_close", "Close a small tool window (Annotate, user profile)",
+     u8"Fermer une petite fenêtre d'outil (Annoter, profil utilisateur)"},
+    {"keybindings.fixed.app_exit", "Quit (standalone app)", u8"Quitter (application autonome)"},
+    {"keybindings.fixed.text_select_all", "Select all", u8"Tout sélectionner"},
+    {"keybindings.fixed.text_clipboard", "Copy, cut, paste", u8"Copier, couper, coller"},
+    {"keybindings.fixed.text_paste_plain", "Paste as plain text", u8"Coller en texte brut"},
+    {"keybindings.fixed.text_undo", "Undo, redo", u8"Annuler, rétablir"},
+    {"keybindings.fixed.text_word", "Move or delete by word", u8"Se déplacer ou supprimer par mot"},
+    {"keybindings.fixed.grid_move", "Move the active cell (Shift grows the range)",
+     u8"Déplacer la cellule active (Maj étend la plage)"},
+    {"keybindings.fixed.grid_row_ends", "First or last cell of the row", u8"Première ou dernière cellule de la ligne"},
+    {"keybindings.fixed.grid_ends", "First or last cell of the grid", u8"Première ou dernière cellule de la grille"},
+    {"keybindings.fixed.grid_page", "Move one page", u8"Avancer ou reculer d'une page"},
+    {"keybindings.fixed.grid_edge", "Jump to the edge of the column or row (Shift grows the range)",
+     u8"Aller au bord de la colonne ou de la ligne (Maj étend la plage)"},
+    {"keybindings.fixed.grid_edit", "Edit the active cell", u8"Modifier la cellule active"},
+    {"keybindings.fixed.grid_select_all", "Select every row", u8"Sélectionner toutes les lignes"},
+    {"keybindings.fixed.grid_select_row", "Select the active cell's row",
+     u8"Sélectionner la ligne de la cellule active"},
+    {"keybindings.fixed.grid_select_column", "Select the active cell's column",
+     u8"Sélectionner la colonne de la cellule active"},
+    {"keybindings.fixed.grid_copy", "Copy the selection", u8"Copier la sélection"},
+    {"keybindings.fixed.grid_cut", "Cut the selection", u8"Couper la sélection"},
+    {"keybindings.fixed.grid_paste", "Paste", u8"Coller"},
+    {"keybindings.fixed.grid_fill_down", "Fill down", u8"Recopier vers le bas"},
+    {"keybindings.fixed.grid_clear", "Clear the selected cells", u8"Effacer les cellules sélectionnées"},
+    {"keybindings.fixed.grid_undo", "Undo a grid edit", u8"Annuler une modification de la grille"},
+    {"keybindings.fixed.grid_redo", "Redo a grid edit", u8"Rétablir une modification de la grille"},
+    {"keybindings.fixed.grid_clear_selection", "Clear the selection", u8"Effacer la sélection"},
+    {"keybindings.fixed.grid_cell_editor", "While editing a text cell: save and move, or drop the change",
+     u8"Pendant la modification d'une cellule de texte : enregistrer et se déplacer, ou abandonner la modification"},
+    {"keybindings.fixed.grid_chip", "Filter chip: open its list, remove it",
+     u8"Pastille de filtre : ouvrir sa liste, la retirer"},
+    {"keybindings.fixed.prefs_save", "Save & Sync", u8"Enregistrer et synchroniser"},
+    {"keybindings.fixed.prefs_enter", "Test the connection, or go to the first search result",
+     u8"Tester la connexion, ou aller au premier résultat de recherche"},
+    {"keybindings.fixed.prefs_search_clear", "Clear the settings search", u8"Effacer la recherche dans les réglages"},
+    {"keybindings.fixed.views_search", "Pick a view in the search box and open it",
+     u8"Choisir une vue dans le champ de recherche et l'ouvrir"},
+    {"keybindings.fixed.views_reorder", "Move the focused row", u8"Déplacer la ligne sélectionnée"},
+    {"keybindings.fixed.scripts_run", "Run the open script", u8"Exécuter le script ouvert"},
+    {"keybindings.fixed.scripts_suggest", "Open the suggestion list", u8"Ouvrir la liste de suggestions"},
+    {"keybindings.fixed.annotate_process", "Process the callstack", u8"Traiter la pile d'appels"},
+    {"keybindings.fixed.new_issue_create", "Create the issue", u8"Créer le ticket"},
+    {"keybindings.fixed.new_issue_preview", "Show or hide the description preview",
+     u8"Afficher ou masquer l'aperçu de la description"},
+    {"keybindings.fixed.new_issue_attach_paste", "Attach the copied files or image",
+     u8"Joindre les fichiers ou l'image copiés"},
+    {"keybindings.fixed.new_issue_close", "Leave the field, or close the row",
+     u8"Quitter le champ, ou fermer la ligne"},
+    {"keybindings.fixed.assistant_send", "Send the message", u8"Envoyer le message"},
+    {"keybindings.fixed.assistant_newline", "New line", u8"Nouvelle ligne"},
+    {"keybindings.fixed.assistant_stop", "Stop the reply, else leave the box",
+     u8"Arrêter la réponse, sinon quitter le champ"},
+    {"keybindings.fixed.queue_resolve", "Open the merge-conflict resolver",
+     u8"Ouvrir la résolution des conflits de fusion"},
+    {"keybindings.fixed.queue_copy", "Copy the selected rows", u8"Copier les lignes sélectionnées"},
+    {"keybindings.fixed.palette_nav", "Move through the list", u8"Parcourir la liste"},
+    {"keybindings.fixed.palette_run", "Run (Shift+Enter for a destructive command), close",
+     u8"Exécuter (Maj+Entrée pour une commande destructive), fermer"},
+    {"keybindings.fixed.list_suggest", "Suggestion list: move, accept, close",
+     u8"Liste de suggestions : se déplacer, accepter, fermer"},
+    {"keybindings.fixed.list_filter", "Column filter list: move, tick, apply, close",
+     u8"Liste de filtre de colonne : se déplacer, cocher, appliquer, fermer"},
+    {"keybindings.fixed.date_picker", "Previous or next month (Shift: year), first or last day, today",
+     u8"Mois précédent ou suivant (Maj : année), premier ou dernier jour, aujourd'hui"},
+    {"keybindings.fixed.dialog_submit", "Submit the form", u8"Valider le formulaire"},
+    {"keybindings.fixed.dialog_cancel", "Cancel or close", u8"Annuler ou fermer"},
+    {"keybindings.fixed.dialog_preview", "Long-text editor and Quick Create: preview",
+     u8"Éditeur de texte long et Création rapide : aperçu"},
+    {"keybindings.fixed.dialog_attach_paste", "Comments: attach the copied files or image",
+     u8"Commentaires : joindre les fichiers ou l'image copiés"},
+    {"keybindings.fixed.dialog_mine_theirs", "Merge-conflict resolver: Use Mine, Use Theirs",
+     u8"Résolution des conflits de fusion : Utiliser le mien, Utiliser le leur"},
+    {"keybindings.scope.anywhere", "Anywhere", u8"Partout"},
+    {"keybindings.scope.text_field", "Text fields", u8"Champs de texte"},
+    {"keybindings.scope.grid", "Ticket grid", u8"Grille de tickets"},
+    {"keybindings.scope.preferences", "Preferences", u8"Préférences"},
+    {"keybindings.scope.views_dashboard", "Views dashboard", u8"Tableau de bord des vues"},
+    {"keybindings.scope.scripts", "Scripts & Actions", u8"Scripts et actions"},
+    {"keybindings.scope.annotate", "Annotate", u8"Annoter"},
+    {"keybindings.scope.new_issue_row", "New issue row", u8"Ligne de nouveau ticket"},
+    {"keybindings.scope.assistant", "Assistant", u8"Assistant"},
+    {"keybindings.scope.offline_queue", "Offline queue", u8"File hors ligne"},
+    {"keybindings.scope.command_palette", "Command palette", u8"Palette de commandes"},
+    {"keybindings.scope.lists", "Open lists", u8"Listes ouvertes"},
+    {"keybindings.scope.date_picker", "Date picker", u8"Sélecteur de date"},
+    {"keybindings.scope.dialog", "Dialogs", u8"Boîtes de dialogue"},
+    {"prefs.label.description_templates", "Description templates", u8"Modèles de description"},
+    {"prefs.label.ui_mode", "UI mode", u8"Mode d'interface"},
+    {"prefs.label.mobile_density", "Mobile layout", u8"Disposition mobile"},
+    {"prefs.label.mobile_nav_pages", "Bottom navigation", u8"Navigation du bas"},
+    {"prefs.label.mobile_home_page", "Home page", u8"Page d'accueil"},
+    {"prefs.label.vsync", "Enable vsync", u8"Activer la synchronisation verticale"},
+    {"prefs.label.layout_reset_confirm", "Ask before layout-resetting changes",
+     u8"Demander avant les changements qui réinitialisent la disposition"},
+    {"prefs.label.gh_pat", "Personal Access Token", u8"Jeton d'accès personnel"},
+    {"prefs.label.gh_owner", "Owner", u8"Propriétaire"},
+    {"prefs.label.gh_repo", "Repo", u8"Dépôt"},
+    {"prefs.label.gh_project_number", "Project number", u8"Numéro de projet"},
+    {"prefs.label.gh_inherit", "New issue: inherit fields from last row (GitHub)",
+     u8"Nouveau ticket : hériter des champs de la dernière ligne (GitHub)"},
+    {"prefs.label.linear_team_key", "Team Key", u8"Clé d'équipe"},
+    {"prefs.label.linear_workspace_url", "Workspace URL", u8"URL de l'espace de travail"},
+    {"prefs.label.linear_inherit", "New issue: inherit fields from last row (Linear)",
+     u8"Nouveau ticket : hériter des champs de la dernière ligne (Linear)"},
+    {"prefs.label.notify_enabled", "Notify me when tracked issues change",
+     u8"Me prévenir quand les tickets suivis changent"},
+    {"prefs.label.notify_interval", "Grid refresh & notify interval (seconds)",
+     u8"Intervalle d'actualisation de la grille et de notification (secondes)"},
+    {"prefs.label.p4_exe", "p4 executable", u8"Exécutable p4"},
+    {"prefs.label.timelapse_cmd", "Timelapse command (optional)", u8"Commande timelapse (facultative)"},
+    {"prefs.label.change_cmd", "Changelist command (optional)", u8"Commande de changelist (facultative)"},
+    {"prefs.label.path_remaps", "Path remaps", u8"Réécritures de chemins"},
+    {"prefs.label.git_repos", "Git commit repos", u8"Dépôts de commits Git"},
+    {"prefs.label.production_keyword", "Production group keyword", u8"Mot-clé du groupe de production"},
+    {"prefs.label.day_window", "Activity day window", u8"Fenêtre d'activité (jours)"},
+    {"prefs.label.max_changes", "Max changes per source", u8"Nombre max. de changements par source"},
+    {"prefs.label.vcs_layout", "VCS feed layout", u8"Disposition du flux VCS"},
+    {"prefs.label.ai_provider", "AI provider", u8"Fournisseur d'IA"},
+    {"prefs.label.openai_api_key", "OpenAI API key", u8"Clé d'API OpenAI"},
+    {"prefs.label.openai_model", "OpenAI model", u8"Modèle OpenAI"},
+    {"prefs.label.allow_custom_endpoint", "Allow custom endpoint (proxy / gateway)",
+     u8"Autoriser un point d'accès personnalisé (proxy / passerelle)"},
+    {"prefs.label.anthropic_api_key", "Anthropic API key", u8"Clé d'API Anthropic"},
+    {"prefs.label.anthropic_model", "Anthropic model", u8"Modèle Anthropic"},
+    {"prefs.label.ollama_model", "Ollama model", u8"Modèle Ollama"},
+    {"prefs.label.ollama_base_url", "Ollama base URL", u8"URL de base d'Ollama"},
+    {"prefs.label.deepseek_api_key", "DeepSeek API key", u8"Clé d'API DeepSeek"},
+    {"prefs.label.deepseek_model", "DeepSeek model", u8"Modèle DeepSeek"},
+    {"prefs.label.reasoning_effort", "Default reasoning effort", u8"Effort de raisonnement par défaut"},
+    {"prefs.label.agents_md_global", "Global agents.md path", u8"Chemin de l'agents.md global"},
+    {"prefs.label.agents_md_project", "Project agents.md path (override)",
+     u8"Chemin de l'agents.md du projet (prioritaire)"},
+    {"prefs.label.agents_md_discover", "Auto-discover project agents.md (walk up from cwd)",
+     u8"Détecter l'agents.md du projet (en remontant depuis le dossier courant)"},
+    {"prefs.label.dictation_mode", "Mode", u8"Mode"},
+    {"prefs.label.single_click_edit", "Single-click to edit grid cells",
+     u8"Modifier les cellules de la grille en un clic"},
+    {"prefs.label.row_hover_highlight", "Highlight whole row on hover", u8"Surligner toute la ligne au survol"},
+    {"prefs.label.load_parent_issues", "Load parent issues", u8"Charger les tickets parents"},
+    {"prefs.label.delta_sync", "Reload only changed issues", u8"Recharger seulement les tickets modifiés"},
+    {"prefs.label.long_text_preview", "Open long-text editor in preview mode",
+     u8"Ouvrir l'éditeur de texte long en mode aperçu"},
+    {"prefs.label.work_log_templates", "Work Log Description Templates",
+     u8"Modèles de description de saisie du travail"},
+    {"prefs.label.quick_comments", "Grid Right-Click Quick Comments",
+     u8"Commentaires rapides du clic droit dans la grille"},
+    {"prefs.label.annotate_comments", "Annotate Quick Comments", u8"Commentaires rapides d'Annoter"},
+    {"prefs.label.new_issue_templates", "New issue description templates",
+     u8"Modèles de description des nouveaux tickets"},
+    {"annotate.prefs.ignore_keywords", "Ignore keywords (comma or newline)",
+     u8"Mots-clés ignorés (virgule ou saut de ligne)"},
+    {"annotate.prefs.cache_size", "Changelist cache size", u8"Taille du cache de changelists"},
+    {"annotate.prefs.cache_size_tip", "Max changelist-describe entries cached during annotate (clamped 16..8192).",
+     u8"Nombre max. de descriptions de changelist mises en cache pendant l'annotation (limité à 16..8192)."},
+    {"annotate.prefs.placeholders", "Placeholders: {file} {line} {cl}", u8"Variables : {file} {line} {cl}"},
+    {"annotate.prefs.checking", "Checking...", u8"Vérification..."},
+    {"annotate.prefs.path_not_checked", "Could not check this path.", u8"Impossible de vérifier ce chemin."},
+    {"annotate.prefs.exe_found", "Found.", u8"Trouvé."},
+    {"annotate.prefs.browse", "Browse...", u8"Parcourir..."},
+    {"annotate.prefs.callstack_caption", "Callstack from Jira", u8"Pile d'appels depuis Jira"},
+    {"annotate.prefs.callstack_help",
+     "When set, the callstack buffer is filled from this field for the selected issue when Annotate is shown, when the "
+     "selected issue changes, or when you open Annotate for an issue from the grid.",
+     u8"Si défini, la zone de pile d'appels est remplie depuis ce champ pour le ticket sélectionné quand Annoter "
+     u8"s'affiche, quand le ticket sélectionné change ou quand vous ouvrez Annoter pour un ticket depuis la grille."},
+    {"annotate.prefs.callstack_field", "Callstack source field", u8"Champ source de la pile d'appels"},
+    {"annotate.prefs.callstack_tip",
+     "Choose which Jira field supplies callstack text for the selected issue whenever Annotate is shown or the "
+     "selection changes (including opening Annotate from the grid).",
+     u8"Choisissez le champ Jira qui fournit la pile d'appels du ticket sélectionné chaque fois qu'Annoter s'affiche "
+     u8"ou que la sélection change (y compris en ouvrant Annoter depuis la grille)."},
+    {"annotate.prefs.before_cl_caption", "Before changelist (Jira)", u8"Avant la changelist (Jira)"},
+    {"annotate.prefs.before_cl_help",
+     "When set, opening Annotate on an issue fills \"Before changelist\" from this field (digits only). Autoselect "
+     "matches a field named \"Last Found CL\".",
+     u8"Si défini, ouvrir Annoter sur un ticket remplit « Avant la changelist » depuis ce champ (chiffres uniquement). "
+     u8"La sélection automatique cherche un champ nommé « Last Found CL »."},
+    {"annotate.prefs.before_cl_field", "Before-changelist field", u8"Champ « Avant la changelist »"},
+    {"annotate.prefs.before_cl_tip",
+     "Jira field whose value pre-fills Before changelist when Annotate opens on an issue.",
+     u8"Champ Jira dont la valeur préremplit « Avant la changelist » quand Annoter s'ouvre sur un ticket."},
+    {"annotate.prefs.last_occ_caption", "Last occurrences date (Jira)", u8"Date des dernières occurrences (Jira)"},
+    {"annotate.prefs.last_occ_help",
+     "When set, opening Annotate on an issue pre-fills the \"or day\" date from this field (ISO or parseable date). "
+     "Otherwise the date stays empty. Autoselect matches \"Last Occurrences\" or \"Last Occurances\".",
+     u8"Si défini, ouvrir Annoter sur un ticket préremplit la date « ou jour » depuis ce champ (date ISO ou reconnue). "
+     u8"Sinon, la date reste vide. La sélection automatique cherche « Last Occurrences » ou « Last Occurances »."},
+    {"annotate.prefs.last_occ_field", "Last-occurrences date field", u8"Champ de date des dernières occurrences"},
+    {"annotate.prefs.last_occ_tip",
+     "Jira date field used to seed the Before-changelist day picker when Annotate opens.",
+     u8"Champ de date Jira qui initialise le sélecteur de jour « Avant la changelist » quand Annoter s'ouvre."},
+    {"annotate.prefs.path_remaps_help",
+     "Rewrite source-path prefixes before resolving callstack frames. Longest matching prefix wins; add rules in any "
+     "order.",
+     u8"Réécrit les préfixes des chemins source avant de résoudre la pile d'appels. Le plus long préfixe correspondant "
+     u8"l'emporte ; ajoutez les règles dans n'importe quel ordre."},
+    {"annotate.prefs.remap_from", "from", u8"de"},
+    {"annotate.prefs.remap_to", "to", u8"vers"},
+    {"annotate.prefs.remap_add", "Add path remap", u8"Ajouter une réécriture de chemin"},
+    {"annotate.prefs.color_info", "Status info", u8"Statut : information"},
+    {"annotate.prefs.color_error", "Status error", u8"Statut : erreur"},
+    {"annotate.prefs.color_warning", "Status warning", u8"Statut : avertissement"},
+    {"annotate.prefs.color_find", "Find highlight", u8"Surlignage de recherche"},
+    {"annotate.prefs.color_disabled", "Text disabled", u8"Texte désactivé"},
+    {"annotate.prefs.color_import", "Import existing", u8"Import existant"},
+    {"annotate.prefs.color_cl_title", "CL tooltip title", u8"Titre de l'infobulle de CL"},
 };
 
 std::mutex& LocalizationMutex() {
@@ -2449,7 +2878,7 @@ const char* StoreTempString(std::string value) {
 // CPP_CODE_AUDIT.md #25: return override strings through StoreTempString (a copy into a
 // thread-local ring) instead of `overrideIt->second.c_str()` — a pointer straight into
 // OverridesRef()'s map. The caller (T() / TranslateSource()) reads the returned pointer
-// AFTER releasing LocalizationMutex(); SetLanguage() -> LoadOverridesLocked() ->
+// AFTER releasing LocalizationMutex(); SetLanguage() -> SwitchLanguageLocked() ->
 // OverridesRef().clear() destroys the strings the map owned, so a raw pointer into the
 // map dangles the moment a language switch races the caller's read.
 const char* TranslateEntryLocked(const TranslationEntry& entry, const char* fallback) {
@@ -2470,10 +2899,8 @@ const char* TranslateEntryLocked(const TranslationEntry& entry, const char* fall
     return fallback ? fallback : (entry.English ? entry.English : "");
 }
 
+// Call after SwitchLanguageLocked, which drops the previous language's overrides.
 void LoadOverridesLocked(const std::string& language) {
-    OverridesRef().clear();
-    MissingKeysRef().clear();
-
     const std::string path = ConfigManager::GetRuntimeAssetDirectory() + "Locales/" + language + ".json";
     const nlohmann::json root = ConfigManager::LoadJsonFile(path);
     if (!root.is_object()) {
@@ -2558,14 +2985,26 @@ std::uint64_t& LanguageGenerationRef() {
     static std::uint64_t generation = 0; // guarded by LocalizationMutex()
     return generation;
 }
+
+void SwitchLanguageLocked(const std::string& normalized) {
+    CurrentLanguageRef() = normalized;
+    ++LanguageGenerationRef();
+    OverridesRef().clear();
+    MissingKeysRef().clear();
+}
 } // namespace
 
 void SetLanguage(const std::string& code) {
     const std::string normalized = NormalizeLanguageCode(code);
     std::lock_guard<std::mutex> lock(LocalizationMutex());
-    CurrentLanguageRef() = normalized;
-    ++LanguageGenerationRef();
+    SwitchLanguageLocked(normalized);
     LoadOverridesLocked(normalized);
+}
+
+void SetLanguageWithoutOverrides(const std::string& code) {
+    const std::string normalized = NormalizeLanguageCode(code);
+    std::lock_guard<std::mutex> lock(LocalizationMutex());
+    SwitchLanguageLocked(normalized);
 }
 
 std::uint64_t LanguageGeneration() {

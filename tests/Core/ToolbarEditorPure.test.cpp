@@ -290,3 +290,12 @@ TEST_CASE("CommandArgsSummary: names, required marks and allowed values") {
     action.Enum = {"toggle", "show"};
     CHECK(CommandArgsSummary({id, action}) == "id (required), action: toggle | show");
 }
+
+TEST_CASE("MayEditTrackerButtons: only with a tracker whose saved buttons were read (#2898)") {
+    using smatchet::toolbar_editor::MayEditTrackerButtons;
+    PersistentViewsFile loaded; // no file, or one without buttons, is fine
+    CHECK(MayEditTrackerButtons(true, loaded));
+    CHECK_FALSE(MayEditTrackerButtons(false, loaded));
+    loaded.FromUnreadableFile = true;
+    CHECK_FALSE(MayEditTrackerButtons(true, loaded));
+}

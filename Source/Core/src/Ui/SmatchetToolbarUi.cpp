@@ -476,11 +476,11 @@ void SmatchetToolbarUi::SyncEditorOpenRequest(AppController& app, TrackerConfig&
     if (be) {
         editTrackerType_ = be->Connectivity().GetTrackerType();
         editTrackerKey_ = ConfigManager::NormalizeViewsBackendKey(editTrackerType_);
-        editHasTracker_ = true;
         // Pillar-2: intentionally synchronous — rare one-shot on explicit editor-open; sub-100ms single-file read,
         // async would force a loading state into a modal that opens fully populated. Guard warn here is acceptable
         // residue.
         const PersistentViewsFile disk = ConfigManager::LoadPersistentViewsFromDisk();
+        editHasTracker_ = smatchet::toolbar_editor::MayEditTrackerButtons(true, disk);
         const auto it = disk.Backends.find(editTrackerKey_);
         if (it != disk.Backends.end()) {
             trackerEditBuf_ = it->second.ToolbarAppend;
@@ -531,12 +531,17 @@ SmatchetToolbarUi::EditorCtx SmatchetToolbarUi::DrawEditorScopeSelector() {
     }
     ImGui::SameLine();
     {
-        const std::string trackerLabel =
-            std::string(editHasTracker_
-                            ? SmatchetLocalization::Format("toolbar.editor.scope_tracker", "Current tracker: %s",
-                                                           editTrackerType_.c_str())
-                            : SmatchetLocalization::T("toolbar.editor.scope_tracker_none", "Current tracker: (none)")) +
-            "##scopeTracker";
+        std::string trackerLabel =
+            SmatchetLocalization::T("toolbar.editor.scope_tracker_none", "Current tracker: (none)");
+        if (editHasTracker_) {
+            trackerLabel = SmatchetLocalization::Format("toolbar.editor.scope_tracker", "Current tracker: %s",
+                                                        editTrackerType_.c_str());
+        } else if (!editTrackerKey_.empty()) {
+            trackerLabel = SmatchetLocalization::Format("toolbar.editor.scope_tracker_unreadable",
+                                                        "Current tracker: %s (saved buttons could not be read)",
+                                                        editTrackerType_.c_str());
+        }
+        trackerLabel += "##scopeTracker";
         if (!editHasTracker_) {
             ImGui::BeginDisabled();
         }

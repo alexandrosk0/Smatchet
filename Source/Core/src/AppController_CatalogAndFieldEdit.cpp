@@ -513,6 +513,8 @@ void AppController::RefreshLocalDataCheckedImpl_(GridLiveContext& ctx, const std
                 // A row saved after this read started is newer than the copy the read holds: put it back on top.
                 const bool overlaid = ctx.localRefreshGate_.OverlayNewerSavedRows(
                     latestTickets, refreshTicket, ctx.backendGeneration_.load(), cacheKey);
+                // A sync may have filled the pane while this read ran, in the tracker's order: keep the shown order.
+                smatchet::OrderTicketsLikeRoster(latestTickets, ctx.ActiveTickets);
                 LOG_TRACE("cache.rows: refresh of pane '%s' applied: ticket=%llu rows=%zu owned_set=%d overlay=%d",
                           ctx.PaneId.c_str(), static_cast<unsigned long long>(refreshTicket), latestTickets.size(),
                           hasOwned ? 1 : 0, overlaid ? 1 : 0);
@@ -723,9 +725,7 @@ AppController::PaneRosterReadResult AppController::ReadPaneRosterFromCache_(Loca
         if (!admitId.empty()) {
             owned.push_back(admitId); // GetTicketsByIds reads a repeated id once
         }
-        result.Rows = cache.GetTicketsByIds(cacheKey, owned);
-        std::sort(result.Rows.begin(), result.Rows.end(),
-                  [](const CachedTicket& a, const CachedTicket& b) { return a.id < b.id; });
+        result.Rows = cache.GetTicketsByIds(cacheKey, owned); // in the order of `owned`: the tracker's listing
         break;
     case smatchet::PaneRosterRead::Nothing:
         break;

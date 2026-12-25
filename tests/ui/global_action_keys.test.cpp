@@ -49,8 +49,6 @@
 #include <string>
 #include <vector>
 
-extern UiDrawSession g_ui;
-
 namespace {
 
 const char* const kPaletteWindow = "##cmdpalette";

@@ -78,26 +78,6 @@ Last-reviewed: 2026-12-22
   Last-reviewed: 2026-12-22
 
   Applied 2026-12-22. Action 1: `cmake --preset posix-core-check -DSMATCHET_BUILD_TESTS=ON -DSMATCHET_SANITIZER=tsan` now builds `SmatchetCommandsTests` with ThreadSanitizer, and the nightly TSan workflow runs its field-catalog cases in a job of their own. On Linux the 74 cases ran with no race reported; with the catalog mutex removed from the apply, the same run reports data races and use-after-free.
-- 2026-10-06 · agent-surface flip review · [debt] · P3 — two command help strings still name `agents/scripts/core/dump-triage.sh` at the host root
-
-Details:
-After the flip the dump triage script lives in the `agent-layer/` mount, so it is at
-`agent-layer/agents/scripts/core/dump-triage.sh` from the host root. Two help strings in
-`Source/Core/src/Commands/Builtin/BuiltinCommands_Debug.cpp` (`debug.thread_dump`'s note and
-`debug.dump_self`'s description) still give the old path, and so does a comment in
-`Source/Core/include/Diagnostics/SelfDump.h`. `docs/guides/cli.md` already names the new one. The flip
-PR kept product C++ out of its diff, because any `Source/Core/` change trips the test-delta gate.
-
-Concrete next action:
-- Change both strings and the `SelfDump.h` comment to `agent-layer/agents/scripts/core/dump-triage.sh`.
-  In `tests/Commands/BuiltinCommandsDispatch.test.cpp`, the `debug.dump_self` case already looks the
-  command up; add a check that its `Description` names the new path. That test satisfies the test-delta
-  gate, so no override label is needed.
-
-Resolution: both help strings and the `SelfDump.h` comment name `agent-layer/agents/scripts/core/dump-triage.sh`;
-`tests/Commands/BuiltinCommandsDispatch.test.cpp` pins the path in both.
-Status: applied (2026-12-22; was: open)
-Last-reviewed: 2026-12-22
 
 # `postmortem-owed.sh`'s batched GraphQL fetch times out at the default window, and the failure reads as "last 20 merges clean"
 

@@ -84,12 +84,6 @@
 #include <string>
 #include <vector>
 
-// g_ui — the shared bag of UI-thread visibility flags + the live TrackerConfig
-// (g_ui.cfg). We set showPreferences / requestPreferencesFocus and read
-// preferencesCategory / showDockDebug exactly as the real Windows menu / dispatch
-// paths do. Same handle the funcsize_preferences_tabs pilot drives.
-extern UiDrawSession g_ui;
-
 namespace {
 
 using prefs_test::DismissAppUpdateModal;
