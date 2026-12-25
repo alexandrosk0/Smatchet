@@ -44,7 +44,12 @@ class LuaScriptLibraryService {
 
     /// True when the consent gate is off or the script's current bytes are approved. On a block,
     /// `outReason` says why and, when `interactive`, the Scripting window is requested.
+    /// Answers a question about the file only: to run the script use ReadConsentedLuaScript, because the
+    /// file may change between this call and a second read.
     bool IsLuaScriptConsented(const std::string& resolvedPath, bool interactive, std::string& outReason);
+    /// Reads the script once and hands back its bytes when they may run (non-interactive). On false
+    /// `outReason` says why and `outBytes` is empty. The caller runs these bytes and never reopens the file.
+    bool ReadConsentedLuaScript(const std::string& resolvedPath, std::string& outBytes, std::string& outReason);
     /// The same decision for bytes the caller already read from `resolvedPath`: no file I/O, so the
     /// bytes checked are exactly the bytes that run, and a check on the UI thread does not touch disk.
     bool IsLuaScriptBytesConsented(const std::string& resolvedPath, const std::string& bytes, bool interactive,

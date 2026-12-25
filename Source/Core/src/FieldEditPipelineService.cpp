@@ -553,6 +553,11 @@ FieldEditCommitOutcome FieldEditPipelineService::CommitOrQueueBound(const FieldE
                   req.IssueId.c_str(), req.Field.Id.c_str());
         return QueuePreparedEdit(req, target, false);
     }
+    if (req.QueueBehindPending && queueable && deps_.HasQueuedFieldEdit(target.BackendKey, req.IssueId, req.Field.Id)) {
+        LOG_DEBUG("FieldEditPipelineService::CommitOrQueue queueing behind a queued edit issue=%s field=%s",
+                  req.IssueId.c_str(), req.Field.Id.c_str());
+        return QueuePreparedEdit(req, target, false);
+    }
 
     FieldEditCommitOutcome out;
     out.Apply = SubmitFieldEditNetworkOnly(req, target);

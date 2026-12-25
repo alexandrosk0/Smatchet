@@ -306,8 +306,23 @@ bool LuaScriptLibraryService::IsLuaScriptBytesConsented(const std::string& resol
     return false;
 }
 
+bool LuaScriptLibraryService::ReadConsentedLuaScript(const std::string& resolvedPath, std::string& outBytes,
+                                                     std::string& outReason) {
+    outReason.clear();
+    if (!ReadLuaScriptBytesCapped(resolvedPath, outBytes)) {
+        outBytes.clear();
+        outReason = kConsentUnreadableReason;
+        return false;
+    }
+    if (!IsLuaScriptBytesConsented(resolvedPath, outBytes, /*interactive=*/false, outReason)) {
+        outBytes.clear();
+        return false;
+    }
+    return true;
+}
+
 const char* const LuaScriptLibraryService::kConsentUnreadableReason =
-    "script could not be read for consent verification";
+    "script could not be read for consent verification (missing, unreadable or larger than 8 MiB)";
 
 bool LuaScriptLibraryService::ReadScriptBytesCapped(const std::string& resolvedPath, std::string& outBytes) {
     return ReadLuaScriptBytesCapped(resolvedPath, outBytes);
