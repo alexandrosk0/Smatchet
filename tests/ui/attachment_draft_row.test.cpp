@@ -97,6 +97,7 @@ class RowFixture {
 
 bool s_drawRowHost = false;
 bool s_rowHostDescription = false; // adds a description column, whose box is taller than the ID cell
+bool s_rowHostMoreFields = false;  // adds an environment and a labels column
 
 void DrawRowHost(ImGuiTestContext*) {
     AppController* app = SmatchetActiveUiTestAppController();
@@ -111,6 +112,13 @@ void DrawRowHost(ImGuiTestContext*) {
     if (s_rowHostDescription) {
         cols[2].ColumnKind = TicketGridColumn::Kind::FieldValue;
         cols[2].FieldId = "description";
+    }
+    if (s_rowHostMoreFields) {
+        for (const char* fieldId : {"environment", "labels"}) {
+            cols.emplace_back();
+            cols.back().ColumnKind = TicketGridColumn::Kind::FieldValue;
+            cols.back().FieldId = fieldId;
+        }
     }
     ImGui::SetNextWindowSize(ImVec2(900.0f, 400.0f), ImGuiCond_Appearing);
     if (ImGui::Begin(kRowHost, nullptr, ImGuiWindowFlags_NoSavedSettings)) {
@@ -1410,9 +1418,53 @@ void RegisterChipLabelCut(ImGuiTestEngine* engine) {
     };
 }
 
+std::string SentText(RowFixture& row, const char* fieldId) {
+    const auto& sent = row.Fake().LastCreateFieldValues();
+    const auto it = sent.find(fieldId);
+    return it == sent.end() ? std::string() : it->second;
+}
+
+void PasteText(ImGuiTestContext* ctx, const std::string& text) {
+    ImGui::SetClipboardText(text.c_str());
+    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_V);
+    ctx->Yield(2);
+}
+
+// How the row's text fields work today: a text over 511 bytes is cut without a word (#3259), and the labels field is a
+// plain text box.
+void RegisterRowTextFieldsToday(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AttachmentDraftRow", "Fields_CutAt511AndPlainLabels");
+    t->GuiFunc = DrawRowHost;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        RowFixture row(ctx);
+        if (!row.Ready()) {
+            return;
+        }
+        BucketE::UiTestWriteScope writable;
+        g_ui.cfg.ReadOnlyMode = true; // only the test's own table draws the row
+        ClearRow(row.App());
+        s_rowHostMoreFields = true;
+        if (OpenRow(ctx, "")) {
+            PasteText(ctx, std::string(900, 's'));
+            ctx->KeyPress(ImGuiKey_Tab); // summary -> environment
+            PasteText(ctx, std::string(1500, 'e'));
+            ctx->KeyPress(ImGuiKey_Tab); // environment -> labels
+            ctx->KeyChars("typed-by-hand");
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(CreateWithCtrlEnter(ctx));
+            IM_CHECK_EQ_NO_RET(SentText(row, "summary").size(), 511u);
+            IM_CHECK_EQ_NO_RET(SentText(row, "environment").size(), 511u);
+            IM_CHECK_STR_EQ_NO_RET(SentText(row, "labels").c_str(), "typed-by-hand");
+        }
+        s_rowHostMoreFields = false;
+        CloseRow(ctx, row.App());
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterAttachmentDraftRowTests(ImGuiTestEngine* engine) {
+    RegisterRowTextFieldsToday(engine);
     RegisterBannerNamesKeyAndFile(engine);
     RegisterBannerCleanCreate(engine);
     RegisterChipRemove(engine);
