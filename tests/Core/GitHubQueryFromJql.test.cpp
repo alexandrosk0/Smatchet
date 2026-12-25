@@ -557,6 +557,22 @@ TEST_CASE("TranslateJqlToGitHubSearch — state takes open / closed only (#3022)
     }
 }
 
+TEST_CASE("TranslateJqlToGitHubSearch — state: next to values with punctuation (#3022, #2942)") {
+    const auto mixed = TranslateJqlToGitHubSearch("is:issue state:open label:area:ui label:C++", "o", "r");
+    CHECK(mixed.Query == "repo:o/r is:issue is:open label:\"area:ui\" label:\"C++\"");
+    CHECK(mixed.Warning.empty());
+
+    // A value is read whole, so one that only starts with a known state is unknown, not cut down to it.
+    // After an operator, `>=` starts a value; between a field and a value it is an operator.
+    for (const char* q : {"state:open/closed", "state:>=open", "labels >= C++"}) {
+        CAPTURE(q);
+        const auto r = TranslateJqlToGitHubSearch(q, "", "");
+        CHECK(r.Query.empty());
+        CHECK_FALSE(r.Warning.empty());
+    }
+    CHECK(TranslateJqlToGitHubSearch("label:>=5", "", "").Query == "label:\">=5\"");
+}
+
 // #2942 — an unquoted value was cut at the first character that is no identifier character.
 TEST_CASE("TranslateJqlToGitHubSearch — an unquoted value keeps / + : and non-ASCII letters (#2942)") {
     const auto query = [](const std::string& q) {

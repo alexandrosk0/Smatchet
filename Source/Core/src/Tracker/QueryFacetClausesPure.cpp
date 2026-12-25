@@ -89,7 +89,8 @@ bool ScanQuoted(const std::string& q, std::size_t& pos, bool escapes, Tok& tok) 
 }
 
 /// An operator run: "=", "!=", and any other mix of operator bytes as one token. GitHub also reads ":" as an
-/// operator; here only "!=" is two bytes long, and ReadOperator refuses either half of ">=" / "<=".
+/// operator. For GitHub only "!=" is scanned as two bytes here. Its translator keeps ">=" and "<=" whole too; this
+/// scanner splits them, and ReadOperator refuses the clause at the first byte.
 void ScanOperator(const std::string& q, std::size_t& pos, FacetDialect d, Tok& tok) {
     std::size_t end = pos + 1;
     if (d == FacetDialect::GitHubSubset) {
