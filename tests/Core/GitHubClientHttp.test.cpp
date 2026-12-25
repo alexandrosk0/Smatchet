@@ -13,6 +13,7 @@
 #include "HttpRequestCapture.h"
 #include "IssueDraft.h"
 #include "JiraCatalogHttpFixture.h"
+#include "Sync/ChangeMonitorRosterProbe.h"
 #include "TestEnvGuard.h"
 #include "TrackerQuerySuggestCommon.h"
 
@@ -21,6 +22,7 @@
 #include <nlohmann/json.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <string>
 #include <vector>
 
@@ -399,6 +401,79 @@ TEST_CASE("GitHub streamed fetch — a cancel drops the batch, a failed page fil
         CHECK_FALSE(summary.FullSyncCompleted);
         CHECK_FALSE(summary.FetchError.empty());
         CHECK(summary.Error.Kind == TrackerErrorKind::Auth);
+    }
+}
+
+namespace {
+
+// One changed-since monitor cycle (Sync/ChangeMonitorRosterProbe.h) of a real client at the loopback.
+struct GitHubMonitorCycle {
+    bool Applied = false;
+    bool AddNewRows = false;
+    std::vector<CachedTicket> Fetched;
+    std::vector<smatchet::MembershipRemovalVerdict> Verdicts;
+
+    GitHubMonitorCycle(TrackerConfig cfg, const std::string& query, const std::vector<std::string>& residentKeys) {
+        cfg.JqlQuery = query;
+        GitHubClient client("http://bogus.invalid", "ctor-pat");
+        Applied =
+            smatchet::sync::RunChangeProbeCycle(client, cfg, ViewsStore(), /*useRoster=*/false, {}, residentKeys,
+                                                std::chrono::seconds(120), {}, "pane", Fetched, Verdicts, AddNewRows);
+    }
+};
+
+const std::string kMonitorSearchPath = "/graphql";
+const std::string kMonitorCommitsPath = "/repos/o/r/commits";
+
+// The view holds issue 5 and one new commit; issue 9 was closed, issue 10 was deleted.
+void ScriptMonitorCycle(JiraCatalogHttpFixture& fx) {
+    fx.ScriptJson(kMonitorSearchPath, SinglePageSearch(), "POST");
+    fx.ScriptJson(kMonitorCommitsPath,
+                  nlohmann::json::array({nlohmann::json{{"sha", "newsha"}, {"commit", {{"message", "m"}}}}}));
+    fx.ScriptJson("/repos/o/r/issues/9", nlohmann::json{{"number", 9}, {"title", "nine"}, {"state", "closed"}});
+    fx.ScriptRaw("/repos/o/r/issues/10", 404, "{}", "application/json");
+}
+
+} // namespace
+
+TEST_CASE("GitHub change monitor — an issue that left the view is reported, with or without commit rows") {
+    JiraCatalogHttpFixture fx;
+    ScriptMonitorCycle(fx);
+    const std::vector<std::string> queries{"is:issue is:open", "type:all is:open", "type = any", "type:all"};
+    for (const std::string& query : queries) {
+        CAPTURE(query);
+        const GitHubMonitorCycle cycle(GitHubConfig(fx), query, {"o/r#5", "o/r#9", "o/r#10"});
+        CHECK(cycle.Applied);
+        CHECK_FALSE(cycle.AddNewRows);
+        REQUIRE_FALSE(cycle.Fetched.empty());
+        CHECK(cycle.Fetched[0].id == "o/r#5");
+        REQUIRE(cycle.Verdicts.size() == 2);
+        CHECK(cycle.Verdicts[0].issueKey == "o/r#9");
+        CHECK(cycle.Verdicts[0].stillExists);
+        CHECK(cycle.Verdicts[1].issueKey == "o/r#10");
+        CHECK_FALSE(cycle.Verdicts[1].stillExists);
+    }
+}
+
+TEST_CASE("GitHub change monitor — an unreachable tracker skips the cycle and removes nothing") {
+    TrackerConfig cfg;
+    {
+        JiraCatalogHttpFixture fx;
+        cfg = GitHubConfig(fx);
+    } // nothing listens on the port any more
+    const std::vector<std::string> queries{"is:issue is:open", "type:all"};
+    for (const std::string& query : queries) {
+        CAPTURE(query);
+        const GitHubMonitorCycle cycle(cfg, query, {"o/r#5", "o/r@oldsha"});
+        CHECK_FALSE(cycle.Applied);
+        CHECK(cycle.Fetched.empty());
+        CHECK(cycle.Verdicts.empty());
+
+        cfg.JqlQuery = query;
+        GitHubClient client("http://bogus.invalid", "ctor-pat");
+        const auto probe = client.FetchIssuesChangedSince(cfg, ViewsStore(), std::chrono::seconds(120), {});
+        REQUIRE_FALSE(probe);
+        CHECK(probe.error().Kind == TrackerErrorKind::Transport);
     }
 }
 
