@@ -483,8 +483,7 @@ const char* EndpointVerdictDescription(EndpointVerdict v) {
     case EndpointVerdict::RejectedMalformed:
         return "rejected: malformed URL (missing host)";
     case EndpointVerdict::RejectedNonProviderHost:
-        return "rejected: non-provider host — allow it in Preferences (the checkbox under the base URL) to use a "
-               "proxy, a gateway or a server on another machine";
+        return "rejected: non-provider host. To allow it, tick the box under the base URL in Preferences";
     case EndpointVerdict::RejectedInsecureHttp:
         return "rejected: plain http:// to a non-loopback host would send the API key in cleartext";
     }
