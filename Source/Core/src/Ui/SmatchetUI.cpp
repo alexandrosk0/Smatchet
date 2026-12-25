@@ -189,6 +189,13 @@ void SmatchetUI::Draw(AppController& app) {
 }
 
 void SmatchetUI::EndFrame() {
+    if (shiftHiddenForPaste_) {
+        // ImGui asserts at the end of the frame that io.KeyMods still matches the keys that are down.
+        ::ImGuiIO& io = ::ImGui::GetIO();
+        io.KeyMods |= ImGuiMod_Shift;
+        io.KeyShift = true;
+        shiftHiddenForPaste_ = false;
+    }
     UiDrawSession& d = g_ui;
     if (d.effectiveUiMode == EffectiveUiMode::Desktop && d.mobileDockSeeded) {
         drawMobileRestoreDesktopIni(d);

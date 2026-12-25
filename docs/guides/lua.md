@@ -415,9 +415,13 @@ To ensure application stability, Smatchet enforces the following rules on all Lu
 1. **Sandboxing**: The standard `os`, `io`, `package`, `require`, `dofile`, and `load` libraries are removed from the execution environment. You cannot read/write files or execute arbitrary shell commands.
 2. **Instruction Limit**: Smatchet uses Lua debug hooks to prevent runaway scripts.
     - Initial setup scripts (`SmatchetHooks.lua`) are limited to **100,000 instructions**.
-    - Ticket context-menu actions, global quick actions (**Scripts & Actions** -> **Tools & Actions**), MCP tool callbacks, and automation window Lua windows use **100,000 instructions** per invocation (same hook as setup-style runs).
-    - Ticket processing (`process_ticket`) and UI rendering handlers are limited to **10,000 instructions**.
-    If a script exceeds this limit (e.g., via `while true do end`), it will be immediately aborted and an error will be printed to the Lua Console.
+    - Console and MCP snippets, MCP tool callbacks, and UI rendering handlers (cell providers, window draw functions) are limited to **100,000 instructions** per call.
+    - An automation job is limited to **500 million instructions** in total. A job is one script run from **Scripts & Actions** (`process_ticket` for every ticket included), one ticket context-menu action, or one global quick action. Tickets left when the limit is reached are not processed, and the error says how many.
+    - Setup scripts run again, under the same limit, on the separate Lua state an automation job or an MCP tool call gets. If the limit stops one there, the job or the call is refused with an error that names the script, because what the script defined may be incomplete.
+    - Catching the error with `pcall` or `xpcall` does not extend the limit: the script is stopped at its next step. A script that runs inside another one on the same Lua state spends that script's limit.
+    - The limit counts Lua instructions. It cannot interrupt a single long call into a built-in function (a pattern match, a huge repeat count), so keep the inputs of those bounded.
+    If a script exceeds this limit (e.g., via `while true do end`), it is aborted and an error will be printed to the Lua Console.
+3. **Source text only**: scripts, console snippets and MCP snippets must be Lua source. A precompiled chunk (`luac` output) is refused.
 
 ---
 
@@ -434,7 +438,8 @@ This section is for contributors changing the C++ side of the Lua surface. The b
 | `AppController_LuaBindings_{Ui,Ai,Tickets,Draw}.cpp` | The `ui` / `ai` / ticket glues and the `draw` recorder + replay |
 | `AppController_LuaStubs.cpp` | No-op stubs that link when Lua is compiled out |
 | `LuaAutomationHost.cpp` | Automation log and error sinks |
-| `Source/Core/include/Lua/LuaHookGuard.h` | The RAII instruction-count hook (`kLuaHookInstructionBudget`) |
+| `Source/Core/include/Lua/LuaHookGuard.h` | The RAII instruction-count hook (`kLuaHookInstructionBudget`), and the `xpcall` scripts get |
+| `Source/Core/include/Lua/LuaSourceLoad.h` | Compiles the bytes of a script file that was already read and consent-checked |
 | `Source/Core/include/Lua/LuaSandboxedFunctionLoad.h` | Runs consent-checked script bytes in a sandbox and returns one function they define (scenario cell providers) |
 
 `Source/Core/CMakeLists.txt` compiles the six `AppController_LuaBindings*.cpp` sources only when `SMATCHET_WITH_LUA_AUTOMATION` is ON and `AppController_LuaStubs.cpp` only when it is OFF.
@@ -442,7 +447,8 @@ This section is for contributors changing the C++ side of the Lua surface. The b
 ### Rules
 
 - **Stub parity follows where the `AppController` method is defined, not the glue.** A public `AppController` method declared outside the Lua gate but defined in a binding source needs a matching stub in `AppController_LuaStubs.cpp` and its name in `ExpectedLuaPublicSurface()` in `tests/Lua/LuaStubsCompile.test.cpp`, or the Lua-OFF build fails to link. A glue that calls an always-on method defined in an always-compiled TU (`AppController_AiContext.cpp`: `AddAiContext`, `ClearAiContext`, `PromptAi`, kept ungated so the glue is stable across Lua ON/OFF) needs no stub, and neither does a method declared inside the `#if defined(SMATCHET_WITH_LUA_AUTOMATION)` block (its callers are gated too). Don't add a no-op mirror the build does not need.
-- **Keep the sandbox and the hook on.** Scripts run in the sandboxed library set with the instruction-count hook installed (`LuaHookGuard`; the restrictions and budgets are in § 4). Never disable either, even for a test.
+- **Keep the sandbox and the hook on.** Scripts run in the sandboxed library set with the instruction-count hook installed (`LuaHookGuard`; the restrictions and budgets are in § 4). Never disable either, even for a test. A hook of its own raises its error with `RaiseLuaLimitError`, never a bare `luaL_error`, which a script can catch and carry on.
+- **Run the bytes you checked.** Get a script's bytes from `LuaScriptLibraryService::ReadConsentedLuaScript` and compile those with `LoadLuaSourceBytes`; never pass its path to `load_file` or `script_file`. Every host-side load passes `kLuaSourceTextOnly`.
 - **No per-frame Lua on a hot path.** Per-frame Lua dispatch was measured at about 390 µs per grid cell against about 5 µs for a replayed recording (`docs/plans/shipped/lua-recorded-cmd-list.md`). Don't expose a binding that runs per cell per frame unless the user accepts that cost; use the recorder path (`register_field_display_cached`), and write the per-frame trade-off in a comment at any binding that is hot anyway.
 - **Parse untrusted JSON bounded.** A binding that parses a string from Lua goes through `smatchet::json_safe::ParseBounded` (as `decode_json` and `mcp.register_tool`'s `parameters_json` do) and returns the error string to Lua; never a bare `nlohmann::json::parse`, never a throw across the sol2 boundary.
 - **sol2 v2.20.6 limits.** A usertype member function (a `draw` recorder method) takes plain arguments only: sol2 rejects a member-function pointer whose first parameter is `sol::this_state`, so a member reports misuse by throwing `std::runtime_error`, which sol2's protected call surfaces as a Lua error. Free glue functions may take `sol::this_state` (see `AppController_LuaBindingsCore.cpp`). `state.new_usertype<T>(name, ...)` takes the name plus alternating method-name / member-pointer pairs, with no `sol::no_constructor` sentinel. Use `sol::optional<T>` for nullable arguments and `sol::protected_function` to store callbacks.

@@ -21,8 +21,8 @@
 # stub's orphans. They assert the attempt is killed at its bound, logged as a
 # timeout, reaped, and retried like a collapse, and that the step's wall-clock
 # stays bounded. A control case shows the old `$(…)` shape wedging on the same
-# stub. A lint case holds every workflow and every CI-invoked --spawn script to
-# a file-backed capture.
+# stub. A lint case holds every workflow and every script under scripts/ to a
+# file-backed capture of a --spawn run.
 #
 # selftest: asserts-failure — the hang cases assert the timeout / broken path
 # and a bounded wall-clock, not just a pass.
@@ -118,12 +118,24 @@ EOF
     chmod +x "$SANDBOX/ws/build/ninja-ui-test-msvc/Smatchet.exe"
 }
 
+# _run_lane_integrity — the blocking step that reads the sentinel; sets RC and OUT.
+_run_lane_integrity() {
+    _extract_step "Lane-integrity — bucket-E did not pass-nothing" "$SANDBOX/lane.sh"
+    RC=0
+    OUT="$(SMATCHET_LANE_STATUS_FILE="$SANDBOX/ws/build/tmp/lane-status" GITHUB_STEP_SUMMARY="$SANDBOX/summary" \
+        bash -eo pipefail "$SANDBOX/lane.sh" 2>&1)" || RC=$?
+}
+
 # _run_step <cap-secs> — run the extracted step the way Actions does (bash -eo pipefail) from
 # its working directory, with the 680 s bound cut to 2 s; sets RC, ELAPSED and OUT.
 _run_step() {
     _extract_step "Run bucket-E ImGui Test Engine scenario" "$SANDBOX/step.sh"
     grep -q '^ *attempt_bound_secs=680$' "$SANDBOX/step.sh"
     sed -i 's/^\( *\)attempt_bound_secs=680$/\1attempt_bound_secs=2/' "$SANDBOX/step.sh"
+    if [ -n "${DEADLINE_MS:-}" ]; then
+        grep -q '^ *deadline_ms=560000$' "$SANDBOX/step.sh"
+        sed -i "s/^\( *\)deadline_ms=560000$/\1deadline_ms=$DEADLINE_MS/" "$SANDBOX/step.sh"
+    fi
     local start=$SECONDS
     RC=0
     (
@@ -179,11 +191,100 @@ _run_step() {
     [ "$ELAPSED" -lt 40 ]
     grep -q 'bucket-E: attempt 1/3 hit the 2s per-attempt bound' <<<"$OUT"
     grep -q 'bucket-E: attempt 2/3 accepted (status=ok passed=7 failed=0)' <<<"$OUT"
+    # Counted, not `! grep`: errexit ignores a negated command that is not the test's last line.
+    [ "$(grep -c 'ms --timeout deadline' <<<"$OUT")" -eq 0 ]
     [ "$(wc -l < "$SANDBOX/taskkill.log")" -eq 2 ]
     grep -qx 'status=ok passed=7 failed=0' "$SANDBOX/ws/build/tmp/lane-status"
 }
 
-@test "lint: no workflow or CI-invoked script captures a --spawn run through a pipe" {
+@test "an attempt that trips the CLI's --timeout deadline is named as a deadline, not a test failure" {
+    _need_stub_host
+    _mk_workspace
+    # The parent's own deadline envelope on every attempt: no counts, so the lane still ends red,
+    # after one retry instead of two.
+    cat > "$SANDBOX/ws/build/ninja-ui-test-msvc/Smatchet.exe" <<'EOF'
+#!/usr/bin/env bash
+echo '{"command":"ui_test.run","error":{"code":"timeout","message":"--spawn: scenario did not finish within expected time."},"ok":false}' >&2
+exit 8
+EOF
+    chmod +x "$SANDBOX/ws/build/ninja-ui-test-msvc/Smatchet.exe"
+    _run_step 60
+    echo "$OUT"
+    [ "$RC" -eq 8 ]
+    [ "$(grep -c '^::warning::bucket-E: attempt ./3 hit the 560000 ms --timeout deadline (rc=8)' <<<"$OUT")" -eq 2 ]
+    [ "$(grep -c 'transient collapse' <<<"$OUT")" -eq 0 ]
+    [ "$(grep -c 'per-attempt bound' <<<"$OUT")" -eq 0 ]
+    grep -qx 'status=timeout passed=0 failed=1' "$SANDBOX/ws/build/tmp/lane-status"
+    [ "$(grep -c "child log at the deadline: no 'Tests Result' line" <<<"$OUT")" -eq 2 ]
+    _run_lane_integrity
+    echo "$OUT"
+    [ "$RC" -eq 1 ]
+    grep -q '::error::lane-integrity — bucket-E ran out of time' <<<"$OUT"
+    grep -qx 'BROKEN-LANE: Bucket-E UI tests (Mesa headless GL)' "$SANDBOX/summary"
+    # The message this keys on is the CLI's own wording.
+    grep -q 'scenario did not finish within expected time' "$REPO_ROOT/Source/Standalone/CliDispatch.cpp"
+}
+
+@test "a suite that failed tests and then missed the deadline has its result line shown" {
+    _need_stub_host
+    _mk_workspace
+    printf 'Tests Result: Errors (424/425 passed)\r\n' > "$SANDBOX/ws/build/ninja-ui-test-msvc/child.log"
+    cat > "$SANDBOX/ws/build/ninja-ui-test-msvc/Smatchet.exe" <<'EOF'
+#!/usr/bin/env bash
+echo "[spawn] child stdout/stderr -> child.log"
+echo '{"command":"ui_test.run","error":{"code":"timeout","message":"--spawn: scenario did not finish within expected time."},"ok":false}' >&2
+exit 8
+EOF
+    chmod +x "$SANDBOX/ws/build/ninja-ui-test-msvc/Smatchet.exe"
+    _run_step 60
+    echo "$OUT"
+    [ "$RC" -eq 8 ]
+    [ "$(grep -c 'child log at the deadline: Tests Result: Errors (424/425 passed)$' <<<"$OUT")" -eq 2 ]
+}
+
+@test "the job cap covers three attempts killed at the outer bound after a slow build" {
+    _need_yaml
+    cap="$("$PY3" -c 'import sys,yaml
+print(yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["jobs"]["bucket-e-ui-tests"]["timeout-minutes"])' "$WF")"
+    bound="$(sed -n 's/^ *attempt_bound_secs=\([0-9]*\)$/\1/p' "$WF")"
+    # 1200 s: the slowest build seen before this step (1176 s, run 50923365877). 60 s: the steps after it.
+    [ $((3 * (bound + 5) + 1200 + 60)) -le $((cap * 60)) ]
+}
+
+@test "a deadline trip on attempt 1 is retried and a clean attempt 2 is accepted" {
+    _need_stub_host
+    _mk_workspace
+    _mk_exe 0
+    sed -i '3a if [ ! -e "$SANDBOX/tripped" ]; then : > "$SANDBOX/tripped"; echo "scenario did not finish within expected time" >&2; exit 8; fi' \
+        "$SANDBOX/ws/build/ninja-ui-test-msvc/Smatchet.exe"
+    _run_step 60
+    echo "$OUT"
+    [ "$RC" -eq 0 ]
+    grep -q 'attempt 1/3 was cut off by the deadline, retrying once' <<<"$OUT"
+    grep -qx 'status=ok passed=7 failed=0' "$SANDBOX/ws/build/tmp/lane-status"
+    _run_lane_integrity
+    [ "$RC" -eq 0 ]
+    [ ! -s "$SANDBOX/summary" ]
+}
+
+@test "every attempt prints its share of the deadline, and a green one warns from 85%" {
+    _need_stub_host
+    _mk_workspace
+    _mk_exe 0
+    _run_step 60
+    echo "$OUT"
+    grep -qE '^bucket-E: attempt 1/3 used [0-9]+s of the 560s --timeout deadline \([0-9]+%' <<<"$OUT"
+    [ "$(grep -c 'of its --timeout deadline' <<<"$OUT")" -eq 0 ]
+    # The same run against a deadline it nearly fills: one second or more of 1 s.
+    sed -i '2i sleep 1.1' "$SANDBOX/ws/build/ninja-ui-test-msvc/Smatchet.exe"
+    DEADLINE_MS=1000 _run_step 60
+    echo "$OUT"
+    [ "$RC" -eq 0 ]
+    grep -qE '^::warning::bucket-E: attempt 1/3 used [0-9]+% of its --timeout deadline' <<<"$OUT"
+    grep -q 'attempt 1/3 accepted (status=ok' <<<"$OUT"
+}
+
+@test "lint: no workflow or script captures a --spawn run through a pipe" {
     _need_yaml
     run "$PY3" - "$REPO_ROOT" <<'EOF'
 import glob, os, re, sys, yaml
@@ -218,50 +319,69 @@ def logical_lines(text):
     if buf:
         yield buf
 
+def commands(text, cap=40):
+    """logical_lines, plus the following lines while a `$(` / `<(` is still open (up to <cap>).
+
+    Not followed across lines: a backtick capture, and a `$(` holding a `case` pattern's bare `)`."""
+    lines, i = list(logical_lines(text)), 0
+    while i < len(lines):
+        n = 1
+        while n < cap and i + n < len(lines) and walk("\n".join(lines[i:i + n]))[1]:
+            n += 1
+        joined = "\n".join(lines[i:i + n])
+        if walk(joined)[1]:  # never closed within the cap: judge this line alone
+            joined, n = lines[i], 1
+        yield joined
+        i += n
+
 def violations(text):
     """A --spawn CLI run (outside quotes) inside an open $( / <( / backtick, or piped on."""
-    found = []
-    for line in logical_lines(text):
-        if "--spawn" not in line or not EXE.search(line):
-            continue
-        # stack holds (opener, quote state to restore on its close); a `$(` opens a fresh
-        # quoting context even inside double quotes.
-        stack, quote, i = [], None, 0
-        spawn_at = None
-        while i < len(line):
-            c = line[i]
-            if quote == "'":
-                quote = None if c == "'" else quote
-            elif quote == '"' and c == '"':
-                quote = None
-            elif quote in (None, '"') and line.startswith("$(", i):
-                stack.append(("$(", quote)); quote = None; i += 1
-            elif quote == '"':
-                pass
-            elif c in "'\"":
-                quote = c
-            elif c == "#" and (i == 0 or line[i - 1] in " \t"):
+    return [hit for cmd in commands(text) if "--spawn" in cmd and EXE.search(cmd) for hit in walk(cmd)[0]]
+
+def walk(line):
+    """(violations in <line>, whether a `$(` / `<(` is still open at its end)."""
+    hit = False
+    # stack holds (opener, quote state to restore on its close); a `$(` opens a fresh
+    # quoting context even inside double quotes.
+    stack, quote, i = [], None, 0
+    spawn_at = None
+    while i < len(line):
+        c = line[i]
+        if quote == "'":
+            quote = None if c == "'" else quote
+        elif quote == '"' and c == '"':
+            quote = None
+        elif quote in (None, '"') and line.startswith("$(", i):
+            stack.append(("$(", quote)); quote = None; i += 1
+        elif quote == '"':
+            pass
+        elif c in "'\"":
+            quote = c
+        elif c == "#" and (i == 0 or line[i - 1] in " \t\n"):
+            nl = line.find("\n", i)
+            if nl < 0:
                 break
-            elif line.startswith("<(", i):
-                stack.append(("<(", None)); i += 1
-            elif c == "(":
-                stack.append(("(", None))
-            elif c == ")" and stack:
-                quote = stack.pop()[1]
-            elif c == "`":
-                stack.append(("`", None))
-            elif line.startswith("--spawn", i) and spawn_at is None:
-                spawn_at = i
-                if any(op in ("$(", "<(", "`") for op, _ in stack):
-                    found.append(line.strip()); break
-            elif spawn_at is not None and quote is None and c == "|" and not line.startswith("||", i) \
-                    and (i == 0 or line[i - 1] != "|"):
-                found.append(line.strip()); break
-            elif spawn_at is not None and quote is None and c in ";&" and not line.startswith("&&", i) \
-                    and not line.startswith(">&", i - 1) and not line.startswith("2>&", i - 2):
-                spawn_at = None
-            i += 1
-    return found
+            i = nl
+        elif line.startswith("<(", i):
+            stack.append(("<(", None)); i += 1
+        elif c == "(":
+            stack.append(("(", None))
+        elif c == ")" and stack:
+            quote = stack.pop()[1]
+        elif c == "`":
+            stack.append(("`", None))
+        elif line.startswith("--spawn", i):
+            spawn_at = i
+            if any(op in ("$(", "<(", "`") for op, _ in stack):
+                hit = True
+        elif spawn_at is not None and quote is None and c == "|" and not line.startswith("||", i) \
+                and (i == 0 or line[i - 1] != "|"):
+            hit = True
+        elif spawn_at is not None and quote is None and c in ";&\n" and not line.startswith("&&", i) \
+                and not line.startswith(">&", i - 1) and not line.startswith("2>&", i - 2):
+            spawn_at = None
+        i += 1
+    return [" ".join(line.split())] if hit else [], any(op in ("$(", "<(") for op, _ in stack)
 
 bad, to_scan = [], set()
 for wf in sorted(glob.glob(os.path.join(root, ".github/workflows/*.yml"))):
@@ -274,7 +394,9 @@ for wf in sorted(glob.glob(os.path.join(root, ".github/workflows/*.yml"))):
             to_scan |= scripts_run_by(run_text)
             for v in violations(run_text):
                 bad.append("%s :: %s :: %s" % (os.path.basename(wf), step.get("name", jname), v))
-# Every script a workflow runs, following `exec bash "$(dirname "$0")/x.sh"` hand-offs.
+# Every script under scripts/, so a driver only developers run is held to the same rule.
+to_scan |= {os.path.relpath(p, root) for p in glob.glob(os.path.join(root, "scripts/**/*.sh"), recursive=True)}
+# Plus every script a workflow runs, following `exec bash "$(dirname "$0")/x.sh"` hand-offs.
 seen, spawning = set(), []
 while to_scan:
     s = to_scan.pop()
@@ -288,8 +410,8 @@ while to_scan:
         spawning.append(s)
         for v in violations(text):
             bad.append("%s :: %s" % (s, v))
-print("scanned %d workflow-run script(s) that start a --spawn CLI" % len(spawning))
-if os.path.isdir(os.path.join(root, "scripts")):
+print("scanned %d script(s) that start a --spawn CLI" % len(spawning))
+if os.path.isdir(os.path.join(root, "Source")):
     # The real repo: the discovery must still see the lanes this file was written for.
     for must in ("scripts/dev/test-ui-jira-deterministic-backend.sh", "scripts/dev/test-ui-grid-spreadsheet.sh",
                  "scripts/dev/test-screenshot-diff.sh", "scripts/dev/perf-run.sh",
@@ -322,10 +444,26 @@ jobs:
       - name: piped
         run: |
           "$SMATCHET_EXE" cmd app.version --spawn --yes 2>&1 | tee log
+      - name: multiline
+        run: |
+          # the `$(` spans lines with no backslash: it's one command
+          out="$(
+            "$EXE" cmd app.version --spawn --yes 2>&1
+          )"
       - name: fine
         run: |
           echo "launch: $EXE cmd app.version --spawn --yes"
           ui_test_capture 45 "$EXE" cmd app.version --spawn --yes || true
+          n="$(
+            wc -l < log
+          )"
+          "$EXE" cmd app.quit --spawn --yes
+          echo done | cat
+EOF
+    mkdir -p "$SANDBOX/repo/scripts/dev"
+    cat > "$SANDBOX/repo/scripts/dev/test-ui-dev-only.sh" <<'EOF'
+RAW_OUTPUT="$("$EXE" cmd ui_test.run --spawn --yes \
+    --mcp-port=1 2>&1 || true)"
 EOF
     # Re-run the lint case's scanner against the scratch repo.
     sed -n '/^@test "lint: no workflow/,/^}/p' "$BATS_TEST_FILENAME" \
@@ -333,7 +471,9 @@ EOF
     run "$PY3" "$SANDBOX/lint.py" "$SANDBOX/repo"
     echo "$output"
     [ "$status" -eq 1 ]
-    [ "$(grep -c '^PIPED --spawn CAPTURE' <<<"$output")" -eq 3 ]
+    [ "$(grep -c '^PIPED --spawn CAPTURE' <<<"$output")" -eq 5 ]
+    grep -q ':: multiline ::' <<<"$output"
+    grep -q 'scripts/dev/test-ui-dev-only.sh ::' <<<"$output"
     grep -q ':: subst ::' <<<"$output"
     grep -q ':: procsubst ::' <<<"$output"
     grep -q ':: piped ::' <<<"$output"
