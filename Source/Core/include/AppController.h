@@ -883,15 +883,14 @@ class AppController : public IAppThreading,
     /// drive window invalidation; stub is empty in the no-Lua build.
     void LuaUiInvalidateWindowBind(const std::string& name);
 
-    /// Scenario hook: register a globally-visible Lua function as a cached field-display
-    /// provider for `fieldId`. Looks up `_G[luaFnName]` and binds it equivalently to
-    /// `register_field_display_cached(fieldId, luaFnName)`. Used by perf / fuzz scenarios
-    /// that need to exercise a Lua-driven render path without requiring manual script edits.
-    /// If the function is missing, probes candidate paths (luaScriptsDirectory_, CWD-relative
-    /// scripts/, walk up 3 levels) for `SmatchetHooks.lua` plus every name in `extraScripts`,
-    /// then `lua.script_file`s the first hit in the global env so subsequent `_G[name]`
-    /// lookup succeeds. Returns false on missing-fn / not-callable / Lua-disabled; populates
-    /// `outError`. No-op stub in the no-Lua build.
+    /// Scenario hook: bind the Lua function `luaFnName` as the cached field-display provider for
+    /// `fieldId`, as `register_field_display_cached` would. Used by perf / fuzz scenarios that need a
+    /// Lua-driven render path without manual script edits. The name must be `render_` plus more text
+    /// (LuaScenarioProviderNamePure.h): it comes from command arguments. A global of that name wins;
+    /// otherwise `SmatchetHooks.lua`, then every name in `extraScripts`, is taken from the configured
+    /// scripts root, consent-checked and run in a sandbox until one defines the function. Returns false
+    /// with `outError` set when the name is refused, nothing callable is found or Lua is disabled.
+    /// No-op stub in the no-Lua build.
     bool ScenarioRegisterLuaCachedProvider(const std::string& fieldId, const std::string& luaFnName,
                                            const std::vector<std::string>& extraScripts,
                                            std::string& outError) override;
@@ -1816,9 +1815,9 @@ class AppController : public IAppThreading,
         bool HadOwnedSet = false;
     };
     /// Worker: the rows pane `paneId` shows from `cache` under `cacheKey`. A recorded owned-id set (looked up once)
-    /// reads exactly those ids, plus `admitId` (empty = none), sorted by id; a recorded EMPTY set with no `admitId`
-    /// reads nothing (a retired pane renders empty, issue #2063); no recorded set (a cold start) reads the whole
-    /// namespace, the best seed available. Throws what the cache throws.
+    /// reads exactly those ids, plus `admitId` (empty = none), in the recorded order; a recorded EMPTY set with no
+    /// `admitId` reads nothing (a retired pane renders empty, issue #2063); no recorded set (a cold start) reads the
+    /// whole namespace, the best seed available. Throws what the cache throws.
     PaneRosterReadResult ReadPaneRosterFromCache_(LocalCacheManager& cache, const std::string& cacheKey,
                                                   const std::string& paneId, const std::string& admitId) const;
     /// Worker (`ticketSaves_`), after `ticket` was written under `capturedKey`: puts the saved row into ctx's roster
