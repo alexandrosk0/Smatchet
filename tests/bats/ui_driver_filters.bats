@@ -487,6 +487,74 @@ L_RUN='RAW="$("$EXE" cmd ui_test.run)"'
 }
 
 # ---------------------------------------------------------------------------
+# The same two hazards in every other script that launches the app with --spawn
+# (test 2026-12-21-spawn-gates-attach-to-running-app): it drives the developer's
+# running app when that answers on the default port, or runs on the real profile.
+# ---------------------------------------------------------------------------
+
+# --spawn as a word of its own, also quoted, in an array or before a `)` or `;`.
+SPAWN_FLAG_RE='(^|[^[:alnum:]_-])--spawn([^[:alnum:]_-]|$)'
+
+# spawn_script_problems <script> — one line per missing piece; empty = compliant or never spawns.
+spawn_script_problems() {
+    local f="$1" name body
+    name="$(basename "$f")"
+    body="$(_noncomment "$f")"
+    grep -qE -- "$SPAWN_FLAG_RE" <<<"$body" || return 0
+    # The shared helper sets both.
+    ! grep -qE '^[[:space:]]*ui_test_isolate_home([[:space:]]|$)' <<<"$body" || return 0
+    if ! grep -qE '(^|[[:space:]"])SMATCHET_USER_DATA=' <<<"$body" \
+        && ! grep -qE '^[[:space:]]*# ui-test-home: opt-out — .{20,}' "$f"; then
+        echo "REAL-PROFILE: $name passes --spawn but neither calls ui_test_isolate_home, sets SMATCHET_USER_DATA, nor carries a reasoned '# ui-test-home: opt-out — <reason>' line"
+    fi
+    if ! grep -qE -- '--mcp-port=|(^|[[:space:]])SMATCHET_MCP_PORT=' <<<"$body"; then
+        echo "DEFAULT-PORT: $name passes --spawn but neither calls ui_test_isolate_home, passes --mcp-port, nor sets SMATCHET_MCP_PORT"
+    fi
+}
+
+@test "every script under scripts/dev that passes --spawn has its own profile and port" {
+    # local/ is left out: those run by hand, some on the real profile's provider keys on purpose.
+    local f n=0 problems=""
+    for f in "$DEV"/*.sh; do
+        ! grep -qE -- "$SPAWN_FLAG_RE" <<<"$(_noncomment "$f")" || n=$((n + 1))
+        problems+="$(spawn_script_problems "$f" | sed 's/$/;/')"
+    done
+    echo "checked $n script(s)"
+    echo "$problems"
+    [ "$n" -ge 40 ]
+    [ -z "$problems" ]
+}
+
+@test "the --spawn ratchet reds on a script with the real profile or the default port" {
+    # shellcheck disable=SC2016 # the scripts' own variables
+    {
+        printf '%s\n' '# ui_test_isolate_home' '"$EXE" cmd app.version --spawn --yes' >"$FIX/bare.sh"
+        printf '%s\n' '"$EXE" cmd app.version --mcp-port="$P" --spawn' >"$FIX/port-only.sh"
+        printf '%s\n' 'export SMATCHET_USER_DATA="$D"' '"$EXE" cmd app.version --spawn' >"$FIX/home-only.sh"
+        printf '%s\n' 'ui_test_isolate_home --seed' '"$EXE" cmd app.version --spawn' >"$FIX/helper.sh"
+        printf '%s\n' '# runs with --spawn elsewhere' 'echo hello' >"$FIX/none.sh"
+    }
+    run spawn_script_problems "$FIX/bare.sh"
+    [[ "$output" == *REAL-PROFILE* && "$output" == *DEFAULT-PORT* ]]
+    run spawn_script_problems "$FIX/port-only.sh"
+    [[ "$output" == *REAL-PROFILE* && "$output" != *DEFAULT-PORT* ]]
+    run spawn_script_problems "$FIX/home-only.sh"
+    [[ "$output" != *REAL-PROFILE* && "$output" == *DEFAULT-PORT* ]]
+    run spawn_script_problems "$FIX/helper.sh"
+    [ -z "$output" ]
+    run spawn_script_problems "$FIX/none.sh"
+    [ -z "$output" ]
+    local line
+    # shellcheck disable=SC2016
+    for line in 'OUT="$("$EXE" cmd x --spawn)"' 'ARGS=(--spawn)' 'ARGS=("--spawn" --yes)' '"$EXE" cmd x --spawn; echo'; do
+        printf '%s\n' "$line" >"$FIX/shape.sh"
+        run spawn_script_problems "$FIX/shape.sh"
+        echo "$line: $output"
+        [[ "$output" == *REAL-PROFILE* && "$output" == *DEFAULT-PORT* ]]
+    done
+}
+
+# ---------------------------------------------------------------------------
 # test-command-contract.sh: not a bucket-E driver, same profile hazard. A stub
 # exe records what the gate would have launched with.
 # ---------------------------------------------------------------------------

@@ -79,6 +79,7 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     std::shared_ptr<ITrackerIssueReader> ReaderShared() const override;
     std::shared_ptr<ITrackerIssueMutations> MutationsShared() const override;
     std::shared_ptr<ITrackerCollaboration> CollaborationShared() const override;
+    LatchedReplayBackend LatchReplayBackend() const override;
     std::shared_ptr<const std::vector<TrackerField>> AvailableFields() const override;
     RequiredFieldSet GetRequiredFieldSet(const std::string& projectKey, const std::string& issueTypeId,
                                          const std::string& issueTypeName) const override;
@@ -99,6 +100,7 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
                               const std::string& expectedSha256, StagedUploadFile& out) override;
     bool StageAttachmentFromPath(StagedAttachment& file, std::string& outError) override;
     void RemoveStagedAttachment(const std::string& stagedId) override;
+    smatchet::staging::StagedCopyLeases& StagedLeases() override;
     CreateLeftoverOutcome QueueCreateLeftovers(const std::string& backendKey, const std::string& issueKey,
                                                const IssueCreateResult& result) override;
     void NotifyReplayedCreateAttachmentFailures(const std::string& issueKey, const std::string& summary) override;
@@ -115,7 +117,9 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     // ---- ITicketSyncDeps --------------------------------------------------------------
     ITrackerIssueReader* Backend() override;
     ITrackerConnectivity* BackendConnectivity() override;
-    void SetBackend(std::unique_ptr<ITrackerBackend> backend) override;
+    void SetBackend(std::unique_ptr<ITrackerBackend> backend, const std::string& cacheKey) override;
+    /// Test arrange only: installs a client under the key the pane already has. Product code names the key.
+    void SetBackend(std::unique_ptr<ITrackerBackend> backend);
     ITrackerBackendFactory* BackendFactory() override;
     void SetCacheBackendKey(const std::string& key) override;
     /// Sibling-pane retention set — forwards to AppController, which walks the other live

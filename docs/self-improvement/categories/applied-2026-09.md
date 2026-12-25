@@ -81,6 +81,25 @@ protected them.
    `SMATCHET_DEVIATION(` but no closing `)` emits `deviation-overdue` ("marker must be one line"),
    like an empty `revisit=`. Add a `--selftest` case and a bats case.
 
+- 2026-09-30 · deviation renewal · [debt] · P3 — toolbar and keybindings each parse args JSON and dispatch an internal command
+
+  Details: `Ui/SmatchetToolbarUi.cpp` (toolbar button) and `Ui/SmatchetUI.cpp` (keybinding dispatch)
+  both parse a stored args-JSON string with `json_safe::ParseBounded`, fall back to an empty object on
+  a parse error, fill a `CommandContext` with `CommandSource::Internal` and call
+  `app.Commands().Dispatch`. Only the log prefix differs. The toolbar copy carries a `rule=duplication`
+  exemption (the marker inside `SmatchetToolbarUi::DispatchButton` in `SmatchetToolbarUi.cpp`, which
+  carries its revisit date). `Ui/SmatchetImGuiHost.cpp` has a third, stricter variant (rejects
+  bad JSON with a ValidationError envelope) that should stay separate.
+
+  Concrete next action: add one UI-side helper, e.g.
+  `DispatchInternalCommand(AppController& app, const std::string& commandId, const std::string& argsJson, const char* logSource)`,
+  in an existing UI TU that already includes `AppController.h` (a new includer would trip the
+  `app-controller-fan-in` gate). Use it from both call sites and delete the toolbar exemption.
+  Resolution: already fixed on develop when checked. The toolbar and the keybinding dispatch both call
+  `smatchet::ui::DispatchCommandWithArgsText`, and the toolbar's duplication exemption is gone.
+  Status: applied (2026-12-22; was: open)
+  Last-reviewed: 2026-12-22
+
 - 2026-09-30 · deviation renewal · [debt] · P3 — tracker clients repeat the same GET / ParseBounded / error-classification idiom
 
   Details: the Jira, GitHub, Plane and Linear clients each spell out the same sequence for a JSON GET:
@@ -125,6 +144,35 @@ protected them.
   clears the wait.
   Status: applied (offline-first follow-ups) — a failed prefetch holds its (backend key, issue key) entries back for `kLookupRetryAfterSeconds`; a connectivity recovery clears every backoff
   Last-reviewed: 2026-10-05
+
+- 2026-09-27 · CodeRabbit on the S9 PR (offline-first) · [debt] · P3 — a lost UI post-back leaves an in-flight latch set
+
+  Details: UI in-flight latches clear only in the callback a worker posts back with
+  `IMainThreadPoster::PostToMainThread`. Examples are the worklog Save latch, the comments-modal post
+  latch, the Annotate commit latch and the grid field-edit pump. `MainThreadDispatcher::PostToMainThread`
+  (`Source/Core/include/MainThreadDispatcher.h`) can lose that callback in two ways:
+  - It silently drops the OLDEST queued task once the queue reaches `kMaxQueueSize`.
+  - It throws if `push_back` cannot allocate.
+
+  In either case the latch stays set until restart, and that feature is disabled for that ticket. This
+  is not a crash, and it needs a saturated dispatcher or an out-of-memory condition.
+  `Ui/PendingActionSubmitAsync.h` retries once from its exit guard and logs, which is all a single
+  helper can do.
+
+  Concrete next action: give the dispatcher a lossless mode for completion callbacks. For example:
+  - never drop a task marked as a completion;
+  - reserve queue capacity up front so `push_back` cannot allocate;
+  - count and log every dropped task.
+  Alternatively, give latches a staleness timeout that a UI-thread tick clears, with a visible cue.
+  Re-scoped 2026-10-04 (backlog-sweep-2026-10): the dispatcher side landed (backlog-sweep PR #2296: PostCompletionToMainThread — overflow evicts the oldest droppable task, never a completion; completions have their own 4096 cap (oldest dropped, counted, LOG_ERROR); DroppedTaskCount() + rate-limited logging outside the lock; allocation failure caught; the grid field-edit commit and SubmitPendingActionAsync post completions). Remaining: AppController does not override IMainThreadPoster::PostCompletionToMainThread (needs AppController.h/.cpp, locked during the sweep), so posts through the poster interface still arrive as droppable — a one-line override forwarding to mainThreadDispatcher.
+  Resolution: `AppController` already overrode `IMainThreadPoster::PostCompletionToMainThread` on develop
+  (`AppController.h`, `AppController.cpp`), the one remaining step, and the latches named above post completions.
+  These whose only release is their post-back now do too: the bulk import load, the bulk export write, the bug
+  report submit, the installer download, the attachment open, dimension read and thumbnail decode, the toolbar's
+  appended buttons, the Perforce executable check, the bug-report and quick-create text generation, the annotate
+  user lookups, the assistant history load, and the Preferences connection, assistant, microphone and transcription tests.
+  Status: applied (2026-12-22; was: open)
+  Last-reviewed: 2026-12-22
 
 - 2026-09-24 · offline-first sweep · [debt] · P2 — the offline-queue counts run a SQLite SELECT on the UI thread every frame
 
