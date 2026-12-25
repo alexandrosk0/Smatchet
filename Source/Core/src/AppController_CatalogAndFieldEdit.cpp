@@ -770,8 +770,32 @@ void AppController::UpdateTicketForTarget_(const PendingActionTarget& target, co
 bool AppController::RefreshFieldCatalog(const TrackerConfig& cfg) { return RefreshFieldCatalog(cfg, std::string()); }
 
 bool AppController::RefreshFieldCatalog(const TrackerConfig& cfg, const std::string& projectKey) {
-    // Runs on a background worker (the new-issue draft / picker catalog refresh). Latch the focused
-    // context ONCE and both read its backend and write its catalog through that latch: resolving focus
+    return RefreshFieldCatalog(LatchGridCatalogFetch(), cfg, projectKey);
+}
+
+void AppController::StartFieldCatalogRefresh(IAppThreading& threading, const TrackerConfig& cfg,
+                                             const std::string& projectKey) {
+    // Latched here, on the UI thread: on the worker, focus may already be on another pane.
+    const GridCatalogFetchLatch latch = LatchGridCatalogFetch();
+    // The background-task pool is joined at shutdown, before the panes go, so `this` outlives the task.
+    threading.LaunchBackgroundTask([this, latch, cfg, projectKey]() {
+        try {
+            RefreshFieldCatalog(latch, cfg, projectKey);
+        } catch (const std::exception& e) {
+            LOG_WARN("AppController: the background catalog refresh failed: %s", e.what());
+        } catch (...) {
+            LOG_WARN("AppController: the background catalog refresh failed");
+        }
+    });
+}
+
+bool AppController::RefreshFieldCatalog(const GridCatalogFetchLatch& latch, const TrackerConfig& cfg,
+                                        const std::string& projectKey) {
+    if (latch.Pane == nullptr) {
+        return false;
+    }
+    // Runs on a background worker (the new-issue draft / picker catalog refresh). Both read the pane's
+    // backend and write its catalog through the latch the caller took: resolving focus
     // again (a second focusedContext(), or SetFieldCatalog's fieldCatalog() at completion) would pair
     // one pane's backend with another pane's catalog, or land the result in whichever pane is focused
     // when the fetch finishes. The retired-context husk graveyard keeps the latched context valid for
@@ -779,13 +803,18 @@ bool AppController::RefreshFieldCatalog(const TrackerConfig& cfg, const std::str
     // result whose pane switched tracker, was retired, had its catalog cleared, or started a newer
     // refresh during the fetch. The project is pinned with the catalog it was fetched for, so the
     // catalog never claims a project whose answer has not landed.
-    GridLiveContext& ctx = focusedContext();
+    GridLiveContext& ctx = *latch.Pane;
     GridContextFieldCatalog& cat = ctx.fieldCatalog;
     CatalogWriteGuard guard;
     guard.Generation = &ctx.backendGeneration_;
-    guard.ExpectedGeneration = ctx.backendGeneration_.load();
+    guard.ExpectedGeneration = latch.PaneGeneration;
     guard.Epoch = &cat.CatalogEpoch;
-    guard.ExpectedEpoch = cat.CatalogEpoch.load();
+    guard.ExpectedEpoch = latch.CatalogEpoch;
+    if (!guard.Holds()) {
+        LOG_INFO("AppController::RefreshFieldCatalog: pane '%s' moved on before the fetch started; skipped",
+                 ctx.PaneId.c_str());
+        return false;
+    }
     TrackerConfig fetchCfg;
     const std::string paneKey = ctx.CacheBackendKeyCopy();
     if (!ResolvePaneFetchConfig(paneKey, cfg, projectKey, fetchCfg)) {
@@ -913,17 +942,6 @@ std::string AppController::BuildIssueBrowseUrl(const TrackerConfig& cfg, const s
         &focusedContext()
              .Backend); // latch: live tracker swap (SetBackend) must not free the backend mid-call (ADR 0012)
     return backend ? backend->Reader().BuildBrowseUrl(cfg, issueKey) : std::string();
-}
-
-std::string AppController::ResolveDisplayValue(const std::string& fieldId, const TrackerField* field,
-                                               const std::string& value) const {
-    std::shared_ptr<ITrackerBackend> backend = std::atomic_load(
-        &focusedContext()
-             .Backend); // latch: live tracker swap (SetBackend) must not free the backend mid-call (ADR 0012)
-    if (!backend) {
-        return value;
-    }
-    return backend->Reader().ResolveDisplayValue(fieldId, field, value);
 }
 
 std::string AppController::BuildJqlSearchUrl(const TrackerConfig& cfg, const std::string& jql) {

@@ -262,22 +262,27 @@ void ClearOpenArgs(UiDrawSession& d) {
     d.quickCreateArgIssueType.clear();
 }
 
-// First-frame-open seed: allocate buffers, reset submit state, seed project/type
-// from the last-ticket draft heuristics, then apply (and clear) any prefills the
-// `issue.quick_create.open` command args carried.
-void SeedOnOpen(AppController& app, UiDrawSession& d) {
-    // The window may be open with the caret in a field: ImGui's own copy would write its old text over the new one.
-    SmatchetInput::DropPendingEdit(s_summaryInputId);
-    SmatchetInput::DropPendingEdit(s_quickCreateComposer.inputId);
-    // Closed with the window's X (not ResetAndClose): the next open starts on the box, not the preview.
-    smatchet::ui::composer::Reset(s_quickCreateComposer);
-    smatchet::ui::composer::LatchPane(s_quickCreateComposer, app.FocusedCacheBackendKey(),
-                                      app.FocusedBackendSupportsMentions());
+// Starts the draft over with the project and type of the focused pane's last ticket.
+void SeedProjectAndType(AppController& app, UiDrawSession& d) {
     const IssueDraft heuristics = app.BuildDraftFromLastTicket(d.cfg);
     d.quickCreateDraft = IssueDraft{};
     d.quickCreateDraft.ProjectKey = heuristics.ProjectKey;
     d.quickCreateDraft.IssueTypeId = heuristics.IssueTypeId;
     d.quickCreateDraft.IssueTypeName = heuristics.IssueTypeName;
+}
+
+// First-frame-open seed: allocate buffers, reset submit state, seed project/type
+// from the last-ticket draft heuristics, then apply (and clear) any prefills the
+// `issue.quick_create.open` command args carried.
+void SeedOnOpen(AppController& app, UiDrawSession& d) {
+    // The window may be open with the caret in a field: ImGui's own copy would write its old text over the new one.
+    SmatchetInput::DropFieldEdit(s_summaryInputId);
+    SmatchetInput::DropFieldEdit(s_quickCreateComposer.inputId);
+    // Closed with the window's X (not ResetAndClose): the next open starts on the box, not the preview.
+    smatchet::ui::composer::Reset(s_quickCreateComposer);
+    smatchet::ui::composer::LatchPane(s_quickCreateComposer, app.FocusedCacheBackendKey(),
+                                      app.FocusedBackendSupportsMentions());
+    SeedProjectAndType(app, d);
     if (!d.quickCreateArgProject.empty()) {
         d.quickCreateDraft.ProjectKey = d.quickCreateArgProject;
     }
@@ -394,7 +399,7 @@ bool ClearSentText(std::vector<char>& buf, std::size_t cap, ImGuiID inputId, con
     if (BufText(buf) != sent) {
         return false;
     }
-    SmatchetInput::DropPendingEdit(inputId); // ImGui's own copy would write the sent text back
+    SmatchetInput::DropFieldEdit(inputId); // ImGui's own copy would write the sent text back
     AssignBuf(buf, cap, std::string());
     return true;
 }
@@ -417,6 +422,17 @@ void FinishSentQuickCreate(AppController& app, UiDrawSession& d) {
     const std::string ownDescription = d.quickCreateDescUserEdited ? s_sentDescription : BufText(d.quickCreateDescBuf);
     const bool descriptionCleared =
         ClearSentText(d.quickCreateDescBuf, kQcDescBufCap, s_quickCreateComposer.inputId, ownDescription);
+    // The next issue goes to the pane focused now. Another tracker has its own projects and people.
+    if (app.FocusedCacheBackendKey() != s_quickCreateSendKey) {
+        if (d.quickCreateDraft.ProjectKey == s_sentDraft.ProjectKey) {
+            SeedProjectAndType(app, d);
+            d.quickCreateLastFetchedProjectKey = d.quickCreateDraft.ProjectKey;
+        }
+        if (descriptionCleared) {
+            smatchet::ui::composer::LatchPane(s_quickCreateComposer, app.FocusedCacheBackendKey(),
+                                              app.FocusedBackendSupportsMentions());
+        }
+    }
     if (descriptionCleared) {
         smatchet::ui::composer::ResetForNextText(s_quickCreateComposer);
         d.quickCreateDescUserEdited = false;
@@ -468,6 +484,7 @@ void PollCreateFuture(AppController& app, UiDrawSession& d) {
     }
     if (IsOfflineQueueableFailure(r)) {
         // The tracker provably did not create it — stage the draft in the offline queue instead.
+        s_sentDraft.QueuedAccount = r.QueuedAccount; // not the account the settings name by now
         std::string queueRefusal;
         if (app.QueueCreateOffline(s_sentDraft, s_quickCreateSendKey, queueRefusal) > 0) {
             SmatchetToastManager::Instance().Push(
@@ -534,15 +551,7 @@ void DrawProjectRow(AppController& app, UiDrawSession& d) {
         return;
     }
     d.quickCreateLastFetchedProjectKey = selected;
-    const TrackerConfig refetchCfg = cfg;
-    app.LaunchBackgroundTask([&app, refetchCfg, selected]() {
-        try {
-            app.RefreshFieldCatalog(refetchCfg, selected);
-        } catch (...) {
-            // RefreshFieldCatalog logs internally; never let an escape cross the worker boundary.
-            LOG_DEBUG("QuickCreateIssueUi: catalog refresh worker caught exception");
-        }
-    });
+    app.StartFieldCatalogRefresh(app, cfg, selected);
 }
 
 // Issue-type row: plain combo over the catalog's issuetype options; falls back to

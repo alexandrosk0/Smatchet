@@ -77,6 +77,7 @@ class JiraClient : public ITrackerBackend,
     AttachFilesToIssue(const std::string& issueKey, const std::vector<std::string>& absolutePaths) override;
 
     bool SupportsAttachments() const override { return true; }
+    bool RequiresIssueType() const override { return true; }
     /// One multipart POST to /rest/api/3/issue/{key}/attachments, capped at the lower of
     /// attachment_upload_max_mib and the site's own limit (read once per client from /attachment/meta).
     Result<TrackerIssueAttachment, TrackerError> UploadIssueAttachment(const std::string& issueKey,

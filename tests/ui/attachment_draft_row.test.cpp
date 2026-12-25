@@ -64,6 +64,19 @@ template <typename Pred> bool YieldUntil(ImGuiTestContext* ctx, Pred pred, int m
     return pred();
 }
 
+// Scrolls the row's chip strip to its last chip. A chip outside the strip's visible part is not an item the engine can
+// find, so a check for a chip that comes after another one needs this first. False when no strip is drawn.
+bool ScrollChipsToLast(ImGuiTestContext* ctx) {
+    for (ImGuiWindow* window : GImGui->Windows) {
+        if (window->WasActive && std::strstr(window->Name, "##newissueattstrip") != nullptr) {
+            ImGui::SetScrollX(window, window->ScrollMax.x);
+            ctx->Yield(2);
+            return true;
+        }
+    }
+    return false;
+}
+
 class RowFixture {
   public:
     explicit RowFixture(ImGuiTestContext* ctx) : app_(SmatchetActiveUiTestAppController()) {
@@ -799,6 +812,7 @@ void RegisterPasteShiftInsertRepeatAndSending(ImGuiTestEngine* engine) {
             std::shared_ptr<HeldClipboard> again = InstallHeld(row.App(), files);
             ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_V);
             ctx->Yield(2);
+            IM_CHECK_NO_RET(ScrollChipsToLast(ctx));
             IM_CHECK_NO_RET(ctx->ItemExists("**/x##rmp"));
             again->Release();
             IM_CHECK_NO_RET(YieldUntil(ctx, [ctx] { return !ctx->ItemExists("**/x##rmp"); }, 300));
@@ -816,6 +830,7 @@ void RegisterPasteShiftInsertRepeatAndSending(ImGuiTestEngine* engine) {
                 IM_CHECK_NO_RET(toasts.History().back().Message.find("wait until the send finishes") !=
                                 std::string::npos);
             }
+            IM_CHECK_NO_RET(ScrollChipsToLast(ctx));
             IM_CHECK_NO_RET(!ctx->ItemExists("**/x##rmp"));
             g_ui.newIssueCreateInFlight = false;
             toasts.DismissAllLive();

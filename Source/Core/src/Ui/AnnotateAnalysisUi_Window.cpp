@@ -21,6 +21,7 @@
 #include "Ui/PendingActionSubmitAsync.h"
 #include "Ui/SmatchetDialogScope.h"
 #include "Ui/SmatchetSubmitKeys.h"
+#include "Ui/SmatchetTheme.h"
 #include "Tracker/AnnotateContextCommentPure.h"
 #include "Tracker/TrackerInputNormalisePure.h"
 
@@ -292,6 +293,26 @@ void DrawCallstackProcessControls(AnnotateDrawCtx& ctx) {
     PopAnnotateLinkButtonColors();
 }
 
+// Under the box: how many frames Process will find in it, so a paste that holds none shows before a run (#107). Counted
+// again only when the text changes.
+void DrawRecognisedFrameCount() {
+    const char* text = State().callstackBuf;
+    if (text[0] == '\0') {
+        return;
+    }
+    if (State().countedCallstack != text) {
+        State().countedCallstack = text;
+        State().recognisedFrames = ParseCallstackText(State().countedCallstack).size();
+    }
+    if (State().recognisedFrames == 0) {
+        ImGui::TextColored(SmatchetTheme::GetActiveSemanticColors().WarningText, "%s",
+                           SmatchetLocalization::T("annotate.callstack_no_frames", "No callstack frames recognised."));
+    } else {
+        ImGui::TextDisabled("%s", SmatchetLocalization::Format("annotate.callstack_frames", "Frames recognised: %zu",
+                                                               State().recognisedFrames));
+    }
+}
+
 // Raw (read-only colored) or multiline editable callstack buffer field. Ctrl+Enter in the editable box
 // runs Process, as the button does, unless a run is already going (`busy`).
 void DrawCallstackBufferField(bool busy) {
@@ -330,6 +351,7 @@ void DrawCallstackBufferField(bool busy) {
         if (submitted && !busy) {
             RunAnnotateProcessFromBuffers();
         }
+        DrawRecognisedFrameCount();
     }
 }
 
@@ -1335,3 +1357,17 @@ void AnnotateAnalysisUi::DrawContent(AppController& app, bool* wantClose, const 
     DrawAnnotateAssignModal(ctx);
     DrawAnnotateProfileModal(ctx);
 }
+
+#if defined(SMATCHET_BUILD_UI_TESTS)
+// Bucket-E seams for the callstack box (tests/ui/annotate_before_cl_cue.test.cpp): draw it in a test window with no run
+// possible, swap its text, and read how many frames the line under it reports.
+extern "C" void SmatchetUiTestDrawAnnotateCallstackField() { DrawCallstackBufferField(/*busy=*/true); }
+
+extern "C" const char* SmatchetUiTestAnnotateCallstackText() { return State().callstackBuf; }
+
+extern "C" void SmatchetUiTestAnnotateSetCallstackText(const char* text) {
+    std::snprintf(State().callstackBuf, sizeof(State().callstackBuf), "%s", text);
+}
+
+extern "C" int SmatchetUiTestAnnotateRecognisedFrames() { return static_cast<int>(State().recognisedFrames); }
+#endif

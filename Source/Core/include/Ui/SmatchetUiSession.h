@@ -38,6 +38,7 @@
 #include "Ui/CachedProjectsPure.h"   // RemoveForgottenProjects (a stale read must not resurrect a Forget)
 #include "Ui/ActionKeysPure.h"       // KeyboardStamp (which window had the keyboard on the last frame)
 #include "Ui/BulkFieldEditPure.h"    // BulkFieldEditJob (the bulk field-edit jobs of this session)
+#include "Ui/BulkImportStatusPure.h" // SetAsideHandoffs (rows already sent that the import preview does not show)
 #include "Ui/DialogScopeState.h"     // the keyboard state of the bulk confirm dialog and the bulk picker
 #include "Ui/GridUndoPure.h"         // History (the grid's undoable cell writes)
 #include "Ui/SavedToastRunPure.h"    // SavedToastRun (what the "saved" toast stands for)
@@ -141,7 +142,8 @@ struct PendingFieldEdit {
     std::string OriginalValue;
     /// True when OriginalValue is a CAPTURED scalar base (even if blank), distinguishing a genuinely
     /// empty captured base from "no base captured" so replay still conflict-checks it. Set at the
-    /// QueueEdit choke point for scalar edits; stays false for rich edits. See ADR-0016.
+    /// QueueEdit choke point for scalar edits, and by a long-text save when the tracker had no rich value; stays
+    /// false for an edit with a rich base. See ADR-0016.
     bool HasOriginalValue = false;
     /// The pane the edit was made in, latched when its pane enqueues it (#2260): the edit is sent to,
     /// queued for and applied in that pane even if focus moves first. Empty = the focused pane at dispatch.
@@ -1408,6 +1410,14 @@ struct UiDrawSession {
     std::vector<std::future<IssueCreateResult>> bulkImportFutureGraveyard;
     size_t bulkImportCompleted = 0;
     bool bulkImportRunning = false;
+    // New source text (a file, the clipboard, another format) waits for the window to parse it.
+    bool bulkImportParsePending = false;
+    // The source text was edited after the preview was made from it.
+    bool bulkImportPreviewStale = false;
+    // The source text was replaced; its box drops the text it was editing at its next draw.
+    bool bulkImportSourceReplaced = false;
+    // Rows already sent that the current preview does not show, so that a later parse does not send them again.
+    smatchet::ui::bulkimport::SetAsideHandoffs bulkImportSetAside;
     std::string bulkImportError;
     bool bulkImportWasOpen = false;
 

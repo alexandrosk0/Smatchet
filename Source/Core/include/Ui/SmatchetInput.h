@@ -130,13 +130,13 @@ bool GrowingMultiline(const char* label, std::string& value, const ImVec2& size,
 /// Returns true when it cleared the query.
 bool ClearSearchOnEscape(ImGuiID searchId, char* buf);
 
+/// Call before drawing the field `id` whose buffer was changed behind it: takes the caret out if it is there, and drops
+/// the copy of the old text ImGui would write back. Any other field is left alone; 0 does nothing.
+void DropFieldEdit(ImGuiID id);
+
 /// Empties a search box from outside its draw, also while it holds the caret: ImGui writes an active (or just
 /// deactivated) field's own copy back over a buffer changed behind it. `searchId` 0 only clears the buffer.
 void ClearSearch(ImGuiID searchId, char* buf);
-
-/// Takes the field `inputId` off the keyboard and drops ImGui's own copy of its text, for a caller that replaces the
-/// text behind it: that copy would be written back over the new one. 0 and a field without the caret are fine.
-void DropPendingEdit(ImGuiID inputId);
 
 /// A whole number in [lo, hi] typed into a box, with "(lo-hi)" shown after it. The value changes only
 /// when the edit ends (Enter, Tab, a click elsewhere, or a step button): a half-typed number is never

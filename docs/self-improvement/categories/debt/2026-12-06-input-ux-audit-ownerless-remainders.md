@@ -7,10 +7,6 @@ A re-check of every finding in `docs/audits/INPUT_UX_AUDIT.md` against `origin/d
 
 - **#11** (open, effort M): Add lazy CJK font merge behind a preference in src/Ui/SmatchetImGuiFonts.cpp (+ IME position check in the platform backend).
 
-**Issue creation and composing**
-
-- **#57** (open, effort M): Browse button via app.RequestOpenFilePaths and auto-call BulkImportRunParse after Load/Paste in SmatchetBulkTicketsUi.cpp.
-
 **Search and filters**
 
 - **#64** (open, effort M): Enter in Views JQL field should apply as unsaved edit via applyQueryToPaneView (SmatchetGridSearchUi.cpp path), Ctrl+Enter/button = save (SmatchetViewsDashboardUi.cpp:548, SmatchetAutocompleteUi.cpp:310,330 distinguish Enter vs Ctrl+Enter).
@@ -34,7 +30,6 @@ A re-check of every finding in `docs/audits/INPUT_UX_AUDIT.md` against `origin/d
 - **#103** (partly done, effort S): Dictation with panel closed has no target (open panel + insert) in Source/Core/src/DictationInsertionRouter_Whisper.cpp / Source/Core/src/Ui/SmatchetAiAssistantUi.cpp.
 - **#104** (open, effort M): Add WhisperToggleMode tap-latch + 'Sending... (Esc to undo)' delay in Source/Plugins/Whisper/WhisperPlugin.cpp (+ TrackerConfig).
 - **#106** (open, effort L): Placeholder overlay + /clear,/model completion callback in Source/Core/src/Ui/SmatchetAiAssistantUi.cpp.
-- **#107** (partly done, effort S): Live recognised-frame count while pasting (only 'Callstack Frames' after process, :142) in AnnotateAnalysisUi_Window.cpp.
 
 **Offline conflict resolver**
 

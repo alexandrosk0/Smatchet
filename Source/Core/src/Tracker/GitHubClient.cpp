@@ -17,6 +17,7 @@
 #include "LabelEditDiffPure.h"
 #include "TunableLimits.h"
 #include "Logger.h"
+#include "StringUtil.h"
 #include "Sync/JqlChangedSincePure.h"
 #include "TimeNowPure.h"
 #include "TrackerFieldPayloadPure.h"
@@ -29,6 +30,7 @@
 
 #include <cpr/cpr.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <iterator>
@@ -78,6 +80,18 @@ void MergeProjectV2ValuesIntoTicket(
     for (const auto& kv : it->second) {
         ticket.fieldValues[kv.first] = kv.second;
     }
+}
+
+// `login` as the field's list of people spells it: GitHub ignores the case of a typed login, but rows hold its own
+// spelling and are compared as text. A login that is not listed is returned as it is.
+std::string ListedLogin(const TrackerField* field, const std::string& login) {
+    if (field == nullptr) {
+        return login;
+    }
+    const auto listed =
+        std::find_if(field->AllowedValueOptions.begin(), field->AllowedValueOptions.end(),
+                     [&login](const TrackerFieldOption& o) { return EqualsIgnoreCaseAscii(o.Value, login); });
+    return listed != field->AllowedValueOptions.end() ? listed->Value : login;
 }
 
 } // namespace
@@ -402,7 +416,7 @@ Result<bool, TrackerError> GitHubClient::ProbeIssueExists(const TrackerConfig& c
 }
 
 Result<TrackerFieldCatalogResult, TrackerError> GitHubClient::FetchFieldCatalog(const TrackerConfig& cfg,
-                                                                                const std::string& /*projectKey*/) {
+                                                                                const std::string& projectKey) {
     // Native fields are static (GitHub issues have no configurable schema); the
     // Projects v2 block below appends the configured board's custom fields.
     TrackerFieldCatalogResult outCatalog;
@@ -423,6 +437,12 @@ Result<TrackerFieldCatalogResult, TrackerError> GitHubClient::FetchFieldCatalog(
     addField("description", kBodyLabel, "string");
     addField("status", kStateLabel, "string");
     addField("assignee", kAssigneesLabel, "string");
+    const smatchet::github::GitHubRequestAuth auth = ResolveAuth(&cfg);
+    auto peopleWarning = AddAssigneeOptions(cfg, auth, projectKey, outCatalog.Fields.back());
+    if (!peopleWarning) {
+        return Result<TrackerFieldCatalogResult, TrackerError>::Err(peopleWarning.error());
+    }
+    outCatalog.Warning = std::move(peopleWarning.value());
     addField("labels", kLabelsLabel, "array");
     addField("author", "Author", "string");
     addField("created", "Created", "datetime");
@@ -457,7 +477,6 @@ Result<TrackerFieldCatalogResult, TrackerError> GitHubClient::FetchFieldCatalog(
     // the configured board's TEXT / NUMBER / DATE / SINGLE_SELECT / ITERATION fields
     // as custom columns. A board fetch failure degrades to a catalog Warning so the
     // native fields still load.
-    const smatchet::github::GitHubRequestAuth auth = ResolveAuth(&cfg);
     if (ProjectV2Configured(cfg, auth)) {
         auto pv2 = EnsureProjectV2Catalog(auth, cfg.GitHubOwner, cfg.GitHubProjectNumber);
         if (pv2) {
@@ -465,8 +484,9 @@ Result<TrackerFieldCatalogResult, TrackerError> GitHubClient::FetchFieldCatalog(
                 outCatalog.Fields.push_back(field);
             }
         } else {
-            outCatalog.Warning = "GitHub project #" + std::to_string(cfg.GitHubProjectNumber) +
-                                 " fields unavailable: " + pv2.error().Detail;
+            outCatalog.Warning += std::string(outCatalog.Warning.empty() ? "" : " ") + "GitHub project #" +
+                                  std::to_string(cfg.GitHubProjectNumber) +
+                                  " fields unavailable: " + pv2.error().Detail;
         }
     }
     return Result<TrackerFieldCatalogResult, TrackerError>::Ok(std::move(outCatalog));
@@ -691,8 +711,8 @@ bool ResolveGitHubMilestoneNumber(const std::string& baseUrl, const cpr::Header&
         if (resp.status_code != 200) {
             const std::string msg =
                 smatchet::github::ExtractGitHubErrorMessage(static_cast<int>(resp.status_code), resp.text);
-            LOG_ERROR("GitHubClient::UpdateIssueFields: milestone lookup HTTP %ld — %s", resp.status_code, msg.c_str());
-            outError = ClassifyRejectedHttpStatus(resp.status_code, "Milestone lookup failed: " + msg);
+            LOG_ERROR("GitHubClient: milestone lookup HTTP %ld — %s", resp.status_code, msg.c_str());
+            outError = ClassifyRejectedTrackerResponse(resp, "Milestone lookup failed: " + msg);
             return false;
         }
         // Bounded parse of the untrusted HTTP body (discarded on failure) — audit: unbounded-recursion-DoS.
@@ -713,6 +733,41 @@ bool ResolveGitHubMilestoneNumber(const std::string& baseUrl, const cpr::Header&
     outError = TrackerErrorInvalidRequest("Milestone '" + title + "' not found in " + key.Owner + "/" + key.Repo +
                                           " (create it on GitHub first, or clear the field)");
     return false;
+}
+
+// Put a plan's milestone title into its body as the number GitHub's REST API wants; no request when the plan holds
+// no title. False → outError classified.
+bool ResolvePlanMilestone(smatchet::github::GitHubIssueUpdatePlan& plan, const std::string& baseUrl,
+                          const cpr::Header& headers, const smatchet::github::ParsedIssueKey& key,
+                          TrackerError& outError) {
+    if (!plan.NeedsMilestoneResolve) {
+        return true;
+    }
+    std::int64_t milestoneNumber = 0;
+    if (!ResolveGitHubMilestoneNumber(baseUrl, headers, key, plan.MilestoneTitle, milestoneNumber, outError)) {
+        return false;
+    }
+    plan.PatchBody["milestone"] = milestoneNumber;
+    return true;
+}
+
+// Set `milestone` (a title or a number) in a create body, read the same way as an edit reads it. A failure keeps its
+// kind and is marked as not sent: it happens before the issue POST, so the create can wait in the offline queue.
+TrackerError AddMilestoneToCreateBody(const std::string& baseUrl, const cpr::Header& headers, const std::string& owner,
+                                      const std::string& repo, const std::string& milestone, nlohmann::json& body) {
+    smatchet::github::ParsedIssueKey repoKey;
+    repoKey.Owner = owner;
+    repoKey.Repo = repo;
+    TrackerError error;
+    auto planResult = smatchet::github::BuildGitHubIssueUpdatePlan(nlohmann::json{{"milestone", milestone}});
+    if (!planResult) {
+        error = TrackerErrorInvalidRequest(planResult.error());
+    } else if (ResolvePlanMilestone(planResult.value(), baseUrl, headers, repoKey, error)) {
+        body["milestone"] = planResult.value().PatchBody["milestone"];
+        return TrackerError::Ok();
+    }
+    error.RequestNotSent = true;
+    return error;
 }
 
 // Reconcile the intended full label set against GitHub's additive label API (plan
@@ -851,14 +906,9 @@ TrackerError GitHubClient::UpdateIssueFields(const std::string& issueId, const n
     smatchet::github::GitHubIssueUpdatePlan plan = std::move(planResult.value());
 
     const cpr::Header headers = BuildGitHubHeaders(auth.Pat);
-    if (plan.NeedsMilestoneResolve) {
-        std::int64_t milestoneNumber = 0;
-        TrackerError resolveError;
-        if (!ResolveGitHubMilestoneNumber(auth.BaseUrl, headers, parsed, plan.MilestoneTitle, milestoneNumber,
-                                          resolveError)) {
-            return fail(resolveError);
-        }
-        plan.PatchBody["milestone"] = milestoneNumber;
+    TrackerError milestoneError;
+    if (!ResolvePlanMilestone(plan, auth.BaseUrl, headers, parsed, milestoneError)) {
+        return fail(milestoneError);
     }
     if (!plan.PatchBody.empty()) {
         const std::string url =
@@ -943,15 +993,20 @@ Result<nlohmann::json, TrackerError> GitHubClient::BuildFieldPayload(const Track
         return Result<nlohmann::json, TrackerError>::Ok(std::move(outPayload));
     }
     if (field.Id == "labels" || field.Id == "assignee") {
-        nlohmann::json set = nlohmann::json::array();
+        std::vector<std::string> set;
         for (const auto& value : values) {
             // Grid cells carry multi-value fields comma-joined; split like the mapper joins.
             for (const std::string& token : TrackerFieldPayloadPure::SplitCommaSeparatedTrimmed(value)) {
-                set.push_back(token);
+                set.push_back(field.Id == "assignee" ? ListedLogin(&field, token) : token);
             }
         }
         nlohmann::json outPayload = nlohmann::json::object();
-        outPayload[field.Id] = std::move(set);
+        if (field.Id == "assignee") {
+            // One text, so the offline conflict dialog can show the queued people; the update plan splits it.
+            outPayload[field.Id] = JoinStrings(set, ", ");
+        } else {
+            outPayload[field.Id] = std::move(set);
+        }
         return Result<nlohmann::json, TrackerError>::Ok(std::move(outPayload));
     }
     if (field.Id == "summary" || field.Id == "description" || field.Id == "status" || field.Id == "milestone") {
@@ -965,7 +1020,7 @@ Result<nlohmann::json, TrackerError> GitHubClient::BuildFieldPayload(const Track
 
 Result<nlohmann::json, TrackerError> GitHubClient::BuildCreatePayload(const IssueDraft& draft,
                                                                       const std::vector<TrackerField>& /*catalog*/) {
-    // catalog ignored — GitHub's create surface is title/body/labels/assignees,
+    // catalog ignored — GitHub's create surface is title/body/labels/assignees/milestone,
     // not a configurable customfield schema. Resolve target repo from ProjectKey
     // ("owner/repo") and delegate the body shape to the cpr-free pure helper.
     const std::string& projectKey = draft.ProjectKey;
@@ -982,19 +1037,35 @@ Result<nlohmann::json, TrackerError> GitHubClient::BuildCreatePayload(const Issu
         return it == draft.FieldValues.end() ? std::string() : it->second;
     };
 
-    auto payloadResult = smatchet::github::BuildGitHubCreatePayload(
-        fieldOr("summary"), fieldOr("description"), fieldOr("labels"), fieldOr("assignees"), owner, repo);
+    // The catalog's id is `assignee`; scripts and older queued drafts may carry GitHub's own `assignees`.
+    std::string assignees = TrimCopy(fieldOr("assignee"));
+    if (assignees.empty()) {
+        assignees = fieldOr("assignees");
+    }
+    auto payloadResult = smatchet::github::BuildGitHubCreatePayload(fieldOr("summary"), fieldOr("description"),
+                                                                    fieldOr("labels"), assignees, owner, repo);
     if (!payloadResult) {
         return Result<nlohmann::json, TrackerError>::Err(TrackerErrorInvalidRequest(payloadResult.error()));
     }
-    return Result<nlohmann::json, TrackerError>::Ok(std::move(payloadResult.value()));
+    nlohmann::json payload = std::move(payloadResult.value());
+    // Out-of-band like the target: the draft holds the title and GitHub wants the number, which only CreateIssue
+    // may look up (building a payload makes no request).
+    const std::string milestone = TrimCopy(fieldOr("milestone"));
+    if (!milestone.empty()) {
+        payload["__target"]["milestone"] = milestone;
+    }
+    return Result<nlohmann::json, TrackerError>::Ok(std::move(payload));
 }
 
-std::string GitHubClient::ResolveDisplayValue(const std::string& fieldId, const TrackerField* /*field*/,
+std::string GitHubClient::ResolveDisplayValue(const std::string& fieldId, const TrackerField* field,
                                               const std::string& value) const {
-    // GitHub's enum-like fields (state, milestone) carry display-ready strings
-    // server-side, so identity is correct for the 6-field catalog.
-    (void)fieldId;
+    if (fieldId == "assignee") {
+        std::vector<std::string> logins = SplitAndTrim(value);
+        std::transform(logins.begin(), logins.end(), logins.begin(),
+                       [field](const std::string& login) { return ListedLogin(field, login); });
+        return JoinStrings(logins, ", ");
+    }
+    // GitHub's enum-like fields (state, milestone) carry display-ready strings server-side.
     return value;
 }
 
@@ -1030,8 +1101,19 @@ Result<std::string, TrackerError> GitHubClient::CreateIssue(const nlohmann::json
         return Result<std::string, TrackerError>::Err(TrackerErrorInvalidRequest(outError));
     }
 
+    const cpr::Header headers = BuildGitHubHeaders(auth.Pat);
+    const std::string milestone = target.value("milestone", std::string());
+    if (!milestone.empty()) {
+        TrackerError error = AddMilestoneToCreateBody(auth.BaseUrl, headers, owner, repo, milestone, body);
+        if (!error.IsOk()) {
+            BackendAuditTrail::AppendResult("issue_create", "github_client", std::string(), auditOp, false,
+                                            error.Detail);
+            return Result<std::string, TrackerError>::Err(std::move(error));
+        }
+    }
+
     const std::string url = auth.BaseUrl + "/repos/" + owner + "/" + repo + "/issues";
-    const cpr::Response resp = TrackerPostLogged("GitHubClient", url, BuildGitHubHeaders(auth.Pat), body.dump());
+    const cpr::Response resp = TrackerPostLogged("GitHubClient", url, headers, body.dump());
 
     if (resp.status_code != 201 && resp.status_code != 200) {
         outError = smatchet::github::ExtractGitHubErrorMessage(static_cast<int>(resp.status_code), resp.text);

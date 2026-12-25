@@ -43,6 +43,12 @@ void CloseLongTextEditor();
 /// The pane whose cell is drawing (g_ui.activePaneForDraw), else the focused pane: the pane a cell's editor acts for
 /// (the long-text modal's owner, the status combo's tracker). UI thread.
 PendingActionTarget LatchDrawingPaneTarget(const IAppTicketMutations& mutations);
+/// The text a cell shows for a stored value, asked of the tracker of the pane that draws it: two panes can be on two
+/// trackers, and only a value's own tracker knows the names of its users, states and cycles. A status or sprint id left
+/// unnamed (that client fetched no lists, or the pane has no tracker yet) is named from `field`'s options, else the
+/// value is shown as stored. Called for every cell of every frame. UI thread.
+std::string ResolveDrawingPaneDisplayValue(const IAppTicketMutations& mutations, const std::string& fieldId,
+                                           const TrackerField* field, const std::string& value);
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 // Test-only seam onto RenderTextInlineEdit. Lets the bucket-E ImGui Test Engine test

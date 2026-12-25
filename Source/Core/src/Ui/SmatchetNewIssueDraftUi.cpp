@@ -22,6 +22,7 @@
 #include "Ui/GuardedFutureGet.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetTheme.h"
+#include "Ui/SmatchetRequiredMark.h"
 #include "SmatchetToast.h"
 #include "StringUtil.h"
 #include "TicketFieldEditor.h"
@@ -400,7 +401,7 @@ bool ClearSentRowField(UiDrawSession& d, const std::string& fieldId, ImGuiID inp
             d.newIssueDraft.FieldValues[fieldId] = live;
             return false;
         }
-        SmatchetInput::DropPendingEdit(inputId); // ImGui's own copy would write the sent text back
+        SmatchetInput::DropFieldEdit(inputId); // ImGui's own copy would write the sent text back
         d.newIssueDraftEditBufs.erase(buf);
     }
     d.newIssueDraft.FieldValues.erase(fieldId);
@@ -911,12 +912,7 @@ void DrawDraftFieldColumnCell(AppController& app, UiDrawSession& d, const std::v
     ImGui::PushID(fieldId.c_str());
 
     if (isRequired) {
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.4f, 0.4f, 1.0f));
-        ImGui::TextUnformatted("*");
-        ImGui::PopStyleColor();
-        if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("%s", SmatchetLocalization::T("field.required_tooltip", "Required field"));
-        }
+        smatchet::ui::DrawRequiredMark();
         ImGui::SameLine(0.0f, 4.0f);
     }
 

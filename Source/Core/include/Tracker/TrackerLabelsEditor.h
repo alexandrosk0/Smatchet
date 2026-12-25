@@ -9,7 +9,9 @@
 #include <string>
 #include <vector>
 
-class AppController;
+class IAppTicketData;
+class IAppTrackerLabels;
+struct PendingFieldEdit;
 
 namespace TrackerLabelsEditor {
 
@@ -38,7 +40,7 @@ struct LabelOffer {
 /// the tracker's own label lists and the labels on loaded tickets. The tracker's lists arrive later on a worker; until
 /// then, offline, or for a tracker without one, the rest stands. Call it only while a labels list is open. UI thread
 /// only.
-LabelOffer LabelSuggestions(const AppController& app, const SuggestionSources& sources);
+LabelOffer LabelSuggestions(const IAppTrackerLabels& lists, const SuggestionSources& sources);
 
 /// Draws the body of an open labels list (a line when the tracker's labels are saved, loading or missing, tick boxes,
 /// filter, recent picks, an Add row for a label that does not exist yet). True when the user changed the set; `out` is
@@ -49,10 +51,14 @@ bool DrawLabelsList(const std::vector<std::string>& selectedLabels, const LabelO
 using QueueLabelEditFn =
     std::function<void(const std::string& issueId, const TrackerField& field, const std::vector<std::string>& values)>;
 
+/// `preview` is the text the closed cell shows for `currentValue`.
+/// `queueEdit` gets the whole new label set at each tick (the caller collects it, GridListEdit.h); an edit another
+/// cell left unfinished goes to `pendingEdits`.
 /// `cacheBackendKey` is the drawn pane's AppController::PaneCacheBackendKey; it scopes the Recent section.
-void RenderLabelsFieldEditor(const AppController& app, const CachedTicket& ticket, const TrackerField& field,
-                             const std::string& currentValue, const QueueLabelEditFn& queueEdit,
-                             SpreadsheetState& state, const std::string& cacheBackendKey,
+void RenderLabelsFieldEditor(const IAppTrackerLabels& lists, const IAppTicketData& tickets, const CachedTicket& ticket,
+                             const TrackerField& field, const std::string& currentValue, const std::string& preview,
+                             const QueueLabelEditFn& queueEdit, SpreadsheetState& state,
+                             std::vector<PendingFieldEdit>& pendingEdits, const std::string& cacheBackendKey,
                              bool singleClickToEdit = true);
 
 } // namespace TrackerLabelsEditor

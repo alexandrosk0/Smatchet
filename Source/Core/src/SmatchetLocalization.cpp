@@ -715,6 +715,11 @@ const TranslationEntry kEntries[] = {
     {"bulk.load_file", "Load file", u8"Charger un fichier"},
     {"bulk.paste_clipboard", "Paste clipboard", u8"Coller le presse-papiers"},
     {"bulk.parse_preview", "Parse preview", u8"Analyser l'aperçu"},
+    {"bulk.preview_stale",
+     "The text changed after this preview was made. Run import still sends the rows below; press Parse preview to read "
+     "the text again.",
+     u8"Le texte a changé depuis cet aperçu. Lancer l'import envoie toujours les lignes ci-dessous ; appuyez sur "
+     u8"Analyser l'aperçu pour relire le texte."},
     {"bulk.run_import", "Run import", u8"Lancer l'import"},
     {"bulk.source_help", "Paste / edit source text here (headers = field ids or display names):",
      u8"Collez / modifiez le texte source ici (en-têtes = IDs ou noms de champs) :"},
@@ -1062,6 +1067,8 @@ const TranslationEntry kEntries[] = {
     {"keys.ctrl_enter", "Ctrl+Enter", u8"Ctrl+Entrée"},
     {"annotate.callstack_placeholder", "Paste a callstack, then press Ctrl+Enter to process it",
      u8"Collez une pile d'appels, puis appuyez sur Ctrl+Entrée pour la traiter"},
+    {"annotate.callstack_no_frames", "No callstack frames recognised.", u8"Aucun appel reconnu dans la pile."},
+    {"annotate.callstack_frames", "Frames recognised: %zu", u8"Appels reconnus : %zu"},
     {"worklog.desc_placeholder", "What did you work on? (optional)", u8"Sur quoi avez-vous travaillé ? (facultatif)"},
     {"views.sidebar_search_tooltip", "Up/Down pick a view; Enter opens it, or the first view listed.",
      u8"Haut/Bas choisissent une vue ; Entrée l'ouvre, ou la première vue de la liste."},

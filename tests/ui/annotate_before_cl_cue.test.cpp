@@ -35,6 +35,12 @@
 #include <atomic>
 #include <string>
 
+// Seams in AnnotateAnalysisUi_Window.cpp.
+extern "C" void SmatchetUiTestDrawAnnotateCallstackField();
+extern "C" const char* SmatchetUiTestAnnotateCallstackText();
+extern "C" void SmatchetUiTestAnnotateSetCallstackText(const char* text);
+extern "C" int SmatchetUiTestAnnotateRecognisedFrames();
+
 namespace {
 
 // Replica of the in-flight + cue state. `resolving` mirrors
@@ -104,10 +110,44 @@ void RegisterVisibleWhileResolving(ImGuiTestEngine* engine) {
     };
 }
 
+// The line under the callstack box counts the frames Process will find, as the text changes (INPUT_UX_AUDIT #107).
+void RegisterCallstackFrameCount(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "Annotate", "CallstackBox_CountsRecognisedFrames");
+
+    t->GuiFunc = [](ImGuiTestContext*) {
+        ImGui::SetNextWindowSize(ImVec2(480, 260), ImGuiCond_Appearing);
+        if (ImGui::Begin("SmatchetTest::AnnotateCallstackBox")) {
+            SmatchetUiTestDrawAnnotateCallstackField();
+        }
+        ImGui::End();
+    };
+
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const std::string saved = SmatchetUiTestAnnotateCallstackText();
+        SmatchetUiTestAnnotateSetCallstackText("no source lines here");
+        ctx->Yield(2);
+        IM_CHECK_EQ_NO_RET(SmatchetUiTestAnnotateRecognisedFrames(), 0);
+        SmatchetUiTestAnnotateSetCallstackText("Game!Foo::Bar() [C:\\src\\Foo.cpp:12]\n");
+        ctx->Yield(2);
+        IM_CHECK_EQ_NO_RET(SmatchetUiTestAnnotateRecognisedFrames(), 1);
+        // Typed text is counted too, without a run.
+        ctx->SetRef("SmatchetTest::AnnotateCallstackBox");
+        ctx->ItemInput("**/##callstackpaste");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_End);
+        ctx->KeyChars("Game!Foo::Baz() [C:\\src\\Baz.cpp:34]");
+        ctx->Yield(2);
+        IM_CHECK_EQ_NO_RET(SmatchetUiTestAnnotateRecognisedFrames(), 2);
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield();
+        SmatchetUiTestAnnotateSetCallstackText(saved.c_str());
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterAnnotateBeforeClCueTests(ImGuiTestEngine* engine) {
     RegisterVisibleWhileResolving(engine);
+    RegisterCallstackFrameCount(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

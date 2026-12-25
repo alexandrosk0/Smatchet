@@ -1,8 +1,9 @@
 #include "TrackerLabelsEditor.h"
-// SMATCHET_DEVIATION(rule=no-appcontroller-include-in-domain; reason=the labels editor reads the active-tickets snapshot, resolves display values and the backend key through the AppController it is handed, and no single narrower IApp* interface covers all three; owner=tracker; revisit=2027-05-28)
-#include "AppController.h"
 #include "DataFreshnessCue.h"
 #include "FilterDropdown.h"
+#include "GridListEdit.h"
+#include "Interfaces/IAppTicketData.h"
+#include "Interfaces/IAppTrackerLabels.h"
 #include "LabelListCacheService.h"
 #include "RecentSelections.h"
 #include "StatusComboOptionsPure.h"
@@ -70,13 +71,13 @@ namespace TrackerLabelsEditor {
 
 bool IsLabelsField(const std::string& fieldId) { return ToLowerAsciiCopy(fieldId) == "labels"; }
 
-LabelOffer LabelSuggestions(const AppController& app, const SuggestionSources& sources) {
+LabelOffer LabelSuggestions(const IAppTrackerLabels& lists, const SuggestionSources& sources) {
     std::vector<LabelList> trackerLists;
     smatchet::offline::DataFreshness freshness = smatchet::offline::DataFreshness::Fresh;
     std::string error;
-    const bool focusedTracker = sources.BackendKey == app.FocusedCacheBackendKey();
+    const bool focusedTracker = sources.BackendKey == lists.FocusedCacheBackendKey();
     for (const std::string& projectKey : focusedTracker ? sources.ProjectKeys : std::vector<std::string>()) {
-        const LabelListLookup lookup = app.TrackerLabelsForProject(projectKey);
+        const LabelListLookup lookup = lists.TrackerLabelsForProject(projectKey);
         freshness = smatchet::statuscombo::LeastFresh(freshness, lookup.freshness);
         error = error.empty() ? lookup.lastError : error;
         const LabelList& list = lookup.labels;
@@ -132,13 +133,11 @@ bool DrawLabelsList(const std::vector<std::string>& selectedLabels, const LabelO
     return LabelsAfterComboEvent(selectedLabels, smatchet::dropdown::DrawBody(items, options), out);
 }
 
-void RenderLabelsFieldEditor(const AppController& app, const CachedTicket& ticket, const TrackerField& field,
-                             const std::string& currentValue, const QueueLabelEditFn& queueEdit,
-                             SpreadsheetState& state, const std::string& cacheBackendKey, bool singleClickToEdit) {
-    const std::string preview = app.ResolveDisplayValue(field.Id, &field, currentValue);
-    if (preview.empty() && !currentValue.empty()) {
-        // Fallback if ResolveDisplayValue returns empty for non-empty value (should not happen with robust backends)
-    }
+void RenderLabelsFieldEditor(const IAppTrackerLabels& lists, const IAppTicketData& tickets, const CachedTicket& ticket,
+                             const TrackerField& field, const std::string& currentValue, const std::string& preview,
+                             const QueueLabelEditFn& queueEdit, SpreadsheetState& state,
+                             std::vector<PendingFieldEdit>& pendingEdits, const std::string& cacheBackendKey,
+                             bool singleClickToEdit) {
     const std::string comboId = "##LabelsMultiSelect_" + ticket.id + "_" + field.Id;
     const std::string editorKey = ticket.id + "::" + field.Id;
     const float cellAvail = ImGui::GetContentRegionAvail().x;
@@ -152,17 +151,22 @@ void RenderLabelsFieldEditor(const AppController& app, const CachedTicket& ticke
     ImGui::SetNextItemWidth(-FLT_MIN);
     if (ImGui::BeginCombo(comboId.c_str(), preview.c_str(),
                           ImGuiComboFlags_NoArrowButton | ImGuiComboFlags_HeightLargest)) {
+        const std::vector<std::string> selectedLabels = smatchet::gridlist::OpenValues(
+            state, editorKey, SortAndUniqueLabels(ParseCsv(currentValue)), ImGui::GetFrameCount(), pendingEdits);
         // Built only while the list is open: a closed cell must not cost a pass over every ticket, nor a fetch.
-        // The ticket's stored labels stay offered while a pending edit has taken one off, also for a pane whose
-        // tickets are not the active ones.
-        const std::string ownLabels = currentValue + "," + ticket.GetFieldValue(field.Id);
+        // Labels that an edit takes off stay offered: the ticket's stored ones, also for a pane whose tickets are not
+        // the active ones, and those ticked since the list opened (a new one is on no ticket yet).
+        std::string ownLabels = currentValue + "," + ticket.GetFieldValue(field.Id);
+        for (const std::string& seen : state.ListEdit.Seen) {
+            ownLabels += "," + seen;
+        }
         const SuggestionSources sources{field,
-                                        app.GetActiveTicketsSnapshot(),
+                                        tickets.GetActiveTicketsSnapshot(),
                                         {TrackerLabelsPure::LabelProjectOfIssueKey(ticket.id)},
                                         ownLabels,
                                         cacheBackendKey};
         std::vector<std::string> updated;
-        if (DrawLabelsList(SortAndUniqueLabels(ParseCsv(currentValue)), LabelSuggestions(app, sources),
+        if (DrawLabelsList(selectedLabels, LabelSuggestions(lists, sources),
                            smatchet::recents::MakeScopeKey(cacheBackendKey, field.Id), updated)) {
             queueEdit(ticket.id, field, updated);
         }
