@@ -33,6 +33,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #if defined(_WIN32)
@@ -448,11 +449,52 @@ bool DrainCapturePacket(IAudioCaptureClient& captureClient, const WAVEFORMATEX& 
 
 #endif // _WIN32
 
+namespace {
+
+struct FakeDeviceSlot {
+    std::mutex mutex;
+    std::shared_ptr<const WindowsAudioCapture::FakeDevice> fake;
+};
+
+FakeDeviceSlot& FakeSlot() {
+    static FakeDeviceSlot s;
+    return s;
+}
+
+std::shared_ptr<const WindowsAudioCapture::FakeDevice> CurrentFakeDevice() {
+    FakeDeviceSlot& slot = FakeSlot();
+    std::lock_guard<std::mutex> lk(slot.mutex);
+    return slot.fake;
+}
+
+} // namespace
+
+void WindowsAudioCapture::SetFakeDeviceForTests(std::shared_ptr<const FakeDevice> fake) {
+    FakeDeviceSlot& slot = FakeSlot();
+    std::lock_guard<std::mutex> lk(slot.mutex);
+    slot.fake = std::move(fake);
+}
+
 WindowsAudioCapture::WindowsAudioCapture() = default;
 
 WindowsAudioCapture::~WindowsAudioCapture() { Stop(); }
 
 bool WindowsAudioCapture::Start(std::string& outError) {
+    if (const std::shared_ptr<const FakeDevice> fake = CurrentFakeDevice()) {
+        outError = fake->startError;
+        if (outError.empty() && running_.load(std::memory_order_acquire)) {
+            outError = "capture already running";
+        }
+        if (!outError.empty()) {
+            return false;
+        }
+        {
+            std::lock_guard<std::mutex> lk(pcmMutex_);
+            pcmBuffer_ = fake->pcm;
+        }
+        running_.store(true, std::memory_order_release);
+        return true;
+    }
 #if defined(_WIN32)
     outError.clear();
     // Consent invariant #1 — no mic access before user opt-in. Load the live
@@ -491,7 +533,6 @@ bool WindowsAudioCapture::Start(std::string& outError) {
 }
 
 void WindowsAudioCapture::Stop() {
-#if defined(_WIN32)
     if (!running_.load(std::memory_order_acquire) && !captureThread_.joinable()) {
         return;
     }
@@ -501,12 +542,10 @@ void WindowsAudioCapture::Stop() {
     }
     running_.store(false, std::memory_order_release);
     lastPeakAmplitude_.store(0.0f, std::memory_order_release);
-#endif
 }
 
 bool WindowsAudioCapture::DrainCapturedPcm(std::vector<std::int16_t>& out) {
     out.clear();
-#if defined(_WIN32)
     // CPP_CODE_AUDIT.md #27: check pcmBuffer_.empty() under pcmMutex_ instead of
     // unlocked — the capture thread only ever mutates pcmBuffer_ under this same
     // mutex, so reading it outside the lock was benign only via an implicit
@@ -526,9 +565,6 @@ bool WindowsAudioCapture::DrainCapturedPcm(std::vector<std::int16_t>& out) {
         return false;
     }
     return false;
-#else
-    return false;
-#endif
 }
 
 bool WindowsAudioCapture::IsCapturing() const noexcept { return running_.load(std::memory_order_acquire); }
