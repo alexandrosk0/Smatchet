@@ -790,7 +790,7 @@ TEST_CASE("OfflineQueueServiceRuntime: permanent re-fetch failure with base → 
     CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 0u);
 }
 
-TEST_CASE("OfflineQueueServiceRuntime: a board field the server read lacks asks the user (#2935)" *
+TEST_CASE("OfflineQueueServiceRuntime: a board field the server read lacks is read again, then asks the user (#2935)" *
           doctest::test_suite("[high-risk]")) {
     OfflineQueueTestEnvGuard guard;
     FakeOfflineQueueDeps deps;
@@ -804,9 +804,17 @@ TEST_CASE("OfflineQueueServiceRuntime: a board field the server read lacks asks 
     const std::string payload = nlohmann::json{{"pv2.priority", "Low"}}.dump();
     REQUIRE(svc.QueueFieldEditOffline("o/r#7", "pv2.priority", payload, err, std::string(), "High", true) > 0);
 
+    // The board may be back at the next try, so the edit waits first.
     svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
     svc.TickOfflineFieldEdits();
+    REQUIRE(svc.GetPendingFieldEdits().size() == 1u);
+    CHECK_FALSE(svc.GetPendingFieldEdits().front().HasMergeConflict);
+    CHECK(svc.GetPendingFieldEdits().front().Attempts == 1);
 
+    for (int tick = 1; tick < OfflineQueueReplayPolicy::kMaxReplayAttempts; ++tick) {
+        svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+        svc.TickOfflineFieldEdits();
+    }
     REQUIRE(svc.GetPendingFieldEdits().size() == 1u);
     const auto row = svc.GetPendingFieldEdits().front();
     CHECK(row.HasMergeConflict);

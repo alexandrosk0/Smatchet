@@ -458,11 +458,10 @@ GitHubClient::FetchIssuesForKeys(const TrackerConfig& cfg, const std::vector<std
     }
     auto fetched = smatchet::github::FetchIssuesForKeysViaRestApi(auth.BaseUrl, auth.Pat, issueKeys);
     if (fetched) {
-        // An offline edit of a board field is compared with this answer when it is sent (#2935).
-        const TrackerError boardError = AddProjectV2Values(auth, cfg, fetched.value());
-        if (!boardError.IsOk()) {
-            return Result<std::vector<CachedTicket>, TrackerError>::Err(boardError);
-        }
+        // An offline edit of a board field is compared with this answer when it is sent (#2935). A board that cannot be
+        // read must not hide the issue: a save of its assignees reads it first. The rows then have no board field,
+        // which keeps the cached values and makes the offline queue wait.
+        (void)AddProjectV2Values(auth, cfg, fetched.value());
     }
     return fetched;
 }

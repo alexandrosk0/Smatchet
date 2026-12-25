@@ -344,11 +344,15 @@ TEST_CASE("GitHubClient — every read of an issue brings its board values, or s
         CHECK(r.value()[0].fieldValues.count("pv2.priority") == 1); // read, and empty
         CHECK(fx.RequestCount(kGraphQlPath) == 2);                  // the catalog and one page of items
     }
-    SUBCASE("read by key while the board cannot be read: a retryable error") {
+    SUBCASE("read by key while the board cannot be read: the issue without any board field") {
+        // The save of an assignee reads the issue first, and must not depend on the board.
         itemsFail = true;
         const auto r = client.FetchIssuesForKeys(cfg, {"o/r#7"}, ViewsStore());
-        REQUIRE_FALSE(r);
-        CHECK(r.error().IsRetryable());
+        REQUIRE(r);
+        REQUIRE(r.value().size() == 1);
+        CHECK(r.value()[0].GetFieldValue("summary") == "seventh");
+        CHECK(r.value()[0].fieldValues.count("pv2.team-notes") == 0);
+        CHECK(r.value()[0].fieldValues.count("pv2.priority") == 0);
         CHECK_FALSE(client.FetchIssuesChangedSince(cfg, ViewsStore(), std::chrono::seconds(60), {}));
     }
     SUBCASE("changed-since probe") {
