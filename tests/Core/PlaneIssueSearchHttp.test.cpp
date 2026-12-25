@@ -207,7 +207,7 @@ TEST_CASE("Plane fetch — structured-query key filter narrows the stream client
     CHECK(tickets[0].id == "SMT-2");
 }
 
-TEST_CASE("Plane fetch — a query may name the project by its identifier, and an unreadable one runs unfiltered") {
+TEST_CASE("Plane fetch — the query for one issue names the key's own project and lists only that issue") {
     JiraCatalogHttpFixture fx;
     ScriptResolveAndStates(fx);
     fx.ScriptJson(kItemsPath, nlohmann::json{{"results", {WorkItem(1, "first"), WorkItem(2, "second")}},
@@ -216,7 +216,9 @@ TEST_CASE("Plane fetch — a query may name the project by its identifier, and a
     PlaneClient client;
     std::string fetchError;
 
-    const TrackerConfig byIdentifier = PlaneConfig(fx, R"({"project_id":"SMT","key":"SMT-2"})");
+    const std::string query = client.BuildIssueKeyQuery("smt-2"); // as a commit message may spell it
+    CHECK(nlohmann::json::parse(query) == nlohmann::json{{"project_id", "SMT"}, {"key", "SMT-2"}});
+    const TrackerConfig byIdentifier = PlaneConfig(fx, query);
     const std::vector<CachedTicket> one = client.FetchIssues(nullptr, &byIdentifier, nullptr, &fetchError, nullptr);
     CHECK(fetchError.empty());
     REQUIRE(one.size() == 1);
@@ -225,6 +227,11 @@ TEST_CASE("Plane fetch — a query may name the project by its identifier, and a
     // The Jira text User Info used to write is not Plane's query form: it names no key.
     CHECK(smatchet::plane::ExtractKeyFromPlaneQuery("key = \"SMT-2\"").empty());
     CHECK(smatchet::plane::ExtractKeyFromPlaneQuery("key:SMT-2").empty());
+
+    CHECK(client.BuildIssueKeyQuery(kProjectUuid).empty()); // a bare id names no project
+    CHECK(client.BuildIssueKeyQuery("").empty());
+    CHECK_FALSE(client.BuildIssueKeyQuery("\xff-7").empty()); // bytes that are not UTF-8 do not throw
+    CHECK(client.BuildQueryBrowseUrl(byIdentifier, query).empty());
 }
 
 TEST_CASE("Plane fetch — FetchIssuesForKeys cancels pagination once every key is found") {

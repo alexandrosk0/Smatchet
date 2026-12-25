@@ -445,4 +445,24 @@ TEST_CASE("query_facets: IgnoredClauseNote speaks for the translators") {
     }
     CHECK(IgnoredClauseNote("sprint = 5 OR x = 1", FacetDialect::Jql).empty());
     CHECK_FALSE(IgnoredClauseNote("labels = \"unclosed", FacetDialect::GitHubSubset).empty());
+    CHECK(IgnoredClauseNote("key = \"ENG-42\"", FacetDialect::LinearSubset).empty());
+}
+
+TEST_CASE("query_facets: a Linear issue key settles the team, so the team is no chip") {
+    const std::vector<std::string> team{"team"};
+    for (const char* q : {"key = \"ENG-42\" AND team = \"OPS\"", "team = OPS AND issuekey = ENG-42"}) {
+        CAPTURE(q);
+        const FacetParse p = Parse(q, FacetDialect::LinearSubset);
+        CHECK(p.Chippable);
+        CHECK(p.Clauses.empty());
+        CHECK(p.OtherSpans.size() == 2);
+        CHECK(p.LockedFieldIds == team);
+    }
+    // "+ Filter" must not offer the team either, and the other fields stay chips.
+    const FacetParse keyed = Parse("key = \"ENG-42\" AND status = Todo", FacetDialect::LinearSubset);
+    CHECK(keyed.LockedFieldIds == team);
+    CHECK(keyed.Clauses.size() == 1);
+    // A key the tracker drops leaves the team alone, and Jira's key says nothing about a team.
+    CHECK(Parse("key = nonsense AND team = OPS", FacetDialect::LinearSubset).Clauses.size() == 1);
+    CHECK(Parse("key = \"ENG-42\" AND status = Open", FacetDialect::Jql).LockedFieldIds.empty());
 }
