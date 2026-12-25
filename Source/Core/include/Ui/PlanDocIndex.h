@@ -97,10 +97,12 @@ inline IndexResult BuildIndex(const ghc::filesystem::path& start) {
 }
 
 /// The first `cap` bytes of the file at `pathUtf8`; `oversize` says whether there was more. Empty when it cannot
-/// be read. Opened through a path, not the narrow string: on Windows that string would be read in the ANSI code
-/// page, and a name outside it could not be opened (#3262).
-inline std::string ReadCapped(const std::string& pathUtf8, std::size_t cap, bool& oversize) {
+/// be read, and then `readable` is false, which an empty result alone does not say. Opened through a path, not the
+/// narrow string: on Windows that string would be read in the ANSI code page, and a name outside it could not be opened
+/// (#3262).
+inline std::string ReadCapped(const std::string& pathUtf8, std::size_t cap, bool& oversize, bool& readable) {
     oversize = false;
+    readable = false;
     /* PILLAR2_WORKER_ONLY */ // est-latency: ~5ms — <=1 MiB read on the std::async worker owned by
                               // ViewerState::loadFuture; no frame budget applies.
     ghc::filesystem::ifstream in(ghc::filesystem::path(pathUtf8), std::ios::binary);
@@ -111,6 +113,7 @@ inline std::string ReadCapped(const std::string& pathUtf8, std::size_t cap, bool
     out.resize(cap + 1);
     in.read(&out[0], static_cast<std::streamsize>(out.size()));
     const std::streamsize got = in.gcount();
+    readable = !in.bad();
     out.resize(got > 0 ? static_cast<std::size_t>(got) : 0);
     if (out.size() > cap) {
         out.resize(cap);

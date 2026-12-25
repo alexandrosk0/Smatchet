@@ -826,17 +826,20 @@ void DrawConfirmBody(PopupEnv& e) {
                                                           ValuesLabel(*shown, req.PendingValues).c_str()));
     DrawSkippedRows(req.Preview);
     ImGui::Separator();
-    if (ImGui::Button(SmatchetLocalization::Label("grid.bulk.apply", "Apply", "bulk_confirm_apply"))) {
+    // Enter applies and Esc cancels, once the Enter that picked the value is up.
+    const std::string applyLabel = SmatchetLocalization::Label("grid.bulk.apply", "Apply", "bulk_confirm_apply");
+    const std::string cancelLabel = SmatchetLocalization::Label("grid.bulk.cancel", "Cancel", "bulk_confirm_cancel");
+    smatchet::ui::ConfirmFooterSpec footer;
+    footer.PrimaryLabel = applyLabel.c_str();
+    footer.CancelLabel = cancelLabel.c_str();
+    const smatchet::dialogkeys::ConfirmPick pick = smatchet::ui::ConfirmFooter(req.ConfirmScope, footer);
+    if (pick == smatchet::dialogkeys::ConfirmPick::Primary) {
         StartBulkFieldEdit(e.App, e.D, req.PaneId, EffectiveField(e.App, req), req.IssueIds, req.PendingValues,
                            req.Mode, e.ReadOnly);
-        req.Active = false;
         ImGui::CloseCurrentPopup();
     }
-    ImGui::SetItemDefaultFocus(); // Enter applies: the default-focused button of the confirm step
-    ImGui::SameLine();
-    if (ImGui::Button(SmatchetLocalization::Label("grid.bulk.cancel", "Cancel", "bulk_confirm_cancel"))) {
+    if (pick != smatchet::dialogkeys::ConfirmPick::None) {
         req.Active = false;
-        ImGui::CloseCurrentPopup();
     }
 }
 
@@ -874,9 +877,9 @@ void DrawConfirmStage(PopupEnv& e) {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     bool open = true;
-    if (ImGui::BeginPopupModal(title.c_str(), &open, ImGuiWindowFlags_AlwaysAutoResize)) {
+    if (smatchet::ui::BeginDialog(req.ConfirmScope, title.c_str(), &open, ImGuiWindowFlags_AlwaysAutoResize)) {
         DrawConfirmBody(e);
-        ImGui::EndPopup();
+        smatchet::ui::EndDialog(req.ConfirmScope);
     } else {
         req.Active = false; // closed with Esc or the X
     }

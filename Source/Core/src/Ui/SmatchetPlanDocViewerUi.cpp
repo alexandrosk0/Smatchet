@@ -47,6 +47,7 @@ struct LoadResult {
     std::string path;
     MarkdownPreviewRender::PreviewPlanPtr plan; // parsed on the worker; null = empty or unreadable
     bool oversize = false;
+    bool readable = false;
 };
 
 struct ViewerState {
@@ -245,7 +246,7 @@ void StartLoadSelected(ViewerState& s) {
             return std::async(std::launch::async, [path]() {
                 LoadResult result;
                 result.path = path;
-                std::string body = plan_docs::ReadCapped(path, kMaxDocBytes, result.oversize);
+                std::string body = plan_docs::ReadCapped(path, kMaxDocBytes, result.oversize, result.readable);
                 if (body.empty()) {
                     return result;
                 }
@@ -267,6 +268,37 @@ void StartLoadSelected(ViewerState& s) {
         LOG_ERROR("plan-doc viewer: could not start reading %s: %s", path.c_str(), launchErr.c_str());
         ShowNotice(s, "[Couldn't start reading this file (the system refused a worker thread): " + path + "]", path);
     }
+}
+
+// A file added from outside that turned out not to be readable: takes it off the picker, says so in a toast, and
+// moves the selection off it. False when `path` is not such a file (a scanned doc keeps its row and its error text).
+bool ForgetDroppedFile(ViewerState& s, const std::string& path) {
+    const std::vector<std::string>::iterator it = std::find(s.droppedFiles.begin(), s.droppedFiles.end(), path);
+    if (it == s.droppedFiles.end()) {
+        return false;
+    }
+    const std::string selected = SelectedPath(s);
+    const std::size_t at = static_cast<std::size_t>(it - s.droppedFiles.begin());
+    s.droppedFiles.erase(it);
+    if (selected != path) {
+        s.selectedIdx = FindCombinedIndex(s, selected); // the rows after the removed one moved up
+    } else if (at < s.droppedFiles.size()) {
+        s.selectedIdx = static_cast<int>(s.files.size() + at); // the next file of the same drop
+    } else {
+        // Back to the document still shown, when there is one.
+        s.selectedIdx = FindCombinedIndex(s, s.loadedPath);
+        if (s.selectedIdx < 0 && CombinedCount(s) > 0) {
+            s.selectedIdx = 0;
+        }
+    }
+    LOG_WARN("plan-doc viewer: could not read %s; removed from the picker", path.c_str());
+    // Copied before the next lookup, which may reuse the buffer.
+    const std::string title = SmatchetLocalization::T("plandoc.drop.unreadable.title", "File not opened");
+    const std::string body = SmatchetLocalization::Format(
+        "plandoc.drop.unreadable.body", "Couldn't read %s. It may have moved, or another program has it locked.",
+        fs::path(path).filename().generic_string().c_str());
+    SmatchetToastManager::Instance().Push(title, body, ToastType::Warning, 6000);
+    return true;
 }
 
 void PollLoadResult(ViewerState& s) {
@@ -297,6 +329,9 @@ void PollLoadResult(ViewerState& s) {
         const std::string attempted = s.loadingPath;
         s.loadingPath.clear();
         LOG_ERROR("plan-doc viewer: read failed for %s: %s", attempted.c_str(), readErr.c_str());
+        if (ForgetDroppedFile(s, attempted)) {
+            return;
+        }
         if (async_load::ResultIsCurrent(attempted, SelectedPath(s))) {
             // Still the live selection: surface it, and park so the per-frame kick does not
             // re-run the failing read every frame.
@@ -313,6 +348,9 @@ void PollLoadResult(ViewerState& s) {
         // the caller's re-kick load whatever is selected now.
         StartLoadSelected(s);
         return;
+    }
+    if (!result.readable && ForgetDroppedFile(s, result.path)) {
+        return; // a dropped file: a toast says so, and the picker no longer lists it
     }
     if (!result.plan) {
         // P2-L12: an unreadable (or genuinely empty) file used to render a silently
@@ -489,7 +527,10 @@ void PlanDocViewerOpenExternalFile(UiDrawSession& d, const std::string& absPathU
     PlanDocViewerOpenExternalFiles(d, one);
 }
 
-void PlanDocViewerOpenExternalFiles(UiDrawSession& d, const std::vector<std::string>& absPathsUtf8) {
+namespace {
+
+// Returns whether the viewer opened. With `keepCaret` it does not while a text field has the caret: a toast offers to.
+bool OpenExternalFiles(UiDrawSession& d, const std::vector<std::string>& absPathsUtf8, bool keepCaret) {
     ViewerState& s = State();
     int firstIdx = -1;
     for (std::size_t i = 0; i < absPathsUtf8.size(); ++i) {
@@ -499,8 +540,8 @@ void PlanDocViewerOpenExternalFiles(UiDrawSession& d, const std::vector<std::str
         // Generic form matches how BuildIndex stores scanned paths, so the dedup
         // in FindCombinedIndex also catches a drop of a doc the scan already
         // lists. No existence check here (that is file I/O on the render thread
-        // — Pillar 2); an unreadable path surfaces the viewer's normal error
-        // body once the per-frame async load attempts it.
+        // — Pillar 2); the per-frame async load takes an unreadable path off
+        // the picker again and says so (ForgetDroppedFile).
         const std::string normalized = fs::path(absPathsUtf8[i]).generic_string();
         int idx = FindCombinedIndex(s, normalized);
         if (idx < 0) {
@@ -518,12 +559,43 @@ void PlanDocViewerOpenExternalFiles(UiDrawSession& d, const std::vector<std::str
         LOG_INFO("plan-doc viewer: opening external markdown %s", normalized.c_str());
     }
     if (firstIdx < 0) {
-        return; // nothing usable in the batch — leave the window state alone
+        return false; // nothing usable in the batch — leave the window state alone
     }
     s.selectedIdx = firstIdx; // the first path is the active doc; the rest wait in the picker
+    // A drop while the caret is in a text field must not take the caret away: the document waits in the viewer,
+    // and the toast opens it.
+    if (keepCaret && ImGui::GetCurrentContext() != nullptr && ImGui::GetIO().WantTextInput) {
+        const std::string title = SmatchetLocalization::T("plandoc.drop.waiting.title", "File ready to read");
+        const std::string body =
+            SmatchetLocalization::Format("plandoc.drop.waiting.body", "%s is in Plan Docs. Click here to open it.",
+                                         fs::path(SelectedPath(s)).filename().generic_string().c_str());
+        const std::string path = SelectedPath(s);
+        UiDrawSession* session = &d; // the app's one session, which outlives every toast
+        SmatchetToastManager::Instance().PushClickable(title, body, ToastType::Info, 8000, [session, path] {
+            ViewerState& viewer = State();
+            const int idx = FindCombinedIndex(viewer, path); // another drop may have moved the selection since
+            if (idx >= 0) {
+                viewer.selectedIdx = idx;
+            }
+            session->showPlanDocViewer = true;
+            session->requestPlanDocViewerFocus = true;
+        });
+        return false;
+    }
     d.showPlanDocViewer = true;
     d.requestPlanDocViewerFocus = true;
+    return true;
 }
+
+} // namespace
+
+void PlanDocViewerOpenExternalFiles(UiDrawSession& d, const std::vector<std::string>& absPathsUtf8) {
+    OpenExternalFiles(d, absPathsUtf8, false);
+}
+
+#if defined(SMATCHET_BUILD_UI_TESTS)
+std::string PlanDocViewerSelectedPathForTest() { return SelectedPath(State()); }
+#endif
 
 namespace {
 
@@ -542,7 +614,8 @@ bool HasMarkdownExtension(const std::string& pathUtf8) {
 // One notice for a drop that held files the viewer does not open. Never an Error toast:
 // those stay until dismissed, and a refused drop is not a fault. Each localized string is
 // copied before the next lookup, which may reuse the buffer.
-void NotifyDropNotOpened(int opened, int ignored) {
+// `viewerOpened` is false when the accepted files wait in the picker because a text field had the caret.
+void NotifyDropNotOpened(int opened, int ignored, bool viewerOpened) {
     if (opened == 0) {
         const std::string title = SmatchetLocalization::T("plandoc.drop.rejected.title", "File not opened");
         const std::string body =
@@ -555,9 +628,14 @@ void NotifyDropNotOpened(int opened, int ignored) {
         return;
     }
     const std::string title = SmatchetLocalization::T("plandoc.drop.mixed.title", "Some files not opened");
-    const std::string body = SmatchetLocalization::Format(
-        "plandoc.drop.mixed.body", "Opened %d of %d files. The rest are not .md or .markdown files.", opened,
-        opened + ignored);
+    const std::string body =
+        viewerOpened
+            ? SmatchetLocalization::Format("plandoc.drop.mixed.body",
+                                           "Opened %d of %d files. The rest are not .md or .markdown files.", opened,
+                                           opened + ignored)
+            : SmatchetLocalization::Format("plandoc.drop.mixed.waiting",
+                                           "%d of %d files are in Plan Docs. The rest are not .md or .markdown files.",
+                                           opened, opened + ignored);
     SmatchetToastManager::Instance().Push(title, body, ToastType::Info, 6000);
 }
 
@@ -577,13 +655,13 @@ void PlanDocViewerOpenDroppedPaths(UiDrawSession& d, const std::vector<std::stri
         }
     }
     // Every match joins the picker and the first becomes the active doc. No-op on an empty batch.
-    PlanDocViewerOpenExternalFiles(d, markdown);
+    const bool opened = OpenExternalFiles(d, markdown, true);
     if (ignored == 0) {
         return; // the viewer opening is the feedback
     }
     LOG_INFO("file drop: %d non-markdown file(s) not opened — only .md/.markdown open in the Plan Docs viewer",
              ignored);
-    NotifyDropNotOpened(static_cast<int>(markdown.size()), ignored);
+    NotifyDropNotOpened(static_cast<int>(markdown.size()), ignored, opened);
 }
 
 } // namespace smatchet

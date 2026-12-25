@@ -511,7 +511,12 @@ unsigned char* DecodeImageWithinBudget(const unsigned char* bytes, std::size_t s
                                        int& width, int& height) {
     width = 0;
     height = 0;
-    if (size > static_cast<std::size_t>(std::numeric_limits<int>::max()) || JpegHasTooManyScans(bytes, size)) {
+    if (size > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        return nullptr;
+    }
+    if (JpegHasTooManyScans(bytes, size)) {
+        LOG_WARN("Image rejected before decode: a %dx%d JPEG with more scans than its kind may have.", headerWidth,
+                 headerHeight);
         return nullptr;
     }
     int channels = 0;

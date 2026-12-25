@@ -29,7 +29,8 @@ fi
 ui_test_isolate_home --seed --shadow-platform-dirs
 
 echo "[test-grid-edit-perf-baseline] capturing baseline ($COUNT iterations)..."
-RAW_OUTPUT="$("$EXE" cmd debug.grid.edit-burst --count="$COUNT" --spawn --yes 2>&1 || true)"
+ui_test_capture_or_fail "${UI_TEST_TIMEOUT:-240}" "$EXE" cmd debug.grid.edit-burst --count="$COUNT" --spawn --yes || exit 2
+RAW_OUTPUT="$UI_TEST_OUTPUT"
 
 echo "$RAW_OUTPUT" | tail -25
 

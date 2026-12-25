@@ -69,8 +69,10 @@ TEST_CASE("PlanDocIndex: a document whose path is not ASCII is read (#3262)") {
     const fs::path doc = t.root / u8"Jos\u00e9 \u65e5\u672c" / u8"r\u00e9sum\u00e9.md";
     Put(doc, "# Title");
     bool oversize = true;
-    CHECK(smatchet::plan_docs::ReadCapped(doc.generic_string(), 100, oversize) == "# Title");
+    bool readable = false;
+    CHECK(smatchet::plan_docs::ReadCapped(doc.generic_string(), 100, oversize, readable) == "# Title");
     CHECK_FALSE(oversize);
+    CHECK(readable);
 }
 
 TEST_CASE("PlanDocIndex: a read stops at the cap and says so; a missing file reads as empty") {
@@ -78,10 +80,16 @@ TEST_CASE("PlanDocIndex: a read stops at the cap and says so; a missing file rea
     Put(t.root / "big.md", "0123456789");
     const std::string path = (t.root / "big.md").generic_string();
     bool oversize = false;
-    CHECK(smatchet::plan_docs::ReadCapped(path, 4, oversize) == "0123");
+    bool readable = false;
+    CHECK(smatchet::plan_docs::ReadCapped(path, 4, oversize, readable) == "0123");
     CHECK(oversize);
-    CHECK(smatchet::plan_docs::ReadCapped(path, 10, oversize) == "0123456789");
+    CHECK(smatchet::plan_docs::ReadCapped(path, 10, oversize, readable) == "0123456789");
     CHECK_FALSE(oversize);
-    CHECK(smatchet::plan_docs::ReadCapped((t.root / "none.md").generic_string(), 10, oversize).empty());
+    CHECK(smatchet::plan_docs::ReadCapped((t.root / "none.md").generic_string(), 10, oversize, readable).empty());
     CHECK_FALSE(oversize);
+    CHECK_FALSE(readable);
+    // An empty file reads as empty too, but it was read.
+    Put(t.root / "empty.md", "");
+    CHECK(smatchet::plan_docs::ReadCapped((t.root / "empty.md").generic_string(), 10, oversize, readable).empty());
+    CHECK(readable);
 }

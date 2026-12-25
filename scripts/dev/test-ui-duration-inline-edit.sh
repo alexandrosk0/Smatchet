@@ -36,6 +36,8 @@ FILTER="${UI_TEST_FILTER:-DurationInlineEdit,TouchCellEditor}"
 # Wall-clock budget of the --spawn run. Without --timeout the CLI derives about 40 s from the frame count, and this suite
 # comes close to that on a busy machine.
 SPAWN_TIMEOUT_MS="${UI_TEST_SPAWN_TIMEOUT_MS:-120000}"
+# Hard limit around the whole launch: the --timeout budget plus time to start and to quit.
+RUN_TIMEOUT="${UI_TEST_TIMEOUT:-$((SPAWN_TIMEOUT_MS / 1000 + 180))}"
 # Number of cold-spawn warmup retries before giving up (override for slow machines).
 MAX_ATTEMPTS="${UI_TEST_WARMUP_RETRIES:-8}"
 
@@ -64,8 +66,9 @@ attempt=1
 while [ "$attempt" -le "$MAX_ATTEMPTS" ]; do
     PORT=$((TEST_PORT + attempt - 1))
     echo "[test-ui-duration-inline-edit] attempt $attempt/$MAX_ATTEMPTS — launching ephemeral Smatchet (port $PORT)..."
-    RAW_OUTPUT="$("$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes --timeout="$SPAWN_TIMEOUT_MS" \
-        --mcp-port="$PORT" 2>&1 || true)"
+    ui_test_capture_or_fail "$RUN_TIMEOUT" "$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes \
+        --timeout="$SPAWN_TIMEOUT_MS" --mcp-port="$PORT" || exit 1
+    RAW_OUTPUT="$UI_TEST_OUTPUT"
     echo "$RAW_OUTPUT" | tail -8
 
     JSON_LINE="$(echo "$RAW_OUTPUT" | grep -oE '\{.*\}' | tail -1 || true)"

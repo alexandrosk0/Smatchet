@@ -44,6 +44,13 @@ To connect a client (like Claude Desktop), use the following configuration patte
 > [!NOTE]
 > If you have set an authentication token in Smatchet, the client must include the `X-Smatchet-Token` header in its requests. Some standard MCP clients may require a proxy or custom shim to support this header.
 
+### Instances started with `--spawn`
+
+`Smatchet.exe cmd <command> --spawn` starts a hidden Smatchet (`--ephemeral`) when none is reachable, and talks to it over MCP. For that hidden instance:
+
+- **Port:** MCP stays on, on the port the instance was launched with, whatever **Enable MCP server** and **MCP Port** say. The launching command picks a free port. If another program takes it first, that command can fail: run it again.
+- **Token:** the launching process passes a one-time token, which the instance uses in place of **MCP auth token** and keeps when its MCP server restarts. While a different **MCP auth token** is set in that instance, that one is required instead. Clearing it or restoring the earlier one makes the one-time token valid again.
+
 ---
 
 ## 3. Built-in Tools
@@ -56,7 +63,7 @@ Smatchet exposes several core tools to connected AI agents by default:
 | `search_active_tickets` | Searches for a specific string within the IDs and field values of all loaded tickets. | `query` (string) |
 | `run_lua` (opt-in) | Executes sandboxed Lua from MCP. Hidden unless **Allow MCP run_lua tool (dangerous)** is enabled. | `mode` (`snippet`/`script`), plus `code` or `script`, optional `args` object |
 
-In addition, **every command in the unified command registry auto-publishes as an MCP tool, except the local-user-only ones** (see [Security](#6-security)) (its `inputSchema` is generated from the command's param specs). This includes the `view.*` (saved-view CRUD, plus `view.refresh_active` with `full`, `view.save_active` / `view.save_as_new` and `view.dashboard.*`), `issue.new_draft` and `pane.*` (grid-pane scripting) groups — e.g. `pane.list`, `pane.focus` (one of `id`, `index`, `last`), `pane.next` / `pane.prev`, `pane.new` / `pane.duplicate` / `pane.split` (`direction?`), `pane.close` (`id?`), `pane.reopen`, and `pane.rename` (`title`, `id?`). Ticket writes include `ticket.set_field_bulk` (`ids` array, `field`, `value` / `values`, `mode?`), which sets one field on several tickets with a result for each row. Call `tools/list` against your running instance for the live, schema-complete set.
+In addition, **every command in the unified command registry auto-publishes as an MCP tool, except the local-user-only ones** (see [Security](#6-security)) (its `inputSchema` is generated from the command's param specs). This includes the `view.*` (saved-view CRUD, plus `view.refresh_active` with `full`, `view.save_active` / `view.save_as_new` and `view.dashboard.*`), `issue.new_draft` and `pane.*` (grid-pane scripting) groups — e.g. `pane.list`, `pane.focus` (one of `id`, `index`, `last`), `pane.next` / `pane.prev`, `pane.new` / `pane.duplicate` / `pane.split` (`direction?`), `pane.close` (`id?`), `pane.reopen`, and `pane.rename` (`title`, `id?`). Ticket writes include `ticket.set_field_bulk` (`ids` array, `field`, `value` / `values`, `mode?`), which sets one field on several tickets with a result for each row, and `ticket.revert_bulk` (`jobId`), which writes back the values such a job replaced. Call `tools/list` against your running instance for the live, schema-complete set.
 
 > **Destructive tools require explicit confirmation.** MCP is a non-UI automation source: authenticating with the loopback token grants *reach*, not *blanket destructive authority*. A destructive tool (e.g. `view.delete`, `cache.recreate`, `app.quit`) returns the structured envelope `{"ok":false,"error":{"code":"confirm-required"}}` unless the `arguments` object carries `"__confirm": true` — a deliberate per-call flag the server never auto-sets. Pass `"__dry_run": true` to preview without mutating. Every destructive call from MCP is audit-logged server-side (security audit 2026-06-13 #2/#3).
 
