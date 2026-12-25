@@ -114,8 +114,8 @@ class SmatchetUI {
 
     void Draw(AppController& app);
     /// End-of-frame work that must follow EVERY window of the frame, plugin windows included:
-    /// the Mobile->Desktop imgui.ini restore. Hosts call it after the plugin host's draw and
-    /// immediately before ImGui::Render(). Must be called on the UI thread.
+    /// the Mobile->Desktop imgui.ini restore, and Shift put back after a paste as plain text. Hosts call it after the
+    /// plugin host's draw and immediately before ImGui::Render(). Must be called on the UI thread.
     void EndFrame();
 
     // Forwarding shims for split-TU helpers in SmatchetPreferencesUi_*.cpp.
@@ -245,6 +245,8 @@ class SmatchetUI {
     // once per whole notch (|delta| >= 1), so a touchpad or high-resolution wheel that sends a small
     // delta every frame does not fire on every frame. Reset when no wheel binding matches.
     float wheelBindingAccum_ = 0.0f;
+    // Ctrl+Shift+V is held over a text field: this frame's windows see Ctrl+V, until EndFrame puts Shift back.
+    bool shiftHiddenForPaste_ = false;
     // Per-action frame stamp of the last dispatch, sized at cache-rebuild time (never
     // per frame) and written only on a match. Two alias combos of the SAME action can
     // land in one frame (Ctrl held while both '=' and keypad '+' arrive), and the

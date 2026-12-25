@@ -2783,6 +2783,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/AppControllerFieldCatalog.posix.test.cpp
         # A settings file that cannot be read at startup: saved recent picks survive, and the toast text (#2646).
         Core/AppControllerUnreadableConfig.posix.test.cpp
+        # The project picker's listing while the pane switches tracker: the old backend outlives the request.
+        Core/ProjectPickerLiveSwap.posix.test.cpp
         # The same file runs in SmatchetTests: this is the binary that runs on Linux (#2898).
         Core/LayoutFileUnreadable.test.cpp
         # The same through the UI session: EnsurePanesLoaded and PersistPanes (#2898).

@@ -238,6 +238,9 @@ jobs:
       - name: Setup MSVC dev environment
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
 
+      - name: Report MSVC toolset
+        uses: ./.github/actions/report-msvc-toolset
+
       - name: Setup sccache (object cache)
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
 
@@ -278,7 +281,7 @@ jobs:
 
       - name: Run ctest (MSVC)
         working-directory: build/ninja-test-msvc
-        run: ctest --output-on-failure
+        run: ctest --output-on-failure --no-tests=error
 
       - name: Fetch Font Awesome 6 Solid TTF (pinned + checksum-verified)
         uses: ./.github/actions/fetch-fontawesome
@@ -363,6 +366,9 @@ jobs:
         with:
           arch: amd64_arm64
 
+      - name: Report MSVC toolset
+        uses: ./.github/actions/report-msvc-toolset
+
       - name: Setup sccache (object cache)
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
 
@@ -441,6 +447,9 @@ jobs:
         with:
           arch: arm64
 
+      - name: Report MSVC toolset
+        uses: ./.github/actions/report-msvc-toolset
+
       - name: Setup sccache (object cache)
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
 
@@ -498,7 +507,7 @@ jobs:
 
       - name: Run ctest — bucket-A doctest rig on native ARM64 (atomics gate)
         working-directory: build/ninja-publish-msvc-arm64
-        run: ctest --output-on-failure
+        run: ctest --output-on-failure --no-tests=error
 
       # DX12-on-WARP launch smoke (dx12-standalone-win-arm64 Phase 3 follow-on).
       # The Mesa-GL "Bucket launch-smoke" proves the GL path boots; this proves the
@@ -627,6 +636,9 @@ jobs:
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
         with:
           arch: arm64
+
+      - name: Report MSVC toolset
+        uses: ./.github/actions/report-msvc-toolset
 
       - name: Confirm native ARM64 host
         shell: pwsh
@@ -766,6 +778,9 @@ jobs:
       - name: Setup MSVC dev environment
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
 
+      - name: Report MSVC toolset
+        uses: ./.github/actions/report-msvc-toolset
+
       - name: Setup sccache (object cache)
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
 
@@ -895,6 +910,9 @@ jobs:
 
       - name: Setup MSVC dev environment
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+
+      - name: Report MSVC toolset
+        uses: ./.github/actions/report-msvc-toolset
 
       - name: Setup sccache (object cache)
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
@@ -1396,6 +1414,7 @@ jobs:
     # 50m let all 3 retry attempts complete on the software-GL slow path. The
     # deadline has since gone to 560 s: three worst-case attempts (~34m) on a
     # ~20m pre-test path come to ~54m, so the cap is 65m. Coverage unchanged.
+    # tests/bats/bucket_e_attempt_bound.bats fails when a bound is raised past this cap.
     # No job-level continue-on-error (all-gates-blocking flip): infra steps
     # (checkout / build / Mesa install / lane-integrity) red the check for real.
     # The RUN step below keeps its step-level mask BY DESIGN — see its comment.
@@ -1409,6 +1428,9 @@ jobs:
 
       - name: Setup MSVC dev environment
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+
+      - name: Report MSVC toolset
+        uses: ./.github/actions/report-msvc-toolset
 
       - name: Setup sccache (object cache)
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
@@ -1526,6 +1548,7 @@ jobs:
 
           attempts=3
           status=broken; passed=0; failed=1
+          deadline_hits=0
           for attempt in $(seq 1 "$attempts"); do
             # frames=5400, not 3600. Without an explicit --timeout, --spawn
             # derives its wall-clock budget from the frame count:
@@ -1559,7 +1582,8 @@ jobs:
             # {"code":"timeout"} from the parent. --timeout=400000 kept ~30%
             # headroom over that. The suite then grew to 567 tests, which used 333 s
             # (job 158017597912), and the UI tests added since need up to ~100 s more:
-            # --timeout=560000 keeps ~30% headroom over ~430 s.
+            # --timeout=560000 keeps ~30% headroom over ~430 s. Every attempt now prints its
+            # share of the deadline and warns from 85%, so the next raise need not start with a red lane.
             # --frames stays 5400: it is inert for ui_test.run once --timeout is set (it only
             # feeds the "[spawn] scenario running" log line); --timeout alone bounds the suite.
             # The outer bound is 680 s (`timeout -k 5`, so the parent is KILLed by 685 s): worst
@@ -1569,7 +1593,8 @@ jobs:
             # coreutils, reports the failure. `timeout` kills only the parent; the taskkill after
             # the capture reaps the rest of the tree, so three worst-case attempts stay ~34 min.
             attempt_bound_secs=680
-            echo "bucket-E: attempt ${attempt}/${attempts} — ui_test.run --all --frames=5400 --timeout=560000 --spawn --yes"
+            deadline_ms=560000
+            echo "bucket-E: attempt ${attempt}/${attempts} — ui_test.run --all --frames=5400 --timeout=${deadline_ms} --spawn --yes"
             # A fresh profile per attempt: a finished or killed attempt persists its dock
             # layout (imgui.ini), config and SQLite cache, and the next attempt would boot
             # on that instead of a first-launch layout (WindowExpand/SplitterDrag... failed
@@ -1580,15 +1605,28 @@ jobs:
             attempt_home="$(mktemp -d)" || { echo "::error::bucket-E: mktemp -d failed; cannot isolate the attempt profile" >&2; exit 1; }
             attempt_home_native="$(cygpath -m "$attempt_home" 2>/dev/null || printf '%s' "$attempt_home")"
             # ui_test_capture always returns 0 (status in UI_TEST_RC), so `bash -e` cannot end the loop here.
+            attempt_started=$SECONDS
             SMATCHET_USER_DATA="$attempt_home_native" SMATCHET_DB_PATH="$attempt_home_native/Smatchet_LocalCache.sqlite" \
-              ui_test_capture "$attempt_bound_secs" ./Smatchet.exe cmd ui_test.run --all --frames=5400 --timeout=560000 --spawn --yes
+              ui_test_capture "$attempt_bound_secs" ./Smatchet.exe cmd ui_test.run --all --frames=5400 --timeout="$deadline_ms" --spawn --yes
             rc="$UI_TEST_RC"
             out="$UI_TEST_OUTPUT"
+            attempt_secs=$((SECONDS - attempt_started))
+            attempt_pct=$((attempt_secs * 100000 / deadline_ms))
+            deadline_hit=0
+            echo "bucket-E: attempt ${attempt}/${attempts} used ${attempt_secs}s of the $((deadline_ms / 1000))s --timeout deadline (${attempt_pct}%, spawn and quit included)."
             if ui_test_timed_out; then
               # Killed at the outer bound: no envelope, so the parse below falls back to the child
               # log's `Tests Result` line when it has one (accepted as ok/fail, as on the CLI's own
               # deadline path) and otherwise records a collapse (status=broken) that the loop retries.
               echo "::warning::bucket-E: attempt ${attempt}/${attempts} hit the ${attempt_bound_secs}s per-attempt bound (rc=${rc}); killed, reaping its process tree."
+            elif grep -q 'scenario did not finish within expected time' <<<"$out"; then
+              # The CLI's own deadline. Named here so an outgrown --timeout is not read as test failures.
+              # The parse below takes no counts for it: the parent's error envelope wins over the child log.
+              deadline_hit=1
+              deadline_hits=$((deadline_hits + 1))
+              echo "::warning::bucket-E: attempt ${attempt}/${attempts} hit the ${deadline_ms} ms --timeout deadline (rc=${rc}): the CLI stopped waiting before the suite reported. Read the counts below for any test failure; if every attempt does this, the suite has outgrown the deadline."
+            elif [ "$attempt_pct" -ge 85 ]; then
+              echo "::warning::bucket-E: attempt ${attempt}/${attempts} used ${attempt_pct}% of its --timeout deadline. Raise deadline_ms (and attempt_bound_secs with it) or shorten the suite before it trips."
             fi
             # The parent has returned or been killed, so any surviving Smatchet.exe is this
             # attempt's orphaned --spawn child (a deadline trip or a kill leaves it running).
@@ -1627,14 +1665,28 @@ jobs:
               if [ "$passed" = "0" ] && [ "$failed" != "0" ]; then status=broken
               elif [ "$failed" != "0" ]; then status=fail; fi
             fi
+            # A deadline trip without counts is not a collapse: the suite ran and was cut off. One slow
+            # runner is worth a retry; a second trip means the suite no longer fits, and a third
+            # attempt would only spend another nine minutes on the same answer.
+            if [ "$status" = "broken" ] && [ "$deadline_hit" -eq 1 ]; then
+              status=timeout
+              late="$(grep -a 'Tests Result:' "$attempt_childlog" 2>/dev/null | tail -1 | tr -d '\r' || true)"
+              echo "::warning::bucket-E: attempt ${attempt}/${attempts} child log at the deadline: ${late:-no 'Tests Result' line, so the suite had not finished}"
+              if [ "$deadline_hits" -ge 2 ]; then
+                echo "::warning::bucket-E: ${deadline_hits} attempts hit the ${deadline_ms} ms deadline; not retrying."
+                break
+              fi
+            fi
             # A COLLAPSE is the transient class: Passed==0 with failures, OR a parse
             # miss (both land on status=broken above). Anything that produced Passed>0
             # (status=ok|fail) booted + ran — accept it and stop retrying.
-            if [ "$status" != "broken" ]; then
+            if [ "$status" != "broken" ] && [ "$status" != "timeout" ]; then
               echo "bucket-E: attempt ${attempt}/${attempts} accepted (status=${status} passed=${passed} failed=${failed})."
               break
             fi
-            if [ "$attempt" -lt "$attempts" ]; then
+            if [ "$attempt" -lt "$attempts" ] && [ "$status" = "timeout" ]; then
+              echo "::warning::bucket-E: attempt ${attempt}/${attempts} was cut off by the deadline, retrying once"
+            elif [ "$attempt" -lt "$attempts" ]; then
               echo "::warning::bucket-E transient collapse on attempt ${attempt}/${attempts}, retrying"
             fi
           done
@@ -1668,23 +1720,27 @@ jobs:
           fi
           status="$(sed -n 's/^status=\([a-z]*\).*/\1/p' "$SMATCHET_LANE_STATUS_FILE")"
           echo "bucket-E lane-status: $(cat "$SMATCHET_LANE_STATUS_FILE")"
-          # Fail-closed: only an explicit ok|fail|broken is a valid sentinel.
+          # Fail-closed: only an explicit ok|fail|broken|timeout is a valid sentinel.
           # Unknown/empty status means a corrupt or partial sentinel write
           # (itself a dead-harness symptom) — treat it as a broken lane, not OK.
           case "$status" in
-            ok|fail|broken) ;;
+            ok|fail|broken|timeout) ;;
             *)
               echo "::error::lane-integrity — bucket-E wrote an invalid/empty status sentinel: '$status'. Fail-closed." >&2
               exit 1
               ;;
           esac
-          if [ "$status" = "broken" ]; then
+          if [ "$status" = "broken" ] || [ "$status" = "timeout" ]; then
             # Machine-readable broken-lane marker (bucket-lane-status-broken-sentinel-
             # auditable, PR-3): surface the broken verdict beyond the log annotation so
             # the audit layer (postmortem-owed.sh broken_lanes registry) can classify a
             # RED-because-BROKEN lane as an auditable WARN, not an owed gate-escape.
             if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
               printf 'BROKEN-LANE: %s\n' "Bucket-E UI tests (Mesa headless GL)" >> "$GITHUB_STEP_SUMMARY"
+            fi
+            if [ "$status" = "timeout" ]; then
+              echo "::error::lane-integrity — bucket-E ran out of time: the CLI got no result before its --timeout deadline. The run step's 'child log at the deadline' lines say whether the suite had finished, and with which failures; compare its 'used N s' lines with deadline_ms." >&2
+              exit 1
             fi
             echo "::error::lane-integrity — bucket-E is BROKEN (Passed:0 Failed>0). Every UI test failed: dead harness, not a regression." >&2
             exit 1
@@ -1758,6 +1814,9 @@ jobs:
 
       - name: Setup MSVC dev environment
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+
+      - name: Report MSVC toolset
+        uses: ./.github/actions/report-msvc-toolset
 
       - name: Setup sccache (object cache)
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
@@ -2008,23 +2067,17 @@ jobs:
   mobile-texture-guard-smoke:
     name: Mobile texture-guard smoke (Mesa headless GL, advisory)
     # Issue #1133 — ADVISORY headless gate for the #1122 dynamic-texture crash class.
-    # NOT blocking (the "advisory" name is the merge-gate poller's sanctioned
-    # non-gating escape): the all-gates-blocking flip tried to graduate this lane
-    # but the first blocking runs proved it is NOT reliably green — the
-    # `mobile-texture-guard --spawn` child HANGS under llvmpipe (rc=124 at the inner
-    # `timeout 240`, every attempt) on a large fraction of runs (~3/13 green in the
-    # pre-flip window; RED on the #1619 + #1620 heads + the first develop push). The
-    # hang is a real product/harness deadlock in the forced-fault render path under
-    # software GL, not a CI flake a retry can wash out — deep C++ debugging, tracked
-    # for a fix + re-graduation in
+    # NOT blocking: the "advisory" name is the merge-gate poller's sanctioned
+    # non-gating escape. Until 2026-12-22 the run step launched the exe without the
+    # `cmd` token, so it booted the GUI, never ran the scenario, and was killed at the
+    # 300 s bound on every run; that was read as an llvmpipe deadlock. The lane stays
+    # advisory until the corrected command has a record of green runs, then
+    # re-graduates (drop the step mask + ", advisory"); tracked in
     # docs/self-improvement/categories/infra/2026-07-05-texture-guard-llvmpipe-spawn-hang.md.
-    # Until then it runs advisory (step-level continue-on-error + advisory name) so a
-    # hang informs without wedging develop. Builds the standalone exe with
-    # SMATCHET_ENABLE_TEXTURE_FAULT_INJECTION=ON (ninja-ui-test-msvc) and drives the
-    # scenario (3 forced fault states: atlas-grow orphan, EGL-context-loss re-arm,
-    # rearm-disabled negative control) asserting no SIGABRT + a rendered frame after
-    # each + the GuardImGuiDynamicTextures recovery log. Re-graduate (drop the mask +
-    # ", advisory") once the hang is fixed and the lane is green N consecutive runs.
+    # Builds the standalone exe with SMATCHET_ENABLE_TEXTURE_FAULT_INJECTION=ON
+    # (ninja-ui-test-msvc) and drives the scenario (3 forced fault states: atlas-grow
+    # orphan, EGL-context-loss re-arm, rearm-disabled negative control) asserting no
+    # SIGABRT + a rendered frame after each + the GuardImGuiDynamicTextures recovery log.
     needs: windows-msvc
     runs-on: windows-2022
     timeout-minutes: 30
@@ -2037,6 +2090,9 @@ jobs:
 
       - name: Setup MSVC dev environment
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+
+      - name: Report MSVC toolset
+        uses: ./.github/actions/report-msvc-toolset
 
       - name: Setup sccache (object cache)
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
@@ -2078,18 +2134,15 @@ jobs:
       # Launch-smoke moved OUT into the dedicated, hard-fail `Bucket launch-smoke
       # (Mesa GL)` job (graduated 2026-06-18). That job blocks on the iter-msvc
       # artefact exe booting under Mesa GL — the same dead-harness class. The #1122
-      # texture-fault scenario below is BLOCKING (all-gates-blocking flip): it is a
-      # deterministic forced-fault-injection scenario (not a golden diff), its
-      # script hard-asserts both the dead-harness sentinel (`passed==0 && failed>0`)
-      # and `ok` (all 3 forced-fault sub-steps), and the lane has been green — a red
-      # is a real texture-guard regression.
+      # texture-fault scenario below is a deterministic forced-fault-injection
+      # scenario (not a golden diff); its script hard-asserts both the dead-harness
+      # sentinel (`passed==0 && failed>0`) and `ok` (all 3 forced-fault sub-steps).
 
       - name: Run mobile-texture-guard scenario
         id: run-texture-guard
         shell: bash
-        # ADVISORY (step-level continue-on-error): the lane hangs under llvmpipe on
-        # a large fraction of runs (see the job header) — a hang informs, never
-        # gates, until the deadlock is fixed and the lane re-graduates to blocking.
+        # ADVISORY (step-level continue-on-error): a failure informs, never gates,
+        # until the lane re-graduates to blocking (see the job header).
         continue-on-error: true
         # Inner 300 s bound (below) bounds a hung run; the 6-min step cap is the
         # backstop. The mask makes both non-gating on this advisory lane.
@@ -2104,14 +2157,15 @@ jobs:
           # render loop, waits for the result JSON, quits the child, and emits the result
           # envelope to stdout. (The bare in-process form does NOT auto-terminate.) A SIGABRT
           # in the forced-fault render path kills the child -> --spawn times out -> nonzero.
-          # `timeout 300` bounds the known llvmpipe hang so the step ends deterministically
-          # (advisory — the outcome does not gate).
+          # `cmd` is what selects the CLI: without it the exe ignores these arguments and boots the GUI.
+          # `timeout 300` stays above the CLI's own worst case (120 s scenario deadline + ~94 s of ready
+          # wait, dispatch and quit), so the CLI, not coreutils, reports a scenario that does not finish.
           # Output to a FILE, not a `$(...)` pipe the --spawn child inherits and can hold open past the
           # bound; then reap the child (infra 2026-12-11-bucket-e-timeout-520-does-not-bound-spawn-child).
           # shellcheck source=scripts/dev/lib/ui-test-driver.sh
           . "${{ github.workspace }}/scripts/dev/lib/ui-test-driver.sh"
           export UI_TEST_TAG=mobile-texture-guard
-          ui_test_capture 300 ./Smatchet.exe scenario.run --name=mobile-texture-guard --frames=8 --spawn --yes
+          ui_test_capture 300 ./Smatchet.exe cmd scenario.run --name=mobile-texture-guard --frames=10 --timeout=120000 --spawn --yes
           out="$UI_TEST_OUTPUT"
           # Reap the --spawn child: the CLI waits 10 s for its teardown (and fails the run if it crashes);
           # one still alive after 10 s more is killed with a ::warning:: rather than silently.
@@ -2141,7 +2195,7 @@ jobs:
       - name: Upload texture-guard exe on failure
         # Keys on the STEP outcome, not job status: the scenario step is masked
         # (continue-on-error) so a hang/fail leaves the job green — `always() &&
-        # outcome == 'failure'` still captures the exe for the hang investigation.
+        # outcome == 'failure'` still captures the exe for the investigation.
         if: ${{ always() && steps.run-texture-guard.outcome == 'failure' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -2282,6 +2336,9 @@ jobs:
       - name: Setup MSVC dev environment
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
 
+      - name: Report MSVC toolset
+        uses: ./.github/actions/report-msvc-toolset
+
       - name: Setup sccache (object cache)
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
 
@@ -2341,7 +2398,7 @@ jobs:
         working-directory: build/ninja-msvc-asan
         env:
           ASAN_OPTIONS: abort_on_error=0
-        run: ctest --output-on-failure -E '^smatchet_tests$'
+        run: ctest --output-on-failure --no-tests=error -E '^smatchet_tests$'
 
       # Sanitized doctest rig — the genuine ASan surface across the whole unit-test
       # tree (~15k assertions), run with NO test-case exclusions. The previously
@@ -2426,6 +2483,9 @@ jobs:
 
       - name: Setup MSVC dev environment
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+
+      - name: Report MSVC toolset
+        uses: ./.github/actions/report-msvc-toolset
 
       # Pinned LLVM, not the runner image's C:\Program Files\LLVM (20.1.8 in
       # 2026-11): clang-cl <= 20 miscompiles the ASan frame of a function holding a
@@ -2539,6 +2599,9 @@ jobs:
       - name: Setup MSVC dev environment
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
 
+      - name: Report MSVC toolset
+        uses: ./.github/actions/report-msvc-toolset
+
       - name: Setup sccache (object cache)
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
 
@@ -2635,6 +2698,9 @@ jobs:
 
       - name: Setup MSVC dev environment
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+
+      - name: Report MSVC toolset
+        uses: ./.github/actions/report-msvc-toolset
 
       - name: Configure ninja-iter-clang (PCH-free, compile-DB only)
         # No build: clang-tidy parses each strict TU straight from compile_commands.json.
