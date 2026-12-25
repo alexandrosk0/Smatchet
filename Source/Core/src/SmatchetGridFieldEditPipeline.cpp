@@ -720,6 +720,8 @@ FieldEditCommitRequest BuildGridCommitRequest(AppController& app, const PendingF
     req.OriginalRichValue = edit.OriginalRichValue;
     req.OriginalValue = edit.OriginalValue;
     req.HasOriginalValue = edit.HasOriginalValue;
+    req.ReplacedValue = edit.ReplacedValue;
+    req.HasReplacedValue = edit.HasReplacedValue;
     req.Target = edit.Target;
     req.QueueBehindPending = edit.IsUndo || edit.IsRedo;
     const std::shared_ptr<const std::vector<CachedTicket>> paneTickets = app.TicketsSnapshotForTarget(edit.Target);
