@@ -202,7 +202,7 @@ bool AskBeforeLosingViewDraft(const ViewsStore& store, int activeIndex, const st
         g_ui.viewDraftId != store.ActiveViewId ||
         !ViewDraftWouldLoseEditsOnSwitch(g_ui.viewDraft, g_ui.viewDraftBase,
                                          store.Views[static_cast<std::size_t>(activeIndex)], g_ui.viewsTitleEditing,
-                                         g_ui.viewNameBuf)) {
+                                         g_ui.viewNameText)) {
         return false;
     }
     g_ui.viewsPendingActivateId = targetId;

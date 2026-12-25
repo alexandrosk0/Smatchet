@@ -874,14 +874,14 @@ struct UiDrawSession {
     char linearTeamKeyBuf[128]{};
     char linearTeamIdBuf[128]{};
     char linearWorkspaceUrlBuf[256]{};
-    char newIssueInheritFieldsBuf[512]{};
-    char newIssueInheritFieldsPlaneBuf[512]{};
-    char newIssueInheritFieldsGitHubBuf[512]{};
-    char newIssueInheritFieldsLinearBuf[512]{};
+    std::string newIssueInheritFieldsText;
+    std::string newIssueInheritFieldsPlaneText;
+    std::string newIssueInheritFieldsGitHubText;
+    std::string newIssueInheritFieldsLinearText;
     // User Info window / VCS commit feed (docs/plans/user-info-window.md). Edited in the
     // Tracker tab; written immediately on change (MCP-style immediate-dirty, no Save button).
-    char gitCommitReposBuf[256]{};
-    char productionGroupKeywordBuf[128]{};
+    std::string gitCommitReposText;
+    std::string productionGroupKeywordText;
     int userActivityDayWindow = 30;
     int maxUserChanges = 50;
     int vcsFeedLayoutIndex = 0; // 0=unified, 1=separate
@@ -945,11 +945,11 @@ struct UiDrawSession {
     /// `ConfigManager::GetStoragePreferenceFlagPath(runtimeAssetDir)` as of the snapshot.
     std::string storageSnapshotMarkerPath;
 
-    /// ImGui text-input BACKING STORE for the Views editor title field — a display mirror
+    /// The text in the Views editor title field and the Filter tab's Name field — a display mirror
     /// of viewDraft.Name, not itself the source of truth. Written on draft load/discard;
     /// read back into viewDraft.Name on commit (Enter / deactivate). Same relationship as
     /// viewJqlEditor.buf below.
-    char viewNameBuf[128]{};
+    std::string viewNameText;
     /// Dashboard Views JQL editor (buffer + autocomplete state), held in a reusable
     /// JqlEditorState. Its `.buf` is a display mirror of viewDraft.Jql — one write
     /// direction: buffer -> viewDraft.Jql on an edit frame (via
@@ -1056,6 +1056,8 @@ struct UiDrawSession {
     std::string viewsPendingActivateId;
     bool viewsShowDeleteConfirm = false;
     bool viewsTitleEditing = false;
+    /// viewsTitleEditing as the title row last drew it: a rename starts where the two differ.
+    bool viewsTitleWasEditing = false;
     // Grid-side ONLY (paired with viewsDirty above): snapshot of the active view taken by
     // applyQueryToPaneView right before it writes the new Jql, so the unsaved-QUERY strip's
     // Discard button can restore it. Captured lazily, on the transition into dirty.

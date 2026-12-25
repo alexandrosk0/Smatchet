@@ -37,7 +37,7 @@ void LoadBuffersFromView(UiDrawSession& d, const ViewDefinition& view) {
     d.viewDraft = view;
     d.viewDraftBase = view;
     d.viewDraftId = view.Id;
-    SmatchetViewsDashboardUiDetail::CopyStringToBuffer(d.viewNameBuf, view.Name);
+    d.viewNameText = view.Name;
     SmatchetViewsDashboardUiDetail::CopyStringToBuffer(d.viewJqlEditor.buf, view.Jql);
     d.selectedColumnOrderIndex = -1;
     // viewsHasOriginalSnapshot is the grid query strip's pre-edit copy of the view. Reloading the
@@ -49,6 +49,7 @@ void LoadBuffersFromView(UiDrawSession& d, const ViewDefinition& view) {
     }
     d.viewsKeyboardReorderRow = -1;
     d.viewsTitleEditing = false;
+    d.viewsTitleWasEditing = false; // a rename asked for right after this is a new one
 }
 
 // Bring the editor draft in line with the active view before anything reads it: reload on a
@@ -64,7 +65,7 @@ void SyncViewsEditorDraft(UiDrawSession& d, const ViewDefinition& active) {
     // The inline title editor commits to the draft only on Enter/deactivate, so mid-rename the
     // draft still equals its base; leave the buffer the user is typing into alone.
     if (rebased.NameAdopted && !d.viewsTitleEditing) {
-        SmatchetViewsDashboardUiDetail::CopyStringToBuffer(d.viewNameBuf, d.viewDraft.Name);
+        d.viewNameText = d.viewDraft.Name;
     }
     if (rebased.JqlAdopted) {
         SmatchetViewsDashboardUiDetail::CopyStringToBuffer(d.viewJqlEditor.buf, d.viewDraft.Jql);

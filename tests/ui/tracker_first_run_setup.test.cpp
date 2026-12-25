@@ -855,10 +855,13 @@ static void RegisterSaveAndSyncNeedsStagedWork(ImGuiTestEngine* engine) {
 
             // An inherit-list edit is staged work: the Tracker page reads dirty, and the save commits
             // it without a backend re-sync, since no tracker field changed.
-            originalInheritBuf = g_ui.newIssueInheritFieldsBuf;
-            const std::string staged =
-                originalInheritBuf.empty() ? std::string("labels") : originalInheritBuf + ",labels";
-            std::snprintf(g_ui.newIssueInheritFieldsBuf, sizeof(g_ui.newIssueInheritFieldsBuf), "%s", staged.c_str());
+            originalInheritBuf = g_ui.newIssueInheritFieldsText;
+            // More ids than a fixed field used to hold: the last one is saved too.
+            std::string staged = originalInheritBuf.empty() ? std::string("labels") : originalInheritBuf;
+            for (int i = 0; i < 60; ++i) {
+                staged += ",customfield_" + std::to_string(10000 + i);
+            }
+            g_ui.newIssueInheritFieldsText = staged;
             ctx->Yield();
             IM_CHECK_NO_RET(PrefsSaveAndSyncHasWork(g_ui));
             const std::uint64_t syncsBeforeSave = app->GetLastSyncSessionStats().RequestId;
@@ -868,7 +871,7 @@ static void RegisterSaveAndSyncNeedsStagedWork(ImGuiTestEngine* engine) {
                 ctx->Yield();
                 syncStarted = syncStarted || SaveStartedBackendWork(app, syncsBeforeSave);
                 const std::vector<std::string>& ids = g_ui.cfg.NewIssueInheritFieldIds;
-                committed = committed || std::find(ids.begin(), ids.end(), "labels") != ids.end();
+                committed = committed || (!ids.empty() && ids.back() == "customfield_10059");
             }
             IM_CHECK_NO_RET(committed);
             IM_CHECK_NO_RET(!syncStarted);
@@ -880,8 +883,7 @@ static void RegisterSaveAndSyncNeedsStagedWork(ImGuiTestEngine* engine) {
         if (loaded && !committed) {
             // The save never ran, so the staged edit is still there: drop it, or the close below would
             // raise the unsaved-changes modal. A save that ran left the buffer matching cfg already.
-            std::snprintf(g_ui.newIssueInheritFieldsBuf, sizeof(g_ui.newIssueInheritFieldsBuf), "%s",
-                          originalInheritBuf.c_str());
+            g_ui.newIssueInheritFieldsText = originalInheritBuf;
         }
         const bool closed = ClosePreferences(ctx);
         IM_CHECK_NO_RET(closed);
@@ -1000,7 +1002,7 @@ static void RegisterConnectSavesVerified(ImGuiTestEngine* engine) {
         YieldUntil(ctx, appQuiet, 1200); // no boot sync or catalog fetch still running
         if (opened) {
             // Stage a flip of "labels" in the inherit list: dropped when the defaults hold it, added otherwise.
-            originalInheritBuf = g_ui.newIssueInheritFieldsBuf;
+            originalInheritBuf = g_ui.newIssueInheritFieldsText;
             const std::vector<std::string> savedIds = g_ui.cfg.NewIssueInheritFieldIds;
             const bool hadLabels = std::find(savedIds.begin(), savedIds.end(), "labels") != savedIds.end();
             std::string next;
@@ -1013,7 +1015,7 @@ static void RegisterConnectSavesVerified(ImGuiTestEngine* engine) {
             } else {
                 next = originalInheritBuf.empty() ? std::string("labels") : originalInheritBuf + ",labels";
             }
-            std::snprintf(g_ui.newIssueInheritFieldsBuf, sizeof(g_ui.newIssueInheritFieldsBuf), "%s", next.c_str());
+            g_ui.newIssueInheritFieldsText = next;
             staged = true;
             ctx->Yield();
             const auto flipCommitted = [hadLabels] {
@@ -1042,8 +1044,7 @@ static void RegisterConnectSavesVerified(ImGuiTestEngine* engine) {
         YieldUntil(ctx, [] { return !g_ui.prefsDirty; }, 600);
         if (staged && !committed) {
             // The save never ran: put the buffer back, or the close below raises the unsaved-changes modal.
-            std::snprintf(g_ui.newIssueInheritFieldsBuf, sizeof(g_ui.newIssueInheritFieldsBuf), "%s",
-                          originalInheritBuf.c_str());
+            g_ui.newIssueInheritFieldsText = originalInheritBuf;
         }
         g_ui.trackerPrefsTestVerifiedFingerprint.clear();
         g_ui.trackerPrefsConnectSavePending = false;
