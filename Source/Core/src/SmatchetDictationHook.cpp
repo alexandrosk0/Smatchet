@@ -19,7 +19,8 @@ void HookDictationOnLastItem(char* buf, std::size_t buf_size) {
         // ImGuiID is `unsigned int`; the router takes it through a plain
         // `unsigned int` parameter to keep imgui.h out of the router header.
         const ImGuiID itemId = ::ImGui::GetItemID();
-        g_dictationRouter.RegisterInputTextWithItemId(buf, buf_size, nullptr, static_cast<unsigned int>(itemId));
+        g_dictationRouter.RegisterInputTextWithItemId(buf, buf_size, nullptr, static_cast<unsigned int>(itemId),
+                                                      ::ImGui::GetFrameCount());
         // Only an active field has a caret the user can see; a focused one gets the text at its end.
         const ImGuiInputTextState* state = ::ImGui::IsItemActive() ? ::ImGui::GetInputTextState(itemId) : nullptr;
         if (state == nullptr) {
@@ -66,6 +67,16 @@ void HookStringDictationOnLastItem(ImGuiID itemId) {
     } else {
         g_dictationRouter.UnregisterStringTarget(itemId);
     }
+}
+
+void InsertDictatedText(const std::string& text) {
+    if (::ImGui::GetCurrentContext() == nullptr) {
+        g_dictationRouter.InsertIntoFocusedInputText(text);
+        return;
+    }
+    // A field on screen was drawn in this frame, or in the last one when its window comes later in this frame.
+    g_dictationRouter.DropFieldsNotDrawnSince(::ImGui::GetFrameCount() - 1);
+    g_dictationRouter.InsertIntoFocusedInputText(text, ::ImGui::GetActiveID());
 }
 
 void ApplyPendingDictationReload() {

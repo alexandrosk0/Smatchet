@@ -51,7 +51,7 @@ class WhisperPlugin : public IPlugin, public IPluginMainWindowBanner, public IPl
     /// Test-injection seam — when set, the hotkey press/release path bypasses
     /// the real WASAPI capture loop and the cloud / local transcription
     /// backends entirely. On release, the plugin spawns a worker that sleeps
-    /// for `delay` then posts `g_dictationRouter.InsertIntoFocusedInputText(text)`
+    /// for `delay` then posts `SmatchetLocalizedImGui::InsertDictatedText(text)`
     /// onto the UI thread via `MainThreadDispatcher`. Production code never
     /// sets this — it exists for the `whisper-dictation-roundtrip` scenario
     /// (Source/Core/src/Commands/Scenarios/WhisperDictationScenario.cpp) so

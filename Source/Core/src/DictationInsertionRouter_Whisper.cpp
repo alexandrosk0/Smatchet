@@ -111,8 +111,8 @@ void DictationInsertionRouter::RegisterInputText(char* buf, std::size_t cap, int
     RegisterInputTextWithItemId(buf, cap, cursor, 0);
 }
 
-void DictationInsertionRouter::RegisterInputTextWithItemId(char* buf, std::size_t cap, int* cursor,
-                                                           unsigned int itemId) {
+void DictationInsertionRouter::RegisterInputTextWithItemId(char* buf, std::size_t cap, int* cursor, unsigned int itemId,
+                                                           int drawnFrame) {
     if (buf == nullptr || cap == 0) {
         return;
     }
@@ -131,6 +131,7 @@ void DictationInsertionRouter::RegisterInputTextWithItemId(char* buf, std::size_
         if (entries_[i].Buf == buf) {
             entries_[i].Cap = cap;
             entries_[i].Cursor = cursor;
+            entries_[i].DrawnFrame = drawnFrame;
             // Only overwrite ItemId if the caller supplied a non-zero one;
             // preserves the legacy "registered without id" entry's value when
             // mixed with another caller (defensive — should not happen in
@@ -146,6 +147,7 @@ void DictationInsertionRouter::RegisterInputTextWithItemId(char* buf, std::size_
     e.Cap = cap;
     e.Cursor = cursor;
     e.ItemId = itemId;
+    e.DrawnFrame = drawnFrame;
     entries_.push_back(e);
 }
 
@@ -166,6 +168,20 @@ void DictationInsertionRouter::UnregisterInputText(char* buf) {
         return;
     }
     std::lock_guard<std::mutex> lock(mutex_);
+    UnregisterBufferLocked(buf);
+}
+
+void DictationInsertionRouter::DropFieldsNotDrawnSince(int frame) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (std::size_t i = entries_.size(); i > 0; --i) {
+        const Entry& e = entries_[i - 1];
+        if (e.Buf != nullptr && e.DrawnFrame >= 0 && e.DrawnFrame < frame) {
+            UnregisterBufferLocked(e.Buf); // one entry per buffer, so exactly this one goes
+        }
+    }
+}
+
+void DictationInsertionRouter::UnregisterBufferLocked(char* buf) {
     // Clear the AI Assistant slot if its buffer is the one being unregistered.
     // Otherwise the next `IsFocusedTargetAiAssistant()` call would compare
     // against a freed/reused buffer address — `char*` allocators routinely

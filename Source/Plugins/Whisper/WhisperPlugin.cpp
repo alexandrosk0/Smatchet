@@ -24,6 +24,7 @@
 #include "ModelDownloader.h"
 #include "SilenceTrim.h"
 #include "SmatchetLocalization.h"
+#include "SmatchetLocalizedImGui.h"
 #include "SmatchetToast.h"
 #include "UiPerfMonitor.h"
 #include "WavWriter.h"
@@ -34,15 +35,6 @@
 #include "WhisperPreferencesPage.h"
 #include "WhisperSetupBanner.h"
 #include "WindowsAudioCapture.h"
-
-#include "imgui.h"
-// imgui_internal.h for ImGuiContext::ActiveId access — ImGui 1.92's public
-// API does not expose `GetActiveID()`. The post-transcription splice path
-// snapshots ActiveId once on the UI thread to pick the correct registered
-// entry instead of always picking entries_.front(). Tracked under the
-// internal-API caveat: an ImGui major-version bump would need to revisit
-// this reach.
-#include "imgui_internal.h"
 
 #include <nlohmann/json.hpp>
 
@@ -998,9 +990,7 @@ void RunHotkeyRelease_Mock_Worker(WhisperPlugin::PhaseEState* state, AppControll
             return;
         }
         app->PostCompletionToMainThread([text, endedByUser]() {
-            ImGuiContext* gctx = ::ImGui::GetCurrentContext();
-            const unsigned int activeId = gctx != nullptr ? static_cast<unsigned int>(gctx->ActiveId) : 0u;
-            g_dictationRouter.InsertIntoFocusedInputText(text, activeId);
+            SmatchetLocalizedImGui::InsertDictatedText(text);
             LOG_DEBUG("Whisper hotkey (mock): inserted %zu bytes of canned transcription", text.size());
             // Mirror production auto-send-on-punctuation gate — required for
             // scenario coverage of the AI Assistant hands-free chat round-trip.
@@ -1102,9 +1092,7 @@ void RunHotkeyRelease_Worker(WhisperPlugin::PhaseEState* state, AppController* a
         // cache) to pick up any Preferences toggle that landed between the
         // hotkey press and the transcription completing.
         app->PostCompletionToMainThread([text, endedByUser]() {
-            ImGuiContext* gctx = ::ImGui::GetCurrentContext();
-            const unsigned int activeId = gctx != nullptr ? static_cast<unsigned int>(gctx->ActiveId) : 0u;
-            g_dictationRouter.InsertIntoFocusedInputText(text, activeId);
+            SmatchetLocalizedImGui::InsertDictatedText(text);
             LOG_DEBUG("Whisper hotkey: inserted %zu bytes of transcription", text.size());
             const TrackerConfig cfgPost = ConfigManager::Load();
             if (g_dictationRouter.SendIfDictationEndedTheMessage(text,

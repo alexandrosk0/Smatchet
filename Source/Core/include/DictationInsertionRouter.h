@@ -37,7 +37,15 @@ class DictationInsertionRouter : public IDictationHost {
     /// the first registered one. `itemId` is `unsigned int` to avoid pulling
     /// `imgui.h` into this header — values come from `ImGui::GetItemID()`
     /// which returns `ImGuiID` (a `typedef unsigned int`).
-    void RegisterInputTextWithItemId(char* buf, std::size_t cap, int* cursor, unsigned int itemId);
+    ///
+    /// `drawnFrame` is the frame the field was drawn in; the entry then lasts only while it is drawn
+    /// (`DropFieldsNotDrawnSince`). -1: the caller owns the entry until it unregisters it. The last
+    /// registration decides, so a panel that registers its input each frame keeps it while it is hidden.
+    void RegisterInputTextWithItemId(char* buf, std::size_t cap, int* cursor, unsigned int itemId, int drawnFrame = -1);
+
+    /// Unregister every field last drawn before `frame`. A field whose window goes away while it has the caret
+    /// is never drawn blurred, so nothing else drops it, and text dictated later would vanish into it.
+    void DropFieldsNotDrawnSince(int frame);
 
     /// Record where the caret is in the registered `buf`, as byte offsets into its text: the next splice
     /// replaces [selStart, selEnd) and lands there. Equal offsets are a plain caret; a negative one means the
@@ -212,9 +220,14 @@ class DictationInsertionRouter : public IDictationHost {
         // Selection as of the widget's last draw (SetInputTextSelection), or -1 when unknown.
         int SelStart = -1;
         int SelEnd = -1;
+        // The frame of that draw, or -1 when the entry lasts until its owner unregisters it.
+        int DrawnFrame = -1;
         // A `RegisterStringTarget` entry (Buf is null): text waiting for the field to take it.
         std::string Pending;
     };
+
+    /// Forget `buf`: its entry, the sticky shadow and the AI Assistant slot. Caller holds mutex_.
+    void UnregisterBufferLocked(char* buf);
 
     /// The first entry with a buffer to splice into, or null. Caller holds mutex_.
     Entry* FirstBufferEntry();

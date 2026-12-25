@@ -123,6 +123,10 @@ void HookDictationOnLastItem(char* buf, std::size_t buf_size);
 bool TakeDictatedText(ImGuiID itemId, std::string& value);
 void HookStringDictationOnLastItem(ImGuiID itemId);
 
+// Puts dictated text into the field that has the caret. Fields that are no longer on screen are forgotten first, so
+// the text goes to the Assistant instead of into a field the user cannot see. UI thread.
+void InsertDictatedText(const std::string& text);
+
 // The one drain of the dictation router's pending reload (#2458). A splice into the active field writes its
 // buffer, but ImGui edits its own copy of an active field's text and would write that back on the next
 // keystroke; this asks the widget the router names to re-read its buffer. SmatchetUI calls it at the top of

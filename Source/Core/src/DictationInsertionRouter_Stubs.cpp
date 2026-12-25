@@ -62,7 +62,9 @@ void DictationInsertionRouter::InsertIntoFocusedInputText(const std::string& /*t
 void DictationInsertionRouter::InsertIntoFocusedInputText(const std::string& /*text*/, unsigned int /*activeId*/) {}
 
 void DictationInsertionRouter::RegisterInputTextWithItemId(char* /*buf*/, std::size_t /*cap*/, int* /*cursor*/,
-                                                           unsigned int /*itemId*/) {}
+                                                           unsigned int /*itemId*/, int /*drawnFrame*/) {}
+
+void DictationInsertionRouter::DropFieldsNotDrawnSince(int /*frame*/) {}
 
 void DictationInsertionRouter::SetInputTextSelection(const char* /*buf*/, int /*selStart*/, int /*selEnd*/) {}
 

@@ -15,6 +15,7 @@
 #include "DictationInsertionRouter.h"
 #include "DraftStore.h"
 #include "IAiClient.h"
+#include "SmatchetLocalizedImGui.h"
 #include "Ui/SmatchetAiComposerUi.h"
 #include "Ui/SmatchetToast.h"
 #if defined(SMATCHET_WITH_WHISPER)
@@ -724,6 +725,63 @@ void RegisterDictationWithPanelClosed(ImGuiTestEngine* engine) {
     };
 }
 
+struct VanishingField {
+    bool draw = false;
+    char text[64] = {};
+};
+VanishingField g_vanishing;
+
+// A field whose window goes away while it has the caret takes no text dictated later: the user could not see it.
+void RegisterDictationAfterAFieldVanished(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiComposer", "DictationAfterAFieldVanished_OpensTheAssistant");
+    t->GuiFunc = [](ImGuiTestContext*) {
+        if (!g_vanishing.draw) {
+            return;
+        }
+        ImGui::SetNextWindowSize(ImVec2(320, 90), ImGuiCond_Appearing);
+        if (ImGui::Begin("SmatchetTest::VanishingField", nullptr,
+                         ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings)) {
+            SmatchetLocalizedImGui::InputText("##Field", g_vanishing.text, sizeof(g_vanishing.text));
+        }
+        ImGui::End();
+    };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        ComposerCase c(ctx);
+        IM_CHECK(c.Ready());
+        SaveDictationSettings(/*autoSend=*/true, /*tapToToggle=*/false);
+        g_ui.assistantPanelOpen = false;
+        g_vanishing = VanishingField{};
+        g_vanishing.draw = true;
+        ctx->Yield(2);
+        ctx->ItemInput("//SmatchetTest::VanishingField/##Field");
+        ctx->KeyChars("typed");
+        ctx->Yield();
+        {
+            // On screen it is the target. Its text is not checked: this probe is drawn before the app asks ImGui to
+            // reload the field, while the app's own fields are drawn after that.
+            const MockSpeech speech(" here");
+            PressDictationKey();
+            ReleaseDictationKey();
+            const bool landed = SpeechLanded(ctx);
+            ctx->Yield(2);
+            IM_CHECK(landed);
+            IM_CHECK(!g_ui.assistantPanelOpen);
+        }
+        g_vanishing.draw = false; // with the caret in it
+        ctx->Yield(2);
+        const std::string left = g_vanishing.text;
+        const MockSpeech speech("keep this.");
+        PressDictationKey();
+        ReleaseDictationKey();
+        IM_CHECK(SpeechLanded(ctx));
+        IM_CHECK(YieldUntil(ctx, [] { return WindowIsLive("Smatchet Assistant"); }));
+        ctx->Yield(4);
+        IM_CHECK_STR_EQ(g_vanishing.text, left.c_str());
+        IM_CHECK_STR_EQ(g_ui.assistantInputBuf.c_str(), "keep this.");
+        IM_CHECK_EQ(c.Turns(), 0);
+    };
+}
+
 // A dictated sentence waits, visibly, then is sent; the box stays empty
 // although it kept the caret (#3229).
 void RegisterAutoSendWaits(ImGuiTestEngine* engine) {
@@ -1062,6 +1120,7 @@ extern "C" void SmatchetRegisterAiComposerTests(ImGuiTestEngine* engine) {
     RegisterSlashCommands(engine);
 #if defined(SMATCHET_WITH_WHISPER)
     RegisterDictationWithPanelClosed(engine);
+    RegisterDictationAfterAFieldVanished(engine);
     RegisterAutoSendWaits(engine);
     RegisterAutoSendEsc(engine);
     RegisterAutoSendWaitsForTheWindow(engine);
