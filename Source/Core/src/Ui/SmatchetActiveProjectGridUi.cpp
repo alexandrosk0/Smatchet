@@ -684,16 +684,17 @@ void SmatchetUI::applyActiveProjectViewChange(ActiveProjectDrawCtx& ctx) {
         // abandon here — only a not-yet-saved query-apply does (applyQueryToPaneView).
         if (pane.focused) {
             // Active view switched — abandon an unsaved query edit that belonged to the old
-            // view (no confirmation in the grid path; Views editor has its own modal).
-            d.viewsDirty = false;
-            d.viewsHasOriginalSnapshot = false;
+            // view (no confirmation in the grid path; Views editor has its own modal). A new pane on the
+            // view the query was typed over ("+") shows that query and its strip, so nothing ends there.
+            if (!SmatchetViewsDashboardUiDetail::QuerySnapshotIsOf(d, activeViewForGrid)) {
+                SmatchetViewsDashboardUiDetail::DropUnsavedQuery(d, ViewState);
+            }
         }
     }
     if (!activeViewForGrid) {
         pane.lastGridActiveViewId.clear();
         if (pane.focused) {
-            d.viewsDirty = false;
-            d.viewsHasOriginalSnapshot = false;
+            SmatchetViewsDashboardUiDetail::DropUnsavedQuery(d, ViewState);
         }
     }
 
@@ -922,8 +923,8 @@ void SmatchetUI::drawActiveProjectSaveAsNewModal(ActiveProjectDrawCtx& ctx) {
             d.viewsPendingCreateToastTitle = "View created";
             d.viewsPendingCreateToastMs = 1500;
             d.viewsPendingCreateAdoptCfg = true;
-            d.viewsDirty = false;
-            d.viewsHasOriginalSnapshot = false;
+            // The query moved to the new view: this one goes back to its saved query, before the create saves both.
+            SmatchetViewsDashboardUiDetail::DropUnsavedQuery(d, ViewState);
             ImGui::CloseCurrentPopup();
         }
         smatchet::ui::EndDialog(s_saveAsNewDialog);

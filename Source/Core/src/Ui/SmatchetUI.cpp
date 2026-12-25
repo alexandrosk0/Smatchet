@@ -1073,22 +1073,7 @@ SmatchetUI::~SmatchetUI() {
 }
 
 bool SmatchetUI::saveViewsKeepingConfirmedQuery(UiDrawSession& d) {
-    if (!d.viewsDirty) {
-        ViewState.Save();
-        return true;
-    }
-    // An unconfirmed query edit sits in the same live ViewDefinition that Save() serializes whole,
-    // so write the view with the query the strip would restore on Discard, then put the live one
-    // back. Save() copies the store before returning; nothing keeps the swapped value.
-    ViewDefinition* active = ViewState.GetActiveViewMutable();
-    if (!SmatchetViewsDashboardUiDetail::QuerySnapshotIsOf(d, active)) {
-        return false;
-    }
-    std::string liveJql = active->Jql;
-    active->Jql = d.viewsOriginalSnapshot.Jql;
-    ViewState.Save();
-    active->Jql = std::move(liveJql);
-    return true;
+    return SmatchetViewsDashboardUiDetail::SaveViewsKeepingConfirmedQuery(d, ViewState);
 }
 
 // End-of-frame coalesced persistence: debounced ViewState save, window-open prefs,

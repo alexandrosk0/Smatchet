@@ -125,7 +125,7 @@ Single slice, owner: Commands + Ui + Config (three leaf `AGENTS.md`: `Source/Cor
 
 ## Open questions
 
-- **Unsaved view edits on close** (answered by a static read, not run-verified): the strip's state is session-wide (`UiDrawSession::viewsDirty`) and the edit sits on the live `ViewDefinition`, not on the pane, so closing a pane drops neither. No guard is added; Ctrl+W and the tab X behave the same.
+- **Unsaved view edits on close** (answered by a static read, corrected by #2918): closing a pane whose view has an unsaved query ends that query, as a click on another tab does (#2918). The strip's state is session-wide (`UiDrawSession::viewsDirty`) and the edit sits on the live `ViewDefinition`, so before the next pane's view becomes active the saved query is put back, with a notice. Two panes on the same view share the query, so closing one keeps it. Ctrl+W and the tab X behave the same.
 - **Reopen of a pane whose view was deleted** (owner: user): fall back to the backend default (planned) or refuse with a toast?
 - **Ctrl+F4 alias** (owner: user): keep (planned, Windows habit) or drop to keep the guide shorter?
 

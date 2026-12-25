@@ -13,6 +13,7 @@
 #include "RecentSelections.h"
 #include "SmatchetAutocompleteUi.h"
 #include "SmatchetLocalization.h"
+#include "SmatchetToast.h"
 #include "SmatchetUiSession.h"
 #include "Views.h"
 
@@ -47,6 +48,49 @@ bool DropUnsavedQuery(UiDrawSession& d, Views& views) {
     d.viewsHasOriginalSnapshot = false;
     return dropped;
 }
+
+bool SaveViewsKeepingConfirmedQuery(UiDrawSession& d, Views& views) {
+    if (!d.viewsDirty) {
+        views.Save();
+        return true;
+    }
+    // An unconfirmed query edit sits in the same live ViewDefinition that Save() serializes whole,
+    // so write the view with the query the strip would restore on Discard, then put the live one
+    // back. Save() copies the store before returning; nothing keeps the swapped value.
+    ViewDefinition* active = views.GetActiveViewMutable();
+    if (!QuerySnapshotIsOf(d, active)) {
+        return false;
+    }
+    std::string liveJql = active->Jql;
+    active->Jql = d.viewsOriginalSnapshot.Jql;
+    views.Save();
+    active->Jql = std::move(liveJql);
+    return true;
+}
+
+void KeepUnsavedQueryOutOfFile(UiDrawSession& d, Views& views) {
+    if (d.viewsDirty) {
+        SaveViewsKeepingConfirmedQuery(d, views);
+    }
+}
+
+void NotifyUnsavedQueryDropped() {
+    SmatchetToastManager::Instance().Push(
+        SmatchetLocalization::T("toast.search", "Search"),
+        SmatchetLocalization::T("grid.query.dropped", "The unsaved query was dropped. The view shows its saved query."),
+        ToastType::Info);
+}
+
+bool SwitchToView(UiDrawSession& d, Views& views, const std::string& id) {
+    if (views.Find(id) == nullptr) {
+        return false;
+    }
+    if (DropUnsavedQuery(d, views)) {
+        NotifyUnsavedQueryDropped();
+    }
+    return views.Activate(id);
+}
+
 void FlagSortSpecsOfView(UiDrawSession& d, const ViewDefinition& view) {
     const std::string backendKey = ConfigManager::NormalizeViewsBackendKey(d.cfg.TrackerType);
     for (GridPane& pane : d.gridPanes) {

@@ -3,6 +3,7 @@
 // that already has that query. A dashboard companion TU: the views dashboard owns view CRUD (Ui/AGENTS.md).
 
 #include "SmatchetUI.h"
+#include "SmatchetViewsDashboardUi_detail.h"
 
 #include "ConfigManager.h"
 #include "GridPane.h"
@@ -55,6 +56,9 @@ std::string SmatchetUI::addOrReuseLinkView(UiDrawSession& d, const smatchet::jir
     proto.Id.clear();
     bool created = false;
     const std::string id = ViewState.AddOrFindInBucket(kJiraBucket, proto, d.cfg, created);
+    if (created) {
+        SmatchetViewsDashboardUiDetail::KeepUnsavedQueryOutOfFile(d, ViewState);
+    }
     outReused = !created;
     return id;
 }

@@ -256,6 +256,7 @@ SmatchetUI::ApplyQueryResult SmatchetUI::applyQueryToPaneView(AppController& app
     }
     const ViewDefinition* active = ViewState.GetActiveView();
     if (active == nullptr || active->Id != target.viewId) {
+        dropUnsavedQueryOfLeftPane(app, d); // that pane stays on screen: its saved query is fetched again
         viewsActivateView(app, d, target.viewId, /*kickSync=*/false);
         active = ViewState.GetActiveView();
     }

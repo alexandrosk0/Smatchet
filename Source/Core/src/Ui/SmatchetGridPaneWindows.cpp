@@ -592,10 +592,7 @@ void SmatchetUI::dropUnsavedQueryOfLeftPane(AppController& app, UiDrawSession& d
     d.cfg.JqlQuery = view->Jql;
     app.SyncPaneWithBackend(left->id, &d.cfg, &ViewState.GetStore());
     app.RecordPaneSyncKick(left->id, view->Jql);
-    SmatchetToastManager::Instance().Push(
-        SmatchetLocalization::T("toast.search", "Search"),
-        SmatchetLocalization::T("grid.query.dropped", "The unsaved query was dropped. The view shows its saved query."),
-        ToastType::Info);
+    SmatchetViewsDashboardUiDetail::NotifyUnsavedQueryDropped();
 }
 
 // Focused-pane <-> active-view reconciliation. Two directions:

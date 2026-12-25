@@ -297,6 +297,17 @@ bool QuerySnapshotIsOf(const UiDrawSession& d, const ViewDefinition* view);
 /// the strip goes. Called before another view or tracker takes over. True when a query was put back; the rows of the
 /// pane it was applied in then still answer the dropped one.
 bool DropUnsavedQuery(UiDrawSession& d, Views& views);
+/// Writes the views file with the saved query of a view whose shown one is not saved. False, and nothing is written,
+/// when the pre-edit snapshot is not of the active view.
+bool SaveViewsKeepingConfirmedQuery(UiDrawSession& d, Views& views);
+/// After a Views mutation that leaves an unsaved query on screen (it wrote the whole store, that query included):
+/// writes the file again with the saved one. Nothing to do when no query is unsaved.
+void KeepUnsavedQueryOutOfFile(UiDrawSession& d, Views& views);
+/// Makes view `id` the active one, ending an unsaved query first (with a notice). Every switch goes through here:
+/// Views::Activate alone saves every view as it stands, an unsaved query included. False when there is no such view.
+bool SwitchToView(UiDrawSession& d, Views& views, const std::string& id);
+/// The notice that a view shows its saved query again.
+void NotifyUnsavedQueryDropped();
 /// Every pane that shows `view` of the loaded tracker applies its sort rules on its next draw.
 void FlagSortSpecsOfView(UiDrawSession& d, const ViewDefinition& view);
 

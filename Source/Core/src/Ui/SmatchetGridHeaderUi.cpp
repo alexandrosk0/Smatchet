@@ -815,7 +815,8 @@ void DrawHeaderViewToolbar(AppController& app, UiDrawSession& d, ViewDefinition*
         const smatchet::dropdown::Event ev =
             smatchet::dropdown::DrawBody(items, smatchet::dropdown::SingleSelect(recentsScope));
         // `items` points into the store Activate may change: nothing reads it past this line.
-        if (ev.Kind == smatchet::dropdown::EventKind::Picked && viewState.Activate(ev.Id)) {
+        if (ev.Kind == smatchet::dropdown::EventKind::Picked &&
+            SmatchetViewsDashboardUiDetail::SwitchToView(d, viewState, ev.Id)) {
             activeViewForGrid = viewState.GetActiveViewMutable();
             if (activeViewForGrid) {
                 d.cfg.JqlQuery = activeViewForGrid->Jql;

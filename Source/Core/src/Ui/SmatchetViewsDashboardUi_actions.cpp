@@ -119,7 +119,7 @@ void SmatchetUI::viewsDiscardChanges(UiDrawSession& d) {
 
 // Activate a view by id + reload buffers/grid. Former activateView closure body.
 void SmatchetUI::viewsActivateView(AppController& app, UiDrawSession& d, const std::string& id, bool kickSync) {
-    if (ViewState.Activate(id)) {
+    if (SmatchetViewsDashboardUiDetail::SwitchToView(d, ViewState, id)) {
         const ViewDefinition* nowActive = ViewState.GetActiveView();
         if (nowActive) {
             LoadBuffersFromView(d, *nowActive);
@@ -195,6 +195,8 @@ void SmatchetUI::applyPendingViewCreate(UiDrawSession& d) {
     d.viewsPendingCreateAdoptCfg = false;
     d.viewsPendingCreateToastTitle.clear();
     d.viewsPendingCreateToastMs = 1800;
+    // The new view took the query with it; the view it was typed over keeps its saved one (#2918).
+    SmatchetViewsDashboardUiDetail::DropUnsavedQuery(d, ViewState);
     const ViewDefinition* nowActive = SmatchetViewsDashboardUiDetail::ApplyPendingViewCreateCore(
         ViewState, d.viewsPendingCreate, d.viewsPendingCreatePayload);
     if (!nowActive) {
@@ -305,6 +307,9 @@ static void ApplyPendingViewRestore(AppController& app, UiDrawSession& d, Views&
             keepActiveId = activeBefore->Id;
         }
     }
+    if (keepActiveId.empty()) {
+        SmatchetViewsDashboardUiDetail::DropUnsavedQuery(d, views); // the restored view takes over (#2918)
+    }
     if (!views.Create(payload)) {
         LOG_WARN("views: undo could not re-create view '%s'", payload.Id.c_str());
         return;
@@ -337,7 +342,10 @@ static void ApplyPendingViewRestore(AppController& app, UiDrawSession& d, Views&
 // erases from store.Views, so it must never run while frame-resolved
 // ViewDefinition* are live. The view-delete Undo latch is consumed here first.
 void SmatchetUI::applyPendingViewDelete(AppController& app, UiDrawSession& d) {
-    ApplyPendingViewRestore(app, d, ViewState);
+    if (d.viewsPendingRestore) {
+        ApplyPendingViewRestore(app, d, ViewState);
+        SmatchetViewsDashboardUiDetail::KeepUnsavedQueryOutOfFile(d, ViewState);
+    }
     if (!d.viewsPendingDeleteActive) {
         return;
     }
@@ -353,6 +361,9 @@ void SmatchetUI::applyPendingViewDelete(AppController& app, UiDrawSession& d) {
     const ViewDefinition* activeBefore = ViewState.GetActiveView();
     const std::string activeIdBefore = activeBefore ? activeBefore->Id : std::string();
     const bool deletingActive = targetId.empty() || targetId == activeIdBefore;
+    if (deletingActive) {
+        SmatchetViewsDashboardUiDetail::DropUnsavedQuery(d, ViewState); // Undo brings the saved query back
+    }
     // Taken before the erase: Undo puts this definition back, and the panes that showed it.
     const ViewDefinition* const doomed = ViewState.Find(deletingActive ? activeIdBefore : targetId);
     const ViewDefinition removedView = doomed ? *doomed : ViewDefinition();
@@ -364,6 +375,8 @@ void SmatchetUI::applyPendingViewDelete(AppController& app, UiDrawSession& d) {
     }
     if (deletingActive) {
         RehomeOnActiveView(app, d, ViewState);
+    } else {
+        SmatchetViewsDashboardUiDetail::KeepUnsavedQueryOutOfFile(d, ViewState);
     }
     const ViewDefinition* const fallback = ViewState.GetActiveView();
     PushViewDeletedUndoToast(d, deletedName, removedView, deletingActive, paneIds,

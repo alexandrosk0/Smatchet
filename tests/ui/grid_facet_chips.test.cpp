@@ -27,6 +27,7 @@
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
 #include "Commands/Scenarios/UiTestScenario.h" // SmatchetActiveUiTestAppController
+#include "ConfigManager.h"
 #include "FakeTrackerClient.h" // SetFetchIssuesError: the tracker refuses the chip's query
 #include "GridPane.h"
 #include "ITrackerBackend.h"
@@ -280,6 +281,243 @@ void RegisterDeleteTwiceSparesTheGrid(ImGuiTestEngine* engine) {
         Latch(original, empty, pane.viewId); // teardown
         IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return PaneQuery() == original; }));
         SmatchetToastManager::Instance().DismissAllLive();
+    };
+}
+
+// Runs a command on a worker (its handler blocks on the UI thread) while frames keep stepping.
+smatchet::cmd::CommandResult Run(ImGuiTestContext* ctx, AppController* app, const char* name, const char* arg = nullptr,
+                                 const std::string& value = std::string()) {
+    nlohmann::json args = nlohmann::json::object();
+    if (arg != nullptr) {
+        args[arg] = value;
+    }
+    std::future<smatchet::cmd::CommandResult> pending = std::async(std::launch::async, [app, name, args] {
+        smatchet::cmd::CommandContext cmdCtx;
+        cmdCtx.Threading = app;
+        cmdCtx.ConfirmedDestructive = true; // view.delete
+        return app->Commands().Dispatch(name, args, cmdCtx);
+    });
+    while (pending.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
+        ctx->Yield();
+    }
+    ctx->Yield(3);
+    return pending.get();
+}
+
+// The query the view holds in the store, or "(none)" when there is no such view.
+std::string StoredQuery(ImGuiTestContext* ctx, AppController* app, const std::string& viewId) {
+    const smatchet::cmd::CommandResult r = Run(ctx, app, "view.list");
+    if (r.Ok && r.Data && r.Data->contains("items")) {
+        for (const nlohmann::json& item : (*r.Data)["items"]) {
+            if (item.value("id", std::string()) == viewId) {
+                return item.value("jql", std::string());
+            }
+        }
+    }
+    return "(none)";
+}
+
+const char* const kUnsaved = "summary ~ unsaved2918";
+
+// The focused view and two more, for the tests that leave it with an unsaved query. The switch used to write that
+// query over the saved one (#2918).
+struct LeavingView {
+    ImGuiTestContext* Ctx = nullptr;
+    AppController* App = nullptr;
+    std::string Home;
+    std::string Saved; ///< the query Home has in the store
+    std::vector<std::string> Others;
+
+    // A new view, made the active one.
+    std::string Create(const char* name) {
+        const smatchet::cmd::CommandResult r = Run(Ctx, App, "view.create", "name", name);
+        IM_CHECK_NO_RET(r.Ok && r.Data);
+        const std::string id = r.Ok && r.Data ? r.Data->value("id", std::string()) : std::string();
+        Others.push_back(id);
+        return id;
+    }
+
+    bool Setup(ImGuiTestContext* ctx) {
+        Ctx = ctx;
+        App = PrepareChips(ctx);
+        if (App == nullptr) {
+            return false;
+        }
+        Home = g_ui.focusedPane().viewId;
+        Saved = StoredQuery(ctx, App, Home);
+        IM_CHECK_NO_RET(!Saved.empty() && Saved != kUnsaved);
+        return !Create("zz leaving 1").empty() && !Create("zz leaving 2").empty(); // so "next" is never Home itself
+    }
+
+    bool Activate(const std::string& id) { return Run(Ctx, App, "view.activate", "id", id).Ok; }
+
+    // Home in the focused pane, with the unsaved query applied.
+    void TypeOnHome() {
+        IM_CHECK_NO_RET(Activate(Home));
+        IM_CHECK_NO_RET(YieldUntil(Ctx, [this] { return g_ui.focusedPane().viewId == Home && PaneQuery() == Saved; }));
+        IM_CHECK_NO_RET(ApplyTypedQuery(Ctx, kUnsaved, g_ui.focusedPane().cachedWindowName.c_str()));
+        IM_CHECK_NO_RET(g_ui.viewsDirty);
+    }
+
+    // The view as the views file holds it; an empty one when it has none. Saves are written by a worker.
+    static ViewDefinition InFile(const std::string& id) {
+        const PersistentViewsFile disk = ConfigManager::LoadPersistentViewsFromDisk();
+        const auto bucket = disk.Backends.find(ConfigManager::NormalizeViewsBackendKey(g_ui.cfg.TrackerType));
+        if (bucket != disk.Backends.end()) {
+            for (const ViewDefinition& view : bucket->second.Views) {
+                if (view.Id == id) {
+                    return view;
+                }
+            }
+        }
+        return ViewDefinition();
+    }
+
+    // The unsaved query ended; the store and the file hold the saved one.
+    void CheckLeft(const char* how) {
+        const bool ended = YieldUntil(Ctx, [this] { return !g_ui.viewsDirty && g_ui.focusedPane().viewId != Home; });
+        const std::string now = StoredQuery(Ctx, App, Home);
+        if (!ended || now != Saved) {
+            Ctx->LogError("%s: ended=%d, the view holds '%s'", how, ended ? 1 : 0, now.c_str());
+        }
+        IM_CHECK_NO_RET(ended && now == Saved);
+        IM_CHECK_NO_RET(YieldUntil(Ctx, [this] { return InFile(Home).Jql == Saved; }));
+    }
+
+    void Teardown() {
+        for (const std::string& id : Others) {
+            IM_CHECK_NO_RET(Run(Ctx, App, "view.delete", "id", id).Ok);
+        }
+        IM_CHECK_NO_RET(Activate(Home));
+        IM_CHECK_STR_EQ_NO_RET(StoredQuery(Ctx, App, Home).c_str(), Saved.c_str());
+        SmatchetToastManager::Instance().DismissAllLive();
+    }
+};
+
+void RegisterSwitchEndsUnsavedQuery(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridFacetChips", "UnsavedQueryEndsOnAViewSwitch");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        LeavingView v;
+        if (!v.Setup(ctx)) {
+            return;
+        }
+        v.TypeOnHome();
+        IM_CHECK_NO_RET(v.Activate(v.Others[0]));
+        v.CheckLeft("view.activate");
+
+        v.TypeOnHome();
+        IM_CHECK_NO_RET(Run(ctx, v.App, "view.next").Ok);
+        v.CheckLeft("view.next");
+
+        v.TypeOnHome();
+        ctx->SetRef(kPrimaryWindow);
+        ctx->ItemClick("##ViewSelectorCombo");
+        PickInOpenPicker(ctx, "zz leaving 1");
+        v.CheckLeft("the header's view picker");
+        v.Teardown();
+    };
+}
+
+void RegisterCreateAndDeleteKeepSavedQuery(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridFacetChips", "UnsavedQueryIsNotSavedByACreateOrDelete");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        LeavingView v;
+        if (!v.Setup(ctx)) {
+            return;
+        }
+        v.TypeOnHome();
+        v.Create("zz leaving 3");
+        v.CheckLeft("view.create");
+
+        v.TypeOnHome(); // what "Save as new" asks for: the query moves to the new view
+        g_ui.viewsPendingCreatePayload = ViewDefinition();
+        g_ui.viewsPendingCreatePayload.Name = "zz leaving 4";
+        g_ui.viewsPendingCreatePayload.Jql = kUnsaved;
+        g_ui.viewsPendingCreateAdoptCfg = true;
+        g_ui.viewsPendingCreate = true;
+        v.CheckLeft("a new view with the query");
+        const std::string copyId = g_ui.focusedPane().viewId;
+        IM_CHECK_STR_EQ_NO_RET(StoredQuery(ctx, v.App, copyId).c_str(), kUnsaved);
+
+        v.TypeOnHome(); // deleting another view leaves the unsaved query on screen
+        g_ui.viewsPendingDeleteId = copyId;
+        g_ui.viewsPendingDeleteToastName = "zz leaving 4";
+        g_ui.viewsPendingDeleteActive = true;
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(g_ui.viewsDirty);
+        IM_CHECK_STR_EQ_NO_RET(StoredQuery(ctx, v.App, copyId).c_str(), "(none)");
+        IM_CHECK_STR_EQ_NO_RET(PaneQuery().c_str(), kUnsaved);
+        IM_CHECK_NO_RET(
+            YieldUntil(ctx, [&] { return v.InFile(copyId).Id.empty() && v.InFile(v.Home).Jql == v.Saved; }));
+        IM_CHECK_NO_RET(v.Activate(v.Others[0]));
+        v.CheckLeft("a switch after the delete");
+        v.Teardown();
+    };
+}
+
+// The commands that change a view's columns or name write the file; the query on screen is still not saved. A query
+// given to view.update is.
+void RegisterUpdateKeepsQueryUnsaved(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridFacetChips", "ViewCommandsDoNotSaveTheUnsavedQuery");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        LeavingView v;
+        if (!v.Setup(ctx)) {
+            return;
+        }
+        std::string name;
+        IM_CHECK(YieldUntil(ctx, [&] {
+            name = v.InFile(v.Home).Name; // written by a worker: not there at once
+            return !name.empty();
+        }));
+        v.TypeOnHome();
+        IM_CHECK_NO_RET(Run(ctx, v.App, "view.update", "name", "zz renamed").Ok);
+        const bool kept = YieldUntil(ctx, [&] {
+            const ViewDefinition file = v.InFile(v.Home);
+            return file.Name == "zz renamed" && file.Jql == v.Saved;
+        });
+        IM_CHECK_NO_RET(kept);
+        IM_CHECK_NO_RET(g_ui.viewsDirty);
+        IM_CHECK_STR_EQ_NO_RET(PaneQuery().c_str(), kUnsaved);
+
+        const char* const kGiven = "summary ~ given2918";
+        IM_CHECK_NO_RET(Run(ctx, v.App, "view.update", "jql", kGiven).Ok);
+        IM_CHECK_NO_RET(!g_ui.viewsDirty && !g_ui.viewsHasOriginalSnapshot);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return v.InFile(v.Home).Jql == kGiven; }));
+
+        IM_CHECK_NO_RET(Run(ctx, v.App, "view.update", "name", name).Ok);
+        IM_CHECK_NO_RET(Run(ctx, v.App, "view.update", "jql", v.Saved).Ok);
+        v.Teardown();
+    };
+}
+
+void RegisterPaneCloseEndsUnsavedQuery(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridFacetChips", "UnsavedQueryEndsWhenItsPaneCloses");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        LeavingView v;
+        if (!v.Setup(ctx)) {
+            return;
+        }
+        v.TypeOnHome();
+        IM_CHECK_NO_RET(Run(ctx, v.App, "pane.duplicate").Ok);
+        const bool opened = YieldUntil(ctx, [] { return g_ui.gridPanes.size() == 2 && g_ui.focusedPaneId != "main"; });
+        IM_CHECK_NO_RET(opened);
+        ctx->Yield(10);
+        IM_CHECK_NO_RET(g_ui.viewsDirty); // a second pane on the same view shares the query
+        IM_CHECK_STR_EQ_NO_RET(PaneQuery().c_str(), kUnsaved);
+
+        // The first pane on another view, the second one on Home: closing it hands over to that other view.
+        IM_CHECK_NO_RET(Run(ctx, v.App, "pane.focus", "id", "main").Ok);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.focusedPaneId == "main"; }));
+        IM_CHECK_NO_RET(v.Activate(v.Others[0]));
+        v.CheckLeft("a switch with the view open in the other pane");
+        IM_CHECK_NO_RET(Run(ctx, v.App, "pane.next").Ok);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.focusedPaneId != "main"; }));
+        ctx->Yield(5);
+        v.TypeOnHome();
+        IM_CHECK_NO_RET(Run(ctx, v.App, "pane.close").Ok);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.gridPanes.size() == 1; }));
+        v.CheckLeft("closing the pane");
+        v.Teardown();
     };
 }
 
@@ -664,6 +902,10 @@ void RegisterGitHubPeopleFromRows(ImGuiTestEngine* engine) {
 extern "C" void SmatchetRegisterGridFacetChipsTests(ImGuiTestEngine* engine) {
     RegisterAddAndRemoveStatusChip(engine);
     RegisterDeleteTwiceSparesTheGrid(engine);
+    RegisterSwitchEndsUnsavedQuery(engine);
+    RegisterCreateAndDeleteKeepSavedQuery(engine);
+    RegisterUpdateKeepsQueryUnsaved(engine);
+    RegisterPaneCloseEndsUnsavedQuery(engine);
     RegisterStaleEditDroppedSecondEditApplied(engine);
     RegisterOrQueryWrapsAndChipRemoves(engine);
     RegisterSecondOfTwoChipsEdited(engine);
