@@ -38,8 +38,8 @@ TEST_CASE("InsertOverSelection puts text at the caret or over the selection and 
     CHECK(s == "one 2 three");
 
     // Offsets outside the text are its end.
-    CHECK(ti::InsertOverSelection(s, -1, -1, "!") == s.size());
-    CHECK(ti::InsertOverSelection(s, 500, 900, "?") == s.size());
+    CHECK(ti::InsertOverSelection(s, -1, -1, "!") == 12u);
+    CHECK(ti::InsertOverSelection(s, 500, 900, "?") == 13u);
     CHECK(s == "one 2 three!?");
     CHECK(ti::InsertOverSelection(s, 3, 900, "") == 3u);
     CHECK(s == "one");
