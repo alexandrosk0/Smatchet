@@ -44,7 +44,7 @@ struct Entry {
 // Undo holds what Ctrl+Z takes back, Redo what Ctrl+Y puts back.
 enum class Stack { Undo, Redo };
 
-// The oldest entry of a stack is dropped past this.
+// A stack holds the entries of this many commands: past it the oldest command goes, with every entry it recorded.
 constexpr std::size_t kMaxEntries = 50;
 
 class History {
@@ -57,8 +57,8 @@ class History {
         const std::uint64_t id = e.Id;
         std::vector<Entry>& entries = Entries(stack);
         entries.push_back(std::move(e));
-        if (entries.size() > kMaxEntries) {
-            entries.erase(entries.begin());
+        if (CommandCount(entries) > kMaxEntries) {
+            DropOldestCommand(entries);
         }
         return id;
     }
@@ -227,6 +227,25 @@ class History {
   private:
     std::vector<Entry>& Entries(Stack stack) { return stack == Stack::Undo ? m_undo : m_redo; }
     const std::vector<Entry>& Entries(Stack stack) const { return stack == Stack::Undo ? m_undo : m_redo; }
+
+    // The entries of one group are pushed in a row, so a command starts where the group changes.
+    static std::size_t CommandCount(const std::vector<Entry>& entries) {
+        std::size_t count = 0;
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+            count += (entries[i].GroupId == 0 || i == 0 || entries[i].GroupId != entries[i - 1].GroupId) ? 1 : 0;
+        }
+        return count;
+    }
+
+    // A group goes whole: an undo of what is left of it would restore only some of the columns it changed.
+    static void DropOldestCommand(std::vector<Entry>& entries) {
+        const std::uint64_t group = entries.front().GroupId;
+        std::vector<Entry>::iterator end = entries.begin() + 1;
+        while (group != 0 && end != entries.end() && end->GroupId == group) {
+            ++end;
+        }
+        entries.erase(entries.begin(), end);
+    }
 
     static bool IsPending(const Entry& e) {
         for (std::size_t i = 0; i < e.Changes.size(); ++i) {

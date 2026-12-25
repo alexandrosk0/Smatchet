@@ -65,6 +65,46 @@ TEST_CASE("History: past kMaxEntries the oldest entry is dropped") {
     CHECK_FALSE(h.Contains(first));
 }
 
+TEST_CASE("History: past the cap a command goes with all its columns, never some of them (#2911)") {
+    constexpr int kColumns = 15;
+    const auto pushClear = [](History& h) {
+        h.BeginGroup();
+        const std::uint64_t first = h.Push(One("p", "A-1", "x", ""));
+        for (int col = 1; col < kColumns; ++col) {
+            h.Push(One("p", "A-1", "x", ""));
+        }
+        h.EndGroup();
+        return first;
+    };
+
+    History h;
+    const std::uint64_t oldest = pushClear(h);
+    for (int i = 0; i < 3; ++i) {
+        pushClear(h);
+    }
+    CHECK(h.Size() == 4u * kColumns); // four key presses: nothing is dropped
+    CHECK(h.Contains(oldest));
+
+    for (std::size_t i = 4; i < kMaxEntries + 1; ++i) {
+        pushClear(h);
+    }
+    CHECK(h.Size() == kMaxEntries * kColumns);
+    CHECK_FALSE(h.Contains(oldest));
+    CHECK_FALSE(h.Contains(oldest + kColumns - 1)); // its last column went with it
+    CHECK(h.Contains(oldest + kColumns));           // the next command is whole
+}
+
+TEST_CASE("History: one command over more columns than the cap keeps them all (#2911)") {
+    History h;
+    h.BeginGroup();
+    const std::uint64_t first = h.Push(One("p", "A-1", "x", ""));
+    for (std::size_t i = 0; i < kMaxEntries + 5; ++i) {
+        h.Push(One("p", "A-1", "x", ""));
+    }
+    h.EndGroup();
+    CHECK(h.Contains(first));
+}
+
 TEST_CASE("History: CellsUndoneWith counts the whole key press (#3247)") {
     History h;
     h.Push(One("p", "A-0", "a", "b"));
