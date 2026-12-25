@@ -2266,6 +2266,84 @@ void RegisterQuickCreateWaitingOpen(ImGuiTestEngine* engine) {
     };
 }
 
+// Points the session at the Jira site `domain` and waits until the focused pane is that site's and its sync has ended.
+bool ShowSite(ImGuiTestContext* ctx, AppController& app, const std::string& domain) {
+    const std::string before = app.FocusedCacheBackendKey();
+    g_ui.cfg.Domain = domain;
+    app.SyncWithBackend(&g_ui.cfg);
+    ctx->Yield(10);
+    return YieldUntil(ctx, [&] { return app.FocusedCacheBackendKey() != before && !app.IsSyncPendingOrActive(); }, 900);
+}
+
+// The pane shows another tracker when a create ends. The next issue goes to that one: it starts on its project and its
+// people, but a project picked meanwhile stays, and so does the site of a description typed meanwhile.
+void RegisterQuickCreateAfterSiteSwitch(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AttachmentDraftRow", "CreateAnother_NextIssueFollowsThePaneToAnotherSite");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        RowFixture row(ctx);
+        if (!row.Ready()) {
+            return;
+        }
+        BucketE::UiTestWriteScope writable;
+        const AllFieldsRow fields(/*createAnother=*/true);
+        AppController& app = row.App();
+        const std::string firstDomain = g_ui.cfg.Domain;
+        const std::string firstSite = app.FocusedCacheBackendKey();
+
+        // Sent for real on the first site, so the window knows where it went and with which project.
+        const std::size_t before = row.Fake().CreateIssueCallCount();
+        g_ui.quickCreateArgProject = "OLD";
+        g_ui.quickCreateArgIssueType = "Task";
+        g_ui.quickCreateArgSummary = "Sent on the first site";
+        g_ui.showQuickCreateIssue = true;
+        g_ui.quickCreateOpenLatch = true;
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.quickCreateOpenLatch && GImGui->ActiveId != 0; }, 60));
+        ctx->Yield(3); // ImGui gives a field its Enter key a frame after the caret
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.quickCreateInFlight; }, 600));
+        IM_CHECK_EQ_NO_RET(row.Fake().CreateIssueCallCount(), before + 1);
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.ProjectKey.c_str(), "OLD"); // same site: the project is kept
+
+        // Typed and picked before the create ends, then the pane shows the other site.
+        ctx->SetRef("Quick Create Issue");
+        ctx->ItemClick("##quickcreate_desc");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+        ctx->KeyChars("Typed early");
+        ctx->Yield(2);
+        const char* const siteOfText = "quickcreate.mention_site";
+        IM_CHECK_STR_EQ_NO_RET(KeptText(siteOfText, "popup").c_str(), firstSite.c_str());
+        g_ui.quickCreateDraft.ProjectKey = "PICKED";
+        const bool switched = ShowSite(ctx, app, "quick-create-other-site.example.atlassian.net");
+        IM_CHECK_NO_RET(switched);
+        const std::string secondSite = app.FocusedCacheBackendKey();
+        LandQuickCreateWhileTyping(ctx, "", CreatedResult());
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.ProjectKey.c_str(), "PICKED");
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDescBuf.data(), "Typed early");
+        IM_CHECK_STR_EQ_NO_RET(KeptText(siteOfText, "popup").c_str(), firstSite.c_str());
+
+        // Nothing typed and the project as it was sent: both start over for the site shown now.
+        g_ui.quickCreateDraft.ProjectKey = "OLD";
+        g_ui.quickCreateDescUserEdited = false; // as text the engine put there
+        LandQuickCreateWhileTyping(ctx, "", CreatedResult());
+        const std::string ownProject = app.BuildDraftFromLastTicket(g_ui.cfg).ProjectKey;
+        IM_CHECK_NO_RET(ownProject != "OLD");
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.ProjectKey.c_str(), ownProject.c_str());
+        ctx->ItemClick("##quickcreate_desc");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+        ctx->KeyChars("For the second site");
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(KeptText(siteOfText, "popup").c_str(), secondSite.c_str());
+
+        ImGui::ClearActiveID();
+        g_ui.showQuickCreateIssue = false;
+        for (const char* surface : {"quickcreate.summary", "quickcreate.description", siteOfText}) {
+            smatchet::drafts::Erase(surface, "popup");
+        }
+        IM_CHECK_NO_RET(ShowSite(ctx, app, firstDomain));
+    };
+}
+
 // #42: a labels field offers the tracker's own list, but not the focused tracker's list to a pane of another tracker.
 void RegisterLabelsOfAnotherTracker(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "AttachmentDraftRow", "Labels_AnotherTrackersListIsNotOffered");
@@ -2384,4 +2462,5 @@ extern "C" void SmatchetRegisterAttachmentDraftRowTests(ImGuiTestEngine* engine)
     RegisterQuickCreateAnotherTypedEarly(engine);
     RegisterQuickCreateFailedClosed(engine);
     RegisterQuickCreateWaitingOpen(engine);
+    RegisterQuickCreateAfterSiteSwitch(engine);
 }

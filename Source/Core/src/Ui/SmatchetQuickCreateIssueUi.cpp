@@ -423,18 +423,15 @@ void FinishSentQuickCreate(AppController& app, UiDrawSession& d) {
     const bool descriptionCleared =
         ClearSentText(d.quickCreateDescBuf, kQcDescBufCap, s_quickCreateComposer.inputId, ownDescription);
     // The next issue goes to the pane focused now. Another tracker has its own projects and people.
-    if (app.FocusedCacheBackendKey() != s_quickCreateSendKey) {
-        if (d.quickCreateDraft.ProjectKey == s_sentDraft.ProjectKey) {
-            SeedProjectAndType(app, d);
-            d.quickCreateLastFetchedProjectKey = d.quickCreateDraft.ProjectKey;
-        }
-        if (descriptionCleared) {
-            smatchet::ui::composer::LatchPane(s_quickCreateComposer, app.FocusedCacheBackendKey(),
-                                              app.FocusedBackendSupportsMentions());
-        }
+    if (app.FocusedCacheBackendKey() != s_quickCreateSendKey &&
+        d.quickCreateDraft.ProjectKey == s_sentDraft.ProjectKey) {
+        SeedProjectAndType(app, d);
+        d.quickCreateLastFetchedProjectKey = d.quickCreateDraft.ProjectKey;
     }
     if (descriptionCleared) {
-        smatchet::ui::composer::ResetForNextText(s_quickCreateComposer);
+        smatchet::ui::composer::Reset(s_quickCreateComposer); // LatchPane alone keeps a pane that is already latched
+        smatchet::ui::composer::LatchPane(s_quickCreateComposer, app.FocusedCacheBackendKey(),
+                                          app.FocusedBackendSupportsMentions());
         d.quickCreateDescUserEdited = false;
         if (d.showQuickCreateIssue && !d.quickCreateOpenLatch) {
             LaunchContextPrefill(app, d);

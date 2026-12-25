@@ -2334,7 +2334,11 @@ static void RegisterSavedRunToast(ImGuiTestEngine* engine) {
 
         // The edits before it are still in the grid's own undo history.
         ctx->KeyPress(ImGuiKey_Z | ImGuiMod_Ctrl);
-        IM_CHECK_NO_RET(StepUntil(ctx, 900, [&] { return SummaryOf(*app, a) == originalA; }));
+        const bool undone = StepUntil(ctx, 900, [&] { return SummaryOf(*app, a) == originalA; });
+        if (!undone) {
+            ctx->LogError("newest toast: %s", NewestToastMessage().c_str()); // says why an undo was refused, if it was
+        }
+        IM_CHECK_NO_RET(undone);
         toasts.DismissAllLive();
         toasts.ClearHistory();
     };
