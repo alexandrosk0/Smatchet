@@ -499,6 +499,29 @@ Fixed in the agent-layer repo by its PR #50: `MERGE_GATES_FRESHNESS` defaults to
 
 Last-reviewed: 2026-12-22
 
+# fleet-preflight reports a false fan-out width for any list in the script
+
+- **Category**: tooling
+- **Priority**: P3
+- **Date**: 2026-12-23
+- **Observed on**: the Batch 33 historical review, preflighting its review workflow script.
+- **Status**: applied (2026-12-25; was: open)
+
+## What happened
+
+`agent-layer/agents/scripts/core/fleet-preflight.sh` (check 6) takes the longest array literal anywhere in the script as the fan-out width. A JSON-schema `required` list or a list of allowed values with more entries than there are slots therefore raises the width warning, and `--strict` fails, although the script never runs that many agents at once. A script that bounds its own concurrency is reported the same way. The review script had to build its lists from a split string to get past it.
+
+## Concrete next action
+
+- Count only arrays passed to `parallel(` or `pipeline(`, directly or through a named constant, and skip arrays that hold only string literals inside a schema object.
+- Add bats cases: a long `required` list with a small fan-out passes, and a long item list passed to `pipeline(` still warns.
+
+## Resolution
+
+Fixed in the agent-layer repo by its PR #67; it takes effect here with the next pointer bump. Check 6 follows what `parallel()` and `pipeline()` are given to its list and ignores every other list. A list that is changed after its declaration, sliced or computed gets a note instead of a guess. Bats cases cover a long `required` list, `.map()`, spreads and each unreadable shape.
+
+Last-reviewed: 2026-12-25
+
 # `merge-gates.sh` reports an Actions outage while a required check's job is still queued behind its parent
 
 - **Category**: tooling
@@ -530,6 +553,28 @@ The outage probe looks only at runs created since the poll began. It does not as
 The false outage exit (part 1) was fixed by the agent-layer repo's PR #43, the other two parts by its PR #50: cancelled runs are named, and `merge-gates.md` says a job re-run leaves the aggregate check stale.
 
 Last-reviewed: 2026-12-22
+
+# clang-tidy 18 rejects the project config and silently uses its default checks
+
+- **Category**: tooling
+- **Priority**: P2
+- **Date**: 2026-12-24
+- **Observed on**: gate review of the combined cloud PR, on Linux with clang-tidy 18.1.3
+- **Status**: applied (2026-12-25; was: open)
+
+## What happened
+
+`.clang-tidy` has the key `ExcludeHeaderFilterRegex`. clang-tidy 18 does not know it: it prints "Error parsing", falls back to its default checks and still exits 0. The project's `misc-unused-*` checks then never run, and the result looks clean.
+
+## What would close it
+
+The lint wrapper fails when the output holds "Error parsing", or the key moves to the command line for the versions that know it.
+
+## Resolution
+
+`.clang-tidy` drops the key for `HeaderFilterRegex: ''`, which every version from 18 to 22 knows and which keeps third-party headers out for the lint hook too. First-party headers are not reported either, as before on 18 to 21. `scripts/dev/local/run-clang-tidy.sh` stops when clang-tidy reports "Error parsing". `tests/bats/run_clang_tidy_config.bats` covers both.
+
+Last-reviewed: 2026-12-25
 
 # `SMATCHET_DEVIATION` accepts free prose in `revisit=`, so a marker can never fall due
 
@@ -606,6 +651,28 @@ The marker placement was also a trap: a marker above the block, with a `// clang
 Fixed in the agent-layer repo by its PR #52: a marker whole on one line counts through the comment lines directly above the clone. The optional `MakeCommand` normaliser was not added: it would hide real clones in the command files.
 
 Last-reviewed: 2026-12-22
+
+# Four checks still read the command envelope with a greedy first-`{`-to-last-`}` match
+
+- **Category**: tooling
+- **Priority**: P3
+- **Date**: 2026-12-22
+- **Observed on**: closing `2026-12-05-bucket-e-clean-attempt-treated-as-collapse`, whose "not checked" list named them.
+- **Status**: applied (2026-12-25; was: open)
+
+## What happened
+
+`re.search(r'\{.*\}', text, re.S)` takes everything from the first `{` to the last `}` in the output. A log line with a brace before or after the JSON envelope makes the match invalid JSON, and the check then reports a parse failure for a run that passed. It is in `scripts/dev/test-theme-roundtrip.sh`, `scripts/dev/test-lua-error-log.sh`, `scripts/dev/test-screenshot-diff.sh` and the mobile texture-guard step of `.github/workflows/build-and-test.yml`. No failure from it has been seen; this was found by reading.
+
+## Concrete next action
+
+Read the envelope the way the bucket-E step does since #2615 (scan for a JSON object that has the expected keys), from one shared helper in `scripts/dev/lib/`, with a bats case that puts a brace before and after the envelope. `test-theme-roundtrip.sh` is also edited by #2806, so start after that merges.
+
+## Resolution
+
+All four read the envelope through `scripts/dev/lib/cli_envelope.py`, which tries every `{"` as the start of an object and takes the last one that is an envelope, so an error printed after a result still fails the run. It did not have to wait for #2806, which changes other lines of `test-theme-roundtrip.sh`. `tests/bats/bucket_e_parse_counts.bats` covers the helper with braces on both sides, runs each driver's reader, and fails when a first-brace-to-last-brace parse comes back.
+
+Last-reviewed: 2026-12-25
 
 # The ledger's override-label projection drops `bugbot-out-of-band`
 
