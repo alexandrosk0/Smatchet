@@ -19,8 +19,9 @@ telling the truth:
       (values reach a script through `env:`), and no job has more than read access by default.
 
   CMakePresets.json
-    * `ninja-publish-test-msvc` exists as a configure, build and test preset, is Release + LTO,
-      has the test code on, and does not turn on an option the build refuses in Release/LTO.
+    * `ninja-publish-test-msvc` (unit-test rigs) and `ninja-publish-ui-test-msvc` (UI test
+      engine) exist, are Release + LTO, keep their test code on and apart, and do not turn on
+      an option the build refuses in Release/LTO.
 
   the lanes the gate reads (release-gate.json)
     * every workflow file is classified exactly once, every classified file exists;
@@ -84,7 +85,9 @@ PINNED_LINES = {
         "cmake --preset ninja-publish-test-msvc",
         "cmake --build --preset ninja-publish-test-msvc",
         "ctest --preset ninja-publish-test-msvc --no-tests=error",
-        "bash scripts/publish/run-release-ui-suite.sh --exe build/ninja-publish-test-msvc/Smatchet.exe",
+        "cmake --preset ninja-publish-ui-test-msvc",
+        "cmake --build --preset ninja-publish-ui-test-msvc",
+        "bash scripts/publish/run-release-ui-suite.sh --exe build/ninja-publish-ui-test-msvc/Smatchet.exe",
     ],
     "publish": [
         "set -euo pipefail",
@@ -96,8 +99,16 @@ PINNED_LINES = {
         'gh release edit "$PARAM_TAG" --repo "$GITHUB_REPOSITORY" --prerelease="$prerelease" --draft=false',
     ],
 }
-TEST_PRESET = "ninja-publish-test-msvc"
-TEST_PRESET_ON = ("SMATCHET_ENABLE_LTO", "SMATCHET_BUILD_TESTS", "SMATCHET_BUILD_LUA_TESTS", "SMATCHET_BUILD_UI_TESTS")
+# preset -> (kinds it must exist as, options that must be ON, options that must not be ON)
+TEST_PRESETS = {
+    "ninja-publish-test-msvc": (("configurePresets", "buildPresets", "testPresets"),
+                                ("SMATCHET_ENABLE_LTO", "SMATCHET_BUILD_TESTS", "SMATCHET_BUILD_LUA_TESTS"),
+                                # ImGui would be compiled with test-engine hooks the unit-test rigs do not link.
+                                ("SMATCHET_BUILD_UI_TESTS",)),
+    "ninja-publish-ui-test-msvc": (("configurePresets", "buildPresets"),
+                                   ("SMATCHET_ENABLE_LTO", "SMATCHET_BUILD_UI_TESTS"),
+                                   ("SMATCHET_BUILD_TESTS",)),
+}
 # Source/Core/CMakeLists.txt stops the configure when one of these is ON in a Release or LTO build.
 REFUSED_IN_RELEASE = ("SMATCHET_ENABLE_TEXTURE_FAULT_INJECTION",)
 WRITE_SCOPES_ALLOWED = {
@@ -229,26 +240,28 @@ def lint_release(workflow, problems):
 
 
 def lint_presets(presets, problems):
-    def find(kind):
-        return next((p for p in presets.get(kind) or [] if p.get("name") == TEST_PRESET), None)
-
-    configure = find("configurePresets")
-    for kind in ("configurePresets", "buildPresets", "testPresets"):
-        if find(kind) is None:
-            problems.append("CMakePresets.json: no `%s` entry under %s (release.yml builds and tests it)"
-                            % (TEST_PRESET, kind))
-    if configure is None:
-        return
-    cache = configure.get("cacheVariables") or {}
-    if cache.get("CMAKE_BUILD_TYPE") != "Release":
-        problems.append("CMakePresets.json: `%s` must be a Release build, like the build that ships" % TEST_PRESET)
-    for option in TEST_PRESET_ON:
-        if cache.get(option) != "ON":
-            problems.append("CMakePresets.json: `%s` must set %s=ON" % (TEST_PRESET, option))
-    for option in REFUSED_IN_RELEASE:
-        if cache.get(option) == "ON":
-            problems.append("CMakePresets.json: `%s` sets %s=ON, which the build refuses in Release/LTO; "
-                            "the preset could never configure" % (TEST_PRESET, option))
+    for name, (kinds, must_be_on, must_be_off) in sorted(TEST_PRESETS.items()):
+        found = {kind: next((p for p in presets.get(kind) or [] if p.get("name") == name), None) for kind in kinds}
+        for kind in kinds:
+            if found[kind] is None:
+                problems.append("CMakePresets.json: no `%s` entry under %s (release.yml uses it)" % (name, kind))
+        configure = found["configurePresets"]
+        if configure is None:
+            continue
+        cache = configure.get("cacheVariables") or {}
+        if cache.get("CMAKE_BUILD_TYPE") != "Release":
+            problems.append("CMakePresets.json: `%s` must be a Release build, like the build that ships" % name)
+        for option in must_be_on:
+            if cache.get(option) != "ON":
+                problems.append("CMakePresets.json: `%s` must set %s=ON" % (name, option))
+        for option in must_be_off:
+            if cache.get(option) == "ON":
+                problems.append("CMakePresets.json: `%s` must not set %s=ON (the two test builds are separate "
+                                "on purpose: see the preset's description)" % (name, option))
+        for option in REFUSED_IN_RELEASE:
+            if cache.get(option) == "ON":
+                problems.append("CMakePresets.json: `%s` sets %s=ON, which the build refuses in Release/LTO; "
+                                "the preset could never configure" % (name, option))
 
 
 def lint_lanes(workflows, manifest, problems):

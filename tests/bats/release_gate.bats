@@ -328,6 +328,17 @@ _posts() { cat "$W/state/posts.log" 2>/dev/null || true; }
     [ "$(_posts | wc -l)" -eq 9 ] || { _posts; false; }
 }
 
+@test "run: a lane that could not be started refuses at once, even while another lane is still running" {
+    jq '(.jobs[][] | select(.name == "Sanitizer (ASAN via MSVC)") | .conclusion) = "skipped"
+        | (.runs[] | select(.path == ".github/workflows/shell-lint.yml")) |= (.status = "in_progress" | .conclusion = null)' \
+        "$FIX/develop-6d471bd.json" > "$W/p1.json"
+    grep -q '"in_progress"' "$W/p1.json"
+    export FAKE_GH_PHASES="$W/p1.json"
+    FAKE_GH_POST_ERRORS=1 RELEASE_GATE_START_GRACE_SECONDS=0 RELEASE_GATE_POLL_SECONDS=1 _gate_run --dispatch --wait-minutes 5
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" != *"still waiting after"* ]]
+}
+
 @test "run: without --dispatch nothing is started and the commit is refused" {
     export FAKE_GH_PHASES="$FIX/develop-6d471bd.json"
     _gate_run --wait-minutes 5

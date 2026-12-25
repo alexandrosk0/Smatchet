@@ -42,7 +42,7 @@ N/A for product interfaces — no C++ interface, command, Lua binding, MCP schem
 - `build-and-test.yml` `workflow_dispatch` input `full_run` (boolean, default false).
 - `scripts/publish/release-gate.json`, schema 1: `counted_events`, `ignored_events`, `workflows.{required,checked,ignored}`.
 - `scripts/publish/package-contents-approved.txt`: `baseline: <tag>` then lines `<package> <+|-> <path>`.
-- CMake configure, build and test preset `ninja-publish-test-msvc`.
+- CMake presets `ninja-publish-test-msvc` (configure, build, test: the unit-test rigs) and `ninja-publish-ui-test-msvc` (configure, build: the UI test engine).
 
 ## Files to modify
 
@@ -66,7 +66,7 @@ Changed:
 11b. `scripts/dev/test-gui-user-data-override.sh` (`GUI_LAUNCH_RENDERER`, default `gl`) and `scripts/dev/test-first-run-fresh-profile.sh` (`FIRST_RUN_PACKAGE_DIR`: test an unpacked package as it is) — so the release check runs them against the shipped package on DX12.
 11c. `scripts/publish/release-workflow-lint.py` — the checks behind `release_workflow_shape.bats`.
 12. `scripts/publish/test-release-smoke.sh`, `scripts/publish/test-installer-smoke.sh` — file-list comparison, skip flags for packages the workflow does not build, light-build launch, required signatures.
-13. `CMakePresets.json` — `ninja-publish-test-msvc`.
+13. `CMakePresets.json` — `ninja-publish-test-msvc`, `ninja-publish-ui-test-msvc`.
 14. `scripts/publish/SIGNING.md`, `scripts/publish/INSTALLER_SMOKE_TEST.md`, `docs/security/VERIFYING_RELEASES.md`, `SECURITY.md` § Release integrity — the release path as it now is.
 
 ## Existing utilities reused
@@ -143,7 +143,8 @@ None for the implementer. For the owner, stated in the PR: whether path-filtered
 *(what changed relative to the first committed version of this plan, with one-line rationale per item)*
 
 - **Plan stress-test outcome.** An Opus reviewer challenged the first version against the audit and the workflows. Adopted: the nightly-lane fixes (row 11a: without them a dispatched lane could be green without testing the tag, or green with a finding), the pinned commit id, the 360/340-minute bounds and the resumability note, the wider concurrency sweep (row 10), `full_run` inside the existing forcing branch (row 11), the probe-script overrides (row 11b), `SECURITY.md`, the least-privilege permission list, the baseline rule for the develop lane, and one unfiltered run listing in the gate (a per-event query made the unknown-event refusal unreachable). Recorded as limits for the owner instead of changed: the four items under Risks, "Known limits".
-- **PCH is ON in `ninja-publish-test-msvc`**, unlike `ninja-publish-msvc`. `tests/ui` has only ever been compiled with the precompiled header; PCH changes build time, not generated code.
+- **Two Release/LTO test presets, not one** (second review round). With `SMATCHET_BUILD_UI_TESTS=ON` ImGui is compiled with test-engine hooks that the doctest rigs do not link, and no CI preset combines the two. Each new preset is the option set of a preset CI builds on every commit (`ninja-test-msvc`, `ninja-ui-test-msvc`, minus the texture fault injector, which the build refuses in Release/LTO) with only the code generation changed. The same round made the gate refuse at once when a lane could not be started, instead of waiting for the other lanes first.
+- **PCH is ON in the two new presets**, unlike `ninja-publish-msvc`. `tests/ui` has only ever been compiled with the precompiled header; PCH changes build time, not generated code.
 - **`release-workflow-lint.py` is a script of its own** (row 11c), not inline Python in the bats file, so a weakening case runs the same code CI runs on a copy of the tree.
 - **Code-review outcome** (Opus, separate context, on the whole diff). Fixed: the new preset turned on the texture fault injector, which `Source/Core/CMakeLists.txt` refuses in Release/LTO, so it could never configure (now off, and the lint checks the preset); the workflow lint passed several edits that remove a gate (it now pins the gating lines word for word, refuses an `if` on a gate step, and checks `--draft`; one test per weakening); `prove-commit` repeats the three cheap refusals of the build job before it starts waiting; a dispatch or re-run request is sent once (an error answer no longer repeats it); the uninstall cleanup in the installer smoke retries; the two "fail the run" steps are executed by their test, not grepped.
 - **A cancelled lane is re-run, not dispatched afresh** (`POST .../actions/runs/<id>/rerun`): the verdict then belongs to the original event (a push to develop), and no second run competes for the newest-run rule.

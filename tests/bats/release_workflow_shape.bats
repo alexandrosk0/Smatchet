@@ -127,7 +127,7 @@ _lint() { run python3 "$LINT" --root "$T"; }
 
 @test "replacing the shipped-package tests or the UI suite with a no-op is refused" {
     _swap "$RELEASE" '          bash scripts/publish/verify-shipped-binaries.sh "${verify_args[@]}"' '          true'
-    _swap "$RELEASE" "        run: bash scripts/publish/run-release-ui-suite.sh --exe build/ninja-publish-test-msvc/Smatchet.exe" "        run: \"true\""
+    _swap "$RELEASE" "        run: bash scripts/publish/run-release-ui-suite.sh --exe build/ninja-publish-ui-test-msvc/Smatchet.exe" "        run: \"true\""
     _lint
     [ "$status" -eq 1 ]
     [[ "$output" == *'job `verify-shipped` no longer has the line `bash scripts/publish/verify-shipped-binaries.sh'* ]]
@@ -161,11 +161,13 @@ PY
 }
 
 @test "a Release/LTO test preset that turns on an option the build refuses is refused" {
-    _swap "$T/CMakePresets.json" '                "SMATCHET_AGENT_DEBUG": "ON"
+    _swap "$T/CMakePresets.json" '                "SMATCHET_DEBUG_VISIBLE_CUE_HARNESS": "ON",
+                "SMATCHET_AGENT_DEBUG": "ON"
             }
         },
         {
-            "name": "ninja-publish-light-msvc",' '                "SMATCHET_AGENT_DEBUG": "ON",
+            "name": "ninja-publish-light-msvc",' '                "SMATCHET_DEBUG_VISIBLE_CUE_HARNESS": "ON",
+                "SMATCHET_AGENT_DEBUG": "ON",
                 "SMATCHET_ENABLE_TEXTURE_FAULT_INJECTION": "ON"
             }
         },
@@ -176,14 +178,31 @@ PY
     [[ "$output" == *"SMATCHET_ENABLE_TEXTURE_FAULT_INJECTION=ON, which the build refuses in Release/LTO"* ]]
 }
 
-@test "the Release/LTO test preset without the UI test engine is refused" {
-    _swap "$T/CMakePresets.json" '                "SMATCHET_BUILD_LUA_TESTS": "ON",
-                "SMATCHET_BUILD_UI_TESTS": "ON",
-                "SMATCHET_DEBUG_VISIBLE_CUE_HARNESS": "ON",' '                "SMATCHET_BUILD_LUA_TESTS": "ON",
-                "SMATCHET_DEBUG_VISIBLE_CUE_HARNESS": "ON",'
+@test "the Release/LTO UI preset without the UI test engine is refused" {
+    _swap "$T/CMakePresets.json" '                "SMATCHET_WINDOWS_FULLY_STATIC_RUNTIME": "ON",
+                "SMATCHET_BUILD_UI_TESTS": "ON",' '                "SMATCHET_WINDOWS_FULLY_STATIC_RUNTIME": "ON",'
     _lint
     [ "$status" -eq 1 ]
-    [[ "$output" == *"must set SMATCHET_BUILD_UI_TESTS=ON"* ]]
+    [[ "$output" == *'`ninja-publish-ui-test-msvc` must set SMATCHET_BUILD_UI_TESTS=ON'* ]]
+}
+
+@test "one Release/LTO build with the unit-test rigs and the UI test engine together is refused" {
+    # ImGui is then compiled with test-engine hooks that the unit-test rigs do not link.
+    _swap "$T/CMakePresets.json" '                "SMATCHET_BUILD_TESTS": "ON",
+                "SMATCHET_BUILD_LUA_TESTS": "ON"
+            }
+        },
+        {
+            "name": "ninja-publish-ui-test-msvc",' '                "SMATCHET_BUILD_TESTS": "ON",
+                "SMATCHET_BUILD_UI_TESTS": "ON",
+                "SMATCHET_BUILD_LUA_TESTS": "ON"
+            }
+        },
+        {
+            "name": "ninja-publish-ui-test-msvc",'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'`ninja-publish-test-msvc` must not set SMATCHET_BUILD_UI_TESTS=ON'* ]]
 }
 
 @test "building from the tag name instead of the proven commit is refused" {
@@ -220,12 +239,13 @@ PY
     _swap "$RELEASE" "    name: ctest and UI suite on a Release/LTO build
     needs: prove-commit
     runs-on: windows-2022
-    timeout-minutes: 180
+    # Two cold LTO builds, ctest and the UI suite.
+    timeout-minutes: 240
     permissions:
       contents: read" "    name: ctest and UI suite on a Release/LTO build
     needs: prove-commit
     runs-on: windows-2022
-    timeout-minutes: 180
+    timeout-minutes: 240
     permissions:
       contents: write"
     _lint

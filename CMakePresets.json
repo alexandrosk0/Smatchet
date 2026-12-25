@@ -282,8 +282,8 @@
             "inherits": [
                 "_smatchet-msvc-base"
             ],
-            "displayName": "Ninja Publish + Tests (MSVC, LTO)",
-            "description": "Release-gate sibling of ninja-publish-msvc: the same Release + LTO + fully-static-runtime code generation, with the doctest rigs and the ImGui Test Engine compiled in, so ctest and the UI suite run on optimised code before a release is made public (release.yml, job verify-release-tests). Never packaged or shipped. PCH stays ON because tests/ui has only ever been compiled with it; PCH changes build time, not generated code. The texture fault injector stays OFF: Source/Core/CMakeLists.txt refuses it in any Release or LTO build.",
+            "displayName": "Ninja Publish + unit tests (MSVC, LTO)",
+            "description": "Release-gate sibling of ninja-publish-msvc: the option set of ninja-test-msvc (doctest + Lua test rigs) with the release's Release + LTO + fully-static-runtime code generation, so ctest runs on optimised code before a release is made public (release.yml, job verify-release-tests). Never packaged or shipped. The UI test engine is in ninja-publish-ui-test-msvc, not here: with SMATCHET_BUILD_UI_TESTS=ON ImGuiLib is compiled with the test-engine hooks, which the doctest rigs do not link. The texture fault injector stays OFF: Source/Core/CMakeLists.txt refuses it in any Release or LTO build.",
             "binaryDir": "${sourceDir}/build/ninja-publish-test-msvc",
             "cacheVariables": {
                 "CMAKE_BUILD_TYPE": "Release",
@@ -292,7 +292,23 @@
                 "SMATCHET_ENABLE_LTO": "ON",
                 "SMATCHET_WINDOWS_FULLY_STATIC_RUNTIME": "ON",
                 "SMATCHET_BUILD_TESTS": "ON",
-                "SMATCHET_BUILD_LUA_TESTS": "ON",
+                "SMATCHET_BUILD_LUA_TESTS": "ON"
+            }
+        },
+        {
+            "name": "ninja-publish-ui-test-msvc",
+            "inherits": [
+                "_smatchet-msvc-base"
+            ],
+            "displayName": "Ninja Publish + UI tests (MSVC, LTO)",
+            "description": "Release-gate sibling of ninja-publish-msvc: the option set of ninja-ui-test-msvc (ImGui Test Engine, visible-cue harness, agent debug) with the release's Release + LTO + fully-static-runtime code generation, so the UI suite runs on optimised code before a release is made public (release.yml, job verify-release-tests). Never packaged or shipped. PCH stays ON because tests/ui has only ever been compiled with it; PCH changes build time, not generated code. The texture fault injector stays OFF (refused in Release/LTO).",
+            "binaryDir": "${sourceDir}/build/ninja-publish-ui-test-msvc",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Release",
+                "CMAKE_EXPORT_COMPILE_COMMANDS": "OFF",
+                "SMATCHET_USE_PCH": "ON",
+                "SMATCHET_ENABLE_LTO": "ON",
+                "SMATCHET_WINDOWS_FULLY_STATIC_RUNTIME": "ON",
                 "SMATCHET_BUILD_UI_TESTS": "ON",
                 "SMATCHET_DEBUG_VISIBLE_CUE_HARNESS": "ON",
                 "SMATCHET_AGENT_DEBUG": "ON"
@@ -596,9 +612,16 @@
             "configurePreset": "ninja-publish-test-msvc",
             "inheritConfigureEnvironment": true,
             "targets": [
-                "SmatchetStandalone",
                 "SmatchetTests",
                 "SmatchetLuaTests"
+            ]
+        },
+        {
+            "name": "ninja-publish-ui-test-msvc",
+            "configurePreset": "ninja-publish-ui-test-msvc",
+            "inheritConfigureEnvironment": true,
+            "targets": [
+                "SmatchetStandalone"
             ]
         },
         {

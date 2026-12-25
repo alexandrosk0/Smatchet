@@ -530,7 +530,9 @@ def cmd_run(options):
             return EXIT_REFUSED
         newest = _newest_run_ids(snapshot)
         states = [_progress(blocker, started, newest, grace, options, manifest) for blocker in result["blockers"]]
-        if "wait" not in states:
+        # "final": a lane that was started and never appeared, or ran and left the same gap.
+        # Waiting for the other lanes would not change the answer.
+        if "final" in states or "wait" not in states:
             emit(render_report(result, options.mode, options.ref, note), options.summary_file)
             return EXIT_REFUSED
         if time.time() >= deadline:

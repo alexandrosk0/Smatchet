@@ -770,15 +770,17 @@ jobs:
 
   # R2, part 2: the UI test engine and the unit-test rigs are not compiled
   # into the exe that ships, so they run on a sibling: the same Release + LTO
-  # + static-runtime code generation with the test code enabled (preset
-  # ninja-publish-test-msvc). It catches what only optimised code does wrong.
+  # + static-runtime code generation with the test code enabled (presets
+  # ninja-publish-test-msvc and ninja-publish-ui-test-msvc). It catches what
+  # only optimised code does wrong.
   # Runs beside the release job; it needs no secret and ships nothing, and it
   # compiles without a compiler cache like the release build it stands in for.
   verify-release-tests:
     name: ctest and UI suite on a Release/LTO build
     needs: prove-commit
     runs-on: windows-2022
-    timeout-minutes: 180
+    # Two cold LTO builds, ctest and the UI suite.
+    timeout-minutes: 240
     permissions:
       contents: read
     env:
@@ -797,14 +799,24 @@ jobs:
       - name: Fetch Font Awesome 6 Solid TTF (pinned + checksum-verified)
         uses: ./.github/actions/fetch-fontawesome
 
-      - name: Configure ninja-publish-test-msvc
+      # Two builds, each the option set of a preset CI builds on every commit
+      # (ninja-test-msvc, ninja-ui-test-msvc) with only the code generation
+      # changed to the release's. One build with both would compile ImGui with
+      # the test-engine hooks the unit-test rigs do not link.
+      - name: Configure ninja-publish-test-msvc (unit-test rigs)
         run: cmake --preset ninja-publish-test-msvc
 
-      - name: Build (Release, LTO, test code on)
+      - name: Build the unit-test rigs (Release, LTO)
         run: cmake --build --preset ninja-publish-test-msvc
 
       - name: Run ctest on the Release/LTO build
         run: ctest --preset ninja-publish-test-msvc --no-tests=error
+
+      - name: Configure ninja-publish-ui-test-msvc (UI test engine)
+        run: cmake --preset ninja-publish-ui-test-msvc
+
+      - name: Build the app with the UI test engine (Release, LTO)
+        run: cmake --build --preset ninja-publish-ui-test-msvc
 
       # The UI suite draws through Mesa's software OpenGL, like the Bucket-E
       # lane: the test engine drives the GL backend, and DX12 is covered by
@@ -812,7 +824,7 @@ jobs:
       - name: Install Mesa software GL
         uses: ./.github/actions/install-mesa-gl
         with:
-          target-dir: build/ninja-publish-test-msvc
+          target-dir: build/ninja-publish-ui-test-msvc
 
       - name: Run the UI suite on the Release/LTO build
         shell: bash
@@ -820,7 +832,7 @@ jobs:
           SMATCHET_RENDERER: "gl"
           GALLIUM_DRIVER: llvmpipe
           LIBGL_ALWAYS_SOFTWARE: "1"
-        run: bash scripts/publish/run-release-ui-suite.sh --exe build/ninja-publish-test-msvc/Smatchet.exe
+        run: bash scripts/publish/run-release-ui-suite.sh --exe build/ninja-publish-ui-test-msvc/Smatchet.exe
 
   # The only place a release becomes public. `needs` without `always()`: a
   # failed, cancelled or skipped job above leaves this one skipped and the

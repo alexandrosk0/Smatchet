@@ -3,7 +3,7 @@
 #
 # The UI test engine is not compiled into the exe that ships, so the suite cannot run on it.
 # release.yml (job verify-release-tests) builds a sibling with the same Release/LTO settings and
-# the test code enabled (preset ninja-publish-test-msvc), and this script runs the suite there.
+# the test code enabled (preset ninja-publish-ui-test-msvc), and this script runs the suite there.
 #
 # Same mechanics as the "Bucket-E UI tests" lane of build-and-test.yml: `ui_test.run --all
 # --spawn`, each attempt in a fresh profile and under a hard time bound, counts read by
@@ -38,7 +38,7 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$EXE" ] || { echo "Usage: run-release-ui-suite.sh --exe <path/to/Smatchet.exe>" >&2; exit 2; }
 if [ ! -f "$EXE" ]; then
-    echo "run-release-ui-suite: $EXE not found. Build it: cmake --build --preset ninja-publish-test-msvc" >&2
+    echo "run-release-ui-suite: $EXE not found. Build it: cmake --build --preset ninja-publish-ui-test-msvc" >&2
     exit 1
 fi
 EXE="$(cd "$(dirname "$EXE")" && pwd)/$(basename "$EXE")"
@@ -107,7 +107,7 @@ case "$status" in
     fail)
         echo "release-ui: FAILED, $failed of $((passed + failed)) test(s) failed on the Release/LTO build (exit $rc)." >&2
         echo "A test that passes in CI and fails here differs by optimisation or LTO: reproduce with" >&2
-        echo "cmake --preset ninja-publish-test-msvc, fix it on develop, and tag a new commit." >&2
+        echo "cmake --preset ninja-publish-ui-test-msvc, fix it on develop, and tag a new commit." >&2
         exit 1
         ;;
     *)
