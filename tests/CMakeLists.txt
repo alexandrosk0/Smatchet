@@ -2192,6 +2192,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneIssueMutation.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneFieldCatalog.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneActivityFeed.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearGraphQl.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearIssueSearch.cpp"
     # Slice 2 (same plan) — the GitHub shells. GitHubIssueSearch.cpp is free functions;
     # GitHubClientHttp.test.cpp instantiates GitHubClient, whose vtable spans

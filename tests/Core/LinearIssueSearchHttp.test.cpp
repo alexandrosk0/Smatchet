@@ -245,6 +245,25 @@ TEST_CASE("LinearClient::FetchIssuesStreamed — the class shim posts each page 
         CHECK(batchSizes.empty());
         CHECK(summary.FetchedCount == 1);
     }
+    SUBCASE("an unreachable Linear is a connection error, not invalid JSON (#2959)") {
+        cfg.LinearBaseUrl = "http://127.0.0.1:1/graphql";
+        const TrackerIssueFetchSummary summary =
+            client.FetchIssuesStreamed(onBatch, []() { return false; }, &cfg, nullptr);
+        CHECK(summary.Error.Kind == TrackerErrorKind::Transport);
+        CHECK(summary.FetchError.find("JSON") == std::string::npos);
+        CHECK_FALSE(summary.FullSyncCompleted);
+    }
+    SUBCASE("a spent allowance is named in errors, not in the status (#2959)") {
+        fx.ScriptJson(kGraphQlPath,
+                      nlohmann::json{{"errors",
+                                      {{{"message", "Rate limit exceeded"},
+                                        {"extensions", {{"code", "RATELIMITED"}, {"type", "ratelimited"}}}}}}},
+                      "POST");
+        const TrackerIssueFetchSummary summary =
+            client.FetchIssuesStreamed(onBatch, []() { return false; }, &cfg, nullptr);
+        CHECK(summary.Error.Kind == TrackerErrorKind::RateLimited);
+        CHECK(summary.FetchError.find("Rate limit exceeded") != std::string::npos);
+    }
     SUBCASE("a refused page: text and kind reach the summary") {
         fx.ScriptStatus(kGraphQlPath, 401, "POST");
         const TrackerIssueFetchSummary summary =
@@ -277,4 +296,18 @@ TEST_CASE("Linear fetch — repeated and either-or conditions are sent beside th
     CHECK(filter["labels"]["name"]["eq"] == "bug");
     CHECK(filter["and"][0]["labels"]["name"]["eq"] == "ui");
     CHECK(filter["or"].size() == 2);
+}
+
+TEST_CASE("Linear fetch by keys keeps the kind of a failure (#2959)") {
+    JiraCatalogHttpFixture fx;
+    fx.ScriptRaw(kGraphQlPath, 400,
+                 R"({"errors":[{"message":"Rate limit exceeded","extensions":{"code":"RATELIMITED"}}]})",
+                 "application/json", "POST");
+    const auto limited = smatchet::linear::FetchIssuesForKeysViaGraphQl(LoopbackUrl(fx), "k", {"LIN-1"});
+    REQUIRE_FALSE(limited.has_value());
+    CHECK(limited.error().Kind == TrackerErrorKind::RateLimited);
+    const auto offline = smatchet::linear::FetchIssuesForKeysViaGraphQl("http://127.0.0.1:1/graphql", "k", {"LIN-1"});
+    REQUIRE_FALSE(offline.has_value());
+    CHECK(offline.error().Kind == TrackerErrorKind::Transport);
+    CHECK(offline.error().RequestNotSent);
 }

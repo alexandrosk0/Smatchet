@@ -131,6 +131,21 @@ TEST_CASE("A reply cut off inside its body is a connection error, never a succes
         CHECK(json.error().Kind == TrackerErrorKind::Transport);
         CHECK_FALSE(json.error().RequestNotSent);
     }
+    SUBCASE("a POST that only reads: retried like a GET when it can be cancelled, else sent once") {
+        std::function<bool()> cancelled;
+        int expected = 1;
+        SUBCASE("no way to cancel") {}
+        SUBCASE("can be cancelled") {
+            cancelled = []() { return false; };
+            expected = TrackerHttpDefaultMaxAttempts();
+        }
+        fx.ScriptCutOff("/query", 200, "{\"data\": ", "POST");
+        const cpr::Response resp =
+            TrackerPostQueryLogged("test", Url(fx, "/query"), BuildTrackerHeaders(cfg, true), "{}", cancelled);
+        CHECK(resp.status_code == 0);
+        CHECK(resp.text.empty());
+        CHECK(fx.RequestCount("/query") == expected);
+    }
     SUBCASE("a download is not Ok") {
         fx.ScriptCutOff("/file", 200, "half a file");
         const TrackerDownloadResult download =

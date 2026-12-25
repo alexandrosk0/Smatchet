@@ -136,6 +136,15 @@ cpr::SslOptions MakeTrackerSslOptions() {
 // already handle, rather than a silent credential-forwarding follow.
 cpr::Redirect MakeTrackerRedirectPolicy() { return cpr::Redirect(/*follow=*/false, /*cont_send_cred=*/false); }
 
+// A reply cut off inside its body is no answer to a read: callers test the status only, so give them the status of a
+// lost connection, never a 200 with half a document.
+static void DropCutOffReply(cpr::Response& response) {
+    if (response.error.code != cpr::ErrorCode::OK && response.status_code < 400) {
+        response.status_code = 0;
+        response.text.clear();
+    }
+}
+
 // One GET attempt: cpr::Get + NetworkUsageTracker::Record + LogTrackerHttpResult. Shared by all
 // three TrackerGetLogged overloads so the retry-wrapping (or, for the probe overload, deliberate
 // single-shot) lives in one place. Redirects are disabled via MakeTrackerRedirectPolicy (security
@@ -165,12 +174,7 @@ static cpr::Response ExecuteTrackerGet(const char* clientName, const std::string
     NetworkUsageTracker::Instance().Record(HttpTrafficKind::Tracker, NetworkUsageTracker::kEstimatedGetUploadBytes,
                                            response);
     LogTrackerHttpResult(clientName, "GET", url, response);
-    // A reply cut off inside its body is no answer to a read: callers test the status only, so give them the status of
-    // a lost connection, never a 200 with half a document.
-    if (response.error.code != cpr::ErrorCode::OK && response.status_code < 400) {
-        response.status_code = 0;
-        response.text.clear();
-    }
+    DropCutOffReply(response);
     return response;
 }
 
@@ -245,25 +249,43 @@ Result<nlohmann::json, TrackerError> TrackerGetJsonOrLogError(const char* client
     return fetched;
 }
 
+// One POST attempt, with the timeouts and the policies every tracker verb shares.
+static cpr::Response ExecuteTrackerPost(const char* clientName, const std::string& url, const cpr::Header& headers,
+                                        const std::string& body) {
+    const auto connectMs = static_cast<std::int32_t>(TrackerConnectTimeoutMs());
+    const auto overallMs = static_cast<std::int32_t>(TrackerOverallTimeoutMs());
+    cpr::Redirect redirect = MakeTrackerRedirectPolicy();
+    cpr::Response response =
+        cpr::Post(cpr::Url{url}, headers, cpr::Body{body}, redirect, cpr::ConnectTimeout{connectMs},
+                  cpr::Timeout{overallMs}, MakeTrackerSslOptions());
+    NetworkUsageTracker::Instance().Record(HttpTrafficKind::Tracker, static_cast<std::uint64_t>(body.size()), response);
+    LogTrackerHttpResult(clientName, "POST", url, response);
+    return response;
+}
+
+cpr::Response TrackerPostQueryLogged(const char* clientName, const std::string& url, const cpr::Header& headers,
+                                     const std::string& body, const std::function<bool()>& cancelled) {
+    TrackerHttpResult result = TrackerHttpRequestWithRetry(
+        [&]() {
+            cpr::Response response = ExecuteTrackerPost(clientName, url, headers, body);
+            DropCutOffReply(response);
+            return ClassifyTrackerResponse(response);
+        },
+        TrackerHttpDefaultMaxAttempts(), cancelled,
+        [&](const TrackerError& e) {
+            return cancelled ? e.IsRetryable() : TrackerShouldRetryPost(e.Kind, e.RequestNotSent);
+        });
+    return std::move(result.Response);
+}
+
 cpr::Response TrackerPostLogged(const char* clientName, const std::string& url, const cpr::Header& headers,
                                 const std::string& body, const std::function<bool()>& cancelled) {
     // POST is non-idempotent: a request the tracker applied must never be sent twice (a duplicate
     // issue / comment). A 429 / 5xx is returned to the caller untouched, and a transport failure is
     // retried only when the request provably never left this machine (DNS / proxy / connect failure,
     // TrackerError::RequestNotSent) — never after a timeout or a lost response (finding DR16).
-    const auto connectMs = static_cast<std::int32_t>(TrackerConnectTimeoutMs());
-    const auto overallMs = static_cast<std::int32_t>(TrackerOverallTimeoutMs());
     TrackerHttpResult result = TrackerHttpRequestWithRetry(
-        [&]() {
-            cpr::Redirect redirect = MakeTrackerRedirectPolicy();
-            cpr::Response response =
-                cpr::Post(cpr::Url{url}, headers, cpr::Body{body}, redirect, cpr::ConnectTimeout{connectMs},
-                          cpr::Timeout{overallMs}, MakeTrackerSslOptions());
-            NetworkUsageTracker::Instance().Record(HttpTrafficKind::Tracker, static_cast<std::uint64_t>(body.size()),
-                                                   response);
-            LogTrackerHttpResult(clientName, "POST", url, response);
-            return ClassifyTrackerResponse(response);
-        },
+        [&]() { return ClassifyTrackerResponse(ExecuteTrackerPost(clientName, url, headers, body)); },
         TrackerHttpDefaultMaxAttempts(), cancelled,
         [](const TrackerError& e) { return TrackerShouldRetryPost(e.Kind, e.RequestNotSent); });
     return std::move(result.Response);

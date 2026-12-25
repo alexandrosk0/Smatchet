@@ -178,3 +178,23 @@ TEST_CASE("NormalizeLinearApiUrl — the API key is never sent over cleartext ht
     CHECK(NormalizeLinearApiUrl("linear.corp.example.com/graphql") == "https://linear.corp.example.com/graphql");
     CHECK(NormalizeLinearApiUrl("http://127.0.0.1:18081/graphql") == "http://127.0.0.1:18081/graphql");
 }
+
+TEST_CASE("LinearErrorsKind — reads the named kind, whatever its letter case") {
+    using smatchet::linear::LinearErrorsKind;
+    const auto withExtensions = [](const nlohmann::json& extensions) {
+        nlohmann::json error = nlohmann::json::object();
+        error["message"] = "m";
+        error["extensions"] = extensions;
+        nlohmann::json body = nlohmann::json::object();
+        body["errors"] = nlohmann::json::array({error});
+        return body;
+    };
+    CHECK(LinearErrorsKind(withExtensions({{"code", "RATELIMITED"}})) == TrackerErrorKind::RateLimited);
+    CHECK(LinearErrorsKind(withExtensions({{"type", "ratelimited"}})) == TrackerErrorKind::RateLimited);
+    CHECK(LinearErrorsKind(withExtensions({{"type", "authentication error"}})) == TrackerErrorKind::Auth);
+    CHECK(LinearErrorsKind(withExtensions({{"code", "SOMETHING_ELSE"}})) == TrackerErrorKind::None);
+    CHECK(LinearErrorsKind(withExtensions({{"code", 7}})) == TrackerErrorKind::None);
+    CHECK(LinearErrorsKind(withExtensions(nlohmann::json())) == TrackerErrorKind::None);
+    CHECK(LinearErrorsKind(nlohmann::json::array()) == TrackerErrorKind::None);
+    CHECK(LinearErrorsKind(nlohmann::json(nlohmann::json::value_t::discarded)) == TrackerErrorKind::None);
+}

@@ -2,6 +2,7 @@
 #include "Tracker/TrackerHttpPure.h"
 
 #include "Json/BoundedJsonParse.h"
+#include "StringUtil.h"
 
 #include <cctype>
 #include <limits>
@@ -188,6 +189,39 @@ bool LinearResponseHasErrors(const nlohmann::json& parsed, std::string& outMessa
         outMessage += messages[i];
     }
     return !outMessage.empty();
+}
+
+TrackerErrorKind LinearErrorsKind(const nlohmann::json& parsed) {
+    if (!parsed.is_object()) {
+        return TrackerErrorKind::None;
+    }
+    const nlohmann::json::const_iterator errors = parsed.find("errors");
+    if (errors == parsed.end() || !errors->is_array()) {
+        return TrackerErrorKind::None;
+    }
+    for (const nlohmann::json& error : *errors) {
+        if (!error.is_object()) {
+            continue;
+        }
+        const nlohmann::json::const_iterator extensions = error.find("extensions");
+        if (extensions == error.end() || !extensions->is_object()) {
+            continue;
+        }
+        for (const char* key : {"code", "type"}) {
+            const nlohmann::json::const_iterator value = extensions->find(key);
+            if (value == extensions->end() || !value->is_string()) {
+                continue;
+            }
+            const std::string name = ToLowerAsciiCopy(value->get_ref<const std::string&>());
+            if (name == "ratelimited") {
+                return TrackerErrorKind::RateLimited;
+            }
+            if (name == "authentication_error" || name == "authentication error" || name == "forbidden") {
+                return TrackerErrorKind::Auth;
+            }
+        }
+    }
+    return TrackerErrorKind::None;
 }
 
 std::string ExtractLinearErrorMessage(int httpStatus, const std::string& body) {
