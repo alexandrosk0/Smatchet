@@ -136,6 +136,9 @@ class FakeTicketSyncDeps : public ITicketSyncDeps {
         ViewListed = ids;
         ++ViewListedPublishes;
     }
+    /// What PublishOwnedTicketIds received last (the rows the pane owns, in roster order).
+    std::vector<std::string> OwnedIds;
+    void PublishOwnedTicketIds(const std::vector<std::string>& ids) override { OwnedIds = ids; }
     /// When set, launched tasks are parked in `DeferredTasks` instead of running inline, so a test can hold a
     /// background task "in flight" and run it (RunDeferredTasks) when it chooses.
     bool DeferBackgroundTasks = false;
@@ -207,7 +210,12 @@ class FakeTicketSyncDeps : public ITicketSyncDeps {
     ITrackerConnectivity* BackendConnectivity() override {
         return BackendImpl ? &BackendImpl->Connectivity() : nullptr;
     }
-    void SetBackend(std::unique_ptr<ITrackerBackend> backend) override { BackendImpl = std::move(backend); }
+    void SetBackend(std::unique_ptr<ITrackerBackend> backend, const std::string& cacheKey) override {
+        BackendImpl = std::move(backend);
+        CacheBackendKeyImpl = cacheKey;
+    }
+    /// Arrange-only twin: the backend changes, the key stays (the production adapter has the same overload).
+    void SetBackend(std::unique_ptr<ITrackerBackend> backend) { BackendImpl = std::move(backend); }
     ITrackerBackendFactory* BackendFactory() override { return Factory.get(); }
     std::string CacheBackendKey() const override { return CacheBackendKeyImpl; }
     void SetCacheBackendKey(const std::string& key) override { CacheBackendKeyImpl = key; }

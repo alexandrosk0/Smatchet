@@ -44,10 +44,6 @@
 #include <cstdlib>
 #include <cstring>
 
-// g_ui — the shared bag of UI-thread visibility flags, flipped by
-// ViewToggleCommands.cpp for the same windows the Windows menu opens.
-extern UiDrawSession g_ui;
-
 namespace {
 
 const char* const kLogWindow = "Log";
@@ -183,7 +179,7 @@ int DisplayIndex(const char* title) {
 // visibility flag and re-arm the focus request every frame until the tab
 // activates (an inactive dock tab's Begin() returns false, so the window never
 // becomes live). Returns false if it never came up.
-bool OpenWindow(ImGuiTestContext* ctx, bool UiDrawSession::*openFlag, bool UiDrawSession::*focusFlag,
+bool OpenWindow(ImGuiTestContext* ctx, bool UiDrawSession::* openFlag, bool UiDrawSession::* focusFlag,
                 const char* title) {
     g_ui.*openFlag = true;
     return YieldUntil(ctx, [&] {
@@ -857,6 +853,52 @@ void RegisterSplitterDragAfterMinimizeKeepsDocking(ImGuiTestEngine* engine) {
     };
 }
 
+// --- a tool window the user floated goes back to its slot -------------------
+// The MCP Server and Scripting windows re-arm their redock while they float, so undocking one from the
+// bottom panel lasts only until the mouse is released.
+#if defined(SMATCHET_WITH_MCP) || defined(SMATCHET_WITH_LUA_AUTOMATION)
+void CheckFloatedWindowReturnsToBottomPanel(ImGuiTestContext* ctx, bool UiDrawSession::* openFlag,
+                                            bool UiDrawSession::* focusFlag, const char* title, const char* layoutKey) {
+    const bool wasOpen = g_ui.*openFlag;
+    const bool opened = OpenWindow(ctx, openFlag, focusFlag, title);
+    IM_CHECK_NO_RET(opened);
+    if (opened) {
+        ImGuiWindow* win = ImGui::FindWindowByName(title);
+        const auto inBottomPanel = [win] {
+            return win->DockNode != nullptr &&
+                   SmatchetDockNodeIds::DockNodeIsWithinSlot(win->DockNode->ID, SmatchetDockNodeIds::kBottomPanel);
+        };
+        IM_CHECK_NO_RET(YieldUntil(ctx, inBottomPanel));
+
+        ImGui::DockContextQueueUndockWindow(ImGui::GetCurrentContext(), win);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [win] { return win->DockNode == nullptr; }, kSettleFrames));
+        IM_CHECK_NO_RET(YieldUntil(ctx, inBottomPanel, kSettleFrames));
+        // The request that brought it back is spent, or it would keep forcing the slot.
+        IM_CHECK_NO_RET(
+            YieldUntil(ctx, [layoutKey] { return g_ui.pendingReDockWindows.count(layoutKey) == 0; }, kSettleFrames));
+    }
+    g_ui.*openFlag = wasOpen;
+    ctx->Yield(2);
+}
+
+void RegisterFloatedToolWindowReturns(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "WindowExpand", "FloatedToolWindowReturnsToBottomPanel");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (BootedAppOrSkip(ctx) == nullptr) {
+            return;
+        }
+#if defined(SMATCHET_WITH_MCP)
+        CheckFloatedWindowReturnsToBottomPanel(ctx, &UiDrawSession::showMcpServerWindow,
+                                               &UiDrawSession::requestMcpServerFocus, "MCP Server", "mcp");
+#endif
+#if defined(SMATCHET_WITH_LUA_AUTOMATION)
+        CheckFloatedWindowReturnsToBottomPanel(ctx, &UiDrawSession::showLuaAutomationWindow,
+                                               &UiDrawSession::requestLuaAutomationFocus, "Scripting", "scripting");
+#endif
+    };
+}
+#endif
+
 // --- every dockable window is wired, not just the ones we happened to try ---
 // The Scripting window was the one registered dock-slot window that never called
 // BeginWindow/DrawToggle, so its node queued NO button while Scripting was the
@@ -1009,8 +1051,8 @@ void RegisterFullTabBarToggleClick(ImGuiTestEngine* engine) {
 // --- an expanded window does not ask to be docked again --------------------
 // MCP Server and the assistant each carry their own "floating means broken, dock me
 // again" latch. Expanding undocks on purpose, so both must stay quiet until minimized.
-void CheckExpandDoesNotArmRedock(ImGuiTestContext* ctx, const char* title, bool UiDrawSession::*openFlag,
-                                 bool UiDrawSession::*focusFlag, bool (*redockAsked)()) {
+void CheckExpandDoesNotArmRedock(ImGuiTestContext* ctx, const char* title, bool UiDrawSession::* openFlag,
+                                 bool UiDrawSession::* focusFlag, bool (*redockAsked)()) {
     WindowExpandSessionGuard guard;
     const bool wasOpen = g_ui.*openFlag;
     const bool opened = OpenWindow(ctx, openFlag, focusFlag, title);
@@ -1145,6 +1187,9 @@ extern "C" void SmatchetRegisterWindowExpandTests(ImGuiTestEngine* engine) {
     RegisterMainPaneExpandsWithTitleBar(engine);
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)
     RegisterScriptingWindowHasToggle(engine);
+#endif
+#if defined(SMATCHET_WITH_MCP) || defined(SMATCHET_WITH_LUA_AUTOMATION)
+    RegisterFloatedToolWindowReturns(engine);
 #endif
     RegisterRelaunchQuitWhileExpanded(engine);
     RegisterRelaunchRestoresHome(engine);

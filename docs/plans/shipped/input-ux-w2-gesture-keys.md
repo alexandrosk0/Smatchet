@@ -257,7 +257,7 @@ Deferred, now tracked in `docs/self-improvement/categories/debt/2026-11-22-gestu
 - **#119 and the other filter + list popups:** the toolbar command picker, the Keybindings *Add shortcut* popup and the icon picker move onto #2432's `FilterDropdown` (the user's 2026-11-16 decision: no second list-navigation helper).
 - **#18 remainder (outside click closes the palette):** `CommandPaletteUi.cpp` is held by `input-ux-wave1-palette`.
 - **#29 / #30 (active cell, cell ranges):** Wave 3, grid as a spreadsheet. The rect-select drag gets its keyboard path (Shift+arrows) there.
-- **Column resize on read-only tables** (`ImGuiTableFlags_Resizable` in the audit, perf, offline-queue, annotate and bulk tables): needs a table-generic resize command. Backlog entry `docs/self-improvement/categories/debt/2026-11-16-readonly-table-column-resize-keys.md`.
+- **Column resize on read-only tables** (`ImGuiTableFlags_Resizable` in the audit, perf, offline-queue, annotate and bulk tables): shipped later as `ui.table.column_grow` / `ui.table.column_shrink`.
 - **Undo for a keyboard remove:** piece 4.3.
 
 ## Implementation log

@@ -5,8 +5,8 @@
 #include <cstring>
 #include <string>
 
-/// Keyboard equivalents for widget-local pointer gestures: the one-shot requests the ui.list.* and
-/// ui.splitter.* commands post, and the focused widget that owns the gesture takes. No ImGui here; the
+/// Keyboard equivalents for widget-local pointer gestures: the one-shot requests the ui.list.*,
+/// ui.splitter.* and ui.table.* commands post, and the focused widget that owns the gesture takes. No ImGui here; the
 /// UI-thread instance and the focus test live in Ui/GestureKeys.h.
 ///
 /// A request lives for the frame it was posted in and the next one. A keybinding fires inside the frame
@@ -18,11 +18,13 @@ namespace smatchet {
 namespace ui {
 
 enum class GestureKey : int {
-    ListMoveUp = 0, ///< ui.list.move_up: move the selected row up one place
-    ListMoveDown,   ///< ui.list.move_down: move the selected row down one place
-    ListRemove,     ///< ui.list.remove: remove the selected row, as the list's own Delete / Remove button does
-    SplitterGrow,   ///< ui.splitter.grow: move the divider toward the bottom / right (first pane grows)
-    SplitterShrink, ///< ui.splitter.shrink: move the divider toward the top / left (first pane shrinks)
+    ListMoveUp = 0,    ///< ui.list.move_up: move the selected row up one place
+    ListMoveDown,      ///< ui.list.move_down: move the selected row down one place
+    ListRemove,        ///< ui.list.remove: remove the selected row, as the list's own Delete / Remove button does
+    SplitterGrow,      ///< ui.splitter.grow: move the divider toward the bottom / right (first pane grows)
+    SplitterShrink,    ///< ui.splitter.shrink: move the divider toward the top / left (first pane shrinks)
+    TableColumnGrow,   ///< ui.table.column_grow: make the focused table column wider
+    TableColumnShrink, ///< ui.table.column_shrink: make the focused table column narrower
     Count
 };
 
@@ -78,12 +80,13 @@ class GestureKeyLatch {
     int postedFrame_[kCount];
 };
 
-/// The commands that act only on the focused widget (ui.list.*, ui.splitter.*). A dialog that mutes global
+/// The commands that act only on the focused widget (ui.list.*, ui.splitter.*, ui.table.*). A dialog that mutes global
 /// shortcuts while it is open keeps these live: they reach nothing outside the widget that has the keyboard,
-/// and the lists and splitters they serve sit inside dialogs (Customize Toolbar, the long-text editor).
+/// and the lists, splitters and tables they serve sit inside dialogs (Customize Toolbar, the long-text editor).
 inline bool IsFocusScopedGestureCommand(const char* commandId) {
     return commandId != nullptr &&
-           (std::strncmp(commandId, "ui.list.", 8) == 0 || std::strncmp(commandId, "ui.splitter.", 12) == 0);
+           (std::strncmp(commandId, "ui.list.", 8) == 0 || std::strncmp(commandId, "ui.splitter.", 12) == 0 ||
+            std::strncmp(commandId, "ui.table.", 9) == 0);
 }
 
 inline bool IsFocusScopedGestureCommand(const std::string& commandId) {

@@ -8,19 +8,14 @@
 
 #include "ConfigManager.h"
 #include "ConfigManager_Internal.h"
-#include "FileIo.h"
 
 #include "Logger.h"
 
 #include <nlohmann/json.hpp>
 
 #include <exception>
-#include <fstream>
-#include <mutex>
 #include <string>
-
-using smatchet::config_detail::GetIoMutexRef;
-using smatchet::fileio::ScopedFileLock;
+#include <utility>
 
 namespace {
 
@@ -42,6 +37,37 @@ nlohmann::json SerializePaneDescriptor(const GridPaneDescriptor& pane) {
     return paneJson;
 }
 
+// Throws on content it does not accept, and then leaves `disk` as it was.
+void ParsePersistentPanes(const nlohmann::json& j, PersistentPanesFile& disk) {
+    if (j.empty()) {
+        return;
+    }
+    PersistentPanesFile parsed;
+    parsed.Version = j.value("version", 1);
+    if (parsed.Version > 1) {
+        LOG_WARN("ConfigManager: the panes file has version %d (this build writes 1) — fields a newer build wrote "
+                 "may be dropped on the next save",
+                 parsed.Version);
+    }
+    parsed.FocusedPaneId = j.value("focused_pane_id", std::string());
+    if (j.contains("panes") && j["panes"].is_array()) {
+        for (const auto& paneJson : j["panes"]) {
+            if (!paneJson.is_object()) {
+                continue;
+            }
+            GridPaneDescriptor pane = ParsePaneDescriptor(paneJson);
+            if (pane.Id.empty()) {
+                continue; // id is the pane's primary key — skip malformed rows, keep the rest
+            }
+            parsed.Panes.push_back(std::move(pane));
+        }
+    }
+    if (parsed.FocusedPaneId.empty() && !parsed.Panes.empty()) {
+        parsed.FocusedPaneId = parsed.Panes.front().Id;
+    }
+    disk = std::move(parsed);
+}
+
 } // namespace
 
 std::string ConfigManager::GetPanesPath() {
@@ -53,53 +79,19 @@ std::string ConfigManager::GetPanesPath() {
 }
 
 PersistentPanesFile ConfigManager::LoadPanesFromDisk() {
-    PersistentPanesFile disk;
-    const std::string panesPath = GetPanesPath();
-    // CPP_CODE_AUDIT.md #11: was a bare `ifstream >> j` (nlohmann's stream-extraction operator
-    // drives the same recursive-descent parser as `json::parse`) — a deeply-nested
-    // smatchet_panes.json stack-overflows the recursive ~json teardown. LoadJsonFile is the
-    // hardened sibling (bounded parse + 64 MiB read cap + its own locking — do NOT also take
-    // GetIoMutexRef()/ScopedFileLock here, LoadJsonFile already does and the mutex is
-    // non-recursive).
-    try {
-        const nlohmann::json j = LoadJsonFile(panesPath);
-        if (j.empty()) {
-            return disk;
-        }
-        disk.Version = j.value("version", 1);
-        if (disk.Version > 1) {
-            LOG_WARN("ConfigManager: panes file '%s' has version %d (this build writes 1) — fields a newer "
-                     "build wrote may be dropped on the next save",
-                     panesPath.c_str(), disk.Version);
-        }
-        disk.FocusedPaneId = j.value("focused_pane_id", std::string());
-        if (j.contains("panes") && j["panes"].is_array()) {
-            for (const auto& paneJson : j["panes"]) {
-                if (!paneJson.is_object()) {
-                    continue;
-                }
-                GridPaneDescriptor pane = ParsePaneDescriptor(paneJson);
-                if (pane.Id.empty()) {
-                    continue; // id is the pane's primary key — skip malformed rows, keep the rest
-                }
-                disk.Panes.push_back(pane);
-            }
-        }
-        if (disk.FocusedPaneId.empty() && !disk.Panes.empty()) {
-            disk.FocusedPaneId = disk.Panes.front().Id;
-        }
-        return disk;
-    } catch (const std::exception& ex) {
-        LOG_ERROR("ConfigManager: failed to parse panes '%s': %s", panesPath.c_str(), ex.what());
-        return PersistentPanesFile();
-    } catch (...) {
-        LOG_ERROR("ConfigManager: failed to parse panes '%s' with unknown exception", panesPath.c_str());
-        return PersistentPanesFile();
-    }
+    // Bounded parse, 64 MiB read cap and its own locking: do NOT also take GetIoMutexRef() / ScopedFileLock here, the
+    // mutex is non-recursive.
+    return smatchet::config_detail::LoadLayoutFile<PersistentPanesFile>(GetPanesPath(), ParsePersistentPanes);
 }
 
-void ConfigManager::SavePanesToDisk(const PersistentPanesFile& disk) {
+bool ConfigManager::SavePanesToDisk(const PersistentPanesFile& disk) {
     const std::string panesPath = GetPanesPath();
+    if (!smatchet::config_detail::MayReplaceLayoutFile(panesPath, disk, ParsePersistentPanes)) {
+        if (!disk.FromUnreadableFile) {
+            smatchet::config_detail::NoteConfigWriteOutcome(false);
+        }
+        return false;
+    }
     nlohmann::json j;
     j["version"] = 1;
     j["focused_pane_id"] = disk.FocusedPaneId;
@@ -110,26 +102,28 @@ void ConfigManager::SavePanesToDisk(const PersistentPanesFile& disk) {
         }
         j["panes"].push_back(SerializePaneDescriptor(pane));
     }
-    std::lock_guard<std::mutex> lock(GetIoMutexRef());
-    ScopedFileLock fileLock(panesPath);
-    const std::string content = j.dump(4);
-    if (!AtomicWriteTextFile(panesPath, content)) {
-        LOG_ERROR("ConfigManager: atomic write failed for panes file '%s'", panesPath.c_str());
-    }
+    return smatchet::config_detail::WriteLayoutFile(panesPath, j);
 }
 
-PersistentPanesFile ConfigManager::LoadPanesOrBootstrap(const TrackerConfig& cfg) {
+PersistentPanesFile ConfigManager::LoadPanesOrBootstrap(const TrackerConfig& cfg, bool* outBootstrapped) {
+    if (outBootstrapped != nullptr) {
+        *outBootstrapped = false;
+    }
     try {
         PersistentPanesFile disk = LoadPanesFromDisk();
         if (!disk.Panes.empty()) {
             return disk;
         }
         // Zero-migration default: one pane bound to the configured backend's
-        // active view (bootstrapping the views bucket if this is a fresh install).
-        const ViewsStore views = LoadViewsOrBootstrap(cfg);
+        // active view (the bucket's default view on a fresh install; the session's Views saves that one).
+        const std::string backendKey = NormalizeViewsBackendKey(cfg.TrackerType);
+        PersistentViewsFile viewsFile = LoadPersistentViewsFromDisk();
+        bool viewsDirty = false;
+        EnsureViewBucketBootstrapped(viewsFile, backendKey, cfg, viewsDirty);
+        const ViewWorkspaceState& views = viewsFile.Backends[backendKey];
         GridPaneDescriptor pane;
         pane.Id = "main";
-        pane.BackendKey = NormalizeViewsBackendKey(cfg.TrackerType);
+        pane.BackendKey = backendKey;
         pane.ViewId = views.ActiveViewId;
         pane.Title = "Grid";
         for (const auto& view : views.Views) {
@@ -140,7 +134,9 @@ PersistentPanesFile ConfigManager::LoadPanesOrBootstrap(const TrackerConfig& cfg
         }
         disk.Panes.push_back(pane);
         disk.FocusedPaneId = pane.Id;
-        SavePanesToDisk(disk);
+        if (outBootstrapped != nullptr) {
+            *outBootstrapped = !disk.FromUnreadableFile && !viewsFile.FromUnreadableFile;
+        }
         return disk;
     } catch (const std::exception& ex) {
         LOG_ERROR("ConfigManager: LoadPanesOrBootstrap error: %s", ex.what());

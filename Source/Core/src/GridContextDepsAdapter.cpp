@@ -54,7 +54,7 @@ std::shared_ptr<ISyncCache> GridContextDepsAdapter::CacheShared() { return std::
 std::shared_ptr<ILookupCache> GridContextDepsAdapter::LookupCacheShared() { return std::atomic_load(&app_.Cache); }
 
 // Backend reads go through std::atomic_load so the shared_ptr-instance read can't race the
-// live swap (atomic_store/atomic_exchange in SetBackend). The ALIASING shared_ptr keeps the
+// atomic_exchange of a live swap in GridLiveContext::InstallBackend. The ALIASING shared_ptr keeps the
 // whole backend alive for as long as the caller holds the role handle — stronger than the
 // ADR-0012 graveyard alone, which only covers swaps, not Slice-3 context retirement.
 std::shared_ptr<ITrackerIssueReader> GridContextDepsAdapter::ReaderShared() const {
@@ -79,6 +79,26 @@ std::shared_ptr<ITrackerCollaboration> GridContextDepsAdapter::CollaborationShar
         return nullptr;
     }
     return std::shared_ptr<ITrackerCollaboration>(b, b->Collaboration());
+}
+
+LatchedReplayBackend GridContextDepsAdapter::LatchReplayBackend() const {
+    // One ctx() resolution and one latch: a focus-following adapter could otherwise mix two panes as well.
+    LatchedBackend latched = ctx().LatchBackend();
+    LatchedReplayBackend out;
+    out.CacheKey = std::move(latched.CacheKey);
+    out.Generation = latched.Generation;
+    const std::shared_ptr<ITrackerBackend>& client = latched.Backend;
+    if (!client) {
+        return out;
+    }
+    out.Reader = std::shared_ptr<ITrackerIssueReader>(client, &client->Reader());
+    if (ITrackerIssueMutations* const mutations = client->Mutations()) {
+        out.Mutations = std::shared_ptr<ITrackerIssueMutations>(client, mutations);
+    }
+    if (ITrackerCollaboration* const collaboration = client->Collaboration()) {
+        out.Collaboration = std::shared_ptr<ITrackerCollaboration>(client, collaboration);
+    }
+    return out;
 }
 
 ITrackerConnectivity* GridContextDepsAdapter::BackendConnectivity() {
@@ -160,6 +180,8 @@ void GridContextDepsAdapter::RemoveStagedAttachment(const std::string& stagedId)
     }
 }
 
+smatchet::staging::StagedCopyLeases& GridContextDepsAdapter::StagedLeases() { return app_.impl_->stagedLeases_; }
+
 CreateLeftoverOutcome GridContextDepsAdapter::QueueCreateLeftovers(const std::string& backendKey,
                                                                    const std::string& issueKey,
                                                                    const IssueCreateResult& result) {
@@ -195,18 +217,22 @@ ITrackerIssueReader* GridContextDepsAdapter::Backend() {
 }
 
 void GridContextDepsAdapter::SetBackend(std::unique_ptr<ITrackerBackend> backend) {
-    // Live tracker swap. atomic_exchange swaps the slot AND returns the old backend in one
-    // synchronised step — off-thread workers read ctx().Backend via std::atomic_load, and a plain
-    // assignment would data-race the shared_ptr instance in C++14). The old backend is then
-    // RETIRED (defer-free) into the AppController-shared graveyard, not freed, so any raw
-    // Reader/Mutations/Connectivity pointer a worker captured before the swap stays valid
-    // until shutdown. See ADR 0012.
-    std::shared_ptr<ITrackerBackend> incoming(std::move(backend));
-    std::shared_ptr<ITrackerBackend> old = std::atomic_exchange(&ctx().Backend, incoming);
-    // Invalidate in-flight work captured against the OLD backend (issue #1081): workers
-    // capture backendGeneration_ at work-capture time and drop their apply on mismatch
-    // (capture-then-check — see GridLiveContext.h).
-    ctx().backendGeneration_.fetch_add(1);
+    SetBackend(std::move(backend), ctx().CacheBackendKeyCopy());
+}
+
+void GridContextDepsAdapter::SetBackend(std::unique_ptr<ITrackerBackend> backend, const std::string& cacheKey) {
+    // The shutdown cancel token, which InitBackends gives the startup client: a field write blocked in the HTTP retry
+    // window is then aborted at quit after a switch too. It goes in before any other thread can see the client.
+    if (backend) {
+        if (ITrackerIssueMutations* const mutations = backend->Mutations()) {
+            mutations->SetMutationCancelToken(app_.automationShutdownCancel_);
+        }
+    }
+    // Live tracker swap. The replaced backend is RETIRED (defer-free) into the AppController-shared graveyard, not
+    // freed, so any raw Reader/Mutations/Connectivity pointer a worker captured before the swap stays valid until
+    // shutdown. See ADR 0012.
+    std::shared_ptr<ITrackerBackend> old =
+        ctx().InstallBackend(std::shared_ptr<ITrackerBackend>(std::move(backend)), cacheKey);
     {
         // The saved rows the refresh gate remembers belong to the namespace the pane just left.
         std::lock_guard<std::mutex> lock(ctx().activeTicketsMutex_);
