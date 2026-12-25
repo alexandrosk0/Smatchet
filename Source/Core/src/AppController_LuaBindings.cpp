@@ -15,6 +15,7 @@
 #include "FieldEditAuditSource.h"
 #include "IssueTableSerializer.h"
 #include "Lua/LuaHookGuard.h"
+#include "Lua/LuaMemoryLimit.h"
 #include "Lua/LuaSourceLoad.h"
 #include "LuaAutomationHookPolicyPure.h"
 #include "SmatchetLocalization.h"
@@ -388,7 +389,9 @@ std::string AppController::Impl::ReplayActiveSetupScripts(sol::state& state, sol
             app_.errorSinks_.InvokeAll(bare);
             app_.scriptingWindowOpenRequested_.store(true);
             if (smatchet::lua::LuaLimitReached(state.lua_state())) {
-                return "not started: the setup script " + path + " was stopped by its instruction or memory limit";
+                return "not started: the setup script " + path + " was stopped by its limit of " +
+                       std::to_string(smatchet::lua::kLuaHookInstructionBudget) + " instructions or " +
+                       std::to_string(smatchet::lua::kLuaMemoryLimitBytes / (1024u * 1024u)) + " MiB of memory";
             }
         }
     }
