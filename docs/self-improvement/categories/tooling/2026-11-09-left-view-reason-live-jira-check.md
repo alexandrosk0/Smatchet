@@ -13,3 +13,7 @@
 ## Concrete next action
 
 Add a credentialed, opt-in lane (local script first, CI later behind a secret) against a sandbox Jira project: create an issue matching a view's JQL, list the view, transition the issue out, reload, and assert the recorded row's reason kind, text and author through `left_view.list`. Never point it at a production site.
+
+Update 2026-12-22: still open. Needs a person to provide a sandbox Jira project and credentials for it.
+
+Last-reviewed: 2026-12-22

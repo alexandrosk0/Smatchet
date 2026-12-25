@@ -29,12 +29,6 @@
 #include <utility>
 #include <vector>
 
-// g_ui — unconditional extern. Defined in SmatchetUI.cpp without a
-// SMATCHET_WITH_LUA_AUTOMATION guard; the header-side extern in
-// SmatchetUiSession.h is gated, so scenarios that need the singleton re-declare
-// it at file scope, matching the DockGapSentinelScenario shim.
-extern UiDrawSession g_ui;
-
 namespace smatchet {
 namespace cmd {
 
@@ -130,10 +124,10 @@ class CodeSyntaxColoringScenario : public IScenario {
         // handler consumes the request and writes the PNG.
         g_ui.requestScreenshotPath = screenshotPath_;
         g_ui.requestScreenshot = true;
-        // Unwind the shared update-check suppression once the capture is staged
+        // Unwind the shared update-check suppression once the captured frame is drawn
         // (see ScenarioCaptureQuiesce.h) so an in-process run leaves the session's
         // update checks exactly as it found them.
-        RestoreCaptureQuiesce();
+        QueuePostCaptureRestore(RestoreCaptureQuiesce);
 
         nlohmann::json out;
         out["scenario"] = Name();

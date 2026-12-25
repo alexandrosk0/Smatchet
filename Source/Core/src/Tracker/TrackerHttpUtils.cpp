@@ -3,19 +3,24 @@
 #include "AiErrorRedact.h"
 #include "AttachmentCachePure.h"
 #include "CappedBodyAccumulator.h"
+#include "Json/BoundedJsonParse.h"
 #include "Logger.h"
 #include "NetworkUsageTracker.h"
 #include "StringUtil.h"
 #include "TrackerHttpClient.h"
 #include "TrackerHttpPure.h"
+#include "UrlAuthorityPure.h"
 
+#include <algorithm>
 #include <chrono>
 #include <climits>
 #include <cstdint>
 #include <fstream>
 #include <ghc/filesystem.hpp>
 #include <iterator>
+#include <memory>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 constexpr std::size_t kMaxTrackerHttpBodyLogBytes = 65536;
@@ -120,9 +125,9 @@ cpr::SslOptions MakeTrackerSslOptions() {
 }
 
 // Redirect policy for every tracker verb (security: H4 / E2). The tracker `Authorization`
-// header is a caller-set raw header, NOT libcurl `CURLOPT_USERPWD`, so curl's
-// `CURLOPT_UNRESTRICTED_AUTH=0` default does NOT strip it on a cross-host 30x — a redirect
-// from the configured tracker host to an attacker/MITM host would forward the API token.
+// header is a caller-set raw header, NOT libcurl `CURLOPT_USERPWD`. The bundled curl compares only
+// the host name before it forwards such a header, so a 30x to plain http or to another port of the
+// tracker host would forward the API token.
 // cpr (1.9.2) exposes no same-host-only redirect knob, so we disable redirect-following
 // entirely: the Jira/Plane/GitHub REST verbs we issue (search / mutation / transitions /
 // users / meta / projects / activities) respond directly with 2xx/4xx and never depend on a
@@ -192,6 +197,33 @@ cpr::Response TrackerGetLogged(const char* clientName, const std::string& url, c
     // hardening develop added inline), so routing through it keeps that security hardening centralized.
     return ExecuteTrackerGet(clientName, url, headers, nullptr, static_cast<std::int32_t>(connectTimeoutMs),
                              static_cast<std::int32_t>(overallTimeoutMs));
+}
+
+Result<nlohmann::json, TrackerError> TrackerGetJson(const char* clientName, const std::string& url,
+                                                    const cpr::Header& headers, const std::string& what,
+                                                    const cpr::Parameters& params) {
+    using JsonResult = Result<nlohmann::json, TrackerError>;
+    const cpr::Response response = TrackerGetLogged(clientName, url, headers, params);
+    if (response.status_code != 200) {
+        return JsonResult::Err(ClassifyRejectedTrackerResponse(response, DescribeRejectedResponse(what, response)));
+    }
+    std::string parseError;
+    nlohmann::json body = smatchet::json_safe::ParseBounded(response.text, parseError);
+    if (!parseError.empty()) {
+        return JsonResult::Err(TrackerErrorParse(what + " parse error: " + parseError));
+    }
+    return JsonResult::Ok(std::move(body));
+}
+
+Result<nlohmann::json, TrackerError> TrackerGetJsonOrLogError(const char* clientName, const std::string& url,
+                                                              const cpr::Header& headers, const std::string& what,
+                                                              const std::string& logContext,
+                                                              const cpr::Parameters& params) {
+    Result<nlohmann::json, TrackerError> fetched = TrackerGetJson(clientName, url, headers, what, params);
+    if (!fetched) {
+        LOG_ERROR("%s: %s %s", clientName, fetched.error().Detail.c_str(), logContext.c_str());
+    }
+    return fetched;
 }
 
 cpr::Response TrackerPostLogged(const char* clientName, const std::string& url, const cpr::Header& headers,
@@ -281,25 +313,100 @@ cpr::Response TrackerPatchLogged(const char* clientName, const std::string& url,
     return std::move(result.Response);
 }
 
+namespace {
+
+constexpr int kMaxDownloadRedirects = 10;
+
+/// Forgets every cookie `session` holds. Cookies ignore the port, so curl would hand the tracker's session cookie to
+/// another service on the same host. False when curl did not do it.
+bool ClearCookies(cpr::Session& session) {
+    const std::shared_ptr<cpr::CurlHolder> curl = session.GetCurlHolder();
+    return curl && curl_easy_setopt(curl->handle, CURLOPT_COOKIELIST, "ALL") == CURLE_OK;
+}
+
+/// Where the finished request of `session` redirects to, resolved to an absolute URL by curl; empty when it does not.
+std::string RedirectTarget(cpr::Session& session) {
+    char* target = nullptr; // owned by the curl handle
+    const std::shared_ptr<cpr::CurlHolder> curl = session.GetCurlHolder();
+    if (!curl || curl_easy_getinfo(curl->handle, CURLINFO_REDIRECT_URL, &target) != CURLE_OK || target == nullptr) {
+        return std::string();
+    }
+    std::string resolved(target);
+    // curl leaves a raw space in an absolute Location as it is, but refuses to request one.
+    const std::size_t schemeEnd = resolved.find("://");
+    std::size_t space = schemeEnd == std::string::npos ? schemeEnd : resolved.find_first_of("/?#", schemeEnd + 3);
+    while (space != std::string::npos && (space = resolved.find(' ', space)) != std::string::npos) {
+        resolved.replace(space, 1, "%20");
+    }
+    return resolved;
+}
+
+} // namespace
+
 TrackerDownloadResult TrackerDownloadLogged(const char* clientName, const std::string& url, const cpr::Header& headers,
                                             std::size_t maxBytes, long overallTimeoutMs) {
+    using smatchet::url_authority::RedirectStep;
     const auto connectMs = static_cast<std::int32_t>(TrackerConnectTimeoutMs());
-    TrackerDownloadResult out;
-    CappedBodyAccumulator body(maxBytes);
-    cpr::WriteCallback writeCb{[&body](const std::string& data, intptr_t) { return body.Append(data); }};
-    const cpr::Redirect redirect(true, false);
-    const cpr::Response response =
-        cpr::Get(cpr::Url{url}, headers, redirect, writeCb, cpr::ConnectTimeout{connectMs},
-                 cpr::Timeout{std::chrono::milliseconds(overallTimeoutMs)}, MakeTrackerSslOptions());
-    NetworkUsageTracker::Instance().Record(HttpTrafficKind::Tracker, NetworkUsageTracker::kEstimatedGetUploadBytes,
-                                           response, static_cast<std::uint64_t>(body.Body().size()));
-    LogTrackerHttpResult(clientName, "GET", url, response);
-    out.Http = ClassifyTrackerResponse(response);
-    out.SizeExceeded = body.Exceeded();
-    if (!out.SizeExceeded) {
-        out.Body = body.TakeBody();
+    const auto start = std::chrono::steady_clock::now();
+    const std::chrono::milliseconds overall(overallTimeoutMs);
+    std::string currentUrl = url;
+    cpr::Header currentHeaders = headers;
+    // One session for the chain, so a cookie set by a redirect reaches the next step on that origin and the connection
+    // is reused.
+    cpr::Session session;
+    // curl never follows by itself: it compares only the host name before it forwards the Authorization header, so a
+    // redirect to plain http or to another port of that host would receive the credentials.
+    for (int redirects = 0;; ++redirects) {
+        CappedBodyAccumulator body(maxBytes);
+        session.SetUrl(cpr::Url{currentUrl});
+        session.SetHeader(currentHeaders);
+        session.SetRedirect(MakeTrackerRedirectPolicy());
+        session.SetWriteCallback(
+            cpr::WriteCallback{[&body](const std::string& data, intptr_t) { return body.Append(data); }});
+        session.SetConnectTimeout(cpr::ConnectTimeout{connectMs});
+        // One time budget for the whole chain. A timeout of 0 means "none" to curl, so a spent budget becomes 1 ms.
+        std::chrono::milliseconds timeout = overall;
+        if (redirects > 0 && overall.count() > 0) {
+            const auto spent =
+                std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
+            timeout = (std::max)(overall - spent, std::chrono::milliseconds(1));
+        }
+        session.SetTimeout(cpr::Timeout{timeout});
+        session.SetSslOptions(MakeTrackerSslOptions());
+        const cpr::Response response = session.Get();
+        NetworkUsageTracker::Instance().Record(HttpTrafficKind::Tracker, NetworkUsageTracker::kEstimatedGetUploadBytes,
+                                               response, static_cast<std::uint64_t>(body.Body().size()));
+        LogTrackerHttpResult(clientName, "GET", currentUrl, response);
+
+        const std::string target = RedirectTarget(session);
+        if (!target.empty() && !body.Exceeded() && redirects < kMaxDownloadRedirects) {
+            // The header as received is judged too: curl hands over a target it has already tidied.
+            const RedirectStep step = smatchet::url_authority::AnyLocationHeaderIsAmbiguous(response.raw_header)
+                                          ? RedirectStep::Refuse
+                                          : smatchet::url_authority::DecideRedirect(currentUrl, target);
+            const bool mayFollow = step == RedirectStep::KeepCredentials ||
+                                   (step == RedirectStep::DropCredentials && ClearCookies(session));
+            if (mayFollow) {
+                if (step == RedirectStep::DropCredentials) {
+                    currentHeaders.erase("Authorization"); // for the rest of the chain, even if it comes back
+                }
+                currentUrl = target;
+                continue;
+            }
+            // The origin only: it is empty when the target carries a user name, which does not belong in the log.
+            const std::string origin = smatchet::url_authority::OriginOf(target);
+            LOG_WARN("%s: refused a download redirect to %s", clientName,
+                     origin.empty() ? "an unsupported address" : origin.c_str());
+        }
+
+        TrackerDownloadResult out;
+        out.Http = ClassifyTrackerResponse(response);
+        out.SizeExceeded = body.Exceeded();
+        if (!out.SizeExceeded) {
+            out.Body = body.TakeBody();
+        }
+        return out;
     }
-    return out;
 }
 
 namespace {

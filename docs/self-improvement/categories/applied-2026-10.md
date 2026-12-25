@@ -17,6 +17,68 @@
 
 <!-- Latest first. Appended by rotate-applied-md.sh only. -->
 
+- 2026-10-06 · agent-surface flip review · [debt] · P3 — two command help strings still name `agents/scripts/core/dump-triage.sh` at the host root
+
+Details:
+After the flip the dump triage script lives in the `agent-layer/` mount, so it is at
+`agent-layer/agents/scripts/core/dump-triage.sh` from the host root. Two help strings in
+`Source/Core/src/Commands/Builtin/BuiltinCommands_Debug.cpp` (`debug.thread_dump`'s note and
+`debug.dump_self`'s description) still give the old path, and so does a comment in
+`Source/Core/include/Diagnostics/SelfDump.h`. `docs/guides/cli.md` already names the new one. The flip
+PR kept product C++ out of its diff, because any `Source/Core/` change trips the test-delta gate.
+
+Concrete next action:
+- Change both strings and the `SelfDump.h` comment to `agent-layer/agents/scripts/core/dump-triage.sh`.
+  In `tests/Commands/BuiltinCommandsDispatch.test.cpp`, the `debug.dump_self` case already looks the
+  command up; add a check that its `Description` names the new path. That test satisfies the test-delta
+  gate, so no override label is needed.
+
+Resolution: both help strings and the `SelfDump.h` comment name `agent-layer/agents/scripts/core/dump-triage.sh`;
+`tests/Commands/BuiltinCommandsDispatch.test.cpp` pins the path in both.
+Status: applied (2026-12-22; was: open)
+Last-reviewed: 2026-12-22
+
+- 2026-10-06 · orchestrator · [test] · P3 — Field-catalog race tests never run under TSan, and the failure handler's lock re-checks have no injection seam
+
+  `tests/Core/AppControllerFieldCatalog.posix.test.cpp` drives the real `AppController` catalog paths
+  (refresh supersede, the grid's latched catalog apply, pane kind and site matching). It links only into
+  `SmatchetCommandsTests`, because only the posix-core-check archive provides a headless `AppController`.
+  `SmatchetTsanTests` runs other catalog cases, but none of these, so the TSan lane never exercises
+  `RefreshFieldCatalog` racing `SetFieldCatalog`.
+
+  Separately, `HandleFieldCatalogErrorInto` (`Source/Core/src/AppController_CatalogAndFieldEdit.cpp`) loads
+  the offline snapshot unlocked, then re-checks under the catalog mutex:
+  - the write guard;
+  - whether the catalog is still empty;
+  - the banner decision on the live catalog.
+
+  No test can land a write inside that window. The "superseded failure" case is caught earlier by the
+  caller's own pre-check, so reverting the in-handler checks leaves every test green (adversarial review
+  of the backlog sweep, round 4).
+
+  The grid's own catalog apply now runs through `AppController::ApplyGridFieldCatalogResult` (#2359), which
+  the posix test drives directly: the latched pane, the fetch's configuration and project, and an offline
+  failure after a clear restoring that project's snapshot. Only the UI glue around it (`SmatchetUI.cpp`'s
+  `fieldCatalogFuture` handling and `StartFieldCatalogFetchAsync`'s worker) stays unlinked. The old two-call
+  path (`SetCurrentCatalogProject` then `SetFieldCatalog`) is gone.
+
+  Concrete next actions:
+  1. Give the TSan rig a headless `AppController` (link the posix-core-check archive, or a reduced one) and
+     add `AppControllerFieldCatalog.posix.test.cpp` to it.
+  2. Done (#2359): the grid's result apply is `AppController::ApplyGridFieldCatalogResult`, and
+     `AppControllerFieldCatalog.posix.test.cpp` tests clear, then a failed result for FOO, then FOO's
+     snapshot restored.
+  3. Done 2026-12-22, no seam needed: the snapshot read runs on a queue now, so `AppControllerFieldCatalog.posix.test.cpp`
+     applies a live catalog after the failure queued its restore and before the restore lands. The live catalog stays
+     and the banner is decided on it; dropping the "still empty" check in `FinishCatalogError` makes the test fail.
+
+  Left: action 1, the TSan rig.
+
+  Status: applied (2026-12-22)
+  Last-reviewed: 2026-12-22
+
+  Applied 2026-12-22. Action 1: `cmake --preset posix-core-check -DSMATCHET_BUILD_TESTS=ON -DSMATCHET_SANITIZER=tsan` now builds `SmatchetCommandsTests` with ThreadSanitizer, and the nightly TSan workflow runs its field-catalog cases in a job of their own. On Linux the 74 cases ran with no race reported; with the catalog mutex removed from the apply, the same run reports data races and use-after-free.
+
 # `postmortem-owed.sh`'s batched GraphQL fetch times out at the default window, and the failure reads as "last 20 merges clean"
 
 - **Category**: tooling
@@ -135,3 +197,126 @@ Concrete next action:
 Resolution: applied 2026-10-06 (backlog-sweep-2026-10, PR #2296) — header-only Source/Core/include/AiWirePure.h (smatchet::ai::pure) holds JoinUrl (exactly one '/' between base and path), ResolveBaseUrlOr (trailing '/' trimmed; a configured malformed base never falls back to the default host), BuildChatMessages (system + history: Ollama, OpenAI) and BuildHistoryMessages (Anthropic); the three clients use it, OpenAI's /v1 trim stays at its call site, both OllamaClient duplication markers are gone. Request URLs are identical before/after across 55 base×endpoint cases except bases ending in '//', which now join correctly; wire bodies byte-identical. Covered by tests/Core/AiWirePure.test.cpp.
 Status: applied (2026-10-06; was: open)
 Last-reviewed: 2026-10-06
+
+- 2026-10-01 · deviation renewal (markers expiring 2026-11-30 / 12-01) · [debt] · P3 — Three window-layout repair helpers duplicate one dock-repair shape
+
+Details:
+`SmatchetUI::repairTopLevelWindow` (`Source/Core/src/Ui/SmatchetUI_Layout.cpp`),
+`RepairMcpWindowLayout` (`Source/Core/src/Ui/SmatchetMcpServerUi.cpp`) and `RepairLuaWindowLayout`
+(`Source/Plugins/LuaConsole/LuaConsolePlugin.cpp`) all do the same thing after `Begin`:
+
+- return early when the window is docked or expanded;
+- arm the re-dock latch (`pendingReDockWindows`) unless the mouse is down or just released;
+- snap a too-small or off-screen floating window back to a default rect.
+
+They differ in data: the layout key, the minimum size, the size they grow to, and the fallback
+position. `repairTopLevelWindow` also differs in control flow: it arms the latch only when
+`EnsureDockSlotAlive(DefaultDockSlotForLayoutKey(key))` finds a live slot, and then returns without
+snapping the rect (it snaps only when no live slot exists). The MCP and Lua helpers arm with no
+slot check and still snap in the same frame. `PrepareMcpWindowLayout` and `PrepareLuaWindowLayout`
+repeat the same pairing before `Begin`. Three duplication markers exempt the clone today:
+`LuaConsolePlugin.cpp` inside `RepairLuaWindowLayout`, and `SmatchetMcpServerUi.cpp` above
+`ClampMcpWindowPos` and in `PrepareMcpWindowLayout` (all revisit 2027-03-31).
+
+Merging them is not a mechanical refactor. The MCP repair also fires during a layout reset
+(`layoutForceDefaultsFrames`) while the Lua one does not, and each window grows to a different
+size. A shared helper changes window geometry unless those differences become parameters. The Lua
+console is a plugin TU, but it already includes Core's `SmatchetWindowExpand.h`,
+`SmatchetDockNodeIds.h` and `SmatchetUiSession.h`, so a shared helper adds no new layer edge.
+
+Concrete next action:
+Add one helper next to `repairTopLevelWindow` that takes a small spec (layout key, minimum size,
+grow-to size, fallback rect, whether layout reset forces the rect, and whether the arm is gated on a
+live dock slot and returns without snapping) and use it from the three call sites, keeping each
+window's current numbers and control flow. Cover it with the bucket-E window-layout tests
+(`tests/ui/window_expand.test.cpp`, the dock-slot tests) and check the MCP and Lua windows in the
+bucket-C captures. Then remove all three duplication markers.
+
+Resolution: `SmatchetToolWindowLayout::Prepare` / `Repair` (`Ui/SmatchetToolWindowLayout.h`) take a small spec and
+serve the MCP and Lua windows, each with its own numbers; the three duplication markers are gone.
+`repairTopLevelWindow` stays separate: its rect rule comes from a table of windows and it returns without snapping,
+so sharing it would couple two different rules. Covered by `WindowExpand/FloatedToolWindowReturnsToBottomPanel`
+(written against the old code first) and `ToolWindowLayout_FloatingRect`.
+Status: applied (2026-12-22; was: open)
+Last-reviewed: 2026-12-22
+
+- 2026-10-03 · deviation renewal (markers expiring 2026-12-31) · [debt] · P3 — Jira and Plane collect streamed batches with the same three lambdas
+
+Details:
+The non-streaming entry points in `JiraIssueSearch.cpp` and `PlaneIssueSearch.cpp` (`FetchIssues` and the
+change probe behind `FetchIssuesChangedSince`) all turn the streamed fetch back into one vector the same
+way. Each declares a `results` vector, an `onBatch` lambda that move-appends each batch into it, and a
+`shouldCancel` lambda that never cancels. It then calls the backend's streamed fetch and fills the same
+out-params from the summary. `dup_audit.py` reports these as clones, exempted at
+`JiraIssueSearch.cpp` (`FetchIssues`, the change probe) and `PlaneIssueSearch.cpp` (the change probe).
+
+Concrete next action:
+Add one `Tracker/` helper that runs a streamed fetch to completion and returns the tickets with its
+summary. Take the fetch as a callable, so each backend still passes its own streamed implementation.
+Move the three call sites onto it with their HTTP-fixture tests, then delete the three exemptions
+(`revisit=2027-07-31`).
+
+Resolution: `Tracker/StreamedFetchCollect.h` has `CollectStreamedTickets` and the `StreamedIssueReader` base, which
+implements `FetchIssues` over `FetchIssuesStreamed`. `JiraClient` and `PlaneClient` derive from it, and their
+changed-since probes use the collector. The role interface is unchanged.
+Status: applied (2026-12-22; was: open)
+Last-reviewed: 2026-12-22
+
+- 2026-10-03 · deviation renewal (wrapped-marker sweep) · [debt] · P3 — two UI translation units sit well past the 1,200-line advisory ceiling
+
+Details:
+`Source/Core/src/Ui/SmatchetUI.cpp` (1,628 lines) and `Source/Core/src/Ui/SmatchetViewsDashboardUi.cpp`
+(1,351 lines) are the only first-party TUs that silence `tu-line-ceiling` with a marker. Both markers used
+to be wrapped across lines and carried slug revisits ("next dedicated SmatchetUI.cpp file-split pass",
+"next touch of this file") that nothing enforced. The Views file has been touched by several PRs since
+its marker said "next touch", and has grown from about 15 lines over the ceiling to 151. Both markers
+are now one line with dated revisits (`SmatchetViewsDashboardUi.cpp` 2027-04-30, `SmatchetUI.cpp`
+2027-06-30), so `deviation-overdue` brings them back.
+
+Concrete next action:
+- `SmatchetViewsDashboardUi.cpp`: move the view actions (`viewsApplyAndSync`, `viewsDiscardChanges`,
+  `viewsActivateView`, `viewsRequestActivate`, `viewsCreateNewView`, `applyPendingViewCreate`,
+  `applyPendingViewDelete`, `handleViewsDashboardShortcuts`) into a companion
+  `SmatchetViewsDashboardUi_actions.cpp`. Keep the draw functions where they are, next to the existing
+  `_widgets.cpp` / `_detail.h` split. Delete the marker.
+- `SmatchetUI.cpp`: move the app-update check and modal (`StartAppUpdateCheck`, `DrainAppUpdateCheck`,
+  `DrawAppUpdateModal`) and the keybinding block (`rebuildKeybindingCache`, `dispatchKeybindings`,
+  `drawQuickBindPopup`) into companion TUs beside `SmatchetUI_Layout.cpp` / `SmatchetUI_MainMenu.cpp`.
+  Delete the marker once the TU is under 1,200 lines.
+- Both are moves only: no behaviour change, verified by the bucket-E UI lanes and the bucket-C captures.
+
+Resolution: Fixed: both files are under 1,200 lines and their markers are gone. `SmatchetUI.cpp` gave its
+app-update, keybinding and field-catalog blocks to `SmatchetUI_AppUpdate.cpp`, `SmatchetUI_Keybindings.cpp` and
+`SmatchetUI_Catalog.cpp`; `SmatchetViewsDashboardUi.cpp` gave its view actions and its mobile hosts to
+`_actions.cpp` and `_mobile.cpp`. Two settings saves in the moved code also went to the background save worker.
+Status: applied (2026-12-22; was: open)
+Last-reviewed: 2026-12-22
+
+- 2026-10-03 · deviation renewal (markers expiring 2026-12-31) · [debt] · P3 — GitHub and Linear clients repeat the same fetch and edit plumbing
+
+Details:
+`GitHubClient.cpp` and `LinearClient.cpp` carry several token-identical stretches that `dup_audit.py`
+reports as clones. The exemptions sit in `GitHubClient.cpp`:
+- the constructor's auth logging;
+- the degrade-to-warning tail of the field-catalog fetch;
+- the streamed-page emit lambda in `FetchIssuesStreamed` and the summary fill around it;
+- the `UpdateField` routing (build the single-field payload, then `UpdateIssueFields`), which Jira repeats too.
+
+They are not interface boilerplate: each is logic that both backends run the same way, and a fix to one
+copy has to be made in the other by hand. All of it lives in `Tracker/` beside the shared `TrackerHttpUtils`,
+so a shared helper couples no independent subsystems.
+
+Concrete next action:
+1. Extract the streamed-page emitter and summary fill into a small `Tracker/` helper used by both
+   `FetchIssuesStreamed` implementations.
+2. Give `ITrackerIssueMutations::UpdateField` a default body that builds the payload and calls
+   `UpdateIssueFields`, and drop the per-client copies that match it.
+
+Cover both with the existing GitHub and Linear HTTP-fixture tests, then delete the five exemptions
+(`revisit=2027-06-30`).
+
+Re-scoped 2026-10-06 (backlog-sweep-2026-10): part (2) is done: ITrackerIssueMutations::UpdateField has a default body that routes through UpdateIssueFields, and the GitHub/Linear/Jira/Plane copies are gone (PR #2296). Remaining part (1): extract the streamed-page emitter and summary fill shared by the GitHub and Linear FetchIssuesStreamed, plus the constructor auth-logging and degrade-to-warning twins; four plumbing-twins markers remain in GitHubClient.cpp.
+Resolution: the page emit and summary code both clients repeated is `StreamedPageEmitter` in
+`Tracker/StreamedFetchCollect.h`; the duplication markers that named this entry are gone.
+Status: applied (2026-12-22; was: open)
+Last-reviewed: 2026-12-22

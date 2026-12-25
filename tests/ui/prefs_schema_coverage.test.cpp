@@ -30,6 +30,8 @@
 #include "SmatchetUiSession.h"
 #include "Ui/PreferencesSchema.h"
 
+#include "prefs_test_fixture.h" // OpenPreferences, ArmPreferencesFrame, YieldUntil, WindowIsLive
+
 #include "imgui.h"
 #include "imgui_internal.h" // ImGuiWindow, FindWindowByName — the proven real-window probe
 #include "imgui_te_context.h"
@@ -40,56 +42,16 @@
 #include <string>
 #include <vector>
 
-extern UiDrawSession g_ui;
-
 namespace {
 
-template <typename Pred> bool YieldUntil(ImGuiTestContext* ctx, Pred pred, int maxFrames = 300) {
-    for (int i = 0; i < maxFrames; ++i) {
-        ctx->Yield();
-        if (pred()) {
-            return true;
-        }
-    }
-    return false;
-}
-
-bool WindowIsLive(const char* title) {
-    const ImGuiWindow* win = ImGui::FindWindowByName(title);
-    return win != nullptr && win->Active;
-}
-
-// Same docked-window open recipe as funcsize_preferences_tabs: re-arm the focus
-// latch every frame until the docked tab activates.
-bool OpenPreferences(ImGuiTestContext* ctx) {
-    g_ui.showPreferences = true;
-    g_ui.requestPreferencesFocus = true;
-    ctx->SetRef("Preferences");
-    return YieldUntil(ctx, [&] {
-        g_ui.requestPreferencesFocus = true;
-        return WindowIsLive("Preferences");
-    });
-}
-
-/// Force every section open for this frame. The collapsed set is persisted
-/// (cfg.PreferencesCollapsedSections), so a developer's own collapsed section
-/// would otherwise hide its settings from the walk. Setting the loaded latch
-/// stops the lazy re-parse from putting them back.
-void ForceAllSectionsExpanded() {
-    g_ui.prefsCollapsedSections.clear();
-    g_ui.prefsCollapsedLoaded = true;
-}
+using prefs_test::OpenPreferences;
 
 /// Tick `category` for enough frames that every section body runs (list editors
 /// and combos seed lazily on their first frame).
 void TickCategory(ImGuiTestContext* ctx, PreferencesCategory category) {
     g_ui.preferencesCategory = category;
     for (int i = 0; i < 8; ++i) {
-        // Preferences is a docked window: a sibling tab stealing selection makes
-        // Begin() return false and the whole body never runs, which would read
-        // as "no setting drew anything".
-        g_ui.requestPreferencesFocus = true;
-        ForceAllSectionsExpanded();
+        prefs_test::ArmPreferencesFrame(); // else the body stops drawing: "no setting drew anything"
         ctx->Yield();
     }
 }

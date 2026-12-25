@@ -9,8 +9,14 @@
 
 #include "FakeP4Runner.h"
 #include "P4Annotate.h"
+#include "Win32PickFiles.h"
 
+#include <ghc/filesystem.hpp>
+
+#include <chrono>
+#include <fstream>
 #include <string>
+#include <system_error>
 #include <vector>
 
 namespace {
@@ -127,3 +133,52 @@ TEST_CASE("FakeP4Runner: timeout vs spawn-fail are distinguishable at the callba
         CHECK(exit == 1);
     }
 }
+
+TEST_CASE("P4RunCommand: a caller's timeout ends a hung program long before the configured one") {
+    // The one case here that starts a process: a system program that waits, standing in for a p4 that hangs.
+    AnnotateAnalysisConfig cfg;
+#if defined(_WIN32)
+    cfg.P4Executable = "ping";
+    const std::vector<std::string> args = {"-n", "30", "127.0.0.1"};
+#else
+    cfg.P4Executable = "sleep";
+    const std::vector<std::string> args = {"30"};
+#endif
+    int code = 0;
+    std::string out;
+    std::string err;
+    const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    REQUIRE(P4RunCommand(cfg, args, code, out, err, 300));
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(15));
+    CHECK(code != 0);
+    CHECK(err.find("timed out") != std::string::npos);
+}
+
+TEST_CASE("PickSetsImportFolder: picking the p4 executable leaves the import folder alone") {
+    CHECK(PickSetsImportFolder(true, "C:/shots"));
+    CHECK_FALSE(PickSetsImportFolder(false, "C:/Program Files/Perforce"));
+    CHECK_FALSE(PickSetsImportFolder(true, ""));
+}
+
+#if !defined(_WIN32)
+TEST_CASE("CheckP4Executable: a program named p4 that hangs is stopped by the probe's own timeout") {
+    // POSIX only: a shell script stands in for the hung program, and only a file named p4 is run.
+    const ghc::filesystem::path dir = ghc::filesystem::temp_directory_path() / "smatchet-p4-probe-timeout-test";
+    ghc::filesystem::create_directories(dir);
+    const ghc::filesystem::path exe = dir / "p4";
+    {
+        std::ofstream script(exe.string());
+        script << "#!/bin/sh\nexec sleep 30\n";
+    }
+    ghc::filesystem::permissions(exe, ghc::filesystem::perms::owner_all);
+    const AnnotateAnalysisConfig cfg; // its own limit is two minutes
+    const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    const P4ExecutableCheck check = CheckP4Executable(cfg, exe.string(), true, 300);
+    CHECK(check.FileFound); // Browse may start in its folder although it does not run
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(15));
+    CHECK_FALSE(check.Ok);
+    CHECK(check.Message.find("timed out") != std::string::npos);
+    std::error_code ec;
+    ghc::filesystem::remove_all(dir, ec);
+}
+#endif

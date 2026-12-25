@@ -124,7 +124,7 @@ _mk_driver() {
 
 @test "a reintroduced orphan driver (a real driver repointed at a dead suite) fails the gate" {
     cp "$DEV/test-ui-grid-search-apply.sh" "$FIX/dev/test-ui-omnibar-search-apply.sh"
-    sed -i 's/UI_TEST_FILTER:-GridSearch}/UI_TEST_FILTER:-Omnibar}/' "$FIX/dev/test-ui-omnibar-search-apply.sh"
+    sed -i 's/UI_TEST_FILTER:-[^}]*}/UI_TEST_FILTER:-Omnibar}/' "$FIX/dev/test-ui-omnibar-search-apply.sh"
     grep -q 'UI_TEST_FILTER:-Omnibar}' "$FIX/dev/test-ui-omnibar-search-apply.sh"
     cp "$DEV/test-ui-window-expand.sh" "$FIX/dev/"
     run check_driver_filters "$FIX/dev" "$UI_TESTS"
@@ -218,6 +218,39 @@ RATCHET_PENDING=()
 # _noncomment <file> — the file minus whole-line comments.
 _noncomment() { grep -vE '^[[:space:]]*#' "$1" || true; }
 
+# The functions that may hold the count guard, because their driver parses more than one run through
+# them: evaluate_ui_json (test-ui-views-columns-reorder.sh, also driven by its --selftest),
+# run_fixture (test-ui-jira-link-gesture.sh, once per fixture) and launch
+# (test-ui-window-relaunch.sh, once per launch on the same profile).
+COUNT_PARSER_FNS='evaluate_ui_json|run_fixture|launch'
+
+# reachable_code — stdin minus the lines on which a count guard would not run: each guard call that
+# is indented or sits between an unindented `if`/loop/`case` and its end, and everything after an
+# unindented `exit`, calls included. A guard directly in the body of a COUNT_PARSER_FNS function stays when that function is
+# called unindented, or directly in an unindented `for` loop. Dropped lines become empty, so line
+# numbers still match. Not caught: an early `return` above the guard inside a named function.
+reachable_code() {
+    awk -v fns="$COUNT_PARSER_FNS" '
+        { line[NR] = $0 }
+        /^for / { loop = 1 }
+        /^done/ { loop = 0 }
+        /^exit([[:space:]]|$)/ { over = 1 }
+        !over && $0 ~ ("^" (loop ? "(    )?" : "") "(" fns ")([[:space:]]|$)") { name = $1; called[name] = 1 }
+        END {
+            for (i = 1; i <= NR; i++) {
+                l = line[i]
+                if (l ~ ("^(" fns ")\\(\\)")) { fn = l; sub(/\(\).*/, "", fn) }
+                else if (l ~ /^}/) fn = ""
+                if (l ~ /^(if|for|while|until|case)[[:space:]]/ && l !~ /(fi|done|esac)$/) block = 1
+                else if (l ~ /^(fi|done|esac)/) block = 0
+                if (dead || (block && l ~ /^ui_test_require_counts/)) l = ""
+                else if (l ~ /^[[:space:]]+ui_test_require_counts/ && !(fn != "" && (fn in called) && l ~ /^    ui/)) l = ""
+                else if (l ~ /^exit([[:space:]]|$)/) dead = 1
+                print l
+            }
+        }'
+}
+
 # driver_count_problems <name> <body> — a driver that launches the exe must run the parsed
 # ui_test.run counts through ui_test_require_counts before any arithmetic compare of them
 # (tooling 2026-11-29-ui-test-drivers-do-not-guard-counts-as-integers: a null / string count
@@ -225,7 +258,10 @@ _noncomment() { grep -vE '^[[:space:]]*#' "$1" || true; }
 driver_count_problems() {
     local name="$1" body="$2" guard first
     # The guard must name the PASSED and FAILED counts (any case: evaluate_ui_json uses lowercase) and
-    # fail the driver with `|| exit N` / `|| return N`; a bare call or other args fall through.
+    # fail the driver with `|| exit N` / `|| return N`; a bare call or other args fall through. It must
+    # sit where every run reaches it: unindented (so inside no `if`, loop or function) with no earlier
+    # unindented exit, or in one of COUNT_PARSER_FNS (reachable_code drops the rest).
+    body="$(reachable_code <<<"$body")"
     # shellcheck disable=SC2016 # the literal text "$PASSED" is the pattern
     guard="$(grep -nEi '^[[:space:]]*ui_test_require_counts[[:space:]]+"\$\{?passed\}?"[[:space:]]+"\$\{?failed\}?"[[:space:]]*\|\|[[:space:]]*(exit|return)[[:space:]]+[1-9]' <<<"$body" | head -n 1 | cut -d: -f1 || true)"
     if [ -z "$guard" ]; then
@@ -388,6 +424,42 @@ L_RUN='RAW="$("$EXE" cmd ui_test.run)"'
     grep -q "NO-COUNT-GUARD: test-ui-wrongargs.sh" <<<"$output"
 }
 
+@test "the count ratchet reds on a guard no run reaches" {
+    local pre=("$L_SRC" "$L_STALE" 'ui_test_isolate_home' "$L_RUN")
+    _mk_raw_driver "$FIX/dev/test-ui-if-false.sh" "${pre[@]}" 'if false; then' "    $L_COUNTS" 'fi'
+    _mk_raw_driver "$FIX/dev/test-ui-uncalled.sh" "${pre[@]}" 'check() {' "    $L_COUNTS" '}'
+    _mk_raw_driver "$FIX/dev/test-ui-after-exit.sh" "${pre[@]}" 'exit 0' "$L_COUNTS"
+    _mk_raw_driver "$FIX/dev/test-ui-parser-uncalled.sh" "${pre[@]}" 'evaluate_ui_json() {' "    $L_COUNTS" '}'
+    _mk_raw_driver "$FIX/dev/test-ui-launch-uncalled.sh" "${pre[@]}" 'launch() {' "    $L_COUNTS" '}'
+    _mk_raw_driver "$FIX/dev/test-ui-parser-if.sh" "${pre[@]}" 'evaluate_ui_json() {' '    if false; then' \
+        "        $L_COUNTS" '    fi' '}' 'evaluate_ui_json "$JSON"'
+    _mk_raw_driver "$FIX/dev/test-ui-parser-after-exit.sh" "${pre[@]}" 'evaluate_ui_json() {' "    $L_COUNTS" '}' \
+        'exit 0' 'evaluate_ui_json "$JSON"'
+    _mk_raw_driver "$FIX/dev/test-ui-if-false-flat.sh" "${pre[@]}" 'if false; then' "$L_COUNTS" 'fi'
+    run check_driver_preambles "$FIX/dev"
+    echo "$output"
+    [ "$status" -eq 1 ]
+    [ "$(grep -c '^NO-COUNT-GUARD: ' <<<"$output")" -eq 8 ]
+}
+
+@test "the count ratchet passes a guard inside the parser function the main path calls" {
+    # shellcheck disable=SC2016
+    _mk_raw_driver "$FIX/dev/test-ui-parser.sh" "$L_SRC" "$L_STALE" 'ui_test_isolate_home' "$L_RUN" \
+        'evaluate_ui_json() {' '    ui_test_require_counts "$passed" "$failed" || return 1' \
+        '    if [ "$failed" -eq 0 ]; then return 0; fi' '}' 'evaluate_ui_json "$JSON" && rc=0 || rc=$?' 'exit "$rc"'
+    # shellcheck disable=SC2016
+    _mk_raw_driver "$FIX/dev/test-ui-loop.sh" "$L_SRC" "$L_STALE" 'ui_test_isolate_home' 'run_fixture() {' \
+        "    $L_RUN" '    ui_test_require_counts "$PASSED" "$FAILED" || return 1' '}' \
+        'for name in a b; do' '    run_fixture "$name" || rc=1' 'done' 'exit "$rc"'
+    # shellcheck disable=SC2016
+    _mk_raw_driver "$FIX/dev/test-ui-launch.sh" "$L_SRC" "$L_STALE" 'ui_test_isolate_home' 'launch() {' \
+        "    $L_RUN" '    ui_test_require_counts "$passed" "$failed" || exit 1' \
+        '    if [ "$passed" -ne "$2" ]; then exit 1; fi' '}' 'launch quit 1' 'launch relaunch 1' 'exit 0'
+    run check_driver_preambles "$FIX/dev"
+    echo "$output"
+    [ "$status" -eq 0 ]
+}
+
 @test "every script under scripts/dev that launches ui_test.run guards its counts, whatever its name" {
     local f body problems="" n=0
     for f in "$DEV"/test-*.sh; do
@@ -412,4 +484,153 @@ L_RUN='RAW="$("$EXE" cmd ui_test.run)"'
     run check_driver_preambles "$FIX/dev"
     echo "$output"
     [ "$status" -eq 0 ]
+}
+
+# ---------------------------------------------------------------------------
+# The same two hazards in every other script that launches the app with --spawn
+# (test 2026-12-21-spawn-gates-attach-to-running-app): it drives the developer's
+# running app when that answers on the default port, or runs on the real profile.
+# ---------------------------------------------------------------------------
+
+# --spawn as a word of its own, also quoted, in an array or before a `)` or `;`.
+SPAWN_FLAG_RE='(^|[^[:alnum:]_-])--spawn([^[:alnum:]_-]|$)'
+
+# spawn_script_problems <script> — one line per missing piece; empty = compliant or never spawns.
+spawn_script_problems() {
+    local f="$1" name body
+    name="$(basename "$f")"
+    body="$(_noncomment "$f")"
+    grep -qE -- "$SPAWN_FLAG_RE" <<<"$body" || return 0
+    # The shared helper sets both.
+    ! grep -qE '^[[:space:]]*ui_test_isolate_home([[:space:]]|$)' <<<"$body" || return 0
+    if ! grep -qE '(^|[[:space:]"])SMATCHET_USER_DATA=' <<<"$body" \
+        && ! grep -qE '^[[:space:]]*# ui-test-home: opt-out — .{20,}' "$f"; then
+        echo "REAL-PROFILE: $name passes --spawn but neither calls ui_test_isolate_home, sets SMATCHET_USER_DATA, nor carries a reasoned '# ui-test-home: opt-out — <reason>' line"
+    fi
+    if ! grep -qE -- '--mcp-port=|(^|[[:space:]])SMATCHET_MCP_PORT=' <<<"$body"; then
+        echo "DEFAULT-PORT: $name passes --spawn but neither calls ui_test_isolate_home, passes --mcp-port, nor sets SMATCHET_MCP_PORT"
+    fi
+}
+
+@test "every script under scripts/dev that passes --spawn has its own profile and port" {
+    # local/ is left out: those run by hand, some on the real profile's provider keys on purpose.
+    local f n=0 problems=""
+    for f in "$DEV"/*.sh; do
+        ! grep -qE -- "$SPAWN_FLAG_RE" <<<"$(_noncomment "$f")" || n=$((n + 1))
+        problems+="$(spawn_script_problems "$f" | sed 's/$/;/')"
+    done
+    echo "checked $n script(s)"
+    echo "$problems"
+    [ "$n" -ge 40 ]
+    [ -z "$problems" ]
+}
+
+@test "the --spawn ratchet reds on a script with the real profile or the default port" {
+    # shellcheck disable=SC2016 # the scripts' own variables
+    {
+        printf '%s\n' '# ui_test_isolate_home' '"$EXE" cmd app.version --spawn --yes' >"$FIX/bare.sh"
+        printf '%s\n' '"$EXE" cmd app.version --mcp-port="$P" --spawn' >"$FIX/port-only.sh"
+        printf '%s\n' 'export SMATCHET_USER_DATA="$D"' '"$EXE" cmd app.version --spawn' >"$FIX/home-only.sh"
+        printf '%s\n' 'ui_test_isolate_home --seed' '"$EXE" cmd app.version --spawn' >"$FIX/helper.sh"
+        printf '%s\n' '# runs with --spawn elsewhere' 'echo hello' >"$FIX/none.sh"
+    }
+    run spawn_script_problems "$FIX/bare.sh"
+    [[ "$output" == *REAL-PROFILE* && "$output" == *DEFAULT-PORT* ]]
+    run spawn_script_problems "$FIX/port-only.sh"
+    [[ "$output" == *REAL-PROFILE* && "$output" != *DEFAULT-PORT* ]]
+    run spawn_script_problems "$FIX/home-only.sh"
+    [[ "$output" != *REAL-PROFILE* && "$output" == *DEFAULT-PORT* ]]
+    run spawn_script_problems "$FIX/helper.sh"
+    [ -z "$output" ]
+    run spawn_script_problems "$FIX/none.sh"
+    [ -z "$output" ]
+    local line
+    # shellcheck disable=SC2016
+    for line in 'OUT="$("$EXE" cmd x --spawn)"' 'ARGS=(--spawn)' 'ARGS=("--spawn" --yes)' '"$EXE" cmd x --spawn; echo'; do
+        printf '%s\n' "$line" >"$FIX/shape.sh"
+        run spawn_script_problems "$FIX/shape.sh"
+        echo "$line: $output"
+        [[ "$output" == *REAL-PROFILE* && "$output" == *DEFAULT-PORT* ]]
+    done
+}
+
+# ---------------------------------------------------------------------------
+# test-command-contract.sh: not a bucket-E driver, same profile hazard. A stub
+# exe records what the gate would have launched with.
+# ---------------------------------------------------------------------------
+
+@test "the command-contract gate launches in a throwaway profile, on its own port" {
+    # shellcheck disable=SC2016 # the stub's variables expand when the stub runs
+    printf '%s\n' '#!/usr/bin/env bash' \
+        '{ echo "args=$*"; echo "home=$SMATCHET_USER_DATA"; echo "db=$SMATCHET_DB_PATH"' \
+        '  echo "local=$LOCALAPPDATA"; echo "seed=$(cat "$SMATCHET_USER_DATA/smatchet_config.json")"; } >"$STUB_SEEN"' \
+        "echo '{\"data\":{\"ok\":true},\"ok\":true}'" >"$FIX/stub-exe"
+    chmod +x "$FIX/stub-exe"
+
+    run env -u SMATCHET_UI_TEST_HOME STUB_SEEN="$FIX/seen" SMATCHET_EXE="$FIX/stub-exe" \
+        SMATCHET_USER_DATA="$FIX/real-profile" SMATCHET_TEST_PORT=45123 \
+        bash "$DEV/test-command-contract.sh"
+    echo "$output"
+    [ "$status" -eq 0 ]
+
+    cat "$FIX/seen"
+    local home
+    home="$(sed -n 's/^home=//p' "$FIX/seen")"
+    [ -n "$home" ]
+    [ "$home" != "$FIX/real-profile" ]
+    grep -qF -- '--mcp-port=45123' "$FIX/seen"
+    grep -qxF "db=$home/Smatchet_LocalCache.sqlite" "$FIX/seen"
+    grep -qxF "local=$home" "$FIX/seen"
+    grep -q '^seed=.*"read_only_mode": false' "$FIX/seen"
+    [ ! -e "$home" ]
+}
+
+# _contract_gate_without_python <stdout> — run the gate against a stub exe that
+# prints <stdout>, with resolve_py finding no interpreter.
+_contract_gate_without_python() {
+    printf '%s\n' "$1" >"$FIX/stub-out"
+    # shellcheck disable=SC2016 # the stub's variable expands when the stub runs
+    printf '%s\n' '#!/usr/bin/env bash' 'cat "$STUB_OUT"' >"$FIX/stub-exe"
+    chmod +x "$FIX/stub-exe"
+    run env -u SMATCHET_UI_TEST_HOME STUB_OUT="$FIX/stub-out" SMATCHET_EXE="$FIX/stub-exe" \
+        SMATCHET_RESOLVE_PY_FORCE_NONE=1 bash "$DEV/test-command-contract.sh"
+    echo "$output"
+}
+
+@test "without Python the command-contract gate passes a clean report, compact or indented" {
+    _contract_gate_without_python \
+        '{"command":"scenario.run","data":{"checked":77,"ok":true,"violations":[]},"ok":true}'
+    [ "$status" -eq 0 ]
+
+    _contract_gate_without_python '{
+  "command": "scenario.run",
+  "data": {
+    "checked": 77,
+    "ok": true,
+    "violations": []
+  },
+  "ok": true
+}'
+    [ "$status" -eq 0 ]
+}
+
+@test "without Python the command-contract gate fails violations, a bare envelope and no output" {
+    # The envelope's own ok stays true when the sweep reports violations.
+    _contract_gate_without_python \
+        '{"command":"scenario.run","data":{"ok":false,"violations":[{"command":"x"}]},"ok":true}'
+    [ "$status" -eq 1 ]
+
+    _contract_gate_without_python '{
+  "data": {
+    "ok": false
+  },
+  "ok": true
+}'
+    [ "$status" -eq 1 ]
+
+    _contract_gate_without_python '{"command":"scenario.run","data":{},"ok":true}'
+    [ "$status" -eq 1 ]
+
+    _contract_gate_without_python ''
+    [ "$status" -eq 1 ]
 }

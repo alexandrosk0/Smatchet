@@ -15,10 +15,10 @@
 //   6. A chip applied from an empty search box shows the tracker's refusal under the box, and Esc clears it.
 //   7. A shown refusal goes when the unsaved-query strip's Discard puts the saved query back.
 //
-// The GitHub, Linear and Plane cases (a GitHub `is:closed` opening its chip, a locked field, the single-select label
-// picker, a disabled + Filter on Plane) need a pane on those trackers, which the harness cannot make
-// (docs/self-improvement/categories/test/2026-12-05-bucket-e-has-no-github-or-linear-grid-pane.md); the same
-// decisions are pinned in bucket A (tests/Core/GridFacetChipsPure.test.cpp).
+//   8. On a GitHub pane `is:closed` is a status chip, and a value picked in it replaces the clause.
+//
+// The Linear and Plane cases (a locked field, a disabled + Filter on Plane) and GitHub's single-select label picker
+// are pinned in bucket A (tests/Core/GridFacetChipsPure.test.cpp).
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
@@ -33,6 +33,7 @@
 #include "Tracker/QueryFacetClausesPure.h"
 #include "Tracker/TrackerFieldValueParseExplain.h"
 #include "Ui/SmatchetInlineError.h" // InlineErrorTextForTests: the line under the box
+#include "two_tracker_panes.h"      // a GitHub pane beside the Jira one
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -46,8 +47,6 @@
 #include <memory>
 #include <string>
 #include <vector>
-
-extern UiDrawSession g_ui;
 
 namespace {
 
@@ -134,9 +133,9 @@ int ChipIndex(const char* field, int nth = 0) {
 }
 
 // Applies `query` to the pane's view through the search box, as the user would type it.
-bool ApplyTypedQuery(ImGuiTestContext* ctx, const char* query) {
+bool ApplyTypedQuery(ImGuiTestContext* ctx, const char* query, const char* window = kPrimaryWindow) {
     g_ui.focusedPane().gridSearchBuf[0] = '\0';
-    ctx->SetRef(kPrimaryWindow);
+    ctx->SetRef(window);
     ctx->ItemInput("##GridFilter");
     ctx->KeyChars(query);
     ctx->KeyPress(ImGuiKey_Enter);
@@ -471,6 +470,36 @@ void RegisterChipRefusalDroppedByDiscard(ImGuiTestEngine* engine) {
     };
 }
 
+// The chips read a query as their own pane's tracker does: on a Jira pane `is:closed` is no chip.
+void RegisterGitHubStatusChip(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridFacetChips", "GitHubPane_IsClosedIsAStatusChip");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = PrepareChips(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        two_tracker::GitHubPane gitHub;
+        const bool open = gitHub.Open(ctx, *app);
+        IM_CHECK_NO_RET(open);
+        if (open) {
+            const std::string window = std::string("//") + gitHub.WindowName();
+            IM_CHECK_NO_RET(ApplyTypedQuery(ctx, "is:closed", window.c_str()));
+            const int chip = ChipIndex("status");
+            IM_CHECK_NO_RET(chip >= 0);
+            if (chip >= 0) {
+                const std::vector<std::string> values =
+                    g_ui.focusedPane().facetParse.Clauses[static_cast<std::size_t>(chip)].Values;
+                IM_CHECK_NO_RET(values.size() == 1 && values.front() == "Closed");
+                ctx->SetRef(window.c_str());
+                ctx->ItemClick((std::string("facet_row/$$") + std::to_string(chip) + "/###facet_chip").c_str());
+                PickInOpenPicker(ctx, "Open");
+                IM_CHECK_NO_RET(YieldUntil(ctx, [] { return PaneQuery() == "status = \"Open\""; }));
+            }
+        }
+        IM_CHECK_NO_RET(gitHub.Close(ctx, *app));
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterGridFacetChipsTests(ImGuiTestEngine* engine) {
@@ -481,6 +510,7 @@ extern "C" void SmatchetRegisterGridFacetChipsTests(ImGuiTestEngine* engine) {
     RegisterAddFilterCommandOpensMenu(engine);
     RegisterChipRefusalShownFromEmptyBox(engine);
     RegisterChipRefusalDroppedByDiscard(engine);
+    RegisterGitHubStatusChip(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

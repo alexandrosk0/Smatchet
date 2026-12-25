@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <string>
+#include <vector>
 
 class AppController;
 
@@ -62,5 +63,17 @@ struct CommentsModalSnapshot {
     std::string PostDraft;
     /// The post box was filled from a draft kept by an earlier open, and nothing was typed since.
     bool DraftRestored = false;
+    /// Files staged for this comment (ready chips).
+    std::size_t AttachedFiles = 0;
+    /// Chips still being prepared, plus one while files kept from an earlier open are being checked.
+    std::size_t PreparingFiles = 0;
+    /// Chips for a file that was refused or is no longer available.
+    std::size_t FailedFiles = 0;
+    /// Kept files an earlier open's post still owns: not shown until its result lands.
+    std::size_t HeldByPostFiles = 0;
+    /// Tickets of closed windows (files being prepared or checked) whose result has not been taken yet.
+    std::size_t ClosedTickets = 0;
+    /// The staged copies of the attached files, in chip order.
+    std::vector<std::string> AttachedPaths;
 };
 CommentsModalSnapshot GetCommentsModalSnapshotForTests();

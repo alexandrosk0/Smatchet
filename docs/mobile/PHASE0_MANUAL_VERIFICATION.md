@@ -69,7 +69,7 @@ Single consolidated checklist for the Phase-0 (epic [#1018](https://github.com/a
 
 ## VC-16 — Mobile explicit-commit: no stray PUT on discard (item 16)
 
-The PR-6 contract (`kMobileInlineEditBuild`): an inline single-line text edit commits **only** on explicit submit (Enter / IME "Done"); **every** focus-loss (Back, tap-away, IME dismiss) cancels with **no PUT**.
+The PR-6 contract (`SmatchetTouchEdit::TouchBuild()`): an inline single-line text edit commits **only** on explicit submit (Enter / IME "Done"); **every** focus-loss (Back, tap-away, IME dismiss) cancels with **no PUT**.
 
 **Precondition:** EMULATOR ONLY (`-s emulator-5554`); a real backend configured with a **disposable scratch ticket**; logcat capturing (secret-filtered); a way to observe outbound PUTs (proxy log, backend audit, or the `BackendAuditTrail` entries).
 

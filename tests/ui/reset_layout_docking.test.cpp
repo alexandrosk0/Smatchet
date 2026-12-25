@@ -46,8 +46,6 @@
 
 #include <nlohmann/json.hpp> // heap UiDrawSession (below) needs complete json for its vector<json> members
 
-extern UiDrawSession g_ui;
-
 namespace {
 
 // ---------------------------------------------------------------------------
@@ -118,7 +116,7 @@ void RegisterLiveHostProbeVariant(ImGuiTestEngine* engine) {
         const bool preSide = NodeIsDockedNonOrphan(kPrimarySideBar); // 0x04 Assistant
 
         if (!preCentral && !preViews && !preSide) {
-            ctx->LogInfo("skip: no canonical node realized pre-reset — headless/non-default host layout");
+            ctx->LogInfo("SKIP: no canonical node realized pre-reset — headless/non-default host layout");
             return;
         }
 

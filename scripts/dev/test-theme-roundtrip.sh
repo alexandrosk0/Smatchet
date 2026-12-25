@@ -39,18 +39,23 @@ set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
+# shellcheck source=scripts/dev/lib/ui-test-driver.sh
+. scripts/dev/lib/ui-test-driver.sh
+
 EXE="${SMATCHET_EXE:-build/ninja-iter-msvc/Smatchet.exe}"
 PY="${PYTHON:-python}"
 PORT_FRESH="${SMATCHET_TEST_PORT_FRESH:-$((40000 + RANDOM % 10000))}"
 PORT_RT="${SMATCHET_TEST_PORT_RT:-$((50000 + RANDOM % 10000))}"
-TMP_DIR="${TMPDIR:-/tmp}/smatchet-theme-roundtrip-$$"
-mkdir -p "$TMP_DIR"
-trap 'rm -rf "$TMP_DIR"' EXIT
 
 if [ ! -f "$EXE" ]; then
     echo "FAIL: $EXE not found. Build with: cmake --build --preset ninja-iter-msvc --target SmatchetStandalone" >&2
     exit 2
 fi
+
+# Never the developer's real profile. The captures live in the throwaway one and go with it.
+ui_test_isolate_home --seed --shadow-platform-dirs
+TMP_DIR="$UI_TEST_HOME/captures"
+mkdir -p "$TMP_DIR"
 
 extract_field() {
     local field="$1"
@@ -62,6 +67,7 @@ extract_field() {
 run_capture() {
     local label="$1" scen="$2" port="$3" out_png="$4" extra_args="${5:-}"
     echo "=== $label ($scen) ==="
+    rm -f "$out_png" # a pinned profile keeps the last run's captures
     # Intentional word-split: caller passes extra_args as a single string,
     # we split here into a positional array so the exe sees discrete args.
     local extra_args_arr=()
@@ -116,10 +122,9 @@ run_capture "Capture A: skipSwitch=true (baseline)" "theme-switch-roundtrip" \
     "$PORT_FRESH" "$FRESH" "--skipSwitch=true"
 
 # Capture B: skipSwitch=false (default) => SmatchetDark -> NortonCommander
-# -> SmatchetDark. The scenario leaves the theme on SmatchetDark before the
-# screenshot fires (see ThemeSwitchRoundtripScenario.cpp OnFinish —
-# DELIBERATELY does not restore savedTheme_ so the screenshot captures the
-# post-round-trip state).
+# -> SmatchetDark. The scenario holds SmatchetDark through the captured frame and
+# puts the user's theme back one frame later (ThemeSwitchRoundtripScenario.cpp
+# OnFinish), so the screenshot shows the post-round-trip state.
 run_capture "Capture B: round-trip (full switch)" "theme-switch-roundtrip" \
     "$PORT_RT" "$RT"
 

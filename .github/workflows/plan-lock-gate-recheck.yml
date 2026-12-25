@@ -1,0 +1,40 @@
+name: Plan-lock gate recheck
+
+# `Plan-lock gate` judges a PR against the live lock table but runs only on a push,
+# so a red outlives the lock that caused it. Daily, after the staleness sweep
+# (03:17 UTC), this re-runs the gate on every open PR where it is red. The logic is
+# in scripts/dev/plan-lock-gate-recheck.sh. It runs develop's copy of the script,
+# never a PR's: this token can write to Actions.
+
+on:
+  schedule:
+    - cron: '47 3 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: plan-lock-gate-recheck
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write        # re-run a job
+  checks: read
+  pull-requests: read
+
+jobs:
+  recheck:
+    name: Re-run red Plan-lock gates
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout (shallow)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: develop
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Re-run
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/dev/plan-lock-gate-recheck.sh

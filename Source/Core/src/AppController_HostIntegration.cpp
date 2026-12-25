@@ -65,8 +65,9 @@ void AppController::OpenUrl(const std::string& url) const {
     // The shared policy (ExternalUrlPolicyPure.h) allows only http(s) and mailto, parsed strictly; a refusal is
     // logged and toasted there. The host handler, when set, receives only URLs that passed it.
     if (hostCallbacks_.OpenUrl) {
-        if (ExternalUrlOpen::CheckOrNotify(url, "AppController::OpenUrl")) {
-            hostCallbacks_.OpenUrl(url);
+        std::string launchUrl;
+        if (ExternalUrlOpen::PrepareOrNotify(url, "AppController::OpenUrl", launchUrl)) {
+            hostCallbacks_.OpenUrl(launchUrl);
         }
         return;
     }

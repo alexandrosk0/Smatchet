@@ -95,13 +95,6 @@ Triggered-follow-up: when=pr-count:base=develop;since=2026-08-30;n=15; action=re
   Resolution: verified-in-tree 2026-10-04 (backlog-sweep-2026-10) — the never-reviewed nudge rung is no longer reached (only stale-clean has call sites) and the OSS state posts a terminal failure naming the human step. Hypothesis, not mechanism: bot-authored nudges drew no review in the observed cases while human ones did (one bot nudge on #2036 did draw a reply) — see the observation-vs-mechanism rule in AGENT_SELF_IMPROVEMENT.md § Workflow.
   Status: applied (2026-10-04)
 
-- 2026-08-20 · orchestrator · [process] · P2 — UI feature sourced from a runtime-populated cache shipped non-functional in its headline flow (#2148 → #2149): trace the cache's producers (incl. empty/error paths), prefer interaction-time data capture, and never merge past an outstanding visual-validation pause on a bare "merge"
-  Details: The #2148 `reads as` echo named accountIds only via `GetAvailableUsers()` + session search results; the catalog's user list is legitimately empty (warning-only fetch failure, cache-restored catalog), so the headline flow (select user → see name) rendered nothing. Green everywhere: pure tests stocked the catalog by construction, bucket-C/E goldens don't cover the query editor. The autocomplete row the user clicked carried both id and name the whole time — capture at the interaction point needed no cache and no network (what #2149 does). The visual-validation exception (AGENTS.md pause 5) was flagged open on every status update yet a bare "merge" executed without restating it.
-  Concrete next action: (1) one sentence in `docs/agent-rules/ship-loops.md` § Visual-validation exception: a pending visual verdict survives a bare "merge" — restate the unverified behavior and require an explicit merge-anyway. (2) review-checklist line (code-review agent prompt or `docs/agent-rules/cpp-rules.md` § Quality): UI output read from an app-owned cache ⇒ PR body enumerates the cache's producers + the empty-state behavior; "renders nothing" is a finding unless intended. (3) promote the postmortem's eval case (postmortems.md 2026-08-20) into the subagent-eval suite.
-  Resolution: applied 2026-10-04 (backlog-sweep-2026-10) — (1) was already in docs/agent-rules/ship-loops.md § Visual-validation exception ('An outstanding visual verdict survives a bare merge'); (2) review-checklist line 'Cache-sourced UI output' added to agents/core/code-review.md; (3) eval case tests/agent-eval/code-review/cr-reads-as-empty-user-catalog.json (schema-valid; scoring it needs a live harness run, not done here).
-  Status: applied (2026-10-04; was: open)
-  Last-reviewed: 2026-10-04
-
 # IPlugin per-plugin-type accessor — dormant watch (fires on a second gated virtual)
 
 - **Category**: debt · **Priority**: P3 (watch, no queued work) · **Filed**: 2026-08-29 (migrated
@@ -129,6 +122,77 @@ lived in the retired ledger.
 Closed by `docs/plans/whisper-prefs-plugin-surface.md` slice S1: the gated `TryGetMcpStatusSnapshot`
 virtual left `IPlugin`, which now answers `QueryCapability(PluginCapabilityId)` and has no
 feature-gated member. `McpPlugin` serves the `McpStatus` capability, and `PluginHost` queries it.
+
+# Views dashboard V-series: 22 manual smokes never exercised, no automated coverage
+
+- **Category**: test · **Priority**: P3 · **Filed**: 2026-08-29 (migrated from
+  `backlog/MANUAL_TEST_QUEUE.md` on ledger retirement; V-series authored against the
+  Views-window redesign, 2026-08-16 triage kept exactly these 22 as the actionable bucket)
+- **Where**: the Views window two-pane settings editor —
+  `Source/Core/src/Ui/SmatchetViewsDashboardUi*.cpp` and its grid interactions.
+
+## Problem
+
+The retired manual test queue's only actionable bucket was 22 pending human smokes
+(V1–V22) for the Views-window redesign: sidebar selection/search (V1), tabbed editor
+(V2), drag-and-drop + keyboard reorder (V3–V4), dirty tracking / discard modals (V5–V6,
+V14–V15, V19), sort editing (V7), splitter persistence (V8), shortcuts (V9), toasts (V10),
+grid column reorder / save gating (V11–V13, V16–V18), debounced auto-save (V20), and JQL /
+user-field suggestions (V21–V22). None were ever exercised, and none have bucket-C/E
+coverage. The behaviours mostly still exist but were reworked since the queue was written
+(~#1620-era), so the original per-row setup notes may be stale.
+
+## Proposed shape
+
+Don't revive a standing manual queue. Instead, burn the list down opportunistically:
+whenever a PR touches the Views dashboard, either add a bucket-E scenario covering the
+V-rows nearest the diff (preferred — several, like V1/V2/V5, are scenario-harness-shaped)
+or run the relevant smokes live and note it in that PR. The full V1–V22 row text with
+setup/action/expected detail is preserved in git history at
+`backlog/MANUAL_TEST_QUEUE.md` (removed 2026-08-29).
+
+Applied 2026-12-22. Worked through V1-V22 against the current code. Covered by existing cases: V1, V5, V6, V9 (`ViewsEditorHeader`, `DialogContract`), V3 for the shared row-reorder code (`ColumnsReorder` drag cases), V11 (`JiraDeterministic/GridHeaderDrag...`, `GridColumnKeys...`), V21/V22 (`JqlSuggestEnginePure` doctests). New here: V2 and V5 with all answers (`GridSpreadsheet/ViewsEditor_FieldTicksSurviveSwitch`), V4 (`ColumnsReorder_AltArrowsMoveOneRow`, which found that one `Alt+Down` carried the row to the end of the list; fixed), V7 (`ViewsEditorHeader/SortTab_KeyAddedSteppedRemoved`), V8 (`ViewsEditorHeader/SidebarSplitter_DragIsSaved`, which found that dragging the sidebar splitter never saved the width; fixed), V10 (`ViewsEditorHeader/Toasts_OnePerActionNamingTheView`). Obsolete: the Fields-pane half of V8 (that splitter is gone; only the unused `views_fields_split_ratio` setting is left) and V12-V20, since layout changes save on their own now and the strip is only for an unsaved query (`SmatchetUI::saveViewsKeepingConfirmedQuery`).
+
+- 2026-08-09 · code-review (PR #1993 CodeRabbit deferrals) · [debt] · P3 — localization tests drive `SetLanguage`, which probes `Locales/<lang>.json` on disk (`localization-test-no-io-seam`)
+  Details: Every fr-FR localization test (`I18nSweepLocalization`, `AboutLocalization`, `AnnotateLocalization`, `PrefsAssistantLocalization`, `UiModeIds`) calls `SmatchetLocalization::SetLanguage("fr-FR")`, whose `LoadOverridesLocked` reads `<runtime-assets>/Locales/fr-FR.json` via `ConfigManager::LoadJsonFile`. In the test rig the file is absent so the override map stays empty and the built-in French column is what's asserted — correct today, but the tests technically violate the tests-no-disk-I/O path rule, and a stray override file on a dev machine could silently change what they verify (flagged by CodeRabbit on PR #1993; skipped there as pre-existing suite-wide pattern).
+  Concrete next action: add a no-I/O seam — e.g. `SetLanguageForTest(code)` that skips `LoadOverridesLocked`, or a settable override-loader hook defaulting to the disk loader — migrate the five test files to it, and keep one out-of-`tests/Core` case covering the real override-file load path. ~1 h.
+  Resolution: `SetLanguageWithoutOverrides` switches the language without reading `Locales/<lang>.json`; the tests in `tests/Core` use it. One case in `tests/Core/LocalizationCoverage.test.cpp` still drives `SetLanguage` with a real override file in a temporary folder.
+  Status: applied
+  Last-reviewed: 2026-12-23
+
+- 2026-08-06 · orchestrator · [debt] · P3 — `AnnotateAnalysisUi_Preferences.cpp` preference **body strings are still unlocalized**: the Preferences IA re-segmentation localized the new category/section titles it added but deliberately left every pre-existing widget label in that TU as an English literal
+  Details: The TU is the one prefs page that never adopted `SmatchetLocalization` — it neither
+    `#define ImGui SmatchetLocalizedImGui`s (the implicit English-literal lookup path the other prefs
+    TUs use) nor calls `SmatchetLocalization::T()` explicitly, so its labels are hard English while
+    every sibling category translates. This was scoped out up-front in
+    `docs/plans/shipped/preferences-ia-resegmentation-and-search.md` § Out of scope ("Localizing the
+    existing Annotate preference body strings (deferred, backlogged)") and recorded again in that
+    plan's § Deviations from plan, which owes this entry.
+    Second-order effect worth noting: `PreferencesFilter` indexes each setting's *translated* label,
+    so under a non-English `cfg.UiLanguage` the Annotate settings are only findable by their English
+    text (or by the descriptor `Keywords`, which are English by design). The filter is correct; the
+    labels are the gap.
+  Concrete next action: route the TU through `SmatchetLocalizedImGui` the same way
+    `SmatchetPreferencesUi_Local.cpp` does (a `#define ImGui SmatchetLocalizedImGui` at the top plus
+    the `SmatchetLocalization.cpp` rows for each surviving label), rather than sprinkling explicit
+    `T()` calls — the define is the established shape in this family and keeps the diff to the string
+    table. Watch the format-string hazard while doing it: a translated / non-literal string passed as
+    a `Text`-family *fmt* argument routes through `TranslateSourceAsFormat` with an empty va_list, so
+    those call sites need `"%s"`. Est ~2h including the string rows.
+  Cross-ref: `Source/Core/src/Ui/AnnotateAnalysisUi_Preferences.cpp`;
+    `Source/Core/src/Ui/SmatchetPreferencesUi_Local.cpp` (the reference shape);
+    `Source/Core/include/SmatchetLocalizedImGui.h`; `Source/Core/src/SmatchetLocalization.cpp`;
+    `docs/plans/shipped/preferences-ia-resegmentation-and-search.md` § Out of scope + § Deviations.
+  Resolution: the file now draws through `SmatchetLocalizedImGui` like its siblings, with a French row for each label, help line and tooltip, and every Preferences setting label has one too. `tests/Core/LocalizationCoverage.test.cpp` checks the setting labels. The p4 check's lines that carry a path or a version ("File not found: ...") stay in English.
+  Status: applied
+  Last-reviewed: 2026-12-23
+
+- 2026-08-20 · orchestrator · [process] · P2 — UI feature sourced from a runtime-populated cache shipped non-functional in its headline flow (#2148 → #2149): trace the cache's producers (incl. empty/error paths), prefer interaction-time data capture, and never merge past an outstanding visual-validation pause on a bare "merge"
+  Details: The #2148 `reads as` echo named accountIds only via `GetAvailableUsers()` + session search results; the catalog's user list is legitimately empty (warning-only fetch failure, cache-restored catalog), so the headline flow (select user → see name) rendered nothing. Green everywhere: pure tests stocked the catalog by construction, bucket-C/E goldens don't cover the query editor. The autocomplete row the user clicked carried both id and name the whole time — capture at the interaction point needed no cache and no network (what #2149 does). The visual-validation exception (AGENTS.md pause 5) was flagged open on every status update yet a bare "merge" executed without restating it.
+  Concrete next action: (1) one sentence in `docs/agent-rules/ship-loops.md` § Visual-validation exception: a pending visual verdict survives a bare "merge" — restate the unverified behavior and require an explicit merge-anyway. (2) review-checklist line (code-review agent prompt or `docs/agent-rules/cpp-rules.md` § Quality): UI output read from an app-owned cache ⇒ PR body enumerates the cache's producers + the empty-state behavior; "renders nothing" is a finding unless intended. (3) promote the postmortem's eval case (postmortems.md 2026-08-20) into the subagent-eval suite.
+  Resolution: applied 2026-10-04 (backlog-sweep-2026-10) — (1) was already in docs/agent-rules/ship-loops.md § Visual-validation exception ('An outstanding visual verdict survives a bare merge'); (2) review-checklist line 'Cache-sourced UI output' added to agents/core/code-review.md; (3) eval case tests/agent-eval/code-review/cr-reads-as-empty-user-catalog.json (schema-valid; scoring it needs a live harness run, not done here).
+  Status: applied (2026-10-04; was: open)
+  Last-reviewed: 2026-10-04
 
 # `cr-finding-gate` posts an unbounded `pending` that no enforcement layer blocks on
 
@@ -785,6 +849,79 @@ already did the hard part: with a checksum this strict, a second source costs no
 supply-chain risk and removes a single point of failure from five required jobs.
   Resolution: applied 2026-10-05 (backlog-sweep-2026-10, PR #2296) — the font is committed, so the fetch-fontawesome action now only verifies assets/fonts/fa-solid-900.ttf against the pinned FA_SHA256 (scripts/dev/verify-fontawesome.sh, fails closed with a named ::error); no network, no single source; all six call sites unchanged.
   Status: applied (2026-10-04)
+
+- 2026-08-18 · claude-code · [test] · P2 — `scripts/dev/test-lua-error-log.sh` wedges `test-all.sh` **forever**: the `--spawn` ephemeral child inherits the command-substitution pipe, so `$(...)` never returns after the parent CLI exits
+
+  Hit twice on one machine, on two branches, in two worktrees, at the same time:
+
+  | run | script PID / start | orphaned child | wedged for |
+  |---|---|---|---|
+  | `fix-four-issue-d17ba9` (`claude/fix-2110-…`) | 2183048 @ 13:58:24 | `Smatchet.exe --ephemeral --mcp-port 57444` PID 35540 @ 13:58:26, parent 41888 already gone | ~45 min, until killed by hand |
+  | `optimistic-carson-c7a325` (different branch) | 1309386 @ 23:20:06 | `Smatchet.exe --ephemeral --mcp-port 50502` PID 51676 @ 23:20:08, parent 50776 gone | **~15 h**, still wedged |
+
+  The two-second child-follows-script signature is identical in both, which rules out any one
+  branch's diff as the cause.
+
+  **Mechanism** (not a guess — killing the orphan released the wedge instantly, and the suite
+  advanced to the bats phase within seconds). `run_test()` is
+  `OUT=$(…"$EXE" cmd debug.lua_log_test --spawn --yes 2>&1)`. Command substitution reads the pipe
+  until **every** write end closes. `--spawn` (`Source/Standalone/CliSpawn.cpp:306`) launches
+  `"<exe>" --ephemeral --mcp-port <port>` with the parent's handles inherited, so the ephemeral
+  child holds a write end too. When the child fails to exit — the `--spawn`-hangs-on-~half-of-runs
+  flake the root `AGENTS.md` already documents for the advisory mobile lane — the parent CLI can
+  exit normally and bash *still* blocks, with no timeout and no output, indefinitely. `set -euo
+  pipefail` cannot see it; the script's own zero-run floor never runs.
+
+  This is fail-open shape **H** (hang), the sibling of the zero-run floor the script already
+  guards: a suite that never finishes is indistinguishable from a slow one, and on a shared dev
+  box it silently holds a worktree hostage overnight.
+
+  **Fix shape** — two independent teeth, both cheap:
+  1. Wrap each `run_test` in `timeout` (e.g. `timeout 60 "$EXE" cmd …`) so a stuck child fails the
+     assertion instead of the suite, and make a timeout a `FAILED` row, not a silent skip.
+  2. Redirect the spawn's inherited stdout so the grandchild cannot hold the substitution pipe —
+     `… --spawn --yes 2>&1 </dev/null` plus capturing via a temp file, or have `CliSpawn.cpp` not
+     inherit stdout/stderr handles for the ephemeral child at all (the CLI parent already relays
+     the result over MCP, so the child's console output is not what the script reads).
+
+  Tooth 2 is the real fix; tooth 1 keeps the harness honest either way. The same inheritance
+  applies to every `--spawn` caller, so the audit is worth running past
+  `grep -rn -- '--spawn' scripts/ tests/`.
+
+Re-scoped 2026-10-04 (backlog-sweep-2026-10): the script-side fix landed for test-lua-error-log.sh and the three timeout-wrapped drivers (backlog-sweep PR #2296: timeout + capture to a file with stdin from /dev/null; a timeout is a FAILED row). Remaining: the other --spawn callers (the remaining test-ui-*.sh RAW_OUTPUT=$(...) captures, test-screenshot-diff.sh, perf-run.sh, and test-all.sh's own $(bash "$script")) still capture through a pipe, and the product-side fix (CliSpawn.cpp not inheriting stdout/stderr into the ephemeral child) is Windows C++.
+
+Applied 2026-12-22. Already fixed at the source by #2709: `LaunchEphemeralInstance` goes through `SpawnDetached`, so the `--spawn` child inherits only its own stdio (a handle list on Windows, a descriptor sweep on POSIX) and cannot hold a caller's `$(...)` pipe open. `tests/Core/ChildProcessSpawn.test.cpp` pins it: a lingering child, and EOF on the parent's pipe while it lives. The callers that still capture through a pipe are therefore safe from this wedge.
+- 2026-08-18 · claude-code · [test] · P2 — the About modal has **no** bucket-C golden and **no** bucket-E case, so both About fixes in [PR #2111](https://github.com/alexandrosk0/Smatchet/pull/2111) shipped on a manual eye-check
+
+  `Source/Core/src/Ui/SmatchetAboutUi.cpp` is invisible to automated verification:
+  `tests/golden/` holds only code-syntax-coloring, command-palette-fuzzy, dock-gap-sentinel and
+  the four user-info PNGs, and no `tests/ui/*.test.cpp` opens the modal. That is what fired the
+  ship-loop visual-validation exception (`docs/agent-rules/ship-loops.md` § Visual-validation exception) and put a
+  human in the loop for a two-line guard change.
+
+  Two fixes landed with zero CI coverage:
+
+  1. **#2093 — the popup-open guard.** The dismissal check called
+     `IsPopupOpen(const char*, ImGuiPopupFlags_AnyPopupLevel)`, which `imgui.cpp` hard-asserts on;
+     it now hashes via `::ImGui::GetID()`. A bucket-E case that opens Help → About, steps a frame
+     and asserts the popup is still open would have caught both the assert **and** the
+     self-dismiss failure mode, and would pin the `ImHashStr` `###`-reset behaviour the fix
+     depends on — exactly the kind of upstream-internal assumption a vendored-ImGui bump breaks.
+  2. **#2066 — the translated `unknown` placeholder.** A bucket-A test pins the dictionary row,
+     but nothing asserts the modal actually *renders* it for an empty field value.
+
+  Shape: one bucket-E case — open the About modal via the menu path, `ImGuiTestEngine` step,
+  assert `IsPopupOpen` true after N frames, then assert the placeholder string appears in the
+  item list with a field forced empty. That single case retires the manual step for every future
+  About change, not just these two.
+
+  Folded in 2026-10-04 (backlog-sweep-2026-10): the duplicate entry test/2026-08-04-about-modal-bucket-e
+  (now in [applied.md](applied.md)) asked for the same bucket-E case plus two extra assertions, carried
+  here: (a) `app.about.open` → the About popup is the top-most modal with non-empty version and deps rows,
+  Escape closes it and releases the cached snapshot; (b) the Help-menu enablement matrix (About enabled in
+  every UI mode the menu is drawn in) and the copy-to-clipboard round-trip.
+
+  Applied 2026-12-22. `tests/ui/dialog_contract_forms.test.cpp` has `AboutCommandShowsFactsAndCopies` (`app.about.open`, the modal stays open, version and dependencies filled, an empty fact shows the placeholder, the report copies, closing drops the cached facts) and `AboutOpensFromHelp`, with the locked menu in `TrackerFirstRun/HelpAboutOpensWhileMenusAreLocked` (Help menu with the first-run lock on and off, Esc closes). There is no golden image: that needs a person to approve it, and the entry asked for a bucket-E case.
 
 - 2026-08-17 · orchestrator · [infra] · P2 — the merge-gate poller collapses duplicate check-runs by name; GitHub does not, so a concurrency-cancelled twin reports GATES_PASSED and then 405s the merge
   Details: Hit on PR #2071 (head `90504efe0875`), a docs-only diff where every check
@@ -3142,7 +3279,7 @@ cannot be silently reintroduced.
   Caught as a High on the [PR #1966](https://github.com/alexandrosk0/Smatchet/pull/1966)
   plan-doc addendum, and traced back into the already-pushed
   [PR #1984](https://github.com/alexandrosk0/Smatchet/pull/1984) entry it summarised
-  ([`categories/test/2026-08-07-booted-app-or-skip-fails-open.md`](test/2026-08-07-booted-app-or-skip-fails-open.md)).
+  ([`categories/test/2026-08-07-booted-app-or-skip-fails-open.md`](applied-2026-08.md)).
   That entry stated the bucket-E guard "fails **open** at 56 call sites" and, four paragraphs
   later, that "**6** sites already fail **closed**". Both numbers came from the same
   `grep -c "AppController\* app = SmatchetActiveUiTestAppController();"` match set — the six
@@ -3294,6 +3431,147 @@ cannot be silently reintroduced.
   helper when that branch merges rather than letting two idioms coexist.
   Resolution: applied 2026-10-05 (backlog-sweep-2026-10, PR #2296) — the two isolation idioms (platform-dir shadowing and SMATCHET_USER_DATA) are one helper, scripts/dev/lib/ui-test-driver.sh, used by 29 of 30 drivers (one reasoned opt-out), enforced by the ratchet in tests/bats/ui_driver_filters.bats; helper bats in tests/bats/ui_test_driver_lib.bats.
   Status: applied (2026-10-04)
+
+- 2026-08-07 · claude-code · [test] · P2 — the bucket-E "no app booted → skip" guard fails **open** at 50 of its 56 call sites, so a fully-unbooted run reports all-green instead of red
+
+  Nearly every bucket-E case that needs a live app opens with the same guard and *skips* when
+  the app is not up. Verbatim from `tests/ui/ai_chat_panel.test.cpp:138-142`:
+
+  ```cpp
+  const AppController* app = SmatchetActiveUiTestAppController();
+  if (app == nullptr) {
+      ctx->LogInfo("SKIP: app not booted");
+      return;
+  }
+  ```
+
+  **56** sites match `AppController* app = SmatchetActiveUiTestAppController();` across **28**
+  files under `tests/ui/` (119 references to the accessor across 31 files in total). The log
+  message wording varies; the shape does not. On the
+  [PR #1966](https://github.com/alexandrosk0/Smatchet/pull/1966) branch the same shape is
+  wrapped in a `BootedAppOrSkip` helper local to one test file; that helper does not exist on
+  `develop`, and wrapping it does not change the semantics below.
+
+  Individually the guard is correct — a case that cannot run should not fail. Collectively it
+  is a hole: if the app never boots at all, **every** such case skips, the runner prints
+  `passed=N failed=0`, and the JSON envelope reports `ok:true`. A green result is therefore
+  consistent with zero real coverage.
+
+  It is not universal, and the exceptions are the precedent for the fix: **6** sites already
+  fail **closed**, surfacing the unbooted app as a real failure —
+  `tests/ui/jira_deterministic_backend.test.cpp:70,108,147`,
+  `tests/ui/linear_deterministic_backend.test.cpp:70,113`,
+  `tests/ui/preferences_tracker_switch.test.cpp:110`, all
+  `IM_CHECK_NO_RET(app != nullptr);` before the return. Whatever reasoning made those six
+  fail closed applies to the other **50**.
+
+  Those six are *inside* the 56, not additional to it — 56 is the count of the assignment shape,
+  which every site shares regardless of what it does next. A first draft of this entry said the
+  guard fails open "at 56 sites" and, four paragraphs later, that six of them fail closed; the
+  two numbers were derived from one grep whose match set contains both populations, so the entry
+  contradicted itself in its own text (6 + 56 ≠ 56). Review caught it. The generalisable check —
+  when a claim reads "N do X, M do not-X" off one grep, assert the two sets are disjoint before
+  writing the numbers down — is filed separately at
+  the 2026-08-07 two-counts-from-one-grep-must-be-disjoint entry, archived in
+  [`categories/applied.md`](applied.md).
+
+  The mechanism is in [`Source/Core/src/Commands/Scenarios/UiTestScenario.cpp`](../../../Source/Core/src/Commands/Scenarios/UiTestScenario.cpp)
+  lines 381 and 402-403: `passed_` comes from `ImGuiTestEngine_GetResult` and
+  `out["failed"]` is `max(0, tested_ - passed_)`. A `TestFunc` that returns early without a
+  failing `IM_CHECK` ends in `Success`, so it lands in `passed` and contributes zero to
+  `failed`. The existing zero-run floor (`PASSED == FAILED == 0` → FAIL, e.g.
+  [`scripts/dev/test-ui-grid-pane-windows.sh`](../../../scripts/dev/test-ui-grid-pane-windows.sh)
+  lines 86-92, the check itself on 88 and its `exit 1` on 91) therefore can never trip on an
+  all-skipped run.
+
+  Proposed fix, in the shared bucket-E harness rather than per-case:
+
+  1. Count skips separately from passes and surface `skipped` in the JSON envelope. The hook
+     is already in place — 59 `ctx->LogInfo("SKIP…")` lines exist under `tests/ui/`, so a
+     scenario-side counter keyed on that call (or a small `SmatchetUiTestSkip(ctx, reason)`
+     wrapper replacing the raw `LogInfo`) needs no per-case rewrite of the guard logic.
+  2. Raise the floor from "zero cases ran" to **"zero cases ran *for real*"** — fail when
+     `passed > 0 && passed == skipped`, i.e. nothing actually exercised product code.
+  3. Have the per-feature runner scripts (`scripts/dev/test-ui-*.sh`) assert
+     `skipped == 0` by default, with an explicit opt-out for suites that legitimately skip
+     on a capability check.
+
+  Found while verifying the `WindowExpand` and `Dock` suites for
+  [PR #1966](https://github.com/alexandrosk0/Smatchet/pull/1966) /
+  [PR #1984](https://github.com/alexandrosk0/Smatchet/pull/1984) — both were genuinely
+  green, but the only reason I could say so is that I separately confirmed the exe was
+  newer than every edited source and that the scenario log showed frames running. That
+  confirmation should be the harness's job, not the reviewer's.
+
+  Related, on the [PR #1966](https://github.com/alexandrosk0/Smatchet/pull/1966) branch (so
+  not linkable from here until it merges): `categories/test/2026-08-07-window-expand-overlap-and-redock-guards.md`,
+  which covers the complementary gap — those 9 cases are green but none of them exercises
+  the code the PR changed.
+
+  Applied 2026-12-22. The scenario counts cases that logged a `SKIP: ` line, returns the number as `skipped`, and, under `SMATCHET_UITEST_FAIL_HOLLOW_RUN=1`, fails a run in which every case skipped (a `hollow-run` failure row). `scripts/dev/lib/ui-test-driver.sh` exports the variable, so every driver has the floor without a per-driver check. Skips under headless software GL are exempt. Item 3 (`skipped == 0` per driver) was not adopted: several groups skip one case on a capability check, and the count is now printed.
+
+- 2026-08-07 · claude-code · [test] · P2 — no bucket-E case covers "drag the last bottom-panel tab out, then restore", which is exactly the state [PR #1984](https://github.com/alexandrosk0/Smatchet/pull/1984) changed the behaviour of
+
+  `EnsureDockSlotAlive` makes a forced dock into a **dead** slot a no-op instead of
+  minting an orphan root node. The observable consequence: a bottom-panel window
+  whose slot (`kBottomPanel`, `0x0A`) no longer exists now snaps to
+  `DefaultLayoutRectFor` as a visible floating window, where before it appeared to
+  re-collect into a re-minted `0x0A` and only popped out on the next splitter drag.
+
+  The `Dock` bucket-E filter (6 tests) exercises the *live*-slot paths. Nothing
+  drives the slot to death first, so the new branch — the whole point of the change
+  — is uncovered by automation and was verified only by reasoning about
+  `DockBuilderGetNode` semantics plus the review's read of `imgui.cpp`.
+
+  Suggested shape (`test-authoring` skill):
+  1. Boot with the default layout, assert `DockBuilderGetNode(0x0A) != nullptr`.
+  2. Undock every tab in the bottom panel (ImGui Test Engine `ItemDragAndDrop` on
+     each tab out to a free viewport point, or `DockBuilderRemoveNode(0x0A)`
+     directly if the drag proves flaky).
+  3. Assert `EnsureDockSlotAlive(kBottomPanel) == 0`.
+  4. Trigger a redock request (`pendingReDockWindows` via the layout-reset command)
+     and assert the window is **floating at `DefaultLayoutRectFor`**, not parented
+     to a fresh root node — i.e. assert `window->DockNode == nullptr` rather than
+     merely `DockIsActive == false`.
+  5. Re-create the node, re-trigger, assert the latch was **retained** and the
+     window docks — the "consume only against a live slot" policy this PR made
+     uniform across all six pending-redock sites.
+
+  Step 4's assertion is the one that matters: the pre-fix code would have passed a
+  naive `IsDocked()` check, since an orphan root node *is* a dock node.
+
+Re-scoped 2026-10-04 (backlog-sweep-2026-10): largely covered — tests/ui/dock_slot_liveness.test.cpp asserts EnsureDockSlotAlive rejects dead and orphan-root slots and DockNextWindowOnFirstUse skips them (the 'orphan root is a dock node' trap). The residual is the end-to-end pendingReDockWindows → floating-at-DefaultLayoutRectFor path and latch retention, which is bucket-E only.
+
+  Applied 2026-12-22. `DockSlotLiveness/RedockRequest_DeadPanelFloatsAndKeepsTheRequest` in `tests/ui/dock_slot_liveness.test.cpp`: a re-dock request against a dead bottom panel leaves the window floating with no dock node, and the request is kept (watched on the Log window, which nothing arms again meanwhile). Resetting the layout brings the panel back and the window docks; that the kept request alone would dock it is not checked. The test removes the panel through the DockBuilder rather than by dragging tabs, and checks that the window lies in the work area, not its exact default rectangle.
+
+- 2026-08-07 · claude-code · [test] · P2 — the two highest-severity fixes in [PR #1966](https://github.com/alexandrosk0/Smatchet/pull/1966) ship with **zero** regression coverage; the 9 green bucket-E cases all predate them
+
+  `tests/ui/window_expand.test.cpp` registers `ExpandCoversWorkAreaThenMinimizeRestores`,
+  `SecondExpandMinimizesTheFirst`, `ClosedWhileExpandedSelfHeals`,
+  `TitleBarToggleClickMinimizes`, `TabBarToggleClickExpandsThenMinimizes`,
+  `StaleDockNodeRestoreFallsBackToFloating`, `MainGridPaneExpandsAndMinimizes`,
+  `SplitterDragAfterMinimizeKeepsDocking`, `ScriptingWindowContributesTabBarToggle`.
+  A 9/9 pass on that set is a **no-regression** signal only.
+
+  Two uncovered fixes, both automatable:
+
+  1. **Tab / toggle click overlap (MAJOR).** `ReserveTabBarSlot` submits a trailing tab
+     item so `TabBarLayout` shrinks the central section
+     (`ScrollingRectMaxX = BarRect.Max.x - sections[2].Width - sections[1].Spacing`) and a
+     central tab's *hit box* — not just its pixels — stops short of the toggle. No existing
+     case ever fills the bar, so nothing would notice if the reservation regressed.
+     Shape: dock two windows into one node so the tab bar is full, `ItemClick` at the toggle
+     rect, assert `ExpandedId` flipped **and** the selected tab did not change.
+  2. **The two re-dock guards.** `SmatchetMcpServerUi` / `SmatchetAiAssistantUi` skip their
+     `IsWindowDocked()`-driven redock latch while the window is expanded. Shape: expand the
+     MCP window, step a frame, assert `pendingReDockWindows` stayed empty; minimize, assert
+     the window returns to its node.
+
+  Case 1 additionally pins the behaviour of `ImGui::TabItemSpacing`, which
+  `ReserveTabBarSlot` now calls instead of a hand-rolled transparent `TabItemButton` — an
+  upstream internal API, so a vendored-ImGui bump is exactly when a regression would land.
+
+  Applied 2026-12-22. `tests/ui/window_expand.test.cpp` has `FullTabBarLeavesTheToggleClickable` (17 tabs in one bar, the toggle clicked at its left edge), `McpServerExpandDoesNotArmTheRedock` and `AssistantExpandDoesNotArmTheRedock`. Each failed on a build with its guard removed.
 
 - 2026-08-06 · orchestrator · [process] · P1 — gate tooling invoked from a long-lived session branch runs a **months-old** copy of the gate logic and manufactures phantom blocks: `merge-gates.sh` run out of the integration tree (branch `claude/peaceful-faraday-6jm1w5` @ `ff0ee7a6`) predated the CR auto-exemption on `develop`, so it hard-blocked a PR that current `develop` passes — and the block was misdiagnosed as a product-gate defect, nearly costing a spurious ledger entry
   Details: While auditing PR #1953 I ran
@@ -3888,6 +4166,115 @@ Open.
   Resolution: applied 2026-10-05 (backlog-sweep-2026-10, PR #2296) — scripts/dev/is-exe-fresh.sh takes repeatable --src dirs (Source/ + tests/ui/) and names the newest offending file; the shared driver helper exits 2 on a stale exe (opt-out SMATCHET_ALLOW_STALE_EXE=1, skipped under CI where the exe is a downloaded artifact) and every exe-launching driver calls it.
   Status: applied (2026-10-04)
 
+- 2026-08-06 · orchestrator · [test] · P2 — two undocumented bucket-E harness traps cost ~2h each this slice: (a) the **docked Preferences body stops being submitted** unless `g_ui.requestPreferencesFocus` is re-armed from `GuiFunc` on *every* frame, and (b) an open **`Update Available###AppUpdateAvailable`** modal silently blocks hover / nav / item-registration for every widget beneath it — including widgets in unrelated *floating replica* windows
+  Details: Surfaced writing `tests/ui/prefs_search_filter.test.cpp` + `prefs_schema_coverage.test.cpp`
+    (slice 3 of `preferences-ia-resegmentation-and-search`), and again re-triaging two pre-existing
+    reds in `tests/ui/keybindings_editor_rebind.test.cpp` (tests E/F).
+    (a) `beginPreferencesWindow` (`Source/Core/src/Ui/SmatchetPreferencesUi.cpp:185-204`) consumes the
+    `requestPreferencesFocus` latch in one frame. Arming it from the test *coroutine* is not enough:
+    `ItemExists` / `ItemClick` / `ItemInfo` yield frames internally, and those frames run un-armed, so
+    `Begin()` returns false, the whole body stops drawing, and no ref ever resolves — the failure reads
+    as "the widget does not exist" / "78 always-drawn descriptors were never drawn", not as "the window
+    closed". `GuiFunc` runs on every frame while a test is active and is the only correct arming site.
+    (b) The update modal owns `g.NavWindow` and nulls `HoveredWindow`. Symptoms are three different
+    messages for one cause: a silently-never-landing `ItemClick` (hover check), `"Unable to set NavId"`
+    on `ItemNavActivate`, and items not registering at all. It is **not** scoped to the window under the
+    modal — keybindings E/F fail on widgets in their own `Begin("SmatchetTest::…")` replica windows.
+    `ImGui::BeginPopupModal(name, &p_open, …)` closes when `*p_open == false`, so clearing
+    `g_ui.appUpdateModalOpen` every frame dismisses it for the run; `ctx->PopupCloseAll()` clears
+    leftovers from sibling tests but does **not** stop this one reopening.
+    This supersedes the claim at `tests/ui/ai_prefs_autosave_flow.test.cpp:155-165` that Preferences
+    sub-items are simply unreachable in bucket-E — they are reachable, with the two arms above.
+    (c) Trap (b) has a **profile-level kill switch** that removes the whole failure class without any
+    per-TU code: run the harness against an isolated `SMATCHET_USER_DATA` directory whose config
+    carries `"update_check_enabled": false`, and the modal never opens in the first place. This is
+    strictly better than per-test dismissal for local triage — the affected suite is much wider than
+    the three TUs above (`AiPrefs*`, `AiPrefsTab*`, `AnnotatePrefs`, `Keybindings`, `Preferences` all
+    fail intermittently on it), and a full `scripts/dev/test-all.sh` run without it produced 84 reds
+    that were entirely environmental.
+  Concrete next action: promote both to a shared bucket-E fixture rather than a copy in every TU
+    (Pillar 5 — the arming block is already duplicated across three test TUs). Cheapest shape: a
+    `tests/ui/prefs_test_fixture.h` exposing `ArmPreferencesFrame()` + `DismissAppUpdateModal()` for
+    `GuiFunc` bodies, and a one-paragraph "docked windows and modals" section in
+    `docs/agent-rules/` (or the bucket-E how-to) so the next author does not re-derive it. Est ~2h.
+    Separately (and cheaper, ~30m): have the bucket-E runner seed its throwaway profile with
+    `"update_check_enabled": false` by default, so trap (b) cannot reach any suite.
+  Cross-ref: `tests/ui/prefs_search_filter.test.cpp` (the documented arming comment, lines 36-61);
+    `tests/ui/prefs_schema_coverage.test.cpp`; `tests/ui/keybindings_editor_rebind.test.cpp`
+    (`DismissAppUpdateModal()` in tests E/F); `Source/Core/src/Ui/SmatchetPreferencesUi.cpp:185-204`
+    (the focus latch); `Source/Core/src/Ui/SmatchetUI.cpp:164,174` (modal open sites);
+    `docs/plans/shipped/preferences-ia-resegmentation-and-search.md` § Verification.
+  Re-scoped 2026-10-04 (backlog-sweep-2026-10): part (c) landed (backlog-sweep PR #2296: the shared driver helper exports SMATCHET_UPDATE_CHECK=0) and docs/guides/testing-surface.md § 2.1 documents both traps. Remaining: promote the duplicated ArmPreferencesFrame / DismissAppUpdateModal blocks (prefs_search_filter, prefs_schema_coverage, keybindings_editor_rebind test TUs) into a shared tests/ui/prefs_test_fixture.h — bucket-E C++ that only a Windows UI-test build can validate.
+  Status: applied (2026-12-22)
+  Last-reviewed: 2026-10-04
+
+  Applied 2026-12-22. `tests/ui/prefs_test_fixture.h` holds `ArmPreferencesFrame`, `DismissAppUpdateModal` and `OpenPreferences`; `funcsize_preferences_tabs`, `keybindings_editor_rebind`, `prefs_schema_coverage`, `prefs_search_filter` and `tracker_first_run_setup` use it. A few other files still clear `appUpdateModalOpen` by hand, as one line.
+# Screenshot scenarios still unwind state inline in `OnFinish`, before the captured frame draws
+
+- **Category**: debt
+- **Priority**: P2
+- **Date**: 2026-08-06
+- **Source**: PR #1952 (bucket-C determinism) — root-cause of the four `user-info-*` L_inf 240 failures
+
+## What
+
+`ScenarioRunner::Tick` runs from `SmatchetUI::drawPreWindowOverlays`, which is
+near the TOP of `SmatchetUI::Draw` — before any window draws. So a scenario's
+`OnFinish` (which stages `g_ui.requestScreenshot` for the post-swap handler) runs
+*ahead of* the rendering of the very frame that gets captured. Any state a
+scenario unwinds inline in `OnFinish` is therefore unwound **into the capture**.
+
+This bit `UserInfoScreenshotScenario`: its inline `restoreState()` reset
+`WhisperSetupCompleted` and cleared the identity pins, and the captured PNG showed
+the first-run whisper-consent banner over an empty User Info body (L_inf 240 vs a
+tolerance of 4). It was latent for as long as `StandaloneAppBootstrap.cpp` ran a
+*second* `Scenarios().Tick` after `SmatchetDrawFrameWithSeh` — that post-render
+tick absorbed `OnFinish`, so the unwind genuinely did land after the frame.
+Removing the duplicate tick (this PR, and the fix the
+`scenario-runner-ticks-twice-per-frame` entry asks for) exposed it.
+
+Fixed for `UserInfoScreenshotScenario` via `QueuePostCaptureRestore()` in
+`Commands/Scenarios/ScenarioCaptureQuiesce.h`, drained one frame later at the top
+of `drawPreWindowOverlays`.
+
+## Residue
+
+The three ambient bucket-C scenarios still restore inline in `OnFinish`:
+
+- `CommandPaletteFuzzyScenario.cpp` — `g_ui.cfg.BackendHasBeenReachable` +
+  `RestoreCaptureQuiesce()`
+- `DockGapSentinelScenario.cpp` — `RestoreCaptureQuiesce()`
+- `CodeSyntaxColoringScenario.cpp` — `RestoreCaptureQuiesce()`
+
+They pass today (their restored fields either only gate surfaces already drawn
+earlier in the same frame, or feed an async check that cannot land within the
+frame), so this is latent, not live — which is exactly why it should be closed
+before someone reorders `SmatchetUI::Draw` and it becomes another 240-L_inf
+bisect. Not folded into #1952 because touching a green, byte-matching capture
+path costs a golden re-approval round for no observed defect.
+
+## Fix
+
+Move every `OnFinish` unwind in `Source/Core/src/Commands/Scenarios/*Scenario*.cpp`
+behind `QueuePostCaptureRestore(...)`, keeping the `OnCancel` paths inline (no
+capture is pending there). Then state the rule once in
+`Source/Core/src/Commands/AGENTS.md`: **a screenshot scenario's `OnFinish` runs
+before the captured frame is drawn — stage the capture there, restore afterwards.**
+
+A gate is plausible but not obviously cheap: a grep rule flagging a
+`restore`/`Restore` call in an `OnFinish` body of a TU that also writes
+`g_ui.requestScreenshot` would cover the class. Worth scoping when the fix lands.
+
+Resolution: The three scenarios, and the theme round-trip one, restore through `QueuePostCaptureRestore`. The palette
+and theme scenarios also register a `config_repair` hook, because the field they pin is persisted. The rule is stated in
+`Source/Core/src/Commands/AGENTS.md`. `tests/Commands/ScenarioPinnedConfig.posix.test.cpp` runs the four scenarios
+through finish and cancel, and `tests/Core/ScenarioCaptureSizing.test.cpp` fails on the usual spellings of an inline
+restore in a screenshot scenario's `OnFinish`. The defect was live in `command-palette-fuzzy`: its capture showed the restored first-run page
+behind the palette. Its golden is now the approved capture from CI run 51209326804. The other six bucket-C captures were byte-identical
+before and after on Linux.
+Status: applied (2026-12-22; was: open)
+Last-reviewed: 2026-12-22
+
 # CR finding gate wedges on an empty-body CodeRabbit review
 
 - **Category**: process
@@ -4367,6 +4754,54 @@ by `scan_file_rules`, enforced whole-tree by `compute_wide_violations`) landed. 
 `revisit=`. Covered by `tests/fixtures/lint_rules/deviation-malformed.cpp` and four `lint_rules.bats`
 cases, each field check pinned by a mutation that fails them.
 
+# No bucket-E primitive can assert what the app persisted to `imgui.ini` at shutdown
+
+- **Category**: test
+- **Priority**: P1
+- **Date**: 2026-08-05
+- **Status**: applied (2026-12-22)
+
+## What happened
+
+The window-expand feature (`Source/Core/src/Ui/SmatchetWindowExpand.cpp`) overrides a
+window's dock id and geometry per frame. That override IS the window's live state, and
+`WindowSettingsHandler_WriteAll` snapshots `Pos`/`Size`/`DockId` off the live window —
+emitting the `DockId=` line only `if (settings->DockId != 0)`. So the `io.IniSavingRate`
+auto-save, and the unconditional save in `DestroyContext`, persist an expanded window as
+floating + fullscreen. On relaunch `SmatchetUI_Layout`'s `pendingReDockWindows` path
+force-redocks it within ~2 frames — to its **default** slot, so a customised dock placement
+is lost.
+
+The code review that caught this also confirmed the gap: **no test bucket can observe it.**
+Bucket A is ImGui-free, bucket E runs inside one process lifetime, bucket C compares frames
+of a single boot. The behaviour is documented in the header instead, and the fix deferred,
+because untested shutdown-time code that rewrites `imgui.ini` is riskier than the
+self-recovering limitation.
+
+## Why it matters
+
+"State the app wrote at exit" is invisible to every gate we have. Any feature that overrides
+window geometry, dock ids or visibility per frame inherits the same blind spot, and the only
+signal is a user noticing their layout drifted after a restart — exactly the class of bug
+the bucket-E investment was meant to keep out of human verification.
+
+## Proposed fix
+
+1. A bucket-E harness primitive: boot the exe against an isolated user-data dir (see
+   [`2026-08-05-bucket-e-inherits-developer-imgui-ini.md`](applied.md)),
+   drive it, shut it down cleanly, then **relaunch against the `imgui.ini` it produced** and
+   assert the restored layout. Use the `test-authoring` skill.
+2. With that in place, either make the expand transition ini-safe (write the pre-expand
+   placement into the window's settings entry rather than leaving the override live), or
+   drop the expansion during shutdown so the saved state is the home slot.
+3. A line in `Source/Core/src/Ui/AGENTS.md`: any per-frame override of window
+   geometry / dock id / visibility is persisted verbatim by ImGui's settings writer — say
+   what the app writes at exit, or make the override not be the live state.
+
+Re-scoped 2026-10-04 (backlog-sweep-2026-10): items 2 and 3 have shipped — FreezeExpandedSettings (Source/Core/src/Ui/SmatchetWindowExpand.cpp) makes the expand transition ini-safe, and the persisted-override rule is in Source/Core/src/Ui/AGENTS.md. Only item 1 (the boot → quit → relaunch-against-the-produced-imgui.ini harness primitive) remains; it needs the exe.
+
+Applied 2026-12-22. Item 1 is `scripts/dev/test-ui-window-relaunch.sh`: it quits with Log expanded after docking it in the central node, checks the node the app saved in `imgui.ini`, and launches again on the same profile to check that Log is back there. Turning `FreezeExpandedSettings` off makes it fail. It runs in the hard-gate loop of the `bucket-e-jira-fixture-mesa-gl` job.
+
 - 2026-08-04 · claude-code · [tooling] · P2 — A required check cancelled *while pending* wedges the gate-poller for its full budget with no actionable signal
 
   Observed on PR #1937 (Help > About dialog). The poller ran all 90 polls (~90 min)
@@ -4563,6 +4998,44 @@ cases, each field check pinned by a mutation that fails them.
   Status: applied (2026-10-04; was: open)
   Last-reviewed: 2026-10-04
 
+- 2026-08-04 · claude-code · [debt] · P3 — Two CodeRabbit Majors on the About dialog (PR #1937), deferred by user direction
+
+  Details: CodeRabbit reviewed PR #1937 (Help > About dialog) and filed 10 actionable
+  findings. The user directed "ignore cr" in-session, so the CR gate was waived via
+  `cr-out-of-band` + a `cr-disposition:` PR-body marker. Eight findings were Minor or
+  scope-declined; the two Major ones are recorded here so the waiver does not lose them.
+
+  (1) **`GatherAboutInfo` runs synchronously on the render thread**
+      (`Source/Core/src/Ui/SmatchetAboutUi.cpp:213`). CR asked for a future + loading
+      state + teardown drain. Declined on the merits, not deferred-by-oversight: the
+      call is a once-per-open snapshot (guarded by `aboutOpenLatch || !aboutInfo`), not
+      per-frame, and `ConfigManager` is itself cached — nowhere near the 100 ms Pillar 2
+      threshold. Recorded because the *reasoning* is what would rot: if `GatherAboutInfo`
+      ever grows a network probe (an update check, a license fetch) the once-per-open
+      argument stops holding and the async rewrite becomes correct.
+      Trigger to revisit: any new I/O added to `diagnostics::GatherAboutInfo`.
+
+  (2) **`tests/Core/AboutInfo.test.cpp` exercises disk-backed config reads**
+      (lines 172, 177, 183, 200). Accepted as a real violation of the `tests/**` path
+      instruction that doctest units must not touch on-disk I/O surfaces — the doctest
+      lane is meant to be pure-logic (the doctest rig refuses SQLite/HTTP/ImGui surfaces for
+      the same reason). It passes today because `GatherAboutInfo` degrades gracefully
+      when the config path is absent, which makes it a latent flake on a machine with an
+      unexpected config rather than a hard failure.
+
+  Concrete next action: for (2), split the assertions — keep the pure `ParseDepManifest`
+  / `BuildAboutReportText` coverage in the doctest driven by synthetic `AboutInfo`
+  values, and move the real-`GatherAboutInfo` smoke assertion to the bats lane
+  (`tests/bats/about_buildinfo.bats` already drives the CLI end-to-end via
+  `app.version --json`, which is the right home for a config-touching check). For (1),
+  no action unless the revisit trigger fires.
+
+  Re-scoped 2026-10-06 (backlog-sweep-2026-10): GatherAboutInfo takes a supplied TrackerConfig, so its doctests no longer read the on-disk config (PR #2296). Remaining: (1) the synchronous GatherAboutInfo call moves off the UI thread when it gains any new I/O (that is its trigger).
+  Resolution: item (2) landed with PR #2296. Item (1) was only a revisit trigger, so the trigger now stands where
+  the I/O would be added: the `GatherAboutInfo` comment in `Diagnostics/AboutInfo.h`.
+  Status: applied (2026-12-22; was: open)
+  Last-reviewed: 2026-12-22
+
 # Empty-body CodeRabbit reply reviews defeat the CR gate's StatusContext fallback
 
 - **Category**: tooling
@@ -4750,3 +5223,31 @@ Applied — see the Status header line for the disposition.
     a real crashing spawn child — deferred with the CliExitCodes contract test as the deterministic
     stand-in.)
   Last-reviewed: 2026-08-15
+
+- 2026-08-03 · orchestrator · [test] · P2 — the tracker **Test connection** probe has no fixture seam a bucket-E test can inject through, so the five most valuable first-run assertions (probe→green result string, in-flight disabled-button cue, Save-after-green clears `ReadOnlyMode`, edit-after-green invalidates the fingerprint, offline escape leaves read-only set) are **unwritable at the UI layer** and fall back to pure-logic + a human smoke
+  Details: Surfaced shipping slice 2 of `dev-onboarding-first-run-quickstart`. The plan's
+    § Verification listed 7 bucket-E items; 2 shipped (`tracker_first_run_setup.test.cpp`), 5 did not.
+    Root cause is a seam, not effort: #1833 shipped the probe as an **`AppController` member**, so a
+    bucket-E test holding only `SmatchetActiveUiTestAppController()` has no point to substitute a
+    fake backend at — it can drive the button but the probe then attempts a real network round-trip
+    the CI runner cannot satisfy. The plan had anticipated this and chosen a public
+    `AppController::BackendFactory()` accessor as the injection point; that decision was voided when
+    the re-audit found the probe already inside `AppController`, and no replacement seam was designed.
+    Net effect: an ImGui-Test-Engine lane that *looks* like it covers first-run setup covers two
+    render branches of it.
+  Concrete next action: give the probe a test-only backend seam. Cheapest shape that does not widen
+    `AppController.h`'s fan-in: an `ITrackerBackendFactory` override settable on `AppController`
+    behind `#if defined(SMATCHET_WITH_UI_TESTS)`, defaulting to the production factory — the bucket-E
+    TU installs a fixture that returns a canned `AuthenticatedReachable` / failure result without I/O.
+    Then port § Verification items 2-6 into `tracker_first_run_setup.test.cpp`. Prefer this over a
+    network-level fake (an httplib stub would pin transport, not the setup state machine, which is
+    what regressed-risk lives in). Est ~0.5-1d.
+  Cross-ref: `docs/plans/shipped/dev-onboarding-first-run-quickstart.md` § Verification bucket-E items
+    2-6 + § Deviations (the entry recording the descope); `tests/ui/tracker_first_run_setup.test.cpp`
+    (the 2 shipped tests); `Source/Core/src/Ui/SmatchetPreferencesUi.cpp` (probe dispatch +
+    `onPreferencesSaveAndSync`); `Source/Core/include/ITrackerBackendFactory.h`;
+    PR #1833 (shipped the probe as an `AppController` member, closing the planned accessor seam).
+  Status: applied (2026-12-22)
+  Last-reviewed: 2026-08-03
+
+  Applied 2026-12-22. The seam exists: on a fixture boot the probe builds its client from the scripted factory. `JiraDeterministic/GreenProbeUnlocksOnlyWhatItVerified` in `tests/ui/tracker_first_run_setup.test.cpp` covers the green result text, the buttons disabled while a probe runs, a token edited after the green result (saved, still read-only) and Connect saving and unlocking. The offline escape is `TrackerFirstRun/SkipLiftsTheLockForTheSessionOnly`. The new case failed on a build that ignored the fingerprint and on one where Connect did not save.

@@ -60,8 +60,6 @@
 #include <system_error>
 #include <vector>
 
-extern UiDrawSession g_ui;
-
 // A check whose failure must stop the case: later lines depend on what it guards.
 #define LINK_REQUIRE(cond)                                                                                             \
     do {                                                                                                               \

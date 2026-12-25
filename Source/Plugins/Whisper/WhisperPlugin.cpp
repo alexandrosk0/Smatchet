@@ -749,12 +749,14 @@ bool RunTranscriptionPipeline_Worker(const std::vector<std::int16_t>& capturedPc
     if (requestedMode == "cloud") {
         effectiveMode = "cloud";
     } else if (requestedMode == "local") {
+        // "Local" is a promise that the recording stays on this machine: with no model installed
+        // the request fails, it is never sent to the cloud endpoint in its place ("auto" does that).
         if (!localPresent) {
-            outError = "local mode requested but no model installed; falling back to cloud";
-            effectiveMode = "cloud";
-        } else {
-            effectiveMode = "local";
+            outError = "local mode is selected but no speech model is installed; download a model in Preferences, "
+                       "or choose another dictation mode";
+            return false;
         }
+        effectiveMode = "local";
     } else {
         effectiveMode = localPresent ? "local" : "cloud";
     }
@@ -968,7 +970,7 @@ void RunHotkeyRelease_Mock_Worker(WhisperPlugin::PhaseEState* state) {
             // Config is re-read here so the scenario can flip the pref between
             // press and release without restarting the plugin.
             const TrackerConfig cfgPost = ConfigManager::Load();
-            const bool isAiFocus = g_dictationRouter.IsFocusedTargetAiAssistant();
+            const bool isAiFocus = g_dictationRouter.IsFocusedTargetAiAssistant(activeId);
             const bool endsPunct = EndsWithSentencePunctuation(text);
             if (cfgPost.WhisperAutoSendOnPunctuation && isAiFocus && endsPunct) {
                 LOG_DEBUG("Whisper hotkey (mock): auto-send on punctuation triggered for AI "
@@ -1070,7 +1072,7 @@ void RunHotkeyRelease_Worker(WhisperPlugin::PhaseEState* state) {
             g_dictationRouter.InsertIntoFocusedInputText(text, activeId);
             LOG_DEBUG("Whisper hotkey: inserted %zu bytes of transcription", text.size());
             const TrackerConfig cfgPost = ConfigManager::Load();
-            const bool isAiFocus = g_dictationRouter.IsFocusedTargetAiAssistant();
+            const bool isAiFocus = g_dictationRouter.IsFocusedTargetAiAssistant(activeId);
             const bool endsPunct = EndsWithSentencePunctuation(text);
             if (cfgPost.WhisperAutoSendOnPunctuation && isAiFocus && endsPunct) {
                 LOG_DEBUG("Whisper hotkey: auto-send on punctuation triggered for AI Assistant");
@@ -1091,6 +1093,7 @@ smatchet::cmd::Command BuildSimulatePressCommand(WhisperPlugin::PhaseEState* sta
 
     Command c;
     c.Name = "whisper.simulate-press";
+    c.DeveloperOnly = true;
     c.Category = "whisper";
     c.Summary = "Simulate a hotkey press for bucket-E testing (no hardware key required).";
     c.Description = "Test-helper that triggers the Phase E onPress callback directly. Does not require the "
@@ -1130,6 +1133,7 @@ smatchet::cmd::Command BuildSimulateReleaseCommand(WhisperPlugin::PhaseEState* s
 
     Command c;
     c.Name = "whisper.simulate-release";
+    c.DeveloperOnly = true;
     c.Category = "whisper";
     c.Summary = "Simulate a hotkey release for bucket-E testing.";
     c.Description = "Test-helper that triggers the Phase E onRelease callback directly. Drains any PCM "

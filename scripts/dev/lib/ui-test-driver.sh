@@ -33,6 +33,12 @@
 #                                     swallow hover / nav / item registration
 #                                     (ConfigManager env override; test
 #                                     2026-08-06-bucket-e-prefs-body-and-modal-inhibition (c));
+#         SMATCHET_UITEST_FAIL_HOLLOW_RUN=1
+#                                   — a run whose every case logged "SKIP: ..." and
+#                                     returned reports failed, not passed (the
+#                                     software-GL carve-out is exempt). Set it to 0
+#                                     after the call in a driver whose whole filter
+#                                     may legitimately skip.
 #         SMATCHET_DB_PATH=<dir>/Smatchet_LocalCache.sqlite
 #                                   — the SQLite cache. Its default is the RELATIVE
 #                                     kDefaultDbPath, which opens in the child's
@@ -40,6 +46,9 @@
 #                                     driver), not under SMATCHET_USER_DATA.
 #                                     Always overridden, so a developer's own
 #                                     SMATCHET_DB_PATH can never reach a test run.
+#         SMATCHET_MCP_PORT=<port>  — SMATCHET_TEST_PORT, or a random one when that is
+#                                     unset or 0. The port `--spawn` tries before it
+#                                     launches anything; an --mcp-port flag wins.
 #       --seed writes UI_TEST_SEED_CONFIG as the profile's config: a configured
 #       profile (not read-only, no auto-opened Preferences, no
 #       ##WhisperSetupBanner floating over window headers). Leave it off for a
@@ -67,9 +76,19 @@
 #       `timeout` kills only <cmd>: a `--spawn` child it left running is the
 #       caller's to reap (CI: `taskkill //F //IM Smatchet.exe //T`; infra
 #       2026-12-11-bucket-e-timeout-520-does-not-bound-spawn-child).
+#       With UI_TEST_STDERR_FILE set, stderr goes to that file instead, so the
+#       `[spawn] ...` lines cannot land inside the one-line JSON envelope.
+#   ui_test_probe <timeout-secs> <needle> <exe> <cmd args...>
+#       Ask the exe a listing question (`cmd commands.list --spawn`) and look for
+#       <needle> in the answer. Returns 0 when found, 1 when the exe answered
+#       without it (the feature is compiled out: the driver may SKIP), and 2 when
+#       there was no answer (non-zero exit, timeout, or no `"ok": true` envelope),
+#       with the reason and the output tail on stderr. 2 is a FAIL: reporting it as
+#       "feature off" exits 0 on a machine where the scenario can never run.
 #   ui_test_reap_lingering [grace-secs]
-#       Windows CI only (a no-op without tasklist/taskkill). The --spawn CLI posts
-#       app.quit and returns without waiting for its child, so give a healthy child
+#       Windows CI only (a no-op without tasklist/taskkill). The --spawn CLI waits
+#       10 s for its child to exit, but not when it was killed at its own time limit
+#       or the command failed, so give a healthy child
 #       <grace-secs> (default 10) to finish tearing down; any Smatchet.exe still
 #       running after that is force-killed with its tree and a ::warning:: names it.
 #   ui_test_timed_out
@@ -195,6 +214,12 @@ ui_test_isolate_home() {
     fi
     export UI_TEST_HOME
     export SMATCHET_USER_DATA="$UI_TEST_HOME" SMATCHET_UPDATE_CHECK=0
+    export SMATCHET_UITEST_FAIL_HOLLOW_RUN=1
+    # Without --mcp-port, `cmd ... --spawn` drives whatever already answers on this port, else on the default one: the
+    # developer's running app. 0 means "any" to the drivers but "unset" to the exe.
+    SMATCHET_MCP_PORT="${SMATCHET_TEST_PORT:-0}"
+    if [ "$SMATCHET_MCP_PORT" = 0 ]; then SMATCHET_MCP_PORT="$((40000 + RANDOM % 20000))"; fi
+    export SMATCHET_MCP_PORT
     export SMATCHET_DB_PATH="$UI_TEST_HOME/Smatchet_LocalCache.sqlite"
     if [ "$shadow" -eq 1 ]; then
         export LOCALAPPDATA="$UI_TEST_HOME" APPDATA="$UI_TEST_HOME" XDG_CONFIG_HOME="$UI_TEST_HOME"
@@ -204,23 +229,52 @@ ui_test_isolate_home() {
 # shellcheck disable=SC2034 # UI_TEST_OUTPUT is this function's result, read by the sourcing driver
 ui_test_capture() {
     local secs="$1" out_file
+    local -a cmd
     shift
     UI_TEST_OUTPUT=""
     UI_TEST_RC=0
     out_file="$(mktemp 2>/dev/null || echo "${TMPDIR:-/tmp}/smatchet-ui-test-capture-$$")"
+    cmd=("$@")
     if command -v timeout >/dev/null 2>&1; then
-        timeout -k 5 "$secs" "$@" >"$out_file" 2>&1 </dev/null || UI_TEST_RC=$?
-        if ui_test_timed_out; then
-            echo "[$(_ui_test_tag)] WARN: hard timeout — '$*' ran past ${secs}s and was killed (exit $UI_TEST_RC)." >&2
-        fi
+        cmd=(timeout -k 5 "$secs" "$@")
     else
         echo "[$(_ui_test_tag)] WARN: 'timeout' not found — running without a wall-clock guard." >&2
-        "$@" >"$out_file" 2>&1 </dev/null || UI_TEST_RC=$?
+    fi
+    # Combined capture needs ONE shared handle (2>&1): opening the file twice gives a
+    # native Windows child two file pointers, and the streams overwrite each other.
+    if [ -n "${UI_TEST_STDERR_FILE:-}" ]; then
+        "${cmd[@]}" >"$out_file" 2>"$UI_TEST_STDERR_FILE" </dev/null || UI_TEST_RC=$?
+    else
+        "${cmd[@]}" >"$out_file" 2>&1 </dev/null || UI_TEST_RC=$?
+    fi
+    if [ "${cmd[0]}" = timeout ] && ui_test_timed_out; then
+        echo "[$(_ui_test_tag)] WARN: hard timeout — '$*' ran past ${secs}s and was killed (exit $UI_TEST_RC)." >&2
     fi
     UI_TEST_OUTPUT="$(cat "$out_file" 2>/dev/null || true)"
     # An orphaned grandchild may still hold the file open (Windows refuses the
     # delete then); a leftover temp file is harmless, a failed driver is not.
     rm -f "$out_file" 2>/dev/null || true
+    return 0
+}
+
+ui_test_probe() {
+    local secs="$1" needle="$2" why=""
+    shift 2
+    ui_test_capture "$secs" "$@"
+    if ui_test_timed_out; then
+        why="no answer within ${secs}s"
+    elif [ "$UI_TEST_RC" -ne 0 ]; then
+        why="exit $UI_TEST_RC"
+    elif ! grep -qE '"ok"[[:space:]]*:[[:space:]]*true' <<<"$UI_TEST_OUTPUT"; then
+        why="no ok:true envelope"
+    fi
+    if [ -n "$why" ]; then
+        echo "[$(_ui_test_tag)] probe failed ($why): $*" >&2
+        tail -n 20 <<<"$UI_TEST_OUTPUT" >&2
+        if [ -s "${UI_TEST_STDERR_FILE:-}" ]; then tail -n 20 "$UI_TEST_STDERR_FILE" >&2; fi
+        return 2
+    fi
+    grep -qF -- "$needle" <<<"$UI_TEST_OUTPUT" || return 1
     return 0
 }
 

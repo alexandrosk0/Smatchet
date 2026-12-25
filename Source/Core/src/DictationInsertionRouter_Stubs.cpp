@@ -56,6 +56,12 @@ void DictationInsertionRouter::InsertIntoFocusedInputText(const std::string& /*t
 void DictationInsertionRouter::RegisterInputTextWithItemId(char* /*buf*/, std::size_t /*cap*/, int* /*cursor*/,
                                                            unsigned int /*itemId*/) {}
 
+void DictationInsertionRouter::RegisterStringTarget(unsigned int /*itemId*/) {}
+
+void DictationInsertionRouter::UnregisterStringTarget(unsigned int /*itemId*/) {}
+
+std::string DictationInsertionRouter::TakeStringTargetText(unsigned int /*itemId*/) { return std::string(); }
+
 std::size_t DictationInsertionRouter::RegisteredCountForTest() const { return 0; }
 
 void DictationInsertionRouter::RegisterAiAssistantInputText(char* /*buf*/, std::size_t /*cap*/, int* /*cursor*/) {
@@ -63,7 +69,7 @@ void DictationInsertionRouter::RegisterAiAssistantInputText(char* /*buf*/, std::
     // the real impl is caught at CI link time by build-windows-no-whisper.
 }
 
-bool DictationInsertionRouter::IsFocusedTargetAiAssistant() const { return false; }
+bool DictationInsertionRouter::IsFocusedTargetAiAssistant(unsigned int /*activeId*/) const { return false; }
 
 void DictationInsertionRouter::SetAiAssistantSendCallback(std::function<void()> /*cb*/) {}
 

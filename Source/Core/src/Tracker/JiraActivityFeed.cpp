@@ -1,7 +1,6 @@
 #include "JiraActivityFeed.h"
 
 #include "JiraClient.h"
-#include "Json/BoundedJsonParse.h"
 #include "TunableLimits.h"
 #include "Logger.h"
 #include "StringUtil.h"
@@ -213,16 +212,13 @@ JiraClient::FetchUserActivity(const TrackerConfig& cfg, const std::string& accou
         if (!nextPageToken.empty()) {
             pageUrl += "&nextPageToken=" + UrlEncode(nextPageToken);
         }
-        auto resp = TrackerGetLogged("JiraClient", pageUrl, headers);
-        if (resp.status_code != 200) {
-            outError = "activity search failed: HTTP " + std::to_string(resp.status_code);
-            LOG_ERROR("JiraClient: %s account=%s", outError.c_str(), TruncateForLog(accountId, 40).c_str());
-            return FeedResult::Err(ClassifyRejectedHttpStatus(resp.status_code, outError));
+        const auto fetched = TrackerGetJsonOrLogError("JiraClient", pageUrl, headers, "activity search",
+                                                      "account=" + TruncateForLog(accountId, 40));
+        if (!fetched) {
+            return FeedResult::Err(fetched.error());
         }
         try {
-            // Bounded parse — the try can't catch a depth-bomb's destructor-time SIGSEGV
-            // (audit: unbounded-recursion-DoS). Discarded on failure → value() below hits the catch.
-            auto j = smatchet::json_safe::ParseBoundedOrDiscarded(resp.text);
+            const nlohmann::json& j = fetched.value();
             const auto issues = j.value("issues", nlohmann::json::array());
             if (issues.is_array()) {
                 progress.Total.fetch_add(static_cast<int>(issues.size()));

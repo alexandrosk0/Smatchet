@@ -516,7 +516,7 @@ bool DrawGridSearchSuggestions(const AppController& app, UiDrawSession& d, const
                                const ImVec2& rectMin, const ImVec2& rectSize, bool boxHot) {
     namespace gs = smatchet::gridsearch;
     JqlEditorState& acp = d.gridSearchAcp;
-    TrackerQueryAcp_TickDebouncedUserSearch(app, acp, meta, kind, app.IsTrackerOffline());
+    TrackerQueryAcp_TickPaneUserSearch(app, d.gridSearchAcpCacheKey, acp, meta, kind);
     if (!boxHot || acp.jqlAcpListDismissed || built != modeNow || modeNow == gs::GridSearchSuggestMode::Off) {
         return false;
     }
@@ -1223,7 +1223,9 @@ void DrawGridHeaderToolbar(AppController& app, UiDrawSession& d, ViewDefinition*
 
     // Mirror the icon-only button's rendered width: the FA glyph when the icon font
     // is loaded, else the "+ New Issue" text fallback (see DrawHeaderRightChips).
-    const char* newIssueBtnVisible = SmatchetAreFaIconsLoaded() ? ICON_FA_PEN_TO_SQUARE : "+ New Issue";
+    const char* newIssueBtnVisible = SmatchetAreFaIconsLoaded()
+                                         ? ICON_FA_PEN_TO_SQUARE
+                                         : SmatchetLocalization::T("new_issue.add_button", "+ New Issue");
     chips.btnW = ImGui::CalcTextSize(newIssueBtnVisible).x + ImGui::GetStyle().FramePadding.x * 2.0f;
     chips.between = ImGui::GetStyle().ItemSpacing.x * 2.5f;
 

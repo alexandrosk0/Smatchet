@@ -64,8 +64,11 @@ endif()
 # is a no-op when SMATCHET_SANITIZER is off (cmake/Sanitizers.cmake), so this one
 # block serves both the nightly TSan lane and the plain per-PR test lane, and the
 # subset can never silently diverge between them.
+# Exception: posix-core-check keeps the full rig under tsan too. SmatchetCommandsTests links that
+# preset's core archive, and the nightly TSan lane runs its AppController cases.
 option(SMATCHET_CORE_TEST_SUBSET "Build only the curated ImGui-free Core unit-test subset (SmatchetTsanTests target), no sanitizer" OFF)
-if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan") OR SMATCHET_CORE_TEST_SUBSET))
+if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
+   ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan") OR SMATCHET_CORE_TEST_SUBSET))
     add_executable(SmatchetTsanTests
         test_main.cpp
         # --- Pure-logic units (no threads) — prove the subset compiles + links
@@ -123,6 +126,9 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         Core/LocalCacheDbPathPure.test.cpp
         # Shared http/https/mailto policy for links handed to the OS open verb — header-only, no I/O.
         Core/ExternalUrlPolicyPure.test.cpp
+        # The xdg-open / open launcher shared by links and attachments (#2702): POSIX child reaping.
+        Core/SystemOpener.test.cpp
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/SystemOpener.cpp"
         # Cache status vocabulary + recovery record + startup notice wording (Persistence/LocalCacheStatusPure.h).
         Core/LocalCacheStatusPure.test.cpp
         # Desktop touchscreen gestures (TouchGesturePure.h: tap / long-press / pan / fling) and
@@ -408,6 +414,7 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         # FileIo module; both the Config writers and BackendAuditTrail resolve it here.
         "${CMAKE_SOURCE_DIR}/Source/Core/src/FileIo.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Views.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Panes.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ToolbarConfig.cpp"
         # ConfigManager's deeper closure: Load() round-trips the keybindings block
         # (KeybindingsConfig::Defaults/SetBindingHotkey/FindBindingIndex + its
@@ -458,6 +465,7 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         Core/TrackerIssueExistsProbe.test.cpp
         Core/Tracker2xxErrorGuard.test.cpp
         Core/BulkImportStatusPure.test.cpp
+        Core/TrackerFieldDisplayTextPure.test.cpp
         Core/TrackerFieldPayloadPure.test.cpp
         # Quality Pillar 6 comments (offline-first S7): sync carry-forward of the saved thread and
         # the comments-modal seed pick (header-only; the thread codec is CommentBlobFormatPure).
@@ -483,6 +491,7 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         Core/LookupFreshnessPure.test.cpp
         # The attachment disk cache (S13) and the shared download body cap.
         Core/AttachmentCachePure.test.cpp
+        Core/AttachmentOpenPolicyPure.test.cpp
         Core/AttachmentDiskCache.test.cpp
         Core/AttachmentStagingPure.test.cpp
         Core/AttachmentStagingStore.test.cpp
@@ -517,6 +526,7 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         Core/AnnotateContextCommentPure.test.cpp
         Core/OfflineQueueBackendSwap.test.cpp
         Core/ConfigSaveConcurrency.test.cpp
+        Core/ConfigUnreadableFile.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/OfflineQueueService.cpp"
         # Pending-action queue (Pillar 6 offline comments): service + its pure policy.
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/PendingActionQueueService.cpp"
@@ -539,6 +549,7 @@ if(UNIX AND ((DEFINED SMATCHET_SANITIZER AND SMATCHET_SANITIZER STREQUAL "tsan")
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/IssueCreatePipeline.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/IssueCreatePipelineHelpers.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldPayload.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldDisplayTextPure.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldPayloadPure.cpp"
         # TrackerFieldPayloadPure date<->API formatting: the pure half of CompactDateFormat
         # (TryParseJiraDateTime / FormatJiraDateOrDateTimeForApi), split out of the ImGui-bound
@@ -703,12 +714,15 @@ add_executable(SmatchetTests
     # user-facing-text-i18n-sweep — pin a sample of the keys added for literals that
     # previously bypassed the lookup (toasts, palette, toolbar editor, mobile shell).
     Core/I18nSweepLocalization.test.cpp
+    Core/LocalizationCoverage.test.cpp
     # #2591 - the local-database repair/recreate report strings, the sync toast and the Preferences > General
     # strings that stayed English under fr-FR (Sync/CacheRecreateReportText.h; SmatchetLocalization.cpp linked below).
     Core/CacheRebuildReportLocalization.test.cpp
     # #2633 - every "Preferences > Category > Section" path in a Source/ string literal names a page the
     # Preferences window renders (reads Ui/PreferencesSchema.cpp as text; SMATCHET_TESTS_REPO_ROOT below).
     Core/PreferencesPathHints.test.cpp
+    # Source scan: g_ui is declared once, in SmatchetUiSession.h.
+    Core/UiSessionDeclaration.test.cpp
     # #2671 - no u8 literal in Source/ holds a \x or octal escape >= 0x80 (MSVC re-encodes it as a code point); the
     # French recording labels are the exact bytes. Shares tests/_helpers/source_literal_scan.h with the test above.
     Core/U8HexEscapeGuard.test.cpp
@@ -718,6 +732,7 @@ add_executable(SmatchetTests
     # Header-only closure — no extra .cpp link (the header pulls only std).
     Core/LocalizationFormatGuard.test.cpp
     Core/ConfigSaveConcurrency.test.cpp
+    Core/ConfigUnreadableFile.test.cpp
     Core/MainThreadDispatcherDrain.test.cpp
     Core/StringSinkList.test.cpp
     Core/CacheEvictionPolicy.test.cpp
@@ -1032,6 +1047,7 @@ add_executable(SmatchetTests
     Core/JqlQuoteAware.test.cpp
     Core/PlanePagination.test.cpp
     Core/CommandPaletteFilterReset.test.cpp
+    Core/PaletteRowsPure.test.cpp
     Core/IconNegativeCacheBackoff.test.cpp
     Core/ResultExceptionSafety.test.cpp
     Core/McpSpawnTokenRetention.test.cpp
@@ -1165,6 +1181,8 @@ add_executable(SmatchetTests
     Core/LuaAutomationHookPolicyPure.test.cpp
     # SSRF guard — Lua imgui.image http(s)-URL refusal allowlist. Header-only pure predicate.
     Core/LuaImagePathPolicyPure.test.cpp
+    # Which Lua function names a scenario may bind as a cell provider. Header-only.
+    Core/LuaScenarioProviderNamePure.test.cpp
     # issue #2144 — Lua scripts-root derivation: answerable before Initialize latches
     # luaScriptsDirectory_ (plugin OnEarlyInit runs first), and empty rather than cwd-relative
     # when nothing is configured. Header-only pure decision; no extra production .cpp to link.
@@ -1218,6 +1236,7 @@ add_executable(SmatchetTests
     Core/MergeWatchNotifyPure.test.cpp
     Core/IsDescriptionLikeFieldId.test.cpp
     Core/SmatchetFieldViewerKindPure.test.cpp
+    Core/TrackerFieldDisplayTextPure.test.cpp
     Core/TrackerFieldPayloadPure.test.cpp
     Core/TrackerFieldCatalogPure.test.cpp
     Core/TicketSyncService.test.cpp
@@ -1276,6 +1295,8 @@ add_executable(SmatchetTests
     # TestEnvGuard extras persist. Same contract as ConfigManager.test.cpp and
     # ConfigSecretPersist.test.cpp in this target. Not a bucket-E UI case.
     Core/JiraBackendInstancesPersist.test.cpp
+    # A stored tracker token is used only for the site it was saved for.
+    Core/ConfigSecretSite.test.cpp
     # audit H2 — pure POSIX secret-at-rest loose-permission decision (IsLooseConfigFileMode,
     # defined in ConfigManager_PathUtils.cpp which is already linked below). No extra .cpp.
     Core/ConfigSecretFilePerms.test.cpp
@@ -1365,6 +1386,7 @@ add_executable(SmatchetTests
     Core/AiLuaPromptRateLimit.test.cpp
     Core/CliArgCoercion.test.cpp
     Core/CliExitCodes.test.cpp
+    Core/CliSpawnExit.test.cpp
     # EmitEnvelope flushes stdout before returning (the Bucket-E lane read an unflushed, lost envelope as a collapse).
     Core/CliEnvelopeEmit.test.cpp
     # Source-aware destructive guard (security audit 2026-06-13 #2/#3). Pure
@@ -1603,6 +1625,7 @@ add_executable(SmatchetTests
     Core/ProjectListLookup.test.cpp
     Core/KnownJiraProjects.test.cpp
     Core/AttachmentCachePure.test.cpp
+    Core/AttachmentOpenPolicyPure.test.cpp
     Core/AttachmentUncachedStore.test.cpp
     Core/AttachmentDiskCache.test.cpp
     # input-ux-w3-attachments-drop-paste S2 — staging store decisions + file work.
@@ -1748,6 +1771,9 @@ add_executable(SmatchetTests
     # Shared http/https/mailto policy for every link handed to the OS open verb (Markdown preview,
     # AppController::OpenUrl, Unreal host callback). Header-only pure helper, no production .cpp to link.
     Core/ExternalUrlPolicyPure.test.cpp
+    # The xdg-open / open launcher AttachmentAppUpdateService.cpp (linked below) starts viewers through.
+    Core/SystemOpener.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/SystemOpener.cpp"
     # Comments-modal generation-token stale-guard (monotonic Gen across opens +
     # post-refetch supersession). Header-only pure helper, no production .cpp to link.
     Core/SmatchetCommentsModalGenPure.test.cpp
@@ -1800,6 +1826,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/JqlUserDisplayPure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneQuerySuggestEnginePure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/MergeWatchNotifyPure.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldDisplayTextPure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldPayloadPure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldCatalogPure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/JqlProjectScope.cpp"
@@ -2077,6 +2104,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/AiPrefsValidator.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Standalone/CliArgCoercion.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Standalone/CliExitCodes.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Standalone/CliSpawnExit.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Standalone/CliEnvelope.cpp"
     # Natural-order key/issuekey sort — exercises CompareIssueKeyNatural
     # (inline in StringUtil.h) which CompareFieldValuesForSort dispatches to.
@@ -2127,6 +2155,8 @@ add_executable(SmatchetTests
     # input-ux-w3-attachments-drop-paste S1 — multipart upload classification + JiraClient attachment
     # upload / list over the same loopback fixture (cfg-less paths under TestEnvGuard).
     Core/JiraAttachmentHttp.test.cpp
+    # A Jira client keeps its writes on the site it was built for after the active site changes (#2734).
+    Core/JiraClientSiteBinding.test.cpp
     # backend-impl-coverage-recovery (debt.md 2026-06-07) — extend the JiraCatalogHttpFixture
     # pattern to the search / user-meta / comment-worklog paths of the JiraClient impl TUs that
     # entered the coverage denominator largely uncovered (the JiraIssueSearch / JiraUserAndMeta /
@@ -2194,6 +2224,8 @@ add_executable(SmatchetTests
     Core/PlaneIssueMutationHttp.test.cpp
     Core/LinearIssueMutationHttp.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearClient.cpp"
+    # JiraClientSiteBinding.test.cpp builds its client through the factory; the four clients it names are linked above.
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/DefaultTrackerBackendFactory.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearIssueMutation.cpp"
     # build-quality-velocity-hardening #32 — flaky-test quarantine mechanism self-test.
     # Demonstrates SMATCHET_QUARANTINED_TEST_CASE / SMATCHET_QT_CHECK env-flip behaviour.
@@ -2216,6 +2248,8 @@ add_executable(SmatchetTests
     # default-pane bootstrap (plan item 13) + GridPane per-pane sort-cache isolation
     # (plan items 7/10). ConfigManager_Panes.cpp is the new production TU.
     Core/ConfigManagerPanes.test.cpp
+    # smatchet_views.json / smatchet_panes.json that cannot be read (#2898).
+    Core/LayoutFileUnreadable.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Panes.cpp"
     # PR #962 review fixes — pure pane-request core (close sweep focus-reassignment
     # report, min-1 invariant, "+" duplicate, cross-backend view self-repair gate).
@@ -2294,6 +2328,8 @@ add_executable(SmatchetTests
     # malformed-skip). ImGuiHotkey.cpp links against the already-linked ImGuiLib;
     # KeybindingsConfig.cpp pulls only nlohmann (already linked).
     Core/ImGuiHotkey.test.cpp
+    # ImGui's default shell opener stays compiled out (#2703).
+    Core/ImGuiShellOpenDisabled.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/ImGuiHotkey.cpp"
     Core/KeybindingsConfig.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/KeybindingsConfig.cpp"
@@ -2740,9 +2776,21 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Commands/TicketCreateOffUiThread.posix.test.cpp
         # config.set through the real AppController poster into the UI session (#2770), and the completion post.
         Commands/ConfigSetLiveUi.posix.test.cpp
+        # The screenshot scenarios' pinned config fields: held through the capture, never saved, then released.
+        Commands/ScenarioPinnedConfig.posix.test.cpp
+        # Links and attachments handed to a stand-in xdg-open: argument, launch failure, reaping (#2702, #2703).
+        Core/ExternalOpen.posix.test.cpp
         Core/AppControllerFieldCatalog.posix.test.cpp
+        # A settings file that cannot be read at startup: saved recent picks survive, and the toast text (#2646).
+        Core/AppControllerUnreadableConfig.posix.test.cpp
+        # The same file runs in SmatchetTests: this is the binary that runs on Linux (#2898).
+        Core/LayoutFileUnreadable.test.cpp
+        # The same through the UI session: EnsurePanesLoaded and PersistPanes (#2898).
+        Core/PaneLayoutSession.posix.test.cpp
         # A Jira site switch re-arms every pane still on the previous Jira site to sync on the new one (#2446).
         Core/AppControllerJiraSiteSwitch.posix.test.cpp
+        # The same file runs in SmatchetTests: this is the binary that runs on Linux.
+        Core/JiraClientSiteBinding.test.cpp
         # The mention popup's people search never reaches, or credits its answer to, another site than the latched one.
         Core/AppControllerPaneBoundSearch.posix.test.cpp
         # File-backed by design (named in .coderabbit.yaml's test rules): the cache recreate deletes and reopens
@@ -2773,6 +2821,10 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         # The field-icon resolve orchestration through the grid entry point with the fetch, clock and launcher
         # seams: a dropped or throwing launch releases its in-flight key, and the backoff expires on a fake clock.
         Core/SmatchetFieldIconResolve.posix.test.cpp
+        # The attachment download over real redirects: which server receives the tracker credentials.
+        Core/TrackerDownloadRedirect.posix.test.cpp
+        # The controller's edit-meta prune also bounds the live transitions map (#2537): the call site itself.
+        Core/AppControllerTransitionsPrune.posix.test.cpp
     )
     target_include_directories(SmatchetCommandsTests PRIVATE
         "${CMAKE_SOURCE_DIR}/Source/Core/include"

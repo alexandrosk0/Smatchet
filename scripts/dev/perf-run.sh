@@ -112,6 +112,13 @@ if [[ ! -f "$EXE" ]]; then
 fi
 
 # -- run ---------------------------------------------------------------------
+# A throwaway profile and a port of its own: never the developer's running app or real profile. The perf.reset
+# launch below is its first, so the measured one starts on a profile that has been opened before.
+# SMATCHET_UI_TEST_HOME=<dir> measures on a copy of a profile you choose (the run writes to it, its MCP port included).
+# shellcheck source=scripts/dev/lib/ui-test-driver.sh
+. scripts/dev/lib/ui-test-driver.sh
+ui_test_isolate_home --shadow-platform-dirs
+
 echo "[perf-run] running scenario.run name=$SCENARIO_ID frames=$FRAMES --spawn"
 echo "[perf-run] output -> $ABS_OUT"
 
@@ -136,20 +143,16 @@ rm -f "$ABS_OUT"
 # --spawn mode the child's own stdout/stderr go to its log file, so the parent's
 # stdout is exactly the one envelope line.
 #
-# The envelope is authoritative over the exit code: on the CI runner the
-# post-scenario app.quit handshake can flake non-zero AFTER the scenario
-# completed and emitted its ok:true envelope (observed on the perf-gate-revival
-# step-3 run: scenarios printed ok:true JSON, then set -e killed this script on
-# the CLI's exit code and the workflow counted them as run_failures). Tolerate
-# rc!=0 iff the envelope carries a usable data block.
+# The envelope is authoritative over the exit code: a run counts when stdout holds a
+# usable data block. The CLI prints the envelope only once the app has shut down
+# without crashing, so a crash after the scenario (`child-died` on stderr) fails here.
 #
 # stdout goes to a FILE, not a `$(...)` pipe: the --spawn child inherits the CLI's stdout handle,
 # and one that outlives the CLI would hold the pipe open and wedge this script (infra
 # 2026-12-11-bucket-e-timeout-520-does-not-bound-spawn-child).
 rc=0
-spawn_err="$(mktemp)"
-spawn_stdout="$(mktemp)"
-trap 'rm -f "$spawn_err" "$spawn_stdout"' EXIT
+spawn_err="$UI_TEST_HOME/perf-run.stderr"
+spawn_stdout="$UI_TEST_HOME/perf-run.stdout"
 "$EXE" cmd scenario.run --name="$SCENARIO_ID" --frames="$FRAMES" --spawn --yes >"$spawn_stdout" 2>"$spawn_err" </dev/null || rc=$?
 spawn_out="$(cat "$spawn_stdout")"
 
@@ -174,7 +177,7 @@ with open(sys.argv[1], 'w', encoding='utf-8') as f:
     exit 1
 fi
 if [[ "$rc" -ne 0 ]]; then
-    echo "[perf-run] WARN: scenario.run exited rc=$rc but the result envelope is valid (quit-handshake flake) — continuing." >&2
+    echo "[perf-run] WARN: scenario.run exited rc=$rc but the result envelope is valid — continuing." >&2
 fi
 # Guard against a torn/empty write: the file must parse as JSON with rows.
 # Mirrors extract_rows() in perf-compare.py: when `data` exists and carries

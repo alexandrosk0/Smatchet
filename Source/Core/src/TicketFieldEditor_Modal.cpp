@@ -34,12 +34,6 @@
 // Routes all ImGui::* calls in this TU through the localization/wrapper namespace.
 #define ImGui SmatchetLocalizedImGui
 
-// g_ui — unconditional extern (defined in SmatchetUI.cpp without a
-// SMATCHET_WITH_LUA_AUTOMATION guard; the header-side extern is gated). Read for
-// the persisted default-view preference (cfg.DefaultLongTextEditorPreview) when
-// opening the long-text modal. Same shim DockGapSentinelScenario uses.
-extern UiDrawSession g_ui;
-
 #include <algorithm>
 #include <chrono>
 #include <cmath>

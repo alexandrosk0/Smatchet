@@ -108,8 +108,55 @@ jobs:
           echo "num=${num}" >> "$GITHUB_OUTPUT"
           echo "Resolved Dependabot PR #${num}; author verified as dependabot[bot]."
 
-      - name: Check out base develop (trusted sanctioned scripts)
+      - name: Hold third-party action bumps for the maintainer
+        # Supply chain: an unattended merge of a bumped action runs that action's new code in this
+        # repository's workflows, with their tokens. Actions published by GitHub itself (actions/*,
+        # github/*) are armed below; a bump of anyone else's action waits for a person to read the
+        # upstream change. Decided from the PR's own diff, and fails closed: if the diff cannot be
+        # read in full, nothing is armed.
+        id: scope
         if: steps.pr.outputs.num != ''
+        env:
+          PR_NUM: ${{ steps.pr.outputs.num }}
+        run: |
+          set -uo pipefail
+          hold() { echo "::notice::PR #${PR_NUM}: $1 — not arming auto-merge; left for the maintainer."; echo "armed=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          files=$(gh api "repos/${REPO}/pulls/${PR_NUM}/files?per_page=100" 2>/dev/null) || hold "the changed files could not be listed"
+          count=$(printf '%s' "$files" | jq 'length') || hold "the changed files could not be parsed"
+          [ "$count" -lt 100 ] || hold "the diff has 100 or more files"
+          missing=$(printf '%s' "$files" | jq '[.[] | select(.patch == null)] | length')
+          [ "$missing" = "0" ] || hold "a changed file has no readable patch"
+          outside=$(printf '%s' "$files" | jq -r '.[].filename' | grep -vE '^\.github/(workflows/[^/]+\.ya?ml|actions/.+/action\.ya?ml)$' || true)
+          [ -z "$outside" ] || hold "the PR changes files other than workflows and actions"
+          # What was judged must be what was tested and what will merge: the PR head is still the
+          # commit of the green run, and every commit on it is Dependabot's own: authored by the
+          # bot, committed by GitHub itself (web-flow) and carrying GitHub's signature. The author
+          # field alone is free text, and a signature alone can be any account's own key, so all
+          # three are required. A commit pushed to the branch by anyone else holds the PR.
+          head=$(gh api "repos/${REPO}/pulls/${PR_NUM}" --jq '.head.sha' 2>/dev/null) || hold "the PR head could not be read"
+          [ "$head" = "$HEAD_SHA" ] || hold "the PR head moved since the green run"
+          commits=$(gh api "repos/${REPO}/pulls/${PR_NUM}/commits?per_page=100" 2>/dev/null) || hold "the commits could not be listed"
+          foreign=$(printf '%s' "$commits" | jq '[.[] | select(.author.login != "dependabot[bot]" or .committer.login != "web-flow" or .commit.verification.verified != true)] | length') || hold "the commits could not be parsed"
+          total=$(printf '%s' "$commits" | jq 'length') || hold "the commits could not be parsed"
+          [ "$foreign" = "0" ] || hold "a commit is not a signed Dependabot commit"
+          { [ "$total" -ge 1 ] && [ "$total" -lt 100 ]; } || hold "the PR has no commits or 100 and more"
+          # Every changed line, added or removed, must be a `uses:` line. Anything else in a workflow
+          # (a run: step, a permissions: block, an input) is not an action bump.
+          changed=$(printf '%s' "$files" | jq -r '.[].patch' | grep -E '^[+-]' || true)
+          other=$(printf '%s\n' "$changed" | grep -vE '^[+-][[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*[^[:space:]#]+([[:space:]]+#.*)?[[:space:]]*$' | grep -v '^$' || true)
+          [ -z "$other" ] || hold "the diff changes more than uses: lines"
+          added=$(printf '%s\n' "$changed" | grep -E '^\+' | sed -E 's/^\+[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*//' || true)
+          owners=$(printf '%s\n' "$added" | grep -vE '^\./' | sed -E 's#/.*$##' | tr '[:upper:]' '[:lower:]' | grep -v '^$' | sort -u || true)
+          [ -n "$owners" ] || hold "no bumped action could be read from the diff"
+          third_party=$(printf '%s\n' "$owners" | grep -vE '^(actions|github)$' || true)
+          if [ -n "$third_party" ]; then
+            hold "bumps an action not published by GitHub ($(printf '%s' "$third_party" | tr '\n' ' '))"
+          fi
+          echo "armed=true" >> "$GITHUB_OUTPUT"
+          echo "PR #${PR_NUM} bumps only GitHub-published actions."
+
+      - name: Check out base develop (trusted sanctioned scripts)
+        if: steps.pr.outputs.num != '' && steps.scope.outputs.armed == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
@@ -122,7 +169,7 @@ jobs:
         # dependabot.yml) carries real supply-chain surface and must keep its CR
         # gate — so the waiver is gated on the dependabot/github_actions/ head ref
         # (matching the cr-finding-gate auto-pass scope).
-        if: steps.pr.outputs.num != '' && startsWith(github.event.workflow_run.head_branch, 'dependabot/github_actions/')
+        if: steps.pr.outputs.num != '' && steps.scope.outputs.armed == 'true' && startsWith(github.event.workflow_run.head_branch, 'dependabot/github_actions/')
         env:
           PR_NUM: ${{ steps.pr.outputs.num }}
         run: |
@@ -136,7 +183,7 @@ jobs:
             || echo "::warning::could not apply cr-out-of-band to #${PR_NUM} (poll still passes after the CR grace window)."
 
       - name: Arm squash auto-merge via safe-merge.sh (full gate poll)
-        if: steps.pr.outputs.num != ''
+        if: steps.pr.outputs.num != '' && steps.scope.outputs.armed == 'true'
         env:
           PR_NUM: ${{ steps.pr.outputs.num }}
           # ORCH_USER is the self-comment filter; set it to the bot so EVERY
@@ -153,6 +200,12 @@ jobs:
           SAFE_MERGE_SNAPSHOT_WAIT_SECONDS: "0"
         run: |
           set -uo pipefail
+          # The scope step judged HEAD_SHA. Nothing is armed for a head that moved since.
+          head_now=$(gh api "repos/${REPO}/pulls/${PR_NUM}" --jq '.head.sha' 2>/dev/null || true)
+          if [ "$head_now" != "$HEAD_SHA" ]; then
+            echo "::notice::PR #${PR_NUM} head is '${head_now:-unknown}', not the judged ${HEAD_SHA} — not arming auto-merge."
+            exit 0
+          fi
           echo "Routing Dependabot PR #${PR_NUM} through the sanctioned safe-merge.sh gate poll."
           # safe-merge.sh runs the FULL merge-gates poll (incl. the non-required
           # block-allowlist: Coverage / Sanitizer / Perf) and arms --squash --auto

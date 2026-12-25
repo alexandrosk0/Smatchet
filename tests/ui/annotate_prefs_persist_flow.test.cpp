@@ -64,6 +64,8 @@
 #include "Commands/Scenarios/UiTestScenario.h" // SmatchetActiveUiTestAppController
 #include "ConfigManager.h"
 
+#include <ghc/filesystem.hpp>
+
 #include "imgui.h"
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
@@ -76,14 +78,17 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <system_error>
 #include <thread>
 
 // Seams in Ui/AnnotateAnalysisUi_Preferences.cpp (SMATCHET_BUILD_UI_TESTS only).
 extern "C" void SmatchetUiTestDrawAnnotatePerforceFields(IAppThreading* threading, const char* pickedPath);
 extern "C" void SmatchetUiTestAnnotateP4ExeBegin(const char* path);
 extern "C" void SmatchetUiTestAnnotateP4ExeEnd();
+extern "C" const char* SmatchetUiTestAnnotateP4PickerStartDir();
 extern "C" const char* SmatchetUiTestAnnotateP4Exe();
 extern "C" const char* SmatchetUiTestAnnotateP4ExeVerdict();
+extern "C" void SmatchetUiTestAnnotateP4ExeSetText(const char* text);
 
 namespace {
 
@@ -215,7 +220,7 @@ void RunEditPersistReload(ImGuiTestContext* ctx, const char* typed, int expectPe
 
     s->snapshotOk = BeginConfigSnapshot(*s);
     if (!s->snapshotOk) {
-        ctx->LogInfo("skip: could not resolve/snapshot host config path (host-coupling)");
+        ctx->LogInfo("SKIP: could not resolve/snapshot host config path (host-coupling)");
         return;
     }
 
@@ -314,6 +319,8 @@ void RegisterExecutableRowCheck(ImGuiTestEngine* engine) {
         const bool picked =
             YieldUntilTrue(ctx, [] { return std::strcmp(SmatchetUiTestAnnotateP4Exe(), kPickedP4) == 0; }, 60);
         IM_CHECK_NO_RET(picked);
+        // The saved path was not found, so the picker got no start folder (looking one up could hold the UI thread).
+        IM_CHECK_STR_EQ_NO_RET(SmatchetUiTestAnnotateP4PickerStartDir(), "");
         const bool pickedChecked = YieldUntilTrue(
             ctx,
             [] {
@@ -322,6 +329,27 @@ void RegisterExecutableRowCheck(ImGuiTestEngine* engine) {
             },
             600);
         IM_CHECK_NO_RET(pickedChecked);
+
+        // Unsaved text in the field: the verdict on the saved path is not shown next to it. Browse to the path that is
+        // already saved puts that path back in the field.
+        SmatchetUiTestAnnotateP4ExeSetText("not saved yet");
+        IM_CHECK_STR_EQ_NO_RET(SmatchetUiTestAnnotateP4ExeVerdict(), "");
+        ctx->ItemClick("**/Browse...##p4exe");
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(VerdictStartsWith("File not found"));
+
+        // A file the check found: Browse opens in its folder. A name other than p4 is found, never run.
+        const ghc::filesystem::path dir = ghc::filesystem::temp_directory_path() / "smatchet-ui-test-p4-found";
+        ghc::filesystem::create_directories(dir);
+        const std::string found = (dir / "p4v.exe").string();
+        std::ofstream(found) << "not a program";
+        SmatchetUiTestAnnotateP4ExeBegin(found.c_str());
+        IM_CHECK_NO_RET(YieldUntilTrue(ctx, [] { return VerdictStartsWith("Found."); }, 600));
+        ctx->ItemClick("**/Browse...##p4exe");
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(SmatchetUiTestAnnotateP4PickerStartDir(), dir.string().c_str());
+        std::error_code ec;
+        ghc::filesystem::remove_all(dir, ec);
         SmatchetUiTestAnnotateP4ExeEnd();
     };
 }

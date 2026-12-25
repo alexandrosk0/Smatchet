@@ -10,9 +10,9 @@
 // line (a string literal; must not be null).
 namespace ExternalUrlOpen {
 
-/// Run the policy check only. Returns true when `url` may be opened; reports the refusal otherwise.
-/// For callers that hand an allowed URL to a host-provided opener instead of the OS.
-bool CheckOrNotify(const std::string& url, const char* caller);
+/// smatchet::urlpolicy::PrepareExternalUrlForLaunch, with a refusal reported. For callers that hand the URL
+/// to a host-provided opener instead of the OS.
+bool PrepareOrNotify(const std::string& url, const char* caller, std::string& outLaunchUrl);
 
 /// Check, then open with the OS default handler: ShellExecuteW on the UTF-16 URL (Windows), `open`
 /// (macOS) or `xdg-open` (Linux), never through a shell. Returns true when the launch was started.

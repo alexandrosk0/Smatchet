@@ -81,6 +81,52 @@ protected them.
    `SMATCHET_DEVIATION(` but no closing `)` emits `deviation-overdue` ("marker must be one line"),
    like an empty `revisit=`. Add a `--selftest` case and a bats case.
 
+- 2026-09-30 · deviation renewal · [debt] · P3 — toolbar and keybindings each parse args JSON and dispatch an internal command
+
+  Details: `Ui/SmatchetToolbarUi.cpp` (toolbar button) and `Ui/SmatchetUI.cpp` (keybinding dispatch)
+  both parse a stored args-JSON string with `json_safe::ParseBounded`, fall back to an empty object on
+  a parse error, fill a `CommandContext` with `CommandSource::Internal` and call
+  `app.Commands().Dispatch`. Only the log prefix differs. The toolbar copy carries a `rule=duplication`
+  exemption (the marker inside `SmatchetToolbarUi::DispatchButton` in `SmatchetToolbarUi.cpp`, which
+  carries its revisit date). `Ui/SmatchetImGuiHost.cpp` has a third, stricter variant (rejects
+  bad JSON with a ValidationError envelope) that should stay separate.
+
+  Concrete next action: add one UI-side helper, e.g.
+  `DispatchInternalCommand(AppController& app, const std::string& commandId, const std::string& argsJson, const char* logSource)`,
+  in an existing UI TU that already includes `AppController.h` (a new includer would trip the
+  `app-controller-fan-in` gate). Use it from both call sites and delete the toolbar exemption.
+  Resolution: already fixed on develop when checked. The toolbar and the keybinding dispatch both call
+  `smatchet::ui::DispatchCommandWithArgsText`, and the toolbar's duplication exemption is gone.
+  Status: applied (2026-12-22; was: open)
+  Last-reviewed: 2026-12-22
+
+- 2026-09-30 · deviation renewal · [debt] · P3 — tracker clients repeat the same GET / ParseBounded / error-classification idiom
+
+  Details: the Jira, GitHub, Plane and Linear clients each spell out the same sequence for a JSON GET:
+  `TrackerGetLogged`, a non-200 check that logs and maps a 2xx-other status to
+  `TrackerErrorUnknown(detail, status)` and every other status through `TrackerErrorFromHttpStatus`,
+  then `json_safe::ParseBounded` with a `TrackerErrorParse` on failure. `dup_audit.py` reports it as
+  cross-file clones. The earlier markers said de-duplicating would couple independent subsystems; it
+  would not, because all of these live in `Tracker/` and already share `TrackerHttpUtils`.
+
+  Update 2026-10-04: the 2xx-other guard, which had been added to each copy separately (DR20), is now
+  the existing `ClassifyRejectedHttpStatus` (`TrackerError.h`) at all 15 hand-rolled sites. That
+  removed three exemptions (`GitHubClient.cpp`, `JiraIssueSearch.cpp`, `LinearClient.cpp`). The rest
+  carry `rule=duplication` markers naming this entry, `revisit=2027-04-30`, in
+  `GitHubActivityFeed.cpp` ×2, `JiraUserAndMeta.cpp` ×2 (one is the shortened GET-reject prologue
+  shared with `JiraActivityFeed.cpp`), `PlaneActivityFeed.cpp` and `TrackerFieldCatalog.cpp`. The
+  `FetchGroupMembers` opening marker in `JiraUserAndMeta.cpp` names this entry too, at `revisit=2027-05-14`.
+
+  Concrete next action: add one helper next to `TrackerGetLogged` in `TrackerHttpUtils`, e.g.
+  `Result<nlohmann::json, TrackerError> TrackerGetJsonClassified(const char* tag, const std::string& url, const cpr::Header& headers, const char* what)`,
+  which returns the classified error for every failure exit. Move the call sites onto it one client
+  at a time, each with its existing HTTP-fixture tests, and delete the exemption at each moved site.
+  Resolution: `TrackerGetJson` / `TrackerGetJsonOrLogError` in `Tracker/TrackerHttpUtils.h` do the GET, classify a
+  rejected reply and parse the body, each failure with its error kind. The Jira, GitHub and Plane activity feeds,
+  the Jira user and group lookups and the Jira field-catalog helpers use them; their duplication markers are gone.
+  Status: applied (2026-12-22; was: open)
+  Last-reviewed: 2026-12-22
+
 - 2026-09-29 · offline-first calibration (S13) · [debt] · P3 — the bulk-import hydration prefetch retries a failed fetch every frame
 
   Details: `Ui/SmatchetBulkTicketsUi.cpp` calls `app.PrefetchIssueTicketsForKeys(keysNeedingHydration)`
@@ -98,6 +144,35 @@ protected them.
   clears the wait.
   Status: applied (offline-first follow-ups) — a failed prefetch holds its (backend key, issue key) entries back for `kLookupRetryAfterSeconds`; a connectivity recovery clears every backoff
   Last-reviewed: 2026-10-05
+
+- 2026-09-27 · CodeRabbit on the S9 PR (offline-first) · [debt] · P3 — a lost UI post-back leaves an in-flight latch set
+
+  Details: UI in-flight latches clear only in the callback a worker posts back with
+  `IMainThreadPoster::PostToMainThread`. Examples are the worklog Save latch, the comments-modal post
+  latch, the Annotate commit latch and the grid field-edit pump. `MainThreadDispatcher::PostToMainThread`
+  (`Source/Core/include/MainThreadDispatcher.h`) can lose that callback in two ways:
+  - It silently drops the OLDEST queued task once the queue reaches `kMaxQueueSize`.
+  - It throws if `push_back` cannot allocate.
+
+  In either case the latch stays set until restart, and that feature is disabled for that ticket. This
+  is not a crash, and it needs a saturated dispatcher or an out-of-memory condition.
+  `Ui/PendingActionSubmitAsync.h` retries once from its exit guard and logs, which is all a single
+  helper can do.
+
+  Concrete next action: give the dispatcher a lossless mode for completion callbacks. For example:
+  - never drop a task marked as a completion;
+  - reserve queue capacity up front so `push_back` cannot allocate;
+  - count and log every dropped task.
+  Alternatively, give latches a staleness timeout that a UI-thread tick clears, with a visible cue.
+  Re-scoped 2026-10-04 (backlog-sweep-2026-10): the dispatcher side landed (backlog-sweep PR #2296: PostCompletionToMainThread — overflow evicts the oldest droppable task, never a completion; completions have their own 4096 cap (oldest dropped, counted, LOG_ERROR); DroppedTaskCount() + rate-limited logging outside the lock; allocation failure caught; the grid field-edit commit and SubmitPendingActionAsync post completions). Remaining: AppController does not override IMainThreadPoster::PostCompletionToMainThread (needs AppController.h/.cpp, locked during the sweep), so posts through the poster interface still arrive as droppable — a one-line override forwarding to mainThreadDispatcher.
+  Resolution: `AppController` already overrode `IMainThreadPoster::PostCompletionToMainThread` on develop
+  (`AppController.h`, `AppController.cpp`), the one remaining step, and the latches named above post completions.
+  These whose only release is their post-back now do too: the bulk import load, the bulk export write, the bug
+  report submit, the installer download, the attachment open, dimension read and thumbnail decode, the toolbar's
+  appended buttons, the Perforce executable check, the bug-report and quick-create text generation, the annotate
+  user lookups, the assistant history load, and the Preferences connection, assistant, microphone and transcription tests.
+  Status: applied (2026-12-22; was: open)
+  Last-reviewed: 2026-12-22
 
 - 2026-09-24 · offline-first sweep · [debt] · P2 — the offline-queue counts run a SQLite SELECT on the UI thread every frame
 
@@ -207,6 +282,23 @@ slug can be closed the same way: open (and merge or close) a PR whose body
 carries `lock-slug: <slug>`. No push access to `refs/locks/*` required.
   Resolution: verified-in-tree 2026-10-04 (backlog-sweep-2026-10) — lock-staleness-sweep.sh's stale-lock Issue body offers the lock-slug PR path for agents without ref-write access; the sweep also gains a workflow_dispatch release path in this sweep.
   Status: applied (2026-10-04)
+
+- 2026-09-10 · orchestrator · [test] · P3 — Views - Jira domain picker has no bucket-E case (Linux cloud agent cannot launch Smatchet.exe)
+
+  Multiple Jira backend domains landed with bucket-A coverage (host normalize, inherit, cache
+  key, Save/Load extras, same-kind host recreate). The domain combo and extra-sites editor are
+  standard ImGui in `SmatchetViewsDashboardUi.cpp` / `SmatchetPreferencesUi.cpp`. This Linux
+  container cannot run the MSVC UI-test rig, so the ship-loop visual-validation exception
+  (`docs/agent-rules/ship-loops.md` § Visual-validation exception) stays a named manual residue.
+
+  Concrete next action: add a `preferences_tracker_switch`-style bucket-E scenario that adds a
+  second Jira domain in Preferences → Tracker, opens Views - Jira, switches the Domain combo,
+  and asserts the live origin + cache namespace follow. Gate it on the Windows UI-test preset.
+
+  Status: applied (2026-12-22)
+  Last-reviewed: 2026-09-10
+
+  Applied 2026-12-22. `JiraDeterministic/JiraSitePicker_SwitchesTheLiveSite` in `tests/ui/preferences_tracker_switch.test.cpp` picks the second site in the Views window and checks the live origin, the saved config and that the sync asked the new site. `JiraDeterministic/ExtraJiraSiteIsAddedSavedAndRemoved` in `tests/ui/tracker_first_run_setup.test.cpp` adds a site in Preferences, refuses duplicates, saves and removes it. The cache namespace is not asserted (doctest-covered).
 
 - 2026-09-07 · code-review · [debt] · P2 — worker-side missing-parent fetch gates on the ACTIVE view; the grid projection gates per pane
 

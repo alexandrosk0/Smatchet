@@ -5,8 +5,8 @@
 #include <string>
 #include <vector>
 
-// The facet chips' decisions (docs/plans/input-ux-w3-filter-without-jql.md S6) on every dialect. The UI harness has
-// only the Jira fixture backend, so the GitHub, Linear and Plane cases of the chip row are pinned here.
+// The facet chips' decisions (docs/plans/input-ux-w3-filter-without-jql.md S6) on every dialect. The UI tests
+// drive the chip row on Jira and GitHub panes; the Linear and Plane cases are pinned here only.
 
 namespace gf = smatchet::gridfacets;
 namespace qf = query_facets;

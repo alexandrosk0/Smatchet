@@ -19,6 +19,7 @@
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
 #include "Commands/Scenarios/UiTestScenario.h"
+#include "Config/ConfigManager.h" // what reached the disk
 #include "SmatchetUiModeIds.h"
 #include "SmatchetUiSession.h"
 #include "Ui/SmatchetToast.h" // the undo toast of a deleted view
@@ -30,14 +31,13 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <future>
 #include <nlohmann/json.hpp>
 #include <string>
 #include <vector>
-
-// g_ui — the shared UI-thread state bag the Views dashboard draws from.
-extern UiDrawSession g_ui;
 
 namespace {
 
@@ -959,9 +959,377 @@ void RegisterDashboardKeysAndStrip(ImGuiTestEngine* engine) {
     };
 }
 
+// ---- The editor's tabs: field ticks and sort keys, and the sidebar splitter ------------------------------
+
+// Yields until `pred` holds, for up to `seconds` of real time: disk writes are debounced on the real clock.
+template <typename Pred> bool WaitWallClock(ImGuiTestContext* ctx, Pred pred, int seconds = 5) {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+    while (std::chrono::steady_clock::now() < until) {
+        for (int i = 0; i < 10; ++i) {
+            ctx->Yield();
+        }
+        if (pred()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The view as smatchet_views.json holds it; an empty Id when it is not there.
+ViewDefinition ViewOnDisk(const std::string& id) {
+    const PersistentViewsFile file = ConfigManager::LoadPersistentViewsFromDisk();
+    for (const auto& backend : file.Backends) {
+        for (const ViewDefinition& view : backend.second.Views) {
+            if (view.Id == id) {
+                return view;
+            }
+        }
+    }
+    return ViewDefinition();
+}
+
+bool HasColumn(const ViewDefinition& view, const std::string& key) {
+    return std::any_of(view.Columns.begin(), view.Columns.end(), [&](const ViewColumn& c) { return c.Key == key; });
+}
+
+// Clicks `ref` with no toast over it: "View saved" and "View created" lie on top of the editor.
+void ClickClearOfToasts(ImGuiTestContext* ctx, const std::string& ref) {
+    SmatchetToastManager::Instance().DismissAllLive();
+    ctx->Yield(2);
+    ctx->ItemClick(ref.c_str());
+}
+
+// Opens the editor on a tab and points the refs at the pane; false (and a failed check) on timeout.
+bool OpenEditorTab(ImGuiTestContext* ctx, AppController* app, const std::string& viewId, const char* tab) {
+    ImGuiWindow* pane = OpenDashboardOn(ctx, app, viewId);
+    IM_CHECK_RETV(pane != nullptr, false);
+    ctx->SetRef(pane);
+    ClickClearOfToasts(ctx, std::string("##ViewsEditorTabs/") + tab);
+    ctx->Yield(2);
+    return true;
+}
+
+// Clicks a view's row in the sidebar, as a user switches views.
+void ClickSidebarRow(ImGuiTestContext* ctx, const std::string& viewId) {
+    ImGuiWindow* list = FindLiveSidebarChild("/ViewsSidebarList_");
+    IM_CHECK_NO_RET(list != nullptr);
+    if (list != nullptr) {
+        ctx->SetRef(list);
+        ClickClearOfToasts(ctx, viewId + "/##row");
+        ctx->Yield(3);
+    }
+}
+
+// The tick box of `fieldId` in the Fields tab: 1 ticked, 0 not, -1 when the tab does not show it.
+int FieldTick(ImGuiTestContext* ctx, const std::string& fieldId) {
+    ImGuiWindow* list = FindLiveSidebarChild("/##AvailableScroll_");
+    if (list == nullptr) {
+        return -1;
+    }
+    ctx->SetRef(list);
+    const ImGuiTestItemInfo box = ctx->ItemInfo(("##ViewField_" + fieldId).c_str(), ImGuiTestOpFlags_NoError);
+    if (box.ID == 0) {
+        return -1;
+    }
+    return (box.StatusFlags & ImGuiItemStatusFlags_Checked) != 0 ? 1 : 0;
+}
+
+void ClickFieldTick(ImGuiTestContext* ctx, const std::string& fieldId) {
+    ctx->SetRef(FindLiveSidebarChild("/##AvailableScroll_"));
+    ClickClearOfToasts(ctx, "##ViewField_" + fieldId);
+    ctx->Yield(2);
+}
+
+void ClickApplyAndSync(ImGuiTestContext* ctx) {
+    ctx->SetRef(FindLiveEditorPane());
+    ClickClearOfToasts(ctx, kApplyRef);
+    ctx->Yield(3);
+}
+
+// Runs `body(a, b)` over two views of its own, and removes them.
+void WithTwoViews(ImGuiTestContext* ctx, AppController* app,
+                  const std::function<void(const std::string&, const std::string&)>& body) {
+    ViewsDashboardStateGuard guard;
+    g_ui.cfg.UiMode = UiMode::Desktop;
+    g_ui.cfg.BackendHasBeenReachable = true;
+    const bool queryUnsaved = g_ui.viewsDirty;
+    g_ui.viewsDirty = false; // an unsaved query left by another test would hold back the layout autosave
+    const std::string startView = CurrentViewId(ctx, app);
+    std::vector<std::string> created;
+    for (const char* name : {"zz editor tabs A", "zz editor tabs B"}) {
+        nlohmann::json args;
+        args["name"] = name;
+        const smatchet::cmd::CommandResult r = RunCommand(ctx, app, "view.create", args);
+        IM_CHECK_NO_RET(r.Ok && r.Data);
+        if (r.Ok && r.Data) {
+            created.push_back(r.Data->value("id", std::string()));
+        }
+        ctx->Yield(3); // the deferred create lands
+    }
+    if (created.size() == 2) {
+        SetSidebarSearch("");
+        g_ui.fieldSearchBuf[0] = '\0';
+        body(created[0], created[1]);
+    }
+    g_ui.requestViewsDashboardFocus = false;
+    g_ui.viewsPendingActivateId.clear();
+    g_ui.viewDraftId = kReseedSentinel; // drop a draft a failed check left, so the switch back does not ask
+    ctx->Yield(2);
+    for (const std::string& id : created) {
+        nlohmann::json del;
+        del["id"] = id;
+        RunCommand(ctx, app, "view.delete", del);
+    }
+    if (!startView.empty()) {
+        nlohmann::json back;
+        back["id"] = startView;
+        RunCommand(ctx, app, "view.activate", back);
+    }
+    g_ui.viewsDirty = queryUnsaved;
+    SmatchetToastManager::Instance().DismissAllLive();
+    ctx->Yield();
+}
+
+// A tick in the Fields tab: kept in the draft, asked about on a switch, saved by Apply & Sync, and still there
+// after going to another view and back. Clearing every field sticks the same way.
+void CheckFieldTicks(ImGuiTestContext* ctx, AppController* app, const std::string& a, const std::string& b) {
+    if (!OpenEditorTab(ctx, app, a, "Fields")) {
+        return;
+    }
+    app->RefreshFieldCatalog(g_ui.cfg);
+    ctx->Yield(2);
+    // The last catalog field the view does not show: the end of the list is where a truncated copy lost ticks.
+    std::string field;
+    for (const TrackerField& f : *app->GetAvailableFields()) {
+        if (f.Id != "id" && FieldTick(ctx, f.Id) == 0) {
+            field = f.Id;
+        }
+    }
+    IM_CHECK(!field.empty());
+    const std::string column = "field:" + field;
+
+    ClickFieldTick(ctx, field);
+    IM_CHECK_EQ_NO_RET(FieldTick(ctx, field), 1);
+    IM_CHECK_NO_RET(!HasColumn(g_ui.viewDraftBase, column)); // not saved yet
+    ClickApplyAndSync(ctx);
+    IM_CHECK_NO_RET(WaitWallClock(ctx, [&] { return HasColumn(ViewOnDisk(a), column); }));
+
+    ClickSidebarRow(ctx, b);
+    IM_CHECK_STR_EQ(g_ui.viewDraftId.c_str(), b.c_str()); // nothing unsaved, so no question
+    IM_CHECK_EQ_NO_RET(FieldTick(ctx, field), 0);         // the tick did not leak into the other view
+    ClickSidebarRow(ctx, a);
+    IM_CHECK_STR_EQ(g_ui.viewDraftId.c_str(), a.c_str());
+    IM_CHECK_EQ_NO_RET(FieldTick(ctx, field), 1);
+
+    // Unsaved: the switch asks. Discarding drops the change, saving keeps it.
+    ClickFieldTick(ctx, field);
+    ClickSidebarRow(ctx, b);
+    IM_CHECK_STR_EQ(g_ui.viewDraftId.c_str(), a.c_str());
+    ctx->ItemClick("//$FOCUSED/Discard & switch");
+    ctx->Yield(3);
+    IM_CHECK_STR_EQ(g_ui.viewDraftId.c_str(), b.c_str());
+    ClickSidebarRow(ctx, a);
+    IM_CHECK_EQ_NO_RET(FieldTick(ctx, field), 1);
+    ClickFieldTick(ctx, field);
+    ClickSidebarRow(ctx, b);
+    ctx->ItemClick("//$FOCUSED/Save & switch");
+    ctx->Yield(3);
+    IM_CHECK_STR_EQ(g_ui.viewDraftId.c_str(), b.c_str());
+    IM_CHECK_NO_RET(WaitWallClock(ctx, [&] { return !HasColumn(ViewOnDisk(a), column); }));
+    ClickSidebarRow(ctx, a);
+    IM_CHECK_EQ_NO_RET(FieldTick(ctx, field), 0);
+
+    ctx->SetRef(FindLiveSidebarChild("/ViewsFieldsAvailable_"));
+    ClickClearOfToasts(ctx, "Clear visible");
+    ClickApplyAndSync(ctx);
+    ClickSidebarRow(ctx, b);
+    ClickSidebarRow(ctx, a);
+    IM_CHECK_STR_EQ(g_ui.viewDraftId.c_str(), a.c_str());
+    for (const ViewColumn& c : g_ui.viewDraft.Columns) {
+        IM_CHECK_STR_EQ_NO_RET(c.Key.c_str(), "id");
+    }
+    IM_CHECK_NO_RET(WaitWallClock(ctx, [&] {
+        const ViewDefinition saved = ViewOnDisk(a);
+        return saved.Id == a && saved.Fields.empty();
+    }));
+}
+
+// The Sort tab: add a key, step its direction, remove it. Each change is saved on its own.
+void CheckSortTab(ImGuiTestContext* ctx, AppController* app, const std::string& a) {
+    if (!OpenEditorTab(ctx, app, a, "Sort")) {
+        return;
+    }
+    const auto savedDirection = [&a](int want) {
+        const ViewDefinition saved = ViewOnDisk(a);
+        return saved.SortSpecs.size() == 1 && saved.SortSpecs[0].ColumnKey == "id" &&
+               saved.SortSpecs[0].Direction == want;
+    };
+    IM_CHECK_NO_RET(ViewOnDisk(a).SortSpecs.empty());
+    ctx->SetRef(FindLiveEditorPane());
+    ClickClearOfToasts(ctx, "##ViewsEditorTabs/Sort/+ Add sort key");
+    ctx->ItemClick("//$FOCUSED/ID");
+    IM_CHECK_NO_RET(WaitWallClock(ctx, [&] { return savedDirection(1); }));
+    const auto clickInRow = [ctx](const char* item) {
+        ctx->SetRef(FindLiveSidebarChild("/##SortScroll_"));
+        ClickClearOfToasts(ctx, std::string("$$0/") + item);
+    };
+    clickInRow("Asc");
+    IM_CHECK_NO_RET(WaitWallClock(ctx, [&] { return savedDirection(2); }));
+    clickInRow("Desc"); // to "no direction", which the file leaves out
+    IM_CHECK_NO_RET(WaitWallClock(ctx, [&] { return ViewOnDisk(a).SortSpecs.empty(); }));
+    clickInRow("\xE2\x80\x94");
+    IM_CHECK_NO_RET(WaitWallClock(ctx, [&] { return savedDirection(1); }));
+    clickInRow("X");
+    IM_CHECK_NO_RET(WaitWallClock(ctx, [&] { return ViewOnDisk(a).SortSpecs.empty(); }));
+}
+
+// Waits for the toast that names `viewName`, checks its title and type, and that the action raised no second one.
+// The sync an action starts raises toasts of its own, which name no view.
+void CheckOneToast(ImGuiTestContext* ctx, const char* title, const std::string& viewName, ToastType type) {
+    const auto raised = [&viewName] {
+        std::vector<ToastHistoryEntry> named;
+        for (const ToastHistoryEntry& entry : SmatchetToastManager::Instance().History()) {
+            if (entry.Message.find(viewName) != std::string::npos) {
+                named.push_back(entry);
+            }
+        }
+        return named;
+    };
+    IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return !raised().empty(); }, 60));
+    ctx->Yield(5);
+    const std::vector<ToastHistoryEntry> named = raised();
+    IM_CHECK_EQ_NO_RET(static_cast<int>(named.size()), 1);
+    if (!named.empty()) {
+        IM_CHECK_STR_EQ_NO_RET(named.front().Title.c_str(), title);
+        IM_CHECK_STR_EQ_NO_RET(named.front().Message.c_str(), viewName.c_str());
+        IM_CHECK_NO_RET(named.front().Type == type);
+    }
+    SmatchetToastManager::Instance().ClearHistory();
+}
+
+// Save, discard, duplicate and delete each answer with one toast that names the view.
+void CheckViewToasts(ImGuiTestContext* ctx, AppController* app, const std::string& a) {
+    if (!OpenEditorTab(ctx, app, a, "Sort")) {
+        return;
+    }
+    SmatchetToastManager& toasts = SmatchetToastManager::Instance();
+    const std::string name = "zz editor tabs A";
+    toasts.ClearHistory();
+    ClickApplyAndSync(ctx);
+    CheckOneToast(ctx, "View saved", name, ToastType::Success);
+
+    g_ui.viewDraft.Name += " edited";
+    ctx->Yield(2);
+    ctx->SetRef(FindLiveEditorPane());
+    ClickClearOfToasts(ctx, "Discard");
+    CheckOneToast(ctx, "Discarded changes", name, ToastType::Info);
+
+    const std::vector<std::string> before = ViewIdsInOrder(ctx, app);
+    const auto openRowMenu = [ctx, &toasts](const std::string& viewId) {
+        toasts.DismissAllLive();
+        ctx->Yield(2);
+        ctx->SetRef(FindLiveSidebarChild("/ViewsSidebarList_"));
+        ctx->ItemClick((viewId + "/##row").c_str(), ImGuiMouseButton_Right);
+    };
+    openRowMenu(a);
+    ctx->ItemClick("//$FOCUSED/Duplicate");
+    CheckOneToast(ctx, "View duplicated", name + " (copy)", ToastType::Success);
+    std::string copy;
+    for (const std::string& id : ViewIdsInOrder(ctx, app)) {
+        if (std::find(before.begin(), before.end(), id) == before.end()) {
+            copy = id;
+        }
+    }
+    IM_CHECK(!copy.empty());
+    openRowMenu(copy);
+    ctx->ItemClick("//$FOCUSED/Delete view...");
+    ctx->Yield(3);
+    ctx->ItemClick("//$FOCUSED/Delete");
+    CheckOneToast(ctx, "View deleted", name + " (copy)", ToastType::Success);
+    IM_CHECK_NO_RET(!HasView(ctx, app, copy));
+}
+
+bool FieldCatalogFixtureActive() {
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4996) // getenv: cross-platform
+#endif
+    const char* fixture = std::getenv("SMATCHET_TEST_JIRA_BACKEND_FIXTURE");
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+    return fixture != nullptr && std::strstr(fixture, "grid-spreadsheet") != nullptr;
+}
+
+void RegisterEditorTabs(ImGuiTestEngine* engine) {
+    // In the group that runs on the grid-spreadsheet fixture, the one with a field catalog to tick.
+    ImGuiTest* fields = IM_REGISTER_TEST(engine, "GridSpreadsheet", "ViewsEditor_FieldTicksSurviveSwitch");
+    fields->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr || !FieldCatalogFixtureActive()) {
+            ctx->LogInfo("SKIP: grid-spreadsheet fixture not active");
+            return;
+        }
+        WithTwoViews(ctx, app, [&](const std::string& a, const std::string& b) { CheckFieldTicks(ctx, app, a, b); });
+    };
+    ImGuiTest* sort = IM_REGISTER_TEST(engine, "ViewsEditorHeader", "SortTab_KeyAddedSteppedRemoved");
+    sort->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        WithTwoViews(ctx, app, [&](const std::string& a, const std::string&) { CheckSortTab(ctx, app, a); });
+    };
+    ImGuiTest* toasts = IM_REGISTER_TEST(engine, "ViewsEditorHeader", "Toasts_OnePerActionNamingTheView");
+    toasts->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        WithTwoViews(ctx, app, [&](const std::string& a, const std::string&) { CheckViewToasts(ctx, app, a); });
+    };
+}
+
+// The sidebar's width is the user's: dragging the splitter saves it for the next launch.
+void CheckSidebarSplitter(ImGuiTestContext* ctx, AppController* app) {
+    ViewsDashboardStateGuard guard;
+    g_ui.cfg.UiMode = UiMode::Desktop;
+    const float before = g_ui.cfg.ViewsSidebarWidth;
+    const bool opened = OpenDashboardOn(ctx, app, CurrentViewId(ctx, app)) != nullptr;
+    IM_CHECK(opened);
+    g_ui.cfg.ViewsSidebarWidth = 200.0f;
+    ctx->Yield(2);
+    ctx->SetRef(kViewsWindow);
+    const float shown = g_ui.cfg.ViewsSidebarWidth; // clamped to what the window leaves room for
+    ctx->ItemDragWithDelta("##ViewsSidebarSplitter", ImVec2(-15.0f, 0.0f));
+    const float dragged = g_ui.cfg.ViewsSidebarWidth;
+    IM_CHECK_LT_NO_RET(dragged, shown - 5.0f);
+    IM_CHECK_NO_RET(
+        WaitWallClock(ctx, [&] { return ImFabs(ConfigManager::LoadSaved().ViewsSidebarWidth - dragged) < 0.5f; }));
+    g_ui.cfg.ViewsSidebarWidth = before;
+    ConfigManager::Update([before](TrackerConfig& c) { c.ViewsSidebarWidth = before; });
+}
+
+void RegisterSidebarSplitter(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "ViewsEditorHeader", "SidebarSplitter_DragIsSaved");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        CheckSidebarSplitter(ctx, app);
+        ctx->Yield();
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterViewsEditorHeaderTests(ImGuiTestEngine* engine) {
+    RegisterEditorTabs(engine);
+    RegisterSidebarSplitter(engine);
     RegisterDashboardKeysAndStrip(engine);
     RegisterActionButtonOrder(engine);
     RegisterViewSwitchKeys(engine);

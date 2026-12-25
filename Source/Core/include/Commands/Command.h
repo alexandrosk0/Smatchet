@@ -61,7 +61,9 @@ enum class ErrorCode {
     NotFound,
     BackendError,
     DryRunUnsupported,
-    Timeout
+    Timeout,
+    /// Refused because of who is asking, not how: no flag or argument changes the answer.
+    Forbidden
 };
 
 /// Stable kebab-case string for an `ErrorCode`. Never localized.
@@ -123,6 +125,14 @@ inline bool IsAutomationSource(CommandSource s) {
     return s == CommandSource::Cli || s == CommandSource::Mcp || s == CommandSource::Lua;
 }
 
+/// True when the caller is not the person at this computer: an MCP client (an AI agent, or anything
+/// that holds the token) or a Lua script. Both act on text other people wrote (ticket bodies,
+/// comments, script files), so a "confirmation" they attach to their own call is not a person's
+/// decision. The command line run in-process (`Cli`) is the user at their own terminal and is not
+/// in this set. Use IsRemoteControl(ctx) for the decision: it also knows the one MCP caller that is
+/// the user's terminal.
+inline bool IsRemoteControlSource(CommandSource s) { return s == CommandSource::Mcp || s == CommandSource::Lua; }
+
 /// Pure source-trust decision for the destructive guard. Returns true when the
 /// dispatch MUST be blocked with `ErrorCode::ConfirmRequired`. The rule under the
 /// "require-confirm destructive on non-UI sources" posture:
@@ -146,6 +156,14 @@ inline bool RequiresExplicitConfirm(CommandSource source, bool destructive, bool
     return !confirmed;
 }
 
+/// True when a command that evaluates Lua passed by the caller must be refused: it came over MCP while the server's
+/// "Allow MCP run_lua" setting is off. The MCP `run_lua` tool obeys the same setting. No other source is affected: the
+/// CLI's own process, the palette and Lua itself are not the surface the setting closes. A CLI command that attaches
+/// to a running instance arrives over MCP and is refused.
+inline bool RefusesLuaOverMcp(CommandSource source, bool evaluatesLua, bool mcpLuaAllowed) {
+    return evaluatesLua && source == CommandSource::Mcp && !mcpLuaAllowed;
+}
+
 struct CommandContext {
     /// Scenario drive path: the runner reads this facet when a scenario command
     /// starts and passes it to the scenario lifecycle hooks. Writers that hold
@@ -163,11 +181,25 @@ struct CommandContext {
     bool DryRun = false;
     /// Spawn-mode async wait ceiling. 0 = no cap. Surfaced as `__timeout_ms` over MCP.
     int TimeoutMs = 0;
+    /// Set by the MCP server from the `mcpAllowLuaExecution` value it runs with; no other source needs it. Off by
+    /// default, so an MCP context that does not say is refused (RefusesLuaOverMcp).
+    bool McpLuaAllowed = false;
     /// False when a successful run must not be listed in the registry's recents: the palette's view switcher
     /// runs view.activate with an id, and a recent "View Activate" row would ask for a raw id (it records
     /// view.switcher instead).
     bool RecordRecent = true;
+    /// True for a command the local command line sent to the instance it started for that command
+    /// (`cmd <name> --spawn`; LocalCommandLineSession.h). It still arrives over MCP, so Source stays
+    /// Mcp and everything keyed on that is unchanged; this only says the caller is the person at the
+    /// terminal, not a client of the user's open window.
+    bool FromLocalCommandLine = false;
 };
+
+/// True when the caller is an MCP client or a Lua script and not the user's own terminal: the callers
+/// that may not run a LocalUserOnly command or make a change that widens what they can reach.
+inline bool IsRemoteControl(const CommandContext& ctx) {
+    return IsRemoteControlSource(ctx.Source) && !ctx.FromLocalCommandLine;
+}
 
 struct Command {
     std::string Name;        ///< dotted, e.g. "tickets.search_active"
@@ -183,6 +215,16 @@ struct Command {
     bool Idempotent = true;
     bool AsyncSafe = true;        ///< false => spawn-mode driver must wait on PendingAsyncResult()
     bool DryRunSupported = false; ///< honors ctx.DryRun by computing diff without mutating
+    /// Never runs for an MCP client or a Lua script (IsRemoteControl), with or without
+    /// `__confirm`: the command would let that caller widen what it may do (run code on the main
+    /// Lua state, approve a script for auto-run, take the app down). The person at the keyboard
+    /// still runs it from the palette, the menus or the command line (`cmd <name> --spawn`).
+    bool LocalUserOnly = false;
+    /// A diagnostics or test command: the palette leaves it out of its list and its recents until the typed text
+    /// is the start of its dotted id ("debug."). Every other surface (CLI, MCP, Lua, scenarios, keybindings) is
+    /// unaffected.
+    bool DeveloperOnly = false;
+    bool EvaluatesLua = false; ///< runs Lua code given in its arguments; see RefusesLuaOverMcp
 
     /// Back-compat names. e.g. "list_active_tickets" -> "tickets.list_active".
     std::vector<std::string> Aliases;

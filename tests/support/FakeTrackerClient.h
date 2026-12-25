@@ -623,6 +623,15 @@ class FakeTrackerClient : public ITrackerBackend,
             return Result<TrackerIssueAttachment, TrackerError>::Err(network_->MakeError());
         }
         uploadAttachmentCalls_.push_back(UploadAttachmentCall{issueKey, absolutePath});
+        uploadAttachmentCallCount_.fetch_add(1, std::memory_order_release);
+        std::shared_future<void> hold;
+        {
+            std::lock_guard<std::mutex> lock(uploadAttachmentHoldMutex_);
+            hold = uploadAttachmentHold_;
+        }
+        if (hold.valid()) {
+            hold.wait(); // on the upload worker: keeps the upload in flight until the test releases it
+        }
         TrackerIssueAttachment landed;
         const std::size_t slash = absolutePath.find_last_of("/\\");
         landed.FileName = slash == std::string::npos ? absolutePath : absolutePath.substr(slash + 1);
@@ -882,6 +891,14 @@ class FakeTrackerClient : public ITrackerBackend,
     void EnqueueListAttachmentsResult(TrackerError error) { listReplies_.push_back(std::move(error)); }
     void SetUploadCreatedAtSec(std::int64_t sec) { uploadCreatedAtSec_ = sec; }
     const std::vector<UploadAttachmentCall>& UploadAttachmentCalls() const { return uploadAttachmentCalls_; }
+    /// UploadIssueAttachment calls so far, safe to poll from another thread while an upload worker runs.
+    std::size_t UploadAttachmentCallCount() const { return uploadAttachmentCallCount_.load(std::memory_order_acquire); }
+    /// Keep each UploadIssueAttachment waiting (after it is recorded) until `gate` is ready, so a test can act
+    /// while an upload is in flight. Pass a default-constructed future to stop holding.
+    void HoldUploadAttachment(std::shared_future<void> gate) {
+        std::lock_guard<std::mutex> lock(uploadAttachmentHoldMutex_);
+        uploadAttachmentHold_ = std::move(gate);
+    }
     std::size_t ListAttachmentsCallCount() const { return listAttachmentsCalls_; }
     std::vector<TrackerIssueAttachment>& ListedAttachments(const std::string& issueKey) {
         return listedAttachments_[issueKey];
@@ -1508,6 +1525,9 @@ class FakeTrackerClient : public ITrackerBackend,
     std::atomic<std::size_t> addCommentCallCount_{0};
     std::mutex addCommentHoldMutex_;
     std::shared_future<void> addCommentHold_;
+    std::atomic<std::size_t> uploadAttachmentCallCount_{0};
+    std::mutex uploadAttachmentHoldMutex_;
+    std::shared_future<void> uploadAttachmentHold_;
     std::mutex updateIssueFieldsHoldMutex_;
     std::shared_future<void> updateIssueFieldsHold_;
     std::vector<AddWorklogCall> addWorklogCalls_;

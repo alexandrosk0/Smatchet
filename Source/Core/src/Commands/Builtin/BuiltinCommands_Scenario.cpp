@@ -42,6 +42,7 @@ void RegisterScenarioCommands(CommandRegistry& reg, IAppScenarios& app, IMainThr
                                     const std::vector<std::string> names = app.Scenarios().ListNames();
                                     return CommandResult::Success(PaginateString(names, 500, 0));
                                 });
+        c.DeveloperOnly = true;
         reg.Register(std::move(c));
     }
 
@@ -71,6 +72,7 @@ void RegisterScenarioCommands(CommandRegistry& reg, IAppScenarios& app, IMainThr
             PInt("frames", "Frame count to run.", 600),
             PString("outPath", "Output JSON file path (default: auto-generated in <userData>/perf/)."),
         };
+        c.DeveloperOnly = true;
         reg.Register(std::move(c));
     }
 
@@ -85,6 +87,7 @@ void RegisterScenarioCommands(CommandRegistry& reg, IAppScenarios& app, IMainThr
                                         return CommandResult::Success({{"wasCancelled", was}});
                                     });
                                 });
+        c.DeveloperOnly = true;
         reg.Register(std::move(c));
     }
 }

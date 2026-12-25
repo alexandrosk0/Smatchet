@@ -169,3 +169,12 @@ TEST_CASE("ResolveLinearRequestAuth — live key authoritative, url falls back")
     CHECK(def.ApiUrl == std::string(kDefaultLinearApiUrl));
     CHECK(def.ApiKey == "key2");
 }
+
+TEST_CASE("NormalizeLinearApiUrl — the API key is never sent over cleartext http to another machine" *
+          doctest::test_suite("[high-risk]")) {
+    using smatchet::linear::NormalizeLinearApiUrl;
+    CHECK(NormalizeLinearApiUrl("http://linear.corp.example.com/graphql/") ==
+          "https://linear.corp.example.com/graphql");
+    CHECK(NormalizeLinearApiUrl("linear.corp.example.com/graphql") == "https://linear.corp.example.com/graphql");
+    CHECK(NormalizeLinearApiUrl("http://127.0.0.1:18081/graphql") == "http://127.0.0.1:18081/graphql");
+}

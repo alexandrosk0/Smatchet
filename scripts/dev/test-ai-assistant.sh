@@ -18,10 +18,12 @@
 #   SMATCHET_EXE        path to Smatchet.exe (default build/ninja-iter-msvc/...)
 #   SMATCHET_TEST_PORT  MCP port for --spawn (default random in [40000, 60000))
 #   PYTHON              python interpreter (default `python`)
+#   SMATCHET_PROBE_TIMEOUT_SECS  feature-probe timeout (default 60)
 #
 # Exit codes:
 #   0 — scenario passed=true (or SKIP — no exe / feature off)
-#   1 — scenario passed=false / dispatch failure / parse failure
+#   1 — scenario passed=false / dispatch failure / parse failure / the feature
+#       probe got no answer / a run past its timeout
 
 set -euo pipefail
 
@@ -41,23 +43,41 @@ if ! command -v "$PY" >/dev/null 2>&1; then
     exit 1
 fi
 
-# Probe: the scenario is registered only when SMATCHET_WITH_AI is compiled in.
-PROBE_OUTPUT=$(SMATCHET_TEST_PORT="$TEST_PORT" "$EXE" cmd scenario.list --spawn 2>/dev/null || true)
-if ! grep -q 'ai-assistant-send-s2-s4-s5' <<<"$PROBE_OUTPUT"; then
+# shellcheck source=scripts/dev/lib/ui-test-driver.sh
+. scripts/dev/lib/ui-test-driver.sh
+# A throwaway profile: the developer's own one is shared with other running
+# instances, whose instance.json token makes the spawn handshake fail (HTTP 401).
+ui_test_isolate_home --seed
+export SMATCHET_TEST_PORT="$TEST_PORT"
+# Keep stderr out of the captured stdout: the JSON envelope is one long line, and
+# "[spawn] ..." lines interleaved into it break the per-line parse below.
+SPAWN_ERR="$UI_TEST_HOME/spawn-stderr.log"
+UI_TEST_STDERR_FILE="$SPAWN_ERR"
+
+# The scenario is registered only when SMATCHET_WITH_AI is compiled in.
+PROBE_RC=0
+ui_test_probe "${SMATCHET_PROBE_TIMEOUT_SECS:-60}" 'ai-assistant-send-s2-s4-s5' "$EXE" cmd scenario.list --spawn || PROBE_RC=$?
+if [ "$PROBE_RC" -eq 1 ]; then
     echo "[ai-assistant] SKIP: ai-assistant-send-s2-s4-s5 not registered (SMATCHET_WITH_AI=OFF)."
     exit 0
+elif [ "$PROBE_RC" -ne 0 ]; then
+    echo "[ai-assistant] FAIL: could not ask $EXE what it supports (scenario.list)"
+    echo "Passed: 0  Failed: 1"
+    exit 1
 fi
 
 echo "[ai-assistant] Running ai-assistant-send-s2-s4-s5 scenario via $EXE ..."
-SPAWN_ERR=$(mktemp)
-trap 'rm -f "$SPAWN_ERR"' EXIT
-RESULT=$(SMATCHET_TEST_PORT="$TEST_PORT" "$EXE" cmd scenario.run \
-    --name=ai-assistant-send-s2-s4-s5 --yes --spawn 2>"$SPAWN_ERR" || true)
+ui_test_capture 180 "$EXE" cmd scenario.run --name=ai-assistant-send-s2-s4-s5 --yes --spawn
+RESULT="$UI_TEST_OUTPUT"
 
 echo "$RESULT" | tail -200
 if [ -s "$SPAWN_ERR" ]; then
     echo "[ai-assistant] --- spawn stderr ---"
     tail -50 "$SPAWN_ERR"
+fi
+if ui_test_timed_out; then
+    echo "[ai-assistant] FAIL: the scenario ran past its 180 s limit and was killed" >&2
+    exit 1
 fi
 
 # Extract a nested field (dotted path under data) via python — fail closed on a

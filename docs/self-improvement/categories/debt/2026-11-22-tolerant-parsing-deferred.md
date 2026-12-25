@@ -8,7 +8,7 @@ Details:
 
 Already tracked elsewhere: the inline line under the grid search box (#63) is in
 `docs/plans/input-ux-w3-filter-without-jql.md`; the annotate checked-field UI cases are
-`test/2026-11-18-annotate-checked-field-ui-cases.md`.
+in place (group `TolerantParse`, archived 2026-12-22).
 
 Concrete next action:
 Add the preference when a user asks for it.

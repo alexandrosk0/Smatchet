@@ -12,44 +12,42 @@ namespace mcp {
 
 /// Outcome of the MCP spawn-token adoption decision at (re)start (finding DR12a).
 struct McpAuthTokenPlan {
-    std::string effectiveToken;     ///< value the running server's auth token should take
-    std::string retainedSpawnToken; ///< spawn token to persist for a later restart re-adoption
-    bool scrubSpawnEnv = false;     ///< whether SMATCHET_MCP_SPAWN_TOKEN was read this start and should be unset
+    std::string effectiveToken;      ///< value the running server's auth token should take
+    std::string retainedSpawnToken;  ///< spawn token to persist for a later restart re-adoption
+    std::string replacedConfigToken; ///< configured token the spawn token stands in for; persisted with it
 };
 
-/// Pure spawn-token adoption policy (finding DR12a). An ephemeral --spawn child has no
-/// persisted mcp_auth_token yet adopts the parent's per-spawn SMATCHET_MCP_SPAWN_TOKEN and
-/// scrubs it from the env. Because the env var is gone on a later restart, the token must be
-/// retained in plugin state so a re-adoption keeps the server authenticated instead of coming
-/// back tokenless and 401ing every parent request. An operator-configured token always wins and
-/// is never overridden. `retainedSpawnToken` is the token adopted on a prior start (empty on the
-/// first). Returns the token to run with, the token to persist, and whether to scrub the env.
+/// Pure spawn-token adoption policy (finding DR12a). A --spawn child gets a one-time token from its parent
+/// (`envSpawnToken`; empty in any other app). It is used in place of the token configured at that moment (or of none),
+/// so the parent never needs the operator's own token. The child scrubs the env var, so the spawn token is retained in
+/// plugin state: a later start of the same plugin instance re-adopts it instead of 401ing every parent request. Once
+/// the configured token changes to another non-empty value, that one wins. `retainedSpawnToken` and
+/// `replacedConfigToken` are the values of the previous plan (empty on the first start).
 inline McpAuthTokenPlan PlanMcpAuthToken(const std::string& configToken, const std::string& envSpawnToken,
-                                         const std::string& retainedSpawnToken) {
+                                         const std::string& retainedSpawnToken,
+                                         const std::string& replacedConfigToken) {
     McpAuthTokenPlan plan;
-    plan.retainedSpawnToken = retainedSpawnToken;
-    if (!configToken.empty()) {
-        plan.effectiveToken = configToken;
+    if (!envSpawnToken.empty()) {
+        plan.effectiveToken = envSpawnToken;
+        plan.retainedSpawnToken = envSpawnToken;
+        plan.replacedConfigToken = configToken;
         return plan;
     }
-    const std::string spawnToken = !envSpawnToken.empty() ? envSpawnToken : retainedSpawnToken;
-    plan.effectiveToken = spawnToken;
-    plan.retainedSpawnToken = spawnToken;
-    plan.scrubSpawnEnv = !envSpawnToken.empty();
+    plan.retainedSpawnToken = retainedSpawnToken;
+    plan.replacedConfigToken = replacedConfigToken;
+    const bool spawnTokenStands =
+        !retainedSpawnToken.empty() && (configToken.empty() || configToken == replacedConfigToken);
+    plan.effectiveToken = spawnTokenStands ? retainedSpawnToken : configToken;
     return plan;
 }
 
 /// Pure restart-decision helper (finding DR12a). Answers whether the running server's token
-/// already satisfies the config, so NeedsRestart does not force a spurious tokenless restart.
-/// An exact match with the configured token satisfies it; so does an empty config when the
-/// server is running the retained spawn token (that adopted token is the expected state, not
-/// empty). Any other divergence means a real restart is warranted.
+/// already satisfies the config, so NeedsRestart does not force a spurious restart: it does when a
+/// start with this config would run the same token.
 inline bool McpAuthTokenSatisfiesConfig(const std::string& runningToken, const std::string& configToken,
-                                        const std::string& retainedSpawnToken) {
-    if (runningToken == configToken) {
-        return true;
-    }
-    return configToken.empty() && !retainedSpawnToken.empty() && runningToken == retainedSpawnToken;
+                                        const std::string& retainedSpawnToken, const std::string& replacedConfigToken) {
+    return runningToken ==
+           PlanMcpAuthToken(configToken, std::string(), retainedSpawnToken, replacedConfigToken).effectiveToken;
 }
 
 } // namespace mcp

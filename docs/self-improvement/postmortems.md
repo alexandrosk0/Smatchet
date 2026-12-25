@@ -93,7 +93,7 @@ None. Review availability and lock ownership are not something a code reviewer s
 ### Filed as
 - [`categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md`](categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md) (existing, P1; **Observed on** updated)
 - [`categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md`](categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md) (existing, P2; **Observed on** updated)
-- [`categories/tooling/2026-11-29-postmortem-owed-drops-a-waiver-that-greened-its-own-gate.md`](categories/tooling/2026-11-29-postmortem-owed-drops-a-waiver-that-greened-its-own-gate.md) (existing, P2; **Observed on** updated)
+- [`categories/tooling/2026-11-29-postmortem-owed-drops-a-waiver-that-greened-its-own-gate.md`](categories/applied.md) (existing, P2; **Observed on** updated)
 
 ## 2026-12-08 · PR #2631, #2640, #2655, #2657, #2672, #2674, #2675 · override: `cr-out-of-band` on all seven (with a `cr-disposition:` label); red check: `CodeRabbit` on #2631, #2640, #2655, #2674
 
@@ -156,7 +156,7 @@ None. Lock ownership is not something a code reviewer scores, and no defect is k
 
 ### Filed as
 - [`categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md`](categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md) (existing, P2; **Observed on** updated)
-- [`categories/tooling/2026-11-29-postmortem-owed-drops-a-waiver-that-greened-its-own-gate.md`](categories/tooling/2026-11-29-postmortem-owed-drops-a-waiver-that-greened-its-own-gate.md) (existing, P2; **Observed on** updated)
+- [`categories/tooling/2026-11-29-postmortem-owed-drops-a-waiver-that-greened-its-own-gate.md`](categories/applied.md) (existing, P2; **Observed on** updated)
 
 ## 2026-12-05 · PR #2569, #2575, #2576, #2578, #2581, #2582, #2583, #2584, #2586, #2587, #2588, #2593, #2594, #2599, #2610, #2612, #2613, #2616, #2618, #2619, #2621 · override: `cr-out-of-band` on all twenty-one (with `cr-disposition:cr-auto-review-disabled`), plus `bugbot-out-of-band` on seven and `tests-out-of-band` on #2569
 
@@ -212,8 +212,8 @@ None. Review availability, a pure file move and ledger bookkeeping are not somet
 
 ### Filed as
 - [`categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md`](categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md) (existing, P1; **Observed on** updated)
-- [`categories/tooling/2026-11-29-postmortem-owed-drops-a-waiver-that-greened-its-own-gate.md`](categories/tooling/2026-11-29-postmortem-owed-drops-a-waiver-that-greened-its-own-gate.md) (existing, P2; **Observed on** updated)
-- [`categories/tooling/2026-11-26-merge-snapshot-rows-stay-uncommitted-in-the-merging-worktree.md`](categories/tooling/2026-11-26-merge-snapshot-rows-stay-uncommitted-in-the-merging-worktree.md) (existing, P2; **Observed on** updated)
+- [`categories/tooling/2026-11-29-postmortem-owed-drops-a-waiver-that-greened-its-own-gate.md`](categories/applied.md) (existing, P2; **Observed on** updated)
+- [`categories/tooling/2026-11-26-merge-snapshot-rows-stay-uncommitted-in-the-merging-worktree.md`](categories/applied.md) (existing, P2; **Observed on** updated)
 
 ## 2026-11-29 · PR #2561, #2563, #2566, #2567, #2571, #2572, #2574 · override: `cr-out-of-band` on all seven (with a `cr-disposition:` label), plus `bugbot-out-of-band` on #2572 and #2574
 
@@ -254,10 +254,10 @@ None new for the waivers: they are the known no-automatic-review shape, which th
 None. Review availability and ledger bookkeeping are not something a code reviewer scores, and no defect is known to have shipped under these labels.
 
 ### Filed as
-- [`categories/tooling/2026-11-29-postmortem-owed-drops-a-waiver-that-greened-its-own-gate.md`](categories/tooling/2026-11-29-postmortem-owed-drops-a-waiver-that-greened-its-own-gate.md) (new, P2)
+- [`categories/tooling/2026-11-29-postmortem-owed-drops-a-waiver-that-greened-its-own-gate.md`](categories/applied.md) (new, P2)
 - [`categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md`](categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md) (existing, P1; **Observed on** updated)
-- [`categories/tooling/2026-11-26-merge-snapshot-rows-stay-uncommitted-in-the-merging-worktree.md`](categories/tooling/2026-11-26-merge-snapshot-rows-stay-uncommitted-in-the-merging-worktree.md) (existing, P2; **Observed on** updated)
-- [`categories/tooling/2026-11-28-ledger-label-projection-drops-bugbot-override.md`](categories/tooling/2026-11-28-ledger-label-projection-drops-bugbot-override.md) (existing, P2; **Observed on** updated)
+- [`categories/tooling/2026-11-26-merge-snapshot-rows-stay-uncommitted-in-the-merging-worktree.md`](categories/applied.md) (existing, P2; **Observed on** updated)
+- [`categories/tooling/2026-11-28-ledger-label-projection-drops-bugbot-override.md`](categories/applied.md) (existing, P2; **Observed on** updated)
 
 ## 2026-11-28 · PR #2547, #2552, #2555, #2556, #2557, #2559, #2562, #2565 · override: `cr-out-of-band` on all eight (with `cr-disposition:cr-auto-review-disabled`), plus `bugbot-out-of-band` on #2559 and #2562
 
@@ -298,8 +298,8 @@ None. Review availability and ledger bookkeeping are not something a code review
 
 ### Filed as
 - [`categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md`](categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md) (existing, P1; **Observed on** updated)
-- [`categories/tooling/2026-11-26-merge-snapshot-rows-stay-uncommitted-in-the-merging-worktree.md`](categories/tooling/2026-11-26-merge-snapshot-rows-stay-uncommitted-in-the-merging-worktree.md) (existing, P2; **Observed on** updated)
-- [`categories/tooling/2026-11-28-ledger-label-projection-drops-bugbot-override.md`](categories/tooling/2026-11-28-ledger-label-projection-drops-bugbot-override.md) (new, P2)
+- [`categories/tooling/2026-11-26-merge-snapshot-rows-stay-uncommitted-in-the-merging-worktree.md`](categories/applied.md) (existing, P2; **Observed on** updated)
+- [`categories/tooling/2026-11-28-ledger-label-projection-drops-bugbot-override.md`](categories/applied.md) (new, P2)
 
 ## 2026-11-28 · PR #2538 · override: `cr-out-of-band` on an `agent-layer` pointer bump, where no override label is sanctioned
 
@@ -361,8 +361,8 @@ None. Lock ownership and a recorded test-delta waiver are not something a code r
 
 ### Filed as
 - [`categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md`](categories/tooling/2026-10-06-plan-lock-gate-reds-on-merge-clean-overlaps.md) (existing, P2; **Observed on** updated)
-- [`categories/tooling/2026-11-28-lock-claim-does-not-name-open-prs-editing-the-claimed-files.md`](categories/tooling/2026-11-28-lock-claim-does-not-name-open-prs-editing-the-claimed-files.md) (new, P3)
-- [`categories/test/2026-11-28-transitions-prune-hook-has-no-call-site-test.md`](categories/test/2026-11-28-transitions-prune-hook-has-no-call-site-test.md) (new, P3)
+- [`categories/tooling/2026-11-28-lock-claim-does-not-name-open-prs-editing-the-claimed-files.md`](categories/applied.md) (new, P3)
+- [`categories/test/2026-11-28-transitions-prune-hook-has-no-call-site-test.md`](categories/applied.md) (new, P3)
 
 ## 2026-11-28 · PR #2516, #2517, #2520, #2523, #2525, #2526, #2527, #2530, #2531, #2532, #2534, #2536, #2537, #2539, #2540, #2541, #2542, #2543, #2544, #2545, #2546, #2548, #2550, #2551 · override: `cr-out-of-band` on all 24 (with `cr-disposition:cr-auto-review-disabled`)
 
@@ -416,7 +416,7 @@ None. Review availability and ledger bookkeeping are not something a code review
 
 ### Filed as
 - [`categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md`](categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md) (existing, P1; **Observed on** updated)
-- [`categories/tooling/2026-11-26-merge-snapshot-rows-stay-uncommitted-in-the-merging-worktree.md`](categories/tooling/2026-11-26-merge-snapshot-rows-stay-uncommitted-in-the-merging-worktree.md) (existing, P2; **Observed on** updated)
+- [`categories/tooling/2026-11-26-merge-snapshot-rows-stay-uncommitted-in-the-merging-worktree.md`](categories/applied.md) (existing, P2; **Observed on** updated)
 
 ## 2026-11-26 · PR #2367, #2373, #2377, #2383, #2388, #2393, #2399, #2519 · override: `cr-out-of-band` on all eight (with `cr-disposition:cr-auto-review-disabled`)
 
@@ -454,7 +454,7 @@ None. Review availability and ledger bookkeeping are not something a code review
 
 ### Filed as
 - [`categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md`](categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md) (existing, P1; **Observed on** updated)
-- [`categories/tooling/2026-11-26-merge-snapshot-rows-stay-uncommitted-in-the-merging-worktree.md`](categories/tooling/2026-11-26-merge-snapshot-rows-stay-uncommitted-in-the-merging-worktree.md) (existing, P2; **Observed on** updated)
+- [`categories/tooling/2026-11-26-merge-snapshot-rows-stay-uncommitted-in-the-merging-worktree.md`](categories/applied.md) (existing, P2; **Observed on** updated)
 
 ## 2026-11-26 · PR #2490, #2494, #2496, #2515 · merged on gate scripts run from a stale checkout (plan CI-proof gate not evaluated)
 
@@ -482,7 +482,7 @@ A stale `merge-gates.sh` refuses `GATES_PASSED` unless the caller opts into `war
 None — not agent-reviewable. This is which copy of a script ran, not a diff a reviewer scores.
 
 ### Filed as
-[`categories/tooling/2026-11-26-stale-merge-gates-only-warns-and-an-in-session-poller-merges-anyway.md`](categories/tooling/2026-11-26-stale-merge-gates-only-warns-and-an-in-session-poller-merges-anyway.md) (new, P1).
+[`categories/tooling/2026-11-26-stale-merge-gates-only-warns-and-an-in-session-poller-merges-anyway.md`](categories/applied.md) (new, P1).
 
 ## 2026-11-26 · PR #2437, #2438, #2485, #2490, #2492, #2493, #2495, #2496, #2497 · override: `cr-out-of-band` on all nine (with `cr-disposition:cr-auto-review-disabled`)
 
@@ -525,7 +525,7 @@ None. Review availability and ledger bookkeeping are not something a code review
 
 ### Filed as
 - [`categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md`](categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md) (existing, P1; **Observed on** updated)
-- [`categories/tooling/2026-11-26-merge-snapshot-rows-stay-uncommitted-in-the-merging-worktree.md`](categories/tooling/2026-11-26-merge-snapshot-rows-stay-uncommitted-in-the-merging-worktree.md) (new, P2)
+- [`categories/tooling/2026-11-26-merge-snapshot-rows-stay-uncommitted-in-the-merging-worktree.md`](categories/applied.md) (new, P2)
 
 ## 2026-11-26 · PR #2488, #2494 · override: `plan-lock-out-of-band` on both; red check: `Plan-lock gate` on #2488; `cr-out-of-band` on #2494
 
@@ -554,8 +554,8 @@ None — the #2488 override was legitimate, with a disposition line naming the h
 None — not agent-reviewable. These are lock-ordering decisions, and no defect is known to have shipped on the overlaps.
 
 ### Filed as
-- [`categories/tooling/2026-11-20-postmortem-owed-flags-an-override-whose-gate-passed-on-the-merged-head.md`](categories/tooling/2026-11-20-postmortem-owed-flags-an-override-whose-gate-passed-on-the-merged-head.md) (existing, P3; **Observed on** updated)
-- [`categories/tooling/2026-11-25-merge-gates-name-the-cancelled-suite-behind-a-phantom-blocked.md`](categories/tooling/2026-11-25-merge-gates-name-the-cancelled-suite-behind-a-phantom-blocked.md) (existing, P2; **Observed on** updated)
+- [`categories/tooling/2026-11-20-postmortem-owed-flags-an-override-whose-gate-passed-on-the-merged-head.md`](categories/applied.md) (existing, P3; **Observed on** updated)
+- [`categories/tooling/2026-11-25-merge-gates-name-the-cancelled-suite-behind-a-phantom-blocked.md`](categories/applied.md) (existing, P2; **Observed on** updated)
 
 ## 2026-11-26 · PR #2484 · override: `tests-out-of-band` on a behaviour-preserving file split
 
@@ -607,7 +607,7 @@ The `cr-out-of-band` waivers: none, each is a deliberate override the user appro
 None. A cancelled check suite hidden behind a passing attempt is not something a code reviewer scores, so the miss is not agent-reviewable.
 
 ### Filed as
-[`tooling/2026-11-25-merge-gates-name-the-cancelled-suite-behind-a-phantom-blocked.md`](categories/tooling/2026-11-25-merge-gates-name-the-cancelled-suite-behind-a-phantom-blocked.md).
+[`tooling/2026-11-25-merge-gates-name-the-cancelled-suite-behind-a-phantom-blocked.md`](categories/applied.md).
 
 ## 2026-11-21 · PR #2468 (develop red on its merge commit), #2470 (the fix) · red check: `Bucket-E UI tests (Mesa headless GL)` on develop run 44917896468; override: `cr-out-of-band` on #2452, #2469, #2470
 
@@ -666,7 +666,7 @@ None for the CodeRabbit waivers: each was a deliberate, user-approved override. 
 None. The waivers are decisions, and the #2450 gap is a CI re-run race, so neither is agent-reviewable.
 
 ### Filed as
-[`categories/process/2026-11-21-perf-rerun-in-flight-at-merge-and-failed-after-2450.md`](categories/process/2026-11-21-perf-rerun-in-flight-at-merge-and-failed-after-2450.md); the `cr-out-of-band` / label-only trigger noise is already in [`categories/tooling/2026-11-20-postmortem-owed-flags-an-override-whose-gate-passed-on-the-merged-head.md`](categories/tooling/2026-11-20-postmortem-owed-flags-an-override-whose-gate-passed-on-the-merged-head.md).
+[`categories/process/2026-11-21-perf-rerun-in-flight-at-merge-and-failed-after-2450.md`](categories/process/2026-11-21-perf-rerun-in-flight-at-merge-and-failed-after-2450.md); the `cr-out-of-band` / label-only trigger noise is already in [`categories/tooling/2026-11-20-postmortem-owed-flags-an-override-whose-gate-passed-on-the-merged-head.md`](categories/applied.md).
 
 ## 2026-11-20 · PR #2440, #2441 · override: `cr-out-of-band` + `plan-lock-out-of-band` on both (CodeRabbit `skipped` on both merged heads; `Plan-lock gate` green on both)
 
@@ -700,7 +700,7 @@ None — not agent-reviewable. These are review-availability and detector-precis
 
 ### Filed as
 - [`categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md`](categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md) (existing, P1; **Observed on** updated)
-- [`categories/tooling/2026-11-20-postmortem-owed-flags-an-override-whose-gate-passed-on-the-merged-head.md`](categories/tooling/2026-11-20-postmortem-owed-flags-an-override-whose-gate-passed-on-the-merged-head.md) (existing, P3; **Observed on** updated)
+- [`categories/tooling/2026-11-20-postmortem-owed-flags-an-override-whose-gate-passed-on-the-merged-head.md`](categories/applied.md) (existing, P3; **Observed on** updated)
 
 ## 2026-11-20 · PR #2443, #2451, #2454 · override: `cr-out-of-band` on all three (CodeRabbit `skipped` on every merged head), plus a `plan-lock-out-of-band` label on #2443 that its merged head never needed
 
@@ -731,7 +731,7 @@ Provenance: the check-run conclusions, review states, label timelines and the `P
 ### Preventing gate
 None — the override was legitimate for all three. Each had the user's OK and a code-review agent verdict pinned to the merged head, and CodeRabbit could not be had without a manual, rate-limited trigger. The class is the existing P1 entry's, and the three PRs are added to its **Observed on** list.
 
-The inert `plan-lock-out-of-band` is new. It is filed as [`categories/tooling/2026-11-20-postmortem-owed-flags-an-override-whose-gate-passed-on-the-merged-head.md`](categories/tooling/2026-11-20-postmortem-owed-flags-an-override-whose-gate-passed-on-the-merged-head.md) (P3): when a snapshot row exists, `postmortem-owed.sh` should count an override label only if the check it names is in `redChecks`.
+The inert `plan-lock-out-of-band` is new. It is filed as [`categories/tooling/2026-11-20-postmortem-owed-flags-an-override-whose-gate-passed-on-the-merged-head.md`](categories/applied.md) (P3): when a snapshot row exists, `postmortem-owed.sh` should count an override label only if the check it names is in `redChecks`.
 
 The snapshot holes need no new gate. The SessionStart `merge-snapshot holes` nudge caught them inside the backfill window, and the fix is to merge through a sanctioned actor.
 
@@ -740,7 +740,7 @@ None — not agent-reviewable. These are review-availability and detector-precis
 
 ### Filed as
 - [`categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md`](categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md) (existing, P1; **Observed on** updated)
-- [`categories/tooling/2026-11-20-postmortem-owed-flags-an-override-whose-gate-passed-on-the-merged-head.md`](categories/tooling/2026-11-20-postmortem-owed-flags-an-override-whose-gate-passed-on-the-merged-head.md) (new, P3)
+- [`categories/tooling/2026-11-20-postmortem-owed-flags-an-override-whose-gate-passed-on-the-merged-head.md`](categories/applied.md) (new, P3)
 
 ## 2026-11-19 · PR #2430, #2432, #2433 · override: `plan-lock-out-of-band` over four lock crossings, two of them merge-clean against the holder's open PR (plus `cr-out-of-band` on all three)
 
@@ -840,7 +840,7 @@ None — override legitimate. CodeRabbit reviewed the full diff and its finding 
 None — not agent-reviewable. No defect is known to have shipped; the review that ran fixed its findings and the three deferred lows are listed in the PR body. The gap is gate parsing and CI wedges, not a missed defect.
 
 ### Filed as
-[`categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md`](categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md) (existing, P1; **Observed on** updated) and [`categories/tooling/2026-11-11-merge-gates-blind-to-zero-job-cancelled-run.md`](categories/tooling/2026-11-11-merge-gates-blind-to-zero-job-cancelled-run.md) (existing, P2; third shape added)
+[`categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md`](categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md) (existing, P1; **Observed on** updated) and [`categories/tooling/2026-11-11-merge-gates-blind-to-zero-job-cancelled-run.md`](categories/applied.md) (existing, P2; third shape added)
 
 ## 2026-11-12 · PR #2409 · override: `cr-out-of-band` + `cr-disposition:cr-auto-review-disabled` on a grid-header change CodeRabbit never reviewed
 
@@ -934,7 +934,7 @@ The merge was delayed, not driven, by two unrelated blockers: the UBSan lane cra
 ### Preventing gate
 None — override legitimate. It is the documented waiver for an unreviewed CodeRabbit on a code PR, applied with the maintainer's OK, on a test-tooling diff with a separate-context review recorded on the head.
 
-The upstream cause (CodeRabbit reviews only on request, Bugbot hits its usage cap) is already filed at P1: [`categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md`](categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md). This PR is added to that entry's **Observed on** list. The ghost queued suites are recorded on [`categories/tooling/2026-11-11-merge-gates-blind-to-zero-job-cancelled-run.md`](categories/tooling/2026-11-11-merge-gates-blind-to-zero-job-cancelled-run.md).
+The upstream cause (CodeRabbit reviews only on request, Bugbot hits its usage cap) is already filed at P1: [`categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md`](categories/process/2026-08-17-cr-finding-gate-accepts-a-verdict-line-without-a-review.md). This PR is added to that entry's **Observed on** list. The ghost queued suites are recorded on [`categories/tooling/2026-11-11-merge-gates-blind-to-zero-job-cancelled-run.md`](categories/applied.md).
 
 ### Eval case
 None — not agent-reviewable. No defect is known to have shipped; the independent review's deferred item (a layer doc outside this repository) was surfaced to the maintainer in the PR body. The gap is review availability, not a missed defect.
@@ -1174,7 +1174,7 @@ None — not agent-reviewable. These are a review-bot integration gap and a dete
 
 ### Filed as
 - the-unwilling-agentic-bunch#16 (gate; open, user-gated merge)
-- [`categories/tooling/2026-11-03-postmortem-owed-reads-cr-context-after-the-merge.md`](categories/tooling/2026-11-03-postmortem-owed-reads-cr-context-after-the-merge.md) (P3, detector)
+- [`categories/tooling/2026-11-03-postmortem-owed-reads-cr-context-after-the-merge.md`](categories/applied.md) (P3, detector)
 
 ## 2026-11-03 · PR #2372 · override: `plan-lock-out-of-band` over the live `fieldcatalog-snapshot` lock, with the holder's agreement
 
