@@ -282,7 +282,9 @@ bool DrawChipStrip(const char* id, IAppAttachmentStaging& staging, AttachmentChi
     if (disabled) {
         ImGui::BeginDisabled();
     }
-    ImGui::BeginChild(id, ImVec2(0.0f, kChipStripHeight), true, ImGuiWindowFlags_HorizontalScrollbar);
+    // Flattened, so Tab goes from the fields around the strip to a chip's remove button and back.
+    ImGui::BeginChild(id, ImVec2(0.0f, kChipStripHeight), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened,
+                      ImGuiWindowFlags_HorizontalScrollbar);
     DrawReadyChips(staging, strip, files);
     DrawPendingChips(strip);
     DrawFailedChips(strip);

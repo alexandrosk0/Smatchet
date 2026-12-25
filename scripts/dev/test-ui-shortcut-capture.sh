@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # test-ui-shortcut-capture.sh — bucket-E driver for shortcut capture in Preferences:
-# the Keyboard shortcuts table (KeybindingsTable) and the Whisper push-to-talk hotkey
-# (WhisperHotkey). Invokes `ui_test.run` against an ephemeral spawn, parses the JSON
-# envelope, and reports Passed / Failed.
+# the Keyboard shortcuts table (KeybindingsTable), the Whisper push-to-talk hotkey
+# (WhisperHotkey) and the Whisper page's microphone and end-to-end tests (WhisperProbes).
+# Invokes `ui_test.run` against an ephemeral spawn, parses the JSON envelope, and
+# reports Passed / Failed.
 #
 # Exit codes:
 #   0 — every test passed
@@ -19,7 +20,7 @@ EXE="${SMATCHET_EXE:-build/ninja-ui-test-msvc/Smatchet.exe}"
 PY="${PYTHON:-python}"
 TEST_PORT="${SMATCHET_TEST_PORT:-58863}"
 # Substring filter — one token per suite.
-FILTER="${UI_TEST_FILTER:-KeybindingsTable,WhisperHotkey}"
+FILTER="${UI_TEST_FILTER:-KeybindingsTable,WhisperHotkey,WhisperProbes}"
 
 if [ ! -f "$EXE" ]; then
     echo "FAIL: $EXE not found. Build with: cmake --build --preset ninja-ui-test-msvc --target SmatchetStandalone" >&2
@@ -34,8 +35,9 @@ ui_test_require_fresh_exe "$EXE" || exit 2
 ui_test_isolate_home --seed
 
 echo "[test-ui-shortcut-capture] launching ephemeral Smatchet (port $TEST_PORT)..."
-RAW_OUTPUT="$("$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes \
-    --mcp-port="$TEST_PORT" 2>&1 || true)"
+ui_test_capture_or_fail "${UI_TEST_TIMEOUT:-240}" "$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes \
+    --mcp-port="$TEST_PORT" || exit 1
+RAW_OUTPUT="$UI_TEST_OUTPUT"
 
 echo "$RAW_OUTPUT" | tail -40
 

@@ -221,6 +221,164 @@ protected them.
   Status: applied (offline-first follow-ups) — the picker reads the recently used projects on a worker once per popup open (`SmatchetProjectPicker::StartRecentProjectsLoad`) and draws the rows it last read
   Last-reviewed: 2026-10-05
 
+# The review-proof "substantive diff" test is first-party-C++-only, so the gate scripts that enforce it can edit themselves without ever tripping it
+
+- **Category**: process
+- **Priority**: P2
+- **Date**: 2026-09-14
+- **Observed on**: adversarial-code-review of the fix for `record-review-verdict-n-a-with-no-review` (PR #2219 follow-up, not yet a PR number at filing time)
+- **Status**: applied — 2026-12-22, superseded by the `Independent review (enforcement surface)` check in both repos: a gate-script diff cannot merge without an independent review of its head, which is stronger than the promotion steps 2 and 3 proposed. The fingerprint half is in the-unwilling-agentic-bunch#51.
+
+## What happened
+
+Fixing the PR #2219 gap (`record-review-verdict.sh` accepted a hand-written
+`n/a — <reason>` verdict with zero review tool ever invoked) required routing that script
+through `ra_is_substantive` (`agents/scripts/core/lib/review-ack.sh`) — the same
+strict-zone-or-line-threshold test `scripts/dev/pre-ship.sh --ack-review` already uses to
+decide whether a diff needs a fingerprint-matching `.review-ack` + `.review-findings.json`
+pair before a verdict can be recorded.
+
+The independent adversarial review of that fix caught that `ra_is_substantive` only inspects
+`RA_CPP_GLOBS` — `Source/Core/*.{cpp,h}`, `Source/Plugins/*.{cpp,h}`,
+`Source/Standalone/*.{cpp,h}`, `tests/*.{cpp,h}`. Confirmed empirically by sourcing the lib
+and running `ra_is_substantive branch origin/develop` against the fix's own diff (4 shell +
+1 markdown file, 0 C++ lines): rc 1 (not substantive), with `RA_SUBSTANTIVE_REASON` set to
+`0 C++ lines, no strict-zone touch`.
+
+## Why it matters
+
+A diff that touches ONLY `agents/scripts/core/**`, `scripts/dev/**`, or
+`scripts/git-hooks/**` — i.e. the review-enforcement machinery itself — is therefore never
+substantive under this rule, no matter how much gate logic it rewrites. That diff can always
+carry a hand-written `n/a — <reason>` with zero proof artifact: the exact PR #2219 shape,
+one layer up, attacking the gate instead of product code. This is not a regression the
+PR #2219 fix introduced — item 1's `preship_require_findings` had the identical blind spot
+before that fix existed, gated by the same `ra_is_substantive` — but it is the highest-leverage
+place in the repo for this attack class to land unnoticed, and the fix that was supposed to
+close "unreviewed verdict on a real diff" is itself an instance of the diff class it doesn't
+cover.
+
+## Concrete next action
+
+Extend `ra_is_substantive`'s file scope (or add a second, OR'd trigger) to also trip on
+changes under `agents/scripts/core/**`, `scripts/dev/**`, and `scripts/git-hooks/**` — the
+repo's own enforcement surface. This is NOT a drop-in one-liner: `RA_CPP_GLOBS` also drives
+`ra_fingerprint`'s hash and is shared by the PRE-COMMIT gate (`scripts/git-hooks/pre-commit`
+staged mode via `agents/scripts/core/review-ack.sh`), so widening it needs the same WARN-first
+calibration this repo already applies to `duplication` / `unused-symbol-under-config-guard`
+(ADR-0015 precedent) before it becomes a hard block — a bare extension risks tripping on every
+markdown-only doc PR that happens to touch a gate script's comment, or ratcheting the existing
+`.review-ack` mechanism's blast radius without warning the sessions that rely on its current
+C++-only scope.
+
+1. Add a WARN-only advisory (mirrors `unused-symbol-under-config-guard`'s calibration phase)
+   when a diff touches `agents/scripts/core/**` / `scripts/dev/**` / `scripts/git-hooks/**`
+   with no matching `.review-ack` for `branch` mode, before making it block.
+2. After a calibration window with no false-positive complaints, promote to a real
+   `ra_is_substantive` trigger (new glob set, OR'd with the existing C++ test, both feeding
+   the same `.review-findings.json` artifact contract) — same shape as the C++ path, not a
+   parallel implementation.
+3. Update `docs/agent-rules/ship-loops.md` § [pre-first-push gate] item 5 and this script's
+   own header comment (both currently document the C++-only scope as a known limit) once
+   closed.
+
+**Enumerator**: `bash -c '. agents/scripts/core/lib/review-ack.sh; ra_is_substantive branch origin/develop; echo "rc=$? reason=$RA_SUBSTANTIVE_REASON"'`
+run from the repo top against a diff touching only `agents/scripts/core/**` (the function prints
+nothing itself; the echo shows its result) — today this always prints
+`rc=1 reason=0 C++ lines, no strict-zone touch` regardless of how large or behavior-changing the
+script diff is.
+
+Re-scoped 2026-10-04 (backlog-sweep-2026-10): step 1 landed (backlog-sweep PR #2296: lib/review-ack.sh RA_ENFORCEMENT_GLOBS + ra_touches_enforcement_surface / ra_enforcement_fingerprint; pre-ship --ack-review records an enforcement line and the gate WARNs — never blocks — when a gate-script diff has none; RA_CPP_GLOBS and the pre-commit hook unchanged). Remaining: steps 2-3 after a calibration window (WARN-first since 2026-10-05): promote to an ra_is_substantive trigger feeding the .review-findings.json contract, then update ship-loops.md item 5 and the scripts' C++-only scope comments.
+
+# `plan-lock-out-of-band` waives the whole Plan-lock gate, and records no reason for it
+
+- **Category**: process
+- **Priority**: P2
+- **Date**: 2026-09-12
+- **Observed on**: PR #2160 (merged `6a1a28115146` 2026-09-06T04:57:59Z with `Plan-lock gate` = failure)
+- **Status**: applied — 2026-12-22, nothing left to do. `merge-gates.sh` requires a disposition that names every slug the failing run reported, tells a collision red from an infrastructure red (`_mg_planlock_red_cause`), and refuses the override for a stale collision. `safe-admin-merge.sh` requires the disposition too.
+
+## What happened
+
+`Plan-lock gate` is fail-closed and, by its own header, "unbypassable except the
+`plan-lock-out-of-band` label" (`agents/scripts/core/plan-lock-gate.sh:18`). The poller honours that
+label as a bare boolean:
+
+```jq
+# agents/scripts/core/merge-gates.d/10-gate-filter.sh:36
+| ($labels | any(. == "plan-lock-out-of-band")) as $planlock
+```
+
+Presence alone downgrades a red `Plan-lock gate` to WARN. Nothing records **which** lock was
+crossed, **which** path overlapped, or **why** crossing it was safe.
+
+The sibling hatch already solved this. `cr-out-of-band` ALONE is deliberately **not** honoured: the
+downgrade additionally requires `$crdisposition` — a `cr-disposition:`-prefixed label OR a
+`cr-disposition:<reason>` marker line in the PR body (`10-gate-filter.sh:76-77`) — and
+merge-gates.sh's PR-3 refusal (`if [ "$cr_disposition" != true ]`) refuses the waiver when that attestation is missing (PR-3
+`cr-out-of-band-disposition-trail`). The plan-lock hatch never received the same treatment, so the
+repo enforces an attestation trail for one override and not for the other.
+
+## Why it matters
+
+1. **One label, three unrelated conditions.** `plan-lock-gate.sh` offers the same label for a
+   genuine write-set overlap (`:50`), for "lock table unavailable/undetermined … the fail-closed
+   gate refuses to pass on an unverifiable lock state" (`:44`), and for an unresolvable base ref
+   (the `origin/${base} does not resolve` error). A coordinated overlap and a broken lock fetch are cleared by the identical token, and
+   afterwards nothing distinguishes them.
+2. **Whole-gate, not per-path.** The downgrade is all-or-nothing. Applied to clear one benign
+   collision on a shared append-only doc, it equally waives any *other* overlapping path in the same
+   PR — including a genuine source-file collision nobody looked at.
+3. **The evidence self-destructs.** On #2160 the label was applied 2026-09-05T17:58:08Z and removed
+   2026-09-06T04:58:42Z, 43 seconds after the merge. GitHub strips override labels post-merge, and
+   ADR-0017's merge-snapshot ledger — the designed backstop — has no row for #2160 (see
+   [`2026-08-19-safe-merge-arms-automerge-and-execs-away-before-writing-a-snapshot-row.md`](applied.md):
+   the default merge path writes none). Both records of *why* this gate was waived are gone.
+4. **Undocumented.** `docs/agent-rules/merge-gates.md` documents the other hatches and does not
+   mention `plan-lock-out-of-band` at all.
+
+## Concrete next action
+
+> **2026-10-31 (Batch 27 historical review):** items 1 and 3 have shipped in the layer. `merge-gates.d/10-gate-filter.sh` now requires `$planlockdisposition` beside `plan-lock-out-of-band` (the label alone no longer downgrades), `tests/bats/merge_gates.bats` covers both halves, and `docs/agent-rules/merge-gates.md` documents the hatch. Item 2 is still open: an infra red (`PLAN_LOCK_GATE_INFRA_RE` in `plan-lock-gate.sh`) is cleared by the same label and disposition that attest a coordinated overlap. The line pins below were replaced by the symbols they named.
+
+1. **Require a disposition trail, mirroring the shipped CR pattern.** Stop honouring
+   `plan-lock-out-of-band` alone; require a `plan-lock-disposition:`-prefixed label OR a
+   `plan-lock-disposition:<reason>` marker line in the PR body naming the lock slug and why crossing
+   it is safe. Add `$planlockdisposition` beside `$crdisposition` in
+   `merge-gates.d/10-gate-filter.sh`, and refuse the downgrade without it using
+   merge-gates.sh's PR-3 refusal (`if [ "$cr_disposition" != true ]`) as the template.
+   Enumerator: `grep -nE 'planlock|crdisposition' agents/scripts/core/merge-gates.d/10-gate-filter.sh`.
+2. **Split the infra condition off the coordination condition.** An unverifiable lock state
+   (`plan-lock-gate.sh:44`, and `plan-lock-gate.sh`'s `origin/${base} does not resolve` error) is an infra failure, not an operator decision; it should not be
+   clearable by the token that attests "I coordinated this overlap". Give it its own label, or make
+   the disposition reason mandatory-and-distinct on that path.
+3. **Document the hatch** in `docs/agent-rules/merge-gates.md` alongside the others.
+
+**Enumerator + replay**: add a case to `tests/bats/merge_gates.bats` asserting that a red
+`Plan-lock gate` plus `plan-lock-out-of-band` and NO `plan-lock-disposition:` does **not** downgrade,
+and that adding the disposition does. Replayed against the gate as it stands, the first half fails —
+the bare label downgrades today, which is the #2160 shape exactly.
+
+## Follow-up measurement — 2026-10-04 (PR #2280 postmortem)
+
+Re-measured: 52 PRs have merged into `develop` since 2026-09-12. **The hatch is unchanged, and it has been used twice more.**
+
+- **Still a bare boolean.** `merge-gates.d/10-gate-filter.sh:36` still reads `($labels | any(. == "plan-lock-out-of-band")) as $planlock`. `grep -rn plan-lock-disposition` finds the token only in this entry and the ledger, not in any gate. None of actions 1-3 has landed.
+- **2 merges since then crossed a red `Plan-lock gate` under the label** (`gh pr list --state merged --search "label:plan-lock-out-of-band merged:>=2026-09-12"`):
+  - **#2213** merged 2026-09-24T13:48:26Z. Its head `1df75c8a` had `Plan-lock gate` red at 2026-09-12T00:46:43Z, and its body has no disposition line. This is the #2160 shape again; its `postmortems.md` entry (2026-10-04) finds the red was 12 days stale and would have passed on a re-run. It merged outside `postmortem-owed.sh`'s 20-merge window, which is also blinded by an HTTP 504; see [`2026-10-04-postmortem-owed-graphql-504-reads-as-clean.md`](applied.md).
+  - **#2280** merged 2026-10-04T04:47:49Z. Its author wrote a `plan-lock-disposition:` line voluntarily, which the gate does not yet ask for. The line covers `crash-retire-terminate-prefs-enddisabled`: a lock left orphaned by #2286's merge, with the override authorised by the maintainer.
+- **The whole-gate waiver bit, as point 2 predicted.** The same red `Plan-lock gate` run (job `111353340607`) flagged a **second** overlap: `tests/CMakeLists.txt` against the live lock `sanitizer-nightly-run-tests`, held by `fix/sanitizer-nightly-run-tests` (#2288). The disposition never mentions it, and the label cleared it anyway.
+  - It did no harm this time. #2288 does not edit `tests/CMakeLists.txt`, because its lock claims more than its diff, and #2288 is still mergeable.
+  - That was luck, not review. A per-slug disposition, with every red overlap required to be named, would have forced someone to look at it.
+
+So the volunteer behaviour this entry asks for showed up once, and the gate still could not tell a full disposition from a partial one. Action 1 should require the disposition to name **every** slug the failing run reported. `plan-lock-gate.sh` already prints one `overlaps the write set of plan-lock '<slug>'` line per overlap, so that is the enumerator. A bats case: a red run naming two slugs, plus a disposition naming one, must not downgrade.
+
+Upstream of #2280's override is a separate hole: lock release on close keys only on a `lock-slug:` body line. That is filed as [`2026-10-04-lock-release-on-close-keys-only-on-a-body-line.md`](applied-2026-10.md).
+
+Triggered-follow-up: when=pr-count:base=develop;since=2026-09-12;n=15; action=check whether the plan-lock hatch requires a disposition trail, and whether any PR merged on a bare plan-lock-out-of-band since; baseline=1 bare-label escape (#2160) with the reason unrecoverable, 2026-09-06; fired=2026-10-04
+
+Re-scoped 2026-10-04 (backlog-sweep-2026-10): Phase 1 landed (backlog-sweep PR #2296: a plan-lock-disposition label or PR-body marker is required — shared disposition() jq helper with cr-disposition; documented in merge-gates.md § Per-PR overrides). Remaining: the per-slug completeness rule (a disposition must name every slug the failing run reported); splitting infra-unverifiable reds off the coordination label; and safe-admin-merge.sh still honours a bare plan-lock-out-of-band.
+
 # An orphaned plan-lock has no direct write path for a session-scoped token — release it through a closing PR's `lock-slug:` line instead
 
 - **Category**: process
@@ -480,3 +638,27 @@ Triggered-follow-up: when=pr-count:base=develop;since=2026-09-07;n=20; action=re
   under `Source/Core/src/Tracker/*IssueSearch.cpp` implementing `ITrackerIssueReader`.
   Status: applied (fixed; re-verified against origin/develop 2026-12-06). `ITrackerIssueReader::FetchIssuesForKeysCancellable` takes a cancel callback, and the parent walk passes one per hop (cancelled or superseded request id). `JiraClient` overrides it and polls the token inside the HTTP retry/backoff window and between 40-key chunks. GitHub, Plane and Linear keep the forwarding default: none maps a `parent` field, so the parent walk never reaches them, and Plane and Linear fetch keys in one batched request.
   Last-reviewed: 2026-12-06
+
+- 2026-09-07 · code-review · [tooling] · P2 — a bucket-E item ref that resolves to nothing degrades a test to a silent no-op instead of a hard failure
+
+  Details: the ImGui Test Engine helper `ClickSortByCheckbox(ctx, ref)` used across bucket-E grid tests
+  returns `false` when the item ref does not resolve, and every call site does
+  `IM_CHECK_NO_RET(clicked); if (!clicked) return;` — which reports one failed assertion and then exits
+  cleanly, reading in CI logs almost identically to a legitimately-skipped test. In PR #2198 a UI-label
+  rename left the item ref (`"**/Story group"` -> `"**/Parent group"` typo — see the paired
+  `localization-t-fallback-wins-...` entry) pointing at nothing; the test still "passed" in the sense of
+  not crashing the runner, and the feature it exists to cover shipped uncovered until an adversarial review
+  caught it by tracing the localization call path, not by reading test output.
+  Found during adversarial review of docs/plans/shipped/parent-issue-hierarchy.md (PR #2198).
+
+  Concrete next action: add a shared `IM_CHECK_ITEM_EXISTS`-style helper to the ui-test harness
+  (`tests/ui/` support code) that hard-fails with the literal ref text in the failure message when a ref
+  does not resolve, and use it ahead of every `ClickSortByCheckbox`-style call instead of the
+  check-then-early-return pattern. Also note in `agents/_shared/skills/test-authoring` (or wherever bucket-E
+  authoring guidance lives) that a checkbox/button label used as an item ref belongs in a single shared
+  constant alongside the `T(key, fallback)` fallback string it mirrors, so a rename cannot drift the two independently.
+  Re-scoped 2026-10-04 (backlog-sweep-2026-10): the authoring note landed (backlog-sweep PR #2296: test-authoring skill — a label and its T() fallback share one constant; the ref text goes in the failure message). Remaining: a shared IM_CHECK_ITEM_EXISTS-style hard-fail helper in the tests/ui support code and converting the ClickSortByCheckbox check-then-return call sites — bucket-E C++ that only a Windows UI-test build can validate.
+  Status: applied (flipped at archival)
+  Last-reviewed: 2026-10-04
+
+  Resolution (2026-12-22): `smatchet_tests::RequireItem` (`tests/ui/_helpers/BucketEItem.h`) waits for an item and fails the test with the reference in the message when it never shows up. The grid sort helper that raised this uses it.

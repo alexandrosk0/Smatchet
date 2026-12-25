@@ -172,6 +172,9 @@ TEST_CASE("Localization coverage: every text of the Annotate settings page has a
         "C",                                         // extern "C"
         " (",                                        // around a field id
         "-> ",                                       // before a remapped path
+        "p4vc.exe timelapse \"{file}\"",             // example command
+        "p4vc.exe change {cl}",                      // example command
+        "D:/Work/Game",                              // example path
         "Could not check: ",                         // before an error's own text
         "Perforce executable check not started: %s", // log line
     };

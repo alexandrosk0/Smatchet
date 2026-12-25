@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -19,7 +20,9 @@ namespace smatchet {
 namespace grid {
 namespace undo {
 
-// Landed = saved online or queued offline.
+// Landed = saved online or queued offline, and shown in the grid. A write the tracker or the queue took but the grid
+// could not show is Failed on purpose: the cell still shows the old value, so an undo would read it as changed by
+// someone else and refuse.
 enum class ChangeState { Pending, Landed, Failed };
 
 struct CellChange {
@@ -177,6 +180,39 @@ class History {
             }
         }
         return nullptr;
+    }
+
+    // The pane's newest undo entry a bulk job recorded, however many single edits are newer; null when none.
+    const Entry* PeekNewestBulk(const std::string& paneId) const {
+        for (std::size_t n = m_undo.size(); n > 0; --n) {
+            if (m_undo[n - 1].PaneId == paneId && m_undo[n - 1].BulkJobId != 0) {
+                return &m_undo[n - 1];
+            }
+        }
+        return nullptr;
+    }
+
+    // True while taking entry `id` back would have to wait: it, or a group mate, has a change that has not landed.
+    bool StepPending(std::uint64_t id) const {
+        const Entry* e = Find(id);
+        return e != nullptr && (IsPending(*e) || GroupPending(e->GroupId));
+    }
+
+    // How many issues taking entry `id` back writes: its own and its group mates'.
+    std::size_t StepIssueCount(std::uint64_t id) const {
+        const Entry* step = Find(id);
+        if (step == nullptr) {
+            return 0;
+        }
+        std::set<std::string> issues;
+        for (const Entry& e : m_undo) {
+            if (e.Id == id || (step->GroupId != 0 && e.GroupId == step->GroupId)) {
+                for (const CellChange& c : e.Changes) {
+                    issues.insert(c.IssueId);
+                }
+            }
+        }
+        return issues.size();
     }
 
     // A new edit in a pane ends its redo chain.
