@@ -90,11 +90,13 @@ class PaneOwnedTicketIdStore {
         if (it == entries_.end()) {
             return false;
         }
-        outIds = it->second;
+        // What the pane showed comes first, in its order: the ids recorded since are single rows saved meanwhile, and
+        // one the pane already listed keeps its place (a cache read ignores the repeat).
         const std::map<std::string, std::vector<std::string>>::const_iterator last = lastShown_.find(key);
         if (last != lastShown_.end()) {
-            outIds.insert(outIds.end(), last->second.begin(), last->second.end());
+            outIds = last->second;
         }
+        outIds.insert(outIds.end(), it->second.begin(), it->second.end());
         return true;
     }
 

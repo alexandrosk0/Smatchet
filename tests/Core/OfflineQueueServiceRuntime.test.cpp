@@ -1072,7 +1072,7 @@ TEST_CASE("OfflineQueueServiceRuntime: null Mutations early-return resets in-fli
 // backend returns `{ fieldId : { "id": value } }` (the JiraClient::BuildFieldPayload shape),
 // so the resolved payload must keep that object shape, not the flattened label.
 //
-// "Use Theirs"/"Save" direction — adopt the chosen value: the rebuilt payload is `{"id":...}`.
+// "Save" of a typed value — adopt the chosen value: the rebuilt payload is `{"id":...}`.
 // ---------------------------------------------------------------------------
 TEST_CASE("OfflineQueueServiceRuntime: #854 scalar resolve on structured field rebuilds object payload (theirs)" *
           doctest::test_suite("[high-risk]")) {
@@ -1088,7 +1088,7 @@ TEST_CASE("OfflineQueueServiceRuntime: #854 scalar resolve on structured field r
     REQUIRE(err.empty());
     REQUIRE(id > 0);
 
-    // Resolve to "High" (the server's display label / "Use Theirs"). The service feeds the
+    // Resolve to "High" (typed: the same label the server shows). The service feeds the
     // display label into the production builder, which yields `{"id":"High"}` — NOT a bare
     // string.
     svc.ResolveFieldEditConflict(id, "High", std::string(), "scalar");
@@ -1719,7 +1719,7 @@ TEST_CASE("OfflineQueueServiceRuntime: resolving a sprint or estimate conflict k
         return nlohmann::json();
     };
 
-    CHECK(svc.ResolveFieldEditConflict(sprintId, "Sprint 43", std::string(), "scalar")); // "Use Theirs"
+    CHECK(svc.ResolveFieldEditConflict(sprintId, "Sprint 43", std::string(), "scalar")); // the server's value, typed
     CHECK(payloadOf(sprintId) == nlohmann::json{{"sprint_add", "43"}});
 
     CHECK_FALSE(svc.ResolveFieldEditConflict(sprintId, "Sprint 99", std::string(), "scalar"));
@@ -1733,7 +1733,7 @@ TEST_CASE("OfflineQueueServiceRuntime: resolving a sprint or estimate conflict k
     CHECK_FALSE(svc.ResolveFieldEditConflict(999999, "x", std::string(), "scalar"));    // no such row
 }
 
-// Resolves the one suspended edit to `text` (typed, or the server's value on Use Theirs) and returns the payload the
+// Resolves the one suspended edit to `text` (typed, possibly equal to the server's value) and returns the payload the
 // row then holds. `accepted` says whether the resolution was taken; a refused one leaves the row suspended.
 static nlohmann::json PayloadAfterResolve(OfflineQueueService& svc, const std::string& text, bool accepted) {
     REQUIRE(svc.GetPendingFieldEdits().size() == 1u);
@@ -1760,7 +1760,7 @@ TEST_CASE("OfflineQueueServiceRuntime: a multi-value scalar resolution sends one
     const nlohmann::json queued = {{"customfield_10100", {{{"id", "3"}}}}};
     const nlohmann::json ctx = RecordScalarConflict(deps, svc, "customfield_10100", queued, "Red", "Red, Blue");
 
-    SUBCASE("Use Theirs") {
+    SUBCASE("a typed value equal to the server's") {
         CHECK(PayloadAfterResolve(svc, ctx["theirs"].get<std::string>(), true) ==
               nlohmann::json{{"customfield_10100", {{{"id", "1"}}, {{"id", "2"}}}}});
     }

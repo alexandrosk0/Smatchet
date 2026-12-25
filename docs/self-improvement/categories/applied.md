@@ -18,6 +18,7 @@
   Concrete next action: confirm whether it is user-observable (two panes, different backends, a reader-resolved field visible in the unfocused pane). If it is, file a GitHub Issue per ADR-0014 and delete this entry; if not, route the reader per pane alongside the catalog.
   Status: applied (2026-12-24; was: open): user-observable by reading the code (GitHub's reader returns every value as it is, so a visible Plane pane next to a focused GitHub pane shows any id its own caches would resolve); not reproduced in the running app. `AppController::SetDisplayValuePane` names the pane being drawn and `ResolveDisplayValue` asks that pane's tracker.
   Last-reviewed: 2026-12-24
+
 - 2026-12-17 · shortcut-parity · [debt] · P3 — the fixed-key texts and the Help menu item have no French entry
 
 Details:

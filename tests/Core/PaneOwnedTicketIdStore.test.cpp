@@ -194,6 +194,13 @@ TEST_CASE("TryGetForDisplay gives a retired pane its last ids until its next syn
         REQUIRE(store.TryGetForDisplay("jira", "pane-1", ids));
         CHECK(Sorted(ids) == std::vector<std::string>({"A-2", "A-3"}));
     }
+    SUBCASE("a row it showed that is saved meanwhile keeps its place") {
+        REQUIRE(store.Add("jira", "pane-1", "A-2"));
+        REQUIRE(store.TryGetForDisplay("jira", "pane-1", ids));
+        REQUIRE(ids.size() >= 2u); // a cache read ignores the repeat
+        CHECK(ids[0] == "A-1");
+        CHECK(ids[1] == "A-2");
+    }
     SUBCASE("a sync that answers with nothing leaves nothing") {
         store.Set("jira", "pane-1", {});
         REQUIRE(store.TryGetForDisplay("jira", "pane-1", ids));
