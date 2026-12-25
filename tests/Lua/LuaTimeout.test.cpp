@@ -111,7 +111,8 @@ TEST_CASE("Lua errors · a luaL_error raised in a bound function keeps its text"
     LuaHostFixture fx;
     sol::state& L = fx.state();
     L.set_function("reject", [](sol::this_state state) { luaL_error(state, "wait %d s", 5); });
-    L.set_function("needs_number", [](int value) { return value; });
+    L.set_function("needs_number", [](sol::this_state state) { luaL_checkinteger(state, 1); });
+    L.set_function("takes_number", [](int value) { return value; });
 
     const auto errorOf = [&L](const std::string& code) {
         sol::protected_function_result r = L.safe_script(code, sol::script_pass_on_error);
@@ -124,8 +125,12 @@ TEST_CASE("Lua errors · a luaL_error raised in a bound function keeps its text"
     // A script that catches the error reads the same text.
     CHECK(errorOf("local ok, e = pcall(reject); error('caught: ' .. tostring(e))").find("caught: wait 5 s") !=
           std::string::npos);
-    // sol2's own argument check.
-    CHECK(errorOf("needs_number({})").find("caught (...)") == std::string::npos);
+    // Lua's own argument check names the type it wants.
+    CHECK(errorOf("needs_number({})").find("number expected") != std::string::npos);
+#if defined(SOL_SAFE_FUNCTION_CALLS) && SOL_SAFE_FUNCTION_CALLS
+    // sol2 checks the arguments of a bound function only in a debug build.
+    CHECK(errorOf("takes_number({})").find("caught (...)") == std::string::npos);
+#endif
     // The error text of a script called back from C++ passes through both layers.
     L.set_function("call_back", [](sol::protected_function fn) {
         sol::protected_function_result inner = fn();
