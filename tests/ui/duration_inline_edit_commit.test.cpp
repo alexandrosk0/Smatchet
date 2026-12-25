@@ -35,6 +35,7 @@
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
+#include "GridListEdit.h"              // FinishClosed: the grid step that sends a closed dropdown's ticks
 #include "TicketFieldEditor.h"         // RenderFieldCell: the touch cases draw whole cells
 #include "TicketFieldEditor_detail.h"  // SmatchetTest_RenderTextInlineEdit forwarder
 #include "TicketFieldEditor_Worklog.h" // the worklog dialog + its test snapshot
@@ -1310,6 +1311,8 @@ void DrawTouchHost(ImGuiTestContext*) {
         g_touch->outside = ImVec2(pos.x + size.x - 20.0f, pos.y + 8.0f); // the title bar: no popup reaches up to it
     }
     ImGui::End();
+    // As the grid does after its panes drew: a tick-box dropdown that closed sends its ticks as one edit.
+    smatchet::gridlist::FinishClosed(g_touch->state, ImGui::GetFrameCount(), g_touch->pendingEdits);
 }
 
 bool TouchCellOpen(std::size_t i) {
