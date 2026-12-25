@@ -59,16 +59,20 @@ void BindColumn(SQLite::Statement& insert, int index, const SQLite::Column& colu
 
 /// True for an ordinary table of that name in the main schema (not a view, not a virtual table).
 bool IsPlainTable(SQLite::Database& db, const std::string& table);
-/// True when the file holds a trigger, a view or a virtual table. The cache never has one, and one in a file we would
-/// adopt would run on every later write.
+/// True when the file holds anything but ordinary tables and indexes (a trigger, a view, a virtual table). The cache
+/// never has one, and one in a file we would adopt would run on every later write.
 bool HoldsForeignSchema(SQLite::Database& db);
 
-/// True when the rollback journal beside `dbPath` names a further file, or is no regular file. SQLite writes the former
-/// only for a transaction over several attached databases, which no version of this app makes: such a database is not
-/// opened for writing.
+/// True when the rollback journal beside `dbPath` names a further file, is no regular file or cannot be read. SQLite
+/// writes the former only for a transaction over several attached databases, which no version of this app makes: such a
+/// database is not opened for writing.
 bool JournalNamesAnotherFile(const std::string& dbPath);
 
-/// True when a queue table of `db` holds an id outside [1, kMaxQueueNumber], or has handed one out: no id this app
+/// The highest row id taken over from another file. No queue gets near it, and it leaves the ids given afterwards, and
+/// those of further files, far below kMaxQueueNumber.
+constexpr std::int64_t kMaxImportedQueueId = std::int64_t(1) << 40;
+
+/// True when a queue table of `db` holds an id outside [1, kMaxImportedQueueId], or has handed one out: no id this app
 /// gives is there, and rows of another file could not be numbered after it.
 bool HoldsImpossibleQueueIds(SQLite::Database& db);
 

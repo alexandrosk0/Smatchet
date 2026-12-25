@@ -152,7 +152,7 @@ std::map<std::string, std::string> MetaWithPrefix(SQLite::Database& db, const st
     std::string end = prefix;
     ++end[end.size() - 1]; // the first key after all of them: ':' becomes ';'
     SQLite::Statement q(db, "SELECT key, value FROM cache_meta WHERE key >= ? AND key < ? "
-                            "AND length(value) <= 65536 LIMIT 256");
+                            "AND length(CAST(value AS BLOB)) <= 65536 LIMIT 256");
     q.bind(1, prefix);
     q.bind(2, end);
     while (q.executeStep()) {
@@ -428,7 +428,7 @@ bool IsPlainTable(SQLite::Database& db, const std::string& table) {
 }
 
 bool HoldsForeignSchema(SQLite::Database& db) {
-    SQLite::Statement foreign(db, "SELECT COUNT(*) FROM main.sqlite_master WHERE type IN ('trigger', 'view') OR "
+    SQLite::Statement foreign(db, "SELECT COUNT(*) FROM main.sqlite_master WHERE type NOT IN ('table', 'index') OR "
                                   "(type = 'table' AND (rootpage = 0 OR sql NOT LIKE 'CREATE TABLE %'))");
     return foreign.executeStep() && foreign.getColumn(0).getInt64() != 0;
 }
@@ -450,6 +450,9 @@ bool JournalNamesAnotherFile(const std::string& dbPath) {
         return true; // a link, a pipe: SQLite never makes one
     }
     fs::ifstream in(journal, std::ios::binary);
+    if (!in.is_open()) {
+        return true; // it cannot be told, so it is not trusted
+    }
     unsigned char tail[sizeof(kJournalMagic)] = {};
     in.seekg(-static_cast<std::streamoff>(sizeof(tail)), std::ios::end);
     in.read(reinterpret_cast<char*>(tail), sizeof(tail));
@@ -457,7 +460,7 @@ bool JournalNamesAnotherFile(const std::string& dbPath) {
 }
 
 bool HoldsImpossibleQueueIds(SQLite::Database& db) {
-    const std::string outside = " NOT BETWEEN 1 AND " + std::to_string(kMaxQueueNumber);
+    const std::string outside = " NOT BETWEEN 1 AND " + std::to_string(kMaxImportedQueueId);
     const bool sequences = IsPlainTable(db, "sqlite_sequence");
     for (std::size_t i = 0; i < kQueueTablePairCount; ++i) {
         const QueueTablePair& pair = kQueueTablePairs[i];
@@ -476,7 +479,7 @@ bool HoldsImpossibleQueueIds(SQLite::Database& db) {
         if (sequences) {
             SQLite::Statement q(db,
                                 "SELECT 1 FROM main.sqlite_sequence WHERE name IN (?, ?) AND seq NOT BETWEEN 0 AND " +
-                                    std::to_string(kMaxQueueNumber) + " LIMIT 1");
+                                    std::to_string(kMaxImportedQueueId) + " LIMIT 1");
             q.bind(1, pair.Live);
             q.bind(2, pair.Dead);
             if (q.executeStep()) {

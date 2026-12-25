@@ -644,20 +644,24 @@ TEST_CASE("queue survival: a database whose journal names another file is not op
 }
 
 TEST_CASE("queue survival: ids at the end of the range do not cost another cache its queue") {
-    TempDir dir;
-    const std::string best = dir.File("best.sqlite");
-    const std::string other = dir.File("other.sqlite");
-    const std::string target = dir.File("new.sqlite");
-    MakeCache(best, 3);
-    MakeCache(other, 2);
-    {
-        SQLite::Database raw(best, SQLite::OPEN_READWRITE);
-        raw.exec("INSERT INTO pending_creates (id, payload, created_at) VALUES (9223372036854775806, '{}', 1)");
+    for (const char* const id : {"9223372036854775806", "9007199254740991"}) {
+        CAPTURE(id);
+        TempDir dir;
+        const std::string best = dir.File("best.sqlite");
+        const std::string other = dir.File("other.sqlite");
+        const std::string target = dir.File("new.sqlite");
+        MakeCache(best, 3);
+        MakeCache(other, 2);
+        {
+            SQLite::Database raw(best, SQLite::OPEN_READWRITE);
+            raw.exec("INSERT INTO pending_creates (id, payload, created_at) VALUES (" + std::string(id) + ", '{}', 1)");
+        }
+        (void)ImportLegacyLocalCacheIfNeeded(target, {best, other}, Quick());
+        LocalCacheManager cache(target);
+        CHECK(Access::QueryInt(cache, kLive) == 5);
+        CHECK(cache.EnqueuePendingCreate(kSite, "{}") > 0);
+        CHECK(Access::QueryInt(cache, "SELECT COUNT(*) FROM pending_creates WHERE id > 1000") == 0);
     }
-    (void)ImportLegacyLocalCacheIfNeeded(target, {best, other}, Quick());
-    LocalCacheManager cache(target);
-    CHECK(Access::QueryInt(cache, kLive) == 5);
-    CHECK(cache.EnqueuePendingCreate(kSite, "{}") > 0);
 }
 
 TEST_CASE("queue survival: a database without ids left keeps the other queue owed") {
@@ -692,7 +696,8 @@ TEST_CASE("queue survival: one open looks at a bounded number of markers in an i
     MakeCache(db, 1);
     {
         SQLite::Database raw(db, SQLite::OPEN_READWRITE);
-        raw.exec("INSERT INTO cache_meta (key, value) VALUES ('queue_source:long', printf('%.*c', 65537, 'x'))");
+        raw.exec("INSERT INTO cache_meta (key, value) VALUES ('queue_source:long', 'a' || char(0) || printf('%.*c', "
+                 "65537, 'x'))");
         raw.exec("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 300) "
                  "INSERT INTO cache_meta (key, value) SELECT 'queue_source:' || i, 'nowhere' FROM n");
     }
@@ -716,7 +721,37 @@ TEST_CASE("queue survival: only a table with ordinary schema text is taken for o
     CHECK(HoldsForeignSchema(db));
 }
 
+TEST_CASE("queue survival: schema entries SQLite would accept in any spelling are foreign too") {
+    SQLite::Database db(":memory:", SQLite::OPEN_READWRITE | SQLite::OPEN_CREATE);
+    db.exec("CREATE TABLE plain (id INTEGER)");
+    db.exec("CREATE INDEX plain_id ON plain (id)");
+    CHECK_FALSE(HoldsForeignSchema(db));
+    db.exec("CREATE TRIGGER t AFTER INSERT ON plain BEGIN DELETE FROM plain; END");
+    db.exec("PRAGMA writable_schema = ON");
+    db.exec("UPDATE sqlite_master SET type = 'Trigger' WHERE name = 't'");
+    CHECK(HoldsForeignSchema(db));
+}
+
 #if !defined(_WIN32)
+TEST_CASE("queue survival: a journal that is no file or cannot be read is not trusted") {
+    TempDir dir;
+    const std::string db = dir.File("cache.sqlite");
+    const std::string journal = db + "-journal";
+    Write(db, "");
+    CHECK_FALSE(JournalNamesAnotherFile(db));
+    Write(journal, "");
+    CHECK_FALSE(JournalNamesAnotherFile(db));
+    {
+        const OrdinaryUser user({dir.Path.string(), journal});
+        REQUIRE(::chmod(journal.c_str(), 0) == 0);
+        CHECK(JournalNamesAnotherFile(db));
+    }
+    REQUIRE(::unlink(journal.c_str()) == 0);
+    REQUIRE(::symlink("elsewhere", journal.c_str()) == 0);
+    CHECK(JournalNamesAnotherFile(db));
+    CHECK_THROWS_AS(LocalCacheManager cache(db), std::exception);
+}
+
 TEST_CASE("queue survival: a new database is readable for its user only") {
     TempDir dir;
     const std::string db = dir.File("cache.sqlite");

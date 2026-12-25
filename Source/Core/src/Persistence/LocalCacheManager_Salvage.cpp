@@ -52,9 +52,6 @@ const char* const kSalvageTables[] = {
 const char* const kRowFixFlags[] = {"pending_queue_backend_key_stamp_v1", "cache_identity_rekey_v1",
                                     "legacy_project_swept_v1"};
 
-/// Row ids outside (0, 2^53) are damage, and adding a shift to one could overflow.
-constexpr const char* kSaneIdBound = "9007199254740992";
-
 /// Written by the salvage itself, after the copy, so the new record always wins over one copied from the old file.
 constexpr const char* kRecoveryMetaKey = "last_corruption_recovery_v1";
 
@@ -138,6 +135,8 @@ std::string JoinQuoted(const std::vector<std::string>& names) {
 struct IdShift {
     std::int64_t Live = 0; ///< `id`, and `original_id` of the dead twin
     std::int64_t Dead = 0; ///< `dead_id`
+    /// A row id above this is damage: adding a shift to one could overflow, and no id would be left after it.
+    std::int64_t MaxId = smatchet::persistence::kMaxQueueNumber;
 };
 
 /// True when an error while reading the other file is damage in it. Anything else (memory, a lock, an unreadable disk)
@@ -209,8 +208,8 @@ TableCopy PlanTableCopy(const std::string& table, const std::vector<std::string>
         const std::int64_t by = isLiveId ? shift.Live : columns[i] == "dead_id" ? shift.Dead : 0;
         plan.Select += (i == 0 ? "SELECT " : ", ") + (by == 0 ? quoted : quoted + " + " + std::to_string(by));
         if (isKey || isLiveId) {
-            where += (where.empty() ? " WHERE " : " AND ") + ("(" + quoted + " IS NULL OR " + quoted) + " < " +
-                     kSaneIdBound + ")";
+            where += (where.empty() ? " WHERE " : " AND ") + ("(" + quoted + " IS NULL OR " + quoted) +
+                     " <= " + std::to_string(shift.MaxId) + ")";
         }
         if (isKey) {
             where += " AND " + quoted + " > 0";
@@ -316,7 +315,7 @@ std::int64_t HighestLiveId(const LocalCacheManager::ConnGuard& guard, SQLite::Da
 /// The live queues are AUTOINCREMENT, and ids already handed out must never be handed out again. Raises each live
 /// table's sequence to the highest id anywhere that names one of its rows, the other file's own sequence included.
 void RaiseQueueSequences(const LocalCacheManager::ConnGuard& guard, SQLite::Database& db, SQLite::Database& other,
-                         const smatchet::persistence::QueueIdShifts& shifts) {
+                         const smatchet::persistence::QueueIdShifts& shifts, std::int64_t maxId) {
     for (std::size_t i = 0; i < smatchet::persistence::kQueueTablePairCount; ++i) {
         const smatchet::persistence::QueueTablePair& pair = smatchet::persistence::kQueueTablePairs[i];
         std::int64_t highest = HighestLiveId(guard, db, pair);
@@ -324,7 +323,7 @@ void RaiseQueueSequences(const LocalCacheManager::ConnGuard& guard, SQLite::Data
             const std::int64_t old =
                 QueryId(guard, other,
                         std::string("SELECT COALESCE(MAX(seq), 0) FROM main.sqlite_sequence WHERE name = '") +
-                            pair.Live + "' AND seq < " + kSaneIdBound);
+                            pair.Live + "' AND seq <= " + std::to_string(maxId));
             highest = (std::max)(highest, old + shifts.at(pair.Live));
         } catch (const SQLite::Exception& ex) {
             if (!IsReadDamage(ex)) {
@@ -405,11 +404,16 @@ void ReopenRowFixes(const LocalCacheManager::ConnGuard& guard, SQLite::Database&
 void CopyAllSalvageTables(const LocalCacheManager::ConnGuard& guard, SQLite::Database& db, SQLite::Database& other,
                           bool withMeta, const std::function<bool()>& aborted, std::vector<std::string>& incomplete,
                           std::int64_t& queuedRows, smatchet::persistence::QueueIdShifts& shifts) {
+    // Without its meta it is a file from elsewhere, whose ids are held to the limit of an import. This database's own
+    // earlier file may hold ids that were shifted past that.
+    const std::int64_t maxId =
+        withMeta ? smatchet::persistence::kMaxQueueNumber : smatchet::persistence::kMaxImportedQueueId;
     bool shifted = false;
     std::map<std::string, IdShift> byTable;
     for (std::size_t i = 0; i < smatchet::persistence::kQueueTablePairCount; ++i) {
         const smatchet::persistence::QueueTablePair& pair = smatchet::persistence::kQueueTablePairs[i];
         IdShift shift;
+        shift.MaxId = maxId;
         shift.Live = HighestLiveId(guard, db, pair);
         shift.Dead = QueryId(guard, db,
                              std::string("SELECT COALESCE(MAX(seq), 0) FROM main.sqlite_sequence WHERE "
@@ -445,7 +449,7 @@ void CopyAllSalvageTables(const LocalCacheManager::ConnGuard& guard, SQLite::Dat
         }
     }
     ReopenRowFixes(guard, db, other);
-    RaiseQueueSequences(guard, db, other, shifts);
+    RaiseQueueSequences(guard, db, other, shifts, maxId);
     // A request that was `sending` when the file broke may or may not have reached the tracker, exactly as one found
     // `sending` on an ordinary open: it is checked before it is ever resent.
     SQLite::Statement ambiguous(
