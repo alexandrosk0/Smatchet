@@ -154,6 +154,17 @@ TEST_CASE("ValuesFromText: a name two people share is refused, their ids are not
     CHECK(Refused(people, "Alex Kim"));
 }
 
+TEST_CASE("ValuesFromText: current gap — a name that options share is guessed or sent as text") {
+    const std::vector<TrackerFieldOption> cores = {Option("7", "Core"), Option("8", "Core")};
+    CHECK(Ok(ArrayField(TrackerFieldFamily::SelectMulti, "component", cores), "Core") == Values{"Core"});
+    CHECK(Ok(Field(TrackerFieldFamily::Status, cores), "Core") == Values{"Core"});
+    CHECK(Ok(Field(TrackerFieldFamily::CascadingSelect, cores), "Core") == Values{"7"});
+    const TrackerField colours =
+        ArrayField(TrackerFieldFamily::SelectMulti, "option",
+                   {Option("1", "Red"), Option("2", "Blue"), Option("3", "Red, Blue"), Option("4", "Red, Blue")});
+    CHECK(Ok(colours, "Red, Blue") == Values{"1", "2"});
+}
+
 TEST_CASE("ValuesFromText: a blank text clears a record with no values, not with an empty id") {
     TrackerField assignee = Field(TrackerFieldFamily::UserSingle);
     assignee.IsUserType = true;

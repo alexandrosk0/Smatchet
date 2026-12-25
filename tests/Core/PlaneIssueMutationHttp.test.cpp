@@ -257,6 +257,24 @@ TEST_CASE("Plane create — visual key derivation, key→UUID cache write, creat
     }
 }
 
+TEST_CASE("Plane BuildFieldPayload — a label's id wins over another label's name") {
+    JiraCatalogHttpFixture fx;
+    smatchet_tests::TestEnvGuard env;
+    SaveLoopbackPlaneConfig(fx);
+    ScriptProjectResolve(fx);
+    fx.ScriptJson(kProjectsPath + kProjectUuid + "/labels/",
+                  nlohmann::json{{"results", {{{"id", "l1"}, {"name", "l2"}}, {{"id", "l2"}, {"name", "Bug"}}}}});
+    PlaneClient client;
+    REQUIRE(client.FetchFieldCatalog(LoopbackPlaneConfig(fx), kProjectUuid));
+    TrackerField labels;
+    labels.Id = "labels";
+    for (const char* const value : {"l2", "Bug"}) {
+        const auto built = client.BuildFieldPayload(labels, {value});
+        REQUIRE(built);
+        CHECK(built.value()["labels"] == nlohmann::json::array({"l2"}));
+    }
+}
+
 TEST_CASE("Plane BuildFieldPayload — the body each grid edit sends") {
     // Pure on an empty cache: no HTTP, no ConfigManager.
     PlaneClient client;
