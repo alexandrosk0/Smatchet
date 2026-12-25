@@ -8,9 +8,11 @@
 // they pin CURRENT behaviour of the shipped shell.
 
 #include "AuditEventWindow.h"
+#include "DefaultTrackerBackendFactory.h"
 #include "HttpRequestCapture.h"
 #include "IssueCreatePipeline.h"
 #include "IssueDraft.h"
+#include "ITrackerBackend.h"
 #include "JiraCatalogHttpFixture.h"
 #include "LinearClient.h"
 #include "TestEnvGuard.h"
@@ -21,6 +23,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -247,7 +250,55 @@ TEST_CASE("Linear create — payload guard, identifier extraction, created-key-u
     }
 }
 
-TEST_CASE("Linear BuildCreatePayload — a configured team id wins, else the team key goes along") {
+TEST_CASE("Linear create — a reply that leaves open whether the issue was made is never safe to resend") {
+    JiraCatalogHttpFixture fx;
+    smatchet_tests::TestEnvGuard env;
+    SaveLoopbackLinearConfig(fx);
+    LinearClient client(LoopbackGraphQlUrl(fx), "fixture-key");
+    const nlohmann::json input = {{"teamId", "t"}, {"title", "x"}};
+    LinearGraphQlScript script;
+    const nlohmann::json internalError = {{{"message", "Internal error"}}};
+
+    SUBCASE("made, with an error about one field of the reply: a success") {
+        script.MutationResponse = {{"data", {{"issueCreate", {{"success", true}, {"issue", nullptr}}}}},
+                                   {"errors", internalError}};
+        script.Install(fx);
+        const auto created = client.CreateIssue(input);
+        REQUIRE(created.has_value());
+        CHECK(created.value().empty());
+    }
+    SUBCASE("Linear says the input is wrong: refused") {
+        script.MutationResponse = {
+            {"data", nullptr}, {"errors", {{{"message", "Title too long"}, {"extensions", {{"userError", true}}}}}}};
+        script.Install(fx);
+        const auto created = client.CreateIssue(input);
+        REQUIRE_FALSE(created.has_value());
+        CHECK(created.error().Kind == TrackerErrorKind::InvalidRequest);
+        CHECK(created.error().ProvablyNotApplied());
+    }
+    SUBCASE("may have been made") {
+        SUBCASE("an internal error") { script.MutationResponse = {{"data", nullptr}, {"errors", internalError}}; }
+        SUBCASE("an empty reply") { script.MutationResponse = nlohmann::json::object(); }
+        SUBCASE("success of another type") {
+            script.MutationResponse = {{"data", {{"issueCreate", {{"success", nullptr}}}}}};
+        }
+        script.Install(fx);
+        const auto created = client.CreateIssue(input);
+        REQUIRE_FALSE(created.has_value());
+        CHECK_FALSE(created.error().ProvablyNotApplied());
+        CHECK_FALSE(created.error().RequestNotSent);
+    }
+    SUBCASE("an unreadable reply and a 503 may have been made too, and are sent once") {
+        SUBCASE("unreadable") { fx.ScriptRaw(kGraphQlPath, 200, "<html>", "text/html", "POST"); }
+        SUBCASE("503") { fx.ScriptStatus(kGraphQlPath, 503, "POST"); }
+        const auto created = client.CreateIssue(input);
+        REQUIRE_FALSE(created.has_value());
+        CHECK_FALSE(created.error().ProvablyNotApplied());
+        CHECK(fx.RequestCount(kGraphQlPath) == 1);
+    }
+}
+
+TEST_CASE("Linear BuildCreatePayload — the configured team id is used for its own team, else the team key goes along") {
     JiraCatalogHttpFixture fx;
     smatchet_tests::TestEnvGuard env;
     SaveLoopbackLinearConfig(fx);
@@ -324,7 +375,7 @@ TEST_CASE("Linear create through the pipeline — the team key becomes the team 
     }
     SUBCASE("the lookup answer is unreadable") {
         script.ResolveResponse = nlohmann::json{{"data", nullptr}};
-        error = "unreadable";
+        error = "missing data.teams";
         script.Install(fx);
     }
     SUBCASE("Linear is down during the lookup: the draft can wait in the offline queue") {
@@ -415,6 +466,14 @@ TEST_CASE("Linear comment — a failure keeps its kind, and says whether the com
         SUBCASE("an internal error") {
             answer["errors"] = {{{"message", "oops"}, {"extensions", {{"code", "INTERNAL_SERVER_ERROR"}}}}};
             kind = TrackerErrorKind::ServerError;
+        }
+        SUBCASE("a rate limit beside data, so the write had started") {
+            answer["errors"] = {{{"message", "slow"}, {"extensions", {{"code", "RATELIMITED"}}}}};
+            kind = TrackerErrorKind::ServerError;
+        }
+        SUBCASE("an access error beside data") {
+            answer["errors"] = {{{"message", "no"}, {"extensions", {{"type", "forbidden"}}}}};
+            kind = TrackerErrorKind::Unknown;
         }
         fx.ScriptHandler(
             kGraphQlPath,
@@ -540,6 +599,7 @@ TEST_CASE("Linear FetchFieldCatalog — the fields and options the grid can edit
     TrackerConfig cfg;
     cfg.LinearBaseUrl = LoopbackGraphQlUrl(fx);
     cfg.LinearApiKey = "live-key";
+    cfg.LinearTeamKey = "ENG";
     cfg.LinearTeamId = "team-uuid";
     LinearClient client("http://bogus.invalid", "ctor-key");
     const auto nodes = [](const nlohmann::json& node) {
@@ -605,6 +665,7 @@ TEST_CASE("Linear FetchFieldCatalog — a long option list is read page by page,
     TrackerConfig cfg;
     cfg.LinearBaseUrl = LoopbackGraphQlUrl(fx);
     cfg.LinearApiKey = "live-key";
+    cfg.LinearTeamKey = "ENG";
     cfg.LinearTeamId = "team-uuid";
     LinearClient client("http://bogus.invalid", "ctor-key");
     // Every answer holds one more option of `list` and says that another page follows, `pages` times.
@@ -664,6 +725,7 @@ TEST_CASE("Linear FetchFieldCatalog — a server that ignores the page size cann
     TrackerConfig cfg;
     cfg.LinearBaseUrl = LoopbackGraphQlUrl(fx);
     cfg.LinearApiKey = "live-key";
+    cfg.LinearTeamKey = "ENG";
     cfg.LinearTeamId = "team-uuid";
     LinearClient client("http://bogus.invalid", "ctor-key");
     nlohmann::json nodes = nlohmann::json::array();
@@ -788,4 +850,183 @@ TEST_CASE("Linear ListProjectsTyped — teams on success; a failure keeps its ki
 
 TEST_CASE("Linear holds one assignee, so an assignee edit needs no re-read") {
     CHECK_FALSE(LinearClient("", "").ReplacesAllAssignees());
+}
+
+namespace {
+
+// Two teams: ENG = "team-eng", OPS = "team-ops".
+nlohmann::json TwoTeamReply(const std::string& body) {
+    const nlohmann::json request = nlohmann::json::parse(body, nullptr, false);
+    const std::string doc = request.value("query", std::string());
+    const nlohmann::json& vars = request["variables"];
+    const nlohmann::json lastPage = {{"hasNextPage", false}, {"endCursor", nullptr}};
+    if (doc.find("issueCreate") != std::string::npos) {
+        return MutationOk("issueCreate", nlohmann::json{{"id", kIssueUuid}, {"identifier", "OPS-1"}});
+    }
+    if (doc.find("teams(") != std::string::npos) {
+        nlohmann::json nodes = nlohmann::json::array();
+        if (vars.value("key", std::string()) == "OPS") {
+            nodes.push_back({{"id", "team-ops"}, {"key", "OPS"}});
+        }
+        return nlohmann::json{{"data", {{"teams", {{"nodes", nodes}}}}}};
+    }
+    const std::string team = vars.value("id", std::string());
+    const nlohmann::json empty = {{"nodes", nlohmann::json::array()}, {"pageInfo", lastPage}};
+    const nlohmann::json states = {{"nodes", nlohmann::json::array({{{"id", "s-1"}, {"name", team + " todo"}}})},
+                                   {"pageInfo", lastPage}};
+    return nlohmann::json{
+        {"data",
+         {{"team", {{"id", team}, {"states", states}, {"members", empty}, {"labels", empty}, {"projects", empty}}}}}};
+}
+
+void InstallTwoTeams(JiraCatalogHttpFixture& fx, HttpRequestCapture& capture) {
+    fx.ScriptHandler(
+        kGraphQlPath,
+        [&capture](const httplib::Request& req) {
+            capture.Push(req.body);
+            return TwoTeamReply(req.body);
+        },
+        "POST");
+}
+
+TrackerConfig SaveEngTeamConfig(const JiraCatalogHttpFixture& fx) {
+    TrackerConfig cfg = SaveLinearConfig(LoopbackGraphQlUrl(fx));
+    cfg.LinearTeamKey = "ENG";
+    cfg.LinearTeamId = "team-eng";
+    ConfigManager::Save(cfg);
+    return cfg;
+}
+
+} // namespace
+
+TEST_CASE("Linear catalog — the requested team's own lists, not the configured team's (#2957)") {
+    JiraCatalogHttpFixture fx;
+    smatchet_tests::TestEnvGuard env;
+    HttpRequestCapture capture;
+    InstallTwoTeams(fx, capture);
+    const TrackerConfig cfg = SaveEngTeamConfig(fx);
+    LinearClient client(cfg);
+
+    std::string asked = "eng"; // the configured team: no lookup
+    std::string expectedState = "team-eng todo";
+    int requests = 1;
+    SUBCASE("the configured team") {}
+    SUBCASE("another team is looked up by its key") {
+        asked = "OPS";
+        expectedState = "team-ops todo";
+        requests = 2;
+    }
+    SUBCASE("another team by its id") {
+        asked = "team-ops";
+        expectedState = "team-ops todo";
+    }
+    const auto catalog = client.FetchFieldCatalog(cfg, asked);
+    REQUIRE(catalog.has_value());
+    CHECK(fx.RequestCount(kGraphQlPath) == requests);
+    std::string state;
+    for (const TrackerField& field : catalog.value().Fields) {
+        if (field.Id == "status" && field.AllowedValueOptions.size() == 1) {
+            state = field.AllowedValueOptions.front().Value;
+        }
+    }
+    CHECK(state == expectedState);
+}
+
+TEST_CASE("Linear catalog — an unknown team is refused, never answered with the configured one") {
+    JiraCatalogHttpFixture fx;
+    smatchet_tests::TestEnvGuard env;
+    HttpRequestCapture capture;
+    InstallTwoTeams(fx, capture);
+    const TrackerConfig cfg = SaveEngTeamConfig(fx);
+    const auto catalog = LinearClient(cfg).FetchFieldCatalog(cfg, "NOPE");
+    REQUIRE_FALSE(catalog.has_value());
+    CHECK(catalog.error().Detail.find("NOPE") != std::string::npos);
+}
+
+TEST_CASE("Linear edit meta — a fixed answer without a request (#2958)") {
+    JiraCatalogHttpFixture fx;
+    smatchet_tests::TestEnvGuard env;
+    const TrackerConfig cfg = SaveEngTeamConfig(fx);
+    const auto meta = LinearClient(cfg).FetchIssueEditMeta(cfg, "ENG-1");
+    REQUIRE(meta.has_value());
+    CHECK(meta.value().at("summary"));
+    CHECK(meta.value().at("status"));
+    CHECK(fx.RequestCount(kGraphQlPath) == 0);
+}
+
+TEST_CASE("Linear create — the draft's own team gets the issue (#2957)") {
+    JiraCatalogHttpFixture fx;
+    smatchet_tests::TestEnvGuard env;
+    HttpRequestCapture capture;
+    InstallTwoTeams(fx, capture);
+    LinearClient client(SaveEngTeamConfig(fx));
+    IssueDraft draft;
+    draft.FieldValues["summary"] = "hello";
+    std::string expected = "team-eng";
+    std::string project;
+    SUBCASE("no team named: the client's team") {}
+    SUBCASE("the form wrote the team into the project field: no project") {
+        draft.ProjectKey = "ENG";
+        draft.FieldValues["project"] = "ENG";
+    }
+    SUBCASE("a real project is kept") {
+        draft.ProjectKey = "ENG";
+        draft.FieldValues["project"] = "p-1";
+        project = "p-1";
+    }
+    SUBCASE("another team") {
+        draft.ProjectKey = "OPS";
+        expected = "team-ops";
+    }
+    const auto payload = client.BuildCreatePayload(draft, std::vector<TrackerField>());
+    REQUIRE(payload.has_value());
+    REQUIRE(client.CreateIssue(payload.value()).has_value());
+    const std::vector<std::string> bodies = capture.Snapshot();
+    REQUIRE_FALSE(bodies.empty());
+    const nlohmann::json input = nlohmann::json::parse(bodies.back())["variables"]["input"];
+    CHECK(input.value("teamId", std::string()) == expected);
+    CHECK_FALSE(input.contains("__teamKey"));
+    CHECK(input.value("projectId", std::string()) == project);
+}
+
+TEST_CASE("Linear writes — a client never sends to a team configured after it was made (#2922)") {
+    JiraCatalogHttpFixture fx;
+    smatchet_tests::TestEnvGuard env;
+    HttpRequestCapture capture;
+    InstallTwoTeams(fx, capture);
+    TrackerConfig cfg = SaveEngTeamConfig(fx);
+    const std::unique_ptr<ITrackerBackend> client = DefaultTrackerBackendFactory().Create("Linear", cfg);
+    REQUIRE(client);
+    IssueDraft draft;
+    draft.FieldValues["summary"] = "queued for ENG";
+
+    // The user switches to another team while a replay pass still holds the client.
+    cfg.LinearTeamKey = "OPS";
+    cfg.LinearTeamId = "team-ops";
+    ConfigManager::Save(cfg);
+
+    TrackerError err;
+    SUBCASE("create") {
+        const auto payload = client->Mutations()->BuildCreatePayload(draft, std::vector<TrackerField>());
+        REQUIRE(payload.has_value());
+        CHECK(payload.value().value("teamId", std::string()) == "team-eng");
+        const auto created = client->Mutations()->CreateIssue(payload.value());
+        REQUIRE_FALSE(created.has_value());
+        err = created.error();
+    }
+    SUBCASE("field update") { err = client->Mutations()->UpdateIssueFields("ENG-1", nlohmann::json{{"title", "x"}}); }
+    SUBCASE("comment") { err = client->Collaboration()->AddIssueCommentPlain(cfg, "ENG-1", "x"); }
+    SUBCASE("comments, matched before a comment is resent") {
+        const auto comments = client->Collaboration()->FetchIssueComments("ENG-1");
+        REQUIRE_FALSE(comments.has_value());
+        err = comments.error();
+    }
+    SUBCASE("issues by key, read for a queued edit's conflict check") {
+        const auto issues = client->Reader().FetchIssuesForKeys(cfg, {"ENG-1"}, ViewsStore());
+        REQUIRE_FALSE(issues.has_value());
+        err = issues.error();
+    }
+    CHECK(err.Kind == TrackerErrorKind::Transport);
+    CHECK(err.RequestNotSent);
+    CHECK(fx.RequestCount(kGraphQlPath) == 0);
 }

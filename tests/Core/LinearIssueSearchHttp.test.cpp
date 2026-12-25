@@ -238,12 +238,22 @@ TEST_CASE("LinearClient::FetchIssuesStreamed — the class shim posts each page 
         CHECK(summary.FetchedCount == 3);
         CHECK(batchSizes == std::vector<size_t>{2, 1});
     }
-    SUBCASE("cancelled: the page is counted but not posted") {
-        fx.ScriptJson(kGraphQlPath, IssuesPage(nlohmann::json::array({IssueNode(1, "first")}), false, ""), "POST");
+    SUBCASE("cancelled after the first page: the second is never requested (#2919)") {
+        fx.ScriptJson(kGraphQlPath, IssuesPage(nlohmann::json::array({IssueNode(1, "first")}), true, "cursor-2"),
+                      "POST");
+        const auto cancelled = [&fx]() { return fx.RequestCount(kGraphQlPath) > 0; };
+        const TrackerIssueFetchSummary summary = client.FetchIssuesStreamed(onBatch, cancelled, &cfg, nullptr);
+        CHECK(fx.RequestCount(kGraphQlPath) == 1);
+        CHECK_FALSE(summary.FullSyncCompleted);
+        CHECK(summary.FetchError.empty());
+        CHECK(batchSizes.empty());
+    }
+    SUBCASE("cancelled before the first page: nothing is requested") {
+        fx.ScriptJson(kGraphQlPath, IssuesPage(nlohmann::json::array(), false, ""), "POST");
         const TrackerIssueFetchSummary summary =
             client.FetchIssuesStreamed(onBatch, []() { return true; }, &cfg, nullptr);
-        CHECK(batchSizes.empty());
-        CHECK(summary.FetchedCount == 1);
+        CHECK(fx.RequestCount(kGraphQlPath) == 0);
+        CHECK_FALSE(summary.FullSyncCompleted);
     }
     SUBCASE("an unreachable Linear is a connection error, not invalid JSON (#2959)") {
         cfg.LinearBaseUrl = "http://127.0.0.1:1/graphql";

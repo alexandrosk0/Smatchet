@@ -3,15 +3,21 @@
 #include "BackendAuditTrail.h"
 #include "ConfigManager.h"
 #include "IssueDraft.h"
+#include "Json/BoundedJsonParse.h"
 #include "LinearClientHelpers.h"
-#include "LinearIssueSearch.h" // PostLinearGraphQl
+#include "LinearGraphQl.h"
+#include "LinearIssueSearch.h" // BuildLinearHeaders
 #include "LinearMutationPure.h"
 #include "Logger.h"
+#include "StringUtil.h"
 #include "TrackerError.h"
 #include "TrackerFieldSchema.h"
+#include "TrackerHttpClient.h"
+#include "TrackerHttpUtils.h"
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <string>
 #include <utility>
 #include <vector>
@@ -33,29 +39,67 @@
 
 namespace {
 
-const char* const kApiKeyMissingError =
-    "Linear API key not configured (set Preferences > Tracker > Backend & credentials > API Key)";
+// True when a 200 with `errors` says the mutation did not run: Linear blames the input, or the reply has no `data`,
+// which GraphQL sends only when nothing was executed. Any other error may come from after the write.
+bool MutationWasRefused(const nlohmann::json& parsed) {
+    if (!parsed.is_object()) {
+        return false;
+    }
+    const nlohmann::json::const_iterator errors = parsed.find("errors");
+    if (errors == parsed.end() || !errors->is_array() || errors->empty()) {
+        return false;
+    }
+    if (parsed.find("data") == parsed.end()) {
+        return true;
+    }
+    return std::all_of(errors->begin(), errors->end(), [](const nlohmann::json& error) {
+        if (!error.is_object()) {
+            return false;
+        }
+        const nlohmann::json::const_iterator extensions = error.find("extensions");
+        if (extensions == error.end() || !extensions->is_object()) {
+            return false;
+        }
+        const nlohmann::json::const_iterator userError = extensions->find("userError");
+        return userError != extensions->end() && userError->is_boolean() && userError->get<bool>();
+    });
+}
 
-// Runs one mutation; Ok carries its payload's `issue` object (empty for commentCreate). An Err keeps the failure's
-// kind (PostLinearGraphQl); `success: false` is a refusal.
+// Sends one mutation and returns the `issue` object of its payload (null for commentCreate). A failure keeps its kind,
+// so an unreachable host is retryable. InvalidRequest is only for a write Linear says it did not make; a 200 that
+// leaves it open (unreadable, no answer for the mutation, an error from after the write) is Parse, ServerError or
+// Unknown, never resent blind. Pillar-2: only reachable from the create/update/offline-replay worker paths.
 Result<nlohmann::json, TrackerError> RunLinearMutation(const smatchet::linear::LinearRequestAuth& auth,
                                                        const char* document, const nlohmann::json& variables,
                                                        const char* mutationName) {
-    Result<nlohmann::json, TrackerError> answer =
-        smatchet::linear::PostLinearGraphQl(auth.ApiUrl, auth.ApiKey, document, variables);
-    if (!answer) {
-        return answer;
-    }
-    if (!smatchet::linear::HasMutationPayload(answer.value(), mutationName)) {
-        return Result<nlohmann::json, TrackerError>::Err(
-            TrackerErrorParse(std::string("Linear's answer does not say whether ") + mutationName + " ran"));
-    }
+    using MutationResult = Result<nlohmann::json, TrackerError>;
+    /* PILLAR2_WORKER_ONLY */ // est-latency: 15000ms
+    const cpr::Response resp =
+        TrackerPostLogged("LinearClient", auth.ApiUrl, smatchet::linear::BuildLinearHeaders(auth.ApiKey),
+                          smatchet::linear::BuildGraphQLBody(document, variables));
+    // Bounded parse of the untrusted HTTP body (discarded on failure) — audit: unbounded-recursion-DoS.
+    const nlohmann::json parsed = smatchet::json_safe::ParseBoundedOrDiscarded(resp.text);
     nlohmann::json issue;
-    if (!smatchet::linear::ParseMutationSucceeded(answer.value(), mutationName, issue)) {
-        return Result<nlohmann::json, TrackerError>::Err(
+    if (resp.status_code == 200 && smatchet::linear::ParseMutationSucceeded(parsed, mutationName, issue)) {
+        return MutationResult::Ok(std::move(issue)); // `errors` beside it are about a field of the reply
+    }
+    std::string errors;
+    if (resp.status_code != 200 || parsed.is_discarded() || smatchet::linear::LinearResponseHasErrors(parsed, errors)) {
+        TrackerError error = smatchet::linear::ClassifyLinearFailure(resp, parsed);
+        const bool started = parsed.is_object() && parsed.contains("data") && parsed["data"].is_object();
+        const bool open = error.Kind == TrackerErrorKind::InvalidRequest || (started && error.ProvablyNotApplied());
+        if (resp.status_code == 200 && open && !MutationWasRefused(parsed)) {
+            // A rate limit passes, so it stays retryable, but not as proof that nothing was written.
+            error.Kind =
+                error.Kind == TrackerErrorKind::RateLimited ? TrackerErrorKind::ServerError : TrackerErrorKind::Unknown;
+        }
+        return MutationResult::Err(std::move(error));
+    }
+    if (smatchet::linear::MutationSaysFailed(parsed, mutationName)) {
+        return MutationResult::Err(
             TrackerErrorInvalidRequest(std::string("Linear ") + mutationName + " returned success=false"));
     }
-    return Result<nlohmann::json, TrackerError>::Ok(std::move(issue));
+    return MutationResult::Err(TrackerErrorParse(std::string("Linear did not say whether ") + mutationName + " ran"));
 }
 
 // The issue UUID behind a Linear identifier ("ENG-123"), which the grid carries (CachedTicket.id) and a write needs.
@@ -64,11 +108,12 @@ Result<std::string, TrackerError> ResolveIssueUuid(const smatchet::linear::Linea
                                                    const std::string& identifier) {
     nlohmann::json variables = nlohmann::json::object();
     variables["id"] = identifier;
-    const Result<nlohmann::json, TrackerError> answer = smatchet::linear::PostLinearGraphQl(
-        auth.ApiUrl, auth.ApiKey, smatchet::linear::ResolveIssueQueryDocument(), variables);
+    const Result<nlohmann::json, TrackerError> answer =
+        smatchet::linear::PostLinearQuery(auth, smatchet::linear::ResolveIssueQueryDocument(), variables);
     TrackerError error;
     if (answer) {
-        std::string uuid = smatchet::linear::ParseResolvedIssueUuid(answer.value(), identifier, error.Detail);
+        std::string uuid = smatchet::linear::ParseResolvedIssueUuid(nlohmann::json{{"data", answer.value()}},
+                                                                    identifier, error.Detail);
         if (!uuid.empty()) {
             return Result<std::string, TrackerError>::Ok(std::move(uuid));
         }
@@ -89,10 +134,11 @@ TrackerError LinearClient::UpdateIssueFields(const std::string& issueId, const n
     // the issue UUID from the identifier, then issueUpdate against it. cfg-less
     // interface — resolve credentials from the settled on-disk config (issue #979,
     // same per-request pattern Jira/Plane mutations use).
-    const smatchet::linear::LinearRequestAuth auth = ResolveAuth(nullptr);
-    if (auth.ApiKey.empty()) {
-        return TrackerErrorAuth(kApiKeyMissingError);
+    const Result<smatchet::linear::LinearRequestAuth, TrackerError> site = SiteAuth(ConfigManager::Load());
+    if (!site) {
+        return site.error();
     }
+    const smatchet::linear::LinearRequestAuth& auth = site.value();
     if (!fields.is_object() || fields.empty()) {
         return TrackerErrorInvalidRequest("LinearClient::UpdateIssueFields: empty IssueUpdateInput");
     }
@@ -129,12 +175,23 @@ Result<nlohmann::json, TrackerError> LinearClient::BuildFieldPayload(const Track
 
 Result<nlohmann::json, TrackerError> LinearClient::BuildCreatePayload(const IssueDraft& draft,
                                                                       const std::vector<TrackerField>& catalog) {
-    // The team is required. The configured team id wins; otherwise the draft's own team key, then the configured
-    // one, goes along for CreateIssue to look up, the order FetchFieldCatalog uses. cfg-less interface → settled
-    // on-disk config (issue #979). No request is made here.
-    const TrackerConfig cfg = ConfigManager::Load();
-    const std::string& teamKey = !draft.ProjectKey.empty() ? draft.ProjectKey : cfg.LinearTeamKey;
-    return smatchet::linear::BuildIssueCreateInput(draft, catalog, cfg.LinearTeamId, teamKey);
+    // The issue belongs to the team the draft names (ProjectKey). A draft without one goes to the team this client was
+    // made for, never to one configured since (#2922); a client tied to no team uses the settled on-disk config
+    // (issue #979). No request is made here: a team known by its key only is left for CreateIssue to look up.
+    std::string ownId = teamId_;
+    std::string ownKey = teamKey_;
+    if (ownId.empty() && ownKey.empty()) {
+        const TrackerConfig cfg = ConfigManager::Load();
+        ownId = cfg.LinearTeamId;
+        ownKey = cfg.LinearTeamKey;
+    }
+    const std::string& asked = draft.ProjectKey;
+    const bool ownTeam = asked.empty() || asked == ownId || EqualsIgnoreCaseAscii(asked, ownKey);
+    if (ownTeam) {
+        return smatchet::linear::BuildIssueCreateInput(draft, catalog, ownId, ownKey);
+    }
+    const bool isId = asked.find('-') != std::string::npos; // a team key has no '-'
+    return smatchet::linear::BuildIssueCreateInput(draft, catalog, isId ? asked : std::string(), asked);
 }
 
 Result<std::string, TrackerError> LinearClient::CreateIssue(const nlohmann::json& fields) {
@@ -145,12 +202,14 @@ Result<std::string, TrackerError> LinearClient::CreateIssue(const nlohmann::json
 
     // cfg-less interface — resolve credentials from the settled on-disk config
     // (issue #979). `fields` is a ready IssueCreateInput from BuildCreatePayload.
-    const smatchet::linear::LinearRequestAuth auth = ResolveAuth(nullptr);
-    if (auth.ApiKey.empty()) {
+    const TrackerConfig cfg = ConfigManager::Load();
+    const Result<smatchet::linear::LinearRequestAuth, TrackerError> site = SiteAuth(cfg);
+    if (!site) {
         BackendAuditTrail::AppendResult("issue_create", "linear_client", std::string(), auditOp, false,
-                                        kApiKeyMissingError);
-        return CreateResult::Err(TrackerErrorAuth(kApiKeyMissingError));
+                                        site.error().Detail);
+        return CreateResult::Err(site.error());
     }
+    const smatchet::linear::LinearRequestAuth& auth = site.value();
     const char* const teamKeyField = smatchet::linear::kCreateTeamKeyField;
     const bool hasTeamKey = fields.is_object() && fields.contains(teamKeyField) && fields[teamKeyField].is_string();
     if (!fields.is_object() || (!fields.contains("teamId") && !hasTeamKey) || !fields.contains("title")) {
@@ -162,8 +221,7 @@ Result<std::string, TrackerError> LinearClient::CreateIssue(const nlohmann::json
     nlohmann::json input = fields;
     input.erase(teamKeyField);
     if (!input.contains("teamId")) {
-        Result<std::string, TrackerError> team = smatchet::linear::ResolveLinearTeamIdByKey(
-            auth.ApiUrl, auth.ApiKey, fields[teamKeyField].get<std::string>());
+        Result<std::string, TrackerError> team = ResolveTeamId(auth, cfg, fields[teamKeyField].get<std::string>());
         if (!team) {
             TrackerError error = team.error();
             error.RequestNotSent = true; // the lookup failed before the issueCreate POST
@@ -208,10 +266,11 @@ TrackerError LinearClient::AddIssueCommentPlain(const TrackerConfig& cfg, const 
     // writes resolve from the on-disk config). Resolve the issue UUID from the identifier, then
     // commentCreate with the body. The caller queues a retryable failure and writes the audit trail
     // (PendingActionQueueService).
-    const smatchet::linear::LinearRequestAuth auth = ResolveAuth(&cfg);
-    if (auth.ApiKey.empty()) {
-        return TrackerErrorAuth(kApiKeyMissingError);
+    const Result<smatchet::linear::LinearRequestAuth, TrackerError> site = SiteAuth(cfg);
+    if (!site) {
+        return site.error();
     }
+    const smatchet::linear::LinearRequestAuth& auth = site.value();
 
     const Result<std::string, TrackerError> uuid = ResolveIssueUuid(auth, issueKey);
     if (!uuid) {
@@ -239,23 +298,23 @@ Result<std::vector<TrackerIssueComment>, TrackerError> LinearClient::FetchIssueC
     using CommentsResult = Result<std::vector<TrackerIssueComment>, TrackerError>;
     constexpr int kMaxPages = 40;
     // No cfg parameter on this interface: the settled on-disk config, as the cfg-less writes use.
-    const smatchet::linear::LinearRequestAuth auth = ResolveAuth(nullptr);
-    if (auth.ApiKey.empty()) {
-        return CommentsResult::Err(TrackerErrorAuth(kApiKeyMissingError));
+    const Result<smatchet::linear::LinearRequestAuth, TrackerError> auth = SiteAuth(ConfigManager::Load());
+    if (!auth) {
+        return CommentsResult::Err(auth.error());
     }
     std::vector<TrackerIssueComment> comments;
     nlohmann::json variables = nlohmann::json::object();
     variables["id"] = issueKey;
     for (int page = 0; page < kMaxPages; ++page) {
-        const Result<nlohmann::json, TrackerError> answer = smatchet::linear::PostLinearGraphQl(
-            auth.ApiUrl, auth.ApiKey, smatchet::linear::IssueCommentsQueryDocument(), variables);
+        const Result<nlohmann::json, TrackerError> answer =
+            smatchet::linear::PostLinearQuery(auth.value(), smatchet::linear::IssueCommentsQueryDocument(), variables);
         if (!answer) {
             LOG_ERROR("LinearClient::FetchIssueComments: %s failed — %s", issueKey.c_str(),
                       answer.error().Detail.c_str());
             return CommentsResult::Err(answer.error());
         }
         std::string cursor;
-        if (!smatchet::linear::AppendLinearCommentsPage(answer.value(), comments, cursor)) {
+        if (!smatchet::linear::AppendLinearCommentsPage(nlohmann::json{{"data", answer.value()}}, comments, cursor)) {
             return CommentsResult::Err(TrackerErrorParse("Linear's comment list of " + issueKey + " is unreadable."));
         }
         if (cursor.empty()) {

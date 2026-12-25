@@ -217,7 +217,8 @@ Result<nlohmann::json, TrackerError> BuildIssueCreateInput(const IssueDraft& dra
         input["assigneeId"] = resolveViaCatalog("assignee", assignee);
     }
     const std::string project = fieldOr("project");
-    if (!project.empty()) {
+    // The new-issue form writes the draft's scope (a team, on Linear) into "project" as well; that is no project id.
+    if (!project.empty() && project != draft.ProjectKey) {
         input["projectId"] = resolveViaCatalog("project", project);
     }
     const std::string labelsCsv = fieldOr("labels");
@@ -301,6 +302,15 @@ nlohmann::json ToIssueUpdateInput(const nlohmann::json& fields) {
         input["title"] = std::move(title);
     }
     return input;
+}
+
+bool MutationSaysFailed(const nlohmann::json& parsed, const char* mutationName) {
+    if (!HasMutationPayload(parsed, mutationName)) {
+        return false;
+    }
+    const nlohmann::json& payload = parsed["data"][mutationName];
+    const auto success = payload.find("success");
+    return success != payload.end() && success->is_boolean() && !success->get<bool>();
 }
 
 bool HasMutationPayload(const nlohmann::json& parsed, const char* mutationName) {

@@ -1,12 +1,15 @@
 #include "LinearClient.h"
 
+#include "CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "Json/BoundedJsonParse.h"
 #include "LinearClientHelpers.h"
+#include "LinearGraphQl.h"
 #include "LinearIssueSearch.h"
 #include "LinearMutationPure.h"
 #include "LinearQueryFromJql.h"
 #include "Logger.h"
+#include "StringUtil.h"
 #include "Tracker/StreamedFetchCollect.h"
 #include "TrackerFieldSchema.h"
 #include "TrackerHttpClient.h"
@@ -16,10 +19,7 @@
 #include <cpr/cpr.h>
 #include <nlohmann/json.hpp>
 
-#include <algorithm>
-#include <cctype>
 #include <cstddef>
-#include <map>
 #include <utility>
 
 // LinearClient — fourth tracker backend (docs/plans/linear-tracker-backend.md).
@@ -28,7 +28,7 @@
 // LinearIssueMutation.cpp (slice 3), split out like JiraIssueMutation.cpp.
 // Mirrors GitHubClient's shell precisely (per-request #979 credential resolution,
 // thin-adapter/pure-TU split, role self-returns). All GraphQL POSTs route through
-// the shared TrackerPostLogged helper — GraphQL is POST-only.
+// PostLinearQuery (LinearGraphQl.h), except the probe, which must not wait for retries.
 
 using smatchet::linear::BuildLinearHeaders;
 
@@ -48,17 +48,6 @@ const PriorityOption kPriorityOptions[] = {
     {"0", "No priority"}, {"1", "Urgent"}, {"2", "High"}, {"3", "Medium"}, {"4", "Low"},
 };
 
-// Lowercase an ASCII string for the rate-limit header fold (cpr keys are
-// mixed-case; the cpr-free parser keys on lowercase names).
-std::string ToLowerAscii(const std::string& s) {
-    std::string out;
-    out.reserve(s.size());
-    for (std::size_t i = 0; i < s.size(); ++i) {
-        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(s[i]))));
-    }
-    return out;
-}
-
 // True when a parsed `{ viewer { id name } }` response carries a non-empty
 // viewer.id (the authenticated-reachable signal). `outName` receives viewer.name
 // when present. Safe on any shape (Pillar 3).
@@ -69,23 +58,8 @@ bool ProbeViewerIdPresent(const nlohmann::json& parsed, std::string& outName) {
         return false;
     }
     const nlohmann::json& viewer = parsed["data"]["viewer"];
-    outName = viewer.value("name", std::string());
-    return !viewer.value("id", std::string()).empty();
-}
-
-// Log a single probe/catalog response's rate-limit headers at DEBUG.
-void LogRateLimitHeaders(const cpr::Header& headers) {
-    std::map<std::string, std::string> lowered;
-    for (cpr::Header::const_iterator it = headers.begin(); it != headers.end(); ++it) {
-        lowered[ToLowerAscii(it->first)] = it->second;
-    }
-    const smatchet::linear::LinearRateLimit rl = smatchet::linear::ParseLinearRateLimitHeaders(lowered);
-    if (!rl.Present()) {
-        return;
-    }
-    LOG_DEBUG("LinearClient: rate-limit requests=%ld/%ld reset=%lld complexity=%ld/%ld cost=%ld", rl.RequestsRemaining,
-              rl.RequestsLimit, static_cast<long long>(rl.RequestsResetUnixSec), rl.ComplexityRemaining,
-              rl.ComplexityLimit, rl.Complexity);
+    outName = smatchet::linear::StringOrEmpty(viewer, "name");
+    return !smatchet::linear::StringOrEmpty(viewer, "id").empty();
 }
 
 // Resolve the active view's query text, mirroring the Plane/Jira convention:
@@ -125,6 +99,29 @@ LinearClient::LinearClient(const std::string& baseUrl, const std::string& apiKey
     LOG_INFO("LinearClient: ctor baseUrl='%s' key_bytes=%zu", baseUrl_.c_str(), apiKey_.size());
 }
 
+LinearClient::LinearClient(const TrackerConfig& cfg) : LinearClient(cfg.LinearBaseUrl, cfg.LinearApiKey) {
+    siteKey_ = smatchet::cache_keys::ResolvePaneCacheKey(cfg, "Linear");
+    if (siteKey_ != smatchet::cache_keys::CacheBackendKeyKind(siteKey_)) {
+        teamId_ = cfg.LinearTeamId;
+        teamKey_ = cfg.LinearTeamKey;
+    }
+}
+
+Result<smatchet::linear::LinearRequestAuth, TrackerError> LinearClient::SiteAuth(const TrackerConfig& cfg) const {
+    using AuthResult = Result<smatchet::linear::LinearRequestAuth, TrackerError>;
+    if (!smatchet::cache_keys::ConfigNamesCacheKeySite(cfg, siteKey_)) {
+        LOG_WARN("LinearClient: request for '%s' not sent: the configuration names another team.",
+                 smatchet::cache_keys::DescribeCacheBackendKey(siteKey_).c_str());
+        TrackerError other = TrackerErrorTransport("The configured Linear team has changed; nothing was sent.");
+        other.RequestNotSent = true;
+        return AuthResult::Err(std::move(other));
+    }
+    smatchet::linear::LinearRequestAuth auth = ResolveAuth(&cfg);
+    return auth.ApiKey.empty() ? AuthResult::Err(TrackerErrorAuth(kApiKeyMissingError))
+                               : AuthResult::Ok(std::move(auth));
+}
+
+// SMATCHET_DEVIATION(rule=duplication; reason=the Linear and GitHub clients resolve their own credential fields the same way by design (#979); owner=tracker-backend; revisit=never)
 smatchet::linear::LinearRequestAuth LinearClient::ResolveAuth(const TrackerConfig* configOverride) const {
     // Issue #979 — per-request credential resolution (see header). cfg-less call
     // paths read the settled on-disk config; by mutation/probe time the debounced
@@ -169,7 +166,6 @@ TrackerReachabilityProbeResult LinearClient::ProbeReachability(const TrackerConf
     const std::string body =
         smatchet::linear::BuildGraphQLBody("query { viewer { id name } }", nlohmann::json::object());
     const cpr::Response resp = TrackerPostLogged("LinearClient", auth.ApiUrl, BuildLinearHeaders(auth.ApiKey), body);
-    LogRateLimitHeaders(resp.header);
 
     const long sc = resp.status_code;
     // Bounded parse of the untrusted HTTP body (discarded on failure) — audit: unbounded-recursion-DoS.
@@ -238,49 +234,29 @@ ProjectListResult LinearClient::ListProjectsTyped() {
         LOG_WARN("LinearClient::ListProjects: no API key configured");
         return ProjectListResult::Err(TrackerErrorAuth(kApiKeyMissingError));
     }
-    const std::string body = smatchet::linear::BuildGraphQLBody("query { teams(first: 100) { nodes { id key name } } }",
-                                                                nlohmann::json::object());
-    const cpr::Response resp = TrackerPostLogged("LinearClient", auth.ApiUrl, BuildLinearHeaders(auth.ApiKey), body);
-    LogRateLimitHeaders(resp.header);
-
-    // Bounded parse of the untrusted HTTP body (discarded on failure) — audit: unbounded-recursion-DoS.
-    nlohmann::json parsed = smatchet::json_safe::ParseBoundedOrDiscarded(resp.text);
-    std::string errorMessage;
-    if (resp.status_code != 200 || smatchet::linear::LinearResponseHasErrors(parsed, errorMessage)) {
-        const std::string msg =
-            errorMessage.empty()
-                ? smatchet::linear::ExtractLinearErrorMessage(static_cast<int>(resp.status_code), resp.text)
-                : errorMessage;
-        LOG_ERROR("LinearClient::ListProjects: HTTP %ld — %s", resp.status_code, msg.c_str());
-        std::string detail = DescribeRejectedResponse("Listing Linear teams", resp);
-        if (!msg.empty()) {
-            detail += " — " + msg;
-        }
-        // A rejected response is classified like every other client's (unreachable host → Transport, 403
-        // with Retry-After → RateLimited, RequestNotSent kept). A 200 carrying GraphQL errors is a refusal,
-        // not a success: ClassifyRejectedHttpStatus keeps it non-Ok.
-        return ProjectListResult::Err(resp.status_code != 200 ? ClassifyRejectedTrackerResponse(resp, detail)
-                                                              : ClassifyRejectedHttpStatus(resp.status_code, detail));
+    // 250 is the most Linear returns for one page; the picker has no use for more teams than that.
+    const Result<nlohmann::json, TrackerError> listed = smatchet::linear::PostLinearObjectQuery(
+        auth, "query { teams(first: 250) { nodes { id key name } } }", nlohmann::json::object(), "teams");
+    if (!listed) {
+        TrackerError error = listed.error();
+        error.Detail = "Listing Linear teams failed: " + error.Detail;
+        LOG_ERROR("LinearClient::ListProjects: %s", error.Detail.c_str());
+        return ProjectListResult::Err(std::move(error));
     }
-    if (parsed.is_discarded() || !parsed.is_object() || !parsed.contains("data") || !parsed["data"].is_object() ||
-        !parsed["data"].contains("teams") || !parsed["data"]["teams"].is_object()) {
-        LOG_ERROR("LinearClient::ListProjects: response missing data.teams");
-        return ProjectListResult::Err(TrackerErrorParse("The Linear team list response had no data.teams."));
-    }
-    std::vector<RemoteProject> out;
-    const nlohmann::json& nodes = parsed["data"]["teams"].value("nodes", nlohmann::json::array());
-    if (!nodes.is_array()) {
+    const nlohmann::json::const_iterator nodes = listed.value().find("nodes");
+    if (nodes == listed.value().end() || !nodes->is_array()) {
         return ProjectListResult::Err(TrackerErrorParse("The Linear team list was not an array."));
     }
-    for (nlohmann::json::const_iterator it = nodes.begin(); it != nodes.end(); ++it) {
-        if (!it->is_object()) {
+    std::vector<RemoteProject> out;
+    for (const nlohmann::json& node : *nodes) {
+        if (!node.is_object()) {
             continue;
         }
         RemoteProject p;
-        p.id = it->value("id", std::string());
-        p.key = it->value("key", std::string());
-        p.displayName = it->value("name", std::string());
-        out.push_back(p);
+        p.id = smatchet::linear::StringOrEmpty(node, "id");
+        p.key = smatchet::linear::StringOrEmpty(node, "key");
+        p.displayName = smatchet::linear::StringOrEmpty(node, "name");
+        out.push_back(std::move(p));
     }
     LOG_INFO("LinearClient::ListProjects: %zu teams", out.size());
     return ProjectListResult::Ok(std::move(out));
@@ -293,17 +269,17 @@ std::vector<CachedTicket> LinearClient::FetchIssues(bool* outFullSyncCompleted, 
     // standalone GraphQL fetcher (mirrors GitHubClient::FetchIssues). Called on a
     // worker thread by TicketSyncService (never the UI thread, Pillar 2).
     const TrackerConfig cfg = configOverride ? *configOverride : ConfigManager::Load();
-    const smatchet::linear::LinearRequestAuth auth = ResolveAuth(&cfg); // issue #979 — live-cfg credentials
-    if (auth.ApiKey.empty()) {
+    const Result<smatchet::linear::LinearRequestAuth, TrackerError> site = SiteAuth(cfg); // issue #979 — live cfg
+    if (!site) {
         if (outFetchError) {
-            *outFetchError = kApiKeyMissingError;
+            *outFetchError = site.error().Detail;
         }
         if (outFetchErrorStructured) {
-            // Same classification the key-less FetchIssuesForKeys path already uses.
-            *outFetchErrorStructured = TrackerErrorAuth(kApiKeyMissingError);
+            *outFetchErrorStructured = site.error();
         }
         return {};
     }
+    const smatchet::linear::LinearRequestAuth& auth = site.value();
     const std::string viewQuery = ActiveViewQueryFromStore(viewsOverride, cfg);
     return smatchet::linear::FetchIssuesViaGraphQl(auth.ApiUrl, auth.ApiKey, cfg.LinearTeamId, cfg.LinearTeamKey,
                                                    viewQuery, outFullSyncCompleted, outFetchError, outWarning, nullptr,
@@ -318,19 +294,21 @@ TrackerIssueFetchSummary LinearClient::FetchIssuesStreamed(const BatchCallback& 
     // page is posted to onBatch immediately so the grid populates progressively.
     TrackerIssueFetchSummary summary;
     const TrackerConfig cfg = configOverride ? *configOverride : ConfigManager::Load();
-    const smatchet::linear::LinearRequestAuth auth = ResolveAuth(&cfg); // issue #979 — live-cfg credentials
-    if (auth.ApiKey.empty()) {
-        summary.FetchError = kApiKeyMissingError;
-        summary.Error = TrackerErrorAuth(kApiKeyMissingError);
+    const Result<smatchet::linear::LinearRequestAuth, TrackerError> site = SiteAuth(cfg); // issue #979 — live cfg
+    if (!site) {
+        summary.Error = site.error();
+        summary.FetchError = summary.Error.Detail;
         return summary;
     }
+    const smatchet::linear::LinearRequestAuth& auth = site.value();
 
     const std::string viewQuery = ActiveViewQueryFromStore(viewsOverride, cfg);
     smatchet::tracker::StreamedPageEmitter emitter("LinearClient", onBatch, shouldCancel);
     smatchet::linear::FetchIssuesViaGraphQl(
         auth.ApiUrl, auth.ApiKey, cfg.LinearTeamId, cfg.LinearTeamKey, viewQuery, &summary.FullSyncCompleted,
         &summary.FetchError, &summary.Warning,
-        [&emitter](const std::vector<CachedTicket>& page, bool isLast) { emitter.Emit(page, isLast); }, &summary.Error);
+        [&emitter](const std::vector<CachedTicket>& page, bool isLast) { emitter.Emit(page, isLast); }, &summary.Error,
+        shouldCancel);
     emitter.Finish(summary);
     return summary;
 }
@@ -342,11 +320,9 @@ LinearClient::FetchIssuesForKeys(const TrackerConfig& cfg, const std::vector<std
     // credentials). The team scope is embedded per-key in the filter, so the
     // configured team isn't consulted here.
     using KeysResult = Result<std::vector<CachedTicket>, TrackerError>;
-    const smatchet::linear::LinearRequestAuth auth = ResolveAuth(&cfg);
-    if (auth.ApiKey.empty()) {
-        return KeysResult::Err(TrackerErrorAuth(kApiKeyMissingError));
-    }
-    return smatchet::linear::FetchIssuesForKeysViaGraphQl(auth.ApiUrl, auth.ApiKey, issueKeys);
+    const Result<smatchet::linear::LinearRequestAuth, TrackerError> auth = SiteAuth(cfg);
+    return auth ? smatchet::linear::FetchIssuesForKeysViaGraphQl(auth.value().ApiUrl, auth.value().ApiKey, issueKeys)
+                : KeysResult::Err(auth.error());
 }
 
 std::string LinearClient::ResolveDisplayValue(const std::string& /*fieldId*/, const TrackerField* field,
@@ -364,13 +340,11 @@ std::string LinearClient::ResolveDisplayValue(const std::string& /*fieldId*/, co
     return value;
 }
 
-std::string LinearClient::BuildBrowseUrl(const TrackerConfig& /*cfg*/, const std::string& /*issueKey*/) const {
-    // Slice 1: the persisted `url` field (LinearIssueMappingPure writes the issue
-    // `url` into CachedTicket::fieldValues["url"]) drives the browse action, so
-    // there is no key→URL reconstruction here. Returning empty avoids guessing a
-    // broken workspace URL (plan § Approach). Slice 2+ may compose from the
-    // workspace URL if a key arrives without a cached url.
-    return "";
+std::string LinearClient::BuildBrowseUrl(const TrackerConfig& cfg, const std::string& issueKey) const {
+    // The issue's own `url` (LinearIssueMappingPure stores it in fieldValues["url"]) is the better link, and the
+    // callers that hold the row use it first. This is the answer for a key alone; without a workspace address in
+    // Preferences there is none, and a guessed link would open the wrong page.
+    return smatchet::linear::BuildLinearIssueUrl(cfg.LinearWorkspaceUrl, issueKey);
 }
 
 namespace {
@@ -445,18 +419,11 @@ std::string AppendTeamOptions(const nlohmann::json& team, const TeamOptionList& 
 // The `team` object of a catalog answer.
 Result<nlohmann::json, TrackerError> FetchTeamOptions(const smatchet::linear::LinearRequestAuth& auth,
                                                       const std::string& query, const nlohmann::json& variables) {
-    using TeamResult = Result<nlohmann::json, TrackerError>;
-    Result<nlohmann::json, TrackerError> answer =
-        smatchet::linear::PostLinearGraphQl(auth.ApiUrl, auth.ApiKey, query, variables);
-    if (!answer) {
-        LOG_ERROR("LinearClient::FetchFieldCatalog: %s", answer.error().Detail.c_str());
-        return answer;
+    Result<nlohmann::json, TrackerError> team = smatchet::linear::PostLinearObjectQuery(auth, query, variables, "team");
+    if (!team) {
+        LOG_ERROR("LinearClient::FetchFieldCatalog: %s", team.error().Detail.c_str());
     }
-    const nlohmann::json::json_pointer teamPath("/data/team");
-    if (!answer.value().contains(teamPath) || !answer.value().at(teamPath).is_object()) {
-        return TeamResult::Err(TrackerErrorParse("Linear field-catalog response missing data.team"));
-    }
-    return TeamResult::Ok(std::move(answer.value().at(teamPath)));
+    return team;
 }
 
 // Reads the pages of `list` after the first one. A failed page fails the catalog: a cut list would replace the saved
@@ -503,68 +470,45 @@ void AddCatalogPriorityField(TrackerFieldCatalogResult& catalog) {
 
 } // namespace
 
-namespace smatchet {
-namespace linear {
-
-Result<nlohmann::json, TrackerError> PostLinearGraphQl(const std::string& apiUrl, const std::string& apiKey,
-                                                       const std::string& document, const nlohmann::json& variables) {
-    using GraphQlResult = Result<nlohmann::json, TrackerError>;
-    /* PILLAR2_WORKER_ONLY */ // est-latency: 15000ms
-    const cpr::Response resp =
-        TrackerPostLogged("LinearClient", apiUrl, BuildLinearHeaders(apiKey), BuildGraphQLBody(document, variables));
-    LogRateLimitHeaders(resp.header);
-    // Bounded parse of the untrusted HTTP body (discarded on failure) — audit: unbounded-recursion-DoS.
-    nlohmann::json parsed = smatchet::json_safe::ParseBoundedOrDiscarded(resp.text);
-    std::string message;
-    const bool refused = !parsed.is_discarded() && LinearResponseHasErrors(parsed, message);
-    if (message.empty()) {
-        message = ExtractLinearErrorMessage(static_cast<int>(resp.status_code), resp.text);
-    }
-    message = RedactHttpBodyForLog(message); // Linear's own text: no reflected key, bounded length
-    const TrackerErrorKind kind = LinearResponseErrorKind(parsed);
-    if (kind == TrackerErrorKind::RateLimited || kind == TrackerErrorKind::ServerError) {
-        return GraphQlResult::Err(MakeTrackerError(kind, std::move(message), static_cast<int>(resp.status_code)));
-    }
-    if (resp.status_code != 200) {
-        return GraphQlResult::Err(ClassifyRejectedTrackerResponse(resp, message));
-    }
-    if (parsed.is_discarded()) {
-        return GraphQlResult::Err(TrackerErrorParse(std::move(message)));
-    }
-    if (refused) {
-        return GraphQlResult::Err(TrackerErrorInvalidRequest(std::move(message)));
-    }
-    return GraphQlResult::Ok(std::move(parsed));
-}
-
-Result<std::string, TrackerError> ResolveLinearTeamIdByKey(const std::string& apiUrl, const std::string& apiKey,
-                                                           const std::string& teamKey) {
+Result<std::string, TrackerError> LinearClient::ResolveTeamId(const smatchet::linear::LinearRequestAuth& auth,
+                                                              const TrackerConfig& cfg,
+                                                              const std::string& teamKeyOrId) const {
     using TeamResult = Result<std::string, TrackerError>;
-    const Result<nlohmann::json, TrackerError> answer = PostLinearGraphQl(
-        apiUrl, apiKey, "query { teams(first: 100) { nodes { id key name } } }", nlohmann::json::object());
-    if (!answer) {
-        TrackerError error = answer.error();
-        error.Detail = "Linear team lookup failed: " + error.Detail;
+    const bool configuredTeam =
+        teamKeyOrId.empty() || teamKeyOrId == cfg.LinearTeamId || EqualsIgnoreCaseAscii(teamKeyOrId, cfg.LinearTeamKey);
+    if (configuredTeam && !cfg.LinearTeamId.empty()) {
+        return TeamResult::Ok(cfg.LinearTeamId);
+    }
+    const std::string& wanted = teamKeyOrId.empty() ? cfg.LinearTeamKey : teamKeyOrId;
+    if (wanted.empty()) {
+        return TeamResult::Err(TrackerErrorInvalidRequest(
+            "no Linear team configured (set Preferences > Tracker > Backend & credentials > Team Key, or Team)"));
+    }
+    if (wanted.find('-') != std::string::npos) {
+        return TeamResult::Ok(wanted); // a team key has no '-', so this is the team's own id
+    }
+    nlohmann::json variables = nlohmann::json::object();
+    variables["key"] = wanted;
+    const Result<nlohmann::json, TrackerError> teams = smatchet::linear::PostLinearObjectQuery(
+        auth, "query($key:String!){ teams(first:1, filter:{ key:{ eqIgnoreCase:$key } }){ nodes{ id key } } }",
+        variables, "teams");
+    if (!teams) {
+        TrackerError error = teams.error();
+        error.Detail = "Looking up the Linear team '" + wanted + "' failed: " + error.Detail;
         return TeamResult::Err(std::move(error));
     }
-    const nlohmann::json& parsed = answer.value();
-    const nlohmann::json::json_pointer nodesPath("/data/teams/nodes");
-    if (!parsed.contains(nodesPath) || !parsed.at(nodesPath).is_array()) {
+    const nlohmann::json::const_iterator nodes = teams.value().find("nodes");
+    if (nodes == teams.value().end() || !nodes->is_array()) {
         return TeamResult::Err(TrackerErrorParse("Linear team lookup returned an unreadable answer."));
     }
-    const nlohmann::json& nodes = parsed.at(nodesPath);
-    const auto team = std::find_if(nodes.begin(), nodes.end(), [&teamKey](const nlohmann::json& node) {
-        return smatchet::linear::StringOrEmpty(node, "key") == teamKey;
-    });
-    const std::string teamId = team == nodes.end() ? std::string() : smatchet::linear::StringOrEmpty(*team, "id");
-    if (teamId.empty()) {
-        return TeamResult::Err(TrackerErrorInvalidRequest("Linear team '" + teamKey + "' was not found."));
+    for (const nlohmann::json& node : *nodes) {
+        std::string id = smatchet::linear::StringOrEmpty(node, "id");
+        if (!id.empty() && EqualsIgnoreCaseAscii(smatchet::linear::StringOrEmpty(node, "key"), wanted)) {
+            return TeamResult::Ok(std::move(id));
+        }
     }
-    return TeamResult::Ok(teamId);
+    return TeamResult::Err(TrackerErrorInvalidRequest("Linear team '" + wanted + "' was not found."));
 }
-
-} // namespace linear
-} // namespace smatchet
 
 Result<TrackerFieldCatalogResult, TrackerError> LinearClient::FetchFieldCatalog(const TrackerConfig& cfg,
                                                                                 const std::string& projectKey) {
@@ -576,21 +520,11 @@ Result<TrackerFieldCatalogResult, TrackerError> LinearClient::FetchFieldCatalog(
     if (auth.ApiKey.empty()) {
         return CatalogResult::Err(TrackerErrorAuth(kApiKeyMissingError));
     }
-    std::string teamId = cfg.LinearTeamId;
-    if (teamId.empty()) {
-        const std::string& teamKey = !projectKey.empty() ? projectKey : cfg.LinearTeamKey;
-        if (teamKey.empty()) {
-            return CatalogResult::Err(TrackerErrorInvalidRequest(
-                "LinearClient::FetchFieldCatalog: no Linear team configured (set Preferences > Tracker > Backend & "
-                "credentials > Team Key, or Team)"));
-        }
-        Result<std::string, TrackerError> resolved =
-            smatchet::linear::ResolveLinearTeamIdByKey(auth.ApiUrl, auth.ApiKey, teamKey);
-        if (!resolved) {
-            return CatalogResult::Err(resolved.error());
-        }
-        teamId = std::move(resolved.value());
+    const Result<std::string, TrackerError> resolvedTeam = ResolveTeamId(auth, cfg, projectKey);
+    if (!resolvedTeam) {
+        return CatalogResult::Err(resolvedTeam.error());
     }
+    const std::string& teamId = resolvedTeam.value();
 
     std::string query = "query($id:String!){ team(id:$id){ id";
     for (const TeamOptionList& list : kTeamOptionLists) {

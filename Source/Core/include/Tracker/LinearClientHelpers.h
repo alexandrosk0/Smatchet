@@ -73,6 +73,11 @@ bool LinearResponseHasErrors(const nlohmann::json& parsed, std::string& outMessa
 /// `extensions.type` "ratelimited"; both are read, in any letter case).
 TrackerErrorKind LinearErrorsKind(const nlohmann::json& parsed);
 
+/// The web page of `issueKey`, built from the workspace address in Preferences: `https://linear.app/acme` and ENG-1
+/// give `https://linear.app/acme/issue/ENG-1`. Only the workspace part of the address is used, so a pasted link to a
+/// team or view of that workspace works too. Empty when the address names no workspace or the key is malformed.
+std::string BuildLinearIssueUrl(const std::string& workspaceUrl, const std::string& issueKey);
+
 /// Best-effort human-readable error message from a Linear GraphQL response body.
 /// Prefers the joined `errors[].message`; falls back to `"HTTP <status>"` when
 /// the body has no usable `errors` (or fails to parse). Used by write paths to

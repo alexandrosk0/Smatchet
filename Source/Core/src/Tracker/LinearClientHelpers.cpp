@@ -4,6 +4,7 @@
 #include "Json/BoundedJsonParse.h"
 #include "StringUtil.h"
 
+#include <algorithm>
 #include <cctype>
 #include <limits>
 #include <string>
@@ -222,6 +223,37 @@ TrackerErrorKind LinearErrorsKind(const nlohmann::json& parsed) {
         }
     }
     return TrackerErrorKind::None;
+}
+
+std::string BuildLinearIssueUrl(const std::string& workspaceUrl, const std::string& issueKey) {
+    ParsedLinearIssueKey key;
+    if (!ParseLinearIssueKey(issueKey, key)) {
+        return std::string();
+    }
+    std::string url = TrimCopyAsciiWhitespace(workspaceUrl);
+    std::string::size_type hostStart = url.find("://");
+    if (hostStart == std::string::npos) {
+        url.insert(0, "https://");
+        hostStart = url.find("://");
+    }
+    // The link is also copied and stored, where nothing checks it again: only a plain https address will do.
+    const bool plain = std::all_of(url.begin(), url.end(), [](char c) {
+        return c > ' ' && c < 0x7f && c != '@' && c != '\\' && c != '"' && c != '<' && c != '>';
+    });
+    if (!plain || !EqualsIgnoreCaseAscii(url.substr(0, hostStart), "https")) {
+        return std::string();
+    }
+    hostStart += 3;
+    // The host, then exactly one path part: the workspace.
+    const std::string::size_type hostEnd = url.find('/', hostStart);
+    if (hostEnd == std::string::npos || hostEnd == hostStart) {
+        return std::string();
+    }
+    const std::string::size_type workspaceEnd = (std::min)(url.find_first_of("/?#", hostEnd + 1), url.size());
+    if (workspaceEnd == hostEnd + 1) {
+        return std::string();
+    }
+    return url.substr(0, workspaceEnd) + "/issue/" + issueKey;
 }
 
 std::string ExtractLinearErrorMessage(int httpStatus, const std::string& body) {

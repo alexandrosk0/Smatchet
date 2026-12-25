@@ -2,9 +2,11 @@
 
 #include "Json/BoundedJsonParse.h"
 #include "LinearIssueSearch.h"
+#include "LinearMutationPure.h" // LinearResponseErrorKind
 #include "Logger.h"
 #include "StringUtil.h"
 #include "TrackerHttpClient.h"
+#include "TrackerHttpPure.h" // RedactHttpBodyForLog
 #include "TrackerHttpUtils.h"
 
 #include <map>
@@ -41,7 +43,13 @@ TrackerError ClassifyLinearFailure(const cpr::Response& response, const nlohmann
     if (!LinearResponseHasErrors(parsed, message)) {
         message = status == 200 ? "Linear returned invalid JSON" : "HTTP " + std::to_string(status);
     }
-    const TrackerErrorKind named = LinearErrorsKind(parsed);
+    message = RedactHttpBodyForLog(message); // Linear's own text: no reflected key, bounded length
+    TrackerErrorKind named = LinearErrorsKind(parsed);
+    if (named == TrackerErrorKind::None) {
+        const TrackerErrorKind kind = LinearResponseErrorKind(parsed);
+        // An HTTP status that names the failure itself is better than the InvalidRequest any `errors` give.
+        named = kind == TrackerErrorKind::InvalidRequest && status != 200 ? TrackerErrorKind::None : kind;
+    }
     if (named != TrackerErrorKind::None) {
         return MakeTrackerError(named, std::move(message), status);
     }
@@ -52,11 +60,15 @@ TrackerError ClassifyLinearFailure(const cpr::Response& response, const nlohmann
 }
 
 Result<nlohmann::json, TrackerError> PostLinearQuery(const LinearRequestAuth& auth, const std::string& document,
-                                                     const nlohmann::json& variables) {
+                                                     const nlohmann::json& variables,
+                                                     const std::function<bool()>& cancelled) {
     using QueryResult = Result<nlohmann::json, TrackerError>;
     /* PILLAR2_WORKER_ONLY */ // est-latency: 15000ms
     const cpr::Response resp = TrackerPostQueryLogged("LinearClient", auth.ApiUrl, BuildLinearHeaders(auth.ApiKey),
-                                                      BuildGraphQLBody(document, variables));
+                                                      BuildGraphQLBody(document, variables), cancelled);
+    if (resp.status_code != 200 && cancelled && cancelled()) {
+        return QueryResult::Err(TrackerErrorCancelled());
+    }
     LogRateLimitHeaders(resp.header);
     // Bounded parse of the untrusted HTTP body (discarded on failure) — audit: unbounded-recursion-DoS.
     nlohmann::json parsed = smatchet::json_safe::ParseBoundedOrDiscarded(resp.text);
@@ -74,9 +86,10 @@ Result<nlohmann::json, TrackerError> PostLinearQuery(const LinearRequestAuth& au
 }
 
 Result<nlohmann::json, TrackerError> PostLinearObjectQuery(const LinearRequestAuth& auth, const std::string& document,
-                                                           const nlohmann::json& variables, const char* key) {
+                                                           const nlohmann::json& variables, const char* key,
+                                                           const std::function<bool()>& cancelled) {
     using ObjectResult = Result<nlohmann::json, TrackerError>;
-    ObjectResult reply = PostLinearQuery(auth, document, variables);
+    ObjectResult reply = PostLinearQuery(auth, document, variables, cancelled);
     if (!reply) {
         return reply;
     }

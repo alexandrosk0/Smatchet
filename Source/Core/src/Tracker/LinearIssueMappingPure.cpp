@@ -77,18 +77,18 @@ std::string PriorityLabel(const nlohmann::json& node) {
     nlohmann::json::const_iterator it = node.find("priority");
     if (it != node.end() && it->is_number_integer()) {
         switch (it->get<int>()) {
-            case 0:
-                return "No priority";
-            case 1:
-                return "Urgent";
-            case 2:
-                return "High";
-            case 3:
-                return "Medium";
-            case 4:
-                return "Low";
-            default:
-                break;
+        case 0:
+            return "No priority";
+        case 1:
+            return "Urgent";
+        case 2:
+            return "High";
+        case 3:
+            return "Medium";
+        case 4:
+            return "Low";
+        default:
+            break;
         }
     }
     return std::string();
@@ -144,8 +144,7 @@ CachedTicket MapLinearIssueNodeToCachedTicket(const nlohmann::json& node) {
 
     ticket.fieldValues["cycle"] = CycleLabel(node);
 
-    // Persist the issue URL for browse links (empty when the API didn't return one,
-    // so BuildBrowseUrl returns empty rather than guessing a broken workspace URL).
+    // Persist the issue URL for browse links (empty when the API didn't return one).
     ticket.fieldValues["url"] = JStr(node, "url");
 
     return ticket;

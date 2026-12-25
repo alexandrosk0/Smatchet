@@ -145,9 +145,11 @@ struct IssuesPage {
 };
 
 // Fetch and map one issues page.
-Result<IssuesPage, TrackerError> FetchIssuesPage(const LinearRequestAuth& auth, const nlohmann::json& variables) {
+Result<IssuesPage, TrackerError> FetchIssuesPage(const LinearRequestAuth& auth, const nlohmann::json& variables,
+                                                 const std::function<bool()>& shouldCancel) {
     using PageResult = Result<IssuesPage, TrackerError>;
-    const Result<nlohmann::json, TrackerError> fetched = PostLinearObjectQuery(auth, kIssuesQuery, variables, "issues");
+    const Result<nlohmann::json, TrackerError> fetched =
+        PostLinearObjectQuery(auth, kIssuesQuery, variables, "issues", shouldCancel);
     if (!fetched) {
         return PageResult::Err(fetched.error());
     }
@@ -175,7 +177,7 @@ FetchIssuesViaGraphQl(const std::string& apiUrl, const std::string& apiKey, cons
                       const std::string& teamKey, const std::string& viewQuery, bool* outFullSyncCompleted,
                       std::string* outFetchError, std::string* outWarning,
                       const std::function<void(const std::vector<CachedTicket>& page, bool isLast)>& onPage,
-                      TrackerError* outFetchErrorStructured) {
+                      TrackerError* outFetchErrorStructured, const std::function<bool()>& shouldCancel) {
     if (outFullSyncCompleted) {
         *outFullSyncCompleted = false;
     }
@@ -205,9 +207,18 @@ FetchIssuesViaGraphQl(const std::string& apiUrl, const std::string& apiKey, cons
     std::string cursor; // empty → page 1; subsequent pages use endCursor.
     const int kLinearMaxPages = smatchet::limits::Get().LinearMaxPages;
     for (int page = 1; page <= kLinearMaxPages; ++page) {
-        Result<IssuesPage, TrackerError> fetched = FetchIssuesPage(auth, BuildIssuesVariables(filter, cursor));
+        if (shouldCancel && shouldCancel()) {
+            LOG_INFO("LinearIssueSearch::FetchIssuesViaGraphQl: cancelled before page %d", page);
+            break;
+        }
+        Result<IssuesPage, TrackerError> fetched =
+            FetchIssuesPage(auth, BuildIssuesVariables(filter, cursor), shouldCancel);
         if (!fetched) {
             const TrackerError& error = fetched.error();
+            if (error.Kind == TrackerErrorKind::Cancelled) {
+                LOG_INFO("LinearIssueSearch::FetchIssuesViaGraphQl: cancelled during page %d", page);
+                break;
+            }
             LOG_ERROR("LinearIssueSearch::FetchIssuesViaGraphQl: page %d failed (HTTP %d): %s", page, error.HttpStatus,
                       error.Detail.c_str());
             if (outFetchError) {
@@ -303,7 +314,7 @@ FetchIssuesForKeysViaGraphQl(const std::string& apiUrl, const std::string& apiKe
     LinearRequestAuth auth;
     auth.ApiUrl = apiUrl;
     auth.ApiKey = apiKey;
-    Result<IssuesPage, TrackerError> fetched = FetchIssuesPage(auth, variables);
+    Result<IssuesPage, TrackerError> fetched = FetchIssuesPage(auth, variables, nullptr);
     if (!fetched) {
         LOG_ERROR("LinearIssueSearch::FetchIssuesForKeysViaGraphQl: HTTP %d — %s", fetched.error().HttpStatus,
                   fetched.error().Detail.c_str());
