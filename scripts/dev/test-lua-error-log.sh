@@ -47,11 +47,10 @@ ui_test_isolate_home --seed
 PASSED=0
 FAILED=0
 
-# Extract a JSON field from the CLI's text-wrapped output. The Python one-liner finds the
-# first '{' through the matching '}' and parses it as JSON.
+# Extract a JSON field from the CLI's text-wrapped output.
 extract() {
     local field="$1"
-    "$PY" -c "import sys,json,re; t=sys.stdin.read(); m=re.search(r'\{.*\}',t,re.S); d=json.loads(m.group(0)); print(json.dumps(d.get('data',{}).get('$field','MISSING')))"
+    "$PY" "$(dirname "$0")/lib/cli_envelope.py" "$field"
 }
 
 assert_eq() {

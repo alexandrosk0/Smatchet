@@ -5,6 +5,8 @@
 #include "Commands/IAppThreading.h"
 #include "CppSyntaxHighlight.h"
 #include "DictationInsertionRouter.h"
+#include "ITrackerBackend.h"
+#include "ITrackerIssueReader.h"
 #include "Interfaces/IAppTicketMutations.h" // LatchDrawingPaneTarget
 #include "Logger.h"
 #include "PendingActionTypes.h" // PendingActionTarget: the pane an open acts for
@@ -18,12 +20,14 @@
 #include "TrackerFieldSchema.h"
 
 #include "Json/BoundedJsonParse.h"
+#include "Tracker/TrackerFieldOptionLookup.h"
 #include "Ui/DialogKeysPure.h"
 #include "Ui/GestureKeys.h"
 #include "Ui/BulkFieldEditPure.h"
 #include "Ui/SmatchetDialogScope.h"
 
 #include "Ui/SmatchetModalPopupOpen.h"
+#include "Ui/SmatchetRequiredMark.h"
 #include "Ui/SmatchetToast.h"
 #include "Ui/SmatchetUiSession.h"
 
@@ -39,6 +43,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
@@ -344,12 +349,7 @@ void DrawLongTextBanners() {
     // Required-field marker: red asterisk with tooltip, mirrors the inline-glyph in new-issue draft rows.
     if (s_ActiveLongTextState.Field.IsRequired) {
         ImGui::SameLine();
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.4f, 0.4f, 1.0f));
-        ImGui::TextUnformatted("*");
-        ImGui::PopStyleColor();
-        if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("%s", SmatchetLocalization::T("field.required_tooltip", "Required field"));
-        }
+        smatchet::ui::DrawRequiredMark();
     }
 
     // Pillar 2 — async-seed banner shown while worker computes the Markdown seed.
@@ -859,6 +859,41 @@ PendingActionTarget LatchDrawingPaneTarget(const IAppTicketMutations& mutations)
     const GridPane* drawingPane = g_ui.activePaneForDraw;
     return drawingPane != nullptr ? mutations.LatchPendingActionTargetForPane(drawingPane->id)
                                   : mutations.LatchPendingActionTarget();
+}
+
+std::string ResolveDrawingPaneDisplayValue(const IAppTicketMutations& mutations, const std::string& fieldId,
+                                           const TrackerField* field, const std::string& value) {
+    // One latch per pane and frame, not per cell. Weak, so a tracker that was switched away is not kept alive.
+    struct Latched {
+        const IAppTicketMutations* Source = nullptr;
+        int Frame = -1;
+        std::string PaneId;
+        std::weak_ptr<ITrackerBackend> Backend;
+    };
+    static Latched s_Latched;
+    static const std::string kNoPane;
+    const std::string& paneId = g_ui.activePaneForDraw != nullptr ? g_ui.activePaneForDraw->id : kNoPane;
+    const int frame = ::ImGui::GetFrameCount();
+    if (s_Latched.Source != &mutations || s_Latched.Frame != frame || s_Latched.PaneId != paneId) {
+        s_Latched.Source = &mutations;
+        s_Latched.Frame = frame;
+        s_Latched.PaneId = paneId;
+        s_Latched.Backend = LatchDrawingPaneTarget(mutations).Backend;
+    }
+    // UI thread. The Pillar 2 scan reads any lock() as a mutex; this weak_ptr one only checks a reference count.
+    /* PILLAR2_WORKER_ONLY */ // est-latency: 0.001ms
+    const std::shared_ptr<ITrackerBackend> backend = s_Latched.Backend.lock();
+    std::string shown = backend ? backend->Reader().ResolveDisplayValue(fieldId, field, value) : value;
+    // A pane that took its catalog from another pane of the same site has a client that fetched no lists of its own,
+    // so it hands a status or sprint id back unchanged. The catalog the cell was given still names it. Only these two:
+    // their lists are short, and scanning a user list for every cell of every frame costs milliseconds.
+    if (field != nullptr && (field->Id == "status" || field->Id == "sprint") && !value.empty() && shown == value) {
+        const TrackerFieldOption* option = tracker_field_options::FindById(field->AllowedValueOptions, value);
+        if (option != nullptr && !option->Value.empty()) {
+            shown = option->Value;
+        }
+    }
+    return shown;
 }
 
 void OpenLongTextEditor(IAppThreading& app, const PendingActionTarget& owner,

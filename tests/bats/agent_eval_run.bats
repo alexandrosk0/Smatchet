@@ -686,7 +686,7 @@ print([t["output"].strip() for t in json.load(open(sys.argv[1], encoding="utf-8"
     sed -i.bak "s/$OLD/0123456789012345678901234567890123456789/" "$ECASE"
     era_run --prompt-root="$HOST"
     [ "$status" -eq 1 ]
-    [[ "$output" == *"is not in this clone"*"--checkout=none"* ]]
+    [[ "$output" == *"is not in this clone"*"git fetch origin refs/pull/<n>/head"*"--checkout=none"* ]]
     [ -z "$(ls -A "$TMPDIR")" ]
 }
 

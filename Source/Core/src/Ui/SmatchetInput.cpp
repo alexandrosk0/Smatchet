@@ -266,14 +266,18 @@ bool ClearSearchOnEscape(ImGuiID searchId, char* buf) {
 
 void ClearSearch(ImGuiID searchId, char* buf) {
     buf[0] = '\0';
-    if (searchId == 0) {
+    DropFieldEdit(searchId);
+}
+
+void DropFieldEdit(ImGuiID id) {
+    if (id == 0) {
         return;
     }
     ImGuiContext& g = *ImGui::GetCurrentContext();
-    if (g.ActiveId == searchId) {
+    if (g.ActiveId == id) {
         ImGui::ClearActiveID();
     }
-    if (g.InputTextDeactivatedState.ID == searchId) {
+    if (g.InputTextDeactivatedState.ID == id) {
         g.InputTextDeactivatedState.ClearFreeMemory();
     }
 }

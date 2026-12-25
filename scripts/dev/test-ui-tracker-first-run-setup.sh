@@ -30,9 +30,9 @@ EXE="${SMATCHET_EXE:-build/ninja-ui-test-msvc/Smatchet.exe}"
 PY="${PYTHON:-python}"
 TEST_PORT="${SMATCHET_TEST_PORT:-58815}"
 # imgui_test_engine's filter is substring-match with optional ^ / $ / comma —
-# NOT a glob. The file registers two categories: "TrackerFirstRun" (the Preferences
-# first-run surface) and "TextField" (the shared text field, Ui/SmatchetInput.h), so
-# the default filter lists both.
+# NOT a glob. Two categories: "TrackerFirstRun" (the Preferences first-run
+# surface) and "TextField" (the shared text field: tests/ui/text_field.test.cpp, and the
+# Email row in the file above), so the default filter lists both.
 FILTER="${UI_TEST_FILTER:-TrackerFirstRun,TextField}"
 
 if [ ! -f "$EXE" ]; then

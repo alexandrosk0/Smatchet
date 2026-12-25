@@ -260,7 +260,7 @@ focus:
 | Merge-conflict resolver | `Alt+M` / `Alt+T` | **Use Mine** / **Use Theirs** |
 | New issue row | `Enter` in **Summary**, or `Ctrl+Enter` in any field | Create the issue (needs a project; without one the row says so) |
 | New issue row | `Esc` in a field | With nothing typed or attached, close the row; otherwise leave the field and ask before discarding. A field marked missing loses its mark as soon as it holds a value |
-| Quick Create | `Enter` in **Summary**, or `Ctrl+Enter` | Create the issue. With no summary or no project, the popup says which is missing (so does the disabled **Create** button on hover) |
+| Quick Create | `Enter` in **Summary**, or `Ctrl+Enter` | Create the issue. With no summary or no project, the popup says which is missing (so does the disabled **Create** button on hover). With **Create another** ticked the popup stays open, empty, on the same project and type |
 | Quick Create | `Esc` | Close at once when nothing is typed; otherwise ask before discarding |
 | Report a bug | `Ctrl+Enter` | Submit |
 | Views dashboard | `Up` / `Down`, then `Enter` in the views search box | `Up` / `Down` pick a view; `Enter` opens it, or with none picked the first view listed (the best match); with nothing typed and none picked, nothing happens. The tooltip over the box and the grid header's view selector name the `view.next` / `view.previous` keys |
