@@ -51,7 +51,11 @@ class DictationInsertionRouter : public IDictationHost {
     /// the field is the active item waits until the field is drawn next and takes it with
     /// `TakeStringTargetText`. Such an entry is only ever picked by an exact `activeId` match, never as a
     /// fallback. Re-registering a tracked id does nothing. UI thread, like every InputText hook.
-    void RegisterStringTarget(unsigned int itemId);
+    ///
+    /// `ownsKeyboard` is for a text editor that is its own window, not an ImGui item, so `GetActiveID()` never
+    /// names it: while registered it also takes the text no registered field matches, before any buffer does.
+    /// Only for an editor nothing else can type past, such as one in a modal.
+    void RegisterStringTarget(unsigned int itemId, bool ownsKeyboard = false);
 
     /// Drop the string field (it lost the caret), with any text still waiting for it.
     void UnregisterStringTarget(unsigned int itemId);
@@ -201,7 +205,14 @@ class DictationInsertionRouter : public IDictationHost {
         int SelEnd = -1;
         // A `RegisterStringTarget` entry (Buf is null): text waiting for the field to take it.
         std::string Pending;
+        // Such an entry that also takes text meant for no registered field (`ownsKeyboard`).
+        bool OwnsKeyboard = false;
     };
+
+    /// Index of the entry an insert with `activeId` goes to by its own claim: an exact id match, else the text
+    /// editor that owns the keyboard. entries_.size() when there is neither and the fallbacks apply. Caller
+    /// holds mutex_.
+    std::size_t ClaimedIndex(unsigned int activeId) const;
 
     /// The first entry with a buffer to splice into, or null. Caller holds mutex_.
     Entry* FirstBufferEntry();

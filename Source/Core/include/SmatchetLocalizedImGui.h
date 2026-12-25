@@ -115,7 +115,17 @@ inline bool Combo(const char* label, int* current_item, const char* (*getter)(vo
 // ~45-includer header carries only the declaration — the body's ImGui item-state
 // queries (IsItemActive / IsItemFocused / GetItemID) stay out of every TU that
 // merely draws a localized widget.
-void HookDictationOnLastItem(char* buf, std::size_t buf_size);
+//
+// ImGui re-reads dictated text without reporting an edit, so the hook reports it: it returns true, and marks the
+// item edited, on the draw that shows text dictated into the field.
+bool HookDictationOnLastItem(char* buf, std::size_t buf_size);
+
+// What a routed field returns: ImGui's own result, or true for dictated text. A field that returns true on Enter
+// only keeps ImGui's result.
+inline bool RoutedInputResult(bool result, ImGuiInputTextFlags flags, char* buf, std::size_t buf_size) {
+    const bool dictated = HookDictationOnLastItem(buf, buf_size);
+    return result || (dictated && (flags & ImGuiInputTextFlags_EnterReturnsTrue) == 0);
+}
 
 // The same for a field over a std::string, in two halves around its draw. Before: appends the dictated text
 // waiting for the active field `itemId` to `value` and has ImGui reload the field; returns true when it changed
@@ -135,8 +145,7 @@ inline bool InputText(const char* label, char* buf, size_t buf_size, ImGuiInputT
                       ImGuiInputTextCallback callback = nullptr, void* user_data = nullptr) {
     const bool result =
         ::ImGui::InputText(SmatchetLocalization::LabelFromSource(label), buf, buf_size, flags, callback, user_data);
-    HookDictationOnLastItem(buf, buf_size);
-    return result;
+    return RoutedInputResult(result, flags, buf, buf_size);
 }
 
 inline bool InputTextMultiline(const char* label, char* buf, size_t buf_size, const ImVec2& size = ImVec2(0, 0),
@@ -144,8 +153,7 @@ inline bool InputTextMultiline(const char* label, char* buf, size_t buf_size, co
                                void* user_data = nullptr) {
     const bool result = ::ImGui::InputTextMultiline(SmatchetLocalization::LabelFromSource(label), buf, buf_size, size,
                                                     flags, callback, user_data);
-    HookDictationOnLastItem(buf, buf_size);
-    return result;
+    return RoutedInputResult(result, flags, buf, buf_size);
 }
 
 inline bool InputTextWithHint(const char* label, const char* hint, char* buf, size_t buf_size,
@@ -154,8 +162,7 @@ inline bool InputTextWithHint(const char* label, const char* hint, char* buf, si
     const bool result = ::ImGui::InputTextWithHint(SmatchetLocalization::LabelFromSource(label),
                                                    SmatchetLocalization::TranslateSource(hint), buf, buf_size, flags,
                                                    callback, user_data);
-    HookDictationOnLastItem(buf, buf_size);
-    return result;
+    return RoutedInputResult(result, flags, buf, buf_size);
 }
 
 inline bool InputInt(const char* label, int* v, int step = 1, int step_fast = 100, ImGuiInputTextFlags flags = 0) {

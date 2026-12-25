@@ -10,7 +10,29 @@
 
 namespace SmatchetLocalizedImGui {
 
-void HookDictationOnLastItem(char* buf, std::size_t buf_size) {
+namespace {
+
+// The field whose text the last drain reloaded, and the frame it did. UI thread only.
+ImGuiID s_reloadedItem = 0;
+int s_reloadedFrame = -1;
+
+// True once, on the first draw after dictated text was put in the last item. That is the drain's own frame for a panel
+// and the next one for the palette, Quick Create and the bug report, which draw before the drain. A field that is not
+// drawn in either has nothing to report: it reads the buffer afresh when it comes back.
+bool TakeReloadOfLastItem(ImGuiID itemId) {
+    if (itemId == 0 || itemId != s_reloadedItem || ::ImGui::GetFrameCount() - s_reloadedFrame > 1) {
+        return false;
+    }
+    s_reloadedItem = 0;
+    if (::ImGui::IsItemActive()) {
+        ::ImGui::MarkItemEdited(itemId);
+    }
+    return true;
+}
+
+} // namespace
+
+bool HookDictationOnLastItem(char* buf, std::size_t buf_size) {
     const bool active = ::ImGui::IsItemActive() || ::ImGui::IsItemFocused();
     if (active) {
         // Capture the just-drawn widget's ImGui id so the router can pick the
@@ -32,6 +54,7 @@ void HookDictationOnLastItem(char* buf, std::size_t buf_size) {
     } else {
         g_dictationRouter.UnregisterInputText(buf);
     }
+    return TakeReloadOfLastItem(::ImGui::GetItemID());
 }
 
 bool TakeDictatedText(ImGuiID itemId, std::string& value) {
@@ -63,6 +86,8 @@ void ApplyPendingDictationReload() {
     if (pendingReloadId == 0u) {
         return;
     }
+    s_reloadedItem = static_cast<ImGuiID>(pendingReloadId);
+    s_reloadedFrame = ::ImGui::GetFrameCount();
     // Null when that widget has no text state (never active, or another field took the caret since): nothing
     // then holds a stale copy to write back. The caret goes just after the dictated text; ImGui clamps it.
     if (ImGuiInputTextState* state = ::ImGui::GetInputTextState(static_cast<ImGuiID>(pendingReloadId))) {

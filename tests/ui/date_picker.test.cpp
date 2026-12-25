@@ -15,6 +15,7 @@
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
 #include "CachedTicketTypes.h"
+#include "DictationInsertionRouter.h"
 #include "SmatchetLocalization.h"
 #include "SpreadsheetState.h"
 #include "Tracker/TrackerDateTimePure.h"
@@ -360,7 +361,10 @@ void RegisterCompactTests(ImGuiTestEngine* engine) {
     t->TestFunc = [](ImGuiTestContext* ctx) {
         ResetCompact(kSeedDate, false);
         ctx->Yield(2);
+        const std::size_t routed = g_dictationRouter.RegisteredCountForTest();
         IM_CHECK(FocusCompactField(ctx, "##DP/##FriendlyDate"));
+        ctx->Yield(2);
+        IM_CHECK_EQ(g_dictationRouter.RegisteredCountForTest(), routed); // its text is on the stack: never routed
         ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
         ctx->KeyChars("2026-11-25");
         ctx->Yield(2);
@@ -377,7 +381,10 @@ void RegisterCompactTests(ImGuiTestEngine* engine) {
     t->TestFunc = [](ImGuiTestContext* ctx) {
         ResetCompact(kSeedDateTime, true);
         ctx->Yield(2);
+        const std::size_t routed = g_dictationRouter.RegisteredCountForTest();
         IM_CHECK(FocusCompactField(ctx, "##DP/##FriendlyTime"));
+        ctx->Yield(2);
+        IM_CHECK_EQ(g_dictationRouter.RegisteredCountForTest(), routed); // its text is on the stack: never routed
         ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
         ctx->KeyChars("3:15 PM");
         ctx->KeyPress(ImGuiKey_Enter);

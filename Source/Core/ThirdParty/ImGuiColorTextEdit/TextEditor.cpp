@@ -1710,30 +1710,34 @@ void TextEditor::Cut() {
 }
 
 void TextEditor::Paste() {
-    if (IsReadOnly())
+    auto clipText = ImGui::GetClipboardText();
+    if (clipText != nullptr) {
+        ReplaceSelection(clipText);
+    }
+}
+
+void TextEditor::ReplaceSelection(const std::string& aText) {
+    if (IsReadOnly() || aText.empty())
         return;
 
-    auto clipText = ImGui::GetClipboardText();
-    if (clipText != nullptr && strlen(clipText) > 0) {
-        UndoRecord u;
-        u.mBefore = mState;
+    UndoRecord u;
+    u.mBefore = mState;
 
-        if (HasSelection()) {
-            u.mRemoved = GetSelectedText();
-            u.mRemovedStart = mState.mSelectionStart;
-            u.mRemovedEnd = mState.mSelectionEnd;
-            DeleteSelection();
-        }
-
-        u.mAdded = clipText;
-        u.mAddedStart = GetActualCursorCoordinates();
-
-        InsertText(clipText);
-
-        u.mAddedEnd = GetActualCursorCoordinates();
-        u.mAfter = mState;
-        AddUndo(u);
+    if (HasSelection()) {
+        u.mRemoved = GetSelectedText();
+        u.mRemovedStart = mState.mSelectionStart;
+        u.mRemovedEnd = mState.mSelectionEnd;
+        DeleteSelection();
     }
+
+    u.mAdded = aText;
+    u.mAddedStart = GetActualCursorCoordinates();
+
+    InsertText(aText);
+
+    u.mAddedEnd = GetActualCursorCoordinates();
+    u.mAfter = mState;
+    AddUndo(u);
 }
 
 bool TextEditor::CanUndo() const { return !mReadOnly && mUndoIndex > 0; }

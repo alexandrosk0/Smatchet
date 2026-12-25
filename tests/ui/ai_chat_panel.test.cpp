@@ -23,6 +23,7 @@
 #include "AiTypes.h"
 #include "AppController.h"
 #include "Commands/Scenarios/UiTestScenario.h"
+#include "DictationInsertionRouter.h"
 #include "IconsFontAwesome6.h"         // ICON_FA_TRASH — mirrors the production header-button label
 #include "SmatchetChatPersistWorker.h" // chat_persist::EnqueueAppendAndTrim / Enqueue(ClearAll)
 #include "SmatchetImGuiFonts.h"        // SmatchetAreFaIconsLoaded
@@ -419,6 +420,45 @@ void PurgePersistedChat(ImGuiTestContext* ctx) {
     }
 }
 
+#if defined(SMATCHET_WITH_WHISPER) && defined(SMATCHET_WITH_AI)
+// Text dictated into the free-form model box beside the chat input goes in like typed text. A model that is in no
+// catalog makes the row show the box instead of the list.
+void RegisterModelBoxTakesDictatedText(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "ModelBox_TakesDictatedText");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        const bool origOpen = g_ui.assistantPanelOpen;
+        const bool origWhisperSetup = g_ui.cfg.WhisperSetupCompleted;
+        const std::string origModel = g_ui.assistantPerTurnModel;
+        g_ui.assistantPerTurnModel = "no-such-model";
+        SeedHistory(/*turnCount=*/1, /*pinFirst=*/false);
+        const bool inputReachable = OpenAssistantPanelWithInput(ctx);
+        IM_CHECK_NO_RET(inputReachable);
+        if (inputReachable) {
+            ctx->ItemInput("**/##AiTurnModel");
+            ctx->KeyPress(ImGuiKey_End);
+            ctx->Yield(2);
+            app->mainThreadDispatcher.PostToMainThread(
+                [] { g_dictationRouter.InsertIntoFocusedInputText(" said", ImGui::GetActiveID()); });
+            ctx->Yield(3);
+            IM_CHECK_STR_EQ_NO_RET(g_ui.assistantPerTurnModel.c_str(), "no-such-model said");
+            ImGui::ClearActiveID();
+            ctx->Yield(2);
+        }
+        g_ui.assistantPerTurnModel = origModel;
+        g_ui.assistantPanelOpen = origOpen;
+        g_ui.cfg.WhisperSetupCompleted = origWhisperSetup;
+        g_ui.assistantHistory.clear();
+        g_ui.assistantHistoryRowIds.clear();
+        ctx->Yield(2);
+    };
+}
+#endif
+
 // History persistence: appending a turn through the chat_persist worker writes it to SQLite, and
 // LoadAiChatMessages reads it back with the row's SQLite id. This drives that round-trip directly
 // (no network / no AI response needed) — the persistence layer is the system under test. It runs in
@@ -809,6 +849,9 @@ extern "C" void SmatchetRegisterAiChatPanelTests(ImGuiTestEngine* engine) {
     RegisterPinBookmarkToggle(engine);
     RegisterKeyboardEnterSubmits(engine);
     RegisterHistoryPersistRoundTrip(engine);
+#if defined(SMATCHET_WITH_WHISPER) && defined(SMATCHET_WITH_AI)
+    RegisterModelBoxTakesDictatedText(engine);
+#endif
 #if defined(SMATCHET_WITH_AI)
     RegisterClearConversationCtrlZInMessageBox(engine);
     RegisterOpenRequestPutsCaretInInput(engine);

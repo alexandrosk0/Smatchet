@@ -872,7 +872,8 @@ void DrawGenericTimeColumn(float colWidth, ParsedJiraDateTime& parsed, bool isDa
 
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2.0f, 0.0f));
     ImGui::SetNextItemWidth(colWidth - 26.0f);
-    if (ImGui::InputText("##FriendlyTime", timeBuf, timeBufSize)) {
+    // Plain ImGui: `timeBuf` lives for this frame only, and the dictation hook keeps a routed field's buffer pointer.
+    if (::ImGui::InputText("##FriendlyTime", timeBuf, timeBufSize)) {
         int h = 0, m = 0;
         if (ParseFriendlyTime(timeBuf, h, m)) {
             parsed = TrackerDateTimePure::WithWallTime(parsed, h, m);
@@ -953,8 +954,9 @@ bool RenderGenericDatePicker(const char* label, std::string& ioValue, bool isDat
         }
     }
     ImGui::SetNextItemWidth(colWidth - 26.0f);
+    // Plain ImGui: `dateBuf` lives for this frame only, and the dictation hook keeps a routed field's buffer pointer.
     const bool enterPressed =
-        ImGui::InputText("##FriendlyDate", dateBuf, kTypedDateBufSize, ImGuiInputTextFlags_EnterReturnsTrue);
+        ::ImGui::InputText("##FriendlyDate", dateBuf, kTypedDateBufSize, ImGuiInputTextFlags_EnterReturnsTrue);
     const bool dateEdited = ImGui::IsItemEdited();
     const bool dateActive = ImGui::IsItemActive();
     const bool dateDeactivated = ImGui::IsItemDeactivated();

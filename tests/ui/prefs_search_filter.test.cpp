@@ -18,6 +18,7 @@
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
 #include "Commands/Scenarios/UiTestScenario.h"
+#include "DictationInsertionRouter.h"
 #include "SmatchetUiSession.h"
 #include "Config/FixedShortcuts.h"
 #include "Ui/SmatchetInput.h" // ClearSearch
@@ -453,6 +454,41 @@ void RegisterPrefsSearchKeys(ImGuiTestEngine* engine) {
         }
         scope.Close(ctx);
     };
+
+#if defined(SMATCHET_WITH_WHISPER)
+    // Text dictated into the page's shortcut filter goes in like typed text.
+    t = IM_REGISTER_TEST(engine, "PrefsSearchFilter", "ShortcutFilter_TakesDictatedText");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        SearchKeysCase scope;
+        scope.KeepBottomPanelAlive(ctx);
+        ctx->PopupCloseAll();
+        scope.Close(ctx);
+        g_ui.appUpdateModalOpen = false;
+        ctx->KeyPress(ImGuiKey_F1);
+        const bool landed = YieldUntil(ctx, [] { return ShortcutFilterHasCaret(); }, 120);
+        IM_CHECK_NO_RET(landed);
+        if (landed) {
+            ctx->KeyChars("zq");
+            ctx->Yield(2);
+            app->mainThreadDispatcher.PostToMainThread(
+                [] { g_dictationRouter.InsertIntoFocusedInputText("xn", ImGui::GetActiveID()); });
+            ctx->Yield(3);
+            ctx->KeyChars("e");
+            ctx->Yield(2);
+            const ImGuiInputTextState* const state = ImGui::GetInputTextState(ImGui::GetActiveID());
+            IM_CHECK_STR_EQ_NO_RET(state != nullptr ? state->TextA.Data : "", "zqxne");
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+            ctx->KeyPress(ImGuiKey_Delete);
+            ctx->Yield(2);
+        }
+        scope.Close(ctx);
+    };
+#endif
 
     // F1 with Preferences closed and the section collapsed opens both.
     t = IM_REGISTER_TEST(engine, "PrefsSearchFilter", "ShortcutsKey_F1_ExpandsACollapsedSection");

@@ -128,6 +128,11 @@ struct ActiveLongTextEditorState {
     /// Pillar 2 — set while a worker thread computes the Markdown seed from a large rich value.
     /// Buffer holds a placeholder until the worker posts back via MainThreadDispatcher.
     bool LoadingMarkdown = false;
+    /// The text editor is one instance for every field: its caret and selection are still the last field's until the
+    /// first draw of this open puts the caret at the start.
+    bool CaretToStart = true;
+    /// Item id the dictation router knows the editor by, from its first draw to CloseLongTextEditor.
+    ImGuiID DictationId = 0;
     /// Generation token of this open. Worker compares against current LoadGen on post-back and
     /// discards if the user opened a different editor since dispatch.
     int LoadGen = 0;
@@ -426,16 +431,34 @@ void HandleLongTextPreviewModeHotkey(bool ctrlDown) {
     }
 }
 
+// Copies edited text into the modal buffer, cut to its size, and keeps it as the draft.
+void StoreLongTextEdit(const std::string& text) {
+    const TicketFieldEditorLongTextPure::LongTextSeedPlan plan =
+        TicketFieldEditorLongTextPure::PlanSeedCopy(text, ActiveLongTextEditorState::kBufferSize);
+    std::memcpy(s_ActiveLongTextState.Buffer.data(), plan.Shown.data(), plan.Shown.size());
+    s_ActiveLongTextState.Buffer[plan.Shown.size()] = '\0';
+    SaveLongTextDraft();
+}
+
+// Text dictated into the editor, once. It waits while the value is loading, which would replace it, and while
+// "Discard changes?" is up, which the editor taking the focus would close.
+std::string TakeLongTextDictation(const LongTextModalCtx& ctx) {
+    if (s_ActiveLongTextState.LoadingMarkdown || ctx.DiscardConfirmOpen) {
+        return std::string();
+    }
+    return g_dictationRouter.TakeStringTargetText(s_ActiveLongTextState.DictationId);
+}
+
 // Draws the Markdown text-editor pane (ImGuiColorTextEdit), syncing both ways against the modal
-// buffer per frame (dictation/async-seed reseed in, user typing copied out) and swapping the
+// buffer per frame (async seed in, user typing and dictation copied out) and swapping the
 // language definition for callstack fields. Extracted from RenderLongTextModal; byte-identical.
 void DrawLongTextEditorPane(const LongTextModalCtx& ctx) {
     // Long-text edit mode renders via ImGuiColorTextEdit TextEditor with the Markdown LD.
-    // Synced both ways against s_ActiveLongTextState.Buffer per frame so dictation router
-    // and async-seed paths continue to work without further hook changes:
+    // Synced both ways against s_ActiveLongTextState.Buffer per frame:
     //   - Before render: Buffer c_str differs from editor text and IsTextChanged() didn't
-    //     fire last frame → external change (dictation/async seed). Reseed editor.
-    //   - After render: IsTextChanged() fires → user typed. Copy GetText() to Buffer.
+    //     fire last frame → external change (async seed, restored draft). Reseed editor.
+    //   - After render: dictated text goes in at the caret, then IsTextChanged() fires for it and
+    //     for typing. Copy GetText() to Buffer.
     static TextEditor s_LongTextEditor;
     static bool s_LongTextEditorInitialized = false;
     if (!s_LongTextEditorInitialized) {
@@ -471,6 +494,14 @@ void DrawLongTextEditorPane(const LongTextModalCtx& ctx) {
         if (bufferAsStr != editorTrimmed) {
             s_LongTextEditor.SetText(bufferAsStr);
             s_LongTextEditor.Colorize(0, -1);
+            // SetText keeps the selection, which may now reach past the text.
+            const TextEditor::Coordinates caret = s_LongTextEditor.GetCursorPosition();
+            s_LongTextEditor.SetSelection(caret, caret);
+        }
+        if (s_ActiveLongTextState.CaretToStart) {
+            s_ActiveLongTextState.CaretToStart = false;
+            s_LongTextEditor.SetSelection(TextEditor::Coordinates(), TextEditor::Coordinates());
+            s_LongTextEditor.SetCursorPosition(TextEditor::Coordinates());
         }
     }
     // Apply theme-aware palette per-frame. Without this the TextEditor uses its built-in
@@ -485,15 +516,14 @@ void DrawLongTextEditorPane(const LongTextModalCtx& ctx) {
         ImGui::SetNextWindowFocus();
     }
     s_LongTextEditor.Render("##LongTextEditorBuf", ImVec2(ctx.EditorW, ctx.InputH), false);
+    // After Render, which clears the changed flag as it starts.
+    s_LongTextEditor.ReplaceSelection(TakeLongTextDictation(ctx));
     if (s_LongTextEditor.IsTextChanged()) {
         std::string newText = s_LongTextEditor.GetText();
         if (!newText.empty() && newText.back() == '\n') {
             newText.pop_back();
         }
-        const std::size_t copy = (std::min)(newText.size(), ActiveLongTextEditorState::kBufferSize - 1);
-        std::memcpy(s_ActiveLongTextState.Buffer.data(), newText.data(), copy);
-        s_ActiveLongTextState.Buffer[copy] = '\0';
-        SaveLongTextDraft();
+        StoreLongTextEdit(newText);
     }
 }
 
@@ -923,6 +953,7 @@ void OpenLongTextEditor(IAppThreading& app, const PendingActionTarget& owner,
     s_ActiveLongTextState.DraftRestored = false;
     s_ActiveLongTextState.DraftBaseChanged = false;
     s_ActiveLongTextState.FocusEditorPending = true;
+    s_ActiveLongTextState.CaretToStart = true;
     s_ActiveLongTextState.OriginalRichPretty.clear();
     // Reset the round-trip preview + save-fidelity caches so no assessment leaks in from the
     // previously-edited document (both keyed on the buffer, which we are about to reseed).
@@ -990,20 +1021,10 @@ void OpenLongTextEditor(IAppThreading& app, const PendingActionTarget& owner,
     }
     s_ActiveLongTextState.Active = true;
     s_ActiveLongTextState.JustOpened = true;
-
-    // Wire the editor buffer into the dictation router so transcribed text splices into the
-    // focused long-text editor. Unregistered in CloseLongTextEditor; re-registering on subsequent
-    // Opens picks up the freshly-resized Buffer.
-    if (!s_ActiveLongTextState.Buffer.empty()) {
-        g_dictationRouter.RegisterInputText(s_ActiveLongTextState.Buffer.data(), ActiveLongTextEditorState::kBufferSize,
-                                            nullptr);
-    }
 }
 
 void CloseLongTextEditor() {
-    if (!s_ActiveLongTextState.Buffer.empty()) {
-        g_dictationRouter.UnregisterInputText(s_ActiveLongTextState.Buffer.data());
-    }
+    g_dictationRouter.UnregisterStringTarget(s_ActiveLongTextState.DictationId);
     s_ActiveLongTextState = ActiveLongTextEditorState{};
 }
 
@@ -1094,9 +1115,18 @@ void TicketFieldEditor::RenderLongTextModal(std::vector<PendingFieldEdit>& pendi
         ctx.EditorW = (ctx.EffectiveMode == PreviewModeT::Split) ? splitEditorW : -FLT_MIN;
         ctx.PreviewW = (ctx.EffectiveMode == PreviewModeT::Split) ? splitPreviewW : -FLT_MIN;
         ctx.EditorId = ImGui::GetID("##LongTextEditorBuf");
+        // The editor is a child window, never ImGui's active item, so it claims the dictated text as its owner.
+        s_ActiveLongTextState.DictationId = ctx.EditorId;
+        g_dictationRouter.RegisterStringTarget(ctx.EditorId, true);
 
         if (ctx.EffectiveMode != PreviewModeT::PreviewOnly) {
             DrawLongTextEditorPane(ctx);
+        } else {
+            // No caret to see: the text goes to the end, and the preview shows it.
+            const std::string dictated = TakeLongTextDictation(ctx);
+            if (!dictated.empty()) {
+                StoreLongTextEdit(std::string(s_ActiveLongTextState.Buffer.data()) + dictated);
+            }
         }
         if (ctx.EffectiveMode == PreviewModeT::Split) {
             DrawLongTextSplitter(ctx);

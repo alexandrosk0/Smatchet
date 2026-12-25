@@ -218,6 +218,8 @@ class TextEditor {
     /// leaving the caret after the inserted text, as one undo step. An existing selection is dropped (not
     /// deleted). Does nothing in read-only mode.
     void ReplaceTextBeforeCaret(size_t aByteCount, const std::string& aText);
+    /// Puts `aText` at the caret, over the selection if there is one, as one undo step. No-op when read-only.
+    void ReplaceSelection(const std::string& aText);
     inline bool IsHandleKeyboardInputsEnabled() const { return mHandleKeyboardInputs; }
 
     inline void SetImGuiChildIgnored(bool aValue) { mIgnoreImGuiChild = aValue; }

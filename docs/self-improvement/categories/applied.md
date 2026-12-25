@@ -2650,3 +2650,33 @@ Reproduce on `develop` with a bucket-E case that reopens a replaced Comments vie
 
 Resolution: test timing, not an app bug, and not about reopening: a first open does the same. Dear ImGui drops the key on the first two frames the caret is in the box: a text field reads no keys on the frame it becomes active, asks for its shortcuts on the next, and gets them on the one after. The text stays in the box, so a second press posts it. `DescriptionComposer/Comments_CtrlEnterPostsRightAfterTheCaretLands` checks that the key posts from the third frame on, on a first open and after a replace. Its driver, `test-ui-description-composer.sh`, now runs in the Jira fixture job.
 Last-reviewed: 2026-12-25
+
+- 2026-12-24 · code-review · [debt] · P3 — text dictated into the Annotate ignore list is not saved
+  Details: the Annotate settings page now draws through `SmatchetLocalizedImGui`, so its ignore list
+  (`DrawAnnotateAnalysisFields`, `Source/Core/src/Ui/AnnotateAnalysisUi_Preferences.cpp`) accepts dictation. Dictated text
+  reaches the buffer without marking the field as edited, so `IsItemDeactivatedAfterEdit` stays false and leaving the
+  field saves nothing unless a key was typed too. Comparing the list on every exit is no fix by itself: the buffer holds
+  4096 bytes, so a longer saved list would be cut short by a visit.
+  Concrete next action: compare with the buffer's text from when the field was activated, and add a bucket-E case for
+  dictated text saved, an unedited visit saving nothing, and an oversized list surviving.
+  Status: applied 2026-12-25. The shared dictation hook (`HookDictationOnLastItem`) now marks the field edited, so
+  leaving it saves; a visit without a change still saves nothing (`AnnotatePrefs/IgnoreListSavesDictatedText`).
+  Last-reviewed: 2026-12-25
+
+- 2026-12-25 · code-review · [debt] · P3 — Bulk Import does not say its preview is out of date after dictation into the source box
+
+Details:
+An edit in the Bulk Import source box shows "The text changed after this preview was made" (`DrawBulkImportRunControls` in
+`Source/Core/src/Ui/SmatchetBulkTicketsUi.cpp`). Text dictated into the box goes into the buffer through the dictation
+router, which has ImGui reload it, and a reload is not reported as an edit. The line stays away, and Run import sends the
+rows of the old preview.
+
+Concrete next action:
+Compare the source with the text last parsed (or mark the preview out of date when the router reloads this field), with a
+bucket-E case beside `BulkImport/Source_EditMarksThePreviewStale` in `tests/ui/bulk_import_source.test.cpp`.
+
+Status: applied 2026-12-25. The dictated text did not arrive at all: the buffer was always exactly as long as its text,
+and the router kept a pointer into it across a file load. The source is now a `std::string` drawn with
+`SmatchetInput::Multiline`, which takes dictated text and reports it as an edit
+(`BulkImport/Source_DictationMarksThePreviewStale`).
+Last-reviewed: 2026-12-25
