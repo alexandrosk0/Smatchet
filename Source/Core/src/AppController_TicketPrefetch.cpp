@@ -11,6 +11,7 @@
 #include "AppController.h"
 // clang-format on
 
+#include "Config/CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "LocalCacheManager.h" // direct: AppController.h fwd-decls LocalCacheManager (fan-in Phase 1); this TU calls Cache-> methods.
 #include "Logger.h"
@@ -43,13 +44,20 @@ void ErasePrefetchInFlight(std::mutex& mutex, std::unordered_set<std::string>& i
     }
 }
 
+// Whether a read with `cfg` answers for the site `cacheBackendKey` names. A Jira client reads the site it was built for
+// whatever `cfg` says; the other clients read the site `cfg` names, which may have changed since the key was latched.
+bool ReadAnswersForCacheKey(const TrackerConfig& cfg, const std::string& cacheBackendKey) {
+    return smatchet::cache_keys::CacheBackendKeyKind(cacheBackendKey) == "Jira" ||
+           smatchet::cache_keys::ConfigNamesCacheKeySite(cfg, cacheBackendKey);
+}
+
 } // namespace
 
 void AppController::PrefetchIssueTicketsForKeys(const std::vector<std::string>& issueKeys, bool includeAlreadyActive) {
     // Latch the focused pane once, here: the worker fetches from this pane's backend and saves into its
     // cache namespace even if focus moves before it runs, so one tracker's tickets never land under
     // another's key. Nothing is held across the fetch; the old pane may be retired meanwhile (ADR-0012).
-    const GridLiveContext& pane = focusedContext();
+    const LatchedBackend latched = focusedContext().LatchBackend();
     std::vector<std::string> keys;
     if (includeAlreadyActive) {
         keys = issueKeys;
@@ -67,7 +75,7 @@ void AppController::PrefetchIssueTicketsForKeys(const std::vector<std::string>& 
             }
         }
     }
-    PrefetchIssueTicketsFrom(std::atomic_load(&pane.Backend), pane.CacheBackendKeyCopy(), keys);
+    PrefetchIssueTicketsFrom(latched.Backend, latched.CacheKey, keys);
 }
 
 void AppController::PrefetchIssueTicketsFrom(const std::shared_ptr<ITrackerBackend>& backend,
@@ -138,7 +146,29 @@ void AppController::FetchAndCachePrefetchedTickets(const std::vector<std::string
         }
     } inFlightClearGuard{this, inFlightKeys};
 
+    // Pillar 6: release the keys and start their backoff under one lock, so an ask in between cannot
+    // resend at once. A connectivity recovery clears the backoff early.
+    const auto releaseWithBackoff = [&]() {
+        const std::chrono::steady_clock::time_point retryAt =
+            std::chrono::steady_clock::now() + std::chrono::seconds(smatchet::offline::kLookupRetryAfterSeconds);
+        std::lock_guard<std::mutex> lock(bulkImportPrefetchKeysMutex_);
+        for (const auto& k : inFlightKeys) {
+            bulkImportPrefetchRetryAfter_[k] = retryAt;
+            bulkImportPrefetchKeysInFlight_.erase(k);
+        }
+    };
+
     TrackerConfig cfg = ConfigManager::Load();
+    if (!ReadAnswersForCacheKey(cfg, cacheBackendKey)) {
+        // Another site can answer the same issue key with its own issue, which must not be saved under this one.
+        // Best effort: the cached rows stay, and the next sync of the site reads these keys. The backoff keeps a
+        // caller that asks every frame from relaunching this worker until the pane has moved too.
+        releaseWithBackoff();
+        inFlightClearGuard.armed = false;
+        LOG_INFO("AppController::PrefetchIssueTicketsFrom: the tracker settings moved off %s, skipped %zu key(s)",
+                 smatchet::cache_keys::DescribeCacheBackendKey(cacheBackendKey).c_str(), toFetch.size());
+        return;
+    }
 
     ViewsStore views = ConfigManager::LoadViewsOrBootstrap(cfg);
 
@@ -157,15 +187,7 @@ void AppController::FetchAndCachePrefetchedTickets(const std::vector<std::string
     if (ok) {
         ErasePrefetchInFlight(bulkImportPrefetchKeysMutex_, bulkImportPrefetchKeysInFlight_, inFlightKeys);
     } else {
-        // Pillar 6: release the keys and start their backoff under one lock, so an ask in between cannot
-        // resend at once. A connectivity recovery clears the backoff early.
-        const std::chrono::steady_clock::time_point retryAt =
-            std::chrono::steady_clock::now() + std::chrono::seconds(smatchet::offline::kLookupRetryAfterSeconds);
-        std::lock_guard<std::mutex> lock(bulkImportPrefetchKeysMutex_);
-        for (const auto& k : inFlightKeys) {
-            bulkImportPrefetchRetryAfter_[k] = retryAt;
-            bulkImportPrefetchKeysInFlight_.erase(k);
-        }
+        releaseWithBackoff();
     }
     inFlightClearGuard.armed = false;
 

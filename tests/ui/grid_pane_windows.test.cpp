@@ -35,6 +35,9 @@
 #include "Ui/PaneBackendTargetsPure.h"
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
+#include "Logger.h"
+#include "TicketGridModel.h" // GridCatalogCue
+#include "two_tracker_panes.h"
 
 #include "imgui.h"
 #include "imgui_internal.h" // ImGuiWindow, FindWindowByName — docked-window probe
@@ -48,8 +51,6 @@
 #include <string>
 #include <thread>
 #include <vector>
-
-extern UiDrawSession g_ui;
 
 namespace {
 
@@ -899,6 +900,223 @@ static void RegisterAddReplacesLatch(ImGuiTestEngine* engine) {
     };
 }
 
+namespace {
+
+// How many log lines hold `text`. The log keeps its last lines only, so a case that counts clears it first: an old
+// match dropping out would hide a new one.
+int LogLines(const std::string& text) {
+    int count = 0;
+    for (const LogEntry& entry : Logger::Instance().GetEntriesSnapshot()) {
+        count += entry.message.find(text) != std::string::npos ? 1 : 0;
+    }
+    return count;
+}
+
+// The cue's Retry button in `window`; ID 0 when it is not drawn.
+ImGuiTestItemInfo CatalogRetry(ImGuiTestContext* ctx, const std::string& window) {
+    return ctx->ItemInfo(("//" + window + "/catalogCue/Retry").c_str(), ImGuiTestOpFlags_NoError);
+}
+
+bool TooltipShown() {
+    for (const ImGuiWindow* window : GImGui->Windows) {
+        if ((window->Flags & ImGuiWindowFlags_Tooltip) != 0 && window->Active && !window->Hidden) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The window is docked behind another tab: it exists, but its contents are not drawn.
+bool TabHidden(const std::string& name) {
+    const ImGuiWindow* window = ImGui::FindWindowByName(name.c_str());
+    return window != nullptr && window->Hidden;
+}
+
+} // namespace
+
+// GridPanes / HiddenPaneRetiresAndComesBackFresh: a pane hidden behind another tab for the grace window loses its live
+// context (its catalog and sync worker with it), and showing it again builds a new context that syncs from scratch.
+static void RegisterHiddenPaneRetires(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "HiddenPaneRetiresAndComesBackFresh");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = BootSyncPrimaryLive(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        Logger::Instance().Clear(); // LogLines counts from here
+        g_ui.paneAddRequest.sourceId = g_ui.focusedPaneId;
+        const bool added =
+            YieldUntil(ctx, [] { return g_ui.gridPanes.size() == 2 && g_ui.gridPanes[1].ticketsSnapshot; });
+        IM_CHECK_NO_RET(added);
+        if (!added) {
+            if (g_ui.gridPanes.size() == 2) {
+                g_ui.gridPanes[1].open = false; // the next case starts from one pane
+            }
+            YieldUntil(ctx, [] { return g_ui.gridPanes.size() == 1; });
+            return;
+        }
+        const std::string id = g_ui.gridPanes[1].id;
+        // Only a live context holds the pane's catalog request.
+        const auto contextLive = [&] { return app->GetPaneCatalogFetchStatus(id).CanRetry; };
+        const auto synced = [&] {
+            return g_ui.gridPanes.size() == 2 && g_ui.gridPanes[1].ticketsSnapshot &&
+                   !g_ui.gridPanes[1].ticketsSnapshot->empty() && !app->IsSyncPendingOrActive() && contextLive();
+        };
+        IM_CHECK_NO_RET(YieldUntil(ctx, synced, 600));
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.gridPanes[1].selectTabFrames == 0; })); // done claiming focus
+        const std::string retired = "retiring hidden GridLiveContext for pane '" + id + "'";
+        const std::string spunUp = "spun up GridLiveContext for pane '" + id + "'";
+        const int retiredBefore = LogLines(retired);
+        const int spunUpBefore = LogLines(spunUp);
+
+        // Hidden, but inside the 30 s window: nothing is retired.
+        const std::string window = g_ui.gridPanes[1].cachedWindowName;
+        ctx->DockInto(("//" + window).c_str(), "//Smatchet - Active Project"); // one tab bar, wherever it opened
+        ctx->WindowFocus("//Smatchet - Active Project");
+        IM_CHECK_NO_RET(YieldUntilHeld(ctx, [&] { return g_ui.focusedPaneId == "main" && TabHidden(window); }, 20));
+        IM_CHECK_NO_RET(LogLines(retired) == retiredBefore && contextLive());
+
+        const std::shared_ptr<const std::vector<CachedTicket>> oldRows = g_ui.gridPanes[1].ticketsSnapshot;
+        {
+            two_tracker::ScopedHiddenPaneGrace grace(1);
+            IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return LogLines(retired) == retiredBefore + 1; }));
+            IM_CHECK_NO_RET(!contextLive());
+        }
+
+        ctx->WindowFocus(("//" + window).c_str());
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return synced() && g_ui.gridPanes[1].ticketsSnapshot != oldRows; }, 600));
+        IM_CHECK_NO_RET(LogLines(spunUp) == spunUpBefore + 1);
+
+        g_ui.gridPanes[1].open = false;
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.gridPanes.size() == 1 && g_ui.focusedPaneId == "main"; }));
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return !app->IsSyncPendingOrActive(); }, 600));
+    };
+}
+
+// Gives the Jira fixture a catalog of one field no view shows, and reloads it: its tracker is then healthy, and no pane
+// finds its columns in it. The fixture keeps that catalog, so the case using this is registered last.
+static bool LoadJiraCatalogNoViewUses(ImGuiTestContext* ctx, AppController* app) {
+    const std::shared_ptr<ITrackerBackend> backend = app->BackendShared();
+    auto* jira = dynamic_cast<smatchet_tests::FakeTrackerClient*>(backend.get());
+    const auto idle = [app] {
+        return !g_ui.fieldCatalogLoading && !g_ui.triggerCatalogRefetch &&
+               !app->GetPaneCatalogFetchStatus("main").InFlight;
+    };
+    if (jira == nullptr || !YieldUntil(ctx, idle)) {
+        return false; // a worker may be reading the scripted answer
+    }
+    TrackerFieldCatalogResult catalog;
+    TrackerField field;
+    field.Id = field.Name = "customfield_uitest";
+    catalog.Fields.push_back(field);
+    jira->SetFieldCatalogResult(catalog);
+    g_ui.triggerCatalogRefetch = true;
+    return YieldUntil(ctx, [app] { return app->IsPaneFieldCatalogPopulated("main"); }, 600);
+}
+
+// GridPanes / CatalogCueSaysWhyAndRetryRecovers: a pane whose field catalog could not be loaded says so above its
+// table, explains itself on hover, and Retry fetches the catalog again. The cue follows the state of the fetch, writes
+// one log line per change, and offers Retry only when a fetch could run. The pane is on GitHub beside a focused,
+// healthy Jira pane: an error of the focused tracker makes every pane read-only and says so itself, instead of the cue.
+static void RegisterCatalogCue(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "CatalogCueSaysWhyAndRetryRecovers");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = BootSyncPrimaryLive(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        Logger::Instance().Clear(); // LogLines counts from here
+        IM_CHECK(LoadJiraCatalogNoViewUses(ctx, app));
+        const auto cueOf = [](const std::string& id) {
+            const GridPane* pane = FindGridPaneById(g_ui.gridPanes, id);
+            return pane != nullptr ? pane->catalogCue : GridCatalogCue::None;
+        };
+        // Unresolved: the pane has its catalog, which knows none of the view's fields. A Retry would change nothing.
+        app->RetryPaneFieldCatalog("main"); // the boot's own fetch failed, and that is on record until the next one
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return cueOf("main") == GridCatalogCue::Unresolved; }));
+        IM_CHECK_NO_RET(CatalogRetry(ctx, kPrimary).ID == 0);
+
+        two_tracker::GitHubPane gitHub; // its client refuses the field catalog until the test scripts one
+        const bool open = gitHub.Open(ctx, *app);
+        IM_CHECK_NO_RET(open);
+        if (open) {
+            // Tracker fields only: comments and history are the app's own and in every catalog.
+            const nlohmann::json fields = {{"fields", {"status", "assignee"}}};
+            IM_CHECK_NO_RET(DispatchFromWorker(ctx, app, "view.update", fields).Ok);
+            const std::string window = gitHub.WindowName();
+            const std::string ref = "//" + window;
+            const std::string logPrefix = "Grid pane='" + gitHub.Id() + "' ";
+            const auto cueIs = [&](GridCatalogCue want) {
+                return YieldUntil(ctx, [&] { return cueOf(gitHub.Id()) == want; });
+            };
+            const auto retryShown = [&] { return CatalogRetry(ctx, window).ID != 0; };
+            const auto drawnUnfocused = [&] { return g_ui.focusedPaneId == "main" && WindowIsLive(window.c_str()); };
+            ctx->UndockWindow(ref.c_str());
+            ctx->WindowResize(ref.c_str(), ImVec2(700.0f, 320.0f));
+            ctx->WindowFocus("//Smatchet - Active Project");
+            IM_CHECK_NO_RET(YieldUntilHeld(ctx, drawnUnfocused));
+            ImGui::BringWindowToDisplayFront(ImGui::FindWindowByName(window.c_str())); // in view, without the focus
+
+            // Unavailable: Retry sits after the text, above the table; hovering the text says why.
+            IM_CHECK_NO_RET(cueIs(GridCatalogCue::Unavailable));
+            ctx->Yield(2);
+            const ImGuiTestItemInfo wide = CatalogRetry(ctx, window);
+            IM_CHECK_NO_RET(wide.ID != 0);
+            const ImGuiTable* table = ImGui::TableFindByID(ctx->GetID((ref + "/TicketGrid").c_str()));
+            IM_CHECK_NO_RET(table != nullptr && wide.RectFull.Max.y <= table->OuterRect.Min.y);
+            ctx->MouseMoveToPos(ImVec2(wide.RectFull.Min.x - 60.0f, wide.RectFull.GetCenter().y));
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return TooltipShown(); }, 60));
+
+            // Narrow: Retry moves to its own line instead of being clipped. 420 is the smallest width the app lets a
+            // grid pane keep, and whether the text and Retry fit beside each other there depends on the platform's
+            // font, so this window's text is enlarged until they cannot.
+            ImGuiWindow* paneWindow = ImGui::FindWindowByName(window.c_str());
+            IM_CHECK(paneWindow != nullptr);
+            const float savedFontScale = paneWindow->FontWindowScale;
+            paneWindow->FontWindowScale = 1.5f;
+            ImGui::SetWindowSize(window.c_str(), ImVec2(420.0f, 320.0f));
+            ctx->Yield(3);
+            const ImGuiTestItemInfo narrow = CatalogRetry(ctx, window);
+            const ImGuiWindow* win = ImGui::FindWindowByName(window.c_str());
+            IM_CHECK_NO_RET(win != nullptr && narrow.ID != 0 && win->InnerRect.Contains(narrow.RectFull));
+            IM_CHECK_NO_RET(win != nullptr && narrow.RectFull.Min.x < win->InnerRect.Min.x + 40.0f);
+            paneWindow->FontWindowScale = savedFontScale;
+            ImGui::SetWindowSize(window.c_str(), ImVec2(700.0f, 320.0f));
+
+            // AwaitingBackend: the catalog wanted is another site's, whose backend is not installed yet.
+            const int lines = LogLines(logPrefix);
+            const GridPane* pane = FindGridPaneById(g_ui.gridPanes, gitHub.Id());
+            TrackerConfig site = g_ui.cfg;
+            site.TrackerType = pane != nullptr ? pane->backendKey : std::string();
+            TrackerConfig otherSite = site;
+            otherSite.GitHubRepo = "ui-test-other-repo";
+            app->KickPaneCatalogFetchForTest(gitHub.Id(), otherSite, std::string());
+            IM_CHECK_NO_RET(cueIs(GridCatalogCue::AwaitingBackend));
+            ctx->Yield(10);
+            IM_CHECK_NO_RET(!retryShown());
+            IM_CHECK_NO_RET(LogLines(logPrefix) == lines + 1);
+            app->KickPaneCatalogFetchForTest(gitHub.Id(), site, std::string());
+            IM_CHECK_NO_RET(cueIs(GridCatalogCue::Unavailable));
+
+            // Retry fetches again, and the client answers now. The log line is Retry's own: the click also focuses the
+            // pane, which fetches the catalog too.
+            const auto fetchDone = [&] { return !app->GetPaneCatalogFetchStatus(gitHub.Id()).InFlight; };
+            IM_CHECK_NO_RET(YieldUntilHeld(ctx, fetchDone));
+            gitHub.Client()->SetFieldCatalogResult(two_tracker::GitHubPane::StatusAndSummary());
+            const std::string retried = "RetryPaneFieldCatalog pane='" + gitHub.Id() + "': fetching";
+            const int retriesBefore = LogLines(retried);
+            const int recoveredBefore = LogLines(logPrefix + "field catalog resolves");
+            ctx->ItemClick((ref + "/catalogCue/Retry").c_str());
+            IM_CHECK_NO_RET(cueIs(GridCatalogCue::None));
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(!retryShown());
+            IM_CHECK_NO_RET(LogLines(retried) == retriesBefore + 1);
+            IM_CHECK_NO_RET(LogLines(logPrefix + "field catalog resolves") == recoveredBefore + 1);
+        }
+        IM_CHECK_NO_RET(gitHub.Close(ctx, *app));
+    };
+}
+
 extern "C" void SmatchetRegisterGridPaneWindowsTests(ImGuiTestEngine* engine) {
     RegisterGridPaneNewSplitFocusClose(engine);
     RegisterNonFocusedVisiblePaneSyncs(engine);
@@ -911,6 +1129,8 @@ extern "C" void SmatchetRegisterGridPaneWindowsTests(ImGuiTestEngine* engine) {
     RegisterCloseAfterLog(engine);
     RegisterCloseKeepsLog(engine);
     RegisterAddReplacesLatch(engine);
+    RegisterHiddenPaneRetires(engine);
+    RegisterCatalogCue(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

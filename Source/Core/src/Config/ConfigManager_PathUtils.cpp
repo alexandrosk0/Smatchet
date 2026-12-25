@@ -27,6 +27,10 @@
 #include <exception>
 #include <fstream>
 #include <functional>
+#include <chrono>
+#include <cstdint>
+#include <memory>
+#include <map>
 #include <mutex>
 #include <sstream>
 #include <string>
@@ -139,7 +143,7 @@ bool EnsureDirectoryExists(const std::string& path) {
     }
     return GetLastError() == ERROR_ALREADY_EXISTS;
 #else
-    struct stat st{};
+    struct stat st {};
     if (::stat(path.c_str(), &st) == 0) {
         return S_ISDIR(st.st_mode) != 0;
     }
@@ -209,7 +213,7 @@ bool FileExists(const std::string& path) {
     const DWORD attrs = GetFileAttributesW(wPath.c_str());
     return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
 #else
-    struct stat st{};
+    struct stat st {};
     return ::stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode) != 0;
 #endif
 }
@@ -648,130 +652,313 @@ std::string ConfigManager::GetPlatformSharedUserDataDirectory() {
 
 namespace {
 
-// Latched user-config parse-failure notice (file name only); guarded by GetIoMutexRef().
-std::string& PendingStartupConfigWarningRef() {
-    static std::string warning;
-    return warning;
+// File name of a user config that was read but holds no JSON object, until the UI takes it. Guarded by
+// GetIoMutexRef().
+std::string& PendingDamagedConfigNameRef() {
+    static std::string name;
+    return name;
+}
+
+// The last reason logged for an unreadable user config, empty after a good read. A load of an unreadable file is
+// cached only briefly and other readers not at all: this keeps the log to one line per reason. Guarded by
+// GetIoMutexRef().
+std::string& LoggedUnreadableReasonRef() {
+    static std::string reason;
+    return reason;
+}
+
+// Bounds the memory of one read, and of the parse after it.
+constexpr std::size_t kMaxConfigFileBytes = 64u * 1024u * 1024u;
+
+enum class RawRead { Ok, Missing, Failed };
+
+#if defined(_WIN32)
+
+struct FileHandleCloser {
+    using pointer = HANDLE;
+    void operator()(HANDLE h) const { ::CloseHandle(h); }
+};
+
+bool IsNoSuchFileError(DWORD err) { return err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND; }
+
+std::string Win32Failure(const char* step, DWORD err) {
+    return std::string(step) + " failed (Windows error " + std::to_string(err) + ")";
+}
+
+// Missing only when the file is known not to be there. A probe that fails for another reason (no access, a network
+// drive that went away) is Failed, so the file never passes for a missing one (#2646).
+RawRead ProbeFile(const std::string& path, std::string& reason) {
+    const std::wstring wPath = smatchet::config_detail::Utf8ToWide(path);
+    if (wPath.empty()) {
+        reason = "its path is not valid UTF-8";
+        return path.empty() ? RawRead::Missing : RawRead::Failed;
+    }
+    const DWORD attrs = ::GetFileAttributesW(wPath.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+        const DWORD err = ::GetLastError();
+        reason = Win32Failure("reading its attributes", err);
+        return IsNoSuchFileError(err) ? RawRead::Missing : RawRead::Failed;
+    }
+    return (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 ? RawRead::Missing : RawRead::Ok;
+}
+
+// Win32 read avoids MinGW/libstdc++ ifstream/stringstream issues seen in release at startup.
+RawRead ReadRawFile(const std::string& path, std::string& raw, std::string& reason) {
+    const std::wstring wPath = smatchet::config_detail::Utf8ToWide(path);
+    const HANDLE opened = ::CreateFileW(wPath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (opened == INVALID_HANDLE_VALUE) {
+        const DWORD err = ::GetLastError();
+        reason = Win32Failure("opening it", err);
+        return IsNoSuchFileError(err) ? RawRead::Missing : RawRead::Failed;
+    }
+    const std::unique_ptr<HANDLE, FileHandleCloser> file(opened);
+    LARGE_INTEGER size{};
+    if (!::GetFileSizeEx(file.get(), &size)) {
+        reason = Win32Failure("reading its size", ::GetLastError());
+        return RawRead::Failed;
+    }
+    if (size.QuadPart < 0 || size.QuadPart > static_cast<LONGLONG>(kMaxConfigFileBytes)) {
+        reason = "it is larger than 64 MiB";
+        return RawRead::Failed;
+    }
+    raw.resize(static_cast<std::size_t>(size.QuadPart));
+    std::size_t off = 0;
+    while (off < raw.size()) {
+        const DWORD toRead = static_cast<DWORD>((std::min)(raw.size() - off, static_cast<std::size_t>(1u << 20)));
+        DWORD got = 0;
+        if (!::ReadFile(file.get(), &raw[off], toRead, &got, nullptr)) {
+            reason = Win32Failure("reading it", ::GetLastError());
+            return RawRead::Failed;
+        }
+        if (got == 0) {
+            reason = "it ended before its reported size";
+            return RawRead::Failed;
+        }
+        off += static_cast<std::size_t>(got);
+    }
+    return RawRead::Ok;
+}
+
+#else
+
+std::string ErrnoFailure(const char* step, int err) {
+    return std::string(step) + " failed (" + std::strerror(err) + ")";
+}
+
+// SECURITY (audit H2): on POSIX, verify the secret-bearing user config is not group/world readable.
+// AtomicWriteTextFile lands new writes at 0600, but a config created by an older build (pre-H2) or relaxed by hand can
+// still be loose — surface it loudly on read so the user can re-tighten. Scoped to the user config path only (the
+// read-only default-settings file carries no secrets, so a warning there would just be noise).
+void WarnIfUserConfigModeIsLoose(const std::string& path, const struct stat& st) {
+    if (path == ConfigManager::GetConfigPath() &&
+        smatchet::config_detail::IsLooseConfigFileMode(static_cast<unsigned int>(st.st_mode))) {
+        LOG_WARN("ConfigManager: '%s' is group/world-readable (mode %#o) — it holds API secrets in "
+                 "plaintext; run 'chmod 600' on it (audit H2)",
+                 path.c_str(), static_cast<unsigned int>(st.st_mode) & 0777u);
+    }
+}
+
+// Missing only when the file is known not to be there; see the Win32 sibling.
+RawRead ProbeFile(const std::string& path, std::string& reason) {
+    struct stat st {};
+    if (::stat(path.c_str(), &st) != 0) {
+        const int err = errno;
+        reason = ErrnoFailure("reading its status", err);
+        return err == ENOENT || err == ENOTDIR ? RawRead::Missing : RawRead::Failed;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        return RawRead::Missing;
+    }
+    WarnIfUserConfigModeIsLoose(path, st);
+    return RawRead::Ok;
+}
+
+RawRead ReadRawFile(const std::string& path, std::string& raw, std::string& reason) {
+    errno = 0;
+    std::ifstream file(path, std::ios::binary);
+    if (!file.is_open()) {
+        const int err = errno;
+        reason = ErrnoFailure("opening it", err);
+        return err == ENOENT ? RawRead::Missing : RawRead::Failed;
+    }
+    file.seekg(0, std::ios::end);
+    const std::streamoff size = file.tellg();
+    file.seekg(0, std::ios::beg);
+    if (!file || size < 0) {
+        reason = "reading its size failed";
+        return RawRead::Failed;
+    }
+    // The cap matches the Win32 sibling: a pathologically large file can't balloon the heap before the bounded parse.
+    if (size > static_cast<std::streamoff>(kMaxConfigFileBytes)) {
+        reason = "it is larger than 64 MiB";
+        return RawRead::Failed;
+    }
+    raw.resize(static_cast<std::size_t>(size));
+    if (size > 0 && !file.read(&raw[0], static_cast<std::streamsize>(size))) {
+        reason = "reading it failed or it ended before its reported size";
+        return RawRead::Failed;
+    }
+    return RawRead::Ok;
+}
+
+#endif
+
+// The file's bytes as a JSON object; false with `error` set when they are not one.
+bool ParseConfigObject(const std::string& raw, nlohmann::json& out, std::string& error) {
+    if (raw.empty()) {
+        error = "the file is empty";
+        return false;
+    }
+    // Bounded parse: the config file is owner-only, but a deeply-nested document would otherwise stack-overflow the
+    // recursive ~json teardown (Pillar 3). ParseBounded never throws — it signals failure via a non-empty error. The
+    // byte bound matches the read cap: a config in the 4–64 MiB window is legitimately large (e.g. many
+    // recents/boards), so ParseBounded's 4 MiB default would be too small.
+    nlohmann::json parsed = smatchet::json_safe::ParseBounded(raw, error, kMaxConfigFileBytes);
+    if (!error.empty()) {
+        return false;
+    }
+    if (!parsed.is_object()) {
+        error = "its root is not a JSON object";
+        return false;
+    }
+    out = std::move(parsed);
+    return true;
+}
+
+// Caller holds GetIoMutexRef().
+void NoteUnreadableLocked(const std::string& path, bool isUserConfig, const std::string& reason) {
+    if (!isUserConfig) {
+        LOG_WARN("ConfigManager: '%s' exists but could not be read: %s", path.c_str(), reason.c_str());
+        return;
+    }
+    if (LoggedUnreadableReasonRef() != reason) {
+        LoggedUnreadableReasonRef() = reason;
+        LOG_ERROR("ConfigManager: the config file '%s' exists but could not be read: %s. Defaults are in use and "
+                  "settings are not saved over it.",
+                  path.c_str(), reason.c_str());
+    }
+}
+
+// Caller holds GetIoMutexRef().
+void NoteDamagedLocked(const std::string& path, bool isUserConfig, const std::string& error) {
+    LOG_ERROR("ConfigManager: failed to parse config '%s': %s", path.c_str(), error.c_str());
+    if (isUserConfig) {
+        // User config specifically (this loader also reads default-settings and locale files): latch the one-shot
+        // startup warning so the UI can tell the user their settings reverted to defaults.
+        PendingDamagedConfigNameRef() = FileNameOfPath(path);
+    }
 }
 
 } // namespace
 
-std::string ConfigManager::TakeStartupConfigWarning() {
-    std::lock_guard<std::mutex> lock(GetIoMutexRef());
-    std::string out;
-    out.swap(PendingStartupConfigWarningRef());
+ConfigManager::StartupConfigWarning ConfigManager::TakeStartupConfigWarning(const TrackerConfig& live) {
+    StartupConfigWarning out;
+    {
+        std::lock_guard<std::mutex> lock(GetIoMutexRef());
+        std::swap(out.FileName, PendingDamagedConfigNameRef());
+    }
+    if (live.FromUnreadableFile) {
+        out.FileName = FileNameOfPath(GetConfigPath());
+        out.Unreadable = true;
+    }
     return out;
 }
 
-nlohmann::json ConfigManager::LoadJsonFile(const std::string& path) {
-    if (!FileExists(path)) {
-        return nlohmann::json::object();
-    }
-    std::lock_guard<std::mutex> lock(GetIoMutexRef());
-    ScopedFileLock fileLock(path);
+namespace smatchet {
+namespace config_detail {
+
+ConfigFileRead ReadConfigFile(const std::string& path) {
+    ConfigFileRead result;
+    const bool isUserConfig = path == ConfigManager::GetConfigPath();
     std::string raw;
-#if defined(_WIN32)
-    // Win32 read avoids MinGW/libstdc++ ifstream/stringstream issues seen in release at startup.
-    {
-        const std::wstring wPath = smatchet::config_detail::Utf8ToWide(path);
-        if (!wPath.empty()) {
-            HANDLE h = CreateFileW(wPath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                                   OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-            if (h != INVALID_HANDLE_VALUE) {
-                LARGE_INTEGER li{};
-                if (GetFileSizeEx(h, &li) && li.QuadPart > 0 &&
-                    li.QuadPart <= static_cast<LONGLONG>(64 * 1024 * 1024)) {
-                    const size_t n = static_cast<size_t>(li.QuadPart);
-                    raw.resize(n);
-                    size_t off = 0;
-                    while (off < n) {
-                        const size_t room = n - off;
-                        const DWORD toRead = room > static_cast<size_t>(1u << 20) ? static_cast<DWORD>(1u << 20)
-                                                                                  : static_cast<DWORD>(room);
-                        DWORD rd = 0;
-                        if (!ReadFile(h, &raw[off], toRead, &rd, nullptr) || rd == 0) {
-                            raw.clear();
-                            break;
-                        }
-                        off += static_cast<size_t>(rd);
-                    }
-                    if (off != n) {
-                        raw.clear();
-                    }
-                }
-                CloseHandle(h);
-            }
-        }
+    std::string reason;
+    std::lock_guard<std::mutex> lock(GetIoMutexRef());
+    // The probe comes before the file lock, which creates a sidecar: a file that is not there must not get one.
+    RawRead read = ProbeFile(path, reason);
+    if (read == RawRead::Ok) {
+        ScopedFileLock fileLock(path);
+        read = ReadRawFile(path, raw, reason);
     }
-#else
-    // SECURITY (audit H2): on POSIX, verify the secret-bearing user config is not group/world
-    // readable. AtomicWriteTextFile lands new writes at 0600, but a config created by an older build
-    // (pre-H2) or relaxed by hand can still be loose — surface it loudly on read so the user can
-    // re-tighten. Scoped to the user config path only (the read-only default-settings file carries
-    // no secrets, so a warning there would just be noise).
-    if (path == GetConfigPath()) {
-        struct stat st;
-        if (::stat(path.c_str(), &st) == 0 &&
-            smatchet::config_detail::IsLooseConfigFileMode(static_cast<unsigned int>(st.st_mode))) {
-            LOG_WARN("ConfigManager: '%s' is group/world-readable (mode %#o) — it holds API secrets in "
-                     "plaintext; run 'chmod 600' on it (audit H2)",
-                     path.c_str(), static_cast<unsigned int>(st.st_mode) & 0777u);
-        }
+    if (read == RawRead::Missing) {
+        return result;
     }
-    {
-        std::ifstream file(path, std::ios::binary);
-        if (file.is_open()) {
-            file.seekg(0, std::ios::end);
-            const std::streamoff sz = file.tellg();
-            file.seekg(0, std::ios::beg);
-            // Cap the read at 64 MiB to match the Win32 sibling: bound memory so a
-            // pathologically large file can't balloon the heap before the bounded parse.
-            if (sz > 0 && sz <= static_cast<std::streamoff>(64 * 1024 * 1024)) {
-                std::ostringstream ss;
-                ss << file.rdbuf();
-                raw = ss.str();
-            }
-        }
+    if (read == RawRead::Failed) {
+        result.State = ConfigFileState::Unreadable;
+        NoteUnreadableLocked(path, isUserConfig, reason);
+        return result;
     }
-#endif
-    nlohmann::json j = nlohmann::json::object();
-    if (!raw.empty()) {
-        // Bounded parse: the config file is owner-only, but a deeply-nested document
-        // would otherwise stack-overflow the recursive ~json teardown (Pillar 3).
-        // ParseBounded never throws — it signals failure via a non-empty errOut.
-        std::string parseErr;
-        // Match the 64 MiB read cap above: a config in the 4–64 MiB window is
-        // legitimately large (e.g. many recents/boards), so raise the parse byte
-        // bound to the same ceiling instead of ParseBounded's 4 MiB default.
-        j = smatchet::json_safe::ParseBounded(raw, parseErr, 64u * 1024u * 1024u);
-        if (!parseErr.empty()) {
-            LOG_ERROR("ConfigManager: failed to parse config '%s': %s", path.c_str(), parseErr.c_str());
-            if (path == GetConfigPath()) {
-                // User config specifically (this loader also reads default-settings and locale
-                // files): latch the one-shot startup warning so the UI can tell the user their
-                // settings silently reverted to defaults. Already under GetIoMutexRef().
-                PendingStartupConfigWarningRef() = FileNameOfPath(path);
-            }
-            j = nlohmann::json::object();
-        }
+    if (isUserConfig) {
+        LoggedUnreadableReasonRef().clear();
     }
-    if (!j.is_object()) {
-        j = nlohmann::json::object();
+    if (!ParseConfigObject(raw, result.Json, reason)) {
+        result.State = ConfigFileState::Damaged;
+        result.Raw = std::move(raw);
+        NoteDamagedLocked(path, isUserConfig, reason);
+        return result;
     }
-    return j;
+    result.State = ConfigFileState::Loaded;
+    return result;
 }
 
-nlohmann::json ConfigManager::LoadMergedConfigJson() {
-    nlohmann::json jDefault = LoadJsonFile(GetDefaultSettingsPath());
-    nlohmann::json jUser = LoadJsonFile(GetConfigPath());
-    if (jDefault.is_object() && jUser.is_object()) {
-        jDefault.update(jUser);
-        return jDefault;
-    } else if (jUser.is_object()) {
-        return jUser;
-    } else {
-        return jDefault;
+bool KeepDamagedConfigCopy(const std::string& path, const std::string& raw) {
+    if (raw.empty()) {
+        return true;
     }
+    static std::mutex copiesMutex;
+    static std::map<std::string, std::string> lastCopyPaths; // by damaged file
+    std::lock_guard<std::mutex> lock(copiesMutex);
+    const auto last = lastCopyPaths.find(path);
+    if (last != lastCopyPaths.end() && smatchet::fileio::FileContentEquals(last->second, raw.data(), raw.size())) {
+        return true;
+    }
+    const std::int64_t now =
+        std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+    const std::string copyPath = path + ".corrupt-" + std::to_string(now);
+    if (!ConfigManager::AtomicWriteTextFile(copyPath, raw)) {
+        LOG_ERROR("ConfigManager: the damaged config '%s' could not be copied to '%s', so it is not overwritten",
+                  path.c_str(), copyPath.c_str());
+        return false;
+    }
+    lastCopyPaths[path] = copyPath;
+    LOG_WARN("ConfigManager: the damaged config '%s' is about to be replaced; a copy is kept as '%s'", path.c_str(),
+             copyPath.c_str());
+    return true;
+}
+
+nlohmann::json MergeOverDefaultSettings(const nlohmann::json& user) {
+    nlohmann::json merged = ConfigManager::LoadJsonFile(ConfigManager::GetDefaultSettingsPath());
+    merged.update(user);
+    return merged;
+}
+
+bool LoadConfigWriteBase(nlohmann::json& out) {
+    const std::string path = ConfigManager::GetConfigPath();
+    const ConfigFileRead user = ReadConfigFile(path);
+    const bool safe = user.State != ConfigFileState::Unreadable &&
+                      (user.State != ConfigFileState::Damaged || KeepDamagedConfigCopy(path, user.Raw));
+    if (!safe) {
+        LOG_ERROR("ConfigManager: settings were not saved, to keep the existing file '%s'", path.c_str());
+        NoteConfigWriteOutcome(false);
+        return false;
+    }
+    out = MergeOverDefaultSettings(user.Json);
+    return true;
+}
+
+} // namespace config_detail
+} // namespace smatchet
+
+nlohmann::json ConfigManager::LoadJsonFile(const std::string& path) {
+    return smatchet::config_detail::ReadConfigFile(path).Json;
+}
+
+nlohmann::json ConfigManager::LoadMergedConfigJson(bool* outUnreadable) {
+    const smatchet::config_detail::ConfigFileRead user = smatchet::config_detail::ReadConfigFile(GetConfigPath());
+    if (outUnreadable != nullptr) {
+        *outUnreadable = user.State == smatchet::config_detail::ConfigFileState::Unreadable;
+    }
+    return smatchet::config_detail::MergeOverDefaultSettings(user.Json);
 }
 
 std::string ConfigManager::NormalizeUiLanguageCode(const std::string& code) {

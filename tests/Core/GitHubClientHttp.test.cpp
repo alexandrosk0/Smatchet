@@ -234,3 +234,70 @@ TEST_CASE("GitHub ListProjects — paginated /user/repos → owner/repo picker r
         CHECK(listed.error().Kind == TrackerErrorKind::Transport);
     }
 }
+
+TEST_CASE("GitHub activity feed — a rejected or unreadable events page is a classified error") {
+    JiraCatalogHttpFixture fx;
+    GitHubClient client("http://bogus.invalid", "ctor-pat");
+    const TrackerConfig cfg = GitHubConfig(fx);
+    const std::string eventsPath = "/repos/o/r/issues/events";
+    TrackerActivityProgress progress;
+    const auto fetch = [&]() {
+        return client.FetchUserActivity(cfg, "octocat", "2026-01-01", "2026-01-31", "o/r", progress);
+    };
+
+    SUBCASE("403 is Auth and names the request and the status") {
+        fx.ScriptStatus(eventsPath, 403);
+        const auto r = fetch();
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().Kind == TrackerErrorKind::Auth);
+        CHECK(r.error().HttpStatus == 403);
+        CHECK(r.error().Detail == "issue-events fetch failed: HTTP 403");
+    }
+    SUBCASE("a 2xx other than 200 is never Ok") {
+        fx.ScriptStatus(eventsPath, 202);
+        const auto r = fetch();
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().Kind == TrackerErrorKind::Unknown);
+        CHECK(r.error().HttpStatus == 202);
+    }
+    SUBCASE("invalid JSON is Parse") {
+        fx.ScriptRaw(eventsPath, 200, "<html>", "text/html", "GET");
+        const auto r = fetch();
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().Kind == TrackerErrorKind::Parse);
+        CHECK(r.error().Detail.find("issue-events") == 0);
+        CHECK(r.error().Detail.find("parse error: ") != std::string::npos);
+    }
+    SUBCASE("a body that is not an array is Parse") {
+        fx.ScriptJson(eventsPath, nlohmann::json{{"message", "moved"}});
+        const auto r = fetch();
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().Kind == TrackerErrorKind::Parse);
+        CHECK(r.error().Detail == "issue-events: expected array.");
+    }
+}
+
+TEST_CASE("GitHub streamed fetch — a cancel drops the batch, a failed page fills the summary") {
+    JiraCatalogHttpFixture fx;
+    GitHubClient client("http://bogus.invalid", "ctor-pat");
+    const TrackerConfig cfg = GitHubConfig(fx);
+    int batches = 0;
+    const auto onBatch = [&batches](std::vector<CachedTicket>&&) { ++batches; };
+
+    SUBCASE("cancelled before the page is posted: counted, not posted") {
+        fx.ScriptJson("/graphql", SinglePageSearch(), "POST");
+        const TrackerIssueFetchSummary summary =
+            client.FetchIssuesStreamed(onBatch, []() { return true; }, &cfg, nullptr);
+        CHECK(batches == 0);
+        CHECK(summary.FetchedCount == 1);
+    }
+    SUBCASE("401: error text and its kind reach the summary") {
+        fx.ScriptStatus("/graphql", 401, "POST");
+        const TrackerIssueFetchSummary summary =
+            client.FetchIssuesStreamed(onBatch, []() { return false; }, &cfg, nullptr);
+        CHECK(batches == 0);
+        CHECK_FALSE(summary.FullSyncCompleted);
+        CHECK_FALSE(summary.FetchError.empty());
+        CHECK(summary.Error.Kind == TrackerErrorKind::Auth);
+    }
+}

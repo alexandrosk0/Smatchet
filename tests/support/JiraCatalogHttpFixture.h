@@ -85,12 +85,12 @@ class JiraCatalogHttpFixture {
 
     /// Serve an exact status + raw body + content type for "<method> <path>" — for
     /// response-classification tests that need non-JSON bodies (HTML error pages,
-    /// truncated/invalid JSON, empty 200s) or a non-200 status with a JSON detail body,
-    /// which ScriptJson/ScriptStatus cannot express. Wins over every other route kind.
+    /// truncated/invalid JSON, empty 200s), a non-200 status with a JSON detail body, or a
+    /// response header, which ScriptJson/ScriptStatus cannot express. Wins over every other route kind.
     void ScriptRaw(const std::string& path, int status, const std::string& body, const std::string& contentType,
-                   const std::string& method = "GET") {
+                   const std::string& method = "GET", const httplib::Headers& headers = httplib::Headers()) {
         std::lock_guard<std::mutex> lock(mutex_);
-        rawRoutes_[RouteKey(method, path)] = RawRoute{status, body, contentType};
+        rawRoutes_[RouteKey(method, path)] = RawRoute{status, body, contentType, headers};
     }
 
     /// Number of requests whose path matched exactly, summed across all verbs.
@@ -151,6 +151,9 @@ class JiraCatalogHttpFixture {
         if (haveRaw) {
             res.status = raw.Status;
             res.set_content(raw.Body, raw.ContentType);
+            for (const auto& header : raw.Headers) {
+                res.set_header(header.first, header.second);
+            }
             return;
         }
         if (forcedStatus != 0) {
@@ -173,9 +176,13 @@ class JiraCatalogHttpFixture {
     }
 
     struct RawRoute {
+        RawRoute() = default;
+        RawRoute(int status, std::string body, std::string contentType, httplib::Headers headers)
+            : Status(status), Body(std::move(body)), ContentType(std::move(contentType)), Headers(std::move(headers)) {}
         int Status = 200;
         std::string Body;
         std::string ContentType;
+        httplib::Headers Headers;
     };
 
     httplib::Server server_;

@@ -63,6 +63,8 @@ bool TakePending(TrackerConfig& out);
 //   - `UpdateConfigJson`: writes the snapshot and its own keys as ONE image, and hands the snapshot
 //     back only when that single write fails, so a retry can never revert a key it set.
 //   - the secret migration: the failed snapshot.
+// Never handed back, and dropped when taken: an image loaded while the config file could not be read
+// (`TrackerConfig::FromUnreadableFile`, #2646). It holds defaults, so no retry may write it.
 // The worker keeps it only if no newer snapshot was enqueued meanwhile (latest wins), and retries it
 // a bounded number of times (ConfigSaveWorker.cpp). `newChange` is true when the image carries a
 // change the slot's snapshot did not (Save's own image, Update's mutation): it gets a fresh budget.

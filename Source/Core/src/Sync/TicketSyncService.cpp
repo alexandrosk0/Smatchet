@@ -748,8 +748,13 @@ void TicketSyncService::FinalizeStreamingSessionIfDone() {
     mergeIndex_.Release();
     RecordSessionStats(fetchError, fetchErrorTransient, fetchErrorKind, fullSyncCompleted);
     SeedStaleDeletionForSession(fullSyncCompleted, keptThisSession);
-    ConvergeActiveTicketsToSessionKeepSet(fullSyncCompleted, keptThisSession);
-    PublishViewListing(fullSyncCompleted);
+    std::vector<std::string> listed; // taken before the roster lock
+    {
+        std::lock_guard<std::mutex> qLock(activeStreamingSync_.QueueMutex);
+        listed.swap(activeStreamingSync_.ViewListedIds);
+    }
+    ConvergeActiveTicketsToSessionKeepSet(fullSyncCompleted, keptThisSession, listed);
+    PublishViewListing(fullSyncCompleted, std::move(listed));
 
     LOG_INFO("TicketSyncService::TickStreamingApply finished sync session. saved_or_kept=%zu total_stale=%zu "
              "fullSync=%d err=%s",
@@ -885,7 +890,8 @@ void TicketSyncService::SeedStaleDeletionForSession(bool fullSyncCompleted, std:
     }
 }
 
-void TicketSyncService::ConvergeActiveTicketsToSessionKeepSet(bool fullSyncCompleted, std::size_t keptThisSession) {
+void TicketSyncService::ConvergeActiveTicketsToSessionKeepSet(bool fullSyncCompleted, std::size_t keptThisSession,
+                                                              const std::vector<std::string>& listed) {
     // Only a completed full sync knows the whole answer for this pane's query, and only a
     // non-empty one is trusted (a zero-keep full sync is the suspect case SeedStaleDeletionForSession
     // refuses to act on — pruning here would empty the grid on the same transient glitch).
@@ -913,16 +919,21 @@ void TicketSyncService::ConvergeActiveTicketsToSessionKeepSet(bool fullSyncCompl
             }
         }
         const std::size_t dropped = smatchet::RetainTicketsInKeepSet(rows, keep);
+        // The batches only update rows in place or append them, so rows a cache read put in the roster first would
+        // keep that read's order for good. The tracker's listing decides it, and the owned set recorded below
+        // carries it to the next start.
+        const bool reordered = smatchet::OrderTicketsByIds(rows, listed);
         ownedIds.reserve(rows.size());
         for (std::size_t i = 0; i < rows.size(); ++i) {
             ownedIds.push_back(rows[i].id);
         }
-        if (dropped != 0) {
+        if (dropped != 0 || reordered) {
             deps_.SetActiveTicketsPublished(std::make_shared<const std::vector<CachedTicket>>(rows));
             deps_.BumpActiveTicketsRevision();
+            deps_.SetPendingLuaWindowBump(true); // the session-end flush emits it; no batch may have changed a row
             LOG_INFO("TicketSyncService::TickStreamingApply converged pane roster to its own query (dropped %zu, "
-                     "%zu remain).",
-                     dropped, rows.size());
+                     "%zu remain, reordered=%d).",
+                     dropped, rows.size(), reordered ? 1 : 0);
         }
     }
     // Published OUTSIDE the roster lock: the adapter reads the context's backend key under its own
@@ -930,12 +941,7 @@ void TicketSyncService::ConvergeActiveTicketsToSessionKeepSet(bool fullSyncCompl
     deps_.PublishOwnedTicketIds(ownedIds);
 }
 
-void TicketSyncService::PublishViewListing(bool fullSyncCompleted) {
-    std::vector<std::string> listed;
-    {
-        std::lock_guard<std::mutex> qLock(activeStreamingSync_.QueueMutex);
-        listed.swap(activeStreamingSync_.ViewListedIds);
-    }
+void TicketSyncService::PublishViewListing(bool fullSyncCompleted, std::vector<std::string> listed) {
     if (fullSyncCompleted) {
         deps_.PublishViewListedIds(listed);
     }
@@ -1166,7 +1172,9 @@ bool TicketSyncService::SwapBackendIfTrackerChanged(const TrackerConfig& cfgCopy
                                                   /*transient=*/false);
             return false;
         }
-        deps_.SetBackend(factory->Create(createKind, cfgCopy));
+        // The client and the site's key go in as one value: a write latched on another thread meanwhile gets both
+        // from the old site or both from the new one (#2871).
+        deps_.SetBackend(factory->Create(createKind, cfgCopy), newCacheKey);
         if (siteChange) {
             LOG_INFO("TicketSyncService: Recreated %s client for site '%s'.", createKind.c_str(),
                      smatchet::cache_keys::DescribeCacheBackendKey(newCacheKey).c_str());
@@ -1177,10 +1185,12 @@ bool TicketSyncService::SwapBackendIfTrackerChanged(const TrackerConfig& cfgCopy
     }
     lastAppliedCacheKey_ = newCacheKey;
 
-    // Re-stamp the cache namespace to match the requested tracker site (multi-grid Slice 1b,
-    // #2268). Unconditional + idempotent: also covers a context whose key was never wired (e.g.
-    // a test fixture) so the first sync writes under the right namespace, not under "".
-    deps_.SetCacheBackendKey(newCacheKey);
+    // The backend stays: stamp the namespace of the requested tracker site anyway (multi-grid Slice 1b, #2268).
+    // Idempotent; it covers a context whose key was never wired (e.g. a test fixture), so the first sync writes
+    // under the right namespace, not under "".
+    if (!backendSwapped) {
+        deps_.SetCacheBackendKey(newCacheKey);
+    }
 
     // Backend switch (another kind, or another site of the same kind): clear in-memory tickets
     // so the old backend's items don't linger in the grid while the new backend's first fetch

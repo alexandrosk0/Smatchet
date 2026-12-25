@@ -2,7 +2,6 @@
 
 #include "SmatchetAutocompleteUi_detail.h"
 
-#include "Interfaces/IAppUsers.h"
 #include "JqlSuggestEngine.h"
 #include "TunableLimits.h"
 #include "PlaneQuerySuggestEngine.h"
@@ -11,6 +10,7 @@
 #include "Tracker/TrackerQuerySuggestCommon.h"
 #include "Tracker/TrackerBackendKind.h"
 #include "SmatchetUiSession.h"
+#include "Ui/GuardedFutureGet.h"
 #include "SmatchetViewsDashboardUi_detail.h"
 #include "Logger.h"
 #include "SmatchetLocalization.h"
@@ -28,6 +28,7 @@
 #include <future>
 #include <string>
 #include <unordered_set>
+#include <utility>
 
 namespace {
 
@@ -235,6 +236,19 @@ void TrackerQueryAcp_ResetForNewText(JqlEditorState& st) {
     st.jqlAcpUserSearchPaused = false;
 }
 
+// Drops what the account-id lookups of one owner or site left behind. The in-flight latch and its future stay as they
+// are: clearing the latch would let the next tick assign over a running future. The poll consumes the answer and drops
+// it.
+static void ForgetIdResolve(JqlEditorState& st) {
+    st.jqlIdResolveDiscard = st.jqlIdResolveInFlight;
+    st.jqlIdResolveAttempted.clear();
+    st.jqlIdResolveInFlightIds.clear();
+    st.jqlIdResolveScanSource.clear();
+    st.jqlIdResolveScanValid = false;
+    st.jqlIdResolveRetryAt = 0.0;
+    st.jqlIdResolveFailures = 0;
+}
+
 void TrackerQueryAcp_ResetForNewOwner(JqlEditorState& st) {
     TrackerQueryAcp_ResetForNewText(st);
     ++st.jqlAcpUserSearchRequestId;
@@ -244,15 +258,14 @@ void TrackerQueryAcp_ResetForNewOwner(JqlEditorState& st) {
     st.jqlAcpSearchResolvedUsers.clear();
     st.jqlNameRewriteValid = false;
     st.jqlBufSemanticRewrite = false;
-    // The in-flight latch and its future stay as they are: clearing the latch would let the next tick
-    // assign over a running future. The poll consumes the answer and drops it.
-    st.jqlIdResolveDiscard = st.jqlIdResolveInFlight;
-    st.jqlIdResolveAttempted.clear();
-    st.jqlIdResolveInFlightIds.clear();
-    st.jqlIdResolveScanSource.clear();
-    st.jqlIdResolveScanValid = false;
-    st.jqlIdResolveRetryAt = 0.0;
-    st.jqlIdResolveFailures = 0;
+    ForgetIdResolve(st);
+}
+
+void TrackerQueryAcp_NoteAccountIdPane(JqlEditorState& st, const std::string& paneKey) {
+    if (st.jqlIdResolvePaneKey != paneKey) {
+        ForgetIdResolve(st);
+        st.jqlIdResolvePaneKey = paneKey;
+    }
 }
 
 // CallbackHistory event for Up and Down arrows through the suggestion list. Rebuilds suggestions,
@@ -510,6 +523,27 @@ std::string TrackerQueryAcp_CanonicalQueryForApply(const std::string& trackerTyp
 
 namespace {
 
+// Lets the ids of the finished lookup be asked for again, even when the buffer has not changed since.
+void ForgetInFlightIdResolve(JqlEditorState& st) {
+    auto& attempted = st.jqlIdResolveAttempted;
+    for (const auto& id : st.jqlIdResolveInFlightIds) {
+        attempted.erase(std::remove(attempted.begin(), attempted.end(), id), attempted.end());
+    }
+    st.jqlIdResolveScanValid = false;
+}
+
+JqlEditorState::JqlUserSearchResult ToSearchResult(PaneUserSearchOutcome outcome) {
+    JqlEditorState::JqlUserSearchResult r;
+    r.PaneLeft = outcome.PaneLeft;
+    r.Ok = outcome.Found.has_value();
+    if (r.Ok) {
+        r.Users = std::move(outcome.Found.value());
+    } else {
+        r.Error = outcome.Found.error().Detail;
+    }
+    return r;
+}
+
 // Consume a completed account-id lookup. On success, ids the backend did not return stay
 // attempted — an UNKNOWN id costs one call per session. On FAILURE the whole batch is
 // un-attempted and retried with backoff: the first tick races backend init at startup,
@@ -532,7 +566,7 @@ void ConsumeAccountIdResolve(JqlEditorState& st) {
     }
     st.jqlIdResolveInFlight = false;
     if (st.jqlIdResolveDiscard) {
-        st.jqlIdResolveDiscard = false; // an earlier owner's lookup; see TrackerQueryAcp_ResetForNewOwner
+        st.jqlIdResolveDiscard = false; // an earlier owner's or site's lookup; see ForgetIdResolve
         return;
     }
     if (result.Ok) {
@@ -542,18 +576,16 @@ void ConsumeAccountIdResolve(JqlEditorState& st) {
                 RememberResolvedUser(st, u);
             }
         }
+    } else if (result.PaneLeft) {
+        // Refused because the user went to another pane: no answer, so it does not count as a failure.
+        ForgetInFlightIdResolve(st);
     } else {
         ++st.jqlIdResolveFailures;
         if (st.jqlIdResolveFailures <= kJqlIdResolveMaxFailures) {
-            auto& attempted = st.jqlIdResolveAttempted;
-            for (const auto& id : st.jqlIdResolveInFlightIds) {
-                attempted.erase(std::remove(attempted.begin(), attempted.end(), id), attempted.end());
-            }
-            // 2s, 4s, ... capped at 60s; invalidate the scan memo so the retry fires
-            // even when the buffer has not changed since.
+            ForgetInFlightIdResolve(st);
+            // 2s, 4s, ... capped at 60s.
             const double delay = (std::min)(60.0, std::pow(2.0, st.jqlIdResolveFailures));
             st.jqlIdResolveRetryAt = ImGui::GetTime() + delay;
-            st.jqlIdResolveScanValid = false;
         }
     }
     st.jqlIdResolveInFlightIds.clear();
@@ -561,10 +593,11 @@ void ConsumeAccountIdResolve(JqlEditorState& st) {
 
 } // namespace
 
-void TrackerQueryAcp_TickAccountIdResolve(const IAppUsers& userSearch, const std::vector<TrackerUser>& catalogUsers,
-                                          bool trackerOffline, JqlEditorState& st) {
+void TrackerQueryAcp_TickAccountIdResolve(const std::function<PaneUserLookup()>& latchLookup, bool paneFocused,
+                                          const std::vector<TrackerUser>& catalogUsers, bool trackerOffline,
+                                          JqlEditorState& st) {
     ConsumeAccountIdResolve(st);
-    if (st.jqlIdResolveInFlight) {
+    if (st.jqlIdResolveInFlight || !paneFocused) {
         return;
     }
     if (trackerOffline) {
@@ -610,19 +643,17 @@ void TrackerQueryAcp_TickAccountIdResolve(const IAppUsers& userSearch, const std
     }
     // The worker first: if it cannot start, nothing is marked attempted or in flight and the next
     // scan tries again.
-    st.jqlIdResolveFuture = std::async(std::launch::async, [&userSearch, pending]() {
-        JqlEditorState::JqlUserSearchResult r;
-        UnpackResult(userSearch.FetchUsersByAccountIds(pending), r.Ok, r.Users, r.Error);
-        return r;
-    });
+    const PaneUserLookup lookup = latchLookup();
+    st.jqlIdResolveFuture =
+        std::async(std::launch::async, [lookup, pending]() { return ToSearchResult(lookup(pending)); });
     st.jqlIdResolveAttempted.insert(st.jqlIdResolveAttempted.end(), pending.begin(), pending.end());
     st.jqlIdResolveInFlightIds = pending;
     st.jqlIdResolveInFlight = true;
 }
 
-void TrackerQueryAcp_TickDebouncedUserSearch(const IAppUsers& userSearch, JqlEditorState& st,
-                                             const QuerySuggestMeta& meta, TrackerQuerySuggestKind kind,
-                                             bool trackerOffline) {
+void TrackerQueryAcp_TickDebouncedUserSearch(const std::function<PaneUserSearch()>& latchSearch, bool paneFocused,
+                                             JqlEditorState& st, const QuerySuggestMeta& meta,
+                                             TrackerQuerySuggestKind kind, bool trackerOffline) {
     st.jqlAcpPopupMin = ImVec2(); // closed until TrackerQueryAcp_DrawPopup says otherwise this frame
     st.jqlAcpPopupMax = ImVec2();
     st.jqlAcpUserSearchPaused = false;
@@ -657,12 +688,19 @@ void TrackerQueryAcp_TickDebouncedUserSearch(const IAppUsers& userSearch, JqlEdi
     // Poll any pending future first — non-blocking; consume result when ready and matching id.
     if (st.jqlAcpUserSearchFuture.valid() &&
         st.jqlAcpUserSearchFuture.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
-        JqlEditorState::JqlUserSearchResult result = st.jqlAcpUserSearchFuture.get();
+        JqlEditorState::JqlUserSearchResult result =
+            smatchet::ui::GetFutureOr(st.jqlAcpUserSearchFuture, [](const std::string& reason) {
+                JqlEditorState::JqlUserSearchResult failed; // Ok stays false: a failed lookup like any other
+                failed.Error = reason;
+                return failed;
+            });
         const uint64_t completedId = st.jqlAcpUserSearchInFlightId;
         st.jqlAcpUserSearchInFlightId = 0;
         // Drop stale results when the user typed past this request (armed id moved on).
         if (completedId == st.jqlAcpUserSearchArmedId) {
-            if (!result.Ok) {
+            if (!result.Ok && result.PaneLeft) {
+                st.jqlAcpUserSearchFireAt = ImGui::GetTime(); // sent again once the pane has the focus
+            } else if (!result.Ok) {
                 st.jqlAcpAsyncUserError = result.Error;
                 st.jqlAcpAsyncUserItems.clear();
             } else {
@@ -678,7 +716,7 @@ void TrackerQueryAcp_TickDebouncedUserSearch(const IAppUsers& userSearch, JqlEdi
     }
     const SmatchetAutocompleteDetail::AcpUserSearchStep step = SmatchetAutocompleteDetail::ResolveUserSearchStep(
         ImGui::GetTime(), st.jqlAcpUserSearchFireAt, st.jqlAcpUserSearchArmedId != st.jqlAcpUserSearchRequestId,
-        trackerOffline, st.jqlAcpUserSearchInFlightId != 0);
+        trackerOffline || !paneFocused, st.jqlAcpUserSearchInFlightId != 0);
     if (step == SmatchetAutocompleteDetail::AcpUserSearchStep::Drop) {
         st.jqlAcpUserSearchFireAt = 0.0;
     }
@@ -696,16 +734,13 @@ void TrackerQueryAcp_TickDebouncedUserSearch(const IAppUsers& userSearch, JqlEdi
     }
 
     // Dispatch to worker thread via std::async — Jira/Plane user search HTTP must not block
-    // the UI thread (Pillar 2 — finding #3). The captured facet ref aliases the app object,
-    // which outlives any UI frame, so the ref capture is safe; the future is consumed on the
-    // UI thread above.
+    // the UI thread (Pillar 2 — finding #3). The search is latched here, on the UI thread, so the
+    // worker asks the tracker this box belongs to; the future is consumed on the UI thread above.
     const std::string capturedQ = q;
     const uint64_t inFlightId = st.jqlAcpUserSearchArmedId;
     st.jqlAcpUserSearchInFlightId = inFlightId;
     st.jqlAcpUserSearchFireAt = 0.0;
-    st.jqlAcpUserSearchFuture = std::async(std::launch::async, [&userSearch, capturedQ]() {
-        JqlEditorState::JqlUserSearchResult r;
-        UnpackResult(userSearch.SearchUsersByQuery(capturedQ), r.Ok, r.Users, r.Error);
-        return r;
-    });
+    const PaneUserSearch search = latchSearch();
+    st.jqlAcpUserSearchFuture =
+        std::async(std::launch::async, [search, capturedQ]() { return ToSearchResult(search(capturedQ)); });
 }

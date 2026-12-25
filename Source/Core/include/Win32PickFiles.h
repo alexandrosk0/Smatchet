@@ -15,10 +15,10 @@
 bool SmatchetWin32PickOpenFilePaths(void* hwndOwner, bool allowMultiple, const std::string& initialDirUtf8,
                                     std::string* outLastDirectoryUtf8, std::vector<std::string>& outAbsPathsUtf8);
 
+/// True when the folder a pick ended in is where the next file import starts: only a picker that takes several files
+/// imports files. The folder of a single file (the p4 executable) is not.
+inline bool PickSetsImportFolder(bool allowMultiple, const std::string& lastDirectoryUtf8) {
+    return allowMultiple && !lastDirectoryUtf8.empty();
+}
+
 #endif
-
-
-
-
-
-

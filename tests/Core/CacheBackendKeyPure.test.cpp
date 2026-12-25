@@ -24,6 +24,7 @@ using smatchet::cache_keys::JiraSiteCacheKey;
 using smatchet::cache_keys::LegacyCacheKeyRekeys;
 using smatchet::cache_keys::ResolvePaneCacheKey;
 using smatchet::cache_keys::TrackerCacheBackendKey;
+using smatchet::cache_keys::WaitsForWithheldToken;
 using smatchet::jira_backends::AddExtra;
 using smatchet::jira_backends::ApplyActiveLiveFields;
 using smatchet::jira_backends::EnsureHydrated;
@@ -173,6 +174,25 @@ TEST_CASE("CacheBackendKeyKind and DescribeCacheBackendKey read site and legacy 
     CHECK(DescribeCacheBackendKey("Plane@api.plane.so/ws") == "Plane \xC2\xB7 api.plane.so/ws");
     CHECK(DescribeCacheBackendKey("GitHub") == "GitHub");
     CHECK(DescribeCacheBackendKey("").empty());
+}
+
+TEST_CASE("WaitsForWithheldToken: only the tracker whose stored token was withheld, until one is there") {
+    TrackerConfig cfg;
+    CHECK_FALSE(WaitsForWithheldToken(cfg, "Jira@a.example.com#08168cd80dfd")); // no token, but none withheld
+    cfg.ApiTokenWithheld = true;
+    CHECK(WaitsForWithheldToken(cfg, "Jira@a.example.com#08168cd80dfd"));
+    CHECK(WaitsForWithheldToken(cfg, "Jira"));
+    for (const char* key : {"Plane@api.plane.so/ws", "GitHub@api.github.com/o/r", "Linear", ""}) {
+        CAPTURE(key);
+        CHECK_FALSE(WaitsForWithheldToken(cfg, key));
+    }
+    cfg.ApiToken = "entered"; // or an active extra site's own token
+    CHECK_FALSE(WaitsForWithheldToken(cfg, "Jira"));
+
+    cfg.PlaneApiKeyWithheld = true;
+    CHECK(WaitsForWithheldToken(cfg, "Plane@api.plane.so/ws"));
+    cfg.PlaneApiKey = "entered";
+    CHECK_FALSE(WaitsForWithheldToken(cfg, "Plane@api.plane.so/ws"));
 }
 
 TEST_CASE("IsHeldCacheKey holds a row whose site no live pane uses") {
@@ -339,4 +359,28 @@ TEST_CASE("Jira site switch: a catalog request or kick key for another Jira site
     CHECK_FALSE(IsOffActiveJiraSite(siteA, siteA));
     CHECK_FALSE(IsOffActiveJiraSite("", siteA));      // no request, or no kick yet
     CHECK_FALSE(IsOffActiveJiraSite("Plane", siteA)); // another tracker's request is never superseded
+}
+
+TEST_CASE("ConfigNamesCacheKeySite: an answer may be saved under a key only while the settings name its site") {
+    using smatchet::cache_keys::ConfigNamesCacheKeySite;
+    TrackerConfig cfg;
+    cfg.TrackerType = "Linear";
+    cfg.LinearTeamKey = "ENG";
+    const std::string key = TrackerCacheBackendKey(cfg);
+    CHECK(ConfigNamesCacheKeySite(cfg, key));
+
+    cfg.TrackerType = "Jira"; // another tracker is active, but the Linear settings are the same
+    CHECK(ConfigNamesCacheKeySite(cfg, key));
+    cfg.LinearTeamKey = "OPS";
+    CHECK_FALSE(ConfigNamesCacheKeySite(cfg, key));
+    cfg.LinearTeamKey.clear();
+    CHECK_FALSE(ConfigNamesCacheKeySite(cfg, key));
+
+    cfg.PlaneUrl = "https://plane.example.com";
+    cfg.PlaneWorkspaceSlug = "one";
+    CHECK(ConfigNamesCacheKeySite(cfg, "Plane@plane.example.com/one"));
+    CHECK_FALSE(ConfigNamesCacheKeySite(cfg, "Plane@plane.example.com/two"));
+
+    CHECK(ConfigNamesCacheKeySite(cfg, "Linear")); // no site in the key
+    CHECK(ConfigNamesCacheKeySite(cfg, ""));
 }

@@ -16,8 +16,9 @@
 #endif
 #include "ConfigManager.h"
 #include "Commands/Command.h"
-#include "Json/BoundedJsonParse.h" // smatchet::json_safe::ParseBounded — depth/node-bounded ingress parse (#1271)
-#include "JsonParseUtil.h"         // ParseJsonIntFieldLoose — range-checked int reads of client JSON
+#include "LocalCommandLineSession.h" // is this the instance the local command line started
+#include "Json/BoundedJsonParse.h"   // smatchet::json_safe::ParseBounded — depth/node-bounded ingress parse (#1271)
+#include "JsonParseUtil.h"           // ParseJsonIntFieldLoose — range-checked int reads of client JSON
 #include "McpJsonRpcPure.h"
 #include "StringUtil.h" // Base64Encode — single-sourced base64 (was duplicated in mcp::pure)
 #include "McpRateLimitPure.h"
@@ -42,6 +43,7 @@
 #include <cstdint>
 #include <iterator>
 #include <memory>
+#include <utility>
 #include <mutex>
 
 namespace {
@@ -53,18 +55,35 @@ using ::smatchet::mcp::pure::CanAcceptSseConnection;
 using ::smatchet::mcp::pure::ConstantTimeStringEquals;
 using ::smatchet::mcp::pure::ExtractHostFromUrl;
 using ::smatchet::mcp::pure::ExtractJsonRpcErrorMessage;
-using ::smatchet::mcp::pure::IsAllowedAttachmentHost;
+using ::smatchet::mcp::pure::IsAllowedAttachmentHostForTracker;
 using ::smatchet::mcp::pure::IsLoopbackAddress;
 using ::smatchet::mcp::pure::IsMcpHostOriginAllowed;
 using ::smatchet::mcp::pure::LooksLikeHttpUrl;
 using ::smatchet::mcp::pure::NormalizeDomain;
 using ::smatchet::mcp::pure::ResolveSseCorsOrigin;
 using ::smatchet::mcp::pure::TruncateOneLine;
-using ::smatchet::mcp::pure::UrlHasUserinfo;
+using ::smatchet::mcp::pure::UrlHasAmbiguousAuthority;
 
 void AppendMcpActivityLine(AppController* app, const std::string& line) {
     if (app != nullptr) {
         app->AppendMcpActivity(line);
+    }
+}
+
+// One tools/list entry per registry command this caller can actually run. A LocalUserOnly command is
+// left out for an MCP client: the registry would refuse it, and a tool an agent cannot call is one it
+// should not be shown. The command line's own ephemeral instance lists those too. A command that runs
+// Lua while the server does not allow it (RefusesLuaOverMcp) is left out for every caller, as `run_lua` is.
+void AppendRegistryToolEntries(const std::vector<smatchet::cmd::Command>& commands, bool mcpLuaAllowed,
+                               nlohmann::json& out) {
+    const bool localCommandLine = smatchet::session::LaunchedByLocalCommandLine();
+    for (const smatchet::cmd::Command& c : commands) {
+        if ((c.LocalUserOnly && !localCommandLine) ||
+            smatchet::cmd::RefusesLuaOverMcp(smatchet::cmd::CommandSource::Mcp, c.EvaluatesLua, mcpLuaAllowed)) {
+            continue;
+        }
+        out.push_back(
+            nlohmann::json{{"name", c.Name}, {"description", c.Summary}, {"inputSchema", c.BuildJsonSchema()}});
     }
 }
 
@@ -125,7 +144,8 @@ struct McpPlugin::Impl {
     // Retained because the env var is scrubbed after first adoption, so a restart re-adopts
     // this value instead of coming back tokenless and 401ing every parent request.
     std::string adopted_spawn_token;
-    std::string tracker_domain;
+    bool accept_spawn_token = false;   ///< AcceptSpawnToken was called
+    std::string replaced_config_token; ///< the configured token that adopted_spawn_token stands in for
     std::vector<std::string> export_fields;
     bool allow_lua_execution = false;
     bool require_token_on_loopback = true;
@@ -165,7 +185,8 @@ bool McpPlugin::AuthTokenMatches(const std::string& cfgToken) const {
     if (!impl_) {
         return true;
     }
-    return smatchet::mcp::McpAuthTokenSatisfiesConfig(impl_->auth_token, cfgToken, impl_->adopted_spawn_token);
+    return smatchet::mcp::McpAuthTokenSatisfiesConfig(impl_->auth_token, cfgToken, impl_->adopted_spawn_token,
+                                                      impl_->replaced_config_token);
 }
 
 bool McpPlugin::LuaExecutionEnabledMatches(const bool enabled) const {
@@ -173,6 +194,12 @@ bool McpPlugin::LuaExecutionEnabledMatches(const bool enabled) const {
         return true;
     }
     return impl_->allow_lua_execution == enabled;
+}
+
+std::unique_ptr<IPlugin> McpPlugin::CreateStartingWith(int port, const TrackerConfig& live) {
+    auto plugin = std::make_unique<McpPlugin>(port);
+    plugin->StartWith(live);
+    return std::unique_ptr<IPlugin>(std::move(plugin));
 }
 
 void McpPlugin::StartWith(const TrackerConfig& live) {
@@ -183,6 +210,12 @@ void McpPlugin::StartWith(const TrackerConfig& live) {
     impl_->startAllowRemote = live.McpAllowRemote;
     impl_->startAllowLuaExecution = live.McpAllowLuaExecution;
     impl_->startAuthToken = live.McpAuthToken;
+}
+
+void McpPlugin::AcceptSpawnToken() {
+    if (impl_) {
+        impl_->accept_spawn_token = true;
+    }
 }
 
 bool McpPlugin::NeedsRestart(const TrackerConfig& cfg) const {
@@ -268,19 +301,13 @@ void McpPlugin::OnStart(AppController& app) {
     impl_->ApplyStartSettings(cfg);
     impl_->hasStartSettings = false; // a later start of this instance reads the file again
     impl_->bind_host = cfg.McpAllowRemote ? SmatchetDefaults::Mcp::kBindAny : SmatchetDefaults::Mcp::kBindLocalhost;
-    // Spawn-handshake token adoption. An ephemeral instance launched by the CLI
-    // --spawn parent has no persisted mcp_auth_token, yet McpRequireTokenOnLoopback
-    // is ON by default -- so a tokenless loopback caller (the parent's probe) is
-    // denied 401. The parent provisions a per-spawn random token and hands it to
-    // this child via the inherited SMATCHET_MCP_SPAWN_TOKEN env var; adopt it as the
-    // auth token so the parent's authenticated requests are accepted while EVERY
-    // other local caller still needs the token (the secure default is preserved --
-    // this strengthens the child, never weakens it). Only when no token is already
-    // configured: never override an operator-set mcp_auth_token. The adopted token is retained
-    // in impl_->adopted_spawn_token so a later restart (SyncMcpPluginWithConfig) re-adopts it
-    // even though the env var below is scrubbed after the first read (finding DR12a) -- otherwise
-    // the restart would come back tokenless under require_token_on_loopback and 401 every parent
-    // request.
+    // Spawn-handshake token adoption. McpRequireTokenOnLoopback is ON by default, so the CLI --spawn parent
+    // hands its child a per-spawn random token in the inherited SMATCHET_MCP_SPAWN_TOKEN env var, and the child
+    // requires exactly that one: every other local caller is still refused. It is used even when the profile has an
+    // mcp_auth_token, so the parent never needs that long-lived token. The adopted token is retained in
+    // impl_->adopted_spawn_token so a later start of this instance re-adopts it even though the env var below is
+    // scrubbed after the first read (finding DR12a). SyncMcpPluginWithConfig replaces the instance, so an MCP change
+    // in the child's Preferences ends the parent's access.
 #ifdef _MSC_VER
 #pragma warning(push)
 #pragma warning(disable : 4996) // getenv: cross-platform — _dupenv_s is MSVC-only
@@ -289,15 +316,19 @@ void McpPlugin::OnStart(AppController& app) {
 #ifdef _MSC_VER
 #pragma warning(pop)
 #endif
-    const std::string envSpawnToken = (spawnTokenEnv != nullptr) ? std::string(spawnTokenEnv) : std::string();
-    const smatchet::mcp::McpAuthTokenPlan tokenPlan =
-        smatchet::mcp::PlanMcpAuthToken(cfg.McpAuthToken, envSpawnToken, impl_->adopted_spawn_token);
+    const bool spawnTokenInEnv = spawnTokenEnv != nullptr && spawnTokenEnv[0] != '\0';
+    const std::string envSpawnToken =
+        (spawnTokenInEnv && impl_->accept_spawn_token) ? std::string(spawnTokenEnv) : std::string();
+    if (spawnTokenInEnv && !impl_->accept_spawn_token) {
+        LOG_WARN("MCP: ignoring SMATCHET_MCP_SPAWN_TOKEN, this app was not launched by --spawn");
+    }
+    const smatchet::mcp::McpAuthTokenPlan tokenPlan = smatchet::mcp::PlanMcpAuthToken(
+        cfg.McpAuthToken, envSpawnToken, impl_->adopted_spawn_token, impl_->replaced_config_token);
     impl_->auth_token = tokenPlan.effectiveToken;
     impl_->adopted_spawn_token = tokenPlan.retainedSpawnToken;
-    if (tokenPlan.scrubSpawnEnv) {
-        // Scrub the secret from this process's environment now that it has been adopted and
-        // retained: leaving it set would let any subprocess we later spawn inherit it, or any
-        // same-user reader pull it from the process env block.
+    impl_->replaced_config_token = tokenPlan.replacedConfigToken;
+    if (spawnTokenInEnv) {
+        // Scrub it, used or not: any subprocess we later spawn would inherit it.
 #if defined(_WIN32)
         _putenv_s("SMATCHET_MCP_SPAWN_TOKEN", ""); // empty value deletes the var on Windows
 #else
@@ -310,7 +341,6 @@ void McpPlugin::OnStart(AppController& app) {
     impl_->toolsCallRateRefillPerSec = cfg.McpToolsCallRateRefillPerSec;
     impl_->toolsCallBucket.Tokens = static_cast<double>(impl_->toolsCallRateBurst);
     impl_->toolsCallBucket.LastRefillMs = NowMonotonicMs();
-    impl_->tracker_domain = NormalizeDomain(cfg.Domain);
     if (cfg.McpExportFields.empty()) {
         impl_->export_fields = {
             "summary", "status", "priority", "assignee", "updated", "created", "labels", "issuetype",
@@ -439,23 +469,25 @@ void McpPlugin::HandleAttachmentProxy(const httplib::Request& req, httplib::Resp
         res.set_content("Attachment proxy requires https URLs.", "text/plain");
         return;
     }
-    // Reject userinfo (`user:pass@host`) outright. cpr connects to the host after
-    // the last '@', so a `https://allowed.tracker:x@evil.com/` URL would otherwise
-    // pass the allow-list (keyed on the userinfo-looking prefix) while the fetch --
-    // carrying the Basic-auth tracker credential -- hits the attacker's host.
-    if (UrlHasUserinfo(targetUrl)) {
+    // Refuse an authority curl could read differently from the allow-list below. A
+    // `https://allowed.tracker:x@evil.com/` or `https://evil.com%00.allowed.tracker/` query value (decoded to a NUL,
+    // which ends the URL for curl) would otherwise pass it while the fetch, carrying the Basic-auth tracker credential,
+    // hits the attacker's host.
+    if (UrlHasAmbiguousAuthority(targetUrl)) {
         res.status = 400;
-        res.set_content("Attachment URL must not contain userinfo.", "text/plain");
+        res.set_content("Attachment URL must name a plain host with an optional port.", "text/plain");
         return;
     }
     const std::string targetHost = ExtractHostFromUrl(targetUrl);
-    if (!IsAllowedAttachmentHost(targetHost, impl_->tracker_domain)) {
+    // One config for the allow-list and the credentials: after a site switch the previous site must not receive the
+    // new site's token.
+    const TrackerConfig currentCfg = ConfigManager::Load();
+    if (!IsAllowedAttachmentHostForTracker(targetHost, NormalizeDomain(currentCfg.Domain), currentCfg.TrackerType)) {
         res.status = 403;
         res.set_content("Attachment host is not allowlisted.", "text/plain");
         return;
     }
 
-    const TrackerConfig currentCfg = ConfigManager::Load();
     if (currentCfg.Email.empty() || currentCfg.ApiToken.empty() || currentCfg.Domain.empty()) {
         res.status = 500;
         res.set_content("Missing Tracker configuration (email/token/domain).", "text/plain");
@@ -552,25 +584,7 @@ void McpPlugin::RegisterToolsListRoute() {
         if (!Authorize(req, res))
             return;
         LOG_TRACE("MCP: GET /mcp/tools/list remote=%s", req.remote_addr.c_str());
-        nlohmann::json j = nlohmann::json::array();
-        // Unified Command System — registered commands take precedence and define
-        // canonical names. Legacy `list_active_tickets` / `search_active_tickets`
-        // surface via the registry's alias table; we don't double-list them.
-        const auto registryCommands = impl_->app->Commands().All();
-        std::transform(registryCommands.begin(), registryCommands.end(), std::back_inserter(j), [](const auto& c) {
-            return nlohmann::json{{"name", c.Name}, {"description", c.Summary}, {"inputSchema", c.BuildJsonSchema()}};
-        });
-#if defined(SMATCHET_WITH_LUA_AUTOMATION)
-        const auto luaTools = impl_->app->GetLuaBindingHost()->GetLuaMcpTools();
-        if (impl_->allow_lua_execution) {
-            j.push_back(BuildRunLuaToolEntry());
-        }
-        std::transform(luaTools.begin(), luaTools.end(), std::back_inserter(j), [](const auto& t) {
-            return nlohmann::json{
-                {"name", t.name}, {"description", t.description}, {"inputSchema", t.parametersSchema}};
-        });
-#endif
-        res.set_content(nlohmann::json{{"tools", j}}.dump(), "application/json");
+        res.set_content(nlohmann::json{{"tools", BuildToolCatalogJson()}}.dump(), "application/json");
     });
 }
 
@@ -615,7 +629,9 @@ void McpPlugin::DispatchRegistryToolsCall(const std::string& name, const nlohman
     cctx.ScenarioHost = impl_->app;
     cctx.Threading = impl_->app;
     cctx.Source = smatchet::cmd::CommandSource::Mcp;
+    cctx.FromLocalCommandLine = smatchet::session::LaunchedByLocalCommandLine();
     cctx.ConfirmedDestructive = arguments.value("__confirm", false);
+    cctx.McpLuaAllowed = impl_->allow_lua_execution;
     cctx.DryRun = arguments.value("__dry_run", false);
     cctx.TimeoutMs = ParseJsonIntFieldLoose(arguments, "__timeout_ms");
     smatchet::cmd::CommandResult cr = impl_->app->Commands().Dispatch(name, arguments, cctx);
@@ -637,6 +653,7 @@ void McpPlugin::EmitUnknownToolsCallEnvelope(const std::string& name, const nloh
     cctx.ScenarioHost = impl_->app;
     cctx.Threading = impl_->app;
     cctx.Source = smatchet::cmd::CommandSource::Mcp;
+    cctx.FromLocalCommandLine = smatchet::session::LaunchedByLocalCommandLine();
     smatchet::cmd::CommandResult cr = impl_->app->Commands().Dispatch(name, arguments, cctx);
     const nlohmann::json envelope = cr.ToWireJson(name, false);
     res.set_content(nlohmann::json{{"content", {{{"type", "text"}, {"text", envelope.dump()}}}}}.dump(),
@@ -740,6 +757,7 @@ void McpPlugin::HandleToolsCall(const httplib::Request& req, httplib::Response& 
             cctx.ScenarioHost = impl_->app;
             cctx.Threading = impl_->app;
             cctx.Source = smatchet::cmd::CommandSource::Mcp;
+            cctx.FromLocalCommandLine = smatchet::session::LaunchedByLocalCommandLine();
             smatchet::cmd::CommandResult cr = impl_->app->Commands().Dispatch(name, arguments, cctx);
             const nlohmann::json envelope = cr.ToWireJson(name, false);
             res.set_content(nlohmann::json{{"content", {{{"type", "text"}, {"text", envelope.dump()}}}}}.dump(),
@@ -865,7 +883,9 @@ void McpPlugin::HandleJsonRpcRegistryCall(const std::string& name, const nlohman
     cctx.ScenarioHost = impl_->app;
     cctx.Threading = impl_->app;
     cctx.Source = smatchet::cmd::CommandSource::Mcp;
+    cctx.FromLocalCommandLine = smatchet::session::LaunchedByLocalCommandLine();
     cctx.ConfirmedDestructive = args.value("__confirm", false);
+    cctx.McpLuaAllowed = impl_->allow_lua_execution;
     cctx.DryRun = args.value("__dry_run", false);
     cctx.TimeoutMs = ParseJsonIntFieldLoose(args, "__timeout_ms");
     smatchet::cmd::CommandResult cr = impl_->app->Commands().Dispatch(name, args, cctx);
@@ -999,10 +1019,7 @@ nlohmann::json McpPlugin::BuildToolCatalogJson() const {
     // Unified Command System — canonical command catalog. Legacy names
     // `list_active_tickets` / `search_active_tickets` are aliases on the matching
     // registry commands, so they route through tools/call without a duplicate entry.
-    const auto registryCommands = impl_->app->Commands().All();
-    std::transform(registryCommands.begin(), registryCommands.end(), std::back_inserter(toolList), [](const auto& c) {
-        return nlohmann::json{{"name", c.Name}, {"description", c.Summary}, {"inputSchema", c.BuildJsonSchema()}};
-    });
+    AppendRegistryToolEntries(impl_->app->Commands().All(), impl_->allow_lua_execution, toolList);
 
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)
     if (impl_->allow_lua_execution) {

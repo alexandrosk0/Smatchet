@@ -7,8 +7,8 @@
 //
 // A screenshot-capture scenario temporarily overwrites fields of the live config that are
 // PERSISTED, not session-scoped: `GitHubPat` above all, plus the git-repo legs, `UiMode`,
-// `VcsFeedLayout`, `WhisperSetupCompleted` and `UpdateCheckEnabled`. It cannot unwind them inline
-// when it finishes (that would un-pin the state before the frame being captured is drawn), so the
+// `VcsFeedLayout`, `WhisperSetupCompleted`, `Theme`, `BackendHasBeenReachable` and `UpdateCheckEnabled`. It cannot
+// unwind them inline when it finishes (that would un-pin the state before the frame being captured is drawn), so the
 // unwind is deferred by a frame. Any config save issued inside that window — and there are dozens
 // of direct `ConfigManager::Save(g_ui.cfg)` call sites across the UI, plus a process that simply
 // exits with the unwind still queued — wrote the scenario's CLEARED GitHub PAT over the user's real

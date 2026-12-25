@@ -37,8 +37,6 @@
 
 #include <vector>
 
-extern UiDrawSession g_ui;
-
 namespace {
 
 // One docked window captured before the round-trip, and whether it has been re-checked since.
@@ -98,13 +96,13 @@ void RegisterRoundTripKeepsDockingVariant(ImGuiTestEngine* engine) {
             ctx->Yield();
         }
         if (::ImGui::GetIO().IniFilename == nullptr) {
-            ctx->LogInfo("skip: no desktop imgui.ini attached — nothing to round-trip");
+            ctx->LogInfo("SKIP: no desktop imgui.ini attached — nothing to round-trip");
             restore();
             return;
         }
         std::vector<DockedWindowRecord> docked = SnapshotDockedWindows();
         if (docked.empty()) {
-            ctx->LogInfo("skip: no docked desktop window pre-flip — headless/non-default host layout");
+            ctx->LogInfo("SKIP: no docked desktop window pre-flip — headless/non-default host layout");
             restore();
             return;
         }

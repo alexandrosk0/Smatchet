@@ -41,32 +41,17 @@
 
 #include <cstring>
 
+#include "prefs_test_fixture.h" // OpenPreferences, ArmPreferencesFrame, YieldUntil, WindowIsLive
+
 #include "imgui.h"
 #include "imgui_internal.h" // ImGuiWindow, FindWindowByName — the proven real-window probe
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
-// g_ui — the shared bag of UI-thread visibility flags (see the pilot file for
-// the rationale). We set showPreferences / requestPreferencesFocus directly,
-// exactly as the Windows menu / view.toggle command does.
-extern UiDrawSession g_ui;
-
 namespace {
 
-template <typename Pred> bool YieldUntil(ImGuiTestContext* ctx, Pred pred, int maxFrames = 300) {
-    for (int i = 0; i < maxFrames; ++i) {
-        ctx->Yield();
-        if (pred()) {
-            return true;
-        }
-    }
-    return false;
-}
-
-bool WindowIsLive(const char* title) {
-    const ImGuiWindow* win = ImGui::FindWindowByName(title);
-    return win != nullptr && win->Active;
-}
+using prefs_test::OpenPreferences;
+using prefs_test::YieldUntil;
 
 #if defined(SMATCHET_WITH_WHISPER) // only the Whisper section assertion below reads it
 // Raw ImGui id of a section's CollapsingHeader. The engine's "**/label" wildcard does not resolve
@@ -84,20 +69,6 @@ ImGuiID SectionHeaderId(const char* sectionId, const char* title) {
     return 0;
 }
 #endif
-
-// Open Preferences and tick until the "Preferences" window is live (Active).
-// Mirrors the pilot's docked-window open recipe: re-arm the focus latch every
-// frame until the docked tab activates, since the draw fn consumes it in one
-// frame. Returns true once the window is rendering its body.
-bool OpenPreferences(ImGuiTestContext* ctx) {
-    g_ui.showPreferences = true;
-    g_ui.requestPreferencesFocus = true;
-    ctx->SetRef("Preferences");
-    return YieldUntil(ctx, [&] {
-        g_ui.requestPreferencesFocus = true;
-        return WindowIsLive("Preferences");
-    });
-}
 
 // Select a category via its nav-rail Selectable (wildcard ref — the rail is a
 // child window), or by direct assignment when the narrow-width combo replaced

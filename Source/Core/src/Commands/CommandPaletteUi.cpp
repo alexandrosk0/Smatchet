@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <string>
 #include <utility>
@@ -44,6 +45,40 @@ const char* DestructiveBlockedMessage() {
 
 // Any popup of any window is up (the row context menu, an argument combo, the quick-bind modal).
 bool AnyPopupOpen() { return ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel); }
+
+constexpr const char* kEllipsis = "...";
+
+// The end of the part of [text, textEnd) that fits `maxW` with an ellipsis after it; textEnd when all of it fits.
+const char* FitWithEllipsis(const char* text, const char* textEnd, float maxW) {
+    if (ImGui::CalcTextSize(text, textEnd).x <= maxW) {
+        return textEnd;
+    }
+    const float room = maxW - ImGui::CalcTextSize(kEllipsis).x;
+    const char* fitEnd = text;
+    if (room > 0.0f) {
+        ImGui::GetFont()->CalcTextSizeA(ImGui::GetFontSize(), room, 0.0f, text, textEnd, &fitEnd);
+    }
+    return fitEnd;
+}
+
+// One part of a row at `pos`, its matched letters marked, shortened with an ellipsis when it is wider than `maxW`.
+void DrawFittedText(ImDrawList* dl, const ImVec2& pos, const std::string& text, float maxW,
+                    const std::vector<textmatch::ByteRange>* ranges) {
+    if (text.empty() || maxW <= 0.0f) {
+        return;
+    }
+    const ImU32 col = ImGui::GetColorU32(ImGuiCol_Text);
+    const char* begin = text.c_str();
+    const char* end = begin + text.size();
+    const char* fitEnd = FitWithEllipsis(begin, end, maxW);
+    if (fitEnd != begin) {
+        SmatchetMatchHighlight::DrawText(dl, pos, col, begin, fitEnd, ranges != nullptr ? ranges->data() : nullptr,
+                                         ranges != nullptr ? ranges->size() : 0);
+    }
+    if (fitEnd != end) {
+        dl->AddText(ImVec2(pos.x + ImGui::CalcTextSize(begin, fitEnd).x, pos.y), col, kEllipsis);
+    }
+}
 
 } // namespace
 
@@ -203,6 +238,21 @@ void CommandPaletteUi::rebuildFiltered(AppController& app) {
     // rather than re-fetching it once per recent (was up to 9 All() calls per
     // rebuild — CPP_CODE_AUDIT.md #33 perf sub-item).
     std::vector<Command> all = app.Commands().All();
+    std::vector<std::string> recents = app.Commands().Recents((std::numeric_limits<std::size_t>::max)());
+    // Developer commands are left out unless the typed text starts their id. They leave the recents before the
+    // list is cut to length, so they do not use up its places.
+    all.erase(std::remove_if(all.begin(), all.end(),
+                             [this, &recents](const Command& c) {
+                                 if (!c.DeveloperOnly || PaletteQueryNamesCommandId(filterBuf_, c.Name)) {
+                                     return false;
+                                 }
+                                 recents.erase(std::remove(recents.begin(), recents.end(), c.Name), recents.end());
+                                 return true;
+                             }),
+              all.end());
+    if (recents.size() > kRecentCount) {
+        recents.resize(kRecentCount);
+    }
     if (!categoryPrefix_.empty()) {
         all.erase(std::remove_if(all.begin(), all.end(),
                                  [this](const Command& c) {
@@ -210,7 +260,6 @@ void CommandPaletteUi::rebuildFiltered(AppController& app) {
                                  }),
                   all.end());
     }
-    const std::vector<std::string> recents = app.Commands().Recents(kRecentCount);
     filtered_.clear();
     filteredRanges_.clear();
     recentCount_ = 0;
@@ -863,12 +912,16 @@ void CommandPaletteUi::drawCommandList(const ImGuiIO& io) {
                 dispatchError_ = DestructiveBlockedMessage();
             }
         }
-        drawRowText(i, primary, c.Summary, textPos);
+        // A view row has no shortcut of its own to set, and its id is not something to learn here.
+        const std::string combo =
+            !viewRow && keybindings_ != nullptr ? BoundHotkeyDisplay(*keybindings_, c.Name) : std::string();
+        const PaletteRowLayout layout =
+            layoutRow(primary, c.Summary, viewRow ? std::string() : c.Name, combo, rowWidth);
+        drawRowText(i, primary, c.Summary, layout, textPos);
         if (c.Destructive) {
             ImGui::PopStyleColor();
         }
         if (viewRow) {
-            // A view row has no shortcut of its own to set, and its id is not something to learn here.
             if (isSelected) {
                 ImGui::SetItemDefaultFocus();
                 if (scrollToSelected_) {
@@ -884,19 +937,7 @@ void CommandPaletteUi::drawCommandList(const ImGuiIO& io) {
             }
             ImGui::EndPopup();
         }
-        // Dotted command id, dimmed, inline after the label text (power users still see /
-        // can learn the id; novices read the Title).
-        const float labelW = ImGui::CalcTextSize(primary.c_str()).x + ImGui::CalcTextSize("  ").x * 2.0f +
-                             ImGui::CalcTextSize(c.Summary.c_str()).x;
-        ImGui::SameLine(labelW + ImGui::GetStyle().ItemSpacing.x * 2.0f);
-        ImGui::TextDisabled("%s", c.Name.c_str());
-        // Surface the bound combo, dimmed, right-aligned on the same row.
-        const std::string combo = keybindings_ != nullptr ? BoundHotkeyDisplay(*keybindings_, c.Name) : std::string();
-        if (!combo.empty()) {
-            const float comboW = ImGui::CalcTextSize(combo.c_str()).x;
-            ImGui::SameLine(rowWidth - comboW);
-            ImGui::TextDisabled("%s", combo.c_str());
-        }
+        drawRowIdAndCombo(c.Name, combo, layout);
         if (isSelected) {
             ImGui::SetItemDefaultFocus();
             // Only when the selection just moved: doing this every frame pins the list to
@@ -912,24 +953,51 @@ void CommandPaletteUi::drawCommandList(const ImGuiIO& io) {
 
 // Title, two spaces, Summary: the text the row's Selectable used to carry as its label, with the letters
 // that matched the query marked (SmatchetMatchHighlight, the theme's selected-text colour).
+// A shortened summary is shown whole in the tooltip of the row, which is the last item drawn before this call.
 void CommandPaletteUi::drawRowText(int row, const std::string& primary, const std::string& summary,
-                                   const ImVec2& pos) const {
+                                   const PaletteRowLayout& layout, const ImVec2& pos) const {
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    const ImU32 col = ImGui::GetColorU32(ImGuiCol_Text);
     const bool haveRanges = row >= 0 && static_cast<std::size_t>(row) < filteredRanges_.size();
     const RowRanges* ranges = haveRanges ? &filteredRanges_[static_cast<std::size_t>(row)] : nullptr;
-    const char* p = primary.c_str();
-    SmatchetMatchHighlight::DrawText(dl, pos, col, p, p + primary.size(),
-                                     ranges != nullptr ? ranges->Title.data() : nullptr,
-                                     ranges != nullptr ? ranges->Title.size() : 0);
-    if (summary.empty()) {
-        return;
+    DrawFittedText(dl, pos, primary, layout.TitleW, ranges != nullptr ? &ranges->Title : nullptr);
+    DrawFittedText(dl, ImVec2(pos.x + layout.SummaryX, pos.y), summary, layout.SummaryW,
+                   ranges != nullptr ? &ranges->Summary : nullptr);
+    if (ImGui::CalcTextSize(summary.c_str()).x > layout.SummaryW && ImGui::BeginItemTooltip()) {
+        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 35.0f);
+        ImGui::TextUnformatted(summary.c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::EndTooltip();
     }
-    const float summaryX = pos.x + ImGui::CalcTextSize(p, p + primary.size()).x + ImGui::CalcTextSize("  ").x;
-    const char* sm = summary.c_str();
-    SmatchetMatchHighlight::DrawText(dl, ImVec2(summaryX, pos.y), col, sm, sm + summary.size(),
-                                     ranges != nullptr ? ranges->Summary.data() : nullptr,
-                                     ranges != nullptr ? ranges->Summary.size() : 0);
+}
+
+PaletteRowLayout CommandPaletteUi::layoutRow(const std::string& primary, const std::string& summary,
+                                             const std::string& id, const std::string& combo, float rowWidth) {
+    PaletteRowWidths w;
+    w.Row = rowWidth;
+    w.Title = ImGui::CalcTextSize(primary.c_str()).x;
+    w.Summary = ImGui::CalcTextSize(summary.c_str()).x;
+    w.Id = ImGui::CalcTextSize(id.c_str()).x;
+    w.Combo = ImGui::CalcTextSize(combo.c_str()).x;
+    w.TextGap = ImGui::CalcTextSize("  ").x;
+    w.IdGap = w.TextGap + ImGui::GetStyle().ItemSpacing.x * 2.0f;
+    return LayoutPaletteRow(w);
+}
+
+// The dotted command id, dimmed, after the label text (power users still see / can learn the id; novices read
+// the Title), and the bound shortcut, dimmed, at the row's right end.
+void CommandPaletteUi::drawRowIdAndCombo(const std::string& id, const std::string& combo,
+                                         const PaletteRowLayout& layout) {
+    if (layout.IdW > 0.0f) {
+        const char* begin = id.c_str();
+        const char* end = begin + id.size();
+        const char* fitEnd = FitWithEllipsis(begin, end, layout.IdW);
+        ImGui::SameLine(layout.IdX);
+        ImGui::TextDisabled("%.*s%s", static_cast<int>(fitEnd - begin), begin, fitEnd != end ? kEllipsis : "");
+    }
+    if (!combo.empty()) {
+        ImGui::SameLine(layout.ComboX);
+        ImGui::TextDisabled("%s", combo.c_str());
+    }
 }
 
 int CommandPaletteUi::FilteredCount() const { return static_cast<int>(filtered_.size()); }

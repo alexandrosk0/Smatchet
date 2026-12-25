@@ -512,10 +512,11 @@ void SmatchetUI::drawActiveProjectGridValueCell(ActiveProjectDrawCtx& ctx, const
                                        app.CanEditFieldForIssue(ticket.id, column.FieldId, fieldMeta);
         ImGui::BeginGroup();
         BindRejectedCellFeedback(ctx.pane.gridState, d.cellFeedbackByKey, cellKey);
-        TicketFieldEditor::RenderFieldCell(
-            app, ticket, column, colIndex, fieldMeta, currentValue, valueAvailWidth, d.cfg.EnableFieldOverflowTooltips,
-            allowEditsForCell, ctx.pane.gridState, pendingEdits, d.trackerGridAsync, d.cfg.DateFormatOption,
-            d.cfg.DateCompactRelativeThresholdDays, d.cfg.SingleClickToEditGridCells, ctx.catalogProjectKey);
+        TicketFieldEditor::RenderFieldCell(app, ticket, column, colIndex, fieldMeta, currentValue, valueAvailWidth,
+                                           d.cfg.EnableFieldOverflowTooltips, allowEditsForCell, ctx.pane.gridState,
+                                           pendingEdits, d.trackerGridAsync, d.cfg.DateFormatOption,
+                                           d.cfg.DateCompactRelativeThresholdDays, d.cfg.SingleClickToEditGridCells,
+                                           ctx.catalogProjectKey, ctx.cacheBackendKey);
         ctx.pane.gridState.CellRejectedValue = nullptr;
         ctx.pane.gridState.CellRejectedMessage = nullptr;
         ImGui::EndGroup();

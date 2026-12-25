@@ -47,12 +47,6 @@
 #include <memory>
 #include <string>
 
-// `g_ui` is the UI-thread-owned UiDrawSession defined in SmatchetUI.cpp. The
-// production AiAssistantController TU declares it the same way (see
-// AiAssistantController.cpp:33) so the dispatcher callbacks reach the same
-// global regardless of the Lua-automation build flag.
-extern UiDrawSession g_ui;
-
 namespace {
 
 // Stub IAiClient — ack-streams a single non-empty token then a final delta, all
@@ -149,11 +143,11 @@ void RegisterModelChangeClearsHistoryVariant(ImGuiTestEngine* engine) {
     t->TestFunc = [](ImGuiTestContext* ctx) {
         AppController* app = SmatchetActiveUiTestAppController();
         if (app == nullptr) {
-            ctx->LogInfo("skip: SmatchetActiveUiTestAppController() returned nullptr");
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr");
             return;
         }
         if (!app->HasAiAssistantController()) {
-            ctx->LogInfo("skip: AppController has no AiAssistantController in this build");
+            ctx->LogInfo("SKIP: AppController has no AiAssistantController in this build");
             return;
         }
         AiAssistantController& ctrl = app->GetAiAssistantController();

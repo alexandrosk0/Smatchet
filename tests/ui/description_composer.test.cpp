@@ -23,6 +23,7 @@
 #include "TicketGridModel.h"
 #include "Ui/SmatchetFieldViewerModalUi.h"
 #include "Ui/SmatchetGridUiSupport.h"
+#include "Ui/SmatchetToast.h"
 #include "UiTestWriteScope.h"
 
 #include "imgui.h"
@@ -30,12 +31,14 @@
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
+#include <algorithm>
 #include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <future>
 #include <memory>
 #include <string>
 #include <vector>
-
-extern UiDrawSession g_ui;
 
 namespace {
 
@@ -525,6 +528,8 @@ void DrawRowHost(ImGuiTestContext*) {
         if (!s_rowHostHasDescription) {
             cols.pop_back();
         }
+        static char s_filter[32] = ""; // stands in for the grid's filter box above the table
+        ImGui::InputText("##row_host_filter", s_filter, sizeof(s_filter));
         if (ImGui::BeginTable("row_host", static_cast<int>(cols.size()), ImGuiTableFlags_Borders)) {
             RenderNewIssueDraftRow(*app, g_ui, cols, g_ui.cfg, nullptr);
             ImGui::EndTable();
@@ -593,6 +598,106 @@ void RegisterPeopleInNewIssueRow(ImGuiTestEngine* engine) {
         ClearRow(people.App());
         s_drawRowHost = false;
         g_ui.cfg.ReadOnlyMode = readOnlyBefore;
+        ctx->Yield(2);
+    };
+}
+
+bool DiscardConfirmOpen() {
+    const ImGuiPopupData* top = GImGui->OpenPopupStack.Size > 0 ? &GImGui->OpenPopupStack.back() : nullptr;
+    return top != nullptr && top->Window != nullptr && top->Window->ParentWindow != nullptr &&
+           std::strcmp(top->Window->ParentWindow->Name, "Composer row host") == 0;
+}
+
+// The row's own keys around the template picker and the preview. Quick Create has other key handling, so its cases
+// say nothing about the row.
+void RegisterRowTemplateAndPreviewKeys(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DescriptionComposer", "NewIssueRow_TemplatePreviewAndEsc");
+    t->GuiFunc = DrawRowHost;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: the app did not boot");
+            return;
+        }
+        ClearRow(*app);
+        // An earlier case's toasts can cover the description box: the runner's desktop narrows the app window, and an
+        // error toast stays until it is dismissed.
+        SmatchetToastManager::Instance().DismissAllLive();
+        const bool readOnlyBefore = g_ui.cfg.ReadOnlyMode;
+        g_ui.cfg.ReadOnlyMode = true; // see s_drawRowHost
+        g_ui.cfg.DescriptionTemplates = {{"tpl_one", "Alpha template", "ALPHA BODY", ""},
+                                         {"tpl_two", "Beta template", "BETA BODY", ""}};
+        s_drawRowHost = true;
+        ctx->Yield(2);
+        ctx->WindowFocus("//Composer row host");
+        g_ui.newIssueDraft.ProjectKey = "OFF";
+        g_ui.newIssueDraftActive = true;
+        g_ui.newIssueFocusSummaryPending = true;
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return GImGui->ActiveId != 0 && !g_ui.newIssueFocusSummaryPending; }, 60));
+        ctx->SetRef("Composer row host");
+
+        // A picked template is the draft's description, not only text on screen.
+        ctx->ItemClick("row_host/description/##composer_template");
+        ctx->Yield(2);
+        ctx->KeyChars("Beta");
+        ctx->Yield(2);
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(g_ui.newIssueDraft.FieldValues["description"].c_str(), "BETA BODY");
+
+        // Ctrl+P in the box shows the preview.
+        IM_CHECK_NO_RET(ctx->ItemExists("row_host/description/##input"));
+        ctx->ItemClick("row_host/description/##input");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_P);
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(!ctx->ItemExists("row_host/description/##input"));
+
+        // Esc in the open Template list closes the list only.
+        ctx->ItemClick("row_host/description/##composer_template");
+        ctx->Yield(2);
+        const int popups = GImGui->OpenPopupStack.Size;
+        IM_CHECK_NO_RET(popups > 0);
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(3);
+        IM_CHECK_EQ_NO_RET(GImGui->OpenPopupStack.Size, popups - 1);
+        IM_CHECK_NO_RET(g_ui.newIssueDraftActive);
+
+        // Ctrl+P and Esc typed in the filter box are not the row's.
+        ctx->ItemClick("##row_host_filter");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_P);
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(!ctx->ItemExists("row_host/description/##input"));
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(!DiscardConfirmOpen());
+        IM_CHECK_NO_RET(g_ui.newIssueDraftActive);
+
+        // Esc with the preview focused asks about the draft, as it does in the box.
+        const ImGuiWindow* preview = nullptr;
+        for (const ImGuiWindow* w : GImGui->Windows) {
+            if (w->Active && std::strstr(w->Name, "Composer row host") != nullptr &&
+                std::strstr(w->Name, "preview") != nullptr) {
+                preview = w;
+            }
+        }
+        IM_CHECK_NO_RET(preview != nullptr);
+        if (preview != nullptr) {
+            ctx->MouseMoveToPos(preview->InnerRect.GetCenter());
+            ctx->MouseClick();
+            ctx->Yield(2);
+            ctx->KeyPress(ImGuiKey_Escape);
+            ctx->Yield(3);
+            IM_CHECK_NO_RET(DiscardConfirmOpen());
+            IM_CHECK_NO_RET(g_ui.newIssueDraftActive); // asked, not discarded
+            ctx->KeyPress(ImGuiKey_Escape);
+            ctx->Yield(2);
+        }
+
+        ImGui::ClearActiveID();
+        ClearRow(*app);
+        s_drawRowHost = false;
+        g_ui.cfg.ReadOnlyMode = readOnlyBefore;
+        g_ui.cfg.DescriptionTemplates = GetDefaultDescriptionTemplates();
         ctx->Yield(2);
     };
 }
@@ -691,7 +796,9 @@ const char* const kRowHost = "Composer row host";
 
 // Queues a create whose description mentions Bob for the site `backendKey`, then opens it with the queue row's menu
 // item. The tracker is down meanwhile, so the row is not replayed; it is deleted again before the tracker is back.
-bool OpenQueuedCreateAsDraft(ImGuiTestContext* ctx, PeopleFixture& people, const std::string& backendKey) {
+// `beforeClick` runs while the mouse button is down on the menu item, so what it does is new to the frame that opens.
+bool OpenQueuedCreateAsDraft(ImGuiTestContext* ctx, PeopleFixture& people, const std::string& backendKey,
+                             const std::function<void()>& beforeClick = std::function<void()>()) {
     smatchet_tests::ScopedFakeNetworkReset reset;
     smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
     IM_CHECK_RETV(people.WaitForConnectivity(ctx, TrackerConnectivityState::TransportDown), false);
@@ -723,7 +830,12 @@ bool OpenQueuedCreateAsDraft(ImGuiTestContext* ctx, PeopleFixture& people, const
     if (row != nullptr) {
         ctx->ItemClick(row, ImGuiMouseButton_Right);
         ctx->Yield(2);
-        ctx->ItemClick("//$FOCUSED/Open draft Issue Editor...");
+        ctx->MouseMove("//$FOCUSED/Open draft Issue Editor...");
+        ctx->MouseDown();
+        if (beforeClick) {
+            beforeClick();
+        }
+        ctx->MouseUp();
         ctx->Yield(2);
     }
     people.App().DeletePendingCreates({id});
@@ -821,6 +933,47 @@ void RegisterPeopleQueuedCreate(ImGuiTestEngine* engine) {
             IM_CHECK_STR_EQ_NO_RET(SendRow(ctx, people, kGridHost).c_str(), "Ask @Bob Offline");
         }
 
+        ImGui::ClearActiveID();
+        ClearRow(people.App());
+        ctx->Yield(2);
+    };
+}
+
+// The row's own create finishes in the very frame "Open as draft" replaces the row: its result is still reported and
+// settled, not thrown away with the row.
+void RegisterQueuedCreateOverAFinishedOne(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DescriptionComposer", "QueuedCreate_OpenedAsTheRowsCreateFinishes");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        PeopleFixture people(ctx);
+        if (!people.Ready()) {
+            return;
+        }
+        people.App().SyncWithBackend();
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&people] { return !people.App().IsSyncPendingOrActive(); }, 600));
+        BucketE::UiTestWriteScope writable;
+        ClearRow(people.App());
+        ctx->Yield(2);
+        SmatchetToastManager::Instance().ClearHistory();
+        std::promise<IssueCreateResult> running;
+        const auto startAndFinish = [&running] {
+            g_ui.newIssueCreateFuture = running.get_future();
+            g_ui.newIssueCreateInFlight = true;
+            IssueCreateResult created;
+            created.Ok = true;
+            created.IssueKey = "OFF-77";
+            running.set_value(created);
+        };
+        IM_CHECK_NO_RET(OpenQueuedCreateAsDraft(ctx, people, people.App().FocusedCacheBackendKey(), startAndFinish));
+        IM_CHECK_NO_RET(!g_ui.newIssueCreateInFlight);
+        IM_CHECK_NO_RET(g_ui.newIssueDraftActive); // the queued draft, not a row the finished create closed
+        const auto reported = [] {
+            const std::vector<ToastHistoryEntry>& history = SmatchetToastManager::Instance().History();
+            return g_ui.gridEditSuccess.find("OFF-77") != std::string::npos ||
+                   std::any_of(history.begin(), history.end(), [](const ToastHistoryEntry& entry) {
+                       return entry.Message.find("OFF-77") != std::string::npos;
+                   });
+        };
+        IM_CHECK_NO_RET(YieldUntil(ctx, reported, 60));
         ImGui::ClearActiveID();
         ClearRow(people.App());
         ctx->Yield(2);
@@ -1080,10 +1233,12 @@ extern "C" void SmatchetRegisterDescriptionComposerTests(ImGuiTestEngine* engine
     RegisterPeopleOffWithoutMentions(engine);
     RegisterPeopleSend(engine);
     RegisterPeopleInNewIssueRow(engine);
+    RegisterRowTemplateAndPreviewKeys(engine);
     RegisterPeopleRestoredDraft(engine);
     RegisterPeopleSendsPlainName(engine);
     RegisterPeopleRowWithoutColumn(engine);
     RegisterPeopleQueuedCreate(engine);
+    RegisterQueuedCreateOverAFinishedOne(engine);
     RegisterKeyClaimProbe(engine);
     RegisterTemplatePicker(engine);
     RegisterPreviewToggle(engine);

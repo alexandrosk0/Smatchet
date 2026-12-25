@@ -9,6 +9,7 @@
 #include "ProjectResolver.h"
 #include "Sync/JqlChangedSincePure.h"
 #include "Tracker/SearchFetchGuards.h"
+#include "Tracker/StreamedFetchCollect.h"
 #include "StringUtil.h"
 #include "TrackerHttpClient.h"
 #include "TrackerHttpUtils.h"
@@ -20,7 +21,6 @@
 #include <chrono>
 #include <cstdint>
 #include <cpr/cpr.h>
-#include <iterator>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -470,30 +470,6 @@ PlanePageLoopResult RunPlanePageLoop(const std::string& planeApi, const std::str
 
 } // namespace
 
-std::vector<CachedTicket> PlaneClient::FetchIssues(bool* outFullSyncCompleted, const TrackerConfig* configOverride,
-                                                   const ViewsStore* viewsOverride, std::string* outFetchError,
-                                                   std::string* outWarning, TrackerError* outFetchErrorStructured) {
-    std::vector<CachedTicket> results;
-    auto onBatch = [&](std::vector<CachedTicket>&& batch) {
-        results.insert(results.end(), std::make_move_iterator(batch.begin()), std::make_move_iterator(batch.end()));
-    };
-    auto shouldCancel = []() { return false; };
-    TrackerIssueFetchSummary summary = FetchIssuesStreamed(onBatch, shouldCancel, configOverride, viewsOverride);
-    if (outFullSyncCompleted) {
-        *outFullSyncCompleted = summary.FullSyncCompleted;
-    }
-    if (outFetchError) {
-        *outFetchError = summary.FetchError;
-    }
-    if (outFetchErrorStructured) {
-        *outFetchErrorStructured = summary.Error;
-    }
-    if (outWarning) {
-        *outWarning = summary.Warning;
-    }
-    return results;
-}
-
 TrackerIssueFetchSummary PlaneClient::FetchIssuesStreamed(const BatchCallback& onBatch,
                                                           const CancelCallback& shouldCancel,
                                                           const TrackerConfig* configOverride,
@@ -713,14 +689,11 @@ PlaneClient::FetchIssuesChangedSince(const TrackerConfig& cfg, const ViewsStore&
     const std::string sinceIso =
         smatchet::IsoSinceFromWindow(TimeNowPure::NowUnixSeconds(), static_cast<std::int64_t>(window.count()));
 
-    // SMATCHET_DEVIATION(rule=duplication; reason=collect-all-batches change probe twin of Jira; debt 2026-10-03-fetch-issues-collect-wrapper; owner=tracker-backend; revisit=2027-07-31)
-    std::vector<CachedTicket> results;
-    auto onBatch = [&](std::vector<CachedTicket>&& batch) {
-        results.insert(results.end(), std::make_move_iterator(batch.begin()), std::make_move_iterator(batch.end()));
-    };
-    auto shouldCancel = []() { return false; };
-    TrackerIssueFetchSummary summary =
-        FetchIssuesStreamedImpl(onBatch, shouldCancel, &cfg, &views, std::string(), sinceIso);
+    TrackerIssueFetchSummary summary;
+    std::vector<CachedTicket> results =
+        smatchet::tracker::CollectStreamedTickets([&](const BatchCallback& onBatch, const CancelCallback& neverCancel) {
+            summary = FetchIssuesStreamedImpl(onBatch, neverCancel, &cfg, &views, std::string(), sinceIso);
+        });
     if (!summary.FetchError.empty()) {
         return FetchResult::Err(summary.Error.IsOk() ? TrackerErrorUnknown(summary.FetchError) : summary.Error);
     }

@@ -18,9 +18,6 @@
 
 #include <nlohmann/json.hpp>
 
-// Same singleton accessed by SmatchetUI.cpp — file-static definition lives there.
-extern UiDrawSession g_ui;
-
 namespace smatchet {
 namespace cmd {
 
@@ -176,7 +173,7 @@ bool ViewsDashboardOnScreen(const UiDrawSession& d) {
     return d.effectiveUiMode == EffectiveUiMode::Mobile ? d.mobilePage == MobilePage::Views : d.showViewsDashboard;
 }
 
-CommandResult RequestFrames(IMainThreadPoster& app, int UiDrawSession::* latch,
+CommandResult RequestFrames(IMainThreadPoster& app, int UiDrawSession::*latch,
                             bool (*precondition)(const UiDrawSession&), const char* refusal) {
     return RunOnUiThreadAsCommandResult(app, [latch, precondition, refusal]() {
         if (!precondition(g_ui)) {
@@ -319,6 +316,7 @@ void RegisterAppViewCommands(CommandRegistry& reg, IMainThreadPoster& app) {
         c.Name = "app.dock_debug.toggle";
         c.Category = "app";
         c.Summary = "Toggle the dockspace debug overlay.";
+        c.DeveloperOnly = true;
         c.Destructive = false;
         c.Idempotent = false;
         c.AsyncSafe = true;

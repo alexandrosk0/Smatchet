@@ -566,7 +566,7 @@ static void MaybeKickDimensionParse(AppController& app, AttachmentWindowEntry& e
     entry.DimensionParseInFlight = true;
     app.LaunchBackgroundTask([&app, localPath, urlKey, mimeType, generation]() {
         const ParsedImageInfo info = ParseImageDimensions(localPath, mimeType);
-        app.PostToMainThread([urlKey, localPath, info, generation]() {
+        app.PostCompletionToMainThread([urlKey, localPath, info, generation]() {
             AttachmentWindowEntry* target = FindAttachmentWindowEntryByUrl(urlKey);
             if (target == nullptr) {
                 return; // entry gone (window reloaded) — nothing to apply
@@ -644,7 +644,7 @@ static void MaybeKickThumbnailDecode(AppController& app, AttachmentWindowEntry& 
         int w = 0;
         int h = 0;
         const bool decoded = DecodeImageFileToRgba32(localPath, rgba, w, h, err, kMaxThumbnailDimension);
-        app.PostToMainThread([urlKey, rgba = std::move(rgba), w, h, err, decoded]() mutable {
+        app.PostCompletionToMainThread([urlKey, rgba = std::move(rgba), w, h, err, decoded]() mutable {
             smatchet::memtel::PendingThumbnailUploads().fetch_sub(1, std::memory_order_relaxed);
             AttachmentWindowEntry* target = FindAttachmentWindowEntryByUrl(urlKey);
             if (target == nullptr) {
@@ -1024,11 +1024,25 @@ void SmatchetUI::drawAttachmentDetailsPane(AttachmentPreviewDrawCtx& ctx) {
         app.LaunchBackgroundTask([&app, openUrl, openFilename, openMime]() {
             std::string openError;
             bool fellBackToUrl = false;
-            const bool openedLocally =
-                app.OpenAttachmentInSystemViewer(openUrl, openFilename, openMime, &openError, &fellBackToUrl);
-            app.PostToMainThread([openUrl, openFilename, openError, openedLocally, fellBackToUrl]() {
+            bool revealedInFolder = false;
+            const bool openedLocally = app.OpenAttachmentInSystemViewer(openUrl, openFilename, openMime, &openError,
+                                                                        &fellBackToUrl, &revealedInFolder);
+            app.PostCompletionToMainThread([openUrl, openFilename, openError, openedLocally, fellBackToUrl,
+                                            revealedInFolder]() {
                 if (g_ui.attachmentOpenInFlightUrl == openUrl) {
                     g_ui.attachmentOpenInFlightUrl.clear();
+                }
+                if (revealedInFolder) {
+                    // Say why the file did not open: a silent folder window reads as a bug.
+                    SmatchetToastManager::Instance().Push(
+                        SmatchetLocalization::T("toast.attachment.open", "Open attachment"),
+                        SmatchetLocalization::Format(
+                            "attachment.open.revealed",
+                            "\"%s\" is not a type Smatchet opens directly, so its folder is shown instead. "
+                            "Check the file before you run it.",
+                            openFilename.c_str()),
+                        ToastType::Info);
+                    return;
                 }
                 if (openedLocally) {
                     return;

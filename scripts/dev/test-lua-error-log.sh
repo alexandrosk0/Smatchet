@@ -37,6 +37,13 @@ if [ ! -x "$EXE" ] && [ ! -f "$EXE" ]; then
     exit 2
 fi
 
+# The CLI reaches the --spawn child over MCP, which refuses debug.lua_log_test unless mcpAllowLuaExecution is on.
+# Turn it on in a throwaway profile, never in the developer's own. A profile pinned with SMATCHET_UI_TEST_HOME that
+# already has a config keeps it: turn the setting on there yourself.
+# shellcheck disable=SC2034 # read by ui_test_isolate_home
+UI_TEST_SEED_CONFIG='{"read_only_mode": false, "whisper_setup_completed": true, "backend_has_been_reachable": true, "mcp_allow_lua_execution": true}'
+ui_test_isolate_home --seed
+
 PASSED=0
 FAILED=0
 

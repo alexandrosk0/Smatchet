@@ -17,9 +17,6 @@
 #include <imgui.h>
 #include <nlohmann/json.hpp>
 
-// Same singleton accessed by SmatchetUI.cpp — file-static definition lives there.
-extern UiDrawSession g_ui;
-
 namespace smatchet {
 namespace cmd {
 
@@ -33,7 +30,7 @@ void RegisterFocusScoped(CommandRegistry& reg, IMainThreadPoster& app, const cha
     c.Title = title;
     c.Summary = summary;
     c.Description = std::string(summary) +
-                    "\nActs only on the list or splitter that has keyboard focus; with none focused, nothing "
+                    "\nActs only on the list, splitter or table that has keyboard focus; with none focused, nothing "
                     "happens.\nReturns: {\"posted\": true}.";
     c.Destructive = false;
     c.Idempotent = false; // each call is one more step
@@ -204,6 +201,12 @@ void RegisterGestureKeyCommands(CommandRegistry& reg, IMainThreadPoster& app) {
     RegisterFocusScoped(reg, app, "ui.splitter.shrink", "Shrink First Pane",
                         "Move the divider of the splitter in the focused window up or left.",
                         ui::GestureKey::SplitterShrink);
+    RegisterFocusScoped(reg, app, "ui.table.column_grow", "Widen Table Column",
+                        "Make the focused column of the focused table wider by one step.",
+                        ui::GestureKey::TableColumnGrow);
+    RegisterFocusScoped(reg, app, "ui.table.column_shrink", "Narrow Table Column",
+                        "Make the focused column of the focused table narrower by one step.",
+                        ui::GestureKey::TableColumnShrink);
     RegisterPanelNudge(reg, app, "view.panel.grow", "Grow Panel",
                        "Make the bottom panel or a side bar bigger by one step.", 1.0f);
     RegisterPanelNudge(reg, app, "view.panel.shrink", "Shrink Panel",

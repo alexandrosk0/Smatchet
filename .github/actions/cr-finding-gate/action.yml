@@ -531,7 +531,7 @@ runs:
                    | jq -r --arg ctx "$CONTEXT" '
                        [add // [] | .[] | select(.context == $ctx)] as $s
                        | ([$s[] | select((.creator.login // "") == "github-actions[bot]" and .state == "failure"
-                                         and ((.description // "") | test("actionable finding")))]
+                                         and ((.description // "") | test("(actionable|outside-diff) finding")))]
                           | length > 0 | tostring),
                          ([$s[] | select(.state == "success" or .state == "failure")][0] as $v
                           | (if $v == null then "none"
@@ -739,8 +739,12 @@ runs:
         # --- Is CodeRabbit installed? (probe .coderabbit.yaml/.yml) ------------
         # Fall through to PASS when CR is not installed — same posture as
         # merge-gates.sh (a repo without CR must not be blocked by this gate).
-        # Probe at the PR head SHA (not the default branch) so a PR that
-        # adds/removes .coderabbit.y*ml is evaluated against its own state.
+        # Probe at the PR head SHA first, so a PR that ADDS .coderabbit.y*ml is
+        # evaluated against its own state. A PR that removes it is caught by the
+        # default-branch probe below. That closes the delete-the-config route only: a PR
+        # can still narrow what CodeRabbit reads by editing the config, and this action runs
+        # from the PR's own checkout. A diff that touches .coderabbit.y*ml or this action
+        # therefore needs the owner's review (AGENTS.md, "Outside contributions").
         #
         # H12 (fail-closed): a confirmed HTTP 404 means the file is truly absent
         # → cr_installed=false. ANY other non-zero exit (auth, network, 5xx,
@@ -769,6 +773,22 @@ runs:
           fi
         elif [ "$yaml_probe" = err ]; then
           echo "WARN: .coderabbit.yaml probe failed with non-404 error; assuming CR installed (fail closed)" >&2
+        fi
+        # A pull request must not be able to switch its own review off: if the head has no
+        # CodeRabbit config but the repository's default branch does, the PR is deleting (or
+        # renaming) it, and the gate still applies. Only a repository with no config on either
+        # side is "not installed". A failed lookup counts as installed (fail closed), as above.
+        if [ "$cr_installed" = false ]; then
+          probe_default_404() {
+            local path="$1" out rc=0
+            out=$(gh api "repos/${OWNER}/${REPO}/contents/${path}" 2>&1 >/dev/null) || rc=$?
+            if [ "$rc" -eq 0 ]; then echo ok; return; fi
+            if printf '%s' "$out" | grep -q "HTTP 404"; then echo 404; else echo err; fi
+          }
+          if [ "$(probe_default_404 .coderabbit.yaml)" != 404 ] || [ "$(probe_default_404 .coderabbit.yml)" != 404 ]; then
+            echo "WARN: head ${SHA:0:12} has no CodeRabbit config but the default branch does (or could not be read); the gate still applies" >&2
+            cr_installed=true
+          fi
         fi
         if [ "$cr_installed" = false ]; then
           post success "CodeRabbit not installed — gate not applicable"
@@ -1130,6 +1150,35 @@ runs:
             ' 2>/dev/null) || body=""
           body="${body//$'\r'/}"
 
+          # Findings CodeRabbit could only put in a review body, under "Outside
+          # diff range comments (N)": GitHub refuses an inline comment on a line
+          # outside the diff, so such a finding has no thread and no count header,
+          # and a body with a genuine "posted: 0" can still carry them. Checked
+          # before any parse that can post success. Every on-head review counts and
+          # the largest count wins, so a later review cannot hide an earlier one.
+          # The heading matches only at the start of a line, behind CodeRabbit's
+          # quote marks and markup, so finding text that quotes it does not count.
+          # Same rule as $croutside in merge-gates.d/10-gate-filter.sh.
+          local n_outside_diff
+          n_outside_diff=$(printf '%s' "$resp" | CR_SHA="$SHA" jq -r '
+            .data.repository.pullRequest as $pr
+            | ($ENV.CR_SHA // "") as $oid
+            | [ $pr.reviews.nodes[]
+                | select((.author.login == "coderabbitai" or .author.login == "coderabbitai[bot]")
+                         and (.commit.oid // "") == $oid)
+                | [ (.body // "") | split("\n")[]
+                    | capture("^[>[:space:]]*(<details>)?[[:space:]]*(<summary>)?(<strong>)?(\\*\\*)?[[:space:]]*(\u26a0\ufe0f?)?[[:space:]]*Outside diff range comments? \\((?<n>[0-9]{1,6})\\)"; "i")
+                    | .n | tonumber ] | add // 0 ] | max // 0
+            ' 2>/dev/null) || n_outside_diff=""
+          n_outside_diff="${n_outside_diff//$'\r'/}"
+          if ! [[ "$n_outside_diff" =~ ^[0-9]+$ ]]; then
+            echo "CR finding gate: CodeRabbit reviews on ${SHA:0:12} could not be read for outside-diff findings; retrying"
+            return 1
+          fi
+          if [ "$n_outside_diff" -gt 0 ]; then
+            post failure "CodeRabbit posted ${n_outside_diff} outside-diff finding(s) in its review body; fix and push, or cr-out-of-band + cr-disposition:<reason>"; exit 0
+          fi
+
           # A v1-layout review anywhere on SHA routes to the shape-6 arm below
           # BEFORE the header parse, for two reasons. A v1 body has no real
           # "Actionable comments posted: N" line, so the substring grep would
@@ -1236,9 +1285,9 @@ runs:
             #     `coderabbit-review-publication v1 publication=<id> ...
             #     batch=<i>/<n>` splits one review across n review objects, and
             #     until all n are on SHA the rest of its findings are unseen.
-            # "Additional comments" (body-only, marked unverified) are not
-            # counted, the same as the pre-v1 header, which never counted the
-            # outside-diff or nitpick body sections. Keyed on the exact v1
+            # "Additional comments" (body-only, marked unverified) and nitpick
+            # sections are not counted, the same as the pre-v1 header.
+            # Outside-diff findings are, above (n_outside_diff). Keyed on the exact v1
             # marker on any CodeRabbit review on SHA (v1_on_sha, above); a
             # later layout's marker retries there, before any count is parsed.
             if [ "$v1_on_sha" = true ]; then

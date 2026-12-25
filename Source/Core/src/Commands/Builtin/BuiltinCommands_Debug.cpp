@@ -43,10 +43,6 @@
 #include <unistd.h>
 #endif
 
-// Pulled from SmatchetUI.cpp via extern — same singleton pattern used by
-// ViewToggleCommands.cpp and the dock diagnostics block.
-extern UiDrawSession g_ui;
-
 namespace smatchet {
 namespace cmd {
 
@@ -92,6 +88,7 @@ static void RegisterDebugLogCommand(CommandRegistry& reg) {
         std::move(level),
         PString("message", "Log message text.", /*required*/ true),
     };
+    c.DeveloperOnly = true;
     reg.Register(std::move(c));
 }
 
@@ -117,6 +114,7 @@ static void RegisterDebugMcpStatusCommand(CommandRegistry& reg, IAppDebug& app) 
 #endif
                                 return CommandResult::Success(std::move(out));
                             });
+    c.DeveloperOnly = true;
     reg.Register(std::move(c));
 }
 
@@ -129,13 +127,14 @@ static void RegisterDebugThreadDumpCommand(CommandRegistry& reg) {
                                 nlohmann::json out;
                                 out["note"] = "Thread dump requires OS-specific APIs; counts are unavailable via this "
                                               "command. For per-thread stacks, call debug.dump_self and triage the "
-                                              "minidump with agents/scripts/core/dump-triage.sh.";
+                                              "minidump with agent-layer/agents/scripts/core/dump-triage.sh.";
                                 out["hardwareConcurrency"] = static_cast<int>(std::thread::hardware_concurrency());
                                 out["selfDumpAvailable"] = smatchet::diagnostics::HasSelfDumpProvider();
                                 return CommandResult::Success(std::move(out));
                             });
     c.Description = "Returns hardware_concurrency plus whether debug.dump_self can capture per-thread stacks on this "
                     "host. Full inline OS thread dump is not available cross-platform.";
+    c.DeveloperOnly = true;
     reg.Register(std::move(c));
 }
 
@@ -211,6 +210,7 @@ static void RegisterDebugLogTailCommand(CommandRegistry& reg) {
                     "contains=sync yields the 10 most recent sync entries. Examples: "
                     "`Smatchet.exe cmd debug.log_tail --lines=50` | "
                     "`Smatchet.exe cmd debug.log_tail --minLevel=warn --contains=tracker`.";
+    c.DeveloperOnly = true;
     reg.Register(std::move(c));
 }
 
@@ -293,10 +293,11 @@ static void RegisterDebugDumpSelfCommand(CommandRegistry& reg) {
         "with no writer (DX12/Unreal, Android). Writes <userData>agent-dumps/ondemand-<epochMs>-<pid>.dmp "
         "using MiniDumpNormal|MiniDumpFilterModulePaths — the same scope the crash handler uses, chosen so "
         "heap-resident secrets are not swept into the dump and module paths (which embed the user's account "
-        "name) are stripped. Triage with `bash agents/scripts/core/dump-triage.sh <path>`. Example: "
+        "name) are stripped. Triage with `bash agent-layer/agents/scripts/core/dump-triage.sh <path>`. Example: "
         "`Smatchet.exe cmd debug.dump_self`.";
     c.Idempotent = false;
     c.DryRunSupported = true;
+    c.DeveloperOnly = true;
     reg.Register(std::move(c));
 }
 
@@ -350,7 +351,10 @@ static void RegisterDebugLuaLogTestCommand(CommandRegistry& reg, IAppDebug& app,
         });
     c.Destructive = true;
     c.Idempotent = false;
+    c.LocalUserOnly = true; // runs on the main Lua state; MCP has run_lua, behind its own setting
+    c.EvaluatesLua = true;
     c.Params = {PString("code", "Lua code to evaluate (snippet form, sandboxed).", true)};
+    c.DeveloperOnly = true;
     reg.Register(std::move(c));
 }
 
@@ -381,7 +385,12 @@ static void RegisterDebugLuaEvalCommand(CommandRegistry& reg, IAppDebug& app, IM
                     });
     c.Destructive = true;
     c.Idempotent = false;
+    // Runs on the main Lua state. An MCP client has run_lua for this, off unless the user turns on
+    // mcp_allow_lua_execution; a Lua script calling it would leave its own isolated state.
+    c.LocalUserOnly = true;
+    c.EvaluatesLua = true;
     c.Params = {PString("code", "Lua code to evaluate.", true)};
+    c.DeveloperOnly = true;
     reg.Register(std::move(c));
 }
 
@@ -456,6 +465,7 @@ static void RegisterDebugDockDumpCommand(CommandRegistry& reg, IMainThreadPoster
                                     return CommandResult::Success(std::move(out));
                                 });
                             });
+    c.DeveloperOnly = true;
     reg.Register(std::move(c));
 }
 
@@ -473,6 +483,7 @@ static void RegisterDebugDockResetCommand(CommandRegistry& reg, IMainThreadPoste
                             });
     c.Destructive = true;
     c.Idempotent = true;
+    c.DeveloperOnly = true;
     reg.Register(std::move(c));
 }
 
@@ -510,6 +521,7 @@ static void RegisterDebugWindowResizeCommand(CommandRegistry& reg, IMainThreadPo
     c.Params[0].Required = true;
     c.Params[1].Required = true;
     c.Idempotent = true;
+    c.DeveloperOnly = true;
     reg.Register(std::move(c));
 }
 
@@ -550,6 +562,7 @@ static void RegisterDebugWindowScreenshotCommand(CommandRegistry& reg, IMainThre
         PString("path", "Output file path (always written as PNG, whatever the extension).", /*required*/ true),
     };
     c.Idempotent = false;
+    c.DeveloperOnly = true;
     reg.Register(std::move(c));
 }
 
@@ -589,8 +602,10 @@ static void RegisterDebugCrashCommand(CommandRegistry& reg) {
         PString("kind", "Crash kind: segv (default) | abort | throw."),
     };
     c.Destructive = true;
+    c.LocalUserOnly = true; // taking the process down is the user's call, not an agent's or a script's
     c.Idempotent = false;
     c.DryRunSupported = true;
+    c.DeveloperOnly = true;
     reg.Register(std::move(c));
 }
 

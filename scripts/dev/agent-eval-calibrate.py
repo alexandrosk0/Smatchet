@@ -135,7 +135,7 @@ def run_judge(judge_cmd: str, case: Dict[str, Any], output: str, dim_key: str) -
     if not argv:
         raise CalibError("--judge-cmd is empty")
     try:
-        proc = subprocess.run(argv, input=payload, capture_output=True, text=True)
+        proc = subprocess.run(argv, input=payload, capture_output=True, encoding="utf-8", errors="replace")
     except (OSError, ValueError) as exc:
         raise CalibError(f"judge command failed to launch: {exc}")
     if proc.returncode != 0:

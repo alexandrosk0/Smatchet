@@ -69,6 +69,11 @@ DEFAULT_POLICY: Dict[str, Any] = {
     "min_trials": 1,
 }
 
+# Re-scoring one output moves the judge by about 0.02, and a severity mismatch by
+# 0.05-0.07. With one human label in the calibration set, a judge delta below
+# this is not evidence on its own.
+JUDGE_NOISE_DELTA = 0.1
+
 DEFAULT_SEVERITIES = ["critical", "high", "medium", "low", "info"]
 
 
@@ -236,7 +241,8 @@ def run_judge(
             argv,
             input=payload,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
         )
     except (OSError, ValueError) as exc:
         raise ScoreError(f"judge command failed to launch: {exc}")
@@ -381,6 +387,20 @@ def emit_markdown(
             lines.append(f"- {r}")
     else:
         lines.append("**No regressions.**")
+    # Half a printed digit of tolerance, so a delta shown as 0.100 is never noted.
+    small = [
+        r["key"]
+        for r in rows
+        if r["kind"] == "judge" and 0.0005 <= abs(r["delta"]) < JUDGE_NOISE_DELTA - 0.0005
+    ]
+    if small:
+        lines.append("")
+        lines.append(
+            f"> Note: judge delta under {JUDGE_NOISE_DELTA:.1f} on "
+            + ", ".join(f"`{k}`" for k in small)
+            + ". The judge is not calibrated finely enough for that to be evidence; "
+            "back it with a blind detection check (did each output find the defect?)."
+        )
     lines.append("")
     return "\n".join(lines)
 

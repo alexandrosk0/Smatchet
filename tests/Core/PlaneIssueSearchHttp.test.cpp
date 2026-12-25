@@ -16,6 +16,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <chrono>
 #include <string>
 #include <utility>
 #include <vector>
@@ -298,5 +299,93 @@ TEST_CASE("Plane ListProjectsTyped — rows on success; a failure keeps its kind
         const auto listed = client.ListProjectsTyped();
         REQUIRE_FALSE(static_cast<bool>(listed));
         CHECK(listed.error().Kind == TrackerErrorKind::Transport);
+    }
+}
+
+TEST_CASE("Plane FetchIssues — a failed fetch fills every out-param") {
+    JiraCatalogHttpFixture fx;
+    ScriptResolveAndStates(fx);
+    fx.ScriptStatus(kItemsPath, 503);
+    PlaneClient client;
+    const TrackerConfig cfg = PlaneConfig(fx);
+    bool fullSync = true;
+    std::string fetchError;
+    TrackerError structured;
+    const std::vector<CachedTicket> tickets =
+        client.FetchIssues(&fullSync, &cfg, nullptr, &fetchError, nullptr, &structured);
+    CHECK(tickets.empty());
+    CHECK_FALSE(fullSync);
+    CHECK_FALSE(fetchError.empty());
+    CHECK(structured.Kind == TrackerErrorKind::ServerError);
+}
+
+TEST_CASE("Plane changed-since probe — collects every page; a failed or capped walk is an error") {
+    JiraCatalogHttpFixture fx;
+    ScriptResolveAndStates(fx);
+    PlaneClient client;
+    const TrackerConfig cfg = PlaneConfig(fx);
+    const ViewsStore views;
+    const auto probe = [&]() { return client.FetchIssuesChangedSince(cfg, views, std::chrono::seconds(120), {}); };
+
+    SUBCASE("two pages come back in order") {
+        fx.ScriptHandler(kItemsPath, [](const httplib::Request& req) {
+            if (req.get_param_value("cursor").empty()) {
+                return nlohmann::json{
+                    {"results", {WorkItem(1, "first")}}, {"next_page_results", true}, {"next_cursor", "c2"}};
+            }
+            return nlohmann::json{{"results", {WorkItem(2, "second")}}, {"next_page_results", false}};
+        });
+        const auto r = probe();
+        REQUIRE(r.has_value());
+        REQUIRE(r.value().size() == 2);
+        CHECK(r.value()[0].id == "SMT-1");
+        CHECK(r.value()[1].id == "SMT-2");
+    }
+    SUBCASE("a rejected page keeps its kind") {
+        fx.ScriptStatus(kItemsPath, 401);
+        const auto r = probe();
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().Kind == TrackerErrorKind::Auth);
+    }
+    SUBCASE("a walk stopped by the page cap is refused") {
+        fx.ScriptHandler(kItemsPath, [](const httplib::Request&) {
+            return nlohmann::json{
+                {"results", {WorkItem(1, "loop")}}, {"next_page_results", true}, {"next_cursor", "same"}};
+        });
+        const auto r = probe();
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().Detail == "changed-since probe returned a partial/warned fetch");
+    }
+}
+
+TEST_CASE("Plane activity feed — a rejected or unreadable discovery page is a classified error") {
+    JiraCatalogHttpFixture fx;
+    ScriptResolveAndStates(fx);
+    PlaneClient client;
+    const TrackerConfig cfg = PlaneConfig(fx);
+    TrackerActivityProgress progress;
+    const auto fetch = [&]() {
+        return client.FetchUserActivity(cfg, "user-1", "2026-01-01", "2026-01-31", kProjectUuid, progress);
+    };
+
+    SUBCASE("403 is Auth and names the request and the status") {
+        fx.ScriptStatus(kItemsPath, 403);
+        const auto r = fetch();
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().Kind == TrackerErrorKind::Auth);
+        CHECK(r.error().Detail == "activity discovery failed: HTTP 403");
+    }
+    SUBCASE("invalid JSON is Parse") {
+        fx.ScriptRaw(kItemsPath, 200, "<html>", "text/html", "GET");
+        const auto r = fetch();
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().Kind == TrackerErrorKind::Parse);
+        CHECK(r.error().Detail.find("activity discovery parse error: ") == 0);
+    }
+    SUBCASE("a body that is not an object ends the scan without an error") {
+        fx.ScriptJson(kItemsPath, nlohmann::json::array());
+        const auto r = fetch();
+        REQUIRE(r.has_value());
+        CHECK(r.value().empty());
     }
 }

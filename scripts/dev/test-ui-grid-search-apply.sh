@@ -4,11 +4,12 @@
 # input routes to the right per-pane side effect per Jql|TicketKey|TitleSearch,
 # in tests/ui/grid_search_apply.test.cpp. (Successor of the omnibar driver: the
 # side-bar omnibox and its omnibar_search_apply.test.cpp TU are gone, so the old
-# "Omnibar" filter matched zero tests.)
+# "Omnibar" filter matched zero tests.) It also runs the filter chips under the box
+# (GridFacetChips, tests/ui/grid_facet_chips.test.cpp).
 #
 # Mirrors test-ui-grid-pane-windows.sh: injects the deterministic Jira fixture via
 # SMATCHET_TEST_JIRA_BACKEND_FIXTURE so the focused pane renders real tickets
-# (SMAT-1/SMAT-2); without it the GridSearch tests SKIP.
+# (SMAT-1/SMAT-2); without it both groups SKIP.
 #
 # Exit codes:
 #   0 — every test passed
@@ -24,10 +25,9 @@ set -euo pipefail
 EXE="${SMATCHET_EXE:-build/ninja-ui-test-msvc/Smatchet.exe}"
 PY="${PYTHON:-python}"
 TEST_PORT="${SMATCHET_TEST_PORT:-58772}"
-# imgui_test_engine filter — matches the GridSearch test group registered in
-# tests/ui/grid_search_apply.test.cpp (TitleSearch_FiltersLoadedRows /
-# Jql_ReplacesPaneViewQuery / TicketKey_JumpsToLoadedRow).
-FILTER="${UI_TEST_FILTER:-GridSearch}"
+# imgui_test_engine filter: the GridSearch group (tests/ui/grid_search_apply.test.cpp) and the GridFacetChips group
+# (tests/ui/grid_facet_chips.test.cpp), which has no driver of its own and skips without this fixture.
+FILTER="${UI_TEST_FILTER:-GridSearch,GridFacetChips}"
 FIXTURE_DIR="${SMATCHET_FIXTURE_DIR:-tests/fixtures/jira_backend}"
 FIXTURE="${SMATCHET_TEST_JIRA_BACKEND_FIXTURE:-$FIXTURE_DIR/basic-grid.json}"
 
@@ -56,9 +56,11 @@ echo "  fixture: $FIXTURE"
 # child that outlives the CLI cannot hold a `$(...)` pipe open forever (infra
 # 2026-12-11-bucket-e-timeout-520-does-not-bound-spawn-child). A killed run prints no envelope and
 # fails below like any other. Override the bound via UI_TEST_TIMEOUT.
-RUN_TIMEOUT="${UI_TEST_TIMEOUT:-240}"
+# --timeout: without it the CLI allows both groups 40 s together (600 frames), which slow software GL can outgrow.
+SPAWN_TIMEOUT_MS="${UI_TEST_SPAWN_TIMEOUT_MS:-180000}"
+RUN_TIMEOUT="${UI_TEST_TIMEOUT:-$((SPAWN_TIMEOUT_MS / 1000 + 180))}"
 SMATCHET_TEST_JIRA_BACKEND_FIXTURE="$FIXTURE" ui_test_capture "$RUN_TIMEOUT" \
-    "$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes \
+    "$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes --timeout="$SPAWN_TIMEOUT_MS" \
     --mcp-port="$TEST_PORT"
 RAW_OUTPUT="$UI_TEST_OUTPUT"
 

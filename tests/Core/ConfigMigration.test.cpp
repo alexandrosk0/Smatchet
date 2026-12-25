@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -718,6 +719,40 @@ TEST_CASE("ConfigMigration grid column keys: flag set on disk skips the seed (re
     CHECK(cfg.Keybindings.FindBindingIndex("grid.sort.edit", "{}") < 0);
 }
 
+// --- Read-only table column keys — one-shot seed migration (migrated_table_column_keys_v1) ---
+
+TEST_CASE("ConfigMigration table column keys: seeds once, keeps a held chord with its owner") {
+    smatchet_tests::TestEnvGuard env;
+    WriteConfigRaw(env, R"json({"tracker_type":"Jira","migrated_grid_column_keys_v1":true,"keybindings":{"bindings":[
+        {"command_id":"view.toggle.log","hotkey":"Shift+Alt+=","args_json":"{}","enabled":true}
+    ]}})json");
+
+    const TrackerConfig cfg = ConfigManager::Load();
+
+    CHECK(cfg.MigratedTableColumnKeysV1 == true);
+    CHECK(cfg.Keybindings.FindBindingIndex("ui.table.column_grow", "{}") < 0); // the user's chord stays theirs
+    const int idx = cfg.Keybindings.FindBindingIndex("ui.table.column_shrink", "{}");
+    REQUIRE(idx >= 0);
+    CHECK(cfg.Keybindings.Bindings[static_cast<std::size_t>(idx)].PrimaryHotkey() == "Shift+Alt+-");
+    CHECK(cfg.Keybindings.FindBindingIndex("grid.column.widen", "{}") < 0); // the grid keys' own flag still holds
+}
+
+TEST_CASE("ConfigMigration table column keys: the flag survives a save, so a removed row stays removed") {
+    smatchet_tests::TestEnvGuard env;
+    WriteConfigRaw(env, R"json({"tracker_type":"Jira","keybindings":{"bindings":[]}})json");
+
+    TrackerConfig first = ConfigManager::Load();
+    const int idx = first.Keybindings.FindBindingIndex("ui.table.column_grow", "{}");
+    REQUIRE(idx >= 0);
+    first.Keybindings.Bindings.erase(first.Keybindings.Bindings.begin() + idx);
+    ConfigManager::Save(first);
+    ConfigManager::InvalidateCache();
+
+    const TrackerConfig second = ConfigManager::Load();
+    CHECK(second.MigratedTableColumnKeysV1 == true);
+    CHECK(second.Keybindings.FindBindingIndex("ui.table.column_grow", "{}") < 0);
+}
+
 // Dispatch fires every enabled binding whose chord matches a key press, so the seed must not put a
 // default onto a chord an enabled binding for another command already holds (#2507).
 
@@ -1021,6 +1056,11 @@ TEST_CASE("ConfigMigration fresh profile: marks every keybinding seed applied on
     CHECK(cfg.MigratedMultiHotkeyZoomV2 == true);
     CHECK(cfg.MigratedMultiHotkeyZoomV3 == true);
     CHECK(cfg.MigratedActionKeysV1 == true);
+    CHECK(cfg.MigratedTabKeysV1 == true);
+    CHECK(cfg.MigratedGridColumnKeysV1 == true);
+    CHECK(cfg.MigratedTableColumnKeysV1 == true);
+    CHECK(cfg.MigratedGlobalKeysV1 == true);
+    CHECK(cfg.MigratedShortcutsHelpV1 == true);
     CHECK(cfg.RepairedMigratedChordCollisionsV1 == true); // nothing ran before the flags, so nothing to repair
     // The rows the seeds would add are already there, so marking the flags loses nothing.
     CHECK(cfg.Keybindings.FindBindingIndex("ui.list.remove", "{}") >= 0);
@@ -1031,8 +1071,10 @@ TEST_CASE("ConfigMigration fresh profile: a seeded binding cleared in the first 
     smatchet_tests::TestEnvGuard env;
     WriteConfigRaw(env, "");
 
-    // One row from each seed that copies rows out of Defaults(): gesture, quick-create, grid search, action keys.
-    const char* const kClearedIds[] = {"ui.list.remove", "issue.quick_create.open", "grid.search.focus", "view.next"};
+    // One row from each seed that copies rows out of Defaults(): gesture, quick-create, grid search, action, table
+    // column keys.
+    const char* const kClearedIds[] = {"ui.list.remove", "issue.quick_create.open", "grid.search.focus", "view.next",
+                                       "ui.table.column_grow"};
 
     TrackerConfig first = ConfigManager::Load();
     for (const char* id : kClearedIds) {
@@ -1933,4 +1975,69 @@ TEST_CASE("ConfigMigration shortcuts help: a fresh profile gets the row once and
     const TrackerConfig second = ConfigManager::Load();
     CHECK(second.MigratedShortcutsHelpV1 == true);
     CHECK(CountCommand(second.Keybindings, "app.shortcuts.open") == 0);
+}
+
+// --- Every keybinding seed on one load ---
+//
+// The cases above run one seed each. A config older than all of them needs every seed in the same load, in the
+// order LoadListFields calls them, and each must set its own flag.
+
+namespace {
+
+int CountIdentity(const KeybindingsConfig& kb, const Keybinding& row) {
+    return static_cast<int>(std::count_if(kb.Bindings.begin(), kb.Bindings.end(), [&row](const Keybinding& b) {
+        return b.CommandId == row.CommandId && b.ArgsJson == row.ArgsJson;
+    }));
+}
+
+// Default rows older than the first seed: a config that lacks one removed it, so no load adds it back.
+bool IsNeverSeeded(const std::string& commandId) {
+    static const char* const kIds[] = {
+        "view.sidebar.primary",    "view.sidebar.secondary",      "view.panel.bottom",       "view.assistant",
+        "view.toggle.performance", "view.toggle.plan_doc_viewer", "view.toggle.bulk_import", "view.toggle.bulk_export",
+        "view.toggle.mcp_server",  "view.toggle.scripts",         "view.toggle.preferences", "app.dock_debug.toggle",
+        "app.fullscreen.toggle",   "ui.command_palette",          "app.bug_report.open"};
+    return std::any_of(std::begin(kIds), std::end(kIds), [&commandId](const char* id) { return commandId == id; });
+}
+
+} // namespace
+
+TEST_CASE("ConfigMigration all key seeds: one load adds every seeded default row once, a removed row stays removed") {
+    smatchet_tests::TestEnvGuard env;
+    WriteConfigRaw(env, R"json({"tracker_type":"Jira","keybindings":{"bindings":[
+        {"command_id":"view.sidebar.primary","hotkey":"Ctrl+B","args_json":"{\"action\":\"toggle\"}","enabled":true}
+    ]}})json");
+
+    TrackerConfig cfg = ConfigManager::Load();
+
+    // Every default row, so a row added later fails here until a seed carries it to older configs (or it is listed
+    // in IsNeverSeeded).
+    const KeybindingsConfig defaults = KeybindingsConfig::Defaults();
+    int seededRows = 0;
+    for (const Keybinding& def : defaults.Bindings) {
+        if (IsNeverSeeded(def.CommandId)) {
+            continue;
+        }
+        ++seededRows;
+        INFO(def.CommandId, " ", def.ArgsJson);
+        CHECK(CountIdentity(cfg.Keybindings, def) == 1);
+        // No chord lost to another seed: the row keeps every combo it ships with.
+        CHECK(HotkeysOf(cfg.Keybindings, def.CommandId.c_str(), def.ArgsJson.c_str()) == def.Hotkeys);
+    }
+    CHECK(seededRows > 0);
+
+    // Each seed saved its own flag: with the seeded rows removed, a seed that ran again would add them back.
+    std::vector<Keybinding>& rows = cfg.Keybindings.Bindings;
+    rows.erase(
+        std::remove_if(rows.begin(), rows.end(), [](const Keybinding& b) { return !IsNeverSeeded(b.CommandId); }),
+        rows.end());
+    REQUIRE_FALSE(rows.empty());
+    ConfigManager::Save(cfg);
+    ConfigManager::InvalidateCache();
+    const TrackerConfig second = ConfigManager::Load();
+    REQUIRE_FALSE(second.Keybindings.Bindings.empty()); // or the loop below checks nothing
+    for (const Keybinding& b : second.Keybindings.Bindings) {
+        INFO(b.CommandId, " ", b.ArgsJson);
+        CHECK(IsNeverSeeded(b.CommandId));
+    }
 }

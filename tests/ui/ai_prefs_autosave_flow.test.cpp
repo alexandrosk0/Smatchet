@@ -238,7 +238,7 @@ void RegisterVerifyOnSaveTestConnectionVariant(ImGuiTestEngine* engine) {
     t->TestFunc = [](ImGuiTestContext* ctx) {
         AppController* app = SmatchetActiveUiTestAppController();
         if (app == nullptr) {
-            ctx->LogInfo("skip: SmatchetActiveUiTestAppController() returned nullptr");
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr");
             return;
         }
         ResetPrefsTestState();
@@ -301,7 +301,7 @@ void RegisterVerifyOnSaveCancelOnCloseVariant(ImGuiTestEngine* engine) {
     t->TestFunc = [](ImGuiTestContext* ctx) {
         AppController* app = SmatchetActiveUiTestAppController();
         if (app == nullptr) {
-            ctx->LogInfo("skip: SmatchetActiveUiTestAppController() returned nullptr");
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr");
             return;
         }
         ResetPrefsTestState();
@@ -547,7 +547,7 @@ void SettleSaveAndRestoreDisk(ImGuiTestContext* ctx, AppController* app, const S
 AppController* StagedEditTestApp(ImGuiTestContext* ctx) {
     AppController* app = SmatchetActiveUiTestAppController();
     if (app == nullptr) {
-        ctx->LogInfo("skip: SmatchetActiveUiTestAppController() returned nullptr");
+        ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr");
     }
     return app;
 }

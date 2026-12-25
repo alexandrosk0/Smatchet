@@ -2,6 +2,7 @@
 
 #include "Commands/Command.h"
 #include "Commands/PathConfinement.h"
+#include "Commands/Scenarios/ScenarioCaptureQuiesce.h"
 #include "ConfigManager.h"
 #include "Logger.h"
 #include "UiPerfMonitor.h"
@@ -95,6 +96,11 @@ CommandResult ScenarioRunner::Start(const std::string& name, const nlohmann::jso
     if (active_) {
         Cancel();
     }
+    // A scenario that finished earlier in this frame may still hold its pins until the next
+    // frame. Release them now: the new OnStart would otherwise save a pinned value as the
+    // user's own, and the late release would then unpin this run half-way.
+    // The cost: that scenario's own capture, drawn later this frame, may show the released state.
+    RunPendingPostCaptureRestore();
 
     std::string startErr;
     // Capture the context's scenario host before the call (handler may be invoked from any source).
@@ -203,6 +209,30 @@ std::vector<std::string> ScenarioRunner::ListNames() const {
         out.push_back(kv.first);
     std::sort(out.begin(), out.end());
     return out;
+}
+
+namespace {
+
+// Unwind callbacks staged by QueuePostCaptureRestore. They live beside the runner because it
+// must drain them before a new scenario starts. UI thread only.
+std::vector<std::function<void()>> g_pendingPostCaptureRestores;
+
+} // namespace
+
+void QueuePostCaptureRestore(std::function<void()> fn) {
+    if (fn) {
+        g_pendingPostCaptureRestores.push_back(std::move(fn));
+    }
+}
+
+void RunPendingPostCaptureRestore() {
+    // Swap out before running: a callback is free to queue another one (or to start a fresh
+    // scenario), and mutating the vector being iterated would invalidate the iterator.
+    std::vector<std::function<void()>> pending;
+    pending.swap(g_pendingPostCaptureRestores);
+    for (const std::function<void()>& restore : pending) {
+        restore();
+    }
 }
 
 } // namespace cmd

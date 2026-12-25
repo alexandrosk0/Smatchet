@@ -16,8 +16,10 @@
 #include <exception>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
+#include <utility>
 
 namespace smatchet {
 namespace config_save {
@@ -41,15 +43,16 @@ namespace {
 constexpr std::chrono::milliseconds kStopSlowWarn{250};
 constexpr std::chrono::milliseconds kStopCloseIntakeAfter{2000};
 
-// #2641 retry policy for a failed write. A tracker snapshot or raw-key batch whose write failed goes
-// back into its slot (unless something newer was enqueued meanwhile: latest wins) and is retried
-// after a backoff of base, 4 x base, 16 x base. A new enqueue of any kind is written at once and
-// takes whatever is waiting with it. A pass that also writes raw keys folds a waiting tracker
-// snapshot into that write, so a failing disk can spend two attempts per pass. After
+// #2641 / #2661 retry policy for a failed write. A snapshot (tracker, annotate or views) or raw-key
+// batch whose write failed goes back into its slot (unless something newer was enqueued meanwhile: latest
+// wins) and is retried after a backoff of base, 4 x base, 16 x base. A new enqueue of any kind is
+// written at once and takes whatever is waiting with it, unless a write of another slot is failing at
+// that moment: the deadline is shared, so the new change then waits for that slot's retry. A pass that also writes raw
+// keys folds a waiting tracker snapshot into that write, so a failing disk can spend two attempts per pass. After
 // kMaxWriteRetries failed retries the content is PARKED: kept in the slot, no longer retried on a
-// timer. Parked content is still written by the next enqueue of its kind, by any synchronous
-// settings save (they drain the slot first) and by the last pass at Stop. The UI shows the failure
-// through the ConfigManager write-failure notice, so it is never log-only.
+// timer. Parked content is still written by the next pass (an enqueue of any kind) and by the last pass
+// at Stop; a synchronous settings save also writes a parked tracker snapshot (it drains that slot first). The UI shows
+// the failure through the ConfigManager write-failure notice, so it is never log-only.
 constexpr int kMaxWriteRetries = 3;
 constexpr std::chrono::milliseconds kDefaultRetryBaseDelay{1000};
 std::atomic<long long> g_retryBaseDelayMs{kDefaultRetryBaseDelay.count()};
@@ -61,6 +64,15 @@ std::chrono::milliseconds RetryDelayForAttempt(int attempt) {
     }
     return std::chrono::milliseconds(ms);
 }
+
+// A coalescing slot for one config-kind the worker takes and writes itself: at most one pending
+// snapshot, latest wins. `attempts` counts failed writes of what is in the slot; an enqueue resets it.
+template <class Snapshot> struct SnapshotSlot {
+    bool dirty = false;
+    bool parked = false;
+    int attempts = 0;
+    Snapshot pending;
+};
 
 struct WorkerState {
     std::mutex mtx;
@@ -80,13 +92,13 @@ struct WorkerState {
     std::thread::id workerId;
     int fallbackWaiters = 0; // callers blocked in WaitForStoppingWorkerToExit (test seam)
 
-    // Coalescing slots: at most one pending snapshot per config-kind; latest wins.
+    // Coalescing slots: at most one pending snapshot per config-kind; latest wins. The tracker slot is
+    // not a SnapshotSlot: only the Config layer may empty it, under its write lock (TakePendingTracker).
     bool trackerDirty = false;
     TrackerConfig trackerPending;
-    bool annotateDirty = false;
-    AnnotateAnalysisConfig annotatePending;
-    bool viewsDirty = false;
-    PersistentViewsFile viewsPending;
+    SnapshotSlot<AnnotateAnalysisConfig> annotate;
+    SnapshotSlot<PersistentViewsFile> views;
+    SnapshotSlot<PersistentPanesFile> panes;
     // Raw config-JSON keys, coalesced per key (latest value wins).
     std::map<std::string, nlohmann::json> rawKeysPending;
 
@@ -106,12 +118,13 @@ WorkerState& State() {
 }
 
 bool HasPendingLocked(const WorkerState& s) {
-    return s.trackerDirty || s.annotateDirty || s.viewsDirty || !s.rawKeysPending.empty();
+    return s.trackerDirty || s.annotate.dirty || s.views.dirty || s.panes.dirty || !s.rawKeysPending.empty();
 }
 
 // Pending work the loop should wake for: a parked slot waits for the next enqueue, save or Stop().
 bool HasWorkLocked(const WorkerState& s) {
-    return (s.trackerDirty && !s.trackerParked) || s.annotateDirty || s.viewsDirty ||
+    return (s.trackerDirty && !s.trackerParked) || (s.annotate.dirty && !s.annotate.parked) ||
+           (s.views.dirty && !s.views.parked) || (s.panes.dirty && !s.panes.parked) ||
            (!s.rawKeysPending.empty() && !s.rawParked);
 }
 
@@ -120,6 +133,12 @@ void ResetRetryStateLocked(WorkerState& s) {
     s.trackerParked = false;
     s.rawRetryAttempts = 0;
     s.rawParked = false;
+    s.annotate.attempts = 0;
+    s.annotate.parked = false;
+    s.views.attempts = 0;
+    s.views.parked = false;
+    s.panes.attempts = 0;
+    s.panes.parked = false;
     s.retryNotBefore = std::chrono::steady_clock::time_point();
 }
 
@@ -233,38 +252,115 @@ void RequeueFailedRawKeys(WorkerState& s, std::map<std::string, nlohmann::json>&
     }
 }
 
+/// True the first time views from the unreadable file `path` are refused in this process. They are refused every time
+/// (#2898), and a view switch saves too: a notice for each would repeat what the user was already told.
+bool FirstRefusalOf(const std::string& path) {
+    static std::mutex mutex;
+    static std::set<std::string> refused;
+    std::lock_guard<std::mutex> lock(mutex);
+    return refused.insert(path).second;
+}
+
 /// The read-modify-write `Views::Save` used to run inline on the UI thread (#2026). Kept in one
 /// place so the worker path and the worker-not-running fallback below cannot drift.
-void WritePersistentViews(PersistentViewsFile disk) {
+/// Takes a copy so a failed write leaves the caller's snapshot as it was enqueued: each retry re-reads
+/// the file and folds in the ToolbarAppend it holds then. False when the write failed and a retry may succeed.
+bool WritePersistentViews(PersistentViewsFile disk) {
+    if (disk.FromUnreadableFile) {
+        if (FirstRefusalOf(ConfigManager::GetViewsPath())) {
+            (void)ConfigManager::SavePersistentViewsToDisk(disk); // refuses it, logs that and raises the notice
+        }
+        return true; // a retry would be refused as well
+    }
     // DR13a: re-read and fold in any out-of-band ToolbarAppend writes before rewriting the whole
     // file from the caller's snapshot, or the toolbar editor's tracker-scope buttons are reverted.
     const PersistentViewsFile fresh = ConfigManager::LoadPersistentViewsFromDisk();
     smatchet::views_merge::MergePersistentViewsToolbarAppend(disk, fresh);
-    ConfigManager::SavePersistentViewsToDisk(disk);
+    // Without that re-read the toolbar buttons in the file are unknown: refused now, tried again later (#2898).
+    disk.FromUnreadableFile = fresh.FromUnreadableFile;
+    return ConfigManager::SavePersistentViewsToDisk(disk);
+}
+
+/// Put a snapshot in its slot as a new change: tried at once, with its own retry budget. Caller holds s.mtx.
+template <class Snapshot> void FillSlotLocked(WorkerState& s, SnapshotSlot<Snapshot>& slot, const Snapshot& snapshot) {
+    slot.pending = snapshot;
+    slot.dirty = true;
+    slot.attempts = 0;
+    slot.parked = false;
+    s.retryNotBefore = std::chrono::steady_clock::time_point(); // write it now, whatever backoff is running
+}
+
+/// Move a slot's snapshot out, parked or not. False when it is empty. The attempt count stays, for a
+/// failed write that hands the snapshot back.
+template <class Snapshot> bool TakeSlot(WorkerState& s, SnapshotSlot<Snapshot>& slot, Snapshot& out) {
+    std::lock_guard<std::mutex> lk(s.mtx);
+    if (!slot.dirty) {
+        return false;
+    }
+    out = std::move(slot.pending);
+    slot.pending = Snapshot();
+    slot.dirty = false;
+    slot.parked = false;
+    return true;
+}
+
+/// A snapshot whose write failed goes back into its slot, unless a newer one was enqueued meanwhile
+/// (it carries this change too). The worker is the only writer of these two kinds from a queue, and
+/// each write is a read-modify-write, so there is no #2191 ordering hazard to guard here.
+template <class Snapshot>
+void RequeueFailedSnapshot(WorkerState& s, SnapshotSlot<Snapshot>& slot, Snapshot& failed, const char* what) {
+    std::lock_guard<std::mutex> lk(s.mtx);
+    if (slot.dirty) {
+        LOG_WARN("config_save: writing the %s failed; a newer queued snapshot replaces it", what);
+        return;
+    }
+    if (s.shouldStop.load(std::memory_order_acquire)) {
+        LOG_ERROR("config_save: the %s could not be written and the save worker is stopping; the change is lost", what);
+        return;
+    }
+    slot.pending = std::move(failed);
+    slot.dirty = true;
+    if (NoteFailedAttemptLocked(s, slot.attempts, slot.parked)) {
+        LOG_ERROR("config_save: the %s still not written after %d retries; kept for the next write or exit", what,
+                  kMaxWriteRetries);
+    } else {
+        LOG_WARN("config_save: writing the %s failed; retry %d of %d in %lld ms", what, slot.attempts, kMaxWriteRetries,
+                 static_cast<long long>(RetryDelayForAttempt(slot.attempts).count()));
+    }
+}
+
+/// Write what a slot holds, outside the lock. `write` returns false when the disk refused it.
+template <class Snapshot, class Write>
+void DrainSlot(WorkerState& s, SnapshotSlot<Snapshot>& slot, const char* what, Write write) {
+    Snapshot snapshot;
+    if (!TakeSlot(s, slot, snapshot)) {
+        return;
+    }
+    bool ok = false;
+    try {
+        ok = write(snapshot);
+    } catch (const std::exception& ex) {
+        // A throw is the snapshot itself (e.g. text that is not valid UTF-8 fails the dump), not the
+        // disk: a retry would fail the same way.
+        LOG_ERROR("config_save: writing the %s failed and the change is dropped: %s", what, ex.what());
+        return;
+    } catch (...) { // catch-all-ok: logged; a worker-thread throw must not terminate the process.
+        LOG_ERROR("config_save: writing the %s failed and the change is dropped", what);
+        return;
+    }
+    if (!ok) {
+        RequeueFailedSnapshot(s, slot, snapshot, what);
+    }
 }
 
 // Snapshot whatever is dirty (under lock, clearing the dirty flags), then write outside the lock so
 // file I/O never blocks an Enqueue. Both writes go through the atomic-RMW ConfigManager seam.
 void DrainOnce(WorkerState& s) {
-    bool doAnnotate = false;
-    bool doViews = false;
-    AnnotateAnalysisConfig acfg;
-    PersistentViewsFile vfile;
     std::map<std::string, nlohmann::json> rawKeys;
     {
         std::lock_guard<std::mutex> lk(s.mtx);
         rawKeys.swap(s.rawKeysPending);
         s.rawParked = false;
-        if (s.annotateDirty) {
-            doAnnotate = true;
-            acfg = s.annotatePending;
-            s.annotateDirty = false;
-        }
-        if (s.viewsDirty) {
-            doViews = true;
-            vfile = s.viewsPending;
-            s.viewsDirty = false;
-        }
     }
     // Tracker: ask the Config layer to drain the slot from inside its write lock (see
     // TakePendingTracker). Unconditional — cheap when the slot is already empty because a
@@ -284,18 +380,17 @@ void DrainOnce(WorkerState& s) {
             s.trackerRetryAttempts = 0; // written (or taken by a synchronous save): the budget is spent on nothing
         }
     }
-    if (doAnnotate) {
-        try {
-            ConfigManager::SaveAnnotateAnalysis(acfg);
-        } catch (...) { // catch-all-ok: see above.
-        }
-    }
-    if (doViews) {
-        try {
-            WritePersistentViews(vfile);
-        } catch (...) { // catch-all-ok: see above.
-        }
-    }
+    DrainSlot(s, s.annotate, "annotate settings", [](const AnnotateAnalysisConfig& cfg) {
+        const bool saved = ConfigManager::SaveAnnotateAnalysis(cfg);
+        // Defaults from an unreadable config are refused every time (#2646): a retry would only repeat
+        // the notice.
+        return saved || cfg.FromUnreadableFile;
+    });
+    DrainSlot(s, s.views, "views file", [](const PersistentViewsFile& file) { return WritePersistentViews(file); });
+    DrainSlot(s, s.panes, "panes file", [](const PersistentPanesFile& file) {
+        // Defaults from an unreadable file are refused every time (#2898): no retry.
+        return ConfigManager::SavePanesToDisk(file) || file.FromUnreadableFile;
+    });
     if (!rawKeys.empty()) {
         bool ok = false;
         try {
@@ -523,9 +618,7 @@ void EnqueueAnnotateConfig(const AnnotateAnalysisConfig& cfg) {
     {
         std::lock_guard<std::mutex> lk(s.mtx);
         if (s.running) {
-            s.annotatePending = cfg;
-            s.annotateDirty = true;
-            s.retryNotBefore = std::chrono::steady_clock::time_point(); // a backoff never delays a new change
+            FillSlotLocked(s, s.annotate, cfg);
             queued = true;
         }
     }
@@ -535,8 +628,8 @@ void EnqueueAnnotateConfig(const AnnotateAnalysisConfig& cfg) {
     }
     WaitForStoppingWorkerToExit(s);
     try {
-        ConfigManager::SaveAnnotateAnalysis(cfg);
-    } catch (...) { // catch-all-ok: see above.
+        (void)ConfigManager::SaveAnnotateAnalysis(cfg); // a failure raises the UI's write-failure notice
+    } catch (...) {                                     // catch-all-ok: see above.
     }
 }
 
@@ -546,9 +639,7 @@ void EnqueuePersistentViews(const PersistentViewsFile& disk) {
     {
         std::lock_guard<std::mutex> lk(s.mtx);
         if (s.running) {
-            s.viewsPending = disk;
-            s.viewsDirty = true;
-            s.retryNotBefore = std::chrono::steady_clock::time_point();
+            FillSlotLocked(s, s.views, disk);
             queued = true;
         }
     }
@@ -560,8 +651,29 @@ void EnqueuePersistentViews(const PersistentViewsFile& disk) {
     // the caller so the views write is never lost.
     WaitForStoppingWorkerToExit(s);
     try {
-        WritePersistentViews(disk);
-    } catch (...) { // catch-all-ok: see above.
+        (void)WritePersistentViews(disk); // a failure raises the UI's write-failure notice
+    } catch (...) {                       // catch-all-ok: see above.
+    }
+}
+
+void EnqueuePersistentPanes(const PersistentPanesFile& disk) {
+    auto& s = State();
+    bool queued = false;
+    {
+        std::lock_guard<std::mutex> lk(s.mtx);
+        if (s.running) {
+            FillSlotLocked(s, s.panes, disk);
+            queued = true;
+        }
+    }
+    if (queued) {
+        s.cv.notify_one();
+        return;
+    }
+    WaitForStoppingWorkerToExit(s);
+    try {
+        (void)ConfigManager::SavePanesToDisk(disk); // a failure raises the UI's write-failure notice
+    } catch (...) {                                 // catch-all-ok: see above.
     }
 }
 

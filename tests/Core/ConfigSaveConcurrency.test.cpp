@@ -1365,3 +1365,214 @@ TEST_CASE("a Save or Update that throws still keeps the failed queued snapshot (
     fault.Clear();
     CHECK(WaitForConfigOnDisk([]() { return ConfigManager::Load().Domain == "queued"; }));
 }
+
+// --- #2661: the annotate and views slots -----------------------------------------------------------
+namespace {
+
+std::string AnnotateExeOnDisk() {
+    ConfigManager::InvalidateCache();
+    return ConfigManager::LoadAnnotateAnalysis().P4Executable;
+}
+
+AnnotateAnalysisConfig MakeAnnotate(const char* p4Exe) {
+    AnnotateAnalysisConfig cfg;
+    cfg.P4Executable = p4Exe;
+    return cfg;
+}
+
+void SeedAnnotate(const char* p4Exe) {
+    ConfigManager::SaveAnnotateAnalysis(MakeAnnotate(p4Exe));
+    (void)ConfigManager::TakeConfigWriteFailureNotice();
+}
+
+PersistentViewsFile MakeViews(const char* viewId) {
+    PersistentViewsFile file;
+    file.Version = 2;
+    ViewDefinition v;
+    v.Id = viewId;
+    v.Name = viewId;
+    file.Backends["Jira"].ActiveViewId = viewId;
+    file.Backends["Jira"].Views.push_back(v);
+    return file;
+}
+
+std::string ActiveViewOnDisk() {
+    const PersistentViewsFile f = ConfigManager::LoadPersistentViewsFromDisk();
+    const auto it = f.Backends.find("Jira");
+    return it == f.Backends.end() ? std::string() : it->second.ActiveViewId;
+}
+
+void SeedViews(const char* viewId) {
+    SeedDomain("before"); // only a settings write ends a failure episode left open by an earlier case
+    ConfigManager::SavePersistentViewsToDisk(MakeViews(viewId));
+    (void)ConfigManager::TakeConfigWriteFailureNotice();
+}
+
+} // namespace
+
+TEST_CASE("a failed annotate write raises the notice, keeps the file, and a later enqueue lands (#2661)") {
+    smatchet_tests::TestEnvGuard env;
+    FastRetryScope fastRetry;
+    SeedDomain("before");
+    SeedAnnotate("p4-before");
+    StopWorkerOnExit stopWorker;
+    smatchet::config_save::Start();
+
+    DataSyncFaultScope fault;
+    smatchet::config_save::EnqueueAnnotateConfig(MakeAnnotate("p4-first"));
+    REQUIRE(WaitForWriteFailureNotice());
+    CHECK(AnnotateExeOnDisk() == "p4-before");
+
+    fault.Clear();
+    smatchet::config_save::EnqueueAnnotateConfig(MakeAnnotate("p4-second"));
+    CHECK(WaitForConfigOnDisk([]() { return AnnotateExeOnDisk() == "p4-second"; }));
+    CHECK(DomainOnDisk() == "before"); // the other keys of the file are untouched
+}
+
+TEST_CASE("a failed views write raises the notice, keeps the file, and a later enqueue lands (#2661)") {
+    smatchet_tests::TestEnvGuard env;
+    FastRetryScope fastRetry;
+    SeedViews("view-before");
+    StopWorkerOnExit stopWorker;
+    smatchet::config_save::Start();
+
+    DataSyncFaultScope fault;
+    smatchet::config_save::EnqueuePersistentViews(MakeViews("view-first"));
+    REQUIRE(WaitForWriteFailureNotice());
+    CHECK(ActiveViewOnDisk() == "view-before");
+
+    fault.Clear();
+    smatchet::config_save::EnqueuePersistentViews(MakeViews("view-second"));
+    CHECK(WaitForConfigOnDisk([]() { return ActiveViewOnDisk() == "view-second"; }));
+}
+
+TEST_CASE("a failed annotate or views write is retried, not dropped (#2661)") {
+    smatchet_tests::TestEnvGuard env;
+    FastRetryScope fastRetry;
+    SeedDomain("before");
+    SeedAnnotate("p4-before");
+    SeedViews("view-before");
+    StopWorkerOnExit stopWorker;
+    smatchet::config_save::Start();
+
+    DataSyncFaultScope fault;
+    smatchet::config_save::EnqueueAnnotateConfig(MakeAnnotate("p4-after"));
+    smatchet::config_save::EnqueuePersistentViews(MakeViews("view-after"));
+    REQUIRE(WaitForWriteFailureNotice());
+    CHECK(AnnotateExeOnDisk() == "p4-before");
+    CHECK(ActiveViewOnDisk() == "view-before");
+
+    fault.Clear(); // no further enqueue: only the retry can write them
+    CHECK(WaitForConfigOnDisk([]() { return AnnotateExeOnDisk() == "p4-after"; }));
+    CHECK(WaitForConfigOnDisk([]() { return ActiveViewOnDisk() == "view-after"; }));
+    CHECK(DomainOnDisk() == "before");
+}
+
+TEST_CASE("a newer annotate or views enqueue replaces the failed one waiting for its retry (#2661)") {
+    smatchet_tests::TestEnvGuard env;
+    FastRetryScope fastRetry;
+    SeedAnnotate("p4-before");
+    SeedViews("view-before");
+    StopWorkerOnExit stopWorker;
+    smatchet::config_save::Start();
+
+    DataSyncFaultScope fault;
+    smatchet::config_save::EnqueueAnnotateConfig(MakeAnnotate("p4-first"));
+    smatchet::config_save::EnqueuePersistentViews(MakeViews("view-first"));
+    REQUIRE(WaitForWriteFailureNotice());
+    smatchet::config_save::EnqueueAnnotateConfig(MakeAnnotate("p4-second"));
+    smatchet::config_save::EnqueuePersistentViews(MakeViews("view-second"));
+    fault.Clear();
+
+    CHECK(WaitForConfigOnDisk([]() { return AnnotateExeOnDisk() == "p4-second"; }));
+    CHECK(WaitForConfigOnDisk([]() { return ActiveViewOnDisk() == "view-second"; }));
+    // Past every retry deadline: nothing may write the first ones over the second.
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    CHECK(AnnotateExeOnDisk() == "p4-second");
+    CHECK(ActiveViewOnDisk() == "view-second");
+}
+
+TEST_CASE("a retried views write keeps a toolbar button saved while it waited (#2661)") {
+    smatchet_tests::TestEnvGuard env;
+    SeedViews("view-before");
+    StopWorkerOnExit stopWorker;
+    FastRetryScope restoreDefaultOnExit;
+    // A backoff long enough to save the button between the failed write and its retry.
+    smatchet::config_save::SetRetryBaseDelayForTest(std::chrono::milliseconds(1500));
+    smatchet::config_save::Start();
+
+    DataSyncFaultScope fault;
+    smatchet::config_save::EnqueuePersistentViews(MakeViews("view-after"));
+    REQUIRE(WaitForWriteFailureNotice());
+    fault.Clear();
+
+    // The toolbar editor's tracker-scope save: straight to the file, bypassing the worker.
+    PersistentViewsFile onDisk = ConfigManager::LoadPersistentViewsFromDisk();
+    ToolbarButton btn;
+    btn.CommandId = "view.refresh";
+    onDisk.Backends["Jira"].ToolbarAppend.push_back(btn);
+    REQUIRE(ConfigManager::SavePersistentViewsToDisk(onDisk));
+
+    REQUIRE(WaitForConfigOnDisk([]() { return ActiveViewOnDisk() == "view-after"; }));
+    const PersistentViewsFile reloaded = ConfigManager::LoadPersistentViewsFromDisk();
+    REQUIRE(reloaded.Backends.at("Jira").ToolbarAppend.size() == 1);
+    CHECK(reloaded.Backends.at("Jira").ToolbarAppend[0].CommandId == "view.refresh");
+}
+
+TEST_CASE("parked annotate and views snapshots are written by Stop(), not by a timer (#2661)") {
+    smatchet_tests::TestEnvGuard env;
+    FastRetryScope fastRetry;
+    SeedAnnotate("p4-before");
+    SeedViews("view-before");
+    StopWorkerOnExit stopWorker;
+    smatchet::config_save::Start();
+
+    {
+        DataSyncFaultScope fault;
+        smatchet::config_save::EnqueueAnnotateConfig(MakeAnnotate("p4-parked"));
+        smatchet::config_save::EnqueuePersistentViews(MakeViews("view-parked"));
+        REQUIRE(WaitForWriteFailureNotice());
+        // First try + 3 retries at 20 / 80 / 320 ms: all spent well inside this wait, even under load.
+        std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    CHECK(AnnotateExeOnDisk() == "p4-before");
+    CHECK(ActiveViewOnDisk() == "view-before");
+    smatchet::config_save::Stop();
+    CHECK(AnnotateExeOnDisk() == "p4-parked");
+    CHECK(ActiveViewOnDisk() == "view-parked");
+}
+
+TEST_CASE("Stop() returns while annotate and views writes still fail, and drops them (#2661)") {
+    smatchet_tests::TestEnvGuard env;
+    FastRetryScope fastRetry;
+    SeedAnnotate("p4-before");
+    SeedViews("view-before");
+    StopWorkerOnExit stopWorker;
+    smatchet::config_save::Start();
+
+    DataSyncFaultScope fault;
+    smatchet::config_save::EnqueueAnnotateConfig(MakeAnnotate("p4-never"));
+    smatchet::config_save::EnqueuePersistentViews(MakeViews("view-never"));
+    REQUIRE(WaitForWriteFailureNotice());
+
+    const auto stopStart = std::chrono::steady_clock::now();
+    smatchet::config_save::Stop();
+    // Under the 2 s intake cap: a hand-back that refilled a slot would hold Stop() open until the cap.
+    CHECK(std::chrono::steady_clock::now() - stopStart < std::chrono::milliseconds(1500));
+
+    fault.Clear();
+    smatchet::config_save::Start(); // the slots were left empty: nothing old to write
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK(AnnotateExeOnDisk() == "p4-before");
+    CHECK(ActiveViewOnDisk() == "view-before");
+}
+
+TEST_CASE("SaveAnnotateAnalysis and SavePersistentViewsToDisk report whether the write landed (#2661)") {
+    smatchet_tests::TestEnvGuard env;
+    CHECK(ConfigManager::SaveAnnotateAnalysis(MakeAnnotate("p4-ok")));
+    CHECK(ConfigManager::SavePersistentViewsToDisk(MakeViews("view-ok")));
+    DataSyncFaultScope fault;
+    CHECK_FALSE(ConfigManager::SaveAnnotateAnalysis(MakeAnnotate("p4-bad")));
+    CHECK_FALSE(ConfigManager::SavePersistentViewsToDisk(MakeViews("view-bad")));
+}

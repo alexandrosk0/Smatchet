@@ -252,7 +252,7 @@ Risks:
 Non-goals:
 
 - No WYSIWYG editing (the audit rules it out for ImGui).
-- No replacement of the fixed buffers with `SmatchetInput::Multiline` (blocked on the dictation router's string target, debt `2026-11-16-dictation-router-string-target`).
+- No replacement of the fixed buffers with `SmatchetInput::Multiline` (at the time blocked on the dictation router's string target, which shipped 2026-12-22).
 - No change to `SmatchetAutocompleteUi.cpp` — it belongs to the filter-without-JQL plan's surface.
 - No grid, attachment, or query-box behaviour.
 
@@ -421,7 +421,7 @@ Run 2026-11-20 against `Source/Core/src/Tracker/CONTEXT.md`, `docs/CONTEXT.md`, 
 - **S3 — a template can be applied while the box holds the caret**: picking from the combo already takes the caret off the box, and the apply path clears the active id and ImGui's deactivated copy for that id, so the old text is never written back.
 - **S3 — write set grew by `SmatchetPreferencesUi_detail.h` (lazy-load flag), `tests/Core/ConfigManager.test.cpp` and the bucket-E registry files**; `ConfigManager_Load.cpp`'s three template-list loaders now share `LoadTemplateList` (DRY gate).
 - **S3 — the `Tracker/CONTEXT.md` entry still waits** for the attachments lock; it moves to S2.
-- **S3 — no bucket-E case for the New Issue row yet.** The composer tests drive Quick Create; the row's Esc / Ctrl+Enter-in-preview path is covered only by review. Backlogged: `docs/self-improvement/categories/test/2026-12-11-new-issue-row-composer-has-no-bucket-e-case.md`.
+- **S3 — bucket-E case for the New Issue row: done 2026-12-22.** `DescriptionComposer/NewIssueRow_TemplatePreviewAndEsc` drives the row's template list, preview and Esc; the composer tests above drive Quick Create.
 - **S3 — a box of only whitespace counts as empty** for the replace-or-append rule (review finding), so a template replaces stray blank lines instead of landing after them.
 - **S2 — an empty latched key is refused too**, not only a mismatched one: an empty key means nothing was latched, and two empty keys must not count as the same site.
 - **S2 — the refusal is logged at WARN**, not ERROR: it is the guard working, not a tracker failure.

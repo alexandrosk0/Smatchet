@@ -7,4 +7,8 @@
 set -euo pipefail
 export UI_TEST_FILTER="${UI_TEST_FILTER:-OfflineFirst}"
 export SMATCHET_TEST_JIRA_BACKEND_FIXTURE="${SMATCHET_OFFLINE_FIRST_FIXTURE:-tests/fixtures/jira_backend/offline-first.json}"
+# The wrapped driver passes no --timeout, so --spawn would default to 40 s for a 600-frame run. The group's 45 tests
+# need 38-41 s under software GL in CI (launch included), and run 51271302031 ran out of time on both attempts after
+# the last test had passed. 120 s is ~3x that and stays inside the wrapped driver's 240 s outer bound.
+export SMATCHET_SPAWN_TIMEOUT_MS="${SMATCHET_SPAWN_TIMEOUT_MS:-120000}"
 exec bash "$(dirname "$0")/test-ui-jira-deterministic-backend.sh"

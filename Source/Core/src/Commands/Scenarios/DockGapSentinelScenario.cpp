@@ -37,16 +37,11 @@
 
 #include <string>
 
-// g_ui — unconditional extern. The symbol is defined in SmatchetUI.cpp without
-// any SMATCHET_WITH_LUA_AUTOMATION guard; the header-side `extern` in
-// SmatchetUiSession.h is gated, so scenarios that need the singleton must
-// re-declare it here (same shim BuiltinCommands_Debug.cpp uses).
-// File-top scaffold (includes + this shim + namespace/class/OnStart head) is
+// File-top scaffold (includes + namespace/class/OnStart head) is
 // idiomatic per-scenario boilerplate that dup_audit's normalization matches
 // across sibling scenarios; the extractable parts (arg parsers + OnStart
 // prologue) now live in ScenarioArgs.h / ConfigureScreenshotScenario.
-// SMATCHET_DEVIATION(rule=duplication; reason=per-scenario scaffold (g_ui shim, namespace, IScenario head); the shareable parts are in ScenarioArgs.h; owner=command-system; revisit=never)
-extern UiDrawSession g_ui;
+// SMATCHET_DEVIATION(rule=duplication; reason=per-scenario scaffold (namespace, IScenario head); the shareable parts are in ScenarioArgs.h; owner=command-system; revisit=never)
 
 namespace smatchet {
 namespace cmd {
@@ -106,11 +101,9 @@ class DockGapSentinelScenario : public IScenario {
 
         g_ui.requestScreenshotPath = screenshotPath_;
         g_ui.requestScreenshot = true;
-        // Undo the update-check suppression now that the capture is staged — the
-        // restored values cannot re-open the modal on this frame (the check is an
-        // async round-trip that lands frames later), and leaving them suppressed
-        // would outlive an in-process run.
-        RestoreCaptureQuiesce();
+        // Undo the update-check suppression once the captured frame is drawn (an
+        // in-process run must not leave it suppressed); OnFinish itself runs before it.
+        QueuePostCaptureRestore(RestoreCaptureQuiesce);
 
         nlohmann::json out;
         out["scenario"] = Name();

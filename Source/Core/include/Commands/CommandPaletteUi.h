@@ -7,6 +7,7 @@
 // compiles into both SmatchetStandalone and SmatchetCore_DX12 (Unreal).
 
 #include "Commands/Command.h"
+#include "Commands/PaletteRowsPure.h"
 #include "TextMatchPure.h"
 
 #include <memory>
@@ -227,7 +228,14 @@ class CommandPaletteUi {
     void rankByQuery(const textmatch::Query& query, std::vector<Command>& all, const std::vector<std::string>& recents);
 
     /// One row's title and summary with the matched letters marked, at the row's text origin.
-    void drawRowText(int row, const std::string& primary, const std::string& summary, const ImVec2& pos) const;
+    void drawRowText(int row, const std::string& primary, const std::string& summary, const PaletteRowLayout& layout,
+                     const ImVec2& pos) const;
+
+    /// Share a row's width between its parts (LayoutPaletteRow over their measured widths; `id` and `combo` may be
+    /// empty), and draw the id and the shortcut where it put them.
+    static PaletteRowLayout layoutRow(const std::string& primary, const std::string& summary, const std::string& id,
+                                      const std::string& combo, float rowWidth);
+    static void drawRowIdAndCombo(const std::string& id, const std::string& combo, const PaletteRowLayout& layout);
 
     /// Dispatch the currently-selected command (or show arg form for required params).
     void dispatchSelected();

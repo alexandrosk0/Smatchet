@@ -84,7 +84,7 @@ build/ninja-iter-msvc/Smatchet.exe cmd scenario.run \
   --name=priority-grid-scroll --frames=600 --outPath=perf_before.json --spawn --yes
 ```
 
-`--spawn` flow (all automatic): detects no running instance → launches a hidden ephemeral app on a free port (`GLFW_VISIBLE=false`) → polls until MCP is reachable (up to 30 s; `SMATCHET_SPAWN_READY_MS` overrides) → sends `scenario.run` → waits for the result file (`frames/60 s` + 30 s buffer) → reads the file → sends `app.quit` → exits.
+`--spawn` flow (all automatic): detects no running instance → launches a hidden ephemeral app on a free port (`GLFW_VISIBLE=false`) → polls until MCP is reachable (up to 30 s; `SMATCHET_SPAWN_READY_MS` overrides) → sends `scenario.run` → waits for the result file (`frames/60 s` + 30 s buffer) → reads the file → sends `app.quit` → waits up to 10 s for the app to exit → prints the result. An app that crashes on the way out fails the command: exit code 4 and a `child-died` error with its exit code and log tail, and no result on stdout.
 
 Read the result directly once the command returns — no paste, no panel:
 
@@ -214,6 +214,8 @@ After cleanup, gate the change against the checked-in baseline registry. This is
 # Run a fresh snapshot through the canonical driver (harness-agnostic).
 # Capture the result-path on stdout's last line so the diff command can
 # reference it without a literal <timestamp> placeholder.
+# It measures on a throwaway profile; SMATCHET_UI_TEST_HOME=<dir> picks another: give it a
+# copy, because the run writes to it.
 FRESH_JSON="$(bash scripts/dev/perf-run.sh <scenario-id> | tail -n1)"
 
 # Diff against the checked-in baseline.
@@ -235,7 +237,7 @@ bash scripts/dev/perf-baseline.sh bump <scenario-id>
 # → re-captures + overwrites docs/perf/baselines/<scenario-id>.dev.json
 ```
 
-The bump path requires explicit confirmation by default (or `--yes` for CI / scripted use). Always include the new baseline file in the same PR that lowered the numbers.
+The bump path requires explicit confirmation by default (or `--yes` for CI / scripted use). In autonomous mode follow the *Perf baseline bump* default in [`autonomy-mode.md`](../../agent-layer/docs/agent-rules/autonomy-mode.md). Always include the new baseline file in the same PR that lowered the numbers.
 
 ---
 
@@ -254,7 +256,7 @@ The bump path requires explicit confirmation by default (or `--yes` for CI / scr
 
 An intermittent stall is a single bad call hidden among thousands of fast ones. Anything that runs on the UI thread must finish in well under one frame, every time. The blocking-call checklist and its indirect spike sources live in [`Source/Core/src/Ui/AGENTS.md`](../../Source/Core/src/Ui/AGENTS.md) (*UI-thread non-blocking*), the UI-thread model and worker roster under its *Before you edit*; this section is the measurement procedure around them.
 
-1. **Characterise.** Ask how often, how long (ballpark ms) and which action triggers it. With a live repro, take a long capture during normal use (Path A2) — to steer, not to validate.
+1. **Characterise.** Ask (in autonomous mode, work out from the report, the logs and a long scenario capture) how often, how long (ballpark ms) and which action triggers it. With a live repro, take a long capture during normal use (Path A2) — to steer, not to validate.
 2. **Scan** the area the symptom implicates for the Ui leaf's blocking-call checklist and its indirect sources (dispatcher bursts, lock contention, Lua over budget, first-touch cold caches, background-apply bursts). Semantic search first, so you see what calls the suspected blocker. `bash scripts/dev/pillar2-scan.sh <files>` flags synchronous I/O in UI-reachable translation units that lacks a `/* PILLAR2_WORKER_ONLY */` + `// est-latency:` marker — a fast first pass, not a reachability proof.
 3. **Hypothesis.** Name the specific blocking call you suspect and which thread runs it today.
 4. **Instrument** (spec for `perf-instrument`): the frame and the drain are already scoped — read the `SmatchetUI::Draw` and `MainThreadDispatcher::Drain` rows rather than adding outer markers. Add a `perf_temp:` sub-scope to each suspect posted-lambda body and around every suspected blocking call site (`perf_temp:HttpGet`, `perf_temp:SqlExec`, `perf_temp:P4Annotate`, …).

@@ -2,6 +2,7 @@
 
 #include "SmatchetDefaults.h"
 #include "StringUtil.h"
+#include "UrlAuthorityPure.h"
 
 #include <algorithm>
 #include <cctype>
@@ -134,7 +135,7 @@ std::string ExtractHostFromUrl(const std::string& url) {
     // Strip a leading userinfo segment ending at '@' -- curl/cpr connect to the
     // host AFTER the last '@', so the real connect-host is what must face the
     // allow-list. The attachment proxy already rejects userinfo outright via
-    // UrlHasUserinfo, but stripping here keeps this helper honest for any other
+    // UrlHasAmbiguousAuthority, but stripping here keeps this helper honest for any other
     // caller, so a userinfo-then-host authority cannot be read as the userinfo.
     const size_t atPos = hostAndPort.rfind('@');
     if (atPos != std::string::npos) {
@@ -157,7 +158,7 @@ std::string ExtractHostFromUrl(const std::string& url) {
     return ToLowerAscii(hostAndPort);
 }
 
-bool UrlHasUserinfo(const std::string& url) {
+bool UrlHasAmbiguousAuthority(const std::string& url) {
     const size_t schemeSep = url.find("://");
     if (schemeSep == std::string::npos) {
         return false;
@@ -166,7 +167,7 @@ bool UrlHasUserinfo(const std::string& url) {
     const size_t authEnd = url.find_first_of("/?#", authStart);
     const std::string authority =
         (authEnd == std::string::npos) ? url.substr(authStart) : url.substr(authStart, authEnd - authStart);
-    return authority.find('@') != std::string::npos;
+    return smatchet::url_authority::IsAmbiguous(authority);
 }
 
 bool IsLoopbackAddress(const std::string& remoteAddr) {
@@ -222,7 +223,9 @@ bool IsAllowedMcpOrigin(const std::string& originHeader) {
     }
     const std::string lowered = ToLowerAscii(trimmed);
     if (lowered == "null") {
-        return true; // sandboxed / file:// origins serialize to the literal "null".
+        // An opaque origin: a sandboxed iframe on any web page, a file:// page, a data: URL. That is
+        // a browser context of unknown provenance, not a local MCP client (which sends no Origin).
+        return false;
     }
     const size_t schemeSep = lowered.find("://");
     if (schemeSep == std::string::npos) {
@@ -273,6 +276,18 @@ bool IsAllowedAttachmentHost(const std::string& host, const std::string& tracker
         return true;
     }
     return host == "api.media.atlassian.com";
+}
+
+bool IsAllowedAttachmentHostForTracker(const std::string& host, const std::string& trackerDomain,
+                                       const std::string& trackerType) {
+    if (!IsAllowedAttachmentHost(host, trackerDomain)) {
+        return false;
+    }
+    if (ToLowerAscii(trackerType) == "jira") {
+        return true;
+    }
+    // Not Jira: only the tracker's own host (or a subdomain of it), never the Atlassian exception.
+    return host == trackerDomain || host != "api.media.atlassian.com";
 }
 
 bool CanAcceptSseConnection(int currentActive) {
