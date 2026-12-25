@@ -3,6 +3,7 @@
 #include <doctest/doctest.h>
 
 #include "StringUtil.h"
+#include "Ui/GuardedFutureGet.h"
 #include "Ui/NewIssueDraftPure.h"
 
 #include <future>
@@ -13,12 +14,12 @@
 
 using smatchet::newissue::ApplyUndrawnKeptTexts;
 using smatchet::newissue::CarryTypeByName;
-using smatchet::newissue::CreateResultOrAmbiguous;
 using smatchet::newissue::FieldIsFull;
 using smatchet::newissue::LaunchCreateOrFail;
 using smatchet::newissue::MapParentCell;
 using smatchet::newissue::ResolveCarriedType;
-using smatchet::newissue::TakeCreateResult;
+using smatchet::ui::CreateResultForFailedTask;
+using smatchet::ui::GetFutureOr;
 
 namespace {
 
@@ -93,18 +94,24 @@ TEST_CASE("NewIssueDraftPure: a create without a result is an ambiguous failure,
         std::promise<IssueCreateResult> dropped;
         broken = dropped.get_future();
     }
-    const IssueCreateResult lost = TakeCreateResult(broken);
+    const IssueCreateResult lost = GetFutureOr(broken, CreateResultForFailedTask);
     CHECK_FALSE(lost.Ok);
     CHECK_FALSE(lost.Error.empty());
     CHECK(IsAmbiguousCreateFailure(lost));
     CHECK_FALSE(IsOfflineQueueableFailure(lost)); // it may exist: never sent again on its own
     CHECK_FALSE(broken.valid());
 
-    const IssueCreateResult thrown =
-        CreateResultOrAmbiguous([]() -> IssueCreateResult { throw std::runtime_error("disk full"); });
+    std::promise<IssueCreateResult> stopped;
+    std::future<IssueCreateResult> threw = stopped.get_future();
+    stopped.set_exception(std::make_exception_ptr(std::runtime_error("disk full")));
+    const IssueCreateResult thrown = GetFutureOr(threw, CreateResultForFailedTask);
     CHECK(thrown.Error.find("disk full") != std::string::npos);
     CHECK(IsAmbiguousCreateFailure(thrown));
-    CHECK(IsAmbiguousCreateFailure(CreateResultOrAmbiguous([]() -> IssueCreateResult { throw 7; })));
+
+    std::promise<IssueCreateResult> odd;
+    std::future<IssueCreateResult> threwOther = odd.get_future();
+    odd.set_exception(std::make_exception_ptr(7));
+    CHECK(IsAmbiguousCreateFailure(GetFutureOr(threwOther, CreateResultForFailedTask)));
 
     std::promise<IssueCreateResult> done;
     std::future<IssueCreateResult> ready = done.get_future();
@@ -112,14 +119,14 @@ TEST_CASE("NewIssueDraftPure: a create without a result is an ambiguous failure,
     ok.Ok = true;
     ok.IssueKey = "SMAT-1";
     done.set_value(ok);
-    CHECK(TakeCreateResult(ready).IssueKey == "SMAT-1");
+    CHECK(GetFutureOr(ready, CreateResultForFailedTask).IssueKey == "SMAT-1");
 }
 
 TEST_CASE("NewIssueDraftPure: a create that cannot be started was not sent (#3266)") {
     std::future<IssueCreateResult> refused =
         LaunchCreateOrFail([]() -> std::future<IssueCreateResult> { throw std::runtime_error("no thread"); });
     REQUIRE(refused.valid());
-    const IssueCreateResult result = TakeCreateResult(refused);
+    const IssueCreateResult result = GetFutureOr(refused, CreateResultForFailedTask);
     CHECK_FALSE(result.Ok);
     CHECK(result.Error.find("no thread") != std::string::npos);
     CHECK_FALSE(IsAmbiguousCreateFailure(result));
@@ -129,7 +136,7 @@ TEST_CASE("NewIssueDraftPure: a create that cannot be started was not sent (#326
     IssueCreateResult ok;
     ok.IssueKey = "SMAT-2";
     running.set_value(ok);
-    CHECK(TakeCreateResult(started).IssueKey == "SMAT-2");
+    CHECK(GetFutureOr(started, CreateResultForFailedTask).IssueKey == "SMAT-2");
 }
 
 TEST_CASE("NewIssueDraftPure: a field is full once no whole character fits (#3259)") {

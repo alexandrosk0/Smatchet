@@ -43,27 +43,6 @@ inline void MapParentCell(IssueDraft& draft) {
     draft.FieldValues.erase(cell);
 }
 
-/// Runs `create` and turns an exception into a failed result. The throw can come after the request went out, so the
-/// issue may exist: the result is ambiguous and is never sent again on its own (#3266).
-template <typename CreateFn> IssueCreateResult CreateResultOrAmbiguous(CreateFn&& create) {
-    IssueCreateResult failed;
-    try {
-        return create();
-    } catch (const std::exception& e) {
-        failed.Error = std::string("The create stopped with an error: ") + e.what();
-    } catch (...) {
-        failed.Error = "The create stopped with an unknown error.";
-    }
-    failed.ReplayMayDuplicate = true;
-    return failed;
-}
-
-/// Takes the result of a finished create. A worker that ended without one (a broken promise) or with an exception
-/// gives an ambiguous failure instead of a throw on the UI thread. `future` is invalid afterwards.
-inline IssueCreateResult TakeCreateResult(std::future<IssueCreateResult>& future) {
-    return CreateResultOrAmbiguous([&future] { return future.get(); });
-}
-
 /// Whether the zero-terminated text in `buf` leaves no room for one more whole UTF-8 character. The tail stays zero
 /// until the text gets there, so an ordinary text costs one read.
 inline bool FieldIsFull(const std::vector<char>& buf) {

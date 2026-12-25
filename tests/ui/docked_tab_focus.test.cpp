@@ -51,8 +51,6 @@
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
-extern UiDrawSession g_ui;
-
 namespace {
 
 // Private node id for this test only — deliberately not one of

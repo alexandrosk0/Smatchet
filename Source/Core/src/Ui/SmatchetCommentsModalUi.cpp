@@ -296,7 +296,8 @@ void ApplyCommentsLoadUpdate(AppController& app, const std::string& issueId, Com
 }
 
 void PostCommentsLoadUpdate(AppController* appPtr, int gen, const std::string& issueId, CommentsLoadUpdate update) {
-    appPtr->PostToMainThread([appPtr, gen, issueId, update = std::move(update)]() mutable {
+    // A completion: the final update alone clears FetchInFlight, so a queue overflow must not drop it.
+    appPtr->PostCompletionToMainThread([appPtr, gen, issueId, update = std::move(update)]() mutable {
         if (SmatchetCommentsModalGen::CallbackIsStale(s_CommentsState.Active, s_CommentsState.Gen, gen,
                                                       s_CommentsState.IssueId, issueId)) {
             return;
