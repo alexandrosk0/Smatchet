@@ -202,10 +202,37 @@ bool AdfTryEnterTableBlock(AdfBuilder& b, MD_BLOCKTYPE type) {
     }
 }
 
+// Lists, list items and quotes nest at most this deep: the tree is copied, written and destroyed recursively. A
+// container is two JSON levels, which keeps the document, with a table in it, under the 256 levels
+// json_safe::ParseBounded reads back.
+static constexpr std::size_t kMaxAdfContainers = 100;
+
+static bool IsAdfContainerBlock(MD_BLOCKTYPE type) {
+    return type == MD_BLOCK_QUOTE || type == MD_BLOCK_UL || type == MD_BLOCK_OL || type == MD_BLOCK_LI;
+}
+
+// True when `type` is a container past the depth bound: it gets no node of its own. An item then starts on a new line
+// of the text it joins.
+static bool AdfFlattenDeepContainer(AdfBuilder& b, MD_BLOCKTYPE type) {
+    if (!IsAdfContainerBlock(type)) {
+        return false;
+    }
+    // An item always gets its node when its list has one: a list may hold nothing else.
+    if (b.flattenedContainers == 0 && (type == MD_BLOCK_LI || b.contentStack.size() <= kMaxAdfContainers)) {
+        return false;
+    }
+    ++b.flattenedContainers;
+    const json& content = *b.topContent();
+    if (type == MD_BLOCK_LI && !content.empty() && content.back().value("type", std::string()) == "text") {
+        b.topContent()->push_back(json{{"type", "hardBreak"}});
+    }
+    return true;
+}
+
 int AdfEnterBlock(MD_BLOCKTYPE type, void* detail, void* userdata) {
     auto& b = *static_cast<AdfBuilder*>(userdata);
 
-    if (AdfTryEnterTableBlock(b, type)) {
+    if (AdfTryEnterTableBlock(b, type) || AdfFlattenDeepContainer(b, type)) {
         return 0;
     }
 
@@ -287,6 +314,11 @@ int AdfEnterBlock(MD_BLOCKTYPE type, void* detail, void* userdata) {
 
 int AdfLeaveBlock(MD_BLOCKTYPE type, void* /*detail*/, void* userdata) {
     auto& b = *static_cast<AdfBuilder*>(userdata);
+
+    if (b.flattenedContainers > 0 && IsAdfContainerBlock(type)) {
+        --b.flattenedContainers;
+        return 0;
+    }
 
     switch (type) {
     case MD_BLOCK_DOC:

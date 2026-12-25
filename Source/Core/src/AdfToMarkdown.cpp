@@ -1243,6 +1243,7 @@ struct HtmlMdCtx {
     // since md4c reads no entity reference or escape there.
     std::string pendingText;
     bool pendingVerbatim = false;
+    bool escapeLineStarts = false; ///< see MayReadAsRawHtml
 
     HtmlMdCtx() { outPtrStack.push_back(&buffer); }
 
@@ -1295,10 +1296,31 @@ struct HtmlMdCtx {
             AppendMdTextEscapingEntities(escaped, pendingText);
             const std::size_t last = sink.find_last_not_of(' '); // spaces before a block's text are trimmed later
             sink += EscapeMdCellText(escaped, last == std::string::npos || sink[last] == '\n');
+        } else if (escapeLineStarts) {
+            std::string escaped;
+            AppendMdTextEscapingEntities(escaped, pendingText);
+            appendEscapingLineStarts(sink, escaped);
         } else {
             AppendMdTextEscapingEntities(sink, pendingText);
         }
         pendingText.clear();
+    }
+
+    // White space other than a line break, as std::isspace: what a save skips to see whether a value starts with '<'.
+    static bool isInlineBlank(char ch) { return ch != '\n' && std::isspace(static_cast<unsigned char>(ch)) != 0; }
+
+    // Appends `text` with a backslash before each '<' that starts a line.
+    static void appendEscapingLineStarts(std::string& sink, const std::string& text) {
+        size_t before = sink.size();
+        while (before > 0 && isInlineBlank(sink[before - 1]))
+            --before;
+        bool lineStart = before == 0 || sink[before - 1] == '\n';
+        for (const char ch : text) {
+            if (ch == '<' && lineStart)
+                sink += '\\';
+            sink += ch;
+            lineStart = ch == '\n' || (lineStart && isInlineBlank(ch));
+        }
     }
 
     bool insideCell() const { return outPtrStack.back() == &cellAcc; }
@@ -1895,8 +1917,25 @@ std::string HtmlCollapseNewlines(const std::string& result) {
     return collapsed;
 }
 
-std::string HtmlToMarkdown(const std::string& html, bool* outFellBack, std::vector<std::string>* outLostFormatting) {
+// True when a line of `md` starts with '<' and "</" occurs anywhere: a save would take it, or what is left after the
+// lines above it are deleted, for raw HTML.
+static bool MayReadAsRawHtml(const std::string& md) {
+    if (md.find("</") == std::string::npos)
+        return false;
+    for (size_t lt = md.find('<'); lt != std::string::npos; lt = md.find('<', lt + 1)) {
+        size_t before = lt;
+        while (before > 0 && HtmlMdCtx::isInlineBlank(md[before - 1]))
+            --before;
+        if (before == 0 || md[before - 1] == '\n')
+            return true;
+    }
+    return false;
+}
+
+static std::string ConvertHtmlToMarkdown(const std::string& html, bool escapeLineStarts, bool* outFellBack,
+                                         std::vector<std::string>* outLostFormatting) {
     HtmlMdCtx c;
+    c.escapeLineStarts = escapeLineStarts;
     const auto& allowed = HtmlAllowedTags();
     const auto& openHandlers = HtmlOpenHandlers();
     const auto& closeHandlers = HtmlCloseHandlers();
@@ -1914,7 +1953,11 @@ std::string HtmlToMarkdown(const std::string& html, bool* outFellBack, std::vect
         HtmlTagToken tok;
         const size_t before = pos;
         if (!ParseHtmlTag(html, pos, tok, c.fellBack)) {
-            c.tail() += html[before];
+            std::string& sink = c.tail();
+            if (c.escapeLineStarts && !c.insideCode() && !c.insideCell())
+                HtmlMdCtx::appendEscapingLineStarts(sink, std::string(1, html[before]));
+            else
+                sink += html[before];
             pos = before + 1;
             continue;
         }
@@ -1975,6 +2018,13 @@ std::string HtmlToMarkdown(const std::string& html, bool* outFellBack, std::vect
     if (outLostFormatting)
         *outLostFormatting = std::move(c.lostFormatting);
     return HtmlCollapseNewlines(c.out.str());
+}
+
+std::string HtmlToMarkdown(const std::string& html, bool* outFellBack, std::vector<std::string>* outLostFormatting) {
+    std::string md = ConvertHtmlToMarkdown(html, false, outFellBack, outLostFormatting);
+    if (MayReadAsRawHtml(md)) // rare: the text itself talks about HTML
+        md = ConvertHtmlToMarkdown(html, true, outFellBack, outLostFormatting);
+    return md;
 }
 
 } // namespace md_detail

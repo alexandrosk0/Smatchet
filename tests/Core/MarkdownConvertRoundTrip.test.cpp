@@ -551,3 +551,96 @@ TEST_CASE("HtmlSubsetToMarkdown stays fast with many open tags") {
         CHECK(took.count() < 1.0); // a walk per tag took about 4 s in an optimized build
     }
 }
+
+// The document tree is copied, written and destroyed recursively, so its depth must stay bounded.
+TEST_CASE("MarkdownToAdf bounds how deep the document nests") {
+    for (const char* marker : {"1. ", "- ", "- > ", "> "}) {
+        CAPTURE(marker);
+        std::string md;
+        for (int i = 0; i < 1500; ++i)
+            md += marker;
+        md += "one\n\ntwo";
+        const json adf = MarkdownToAdf(md);
+
+        std::size_t depth = 0;
+        const json* node = &adf;
+        for (auto it = node->find("content"); it != node->end() && !it->empty(); it = node->find("content")) {
+            node = &it->front();
+            ++depth;
+        }
+        CHECK(depth <= 110);
+        CHECK(node->value("text", std::string()) == "one"); // the text is kept
+        CHECK(adf["content"].back()["content"][0]["text"] == "two");
+    }
+}
+
+TEST_CASE("MarkdownToAdf keeps the items of a list below the depth bound apart") {
+    std::string outer;
+    for (int i = 0; i < 60; ++i)
+        outer += "- ";
+    const std::string indent(outer.size(), ' ');
+    const std::string adf = MarkdownToAdf(outer + "a\n" + indent + "- b\n" + indent + "- c\n\nafter").dump();
+    CHECK(adf.find("\"a\"") != std::string::npos);
+    CHECK(adf.find("\"b\"") != std::string::npos);
+    CHECK(adf.find("\"c\"") != std::string::npos);
+    CHECK(adf.find("\"after\"") != std::string::npos);
+}
+
+// A quote in front makes the depth bound fall on another kind of container.
+TEST_CASE("MarkdownToAdf keeps only items in a list at the depth bound") {
+    for (const char* start : {"", "> ", "- > "}) {
+        CAPTURE(start);
+        std::string md = start;
+        for (int i = 0; i < 80; ++i)
+            md += "- ";
+        const json adf = MarkdownToAdf(md + "a\n");
+        const json* node = &adf;
+        for (auto it = node->find("content"); it != node->end() && !it->empty(); it = node->find("content")) {
+            const bool list = node->value("type", std::string()) == "bulletList";
+            node = &it->front();
+            if (list)
+                CHECK(node->value("type", std::string()) == "listItem");
+        }
+        CHECK(node->value("text", std::string()) == "a");
+    }
+}
+
+// The save to Plane reads a value that starts with '<' and holds "</" as raw HTML (PlaneClient::BuildFieldPayload), so
+// text that only looks like HTML must not come out of the conversion in that form.
+TEST_CASE("HtmlSubsetToMarkdown never turns text into something that reads as raw HTML") {
+    const char* const html[] = {
+        "<p>&lt;i&gt;x&lt;/i&gt;</p><p>hello</p>",
+        "&lt;b&gt;x&lt;/b&gt;",
+        "<p>\t&lt;b&gt;x&lt;/b&gt;</p>",
+        "<p>&#9;&lt;b&gt;x&lt;/b&gt;</p>",
+        "<p>&#11;&#12;&lt;b&gt;x&lt;/b&gt;</p>",
+        "<div>\n\t<p>\n\t\t&lt;b&gt;x&lt;/b&gt;\n\t</p>\n</div>",
+        "<p>  &lt;b&gt;x&lt;<!-- -->/b&gt;</p>",
+        "<p>&lt;T&gt; list</p><p><code>&lt;/b&gt;</code></p>",
+        "<p>&lt;T&gt; list</p><pre><code>&lt;/b&gt;\n</code></pre>",
+        // The first paragraph can be deleted in the editor: a later line must be safe too.
+        "<p>intro</p><p>&lt;i&gt;x&lt;/i&gt;</p>",
+    };
+    for (const char* value : html) {
+        CAPTURE(value);
+        bool fellBack = false;
+        const std::string md = HtmlSubsetToMarkdown(value, &fellBack);
+        CAPTURE(md);
+        REQUIRE_FALSE(fellBack);
+        std::size_t line = 0;
+        while (line < md.size()) {
+            const std::size_t first = md.find_first_not_of(" \t\r\v\f\n", line); // what std::isspace skips
+            if (first == std::string::npos || md[first] == '`')
+                break; // a code block is the last block of these values
+            CHECK(md[first] != '<');
+            line = (std::min)(md.find('\n', first), md.size());
+        }
+        const std::string back = MarkdownToHtml(md);
+        CHECK(back.find("<i>") == std::string::npos);
+        CHECK(back.find("<b>") == std::string::npos);
+        CHECK(MarkdownToHtml(HtmlSubsetToMarkdown(back, nullptr)) == back);
+    }
+    // Only the start of a line is escaped, and only when the text could be taken for HTML.
+    CHECK(HtmlSubsetToMarkdown("<p>a &lt;b&gt;x&lt;/b&gt;</p>", nullptr).find("a <b>x</b>") == 0);
+    CHECK(HtmlSubsetToMarkdown("<p>&lt;T&gt; list</p>", nullptr).find("<T> list") == 0);
+}

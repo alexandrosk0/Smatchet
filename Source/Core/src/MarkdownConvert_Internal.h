@@ -659,6 +659,9 @@ struct AdfBuilder : MdEngineState {
     /// orderedList — nested blockquote is a schema violation. Flatten nested quotes into the outer
     /// blockquote by suppressing inner wrappers; depth tracks pairing so leave-block pops correctly.
     int blockquoteDepth = 0;
+    /// Open lists, items and quotes past kMaxAdfContainers, which have no node: their content joins the innermost one
+    /// that has.
+    int flattenedContainers = 0;
 
     AdfBuilder() : doc({{"type", "doc"}, {"version", 1}, {"content", json::array()}}) {
         contentStack.push_back(&doc["content"]);
