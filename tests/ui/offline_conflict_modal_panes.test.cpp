@@ -1100,7 +1100,8 @@ void CaseTextLongConflictIsNotCut(ImGuiTestContext* ctx, const KeyboardCase& c) 
     IM_CHECK_EQ_NO_RET(g_dictationRouter.RegisteredCountForTest(), registered);
 }
 
-// A text over the draft bound: the first Cancel keeps the resolver open and says so, the second closes it.
+// A text over the draft bound: the first Cancel keeps the resolver open and says so, the second closes it. An edit in
+// between takes the warning back, so the text typed since then is not dropped on one press.
 void CaseTextCancelWarnsWhenTooLongToKeep(ImGuiTestContext* ctx, const KeyboardCase& c) {
     if (!OpenWithCaretIn(ctx, LongTextJson(300 * 1024).c_str(), c.EditId + kNotQueuedOffset, kTextField)) {
         return;
@@ -1114,6 +1115,14 @@ void CaseTextCancelWarnsWhenTooLongToKeep(ImGuiTestContext* ctx, const KeyboardC
     IM_CHECK_NO_RET(WindowIsLive(kModalTitle));
     IM_CHECK_NO_RET(!g_ui.conflictResolveError.empty());
     IM_CHECK_NO_RET(ResolvedText() == typed);
+    ctx->ItemClick(kTextField);
+    ctx->KeyChars("more ");
+    ctx->Yield(2);
+    IM_CHECK_NO_RET(g_ui.conflictResolveError.empty());
+    ctx->ItemClick("Cancel");
+    ctx->Yield(3);
+    IM_CHECK_NO_RET(WindowIsLive(kModalTitle));
+    IM_CHECK_NO_RET(!g_ui.conflictResolveError.empty());
     ctx->ItemClick("Cancel");
     IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !WindowIsLive(kModalTitle); }, 30));
 }
