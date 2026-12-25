@@ -25,6 +25,7 @@
 #include "TrackerHttpClient.h"
 #include "TrackerHttpPure.h"
 #include "TrackerHttpUtils.h"
+#include "TrackerLabelsPure.h"
 
 #include <cpr/cpr.h>
 
@@ -739,8 +740,14 @@ bool ApplyGitHubLabelSetReplace(const std::string& baseUrl, const cpr::Header& h
         outError = TrackerErrorParse("GitHub issue response (label pre-fetch) was not a JSON object.");
         return false;
     }
-    const smatchet::github::LabelEditDiff diff =
-        smatchet::github::ComputeLabelEditDiff(smatchet::github::ExtractGitHubIssueLabelNames(issueJson), intended);
+    const std::vector<std::string> currentLabels = smatchet::github::ExtractGitHubIssueLabelNames(issueJson);
+    std::vector<std::string> wanted = intended;
+    std::string unclearLabel;
+    if (!TrackerLabelsPure::RejoinCurrentLabels(currentLabels, wanted, unclearLabel)) {
+        outError = TrackerErrorInvalidRequest(TrackerLabelsPure::UnclearLabelError(unclearLabel));
+        return false;
+    }
+    const smatchet::github::LabelEditDiff diff = smatchet::github::ComputeLabelEditDiff(currentLabels, wanted);
     if (!diff.ToAdd.empty()) {
         nlohmann::json body = nlohmann::json::object();
         body["labels"] = nlohmann::json(diff.ToAdd);

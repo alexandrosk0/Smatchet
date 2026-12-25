@@ -12,6 +12,7 @@
 #include "TrackerHttpClient.h"
 #include "TrackerHttpPure.h"
 #include "TrackerHttpUtils.h"
+#include "TrackerLabelsPure.h"
 
 #include <nlohmann/json.hpp>
 
@@ -228,8 +229,18 @@ Result<nlohmann::json, TrackerError> PlaneClient::BuildFieldPayload(const Tracke
     } else if (field.Id == "assignee") {
         outPayload["assignee"] = values.empty() ? nullptr : nlohmann::json(values[0]);
     } else if (field.Id == "labels") {
+        std::vector<std::string> known;
+        known.reserve(cachedLabels_.size());
+        std::transform(cachedLabels_.begin(), cachedLabels_.end(), std::back_inserter(known),
+                       [](const auto& l) { return l.Name; });
+        std::vector<std::string> wanted = values;
+        std::string unclearLabel;
+        if (!TrackerLabelsPure::RejoinKnownLabels(known, wanted, unclearLabel)) {
+            return Result<nlohmann::json, TrackerError>::Err(
+                TrackerErrorInvalidRequest(TrackerLabelsPure::UnclearLabelError(unclearLabel)));
+        }
         std::vector<std::string> labelIds;
-        for (const auto& val : values) {
+        for (const auto& val : wanted) {
             auto lIt =
                 std::find_if(cachedLabels_.begin(), cachedLabels_.end(), [&](const auto& l) { return l.Name == val; });
             std::string id = (lIt != cachedLabels_.end()) ? lIt->Id : val;

@@ -221,3 +221,30 @@ TEST_CASE("Plane comments — post converts markdown to comment_html; fetch maps
         CHECK(comments.error().Kind == TrackerErrorKind::NotFound);
     }
 }
+
+// #2951: labels are edited as comma-joined text, so a label with a comma in its name arrives as its parts.
+TEST_CASE("Plane BuildFieldPayload sends the id of a label with a comma in its name") {
+    JiraCatalogHttpFixture fx;
+    smatchet_tests::TestEnvGuard env;
+    SaveLoopbackPlaneConfig(fx);
+    ScriptProjectResolve(fx);
+    fx.ScriptJson(std::string("/api/v1/workspaces/ws/projects/") + kProjectUuid + "/labels/",
+                  nlohmann::json{{"results",
+                                  {{{"id", "l-1"}, {"name", "bug, urgent"}},
+                                   {{"id", "l-2"}, {"name", "new"}},
+                                   {{"id", "l-3"}, {"name", "a"}},
+                                   {{"id", "l-4"}, {"name", "a, b"}},
+                                   {{"id", "l-5"}, {"name", "b"}}}}});
+    PlaneClient client;
+    REQUIRE(client.FetchFieldCatalog(LoopbackPlaneConfig(fx), "SMT").has_value());
+
+    TrackerField labels;
+    labels.Id = "labels";
+    const auto built = client.BuildFieldPayload(labels, {"bug", "new", "urgent"});
+    REQUIRE(built.has_value());
+    CHECK(built.value() == nlohmann::json{{"labels", nlohmann::json::array({"l-2", "l-1"})}});
+
+    const auto unclear = client.BuildFieldPayload(labels, {"a", "b"}); // "a, b", or the two labels?
+    REQUIRE_FALSE(unclear.has_value());
+    CHECK(unclear.error().Detail.find("a, b") != std::string::npos);
+}

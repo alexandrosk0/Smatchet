@@ -836,3 +836,31 @@ TEST_CASE("FieldEditPipelineService refuses a parent link to another site, onlin
         CHECK(rig.svc.CommitOrQueue(req).Kind != FieldEditCommitKind::Failed);
     }
 }
+
+TEST_CASE("FieldEditPipelineService refuses an edit that keeps only a part of a label with a comma in its name") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    const std::shared_ptr<DocumentPayloadClient> client = std::make_shared<DocumentPayloadClient>();
+    client->SetDefaultIssueEditMetaSuccess({{"labels", true}});
+    client->Payload["labelIds"] = nlohmann::json::array({"id-1"});
+    TrackerField labels = MakeTextField("labels");
+    for (const char* name : {"bug, urgent", "urgent"}) {
+        TrackerFieldOption option;
+        option.Value = name;
+        labels.AllowedValueOptions.push_back(option);
+    }
+    for (const TrackerConnectivityState connectivity : {kOnline, kOffline}) {
+        FieldEditCommitRequest req = MakeCommit(labels, {"urgent"}, connectivity);
+        req.OriginalValue = "bug, urgent";
+        req.Target = rig.fieldDeps.FocusedTarget();
+        req.Target.Backend = client;
+        req.Target.BackendKey = "Linear@api.linear.app#0123abcd";
+        req.Target.Connectivity = connectivity;
+        const FieldEditCommitOutcome refused = rig.svc.CommitOrQueue(req);
+        CHECK(refused.Kind == FieldEditCommitKind::Failed);
+        CHECK(refused.Error.find("bug, urgent") != std::string::npos);
+
+        req.OriginalValue = "urgent"; // the issue never held the comma label
+        CHECK(rig.svc.CommitOrQueue(req).Kind != FieldEditCommitKind::Failed);
+    }
+}

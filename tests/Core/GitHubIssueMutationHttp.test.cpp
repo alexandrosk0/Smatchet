@@ -110,6 +110,29 @@ TEST_CASE("GitHub UpdateField labels — pre-fetch + diff issues one batch POST 
         CHECK(fx.RequestCount(kLabelsPath + "/stale") == 1);
         CHECK(fx.RequestCount(kIssuePath) == 1); // the pre-fetch GET; no PATCH for a labels-only edit
     }
+    SUBCASE("a label with a comma in its name is kept when another one is added (#2951)") {
+        fx.ScriptJson(kIssuePath, IssueWithLabels({"bug, urgent"}));
+        HttpRequestCapture capture;
+        fx.ScriptHandler(
+            kLabelsPath,
+            [&capture](const httplib::Request& req) {
+                capture.Push(req.body);
+                return nlohmann::json::array();
+            },
+            "POST");
+        CHECK(client.UpdateField("o/r#7", FieldWithId("labels"), {"bug,new,urgent"}).IsOk());
+        const std::vector<std::string> bodies = capture.Snapshot();
+        REQUIRE(bodies.size() == 1);
+        CHECK(nlohmann::json::parse(bodies[0]) == nlohmann::json{{"labels", nlohmann::json::array({"new"})}});
+        CHECK(fx.RequestCount(kLabelsPath + "/bug, urgent") == 0);
+    }
+    SUBCASE("half of a label with a comma in its name is refused and nothing is written (#2951)") {
+        fx.ScriptJson(kIssuePath, IssueWithLabels({"bug, urgent"}));
+        const TrackerError err = client.UpdateField("o/r#7", FieldWithId("labels"), {"bug"});
+        CHECK(err.Kind == TrackerErrorKind::InvalidRequest);
+        CHECK(err.Detail.find("bug, urgent") != std::string::npos);
+        CHECK(fx.RequestCount(kLabelsPath) == 0);
+    }
     SUBCASE("a stale label already removed server-side (DELETE 404) still converges") {
         fx.ScriptJson(kIssuePath, IssueWithLabels({"bug", "stale"}));
         fx.ScriptStatus(kLabelsPath + "/stale", 404, "DELETE");

@@ -107,6 +107,9 @@ bool RejoinKnownLabels(const std::vector<std::string>& known, std::vector<std::s
 bool EditCutsKnownLabel(const std::vector<std::string>& known, const std::vector<std::string>& original,
                         const std::vector<std::string>& intended, std::string& outUnclear);
 
+/// The reason shown when an edit is refused for `label`.
+std::string UnclearLabelError(const std::string& label);
+
 /// What ApplyLabelEvent did to the set.
 enum class LabelEventOutcome { Unchanged, Added, Removed };
 

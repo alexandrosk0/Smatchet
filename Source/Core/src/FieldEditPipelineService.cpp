@@ -33,6 +33,7 @@
 #include "TrackerError.h" // TrackerErrorKind::Cancelled (ClassifyMutationFailure)
 #include "Tracker/TrackerFieldValueParseExplain.h"
 #include "TrackerFieldValueUtils.h"
+#include "TrackerLabelsPure.h"
 
 namespace {
 
@@ -114,14 +115,30 @@ void ClassifyMutationFailure(const TrackerError& err, FieldEditResult& out) {
     out.ErrorCancelled = err.Kind == TrackerErrorKind::Cancelled;
 }
 
-// A pasted parent link is cut to its issue key, which another site can use too. Refuses the edits that would then
-// write something else than the user meant.
+// Some values lose part of their meaning on the way to the payload: a pasted parent link is cut to its issue key, which
+// another site can use too, and labels travel as comma-joined text, which cuts a label with a comma in its name.
+// Refuses the edits that would then write something else than the user meant.
 bool ValueMeansTheSameOnSite(const FieldEditCommitRequest& req, const std::string& backendKey, std::string& outError) {
     if (req.Field.Id == "parent") {
         const std::vector<std::string> parents = TrackerFieldPayloadPure::NonEmptyValues(req.Values);
         const std::string link = parents.empty() ? std::string() : TrimCopy(parents.front());
         if (TrackerParseExplain::LooksLikeUrl(link) && smatchet::cache_keys::LinkIsOnAnotherSite(link, backendKey)) {
             outError = "This link is on another site, so it cannot be the parent here. Paste an issue of this site.";
+            return false;
+        }
+    }
+    // GitHub's own write reads the issue's labels first and decides this with them.
+    if (req.Field.Id == "labels" && req.HasOriginalValue &&
+        smatchet::cache_keys::CacheBackendKeyKind(backendKey) != "GitHub") {
+        std::vector<std::string> known;
+        known.reserve(req.Field.AllowedValueOptions.size());
+        for (const TrackerFieldOption& option : req.Field.AllowedValueOptions) {
+            known.push_back(option.Value);
+        }
+        std::string label;
+        if (TrackerLabelsPure::EditCutsKnownLabel(known, TrackerLabelsPure::ParseCsv(req.OriginalValue), req.Values,
+                                                  label)) {
+            outError = TrackerLabelsPure::UnclearLabelError(label);
             return false;
         }
     }

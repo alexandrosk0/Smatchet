@@ -165,6 +165,11 @@ bool EditCutsKnownLabel(const std::vector<std::string>& known, const std::vector
     return false;
 }
 
+std::string UnclearLabelError(const std::string& label) {
+    return "The label \"" + label +
+           "\" has a comma in its name, so this change to the labels is not clear. Change them in the tracker.";
+}
+
 std::vector<std::string> SnapshotLabelPool::SuggestionsFor(const Snapshot& tickets, const std::string& currentValue) {
     if (!tickets) {
         return SortAndUniqueLabels(ParseCsv(currentValue));
