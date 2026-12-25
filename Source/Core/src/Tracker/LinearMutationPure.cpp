@@ -1,11 +1,21 @@
 #include "LinearMutationPure.h"
 
+#include "CommentNodeArrayPure.h"
+#include "GitHubClientHelpers.h" // ParseIso8601CreatedUpdated
+#include "JsonParseUtil.h"
+
+#include <algorithm>
 #include <cstddef>
+#include <iterator>
 #include <unordered_map>
 #include <utility>
 
 namespace smatchet {
 namespace linear {
+
+std::string StringOrEmpty(const nlohmann::json& node, const char* key) {
+    return node.is_object() ? JsonStringFieldOr(node, key) : std::string();
+}
 
 // === GraphQL documents (hand-written, mirroring LinearIssueSearch.cpp) ===
 
@@ -23,6 +33,11 @@ const char* IssueCreateMutationDocument() {
 
 const char* CommentCreateMutationDocument() {
     return "mutation($input: CommentCreateInput!){ commentCreate(input:$input){ success comment{ id } } }";
+}
+
+const char* IssueCommentsQueryDocument() {
+    return "query($id:String!,$after:String){ issue(id:$id){ comments(first:100, after:$after){ "
+           "nodes{ id body createdAt updatedAt user{ name displayName } } pageInfo{ hasNextPage endCursor } } } }";
 }
 
 // === Option / priority resolution ===
@@ -74,7 +89,7 @@ Result<nlohmann::json, TrackerError> BuildIssueUpdateInput(const TrackerField& f
     const std::string first = values.empty() ? std::string() : values.front();
 
     if (id == "summary") {
-        input["title"] = first;
+        input["summary"] = first; // ToIssueUpdateInput renames it when it is sent
     } else if (id == "description") {
         input["description"] = first; // Linear stores markdown verbatim
     } else if (id == "status") {
@@ -136,12 +151,16 @@ nlohmann::json BuildLabelIdsFromCsv(const std::string& labelsCsv, const TrackerF
     return labelIds;
 }
 
-Result<nlohmann::json, TrackerError>
-BuildIssueCreateInput(const IssueDraft& draft, const std::vector<TrackerField>& catalog, const std::string& teamId) {
+const char* const kCreateTeamKeyField = "__teamKey";
+
+Result<nlohmann::json, TrackerError> BuildIssueCreateInput(const IssueDraft& draft,
+                                                           const std::vector<TrackerField>& catalog,
+                                                           const std::string& teamId, const std::string& teamKey) {
     using PayloadResult = Result<nlohmann::json, TrackerError>;
-    if (teamId.empty()) {
-        return PayloadResult::Err(TrackerErrorInvalidRequest("Linear issue create requires a configured Team (set "
-                                                             "Preferences > Tracker > Backend & credentials > Team)"));
+    if (teamId.empty() && teamKey.empty()) {
+        return PayloadResult::Err(
+            TrackerErrorInvalidRequest("Linear issue create requires a configured Team (set "
+                                       "Preferences > Tracker > Backend & credentials > Team Key, or Team)"));
     }
 
     auto fieldOr = [&draft](const char* key) -> std::string {
@@ -171,7 +190,11 @@ BuildIssueCreateInput(const IssueDraft& draft, const std::vector<TrackerField>& 
     }
 
     nlohmann::json input = nlohmann::json::object();
-    input["teamId"] = teamId;
+    if (!teamId.empty()) {
+        input["teamId"] = teamId;
+    } else {
+        input[kCreateTeamKeyField] = teamKey;
+    }
     input["title"] = summary;
 
     const std::string description = fieldOr("description");
@@ -218,19 +241,16 @@ nlohmann::json BuildCommentCreateInput(const std::string& issueUuid, const std::
 
 bool ParseMutationSucceeded(const nlohmann::json& parsed, const char* mutationName, nlohmann::json& outIssue) {
     outIssue = nlohmann::json();
-    if (!parsed.is_object() || !parsed.contains("data") || !parsed["data"].is_object()) {
+    if (!HasMutationPayload(parsed, mutationName)) {
         return false;
     }
-    const nlohmann::json& data = parsed["data"];
-    if (!data.contains(mutationName) || !data[mutationName].is_object()) {
-        return false;
-    }
-    const nlohmann::json& payload = data[mutationName];
+    const nlohmann::json& payload = parsed["data"][mutationName];
     nlohmann::json::const_iterator issueIt = payload.find("issue");
     if (issueIt != payload.end() && issueIt->is_object()) {
         outIssue = *issueIt;
     }
-    return payload.value("success", false);
+    const auto success = payload.find("success");
+    return success != payload.end() && success->is_boolean() && success->get<bool>();
 }
 
 std::string ParseResolvedIssueUuid(const nlohmann::json& parsed, const std::string& identifier, std::string& outError) {
@@ -239,7 +259,7 @@ std::string ParseResolvedIssueUuid(const nlohmann::json& parsed, const std::stri
         outError = std::string("Linear issue '") + identifier + "' not found";
         return "";
     }
-    const std::string uuid = parsed["data"]["issue"].value("id", std::string());
+    const std::string uuid = StringOrEmpty(parsed["data"]["issue"], "id");
     if (uuid.empty()) {
         outError = std::string("Linear issue '") + identifier + "' resolved to an empty UUID";
     }
@@ -247,7 +267,101 @@ std::string ParseResolvedIssueUuid(const nlohmann::json& parsed, const std::stri
 }
 
 std::string ParseCreatedIssueIdentifier(const nlohmann::json& createdIssue) {
-    return createdIssue.is_object() ? createdIssue.value("identifier", std::string()) : std::string();
+    return StringOrEmpty(createdIssue, "identifier");
+}
+
+TrackerErrorKind LinearResponseErrorKind(const nlohmann::json& parsed) {
+    const auto errors = parsed.is_object() ? parsed.find("errors") : parsed.end();
+    if (!parsed.is_object() || errors == parsed.end() || !errors->is_array() || errors->empty()) {
+        return TrackerErrorKind::None;
+    }
+    TrackerErrorKind kind = TrackerErrorKind::InvalidRequest;
+    for (const nlohmann::json& error : *errors) {
+        const auto extensions = error.is_object() ? error.find("extensions") : error.end();
+        if (!error.is_object() || extensions == error.end()) {
+            continue;
+        }
+        const std::string code = StringOrEmpty(*extensions, "code");
+        if (code == "RATELIMITED") {
+            return TrackerErrorKind::RateLimited;
+        }
+        if (code == "INTERNAL_SERVER_ERROR" || StringOrEmpty(*extensions, "type") == "internal error") {
+            kind = TrackerErrorKind::ServerError;
+        }
+    }
+    return kind;
+}
+
+nlohmann::json ToIssueUpdateInput(const nlohmann::json& fields) {
+    nlohmann::json input = fields;
+    const auto summary = input.is_object() ? input.find("summary") : input.end();
+    if (input.is_object() && summary != input.end()) {
+        nlohmann::json title = std::move(*summary);
+        input.erase(summary);
+        input["title"] = std::move(title);
+    }
+    return input;
+}
+
+bool HasMutationPayload(const nlohmann::json& parsed, const char* mutationName) {
+    const auto data = parsed.is_object() ? parsed.find("data") : parsed.end();
+    if (!parsed.is_object() || data == parsed.end() || !data->is_object()) {
+        return false;
+    }
+    const auto payload = data->find(mutationName);
+    return payload != data->end() && payload->is_object();
+}
+
+std::string NextLinearCursor(const nlohmann::json& connection) {
+    const auto info = connection.is_object() ? connection.find("pageInfo") : connection.end();
+    if (!connection.is_object() || info == connection.end() || !info->is_object()) {
+        return std::string();
+    }
+    const auto more = info->find("hasNextPage");
+    return more != info->end() && more->is_boolean() && more->get<bool>() ? StringOrEmpty(*info, "endCursor")
+                                                                          : std::string();
+}
+
+bool AppendLinearCommentsPage(const nlohmann::json& parsed, std::vector<TrackerIssueComment>& comments,
+                              std::string& outNextCursor) {
+    outNextCursor.clear();
+    const nlohmann::json::json_pointer listPath("/data/issue/comments");
+    if (!parsed.is_object() || !parsed.contains(listPath) || !parsed.at(listPath).is_object()) {
+        return false;
+    }
+    const nlohmann::json& list = parsed.at(listPath);
+    const auto nodes = list.find("nodes");
+    if (nodes == list.end() || !nodes->is_array()) {
+        return false;
+    }
+    std::vector<TrackerIssueComment> page =
+        smatchet::tracker::MapCommentNodeArray(*nodes, [](const nlohmann::json& node) {
+            TrackerIssueComment comment;
+            comment.Id = StringOrEmpty(node, "id");
+            comment.Body = StringOrEmpty(node, "body");
+            const auto user = node.find("user"); // null for a comment an integration made
+            if (user != node.end()) {
+                comment.Author = StringOrEmpty(*user, "displayName");
+                if (comment.Author.empty()) {
+                    comment.Author = StringOrEmpty(*user, "name");
+                }
+            }
+            smatchet::github::ParseIso8601CreatedUpdated(StringOrEmpty(node, "createdAt"),
+                                                         StringOrEmpty(node, "updatedAt"), comment.CreatedAtSec,
+                                                         comment.UpdatedAtSec);
+            return comment;
+        });
+    comments.insert(comments.end(), std::make_move_iterator(page.begin()), std::make_move_iterator(page.end()));
+    outNextCursor = NextLinearCursor(list);
+    const auto info = list.find("pageInfo");
+    const bool more = info != list.end() && info->is_object() && info->value("hasNextPage", nlohmann::json()) == true;
+    return !more || !outNextCursor.empty(); // more pages that cannot be asked for
+}
+
+void SortCommentsOldestFirst(std::vector<TrackerIssueComment>& comments) {
+    std::stable_sort(comments.begin(), comments.end(), [](const TrackerIssueComment& a, const TrackerIssueComment& b) {
+        return a.CreatedAtSec < b.CreatedAtSec;
+    });
 }
 
 } // namespace linear

@@ -228,9 +228,14 @@ std::string RichToMarkdown(const std::string& rich) {
     return rich;
 }
 
+static bool IsAdfDocument(const nlohmann::json& value) {
+    const auto type = value.is_object() ? value.find("type") : value.end();
+    return value.is_object() && type != value.end() && *type == "doc";
+}
+
 // Convert the queued "mine" payload value (ADF doc object or HTML/markdown string) to markdown.
 std::string MineValueToMarkdown(const nlohmann::json& myVal) {
-    if (myVal.is_object() && myVal.value("type", std::string()) == "doc") {
+    if (IsAdfDocument(myVal)) {
         return MarkdownConvert::AdfToMarkdown(myVal);
     }
     if (myVal.is_string()) {
@@ -243,6 +248,46 @@ std::string MineValueToMarkdown(const nlohmann::json& myVal) {
     return std::string();
 }
 } // namespace OfflineFieldEditMergeDetail
+
+namespace {
+
+// The payload value of a text the user resolved in Markdown. `richKind` is what the tracker stores.
+nlohmann::json RichTextPayloadValue(const std::string& richKind, const std::string& markdown) {
+    if (richKind == "adf") {
+        return MarkdownConvert::MarkdownToAdf(markdown);
+    }
+    return richKind == "markdown" ? nlohmann::json(markdown)
+                                  : nlohmann::json(MarkdownConvert::MarkdownToHtml(markdown));
+}
+
+// A long text without a rich base: the tracker stores plain Markdown (Linear), or its value was blank (Jira, Plane).
+// Turns the scalar conflict in `ctx` into a `text` one, whose dialog holds a long text and keeps its formatting.
+void DescribeLongTextConflict(const nlohmann::json& fieldsPayload, const CachedTicket& fresh, nlohmann::json& ctx) {
+    const std::string fieldId = ctx["fieldId"].get<std::string>();
+    const char* richKind = nullptr;
+    auto queued = fieldsPayload.find(fieldId);
+    if (queued == fieldsPayload.end()) {
+        queued = fieldsPayload.find(fieldId + "_html");
+        richKind = "html";
+    } else if (OfflineFieldEditMergeDetail::IsAdfDocument(*queued)) {
+        richKind = "adf";
+    } else if (fieldId == "description" && queued->is_string()) {
+        richKind = "markdown";
+    }
+    if (queued == fieldsPayload.end() || richKind == nullptr) {
+        return;
+    }
+    ctx["kind"] = "text";
+    ctx["richKind"] = richKind;
+    ctx["mine"] = std::string(richKind) == "markdown" ? queued->get<std::string>()
+                                                      : OfflineFieldEditMergeDetail::MineValueToMarkdown(*queued);
+    const std::string theirsRich = fresh.GetFieldRichValue(fieldId);
+    if (!theirsRich.empty()) {
+        ctx["theirs"] = OfflineFieldEditMergeDetail::RichToMarkdown(theirsRich);
+    }
+}
+
+} // namespace
 
 OfflineQueueService::OfflineQueueService(IOfflineQueueDeps& deps)
     : deps_(deps), snapshot_("OfflineQueueService", deps, [](ISyncCache& cache, OfflineQueueSnapshot& next) {
@@ -832,13 +877,13 @@ bool OfflineQueueService::ResolveFieldEditConflict(std::int64_t id, const std::s
         return false;
     ScopeExit republish([this]() { RefreshSnapshotAsync(true); });
     // ADR-0016 resolution shapes. A rich `text` resolution reconverts the resolved Markdown to
-    // ADF/HTML via `richKind` and writes it into the payload key. A `scalar` resolution rebuilds
-    // the payload through the production `BuildFieldPayload` builder so structured fields keep
-    // their `{"id":...}` / array shape (#854 — a bare display string dead-letters with HTTP 400).
-    // An `unverified` resolution ("Force Mine") keeps the original queued payload, minus an Original Estimate
-    // edit's copy of the remaining estimate. A queued sprint / estimate edit is rebuilt in its own shape (sprint id /
-    // `timetracking` object). A `scalar_mine` resolution ("Use Mine") keeps the queued payload as it is: the
-    // dialog's text can lack the user's value, or name it in a form the builder does not take (#3291).
+    // ADF/HTML via `richKind` (`markdown` keeps it as it is) and writes it into the payload key. A `scalar` resolution
+    // rebuilds the payload through the production `BuildFieldPayload` builder so structured fields keep their
+    // `{"id":...}` / array shape (#854 — a bare display string dead-letters with HTTP 400). An `unverified` resolution
+    // ("Force Mine") keeps the original queued payload, minus an Original Estimate edit's copy of the remaining
+    // estimate. A queued sprint / estimate edit is rebuilt in its own shape (sprint id / `timetracking` object). A
+    // `scalar_mine` resolution ("Use Mine") keeps the queued payload as it is: the dialog's text can lack the user's
+    // value, or name it in a form the builder does not take (#3291).
     const bool isUnverified = (kind == "unverified");
     const bool isScalarMine = (kind == "scalar_mine");
     const bool isRichText = (kind != "scalar" && !isUnverified && !isScalarMine);
@@ -902,11 +947,7 @@ bool OfflineQueueService::ResolveFieldEditConflict(std::int64_t id, const std::s
                 if (special == TrackerFieldPayloadPure::SpecialPayloadRebuild::Rebuilt) {
                     newPayload = std::move(specialPayload);
                 } else if (isRichText) {
-                    if (richKind == "adf") {
-                        newPayload[payloadKey] = MarkdownConvert::MarkdownToAdf(resolvedValue);
-                    } else {
-                        newPayload[payloadKey] = MarkdownConvert::MarkdownToHtml(resolvedValue);
-                    }
+                    newPayload[payloadKey] = RichTextPayloadValue(richKind, resolvedValue);
                 } else if (!RebuildScalarResolutionPayload(row, schema, newPayload, payloadKey, resolvedValue)) {
                     return false;
                 }
@@ -1269,6 +1310,7 @@ OfflineQueueService::ResolveFieldEditScalarConflict(const PendingFieldEditRecord
     }
     ctx["theirs"] = theirs;
     ctx["fieldId"] = fid;
+    DescribeLongTextConflict(fieldsPayload, fresh, ctx);
     // The resolver's hint and rejection text depend on what the field takes, and a Jira sprint is a custom field
     // whose id does not say so (#2513). The queued sprint payload shape needs no loaded catalog, and the catalog
     // check covers a sprint field queued in another shape. Other fields carry no kind member at all.
@@ -1278,7 +1320,7 @@ OfflineQueueService::ResolveFieldEditScalarConflict(const PendingFieldEditRecord
         ctx["fieldKind"] = "sprint";
     }
     const std::string auditOp = BackendAuditTrail::MakeOperationId("offline-field-conflict");
-    const nlohmann::json auditData{{"pending_field_edit_id", row.Id}, {"field_id", fid}, {"kind", "scalar"}};
+    const nlohmann::json auditData{{"pending_field_edit_id", row.Id}, {"field_id", fid}, {"kind", ctx["kind"]}};
     BackendAuditTrail::AppendBegin("offline_field_edit_conflict", FieldEditAuditSource::Current(), row.IssueKey,
                                    auditOp, auditData);
     RunFieldEditCacheMutation(

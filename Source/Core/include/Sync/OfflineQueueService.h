@@ -150,7 +150,7 @@ class OfflineQueueService {
     /// Replace the queued payload with a user-resolved version and clear the conflict flag.
     /// The edit will be retried on the next TickOfflineFieldEdits pass. `kind` (text|scalar|scalar_mine|
     /// unverified, ADR-0016) selects how the resolution is applied: `text` reconverts
-    /// `resolvedValue` Markdown→ADF/HTML via `richKind` into the payload key; `scalar` rebuilds
+    /// `resolvedValue` Markdown→ADF/HTML via `richKind` (`markdown`: unchanged) into the payload key; `scalar` rebuilds
     /// the payload via the production `BuildFieldPayload` builder so a structured field keeps its
     /// `{"id":...}` / array shape (a bare display string dead-letters with HTTP 400 — #854; string
     /// fields come back bare, and without the field's schema only a queued plain text is replaced); `scalar_mine` ("Use

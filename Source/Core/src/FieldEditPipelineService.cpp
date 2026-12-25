@@ -90,6 +90,97 @@ void ClassifyMutationFailure(const TrackerError& err, FieldEditResult& out) {
     out.ErrorCancelled = err.Kind == TrackerErrorKind::Cancelled;
 }
 
+// True when writing `field` replaces a whole list of assignees (Jira's holds one person).
+bool HoldsSeveralAssignees(const TrackerField& field, ITrackerBackend* backend) {
+    const ITrackerIssueMutations* const mutations = backend ? backend->Mutations() : nullptr;
+    return field.Id == "assignee" && mutations && mutations->ReplacesAllAssignees();
+}
+
+// The names in a joined display value, sorted for a comparison that ignores their order.
+std::vector<std::string> SortedNames(const std::string& joined) {
+    std::vector<std::string> names = SplitAndTrim(joined);
+    std::sort(names.begin(), names.end());
+    names.erase(std::unique(names.begin(), names.end()), names.end());
+    return names;
+}
+
+// The assignees `stored` (a row's or a base's text) names, sorted. A row just created from a draft can still hold ids.
+std::vector<std::string> ShownAssignees(const TrackerField& field, const ITrackerBackend& backend,
+                                        const std::string& stored) {
+    return SortedNames(backend.Reader().ResolveDisplayValue(field.Id, &field, stored));
+}
+
+// Two people with one name cannot be told apart in a row, so an edit could swap one for the other. Returns false with
+// the reason in `outError` when `names`, the issue's assignees, hold such a name. The reason names nobody: it is kept
+// in the audit trail, which bug reports copy.
+bool AssigneeNamesAreDistinct(const std::string& issueId, const TrackerField& field,
+                              const std::vector<std::string>& names, std::string& outError) {
+    for (const std::string& name : names) {
+        const std::string* firstId = nullptr;
+        for (const TrackerFieldOption& option : field.AllowedValueOptions) {
+            if (option.Value != name || (firstId != nullptr && *firstId == option.Id)) {
+                continue;
+            }
+            if (firstId != nullptr) {
+                outError = "Not saved: an assignee of " + issueId +
+                           " shares a name with someone else. Change its assignees on the tracker's own page.";
+                return false;
+            }
+            firstId = &option.Id;
+        }
+    }
+    return true;
+}
+
+// An assignee field that holds several people is written as a whole, so an edit made from an outdated row would
+// remove someone the user never saw. Re-reads the issue and returns true when the edit may go out: the assignees
+// are still the ones it started from, already the ones it asks for, or all kept by it. An edit with no starting value
+// (the issue is not loaded) may only add people. On false `out` says why; a retryable read failure lets the caller
+// queue the edit, and the replay compares again (QueuePreparedEdit refuses one it could not compare).
+bool AssigneesAllowEdit(const FieldEditCommitRequest& req, ITrackerBackend& backend, const std::string& newDisplay,
+                        FieldEditResult& out) {
+    if (!HoldsSeveralAssignees(req.Field, &backend)) {
+        return true;
+    }
+    const TrackerConfig cfg = ConfigManager::Load();
+    const Result<std::vector<CachedTicket>, TrackerError> fetched =
+        backend.Reader().FetchIssuesForKeys(cfg, {req.IssueId}, ConfigManager::LoadViewsOrBootstrap(cfg));
+    if (!fetched) {
+        out.Error = "Not saved: the current assignees could not be read. " + fetched.error().Detail;
+        ClassifyMutationFailure(fetched.error(), out);
+        return false;
+    }
+    const std::vector<CachedTicket>& rows = fetched.value();
+    const auto row =
+        std::find_if(rows.begin(), rows.end(), [&req](const CachedTicket& t) { return t.id == req.IssueId; });
+    if (row == rows.end()) {
+        out.Error = "Not saved: " + req.IssueId + " was not found, so its current assignees are unknown.";
+        return false;
+    }
+    const std::string current = row->GetFieldValue(req.Field.Id);
+    const std::vector<std::string> now = SortedNames(current);
+    const std::vector<std::string> wanted = SortedNames(newDisplay);
+    const std::vector<std::string> base = ShownAssignees(req.Field, backend, req.OriginalValue);
+    if (!AssigneeNamesAreDistinct(req.IssueId, req.Field, now, out.Error)) {
+        return false;
+    }
+    const auto contains = [](const std::vector<std::string>& all, const std::vector<std::string>& some) {
+        return std::includes(all.begin(), all.end(), some.begin(), some.end());
+    };
+    // `contains` twice: people were only added since, and the edit keeps them all. A second tick made while the
+    // first was still being sent looks like this.
+    const bool allowed =
+        now == wanted ||
+        (req.HasOriginalValue ? now == base || (contains(now, base) && contains(wanted, now)) : contains(wanted, now));
+    if (!allowed) {
+        out.Error = "Not saved: the assignees of " + req.IssueId +
+                    " changed since this row was read. Refresh the issue and edit it again.";
+        LOG_WARN("FieldEditPipelineService: assignee edit of issue=%s refused; the assignees changed since it was read",
+                 req.IssueId.c_str());
+    }
+    return allowed;
+}
+
 } // namespace
 
 FieldEditPipelineService::FieldEditPipelineService(IFieldEditDeps& deps, EditMetaCacheService& editMeta,
@@ -210,6 +301,10 @@ bool FieldEditPipelineService::TryBuildFieldEditPayloadForNetwork(
         }
         displayValue += backend->Reader().ResolveDisplayValue(field.Id, &field, values[i]);
     }
+    if (HoldsSeveralAssignees(field, backend.get())) {
+        // Rows from the tracker hold the names sorted, and the change monitor compares the text as it is.
+        displayValue = JoinStrings(SortedNames(displayValue), ", ");
+    }
     outDisplayValues[field.Id] = std::move(displayValue);
     return true;
 }
@@ -255,6 +350,9 @@ FieldEditResult FieldEditPipelineService::SubmitFieldEditNetworkOnly(const Field
     nlohmann::json fieldsPayload;
     std::unordered_map<std::string, std::string> displayValues;
     if (!TryBuildFieldEditPayloadForNetwork(req, target, fieldsPayload, displayValues, result.Error)) {
+        return result;
+    }
+    if (!AssigneesAllowEdit(req, *target.Backend, displayValues[req.Field.Id], result)) {
         return result;
     }
     if (!ApplyFieldUpdateWithEditMetaRetry(req, target, fieldsPayload, *mutations, result)) {
@@ -488,6 +586,19 @@ FieldEditCommitOutcome FieldEditPipelineService::QueuePreparedEdit(const FieldEd
         // No queue namespace means replay could never pick the row up: refuse rather than orphan it.
         out.Error = "This edit is not tied to a tracker, so it cannot be saved offline.";
         return out;
+    }
+    if (HoldsSeveralAssignees(req.Field, target.Backend.get())) {
+        // The replay only compares the starting text with the tracker's: without one it would replace people nobody
+        // saw, and with a shared name it could swap two people.
+        if (!req.HasOriginalValue) {
+            out.Error = "Not saved: the current assignees of " + req.IssueId +
+                        " are unknown. Try again when the tracker is reachable.";
+            return out;
+        }
+        if (!AssigneeNamesAreDistinct(req.IssueId, req.Field,
+                                      ShownAssignees(req.Field, *target.Backend, req.OriginalValue), out.Error)) {
+            return out;
+        }
     }
     FieldEditResult prepared;
     std::string payloadJson;

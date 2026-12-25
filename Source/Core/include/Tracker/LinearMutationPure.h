@@ -10,6 +10,7 @@
 // without a network stack — the hermetic half of the Linear write-path coverage
 // (the live half is the credential-gated smoke). Null/missing-safe per Pillar 3.
 
+#include "ITrackerCollaboration.h"
 #include "IssueDraft.h"
 #include "SmatchetResult.h"
 #include "TrackerError.h"
@@ -30,6 +31,7 @@ const char* ResolveIssueQueryDocument();
 const char* IssueUpdateMutationDocument();
 const char* IssueCreateMutationDocument();
 const char* CommentCreateMutationDocument();
+const char* IssueCommentsQueryDocument();
 
 // === Option / priority resolution ===
 
@@ -51,17 +53,23 @@ bool MapPriorityValueToInt(const std::string& value, int& outPriority);
 /// Map a Smatchet field id + its set-replace values to a single IssueUpdateInput
 /// key/value. Unknown field id → Err "field not editable on Linear". SET-REPLACE:
 /// `values` is the full intended set, so single-valued keys take values.front()
-/// (empty clears) and labelIds takes the whole array.
+/// (empty clears) and labelIds takes the whole array. The title stays under `summary` until it is sent
+/// (ToIssueUpdateInput), because the offline conflict dialog looks for the field's own id.
 Result<nlohmann::json, TrackerError> BuildIssueUpdateInput(const TrackerField& field,
                                                            const std::vector<std::string>& values);
 
-/// Build an IssueCreateInput from a draft + catalog. `teamId` is REQUIRED (the
-/// Linear create scope) and must be non-empty — the caller resolves it from
-/// cfg.LinearTeamId. Err when teamId or the title (summary) is empty. Select-like
-/// values resolve display→UUID via the matching catalog field's options.
+/// Out-of-band create-payload key: the team's key ("ENG"), carried when no team id is
+/// configured. LinearClient::CreateIssue swaps it for `teamId`; it never reaches Linear.
+extern const char* const kCreateTeamKeyField;
+
+/// Build an IssueCreateInput from a draft + catalog. The team is REQUIRED (the Linear
+/// create scope): `teamId` wins, else `teamKey` travels under kCreateTeamKeyField. Err
+/// when both, or the title (summary), are empty. Select-like values resolve
+/// display→UUID via the matching catalog field's options.
 Result<nlohmann::json, TrackerError> BuildIssueCreateInput(const IssueDraft& draft,
                                                            const std::vector<TrackerField>& catalog,
-                                                           const std::string& teamId);
+                                                           const std::string& teamId,
+                                                           const std::string& teamKey = std::string());
 
 /// Build a CommentCreateInput { issueId, body }. `issueUuid` is the resolved node
 /// UUID; `body` is stored as markdown verbatim.
@@ -90,6 +98,31 @@ std::string ParseResolvedIssueUuid(const nlohmann::json& parsed, const std::stri
 /// `issue` node (the value ParseMutationSucceeded wrote to `outIssue`). Empty when
 /// absent — a "created, key unknown" case the caller maps to Ok(empty).
 std::string ParseCreatedIssueIdentifier(const nlohmann::json& createdIssue);
+
+/// `node[key]` when `node` is an object holding a string there, else empty.
+std::string StringOrEmpty(const nlohmann::json& node, const char* key);
+
+/// What the answer's GraphQL `errors` mean: RateLimited for the code RATELIMITED, ServerError for an internal error
+/// (the write may have been applied), InvalidRequest for any other error, None without errors.
+TrackerErrorKind LinearResponseErrorKind(const nlohmann::json& parsed);
+
+/// The IssueUpdateInput of a payload that keeps the grid's field names (BuildIssueUpdateInput): `summary` becomes
+/// `title`. Linear's own names pass through.
+nlohmann::json ToIssueUpdateInput(const nlohmann::json& fields);
+
+/// True when the answer holds a payload object for `mutationName`. Without one nobody knows whether the write ran.
+bool HasMutationPayload(const nlohmann::json& parsed, const char* mutationName);
+
+/// The cursor of a GraphQL connection's next page; empty when `pageInfo` names none.
+std::string NextLinearCursor(const nlohmann::json& connection);
+
+/// Appends one page of an IssueCommentsQueryDocument answer to `comments`, bodies as Linear's Markdown. False when the
+/// answer holds no comment list, or says that more follow without a cursor to ask for them.
+bool AppendLinearCommentsPage(const nlohmann::json& parsed, std::vector<TrackerIssueComment>& comments,
+                              std::string& outNextCursor);
+
+/// The order the comments window shows; Linear's own order is not relied on.
+void SortCommentsOldestFirst(std::vector<TrackerIssueComment>& comments);
 
 } // namespace linear
 } // namespace smatchet

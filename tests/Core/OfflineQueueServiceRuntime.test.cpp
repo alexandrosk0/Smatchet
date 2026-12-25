@@ -20,6 +20,7 @@
 #include "IssueCreatePipeline.h" // kAmbiguousCreateReason
 #include "PendingActionPolicyPure.h"
 #include "IssueDraft.h"
+#include "MarkdownConvert.h"
 #include "OfflineQueueReplayPolicy.h"
 #include "OfflineQueueService.h"
 #include "Sync/PendingActionQueueService.h"
@@ -32,6 +33,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -664,6 +666,65 @@ TEST_CASE("OfflineQueueServiceRuntime: scalar conflict suspends with kind:scalar
     CHECK(row.ConflictContextJson.find("fieldKind") == std::string::npos);
     CHECK(svc.GetDeadPendingFieldEdits().empty());
     CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 0u);
+}
+
+// A description without a rich base: a tracker that stores plain Markdown (Linear), or one that was blank (Jira,
+// Plane). Both sides go through the dialog's text pane and back into the tracker's own format, whole and with
+// formatting.
+TEST_CASE("OfflineQueueServiceRuntime: a description changed on the tracker is resolved as a long text" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    const std::string longMine = "**mine** " + std::string(12 * 1024, 'x');
+    const std::string theirs = "a **bold** text";
+    CachedTicket fresh;
+    fresh.id = "ENG-1";
+    fresh.fieldValues["description"] = "a bold text";
+    std::string base;
+    std::string key = "description";
+    std::string richKind;
+    std::function<nlohmann::json(const std::string&)> stored;
+    SUBCASE("plain Markdown") {
+        base = "old text";
+        richKind = "markdown";
+        fresh.fieldValues["description"] = theirs;
+        stored = [](const std::string& md) { return nlohmann::json(md); };
+    }
+    SUBCASE("a Jira document") {
+        richKind = "adf";
+        stored = [](const std::string& md) { return MarkdownConvert::MarkdownToAdf(md); };
+        fresh.fieldRichValues["description"] = stored(theirs).dump();
+    }
+    SUBCASE("Plane HTML") {
+        key = "description_html";
+        richKind = "html";
+        stored = [](const std::string& md) { return nlohmann::json(MarkdownConvert::MarkdownToHtml(md)); };
+        fresh.fieldRichValues["description"] = stored(theirs).get<std::string>();
+    }
+    deps.BackendImpl->SetFetchIssuesForKeysResult(true, {fresh});
+
+    OfflineQueueService svc(deps);
+    std::string err;
+    const std::string payload = nlohmann::json{{key, stored(longMine)}}.dump();
+    const auto id = svc.QueueFieldEditOffline("ENG-1", "description", payload, err, std::string(), base, true);
+    REQUIRE(id > 0);
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineFieldEdits();
+
+    REQUIRE(svc.GetPendingFieldEdits().size() == 1u);
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 0u);
+    const auto suspended = svc.GetPendingFieldEdits().front();
+    REQUIRE(suspended.HasMergeConflict);
+    const nlohmann::json context = nlohmann::json::parse(suspended.ConflictContextJson);
+    CHECK(context["kind"] == "text");
+    CHECK(context["richKind"] == richKind);
+    for (const char* side : {"mine", "theirs"}) {
+        const std::string chosen = context[side].get<std::string>();
+        REQUIRE(svc.ResolveFieldEditConflict(id, chosen, richKind, "text"));
+        const auto resolved = svc.GetPendingFieldEdits().front();
+        const nlohmann::json expected = {{key, stored(side == std::string("mine") ? longMine : theirs)}};
+        CHECK(nlohmann::json::parse(resolved.FieldsPayloadJson) == expected);
+    }
 }
 
 // ---------------------------------------------------------------------------

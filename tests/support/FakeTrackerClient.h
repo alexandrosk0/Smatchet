@@ -495,6 +495,10 @@ class FakeTrackerClient : public ITrackerBackend,
         return Result<nlohmann::json, TrackerError>::Ok(nlohmann::json{{"values", std::move(arr)}});
     }
 
+    /// Default true: this fake stands in for Jira unless a test says otherwise.
+    bool RequiresIssueType() const override { return requiresIssueType_; }
+    bool ReplacesAllAssignees() const override { return replacesAllAssignees_; }
+
     Result<nlohmann::json, TrackerError> BuildCreatePayload(const IssueDraft& draft,
                                                             const std::vector<TrackerField>& /*catalog*/) override {
         ++buildCreatePayloadCalls_;
@@ -1032,6 +1036,8 @@ class FakeTrackerClient : public ITrackerBackend,
         defaultAddIssueToSprint_.Error = error;
     }
 
+    void SetRequiresIssueType(bool value) { requiresIssueType_ = value; }
+    void SetReplacesAllAssignees(bool value) { replacesAllAssignees_ = value; }
     void SetBuildCreatePayloadResult(bool ok, nlohmann::json payload, const std::string& error = std::string()) {
         buildCreatePayloadOk_ = ok;
         buildCreatePayloadResult_ = std::move(payload);
@@ -1450,6 +1456,8 @@ class FakeTrackerClient : public ITrackerBackend,
     std::map<std::string, std::vector<TrackerIssueAttachment>> listedAttachments_;
 
     // BuildXPayload
+    bool requiresIssueType_ = true;
+    bool replacesAllAssignees_ = false;
     bool buildCreatePayloadOk_ = true;
     nlohmann::json buildCreatePayloadResult_ = nlohmann::json::object();
     std::string buildCreatePayloadError_;
