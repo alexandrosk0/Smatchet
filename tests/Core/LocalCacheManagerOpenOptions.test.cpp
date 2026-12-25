@@ -17,6 +17,11 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <vector>
+
+#if !defined(_WIN32)
+#include <sys/stat.h>
+#endif
 
 TEST_CASE("LocalCacheManager open: an abort ends a wait on a locked file promptly") {
     smatchet_tests::TempDbFile file("smatchet_open_abort_");
@@ -212,4 +217,82 @@ TEST_CASE("LocalCacheManager corruption latch: a write path with its own catch r
     CHECK_FALSE(mgr.CorruptionSuspected());
     LocalCacheManagerTestAccess::NoteIfCorruption(mgr, SQLITE_CORRUPT);
     CHECK(mgr.CorruptionSuspected());
+}
+
+TEST_CASE("LocalCacheManager open: a left-over journal of a transaction over several files is used up (today)") {
+    smatchet_tests::TempDbFile file("smatchet_open_journal_");
+    {
+        LocalCacheManager mgr(file.Path());
+        REQUIRE(mgr.EnqueuePendingCreate("Jira@test#1", "{}") > 0);
+    }
+    const std::string journal = file.Path() + "-journal";
+    {
+        std::ofstream out(journal.c_str(), std::ios::binary);
+        out << std::string(512, 'x') << std::string("\xd9\xd5\x05\xf9\x20\xa1\x63\xd7", 8);
+        REQUIRE(out.good());
+    }
+    LocalCacheManager mgr(file.Path());
+    CHECK(LocalCacheManagerTestAccess::QueryInt(mgr, "SELECT COUNT(*) FROM pending_creates") == 1);
+    CHECK_FALSE(ghc::filesystem::exists(journal));
+}
+
+#if !defined(_WIN32)
+TEST_CASE("LocalCacheManager open: a new cache file gets the umask's permissions (today)") {
+    smatchet_tests::TempDbFile file("smatchet_open_mode_");
+    const mode_t before = ::umask(022);
+    { LocalCacheManager mgr(file.Path()); }
+    (void)::umask(before);
+    struct stat info;
+    REQUIRE(::stat(file.Path().c_str(), &info) == 0);
+    CHECK((info.st_mode & 0777) == 0644);
+}
+#endif
+
+TEST_CASE("LocalCacheManager corruption latch: an error in a queue table is not noticed (today, #2993)") {
+    smatchet_tests::TempDbFile file("smatchet_corruption_latch_queue_");
+    const std::vector<const char*> tables = {"pending_creates", "pending_field_edits", "pending_actions"};
+    { LocalCacheManager cache(file.Path()); }
+    std::vector<long long> offsets;
+    {
+        SQLite::Database raw(file.Path(), SQLite::OPEN_READWRITE);
+        raw.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+        const long long pageSize = raw.execAndGet("PRAGMA page_size").getInt64();
+        for (const char* table : tables) {
+            SQLite::Statement root(raw, "SELECT rootpage FROM sqlite_master WHERE name = ?");
+            root.bind(1, table);
+            REQUIRE(root.executeStep());
+            offsets.push_back((root.getColumn(0).getInt64() - 1) * pageSize);
+        }
+    }
+    LocalCacheManager cache(file.Path());
+    REQUIRE_FALSE(cache.CorruptionSuspected());
+    {
+        std::fstream bytes(file.Path(), std::ios::in | std::ios::out | std::ios::binary);
+        const std::string junk(64, '\x7f');
+        for (const long long offset : offsets) {
+            bytes.seekp(offset);
+            bytes.write(junk.data(), static_cast<std::streamsize>(junk.size()));
+        }
+        REQUIRE(bytes.good());
+    }
+    LocalCacheManagerTestAccess::WithGuard(cache, [&cache](const LocalCacheManager::ConnGuard& guard) {
+        sqlite3_db_release_memory(
+            LocalCacheManagerTestAccess::Conn(cache, guard).getHandle()); // pages read by the open
+    });
+    SUBCASE("create") { CHECK_THROWS(cache.EnqueuePendingCreate("Jira", "{}")); }
+    SUBCASE("create, read") { CHECK_THROWS(cache.LoadPendingCreates()); }
+    SUBCASE("field edit, read") { CHECK_THROWS(cache.LoadPendingFieldEdits()); }
+    SUBCASE("action, read") { CHECK_THROWS(cache.LoadPendingActions()); }
+    CHECK_FALSE(cache.CorruptionSuspected());
+}
+
+TEST_CASE("LocalCacheManager corruption latch: it is lost when the same file is reopened (today, #3011)") {
+    smatchet_tests::TempDbFile file("smatchet_corruption_latch_lost_");
+    {
+        LocalCacheManager cache(file.Path());
+        CHECK_THROWS(LocalCacheManagerTestAccess::ThrowFromTxn(cache, SQLITE_CORRUPT));
+        REQUIRE(cache.CorruptionSuspected());
+    }
+    LocalCacheManager cache(file.Path()); // what a repair that failed puts back
+    CHECK_FALSE(cache.CorruptionSuspected());
 }
