@@ -27,6 +27,7 @@ extern "C" void SmatchetRegisterMcpPrefsCommitGateTests(ImGuiTestEngine* engine)
 #endif
 extern "C" void SmatchetRegisterSyncStallVisibleCueTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterAnnotateBeforeClCueTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterAnnotateEntryScrollTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterToolbarAppendCacheCueTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterAttachmentThumbnailLoadingCueTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterImageTextureCacheEvictionTests(ImGuiTestEngine* engine);
@@ -131,6 +132,7 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
 #endif
     SmatchetRegisterSyncStallVisibleCueTests(engine);
     SmatchetRegisterAnnotateBeforeClCueTests(engine);
+    SmatchetRegisterAnnotateEntryScrollTests(engine);
     SmatchetRegisterToolbarAppendCacheCueTests(engine);
     SmatchetRegisterAttachmentThumbnailLoadingCueTests(engine);
     SmatchetRegisterImageTextureCacheEvictionTests(engine);

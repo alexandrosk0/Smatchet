@@ -7,7 +7,9 @@
 #include "Ui/P4ClPreview.h"
 
 #include <chrono>
+#include <string>
 #include <utility>
+#include <vector>
 
 namespace AnnotateInternal {
 
@@ -264,5 +266,55 @@ void PollDetails() {
         State().detailPhase[i] = 2;
     }
 }
+
+#if defined(SMATCHET_BUILD_UI_TESTS)
+// Bucket-E seams for the Entry tab (tests/ui/annotate_entry_scroll.test.cpp): show a loaded file of `lineCount` lines
+// without p4, draw its tab, and tell whether the one scroll to the target line is done. End clears the rows.
+extern "C" void SmatchetUiTestAnnotateEntryTabBegin(int lineCount, int targetLine) {
+    AnnotateRow row;
+    row.PathForP4 = "//depot/ui_test.cpp";
+    row.Parsed.LineNumber = targetLine;
+    DetailPack pack;
+    for (int i = 1; i <= lineCount; ++i) {
+        P4AnnotatedLine line;
+        line.SourceLine = i;
+        line.Code = "int value" + std::to_string(i) + " = 0;";
+        pack.Lines.push_back(std::move(line));
+    }
+    std::lock_guard<std::mutex> lk(State().displayMutex);
+    State().displayRows.assign(1, row);
+    State().detailFuts.assign(1, std::shared_future<DetailPack>());
+    State().detailPhase.assign(1, 2);
+    State().detailData.assign(1, std::move(pack));
+    State().detailScrolled.assign(1, false);
+}
+
+extern "C" void SmatchetUiTestDrawAnnotateEntryTab(AppController* app) {
+    std::vector<AnnotateRow> rows;
+    {
+        std::lock_guard<std::mutex> lk(State().displayMutex);
+        rows = State().displayRows;
+    }
+    if (app == nullptr || rows.empty()) {
+        return;
+    }
+    const std::string noIssue;
+    AnnotateDrawCtx ctx{*app, nullptr, noIssue, State().annotateCfg.UiColors, rows, rows.size(), false, 0};
+    DrawAnnotateEntryTab(ctx, 0);
+}
+
+extern "C" bool SmatchetUiTestAnnotateEntryTabScrolled() {
+    return !State().detailScrolled.empty() && State().detailScrolled[0];
+}
+
+extern "C" void SmatchetUiTestAnnotateEntryTabEnd() {
+    std::lock_guard<std::mutex> lk(State().displayMutex);
+    State().displayRows.clear();
+    State().detailFuts.clear();
+    State().detailPhase.clear();
+    State().detailData.clear();
+    State().detailScrolled.clear();
+}
+#endif
 
 } // namespace AnnotateInternal

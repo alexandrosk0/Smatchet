@@ -102,6 +102,7 @@ set(_SMATCHET_UI_TEST_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/whisper_ai_assistant_autosend.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/sync_stall_visible_cue.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/annotate_before_cl_cue.test.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/annotate_entry_scroll.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/toolbar_append_cache_cue.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/attachment_thumbnail_loading_cue.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/image_texture_cache_eviction.test.cpp"
