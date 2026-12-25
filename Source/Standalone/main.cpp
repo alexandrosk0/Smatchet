@@ -1150,12 +1150,14 @@ static int RunFrameLoop(MainBootState& boot) {
         mainWindowOwner.reset();
         smatchet::standalone::ShutdownApplication(bootCtx);
     } catch (const std::exception& ex) {
+        smatchet::diagnostics::CrashSinkRecordFatalException(ex.what());
+        ::fprintf(stderr, "Exception caught in entry point: %s\n", ex.what()); // CLI stdout — for a terminal start
         smatchet::standalone::ShutdownApplication(bootCtx);
-        ::fprintf(stderr, "Exception caught in entry point: %s\n", ex.what()); // pre-logger-init — LOG_* unavailable
         exitCode = 1;
-    } catch (...) { // catch-all-ok: top-level entry-point reporter — fprintf below (logger unavailable at shutdown)
+    } catch (...) { // catch-all-ok: top-level entry-point reporter — recorded below
+        smatchet::diagnostics::CrashSinkRecordFatalException("unknown exception type");
+        ::fprintf(stderr, "Unknown exception caught in entry point.\n"); // CLI stdout — for a terminal start
         smatchet::standalone::ShutdownApplication(bootCtx);
-        ::fprintf(stderr, "Unknown exception caught in entry point.\n"); // pre-logger-init — LOG_* unavailable
         exitCode = 1;
     }
 

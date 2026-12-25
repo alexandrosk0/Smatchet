@@ -1,6 +1,7 @@
 // query_facets doctest — the clause editor behind the grid's facet chips
 // (docs/plans/input-ux-w3-filter-without-jql.md S1).
 
+#include "Tracker/GitHubQueryFromJql.h"
 #include "Tracker/QueryFacetClausesPure.h"
 
 #include <doctest/doctest.h>
@@ -268,9 +269,22 @@ TEST_CASE("query_facets: a GitHub clause the tracker drops is not a chip") {
 }
 
 TEST_CASE("query_facets: bytes the GitHub translator skips make the query custom") {
-    CHECK_FALSE(Parse("label:ui/ux", FacetDialect::GitHubSubset).Chippable);
-    CHECK_FALSE(Parse("assignee = jos\xC3\xA9", FacetDialect::GitHubSubset).Chippable);
+    CHECK_FALSE(Parse("is:open / is:issue", FacetDialect::GitHubSubset).Chippable);
     CHECK(Parse("labels = \"ui/ux\"", FacetDialect::GitHubSubset).Chippable);
+}
+
+TEST_CASE("query_facets: an unquoted GitHub value is read as the translator reads it (#2942)") {
+    for (const char* value : {"ui/ux", "C++", "area:ui", "jos\xC3\xA9"}) {
+        CAPTURE(value);
+        const std::string query = std::string("label:") + value;
+        const FacetParse p = Parse(query, FacetDialect::GitHubSubset);
+        REQUIRE(p.Chippable);
+        REQUIRE(p.Clauses.size() == 1);
+        CHECK(p.Clauses[0].Values == std::vector<std::string>{value});
+        const auto sent = smatchet::github::TranslateJqlToGitHubSearch(query, "", "");
+        CHECK(sent.Warning.empty());
+        CHECK(sent.Query.find(value) != std::string::npos);
+    }
 }
 
 TEST_CASE("query_facets: quoting is per dialect") {
