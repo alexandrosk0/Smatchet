@@ -37,6 +37,7 @@
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
+#include <cstddef>
 #include <string>
 
 namespace {
@@ -798,6 +799,48 @@ void RegisterEscIdleNoCaretNoOp(ImGuiTestEngine* engine) {
     };
 }
 
+// ---- A paste longer than the message box holds (GitHub Issues #3187, #3226).
+
+constexpr std::size_t kMessageBoxRoom = 8 * 1024 - 1; // text bytes the box holds
+
+// Pasting too much over a prompt keeps the start of the paste, and undo brings the prompt back. The two
+// sizes sit on both sides of ImGui's undo storage: about 300 and 12000 bytes too many.
+void RegisterOverlongPasteUndoRestoresPrompt(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "OverlongPaste_UndoBringsThePromptBack");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        MessageBoxCaseState saved;
+        const bool ready = StartMessageBoxCase(ctx, saved);
+        IM_CHECK_NO_RET(ready);
+        const std::string prompt = "why does the import fail???";
+        for (const std::size_t pastedBytes : {std::size_t{8500}, std::size_t{20000}}) {
+            if (!ready) {
+                break;
+            }
+            IM_CHECK_NO_RET(ClearMessageBox(ctx));
+            IM_CHECK_NO_RET(TypeIntoMessageBox(ctx, prompt.c_str()));
+            ImGui::SetClipboardText(std::string(pastedBytes, 'p').c_str());
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_V);
+            ctx->Yield(5);
+            IM_CHECK_NO_RET(g_ui.assistantInputBuf == std::string(kMessageBoxRoom, 'p'));
+
+            // The paste is one undo step, the text it replaced another.
+            for (int press = 0; press < 3 && g_ui.assistantInputBuf != prompt; ++press) {
+                ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Z);
+                ctx->Yield(3);
+            }
+            IM_CHECK_NO_RET(g_ui.assistantInputBuf == prompt);
+        }
+        ImGui::SetClipboardText("");
+        SmatchetToastManager::Instance().DismissAllLive();
+        FinishMessageBoxCase(ctx, saved, ready);
+    };
+}
+
 #endif // SMATCHET_WITH_AI
 
 } // namespace
@@ -817,6 +860,7 @@ extern "C" void SmatchetRegisterAiChatPanelTests(ImGuiTestEngine* engine) {
     RegisterEscIdleHandsKeyboardBack(engine);
     RegisterEscWhileReplyingStopsItKeepsCaret(engine);
     RegisterEscIdleNoCaretNoOp(engine);
+    RegisterOverlongPasteUndoRestoresPrompt(engine);
 #endif
 }
 
