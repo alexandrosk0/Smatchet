@@ -5,6 +5,8 @@
 #include "Commands/IAppThreading.h"
 #include "CppSyntaxHighlight.h"
 #include "DictationInsertionRouter.h"
+#include "ITrackerBackend.h"
+#include "ITrackerIssueReader.h"
 #include "Interfaces/IAppTicketMutations.h" // LatchDrawingPaneTarget
 #include "Logger.h"
 #include "PendingActionTypes.h" // PendingActionTarget: the pane an open acts for
@@ -23,6 +25,7 @@
 #include "Ui/SmatchetDialogScope.h"
 
 #include "Ui/SmatchetModalPopupOpen.h"
+#include "Ui/SmatchetRequiredMark.h"
 #include "Ui/SmatchetToast.h"
 #include "Ui/SmatchetUiSession.h"
 
@@ -38,6 +41,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
@@ -343,12 +347,7 @@ void DrawLongTextBanners() {
     // Required-field marker: red asterisk with tooltip, mirrors the inline-glyph in new-issue draft rows.
     if (s_ActiveLongTextState.Field.IsRequired) {
         ImGui::SameLine();
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.4f, 0.4f, 1.0f));
-        ImGui::TextUnformatted("*");
-        ImGui::PopStyleColor();
-        if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("%s", SmatchetLocalization::T("field.required_tooltip", "Required field"));
-        }
+        smatchet::ui::DrawRequiredMark();
     }
 
     // Pillar 2 — async-seed banner shown while worker computes the Markdown seed.
@@ -857,6 +856,31 @@ PendingActionTarget LatchDrawingPaneTarget(const IAppTicketMutations& mutations)
     const GridPane* drawingPane = g_ui.activePaneForDraw;
     return drawingPane != nullptr ? mutations.LatchPendingActionTargetForPane(drawingPane->id)
                                   : mutations.LatchPendingActionTarget();
+}
+
+std::string ResolveDrawingPaneDisplayValue(const IAppTicketMutations& mutations, const std::string& fieldId,
+                                           const TrackerField* field, const std::string& value) {
+    // One latch per pane and frame, not per cell. Weak, so a tracker that was switched away is not kept alive.
+    struct Latched {
+        const IAppTicketMutations* Source = nullptr;
+        int Frame = -1;
+        std::string PaneId;
+        std::weak_ptr<ITrackerBackend> Backend;
+    };
+    static Latched s_Latched;
+    static const std::string kNoPane;
+    const std::string& paneId = g_ui.activePaneForDraw != nullptr ? g_ui.activePaneForDraw->id : kNoPane;
+    const int frame = ::ImGui::GetFrameCount();
+    if (s_Latched.Source != &mutations || s_Latched.Frame != frame || s_Latched.PaneId != paneId) {
+        s_Latched.Source = &mutations;
+        s_Latched.Frame = frame;
+        s_Latched.PaneId = paneId;
+        s_Latched.Backend = LatchDrawingPaneTarget(mutations).Backend;
+    }
+    // UI thread. The Pillar 2 scan reads any lock() as a mutex; this weak_ptr one only checks a reference count.
+    /* PILLAR2_WORKER_ONLY */ // est-latency: 0.001ms
+    const std::shared_ptr<ITrackerBackend> backend = s_Latched.Backend.lock();
+    return backend ? backend->Reader().ResolveDisplayValue(fieldId, field, value) : value;
 }
 
 void OpenLongTextEditor(IAppThreading& app, const PendingActionTarget& owner,

@@ -22,6 +22,7 @@
 #include "TrackerFieldPayload.h"
 #include "DictationInsertionRouter.h"
 #include "FilterDropdown.h"
+#include "GridListEdit.h"
 #include "TrackerOptionDropdown.h"
 #include "MarkdownConvert.h"
 #include "TicketFieldEditorLongTextPure.h"
@@ -30,6 +31,7 @@
 #include "TicketFieldEditorDurationPopupPure.h"
 #include "Ui/FieldPreviewLinePure.h"
 #include "Ui/SmatchetInlineError.h"
+#include "Ui/SmatchetRequiredMark.h"
 #include "Ui/SmatchetToast.h"
 #include "Tracker/TrackerFieldValueParseExplain.h"
 #include "TouchCellEditGesture.h"
@@ -403,7 +405,7 @@ TransitionsQuery smatchet::statuscombo::BuildStatusTransitionsQuery(const AppCon
     query.ProjectKey = smatchet::ExtractIssueKeyPrefix(ticket.id);
     query.IssueTypeKey = ToLowerAsciiCopy(TrimCopy(ticket.GetFieldValue("issuetype")));
     query.FromStatusKey = TrackerFieldValueUtils::ResolveOptionId(field, currentValue);
-    query.FromStatusName = app.ResolveDisplayValue(field.Id, &field, currentValue);
+    query.FromStatusName = ResolveDrawingPaneDisplayValue(app, field.Id, &field, currentValue);
     return query;
 }
 
@@ -456,17 +458,32 @@ void smatchet::statuscombo::DrawStatusOptionsCue(StatusOptionsSource from, smatc
 
 namespace {
 
-void QueueEdit(const std::string& issueId, const TrackerField& field, const std::vector<std::string>& values,
-               std::vector<PendingFieldEdit>& pendingEdits, const std::string& originalValue) {
+PendingFieldEdit MakeEdit(const std::string& issueId, const TrackerField& field, const std::vector<std::string>& values,
+                          const std::string& originalValue) {
     PendingFieldEdit edit;
     edit.IssueId = issueId;
     edit.Field = field;
     edit.Values = values;
     // Scalar conflict base (ADR-0016): the pre-edit display value, captured at the single
-    // QueueEdit choke point so every scalar grid/cell editor path records a base uniformly.
+    // MakeEdit choke point so every scalar grid/cell editor path records a base uniformly.
     // Rich (long-text modal) edits set OriginalRichValue instead and never reach here.
     smatchet::grid::bulk::CaptureScalarBase(originalValue, edit); // shared with the bulk edit (BulkFieldEditPure.h)
-    pendingEdits.push_back(std::move(edit));
+    return edit;
+}
+
+void QueueEdit(const std::string& issueId, const TrackerField& field, const std::vector<std::string>& values,
+               std::vector<PendingFieldEdit>& pendingEdits, const std::string& originalValue) {
+    pendingEdits.push_back(MakeEdit(issueId, field, values, originalValue));
+}
+
+// A tick in a cell's open tick-box dropdown: collected until it closes (GridListEdit.h). The pane is latched here,
+// because the edit may leave after the pane switched its tracker.
+void CollectListEdit(const AppController& app, SpreadsheetState& state, const std::string& issueId,
+                     const TrackerField& field, const std::vector<std::string>& values,
+                     const std::string& originalValue) {
+    PendingFieldEdit edit = MakeEdit(issueId, field, values, originalValue);
+    edit.Target = LatchDrawingPaneTarget(app);
+    smatchet::gridlist::Collect(state, std::move(edit));
 }
 
 std::string EncodeCascadingSelection(const std::string& parentId, const std::string& childId) {
@@ -800,7 +817,7 @@ void RenderTextEditor(AppController& app, const CachedTicket& ticket, const Trac
         return;
     }
 
-    const std::string valueForDisplay = app.ResolveDisplayValue(field.Id, &field, currentValue);
+    const std::string valueForDisplay = ResolveDrawingPaneDisplayValue(app, field.Id, &field, currentValue);
     // First line with VISIBLE content, not literally the first line: a value opening with a
     // blank line (GitHub issue bodies routinely do) otherwise drew an empty cell for a ticket
     // that has full text. Same helper — and same rule — the read-only grid cells use in
@@ -890,7 +907,7 @@ void RenderSingleSelectEditor(const AppController& app, const CachedTicket& tick
     if (haveOverlayIcon) {
         previewCStr = " ";
     } else {
-        preview = app.ResolveDisplayValue(field.Id, &field, currentValue);
+        preview = ResolveDrawingPaneDisplayValue(app, field.Id, &field, currentValue);
         previewCStr = preview.empty() ? EmptySelectPreviewLabel(field) : preview.c_str();
     }
     // Combo cells always render as a flat Selectable preview (no BeginCombo's blue framed
@@ -908,7 +925,7 @@ void RenderSingleSelectEditor(const AppController& app, const CachedTicket& tick
         }
         if (tooltipsEnabled && ImGui::IsItemHovered()) {
             if (haveOverlayIcon && preview.empty()) {
-                preview = app.ResolveDisplayValue(field.Id, &field, currentValue);
+                preview = ResolveDrawingPaneDisplayValue(app, field.Id, &field, currentValue);
                 previewCStr = preview.empty() ? EmptySelectPreviewLabel(field) : preview.c_str();
             }
             DrawClippedPreviewTooltip(tooltipsEnabled, previewCStr, cellAvail);
@@ -955,7 +972,7 @@ void RenderSingleSelectEditor(const AppController& app, const CachedTicket& tick
     // (and resolve the preview lazily for the icon-overlay branch where preview was skipped).
     if (tooltipsEnabled && ImGui::IsItemHovered()) {
         if (haveOverlayIcon && preview.empty()) {
-            preview = app.ResolveDisplayValue(field.Id, &field, currentValue);
+            preview = ResolveDrawingPaneDisplayValue(app, field.Id, &field, currentValue);
             previewCStr = preview.empty() ? EmptySelectPreviewLabel(field) : preview.c_str();
         }
         DrawClippedPreviewTooltip(tooltipsEnabled, previewCStr, comboAvailBefore);
@@ -965,9 +982,9 @@ void RenderSingleSelectEditor(const AppController& app, const CachedTicket& tick
 // Draws the open multi-select combo body: a freshness cue when the list is not live, then the shared
 // dropdown in tick-box mode (clear-all, filter, recent picks; ticked options stay listed while a filter
 // hides them). The caller owns BeginCombo/EndCombo and the effective-option resolution. `selectedSet`
-// is mutated as the user toggles options.
-void RenderMultiSelectComboBody(const CachedTicket& ticket, const TrackerField& field,
-                                std::vector<PendingFieldEdit>& pendingEdits, const std::string& recentsScope,
+// is mutated as the user toggles options, and each change is collected for the edit sent on close.
+void RenderMultiSelectComboBody(const AppController& app, const CachedTicket& ticket, const TrackerField& field,
+                                SpreadsheetState& state, const std::string& recentsScope,
                                 const std::vector<TrackerFieldOption>* opts, smatchet::offline::DataFreshness freshness,
                                 const std::string& freshnessDetail, std::unordered_set<std::string>& selectedSet,
                                 bool catalogUnscoped, AppController* refreshApp = nullptr,
@@ -1003,7 +1020,7 @@ void RenderMultiSelectComboBody(const CachedTicket& ticket, const TrackerField& 
     if (ev.Kind == smatchet::dropdown::EventKind::Cleared) {
         if (!selectedSet.empty()) {
             selectedSet.clear();
-            QueueEdit(ticket.id, field, {}, pendingEdits, ticket.GetFieldValue(field.Id));
+            CollectListEdit(app, state, ticket.id, field, {}, ticket.GetFieldValue(field.Id));
         }
     } else if (ev.Kind == smatchet::dropdown::EventKind::Picked) {
         if (selectedSet.erase(ev.Id) == 0) {
@@ -1011,7 +1028,7 @@ void RenderMultiSelectComboBody(const CachedTicket& ticket, const TrackerField& 
         }
         std::vector<std::string> updated(selectedSet.begin(), selectedSet.end());
         std::sort(updated.begin(), updated.end());
-        QueueEdit(ticket.id, field, updated, pendingEdits, ticket.GetFieldValue(field.Id));
+        CollectListEdit(app, state, ticket.id, field, updated, ticket.GetFieldValue(field.Id));
     }
 }
 
@@ -1043,12 +1060,10 @@ void RenderMultiSelectEditor(AppController& app, const CachedTicket& ticket, con
     // uses a per-project list distinct from the global catalog).
     TrackerField effectiveField = field;
     effectiveField.AllowedValueOptions = *opts;
-    std::vector<std::string> selectedIds = ResolveCurrentSelectionIds(effectiveField, currentValue);
-    std::unordered_set<std::string> selectedSet(selectedIds.begin(), selectedIds.end());
     // Resolve the collapsed-cell preview against the same per-project option set as the dropdown
     // list (effectiveField). Passing the global &field here made cross-project component ids fall
     // through ResolveDisplayValueForSubmittedSelection's allowed-value scan and render the raw id.
-    const std::string preview = app.ResolveDisplayValue(field.Id, &effectiveField, currentValue);
+    const std::string preview = ResolveDrawingPaneDisplayValue(app, field.Id, &effectiveField, currentValue);
     const float cellAvail = ImGui::GetContentRegionAvail().x;
     // Arm-then-popup: see RenderSingleSelectEditor. Shared scaffold in ArmThenPopupCellGate.
     const std::string editorKey = ticket.id + "::" + field.Id;
@@ -1066,11 +1081,15 @@ void RenderMultiSelectEditor(AppController& app, const CachedTicket& ticket, con
     ImGui::SetNextItemWidth(-FLT_MIN);
     if (ImGui::BeginCombo("##multiselect", preview.c_str(),
                           ImGuiComboFlags_NoArrowButton | ImGuiComboFlags_HeightLargest)) {
+        const std::vector<std::string> selectedIds =
+            smatchet::gridlist::OpenValues(state, editorKey, ResolveCurrentSelectionIds(effectiveField, currentValue),
+                                           ImGui::GetFrameCount(), pendingEdits);
+        std::unordered_set<std::string> selectedSet(selectedIds.begin(), selectedIds.end());
         // Components have their own per-project lazy path, so the unscoped-catalog hint would
         // mislead there; every other project-scoped multi-select (versions, custom options) gets it.
         const bool catalogUnscoped = field.Id != "components" && opts->empty() && app.FieldCatalogLacksProjectScope();
         RenderMultiSelectComboBody(
-            ticket, field, pendingEdits, smatchet::recents::MakeScopeKey(cacheBackendKey, field.Id), opts,
+            app, ticket, field, state, smatchet::recents::MakeScopeKey(cacheBackendKey, field.Id), opts,
             optionsFreshness, rowComponents.lastError, selectedSet, catalogUnscoped,
             field.Id == "components" ? &app : nullptr,
             field.Id == "components" ? smatchet::ExtractIssueKeyPrefix(ticket.id) : std::string());
@@ -1085,7 +1104,7 @@ void RenderCascadingSelectEditor(const AppController& app, const CachedTicket& t
     std::string parentId;
     std::string childId;
     TryResolveCascadingSelection(field, currentValue, parentId, childId);
-    const std::string preview = app.ResolveDisplayValue(field.Id, &field, currentValue);
+    const std::string preview = ResolveDrawingPaneDisplayValue(app, field.Id, &field, currentValue);
 
     const float cellAvail = ImGui::GetContentRegionAvail().x;
     // Arm-then-popup: see RenderSingleSelectEditor. Shared scaffold in ArmThenPopupCellGate.
@@ -1318,7 +1337,7 @@ void RenderPlainTextCell(AppController& app, const CachedTicket& ticket, const T
             effectiveField.AllowedValueOptions = *pick.Options;
             displayField = &effectiveField;
         }
-        display = app.ResolveDisplayValue(column.FieldId, displayField, currentValue);
+        display = ResolveDrawingPaneDisplayValue(app, column.FieldId, displayField, currentValue);
     }
     if (disabled && display.empty()) {
         display = "-";
@@ -1404,6 +1423,14 @@ bool TicketFieldEditor::DispatchEditorByPlan(
         return true;
     }
 
+    // The armed key is empty while no cell is edited, so the string is built for the frames of an edit only.
+    if (allowEdits && field->IsRequired &&
+        (state.IsEditingField(ticket.id, field->Id) ||
+         (!state.EditArmedKey.empty() && state.EditArmedKey == ticket.id + "::" + field->Id))) {
+        smatchet::ui::DrawRequiredMark();
+        ImGui::SameLine(0.0f, 4.0f);
+    }
+
     switch (column.Plan) {
     case TicketGridColumn::RenderPlan::SpecialTimeSpent:
         TicketFieldEditorWorklog::RenderTimeSpentButton(ticket, column.FieldId, currentValue, availWidth,
@@ -1418,11 +1445,11 @@ bool TicketFieldEditor::DispatchEditorByPlan(
             return true;
         }
         TrackerLabelsEditor::RenderLabelsFieldEditor(
-            app, ticket, *field, currentValue,
+            app, ticket, *field, currentValue, ResolveDrawingPaneDisplayValue(app, field->Id, field, currentValue),
             [&](const std::string& issueId, const TrackerField& fld, const std::vector<std::string>& values) {
-                QueueEdit(issueId, fld, values, pendingEdits, currentValue);
+                CollectListEdit(app, state, issueId, fld, values, currentValue);
             },
-            state, cacheBackendKey, singleClickToEdit);
+            state, pendingEdits, cacheBackendKey, singleClickToEdit);
         return true;
     case TicketGridColumn::RenderPlan::Cascading:
         if (!allowEdits) {

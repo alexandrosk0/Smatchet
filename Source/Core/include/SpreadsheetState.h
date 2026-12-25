@@ -4,6 +4,7 @@
 #include <string>
 #include <cstdio>
 #include <cstdint>
+#include <memory>
 #include <set>
 #include <vector>
 
@@ -290,6 +291,18 @@ enum class GridEditStart {
 /// Tab / Shift+Tab commit and move right / left. Reported by the editor, consumed by the grid's cursor keys.
 enum class GridEditExit { None, Down, Up, Right, Left };
 
+struct PendingFieldEdit;
+
+/// The open tick-box dropdown of one grid cell (a multi-select, components or labels cell). Its ticks collect here
+/// and go out as ONE edit once the dropdown is gone: an edit per tick would turn the cell into its read-only
+/// "saving" look, which closes the dropdown. GridListEdit.h owns the rules.
+struct GridListEdit {
+    std::string Key;                        ///< ticket.id + "::" + field.Id; "" = no dropdown open
+    std::shared_ptr<PendingFieldEdit> Edit; ///< the edit so far, for the pane it was opened in; null before a tick
+    std::vector<std::string> Start;         ///< the values before the first tick
+    int DrawnFrame = -1;                    ///< ImGui frame the dropdown last drew in
+};
+
 /// A keyboard bulk write: Ctrl+Enter in an inline editor (ApplyValue), Ctrl+V / Ctrl+D or the cell menu's Paste and
 /// Fill down, Delete (Clear) and Ctrl+X (Cut: copy the selection or the active cell, then Clear), each also an Edit
 /// menu item. The cursor keys run it after the row loop, then clear it.
@@ -523,6 +536,8 @@ struct SpreadsheetState {
      *  (force-open the popup) from "later frames where the popup is closed" (user dismissed →
      *  release arm). */
     bool EditArmedJustOpened = false;
+
+    GridListEdit ListEdit;
 
   private:
     void CopyToEditBuffer(const std::string& val) {

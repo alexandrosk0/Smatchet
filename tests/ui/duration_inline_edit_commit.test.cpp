@@ -55,6 +55,7 @@
 #include "Tracker/TrackerGridFieldDisplay.h"       // TrackerGridFieldAsyncState
 #include "Tracker/TrackerFieldValueParseExplain.h" // the dialog and the field explain a bad time with it
 #include "TrackerFieldSchema.h"                    // TrackerField
+#include "FakeTrackerClient.h"                     // a tracker per pane
 #include "Ui/SmatchetToast.h"                      // the toast a save result goes to when no dialog shows it
 
 #include "imgui.h"
@@ -72,6 +73,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 extern "C" void SmatchetUiTestMarkKeybindingsDirty(); // Ui/SmatchetUI_Keybindings.cpp, UI-test builds only
@@ -351,6 +353,10 @@ class RecordingWorklogMutations final : public IAppTicketMutations {
         if (it != m_PaneSites.end()) {
             target.BackendKey = it->second;
         }
+        const auto backend = m_PaneBackends.find(paneId);
+        if (backend != m_PaneBackends.end()) {
+            target.Backend = backend->second;
+        }
         return target;
     }
     PendingActionSubmitResult SubmitFieldEditOrQueue(const PendingActionTarget&, const std::string&,
@@ -402,6 +408,11 @@ class RecordingWorklogMutations final : public IAppTicketMutations {
     /// SetFocusedPane. Reset leaves them alone.
     void SetPaneSite(const std::string& paneId, const std::string& backendKey) { m_PaneSites[paneId] = backendKey; }
     void ClearPaneSites() { m_PaneSites.clear(); }
+    /// The tracker client of a named pane. UI-thread only, like SetPaneSite.
+    void SetPaneBackend(const std::string& paneId, std::shared_ptr<ITrackerBackend> backend) {
+        m_PaneBackends[paneId] = std::move(backend);
+    }
+    void ClearPaneBackends() { m_PaneBackends.clear(); }
     /// The last connectivity probe, as the controller reports it. Reset puts it back to reachable.
     void SetConnectivity(TrackerConnectivityState state) { m_Connectivity.store(state); }
     /// While held, a submit stays "in flight" (the worker waits) so a test can act during the save.
@@ -426,6 +437,7 @@ class RecordingWorklogMutations final : public IAppTicketMutations {
     std::string m_FocusedPaneId;
     std::string m_BackendKey;
     std::map<std::string, std::string> m_PaneSites;
+    std::map<std::string, std::shared_ptr<ITrackerBackend>> m_PaneBackends;
 };
 
 // TU-lifetime: the dialog's worker keeps a pointer to the facet until its submit returns.
@@ -1503,8 +1515,52 @@ void RegisterTouchCellEditors(ImGuiTestEngine* engine) {
 
 } // namespace
 
+// A tracker that knows the name behind every id, as Plane does for its users, states and cycles.
+class NamingTracker final : public smatchet_tests::FakeTrackerClient {
+  public:
+    explicit NamingTracker(std::string site) : m_Site(std::move(site)) {}
+    std::string ResolveDisplayValue(const std::string&, const TrackerField*, const std::string& value) const override {
+        return m_Site + ":" + value;
+    }
+
+  private:
+    std::string m_Site;
+};
+
+// U. Two panes on two trackers drawn in one frame: each names a value with its own tracker, and a pane with no tracker
+//    yet shows the value as stored.
+void RegisterDisplayValueFollowsTheDrawingPane(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DurationInlineEdit", "DisplayValueFollowsTheDrawingPane");
+    t->TestFunc = [](ImGuiTestContext*) {
+        RecordingWorklogMutations app;
+        app.SetPaneBackend("pane-a", std::make_shared<NamingTracker>("a"));
+        app.SetPaneBackend("pane-b", std::make_shared<NamingTracker>("b"));
+        GridPane panes[3];
+        panes[0].id = "pane-a";
+        panes[1].id = "pane-b";
+        panes[2].id = "pane-new";
+        GridPane* const previous = g_ui.activePaneForDraw;
+        std::string shown[4];
+        for (int i = 0; i < 3; ++i) {
+            g_ui.activePaneForDraw = &panes[i];
+            shown[i] = ResolveDrawingPaneDisplayValue(app, "assignee", nullptr, "id-1");
+        }
+        // The tracker of pane-b is switched away within the frame: nothing keeps the old client alive.
+        g_ui.activePaneForDraw = &panes[1];
+        (void)ResolveDrawingPaneDisplayValue(app, "assignee", nullptr, "id-1");
+        app.ClearPaneBackends();
+        shown[3] = ResolveDrawingPaneDisplayValue(app, "assignee", nullptr, "id-1");
+        g_ui.activePaneForDraw = previous;
+        IM_CHECK_STR_EQ(shown[0].c_str(), "a:id-1");
+        IM_CHECK_STR_EQ(shown[1].c_str(), "b:id-1");
+        IM_CHECK_STR_EQ(shown[2].c_str(), "id-1");
+        IM_CHECK_STR_EQ(shown[3].c_str(), "id-1");
+    };
+}
+
 extern "C" void SmatchetRegisterDurationInlineEditCommitTests(ImGuiTestEngine* engine) {
     RegisterTouchCellEditors(engine);
+    RegisterDisplayValueFollowsTheDrawingPane(engine);
     RegisterTextCellCtrlTab(engine);
     RegisterExitEmptyUnchangedNoCommit(engine);                // A: empty unchanged exit → no PUT, ends
     RegisterChangeThenCommit(engine);                          // B: type → Enter → exactly one commit

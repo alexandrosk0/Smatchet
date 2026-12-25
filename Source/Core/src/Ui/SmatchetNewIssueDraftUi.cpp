@@ -23,6 +23,7 @@
 #include "Ui/GuardedFutureGet.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetTheme.h"
+#include "Ui/SmatchetRequiredMark.h"
 #include "SmatchetToast.h"
 #include "StringUtil.h"
 #include "TicketFieldEditor.h"
@@ -914,12 +915,7 @@ void DrawDraftFieldColumnCell(AppController& app, UiDrawSession& d, const std::v
     ImGui::PushID(fieldId.c_str());
 
     if (isRequired) {
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.4f, 0.4f, 1.0f));
-        ImGui::TextUnformatted("*");
-        ImGui::PopStyleColor();
-        if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("%s", SmatchetLocalization::T("field.required_tooltip", "Required field"));
-        }
+        smatchet::ui::DrawRequiredMark();
         ImGui::SameLine(0.0f, 4.0f);
     }
 

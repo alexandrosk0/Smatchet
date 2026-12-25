@@ -186,6 +186,31 @@ Applied 2026-12-22. Worked through V1-V22 against the current code. Covered by e
   Resolution: the file now draws through `SmatchetLocalizedImGui` like its siblings, with a French row for each label, help line and tooltip, and every Preferences setting label has one too. `tests/Core/LocalizationCoverage.test.cpp` checks the setting labels. The p4 check's lines that carry a path or a version ("File not found: ...") stay in English.
   Status: applied
   Last-reviewed: 2026-12-23
+# Inline grid-cell editor lacks the required-field glyph
+
+- **Category**: debt · **Priority**: P3 (fold-in) · **Filed**: 2026-08-29 (migrated from
+  `backlog/BACKLOG_CODE_REVIEW.md` A3 residual on ledger retirement)
+- **Where**: `Source/Core/src/TicketFieldEditor.cpp` (inline grid-cell editor).
+
+## Problem
+
+The required-field UI shipped everywhere else: the red-`*` glyph + `field.required_tooltip`
+render in `Source/Core/src/Ui/SmatchetNewIssueDraftUi.cpp` (required-ness fans in from the
+catalog's `IsRequired` and the issue type's `RequiredFieldIds`) and in
+`Source/Core/src/TicketFieldEditor_Modal.cpp`, with blank-required submit gated via the
+`missing` set. The inline grid-cell editor is the one remaining surface with no required
+marker.
+
+## Proposed shape
+
+Fold the same glyph + tooltip into the inline editor the next time
+`TicketFieldEditor.cpp` is touched — a fold-in, not a standalone PR.
+
+Resolution: DrawRequiredMark (Ui/SmatchetRequiredMark.h) replaces the two copies in the create form and the
+long-text editor, and TicketFieldEditor::DispatchEditorByPlan draws it before a required field's editor while that
+cell is being edited.
+Status: applied (2026-12-22; was: open)
+Last-reviewed: 2026-12-22
 
 - 2026-08-20 · orchestrator · [process] · P2 — UI feature sourced from a runtime-populated cache shipped non-functional in its headline flow (#2148 → #2149): trace the cache's producers (incl. empty/error paths), prefer interaction-time data capture, and never merge past an outstanding visual-validation pause on a bare "merge"
   Details: The #2148 `reads as` echo named accountIds only via `GetAvailableUsers()` + session search results; the catalog's user list is legitimately empty (warning-only fetch failure, cache-restored catalog), so the headline flow (select user → see name) rendered nothing. Green everywhere: pure tests stocked the catalog by construction, bucket-C/E goldens don't cover the query editor. The autocomplete row the user clicked carried both id and name the whole time — capture at the interaction point needed no cache and no network (what #2149 does). The visual-validation exception (AGENTS.md pause 5) was flagged open on every status update yet a bare "merge" executed without restating it.

@@ -46,6 +46,7 @@
 #include "AppController.h"
 #include "Commands/Scenarios/UiTestScenario.h" // SmatchetActiveUiTestAppController
 #include "FilterDropdown.h"
+#include "GridListEdit.h"
 #include "RecentSelections.h"
 #include "SmatchetProjectPicker.h"
 #include "SmatchetUiSession.h"
@@ -837,9 +838,20 @@ void DrawCellHarness() {
                                                /*tooltipsEnabled=*/false, /*allowEdits=*/true, g_cell.state,
                                                g_cell.edits, g_ui.trackerGridAsync, std::string(), 0,
                                                /*singleClickToEdit=*/true, std::string(), kUnfocusedPaneKey);
+            smatchet::gridlist::FinishClosed(g_cell.state, ImGui::GetFrameCount(), g_cell.edits); // as the grid host
         }
     }
     ImGui::End();
+}
+
+// Opens the harness cell: it is the window's only item, so click just inside the content's top-left corner (past the
+// mark a required field draws once it is being edited).
+void OpenHarnessCell(ImGuiTestContext* ctx) {
+    ImGuiWindow* window = ctx->GetWindowByRef(kCellWindowRef);
+    IM_CHECK(window != nullptr);
+    ctx->MouseMoveToPos(ImVec2(window->ContentRegionRect.Min.x + 12.0f, window->ContentRegionRect.Min.y + 8.0f));
+    ctx->MouseClick(0);
+    ctx->Yield(4);
 }
 
 // Pick "Gamma" in the cell and check whose recents got it. `pickedId` is what that cell stores for the row.
@@ -852,12 +864,7 @@ void PickInCellAndCheckRecents(ImGuiTestContext* ctx, const char* fieldId, Track
     AppController* app = SmatchetActiveUiTestAppController();
     IM_CHECK(app != nullptr);
     ctx->Yield(2);
-    ImGuiWindow* window = ctx->GetWindowByRef(kCellWindowRef);
-    IM_CHECK(window != nullptr);
-    // The cell is the window's only item: click just inside the content's top-left corner.
-    ctx->MouseMoveToPos(ImVec2(window->ContentRegionRect.Min.x + 12.0f, window->ContentRegionRect.Min.y + 8.0f));
-    ctx->MouseClick(0);
-    ctx->Yield(4);
+    OpenHarnessCell(ctx);
     ctx->KeyChars("gam");
     ctx->Yield(2);
     ctx->KeyPress(ImGuiKey_Enter);
@@ -890,6 +897,61 @@ void RegisterCellRecentsFollowTheDrawnPane(ImGuiTestEngine* engine) {
     labels->TestFunc = [](ImGuiTestContext* ctx) {
         PickInCellAndCheckRecents(ctx, "labels", TrackerFieldFamily::SelectMulti, TicketGridColumn::RenderPlan::Labels,
                                   "Gamma");
+    };
+}
+
+// R3. Several ticks in one opening of a multi-select or labels cell: the dropdown stays open, and one edit with the
+//     whole set leaves when it closes. A required field shows its mark while the cell is edited.
+/// The cell drew the red "*" in the last frame.
+bool HarnessCellShowsRequiredMark(ImGuiTestContext* ctx) {
+    ImGuiWindow* window = ctx->GetWindowByRef(kCellWindowRef);
+    if (window == nullptr) {
+        return false;
+    }
+    const ImU32 red = ImGui::GetColorU32(ImVec4(1.0f, 0.4f, 0.4f, 1.0f));
+    const ImVector<ImDrawVert>& vertices = window->DrawList->VtxBuffer;
+    return std::any_of(vertices.begin(), vertices.end(), [red](const ImDrawVert& v) { return v.col == red; });
+}
+
+void TickTwoInCell(ImGuiTestContext* ctx, const char* fieldId, TicketGridColumn::RenderPlan plan,
+                   const std::vector<std::string>& expected) {
+    ResetFixture(/*multiSelect=*/false);
+    g_cell = CellFixture();
+    g_cell.field = MakeCellField(fieldId, TrackerFieldFamily::SelectMulti);
+    g_cell.field.IsRequired = true;
+    g_cell.plan = plan;
+    ctx->Yield(2);
+    IM_CHECK(!HarnessCellShowsRequiredMark(ctx));
+    OpenHarnessCell(ctx);
+    IM_CHECK(HarnessCellShowsRequiredMark(ctx));
+    ctx->KeyPress(ImGuiKey_DownArrow); // the second row
+    ctx->KeyPress(ImGuiKey_Space);
+    ctx->Yield(2);
+    IM_CHECK(!g_cell.state.EditArmedKey.empty());
+    IM_CHECK(g_cell.edits.empty());
+    ctx->KeyPress(ImGuiKey_UpArrow); // the first row
+    ctx->KeyPress(ImGuiKey_Space);
+    ctx->Yield(2);
+    IM_CHECK(!g_cell.state.EditArmedKey.empty());
+    IM_CHECK(g_cell.edits.empty());
+    ctx->KeyPress(ImGuiKey_Escape);
+    ctx->Yield(3);
+    IM_CHECK_EQ(static_cast<int>(g_cell.edits.size()), 1);
+    IM_CHECK(g_cell.edits[0].Values == expected);
+    ctx->Yield(2);
+    IM_CHECK_EQ(static_cast<int>(g_cell.edits.size()), 1);
+}
+
+void RegisterCellTicksLeaveAsOneEdit(ImGuiTestEngine* engine) {
+    ImGuiTest* multi = RegisterDropdownTest(engine, "Cell_MultiSelectTicksLeaveAsOneEdit");
+    multi->GuiFunc = [](ImGuiTestContext*) { DrawCellHarness(); };
+    multi->TestFunc = [](ImGuiTestContext* ctx) {
+        TickTwoInCell(ctx, "customfield_uiticks", TicketGridColumn::RenderPlan::MultiSelect, {"1", "2"});
+    };
+    ImGuiTest* labels = RegisterDropdownTest(engine, "Cell_LabelsTicksLeaveAsOneEdit");
+    labels->GuiFunc = [](ImGuiTestContext*) { DrawCellHarness(); };
+    labels->TestFunc = [](ImGuiTestContext* ctx) {
+        TickTwoInCell(ctx, "labels", TicketGridColumn::RenderPlan::Labels, {"Alpha", "Gamma"});
     };
 }
 
@@ -1222,7 +1284,8 @@ extern "C" void SmatchetRegisterFilterDropdownTests(ImGuiTestEngine* engine) {
     RegisterReplacedOptionsRefreshDefault(engine);               // Q: options replaced, same row count
     RegisterProjectPickerRecentsFollowTheFocusedTracker(engine); // R: project picker recents follow the focused tracker
     RegisterCellRecentsFollowTheDrawnPane(engine);               // R2: a cell's recents follow its own pane
-    RegisterMultiSelectSpaceToggleEnterFinishes(engine);         // S: Space toggles, Enter finishes
+    RegisterCellTicksLeaveAsOneEdit(engine);
+    RegisterMultiSelectSpaceToggleEnterFinishes(engine); // S: Space toggles, Enter finishes
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

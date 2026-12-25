@@ -2047,6 +2047,9 @@ add_executable(SmatchetTests
     Core/BulkFieldEditPure.test.cpp
     Core/BulkPickDropdownPure.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/BulkFieldEditPure.cpp"
+    # One edit per closed tick-box dropdown of a grid cell (GridListEdit.h). ImGui-free.
+    Core/GridListEdit.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/GridListEdit.cpp"
     # What one pasted grid cell writes (Ui/GridPastePure.h, input UX Wave 3): option lookup, date and duration
     # reading, the exact dates of this app's own copy. ImGui-free; its deps (BulkFieldEditPure, the parse-explain
     # and payload TUs, CompactDateFormatPure) are already linked into SmatchetTests.

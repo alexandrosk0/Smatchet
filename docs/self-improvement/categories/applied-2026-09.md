@@ -221,6 +221,35 @@ protected them.
   Status: applied (offline-first follow-ups) — the picker reads the recently used projects on a worker once per popup open (`SmatchetProjectPicker::StartRecentProjectsLoad`) and draws the rows it last read
   Last-reviewed: 2026-10-05
 
+- 2026-09-20 · code-review · [debt] · P2 — a grid cell editor's first queued edit closes its own popup, so no multi-toggle gesture can live there
+
+  Details: the multi-select / components list (`TicketFieldEditor.cpp` `RenderMultiSelectComboBody`)
+  and the label-suggestion list (`TrackerLabelsEditor.cpp` `DrawLabelsComboBody`) queue a set-REPLACE
+  edit on every checkbox toggle. `EnqueueGridFieldEdits` keeps only the latest queued edit per cell
+  (`SmatchetGridFieldEditPipeline.cpp`), `PumpGridFieldEdits` then dispatches it and sets the cell to
+  `CellWriteState::Saving`, and `SmatchetActiveProjectGridCells.cpp` renders the read-only Saving cell
+  INSTEAD of `RenderFieldCell` — so the open combo disappears the moment the first toggle commits.
+  Each editor also rebuilds its selection from `currentValue` every frame, so nothing accumulates
+  across frames either. Ticking three labels therefore costs three separate open-click-commit cycles
+  and three round trips, and any multi-row gesture (drag-to-paint per
+  [the drag-to-paint plan](../../plans/shipped/drag-to-paint-checkbox-lists.md)) dies after the
+  frame it starts in. Found while wiring
+  `SmatchetDragCheckbox` into those two lists (PR #2230) — the call sites were reverted for this
+  reason; the Views > Fields list is unaffected because its selection set lives on the session.
+
+  Concrete next action: hold the editor's selection in the editor's own state for as long as the popup
+  is open (seeded from `currentValue` on open, keyed by `editorKey`, which
+  `state.MultiSelectActiveKey` / `activeEditorKey` already track) and queue ONE edit when the popup
+  closes, rather than one per toggle. That keeps the latest-per-cell queue semantics, drops N-1 round
+  trips per multi-select edit, and makes a drag-to-paint run viable in both editors.
+  Resolution: GridListEdit.h: the ticks of a multi-select, components or labels cell collect in
+  SpreadsheetState::ListEdit while the dropdown is open and leave as one edit once it is gone, for the pane and
+  original value of the first tick; ticking back to the start sends nothing. Tests:
+  tests/Core/GridListEdit.test.cpp, FilterDropdown/Cell_MultiSelectTicksLeaveAsOneEdit and
+  Cell_LabelsTicksLeaveAsOneEdit.
+  Status: applied (2026-12-22; was: open)
+  Last-reviewed: 2026-12-22
+
 # An orphaned plan-lock has no direct write path for a session-scoped token — release it through a closing PR's `lock-slug:` line instead
 
 - **Category**: process
