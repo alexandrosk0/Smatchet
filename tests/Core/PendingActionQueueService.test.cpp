@@ -18,10 +18,13 @@
 
 #include <doctest/doctest.h>
 
+#include <atomic>
 #include <chrono>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -266,6 +269,25 @@ TEST_CASE("PendingActionQueueService replay sends a queued comment once, marking
     // Nothing left: further ticks send nothing.
     rig.ReplayNow();
     CHECK(rig.Tracker().AddCommentCalls().size() == 1);
+}
+
+TEST_CASE("PendingActionQueueService replay (#2871): a tracker switch during the tick never sends the old tracker's "
+          "comment to the new one") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    rig.QueueComment("for the old tracker", PendingActionState::kPending);
+    rig.svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    rig.svc.RequestSnapshotRefresh();
+
+    const std::shared_ptr<smatchet_tests::FakeTrackerClient> oldTracker = rig.deps.BackendImpl;
+    const std::shared_ptr<smatchet_tests::FakeTrackerClient> newTracker =
+        std::make_shared<smatchet_tests::FakeTrackerClient>();
+    newTracker->EnableCollaboration(true);
+    rig.deps.OnBackendKeyRead = [&rig, newTracker]() { rig.deps.BackendImpl = newTracker; };
+    rig.svc.Tick();
+
+    CHECK(oldTracker->AddCommentCalls().size() == 1u);
+    CHECK(newTracker->AddCommentCalls().empty());
 }
 
 TEST_CASE("PendingActionQueueService replay retires an ambiguous comment already on the tracker, with no POST") {
@@ -981,6 +1003,59 @@ TEST_CASE("PendingActionQueueService attachments: a copy is kept when the queues
     CHECK(rig.deps.RemovedStagedIds.empty());
     smatchet::sync::RemoveStagedCopiesNoLongerNamed(&rig.Cache(), rig.deps, {kIdA, kIdB});
     CHECK(rig.deps.RemovedStagedIds == std::vector<std::string>{kIdA, kIdB});
+}
+
+TEST_CASE("PendingActionQueueService attachments: a row written by a lease holder during the check keeps its copy") {
+    OfflineQueueTestEnvGuard env;
+    AttachmentRig rig;
+    smatchet::staging::StagedCopyLeases::Lease lease = rig.deps.StagedLeases().Acquire({kIdA, kIdA});
+    // The queues are read, then the holder's row lands and its lease goes, then the copies are deleted.
+    rig.Cache().RunAfterNextLoadPendingActions([&]() {
+        rig.Cache().RunAfterNextLoadPendingActions([&]() {
+            rig.QueueFile(kIdA, "a.png", PendingActionState::kPending);
+            lease.reset();
+        });
+    });
+    smatchet::sync::RemoveStagedCopiesNoLongerNamed(&rig.Cache(), rig.deps, {kIdA, kIdB});
+    CHECK_FALSE(lease);
+    CHECK(rig.deps.RemovedStagedIds == std::vector<std::string>{kIdB});
+}
+
+TEST_CASE("PendingActionQueueService attachments: a lease asked for during a deletion waits until it is over") {
+    OfflineQueueTestEnvGuard env;
+    AttachmentRig rig;
+    std::future<std::size_t> removedWhenLeased;
+    rig.Cache().RunAfterNextLoadPendingActions([&]() {
+        rig.Cache().RunAfterNextLoadPendingActions([&]() { // the queues are read; the delete comes next
+            removedWhenLeased = std::async(std::launch::async, [&]() {
+                const smatchet::staging::StagedCopyLeases::Lease lease = rig.deps.StagedLeases().Acquire({kIdA});
+                return rig.deps.RemovedStagedIds.size();
+            });
+            // Long enough for a lease that does not wait to be seen; a slow machine only makes the check weaker.
+            removedWhenLeased.wait_for(std::chrono::milliseconds(200));
+        });
+    });
+    smatchet::sync::RemoveStagedCopiesNoLongerNamed(&rig.Cache(), rig.deps, {kIdA});
+    REQUIRE(removedWhenLeased.valid());
+    CHECK(removedWhenLeased.get() == 1);
+    CHECK(rig.deps.StagedLeases().Acquire({}) == nullptr);
+}
+
+TEST_CASE("StagedCopyLeases: a holder lets one copy go and keeps the others") {
+    smatchet::staging::StagedCopyLeases leases;
+    const auto leased = [&leases] {
+        std::set<std::string> out;
+        leases.AddLeased(out);
+        return out;
+    };
+    smatchet::staging::StagedCopyLeases::Lease one = leases.Acquire({kIdA, kIdB, kIdA});
+    const smatchet::staging::StagedCopyLeases::Lease two = leases.Acquire({kIdB});
+    one->LetGo(kIdA);
+    CHECK(leased() == std::set<std::string>{kIdB});
+    one->LetGo(kIdB); // the other holder still uses it
+    one->LetGo(kIdB);
+    one.reset();
+    CHECK(leased() == std::set<std::string>{kIdB});
 }
 
 TEST_CASE("PendingActionQueueService attachments: a live upload removes its staged copy, an offline one keeps it") {

@@ -120,7 +120,7 @@ None. **Icon picker:** decided by the user on 2026-12-14 (relayed by the coordin
 
 - Views-dashboard row reorder onto `ui.list.*` — stays in the gesture-keys debt entry.
 - `--strict` on the drag check in CI — stays until that site is marked.
-- Column resize on read-only tables — `debt/2026-11-16-readonly-table-column-resize-keys.md`.
+- Column resize on read-only tables — shipped later as `ui.table.column_grow` / `ui.table.column_shrink`.
 
 ## Implementation log
 One PR. Characterization commit for the three pointer flows, then one product commit: pure helpers and the five commands, the grid column request, the sort popup, the two filter popups, docs and tests.

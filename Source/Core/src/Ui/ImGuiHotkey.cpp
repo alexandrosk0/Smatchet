@@ -305,7 +305,7 @@ std::string StringifyImGuiHotkey(const ImGuiBugHotkey& hk) {
     return out;
 }
 
-bool MatchHotkey(const ImGuiIO& io, const ImGuiBugHotkey& hk) {
+bool MatchHotkey(const ImGuiIO& io, const ImGuiBugHotkey& hk, bool repeat) {
     if (hk.key == ImGuiKey_None) {
         return false;
     }
@@ -320,7 +320,7 @@ bool MatchHotkey(const ImGuiIO& io, const ImGuiBugHotkey& hk) {
         }
         return io.MouseWheel < 0.0f;
     }
-    return ImGui::IsKeyPressed(hk.key, /*repeat*/ false);
+    return ImGui::IsKeyPressed(hk.key, repeat);
 }
 
 bool SameCombo(const ImGuiBugHotkey& a, const ImGuiBugHotkey& b) {

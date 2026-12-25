@@ -217,16 +217,13 @@ void RemoveStagedCopiesNoLongerNamed(ISyncCache* cache, IOfflineQueueDeps& deps,
     if (stagedIds.empty()) {
         return;
     }
-    std::set<std::string> named;
-    if (cache == nullptr || !CollectStagedReferences(*cache, named)) {
+    const bool read = deps.StagedLeases().DeleteUnused(
+        stagedIds,
+        [cache](std::set<std::string>& named) { return cache != nullptr && CollectStagedReferences(*cache, named); },
+        [&deps](const std::string& id) { deps.RemoveStagedAttachment(id); });
+    if (!read) {
         LOG_WARN("RemoveStagedCopiesNoLongerNamed: the queues could not be read; %zu staged file(s) left to the sweep",
                  stagedIds.size());
-        return;
-    }
-    for (const std::string& id : stagedIds) {
-        if (named.count(id) == 0) {
-            deps.RemoveStagedAttachment(id);
-        }
     }
 }
 
@@ -481,15 +478,17 @@ void PendingActionQueueService::Tick() {
         }
     }
     // Pillar 2: decide from the in-memory snapshot — no worker, no SQLite, while nothing is queued.
-    const std::string backendKey = deps_.CacheBackendKey();
+    // One latch: rows are picked by this key and sent through this client, which must be the same site's (#2871).
+    const LatchedReplayBackend latched = deps_.LatchReplayBackend();
+    const std::string& backendKey = latched.CacheKey;
     const std::shared_ptr<const PendingActionsSnapshot> snap = Snapshot();
     const std::int64_t nowSec = static_cast<std::int64_t>(std::time(nullptr));
     const ClaimLeases leases = CurrentClaimLeases();
     if (backendKey.empty() || snap->Pending.empty()) {
         return;
     }
-    const std::shared_ptr<ITrackerCollaboration> collab = deps_.CollaborationShared();
-    const std::shared_ptr<ITrackerIssueMutations> mutations = deps_.MutationsShared();
+    const std::shared_ptr<ITrackerCollaboration>& collab = latched.Collaboration;
+    const std::shared_ptr<ITrackerIssueMutations>& mutations = latched.Mutations;
     if (!collab && !mutations) {
         return;
     }

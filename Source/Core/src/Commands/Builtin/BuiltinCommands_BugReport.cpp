@@ -15,6 +15,7 @@
 #include <nlohmann/json.hpp> // this TU constructs nlohmann::json directly.
 #include "ConfigManager.h"
 #include "Diagnostics/BugReportService.h"
+#include "Logger.h"
 #include "SmatchetUiSession.h"
 
 #include <cstdlib>
@@ -67,6 +68,16 @@ void RegisterBugReportCommands(CommandRegistry& reg, IAppMeta& app, IMainThreadP
             }
 
             // Headless mode (description set) — text-only submit (no live frame in CLI/MCP/Lua).
+            // Not for an MCP client or a script: it posts caller-chosen text to a public issue tracker
+            // with nobody reading it first, which is a way to send ticket content out of the
+            // organisation. They can open the dialog (above); the user reads the report and sends it.
+            if (IsRemoteControl(ctx)) {
+                LOG_WARN("bug.report: refused a headless report from source=%s", CommandSourceString(ctx.Source));
+                return CommandResult::Failure(
+                    ErrorCode::Forbidden,
+                    "A bug report can only be sent without the dialog by the person using this computer.",
+                    "Call bug.report with no description to open the dialog, or use the command line with --spawn.");
+            }
             diagnostics::BugReportOptions opts;
             opts.UserDescription = description;
             opts.IncludeScreenshot = false;

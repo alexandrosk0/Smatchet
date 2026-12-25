@@ -57,6 +57,13 @@
   Status: applied (2026-06-20 roadmap campaign — shipped #1507)
   Last-reviewed: 2026-06-20
 
+- 2026-05-31 · orchestrator · [tooling] · P2 — memory-budget-and-lifetime-hardening S1–S5 has 3 dev-machine-only verification residues (sanitizer live-swap repro, bucket-E thumbnail cue, S4 bounded-read unit test)
+  Details: The memory-hardening PR (S1–S5, plan `docs/plans/shipped/memory-budget-and-lifetime-hardening.md`) shipped with dual-target build + a live `perf.memory` smoke + the full `no-detach` lint/bats green. Three verification items can't run on a headless CI runner and were not automated: (a) **bucket-D ASan/TSan live-swap repro for site #6** — kick the project-picker `ListProjects()` fetch, fire a live `SetBackend` Jira→Plane, assert no UAF/data-race against the freed backend (validates ADR 0012's shared ownership); the sanitizer preset + a GL spawn are dev-machine-only. (b) **bucket-E "loading thumbnails" cue** — the S5 cue is a passive `TextDisabled` driven off `pendingThumbnailUploads`; asserting it needs the ImGui Test Engine harness + an artificially-slow decode. (c) **bucket-A S4 bounded-read unit test** — `ParseImageDimensions` is a `static` TU-local; a real test needs it exposed (or an in-TU doctest) to feed a >64 KB fixture and assert bytes-read ≤ ceiling.
+  Concrete next action: on a dev machine (or once headless GL/Mesa + the sanitizer preset are wired into CI): (1) add the site-#6 live-swap sanitizer repro as a bucket-D case; (2) wire the thumbnail-cue bucket-E test (or a screenshot-diff fallback) per the `test-authoring` skill; (3) expose `ParseImageDimensions` (or add a sibling pure helper) + a doctest. ~2-3 h total once the harness machine is available.
+  Status: applied
+  Last-reviewed: 2026-06-20
+  Resolution (2026-12-22): (a) `tests/Core/ProjectPickerLiveSwap.posix.test.cpp` swaps the tracker while `ListProjects` is running and checks that the worker holds its own share of the old backend and that it stays alive. It runs without a sanitizer: the nightly TSan lane filters to another file. (b) shipped as `attachment_thumbnail_loading_cue.test.cpp` (PR #1394) and (c) as `ParseImageDimensions.test.cpp`.
+
 - 2026-05-30 · orchestrator · [tooling] · P2 — No read-only `git-leftover-audit.sh`; the loss/residue map is hand-derived (and got it wrong) every time
   Details: Answering "what's parked / might be lost in git?" this session took ~5 rounds of ad-hoc `git for-each-ref` + `rev-list` + tip-diff + `gh pr view` loops, re-run on every "check again" because sibling agents/daemon kept swapping HEAD and advancing origin. The hand-rolled flow produced two wrong verdicts (paired process entry) by diffing a stale local `develop`. No single canonical command exists: `git-janitor` *acts* (squash-merges + deletes), `coderabbit-current-head.sh` is CR-only — neither just *reports* the leftover map.
   Concrete next action: add read-only `scripts/dev/git-leftover-audit.sh`: (1) `git fetch --prune`; (2) classify every local+remote branch vs `origin/develop` keyed on `gh pr` state (MERGED→residue / OPEN→active / none+ahead→WIP-or-orphan); (3) flag worktrees whose branch is MERGED (removable), uncommitted-in-worktree, and `origin/*` with no PR + behind develop + age>N (stale). Hardcodes the origin-compare so the paired process rule can't be skipped; orchestrator runs it instead of ad-hoc git. ~1-1.5 h (bash + a `gh pr list --json` join). Wins every "is anything lost?" / pre-`git-janitor` check.
@@ -794,6 +801,18 @@
   Resolution: applied 2026-10-06 (backlog-sweep-2026-10, PR #2296) — JoinUrl moved to AiWirePure.h and strips every trailing '/' of the base and every leading '/' of the path, so exactly one '/' joins them; pinned by tests/Core/AiWirePure.test.cpp.
   Status: applied (2026-10-06; was: parked)
   Last-reviewed: 2026-10-06
+
+- 2026-05-17 · code-review · [debt] · P3 — PR #146 `Source/Core/src/Commands/Scenarios/*.cpp` manual `extern UiDrawSession g_ui;` duplicated across files
+  Details: Duplicated across `CommandPaletteFuzzyScenario.cpp` + `DockGapSentinelScenario.cpp` + `BuiltinCommands_Debug.cpp`.
+  Concrete next action: promote to an unconditional `extern` in `SmatchetUiSession.h`. Surfaced by retrospective code-review sweep on PR #146.
+  Re-filed 2026-10-04 (backlog-sweep-2026-10): moved from process.md — this is product tech-debt, not workflow friction.
+  Re-scoped 2026-10-04 (backlog-sweep-2026-10): the header half is done — SmatchetUiSession.h declares an unconditional global-scope extern UiDrawSession g_ui (no #if). What remains is mechanical: ~49 TUs (Commands/, Commands/Scenarios/, Commands/Builtin/, Source/Standalone/, tests/ui/) still re-declare it, several with stale 'header-side extern is gated' comments. Deleting them is safe by construction (every one includes the header) but only the Source/Core half compiles on Linux; do it in a PR that can watch the MSVC + UI-test lanes.
+  Re-scoped 2026-12-22: every file under Source/ now takes the declaration from SmatchetUiSession.h, and tests/Core/UiSessionDeclaration.test.cpp fails when a Source/ file declares it again. What remains is the same deletion in about 44 files under tests/ui/, kept for a follow-up PR so each stays reviewable; that PR widens the check to tests/.
+  Resolution: Fixed: `SmatchetUiSession.h` holds the only declaration of `g_ui`; the copies in `Source/` and
+  `tests/ui/` are gone, and `tests/Core/UiSessionDeclaration.test.cpp` fails when a file in either tree declares it
+  again.
+  Status: applied (2026-12-22; was: partially applied)
+  Last-reviewed: 2026-12-22
 
 - 2026-05-16 · test-author · [tooling] · P2 — Phase 7 pink-clear dock-gap scan (deferred from Phase 7 scenario set)
   Details: AGENTS.md § Debug techniques documents the magenta-clear trick (`glClearColor(1, 0, 1, 1)`) for detecting dock-gap leaks. The Phase 7 `DockGapSentinelScenario` originally planned to flip the clear color during its warm-up frames so any visible pink in the captured PPM = real dock gap. Implementation required a new `UiDrawSession::requestClearColor` flag + a `Source/Standalone/main.cpp` consumer — non-trivial surface for marginal coverage given the L∞ diff against a clean golden already catches dock-shift regressions. `smatchet::test::CountPixels(img, 255, 0, 255, tol)` shipped in `tests/support/GoldenImage.h` to enable the scan once the clear-color toggle lands.

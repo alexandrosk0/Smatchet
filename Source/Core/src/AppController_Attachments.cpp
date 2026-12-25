@@ -11,6 +11,7 @@
 
 #include <atomic>
 #include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -33,8 +34,9 @@ void AppController::OpenAttachment(const std::string& url, const std::string& fi
 
 bool AppController::OpenAttachmentInSystemViewer(const std::string& url, const std::string& filename,
                                                  const std::string& mimeType, std::string* outError,
-                                                 bool* outFellBackToUrl) {
-    return attachmentAppUpdate_->OpenAttachmentInSystemViewer(url, filename, mimeType, outError, outFellBackToUrl);
+                                                 bool* outFellBackToUrl, bool* outRevealedInFolder) {
+    return attachmentAppUpdate_->OpenAttachmentInSystemViewer(url, filename, mimeType, outError, outFellBackToUrl,
+                                                              outRevealedInFolder);
 }
 
 bool AppController::DownloadAttachmentForPreview(const std::string& url, const std::string& filename,
@@ -67,16 +69,24 @@ class AppStagingTicketBackend final : public smatchet::staging::IStagingTicketBa
         return impl_.attachmentStaging_->StageFromBytes(bytes, fileName, origin);
     }
     bool Resolve(const std::string& stagedId, std::string& outAbsPath, std::uint64_t& outSizeBytes) override {
+        std::shared_future<void> hold;
+        {
+            std::lock_guard<std::mutex> lock(impl_.resolveHoldMutex_);
+            hold = impl_.resolveHold_;
+        }
+        if (hold.valid()) {
+            hold.wait(); // tests only, on the staging worker
+        }
         return impl_.attachmentStaging_ && impl_.attachmentStaging_->Resolve(stagedId, outAbsPath, outSizeBytes);
     }
     void RemoveIfUnreferenced(const std::string& stagedId) override {
-        std::set<std::string> named;
-        if (!impl_.attachmentStaging_ || !impl_.CollectStagedReferences(named)) {
-            return; // the queues could not be read: the sweep removes it once nothing names it
+        if (!impl_.attachmentStaging_) {
+            return;
         }
-        if (named.count(stagedId) == 0) {
-            impl_.attachmentStaging_->Remove(stagedId);
-        }
+        // When the queues cannot be read the sweep removes it, once nothing names it.
+        impl_.stagedLeases_.DeleteUnused(
+            {stagedId}, [this](std::set<std::string>& named) { return impl_.CollectStagedReferences(named); },
+            [this](const std::string& id) { impl_.attachmentStaging_->Remove(id); });
     }
     smatchet::ClipboardReadResult ReadClipboard(const smatchet::ClipboardReadLimits& limits) override {
         std::shared_ptr<smatchet::IClipboardAttachmentSource> source;
@@ -165,4 +175,9 @@ bool AppController::FocusedBackendSupportsAttachments() const {
 void AppController::SetClipboardAttachmentSourceForTests(std::unique_ptr<smatchet::IClipboardAttachmentSource> source) {
     std::lock_guard<std::mutex> lock(impl_->clipboardSourceMutex_);
     impl_->clipboardSource_ = std::move(source);
+}
+
+void AppController::HoldStagedResolveForTests(std::shared_future<void> gate) {
+    std::lock_guard<std::mutex> lock(impl_->resolveHoldMutex_);
+    impl_->resolveHold_ = std::move(gate);
 }
