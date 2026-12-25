@@ -129,7 +129,7 @@ class ComposerCase {
         ctx_->Yield(4);
         g_ui.assistantLastError.clear();
         FinishMessageBoxCase(ctx_, saved_, ready_);
-        PurgePersistedChat(ctx_); // the turns sent here were saved like any other
+        QueuePersistedChatPurge(); // the turns sent here were saved like any other
         g_ui.cfg.AssistantOutboundConsentShown = savedCfg_.AssistantOutboundConsentShown;
         g_ui.cfg.AiProviderKind = savedCfg_.AiProviderKind;
         g_ui.cfg.AiModelOllama = savedCfg_.AiModelOllama;

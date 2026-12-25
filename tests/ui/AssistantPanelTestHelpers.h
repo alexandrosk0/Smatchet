@@ -110,6 +110,9 @@ struct MessageBoxCaseState {
 // Empties the message box through the widget. Writing the model string does not empty it: the panel
 // copies the widget's own buffer back over the model every frame.
 inline bool ClearMessageBox(ImGuiTestContext* ctx) {
+    if (g_ui.assistantInputBuf.empty()) {
+        return true; // the model mirrors the widget, so nothing is typed there
+    }
     ctx->ItemInput(kAiInputRef);
     ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
     ctx->KeyPress(ImGuiKey_Delete);
@@ -157,7 +160,10 @@ inline void FinishMessageBoxCase(ImGuiTestContext* ctx, const MessageBoxCaseStat
 
 // Types `text` into the message box (the caret enters an empty box) and waits for it to land.
 inline bool TypeIntoMessageBox(ImGuiTestContext* ctx, const char* text) {
-    ctx->ItemInput(kAiInputRef);
+    const ImGuiID box = ctx->ItemInfo(kAiInputRef).ID;
+    if (box == 0 || ImGui::GetActiveID() != box) {
+        ctx->ItemInput(kAiInputRef);
+    }
     ctx->KeyChars(text);
     const std::string want(text);
     return YieldUntil(ctx, [&] { return g_ui.assistantInputBuf == want; }, 90);
@@ -173,12 +179,17 @@ inline bool OpenClearConfirm(ImGuiTestContext* ctx, const char* panelRef) {
     return YieldUntil(ctx, [] { return WindowIsLive("##ConfirmClearChat"); });
 }
 
-/// Enqueue a ClearAll op and let the worker flush it, so persisted rows from a prior run / sibling
-/// can't pollute the round-trip probe.
-inline void PurgePersistedChat(ImGuiTestContext* ctx) {
+/// Has the worker delete the saved chat. It runs in order with the writes before it; nothing waits for it here.
+inline void QueuePersistedChatPurge() {
     smatchet::ai::chat_persist::Op clearOp;
     clearOp.kind = smatchet::ai::chat_persist::OpKind::ClearAll;
     smatchet::ai::chat_persist::Enqueue(std::move(clearOp));
+}
+
+/// The same, and lets the worker flush it, so persisted rows from a prior run / sibling can't pollute the
+/// round-trip probe.
+inline void PurgePersistedChat(ImGuiTestContext* ctx) {
+    QueuePersistedChatPurge();
     for (int i = 0; i < 30; ++i) {
         ctx->Yield();
     }
