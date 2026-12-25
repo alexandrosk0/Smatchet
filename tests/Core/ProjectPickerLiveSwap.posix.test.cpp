@@ -95,6 +95,6 @@ TEST_CASE("SmatchetProjectPicker: a tracker swap during the listing leaves the o
     std::lock_guard<std::mutex> lk(state.fetchMutex);
     CHECK_FALSE(state.fetchFailed);
     // The pane kept its tracker key, so the list is still the one it asked for.
-    REQUIRE(state.fetchedAll.size() == 1u);
-    CHECK(state.fetchedAll.front().key == "OLD");
+    REQUIRE(state.fetchedAll.Get().size() == 1u);
+    CHECK(state.fetchedAll.Get().front().key == "OLD");
 }

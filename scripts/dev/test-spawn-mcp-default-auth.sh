@@ -33,9 +33,6 @@ set -euo pipefail
 EXE="${SMATCHET_EXE:-build/ninja-iter-msvc/Smatchet.exe}"
 PY="${PYTHON:-python}"
 
-# shellcheck source=scripts/dev/lib/ui-test-driver.sh
-. "$(dirname "$0")/lib/ui-test-driver.sh"
-
 if [ ! -f "$EXE" ]; then
     echo "FAIL: $EXE not found. Build with: cmake --build --preset ninja-iter-msvc --target SmatchetStandalone" >&2
     echo "Passed: 0  Failed: 0"
