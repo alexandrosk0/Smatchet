@@ -46,7 +46,7 @@ nlohmann::json StatesBody() { return nlohmann::json{{"results", {{{"id", "state-
 
 // One minimal work-item row the pure mapper accepts (visual key = SMT-<sequence_id>).
 nlohmann::json WorkItem(int sequenceId, const std::string& name) {
-    return nlohmann::json{{"id", std::string("uuid-") + std::to_string(sequenceId)},
+    return nlohmann::json{{"id", "99999999-aaaa-bbbb-cccc-00000000000" + std::to_string(sequenceId)},
                           {"sequence_id", sequenceId},
                           {"name", name},
                           {"state_detail", {{"id", "state-1"}, {"name", "Backlog"}}}};
@@ -249,12 +249,20 @@ TEST_CASE("Plane fetch — one key is asked for directly, with every assignee") 
         CHECK(fx.RequestCount(kItemsPath) == 0);
     }
     SUBCASE("a server without the route falls back to the list") {
-        fx.ScriptStatus(byKey, 404);
+        fx.ScriptStatus("/api/v1/workspaces/ws/work-items/SMT-7/", 404);
         fx.ScriptJson(kItemsPath, nlohmann::json{{"results", nlohmann::json::array()}, {"next_page_results", false}});
-        const auto rows = client.FetchIssuesForKeys(PlaneConfig(fx), {"OPS-7"}, ViewsStore());
+        const auto rows = client.FetchIssuesForKeys(PlaneConfig(fx), {"SMT-7"}, ViewsStore());
         REQUIRE(rows.has_value());
         CHECK(rows.value().empty());
         CHECK(fx.RequestCount(kItemsPath) == 1);
+    }
+    SUBCASE("a list walk stopped by a limit does not say the issue is gone") {
+        fx.ScriptJson(
+            kItemsPath,
+            nlohmann::json{{"results", {WorkItem(2, "other")}}, {"next_page_results", true}, {"next_cursor", "again"}});
+        const auto result = client.FetchIssuesForKeys(PlaneConfig(fx), {"SMT-1"}, ViewsStore());
+        REQUIRE_FALSE(result.has_value());
+        CHECK_FALSE(result.error().IsRetryable());
     }
     SUBCASE("any other failure keeps its kind") {
         fx.ScriptStatus(byKey, 401);
@@ -302,6 +310,94 @@ TEST_CASE("Plane catalog — several assignees, five priorities, no commas in na
     CHECK_FALSE(client.BuildFieldPayload(find("assignee"), {"Doe Jane", "Zed"}).has_value());
     const TrackerField assignee = find("assignee");
     CHECK(client.ResolveDisplayValue("assignee", &assignee, "u1, Zed") == "Doe Jane, Zed");
+}
+
+TEST_CASE("Plane fetch — FetchIssuesForKeys reads each key from its own project (#2928)") {
+    JiraCatalogHttpFixture fx;
+    ScriptResolveAndStates(fx);
+    const std::string webUuid = "33333333-aaaa-bbbb-cccc-000000000003";
+    const std::string webItems = "/api/v1/workspaces/ws/projects/" + webUuid + "/work-items/";
+    nlohmann::json projects = ProjectsBody();
+    projects["results"].push_back({{"id", webUuid}, {"identifier", "WEB"}, {"name", "Website"}});
+    fx.ScriptJson(kProjectsPath, projects);
+    fx.ScriptJson(kItemsPath, nlohmann::json{{"results", {WorkItem(1, "first")}}, {"next_page_results", false}});
+    fx.ScriptJson(webItems, nlohmann::json{{"results", {WorkItem(9, "web")}}, {"next_page_results", false}});
+
+    PlaneClient client;
+    const auto result = client.FetchIssuesForKeys(PlaneConfig(fx), {"WEB-9", "SMT-1", "GONE-3"}, ViewsStore());
+    REQUIRE(result.has_value());
+    REQUIRE(result.value().size() == 2);
+    CHECK(result.value()[0].id == "SMT-1");
+    CHECK(result.value()[1].id == "WEB-9");
+    CHECK(fx.RequestCount(webItems) == 1);
+
+    // A project this account may not read hides only its own issues.
+    fx.ScriptStatus(webItems, 403);
+    const auto partial = client.FetchIssuesForKeys(PlaneConfig(fx), {"WEB-9", "SMT-1"}, ViewsStore());
+    REQUIRE(partial.has_value());
+    REQUIRE(partial.value().size() == 1);
+    CHECK(partial.value()[0].id == "SMT-1");
+    const auto refused = client.FetchIssuesForKeys(PlaneConfig(fx), {"WEB-9", "WEB-8"}, ViewsStore());
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().Kind == TrackerErrorKind::Auth);
+
+    // The deletion probe asks the project the issue was seen in.
+    fx.ScriptStatus(webItems + "99999999-aaaa-bbbb-cccc-000000000009/", 404);
+    const auto exists = client.ProbeIssueExists(PlaneConfig(fx), "WEB-9");
+    REQUIRE(exists.has_value());
+    CHECK_FALSE(exists.value());
+}
+
+TEST_CASE("Plane catalog — a list that failed never replaces the options already there (#2932)") {
+    JiraCatalogHttpFixture fx;
+    ScriptResolveAndStates(fx);
+    const std::string project = std::string("/api/v1/workspaces/ws/projects/") + kProjectUuid;
+    const nlohmann::json label = {{{"id", "aaaaaaaa-0000-0000-0000-000000000001"}, {"name", "ui"}}};
+    fx.ScriptJson(project + "/labels/", nlohmann::json{{"results", label}});
+    PlaneClient client;
+    const auto loaded = client.FetchFieldCatalog(PlaneConfig(fx), kProjectUuid);
+    REQUIRE(loaded.has_value());
+
+    bool fails = true;
+    bool retryable = true;
+    SUBCASE("a server error") { fx.ScriptStatus(project + "/labels/", 503); }
+    SUBCASE("a rate limit on the first list") { fx.ScriptStatus(project + "/states/", 429); }
+    SUBCASE("a refused key") {
+        fx.ScriptStatus(project + "/members/", 401);
+        retryable = false;
+    }
+    SUBCASE("an answer that is not JSON") {
+        fx.ScriptRaw(project + "/cycles/", 200, "<html>", "text/html");
+        retryable = false;
+    }
+    SUBCASE("a second page that is refused") {
+        fx.ScriptHandler(project + "/labels/", [label](const httplib::Request& req) {
+            return req.has_param("cursor")
+                       ? nlohmann::json("cut")
+                       : nlohmann::json{{"results", label}, {"next_page_results", true}, {"next_cursor", "2"}};
+        });
+        retryable = false;
+    }
+    SUBCASE("the properties of a custom field type") {
+        fx.ScriptJson(project + "/work-item-types/", nlohmann::json::array({{{"id", "t1"}, {"is_active", true}}}));
+        fx.ScriptStatus(project + "/work-item-types/t1/work-item-properties/", 503);
+    }
+    SUBCASE("custom fields the plan does not include are no failure") {
+        fx.ScriptStatus(project + "/work-item-types/", 402);
+        fails = false;
+    }
+    SUBCASE("a list this account may not read is only a warning") {
+        fx.ScriptStatus(project + "/cycles/", 403);
+        fails = false;
+    }
+    const auto again = client.FetchFieldCatalog(PlaneConfig(fx), kProjectUuid);
+    CHECK(again.has_value() == !fails);
+    if (!again) {
+        CHECK(again.error().IsRetryable() == retryable);
+    }
+    TrackerField labels;
+    labels.Id = "labels";
+    CHECK(client.ResolveDisplayValue("labels", &labels, "aaaaaaaa-0000-0000-0000-000000000001") == "ui");
 }
 
 TEST_CASE("Plane probe — status → reachability-kind classification matrix") {
@@ -373,6 +469,42 @@ TEST_CASE("Plane ListProjectsTyped — rows on success; a failure keeps its kind
         REQUIRE_FALSE(static_cast<bool>(listed));
         CHECK(listed.error().Kind == TrackerErrorKind::Transport);
     }
+}
+
+TEST_CASE("Plane sync — a view without a project keeps the kind of a failed project lookup") {
+    TrackerConfig cfg;
+    cfg.TrackerType = "Plane";
+    cfg.PlaneUrl = "http://127.0.0.1:1";
+    cfg.PlaneWorkspaceSlug = "ws";
+    cfg.PlaneApiKey = "key";
+    PlaneClient client;
+    const TrackerIssueFetchSummary summary =
+        client.FetchIssuesStreamed([](std::vector<CachedTicket>&&) {}, nullptr, &cfg, nullptr);
+    CHECK(summary.Error.Kind == TrackerErrorKind::Transport); // offline, not a configuration mistake
+    CHECK_FALSE(summary.FetchError.empty());
+}
+
+TEST_CASE("Plane sync — the only project is looked up with the sync's own settings (#2970)") {
+    JiraCatalogHttpFixture fx;
+    ScriptResolveAndStates(fx);
+    fx.ScriptJson(kItemsPath, nlohmann::json{{"results", {WorkItem(1, "first")}}, {"next_page_results", false}});
+    const std::string otherProjects = "/api/v1/workspaces/other/projects/";
+    const std::string otherUuid = "33333333-aaaa-bbbb-cccc-000000000003";
+    fx.ScriptJson(otherProjects, nlohmann::json{{"results", {{{"id", otherUuid}, {"identifier", "OTH"}}}}});
+    fx.ScriptJson(otherProjects + otherUuid + "/work-items/",
+                  nlohmann::json{{"results", {WorkItem(2, "second")}}, {"next_page_results", false}});
+    smatchet_tests::TestEnvGuard env;
+    TrackerConfig cfg = PlaneConfig(fx);
+    cfg.JqlQuery.clear(); // a view that names no project
+    ConfigManager::Save(cfg);
+    PlaneClient client;
+    std::string error;
+    REQUIRE(client.FetchIssues(nullptr, &cfg, nullptr, &error, nullptr).size() == 1);
+
+    cfg.PlaneWorkspaceSlug = "other"; // changed in Preferences, not saved yet
+    const std::vector<CachedTicket> rows = client.FetchIssues(nullptr, &cfg, nullptr, &error, nullptr);
+    REQUIRE(rows.size() == 1);
+    CHECK(rows.front().id == "OTH-2");
 }
 
 TEST_CASE("Plane FetchIssues — a failed fetch fills every out-param") {

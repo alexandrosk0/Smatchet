@@ -34,7 +34,8 @@ std::unique_ptr<ITrackerBackend> DefaultTrackerBackendFactory::Create(const std:
     const std::string lower = ToLowerAsciiCopy(trackerType);
     if (lower == "plane") {
         WarnIfCleartextBase("Plane", cfg.PlaneUrl);
-        return std::make_unique<PlaneClient>();
+        // Bound to the caller's workspace: a queued write never follows a change of it (#2922).
+        return std::make_unique<PlaneClient>(cfg);
     }
     if (lower == "github") {
         // docs/plans/shipped/github-tracker-backend.md — GitHub as third tracker.
