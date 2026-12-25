@@ -18,9 +18,6 @@
 #include <string>
 #include <utility>
 
-// g_ui: the shared UI-thread state bag; the panel reads and writes assistantHistory here.
-extern UiDrawSession g_ui;
-
 namespace assistant_ui_test {
 
 template <typename Pred> bool YieldUntil(ImGuiTestContext* ctx, Pred pred, int maxFrames = 300) {
