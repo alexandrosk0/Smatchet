@@ -87,7 +87,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         Core/SmatchetWorklogSubmitPure.test.cpp
         # The shared text field's rules (Ui/SmatchetInputPure.h; header-only, ImGui-free).
         Core/SmatchetInputPure.test.cpp
-        # The shared dialog keys and the dialog scope's caret return (Ui/DialogKeysPure.h; header-only, ImGui-free).
+        # The dialog keys: Esc, caret, confirm and mute rules, Zen mode's Esc Esc (Ui/DialogKeysPure.h; header-only).
         Core/DialogKeysPure.test.cpp
         # The OS file-drop seam's routing (Ui/FileDropRoutingPure.h; ImGui-free).
         Core/FileDropRoutingPure.test.cpp
@@ -187,6 +187,8 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         # match over the ticket id + every displayable field value (raw JSON payloads are skipped;
         # user fields arrive as display names). Self-contained, no extra closure to link.
         Core/TicketGridFilterPure.test.cpp
+        # The shared matcher the filter above and every picker match through (TextMatchPure.h).
+        Core/TextMatchPure.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/TicketGridFilterPure.cpp"
         # The grid's "every cell read-only because of the field catalog" test and the cue it shows
         # above the table (TicketGridModel.h). Header-only decisions; no production .cpp to link.
@@ -1201,6 +1203,8 @@ add_executable(SmatchetTests
     # match over the ticket id + every displayable field value (raw JSON payloads are skipped;
     # user fields arrive as display names). Self-contained, no extra closure to link.
     Core/TicketGridFilterPure.test.cpp
+    # The shared matcher the filter above and every picker match through (TextMatchPure.h).
+    Core/TextMatchPure.test.cpp
     # Ticket-grid column display-order consistency + visual-order permutation predicates,
     # lifted out of SmatchetActiveProjectGridTable.cpp. Header-only pure predicates over
     # plain vectors; no extra production .cpp to link.
@@ -1788,7 +1792,7 @@ add_executable(SmatchetTests
     Core/SmatchetWorklogSubmitPure.test.cpp
     # The shared text field's rules (Ui/SmatchetInputPure.h). Header-only pure helper, no production .cpp to link.
     Core/SmatchetInputPure.test.cpp
-    # The shared dialog keys, and the caret return after a dialog or the palette closes (Ui/DialogKeysPure.h).
+    # The dialog keys: Esc, caret, confirm and mute rules, Zen mode's Esc Esc (Ui/DialogKeysPure.h).
     # Header-only pure helper, no production .cpp to link.
     Core/DialogKeysPure.test.cpp
     # Issue #1925 — kick / latch / staleness gates for the single-slot async loads that
@@ -2787,6 +2791,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/AppControllerFieldCatalog.posix.test.cpp
         # A settings file that cannot be read at startup: saved recent picks survive, and the toast text (#2646).
         Core/AppControllerUnreadableConfig.posix.test.cpp
+        # The project picker's listing while the pane switches tracker: the old backend outlives the request.
+        Core/ProjectPickerLiveSwap.posix.test.cpp
         # The same file runs in SmatchetTests: this is the binary that runs on Linux (#2898).
         Core/LayoutFileUnreadable.test.cpp
         # The same through the UI session: EnsurePanesLoaded and PersistPanes (#2898).

@@ -69,3 +69,5 @@
   Re-scoped 2026-10-04 (backlog-sweep-2026-10): part 1 landed (backlog-sweep PR #2296: the pure-docs rate-limit auto-downgrade discounts a pending CR findings* context from ci_pend), which also makes part 3's interim workaround doc unnecessary. Part 2 — whether any non-required PENDING StatusContext should block indefinitely, and a generic per-context waiver or bounded wait — is a design call for a human.
   Status: open
   Last-reviewed: 2026-10-04
+
+  Last-reviewed: 2026-12-22 — part 2 is a design decision: whether a stuck PENDING status should ever stop blocking on its own.

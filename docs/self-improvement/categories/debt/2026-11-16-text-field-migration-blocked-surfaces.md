@@ -40,12 +40,18 @@ lock-deferrals PR #2463).
 comment box, worklog description, AI composer, Quick Create and new-issue description. The comment box, the test
 registry and both CMake test lists wait on the `att-w3-s7b-comments` plan-lock.
 
+Dictated text goes in at the caret, or over the selection, only in fields on a fixed buffer. A `std::string` field
+gets it at the end (`SmatchetLocalizedImGui::TakeDictatedText`), and so do the long-text editor and the command palette
+search, which register their buffer without a caret (`TicketFieldEditor_Modal.cpp`, `CommandPaletteUi.cpp`). Give the
+string fields the caret before the composers move, or the composers lose it. The palette also registers without an item
+id, so while the AI panel is a hidden dock tab the router falls back to the AI input and the palette gets nothing;
+registering it with its id fixes that.
+
 2026-12-25 review: the test moves are done (`tests/Core/SmatchetInputPure.test.cpp`, `tests/ui/text_field.test.cpp`,
 `tests/ui/icon_picker.test.cpp`; the Preferences Email row stays in `tests/ui/tracker_first_run_setup.test.cpp`, whose
-setup helpers it needs), so the notes above about them are history. No plan-lock holds the surfaces any more, but open
-PRs edit them: #2824 (`SpreadsheetState.h`, `TicketFieldEditor.cpp`) and #2835 (`SmatchetUiSession.h`,
-`TicketFieldEditor.cpp`). Start with the grid inline edit once both are merged. The suggestion popup (#10) is free now:
-no open PR edits `SmatchetViewsDashboardUi_widgets.cpp`.
+setup helpers it needs), so the notes above about them are history. #2824 and #2835, which edited the surfaces, are
+merged. Start with the grid inline edit once #3338 (`SpreadsheetState.h`, `TicketFieldEditor.cpp`) is merged. No open
+PR edits the file of the suggestion popup (#10).
 
 Status: open
 Last-reviewed: 2026-12-25
