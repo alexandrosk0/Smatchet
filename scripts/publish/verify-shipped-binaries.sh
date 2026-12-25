@@ -20,7 +20,10 @@
 #
 # Exit codes: 0 every check passed · 1 a check failed · 2 bad usage or a missing tool.
 
-set -euo pipefail
+set -Eeuo pipefail
+# A command that fails without a message of its own must still say where: without this, a
+# `set -e` exit leaves a red job and nothing to act on.
+trap 'echo "verify-shipped-binaries: unexpected failure at line $LINENO (exit $?): $BASH_COMMAND" >&2' ERR
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"

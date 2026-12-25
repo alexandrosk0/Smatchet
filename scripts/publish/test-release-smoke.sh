@@ -18,7 +18,10 @@
 #
 # Protocol described in scripts/publish/INSTALLER_SMOKE_TEST.md.
 
-set -euo pipefail
+set -Eeuo pipefail
+# A command that fails without a message of its own must still say where: without this, a
+# `set -e` exit leaves a red job and nothing to act on.
+trap 'echo "test-release-smoke: unexpected failure at line $LINENO (exit $?): $BASH_COMMAND" >&2' ERR
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
