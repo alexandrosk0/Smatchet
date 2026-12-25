@@ -283,11 +283,11 @@ void SmatchetUI::dispatchKeybindings(AppController& app, UiDrawSession& d) {
     }
     if (pasteAsPlain) {
         // Every frame the chord is down, key repeat included: Dear ImGui's InputText reads io.KeyMods and the
-        // script editor reads io.KeyShift, and both then see Ctrl+V. The chord is read from the physical keys
-        // again next frame, so nothing is left reduced once Shift is released.
+        // script editor reads io.KeyShift, and both then see Ctrl+V. EndFrame puts Shift back.
         ::ImGuiIO& mutIo = ::ImGui::GetIO();
         mutIo.KeyMods &= ~ImGuiMod_Shift;
         mutIo.KeyShift = false;
+        shiftHiddenForPaste_ = true;
     }
 }
 
