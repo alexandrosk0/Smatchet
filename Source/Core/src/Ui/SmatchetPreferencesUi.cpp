@@ -134,12 +134,6 @@ const std::vector<std::string>& TrackerRestartConfigKeys() {
     return keys;
 }
 
-// A buffer holds at most N - 1 bytes of a longer setting. Compare an edit against what the buffer was given, so a
-// value longer than the buffer is written back only when the user changed the field.
-template <std::size_t N> bool BufferEdited(const char (&buf)[N], const std::string& value) {
-    return value.compare(0, N - 1, buf) != 0;
-}
-
 template <size_t N> void CopyStringToBuffer(char (&dst)[N], const std::string& str) {
     static_assert(N > 0, "CopyStringToBuffer requires a non-empty char array");
     std::memset(dst, 0, N);
@@ -400,12 +394,12 @@ void SmatchetUI::loadPreferencesBuffers(UiDrawSession& d) {
     CopyStringToBuffer(d.linearTeamKeyBuf, d.cfg.LinearTeamKey);
     CopyStringToBuffer(d.linearTeamIdBuf, d.cfg.LinearTeamId);
     CopyStringToBuffer(d.linearWorkspaceUrlBuf, d.cfg.LinearWorkspaceUrl);
-    CopyStringToBuffer(d.newIssueInheritFieldsBuf, JoinCsv(d.cfg.NewIssueInheritFieldIds));
-    CopyStringToBuffer(d.newIssueInheritFieldsPlaneBuf, JoinCsv(d.cfg.NewIssueInheritFieldIdsPlane));
-    CopyStringToBuffer(d.newIssueInheritFieldsGitHubBuf, JoinCsv(d.cfg.NewIssueInheritFieldIdsGitHub));
-    CopyStringToBuffer(d.newIssueInheritFieldsLinearBuf, JoinCsv(d.cfg.NewIssueInheritFieldIdsLinear));
-    CopyStringToBuffer(d.gitCommitReposBuf, d.cfg.GitCommitRepos);
-    CopyStringToBuffer(d.productionGroupKeywordBuf, d.cfg.ProductionGroupKeyword);
+    d.newIssueInheritFieldsText = JoinCsv(d.cfg.NewIssueInheritFieldIds);
+    d.newIssueInheritFieldsPlaneText = JoinCsv(d.cfg.NewIssueInheritFieldIdsPlane);
+    d.newIssueInheritFieldsGitHubText = JoinCsv(d.cfg.NewIssueInheritFieldIdsGitHub);
+    d.newIssueInheritFieldsLinearText = JoinCsv(d.cfg.NewIssueInheritFieldIdsLinear);
+    d.gitCommitReposText = d.cfg.GitCommitRepos;
+    d.productionGroupKeywordText = d.cfg.ProductionGroupKeyword;
     d.userActivityDayWindow = d.cfg.UserActivityDayWindow;
     d.maxUserChanges = d.cfg.MaxUserChanges;
     d.vcsFeedLayoutIndex = (d.cfg.VcsFeedLayout == "separate") ? 1 : 0;
@@ -754,8 +748,7 @@ bool DrawTrackerJiraConfig(UiDrawSession& d, bool chrome) {
     // projects for visibility / Forget.
     if (d.prefsFilter.ShowSetting("tracker.backend.jira_inherit")) {
         ImGui::Spacing();
-        ImGui::InputText("New issue: inherit fields from last row (Jira)", d.newIssueInheritFieldsBuf,
-                         sizeof(d.newIssueInheritFieldsBuf));
+        SmatchetInput::Text("New issue: inherit fields from last row (Jira)", d.newIssueInheritFieldsText);
         ImGui::SetItemTooltip("Comma-separated Jira field ids.");
         ImGui::SameLine();
         SmatchetHelpMarker::Render("prefs.tracker.inherit_jira.help",
@@ -789,8 +782,7 @@ bool DrawTrackerPlaneConfig(UiDrawSession& d, bool chrome) {
     }
     if (d.prefsFilter.ShowSetting("tracker.backend.plane_inherit")) {
         ImGui::Spacing();
-        ImGui::InputText("New issue: inherit fields from last row (Plane)", d.newIssueInheritFieldsPlaneBuf,
-                         sizeof(d.newIssueInheritFieldsPlaneBuf));
+        SmatchetInput::Text("New issue: inherit fields from last row (Plane)", d.newIssueInheritFieldsPlaneText);
         ImGui::SetItemTooltip("Comma-separated Plane field ids.");
         ImGui::SameLine();
         SmatchetHelpMarker::Render("prefs.tracker.inherit_plane.help",
@@ -856,8 +848,7 @@ bool DrawTrackerGitHubConfig(UiDrawSession& d, bool chrome) {
     }
     if (d.prefsFilter.ShowSetting("tracker.backend.gh_inherit")) {
         ImGui::Spacing();
-        ImGui::InputText("New issue: inherit fields from last row (GitHub)", d.newIssueInheritFieldsGitHubBuf,
-                         sizeof(d.newIssueInheritFieldsGitHubBuf));
+        SmatchetInput::Text("New issue: inherit fields from last row (GitHub)", d.newIssueInheritFieldsGitHubText);
         ImGui::SetItemTooltip("Comma-separated GitHub field ids.");
         ImGui::SameLine();
         SmatchetHelpMarker::Render("prefs.tracker.inherit_github.help",
@@ -902,8 +893,7 @@ bool DrawTrackerLinearConfig(UiDrawSession& d, bool chrome) {
     }
     if (d.prefsFilter.ShowSetting("tracker.backend.linear_inherit")) {
         ImGui::Spacing();
-        ImGui::InputText("New issue: inherit fields from last row (Linear)", d.newIssueInheritFieldsLinearBuf,
-                         sizeof(d.newIssueInheritFieldsLinearBuf));
+        SmatchetInput::Text("New issue: inherit fields from last row (Linear)", d.newIssueInheritFieldsLinearText);
         ImGui::SetItemTooltip("Comma-separated Linear field ids.");
         ImGui::SameLine();
         SmatchetHelpMarker::Render("prefs.tracker.inherit_linear.help",
@@ -1037,7 +1027,7 @@ void DrawUserInfoFeedSettings(UiDrawSession& d) {
     // Each row below writes a session buffer; the dirty-compare at the end reads those
     // buffers, so a filtered-out row simply keeps its current value — no desync.
     if (d.prefsFilter.ShowSetting("connections.activity.git_repos")) {
-        ImGui::InputText("Git commit repos", d.gitCommitReposBuf, sizeof(d.gitCommitReposBuf));
+        SmatchetInput::Text("Git commit repos", d.gitCommitReposText);
         ImGui::SameLine();
         SmatchetHelpMarker::Render("prefs.userinfo.git_commit_repos.help",
                                    "Comma-separated owner/repo list the GitHub commit feed queries in the User "
@@ -1045,7 +1035,7 @@ void DrawUserInfoFeedSettings(UiDrawSession& d) {
                                    "tracker's own Owner/Repo. Auth reuses the GitHub PAT.");
     }
     if (d.prefsFilter.ShowSetting("connections.activity.production_keyword")) {
-        ImGui::InputText("Production group keyword", d.productionGroupKeywordBuf, sizeof(d.productionGroupKeywordBuf));
+        SmatchetInput::Text("Production group keyword", d.productionGroupKeywordText);
         ImGui::SameLine();
         SmatchetHelpMarker::Render("prefs.userinfo.production_group.help",
                                    "Case-insensitive substring marking a tracker user-group as \"production\" "
@@ -1068,17 +1058,17 @@ void DrawUserInfoFeedSettings(UiDrawSession& d) {
                                    "unified: commits from all sources merged newest-first. separate: one "
                                    "section per VCS source.");
     }
-    const bool reposEdited = BufferEdited(d.gitCommitReposBuf, d.cfg.GitCommitRepos);
-    const bool prodEdited = BufferEdited(d.productionGroupKeywordBuf, d.cfg.ProductionGroupKeyword);
+    const bool reposEdited = d.gitCommitReposText != d.cfg.GitCommitRepos;
+    const bool prodEdited = d.productionGroupKeywordText != d.cfg.ProductionGroupKeyword;
     const std::string layout = (d.vcsFeedLayoutIndex == 1) ? "separate" : "unified";
     const bool dirty = reposEdited || prodEdited || d.userActivityDayWindow != d.cfg.UserActivityDayWindow ||
                        d.maxUserChanges != d.cfg.MaxUserChanges || layout != d.cfg.VcsFeedLayout;
     if (dirty) {
         if (reposEdited) {
-            d.cfg.GitCommitRepos = d.gitCommitReposBuf;
+            d.cfg.GitCommitRepos = d.gitCommitReposText;
         }
         if (prodEdited) {
-            d.cfg.ProductionGroupKeyword = d.productionGroupKeywordBuf;
+            d.cfg.ProductionGroupKeyword = d.productionGroupKeywordText;
         }
         d.cfg.UserActivityDayWindow = d.userActivityDayWindow;
         d.cfg.MaxUserChanges = d.maxUserChanges;
@@ -1406,10 +1396,10 @@ bool AssistantPrefsDirty(const UiDrawSession& d) {
 // credentials: loadPreferencesBuffers seeds each buffer with JoinCsv of the saved list and only
 // Save & Sync writes it back. Comparing against that same join keeps an untouched window clean.
 bool InheritFieldsBuffersDiffer(const UiDrawSession& d) {
-    return JoinCsv(d.cfg.NewIssueInheritFieldIds) != d.newIssueInheritFieldsBuf ||
-           JoinCsv(d.cfg.NewIssueInheritFieldIdsPlane) != d.newIssueInheritFieldsPlaneBuf ||
-           JoinCsv(d.cfg.NewIssueInheritFieldIdsGitHub) != d.newIssueInheritFieldsGitHubBuf ||
-           JoinCsv(d.cfg.NewIssueInheritFieldIdsLinear) != d.newIssueInheritFieldsLinearBuf;
+    return JoinCsv(d.cfg.NewIssueInheritFieldIds) != d.newIssueInheritFieldsText ||
+           JoinCsv(d.cfg.NewIssueInheritFieldIdsPlane) != d.newIssueInheritFieldsPlaneText ||
+           JoinCsv(d.cfg.NewIssueInheritFieldIdsGitHub) != d.newIssueInheritFieldsGitHubText ||
+           JoinCsv(d.cfg.NewIssueInheritFieldIdsLinear) != d.newIssueInheritFieldsLinearText;
 }
 
 // Everything the Tracker page stages: the nav-rail marker, the close guard and the Save & Sync
@@ -1706,12 +1696,12 @@ void SmatchetUI::drawPreferencesIntegrationsTab(AppController& app, UiDrawSessio
 
 namespace {
 
-// Parse a comma-separated "inherit fields from last row" buffer into `out` (dropping empties and
-// the implicit "summary"), fall back to the default set when empty, and canonicalize the buffer
+// Parse a comma-separated "inherit fields from last row" text into `out` (dropping empties and
+// the implicit "summary"), fall back to the default set when empty, and canonicalize the text
 // back to the joined form. Collapses the three identical Jira/Plane/GitHub blocks that previously
 // inlined this in onPreferencesSaveAndSync (over-100-line decomposition); behaviour-identical.
-template <std::size_t N> void ApplyInheritFieldsBuf(char (&buf)[N], std::vector<std::string>& out) {
-    std::vector<std::string> parsedInherit = ParseCsv(std::string(buf));
+void ApplyInheritFieldsText(std::string& text, std::vector<std::string>& out) {
+    std::vector<std::string> parsedInherit = ParseCsv(text);
     out.clear();
     for (const auto& s : parsedInherit) {
         if (!s.empty() && s != "summary") {
@@ -1721,7 +1711,7 @@ template <std::size_t N> void ApplyInheritFieldsBuf(char (&buf)[N], std::vector<
     if (out.empty()) {
         out = IssueDraftHelpers::DefaultNewIssueInheritFieldIds();
     }
-    CopyStringToBuffer(buf, JoinCsv(out));
+    text = JoinCsv(out);
 }
 
 } // namespace
@@ -1777,10 +1767,10 @@ void SmatchetUI::onPreferencesSaveAndSync(AppController& app, UiDrawSession& d) 
         LOG_INFO("First-run setup: saved credentials match the verified probe — read-only mode cleared, "
                  "backend reachability latched.");
     }
-    ApplyInheritFieldsBuf(d.newIssueInheritFieldsBuf, d.cfg.NewIssueInheritFieldIds);
-    ApplyInheritFieldsBuf(d.newIssueInheritFieldsPlaneBuf, d.cfg.NewIssueInheritFieldIdsPlane);
-    ApplyInheritFieldsBuf(d.newIssueInheritFieldsGitHubBuf, d.cfg.NewIssueInheritFieldIdsGitHub);
-    ApplyInheritFieldsBuf(d.newIssueInheritFieldsLinearBuf, d.cfg.NewIssueInheritFieldIdsLinear);
+    ApplyInheritFieldsText(d.newIssueInheritFieldsText, d.cfg.NewIssueInheritFieldIds);
+    ApplyInheritFieldsText(d.newIssueInheritFieldsPlaneText, d.cfg.NewIssueInheritFieldIdsPlane);
+    ApplyInheritFieldsText(d.newIssueInheritFieldsGitHubText, d.cfg.NewIssueInheritFieldIdsGitHub);
+    ApplyInheritFieldsText(d.newIssueInheritFieldsLinearText, d.cfg.NewIssueInheritFieldIdsLinear);
 #if defined(SMATCHET_WITH_MCP)
     const std::vector<std::string> mcpEdited =
         EditedMcpRestartConfigKeys(d, /*portCommittable=*/true, /*tokenCommittable=*/true);

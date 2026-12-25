@@ -325,6 +325,7 @@ void CheckActivityText(ImGuiTestContext* ctx, const SearchKeysCase& scope, const
     }
     scope.Close(ctx);
     setting = original;
+    MarkPrefsDirty(g_ui); // the typed value may be on disk already
 }
 
 void RegisterPrefsSearchKeys(ImGuiTestEngine* engine) {
@@ -493,6 +494,10 @@ void RegisterPrefsSearchKeys(ImGuiTestEngine* engine) {
         scope.KeepBottomPanelAlive(ctx);
         CheckActivityText(ctx, scope, "Git commit repos", g_ui.cfg.GitCommitRepos, "owner/one");
         CheckActivityText(ctx, scope, "Production group keyword", g_ui.cfg.ProductionGroupKeyword, "prod");
+        // Longer than the fixed fields used to hold: neither opening nor typing cuts the rest.
+        CheckActivityText(ctx, scope, "Git commit repos", g_ui.cfg.GitCommitRepos, std::string(400, 'r'));
+        CheckActivityText(ctx, scope, "Production group keyword", g_ui.cfg.ProductionGroupKeyword,
+                          std::string(300, 'k'));
     };
 
     // F1 with Preferences closed and the section collapsed opens both.

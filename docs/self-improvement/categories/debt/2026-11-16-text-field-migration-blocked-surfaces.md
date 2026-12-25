@@ -11,7 +11,7 @@ held by another branch's plan-lock when it was written (no lock override was use
 - Suggestion popup for fields other than the view JQL editor (#10): `SmatchetViewsDashboardUi_widgets.cpp`.
 - Every buffer that lives in `Source/Core/include/Ui/SmatchetUiSession.h` still goes through
   `SmatchetInput::TextBuf` (fixed buffer, byte counter, select-all, trim), not `std::string`: the
-  Preferences search box (64 B, #2), the tracker credential buffers, the view name buffer.
+  Preferences search box (64 B, #2) and the tracker credential buffers.
 - Offline conflict resolver: `conflictResolveBuf` (64 KiB / 8 KiB, #112) is in `SmatchetUiSession.h`.
 
 Concrete next action:
@@ -30,10 +30,7 @@ focus (#3) and the suggestion popup (#10): no open PR touches their files.
 (`docs/plans/shipped/input-ux-w2-surface-leftovers.md`); their bullets are gone. `SmatchetUiSession.h` is held by
 the `bulk-status-allowed-transitions` plan-lock and `tests/CMakeLists.txt`, `tests/ui/CMakeLists.txt` and
 `tests/ui/ui_tests_registry.cpp` by `input-ux-w3-grid-s2`, so the test moves and the session buffers still wait;
-the grid inline edit (#36) stays here: Wave 3 (`docs/plans/shipped/input-ux-w3-grid-spreadsheet.md`) left it out. When `SmatchetUiSession.h` is
-free, also move the view-rename start latch (`s_titleWasEditing`, a static in `drawViewsEditorHeader`) onto
-`UiDrawSession` beside `viewsTitleEditing` and reset both in `LoadBuffersFromView` (CodeRabbit nitpick on the
-lock-deferrals PR #2463).
+the grid inline edit (#36) stays here: Wave 3 (`docs/plans/shipped/input-ux-w3-grid-spreadsheet.md`) left it out.
 
 2026-12-22 review: dictation no longer stands in the way: `SmatchetInput::Text` and `Multiline` take dictated text
 (`DictationInsertionRouter::RegisterStringTarget`). So the composers still on a fixed buffer can move too: the
@@ -52,6 +49,12 @@ registering it with its id fixes that.
 setup helpers it needs), so the notes above about them are history. #2824 and #2835, which edited the surfaces, are
 merged. Start with the grid inline edit once #3338 (`SpreadsheetState.h`, `TicketFieldEditor.cpp`) is merged. No open
 PR edits the file of the suggestion popup (#10).
+
+2026-12-25 review, session buffers: the view name is a `std::string` now (`viewNameText`; a name over 127 bytes was cut by a
+rename, also by Esc), and the rename latch is on `UiDrawSession`. The four lists of fields a new issue inherits (cut at
+511 bytes by Save & Sync), the commit repos and the production group keyword are `std::string` too. What stays on a
+fixed buffer in Preferences holds short values: the search box, addresses, account names and keys (512 B). The Views
+editor's query buffer still cuts at 511 bytes: Issue #3281.
 
 Status: open
 Last-reviewed: 2026-12-25

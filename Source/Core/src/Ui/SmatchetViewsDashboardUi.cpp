@@ -259,9 +259,8 @@ void SmatchetUI::drawViewsEditorHeader(ViewsDashboardDrawCtx& ctx) {
     // committing writes straight into the draft, no separate dirty flag to set.
     // The first frame of a rename: Rename... in the sidebar's row menu (or the mobile drawer's) leaves the
     // keyboard elsewhere, and the field only takes the caret in a focused window.
-    static bool s_titleWasEditing = false; // UI thread only; one views editor
-    const bool titleRenameStarted = d.viewsTitleEditing && !s_titleWasEditing;
-    s_titleWasEditing = d.viewsTitleEditing;
+    const bool titleRenameStarted = d.viewsTitleEditing && !d.viewsTitleWasEditing;
+    d.viewsTitleWasEditing = d.viewsTitleEditing;
     if (d.viewsTitleEditing) {
         // Rename swaps this field in with the caret in it and the name selected, so typing replaces it
         // (INPUT_UX_AUDIT.md #5). Enter, Tab or a click away keeps the new name; Esc puts the old one
@@ -274,11 +273,10 @@ void SmatchetUI::drawViewsEditorHeader(ViewsDashboardDrawCtx& ctx) {
         titleOpts.selectAllOnFocus = true;
         titleOpts.trimOnCommit = true;
         ImGui::SetNextItemWidth(-260.0f);
-        const SmatchetInput::TextResult title =
-            SmatchetInput::TextBuf("##ViewTitle", d.viewNameBuf, sizeof(d.viewNameBuf), titleOpts);
+        const SmatchetInput::TextResult title = SmatchetInput::Text("##ViewTitle", d.viewNameText, titleOpts);
         if (title.committed || title.reverted) {
             d.viewsTitleEditing = false;
-            d.viewDraft.Name = d.viewNameBuf;
+            d.viewDraft.Name = d.viewNameText;
         }
     } else {
         ImGui::AlignTextToFramePadding();
@@ -352,8 +350,8 @@ void SmatchetUI::drawViewsFilterTab(ViewsDashboardDrawCtx& ctx) {
         ImGui::SetNextItemWidth(-FLT_MIN);
         // Buffer is a display mirror of d.viewDraft.Name — every keystroke lands directly on
         // the draft (column-view-save-simplification), no separate dirty flag to set.
-        if (ImGui::InputText("##ViewNameInput", d.viewNameBuf, sizeof(d.viewNameBuf))) {
-            d.viewDraft.Name = d.viewNameBuf;
+        if (SmatchetInput::Text("##ViewNameInput", d.viewNameText).edited) {
+            d.viewDraft.Name = d.viewNameText;
         }
 
         ImGui::Spacing();
