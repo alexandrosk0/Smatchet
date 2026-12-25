@@ -2365,8 +2365,20 @@ class CursorWatch {
     ImGuiID m_Id = 0;
 };
 
-// Rests the mouse near the left edge of a cell, over its text, until a tooltip had time to come up.
+// Rests the mouse near the left edge of a cell, over its text, until a tooltip had time to come up. Scrolls the column
+// into view first: on a narrow window the later columns start past the right edge.
 static bool HoverCell(ImGuiTestContext* ctx, int row, int col) {
+    const ImGuiTable* table = GridTable();
+    if (table == nullptr || col < 0 || col >= table->ColumnsCount) {
+        return false;
+    }
+    ImGui::SetScrollX(table->InnerWindow, 0.0f);
+    ctx->Yield(2);
+    const float past = table->Columns[col].MaxX - table->InnerClipRect.Max.x;
+    if (past > 0.0f) {
+        ImGui::SetScrollX(table->InnerWindow, past);
+        ctx->Yield(2);
+    }
     ImRect rect;
     if (!CellRect(ctx, row, col, &rect)) {
         return false;

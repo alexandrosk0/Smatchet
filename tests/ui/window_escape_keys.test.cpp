@@ -54,6 +54,24 @@ bool ActiveItemIn(const char* title) {
     return win != nullptr && g.ActiveId != 0 && g.ActiveIdWindow != nullptr && g.ActiveIdWindow->RootWindow == win;
 }
 
+// Floats the window over the whole work area when too little of it shows: an earlier test can leave it in a short dock
+// slot, or hanging below the bottom edge of a small display, and items outside the visible part cannot be found.
+void ShowWholeAnnotateWindow(ImGuiTestContext* ctx) {
+    const ImGuiWindow* win = ImGui::FindWindowByName(kAnnotateWindow);
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    const float bottom = (std::min)(win->Pos.y + win->Size.y, viewport->WorkPos.y + viewport->WorkSize.y);
+    if (bottom - win->Pos.y >= ImGui::GetFontSize() * 24.0f) {
+        return;
+    }
+    if (win->DockIsActive) {
+        ctx->UndockWindow((std::string("//") + kAnnotateWindow).c_str());
+        ctx->Yield(2);
+    }
+    ImGui::SetWindowPos(kAnnotateWindow, viewport->WorkPos, ImGuiCond_Always);
+    ImGui::SetWindowSize(kAnnotateWindow, viewport->WorkSize, ImGuiCond_Always);
+    ctx->Yield(2);
+}
+
 bool OpenAnnotate(ImGuiTestContext* ctx) {
     SmatchetToastManager::Instance().DismissAllLive();
     const bool live = YieldUntil(ctx, [] {
@@ -63,6 +81,7 @@ bool OpenAnnotate(ImGuiTestContext* ctx) {
     if (live) {
         ctx->WindowFocus((std::string("//") + kAnnotateWindow).c_str());
         ctx->Yield(2);
+        ShowWholeAnnotateWindow(ctx);
     }
     return live;
 }
