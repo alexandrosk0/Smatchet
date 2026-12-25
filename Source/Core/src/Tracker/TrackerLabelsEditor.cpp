@@ -25,9 +25,12 @@ using TrackerLabelsPure::SortAndUniqueLabels;
 
 namespace {
 
+// Every label to list: those of the loaded tickets, plus `seenLabels`, the ones ticked since the dropdown opened: one
+// made in this opening is on no ticket yet, and keeps its row when it is unticked.
 std::vector<std::string> CollectLabelSuggestions(const IAppTicketData& tickets, const CachedTicket& ticket,
-                                                 const std::string& currentValue) {
-    std::vector<std::string> labels;
+                                                 const std::string& currentValue,
+                                                 const std::vector<std::string>& seenLabels) {
+    std::vector<std::string> labels = seenLabels;
     AppendCsvLabels(labels, currentValue);
     const auto ticketsSnap = tickets.GetActiveTicketsSnapshot();
     for (const auto& candidate : *ticketsSnap) {
@@ -68,8 +71,6 @@ void RenderLabelsFieldEditor(const IAppTicketData& tickets, const CachedTicket& 
         queueEdit(ticket.id, field, values);
     };
 
-    const std::vector<std::string> suggestions = CollectLabelSuggestions(tickets, ticket, currentValue);
-
     const std::string comboId = "##LabelsMultiSelect_" + ticket.id + "_" + field.Id;
     const std::string editorKey = ticket.id + "::" + field.Id;
     const float cellAvail = ImGui::GetContentRegionAvail().x;
@@ -85,6 +86,8 @@ void RenderLabelsFieldEditor(const IAppTicketData& tickets, const CachedTicket& 
                           ImGuiComboFlags_NoArrowButton | ImGuiComboFlags_HeightLargest)) {
         const std::vector<std::string> selectedLabels = smatchet::gridlist::OpenValues(
             state, editorKey, SortAndUniqueLabels(ParseCsv(currentValue)), ImGui::GetFrameCount(), pendingEdits);
+        const std::vector<std::string> suggestions =
+            CollectLabelSuggestions(tickets, ticket, currentValue, state.ListEdit.Seen);
         DrawLabelsComboBody(selectedLabels, suggestions, smatchet::recents::MakeScopeKey(cacheBackendKey, field.Id),
                             queue);
         ImGui::EndCombo();

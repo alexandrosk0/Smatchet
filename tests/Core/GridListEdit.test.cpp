@@ -55,6 +55,21 @@ TEST_CASE("GridListEdit: ticks collect while the dropdown is open and leave as o
     CHECK(gl::OpenValues(state, "A::f", {"9"}, 14, out) == Values{"9"}); // a new open starts from the live value
 }
 
+TEST_CASE("GridListEdit: a value stays seen after it is unticked, until the dropdown closes") {
+    SpreadsheetState state;
+    std::vector<PendingFieldEdit> out;
+    gl::OpenValues(state, "A::f", {}, 10, out);
+    CHECK(state.ListEdit.Seen.empty());
+    gl::Collect(state, Edit("A", {"new"}));
+    gl::Collect(state, Edit("A", {"new", "other"}));
+    gl::Collect(state, Edit("A", {"other"}));
+    CHECK(state.ListEdit.Seen == Values{"new", "other"});
+    gl::OpenValues(state, "B::f", {}, 11, out); // another cell's dropdown starts over
+    CHECK(state.ListEdit.Seen.empty());
+    REQUIRE(out.size() == 1);
+    CHECK(out[0].Values == Values{"other"});
+}
+
 TEST_CASE("GridListEdit: no edit when nothing changed in the end") {
     SpreadsheetState state;
     std::vector<PendingFieldEdit> out;

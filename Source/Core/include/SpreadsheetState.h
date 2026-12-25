@@ -300,6 +300,7 @@ struct GridListEdit {
     std::string Key;                        ///< ticket.id + "::" + field.Id; "" = no dropdown open
     std::shared_ptr<PendingFieldEdit> Edit; ///< the edit so far, for the pane it was opened in; null before a tick
     std::vector<std::string> Start;         ///< the values before the first tick
+    std::vector<std::string> Seen;          ///< every value ticked since it opened, also when unticked again
     int DrawnFrame = -1;                    ///< ImGui frame the dropdown last drew in
 };
 

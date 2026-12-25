@@ -47,6 +47,11 @@ std::vector<std::string> OpenValues(SpreadsheetState& state, const std::string& 
 
 void Collect(SpreadsheetState& state, PendingFieldEdit edit) {
     GridListEdit& open = state.ListEdit;
+    for (const std::string& value : edit.Values) {
+        if (std::find(open.Seen.begin(), open.Seen.end(), value) == open.Seen.end()) {
+            open.Seen.push_back(value);
+        }
+    }
     if (open.Edit) {
         open.Edit->Values = std::move(edit.Values);
     } else {

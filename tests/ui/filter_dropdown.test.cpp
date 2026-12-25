@@ -62,6 +62,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -913,6 +914,12 @@ bool HarnessCellShowsRequiredMark(ImGuiTestContext* ctx) {
     return std::any_of(vertices.begin(), vertices.end(), [red](const ImDrawVert& v) { return v.col == red; });
 }
 
+/// The ticks the open dropdown of the harness cell holds so far.
+std::vector<std::string> CollectedCellValues() {
+    const std::shared_ptr<PendingFieldEdit>& edit = g_cell.state.ListEdit.Edit;
+    return edit ? edit->Values : std::vector<std::string>();
+}
+
 void TickTwoInCell(ImGuiTestContext* ctx, const char* fieldId, TicketGridColumn::RenderPlan plan,
                    const std::vector<std::string>& expected) {
     ResetFixture(/*multiSelect=*/false);
@@ -952,6 +959,41 @@ void RegisterCellTicksLeaveAsOneEdit(ImGuiTestEngine* engine) {
     labels->GuiFunc = [](ImGuiTestContext*) { DrawCellHarness(); };
     labels->TestFunc = [](ImGuiTestContext* ctx) {
         TickTwoInCell(ctx, "labels", TicketGridColumn::RenderPlan::Labels, {"Alpha", "Gamma"});
+    };
+    // A label made with 'Add "<text>"' is a row like any other until the dropdown closes: it can be unticked, and
+    // ticked again.
+    ImGuiTest* created = RegisterDropdownTest(engine, "Cell_LabelsNewLabelCanBeUntickedBeforeClosing");
+    created->GuiFunc = [](ImGuiTestContext*) { DrawCellHarness(); };
+    created->TestFunc = [](ImGuiTestContext* ctx) {
+        ResetFixture(/*multiSelect=*/false);
+        g_cell = CellFixture();
+        g_cell.field = MakeCellField("labels", TrackerFieldFamily::SelectMulti);
+        g_cell.plan = TicketGridColumn::RenderPlan::Labels;
+        ctx->Yield(2);
+        OpenHarnessCell(ctx);
+        for (const char* label : {"fresh", "fern"}) {
+            ctx->KeyChars(label);
+            ctx->Yield(2);
+            ctx->KeyPress(ImGuiKey_Enter); // the Add row
+            ctx->Yield(2);
+        }
+        ctx->KeyChars("fre"); // "fresh" first, then the ticked "fern" and the Add "fre" row
+        ctx->Yield(2);
+        ctx->KeyPress(ImGuiKey_DownArrow); // off "fresh" and back: an arrow key makes Space toggle
+        ctx->KeyPress(ImGuiKey_UpArrow);
+        ctx->KeyPress(ImGuiKey_Space);
+        ctx->Yield(2);
+        IM_CHECK(CollectedCellValues() == std::vector<std::string>{"fern"});
+        ctx->KeyPress(ImGuiKey_Space); // its row is still there: tick it again, then untick it
+        ctx->Yield(2);
+        IM_CHECK(CollectedCellValues() == (std::vector<std::string>{"fern", "fresh"}));
+        ctx->KeyPress(ImGuiKey_Space);
+        ctx->Yield(2);
+        IM_CHECK(g_cell.edits.empty());
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(3);
+        IM_CHECK_EQ(static_cast<int>(g_cell.edits.size()), 1);
+        IM_CHECK(g_cell.edits[0].Values == std::vector<std::string>{"fern"});
     };
 }
 
