@@ -1,5 +1,5 @@
-// whisper_hotkey_capture.test.cpp — bucket-E coverage for the push-to-talk hotkey capture on the Whisper
-// Preferences page (docs/audits/INPUT_UX_AUDIT.md #81).
+// whisper_hotkey_capture.test.cpp — bucket-E coverage for the Whisper Preferences page: the push-to-talk hotkey
+// capture (docs/audits/INPUT_UX_AUDIT.md #81), its hot rebind, and the two microphone probes.
 //
 // The page is drawn for real, through PluginHost::DrawPreferencesPages, into a floating replica window: ItemClick is
 // unreliable inside the docked Preferences window in the headless suite. The replica draws a session of its own, so
@@ -7,7 +7,8 @@
 // hotkey; the last step of each test that commits puts the default combo back through the same control.
 //
 // What is observable: the "Click to rebind" button is drawn only while no capture is armed, and a committed combo
-// lands in the session's cfg.WhisperHotkey.
+// lands in the session's cfg.WhisperHotkey. The rebind and probe tests put stand-ins in place of the OS hook, the
+// capture device and the transcription backend, and read the page's status lines from its drawn text.
 
 #if defined(SMATCHET_BUILD_UI_TESTS) && defined(SMATCHET_WITH_WHISPER)
 
@@ -15,19 +16,28 @@
 #include "Commands/IAppThreading.h"
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "Config/ConfigManager.h"
+#include "DictationInsertionRouter.h"
+#include "GlobalHotkey_Win32.h"
 #include "PluginHost.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h"
+#include "WhisperPlugin.h"
+#include "WindowsAudioCapture.h"
 
 #include "imgui.h"
+#include "imgui_internal.h" // LogToBuffer: the page as text
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
 #include <nlohmann/json.hpp> // UiDrawSession's vector<json> members need the complete type
 
+#include <chrono>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace {
 
@@ -44,7 +54,9 @@ class InlineThreading final : public IAppThreading {
 
 struct ReplicaState {
     UiDrawSession session;
-    InlineThreading threading;
+    InlineThreading inlineThreading;
+    IAppThreading* threading = &inlineThreading; // the probe tests put the app here: a probe sleeps on its worker
+    std::string pageText;                        // everything the page drew in the last frame
 };
 
 // Non-null while a test runs; the GuiFunc draws nothing otherwise.
@@ -68,7 +80,10 @@ void DrawReplica(ImGuiTestContext*) {
     g_ui.appUpdateModalOpen = false; // the update modal inhibits clicks on everything under it
     ImGui::SetNextWindowSize(ImVec2(760.0f, 640.0f), ImGuiCond_Appearing);
     if (ImGui::Begin(kReplicaWindow)) {
-        app->RuntimePluginHost()->DrawPreferencesPages(g_replica->threading, g_replica->session, "ai_voice");
+        ImGui::LogToBuffer();
+        app->RuntimePluginHost()->DrawPreferencesPages(*g_replica->threading, g_replica->session, "ai_voice");
+        g_replica->pageText = ImGui::GetCurrentContext()->LogBuffer.c_str();
+        ImGui::LogFinish();
     }
     ImGui::End();
 }
@@ -246,6 +261,177 @@ void RegisterInAppDispatch(ImGuiTestEngine* engine) {
     };
 }
 
+bool PageShows(const std::string& text) { return g_replica->pageText.find(text) != std::string::npos; }
+
+// Puts a recording stand-in in place of the OS hook. On the way out the default combo goes back on the real one.
+struct FakeHookScope {
+    FakeHookScope() : hook(std::make_shared<smatchet::whisper::GlobalHotkey_Win32::FakeHook>()) {
+        smatchet::whisper::GlobalHotkey_Win32::SetFakeHookForTests(hook);
+    }
+    ~FakeHookScope() {
+        smatchet::whisper::GlobalHotkey_Win32::SetFakeHookForTests(nullptr);
+        if (WhisperPlugin* plugin = WhisperPlugin::InstanceForUi()) {
+            std::string ignored; // off Windows there is no hook to put back
+            plugin->ReregisterHotkey(kDefaultHotkey, ignored);
+        }
+    }
+    FakeHookScope(const FakeHookScope&) = delete;
+    FakeHookScope& operator=(const FakeHookScope&) = delete;
+
+    std::shared_ptr<smatchet::whisper::GlobalHotkey_Win32::FakeHook> hook;
+};
+
+struct MockTranscriptionScope {
+    explicit MockTranscriptionScope(const std::string& text) {
+        WhisperPlugin::MockTranscription mock;
+        mock.text = text;
+        mock.delay = std::chrono::milliseconds(1);
+        WhisperPlugin::SetMockTranscription(mock);
+    }
+    ~MockTranscriptionScope() { WhisperPlugin::ClearMockTranscription(); }
+    MockTranscriptionScope(const MockTranscriptionScope&) = delete;
+    MockTranscriptionScope& operator=(const MockTranscriptionScope&) = delete;
+};
+
+struct FakeDeviceScope {
+    FakeDeviceScope() = default;
+    ~FakeDeviceScope() { smatchet::whisper::WindowsAudioCapture::SetFakeDeviceForTests(nullptr); }
+    FakeDeviceScope(const FakeDeviceScope&) = delete;
+    FakeDeviceScope& operator=(const FakeDeviceScope&) = delete;
+
+    static void Set(std::vector<std::int16_t> pcm, const std::string& startError = std::string()) {
+        auto fake = std::make_shared<smatchet::whisper::WindowsAudioCapture::FakeDevice>();
+        fake->pcm = std::move(pcm);
+        fake->startError = startError;
+        smatchet::whisper::WindowsAudioCapture::SetFakeDeviceForTests(std::move(fake));
+    }
+};
+
+void RegisterHotRebind(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "WhisperHotkey", "HotRebindMovesTheHook");
+    t->GuiFunc = DrawReplica;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!CanRun(ctx)) {
+            return;
+        }
+        ReplicaScope scope(ctx);
+        IM_CHECK(!g_ui.preferencesBuffersLoaded); // the real Preferences window is closed
+        FakeHookScope fake;
+
+        // The new combo is registered at once, without a restart, and the page reports no error.
+        IM_CHECK(Arm(ctx));
+        PressInto(ctx, ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_F9);
+        IM_CHECK_EQ(fake.hook->calls.size(), static_cast<std::size_t>(1));
+        IM_CHECK_STR_EQ(fake.hook->calls[0].c_str(), "register Ctrl+Alt+F9");
+        IM_CHECK(!PageShows("Hotkey rebind failed"));
+
+        // The hook it left in place is the live one: its press records and its release ends the clip. The clip is
+        // discarded, so nothing is transcribed or inserted.
+        {
+            MockTranscriptionScope mock("unused");
+            IM_CHECK(fake.hook->onPress && fake.hook->onRelease);
+            fake.hook->onPress();
+            const bool recordingWhileHeld = g_dictationRouter.IsRecording();
+            g_dictationRouter.RequestDiscard();
+            fake.hook->onRelease();
+            IM_CHECK(recordingWhileHeld);
+            IM_CHECK(!g_dictationRouter.IsRecording());
+            IM_CHECK(!g_dictationRouter.IsTranscribing());
+        }
+
+        // The next rebind takes the old combo off before the new one goes on. A refusal is shown on the page.
+        fake.hook->registerError = "taken by another program";
+        IM_CHECK(Arm(ctx));
+        PressInto(ctx, ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_F10);
+        IM_CHECK_EQ(fake.hook->calls.size(), static_cast<std::size_t>(3));
+        IM_CHECK_STR_EQ(fake.hook->calls[1].c_str(), "unregister Ctrl+Alt+F9");
+        IM_CHECK_STR_EQ(fake.hook->calls[2].c_str(), "register Ctrl+Alt+F10");
+        IM_CHECK(!fake.hook->onPress);
+        IM_CHECK(PageShows("Hotkey rebind failed"));
+        IM_CHECK(PageShows("taken by another program"));
+
+        // A combo that registers clears the error. Nothing was registered, so there is nothing to take off.
+        fake.hook->registerError.clear();
+        IM_CHECK(Arm(ctx));
+        PressInto(ctx, ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_Space);
+        IM_CHECK_EQ(fake.hook->calls.size(), static_cast<std::size_t>(4));
+        IM_CHECK_STR_EQ(fake.hook->calls[3].c_str(), "register Ctrl+Alt+Space");
+        IM_CHECK(!PageShows("Hotkey rebind failed"));
+        IM_CHECK_STR_EQ(Hotkey().c_str(), kDefaultHotkey);
+    };
+}
+
+// Clicks a probe button and waits, in wall-clock time, for its status line to hold `expected`. The probes record for
+// 3 and 4 seconds.
+bool ProbeReports(ImGuiTestContext* ctx, const char* button, const std::string& expected) {
+    ctx->ItemClick((std::string("**/") + button).c_str());
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (std::chrono::steady_clock::now() < deadline) {
+        ctx->Yield();
+        if (PageShows(expected)) {
+            return true;
+        }
+    }
+    ctx->LogError("the page never showed \"%s\"; it reads:\n%s", expected.c_str(), g_replica->pageText.c_str());
+    return false;
+}
+
+const char* const kMicButton = "Test microphone (3 s)";
+const char* const kEndToEndButton = "Test end-to-end (capture 4 s + transcribe)";
+
+void RegisterMicrophoneProbe(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "WhisperProbes", "MicrophoneTestReadsTheCapture");
+    t->GuiFunc = DrawReplica;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!CanRun(ctx)) {
+            return;
+        }
+        ReplicaScope scope(ctx);
+        IM_CHECK(!g_ui.preferencesBuffersLoaded); // the real Preferences window is closed
+        g_replica->threading = SmatchetActiveUiTestAppController();
+        FakeDeviceScope device;
+
+        device.Set({}, "no default device");
+        IM_CHECK(ProbeReports(ctx, kMicButton, "Failed: no default device"));
+        // The peak is the largest magnitude, a negative one included: 16384 / 32768.
+        device.Set({0, 1200, -16384, 300});
+        IM_CHECK(ProbeReports(ctx, kMicButton, "OK: 4 samples, peak=0.500"));
+        // Samples that are all zero are a muted microphone or a broken format, not a working one.
+        device.Set(std::vector<std::int16_t>(160, 0));
+        IM_CHECK(ProbeReports(ctx, kMicButton, "Failed: 160 samples but peak=0"));
+    };
+}
+
+void RegisterEndToEndProbe(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "WhisperProbes", "EndToEndTestShowsTheTranscript");
+    t->GuiFunc = DrawReplica;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!CanRun(ctx)) {
+            return;
+        }
+        ReplicaScope scope(ctx);
+        IM_CHECK(!g_ui.preferencesBuffersLoaded); // the real Preferences window is closed
+        g_replica->threading = SmatchetActiveUiTestAppController();
+        FakeDeviceScope device;
+        MockTranscriptionScope mock("ship the build");
+        TrackerConfig& cfg = g_replica->session.cfg;
+        cfg.WhisperMode = "cloud";
+        cfg.WhisperApiKey.clear();
+        cfg.AiApiKey.clear();
+
+        // With no key the cloud route stops before it records.
+        device.Set({}, "the probe must not reach the device");
+        IM_CHECK(ProbeReports(ctx, kEndToEndButton, "Failed: Cloud mode requires an API key"));
+
+        cfg.WhisperApiKey = "not-a-real-key";
+        device.Set({}, "no default device");
+        IM_CHECK(ProbeReports(ctx, kEndToEndButton, "Failed (capture): no default device"));
+
+        device.Set({0, 1200, -16384, 300});
+        IM_CHECK(ProbeReports(ctx, kEndToEndButton, "[3/3] OK (cloud, 4 samples): \"ship the build\""));
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterWhisperHotkeyCaptureTests(ImGuiTestEngine* engine) {
@@ -253,6 +439,9 @@ extern "C" void SmatchetRegisterWhisperHotkeyCaptureTests(ImGuiTestEngine* engin
     RegisterWeakCombos(engine);
     RegisterKeySet(engine);
     RegisterInAppDispatch(engine);
+    RegisterHotRebind(engine);
+    RegisterMicrophoneProbe(engine);
+    RegisterEndToEndProbe(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS && SMATCHET_WITH_WHISPER
