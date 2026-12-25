@@ -90,7 +90,7 @@ Not changed: the per-name pick itself. It matches GitHub's evaluation and must s
 - **Priority**: P2
 - **Date**: 2026-10-07
 - **Observed on**: pre-ship for alexandrosk0/Smatchet#2330 on Windows. A new backlog entry quoted the warning-sign emoji, whose UTF-8 encoding contains byte 0x8f. cp1252 has no character for 0x8f.
-- **Status**: open
+- **Status**: applied (2026-12-22; was: open)
 
 ## What happened
 
@@ -115,7 +115,7 @@ Bats coverage: a changed fixture doc containing U+26A0 U+FE0F runs clean with `P
   - `review-ack.sh` branch mode skipped untracked files;
   - `safe-admin-merge.sh` let a bare `cr-out-of-band` waive the CodeRabbit wait.
   All four were real and are fixed in that PR.
-- **Status**: open
+- **Status**: applied (2026-12-22; was: open)
 
 ## What happened
 
@@ -146,7 +146,7 @@ Bats coverage, in `merge_gates.bats` and `cr_finding_gate.bats`, using a fixture
 - **Priority**: P2
 - **Date**: 2026-10-07
 - **Observed on**: the code-review pass over alexandrosk0/the-unwilling-agentic-bunch#5. That PR made `evaluate_cr` require `cr-disposition` alongside `cr-out-of-band`.
-- **Status**: open
+- **Status**: applied (2026-12-22; was: open)
 
 ## What happened
 
@@ -170,7 +170,7 @@ Update CASE10 to carry a CR row. Add a case that the waiver with no CR row does 
 - **Observed on**: the historical-review Batch 26 PR and agent-layer PR alexandrosk0/the-unwilling-agentic-bunch#5. The code-review agent found three inert assertions; bats 1.13 confirms a mid-test `!` that should fail passes. All three are fixed in those PRs:
   - `tests/bats/cr_finding_gate.bats` had two `! printf … | grep` rejection checks;
   - the layer's `safe_admin_merge.bats` had `[ "$status" -eq 0 ] && [ -z "$output" ]`.
-- **Status**: open
+- **Status**: applied (2026-12-22; was: open)
 
 ## What happened
 
@@ -210,7 +210,7 @@ Bats coverage for the rule: a fixture `.bats` with each inert shape is flagged, 
   - PR #2620: `input-ux-w3-filter-s5`, three files, user-approved; replayed `git merge-tree` against the holder's head (#2629, `db252cfaa`) is clean. See the 2026-12-08 PR #2620 entry in [`postmortems.md`](../postmortems.md).
   - PR #2695: `input-ux-w3-tpl-s1-mention`, two files (`MarkdownPreviewRender.cpp`, `MarkdownPreviewPlan.test.cpp`), user-approved with a merge-second agreement; the holder had no PR yet, so `git merge-tree` could not be replayed. The holder's #2722 opened later the same day with #2695 already merged in. See the 2026-12-11 entry in [`postmortems.md`](../postmortems.md).
   - PR #2730: `input-ux-w3-tpl-s2-mentions-flag`, one file (`AppController.h`), user-approved; replayed `git merge-tree` against the holder's head (#2762, `201b53da7`) is clean. See the 2026-12-16 entry in [`postmortems.md`](../postmortems.md).
-- **Status**: open
+- **Status**: applied (2026-12-22; was: open)
 
 ## What happened
 
@@ -350,6 +350,15 @@ Follow-up check (2026-10-18): verified in code, live run not possible here. The 
   Resolution: applied 2026-10-05 (backlog-sweep-2026-10, PR #2296) — postmortem-owed.sh keeps the fetch's rc + first stderr line, retries a 5xx/timeout at a halved --limit (60→30→15), prints 'merged-PR fetch failed (…) — window NOT scanned' and exits 3 under --blocking; the clean line is reachable only when rows were read and reports the real count. Not done (optional): ≤20-per-page chunking, so a degraded retry scans fewer merges.
   Status: applied (2026-10-04)
 
+- 2026-10-04 · orchestrator (backlog-sweep-2026-10) · [debt] · P2 — a non-focused grid pane resolves display values through the FOCUSED pane's backend reader
+  Details: residue split out of the archived 2026-06-08 "per-pane catalog VALUE-read routing" entry (now in applied.md). Per-pane catalog population and value routing shipped (`ChoosePaneCatalogSource` + `resolvePaneCatalog`, `populatePaneCatalogAfterSync_` in `Source/Core/src/AppController_PaneCatalog.cpp`), but backend `Reader().ResolveDisplayValue` stays focused-backend-routed — the only tracking is the comment at `Source/Core/src/Ui/SmatchetGridPaneWindows_detail.cpp:203-206` ("remains focused-backend-routed (separate follow-up)"). With two panes on different trackers, a value the catalog cannot render (user / option ids resolved by the reader) would be looked up against the wrong backend.
+  Concrete next action: confirm whether it is user-observable (two panes, different backends, a reader-resolved field visible in the unfocused pane). If it is, file a GitHub Issue per ADR-0014 and delete this entry; if not, route the reader per pane alongside the catalog.
+  Resolution: Fixed: a grid cell asks the tracker of the pane that draws it for the text of a value
+  (`ResolveDrawingPaneDisplayValue`), so an unfocused Plane pane beside a Jira one shows names, not ids. Pinned by
+  the bucket-E case `DurationInlineEdit/DisplayValueFollowsTheDrawingPane`.
+  Status: applied (2026-12-22; was: open)
+  Last-reviewed: 2026-12-22
+
 # Native auto-merge waits only on required contexts, so every arm path except `safe-merge.sh` merges past a red non-required check
 
 - **Category**: infra
@@ -438,7 +447,7 @@ A required aggregate refuses all three: it was red on each head before its merge
   - PR #2286 orphaned lock `crash-retire-terminate-prefs-enddisabled` when it merged 2026-10-04T01:59:46Z.
   - PR #2280 then merged at 04:47:49Z with `Plan-lock gate` red under `plan-lock-out-of-band`. The orphan was one of the two overlaps that label waived.
   - PR #2164 is a second instance. It merged 2026-09-13T21:24:01Z with no `lock-slug:` line and orphaned `gate-selftest-msys-execbit`, which is still on origin on 2026-10-04 with stale-lock Issue #2215 open. See [`2026-10-04-stale-plan-lock-red-overridden-instead-of-rerun.md`](tooling/2026-10-04-stale-plan-lock-red-overridden-instead-of-rerun.md).
-- **Status**: open
+- **Status**: applied (2026-12-22; was: open)
 
 ## What happened
 
@@ -496,7 +505,7 @@ Re-scoped 2026-10-04 (backlog-sweep-2026-10): action 1 landed (backlog-sweep PR 
 - **Date**: 2026-10-04
 - **Observed on**: the shutdown-cancel-all-pane-syncs branch, writing `.review-findings.json` in
   the worktree `.claude/worktrees/pensive-stonebraker-d3db80`
-- **Status**: open
+- **Status**: applied (2026-12-22; was: open)
 
 ## What happened
 
@@ -534,7 +543,7 @@ from that same worktree. Exempt gitignored paths (`git check-ignore -q`). Add a 
 worktree on branch B holding a lock for path P may write P. In `lock-release.sh`, skip the pre-push
 collision stage for a pure `refs/locks/*` delete.
 
-  Resolution (2026-12-22): fixed. The hook resolves the edited file's own worktree and branch and skips gitignored paths, with cases in the layer's `guard_plan_lock.bats`.
+  Resolution (2026-12-22): fixed. The hook resolves the edited file's own worktree and branch and exempts the review artifact and ack (`.review-findings.json`, `.review-ack`), with cases in the layer's `guard_plan_lock.bats`.
 
 - 2026-10-03 · deviation renewal (markers expiring 2026-12-31) · [debt] · P3 — the HTML and ADF Markdown engines each keep their own copy of the image-span and text-skip logic
 
@@ -613,7 +622,7 @@ Last-reviewed: 2026-10-06
 - **Date**: 2026-10-03
 - **Observed on**: archiving the include-prologue tooling entry with
   `agent-layer/agents/scripts/core/archive-backlog-entry.sh` (the `dup_audit.py` prologue-filter PR)
-- **Status**: open
+- **Status**: applied (2026-12-22; was: open)
 
 ## What happened
 
@@ -647,6 +656,22 @@ are also unreliable to search, because per-entry blocks sit under whichever mont
 The prologue-filter PR worked around it by archiving with a copy of the script outside
 `agent-layer/agents/scripts/core/`: `ROTATE` is resolved next to the script, so the copy skips rotation. It
 then ran `test-markdown-links.sh --all` itself.
+
+## Concrete next action
+
+1. Teach `rotate-applied-md.sh` both entry formats. A block starting `# ` begins an entry, and its
+   date comes from its `- **Date**:` line.
+2. Run the rotation once in a dedicated PR. Its description should give entry counts per month
+   across all `applied*.md` before and after, showing that only duplicates disappeared.
+3. Make inbound links follow the entry into its partition, or repoint them after rotating.
+4. Add bats cases next to the existing archive/rotate tests: a per-entry block rotates by its own
+   date, and the duplicate-drop never removes an entry whose only copy is in the head.
+
+Re-scoped 2026-10-04 (backlog-sweep-2026-10): the format fix landed (backlog-sweep PR #2296: rotate-applied-md.sh and sort-applied-md.sh share agent-layer/agents/scripts/core/applied_md_lib.py, which splits both entry shapes, files every block by its own date, re-homes misfiled blocks and drops only byte-identical copies; a scratch-copy simulation lost 0 of 602 entries). Remaining: (2) the one-time rotation of the real applied*.md in its own PR with per-month counts (the sweep archived with ARCHIVE_SKIP_ROTATE=1 to keep it separate); (3) archive-backlog-entry.sh's inbound links following an entry into its month partition.
+Last-reviewed: 2026-10-04
+
+  Resolution (2026-12-22): item 3 landed in the layer (#58): `archive-backlog-entry.sh` points inbound links at the month file an entry is rotated into. Item 2 needed no separate rotation: later archivals ran it, and no entry title is in both `applied.md` and a month file any more (checked 2026-12-25).
+
 - 2026-10-01 · deviation renewal (markers expiring 2026-11-30 / 12-01) · [debt] · P3 — Three window-layout repair helpers duplicate one dock-repair shape
 
 Details:
