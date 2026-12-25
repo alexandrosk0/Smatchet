@@ -32,6 +32,8 @@ bool CanCaptureMic(const TrackerConfig& cfg) {
 #endif
 }
 
+bool CanGoOnRecording(const TrackerConfig& cfg) { return cfg.FromUnreadableFile || CanCaptureMic(cfg); }
+
 bool CanDownloadModel(const TrackerConfig& cfg, std::int64_t nowEpochSec, int freshConsentWithinSec) {
 #if defined(SMATCHET_WITH_WHISPER)
     if (!cfg.WhisperEnabled) {

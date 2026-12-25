@@ -59,6 +59,7 @@ class HotkeyTapLatch {
             ++clip_;
             return OnReleaseDo::KeepRecording;
         }
+        latched_ = false; // the clip ends now, whatever kept it recording
         return OnReleaseDo::Stop;
     }
 

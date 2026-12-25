@@ -952,7 +952,7 @@ void ResetChatPanelState(UiDrawSession& d) {
 
 // Only called while no reply is coming in (the Clear button is disabled then): a reply that lands inside
 // the undo window would be stored after the turns held here, and the delayed delete would take it too.
-// Every other writer of the history is a send, and DispatchAiSend settles the clear first.
+// Every other writer of the history is a send, and SendAiTurn settles the clear first.
 void ClearConversationWithUndo(UiDrawSession& d) {
     SettleChatClearUndo(); // an earlier clear is final before this one starts
     if (d.assistantHistory.empty()) {
@@ -1177,8 +1177,9 @@ void AdvanceQueuedMessage(AppController& app, UiDrawSession& d, const ViewDefini
     AiAssistantController* ctrl = app.HasAiAssistantController() ? &app.GetAiAssistantController() : nullptr;
     const bool canSend = ctrl != nullptr && d.assistantHistoryHydrated &&
                          !smatchet::ai::ShouldRequireOutboundConsent(d.cfg.AssistantOutboundConsentShown);
-    smatchet::ai::AiComposerAdvanceQueue(
-        d, canSend, [&](const std::string& text) { return SendAiTurn(app, d, activeView, ctrl, text); });
+    smatchet::ai::AiComposerAdvanceQueue(d, canSend, app.IsWindowFocused(), [&](const std::string& text) {
+        return SendAiTurn(app, d, activeView, ctrl, text);
+    });
 }
 
 // Stop the reply. The user is taking over, so nothing is sent on its own: a waiting message goes back into the box, and
@@ -1331,13 +1332,13 @@ void LeaveAssistantInput() {
     }
 }
 
-// Send what is in the box, or have it wait for the reply that is coming in.
+// Send what is in the box, or have it wait for the reply that is coming in. `onItsOwn`: the auto-send does it.
 void SubmitBox(AppController& app, UiDrawSession& d, const ViewDefinition* activeView, AiAssistantController* ctrl,
-               smatchet::ai::AiSubmitAction action) {
+               smatchet::ai::AiSubmitAction action, bool onItsOwn = false) {
     if (action == smatchet::ai::AiSubmitAction::Send) {
         DispatchAiSend(app, d, activeView, ctrl);
     } else if (action == smatchet::ai::AiSubmitAction::Queue) {
-        smatchet::ai::AiComposerQueueBox(d);
+        smatchet::ai::AiComposerQueueBox(d, onItsOwn);
     } else if (action == smatchet::ai::AiSubmitAction::QueueFull) {
         smatchet::ai::AiComposerNoteQueueFull();
     }
@@ -1479,8 +1480,8 @@ bool DrawInputAndButtons(AppController& app, UiDrawSession& d, const ViewDefinit
     if (s_pendingAutoSend.exchange(false, std::memory_order_acq_rel)) {
         smatchet::ai::AiComposerStartAutoSend(d);
     }
-    if (smatchet::ai::AiComposerAutoSendDue(d)) {
-        SubmitBox(app, d, activeView, ctrl, submitAction());
+    if (smatchet::ai::AiComposerAutoSendDue(d, app.IsWindowFocused())) {
+        SubmitBox(app, d, activeView, ctrl, submitAction(), /*onItsOwn=*/true);
     }
 
     DrawSendAndCancel(app, d, activeView, ctrl, submitAction());

@@ -250,7 +250,7 @@ focus:
 | Assistant | `Enter` while a reply is coming in | The message waits above the box and is sent when the reply has ended. One message can wait; **Cancel** next to it puts it back in the box |
 | Assistant | `Up` / `Down` in the message box | In the empty box, bring back an earlier message of this conversation, and later ones again. Once you change the text they move the caret, as in any text |
 | Assistant | `/clear` or `/model` in the message box | Clear the conversation (asks first), or pick the model. `Up` / `Down` move in the list, `Enter` or `Tab` pick, `Esc` closes it |
-| Assistant | `Esc` while a dictated message is about to be sent | Do not send it. The text stays in the box |
+| Assistant | `Esc` while a dictated message is about to be sent | Do not send it. The text stays in the box. The wait stands still while another program is in front |
 | Assistant | `Esc` while a reply is coming in | Stop the reply. The message box keeps the caret and what you typed, and a waiting message goes back into it |
 | Assistant | `Esc` in the message box | Leave the box, keeping the text, and go back to where you were |
 | Offline queue | `Enter` on a **Conflict** (or **Held**) row | Open the merge-conflict resolver |

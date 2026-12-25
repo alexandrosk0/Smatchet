@@ -2023,6 +2023,8 @@ class AppController : public IAppThreading,
     /// feeds GLFW_FOCUSED each frame; targets with no focus signal leave it true. Read by
     /// TickChangeMonitors' poll gate so a backgrounded window stops polling.
     void SetWindowFocused(bool focused);
+    /// False while another program has the keyboard. True on targets with no focus signal.
+    bool IsWindowFocused() const { return windowFocused_.load(); }
 
   private:
     /// Main-thread completion of a change probe: re-find the pane context (dropped if retired)

@@ -61,14 +61,17 @@ bool AiComposerTakeEsc();
 
 bool AiComposerHasQueued();
 /// Moves the text of the box to the waiting slot.
-void AiComposerQueueBox(UiDrawSession& d);
+/// `onItsOwn`: the auto-send queued it, not a key press.
+void AiComposerQueueBox(UiDrawSession& d, bool onItsOwn);
 /// Says that the slot is taken; the box keeps its text.
 void AiComposerNoteQueueFull();
 /// The waiting message goes back into the box and is not sent (Stop, Cancel).
 void AiComposerGiveBackQueued(UiDrawSession& d);
 /// Each frame, also while the panel's tab is hidden: sends the waiting message when the reply has ended, or gives it
 /// back. `send` returns whether the turn was taken.
-void AiComposerAdvanceQueue(UiDrawSession& d, bool canSend, const std::function<bool(const std::string&)>& send);
+/// One that the auto-send queued waits until this program is in front (`appFocused`).
+void AiComposerAdvanceQueue(UiDrawSession& d, bool canSend, bool appFocused,
+                            const std::function<bool(const std::string&)>& send);
 
 /// Starts the wait before the dictated message in the box is sent; a command is left for Enter.
 void AiComposerStartAutoSend(const UiDrawSession& d);
@@ -77,8 +80,9 @@ void AiComposerStopAutoSend();
 /// Asked when the text of a clip has landed and would be sent: false for the clip a stop has taken out.
 bool AiComposerTakesAutoSend();
 /// Each frame the box is drawn. True once, when the wait is over and the text was not changed. The wait stands still
-/// while the user dictates or a popup is open, and starts again after frames in which the box was not drawn.
-bool AiComposerAutoSendDue(const UiDrawSession& d);
+/// while the user dictates, a popup is open or another program has the keyboard (`appFocused` false), and starts again
+/// after frames in which the box was not drawn.
+bool AiComposerAutoSendDue(const UiDrawSession& d, bool appFocused);
 
 /// The panel was closed: nothing is sent, and a waiting message goes back into the box.
 void AiComposerPanelClosed(UiDrawSession& d);
@@ -87,10 +91,15 @@ struct AiComposerTestState {
     std::string Queued;
     bool QueueHeld = false;
     bool AutoSendWaiting = false;
+    bool ClearBusyShown = false;
     int SlashRows = 0;
     int SlashSelected = 0;
 };
 AiComposerTestState AiComposerStateForTest();
+
+/// The window of a test run may never have the keyboard: what AiComposerAutoSendDue takes for `appFocused` from now on.
+enum class AiComposerFocusForTest { Real, Focused, Unfocused };
+void AiComposerSetFocusForTest(AiComposerFocusForTest focus);
 
 } // namespace ai
 } // namespace smatchet

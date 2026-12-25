@@ -32,6 +32,11 @@ namespace consent {
 /// who toggles Whisper back on after disabling.
 bool CanCaptureMic(const TrackerConfig& cfg);
 
+/// Predicate for a clip that is recording, read while it runs. As CanCaptureMic, but a settings file that could not be
+/// read just now says nothing about consent (it loads as defaults, with dictation off), so the clip goes on. The check
+/// before the transcription decides then, and it tells the user.
+bool CanGoOnRecording(const TrackerConfig& cfg);
+
 /// Predicate read by ModelDownloader::Start before any network fetch is
 /// issued. Returns true iff:
 ///   - cfg.WhisperEnabled is true (or about to be — the banner clicks

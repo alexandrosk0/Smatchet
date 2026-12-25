@@ -18,6 +18,7 @@
 #include "Ui/SmatchetAiComposerUi.h"
 #include "Ui/SmatchetToast.h"
 #if defined(SMATCHET_WITH_WHISPER)
+#include "DictationNoticeTestHelpers.h"
 #include "WhisperPlugin.h"
 #endif
 
@@ -101,6 +102,7 @@ class ComposerCase {
     explicit ComposerCase(ImGuiTestContext* ctx) : ctx_(ctx), savedDisk_(ConfigManager::Load()) {
         savedCfg_ = g_ui.cfg;
         g_stubStep.store(StubStep::Hold);
+        smatchet::ai::AiComposerSetFocusForTest(smatchet::ai::AiComposerFocusForTest::Focused);
         AiClientFactory::SetTestOverride(&MakeGatedStub);
         TrackerConfig disk = savedDisk_;
         disk.AiProviderKind = 3; // no other case uses this one, so the controller
@@ -138,6 +140,7 @@ class ComposerCase {
 #endif
         ConfigManager::Save(savedDisk_);
         AiClientFactory::SetTestOverride(nullptr);
+        smatchet::ai::AiComposerSetFocusForTest(smatchet::ai::AiComposerFocusForTest::Real);
     }
     ComposerCase(const ComposerCase&) = delete;
     ComposerCase& operator=(const ComposerCase&) = delete;
@@ -300,6 +303,143 @@ void RegisterQueueGivenBack(ImGuiTestEngine* engine) {
     };
 }
 
+constexpr std::size_t kBoxBytes = 8 * 1024 - 1; // what the message box can hold
+
+/// Empties the box with the keyboard and waits until it holds `then`, which moves in by itself.
+bool EmptyBoxAndWaitFor(ImGuiTestContext* ctx, const std::string& then) {
+    ctx->ItemInput(kAiInputRef);
+    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+    ctx->KeyPress(ImGuiKey_Delete);
+    return YieldUntil(ctx, [&] { return g_ui.assistantInputBuf == then; }, 60);
+}
+
+// A waiting message that does not fit back into the box is kept beside it, and nothing is cut.
+void RegisterQueueHeldWhenBoxIsFull(ImGuiTestEngine* engine) {
+    ImGuiTest* full = IM_REGISTER_TEST(engine, "AiComposer", "QueuedMessage_FullBoxKeepsItUntilThereIsRoom");
+    full->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!AssistantAvailable(ctx)) {
+            return;
+        }
+        ComposerCase c(ctx);
+        IM_CHECK(c.Ready());
+        IM_CHECK(QueueSecondMessage(ctx, c));
+        const std::string big(kBoxBytes - 3, 'x');
+        smatchet::ai::AiComposerSetText(g_ui, big);
+        ctx->Yield(2);
+        ctx->KeyPress(ImGuiKey_Escape); // stops the reply
+        IM_CHECK(YieldUntil(ctx, [] { return !g_ui.assistantInFlight; }, 600));
+        ctx->Yield(4);
+        IM_CHECK(AiComposerStateForTest().QueueHeld);
+        IM_CHECK_STR_EQ(AiComposerStateForTest().Queued.c_str(), "second");
+        IM_CHECK(g_ui.assistantInputBuf == big);
+        IM_CHECK_EQ(c.Turns(), 1);
+        IM_CHECK(EmptyBoxAndWaitFor(ctx, "second"));
+        IM_CHECK(!AiComposerStateForTest().QueueHeld);
+        IM_CHECK(AiComposerStateForTest().Queued.empty());
+        IM_CHECK_EQ(c.Turns(), 1);
+    };
+
+    ImGuiTest* draft = IM_REGISTER_TEST(engine, "AiComposer", "RestoredDraft_LongerThanTheBoxIsKeptWhole");
+    draft->TestFunc = [](ImGuiTestContext* ctx) {
+        ComposerCase c(ctx);
+        IM_CHECK(c.Ready());
+        const std::string text = std::string(kBoxBytes, 'a') + "the end of it";
+        smatchet::ai::AiComposerRestoreDraft(g_ui, text);
+        const std::string start = g_ui.assistantInputBuf;
+        IM_CHECK_EQ(start.size(), kBoxBytes);
+        smatchet::ai::AiComposerSetText(g_ui, start); // the panel copies it into the box when it first opens
+        ctx->Yield(4);
+        IM_CHECK(AiComposerStateForTest().QueueHeld);
+        IM_CHECK_STR_EQ(AiComposerStateForTest().Queued.c_str(), "the end of it");
+        smatchet::drafts::DraftEntry stored;
+        IM_CHECK(smatchet::drafts::Get("assistant", std::string(), stored));
+        IM_CHECK(stored.Text == text); // in the order it was written
+        IM_CHECK(EmptyBoxAndWaitFor(ctx, "the end of it"));
+        IM_CHECK(!AiComposerStateForTest().QueueHeld);
+        IM_CHECK_EQ(c.Turns(), 0);
+    };
+
+    ImGuiTest* rest = IM_REGISTER_TEST(engine, "AiComposer", "HeldText_LongerThanTheBoxComesBackInParts");
+    rest->TestFunc = [](ImGuiTestContext* ctx) {
+        ComposerCase c(ctx);
+        IM_CHECK(c.Ready());
+        const std::string head(kBoxBytes, 'a');
+        const std::string next(kBoxBytes, 'b');
+        smatchet::ai::AiComposerRestoreDraft(g_ui, head + next + "last");
+        smatchet::ai::AiComposerSetText(g_ui, head);
+        ctx->Yield(4);
+        IM_CHECK(AiComposerStateForTest().QueueHeld);
+        IM_CHECK(EmptyBoxAndWaitFor(ctx, next));
+        IM_CHECK(AiComposerStateForTest().QueueHeld);
+        IM_CHECK_STR_EQ(AiComposerStateForTest().Queued.c_str(), "last");
+        IM_CHECK(EmptyBoxAndWaitFor(ctx, "last"));
+        IM_CHECK(!AiComposerStateForTest().QueueHeld);
+    };
+
+    ImGuiTest* discard = IM_REGISTER_TEST(engine, "AiComposer", "HeldMessage_CancelDropsItAndUndoBringsItBack");
+    discard->TestFunc = [](ImGuiTestContext* ctx) {
+        ComposerCase c(ctx);
+        IM_CHECK(c.Ready());
+        const std::string head(kBoxBytes, 'a');
+        smatchet::ai::AiComposerRestoreDraft(g_ui, head + "the end of it");
+        smatchet::ai::AiComposerSetText(g_ui, head);
+        ctx->Yield(4);
+        IM_CHECK(AiComposerStateForTest().QueueHeld);
+        const auto storedText = [] {
+            smatchet::drafts::DraftEntry stored;
+            return smatchet::drafts::Get("assistant", std::string(), stored) ? stored.Text : std::string();
+        };
+        ctx->ItemClick(kQueueCancelRef);
+        ctx->Yield(2);
+        IM_CHECK(AiComposerStateForTest().Queued.empty());
+        IM_CHECK(!AiComposerStateForTest().QueueHeld);
+        IM_CHECK(g_ui.assistantInputBuf == head);
+        IM_CHECK(storedText() == head);
+        IM_CHECK(SmatchetToastManager::Instance().UndoNewest());
+        ctx->Yield(2);
+        IM_CHECK(AiComposerStateForTest().QueueHeld);
+        IM_CHECK_STR_EQ(AiComposerStateForTest().Queued.c_str(), "the end of it");
+        IM_CHECK(storedText() == head + "the end of it");
+        IM_CHECK_EQ(c.Turns(), 0);
+    };
+
+    ImGuiTest* undoLater = IM_REGISTER_TEST(engine, "AiComposer", "HeldMessage_UndoKeepsAMessageThatWaitsByThen");
+    undoLater->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!AssistantAvailable(ctx)) {
+            return;
+        }
+        ComposerCase c(ctx);
+        IM_CHECK(c.Ready());
+        const std::string head(kBoxBytes, 'a');
+        const auto discardTheEnd = [&]() {
+            smatchet::ai::AiComposerRestoreDraft(g_ui, head + "the end of it");
+            smatchet::ai::AiComposerSetText(g_ui, head);
+            ctx->Yield(4);
+            ctx->ItemClick(kQueueCancelRef);
+            ctx->Yield(2);
+            return AiComposerStateForTest().Queued.empty() && EmptyBoxAndWaitFor(ctx, "");
+        };
+        IM_CHECK(discardTheEnd());
+        ctx->KeyChars("hello"); // no longer the text that the discarded one continued
+        ctx->Yield(2);
+        IM_CHECK(SmatchetToastManager::Instance().UndoNewest());
+        IM_CHECK(YieldUntil(ctx, [] { return g_ui.assistantInputBuf == "the end of it\nhello"; }, 60));
+        IM_CHECK(!AiComposerStateForTest().QueueHeld); // it fits by now
+        smatchet::drafts::DraftEntry stored;
+        IM_CHECK(smatchet::drafts::Get("assistant", std::string(), stored));
+        IM_CHECK_STR_EQ(stored.Text.c_str(), "the end of it\nhello"); // a line of its own, not glued to the new text
+
+        IM_CHECK(discardTheEnd());
+        IM_CHECK(QueueSecondMessage(ctx, c));
+        IM_CHECK(SmatchetToastManager::Instance().UndoNewest());
+        IM_CHECK(YieldUntil(ctx, [] { return g_ui.assistantInputBuf == "the end of it\nsecond"; }, 60));
+        IM_CHECK(FinishReply(ctx));
+        ctx->Yield(10);
+        IM_CHECK_EQ(c.Turns(), 1); // the user takes over: neither is sent
+        IM_CHECK_STR_EQ(g_ui.assistantInputBuf.c_str(), "the end of it\nsecond");
+    };
+}
+
 // Up in the empty box brings back earlier messages, Down later ones and then
 // the empty box.
 void RegisterPromptRecall(ImGuiTestEngine* engine) {
@@ -394,6 +534,56 @@ void RegisterSlashCommands(ImGuiTestEngine* engine) {
         ctx->ItemClick("Cancel");
         IM_CHECK(YieldUntil(ctx, [] { return !WindowIsLive("##ConfirmClearChat"); }));
         ctx->SetRef("Smatchet Assistant");
+        IM_CHECK_EQ(c.Turns(), 0);
+    };
+
+    ImGuiTest* busy = IM_REGISTER_TEST(engine, "AiComposer", "SlashClear_DuringAReplyOnlySaysWhyNot");
+    busy->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!AssistantAvailable(ctx)) {
+            return;
+        }
+        ComposerCase c(ctx);
+        IM_CHECK(c.Ready());
+        IM_CHECK(c.SendAndHold("first"));
+        const std::size_t turnsShown = g_ui.assistantHistory.size();
+        IM_CHECK(TypeIntoMessageBox(ctx, "/clear"));
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(3);
+        IM_CHECK(AiComposerStateForTest().ClearBusyShown);
+        IM_CHECK(!WindowIsLive("##ConfirmClearChat"));
+        IM_CHECK_STR_EQ(g_ui.assistantInputBuf.c_str(), "/clear");
+        IM_CHECK(AiComposerStateForTest().Queued.empty());
+        IM_CHECK_EQ(g_ui.assistantHistory.size(), turnsShown);
+        IM_CHECK(FinishReply(ctx));
+        ctx->Yield(2);
+        IM_CHECK(!AiComposerStateForTest().ClearBusyShown);
+        IM_CHECK_EQ(c.Turns(), 1);
+    };
+
+    ImGuiTest* mouse = IM_REGISTER_TEST(engine, "AiComposer", "SlashList_ClickPicksTheRow");
+    mouse->TestFunc = [](ImGuiTestContext* ctx) {
+        ComposerCase c(ctx);
+        IM_CHECK(c.Ready());
+        IM_CHECK(TypeIntoMessageBox(ctx, "/"));
+        ctx->Yield(3);
+        IM_CHECK_EQ(AiComposerStateForTest().SlashRows, 2);
+        const ImGuiWindow* list = nullptr;
+        for (const ImGuiWindow* w : GImGui->Windows) {
+            if (w->Active && std::string(w->Name).find("##AiSlashList") != std::string::npos) {
+                list = w;
+            }
+        }
+        IM_CHECK(list != nullptr);
+        // A row's label starts with "/", which a test reference reads as a path: the second row by its place.
+        const ImVec2 row(list->Pos.x + 30.0f,
+                         list->Pos.y + list->WindowPadding.y + ImGui::GetTextLineHeightWithSpacing() * 1.5f);
+        ctx->MouseMoveToPos(row);
+        ctx->MouseClick(0);
+        IM_CHECK(YieldUntil(ctx, [] { return g_ui.assistantInputBuf == "/model "; }, 60));
+        ctx->Yield(3);
+        ctx->KeyChars("def"); // the click left the caret in the box
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ(g_ui.assistantInputBuf.c_str(), "/model def");
         IM_CHECK_EQ(c.Turns(), 0);
     };
 
@@ -590,6 +780,86 @@ void RegisterAutoSendEsc(ImGuiTestEngine* engine) {
     };
 }
 
+// While another program has the keyboard the user cannot see the wait or stop it: it stands still.
+void RegisterAutoSendWaitsForTheWindow(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiComposer", "DictatedSentence_WaitsWhileAnotherProgramIsInFront");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!AssistantAvailable(ctx)) {
+            return;
+        }
+        ComposerCase c(ctx);
+        IM_CHECK(c.Ready());
+        SaveDictationSettings(/*autoSend=*/true, /*tapToToggle=*/false);
+        ctx->ItemInput(kAiInputRef);
+        // The window of a spawned run is hidden, so the real answer is what this case needs. A window someone
+        // clicked on has the keyboard: then the answer is set.
+        const bool realFocus = SmatchetActiveUiTestAppController()->IsWindowFocused();
+        smatchet::ai::AiComposerSetFocusForTest(realFocus ? smatchet::ai::AiComposerFocusForTest::Unfocused
+                                                          : smatchet::ai::AiComposerFocusForTest::Real);
+        MockSpeech speech("Send me later.");
+        PressDictationKey();
+        ReleaseDictationKey();
+        IM_CHECK(YieldUntil(ctx, [] { return AiComposerStateForTest().AutoSendWaiting; }, 2000));
+        IM_CHECK(!YieldForSeconds(ctx, 2.5, [&] { return c.Turns() != 0; }));
+        IM_CHECK(AiComposerStateForTest().AutoSendWaiting);
+        smatchet::ai::AiComposerSetFocusForTest(smatchet::ai::AiComposerFocusForTest::Focused);
+        const double back = ImGui::GetTime();
+        IM_CHECK(YieldForSeconds(ctx, 6.0, [&] { return c.Turns() == 1; }));
+        IM_CHECK_GE(ImGui::GetTime() - back, 1.4); // the full wait, now that it can be seen
+    };
+}
+
+// One long frame (the program hung) shows no wait, so it does not count as one.
+void RegisterAutoSendAfterAHang(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiComposer", "DictatedSentence_AHangDoesNotUseUpTheWait");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!AssistantAvailable(ctx)) {
+            return;
+        }
+        ComposerCase c(ctx);
+        IM_CHECK(c.Ready());
+        SaveDictationSettings(/*autoSend=*/true, /*tapToToggle=*/false);
+        ctx->ItemInput(kAiInputRef);
+        MockSpeech speech("After the hang.");
+        PressDictationKey();
+        ReleaseDictationKey();
+        IM_CHECK(YieldUntil(ctx, [] { return AiComposerStateForTest().AutoSendWaiting; }, 2000));
+        const double before = ImGui::GetTime();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2000));
+        ctx->Yield(3);
+        ctx->LogInfo("UI time that the hang took: %.2f s", ImGui::GetTime() - before);
+        IM_CHECK(AiComposerStateForTest().AutoSendWaiting);
+        IM_CHECK_EQ(c.Turns(), 0);
+        IM_CHECK(YieldForSeconds(ctx, 6.0, [&] { return c.Turns() == 1; }));
+    };
+}
+
+bool ReplyComingAndBoxReady(ImGuiTestContext* ctx, ComposerCase& c);
+
+// The wait can end while a reply is coming in: the sentence then waits for that reply, and still for the user.
+void RegisterAutoQueuedWaitsForTheWindow(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiComposer", "DictatedSentence_QueuedWaitsWhileAnotherProgramIsInFront");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!AssistantAvailable(ctx)) {
+            return;
+        }
+        ComposerCase c(ctx);
+        IM_CHECK(c.Ready());
+        IM_CHECK(ReplyComingAndBoxReady(ctx, c));
+        MockSpeech speech("And then this.");
+        PressDictationKey();
+        ReleaseDictationKey();
+        IM_CHECK(YieldForSeconds(ctx, 6.0, [] { return AiComposerStateForTest().Queued == "And then this."; }));
+        smatchet::ai::AiComposerSetFocusForTest(smatchet::ai::AiComposerFocusForTest::Unfocused);
+        IM_CHECK(FinishReply(ctx));
+        IM_CHECK(!YieldForSeconds(ctx, 1.0, [&] { return c.Turns() != 1; }));
+        IM_CHECK_STR_EQ(AiComposerStateForTest().Queued.c_str(), "And then this.");
+        smatchet::ai::AiComposerSetFocusForTest(smatchet::ai::AiComposerFocusForTest::Focused);
+        IM_CHECK(YieldUntil(ctx, [&] { return c.Turns() == 2; }, 600));
+        IM_CHECK_STR_EQ(StubLastPrompt().c_str(), "And then this.");
+    };
+}
+
 /// A reply is coming in and the caret is in the empty box: what is dictated now would wait for that reply.
 bool ReplyComingAndBoxReady(ImGuiTestContext* ctx, ComposerCase& c) {
     SaveDictationSettings(/*autoSend=*/true, /*tapToToggle=*/false);
@@ -743,6 +1013,8 @@ void RegisterTapClipLimit(ImGuiTestEngine* engine) {
         ctx->ItemInput(kAiInputRef);
         MockSpeech speech("limited");
         SaveDictationSettings(/*autoSend=*/false, /*tapToToggle=*/true, /*maxClipSec=*/1);
+        const auto kLimit = smatchet::whisper::feedback::DictationFailure::ClipLimit;
+        const int notices = dictation_ui_test::NoticeCount(kLimit);
         PressDictationKey();
         ReleaseDictationKey();
         IM_CHECK(g_dictationRouter.IsRecordingLatched());
@@ -754,16 +1026,37 @@ void RegisterTapClipLimit(ImGuiTestEngine* engine) {
         IM_CHECK(!g_dictationRouter.IsRecording());
         IM_CHECK(std::chrono::steady_clock::now() - started > std::chrono::milliseconds(800));
         IM_CHECK(YieldUntil(ctx, [] { return g_ui.assistantInputBuf == "limited"; }, 2000));
+        IM_CHECK(YieldUntil(ctx, [&] { return dictation_ui_test::NoticeCount(kLimit) == notices + 1; }, 600));
+    };
+
+    // Nobody pressed a key to end that clip, so nobody may be there to stop the send.
+    ImGuiTest* unsent = IM_REGISTER_TEST(engine, "AiComposer", "DictationTap_ClipEndedByTheLimitIsNotSent");
+    unsent->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!AssistantAvailable(ctx)) {
+            return;
+        }
+        ComposerCase c(ctx);
+        IM_CHECK(c.Ready());
+        ctx->ItemInput(kAiInputRef);
+        MockSpeech speech("Nobody ended this.");
+        SaveDictationSettings(/*autoSend=*/true, /*tapToToggle=*/true, /*maxClipSec=*/1);
+        PressDictationKey();
+        ReleaseDictationKey();
+        IM_CHECK(g_dictationRouter.IsRecordingLatched());
+        IM_CHECK(YieldForSeconds(ctx, 15.0, [] { return g_ui.assistantInputBuf == "Nobody ended this."; }));
+        IM_CHECK(
+            !YieldForSeconds(ctx, 2.5, [&] { return AiComposerStateForTest().AutoSendWaiting || c.Turns() != 0; }));
+        IM_CHECK_STR_EQ(g_ui.assistantInputBuf.c_str(), "Nobody ended this.");
     };
 }
 
 #endif // SMATCHET_WITH_WHISPER
-
 } // namespace
 
 extern "C" void SmatchetRegisterAiComposerTests(ImGuiTestEngine* engine) {
     RegisterQueueOneMessage(engine);
     RegisterQueueGivenBack(engine);
+    RegisterQueueHeldWhenBoxIsFull(engine);
     RegisterPromptRecall(engine);
     RegisterArrowsInMultilineText(engine);
     RegisterSlashCommands(engine);
@@ -771,6 +1064,9 @@ extern "C" void SmatchetRegisterAiComposerTests(ImGuiTestEngine* engine) {
     RegisterDictationWithPanelClosed(engine);
     RegisterAutoSendWaits(engine);
     RegisterAutoSendEsc(engine);
+    RegisterAutoSendWaitsForTheWindow(engine);
+    RegisterAutoSendAfterAHang(engine);
+    RegisterAutoQueuedWaitsForTheWindow(engine);
     RegisterStopEndsAutoSend(engine);
     RegisterClearDialogHoldsAutoSend(engine);
     RegisterTapToToggle(engine);

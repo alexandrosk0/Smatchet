@@ -53,9 +53,12 @@
 #include <cctype>
 #include <chrono>
 #include <cstdint>
+#include <exception>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
@@ -99,6 +102,12 @@ void WhisperPlugin::ClearMockTranscription() {
     LOG_INFO("WhisperPlugin: mock transcription cleared");
 }
 
+namespace {
+std::atomic<bool> g_launchFailsForTests{false};
+} // namespace
+
+void WhisperPlugin::SetLaunchFailsForTests(bool fails) { g_launchFailsForTests.store(fails); }
+
 bool WhisperPlugin::MockTranscriptionActive() { return MockActiveAtom().load(std::memory_order_acquire); }
 
 WhisperPlugin::MockTranscription WhisperPlugin::CurrentMockTranscription() {
@@ -116,9 +125,9 @@ WhisperPlugin::MockTranscription WhisperPlugin::CurrentMockTranscription() {
 struct WhisperPlugin::PhaseEState {
     // Held for the whole of a press, a release and OnStop's end of the capture: the hook thread, a command and the
     // workers that end a cancelled or too long clip all come here, and stopping the microphone takes a moment. Guards
-    // `app`, `capture` and the pair of flags below against a step of one falling into another. The UI thread takes it
-    // only in OnStop and the simulate-* test commands, and nobody holds it while joining the hook thread, which takes
-    // it too.
+    // `app`, `capture` and the flags below against a step of one falling into another. The UI thread takes it only in
+    // OnStart, OnStop, the simulate-* test commands and a cancel for which no thread could be started, and nobody holds
+    // it while joining the hook thread, which takes it too.
     std::mutex clipMutex;
 
     AppController* app = nullptr; // written on the UI thread; null while the plugin is stopped
@@ -130,6 +139,10 @@ struct WhisperPlugin::PhaseEState {
     // atomic gates the start path; the release path only runs when the
     // start path observed the flip.
     std::atomic<bool> captureActive{false};
+
+    // The clip was started on the canned transcription, not on the microphone. It ends the way it started, whatever was
+    // armed or cleared meanwhile.
+    std::atomic<bool> mockClip{false};
 
     // One-flight transcription dispatch. Set on press, cleared once the
     // release worker has posted insertion (or given up). Prevents two
@@ -696,12 +709,12 @@ smatchet::cmd::Command BuildTranscribeOnceCommand() {
         // real WASAPI mic capture, and it's reachable from the loopback MCP surface with no
         // hotkey press or visible prompt: a local MCP client could silently record up to 600 s
         // of audio. Gate the capture path (not `--file`, which is separately confined) behind
-        // a non-MCP CommandSource — MCP automation must go through `--file` instead.
+        // the person at this computer — an MCP client or a script must go through `--file` instead.
         const bool isCapturePath = args.value("file", std::string()).empty();
-        if (isCapturePath && ctx.Source == smatchet::cmd::CommandSource::Mcp) {
+        if (isCapturePath && smatchet::cmd::IsRemoteControl(ctx)) {
             return CommandResult::Failure(ErrorCode::ValidationError,
-                                          "whisper.transcribe-once mic capture is not available over MCP — pass "
-                                          "--file to transcribe a WAV instead.");
+                                          "whisper.transcribe-once mic capture is not available to MCP clients or "
+                                          "scripts — pass --file to transcribe a WAV instead.");
         }
         return RunTranscribeOnce(args);
     };
@@ -728,6 +741,10 @@ bool RunTranscriptionPipeline_Worker(const std::vector<std::int16_t>& capturedPc
     }
 
     const TrackerConfig cfg = ConfigManager::Load();
+    if (!smatchet::whisper::consent::CanCaptureMic(cfg)) {
+        outError = "consent required: voice dictation was switched off while the clip was recorded";
+        return false;
+    }
 
     // Phase F audio-shaping pass — trim leading/trailing silence (when
     // WhisperTrim is on) and clamp to WhisperMaxClipSec seconds. Both steps
@@ -861,6 +878,28 @@ void PostDictationFailure(AppController* app, fb::DictationFailure kind) {
     });
 }
 
+// Runs `task` on a background thread. False when no thread could be started: the caller then ends what the task was to
+// end. Called from the hook thread too, where an exception would close the program.
+bool TryLaunch(AppController* app, std::function<void()> task) {
+    try {
+        if (g_launchFailsForTests.load()) {
+            throw std::runtime_error("refused by a test");
+        }
+        app->LaunchBackgroundTask(std::move(task));
+        return true;
+    } catch (const std::exception& e) {
+        LOG_WARN("Whisper hotkey: could not start a background task: %s", e.what());
+        return false;
+    }
+}
+
+// The clip's audio cannot be transcribed because no thread could be started: takes back what the release announced.
+void GiveUpTranscription(WhisperPlugin::PhaseEState* state, AppController* app) {
+    state->transcribeInFlight.store(false, std::memory_order_release);
+    g_dictationRouter.SetTranscribing(false);
+    PostDictationFailure(app, fb::DictationFailure::Other);
+}
+
 // Hotkey-press path; the caller holds clipMutex. Starts capture if consent
 // allows + nothing is in flight; mirrors the recording flag to the router so
 // the UI indicator + overlay light up. NEVER touches ImGui state.
@@ -875,6 +914,7 @@ void RunHotkeyPress_Worker(WhisperPlugin::PhaseEState* state, AppController* app
             LOG_DEBUG("Whisper hotkey press ignored — capture already active (mock)");
             return;
         }
+        state->mockClip.store(true);
         g_dictationRouter.ClearDiscardRequest(); // a cancel left over from an earlier clip must not drop this one
         g_dictationRouter.SetRecording(true);
         LOG_DEBUG("Whisper hotkey: capture started (mock seam — WASAPI bypassed)");
@@ -894,6 +934,7 @@ void RunHotkeyPress_Worker(WhisperPlugin::PhaseEState* state, AppController* app
         LOG_DEBUG("Whisper hotkey press ignored — capture already active");
         return;
     }
+    state->mockClip.store(false);
     std::string capErr;
     if (!state->capture.Start(capErr)) {
         LOG_ERROR("Whisper hotkey: capture start failed: %s", capErr.c_str());
@@ -915,8 +956,8 @@ void RunHotkeyPress_Worker(WhisperPlugin::PhaseEState* state, AppController* app
 // armed, skip WASAPI drain entirely and queue the canned text for insertion
 // after the configured delay. Split out of RunHotkeyRelease_Worker to keep both
 // halves under the size cap. Production code never reaches this body (the caller
-// gates on WhisperPlugin::MockTranscriptionActive()).
-void RunHotkeyRelease_Mock_Worker(WhisperPlugin::PhaseEState* state, AppController* app) {
+// gates on `mockClip`).
+void RunHotkeyRelease_Mock_Worker(WhisperPlugin::PhaseEState* state, AppController* app, bool endedByUser) {
     bool wasActive = state->captureActive.exchange(false, std::memory_order_acq_rel);
     if (!wasActive) {
         LOG_DEBUG("Whisper hotkey release ignored — no active capture (mock)");
@@ -942,7 +983,7 @@ void RunHotkeyRelease_Mock_Worker(WhisperPlugin::PhaseEState* state, AppControll
     // UI thread so the splice and indicator-clear land in the same frame,
     // matching the production semantics in RunHotkeyRelease_Worker.
     g_dictationRouter.SetTranscribing(true);
-    app->LaunchBackgroundTask([app, localState, mock]() {
+    const bool launched = TryLaunch(app, [app, localState, mock, endedByUser]() {
         // Simulate the wall-clock delay a real round-trip would incur so
         // the scenario observes the same press → asynchronous-post → insert
         // ordering as the production cloud / local path. Then hand off via
@@ -956,7 +997,7 @@ void RunHotkeyRelease_Mock_Worker(WhisperPlugin::PhaseEState* state, AppControll
             PostDictationFailure(app, fb::DictationFailure::NoSpeech);
             return;
         }
-        app->PostToMainThread([text]() {
+        app->PostCompletionToMainThread([text, endedByUser]() {
             ImGuiContext* gctx = ::ImGui::GetCurrentContext();
             const unsigned int activeId = gctx != nullptr ? static_cast<unsigned int>(gctx->ActiveId) : 0u;
             g_dictationRouter.InsertIntoFocusedInputText(text, activeId);
@@ -966,22 +1007,28 @@ void RunHotkeyRelease_Mock_Worker(WhisperPlugin::PhaseEState* state, AppControll
             // Config is re-read here so the scenario can flip the pref between
             // press and release without restarting the plugin.
             const TrackerConfig cfgPost = ConfigManager::Load();
-            if (g_dictationRouter.SendIfDictationEndedTheMessage(text, cfgPost.WhisperAutoSendOnPunctuation)) {
+            if (g_dictationRouter.SendIfDictationEndedTheMessage(text,
+                                                                 endedByUser && cfgPost.WhisperAutoSendOnPunctuation)) {
                 LOG_DEBUG("Whisper hotkey (mock): auto-send on punctuation triggered for AI Assistant");
             }
             g_dictationRouter.SetTranscribing(false);
         });
     });
+    if (!launched) {
+        GiveUpTranscription(state, app);
+    }
 }
 
-void RunHotkeyRelease_Worker(WhisperPlugin::PhaseEState* state, AppController* app) {
-    // Mock-transcription seam — when armed, skip WASAPI drain entirely and
+// `endedByUser` is false for a clip that ended without a key press. Its text is inserted but never sent on its own:
+// nobody may be there to stop it.
+void RunHotkeyRelease_Worker(WhisperPlugin::PhaseEState* state, AppController* app, bool endedByUser) {
+    // Mock-transcription seam — for a clip started on it, skip WASAPI drain entirely and
     // queue the canned text for insertion after the configured delay. This is
     // the lower half of the test-injection contract exposed by
     // `WhisperPlugin::SetMockTranscription`. Production code never reaches
     // this branch.
-    if (WhisperPlugin::MockTranscriptionActive()) {
-        RunHotkeyRelease_Mock_Worker(state, app);
+    if (state->mockClip.load()) {
+        RunHotkeyRelease_Mock_Worker(state, app, endedByUser);
         return;
     }
 
@@ -1027,7 +1074,7 @@ void RunHotkeyRelease_Worker(WhisperPlugin::PhaseEState* state, AppController* a
     // post-back below clears it. Cleared in every exit path (success,
     // failure, empty-text) so the indicator never gets stuck on.
     g_dictationRouter.SetTranscribing(true);
-    app->LaunchBackgroundTask([app, localState, pcmMove]() {
+    const bool launched = TryLaunch(app, [app, localState, pcmMove, endedByUser]() {
         std::string text;
         std::string err;
         const bool ok = RunTranscriptionPipeline_Worker(pcmMove, text, err);
@@ -1054,13 +1101,14 @@ void RunHotkeyRelease_Worker(WhisperPlugin::PhaseEState* state, AppController* a
         // re-read on the UI thread (cheap; ConfigManager has an in-memory
         // cache) to pick up any Preferences toggle that landed between the
         // hotkey press and the transcription completing.
-        app->PostToMainThread([text]() {
+        app->PostCompletionToMainThread([text, endedByUser]() {
             ImGuiContext* gctx = ::ImGui::GetCurrentContext();
             const unsigned int activeId = gctx != nullptr ? static_cast<unsigned int>(gctx->ActiveId) : 0u;
             g_dictationRouter.InsertIntoFocusedInputText(text, activeId);
             LOG_DEBUG("Whisper hotkey: inserted %zu bytes of transcription", text.size());
             const TrackerConfig cfgPost = ConfigManager::Load();
-            if (g_dictationRouter.SendIfDictationEndedTheMessage(text, cfgPost.WhisperAutoSendOnPunctuation)) {
+            if (g_dictationRouter.SendIfDictationEndedTheMessage(text,
+                                                                 endedByUser && cfgPost.WhisperAutoSendOnPunctuation)) {
                 LOG_DEBUG("Whisper hotkey: auto-send on punctuation triggered for AI Assistant");
             }
             // Indicator cleared here on the success path so the user sees
@@ -1068,6 +1116,19 @@ void RunHotkeyRelease_Worker(WhisperPlugin::PhaseEState* state, AppController* a
             g_dictationRouter.SetTranscribing(false);
         });
     });
+    if (!launched) {
+        GiveUpTranscription(state, app);
+    }
+}
+
+// Ends the microphone and drops what it heard. The caller holds clipMutex.
+void StopCaptureAndDropAudio(WhisperPlugin::PhaseEState* state) {
+    if (state->captureActive.exchange(false, std::memory_order_acq_rel)) {
+        state->capture.Stop();
+        std::vector<std::int16_t> dropped;
+        state->capture.DrainCapturedPcm(dropped);
+    }
+    g_dictationRouter.SetRecording(false);
 }
 
 std::int64_t SteadyNowMs() {
@@ -1084,11 +1145,12 @@ void OnHotkeyDown(WhisperPlugin::PhaseEState* state) {
         return;
     }
     if (state->tapLatch.Press() == HotkeyTapLatch::OnPressDo::Stop) {
-        RunHotkeyRelease_Worker(state, app);
+        RunHotkeyRelease_Worker(state, app, /*endedByUser=*/true);
         return;
     }
     if (state->tapLatch.TakeEnding()) {
-        RunHotkeyRelease_Worker(state, app); // a cancelled or too long clip whose worker has not come round to it
+        // A cancelled or too long clip whose worker has not come round to it.
+        RunHotkeyRelease_Worker(state, app, /*endedByUser=*/false);
     }
     RunHotkeyPress_Worker(state, app);
     state->tapLatch.Started(SteadyNowMs());
@@ -1100,8 +1162,32 @@ void EndLatchedClip_Worker(WhisperPlugin::PhaseEState* state) {
     std::lock_guard<std::mutex> lock(state->clipMutex);
     AppController* const app = state->app;
     if (app != nullptr && state->tapLatch.TakeEnding()) {
-        RunHotkeyRelease_Worker(state, app);
+        RunHotkeyRelease_Worker(state, app, /*endedByUser=*/false);
     }
+}
+
+// For a clip that is recording. False also when reading the settings throws: the microphone then goes off.
+bool ConsentStillGiven() {
+    try {
+        return smatchet::whisper::consent::CanGoOnRecording(ConfigManager::Load());
+    } catch (const std::exception& e) {
+        LOG_WARN("Whisper hotkey: could not read the settings while recording: %s", e.what());
+        return false;
+    }
+}
+
+// Voice dictation was switched off while a tap keeps recording `clip`: ends it and drops the audio unheard.
+void DropLatchedClip_Worker(WhisperPlugin::PhaseEState* state, std::uint64_t clip, std::int64_t limitMs) {
+    using smatchet::whisper::HotkeyTapLatch;
+    std::lock_guard<std::mutex> lock(state->clipMutex);
+    if (state->app == nullptr ||
+        state->tapLatch.Watch(clip, SteadyNowMs(), limitMs) == HotkeyTapLatch::OnWatchDo::Done) {
+        return; // it ended another way, and a clip that started since is not this one's to drop
+    }
+    LOG_INFO("Whisper hotkey: dictation was switched off; the clip is dropped");
+    state->tapLatch.CancelLatched();
+    state->tapLatch.TakeEnding(); // the capture is ended here
+    StopCaptureAndDropAudio(state);
 }
 
 // Ends a clip that a tap keeps recording when it reaches the longest clip length. Runs until the clip ended.
@@ -1117,6 +1203,10 @@ void WatchLatchedClip_Worker(AppController* app, WhisperPlugin::PhaseEState* sta
             PostDictationFailure(app, fb::DictationFailure::ClipLimit);
         }
         if (todo != HotkeyTapLatch::OnWatchDo::Wait) {
+            return;
+        }
+        if (!state->mockClip.load() && !ConsentStillGiven()) {
+            DropLatchedClip_Worker(state, clip, limitMs);
             return;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -1139,10 +1229,15 @@ void OnHotkeyUp(WhisperPlugin::PhaseEState* state) {
         g_dictationRouter.SetRecordingLatched(true);
         const std::uint64_t clip = state->tapLatch.LatchedClip();
         const std::int64_t limitMs = smatchet::whisper::HotkeyLatchLimitMs(cfg.WhisperMaxClipSec);
-        app->LaunchBackgroundTask(
-            [app, state, clip, limitMs]() { WatchLatchedClip_Worker(app, state, clip, limitMs); });
+        if (!TryLaunch(app, [app, state, clip, limitMs]() { WatchLatchedClip_Worker(app, state, clip, limitMs); })) {
+            // Nothing would end this clip at the limit, so it does not go on.
+            state->tapLatch.CancelLatched();
+            state->tapLatch.TakeEnding();
+            StopCaptureAndDropAudio(state);
+            PostDictationFailure(app, fb::DictationFailure::Other);
+        }
     } else if (todo == HotkeyTapLatch::OnReleaseDo::Stop) {
-        RunHotkeyRelease_Worker(state, app);
+        RunHotkeyRelease_Worker(state, app, /*endedByUser=*/true);
     }
 }
 
@@ -1171,11 +1266,11 @@ smatchet::cmd::Command BuildSimulatePressCommand(WhisperPlugin::PhaseEState* sta
         // registry and starts real WASAPI mic capture with no hotkey press or visible
         // prompt — reachable from the loopback MCP surface, so a local MCP client could
         // silently trigger the mic. It's a bucket-E test helper (CI drives it via CLI
-        // --spawn); block the MCP source specifically rather than every non-UI source, so
+        // --spawn); block MCP clients and scripts rather than every non-UI source, so
         // CLI-driven CI keeps working.
-        if (ctx.Source == smatchet::cmd::CommandSource::Mcp) {
+        if (smatchet::cmd::IsRemoteControl(ctx)) {
             return CommandResult::Failure(ErrorCode::ValidationError,
-                                          "whisper.simulate-press is not available over MCP.");
+                                          "whisper.simulate-press is not available to MCP clients or scripts.");
         }
         if (state == nullptr) {
             return CommandResult::Success(nlohmann::json{{"started", false}, {"error", "Phase E state unavailable"}});
@@ -1207,7 +1302,12 @@ smatchet::cmd::Command BuildSimulateReleaseCommand(WhisperPlugin::PhaseEState* s
     c.Idempotent = true;
     c.AsyncSafe = true;
     c.DryRunSupported = false;
-    c.Handler = [state](const nlohmann::json& /*args*/, const CommandContext& /*ctx*/) -> CommandResult {
+    c.Handler = [state](const nlohmann::json& /*args*/, const CommandContext& ctx) -> CommandResult {
+        // Like whisper.simulate-press: it could keep a clip recording that the user holds, or end it.
+        if (smatchet::cmd::IsRemoteControl(ctx)) {
+            return CommandResult::Failure(smatchet::cmd::ErrorCode::ValidationError,
+                                          "whisper.simulate-release is not available to MCP clients or scripts.");
+        }
         if (state == nullptr) {
             return CommandResult::Success(nlohmann::json{{"released", false}, {"error", "Phase E state unavailable"}});
         }
@@ -1306,8 +1406,11 @@ void WhisperPlugin::OnStart(AppController& app) {
     PhaseEState* const discardState = phaseE_.get();
     g_dictationRouter.SetDiscardCallback([discardState]() {
         AppController* const owner = discardState->app; // UI thread, the one that writes it: no lock, no wait
-        if (discardState->tapLatch.CancelLatched() && owner != nullptr) {
-            owner->LaunchBackgroundTask([discardState]() { EndLatchedClip_Worker(discardState); });
+        if (!discardState->tapLatch.CancelLatched() || owner == nullptr) {
+            return;
+        }
+        if (!TryLaunch(owner, [discardState]() { EndLatchedClip_Worker(discardState); })) {
+            EndLatchedClip_Worker(discardState); // a short stall, but the microphone does not stay on
         }
     });
 
@@ -1373,12 +1476,7 @@ void WhisperPlugin::OnStop() {
         phaseE_->tapLatch.TakeEnding(); // the capture is ended here
         // Drain any active capture so the router's recording flag clears
         // before SmatchetUI's last frame.
-        if (phaseE_->captureActive.exchange(false, std::memory_order_acq_rel)) {
-            phaseE_->capture.Stop();
-            std::vector<std::int16_t> drained;
-            phaseE_->capture.DrainCapturedPcm(drained);
-        }
-        g_dictationRouter.SetRecording(false);
+        StopCaptureAndDropAudio(phaseE_.get());
         // Clear the in-flight transcription indicator too. If a release worker
         // is mid-pipeline when the plugin tears down (shutdown / hot-reload),
         // its post-back will never run; the menu bar would otherwise stay on

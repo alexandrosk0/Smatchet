@@ -2086,6 +2086,8 @@ const TranslationEntry kEntries[] = {
     {"ai.queue.waiting", "Queued: %s", u8"En attente : %s"},
     {"ai.queue.not_sent", "Not sent, the box is full: %s", u8"Non envoyé, la zone de saisie est pleine : %s"},
     {"ai.queue.cancel_tip", "Put the text back in the box", u8"Remettre le texte dans la zone de saisie"},
+    {"ai.queue.discard_tip", "Discard this message", u8"Abandonner ce message"},
+    {"ai.queue.discarded", "Message discarded", u8"Message abandonné"},
     {"ai.queue.full", "Only one message can wait. Cancel it, or wait for the reply.",
      u8"Un seul message peut attendre. Annulez-le ou attendez la réponse."},
     {"ai.auto_send.waiting", "Sending\xE2\x80\xA6 Esc to cancel", u8"Envoi… Échap pour annuler"},

@@ -28,6 +28,15 @@ TEST_CASE("HotkeyTapLatch: a tap keeps recording, the next press ends it and its
     CHECK(latch.Release(6010, true, true) == Release::KeepRecording);
 }
 
+TEST_CASE("HotkeyTapLatch: a second key-up that ends a kept clip leaves nothing latched") {
+    HotkeyTapLatch latch;
+    latch.Press();
+    latch.Started(1000);
+    CHECK(latch.Release(1010, true, true) == Release::KeepRecording);
+    CHECK(latch.Release(5000, true, true) == Release::Stop);
+    CHECK(latch.Press() == Press::Start); // not the end of a clip that is over
+}
+
 TEST_CASE("HotkeyTapLatch: a hold is push-to-talk with the setting on too") {
     HotkeyTapLatch latch;
     latch.Press();

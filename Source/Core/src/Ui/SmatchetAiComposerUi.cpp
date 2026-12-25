@@ -13,6 +13,7 @@
 #include "Ui/AiComposerPure.h"
 #include "Ui/AiPromptRecallPure.h"
 #include "Ui/AiSlashCommandPure.h"
+#include "Ui/SmatchetToast.h"
 
 #include "imgui.h"
 #include "imgui_internal.h" // the text state of the active box
@@ -43,6 +44,7 @@ struct ComposerState {
 
     std::string Queued;
     bool QueueHeld = false;       // could not be sent and did not fit back into the box
+    bool QueueNeedsFocus = false; // nobody pressed Enter for it: it is not sent while another program is in front
     bool QueueFollowsBox = false; // it is the end of a restored draft that did not fit, so it belongs after the box
     Note Shown = Note::None;
     std::string NoteText; // what the box held when the note appeared
@@ -64,6 +66,12 @@ struct ComposerState {
     bool ClearRequested = false;
 };
 ComposerState s_box;
+AiComposerFocusForTest s_focusForTest = AiComposerFocusForTest::Real;
+
+bool InFront(bool appFocused) {
+    return s_focusForTest == AiComposerFocusForTest::Real ? appFocused
+                                                          : s_focusForTest == AiComposerFocusForTest::Focused;
+}
 
 double Now() { return ::ImGui::GetTime(); }
 
@@ -75,6 +83,7 @@ std::string QueuedWithTyped(const std::string& typed) {
 void ClearQueued() {
     s_box.Queued.clear();
     s_box.QueueHeld = false;
+    s_box.QueueNeedsFocus = false;
     s_box.QueueFollowsBox = false;
 }
 
@@ -134,20 +143,43 @@ std::string QueuedPreview() {
     return TruncateUtf8WithEllipsis(line, kQueuedPreviewBytes) + (more ? "..." : "");
 }
 
+/// Drops the message that does not fit into the box. Undo on the toast puts it back beside the box, or into it when it
+/// fits by now.
+void DiscardHeld(UiDrawSession& d) {
+    const std::string text = s_box.Queued;
+    const bool followsBox = s_box.QueueFollowsBox;
+    const std::string box = d.assistantInputBuf;
+    ClearQueued();
+    AiComposerStoreDraft(d);
+    UiDrawSession* const dp = &d;
+    SmatchetToastManager::Instance().PushUndoable(
+        SmatchetLocalization::T("ai.queue.discarded", "Message discarded"),
+        SmatchetLocalization::T("assistant.chat_cleared_body", "Undo brings it back."), 8000,
+        [dp, text, followsBox, box]() {
+            // With a message that waits by now: both come back, so neither is lost and nothing is sent unasked.
+            s_box.QueueFollowsBox = followsBox && s_box.Queued.empty() && dp->assistantInputBuf == box;
+            s_box.Queued = AiJoinQueuedAndTyped(text, s_box.Queued);
+            AiComposerGiveBackQueued(*dp);
+            AiComposerStoreDraft(*dp);
+        },
+        nullptr);
+}
+
 void DrawQueuedRow(UiDrawSession& d) {
-    if (s_box.QueueHeld) {
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted(SmatchetLocalization::Format("ai.queue.not_sent", "Not sent, the box is full: %s",
-                                                            QueuedPreview().c_str()));
-        return;
-    }
+    const bool held = s_box.QueueHeld;
     const bool cancel = ImGui::Button(SmatchetLocalization::Label("common.cancel", "Cancel", "AiQueueCancel"));
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {
-        ImGui::SetTooltip("%s", SmatchetLocalization::T("ai.queue.cancel_tip", "Put the text back in the box"));
+        ImGui::SetTooltip("%s", held ? SmatchetLocalization::T("ai.queue.discard_tip", "Discard this message")
+                                     : SmatchetLocalization::T("ai.queue.cancel_tip", "Put the text back in the box"));
     }
     ImGui::SameLine();
-    ImGui::TextUnformatted(SmatchetLocalization::Format("ai.queue.waiting", "Queued: %s", QueuedPreview().c_str()));
-    if (cancel) {
+    const std::string preview = QueuedPreview();
+    ImGui::TextUnformatted(
+        held ? SmatchetLocalization::Format("ai.queue.not_sent", "Not sent, the box is full: %s", preview.c_str())
+             : SmatchetLocalization::Format("ai.queue.waiting", "Queued: %s", preview.c_str()));
+    if (cancel && held) {
+        DiscardHeld(d);
+    } else if (cancel) {
         AiComposerGiveBackQueued(d);
     }
 }
@@ -406,9 +438,10 @@ void AiComposerNoteClearBusy(const UiDrawSession& d) { ShowNote(d, Note::ClearBu
 
 bool AiComposerHasQueued() { return !s_box.Queued.empty(); }
 
-void AiComposerQueueBox(UiDrawSession& d) {
+void AiComposerQueueBox(UiDrawSession& d, bool onItsOwn) {
     s_box.Queued = d.assistantInputBuf;
     s_box.QueueHeld = false;
+    s_box.QueueNeedsFocus = onItsOwn;
     AiComposerSetText(d, std::string());
 }
 
@@ -424,6 +457,13 @@ void AiComposerGiveBackQueued(UiDrawSession& d) {
     // The buffer first: text dictated in this frame is there before it is in the copy.
     const std::string typed = s_box.Buf[0] != '\0' ? std::string(s_box.Buf) : d.assistantInputBuf;
     const std::string merged = QueuedWithTyped(typed);
+    if (merged.size() >= s_box.Cap && typed.empty()) {
+        // Longer than the whole box: as much as fits goes in, the rest keeps waiting beside it.
+        ClearQueued();
+        AiComposerRestoreDraft(d, merged);
+        AiComposerSetText(d, d.assistantInputBuf);
+        return;
+    }
     if (merged.size() >= s_box.Cap) {
         s_box.QueueHeld = true; // never cut: it stays visible until the box has room
         return;
@@ -432,7 +472,8 @@ void AiComposerGiveBackQueued(UiDrawSession& d) {
     AiComposerSetText(d, merged);
 }
 
-void AiComposerAdvanceQueue(UiDrawSession& d, bool canSend, const std::function<bool(const std::string&)>& send) {
+void AiComposerAdvanceQueue(UiDrawSession& d, bool canSend, bool appFocused,
+                            const std::function<bool(const std::string&)>& send) {
     if (s_box.Queued.empty() || s_box.QueueHeld) {
         return;
     }
@@ -441,6 +482,9 @@ void AiComposerAdvanceQueue(UiDrawSession& d, bool canSend, const std::function<
     const AiQueueStep step = DecideAiQueueStep(d.assistantInFlight, complete, canSend);
     if (step == AiQueueStep::Wait) {
         return;
+    }
+    if (step == AiQueueStep::Send && s_box.QueueNeedsFocus && !InFront(appFocused)) {
+        return; // sent once the user is back
     }
     if (step == AiQueueStep::Send && send(s_box.Queued)) {
         ClearQueued();
@@ -463,14 +507,15 @@ void AiComposerStopAutoSend() {
 
 bool AiComposerTakesAutoSend() { return !s_box.ClipStopped; }
 
-bool AiComposerAutoSendDue(const UiDrawSession& d) {
+bool AiComposerAutoSendDue(const UiDrawSession& d, bool appFocused) {
     if (!s_box.AutoSend.Active()) {
         return false;
     }
     const bool dictating = g_dictationRouter.IsRecording() || g_dictationRouter.IsTranscribing();
-    // Behind a dialog or a menu neither Esc nor the row's Cancel reaches the wait.
+    // Behind a dialog or a menu, or in another program, neither Esc nor the row's Cancel reaches the wait.
     const bool covered = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
-    if (dictating || covered) {
+    const bool stalled = ImGui::GetIO().DeltaTime > 0.5f; // a frame that long showed nothing
+    if (dictating || covered || stalled || !InFront(appFocused)) {
         s_box.AutoSend.Hold(Now());
     }
     return s_box.AutoSend.Step(Now(), ImGui::GetFrameCount(), d.assistantInputBuf) == AiAutoSendStep::SendNow;
@@ -482,11 +527,14 @@ void AiComposerPanelClosed(UiDrawSession& d) {
     AiComposerGiveBackQueued(d);
 }
 
+void AiComposerSetFocusForTest(AiComposerFocusForTest focus) { s_focusForTest = focus; }
+
 AiComposerTestState AiComposerStateForTest() {
     AiComposerTestState state;
     state.Queued = s_box.Queued;
     state.QueueHeld = s_box.QueueHeld;
     state.AutoSendWaiting = s_box.AutoSend.Active();
+    state.ClearBusyShown = s_box.Shown == Note::ClearBusy;
     state.SlashRows = static_cast<int>(s_box.Slash.Rows.size());
     state.SlashSelected = s_box.SlashSelected;
     return state;

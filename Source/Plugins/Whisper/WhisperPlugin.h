@@ -69,6 +69,9 @@ class WhisperPlugin : public IPlugin, public IPluginMainWindowBanner, public IPl
     static bool MockTranscriptionActive();
     static MockTranscription CurrentMockTranscription();
 
+    /// While true, the push-to-talk path finds that no background thread can be started. Test code only.
+    static void SetLaunchFailsForTests(bool fails);
+
     /// Phase F — hot-rebind the global push-to-talk hotkey at runtime.
     /// `descriptor` is a HotkeyParse-compatible string (e.g. "Ctrl+Alt+Space");
     /// the existing hook is unregistered first, then the new descriptor is
