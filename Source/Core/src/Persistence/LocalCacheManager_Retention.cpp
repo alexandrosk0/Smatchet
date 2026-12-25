@@ -9,6 +9,7 @@
 #include "LocalCacheManagerInternal.h"
 
 #include "Logger.h"
+#include "Persistence/CacheRetentionPolicyPure.h"
 
 #include <SQLiteCpp/SQLiteCpp.h>
 
@@ -24,11 +25,12 @@ namespace {
 
 // The tables a namespace is discovered in (each leads its primary key with backend_key, so the skip-scan is an index
 // seek per distinct key). Fixed literals: they are concatenated into SQL.
-const char* const kNamespaceTables[] = {"tickets_v2",       "ticket_field_values_v2", "ticket_field_rich_values_v2",
-                                        "ticket_sync_meta", "lookup_cache",           "cache_namespace_seen"};
+const char* const kNamespaceTables[] = {"tickets_v2",          "ticket_field_values_v2", "ticket_field_rich_values_v2",
+                                        "ticket_sync_meta",    "ticket_last_seen",       "lookup_cache",
+                                        "cache_namespace_seen"};
 // The residue a purge removes once a namespace has no ticket row left (orphans, meta, saved lookups).
 const char* const kResidueTables[] = {"ticket_field_values_v2", "ticket_field_rich_values_v2", "ticket_sync_meta",
-                                      "lookup_cache"};
+                                      "ticket_last_seen", "lookup_cache"};
 
 /// The smallest backend key in `table` greater than `after` (false when there is none). One index seek.
 bool NextBackendKeyAfter(const LocalCacheManager::ConnGuard& /*guard*/, SQLite::Database& db, const char* table,
@@ -50,6 +52,30 @@ bool HasQueuedRows(const LocalCacheManager::ConnGuard& /*guard*/, SQLite::Databa
                             "OR EXISTS(SELECT 1 FROM pending_actions WHERE backend_key = ?1)");
     q.bind(1, key);
     return q.executeStep() && q.getColumn(0).getInt() != 0;
+}
+
+/// SQL that is true when a live queue table holds an offline write for the ticket `idColumn` of namespace ?1. Rows
+/// queued before the queues had a backend key (stored as '') count for every namespace. A queued draft that updates an
+/// issue names it in its payload, which IssueDraftHelpers::ToJson writes compactly and which an issue key never
+/// escapes; a key the user typed or imported may differ in case.
+std::string QueuedWriteForTicketSql(const std::string& idColumn) {
+    return "(EXISTS(SELECT 1 FROM pending_field_edits q WHERE q.issue_key = " + idColumn +
+           " AND q.backend_key IN (?1, '')) "
+           "OR EXISTS(SELECT 1 FROM pending_actions q WHERE q.issue_key = " +
+           idColumn +
+           " AND q.backend_key IN (?1, '')) "
+           "OR EXISTS(SELECT 1 FROM pending_creates q WHERE q.backend_key IN (?1, '') "
+           "AND instr(lower(q.payload), lower('\"existingIssueKey\":\"' || " +
+           idColumn + " || '\"')) > 0))";
+}
+
+/// The text column 0 of every row `q` returns.
+std::vector<std::string> ReadIds(SQLite::Statement& q) {
+    std::vector<std::string> ids;
+    while (q.executeStep()) {
+        ids.push_back(q.getColumn(0).getString());
+    }
+    return ids;
 }
 
 struct ChunkOutcome {
@@ -204,6 +230,171 @@ LocalCacheManager::PurgeCacheNamespace(const std::string& key, std::size_t chunk
         }
     } catch (const std::exception& ex) {
         LOG_ERROR("LocalCacheManager::PurgeCacheNamespace failed key=%s err=%s", key.c_str(), ex.what());
+        throw;
+    }
+}
+
+void LocalCacheManager::markTicketSeen_(const ConnGuard& guard, const std::string& backendKey,
+                                        const std::string& ticketId, std::int64_t nowSec) {
+    auto& up = stmt(guard, stmt_seen_mark_,
+                    "INSERT INTO ticket_last_seen (backend_key, ticket_id, seen_at) SELECT ?1, ?2, ?3 "
+                    "WHERE EXISTS(SELECT 1 FROM tickets_v2 WHERE backend_key = ?1 AND id = ?2) "
+                    "ON CONFLICT(backend_key, ticket_id) DO UPDATE SET seen_at = excluded.seen_at "
+                    "WHERE ticket_last_seen.seen_at <= excluded.seen_at - ?4 "
+                    "OR ticket_last_seen.seen_at > excluded.seen_at + ?5");
+    up.bind(1, backendKey);
+    up.bind(2, ticketId);
+    up.bind(3, nowSec);
+    up.bind(4, smatchet::persistence::kRowSeenRefreshSec);
+    up.bind(5, smatchet::persistence::kRetentionClockSkewSec);
+    up.exec();
+    up.reset();
+    up.clearBindings();
+}
+
+void LocalCacheManager::MarkTicketsSeen(const std::string& backendKey, const std::vector<std::string>& ids,
+                                        std::int64_t nowSec) {
+    try {
+        for (std::size_t offset = 0; offset < ids.size(); offset += smatchet::persistence::kRetentionPurgeChunkRows) {
+            const std::size_t end = (std::min)(ids.size(), offset + smatchet::persistence::kRetentionPurgeChunkRows);
+            RunTxn_("MarkTicketsSeen", [&](const ConnGuard& guard, SQLite::Database&) {
+                for (std::size_t i = offset; i < end; ++i) {
+                    markTicketSeen_(guard, backendKey, ids[i], nowSec);
+                }
+            });
+        }
+    } catch (const std::exception& ex) {
+        LOG_ERROR("LocalCacheManager::MarkTicketsSeen failed ids=%zu err=%s", ids.size(), ex.what());
+        throw;
+    }
+}
+
+std::size_t LocalCacheManager::DeleteTicketsGoneFromTracker(const std::string& backendKey,
+                                                            const std::vector<std::string>& ids) {
+    std::size_t kept = 0;
+    try {
+        for (std::size_t offset = 0; offset < ids.size(); offset += smatchet::persistence::kRetentionPurgeChunkRows) {
+            const std::size_t end = (std::min)(ids.size(), offset + smatchet::persistence::kRetentionPurgeChunkRows);
+            kept += RunTxn_(
+                "DeleteTicketsGoneFromTracker", [&](const ConnGuard& guard, SQLite::Database& db) -> std::size_t {
+                    std::size_t keptHere = 0;
+                    SQLite::Statement queued(db, "SELECT " + QueuedWriteForTicketSql("?2"));
+                    SQLite::Statement expire(db, "INSERT OR REPLACE INTO ticket_last_seen (backend_key, ticket_id, "
+                                                 "seen_at) SELECT backend_key, id, 0 FROM tickets_v2 "
+                                                 "WHERE backend_key = ? AND id = ?");
+                    for (std::size_t i = offset; i < end; ++i) {
+                        queued.bind(1, backendKey);
+                        queued.bind(2, ids[i]);
+                        const bool hasQueuedWrite = queued.executeStep() && queued.getColumn(0).getInt() != 0;
+                        queued.reset();
+                        if (!hasQueuedWrite) {
+                            deleteTicketRows_(guard, backendKey, ids[i]);
+                            continue;
+                        }
+                        deleteSyncMeta_(guard, backendKey, ids[i]);
+                        expire.bind(1, backendKey);
+                        expire.bind(2, ids[i]);
+                        expire.exec();
+                        expire.reset();
+                        ++keptHere;
+                    }
+                    return keptHere;
+                });
+        }
+    } catch (const std::exception& ex) {
+        LOG_ERROR("LocalCacheManager::DeleteTicketsGoneFromTracker failed ids=%zu err=%s", ids.size(), ex.what());
+        throw;
+    }
+    return kept;
+}
+
+LocalCacheManager::RowExpiryResult LocalCacheManager::ExpireUnseenTickets(const std::string& backendKey,
+                                                                          std::int64_t nowSec, std::size_t maxTickets,
+                                                                          const std::function<bool()>& shouldStop) {
+    namespace persistence = smatchet::persistence;
+    RowExpiryResult result;
+    if (backendKey.empty()) {
+        return result;
+    }
+    const std::int64_t cutoff = nowSec - persistence::kCachedRowMaxAgeSec;
+    const std::int64_t latest = nowSec + persistence::kRetentionClockSkewSec; // a later time is a clock that went back
+    try {
+        // 1. Start the clock of every row without a stamp, or with one from the future. Both passes walk the namespace
+        // by id, so no transaction reads it again from the start.
+        std::string after;
+        for (;;) {
+            if (shouldStop && shouldStop()) {
+                result.Interrupted = true;
+                return result;
+            }
+            const std::vector<std::string> started = RunTxn_(
+                "StartRowClocks", [&](const ConnGuard& guard, SQLite::Database& db) -> std::vector<std::string> {
+                    std::vector<std::string> ids;
+                    {
+                        SQLite::Statement pick(
+                            db, "SELECT t.id FROM tickets_v2 t LEFT JOIN ticket_last_seen s "
+                                "ON s.backend_key = t.backend_key AND s.ticket_id = t.id "
+                                "WHERE t.backend_key = ?1 AND t.id > ?2 AND (s.seen_at IS NULL OR s.seen_at > ?3) "
+                                "ORDER BY t.id LIMIT ?4");
+                        pick.bind(1, backendKey);
+                        pick.bind(2, after);
+                        pick.bind(3, latest);
+                        pick.bind(4, static_cast<std::int64_t>(persistence::kRetentionPurgeChunkRows));
+                        ids = ReadIds(pick);
+                    }
+                    for (const std::string& id : ids) {
+                        markTicketSeen_(guard, backendKey, id, nowSec);
+                    }
+                    return ids;
+                });
+            result.ClocksStarted += started.size();
+            if (started.size() < persistence::kRetentionPurgeChunkRows) {
+                break;
+            }
+            after = started.back();
+        }
+        // 2. Delete what nobody has seen for the whole age. A version without the stamps still writes `synced_at`, so a
+        // row it refreshed is not taken for an old one.
+        const std::string pickSql = "SELECT s.ticket_id FROM ticket_last_seen s "
+                                    "WHERE s.backend_key = ?1 AND s.ticket_id > ?2 AND s.seen_at < ?3 "
+                                    "AND NOT EXISTS(SELECT 1 FROM ticket_sync_meta m WHERE m.backend_key = ?1 "
+                                    "AND m.ticket_id = s.ticket_id AND m.synced_at BETWEEN ?3 AND ?4) "
+                                    "AND NOT " +
+                                    QueuedWriteForTicketSql("s.ticket_id") + " ORDER BY s.ticket_id LIMIT ?5";
+        after.clear();
+        while (result.TicketsDeleted < maxTickets) {
+            if (shouldStop && shouldStop()) {
+                result.Interrupted = true;
+                return result;
+            }
+            const std::size_t limit =
+                (std::min)(persistence::kRetentionPurgeChunkRows, maxTickets - result.TicketsDeleted);
+            const std::vector<std::string> deleted = RunTxn_(
+                "ExpireUnseenTickets", [&](const ConnGuard& guard, SQLite::Database& db) -> std::vector<std::string> {
+                    std::vector<std::string> ids;
+                    {
+                        SQLite::Statement pick(db, pickSql);
+                        pick.bind(1, backendKey);
+                        pick.bind(2, after);
+                        pick.bind(3, cutoff);
+                        pick.bind(4, latest);
+                        pick.bind(5, static_cast<std::int64_t>(limit));
+                        ids = ReadIds(pick);
+                    }
+                    for (const std::string& id : ids) {
+                        deleteTicketRows_(guard, backendKey, id);
+                    }
+                    return ids;
+                });
+            result.TicketsDeleted += deleted.size();
+            if (deleted.size() < limit) {
+                break;
+            }
+            after = deleted.back();
+        }
+        return result;
+    } catch (const std::exception& ex) {
+        LOG_ERROR("LocalCacheManager::ExpireUnseenTickets failed key=%s err=%s", backendKey.c_str(), ex.what());
         throw;
     }
 }

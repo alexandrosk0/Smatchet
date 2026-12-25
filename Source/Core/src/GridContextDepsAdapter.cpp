@@ -248,33 +248,11 @@ ITrackerBackendFactory* GridContextDepsAdapter::BackendFactory() { return app_.b
 
 void GridContextDepsAdapter::SetCacheBackendKey(const std::string& key) { ctx().SetCacheBackendKey(key); }
 
-std::vector<std::string> GridContextDepsAdapter::TicketIdsRetainedByOtherContexts() const {
-    return app_.CollectTicketIdsRetainedByOtherContexts(ctx());
-}
-
 bool GridContextDepsAdapter::IsTrackerKnownDown() const {
     return smatchet::offline::IsOfflineState(app_.GetLastTrackerConnectivityState());
 }
 
 void GridContextDepsAdapter::RequestConnectivityProbe() { app_.RequestTrackerProbeNow(); }
-
-bool GridContextDepsAdapter::StaleDeleteRetentionReady() const {
-    if (app_.IsSiblingPaneSyncing_(ctx())) {
-        return false; // the last pane to finish cleans up for all of them
-    }
-    if (app_.PaneOwnedStaleDeleteReady_()) {
-        return true;
-    }
-    // A restore whose read failed stays unsettled (RP-4): this deferred stale delete is the moment to try again. No
-    // SQLite here; the restore runs on a worker, one at a time.
-    // Asked on every fetch pack, full or not, so this line says only that the check failed; the callers log the
-    // deferral itself when a stale delete was actually due.
-    LOG_TRACE("cache.paneowned: retention check for pane '%s': the saved owned id sets are not restored yet; "
-              "restore relaunched",
-              ctx().PaneId.c_str());
-    app_.LaunchPaneOwnedRestore_();
-    return false;
-}
 
 smatchet::sync::TrackerTrafficSample GridContextDepsAdapter::SampleTrackerTraffic() const {
     const NetworkUsageSnapshot snap = NetworkUsageTracker::Instance().GetSnapshot();
@@ -287,6 +265,9 @@ smatchet::sync::TrackerTrafficSample GridContextDepsAdapter::SampleTrackerTraffi
 
 void GridContextDepsAdapter::PublishOwnedTicketIds(const std::vector<std::string>& ids) {
     GridLiveContext& c = ctx();
+    // A restore whose read failed stays unsettled (RP-4) and nothing is saved until it settles: a finished sync is the
+    // moment to try again. On a worker, one at a time; once settled this only posts the pending saves.
+    app_.LaunchPaneOwnedRestore_();
     if (ids.empty()) {
         app_.RecordPaneOwnsNothing_(c.CacheBackendKeyCopy(), c.PaneId);
         return;

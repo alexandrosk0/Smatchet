@@ -608,7 +608,7 @@ smatchet::sync::CacheRecreateOutcome AppController::RecreateCacheFilesOnWorker_(
 void AppController::FinishCacheRecreate_(
     const smatchet::sync::CacheRecreateOutcome& outcome,
     const std::function<void(const smatchet::sync::CacheRecreateOutcome&)>& onDone) {
-    // The worker threads are joined and the cache is swapped: drop the cancelled sessions' batches and stale-deletion
+    // The worker threads are joined and the cache is swapped: drop the cancelled sessions' batches and
     // state, and let syncs start again.
     // On success this function itself starts the full re-fetch of the focused pane (below), so the focused pane's
     // held request rides on that follow-up instead of being replayed first: one session runs, not a replay the

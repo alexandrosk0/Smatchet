@@ -141,6 +141,14 @@ void InitTicketsV2Schema(const LocalCacheManager::ConnGuard& /*guard*/, SQLite::
             "fields TEXT NOT NULL, "
             "synced_at INTEGER NOT NULL, "
             "PRIMARY KEY(backend_key, ticket_id))");
+    // When each cached ticket was last saved or listed by the tracker (#3169): a row no query returns any more is
+    // removed 30 days after that. Its own table for the same reason as ticket_sync_meta. A missing row means "not known
+    // yet": the clean-up starts its clock instead of deleting it, so a file from an older version loses nothing.
+    db.exec("CREATE TABLE IF NOT EXISTS ticket_last_seen ("
+            "backend_key TEXT NOT NULL, "
+            "ticket_id TEXT NOT NULL, "
+            "seen_at INTEGER NOT NULL, "
+            "PRIMARY KEY(backend_key, ticket_id))");
 }
 
 } // namespace

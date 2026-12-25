@@ -527,8 +527,8 @@ void AppController::EnsurePaneLiveSyncStarted(const std::string& paneId, const T
         // which is the leak #2063 reports. Three cases, and the distinction matters:
         //   * recorded, non-empty  -> seed exactly those ids (the pane's last-synced rows).
         //   * recorded, EMPTY      -> a retired pane: seed what it held then (#2980), else nothing.
-        //   * NOT recorded         -> never synced: the namespace read IS the best cold-start
-        //                             seed available, which is the documented bootstrap fallback.
+        //   * NOT recorded         -> never synced: what the other panes of the site hold, and the whole
+        //                             namespace only when none has a recorded set.
         // Fixing only the refresh path (AppController_CatalogAndFieldEdit.cpp) left this one
         // unfiltered, so the pane still showed the union and then collapsed to one row on the
         // first edit, when the refresh finally applied the filter.
@@ -541,8 +541,8 @@ void AppController::EnsurePaneLiveSyncStarted(const std::string& paneId, const T
             if (!seedKey.empty()) {
                 try {
                     EnsurePaneOwnedIdsRestored_(); // worker: the saved owned id sets first (RP-4 blocking gate)
-                    // The pane's recorded owned ids only (a recorded empty set seeds nothing; no set reads the
-                    // whole namespace, the documented cold-start seed).
+                    // The pane's recorded owned ids only (a recorded empty set seeds nothing; no set reads what
+                    // the other panes of the site hold).
                     seedTickets = ReadPaneRosterFromCache_(*seedCache, seedKey, paneId, std::string()).Rows;
                     if (paneSeedReadForTest_) {
                         paneSeedReadForTest_(paneId, seedTickets);
@@ -1020,15 +1020,13 @@ void AppController::TickChangeMonitors(const TrackerConfig& cfg) {
 // under a pane that is still displaying it, and that pane has no way to notice). The sibling reaches the same
 // 404 on its own change poll and purges then, so the row still converges away.
 void AppController::dropUnheldCacheRows_(const GridLiveContext& ctx, const std::string& paneId,
-                                         const std::string& backendKey, const smatchet::MembershipReconcilePlan& plan) {
-    // Latched once: a cache recreate withdraws the cache from the UI thread's view between two loads.
-    const std::shared_ptr<LocalCacheManager> deleteCache = std::atomic_load(&Cache);
-    if (deleteCache && !plan.cacheDeleteKeys.empty()) {
+                                         const std::string& backendKey, const std::vector<std::string>& goneKeys) {
+    if (std::atomic_load(&Cache) && !goneKeys.empty()) {
         const std::vector<std::string> siblingRetained = CollectTicketIdsRetainedByOtherContexts(ctx);
         const std::set<std::string> retained(siblingRetained.begin(), siblingRetained.end());
         std::vector<std::string> keysToDrop;
-        for (std::size_t i = 0; i < plan.cacheDeleteKeys.size(); ++i) {
-            const std::string& key = plan.cacheDeleteKeys[i];
+        for (std::size_t i = 0; i < goneKeys.size(); ++i) {
+            const std::string& key = goneKeys[i];
             if (retained.find(key) != retained.end()) {
                 LOG_DEBUG("AppController::dropUnheldCacheRows_ kept cache row '%s' — a sibling pane still holds it.",
                           key.c_str());
@@ -1036,25 +1034,41 @@ void AppController::dropUnheldCacheRows_(const GridLiveContext& ctx, const std::
             }
             keysToDrop.push_back(key); // 404, nobody else holds it → drop the shared cache row
         }
-        if (!keysToDrop.empty()) {
-            // SQLite stays off the UI thread (Pillar 2): the deletes run on a worker with a latched handle.
-            LaunchBackgroundTask([deleteCache, backendKey, keysToDrop]() {
-                /* PILLAR2_WORKER_ONLY */ // est-latency: <=25 small transactions - off the UI thread
-                for (std::size_t i = 0; i < keysToDrop.size(); ++i) {
-                    try {
-                        deleteCache->DeleteTicket(backendKey, keysToDrop[i]);
-                    } catch (const std::exception& ex) {
-                        LOG_ERROR("AppController::dropUnheldCacheRows_ cache delete of '%s' failed: %s",
-                                  keysToDrop[i].c_str(), ex.what());
-                    }
-                }
-            });
-        }
+        deleteGoneCacheRows_(backendKey, std::move(keysToDrop));
         // This pane's recorded owned-id set must lose the purged ids too, or the next
         // RefreshLocalData would keep whitelisting rows that no longer exist and, worse, keep
-        // pinning them against a sibling's stale sweep.
-        DropPaneOwnedTicketIds(backendKey, paneId, plan.cacheDeleteKeys);
+        // counting them as in use for the clean-up of old rows.
+        DropPaneOwnedTicketIds(backendKey, paneId, goneKeys);
     }
+}
+
+void AppController::dropGoneIssueRow_(const std::string& backendKey, const std::string& issueKey) {
+    const std::vector<std::string> held = CollectTicketIdsHeld_(backendKey, nullptr);
+    if (std::find(held.begin(), held.end(), issueKey) == held.end()) {
+        deleteGoneCacheRows_(backendKey, std::vector<std::string>(1, issueKey));
+    }
+}
+
+void AppController::deleteGoneCacheRows_(const std::string& backendKey, std::vector<std::string> goneKeys) {
+    // Latched once: a cache recreate withdraws the cache from the UI thread's view between two loads.
+    const std::shared_ptr<LocalCacheManager> cache = std::atomic_load(&Cache);
+    if (!cache || goneKeys.empty()) {
+        return;
+    }
+    // SQLite stays off the UI thread (Pillar 2): the deletes run on a worker with a latched handle.
+    LaunchBackgroundTask([cache, backendKey, goneKeys = std::move(goneKeys)]() {
+        /* PILLAR2_WORKER_ONLY */ // est-latency: one small transaction - off the UI thread
+        try {
+            const std::size_t kept = cache->DeleteTicketsGoneFromTracker(backendKey, goneKeys);
+            if (kept > 0) {
+                LOG_INFO("AppController: kept %zu row(s) of deleted issues that still have a queued offline write.",
+                         kept);
+            }
+        } catch (const std::exception& ex) {
+            LOG_ERROR("AppController::deleteGoneCacheRows_ delete of %zu row(s) failed: %s", goneKeys.size(),
+                      ex.what());
+        }
+    });
 }
 
 // Persists the rows a change probe updated to the durable cache.
@@ -1133,7 +1147,7 @@ void AppController::applyChangeProbeOnMainThread_(const std::string& paneId, std
     }
     const smatchet::MembershipReconcilePlan plan = smatchet::ClassifyMembershipRemovals(residentIds, verdicts);
     const std::string backendKey = ctx.CacheBackendKeyCopy();
-    dropUnheldCacheRows_(ctx, paneId, backendKey, plan);
+    dropUnheldCacheRows_(ctx, paneId, backendKey, plan.cacheDeleteKeys);
 
     // Merge fetched ticket data into ctx.ActiveTickets for tickets that still exist (Modified case) and, on the
     // roster path, add the ones that entered the view.
@@ -1303,12 +1317,11 @@ void AppController::retireExpiredHiddenContexts_(std::chrono::steady_clock::time
             std::vector<TrackerUser>().swap(ctx.fieldCatalog.AvailableUsers);
         }
         // Deliberate: retirement (unlike LRU eviction) means this pane is gone for good as far as
-        // the retention sweep of THIS session is concerned, so its in-memory owned-id set is emptied
-        // and its rows become eligible for a sibling's stale deletion again. The exception is a
-        // restart (cache-hardening RP-4, accepted as Q8): retirement keeps the pane's last non-empty
-        // set in the saved `pane_owned_ids` rows, the next launch restores it, and it pins those rows
-        // in CollectRetainedByOtherPanes until the pane re-syncs or its id is recycled for a new pane
-        // (Erase, which deletes the saved rows).
+        // the retention sweep of THIS session is concerned, so its in-memory owned-id set is emptied.
+        // While the tab exists its rows do not age out of the cache: the store remembers what it last
+        // showed, and the saved `pane_owned_ids` row keeps its last non-empty set for the next launch.
+        // Once the tab is closed they no longer count (ExpireOldCachedRows_), the next launch deletes
+        // the saved row, and so does a new pane that gets the same id (Erase).
         // Keyed on the pane id ALONE (issue #2049): a pane whose backend was swapped mid-session
         // filed its set under the key that was live when its sync published, so keying the retire
         // on the key live NOW would leave that orphan pinning rows for the rest of the process.
@@ -1351,20 +1364,27 @@ std::vector<std::string> AppController::LiveCacheBackendKeys() const {
     return keys;
 }
 
-bool AppController::IsSiblingPaneSyncing_(const GridLiveContext& self) const {
-    const std::string selfKey = self.CacheBackendKeyCopy();
-    std::lock_guard<std::mutex> mapLk(gridContextsMutex_);
-    return std::any_of(gridContexts_.begin(), gridContexts_.end(),
-                       [&](const std::pair<const std::string, std::unique_ptr<GridLiveContext>>& entry) {
-                           const GridLiveContext* const other = entry.second.get();
-                           // The key mutex is a leaf lock.
-                           return other != nullptr && other != &self && other->ticketSync_ &&
-                                  other->ticketSync_->IsSessionRunning() && other->CacheBackendKeyCopy() == selfKey;
-                       });
+std::vector<std::string> AppController::CollectTicketIdsRetainedByOtherContexts(const GridLiveContext& self) const {
+    return CollectTicketIdsHeld_(self.CacheBackendKeyCopy(), &self);
 }
 
-std::vector<std::string> AppController::CollectTicketIdsRetainedByOtherContexts(const GridLiveContext& self) const {
-    const std::string selfKey = self.CacheBackendKeyCopy();
+std::vector<std::string> AppController::CollectTicketIdsHeld_(const std::string& backendKey,
+                                                              const GridLiveContext* except) const {
+    std::vector<std::string> ids = CollectTicketIdsShown_(backendKey, except);
+
+    // A live context's ActiveTickets is not the whole story: the hidden-pane LRU cap
+    // (evictHiddenPanesOverCap_) swaps a hidden pane's rows away while its cache rows stay in
+    // tickets_v2, and that pane is about to re-seed from them. The recorded owned-id set
+    // survives eviction, and is dropped only when the context is genuinely retired.
+    const std::vector<std::string> recorded =
+        paneOwnedTicketIds_.CollectRetainedByOtherPanes(backendKey, except != nullptr ? except->PaneId : std::string());
+    ids.insert(ids.end(), recorded.begin(), recorded.end());
+    return ids;
+}
+
+std::vector<std::string> AppController::CollectTicketIdsShown_(const std::string& backendKey,
+                                                               const GridLiveContext* except,
+                                                               const std::set<std::string>& existing) const {
     std::vector<GridLiveContext*> others;
     {
         // Issue #1457 lock order: map mutex OUTERMOST, snapshot the pointers, release it BEFORE
@@ -1377,7 +1397,10 @@ std::vector<std::string> AppController::CollectTicketIdsRetainedByOtherContexts(
         for (std::map<std::string, std::unique_ptr<GridLiveContext>>::const_iterator it = gridContexts_.begin();
              it != gridContexts_.end(); ++it) {
             GridLiveContext* ctx = it->second.get();
-            if (ctx != nullptr && ctx != &self) {
+            // The default context is filled at start-up even when no tab shows it, and then nothing refreshes it.
+            const bool hasTab = (it->first != kDefaultPaneId || (ctx != nullptr && ctx->everVisible.load())) &&
+                                (existing.empty() || existing.count(it->first) != 0u);
+            if (ctx != nullptr && ctx != except && hasTab) {
                 others.push_back(ctx);
             }
         }
@@ -1386,9 +1409,9 @@ std::vector<std::string> AppController::CollectTicketIdsRetainedByOtherContexts(
     std::vector<std::string> ids;
     for (std::size_t i = 0; i < others.size(); ++i) {
         GridLiveContext& ctx = *others[i];
-        // Only contexts in the same cache namespace can collide: stale-deletion is scoped by
+        // Only contexts in the same cache namespace can collide: a cached row is scoped by
         // backend key, so a Plane pane's rows are invisible to a Jira pane's sweep either way.
-        if (ctx.CacheBackendKeyCopy() != selfKey) {
+        if (ctx.CacheBackendKeyCopy() != backendKey) {
             continue;
         }
         std::lock_guard<std::mutex> lock(ctx.activeTicketsMutex_);
@@ -1397,14 +1420,6 @@ std::vector<std::string> AppController::CollectTicketIdsRetainedByOtherContexts(
             ids.push_back(ctx.ActiveTickets[t].id);
         }
     }
-
-    // A live context's ActiveTickets is not the whole story: the hidden-pane LRU cap
-    // (evictHiddenPanesOverCap_) swaps a hidden pane's rows away while its cache rows stay in
-    // tickets_v2, so relying on ActiveTickets alone would let the next focused-pane full sync
-    // delete exactly the rows that pane is about to re-seed from. The recorded owned-id set
-    // survives eviction, and is dropped only when the context is genuinely retired.
-    const std::vector<std::string> recorded = paneOwnedTicketIds_.CollectRetainedByOtherPanes(selfKey, self.PaneId);
-    ids.insert(ids.end(), recorded.begin(), recorded.end());
     return ids;
 }
 

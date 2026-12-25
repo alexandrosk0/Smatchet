@@ -1,7 +1,7 @@
 #pragma once
 
 // TicketSyncService — owns streaming ticket-sync state (worker thread, batch queue, supersede
-// FSM, stale-deletion bookkeeping) and applies fetched batches to the local SQLite cache.
+// FSM) and applies fetched batches to the local SQLite cache.
 // Extracted from `AppController.cpp` per BACKLOG_CODE_REVIEW.md §1.7 / §7 item 11.
 // As of Phase 1C all runtime methods + state live here. AppController's public surface keeps
 // the same shape but its bodies are thin delegators (or de-inlined accessors that call into
@@ -72,7 +72,7 @@ class TicketSyncService {
     std::thread BeginCacheTeardown();
 
     /// Cache-recreate gate, step 2 (UI thread, after the thread from `BeginCacheTeardown` was joined and the cache
-    /// was swapped): drops the cancelled session's batches and stale-deletion state, lifts the block, and replays
+    /// was swapped): drops the cancelled session's batches, lifts the block, and replays
     /// the sync request recorded while it was up (if any) with its mode, so a pane opened or a views load that
     /// finished during the recreate still syncs. A no-op when the gate is not up.
     /// `foldIntoFollowUp` is for a caller that starts its own sync right after (the recreate's follow-up full
@@ -102,21 +102,20 @@ class TicketSyncService {
     static void CancelAndJoinAll(const std::vector<TicketSyncService*>& services);
 
     /// TEST-ONLY SEAM: no production caller. Production applies fetches through the streaming path
-    /// (`TickStreamingApply`); `AppController` has no passthrough. Kept because the stale-deletion and
+    /// (`TickStreamingApply`); `AppController` has no passthrough. Kept because the persistence and
     /// empty-full-sync-guard tests drive the one-shot apply directly. Do not add production callers.
     ///
     /// Apply a single tracker-fetch result on the UI thread: persist fetched tickets to SQLite,
-    /// classify any fetch error / soft warning, and prune cache rows that vanished from the
-    /// remote when `FullSyncCompleted` is set.
+    /// and classify any fetch error / soft warning. Rows the result does not name stay cached (#3169).
     void ApplyIssueFetchPack(TrackerIssueFetchPack pack);
 
     /// Drain pending fetched batches into the cache + ActiveTickets, drive the supersede /
-    /// cancel FSM, run progressive stale-deletion in 3-ms / 10-id frame budgets, and surface
+    /// cancel FSM, and surface
     /// success / failure / warning toasts when the worker finishes. Called once per UI frame.
     void TickStreamingApply();
 
-    /// Begin a tracker refresh. If a session is already busy (worker, apply queue, or
-    /// stale-deletion), the request is deferred via `hasPendingSyncRequest_` and the active
+    /// Begin a tracker refresh. If a session is already busy (worker or
+    /// apply queue), the request is deferred via `hasPendingSyncRequest_` and the active
     /// session is superseded. Otherwise transitions straight to `StartStreamingSync`.
     /// `mode` Delta (the default) lists the view's tickets with their versions and downloads only the changed
     /// ones, falling back to a full fetch on any failure; Full forces the whole-view download. Requests queued
@@ -156,7 +155,7 @@ class TicketSyncService {
     /// What the most recently finished session cost (`Valid` is false until one finishes). Any thread.
     smatchet::sync::SyncSessionStats LastSessionStats() const;
 
-    /// True when any of (worker active, session running, stale-deletion in progress). Used by
+    /// True when any of (worker active, session running). Used by
     /// `AppController::IsStreamingSyncActive()` which de-inlines into a delegate.
     bool IsActive() const;
 
@@ -168,14 +167,10 @@ class TicketSyncService {
     /// True from a session's start until the UI thread has applied all of its rows. Any thread.
     bool IsSessionRunning() const;
 
-    /// Reset stale-deletion state to empty. Called from `StartRecreateLocalCacheDatabase` after the
-    /// SQLite file is replaced so the service doesn't try to delete tickets from a fresh DB.
-    void ResetStaleDeletionState();
-
     /// Decide whether a completed full-sync that kept zero tickets should be treated as suspect
-    /// and have its mass deletion skipped. A zero-keep full-sync cannot prove the cache is stale:
+    /// and so must not empty the pane (EmptyAnswerTrusted). A zero-keep full-sync cannot prove that:
     /// a 200-with-empty-body glitch or a transiently-broken query is indistinguishable from a
-    /// genuinely-emptied project. Returns true (skip the wipe) while there is something to lose
+    /// genuinely-emptied project. Returns true (keep the rows) while there is something to lose
     /// and the empty result has not yet BOTH repeated `emptyWipeThreshold` times AND persisted for
     /// `minEmptyStreakElapsed`, so offline-available rows survive a transient blip while a truly-
     /// empty project still converges. Pure + static so the streaming path and `ApplyIssueFetchPack`
@@ -185,15 +180,6 @@ class TicketSyncService {
                                                       int consecutiveEmptyFullSyncs, int emptyWipeThreshold,
                                                       std::chrono::milliseconds emptyStreakElapsed,
                                                       std::chrono::milliseconds minEmptyStreakElapsed);
-
-    /// Drop from `staleIds` every id another live grid pane still holds. The stale set is
-    /// computed as "cached rows this session's query did not return", which over-claims when
-    /// sibling panes sync different queries into the SAME backend-keyed cache namespace — each
-    /// pane would delete the others' rows every cycle (see ITicketSyncDeps::
-    /// TicketIdsRetainedByOtherContexts). Order of the surviving ids is preserved. Pure +
-    /// static so both apply paths share one decision and it is unit-testable.
-    static std::vector<std::string> FilterStaleIdsRetainedElsewhere(const std::vector<std::string>& staleIds,
-                                                                    const std::vector<std::string>& retainedElsewhere);
 
   private:
     /// One queued group of rows for the UI-thread apply. `CachedUnchanged` rows were read back from the cache
@@ -257,7 +243,6 @@ class TicketSyncService {
         mutable std::mutex QueueMutex;
         std::vector<SyncBatch> PendingBatches;
         std::unordered_set<std::string> KeepIds;
-        std::vector<std::string> BackgroundStaleIds;
         /// Ids the view's own query returned this session; filled by PublishWorkerResult, guarded by QueueMutex.
         std::vector<std::string> ViewListedIds;
 
@@ -300,8 +285,8 @@ class TicketSyncService {
     void FinishDeltaFetch(std::uint64_t reqId, const TrackerConfig& cfgCopy, const ViewsStore& viewsCopy,
                           DeltaWork& work);
 
-    /// Publishes a finished worker session (result flags, stats, stale ids) under QueueMutex; a no-op when
-    /// the session was superseded or cancelled.
+    /// Publishes a finished worker session (result flags, stats) under QueueMutex, after recording `keepIds` as
+    /// seen now in the cache; a no-op when the session was superseded or cancelled.
     /// `viewListedIds` are the ids the view's own query returned (not the hierarchy walk's rows); a completed
     /// session hands them to the deps (PublishViewListedIds) when it finalizes.
     void PublishWorkerResult(std::uint64_t reqId, const TrackerIssueFetchSummary& summary,
@@ -366,34 +351,24 @@ class TicketSyncService {
     /// request if one is queued. Returns true if the tick must return.
     bool StartPendingSyncIfIdle(bool isSessionBusy);
 
-    /// Phase 2: progressive stale-ticket deletion within a per-frame budget (3 ms / 10 ids).
-    /// Returns true if the tick must return (stale-deletion is in progress this frame).
-    bool DrainStaleDeletionBudget();
-
     /// Phase 3: drain pending streaming batches into the cache + ActiveTickets within the
     /// per-frame budget (3 ms / 20 tickets), publishing the snapshot when state changed.
     void DrainPendingStreamingBatches();
 
     /// Phase 4: when the worker finished and the queue is drained, classify fetch error / soft
-    /// warning, raise toasts, seed stale-deletion, and emit the coalesced Lua window bump.
+    /// warning, raise toasts, converge the pane's roster, and emit the coalesced Lua window bump.
     void FinalizeStreamingSessionIfDone();
 
-    /// Phase 4b: seed the progressive stale-deletion queue from the session's background stale
-    /// ids. Applies the empty-full-sync wipe guard and the sibling-pane subtraction, then arms
-    /// `isDeletingStale_` when anything survives. No-op unless the session completed a full sync
-    /// (a partial fetch cannot prove any row is gone). UI thread, once per session.
-    void SeedStaleDeletionForSession(bool fullSyncCompleted, std::size_t keptThisSession);
-
     /// Phase 4a: fold the worker's record, the session clock and the traffic delta into
-    /// `lastStats_` and log it once. UI thread, once per session, before the stale-delete seeding.
+    /// `lastStats_` and log it once. UI thread, once per session, before the roster convergence.
     /// `fetchErrorTransient` and `fetchErrorKind` are the worker's classification of `fetchError`, read beside it
     /// under QueueMutex.
     void RecordSessionStats(const std::string& fetchError, bool fetchErrorTransient, TrackerErrorKind fetchErrorKind,
                             bool fullSyncCompleted);
 
     /// Phase 4c: converge this pane's in-memory roster onto exactly the ids its OWN query returned
-    /// this session, then publish that set through `ITicketSyncDeps::PublishOwnedTicketIds` so a
-    /// sibling pane's stale sweep can subtract it. The batch apply reads a cache namespace shared
+    /// this session, then publish that set through `ITicketSyncDeps::PublishOwnedTicketIds`: the
+    /// pane's cache reads and the row clean-up go by it. The batch apply reads a cache namespace shared
     /// by every pane (ADR-0018 decision 4), so without this a pane can keep displaying rows only a
     /// sibling's query covers. The rows are put in the order of `listed` (the view query's own ids, as the tracker
     /// listed them), and the published set carries that order; a hierarchy row outside it goes last. No-op unless
@@ -494,21 +469,10 @@ class TicketSyncService {
     void RecordBlockedSyncRequest_(const TrackerConfig* configOverride, const ViewsStore* viewsOverride,
                                    smatchet::sync::SyncMode mode);
 
-    // Stale-deletion bookkeeping. `isDeletingStale_` is atomic because `IsActive()` reads it
-    // from `AppController::IsStreamingSyncActive()` which is callable from any thread. The
-    // rest are UI-thread-only by contract.
-    std::atomic<bool> isDeletingStale_{false};
-    /// True while the background stale-row DELETE is running. Shared so the task can clear it without touching
-    /// the service; it counts as busy, so no new session starts (and re-saves a row) before the delete lands.
-    std::shared_ptr<std::atomic<bool>> deleteInFlight_ = std::make_shared<std::atomic<bool>>(false);
-    std::vector<std::string> staleIdsToDelete_;
-    std::size_t totalStaleToDelete_ = 0;
-    std::size_t staleDeletedSoFar_ = 0;
-
     // Tracks consecutive full syncs that returned zero tickets. A legitimately empty project
     // reconverges after kEmptyFullSyncWipeThreshold consecutive empty full-syncs AND
-    // kEmptyFullSyncMinStreakElapsed of wall-clock, so stale cache rows are not silently
-    // preserved forever but a burst of back-to-back empty ticks cannot satisfy the wipe either.
+    // kEmptyFullSyncMinStreakElapsed of wall-clock, so the pane does not list its
+    // old rows forever, but a burst of back-to-back empty ticks cannot empty it either.
     int consecutiveEmptyFullSyncs_ = 0;
     static constexpr int kEmptyFullSyncWipeThreshold = 2;
 
@@ -518,7 +482,7 @@ class TicketSyncService {
     /// The site and query the streak was counted for (#3007).
     std::string emptyStreakScope_;
 
-    /// How long the empty condition must persist before a mass deletion is trusted (#2143) — long
+    /// How long the empty condition must persist before an empty answer is trusted (#2143) — long
     /// enough to outlast a burst of sync kicks, short enough to converge unnoticed.
     /// A function, not a `static constexpr` variable: this project builds at C++14
     /// (`CMAKE_CXX_STANDARD 14`), where such members are NOT implicitly inline, and binding one to
@@ -541,8 +505,14 @@ class TicketSyncService {
 
     /// True when the view really is empty, not a glitch: the same question was answered with nothing
     /// kEmptyFullSyncWipeThreshold times in a row over at least EmptyFullSyncMinStreakElapsed() (what
-    /// ShouldSkipMassDeletionOnEmptyFullSync asks before it lets the stale rows go).
+    /// ShouldSkipMassDeletionOnEmptyFullSync asks).
     bool EmptyAnswerTrusted() const;
+
+    /// Drops everything a cancelled session left behind (batches, error, kept ids). UI thread, no worker running.
+    void DropSessionState_();
+    /// Records in the cache that the tracker listed these rows now, so they stay cached for 30 days from here
+    /// (#3169). Sync worker thread.
+    void MarkListedRowsSeen_(const std::unordered_set<std::string>& ids);
 
     /// Cache key (tracker site and account, #2268) the live client was built or last synced for; empty
     /// until the first sync of a context that starts without a client. A same-kind change of site or account recreates

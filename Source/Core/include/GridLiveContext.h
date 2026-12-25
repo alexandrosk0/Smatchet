@@ -216,7 +216,8 @@ struct GridLiveContext {
     // the ADR-0012 graveyard) — EXCEPT the default pane's context, which is permanent
     // (offlineQueue_ holds a reference chain through its deps adapter).
     std::chrono::steady_clock::time_point lastVisibleAt{};
-    bool everVisible = false;
+    /// Written on the UI thread; a worker reads it to tell a default context no tab shows (CollectTicketIdsShown_).
+    std::atomic<bool> everVisible{false};
     /// Monotonic LRU recency stamp (multi-grid Slice 5a, plan item 21): assigned from
     /// AppController::paneVisibilityClock_ each frame the pane is visible (UI thread only, in
     /// EnsurePaneContextLive). Smaller == less recently visible == evicted first by the

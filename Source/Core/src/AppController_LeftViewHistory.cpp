@@ -87,6 +87,9 @@ void AppController::initLeftViewHistory_() {
         return std::unordered_map<std::string, std::string>();
     };
     deps.OnReloadDepartures = [this](const std::vector<smatchet::LeftViewRecord>& rows) { onReloadDepartures_(rows); };
+    deps.OnIssueGone = [this](const std::string& backendKey, const std::string& issueKey) {
+        dropGoneIssueRow_(backendKey, issueKey);
+    };
     deps.LoadViews = [](const TrackerConfig& cfg) { return ConfigManager::LoadViewsOrBootstrap(cfg); };
     deps.OpenUrl = [this](const std::string& url) { OpenUrl(url); };
     leftViewHistory_ = std::make_unique<smatchet::LeftViewHistoryService>(std::move(deps));

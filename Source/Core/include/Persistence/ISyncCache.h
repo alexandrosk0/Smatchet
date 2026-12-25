@@ -87,6 +87,15 @@ class ISyncCache {
         }
     }
 
+    /// The tracker listed these cached issues at `nowSec`: each stays cached for 30 days from then, whichever view asks
+    /// (#3169). Ids that are not cached are ignored. Worker threads. Default: nothing, for a cache that keeps its rows.
+    virtual void MarkTicketsSeen(const std::string& backendKey, const std::vector<std::string>& ids,
+                                 std::int64_t nowSec) {
+        (void)backendKey;
+        (void)ids;
+        (void)nowSec;
+    }
+
     // --- Pending creates ---
     virtual std::int64_t EnqueuePendingCreate(const std::string& backendKey, const std::string& payload) = 0;
     virtual std::vector<PendingCreate> LoadPendingCreates() = 0;

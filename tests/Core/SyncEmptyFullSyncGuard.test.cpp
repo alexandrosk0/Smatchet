@@ -149,7 +149,7 @@ TEST_CASE("TicketSyncService streaming empty full-sync preserves the cache inste
     svc.CancelAndJoinActiveStreamingSync();
 }
 
-TEST_CASE("TicketSyncService back-to-back empty full-syncs preserve the cache (#2143)" *
+TEST_CASE("TicketSyncService back-to-back empty full-syncs preserve the pane's rows (#2143)" *
           doctest::test_suite("[high-risk]")) {
     // The live regression, end to end: two consecutive empty full syncs reach the count threshold
     // within milliseconds of each other. Before the elapsed-time floor that pruned the whole
@@ -157,7 +157,9 @@ TEST_CASE("TicketSyncService back-to-back empty full-syncs preserve the cache (#
     // believed, so every row survives.
     FakeTicketSyncDeps deps;
     deps.CacheImpl->SaveTicket("Jira", MakeTicket("KEEP-1"));
+    deps.ActiveTicketsImpl.push_back(MakeTicket("KEEP-1"));
     deps.CacheImpl->SaveTicket("Jira", MakeTicket("KEEP-2"));
+    deps.ActiveTicketsImpl.push_back(MakeTicket("KEEP-2"));
 
     auto* fake = static_cast<FakeTrackerClient*>(deps.BackendImpl.get());
     fake->SetFetchIssuesResult(std::vector<CachedTicket>{}, /*fullSyncCompleted=*/true);
@@ -171,7 +173,7 @@ TEST_CASE("TicketSyncService back-to-back empty full-syncs preserve the cache (#
     // First empty full sync — below the count threshold, cache preserved.
     svc.SyncWithBackend(&cfg, &views);
     REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive(); }));
-    CHECK(deps.CacheImpl->GetAllTicketIds("Jira").size() == 2);
+    CHECK(deps.ActiveTicketsImpl.size() == 2u);
 
     // Second consecutive empty full sync — the COUNT threshold is now met, which alone used to
     // authorize the wipe. The elapsed floor has not passed, so the rows must still be here.
@@ -187,7 +189,7 @@ TEST_CASE("TicketSyncService back-to-back empty full-syncs preserve the cache (#
     // count in disguise, so piling on more samples cannot buy an early wipe.
     svc.SyncWithBackend(&cfg, &views);
     REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive(); }));
-    CHECK(deps.CacheImpl->GetAllTicketIds("Jira").size() == 2);
+    CHECK(deps.ActiveTicketsImpl.size() == 2u);
 
     svc.CancelAndJoinActiveStreamingSync();
 }
@@ -199,6 +201,7 @@ TEST_CASE("TicketSyncService: a non-empty sync clears the empty streak and its s
     // immediately — reintroducing #2143 by the back door.
     FakeTicketSyncDeps deps;
     deps.CacheImpl->SaveTicket("Jira", MakeTicket("KEEP-1"));
+    deps.ActiveTicketsImpl.push_back(MakeTicket("KEEP-1"));
 
     auto* fake = static_cast<FakeTrackerClient*>(deps.BackendImpl.get());
     TicketSyncService svc(deps);
@@ -213,13 +216,13 @@ TEST_CASE("TicketSyncService: a non-empty sync clears the empty streak and its s
     REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive(); }));
     svc.SyncWithBackend(&cfg, &views);
     REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive(); }));
-    CHECK(deps.CacheImpl->GetAllTicketIds("Jira").size() == 1);
+    CHECK(deps.ActiveTicketsImpl.size() == 1u);
 
     // Backend recovers — this contradicts the streak outright.
     fake->SetFetchIssuesResult(std::vector<CachedTicket>{MakeTicket("KEEP-1")}, /*fullSyncCompleted=*/true);
     svc.SyncWithBackend(&cfg, &views);
     REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive(); }));
-    CHECK(deps.CacheImpl->GetAllTicketIds("Jira").size() == 1);
+    CHECK(deps.ActiveTicketsImpl.size() == 1u);
 
     // Empties resume. The streak restarted from scratch, so the cache is still protected.
     fake->SetFetchIssuesResult(std::vector<CachedTicket>{}, /*fullSyncCompleted=*/true);
@@ -227,7 +230,7 @@ TEST_CASE("TicketSyncService: a non-empty sync clears the empty streak and its s
     REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive(); }));
     svc.SyncWithBackend(&cfg, &views);
     REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive(); }));
-    CHECK(deps.CacheImpl->GetAllTicketIds("Jira").size() == 1);
+    CHECK(deps.ActiveTicketsImpl.size() == 1u);
 
     svc.CancelAndJoinActiveStreamingSync();
 }
@@ -251,34 +254,36 @@ TEST_CASE("TicketSyncService: an empty streak never carries over to another site
     sync();
     svc.AgeEmptyFullSyncStreakForTest(std::chrono::minutes(5));
     deps.CacheImpl->SaveTicket("Jira", MakeTicket("KEEP-1"));
+    deps.ActiveTicketsImpl.push_back(MakeTicket("KEEP-1"));
 
-    SUBCASE("another query: its first empty answer deletes nothing") {
+    SUBCASE("another query: its first empty answer empties nothing") {
         cfg.JqlQuery = "project = FULL";
         sync();
-        CHECK(deps.CacheImpl->GetAllTicketIds("Jira").size() == 1u);
+        CHECK(deps.ActiveTicketsImpl.size() == 1u);
     }
-    SUBCASE("the same query on another site: its first empty answer deletes nothing") {
+    SUBCASE("the same query on another site: its first empty answer empties nothing") {
         cfg.Domain = "second.atlassian.net";
         const std::string secondSite = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
         REQUIRE(secondSite != deps.CacheBackendKeyImpl);
+        deps.OwnedIds = {"KEEP-2"};
         deps.CacheImpl->SaveTicket(secondSite, MakeTicket("KEEP-2"));
         sync(); // the client built for the new site answers with an empty full list too
         REQUIRE(deps.CacheBackendKeyImpl == secondSite);
-        CHECK(deps.CacheImpl->GetAllTicketIds(secondSite).size() == 1u);
+        CHECK(deps.OwnedIds == std::vector<std::string>{"KEEP-2"}); // an accepted empty answer records an empty set
     }
-    SUBCASE("the same query again: the streak is believed and the rows go") {
+    SUBCASE("the same query again: the streak is believed and the pane empties") {
         sync();
-        CHECK(SpinUntil(svc, [&]() { return deps.CacheImpl->GetAllTicketIds("Jira").empty(); }));
+        CHECK(deps.ActiveTicketsImpl.empty());
+        CHECK(deps.CacheImpl->GetAllTicketIds("Jira").size() == 1u); // cached until it ages out (#3169)
     }
     svc.CancelAndJoinActiveStreamingSync();
 }
 
-TEST_CASE("TicketSyncService: an accepted empty answer empties the pane, rows a sibling pane holds included (#3006)" *
+TEST_CASE("TicketSyncService: an accepted empty answer empties the pane and keeps its rows cached (#3006)" *
           doctest::test_suite("[high-risk]")) {
     FakeTicketSyncDeps deps;
     deps.CacheImpl->SaveTicket("Jira", MakeTicket("SHARED-1"));
     deps.ActiveTicketsImpl.push_back(MakeTicket("SHARED-1"));
-    deps.RetainedByOtherContextsImpl = {"SHARED-1"}; // a sibling pane shows it too
     deps.OwnedIds = {"SHARED-1"};
     auto* fake = static_cast<FakeTrackerClient*>(deps.BackendImpl.get());
     fake->SetFetchIssuesResult(std::vector<CachedTicket>{}, /*fullSyncCompleted=*/true);
@@ -308,7 +313,7 @@ TEST_CASE("TicketSyncService: an accepted empty answer empties the pane, rows a 
         sync();
         CHECK(deps.ActiveTicketsImpl.empty());
         CHECK(deps.OwnedIds.empty());
-        CHECK(deps.CacheImpl->GetAllTicketIds("Jira").size() == 1u); // the sibling's row stays in the cache
+        CHECK(deps.CacheImpl->GetAllTicketIds("Jira").size() == 1u); // cached until it ages out (#3169)
     }
     svc.CancelAndJoinActiveStreamingSync();
 }

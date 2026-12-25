@@ -1,13 +1,14 @@
 // AppController_PaneOwnedPersist.cpp — each pane's owned id set across restarts (cache-hardening RP-4).
 //
 // The owned id set is what PaneOwnedTicketIdStore records: the ids a pane's own syncs admitted, which scope the pane's
-// read of the shared cache namespace and pin its rows against a sibling's stale delete. It is NOT the change monitor's
+// read of the shared cache namespace and keep its rows from ageing out of the cache. It is NOT the change monitor's
 // tracked set, which stays session-only. Saved as `lookup_cache` rows of kind `pane_owned_ids` (backend key, pane id)
 // -> {"v":1,"ids":[...]}, written by a serial persist drain off the UI thread and read back once per process by one
 // blocking restore across every backend (the Persistence AGENTS.md exception to LoadSavedRowsOnce).
 
 // SMATCHET_DEVIATION(rule=app-controller-fan-in; reason=companion TU defining the AppController owned-id-set persistence methods (RP-4) needs the full class definition and adds no new coupling; owner=orchestrator; revisit=when AppController.h is narrowed per ADR-0020 / debt.md)
 #include "AppController.h"
+#include "ConfigManager.h"
 #include "LocalCacheManager.h"
 #include "Logger.h"
 #include "Persistence/LocalCacheStatusPure.h"
@@ -74,7 +75,7 @@ struct ClearFlagOnRelease {
 
 } // namespace
 
-bool AppController::PaneOwnedStaleDeleteReady_() const {
+bool AppController::PaneOwnedIdsKnown_() const {
     // A session-only cache is memory: nothing was saved there before this launch, so there is nothing to wait for.
     return paneOwnedRestoreSettled_.load() || IsSessionOnly(localCacheState_.load(std::memory_order_acquire));
 }
@@ -106,16 +107,41 @@ void AppController::LaunchPaneOwnedRestore_() {
             EnsurePaneOwnedIdsRestored_();
         });
     } catch (const std::exception& ex) {
-        // The next refresh worker restores instead (it calls the same one-shot); stale deletes wait until then.
+        // The next refresh worker restores instead (it calls the same one-shot); no old row is removed until then.
         paneOwnedRestoreLaunched_.store(false);
         LOG_WARN("AppController: the pane-owned id restore did not start: %s", ex.what());
     }
+}
+
+std::set<std::string> AppController::existingPaneIds_(const PersistentPanesFile& panes) const {
+    std::set<std::string> ids;
+    if (panes.FromUnreadableFile || panes.Panes.empty()) {
+        return ids; // unknown
+    }
+    for (const GridPaneDescriptor& pane : panes.Panes) {
+        ids.insert(pane.Id);
+    }
+    std::lock_guard<std::mutex> lock(gridContextsMutex_);
+    for (const auto& entry : gridContexts_) {
+        // A new pane can be live before the file names it. The default context is there without a tab of its own, so
+        // only the file says whether that tab exists.
+        if (entry.first != kDefaultPaneId) {
+            ids.insert(entry.first);
+        }
+    }
+    return ids;
 }
 
 void AppController::EnsurePaneOwnedIdsRestored_() {
     if (paneOwnedRestoreSettled_.load()) {
         return;
     }
+    if (IsSessionOnly(localCacheState_.load(std::memory_order_acquire)) || !std::atomic_load(&Cache)) {
+        LOG_TRACE("cache.paneowned: restore unsettled: no cache file is open"); // checked again below, under the gate
+        return;
+    }
+    // Read before the gate: gridContextsMutex_ is the outermost lock.
+    const std::set<std::string> existing = existingPaneIds_(ConfigManager::LoadPanesFromDisk());
     std::size_t restored = 0;
     std::size_t skipped = 0;
     {
@@ -135,7 +161,7 @@ void AppController::EnsurePaneOwnedIdsRestored_() {
         }
         // Re-read the state after the cache: FinishStartupCacheOpen_ publishes Cache a few lines before it sets the
         // status, so a cache seen while the state still reads Opening may be a session-only :memory: one (or the old
-        // cache during a reopen). Settling on it would lift the stale-delete hold without the file's sets; Finish
+        // cache during a reopen). Settling on it would let old rows go without the file's sets; Finish
         // launches the restore again once the status is set.
         const std::uint8_t stateAfterLoad = localCacheState_.load(std::memory_order_acquire);
         if (IsSessionOnly(stateAfterLoad) ||
@@ -148,9 +174,9 @@ void AppController::EnsurePaneOwnedIdsRestored_() {
         try {
             rows = cache->LoadLookupsAllBackends(paneowned::kPaneOwnedIdsKind);
         } catch (const std::exception& ex) {
-            // Not settled: a read that never happened is not a result (Pillar 6). Settling here would lift the
-            // stale-delete hold without the saved sets, and let the drain replace rows it never read. The next
-            // refresh worker, cache publish or deferred stale delete tries again; until then both keep waiting.
+            // Not settled: a read that never happened is not a result (Pillar 6). Settling here would let
+            // old rows go without the saved sets, and let the drain replace rows it never read. The next
+            // refresh worker, cache publish or finished sync tries again; until then both keep waiting.
             LOG_WARN("AppController: the saved pane-owned id sets could not be read (retried later): %s", ex.what());
             return;
         }
@@ -161,6 +187,14 @@ void AppController::EnsurePaneOwnedIdsRestored_() {
             for (std::size_t i = 0; i < decoded.size(); ++i) {
                 DecodedPaneOwnedRow& row = decoded[i];
                 if (!row.Readable) {
+                    paneOwnedDirty_[row.PaneId];
+                    ++skipped;
+                    continue;
+                }
+                if (!existing.empty() && existing.count(row.PaneId) == 0u) {
+                    // A tab the user closed: its rows are nobody's, and its mark makes the drain delete the saved set.
+                    LOG_TRACE("cache.paneowned: restore skipped pane '%s' key '%s': the pane was closed",
+                              row.PaneId.c_str(), row.BackendKey.c_str());
                     paneOwnedDirty_[row.PaneId];
                     ++skipped;
                     continue;

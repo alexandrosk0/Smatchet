@@ -1,7 +1,7 @@
 #pragma once
 
 // ITicketSyncDeps — interface bundle exposing every AppController-side dependency that
-// TicketSyncService reaches into during streaming-sync, batch apply, and stale-deletion.
+// TicketSyncService reaches into during streaming-sync, and batch apply.
 // Background: TicketSyncService was extracted from AppController via `friend` access during
 // the item 11 migration (see TicketSyncService.h header comment). This interface removes the
 // `friend` seam: AppController constructs `GridContextDepsAdapter` (which implements this
@@ -101,27 +101,10 @@ class ITicketSyncDeps {
     /// Stamp the namespace of a context whose backend stays (`SwapBackendIfTrackerChanged`); a swap passes its key to
     /// `SetBackend` instead. The value MUST be `TrackerCacheBackendKey` output (Config/CacheBackendKeyPure.h).
     virtual void SetCacheBackendKey(const std::string& key) = 0;
-    /// Ticket ids currently held by the OTHER live grid panes sharing this cache namespace.
-    /// A full sync marks every cache row its OWN query did not return as stale, which is only
-    /// correct when that query covers the whole namespace. It does not: the SQLite cache is
-    /// backend-scoped and shared (ADR-0018 decision 4) while each pane syncs its own JQL, so
-    /// without this subtraction two differently-scoped panes delete each other's rows every
-    /// cycle and both grids end up empty. Stale-deletion subtracts these ids before deleting.
-    /// UI thread only, once per completed full-sync session — see the lock-order note at the
-    /// call site. Defaulted empty so single-context deps implementations (the test fakes) keep
-    /// the previous behaviour without a stub.
-    virtual std::vector<std::string> TicketIdsRetainedByOtherContexts() const { return {}; }
-    /// False while the owned id sets saved before the last restart have not been restored yet
-    /// (cache-hardening RP-4): until then `TicketIdsRetainedByOtherContexts` is missing the rows a
-    /// pane that has not synced this session still owns, so a full sync defers its stale delete to
-    /// a later full sync instead of deleting them. Any thread. Defaulted true so the test fakes and
-    /// single-context deps keep deleting as before.
-    virtual bool StaleDeleteRetentionReady() const { return true; }
     /// Record the ticket ids THIS pane's own sync just kept, in roster order (the next cache read lists the rows in
-    /// it), so a sibling's stale-deletion sweep can subtract them (see `TicketIdsRetainedByOtherContexts` above for why
-    /// that subtraction exists). Published once per completed full-sync session on the UI thread. Distinct from the
-    /// context's in-memory `ActiveTickets` because that vector is swapped away when the hidden-pane
-    /// LRU evicts a pane whose cache rows survive — the recorded set outlives the eviction and is
+    /// it): the clean-up of old cached rows counts them as in use. Published once per completed full-sync session on
+    /// the UI thread. Distinct from the context's in-memory `ActiveTickets` because that vector is swapped away when
+    /// the hidden-pane LRU evicts a pane whose cache rows survive — the recorded set outlives the eviction and is
     /// dropped only on 30 s retirement. Defaulted no-op so the test fakes need no stub.
     virtual void PublishOwnedTicketIds(const std::vector<std::string>& /*ids*/) {}
     /// The ids this pane's view query returned in a COMPLETE reload (a subset of the owned ids: the rest are the
@@ -144,7 +127,7 @@ class ITicketSyncDeps {
 
     /// Run `task` on a background worker (the production adapter forwards to `AppController::LaunchBackgroundTask`,
     /// which tracks the worker so `StartRecreateLocalCacheDatabase` can join it before swapping the cache). The sync
-    /// service uses it for SQLite work that must not run on the UI thread (the stale-row delete). Defaulted to
+    /// service uses it for SQLite work that must not run on the UI thread (none does today). Defaulted to
     /// running inline so single-threaded test fakes need no stub.
     virtual void LaunchBackgroundTask(std::function<void()> task) {
         if (task) {
@@ -211,7 +194,7 @@ class ITicketSyncDeps {
     virtual void WarmIssueTypeEditMetaAtStartAsync(TrackerConfig cfg) = 0;
     virtual void NotifyLuaTicketDataChanged() = 0;
     /// Set / read the coalesced fetch-session window-dirty flag. TicketSyncService flips this
-    /// across many ApplyIssueFetchPack + stale-deletion + streaming-batch scopes, then fires
+    /// across many ApplyIssueFetchPack + streaming-batch scopes, then fires
     /// `NotifyLuaTicketDataChanged` once at session end.
     virtual bool GetPendingLuaWindowBump() const = 0;
     virtual void SetPendingLuaWindowBump(bool value) = 0;

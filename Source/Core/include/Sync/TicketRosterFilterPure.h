@@ -20,7 +20,7 @@
 namespace smatchet {
 
 /// How a pane's refresh from the local cache reads its roster, from the pane's recorded owned-id set.
-///   WholeNamespace - no set was ever recorded (a cold start): the whole backend namespace is the best seed.
+///   WholeNamespace - no pane of the site ever recorded a set (a cold start): the whole namespace is the best seed.
 ///   OwnedIds       - read exactly the recorded ids (plus the row the caller just saved, when it names one).
 ///   Nothing        - a recorded EMPTY set (a retired pane, issue #2063) and no saved row: the roster renders empty.
 enum class PaneRosterRead { WholeNamespace, OwnedIds, Nothing };

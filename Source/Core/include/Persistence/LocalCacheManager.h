@@ -224,6 +224,25 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     CachePurgeResult PurgeCacheNamespace(const std::string& key, std::size_t chunkRows,
                                          const std::function<bool()>& shouldStop,
                                          const std::function<bool(const std::string&)>& isKeyLive);
+    // Retention of single rows (#3169): a row stays cached for 30 days after it was last saved or the tracker last
+    // listed it (`ticket_last_seen`), whether or not a view still returns it.
+    void MarkTicketsSeen(const std::string& backendKey, const std::vector<std::string>& ids,
+                         std::int64_t nowSec) override;
+    /// Removes rows the tracker says are deleted, in bounded transactions. A row that a live queue table still holds an
+    /// offline write for stays, without its tracker version and marked as last seen long ago, so the clean-up takes it
+    /// once the write has left the queue. Returns how many rows stayed for that reason.
+    std::size_t DeleteTicketsGoneFromTracker(const std::string& backendKey, const std::vector<std::string>& ids);
+    struct RowExpiryResult {
+        std::size_t TicketsDeleted = 0;
+        std::size_t ClocksStarted = 0; ///< rows that had no usable stamp and got `nowSec`
+        bool Interrupted = false;      ///< `shouldStop` ended the run
+    };
+    /// One bounded clean-up of namespace `backendKey`: gives every row without a usable stamp the stamp `nowSec`, then
+    /// deletes at most `maxTickets` rows last seen more than kCachedRowMaxAgeSec before `nowSec`, 500 per transaction.
+    /// The transaction that deletes a row also checks its stamp, its last sync, and that no live queue table holds an
+    /// offline write for it. `shouldStop` is asked before each transaction, outside the connection guard.
+    RowExpiryResult ExpireUnseenTickets(const std::string& backendKey, std::int64_t nowSec, std::size_t maxTickets,
+                                        const std::function<bool()>& shouldStop);
     /// Hands free pages back to the file in steps of 256 pages, each in its own hold of the connection guard, until
     /// none is left or `shouldStop` says so (asked between steps, outside the guard). A no-op on a file that was not
     /// created with incremental auto-vacuum (every file older than this feature) and on a memory database. Never a full
@@ -387,6 +406,10 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
                        TicketSyncMeta& out);
     void writeSyncMeta_(const ConnGuard& guard, const std::string& backendKey, const std::string& ticketId,
                         const TicketSyncMeta& meta);
+    /// Stamps one cached ticket as seen at `nowSec`, unless its stamp is less than kRowSeenRefreshSec older. A no-op
+    /// for an id that is not cached. The caller owns the transaction.
+    void markTicketSeen_(const ConnGuard& guard, const std::string& backendKey, const std::string& ticketId,
+                         std::int64_t nowSec);
     /// Delete one ticket's rows + meta inside the caller's transaction.
     void deleteTicketRows_(const ConnGuard& guard, const std::string& backendKey, const std::string& ticketId);
     /// Best effort, after a corrupt file was moved aside and replaced: copies the queue tables out of the quarantined
@@ -482,4 +505,6 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     std::unique_ptr<SQLite::Statement> stmt_meta_write_;
     std::unique_ptr<SQLite::Statement> stmt_meta_delete_;
     std::unique_ptr<SQLite::Statement> stmt_delete_ticket_;
+    std::unique_ptr<SQLite::Statement> stmt_seen_mark_;
+    std::unique_ptr<SQLite::Statement> stmt_seen_delete_;
 };

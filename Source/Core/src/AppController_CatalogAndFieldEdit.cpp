@@ -487,11 +487,20 @@ void AppController::RefreshLocalDataCheckedImpl_(GridLiveContext& ctx, const std
             EnsurePaneOwnedIdsRestored_();
         }
         // The namespace is shared by every pane (ADR-0018 decision 4), so a pane reads only the ids its own sync
-        // recorded (and `admitId`, the row its caller just saved); only the ABSENCE of a recorded set is a cold
-        // start where the whole namespace is the best seed (what the bootstrap refresh relies on). A recorded but
-        // EMPTY set is the retirement tombstone of a pane the user came back to (issue #2063): it shows what it held
-        // when it was retired (#2980) until its own sync lands, never another pane's rows.
-        PaneRosterReadResult read = ReadPaneRosterFromCache_(*cache, cacheKey, ctx.PaneId, admitId);
+        // recorded (and `admitId`, the row its caller just saved); a pane WITHOUT a recorded set starts from
+        // what the other panes of its site hold, or from the whole namespace when none has a set (a cold start). A
+        // recorded but EMPTY set is the retirement tombstone of a pane the user came back to (issue #2063): it shows
+        // what it held when it was retired (#2980) until its own sync lands, never another pane's rows. A pane without
+        // a set also keeps the rows it shows: a row saved before its first answer is recorded nowhere.
+        std::vector<std::string> shownWithoutSet;
+        if (!paneOwnedTicketIds_.HasSet(cacheKey, ctx.PaneId)) {
+            std::lock_guard<std::mutex> lock(ctx.activeTicketsMutex_);
+            shownWithoutSet.reserve(ctx.ActiveTickets.size());
+            for (const CachedTicket& row : ctx.ActiveTickets) {
+                shownWithoutSet.push_back(row.id);
+            }
+        }
+        PaneRosterReadResult read = ReadPaneRosterFromCache_(*cache, cacheKey, ctx.PaneId, admitId, shownWithoutSet);
         std::vector<CachedTicket> latestTickets = std::move(read.Rows);
         const bool hasOwned = read.HadOwnedSet;
         {
@@ -537,7 +546,7 @@ void AppController::RefreshLocalDataCheckedImpl_(GridLiveContext& ctx, const std
         // Appended ATOMICALLY (issue #2050): this method is worker-invoked, so writing back the
         // `owned` copy snapshotted before the cache read above would silently revert a
         // PublishOwnedTicketIds that landed in that window — dropping the freshly-synced rows
-        // from the grid AND unpinning them from a sibling's stale deletion. AddPaneOwnedTicketId
+        // from the grid AND letting them age out. AddPaneOwnedTicketId
         // re-reads the entry under the store's lock and appends, so both writes survive.
         if (!admitId.empty() && hasOwned) {
             AddPaneOwnedTicketId(cacheKey, ctx.PaneId, admitId);
@@ -714,7 +723,7 @@ void AppController::ApplySavedRowToPane_(GridLiveContext& ctx, std::uint64_t cap
         return;
     }
     // The row belongs to this pane for good: record it, or the next refresh (which reads the recorded ids) would
-    // leave it out. A no-op on a pane with no recorded set yet, which reads the whole namespace anyway. Appended
+    // leave it out. A no-op on a pane with no recorded set yet, whose refresh keeps the rows it shows. Appended
     // atomically (issue #2050) so a PublishOwnedTicketIds that lands meanwhile is extended, never clobbered.
     AddPaneOwnedTicketId(capturedKey, ctx.PaneId, ticket.id);
     if (appended) {
@@ -724,15 +733,20 @@ void AppController::ApplySavedRowToPane_(GridLiveContext& ctx, std::uint64_t cap
     }
 }
 
-AppController::PaneRosterReadResult AppController::ReadPaneRosterFromCache_(LocalCacheManager& cache,
-                                                                            const std::string& cacheKey,
-                                                                            const std::string& paneId,
-                                                                            const std::string& admitId) const {
+AppController::PaneRosterReadResult
+AppController::ReadPaneRosterFromCache_(LocalCacheManager& cache, const std::string& cacheKey,
+                                        const std::string& paneId, const std::string& admitId,
+                                        const std::vector<std::string>& shownWithoutSet) const {
     PaneRosterReadResult result;
     std::vector<std::string> owned;
     result.HadOwnedSet = paneOwnedTicketIds_.TryGetForDisplay(cacheKey, paneId, owned);
-    const smatchet::PaneRosterRead mode =
-        smatchet::DecidePaneRosterRead(result.HadOwnedSet, owned.empty(), !admitId.empty());
+    // A pane that never synced starts from what the panes of its site hold, not from every cached row: the cache keeps
+    // rows no view returns any more for 30 days (#3169), and those are nobody's results.
+    const bool hasSeed = result.HadOwnedSet || paneOwnedTicketIds_.CollectHeldByAnyPane(cacheKey, owned);
+    if (!result.HadOwnedSet && hasSeed) {
+        owned.insert(owned.end(), shownWithoutSet.begin(), shownWithoutSet.end());
+    }
+    const smatchet::PaneRosterRead mode = smatchet::DecidePaneRosterRead(hasSeed, owned.empty(), !admitId.empty());
     LOG_TRACE("cache.rows: roster read of pane '%s' key '%s': mode=%s owned=%zu admit=%d", paneId.c_str(),
               cacheKey.c_str(),
               mode == smatchet::PaneRosterRead::WholeNamespace

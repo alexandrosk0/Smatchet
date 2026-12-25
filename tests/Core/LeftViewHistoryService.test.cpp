@@ -79,6 +79,7 @@ struct Rig {
     std::int64_t now = 1000;
     bool offline = false;
     int reloadNotifications = 0;
+    std::vector<std::string> goneIssues; ///< "<backend key>|<issue key>" of each reported deletion
 
     Rig() {
         cache = std::shared_ptr<LocalCacheManager>(&fx.Ref(), [](LocalCacheManager*) {});
@@ -103,6 +104,9 @@ struct Rig {
         deps.ResolveFieldLabels = [](const std::string&) { return std::unordered_map<std::string, std::string>(); };
         deps.OnReloadDepartures = [this](const std::vector<LeftViewRecord>& rows) {
             reloadNotifications += static_cast<int>(rows.size());
+        };
+        deps.OnIssueGone = [this](const std::string& backendKey, const std::string& issueKey) {
+            goneIssues.push_back(backendKey + "|" + issueKey);
         };
         deps.LoadViews = [](const TrackerConfig&) { return ViewsStore(); };
         return std::unique_ptr<LeftViewHistoryService>(new LeftViewHistoryService(std::move(deps)));
@@ -263,6 +267,7 @@ TEST_SUITE("LeftViewHistoryService") {
         REQUIRE(rig.service->Rows().size() == 2);
         CHECK(rig.service->Rows()[0].issueKey == "C");
         CHECK(rig.service->Rows()[0].kind == LeftViewKind::Deleted);
+        CHECK(rig.goneIssues == std::vector<std::string>{rig.Capture().backendKey + "|C"}); // its cache row goes too
     }
 
     TEST_CASE("an unreachable tracker keeps the row and says so") {
