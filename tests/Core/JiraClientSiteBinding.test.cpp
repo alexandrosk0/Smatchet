@@ -440,6 +440,16 @@ TEST_CASE("#2445: the project list saved under the client's site comes from the 
     CHECK(saved.Projects[0].key == "NEW");
 }
 
+// Pins today's behaviour, which looks wrong: every other read refuses a configuration without a token.
+TEST_CASE("#2445: a field-change read without a token is still sent") {
+    TwoSites sites;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.ApiToken.clear();
+    const int before = sites.Old.Count(kSearch);
+    sites.Client->Reader().FetchIssueFieldChanges(cfg, {"SMT-1"}, []() { return false; });
+    CHECK(sites.Old.Count(kSearch) == before + 1);
+}
+
 namespace {
 
 class CountingFactory : public ITrackerBackendFactory {
