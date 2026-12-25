@@ -789,3 +789,17 @@ TEST_CASE("Linear ListProjectsTyped — teams on success; a failure keeps its ki
 TEST_CASE("Linear holds one assignee, so an assignee edit needs no re-read") {
     CHECK_FALSE(LinearClient("", "").ReplacesAllAssignees());
 }
+
+TEST_CASE("Linear update by key — a draft that names an existing issue is refused without a request") {
+    JiraCatalogHttpFixture fx;
+    smatchet_tests::TestEnvGuard env;
+    SaveLoopbackLinearConfig(fx);
+    LinearClient client(LoopbackGraphQlUrl(fx), "fixture-key");
+    IssueDraft draft;
+    draft.ExistingIssueKey = "ENG-123";
+    draft.FieldValues["summary"] = "renamed";
+    const auto result = IssueCreatePipeline::Run(client, nullptr, "Linear", draft, RequiredFieldSet(), {});
+    CHECK_FALSE(result.Ok);
+    CHECK(result.Error.find("not supported") != std::string::npos);
+    CHECK(fx.RequestCount(kGraphQlPath) == 0);
+}

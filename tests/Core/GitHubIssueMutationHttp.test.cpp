@@ -9,6 +9,7 @@
 #include "BackendAuditTrail.h"
 #include "ConfigManager.h"
 #include "FieldCatalogCache.h"
+#include "FieldEditPipelineService.h"
 #include "GitHubClient.h"
 #include "HttpRequestCapture.h"
 #include "IssueCreatePipeline.h"
@@ -373,14 +374,16 @@ TEST_CASE("GitHub create through the pipeline — a draft status closes the issu
 
 namespace {
 
-TrackerField AssigneeFieldOf(const TrackerFieldCatalogResult& catalog) {
+TrackerField CatalogFieldOf(const TrackerFieldCatalogResult& catalog, const std::string& id) {
     for (const TrackerField& field : catalog.Fields) {
-        if (field.Id == "assignee") {
+        if (field.Id == id) {
             return field;
         }
     }
     return TrackerField();
 }
+
+TrackerField AssigneeFieldOf(const TrackerFieldCatalogResult& catalog) { return CatalogFieldOf(catalog, "assignee"); }
 
 } // namespace
 
@@ -484,4 +487,37 @@ TEST_CASE("GitHub assignees — picked from the repository's people, or typed wh
         CHECK(client.FetchFieldCatalog(cfg, "").has_value());
         CHECK(fx.RequestCount(path) == 0);
     }
+}
+
+TEST_CASE("GitHub field list — the built-in fields have no family and no choices") {
+    JiraCatalogHttpFixture fx;
+    smatchet_tests::TestEnvGuard env;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.GitHubBaseUrl = "http://127.0.0.1:" + std::to_string(fx.Port());
+    cfg.GitHubPat = "pat";
+    GitHubClient client(cfg.GitHubBaseUrl, "pat");
+    const auto catalog = client.FetchFieldCatalog(cfg, "o/r");
+    REQUIRE(catalog.has_value());
+    for (const char* id : {"summary", "description", "status", "labels", "milestone"}) {
+        CAPTURE(id);
+        const TrackerField field = CatalogFieldOf(catalog.value(), id);
+        CHECK(field.Id == id);
+        CHECK(field.Family == TrackerFieldFamily::Unknown);
+        CHECK(field.AllowedValueOptions.empty());
+        CHECK_FALSE(FieldEditPipelineService::FieldEditSupportsOfflineQueue(field)); // #3299
+    }
+}
+
+TEST_CASE("GitHub update by key — a draft that names an existing issue is refused without a request") {
+    smatchet_tests::TestEnvGuard guard;
+    JiraCatalogHttpFixture fx;
+    SaveLoopbackGitHubConfig(fx);
+    GitHubClient client("http://bogus.invalid", "ctor-pat");
+    IssueDraft draft;
+    draft.ExistingIssueKey = "o/r#7";
+    draft.FieldValues["summary"] = "renamed";
+    const auto result = IssueCreatePipeline::Run(client, nullptr, "github", draft, RequiredFieldSet(), {});
+    CHECK_FALSE(result.Ok);
+    CHECK(result.Error.find("not supported") != std::string::npos);
+    CHECK(fx.RequestCount(kIssuePath) == 0);
 }
