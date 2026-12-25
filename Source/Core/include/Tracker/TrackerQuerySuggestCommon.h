@@ -3,6 +3,7 @@
 #include "QuerySuggestTypes.h"
 #include "Tracker/TrackerFieldSchema.h"
 
+#include <cstddef>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -47,6 +48,9 @@ bool AsciiStartsWithIgnoreCase(const std::string& value, const std::string& pref
 /// Case-insensitive substring test; `needleLower` is already lower-cased ASCII.
 /// An empty needle matches everything (same convention as AsciiStartsWithIgnoreCase).
 bool AsciiContainsIgnoreCase(const std::string& value, const std::string& needleLower);
+
+/// Where `needleLower` (already lower-cased ASCII) first occurs in `value`, ignoring case; npos when it does not.
+std::size_t AsciiFindIgnoreCase(const std::string& value, const std::string& needleLower);
 
 /// Resolve a field by id (then by name) against the available-field catalog,
 /// case-insensitively. Returns nullptr when no match. Takes the field vector

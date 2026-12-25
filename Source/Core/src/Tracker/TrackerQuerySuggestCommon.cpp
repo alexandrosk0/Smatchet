@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstddef>
 
 namespace tracker_query_suggest {
 
@@ -77,20 +78,35 @@ bool AsciiEqualsIgnoreCaseToLowered(const std::string& value, const std::string&
     return true;
 }
 
-bool AsciiStartsWithIgnoreCase(const std::string& value, const std::string& prefixLower) {
-    if (prefixLower.empty()) {
-        return true;
+namespace {
+
+// True when `value`, folded like ToLowerAsciiCopy, holds `lowered` at `at`. The caller checked the length.
+bool FoldedEqualsAt(const std::string& value, std::size_t at, const std::string& lowered) {
+    for (std::size_t i = 0; i < lowered.size(); ++i) {
+        if (static_cast<char>(std::tolower(static_cast<unsigned char>(value[at + i]))) != lowered[i]) {
+            return false;
+        }
     }
-    const std::string v = ToLowerAsciiCopy(value);
-    return v.size() >= prefixLower.size() && v.compare(0, prefixLower.size(), prefixLower) == 0;
+    return true;
+}
+
+} // namespace
+
+bool AsciiStartsWithIgnoreCase(const std::string& value, const std::string& prefixLower) {
+    return value.size() >= prefixLower.size() && FoldedEqualsAt(value, 0, prefixLower);
+}
+
+std::size_t AsciiFindIgnoreCase(const std::string& value, const std::string& needleLower) {
+    for (std::size_t at = 0; at + needleLower.size() <= value.size(); ++at) {
+        if (FoldedEqualsAt(value, at, needleLower)) {
+            return at;
+        }
+    }
+    return std::string::npos;
 }
 
 bool AsciiContainsIgnoreCase(const std::string& value, const std::string& needleLower) {
-    if (needleLower.empty()) {
-        return true;
-    }
-    const std::string v = ToLowerAsciiCopy(value);
-    return v.find(needleLower) != std::string::npos;
+    return AsciiFindIgnoreCase(value, needleLower) != std::string::npos;
 }
 
 const TrackerField* FindTrackerField(const std::vector<TrackerField>& fields, const std::string& token) {
@@ -337,12 +353,12 @@ void SortAndCapQuerySuggestions(std::vector<QuerySuggestion>& items) {
         }
         return na < nb;
     };
-    std::sort(items.begin(), items.end(), labelLessAscii);
-    // User-tunable cap (limits::Get().QuerySuggestMax, default 80).
-    const int maxSuggestions = smatchet::limits::Get().QuerySuggestMax;
-    if (static_cast<int>(items.size()) > maxSuggestions) {
-        items.resize(static_cast<size_t>(maxSuggestions));
-    }
+    // User-tunable cap (limits::Get().QuerySuggestMax, default 80). Only the rows that stay are put in order: a large
+    // site brings thousands of candidates.
+    const std::size_t cap = static_cast<std::size_t>((std::max)(0, smatchet::limits::Get().QuerySuggestMax));
+    const std::size_t kept = (std::min)(items.size(), cap);
+    std::partial_sort(items.begin(), items.begin() + static_cast<std::ptrdiff_t>(kept), items.end(), labelLessAscii);
+    items.resize(kept);
 }
 
 } // namespace tracker_query_suggest

@@ -7,6 +7,7 @@
 // this a bucket-A test — no AppController fixture, just a hand-built field vector.
 
 #include "Tracker/TrackerQuerySuggestCommon.h"
+#include "TunableLimits.h"
 
 #include <doctest/doctest.h>
 
@@ -314,4 +315,28 @@ TEST_CASE("BeginQuerySuggestPass: a null buffer resets every output and returns 
     CHECK(pass.ReplaceStart == 0);
     CHECK(pass.ReplaceEnd == 0);
     CHECK(pass.Prefix.empty());
+}
+
+TEST_CASE("AsciiFindIgnoreCase: the first place, whatever the letter case") {
+    CHECK(tracker_query_suggest::AsciiFindIgnoreCase("Ada SMITH smith", "smith") == 4);
+    CHECK(tracker_query_suggest::AsciiFindIgnoreCase("Ada", "adam") == std::string::npos);
+    CHECK(tracker_query_suggest::AsciiFindIgnoreCase("Ada", "") == 0);
+    CHECK(tracker_query_suggest::AsciiFindIgnoreCase("", "a") == std::string::npos);
+}
+
+TEST_CASE("SortAndCapQuerySuggestions: the kept rows are the first ones in label order") {
+    std::vector<QuerySuggestion> items;
+    for (int i = 499; i >= 0; --i) {
+        const std::string number = std::to_string(1000 + i);
+        items.push_back(QuerySuggestion{(i % 2 == 0 ? "User " : "user ") + number, number});
+    }
+    tracker_query_suggest::SortAndCapQuerySuggestions(items);
+    REQUIRE(items.size() == static_cast<std::size_t>(smatchet::limits::Get().QuerySuggestMax));
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        CHECK(items[i].Insert == std::to_string(1000 + i));
+    }
+    std::vector<QuerySuggestion> few{QuerySuggestion{"b", "b"}, QuerySuggestion{"A", "A"}};
+    tracker_query_suggest::SortAndCapQuerySuggestions(few);
+    REQUIRE(few.size() == 2);
+    CHECK(few[0].Label == "A");
 }

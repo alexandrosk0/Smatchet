@@ -19,6 +19,7 @@ using tracker_query_suggest::AppendFieldCatalog;
 using tracker_query_suggest::AppendTerms;
 using tracker_query_suggest::AppendValueSuggestions;
 using tracker_query_suggest::AsciiEqualsIgnoreCaseToLowered;
+using tracker_query_suggest::AsciiFindIgnoreCase;
 using tracker_query_suggest::AsciiStartsWithIgnoreCase;
 using tracker_query_suggest::BeginQuerySuggestPass;
 using tracker_query_suggest::FindTrackerField;
@@ -165,11 +166,10 @@ static void AppendJqlUserCatalogSuggestions(const std::vector<TrackerUser>& user
         if (!IsNonSystemTrackerUser(user)) {
             continue;
         }
-        const std::string nameLower = ToLowerAsciiCopy(user.DisplayName);
-        const size_t namePos = nameLower.find(pre);
+        const size_t namePos = AsciiFindIgnoreCase(user.DisplayName, pre);
         size_t emailPos = std::string::npos;
         if (namePos != 0 && !user.EmailAddress.empty()) {
-            emailPos = ToLowerAsciiCopy(user.EmailAddress).find(pre);
+            emailPos = AsciiFindIgnoreCase(user.EmailAddress, pre);
         }
         if (namePos == std::string::npos && emailPos == std::string::npos) {
             continue;
