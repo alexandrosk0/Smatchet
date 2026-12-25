@@ -140,6 +140,7 @@ TEST_CASE("PlanProbe reports a refused address instead of testing the default on
     TrackerConfig cfg = MakeCfg();
     cfg.AiOllamaBaseUrl = "http://gpu-box:11434";
     smatchet::ai::pure::EndpointPolicy thisMachineOnly;
+    thisMachineOnly.AllowCustomHost = false;
     const ProbePlan plan = PlanProbe(cfg, AiProvider::OllamaNative, thisMachineOnly);
     CHECK_FALSE(plan.RefusedReason.empty());
     CHECK(plan.ClientCfg.BaseUrl.empty());

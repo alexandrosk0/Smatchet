@@ -19,8 +19,9 @@ namespace {
 // string.rep holds its buffer and the finished string at once, so it needs twice its result.
 constexpr std::size_t kLimit = 4u * 1024u * 1024u;
 
-std::string RunLimited(sol::state& lua, const std::string& code) {
-    const LuaHookGuard hook(lua);
+std::string RunLimited(sol::state& lua, const std::string& code,
+                       int instructions = smatchet::lua::kLuaHookInstructionBudget) {
+    const LuaHookGuard hook(lua, instructions);
     const sol::protected_function_result r = lua.safe_script(code, sol::script_pass_on_error);
     if (r.valid()) {
         return "ok";
@@ -83,12 +84,15 @@ TEST_CASE("Lua memory limit · a full state stops the script, not the process, w
     stored.clear();
 }
 
-TEST_CASE("Lua memory limit · garbage alone does not stop a script") {
+TEST_CASE("Lua memory limit · garbage alone does not stop a script" * doctest::test_suite("[high-risk]")) {
     LimitedLuaState lua(kLimit);
     lua.open_libraries(sol::lib::base, sol::lib::string);
-    lua_gc(lua.lua_state(), LUA_GCSTOP, 0); // only the limit makes Lua collect
-    CHECK_EQ(RunLimited(lua, "for i = 1, 2000 do local t = {}; for j = 1, 12 do t[j] = { i, j } end end"),
-             std::string("ok"));
+    // Three quarters of the limit stay in use, so the garbage reaches it many times before Lua's own collector
+    // would start, each time with a request of the same size.
+    REQUIRE_EQ(RunLimited(lua, "kept = {}; for i = 1, 48 do kept[i] = string.rep(string.char(i), 65536) end"),
+               std::string("ok"));
+    CHECK_EQ(RunLimited(lua, "for i = 1, 200000 do local t = {} end", 10000000), std::string("ok"));
+    CHECK(lua.UsedBytes() > kLimit / 2);
 }
 
 TEST_CASE("Lua memory limit · the host may allocate between runs" * doctest::test_suite("[high-risk]")) {

@@ -72,6 +72,7 @@ class LuaMemoryBudget {
     bool Refuses(const void* block, std::size_t newSize, std::size_t growth) {
         const bool scriptRuns = mainThread_ != nullptr && lua_gethook(mainThread_) != nullptr;
         if (!scriptRuns || Fits(growth, limit_)) {
+            refusedSize_ = 0u; // the collection made room: a later refusal is a first one again
             return false;
         }
         // Lua asks for nothing else between a refusal and its second try.
