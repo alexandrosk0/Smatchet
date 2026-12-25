@@ -213,7 +213,7 @@ std::string SpawnLogRandomToken() { return RandomHexToken(2); }
 
 /// 32 hex chars (128 bits) of per-spawn entropy for the ephemeral MCP auth token.
 /// The --spawn parent hands this to its child via SMATCHET_MCP_SPAWN_TOKEN so the
-/// child (which has no persisted mcp_auth_token) requires + accepts exactly this
+/// child, whatever mcp_auth_token its profile has, requires + accepts exactly this
 /// token under the secure McpRequireTokenOnLoopback default — every other local
 /// caller is still denied. Ephemeral, never persisted, cleared from the parent
 /// env right after the child is spawned.
@@ -227,7 +227,8 @@ SpawnedChild::~SpawnedChild() {
 }
 
 SpawnedChild::SpawnedChild(SpawnedChild&& other) noexcept
-    : processHandle(other.processHandle), pid(other.pid), logPath(std::move(other.logPath)) {
+    : processHandle(other.processHandle), pid(other.pid), exitMemory(other.exitMemory),
+      logPath(std::move(other.logPath)) {
     other.processHandle = nullptr;
     other.pid = -1;
 }
@@ -240,6 +241,7 @@ SpawnedChild& SpawnedChild::operator=(SpawnedChild&& other) noexcept {
 #endif
         processHandle = other.processHandle;
         pid = other.pid;
+        exitMemory = other.exitMemory;
         logPath = std::move(other.logPath);
         other.processHandle = nullptr;
         other.pid = -1;
@@ -247,7 +249,26 @@ SpawnedChild& SpawnedChild::operator=(SpawnedChild&& other) noexcept {
     return *this;
 }
 
-SpawnedChildStatus PollSpawnedChild(const SpawnedChild& child, int& outExitCode) {
+void StopSpawnedChild(SpawnedChild& child) {
+    int exitCode = 0;
+    // Only a child seen running is touched: once it is reaped, its POSIX pid may belong to another process.
+    if (PollSpawnedChild(child, exitCode) != SpawnedChildStatus::Running)
+        return;
+    const auto poll = [&child](int& code) { return PollSpawnedChild(child, code); };
+#if defined(_WIN32)
+    TerminateProcess(static_cast<HANDLE>(child.processHandle), 1);
+#else
+    ::kill(static_cast<pid_t>(child.pid), SIGTERM);
+    if (AwaitSpawnedChildExit(poll, 2000, 50, exitCode) != SpawnShutdown::StillRunning)
+        return;
+    ::kill(static_cast<pid_t>(child.pid), SIGKILL);
+#endif
+    if (AwaitSpawnedChildExit(poll, 2000, 50, exitCode) == SpawnShutdown::StillRunning)
+        std::fprintf(stderr, "[spawn] WARN: could not stop the ephemeral instance\n"); // CLI stdout — product output
+}
+
+/// Asks the OS. On POSIX an exit is reported once only.
+static SpawnedChildStatus QueryChild(const SpawnedChild& child, int& outExitCode) {
 #if defined(_WIN32)
     if (!child.processHandle)
         return SpawnedChildStatus::Unknown;
@@ -280,6 +301,10 @@ SpawnedChildStatus PollSpawnedChild(const SpawnedChild& child, int& outExitCode)
     }
     return SpawnedChildStatus::Running; // stopped/continued — the process still exists
 #endif
+}
+
+SpawnedChildStatus PollSpawnedChild(SpawnedChild& child, int& outExitCode) {
+    return child.exitMemory.Poll([&child](int& code) { return QueryChild(child, code); }, outExitCode);
 }
 
 bool LaunchEphemeralInstance(const std::string& exePath, int port, SpawnedChild* outChild,

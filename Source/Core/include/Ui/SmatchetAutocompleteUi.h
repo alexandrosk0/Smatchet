@@ -10,7 +10,6 @@
 #include <vector>
 
 struct ImGuiInputTextCallbackData;
-class IAppUsers;
 struct TrackerField;
 struct TrackerUser;
 struct UiDrawSession;
@@ -108,15 +107,6 @@ std::string TrackerQueryAcp_CanonicalQueryForApply(const std::string& trackerTyp
                                                    const std::vector<TrackerUser>& catalogUsers,
                                                    const JqlEditorState& st, const std::string& query);
 
-/** Resolve account ids the query carries but no catalog / prior search has named, via the
- *  backend's by-accountId lookup (worker thread, polled per frame). Results land in the
- *  editor's retained-user store, which the echo reads. Skips ids already attempted this
- *  session. `catalogUsers` is the app-owned user catalog. While `trackerOffline` no lookup is
- *  sent, and the outage resets the retry limit and the attempted set (ids given up on included),
- *  so the ids still resolve once the tracker is back (Quality Pillar 6). */
-void TrackerQueryAcp_TickAccountIdResolve(const IAppUsers& userSearch, const std::vector<TrackerUser>& catalogUsers,
-                                          bool trackerOffline, JqlEditorState& st);
-
 /// What one search gave, and whether its pane had lost the focus by the time it ended: a refusal is then no answer.
 struct PaneUserSearchOutcome {
     Result<std::vector<TrackerUser>, TrackerError> Found;
@@ -124,6 +114,8 @@ struct PaneUserSearchOutcome {
 };
 /// A user search bound to one pane's tracker. Runs on a worker (it is an HTTP request).
 using PaneUserSearch = std::function<PaneUserSearchOutcome(const std::string& query)>;
+/// The same for the people behind known account ids.
+using PaneUserLookup = std::function<PaneUserSearchOutcome(const std::vector<std::string>& accountIds)>;
 
 /** Debounced Jira user search on main thread; mutates st.jqlAcpAsyncUserItems / errors.
  *  `latchSearch` is called on the UI thread only when a search is about to start: it returns the search bound to the
@@ -156,4 +148,37 @@ void TrackerQueryAcp_TickPaneUserSearch(const App& app, const std::string& paneK
     };
     TrackerQueryAcp_TickDebouncedUserSearch(latch, app.FocusedCacheBackendKey() == paneKey, st, meta, kind,
                                             app.IsTrackerOffline());
+}
+
+/** Resolve account ids the query carries but no catalog / prior search has named, via the
+ *  backend's by-accountId lookup (worker thread, polled per frame). Results land in the
+ *  editor's retained-user store, which the echo reads. Skips ids already attempted this
+ *  session. `catalogUsers` is the app-owned user catalog. While `trackerOffline` no lookup is
+ *  sent, and the outage resets the retry limit and the attempted set (ids given up on included),
+ *  so the ids still resolve once the tracker is back (Quality Pillar 6).
+ *  `latchLookup` and `paneFocused` are as in TrackerQueryAcp_TickDebouncedUserSearch: the lookup asks the
+ *  tracker of the pane that owns `st`, and one refused because the focus left is asked again. */
+void TrackerQueryAcp_TickAccountIdResolve(const std::function<PaneUserLookup()>& latchLookup, bool paneFocused,
+                                          const std::vector<TrackerUser>& catalogUsers, bool trackerOffline,
+                                          JqlEditorState& st);
+
+/// Tells `st` which pane key (backend and site) its account-id lookups ask. On a change, ids another site refused or
+/// did not know are asked for again, and an answer still on its way from there is dropped.
+void TrackerQueryAcp_NoteAccountIdPane(JqlEditorState& st, const std::string& paneKey);
+
+/// TrackerQueryAcp_TickAccountIdResolve for the box of the pane whose cache backend key is `paneKey`.
+template <typename App>
+void TrackerQueryAcp_TickPaneAccountIdResolve(const App& app, const std::string& paneKey,
+                                              const std::vector<TrackerUser>& catalogUsers, JqlEditorState& st) {
+    TrackerQueryAcp_NoteAccountIdPane(st, paneKey);
+    const auto latch = [&app, &paneKey]() -> PaneUserLookup {
+        const std::string key = paneKey;
+        return [&app, key](const std::vector<std::string>& accountIds) {
+            /* PILLAR2_WORKER_ONLY */ // est-latency: 300ms
+            auto found = app.FetchUsersByAccountIdsForBackendTyped(key, accountIds);
+            return PaneUserSearchOutcome{std::move(found), app.FocusedCacheBackendKey() != key};
+        };
+    };
+    TrackerQueryAcp_TickAccountIdResolve(latch, app.FocusedCacheBackendKey() == paneKey, catalogUsers,
+                                         app.IsTrackerOffline(), st);
 }

@@ -289,3 +289,28 @@ TEST_CASE("IsChangelistUnknownAnswer: failures that may succeed later are not fi
     CHECK_FALSE(IsChangelistUnknownAnswer("Change 12 by alice unknown", "")); // not the "unknown" answer
     CHECK_FALSE(IsChangelistUnknownAnswer("", ""));
 }
+
+TEST_CASE("ParseAnnotateTextLine: a very long source line parses the same and does not exhaust the stack") {
+    // Minified code or a data blob on one line. The header is matched on the start of the line only;
+    // the code comes back whole.
+    const std::string code(600000, 'x');
+    std::string cl;
+    std::string user;
+    std::string date;
+    std::string outCode;
+    REQUIRE(ParseAnnotateTextLine("1234: alice 2026/01/02 " + code, cl, user, date, outCode));
+    CHECK(cl == "1234");
+    CHECK(user == "alice");
+    CHECK(date == "2026/01/02");
+    CHECK(outCode == code);
+
+    REQUIRE(ParseAnnotateTextLine("77 bob: " + code, cl, user, date, outCode));
+    CHECK(cl == "77");
+    CHECK(user == "bob");
+    CHECK(outCode == code);
+
+    // A long line with no annotate header is returned unchanged, as a short one is.
+    const std::string plain = std::string(600000, 'y');
+    CHECK_FALSE(ParseAnnotateTextLine(plain, cl, user, date, outCode));
+    CHECK(outCode == plain);
+}

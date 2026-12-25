@@ -1,8 +1,12 @@
 #include "SmatchetProjectPicker_detail.h"
 
+#include "Config/CacheBackendKeyPure.h"
+#include "ConfigManager.h"
+#include "JiraBackendInstancesPure.h"
 #include "TextMatchPure.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <string>
 #include <utility>
 
@@ -24,6 +28,77 @@ bool EveryWordIn(const std::string& a, const std::string& b, const std::string& 
 }
 
 } // namespace
+
+FieldCatalogCache::FieldCatalogIndexIdentity IdentityForCacheKey(const TrackerConfig& cfg,
+                                                                 const std::string& cacheBackendKey) {
+    if (cacheBackendKey.empty() || smatchet::cache_keys::TrackerCacheBackendKey(cfg) == cacheBackendKey) {
+        return FieldCatalogCache::BuildFieldCatalogIndexIdentity(cfg);
+    }
+    TrackerConfig paneCfg = cfg;
+    paneCfg.TrackerType = smatchet::cache_keys::CacheBackendKeyKind(cacheBackendKey);
+    const std::size_t at = cacheBackendKey.find('@');
+    const bool jiraSite = paneCfg.TrackerType == "Jira" && at != std::string::npos;
+    if (jiraSite) {
+        // "Jira@<host>#<account>": the site is the key's, which need not be the configured active one.
+        const std::string host = cacheBackendKey.substr(at + 1, cacheBackendKey.find('#', at) - at - 1);
+        const JiraBackendInstance* site = smatchet::jira_backends::FindByHost(cfg, host);
+        paneCfg.Domain = site != nullptr ? site->Domain : host;
+    }
+    FieldCatalogCache::FieldCatalogIndexIdentity identity = FieldCatalogCache::BuildFieldCatalogIndexIdentity(paneCfg);
+    // A bare kind names no instance (a pane that never synced): it stands for the configured one.
+    if (!jiraSite && cacheBackendKey != paneCfg.TrackerType &&
+        smatchet::cache_keys::TrackerCacheBackendKey(paneCfg) != cacheBackendKey) {
+        identity.endpoint = cacheBackendKey; // another instance than the configured one: matches no saved catalog
+    }
+    return identity;
+}
+
+std::vector<ProjectRow> BuildProjectRows(const std::vector<RemoteProject>& projects,
+                                         const std::vector<FieldCatalogCache::CachedProjectEntry>& saved,
+                                         const std::string& backendKind, const std::string& endpoint) {
+    std::vector<ProjectRow> rows;
+    rows.reserve(projects.size());
+    for (const auto& p : projects) {
+        ProjectRow row;
+        row.Key = AllProjectKey(p, backendKind);
+        if (!AllProjectPasses(row.Key, p, std::string())) {
+            continue;
+        }
+        row.Label = MakeRowLabel(p, backendKind);
+        rows.push_back(std::move(row));
+    }
+    const std::size_t listed = rows.size();
+    for (const auto& e : saved) { // at most the catalog cache's cap (16) small rows
+        if (!RecentEntryPasses(e, backendKind, endpoint, std::string())) {
+            continue;
+        }
+        const bool known = std::any_of(rows.begin(), rows.begin() + static_cast<std::ptrdiff_t>(listed),
+                                       [&e](const ProjectRow& row) { return row.Key == e.projectKey; });
+        if (!known) {
+            rows.push_back(ProjectRow{e.projectKey, e.projectKey});
+        }
+    }
+    return rows;
+}
+
+const std::vector<ProjectRow>&
+ProjectRowCache::Rows(const Revisioned<std::vector<RemoteProject>>& projects,
+                      const Revisioned<std::vector<FieldCatalogCache::CachedProjectEntry>>& saved, bool showProjects,
+                      const FieldCatalogCache::FieldCatalogIndexIdentity& tracker) {
+    if (projectsRevision_ == projects.Revision() && savedRevision_ == saved.Revision() &&
+        showProjects_ == showProjects && backend_ == tracker.backend && endpoint_ == tracker.endpoint) {
+        return rows_;
+    }
+    static const std::vector<RemoteProject> kNoProjects;
+    rows_ =
+        BuildProjectRows(showProjects ? projects.Get() : kNoProjects, saved.Get(), tracker.backend, tracker.endpoint);
+    projectsRevision_ = projects.Revision();
+    savedRevision_ = saved.Revision();
+    showProjects_ = showProjects;
+    backend_ = tracker.backend;
+    endpoint_ = tracker.endpoint;
+    return rows_;
+}
 
 bool ContainsCi(const std::string& haystack, const std::string& needle) {
     if (needle.empty()) {
