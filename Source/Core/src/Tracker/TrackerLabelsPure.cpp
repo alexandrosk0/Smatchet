@@ -65,6 +65,13 @@ std::vector<std::string> SortAndUniqueLabels(std::vector<std::string> values) {
     return values;
 }
 
+std::vector<std::string> SuggestedLabels(const TrackerField& field, std::vector<std::string> used) {
+    used.reserve(used.size() + field.AllowedValueOptions.size());
+    std::transform(field.AllowedValueOptions.begin(), field.AllowedValueOptions.end(), std::back_inserter(used),
+                   [](const TrackerFieldOption& option) { return option.Value; });
+    return SortAndUniqueLabels(std::move(used));
+}
+
 void AppendCsvLabels(std::vector<std::string>& out, const std::string& csv) {
     for (std::string& part : ParseCsv(csv)) {
         out.push_back(std::move(part));

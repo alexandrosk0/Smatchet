@@ -23,6 +23,7 @@
 #include "BackendAuditTrail.h"
 #include "ConfigManager.h"
 #include "FieldEditAuditSource.h"
+#include "GitHubClientHelpers.h" // ParseGitHubCommitKey
 
 #include "Logger.h"
 #include "OfflineFirstPure.h" // RouteWrite (CommitOrQueue)
@@ -258,6 +259,13 @@ bool FieldEditPipelineService::TryBuildFieldEditPayloadForNetwork(
     }
     if (!backend) {
         outError = "Tracker backend is not initialized.";
+        return false;
+    }
+    // GitHub's commit rows are history. Edit metadata says so, but it may not be loaded, and it never holds back a
+    // status edit; the key alone tells, and no other tracker's key has this form.
+    smatchet::github::ParsedCommitKey commit;
+    if (smatchet::github::ParseGitHubCommitKey(issueId, commit)) {
+        outError = "This row cannot be edited.";
         return false;
     }
     if (TrackerFieldPayloadPure::IsSprintField(field) || IsNonEditableTimetrackingFieldId(field.Id) ||
