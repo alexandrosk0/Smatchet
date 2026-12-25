@@ -30,6 +30,7 @@
 
 #include <doctest/doctest.h>
 
+#include <atomic>
 #include <chrono>
 #include <string>
 #include <thread>
@@ -122,6 +123,35 @@ TEST_CASE("ConnectivityMonitorService::GetBannerForUi both warnings -> combined 
     const auto first = banner.Message.find("boom");
     REQUIRE(first != std::string::npos);
     CHECK(banner.Message.find("boom", first + 1) == std::string::npos);
+}
+
+TEST_CASE("ConnectivityMonitorService: the sync warning is read off the UI thread while a sync writes it (#2991)") {
+    // sync.tracker_status reads it on the MCP thread. TSan sees an unguarded text; without it, a torn copy shows.
+    FakeConnectivityDeps deps;
+    ConnectivityMonitorService svc(deps);
+    const std::string warnings[2] = {std::string(200, 'a'), std::string(900, 'b')};
+    std::atomic<bool> stop{false};
+    std::atomic<int> reads{0};
+    int torn = 0;
+    std::thread reader([&]() {
+        while (!stop.load()) {
+            const std::string now = svc.LastTicketSyncWarning();
+            torn += now.empty() || now == warnings[0] || now == warnings[1] ? 0 : 1;
+            ++reads;
+        }
+    });
+    while (reads.load() == 0) {
+        std::this_thread::yield();
+    }
+    for (int i = 0; i < 5000; ++i) {
+        svc.SetLastTicketSyncWarning(warnings[i % 2], true);
+        if (i % 3 == 0) {
+            svc.ClearLastTicketSyncWarning();
+        }
+    }
+    stop.store(true);
+    reader.join();
+    CHECK(torn == 0);
 }
 
 TEST_CASE("ConnectivityMonitorService::GetBannerForUi truncates an over-long catalog error") {

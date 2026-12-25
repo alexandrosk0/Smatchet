@@ -139,14 +139,15 @@ template <typename Value> class KeyedLookupCache {
                LiveIsCurrent(it->second, now, admit);
     }
 
-    void CompleteSuccess(const Ticket& t, Value value) { CompleteSuccess(t, std::move(value), Clock::now()); }
+    bool CompleteSuccess(const Ticket& t, Value value) { return CompleteSuccess(t, std::move(value), Clock::now()); }
 
-    /// `now` stamps the value's live time, the origin of FetchAdmission::LiveMaxAge.
-    void CompleteSuccess(const Ticket& t, Value value, Clock::time_point now) {
+    /// `now` stamps the value's live time, the origin of FetchAdmission::LiveMaxAge. False when the value was dropped,
+    /// because the entry was invalidated while its fetch ran.
+    bool CompleteSuccess(const Ticket& t, Value value, Clock::time_point now) {
         std::lock_guard<std::mutex> lock(mutex_);
         const auto it = slots_.find(t.Key);
         if (it == slots_.end() || it->second.Gen != t.Gen) {
-            return; // invalidated while in flight — drop the stale result
+            return false; // invalidated while in flight — drop the stale result
         }
         Entry& e = it->second.E;
         e.Payload = std::move(value);
@@ -158,6 +159,7 @@ template <typename Value> class KeyedLookupCache {
         e.LastError.clear();
         it->second.RetryAfter = Clock::time_point();
         it->second.LiveAt = now;
+        return true;
     }
 
     void CompleteFailure(const Ticket& t, const TrackerError& error, Clock::time_point now) {
@@ -286,9 +288,10 @@ template <typename Value> class KeyedLookupCache {
 /// outcome. Call it on a worker thread. A throw from the fetch or from recording its result (e.g. a
 /// throwing Value move-assignment) is recorded as an Unknown failure and rethrown, so InFlight can
 /// never stay latched. `now()` (returns Clock::time_point) stamps the outcome; the overload without it
-/// reads the steady clock.
+/// reads the steady clock. True when a fetched value was stored; false after a failure, or when the entry was
+/// invalidated meanwhile, so a caller keeps nothing else from a dropped result.
 template <typename Value, typename FetchFn, typename NowFn>
-void RunKeyedFetch(KeyedLookupCache<Value>& cache, const typename KeyedLookupCache<Value>::Ticket& ticket,
+bool RunKeyedFetch(KeyedLookupCache<Value>& cache, const typename KeyedLookupCache<Value>::Ticket& ticket,
                    FetchFn&& fetch, NowFn&& now) {
     bool recorded = false;
     ScopeExit recordThrow([&cache, &ticket, &recorded, &now]() {
@@ -297,18 +300,20 @@ void RunKeyedFetch(KeyedLookupCache<Value>& cache, const typename KeyedLookupCac
         }
     });
     auto result = fetch();
+    bool stored = false;
     if (result.has_value()) {
-        cache.CompleteSuccess(ticket, std::move(result.value()), now());
+        stored = cache.CompleteSuccess(ticket, std::move(result.value()), now());
     } else {
         cache.CompleteFailure(ticket, result.error(), now());
     }
     recorded = true; // only once a completion has actually been stored
+    return stored;
 }
 
 template <typename Value, typename FetchFn>
-void RunKeyedFetch(KeyedLookupCache<Value>& cache, const typename KeyedLookupCache<Value>::Ticket& ticket,
+bool RunKeyedFetch(KeyedLookupCache<Value>& cache, const typename KeyedLookupCache<Value>::Ticket& ticket,
                    FetchFn&& fetch) {
-    RunKeyedFetch(cache, ticket, std::forward<FetchFn>(fetch), []() { return Clock::now(); });
+    return RunKeyedFetch(cache, ticket, std::forward<FetchFn>(fetch), []() { return Clock::now(); });
 }
 
 } // namespace offline

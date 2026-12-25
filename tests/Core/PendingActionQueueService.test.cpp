@@ -1281,7 +1281,9 @@ TEST_CASE("PendingActionQueueService::QueueCreateLeftovers queues, archives or n
     rig.Cache().EnqueuePendingActionThrows = true;
     IssueCreateResult one;
     one.AttachmentLeftovers = {retry};
-    CHECK(rig.svc.QueueCreateLeftovers("Jira", "ABC-9", one).Lost == std::vector<std::string>{"b.png"});
+    const CreateLeftoverOutcome locked = rig.svc.QueueCreateLeftovers("Jira", "ABC-9", one);
+    CHECK(locked.Unsaved == std::vector<std::size_t>{0u}); // its copy is still there: the caller can queue it again
+    CHECK(locked.Queued + locked.Rejected + locked.NeedsReview + locked.Lost.size() == 0u);
 }
 
 TEST_CASE("PendingActionQueueService attachments: a quit between uploads keeps every file queued") {

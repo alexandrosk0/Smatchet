@@ -270,20 +270,26 @@ void SmatchetUserInfoUi::drawGroupMembers(AppController& app, const std::string&
     if (hit != membersCache_.end()) {
         if (hit->second.empty()) {
             ImGui::TextDisabled("(no members)");
-            return;
         }
         for (size_t i = 0; i < hit->second.size(); ++i) {
             const TrackerUser& member = hit->second[i];
             ImGui::BulletText("%s", member.DisplayName.empty() ? member.AccountId.c_str() : member.DisplayName.c_str());
         }
-        return;
     }
     const std::map<std::string, std::string>::const_iterator errHit = membersErrors_.find(groupName);
     if (errHit != membersErrors_.end()) {
-        ImGui::TextColored(kSectionErrorColor, "%s", errHit->second.c_str());
+        ImGui::TextColored(kSectionErrorColor, "%s", errHit->second.c_str()); // under the names of the last answer
         // The caller's PushID(i) keeps this button's id apart from the other groups'.
         if (ImGui::SmallButton(SmatchetLocalization::T("user_info.retry", "Retry"))) {
             membersErrors_.erase(errHit); // the next frame launches the fetch again
+            membersReload_.insert(groupName);
+        }
+        return;
+    }
+    if (hit != membersCache_.end() && membersReload_.count(groupName) == 0 &&
+        !(membersLoading_ && membersFetchGroup_ == groupName)) {
+        if (ImGui::SmallButton(SmatchetLocalization::T("user_info.reload_members", "Reload"))) {
+            membersReload_.insert(groupName); // the next frame launches the fetch; the names stay until it answers
         }
         return;
     }

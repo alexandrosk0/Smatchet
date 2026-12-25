@@ -100,6 +100,22 @@ class FakeOfflineQueueDeps : public IOfflineQueueDeps {
         NotifyBackendKeyRead();
         return out;
     }
+    /// Panes open on other trackers than CacheBackendKeyImpl, by cache key.
+    std::map<std::string, QueuedRowTracker> OtherOpenTrackers;
+    QueuedRowTracker TrackerForQueuedRow(const std::string& backendKey) const override {
+        const std::uint64_t generation = BackendGenerationImpl;
+        if (backendKey == CacheBackendKey()) {
+            QueuedRowTracker own;
+            // Production skips a pane that switched tracker between the two reads.
+            if (generation == BackendGenerationImpl) {
+                own.Fields = AvailableFields();
+                own.Mutations = MutationsShared();
+            }
+            return own;
+        }
+        const auto it = OtherOpenTrackers.find(backendKey);
+        return it != OtherOpenTrackers.end() ? it->second : QueuedRowTracker();
+    }
     std::string CacheBackendKey() const override {
         const std::string key = CacheBackendKeyImpl;
         NotifyBackendKeyRead();
@@ -149,6 +165,12 @@ class FakeOfflineQueueDeps : public IOfflineQueueDeps {
         } else {
             ++CheckedRefreshLocalDataDrops;
         }
+    }
+    /// Every key handed to ShowCreatedIssues, in order.
+    std::vector<std::string> ShownCreatedIssues;
+    void ShowCreatedIssues(const LatchedReplayBackend& latched, const std::vector<std::string>& issueKeys) override {
+        ShownCreatedIssues.insert(ShownCreatedIssues.end(), issueKeys.begin(), issueKeys.end());
+        RefreshLocalData(latched.Generation);
     }
     void RequestDeferredLiveTrackerBackendSuccessNotify() override { ++DeferredLiveNotifyCalls; }
 

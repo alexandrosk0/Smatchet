@@ -187,8 +187,8 @@ struct FakeSync : IAppSync {
     void RefreshLocalDataAsync() override { ++RefreshAsyncCalls; }
     TrackerIssueFetchPack FetchIssuesForActiveView(const TrackerConfig*, const ViewsStore*) override { return Pack; }
     TrackerConnectivityState GetLastTrackerConnectivityState() const override { return State; }
-    const std::string& GetLastTicketSyncWarning() const override { return SyncWarning; }
-    const std::string& GetFieldCatalogError() const override { return CatalogError; }
+    std::string GetLastTicketSyncWarning() const override { return SyncWarning; }
+    std::string GetFieldCatalogError() const override { return CatalogError; }
     smatchet::sync::SyncSessionStats GetLastSyncSessionStats() const override { return Stats; }
 
     smatchet::sync::SyncSessionStats Stats;
@@ -437,7 +437,7 @@ struct FakeFields : IAppFields {
         ++RefreshCalls;
         return RefreshOk;
     }
-    const std::string& GetFieldCatalogError() const override { return CatalogError; }
+    std::string GetFieldCatalogError() const override { return CatalogError; }
     bool TryGetFieldIconMapTarget(const std::string& fieldId, const TrackerField*, const std::string& rawValue,
                                   std::string& outPathOrUrl) const override {
         LastIconFieldId = fieldId;

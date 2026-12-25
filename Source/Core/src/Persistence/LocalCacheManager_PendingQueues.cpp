@@ -8,6 +8,7 @@
 
 #include "IssueDraft.h"
 #include "Logger.h"
+#include "PendingActionTypes.h" // kMaxSendingClaimLeaseSec
 
 #include <chrono>
 #include <exception>
@@ -37,8 +38,8 @@ std::vector<PendingCreate> LocalCacheManager::LoadPendingCreates() {
         const ConnGuard guard(*this, "LoadPendingCreates");
         SQLite::Database& db = conn(guard);
         std::vector<PendingCreate> results;
-        SQLite::Statement query(db, "SELECT id, payload, attempts, last_error, created_at, backend_key "
-                                    "FROM pending_creates ORDER BY id ASC");
+        SQLite::Statement query(db, "SELECT id, payload, attempts, last_error, created_at, backend_key, "
+                                    "claimed_by, claimed_at FROM pending_creates ORDER BY id ASC");
         while (query.executeStep()) {
             PendingCreate pc;
             pc.Id = query.getColumn(0).getInt64();
@@ -47,6 +48,8 @@ std::vector<PendingCreate> LocalCacheManager::LoadPendingCreates() {
             pc.LastError = query.getColumn(3).isNull() ? std::string() : query.getColumn(3).getText();
             pc.CreatedAtEpochSec = query.getColumn(4).getInt64();
             pc.BackendKey = query.getColumn(5).isNull() ? std::string() : query.getColumn(5).getText();
+            pc.ClaimIsOwn = claimToken_ == query.getColumn(6).getText();
+            pc.ClaimedAtEpochSec = query.getColumn(7).getInt64();
             results.push_back(std::move(pc));
         }
         return results;
@@ -72,6 +75,45 @@ void LocalCacheManager::UpdatePendingCreate(std::int64_t id, int attempts, const
     }
 }
 
+bool LocalCacheManager::ClaimPendingCreate(std::int64_t id) {
+    try {
+        const std::int64_t now =
+            std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
+                .count();
+        const bool claimed = RunTxn_("ClaimPendingCreate", [&](const ConnGuard&, SQLite::Database& db) {
+            SQLite::Statement claim(
+                db, "UPDATE pending_creates SET claimed_by = ?, claimed_at = ? WHERE id = ? AND claimed_at = 0");
+            claim.bind(1, claimToken_);
+            claim.bind(2, now);
+            claim.bind(3, id);
+            return claim.exec() == 1;
+        });
+        LOG_TRACE("cache.queue: create id=%lld claim: %s", static_cast<long long>(id),
+                  claimed ? "taken" : "refused (gone or already claimed)");
+        return claimed;
+    } catch (const std::exception& ex) {
+        LOG_ERROR("LocalCacheManager::ClaimPendingCreate failed id=%lld err=%s", static_cast<long long>(id), ex.what());
+        throw;
+    }
+}
+
+void LocalCacheManager::ReleasePendingCreate(std::int64_t id, int attempts, const std::string& lastError) {
+    try {
+        RunTxn_("ReleasePendingCreate", [&](const ConnGuard&, SQLite::Database& db) {
+            SQLite::Statement release(db, "UPDATE pending_creates SET attempts = ?, last_error = ?, claimed_by = '', "
+                                          "claimed_at = 0 WHERE id = ?");
+            release.bind(1, attempts);
+            release.bind(2, lastError);
+            release.bind(3, id);
+            release.exec();
+        });
+    } catch (const std::exception& ex) {
+        LOG_ERROR("LocalCacheManager::ReleasePendingCreate failed id=%lld err=%s", static_cast<long long>(id),
+                  ex.what());
+        throw;
+    }
+}
+
 void LocalCacheManager::UpdatePendingCreatePayload(std::int64_t id, const std::string& payload) {
     try {
         const ConnGuard guard(*this, "UpdatePendingCreatePayload");
@@ -87,15 +129,36 @@ void LocalCacheManager::UpdatePendingCreatePayload(std::int64_t id, const std::s
     }
 }
 
-void LocalCacheManager::DeletePendingCreate(std::int64_t id) {
+bool LocalCacheManager::DeletePendingCreate(std::int64_t id) {
     try {
         const ConnGuard guard(*this, "DeletePendingCreate");
         SQLite::Database& db = conn(guard);
         SQLite::Statement del(db, "DELETE FROM pending_creates WHERE id = ?");
         del.bind(1, id);
-        del.exec();
+        return del.exec() > 0;
     } catch (const std::exception& ex) {
         LOG_ERROR("LocalCacheManager::DeletePendingCreate failed id=%lld err=%s", static_cast<long long>(id),
+                  ex.what());
+        throw;
+    }
+}
+
+bool LocalCacheManager::DiscardPendingCreate(std::int64_t id) {
+    try {
+        const std::int64_t now =
+            std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
+                .count();
+        return RunTxn_("DiscardPendingCreate", [&](const ConnGuard&, SQLite::Database& db) {
+            // An unclaimed row has claimed_at 0, which is always further away than the lease. The distance, not the
+            // age: after a clock change a claim can lie in the future.
+            SQLite::Statement del(db, "DELETE FROM pending_creates WHERE id = ? AND abs(? - claimed_at) >= ?");
+            del.bind(1, id);
+            del.bind(2, now);
+            del.bind(3, kMaxSendingClaimLeaseSec);
+            return del.exec() > 0;
+        });
+    } catch (const std::exception& ex) {
+        LOG_ERROR("LocalCacheManager::DiscardPendingCreate failed id=%lld err=%s", static_cast<long long>(id),
                   ex.what());
         throw;
     }
@@ -254,16 +317,18 @@ bool LocalCacheManager::RestoreDeadPendingCreate(const std::int64_t originalPend
     }
 }
 
-void LocalCacheManager::DeleteDeadPendingCreate(const std::int64_t deadId) {
+bool LocalCacheManager::DeleteDeadPendingCreate(const std::int64_t deadId) {
     try {
         const ConnGuard guard(*this, "DeleteDeadPendingCreate");
         SQLite::Database& db = conn(guard);
         SQLite::Statement del(db, "DELETE FROM pending_creates_dead WHERE dead_id = ?");
         del.bind(1, deadId);
-        if (del.exec() == 0) {
+        const bool removed = del.exec() > 0;
+        if (!removed) {
             LOG_WARN("LocalCacheManager::DeleteDeadPendingCreate: no row for dead_id=%lld",
                      static_cast<long long>(deadId));
         }
+        return removed;
     } catch (const std::exception& ex) {
         LOG_ERROR("LocalCacheManager::DeleteDeadPendingCreate failed dead_id=%lld err=%s",
                   static_cast<long long>(deadId), ex.what());
@@ -396,13 +461,13 @@ void LocalCacheManager::ResolveFieldEditConflict(std::int64_t id, const std::str
     }
 }
 
-void LocalCacheManager::DeletePendingFieldEdit(std::int64_t id) {
+bool LocalCacheManager::DeletePendingFieldEdit(std::int64_t id) {
     try {
         const ConnGuard guard(*this, "DeletePendingFieldEdit");
         SQLite::Database& db = conn(guard);
         SQLite::Statement del(db, "DELETE FROM pending_field_edits WHERE id = ?");
         del.bind(1, id);
-        del.exec();
+        return del.exec() > 0;
     } catch (const std::exception& ex) {
         LOG_ERROR("LocalCacheManager::DeletePendingFieldEdit failed id=%lld err=%s", static_cast<long long>(id),
                   ex.what());
@@ -588,16 +653,18 @@ bool LocalCacheManager::RestoreDeadPendingFieldEdit(const std::int64_t originalP
     }
 }
 
-void LocalCacheManager::DeleteDeadPendingFieldEdit(const std::int64_t deadId) {
+bool LocalCacheManager::DeleteDeadPendingFieldEdit(const std::int64_t deadId) {
     try {
         const ConnGuard guard(*this, "DeleteDeadPendingFieldEdit");
         SQLite::Database& db = conn(guard);
         SQLite::Statement del(db, "DELETE FROM pending_field_edits_dead WHERE dead_id = ?");
         del.bind(1, deadId);
-        if (del.exec() == 0) {
+        const bool removed = del.exec() > 0;
+        if (!removed) {
             LOG_WARN("LocalCacheManager::DeleteDeadPendingFieldEdit: no row for dead_id=%lld",
                      static_cast<long long>(deadId));
         }
+        return removed;
     } catch (const std::exception& ex) {
         LOG_ERROR("LocalCacheManager::DeleteDeadPendingFieldEdit failed dead_id=%lld err=%s",
                   static_cast<long long>(deadId), ex.what());

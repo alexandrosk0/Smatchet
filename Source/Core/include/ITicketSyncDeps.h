@@ -123,6 +123,13 @@ class ITicketSyncDeps {
     /// LRU evicts a pane whose cache rows survive — the recorded set outlives the eviction and is
     /// dropped only on 30 s retirement. Defaulted no-op so the test fakes need no stub.
     virtual void PublishOwnedTicketIds(const std::vector<std::string>& /*ids*/) {}
+    /// A sync session starts: forget the ids the last one applied (`NoteSyncAppliedIds`). UI thread, called without
+    /// `ActiveTicketsMutex` held. Defaulted no-op so the test fakes need no stub.
+    virtual void ResetSyncAppliedIds() {}
+    /// The ids this session is about to merge into the grid, noted BEFORE the merge. The owned set is only replaced
+    /// when the session ends, so a refresh from the cache in between reads the previous session's ids; it keeps the
+    /// grid rows noted here instead of dropping them (#2987). UI thread, called without `ActiveTicketsMutex` held.
+    virtual void NoteSyncAppliedIds(const std::vector<std::string>& /*ids*/) {}
     /// The ids this pane's view query returned in a COMPLETE reload (a subset of the owned ids: the rest are the
     /// parents and children the hierarchy walk added). The change monitor uses it to tell a row that left the
     /// view from one the walk owns. UI thread, once per completed session. Defaulted no-op for the test fakes.

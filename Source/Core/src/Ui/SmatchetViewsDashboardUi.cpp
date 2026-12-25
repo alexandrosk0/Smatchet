@@ -586,7 +586,7 @@ void DrawFieldsTabCatalogState(AppController& app, UiDrawSession& d, bool noFiel
         ImGui::EndDisabled();
         return;
     }
-    const std::string& error = app.GetFieldCatalogError();
+    const std::string error = app.GetFieldCatalogError();
     if (!noFields || error.empty()) {
         return;
     }

@@ -75,6 +75,11 @@ std::string ActiveJiraSiteCacheKey(const TrackerConfig& cfg);
 /// must sync again before it is used (#2446). A non-Jira key and an empty key are never off the active site.
 bool IsOffActiveJiraSite(const std::string& paneKey, const std::string& activeJiraKey);
 
+/// Marks the account behind `key` when the key itself cannot: "Linear@<host>/<team key>", and two Linear workspaces can
+/// both have a team "ENG". The first 12 hex of SHA-256 of `cfg`'s API key, never the API key. Empty for every other key
+/// (it names an account, a repository or a team id) and without an API key.
+std::string UnnamedAccountMark(const TrackerConfig& cfg, const std::string& key);
+
 /// True when the tracker `key` belongs to has no token only because its stored one was saved for another site
 /// (`TrackerConfig::ApiTokenWithheld`). Queued writes wait then: sending them would only collect refusals.
 bool WaitsForWithheldToken(const TrackerConfig& cfg, const std::string& key);

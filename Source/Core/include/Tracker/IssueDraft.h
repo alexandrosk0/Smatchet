@@ -33,6 +33,9 @@ struct IssueDraft {
     std::string ParentKey;     // PROJ-123 for subtask parent; empty otherwise
     /** When set (e.g. bulk import "key" column), pipeline updates this issue instead of creating. */
     std::string ExistingIssueKey;
+    /// Set on a queued create whose tracker key names no account (`cache_keys::UnnamedAccountMark`): the replay sends
+    /// it only while the same account is in use. Empty otherwise.
+    std::string QueuedAccountMark;
     std::unordered_map<std::string, std::string> FieldValues;
     std::vector<StagedAttachment> StagedAttachments;
 };
@@ -90,9 +93,15 @@ std::vector<std::string> MissingRequiredFields(const IssueDraft& draft, const Re
 std::string ToJson(const IssueDraft& draft);
 bool FromJson(const std::string& json, IssueDraft& outDraft, std::string& outError);
 
+/// The issue `draft` updates (`ExistingIssueKey`, else the "key" field value); empty when it creates one.
+std::string UpdatedIssueKey(const IssueDraft& draft);
+
+/** Makes a queued draft a new one: no issue key (it would replay as an update) and no account mark, because the user
+ * chose to send it with the account in use now. */
+void MakeFreshCreate(IssueDraft& draft);
+
 /** Fresh-create scrub for a queued create payload (dead-letter restore contract, CR-951-1):
- * clears `ExistingIssueKey` + erases the issuekey/key field values so a restored row never
- * replays as an update of a stale key. Pure. An unparseable payload is returned VERBATIM
+ * `MakeFreshCreate` on the stored JSON. Pure. An unparseable payload is returned VERBATIM
  * with `outParseError` set — the replay tick's own parse-failure path terminally
  * dead-letters real garbage, so a verbatim restore cannot loop. */
 std::string ScrubFreshCreatePayload(const std::string& payload, std::string& outParseError);

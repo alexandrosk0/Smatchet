@@ -2,12 +2,18 @@
 
 #include "ConnectivityMonitorService.h"
 #include "EditMetaCacheService.h"
+#include "GridContextDepsAdapter.h"
 #include "IssueTransitionsCacheService.h"
+#include "Logger.h"
+#include "OfflineQueueService.h"
 #include "ProjectComponentsCacheService.h"
 
 #include <chrono>
+#include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
+#include <utility>
 
 // Tracker connectivity surface (god-object decomposition Phase 3): the probe FSM, recovery latch,
 // live ticket-sync warning, and the per-frame offline banner were lifted into
@@ -79,7 +85,76 @@ void AppController::RequestTrackerProbeNow() {
     }
 }
 
-const std::string& AppController::GetLastTicketSyncWarning() const {
-    static const std::string kEmpty;
-    return connectivity_ ? connectivity_->LastTicketSyncWarning() : kEmpty;
+std::string AppController::GetLastTicketSyncWarning() const {
+    return connectivity_ ? connectivity_->LastTicketSyncWarning() : std::string();
+}
+
+bool AppController::HasOpenViewOf(const std::string& backendKey) const {
+    return depsAdapter_ && depsAdapter_->TrackerForQueuedRow(backendKey).Fields != nullptr;
+}
+
+template <typename Answer>
+void AppController::RunOfflineQueueWork_(const char* what, Answer failed, std::function<Answer()> work,
+                                         std::function<void(const Answer&)> onDone) {
+    if (offlineQueue_) {
+        try {
+            LaunchBackgroundTask([this, what, failed, work, onDone]() {
+                Answer answer = failed;
+                try {
+                    answer = work();
+                } catch (const std::exception& ex) {
+                    LOG_ERROR("AppController: the offline queue %s failed: %s", what, ex.what());
+                } catch (...) { // the answer still goes out: the panel waits for it
+                    LOG_ERROR("AppController: the offline queue %s failed with a non-std exception", what);
+                }
+                // Never dropped from a full queue: the panel refuses the next action until this arrives.
+                PostCompletionToMainThread([onDone, answer]() { onDone(answer); });
+            });
+            return;
+        } catch (const std::exception& ex) {
+            LOG_WARN("AppController: the offline queue %s did not run, no worker could start: %s", what, ex.what());
+        }
+    }
+    onDone(failed);
+}
+
+void AppController::RunOfflineRowActionAsync(OfflineRowActionRequest request,
+                                             std::function<void(const OfflineRowActionResult&)> onDone) {
+    OfflineRowActionResult failed;
+    failed.Failed = static_cast<int>(request.Size());
+    if (request.Size() == 0) {
+        onDone(failed);
+        return;
+    }
+    const auto rows = std::make_shared<const OfflineRowActionRequest>(std::move(request));
+    RunOfflineQueueWork_<OfflineRowActionResult>(
+        "row action", failed, [this, rows]() { return offlineQueue_->RunRowAction(*rows); }, std::move(onDone));
+}
+
+void AppController::ResolveFieldEditConflictAsync(FieldEditResolution resolution, std::function<void(bool)> onDone) {
+    const auto chosen = std::make_shared<const FieldEditResolution>(std::move(resolution));
+    const std::weak_ptr<const void> database = SyncCacheShared();
+    RunOfflineQueueWork_<bool>(
+        "conflict resolution", false,
+        [this, chosen, database]() {
+            if (!offlineQueue_->ResolveFieldEditConflictIn(database, *chosen)) {
+                return false;
+            }
+            offlineQueue_->RestartReplayTimersNow(std::chrono::steady_clock::now());
+            return true;
+        },
+        std::move(onDone));
+}
+
+void AppController::DiscardFieldEditAsync(std::int64_t id, std::weak_ptr<const void> database,
+                                          std::function<void(FieldEditDiscardOutcome)> onDone) {
+    if (IsShuttingDown()) {
+        // The undo window that closes with the app: a worker started now can be skipped, and the discarded edit would
+        // be back at the next start.
+        onDone(offlineQueue_ ? offlineQueue_->DiscardFieldEditIn(database, id) : FieldEditDiscardOutcome::Failed);
+        return;
+    }
+    RunOfflineQueueWork_<FieldEditDiscardOutcome>(
+        "discard", FieldEditDiscardOutcome::Failed,
+        [this, database, id]() { return offlineQueue_->DiscardFieldEditIn(database, id); }, std::move(onDone));
 }

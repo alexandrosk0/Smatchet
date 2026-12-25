@@ -904,7 +904,7 @@ void ResolveTrackerChip(AppController& app, const TrackerConnectivityBannerForUi
             c.trLabel = "● TRACKER DOWN";
             c.trColor = ImVec4(1.0f, 0.35f, 0.35f, 1.0f);
             {
-                const std::string& tw = app.GetLastTicketSyncWarning();
+                const std::string tw = app.GetLastTicketSyncWarning();
                 c.trTip = tw.empty() ? std::string("Tracker not reachable.") : tw;
             }
             break;

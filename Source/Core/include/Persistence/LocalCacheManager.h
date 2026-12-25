@@ -165,7 +165,10 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     std::int64_t EnqueuePendingCreate(const std::string& backendKey, const std::string& payload) override;
     std::vector<PendingCreate> LoadPendingCreates() override;
     void UpdatePendingCreate(std::int64_t id, int attempts, const std::string& lastError) override;
-    void DeletePendingCreate(std::int64_t id) override;
+    bool ClaimPendingCreate(std::int64_t id) override;
+    void ReleasePendingCreate(std::int64_t id, int attempts, const std::string& lastError) override;
+    bool DeletePendingCreate(std::int64_t id) override;
+    bool DiscardPendingCreate(std::int64_t id) override;
     void ArchivePendingCreate(std::int64_t id, const std::string& terminalReason,
                               const std::string& terminalError) override;
     /** Legacy-project sweep: replace the stored `payload` JSON for an active pending row. */
@@ -275,7 +278,7 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     bool RestoreDeadPendingFieldEdit(std::int64_t originalPendingId) override;
 
     /** Permanently remove a dead-letter row (user discard). */
-    void DeleteDeadPendingCreate(std::int64_t deadId) override;
+    bool DeleteDeadPendingCreate(std::int64_t deadId) override;
 
     std::int64_t EnqueuePendingFieldEdit(const std::string& backendKey, const std::string& issueKey,
                                          const std::string& fieldId, const std::string& fieldsPayloadJson,
@@ -284,7 +287,7 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
                                          bool hasOriginalValue = false) override;
     std::vector<PendingFieldEditRecord> LoadPendingFieldEdits() override;
     void UpdatePendingFieldEdit(std::int64_t id, int attempts, const std::string& lastError) override;
-    void DeletePendingFieldEdit(std::int64_t id) override;
+    bool DeletePendingFieldEdit(std::int64_t id) override;
     /// Mark a pending field edit as having a 3-way merge conflict; stores the context JSON for the UI.
     void MarkFieldEditConflict(std::int64_t id, const std::string& contextJson) override;
     /// Clear the conflict flag and replace the payload with the user-resolved version.
@@ -292,7 +295,7 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     void ArchivePendingFieldEdit(std::int64_t id, const std::string& terminalReason,
                                  const std::string& terminalError) override;
     std::vector<DeadPendingFieldEdit> LoadDeadPendingFieldEdits() override;
-    void DeleteDeadPendingFieldEdit(std::int64_t deadId) override;
+    bool DeleteDeadPendingFieldEdit(std::int64_t deadId) override;
 
     // ILookupCache (LocalCacheManager_Lookup.cpp): offline read-side lookups, worker threads only.
     bool UpsertLookup(const std::string& backendKey, const std::string& kind, const std::string& cacheKey,

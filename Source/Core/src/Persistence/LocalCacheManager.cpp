@@ -475,6 +475,9 @@ void LocalCacheManager::InitSchema(const ConnGuard& guard) {
     // Multi-grid Slice 1c (ADR-0018 decision 4): additive backend namespace for queue rows.
     // Legacy rows land as '' and are backfilled once by RunOneTimePendingQueueBackendKeyStamp.
     AddColumnIfMissing(guard, db, "pending_creates", "backend_key", "TEXT NOT NULL DEFAULT ''");
+    // Who claimed a row for a send, and when; an older file's rows read as never claimed (#2892).
+    AddColumnIfMissing(guard, db, "pending_creates", "claimed_by", "TEXT NOT NULL DEFAULT ''");
+    AddColumnIfMissing(guard, db, "pending_creates", "claimed_at", "INTEGER NOT NULL DEFAULT 0");
     db.exec("CREATE TABLE IF NOT EXISTS pending_creates_dead ("
             "dead_id INTEGER PRIMARY KEY AUTOINCREMENT, "
             "original_id INTEGER NOT NULL, "

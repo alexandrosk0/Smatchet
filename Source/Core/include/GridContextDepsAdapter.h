@@ -80,6 +80,7 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     std::shared_ptr<ITrackerIssueMutations> MutationsShared() const override;
     std::shared_ptr<ITrackerCollaboration> CollaborationShared() const override;
     LatchedReplayBackend LatchReplayBackend() const override;
+    QueuedRowTracker TrackerForQueuedRow(const std::string& backendKey) const override;
     std::shared_ptr<const std::vector<TrackerField>> AvailableFields() const override;
     RequiredFieldSet GetRequiredFieldSet(const std::string& projectKey, const std::string& issueTypeId,
                                          const std::string& issueTypeName) const override;
@@ -95,6 +96,7 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     /// Safe to call from replay workers: retired contexts park as defer-free husks in
     /// AppController::retiredContexts_ until ~AppController, so ctx_ never dangles.
     void RefreshLocalData(std::uint64_t capturedBackendGeneration) override;
+    void ShowCreatedIssues(const LatchedReplayBackend& latched, const std::vector<std::string>& issueKeys) override;
     void RequestDeferredLiveTrackerBackendSuccessNotify() override;
     bool OpenStagedAttachment(const std::string& stagedId, std::uint64_t expectedSize,
                               const std::string& expectedSha256, StagedUploadFile& out) override;
@@ -130,6 +132,8 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     /// Records THIS pane's kept ids under (cache backend key, pane id) so a sibling pane's sweep
     /// can subtract them even after the hidden-pane LRU has evicted this context's rows.
     void PublishOwnedTicketIds(const std::vector<std::string>& ids) override;
+    void ResetSyncAppliedIds() override;
+    void NoteSyncAppliedIds(const std::vector<std::string>& ids) override;
     void PublishViewListedIds(const std::vector<std::string>& ids) override;
     void OnViewListingCompleted(ViewListingCompletion completion) override;
     /// Tracker HTTP counters from the process-wide NetworkUsageTracker (delta-sync session stats).
@@ -195,12 +199,12 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     // BackendShared() / catalog overrides above: the connectivity FSM re-resolves the FOCUSED
     // context LIVE on every call, so these forward to app_.BackendShared() / app_.fieldCatalog()
     // (LIVE focus), NOT ctx_. Reusing the frozen-ctx_ bodies would silently break multi-pane
-    // behaviour after a focus switch (Phase 3 R1). Catalog reads/clears stay UNLOCKED, preserving
-    // the UI-thread-only single-kick-time-latch discipline (no availableFieldsMutex_).
+    // behaviour after a focus switch (Phase 3 R1). Catalog reads and clears take
+    // availableFieldsMutex_, like the catalog workers that write them.
     std::shared_ptr<ITrackerBackend> FocusedBackendShared() const override;
-    const std::string& FocusedFieldCatalogError() const override;
+    std::string FocusedFieldCatalogError() const override;
     bool FocusedFieldCatalogErrorTransient() const override;
-    const std::string& FocusedFieldCatalogWarning() const override;
+    std::string FocusedFieldCatalogWarning() const override;
     void ClearFocusedFieldCatalogWarning() override;
     void BumpFocusedFieldCatalogRevision() override;
     void PushReplayTimers(std::chrono::steady_clock::time_point pushTo) override;

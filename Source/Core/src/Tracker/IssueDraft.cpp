@@ -5,6 +5,7 @@
 #include "NewIssueInheritDefaults.h"
 #include "Tracker/ParentHierarchyPure.h"
 #include "StringUtil.h"
+#include "TrackerFieldPayload.h"
 
 #include <nlohmann/json.hpp>
 
@@ -229,6 +230,9 @@ std::string ToJson(const IssueDraft& draft) {
     if (!draft.ExistingIssueKey.empty()) {
         j["existingIssueKey"] = draft.ExistingIssueKey;
     }
+    if (!draft.QueuedAccountMark.empty()) {
+        j["queuedAccount"] = draft.QueuedAccountMark;
+    }
     nlohmann::json fields = nlohmann::json::object();
     for (const auto& kv : draft.FieldValues) {
         fields[kv.first] = kv.second;
@@ -270,6 +274,7 @@ bool FromJson(const std::string& json, IssueDraft& outDraft, std::string& outErr
         outDraft.IssueTypeName = j.value("issueTypeName", std::string());
         outDraft.ParentKey = j.value("parentKey", std::string());
         outDraft.ExistingIssueKey = j.value("existingIssueKey", std::string());
+        outDraft.QueuedAccountMark = j.value("queuedAccount", std::string());
         if (j.contains("fields") && j["fields"].is_object()) {
             for (auto it = j["fields"].begin(); it != j["fields"].end(); ++it) {
                 if (it.value().is_string()) {
@@ -311,15 +316,30 @@ bool FromJson(const std::string& json, IssueDraft& outDraft, std::string& outErr
     }
 }
 
+std::string UpdatedIssueKey(const IssueDraft& draft) {
+    if (!draft.ExistingIssueKey.empty()) {
+        return draft.ExistingIssueKey;
+    }
+    const auto it = draft.FieldValues.find("key");
+    const std::string value = it != draft.FieldValues.end() ? TrimCopy(it->second) : std::string();
+    const std::string key = value.empty() ? std::string() : TrackerFieldPayload::ExtractIssueKey(value);
+    return key.empty() ? value : key;
+}
+
+void MakeFreshCreate(IssueDraft& draft) {
+    draft.ExistingIssueKey.clear();
+    draft.QueuedAccountMark.clear();
+    draft.FieldValues.erase("issuekey");
+    draft.FieldValues.erase("key");
+}
+
 std::string ScrubFreshCreatePayload(const std::string& payload, std::string& outParseError) {
     outParseError.clear();
     IssueDraft draft;
     if (!FromJson(payload, draft, outParseError)) {
         return payload; // verbatim — replay tick terminally dead-letters real garbage
     }
-    draft.ExistingIssueKey.clear();
-    draft.FieldValues.erase("issuekey");
-    draft.FieldValues.erase("key");
+    MakeFreshCreate(draft);
     return ToJson(draft);
 }
 

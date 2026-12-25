@@ -433,6 +433,71 @@ TEST_CASE("TicketSyncService::TickStreamingApply with no active session is a sid
     CHECK(deps.ActiveTicketsImpl.empty());
 }
 
+namespace {
+
+// A pane whose rows are replaced behind the sync's back right after a batch was merged, as a refresh from the cache
+// during a sync did. Records what the session says about its ids.
+class RefreshedMidSyncDeps : public FakeTicketSyncDeps {
+  public:
+    std::vector<std::string> Owned;
+    std::vector<std::string> Applied;
+    int Sessions = 0;
+    void PublishOwnedTicketIds(const std::vector<std::string>& ids) override { Owned = ids; }
+    void ResetSyncAppliedIds() override {
+        ++Sessions;
+        Applied.clear();
+    }
+    void NoteSyncAppliedIds(const std::vector<std::string>& ids) override {
+        Applied.insert(Applied.end(), ids.begin(), ids.end());
+    }
+    void PruneEditMetaCacheToActiveTickets() override { // the first call after the merge
+        std::lock_guard<std::mutex> lock(ActiveTicketsMutexImpl);
+        ActiveTicketsImpl.clear();
+    }
+};
+
+} // namespace
+
+TEST_CASE("TicketSyncService keeps the ids of a sync that ended early until one on that view completes (#2987)") {
+    RefreshedMidSyncDeps deps;
+    auto* fake = static_cast<FakeTrackerClient*>(deps.BackendImpl.get());
+    TicketSyncService svc(deps);
+    TrackerConfig cfg;
+    cfg.TrackerType = "fake";
+    ViewsStore views;
+    fake->SetFetchIssuesResult({MakeTicket("NEW-1")}, /*fullSyncCompleted=*/false, "connection lost");
+    svc.SyncWithBackend(&cfg, &views);
+    REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive() && !deps.Applied.empty(); }));
+    REQUIRE(deps.Owned.empty()); // nothing recorded: the next sync of the view must not forget them
+    svc.SyncWithBackend(&cfg, &views);
+    CHECK(deps.Sessions == 1);
+    CHECK(std::count(deps.Applied.begin(), deps.Applied.end(), "NEW-1") >= 1);
+    REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive(); })); // a sync asked for while one runs is ignored
+    cfg.JqlQuery = "project = OTHER";
+    svc.SyncWithBackend(&cfg, &views);
+    CHECK(deps.Sessions == 2);
+    svc.CancelAndJoinActiveStreamingSync();
+}
+
+TEST_CASE("TicketSyncService records the ids its own sync loaded, whatever the grid holds at the end (#2987)") {
+    RefreshedMidSyncDeps deps;
+    auto* fake = static_cast<FakeTrackerClient*>(deps.BackendImpl.get());
+    fake->SetFetchIssuesResult({MakeTicket("NEW-3"), MakeTicket("NEW-1"), MakeTicket("NEW-2")},
+                               /*fullSyncCompleted=*/true);
+    TicketSyncService svc(deps);
+    TrackerConfig cfg;
+    cfg.TrackerType = "fake";
+    ViewsStore views;
+    svc.SyncWithBackend(&cfg, &views);
+    REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive() && !deps.Owned.empty(); }));
+    svc.CancelAndJoinActiveStreamingSync();
+
+    CHECK(deps.Owned == std::vector<std::string>{"NEW-3", "NEW-1", "NEW-2"}); // the tracker's order, not the ids'
+    std::sort(deps.Applied.begin(), deps.Applied.end());
+    CHECK(deps.Applied == std::vector<std::string>{"NEW-1", "NEW-2", "NEW-3"});
+    CHECK(deps.Sessions == 1);
+}
+
 TEST_CASE("TicketSyncService::SyncWithBackend end-to-end populates cache + active-tickets via worker drain") {
     FakeTicketSyncDeps deps;
     // Script the fake backend to return two tickets on the streaming fetch.

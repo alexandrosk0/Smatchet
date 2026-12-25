@@ -557,26 +557,11 @@ void MaybeRefetchCatalogForProjectChange(AppController& app, UiDrawSession& d, c
     }
 }
 
-// Collect the required-field ids for the draft's active issue type (memory-only create-meta lookup).
+// The required-field ids for the draft's active issue type (memory-only create-meta lookup, under the catalog's lock).
 std::unordered_set<std::string> BuildDraftRequiredFieldIds(AppController& app, const UiDrawSession& d) {
-    std::unordered_set<std::string> requiredIds;
-    for (const auto& meta : app.GetTrackerIssueTypeCreateMeta()) {
-        const bool projectMatch = meta.ProjectKey.empty() || d.newIssueDraft.ProjectKey.empty() ||
-                                  meta.ProjectKey == d.newIssueDraft.ProjectKey;
-        if (!projectMatch) {
-            continue;
-        }
-        const bool idMatch = !d.newIssueDraft.IssueTypeId.empty() && meta.IssueTypeId == d.newIssueDraft.IssueTypeId;
-        const bool nameMatch =
-            !d.newIssueDraft.IssueTypeName.empty() && meta.IssueTypeName == d.newIssueDraft.IssueTypeName;
-        if (idMatch || nameMatch) {
-            for (const auto& id : meta.RequiredFieldIds) {
-                requiredIds.insert(id);
-            }
-            break;
-        }
-    }
-    return requiredIds;
+    return app
+        .GetCreateMetaFieldSet(d.newIssueDraft.ProjectKey, d.newIssueDraft.IssueTypeId, d.newIssueDraft.IssueTypeName)
+        .FieldIds;
 }
 
 ImRect s_lastDropZone;

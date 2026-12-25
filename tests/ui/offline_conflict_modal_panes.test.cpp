@@ -357,7 +357,7 @@ void CaseScalarEnterSaves(ImGuiTestContext* ctx, const KeyboardCase& c) {
     ctx->KeyCharsReplace("6");
     IM_CHECK_NO_RET(g_ui.conflictResolveError.empty());
     ctx->KeyPress(ImGuiKey_Enter);
-    const bool saveRan = YieldUntil(ctx, [] { return !g_ui.conflictResolveError.empty(); }, 30);
+    const bool saveRan = YieldUntil(ctx, [] { return !g_ui.conflictResolveError.empty(); });
     IM_CHECK_NO_RET(saveRan);
     IM_CHECK_NO_RET(WindowIsLive(kModalTitle));
     IM_CHECK_STR_EQ_NO_RET(ResolvedText().c_str(), "6");
@@ -409,7 +409,7 @@ std::string TurnedDownScalarSave(ImGuiTestContext* ctx, const char* contextJson,
     }
     ctx->KeyCharsReplace(typed);
     ctx->KeyPress(ImGuiKey_Enter);
-    const bool saveRan = YieldUntil(ctx, [] { return !g_ui.conflictResolveError.empty(); }, 30);
+    const bool saveRan = YieldUntil(ctx, [] { return !g_ui.conflictResolveError.empty(); });
     IM_CHECK_NO_RET(saveRan);
     return g_ui.conflictResolveError;
 }
@@ -477,7 +477,7 @@ void CaseTextCtrlEnterSavesWhenClean(ImGuiTestContext* ctx, const KeyboardCase& 
     ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
     ctx->KeyChars("merged");
     ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
-    const bool saveRan = YieldUntil(ctx, [] { return !g_ui.conflictResolveError.empty(); }, 30);
+    const bool saveRan = YieldUntil(ctx, [] { return !g_ui.conflictResolveError.empty(); });
     IM_CHECK_NO_RET(saveRan);
     IM_CHECK_STR_EQ_NO_RET(ResolvedText().c_str(), "merged");
     const ImGuiID fieldId = ctx->GetID(kTextField);
@@ -515,7 +515,7 @@ void CaseScalarCtrlEnterDoesNotPressFocusedButton(ImGuiTestContext* ctx, const K
     const bool ctrlEnterPressedTheirs = HeldKeyPressedButton(ctx, theirsId);
     ctx->KeyUp(ImGuiMod_Ctrl | ImGuiKey_Enter);
     IM_CHECK_NO_RET(!ctrlEnterPressedTheirs);
-    const bool saveRan = YieldUntil(ctx, [] { return !g_ui.conflictResolveError.empty(); }, 30);
+    const bool saveRan = YieldUntil(ctx, [] { return !g_ui.conflictResolveError.empty(); });
     IM_CHECK_NO_RET(saveRan);
     IM_CHECK_STR_EQ_NO_RET(ResolvedText().c_str(), "6");
 
@@ -874,7 +874,7 @@ void CasePickKeysResolveToEachSide(ImGuiTestContext* ctx, const KeyboardCase& c)
         IM_CHECK_STR_EQ_NO_RET(smatchet::ui::KeyHintDrawnForTest("Use Mine").c_str(), "Alt+M");
         IM_CHECK_STR_EQ_NO_RET(smatchet::ui::KeyHintDrawnForTest("Use Theirs").c_str(), "Alt+T");
         ctx->KeyPress(pick.Chord);
-        const bool resolved = YieldUntil(ctx, [] { return !WindowIsLive(kModalTitle); }, 60);
+        const bool resolved = YieldUntil(ctx, [] { return !WindowIsLive(kModalTitle); });
         if (!resolved) {
             ctx->LogError("the pick key did not resolve the conflict");
         }
@@ -910,7 +910,7 @@ void CaseScalarUnknownMineKeepsQueuedPayload(ImGuiTestContext* ctx, const Keyboa
         IM_CHECK_NO_RET(QueuedPayload(c) == before);
 
         ctx->KeyPress(ImGuiMod_Alt | ImGuiKey_M);
-        const bool resolved = YieldUntil(ctx, [] { return !WindowIsLive(kModalTitle); }, 60);
+        const bool resolved = YieldUntil(ctx, [] { return !WindowIsLive(kModalTitle); });
         IM_CHECK_NO_RET(resolved);
         if (!resolved) {
             return;
@@ -969,7 +969,7 @@ void CaseScalarUntouchedEnterKeepsQueuedPayload(ImGuiTestContext* ctx, const Key
         return;
     }
     ctx->KeyPress(ImGuiKey_Enter);
-    const bool resolved = YieldUntil(ctx, [] { return !WindowIsLive(kModalTitle); }, 60);
+    const bool resolved = YieldUntil(ctx, [] { return !WindowIsLive(kModalTitle); });
     IM_CHECK_NO_RET(resolved);
     IM_CHECK_NO_RET(QueuedPayload(c).find(kQueuedSummary) != std::string::npos);
 }
@@ -1032,7 +1032,7 @@ void CaseDiscardMyEditUndo(ImGuiTestContext* ctx, const KeyboardCase& c) {
     }
     IM_CHECK_NO_RET(SmatchetOfflineConflictDiscardHeldForTest(c.EditId));
     toasts.DismissAllLive();
-    IM_CHECK_NO_RET(QueuedPayload(c).empty());
+    IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return QueuedPayload(c).empty(); })); // a worker deletes it (#2984)
     ctx->SetRef(kHostTitle);
     bool flashed = false;
     const bool forgotten = YieldUntil(

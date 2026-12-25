@@ -384,3 +384,19 @@ TEST_CASE("ConfigNamesCacheKeySite: an answer may be saved under a key only whil
     CHECK(ConfigNamesCacheKeySite(cfg, "Linear")); // no site in the key
     CHECK(ConfigNamesCacheKeySite(cfg, ""));
 }
+
+TEST_CASE("UnnamedAccountMark: only a Linear key built from a team key needs one, and it is not the API key") {
+    TrackerConfig cfg;
+    cfg.TrackerType = "Linear";
+    cfg.LinearTeamKey = "ENG";
+    const std::string key = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    CHECK(smatchet::cache_keys::UnnamedAccountMark(cfg, key).empty()); // no account yet
+    cfg.LinearApiKey = "secret-one";
+    const std::string first = smatchet::cache_keys::UnnamedAccountMark(cfg, key);
+    CHECK(first.size() == 12u);
+    CHECK(smatchet::cache_keys::UnnamedAccountMark(cfg, "Jira@acme.atlassian.net").empty());
+    cfg.LinearApiKey = "secret-two";
+    CHECK(smatchet::cache_keys::UnnamedAccountMark(cfg, key) != first);
+    cfg.LinearTeamId = "7f1c0000-0000-0000-0000-000000000000"; // one team in one workspace
+    CHECK(smatchet::cache_keys::UnnamedAccountMark(cfg, smatchet::cache_keys::TrackerCacheBackendKey(cfg)).empty());
+}

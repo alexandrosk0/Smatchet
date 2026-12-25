@@ -45,7 +45,15 @@ struct LatchedReplayBackend {
     std::shared_ptr<ITrackerIssueMutations> Mutations;    ///< null when there is none or it is unsupported
     std::shared_ptr<ITrackerCollaboration> Collaboration; ///< null when there is none or it is unsupported
     std::string CacheKey;         ///< the site the client was built for: the only rows a pass may send through it
+    std::string PaneId;           ///< the pane the client belongs to
     std::uint64_t Generation = 0; ///< BackendGeneration() at the latch
+};
+
+/// The field options and the payload builder of the tracker one queued row belongs to
+/// (IOfflineQueueDeps::TrackerForQueuedRow).
+struct QueuedRowTracker {
+    std::shared_ptr<const std::vector<TrackerField>> Fields; ///< null when no open pane shows that tracker
+    std::shared_ptr<ITrackerIssueMutations> Mutations;       ///< null like `Fields`, or when edits are unsupported
 };
 
 /// What became of the files a created issue did not get.
@@ -54,6 +62,9 @@ struct CreateLeftoverOutcome {
     std::size_t Rejected = 0;      ///< refused by the tracker: in the failed list
     std::size_t NeedsReview = 0;   ///< refused, but not moved to the failed list: parked until the user acts
     std::vector<std::string> Lost; ///< names of files that could not be kept for a retry
+    /// Positions in the result's AttachmentLeftovers of files whose row could not be stored now (a locked database):
+    /// the copy is still there, so the caller may queue them again.
+    std::vector<std::size_t> Unsaved;
 };
 
 class IOfflineQueueDeps {
@@ -92,6 +103,11 @@ class IOfflineQueueDeps {
     /// thread (`offline.replay_now` over MCP), so separate reads could take one site's key and the next site's client
     /// and send the first site's queued writes to the second (#2871). Any thread.
     virtual LatchedReplayBackend LatchReplayBackend() const = 0;
+
+    /// The catalog and the builder of an open pane whose cache key is `backendKey`, both from that one pane. A queued
+    /// row is resolved with these and never with the focused pane's, which can show another tracker (#2979). `Fields`
+    /// is null when no open pane has that key, and empty while its catalog is not loaded. Any thread.
+    virtual QueuedRowTracker TrackerForQueuedRow(const std::string& backendKey) const = 0;
 
     /// Backend-key namespace for LocalCacheManager ticket reads/writes done by replay
     /// (`IssueCreatePipeline::Run` seeds the cache after a successful create). Returns a copy —
@@ -149,6 +165,11 @@ class IOfflineQueueDeps {
     /// wholesale-replace the NEW backend's ActiveTickets with OLD-key rows. The pre-check
     /// stays useful as a cheap skip of the cache read; this overload is the authoritative gate.
     virtual void RefreshLocalData(std::uint64_t capturedBackendGeneration) = 0;
+
+    /// Show the issues a replay pass created in the pane it ran for: `issueKeys` join the ids that pane owns, and the
+    /// pane is read again from the cache. Without the first step the read leaves them out, because it is limited to the
+    /// ids of the pane's last sync (#2982). Does nothing when the pane was closed or switched tracker since `latched`.
+    virtual void ShowCreatedIssues(const LatchedReplayBackend& latched, const std::vector<std::string>& issueKeys) = 0;
 
     /// Set the "post a `Live tracker backend OK` toast on the next UI frame" latch. Called
     /// after every successful replay so the user sees connectivity recovery without polling.

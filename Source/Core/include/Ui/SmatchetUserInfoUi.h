@@ -10,6 +10,7 @@
 
 #include <future>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -159,6 +160,7 @@ class SmatchetUserInfoUi {
     /// exactly one of the two maps once its fetch completes.
     std::map<std::string, std::vector<TrackerUser>> membersCache_;
     std::map<std::string, std::string> membersErrors_;
+    std::set<std::string> membersReload_; ///< groups whose next fetch must ask the tracker, not the pane's roster
 
     /// Worker-incremented progress for the activity scan (non-copyable; the
     /// worker holds a pointer — safe because this object is app-lifetime and

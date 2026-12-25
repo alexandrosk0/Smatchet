@@ -451,6 +451,9 @@ class TicketSyncService {
     /// The query the current session sent: the config's `JqlQuery`, which callers set from the view's query before
     /// a sync. Latched in StartStreamingSync and copied into the session's stats; UI thread.
     std::string sessionQuery_;
+    /// False from a session's start until its ids were published as the pane's own set: a session that ended early
+    /// leaves them unrecorded, so the next one on the same view does not forget them (#2987). UI thread.
+    bool appliedIdsRecorded_ = true;
     /// Rows the session's convergence removed from the pane, consumed by PublishViewListing; UI thread.
     std::vector<CachedTicket> convergedOutRows_;
     /// Versions of the cached rows as of the session start; worker-thread only (written before the first

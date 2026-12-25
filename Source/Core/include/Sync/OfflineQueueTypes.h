@@ -1,14 +1,18 @@
 #ifndef SMATCHET_SYNC_OFFLINE_QUEUE_TYPES_H
 #define SMATCHET_SYNC_OFFLINE_QUEUE_TYPES_H
 
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
 // Leaf home for the six offline-queue summary result structs shared by
 // Sync/OfflineQueueService.h and AppController.h. Relocated out of AppController.h
 // (where they were nested in the AppController class) to the top-level global
 // namespace so the Sync layer can name them without including AppController.h,
 // severing the Sync to AppController include back-edge (core-include-dag Phase 3).
 // AppController re-exports each via a using-alias so its ~113 includers that
-// reference the former nested names still see an identical type. All six are
-// trivial PODs (two ints) — dependency-free beyond the language.
+// reference the former nested names still see an identical type. All are
+// plain data, dependency-free beyond the standard library.
 
 /** Result of moving dead-letter create rows back to the active offline queue. */
 struct DeadLetterRestoreSummary {
@@ -32,6 +36,7 @@ struct PendingQueueDeleteSummary {
 struct PendingFieldEditDeleteSummary {
     int Deleted = 0;
     int Failed = 0;
+    int Missing = 0; ///< of Failed: rows that were gone already
 };
 
 /** Result of permanently removing dead-letter field-edit rows. */
@@ -44,6 +49,43 @@ struct DeadFieldEditDeleteSummary {
 struct DeadFieldEditRestoreSummary {
     int Restored = 0;
     int Failed = 0;
+};
+
+/** The queue rows one panel action deletes or restores, by table. A `Restore...` id is the row's original id. */
+struct OfflineRowActionRequest {
+    std::vector<std::int64_t> DeleteCreates;
+    std::vector<std::int64_t> DeleteFieldEdits;
+    std::vector<std::int64_t> DeleteDeadCreates;
+    std::vector<std::int64_t> DeleteDeadFieldEdits;
+    std::vector<std::int64_t> RestoreCreates;
+    std::vector<std::int64_t> RestoreFieldEdits;
+
+    std::size_t Size() const {
+        return DeleteCreates.size() + DeleteFieldEdits.size() + DeleteDeadCreates.size() + DeleteDeadFieldEdits.size() +
+               RestoreCreates.size() + RestoreFieldEdits.size();
+    }
+};
+
+/** How many of an OfflineRowActionRequest's rows were changed. */
+struct OfflineRowActionResult {
+    int Done = 0;
+    int Failed = 0;
+};
+
+/** How the user settles a conflicted field edit; the members are ResolveFieldEditConflict's parameters. */
+struct FieldEditResolution {
+    std::int64_t Id = 0;
+    std::string Value;
+    std::string RichKind;
+    std::string Kind = "text"; ///< text | scalar | scalar_mine | unverified
+};
+
+/** What became of a queued field edit the user discarded. */
+enum class FieldEditDiscardOutcome {
+    Deleted,       ///< the row is gone (it may have been gone already)
+    NoCache,       ///< no local cache is open (a recreate is running): nothing was tried
+    OtherDatabase, ///< the cache was recreated since: its row of that id is another edit, and stays
+    Failed,        ///< the row is still queued
 };
 
 #endif // SMATCHET_SYNC_OFFLINE_QUEUE_TYPES_H

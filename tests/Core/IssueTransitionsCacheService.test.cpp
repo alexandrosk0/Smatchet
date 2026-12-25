@@ -25,6 +25,7 @@
 #include <deque>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -52,10 +53,23 @@ TransitionsQuery Query(const std::string& issueId, const std::string& fromStatus
     return q;
 }
 
+// What the tracker reports as the status of "PROJ-1": the service checks it before it remembers a fetched set.
+CachedTicket TicketWithStatus(const std::string& status) {
+    CachedTicket ticket;
+    ticket.id = "PROJ-1";
+    ticket.fieldValues["status"] = status;
+    return ticket;
+}
+
+void ScriptServerStatus(FakeEditMetaDeps& deps, const std::string& status) {
+    deps.Fake()->SetFetchIssuesForKeysResult(true, {TicketWithStatus(status)});
+}
+
 // A Jira-like fake: transitions supported, a lookup store installed, "PROJ-1" scripted with two targets.
 std::shared_ptr<FakeLookupCache> SetUpJiraLike(FakeEditMetaDeps& deps) {
     deps.Fake()->SetSupportsIssueTransitions(true);
     deps.Fake()->SetIssueTransitions("PROJ-1", {Option("2", "In Progress"), Option("3", "Done")});
+    ScriptServerStatus(deps, "1");
     const auto store = std::make_shared<FakeLookupCache>();
     deps.LookupCacheImpl = store;
     return store;
@@ -228,6 +242,7 @@ TEST_SUITE("IssueTransitionsCacheService") {
         deps.Fake()->SetIssueTransitions("PROJ-1", {Option("2", "In Progress")});
         IssueTransitionsCacheService svc(deps);
         TransitionsQuery learnedQ = Query("PROJ-1", "special|1");
+        ScriptServerStatus(deps, "special|1");
         learnedQ.IssueTypeKey = "bug"; // remembered under ("PROJ", "bug", "special|1")
         svc.EnsureIssueTransitionsLoaded(learnedQ);
 
@@ -401,6 +416,72 @@ TEST_SUITE("IssueTransitionsCacheService") {
         CHECK_FALSE(svc.GetAvailableTransitions(q).fromLive);
         CHECK(svc.GetAvailableTransitions(q).options.empty());
         CHECK(store->UpsertCalls.load() == 0);
+    }
+
+    TEST_CASE("the targets of an issue that moved on in a one-way workflow are not remembered (#3017)") {
+        FakeEditMetaDeps deps;
+        const auto store = SetUpJiraLike(deps);
+        store->UpsertLookup("Jira", smatchet::workflow::kLearnedTransitionsKind, "PROJ|bug|1",
+                            smatchet::workflow::SerializeTransitionTargets({Option("2", "In Progress")}));
+        const int upsertsBefore = store->UpsertCalls.load();
+        // The grid still shows To Do; the issue is In Progress, whose only target is Done and which has no way back.
+        deps.Fake()->SetIssueTransitions("PROJ-1", {Option("3", "Done")});
+        ScriptServerStatus(deps, "In Progress");
+        IssueTransitionsCacheService svc(deps);
+        TransitionsQuery q = Query("PROJ-1");
+        q.FromStatusName = "To Do";
+
+        svc.EnsureIssueTransitionsLoaded(q);
+
+        CHECK(store->UpsertCalls.load() == upsertsBefore);
+        // The status read can lag behind the issue (a search index), so it never hides what the issue itself allows.
+        CHECK(svc.GetAvailableTransitions(q).fromLive);
+        deps.ConnectivityImpl = TrackerConnectivityState::TransportDown;
+        const TransitionsLookup offline = svc.GetAvailableTransitions(Query("PROJ-2"));
+        CHECK(offline.fromLearned);
+        REQUIRE(offline.options.size() == 1u);
+        CHECK(offline.options[0].Id == "2");
+    }
+
+    TEST_CASE("a status that cannot be read: the list is live, and nothing is remembered") {
+        FakeEditMetaDeps deps;
+        const auto store = SetUpJiraLike(deps);
+        deps.Fake()->SetFetchIssuesForKeysResult(false, {}, "HTTP 500");
+        IssueTransitionsCacheService svc(deps);
+
+        svc.EnsureIssueTransitionsLoaded(Query("PROJ-1"));
+
+        CHECK(svc.GetAvailableTransitions(Query("PROJ-1")).fromLive);
+        CHECK(store->UpsertCalls.load() == 0);
+    }
+
+    TEST_CASE("the status is asked once: a set that is already remembered costs no second request") {
+        FakeEditMetaDeps deps;
+        SetUpJiraLike(deps);
+        IssueTransitionsCacheService svc(deps);
+        svc.EnsureIssueTransitionsLoaded(Query("PROJ-1"));
+        svc.InvalidateIssueTransitions("PROJ-1");
+        svc.EnsureIssueTransitionsLoaded(Query("PROJ-1"));
+
+        CHECK(deps.Fake()->FetchIssueTransitionsCalls() == 2);
+        CHECK(deps.Fake()->FetchIssuesForKeysCallCount() == 1u);
+    }
+
+    TEST_CASE("a store that refuses the remembered set does not cost the live list") {
+        class RefusingStore : public FakeLookupCache {
+          public:
+            bool UpsertLookup(const std::string&, const std::string&, const std::string&, const std::string&) override {
+                throw std::runtime_error("scripted UpsertLookup throw");
+            }
+        };
+        FakeEditMetaDeps deps;
+        SetUpJiraLike(deps);
+        deps.LookupCacheImpl = std::make_shared<RefusingStore>();
+        IssueTransitionsCacheService svc(deps);
+
+        CHECK_NOTHROW(svc.EnsureIssueTransitionsLoaded(Query("PROJ-1")));
+
+        CHECK(svc.GetAvailableTransitions(Query("PROJ-1")).freshness == DataFreshness::Fresh);
     }
 
     TEST_CASE("a from-status offered by a global or looped transition is remembered without itself") {
@@ -655,6 +736,18 @@ TEST_SUITE("IssueTransitionsCacheService from-status and max age") {
         CHECK(deps.Fake()->FetchIssueTransitionsCalls() == 2);
     }
 
+    TEST_CASE("a fetch whose issue was edited while it ran is not remembered (#3017)") {
+        DeferredEditMetaDeps deps;
+        const auto store = SetUpJiraLike(deps);
+        IssueTransitionsCacheService svc(deps);
+        svc.EnsureIssueTransitionsLoaded(Query("PROJ-1", "1"));
+        svc.InvalidateIssueTransitions("PROJ-1"); // the user's own status change lands before the answer
+        deps.RunAll();
+
+        CHECK_FALSE(svc.GetAvailableTransitions(Query("PROJ-1", "1")).fromLive);
+        CHECK(store->UpsertCalls.load() == 0);
+    }
+
     TEST_CASE("a name resolving to an id after the first fetch costs one extra fetch, not one per frame") {
         FakeEditMetaDeps deps;
         SetUpJiraLike(deps);
@@ -737,6 +830,7 @@ TEST_SUITE("IssueTransitionsCacheService learned-edge tombstones") {
     TEST_CASE("an edge erased while the saved-workflow load holds its row is not brought back by the load") {
         FakeEditMetaDeps deps;
         deps.Fake()->SetSupportsIssueTransitions(true);
+        ScriptServerStatus(deps, "1");
         // The only option from "1" is the global self-target: the edge learned earlier ("1 -> 3") is obsolete.
         deps.Fake()->SetIssueTransitions("PROJ-1", {GlobalSelf()});
         const auto store = std::make_shared<HookedLoadLookupCache>();
@@ -761,6 +855,7 @@ TEST_SUITE("IssueTransitionsCacheService learned-edge tombstones") {
     TEST_CASE("an edge learned again after an erase is offered again") {
         FakeEditMetaDeps deps;
         deps.Fake()->SetSupportsIssueTransitions(true);
+        ScriptServerStatus(deps, "1");
         const auto store = std::make_shared<FakeLookupCache>();
         deps.LookupCacheImpl = store;
         IssueTransitionsCacheService svc(deps);
@@ -784,6 +879,7 @@ TEST_SUITE("IssueTransitionsCacheService learned-edge tombstones") {
     TEST_CASE("an erase does not touch another status's edge") {
         FakeEditMetaDeps deps;
         deps.Fake()->SetSupportsIssueTransitions(true);
+        ScriptServerStatus(deps, "1");
         const auto store = std::make_shared<HookedLoadLookupCache>();
         store->UpsertLookup("Jira", smatchet::workflow::kLearnedTransitionsKind, "PROJ|bug|2",
                             smatchet::workflow::SerializeTransitionTargets({Option("4", "Review")}));
@@ -952,6 +1048,20 @@ TEST_SUITE("IssueTransitionsCacheService live map bound") {
     TEST_CASE("real threads: prune races fetches and lookups without a data race") {
         smatchet_tests::ScopedLimits limits([](smatchet::limits::LimitsConfig& l) { l.TransitionsLiveCacheMax = 16; });
         FakeEditMetaDeps deps;
+        // The fake counts its keyed reads without a lock, and here several workers read at once.
+        class SerialReads : public smatchet_tests::FakeTrackerClient {
+          public:
+            Result<std::vector<CachedTicket>, TrackerError>
+            FetchIssuesForKeys(const TrackerConfig& cfg, const std::vector<std::string>& issueKeys,
+                               const ViewsStore& views) override {
+                std::lock_guard<std::mutex> lock(readMutex_);
+                return FakeTrackerClient::FetchIssuesForKeys(cfg, issueKeys, views);
+            }
+
+          private:
+            std::mutex readMutex_;
+        };
+        deps.BackendImpl = std::make_shared<SerialReads>();
         deps.Fake()->SetSupportsIssueTransitions(true);
         for (int i = 1; i <= 64; ++i) {
             deps.Fake()->SetIssueTransitions(IssueId(i), {Option("2", "In Progress")});
@@ -1052,6 +1162,7 @@ TEST_SUITE("IssueTransitionsCacheService learned workflow retention") {
                             smatchet::workflow::SerializeTransitionTargets({Option("3", "Done")}));
         deps.Fake()->SetSupportsIssueTransitions(true);
         deps.Fake()->SetIssueTransitions("PROJ-1", {Option("2", "In Progress"), Option("3", "Done")});
+        ScriptServerStatus(deps, "1");
         deps.LookupCacheImpl = store;
         store->StampEpochSec = 0; // writes from now on carry the real time
         IssueTransitionsCacheService svc(deps);
@@ -1071,12 +1182,14 @@ TEST_SUITE("IssueTransitionsCacheService learned workflow retention") {
         FakeEditMetaDeps deps; // focused pane: "Jira"
         const auto store = SetUpJiraLike(deps);
         OtherPane other(TrackerConnectivityState::AuthenticatedReachable);
+        other.Backend->SetFetchIssuesForKeysResult(true, {TicketWithStatus("1")});
         IssueTransitionsCacheService svc(deps);
 
         svc.EnsureIssueTransitionsLoaded(Query("PROJ-1"), other.Source);
 
         CHECK(other.Backend->FetchIssueTransitionsCalls() == 1);
         CHECK(deps.Fake()->FetchIssueTransitionsCalls() == 0);
+        CHECK(deps.Fake()->FetchIssuesForKeysCallCount() == 0u); // its status is not asked of the focused tracker
         const TransitionsLookup lookup = svc.GetAvailableTransitions(Query("PROJ-1"), other.Source);
         CHECK(lookup.applicable);
         CHECK(lookup.fromLive);

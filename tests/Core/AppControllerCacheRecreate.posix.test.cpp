@@ -177,6 +177,7 @@ TEST_CASE("AppController cache recreate: every live pane is emptied and re-armed
         CachedTicket stale;
         stale.id = "OLD-1";
         other->ActiveTickets.push_back(stale);
+        other->syncAppliedIds_.insert("OLD-1"); // loaded by its last sync, and gone with the file all the same (#2987)
         other->activeTicketsPublished_ = std::make_shared<const std::vector<CachedTicket>>(other->ActiveTickets);
     }
     other->initialSyncKicked = true;

@@ -53,9 +53,9 @@ class FakeConnectivityDeps : public IConnectivityDeps {
 
     bool IsShuttingDown() const override { return ShuttingDownImpl; }
 
-    const std::string& FocusedFieldCatalogError() const override { return CatalogErrorImpl; }
+    std::string FocusedFieldCatalogError() const override { return CatalogErrorImpl; }
     bool FocusedFieldCatalogErrorTransient() const override { return CatalogErrorTransientImpl; }
-    const std::string& FocusedFieldCatalogWarning() const override { return CatalogWarningImpl; }
+    std::string FocusedFieldCatalogWarning() const override { return CatalogWarningImpl; }
 
     void ClearFocusedFieldCatalogWarning() override {
         ++ClearWarningCalls;

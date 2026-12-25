@@ -401,7 +401,8 @@ CreateLeftoverOutcome PendingActionQueueService::QueueCreateLeftovers(const std:
                                                                       const std::string& issueKey,
                                                                       const IssueCreateResult& result) {
     CreateLeftoverOutcome outcome;
-    for (const AttachmentUploadLeftover& leftover : result.AttachmentLeftovers) {
+    for (std::size_t i = 0; i < result.AttachmentLeftovers.size(); ++i) {
+        const AttachmentUploadLeftover& leftover = result.AttachmentLeftovers[i];
         StagedAttachment file = leftover.Attachment;
         const auto lose = [&](const std::string& why) {
             outcome.Lost.push_back(smatchet::attachments::SanitizeFileName(file.FileName));
@@ -433,7 +434,9 @@ CreateLeftoverOutcome PendingActionQueueService::QueueCreateLeftovers(const std:
         const SubmitOutcome queued = Enqueue(PendingActionKind::AttachmentAdd, backendKey, issueKey, payload,
                                              rejected ? PendingActionState::kNeedsReview : state);
         if (queued.K != SubmitOutcome::Kind::Queued) {
-            lose(queued.Error);
+            LOG_WARN("PendingActionQueueService: the row for an attachment of %s could not be stored: %s",
+                     issueKey.c_str(), queued.Error.c_str());
+            outcome.Unsaved.push_back(i);
             continue;
         }
         if (!rejected) {

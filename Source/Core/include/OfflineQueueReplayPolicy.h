@@ -30,4 +30,13 @@ inline bool ShouldArchive(int currentAttempts, int maxAttempts = kMaxReplayAttem
     return currentAttempts >= maxAttempts;
 }
 
+/// Seconds until the next pass over the queued creates. A pass that sent nothing had only rows to wait for: another
+/// Smatchet's send is over soon, anything else needs the user.
+inline int CreateReplayDelaySec(bool hadRows, bool ranCreate, bool leftToOtherRun, bool onlyFailures) {
+    if (hadRows && !ranCreate) {
+        return leftToOtherRun ? 30 : 300;
+    }
+    return onlyFailures ? 30 : 5;
+}
+
 } // namespace OfflineQueueReplayPolicy

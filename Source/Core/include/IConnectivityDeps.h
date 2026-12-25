@@ -47,18 +47,17 @@ class IConnectivityDeps {
     /// IEditMetaDeps::IsShuttingDown; the one adapter override satisfies both interfaces.
     virtual bool IsShuttingDown() const = 0;
 
-    /// LIVE-focus catalog error/warning reads. Return const-ref (no allocation) so the per-frame
-    /// banner formatter stays cheap and callers may bind a reference. Forward to the focused
-    /// context's catalog UNLOCKED (UI-thread-only contract); do not take availableFieldsMutex_.
-    virtual const std::string& FocusedFieldCatalogError() const = 0;
+    /// LIVE-focus catalog error/warning reads: copies taken under the catalog's mutex, because a catalog worker
+    /// replaces these texts under it (#2988). Both are empty while the tracker answers, so the copy costs nothing then.
+    virtual std::string FocusedFieldCatalogError() const = 0;
     /// Whether FocusedFieldCatalogError is transport-shaped — classified at the catalog fetch's
     /// flatten seam (N12 item 13b); the degraded-probe-interval check branches on this.
     virtual bool FocusedFieldCatalogErrorTransient() const = 0;
-    virtual const std::string& FocusedFieldCatalogWarning() const = 0;
+    virtual std::string FocusedFieldCatalogWarning() const = 0;
 
     /// Clear the LIVE-focus catalog warning and bump its revision. Paired so a recovery / live
     /// success can drop a stale offline catalog banner and force a UI re-evaluation. The adapter
-    /// latches the focused catalog once and performs both under the UI-thread-only contract.
+    /// clears the text under the catalog's mutex.
     virtual void ClearFocusedFieldCatalogWarning() = 0;
     virtual void BumpFocusedFieldCatalogRevision() = 0;
 

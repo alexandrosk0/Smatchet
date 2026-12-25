@@ -5,6 +5,7 @@
 #include "ILookupCache.h"
 #include "ITrackerBackend.h"
 #include "ITrackerFieldCatalog.h"
+#include "ITrackerIssueReader.h"
 #include "LearnedWorkflowPure.h"
 #include "Logger.h"
 #include "OfflineFirstPure.h"
@@ -131,6 +132,8 @@ void IssueTransitionsCacheService::EnsureIssueTransitionsLoaded(const Transition
             // Everything that can throw, the config load included, runs inside RunKeyedFetch: its guard
             // records a failure on every exit, so a throw can never leave the ticket in flight.
             using FetchResult = Result<LiveTransitions, TrackerError>;
+            LearnOutcome learned = LearnOutcome::Skipped;
+            std::vector<TrackerFieldOption> remember;
             const auto fetchBody = [&]() {
                 const TrackerConfig useCfg = haveCfg ? cfg : ConfigManager::Load();
                 auto r = catalog->FetchIssueTransitions(useCfg, q.IssueId);
@@ -142,19 +145,31 @@ void IssueTransitionsCacheService::EnsureIssueTransitionsLoaded(const Transition
                 LiveTransitions live;
                 live.IssueId = q.IssueId;
                 live.FromStatusKey = q.FromStatusKey;
-                const LearnOutcome learned = RememberLearned(backendKey, q, r.value(), store);
+                learned = ClassifyLearnable(q, r.value(), remember);
                 live.ServerElsewhere = learned == LearnOutcome::ServerElsewhere;
-                LOG_TRACE("cache.lookup: transitions fetched issue=%s options=%zu learned=%s", q.IssueId.c_str(),
-                          r.value().size(),
-                          learned == LearnOutcome::Remembered
-                              ? "remembered"
-                              : (learned == LearnOutcome::Erased
-                                     ? "erased (tombstone)"
-                                     : (learned == LearnOutcome::ServerElsewhere ? "server-elsewhere" : "skipped")));
                 live.Options = std::move(r.value());
                 return FetchResult::Ok(std::move(live));
             };
-            smatchet::offline::RunKeyedFetch(live_, ticket, fetchBody, [this]() { return deps_.SteadyNow(); });
+            const bool accepted =
+                smatchet::offline::RunKeyedFetch(live_, ticket, fetchBody, [this]() { return deps_.SteadyNow(); });
+            // Only from a result that was kept: one dropped because the issue's status was edited meanwhile says
+            // nothing about the status the query named (#3017).
+            if (accepted) {
+                try {
+                    // After the list is shown: this second read can be slow, and only saving needs it.
+                    if (learned == LearnOutcome::Remembered || learned == LearnOutcome::Erased) {
+                        learned = ConfirmFromStatus(*backend, haveCfg ? cfg : ConfigManager::Load(), backendKey, q,
+                                                    remember, learned);
+                    }
+                    RememberLearned(backendKey, q, remember, learned, store);
+                } catch (const std::exception& ex) {
+                    // The live list is already stored and shown; only the offline copy is missing.
+                    LOG_WARN("IssueTransitionsCacheService: the next statuses of %s could not be saved: %s",
+                             q.IssueId.c_str(), ex.what());
+                }
+            }
+            LOG_TRACE("cache.lookup: transitions fetched issue=%s accepted=%d learned=%s", q.IssueId.c_str(),
+                      accepted ? 1 : 0, LearnOutcomeName(learned));
         });
     } catch (const std::exception& ex) {
         // The launch itself failed (or, with an inline runner, the fetch threw): record a failure so
@@ -258,59 +273,112 @@ void IssueTransitionsCacheService::EnsureLearnedLoaded(const std::string& backen
         });
 }
 
-IssueTransitionsCacheService::LearnOutcome
-IssueTransitionsCacheService::RememberLearned(const std::string& backendKey, const TransitionsQuery& q,
-                                              const std::vector<TrackerFieldOption>& options,
-                                              const std::shared_ptr<ILookupCache>& store) {
-    if (options.empty()) {
-        return LearnOutcome::Skipped;
+const char* IssueTransitionsCacheService::LearnOutcomeName(LearnOutcome outcome) {
+    switch (outcome) {
+    case LearnOutcome::Remembered:
+        return "remembered";
+    case LearnOutcome::Erased:
+        return "erased (tombstone)";
+    case LearnOutcome::ServerElsewhere:
+        return "server-elsewhere";
+    case LearnOutcome::Skipped:
+        break;
     }
-    const std::string learnedKey =
-        smatchet::workflow::BuildLearnedTransitionsKey(q.ProjectKey, q.IssueTypeKey, q.FromStatusKey);
-    if (learnedKey.empty()) {
+    return "skipped";
+}
+
+bool IssueTransitionsCacheService::IsFromStatus(const TransitionsQuery& q, const std::string& id,
+                                                const std::string& name) {
+    return (!id.empty() && id == q.FromStatusKey) ||
+           (!q.FromStatusName.empty() && !name.empty() && ToLowerAsciiCopy(name) == ToLowerAsciiCopy(q.FromStatusName));
+}
+
+IssueTransitionsCacheService::LearnOutcome
+IssueTransitionsCacheService::ClassifyLearnable(const TransitionsQuery& q,
+                                                const std::vector<TrackerFieldOption>& options,
+                                                std::vector<TrackerFieldOption>& remember) {
+    if (options.empty() ||
+        smatchet::workflow::BuildLearnedTransitionsKey(q.ProjectKey, q.IssueTypeKey, q.FromStatusKey).empty()) {
         return LearnOutcome::Skipped;
     }
     // The from-status itself among the targets means the issue moved on the server (these targets
     // belong to another from-status) — unless a global or looped transition offers it, which Jira lists
     // from every status (every status of a team-managed workflow allows all). Such a self-target is
     // dropped from what is remembered; the combo always shows the current status anyway.
-    std::vector<TrackerFieldOption> remembered;
-    remembered.reserve(options.size());
+    remember.reserve(options.size());
     for (const TrackerFieldOption& opt : options) {
-        const bool isFromStatus =
-            opt.Id == q.FromStatusKey || (!q.FromStatusName.empty() && !opt.Value.empty() &&
-                                          ToLowerAsciiCopy(opt.Value) == ToLowerAsciiCopy(q.FromStatusName));
-        if (isFromStatus) {
-            if (!opt.ReachableFromAnyStatus) {
-                return LearnOutcome::ServerElsewhere;
-            }
-            continue;
+        if (!IsFromStatus(q, opt.Id, opt.Value)) {
+            remember.push_back(opt);
+        } else if (!opt.ReachableFromAnyStatus) {
+            return LearnOutcome::ServerElsewhere;
         }
-        remembered.push_back(opt);
     }
-    if (remembered.empty()) {
-        // Every option was a global or looped self-target, so this status has no other move now. An
-        // edge learned from an earlier fetch is obsolete and must not be offered offline.
-        {
-            const std::string memoryKey = LearnedMemoryKey(backendKey, learnedKey);
-            std::lock_guard<std::mutex> lock(learnedMutex_);
+    // Every option was a global or looped self-target: this status has no other move now, so an edge learned from an
+    // earlier fetch is obsolete and must not be offered offline.
+    return remember.empty() ? LearnOutcome::Erased : LearnOutcome::Remembered;
+}
+
+IssueTransitionsCacheService::LearnOutcome IssueTransitionsCacheService::ConfirmFromStatus(
+    ITrackerBackend& backend, const TrackerConfig& cfg, const std::string& backendKey, const TransitionsQuery& q,
+    const std::vector<TrackerFieldOption>& remember, LearnOutcome learned) const {
+    if (learned == LearnOutcome::Remembered) {
+        const std::string memoryKey = LearnedMemoryKey(
+            backendKey, smatchet::workflow::BuildLearnedTransitionsKey(q.ProjectKey, q.IssueTypeKey, q.FromStatusKey));
+        std::lock_guard<std::mutex> lock(learnedMutex_);
+        const auto known = learned_.find(memoryKey);
+        if (known != learned_.end() && smatchet::workflow::SerializeTransitionTargets(known->second) ==
+                                           smatchet::workflow::SerializeTransitionTargets(remember)) {
+            return learned; // nothing new to save, so nothing to confirm
+        }
+    }
+    Result<std::vector<CachedTicket>, TrackerError> issue =
+        Result<std::vector<CachedTicket>, TrackerError>::Ok(std::vector<CachedTicket>());
+    try {
+        issue = backend.Reader().FetchIssuesForKeys(cfg, {q.IssueId}, ViewsStore());
+    } catch (const std::exception& ex) { // the next statuses are here already: only saving them needed this read
+        LOG_WARN("IssueTransitionsCacheService: reading the status of %s failed: %s", q.IssueId.c_str(), ex.what());
+    }
+    if (!issue.has_value() || issue.value().size() != 1u) {
+        LOG_DEBUG("IssueTransitionsCacheService: the status of %s is not known; its next statuses are not saved",
+                  q.IssueId.c_str());
+        return LearnOutcome::Skipped;
+    }
+    const std::string status = issue.value().front().GetFieldValue("status");
+    if (!status.empty() && IsFromStatus(q, status, status)) {
+        return learned;
+    }
+    // Another status, or one this query cannot name. Not saved, but still offered: this read can come from a search
+    // index that lags behind the issue, while the next statuses are the issue's own.
+    return LearnOutcome::Skipped;
+}
+
+void IssueTransitionsCacheService::RememberLearned(const std::string& backendKey, const TransitionsQuery& q,
+                                                   const std::vector<TrackerFieldOption>& remember,
+                                                   LearnOutcome learned, const std::shared_ptr<ILookupCache>& store) {
+    if (learned != LearnOutcome::Remembered && learned != LearnOutcome::Erased) {
+        return;
+    }
+    const std::string learnedKey =
+        smatchet::workflow::BuildLearnedTransitionsKey(q.ProjectKey, q.IssueTypeKey, q.FromStatusKey);
+    const std::string memoryKey = LearnedMemoryKey(backendKey, learnedKey);
+    const bool erase = learned == LearnOutcome::Erased;
+    {
+        std::lock_guard<std::mutex> lock(learnedMutex_);
+        if (erase) {
             learned_.erase(memoryKey);
             learnedErased_.insert(memoryKey);
+        } else {
+            learned_[memoryKey] = remember;
+            learnedErased_.erase(memoryKey);
         }
-        if (store) {
-            store->DeleteLookup(backendKey, smatchet::workflow::kLearnedTransitionsKind, learnedKey);
-        }
-        return LearnOutcome::Erased;
     }
-    {
-        const std::string memoryKey = LearnedMemoryKey(backendKey, learnedKey);
-        std::lock_guard<std::mutex> lock(learnedMutex_);
-        learned_[memoryKey] = remembered;
-        learnedErased_.erase(memoryKey);
+    if (!store) {
+        return;
     }
-    if (store) {
+    if (erase) {
+        store->DeleteLookup(backendKey, smatchet::workflow::kLearnedTransitionsKind, learnedKey);
+    } else {
         store->UpsertLookup(backendKey, smatchet::workflow::kLearnedTransitionsKind, learnedKey,
-                            smatchet::workflow::SerializeTransitionTargets(remembered));
+                            smatchet::workflow::SerializeTransitionTargets(remember));
     }
-    return LearnOutcome::Remembered;
 }

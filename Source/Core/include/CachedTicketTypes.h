@@ -72,6 +72,11 @@ struct PendingCreate {
     int Attempts = 0;
     std::string LastError;
     std::int64_t CreatedAtEpochSec = 0;
+    /// When the row was claimed for a send (ISyncCache::ClaimPendingCreate); 0 while it is not. A claimed row was
+    /// sent, or is being sent, and nobody stored the outcome: it is never sent again on its own (#2892).
+    std::int64_t ClaimedAtEpochSec = 0;
+    /// True when this cache connection made the claim. Another connection is another process, or an earlier run.
+    bool ClaimIsOwn = false;
 };
 
 /**

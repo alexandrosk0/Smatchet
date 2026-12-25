@@ -90,15 +90,25 @@ class ISyncCache {
     // --- Pending creates ---
     virtual std::int64_t EnqueuePendingCreate(const std::string& backendKey, const std::string& payload) = 0;
     virtual std::vector<PendingCreate> LoadPendingCreates() = 0;
+    /// Leaves the claim as it is; ReleasePendingCreate is the write that ends one.
     virtual void UpdatePendingCreate(std::int64_t id, int attempts, const std::string& lastError) = 0;
-    virtual void DeletePendingCreate(std::int64_t id) = 0;
+    /// Marks the row as being sent, in one statement, before the create request goes out. False when the row is gone
+    /// or already claimed: the caller must then not send it. The claim ends with ReleasePendingCreate, or with the row.
+    virtual bool ClaimPendingCreate(std::int64_t id) = 0;
+    /// Ends the claim of a row whose create provably did not land, so that a later pass sends it again.
+    virtual void ReleasePendingCreate(std::int64_t id, int attempts, const std::string& lastError) = 0;
+    /// The queue deletes below return whether a row was removed.
+    virtual bool DeletePendingCreate(std::int64_t id) = 0;
+    /// The user's delete: like DeletePendingCreate, but it leaves a row whose create is being sent (claimed less than
+    /// kMaxSendingClaimLeaseSec ago) alone and returns false, in one statement.
+    virtual bool DiscardPendingCreate(std::int64_t id) = 0;
     virtual void ArchivePendingCreate(std::int64_t id, const std::string& terminalReason,
                                       const std::string& terminalError) = 0;
     virtual void UpdatePendingCreatePayload(std::int64_t id, const std::string& payload) = 0;
     virtual std::vector<DeadPendingCreate> LoadDeadPendingCreates() = 0;
     virtual std::size_t GetDeadPendingCreateCount() = 0;
     virtual bool RestoreDeadPendingCreate(std::int64_t originalPendingId) = 0;
-    virtual void DeleteDeadPendingCreate(std::int64_t deadId) = 0;
+    virtual bool DeleteDeadPendingCreate(std::int64_t deadId) = 0;
 
     // --- Pending field edits ---
     // NOTE (ADR-0020): the default arguments below are part of the contract and MUST stay
@@ -111,14 +121,14 @@ class ISyncCache {
                                                  bool hasOriginalValue = false) = 0;
     virtual std::vector<PendingFieldEditRecord> LoadPendingFieldEdits() = 0;
     virtual void UpdatePendingFieldEdit(std::int64_t id, int attempts, const std::string& lastError) = 0;
-    virtual void DeletePendingFieldEdit(std::int64_t id) = 0;
+    virtual bool DeletePendingFieldEdit(std::int64_t id) = 0;
     virtual void MarkFieldEditConflict(std::int64_t id, const std::string& contextJson) = 0;
     virtual void ResolveFieldEditConflict(std::int64_t id, const std::string& resolvedPayloadJson) = 0;
     virtual void ArchivePendingFieldEdit(std::int64_t id, const std::string& terminalReason,
                                          const std::string& terminalError) = 0;
     virtual std::vector<DeadPendingFieldEdit> LoadDeadPendingFieldEdits() = 0;
     virtual bool RestoreDeadPendingFieldEdit(std::int64_t originalPendingId) = 0;
-    virtual void DeleteDeadPendingFieldEdit(std::int64_t deadId) = 0;
+    virtual bool DeleteDeadPendingFieldEdit(std::int64_t deadId) = 0;
 
     // --- cache_meta flags (idempotent, set-once) ---
     virtual bool HasCacheMetaFlag(const std::string& key) = 0;

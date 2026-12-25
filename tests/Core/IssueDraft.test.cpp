@@ -490,3 +490,17 @@ TEST_CASE("IssueDraftHelpers::DefaultNewIssueInheritFieldIds returns the canonic
     CHECK(std::find(ids.begin(), ids.end(), "priority") != ids.end());
     CHECK(std::find(ids.begin(), ids.end(), "labels") != ids.end());
 }
+
+TEST_CASE("MakeFreshCreate: a queued draft opened again has no issue key and no account mark (#2882)") {
+    IssueDraft draft;
+    draft.ExistingIssueKey = "ENG-12";
+    draft.QueuedAccountMark = "0123456789ab";
+    draft.FieldValues["issuekey"] = "ENG-12";
+    draft.FieldValues["key"] = "ENG-12";
+    draft.FieldValues["summary"] = "X";
+    IssueDraftHelpers::MakeFreshCreate(draft);
+    CHECK(draft.ExistingIssueKey.empty());
+    CHECK(draft.QueuedAccountMark.empty()); // kept, the row would go back to the failed list each time
+    CHECK(draft.FieldValues.size() == 1u);
+    CHECK(draft.FieldValues.count("summary") == 1u);
+}

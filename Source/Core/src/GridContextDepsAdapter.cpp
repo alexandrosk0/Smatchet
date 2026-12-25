@@ -83,8 +83,10 @@ std::shared_ptr<ITrackerCollaboration> GridContextDepsAdapter::CollaborationShar
 
 LatchedReplayBackend GridContextDepsAdapter::LatchReplayBackend() const {
     // One ctx() resolution and one latch: a focus-following adapter could otherwise mix two panes as well.
-    LatchedBackend latched = ctx().LatchBackend();
+    const GridLiveContext& pane = ctx();
+    LatchedBackend latched = pane.LatchBackend();
     LatchedReplayBackend out;
+    out.PaneId = pane.PaneId;
     out.CacheKey = std::move(latched.CacheKey);
     out.Generation = latched.Generation;
     const std::shared_ptr<ITrackerBackend>& client = latched.Backend;
@@ -97,6 +99,49 @@ LatchedReplayBackend GridContextDepsAdapter::LatchReplayBackend() const {
     }
     if (ITrackerCollaboration* const collaboration = client->Collaboration()) {
         out.Collaboration = std::shared_ptr<ITrackerCollaboration>(client, collaboration);
+    }
+    return out;
+}
+
+QueuedRowTracker GridContextDepsAdapter::TrackerForQueuedRow(const std::string& backendKey) const {
+    QueuedRowTracker out;
+    if (backendKey.empty()) {
+        return out;
+    }
+    std::vector<const GridLiveContext*> panes{&ctx()}; // the focused pane first: its catalog is the likeliest loaded
+    {
+        // Pointers only under the map lock (#1457 order); a pane retired meanwhile stays readable as a husk.
+        std::lock_guard<std::mutex> mapLk(app_.gridContextsMutex_);
+        for (const auto& entry : app_.gridContexts_) {
+            if (entry.second && entry.second.get() != panes.front()) {
+                panes.push_back(entry.second.get());
+            }
+        }
+    }
+    for (const GridLiveContext* pane : panes) {
+        const LatchedBackend latched = pane->LatchBackend();
+        if (!latched.Backend || latched.CacheKey != backendKey) {
+            continue;
+        }
+        std::shared_ptr<const std::vector<TrackerField>> fields;
+        {
+            const GridContextFieldCatalog& cat = pane->fieldCatalog;
+            std::lock_guard<std::mutex> lk(cat.availableFieldsMutex_);
+            fields = cat.AvailableFields;
+        }
+        if (!fields || pane->backendGeneration_.load() != latched.Generation) {
+            continue; // the pane switched tracker between the two reads: the catalog may be the other tracker's
+        }
+        if (out.Fields && fields->empty()) {
+            continue; // no better than the pane found already
+        }
+        ITrackerIssueMutations* const mutations = latched.Backend->Mutations();
+        out.Fields = std::move(fields);
+        out.Mutations = mutations != nullptr ? std::shared_ptr<ITrackerIssueMutations>(latched.Backend, mutations)
+                                             : std::shared_ptr<ITrackerIssueMutations>();
+        if (!out.Fields->empty()) {
+            return out;
+        }
     }
     return out;
 }
@@ -137,6 +182,15 @@ void GridContextDepsAdapter::RefreshLocalData() { app_.RefreshLocalData(); }
 // wrong pane.
 void GridContextDepsAdapter::RefreshLocalData(std::uint64_t capturedBackendGeneration) {
     app_.RefreshLocalDataCheckedImpl_(ctx(), &capturedBackendGeneration);
+}
+
+void GridContextDepsAdapter::ShowCreatedIssues(const LatchedReplayBackend& latched,
+                                               const std::vector<std::string>& issueKeys) {
+    PendingActionTarget pane;
+    pane.PaneId = latched.PaneId;
+    pane.BackendKey = latched.CacheKey;
+    pane.BackendGeneration = latched.Generation;
+    app_.ShowSavedTicketsInPane_(pane, issueKeys);
 }
 
 void GridContextDepsAdapter::RequestDeferredLiveTrackerBackendSuccessNotify() {
@@ -278,6 +332,18 @@ smatchet::sync::TrackerTrafficSample GridContextDepsAdapter::SampleTrackerTraffi
 void GridContextDepsAdapter::PublishOwnedTicketIds(const std::vector<std::string>& ids) {
     GridLiveContext& c = ctx();
     app_.SetPaneOwnedTicketIds(c.CacheBackendKeyCopy(), c.PaneId, ids);
+}
+
+void GridContextDepsAdapter::ResetSyncAppliedIds() {
+    GridLiveContext& c = ctx();
+    std::lock_guard<std::mutex> lock(c.activeTicketsMutex_);
+    c.syncAppliedIds_.clear();
+}
+
+void GridContextDepsAdapter::NoteSyncAppliedIds(const std::vector<std::string>& ids) {
+    GridLiveContext& c = ctx();
+    std::lock_guard<std::mutex> lock(c.activeTicketsMutex_);
+    c.syncAppliedIds_.insert(ids.begin(), ids.end());
 }
 
 void GridContextDepsAdapter::PublishViewListedIds(const std::vector<std::string>& ids) {
@@ -483,25 +549,25 @@ std::int64_t GridContextDepsAdapter::EnqueueOfflineFieldEdit(const std::string& 
 // DISTINCT from the ctx()-routed BackendShared() / catalog accessors above (Phase 3 R1): the
 // connectivity FSM re-resolves the FOCUSED context LIVE every call, so these forward to
 // app_.BackendShared() / app_.fieldCatalog() (focused-context routing), NOT ctx(). IsShuttingDown()
-// is reused from the IEditMetaDeps override above. Catalog reads/clears stay UNLOCKED — preserving
-// the UI-thread-only single-kick-time-latch discipline (no availableFieldsMutex_).
+// is reused from the IEditMetaDeps override above. Catalog reads and clears take availableFieldsMutex_, like the
+// catalog workers that write them.
 
 std::shared_ptr<ITrackerBackend> GridContextDepsAdapter::FocusedBackendShared() const { return app_.BackendShared(); }
 
-const std::string& GridContextDepsAdapter::FocusedFieldCatalogError() const {
-    return app_.fieldCatalog().LastTrackerFieldCatalogError;
-}
+std::string GridContextDepsAdapter::FocusedFieldCatalogError() const { return app_.fieldCatalog().ErrorCopy(); }
 
 bool GridContextDepsAdapter::FocusedFieldCatalogErrorTransient() const {
-    return app_.fieldCatalog().LastTrackerFieldCatalogErrorTransient;
+    const GridContextFieldCatalog& cat = app_.fieldCatalog();
+    std::lock_guard<std::mutex> lock(cat.availableFieldsMutex_);
+    return cat.LastTrackerFieldCatalogErrorTransient;
 }
 
-const std::string& GridContextDepsAdapter::FocusedFieldCatalogWarning() const {
-    return app_.fieldCatalog().LastTrackerFieldCatalogWarning;
-}
+std::string GridContextDepsAdapter::FocusedFieldCatalogWarning() const { return app_.fieldCatalog().WarningCopy(); }
 
 void GridContextDepsAdapter::ClearFocusedFieldCatalogWarning() {
-    app_.fieldCatalog().LastTrackerFieldCatalogWarning.clear();
+    GridContextFieldCatalog& cat = app_.fieldCatalog();
+    std::lock_guard<std::mutex> lock(cat.availableFieldsMutex_);
+    cat.LastTrackerFieldCatalogWarning.clear();
 }
 
 void GridContextDepsAdapter::BumpFocusedFieldCatalogRevision() {

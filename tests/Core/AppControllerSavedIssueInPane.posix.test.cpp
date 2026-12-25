@@ -1,0 +1,359 @@
+// Rows the app itself saves for a pane (a created issue, a Bulk Import prefetch) must show there although the pane's
+// last sync did not list them (#2982, #2983), and a queued row is resolved with the options of its own tracker (#2979).
+// Real headless AppController: the pane-scoped cache read and the pane map are what these cases pin.
+
+#include <doctest/doctest.h>
+
+#include "Config/CacheBackendKeyPure.h"
+#include "../support/FakeTrackerClient.h"
+#include "../support/OfflineQueueTestEnv.h"
+
+#include "AppController.h"
+#include "ConfigManager.h"
+#include "GridContextDepsAdapter.h"
+#include "GridLiveContext.h"
+#include "ISyncCache.h"
+#include "IssueCreatePipeline.h"
+#include "IssueDraft.h"
+#include "OfflineQueueService.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <memory>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace {
+
+const char* const kKey = "Jira@saved-issue.example";
+
+/// Counts the keyed reads across threads.
+class CountingClient : public smatchet_tests::FakeTrackerClient {
+  public:
+    std::function<void()> OnCreate; ///< runs while a create is out
+    Result<std::string, TrackerError> CreateIssue(const nlohmann::json& fields) override {
+        if (OnCreate) {
+            OnCreate();
+        }
+        return FakeTrackerClient::CreateIssue(fields);
+    }
+    std::shared_ptr<std::atomic<int>> Reads = std::make_shared<std::atomic<int>>(0);
+    explicit CountingClient(const std::string& type = "Jira") : FakeTrackerClient(type) {
+        SetBuildCreatePayloadResult(true, nlohmann::json::object());
+    }
+    Result<std::vector<CachedTicket>, TrackerError> FetchIssuesForKeys(const TrackerConfig& cfg,
+                                                                       const std::vector<std::string>& issueKeys,
+                                                                       const ViewsStore& views) override {
+        Result<std::vector<CachedTicket>, TrackerError> result =
+            FakeTrackerClient::FetchIssuesForKeys(cfg, issueKeys, views);
+        ++*Reads;
+        return result;
+    }
+};
+
+CachedTicket Row(const std::string& id, const std::string& summary) {
+    CachedTicket t;
+    t.id = id;
+    t.fieldValues["summary"] = summary;
+    return t;
+}
+
+bool Shows(const GridLiveContext& pane, const std::string& id) {
+    const std::shared_ptr<const std::vector<CachedTicket>> rows = pane.ActiveTicketsSnapshot();
+    return rows && std::any_of(rows->begin(), rows->end(), [&id](const CachedTicket& t) { return t.id == id; });
+}
+
+template <typename Pred> bool WaitUntil(Pred done) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (!done()) {
+        if (std::chrono::steady_clock::now() > deadline) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    return true;
+}
+
+IssueDraft Draft() {
+    IssueDraft draft;
+    draft.ProjectKey = "PROJ";
+    draft.IssueTypeId = "10001";
+    draft.IssueTypeName = "Story";
+    draft.FieldValues["summary"] = "X";
+    return draft;
+}
+
+/// A controller with one focused pane whose last sync listed A-1 only, and a second pane on the same site.
+struct Rig {
+    smatchet_tests::OfflineQueueTestEnvGuard Env;
+    AppController App;
+    std::shared_ptr<CountingClient> Client = std::make_shared<CountingClient>();
+    GridLiveContext* Pane = nullptr;
+    GridLiveContext* Other = nullptr;
+
+    Rig() {
+        App.SetLegacyCacheImportEnabled(false);
+        App.Initialize(":memory:", "Jira");
+        REQUIRE(App.WaitForLocalCacheOpen(std::chrono::seconds(20)));
+        Pane = Open("mine", Client);
+        Other = Open("other", Client);
+        App.SetFocusedPane("mine");
+        const std::shared_ptr<ISyncCache> cache = GridContextDepsAdapter(App).CacheShared();
+        REQUIRE(cache);
+        cache->SaveTickets(kKey, {Row("A-1", "one"), Row("B-1", "sibling")});
+        GridContextDepsAdapter(App, *Pane).PublishOwnedTicketIds({"A-1"});
+        GridContextDepsAdapter(App, *Other).PublishOwnedTicketIds({"B-1"});
+        App.RefreshLocalData();
+        REQUIRE(Shows(*Pane, "A-1"));
+        REQUIRE_FALSE(Shows(*Pane, "B-1"));
+    }
+
+    GridLiveContext* Open(const std::string& id, const std::shared_ptr<CountingClient>& client) {
+        GridLiveContext* const pane = App.EnsurePaneContextLive(id, "Jira");
+        REQUIRE(pane != nullptr);
+        (void)pane->InstallBackend(client, kKey);
+        return pane;
+    }
+};
+
+} // namespace
+
+TEST_CASE("Saved issue: an offline create sent later shows in the pane that replayed it (#2982)") {
+    Rig rig;
+    rig.Client->EnqueueCreateIssueSuccess("PROJ-9");
+    REQUIRE(rig.App.QueueCreateOffline(Draft()) > 0);
+    REQUIRE(WaitUntil([&]() { return !rig.App.GetOfflineQueueSnapshot()->PendingCreates.empty(); }));
+    rig.App.RetryOfflineQueuesNow();
+    CHECK(WaitUntil([&]() {
+        rig.App.TickOfflineCreates();
+        return Shows(*rig.Pane, "PROJ-9");
+    }));
+    CHECK(rig.Client->CreateIssueCallCount() == 1u);
+}
+
+TEST_CASE("Saved issue: an updated issue outside the view is not added to it (#2982)") {
+    Rig rig;
+    rig.Client->SetBuildUpdatePayloadResult(true, nlohmann::json{{"summary", "X"}});
+    rig.Client->SetFetchIssuesForKeysResult(true, {Row("OUT-5", "X")});
+    IssueDraft update = Draft();
+    update.ExistingIssueKey = "OUT-5";
+    REQUIRE(rig.App.CreateIssueAsync(update).get().Ok);
+    CHECK(rig.Client->UpdateIssueFieldsCallCount() == 1u);
+    REQUIRE(
+        WaitUntil([&]() { return rig.Client->Reads->load() == 1 && !rig.App.IsBulkImportPrefetchInFlight("OUT-5"); }));
+    rig.App.RefreshLocalData();
+    CHECK(Shows(*rig.Pane, "A-1"));
+    CHECK_FALSE(Shows(*rig.Pane, "OUT-5"));
+}
+
+TEST_CASE("Saved issue: Bulk Import asks for a key outside the view once, not every frame (#2983)") {
+    Rig rig;
+    rig.Client->SetFetchIssuesForKeysResult(true, {Row("OUT-1", "outside the view")});
+    std::string key = "OUT-1";
+    SUBCASE("an issue the tracker has: its row arrives") {}
+    SUBCASE("a key the tracker does not know") { key = "GONE-1"; }
+    const std::vector<std::string> keys{key};
+
+    rig.App.PrefetchIssueTicketsForKeys(keys);
+    REQUIRE(WaitUntil([&]() { return !rig.App.IsBulkImportPrefetchInFlight(key); }));
+    if (key == "OUT-1") {
+        CHECK(WaitUntil([&]() { return Shows(*rig.Pane, key); }));
+    }
+    for (int frame = 0; frame < 50; ++frame) { // the window asks on every frame it is drawn
+        rig.App.PrefetchIssueTicketsForKeys(keys);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(WaitUntil([&]() { return !rig.App.IsBulkImportPrefetchInFlight(key); }));
+    CHECK(rig.Client->Reads->load() == 1);
+
+    // A re-read after a write (a worklog on an issue outside the view) does not add the issue to the view.
+    rig.Client->SetFetchIssuesForKeysResult(true, {Row("OUT-2", "outside the view"), Row("A-1", "reread")});
+    rig.App.PrefetchIssueTicketsForKeys({"OUT-2", "A-1"}, true);
+    CHECK(WaitUntil([&]() { // both rows are shown, or not, in one step
+        const std::shared_ptr<const std::vector<CachedTicket>> rows = rig.Pane->ActiveTicketsSnapshot();
+        return rows && std::any_of(rows->begin(), rows->end(), [](const CachedTicket& t) {
+                   return t.id == "A-1" && t.GetFieldValue("summary") == "reread";
+               });
+    }));
+    CHECK(rig.Client->Reads->load() == 2);
+    CHECK_FALSE(Shows(*rig.Pane, "OUT-2"));
+
+    // Asking for the newest values of a known row is another purpose, and always sends.
+    rig.App.PrefetchIssueTicketsForKeys(keys, true);
+    CHECK(WaitUntil([&]() { return rig.Client->Reads->load() == 3; }));
+    REQUIRE(WaitUntil([&]() { return !rig.App.IsBulkImportPrefetchInFlight(key); }));
+}
+
+TEST_CASE("Saved issue: a queued row's options come from an open pane on its own site (#2979)") {
+    Rig rig;
+    const std::shared_ptr<CountingClient> second = std::make_shared<CountingClient>();
+    (void)rig.Other->InstallBackend(second, "Jira@second.example");
+    TrackerField field;
+    field.Id = "priority";
+    {
+        std::lock_guard<std::mutex> lock(rig.Other->fieldCatalog.availableFieldsMutex_);
+        rig.Other->fieldCatalog.AvailableFields = std::make_shared<const std::vector<TrackerField>>(1u, field);
+    }
+    const GridContextDepsAdapter adapter(rig.App); // follows the focus, which is on the first site
+    const QueuedRowTracker found = adapter.TrackerForQueuedRow("Jira@second.example");
+    REQUIRE(found.Fields);
+    REQUIRE(found.Fields->size() == 1u);
+    CHECK(found.Fields->front().Id == "priority");
+    CHECK(found.Mutations.get() == second->Mutations());
+
+    const QueuedRowTracker own = adapter.TrackerForQueuedRow(kKey);
+    REQUIRE(own.Fields);
+    CHECK(own.Fields->empty());
+    CHECK_FALSE(adapter.TrackerForQueuedRow("Jira@closed.example").Fields);
+    CHECK_FALSE(adapter.TrackerForQueuedRow(std::string()).Fields);
+}
+
+TEST_CASE("offline queue rows: a panel action runs on a worker and reports on the UI thread (#2984)") {
+    Rig rig;
+    const std::shared_ptr<ISyncCache> cache = GridContextDepsAdapter(rig.App).CacheShared();
+    OfflineRowActionRequest request;
+    request.DeleteCreates = {cache->EnqueuePendingCreate(kKey, "{}"), cache->EnqueuePendingCreate(kKey, "{}"), 9001};
+    int calls = 0;
+    OfflineRowActionResult result;
+    std::thread::id reportedOn;
+    rig.App.RunOfflineRowActionAsync(std::move(request), [&](const OfflineRowActionResult& done) {
+        ++calls;
+        result = done;
+        reportedOn = std::this_thread::get_id();
+    });
+    CHECK(calls == 0); // the caller went on; the answer comes with a later frame
+    REQUIRE(WaitUntil([&]() {
+        rig.App.DrainMainThreadOnce();
+        return calls != 0;
+    }));
+    CHECK(calls == 1);
+    CHECK(result.Done == 2);
+    CHECK(result.Failed == 1);
+    CHECK(reportedOn == std::this_thread::get_id());
+    CHECK(cache->LoadPendingCreates().empty());
+}
+
+TEST_CASE("offline queue rows: a panel action that cannot start answers at once that every row failed (#2984)") {
+    AppController app; // no queue yet
+    OfflineRowActionRequest request;
+    request.DeleteCreates = {1, 2, 3};
+    int calls = 0;
+    app.RunOfflineRowActionAsync(std::move(request), [&](const OfflineRowActionResult& done) {
+        ++calls;
+        CHECK(done.Done == 0);
+        CHECK(done.Failed == 3);
+    });
+    CHECK(calls == 1);
+}
+
+namespace {
+
+/// Queues an edit of A-1's summary and marks it conflicted.
+std::int64_t QueueConflict(Rig& rig, const std::shared_ptr<ISyncCache>& cache) {
+    std::string err;
+    const std::int64_t id =
+        rig.App.QueueFieldEditOffline("A-1", "summary", R"({"summary":"mine"})", err, std::string());
+    REQUIRE(err.empty());
+    REQUIRE(id > 0);
+    cache->MarkFieldEditConflict(id, R"({"kind":"scalar","mine":"mine","theirs":"theirs"})");
+    return id;
+}
+
+FieldEditResolution UseMine(std::int64_t id) {
+    FieldEditResolution mine;
+    mine.Id = id;
+    mine.Kind = "scalar_mine";
+    return mine;
+}
+
+} // namespace
+
+TEST_CASE("offline queue rows: a conflict is resolved on a worker and answered on the UI thread (#2984)") {
+    Rig rig;
+    const std::shared_ptr<ISyncCache> cache = GridContextDepsAdapter(rig.App).CacheShared();
+    const std::int64_t id = QueueConflict(rig, cache);
+    const auto resolve = [&](std::int64_t row) {
+        int calls = 0;
+        bool requeued = false;
+        std::thread::id answeredOn;
+        rig.App.ResolveFieldEditConflictAsync(UseMine(row), [&](bool ok) {
+            ++calls;
+            requeued = ok;
+            answeredOn = std::this_thread::get_id();
+        });
+        CHECK(calls == 0); // the caller went on
+        REQUIRE(WaitUntil([&]() {
+            rig.App.DrainMainThreadOnce();
+            return calls != 0;
+        }));
+        CHECK(calls == 1);
+        CHECK(answeredOn == std::this_thread::get_id());
+        return requeued;
+    };
+    CHECK_FALSE(resolve(id + 9000)); // a row that is not there is not resolved
+    REQUIRE(cache->LoadPendingFieldEdits().size() == 1u);
+    CHECK(cache->LoadPendingFieldEdits().front().HasMergeConflict);
+    CHECK(resolve(id));
+    CHECK_FALSE(cache->LoadPendingFieldEdits().front().HasMergeConflict);
+
+    AppController closed; // no queue yet: answered in the call
+    int calls = 0;
+    closed.ResolveFieldEditConflictAsync(UseMine(id), [&](bool ok) {
+        ++calls;
+        CHECK_FALSE(ok);
+    });
+    CHECK(calls == 1);
+}
+
+TEST_CASE("offline queue rows: a discarded conflict is deleted on a worker, and in the database it was in (#2984)" *
+          doctest::test_suite("[high-risk]")) {
+    Rig rig;
+    const std::shared_ptr<ISyncCache> cache = GridContextDepsAdapter(rig.App).CacheShared();
+    const std::int64_t id = QueueConflict(rig, cache);
+    const auto discard = [&](const std::weak_ptr<const void>& database) {
+        int calls = 0;
+        FieldEditDiscardOutcome outcome = FieldEditDiscardOutcome::Failed;
+        rig.App.DiscardFieldEditAsync(id, database, [&](FieldEditDiscardOutcome answer) {
+            ++calls;
+            outcome = answer;
+        });
+        CHECK(calls == 0);
+        REQUIRE(WaitUntil([&]() {
+            rig.App.DrainMainThreadOnce();
+            return calls != 0;
+        }));
+        CHECK(calls == 1);
+        return outcome;
+    };
+    // A cache recreated since the discard: the same id is another edit there.
+    const std::shared_ptr<const void> before = std::make_shared<const int>(0);
+    CHECK(discard(before) == FieldEditDiscardOutcome::OtherDatabase);
+    CHECK(discard(std::weak_ptr<const void>()) == FieldEditDiscardOutcome::OtherDatabase);
+    GridContextDepsAdapter deps(rig.App);
+    OfflineQueueService service(deps);
+    CHECK_FALSE(service.ResolveFieldEditConflictIn(before, UseMine(id)));
+    REQUIRE(cache->LoadPendingFieldEdits().size() == 1u);
+    CHECK(cache->LoadPendingFieldEdits().front().HasMergeConflict);
+
+    CHECK(discard(cache) == FieldEditDiscardOutcome::Deleted);
+    CHECK(cache->LoadPendingFieldEdits().empty());
+    CHECK(discard(cache) == FieldEditDiscardOutcome::Deleted); // gone already is what the user asked for
+}
+
+TEST_CASE("offline queue rows: a discard that settles while the app closes is done in the call (#2984)") {
+    Rig rig;
+    const std::shared_ptr<ISyncCache> cache = GridContextDepsAdapter(rig.App).CacheShared();
+    const std::int64_t id = QueueConflict(rig, cache);
+    rig.App.BeginClosing();
+    int calls = 0;
+    rig.App.DiscardFieldEditAsync(id, cache, [&](FieldEditDiscardOutcome answer) {
+        ++calls;
+        CHECK(answer == FieldEditDiscardOutcome::Deleted);
+    });
+    CHECK(calls == 1);
+    CHECK(cache->LoadPendingFieldEdits().empty());
+}

@@ -6,17 +6,22 @@
 
 #include <doctest/doctest.h>
 
+#include "../support/FakeTrackerClient.h"
 #include "../support/OfflineQueueTestEnv.h"
 
 #include "AppController.h"
+#include "Config/CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "GridContextDepsAdapter.h"
+#include "GridLiveContext.h"
 #include "LocalCacheManager.h"
 #include "Persistence/ISyncCache.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -163,6 +168,153 @@ TEST_CASE("pane roster: an edit of a shown row lands in the roster and in the ca
     CHECK(SortedIds(rig.App.GetActiveTicketsSnapshot()) == std::vector<std::string>({"A-1", "A-2"}));
 }
 
+TEST_CASE("pane roster: a refresh in the middle of a sync keeps the rows the sync just loaded (#2987)") {
+    Rig rig;
+    rig.Adapter.PublishOwnedTicketIds({"A-1"}); // what the sync before this one recorded
+    SUBCASE("a pane that showed rows") {}
+    SUBCASE("a pane that came back after 30 s hidden: its recorded set is empty") {
+        rig.Adapter.PublishOwnedTicketIds({});
+    }
+    rig.App.RefreshLocalData();
+    // A batch of the running sync: A-2 is new in the view, and B-1 is a sibling's row this sync did not list.
+    rig.Adapter.ResetSyncAppliedIds();
+    rig.Adapter.NoteSyncAppliedIds({"A-2"});
+    {
+        std::lock_guard<std::mutex> lock(rig.Adapter.ActiveTicketsMutex());
+        rig.Adapter.ActiveTickets().push_back(Row("A-2", "two"));
+        rig.Adapter.SetActiveTicketsPublished(
+            std::make_shared<const std::vector<CachedTicket>>(rig.Adapter.ActiveTickets()));
+    }
+
+    rig.App.RefreshLocalData(); // an issue was created, or a queued edit was sent
+
+    const std::vector<std::string> ids = SortedIds(rig.App.GetActiveTicketsSnapshot());
+    CHECK(std::count(ids.begin(), ids.end(), "A-2") == 1);
+    CHECK(std::count(ids.begin(), ids.end(), "B-1") == 0);
+
+    // The next session starts from nothing: a row only the last one listed is not kept for ever.
+    rig.Adapter.ResetSyncAppliedIds();
+    rig.App.RefreshLocalData();
+    const std::vector<std::string> later = SortedIds(rig.App.GetActiveTicketsSnapshot());
+    CHECK(std::count(later.begin(), later.end(), "A-2") == 0);
+}
+
+namespace {
+
+TrackerUser Member(const std::string& name) {
+    TrackerUser user;
+    user.AccountId = name;
+    user.DisplayName = name;
+    return user;
+}
+
+/// Answers with one member and counts the lookups; `OnFetch` runs while a lookup is out.
+class GroupClient : public smatchet_tests::FakeTrackerClient {
+  public:
+    std::function<void()> OnFetch;
+    int Lookups = 0;
+    explicit GroupClient(const std::string& member) : FakeTrackerClient("Jira") {
+        EnableActivity(true);
+        SetGroupMembers("team", {Member(member)});
+    }
+    Result<std::vector<TrackerUser>, TrackerError> FetchGroupMembers(const TrackerConfig& cfg,
+                                                                     const std::string& groupName) override {
+        ++Lookups;
+        if (OnFetch) {
+            const std::function<void()> act = std::move(OnFetch);
+            OnFetch = nullptr;
+            act();
+        }
+        return FakeTrackerClient::FetchGroupMembers(cfg, groupName);
+    }
+};
+
+/// Makes `domain` the active Jira site and returns its cache key.
+std::string UseSite(const std::string& domain) {
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Jira";
+    cfg.Domain = domain;
+    cfg.Email = "a@example.com";
+    cfg.ApiToken = "token";
+    ConfigManager::Save(cfg);
+    return smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+}
+
+std::string OnlyMember(const Result<std::vector<TrackerUser>>& r) {
+    return r.has_value() && r.value().size() == 1u ? r.value().front().DisplayName : std::string();
+}
+
+} // namespace
+
+TEST_CASE("group members: another site's group of the same name is looked up again (#2990)") {
+    Rig rig;
+    GridLiveContext* const pane = rig.App.EnsurePaneContextLive("p", "Jira");
+    REQUIRE(pane != nullptr);
+    const auto first = std::make_shared<GroupClient>("Ana");
+    const auto second = std::make_shared<GroupClient>("Bo");
+    const std::string firstKey = UseSite("first.atlassian.net");
+    (void)pane->InstallBackend(first, firstKey);
+    REQUIRE(OnlyMember(rig.App.FetchPaneGroupMembers("p", "team")) == "Ana");
+    REQUIRE(OnlyMember(rig.App.FetchPaneGroupMembers("p", "team")) == "Ana");
+    CHECK(first->Lookups == 1); // held
+
+    const std::string secondKey = UseSite("second.atlassian.net");
+    REQUIRE(secondKey != firstKey);
+    // Preferences names the new site, the pane still shows the old one: neither site may be asked for the other.
+    CHECK_FALSE(rig.App.FetchPaneGroupMembers("p", "team", true).has_value());
+    (void)pane->InstallBackend(second, secondKey);
+    CHECK(OnlyMember(rig.App.FetchPaneGroupMembers("p", "team")) == "Bo");
+
+    // Asked to load again, it asks the tracker and keeps the new answer.
+    second->SetGroupMembers("team", {Member("Cy")});
+    CHECK(OnlyMember(rig.App.FetchPaneGroupMembers("p", "team")) == "Bo");
+    CHECK(OnlyMember(rig.App.FetchPaneGroupMembers("p", "team", true)) == "Cy");
+    CHECK(OnlyMember(rig.App.FetchPaneGroupMembers("p", "team")) == "Cy");
+}
+
+TEST_CASE("group members: an answer that arrives after a site switch is not kept for the new site (#2990)") {
+    Rig rig;
+    GridLiveContext* const pane = rig.App.EnsurePaneContextLive("p", "Jira");
+    REQUIRE(pane != nullptr);
+    const auto first = std::make_shared<GroupClient>("Ana");
+    const auto second = std::make_shared<GroupClient>("Bo");
+    (void)pane->InstallBackend(first, UseSite("first.atlassian.net"));
+    first->OnFetch = [&]() { (void)pane->InstallBackend(second, UseSite("second.atlassian.net")); };
+
+    (void)rig.App.FetchPaneGroupMembers("p", "team");
+
+    CHECK(OnlyMember(rig.App.FetchPaneGroupMembers("p", "team")) == "Bo");
+    CHECK(second->Lookups == 1);
+}
+
+TEST_CASE("field catalog: its error and warning are read off the UI thread while a worker replaces them (#2988)") {
+    Rig rig;
+    GridLiveContext& pane = *rig.App.EnsurePaneContextLive("p", "Jira");
+    rig.App.SetFocusedPane("p");
+    std::atomic<bool> stop{false};
+    std::thread writer([&]() { // a catalog fetch that keeps failing
+        for (int i = 0; !stop.load(); ++i) {
+            std::lock_guard<std::mutex> lock(pane.fieldCatalog.availableFieldsMutex_);
+            pane.fieldCatalog.LastTrackerFieldCatalogError.assign(i % 2 == 0 ? 100u : 900u, i % 2 == 0 ? 'a' : 'b');
+            pane.fieldCatalog.LastTrackerFieldCatalogWarning = pane.fieldCatalog.LastTrackerFieldCatalogError;
+        }
+    });
+    const auto whole = [](const std::string& text) {
+        return text.empty() || text == std::string(100, 'a') || text == std::string(900, 'b');
+    };
+    REQUIRE(WaitUntil([&]() { return !rig.App.GetFieldCatalogError().empty(); })); // the writer is running
+    int torn = 0;
+    for (int i = 0; i < 5000; ++i) {
+        torn += whole(rig.App.GetFieldCatalogError()) && whole(rig.App.GetFieldCatalogWarning()) &&
+                        whole(rig.Adapter.FocusedFieldCatalogWarning())
+                    ? 0
+                    : 1;
+    }
+    stop.store(true);
+    writer.join();
+    CHECK(torn == 0);
+}
+
 TEST_CASE("pane roster: a refresh of an empty roster lists the owned rows in the order the sync recorded") {
     Rig rig;
     rig.Adapter.CacheShared()->SaveTickets(kKey, {Row("A-10", "ten")});
@@ -180,4 +332,17 @@ TEST_CASE("pane roster: a refresh that lands on shown rows keeps their order and
     }
     rig.App.RefreshLocalData(); // no recorded set: the startup read of the whole namespace
     CHECK(IdsInOrder(rig.App.GetActiveTicketsSnapshot()) == std::vector<std::string>({"A-1", "A-2", "A-10", "B-1"}));
+}
+
+TEST_CASE("pane roster: rows a running sync loaded keep their place in the grid over a refresh (#2987)") {
+    Rig rig;
+    rig.Adapter.PublishOwnedTicketIds({"A-1"}); // what the sync before this one recorded
+    rig.Adapter.ResetSyncAppliedIds();
+    rig.Adapter.NoteSyncAppliedIds({"A-2", "A-1"}); // the tracker lists the new issue first
+    {
+        std::lock_guard<std::mutex> lock(rig.Adapter.ActiveTicketsMutex());
+        rig.Adapter.ActiveTickets() = {Row("A-2", "two"), Row("A-1", "one")};
+    }
+    rig.App.RefreshLocalData();
+    CHECK(IdsInOrder(rig.App.GetActiveTicketsSnapshot()) == std::vector<std::string>({"A-2", "A-1"}));
 }

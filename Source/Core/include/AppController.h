@@ -1012,16 +1012,15 @@ class AppController : public IAppThreading,
     /// The project scope that startup snapshot was restored under ("" = the unscoped fallback). The startup fetch
     /// may only be skipped for a view that resolves to the same project.
     const std::string& StartupCatalogSnapshotProjectKey() const { return startupCatalogProjectKey_; }
-    const std::vector<TrackerComponent>& GetAvailableComponents() const { return fieldCatalog().AvailableComponents; }
     /// Last-fetched user catalog. May be empty before the first catalog fetch completes
     /// or when the active backend doesn't surface a users endpoint.
     const std::vector<TrackerUser>& GetAvailableUsers() const { return fieldCatalog().AvailableUsers; }
-    const std::string& GetFieldCatalogError() const override { return fieldCatalog().LastTrackerFieldCatalogError; }
-    const std::string& GetFieldCatalogWarning() const { return fieldCatalog().LastTrackerFieldCatalogWarning; }
+    std::string GetFieldCatalogError() const override { return fieldCatalog().ErrorCopy(); }
+    std::string GetFieldCatalogWarning() const { return fieldCatalog().WarningCopy(); }
     /** Set when a live JQL refresh failed with a transport-style error; UI may show cached tickets.
-     *  Returns a const reference (callers bind a reference); delegates to ConnectivityMonitorService.
+     *  A copy, safe on any thread; delegates to ConnectivityMonitorService.
      *  De-inlined (Phase 3) — the body lives in AppController.cpp where the service is a complete type. */
-    const std::string& GetLastTicketSyncWarning() const override;
+    std::string GetLastTicketSyncWarning() const override;
     smatchet::sync::SyncSessionStats GetLastSyncSessionStats() const override;
 
     /**
@@ -1131,10 +1130,6 @@ class AppController : public IAppThreading,
     /// first. Lets the JQL autocomplete and assignee names work before, or without, a live fetch.
     void SeedAvailableUsersFromStoreAsync();
 
-    const std::vector<TrackerIssueTypeCreateMeta>& GetTrackerIssueTypeCreateMeta() const {
-        return fieldCatalog().AvailableIssueTypeMeta;
-    }
-
     /** Read-only accessor used by UI sites (e.g. `ResolveProjectForDraft`) to call
      *  `ITrackerConnectivity::ExtractProjectFromQuery` / `GetTrackerType`. May be null before
      *  `Initialize` has wired up the factory. Do not retain the pointer past the current frame. */
@@ -1167,6 +1162,9 @@ class AppController : public IAppThreading,
      */
     RequiredFieldSet GetRequiredFieldSet(const std::string& projectKey, const std::string& issueTypeId,
                                          const std::string& issueTypeName) const;
+    /// The createmeta part of GetRequiredFieldSet, for drawing: memory only, never loads the configuration.
+    RequiredFieldSet GetCreateMetaFieldSet(const std::string& projectKey, const std::string& issueTypeId,
+                                           const std::string& issueTypeName) const;
 
     /**
      * Fire-and-forget create. Seeds the cache with the new issue on success and
@@ -1232,6 +1230,22 @@ class AppController : public IAppThreading,
     /** Permanently remove active offline-queue rows by `pending_creates.id`. */
     PendingQueueDeleteSummary DeletePendingCreates(const std::vector<std::int64_t>& pendingIds);
 
+    /** Delete or restore the rows in `request` on a worker, then run `onDone` with the counts on the UI thread: each
+     * row can wait seconds for a locked database (#2984). A worker that cannot start fails every row, in this call. UI
+     *  thread. */
+    void RunOfflineRowActionAsync(OfflineRowActionRequest request,
+                                  std::function<void(const OfflineRowActionResult&)> onDone);
+
+    /** `ResolveFieldEditConflict` on a worker, in the database that is open now; `onDone(requeued)` runs on the UI
+     *  thread. A worker that cannot start answers false, in this call. UI thread. */
+    void ResolveFieldEditConflictAsync(FieldEditResolution resolution, std::function<void(bool)> onDone);
+
+    /** Delete a queued field edit on a worker, only in `database` (the cache the user discarded it from); `onDone`
+     *  runs on the UI thread. While the app closes there is no worker and no later frame: it all happens in this
+     *  call. UI thread. */
+    void DiscardFieldEditAsync(std::int64_t id, std::weak_ptr<const void> database,
+                               std::function<void(FieldEditDiscardOutcome)> onDone);
+
     /**
      * Persist a tracker field payload for later replay when connectivity returns.
      * @param fieldsPayloadJson JSON object map (field id -> backend-specific value).
@@ -1276,6 +1290,9 @@ class AppController : public IAppThreading,
     /// Cache key of the focused backend; it namespaces the offline queues, so UI state tied to a queued row is
     /// scoped by it too.
     std::string FocusedCacheBackendKey() const;
+    /// True when an open view, focused or not, shows the tracker site `backendKey` names. Its field options are what a
+    /// queued edit's conflict is resolved with (#2979). Never blocks on I/O.
+    bool HasOpenViewOf(const std::string& backendKey) const;
     /// The cache namespace key of pane `paneId`'s context (the focused one's when the pane has none). UI thread.
     std::string PaneCacheBackendKey(const std::string& paneId) const;
     std::vector<std::string> LiveCacheBackendKeys() const override;
@@ -1525,8 +1542,10 @@ class AppController : public IAppThreading,
 
     /// Group-member lookup through the pane context's lazy GridContextGroupRoster cache
     /// (hit = no HTTP; miss = ITrackerActivity::FetchGroupMembers, then cached). `error()`
-    /// carries the user-facing message on no backend / no activity support / backend error.
-    Result<std::vector<TrackerUser>> FetchPaneGroupMembers(const std::string& paneId, const std::string& groupName);
+    /// carries the user-facing message on no backend / no activity support / backend error. `forceReload` asks the
+    /// tracker again and replaces the cached answer.
+    Result<std::vector<TrackerUser>> FetchPaneGroupMembers(const std::string& paneId, const std::string& groupName,
+                                                           bool forceReload = false);
 
   private:
     // DR6: shared_ptr (not unique_ptr) so off-UI-thread workers (Lua automation / MCP pool,
@@ -1834,6 +1853,10 @@ class AppController : public IAppThreading,
     /// since (its backend generation moved). Any thread: the map is read under gridContextsMutex_, and a
     /// context is never freed while the app runs (retired ones become husks).
     GridLiveContext* liveContextForTarget_(const PendingActionTarget& target) const;
+    /// Show rows that were just saved in the cache in `target`'s pane: `ids` join the ids that pane owns (its reads are
+    /// limited to those, #2982), then the pane is read again. Nothing happens when the pane was closed or switched
+    /// tracker since `target` was latched: the rows stay cached. A worker only (reads SQLite).
+    void ShowSavedTicketsInPane_(const PendingActionTarget& target, const std::vector<std::string>& ids);
     /// IFieldEditDeps backing (via GridContextDepsAdapter): `target`'s pane tickets / optimistic update.
     std::shared_ptr<const std::vector<CachedTicket>> TicketsSnapshotForTarget_(const PendingActionTarget& target) const;
     void UpdateTicketForTarget_(const PendingActionTarget& target, const CachedTicket& ticket);
@@ -2068,6 +2091,9 @@ class AppController : public IAppThreading,
                               const smatchet::MembershipReconcilePlan& plan);
     void persistProbeRows_(const std::string& paneId, const std::string& backendKey,
                            std::vector<CachedTicket> updatedTickets);
+    /// The cache files were deleted: a pane's rows from its last sync are no longer kept over what the new file holds
+    /// (GridLiveContext::syncAppliedIds_). UI thread.
+    void ForgetSyncAppliedRows_();
     /// The cache recreate failed after it deleted the cache files: refresh the focused pane and the queue
     /// snapshots so nothing keeps showing rows that are gone. UI thread.
     void RefreshAfterPartialCacheWipe_();
@@ -2327,18 +2353,27 @@ class AppController : public IAppThreading,
     /// pre-Initialize plugin OnEarlyInit callers (#2144). Defined in AppController.cpp, where Impl is complete.
     LuaScriptLibraryService& luaScriptLibrary() const;
 
-    /// Prefetch `issueKeys` from one latched backend into its cache namespace (not the focused pane's):
-    /// e.g. a re-read after a write sent to a PendingActionTarget. Skips keys already in flight, and keys
-    /// whose last prefetch failed less than `kLookupRetryAfterSeconds` ago.
+    /// What a prefetch is for. FillMissing asks for rows the pane does not show, every frame while a window is open, so
+    /// a key that was answered a moment ago is not asked for again (#2983). Reread wants the tracker's newest values
+    /// (after a create, a worklog or an edit) and always sends.
+    enum class PrefetchPurpose : unsigned char { FillMissing, Reread };
+    /// Prefetch `issueKeys` from `target`'s latched backend into its cache namespace (not the focused pane's), and show
+    /// them in its pane. Skips keys already in flight, and keys whose last prefetch failed less than
+    /// `kLookupRetryAfterSeconds` ago.
+    void PrefetchIssueTicketsFrom(const PendingActionTarget& target, const std::vector<std::string>& issueKeys,
+                                  PrefetchPurpose purpose);
+    /// A re-read (Reread) for a caller that latched only the backend and its key: the focused pane when it still shows
+    /// that backend, else any open one that does.
     void PrefetchIssueTicketsFrom(const std::shared_ptr<ITrackerBackend>& backend, const std::string& cacheBackendKey,
                                   const std::vector<std::string>& issueKeys);
     /// Background-task body of PrefetchIssueTicketsFrom: fetch the keys off the UI thread, clear
-    /// their in-flight markers (`inFlightKeys`, as inserted), persist results under `cacheBackendKey`,
-    /// and refresh local data.
+    /// their in-flight markers (`inFlightKeys`, as inserted), persist results under the target's cache key,
+    /// and show them in the target's pane: FillMissing adds them to it, Reread only updates the rows it has.
     void FetchAndCachePrefetchedTickets(const std::vector<std::string>& toFetch,
-                                        const std::vector<std::string>& inFlightKeys,
-                                        const std::shared_ptr<ITrackerBackend>& backend,
-                                        const std::string& cacheBackendKey);
+                                        const std::vector<std::string>& inFlightKeys, const PendingActionTarget& target,
+                                        PrefetchPurpose purpose);
+    /// Clears `inFlightKeys` from the in-flight set and marks them answered, under one lock.
+    void NotePrefetchAnswered_(const std::vector<std::string>& inFlightKeys);
 
     /// Memoised result of `ResolveFieldIconAssetPath` keyed on the raw path-or-url input.
     /// Resolution does 2-3 `fs::weakly_canonical` syscalls on identical inputs hot-path-per-frame
@@ -2413,6 +2448,13 @@ class AppController : public IAppThreading,
     // the adapter's CONST RequestDeferredLiveTrackerBackendSuccessNotify override) stay one-line; it
     // forwards into the global connectivity service.
     void requestDeferredLiveTrackerBackendSuccessNotify_() const;
+
+    /// Runs `work` on a worker and hands its answer to `onDone` on the UI thread; `failed` is the answer when `work`
+    /// threw, no worker could start (then in this call), or there is no offline queue. Defined next to its callers in
+    /// AppController_Connectivity.cpp.
+    template <typename Answer>
+    void RunOfflineQueueWork_(const char* what, Answer failed, std::function<Answer()> work,
+                              std::function<void(const Answer&)> onDone);
     /// Runs `call` on the focused tracker's collaboration surface with the error kind kept. The backend is
     /// latched for the call (a live tracker swap must not free it mid-call, ADR 0012); a missing backend
     /// or collaboration support is InvalidRequest; a failure is logged with `what` and `subject`; a
@@ -2492,6 +2534,9 @@ class AppController : public IAppThreading,
     /// so without it a reachable-but-failing tracker got the same request each frame. Cleared on
     /// connectivity recovery; guarded by bulkImportPrefetchKeysMutex_.
     std::unordered_map<std::string, std::chrono::steady_clock::time_point> bulkImportPrefetchRetryAfter_;
+    /// Same keys and mutex: until when a FillMissing prefetch counts as answered, whether or not the tracker had the
+    /// issue. Expired entries are dropped when a prefetch lands.
+    std::unordered_map<std::string, std::chrono::steady_clock::time_point> bulkImportPrefetchAnsweredUntil_;
 
     PluginHost* runtimePluginHost_ = nullptr;
 

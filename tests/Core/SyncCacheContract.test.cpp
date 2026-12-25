@@ -113,6 +113,37 @@ TEST_CASE_TEMPLATE("ISyncCache: LoadPendingCreates is FIFO by enqueue id and car
     CHECK(c->LoadPendingCreates().size() == 2u);
 }
 
+// --- Pending creates: the claim a send takes first (#2892) ---
+TEST_CASE_TEMPLATE("ISyncCache: a pending create is claimed once, and only a release makes it claimable again", M,
+                   RealCacheMaker, FakeCacheMaker) {
+    auto c = M::Make();
+    const std::int64_t id = c->EnqueuePendingCreate("Jira", "p");
+    CHECK(c->LoadPendingCreates()[0].ClaimedAtEpochSec == 0);
+    CHECK_FALSE(c->LoadPendingCreates()[0].ClaimIsOwn);
+    CHECK(c->ClaimPendingCreate(id));
+    CHECK_FALSE(c->ClaimPendingCreate(id));
+    CHECK_FALSE(c->ClaimPendingCreate(id + 100)); // no such row
+
+    c->UpdatePendingCreate(id, 1, "still claimed");
+    std::vector<PendingCreate> rows = c->LoadPendingCreates();
+    REQUIRE(rows.size() == 1u);
+    CHECK(rows[0].ClaimedAtEpochSec > 0);
+    CHECK(rows[0].ClaimIsOwn);
+
+    c->ReleasePendingCreate(id, 2, "refused");
+    rows = c->LoadPendingCreates();
+    CHECK(rows[0].ClaimedAtEpochSec == 0);
+    CHECK_FALSE(rows[0].ClaimIsOwn);
+    CHECK(rows[0].Attempts == 2);
+    CHECK(rows[0].LastError == "refused");
+    CHECK(c->ClaimPendingCreate(id));
+
+    // A restored row is a new one: nobody has claimed it.
+    c->ArchivePendingCreate(id, "ambiguous_create", "");
+    REQUIRE(c->RestoreDeadPendingCreate(id));
+    CHECK(c->LoadPendingCreates()[0].ClaimedAtEpochSec == 0);
+}
+
 // --- Dead-letter creates: archive → newest-first load → restore (key preserved, attempts reset) ---
 TEST_CASE_TEMPLATE("ISyncCache: create dead-letters load newest-first; restore re-queues under the same key", M,
                    RealCacheMaker, FakeCacheMaker) {

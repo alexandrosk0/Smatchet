@@ -635,6 +635,9 @@ void AppController::FinishCacheRecreate_(
             SetLocalCacheStatus_(status, false);
         }
     }
+    if (outcome.Wiped) {
+        ForgetSyncAppliedRows_(); // before the panes are read again, or those rows would come back
+    }
     if (outcome.Ok) {
         ClearLastTrackerTicketSyncWarning();
         if (offlineQueue_) {
@@ -670,6 +673,15 @@ void AppController::FinishCacheRecreate_(
     }
     if (onDone) {
         onDone(outcome);
+    }
+}
+
+void AppController::ForgetSyncAppliedRows_() {
+    for (const auto& entry : gridContexts_) { // the map changes on this thread only
+        if (entry.second) {
+            std::lock_guard<std::mutex> lock(entry.second->activeTicketsMutex_);
+            entry.second->syncAppliedIds_.clear();
+        }
     }
 }
 

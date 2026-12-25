@@ -154,6 +154,60 @@ TEST_SUITE("LocalCacheManagerPendingActionsPersist") {
         CHECK_FALSE(rows[0].ClaimIsOwn);
     }
 
+    TEST_CASE("a queued create claimed by one process cannot be claimed by another (#2892)") {
+        TempDbFile tmp;
+        LocalCacheManager first(tmp.Path());
+        LocalCacheManager second(tmp.Path());
+        const std::int64_t id = first.EnqueuePendingCreate("Jira", "{}");
+        REQUIRE(second.LoadPendingCreates().at(0).ClaimedAtEpochSec == 0); // both read the row before either sends it
+        CHECK(first.ClaimPendingCreate(id));
+        CHECK_FALSE(second.ClaimPendingCreate(id));
+        const PendingCreate foreign = second.LoadPendingCreates().at(0);
+        CHECK(foreign.ClaimedAtEpochSec > 0);
+        CHECK_FALSE(foreign.ClaimIsOwn);
+        CHECK(first.LoadPendingCreates().at(0).ClaimIsOwn);
+        first.ReleasePendingCreate(id, 1, "refused");
+        CHECK(second.ClaimPendingCreate(id));
+    }
+
+    TEST_CASE("a cache file from before the create claim gains its columns, and its rows are unclaimed (#2892)") {
+        TempDbFile tmp;
+        std::int64_t id = 0;
+        {
+            LocalCacheManager mgr(tmp.Path());
+            id = mgr.EnqueuePendingCreate("Jira", "{\"projectKey\":\"PROJ\"}");
+        }
+        {
+            SQLite::Database raw(tmp.Path(), SQLite::OPEN_READWRITE);
+            raw.exec("ALTER TABLE pending_creates DROP COLUMN claimed_by");
+            raw.exec("ALTER TABLE pending_creates DROP COLUMN claimed_at");
+        }
+        LocalCacheManager upgraded(tmp.Path());
+        const std::vector<PendingCreate> rows = upgraded.LoadPendingCreates();
+        REQUIRE(rows.size() == 1);
+        CHECK(rows[0].Id == id);
+        CHECK(rows[0].Payload == "{\"projectKey\":\"PROJ\"}");
+        CHECK(rows[0].ClaimedAtEpochSec == 0);
+        CHECK(upgraded.ClaimPendingCreate(id));
+    }
+
+    TEST_CASE("a queued create that is being sent cannot be discarded; one cut off long ago can (#2996)") {
+        TempDbFile tmp;
+        LocalCacheManager mgr(tmp.Path());
+        const std::int64_t unclaimed = mgr.EnqueuePendingCreate("Jira", "{}");
+        const std::int64_t claimed = mgr.EnqueuePendingCreate("Jira", "{}");
+        CHECK(mgr.DiscardPendingCreate(unclaimed));
+        CHECK_FALSE(mgr.DiscardPendingCreate(unclaimed)); // gone already
+        REQUIRE(mgr.ClaimPendingCreate(claimed));
+        CHECK_FALSE(mgr.DiscardPendingCreate(claimed));
+        {
+            SQLite::Database raw(tmp.Path(), SQLite::OPEN_READWRITE);
+            raw.exec("UPDATE pending_creates SET claimed_at = claimed_at - 100000");
+        }
+        CHECK(mgr.DiscardPendingCreate(claimed));
+        CHECK(mgr.LoadPendingCreates().empty());
+    }
+
     TEST_CASE("a cache file from before the pending_actions tables existed gains them on open") {
         TempDbFile tmp;
         {

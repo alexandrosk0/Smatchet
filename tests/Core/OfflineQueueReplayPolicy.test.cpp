@@ -61,3 +61,12 @@ TEST_CASE("ShouldArchive — handles negative attempts gracefully") {
     CHECK_FALSE(ShouldArchive(-1));
     CHECK_FALSE(ShouldArchive(-100));
 }
+
+TEST_CASE("CreateReplayDelaySec: a row another Smatchet is sending is looked at again soon (#2892)") {
+    using OfflineQueueReplayPolicy::CreateReplayDelaySec;
+    CHECK(CreateReplayDelaySec(true, false, true, false) == 30);
+    CHECK(CreateReplayDelaySec(true, false, false, false) == 300); // only the user can move these rows on
+    CHECK(CreateReplayDelaySec(true, true, false, true) == 30);
+    CHECK(CreateReplayDelaySec(true, true, true, false) == 5);
+    CHECK(CreateReplayDelaySec(false, false, false, false) == 5);
+}
