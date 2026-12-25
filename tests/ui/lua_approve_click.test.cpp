@@ -1,0 +1,420 @@
+// lua_approve_click.test.cpp — what "Approve and run" in the Scripting window does today, in each state the editor can
+// be in when it is clicked (#2901). The approval rules behind it are bucket A (LuaScriptLibraryService.test.cpp); only
+// the real window decides whether the click is sent.
+
+#if defined(SMATCHET_BUILD_UI_TESTS) && defined(SMATCHET_WITH_LUA_AUTOMATION)
+
+#include "AppController.h"
+#include "SmatchetUiSession.h"
+
+#include "imgui.h"
+#include "imgui_internal.h"
+#include "imgui_te_context.h"
+#include "imgui_te_engine.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <string>
+#include <vector>
+
+AppController* SmatchetActiveUiTestAppController();
+
+namespace {
+
+constexpr const char* kScript = "smatchet_ui_test_approve_click.lua";
+#if defined(_WIN32)
+constexpr const char* kScriptOtherCase = "SMATCHET_UI_TEST_APPROVE_CLICK.lua"; // the same file here
+#endif
+// Each version registers a ticket action with its own name: scripts run in separate sandboxes, so a global would not
+// show.
+constexpr const char* kVersionA = "ui.register_ticket_action('approve_click_A', 'none')\n";
+constexpr const char* kVersionB = "ui.register_ticket_action('approve_click_B', 'none')\n";
+constexpr const char* kActionA = "approve_click_A";
+constexpr const char* kActionB = "approve_click_B";
+
+// Wall clock, not frames: a worker reads the file and writes the config while the run is not frame-limited.
+template <typename Pred> bool YieldUntil(ImGuiTestContext* ctx, Pred pred) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (std::chrono::steady_clock::now() < deadline) {
+        ctx->Yield();
+        if (pred()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+ImGuiWindow* EditorWindow() {
+    for (ImGuiWindow* w : GImGui->Windows) {
+        if (w->Active && std::strstr(w->Name, "##lua_text_editor") != nullptr) {
+            return w;
+        }
+    }
+    return nullptr;
+}
+
+/// The Scripting window open on Automation.lua, with a script no approval covers. Puts everything back at the end.
+class ApproveClickRig {
+  public:
+    explicit ApproveClickRig(ImGuiTestContext* ctx)
+        : ctx_(ctx), app_(*SmatchetActiveUiTestAppController()), path_(app_.ResolveLuaScriptPath(kScript)),
+          others_(app_.PendingLuaScriptApprovals()), windowWasOpen_(g_ui.showLuaAutomationWindow),
+          error_(g_ui.gridEditError) {
+        const char* clip = ImGui::GetClipboardText();
+        clipboard_ = clip != nullptr ? clip : "";
+        Reset(); // a run that was killed can leave the file or its approval behind
+        // One row, so the button's wildcard ref has one match.
+        for (const std::string& name : others_) {
+            app_.ClearPendingLuaScriptApproval(name);
+        }
+        g_ui.showLuaAutomationWindow = true;
+        ready_ = YieldUntil(ctx_, [] {
+            g_ui.requestLuaAutomationFocus = true;
+            return EditorWindow() != nullptr;
+        });
+        ctx_->Yield(5);
+        ctx_->SetRef("Scripting");
+    }
+    ~ApproveClickRig() {
+        if (ready_ && !ctx_->IsError()) {
+            Pick("Automation.lua");
+            ctx_->Yield(5);
+        }
+        Reset();
+        for (const std::string& name : others_) {
+            app_.NotePendingLuaScriptApproval(name);
+        }
+        ImGui::SetClipboardText(clipboard_.c_str());
+        g_ui.gridEditError = error_;
+        g_ui.showLuaAutomationWindow = windowWasOpen_;
+        ctx_->Yield(2);
+    }
+    ApproveClickRig(const ApproveClickRig&) = delete;
+    ApproveClickRig& operator=(const ApproveClickRig&) = delete;
+
+    bool Ready() const { return ready_ && !path_.empty(); }
+
+    bool Write(const std::string& bytes) const {
+        std::ofstream out(path_, std::ios::binary | std::ios::trunc);
+        out << bytes;
+        return out.good();
+    }
+    void Delete() const { std::remove(path_.c_str()); }
+
+    /// Writes `bytes` and loads the setup script, so the approval check holds that version back.
+    bool HoldBack(const std::string& bytes, const char* name = kScript) const {
+        if (!Write(bytes)) {
+            return false;
+        }
+        app_.RunLuaSetupScript(name);
+        return IsPending(name);
+    }
+    bool IsPending(const char* name = kScript) const {
+        const std::vector<std::string> pending = app_.PendingLuaScriptApprovals();
+        return std::find(pending.begin(), pending.end(), name) != pending.end();
+    }
+    bool Ran(const char* action) const {
+        const std::vector<std::string> names = app_.GetLuaTicketActionNames();
+        return std::find(names.begin(), names.end(), action) != names.end();
+    }
+    bool WaitRan(const char* action) const {
+        return YieldUntil(ctx_, [&] { return Ran(action); });
+    }
+
+    /// The file list rescans at most every 0.35 s.
+    void WaitForRescan() const { ctx_->SleepNoSkip(0.5f, 0.05f); }
+
+    void OpenFileList() const {
+        // BeginCombo does not report its label to the test engine, so a wildcard ref cannot find it: hash the path
+        // from the editor's parent window (##lua_script_pane) down to the combo.
+        const ImGuiWindow* editor = EditorWindow();
+        IM_CHECK(editor != nullptr);
+        const ImGuiID tabs = ImHashStr("##lua_main_tabs", 0, editor->ParentWindow->ID);
+        ctx_->ItemClick(ImHashStr("##script_pick", 0, ImHashStr("Scripts", 0, tabs)));
+    }
+    void Pick(const char* name) const {
+        OpenFileList();
+        ctx_->ItemClick((std::string("//$FOCUSED/") + name).c_str());
+    }
+    /// Loads the script again after its selection was cleared, so the editor text belongs to the picked script.
+    void PickAgain(const char* text) const {
+        WaitForRescan();
+        Pick(kScript);
+        IM_CHECK(EditorShows(text));
+    }
+    void ClickApprove() const { ctx_->ItemClick("**/Approve and run"); }
+
+    /// The editor belongs to the plugin, so read it as a user would: focus it, select all, copy.
+    std::string EditorText() const {
+        const ImGuiWindow* editor = EditorWindow();
+        if (editor == nullptr) {
+            return std::string();
+        }
+        ctx_->WindowFocus(editor->ID); // not a click: the approval row can push the editor below the visible pane
+        ImGui::SetClipboardText("");
+        ctx_->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+        ctx_->KeyPress(ImGuiMod_Ctrl | ImGuiKey_C);
+        const char* clip = ImGui::GetClipboardText();
+        return clip != nullptr ? clip : "";
+    }
+    bool EditorShows(const char* text) const {
+        return YieldUntil(ctx_, [&] { return EditorText().find(text) != std::string::npos; });
+    }
+    /// Replaces the text; the editor must be focused with all of it selected, as EditorShows leaves it.
+    void Paste(const char* text) const {
+        ImGui::SetClipboardText(text);
+        ctx_->KeyPress(ImGuiMod_Ctrl | ImGuiKey_V);
+    }
+
+  private:
+    void Reset() const {
+        Delete();
+        app_.ClearPendingLuaScriptApproval(kScript);
+        (void)app_.RevokeLuaScript(kScript);
+#if defined(_WIN32)
+        app_.ClearPendingLuaScriptApproval(kScriptOtherCase);
+        (void)app_.RevokeLuaScript(kScriptOtherCase);
+#endif
+        std::string err;
+        std::string summary;
+        // An empty callback unregisters the action.
+        IM_CHECK_NO_RET(app_.ExecuteLuaConsoleSnippet("ui.register_ticket_action('approve_click_A', '') "
+                                                      "ui.register_ticket_action('approve_click_B', '')",
+                                                      err, summary));
+    }
+
+    ImGuiTestContext* ctx_;
+    AppController& app_;
+    std::string path_;
+    std::vector<std::string> others_;
+    std::string clipboard_;
+    bool windowWasOpen_;
+    std::string error_;
+    bool ready_ = false;
+};
+
+// Another script is open in the editor.
+void NotOpen(ImGuiTestContext* ctx) {
+    IM_CHECK(SmatchetActiveUiTestAppController() != nullptr);
+    const ApproveClickRig rig(ctx);
+    IM_CHECK(rig.Ready());
+    rig.Pick("Automation.lua");
+    IM_CHECK(rig.HoldBack(kVersionA));
+    ctx->Yield(2);
+
+    rig.ClickApprove();
+    IM_CHECK(rig.WaitRan(kActionA));
+}
+
+void LoadedUnchanged(ImGuiTestContext* ctx) {
+    IM_CHECK(SmatchetActiveUiTestAppController() != nullptr);
+    const ApproveClickRig rig(ctx);
+    IM_CHECK(rig.Ready());
+    IM_CHECK(rig.HoldBack(kVersionA));
+    rig.WaitForRescan();
+    rig.Pick(kScript);
+    IM_CHECK(rig.EditorShows(kActionA));
+
+    rig.ClickApprove();
+    IM_CHECK(rig.WaitRan(kActionA));
+}
+
+// The file changed after the editor loaded it, and the new version was held back.
+void FileChangedAfterLoad(ImGuiTestContext* ctx) {
+    IM_CHECK(SmatchetActiveUiTestAppController() != nullptr);
+    const ApproveClickRig rig(ctx);
+    IM_CHECK(rig.Ready());
+    IM_CHECK(rig.HoldBack(kVersionA));
+    rig.WaitForRescan();
+    rig.Pick(kScript);
+    IM_CHECK(rig.EditorShows(kActionA));
+    IM_CHECK(rig.HoldBack(kVersionB));
+
+    rig.ClickApprove();
+    IM_CHECK(rig.WaitRan(kActionB)); // the held-back version decides, not the one on screen
+    IM_CHECK(!rig.Ran(kActionA));
+}
+
+// The script is picked, but its file could not be loaded: the editor is blank.
+void ReadFailed(ImGuiTestContext* ctx) {
+    IM_CHECK(SmatchetActiveUiTestAppController() != nullptr);
+    const ApproveClickRig rig(ctx);
+    IM_CHECK(rig.Ready());
+    IM_CHECK(rig.HoldBack(kVersionA));
+    IM_CHECK(rig.Write(std::string(8u * 1024u * 1024u + 1u, ' '))); // one byte over the editor's limit
+    rig.WaitForRescan();
+    g_ui.gridEditError.clear();
+    rig.Pick(kScript);
+    IM_CHECK(YieldUntil(ctx, [] { return g_ui.gridEditError.find("too large") != std::string::npos; }));
+    IM_CHECK(rig.Write(kVersionA));
+
+    rig.ClickApprove();
+    IM_CHECK(rig.WaitRan(kActionA)); // a blank editor does not stop the click
+}
+
+// The script is picked and its read has not landed: the editor is blank.
+void StillLoading(ImGuiTestContext* ctx) {
+    IM_CHECK(SmatchetActiveUiTestAppController() != nullptr);
+    const ApproveClickRig rig(ctx);
+    IM_CHECK(rig.Ready());
+    IM_CHECK(rig.HoldBack(kVersionA));
+    rig.WaitForRescan();
+    const ImGuiID approve = ctx->ItemInfo("**/Approve and run").ID;
+    const ImGuiID reload = ctx->ItemInfo("**/Reload from disk").ID;
+    IM_CHECK(approve != 0 && reload != 0);
+
+    // One frame picks the script and presses Reload. The second read queues behind the first and starts when that one
+    // lands, so whatever the disk does, a read is in progress on the next frame, where Approve is pressed.
+    rig.OpenFileList();
+    g_ui.gridEditError = "not reloaded"; // Reload clears it, picking a script does not
+    ctx->MouseMove((std::string("//$FOCUSED/") + kScript).c_str());
+    ctx->MouseDown();
+    ImGui::ActivateItemByID(reload);
+    ctx->MouseUp();
+    ImGui::ActivateItemByID(approve);
+    ctx->Yield();
+    IM_CHECK(!rig.IsPending()); // that frame sent the click
+    IM_CHECK(g_ui.gridEditError.empty());
+    IM_CHECK(rig.WaitRan(kActionA));
+}
+
+void UnsavedEdits(ImGuiTestContext* ctx) {
+    IM_CHECK(SmatchetActiveUiTestAppController() != nullptr);
+    const ApproveClickRig rig(ctx);
+    IM_CHECK(rig.Ready());
+    IM_CHECK(rig.HoldBack(kVersionA));
+    rig.WaitForRescan();
+    rig.Pick(kScript);
+    IM_CHECK(rig.EditorShows(kActionA));
+    rig.Paste("-- edited");
+
+    rig.ClickApprove();
+    ctx->Yield(2);
+    IM_CHECK(rig.IsPending()); // the click was not sent
+    IM_CHECK(g_ui.gridEditError.find("has unsaved edits") != std::string::npos);
+
+    ctx->ItemClick("**/Reload from disk"); // drops the edits
+    IM_CHECK(rig.EditorShows(kActionA));
+}
+
+// The picked file disappears, which clears the selection, but its text stays on screen.
+void NoLongerPicked(ImGuiTestContext* ctx) {
+    IM_CHECK(SmatchetActiveUiTestAppController() != nullptr);
+    const ApproveClickRig rig(ctx);
+    IM_CHECK(rig.Ready());
+    IM_CHECK(rig.HoldBack(kVersionA));
+    rig.WaitForRescan();
+    rig.Pick(kScript);
+    IM_CHECK(rig.EditorShows(kActionA));
+    rig.Delete();
+    rig.WaitForRescan();
+    IM_CHECK(rig.HoldBack(kVersionB));
+    IM_CHECK(rig.EditorShows(kActionA));
+
+    rig.ClickApprove();
+    IM_CHECK(rig.WaitRan(kActionB)); // the held-back version decides, not the one on screen
+    IM_CHECK(!rig.Ran(kActionA));
+    rig.PickAgain(kActionB);
+}
+
+void UnsavedEditsNoLongerPicked(ImGuiTestContext* ctx) {
+    IM_CHECK(SmatchetActiveUiTestAppController() != nullptr);
+    const ApproveClickRig rig(ctx);
+    IM_CHECK(rig.Ready());
+    IM_CHECK(rig.HoldBack(kVersionA));
+    rig.WaitForRescan();
+    rig.Pick(kScript);
+    IM_CHECK(rig.EditorShows(kActionA));
+    rig.Paste("-- edited");
+    rig.Delete();
+    rig.WaitForRescan();
+    IM_CHECK(rig.Write(kVersionA));
+    IM_CHECK(rig.EditorShows("-- edited"));
+
+    rig.ClickApprove();
+    IM_CHECK(rig.WaitRan(kActionA)); // the edits block only the picked script
+
+    // Put the loaded text back, so picking a script does not ask about unsaved edits.
+    IM_CHECK(rig.EditorShows("-- edited"));
+    rig.Paste(kVersionA);
+    rig.PickAgain(kActionA);
+}
+
+#if defined(_WIN32)
+// The pending row and the file list spell the same file differently.
+void UnsavedEditsOtherCase(ImGuiTestContext* ctx) {
+    IM_CHECK(SmatchetActiveUiTestAppController() != nullptr);
+    const ApproveClickRig rig(ctx);
+    IM_CHECK(rig.Ready());
+    IM_CHECK(rig.HoldBack(kVersionA, kScriptOtherCase));
+    rig.WaitForRescan();
+    rig.Pick(kScript);
+    IM_CHECK(rig.EditorShows(kActionA));
+    rig.Paste("-- edited");
+
+    rig.ClickApprove();
+    IM_CHECK(rig.WaitRan(kActionA)); // names compare with case, so the edits do not block the click
+
+    ctx->ItemClick("**/Reload from disk"); // drops the edits
+    IM_CHECK(rig.EditorShows(kActionA));
+}
+#endif
+
+void AfterSave(ImGuiTestContext* ctx) {
+    IM_CHECK(SmatchetActiveUiTestAppController() != nullptr);
+    const ApproveClickRig rig(ctx);
+    IM_CHECK(rig.Ready());
+    IM_CHECK(rig.HoldBack(kVersionA));
+    rig.WaitForRescan();
+    rig.Pick(kScript);
+    IM_CHECK(rig.EditorShows(kActionA));
+    rig.Paste(kVersionB);
+    ctx->ItemClick("**/Save");
+
+    // The held-back version is still A: the first click is refused, and the next one approves the saved text.
+    rig.ClickApprove();
+    IM_CHECK(YieldUntil(ctx, [&] { return rig.IsPending(); }));
+    IM_CHECK(!rig.Ran(kActionA) && !rig.Ran(kActionB));
+    ctx->Yield(2);
+    rig.ClickApprove();
+    IM_CHECK(rig.WaitRan(kActionB));
+}
+
+// The editor keeps no '\r', so a line that ends in one runs into the next.
+void CarriageReturns(ImGuiTestContext* ctx) {
+    IM_CHECK(SmatchetActiveUiTestAppController() != nullptr);
+    const ApproveClickRig rig(ctx);
+    IM_CHECK(rig.Ready());
+    IM_CHECK(rig.Write("-- one\r-- two\r\n-- three\n"));
+    rig.WaitForRescan();
+    rig.Pick(kScript);
+    IM_CHECK(rig.EditorShows("-- one-- two\n-- three"));
+}
+
+void RegisterCase(ImGuiTestEngine* engine, const char* name, ImGuiTestTestFunc func) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "LuaConsole", name);
+    t->TestFunc = func;
+}
+
+} // namespace
+
+extern "C" void SmatchetRegisterLuaApproveClickTests(ImGuiTestEngine* engine) {
+    RegisterCase(engine, "ApproveClick_NotOpen", NotOpen);
+    RegisterCase(engine, "ApproveClick_LoadedUnchanged", LoadedUnchanged);
+    RegisterCase(engine, "ApproveClick_FileChangedAfterLoad", FileChangedAfterLoad);
+    RegisterCase(engine, "ApproveClick_ReadFailed", ReadFailed);
+    RegisterCase(engine, "ApproveClick_StillLoading", StillLoading);
+    RegisterCase(engine, "ApproveClick_UnsavedEdits", UnsavedEdits);
+    RegisterCase(engine, "ApproveClick_NoLongerPicked", NoLongerPicked);
+#if defined(_WIN32)
+    RegisterCase(engine, "ApproveClick_UnsavedEditsOtherCase", UnsavedEditsOtherCase);
+#endif
+    RegisterCase(engine, "ApproveClick_UnsavedEditsNoLongerPicked", UnsavedEditsNoLongerPicked);
+    RegisterCase(engine, "ApproveClick_AfterSave", AfterSave);
+    RegisterCase(engine, "EditorText_CarriageReturns", CarriageReturns);
+}
+
+#endif // SMATCHET_BUILD_UI_TESTS && SMATCHET_WITH_LUA_AUTOMATION
