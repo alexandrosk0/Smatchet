@@ -2240,6 +2240,8 @@ add_executable(SmatchetTests
     # with the loopback config saved (JiraIssueMutationHttp precedent); the pure
     # plan builder (GitHubMutationPure.cpp) is linked above.
     Core/GitHubIssueMutationHttp.test.cpp
+    # The user search and what mention tokens look like on the wire (same rig).
+    Core/GitHubPeople.test.cpp
     # github-projects-v2-fields.md — the projects-v2 GraphQL shell (catalog / items /
     # item-id / field-value mutations) GitHubClient.cpp now links against. Its pure
     # seam (GitHubProjectsV2Pure.cpp) is linked above; the loopback fixture routes
