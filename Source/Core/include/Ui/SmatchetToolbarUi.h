@@ -160,7 +160,7 @@ class SmatchetToolbarUi {
     std::vector<ToolbarButton> trackerEditBuf_; // edited copy of the active backend's ToolbarAppend (Tracker scope)
     std::string editTrackerType_;               // backend display name captured on open ("Jira"/"Plane"/"GitHub")
     std::string editTrackerKey_;                // normalized views-bucket key for that backend
-    bool editHasTracker_ = false;               // the tracker's list is loaded and can be edited
+    bool editHasTracker_ = false;               // the tracker's list was read and can be edited
     bool trackerEditLoading_ = false;           // its read is still running: the scope waits, with a cue
     std::uint64_t editorOpenCount_ = 0;         // a read started for an earlier opening is dropped
     std::vector<std::string> cmdNames_;         // registry command names for the command picker

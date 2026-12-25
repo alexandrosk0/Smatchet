@@ -156,7 +156,99 @@ function(smatchet_prepare_cpr)
     set(CURL_ZLIB OFF CACHE BOOL "Disable optional curl zlib support" FORCE)
 endfunction()
 
+# libcurl pin. cpr 1.9.2 bundles libcurl 7.80.0 (November 2021), which has a long list of
+# published vulnerabilities; cpr itself cannot move (1.10 and later need C++17). FetchContent
+# keeps the FIRST declaration of a name, so declaring `curl` here, before cpr's CMakeLists runs,
+# makes cpr's own FetchContent_MakeAvailable(curl) build this release instead.
+#
+# These three values are the single source of truth for the pin: scripts/dev/gen-sbom.py reads
+# them so the bill of materials and the OSV scan cover libcurl. To bump: change the version,
+# take the archive's SHA-256 from a download of the URL below, and the commit from
+#   git ls-remote https://github.com/curl/curl.git 'refs/tags/curl-<major>_<minor>_<patch>^{}'
+set(SMATCHET_CURL_VERSION "8.24.0")
+set(SMATCHET_CURL_SHA256 "fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174")
+set(SMATCHET_CURL_GIT_COMMIT "e84766b621302deca6061aa5687a24e73bfaabbe")
+
+function(smatchet_declare_curl)
+    string(REPLACE "." "_" _curl_tag "${SMATCHET_CURL_VERSION}")
+    FetchContent_Declare(curl
+        URL "https://github.com/curl/curl/releases/download/curl-${_curl_tag}/curl-${SMATCHET_CURL_VERSION}.tar.xz"
+        URL_HASH "SHA256=${SMATCHET_CURL_SHA256}"
+        DOWNLOAD_EXTRACT_TIMESTAMP FALSE)
+
+    # TLS backend. cpr 1.9.2 selects it with the pre-7.81 option names (CMAKE_USE_SCHANNEL,
+    # CMAKE_USE_OPENSSL), which this libcurl no longer reads, so it is set here under the
+    # current names: the Windows native stack on Windows, OpenSSL everywhere else (the
+    # host's on Linux, the pinned static build on Android).
+    if(WIN32)
+        set(CURL_USE_SCHANNEL ON CACHE BOOL "libcurl: Windows native TLS" FORCE)
+        set(CURL_USE_OPENSSL OFF CACHE BOOL "libcurl: OpenSSL is not used on Windows" FORCE)
+    else()
+        set(CURL_USE_OPENSSL ON CACHE BOOL "libcurl: OpenSSL TLS" FORCE)
+    endif()
+
+    # HTTP and HTTPS only. cpr asks for this with HTTP_ONLY, which this libcurl no longer
+    # reads either; without the list below every protocol handler (FTP, SMTP, FILE, ...)
+    # would be compiled in and reachable from a URL.
+    foreach(_smatchet_curl_protocol
+            DICT FILE FTP GOPHER IMAP IPFS LDAP LDAPS MQTT POP3 RTSP SMTP TELNET TFTP WEBSOCKETS)
+        set(CURL_DISABLE_${_smatchet_curl_protocol} ON CACHE BOOL "libcurl: HTTP(S) only" FORCE)
+    endforeach()
+
+    # Optional dependencies libcurl would otherwise pick up from whatever the build machine has
+    # installed. Off, so every build has the same feature set and links nothing unpinned.
+    foreach(_smatchet_curl_optional
+            CURL_USE_LIBPSL CURL_USE_LIBSSH2 CURL_USE_LIBSSH USE_LIBIDN2 USE_NGHTTP2 CURL_BROTLI CURL_ZSTD
+            CURL_USE_GSSAPI CURL_USE_GSASL ENABLE_ARES CURL_USE_PKGCONFIG CURL_USE_CMAKECONFIG CURL_LTO
+            BUILD_LIBCURL_DOCS BUILD_MISC_DOCS ENABLE_CURL_MANUAL BUILD_EXAMPLES CURL_ENABLE_EXPORT_TARGET
+            PICKY_COMPILER)
+        set(${_smatchet_curl_optional} OFF CACHE BOOL "libcurl: not used by Smatchet" FORCE)
+    endforeach()
+    set(BUILD_STATIC_LIBS ON CACHE BOOL "libcurl: static library" FORCE)
+    set(CURL_DISABLE_INSTALL ON CACHE BOOL "libcurl: no install rules" FORCE)
+endfunction()
+
+# After cpr has added libcurl: the version actually configured must be the pinned one. A stale
+# source cache, or a FETCHCONTENT_SOURCE_DIR_CURL left pointing at an old checkout, would otherwise
+# build the previous libcurl without a word. A git checkout of the tag reports "<version>-DEV",
+# which is the same code. Same escalation as the credits drift guard: warn locally, fail under CI.
+function(smatchet_check_curl_version)
+    FetchContent_GetProperties(curl SOURCE_DIR _curl_source_dir)
+    set(_curlver_h "${_curl_source_dir}/include/curl/curlver.h")
+    set(_curl_found "unknown")
+    if(_curl_source_dir AND EXISTS "${_curlver_h}")
+        file(STRINGS "${_curlver_h}" _curlver_line REGEX "^#define LIBCURL_VERSION \"")
+        if(_curlver_line MATCHES "\"([0-9]+\\.[0-9]+\\.[0-9]+)")
+            set(_curl_found "${CMAKE_MATCH_1}")
+        endif()
+    endif()
+    if(_curl_found STREQUAL SMATCHET_CURL_VERSION)
+        return()
+    endif()
+    set(_msg
+        "libcurl ${_curl_found} was configured, but cmake/SmatchetThirdParty.cmake pins ${SMATCHET_CURL_VERSION}.\n"
+        "Remove the stale source directory (${_curl_source_dir}) or the FETCHCONTENT_SOURCE_DIR_CURL override and configure again.")
+    if(DEFINED ENV{CI})
+        message(FATAL_ERROR ${_msg})
+    else()
+        message(WARNING ${_msg})
+    endif()
+endfunction()
+
 function(smatchet_patch_cpr_after_fetch cpr_source_dir)
+    # cpr 1.9.2 sets an IDE folder on the `libcurl` target. In the pinned libcurl that name is an
+    # alias (the real target is libcurl_static), and CMake refuses set_property on an alias.
+    set(_cpr_cmakelists "${cpr_source_dir}/CMakeLists.txt")
+    file(READ "${_cpr_cmakelists}" _cpr_cmakelists_contents)
+    set(_cpr_cmakelists_patched "${_cpr_cmakelists_contents}")
+    smatchet_patch_or_die(_cpr_cmakelists_patched
+        "    set_property(TARGET libcurl PROPERTY FOLDER \"external\")"
+        "    # (IDE folder for libcurl dropped: an alias target in the pinned libcurl)"
+        "cpr CMakeLists.txt libcurl FOLDER property")
+    if(NOT _cpr_cmakelists_patched STREQUAL _cpr_cmakelists_contents)
+        file(WRITE "${_cpr_cmakelists}" "${_cpr_cmakelists_patched}")
+        message(STATUS "Patched cpr CMakeLists.txt (libcurl alias target).")
+    endif()
     # MSVC C4244: Body(File) used int for tellg() (streamoff). Patch vendored
     # header after fetch rather than carrying a fork.
     set(_cpr_body_h "${cpr_source_dir}/include/cpr/body.h")
@@ -203,6 +295,54 @@ function(smatchet_patch_cpr_after_fetch cpr_source_dir)
     endif()
 endfunction()
 
+# For a git dependency whose checkout this build patches in place: call before FetchContent_Populate.
+# When an existing checkout (a local one, or a CI cache restored by its fallback key) is not at the
+# pinned commit, FetchContent's update step stashes the patched files, moves to the new commit and
+# re-applies the stash. That conflicts as soon as upstream changed the same lines, and the configure
+# fails. The patches are applied again after populate, so they are dropped from the old checkout first.
+# Only tracked files are restored, and only when the commit is about to change. The pinned commit is
+# read from the dependency's own `FetchContent_Declare(<name> ... GIT_TAG <sha>` line in the root
+# CMakeLists.txt (the line the SBOM generator reads too), so it is written in one place only.
+function(smatchet_unpatch_checkout_before_pin_change name)
+    file(STRINGS "${CMAKE_SOURCE_DIR}/CMakeLists.txt" _declare_line
+         REGEX "^FetchContent_Declare\\(${name} .*GIT_TAG [0-9a-fA-F]+")
+    if(NOT _declare_line MATCHES "GIT_TAG ([0-9a-fA-F]+)")
+        return()
+    endif()
+    set(_pinned_commit "${CMAKE_MATCH_1}")
+    string(TOUPPER "${name}" _upper_name)
+    if(FETCHCONTENT_SOURCE_DIR_${_upper_name})
+        return() # a checkout the developer supplied is never touched
+    endif()
+    set(_checkout "${FETCHCONTENT_BASE_DIR}/${name}-src")
+    if(NOT EXISTS "${_checkout}/.git")
+        return()
+    endif()
+    find_package(Git QUIET)
+    if(NOT GIT_FOUND)
+        return()
+    endif()
+    execute_process(
+        COMMAND "${GIT_EXECUTABLE}" -C "${_checkout}" rev-parse HEAD
+        OUTPUT_VARIABLE _head
+        OUTPUT_STRIP_TRAILING_WHITESPACE
+        ERROR_QUIET
+        RESULT_VARIABLE _head_result)
+    if(NOT _head_result EQUAL 0 OR _head STREQUAL _pinned_commit)
+        return()
+    endif()
+    execute_process(
+        COMMAND "${GIT_EXECUTABLE}" -C "${_checkout}" checkout -- .
+        RESULT_VARIABLE _restore_result
+        OUTPUT_QUIET
+        ERROR_QUIET)
+    if(_restore_result EQUAL 0)
+        message(STATUS "${name}: pin changed, restored the patched files of the previous checkout before updating.")
+    else()
+        message(WARNING "${name}: could not restore the patched files in ${_checkout}; delete that directory if the update fails.")
+    endif()
+endfunction()
+
 function(smatchet_prepare_sqlitecpp)
     set(SQLITECPP_RUN_CPPLINT OFF CACHE BOOL "Disable linting" FORCE)
     set(SQLITECPP_RUN_CPPCHECK OFF CACHE BOOL "Disable cppcheck" FORCE)
@@ -227,8 +367,8 @@ function(smatchet_patch_sqlitecpp_after_populate sqlitecpp_source_dir)
     endif()
 
     # MinGW/GCC: fixed-width integer typedefs no longer leak from libstdc++
-    # transitive includes; SQLiteCpp 3.3.1 uses int32_t/int64_t/... without
-    # <cstdint> in Statement.h. Load-bearing on MinGW/GCC (compile failure if
+    # transitive includes; SQLiteCpp up to 3.3.1 used int32_t/int64_t/... without
+    # <cstdint> in Statement.h (later releases include it, and the guard below skips them). Load-bearing on MinGW/GCC (compile failure if
     # dropped) → routed through smatchet_patch_or_die.
     #
     # The outer `NOT MATCHES "#include <cstdint>"` is a real idempotency guard

@@ -39,9 +39,6 @@
 #include <string>
 #include <vector>
 
-// g_ui — the shared UI-thread state bag the Views dashboard draws from.
-extern UiDrawSession g_ui;
-
 namespace {
 
 const char* const kViewsWindow = "###SmatchetViewsDashboard";

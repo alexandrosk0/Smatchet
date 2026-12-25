@@ -38,7 +38,8 @@ not this one:
 |---|---|
 | Jira / Atlassian, GitHub, Linear, Plane | when you connect an issue tracker and sync, view, or edit issues |
 | OpenAI, Anthropic, DeepSeek | only if you configure an AI provider key — your prompts and the issue context you include are sent to that provider |
-| Hugging Face | only if you enable Whisper dictation — used to download the speech model. Dictation itself is transcribed locally on your machine |
+| OpenAI (speech) | only if you enable Whisper dictation in **Cloud** mode, or in **Auto** mode with no local speech model installed — the recording is sent for transcription. In **Local** mode a recording never leaves your machine |
+| Hugging Face | only if you enable Whisper dictation and download a local speech model |
 | Perforce / self-hosted servers | when you configure them, at the address you specify |
 
 You may point Smatchet at self-hosted or proxied endpoints instead of the

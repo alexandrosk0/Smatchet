@@ -1,7 +1,8 @@
 #pragma once
 
 // Private implementation header for SmatchetUI — shared by:
-//   SmatchetUI.cpp, SmatchetUI_MainMenu.cpp, SmatchetUI_Layout.cpp.
+//   SmatchetUI.cpp, SmatchetUI_MainMenu.cpp, SmatchetUI_Layout.cpp, SmatchetUI_AppUpdate.cpp,
+//   SmatchetUI_Catalog.cpp, SmatchetUI_Keybindings.cpp.
 // Do NOT include this from any other translation unit; it pulls in the
 // `#define ImGui SmatchetLocalizedImGui` alias which would silently rewrite
 // every ImGui:: call in the including file.
@@ -25,6 +26,12 @@ struct TrackerConfig;
 
 namespace smatchet {
 namespace ui_detail {
+
+// Takes the finished check, if any, and asks for the dialog or raises a toast for it. Once per frame.
+void DrainAppUpdateCheck(UiDrawSession& d);
+
+// The "Update Available" dialog, while it is open.
+void DrawAppUpdateModal(AppController& app, UiDrawSession& d);
 
 // Mirrors the d.show* window-visibility flags into d.cfg.Show*Window and
 // persists via ConfigManager::Save when anything changed. Called from

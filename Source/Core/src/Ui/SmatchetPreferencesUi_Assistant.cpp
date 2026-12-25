@@ -222,7 +222,7 @@ void RunProbeWorker(AiProvider provider, AiClientConfig clientCfg, std::shared_p
     // together. Only the verdict commit stays local (working copy + generation guard).
     const std::string errMsg =
         AiPrefsTestConnection::RunProbe(provider, clientCfg, modelId, cancel, "Assistant test-connection");
-    poster.PostToMainThread([errMsg, cancel, provider, defaultedBaseUrl, generation]() {
+    poster.PostCompletionToMainThread([errMsg, cancel, provider, defaultedBaseUrl, generation]() {
         if (cancel && cancel->load()) {
             return;
         }

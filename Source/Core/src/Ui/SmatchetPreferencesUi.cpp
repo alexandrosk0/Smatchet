@@ -1240,7 +1240,7 @@ void StartTrackerProbe(AppController& app, UiDrawSession& d, bool connect) {
     AppController* appPtr = &app;
     app.LaunchBackgroundTask([appPtr, probeCfg, probeGen, probeFingerprint]() {
         const TrackerReachabilityProbeResult probe = appPtr->ProbeTrackerCredentials(probeCfg);
-        appPtr->PostToMainThread([probe, probeGen, probeFingerprint]() {
+        appPtr->PostCompletionToMainThread([probe, probeGen, probeFingerprint]() {
             if (g_ui.trackerPrefsTestGen != probeGen) {
                 return; // superseded by a newer probe or a window close — drop silently
             }

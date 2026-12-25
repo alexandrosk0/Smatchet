@@ -1016,6 +1016,7 @@ static void RenderTableBlock(const PreviewPlan::Block& b, RenderState& r) {
         return;
     }
     ImGui::PushID(r.tableNextId++);
+    // SMATCHET_DEVIATION(rule=drag-without-command; reason=cells cannot take focus; owner=orchestrator; revisit=2027-03-17)
     const ImGuiTableFlags flags =
         ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_Resizable;
     if (ImGui::BeginTable("##mdpreview_tbl", b.tableColCount, flags)) {

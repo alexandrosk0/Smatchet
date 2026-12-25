@@ -23,7 +23,7 @@ namespace {
 // Restore the default UI language after a test that flips it, so global
 // localization state doesn't leak into later test cases in the same process.
 struct LanguageResetGuard {
-    ~LanguageResetGuard() { SmatchetLocalization::SetLanguage("en-US"); }
+    ~LanguageResetGuard() { SmatchetLocalization::SetLanguageWithoutOverrides("en-US"); }
 };
 
 const char* const kSentinel = "<<UNRESOLVED-FALLBACK>>";
@@ -32,7 +32,7 @@ const char* const kSentinel = "<<UNRESOLVED-FALLBACK>>";
 
 TEST_CASE("Assistant Save/Discard keys resolve to French under fr-FR") {
     LanguageResetGuard restore;
-    SmatchetLocalization::SetLanguage("fr-FR");
+    SmatchetLocalization::SetLanguageWithoutOverrides("fr-FR");
 
     SUBCASE("prefs.assistant.saved_title") {
         const std::string fr = SmatchetLocalization::T("prefs.assistant.saved_title", kSentinel);
@@ -64,7 +64,7 @@ TEST_CASE("Assistant Save/Discard keys resolve to French under fr-FR") {
 
 TEST_CASE("Assistant Save/Discard keys hold their English table value") {
     LanguageResetGuard restore;
-    SmatchetLocalization::SetLanguage("en-US");
+    SmatchetLocalization::SetLanguageWithoutOverrides("en-US");
 
     // Contract: under en-US, T(key, fallback) returns the caller-supplied
     // fallback (TranslateEntryLocked falls through to it), and only drops to the

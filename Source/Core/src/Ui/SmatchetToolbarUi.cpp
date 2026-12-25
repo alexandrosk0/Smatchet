@@ -450,7 +450,7 @@ void SmatchetToolbarUi::RefreshTrackerAppendCache(AppController& app) {
         if (it != disk.Backends.end()) {
             append = it->second.ToolbarAppend;
         }
-        app.PostToMainThread([this, key, append]() {
+        app.PostCompletionToMainThread([this, key, append]() {
             // Apply only if this load is still the current one — a newer backend switch (or a forced
             // reload that re-kicked under a different key) supersedes an older in-flight result.
             if (trackerAppendLoadInFlightKey_ != key) {
@@ -752,7 +752,7 @@ void SmatchetToolbarUi::LoadEditorTrackerButtons(AppController& app) {
             if (it != disk.Backends.end()) {
                 loaded = it->second.ToolbarAppend;
             }
-            read = true;
+            read = smatchet::toolbar_editor::MayEditTrackerButtons(true, disk);
         } catch (const std::exception& ex) {
             LOG_WARN("Toolbar editor: the tracker's buttons could not be loaded: %s", ex.what());
         }
@@ -784,15 +784,20 @@ SmatchetToolbarUi::EditorCtx SmatchetToolbarUi::DrawEditorScopeSelector() {
     }
     ImGui::SameLine();
     {
-        const std::string trackerLabel =
-            std::string(trackerEditLoading_
-                            ? SmatchetLocalization::Format("toolbar.editor.scope_tracker_loading",
-                                                           "Current tracker: %s (loading...)", editTrackerType_.c_str())
-                        : editHasTracker_
-                            ? SmatchetLocalization::Format("toolbar.editor.scope_tracker", "Current tracker: %s",
-                                                           editTrackerType_.c_str())
-                            : SmatchetLocalization::T("toolbar.editor.scope_tracker_none", "Current tracker: (none)")) +
-            "##scopeTracker";
+        std::string trackerLabel =
+            SmatchetLocalization::T("toolbar.editor.scope_tracker_none", "Current tracker: (none)");
+        if (trackerEditLoading_) {
+            trackerLabel = SmatchetLocalization::Format("toolbar.editor.scope_tracker_loading",
+                                                        "Current tracker: %s (loading...)", editTrackerType_.c_str());
+        } else if (editHasTracker_) {
+            trackerLabel = SmatchetLocalization::Format("toolbar.editor.scope_tracker", "Current tracker: %s",
+                                                        editTrackerType_.c_str());
+        } else if (!editTrackerKey_.empty()) {
+            trackerLabel = SmatchetLocalization::Format("toolbar.editor.scope_tracker_unreadable",
+                                                        "Current tracker: %s (saved buttons could not be read)",
+                                                        editTrackerType_.c_str());
+        }
+        trackerLabel += "##scopeTracker";
         if (!editHasTracker_) {
             ImGui::BeginDisabled();
         }
@@ -1047,7 +1052,7 @@ void SmatchetToolbarUi::SaveEditedScopes(AppController& app, TrackerConfig& cfg)
             PersistentViewsFile disk = ConfigManager::LoadPersistentViewsFromDisk();
             disk.Backends[trackerKey].ToolbarAppend = trackerAppend;
             ConfigManager::SavePersistentViewsToDisk(disk);
-            app.PostToMainThread([this]() { trackerAppendCacheLoaded_ = false; });
+            app.PostCompletionToMainThread([this]() { trackerAppendCacheLoaded_ = false; });
         });
     }
 }

@@ -20,6 +20,9 @@
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
+#include "Commands/Scenarios/UiTestScenario.h" // SmatchetUiTestMarkKeybindingsDirty
+#include "Config/KeybindingsConfig.h"
+#include "SmatchetUiSession.h"
 #include "SmatchetViewsDashboardUi_detail.h"
 
 #include "imgui.h"
@@ -156,6 +159,32 @@ void RegisterDragDown(ImGuiTestEngine* engine) {
     };
 }
 
+// Rebinds ui.list.move_down for one case and puts the shipped keys back, red or green.
+struct ScopedMoveDownKey {
+    const std::vector<Keybinding> Before = g_ui.cfg.Keybindings.Bindings;
+    explicit ScopedMoveDownKey(const char* chord) {
+        g_ui.cfg.Keybindings.SetBindingHotkey("ui.list.move_down", "{}", chord);
+        SmatchetUiTestMarkKeybindingsDirty();
+    }
+    ScopedMoveDownKey(const ScopedMoveDownKey&) = delete;
+    ScopedMoveDownKey& operator=(const ScopedMoveDownKey&) = delete;
+    ~ScopedMoveDownKey() {
+        g_ui.cfg.Keybindings.Bindings = Before;
+        SmatchetUiTestMarkKeybindingsDirty();
+    }
+};
+
+// Alt held first, as a person presses it: with both keys in one frame, ImGui's Alt-release menu toggle takes the focus
+// off the list (see PressWithAltHeld in gesture_keys.test.cpp).
+void PressWithAlt(ImGuiTestContext* ctx, ImGuiKey key) {
+    ctx->KeyDown(ImGuiMod_Alt);
+    ctx->Yield();
+    ctx->KeyPress(key);
+    ctx->Yield(2);
+    ctx->KeyUp(ImGuiMod_Alt);
+    ctx->Yield();
+}
+
 // Alt+Up / Alt+Down on the clicked row: one press moves it one place, the selection goes with it, and it stops at
 // both ends.
 void RegisterAltArrows(ImGuiTestEngine* engine) {
@@ -173,8 +202,7 @@ void RegisterAltArrows(ImGuiTestEngine* engine) {
         ctx->Yield(2);
         ctx->SetRef("SmatchetTest::ColumnsReorder");
         const auto press = [ctx](ImGuiKey key, const std::vector<std::string>& order, int row) {
-            ctx->KeyPress(ImGuiMod_Alt | key);
-            ctx->Yield(2);
+            PressWithAlt(ctx, key);
             IM_CHECK_NO_RET(g_state_keys.order == order);
             IM_CHECK_EQ_NO_RET(g_state_keys.keyboardFocusRow, row);
         };
@@ -185,6 +213,38 @@ void RegisterAltArrows(ImGuiTestEngine* engine) {
         press(ImGuiKey_DownArrow, {"summary", "status", "id"}, 2); // already last
         press(ImGuiKey_UpArrow, {"summary", "id", "status"}, 1);
         press(ImGuiKey_UpArrow, {"id", "summary", "status"}, 0);
+
+        // Held, the key goes on moving the row.
+        ctx->KeyDown(ImGuiMod_Alt);
+        ctx->Yield();
+        ctx->KeyHold(ImGuiKey_DownArrow, 1.0f);
+        ctx->Yield(2);
+        ctx->KeyUp(ImGuiMod_Alt);
+        ctx->Yield();
+        IM_CHECK_NO_RET(g_state_keys.order == (std::vector<std::string>{"summary", "status", "id"}));
+        press(ImGuiKey_UpArrow, {"summary", "id", "status"}, 1);
+        press(ImGuiKey_UpArrow, {"id", "summary", "status"}, 0);
+
+        // The keys are the ui.list.* commands' own, so a rebind moves them, and the hint names the bound ones.
+        const auto hint = [] { return SmatchetViewsDashboardUiDetail::ColumnOrderHint(g_ui.cfg.Keybindings.Bindings); };
+        const auto ends = [&hint](const std::string& tail) {
+            const std::string text = hint();
+            return text.size() >= tail.size() && text.compare(text.size() - tail.size(), tail.size(), tail) == 0;
+        };
+        const std::string up = BoundHotkeyDisplay(g_ui.cfg.Keybindings.Bindings, "ui.list.move_up");
+        IM_CHECK_NO_RET(!up.empty());
+        IM_CHECK_NO_RET(ends(up + " / " + BoundHotkeyDisplay(g_ui.cfg.Keybindings.Bindings, "ui.list.move_down")));
+        const ScopedMoveDownKey rebound("Ctrl+Alt+J");
+        IM_CHECK_NO_RET(ends(up + " / Ctrl+Alt+J"));
+        ctx->Yield(2);
+        press(ImGuiKey_DownArrow, {"id", "summary", "status"}, 0);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiMod_Alt | ImGuiKey_J);
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(g_state_keys.order == (std::vector<std::string>{"summary", "id", "status"}));
+        for (Keybinding& b : g_ui.cfg.Keybindings.Bindings) {
+            b.Enabled = b.Enabled && b.CommandId != "ui.list.move_down";
+        }
+        IM_CHECK_NO_RET(hint().find(up) == std::string::npos); // one key unbound: only the drag is named
     };
 }
 

@@ -16,7 +16,7 @@
 // fan-in Phase 6 T3: this tab only reads the command registry — IAppCommands suffices.
 #include "Interfaces/IAppCommands.h"
 #include "Commands/Command.h"
-#include "Commands/CommandRegistry.h"
+#include "Commands/CommandLabelCache.h"
 #include "Config/KeybindingsConfig.h"
 #include "ConfigManager.h"
 #include "FilterDropdown.h"
@@ -46,16 +46,11 @@
 
 namespace {
 
-// Human label for a command id: the registry Summary (verb-first one-liner) when the
-// id resolves, else the raw id (pseudo-bindings like "ui.command_palette" are not in
-// the registry). FindLocked's pointer is invalidated by a concurrent Register, so the
-// Summary is copied into the returned string immediately.
-std::string CommandLabel(IAppCommands& app, const std::string& commandId) {
-    const smatchet::cmd::Command* c = app.Commands().FindLocked(commandId);
-    if (c != nullptr && !c->Summary.empty()) {
-        return c->Summary;
-    }
-    return commandId;
+// Human label for a command id. Cached: every row asks for its label every frame, and the search asks for all of
+// them. UI thread only.
+const std::string& CommandLabel(IAppCommands& app, const std::string& commandId) {
+    static smatchet::cmd::CommandLabelCache s_labels;
+    return s_labels.Label(app.Commands(), commandId);
 }
 
 // The label a row shows, searches by and is named by in a conflict: the command's summary plus what tells rows of
