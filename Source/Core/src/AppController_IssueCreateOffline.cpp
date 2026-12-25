@@ -8,6 +8,7 @@
 #include "PendingActionPolicyPure.h"
 #include "Sync/CacheRecreatingMessage.h"
 #include "Sync/PendingActionQueueService.h"
+#include "Sync/TicketSyncService.h"
 #include "TextMerge.h"
 #include "TrackerFieldPayload.h"
 
@@ -47,7 +48,31 @@
 // --- Create-issue helpers -------------------------------------------------
 
 IssueDraft AppController::BuildDraftFromLastTicket(const TrackerConfig& cfg) const {
-    const auto snap = GetActiveTicketsSnapshot();
+    return BuildDraftFromPane_(focusedContext(), cfg);
+}
+
+IssueDraft AppController::BuildDraftForTarget(const PendingActionTarget& target, const TrackerConfig& cfg) const {
+    const GridLiveContext* const pane = liveContextForTarget_(target);
+    if (pane == nullptr) {
+        return IssueDraft();
+    }
+    TrackerConfig paneCfg = cfg;
+    if (target.Backend) {
+        paneCfg.TrackerType = target.Backend->Connectivity().GetTrackerType(); // picks the inherited fields
+    }
+    // The query names the project of an empty pane.
+    TrackerConfig session;
+    std::shared_ptr<const ViewsStore> sessionViews;
+    if (pane->ticketSync_ && pane->ticketSync_->LastSessionConfig(session, sessionViews)) {
+        paneCfg.JqlQuery = session.JqlQuery;
+    } else if (!pane->lastSyncedJql.empty() || pane != &focusedContext()) {
+        paneCfg.JqlQuery = pane->lastSyncedJql;
+    }
+    return BuildDraftFromPane_(*pane, paneCfg);
+}
+
+IssueDraft AppController::BuildDraftFromPane_(const GridLiveContext& pane, const TrackerConfig& cfg) const {
+    const auto snap = pane.ActiveTicketsSnapshot();
     const auto& tickets = *snap;
     CachedTicket lastTicket;
     if (!tickets.empty()) {
@@ -55,23 +80,30 @@ IssueDraft AppController::BuildDraftFromLastTicket(const TrackerConfig& cfg) con
     }
     const std::vector<std::string>& inheritIds = smatchet::tracker::NewIssueInheritFieldIdsFor(cfg);
     // No global cfg.ProjectKey exists — pass "" as the legacy fallback.
-    const std::string resolvedProject = smatchet::ResolveProjectForDraft(
-        focusedContext().Backend ? &focusedContext().Backend->Connectivity() : nullptr, cfg.JqlQuery, lastTicket.id,
-        /*legacyFallback*/ std::string());
+    const std::shared_ptr<ITrackerBackend> backend = pane.LatchBackend().Backend;
+    const std::string resolvedProject =
+        smatchet::ResolveProjectForDraft(backend ? &backend->Connectivity() : nullptr, cfg.JqlQuery, lastTicket.id,
+                                         /*legacyFallback*/ std::string());
     // DR6: SetFieldCatalog swaps AvailableFields on a background worker; hold the snapshot taken
     // under the guard for the whole call so the vector it reads cannot be freed under it.
-    const std::shared_ptr<const std::vector<TrackerField>> availableFields = GetAvailableFields();
+    const std::shared_ptr<const std::vector<TrackerField>> availableFields = pane.fieldCatalog.FieldsSnapshot();
     return IssueDraftHelpers::FromCachedTicket(lastTicket, *availableFields, resolvedProject, cfg.DefaultIssueTypeId,
                                                cfg.DefaultIssueTypeName, inheritIds);
 }
 
 RequiredFieldSet AppController::GetRequiredFieldSet(const std::string& projectKey, const std::string& issueTypeId,
                                                     const std::string& issueTypeName) const {
+    return RequiredFieldSetOfPane_(focusedContext(), projectKey, issueTypeId, issueTypeName);
+}
+
+RequiredFieldSet AppController::RequiredFieldSetOfPane_(const GridLiveContext& pane, const std::string& projectKey,
+                                                        const std::string& issueTypeId,
+                                                        const std::string& issueTypeName) const {
     RequiredFieldSet result;
     // DR6: guard the scan of AvailableIssueTypeMeta — SetFieldCatalog reassigns it on a
     // background worker. The loop body only reads entry fields and never re-locks the guard,
     // so holding it across the whole scan is deadlock-free.
-    const GridContextFieldCatalog& cat = fieldCatalog();
+    const GridContextFieldCatalog& cat = pane.fieldCatalog;
     {
         std::lock_guard<std::mutex> lk(cat.availableFieldsMutex_);
         for (const auto& entry : cat.AvailableIssueTypeMeta) {
@@ -88,8 +120,10 @@ RequiredFieldSet AppController::GetRequiredFieldSet(const std::string& projectKe
             }
         }
     }
-    const auto cfg = ConfigManager::Load();
-    if (smatchet::tracker::IsPlaneBackendType(cfg.TrackerType)) {
+    // The pane's own tracker decides; the settings only while it has none.
+    const std::shared_ptr<ITrackerBackend> backend = pane.LatchBackend().Backend;
+    if (smatchet::tracker::IsPlaneBackendType(backend ? backend->Connectivity().GetTrackerType()
+                                                      : ConfigManager::Load().TrackerType)) {
         result.RequiresIssueType = false;
     }
     return result; // empty -> hard minimum only
@@ -97,12 +131,45 @@ RequiredFieldSet AppController::GetRequiredFieldSet(const std::string& projectKe
 
 std::future<IssueCreateResult> AppController::CreateIssueAsync(const IssueDraft& draft,
                                                                smatchet::ui::CancelToken cancel) {
-    return LaunchIssueCreate_(draft, std::move(cancel), false);
+    GridLiveContext& pane = focusedContext();
+    return LaunchIssueCreate_(pane, pane.LatchBackend(), draft, std::move(cancel), false);
+}
+
+std::string AppController::CreateRefusalForTarget(const PendingActionTarget& target) const {
+    const GridLiveContext* const pane = liveContextForTarget_(target);
+    if (pane == nullptr) {
+        return "the pane this was started from was closed or switched tracker; nothing was created";
+    }
+    if (pane != &focusedContext() && target.Backend &&
+        smatchet::tracker::IsPlaneBackendType(target.Backend->Connectivity().GetTrackerType())) {
+        return "the Plane pane this was started from is no longer the focused one; nothing was created";
+    }
+    return std::string();
+}
+
+std::future<IssueCreateResult> AppController::CreateIssueForTargetAsync(const PendingActionTarget& target,
+                                                                        const IssueDraft& draft,
+                                                                        smatchet::ui::CancelToken cancel) {
+    std::string refusal = CreateRefusalForTarget(target);
+    GridLiveContext* const pane = liveContextForTarget_(target);
+    if (!refusal.empty() || pane == nullptr) {
+        IssueCreateResult notCreated;
+        notCreated.Error = std::move(refusal);
+        std::promise<IssueCreateResult> refused;
+        refused.set_value(std::move(notCreated));
+        return refused.get_future();
+    }
+    LatchedBackend latched;
+    latched.Backend = target.Backend;
+    latched.CacheKey = target.BackendKey;
+    latched.Generation = target.BackendGeneration;
+    return LaunchIssueCreate_(*pane, latched, draft, std::move(cancel), false);
 }
 
 std::future<IssueCreateResult> AppController::CreateOrQueueIssueAsync(const IssueDraft& draft,
                                                                       smatchet::ui::CancelToken cancel) {
-    return LaunchIssueCreate_(draft, std::move(cancel), true);
+    GridLiveContext& pane = focusedContext();
+    return LaunchIssueCreate_(pane, pane.LatchBackend(), draft, std::move(cancel), true);
 }
 
 namespace {
@@ -136,14 +203,16 @@ IssueCreateResult RunCreateWithoutStagedFiles(ITrackerIssueMutations& mutations,
 
 } // namespace
 
-std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraft& draft,
+std::future<IssueCreateResult> AppController::LaunchIssueCreate_(GridLiveContext& pane, const LatchedBackend& latched,
+                                                                 const IssueDraft& draft,
                                                                  smatchet::ui::CancelToken cancel,
                                                                  bool queueOnNetworkFailure) {
     // Snapshot state the worker needs up front so we don't race with UI edits.
     // DR6: take the catalog snapshot under its guard — SetFieldCatalog swaps in a new immutable
     // generation on a background worker, so the worker below keeps reading the one captured here.
-    const std::shared_ptr<const std::vector<TrackerField>> catalogCopy = GetAvailableFields();
-    const RequiredFieldSet required = GetRequiredFieldSet(draft.ProjectKey, draft.IssueTypeId, draft.IssueTypeName);
+    const std::shared_ptr<const std::vector<TrackerField>> catalogCopy = pane.fieldCatalog.FieldsSnapshot();
+    const RequiredFieldSet required =
+        RequiredFieldSetOfPane_(pane, draft.ProjectKey, draft.IssueTypeId, draft.IssueTypeName);
     std::shared_ptr<std::promise<IssueCreateResult>> promise = std::make_shared<std::promise<IssueCreateResult>>();
     std::future<IssueCreateResult> future = promise->get_future();
 
@@ -159,11 +228,10 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
         return refuse("Read-only mode is enabled in Preferences.");
     }
 
-    // Latch a strong handle for the worker: a live tracker swap (SetBackend) while the create
+    // `latched` holds a strong handle for the worker: a live tracker swap (SetBackend) while the create
     // runs would otherwise free the backend under the `mutations` pointer below (ADR 0012). Its cache key comes from
     // the same latch, since a create can start off the UI thread: the new ticket, or the queued draft, belongs to the
     // site this backend was built for (#2871).
-    const LatchedBackend latched = focusedContext().LatchBackend();
     const std::shared_ptr<ITrackerBackend>& backend = latched.Backend;
     const std::string& cacheBackendKey = latched.CacheKey;
     if (!backend) {
@@ -179,7 +247,7 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
     // round-trip ADF descriptions (formatting loss), re-run no-op transitions for
     // status, or re-add issues to their current sprint.
     if (!draftCopy.ExistingIssueKey.empty()) {
-        PruneDraftAgainstTickets(draftCopy, GetActiveTicketsSnapshot());
+        PruneDraftAgainstTickets(draftCopy, pane.ActiveTicketsSnapshot());
     }
 
     ITrackerIssueMutations* const mutations = backend->Mutations();
@@ -188,9 +256,11 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
     }
 
     // `backend` is captured to keep the latched backend (and thus `mutations`) alive for the
-    // duration of the worker, per ADR 0012.
-    LaunchBackgroundTask([this, promise, backend, mutations, cacheOwner, cache, cacheBackendKey, draftCopy, catalogCopy,
-                          required, cancel, queueOnNetworkFailure]() {
+    // duration of the worker, per ADR 0012. A context is never freed while the app runs, so the pane pointer holds.
+    GridLiveContext* const paneCtx = &pane;
+    const std::uint64_t generation = latched.Generation;
+    LaunchBackgroundTask([this, promise, paneCtx, generation, backend, mutations, cacheOwner, cache, cacheBackendKey,
+                          draftCopy, catalogCopy, required, cancel, queueOnNetworkFailure]() {
         // Cooperative cancel (WS-A): if the owner abandoned this create (bulk-import
         // `.clear()` / window-close / shutdown) before the worker started, return a
         // benign cancelled result without the network round-trip — and crucially
@@ -220,7 +290,7 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
         // a cancel that landed while the create was in flight skips touching `this`
         // again, so a signalled shutdown drains fast (the result is still reported).
         if (result.Ok && !cancel.IsCancelled()) {
-            RefreshLocalData();
+            RefreshLocalDataCheckedImpl_(*paneCtx, &generation);
             requestDeferredLiveTrackerBackendSuccessNotify_();
             // Same hydration as the grid after Create: fetch server-truth fields and merge into SQLite. From the
             // tracker that created the issue: the focused pane may have moved to another one meanwhile.

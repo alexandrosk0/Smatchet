@@ -25,6 +25,7 @@
 
 #include <ghc/filesystem.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -471,4 +472,227 @@ TEST_CASE("Issue create (#2871): the read-back is skipped once the settings name
     CachedTicket row; // the create itself saved the draft's row
     REQUIRE(cache->TryGetTicket(eng, "ENG-9", row));
     CHECK((row.GetFieldValue("summary") == "from the read-back") == (rereads == 1));
+}
+
+namespace {
+
+/// A client whose queries name a project that spells the query out.
+class QueryNamingClient : public smatchet_tests::FakeTrackerClient {
+  public:
+    using FakeTrackerClient::FakeTrackerClient;
+    std::string ExtractProjectFromQuery(const std::string& query) const override { return "project of " + query; }
+};
+
+/// Two live panes on different trackers: `run` (GitHub unless a case names another), where a script was started, and
+/// the focused `other` on Jira.
+struct TwoTrackerPanes {
+    GridLiveContext* Run = nullptr;
+    GridLiveContext* Other = nullptr;
+    std::shared_ptr<smatchet_tests::FakeTrackerClient> RunClient;
+    std::shared_ptr<smatchet_tests::FakeTrackerClient> OtherClient;
+
+    explicit TwoTrackerPanes(AppController& app, const std::string& runKind = "GitHub") {
+        Run = Pane(app, "run", runKind, "github@acme/run", RunClient);
+        Other = Pane(app, "other", "Jira", "site-b", OtherClient);
+        ShowRow(*Run, "acme/run#7", "Bug");
+        ShowRow(*Other, "OTHER-3", "Story");
+        app.SetFocusedPane("other");
+    }
+
+  private:
+    static GridLiveContext* Pane(AppController& app, const std::string& id, const std::string& kind,
+                                 const std::string& key, std::shared_ptr<smatchet_tests::FakeTrackerClient>& client) {
+        client = std::make_shared<smatchet_tests::FakeTrackerClient>(kind);
+        client->SetBuildCreatePayloadResult(true, nlohmann::json{{"fields", {{"summary", "X"}}}});
+        GridLiveContext* const pane = app.EnsurePaneContextLive(id, kind);
+        REQUIRE(pane != nullptr);
+        pane->InstallBackend(client, key);
+        return pane;
+    }
+    static void ShowRow(GridLiveContext& pane, const std::string& id, const std::string& type) {
+        CachedTicket row;
+        row.id = id;
+        row.fieldValues["issuetype"] = type;
+        row.fieldValues["priority"] = "from " + id;
+        std::lock_guard<std::mutex> lock(pane.activeTicketsMutex_);
+        pane.ActiveTickets.assign(1, row);
+        pane.activeTicketsPublished_.reset();
+    }
+};
+
+} // namespace
+
+TEST_CASE("Issue create (#3045): a create for a pane goes to its tracker while a pane on another one is focused") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    AppController app;
+    StartOnFirstSite(app);
+    TwoTrackerPanes panes(app);
+    panes.RunClient->EnqueueCreateIssueSuccess("acme/run#8");
+    const PendingActionTarget target = app.LatchPendingActionTargetForPane("run");
+
+    IssueDraft draft = app.BuildDraftForTarget(target, ConfigManager::Load());
+    draft.ProjectKey = "acme/run";
+    draft.IssueTypeId = "10001";
+    draft.FieldValues["summary"] = "X";
+    const IssueCreateResult result = app.CreateIssueForTargetAsync(target, draft).get();
+
+    INFO("create error: ", result.Error);
+    REQUIRE(result.Ok);
+    CHECK(result.IssueKey == "acme/run#8");
+    CHECK(panes.RunClient->CreateIssueCallCount() == 1u);
+    CHECK(panes.OtherClient->CreateIssueCallCount() == 0u);
+    const std::shared_ptr<ISyncCache> cache = GridContextDepsAdapter(app).CacheShared();
+    REQUIRE(cache);
+    CachedTicket row;
+    CHECK(cache->TryGetTicket("github@acme/run", "acme/run#8", row));
+    CHECK_FALSE(cache->TryGetTicket("site-b", "acme/run#8", row));
+    // The pane that got the issue is the one that is refreshed.
+    const auto shown = panes.Run->ActiveTicketsSnapshot();
+    CHECK(std::any_of(shown->begin(), shown->end(), [](const CachedTicket& t) { return t.id == "acme/run#8"; }));
+}
+
+TEST_CASE("Issue create (#3045): the draft and the required fields come from the pane, not from the focused one") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    AppController app;
+    StartOnFirstSite(app);
+    TwoTrackerPanes panes(app);
+    TrackerIssueTypeCreateMeta meta;
+    meta.IssueTypeId = "10001";
+    meta.RequiredFieldIds.insert("customfield_1");
+    const PendingActionTarget target = app.LatchPendingActionTargetForPane("run");
+
+    IssueDraft draft;
+    draft.ProjectKey = "acme/run";
+    draft.IssueTypeId = "10001";
+    draft.FieldValues["summary"] = "X";
+    panes.RunClient->SetDefaultCreateIssueResult(true, "acme/run#8");
+    SUBCASE("a field that only the focused pane's tracker requires is not asked for") {
+        panes.Other->fieldCatalog.AvailableIssueTypeMeta.assign(1, meta);
+        CHECK(app.CreateIssueForTargetAsync(target, draft).get().Ok);
+    }
+    SUBCASE("a field that the pane's own tracker requires is") {
+        panes.Run->fieldCatalog.AvailableIssueTypeMeta.assign(1, meta);
+        const IssueCreateResult result = app.CreateIssueForTargetAsync(target, draft).get();
+        CHECK_FALSE(result.Ok);
+        CHECK(result.MissingFieldIds == std::vector<std::string>(1, "customfield_1"));
+        CHECK(panes.RunClient->CreateIssueCallCount() == 0u);
+    }
+    SUBCASE("the inherited fields are the ones set for the pane's tracker") {
+        TrackerConfig cfg = ConfigManager::Load();
+        cfg.TrackerType = "Jira";
+        cfg.NewIssueInheritFieldIds.assign(1, "labels");
+        cfg.NewIssueInheritFieldIdsGitHub.assign(1, "priority");
+        const IssueDraft seeded = app.BuildDraftForTarget(target, cfg);
+        const auto it = seeded.FieldValues.find("priority");
+        REQUIRE(it != seeded.FieldValues.end());
+        CHECK(it->second == "from acme/run#7");
+    }
+}
+
+TEST_CASE("Issue create (#3045): an empty pane takes its project from its own query, not from the focused pane's") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    AppController app;
+    StartOnFirstSite(app);
+    TwoTrackerPanes panes(app);
+    {
+        std::lock_guard<std::mutex> lock(panes.Run->activeTicketsMutex_);
+        panes.Run->ActiveTickets.clear();
+        panes.Run->activeTicketsPublished_.reset();
+    }
+    const std::shared_ptr<ITrackerBackend> replaced =
+        panes.Run->InstallBackend(std::make_shared<QueryNamingClient>("GitHub"), "github@acme/run");
+    panes.Run->lastSyncedJql = "run query";
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.JqlQuery = "focused query";
+    CHECK(app.BuildDraftForTarget(app.LatchPendingActionTargetForPane("run"), cfg).ProjectKey ==
+          "project of run query");
+}
+
+TEST_CASE("Issue create (#3045): a pane that switched tracker since gets nothing") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    AppController app;
+    StartOnFirstSite(app);
+    TwoTrackerPanes panes(app);
+    const PendingActionTarget target = app.LatchPendingActionTargetForPane("run");
+    const auto second = std::make_shared<smatchet_tests::FakeTrackerClient>("GitHub");
+    const std::shared_ptr<ITrackerBackend> replaced = panes.Run->InstallBackend(second, "github@acme/second");
+
+    CHECK(app.BuildDraftForTarget(target, ConfigManager::Load()).ProjectKey.empty());
+    const IssueCreateResult result = app.CreateIssueForTargetAsync(target, DraftForCreate()).get();
+    CHECK_FALSE(result.Ok);
+    CHECK(result.Error.find("switched tracker") != std::string::npos);
+    CHECK(panes.RunClient->CreateIssueCallCount() == 0u);
+    CHECK(second->CreateIssueCallCount() == 0u);
+    CHECK(panes.OtherClient->CreateIssueCallCount() == 0u);
+}
+
+TEST_CASE("Issue create (#3045): a Plane pane that is not focused gets nothing, as its client ignores the project") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    AppController app;
+    StartOnFirstSite(app);
+    TwoTrackerPanes panes(app, "Plane");
+    panes.RunClient->SetDefaultCreateIssueResult(true, "PROJ-9");
+    const PendingActionTarget target = app.LatchPendingActionTargetForPane("run");
+
+    CHECK_FALSE(app.CreateRefusalForTarget(target).empty());
+    CHECK_FALSE(app.CreateIssueForTargetAsync(target, DraftForCreate()).get().Ok);
+    CHECK(panes.RunClient->CreateIssueCallCount() == 0u);
+    CHECK(panes.OtherClient->CreateIssueCallCount() == 0u);
+
+    app.SetFocusedPane("run");
+    CHECK(app.CreateRefusalForTarget(target).empty());
+    CHECK(app.CreateIssueForTargetAsync(target, DraftForCreate()).get().Ok);
+    CHECK(panes.RunClient->CreateIssueCallCount() == 1u);
+}
+
+TEST_CASE("Issue create (#3045): the focused pane's own tracker and query win over settings that lag behind it") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    AppController app;
+    StartOnFirstSite(app);
+    TwoTrackerPanes panes(app);
+    app.SetFocusedPane("run");
+    panes.Run->lastSyncedJql = "run query";
+    const std::shared_ptr<ITrackerBackend> replaced =
+        panes.Run->InstallBackend(std::make_shared<QueryNamingClient>("GitHub"), "github@acme/run");
+    TrackerConfig cfg = ConfigManager::Load(); // still describes the pane that was focused before
+    cfg.TrackerType = "Jira";
+    cfg.JqlQuery = "other query";
+    cfg.NewIssueInheritFieldIds.assign(1, "labels");
+    cfg.NewIssueInheritFieldIdsGitHub.assign(1, "priority");
+    const IssueDraft draft = app.BuildDraftForTarget(app.LatchPendingActionTargetForPane("run"), cfg);
+    CHECK(draft.ProjectKey == "project of run query");
+    CHECK(draft.FieldValues.count("priority") == 1u);
+}
+
+TEST_CASE("Issue create (#3045): the pane's tracker, not the one in Settings, says whether a type is required") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    AppController app;
+    StartOnFirstSite(app); // Settings say Jira
+    TwoTrackerPanes panes(app, "Plane");
+    CHECK(app.GetRequiredFieldSet("PROJ", "", "").RequiresIssueType); // the Jira pane is focused
+    app.SetFocusedPane("run");
+    CHECK_FALSE(app.GetRequiredFieldSet("PROJ", "", "").RequiresIssueType);
+}
+
+TEST_CASE("Issue create (#3045): a tracker switch during the create leaves the rows of the new tracker alone") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    AppController app;
+    SwitchDuringCreate pane(app);
+    pane.First->EnqueueCreateIssueSuccess("PROJ-9");
+    // The read-back runs on its own worker and refreshes the pane when it succeeds: not what this case is about.
+    pane.First->SetFetchIssuesForKeysResult(false, {}, "offline");
+    GridLiveContext* const shown = app.EnsurePaneContextLive(app.LatchPendingActionTarget().PaneId, "Jira");
+    const std::function<void()> switchTracker = pane.First->OnMutations;
+    pane.First->OnMutations = [switchTracker, shown]() {
+        switchTracker();
+        CachedTicket row;
+        row.id = "NEW-1"; // on screen, but not in the cache yet
+        std::lock_guard<std::mutex> lock(shown->activeTicketsMutex_);
+        shown->ActiveTickets.assign(1, row);
+        shown->activeTicketsPublished_.reset();
+    };
+    REQUIRE(app.CreateIssueAsync(DraftForCreate()).get().Ok);
+    const auto rows = shown->ActiveTicketsSnapshot();
+    REQUIRE(rows->size() == 1u);
+    CHECK(rows->front().id == "NEW-1");
 }

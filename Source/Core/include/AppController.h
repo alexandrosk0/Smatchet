@@ -1160,6 +1160,10 @@ class AppController : public IAppThreading,
      * configured TrackerConfig defaults. Safe to call from the UI thread.
      */
     IssueDraft BuildDraftFromLastTicket(const TrackerConfig& cfg) const;
+    /// The same for the pane `target` was latched from, focused or not; an empty draft when that pane was retired or
+    /// switched tracker since. Only the defaults come from `cfg`: its tracker and query can still describe the pane
+    /// that was focused before, so the pane is asked for its own. UI thread.
+    IssueDraft BuildDraftForTarget(const PendingActionTarget& target, const TrackerConfig& cfg) const;
 
     /**
      * Resolve the required-field set for a draft using cached createmeta.
@@ -1184,6 +1188,16 @@ class AppController : public IAppThreading,
     // 1-arg form, which static-binds this declaration's default).
     std::future<IssueCreateResult>
     CreateIssueAsync(const IssueDraft& draft, smatchet::ui::CancelToken cancel = smatchet::ui::CancelToken()) override;
+    /// Why no issue can be created for `target` now; empty when one can. The pane was retired or switched tracker, or
+    /// it is on Plane and not focused: the Plane client and the offline replay take the project from the focused
+    /// pane's query, not from the draft, so the issue could land in the focused pane's project (#2928). Any
+    /// thread, but the answer only holds while the caller is on the UI thread, where the focus and trackers change.
+    std::string CreateRefusalForTarget(const PendingActionTarget& target) const;
+    /// CreateIssueAsync in the pane `target` was latched from, whichever pane is focused. Creates nothing when
+    /// CreateRefusalForTarget has a reason. UI thread, so the pane cannot switch tracker while this starts.
+    std::future<IssueCreateResult>
+    CreateIssueForTargetAsync(const PendingActionTarget& target, const IssueDraft& draft,
+                              smatchet::ui::CancelToken cancel = smatchet::ui::CancelToken());
     /// CreateIssueAsync, except that a create / update the tracker could not be reached for is saved to the
     /// offline queue on the same worker (Quality Pillar 6), under the backend latched at the call; the result
     /// then carries its QueuedOfflineId. For the New Issue draft and Bulk Import.
@@ -1796,8 +1810,14 @@ class AppController : public IAppThreading,
     void RefreshLocalDataCheckedImpl_(GridLiveContext& ctx, const std::uint64_t* capturedBackendGeneration,
                                       const std::string& admitId = std::string());
     /// CreateIssueAsync / CreateOrQueueIssueAsync body; `queueOnNetworkFailure` selects the latter.
-    std::future<IssueCreateResult> LaunchIssueCreate_(const IssueDraft& draft, smatchet::ui::CancelToken cancel,
+    /// `pane` and `latched` say where the issue goes; the caller latched them together.
+    std::future<IssueCreateResult> LaunchIssueCreate_(GridLiveContext& pane, const LatchedBackend& latched,
+                                                      const IssueDraft& draft, smatchet::ui::CancelToken cancel,
                                                       bool queueOnNetworkFailure);
+    /// BuildDraftFromLastTicket / GetRequiredFieldSet for a given pane instead of the focused one.
+    IssueDraft BuildDraftFromPane_(const GridLiveContext& pane, const TrackerConfig& cfg) const;
+    RequiredFieldSet RequiredFieldSetOfPane_(const GridLiveContext& pane, const std::string& projectKey,
+                                             const std::string& issueTypeId, const std::string& issueTypeName) const;
     /// Makes the staging tickets and the platform clipboard source, once, right after the staging store.
     void InitAttachmentStagingTickets_();
     /// Runs `submit` on the pending-action service ("still starting" without one) and asks for a connectivity probe

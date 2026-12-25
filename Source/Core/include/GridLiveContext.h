@@ -84,6 +84,12 @@ struct GridContextFieldCatalog {
     // Per-project component options are not per-pane: ProjectComponentsCacheService keys them by
     // tracker and project, so panes on one tracker share them.
 
+    /// The current catalog generation, never null. Safe on any thread.
+    std::shared_ptr<const std::vector<TrackerField>> FieldsSnapshot() const {
+        std::lock_guard<std::mutex> lock(availableFieldsMutex_);
+        return AvailableFields;
+    }
+
     /// The catalog field with this id, or null when the catalog has none. The handle shares the lifetime of
     /// the generation it was found in, so the field stays readable after a writer swaps the catalog. Costs one
     /// lock and one refcount bump, never a field copy. Safe on any thread.
@@ -261,7 +267,8 @@ struct GridLiveContext {
     /// switch: a drift (view edited after the context synced) re-kicks the sync instead of
     /// rendering stale rows (review MEDIUM-2). Not updated when a view is opened in place, so it is
     /// NOT the query the pane's rows answer: the change monitor polls with
-    /// TicketSyncService::LastSessionConfig and falls back to this only before the first session.
+    /// TicketSyncService::LastSessionConfig and falls back to this only before the first session, and so does
+    /// AppController::BuildDraftForTarget.
     std::string lastSyncedJql;
 
     /// The pane's OWN ViewDefinition, resolved from ITS backend's views bucket by the

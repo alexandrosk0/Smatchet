@@ -783,6 +783,20 @@ void RegisterHooksErrorShown(ImGuiTestEngine* engine) {
     };
 }
 
+// Deletes the queued creates whose draft contains `marker`; returns the tracker site each one was queued for.
+std::vector<std::string> TakeQueuedCreates(AppController& app, const std::string& marker) {
+    std::vector<std::int64_t> ids;
+    std::vector<std::string> sites;
+    for (const PendingCreate& row : app.GetPendingCreates()) {
+        if (row.Payload.find(marker) != std::string::npos) {
+            ids.push_back(row.Id);
+            sites.push_back(row.BackendKey);
+        }
+    }
+    app.DeletePendingCreates(ids);
+    return sites;
+}
+
 void RegisterRunKeepsItsPane(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "LuaScripting", "ARunStaysWithThePaneItStartedFrom");
     t->TestFunc = [](ImGuiTestContext* ctx) {
@@ -802,34 +816,30 @@ void RegisterRunKeepsItsPane(ImGuiTestEngine* engine) {
             const std::shared_ptr<std::atomic<int>> answered = CountLogLines(*app, "ui_test create answered true");
             app->RunFlatScriptAsync(kScript);
             IM_CHECK_NO_RET(YieldUntil(ctx, [&answered] { return answered->load() == 1; }));
-            std::vector<std::int64_t> queued;
-            for (const PendingCreate& row : app->GetPendingCreates()) {
-                if (row.Payload.find("ui_test create from a job") != std::string::npos) {
-                    queued.push_back(row.Id);
-                }
-            }
-            app->DeletePendingCreates(queued);
+            TakeQueuedCreates(*app, "ui_test create from a job");
         }
         const std::string mainPane = g_ui.focusedPaneId;
         IM_CHECK(DispatchWhileFramesRun(ctx, *app, "pane.duplicate", nlohmann::json::object()).Ok);
         IM_CHECK(YieldUntil(ctx, [app, &start] { return app->LatchPendingActionTarget().PaneId != start.PaneId; }));
         const std::string other = g_ui.focusedPaneId;
         {
-            const LuaRunTargetScope run(start);
+            PendingActionTarget own = start;
+            own.BackendKey = "ui_test own site"; // both panes are on one tracker: this tells their queues apart
+            const LuaRunTargetScope run(own);
             const std::vector<CachedTicket> tickets = app->LuaGetActiveTicketsBind();
             IM_CHECK_NO_RET(!tickets.empty());
             IM_CHECK_NO_RET(!tickets.empty() && tickets.front().EditTarget.PaneId == start.PaneId);
-            // Another pane is focused now, so a create would go to that pane's tracker.
-            IM_CHECK_NO_RET(RunLua(*app, "local r, e = smatchet.create_issue({summary = 'x', offline = true})\n"
-                                         "assert(r == nil and e:find('no longer the focused'), tostring(e))"));
-            // A job that this run starts belongs to the same pane, although it runs later and on a worker.
+            // A job that this run starts belongs to the same pane, although it runs later, on a worker, and another
+            // pane is focused. Its create goes to that pane too.
             const ScopedScriptFile job(*app, kScript);
-            job.Write("local r, e = smatchet.create_issue({summary = 'x', offline = true})\n"
-                      "log_info('ui_test job pane ' .. tostring(r == nil and e:find('no longer the focused') ~= nil))");
+            job.Write("local r, e = smatchet.create_issue({summary = 'ui_test job pane', offline = true})\n"
+                      "log_info('ui_test job pane ' .. tostring(r ~= nil and r.ok))");
             IM_CHECK_NO_RET(app->ApproveLuaScript(kScript).has_value());
             const std::shared_ptr<std::atomic<int>> kept = CountLogLines(*app, "ui_test job pane true");
             app->RunFlatScriptAsync(kScript);
             IM_CHECK_NO_RET(YieldUntil(ctx, [&kept] { return kept->load() == 1; }));
+            const std::vector<std::string> fromJob = TakeQueuedCreates(*app, "ui_test job pane");
+            IM_CHECK_NO_RET(fromJob == std::vector<std::string>(1, own.BackendKey));
         }
         {
             PendingActionTarget gone = start;

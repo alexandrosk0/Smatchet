@@ -185,7 +185,7 @@ std::tuple<sol::object, std::string> AppController::Impl::LuaDecodeJsonBind(sol:
 }
 
 namespace {
-/// What create_issue settles in one step on the UI thread, where the focus and the tracker of a pane change.
+/// What create_issue settles in one step on the UI thread, where the tracker and the query of a pane change.
 struct LuaCreateStart {
     IssueDraft Draft;
     std::string Refusal;
@@ -202,34 +202,31 @@ std::tuple<sol::object, std::string> AppController::Impl::LuaCreateIssueBind(sol
     }
     const bool offline = LuaTruthy(offlineObj);
 
-    // The draft and the create below work on the focused pane, so the run's own pane must still be that one.
+    // One pane for the whole call, focused or not: its last row, its fields, its tracker and its queue.
     const PendingActionTarget target = LuaRunTarget(app_);
-    const auto paneChanged = [this, &target]() {
-        return app_.liveContextForTarget_(target) == nullptr || app_.LatchPendingActionTarget().PaneId != target.PaneId;
-    };
-    static const char* const kPaneChanged = "the pane this run was started from is no longer the focused one, or it "
-                                            "switched tracker; nothing was created";
-    if (paneChanged()) { // so far for an early answer; the check that counts is the one below
-        return {sol::make_object(sv, sol::nil), std::string(kPaneChanged)};
+    const std::string early = app_.CreateRefusalForTarget(target);
+    if (!early.empty()) { // answered without waiting for the UI thread; the check that counts is the one below
+        return {sol::make_object(sv, sol::nil), early};
     }
 
     const smatchet::lua::IssueCreateSpec fields = smatchet::lua::ReadIssueCreateSpec(spec);
     const TrackerConfig cfg = ConfigManager::Load(); // here, not on the UI thread
     LuaCreateStart start;
     try {
-        // Check, draft and start in one step on the UI thread: nothing can move the focus in between.
-        start = smatchet::cmd::RunOnUiThread<LuaCreateStart>(app_, [this, &paneChanged, &fields, &cfg, offline]() {
+        // Check, draft and start in one step on the UI thread: the pane cannot switch tracker in between.
+        start = smatchet::cmd::RunOnUiThread<LuaCreateStart>(app_, [this, &target, &fields, &cfg, offline]() {
             LuaCreateStart s;
-            if (paneChanged()) {
-                s.Refusal = kPaneChanged;
+            s.Refusal = app_.CreateRefusalForTarget(target);
+            const GridLiveContext* const pane = app_.liveContextForTarget_(target);
+            if (!s.Refusal.empty() || pane == nullptr) {
                 return s;
             }
             // A new issue starts like the grid's new-issue row: Settings, then the last row's values.
-            const auto seed = [this, &cfg]() { return app_.BuildDraftFromLastTicket(cfg); };
-            if (smatchet::lua::BuildDraftFromIssueCreateSpec(fields, *app_.GetAvailableFields(), seed, s.Draft,
-                                                             s.Refusal) &&
+            const auto seed = [this, &target, &cfg]() { return app_.BuildDraftForTarget(target, cfg); };
+            if (smatchet::lua::BuildDraftFromIssueCreateSpec(fields, *pane->fieldCatalog.FieldsSnapshot(), seed,
+                                                             s.Draft, s.Refusal) &&
                 !offline) {
-                s.Live = app_.CreateIssueAsync(s.Draft);
+                s.Live = app_.CreateIssueForTargetAsync(target, s.Draft);
             }
             return s;
         });
