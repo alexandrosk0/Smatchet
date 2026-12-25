@@ -21,6 +21,7 @@ struct ToastNotification {
     bool RunRowActionOnClick = false; // a click on the toast itself runs RowAction
     bool OpenCenterOnClick = false;   // a click on the toast itself opens the Notification Center (errors always do)
     std::uint64_t UndoId = 0;         // nonzero: the toast has an Undo button for this ledger entry
+    int Slot = 0;                     // lowest number no other live toast had at the push; names its hit window
 };
 
 class SmatchetToastManager {
@@ -84,6 +85,10 @@ class SmatchetToastManager {
     void ForgetUndoHookContext();
     // Undoable toasts on screen (tests).
     std::size_t LiveUndoableCount() const;
+    // The invisible window that takes the clicks on live toast `index` (0 is the oldest). It goes by the
+    // toast's slot, not its place in the list: when an older toast ends while the mouse is down on this one, the click
+    // is not lost.
+    std::string HitWindowName(std::size_t index) const;
     void Render();
 
     // Bounded, session-only history of every toast raised (newest last). Drawn newest-first

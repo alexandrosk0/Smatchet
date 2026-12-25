@@ -6,7 +6,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
+#include <string>
 #include <vector>
 
 namespace {
@@ -132,6 +132,10 @@ void SmatchetToastManager::PushImpl(const std::string& title, const std::string&
     toast.RunRowActionOnClick = runRowActionOnClick;
     toast.UndoId = undoId;
     toast.OpenCenterOnClick = openCenterOnClick;
+    while (std::any_of(m_toasts.begin(), m_toasts.end(),
+                       [&toast](const ToastNotification& live) { return live.Slot == toast.Slot; })) {
+        ++toast.Slot;
+    }
     m_toasts.push_back(std::move(toast));
     // Bound the live stack: sticky error toasts never expire, so a burst of failures
     // (e.g. one toast per failed bulk edit) would otherwise pile past the viewport top
@@ -178,6 +182,10 @@ void SmatchetToastManager::CommitPendingUndos() {
         t.UndoId = 0;
     }
     m_undo.CommitAll();
+}
+
+std::string SmatchetToastManager::HitWindowName(std::size_t index) const {
+    return "##toast_hit_" + std::to_string(m_toasts[index].Slot);
 }
 
 std::size_t SmatchetToastManager::LiveUndoableCount() const {
@@ -364,11 +372,9 @@ struct ToastHit {
 // scrollbar sits underneath, and hover no longer highlights widgets through the toast. The Undo button
 // is a second invisible button over the body; the body allows the overlap, so the button takes the
 // click.
-ToastHit HitTestToast(int index, const ImVec2& pos, const ImVec2& size, const ImVec2& closeMin, const ImVec2& closeMax,
-                      const ToastUndoButton& undo) {
+ToastHit HitTestToast(const std::string& windowName, const ImVec2& pos, const ImVec2& size, const ImVec2& closeMin,
+                      const ImVec2& closeMax, const ToastUndoButton& undo, std::uint64_t undoId) {
     ToastHit hit;
-    char hitId[40];
-    std::snprintf(hitId, sizeof(hitId), "##toast_hit_%d", index);
     ImGui::SetNextWindowPos(pos);
     ImGui::SetNextWindowSize(size);
     const ImGuiWindowFlags hitFlags =
@@ -377,7 +383,7 @@ ToastHit HitTestToast(int index, const ImVec2& pos, const ImVec2& size, const Im
         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoDocking;
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-    if (ImGui::Begin(hitId, nullptr, hitFlags)) {
+    if (ImGui::Begin(windowName.c_str(), nullptr, hitFlags)) {
         // Keep the hit window above every other window so clicks over the toast
         // always route here (the painted toast is on the foreground list anyway).
         ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
@@ -388,8 +394,11 @@ ToastHit HitTestToast(int index, const ImVec2& pos, const ImVec2& size, const Im
         hit.Hovered = ImGui::IsItemHovered();
         if (undo.Present) {
             ImGui::SetCursorScreenPos(undo.Min);
+            // By undo id too: a slot is reused, and a press on one toast's Undo must not end as another's.
+            ImGui::PushID(std::to_string(undoId).c_str());
             hit.UndoClicked = ImGui::InvisibleButton("undo", ImVec2(undo.Max.x - undo.Min.x, undo.Max.y - undo.Min.y));
             hit.UndoHovered = ImGui::IsItemHovered();
+            ImGui::PopID();
             hit.Hovered = hit.Hovered || hit.UndoHovered;
         }
         hit.CloseHovered = hit.Hovered && ImGui::IsMouseHoveringRect(closeMin, closeMax, false);
@@ -476,7 +485,8 @@ void SmatchetToastManager::Render() {
         ImVec2 closeMin(rectMax.x - closeSize - 6.0f, pos.y + 6.0f);
         ImVec2 closeMax(closeMin.x + closeSize, closeMin.y + closeSize);
         const ToastUndoButton undoButton = LayoutToastUndoButton(t.UndoId != 0, rectMax);
-        const ToastHit hit = HitTestToast(i, pos, ImVec2(toastWidth, toastHeight), closeMin, closeMax, undoButton);
+        const ToastHit hit = HitTestToast(HitWindowName(static_cast<std::size_t>(i)), pos,
+                                          ImVec2(toastWidth, toastHeight), closeMin, closeMax, undoButton, t.UndoId);
         const bool hovered = hit.Hovered;
         const bool closeHovered = hit.CloseHovered;
         if (hit.UndoClicked) {

@@ -68,6 +68,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -1066,6 +1067,63 @@ static void RegisterUndoForeignToast(ImGuiTestEngine* engine) {
         IM_CHECK_NO_RET(SmatchetToastManager::Instance().UndoNewest());
         IM_CHECK_NO_RET(*foreignUndoneFlag);
         SmatchetToastManager::Instance().DismissAllLive();
+    };
+}
+
+// An older toast that ends while the mouse is down on a newer one's Undo button does not lose the click.
+static void RegisterToastUndoClickSurvivesAnOlderToastEnding(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Undo_ToastButtonClickSurvivesAnOlderToastEnding");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SmatchetToastManager& toasts = SmatchetToastManager::Instance();
+        toasts.DismissAllLive();
+        ctx->Yield(2);
+        const std::shared_ptr<int> undone = std::make_shared<int>(0);
+        const std::uint64_t older =
+            toasts.PushUndoable("Older", "Ends first", 60000, [undone] { *undone += 100; }, std::function<void()>());
+        toasts.PushUndoable("Newer", "Undo this one", 60000, [undone] { *undone += 1; }, std::function<void()>());
+        ctx->Yield(60); // past the fade-in, which moves the toast
+        ctx->MouseMove(("//" + toasts.HitWindowName(1) + "/**/undo").c_str());
+        ctx->MouseDown();
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(toasts.DismissUndoable(older));
+        ctx->Yield(2);
+        ctx->MouseUp();
+        ctx->Yield(2);
+        IM_CHECK_EQ_NO_RET(*undone, 1);
+        toasts.DismissAllLive();
+        ctx->Yield(2);
+    };
+}
+
+// A press on Undo that ends after the toast took over a newer save undoes neither: the user meant the older one.
+static void RegisterToastUndoClickIsForThePressedEdit(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Undo_ToastButtonClickIsForThePressedEdit");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SmatchetToastManager& toasts = SmatchetToastManager::Instance();
+        toasts.DismissAllLive();
+        ctx->Yield(2);
+        const std::shared_ptr<int> undone = std::make_shared<int>(0);
+        const std::uint64_t first =
+            toasts.PushUndoable("Saved", "First edit", 60000, [undone] { *undone += 1; }, std::function<void()>());
+        ctx->Yield(60); // past the fade-in, which moves the toast
+        const std::string undoButton = "//" + toasts.HitWindowName(0) + "/**/undo";
+        ctx->MouseMove(undoButton.c_str());
+        ctx->MouseDown();
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(toasts.ReplaceUndoable(first, "Saved", "Second edit", 60000, [undone] { *undone += 100; }) !=
+                        0);
+        ctx->Yield(2);
+        ctx->MouseUp();
+        ctx->Yield(2);
+        IM_CHECK_EQ_NO_RET(*undone, 0);
+
+        // The button works for the newer edit once it is pressed anew.
+        ctx->MouseMove(undoButton.c_str());
+        ctx->MouseClick();
+        ctx->Yield(2);
+        IM_CHECK_EQ_NO_RET(*undone, 100);
+        toasts.DismissAllLive();
+        ctx->Yield(2);
     };
 }
 
@@ -2431,6 +2489,8 @@ extern "C" void SmatchetRegisterGridSpreadsheetKeysTests(ImGuiTestEngine* engine
     RegisterEditFinishes(engine);
     RegisterUndoSingle(engine);
     RegisterUndoForeignToast(engine);
+    RegisterToastUndoClickSurvivesAnOlderToastEnding(engine);
+    RegisterToastUndoClickIsForThePressedEdit(engine);
     RegisterUndoBulk(engine);
     RegisterRejectedValue(engine);
     RegisterApplyToSelection(engine);

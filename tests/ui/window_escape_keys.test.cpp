@@ -6,6 +6,7 @@
 //   - Annotate: Esc in its profile and assign dialogs closes the dialog only (issue #3201).
 //   - Report a Bug: Esc in an empty description closes the window; with text typed it leaves the field and the next Esc
 //   closes, and the description is there on the next open (issue #3236), as after Cancel.
+//   - Report a Bug: Ctrl+Enter submits once, and not without a description or while a report is being sent.
 //   - A held Esc closes one window, not the one beneath it too.
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
@@ -24,6 +25,8 @@
 
 extern "C" void SmatchetUiTestOpenAnnotateProfileDialog(); // Ui/AnnotateAnalysisUi_Window.cpp, UI-test builds only
 extern "C" void SmatchetUiTestOpenAnnotateAssignDialog();
+extern "C" void SmatchetUiTestCountBugReportSubmits(bool on); // Ui/SmatchetBugReportUi.cpp, UI-test builds only
+extern "C" int SmatchetUiTestBugReportSubmits();
 
 namespace {
 
@@ -234,6 +237,39 @@ void RegisterBugReportCancelKeepsText(ImGuiTestEngine* engine) {
     };
 }
 
+void RegisterBugReportCtrlEnter(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "WindowEscapeKeys", "BugReport_CtrlEnterSubmitsOnce");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        IM_CHECK(SmatchetActiveUiTestAppController() != nullptr);
+        const std::string relayBefore = g_ui.cfg.BugReportRelayUrl;
+        g_ui.cfg.BugReportRelayUrl = "https://relay.invalid/"; // a destination, so that Submit is on
+        SmatchetUiTestCountBugReportSubmits(true);             // nothing is sent from here on
+        const bool open = OpenBugReport(ctx, /*clear=*/true);
+        IM_CHECK_NO_RET(open);
+        if (open) {
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+            ctx->Yield(2);
+            IM_CHECK_EQ_NO_RET(SmatchetUiTestBugReportSubmits(), 0); // no description
+
+            ctx->KeyChars("it broke");
+            ctx->Yield(2);
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+            ctx->Yield(2);
+            IM_CHECK_EQ_NO_RET(SmatchetUiTestBugReportSubmits(), 1);
+            IM_CHECK_NO_RET(g_ui.bugReportInFlight);
+            IM_CHECK_STR_EQ_NO_RET(BugDescription().c_str(), "it broke");
+
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+            ctx->Yield(2);
+            IM_CHECK_EQ_NO_RET(SmatchetUiTestBugReportSubmits(), 1); // being sent
+        }
+        g_ui.bugReportInFlight = false;
+        CloseBugReport(ctx);
+        SmatchetUiTestCountBugReportSubmits(false);
+        g_ui.cfg.BugReportRelayUrl = relayBefore;
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterWindowEscapeKeysTests(ImGuiTestEngine* engine) {
@@ -244,6 +280,7 @@ extern "C" void SmatchetRegisterWindowEscapeKeysTests(ImGuiTestEngine* engine) {
     RegisterBugReportEscOnEmpty(engine);
     RegisterBugReportEscKeepsText(engine);
     RegisterBugReportCancelKeepsText(engine);
+    RegisterBugReportCtrlEnter(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

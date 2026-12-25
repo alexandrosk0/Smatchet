@@ -35,7 +35,7 @@ bool ParseGitHubIssueKey(const std::string& issueKey, ParsedIssueKey& out) {
     const std::string numStr = issueKey.substr(hash + 1);
 
     auto valid_seg = [](const std::string& s) {
-        if (s.empty()) {
+        if (s.empty() || s == "." || s == "..") { // a dot segment would change the request's path
             return false;
         }
         for (char c : s) {
@@ -87,7 +87,7 @@ bool ParseGitHubCommitKey(const std::string& commitKey, ParsedCommitKey& out) {
     const std::string sha = commitKey.substr(at + 1);
 
     auto valid_seg = [](const std::string& s) {
-        if (s.empty()) {
+        if (s.empty() || s == "." || s == "..") { // a dot segment would change the request's path
             return false;
         }
         for (char c : s) {

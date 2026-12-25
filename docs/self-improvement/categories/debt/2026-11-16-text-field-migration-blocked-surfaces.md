@@ -6,8 +6,6 @@ shipped with Preferences (Tracker credential rows, templates, Annotate), the ico
 and the toolbar editor migrated. These surfaces were left on raw `InputText` because their files were
 held by another branch's plan-lock when it was written (no lock override was used):
 
-- Grid inline text edit, 512 B buffer, commit refused when the stored value is longer (#36):
-  `Source/Core/include/SpreadsheetState.h` (`EditBuffer`) and `Source/Core/src/TicketFieldEditor.cpp`.
 - Suggestion popup for fields other than the view JQL editor (#10): `SmatchetViewsDashboardUi_widgets.cpp`.
 - Every buffer that lives in `Source/Core/include/Ui/SmatchetUiSession.h` still goes through
   `SmatchetInput::TextBuf` (fixed buffer, byte counter, select-all, trim), not `std::string`: the
@@ -37,7 +35,7 @@ focus (#3) and the suggestion popup (#10): no open PR touches their files.
 (`docs/plans/shipped/input-ux-w2-surface-leftovers.md`); their bullets are gone. `SmatchetUiSession.h` is held by
 the `bulk-status-allowed-transitions` plan-lock and `tests/CMakeLists.txt`, `tests/ui/CMakeLists.txt` and
 `tests/ui/ui_tests_registry.cpp` by `input-ux-w3-grid-s2`, so the test moves and the session buffers still wait;
-the grid inline edit (#36) stays here: Wave 3 (`docs/plans/shipped/input-ux-w3-grid-spreadsheet.md`) left it out. When `SmatchetUiSession.h` is
+the grid inline edit (#36) stayed here then: Wave 3 (`docs/plans/shipped/input-ux-w3-grid-spreadsheet.md`) left it out. When `SmatchetUiSession.h` is
 free, also move the view-rename start latch (`s_titleWasEditing`, a static in `drawViewsEditorHeader`) onto
 `UiDrawSession` beside `viewsTitleEditing` and reset both in `LoadBuffersFromView` (CodeRabbit nitpick on the
 lock-deferrals PR #2463).
@@ -54,5 +52,7 @@ string fields the caret before the composers move, or the composers lose it. The
 id, so while the AI panel is a hidden dock tab the router falls back to the AI input and the palette gets nothing;
 registering it with its id fixes that.
 
+2026-12-25 review: the grid inline edit (#36) is done; it edits a `std::string` of any length, and its bullet is gone.
+
 Status: open
-Last-reviewed: 2026-12-22
+Last-reviewed: 2026-12-25

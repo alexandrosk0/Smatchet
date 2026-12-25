@@ -1982,13 +1982,20 @@ void OpenQuickCreateForTest(ImGuiTestContext* ctx, const char* callerSummary) {
 }
 
 // Lets a create that "runs" end with `result` after the user typed `typed` into the summary meanwhile.
-void LandQuickCreateWhileTyping(ImGuiTestContext* ctx, const char* typed, const IssueCreateResult& result) {
+// `closeFirst`: the window is closed, as with its X, before the create ends.
+void LandQuickCreateWhileTyping(ImGuiTestContext* ctx, const char* typed, const IssueCreateResult& result,
+                                bool closeFirst = false) {
     std::promise<IssueCreateResult> running;
     g_ui.quickCreateFuture = running.get_future();
     g_ui.quickCreateInFlight = true; // what Submit does
     ctx->KeyPress(ImGuiKey_End);
     ctx->KeyChars(typed);
     ctx->Yield(2);
+    if (closeFirst) {
+        ImGui::ClearActiveID();
+        g_ui.showQuickCreateIssue = false;
+        ctx->Yield(2);
+    }
     running.set_value(result);
     ctx->Yield(3);
     IM_CHECK_NO_RET(!g_ui.quickCreateInFlight);
@@ -2050,6 +2057,19 @@ void RegisterQuickCreateAnotherTypedEarly(ImGuiTestEngine* engine) {
         IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.ProjectKey.c_str(), "OTHER");
         IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateSummaryBuf.data(), "Typed early!");
 
+        // Typed early as above, but the window is closed before the create ends: the next open has the text.
+        LandQuickCreateWhileTyping(ctx, " and more", CreatedResult(), /*closeFirst=*/true);
+        IM_CHECK_NO_RET(!g_ui.showQuickCreateIssue);
+        IM_CHECK_STR_EQ_NO_RET(KeptText("quickcreate.summary", "popup").c_str(), "Typed early! and more");
+        OpenQuickCreateForTest(ctx, "");
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateSummaryBuf.data(), "Typed early! and more");
+
+        // The same when the tracker refuses the issue.
+        IssueCreateResult refused;
+        refused.Error = "refused";
+        LandQuickCreateWhileTyping(ctx, "?", refused, /*closeFirst=*/true);
+        IM_CHECK_STR_EQ_NO_RET(KeptText("quickcreate.summary", "popup").c_str(), "Typed early! and more?");
+
         // A caller's text, sent and edited while that create runs, is the user's from then on and is kept.
         ImGui::ClearActiveID();
         g_ui.showQuickCreateIssue = false;
@@ -2067,6 +2087,167 @@ void RegisterQuickCreateAnotherTypedEarly(ImGuiTestEngine* engine) {
         ctx->Yield(2);
         smatchet::drafts::Erase("quickcreate.summary", "popup");
         smatchet::drafts::Erase("quickcreate.description", "popup");
+    };
+}
+
+void SetSavedReadOnly(bool readOnly) {
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.ReadOnlyMode = readOnly;
+    ConfigManager::Save(cfg);
+    ConfigManager::InvalidateCache();
+}
+
+// A create that fails after its window was closed: what was typed while it ran is kept, whichever way it failed.
+void RegisterQuickCreateFailedClosed(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AttachmentDraftRow", "CreateAnother_FailedCreateOfAClosedWindowKeepsText");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        RowFixture row(ctx);
+        if (!row.Ready()) {
+            return;
+        }
+        BucketE::UiTestWriteScope writable;
+        const AllFieldsRow fields(/*createAnother=*/true);
+        const char* const surfaces[] = {"quickcreate.summary", "quickcreate.description", "quickcreate.maybe_created"};
+        for (const char* surface : surfaces) {
+            smatchet::drafts::Erase(surface, "popup");
+        }
+
+        // The tracker did not answer and the offline queue takes nothing in read-only mode.
+        const std::size_t queuedBefore = row.App().GetPendingCreates().size();
+        IssueCreateResult unreachable;
+        unreachable.Error = "unreachable";
+        unreachable.ErrorTransient = true;
+        OpenQuickCreateForTest(ctx, "");
+        ctx->KeyChars("Sent");
+        SetSavedReadOnly(true);
+        LandQuickCreateWhileTyping(ctx, " and more", unreachable, /*closeFirst=*/true);
+        SetSavedReadOnly(false);
+        IM_CHECK_EQ_NO_RET(row.App().GetPendingCreates().size(), queuedBefore);
+        IM_CHECK_STR_EQ_NO_RET(KeptText("quickcreate.summary", "popup").c_str(), "Sent and more");
+
+        // It may have been created: the kept text is marked.
+        IssueCreateResult ambiguous;
+        ambiguous.Error = "no answer";
+        ambiguous.ReplayMayDuplicate = true;
+        OpenQuickCreateForTest(ctx, "");
+        LandQuickCreateWhileTyping(ctx, "!", ambiguous, /*closeFirst=*/true);
+        IM_CHECK_STR_EQ_NO_RET(KeptText("quickcreate.summary", "popup").c_str(), "Sent and more!");
+        IM_CHECK_STR_EQ_NO_RET(KeptText("quickcreate.maybe_created", "popup").c_str(), "1");
+
+        // Emptied while it ran: nothing is kept, so no mark is left for a later draft.
+        OpenQuickCreateForTest(ctx, "");
+        {
+            std::promise<IssueCreateResult> running;
+            g_ui.quickCreateFuture = running.get_future();
+            g_ui.quickCreateInFlight = true;
+            ctx->KeyPress(ImGuiKey_End);
+            ctx->KeyPress(ImGuiKey_Backspace, 20); // more than the text is long
+            ctx->Yield(2);
+            IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateSummaryBuf.data(), "");
+            ImGui::ClearActiveID();
+            g_ui.showQuickCreateIssue = false;
+            ctx->Yield(2);
+            running.set_value(ambiguous);
+            ctx->Yield(3);
+        }
+        IM_CHECK_STR_EQ_NO_RET(KeptText("quickcreate.summary", "popup").c_str(), "");
+        IM_CHECK_STR_EQ_NO_RET(KeptText("quickcreate.maybe_created", "popup").c_str(), "");
+
+        // A caller's text, edited while the create runs, is the user's.
+        smatchet::drafts::Put("quickcreate.summary", "popup", "Mine");
+        OpenQuickCreateForTest(ctx, "From the caller");
+        LandQuickCreateWhileTyping(ctx, " too", ambiguous, /*closeFirst=*/true);
+        IM_CHECK_STR_EQ_NO_RET(KeptText("quickcreate.summary", "popup").c_str(), "From the caller too");
+        for (const char* surface : surfaces) {
+            smatchet::drafts::Erase(surface, "popup");
+        }
+        ctx->Yield(2);
+    };
+}
+
+// The user types `typed`, then an open with its own summary is asked for, and the create ends before that open drew.
+void LandQuickCreateBeforeWaitingOpen(ImGuiTestContext* ctx, const char* typed, const IssueCreateResult& result) {
+    std::promise<IssueCreateResult> running;
+    g_ui.quickCreateFuture = running.get_future();
+    g_ui.quickCreateInFlight = true; // what Submit does
+    ctx->KeyPress(ImGuiKey_End);
+    ctx->KeyChars(typed);
+    ctx->Yield(2);
+    ImGui::ClearActiveID();
+    g_ui.quickCreateArgSummary = "Asked for";
+    g_ui.showQuickCreateIssue = true;
+    g_ui.quickCreateOpenLatch = true;
+    running.set_value(result);
+    ctx->Yield(4);
+    IM_CHECK_NO_RET(!g_ui.quickCreateInFlight);
+    IM_CHECK_NO_RET(g_ui.showQuickCreateIssue);
+    IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateSummaryBuf.data(), "Asked for");
+}
+
+// An open that waits while a create ends shows its own text, and what was typed for the next issue is kept. A caller's
+// text that the user did not edit never replaces the kept text.
+void RegisterQuickCreateWaitingOpen(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AttachmentDraftRow", "CreateAnother_WaitingOpenAndCallerTextKeepTheDraft");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        RowFixture row(ctx);
+        if (!row.Ready()) {
+            return;
+        }
+        BucketE::UiTestWriteScope writable;
+        const AllFieldsRow fields(/*createAnother=*/true);
+        const char* const surfaces[] = {"quickcreate.summary", "quickcreate.description", "quickcreate.maybe_created"};
+        const auto eraseKept = [&surfaces] {
+            for (const char* surface : surfaces) {
+                smatchet::drafts::Erase(surface, "popup");
+            }
+        };
+        IssueCreateResult refused;
+        refused.Error = "refused";
+        for (const IssueCreateResult& result : {CreatedResult(), refused}) {
+            eraseKept();
+            OpenQuickCreateForTest(ctx, "");
+            LandQuickCreateBeforeWaitingOpen(ctx, "Next one", result);
+            IM_CHECK_STR_EQ_NO_RET(KeptText("quickcreate.summary", "popup").c_str(), "Next one");
+        }
+        g_ui.cfg.CreateAnotherIssue = false;
+        eraseKept();
+        OpenQuickCreateForTest(ctx, "");
+        LandQuickCreateBeforeWaitingOpen(ctx, "", CreatedResult());
+        g_ui.cfg.CreateAnotherIssue = true;
+
+        // Sent for real, so the window knows what it sent; then the same text from a caller, whose create may have
+        // landed or not.
+        const std::size_t before = row.Fake().CreateIssueCallCount();
+        OpenQuickCreateForTest(ctx, "From the caller");
+        ctx->Yield(3); // ImGui gives a field its Enter key a frame after the caret
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.quickCreateInFlight; }, 600));
+        ctx->Yield(3);
+        IM_CHECK_EQ_NO_RET(row.Fake().CreateIssueCallCount(), before + 1);
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateSummaryBuf.data(), "");
+        smatchet::drafts::Put("quickcreate.summary", "popup", "Mine");
+        IssueCreateResult ambiguous;
+        ambiguous.Error = "no answer";
+        ambiguous.ReplayMayDuplicate = true;
+        OpenQuickCreateForTest(ctx, "From the caller");
+        LandQuickCreateWhileTyping(ctx, "", ambiguous, /*closeFirst=*/true);
+        IM_CHECK_STR_EQ_NO_RET(KeptText("quickcreate.summary", "popup").c_str(), "Mine");
+        IM_CHECK_STR_EQ_NO_RET(KeptText("quickcreate.maybe_created", "popup").c_str(), "");
+
+        // Asked for while the caret is in the description: the box shows the new text, not the one typed before.
+        OpenQuickCreateForTest(ctx, "");
+        ctx->SetRef("Quick Create Issue");
+        ctx->ItemClick("##quickcreate_desc");
+        ctx->KeyChars("Typed body");
+        ctx->Yield(2);
+        g_ui.quickCreateArgDescription = "Asked for body";
+        g_ui.quickCreateOpenLatch = true;
+        ctx->Yield(4);
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDescBuf.data(), "Asked for body");
+        g_ui.showQuickCreateIssue = false;
+        eraseKept();
+        ctx->Yield(2);
     };
 }
 
@@ -2186,4 +2367,6 @@ extern "C" void SmatchetRegisterAttachmentDraftRowTests(ImGuiTestEngine* engine)
     RegisterCreateAnotherUnkeptRow(engine);
     RegisterCreateAnotherCaret(engine);
     RegisterQuickCreateAnotherTypedEarly(engine);
+    RegisterQuickCreateFailedClosed(engine);
+    RegisterQuickCreateWaitingOpen(engine);
 }

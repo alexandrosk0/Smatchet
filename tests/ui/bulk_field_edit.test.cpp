@@ -886,7 +886,7 @@ static void RegisterConfirmStep(ImGuiTestEngine* engine) {
         const std::size_t liveToasts = SmatchetToastManager::Instance().LiveCount();
         IM_CHECK_NO_RET(liveToasts >= 1);
         if (liveToasts >= 1) {
-            const std::string body = "//##toast_hit_" + std::to_string(liveToasts - 1) + "/body";
+            const std::string body = "//" + SmatchetToastManager::Instance().HitWindowName(liveToasts - 1) + "/body";
             IM_CHECK_NO_RET(ctx->ItemInfo(body.c_str(), ImGuiTestOpFlags_NoError).ID != 0);
             ctx->ItemClick(body.c_str());
             ctx->Yield(3);
@@ -2317,7 +2317,7 @@ static void RegisterRevertFailedJob(ImGuiTestEngine* engine) {
         const std::uint64_t revertJob = g_ui.nextBulkJobId;
         const std::size_t liveNow = SmatchetToastManager::Instance().LiveCount();
         BULK_REQUIRE(liveNow >= 1);
-        ctx->ItemClick(("//##toast_hit_" + std::to_string(liveNow - 1) + "/undo").c_str());
+        ctx->ItemClick(("//" + SmatchetToastManager::Instance().HitWindowName(liveNow - 1) + "/**/undo").c_str());
         ctx->Yield(3);
         BULK_REQUIRE(FindJob(revertJob) != nullptr);
         BULK_REQUIRE(WaitJobDone(ctx, revertJob));
@@ -2335,7 +2335,7 @@ static void RegisterRevertFailedJob(ImGuiTestEngine* engine) {
         BULK_REQUIRE(live >= 1);
         const std::function<void()> selectFailed = SmatchetToastManager::Instance().History().back().RowAction;
         g_ui.showNotificationCenterWindow = false;
-        ctx->ItemClick(("//##toast_hit_" + std::to_string(live - 1) + "/body").c_str());
+        ctx->ItemClick(("//" + SmatchetToastManager::Instance().HitWindowName(live - 1) + "/body").c_str());
         ctx->Yield(3);
         IM_CHECK_NO_RET(g_ui.showNotificationCenterWindow);
         BULK_REQUIRE(static_cast<bool>(selectFailed));

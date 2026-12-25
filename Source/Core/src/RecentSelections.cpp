@@ -2,6 +2,7 @@
 
 #include "ConfigSaveWorker.h"
 #include "Logger.h"
+#include "TextMatchPure.h"
 
 #include <nlohmann/json.hpp>
 
@@ -46,8 +47,9 @@ ScopeLimits LimitsForScope(const std::string& scope) {
     return limits;
 }
 
+// Text that is not UTF-8 is not kept: the config file could not be written with it, for any list.
 bool IsStorableId(const std::string& id, const ScopeLimits& limits) {
-    return !id.empty() && id.size() <= limits.MaxIdBytes;
+    return !id.empty() && id.size() <= limits.MaxIdBytes && textmatch::IsValidUtf8(id);
 }
 
 } // namespace

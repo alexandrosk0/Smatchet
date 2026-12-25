@@ -285,6 +285,7 @@ TEST_CASE("worklog scopes: five of each, a description up to 1000 bytes, kept th
     CHECK(store.Record(descriptions, longest));
     CHECK(store.Record(descriptions, "Review\nand merge"));
     CHECK_FALSE(store.Record(descriptions, longest + "d"));
+    CHECK_FALSE(store.Record(descriptions, "caf\xE9")); // Latin-1, not UTF-8: it would stop every later save
 
     RecentSelectionStore loaded;
     loaded.FromJson(store.ToJson());

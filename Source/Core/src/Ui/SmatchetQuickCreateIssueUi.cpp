@@ -266,6 +266,9 @@ void ClearOpenArgs(UiDrawSession& d) {
 // from the last-ticket draft heuristics, then apply (and clear) any prefills the
 // `issue.quick_create.open` command args carried.
 void SeedOnOpen(AppController& app, UiDrawSession& d) {
+    // The window may be open with the caret in a field: ImGui's own copy would write its old text over the new one.
+    SmatchetInput::DropPendingEdit(s_summaryInputId);
+    SmatchetInput::DropPendingEdit(s_quickCreateComposer.inputId);
     // Closed with the window's X (not ResetAndClose): the next open starts on the box, not the preview.
     smatchet::ui::composer::Reset(s_quickCreateComposer);
     smatchet::ui::composer::LatchPane(s_quickCreateComposer, app.FocusedCacheBackendKey(),
@@ -397,12 +400,13 @@ bool ClearSentText(std::vector<char>& buf, std::size_t cap, ImGuiID inputId, con
 }
 
 // The issue was created or queued. "Create another" keeps the window open with its project and type and empties the
-// summary and the description, which starts again from the engine context, as at a fresh open. Otherwise, or when the
-// user has closed the window meanwhile, it ends here.
+// summary and the description, which starts again from the engine context, as at a fresh open. When the user has closed
+// the window meanwhile, text already typed for the next issue is kept for the next open. Otherwise it ends here.
 void FinishSentQuickCreate(AppController& app, UiDrawSession& d) {
     EraseQuickCreateDraft();
-    if (!d.cfg.CreateAnotherIssue || !d.showQuickCreateIssue) {
+    if (!d.cfg.CreateAnotherIssue) {
         ResetAndClose(d);
+        d.showQuickCreateIssue = d.quickCreateOpenLatch; // an open asked for meanwhile still opens
         return;
     }
     d.quickCreateError.clear();
@@ -416,12 +420,34 @@ void FinishSentQuickCreate(AppController& app, UiDrawSession& d) {
     if (descriptionCleared) {
         smatchet::ui::composer::ResetForNextText(s_quickCreateComposer);
         d.quickCreateDescUserEdited = false;
-        LaunchContextPrefill(app, d);
+        if (d.showQuickCreateIssue && !d.quickCreateOpenLatch) {
+            LaunchContextPrefill(app, d);
+        }
     }
     if (!summaryCleared || !descriptionCleared) {
         TakeOverQuickCreateDraft(); // typed while the create ran: the user's text, kept from now on
     }
+    SyncQuickCreateDraft(d); // here: a closed or collapsed window does not, and a waiting open seeds the fields first
+    if (!d.showQuickCreateIssue) {
+        ResetAndClose(d);
+        return;
+    }
     s_focusSummaryForNextIssue = summaryCleared && descriptionCleared;
+}
+
+// The create failed: what is in the fields now is kept, also what was typed while it ran. A caller's text edited
+// meanwhile is the user's from here on.
+void KeepTextAfterFailedCreate(const UiDrawSession& d, bool maybeCreated) {
+    if (BufText(d.quickCreateSummaryBuf) != s_sentSummary ||
+        (d.quickCreateDescUserEdited && BufText(d.quickCreateDescBuf) != s_sentDescription)) {
+        TakeOverQuickCreateDraft();
+    }
+    // The kept text is marked, so a later open says to check before creating it again. Not the caller's text (sync
+    // suspended): the kept draft is another one, never sent. Nor emptied fields: the mark would stay for a later draft.
+    if (maybeCreated && !s_quickCreateSyncSuspended && QuickCreateHasUserContent(d)) {
+        smatchet::drafts::Put(kQuickCreateMaybeCreatedSurface, kQuickCreateDraftScope, "1");
+    }
+    SyncQuickCreateDraft(d);
 }
 
 // Fold the finished create future into toast / banner state. Runs even while the
@@ -451,16 +477,13 @@ void PollCreateFuture(AppController& app, UiDrawSession& d) {
             FinishSentQuickCreate(app, d);
             return;
         }
+        KeepTextAfterFailedCreate(d, /*maybeCreated=*/false);
         d.quickCreateError = "Create failed (" + r.Error + ") and queue offline failed." +
                              (queueRefusal.empty() ? std::string() : " " + queueRefusal);
         return;
     }
-    // A create that may have landed is never queued: resending it could create the issue twice. The kept
-    // text stays, marked, so a later open says to check before creating it again. Not the caller's text
-    // (sync suspended): the kept draft is another one, never sent.
-    if (IsAmbiguousCreateFailure(r) && !s_quickCreateSyncSuspended) {
-        smatchet::drafts::Put(kQuickCreateMaybeCreatedSurface, kQuickCreateDraftScope, "1");
-    }
+    // A create that may have landed is never queued: resending it could create the issue twice.
+    KeepTextAfterFailedCreate(d, IsAmbiguousCreateFailure(r));
     d.quickCreateError = IsAmbiguousCreateFailure(r) ? r.Error + " " + kAmbiguousCreateHint : r.Error;
     // Server-side required fields this popup doesn't render → point at the full flow.
     d.quickCreateQueueOffered = !r.MissingFieldIds.empty();

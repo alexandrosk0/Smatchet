@@ -267,12 +267,24 @@ void DrawEgressPreview(IAppThreading& app, IAppMeta& meta, UiDrawSession& d) {
     }
 }
 
+#if defined(SMATCHET_BUILD_UI_TESTS)
+// While a test counts submits, none leaves the dialog: a test must not file a real report.
+bool s_countSubmitsOnly = false;
+int s_countedSubmits = 0;
+#endif
+
 // Apply a Submit action: flip in-flight, then either arm the redacted screenshot capture
 // (standalone, when requested) or launch the submit worker directly. Mirrors the original
 // inline Submit branch byte-for-byte.
 void OnSubmit(IAppThreading& app, IAppMeta& meta, UiDrawSession& d) {
     d.bugReportInFlight = true;
     d.bugReportResult.reset();
+#if defined(SMATCHET_BUILD_UI_TESTS)
+    if (s_countSubmitsOnly) {
+        ++s_countedSubmits;
+        return;
+    }
+#endif
 #ifndef SMATCHET_EMBEDDED_IN_UNREAL
     if (d.bugReportInclScreenshot) {
         // ARM the capture — don't request it on this frame (the modal is still drawn
@@ -361,6 +373,14 @@ void DrawActions(IAppThreading& app, IAppMeta& meta, UiDrawSession& d, bool subm
 }
 
 } // namespace
+
+#if defined(SMATCHET_BUILD_UI_TESTS)
+extern "C" void SmatchetUiTestCountBugReportSubmits(bool on) {
+    s_countSubmitsOnly = on;
+    s_countedSubmits = 0;
+}
+extern "C" int SmatchetUiTestBugReportSubmits() { return s_countedSubmits; }
+#endif
 
 void SmatchetBugReportUi_Draw(IAppThreading& app, IAppMeta& meta, UiDrawSession& d) {
     AdvanceShotHandshake(app, meta, d);
