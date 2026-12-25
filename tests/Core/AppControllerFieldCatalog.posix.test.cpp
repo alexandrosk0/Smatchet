@@ -2460,3 +2460,14 @@ TEST_CASE("Jira site switch offline: the cleared catalog comes back from the act
     CHECK_FALSE(status.Failed);
     CHECK_FALSE(status.InFlight);
 }
+
+TEST_CASE("The view query's search page is the Jira site's, whatever tracker the view belongs to") {
+    TrackerConfig cfg;
+    cfg.TrackerType = "GitHub";
+    cfg.Domain = "acme.atlassian.net";
+    CHECK(AppController::BuildJqlSearchUrl(cfg, "project = A") ==
+          "https://acme.atlassian.net/issues/?jql=project%20%3D%20A");
+    CHECK(AppController::BuildJqlSearchUrl(cfg, "").empty());
+    cfg.Domain.clear();
+    CHECK(AppController::BuildJqlSearchUrl(cfg, "project = A").empty());
+}

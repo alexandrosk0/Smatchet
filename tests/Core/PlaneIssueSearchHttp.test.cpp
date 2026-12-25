@@ -10,6 +10,7 @@
 
 #include "JiraCatalogHttpFixture.h"
 #include "PlaneClient.h"
+#include "PlaneIssueMappingPure.h"
 #include "TestEnvGuard.h"
 
 #include <doctest/doctest.h>
@@ -204,6 +205,26 @@ TEST_CASE("Plane fetch — structured-query key filter narrows the stream client
     CHECK(fetchError.empty());
     REQUIRE(tickets.size() == 1);
     CHECK(tickets[0].id == "SMT-2");
+}
+
+TEST_CASE("Plane fetch — a query may name the project by its identifier, and an unreadable one runs unfiltered") {
+    JiraCatalogHttpFixture fx;
+    ScriptResolveAndStates(fx);
+    fx.ScriptJson(kItemsPath, nlohmann::json{{"results", {WorkItem(1, "first"), WorkItem(2, "second")}},
+                                             {"next_page_results", false},
+                                             {"next_cursor", ""}});
+    PlaneClient client;
+    std::string fetchError;
+
+    const TrackerConfig byIdentifier = PlaneConfig(fx, R"({"project_id":"SMT","key":"SMT-2"})");
+    const std::vector<CachedTicket> one = client.FetchIssues(nullptr, &byIdentifier, nullptr, &fetchError, nullptr);
+    CHECK(fetchError.empty());
+    REQUIRE(one.size() == 1);
+    CHECK(one[0].id == "SMT-2");
+
+    // The Jira text User Info used to write is not Plane's query form: it names no key.
+    CHECK(smatchet::plane::ExtractKeyFromPlaneQuery("key = \"SMT-2\"").empty());
+    CHECK(smatchet::plane::ExtractKeyFromPlaneQuery("key:SMT-2").empty());
 }
 
 TEST_CASE("Plane fetch — FetchIssuesForKeys cancels pagination once every key is found") {
