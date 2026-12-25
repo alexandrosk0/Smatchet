@@ -10,6 +10,7 @@
 #include "Commands/MainThreadDispatch.h"
 #include "Config/ConfigManager.h"
 #include "SmatchetUiSession.h"
+#include "Ui/ActionKeysPure.h"
 #include "Ui/SmatchetBottomPanelDrag.h"
 #include "Ui/SmatchetViewVisibility.h" // ViewSlot
 
@@ -191,7 +192,7 @@ void RegisterActionKeyCommands(CommandRegistry& reg, IMainThreadPoster& app) {
                                          "button does (Ctrl+N). Refused in read-only mode.");
         c.Handler = [&app](const nlohmann::json& /*args*/, const CommandContext& /*ctx*/) {
             return RunOnUiThreadAsCommandResult(app, []() {
-                if (g_ui.cfg.ReadOnlyMode) {
+                if (!smatchet::ui::NewIssueDraftAllowed(g_ui.cfg.ReadOnlyMode)) {
                     return CommandResult::Failure(ErrorCode::HandlerError,
                                                   "Read-only mode is on: a new issue cannot be drafted.",
                                                   "Turn Read-Only Mode off first.");

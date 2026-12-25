@@ -3,6 +3,7 @@
 // Private header for TicketFieldEditor split TUs. Not installed — included only by
 // TicketFieldEditor.cpp, TicketFieldEditor_Modal.cpp and TicketFieldEditor_Worklog.cpp.
 
+#include "Tracker/TrackerFieldValueParseExplain.h"
 #include "TrackerFieldSchema.h"
 #include "Ui/DurationFieldInput.h"
 #include "imgui.h" // ImGuiInputTextFlags / ImGuiInputTextCallback
@@ -29,6 +30,8 @@ void OpenLongTextEditor(IAppThreading& app, const PendingActionTarget& owner,
                         const TrackerField& field, const std::string& label, const std::string& currentStrippedValue,
                         const std::string& currentRichValue);
 void CloseLongTextEditor();
+/// What a typed duration with no unit means in the editors: the live TrackerConfig::BareDurationIsHours. UI thread.
+TrackerParseExplain::BareNumberUnit TypedDurationBareUnit();
 /// The pane whose cell is drawing (g_ui.activePaneForDraw), else the focused pane: the pane a cell's editor acts for
 /// (the long-text modal's owner, the status combo's tracker). UI thread.
 PendingActionTarget LatchDrawingPaneTarget(const IAppTicketMutations& mutations);

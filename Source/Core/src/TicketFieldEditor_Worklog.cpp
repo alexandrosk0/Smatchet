@@ -348,14 +348,16 @@ static int s_WorklogGenCounter = 0;
 void ComputeWorklogProgressSeconds(long long& outDisplaySpentSec, long long& outDisplayRemSec) {
     const long long spentSec = ParseWorkDurationToSeconds(s_ActiveWorklogState.TotalTimeSpent);
     const long long remSec = ParseWorkDurationToSeconds(s_ActiveWorklogState.TotalTimeRemaining);
-    const long long newSpentSec = smatchet::worklog::TypedDurationSeconds(s_ActiveWorklogState.TimeSpent);
+    const long long newSpentSec =
+        smatchet::worklog::TypedDurationSeconds(s_ActiveWorklogState.TimeSpent, TypedDurationBareUnit());
 
     outDisplaySpentSec = spentSec + newSpentSec;
     outDisplayRemSec = remSec;
     if (newSpentSec > 0 && !s_ActiveWorklogState.TimeRemainingManuallyEdited) {
         outDisplayRemSec = (std::max)(0LL, remSec - newSpentSec);
     } else if (s_ActiveWorklogState.TimeRemainingManuallyEdited) {
-        outDisplayRemSec = smatchet::worklog::TypedDurationSeconds(s_ActiveWorklogState.TimeRemaining);
+        outDisplayRemSec =
+            smatchet::worklog::TypedDurationSeconds(s_ActiveWorklogState.TimeRemaining, TypedDurationBareUnit());
     }
 }
 
@@ -447,8 +449,8 @@ void HandleWorklogSave(IAppThreading& threading, IAppTicketMutations& mutations)
         s_ActiveWorklogState.ErrorMsg = "Failed: this pane has no tracker connected, so the worklog was not sent.";
         return;
     }
-    const std::string validationError =
-        smatchet::worklog::ValidateWorklogSubmission(s_ActiveWorklogState.TimeSpent, s_ActiveWorklogState.DateStarted);
+    const std::string validationError = smatchet::worklog::ValidateWorklogSubmission(
+        s_ActiveWorklogState.TimeSpent, s_ActiveWorklogState.DateStarted, TypedDurationBareUnit());
     if (!validationError.empty()) {
         s_ActiveWorklogState.ErrorMsg = validationError;
         return;
@@ -456,7 +458,8 @@ void HandleWorklogSave(IAppThreading& threading, IAppTicketMutations& mutations)
     // A Time remaining the user typed must read too: Jira refuses a worklog whose remaining estimate it cannot parse.
     const TrackerParseExplain::ParseMessage remainingProblem = smatchet::worklog::TimeRemainingProblem(
         s_ActiveWorklogState.TimeRemainingManuallyEdited ? std::string(s_ActiveWorklogState.TimeRemaining)
-                                                         : std::string());
+                                                         : std::string(),
+        TypedDurationBareUnit());
     if (remainingProblem.IsError()) {
         s_ActiveWorklogState.ErrorMsg = TrackerParseExplain::DescribeParseMessage(remainingProblem);
         return;
@@ -473,8 +476,10 @@ void HandleWorklogSave(IAppThreading& threading, IAppTicketMutations& mutations)
     const std::string draftScope = s_ActiveWorklogState.DraftScope;
     const std::string submitKey = s_ActiveWorklogState.SubmitKey;
     // What goes out is the canonical form ("1h 30m"), whatever natural spelling was typed.
-    const std::string timeSpent = smatchet::worklog::CanonicalDurationText(s_ActiveWorklogState.TimeSpent);
-    const std::string timeRemaining = smatchet::worklog::CanonicalDurationText(s_ActiveWorklogState.TimeRemaining);
+    const std::string timeSpent =
+        smatchet::worklog::CanonicalDurationText(s_ActiveWorklogState.TimeSpent, TypedDurationBareUnit());
+    const std::string timeRemaining =
+        smatchet::worklog::CanonicalDurationText(s_ActiveWorklogState.TimeRemaining, TypedDurationBareUnit());
     const std::string adjEst = s_ActiveWorklogState.TimeRemainingManuallyEdited ? "new" : "auto";
     const std::string description = s_ActiveWorklogState.WorkDescription;
     const std::string startedDate = s_ActiveWorklogState.DateStarted;
@@ -584,7 +589,7 @@ void PrimeTimeSpentFocus(ImGuiID spentInputId) {
 // Text that does not read is left as typed, so the user can fix it.
 void RewriteDurationBufferToCanonical(char* buf, std::size_t bufSize) {
     const std::string typed = buf;
-    const std::string canonical = smatchet::worklog::CanonicalDurationText(typed);
+    const std::string canonical = smatchet::worklog::CanonicalDurationText(typed, TypedDurationBareUnit());
     if (canonical != typed && canonical.size() < bufSize) {
         std::memcpy(buf, canonical.c_str(), canonical.size() + 1);
     }
@@ -595,7 +600,8 @@ void RewriteDurationBufferToCanonical(char* buf, std::size_t bufSize) {
 // `required`: Time spent must be above zero; Time remaining may be zero or blank.
 void DrawTypedDurationFeedback(const char* typedText, bool required) {
     const std::string typed = typedText;
-    const TrackerParseExplain::DurationParse parsed = smatchet::worklog::ParseTypedDuration(typed);
+    const TrackerParseExplain::DurationParse parsed =
+        smatchet::worklog::ParseTypedDuration(typed, TypedDurationBareUnit());
     if (parsed.Empty) {
         if (required) {
             ImGui::TextDisabled(
@@ -644,7 +650,8 @@ bool DrawWorklogTimeInputs() {
         // The field takes the canonical spelling once it is committed: "90 m" becomes "1h 30m".
         RewriteDurationBufferToCanonical(s_ActiveWorklogState.TimeSpent, sizeof(s_ActiveWorklogState.TimeSpent));
         if (!s_ActiveWorklogState.TimeRemainingManuallyEdited) {
-            long long spentVal = smatchet::worklog::TypedDurationSeconds(s_ActiveWorklogState.TimeSpent);
+            long long spentVal =
+                smatchet::worklog::TypedDurationSeconds(s_ActiveWorklogState.TimeSpent, TypedDurationBareUnit());
             long long remVal = ParseWorkDurationToSeconds(s_ActiveWorklogState.TotalTimeRemaining);
             if (spentVal > 0) {
                 long long newRem = (std::max)(0LL, remVal - spentVal);
@@ -749,7 +756,7 @@ void DrawWorklogButtons(IAppThreading& threading, IAppTicketMutations& mutations
     if (saveClicked || keys.Save || spentEnter) {
         HandleWorklogSave(threading, mutations);
         if (smatchet::worklog::ShouldRefocusTimeSpentAfterSaveKey(spentEnter || keys.Save, st.SubmitInFlight,
-                                                                  st.TimeSpent)) {
+                                                                  st.TimeSpent, TypedDurationBareUnit())) {
             st.TimeSpentFocusFramesLeft = kTimeSpentFocusFrames;
         }
     }
@@ -807,6 +814,10 @@ void DrawWorklogDescription() {
 }
 
 } // namespace
+
+TrackerParseExplain::BareNumberUnit TypedDurationBareUnit() {
+    return TrackerParseExplain::BareUnitFromSetting(g_ui.cfg.BareDurationIsHours);
+}
 
 namespace TicketFieldEditorWorklog {
 

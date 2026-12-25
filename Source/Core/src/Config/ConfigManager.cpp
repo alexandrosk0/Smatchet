@@ -167,11 +167,14 @@ constexpr char kDefaultImGuiDockLayoutIni[] =
     "[Docking][Data]\n"
     "DockSpace         ID=0x08BD597D Window=0x1BBC0F80 Pos=0,22 Size=1920,965 Split=Y Selected=0x7EBEC904\n"
     "  DockNode        ID=0x00000009 Parent=0x08BD597D SizeRef=1920,486 Split=X\n"
-    "    DockNode      ID=0x00000001 Parent=0x00000009 SizeRef=1045,987 Split=X\n"
-    "      DockNode    ID=0x00000002 Parent=0x00000001 SizeRef=700,987 CentralNode=1 HiddenTabBar=1 "
+    "    DockNode      ID=0x0000000B Parent=0x00000009 SizeRef=1920,987 Split=X\n"
+    "      DockNode    ID=0x00000001 Parent=0x0000000B SizeRef=1045,987 Split=X\n"
+    "        DockNode  ID=0x00000002 Parent=0x00000001 SizeRef=700,987 CentralNode=1 HiddenTabBar=1 "
     "Selected=0x7EBEC904\n"
-    "      DockNode    ID=0x00000008 Parent=0x00000001 SizeRef=354,987 Selected=0x51577D15\n"
-    "    DockNode      ID=0x00000004 Parent=0x00000009 SizeRef=873,987 Selected=0x74648FC6\n"
+    "        DockNode  ID=0x00000008 Parent=0x00000001 SizeRef=354,987 Selected=0x51577D15\n"
+    "      DockNode    ID=0x00000004 Parent=0x0000000B SizeRef=873,987 Selected=0x74648FC6\n"
+    // The secondary side bar: empty until the assistant is moved right, and an empty node takes no room.
+    "    DockNode      ID=0x00000010 Parent=0x00000009 SizeRef=440,987\n"
     "  DockNode        ID=0x0000000A Parent=0x08BD597D SizeRef=1920,477 Selected=0x6A4695A4\n";
 
 // -------- field-registration tables -------------------------------------------------
@@ -252,6 +255,7 @@ const FieldDesc<bool> kBoolFields[] = {
     {"bugreport_screenshot_default", &TrackerConfig::BugReportScreenshotDefault},
     {"field_overflow_tooltips", &TrackerConfig::EnableFieldOverflowTooltips},
     {"single_click_to_edit_grid_cells", &TrackerConfig::SingleClickToEditGridCells},
+    {"bare_duration_is_hours", &TrackerConfig::BareDurationIsHours},
     {"highlight_grid_row_on_hover", &TrackerConfig::HighlightGridRowOnHover},
     {"load_parent_issues", &TrackerConfig::LoadParentIssues},
     {"quick_create_another", &TrackerConfig::QuickCreateAnother},
@@ -523,23 +527,27 @@ std::string ConfigManager::DefaultImGuiDockLayoutIniFor(const TrackerConfig& cfg
     const std::string side = panelRight ? "440" : "873";
     const std::string rest = panelRight ? "880" : "1045";
     const std::string area = panelRight ? "1320,965" : "1920,486";
+    const std::string columns = std::string("    DockNode      ID=0x0000000B Parent=0x00000009 SizeRef=") +
+                                (panelRight ? "1320" : "1920") + ",987 Split=X\n";
+    const std::string secondary = "    DockNode      ID=0x00000010 Parent=0x00000009 SizeRef=440,987\n";
     const std::string sideBar =
-        "    DockNode      ID=0x00000004 Parent=0x00000009 SizeRef=" + side + ",987 Selected=0x74648FC6\n";
-    const std::string centre = "    DockNode      ID=0x00000001 Parent=0x00000009 SizeRef=" + rest + ",987 Split=X\n";
-    const std::string grid = "      DockNode    ID=0x00000002 Parent=0x00000001 SizeRef=700,987 CentralNode=1 "
+        "      DockNode    ID=0x00000004 Parent=0x0000000B SizeRef=" + side + ",987 Selected=0x74648FC6\n";
+    const std::string centre = "      DockNode    ID=0x00000001 Parent=0x0000000B SizeRef=" + rest + ",987 Split=X\n";
+    const std::string grid = "        DockNode  ID=0x00000002 Parent=0x00000001 SizeRef=700,987 CentralNode=1 "
                              "HiddenTabBar=1 Selected=0x7EBEC904\n";
-    const std::string views = "      DockNode    ID=0x00000008 Parent=0x00000001 SizeRef=354,987 Selected=0x51577D15\n";
+    const std::string views = "        DockNode  ID=0x00000008 Parent=0x00000001 SizeRef=354,987 Selected=0x51577D15\n";
 
     std::string out = standard.substr(0, at + marker.size());
     out += "DockSpace         ID=0x08BD597D Window=0x1BBC0F80 Pos=0,22 Size=1920,965 Split=";
     out += panelRight ? "X" : "Y";
     out += " Selected=0x7EBEC904\n";
-    out += "  DockNode        ID=0x00000009 Parent=0x08BD597D SizeRef=" + area + " Split=X\n";
+    out += "  DockNode        ID=0x00000009 Parent=0x08BD597D SizeRef=" + area + " Split=X\n" + columns;
     if (cfg.PrimarySideBarOnRight) {
         out += centre + grid + views + sideBar;
     } else {
         out += sideBar + centre + views + grid;
     }
+    out += secondary; // right of the grid and of both columns, whichever side those are on
     out += panelRight ? "  DockNode        ID=0x0000000A Parent=0x08BD597D SizeRef=600,965 Selected=0x6A4695A4\n"
                       : "  DockNode        ID=0x0000000A Parent=0x08BD597D SizeRef=1920,477 Selected=0x6A4695A4\n";
     return out;

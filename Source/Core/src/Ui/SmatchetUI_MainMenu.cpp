@@ -29,6 +29,7 @@
 #include "TicketGridModel.h"
 #include "TrackerGridFieldDisplay.h"
 #include "TrackerSetupPure.h"
+#include "Ui/ActionKeysPure.h"
 #include "Ui/EditMenuPure.h"
 #if defined(SMATCHET_WITH_WHISPER)
 #include "DictationInsertionRouter.h"
@@ -318,7 +319,7 @@ void SmatchetUI::drawMenuBarFileMenu(MainMenuDrawCtx& ctx) {
         // The keys of the app-wide action commands; each item runs the command its key runs. Save View and
         // Save View as New... are on only while the active view has an unsaved query change.
         if (ImGui::MenuItem("New Issue", MenuShortcut(ctx, "issue.new_draft", "").c_str(), false,
-                            !needsTracker && !d.cfg.ReadOnlyMode)) {
+                            !needsTracker && smatchet::ui::NewIssueDraftAllowed(d.cfg.ReadOnlyMode))) {
             DispatchMenuCommand(ctx, "issue.new_draft");
         }
         if (ImGui::MenuItem("Save View", MenuShortcut(ctx, "view.save_active", "").c_str(), false, d.viewsDirty)) {

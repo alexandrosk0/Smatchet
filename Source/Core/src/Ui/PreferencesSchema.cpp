@@ -312,6 +312,8 @@ const PrefsSettingDesc kSettings[] = {
      "appearance grid wheel scroll horizontal"},
 
     // -- editing.time_estimates (was: Fields Inputs tab) ---------------------
+    {"editing.time_estimates.bare_number", "editing.time_estimates", "A number without a unit means",
+     "fields inputs time estimate duration worklog bare number unit minutes hours"},
     {"editing.time_estimates.duration_suggestions", "editing.time_estimates", "Duration Suggestions",
      "fields inputs time estimate duration suggestions"},
 

@@ -492,6 +492,7 @@ Keys that require a plugin or app restart to take effect are noted.
 | `logTrackerHttpBodies` | bool | `false` | Log truncated HTTP bodies at Trace. Applies to the open window at once. Turning it on is [local-user-only](#local-user-only-commands-and-settings) and needs `--yes`; turning it off needs confirmation from the CLI (`--yes`), MCP (`"__confirm": true` in the arguments) or Lua (`__confirm = true`) |
 | `readOnlyMode` | bool | `false` | Disable all tracker mutations. Applies to the open window at once. Turning it on needs confirmation from the CLI (`--yes`), MCP (`"__confirm": true` in the arguments) or Lua (`__confirm = true`), like `app.set_readonly`; turning it off is [local-user-only](#local-user-only-commands-and-settings) |
 | `enableFieldOverflowTooltips` | bool | `true` | Show overflow tooltips on hover |
+| `bareDurationIsHours` | bool | `false` | A duration typed or pasted without a unit is hours instead of minutes (Preferences > Editing > Time estimates). Applies to the open window at once |
 | `showPerformance` | bool | `false` | Show Performance Monitor panel |
 | `showLogWindow` | bool | `false` | Show Runtime Log panel |
 | `jqlQuery` | string | `assignee=currentUser()` | JQL for a sync without a view. A running window syncs the query of its active view instead, and its settings saves keep the value written here |

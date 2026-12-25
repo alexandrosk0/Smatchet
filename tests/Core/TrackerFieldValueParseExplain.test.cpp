@@ -84,6 +84,10 @@ TEST_CASE("ParseDurationInput: a bare whole number is read in the unit the calle
     CHECK(Dur("90", BareNumberUnit::Minutes).Canonical == "1h 30m");
     CHECK(Dur("90", BareNumberUnit::Hours).Seconds == 90 * 3600);
     CHECK(Dur("90", BareNumberUnit::Hours).Canonical == "90h"); // never folded into days: see below
+    // Hours chosen: a decimal has one meaning. Under minutes it stays a question.
+    CHECK(Dur("1.5", BareNumberUnit::Hours).Canonical == "1h 30m");
+    CHECK(Dur(".5", BareNumberUnit::Hours).Canonical == "30m");
+    CHECK(Dur("1.5", BareNumberUnit::Minutes).Message.Id == ParseMessageId::DurationBareDecimal);
     CHECK(Dur("1", BareNumberUnit::Minutes).Canonical == "1m");
     // The old strict parser read "90" as 90 SECONDS; the editor must not.
     CHECK(Dur("90", BareNumberUnit::Minutes).Seconds != 90);

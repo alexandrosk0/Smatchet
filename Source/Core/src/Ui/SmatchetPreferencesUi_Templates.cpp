@@ -11,6 +11,7 @@
 #include "SmatchetUI.h"
 #include "Logger.h"
 #include "SmatchetHelpMarker.h"
+#include "SmatchetLocalization.h"
 #include "SmatchetToast.h"
 #include "SmatchetUiSession.h"
 #include "StringUtil.h"
@@ -125,6 +126,21 @@ void DrawGridSectionBody(UiDrawSession& d) {
 }
 
 void DrawTimeEstimatesSectionBody(UiDrawSession& d, SmatchetPreferencesUiTemplateFlags& flags) {
+    if (d.prefsFilter.ShowSetting("editing.time_estimates.bare_number")) {
+        const char* const units[] = {SmatchetLocalization::T("prefs.bare_duration.minutes", "Minutes"),
+                                     SmatchetLocalization::T("prefs.bare_duration.hours", "Hours")};
+        int unit = d.cfg.BareDurationIsHours ? 1 : 0;
+        if (ImGui::Combo("A number without a unit means", &unit, units, IM_ARRAYSIZE(units))) {
+            d.cfg.BareDurationIsHours = unit == 1;
+            MarkPrefsDirty(d);
+        }
+        ImGui::SetItemTooltip(
+            "%s",
+            SmatchetLocalization::T("prefs.bare_duration.tooltip",
+                                    "How a time typed or pasted without a unit is read. With Minutes, 90 is 1h 30m; "
+                                    "with Hours, 2 is 2h. A time with a unit, like 45m, is not affected."));
+        ImGui::Spacing();
+    }
     // One descriptor covers the whole list editor — its per-row inputs are not
     // individually filterable.
     if (!d.prefsFilter.ShowSetting("editing.time_estimates.duration_suggestions")) {

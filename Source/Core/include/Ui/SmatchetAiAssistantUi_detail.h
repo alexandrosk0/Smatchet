@@ -140,9 +140,9 @@ inline float AiToastAlpha(long long remainingMs, long long fadeOutMs) {
 /// into after ApplyAssistantDocking issued a dock write. -1 = it reached the requested
 /// side, so `cfg.AssistantPanelOnSecondarySide` is the truth again; 0 = primary,
 /// 1 = secondary when the fallback fired because the requested side bar was not live.
-/// This value must NEVER be written back into the config. `kSecondarySideBar` is cut by
-/// no DockBuilder call and is absent from the embedded default ini, so a stored
-/// `AssistantPanelOnSecondarySide = true` fell back to primary on the first frame; the
+/// This value must NEVER be written back into the config. A layout saved before
+/// the default one cut `kSecondarySideBar` does not have it, so there a stored
+/// `AssistantPanelOnSecondarySide = true` falls back to primary on the first frame; the
 /// old code persisted that fallback, destroying the preference — and the swap button is
 /// disabled in exactly that state, so there was no way back through the UI. Keeping the
 /// fallback session-only means the stored preference is honoured again the moment a real

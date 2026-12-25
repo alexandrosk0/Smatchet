@@ -175,6 +175,26 @@ void RegisterNaturalDurationCommitsCanonical(ImGuiTestEngine* engine) {
     };
 }
 
+void RegisterBareNumberFollowsSetting(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "TolerantParse", "DurationCell_BareNumberFollowsTheSetting");
+    t->GuiFunc = [](ImGuiTestContext* ctx) { DrawCellHarness(ctx); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        struct RestoreSetting {
+            bool Saved = g_ui.cfg.BareDurationIsHours;
+            ~RestoreSetting() { g_ui.cfg.BareDurationIsHours = Saved; }
+        } restore;
+        for (const bool hours : {false, true}) {
+            g_ui.cfg.BareDurationIsHours = hours;
+            OpenCellAndType(ctx, "2");
+            ctx->KeyPress(ImGuiKey_Enter);
+            ctx->Yield(3);
+            IM_CHECK_EQ(static_cast<int>(g_cell.Edits.size()), 1);
+            IM_CHECK(!g_cell.Edits.front().Values.empty());
+            IM_CHECK_STR_EQ(g_cell.Edits.front().Values.front().c_str(), hours ? "2h" : "2m");
+        }
+    };
+}
+
 void RegisterFocusLossOnUnreadableToasts(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "TolerantParse", "DurationCell_FocusLossOnUnreadable_NothingSavedAndToast");
     t->GuiFunc = [](ImGuiTestContext* ctx) { DrawCellHarness(ctx); };
@@ -495,6 +515,7 @@ extern "C" void SmatchetRegisterTolerantParseInlineErrorTests(ImGuiTestEngine* e
     RegisterDateUnreadableExplainedValueKept(engine);             // 5: generic date field, "32/13"
     RegisterGridDatePickerTypedRow(engine);                       // 6: grid date picker "Type a date" row
     RegisterPerforcePathFieldCommits(engine);                     // 7: Preferences > Perforce, a pasted path
+    RegisterBareNumberFollowsSetting(engine);                     // 8: "2" is 2m or 2h, as Preferences says
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

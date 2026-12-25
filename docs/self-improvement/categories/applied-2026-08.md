@@ -4037,7 +4037,7 @@ cannot be silently reintroduced.
   declaration, and only correct once the known counterexample is shown to be inside it.
 
   Concrete instance and the corrected proposal:
-  [`../debt/2026-08-07-dock-node-id-slot-liveness-followups.md`](debt/2026-08-07-dock-node-id-slot-liveness-followups.md).
+  [`../debt/2026-08-07-dock-node-id-slot-liveness-followups.md`](applied.md).
 
 - 2026-08-07 · claude-code · [process] · P2 — add a `code-review` checklist line: an existence check on an ImGui / dock / handle id must also assert the **containment** relationship, because ids are recycled *and persisted*
 

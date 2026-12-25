@@ -637,6 +637,33 @@ void RegisterWorklogEnterOnBadTimeSpent(ImGuiTestEngine* engine) {
     };
 }
 
+// A time with no unit is minutes or hours, as the user's setting says, in what the dialog sends.
+void RegisterWorklogBareNumberFollowsSetting(ImGuiTestEngine* engine) {
+    ImGuiTest* t = RegisterWorklogDialogTest(engine, "WorklogDialog_BareNumberFollowsTheSetting");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        struct RestoreSetting {
+            bool Saved = g_ui.cfg.BareDurationIsHours;
+            ~RestoreSetting() { g_ui.cfg.BareDurationIsHours = Saved; }
+        } restore;
+        for (const bool hours : {false, true}) {
+            g_ui.cfg.BareDurationIsHours = hours;
+            if (!OpenWorklogDialogForTest(ctx)) {
+                return;
+            }
+            IM_CHECK_NO_RET(WaitForCaretInTimeSpent(ctx));
+            ctx->KeyChars("2");
+            ctx->KeyPress(ImGuiKey_Enter);
+            IM_CHECK_NO_RET(WorklogYieldUntil(ctx, 300, []() { return !GetWorklogDialogSnapshotForTests().Active; }));
+            const std::vector<RecordingWorklogMutations::Call> calls = g_worklogMutations.Calls();
+            IM_CHECK_NO_RET(calls.size() == 1);
+            if (!calls.empty()) {
+                IM_CHECK_STR_EQ_NO_RET(calls.front().TimeSpent.c_str(), hours ? "2h" : "2m");
+            }
+            CloseWorklogDialog(ctx);
+        }
+    };
+}
+
 // G. Enter in Time spent saves; Ctrl+Enter while that save is running sends nothing more; the dialog
 // closes when the save lands.
 void RegisterWorklogEnterSavesOnce(ImGuiTestEngine* engine) {
@@ -1602,6 +1629,7 @@ extern "C" void SmatchetRegisterDurationInlineEditCommitTests(ImGuiTestEngine* e
     RegisterUnchangedExistingValueNoCommit(engine);            // D: existing unchanged → no PUT, ends
     RegisterWorklogOpensWithCaretInTimeSpent(engine);          // E: worklog dialog, caret on open
     RegisterWorklogEnterOnBadTimeSpent(engine);                // F: Enter on a bad value
+    RegisterWorklogBareNumberFollowsSetting(engine);           // the unit of a number typed alone
     RegisterWorklogEnterSavesOnce(engine);                     // G: Enter saves once
     RegisterWorklogCtrlEnterFromDescription(engine);           // H: Ctrl+Enter from the description
     RegisterWorklogEscOnUntouchedDialog(engine);               // I: Esc, nothing typed

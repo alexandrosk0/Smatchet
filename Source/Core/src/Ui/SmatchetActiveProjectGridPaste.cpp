@@ -20,6 +20,7 @@
 #include "TicketFieldEditor.h"
 #include "TicketGridModel.h"
 #include "Tracker/ProjectResolver.h"
+#include "Tracker/TrackerFieldValueParseExplain.h"
 #include "Types/ProjectComponentsTypes.h"
 #include "Ui/GridCursorPure.h"
 #include "Ui/GridPastePure.h"
@@ -113,7 +114,7 @@ void AddTextCell(ActiveProjectDrawCtx& ctx, BulkTargets& targets, int row, int c
         ++targets.Skipped;
         return;
     }
-    paste::PasteValueInput in;
+    paste::PasteValueInput in(TrackerParseExplain::BareUnitFromSetting(ctx.d.cfg.BareDurationIsHours));
     in.Text = text;
     in.Exact = exact;
     in.Current = ticket->GetFieldValue(write->Field.Id);

@@ -344,8 +344,8 @@ void SmatchetUI_ApplyDeferredLayoutReset(UiDrawSession& d) {
     }
 
     //  3b. The AI Assistant panel docks through its own ApplyAssistantDocking() path, NOT the
-    //      pendingReDockWindows list above. The default tree has no secondary side bar node
-    //      (0x10 is created only when the user swaps the panel right), so a reset returns the
+    //      pendingReDockWindows list above. The default tree leaves the secondary side bar
+    //      (0x10) empty for the user to move the panel into, so a reset returns the
     //      panel to its default primary (left) side bar and arms a side-swap so the open panel
     //      snaps home next frame (a closed panel docks correctly when it next opens). Persist
     //      the side/visibility preferences so the next launch agrees with the reset layout.

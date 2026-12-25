@@ -328,6 +328,22 @@ const TranslationEntry kEntries[] = {
     {"prefs.date_absolute_friendly", "Absolute Friendly", u8"Absolu lisible"},
     {"prefs.compact_threshold", "Compact Relative Threshold (Days)", u8"Seuil relatif compact (jours)"},
     {"prefs.duration_suggestions", "Duration Suggestions", u8"Suggestions de durée"},
+    {"prefs.bare_duration", "A number without a unit means", u8"Un nombre sans unité signifie"},
+    {"prefs.bare_duration.minutes", "Minutes", u8"Minutes"},
+    {"prefs.bare_duration.hours", "Hours", u8"Heures"},
+    {"prefs.bare_duration.tooltip",
+     "How a time typed or pasted without a unit is read. With Minutes, 90 is 1h 30m; with Hours, 2 is 2h. A time "
+     "with a unit, like 45m, is not affected.",
+     u8"Comment lire une durée saisie ou collée sans unité. Avec Minutes, 90 vaut 1h 30m ; avec Heures, 2 vaut 2h. Une "
+     u8"durée avec une unité, comme 45m, n'est pas concernée."},
+    {"assistant.swap.no_primary",
+     "This layout has no primary side bar for the panel to move into. Windows > Reset Layout adds one.",
+     u8"Cette disposition n'a pas de barre latérale principale où déplacer le panneau. Fenêtres > Reset Layout en "
+     u8"ajoute une."},
+    {"assistant.swap.no_secondary",
+     "This layout has no secondary side bar for the panel to move into. Windows > Reset Layout adds one.",
+     u8"Cette disposition n'a pas de barre latérale secondaire où déplacer le panneau. Fenêtres > Reset Layout en "
+     u8"ajoute une."},
     {"prefs.time_estimates", "Time Estimates", u8"Estimations de temps"},
     {"prefs.work_log_templates", "Work Log Templates", u8"Modèles de journal de travail"},
     {"prefs.quick_comments", "Quick Comments", u8"Commentaires rapides"},

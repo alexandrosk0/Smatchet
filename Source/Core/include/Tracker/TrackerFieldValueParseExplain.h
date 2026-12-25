@@ -94,8 +94,13 @@ std::string DescribeParseMessage(const ParseMessage& msg);
 
 // Durations
 
-/// What a number with no unit means. Jira's default unit is minutes.
+/// What a number with no unit means: the user's TrackerConfig::BareDurationIsHours. Jira's default unit is minutes.
 enum class BareNumberUnit : unsigned char { Minutes, Hours };
+
+/// The unit TrackerConfig::BareDurationIsHours stands for. Every reader of typed or pasted durations passes it.
+inline BareNumberUnit BareUnitFromSetting(bool bareDurationIsHours) {
+    return bareDurationIsHours ? BareNumberUnit::Hours : BareNumberUnit::Minutes;
+}
 
 struct DurationParse {
     bool Ok = false;       ///< true: Seconds and Canonical are set

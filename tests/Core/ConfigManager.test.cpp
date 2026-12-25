@@ -196,6 +196,13 @@ TEST_CASE("the default dock layout follows Panel Position and the primary side b
             REQUIRE(bar >= 0);
             CHECK((views > grid) == barRight);
             CHECK((bar > centre) == barRight);
+            // The secondary side bar is the last column of the upper area: right of the grid and of both columns above.
+            const int secondary = DockLineOf(lines, "0x00000010");
+            REQUIRE(secondary >= 0);
+            CHECK(lines[static_cast<std::size_t>(secondary)].find("Parent=0x00000009") != std::string::npos);
+            CHECK(secondary > grid);
+            CHECK(secondary > views);
+            CHECK(secondary > bar);
         }
     }
 }
@@ -523,6 +530,7 @@ TrackerConfig MakeNonDefaultConfig() {
     c.JqlQuery = "project = RT";
     c.EnableFieldOverflowTooltips = false;
     c.SingleClickToEditGridCells = false;
+    c.BareDurationIsHours = true;
     c.LoadParentIssues = false;
     c.DefaultLongTextEditorPreview = true;
     c.ReadOnlyMode = true;
@@ -714,6 +722,7 @@ TEST_CASE("ConfigManager Save/Load per-field round-trip preserves every persiste
     CHECK(out.BugReportScreenshotDefault == in.BugReportScreenshotDefault);
     CHECK(out.EnableFieldOverflowTooltips == in.EnableFieldOverflowTooltips);
     CHECK(out.SingleClickToEditGridCells == in.SingleClickToEditGridCells);
+    CHECK(out.BareDurationIsHours == in.BareDurationIsHours);
     CHECK(out.LoadParentIssues == in.LoadParentIssues);
     CHECK(out.DefaultLongTextEditorPreview == in.DefaultLongTextEditorPreview);
     CHECK(out.ReadOnlyMode == in.ReadOnlyMode);
@@ -812,6 +821,7 @@ TEST_CASE("ConfigManager Load of an empty config yields documented struct defaul
     CHECK(cfg.JqlQuery == def.JqlQuery);
     CHECK(cfg.EnableFieldOverflowTooltips == def.EnableFieldOverflowTooltips);
     CHECK(cfg.SingleClickToEditGridCells == def.SingleClickToEditGridCells);
+    CHECK(cfg.BareDurationIsHours == def.BareDurationIsHours);
     CHECK(cfg.LoadParentIssues == def.LoadParentIssues);
     CHECK(def.LoadParentIssues == true);
     CHECK(cfg.WindowWidth == def.WindowWidth);

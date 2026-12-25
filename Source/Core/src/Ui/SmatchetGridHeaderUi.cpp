@@ -1085,9 +1085,10 @@ namespace { // reopened — see the external-linkage note above StartNewIssueDra
 
 // Right-aligned cluster: tracker chip, READ ONLY chip, MCP chip, compose-new-issue icon button.
 void DrawHeaderRightChips(AppController& app, UiDrawSession& d, ViewDefinition* activeViewForGrid,
-                          const std::vector<CachedTicket>& tickets, bool readOnlyMode,
-                          std::chrono::steady_clock::time_point nowChip, const GridHeaderRightChips& c) {
-    const float totalRightW = AccumulateRightWidth(c, readOnlyMode);
+                          const std::vector<CachedTicket>& tickets, std::chrono::steady_clock::time_point nowChip,
+                          const GridHeaderRightChips& c) {
+    const bool showNewIssue = smatchet::ui::NewIssueButtonShown(d.cfg.BackendHasBeenReachable, d.cfg.ReadOnlyMode);
+    const float totalRightW = AccumulateRightWidth(c, /*readOnlyMode=*/!showNewIssue);
     if (totalRightW <= 0.0f) {
         return;
     }
@@ -1148,7 +1149,7 @@ void DrawHeaderRightChips(AppController& app, UiDrawSession& d, ViewDefinition* 
     (void)nowChip;
 #endif
 
-    if (!readOnlyMode) {
+    if (showNewIssue) {
         if (c.showTrackerChip || c.showReadOnlyChip || c.showMcpHeaderChip) {
             ImGui::SameLine(0.0f, c.between);
         }
@@ -1199,8 +1200,7 @@ class AppFacetPaneSource final : public GridFacetPaneSource {
 
 void DrawGridHeaderToolbar(AppController& app, UiDrawSession& d, ViewDefinition*& activeViewForGrid,
                            const std::vector<TicketGridColumn>& columns, const std::vector<CachedTicket>& tickets,
-                           bool readOnlyMode, Views& viewState, const TrackerConnectivityBannerForUi& trackerBanner,
-                           bool embedded) {
+                           Views& viewState, const TrackerConnectivityBannerForUi& trackerBanner, bool embedded) {
     DrawHeaderViewToolbar(app, d, activeViewForGrid, columns, viewState, embedded);
 
     GridHeaderRightChips chips;
@@ -1229,7 +1229,7 @@ void DrawGridHeaderToolbar(AppController& app, UiDrawSession& d, ViewDefinition*
     chips.btnW = ImGui::CalcTextSize(newIssueBtnVisible).x + ImGui::GetStyle().FramePadding.x * 2.0f;
     chips.between = ImGui::GetStyle().ItemSpacing.x * 2.5f;
 
-    DrawHeaderRightChips(app, d, activeViewForGrid, tickets, readOnlyMode, nowChip, chips);
+    DrawHeaderRightChips(app, d, activeViewForGrid, tickets, nowChip, chips);
 
     // The facet chips are their own row, so the toolbar above keeps its layout; the line under the search box is an
     // overlay and may cover the row's start while it shows.

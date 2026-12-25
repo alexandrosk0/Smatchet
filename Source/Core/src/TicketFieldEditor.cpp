@@ -709,9 +709,8 @@ void RenderTextInlineEdit(const CachedTicket& ticket, const TrackerField& field,
     // tracker figure this reader cannot parse is not the user's typo.
     const bool durationEdited = isDuration && state.EditInitialValue != std::string(state.EditBuffer);
     const TrackerParseExplain::DurationParse typedDuration =
-        durationEdited
-            ? TrackerParseExplain::ParseDurationInput(state.EditBuffer, TrackerParseExplain::BareNumberUnit::Minutes)
-            : TrackerParseExplain::DurationParse();
+        durationEdited ? TrackerParseExplain::ParseDurationInput(state.EditBuffer, TypedDurationBareUnit())
+                       : TrackerParseExplain::DurationParse();
     const bool durationUnreadable = durationEdited && !typedDuration.Ok && !typedDuration.Empty;
     if (durationUnreadable) {
         smatchet::ui::DrawInlineParseErrorBelowRect(typedDuration.Message, durationRectMin, durationRectMax);

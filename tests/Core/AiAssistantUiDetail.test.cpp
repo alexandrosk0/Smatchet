@@ -143,11 +143,10 @@ TEST_CASE("AiTruncatedPasteDroppedBytes: zero under cap, overflow above, degener
 
 // --- Assistant dock-side fallback (issue #2048) ------------------------------------
 // ApplyAssistantDocking falls back to the OTHER side bar when the requested one is not
-// live. kSecondarySideBar is cut by no DockBuilder call and is absent from the embedded
-// default ini, so a stored AssistantPanelOnSecondarySide = true falls back on every stock
-// layout. Persisting that fallback destroyed the preference outright — and the swap button
-// is disabled in exactly that state, so the UI offered no way back. These two helpers keep
-// the fallback session-only while the header label still describes where the panel IS.
+// live: a layout saved before the default one cut kSecondarySideBar does not have it, so a
+// stored AssistantPanelOnSecondarySide = true falls back there. Persisting that fallback destroyed the preference
+// outright — and the swap button is disabled in exactly that state, so the UI offered no way back. These two helpers
+// keep the fallback session-only while the header label still describes where the panel IS.
 
 TEST_CASE("AiAssistantSideFallbackAfterDock: no override when the requested side was reached") {
     CHECK(AiAssistantSideFallbackAfterDock(false, false) == -1);

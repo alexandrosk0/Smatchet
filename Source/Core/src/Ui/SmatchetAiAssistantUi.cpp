@@ -1466,10 +1466,10 @@ void DrawAssistantHeaderRow(AppController& app, UiDrawSession& d) {
         const bool onRight =
             smatchet::ai::AiAssistantEffectiveOnSecondary(d.cfg.AssistantPanelOnSecondarySide, d.assistantSideFallback);
         const char* swapLabel = onRight ? "<- Left" : "Right ->";
-        // The destination slot is not guaranteed to exist: kSecondarySideBar in particular is
-        // cut by no DockBuilder call and is absent from the embedded default ini, so on a stock
-        // layout there is nothing on the right to move into. Offering the swap anyway would flip
-        // the config (and this label) while the panel stayed put — disable it instead.
+        // The destination slot is not guaranteed to exist: a layout saved before the default one cut
+        // kSecondarySideBar has nothing on the right to move into, and a user can drag any slot away.
+        // Offering the swap anyway would flip the config (and this label) while the panel stayed
+        // put — disable it instead.
         const ImGuiID swapTarget = SmatchetDockNodeIds::EnsureDockSlotAlive(
             onRight ? SmatchetDockNodeIds::kPrimarySideBar : SmatchetDockNodeIds::kSecondarySideBar);
         ImGui::BeginDisabled(swapTarget == 0);
@@ -1492,8 +1492,13 @@ void DrawAssistantHeaderRow(AppController& app, UiDrawSession& d) {
         // needs explaining, so hover is tested with AllowWhenDisabled.
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
             if (swapTarget == 0) {
-                ImGui::SetTooltip("This layout has no %s side bar for the panel to move into.",
-                                  onRight ? "left primary" : "right secondary");
+                ImGui::SetTooltip(
+                    "%s", onRight ? SmatchetLocalization::T("assistant.swap.no_primary",
+                                                            "This layout has no primary side bar for the panel to "
+                                                            "move into. Windows > Reset Layout adds one.")
+                                  : SmatchetLocalization::T("assistant.swap.no_secondary",
+                                                            "This layout has no secondary side bar for the panel to "
+                                                            "move into. Windows > Reset Layout adds one."));
             } else {
                 ImGui::SetTooltip(onRight ? "Move panel to the left primary side bar."
                                           : "Move panel to the right secondary side bar.");
@@ -1658,10 +1663,9 @@ void ApplyAssistantDocking(UiDrawSession& d, bool& needsReDock) {
     const ImGuiID primaryDockId = SmatchetDockNodeIds::kPrimarySideBar;
     const ImGuiID secondaryDockId = SmatchetDockNodeIds::kSecondarySideBar;
     const ImGuiID wantDockId = d.cfg.AssistantPanelOnSecondarySide ? secondaryDockId : primaryDockId;
-    // kSecondarySideBar is the sharp case: no DockBuilder call cuts it and the embedded
-    // default ini never contained it, so the swap-to-right request docks into an orphan node
-    // on a stock layout — the panel looks docked on the right but owns no dockspace slot and
-    // pops out on the first splitter drag. Fall back to the side that does exist; if neither
+    // A layout saved before the default one cut kSecondarySideBar does not have it, and a write to a
+    // dead id docks into an orphan node: the panel looks docked on the right but owns no dockspace
+    // slot and pops out on the first splitter drag. Fall back to the side that does exist; if neither
     // does, drop the request rather than mint a fake node.
     ImGuiID targetDockId = SmatchetDockNodeIds::EnsureDockSlotAlive(wantDockId);
     if (targetDockId == 0) {
@@ -1670,8 +1674,8 @@ void ApplyAssistantDocking(UiDrawSession& d, bool& needsReDock) {
     }
     // Where the panel actually lands is recorded as a SESSION-ONLY override, and only on a
     // frame that really issues a dock write. It must not touch the config: the fallback
-    // above fires on every stock layout for a stored `AssistantPanelOnSecondarySide = true`
-    // (no DockBuilder call cuts kSecondarySideBar), so persisting it silently overwrote the
+    // above fires on every layout without kSecondarySideBar for a stored
+    // `AssistantPanelOnSecondarySide = true`, so persisting it silently overwrote the
     // user's preference with `false` on the first frame — and the swap button is disabled in
     // exactly that state, leaving no way back. Session-only means the stored preference is
     // honoured again as soon as a real secondary node exists.
@@ -1683,6 +1687,9 @@ void ApplyAssistantDocking(UiDrawSession& d, bool& needsReDock) {
         // again. Both flags live on UiDrawSession (session-only, never persisted), so the
         // cost of holding one is two map lookups a frame until a slot exists.
         if (SmatchetDockNodeIds::DockNextWindow(targetDockId, true)) {
+            // The side it leaves keeps its slot, so the swap button can bring it back.
+            const ImGuiID otherDockId = targetDockId == secondaryDockId ? primaryDockId : secondaryDockId;
+            SmatchetDockNodeIds::LeaveSlotAlive("Smatchet Assistant", otherDockId);
             d.assistantPendingSideSwap = false;
             needsReDock = false;
             d.assistantSideFallback =

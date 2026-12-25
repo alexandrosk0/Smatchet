@@ -384,6 +384,21 @@ void CaseScalarEstimateFieldValidatesAsTyped(ImGuiTestContext* ctx, const Keyboa
     ctx->Yield(3);
     IM_CHECK_NO_RET(smatchet::ui::InlineErrorKindForTests() != "error");
 
+    // The user's unit reaches this field: "1.5" is a question under Minutes and 1h 30m under Hours.
+    {
+        struct RestoreSetting {
+            bool Saved = g_ui.cfg.BareDurationIsHours;
+            ~RestoreSetting() { g_ui.cfg.BareDurationIsHours = Saved; }
+        } restore;
+        g_ui.cfg.BareDurationIsHours = false;
+        ctx->KeyCharsReplace("1.5");
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(smatchet::ui::InlineErrorKindForTests() == "error");
+        g_ui.cfg.BareDurationIsHours = true;
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(smatchet::ui::InlineErrorKindForTests() != "error");
+    }
+
     CancelConflictModal(ctx);
     smatchet::ui::ResetInlineErrorForTests();
     if (!OpenWithCaretIn(ctx, kScalarJson, c.EditId + kNotQueuedOffset, kScalarField)) {

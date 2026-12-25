@@ -366,6 +366,9 @@ void SmatchetUI::drawActiveProjectWindow(AppController& app, UiDrawSession& d, G
     // Banner resolved once per frame by the pane-window host and passed in.
     if (pane.focused) {
         MaybeToastTrackerConnectivityBanner(app, d, TrackerBanner);
+        // Here and not only in the draft row: a queued create opens the offline-queue panel above the grid, which in a
+        // short pane pushes the row out of view, and a row that is not drawn never picked up its own result.
+        PollNewIssueCreateResult(d);
     }
     const bool readOnlyMode =
         d.cfg.ReadOnlyMode || (TrackerBanner.Kind == TrackerConnectivityBannerForUi::Level::Error);
@@ -711,12 +714,10 @@ void SmatchetUI::drawActiveProjectHeader(ActiveProjectDrawCtx& ctx) {
     const std::vector<CachedTicket>& tickets = ctx.tickets;
     const std::vector<TicketGridColumn>& columns = ctx.columns;
     ViewDefinition* activeViewForGrid = ctx.activeViewForGrid;
-    const bool readOnlyMode = ctx.readOnlyMode;
     const TrackerConnectivityBannerForUi& TrackerBanner = ctx.trackerBanner;
 
     SMATCHET_UI_PERF_SCOPE("activeProject:header");
-    DrawGridHeaderToolbar(app, d, activeViewForGrid, columns, tickets, readOnlyMode, ViewState, TrackerBanner,
-                          ctx.embedded);
+    DrawGridHeaderToolbar(app, d, activeViewForGrid, columns, tickets, ViewState, TrackerBanner, ctx.embedded);
 }
 
 void SmatchetUI::drawActiveProjectUnsavedStrip(ActiveProjectDrawCtx& ctx) {

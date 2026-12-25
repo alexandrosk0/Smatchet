@@ -108,7 +108,7 @@ void GridSelectAllRows(GridPane& pane, const std::vector<CachedTicket>& tickets)
 std::string BuildGridContextSignature(const ViewDefinition* view, const std::string& jqlQuery);
 void CancelUnfinishedNewIssueForGridChange(UiDrawSession& d);
 /// Folds a finished "+ New Issue" create into the draft row, its kept draft and the grid banners; nothing while none is
-/// ready. The row calls it every frame; whoever replaces the row's draft calls it first.
+/// ready. The focused pane calls it every frame; whoever replaces the row's draft calls it first.
 void PollNewIssueCreateResult(UiDrawSession& d);
 /// True when the new-issue draft row holds user-entered work worth guarding: a
 /// non-whitespace summary or description, or staged attachments (P2-H4). Inherited
@@ -150,8 +150,7 @@ void RenderNewIssueDraftRow(AppController& app, UiDrawSession& d, const std::vec
 /// are suppressed there.
 void DrawGridHeaderToolbar(AppController& app, UiDrawSession& d, ViewDefinition*& activeViewForGrid,
                            const std::vector<TicketGridColumn>& columns, const std::vector<CachedTicket>& tickets,
-                           bool readOnlyMode, Views& viewState, const TrackerConnectivityBannerForUi& trackerBanner,
-                           bool embedded);
+                           Views& viewState, const TrackerConnectivityBannerForUi& trackerBanner, bool embedded);
 
 /// What the facet chip row reads from the app for one pane. The toolbar (SmatchetGridHeaderUi.cpp) adapts
 /// AppController to it, so the chip row's TU does not include AppController.h.

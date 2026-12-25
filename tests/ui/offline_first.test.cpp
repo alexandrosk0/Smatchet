@@ -18,6 +18,7 @@
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "Config/ConfigManager.h"
 #include "DataFreshnessCue.h"
+#include "DraftStore.h" // drafts::Erase — the kept new-issue row
 #include "PendingActionTypes.h"
 #include "FakeNetworkSwitch.h"
 #include "FakeTrackerClient.h"
@@ -25,6 +26,7 @@
 #include "LookupPayloadsPure.h"              // SerializeUsers — the saved roster payload
 #include "SmatchetCommentsModalUi.h"         // OpenCommentsModal + GetCommentsModalSnapshotForTests
 #include "SmatchetGridUiSupport.h"           // ProcessGridFieldEdits — the real grid commit pipeline
+#include "IconsFontAwesome6.h"               // the header's icon-only "+ New Issue" button
 #include "SmatchetProjectPicker.h"           // StartAllProjectsFetch — the picker's "All projects" load
 #include "SmatchetUiSession.h"               // g_ui, PendingFieldEdit
 #include "Tracker/TrackerGridFieldDisplay.h" // the watchers cell + window, driven with a test-owned state
@@ -54,7 +56,7 @@
 namespace {
 
 // True when the app was booted with the offline-first fixture; otherwise logs a SKIP.
-bool OfflineFirstFixtureActive(ImGuiTestContext* ctx) {
+const char* OfflineFixturePath() {
 #ifdef _MSC_VER
 #pragma warning(push)
 #pragma warning(disable : 4996) // getenv: cross-platform — _dupenv_s is MSVC-only
@@ -63,11 +65,22 @@ bool OfflineFirstFixtureActive(ImGuiTestContext* ctx) {
 #ifdef _MSC_VER
 #pragma warning(pop)
 #endif
+    return fixture;
+}
+
+bool OfflineFirstFixtureActive(ImGuiTestContext* ctx) {
+    const char* fixture = OfflineFixturePath();
     if (fixture != nullptr && std::strstr(fixture, "offline-first") != nullptr) {
         return true;
     }
     ctx->LogInfo("SKIP: offline-first fixture not active");
     return false;
+}
+
+// offline-first-empty.json: the same tracker with no issues.
+bool EmptyOfflineFixture() {
+    const char* fixture = OfflineFixturePath();
+    return fixture != nullptr && std::strstr(fixture, "offline-first-empty") != nullptr;
 }
 
 // Yield one frame at a time until `done()` holds or `maxFrames` pass; returns the final `done()`.
@@ -1447,6 +1460,162 @@ static void RegisterOfflineFirstPendingCueGridRowShowsPending(ImGuiTestEngine* e
     };
 }
 
+namespace {
+
+constexpr const char* kGridWindow = "//Smatchet - Active Project";
+constexpr const char* kDraftRowCreate = "**/newissue_draft_id/Create";
+
+// The path of the grid header's "+ New Issue" button (its label is the icon when the icon font is loaded), or "".
+std::string HeaderNewIssueButton(ImGuiTestContext* ctx) {
+    const std::string window = kGridWindow;
+    for (const char* label : {ICON_FA_PEN_TO_SQUARE "##+ New Issue", "+ New Issue"}) {
+        const std::string path = window + "/" + label;
+        if (ctx->ItemExists(path.c_str())) {
+            return path;
+        }
+    }
+    return std::string();
+}
+
+// The full-pane "Couldn't load issues" state, drawn in place of the table.
+bool GridErrorStateShown() {
+    for (const ImGuiWindow* window : ImGui::GetCurrentContext()->Windows) {
+        if (window->WasActive && std::strstr(window->Name, "##GridErrorState") != nullptr) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void CloseNewIssueRow(AppController& app) {
+    ImGui::ClearActiveID();
+    g_ui.newIssueDraftActive = false;
+    g_ui.newIssueDraft = IssueDraft{};
+    g_ui.newIssueDraftEditBufs.clear();
+    ForgetNewIssueRowDraft();
+    smatchet::drafts::Erase("newissue.row", NewIssueRowDraftScope(app));
+}
+
+} // namespace
+
+// OfflineFirst/NewIssue_UnderTheErrorBannerIsQueued: the red tracker-error banner stops grid edits, not a new issue.
+// The header button stays, a click opens the row, and Create with the tracker unreachable saves the draft to the
+// offline queue. The Read-only preference still takes the button and the row away; turned on while Create runs
+// (kReadOnlyMidCreate), it hides the row but the finished create still closes the draft.
+// The driver runs the first case a second time on a tracker with no issues, where the error state fills the pane: the
+// draft keeps the table up under a line that says why it is empty and offers Retry.
+template <bool kReadOnlyMidCreate>
+void RegisterOfflineFirstNewIssueUnderErrorBanner(ImGuiTestEngine* engine, const char* name) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", name);
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!OfflineFirstFixtureActive(ctx)) {
+            return;
+        }
+        smatchet_tests::ScopedFakeNetworkReset reset;
+        BucketE::UiTestWriteScope writeScope;
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (!app) {
+            IM_CHECK_NO_RET(app != nullptr);
+            return;
+        }
+        const TrackerConfig cfg = ConfigManager::Load();
+        const auto bannerIsError = [app] {
+            return app->GetTrackerConnectivityBannerForUi(nullptr).Kind == TrackerConnectivityBannerForUi::Level::Error;
+        };
+        const auto refuseCatalog = [app] {
+            app->SetFieldCatalog(std::vector<TrackerField>(), std::vector<TrackerComponent>(),
+                                 "the tracker refused the field catalog", /*errorTransient=*/false);
+        };
+        struct BannerOff { // the first-run dictation banner covers the header button
+            bool Saved = g_ui.cfg.WhisperSetupCompleted;
+            BannerOff() { g_ui.cfg.WhisperSetupCompleted = true; }
+            ~BannerOff() { g_ui.cfg.WhisperSetupCompleted = Saved; }
+        } bannerOff;
+        CloseNewIssueRow(*app);
+        SmatchetToastManager::Instance().DismissAllLive();
+        IM_CHECK_NO_RET(WaitForConnectivity(ctx, *app, TrackerConnectivityState::AuthenticatedReachable));
+        IM_CHECK_NO_RET(app->GetPendingCreates().empty());
+        const bool noIssues = app->GetActiveTicketsSnapshot()->empty();
+        IM_CHECK_NO_RET(noIssues == EmptyOfflineFixture());
+        const std::string retry = std::string(kGridWindow) + "/Retry";
+
+        smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
+        refuseCatalog();
+        g_ui.requestActiveProjectFocus = true;
+        ctx->Yield(5);
+        IM_CHECK_NO_RET(bannerIsError());
+        // A reload that still runs shows the loading state first.
+        IM_CHECK_NO_RET(YieldUntil(ctx, 60, [&] { return GridErrorStateShown() == noIssues; }));
+
+        g_ui.cfg.ReadOnlyMode = true;
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(HeaderNewIssueButton(ctx).empty());
+        g_ui.cfg.ReadOnlyMode = false;
+        ctx->Yield(3);
+
+        const std::string button = HeaderNewIssueButton(ctx);
+        IM_CHECK_NO_RET(!button.empty());
+        if (!button.empty()) {
+            SmatchetToastManager::Instance().DismissAllLive();
+            ctx->ItemClick(button.c_str());
+        } else {
+            g_ui.newIssueDraftActive = true; // Ctrl+N opens the draft without the button: the row must show as well
+        }
+        IM_CHECK_NO_RET(YieldUntil(ctx, 60, [] { return g_ui.newIssueDraftActive; }));
+        g_ui.newIssueScrollDraftRowIntoViewPending = true;
+        ctx->SetRef(kGridWindow);
+        const bool rowShown = YieldUntil(ctx, 120, [ctx] { return ctx->ItemExists(kDraftRowCreate); });
+        IM_CHECK_NO_RET(rowShown);
+        // Opening the row reloads the catalog, which offline turns the refusal into a softer notice: refuse again, so
+        // Create is pressed under the error banner.
+        ctx->Yield(30);
+        ImGui::ClearActiveID(); // the focused Summary box would write its empty text back
+        ctx->Yield(2);
+        g_ui.newIssueDraft.ProjectKey = "OFF";
+        g_ui.newIssueDraft.IssueTypeName = "Task";
+        g_ui.newIssueDraft.FieldValues["issuetype"] = "Task";
+        g_ui.newIssueDraft.FieldValues["summary"] = "Drafted under the banner";
+        g_ui.newIssueDraftEditBufs.clear();
+        IM_CHECK_NO_RET(YieldUntil(ctx, 60, [&] { // a reload that is still running can answer after the refusal
+            refuseCatalog();
+            ctx->Yield(3);
+            return bannerIsError();
+        }));
+        IM_CHECK_NO_RET(!GridErrorStateShown());
+        IM_CHECK_NO_RET(YieldUntil(ctx, 60, [&] { return ctx->ItemExists(retry.c_str()) == noIssues; }));
+        if (rowShown) {
+            SmatchetToastManager::Instance().DismissAllLive();
+            ctx->ItemClick(kDraftRowCreate);
+            g_ui.cfg.ReadOnlyMode = kReadOnlyMidCreate;
+            const bool queued = YieldUntil(ctx, 600, [app] { return !app->GetPendingCreates().empty(); });
+            if (!queued) {
+                ctx->LogError("the draft was not queued: '%s'", g_ui.gridEditError.c_str());
+            }
+            IM_CHECK_NO_RET(queued);
+            IM_CHECK_NO_RET(YieldUntil(ctx, 120, [] { return !g_ui.newIssueDraftActive; }));
+            g_ui.cfg.ReadOnlyMode = false;
+            IM_CHECK_NO_RET(YieldUntil(ctx, 60, [&] { // back once the draft is gone
+                refuseCatalog();
+                ctx->Yield(3);
+                return GridErrorStateShown() == noIssues;
+            }));
+        }
+
+        // Never leak the row, the draft or the banner into a retry or a later test.
+        std::vector<std::int64_t> ids;
+        for (const PendingCreate& row : app->GetPendingCreates()) {
+            IM_CHECK_NO_RET(row.Payload.find("Drafted under the banner") != std::string::npos);
+            ids.push_back(row.Id);
+        }
+        app->DeletePendingCreates(ids);
+        CloseNewIssueRow(*app);
+        smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::Up);
+        IM_CHECK_NO_RET(app->RefreshFieldCatalog(cfg));
+        IM_CHECK_NO_RET(WaitForConnectivity(ctx, *app, TrackerConnectivityState::AuthenticatedReachable));
+        IM_CHECK_NO_RET(!bannerIsError());
+    };
+}
+
 extern "C" void SmatchetRegisterOfflineFirstTests(ImGuiTestEngine* engine) {
     RegisterOfflineFirstCatalogSurvivesTransportDown(engine);
     RegisterOfflineFirstStatusComboOfflineShowsOptions(engine);
@@ -1464,6 +1633,8 @@ extern "C" void SmatchetRegisterOfflineFirstTests(ImGuiTestEngine* engine) {
     RegisterOfflineFirstUpdateTicketShowsNowAndSavesInOrder(engine);
     RegisterOfflineFirstBulkPrefetchFailureBacksOff(engine);
     RegisterOfflineFirstPendingCueGridRowShowsPending(engine);
+    RegisterOfflineFirstNewIssueUnderErrorBanner<false>(engine, "NewIssue_UnderTheErrorBannerIsQueued");
+    RegisterOfflineFirstNewIssueUnderErrorBanner<true>(engine, "NewIssue_ReadOnlyTurnedOnMidCreateStillSettles");
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

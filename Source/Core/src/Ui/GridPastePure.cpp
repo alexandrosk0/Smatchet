@@ -93,14 +93,14 @@ bool ResolveDate(bool dateOnly, const PasteValueInput& in, const CivilDate& toda
     return true;
 }
 
-bool ResolveDuration(const std::string& raw, std::vector<std::string>& out) {
+bool ResolveDuration(const std::string& raw, TrackerParseExplain::BareNumberUnit bareUnit,
+                     std::vector<std::string>& out) {
     const std::string text = TrimCopy(raw);
     if (text.empty()) {
         out.push_back(std::string());
         return true;
     }
-    const TrackerParseExplain::DurationParse parsed =
-        TrackerParseExplain::ParseDurationInput(text, TrackerParseExplain::BareNumberUnit::Minutes);
+    const TrackerParseExplain::DurationParse parsed = TrackerParseExplain::ParseDurationInput(text, bareUnit);
     if (!parsed.Ok) {
         return false;
     }
@@ -219,7 +219,7 @@ bool ResolveCellText(const TrackerField& field, const PasteValueInput& in, const
         return ResolveDate(field.Type == "date", in, today, out);
     }
     if (TrackerFieldValueUtils::IsTimeDurationField(field.Id)) {
-        return ResolveDuration(in.Text, out);
+        return ResolveDuration(in.Text, in.BareUnit, out);
     }
     const bulk::BulkFieldKind kind = bulk::ClassifyBulkField(field);
     if (kind != bulk::BulkFieldKind::Unsupported) {

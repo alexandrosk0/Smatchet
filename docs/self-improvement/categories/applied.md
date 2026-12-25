@@ -2650,3 +2650,73 @@ Reproduce on `develop` with a bucket-E case that reopens a replaced Comments vie
 
 Resolution: test timing, not an app bug, and not about reopening: a first open does the same. Dear ImGui drops the key on the first two frames the caret is in the box: a text field reads no keys on the frame it becomes active, asks for its shortcuts on the next, and gets them on the one after. The text stays in the box, so a second press posts it. `DescriptionComposer/Comments_CtrlEnterPostsRightAfterTheCaretLands` checks that the key posts from the third frame on, on a first open and after a replace. Its driver, `test-ui-description-composer.sh`, now runs in the Jira fixture job.
 Last-reviewed: 2026-12-25
+
+- 2026-12-17 · shortcut-parity · [debt] · P3 — `issue.new_draft` ignores the tracker-error banner
+
+Details:
+`issue.new_draft` (`Ctrl+N`, **File → New Issue**, palette, CLI, MCP, Lua) checks only the Read-only preference. A
+tracker-error banner hides the **+ New Issue** button, but the command still opens the draft row. Moved out of the shortcut-parity audit entry, which closed with `docs/plans/shipped/shortcut-fixed-keys-help.md`.
+
+Concrete next action:
+Decide whether the command should follow the button's gate (refuse with a message while the banner shows), then make
+both read one predicate.
+
+Resolution: The product decision is that a new issue can always be drafted; only Read-only refuses. The button, the draft row,
+**File → New Issue** and `issue.new_draft` all ask `smatchet::ui::NewIssueDraftAllowed` (`Ui/ActionKeysPure.h`). The draft row
+itself was hidden under the banner too, so the command used to open a row nobody could see. Covered by
+`OfflineFirst/NewIssue_UnderTheErrorBannerIsQueued`.
+Status: applied
+Last-reviewed: 2026-12-25
+
+- 2026-08-07 · claude-code · [debt] · P2 — one follow-up left open by the `EnsureDockSlotAlive` audit ([PR #1984](https://github.com/alexandrosk0/Smatchet/pull/1984))
+
+  **`kSecondarySideBar` (0x10) names a slot that does not exist.** No
+  `DockBuilderSplitNode` / `DockBuilderAddNode` call anywhere in `Source/` creates it — the
+  only DockBuilder use is `SmatchetMobileShellUi.cpp:388-395`, which cuts mobile-only ids —
+  and the embedded default ini (`ConfigManager.cpp:167-175`) contains only
+  `0x08BD597D / 0x09 / 0x01 / 0x02 / 0x08 / 0x04 / 0x0A`. The assistant "Right →" swap
+  feature was built entirely on the orphan-minting behaviour this branch removes, so with the
+  guard in place that id now correctly resolves to nothing. The swap does not silently
+  no-op — [`SmatchetAiAssistantUi.cpp:1484-1498`](../../../Source/Core/src/Ui/SmatchetAiAssistantUi.cpp)
+  falls back to the side that *does* exist and rewrites `AssistantPanelOnSecondarySide` +
+  `ScheduleConfigSaveDetached` so the button label, tooltip, and persisted config describe
+  where the panel actually went. That is correct degradation, but it means the user asks for
+  "right" and durably gets "left" with no explanation. Decide explicitly: either cut a real
+  node for it in the default layout, or delete the constant and the feature that depends on
+  it. Leaving a constant that names no slot is how the original bug got written.
+
+  The constant is allow-listed in `tests/bats/dock_node_ids.bats`; that entry turns the gate red once the
+  default ini cuts the node.
+
+Re-scoped 2026-12-22: the other follow-up is done. `SmatchetDockNodeIds::DockNextWindow` takes the condition
+and reports whether the slot was live, and the hand-rolled liveness guards go through it. The one left is the
+extra grid panes' (`SmatchetActiveProjectGridUi.cpp`), whose target can be another pane's node instead of a slot.
+Needs a human: whether the assistant's right-hand dock gets a real node in the default layout, or the
+constant and the "Right" button go, is a product decision that also changes what users see.
+Resolution: The default layout cuts 0x10 at the far right, empty until the assistant is moved there; an empty node takes no room.
+Saved layouts are unchanged and get it with Reset Layout, which the disabled button's tooltip says. A side swap keeps the
+slot it leaves (`SmatchetDockNodeIds::LeaveSlotAlive`), because ImGui deletes a node a forced dock write empties. The
+allow-list in `tests/bats/dock_node_ids.bats` is empty. Covered by `AiAssistant/DockSwap_DefaultLayoutGoesRightAndBack`.
+Status: applied
+Last-reviewed: 2026-12-25
+
+- 2026-11-22 · input-ux-w2-tolerant-parsing · [debt] · P3 — Tolerant parsing leftover: a bare-number preference
+
+Details:
+`docs/plans/input-ux-w2-tolerant-parsing.md` (Wave 2 piece 4.5, PR #2441) left these out:
+
+- **Bare-number unit preference (#38):** `BareNumberUnit` is a parser parameter, and every caller passes
+  `Minutes`; a Preferences row would let a user pick hours.
+
+Already tracked elsewhere: the inline line under the grid search box (#63) is in
+`docs/plans/input-ux-w3-filter-without-jql.md`; the annotate checked-field UI cases are
+in place (group `TolerantParse`, archived 2026-12-22).
+
+Concrete next action:
+Add the preference when a user asks for it.
+
+Resolution: Preferences > Editing > Time estimates has "A number without a unit means": Minutes (default) or Hours
+(`TrackerConfig::BareDurationIsHours`). The grid cell, Log work, paste and fill down, bulk edit and the offline conflict
+resolver all pass it to the parser. Covered by `TolerantParse/DurationCell_BareNumberFollowsTheSetting` and unit tests.
+Status: applied
+Last-reviewed: 2026-12-25

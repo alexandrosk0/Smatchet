@@ -178,6 +178,9 @@ struct TrackerConfig {
     // When true (default), single click on a grid cell starts editing. False requires double-click.
     // Exposed in Preferences -> Editing -> Grid behaviour.
     bool SingleClickToEditGridCells = true;
+    // What a number with no unit means in a time field ("90"): minutes (false, Jira's default) or hours.
+    // Exposed in Preferences -> Editing -> Time estimates.
+    bool BareDurationIsHours = false;
     // When true (default), hovering any cell in a grid row tints the whole row so it's easy to
     // tell which row an ID/field belongs to. False restores the old per-cell hover highlight only.
     // Exposed in Preferences -> Editing -> Grid behaviour.

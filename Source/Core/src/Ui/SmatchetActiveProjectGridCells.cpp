@@ -25,6 +25,7 @@
 #include "Ui/SmatchetFieldViewerKindPure.h"
 #include "Ui/SmatchetFieldViewerModalUi.h"
 #include "Ui/SmatchetTooltipWheelRouter.h"
+#include "Ui/ActionKeysPure.h"
 #include "UiPerfMonitor.h"
 
 #include "imgui.h"
@@ -812,10 +813,9 @@ void SmatchetUI::drawActiveProjectGridNewIssue(ActiveProjectDrawCtx& ctx) {
     UiDrawSession& d = ctx.d;
     const std::vector<CachedTicket>& tickets = ctx.tickets;
     const std::vector<TicketGridColumn>& columns = ctx.columns;
-    const bool readOnlyMode = ctx.readOnlyMode;
 
     // The new-issue draft is session-level state (one draft) — focused pane only.
-    if (!readOnlyMode && ctx.pane.focused) {
+    if (smatchet::ui::NewIssueDraftAllowed(d.cfg.ReadOnlyMode) && ctx.pane.focused) {
         SMATCHET_UI_PERF_SCOPE("activeProject:grid.newIssue");
         const CachedTicket* lastVisibleTicket = nullptr;
         if (!tickets.empty()) {

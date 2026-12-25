@@ -6,7 +6,7 @@
 // No ImGui, cpr or SQLite includes.
 
 #include "Tracker/TrackerFieldSchema.h"
-#include "Tracker/TrackerFieldValueParseExplain.h" // CivilDate
+#include "Tracker/TrackerFieldValueParseExplain.h" // CivilDate, BareNumberUnit
 
 #include <string>
 #include <vector>
@@ -20,6 +20,11 @@ struct PasteValueInput {
     std::string Text;    ///< the pasted text
     std::string Exact;   ///< the stored date behind Text, when this app copied it (CopyRecord); empty otherwise
     std::string Current; ///< the cell's stored value: a date-only paste keeps a date-time's time of day
+    /// What a duration with no unit means: the user's setting (BareUnitFromSetting).
+    TrackerParseExplain::BareNumberUnit BareUnit;
+
+    /// The unit has no default: a caller that forgot the setting would write 2 minutes for 2 hours.
+    explicit PasteValueInput(TrackerParseExplain::BareNumberUnit bareUnit) : BareUnit(bareUnit) {}
 };
 
 /// The last grid copy. A date column is copied in its display form ("-2w", "Jan 5 '26"), which does not say the stored

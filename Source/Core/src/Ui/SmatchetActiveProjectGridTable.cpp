@@ -27,6 +27,7 @@
 #include "TicketGridFilterPure.h"
 #include "TicketGridModel.h"
 #include "Tracker/ParentHierarchyPure.h"
+#include "Ui/ActionKeysPure.h"
 #include "Ui/SmatchetTooltipWheelRouter.h"
 #include "UiPerfMonitor.h"
 
@@ -812,6 +813,11 @@ void DrawGridLoadingState() {
     ImGui::EndChild();
 }
 
+void RequestGridLoadRetry(UiDrawSession& d) {
+    d.triggerCatalogRefetch = true;
+    d.connectivityRecoveryTicketResyncPending = true;
+}
+
 // H1 (error) — the backend errored and nothing is cached: surface the connectivity
 // reason (same text as the status bar / banner) plus an explicit Retry.
 void DrawGridErrorState(ActiveProjectDrawCtx& ctx) {
@@ -828,8 +834,7 @@ void DrawGridErrorState(ActiveProjectDrawCtx& ctx) {
     }
     ImGui::Spacing();
     if (ImGui::Button(SmatchetLocalization::T("grid.state.error.retry", "Retry"))) {
-        d.triggerCatalogRefetch = true;
-        d.connectivityRecoveryTicketResyncPending = true;
+        RequestGridLoadRetry(d);
     }
     ImGui::SameLine();
     if (ImGui::Button(SmatchetLocalization::T("grid.state.error.open_prefs", "Open Preferences"))) {
@@ -890,6 +895,59 @@ static void ApplyRowHoverHighlight(float rowHeight) {
     }
 }
 
+// One line above the table of a pane with no rows, in place of the loading or error state while a draft keeps the table
+// up: why there are no issues, and the retry.
+void DrawGridNoAnswerStrip(ActiveProjectDrawCtx& ctx, bool syncLoading) {
+    ImGui::AlignTextToFramePadding();
+    if (syncLoading) {
+        ImGui::TextDisabled("%s", SmatchetLocalization::T("grid.state.loading", "Loading issues"));
+        return;
+    }
+    ImGui::TextColored(SmatchetTheme::Colors::StatusBlocked, "%s",
+                       SmatchetLocalization::T("grid.state.error", "Couldn't load issues"));
+    if (!ctx.trackerBanner.Message.empty() && ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("%s", ctx.trackerBanner.Message.c_str());
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton(SmatchetLocalization::T("grid.state.error.retry", "Retry"))) {
+        RequestGridLoadRetry(ctx.d);
+    }
+}
+
+// The grid body of a pane with no rows. True when a loading or error state was drawn in place of the table; false when
+// the table is still to be drawn, under a one-line strip that says why it is empty.
+bool DrawGridNoRowsState(ActiveProjectDrawCtx& ctx) {
+    UiDrawSession& d = ctx.d;
+    // P2-M9: the session-scoped flags below only track the INITIAL sync; every pane
+    // runs its own live sync, so a pane mid-first-fetch (sync live, no snapshot rows
+    // published yet) must read as loading too — not "No issues match this view."
+    const bool paneFirstFetchLoading = ctx.pane.snapshotRevision == 0 && ctx.app.IsPaneSyncLive(ctx.pane.id);
+    const bool syncLoading = d.initialTicketSyncLoading || d.fieldCatalogLoading ||
+                             ctx.app.IsFieldCatalogRestoring(ctx.pane.id) || d.connectivityRecoveryTicketFetchLoading ||
+                             !d.initialTicketSyncStarted || paneFirstFetchLoading;
+    const bool noAnswerYet = syncLoading || ctx.trackerBanner.Kind == TrackerConnectivityBannerForUi::Level::Error;
+    // The new-issue row is the table's last row, so a draft keeps the table up in place of these states.
+    const bool draftRowOpen = ctx.pane.focused && d.newIssueDraftActive && !ctx.columns.empty() &&
+                              smatchet::ui::NewIssueDraftAllowed(d.cfg.ReadOnlyMode);
+    if (noAnswerYet && !draftRowOpen) {
+        ctx.pane.filteredIndices.clear();
+        ctx.pane.gridFilterCloseMatches = false;
+        ctx.pane.gridState.RectSel.ClearAll();
+        if (syncLoading) {
+            DrawGridLoadingState();
+        } else {
+            DrawGridErrorState(ctx);
+        }
+        return true;
+    }
+    if (noAnswerYet) {
+        DrawGridNoAnswerStrip(ctx, syncLoading);
+    } else {
+        DrawGridZeroResultsStrip(ctx, /*viewIsEmpty=*/true);
+    }
+    return false;
+}
+
 } // namespace
 
 // The TicketGrid BeginTable block: the five grid section helpers plus the post-layout inside-table
@@ -924,25 +982,9 @@ void SmatchetUI::drawActiveProjectTable(ActiveProjectDrawCtx& ctx) {
         return;
     }
     if (ctx.tickets.empty()) {
-        // P2-M9: the session-scoped flags below only track the INITIAL sync; every pane
-        // runs its own live sync, so a pane mid-first-fetch (sync live, no snapshot rows
-        // published yet) must read as loading too — not "No issues match this view."
-        const bool paneFirstFetchLoading = ctx.pane.snapshotRevision == 0 && ctx.app.IsPaneSyncLive(ctx.pane.id);
-        const bool syncLoading =
-            d.initialTicketSyncLoading || d.fieldCatalogLoading || ctx.app.IsFieldCatalogRestoring(ctx.pane.id) ||
-            d.connectivityRecoveryTicketFetchLoading || !d.initialTicketSyncStarted || paneFirstFetchLoading;
-        if (syncLoading || ctx.trackerBanner.Kind == TrackerConnectivityBannerForUi::Level::Error) {
-            ctx.pane.filteredIndices.clear();
-            ctx.pane.gridFilterCloseMatches = false;
-            ctx.pane.gridState.RectSel.ClearAll();
-            if (syncLoading) {
-                DrawGridLoadingState();
-            } else {
-                DrawGridErrorState(ctx);
-            }
+        if (DrawGridNoRowsState(ctx)) {
             return;
         }
-        DrawGridZeroResultsStrip(ctx, /*viewIsEmpty=*/true);
     } else if (ctx.pane.filteredIndices.empty() && GridSearchFiltersRows(ctx.pane)) {
         // Loaded rows exist but the search box's filter hides them all (filteredIndices lags one
         // frame behind the projection rebuild inside the table — fine for a hint strip).
