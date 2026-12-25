@@ -82,10 +82,12 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         Core/TrackerFieldValueParseExplain.test.cpp
         Core/TrackerInputNormalisePure.test.cpp
         Core/JqlQueryValidatePure.test.cpp
-        # Worklog Save validation + the shared dialog keys (header-only, ImGui-free); reads durations through
+        # Worklog Save validation (header-only, ImGui-free); reads durations through
         # the parse-and-explain layer above, so the natural spellings (#38) are covered on Linux too.
         Core/SmatchetWorklogSubmitPure.test.cpp
-        # The dialog scope's caret return (Ui/DialogKeysPure.h; header-only, ImGui-free).
+        # The shared text field's rules (Ui/SmatchetInputPure.h; header-only, ImGui-free).
+        Core/SmatchetInputPure.test.cpp
+        # The shared dialog keys and the dialog scope's caret return (Ui/DialogKeysPure.h; header-only, ImGui-free).
         Core/DialogKeysPure.test.cpp
         # The OS file-drop seam's routing (Ui/FileDropRoutingPure.h; ImGui-free).
         Core/FileDropRoutingPure.test.cpp
@@ -1784,7 +1786,9 @@ add_executable(SmatchetTests
     # the now-async HandleWorklogSave). Links the already-listed TrackerFieldValueParser_Duration.cpp +
     # CompactDateFormat.cpp that ParseWorkDurationToSeconds / TryParseJiraDateTime live in.
     Core/SmatchetWorklogSubmitPure.test.cpp
-    # Input UX 4.1 slice 3 — the caret return after a dialog or the palette closes (Ui/DialogKeysPure.h).
+    # The shared text field's rules (Ui/SmatchetInputPure.h). Header-only pure helper, no production .cpp to link.
+    Core/SmatchetInputPure.test.cpp
+    # The shared dialog keys, and the caret return after a dialog or the palette closes (Ui/DialogKeysPure.h).
     # Header-only pure helper, no production .cpp to link.
     Core/DialogKeysPure.test.cpp
     # Issue #1925 — kick / latch / staleness gates for the single-slot async loads that

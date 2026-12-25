@@ -1,4 +1,4 @@
-- 2026-11-16 · input-ux-w2-text-field · [debt] · P2 — Text-field migration stopped at other branches' plan-locks; its tests sit in neighbouring files
+- 2026-11-16 · input-ux-w2-text-field · [debt] · P2 — Text-field migration stopped at files other branches were editing
 
 Details:
 The shared text field (`Source/Core/include/Ui/SmatchetInput.h`, plan `docs/plans/input-ux-w2-text-field.md`)
@@ -14,15 +14,8 @@ held by another branch's plan-lock when it was written (no lock override was use
   Preferences search box (64 B, #2), the tracker credential buffers, the view name buffer.
 - Offline conflict resolver: `conflictResolveBuf` (64 KiB / 8 KiB, #112) is in `SmatchetUiSession.h`.
 
-Tests: the doctest cases for `SmatchetInputPure.h` are in `tests/Core/SmatchetWorklogSubmitPure.test.cpp`
-and the bucket-E tests for the text field are in `tests/ui/tracker_first_run_setup.test.cpp` (probe window and
-Preferences Email row) and `tests/ui/toolbar_append_cache_cue.test.cpp` (icon picker), because a new test
-file needs `tests/CMakeLists.txt`, `tests/ui/CMakeLists.txt` and `tests/ui/ui_tests_registry.cpp`, all locked.
-
 Concrete next action:
-When those locks release, move the cases to `tests/Core/SmatchetInputPure.test.cpp`,
-`tests/ui/text_field.test.cpp` and `tests/ui/icon_picker.test.cpp` (with their registry entries), then
-migrate each surface above to `SmatchetInput::Text` and delete the matching bullet here.
+When those files are free, migrate each surface above to `SmatchetInput::Text` and delete the matching bullet here.
 
 2026-11-20 review: the plan-locks are gone, and the view rename (#5) landed
 (`SmatchetViewsDashboardUi.cpp`, input UX Wave 2 lock-deferrals PR). Of what is left, these wait on open PRs:
@@ -47,5 +40,12 @@ lock-deferrals PR #2463).
 comment box, worklog description, AI composer, Quick Create and new-issue description. The comment box, the test
 registry and both CMake test lists wait on the `att-w3-s7b-comments` plan-lock.
 
+2026-12-25 review: the test moves are done (`tests/Core/SmatchetInputPure.test.cpp`, `tests/ui/text_field.test.cpp`,
+`tests/ui/icon_picker.test.cpp`; the Preferences Email row stays in `tests/ui/tracker_first_run_setup.test.cpp`, whose
+setup helpers it needs), so the notes above about them are history. No plan-lock holds the surfaces any more, but open
+PRs edit them: #2824 (`SpreadsheetState.h`, `TicketFieldEditor.cpp`) and #2835 (`SmatchetUiSession.h`,
+`TicketFieldEditor.cpp`). Start with the grid inline edit once both are merged. The suggestion popup (#10) is free now:
+no open PR edits `SmatchetViewsDashboardUi_widgets.cpp`.
+
 Status: open
-Last-reviewed: 2026-12-22
+Last-reviewed: 2026-12-25

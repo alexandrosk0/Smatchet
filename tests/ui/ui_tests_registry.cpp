@@ -12,6 +12,7 @@ extern "C" void SmatchetRegisterViewsColumnsReorderTests(ImGuiTestEngine* engine
 extern "C" void SmatchetRegisterJiraDeterministicBackendTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterPreferencesTrackerSwitchTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterTrackerFirstRunSetupTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterTextFieldTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterLinearDeterministicBackendTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterCallstackTooltipHoverTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterHelpMarkerKeyboardFocusTests(ImGuiTestEngine* engine);
@@ -28,6 +29,7 @@ extern "C" void SmatchetRegisterMcpPrefsCommitGateTests(ImGuiTestEngine* engine)
 extern "C" void SmatchetRegisterSyncStallVisibleCueTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterAnnotateBeforeClCueTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterToolbarAppendCacheCueTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterIconPickerTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterAttachmentThumbnailLoadingCueTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterImageTextureCacheEvictionTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterPriorityIconBadBytesTests(ImGuiTestEngine* engine);
@@ -116,6 +118,7 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
     SmatchetRegisterJiraDeterministicBackendTests(engine);
     SmatchetRegisterPreferencesTrackerSwitchTests(engine);
     SmatchetRegisterTrackerFirstRunSetupTests(engine);
+    SmatchetRegisterTextFieldTests(engine);
     SmatchetRegisterLinearDeterministicBackendTests(engine);
     SmatchetRegisterCallstackTooltipHoverTests(engine);
     SmatchetRegisterHelpMarkerKeyboardFocusTests(engine);
@@ -132,6 +135,7 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
     SmatchetRegisterSyncStallVisibleCueTests(engine);
     SmatchetRegisterAnnotateBeforeClCueTests(engine);
     SmatchetRegisterToolbarAppendCacheCueTests(engine);
+    SmatchetRegisterIconPickerTests(engine);
     SmatchetRegisterAttachmentThumbnailLoadingCueTests(engine);
     SmatchetRegisterImageTextureCacheEvictionTests(engine);
     SmatchetRegisterPriorityIconBadBytesTests(engine);
