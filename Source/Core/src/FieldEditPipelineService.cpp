@@ -21,6 +21,7 @@
 #include <nlohmann/json.hpp>
 
 #include "BackendAuditTrail.h"
+#include "CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "FieldEditAuditSource.h"
 
@@ -30,6 +31,7 @@
 #include "StringUtil.h" // TruncateForLog, ToLowerAsciiCopy, TrimCopy
 #include "TrackerFieldSchema.h"
 #include "TrackerError.h" // TrackerErrorKind::Cancelled (ClassifyMutationFailure)
+#include "Tracker/TrackerFieldValueParseExplain.h"
 #include "TrackerFieldValueUtils.h"
 
 namespace {
@@ -110,6 +112,20 @@ void PutRichValueFromPayload(const std::string& fieldId, const nlohmann::json& f
 void ClassifyMutationFailure(const TrackerError& err, FieldEditResult& out) {
     out.ErrorTransient = err.IsRetryable();
     out.ErrorCancelled = err.Kind == TrackerErrorKind::Cancelled;
+}
+
+// A pasted parent link is cut to its issue key, which another site can use too. Refuses the edits that would then
+// write something else than the user meant.
+bool ValueMeansTheSameOnSite(const FieldEditCommitRequest& req, const std::string& backendKey, std::string& outError) {
+    if (req.Field.Id == "parent") {
+        const std::vector<std::string> parents = TrackerFieldPayloadPure::NonEmptyValues(req.Values);
+        const std::string link = parents.empty() ? std::string() : TrimCopy(parents.front());
+        if (TrackerParseExplain::LooksLikeUrl(link) && smatchet::cache_keys::LinkIsOnAnotherSite(link, backendKey)) {
+            outError = "This link is on another site, so it cannot be the parent here. Paste an issue of this site.";
+            return false;
+        }
+    }
+    return true;
 }
 
 } // namespace
@@ -202,6 +218,10 @@ bool FieldEditPipelineService::TryBuildFieldEditPayloadForNetwork(
     if (!editMeta_.CanEditFieldForIssueWithType(target.BackendKey, issueId, field.Id, &field,
                                                 req.IssueTypeKeySnapshot)) {
         outError = "Field cannot be edited for this issue (Jira edit metadata).";
+        return false;
+    }
+
+    if (!ValueMeansTheSameOnSite(req, target.BackendKey, outError)) {
         return false;
     }
 

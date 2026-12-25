@@ -808,3 +808,31 @@ TEST_CASE("FieldEditPipelineService replaces the cached rich value with the docu
         CHECK(commit(kOffline).fieldRichValues.count("description") == 0);
     }
 }
+
+// #2971: only the issue key of a pasted link is sent, and the same key can exist on the installed site.
+TEST_CASE("FieldEditPipelineService refuses a parent link to another site, online and offline") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    const std::shared_ptr<DocumentPayloadClient> client = std::make_shared<DocumentPayloadClient>();
+    client->SetDefaultIssueEditMetaSuccess({{"parent", true}});
+    client->Payload["parent"]["key"] = "PROJ-7";
+    for (const TrackerConnectivityState connectivity : {kOnline, kOffline}) {
+        FieldEditCommitRequest req =
+            MakeCommit(MakeTextField("parent"), {" https://other.atlassian.net/browse/PROJ-7 "}, connectivity);
+        req.Target = rig.fieldDeps.FocusedTarget();
+        req.Target.Backend = client;
+        req.Target.BackendKey = "Jira@acme.atlassian.net#0123abcd";
+        req.Target.Connectivity = connectivity;
+        const FieldEditCommitOutcome refused = rig.svc.CommitOrQueue(req);
+        CHECK(refused.Kind == FieldEditCommitKind::Failed);
+        CHECK(refused.Error.find("another site") != std::string::npos);
+
+        req.Values = {"", "https://other.atlassian.net/browse/PROJ-7"}; // the first value that is not blank is sent
+        CHECK(rig.svc.CommitOrQueue(req).Kind == FieldEditCommitKind::Failed);
+
+        req.Values = {"https://acme.atlassian.net/browse/PROJ-7"};
+        CHECK(rig.svc.CommitOrQueue(req).Kind != FieldEditCommitKind::Failed);
+        req.Values = {"PROJ-7"};
+        CHECK(rig.svc.CommitOrQueue(req).Kind != FieldEditCommitKind::Failed);
+    }
+}
