@@ -9,12 +9,14 @@
 #include "Json/BoundedJsonParse.h"
 #include "MarkdownConvert.h"
 #include "MarkdownPreviewRender.h"
+#include "OfflineFieldConflictPolicy.h"
 #include "OfflineFirstPure.h"
 #include "TrackerHttpUtils.h"
 #include "SmatchetHelpMarker.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h"
 #include "SmatchetToast.h"
+#include "Ui/GestureKeys.h"
 #include "Ui/ComposerMentionPure.h"
 #include "Ui/DialogKeysPure.h"
 #include "Ui/SmatchetSubmitKeys.h"
@@ -605,9 +607,9 @@ static std::unordered_set<std::string> g_selectedOfflineRowKeys;
 
 // A resolution that was typed and then cancelled, kept so that Cancel does not lose a hand merge. It lives
 // in the draft store (DraftStore.h, surface "offline.conflict", scope = the queue id), so it also survives
-// a restart. The entry's base is the field as the resolver opened it then (`g_conflictSeed`): the text
-// comes back only into a conflict that opens with the same seed, so it never lands on a conflict whose two
-// sides have changed, nor on another edit that was given the same queue id later.
+// a restart. The entry's base is the queued edit (`conflictEditKey`) and the field as the resolver opened it then
+// (`g_conflictSeed`): the text comes back only when both are the same (KeptResolutionBelongs), so it never lands
+// on a conflict whose opening text has changed, nor on another edit that was given the same queue id later.
 static const char* const kConflictDraftSurface = "offline.conflict";
 
 static std::string ConflictDraftScope(std::int64_t dbId) { return std::to_string(static_cast<long long>(dbId)); }
@@ -1056,6 +1058,8 @@ static bool IsResolvableConflictRow(const UnifiedOfflineRow& row) {
 static void RequestConflictResolve(UiDrawSession& d, const UnifiedOfflineRow& row) {
     d.conflictResolveDbId = row.dbId;
     d.conflictContextJson = row.conflictContextJson;
+    d.conflictBackendKey = row.backendKey;
+    d.conflictEditKey = OfflineFieldConflictPolicy::QueuedEditKey(row.backendKey, row.issue, row.field, row.payload);
     d.showConflictResolveModal = true;
 }
 
@@ -1256,6 +1260,7 @@ static void DrawOfflineQueueTable(OfflineDrawCtx& ctx) {
     std::vector<UnifiedOfflineRow>& rows = ctx.rows;
 
     const float tblH = OfflineAuxTableOuterHeight(rows.size());
+    // keyboard-equivalent: ui.table.column_grow, ui.table.column_shrink
     const ImGuiTableFlags flags = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable |
                                   ImGuiTableFlags_ScrollY | ImGuiTableFlags_ScrollX | ImGuiTableFlags_NoSavedSettings;
     if (ImGui::BeginTable("offlineQueueTbl", Col_COUNT, flags, ImVec2(0.0f, tblH))) {
@@ -1280,6 +1285,7 @@ static void DrawOfflineQueueTable(OfflineDrawCtx& ctx) {
             ImGui::PopID();
         }
         ImGui::EndTable();
+        smatchet::ui::ResizeTableColumnFromKeys("offlineQueueTbl");
     }
 }
 
@@ -1302,8 +1308,10 @@ struct ConflictModalCtx {
     std::string Theirs;
     std::string Base;
     std::string RichKind = "adf";
-    std::string FieldId;   ///< the field the queued edit is for ("" when the context predates it)
-    std::string FieldKind; ///< "sprint" when the queue service recorded it ("" otherwise, and in older contexts)
+    std::string FieldId;       ///< the field the queued edit is for ("" when the context predates it)
+    std::string FieldKind;     ///< "sprint" when the queue service recorded it ("" otherwise, and in older contexts)
+    bool MineKnown = true;     ///< false: `Mine` is empty because the queued value has no readable form (`scalar` only)
+    std::string UntrustedMine; ///< with MineKnown false: what an older context recorded, never shown
     bool Valid = false;
 };
 
@@ -1327,6 +1335,13 @@ static ConflictModalCtx ParseConflictModalCtx(const std::string& json) {
             };
             for (const TextMember& m : kMembers) {
                 out.*(m.Member) = ctx.value(m.Key, std::string(m.Fallback));
+            }
+            if (out.Kind == "scalar") {
+                out.MineKnown = OfflineFieldConflictPolicy::RecordedMineIsQueuedValue(
+                    ctx.contains("mineKnown"), ctx.value("mineKnown", false), ctx.contains("base"), out.Base, out.Mine);
+                if (!out.MineKnown) {
+                    out.UntrustedMine.swap(out.Mine);
+                }
             }
             out.Valid = (out.Kind == "text" || out.Kind == "scalar" || out.Kind == "unverified");
         }
@@ -1365,19 +1380,23 @@ static bool KeepConflictDraft(const UiDrawSession& d) {
         smatchet::drafts::Erase(kConflictDraftSurface, scope);
         return false;
     }
-    return smatchet::drafts::Put(kConflictDraftSurface, scope, typed, g_conflictSeed);
+    return smatchet::drafts::Put(kConflictDraftSurface, scope, typed,
+                                 OfflineFieldConflictPolicy::KeptResolutionBase(d.conflictEditKey, g_conflictSeed));
 }
 
 // On open, after the field is seeded: puts back the resolution kept for this edit, when the conflict
-// still opens the way it did then.
-static void RestoreConflictDraft(UiDrawSession& d) {
+// still opens the way it did then. An older context whose `mine` is not trusted (ConflictModalCtx) used to open
+// with that text and now opens empty: a resolution kept against it is still the user's.
+static void RestoreConflictDraft(UiDrawSession& d, const ConflictModalCtx& ctx) {
     g_conflictDraftRestored = false;
     const std::string scope = ConflictDraftScope(d.conflictResolveDbId);
     smatchet::drafts::DraftEntry draft;
     if (!smatchet::drafts::Get(kConflictDraftSurface, scope, draft)) {
         return;
     }
-    if (d.conflictResolveBuf.empty() || draft.Base != g_conflictSeed) {
+    const bool sameConflict = OfflineFieldConflictPolicy::KeptResolutionBelongs(draft.Base, d.conflictEditKey,
+                                                                                g_conflictSeed, ctx.UntrustedMine);
+    if (d.conflictResolveBuf.empty() || !sameConflict) {
         smatchet::drafts::Erase(kConflictDraftSurface, scope);
         return;
     }
@@ -1406,6 +1425,8 @@ static void FinishConflictModal(UiDrawSession& d, const char* statusMsg) {
     d.conflictResolveError.clear();
     d.conflictResolveBuf.clear();
     d.conflictContextJson.clear();
+    d.conflictBackendKey.clear();
+    d.conflictEditKey.clear();
     d.conflictResolveDbId = 0;
     ResetConflictKeyboardState();
     ImGui::CloseCurrentPopup();
@@ -1426,13 +1447,14 @@ static void DiscardConflictEditWithUndo(AppController& app, UiDrawSession& d) {
     // A hand-merged text stays in the draft store until the row is deleted: the conflict can come back through Undo, a
     // failed delete or a crash.
     const std::string seed = g_conflictSeed;
+    const std::string keptBase = OfflineFieldConflictPolicy::KeptResolutionBase(d.conflictEditKey, seed);
     const std::string typed = d.conflictResolveBuf.empty() ? seed : std::string(d.conflictResolveBuf.data());
     FinishConflictModal(d, nullptr);
     if (id == 0) {
         return;
     }
     if (typed != seed) {
-        (void)smatchet::drafts::Put(kConflictDraftSurface, ConflictDraftScope(id), typed, seed);
+        (void)smatchet::drafts::Put(kConflictDraftSurface, ConflictDraftScope(id), typed, keptBase);
     }
     HeldConflictDiscard held;
     held.CacheAtDiscard = app.LookupCacheShared(); // LookupCacheShared is the app's one local cache
@@ -1709,6 +1731,25 @@ static TrackerParseExplain::ParseMessageId RejectionIdForKind(ScalarConflictKind
     }
 }
 
+// Why a chosen value was refused. Its options are read from the focused view, so an edit of another tracker site has
+// none to match; an estimate needs no options.
+static std::string ScalarRefusalText(const UiDrawSession& d, const AppController& app, ScalarConflictKind kind) {
+    std::string reason;
+    if (kind != ScalarConflictKind::Estimate && !d.conflictBackendKey.empty() &&
+        d.conflictBackendKey != app.FocusedCacheBackendKey()) {
+        reason = SmatchetLocalization::T(
+            "offline.conflict.other_site",
+            "This edit belongs to another tracker site. Focus a view of that site, then resolve it again.");
+    } else {
+        TrackerParseExplain::ParseMessage rejected;
+        rejected.Id = RejectionIdForKind(kind);
+        reason = TrackerParseExplain::DescribeParseMessage(rejected);
+    }
+    return reason + " " +
+           SmatchetLocalization::T("offline.conflict.kept_edit",
+                                   "The edit is still waiting and your resolution is still here.");
+}
+
 static const char* ScalarHintForKind(ScalarConflictKind kind) {
     switch (kind) {
     case ScalarConflictKind::Estimate:
@@ -1743,8 +1784,9 @@ static std::string ResolvedValueToSend(const std::string& typed, ScalarConflictK
 }
 
 // Scalar conflict pane (`kind:"scalar"`): mine vs theirs + an editable value. Use Mine / Use
-// Theirs / Save edited. Use Theirs drops the queued edit; the others write the chosen value as it is (no Markdown
-// reconversion); an estimate is sent in its canonical form ("1h 30m"), read the tolerant way first.
+// Theirs / Save edited. Use Theirs drops the queued edit. Use Mine, and Save with nothing typed, re-queue the edit
+// exactly as it was queued. A typed value is written as it is (no Markdown reconversion); an estimate is sent in its
+// canonical form ("1h 30m"), read the tolerant way first.
 static void DrawConflictPaneScalar(OfflineDrawCtx& octx, const ConflictModalCtx& cc) {
     AppController& app = octx.app;
     UiDrawSession& d = octx.d;
@@ -1758,7 +1800,13 @@ static void DrawConflictPaneScalar(OfflineDrawCtx& octx, const ConflictModalCtx&
 
     ImGui::BeginGroup();
     ImGui::Text("Your value (mine)");
-    ImGui::InputText("##SCMine", const_cast<char*>(cc.Mine.c_str()), cc.Mine.size() + 1, ImGuiInputTextFlags_ReadOnly);
+    if (cc.MineKnown) {
+        ImGui::InputText("##SCMine", const_cast<char*>(cc.Mine.c_str()), cc.Mine.size() + 1,
+                         ImGuiInputTextFlags_ReadOnly);
+    } else {
+        ImGui::TextDisabled("%s", SmatchetLocalization::T("offline.conflict.mine_unknown",
+                                                          "This value cannot be shown. Use Mine sends it as queued."));
+    }
     ImGui::EndGroup();
     ImGui::SameLine(0.0f, halfW * 0.05f);
     ImGui::BeginGroup();
@@ -1790,23 +1838,28 @@ static void DrawConflictPaneScalar(OfflineDrawCtx& octx, const ConflictModalCtx&
         ImGui::TextDisabled("%s", ScalarHintForKind(kind));
     }
 
+    auto useMine = [&] {
+        const bool requeued =
+            app.ResolveFieldEditConflict(d.conflictResolveDbId, std::string(), std::string(), "scalar_mine");
+        HandleConflictRequeueResult(d, requeued, "Conflict resolved — edit re-queued for replay.",
+                                    kConflictNotRequeued);
+    };
     auto doResolve = [&](const std::string& chosen) {
         const bool requeued = app.ResolveFieldEditConflict(d.conflictResolveDbId, chosen, std::string(), "scalar");
-        TrackerParseExplain::ParseMessage rejected;
-        rejected.Id = RejectionIdForKind(kind);
-        const std::string failure =
-            TrackerParseExplain::DescribeParseMessage(rejected) + " " +
-            SmatchetLocalization::T("offline.conflict.kept_edit",
-                                    "The edit is still waiting and your resolution is still here.");
+        const std::string failure = requeued ? std::string() : ScalarRefusalText(d, app, kind);
         HandleConflictRequeueResult(d, requeued, "Conflict resolved — edit re-queued for replay.", failure.c_str());
     };
 
-    DrawConflictPickButtons(d, keys, [&] { doResolve(cc.Mine); }, [&] { DiscardConflictEditWithUndo(app, d); });
+    // Read before a pick: resolving empties the field and its baseline.
+    const bool nothingTyped = g_conflictSeed == d.conflictResolveBuf.data();
+    DrawConflictPickButtons(d, keys, useMine, [&] { DiscardConflictEditWithUndo(app, d); });
     ImGui::SameLine();
     // Neither a key nor the button does anything once Use Mine or Use Theirs has resolved the conflict
     // earlier in this frame: the resolution text is gone by then.
     const bool stillOpen = d.conflictResolveDbId != 0;
-    const bool saveBlocked = valueProblem.IsError();
+    // The field opens empty when the queued value cannot be shown: an Enter there must not clear the field.
+    const bool nothingToSave = !cc.MineKnown && nothingTyped;
+    const bool saveBlocked = valueProblem.IsError() || nothingToSave;
     const bool keyboardSave = (enterSaves || keys.Save) && stillOpen && !saveBlocked;
     if (saveBlocked) {
         ImGui::BeginDisabled();
@@ -1816,11 +1869,17 @@ static void DrawConflictPaneScalar(OfflineDrawCtx& octx, const ConflictModalCtx&
     if (saveBlocked) {
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-            ImGui::SetTooltip("%s", TrackerParseExplain::DescribeParseMessage(valueProblem).c_str());
+            ImGui::SetTooltip("%s", nothingToSave ? SmatchetLocalization::T("offline.conflict.type_or_pick",
+                                                                            "Type a value, or pick a side.")
+                                                  : TrackerParseExplain::DescribeParseMessage(valueProblem).c_str());
         }
     }
     if ((saveClicked || keyboardSave) && stillOpen) {
-        doResolve(valueToSend);
+        if (nothingTyped) {
+            useMine();
+        } else {
+            doResolve(valueToSend);
+        }
         if (keyboardSave && !d.conflictResolveError.empty()) {
             g_conflictFocusFieldPending = true; // the value was turned down: caret back in the field to fix it
         }
@@ -1926,7 +1985,7 @@ static void DrawOfflineConflictModal(OfflineDrawCtx& octx) {
         g_conflictEscUnsavedHint = false;
         // A resolution typed here before and cancelled comes back. The baseline stays the seed, so the
         // restored text counts as typed: Esc does not close around it.
-        RestoreConflictDraft(d);
+        RestoreConflictDraft(d, seedCtx);
     }
 
     const bool wasOpen = g_conflictPopupWasOpen;

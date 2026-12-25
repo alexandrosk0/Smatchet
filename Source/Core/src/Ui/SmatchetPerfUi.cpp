@@ -1,5 +1,6 @@
 #include "SmatchetPerfUi.h"
 
+#include "Ui/GestureKeys.h"
 #include "NetworkUsageTracker.h"
 #include "SmatchetDockNodeIds.h"
 #include "SmatchetHelpMarker.h"
@@ -225,19 +226,11 @@ void SmatchetPerfUi::DrawWindow(bool* pOpen, bool wantFocus) {
     }
     updateSmoothedFps();
     static bool s_needsReDock = false;
-    // 0 once the bottom panel is gone; docking to it then produces an orphan node that only
-    // looks docked (EnsureDockSlotAlive).
-    const ImGuiID slot = SmatchetDockNodeIds::EnsureDockSlotAlive(SmatchetDockNodeIds::kBottomPanel);
-    if (slot != 0) {
-        if (s_needsReDock) {
-            // Consumed only against a live slot. The re-arm below sits inside `if (Begin(...))`,
-            // so it does not run for a collapsed window or an unselected tab — consuming the
-            // latch on a dead node would drop the request with nothing left to restore it.
-            s_needsReDock = false;
-            ImGui::SetNextWindowDockID(slot, ImGuiCond_Always);
-        } else if (!ImGui::IsMouseDown(0) && !ImGui::IsMouseReleased(0)) {
-            ImGui::SetNextWindowDockID(slot, ImGuiCond_FirstUseEver);
-        }
+    // Consumed only against a live slot. The re-arm below sits inside `if (Begin(...))`, so it does
+    // not run for a collapsed window or an unselected tab — consuming the latch on a dead node would
+    // drop the request with nothing left to restore it.
+    if (SmatchetDockNodeIds::DockNextWindow(SmatchetDockNodeIds::kBottomPanel, s_needsReDock)) {
+        s_needsReDock = false;
     }
     ImGui::SetNextWindowSize(ImVec2(580, 380), ImGuiCond_FirstUseEver);
     if (wantFocus) {
@@ -283,6 +276,7 @@ void SmatchetPerfUi::drawCpuTab(double dtSec) {
         ImGui::Separator();
         std::vector<UiPerfRow> rows;
         buildSmoothedCpuRows(UiPerfMonitor::Instance().GetLastFrameRows(), rows, dtSec);
+        // keyboard-equivalent: ui.table.column_grow, ui.table.column_shrink
         if (ImGui::BeginTable("UiPerfTable", 7,
                               ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable |
                                   ImGuiTableFlags_Sortable)) {
@@ -332,6 +326,7 @@ void SmatchetPerfUi::drawCpuTab(double dtSec) {
                 ImGui::Text("%llu", static_cast<unsigned long long>(r.lifetimeHits));
             }
             ImGui::EndTable();
+            smatchet::ui::ResizeTableColumnFromKeys("UiPerfTable");
         }
         ImGui::EndTabItem();
     }

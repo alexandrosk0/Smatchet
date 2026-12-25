@@ -38,7 +38,8 @@ class PaneOwnedTicketIdStore {
         return backendKey + '\n' + paneId;
     }
 
-    /// Record the ids a pane's completed sync kept (replaces any previous set). When `ids` is empty and the set it
+    /// Record the ids a pane's completed sync kept, in roster order: a cache read lists the rows in it, so the order
+    /// is kept as given (replaces any previous set). When `ids` is empty and the set it
     /// replaces was not, that set is moved into `*emptiedFrom` (when given): what the restart persistence keeps as
     /// the pane's last non-empty set (cache-hardening RP-4), handed over without a copy.
     void Set(const std::string& backendKey, const std::string& paneId, const std::vector<std::string>& ids,

@@ -61,7 +61,8 @@ std::string StringifyImGuiHotkey(const ImGuiBugHotkey& hk);
 /// True when the current ImGui frame matches `hk`: modifier state equals the
 /// spec exactly and the main key was just pressed (no auto-repeat). Wheel
 /// bindings match on io.MouseWheel sign instead of IsKeyPressed.
-bool MatchHotkey(const ImGuiIO& io, const ImGuiBugHotkey& hk);
+/// `repeat`: also true at the key-repeat rate while the key is held.
+bool MatchHotkey(const ImGuiIO& io, const ImGuiBugHotkey& hk, bool repeat = false);
 
 /// True when two parsed combos are the same keystroke (all four modifiers + the
 /// main key + wheelDir). Comparing parsed structs rather than spec strings is

@@ -1,3 +1,4 @@
+#include "Ui/GestureKeys.h"
 #include "Ui/SmatchetOfflineQueueActionsUi.h"
 
 #include "AiChatTimestamp.h"
@@ -290,6 +291,7 @@ void Draw(IAppPendingActions& app) {
         {"Kind", 80.0f},     {"Issue", 90.0f},  {"State", 170.0f},  {"Retries", 60.0f}, {"Last Error Reason", 180.0f},
         {"Created", 100.0f}, {"Content", 0.0f}, {"Actions", 150.0f}};
     const int columnCount = static_cast<int>(sizeof(kColumns) / sizeof(kColumns[0]));
+    // keyboard-equivalent: ui.table.column_grow, ui.table.column_shrink
     if (ImGui::BeginTable("pendingActionsTbl", columnCount,
                           ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable |
                               ImGuiTableFlags_ScrollX | ImGuiTableFlags_NoSavedSettings)) {
@@ -315,6 +317,7 @@ void Draw(IAppPendingActions& app) {
             ImGui::PopID();
         }
         ImGui::EndTable();
+        smatchet::ui::ResizeTableColumnFromKeys("pendingActionsTbl");
     }
     DrawDiscardConfirm(app);
     ImGui::PopID();

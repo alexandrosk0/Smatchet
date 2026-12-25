@@ -116,9 +116,9 @@ class ITicketSyncDeps {
     /// a later full sync instead of deleting them. Any thread. Defaulted true so the test fakes and
     /// single-context deps keep deleting as before.
     virtual bool StaleDeleteRetentionReady() const { return true; }
-    /// Record the ticket ids THIS pane's own sync just kept, so a sibling's stale-deletion sweep
-    /// can subtract them (see `TicketIdsRetainedByOtherContexts` above for why that subtraction
-    /// exists). Published once per completed full-sync session on the UI thread. Distinct from the
+    /// Record the ticket ids THIS pane's own sync just kept, in roster order (the next cache read lists the rows in
+    /// it), so a sibling's stale-deletion sweep can subtract them (see `TicketIdsRetainedByOtherContexts` above for why
+    /// that subtraction exists). Published once per completed full-sync session on the UI thread. Distinct from the
     /// context's in-memory `ActiveTickets` because that vector is swapped away when the hidden-pane
     /// LRU evicts a pane whose cache rows survive — the recorded set outlives the eviction and is
     /// dropped only on 30 s retirement. Defaulted no-op so the test fakes need no stub.

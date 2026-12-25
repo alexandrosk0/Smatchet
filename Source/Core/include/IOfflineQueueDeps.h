@@ -23,6 +23,7 @@
 
 #include "IssueDraft.h"                       // for RequiredFieldSet
 #include "Persistence/LocalCacheStatusPure.h" // for CacheEnqueueBlock
+#include "StagedCopyLeases.h"                 // for StagedLeases
 #include "TrackerFieldSchema.h"               // for TrackerField
 
 class ISyncCache;
@@ -177,8 +178,12 @@ class IOfflineQueueDeps {
     /// or the app is closing (IsShuttingDown).
     virtual bool StageAttachmentFromPath(StagedAttachment& file, std::string& outError) = 0;
 
-    /// Delete the staged copy of `stagedId`.
+    /// Delete the staged copy of `stagedId`. Goes through RemoveStagedCopiesNoLongerNamed unless the caller
+    /// has just staged the copy itself, so nothing else can name it.
     virtual void RemoveStagedAttachment(const std::string& stagedId) = 0;
+
+    /// The copies live creates are using (one table per app).
+    virtual smatchet::staging::StagedCopyLeases& StagedLeases() = 0;
 
     /// Called once after every successful `IssueCreatePipeline::Run`, live or replayed: gives each file that was not
     /// uploaded an upload row of its own (PendingActionQueueService::QueueCreateLeftovers). The caller then deletes

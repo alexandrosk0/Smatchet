@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <utility>
@@ -58,6 +59,17 @@ std::vector<std::string> SortedIds(const std::shared_ptr<const std::vector<Cache
         }
     }
     std::sort(ids.begin(), ids.end());
+    return ids;
+}
+
+/// The roster's ids in the order the grid shows them when no column is sorted.
+std::vector<std::string> IdsInOrder(const std::shared_ptr<const std::vector<CachedTicket>>& rows) {
+    std::vector<std::string> ids;
+    if (rows) {
+        for (const CachedTicket& t : *rows) {
+            ids.push_back(t.id);
+        }
+    }
     return ids;
 }
 
@@ -236,4 +248,23 @@ TEST_CASE("pane roster: a change probe issued before a local edit does not undo 
     }));
     CHECK(statusOf("A-1") == "Done");
     CHECK(pane->changeSinceAnchor == anchor); // the skipped row is read again by the next probe
+}
+
+TEST_CASE("pane roster: a refresh of an empty roster lists the owned rows in the order the sync recorded") {
+    Rig rig;
+    rig.Adapter.CacheShared()->SaveTickets(kKey, {Row("A-10", "ten")});
+    rig.Adapter.PublishOwnedTicketIds({"A-2", "A-10", "A-1"}); // the order the pane's sync recorded
+    rig.App.RefreshLocalData();
+    CHECK(IdsInOrder(rig.App.GetActiveTicketsSnapshot()) == std::vector<std::string>({"A-2", "A-10", "A-1"}));
+}
+
+TEST_CASE("pane roster: a refresh that lands on shown rows keeps their order and puts new rows last") {
+    Rig rig;
+    rig.Adapter.CacheShared()->SaveTickets(kKey, {Row("A-10", "ten")});
+    {
+        std::lock_guard<std::mutex> lock(rig.Adapter.ActiveTicketsMutex());
+        rig.Adapter.ActiveTickets() = {Row("A-1", "one"), Row("A-2", "two"), Row("A-10", "ten")};
+    }
+    rig.App.RefreshLocalData(); // no recorded set: the startup read of the whole namespace
+    CHECK(IdsInOrder(rig.App.GetActiveTicketsSnapshot()) == std::vector<std::string>({"A-1", "A-2", "A-10", "B-1"}));
 }
