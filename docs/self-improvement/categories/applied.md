@@ -1981,21 +1981,6 @@ Pick the next PR from the groups above. Delete each bullet as its PR lands, and 
 Status: applied (flipped at archival)
 Last-reviewed: 2026-12-17
 
-## Concrete next action
-
-1. Teach `rotate-applied-md.sh` both entry formats. A block starting `# ` begins an entry, and its
-   date comes from its `- **Date**:` line.
-2. Run the rotation once in a dedicated PR. Its description should give entry counts per month
-   across all `applied*.md` before and after, showing that only duplicates disappeared.
-3. Make inbound links follow the entry into its partition, or repoint them after rotating.
-4. Add bats cases next to the existing archive/rotate tests: a per-entry block rotates by its own
-   date, and the duplicate-drop never removes an entry whose only copy is in the head.
-
-Re-scoped 2026-10-04 (backlog-sweep-2026-10): the format fix landed (backlog-sweep PR #2296: rotate-applied-md.sh and sort-applied-md.sh share agent-layer/agents/scripts/core/applied_md_lib.py, which splits both entry shapes, files every block by its own date, re-homes misfiled blocks and drops only byte-identical copies; a scratch-copy simulation lost 0 of 602 entries). Remaining: (2) the one-time rotation of the real applied*.md in its own PR with per-month counts (the sweep archived with ARCHIVE_SKIP_ROTATE=1 to keep it separate); (3) archive-backlog-entry.sh's inbound links following an entry into its month partition.
-Status: applied (flipped at archival)
-Last-reviewed: 2026-10-04
-
-  Resolution (2026-12-22): item 3 landed in the layer (#58): `archive-backlog-entry.sh` points inbound links at the month file an entry is rotated into.
 - 2026-11-13 · shared-dropdown-recents review · [debt] · P3 — grid cell pickers key their recent picks by the focused pane's tracker, not the pane being drawn
 
 Details:

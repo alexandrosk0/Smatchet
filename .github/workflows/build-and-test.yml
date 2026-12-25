@@ -1616,15 +1616,15 @@ jobs:
             echo "bucket-E: attempt ${attempt}/${attempts} used ${attempt_secs}s of the $((deadline_ms / 1000))s --timeout deadline (${attempt_pct}%, spawn and quit included)."
             if ui_test_timed_out; then
               # Killed at the outer bound: no envelope, so the parse below falls back to the child
-              # log's `Tests Result` line when it has one (accepted as ok/fail, as on the CLI's own
-              # deadline path) and otherwise records a collapse (status=broken) that the loop retries.
+              # log's `Tests Result` line when it has one (accepted as ok/fail) and otherwise
+              # records a collapse (status=broken) that the loop retries.
               echo "::warning::bucket-E: attempt ${attempt}/${attempts} hit the ${attempt_bound_secs}s per-attempt bound (rc=${rc}); killed, reaping its process tree."
             elif grep -q 'scenario did not finish within expected time' <<<"$out"; then
               # The CLI's own deadline. Named here so an outgrown --timeout is not read as test failures.
               # The parse below takes no counts for it: the parent's error envelope wins over the child log.
               deadline_hit=1
               deadline_hits=$((deadline_hits + 1))
-              echo "::warning::bucket-E: attempt ${attempt}/${attempts} hit the ${deadline_ms} ms --timeout deadline (rc=${rc}): the CLI stopped waiting before the suite reported. Read the counts below for any test failure; if every attempt does this, the suite has outgrown the deadline."
+              echo "::warning::bucket-E: attempt ${attempt}/${attempts} hit the ${deadline_ms} ms --timeout deadline (rc=${rc}): the CLI stopped waiting before the suite reported. The 'child log at the deadline' line below says whether the suite had finished, and how many tests failed; if every attempt does this, the suite has outgrown the deadline."
             elif [ "$attempt_pct" -ge 85 ]; then
               echo "::warning::bucket-E: attempt ${attempt}/${attempts} used ${attempt_pct}% of its --timeout deadline. Raise deadline_ms (and attempt_bound_secs with it) or shorten the suite before it trips."
             fi
@@ -1739,7 +1739,7 @@ jobs:
               printf 'BROKEN-LANE: %s\n' "Bucket-E UI tests (Mesa headless GL)" >> "$GITHUB_STEP_SUMMARY"
             fi
             if [ "$status" = "timeout" ]; then
-              echo "::error::lane-integrity — bucket-E ran out of time: the CLI got no result before its --timeout deadline. The run step's 'child log at the deadline' lines say whether the suite had finished, and with which failures; compare its 'used N s' lines with deadline_ms." >&2
+              echo "::error::lane-integrity — bucket-E ran out of time: the CLI got no result before its --timeout deadline. The run step's 'child log at the deadline' lines say whether the suite had finished, and how many tests failed; compare its 'used N s' lines with deadline_ms." >&2
               exit 1
             fi
             echo "::error::lane-integrity — bucket-E is BROKEN (Passed:0 Failed>0). Every UI test failed: dead harness, not a regression." >&2
