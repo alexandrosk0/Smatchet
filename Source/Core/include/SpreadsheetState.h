@@ -292,6 +292,14 @@ struct GridRectSelection {
         BoxMinRow = BoxMaxRow = BoxMinCol = BoxMaxCol = -1;
         UseBox = false;
     }
+    /// Deselects the whole rows for good. ClearAll keeps the ids, so that a bulk edit gets its rows back.
+    void DropRows() {
+        Rows.clear();
+        PrimaryRow = -1;
+        PrimaryIssueId.clear();
+        KeepIssueIds.clear();
+        KeepRows.clear();
+    }
     void ClearAll() {
         Clear();
         Rows.clear();

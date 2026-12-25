@@ -2,6 +2,7 @@
 
 #include "CompactDateFormat.h" // TryParseJiraDateTime, FormatJiraDateOrDateTimeForApi
 #include "StringUtil.h"
+#include "Tracker/ProjectResolver.h" // ExtractIssueKeyPrefix
 #include "Tracker/TrackerFieldOptionLookup.h"
 #include "Tracker/TrackerFieldPayloadPure.h"
 #include "Tracker/TrackerFieldValueUtils.h"
@@ -262,12 +263,30 @@ bool ResolveCellText(const TrackerField& field, const PasteValueInput& in, const
     return true;
 }
 
-ClearVerdict ResolveCellClear(const TrackerField& field, std::vector<std::string>& out) {
+const TrackerIssueTypeCreateMeta* IssueTypeMetaOf(const std::vector<TrackerIssueTypeCreateMeta>& meta,
+                                                  const CachedTicket& ticket) {
+    const std::string issueType = TrimCopy(ticket.GetFieldValue("issuetype"));
+    if (meta.empty() || issueType.empty()) {
+        return nullptr;
+    }
+    const std::string projectKey = ExtractIssueKeyPrefix(ticket.id);
+    const auto found = std::find_if(meta.begin(), meta.end(), [&](const TrackerIssueTypeCreateMeta& m) {
+        return (m.ProjectKey.empty() || EqualsIgnoreCaseAscii(m.ProjectKey, projectKey)) &&
+               (m.IssueTypeId == issueType || EqualsIgnoreCaseAscii(m.IssueTypeName, issueType));
+    });
+    return found != meta.end() ? &*found : nullptr;
+}
+
+bool IsRequiredOnType(const TrackerIssueTypeCreateMeta* meta, const std::string& fieldId) {
+    return meta != nullptr && meta->RequiredFieldIds.count(fieldId) != 0;
+}
+
+ClearVerdict ResolveCellClear(const TrackerField& field, std::vector<std::string>& out, bool requiredOnType) {
     out.clear();
     if (field.ReadOnly || TrackerFieldPayloadPure::FieldUsesAdfDocument(field)) {
         return ClearVerdict::NotClearable;
     }
-    if (field.IsRequired || field.Id == "summary" || field.Id == "project" ||
+    if (field.IsRequired || requiredOnType || field.Id == "summary" || field.Id == "project" ||
         field.Family == TrackerFieldFamily::Status || field.Family == TrackerFieldFamily::IssueType) {
         return ClearVerdict::Required;
     }

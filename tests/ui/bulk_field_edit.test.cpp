@@ -1989,6 +1989,48 @@ static void RegisterTypedDurationAndDateTime(ImGuiTestEngine* engine) {
     };
 }
 
+// BulkFieldEdit/Typed_NoClearWhereARowsTypeRequiresTheField (#2910): one selected row's issue type requires the due
+// date, so the date picker offers no Clear; without that rule it does.
+static void RegisterNoClearOnRequiredType(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Typed_NoClearWhereARowsTypeRequiresTheField");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        ctx->SetRef(kGridWindow);
+        BULK_REQUIRE(RunCommand(ctx, env.App, "view.update",
+                                {{"fields", nlohmann::json::array({"duedate", "summary", "issuetype"})}})
+                         .Ok);
+        BULK_REQUIRE(StepUntil(ctx, 300, [] { return IndexOfKey(kDueKey) >= 0; }));
+        ctx->Yield(10);
+        const std::vector<TrackerField> fields = *env.App->GetAvailableFields();
+        const std::set<int> rows = EditableRows(3);
+        const std::string anId = *IdsAtRows(rows).begin();
+        TrackerIssueTypeCreateMeta meta;
+        meta.ProjectKey = anId.substr(0, anId.find('-'));
+        meta.IssueTypeName = FieldOf(*env.App, anId, "issuetype");
+        meta.RequiredFieldIds.insert("duedate");
+
+        for (const bool required : {false, true}) {
+            env.App->SetFieldCatalog(fields, {},
+                                     required ? std::vector<TrackerIssueTypeCreateMeta>{meta}
+                                              : std::vector<TrackerIssueTypeCreateMeta>(),
+                                     std::string());
+            ctx->Yield(5);
+            SelectRows(rows);
+            BULK_REQUIRE(OpenBulkPopup(ctx, "Due date", 3, 2, kDueKey));
+            IM_CHECK_NO_RET(ctx->ItemExists("//$FOCUSED/Apply"));
+            IM_CHECK_NO_RET(ctx->ItemExists("//$FOCUSED/Clear") == !required);
+            ctx->KeyPress(ImGuiKey_Escape);
+            BULK_REQUIRE(StepUntil(ctx, 30, [] { return !g_ui.bulkEditPopupRequest.Active; }));
+        }
+        env.App->SetFieldCatalog(fields, {}, {}, std::string());
+        SelectRows({});
+        ctx->Yield(5);
+    };
+}
+
 // BulkFieldEdit/KeyCell_CopyActsOnEverySelectedKey: right-click a selected key -> Copy / Copy link act on all selected
 // keys, one per line in row order; an unselected key acts alone; no "Copy raw" on a key cell, one on a data cell.
 static void RegisterKeyCellCopy(ImGuiTestEngine* engine) {
@@ -2077,6 +2119,7 @@ extern "C" void SmatchetRegisterBulkFieldEditTests(ImGuiTestEngine* engine) {
     RegisterPickRange(engine);
     RegisterTypedValues(engine);
     RegisterTypedDurationAndDateTime(engine);
+    RegisterNoClearOnRequiredType(engine);
     RegisterKeyCellCopy(engine);
     RegisterPickSavesEveryRow(engine);
     RegisterConfirmStep(engine);

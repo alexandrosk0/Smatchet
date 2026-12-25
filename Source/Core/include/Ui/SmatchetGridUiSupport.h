@@ -88,6 +88,10 @@ void CopyGridRectAsTsv(const std::vector<CachedTicket>& tickets, const std::vect
                        const std::vector<TicketGridColumn>& columns, const TrackerFieldCatalogIndex& catalog,
                        const GridRectSelection& sel);
 
+/// What the tracker's create screen says about `ticket`'s project and issue type (which fields must hold a value); null
+/// when it sent nothing for them. Reads the focused pane's catalog. Valid this frame.
+const TrackerIssueTypeCreateMeta* IssueTypeMetaOfTicket(const AppController& app, const CachedTicket& ticket);
+
 /// What the last CopyGridRectAsTsv put on the clipboard, with the stored date behind each date cell: a paste of that
 /// very text reads the dates from here (the copied text shows them in display form). UI thread only.
 const smatchet::grid::paste::CopyRecord& LastGridCopy();

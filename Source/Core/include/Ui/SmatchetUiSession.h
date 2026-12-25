@@ -180,6 +180,7 @@ struct BulkEditPopupRequest {
     std::vector<std::string> Picked;           ///< multi-value fields: the ticked option ids
     std::vector<std::string> PendingValues;    ///< the values waiting for the confirm step
     bool Clear = false;                        ///< the pending apply clears the field
+    bool RequiredOnRows = false;               ///< a row's issue type requires the field, so it cannot be cleared
     std::string FreeText;                      ///< date / text / number / duration fields: the typed value ("" clears)
     smatchet::ui::DialogScopeState Scope;      ///< the picker dialog's keyboard state (Esc cancels, the caret returns)
     std::vector<std::string> LabelSuggestions; ///< labels fields: every label seen in the pane's tickets

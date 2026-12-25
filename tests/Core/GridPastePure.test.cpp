@@ -3,10 +3,13 @@
 // that take no paste, plus which cells Delete / Ctrl+X may empty. No ImGui, no network, no SQLite.
 
 #include "CompactDateFormat.h"
+#include "Tracker/TrackerFieldCatalogPure.h"
 #include "Ui/GridPastePure.h"
 
 #include <doctest/doctest.h>
+#include <nlohmann/json.hpp>
 
+#include <set>
 #include <string>
 #include <vector>
 
@@ -17,6 +20,8 @@ using smatchet::grid::paste::ExactAt;
 using smatchet::grid::paste::IsBulkFreeValueField;
 using smatchet::grid::paste::IsFreeValueField;
 using smatchet::grid::paste::IsOwnCopy;
+using smatchet::grid::paste::IsRequiredOnType;
+using smatchet::grid::paste::IssueTypeMetaOf;
 using smatchet::grid::paste::PasteValueInput;
 using smatchet::grid::paste::ResolveCellClear;
 using smatchet::grid::paste::ResolveCellText;
@@ -387,6 +392,38 @@ TEST_CASE("ResolveCellClear: a required, read-only or rich-text field keeps its 
     TrackerField readOnly = PriorityField();
     readOnly.ReadOnly = true;
     CHECK(ResolveCellClear(readOnly, out) == ClearVerdict::NotClearable);
+}
+
+TEST_CASE("ResolveCellClear: a field the Jira create screen requires for the row's type keeps its value (#2910)") {
+    const nlohmann::json created = {
+        {"projects",
+         {{{"key", "ABC"},
+           {"issuetypes",
+            {{{"id", "1"}, {"name", "Bug"}, {"fields", {{"priority", {{"required", true}, {"name", "Priority"}}}}}},
+             {{"id", "2"},
+              {"name", "Task"},
+              {"fields", {{"priority", {{"required", false}, {"name", "Priority"}}}}}}}}}}}};
+    std::vector<TrackerField> fields = {PriorityField()};
+    std::vector<TrackerComponent> components;
+    std::vector<TrackerIssueTypeCreateMeta> meta;
+    std::set<std::string> types;
+    TrackerFieldCatalogPure::ApplyCreateMetaToCatalog(created, "ABC", {{"priority", 0}}, fields, components, meta,
+                                                      types);
+    REQUIRE(meta.size() == 2);
+    CHECK_FALSE(fields.front().IsRequired); // the field itself does not say so on Jira
+
+    const auto verdictFor = [&](const char* issueId, const char* type) {
+        CachedTicket ticket;
+        ticket.id = issueId;
+        ticket.fieldValues["issuetype"] = type;
+        Values out;
+        return ResolveCellClear(fields.front(), out, IsRequiredOnType(IssueTypeMetaOf(meta, ticket), "priority"));
+    };
+    CHECK(verdictFor("ABC-1", "Bug") == ClearVerdict::Required);
+    CHECK(verdictFor("ABC-1", "1") == ClearVerdict::Required); // a cell written by an edit holds the id
+    CHECK(verdictFor("ABC-1", "Task") == ClearVerdict::Clearable);
+    CHECK(verdictFor("XYZ-1", "Bug") == ClearVerdict::Clearable); // another project: nothing is known
+    CHECK(verdictFor("ABC-1", "") == ClearVerdict::Clearable);
 }
 
 TEST_CASE("CanRestore: an undo writes back a value it can resolve, not a display name it cannot") {

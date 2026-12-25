@@ -322,16 +322,24 @@ void RunClear(ActiveProjectDrawCtx& ctx) {
     std::set<std::string> required; // column labels of the cells that keep their value
     int notUndoable = 0;
     std::size_t planned = 0;
+    const TrackerIssueTypeCreateMeta* typeMeta = nullptr; // of row `metaRow`: the cells come row by row
+    int metaRow = -1;
     for (const cursor::CellPos& cell : ClearCells(ctx)) {
         const CachedTicket* ticket = TicketAtRow(ctx, cell.Row);
         const TicketGridColumn& column = ctx.columns[static_cast<std::size_t>(cell.Col)];
         if (ticket == nullptr || ticket->GetFieldValue(column.FieldId).empty()) {
             continue; // nothing to empty
         }
+        if (metaRow != cell.Row) {
+            metaRow = cell.Row;
+            typeMeta = IssueTypeMetaOfTicket(ctx.app, *ticket);
+        }
         BulkColumnWrite* write = ColumnFor(ctx, targets, cell.Col, *ticket);
         std::vector<std::string> values;
         const paste::ClearVerdict verdict =
-            write != nullptr ? paste::ResolveCellClear(write->Field, values) : paste::ClearVerdict::NotClearable;
+            write != nullptr
+                ? paste::ResolveCellClear(write->Field, values, paste::IsRequiredOnType(typeMeta, write->Field.Id))
+                : paste::ClearVerdict::NotClearable;
         if (verdict == paste::ClearVerdict::Required) {
             required.insert(column.Label);
         } else if (verdict == paste::ClearVerdict::NotClearable || planned >= cursor::kMaxPasteCells) {

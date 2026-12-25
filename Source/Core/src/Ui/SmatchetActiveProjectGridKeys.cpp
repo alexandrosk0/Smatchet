@@ -110,6 +110,7 @@ void GoToCell(SpreadsheetState& gs, const GridShownRowIds& shownIds, const GridD
     // A move collapses the selection to the destination cell (a spreadsheet's behaviour): the one-cell range is what
     // Ctrl+C copies, and Esc then clears it while the active cell stays.
     sel.ClearAll();
+    sel.DropRows(); // a sync on the next frame must not select them again
     gs.SetActiveCell(shownIds(row), columnIds(col), row, col, sig);
     sel.SetRange(row, col, row, col, rowCount, shownIds, colCount, columnIds);
     gs.ScrollToRow = row;
@@ -235,8 +236,7 @@ void ApplyCursorMoveKeys(ActiveProjectDrawCtx& ctx, const GridShownRowIds& shown
                 gs.SetActiveCell(shownIds(grown.Anchor.Row), columnIds(grown.Anchor.Col), grown.Anchor.Row,
                                  grown.Anchor.Col, sig);
             }
-            sel.Rows.clear();
-            sel.PrimaryRow = -1;
+            sel.DropRows();
             sel.SetRange(grown.Anchor.Row, grown.Anchor.Col, grown.Extent.Row, grown.Extent.Col, rowCount, shownIds,
                          colCount, columnIds);
             gs.ScrollToRow = grown.Extent.Row;
@@ -295,6 +295,11 @@ GridBulkCommand BulkCommandFromKeys(bool shift, bool ctrl, bool alt, bool delete
     return GridBulkCommand::None;
 }
 
+// Whether the grid's window has the keyboard: it is focused, and no text field or popup takes the keys.
+bool GridHasKeyboard(bool popupOpen) {
+    return ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::GetIO().WantTextInput && !popupOpen;
+}
+
 // The undo / redo and bulk-command chords of the grid. True when a key was one of them and was acted on (it is spent).
 bool ApplyGridChords(ActiveProjectDrawCtx& ctx, bool shift, bool ctrl, bool alt, bool deleteTaken) {
     if (ApplyUndoRedoKeys(ctx, shift, ctrl, alt)) {
@@ -321,8 +326,7 @@ bool SelectActiveColumn(SpreadsheetState& gs, const GridShownRowIds& shownIds, c
         return false;
     }
     GridRectSelection& sel = gs.RectSel;
-    sel.Rows.clear();
-    sel.PrimaryRow = -1;
+    sel.DropRows();
     sel.SetRange(0, gs.ActiveCol, rowCount - 1, gs.ActiveCol, rowCount, shownIds, colCount, columnIds);
     sel.SortSignature = sig;
     return true;
@@ -352,9 +356,15 @@ void SmatchetUI::drawActiveProjectGridCursorKeys(ActiveProjectDrawCtx& ctx) {
         gs.EditRejectedIssueId.clear();
         gs.EditRejectedFieldId.clear();
     }
+    const bool popupOpen = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
     if (ctx.columns.empty() || pane.filteredIndices.empty()) {
         gs.PendingEditExit = GridEditExit::None;
         gs.ClearBulkCommand();
+        // Undo needs no shown row. Left unclaimed, Ctrl+Z would run the newest toast, another pane's edit (#2920). A
+        // cell left in edit mode has no row to draw its editor in, so it does not hold the keys here.
+        if (GridHasKeyboard(popupOpen)) {
+            ApplyUndoRedoKeys(ctx, ImGuiEffectiveKeyShift(), ImGuiEffectiveKeyCtrl(), ImGui::GetIO().KeyAlt);
+        }
         return;
     }
     // A bulk command an editor's Ctrl+Enter or the cell menu left: run here, whatever has the focus by now.
@@ -373,7 +383,6 @@ void SmatchetUI::drawActiveProjectGridCursorKeys(ActiveProjectDrawCtx& ctx) {
     }
 
     const ImGuiIO& io = ImGui::GetIO();
-    const bool popupOpen = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
     // An editor, an armed dropdown or a popup was open at the end of last frame: a key that closed it this frame
     // (Enter in a text cell, Enter / Esc in a dropdown) must not also start the next edit.
     // An arm whose popup is gone (it closed while its cell was clipped, filtered out or scrolled away, so the cell's
@@ -389,9 +398,7 @@ void SmatchetUI::drawActiveProjectGridCursorKeys(ActiveProjectDrawCtx& ctx) {
         return; // the Enter / Tab that ended the edit is spent
     }
 
-    const bool eligible = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !io.WantTextInput &&
-                          gs.EditingId.empty() && gs.EditArmedKey.empty() && !popupOpen;
-    if (!eligible) {
+    if (!GridHasKeyboard(popupOpen) || !gs.EditingId.empty() || !gs.EditArmedKey.empty()) {
         return;
     }
 

@@ -61,6 +61,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -1666,6 +1667,115 @@ static void RegisterEdgeJumps(ImGuiTestEngine* engine) {
     };
 }
 
+// GridSpreadsheet/Keys_CellMoveForgetsTheSelectedRows (#2912): a key that drops the whole-row selection drops the
+// remembered issues with it, so a sync landing on the next frame has nothing to select again.
+static bool g_forgottenRowsStillKept = false;
+
+static void RegisterCellMoveForgetsRows(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Keys_CellMoveForgetsTheSelectedRows");
+    t->GuiFunc = [](ImGuiTestContext*) { // before the app's draw: what the last frame left for this one
+        if (!g_ui.gridPanes.empty()) {
+            const GridRectSelection& sel = State().RectSel;
+            g_forgottenRowsStillKept = g_forgottenRowsStillKept || (sel.Rows.empty() && !sel.KeepIssueIds.empty());
+        }
+    };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = nullptr;
+        if (!PrepareGrid(ctx, &app)) {
+            return;
+        }
+        ctx->SetRef(kGridWindow);
+        const ImGuiKeyChord moves[] = {ImGuiKey_Space | ImGuiMod_Ctrl, ImGuiKey_DownArrow,
+                                       ImGuiKey_DownArrow | ImGuiMod_Shift};
+        for (const ImGuiKeyChord move : moves) {
+            SPREADSHEET_REQUIRE(ActivateSummaryCell(ctx, 3));
+            GridRectSelection& sel = State().RectSel;
+            sel.Rows = {3, 4};
+            sel.PrimaryRow = 3;
+            ctx->Yield(2);
+            SPREADSHEET_REQUIRE(sel.Rows.size() == 2 && sel.KeepIssueIds.size() == 2);
+            g_forgottenRowsStillKept = false;
+            ctx->KeyPress(move);
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(sel.Rows.empty());
+            IM_CHECK_NO_RET(!g_forgottenRowsStillKept);
+        }
+        State().RectSel.Clear();
+    };
+}
+
+// GridSpreadsheet/Undo_CtrlZOnAnEmptyGridLeavesOtherToasts (#2920): with no row shown, Ctrl+Z still belongs to the
+// grid, so the newest toast, an edit made elsewhere, is not undone.
+static void RegisterUndoOnEmptyGrid(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Undo_CtrlZOnAnEmptyGridLeavesOtherToasts");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = nullptr;
+        if (!PrepareGrid(ctx, &app)) {
+            return;
+        }
+        ctx->SetRef(kGridWindow);
+        SPREADSHEET_REQUIRE(ClickCell(ctx, 1, 0));
+        SmatchetToastManager::Instance().DismissAllLive();
+        std::snprintf(Pane().gridSearchBuf, sizeof(Pane().gridSearchBuf), "%s", "zzqqxx no such title");
+        SPREADSHEET_REQUIRE(StepUntil(ctx, 120, [] { return Pane().filteredIndices.empty(); }));
+        ctx->Yield(2);
+
+        const std::shared_ptr<bool> undone = std::make_shared<bool>(false);
+        SmatchetToastManager::Instance().PushUndoable(
+            "Another pane", "An edit made there", 6000, [undone] { *undone = true; }, nullptr);
+        ctx->KeyPress(ImGuiKey_Z | ImGuiMod_Ctrl);
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(!*undone);
+        IM_CHECK_NO_RET(SmatchetToastManager::Instance().LiveUndoableCount() == 1);
+
+        SmatchetToastManager::Instance().DismissAllLive();
+        Pane().gridSearchBuf[0] = '\0';
+        IM_CHECK_NO_RET(
+            StepUntil(ctx, 120, [] { return static_cast<int>(Pane().filteredIndices.size()) == kFixtureRows; }));
+    };
+}
+
+// GridSpreadsheet/Bulk_DeleteKeepsAFieldTheIssueTypeRequires (#2910): Jira says per issue type which fields must hold a
+// value; Delete leaves such a cell alone and says why.
+static void RegisterDeleteKeepsRequiredByType(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Bulk_DeleteKeepsAFieldTheIssueTypeRequires");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = nullptr;
+        if (!PrepareGrid(ctx, &app)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        ctx->SetRef(kGridWindow);
+        const std::vector<TrackerField> fields = *app->GetAvailableFields();
+        TrackerIssueTypeCreateMeta task;
+        task.ProjectKey = "SMAT";
+        task.IssueTypeName = "Task";
+        task.RequiredFieldIds.insert("priority");
+        app->SetFieldCatalog(fields, {}, {task}, std::string());
+        ctx->Yield(5);
+
+        const int priorityCol = ColumnOf("priority");
+        SPREADSHEET_REQUIRE(priorityCol > 1);
+        SPREADSHEET_REQUIRE(ActivateSummaryCell(ctx, 1));
+        for (int col = 2; col <= priorityCol; ++col) {
+            IM_CHECK_NO_RET(PressMoves(ctx, ImGuiKey_RightArrow, 1, col));
+        }
+        const std::string id = IdAtRow(1);
+        const std::string priority = ValueOf(*app, id, "priority");
+        SPREADSHEET_REQUIRE(!priority.empty());
+        SmatchetToastManager::Instance().DismissAllLive();
+        SmatchetToastManager::Instance().ClearHistory();
+        ctx->KeyPress(ImGuiKey_Delete);
+        ctx->Yield(30);
+        IM_CHECK_NO_RET(ValueOf(*app, id, "priority") == priority);
+        IM_CHECK_NO_RET(!SmatchetToastManager::Instance().History().empty()); // it names the field that was kept
+
+        app->SetFieldCatalog(fields, {}, {}, std::string());
+        SmatchetToastManager::Instance().DismissAllLive();
+        ctx->Yield(5);
+    };
+}
+
 // GridSpreadsheet/Undo_CtrlYAndCtrlShiftZRedo (#154)
 static void RegisterRedo(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Undo_CtrlYAndCtrlShiftZRedo");
@@ -2039,6 +2149,9 @@ static void RegisterEditMenu(ImGuiTestEngine* engine) {
 extern "C" void SmatchetRegisterGridSpreadsheetKeysTests(ImGuiTestEngine* engine) {
     RegisterArrowKeys(engine);
     RegisterEdgeJumps(engine);
+    RegisterCellMoveForgetsRows(engine);
+    RegisterUndoOnEmptyGrid(engine);
+    RegisterDeleteKeepsRequiredByType(engine);
     RegisterRedo(engine);
     RegisterClearAndCut(engine);
     RegisterGroupedBulkRedo(engine);
