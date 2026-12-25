@@ -188,21 +188,22 @@ PY
 
 @test "one Release/LTO build with the unit-test rigs and the UI test engine together is refused" {
     # ImGui is then compiled with test-engine hooks that the unit-test rigs do not link.
-    _swap "$T/CMakePresets.json" '                "SMATCHET_BUILD_TESTS": "ON",
-                "SMATCHET_BUILD_LUA_TESTS": "ON"
-            }
-        },
-        {
-            "name": "ninja-publish-ui-test-msvc",' '                "SMATCHET_BUILD_TESTS": "ON",
+    _swap "$T/CMakePresets.json" '                "SMATCHET_BUILD_LUA_TESTS": "ON",
+                "SMATCHET_LTO_TESTS": "ON"' '                "SMATCHET_BUILD_LUA_TESTS": "ON",
                 "SMATCHET_BUILD_UI_TESTS": "ON",
-                "SMATCHET_BUILD_LUA_TESTS": "ON"
-            }
-        },
-        {
-            "name": "ninja-publish-ui-test-msvc",'
+                "SMATCHET_LTO_TESTS": "ON"'
     _lint
     [ "$status" -eq 1 ]
     [[ "$output" == *'`ninja-publish-test-msvc` must not set SMATCHET_BUILD_UI_TESTS=ON'* ]]
+}
+
+@test "unit-test rigs that are not LTO-built in the release test preset are refused" {
+    # SMATCHET_ENABLE_LTO alone covers the shipped targets only; ctest would run on ordinary code.
+    _swap "$T/CMakePresets.json" '                "SMATCHET_BUILD_LUA_TESTS": "ON",
+                "SMATCHET_LTO_TESTS": "ON"' '                "SMATCHET_BUILD_LUA_TESTS": "ON"'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'`ninja-publish-test-msvc` must set SMATCHET_LTO_TESTS=ON'* ]]
 }
 
 @test "building from the tag name instead of the proven commit is refused" {

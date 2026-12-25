@@ -292,7 +292,8 @@
                 "SMATCHET_ENABLE_LTO": "ON",
                 "SMATCHET_WINDOWS_FULLY_STATIC_RUNTIME": "ON",
                 "SMATCHET_BUILD_TESTS": "ON",
-                "SMATCHET_BUILD_LUA_TESTS": "ON"
+                "SMATCHET_BUILD_LUA_TESTS": "ON",
+                "SMATCHET_LTO_TESTS": "ON"
             }
         },
         {

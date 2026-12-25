@@ -102,7 +102,7 @@ PINNED_LINES = {
 # preset -> (kinds it must exist as, options that must be ON, options that must not be ON)
 TEST_PRESETS = {
     "ninja-publish-test-msvc": (("configurePresets", "buildPresets", "testPresets"),
-                                ("SMATCHET_ENABLE_LTO", "SMATCHET_BUILD_TESTS", "SMATCHET_BUILD_LUA_TESTS"),
+                                ("SMATCHET_ENABLE_LTO", "SMATCHET_LTO_TESTS", "SMATCHET_BUILD_TESTS", "SMATCHET_BUILD_LUA_TESTS"),
                                 # ImGui would be compiled with test-engine hooks the unit-test rigs do not link.
                                 ("SMATCHET_BUILD_UI_TESTS",)),
     "ninja-publish-ui-test-msvc": (("configurePresets", "buildPresets"),

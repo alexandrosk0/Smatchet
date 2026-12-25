@@ -344,6 +344,13 @@ option(SMATCHET_USE_PCH
 option(SMATCHET_ENABLE_LTO
     "Enable link-time optimisation (LTO/IPO) on eligible targets"
     OFF)
+# SMATCHET_ENABLE_LTO reaches the shipped targets only (SmatchetStandalone and the DX12
+# libraries). This extends it to the unit-test rigs, which compile the product sources
+# themselves, so the release gate's ctest runs on link-time-optimised code too (preset
+# ninja-publish-test-msvc). OFF everywhere else: an LTO link of the rigs is slow.
+option(SMATCHET_LTO_TESTS
+    "Also apply LTO/IPO to SmatchetTests and SmatchetLuaTests (requires SMATCHET_ENABLE_LTO)"
+    OFF)
 option(SMATCHET_WINDOWS_FULLY_STATIC_RUNTIME
     "Link standalone runtime fully static for one-file Windows publish artifacts (MinGW: -static; MSVC/clang-cl: /MT)"
     OFF)
@@ -1339,6 +1346,20 @@ if(SMATCHET_BUILD_LUA_TESTS)
     endif()
     enable_testing()
     add_subdirectory(tests/Lua)
+endif()
+
+if(SMATCHET_LTO_TESTS)
+    # A preset that asks for LTO-built test rigs and silently gets ordinary ones would report
+    # "tested on LTO code" without it being true: stop the configure instead.
+    if(NOT SMATCHET_IPO_ENABLED)
+        message(FATAL_ERROR
+            "SMATCHET_LTO_TESTS=ON needs SMATCHET_ENABLE_LTO=ON and a toolchain that supports IPO.")
+    endif()
+    foreach(_smatchet_lto_test_target SmatchetTests SmatchetLuaTests)
+        if(TARGET ${_smatchet_lto_test_target})
+            set_target_properties(${_smatchet_lto_test_target} PROPERTIES INTERPROCEDURAL_OPTIMIZATION TRUE)
+        endif()
+    endforeach()
 endif()
 
 # ---------------------------------------------------------------------------
