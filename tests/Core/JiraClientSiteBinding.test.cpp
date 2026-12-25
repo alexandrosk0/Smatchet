@@ -6,6 +6,7 @@
 
 #include <doctest/doctest.h>
 
+#include "../support/FakeLookupCache.h"
 #include "../support/FakeTicketSyncDeps.h"
 #include "../support/FakeTrackerClient.h"
 #include "../support/JiraCatalogHttpFixture.h"
@@ -17,11 +18,14 @@
 #include "ITrackerBackend.h"
 #include "ITrackerBackendFactory.h"
 #include "JiraBackendInstancesPure.h"
+#include "ProjectListLookup.h"
 #include "TicketSyncService.h"
 
 #include <ghc/filesystem.hpp>
 #include <nlohmann/json.hpp>
 
+#include <chrono>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -44,7 +48,11 @@ class Site {
         ScriptPost("/rest/agile/1.0/sprint/7/issue", nlohmann::json::object());
         ScriptPost(kIssue + "/attachments", nlohmann::json::array({nlohmann::json{{"id", "5"}, {"filename", "a"}}}));
         Http.ScriptStatus(kIssue, 204, "PUT");
-        Http.ScriptJson("/rest/api/3/myself", nlohmann::json{{"accountId", "me"}});
+        Http.ScriptHandler("/rest/api/3/myself", [this](const httplib::Request& req) {
+            KeepAuthorization(req);
+            return nlohmann::json{{"accountId", "me"}};
+        });
+        Http.ScriptJson("/rest/api/3/field", nlohmann::json::array());
         Http.ScriptJson("/rest/api/3/attachment/meta", nlohmann::json{{"enabled", true}, {"uploadLimit", 1000000}});
         Http.ScriptJson(kIssue, nlohmann::json{{"fields", {{"attachment", nlohmann::json::array()}}}});
         Http.ScriptJson(kIssue + "/editmeta", nlohmann::json{{"fields", nlohmann::json::object()}});
@@ -71,11 +79,15 @@ class Site {
         Http.ScriptHandler(
             path,
             [this, body](const httplib::Request& req) {
-                std::lock_guard<std::mutex> lock(mutex_);
-                lastAuthorization_ = req.get_header_value("Authorization");
+                KeepAuthorization(req);
                 return body;
             },
             "POST");
+    }
+
+    void KeepAuthorization(const httplib::Request& req) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        lastAuthorization_ = req.get_header_value("Authorization");
     }
 
     mutable std::mutex mutex_;
@@ -272,6 +284,160 @@ TEST_CASE("#2734: a client built before any site was configured follows the conf
     ConfigManager::Save(cfg);
     CHECK(client->Mutations()->UpdateIssueFields("SMT-1", nlohmann::json{{"summary", "s"}}).IsOk());
     CHECK(site.Count(kIssue) == 1);
+}
+
+namespace {
+
+template <typename T> TrackerError ErrorOf(const Result<T, TrackerError>& result) {
+    return result.has_value() ? TrackerError::Ok() : result.error();
+}
+
+/// One read of the Jira client: what it requests, and the call, made with the caller's configuration. A path the
+/// loopback site does not script answers 404, which is still a counted request.
+struct SiteRead {
+    const char* Name;
+    std::string Path;
+    std::function<TrackerError(ITrackerBackend&, const TrackerConfig&)> Call;
+};
+
+std::vector<SiteRead> SearchReads() {
+    const auto never = []() { return false; };
+    std::vector<SiteRead> reads;
+    reads.push_back(
+        {"full sync", kSearch, [never](ITrackerBackend& client, const TrackerConfig& cfg) {
+             const ViewsStore views;
+             return client.Reader().FetchIssuesStreamed([](std::vector<CachedTicket>&&) {}, never, &cfg, &views).Error;
+         }});
+    reads.push_back(
+        {"full sync with the saved configuration", kSearch, [never](ITrackerBackend& client, const TrackerConfig&) {
+             const ViewsStore views;
+             return client.Reader()
+                 .FetchIssuesStreamed([](std::vector<CachedTicket>&&) {}, never, nullptr, &views)
+                 .Error;
+         }});
+    reads.push_back({"children", kSearch, [](ITrackerBackend& client, const TrackerConfig& cfg) {
+                         return ErrorOf(client.Reader().FetchChildrenOfKeys(cfg, {"SMT-1"}, ViewsStore()));
+                     }});
+    reads.push_back({"changed since", kSearch, [](ITrackerBackend& client, const TrackerConfig& cfg) {
+                         return ErrorOf(
+                             client.Reader().FetchIssuesChangedSince(cfg, ViewsStore(), std::chrono::minutes(5), {}));
+                     }});
+    reads.push_back({"view roster", kSearch, [never](ITrackerBackend& client, const TrackerConfig& cfg) {
+                         return ErrorOf(client.Reader().FetchViewRoster(cfg, ViewsStore(), never));
+                     }});
+    reads.push_back({"roster for keys", kSearch, [never](ITrackerBackend& client, const TrackerConfig& cfg) {
+                         return ErrorOf(client.Reader().FetchRosterForKeys(cfg, {"SMT-1"}, never));
+                     }});
+    reads.push_back({"child roster", kSearch, [never](ITrackerBackend& client, const TrackerConfig& cfg) {
+                         return ErrorOf(client.Reader().FetchChildRosterOfKeys(cfg, {"SMT-1"}, never));
+                     }});
+    reads.push_back({"keys of a view", kSearch, [](ITrackerBackend& client, const TrackerConfig& cfg) {
+                         return ErrorOf(client.Reader().FetchIssueKeysForView(cfg, ViewsStore()));
+                     }});
+    reads.push_back({"field changes", kSearch, [never](ITrackerBackend& client, const TrackerConfig& cfg) {
+                         return ErrorOf(client.Reader().FetchIssueFieldChanges(cfg, {"SMT-1"}, never));
+                     }});
+    reads.push_back({"issue exists", kIssue, [](ITrackerBackend& client, const TrackerConfig& cfg) {
+                         return ErrorOf(client.Reader().ProbeIssueExists(cfg, "SMT-1"));
+                     }});
+    reads.push_back({"user activity", kSearch, [](ITrackerBackend& client, const TrackerConfig& cfg) {
+                         TrackerActivityProgress progress;
+                         return ErrorOf(client.Activity()->FetchUserActivity(cfg, "acct", "2026-01-01", "2026-01-02",
+                                                                             "SMT", progress));
+                     }});
+    return reads;
+}
+
+std::vector<SiteRead> PeopleAndCatalogReads() {
+    std::vector<SiteRead> reads;
+    reads.push_back({"watchers", kIssue + "/watchers", [](ITrackerBackend& client, const TrackerConfig& cfg) {
+                         return ErrorOf(client.Collaboration()->FetchIssueWatchers(cfg, "SMT-1"));
+                     }});
+    reads.push_back({"votes", kIssue + "/votes", [](ITrackerBackend& client, const TrackerConfig& cfg) {
+                         return ErrorOf(client.Collaboration()->FetchIssueVotes(cfg, "SMT-1"));
+                     }});
+    reads.push_back({"people search", "/rest/api/3/user/search", [](ITrackerBackend& client, const TrackerConfig& cfg) {
+                         return ErrorOf(client.Collaboration()->SearchUsersByQuery(cfg, "ann"));
+                     }});
+    reads.push_back({"people by id", "/rest/api/3/user/bulk", [](ITrackerBackend& client, const TrackerConfig& cfg) {
+                         return ErrorOf(client.Collaboration()->FetchUsersByAccountIds(cfg, {"acct"}));
+                     }});
+    reads.push_back({"groups of a user", "/rest/api/3/user", [](ITrackerBackend& client, const TrackerConfig& cfg) {
+                         return ErrorOf(client.Activity()->FetchUserGroupNames(cfg, "acct"));
+                     }});
+    reads.push_back(
+        {"group members", "/rest/api/3/group/member", [](ITrackerBackend& client, const TrackerConfig& cfg) {
+             return ErrorOf(client.Activity()->FetchGroupMembers(cfg, "team"));
+         }});
+    reads.push_back({"field catalog", "/rest/api/3/field", [](ITrackerBackend& client, const TrackerConfig& cfg) {
+                         return ErrorOf(client.FieldCatalog()->FetchFieldCatalog(cfg, ""));
+                     }});
+    reads.push_back({"people of the field catalog", "/rest/api/3/users/search",
+                     [](ITrackerBackend& client, const TrackerConfig& cfg) {
+                         return ErrorOf(client.FieldCatalog()->FetchFieldCatalog(cfg, ""));
+                     }});
+    reads.push_back({"project components", "/rest/api/3/project/SMT/component",
+                     [](ITrackerBackend& client, const TrackerConfig& cfg) {
+                         return ErrorOf(client.FieldCatalog()->FetchProjectComponents(cfg, "SMT"));
+                     }});
+    reads.push_back({"project list", "/rest/api/3/project", [](ITrackerBackend& client, const TrackerConfig&) {
+                         return ErrorOf(client.Connectivity().ListProjectsTyped());
+                     }});
+    return reads;
+}
+
+std::vector<SiteRead> AllSiteReads() {
+    std::vector<SiteRead> reads = SearchReads();
+    const std::vector<SiteRead> more = PeopleAndCatalogReads();
+    reads.insert(reads.end(), more.begin(), more.end());
+    return reads;
+}
+
+nlohmann::json ProjectNamed(const std::string& key) {
+    return nlohmann::json::array({nlohmann::json{{"id", "1"}, {"key", key}, {"name", key}}});
+}
+
+} // namespace
+
+// Pins today's behaviour, which looks wrong: every read follows the active site, so a client of the other site
+// answers with the issues, people and fields of a site it does not belong to.
+TEST_CASE("#2445: a read made after the active Jira site switched goes to the active site") {
+    TwoSites sites;
+    const TrackerConfig live = sites.Switch();
+    for (const SiteRead& read : AllSiteReads()) {
+        CAPTURE(read.Name);
+        const int oldBefore = sites.Old.Count(read.Path);
+        const int newBefore = sites.New.Count(read.Path);
+        read.Call(*sites.Client, live);
+        CHECK(sites.New.Count(read.Path) > newBefore);
+        CHECK(sites.Old.Count(read.Path) == oldBefore);
+    }
+}
+
+TEST_CASE("#2445: the reachability probe and the browse link follow the active site") {
+    TwoSites sites;
+    const TrackerConfig live = sites.Switch();
+    CHECK(sites.Client->Connectivity().ProbeReachability(live).Kind ==
+          TrackerReachabilityProbeKind::AuthenticatedReachable);
+    CHECK(sites.New.Count("/rest/api/3/myself") == 1);
+    CHECK(sites.Old.Count("/rest/api/3/myself") == 0);
+    CHECK(sites.Client->Reader().BuildBrowseUrl(live, "SMT-1") == sites.New.Url("localhost") + "/browse/SMT-1");
+}
+
+TEST_CASE("#2445: the project list saved under the client's site comes from the active site") {
+    TwoSites sites;
+    sites.Old.Http.ScriptJson("/rest/api/3/project", ProjectNamed("OLD"));
+    sites.New.Http.ScriptJson("/rest/api/3/project", ProjectNamed("NEW"));
+    const std::string key = smatchet::cache_keys::ActiveJiraSiteCacheKey(ConfigManager::Load());
+    sites.Switch();
+    const std::shared_ptr<FakeLookupCache> store = std::make_shared<FakeLookupCache>();
+    const smatchet::projects::ProjectListOutcome online =
+        smatchet::projects::LoadProjectList(sites.Client->Connectivity(), store, key, /*offline=*/false);
+    REQUIRE_FALSE(online.Failed);
+    const smatchet::projects::ProjectListOutcome saved =
+        smatchet::projects::LoadProjectList(sites.Client->Connectivity(), store, key, /*offline=*/true);
+    REQUIRE(saved.Projects.size() == 1u);
+    CHECK(saved.Projects[0].key == "NEW");
 }
 
 namespace {
