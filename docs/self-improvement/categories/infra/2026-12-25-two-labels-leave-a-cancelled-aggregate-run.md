@@ -3,7 +3,8 @@
   GitHub counts the check of the newest check suite, also when that is the cancelled one. #3342 was green but `blocked`
   for 100 minutes that way (reported by the coordinator). On #3347 the cancelled run was the older one, so it did no harm.
   Workaround: re-run the cancelled run.
-  Concrete next action: none before #2870, which replaces the mechanism. After it merges, add two labels to one PR and
-  archive this entry if no cancelled run is left behind.
+  #2870 has since replaced the mechanism; whether two labels can still leave a cancelled run has not been checked.
+  Concrete next action: the next time a PR gets two labels at once, look at its `All checks green` runs and archive this
+  entry if the PR does not stay blocked.
   Status: open
   Last-reviewed: 2026-12-25
