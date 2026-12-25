@@ -243,6 +243,36 @@ void RegisterChangeThenCommit(ImGuiTestEngine* engine) {
     };
 }
 
+// A refresh that replaces the value under the open editor: the edit records the value it opened on, which the offline
+// replay compares with the server (ADR-0016), and apart from it the value it replaces.
+void RegisterRefreshUnderEditorKeepsBase(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DurationInlineEdit", "RefreshUnderTheEditor_KeepsTheOpeningBase");
+    t->UserData = &g_state;
+    t->GuiFunc = [](ImGuiTestContext* ctx) { DrawDurationEditorHarness(ctx); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        for (const bool refreshed : {false, true}) {
+            ResetFixture(/*seedValue=*/"");
+            StartEditing(/*currentValue=*/"");
+            ctx->SetRef("SmatchetTest::DurationInlineEdit");
+            ctx->Yield(2);
+            ctx->KeyChars("2h");
+            ctx->Yield(2);
+            if (refreshed) {
+                g_state.ticket.fieldValues[kFieldId] = "5h";
+            }
+            ctx->KeyPress(ImGuiKey_Enter);
+            ctx->Yield(2);
+            IM_CHECK(!IsEditing());
+            IM_CHECK_EQ(static_cast<int>(g_state.pendingEdits.size()), 1);
+            const PendingFieldEdit& e = g_state.pendingEdits.front();
+            IM_CHECK_NO_RET(e.HasOriginalValue);
+            IM_CHECK_STR_EQ_NO_RET(e.OriginalValue.c_str(), "");
+            IM_CHECK_EQ_NO_RET(e.HasReplacedValue, refreshed);
+            IM_CHECK_STR_EQ_NO_RET(e.ReplacedValue.c_str(), refreshed ? "5h" : "");
+        }
+    };
+}
+
 // ============================================================================
 // C. Escape after focusing an existing value → NO commit, session ends.
 // ============================================================================
@@ -1639,8 +1669,9 @@ extern "C" void SmatchetRegisterDurationInlineEditCommitTests(ImGuiTestEngine* e
     RegisterDisplayValueFollowsTheDrawingPane(engine);
     RegisterDisplayValueFallsBackToTheCatalog(engine);
     RegisterTextCellCtrlTab(engine);
-    RegisterExitEmptyUnchangedNoCommit(engine);                // A: empty unchanged exit → no PUT, ends
-    RegisterChangeThenCommit(engine);                          // B: type → Enter → exactly one commit
+    RegisterExitEmptyUnchangedNoCommit(engine); // A: empty unchanged exit → no PUT, ends
+    RegisterChangeThenCommit(engine);           // B: type → Enter → exactly one commit
+    RegisterRefreshUnderEditorKeepsBase(engine);
     RegisterEscapeCancelsNoCommit(engine);                     // C: Escape → no PUT, ends
     RegisterUnchangedExistingValueNoCommit(engine);            // D: existing unchanged → no PUT, ends
     RegisterTooLongStoredValueNeverCommits(engine);            // D2: too long for the buffer → no PUT, ends

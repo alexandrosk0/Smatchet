@@ -605,7 +605,7 @@ struct InlineEditEnd {
 // Commits, cancels or ends the edit. Ctrl+Enter writes nothing here: it leaves the value as a bulk command, which the
 // grid runs for the selected rows (the edited one included), so an unchanged value is applied to them too.
 void ConcludeInlineEdit(const std::string& issueId, const TrackerField& field, SpreadsheetState& state,
-                        std::vector<PendingFieldEdit>& pendingEdits, const std::string& originalValue,
+                        std::vector<PendingFieldEdit>& pendingEdits, const std::string& liveValue,
                         const InlineEditEnd& end) {
     if (end.Escape) {
         state.ClearEditing(); // cancel — never PUT
@@ -617,7 +617,14 @@ void ConcludeInlineEdit(const std::string& issueId, const TrackerField& field, S
         state.ClearEditing();
     } else if (!end.LoadedTruncated && ShouldCommitInlineFieldEdit(end.ExplicitSubmit, end.Deactivated,
                                                                    SmatchetTouchEdit::TouchBuild(), end.ValueChanged)) {
-        QueueEdit(issueId, field, {end.Text}, pendingEdits, originalValue);
+        // The base is what the edit opened on, so an offline replay asks about a value that arrived under the open
+        // editor (also when it is the user's own earlier save). An undo puts that newer value back.
+        PendingFieldEdit edit = MakeEdit(issueId, field, {end.Text}, state.EditInitialValue);
+        if (liveValue != state.EditInitialValue) {
+            edit.ReplacedValue = liveValue;
+            edit.HasReplacedValue = true;
+        }
+        pendingEdits.push_back(std::move(edit));
         state.ClearEditing();
         state.PendingEditExit = end.ExitAfter;
     } else if (ShouldEndInlineEdit(end.Escape, end.ExplicitSubmit, end.Deactivated)) {

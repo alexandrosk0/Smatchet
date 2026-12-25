@@ -134,7 +134,7 @@ struct PendingFieldEdit {
     ///   base = OriginalRichValue, mine = queued payload, theirs = current server content.
     /// Empty for non-ADF/HTML fields and for edits made before this field was introduced.
     std::string OriginalRichValue;
-    /// Original scalar DISPLAY value (CachedTicket::GetFieldValue) at edit-commit time — the
+    /// Original scalar DISPLAY value (CachedTicket::GetFieldValue) the edit was made from — the
     /// scalar twin of OriginalRichValue. Persisted with the offline queue entry so replay can
     /// detect a concurrent server change for non-rich fields (base vs re-fetched display). Empty
     /// for rich fields (which use OriginalRichValue) and for edits with no captured base. ADR-0016.
@@ -144,6 +144,10 @@ struct PendingFieldEdit {
     /// QueueEdit choke point for scalar edits, and by a long-text save when the tracker had no rich value; stays
     /// false for an edit with a rich base. See ADR-0016.
     bool HasOriginalValue = false;
+    /// The display value the edit replaces, when a refresh changed the cell under its open editor: OriginalValue is
+    /// then older, and an undo puts this one back. Only read when HasReplacedValue is set. Never persisted.
+    std::string ReplacedValue;
+    bool HasReplacedValue = false;
     /// The pane the edit was made in, latched when its pane enqueues it (#2260): the edit is sent to,
     /// queued for and applied in that pane even if focus moves first. Empty = the focused pane at dispatch.
     PendingActionTarget Target;

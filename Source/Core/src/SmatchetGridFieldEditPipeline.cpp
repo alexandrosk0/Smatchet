@@ -157,6 +157,11 @@ bool IsRecordableChange(const TrackerField& field, const std::string& before, co
            smatchet::grid::paste::IsFreeValueField(field);
 }
 
+// The value an undo of `edit` puts back: what the cell held when the edit was committed.
+const std::string& ValueBefore(const PendingFieldEdit& edit) {
+    return edit.HasReplacedValue ? edit.ReplacedValue : edit.OriginalValue;
+}
+
 // Which single edits the history records: a scalar write with a captured base, made in a pane, that is not itself an
 // undo, a redo or a bulk row (a bulk job records one entry for all its rows), and that an undo can take back.
 bool IsRecordable(const PendingFieldEdit& edit) {
@@ -164,7 +169,7 @@ bool IsRecordable(const PendingFieldEdit& edit) {
         edit.Target.PaneId.empty()) {
         return false;
     }
-    return IsRecordableChange(edit.Field, edit.OriginalValue, edit.Values);
+    return IsRecordableChange(edit.Field, ValueBefore(edit), edit.Values);
 }
 
 // A user's new edit in a pane ends that pane's redo chain.
@@ -187,9 +192,9 @@ void RecordUndoEntries(UiDrawSession& d, std::vector<PendingFieldEdit>& edits) {
         CellChange change;
         change.IssueId = edit.IssueId;
         change.FieldId = edit.Field.Id;
-        change.Before = UndoBeforeValues(edit.Field, edit.OriginalValue);
+        change.Before = UndoBeforeValues(edit.Field, ValueBefore(edit));
         change.After = edit.Values;
-        change.BeforeDisplay = edit.OriginalValue;
+        change.BeforeDisplay = ValueBefore(edit);
         entry.Changes.push_back(std::move(change));
         edit.UndoEntryId = d.gridUndo.Push(std::move(entry));
         GridUndoContext context;
