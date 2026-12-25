@@ -16,6 +16,8 @@ This is **not** a strict lint zone (the strict plugin zone is `Source/Plugins/Mc
 - **Plugin TUs stay off `AppController.h` where they can.** New draw TUs take `IAppThreading&` and `UiDrawSession&`, so the `app-controller-fan-in` ratchet does not grow.
 - **Config keys, schema ids and localization keys are fixed.** The `ai_voice.dictation.*` and `ai_voice.diagnostics.*` schema rows stay in core (`PreferencesSchema.cpp`); the `whisper.preferences.*` and banner localization keys keep their names.
 
+- **One clip step at a time.** A press, a release and the capture part of `OnStop` each run under `PhaseEState::clipMutex` (hook thread, command thread, and the background task that ends a cancelled or too long clip). Read `app` once, under it. Never hold it while joining the hook thread, and do not take it on the UI thread outside `OnStop` and the `whisper.simulate-*` test commands: stopping the microphone can take 200 ms.
+
 ## Before you edit
 
 - **File map.** `WhisperPlugin.{h,cpp}` is the plugin (hotkey, capture, worker state machine, capabilities); `WhisperSetupBanner.{h,cpp}` the banner; `WhisperPreferencesPage.{h,cpp}` the preferences page; `ModelCatalog` / `ModelDownloader` / `ModelDownloadPolicy` the local model fetch; `WhisperApiClient` / `WhisperApiKeyResolve` the cloud path; `WhisperLocal` the whisper.cpp wrapper; `HotkeyParse` / `GlobalHotkey_Win32` the push-to-talk hook; `SilenceTrim` / `WavWriter` / `WindowsAudioCapture` the audio path.

@@ -79,6 +79,7 @@ class HotkeyTapLatch {
             return OnWatchDo::Wait;
         }
         latched_ = false;
+        ending_ = true;
         return OnWatchDo::Stop;
     }
 
@@ -88,7 +89,17 @@ class HotkeyTapLatch {
         std::lock_guard<std::mutex> lock(mutex_);
         const bool was = latched_;
         latched_ = false;
+        ending_ = ending_ || was;
         cancelled_ = true;
+        return was;
+    }
+
+    /// True once after Watch() or CancelLatched() left a clip for a worker to end. A press that comes before the worker
+    /// takes it, and ends the clip before it starts its own; the worker then finds nothing to do.
+    bool TakeEnding() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const bool was = ending_;
+        ending_ = false;
         return was;
     }
 
@@ -97,6 +108,7 @@ class HotkeyTapLatch {
     bool latched_ = false;
     bool ignoreRelease_ = false;
     bool cancelled_ = false;
+    bool ending_ = false;
     std::uint64_t clip_ = 0;
     std::int64_t startedAtMs_ = 0;
 };

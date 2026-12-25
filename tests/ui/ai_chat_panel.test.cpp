@@ -24,7 +24,7 @@
 #include "AppController.h"
 #include "AssistantPanelTestHelpers.h"
 #include "Commands/Scenarios/UiTestScenario.h"
-#include "IconsFontAwesome6.h"         // ICON_FA_TRASH — mirrors the production header-button label
+#include "IconsFontAwesome6.h"         // ICON_FA_COPY, ICON_FA_THUMBTACK — mirror the production button labels
 #include "SmatchetChatPersistWorker.h" // chat_persist::EnqueueAppendAndTrim / Enqueue(ClearAll)
 #include "SmatchetImGuiFonts.h"        // SmatchetAreFaIconsLoaded
 #include "SmatchetUiSession.h"
@@ -48,16 +48,6 @@ using namespace assistant_ui_test;
 bool SeedAndOpenPanel(ImGuiTestContext* ctx, bool pinFirst) {
     SeedHistory(/*turnCount=*/2, pinFirst);
     return OpenAssistantPanel(ctx);
-}
-
-// Click the header clear button, mirroring its production label (FA trash glyph when the icon font
-// is loaded, else the "Clear" text fallback), and wait for the confirm modal to go live.
-bool OpenClearConfirm(ImGuiTestContext* ctx, const char* panelRef) {
-    ctx->SetRef(panelRef);
-    const std::string clearRef =
-        SmatchetAreFaIconsLoaded() ? std::string("**/") + ICON_FA_TRASH : std::string("**/Clear");
-    ctx->ItemClick(clearRef.c_str());
-    return YieldUntil(ctx, [] { return WindowIsLive("##ConfirmClearChat"); });
 }
 
 // Clears the conversation the way a user does: the trash button, then "Clear" in the confirm. The test

@@ -1181,11 +1181,14 @@ void AdvanceQueuedMessage(AppController& app, UiDrawSession& d, const ViewDefini
         d, canSend, [&](const std::string& text) { return SendAiTurn(app, d, activeView, ctrl, text); });
 }
 
-// Stop the reply. The user is taking over, so a waiting message is not sent: its text goes back into the box.
+// Stop the reply. The user is taking over, so nothing is sent on its own: a waiting message goes back into the box, and
+// dictated text stays there.
 void StopReply(UiDrawSession& d, AiAssistantController* ctrl) {
     if (ctrl != nullptr) {
         ctrl->Cancel();
     }
+    s_pendingAutoSend.store(false, std::memory_order_release);
+    smatchet::ai::AiComposerStopAutoSend();
     smatchet::ai::AiComposerGiveBackQueued(d);
 }
 
@@ -1580,7 +1583,11 @@ void DrawAssistantHeaderRow(AppController& app, UiDrawSession& d) {
             smatchet::ui::ConfirmFooterSpec spec = smatchet::ui::DestructiveFooter("Clear");
             spec.ButtonSize = ImVec2(120, 0);
             if (smatchet::ui::ConfirmFooter(s_clearChatDialog, spec) == smatchet::dialogkeys::ConfirmPick::Primary) {
-                ClearConversationWithUndo(d);
+                if (d.assistantInFlight) { // a reply started behind the question
+                    smatchet::ai::AiComposerNoteClearBusy(d);
+                } else {
+                    ClearConversationWithUndo(d);
+                }
                 ImGui::CloseCurrentPopup();
             }
             smatchet::ui::EndDialog(s_clearChatDialog);
@@ -1694,7 +1701,7 @@ void RegisterAssistantDictationInput() {
     if (!s_autoSendCallbackRegistered) {
         s_autoSendCallbackRegistered = true;
         g_dictationRouter.SetAiAssistantSendCallback(
-            []() { s_pendingAutoSend.store(true, std::memory_order_release); });
+            []() { s_pendingAutoSend.store(smatchet::ai::AiComposerTakesAutoSend(), std::memory_order_release); });
     }
 }
 
@@ -1852,7 +1859,6 @@ void SmatchetDrawAiAssistantPanel(AppController& app, UiDrawSession& d, const Vi
             // registration is dropped only when the panel actually closes
             // (`!d.assistantPanelOpen`) at the top of this function.
             AdvanceQueuedMessage(app, d, activeView);
-            smatchet::ai::AiComposerHoldAutoSend();
             PersistOpenStateImmediate(d);
             return;
         }

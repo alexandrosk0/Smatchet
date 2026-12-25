@@ -31,11 +31,13 @@
 
 #include <nlohmann/json.hpp> // UiDrawSession's vector<json> members need the complete type
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -434,6 +436,138 @@ void RegisterEndToEndProbe(ImGuiTestEngine* engine) {
     };
 }
 
+// Dictation switched on in the settings file, with tap to start and stop. Put back at the end.
+struct TapDictationScope {
+    explicit TapDictationScope(int maxClipSec) : saved(ConfigManager::Load()) {
+        TrackerConfig disk = saved;
+        disk.WhisperEnabled = true;
+        disk.WhisperSetupCompleted = true;
+        disk.WhisperTapToToggle = true;
+        disk.WhisperMaxClipSec = maxClipSec;
+        ConfigManager::Save(disk);
+    }
+    ~TapDictationScope() { ConfigManager::Save(saved); }
+    TapDictationScope(const TapDictationScope&) = delete;
+    TapDictationScope& operator=(const TapDictationScope&) = delete;
+
+    TrackerConfig saved;
+};
+
+// A capture device whose stop takes `stopFor`, as joining the real capture thread does. It holds no audio, so a clip
+// that ends is never sent anywhere.
+struct SlowStopDevice {
+    explicit SlowStopDevice(std::chrono::milliseconds stopFor) {
+        auto fake = std::make_shared<smatchet::whisper::WindowsAudioCapture::FakeDevice>();
+        const std::shared_ptr<Counts> c = counts;
+        fake->onStop = [c, stopFor]() {
+            c->entered.fetch_add(1);
+            std::this_thread::sleep_for(stopFor);
+            c->left.fetch_add(1);
+        };
+        smatchet::whisper::WindowsAudioCapture::SetFakeDeviceForTests(std::move(fake));
+    }
+    ~SlowStopDevice() { smatchet::whisper::WindowsAudioCapture::SetFakeDeviceForTests(nullptr); }
+    SlowStopDevice(const SlowStopDevice&) = delete;
+    SlowStopDevice& operator=(const SlowStopDevice&) = delete;
+
+    struct Counts {
+        std::atomic<int> entered{0};
+        std::atomic<int> left{0};
+    };
+    std::shared_ptr<Counts> counts = std::make_shared<Counts>();
+};
+
+template <typename Pred> bool YieldForMs(ImGuiTestContext* ctx, int ms, Pred pred) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    while (std::chrono::steady_clock::now() < deadline) {
+        ctx->Yield();
+        if (pred()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// A clip kept recording by a tap is cancelled, which ends the microphone on a worker. The key pressed again meanwhile
+// starts a new clip: it is not lost, and the end of the old one does not switch it off.
+void RegisterPressDuringBackgroundRelease(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "WhisperCapture", "PressWhileACancelledClipEnds_StartsANewClip");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!CanRun(ctx) || WhisperPlugin::InstanceForUi() == nullptr) {
+            return;
+        }
+        FakeHookScope fake;
+        std::string err;
+        IM_CHECK(WhisperPlugin::InstanceForUi()->ReregisterHotkey(kDefaultHotkey, err));
+        const TapDictationScope settings(/*maxClipSec=*/60);
+        const SlowStopDevice device(std::chrono::milliseconds(300));
+        const auto tap = [&fake]() {
+            fake.hook->onPress();
+            fake.hook->onRelease();
+        };
+
+        // First with the old clip's end under way, then with a press that can come before its worker runs at all.
+        for (const bool stopUnderWay : {true, false}) {
+            tap();
+            IM_CHECK(g_dictationRouter.IsRecordingLatched());
+            const int entered = device.counts->entered.load();
+            const int left = device.counts->left.load();
+            g_dictationRouter.RequestDiscard(); // Esc on the overlay
+            IM_CHECK(!g_dictationRouter.IsRecording());
+            if (stopUnderWay) {
+                IM_CHECK(YieldForMs(ctx, 5000, [&] { return device.counts->entered.load() > entered; }));
+            }
+            std::thread hookThread(tap);
+            hookThread.join();
+            const bool oldEnded = YieldForMs(ctx, 5000, [&] { return device.counts->left.load() > left; });
+            YieldForMs(ctx, 100, [] { return false; }); // whatever the old clip's end still does
+            const bool recording = g_dictationRouter.IsRecordingLatched();
+            const bool transcribing = g_dictationRouter.IsTranscribing();
+            g_dictationRouter.RequestDiscard();
+            IM_CHECK(oldEnded);
+            IM_CHECK(recording);
+            IM_CHECK(!transcribing);
+            IM_CHECK(YieldForMs(ctx, 5000, [&] { return device.counts->left.load() >= left + 2; }));
+            YieldForMs(ctx, 50, [] { return false; });
+            IM_CHECK_EQ(device.counts->left.load(), left + 2); // each clip was ended once
+        }
+    };
+}
+
+// The app closes while the clip limit is ending a clip on a worker: OnStop waits for it instead of taking the app away
+// from under it.
+void RegisterStopDuringBackgroundRelease(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "WhisperCapture", "PluginStopWhileTheClipLimitEndsAClip");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        WhisperPlugin* const plugin = WhisperPlugin::InstanceForUi();
+        if (!CanRun(ctx) || plugin == nullptr) {
+            return;
+        }
+        FakeHookScope fake;
+        std::string err;
+        IM_CHECK(plugin->ReregisterHotkey(kDefaultHotkey, err));
+        const TapDictationScope settings(/*maxClipSec=*/1);
+        const SlowStopDevice device(std::chrono::milliseconds(300));
+        fake.hook->onPress();
+        fake.hook->onRelease();
+        IM_CHECK(g_dictationRouter.IsRecordingLatched());
+        IM_CHECK(YieldForMs(ctx, 10000, [&] { return device.counts->entered.load() == 1; }));
+        plugin->OnStop();
+        const int endedAtStop = device.counts->left.load();
+        std::this_thread::sleep_for(
+            std::chrono::milliseconds(500)); // the worker runs on after a stop that did not wait
+        plugin->OnStart(*SmatchetActiveUiTestAppController());
+        IM_CHECK_EQ(endedAtStop, 1);
+        IM_CHECK(!g_dictationRouter.IsRecording());
+        IM_CHECK_EQ(device.counts->entered.load(), 1);
+        fake.hook->onPress(); // started again, it still records
+        const bool recording = g_dictationRouter.IsRecording();
+        g_dictationRouter.RequestDiscard();
+        fake.hook->onRelease();
+        IM_CHECK(recording);
+    };
+}
+
 // The page went away with a capture armed (another category, a closed window): it comes back with nothing armed, and a
 // combo pressed meanwhile or then is not written.
 void RegisterPageAwayDropsCapture(ImGuiTestEngine* engine) {
@@ -467,6 +601,8 @@ extern "C" void SmatchetRegisterWhisperHotkeyCaptureTests(ImGuiTestEngine* engin
     RegisterHotRebind(engine);
     RegisterMicrophoneProbe(engine);
     RegisterEndToEndProbe(engine);
+    RegisterPressDuringBackgroundRelease(engine);
+    RegisterStopDuringBackgroundRelease(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS && SMATCHET_WITH_WHISPER

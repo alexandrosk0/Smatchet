@@ -73,12 +73,13 @@ constexpr double kAiAutoSendDelaySec = 1.5;
 
 enum class AiAutoSendStep { Idle, Waiting, SendNow };
 
-/// The countdown before a dictated message is sent.
+/// The countdown before a dictated message is sent. `frame` is the UI frame of the call.
 class AiAutoSendCountdown {
   public:
-    void Start(double now, const std::string& text) {
+    void Start(double now, int frame, const std::string& text) {
         if (!text.empty()) {
-            fireAt_ = now + kAiAutoSendDelaySec;
+            Hold(now);
+            lastFrame_ = frame;
             text_ = text;
             active_ = true;
         }
@@ -87,11 +88,16 @@ class AiAutoSendCountdown {
     bool Active() const { return active_; }
     /// The user cannot see the cue now: the full wait starts again.
     void Hold(double now) { fireAt_ = now + kAiAutoSendDelaySec; }
+    /// Every frame the cue is shown; after a frame without it (a hidden tab, another page) the full wait starts again.
     /// `text` is what the box holds. A change means the user is editing it: nothing is sent.
-    AiAutoSendStep Step(double now, const std::string& text) {
+    AiAutoSendStep Step(double now, int frame, const std::string& text) {
         if (!active_) {
             return AiAutoSendStep::Idle;
         }
+        if (frame - lastFrame_ > 1) {
+            Hold(now);
+        }
+        lastFrame_ = frame;
         if (text != text_) {
             active_ = false;
             return AiAutoSendStep::Idle;
@@ -106,6 +112,7 @@ class AiAutoSendCountdown {
   private:
     bool active_ = false;
     double fireAt_ = 0.0;
+    int lastFrame_ = 0;
     std::string text_;
 };
 

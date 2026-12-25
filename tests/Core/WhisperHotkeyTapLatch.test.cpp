@@ -84,6 +84,31 @@ TEST_CASE("HotkeyTapLatch: a cancel while latched has the caller end the capture
     CHECK(latch.Press() == Press::Start);
 }
 
+TEST_CASE("HotkeyTapLatch: a clip ended by a cancel or the limit is ended by one caller only") {
+    HotkeyTapLatch latch;
+    CHECK_FALSE(latch.TakeEnding());
+    latch.Press();
+    latch.Started(1000);
+    CHECK_FALSE(latch.CancelLatched()); // the key is down: its release ends the clip
+    CHECK_FALSE(latch.TakeEnding());
+    latch.Release(1010, true, true);
+
+    latch.Press();
+    latch.Started(2000);
+    latch.Release(2010, true, true);
+    CHECK(latch.CancelLatched());
+    CHECK_FALSE(latch.CancelLatched()); // a second Esc does not take it back
+    CHECK(latch.TakeEnding());          // the next press or the worker, whichever is first
+    CHECK_FALSE(latch.TakeEnding());
+
+    latch.Press();
+    latch.Started(3000);
+    latch.Release(3010, true, true);
+    CHECK(latch.Watch(latch.LatchedClip(), 63000, 60000) == HotkeyTapLatch::OnWatchDo::Stop);
+    CHECK(latch.TakeEnding());
+    CHECK_FALSE(latch.TakeEnding());
+}
+
 TEST_CASE("HotkeyTapLatch: the setting turned off while latched still lets the next press end the clip") {
     HotkeyTapLatch latch;
     latch.Press();

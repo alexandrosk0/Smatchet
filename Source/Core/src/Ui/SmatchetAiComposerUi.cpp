@@ -48,6 +48,7 @@ struct ComposerState {
     std::string NoteText; // what the box held when the note appeared
 
     AiAutoSendCountdown AutoSend;
+    bool ClipStopped = false; // the reply was stopped while a clip was being transcribed: that text is not sent
 
     AiPromptRecall Recall;
     int PrevCaret = 0; // the caret as of the last draw: the arrow has moved it by the time the callback runs
@@ -84,6 +85,10 @@ void ShowNote(const UiDrawSession& d, Note note) {
     s_box.NoteText = d.assistantInputBuf;
 }
 
+AiSlashList SlashListFor(const UiDrawSession& d) {
+    return BuildAiSlashList(d.assistantInputBuf, KnownModels(AiResolveProvider(d.cfg.AiProviderKind)));
+}
+
 void RebuildSlashList(const UiDrawSession& d) {
     const std::string& text = d.assistantInputBuf;
     if (text.empty() || text[0] != '/') {
@@ -101,7 +106,7 @@ void RebuildSlashList(const UiDrawSession& d) {
         s_box.SlashScroll = true;
         s_box.SlashText = text;
     }
-    s_box.Slash = BuildAiSlashList(text, KnownModels(AiResolveProvider(d.cfg.AiProviderKind)));
+    s_box.Slash = SlashListFor(d);
     s_box.SlashSelected = (std::max)(0, (std::min)(s_box.SlashSelected, static_cast<int>(s_box.Slash.Rows.size()) - 1));
 }
 
@@ -248,6 +253,8 @@ int ComposerInputCallback(ImGuiInputTextCallbackData* data) {
 void AiComposerBind(char* buf, std::size_t cap) {
     s_box.Buf = buf;
     s_box.Cap = cap;
+    // A clip's text, its auto-send and the end of its transcription arrive together, between two frames.
+    s_box.ClipStopped = s_box.ClipStopped && g_dictationRouter.IsTranscribing();
 }
 
 void AiComposerStoreDraft(const UiDrawSession& d) {
@@ -342,7 +349,8 @@ bool AiComposerRunSlashCommand(UiDrawSession& d, bool enterPressed) {
     if (clicked < 0 && !s_box.SlashTab && !enterPressed) {
         return false;
     }
-    RebuildSlashList(d); // the key can land on the frame that typed the last letter
+    s_box.SlashDismissed = false; // Esc closed the list, but Enter still runs the command
+    RebuildSlashList(d);          // the key can land on the frame that typed the last letter
     if (!s_box.Slash.IsCommand) {
         return false;
     }
@@ -356,7 +364,7 @@ bool AiComposerRunSlashCommand(UiDrawSession& d, bool enterPressed) {
         return true;
     }
     if (row.Kind == AiSlashKind::Clear && d.assistantInFlight) {
-        ShowNote(d, Note::ClearBusy); // same rule as the header's Clear button
+        AiComposerNoteClearBusy(d); // same rule as the header's Clear button
         return true;
     }
     if (row.Kind == AiSlashKind::Clear) {
@@ -389,6 +397,8 @@ bool AiComposerTakeEsc() {
     }
     return true;
 }
+
+void AiComposerNoteClearBusy(const UiDrawSession& d) { ShowNote(d, Note::ClearBusy); }
 
 bool AiComposerHasQueued() { return !s_box.Queued.empty(); }
 
@@ -437,23 +447,30 @@ void AiComposerAdvanceQueue(UiDrawSession& d, bool canSend, const std::function<
 }
 
 void AiComposerStartAutoSend(const UiDrawSession& d) {
-    RebuildSlashList(d);
-    if (!s_box.Slash.IsCommand) { // a command never goes out as a message; Enter runs it
-        s_box.AutoSend.Start(Now(), d.assistantInputBuf);
+    if (!SlashListFor(d).IsCommand) { // a command never goes out as a message; Enter runs it
+        s_box.AutoSend.Start(Now(), ImGui::GetFrameCount(), d.assistantInputBuf);
     }
 }
+
+void AiComposerStopAutoSend() {
+    s_box.AutoSend.Cancel();
+    s_box.ClipStopped = g_dictationRouter.IsTranscribing();
+}
+
+bool AiComposerTakesAutoSend() { return !s_box.ClipStopped; }
 
 bool AiComposerAutoSendDue(const UiDrawSession& d) {
     if (!s_box.AutoSend.Active()) {
         return false;
     }
-    if (g_dictationRouter.IsRecording() || g_dictationRouter.IsTranscribing()) {
-        s_box.AutoSend.Hold(Now()); // the user is dictating the next sentence
+    const bool dictating = g_dictationRouter.IsRecording() || g_dictationRouter.IsTranscribing();
+    // Behind a dialog or a menu neither Esc nor the row's Cancel reaches the wait.
+    const bool covered = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+    if (dictating || covered) {
+        s_box.AutoSend.Hold(Now());
     }
-    return s_box.AutoSend.Step(Now(), d.assistantInputBuf) == AiAutoSendStep::SendNow;
+    return s_box.AutoSend.Step(Now(), ImGui::GetFrameCount(), d.assistantInputBuf) == AiAutoSendStep::SendNow;
 }
-
-void AiComposerHoldAutoSend() { s_box.AutoSend.Hold(Now()); }
 
 void AiComposerPanelClosed(UiDrawSession& d) {
     s_box.AutoSend.Cancel();

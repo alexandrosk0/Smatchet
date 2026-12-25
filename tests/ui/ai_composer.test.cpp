@@ -39,6 +39,7 @@ using namespace assistant_ui_test;
 using smatchet::ai::AiComposerStateForTest;
 
 const char* const kQueueCancelRef = "**/Cancel##AiQueueCancel";
+const char* const kReplyCancelRef = "**/Cancel";
 const char* const kAutoSendCancelRef = "**/Cancel##AiAutoSendCancel";
 
 /// What the stub client does with the turn it holds. Set on the UI thread, read
@@ -411,6 +412,29 @@ void RegisterSlashCommands(ImGuiTestEngine* engine) {
         ctx->Yield(2);
         IM_CHECK_STR_EQ(g_ui.assistantInputBuf.c_str(), "/mox");
     };
+
+    ImGuiTest* escEnter = IM_REGISTER_TEST(engine, "AiComposer", "SlashList_EnterAfterEscStillRunsTheCommand");
+    escEnter->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!AssistantAvailable(ctx)) {
+            return;
+        }
+        ComposerCase c(ctx);
+        IM_CHECK(c.Ready());
+        SeedHistory(/*turnCount=*/2, /*pinFirst=*/false);
+        IM_CHECK(TypeIntoMessageBox(ctx, "/clear"));
+        ctx->Yield(2);
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(2);
+        IM_CHECK_EQ(AiComposerStateForTest().SlashRows, 0);
+        ctx->KeyPress(ImGuiKey_Enter);
+        const bool asked = YieldUntil(ctx, [] { return WindowIsLive("##ConfirmClearChat"); });
+        IM_CHECK_EQ(c.Turns(), 0); // not sent as a message
+        IM_CHECK(asked);
+        ctx->SetRef("##ConfirmClearChat");
+        ctx->ItemClick("Cancel");
+        IM_CHECK(YieldUntil(ctx, [] { return !WindowIsLive("##ConfirmClearChat"); }));
+        ctx->SetRef("Smatchet Assistant");
+    };
 }
 
 #if defined(SMATCHET_WITH_WHISPER)
@@ -428,10 +452,10 @@ void ReleaseDictationKey() {
 /// A canned transcription for the plugin's own press and release paths.
 class MockSpeech {
   public:
-    explicit MockSpeech(const char* text) {
+    explicit MockSpeech(const char* text, int delayMs = 1) {
         WhisperPlugin::MockTranscription mock;
         mock.text = text;
-        mock.delay = std::chrono::milliseconds(1);
+        mock.delay = std::chrono::milliseconds(delayMs);
         WhisperPlugin::SetMockTranscription(mock);
     }
     ~MockSpeech() { WhisperPlugin::ClearMockTranscription(); }
@@ -547,6 +571,101 @@ void RegisterAutoSendEsc(ImGuiTestEngine* engine) {
     };
 }
 
+/// A reply is coming in and the caret is in the empty box: what is dictated now would wait for that reply.
+bool ReplyComingAndBoxReady(ImGuiTestContext* ctx, ComposerCase& c) {
+    SaveDictationSettings(/*autoSend=*/true, /*tapToToggle=*/false);
+    if (!c.SendAndHold("first")) {
+        return false;
+    }
+    ctx->ItemInput(kAiInputRef);
+    return true;
+}
+
+// Stopping the reply is the user taking over: a sentence dictated for after it is not sent on its own.
+void RegisterStopEndsAutoSend(ImGuiTestEngine* engine) {
+    ImGuiTest* counting = IM_REGISTER_TEST(engine, "AiComposer", "StopReply_EndsTheAutoSendWait");
+    counting->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!AssistantAvailable(ctx)) {
+            return;
+        }
+        ComposerCase c(ctx);
+        IM_CHECK(c.Ready());
+        IM_CHECK(ReplyComingAndBoxReady(ctx, c));
+        MockSpeech speech("Summarise this.");
+        PressDictationKey();
+        ReleaseDictationKey();
+        IM_CHECK(YieldUntil(ctx, [] { return AiComposerStateForTest().AutoSendWaiting; }, 2000));
+        ctx->ItemClick(kReplyCancelRef);
+        IM_CHECK(YieldUntil(ctx, [] { return !g_ui.assistantInFlight; }, 600));
+        IM_CHECK(!YieldForSeconds(ctx, 2.0, [&] { return c.Turns() != 1; }));
+        IM_CHECK(!AiComposerStateForTest().AutoSendWaiting);
+        IM_CHECK_STR_EQ(g_ui.assistantInputBuf.c_str(), "Summarise this.");
+    };
+
+    ImGuiTest* transcribing = IM_REGISTER_TEST(engine, "AiComposer", "StopReply_KeepsAClipStillTranscribedUnsent");
+    transcribing->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!AssistantAvailable(ctx)) {
+            return;
+        }
+        ComposerCase c(ctx);
+        IM_CHECK(c.Ready());
+        IM_CHECK(ReplyComingAndBoxReady(ctx, c));
+        {
+            MockSpeech speech("Late sentence.", /*delayMs=*/1500);
+            PressDictationKey();
+            ReleaseDictationKey();
+            ctx->ItemClick(kReplyCancelRef);
+            IM_CHECK(g_dictationRouter.IsTranscribing()); // Stop came before the text
+            ctx->ItemInput(kAiInputRef);
+            IM_CHECK(YieldForSeconds(ctx, 10.0, [] { return !g_dictationRouter.IsTranscribing(); }));
+        }
+        IM_CHECK(!YieldForSeconds(ctx, 2.0, [&] { return c.Turns() != 1; }));
+        IM_CHECK_STR_EQ(g_ui.assistantInputBuf.c_str(), "Late sentence.");
+
+        // Only that clip: the next sentence is sent as the setting says.
+        MockSpeech speech("Next one.");
+        PressDictationKey();
+        ReleaseDictationKey();
+        IM_CHECK(YieldForSeconds(ctx, 6.0, [&] { return c.Turns() == 2; }));
+    };
+}
+
+// While a dialog covers the box, neither Esc nor the wait's Cancel can be reached: the wait stands still. A reply
+// that started behind the clear question keeps the conversation.
+void RegisterClearDialogHoldsAutoSend(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiComposer", "ClearQuestion_HoldsTheAutoSendWait");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!AssistantAvailable(ctx)) {
+            return;
+        }
+        ComposerCase c(ctx);
+        IM_CHECK(c.Ready());
+        SaveDictationSettings(/*autoSend=*/true, /*tapToToggle=*/false);
+        SeedHistory(/*turnCount=*/2, /*pinFirst=*/false);
+        ctx->ItemInput(kAiInputRef);
+        MockSpeech speech("Hold on.");
+        PressDictationKey();
+        ReleaseDictationKey();
+        IM_CHECK(YieldUntil(ctx, [] { return AiComposerStateForTest().AutoSendWaiting; }, 2000));
+        IM_CHECK(OpenClearConfirm(ctx, "Smatchet Assistant"));
+        const bool sent = YieldForSeconds(ctx, 2.5, [&] { return c.Turns() != 0; });
+        const bool waiting = AiComposerStateForTest().AutoSendWaiting;
+
+        g_ui.assistantInFlight = true; // as a turn started by a command would
+        ctx->SetRef("##ConfirmClearChat");
+        ctx->ItemClick("Clear");
+        const bool closed = YieldUntil(ctx, [] { return !WindowIsLive("##ConfirmClearChat"); });
+        const int turnsKept = static_cast<int>(g_ui.assistantHistory.size());
+        g_ui.assistantInFlight = false;
+        ctx->SetRef("Smatchet Assistant");
+        IM_CHECK(!sent);
+        IM_CHECK(waiting);
+        IM_CHECK(closed);
+        IM_CHECK_EQ(turnsKept, 2);
+        IM_CHECK(YieldForSeconds(ctx, 6.0, [&] { return c.Turns() == 1; })); // and goes on afterwards
+    };
+}
+
 // The tap setting: a tap keeps recording, the next press ends the clip. Cancel
 // on the overlay ends it too.
 void RegisterTapToToggle(ImGuiTestEngine* engine) {
@@ -633,6 +752,8 @@ extern "C" void SmatchetRegisterAiComposerTests(ImGuiTestEngine* engine) {
     RegisterDictationWithPanelClosed(engine);
     RegisterAutoSendWaits(engine);
     RegisterAutoSendEsc(engine);
+    RegisterStopEndsAutoSend(engine);
+    RegisterClearDialogHoldsAutoSend(engine);
     RegisterTapToToggle(engine);
     RegisterTapClipLimit(engine);
 #endif

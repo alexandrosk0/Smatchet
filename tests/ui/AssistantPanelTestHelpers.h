@@ -6,7 +6,9 @@
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
 #include "AiTypes.h"
+#include "IconsFontAwesome6.h" // ICON_FA_TRASH — mirrors the production header-button label
 #include "SmatchetChatPersistWorker.h"
+#include "SmatchetImGuiFonts.h" // SmatchetAreFaIconsLoaded
 #include "SmatchetUiSession.h"
 
 #include "imgui.h"
@@ -162,6 +164,16 @@ inline bool TypeIntoMessageBox(ImGuiTestContext* ctx, const char* text) {
     ctx->KeyChars(text);
     const std::string want(text);
     return YieldUntil(ctx, [&] { return g_ui.assistantInputBuf == want; }, 90);
+}
+
+/// Click the header clear button, mirroring its production label (FA trash glyph when the icon font
+/// is loaded, else the "Clear" text fallback), and wait for the confirm modal to go live.
+inline bool OpenClearConfirm(ImGuiTestContext* ctx, const char* panelRef) {
+    ctx->SetRef(panelRef);
+    const std::string clearRef =
+        SmatchetAreFaIconsLoaded() ? std::string("**/") + ICON_FA_TRASH : std::string("**/Clear");
+    ctx->ItemClick(clearRef.c_str());
+    return YieldUntil(ctx, [] { return WindowIsLive("##ConfirmClearChat"); });
 }
 
 /// Enqueue a ClearAll op and let the worker flush it, so persisted rows from a prior run / sibling

@@ -53,6 +53,9 @@ bool AiComposerClearPending();
 /// True once after /clear: the panel opens its confirm for it.
 bool AiComposerTakeClearRequest();
 
+/// Says that the conversation cannot be cleared while a reply is coming in.
+void AiComposerNoteClearBusy(const UiDrawSession& d);
+
 /// Esc cancels the wait before a dictated send, else closes the command list. True when it did either.
 bool AiComposerTakeEsc();
 
@@ -69,10 +72,13 @@ void AiComposerAdvanceQueue(UiDrawSession& d, bool canSend, const std::function<
 
 /// Starts the wait before the dictated message in the box is sent; a command is left for Enter.
 void AiComposerStartAutoSend(const UiDrawSession& d);
-/// True once, when the wait is over and the text was not changed.
+/// The user stopped the reply: neither the message that waits to be sent nor a clip still being transcribed goes out.
+void AiComposerStopAutoSend();
+/// Asked when the text of a clip has landed and would be sent: false for the clip a stop has taken out.
+bool AiComposerTakesAutoSend();
+/// Each frame the box is drawn. True once, when the wait is over and the text was not changed. The wait stands still
+/// while the user dictates or a popup is open, and starts again after frames in which the box was not drawn.
 bool AiComposerAutoSendDue(const UiDrawSession& d);
-/// The panel is not visible: the wait starts again when it is.
-void AiComposerHoldAutoSend();
 
 /// The panel was closed: nothing is sent, and a waiting message goes back into the box.
 void AiComposerPanelClosed(UiDrawSession& d);

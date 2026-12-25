@@ -75,31 +75,41 @@ TEST_CASE("AiComposer: a cut never splits a character") {
 
 TEST_CASE("AiComposer: a dictated message is sent after the wait") {
     AiAutoSendCountdown wait;
-    CHECK(wait.Step(0.0, "hi.") == AiAutoSendStep::Idle);
-    wait.Start(10.0, "hi.");
+    CHECK(wait.Step(0.0, 1, "hi.") == AiAutoSendStep::Idle);
+    wait.Start(10.0, 5, "hi.");
     CHECK(wait.Active());
-    CHECK(wait.Step(11.4, "hi.") == AiAutoSendStep::Waiting);
-    CHECK(wait.Step(11.5, "hi.") == AiAutoSendStep::SendNow);
-    CHECK(wait.Step(12.0, "hi.") == AiAutoSendStep::Idle); // once
+    CHECK(wait.Step(10.0, 5, "hi.") == AiAutoSendStep::Waiting); // in the frame that started it
+    CHECK(wait.Step(11.4, 6, "hi.") == AiAutoSendStep::Waiting);
+    CHECK(wait.Step(11.5, 7, "hi.") == AiAutoSendStep::SendNow);
+    CHECK(wait.Step(12.0, 8, "hi.") == AiAutoSendStep::Idle); // once
 }
 
-TEST_CASE("AiComposer: Esc, an edit and an empty box end the wait, a hidden panel restarts it") {
+TEST_CASE("AiComposer: Esc, an edit and an empty box end the wait") {
     AiAutoSendCountdown wait;
-    wait.Start(0.0, "");
+    wait.Start(0.0, 1, "");
     CHECK_FALSE(wait.Active());
 
-    wait.Start(0.0, "hi.");
+    wait.Start(0.0, 1, "hi.");
     wait.Cancel();
-    CHECK(wait.Step(9.0, "hi.") == AiAutoSendStep::Idle);
+    CHECK(wait.Step(9.0, 2, "hi.") == AiAutoSendStep::Idle);
 
-    wait.Start(0.0, "hi.");
-    CHECK(wait.Step(1.0, "hi. x") == AiAutoSendStep::Idle);
-    CHECK(wait.Step(9.0, "hi.") == AiAutoSendStep::Idle); // typing the same text again does not bring it back
+    wait.Start(0.0, 1, "hi.");
+    CHECK(wait.Step(1.0, 2, "hi. x") == AiAutoSendStep::Idle);
+    CHECK(wait.Step(9.0, 3, "hi.") == AiAutoSendStep::Idle); // typing the same text again does not bring it back
+}
 
-    wait.Start(0.0, "hi.");
+TEST_CASE("AiComposer: the full wait starts again after a hold and after frames without the cue") {
+    AiAutoSendCountdown wait;
+    wait.Start(0.0, 1, "hi.");
     wait.Hold(5.0);
-    CHECK(wait.Step(6.0, "hi.") == AiAutoSendStep::Waiting);
-    CHECK(wait.Step(6.5, "hi.") == AiAutoSendStep::SendNow);
+    CHECK(wait.Step(6.0, 2, "hi.") == AiAutoSendStep::Waiting);
+    CHECK(wait.Step(6.5, 3, "hi.") == AiAutoSendStep::SendNow);
+
+    wait.Start(10.0, 10, "hi.");
+    CHECK(wait.Step(11.0, 11, "hi.") == AiAutoSendStep::Waiting);
+    CHECK(wait.Step(60.0, 900, "hi.") == AiAutoSendStep::Waiting); // back from another page
+    CHECK(wait.Step(61.4, 901, "hi.") == AiAutoSendStep::Waiting);
+    CHECK(wait.Step(61.5, 902, "hi.") == AiAutoSendStep::SendNow);
 }
 
 TEST_CASE("AiPromptRecall: only the user's messages, newest first, repeats once, none that cannot fit") {

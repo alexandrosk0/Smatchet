@@ -853,7 +853,7 @@ void DrawWhisperAdvancedRows(UiDrawSession& d) {
         MarkPrefsDirty(d);
     }
 
-    // Max clip length: int input with explicit clamp on edit. 0 = unlimited.
+    // Max clip length: int input with explicit clamp on edit. 0 = no limit while the key is held.
     if (d.prefsFilter.ShowSetting("ai_voice.dictation.max_clip")) {
         int maxClip = d.cfg.WhisperMaxClipSec;
         ImGui::TextUnformatted(SmatchetLocalization::T("whisper.preferences.maxClipSec.label", "Max clip length:"));
