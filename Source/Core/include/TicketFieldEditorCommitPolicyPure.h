@@ -44,8 +44,8 @@ inline bool ShouldCommitInlineFieldEdit(bool explicitSubmit, bool deactivated, b
 // rounds the stored value through a fixed char[N] (a plain text cell uses a std::string); committing that truncated
 // copy would silently overwrite the tracker field, destroying the untruncated tail. The caller ANDs this into the
 // commit gate to refuse a truncated commit (the value is preserved intact) and surface a warning, keeping the
-// single-line hard cap. `bufferCapacity` is sizeof(buffer) — the truncation happens when the stored value needs the
-// full capacity (value size >= capacity, since one byte is the NUL terminator). Pure — unit-testable without ImGui.
+// single-line hard cap. `bufferCapacity` is sizeof(buffer): one byte is the NUL terminator, so a value as long as the
+// capacity is already cut. Pure — unit-testable without ImGui.
 inline bool InlineEditLoadedTruncated(std::size_t originalValueSize, std::size_t bufferCapacity) {
     return bufferCapacity > 0 && originalValueSize >= bufferCapacity;
 }

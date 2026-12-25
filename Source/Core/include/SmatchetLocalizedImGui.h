@@ -117,10 +117,10 @@ inline bool Combo(const char* label, int* current_item, const char* (*getter)(vo
 // merely draws a localized widget.
 void HookDictationOnLastItem(char* buf, std::size_t buf_size);
 
-// The same for a field over a std::string, in two halves around its draw. Before: puts the dictated text waiting
-// for the active field `itemId` into `value` at its caret, or over its selection, and has ImGui reload the field;
-// returns true when it changed `value`. After: keeps the last item registered while it has the caret and drops it once
-// it has not.
+// The same for a field over a std::string, in two halves around its draw. Before: puts the dictated text
+// waiting for the active field `itemId` into `value`, at its caret or over its selection, has ImGui reload the
+// field, and returns true when it changed `value`. After: keeps the last item registered while it has the caret and
+// drops it once it has not.
 bool TakeDictatedText(ImGuiID itemId, std::string& value);
 void HookStringDictationOnLastItem(ImGuiID itemId);
 
