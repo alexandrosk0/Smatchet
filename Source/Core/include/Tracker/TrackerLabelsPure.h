@@ -2,6 +2,7 @@
 #define SMATCHET_TRACKER_LABELS_PURE_H
 
 #include "FilterDropdown.h"
+#include "TrackerFieldSchema.h"
 
 #include <string>
 #include <vector>
@@ -56,6 +57,9 @@ std::vector<std::string> SortAndUniqueLabels(std::vector<std::string> values);
  * caller feeds many tickets' label strings in, then runs SortAndUniqueLabels once over the pool.
  */
 void AppendCsvLabels(std::vector<std::string>& out, const std::string& csv);
+
+/// The labels a label list offers: the field's own choices, used by a loaded row or not, and the labels in `used`.
+std::vector<std::string> SuggestedLabels(const TrackerField& field, std::vector<std::string> used);
 
 /// What ApplyLabelEvent did to the set.
 enum class LabelEventOutcome { Unchanged, Added, Removed };

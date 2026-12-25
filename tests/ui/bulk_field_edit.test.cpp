@@ -1275,6 +1275,33 @@ static void RegisterLabelsAddMode(ImGuiTestEngine* engine) {
     };
 }
 
+// BulkFieldEdit/Labels_OffersTheFieldsOwnLabels: a label the tracker lists is offered although no row carries it. Were
+// it missing, Enter would make a new label of the typed part.
+static void RegisterLabelsOfTheField(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Labels_OffersTheFieldsOwnLabels");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        ctx->SetRef(kGridWindow);
+        const std::set<int> rows = EditableRows(2);
+        SelectRows(rows);
+        const std::size_t callsBefore = env.Fake->UpdateIssueFieldsCallCount();
+
+        BULK_REQUIRE(OpenBulkPopup(ctx, "Labels", 2, *rows.begin(), kLabelsKey));
+        PickByTyping(ctx, "omega");
+        IM_CHECK_NO_RET(g_ui.bulkEditPopupRequest.Picked == std::vector<std::string>{"omega-team"});
+
+        ctx->ItemClick(PickCancelRef().c_str());
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(!g_ui.bulkEditPopupRequest.Active);
+        IM_CHECK_NO_RET(env.Fake->UpdateIssueFieldsCallCount() == callsBefore);
+        SelectRows({});
+    };
+}
+
 // BulkFieldEdit/Labels_RemoveModeSkipsRowsWithoutTheLabel: Remove "alpha" from four rows. Rows that hold it are saved
 // without it; the others have nothing to remove, so they are skipped and not sent.
 static void RegisterLabelsRemoveMode(ImGuiTestEngine* engine) {
@@ -2745,6 +2772,7 @@ extern "C" void SmatchetRegisterBulkFieldEditTests(ImGuiTestEngine* engine) {
     RegisterOpenDropdownTicks(engine);
     RegisterLabelsModeToggle(engine);
     RegisterLabelsAddMode(engine);
+    RegisterLabelsOfTheField(engine);
     RegisterLabelsRemoveMode(engine);
     RegisterLabelsEnterKeepsModal(engine);
     RegisterLabelsEnterNothingTicked(engine);

@@ -349,7 +349,8 @@ void DrawSkippedRows(const BulkFieldEditJob& job) {
     ImGui::TreePop();
 }
 
-// Every label seen in the pane's tickets, once, when the popup opens (the labels editor does the same per cell).
+// The field's own labels and those seen in the pane's tickets, once, when the popup opens (the labels editor does the
+// same per cell).
 void CollectLabelSuggestions(AppController& app, BulkEditPopupRequest& req) {
     req.LabelSuggestions.clear();
     const PendingActionTarget target = app.LatchPendingActionTargetForPane(req.PaneId);
@@ -361,7 +362,7 @@ void CollectLabelSuggestions(AppController& app, BulkEditPopupRequest& req) {
     for (const CachedTicket& ticket : *tickets) {
         TrackerLabelsPure::AppendCsvLabels(labels, ticket.GetFieldValue(req.Field.Id));
     }
-    req.LabelSuggestions = TrackerLabelsPure::SortAndUniqueLabels(std::move(labels));
+    req.LabelSuggestions = TrackerLabelsPure::SuggestedLabels(req.Field, std::move(labels));
 }
 
 // The status field's transitions query for each row the job will touch (a skipped row never moves, so it does not

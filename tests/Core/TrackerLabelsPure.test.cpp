@@ -299,3 +299,16 @@ TEST_CASE("Suggestion pool already holds every selected label (the old merge pas
         CHECK(ContainsLabelCaseInsensitive(suggestions, label));
     }
 }
+
+TEST_CASE("SuggestedLabels offers the field's own labels and those in use, once each") {
+    TrackerField field;
+    for (const char* name : {"unused", "bug"}) {
+        TrackerFieldOption option;
+        option.Id = std::string("id-") + name;
+        option.Value = name;
+        field.AllowedValueOptions.push_back(option);
+    }
+    CHECK(TrackerLabelsPure::SuggestedLabels(field, {"zed", "Bug"}) ==
+          std::vector<std::string>{"Bug", "unused", "zed"});
+    CHECK(TrackerLabelsPure::SuggestedLabels(TrackerField(), {"b", "a"}) == std::vector<std::string>{"a", "b"});
+}

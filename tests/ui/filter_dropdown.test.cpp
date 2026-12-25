@@ -959,7 +959,8 @@ void RegisterCellTicksLeaveAsOneEdit(ImGuiTestEngine* engine) {
     ImGuiTest* labels = RegisterDropdownTest(engine, "Cell_LabelsTicksLeaveAsOneEdit");
     labels->GuiFunc = [](ImGuiTestContext*) { DrawCellHarness(); };
     labels->TestFunc = [](ImGuiTestContext* ctx) {
-        TickTwoInCell(ctx, "labels", TicketGridColumn::RenderPlan::Labels, {"Alpha", "Gamma"});
+        // The rows are Alpha and Gamma (on the ticket) and beta, which only the field offers.
+        TickTwoInCell(ctx, "labels", TicketGridColumn::RenderPlan::Labels, {"Alpha", "beta"});
     };
     // A label made with 'Add "<text>"' is a row like any other until the dropdown closes: it can be unticked, and
     // ticked again.

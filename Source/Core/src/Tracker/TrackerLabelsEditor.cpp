@@ -25,10 +25,10 @@ using TrackerLabelsPure::SortAndUniqueLabels;
 
 namespace {
 
-// Every label to list: those of the loaded tickets, plus `seenLabels`, the ones ticked since the dropdown opened: one
-// made in this opening is on no ticket yet, and keeps its row when it is unticked.
+// Every label to list: the field's own and those of the loaded tickets, plus `seenLabels`, the ones ticked since the
+// dropdown opened: one made in this opening is on no ticket yet, and keeps its row when it is unticked.
 std::vector<std::string> CollectLabelSuggestions(const IAppTicketData& tickets, const CachedTicket& ticket,
-                                                 const std::string& currentValue,
+                                                 const TrackerField& field, const std::string& currentValue,
                                                  const std::vector<std::string>& seenLabels) {
     std::vector<std::string> labels = seenLabels;
     AppendCsvLabels(labels, currentValue);
@@ -37,7 +37,7 @@ std::vector<std::string> CollectLabelSuggestions(const IAppTicketData& tickets, 
         AppendCsvLabels(labels, candidate.GetFieldValue("labels"));
     }
     AppendCsvLabels(labels, ticket.GetFieldValue("labels"));
-    return SortAndUniqueLabels(std::move(labels));
+    return TrackerLabelsPure::SuggestedLabels(field, std::move(labels));
 }
 
 // Draws the open labels-combo body through the shared dropdown in tick-box mode: clear-all, filter,
@@ -87,7 +87,7 @@ void RenderLabelsFieldEditor(const IAppTicketData& tickets, const CachedTicket& 
         const std::vector<std::string> selectedLabels = smatchet::gridlist::OpenValues(
             state, editorKey, SortAndUniqueLabels(ParseCsv(currentValue)), ImGui::GetFrameCount(), pendingEdits);
         const std::vector<std::string> suggestions =
-            CollectLabelSuggestions(tickets, ticket, currentValue, state.ListEdit.Seen);
+            CollectLabelSuggestions(tickets, ticket, field, currentValue, state.ListEdit.Seen);
         DrawLabelsComboBody(selectedLabels, suggestions, smatchet::recents::MakeScopeKey(cacheBackendKey, field.Id),
                             queue);
         ImGui::EndCombo();

@@ -27,9 +27,9 @@ namespace github {
 /// - Labels are NOT in `PatchBody`: the set-replace contract reconciles against GitHub's
 ///   additive label API via pre-fetch + `ComputeLabelEditDiff` (plan decision 4).
 /// - Milestone arrives as the display title (`GitHubIssueSearchMapping` stores the
-///   title); PATCH wants the milestone NUMBER. An all-digit value is used as the number
-///   directly; anything else sets `NeedsMilestoneResolve` and the caller looks the
-///   title up via GET /repos/{o}/{r}/milestones.
+///   title); PATCH wants the milestone NUMBER. A non-empty value sets `NeedsMilestoneResolve` and
+///   the caller looks the title up via GET /repos/{o}/{r}/milestones. A number is accepted too, but
+///   only when no milestone has it as its title ("2024").
 /// One Projects v2 field edit carried through the fields payload: the target
 /// field's GraphQL node id plus the ready `ProjectV2FieldValue` object (JSON
 /// null = clear). Built by GitHubClient::BuildFieldPayload (which owns the
@@ -65,6 +65,9 @@ Result<GitHubIssueUpdatePlan, std::string> BuildGitHubIssueUpdatePlan(const nloh
 /// {"number": N, "title": "..."}). Returns the milestone number, or 0 when absent /
 /// malformed (milestone numbers are 1-based, so 0 is never a real hit).
 std::int64_t FindGitHubMilestoneNumberByTitle(const nlohmann::json& milestonesArray, const std::string& title);
+
+/// The milestone number `text` is (1 to 9 digits), or 0 when it is something else.
+std::int64_t GitHubMilestoneNumberFromText(const std::string& text);
 
 /// Label names from a GET /repos/{o}/{r}/issues/{n} body. Tolerates both label shapes
 /// GitHub emits ({"name": "bug"} objects and bare strings); blank names are skipped.
