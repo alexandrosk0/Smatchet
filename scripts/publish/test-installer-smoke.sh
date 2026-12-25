@@ -129,11 +129,18 @@ uninstall_key_present() {
     reg query "$UNINSTALL_KEY" >/dev/null 2>&1
 }
 
+# Inno's uninstaller re-runs itself from a temporary copy with /SECONDPHASE="<unins000.exe>".
+# The copy's file name differs between Inno versions (_iu14D2N.tmp, _unins.tmp), so look for
+# the switch. An unreadable process list counts as "still running": the caller then times out
+# with a message, which beats racing the uninstaller.
 uninstaller_copy_running() {
-    local out
-    out="$(MSYS_NO_PATHCONV=1 tasklist /FI "IMAGENAME eq _iu14D2N.tmp" /FO CSV /NH 2>/dev/null)" || return 1
-    case "${out,,}" in *_iu14d2n*) return 0 ;; esac
-    return 1
+    local count
+    # -ne \$PID: this PowerShell's own command line contains the pattern.
+    count="$(MSYS_NO_PATHCONV=1 powershell.exe -NoProfile -NonInteractive -Command \
+        "@(Get-CimInstance Win32_Process | Where-Object { \$_.ProcessId -ne \$PID -and \$_.CommandLine -like '*/SECONDPHASE=*' }).Count" \
+        2>/dev/null | tr -d '\r[:space:]')" || return 0
+    [ "$count" = "0" ] && return 1
+    return 0
 }
 
 invoke_silent_uninstall_if_present() {
@@ -158,8 +165,7 @@ invoke_silent_uninstall_if_present() {
         waited=$((waited + 1))
     done
     # The key goes before the temp copy is done: it deletes unins000.exe last, and would delete
-    # the one a following install has just written. Wait until that process (Inno names it
-    # _iu14D2N.tmp) has ended.
+    # the one a following install has just written. Wait until that process has ended.
     waited=0
     while uninstaller_copy_running && [ "$waited" -lt 60 ]; do
         sleep 1
