@@ -13,6 +13,7 @@
 #include "StringUtil.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <map>
 #include <set>
 #include <string>
@@ -35,8 +36,8 @@ bool MergeProjectComponentsFromEndpoint(const TrackerConfig& /*cfg*/, const std:
     bool mergedAny = false;
     constexpr int kPageSize = 100;
     const int kMaxPages = smatchet::limits::Get().FieldCatalogMaxPages;
+    std::size_t startAt = 0; // rows received so far: the server may cap a page below kPageSize (#3296)
     for (int page = 0; page < kMaxPages; ++page) {
-        const int startAt = page * kPageSize;
         const std::string url = base + "/rest/api/3/project/" + UrlEncode(projectKey) +
                                 "/component?startAt=" + std::to_string(startAt) +
                                 "&maxResults=" + std::to_string(kPageSize) + "&orderBy=name";
@@ -69,6 +70,7 @@ bool MergeProjectComponentsFromEndpoint(const TrackerConfig& /*cfg*/, const std:
             mergedAny = true;
         }
 
+        startAt += valuesIt->size();
         const bool isLast = json.value("isLast", false);
         if (isLast || valuesIt->empty()) {
             break;
@@ -478,8 +480,8 @@ Result<TrackerProjectComponents, TrackerError> JiraClient::FetchProjectComponent
     constexpr int kPageSize = 100;
     const int kMaxPages = smatchet::limits::Get().FieldCatalogMaxPages;
     bool reachedTerminalPage = false;
+    std::size_t startAt = 0; // rows received so far: the server may cap a page below kPageSize (#3296)
     for (int page = 0; page < kMaxPages; ++page) {
-        const int startAt = page * kPageSize;
         const std::string url = base + "/rest/api/3/project/" + UrlEncode(projectKey) +
                                 "/component?startAt=" + std::to_string(startAt) +
                                 "&maxResults=" + std::to_string(kPageSize) + "&orderBy=name";
@@ -525,6 +527,7 @@ Result<TrackerProjectComponents, TrackerError> JiraClient::FetchProjectComponent
             out.Options.push_back(option);
         }
 
+        startAt += valuesIt->size();
         const bool isLast = json.value("isLast", false);
         if (isLast || valuesIt->empty()) {
             reachedTerminalPage = true;
