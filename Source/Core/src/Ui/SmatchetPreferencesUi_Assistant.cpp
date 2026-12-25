@@ -171,7 +171,7 @@ void RunProbeWorker(AiProvider provider, const AiPrefsTestConnectionPure::ProbeP
     const std::string errMsg = AiPrefsTestConnection::RunProbe(
         provider, plan.ClientCfg, plan.ModelId, plan.ReasoningEffort, cancel, "Assistant test-connection");
     const std::string defaultedBaseUrl = plan.DefaultedBaseUrl;
-    poster.PostToMainThread([errMsg, cancel, provider, defaultedBaseUrl, generation]() {
+    poster.PostCompletionToMainThread([errMsg, cancel, provider, defaultedBaseUrl, generation]() {
         if (cancel && cancel->load()) {
             return;
         }

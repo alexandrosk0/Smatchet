@@ -51,8 +51,6 @@
 #include <string>
 #include <vector>
 
-// g_ui — the shared UI-thread state bag; the assistant panel reads/writes assistantHistory here.
-extern UiDrawSession g_ui;
 #if defined(SMATCHET_WITH_AI)
 extern std::unique_ptr<smatchet::cmd::IScenario> MakeAiChatHistoryRenderScenario();
 #endif

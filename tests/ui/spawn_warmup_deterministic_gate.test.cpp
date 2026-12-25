@@ -24,6 +24,9 @@
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
+#include <cstdlib>
+#include <cstring>
+
 namespace {
 
 struct WarmupGateState {
@@ -154,6 +157,57 @@ void RegisterTeardownVariant(ImGuiTestEngine* engine) {
     };
 }
 
+// A cancelled run counts its tests while one is still running.
+void RegisterTallyMidTestVariant(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "SpawnWarmup", "Tally_CountsWhileATestRuns");
+
+    t->TestFunc = [](ImGuiTestContext* /*ctx*/) {
+        const smatchet::cmd::UiTestTally tally = smatchet::cmd::TallyUiTests(SmatchetActiveUiTestEngine());
+        IM_CHECK_STR_EQ(tally.Running.c_str(), "SpawnWarmup/Tally_CountsWhileATestRuns");
+        IM_CHECK_GE(tally.Tested, tally.Passed);
+    };
+}
+
+// --- how the run ends, asked of the real app ----------------------------------
+// scripts/dev/test-spawn-outcome.sh names the case it wants in SMATCHET_UITEST_SPAWN_OUTCOME; in any other run
+// both skip, because one breaks the app's exit and the other never finishes by itself.
+bool IsSpawnOutcome(ImGuiTestContext* ctx, const char* want) {
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4996) // getenv: cross-platform — _dupenv_s is MSVC-only
+#endif
+    const char* v = std::getenv("SMATCHET_UITEST_SPAWN_OUTCOME");
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+    if (v != nullptr && std::strcmp(v, want) == 0) {
+        return true;
+    }
+    ctx->LogInfo("SKIP: SMATCHET_UITEST_SPAWN_OUTCOME is not '%s' — run scripts/dev/test-spawn-outcome.sh", want);
+    return false;
+}
+
+void RegisterSpawnOutcomeVariants(ImGuiTestEngine* engine) {
+    ImGuiTest* crash = IM_REGISTER_TEST(engine, "SpawnOutcome", "CrashAtExit");
+    crash->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!IsSpawnOutcome(ctx, "crash-at-exit")) {
+            return;
+        }
+        // The result is long written when this runs; only the exit code tells.
+        IM_CHECK_EQ(std::atexit([] { std::_Exit(77); }), 0);
+    };
+
+    ImGuiTest* hang = IM_REGISTER_TEST(engine, "SpawnOutcome", "RunsUntilCancelled");
+    hang->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!IsSpawnOutcome(ctx, "cancel")) {
+            return;
+        }
+        while (!ctx->Abort) {
+            ctx->Yield();
+        }
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterSpawnWarmupDeterministicGateTests(ImGuiTestEngine* engine) {
@@ -161,6 +215,8 @@ extern "C" void SmatchetRegisterSpawnWarmupDeterministicGateTests(ImGuiTestEngin
     RegisterWarmupGateBudgetCeilingVariant(engine);
     RegisterDeferredQueueVariant(engine);
     RegisterTeardownVariant(engine);
+    RegisterTallyMidTestVariant(engine);
+    RegisterSpawnOutcomeVariants(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

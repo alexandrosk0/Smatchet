@@ -14,7 +14,9 @@
 #include <cstdio>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <exception>
 #include <memory>
 #include <stdexcept>
@@ -25,7 +27,17 @@
 namespace smatchet {
 namespace cmd {
 
-CommandRegistry::CommandRegistry() = default;
+namespace {
+
+// Process-wide, so no two registries ever report the same revision.
+std::uint64_t NextRevision() noexcept {
+    static std::atomic<std::uint64_t> s_next{1};
+    return s_next.fetch_add(1, std::memory_order_relaxed);
+}
+
+} // namespace
+
+CommandRegistry::CommandRegistry() : revision_(NextRevision()) {}
 CommandRegistry::~CommandRegistry() = default;
 
 void CommandRegistry::Register(Command cmd) {
@@ -48,6 +60,7 @@ void CommandRegistry::Register(Command cmd) {
         }
     }
     byName_.emplace(cmd.Name, std::move(cmd));
+    revision_.store(NextRevision(), std::memory_order_release);
 }
 
 bool CommandRegistry::HasExact(const std::string& name) const {
@@ -357,12 +370,14 @@ CommandResult CommandRegistry::Dispatch(const std::string& name, const nlohmann:
     // Before the confirm gate: confirming cannot help, so do not ask for it.
     if (RefusesLuaOverMcp(ctx.Source, snapshot.EvaluatesLua, ctx.McpLuaAllowed)) {
         LOG_WARN("CommandRegistry: '%s' refused over MCP: mcpAllowLuaExecution is off", snapshot.Name.c_str());
-        return CommandResult::Failure(ErrorCode::HandlerError,
-                                      "Command '" + snapshot.Name +
-                                          "' runs Lua and is disabled over MCP by configuration "
-                                          "(mcpAllowLuaExecution is off).",
-                                      "A person can turn on 'Allow MCP run_lua tool' in Preferences. The CLI reaches a "
-                                      "running instance over MCP, so the setting applies to it too.");
+        return CommandResult::Failure(
+            ErrorCode::HandlerError,
+            "Command '" + snapshot.Name +
+                "' runs Lua and is disabled over MCP by configuration "
+                "(mcpAllowLuaExecution is off).",
+            "Run it from the command palette. A person can turn on 'Allow MCP run_lua tool' in "
+            "Preferences: an MCP client then has the run_lua tool, and the command line can "
+            "run this command with --spawn.");
     }
     if (RequiresExplicitConfirm(ctx.Source, snapshot.Destructive, ctx.ConfirmedDestructive, ctx.DryRun)) {
         CommandResult r =
@@ -370,6 +385,19 @@ CommandResult CommandRegistry::Dispatch(const std::string& name, const nlohmann:
                                    "Command '" + snapshot.Name + "' is destructive and requires explicit confirmation.",
                                    "Re-run with --yes (or --dry-run to preview).");
         return r;
+    }
+
+    // (4b) local-user-only guard. After the confirm guard, so an unconfirmed destructive call still
+    // gets the same confirm-required answer as any other; a confirmed one is refused here, because
+    // the caller confirming its own call is the thing this stops. A dry run is refused too.
+    if (snapshot.LocalUserOnly && IsRemoteControl(ctx)) {
+        LOG_WARN("CommandRegistry: refused local-user-only command '%s' from source=%s", snapshot.Name.c_str(),
+                 CommandSourceString(ctx.Source));
+        return CommandResult::Failure(
+            ErrorCode::Forbidden, "Command '" + snapshot.Name + "' can only be run by the person using this computer.",
+            "Run it from the command palette, or from the command line with --spawn. It is not available "
+            "to MCP clients (a command line attached to an open window included) or to Lua scripts, and "
+            "no flag changes that.");
     }
 
     // (5) dry-run-unsupported guard.

@@ -66,7 +66,74 @@ std::unique_ptr<IAiClient> MakeManyChunkStub(AiProvider /*provider*/) {
     return std::make_unique<smatchet_tests::StubAiClient>(script);
 }
 
+// Streams one chunk, then the final delta.
+std::unique_ptr<IAiClient> MakeOneChunkStub(AiProvider /*provider*/) {
+    smatchet_tests::StubAiClientScript script;
+    script.ProviderName = "stub";
+    script.DeltaSequence = {"hi"};
+    script.PerDeltaSleepMs = 0;
+    return std::make_unique<smatchet_tests::StubAiClient>(script);
+}
+
+// Reports a server error before any chunk.
+std::unique_ptr<IAiClient> MakeFailingStub(AiProvider /*provider*/) {
+    smatchet_tests::StubAiClientScript script;
+    script.ProviderName = "stub";
+    script.DeltaSequence = {"never sent"};
+    script.ErrorAtIndex = 0;
+    script.PerDeltaSleepMs = 0;
+    return std::make_unique<smatchet_tests::StubAiClient>(script);
+}
+
+// Runs one turn to its end without draining, then overflows the droppable queue before the first
+// drain, as a stalled UI thread would. `endState` is the state the worker stores once the turn is over.
+void RunTurnThenOverflowQueue(AiAssistantController::State endState, smatchet_tests::FakeAiAssistantUiState& ui) {
+    MainThreadDispatcher dispatcher;
+    ui.hydrated = false;
+    ui.turnGen = 1;
+    ui.inFlight = true; // the send button sets it when Submit accepts the turn
+    {
+        AiAssistantController controller(dispatcher, ui);
+        REQUIRE(controller.Submit(1, "hello", std::vector<AiContextBlock>()));
+
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while ((dispatcher.QueueLen() == 0u || controller.CurrentState() != endState) &&
+               std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::yield();
+        }
+        REQUIRE(dispatcher.QueueLen() > 0u);
+        REQUIRE(controller.CurrentState() == endState);
+
+        // One past the cap, so something is dropped even when the turn posted no droppable task.
+        for (std::size_t i = 0; i <= MainThreadDispatcher::kMaxQueueSize; ++i) {
+            dispatcher.PostToMainThread([]() {});
+        }
+        REQUIRE(dispatcher.DroppedTaskCount() > 0u);
+    }
+    smatchet_tests::DrainAll(dispatcher);
+}
+
 } // namespace
+
+TEST_CASE("AiAssistantController: a finished turn releases the send button after a queue overflow") {
+    AiClientFactory::SetTestOverride(&MakeOneChunkStub);
+    smatchet_tests::FakeAiAssistantUiState ui;
+    RunTurnThenOverflowQueue(AiAssistantController::State::Idle, ui);
+    AiClientFactory::SetTestOverride(nullptr);
+
+    CHECK_FALSE(ui.inFlight);
+    CHECK(ui.history.size() == 1u);
+}
+
+TEST_CASE("AiAssistantController: a failed turn releases the send button after a queue overflow") {
+    AiClientFactory::SetTestOverride(&MakeFailingStub);
+    smatchet_tests::FakeAiAssistantUiState ui;
+    RunTurnThenOverflowQueue(AiAssistantController::State::Errored, ui);
+    AiClientFactory::SetTestOverride(nullptr);
+
+    CHECK_FALSE(ui.inFlight);
+    CHECK(ui.lastError.find("scripted error") != std::string::npos);
+}
 
 TEST_CASE("AiAssistantController: streaming worker→dispatcher→UI-state hand-off is race-free") {
     AiClientFactory::SetTestOverride(&MakeStub);

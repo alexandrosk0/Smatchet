@@ -393,13 +393,15 @@ class TicketSyncService {
     /// this session, then publish that set through `ITicketSyncDeps::PublishOwnedTicketIds` so a
     /// sibling pane's stale sweep can subtract it. The batch apply reads a cache namespace shared
     /// by every pane (ADR-0018 decision 4), so without this a pane can keep displaying rows only a
-    /// sibling's query covers. No-op unless the session completed a full sync that kept at least
-    /// one row. UI thread, once per session.
-    void ConvergeActiveTicketsToSessionKeepSet(bool fullSyncCompleted, std::size_t keptThisSession);
+    /// sibling's query covers. The rows are put in the order of `listed` (the view query's own ids, as the tracker
+    /// listed them), and the published set carries that order; a hierarchy row outside it goes last. No-op unless the
+    /// session completed a full sync that kept at least one row. UI thread, once per session.
+    void ConvergeActiveTicketsToSessionKeepSet(bool fullSyncCompleted, std::size_t keptThisSession,
+                                               const std::vector<std::string>& listed);
 
-    /// Phase 4d: hand the ids the view's own query returned to the deps once a COMPLETE session finished (a
+    /// Phase 4d: hand `listed`, the ids the view's own query returned, to the deps once a COMPLETE session finished (a
     /// partial answer is not a listing of the view). UI thread, once per session.
-    void PublishViewListing(bool fullSyncCompleted);
+    void PublishViewListing(bool fullSyncCompleted, std::vector<std::string> listed);
 
     ITicketSyncDeps& deps_;
     std::atomic<std::uint64_t> currentFetchRequestId_{0};

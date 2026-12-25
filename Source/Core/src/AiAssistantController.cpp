@@ -466,7 +466,7 @@ IAiClient::DeltaCallback AiAssistantController::MakeOnDelta(const std::shared_pt
         const uint64_t turnGen = stream->TurnGen;
         const std::string finishReason = delta.FinishReason;
         const std::string destination = stream->Destination;
-        dispatcher->PostToMainThread([ui, turnGen, chunk, isFinal, finishReason, destination]() {
+        auto applyDelta = [ui, turnGen, chunk, isFinal, finishReason, destination]() {
             if (ui->AssistantTurnGen() != turnGen) {
                 return; // stale callback — Cancel or newer Submit raced us
             }
@@ -483,7 +483,13 @@ IAiClient::DeltaCallback AiAssistantController::MakeOnDelta(const std::shared_pt
                 CommitStreamedReply(*ui, notice, destination);
             }
             ui->SetAssistantInFlight(false);
-        });
+        };
+        // Only the final delta releases the send button, so an overflow must never drop it.
+        if (isFinal) {
+            dispatcher->PostCompletionToMainThread(std::move(applyDelta));
+        } else {
+            dispatcher->PostToMainThread(std::move(applyDelta));
+        }
     };
 }
 
@@ -508,7 +514,7 @@ IAiClient::ErrorCallback AiAssistantController::MakeOnError(const std::shared_pt
         std::string chunk;
         chunk.swap(stream->Pending);
         const std::string destination = stream->Destination;
-        dispatcher->PostToMainThread([ui, turnGen, httpStatus, message, wasCancelled, chunk, destination]() {
+        dispatcher->PostCompletionToMainThread([ui, turnGen, httpStatus, message, wasCancelled, chunk, destination]() {
             if (ui->AssistantTurnGen() != turnGen) {
                 return;
             }

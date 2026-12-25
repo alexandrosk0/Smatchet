@@ -1,0 +1,63 @@
+name: OpenSSF Scorecard
+
+# An independent, automated assessment of this repository's supply-chain
+# practices (pinned dependencies, token permissions, branch protection, signed
+# releases, dangerous workflow patterns, ...) by the OpenSSF Scorecard project.
+# Results go to this repository's Security > Code scanning page.
+#
+# It runs on a schedule and on pushes to the default branch only, never on a
+# pull request: it assesses the repository, not a change, and so it is not one
+# of the checks a pull request waits for.
+#
+# `publish_results` is false: nothing is sent to the public Scorecard service.
+# Setting it to true (the repository owner's decision) publishes the score at
+# scorecard.dev and allows a README badge; it then also needs `id-token: write`
+# on the job.
+
+on:
+  schedule:
+    - cron: "23 4 * * 2"
+  push:
+    branches: [develop]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: scorecard-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analysis:
+    name: Scorecard analysis
+    if: github.repository == 'alexandrosk0/Smatchet'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      security-events: write # upload the SARIF result to code scanning
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run analysis
+        uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: scorecard.sarif
+          results_format: sarif
+          publish_results: false
+
+      - name: Keep the result as an artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scorecard-sarif
+          path: scorecard.sarif
+          retention-days: 14
+
+      - name: Upload to code scanning
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: scorecard.sarif

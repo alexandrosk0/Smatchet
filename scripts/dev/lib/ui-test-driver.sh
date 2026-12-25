@@ -46,6 +46,9 @@
 #                                     driver), not under SMATCHET_USER_DATA.
 #                                     Always overridden, so a developer's own
 #                                     SMATCHET_DB_PATH can never reach a test run.
+#         SMATCHET_MCP_PORT=<port>  — SMATCHET_TEST_PORT, or a random one when that is
+#                                     unset or 0. The port `--spawn` tries before it
+#                                     launches anything; an --mcp-port flag wins.
 #       --seed writes UI_TEST_SEED_CONFIG as the profile's config: a configured
 #       profile (not read-only, no auto-opened Preferences, no
 #       ##WhisperSetupBanner floating over window headers). Leave it off for a
@@ -83,8 +86,9 @@
 #       with the reason and the output tail on stderr. 2 is a FAIL: reporting it as
 #       "feature off" exits 0 on a machine where the scenario can never run.
 #   ui_test_reap_lingering [grace-secs]
-#       Windows CI only (a no-op without tasklist/taskkill). The --spawn CLI posts
-#       app.quit and returns without waiting for its child, so give a healthy child
+#       Windows CI only (a no-op without tasklist/taskkill). The --spawn CLI waits
+#       10 s for its child to exit, but not when it was killed at its own time limit
+#       or the command failed, so give a healthy child
 #       <grace-secs> (default 10) to finish tearing down; any Smatchet.exe still
 #       running after that is force-killed with its tree and a ::warning:: names it.
 #   ui_test_timed_out
@@ -211,6 +215,11 @@ ui_test_isolate_home() {
     export UI_TEST_HOME
     export SMATCHET_USER_DATA="$UI_TEST_HOME" SMATCHET_UPDATE_CHECK=0
     export SMATCHET_UITEST_FAIL_HOLLOW_RUN=1
+    # Without --mcp-port, `cmd ... --spawn` drives whatever already answers on this port, else on the default one: the
+    # developer's running app. 0 means "any" to the drivers but "unset" to the exe.
+    SMATCHET_MCP_PORT="${SMATCHET_TEST_PORT:-0}"
+    if [ "$SMATCHET_MCP_PORT" = 0 ]; then SMATCHET_MCP_PORT="$((40000 + RANDOM % 20000))"; fi
+    export SMATCHET_MCP_PORT
     export SMATCHET_DB_PATH="$UI_TEST_HOME/Smatchet_LocalCache.sqlite"
     if [ "$shadow" -eq 1 ]; then
         export LOCALAPPDATA="$UI_TEST_HOME" APPDATA="$UI_TEST_HOME" XDG_CONFIG_HOME="$UI_TEST_HOME"
