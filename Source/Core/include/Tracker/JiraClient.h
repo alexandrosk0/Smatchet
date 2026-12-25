@@ -111,6 +111,8 @@ class JiraClient : public ITrackerBackend,
      */
     Result<std::unordered_map<std::string, bool>, TrackerError>
     FetchIssueEditMeta(const TrackerConfig& cfg, const std::string& issueKeyOrId) override;
+    std::string BuildQueryBrowseUrl(const TrackerConfig& cfg, const std::string& query) const override;
+    std::string BuildIssueKeyQuery(const std::string& issueKey) const override;
 
     /** GET /rest/api/3/issue/{issueKeyOrId}/transitions — Ok = available transition target statuses. */
     Result<std::vector<TrackerFieldOption>, TrackerError>

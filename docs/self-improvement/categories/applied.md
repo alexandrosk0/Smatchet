@@ -2686,7 +2686,7 @@ A catalog field without a `Family` keeps `TrackerFieldFamily::Unknown`, and `Fie
 - In the same test, check that `TryDescribeQueuedFieldValueReadable` finds the queued text in each `BuildFieldPayload` result, which is what the offline conflict dialog shows.
 - Check too that the editor which commits each such field leaves a conflict base, rich or scalar. The long-text editor left none for a tracker without rich text, and only the review of the whole branch saw it.
 
-Applied 2026-12-25. `tests/Core/EditableFieldsQueueOffline.test.cpp` takes the field catalog and the editable set of the four real clients from a loopback server and queues an edit of every editable field through `FieldEditPipelineService`. Jira names its editable fields per issue, so its case has one field of every kind the queue takes. It checks that the queue takes the field, that the row holds a conflict base from each of the two editor captures, and that the conflict dialog can read the queued value. GitHub's five built-in fields are listed there as the known gap of #3299; the test fails when that list no longer matches.
+Applied 2026-12-25. `tests/Core/EditableFieldsQueueOffline.test.cpp` takes the field catalog and the editable set of the four real clients from a loopback server and queues an edit of every editable field through `FieldEditPipelineService`. Jira names its editable fields per issue, so its case has one field of every kind the queue takes. It checks that the queue takes the field, that the row holds a conflict base from each of the two editor captures, and that the conflict dialog can read the queued value. GitHub's five built-in fields, refused until #3299 was fixed, are covered too.
 
 # No UI test creates an issue on a GitHub or Linear pane
 

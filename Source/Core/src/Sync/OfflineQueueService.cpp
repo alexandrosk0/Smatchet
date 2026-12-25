@@ -15,6 +15,7 @@
 #include "Json/BoundedJsonParse.h"
 #include "Logger.h"
 #include "Sync/CacheRecreatingMessage.h"
+#include "Sync/LazyEnrichmentCarryForwardPure.h"
 #include "Sync/PendingActionQueueService.h"
 #include "SmatchetLocalization.h"
 #include "MarkdownConvert.h"
@@ -1266,6 +1267,18 @@ OfflineQueueService::EvaluateFieldEditConflict(const PendingFieldEditRecord& row
     }
     if (!hasScalarBase) {
         return FieldEditConflictOutcome::Proceed;
+    }
+    if (smatchet::sync::IsBoardFieldId(row.FieldId) && fresh.fieldValues.count(row.FieldId) == 0) {
+        // The issue was read, its project board was not: "no value" would be a guess (#2935).
+        // This cannot tell a short outage from an issue the board read never reaches, so it tries again before it asks.
+        if (!OfflineQueueReplayPolicy::ShouldArchive(row.Attempts + 1)) {
+            LOG_INFO("TickOfflineFieldEdits: board value not read issue=%s field=%s — retry next tick",
+                     row.IssueKey.c_str(), row.FieldId.c_str());
+            return FieldEditConflictOutcome::RetryTransient;
+        }
+        LOG_WARN("TickOfflineFieldEdits: board value not read issue=%s field=%s — recording unverified conflict",
+                 row.IssueKey.c_str(), row.FieldId.c_str());
+        return RecordUnverifiedFieldEditConflict(row, fieldsPayload, cache, tally);
     }
     return ResolveFieldEditScalarConflict(row, fieldsPayload, fresh, cache, tally);
 }

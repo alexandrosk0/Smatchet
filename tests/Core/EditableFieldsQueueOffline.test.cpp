@@ -5,8 +5,7 @@
 // TrackerFieldFamily::Unknown and its offline edits are refused. Each editable field is then queued through the
 // real pipeline, and the queued row must hold a value the offline conflict dialog can show and a conflict base.
 //
-// A field that cannot be queued today is listed by name with its reason. The list must match exactly, so the test
-// also fails when a gap is closed and its entry stays behind.
+// No field may be refused. Each case also lists the fields it tried, so none is skipped unseen.
 
 #include "../support/FakeEditMetaDeps.h"
 #include "../support/FakeFieldEditDeps.h"
@@ -229,7 +228,7 @@ TEST_CASE("Plane: every editable field can wait in the offline queue") {
     CHECK(checked == "assignee description labels priority sprint status summary");
 }
 
-TEST_CASE("GitHub: every editable field can wait in the offline queue, except the known gap") {
+TEST_CASE("GitHub: every editable field can wait in the offline queue") {
     OfflineQueueTestEnvGuard env;
     JiraCatalogHttpFixture fx;
     fx.ScriptJson("/repos/o/r/assignees", nlohmann::json::array({{{"login", "alice"}}}));
@@ -255,10 +254,8 @@ TEST_CASE("GitHub: every editable field can wait in the offline queue, except th
     const auto editable = client->FetchIssueEditMeta(cfg, "o/r#7");
     REQUIRE(editable.has_value());
 
-    // #3299: the catalog gives GitHub's built-in fields no Family. Empty this list when that is fixed.
-    const std::string knownGap = "description labels milestone status summary";
     std::string checked;
-    CHECK(QueueEveryEditableField(client, catalog.value().Fields, editable.value(), "o/r#7", checked) == knownGap);
+    CHECK(QueueEveryEditableField(client, catalog.value().Fields, editable.value(), "o/r#7", checked) == "");
     CHECK(checked == "assignee description labels milestone pv2.due pv2.notes pv2.priority pv2.size status summary");
 }
 
