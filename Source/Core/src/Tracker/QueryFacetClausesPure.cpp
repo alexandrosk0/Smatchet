@@ -39,9 +39,19 @@ bool IsQuoteByte(char c) { return c == '"' || c == '\''; }
 
 bool IsOperatorByte(char c) { return c == '=' || c == '!' || c == '<' || c == '>' || c == '~'; }
 
-/// GitHubQueryFromJql.cpp ScanBareword.
+/// GitHubQueryFromJql.cpp ScanBareword: a word that does not follow an operator.
 bool IsGitHubWordByte(char c) {
     return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_' || c == '-' || c == '.' || c == '@';
+}
+
+/// GitHubQueryFromJql.cpp ScanValue: an unquoted value after an operator takes everything up to a space, a quote,
+/// a parenthesis or a comma.
+bool IsGitHubValueByte(char c) { return !IsSpaceByte(c) && !IsQuoteByte(c) && c != '(' && c != ')' && c != ','; }
+
+/// True when the GitHub translator reads an unquoted value at `pos`, after an operator.
+bool StartsGitHubValue(const std::string& q, std::size_t pos) {
+    const bool notEqual = q[pos] == '!' && pos + 1 < q.size() && q[pos + 1] == '=';
+    return IsGitHubValueByte(q[pos]) && q[pos] != '=' && q[pos] != '~' && !notEqual;
 }
 
 bool IsWordByte(char c, FacetDialect d) {
@@ -97,6 +107,16 @@ void ScanOperator(const std::string& q, std::size_t& pos, FacetDialect d, Tok& t
     pos = end;
 }
 
+template <typename IsMember> void ScanWord(const std::string& q, std::size_t& pos, IsMember&& isMember, Tok& tok) {
+    std::size_t end = pos;
+    while (end < q.size() && isMember(q[end])) {
+        ++end;
+    }
+    tok.Text = q.substr(pos, end - pos);
+    tok.Len = end - pos;
+    pos = end;
+}
+
 TokenList Tokenise(const std::string& q, FacetDialect d) {
     TokenList out;
     const bool github = d == FacetDialect::GitHubSubset;
@@ -121,16 +141,13 @@ TokenList Tokenise(const std::string& q, FacetDialect d) {
             ++pos;
             depth += c == '(' ? 1 : (c == ')' ? -1 : 0);
             out.Broken = out.Broken || depth < 0;
+        } else if (github && !out.Tokens.empty() && out.Tokens.back().Kind == TokKind::Operator &&
+                   StartsGitHubValue(q, pos)) {
+            ScanWord(q, pos, IsGitHubValueByte, tok);
         } else if (IsOperatorByte(c) || (github && c == ':')) {
             ScanOperator(q, pos, d, tok);
         } else if (IsWordByte(c, d)) {
-            std::size_t end = pos;
-            while (end < q.size() && IsWordByte(q[end], d)) {
-                ++end;
-            }
-            tok.Text = q.substr(pos, end - pos);
-            tok.Len = end - pos;
-            pos = end;
+            ScanWord(q, pos, [d](char w) { return IsWordByte(w, d); }, tok);
         } else {
             out.Foreign = true;
             ++pos;
@@ -434,15 +451,27 @@ bool HasRepeatedField(FacetDialect d, const std::vector<RawClause>& clauses) {
     return false;
 }
 
+/// True for a Linear key clause the translator applies: the key brings its own team, so no `team` clause counts.
+bool IsLinearKeyClause(const std::string& query, FacetDialect d, const RawClause& c) {
+    return d == FacetDialect::LinearSubset && !c.Group &&
+           (EqualsIgnoreCaseAscii(c.Field, "key") || EqualsIgnoreCaseAscii(c.Field, "issuekey")) &&
+           IgnoredClauseNote(query.substr(c.At, c.Len), d).empty();
+}
+
 void SortClauses(const std::string& query, FacetDialect d, const std::vector<std::string>& facetFieldIds,
                  std::vector<RawClause>& raw, FacetParse& out) {
+    if (Contains(facetFieldIds, "team") && std::any_of(raw.begin(), raw.end(), [&query, d](const RawClause& c) {
+            return IsLinearKeyClause(query, d, c);
+        })) {
+        out.LockedFieldIds.push_back("team");
+    }
     for (RawClause& c : raw) {
         if (d == FacetDialect::GitHubSubset) {
             ReadGitHubStateToken(c);
         }
         const std::string id = c.Group ? std::string() : CanonicalFacetField(d, c.Field);
         const bool facet = !id.empty() && Contains(facetFieldIds, id);
-        if (facet && IsChipClause(query, d, id, c)) {
+        if (facet && !Contains(out.LockedFieldIds, id) && IsChipClause(query, d, id, c)) {
             FacetClause clause;
             clause.FieldId = id;
             clause.Op = c.Op;
