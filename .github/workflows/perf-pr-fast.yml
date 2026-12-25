@@ -181,16 +181,18 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
 
       - name: Cache sccache objects (perf-iter)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ github.workspace }}\.sccache
-          key: ${{ runner.os }}-sccache-perf-iter-${{ github.sha }}
+          # The "Windows + MSVC" job's objects, saved after its test build: they hold the
+          # dependencies this preset shares with that one. Nothing is saved here, because
+          # this workflow never runs on develop.
+          key: ${{ runner.os }}-sccache-msvc-x64-dev-${{ github.sha }}
           restore-keys: |
-            ${{ runner.os }}-sccache-perf-iter-
-            ${{ runner.os }}-sccache-msvc-
+            ${{ runner.os }}-sccache-msvc-x64-dev-
 
       - name: Cache FetchContent _deps
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           # FETCHCONTENT_BASE_DIR defaults to .fetchcontent-src (CMakeLists.txt:280).
           # The previous path (build/ninja-iter-msvc/_deps) was wrong — that dir
@@ -200,6 +202,7 @@ jobs:
           path: .fetchcontent-src
           key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
           restore-keys: |
+            ${{ runner.os }}-fetchcontent-msvc-
             ${{ runner.os }}-fetchcontent-
 
       - name: Configure ninja-iter-msvc

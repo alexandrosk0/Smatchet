@@ -302,3 +302,78 @@ $FAIL_ENVELOPE
     # A parse miss stays the broken class.
     grep -q 'status=broken; passed=0; failed=1' "$wf"
 }
+
+# ---------------------------------------------------------------------------
+# (vi) scripts/dev/lib/cli_envelope.py: the same problem for any command, one field at a time
+# ---------------------------------------------------------------------------
+
+# envelope <output-text> [field] — run cli_envelope.py, set status / output (stderr dropped).
+envelope() {
+    printf '%s\n' "$1" > "$SANDBOX/run.out"
+    shift
+    run bash -c '"$1" "$2" "${@:4}" < "$3" 2>/dev/null' _ "$PY" "$REPO_ROOT/scripts/dev/lib/cli_envelope.py" \
+        "$SANDBOX/run.out" "$@"
+    echo "$output"
+}
+
+@test "cli_envelope reads a field with braces before and after the envelope" {
+    envelope "[log] layout {1, 2} {
+{\"command\":\"scenario.run\",\"data\":{\"captureRequested\":true,\"nested\":{\"a\":1}},\"ok\":true}
+[spawn] WARN: could not copy {x}
+}" captureRequested
+    [ "$status" -eq 0 ]
+    [ "$output" = "true" ]
+}
+
+@test "cli_envelope says MISSING for an absent field and prints all of data without one" {
+    local text='{"command":"scenario.run","data":{"ok":true,"passed":3},"ok":true}'
+    envelope "$text" captureRequested
+    [ "$status" -eq 0 ]
+    [ "$output" = '"MISSING"' ]
+    envelope "$text"
+    [ "$output" = '{"ok": true, "passed": 3}' ]
+}
+
+@test "cli_envelope lets a later error win over an earlier result" {
+    envelope '{"command":"scenario.run","data":{"ok":true},"ok":true}
+{"command":"","error":{"code":"handler-error","message":"CLI hit std::terminate"},"ok":false}'
+    [ "$status" -eq 1 ]
+    [ -z "$output" ]
+}
+
+@test "cli_envelope fails when there is no envelope, whole or truncated" {
+    envelope 'started {"mcp":{"port":1}} {' ok
+    [ "$status" -eq 1 ]
+    envelope '{"command":"scenario.run","data":{"ok":tr' ok
+    [ "$status" -eq 1 ]
+    [ -z "$output" ]
+}
+
+@test "the drivers that read a field get it from cli_envelope.py, braces and all" {
+    local driver fn body
+    for driver in test-theme-roundtrip:extract_field test-lua-error-log:extract test-screenshot-diff:extract; do
+        fn="${driver#*:}"
+        body="$(sed -n "/^$fn() {/,/^}/p" "$REPO_ROOT/scripts/dev/${driver%%:*}.sh")"
+        [ -n "$body" ]
+        # $0 is the driver's own path, as when it runs: one of them finds the helper through it.
+        run bash -c "cd \"\$1\"; PY=\"\$2\"; $body
+            printf '%s\n' '{' '{\"command\":\"c\",\"data\":{\"f\":[1]},\"ok\":true}' '}' | $fn f" \
+            "scripts/dev/${driver%%:*}.sh" "$REPO_ROOT" "$PY"
+        echo "$driver: $output"
+        [ "$status" -eq 0 ]
+        [ "$output" = "[1]" ]
+    done
+}
+
+@test "the mobile texture-guard step reads its result through cli_envelope.py" {
+    [ -f "$REPO_ROOT/scripts/dev/lib/cli_envelope.py" ]
+    # shellcheck disable=SC2016 # the workflow text, not this shell
+    [ "$(grep -cF 'echo "$out" | python "${{ github.workspace }}/scripts/dev/lib/cli_envelope.py" |' \
+        "$REPO_ROOT/.github/workflows/build-and-test.yml")" -eq 1 ]
+}
+
+@test "lint: no script or workflow parses the span from the first brace to the last" {
+    run git -C "$REPO_ROOT" grep -nE "re\.search\(r.\\\\\{\.\*\\\\\}.*re\.S" -- scripts .github
+    echo "$output"
+    [ "$status" -eq 1 ]
+}

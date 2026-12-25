@@ -1,0 +1,247 @@
+// bulk_import_source.test.cpp — bucket-E coverage for the source half of the Bulk Import window
+// (SmatchetBulkTicketsUi.cpp, INPUT_UX_AUDIT #57): a pasted or picked file is previewed without a press on
+// Parse preview, another format parses the text again, and an edit after that marks the preview as out of date.
+
+#if defined(SMATCHET_BUILD_UI_TESTS)
+
+#include "AppController.h"
+#include "Commands/Scenarios/UiTestScenario.h" // SmatchetActiveUiTestAppController
+#include "SmatchetUiSession.h"
+
+#include "imgui.h"
+#include "imgui_internal.h"
+#include "imgui_te_context.h"
+#include "imgui_te_engine.h"
+
+#include <cstdio>
+#include <functional>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace {
+
+const char* const kWindow = "Bulk Import Issues";
+const char* const kOneRow = "summary,labels\nFirst issue,a\n";
+const char* const kTwoRows = "summary,labels\nFirst issue,a\nSecond issue,b\n";
+
+template <typename Pred> bool YieldUntil(ImGuiTestContext* ctx, Pred pred, int maxFrames = 300) {
+    for (int i = 0; i < maxFrames; ++i) {
+        if (pred()) {
+            return true;
+        }
+        ctx->Yield();
+    }
+    return pred();
+}
+
+// What the replaced file picker answers. The app has no way to hand its own handler back, so the replacement stays for
+// the rest of the run and answers "nothing picked" once the case is over.
+std::vector<std::string>& PickedPaths() {
+    static std::vector<std::string> paths;
+    return paths;
+}
+
+// The window, open and in front, on a view that names a project so that a preview needs no question. Puts everything
+// back when the case ends.
+class ImportWindow {
+  public:
+    explicit ImportWindow(ImGuiTestContext* ctx) : ctx_(ctx), app_(SmatchetActiveUiTestAppController()) {
+        IM_CHECK_SILENT(app_ != nullptr);
+        query_ = g_ui.cfg.JqlQuery;
+        clipboard_ = ImGui::GetClipboardText() != nullptr ? ImGui::GetClipboardText() : "";
+        dialog_ = g_ui.openFileDialogAvailable;
+        g_ui.cfg.JqlQuery = "project = TEST";
+        g_ui.showBulkImport = true;
+        ready_ = YieldUntil(ctx_, [] {
+            g_ui.requestBulkImportFocus = true;
+            const ImGuiWindow* win = ImGui::FindWindowByName(kWindow);
+            return win != nullptr && win->Active && !win->Hidden && !win->SkipItems;
+        });
+        IM_CHECK_SILENT(ready_);
+        ctx_->SetRef(kWindow);
+    }
+    ~ImportWindow() {
+        if (app_ == nullptr) {
+            return; // nothing was changed
+        }
+        PickedPaths().clear();
+        g_ui.showBulkImport = false;
+        g_ui.cfg.JqlQuery = query_;
+        g_ui.openFileDialogAvailable = dialog_;
+        ImGui::SetClipboardText(clipboard_.c_str());
+        ctx_->Yield(2); // the window drops its text and preview on the first frame it is closed
+    }
+    ImportWindow(const ImportWindow&) = delete;
+    ImportWindow& operator=(const ImportWindow&) = delete;
+
+    bool Ready() const { return ready_; }
+    AppController& App() { return *app_; }
+
+    void Paste(const char* text) {
+        ImGui::SetClipboardText(text);
+        ctx_->ItemClick("Paste clipboard");
+        ctx_->Yield(2);
+    }
+    static std::size_t Rows() { return g_ui.bulkImportPreview.Rows.size(); }
+
+  private:
+    ImGuiTestContext* ctx_;
+    AppController* app_;
+    std::string query_;
+    std::string clipboard_;
+    bool dialog_ = false;
+    bool ready_ = false;
+};
+
+class TempCsv {
+  public:
+    explicit TempCsv(const char* text) : path_("smatchet_bulk_import_source_test.csv") {
+        if (std::FILE* f = std::fopen(path_.c_str(), "wb")) {
+            std::fputs(text, f);
+            std::fclose(f);
+        }
+    }
+    ~TempCsv() { std::remove(path_.c_str()); }
+    TempCsv(const TempCsv&) = delete;
+    TempCsv& operator=(const TempCsv&) = delete;
+    const std::string& Path() const { return path_; }
+
+  private:
+    std::string path_;
+};
+
+void PasteIsPreviewed(ImGuiTestContext* ctx) {
+    ImportWindow window(ctx);
+    if (!window.Ready()) {
+        return;
+    }
+    window.Paste(kOneRow);
+    IM_CHECK_EQ(ImportWindow::Rows(), static_cast<std::size_t>(1));
+    IM_CHECK(!g_ui.bulkImportPreviewStale);
+    window.Paste(kTwoRows);
+    IM_CHECK_EQ(ImportWindow::Rows(), static_cast<std::size_t>(2));
+}
+
+void PastedDuringARunWaits(ImGuiTestContext* ctx) {
+    ImportWindow window(ctx);
+    if (!window.Ready()) {
+        return;
+    }
+    window.Paste(kTwoRows);
+    IM_CHECK_EQ(ImportWindow::Rows(), static_cast<std::size_t>(2));
+    // A run whose rows are all still out: nothing is submitted, and nothing ends it.
+    g_ui.bulkImportStatus.assign(2, "ok TEST-1");
+    g_ui.bulkImportCompleted = 0;
+    g_ui.bulkImportRunning = true;
+    window.Paste(kOneRow);
+    const std::size_t rowsDuringRun = ImportWindow::Rows();
+    const bool stale = g_ui.bulkImportPreviewStale;
+    g_ui.bulkImportRunning = false;
+    ctx->Yield(2);
+    IM_CHECK_EQ(rowsDuringRun, static_cast<std::size_t>(2));
+    IM_CHECK(stale);
+    IM_CHECK_EQ(ImportWindow::Rows(), static_cast<std::size_t>(2)); // the results stay until the user asks
+    ctx->ItemClick("Parse preview");
+    ctx->Yield();
+    IM_CHECK_EQ(ImportWindow::Rows(), static_cast<std::size_t>(1));
+    IM_CHECK(!g_ui.bulkImportPreviewStale);
+}
+
+void EditMarksThePreviewStale(ImGuiTestContext* ctx) {
+    ImportWindow window(ctx);
+    if (!window.Ready()) {
+        return;
+    }
+    ctx->ItemInput("##bulkImportText");
+    ctx->KeyChars("x");
+    ctx->Yield();
+    IM_CHECK(!g_ui.bulkImportPreviewStale); // no preview yet
+    window.Paste(kOneRow);
+    ctx->ItemInput("##bulkImportText");
+    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_End);
+    ctx->KeyChars("Second issue");
+    ctx->Yield();
+    IM_CHECK(g_ui.bulkImportPreviewStale);
+    IM_CHECK_EQ(ImportWindow::Rows(), static_cast<std::size_t>(1));
+    ctx->ItemClick("Parse preview");
+    ctx->Yield();
+    IM_CHECK(!g_ui.bulkImportPreviewStale);
+    IM_CHECK_EQ(ImportWindow::Rows(), static_cast<std::size_t>(2));
+}
+
+void AnotherFormatParsesAgain(ImGuiTestContext* ctx) {
+    ImportWindow window(ctx);
+    if (!window.Ready()) {
+        return;
+    }
+    window.Paste(kOneRow);
+    IM_CHECK_EQ(ImportWindow::Rows(), static_cast<std::size_t>(1));
+    ctx->ComboClick("##bulkImportFmt/JSON");
+    ctx->Yield(2);
+    IM_CHECK_EQ(ImportWindow::Rows(), static_cast<std::size_t>(0)); // the text is not JSON
+    IM_CHECK(!g_ui.bulkImportError.empty());
+    ctx->ComboClick("##bulkImportFmt/CSV");
+    ctx->Yield(2);
+    IM_CHECK_EQ(ImportWindow::Rows(), static_cast<std::size_t>(1));
+}
+
+// Rows a run already created stay created through a parse that shows no rows, so Run import cannot send them again.
+void CreatedRowsSurviveAnotherFormat(ImGuiTestContext* ctx) {
+    ImportWindow window(ctx);
+    if (!window.Ready()) {
+        return;
+    }
+    window.Paste(kTwoRows);
+    IM_CHECK_EQ(g_ui.bulkImportStatus.size(), static_cast<std::size_t>(2));
+    g_ui.bulkImportStatus[0] = "ok TEST-1"; // what a partly failed run leaves
+    g_ui.bulkImportStatus[1] = "HTTP 500";
+    ctx->ComboClick("##bulkImportFmt/JSON");
+    ctx->Yield(2);
+    IM_CHECK_EQ(ImportWindow::Rows(), static_cast<std::size_t>(0));
+    ctx->ComboClick("##bulkImportFmt/Auto");
+    ctx->Yield(2);
+    IM_CHECK_EQ(g_ui.bulkImportStatus.size(), static_cast<std::size_t>(2));
+    IM_CHECK_STR_EQ(g_ui.bulkImportStatus[0].c_str(), "ok TEST-1");
+    IM_CHECK_STR_EQ(g_ui.bulkImportStatus[1].c_str(), "");
+    IM_CHECK_EQ(g_ui.bulkImportCompleted, static_cast<std::size_t>(1));
+}
+
+void BrowsedFileIsPreviewed(ImGuiTestContext* ctx) {
+    ImportWindow window(ctx);
+    if (!window.Ready()) {
+        return;
+    }
+    const TempCsv file(kTwoRows);
+    window.App().SetOpenFilePathsHandler(
+        [](bool, const std::string&, std::function<void(std::vector<std::string>)> onComplete) {
+            if (onComplete) {
+                onComplete(PickedPaths());
+            }
+        });
+    g_ui.openFileDialogAvailable = true;
+    ctx->Yield();
+    ctx->ItemClick("Browse..."); // cancelled: nothing changes
+    ctx->Yield(2);
+    IM_CHECK(!g_ui.bulkImportLoadInFlight);
+    IM_CHECK_STR_EQ(g_ui.bulkImportPathBuf, "");
+    PickedPaths().assign(1, file.Path());
+    ctx->ItemClick("Browse...");
+    IM_CHECK(YieldUntil(ctx, [] { return ImportWindow::Rows() == 2; }));
+    IM_CHECK_STR_EQ(g_ui.bulkImportPathBuf, file.Path().c_str());
+    IM_CHECK(g_ui.bulkImportError.empty());
+}
+
+} // namespace
+
+extern "C" void SmatchetRegisterBulkImportSourceTests(ImGuiTestEngine* engine) {
+    IM_REGISTER_TEST(engine, "BulkImport", "Source_PasteIsPreviewed")->TestFunc = PasteIsPreviewed;
+    IM_REGISTER_TEST(engine, "BulkImport", "Source_PastedDuringARunWaits")->TestFunc = PastedDuringARunWaits;
+    IM_REGISTER_TEST(engine, "BulkImport", "Source_EditMarksThePreviewStale")->TestFunc = EditMarksThePreviewStale;
+    IM_REGISTER_TEST(engine, "BulkImport", "Source_AnotherFormatParsesAgain")->TestFunc = AnotherFormatParsesAgain;
+    IM_REGISTER_TEST(engine, "BulkImport", "Source_CreatedRowsSurviveAnotherFormat")->TestFunc =
+        CreatedRowsSurviveAnotherFormat;
+    IM_REGISTER_TEST(engine, "BulkImport", "Source_BrowsedFileIsPreviewed")->TestFunc = BrowsedFileIsPreviewed;
+}
+
+#endif // SMATCHET_BUILD_UI_TESTS

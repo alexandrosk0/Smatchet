@@ -4,6 +4,7 @@
 #include "AppController.h"
 #include "ConfigManager.h"
 #include "FieldEditPipelineService.h" // FieldEditCommitRequest / FieldEditCommitOutcome (CommitOrQueueFieldEdit)
+#include "GridListEdit.h"
 #include "Logger.h"
 #include "MainThreadDispatcher.h"
 #include "SmatchetLocalization.h"
@@ -826,6 +827,14 @@ void PumpGridFieldEdits(AppController& app, UiDrawSession& d, bool readOnlyMode)
 }
 
 void StashUnsentGridFieldEditsForShutdown(AppController& app, UiDrawSession& d) {
+    // A tick-box dropdown still open holds its ticks: they are queued like any other edit first.
+    std::vector<PendingFieldEdit> openLists;
+    for (GridPane& pane : d.gridPanes) {
+        smatchet::gridlist::FinishNow(pane.gridState, openLists);
+    }
+    if (!openLists.empty()) {
+        EnqueueGridFieldEdits(d, openLists, d.cfg.ReadOnlyMode);
+    }
     UnsentFieldEdits unsent;
     if (d.hasInFlightEdit && d.inFlightCommitStarted) {
         // The in-flight edit was bound and its Connectivity latched at dispatch; the request is rebuilt from the same
