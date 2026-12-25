@@ -393,7 +393,7 @@ sol::protected_function AppController::Impl::LoadConsentedScript(sol::state& sta
     return script;
 }
 
-void AppController::Impl::ReplayActiveSetupScripts(sol::state& state, sol::environment& sandbox) {
+std::string AppController::Impl::ReplayActiveSetupScripts(sol::state& state, sol::environment& sandbox) {
     // Snapshot activeSetupScripts_ under the same mutex used by RunLuaSetupScript so the
     // iteration below sees a stable view even if the UI thread mutates the vector mid-job.
     std::vector<std::string> setupScriptsSnapshot;
@@ -440,8 +440,13 @@ void AppController::Impl::ReplayActiveSetupScripts(sol::state& state, sol::envir
             LuaLogInfoBind(std::string("[ERROR] ") + bare);
             app_.errorSinks_.InvokeAll(bare);
             app_.scriptingWindowOpenRequested_.store(true);
+            if (smatchet::lua::LuaLimitReached(state.lua_state())) {
+                return "not started: the setup script " + path + " was stopped by its limit of " +
+                       std::to_string(smatchet::lua::kLuaHookInstructionBudget) + " instructions";
+            }
         }
     }
+    return std::string();
 }
 
 void AppController::Impl::AutomationWorkerLoop() {
@@ -470,7 +475,13 @@ void AppController::Impl::AutomationWorkerLoop() {
             sol::state bgState;
             PrepareFreshLuaState(bgState);
             sol::environment sandbox = CreateSandboxEnvironment(bgState);
-            ReplayActiveSetupScripts(bgState, sandbox);
+            const std::string refusal = ReplayActiveSetupScripts(bgState, sandbox);
+            if (!refusal.empty()) {
+                const std::string bare = "[LUA job] " + job.scriptPathOrActionName + " " + refusal;
+                LuaLogInfoBind(std::string("[ERROR] ") + bare);
+                app_.errorSinks_.InvokeAll(bare);
+                continue;
+            }
             RunAutomationJob(bgState, sandbox, job);
         } catch (const std::exception& ex) {
             LOG_ERROR("AppController::AutomationWorkerLoop: exception escaped job '%s': %s",

@@ -3,7 +3,7 @@
 // the live AppController because these entry points sit in TUs that need ImGui, which the doctest targets do not link.
 // The limit itself is covered by tests/Lua/LuaTimeout.test.cpp.
 //
-// Registered last: a setup script stays on the active list until the app exits, so the two setup cases
+// Registered last: a setup script stays on the active list until the app exits, so the setup cases
 // would add their errors to every later test that builds a fresh Lua state.
 
 #if defined(SMATCHET_BUILD_UI_TESTS) && defined(SMATCHET_WITH_LUA_AUTOMATION)
@@ -120,10 +120,10 @@ class AutomationLog {
             return line.find(text) != std::string::npos;
         }));
     }
-    /// Lets the app run until a line with `text` arrives, for `seconds` at most.
-    bool WaitFor(ImGuiTestContext* ctx, const std::string& text, int seconds = 5) const {
+    /// Lets the app run until `lines` lines with `text` have arrived, for `seconds` at most.
+    bool WaitFor(ImGuiTestContext* ctx, const std::string& text, int seconds = 5, int lines = 1) const {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
-        while (Count(text) == 0) {
+        while (Count(text) < lines) {
             if (std::chrono::steady_clock::now() > deadline) {
                 return false;
             }
@@ -333,33 +333,69 @@ void RegisterPrecompiledSetupCase(ImGuiTestEngine* engine) {
     };
 }
 
-void RegisterReplayCase(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "LuaRunLimits", "SetupScriptReplayedOnFreshState");
+/// Runs to its end by itself, but not within the limit of one setup run.
+const char* const kLongLoop = "for i = 1, 1000000 do end\n";
+
+void RegisterHalfSetUpToolCase(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "LuaRunLimits", "ToolRefusedAfterStoppedSetup");
     t->TestFunc = [](ImGuiTestContext*) {
         AppController* app = SmatchetActiveUiTestAppController();
         IM_CHECK(app != nullptr);
+        AutomationLog& log = AutomationLog::Of(*app);
+        log.Clear();
         const std::string kName = UniqueScriptName("smatchet_ui_test_long_setup");
         const std::string kTool = "__long_setup_tool_" + UniqueStamp();
-        const std::string kRegister = "mcp.register_tool({ name = '" + kTool +
-                                      "', description = 'probe',\n"
-                                      "                    parameters_json = '{}' }, function() return 'late' end)\n";
-        // The loop ends by itself, well past the limit of one run.
-        const ScopedApprovedScript script(*app, kName, "for i = 1, 1000000 do end\n" + kRegister);
+        const ScopedApprovedScript script(*app, kName,
+                                          "mcp.register_tool({ name = '" + kTool +
+                                              "', description = 'probe', parameters_json = '{}' },\n"
+                                              "    function() log_info('half-set-up tool ran') return 'ran' end)\n" +
+                                              kLongLoop);
         IM_CHECK(script.Approved());
+        app->RunLuaSetupScript(kName); // stopped by the limit, after it registered the tool
 
-        // Stopped by the limit here, before it registers the tool, but on the active list from now on.
-        app->RunLuaSetupScript(kName);
         std::string err;
-        std::string summary;
-        app->ExecuteLuaMcpTool(kTool, "{}", err);
-        IM_CHECK(err.find("not found") != std::string::npos);
-        IM_CHECK(app->ExecuteLuaConsoleSnippet(kRegister, err, summary));
-
         const std::string ret = app->ExecuteLuaMcpTool(kTool, "{}", err);
         app->ConsumeScriptingWindowRequest();
-        // The replay is stopped by the same limit, so it never registers the tool.
         IM_CHECK_STR_EQ(ret.c_str(), "");
-        IM_CHECK(err.find("not available") != std::string::npos);
+        IM_CHECK(err.find(kName) != std::string::npos);
+        IM_CHECK(err.find("100000 instructions") != std::string::npos);
+        IM_CHECK_EQ(log.Count("half-set-up tool ran"), 0);
+    };
+}
+
+void RegisterHalfSetUpJobCase(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "LuaRunLimits", "JobsRefusedAfterStoppedSetup");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        IM_CHECK(app != nullptr);
+        AutomationLog& log = AutomationLog::Of(*app);
+        log.Clear();
+        const std::string kAction = "half_set_up_action_" + UniqueStamp();
+        const std::string kFlat = UniqueScriptName("smatchet_ui_test_after_setup");
+        const ScopedApprovedScript flat(*app, kFlat, "log_info('job probe ran')\n");
+        IM_CHECK(flat.Approved());
+        {
+            const std::string kName = UniqueScriptName("smatchet_ui_test_long_setup");
+            const ScopedApprovedScript setup(*app, kName,
+                                             "function " + kAction + "() log_info('job probe ran') end\n" +
+                                                 "ui.register_ticket_action('" + kAction + "', '" + kAction + "')\n" +
+                                                 "ui.register_global_action('" + kAction + "', '" + kAction + "')\n" +
+                                                 kLongLoop);
+            IM_CHECK(setup.Approved());
+            app->RunLuaSetupScript(kName);
+
+            const std::string refused = "not started: the setup script " + kName + " ";
+            app->ExecuteLuaTicketAction(kAction, "SMAT-1");
+            app->ExecuteLuaGlobalAction(kAction);
+            app->RunFlatScriptAsync(kFlat);
+            IM_CHECK(log.WaitFor(ctx, refused, 10, 3));
+            IM_CHECK_EQ(log.Count("job probe ran"), 0);
+        }
+        // Only a stopped setup script holds jobs back: one that fails in another way, like the file that is
+        // gone now, does not.
+        app->RunFlatScriptAsync(kFlat);
+        IM_CHECK(log.WaitFor(ctx, "job probe ran"));
+        app->ConsumeScriptingWindowRequest();
     };
 }
 
@@ -374,7 +410,8 @@ extern "C" void SmatchetRegisterLuaScriptRunLimitsTests(ImGuiTestEngine* engine)
     RegisterConsoleLimitCase(engine);
     RegisterSourceFileCase(engine);
     RegisterPrecompiledSetupCase(engine);
-    RegisterReplayCase(engine);
+    RegisterHalfSetUpToolCase(engine);
+    RegisterHalfSetUpJobCase(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS && SMATCHET_WITH_LUA_AUTOMATION

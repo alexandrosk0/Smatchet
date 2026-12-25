@@ -448,7 +448,7 @@ To ensure application stability, Smatchet enforces the following rules on all Lu
     - Initial setup scripts (`SmatchetHooks.lua`) are limited to **100,000 instructions**.
     - Console and MCP snippets, MCP tool callbacks, and UI rendering handlers (cell providers, window draw functions) are limited to **100,000 instructions** per call.
     - An automation job is limited to **500 million instructions** in total. A job is one script run from **Scripts & Actions** (`process_ticket` for every ticket included), one ticket context-menu action, or one global quick action. Tickets left when the limit is reached are not processed, and the error says how many.
-    - Setup scripts run again, under the same limit, on the separate Lua state an automation job or an MCP tool call gets.
+    - Setup scripts run again, under the same limit, on the separate Lua state an automation job or an MCP tool call gets. If the limit stops one there, the job or the call is refused with an error that names the script, because what the script defined may be incomplete.
     - Catching the error with `pcall` or `xpcall` does not extend the limit: the script is stopped at its next step. A script that runs inside another one on the same Lua state spends that script's limit.
     - The limit counts Lua instructions. It cannot interrupt a single long call into a built-in function (a pattern match, a huge repeat count), so keep the inputs of those bounded.
     If a script exceeds this limit (e.g., via `while true do end`), it is aborted and an error will be printed to the Lua Console.
