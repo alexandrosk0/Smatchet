@@ -150,7 +150,7 @@ class OfflineQueueService {
     /// Replace the queued payload with a user-resolved version and clear the conflict flag.
     /// The edit will be retried on the next TickOfflineFieldEdits pass. `kind` (text|scalar|scalar_mine|
     /// unverified, ADR-0016) selects how the resolution is applied: `text` reconverts
-    /// `resolvedValue` Markdown→ADF/HTML via `richKind` into the payload key; `scalar` rebuilds
+    /// `resolvedValue` Markdown→ADF/HTML via `richKind` (`markdown`: unchanged) into the payload key; `scalar` rebuilds
     /// the payload via the production `BuildFieldPayload` builder so a structured field keeps its
     /// `{"id":...}` / array shape (a bare display string dead-letters with HTTP 400 — #854; string
     /// fields come back bare, and without the field's schema only a queued plain text is replaced); `scalar_mine` ("Use
@@ -235,7 +235,8 @@ class OfflineQueueService {
     /// divergence, or unverifiable re-fetch) was recorded and the row must be skipped this pass.
     /// `RetryTransient` = a transient re-fetch failure for a based row that has not yet hit the
     /// attempt cap → bump attempts and try again next tick (never a silent replay).
-    enum class FieldEditConflictOutcome { Proceed, Suspend, RetryTransient };
+    /// `Held` = the settings named another site by the end of the re-fetch → skip, nothing recorded.
+    enum class FieldEditConflictOutcome { Proceed, Suspend, RetryTransient, Held };
 
     /// Pre-replay conflict gate. Dispatches rich (3-way text merge) vs scalar (2-way display
     /// compare) based on which base the row captured, performing the single server re-fetch and
@@ -295,6 +296,10 @@ class OfflineQueueService {
                                   const std::string& payloadKey, bool isAdf, const TextMerge::MergeResult& merged,
                                   const std::string& baseMd, const std::string& mineMd, const std::string& theirsMd,
                                   ISyncCache* cache, FieldEditReplayTally& tally);
+
+    /// True when the settings name another site than the edit was queued for: it stays queued, no attempt spent, and
+    /// its error says why.
+    bool HoldFieldEditForOtherSite(const PendingFieldEditRecord& row, ISyncCache& cache, FieldEditReplayTally& tally);
 
     /// Replay a single queued field edit: attempt-cap gate, payload parse, 3-way merge, the
     /// tracker mutation, and the success / transport-retry / rejection / archive bookkeeping.

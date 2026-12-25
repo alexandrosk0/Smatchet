@@ -36,7 +36,7 @@ class LinearClient : public ITrackerBackend,
     ITrackerConnectivity& Connectivity() override;
     ITrackerFieldCatalog* FieldCatalog() override;
     ITrackerIssueMutations* Mutations() override;
-    ITrackerCollaboration* Collaboration() override; // comment posting (slice 3)
+    ITrackerCollaboration* Collaboration() override; // comments: post and read
     ITrackerActivity* Activity() override;           // nullptr — activity feed out of MVP scope
     LinearClient(const std::string& baseUrl, const std::string& apiKey);
     ~LinearClient() override = default;
@@ -85,6 +85,7 @@ class LinearClient : public ITrackerBackend,
     // === ITrackerCollaboration overrides (slice 3: commentCreate) ===
     TrackerError AddIssueCommentPlain(const TrackerConfig& cfg, const std::string& issueKey,
                                       const std::string& plainText) override;
+    Result<std::vector<TrackerIssueComment>, TrackerError> FetchIssueComments(const std::string& issueKey) override;
 
   private:
     /// Issue #979 — resolve apiUrl + apiKey for one request. `configOverride`

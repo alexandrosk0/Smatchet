@@ -9,95 +9,262 @@ name: All checks green
 # runs when a merge goes through safe-merge.sh / git-janitor / the merge-watcher,
 # so every other arm path (a harness auto-merge tool, a GitHub-MCP tool, the web
 # UI button, a bare `gh pr merge --auto`) merged past a red or still-pending
-# NON-required check (#1406/#1414/#1415, #1438, #1566, #2286). The single job
-# below polls the PR head's check runs + commit statuses until every OTHER check
-# is terminal, fails fast on the first blocking red, and passes only when all of
-# them are terminal and green. The rules (latest run per name, `advisory`-name
-# exemption, self-exclusion, required-but-unreported = pending, the poller's
-# *-out-of-band downgrades) live in the layer's agents/scripts/core/all-checks-green.sh
-# (the layer's tests/bats/all_checks_green.bats replays the #2286 check list).
+# NON-required check (#1406/#1414/#1415, #1438, #1566, #2286).
 #
-# It binds native auto-merge only once `All checks green (block-on-any-red)` is in
-# project.config.json § branch_protection.required_contexts AND re-applied to the
-# live ruleset (setup-branch-protection.sh) — an admin step, landed on a green
-# develop tip (a new required context while any lane is red blocks every PR).
-# The merge-gates poller skips this check by name (merge-gates.d/10-gate-filter.sh):
-# it computes the same verdict directly, and a red aggregate left behind after the
-# real red is re-run green would otherwise wedge every poll.
+# How it reports: nothing here waits. Each time another workflow finishes on a PR
+# head, `evaluate` reads that head's workflow runs, check runs and statuses once
+# and publishes the verdict as a commit status named `All checks green
+# (block-on-any-red)` on the head: pending while anything is, then success or
+# failure. Until the first evaluation the required context is absent,
+# which blocks a merge as well. The rules live in the layer's
+# agents/scripts/core/all-checks-green.sh (bats: tests/bats/all_checks_green.bats).
 #
-# Always-report rule (agent-layer/docs/agent-rules/ci-required-check-pattern.md): NO `paths:`
-# filter and NO job-level `if:` — a skipped run would publish a `skipped` check
-# run, which branch protection treats as success. If develop moves behind a merge
-# queue, add `merge_group:` handling before requiring this context.
+# The marker below tells the required-context parity gate that this workflow
+# publishes the context as a commit status; no job carries the name.
+# ci-required-context: api-reported All checks green (block-on-any-red)
 #
-# Re-evaluation: label changes re-run it (the out-of-band downgrades are read
-# live); so do pushes, reopen, ready-for-review and PR-body edits (`edited` — a
-# body-reading gate such as `Intent section` goes green on an edit, and this
-# check must not keep the red it saw before). A red verdict does NOT clear
-# itself when the red check is later re-run green or a timed-out pending check
-# finishes — re-run this job (or toggle any label) after fixing / re-running.
+# Not a check run made through the API: GitHub puts one in any Actions check suite of
+# the commit and reads a required check only from the latest suite of each workflow, so
+# a green can leave the PR blocked (seen on #2870). A status is in no suite. It has to be
+# created with GITHUB_TOKEN: branch protection pins the context to the GitHub Actions
+# app (project.config.json § required_checks_app_id).
 #
-# Cost: one ubuntu-latest runner, mostly asleep, for about as long as the slowest
-# lane. Each poll reads 2-3 REST lists on GITHUB_TOKEN's shared per-repo budget,
-# which is why the poll interval is 90 s (floor 30 s); the reads are ETag-
-# conditional (an unchanged list is a free 304), and a low X-RateLimit-Remaining
-# widens the interval x4 or pauses polling until the reset. The script's budget
-# is 170 min — longer than the slowest legitimate path (CodeQL analyze's 90-min
-# timeout; Windows + MSVC 45 then Bucket-E 45, plus runner queueing).
-# timeout-minutes is above that budget plus the longest post-deadline sleep
-# (settle grace or a widened poll), so the script reports the pending set
-# itself; a timeout is red either way (fail-closed — re-run to clear).
+# Heads pushed before this workflow carry a job's check run of the same name. GitHub
+# then wants both green: re-run that old job if it is red, or push a new head.
+#
+# Security: workflow_run runs in the base repository with a write token, whatever
+# the PR contains. It runs the DEFAULT BRANCH's workflow, script and
+# project.config.json; never check out or execute a PR head here. Values from the
+# event reach the scripts through `env:` only. The one exception is a manual run, which
+# uses the branch it is started on: that needs write access, and whoever has it can
+# already push a workflow that posts this status. Start it on develop.
+#
+# What triggers an evaluation:
+#   - workflow_run completed: the main path. `workflows:` has no wildcard, so EVERY
+#     workflow that runs on pull requests must be listed (bats enforces it). A
+#     workflow a PR adds is not watched until it lands; if it finishes last on that
+#     PR, the schedule picks it up.
+#   - workflow_run requested, for `CR finding gate` only: that workflow runs on every
+#     push, label change, body edit, reopen and ready-for-review, so its start is the
+#     signal that a finished verdict is out of date and must go back to pending. Its
+#     completion also covers label and body changes (the out-of-band waivers).
+#     It is a required job, so any such change blocks from the moment the gate is
+#     queued, and its first step puts this check back to pending before it can pass.
+#   - A `CR finding gate` run started by a PR comment posts its status on the PR head
+#     but belongs to develop's head; `resolve` maps it back through its run name.
+#   - check_run / status from other apps (Bugbot, CodeQL results, CodeRabbit). Best
+#     effort: GitHub's docs exclude check_run events for a commit that also has
+#     Actions runs.
+#   - schedule: the backstop for an event that never came. `resolve` lists the open PR
+#     heads with no workflow run left to finish whose verdict is missing, pending or
+#     older than another check's or status's result, and `evaluate` judges those once.
+#     It holds a runner for seconds.
+# To re-evaluate at once: toggle any PR label, or run this workflow with the head SHA.
+#
+# Known limit: re-running a NON-required check after the verdict went green is judged
+# when the re-run ends; `requested` does not fire for re-runs.
+# The same holds for another app's check that starts again: only `completed` is watched.
+# A commit status that goes pending is judged as soon as an evaluation gets a runner.
+# A label removed or a body edited with GITHUB_TOKEN, or while the PR has merge conflicts,
+# starts no workflow: the old verdict stands until the next event (the sweep reads no labels).
+# On a fork's PR the CR finding gate cannot put this check back to pending (read-only
+# token), so an old green stands until the evaluation its start triggers has a runner.
+# If develop moves behind a merge queue, publish this context for merge_group heads
+# first: nothing here evaluates them, so every queue entry would wait forever.
 
 on:
-  pull_request:
-    branches: [develop]
-    types: [opened, synchronize, reopened, labeled, unlabeled, ready_for_review, edited]
+  workflow_run:
+    types: [requested, completed]
+    workflows:
+      - Agent-layer integration
+      - Agentic self-tests
+      - Android Gradle cache warm-up
+      - Build and test
+      - CodeQL
+      - Coverage
+      - Coverage gate (test-delta)
+      - CR finding gate
+      - Dependency CVE + SBOM
+      - Doc validation
+      - Duplication scanner
+      - Fuzz smoke (Linux libFuzzer)
+      - Independent review
+      - Lua mirror smoke
+      - Mobile emulator smoke
+      - Mobile security
+      - Perf PR-fast
+      - Pillar 2 scanner
+      - Plan-lock gate
+      - Shell lint
+      - TSan Linux nightly
+  check_run:
+    types: [completed]
+  status:
+  schedule:
+    - cron: "37 * * * *"
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Head commit of the open PR to evaluate (full 40-character SHA)
+        required: true
+        type: string
 
-# One live evaluation per PR: a newer event (push, label) cancels the older run.
-# A newer head gets its own run; a cancelled run on a superseded head is moot.
-concurrency:
-  group: all-checks-green-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
-
-permissions:
-  contents: read       # checkout of the gate script
-  checks: read         # GET commits/{sha}/check-runs
-  statuses: read       # GET commits/{sha}/status
-  pull-requests: read  # GET pulls/{n}: head SHA, state, live labels + body
+permissions: {}
 
 env:
-  # Agent-layer indirection: the layer is the agent-layer/ submodule (the checkout
-  # below uses `submodules: recursive`); the project is the checkout root.
-  AGENT_LAYER_ROOT: agent-layer
-  PROJECT_ROOT: .
   # Force JS actions onto Node 24 (Node 20 deprecated 2026-06-16).
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
-  all-checks-green:
-    name: All checks green (block-on-any-red)
+  resolve:
+    name: Find the PR heads to evaluate (advisory)
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_run' && github.event.action == 'completed' &&
+       github.event.workflow_run.event == 'issue_comment' &&
+       github.event.workflow_run.conclusion != 'skipped')
     runs-on: ubuntu-latest
-    timeout-minutes: 185
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+      pull-requests: read
+      statuses: read  # the sweep compares commit statuses too
+    outputs:
+      shas: ${{ steps.comment.outputs.shas || steps.sweep.outputs.shas }}
     steps:
+      - name: The PR a comment-triggered run belongs to
+        id: comment
+        if: github.event_name == 'workflow_run'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          # Set by `run-name:` in cr-finding-gate.yml.
+          RUN_TITLE: ${{ github.event.workflow_run.display_title }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$RUN_TITLE" =~ ^CR\ finding\ gate:\ comment\ on\ \#([0-9]+)$ ]]; then
+            echo "::error::the triggering run's name does not carry a PR number; see run-name in cr-finding-gate.yml"
+            exit 1
+          fi
+          shas="$(gh api "repos/$REPO/pulls/${BASH_REMATCH[1]}" --jq '[select(.state == "open") | .head.sha] | tojson')"
+          echo "shas=$shas" >> "$GITHUB_OUTPUT"
+
       - name: Checkout (agent layer + project.config.json only)
+        if: github.event_name == 'schedule'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # The gate script is layer content. Cone mode keeps every root-level
-          # file (project.config.json supplies the required-context set) and the
-          # agent-layer gitlink; `submodules: recursive` then fills the mount.
           submodules: recursive
           sparse-checkout: agent-layer
 
-      - name: Wait for every other check; fail fast on the first blocking red
+      - name: Heads whose verdict nothing else will update
+        id: sweep
+        if: github.event_name == 'schedule'
         env:
+          AGENT_LAYER_ROOT: agent-layer
           GH_TOKEN: ${{ github.token }}
           ACG_REPO: ${{ github.repository }}
-          ACG_PR: ${{ github.event.pull_request.number }}
-          ACG_SHA: ${{ github.event.pull_request.head.sha }}
-          # Must equal the job `name:` above — the script excludes itself by name.
+          PC_CONFIG_FILE: ${{ github.workspace }}/project.config.json
+        run: |
+          set -euo pipefail
+          shas="$(bash "$AGENT_LAYER_ROOT/agents/scripts/core/all-checks-green.sh" --list-stuck)"
+          echo "stuck heads: $shas"
+          echo "shas=$shas" >> "$GITHUB_OUTPUT"
+
+  evaluate:
+    # "advisory" keeps this job itself out of every gate and red-develop report: it
+    # runs on develop's head, and a failure shows on the PR as a pending verdict.
+    name: Evaluate the PR head (advisory)
+    needs: resolve
+    if: >-
+      !cancelled() &&
+      ((needs.resolve.outputs.shas != '' && needs.resolve.outputs.shas != '[]') ||
+       (needs.resolve.result == 'skipped' &&
+        (github.event_name == 'workflow_dispatch' ||
+         github.event_name == 'status' ||
+         (github.event_name == 'check_run' && github.event.check_run.app.slug != 'github-actions') ||
+         (github.event_name == 'workflow_run' &&
+          !contains(fromJSON('["push", "schedule", "issue_comment"]'), github.event.workflow_run.event) &&
+          (github.event.action == 'completed' || github.event.workflow_run.name == 'CR finding gate')))))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        sha: ${{ fromJSON(needs.resolve.outputs.shas || format('["{0}"]', inputs.sha || github.event.check_run.head_sha || github.event.sha || github.event.workflow_run.head_sha)) }}
+    # One evaluation per commit at a time, so an older read can never be published
+    # last. GitHub keeps the newest waiting one and cancels the others; the newest
+    # reads the live state, so it covers them. An event the `if:` above ignores gets
+    # its own group, so it cannot displace a waiting one.
+    concurrency:
+      group: >-
+        all-checks-green-${{
+        (github.event.action == 'requested' && github.event.workflow_run.name != 'CR finding gate' && github.run_id)
+        || matrix.sha }}
+      cancel-in-progress: false
+    permissions:
+      contents: read       # checkout of the gate script
+      actions: read        # GET actions/runs?head_sha=
+      checks: read         # GET the head's check runs
+      statuses: write      # GET commits/{sha}/status, publish the aggregate
+      pull-requests: read  # GET open PRs: head SHA, labels, body
+    steps:
+      # No `ref:`: on workflow_run / check_run / status this is the default branch.
+      # Cone mode keeps every root-level file (project.config.json supplies the
+      # required-context set) and the agent-layer gitlink; `submodules: recursive`
+      # then fills the mount.
+      - name: Checkout (agent layer + project.config.json only)
+        timeout-minutes: 4  # a checkout that hangs must leave time for the step below
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+          sparse-checkout: agent-layer
+
+      - name: Evaluate every other check once and publish the verdict
+        env:
+          AGENT_LAYER_ROOT: agent-layer
+          PROJECT_ROOT: .
+          GH_TOKEN: ${{ github.token }}
+          ACG_REPO: ${{ github.repository }}
+          ACG_SHA: ${{ matrix.sha }}
           ACG_SELF: All checks green (block-on-any-red)
+          ACG_SELF_WORKFLOW: .github/workflows/all-checks-green.yml
+          ACG_DONE_RUN_ID: ${{ github.event.action == 'completed' && github.event.workflow_run.id || '' }}
+          ACG_DONE_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          ACG_DONE_RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          ACG_DETAILS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           # The HOST's config: the mount carries the layer's own
           # project.config.json, whose required contexts are not this repo's.
           PC_CONFIG_FILE: ${{ github.workspace }}/project.config.json
-        run: bash "$AGENT_LAYER_ROOT/agents/scripts/core/all-checks-green.sh"
+        # Cut off after a time it normally stays far below: see the step below.
+        # `9>&1 | cat` waits for a `gh` call that outlives the cut-off (at most its own 30 s):
+        # a verdict it was writing must land before the pending one below, not after it.
+        run: |
+          set -euo pipefail
+          timeout -k 10 150 bash "$AGENT_LAYER_ROOT/agents/scripts/core/all-checks-green.sh" 9>&1 | cat
+
+      # The script publishes pending itself when a read fails, but not when it is missing,
+      # cannot start, is cut off or is cancelled: an earlier green would then stand. Uses
+      # nothing from the checkout. A lost runner is left to the next event or the sweep.
+      - name: Not evaluated - put the aggregate back to pending
+        if: failure() || cancelled()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ matrix.sha }}
+          SELF: All checks green (block-on-any-red)
+          DETAILS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if timeout 30 gh api -X POST "repos/$REPO/statuses/$SHA" \
+              -f context="$SELF" -f state=pending -f target_url="$DETAILS_URL" \
+              -f description='Evaluation failed, was cancelled or ran out of time. Re-run the job to retry' \
+              --jq '"published pending: status \(.id) by \(.creator.login)"'; then exit 0; fi
+            echo "attempt $attempt of 3 failed" >&2
+          done
+          echo "::error::pending could not be published; an earlier verdict on this head may be out of date"
+          exit 1
