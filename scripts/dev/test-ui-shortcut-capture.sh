@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # test-ui-shortcut-capture.sh — bucket-E driver for shortcut capture in Preferences:
-# the Keyboard shortcuts table (KeybindingsTable) and the Whisper push-to-talk hotkey
-# (WhisperHotkey). Invokes `ui_test.run` against an ephemeral spawn, parses the JSON
-# envelope, and reports Passed / Failed.
+# the Keyboard shortcuts table (KeybindingsTable), the Whisper push-to-talk hotkey
+# (WhisperHotkey) and the Whisper page's microphone and end-to-end tests (WhisperProbes).
+# Invokes `ui_test.run` against an ephemeral spawn, parses the JSON envelope, and
+# reports Passed / Failed.
 #
 # Exit codes:
 #   0 — every test passed
@@ -19,7 +20,7 @@ EXE="${SMATCHET_EXE:-build/ninja-ui-test-msvc/Smatchet.exe}"
 PY="${PYTHON:-python}"
 TEST_PORT="${SMATCHET_TEST_PORT:-58863}"
 # Substring filter — one token per suite.
-FILTER="${UI_TEST_FILTER:-KeybindingsTable,WhisperHotkey}"
+FILTER="${UI_TEST_FILTER:-KeybindingsTable,WhisperHotkey,WhisperProbes}"
 
 if [ ! -f "$EXE" ]; then
     echo "FAIL: $EXE not found. Build with: cmake --build --preset ninja-ui-test-msvc --target SmatchetStandalone" >&2
