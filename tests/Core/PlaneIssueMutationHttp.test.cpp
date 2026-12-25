@@ -258,16 +258,10 @@ TEST_CASE("Plane create — visual key derivation, key→UUID cache write, creat
 }
 
 TEST_CASE("Plane BuildFieldPayload — a label's id wins over another label's name") {
-    JiraCatalogHttpFixture fx;
-    smatchet_tests::TestEnvGuard env;
-    SaveLoopbackPlaneConfig(fx);
-    ScriptProjectResolve(fx);
-    fx.ScriptJson(kProjectsPath + kProjectUuid + "/labels/",
-                  nlohmann::json{{"results", {{{"id", "l1"}, {"name", "l2"}}, {{"id", "l2"}, {"name", "Bug"}}}}});
-    PlaneClient client;
-    REQUIRE(client.FetchFieldCatalog(LoopbackPlaneConfig(fx), kProjectUuid));
+    PlaneClient client; // empty cache, so the field's own options are used: no HTTP
     TrackerField labels;
     labels.Id = "labels";
+    labels.AllowedValueOptions = {TrackerFieldOption{"l1", "l2"}, TrackerFieldOption{"l2", "Bug"}};
     for (const char* const value : {"l2", "Bug"}) {
         const auto built = client.BuildFieldPayload(labels, {value});
         REQUIRE(built);
