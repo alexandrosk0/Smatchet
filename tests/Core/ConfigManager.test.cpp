@@ -110,6 +110,41 @@ TEST_CASE("ConfigManager::SetPlatformSharedUserDataDirectoryOverride wins over O
     CHECK(ConfigManager::GetPlatformSharedUserDataDirectory() == baseline);
 }
 
+TEST_CASE("the default agents.md path is UTF-8, else settings cannot be saved (#3129)") {
+    smatchet_tests::TestEnvGuard env;
+    struct RestoreOverride {
+        ~RestoreOverride() { ConfigManager::SetPlatformSharedUserDataDirectoryOverride(""); }
+    } const restore;
+    SUBCASE("a UTF-8 folder is used") {
+        ConfigManager::SetPlatformSharedUserDataDirectoryOverride("/home/b\xC3\xBCro");
+        CHECK(ConfigManager::Load().AgentsMdGlobalPath == "/home/b\xC3\xBCro/agents.md");
+    }
+    SUBCASE("a folder in another encoding gives no default") {
+        ConfigManager::SetPlatformSharedUserDataDirectoryOverride("/home/b\xFCro");
+        CHECK(ConfigManager::Load().AgentsMdGlobalPath == "");
+    }
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.Domain = "saved.example";
+    CHECK_NOTHROW(ConfigManager::Save(cfg));
+    ConfigManager::InvalidateCache();
+    CHECK(ConfigManager::Load().Domain == "saved.example");
+}
+
+#if defined(_WIN32)
+TEST_CASE("the default agents.md path of a non-ASCII Windows profile is UTF-8 (#3129)") {
+    smatchet_tests::TestEnvGuard env;
+    wchar_t saved[512] = {};
+    const DWORD had = ::GetEnvironmentVariableW(L"LOCALAPPDATA", saved, 512);
+    REQUIRE(had < 512);
+    ::SetEnvironmentVariableW(L"LOCALAPPDATA", L"C:\\Users\\B\u00FCro\u0416");
+    ConfigManager::InvalidateCache();
+    const std::string path = ConfigManager::Load().AgentsMdGlobalPath;
+    ::SetEnvironmentVariableW(L"LOCALAPPDATA", had > 0 ? saved : nullptr);
+    ConfigManager::InvalidateCache();
+    CHECK(path == "C:/Users/B\xC3\xBCro\xD0\x96/Smatchet/agents.md");
+}
+#endif
+
 TEST_CASE("ConfigManager::EnsureDefaultImGuiSettingsFile creates imgui.ini under redirected dir") {
     smatchet_tests::TestEnvGuard env;
     const std::string imguiPath = ConfigManager::GetImGuiSettingsPath();
