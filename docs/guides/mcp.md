@@ -48,7 +48,7 @@ To connect a client (like Claude Desktop), use the following configuration patte
 
 `Smatchet.exe cmd <command> --spawn` starts a hidden Smatchet (`--ephemeral`) when none is reachable, and talks to it over MCP. For that hidden instance:
 
-- **Port:** MCP stays on, on the port the instance was launched with, whatever **Enable MCP server** and **MCP Port** say. The launching command picks a free port. If another program takes it first, that command fails: run it again.
+- **Port:** MCP stays on, on the port the instance was launched with, whatever **Enable MCP server** and **MCP Port** say. The launching command picks a free port. If another program takes it first, that command can fail: run it again.
 - **Token:** the launching process passes a one-time token, which the instance uses in place of **MCP auth token** and keeps when its MCP server restarts. While a different **MCP auth token** is set in that instance, that one is required instead. Clearing it or restoring the earlier one makes the one-time token valid again.
 
 ---
