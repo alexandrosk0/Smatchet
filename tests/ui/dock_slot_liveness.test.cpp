@@ -33,15 +33,16 @@
 #include "SmatchetDockNodeIds.h"
 #include "SmatchetUI.h"
 #include "SmatchetUiSession.h"
+#include "Ui/SmatchetToolWindowLayout.h"
 
 #include "imgui.h"
 #include "imgui_internal.h" // ImGuiDockNode::ParentNode, DockBuilder*, NextWindowData
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
+#include <algorithm>
 #include <functional>
-
-extern UiDrawSession g_ui;
+#include <memory>
 
 namespace {
 
@@ -183,7 +184,123 @@ void RegisterDockNextWindowOnFirstUseVariant(ImGuiTestEngine* engine) {
 }
 
 // ---------------------------------------------------------------------------
-// Variant 3: the whole path. A re-dock request against a dead bottom panel leaves
+// Variant 3: DockNextWindow says whether the slot took the window, because callers consume
+// their "dock it again" request only then, and `force` turns the write into an Always one.
+// ---------------------------------------------------------------------------
+void RegisterDockNextWindowVariant(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DockSlotLiveness", "DockNextWindow_ReportsAndForces");
+    t->GuiFunc = ProbeGui;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        ctx->MouseUp(0);
+        ctx->Yield(2);
+        ImGuiContext& g = *ImGui::GetCurrentContext();
+
+        g.NextWindowData.ClearFlags();
+        IM_CHECK(!SmatchetDockNodeIds::DockNextWindow(kProbeNever, true));
+        IM_CHECK((g.NextWindowData.HasFlags & ImGuiNextWindowDataFlags_HasDock) == 0);
+
+        ImGui::DockBuilderAddNode(kProbeRoot, ImGuiDockNodeFlags_None);
+        ImGui::DockBuilderSetNodeSize(kProbeRoot, ImVec2(400, 400));
+        ImGuiID childA = 0;
+        ImGuiID childB = 0;
+        ImGui::DockBuilderSplitNode(kProbeRoot, ImGuiDir_Down, 0.35f, &childA, &childB);
+        ImGui::DockBuilderFinish(kProbeRoot);
+
+        g.NextWindowData.ClearFlags();
+        IM_CHECK(SmatchetDockNodeIds::DockNextWindow(childA, false));
+        IM_CHECK(g.NextWindowData.DockId == childA);
+        IM_CHECK(g.NextWindowData.DockCond == ImGuiCond_FirstUseEver);
+
+        g.NextWindowData.ClearFlags();
+        IM_CHECK(SmatchetDockNodeIds::DockNextWindow(childB, true));
+        IM_CHECK(g.NextWindowData.DockId == childB);
+        IM_CHECK(g.NextWindowData.DockCond == ImGuiCond_Always);
+
+        g.NextWindowData.ClearFlags();
+        ImGui::DockBuilderRemoveNode(kProbeRoot);
+    };
+}
+
+// ---------------------------------------------------------------------------
+// Variant 4: a tool window whose slot is dead floats at the right edge of the work area and is
+// put back there when it is broken. The layout key is in no slot table, so its slot is 0; the
+// session is the test's own, so a "layout reset" here never touches the running app.
+// ---------------------------------------------------------------------------
+const char* const kToolProbe = "SmatchetTest::ToolWindow";
+const char* const kToolProbeKey = "smatchet_test_tool_window";
+
+struct ToolProbe {
+    UiDrawSession session;
+    SmatchetToolWindowLayout::Spec spec;
+};
+std::unique_ptr<ToolProbe> g_toolProbe;
+
+void ToolProbeGui(ImGuiTestContext*) {
+    if (g_toolProbe == nullptr) {
+        return;
+    }
+    SmatchetToolWindowLayout::Prepare(g_toolProbe->session, g_toolProbe->spec);
+    if (ImGui::Begin(kToolProbe, nullptr, ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings)) {
+        SmatchetToolWindowLayout::Repair(g_toolProbe->session, g_toolProbe->spec);
+    }
+    ImGui::End();
+}
+
+bool ToolProbeIsAt(const ImVec2& pos, const ImVec2& size) {
+    const ImGuiWindow* win = ImGui::FindWindowByName(kToolProbe);
+    return win != nullptr && ImFabs(win->Pos.x - pos.x) <= 1.5f && ImFabs(win->Pos.y - pos.y) <= 1.5f &&
+           ImFabs(win->SizeFull.x - size.x) <= 1.5f && ImFabs(win->SizeFull.y - size.y) <= 1.5f;
+}
+
+void RegisterToolWindowFloatingRectVariant(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DockSlotLiveness", "ToolWindowLayout_FloatingRect");
+    t->GuiFunc = ToolProbeGui;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        struct Cleanup {
+            ~Cleanup() { g_toolProbe.reset(); }
+        } cleanup;
+        const ImVec2 minSize(200.0f, 160.0f);
+        g_toolProbe = std::make_unique<ToolProbe>();
+        g_toolProbe->spec = {kToolProbeKey,          ImVec2(0.5f, 0.5f),     minSize, ImVec2(260.0f, 220.0f),
+                             ImVec2(240.0f, 200.0f), ImVec2(150.0f, 120.0f), false};
+        ctx->MouseUp(0);
+        ctx->Yield(3);
+
+        const ImGuiViewport* vp = ImGui::GetMainViewport();
+        const ImVec2 work = vp->WorkPos;
+        const float right = work.x + vp->WorkSize.x;
+        const ImVec2 firstSize((std::min)(260.0f, (std::max)(200.0f, vp->WorkSize.x * 0.5f)),
+                               (std::min)(220.0f, (std::max)(160.0f, vp->WorkSize.y * 0.5f)));
+        IM_CHECK(ToolProbeIsAt(ImVec2(right - firstSize.x - 24.0f, work.y + 48.0f), firstSize));
+        // Its slot is dead, so the redock request it raised is kept for when the slot comes back.
+        IM_CHECK(g_toolProbe->session.pendingReDockWindows.count(kToolProbeKey) == 1);
+
+        // Too small: grown to the minimum and moved to the right edge.
+        ImGui::SetWindowSize(kToolProbe, ImVec2(100.0f, 100.0f), ImGuiCond_Always);
+        ctx->Yield(3);
+        IM_CHECK(ToolProbeIsAt(ImVec2(right - minSize.x - 24.0f, work.y + 48.0f), minSize));
+
+        // Off the work area: brought back.
+        ImGui::SetWindowPos(kToolProbe, ImVec2(right + 500.0f, work.y), ImGuiCond_Always);
+        ctx->Yield(3);
+        IM_CHECK(ToolProbeIsAt(ImVec2(right - minSize.x - 24.0f, work.y + 48.0f), minSize));
+
+        // Placed by the user inside the work area: left alone, a layout reset included unless the window follows it
+        // (then the rect is also forced on every frame its slot stays dead).
+        const ImVec2 userPos(work.x + 40.0f, work.y + 90.0f);
+        ImGui::SetWindowPos(kToolProbe, userPos, ImGuiCond_Always);
+        g_toolProbe->session.layoutForceDefaultsFrames = 1;
+        ctx->Yield(3);
+        IM_CHECK(ToolProbeIsAt(userPos, minSize));
+
+        g_toolProbe->spec.FollowsLayoutReset = true;
+        ctx->Yield(3);
+        IM_CHECK(!ToolProbeIsAt(userPos, minSize));
+    };
+}
+
+// ---------------------------------------------------------------------------
+// Variant 5: the whole path. A re-dock request against a dead bottom panel leaves
 // the window FLOATING and keeps the request. The request is watched on the Log window:
 // nothing arms it again while the panel is dead, where MCP Server arms its own on every
 // floating frame. `DockNode == nullptr` is the assertion that matters: the
@@ -263,6 +380,8 @@ void RegisterRedockAgainstDeadPanelVariant(ImGuiTestEngine* engine) {
 extern "C" void SmatchetRegisterDockSlotLivenessTests(ImGuiTestEngine* engine) {
     RegisterEnsureDockSlotAliveVariant(engine);
     RegisterDockNextWindowOnFirstUseVariant(engine);
+    RegisterDockNextWindowVariant(engine);
+    RegisterToolWindowFloatingRectVariant(engine);
 #if defined(SMATCHET_WITH_MCP)
     RegisterRedockAgainstDeadPanelVariant(engine);
 #endif

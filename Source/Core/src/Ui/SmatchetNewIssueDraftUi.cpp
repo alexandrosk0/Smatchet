@@ -929,12 +929,8 @@ void DrawDraftFieldColumnCell(AppController& app, UiDrawSession& d, const std::v
 
     // Project gets the dedicated picker (recent picks + the tracker's projects + cached ones).
     if (fieldId == "project") {
-        std::string backendKind;
-        std::string endpoint;
-        SmatchetProjectPicker::ResolveBackendKindAndEndpoint(cfg, backendKind, endpoint);
         std::string sel = d.newIssueDraft.ProjectKey;
-        if (SmatchetProjectPicker::Draw("draft_project", d.newIssueProjectPickerState, app, backendKind, endpoint,
-                                        sel)) {
+        if (SmatchetProjectPicker::Draw("draft_project", d.newIssueProjectPickerState, app, cfg, sel)) {
             d.newIssueDraft.ProjectKey = sel;
             d.newIssueDraft.FieldValues[fieldId] = sel;
             d.newIssueQueueFallbackVisible = false;

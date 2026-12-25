@@ -66,8 +66,6 @@
 #include <string>
 #include <vector>
 
-extern UiDrawSession g_ui;
-
 namespace {
 
 const char* const kGridWindow = "Smatchet - Active Project";
@@ -1668,8 +1666,8 @@ static void CloseOpenMenu(ImGuiTestContext* ctx) {
     ctx->Yield(2);
 }
 
-// The items of the open menu, found by their label. A one-by-one `ItemInfo` lookup only sees an item a frame after it is
-// first asked for; gathering the popup's items once sees them all in the current frame.
+// The items of the open menu, found by their label. A one-by-one `ItemInfo` lookup only sees an item a frame after it
+// is first asked for; gathering the popup's items once sees them all in the current frame.
 static bool OpenMenuItem(ImGuiTestContext* ctx, const char* name, ImGuiTestItemInfo* out) {
     ImGuiTestItemList items;
     ctx->GatherItems(&items, "//$FOCUSED", 2);
