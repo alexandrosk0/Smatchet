@@ -5,7 +5,7 @@ Details:
 The Views-dashboard row rebind and the drag check's `--strict` mode have landed. One thing is left:
 
 - **Mutation check of two `tests/ui/gesture_keys.test.cpp` cases.** `McpSplitter_KeysResize` needs a build with MCP on,
-  and `PanelResize_KeysNudgeAVisiblePanel` was skipped by the headless lane until 2026-12-22 and runs there now.
+  and `PanelResize_KeysNudgeAVisiblePanel` could skip itself in the headless lane until its skip was removed; it runs there.
   Break the splitter's take in `SmatchetMcpServerUi.cpp` and the resize in `GestureKeyCommands.cpp` on a scratch branch and confirm each goes red.
   The other six cases were checked on 2026-12-24: each goes red when its key, command or default binding is broken.
 

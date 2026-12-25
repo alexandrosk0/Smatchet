@@ -25,7 +25,8 @@
 // through a scope guard, so a sibling case starts from the same state; the panel case's grow and shrink net to zero,
 // and a red case between them can leave the panel one step larger. Mutation check (recorded in the plan's
 // Verification): reverting the consumer's take, the command's post, the default binding or the focus branch turns
-// the matching case red. Case D was not part of that check.
+// the matching case red. Cases C and D are not checked yet: see the
+// backlog entry debt/2026-11-22-gesture-keys-deferred.
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
