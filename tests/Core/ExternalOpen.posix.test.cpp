@@ -15,6 +15,8 @@
 #include "ConfigManager.h"
 #include "ExternalUrlPolicyPure.h"
 #include "SystemOpener.h"
+#include "UiThreadAffinity.h"
+#include "SmatchetToast.h"
 #include "Ui/ExternalUrlOpen.h"
 
 #include <chrono>
@@ -142,6 +144,23 @@ TEST_CASE("the host URL handler receives the encoded link, and only one that sti
     app.OpenUrl(grows);
     app.OpenUrl("javascript:alert(1)");
     CHECK(opened.size() == 1);
+}
+
+TEST_CASE("an item without a web address says so instead of doing nothing (#2956)") {
+    UiThreadAffinity::SetUiThread(); // toasts belong to the UI thread; this thread stands for it
+    AppController app;
+    int opened = 0;
+    app.SetOpenUrlHandler([&opened](const std::string&) { ++opened; });
+    SmatchetToastManager& toasts = SmatchetToastManager::Instance();
+    toasts.DismissAllLive();
+    toasts.ClearHistory();
+
+    app.OpenUrl("");
+    CHECK(opened == 0);
+    REQUIRE(toasts.History().size() == 1);
+    CHECK_FALSE(toasts.History().back().Message.empty());
+    toasts.DismissAllLive();
+    toasts.ClearHistory();
 }
 
 TEST_CASE("a saved attachment opens in the system viewer") {

@@ -2262,6 +2262,7 @@ const TranslationEntry kEntries[] = {
     {"p4v.fail.generic", "P4V did not start. Check the P4V settings under Preferences > Connections > Perforce.",
      u8"P4V n'a pas démarré. Vérifiez les réglages P4V dans Préférences > Connexions > Perforce."},
     {"openurl.refused.title", "Link not opened", u8"Lien non ouvert"},
+    {"openurl.none", "This item has no web address.", u8"Cet élément n'a pas d'adresse web."},
     {"openurl.refused.no_scheme", "\"%s\" needs https:// at the start. Fix the link and try again.",
      u8"« %s » doit commencer par https://. Corrigez le lien et réessayez."},
     {"openurl.refused.scheme", "Links starting with \"%s:\" are not opened. Use an https:// or http:// link.",

@@ -838,6 +838,8 @@ add_executable(SmatchetTests
     Core/TrackerQuerySuggestCommon.test.cpp
     # The per-frame reuse of the suggestion list (#2965); header-only.
     Core/QuerySuggestMemo.test.cpp
+    # Which web address a double-click on an issue key opens (#2956); header-only.
+    Core/IssueWebAddress.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerQuerySuggestCommon.cpp"
     # Fix C of jira-components-multiselect (PR #672) — scoped catalog save→load round-trip
     # asserting `components.AllowedValueOptions` survive under the project-scoped cache key
