@@ -360,8 +360,12 @@ VoidResult LuaScriptLibraryService::ApproveLuaScriptImpl(const std::string& scri
     }
     const std::string sha = smatchet::lua_consent::FingerprintLuaScript(bytes);
     if (onlyVersion != nullptr && *onlyVersion != sha && fromEditor) {
-        // The editor shows other text than the file holds. Keep refusing until it reloads: recording these
-        // bytes as the version to approve would let a later click approve text nobody was shown.
+        // The editor shows other text than the file holds. Keep refusing until it reloads, and leave no version
+        // approvable without the editor: neither these bytes nor the ones held back before were shown.
+        {
+            std::lock_guard<std::mutex> lock(heldBackMutex_);
+            heldBack_.erase(resolved);
+        }
         LOG_INFO("Lua consent: %s is not the version open in the editor; not approved", resolved.c_str());
         return VoidResult::Err(scriptName + " on disk is not the version shown in the Scripting editor; use Reload "
                                             "from disk to review it, then approve again");

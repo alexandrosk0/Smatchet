@@ -380,10 +380,18 @@ TEST_CASE("Approve and run approves only the version open in the Scripting edito
     }
     SUBCASE("an editor refusal does not become the version a click without the editor approves") {
         WriteFile(f.scripts.File("a.lua"), "print('v2')");
-        const std::string heldBack = f.service.HeldBackVersion("a.lua");
         REQUIRE_FALSE(click(loaded("print('v1')\r\n")).has_value());
-        CHECK(f.service.HeldBackVersion("a.lua") == heldBack);
+        CHECK(f.service.HeldBackVersion("a.lua").empty());
         REQUIRE_FALSE(click(EditorScriptVersion{}).has_value()); // the user switched to another script
+    }
+    SUBCASE("an editor refusal also drops the version held back before it") {
+        WriteFile(f.scripts.File("a.lua"), "print('v2')");
+        const EditorScriptVersion reviewed = loaded("print('v2')");
+        WriteFile(f.scripts.File("a.lua"), "print('v3')");
+        REQUIRE_FALSE(click(reviewed).has_value());
+        WriteFile(f.scripts.File("a.lua"), "print('v1')\r\n"); // held back at the start, never in the editor
+        REQUIRE_FALSE(click(EditorScriptVersion{}).has_value());
+        CHECK(f.service.ListApprovedLuaScriptPaths().empty());
     }
     SUBCASE("saved in the editor: approved without a second click, unless the file changed since") {
         EditorScriptVersion saved;

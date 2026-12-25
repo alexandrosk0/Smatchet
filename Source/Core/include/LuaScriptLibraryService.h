@@ -55,7 +55,8 @@ class LuaScriptLibraryService {
     /// hands back the resolved path and the exact bytes it fingerprinted and approved, so a caller can run
     /// them without reading the file again.
     /// Script open in the Scripting editor (`editor`): only the version the editor loaded or saved. Any
-    /// other bytes on disk are refused on every click until the editor reloads them.
+    /// other bytes on disk are refused on every click until the editor reloads them, and the refusal
+    /// drops the held-back version.
     /// Script not open there: only `heldBackVersion`, the version held back at the click (HeldBackVersion).
     /// A script that changed since, or one with nothing held back in this process, is refused once and its
     /// current bytes become the version to approve.
@@ -94,7 +95,7 @@ class LuaScriptLibraryService {
 
   private:
     /// `onlyVersion`: the one fingerprint to approve; null approves whatever is on disk.
-    /// `fromEditor`: that version came from the Scripting editor, so a refusal leaves heldBack_ alone.
+    /// `fromEditor`: that version came from the Scripting editor, so a refusal drops the held-back version.
     VoidResult ApproveLuaScriptImpl(const std::string& scriptName, const std::string* onlyVersion, bool fromEditor,
                                     std::uint64_t revokeSnapshot, std::string& outResolvedPath, std::string& outBytes);
 
