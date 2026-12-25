@@ -11,6 +11,7 @@
 #include "AiContextBuilder.h"
 #include "AiTypes.h"
 #include "GridPane.h"
+#include "StringUtil.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -59,8 +60,7 @@ inline float AiHistoryBodyHeight(float availY, float headerH, float inputH, floa
 /// text room is `bufCapBytes - 1`; anything beyond that is silently clamped by
 /// ImGui, so this returns the count the user lost (0 when nothing was dropped or
 /// inputs are degenerate). Pure so AiAssistantUiDetail.test.cpp can pin the
-/// boundary without an ImGui context — see the CallbackResize wiring in
-/// SmatchetAiAssistantUi.cpp::InputBufferResizeCallback.
+/// boundary without an ImGui context — see AnnounceDroppedInput in SmatchetAiAssistantUi.cpp.
 inline std::size_t AiTruncatedPasteDroppedBytes(int requestedTextLen, int bufCapBytes) {
     if (requestedTextLen <= 0 || bufCapBytes <= 1) {
         return 0;
@@ -70,20 +70,6 @@ inline std::size_t AiTruncatedPasteDroppedBytes(int requestedTextLen, int bufCap
         return 0;
     }
     return static_cast<std::size_t>(requestedTextLen - usable);
-}
-
-/// How many bytes of `text` (`len` bytes) to keep so that at most `maxBytes` remain and no UTF-8 character
-/// is cut in half: a cut that lands inside a character moves back to that character's first byte. Text that
-/// already fits is kept whole.
-inline std::size_t AiUtf8KeepBytes(const char* text, std::size_t len, std::size_t maxBytes) {
-    if (text == nullptr || len <= maxBytes) {
-        return text == nullptr ? 0 : len;
-    }
-    std::size_t cut = maxBytes;
-    while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xC0u) == 0x80u) {
-        --cut;
-    }
-    return cut;
 }
 
 /// One line that names a pinned message: its first 80 bytes with line breaks and tabs as single spaces, and "..."
@@ -103,7 +89,7 @@ inline std::string AiPinPreview(const std::string& body) {
         }
     }
     if (preview.size() > kMax) {
-        preview.resize(AiUtf8KeepBytes(preview.data(), preview.size(), kMax));
+        preview.resize(Utf8PrefixLength(preview, kMax));
         preview.append("...");
     }
     return preview;

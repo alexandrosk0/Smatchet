@@ -214,18 +214,6 @@ TEST_CASE("Assistant dock side: a stock-layout fallback round-trips without touc
     CHECK(AiAssistantEffectiveOnSecondary(preference, sideFallback));
 }
 
-TEST_CASE("AiUtf8KeepBytes: never cuts inside a character") {
-    const std::string text = "a\xC3\xA9\xE2\x82\xAC"; // a, e-acute (2 bytes), euro sign (3 bytes)
-    CHECK(AiUtf8KeepBytes(text.data(), text.size(), 6) == 6u);
-    CHECK(AiUtf8KeepBytes(text.data(), text.size(), 99) == 6u);
-    CHECK(AiUtf8KeepBytes(text.data(), text.size(), 5) == 3u);
-    CHECK(AiUtf8KeepBytes(text.data(), text.size(), 4) == 3u);
-    CHECK(AiUtf8KeepBytes(text.data(), text.size(), 3) == 3u);
-    CHECK(AiUtf8KeepBytes(text.data(), text.size(), 2) == 1u);
-    CHECK(AiUtf8KeepBytes(text.data(), text.size(), 0) == 0u);
-    CHECK(AiUtf8KeepBytes(nullptr, 0, 4) == 0u);
-}
-
 TEST_CASE("AiDecideTailFollow: follows growing content, lets go when the user scrolls up (#3188)") {
     // At the end, content grew: scroll on.
     AiTailFollow f = AiDecideTailFollow(true, 700.0f, 760.0f, 700.0f, 20.0f);
