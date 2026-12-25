@@ -20,6 +20,8 @@
 #include <string>
 #include <vector>
 
+using smatchet::lua_consent::EditorScriptVersion;
+using smatchet::lua_consent::FingerprintLuaScript;
 using smatchet_tests::DataSyncFaultScope;
 using smatchet_tests::FakeLuaScriptLibraryDeps;
 using smatchet_tests::ScopedTempDir;
@@ -205,15 +207,15 @@ TEST_CASE("LuaScriptLibraryService approve consents the current bytes; an edit o
         f.service.CheckSetupScriptConsent(path, "print('v2')", reason)); // the startup gate held this version back
     std::string resolved;
     std::string bytes;
-    const VoidResult stale = f.service.ApproveLuaScriptReturningBytes("a.lua", f.service.HeldBackVersion("a.lua"),
-                                                                      snapshotBeforeRevoke, resolved, bytes);
+    const VoidResult stale = f.service.ApproveLuaScriptReturningBytes(
+        "a.lua", EditorScriptVersion{}, f.service.HeldBackVersion("a.lua"), snapshotBeforeRevoke, resolved, bytes);
     REQUIRE_FALSE(stale.has_value());
     CHECK(stale.error().find("revoke happened while approving") != std::string::npos);
     CHECK_FALSE(f.service.IsLuaScriptConsented(path, false, reason));
     // A fresh approve after the revoke is stored.
     REQUIRE(f.service
-                .ApproveLuaScriptReturningBytes("a.lua", f.service.HeldBackVersion("a.lua"), f.service.RevokeSnapshot(),
-                                                resolved, bytes)
+                .ApproveLuaScriptReturningBytes("a.lua", EditorScriptVersion{}, f.service.HeldBackVersion("a.lua"),
+                                                f.service.RevokeSnapshot(), resolved, bytes)
                 .has_value());
     CHECK(f.service.IsLuaScriptConsented(path, false, reason));
     CHECK(bytes == "print('v2')");
@@ -229,7 +231,7 @@ TEST_CASE("Approve and run refuses a script that changed since it was held back"
     SUBCASE("unchanged: the first click approves and runs the held-back version") {
         REQUIRE_FALSE(f.service.CheckSetupScriptConsent(path, "print('v1')", reason));
         REQUIRE(f.service
-                    .ApproveLuaScriptReturningBytes("a.lua", f.service.HeldBackVersion("a.lua"),
+                    .ApproveLuaScriptReturningBytes("a.lua", EditorScriptVersion{}, f.service.HeldBackVersion("a.lua"),
                                                     f.service.RevokeSnapshot(), resolved, bytes)
                     .has_value());
         CHECK(bytes == "print('v1')");
@@ -240,8 +242,9 @@ TEST_CASE("Approve and run refuses a script that changed since it was held back"
         REQUIRE_FALSE(f.service.CheckSetupScriptConsent(path, "print('v1')", reason));
         for (int click = 0; click < 2; ++click) {
             REQUIRE(f.service
-                        .ApproveLuaScriptReturningBytes("a.lua", f.service.HeldBackVersion("a.lua"),
-                                                        f.service.RevokeSnapshot(), resolved, bytes)
+                        .ApproveLuaScriptReturningBytes("a.lua", EditorScriptVersion{},
+                                                        f.service.HeldBackVersion("a.lua"), f.service.RevokeSnapshot(),
+                                                        resolved, bytes)
                         .has_value());
         }
     }
@@ -249,8 +252,9 @@ TEST_CASE("Approve and run refuses a script that changed since it was held back"
         REQUIRE_FALSE(f.service.CheckSetupScriptConsent(path, "print('v1')", reason));
         WriteFile(f.scripts.File("a.lua"), "print('v2')");
 
-        const VoidResult refused = f.service.ApproveLuaScriptReturningBytes(
-            "a.lua", f.service.HeldBackVersion("a.lua"), f.service.RevokeSnapshot(), resolved, bytes);
+        const VoidResult refused =
+            f.service.ApproveLuaScriptReturningBytes("a.lua", EditorScriptVersion{}, f.service.HeldBackVersion("a.lua"),
+                                                     f.service.RevokeSnapshot(), resolved, bytes);
         REQUIRE_FALSE(refused.has_value());
         CHECK(refused.error().find("changed since it was held back") != std::string::npos);
         CHECK(bytes.empty());
@@ -258,7 +262,7 @@ TEST_CASE("Approve and run refuses a script that changed since it was held back"
         CHECK(f.service.ListApprovedLuaScriptPaths().empty());
 
         REQUIRE(f.service
-                    .ApproveLuaScriptReturningBytes("a.lua", f.service.HeldBackVersion("a.lua"),
+                    .ApproveLuaScriptReturningBytes("a.lua", EditorScriptVersion{}, f.service.HeldBackVersion("a.lua"),
                                                     f.service.RevokeSnapshot(), resolved, bytes)
                     .has_value());
         CHECK(bytes == "print('v2')");
@@ -268,23 +272,26 @@ TEST_CASE("Approve and run refuses a script that changed since it was held back"
         REQUIRE_FALSE(f.service.CheckSetupScriptConsent(path, "print('v1')", reason));
         WriteFile(f.scripts.File("a.lua"), "print('v2')");
         REQUIRE_FALSE(f.service
-                          .ApproveLuaScriptReturningBytes("a.lua", f.service.HeldBackVersion("a.lua"),
+                          .ApproveLuaScriptReturningBytes("a.lua", EditorScriptVersion{},
+                                                          f.service.HeldBackVersion("a.lua"),
                                                           f.service.RevokeSnapshot(), resolved, bytes)
                           .has_value());
         WriteFile(f.scripts.File("a.lua"), "print('v3')");
         REQUIRE_FALSE(f.service
-                          .ApproveLuaScriptReturningBytes("a.lua", f.service.HeldBackVersion("a.lua"),
+                          .ApproveLuaScriptReturningBytes("a.lua", EditorScriptVersion{},
+                                                          f.service.HeldBackVersion("a.lua"),
                                                           f.service.RevokeSnapshot(), resolved, bytes)
                           .has_value());
         CHECK_FALSE(f.service.IsLuaScriptConsented(path, false, reason));
     }
     SUBCASE("nothing held back in this process: refused once, like a change") {
         REQUIRE_FALSE(f.service
-                          .ApproveLuaScriptReturningBytes("a.lua", f.service.HeldBackVersion("a.lua"),
+                          .ApproveLuaScriptReturningBytes("a.lua", EditorScriptVersion{},
+                                                          f.service.HeldBackVersion("a.lua"),
                                                           f.service.RevokeSnapshot(), resolved, bytes)
                           .has_value());
         REQUIRE(f.service
-                    .ApproveLuaScriptReturningBytes("a.lua", f.service.HeldBackVersion("a.lua"),
+                    .ApproveLuaScriptReturningBytes("a.lua", EditorScriptVersion{}, f.service.HeldBackVersion("a.lua"),
                                                     f.service.RevokeSnapshot(), resolved, bytes)
                     .has_value());
         CHECK(bytes == "print('v1')");
@@ -295,7 +302,7 @@ TEST_CASE("Approve and run refuses a script that changed since it was held back"
         REQUIRE_FALSE(
             f.service.CheckSetupScriptConsent(path, "print('v2')", reason)); // a reload held the new version back
         REQUIRE(f.service
-                    .ApproveLuaScriptReturningBytes("a.lua", f.service.HeldBackVersion("a.lua"),
+                    .ApproveLuaScriptReturningBytes("a.lua", EditorScriptVersion{}, f.service.HeldBackVersion("a.lua"),
                                                     f.service.RevokeSnapshot(), resolved, bytes)
                     .has_value());
         CHECK(bytes == "print('v2')");
@@ -305,9 +312,10 @@ TEST_CASE("Approve and run refuses a script that changed since it was held back"
         const std::string clicked = f.service.HeldBackVersion("a.lua");
         WriteFile(f.scripts.File("a.lua"), "print('v2')");
         REQUIRE_FALSE(f.service.CheckSetupScriptConsent(path, "print('v2')", reason)); // a reload
-        REQUIRE_FALSE(
-            f.service.ApproveLuaScriptReturningBytes("a.lua", clicked, f.service.RevokeSnapshot(), resolved, bytes)
-                .has_value());
+        REQUIRE_FALSE(f.service
+                          .ApproveLuaScriptReturningBytes("a.lua", EditorScriptVersion{}, clicked,
+                                                          f.service.RevokeSnapshot(), resolved, bytes)
+                          .has_value());
         CHECK_FALSE(f.service.IsLuaScriptConsented(path, false, reason));
         CHECK(f.service.ListApprovedLuaScriptPaths().empty());
     }
@@ -316,6 +324,78 @@ TEST_CASE("Approve and run refuses a script that changed since it was held back"
         WriteFile(f.scripts.File("a.lua"), "print('v2')");
         REQUIRE(f.service.ApproveLuaScript("a.lua").has_value());
         CHECK(f.service.IsLuaScriptConsented(path, false, reason));
+    }
+}
+
+TEST_CASE("Approve and run approves only the version open in the Scripting editor") {
+    Fixture f;
+    const std::string path = f.Script("a.lua", "print('v1')\r\n");
+    std::string reason;
+    std::string resolved;
+    std::string bytes;
+    const auto loaded = [](const std::string& rawFileBytes) {
+        EditorScriptVersion v;
+        v.Source = EditorScriptVersion::Kind::LoadedFile;
+        v.Sha256 = FingerprintLuaScript(rawFileBytes);
+        return v;
+    };
+    const auto click = [&](const EditorScriptVersion& editor) {
+        return f.service.ApproveLuaScriptReturningBytes("a.lua", editor, f.service.HeldBackVersion("a.lua"),
+                                                        f.service.RevokeSnapshot(), resolved, bytes);
+    };
+    REQUIRE_FALSE(f.service.CheckSetupScriptConsent(path, "print('v1')\r\n", reason));
+
+    SUBCASE("the loaded version is approved on the first click") {
+        REQUIRE(click(loaded("print('v1')\r\n")).has_value());
+        CHECK(bytes == "print('v1')\r\n");
+        CHECK(f.service.IsLuaScriptConsented(path, false, reason));
+    }
+    SUBCASE("changed after a refusal, reloaded, then back to the earlier version: still refused") {
+        WriteFile(f.scripts.File("a.lua"), "print('v2')");
+        REQUIRE_FALSE(click(loaded("print('v1')\r\n")).has_value()); // the editor still shows v1
+        WriteFile(f.scripts.File("a.lua"), "print('v3')");
+        const EditorScriptVersion reviewed = loaded("print('v3')"); // Reload from disk
+        WriteFile(f.scripts.File("a.lua"), "print('v2')");          // the version on disk at the refusal
+        for (int i = 0; i < 2; ++i) {                               // no number of clicks gets it through
+            const VoidResult refused = click(reviewed);
+            REQUIRE_FALSE(refused.has_value());
+            CHECK(refused.error().find("not the version shown in the Scripting editor") != std::string::npos);
+        }
+        CHECK(bytes.empty());
+        CHECK(f.service.ListApprovedLuaScriptPaths().empty());
+
+        REQUIRE(click(loaded("print('v2')")).has_value()); // reloaded again: now it was shown
+        CHECK(bytes == "print('v2')");
+    }
+    SUBCASE("a hooks reload holds back a newer version while the editor shows the older text (#2901)") {
+        WriteFile(f.scripts.File("a.lua"), "print('v2')");
+        REQUIRE_FALSE(f.service.CheckSetupScriptConsent(path, "print('v2')", reason));
+        REQUIRE_FALSE(click(loaded("print('v1')\r\n")).has_value());
+        REQUIRE_FALSE(click(loaded("print('v1')\r\n")).has_value());
+        CHECK_FALSE(f.service.IsLuaScriptConsented(path, false, reason));
+        CHECK(f.service.ListApprovedLuaScriptPaths().empty());
+    }
+    SUBCASE("an editor refusal does not become the version a click without the editor approves") {
+        WriteFile(f.scripts.File("a.lua"), "print('v2')");
+        const std::string heldBack = f.service.HeldBackVersion("a.lua");
+        REQUIRE_FALSE(click(loaded("print('v1')\r\n")).has_value());
+        CHECK(f.service.HeldBackVersion("a.lua") == heldBack);
+        REQUIRE_FALSE(click(EditorScriptVersion{}).has_value()); // the user switched to another script
+    }
+    SUBCASE("saved in the editor: approved without a second click, unless the file changed since") {
+        EditorScriptVersion saved;
+        saved.Source = EditorScriptVersion::Kind::SavedText;
+        saved.SavedBytes = "print('mine')";
+        WriteFile(f.scripts.File("a.lua"), "print('theirs')");
+        REQUIRE_FALSE(click(saved).has_value());
+        WriteFile(f.scripts.File("a.lua"), "print('mine')");
+        REQUIRE(click(saved).has_value());
+        CHECK(bytes == "print('mine')");
+    }
+    SUBCASE("the editor shows the new-file text: a file that appears later is refused") {
+        EditorScriptVersion noFile;
+        noFile.Source = EditorScriptVersion::Kind::LoadedFile;
+        REQUIRE_FALSE(click(noFile).has_value());
     }
 }
 

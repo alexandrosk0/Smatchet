@@ -5,6 +5,7 @@
 #include "ConfigManager.h"
 #include "ConfigSaveWorker.h"
 #include "Logger.h"
+#include "LuaScriptConsent.h"
 #include "SmatchetDockNodeIds.h"
 #include "SmatchetThemedTextEditorPalette.h"
 #include "SmatchetUiSession.h"
@@ -304,6 +305,10 @@ void LuaConsolePlugin::KickScriptLoad(const AppController& app, const std::strin
             ScriptLoadResult result;
             result.name = name;
             result.status = ReadFileAll(path, result.content);
+            if (result.status == LuaScriptReadStatus::Ok) {
+                result.sha256 = smatchet::lua_consent::FingerprintLuaScript(result.content);
+                result.content = lua_console_detail::EditorTextForScript(std::move(result.content));
+            }
             return result;
         });
     } catch (const std::exception& ex) {
@@ -339,7 +344,7 @@ bool LuaConsolePlugin::StartLoadSelectedScriptIntoEditor(const AppController& ap
     luaEditor_.SetText(std::string());
     // The buffer no longer holds any file's content — drop its provenance so Save cannot write it
     // back over whatever the selection points at when the read fails to land (#2042).
-    editorContentName_.clear();
+    SetEditorProvenance(std::string(), std::string());
     // SetText() strips '\r'; compare dirty state against editor text, not raw file bytes.
     diskSnapshot_ = luaEditor_.GetText();
     ClearErrorMarkers();
@@ -352,6 +357,12 @@ bool LuaConsolePlugin::StartLoadSelectedScriptIntoEditor(const AppController& ap
     KickScriptLoad(app, selectedScriptName_);
     (void)outErr;
     return true;
+}
+
+void LuaConsolePlugin::SetEditorProvenance(const std::string& name, const std::string& loadedSha) {
+    editorContentName_ = name;
+    editorLoadedSha_ = loadedSha;
+    editorSavedSinceLoad_ = false;
 }
 
 void LuaConsolePlugin::PollScriptLoad(const AppController& app) {
@@ -436,7 +447,7 @@ void LuaConsolePlugin::PollScriptLoad(const AppController& app) {
     luaEditor_.SetText(result.status == LuaScriptReadStatus::Ok ? result.content : std::string("-- New file\n"));
     // Buffer provenance: this is the one place a read actually lands (Ok content, or the intended
     // "-- New file" stub for a name with no file behind it), so it is the one place Save is armed.
-    editorContentName_ = result.name;
+    SetEditorProvenance(result.name, result.sha256);
     diskSnapshot_ = luaEditor_.GetText();
     ClearErrorMarkers();
     if (!reloadNoticeName_.empty() && reloadNoticeName_ == result.name) {
@@ -496,6 +507,7 @@ bool LuaConsolePlugin::SaveCurrentScript(const AppController& app, std::string& 
         return false;
     }
     diskSnapshot_ = body;
+    editorSavedSinceLoad_ = true;
     RefreshScriptList(app, true);
     return true;
 }
@@ -890,6 +902,33 @@ void LuaConsolePlugin::DrawRegisteredActionsRow(DrawCtx& ctx) {
     }
 }
 
+void LuaConsolePlugin::RequestApproveAndRun(AppController& app, const std::string& name) {
+    lua_console_detail::ApproveEditorState editor;
+    editor.selectedName = selectedScriptName_;
+    editor.contentName = editorContentName_;
+    editor.loadedSha = editorLoadedSha_;
+    editor.savedSinceLoad = editorSavedSinceLoad_;
+    editor.unsavedEdits = luaEditor_.GetText() != diskSnapshot_;
+    editor.loadInFlight = scriptLoadInFlight_;
+    smatchet::lua_consent::EditorScriptVersion version;
+    switch (lua_console_detail::DecideApproveClick(name, editor, diskSnapshot_, version)) {
+    case lua_console_detail::ApproveClick::Send:
+        app.ApproveAndRunLuaSetupScriptAsync(name, version);
+        break;
+    case lua_console_detail::ApproveClick::UnsavedEdits:
+        // Not saved here: that would write the file on the UI thread.
+        g_ui.gridEditError = name + " has unsaved edits. Save them first, then approve.";
+        break;
+    case lua_console_detail::ApproveClick::StillLoading:
+        g_ui.gridEditError = name + " is still loading. Review it, then approve.";
+        break;
+    case lua_console_detail::ApproveClick::NotReadable:
+        g_ui.gridEditError = name + " could not be read, so it was not approved. Use Reload from disk to review it, "
+                                    "then approve.";
+        break;
+    }
+}
+
 void LuaConsolePlugin::DrawPendingApprovalsRow(DrawCtx& ctx) {
     // Setup scripts the consent gate held back at startup (or on a reload). One line each with
     // an Approve button, so a script that is new to this machine (or to this install folder) is a
@@ -902,15 +941,7 @@ void LuaConsolePlugin::DrawPendingApprovalsRow(DrawCtx& ctx) {
         // Own line, not SameLine: after a wrapped message SameLine would place the button past the
         // pane's right edge.
         if (ImGui::SmallButton("Approve and run")) {
-            // Never approve older disk bytes than the editor shows. Unsaved edits to this script
-            // block the approval until the user saves them; saving here would write the file on the
-            // UI thread.
-            const bool dirtyHere = (name == selectedScriptName_) && (luaEditor_.GetText() != diskSnapshot_);
-            if (dirtyHere) {
-                g_ui.gridEditError = name + " has unsaved edits. Save them first, then approve.";
-            } else {
-                ctx.app.ApproveAndRunLuaSetupScriptAsync(name);
-            }
+            RequestApproveAndRun(ctx.app, name);
         }
         ImGui::PopID();
     }

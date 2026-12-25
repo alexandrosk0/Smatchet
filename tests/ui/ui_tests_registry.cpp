@@ -18,6 +18,7 @@ extern "C" void SmatchetRegisterHelpMarkerKeyboardFocusTests(ImGuiTestEngine* en
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)
 extern "C" void SmatchetRegisterMcpLuaFreshStateRaceTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterAutomationReloadHooksRaceTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterLuaApproveLoadedVersionTests(ImGuiTestEngine* engine);
 #endif
 #if defined(SMATCHET_WITH_MCP)
 extern "C" void SmatchetRegisterMcpLiveHttpAuthTests(ImGuiTestEngine* engine);
@@ -120,6 +121,7 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)
     SmatchetRegisterMcpLuaFreshStateRaceTests(engine);
     SmatchetRegisterAutomationReloadHooksRaceTests(engine);
+    SmatchetRegisterLuaApproveLoadedVersionTests(engine);
 #endif
 #if defined(SMATCHET_WITH_MCP)
     SmatchetRegisterMcpLiveHttpAuthTests(engine);
