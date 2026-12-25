@@ -32,8 +32,8 @@ namespace lua {
 /// True for a real Lua table; false for a userdata, which sol2's own check lets through.
 inline bool IsLuaTable(const sol::object& value) { return value.valid() && value.get_type() == sol::type::table; }
 
-// These throw std::runtime_error, which sol2 turns into a Lua error with the same text. After luaL_error the
-// script would see only "caught (...) exception". Call them from inside a binding only.
+// These throw std::runtime_error, which sol2 turns into a Lua error with the same text. Call them from inside a
+// binding only.
 
 /// `value` as a table, or an error that names the function.
 inline sol::table RequireTableArg(const sol::object& value, const char* function) {
