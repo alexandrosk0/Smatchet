@@ -126,13 +126,19 @@ STUB
 }
 
 # A commit status has a state and a context, no status, conclusion or name.
-@test "--once: a red commit status is RED, a pending one holds, except a pending All-checks-green" {
+@test "--once: a red commit status is RED, a pending one holds, a pending All-checks-green has its own line" {
     local st ci='{"name":"Windows + MSVC","status":"COMPLETED","conclusion":"SUCCESS"}' ok='[{"author":{"login":"coderabbitai"},"state":"APPROVED","body":""}]'
-    for st in SUCCESS PENDING; do
-        _stub_gh "{\"state\":\"OPEN\",\"statusCheckRollup\":[$ci,{\"context\":\"All checks green (block-on-any-red)\",\"state\":\"$st\"}],\"reviews\":$ok}"
+    _stub_gh "{\"state\":\"OPEN\",\"statusCheckRollup\":[$ci,{\"context\":\"All checks green (block-on-any-red)\",\"state\":\"SUCCESS\"}],\"reviews\":$ok}"
+    run env PATH="$STUBDIR:$PATH" bash "$SCRIPT" --once 7
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"PR #7 all green + CR clear"* ]]
+    # Pending gets its own line, as a commit status and as the job of an older head.
+    for st in '"context":"All checks green (block-on-any-red)","state":"PENDING"' '"name":"All checks green (block-on-any-red)","status":"QUEUED"'; do
+        _stub_gh "{\"state\":\"OPEN\",\"statusCheckRollup\":[$ci,{$st}],\"reviews\":$ok}"
         run env PATH="$STUBDIR:$PATH" bash "$SCRIPT" --once 7
         [ "$status" -eq 0 ]
-        [[ "$output" == *"PR #7 all green + CR clear"* ]]
+        [[ "$output" == *"PR #7 checks passed"*"is still pending"* ]]
+        [[ "$output" != *"all green"* ]]
     done
     _stub_gh "{\"state\":\"OPEN\",\"statusCheckRollup\":[$ci,{\"context\":\"ext\",\"state\":\"SUCCESS\"}],\"reviews\":$ok}"
     run env PATH="$STUBDIR:$PATH" bash "$SCRIPT" --once 7
@@ -151,7 +157,7 @@ STUB
         done
     done
     # A CodeRabbit red is reported from the review, not as a CI failure.
-    _stub_gh "{\"state\":\"OPEN\",\"headRefOid\":\"H\",\"statusCheckRollup\":[$ci,{\"context\":\"CR findings (0 actionable)\",\"state\":\"FAILURE\"}],\"reviews\":[{\"author\":{\"login\":\"coderabbitai\"},\"state\":\"COMMENTED\",\"commit\":{\"oid\":\"H\"},\"body\":\"**Actionable comments posted: 2**\"}]}"
+    _stub_gh "{\"state\":\"OPEN\",\"headRefOid\":\"H\",\"statusCheckRollup\":[$ci,{\"context\":\"CR findings (0 actionable)\",\"state\":\"FAILURE\"},{\"context\":\"All checks green (block-on-any-red)\",\"state\":\"PENDING\"}],\"reviews\":[{\"author\":{\"login\":\"coderabbitai\"},\"state\":\"COMMENTED\",\"commit\":{\"oid\":\"H\"},\"body\":\"**Actionable comments posted: 2**\"}]}"
     run env PATH="$STUBDIR:$PATH" bash "$SCRIPT" --once 7
     [[ "$output" == *"CodeRabbit has 2 actionable"* ]]
 }

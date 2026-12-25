@@ -223,28 +223,6 @@ jobs:
           submodules: recursive
           sparse-checkout: agent-layer
 
-      # The script publishes pending itself when it cannot read the head, but it does
-      # not exist if the checkout failed. Uses nothing from the checkout.
-      - name: Checkout failed - put the aggregate back to pending
-        if: failure()
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          SHA: ${{ matrix.sha }}
-          SELF: All checks green (block-on-any-red)
-          DETAILS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          set -euo pipefail
-          for attempt in 1 2 3; do
-            if timeout 30 gh api -X POST "repos/$REPO/statuses/$SHA" \
-              -f context="$SELF" -f state=pending -f target_url="$DETAILS_URL" \
-              -f description='Evaluation did not start (checkout failed). Re-run the job to retry' \
-              --jq '"published pending: status \(.id) by \(.creator.login)"'; then exit 0; fi
-            echo "attempt $attempt of 3 failed" >&2
-          done
-          echo "::error::pending could not be published; an earlier verdict on this head may be out of date"
-          exit 1
-
       - name: Evaluate every other check once and publish the verdict
         env:
           AGENT_LAYER_ROOT: agent-layer
@@ -261,23 +239,32 @@ jobs:
           # The HOST's config: the mount carries the layer's own
           # project.config.json, whose required contexts are not this repo's.
           PC_CONFIG_FILE: ${{ github.workspace }}/project.config.json
-        # The script publishes pending itself when a read fails, but not when it cannot
-        # start or when many slow reads outlast the job: an earlier green would then stand.
-        # So it is cut off (it normally takes seconds) and any error publishes pending here.
+        # Cut off after a time it normally stays far below: see the step below.
         # `9>&1 | cat` waits for a `gh` call that outlives the cut-off (at most its own 30 s):
-        # a verdict it was writing must land before this pending one, not after it.
+        # a verdict it was writing must land before the pending one below, not after it.
         run: |
-          set +e -uo pipefail
+          set -euo pipefail
           timeout -k 10 150 bash "$AGENT_LAYER_ROOT/agents/scripts/core/all-checks-green.sh" 9>&1 | cat
-          rc="${PIPESTATUS[0]}"
-          [ "$rc" -ne 0 ] || exit 0
-          echo "::error::the evaluation failed or ran out of time (exit $rc); publishing pending. Re-run this job."
+
+      # The script publishes pending itself when a read fails, but not when it is missing,
+      # cannot start, is cut off or is cancelled: an earlier green would then stand. Uses
+      # nothing from the checkout. A lost runner is left to the next event or the sweep.
+      - name: Not evaluated - put the aggregate back to pending
+        if: failure() || cancelled()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ matrix.sha }}
+          SELF: All checks green (block-on-any-red)
+          DETAILS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
           for attempt in 1 2 3; do
-            if timeout 30 gh api -X POST "repos/$ACG_REPO/statuses/$ACG_SHA" \
-              -f context="$ACG_SELF" -f state=pending -f target_url="$ACG_DETAILS_URL" \
-              -f description='Evaluation failed or ran out of time. Re-run the job to retry' \
-              --jq '"published pending: status \(.id) by \(.creator.login)"'; then exit 1; fi
+            if timeout 30 gh api -X POST "repos/$REPO/statuses/$SHA" \
+              -f context="$SELF" -f state=pending -f target_url="$DETAILS_URL" \
+              -f description='Evaluation failed, was cancelled or ran out of time. Re-run the job to retry' \
+              --jq '"published pending: status \(.id) by \(.creator.login)"'; then exit 0; fi
             echo "attempt $attempt of 3 failed" >&2
           done
-          echo "::error::pending could not be published either; an earlier verdict on this head may be out of date"
+          echo "::error::pending could not be published; an earlier verdict on this head may be out of date"
           exit 1

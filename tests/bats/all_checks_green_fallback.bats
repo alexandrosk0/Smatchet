@@ -1,9 +1,9 @@
 #!/usr/bin/env bats
 # tests/bats/all_checks_green_fallback.bats
 # ----------------------------------------------------------------------------
-# When all-checks-green.yml cannot check out the gate script, an earlier green
-# aggregate would stand for a head nobody re-read. The fallback step puts it back
-# to pending, and so does the evaluation step when the gate script fails or runs out of time.
+# When all-checks-green.yml cannot check out the gate script, or that script fails, is cut
+# off or is cancelled, an earlier green aggregate would stand for a head nobody re-read.
+# The workflow's last step puts it back to pending.
 # Runs the steps' real scripts against a stub gh. The gate script's own failures are
 # covered by the layer's tests/bats/all_checks_green.bats.
 
@@ -14,12 +14,12 @@ setup() {
     python3 - "$WF" "$BATS_TEST_TMPDIR" <<'PY'
 import sys, yaml
 steps = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["jobs"]["evaluate"]["steps"]
-i = next(n for n, s in enumerate(steps) if s.get("if") == "failure()")
+checkout, evaluate, fallback = steps
 out = sys.argv[2]
-open(out + "/step.sh", "w", newline="\n").write(steps[i]["run"])
-open(out + "/evaluate.sh", "w", newline="\n").write(steps[-1]["run"])
-open(out + "/order", "w").write("%s|%s" % (steps[i - 1].get("uses", "").split("@")[0], i + 1 == len(steps) - 1))
-open(out + "/self", "w", encoding="utf-8").write("%s|%s" % (steps[i]["env"]["SELF"], steps[-1]["env"]["ACG_SELF"]))
+open(out + "/step.sh", "w", newline="\n").write(fallback["run"])
+open(out + "/evaluate.sh", "w", newline="\n").write(evaluate["run"])
+open(out + "/order", "w").write("%s|%s|%s" % (checkout["uses"].split("@")[0], evaluate.get("if"), fallback["if"]))
+open(out + "/self", "w", encoding="utf-8").write("%s|%s" % (fallback["env"]["SELF"], evaluate["env"]["ACG_SELF"]))
 PY
     mkdir -p "$BATS_TEST_TMPDIR/bin" "$BATS_TEST_TMPDIR/empty"
     # Logs its arguments and every call; the first $GH_FAILS calls fail.
@@ -55,9 +55,9 @@ run_step() { cd "$BATS_TEST_TMPDIR/empty" && PATH="$BATS_TEST_TMPDIR/bin:$PATH" 
     [ "$(wc -l < "$GH_LOG.calls")" -eq 3 ]
 }
 
-@test "the fallback sits between the checkout and the evaluation, under the same name" {
-    # After the evaluation it would also fire on the script's own, already published, errors.
-    [ "$(cat "$BATS_TEST_TMPDIR/order")" = "actions/checkout|True" ]
+@test "the fallback comes last, also runs when the job is cancelled, and uses the same name" {
+    # failure() alone is false for a cancelled job and for one GitHub stops at its time limit.
+    [ "$(cat "$BATS_TEST_TMPDIR/order")" = "actions/checkout|None|failure() || cancelled()" ]
     [ "$(cat "$BATS_TEST_TMPDIR/self")" = "$SELF|$SELF" ]
 }
 
@@ -70,46 +70,26 @@ run_evaluate() {
     sed 's/timeout -k 10 150 /timeout -k 1 1 /' "$BATS_TEST_TMPDIR/evaluate.sh" > "$BATS_TEST_TMPDIR/fast.sh"
     ! cmp -s "$BATS_TEST_TMPDIR/evaluate.sh" "$BATS_TEST_TMPDIR/fast.sh"
     rm -f "$GH_LOG" "$GH_LOG.calls"
-    AGENT_LAYER_ROOT="$root" ACG_REPO=o/r ACG_SHA=abc ACG_SELF="$SELF" ACG_DETAILS_URL="$DETAILS_URL" \
-        PATH="$BATS_TEST_TMPDIR/bin:$PATH" run bash -e "$BATS_TEST_TMPDIR/fast.sh"
+    AGENT_LAYER_ROOT="$root" run bash -e "$BATS_TEST_TMPDIR/fast.sh"
 }
 
-@test "an evaluation that runs out of time publishes pending and fails its job" {
+@test "an evaluation that runs out of time or ends in error fails its step, so the fallback runs" {
     # The second one ignores the first signal and has to be killed.
     local body
-    for body in 'sleep 20' 'trap "" TERM; for i in {1..200}; do sleep 0.1; done'; do
+    for body in 'sleep 20' 'trap "" TERM; for i in {1..200}; do sleep 0.1; done' 'exit 2'; do
         run_evaluate "$body"
-        [ "$status" -eq 1 ]
-        [ "$(wc -l < "$GH_LOG.calls")" -eq 1 ]
-        pending_posted
+        [ "$status" -ne 0 ]
     done
-    # A refused write is tried three times in all.
-    GH_FAILS=2 run_evaluate 'sleep 20'
-    [ "$status" -eq 1 ]
-    [ "$(wc -l < "$GH_LOG.calls")" -eq 3 ]
-    [[ "$output" != *"could not be published either"* ]]
-    GH_FAILS=3 run_evaluate 'sleep 20'
-    [ "$status" -eq 1 ]
-    [ "$(wc -l < "$GH_LOG.calls")" -eq 3 ]
-    [[ "$output" == *"could not be published either"* ]]
-}
-
-@test "a verdict still being written at the cut-off lands before the pending one, not after it" {
-    # The script's own `timeout gh` is a process group of its own, so the cut-off misses it.
-    run_evaluate 'timeout 30 bash -c "sleep 3; echo green >> \"$GH_LOG.calls\"" > /dev/null 2>&1'
-    [ "$status" -eq 1 ]
-    [ "$(cat "$GH_LOG.calls")" = $'green\ncall' ]
-}
-
-@test "an evaluation that ends in error publishes pending; one that succeeds decides by itself" {
-    # The script can also stop before it has read, or published, anything.
-    run_evaluate 'exit 2'
-    [ "$status" -eq 1 ]
-    pending_posted
     run_evaluate 'echo verdict; exit 0'
     [ "$status" -eq 0 ]
     [ "$output" = verdict ]
-    [ ! -e "$GH_LOG" ]
+}
+
+@test "a verdict still being written at the cut-off lands before the step ends" {
+    # The script's own `timeout gh` is a process group of its own, so the cut-off misses it.
+    run_evaluate 'timeout 30 bash -c "sleep 3; echo green >> \"$GH_LOG.calls\"" > /dev/null 2>&1'
+    [ "$status" -ne 0 ]
+    [ "$(cat "$GH_LOG.calls")" = green ]
 }
 
 @test "pending can still be published when the checkout and the evaluation both use up their time" {
@@ -118,8 +98,8 @@ run_evaluate() {
 import re, sys, yaml
 job = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["jobs"]["evaluate"]
 steps = job["steps"]
-run = steps[-1]["run"]
-kill, limit = map(int, re.search(r"timeout -k (\d+) (\d+) bash", run).groups())
+kill, limit = map(int, re.search(r"timeout -k (\d+) (\d+) bash", steps[1]["run"]).groups())
+run = steps[2]["run"]
 tries = len(re.search(r"for attempt in ([\d ]+); do", run).group(1).split())
 call = int(re.search(r"timeout (\d+) gh api", run).group(1))
 # One more call: the one that can outlive the cut-off.
