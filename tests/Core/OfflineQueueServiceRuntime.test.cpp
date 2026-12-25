@@ -2460,6 +2460,71 @@ TEST_CASE("OfflineQueueServiceRuntime: a live create holds its files once the ac
     CHECK(deps.RemovedStagedIds.empty());
 }
 
+namespace {
+
+// One create whose status step fails with `error`, sent live or replayed from the queue.
+void CheckLostStatus(const TrackerError& error, bool replayed, std::size_t expectedQueued) {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    PrimeCreatePipelineHappy(deps);
+    deps.BackendImpl->EnqueueCreateIssueSuccess("PROJ-42");
+    deps.BackendImpl->EnqueueUpdateIssueFieldsError(error);
+    IssueDraft draft = MakeBasicCreateDraft();
+    draft.FieldValues["status"] = "Done";
+    OfflineQueueService svc(deps);
+    if (replayed) {
+        REQUIRE(svc.QueueCreateOffline(draft) > 0);
+        svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+        svc.TickOfflineCreates();
+        CHECK(deps.CacheImpl->LoadPendingCreates().empty());
+        REQUIRE(deps.AttachmentFailureNotices.size() == 1u);
+        CHECK(deps.AttachmentFailureNotices[0].first == "PROJ-42");
+        const std::string& notice = deps.AttachmentFailureNotices[0].second;
+        CHECK(notice.find("1 field(s) not set") != std::string::npos);
+        CHECK((notice.find("offline queue") != std::string::npos) == (expectedQueued > 0));
+        CHECK((notice.find("In the failed list: 1.") != std::string::npos) == (expectedQueued == 0));
+    } else {
+        const IssueCreateResult result = RunLive(deps, svc, draft);
+        REQUIRE(result.Ok);
+        CHECK(result.FieldFailures.size() == 1u);
+        CHECK(result.FieldsQueued == expectedQueued);
+    }
+    const std::vector<PendingFieldEditRecord> edits = deps.CacheImpl->LoadPendingFieldEdits();
+    REQUIRE(edits.size() == expectedQueued);
+    if (expectedQueued > 0) {
+        CHECK(edits[0].IssueKey == "PROJ-42");
+        CHECK(edits[0].FieldId == "status");
+        CHECK(edits[0].BackendKey == "Jira");
+        // The row does what the lost request should have done.
+        svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+        svc.TickOfflineFieldEdits();
+        CHECK(deps.CacheImpl->LoadPendingFieldEdits().empty());
+        const auto& sent = deps.BackendImpl->UpdateIssueFieldsCalls();
+        REQUIRE(sent.size() == 2u);
+        CHECK(sent[1].IssueId == "PROJ-42");
+        CHECK(sent[1].Fields == sent[0].Fields);
+    }
+    // Refused while nobody was there to read it: kept in the failed list. A live create says it in its window.
+    const std::vector<DeadPendingFieldEdit> failed = deps.CacheImpl->LoadDeadPendingFieldEdits();
+    REQUIRE(failed.size() == (replayed && expectedQueued == 0 ? 1u : 0u));
+    if (!failed.empty()) {
+        CHECK(failed[0].IssueKey == "PROJ-42");
+        CHECK(failed[0].LastError.find(error.Detail) != std::string::npos);
+    }
+}
+
+} // namespace
+
+TEST_CASE("OfflineQueueServiceRuntime: a status lost with the connection is queued for the created issue") {
+    SUBCASE("live") { CheckLostStatus(TrackerErrorTransport("timeout"), false, 1); }
+    SUBCASE("replayed") { CheckLostStatus(TrackerErrorTransport("timeout"), true, 1); }
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a status the tracker refused is reported, never queued") {
+    SUBCASE("live") { CheckLostStatus(TrackerErrorInvalidRequest("no such transition"), false, 0); }
+    SUBCASE("replayed") { CheckLostStatus(TrackerErrorInvalidRequest("no such transition"), true, 0); }
+}
+
 TEST_CASE("OfflineQueueServiceRuntime: a live create on a tracker without attachments opens no copy") {
     OfflineQueueTestEnvGuard guard;
     FakeOfflineQueueDeps deps;

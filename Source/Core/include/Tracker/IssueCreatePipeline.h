@@ -32,6 +32,22 @@ struct AttachmentUploadLeftover {
     std::int64_t StartedAtSec = 0;
 };
 
+/// A field that is sent after the issue exists (its status, or one of its sprints) and that the tracker did not take.
+struct FieldStepFailure {
+    std::string FieldId;
+    std::string FieldName;  // for the user; the id when the catalog has no name
+    std::string Value;      // as the draft holds it
+    std::string ShownValue; // for the user: an option's name in place of its id
+    TrackerError Error;
+    /// What the offline queue sends again (OfflineQueueService::QueueFieldEditOffline). Empty when the value could not
+    /// be turned into a request, so there is nothing to retry.
+    std::string FieldsPayloadJson;
+    /// On an update of an issue the cache holds: the value it had, so a late resend asks before it overwrites a change
+    /// made meanwhile. A new issue has none.
+    bool HasOriginalValue = false;
+    std::string OriginalValue;
+};
+
 /**
  * Outcome of a single IssueCreatePipeline::Run call.
  */
@@ -59,6 +75,12 @@ struct IssueCreateResult {
     /// How many of the files in AttachmentFailures wait in the offline queue to be sent
     /// (OfflineQueueService::RunLiveCreate queues them); AttachmentFailureSummary says so.
     std::size_t AttachmentsQueued = 0;
+    /// Fields the created or updated issue is still without. They do not flip `Ok`.
+    std::vector<FieldStepFailure> FieldFailures;
+    /// How many of FieldFailures wait in the offline queue to be sent (OfflineQueueService queues them).
+    std::size_t FieldsQueued = 0;
+    /// How many are in the queue's failed list: refused while an offline create was replayed.
+    std::size_t FieldsInFailedList = 0;
     /** On create: new row. On update: merged ticket written to SQLite when cache is non-null. */
     CachedTicket SeededTicket;
     /// > 0 when the tracker could not be reached and the draft was saved to the offline queue instead
@@ -87,6 +109,15 @@ inline bool IsAmbiguousCreateFailure(const IssueCreateResult& result) {
 /// and the reason is capped, so the line fits a status cell and is safe to keep in the audit trail. Empty when
 /// nothing failed.
 std::string AttachmentFailureSummary(const IssueCreateResult& result);
+
+/// True when the issue exists but a field or a file did not reach it.
+inline bool HasPartialFailure(const IssueCreateResult& result) {
+    return !result.FieldFailures.empty() || !result.AttachmentFailures.empty();
+}
+
+/// One line for such an issue: "N field(s) not set: Status (Done): <reason>", then AttachmentFailureSummary. Only the
+/// first field is named, its value and reason capped. Empty when nothing failed.
+std::string PartialFailureSummary(const IssueCreateResult& result);
 
 /// Shown with an ambiguous create failure (IsAmbiguousCreateFailure).
 constexpr const char* kAmbiguousCreateHint =

@@ -156,7 +156,7 @@ Global Smatchet application commands.
 
 - `preflight_err ~= ""` only for **pre-flight** problems (e.g. cache missing for offline queue, internal error before a result table exists). When `preflight_err == ""`, `result` is always a table.
 - **Blocking:** for live creates, the call waits on the background create pipeline (`std::future::get()`), so the UI thread blocks until the tracker responds (same idea as running a create to completion).
-- **Live create** — `result.ok`, `result.issue_key`, `result.error` mirror the internal create outcome. On validation failure, `result.missing_field_ids` is an array of field ids. If attachments failed after a successful create, `result.attachment_failures` is an array of `{ path = "...", reason = "..." }`.
+- **Live create** — `result.ok`, `result.issue_key`, `result.error` mirror the internal create outcome. On validation failure, `result.missing_field_ids` is an array of field ids. If attachments failed after a successful create, `result.attachment_failures` is an array of `{ path = "...", reason = "..." }`. If the tracker did not take the status or a sprint, which are sent after the create or update, `result.field_failures` is an array of `{ field_id = "...", value = "...", reason = "..." }` and `result.fields_queued` says how many of them wait in the offline queue to be sent again.
 - **Offline queue** — on success: `result.ok == true`, `result.offline_queued_id` set, and `result.issue_key == "offline:<id>"` (synthetic key for scripts). On queue failure: `result.ok == false`, `result.error` set.
 
 ### `tracker` compatibility (global)

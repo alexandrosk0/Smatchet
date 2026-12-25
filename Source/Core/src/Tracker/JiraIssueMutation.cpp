@@ -102,6 +102,61 @@ void AppendTransitionFailure(const std::string& issueId, const std::string& audi
         nlohmann::json{{"target_status_id", targetStatusId}, {"target_status_name", targetStatusName}});
 }
 
+// Whether the issue is in the target status already: most workflows offer no transition to the status an issue is in
+// (a new issue in its first status, or a move resent because its reply was lost). Matches by id or name, as
+// FindTransitionIdInArray does.
+Result<bool, TrackerError> IsInTargetStatus(const std::string& issueUrl, const cpr::Header& headers,
+                                            const std::string& targetStatusId, const std::string& targetStatusName,
+                                            const std::function<bool()>& cancelled) {
+    using StatusResult = Result<bool, TrackerError>;
+    const cpr::Response response =
+        TrackerGetLogged("JiraClient", issueUrl, headers, cpr::Parameters{{"fields", "status"}}, cancelled);
+    if (response.status_code != 200) {
+        return StatusResult::Err(ClassifyRejectedHttpStatus(
+            response.status_code, "Failed to read the issue's status: " +
+                                      smatchet::jira::ExtractJiraErrorMessage(response.status_code, response.text)));
+    }
+    const nlohmann::json issue = smatchet::json_safe::ParseBoundedOrDiscarded(response.text);
+    const nlohmann::json* status = nullptr;
+    if (issue.is_object() && issue.contains("fields") && issue["fields"].is_object() &&
+        issue["fields"].contains("status")) {
+        status = &issue["fields"]["status"];
+    }
+    if (status == nullptr || !status->is_object()) {
+        return StatusResult::Err(TrackerErrorParse("The Tracker returned an unreadable issue status."));
+    }
+    std::string currentId;
+    std::string currentName;
+    ParseTargetStatus(*status, currentId, currentName);
+    return StatusResult::Ok((!targetStatusId.empty() && currentId == targetStatusId) ||
+                            (!targetStatusName.empty() && EqualsIgnoreCaseAscii(currentName, targetStatusName)));
+}
+
+// No transition leads to the target status. Ok when the issue is in it already; else the error to report.
+TrackerError SettleWithoutTransition(const std::string& issueId, const std::string& issueUrl,
+                                     const cpr::Header& headers, const std::string& auditOp,
+                                     const std::string& targetStatusId, const std::string& targetStatusName,
+                                     const std::function<bool()>& cancelled) {
+    const Result<bool, TrackerError> there =
+        IsInTargetStatus(issueUrl, headers, targetStatusId, targetStatusName, cancelled);
+    if (there && there.value()) {
+        LOG_INFO("JiraClient: issue %s is in the requested status already.", issueId.c_str());
+        BackendAuditTrail::AppendResult("issue_transition", "jira_client", issueId, auditOp, true, std::string(),
+                                        nlohmann::json{{"already_in_status", true},
+                                                       {"target_status_id", targetStatusId},
+                                                       {"target_status_name", targetStatusName}});
+        return TrackerError::Ok();
+    }
+    // A read that failed for a moment stays retryable: the move may well have landed.
+    const TrackerError error = !there && there.error().IsRetryable()
+                                   ? there.error()
+                                   : TrackerErrorInvalidRequest("No valid transition found for requested status.");
+    LOG_WARN("JiraClient: %s issue=%s targetStatusId=%s targetStatusName=%s", error.Detail.c_str(), issueId.c_str(),
+             targetStatusId.c_str(), targetStatusName.c_str());
+    AppendTransitionFailure(issueId, auditOp, error.Detail, targetStatusId, targetStatusName);
+    return error;
+}
+
 } // namespace
 
 bool JiraClient::UpdateIssueFieldsViaTransition(const std::string& issueId, const nlohmann::json& statusValue,
@@ -174,13 +229,13 @@ bool JiraClient::UpdateIssueFieldsViaTransition(const std::string& issueId, cons
     }
 
     if (transitionId.empty()) {
-        outError = "No valid transition found for requested status.";
-        LOG_WARN("JiraClient: %s issue=%s targetStatusId=%s targetStatusName=%s", outError.c_str(), issueId.c_str(),
-                 targetStatusId.c_str(), targetStatusName.c_str());
-        AppendTransitionFailure(issueId, auditOp, outError, targetStatusId, targetStatusName);
+        const TrackerError settled =
+            SettleWithoutTransition(issueId, base + "/rest/api/3/issue/" + UrlEncode(issueId), headers, auditOp,
+                                    targetStatusId, targetStatusName, cancelled);
+        outError = settled.Detail;
         if (outClassified)
-            *outClassified = TrackerErrorInvalidRequest(outError);
-        return false;
+            *outClassified = settled;
+        return settled.IsOk();
     }
 
     nlohmann::json transitionBody = {{"transition", {{"id", transitionId}}}};

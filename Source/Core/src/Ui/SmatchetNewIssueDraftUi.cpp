@@ -594,15 +594,15 @@ std::vector<char>& EnsureDraftEditBuf(UiDrawSession& d, const std::string& field
     return buf;
 }
 
-// The issue exists but some files did not reach it: one message with the key and the first failure. The
-// error banner replaces the success banner, so the key goes in it too. AttachmentFailureSummary also says how many
-// files wait in the offline queue.
-void ReportCreatedWithAttachmentFailures(UiDrawSession& d, const IssueCreateResult& r) {
-    if (!r.Ok || r.AttachmentFailures.empty()) {
+// The issue exists but a field or a file did not reach it: one message with the key and the first failure. The
+// error banner replaces the success banner, so the key goes in it too. PartialFailureSummary also says how many
+// wait in the offline queue.
+void ReportCreatedWithFailures(UiDrawSession& d, const IssueCreateResult& r) {
+    if (!r.Ok || !HasPartialFailure(r)) {
         return;
     }
     d.gridEditSuccess.clear();
-    d.gridEditError = "Created " + r.IssueKey + ", but " + AttachmentFailureSummary(r);
+    d.gridEditError = "Created " + r.IssueKey + ", but " + PartialFailureSummary(r);
 }
 
 // The row a view change closed while its create ran: a toast tells how the create ended (#3258).
@@ -610,8 +610,8 @@ void ToastClosedRowResult(const IssueCreateResult& r, bool textKept) {
     std::string text;
     ToastType type = ToastType::Error;
     if (r.Ok) {
-        type = r.AttachmentFailures.empty() ? ToastType::Success : ToastType::Warning;
-        text = "Created " + r.IssueKey + (r.AttachmentFailures.empty() ? "." : ", but " + AttachmentFailureSummary(r));
+        type = HasPartialFailure(r) ? ToastType::Warning : ToastType::Success;
+        text = "Created " + r.IssueKey + (HasPartialFailure(r) ? ", but " + PartialFailureSummary(r) : ".");
     } else if (r.QueuedOfflineId > 0) {
         type = ToastType::Info;
         text = SmatchetLocalization::T("quickcreate.queued_offline", "Offline detected; queued for replay.");
@@ -1282,7 +1282,7 @@ void PollNewIssueCreateResult(UiDrawSession& d) {
         const bool textKept = SettleRowDraftCreate(r, d.newIssueDiscardAsyncCreateResult);
         if (d.newIssueDiscardAsyncCreateResult) {
             d.newIssueDiscardAsyncCreateResult = false;
-            ReportCreatedWithAttachmentFailures(d, r);
+            ReportCreatedWithFailures(d, r);
             ToastClosedRowResult(r, textKept);
         } else if (r.Ok) {
             ResetRowDraftKeep();
@@ -1295,7 +1295,7 @@ void PollNewIssueCreateResult(UiDrawSession& d) {
             d.newIssueQueueFallbackError.clear();
             d.gridEditError.clear();
             d.gridEditSuccess = "Created " + r.IssueKey + ".";
-            ReportCreatedWithAttachmentFailures(d, r);
+            ReportCreatedWithFailures(d, r);
         } else if (r.QueuedOfflineId > 0) {
             FinishQueuedNewIssueDraft(d, "Offline detected; queued offline.");
         } else {

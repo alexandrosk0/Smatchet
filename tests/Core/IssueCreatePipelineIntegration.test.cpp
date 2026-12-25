@@ -21,6 +21,7 @@
 #include "ISyncCache.h"
 #include "TrackerFieldSchema.h"
 
+#include <algorithm>
 #include <doctest/doctest.h>
 
 #include <string>
@@ -485,6 +486,149 @@ TEST_CASE("IssueCreatePipeline: duplicate sprint ids are de-duplicated to a sing
     CHECK(result.Ok);
     CHECK(client.AddIssueToSprintCallCount() == 1);
     CHECK(client.AddIssueToSprintCalls()[0].SprintId == "303");
+}
+
+TEST_CASE("IssueCreatePipeline: a refused status or sprint is returned, not only logged") {
+    FakeTrackerClient client;
+    client.SetBuildCreatePayloadResult(true, nlohmann::json::object());
+    client.EnqueueCreateIssueSuccess("PROJ-62");
+    client.EnqueueUpdateIssueFieldsError(TrackerErrorInvalidRequest("no such transition"));
+    client.EnqueueAddIssueToSprintSuccess();
+    client.EnqueueAddIssueToSprintError(TrackerErrorTransport("timeout"));
+
+    std::vector<TrackerField> catalog = BasicCatalog();
+    catalog.push_back(MakeField("sprint", TrackerFieldFamily::Sprint));
+    FakeCacheFixture fix;
+    IssueDraft draft = MakeBasicCreateDraft();
+    draft.FieldValues["status"] = "Done";
+    draft.FieldValues["sprint"] = "101, 202, no such sprint";
+
+    const auto result = IssueCreatePipeline::Run(client, fix.Get(), "Jira", draft, EmptyRequired(), catalog);
+    CHECK(result.Ok);
+    CHECK(result.IssueKey == "PROJ-62");
+    REQUIRE(result.FieldFailures.size() == 3u);
+    CHECK(result.FieldFailures[0].FieldId == "status");
+    CHECK(result.FieldFailures[0].Value == "Done");
+    CHECK(result.FieldFailures[0].Error.Detail == "no such transition");
+    CHECK_FALSE(result.FieldFailures[0].FieldsPayloadJson.empty());
+    CHECK(result.FieldFailures[1].FieldId == "sprint");
+    CHECK(result.FieldFailures[1].Value == "202");
+    CHECK(result.FieldFailures[1].Error.IsRetryable());
+    CHECK(nlohmann::json::parse(result.FieldFailures[1].FieldsPayloadJson) == nlohmann::json{{"sprint_add", "202"}});
+    CHECK(result.FieldFailures[2].Value == "no such sprint");
+    CHECK(result.FieldFailures[2].FieldsPayloadJson.empty());
+
+    CachedTicket cached;
+    REQUIRE(fix.Ref().TryGetTicket("Jira", "PROJ-62", cached));
+    CHECK(cached.fieldValues.count("status") == 0);
+    CHECK(cached.fieldValues.count("sprint") == 0);
+}
+
+TEST_CASE("IssueCreatePipeline: a status the create request carried is not sent a second time") {
+    FakeTrackerClient client;
+    const nlohmann::json statusPayload = {{"values", nlohmann::json::array({"Done"})}}; // the fake's field payload
+    nlohmann::json create = {{"name", "X"}};
+    std::size_t expectedUpdates = 1;
+    SUBCASE("in the create") {
+        create.update(statusPayload);
+        expectedUpdates = 0;
+    }
+    SUBCASE("not in the create") {}
+    client.SetBuildCreatePayloadResult(true, create);
+    client.EnqueueCreateIssueSuccess("PROJ-64");
+    FakeCacheFixture fix;
+    IssueDraft draft = MakeBasicCreateDraft();
+    draft.FieldValues["status"] = "Done";
+
+    const auto result = IssueCreatePipeline::Run(client, fix.Get(), "x", draft, EmptyRequired(), BasicCatalog());
+    CHECK(result.Ok);
+    CHECK(result.FieldFailures.empty());
+    CHECK(client.UpdateIssueFieldsCallCount() == expectedUpdates);
+    CachedTicket cached;
+    REQUIRE(fix.Ref().TryGetTicket("x", "PROJ-64", cached));
+    CHECK(cached.fieldValues["status"] == "Done");
+}
+
+TEST_CASE("IssueCreatePipeline: a failed status names the picked option and the value it would have replaced") {
+    FakeTrackerClient client;
+    client.EnqueueUpdateIssueFieldsError(TrackerErrorTransport("timeout"));
+    std::vector<TrackerField> catalog = BasicCatalog();
+    catalog.erase(
+        std::remove_if(catalog.begin(), catalog.end(), [](const TrackerField& field) { return field.Id == "status"; }),
+        catalog.end());
+    TrackerField status = MakeField("status", TrackerFieldFamily::Status);
+    TrackerFieldOption done;
+    done.Id = "10001";
+    done.Value = "Done";
+    status.AllowedValueOptions.push_back(done);
+    catalog.push_back(status);
+    FakeCacheFixture fix;
+    CachedTicket before;
+    before.id = "PROJ-65";
+    before.fieldValues["status"] = "To Do";
+    fix.Ref().SaveTicket("x", before);
+    IssueDraft draft;
+    draft.ExistingIssueKey = "PROJ-65";
+    draft.FieldValues["status"] = "10001";
+    // A sync stores somebody's change while the request runs: it is not the value this update started from.
+    client.SetOnUpdateIssueFields([&fix]() {
+        CachedTicket synced;
+        synced.id = "PROJ-65";
+        synced.fieldValues["status"] = "In Review";
+        fix.Ref().SaveTicket("x", synced);
+    });
+    client.SetBuildUpdatePayloadResult(true, nlohmann::json::object());
+
+    const auto result = IssueCreatePipeline::Run(client, fix.Get(), "x", draft, EmptyRequired(), catalog);
+    CHECK(result.Ok);
+    REQUIRE(result.FieldFailures.size() == 1u);
+    CHECK(result.FieldFailures[0].Value == "10001");
+    CHECK(result.FieldFailures[0].ShownValue == "Done");
+    CHECK(result.FieldFailures[0].HasOriginalValue);
+    CHECK(result.FieldFailures[0].OriginalValue == "To Do");
+}
+
+TEST_CASE("IssueCreatePipeline: only a lone sprint of an update has a value to compare with") {
+    FakeTrackerClient client;
+    client.SetBuildUpdatePayloadResult(true, nlohmann::json::object());
+    std::vector<TrackerField> catalog = BasicCatalog();
+    catalog.push_back(MakeField("sprint", TrackerFieldFamily::Sprint));
+    FakeCacheFixture fix;
+    CachedTicket before;
+    before.id = "PROJ-66";
+    before.fieldValues["sprint"] = "Sprint 1";
+    fix.Ref().SaveTicket("x", before);
+    IssueDraft draft;
+    draft.ExistingIssueKey = "PROJ-66";
+    bool expectBase = false;
+    SUBCASE("one") {
+        draft.FieldValues["sprint"] = "202";
+        expectBase = true;
+    }
+    // The first one lands: compared with "Sprint 1" it would look like somebody else's change.
+    SUBCASE("two") {
+        draft.FieldValues["sprint"] = "101, 202";
+        client.EnqueueAddIssueToSprintSuccess();
+    }
+    client.EnqueueAddIssueToSprintError(TrackerErrorTransport("timeout"));
+
+    const auto result = IssueCreatePipeline::Run(client, fix.Get(), "x", draft, EmptyRequired(), catalog);
+    REQUIRE(result.FieldFailures.size() == 1u);
+    CHECK(result.FieldFailures[0].HasOriginalValue == expectBase);
+}
+
+TEST_CASE("IssueCreatePipeline: an update whose status the tracker cannot take says so") {
+    FakeTrackerClient client;
+    client.SetBuildFieldPayloadResult(false, "no status here");
+    IssueDraft draft;
+    draft.ExistingIssueKey = "PROJ-63";
+    draft.FieldValues["status"] = "Done";
+
+    const auto result = IssueCreatePipeline::Run(client, nullptr, "x", draft, EmptyRequired(), BasicCatalog());
+    CHECK(result.Ok);
+    REQUIRE(result.FieldFailures.size() == 1u);
+    CHECK(result.FieldFailures[0].Error.Detail == "no status here");
+    CHECK(result.FieldFailures[0].FieldsPayloadJson.empty());
 }
 
 TEST_CASE("IssueCreatePipeline: Run dispatches to update via legacy FieldValues[\"key\"] fallback") {

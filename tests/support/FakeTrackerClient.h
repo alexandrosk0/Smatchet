@@ -445,6 +445,9 @@ class FakeTrackerClient : public ITrackerBackend,
         call.IssueId = issueId;
         call.Fields = fields;
         updateIssueFieldsCalls_.push_back(std::move(call));
+        if (onUpdateIssueFields_) {
+            onUpdateIssueFields_();
+        }
         std::shared_future<void> hold;
         {
             std::lock_guard<std::mutex> lock(updateIssueFieldsHoldMutex_);
@@ -682,7 +685,7 @@ class FakeTrackerClient : public ITrackerBackend,
         addIssueToSprintCalls_.push_back(std::move(call));
         const ScriptedReply reply = NextOrDefault(addIssueToSprintQueue_, defaultAddIssueToSprint_);
         if (!reply.Ok) {
-            return TrackerErrorInvalidRequest(reply.Error);
+            return reply.StructuredError.IsOk() ? TrackerErrorInvalidRequest(reply.Error) : reply.StructuredError;
         }
         return TrackerError::Ok();
     }
@@ -975,6 +978,14 @@ class FakeTrackerClient : public ITrackerBackend,
         }
     }
 
+    /// Drops the create and update replies still queued (a UI fixture queues its own), so the next one enqueued is
+    /// next.
+    void ClearIssueReplies() {
+        createIssueQueue_.clear();
+        updateIssueFieldsQueue_.clear();
+    }
+    /// Runs inside each UpdateIssueFields: what happens elsewhere while the request is under way.
+    void SetOnUpdateIssueFields(std::function<void()> hook) { onUpdateIssueFields_ = std::move(hook); }
     void EnqueueUpdateIssueFieldsSuccess() {
         ScriptedReply r;
         r.Ok = true;
@@ -1025,6 +1036,13 @@ class FakeTrackerClient : public ITrackerBackend,
         ScriptedReply r;
         r.Ok = false;
         r.Error = error;
+        addIssueToSprintQueue_.push_back(std::move(r));
+    }
+    void EnqueueAddIssueToSprintError(TrackerError error) {
+        ScriptedReply r;
+        r.Ok = false;
+        r.Error = error.Detail;
+        r.StructuredError = std::move(error);
         addIssueToSprintQueue_.push_back(std::move(r));
     }
     void SetDefaultAddIssueToSprintResult(bool ok, const std::string& error = std::string()) {
@@ -1423,6 +1441,7 @@ class FakeTrackerClient : public ITrackerBackend,
     std::deque<ScriptedReply> updateIssueFieldsQueue_;
     ScriptedReply defaultUpdateIssueFields_;
     std::vector<UpdateIssueFieldsCall> updateIssueFieldsCalls_;
+    std::function<void()> onUpdateIssueFields_;
 
     // UpdateField
     std::deque<ScriptedReply> updateFieldQueue_;

@@ -122,6 +122,21 @@ TEST_CASE("JiraClient: a merged status moves the issue through the transition of
         CHECK_FALSE(move("4").IsOk());
         CHECK(postedTransition().empty());
     }
+    SUBCASE("the issue is in the picked status already: nothing to do, and no error") {
+        fx.ScriptJson(kIssuePath, {{"key", "SMT-1"}, {"fields", {{"status", {{"id", "4"}, {"name", "Done"}}}}}});
+        CHECK(move("4").IsOk());
+        CHECK(postedTransition().empty());
+    }
+    SUBCASE("the issue is in a third status: the move is refused") {
+        fx.ScriptJson(kIssuePath, {{"key", "SMT-1"}, {"fields", {{"status", {{"id", "1"}, {"name", "To Do"}}}}}});
+        const TrackerError err = move("4");
+        CHECK(err.Kind == TrackerErrorKind::InvalidRequest);
+        CHECK(err.Detail == "No valid transition found for requested status.");
+    }
+    SUBCASE("the status cannot be read right now: worth a retry") {
+        fx.ScriptStatus(kIssuePath, 503);
+        CHECK(move("4").IsRetryable());
+    }
 }
 
 TEST_CASE("JiraClient::AddIssueToSprint classifies the POST failure status into the TrackerError kind") {

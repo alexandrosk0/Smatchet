@@ -1558,7 +1558,7 @@ void RemoveStagedCopies(IOfflineQueueDeps& deps, const std::vector<std::string>&
 
 // What failed, and what happens to it: without this the user would attach a waiting file a second time.
 std::string ReplayedAttachmentsMessage(const IssueCreateResult& result, const CreateLeftoverOutcome& leftovers) {
-    std::string text = AttachmentFailureSummary(result);
+    std::string text = PartialFailureSummary(result);
     if (leftovers.Queued > 0) {
         text += " Waiting in the offline queue to be sent: " + std::to_string(leftovers.Queued) + ".";
     }
@@ -1645,6 +1645,7 @@ IssueCreateResult OfflineQueueService::RunLiveCreate(ITrackerIssueMutations& mut
         result.StagedLease = std::move(lease); // the draft, or the row it is queued as, still owns its files
         return result;
     }
+    KeepFieldFailures(backendKey, nullptr, result);
     if (!result.AttachmentLeftovers.empty()) {
         const CreateLeftoverOutcome leftovers = QueueLeftoversNoThrow(deps_, backendKey, result);
         result.AttachmentsQueued = leftovers.Queued;
@@ -1658,6 +1659,42 @@ IssueCreateResult OfflineQueueService::RunLiveCreate(ITrackerIssueMutations& mut
     return result;
 }
 
+void OfflineQueueService::KeepFieldFailures(const std::string& backendKey, ISyncCache* failedList,
+                                            IssueCreateResult& result) {
+    for (const FieldStepFailure& failure : result.FieldFailures) {
+        const bool retryable = failure.Error.IsRetryable();
+        if (failure.FieldsPayloadJson.empty() || (!retryable && failedList == nullptr)) {
+            continue; // nothing to send again, or the caller is here to be told
+        }
+        try {
+            if (retryable) {
+                std::string error;
+                if (QueueFieldEditOffline(result.IssueKey, failure.FieldId, failure.FieldsPayloadJson, error,
+                                          std::string(), failure.OriginalValue, failure.HasOriginalValue,
+                                          backendKey) > 0) {
+                    ++result.FieldsQueued;
+                } else {
+                    LOG_WARN("OfflineQueueService: %s of %s was not queued: %s", failure.FieldId.c_str(),
+                             result.IssueKey.c_str(), error.c_str());
+                }
+                continue;
+            }
+            // Both writes on one handle: after a cache recreate the id would name another row of the new file.
+            const std::int64_t id = failedList->EnqueuePendingFieldEdit(
+                backendKey, result.IssueKey, failure.FieldId, failure.FieldsPayloadJson, std::string(),
+                failure.OriginalValue, failure.HasOriginalValue);
+            failedList->ArchivePendingFieldEdit(
+                id, "replay_rejected",
+                FormatOfflineQueueTerminalLine("offline_replay", "field_step", "tracker_error", failure.Error.Detail));
+            ++result.FieldsInFailedList;
+            RefreshSnapshotAsync(true);
+        } catch (const std::exception& ex) {
+            LOG_ERROR("OfflineQueueService: keeping %s of %s failed: %s", failure.FieldId.c_str(),
+                      result.IssueKey.c_str(), ex.what());
+        }
+    }
+}
+
 void OfflineQueueService::FinishReplayedCreate(const PendingCreate& pc, ISyncCache& cache,
                                                const std::string& backendKey, const IssueCreateResult& result,
                                                IOfflineQueueDeps& depsRef, CreateReplayTally& tally) {
@@ -1669,7 +1706,7 @@ void OfflineQueueService::FinishReplayedCreate(const PendingCreate& pc, ISyncCac
     if (deleted) {
         smatchet::sync::RemoveStagedCopiesNoLongerNamed(&cache, depsRef, result.UploadedStagedIds);
     }
-    if (!result.AttachmentFailures.empty()) {
+    if (HasPartialFailure(result)) {
         depsRef.NotifyReplayedCreateAttachmentFailures(result.IssueKey, ReplayedAttachmentsMessage(result, leftovers));
     }
     if (!deleted) {
@@ -1682,6 +1719,20 @@ void OfflineQueueService::FinishReplayedCreate(const PendingCreate& pc, ISyncCac
     if (!result.AttachmentFailures.empty()) {
         detail["attachment_failures"] = result.AttachmentFailures.size();
         detail["attachment_failure_summary"] = AttachmentFailureSummary(result);
+    }
+    if (!result.FieldFailures.empty()) {
+        detail["field_failures"] = result.FieldFailures.size();
+        detail["fields_queued"] = result.FieldsQueued;
+        // Every one: the message names the first only, and one without a payload has no queue row.
+        nlohmann::json failed = nlohmann::json::array();
+        for (const FieldStepFailure& failure : result.FieldFailures) {
+            nlohmann::json entry = nlohmann::json::object();
+            entry["field"] = failure.FieldName;
+            entry["value"] = failure.ShownValue;
+            entry["error"] = failure.Error.Detail;
+            failed.push_back(std::move(entry));
+        }
+        detail["failed_fields"] = std::move(failed);
     }
     BackendAuditTrail::AppendResult("offline_replay_create", "offline_replay", result.IssueKey, std::to_string(pc.Id),
                                     true, std::string(), detail);
@@ -1807,6 +1858,7 @@ void OfflineQueueService::ReplayOneCreate(const PendingCreate& pc, ISyncCache* c
     files.Holds.clear(); // the uploads are over; the store may delete the copies
     if (result.Ok) {
         result.AttachmentFailures.insert(result.AttachmentFailures.end(), files.Refused.begin(), files.Refused.end());
+        KeepFieldFailures(backendKey, cache, result);
         FinishReplayedCreate(pc, *cache, backendKey, result, depsRef, tally);
         return;
     }

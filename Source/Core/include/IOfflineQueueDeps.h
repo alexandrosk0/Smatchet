@@ -183,7 +183,7 @@ class IOfflineQueueDeps {
     virtual CreateLeftoverOutcome QueueCreateLeftovers(const std::string& backendKey, const std::string& issueKey,
                                                        const IssueCreateResult& result) = 0;
 
-    /// A replayed create produced `issueKey` but not every attachment was uploaded; `summary`
+    /// A replayed create produced `issueKey` but a field or a file did not reach it; `summary`
     /// says what failed and what happens to it. Shown to the user as a toast. Callable from a worker.
     virtual void NotifyReplayedCreateAttachmentFailures(const std::string& issueKey, const std::string& summary) = 0;
 };

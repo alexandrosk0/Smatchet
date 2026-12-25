@@ -506,6 +506,34 @@ void RegisterPeopleSend(ImGuiTestEngine* engine) {
     };
 }
 
+// Quick Create closes on success, so its toast is the only place that says the status was refused (#2939).
+void RegisterRefusedStatusToast(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DescriptionComposer", "QuickCreate_ToastNamesRefusedStatus");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        PeopleFixture people(ctx);
+        if (!people.Ready()) {
+            return;
+        }
+        BucketE::UiTestWriteScope writable; // a fresh profile is read-only
+        SmatchetToastManager::Instance().DismissAllLive();
+        TypeInQuickCreateDescription(ctx, "text");
+        ctx->ItemClick("##quickcreate_summary");
+        ctx->KeyChars("With a status");
+        g_ui.quickCreateDraft.ProjectKey = "OFF";
+        g_ui.quickCreateDraft.FieldValues["status"] = "Done";
+        people.Fake().ClearIssueReplies();
+        people.Fake().EnqueueCreateIssueSuccess("OFF-77");
+        people.Fake().EnqueueUpdateIssueFieldsError(TrackerErrorInvalidRequest("no such transition"));
+        ctx->Yield(2);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.quickCreateInFlight; }, 600));
+        IM_CHECK_NO_RET(SmatchetToastManager::Instance().HasLive(
+            "Quick create", "Created OFF-77, but 1 field(s) not set: Status (Done): no such transition"));
+        SmatchetToastManager::Instance().DismissAllLive();
+        CloseQuickCreate(ctx);
+    };
+}
+
 // The New Issue row in a table of its own. The test sets read-only while it runs, so the live grid does not draw the
 // same row (one draft, one composer) a second time.
 bool s_drawRowHost = false;
@@ -1244,6 +1272,7 @@ extern "C" void SmatchetRegisterDescriptionComposerTests(ImGuiTestEngine* engine
     RegisterPeopleLiveSearch(engine);
     RegisterPeopleOffline(engine);
     RegisterPeopleOffWithoutMentions(engine);
+    RegisterRefusedStatusToast(engine);
     RegisterPeopleSend(engine);
     RegisterPeopleInNewIssueRow(engine);
     RegisterRowTemplateAndPreviewKeys(engine);

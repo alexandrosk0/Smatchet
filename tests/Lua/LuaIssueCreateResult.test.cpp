@@ -62,3 +62,23 @@ TEST_CASE("LuaIssueCreateResult: files that did not go up are listed with the re
     CHECK(first["reason"].get<std::string>() == "timed out");
     CHECK(failures.size() == 2u);
 }
+
+TEST_CASE("LuaIssueCreateResult: a status the tracker refused is listed with the reason") {
+    sol::state lua;
+    IssueCreateResult r;
+    r.Ok = true;
+    r.IssueKey = "SMAT-9";
+    FieldStepFailure status;
+    status.FieldId = "status";
+    status.Value = "Done";
+    status.Error = TrackerErrorTransport("timed out");
+    r.FieldFailures.push_back(status);
+    r.FieldsQueued = 1;
+    const sol::table t = Fill(lua, r);
+    const sol::table failures = t["field_failures"];
+    const sol::table first = failures[1];
+    CHECK(first["field_id"].get<std::string>() == "status");
+    CHECK(first["value"].get<std::string>() == "Done");
+    CHECK(first["reason"].get<std::string>() == "timed out");
+    CHECK(t["fields_queued"].get<int>() == 1);
+}

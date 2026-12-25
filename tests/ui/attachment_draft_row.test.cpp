@@ -247,6 +247,35 @@ void RegisterBannerNamesKeyAndFile(ImGuiTestEngine* engine) {
     };
 }
 
+// A created issue whose status the tracker refused: the banner names the key, the field and the reason (#2939).
+void RegisterBannerNamesRefusedStatus(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AttachmentDraftRow", "Banner_CreatedButStatusRefused");
+    t->GuiFunc = DrawRowHost;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        RowFixture row(ctx);
+        if (!row.Ready()) {
+            return;
+        }
+        BucketE::UiTestWriteScope writable;
+        g_ui.cfg.ReadOnlyMode = true; // the scope cleared it: only the test's own table draws the row
+        ClearRow(row.App());
+        if (!OpenRow(ctx, "Row with a status")) {
+            CloseRow(ctx, row.App());
+            return;
+        }
+        g_ui.newIssueDraft.FieldValues["status"] = "Done";
+        row.Fake().ClearIssueReplies();
+        row.Fake().EnqueueUpdateIssueFieldsError(TrackerErrorInvalidRequest("no such transition"));
+        IM_CHECK_NO_RET(CreateWithCtrlEnter(ctx));
+        ctx->LogInfo("banner: '%s' / '%s'", g_ui.gridEditError.c_str(), g_ui.gridEditSuccess.c_str());
+        IM_CHECK_NO_RET(g_ui.gridEditError.rfind("Created ", 0) == 0);
+        IM_CHECK_NO_RET(g_ui.gridEditError.find(", but 1 field(s) not set: ") != std::string::npos);
+        IM_CHECK_NO_RET(g_ui.gridEditError.find("no such transition") != std::string::npos);
+        IM_CHECK_NO_RET(g_ui.gridEditSuccess.empty());
+        CloseRow(ctx, row.App());
+    };
+}
+
 // A create with no files says "Created KEY." and raises no error banner.
 void RegisterBannerCleanCreate(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "AttachmentDraftRow", "Banner_CreatedWithoutFiles");
@@ -1414,6 +1443,7 @@ void RegisterChipLabelCut(ImGuiTestEngine* engine) {
 
 extern "C" void SmatchetRegisterAttachmentDraftRowTests(ImGuiTestEngine* engine) {
     RegisterBannerNamesKeyAndFile(engine);
+    RegisterBannerNamesRefusedStatus(engine);
     RegisterBannerCleanCreate(engine);
     RegisterChipRemove(engine);
     RegisterCancelAsksWithFiles(engine);

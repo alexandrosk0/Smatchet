@@ -244,11 +244,7 @@ void BulkImportReapCompletions(AppController& app, UiDrawSession& d) {
             continue;
         IssueCreateResult r = smatchet::ui::GetFutureOr(fut, smatchet::ui::CreateResultForFailedTask);
         if (r.Ok) {
-            d.bulkImportStatus[i] = "ok " + r.IssueKey;
-            if (!r.AttachmentFailures.empty()) {
-                // The issue exists; name the files that did not reach it so a re-run is not trusted to fix them.
-                d.bulkImportStatus[i] += " (" + AttachmentFailureSummary(r) + ")";
-            }
+            d.bulkImportStatus[i] = smatchet::ui::bulkimport::DoneStatus(r);
         } else if (r.QueuedOfflineId > 0) {
             d.bulkImportStatus[i] = smatchet::ui::bulkimport::QueuedOfflineStatus(r.QueuedOfflineId);
         } else {

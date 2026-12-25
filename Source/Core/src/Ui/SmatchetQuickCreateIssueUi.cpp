@@ -556,9 +556,12 @@ void PollCreateFuture(UiDrawSession& d) {
     d.quickCreateInFlight = false; // before the result is taken, so nothing can leave the popup waiting
     const IssueCreateResult r = smatchet::ui::GetFutureOr(d.quickCreateFuture, smatchet::ui::CreateResultForFailedTask);
     if (r.Ok) {
-        SmatchetToastManager::Instance().Push(
-            SmatchetLocalization::T("toast.quick_create", "Quick create"),
-            SmatchetLocalization::Format("quickcreate.created", "Created %s", r.IssueKey.c_str()), ToastType::Success);
+        std::string text = SmatchetLocalization::Format("quickcreate.created", "Created %s", r.IssueKey.c_str());
+        if (HasPartialFailure(r)) {
+            text += ", but " + PartialFailureSummary(r);
+        }
+        SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.quick_create", "Quick create"), text,
+                                              HasPartialFailure(r) ? ToastType::Warning : ToastType::Success);
         EraseQuickCreateDraft();
         ResetAndClose(d);
         return;

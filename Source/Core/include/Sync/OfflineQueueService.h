@@ -334,6 +334,10 @@ class OfflineQueueService {
     void ReplayOneCreate(const PendingCreate& pc, ISyncCache* cache, ITrackerIssueMutations* mutations,
                          const std::vector<TrackerField>& catalog, const std::string& backendKey,
                          IOfflineQueueDeps& depsRef, CreateReplayTally& tally);
+    /// The issue exists without some of its fields (its status, a sprint): each one that failed for a moment is queued
+    /// as a field edit. A refused one goes to the failed list of `failedList`, or stays with the caller when that is
+    /// null (a live create, whose window says so). Counts both in `result`; throws nothing, as the issue exists.
+    void KeepFieldFailures(const std::string& backendKey, ISyncCache* failedList, IssueCreateResult& result);
     /// The issue exists: queue the files it did not get, delete its row, then drop the uploaded copies.
     void FinishReplayedCreate(const PendingCreate& pc, ISyncCache& cache, const std::string& backendKey,
                               const IssueCreateResult& result, IOfflineQueueDeps& depsRef, CreateReplayTally& tally);
