@@ -129,6 +129,13 @@ uninstall_key_present() {
     reg query "$UNINSTALL_KEY" >/dev/null 2>&1
 }
 
+uninstaller_copy_running() {
+    local out
+    out="$(MSYS_NO_PATHCONV=1 tasklist /FI "IMAGENAME eq _iu14D2N.tmp" /FO CSV /NH 2>/dev/null)" || return 1
+    case "${out,,}" in *_iu14d2n*) return 0 ;; esac
+    return 1
+}
+
 invoke_silent_uninstall_if_present() {
     local uninstall_string
     uninstall_key_present || return 0
@@ -150,6 +157,15 @@ invoke_silent_uninstall_if_present() {
         sleep 1
         waited=$((waited + 1))
     done
+    # The key goes before the temp copy is done: it deletes unins000.exe last, and would delete
+    # the one a following install has just written. Wait until that process (Inno names it
+    # _iu14D2N.tmp) has ended.
+    waited=0
+    while uninstaller_copy_running && [ "$waited" -lt 60 ]; do
+        sleep 1
+        waited=$((waited + 1))
+    done
+    ! uninstaller_copy_running || die "The uninstaller was still running after 60 seconds."
 }
 
 # Authenticode summary via signtool (the bash analogue of Get-AuthenticodeSignature).
