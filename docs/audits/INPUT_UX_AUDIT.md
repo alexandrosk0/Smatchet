@@ -1765,7 +1765,7 @@ Re-derived on 2026-12-06 against `origin/develop` 1c877f693 by reading the code 
 
 | | Done | Partly | Open |
 |---|---:|---:|---:|
-| All 159 findings | 127 | 17 | 15 |
+| All 159 findings | 129 | 16 | 14 |
 
 The 2026-12-14 supplement added #143 to #159 (§ 7.14). #143 to #146 (the tab keys) are Done, from `docs/plans/active/tab-keys-wave.md`; #154 to #156 are Done (`docs/plans/shipped/input-ux-grid-edit-keys.md`); #147 to #151, #157 and #159 are Done, from the `global-action-keys` plan (#159's Exit and Edit menu shipped with `docs/plans/input-ux-menu-edit-items.md`, its New Issue and Save items with the commands of this plan); #152, #153 and #158 are Done (`docs/plans/shipped/shortcut-fixed-keys-help.md`); #54 and #137 are Done (`docs/plans/shipped/input-ux-w3-attachments-drop-paste.md`). The other Done and Partly counts are as re-derived on 2026-12-06.
 
@@ -1790,10 +1790,8 @@ Not done yet, by owner:
 | #57 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #64 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #70 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #85 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #90 | Partly | `docs/self-improvement/categories/debt/2026-11-22-drafts-undo-deferred.md` and `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #91 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #93 | Done | Zen mode ignores an Esc taken by a popup, the command palette or a text field (2026-12-22) |
 | #94 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #95 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #100 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
@@ -1816,4 +1814,5 @@ Closed on 2026-12-14 by the keyboard remainders PR: #71 (the sort rules are a ke
 Closed on 2026-12-17 by the shortcut-capture PR: #78 (a captured combo another action uses is held with Replace / Keep both / Cancel before anything is written, a row that differs from its default gets its own Reset, and Clear and a combo's "x" show an Undo toast), #81 (the push-to-talk capture uses the shared capture: a bare key or Shift alone is refused with the reason while capture stays armed, and a combo a Shortcuts action uses is named, since push-to-talk then takes it).
 Closed on 2026-12-17 by the fixed-key table PR: #152 (the guide has a complete Default bindings table and a Fixed keys table, both compared with `Defaults()` and `Config/FixedShortcuts.h` by tests, and its intro says which keys move), #153 (the editor row and the quick-bind popup warn "also used by" a fixed key from that one table, a combo the row's own default holds stays quiet, and System shortcuts is drawn from it), #158 (Help, Keyboard Shortcuts... and `app.shortcuts.open` open Preferences on the shortcut page with the caret in its filter, bound to F1 and `?`, seeded into older configs once as `migrated_shortcuts_help_v1`).
 Closed on 2026-12-22 by the settings-editors PR: #112 and #113 (the conflict resolver opens a long text whole, blocks Save on any leftover marker line and has Keep both), #122, #123, #124 and #126 (the toolbar editor), #129, #130, #133, #134 and #135 (the Annotate settings), #139 and #142 (file drops). One part of #133 was declined: a new remap row is still saved while its From is empty, which is harmless because an empty rule never applies.
+Closed on 2026-12-22 by the dictation and pane-permission PR (#2835) and the shortcut-rules PR (#2817): #85 (the bulk edit popups close with Esc), #93 (Zen mode ignores an Esc taken by a popup, the command palette or a text field).
 Partly on 2026-12-17 by the description-templates plan (S1 to S5): #55 (description templates with an optional project key, a Ctrl+P Markdown preview, and an inline `@` people list whose mention token reaches Jira as a real mention, in the New Issue row, Quick Create and the Comments post box). The Ctrl+B / Ctrl+I formatting shortcuts remain, in `docs/self-improvement/categories/debt/2026-12-16-composer-bold-italic-shortcuts.md`.
