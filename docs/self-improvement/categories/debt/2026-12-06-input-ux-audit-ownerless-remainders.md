@@ -21,8 +21,7 @@ A re-check of every finding in `docs/audits/INPUT_UX_AUDIT.md` against `origin/d
 
 **Issue creation and composing**
 
-- **#52** (open, effort S): "Create another" checkbox/chord: on r.Ok reseed via app.BuildDraftFromLastTicket, set newIssueFocusSummaryPending=true instead of closing (SmatchetNewIssueDraftUi.cpp ~:451, SmatchetQuickCreateIssueUi.cpp success path); persist flag in cfg.
-- **#57** (open, effort M): Browse button via app.RequestOpenFilePaths and auto-call BulkImportRunParse after Load/Paste in SmatchetBulkTicketsUi.cpp.
+- **#52** (partly done, effort S): Quick Create has the "Create another" tick (`TrackerConfig::QuickCreateAnother`); the grid's New Issue row still closes on a created issue (SmatchetNewIssueDraftUi.cpp, where `r.Ok` is read): reopen it through `StartNewIssueDraft` when ticked, once its kept draft and staged files are settled.
 
 **Search and filters**
 
@@ -48,7 +47,6 @@ A re-check of every finding in `docs/audits/INPUT_UX_AUDIT.md` against `origin/d
 - **#103** (partly done, effort S): Dictation with panel closed has no target (open panel + insert) in Source/Core/src/DictationInsertionRouter_Whisper.cpp / Source/Core/src/Ui/SmatchetAiAssistantUi.cpp.
 - **#104** (open, effort M): Add WhisperToggleMode tap-latch + 'Sending... (Esc to undo)' delay in Source/Plugins/Whisper/WhisperPlugin.cpp (+ TrackerConfig).
 - **#106** (open, effort L): Placeholder overlay + /clear,/model completion callback in Source/Core/src/Ui/SmatchetAiAssistantUi.cpp.
-- **#107** (partly done, effort S): Live recognised-frame count while pasting (only 'Callstack Frames' after process, :142) in AnnotateAnalysisUi_Window.cpp.
 
 **Offline conflict resolver**
 
