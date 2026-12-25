@@ -39,6 +39,7 @@ on:
       - 'Source/Core/src/GridLiveContext.cpp'
       - '.github/workflows/tsan-linux-nightly.yml'
       - '.github/actions/apt-install/**'
+      - '.github/actions/develop-cache/**'
 
 permissions:
   contents: read
@@ -71,7 +72,7 @@ jobs:
         run: clang++ --version
 
       - name: Cache FetchContent sources
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/develop-cache
         with:
           path: |
             .fetchcontent-src
@@ -140,7 +141,7 @@ jobs:
           packages: clang lld libclang-rt-18-dev xorg-dev libgl1-mesa-dev
 
       - name: Cache FetchContent sources
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/develop-cache
         with:
           path: .fetchcontent-src
           key: ${{ runner.os }}-fetchcontent-tsan-app-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}

@@ -106,15 +106,15 @@ if [ "${SMATCHET_LUA_SMOKE_NETWORK:-0}" = "1" ]; then
     if [ -z "$EXPECTED_HASH" ]; then
         fail "cannot verify mirror bytes — EXPECTED_HASH pin is missing"
     else
-        TMP="$(mktemp -d -t lua-mirror-smoke.XXXXXX)" || {
+        SANDBOX="$(mktemp -d -t lua-mirror-smoke.XXXXXX)" || {
             echo "Passed: $PASS  Failed: $FAIL"
             echo "ERROR: mktemp failed"
             exit 2
         }
-        trap 'rm -rf "$TMP"' EXIT
+        trap 'rm -rf "$SANDBOX"' EXIT
 
         for url in "${LUA_URLS[@]}"; do
-            out="$TMP/lua.tar.gz"
+            out="$SANDBOX/lua.tar.gz"
             # -f: fail (non-zero) on HTTP >= 400; -L: follow redirects;
             # --retry: transient-failure resilience; bounded timeouts.
             if curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 30 --max-time 180 \

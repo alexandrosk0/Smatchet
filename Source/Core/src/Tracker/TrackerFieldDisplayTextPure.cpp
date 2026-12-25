@@ -52,13 +52,21 @@ bool TakesRecord(const TrackerField& field) {
 
 std::string OptionKey(const TrackerFieldOption& option) { return option.Id.empty() ? option.Value : option.Id; }
 
-// The id `text` stands for. An id is kept as given: a status merged from several workflows answers to more than one.
+// The id `text` stands for; none when it is a name that options with different ids share: picking one could be wrong.
+// An id is kept as given: a status merged from several workflows answers to more than one.
 bool FindOptionValue(const TrackerField& field, const std::string& text, std::string& out) {
     const TrackerFieldOption* const option = tracker_field_options::FindByIdOrName(field.AllowedValueOptions, text);
     if (option == nullptr) {
         return false;
     }
-    out = option->HasId(text) ? text : OptionKey(*option);
+    if (option->HasId(text)) {
+        out = text;
+        return true;
+    }
+    if (tracker_field_options::IsNameShared(field.AllowedValueOptions, text, *option)) {
+        return false;
+    }
+    out = OptionKey(*option);
     return true;
 }
 

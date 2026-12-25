@@ -32,6 +32,7 @@
 #   PR #N CLOSED (not merged)
 #   PR #N CI green but CodeRabbit has N actionable …    blocked on review (not a CI fail)
 #   PR #N all green + CR clear — awaiting watcher merge surfaces a wedged/dead watcher
+#   PR #N checks passed + CR clear, but "All checks green" is still pending
 # (silent while CI checks or the CodeRabbit review are still in-flight.)
 #
 # Exit 0 when every PR is terminal (MERGED/CLOSED) or after one --once pass.
@@ -94,6 +95,7 @@ classify_pr_line() {
     if [ "${ci_pending:-0}" -gt 0 ] 2>/dev/null; then return; fi   # CI still running -> silent
     case "$cr" in
         actionable:*) printf 'PR #%s CI green but CodeRabbit has %s actionable finding(s) — blocked on review\n' "$pr" "${cr#actionable:}" ;;
+        aggregate)    printf 'PR #%s checks passed + CR clear, but "All checks green" is still pending — waiting for its evaluation\n' "$pr" ;;
         clear)        printf 'PR #%s all green + CR clear — awaiting watcher merge\n' "$pr" ;;
         *)            : ;;   # CR review still pending -> silent (in-progress, like CI)
     esac
@@ -181,6 +183,12 @@ fi
 # and mis-emit "RED: <count>"). US (0x1f) never appears in a GitHub check name.
 SEP=$'\037'
 
+# A commit status that sums up the other checks, CodeRabbit's included. Not counted as
+# pending: it would hide "CI green but CodeRabbit ...". It gets a line of its own when it
+# is the only thing left. Its red is shown: it covers what
+# the list below leaves out, such as a cancelled check.
+AGGREGATE="All checks green (block-on-any-red)"
+
 # Poll one PR via gh; echo "state<SEP>failed<SEP>ci_pending<SEP>cr" or return 1 on gh error.
 # ci_pending EXCLUDES CodeRabbit-type checks (they gate via the review parse, not
 # the rollup) so "CI green" can be reached while the CR check is still pending.
@@ -207,8 +215,10 @@ poll_pr() { # $1=pr
         | ($labels | any(. == "tests-out-of-band")) as $oobTests
         | ($labels | any(. == "perf-out-of-band")) as $oobPerf
         | [ .statusCheckRollup[]?
-            | select(.conclusion=="FAILURE" or .conclusion=="TIMED_OUT" or .conclusion=="STARTUP_FAILURE")
             | (.name // .context) as $name
+            # A commit status has a state, no conclusion. The CodeRabbit ones are judged from the review.
+            | select(.conclusion=="FAILURE" or .conclusion=="TIMED_OUT" or .conclusion=="STARTUP_FAILURE"
+                     or ((.state=="FAILURE" or .state=="ERROR") and ($name | test("coderabbit|CR finding";"i") | not)))
             | select(($req | any(. == $name))
                      or (($name | test($allow; "i"))
                          and (($name | ascii_downcase | contains("advisory")) | not)))
@@ -216,12 +226,19 @@ poll_pr() { # $1=pr
             | select(($oobPerf and ($name | startswith("Perf PR-fast"))) | not)
             | $name ]
         | join(", ")')"
-    ci_pending="$(printf '%s' "$j" | jq -r '[.statusCheckRollup[]? | select(.status!="COMPLETED") | (.name // .context) | select(test("coderabbit|CR finding";"i") | not)] | length')"
+    ci_pending="$(printf '%s' "$j" | jq -r --arg aggregate "$AGGREGATE" '[.statusCheckRollup[]?
+        | select(if .state then (.state | IN("PENDING", "EXPECTED")) else .status != "COMPLETED" end)
+        | (.name // .context) | select(. != $aggregate and (test("coderabbit|CR finding";"i") | not))] | length')"
     head="$(printf '%s' "$j" | jq -r '.headRefOid // ""')"
     crstate="$(printf '%s' "$j" | jq -r '[.reviews[]? | select(.author.login | test("coderabbit";"i"))] | last | .state // ""')"
     crbody="$(printf '%s' "$j" | jq -r '[.reviews[]? | select(.author.login | test("coderabbit";"i"))] | last | .body // ""')"
     crcommit="$(printf '%s' "$j" | jq -r '[.reviews[]? | select(.author.login | test("coderabbit";"i"))] | last | .commit.oid // ""')"
     cr="$(classify_cr "$crstate" "$crbody" "$crcommit" "$head")"
+    # `aggregate`: CodeRabbit is clear, but the aggregate (a status, or a job on an older head) is not done.
+    if [ "$cr" = clear ] && printf '%s' "$j" | jq -e --arg aggregate "$AGGREGATE" 'any(.statusCheckRollup[]?; (.name // .context) == $aggregate
+        and (if .state then (.state | IN("PENDING", "EXPECTED")) else .status != "COMPLETED" end))' >/dev/null; then
+        cr=aggregate
+    fi
     printf '%s%s%s%s%s%s%s' "$st" "$SEP" "$failed" "$SEP" "$ci_pending" "$SEP" "$cr"
 }
 

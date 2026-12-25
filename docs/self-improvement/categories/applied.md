@@ -499,6 +499,29 @@ Fixed in the agent-layer repo by its PR #50: `MERGE_GATES_FRESHNESS` defaults to
 
 Last-reviewed: 2026-12-22
 
+# fleet-preflight reports a false fan-out width for any list in the script
+
+- **Category**: tooling
+- **Priority**: P3
+- **Date**: 2026-12-23
+- **Observed on**: the Batch 33 historical review, preflighting its review workflow script.
+- **Status**: applied (2026-12-25; was: open)
+
+## What happened
+
+`agent-layer/agents/scripts/core/fleet-preflight.sh` (check 6) takes the longest array literal anywhere in the script as the fan-out width. A JSON-schema `required` list or a list of allowed values with more entries than there are slots therefore raises the width warning, and `--strict` fails, although the script never runs that many agents at once. A script that bounds its own concurrency is reported the same way. The review script had to build its lists from a split string to get past it.
+
+## Concrete next action
+
+- Count only arrays passed to `parallel(` or `pipeline(`, directly or through a named constant, and skip arrays that hold only string literals inside a schema object.
+- Add bats cases: a long `required` list with a small fan-out passes, and a long item list passed to `pipeline(` still warns.
+
+## Resolution
+
+Fixed in the agent-layer repo by its PR #67; it takes effect here with the next pointer bump. Check 6 follows what `parallel()` and `pipeline()` are given to its list and ignores every other list. A list that is changed after its declaration, sliced or computed gets a note instead of a guess. Bats cases cover a long `required` list, `.map()`, spreads and each unreadable shape.
+
+Last-reviewed: 2026-12-25
+
 # `merge-gates.sh` reports an Actions outage while a required check's job is still queued behind its parent
 
 - **Category**: tooling
@@ -530,6 +553,28 @@ The outage probe looks only at runs created since the poll began. It does not as
 The false outage exit (part 1) was fixed by the agent-layer repo's PR #43, the other two parts by its PR #50: cancelled runs are named, and `merge-gates.md` says a job re-run leaves the aggregate check stale.
 
 Last-reviewed: 2026-12-22
+
+# clang-tidy 18 rejects the project config and silently uses its default checks
+
+- **Category**: tooling
+- **Priority**: P2
+- **Date**: 2026-12-24
+- **Observed on**: gate review of the combined cloud PR, on Linux with clang-tidy 18.1.3
+- **Status**: applied (2026-12-25; was: open)
+
+## What happened
+
+`.clang-tidy` has the key `ExcludeHeaderFilterRegex`. clang-tidy 18 does not know it: it prints "Error parsing", falls back to its default checks and still exits 0. The project's `misc-unused-*` checks then never run, and the result looks clean.
+
+## What would close it
+
+The lint wrapper fails when the output holds "Error parsing", or the key moves to the command line for the versions that know it.
+
+## Resolution
+
+`.clang-tidy` drops the key for `HeaderFilterRegex: ''`, which every version from 18 to 22 knows and which keeps third-party headers out for the lint hook too. First-party headers are not reported either, as before on 18 to 21. `scripts/dev/local/run-clang-tidy.sh` stops when clang-tidy reports "Error parsing". `tests/bats/run_clang_tidy_config.bats` covers both.
+
+Last-reviewed: 2026-12-25
 
 # `SMATCHET_DEVIATION` accepts free prose in `revisit=`, so a marker can never fall due
 
@@ -606,6 +651,28 @@ The marker placement was also a trap: a marker above the block, with a `// clang
 Fixed in the agent-layer repo by its PR #52: a marker whole on one line counts through the comment lines directly above the clone. The optional `MakeCommand` normaliser was not added: it would hide real clones in the command files.
 
 Last-reviewed: 2026-12-22
+
+# Four checks still read the command envelope with a greedy first-`{`-to-last-`}` match
+
+- **Category**: tooling
+- **Priority**: P3
+- **Date**: 2026-12-22
+- **Observed on**: closing `2026-12-05-bucket-e-clean-attempt-treated-as-collapse`, whose "not checked" list named them.
+- **Status**: applied (2026-12-25; was: open)
+
+## What happened
+
+`re.search(r'\{.*\}', text, re.S)` takes everything from the first `{` to the last `}` in the output. A log line with a brace before or after the JSON envelope makes the match invalid JSON, and the check then reports a parse failure for a run that passed. It is in `scripts/dev/test-theme-roundtrip.sh`, `scripts/dev/test-lua-error-log.sh`, `scripts/dev/test-screenshot-diff.sh` and the mobile texture-guard step of `.github/workflows/build-and-test.yml`. No failure from it has been seen; this was found by reading.
+
+## Concrete next action
+
+Read the envelope the way the bucket-E step does since #2615 (scan for a JSON object that has the expected keys), from one shared helper in `scripts/dev/lib/`, with a bats case that puts a brace before and after the envelope. `test-theme-roundtrip.sh` is also edited by #2806, so start after that merges.
+
+## Resolution
+
+All four read the envelope through `scripts/dev/lib/cli_envelope.py`, which tries every `{"` as the start of an object and takes the last one that is an envelope, so an error printed after a result still fails the run. It did not have to wait for #2806, which changes other lines of `test-theme-roundtrip.sh`. `tests/bats/bucket_e_parse_counts.bats` covers the helper with braces on both sides, runs each driver's reader, and fails when a first-brace-to-last-brace parse comes back.
+
+Last-reviewed: 2026-12-25
 
 # The ledger's override-label projection drops `bugbot-out-of-band`
 
@@ -892,6 +959,30 @@ The `diff` field of `tests/agent-eval/code-review/cr-dpapi-secret-loss.json`, `c
 Regenerate each of the three diffs so the seeded lines appear as `+` lines. The commit each case's `description` names is the fix, not the introducer, so `git show` of it prints the seeded lines as `-` lines. For dpapi and env-cred use the introducing commit `cd66e28c` (#357; `git show cd66e28c -- Source_Core/src/ConfigManager.cpp`) or the reverse of the fix (`git diff c76256de c76256de^ -- Source_Core/src/ConfigManager.cpp`); for recentlru use the reverse of the cleanup (`git diff 42aecd27 42aecd27^ -- <file>`). Then add a check to `tests/agent-eval/validate_schema.py` that a case whose `referenceOutcome` expects findings has at least one `+`/`-` line in its diff. A no-defect case such as recentlru keeps a real diff too, since the false-positive bait should be in changed code.
 
 Applied 2026-12-22. All three cases carry real diffs. dpapi uses the Windows persist hunk of cd66e28c. env-cred uses the hunk of 923f0e0d that added the two mappers, renumbered to repoRef; the reverse of the fix was not used because its removed comments state the answer. recentlru uses the reverse of the 42aecd27 loop hunk. `validate_schema.py` rejects a case whose inline diff has no added or removed line, no-defect cases included.
+
+# 31 `test-ui-*.sh` drivers capture the exe output with a plain `$(...)`, which can wedge on a `--spawn` child
+
+- **Category**: tooling
+- **Priority**: P3
+- **Date**: 2026-12-05
+- **Observed on**: resolving `2026-11-29-ui-test-drivers-do-not-guard-counts-as-integers` (PR #2616), which fixed the integer guard only and left the capture swap as this follow-up.
+- **Status**: applied (2026-12-25; was: open)
+
+## What happened
+
+Of the drivers under `scripts/dev/test-ui-*.sh` that run `"$EXE" cmd ui_test.run`, 31 capture the output with `RAW_OUTPUT="$("$EXE" cmd ui_test.run ... 2>&1 || true)"`. When the `--spawn` grandchild inherits the pipe and outlives the CLI, the `$(...)` waits for EOF and the driver hangs forever, with no wall-clock bound. `ui_test_capture` in `scripts/dev/lib/ui-test-driver.sh` avoids this (output goes to a temp file, `timeout -k5`, stdin from `/dev/null`) and only 3 drivers use it today.
+
+## Concrete next action
+
+Switch the 31 plain-`$(...)` drivers to `ui_test_capture <secs> "$EXE" cmd ui_test.run ...` and read `UI_TEST_OUTPUT`. Report `ui_test_timed_out` as a FAILED row, as the 3 migrated drivers do. The swap changes timeout semantics across the fleet, so pick one generous default (the retry-loop drivers need a per-attempt bound) and keep it overridable by env var. Add a bats ratchet in `tests/bats/ui_driver_filters.bats` that reds on a driver launching `"$EXE"` through `$(...)`, mirroring the count-guard ratchet from #2616, and a stub-exe case that holds the pipe open.
+
+## Resolution
+
+Landed on develop with PR #3081, which carries #2806. All 42 `test-ui-*.sh` drivers that call `ui_test.run` launch it through `ui_test_capture` or `ui_test_capture_or_fail`, and none uses a plain `$(...)`. A run killed at its limit prints `Passed: 0  Failed: 1` and exits 1. Most drivers default to 240 s, set by `UI_TEST_TIMEOUT`.
+
+`tests/bats/bucket_e_attempt_bound.bats` reds on a workflow or script that captures a `--spawn` run through a pipe. `tests/bats/ui_test_driver_lib.bats` covers a grandchild that holds the pipe open, and runs every `ui_test_capture_or_fail` driver against a hung stub. The other 17 drivers were run by hand against a hung stub on be379aca8, and each reported a failed row.
+
+Last-reviewed: 2026-12-25
 
 # The Whisper autosend scenario driver can hang, and fails on the shared profile
 
@@ -1590,7 +1681,7 @@ Related: [`2026-11-18-bucket-e-retry-reuses-profile.md`](applied.md) (same retry
 ## Fix
 
 - **Cause confirmed.** `LaunchEphemeralInstance` (`Source/Standalone/CliSpawn.cpp`) calls `CreateProcessA(..., bInheritHandles=TRUE, ...)`. The child's own stdout and stderr go to its log file, but every inheritable handle the parent holds is inherited too, including the parent's stdout pipe. The job log fits: one orphan `Smatchet` (the child) was left once the parent was gone. `tests/bats/bucket_e_attempt_bound.bats` reproduces it with a stub whose child sits outside `timeout`'s process group: the pre-fix step prints `attempt 1/3` and nothing more, and never reaches `taskkill`.
-- **CI side (this fix).** The bucket-E step runs each attempt through `ui_test_capture` (`scripts/dev/lib/ui-test-driver.sh`). Output goes to a file under `timeout -k 5 520` (680 s since), so nothing waits for a pipe EOF. A killed attempt logs `::warning::bucket-E: attempt N/3 hit the 520s per-attempt bound`, is reaped by `taskkill //F //IM Smatchet.exe //T`. It is then judged like the CLI's own deadline path: by the child log's `Tests Result` line when there is one, otherwise as a collapse that is retried. The step's mask and the lane-integrity step are unchanged. The same pipe capture is removed from launch-smoke, DX12-on-WARP, mobile-texture-guard, bucket-C (`test-screenshot-diff.sh`), `perf-run.sh`, the `perf-full.yml` scenario list, and the six drivers in the Jira fixture-backend job, and the nightly `test-ui-sync-stall-visible-cue.sh`. That job's three driver loops that had no reap now reap after each attempt. The bulk-edit and spreadsheet drivers no longer retry a killed run in-driver. Launch-smoke, DX12-on-WARP and texture-guard give the child 10 s to finish its teardown, then kill it with a warning (`ui_test_reap_lingering`). A lint case in the bats file fails any workflow step, or any script a workflow runs (found from the workflows, following `exec`), that captures a `--spawn` run through `$(…)`, `<(…)`, a backtick or a pipe.
+- **CI side (this fix).** The bucket-E step runs each attempt through `ui_test_capture` (`scripts/dev/lib/ui-test-driver.sh`). Output goes to a file under `timeout -k 5 520` (840 s since), so nothing waits for a pipe EOF. A killed attempt logs `::warning::bucket-E: attempt N/3 hit the 520s per-attempt bound`, is reaped by `taskkill //F //IM Smatchet.exe //T`. It is then judged like the CLI's own deadline path: by the child log's `Tests Result` line when there is one, otherwise as a collapse that is retried. The step's mask and the lane-integrity step are unchanged. The same pipe capture is removed from launch-smoke, DX12-on-WARP, mobile-texture-guard, bucket-C (`test-screenshot-diff.sh`), `perf-run.sh`, the `perf-full.yml` scenario list, and the six drivers in the Jira fixture-backend job, and the nightly `test-ui-sync-stall-visible-cue.sh`. That job's three driver loops that had no reap now reap after each attempt. The bulk-edit and spreadsheet drivers no longer retry a killed run in-driver. Launch-smoke, DX12-on-WARP and texture-guard give the child 10 s to finish its teardown, then kill it with a warning (`ui_test_reap_lingering`). A lint case in the bats file fails any workflow step, or any script a workflow runs (found from the workflows, following `exec`), that captures a `--spawn` run through `$(…)`, `<(…)`, a backtick or a pipe.
 - **Product side (#2709).** `LaunchEphemeralInstance` now spawns through `ChildProcessSpawn::SpawnDetached`: the child inherits only its log and a null stdin (Windows handle list; POSIX descriptor sweep), so no caller's capture pipe can be wedged by it.
 - **Rest of the drivers (2026-12-22).** 39 scripts moved off `$(…)`. A killed run prints one timeout line and a failed row and is not retried beside its orphan. The feature probes of three scripts used to read a hung probe as "feature off" and skip; they now fail.
 - **Rest of the drivers (2026-12-22).** The remaining scripts moved off `$(…)`. A killed run prints one timeout line and a failed row and is not retried beside its orphan. A run judged only by its `ok: true` envelope fails when it was killed after printing it. The three scripts whose hung feature probe read as "feature off" and skipped now fail through `ui_test_probe`.
@@ -2159,21 +2250,6 @@ Pick the next PR from the groups above. Delete each bullet as its PR lands, and 
 Status: applied (flipped at archival)
 Last-reviewed: 2026-12-17
 
-## Concrete next action
-
-1. Teach `rotate-applied-md.sh` both entry formats. A block starting `# ` begins an entry, and its
-   date comes from its `- **Date**:` line.
-2. Run the rotation once in a dedicated PR. Its description should give entry counts per month
-   across all `applied*.md` before and after, showing that only duplicates disappeared.
-3. Make inbound links follow the entry into its partition, or repoint them after rotating.
-4. Add bats cases next to the existing archive/rotate tests: a per-entry block rotates by its own
-   date, and the duplicate-drop never removes an entry whose only copy is in the head.
-
-Re-scoped 2026-10-04 (backlog-sweep-2026-10): the format fix landed (backlog-sweep PR #2296: rotate-applied-md.sh and sort-applied-md.sh share agent-layer/agents/scripts/core/applied_md_lib.py, which splits both entry shapes, files every block by its own date, re-homes misfiled blocks and drops only byte-identical copies; a scratch-copy simulation lost 0 of 602 entries). Remaining: (2) the one-time rotation of the real applied*.md in its own PR with per-month counts (the sweep archived with ARCHIVE_SKIP_ROTATE=1 to keep it separate); (3) archive-backlog-entry.sh's inbound links following an entry into its month partition.
-Status: applied (flipped at archival)
-Last-reviewed: 2026-10-04
-
-  Resolution (2026-12-22): item 3 landed in the layer (#58): `archive-backlog-entry.sh` points inbound links at the month file an entry is rotated into.
 - 2026-11-13 · shared-dropdown-recents review · [debt] · P3 — grid cell pickers key their recent picks by the focused pane's tracker, not the pane being drawn
 
 Details:
@@ -2516,3 +2592,61 @@ A build with `NDEBUG` compiles the check out. In a build with asserts on, a pers
 ## Resolution (2026-12-25)
 
 `SmatchetUI::EndFrame` puts Shift back in `io.KeyMods` and `io.KeyShift` after every window of the frame has drawn, and all four hosts call it before `ImGui::Render()`. `PasteAsPlainText_CtrlShiftV` finishes and passes in a Linux Debug UI-test build with asserts on, where it aborted before, and the whole UI run finishes there: 679 of 679 passed, 306 skipped. The code that hides Shift is now in `SmatchetUI_Keybindings.cpp`. CI compiles the assertion out, so the test also holds the chord down and checks that it pastes repeatedly, which stops working when Shift is not put back.
+
+# The unreadable views and panes toasts have no on-screen test
+
+- **Category**: test
+- **Priority**: P3
+- **Date**: 2026-12-24
+- **Observed on**: Issue #2898 (PR #3165)
+- **Status**: applied
+
+## What happened
+
+An unreadable or damaged `smatchet_views.json` or `smatchet_panes.json` raises a startup toast (`layout.unreadable`, `layout.damaged`; text in `Source/Core/include/Ui/StartupConfigWarningText.h`). Unit tests cover when each is raised and which text is chosen. `StartupConfigToast` covers only the settings-file toast on screen.
+
+## What would close it
+
+Extend `tests/ui/startup_config_toast.test.cpp` and its driver script with a views file and a panes file over the 64 MiB read cap, and check that each toast shows its whole text in English and in French.
+
+Resolution: `StartupConfigToast/UnreadableViewsAndPanesToastsShowTheirWholeText`: the driver starts the app on a settings, a views and a panes file over the read cap; the app raises a toast for each layout file, and the unreadable and damaged texts are drawn whole in English and in French.
+
+# Two small follow-ups for the new spawn drivers in CI
+
+- **Category**: test
+- **Priority**: P3
+- **Date**: 2026-12-24
+- **Observed on**: independent review of the combined cloud PR (#3021, #3026, #3166)
+- **Status**: applied
+
+## What happened
+
+- `scripts/dev/test-spawn-mcp-default-auth.sh` does not set `SMATCHET_DB_PATH`. By reading, its app may open the local cache in the current directory instead of the throwaway profile. The other new drivers get the path from `ui_test_isolate_home`.
+- The Jira fixture job of `build-and-test.yml` has a 45 minute limit, took about 25 minutes before, and now runs three more drivers with two attempts each. If several of them retry, the job could be cancelled and hide which driver failed. It would still be red.
+
+## What would close it
+
+Set the path in the script, and raise the job's limit or split the job once its new normal duration is known.
+
+Resolution: with no `SMATCHET_DB_PATH` the cache already goes into the throwaway profile (checked by running it), so the current directory was never at risk. A caller's own `SMATCHET_DB_PATH` was: `test-spawn-mcp-default-auth.sh` now unsets it. The job's limit stays at 45 minutes: on develop run 51616169494, the first green one with the new drivers, the job took 18 minutes, of which under 8 were drivers, so a second attempt of each of those drivers would end at about 26. The drivers that joined the job later (attachments, Lua run limits, `test-ui-description-composer`) are not in that figure.
+
+# Ctrl+Enter right after a programmatic Comments reopen is not posted
+
+- **Category**: test
+- **Priority**: P3
+- **Date**: 2026-12-17
+- **Observed on**: plan `input-ux-w3-description-templates`, slice S5 (bucket-E case `People_CommentsPostBox`).
+- **Status**: applied
+
+## What happened
+
+`People_CommentsPostBox` replaces the Comments viewer with another issue, reopens the first issue with `OpenCommentsModal(..., CommentsOpenFocus::Composer)`, waits for the caret to land in the post box (`ComposerActive`), then presses Ctrl+Enter. With no further frames between the caret landing and the key, nothing was posted: no "Posting comment" toast, no `AddIssueCommentPlain` call, the box kept its text. Three more frames before Ctrl+Enter and it posts. On the first open (no replace) Ctrl+Enter posted at once.
+
+The existing `Comments_DraftSurvivesReplaceAndComesBack` (`tests/ui/field_viewer_modal.test.cpp`) also waits three frames after the reopen, so the behaviour probably predates S5; the S5 code review judged the composer's key claims an unlikely cause (it claims keys only while the people popup is open, and Ctrl+P). Not checked against `develop`.
+
+## What to do
+
+Reproduce on `develop` with a bucket-E case that reopens a replaced Comments viewer and presses Ctrl+Enter as soon as `ComposerActive` is true. If a user can lose the key the same way (the caret is shown in the box while the key does nothing), find where the reopen frames drop it (`OpenOrBringBackModalPopup` / the dialog scope's first frames) and fix it; if only the test engine's timing can hit it, close this as a test-timing note.
+
+Resolution: test timing, not an app bug, and not about reopening: a first open does the same. Dear ImGui drops the key on the first two frames the caret is in the box: a text field reads no keys on the frame it becomes active, asks for its shortcuts on the next, and gets them on the one after. The text stays in the box, so a second press posts it. `DescriptionComposer/Comments_CtrlEnterPostsRightAfterTheCaretLands` checks that the key posts from the third frame on, on a first open and after a replace. Its driver, `test-ui-description-composer.sh`, now runs in the Jira fixture job.
+Last-reviewed: 2026-12-25

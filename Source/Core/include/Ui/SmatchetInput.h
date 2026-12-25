@@ -119,6 +119,10 @@ MultilineResult Multiline(const char* label, std::string& value, const ImVec2& s
 /// Returns true when it cleared the query.
 bool ClearSearchOnEscape(ImGuiID searchId, char* buf);
 
+/// Call before drawing the field `id` whose buffer was changed behind it: takes the caret out if it is there, and drops
+/// the copy of the old text ImGui would write back. Any other field is left alone; 0 does nothing.
+void DropFieldEdit(ImGuiID id);
+
 /// Empties a search box from outside its draw, also while it holds the caret: ImGui writes an active (or just
 /// deactivated) field's own copy back over a buffer changed behind it. `searchId` 0 only clears the buffer.
 void ClearSearch(ImGuiID searchId, char* buf);

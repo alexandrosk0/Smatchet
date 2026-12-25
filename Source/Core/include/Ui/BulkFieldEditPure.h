@@ -158,6 +158,16 @@ template <class EditT> void CaptureScalarBase(const std::string& displayValue, E
     edit.HasOriginalValue = true; // a scalar base WAS captured, even if it is blank (ADR-0016)
 }
 
+/// The conflict base of a long-text edit: the rich value when the tracker has one (merged on replay), else the text
+/// the editor opened with. Without either, an offline replay would overwrite a newer text unasked.
+template <class EditT>
+void CaptureLongTextBase(const std::string& richValue, const std::string& displayValue, EditT& edit) {
+    edit.OriginalRichValue = richValue;
+    if (richValue.empty()) {
+        CaptureScalarBase(displayValue, edit);
+    }
+}
+
 } // namespace bulk
 } // namespace grid
 } // namespace smatchet
