@@ -279,6 +279,10 @@ TEST_CASE("FetchModelToPartial: the partial file never keeps the server's error 
         status = 503;
         error = true;
     }
+    SUBCASE("300, which has a page but no address to follow: a failure") {
+        status = 300;
+        error = true;
+    }
     SUBCASE("503 on a first download: the next one starts at byte 0") {
         status = 503;
         error = true;
@@ -305,6 +309,54 @@ TEST_CASE("FetchModelToPartial: the partial file never keeps the server's error 
     CHECK(result.error.empty() != error);
     CHECK(result.bytesWritten == before);
     CHECK(fs::file_size(partial, ec) == before);
+}
+
+TEST_CASE("FetchModelToPartial: a server that ignores the resume offset sends the file from its start (#3121)") {
+    const std::string whole = "the whole file";
+    int status = 0;
+    SUBCASE("200 with the whole file: the bytes on disk are replaced") { status = 200; }
+    SUBCASE("206 with the rest: it is added to them") { status = 206; }
+    LoopbackServer srv;
+    srv.server.Get("/model.bin", [&](const httplib::Request& req, httplib::Response& res) {
+        CHECK(req.get_header_value("Range") == "bytes=4-");
+        res.status = status; // httplib cuts the body to the requested range only for a 206
+        res.set_content(whole, "application/octet-stream");
+    });
+    srv.Run();
+    FreshDestDir dest;
+    std::error_code ec;
+    fs::create_directories(dest.Str(), ec);
+    const std::string partial = dest.Str() + "/m.partial";
+    std::ofstream(partial, std::ios::binary) << "the ";
+
+    const std::atomic<bool> cancel{false};
+    std::uint64_t shown = 0;
+    const smatchet::whisper::detail::ModelFetchResult result = smatchet::whisper::detail::FetchModelToPartial(
+        srv.Url(), partial, "m", &AllowLoopback, cancel, [&shown](std::uint64_t total) { shown = total; });
+    CHECK(result.error == "");
+    std::ifstream in(partial, std::ios::binary);
+    CHECK(std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()) == whole);
+    CHECK(result.bytesWritten == whole.size());
+    CHECK(shown == whole.size());
+}
+
+TEST_CASE("FetchModelToPartial: a host that does not answer is an error and keeps the partial file") {
+    FreshDestDir dest;
+    std::error_code ec;
+    fs::create_directories(dest.Str(), ec);
+    const std::string partial = dest.Str() + "/m.partial";
+    std::ofstream(partial, std::ios::binary) << "0123";
+    std::string url;
+    {
+        const LoopbackServer closed; // its port is free again after this block
+        url = closed.Url();
+    }
+    const std::atomic<bool> cancel{false};
+    const smatchet::whisper::detail::ModelFetchResult result =
+        smatchet::whisper::detail::FetchModelToPartial(url, partial, "m", &AllowLoopback, cancel, [](std::uint64_t) {});
+    CHECK_FALSE(result.cancelled);
+    CHECK_FALSE(result.error.empty());
+    CHECK(fs::file_size(partial, ec) == 4u);
 }
 
 #if defined(SMATCHET_WHISPER_SRC_DIR)

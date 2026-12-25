@@ -24,6 +24,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <ios>
 #include <memory>
@@ -219,7 +220,7 @@ ModelFetchResult FetchModelToPartial(const std::string& url, const std::string& 
                                      const std::function<void(std::uint64_t)>& onBytes) {
     ModelFetchResult out;
     // Resume: if the partial file exists with non-zero size, append
-    // via Range: bytes=<size>-. Else start from scratch.
+    // via Range: bytes=<size>-. Else start from scratch. A 200 answer restarts the file (see writeCb).
     const std::uint64_t resumeFrom = DetectResumeOffset(partialPath);
 
     std::ios_base::openmode mode = std::ios::binary;
@@ -245,10 +246,32 @@ ModelFetchResult FetchModelToPartial(const std::string& url, const std::string& 
                                  cpr::PostRedirectFlags::POST_ALL);
     bool sizeExceeded = false;
 
+    // The status of the response whose body comes next (each redirect hop has its own status line).
+    long bodyStatus = 0;
+    const cpr::HeaderCallback headerCb{[&bodyStatus](const std::string& line, intptr_t /*userdata*/) -> bool {
+        if (line.compare(0, 5, "HTTP/") == 0) {
+            const std::size_t space = line.find(' ');
+            bodyStatus = space == std::string::npos ? 0 : std::strtol(line.c_str() + space, nullptr, 10);
+        }
+        return true;
+    }};
+
+    bool atFirstByte = true;
     const cpr::WriteCallback writeCb{[&](const std::string& data, intptr_t /*sz*/) -> bool {
         if (cancel.load(std::memory_order_acquire)) {
             return false;
         }
+        if (atFirstByte && resumeFrom > 0 && bodyStatus == 200) {
+            // The server ignored the Range header and sends the file from its start.
+            ofs.close();
+            ofs.clear();
+            ofs.open(partialPath, std::ios::binary | std::ios::trunc);
+            if (!ofs.is_open()) {
+                return false;
+            }
+            out.bytesWritten = 0;
+        }
+        atFirstByte = false;
         // Size cap (security audit LOW): abort mid-stream if the running total crosses the
         // ceiling, so a redirect to an attacker host streaming an unbounded body cannot
         // exhaust disk before the SHA-256 pass would reject it.
@@ -274,11 +297,11 @@ ModelFetchResult FetchModelToPartial(const std::string& url, const std::string& 
     // Keep total-timeout disabled (large models legitimately run > 2 min), but
     // add a low-speed floor so a stalled / zero-byte transfer aborts: if the
     // average rate stays below 1 byte/s for 30 s, libcurl ends the request.
-    const cpr::Response resp = cpr::Get(cpr::Url{url}, headers, redirect, writeCb, progressCb,
+    const cpr::Response resp = cpr::Get(cpr::Url{url}, headers, redirect, headerCb, writeCb, progressCb,
                                         cpr::ConnectTimeout{10000}, cpr::Timeout{0}, cpr::LowSpeed{1, 30});
     ofs.close();
 
-    if (resp.status_code >= 400) {
+    if (resp.status_code != 0 && resp.status_code != 200 && resp.status_code != 206) {
         // The bytes just written are the server's error page, not model data: take them off again, else the
         // next start would resume behind them.
         std::error_code ec;

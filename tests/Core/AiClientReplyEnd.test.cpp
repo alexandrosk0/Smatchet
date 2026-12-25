@@ -249,3 +249,34 @@ TEST_CASE("Every client can be cancelled while the server is silent (#3089)") {
         CHECK(e.WasCancelled);
     }
 }
+
+TEST_CASE("Every client reports a provider that cannot be reached as one transport error") {
+    OpenAiClient openAi;
+    AnthropicClient anthropic;
+    OllamaClient ollama;
+    std::string closedUrl;
+    {
+        const AiHttpFixture closed; // its port is free again after this block
+        closedUrl = closed.BaseUrl();
+    }
+    for (IAiClient* const client : std::vector<IAiClient*>{&openAi, &anthropic, &ollama}) {
+        AiClientConfig cfg;
+        cfg.BaseUrl = closedUrl;
+        cfg.ApiKey = "key";
+        cfg.ConnectTimeoutMs = 2000;
+        int errors = 0;
+        AiStreamError error;
+        client->SendStreaming(
+            cfg, AiChatRequest(), [](const AiStreamDelta&) { FAIL_CHECK("no reply expected"); },
+            [&](const AiStreamError& e) {
+                ++errors;
+                error = e;
+            },
+            nullptr);
+        CHECK(errors == 1);
+        CHECK(error.HttpStatus == 0);
+        CHECK_FALSE(error.WasCancelled);
+        CHECK_FALSE(error.Message.empty());
+        CHECK_FALSE(client->ProbeReachability(cfg).empty());
+    }
+}
