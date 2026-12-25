@@ -4,6 +4,7 @@
 #include <string>
 #include <cstdio>
 #include <cstdint>
+#include <memory>
 #include <set>
 #include <vector>
 
@@ -290,6 +291,19 @@ enum class GridEditStart {
 /// Tab / Shift+Tab commit and move right / left. Reported by the editor, consumed by the grid's cursor keys.
 enum class GridEditExit { None, Down, Up, Right, Left };
 
+struct PendingFieldEdit;
+
+/// The open tick-box dropdown of one grid cell (a multi-select, components or labels cell). Its ticks collect here
+/// and go out as ONE edit once the dropdown is gone: an edit per tick would turn the cell into its read-only
+/// "saving" look, which closes the dropdown. GridListEdit.h owns the rules.
+struct GridListEdit {
+    std::string Key;                        ///< ticket.id + "::" + field.Id; "" = no dropdown open
+    std::shared_ptr<PendingFieldEdit> Edit; ///< the edit so far, for the pane it was opened in; null before a tick
+    std::vector<std::string> Start;         ///< the values before the first tick
+    std::vector<std::string> Seen;          ///< every value ticked since it opened, also when unticked again
+    int DrawnFrame = -1;                    ///< ImGui frame the dropdown last drew in
+};
+
 /// A keyboard bulk write: Ctrl+Enter in an inline editor (ApplyValue), Ctrl+V / Ctrl+D or the cell menu's Paste and
 /// Fill down, Delete (Clear) and Ctrl+X (Cut: copy the selection or the active cell, then Clear), each also an Edit
 /// menu item. The cursor keys run it after the row loop, then clear it.
@@ -342,6 +356,21 @@ struct SpreadsheetState {
     /// Set each frame a control above the table that uses Delete itself (a focused facet chip) holds the focus; the
     /// cursor keys then leave Delete alone, and reset it.
     bool DeleteKeyElsewhere = false;
+    /// Set each frame the visible keyboard cursor is on a control of the new-issue row: Enter and Space then press that
+    /// control instead of editing the active cell. The cursor keys reset it.
+    bool ActivateKeysElsewhere = false;
+    /// Enter or Space went to a control of the new-issue row and is still held: its repeats are not the active cell's.
+    bool ActivateKeyHeldElsewhere = false;
+    /// The new-issue row's control (an ImGui id) the user left for the cells. ImGui keeps it as the window's last item
+    /// and shows the cursor on it again after a popup closes; Enter stays the active cell's until Tab or another item
+    /// is reached. 0: none.
+    unsigned int LeftRowControlId = 0;
+    /// The ImGui frame of the last Tab press in the grid window. ImGui shows a hidden cursor a frame later, on the
+    /// same item, so until then a hidden cursor does not mean that the user left it.
+    int RowTabFrame = -1000;
+    /// Set each frame ImGui's focused item is a control of the new-issue row, its cursor shown or not. The cursor keys
+    /// reset it.
+    bool RowControlFocused = false;
     std::string EditingId;
     std::string EditingFieldId;
     int EditingColumn = -1;
@@ -364,6 +393,9 @@ struct SpreadsheetState {
     const std::string* CellRejectedValue = nullptr;
     const std::string* CellRejectedMessage = nullptr;
     std::string EditRejectedMessage;
+    /** The rejected value the open editor was reseeded with, empty otherwise. A click away that leaves it untouched
+     * ends the edit without sending the value the tracker already refused. */
+    std::string EditRejectedSeed;
     /** The cell whose editor was reseeded from a rejected value. Kept past the edit's end so the grid can tell an Esc
      *  (the rejected value is dropped) from a commit (the next save replaces the feedback anyway). */
     std::string EditRejectedIssueId;
@@ -442,6 +474,7 @@ struct SpreadsheetState {
         PendingGridInputTextSelectAll = false;
         EditInitialValue.clear();
         EditRejectedMessage.clear();
+        EditRejectedSeed.clear();
     }
 
     void StartEditing(const std::string& id, int col, const std::string& val) {
@@ -459,6 +492,8 @@ struct SpreadsheetState {
         EditingColumn = -1;
         EditJustStarted = true;
         PendingGridInputTextDeselect = true;
+        PendingGridInputTextSelectAll = false; // Enter asks for it after this call
+        EditRejectedSeed.clear();              // another cell's; the caller sets this cell's after this call
         CopyToEditBuffer(val);
     }
 
@@ -523,6 +558,8 @@ struct SpreadsheetState {
      *  (force-open the popup) from "later frames where the popup is closed" (user dismissed →
      *  release arm). */
     bool EditArmedJustOpened = false;
+
+    GridListEdit ListEdit;
 
   private:
     void CopyToEditBuffer(const std::string& val) {

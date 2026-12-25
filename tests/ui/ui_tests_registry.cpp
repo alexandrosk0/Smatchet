@@ -12,11 +12,13 @@ extern "C" void SmatchetRegisterViewsColumnsReorderTests(ImGuiTestEngine* engine
 extern "C" void SmatchetRegisterJiraDeterministicBackendTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterPreferencesTrackerSwitchTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterTrackerFirstRunSetupTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterTextFieldTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterLinearDeterministicBackendTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterCallstackTooltipHoverTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterHelpMarkerKeyboardFocusTests(ImGuiTestEngine* engine);
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)
 extern "C" void SmatchetRegisterMcpLuaFreshStateRaceTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterLuaScriptRunLimitsTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterAutomationReloadHooksRaceTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterScenarioLuaProviderBindTests(ImGuiTestEngine* engine);
 #endif
@@ -28,6 +30,7 @@ extern "C" void SmatchetRegisterMcpPrefsCommitGateTests(ImGuiTestEngine* engine)
 extern "C" void SmatchetRegisterSyncStallVisibleCueTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterAnnotateBeforeClCueTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterToolbarAppendCacheCueTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterIconPickerTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterAttachmentThumbnailLoadingCueTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterImageTextureCacheEvictionTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterPriorityIconBadBytesTests(ImGuiTestEngine* engine);
@@ -40,6 +43,7 @@ extern "C" void SmatchetRegisterDataDependentWindowsSmokeTests(ImGuiTestEngine* 
 extern "C" void SmatchetRegisterDescriptionComposerTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterAttachmentDraftRowTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterAttachmentCommentsTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterAttachmentEndToEndTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterPlanDocViewerExternalOpenTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterNotificationCenterTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterLocalCacheNoticeTests(ImGuiTestEngine* engine);
@@ -90,6 +94,7 @@ extern "C" void SmatchetRegisterDatePickerTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterGlobalActionKeysTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterGridFacetChipsTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterGridSearchApplyTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterBulkImportSourceTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterOfflineConflictModalPanesTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterOfflineFirstTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterFieldViewerModalTests(ImGuiTestEngine* engine);
@@ -121,6 +126,7 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
     SmatchetRegisterJiraDeterministicBackendTests(engine);
     SmatchetRegisterPreferencesTrackerSwitchTests(engine);
     SmatchetRegisterTrackerFirstRunSetupTests(engine);
+    SmatchetRegisterTextFieldTests(engine);
     SmatchetRegisterLinearDeterministicBackendTests(engine);
     SmatchetRegisterCallstackTooltipHoverTests(engine);
     SmatchetRegisterHelpMarkerKeyboardFocusTests(engine);
@@ -137,6 +143,7 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
     SmatchetRegisterSyncStallVisibleCueTests(engine);
     SmatchetRegisterAnnotateBeforeClCueTests(engine);
     SmatchetRegisterToolbarAppendCacheCueTests(engine);
+    SmatchetRegisterIconPickerTests(engine);
     SmatchetRegisterAttachmentThumbnailLoadingCueTests(engine);
     SmatchetRegisterImageTextureCacheEvictionTests(engine);
     SmatchetRegisterPriorityIconBadBytesTests(engine);
@@ -148,6 +155,7 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
     SmatchetRegisterDescriptionComposerTests(engine);
     SmatchetRegisterAttachmentDraftRowTests(engine);
     SmatchetRegisterAttachmentCommentsTests(engine);
+    SmatchetRegisterAttachmentEndToEndTests(engine);
     SmatchetRegisterPlanDocViewerExternalOpenTests(engine);
     SmatchetRegisterNotificationCenterTests(engine);
     SmatchetRegisterLocalCacheNoticeTests(engine);
@@ -195,6 +203,7 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
     SmatchetRegisterDialogContractFormTests(engine);
     SmatchetRegisterGridSearchApplyTests(engine);
     SmatchetRegisterGridFacetChipsTests(engine);
+    SmatchetRegisterBulkImportSourceTests(engine);
     SmatchetRegisterOfflineConflictModalPanesTests(engine);
     SmatchetRegisterOfflineFirstTests(engine);
     SmatchetRegisterFieldViewerModalTests(engine);
@@ -222,6 +231,9 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
 #endif
 #if defined(SMATCHET_WITH_AI) && defined(SMATCHET_WITH_WHISPER)
     SmatchetRegisterWhisperAiAssistantAutosendTests(engine);
+#endif
+#if defined(SMATCHET_WITH_LUA_AUTOMATION)
+    SmatchetRegisterLuaScriptRunLimitsTests(engine); // last: leaves a setup script on the active list
 #endif
 }
 

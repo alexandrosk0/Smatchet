@@ -22,6 +22,7 @@
 #include "TrackerFieldPayload.h"
 #include "DictationInsertionRouter.h"
 #include "FilterDropdown.h"
+#include "GridListEdit.h"
 #include "TrackerOptionDropdown.h"
 #include "MarkdownConvert.h"
 #include "TicketFieldEditorLongTextPure.h"
@@ -30,6 +31,7 @@
 #include "TicketFieldEditorDurationPopupPure.h"
 #include "Ui/FieldPreviewLinePure.h"
 #include "Ui/SmatchetInlineError.h"
+#include "Ui/SmatchetRequiredMark.h"
 #include "Ui/SmatchetToast.h"
 #include "Tracker/TrackerFieldValueParseExplain.h"
 #include "TouchCellEditGesture.h"
@@ -403,7 +405,7 @@ TransitionsQuery smatchet::statuscombo::BuildStatusTransitionsQuery(const AppCon
     query.ProjectKey = smatchet::ExtractIssueKeyPrefix(ticket.id);
     query.IssueTypeKey = ToLowerAsciiCopy(TrimCopy(ticket.GetFieldValue("issuetype")));
     query.FromStatusKey = TrackerFieldValueUtils::ResolveOptionId(field, currentValue);
-    query.FromStatusName = app.ResolveDisplayValue(field.Id, &field, currentValue);
+    query.FromStatusName = ResolveDrawingPaneDisplayValue(app, field.Id, &field, currentValue);
     return query;
 }
 
@@ -456,17 +458,32 @@ void smatchet::statuscombo::DrawStatusOptionsCue(StatusOptionsSource from, smatc
 
 namespace {
 
-void QueueEdit(const std::string& issueId, const TrackerField& field, const std::vector<std::string>& values,
-               std::vector<PendingFieldEdit>& pendingEdits, const std::string& originalValue) {
+PendingFieldEdit MakeEdit(const std::string& issueId, const TrackerField& field, const std::vector<std::string>& values,
+                          const std::string& originalValue) {
     PendingFieldEdit edit;
     edit.IssueId = issueId;
     edit.Field = field;
     edit.Values = values;
     // Scalar conflict base (ADR-0016): the pre-edit display value, captured at the single
-    // QueueEdit choke point so every scalar grid/cell editor path records a base uniformly.
+    // MakeEdit choke point so every scalar grid/cell editor path records a base uniformly.
     // Rich (long-text modal) edits set OriginalRichValue instead and never reach here.
     smatchet::grid::bulk::CaptureScalarBase(originalValue, edit); // shared with the bulk edit (BulkFieldEditPure.h)
-    pendingEdits.push_back(std::move(edit));
+    return edit;
+}
+
+void QueueEdit(const std::string& issueId, const TrackerField& field, const std::vector<std::string>& values,
+               std::vector<PendingFieldEdit>& pendingEdits, const std::string& originalValue) {
+    pendingEdits.push_back(MakeEdit(issueId, field, values, originalValue));
+}
+
+// A tick in a cell's open tick-box dropdown: collected until it closes (GridListEdit.h). The pane is latched here,
+// because the edit may leave after the pane switched its tracker.
+void CollectListEdit(const AppController& app, SpreadsheetState& state, const std::string& issueId,
+                     const TrackerField& field, const std::vector<std::string>& values,
+                     const std::string& originalValue) {
+    PendingFieldEdit edit = MakeEdit(issueId, field, values, originalValue);
+    edit.Target = LatchDrawingPaneTarget(app);
+    smatchet::gridlist::Collect(state, std::move(edit));
 }
 
 std::string EncodeCascadingSelection(const std::string& parentId, const std::string& childId) {
@@ -550,6 +567,8 @@ void SeedFromRejectedValue(const CachedTicket& ticket, const TrackerField& field
                                                                     sizeof(state.EditBuffer))) {
         LOG_DEBUG("Rejected value for field %s (%zu bytes) exceeds the inline editor buffer; keeping the live value",
                   field.Id.c_str(), rejected.size());
+    } else {
+        state.EditRejectedSeed = rejected;
     }
     state.EditRejectedMessage = state.CellRejectedMessage != nullptr ? *state.CellRejectedMessage : std::string();
     state.EditRejectedIssueId = ticket.id;
@@ -605,6 +624,30 @@ void ConcludeInlineEdit(const std::string& issueId, const TrackerField& field, S
     }
 }
 
+// A text field discards the queued characters on the frame it activates, so those typed before then would be lost: the
+// frame the cell opens, and the next one when a focus request lands. They go into the buffer instead. Over an
+// Enter-opened value, which is about to be selected whole, they replace it as they would a selection.
+void TakeCharactersBeforeActivation(SpreadsheetState& state) {
+    ImGuiIO& io = ImGui::GetIO();
+    if (ImGui::GetActiveID() != 0 || io.KeyCtrl != io.KeyAlt) {
+        return;
+    }
+    const auto printable = [](ImWchar c) {
+        return TicketFieldEditorDurationPopupPure::IsPrintableTypedChar(static_cast<unsigned int>(c));
+    };
+    if (std::none_of(io.InputQueueCharacters.begin(), io.InputQueueCharacters.end(), printable)) {
+        return;
+    }
+    if (state.PendingGridInputTextSelectAll) {
+        state.EditBuffer[0] = '\0';
+        state.PendingGridInputTextSelectAll = false;
+    }
+    TicketFieldEditorDurationPopupPure::SpliceTypedCharsIntoBuf(
+        io.InputQueueCharacters.Data, io.InputQueueCharacters.Size, state.EditBuffer, sizeof(state.EditBuffer));
+    state.PendingGridInputTextDeselect = true; // the caret goes to the end, after what was typed
+    io.InputQueueCharacters.resize(0);         // taken: nothing else may insert them a second time
+}
+
 // Draws the active inline single-line text editor for a non-ADF text cell and commits / cancels
 // the edit. Extracted from RenderTextEditor's editing branch; behaviour byte-identical (duration
 // fields route through the suggestion widget, plain fields through InputText). Caller has already
@@ -645,6 +688,7 @@ void RenderTextInlineEdit(const CachedTicket& ticket, const TrackerField& field,
         if (editJustStarted) {
             ImGui::SetKeyboardFocusHere();
         }
+        TakeCharactersBeforeActivation(state);
         EditCbUser cbUser{&state};
         explicitSubmit = ImGui::InputText("##textedit", state.EditBuffer, sizeof(state.EditBuffer),
                                           ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackAlways,
@@ -679,7 +723,11 @@ void RenderTextInlineEdit(const CachedTicket& ticket, const TrackerField& field,
     // the buffer against the live value would then read an untouched edit as dirty and fire a
     // spurious PUT. EditInitialValue is captured once at edit-start, so the dirty verdict reflects
     // only what the USER typed, never an out-of-band store change.
-    bool valueChanged = state.EditInitialValue != std::string(state.EditBuffer);
+    // A reseeded rejected value differs from that baseline without a keystroke: a click away does not send it again,
+    // Enter and Tab do.
+    const bool untouchedRejected =
+        !explicitSubmit && !state.EditRejectedSeed.empty() && state.EditRejectedSeed == state.EditBuffer;
+    bool valueChanged = !untouchedRejected && state.EditInitialValue != std::string(state.EditBuffer);
     if (isDuration && !escapePressed && (explicitSubmit || deactivated) && valueChanged) {
         if (durationUnreadable) {
             if (explicitSubmit) {
@@ -800,7 +848,7 @@ void RenderTextEditor(AppController& app, const CachedTicket& ticket, const Trac
         return;
     }
 
-    const std::string valueForDisplay = app.ResolveDisplayValue(field.Id, &field, currentValue);
+    const std::string valueForDisplay = ResolveDrawingPaneDisplayValue(app, field.Id, &field, currentValue);
     // First line with VISIBLE content, not literally the first line: a value opening with a
     // blank line (GitHub issue bodies routinely do) otherwise drew an empty cell for a ticket
     // that has full text. Same helper — and same rule — the read-only grid cells use in
@@ -890,7 +938,7 @@ void RenderSingleSelectEditor(const AppController& app, const CachedTicket& tick
     if (haveOverlayIcon) {
         previewCStr = " ";
     } else {
-        preview = app.ResolveDisplayValue(field.Id, &field, currentValue);
+        preview = ResolveDrawingPaneDisplayValue(app, field.Id, &field, currentValue);
         previewCStr = preview.empty() ? EmptySelectPreviewLabel(field) : preview.c_str();
     }
     // Combo cells always render as a flat Selectable preview (no BeginCombo's blue framed
@@ -908,7 +956,7 @@ void RenderSingleSelectEditor(const AppController& app, const CachedTicket& tick
         }
         if (tooltipsEnabled && ImGui::IsItemHovered()) {
             if (haveOverlayIcon && preview.empty()) {
-                preview = app.ResolveDisplayValue(field.Id, &field, currentValue);
+                preview = ResolveDrawingPaneDisplayValue(app, field.Id, &field, currentValue);
                 previewCStr = preview.empty() ? EmptySelectPreviewLabel(field) : preview.c_str();
             }
             DrawClippedPreviewTooltip(tooltipsEnabled, previewCStr, cellAvail);
@@ -955,7 +1003,7 @@ void RenderSingleSelectEditor(const AppController& app, const CachedTicket& tick
     // (and resolve the preview lazily for the icon-overlay branch where preview was skipped).
     if (tooltipsEnabled && ImGui::IsItemHovered()) {
         if (haveOverlayIcon && preview.empty()) {
-            preview = app.ResolveDisplayValue(field.Id, &field, currentValue);
+            preview = ResolveDrawingPaneDisplayValue(app, field.Id, &field, currentValue);
             previewCStr = preview.empty() ? EmptySelectPreviewLabel(field) : preview.c_str();
         }
         DrawClippedPreviewTooltip(tooltipsEnabled, previewCStr, comboAvailBefore);
@@ -965,9 +1013,9 @@ void RenderSingleSelectEditor(const AppController& app, const CachedTicket& tick
 // Draws the open multi-select combo body: a freshness cue when the list is not live, then the shared
 // dropdown in tick-box mode (clear-all, filter, recent picks; ticked options stay listed while a filter
 // hides them). The caller owns BeginCombo/EndCombo and the effective-option resolution. `selectedSet`
-// is mutated as the user toggles options.
-void RenderMultiSelectComboBody(const CachedTicket& ticket, const TrackerField& field,
-                                std::vector<PendingFieldEdit>& pendingEdits, const std::string& recentsScope,
+// is mutated as the user toggles options, and each change is collected for the edit sent on close.
+void RenderMultiSelectComboBody(const AppController& app, const CachedTicket& ticket, const TrackerField& field,
+                                SpreadsheetState& state, const std::string& recentsScope,
                                 const std::vector<TrackerFieldOption>* opts, smatchet::offline::DataFreshness freshness,
                                 const std::string& freshnessDetail, std::unordered_set<std::string>& selectedSet,
                                 bool catalogUnscoped, AppController* refreshApp = nullptr,
@@ -1003,7 +1051,7 @@ void RenderMultiSelectComboBody(const CachedTicket& ticket, const TrackerField& 
     if (ev.Kind == smatchet::dropdown::EventKind::Cleared) {
         if (!selectedSet.empty()) {
             selectedSet.clear();
-            QueueEdit(ticket.id, field, {}, pendingEdits, ticket.GetFieldValue(field.Id));
+            CollectListEdit(app, state, ticket.id, field, {}, ticket.GetFieldValue(field.Id));
         }
     } else if (ev.Kind == smatchet::dropdown::EventKind::Picked) {
         if (selectedSet.erase(ev.Id) == 0) {
@@ -1011,7 +1059,7 @@ void RenderMultiSelectComboBody(const CachedTicket& ticket, const TrackerField& 
         }
         std::vector<std::string> updated(selectedSet.begin(), selectedSet.end());
         std::sort(updated.begin(), updated.end());
-        QueueEdit(ticket.id, field, updated, pendingEdits, ticket.GetFieldValue(field.Id));
+        CollectListEdit(app, state, ticket.id, field, updated, ticket.GetFieldValue(field.Id));
     }
 }
 
@@ -1043,12 +1091,10 @@ void RenderMultiSelectEditor(AppController& app, const CachedTicket& ticket, con
     // uses a per-project list distinct from the global catalog).
     TrackerField effectiveField = field;
     effectiveField.AllowedValueOptions = *opts;
-    std::vector<std::string> selectedIds = ResolveCurrentSelectionIds(effectiveField, currentValue);
-    std::unordered_set<std::string> selectedSet(selectedIds.begin(), selectedIds.end());
     // Resolve the collapsed-cell preview against the same per-project option set as the dropdown
     // list (effectiveField). Passing the global &field here made cross-project component ids fall
     // through ResolveDisplayValueForSubmittedSelection's allowed-value scan and render the raw id.
-    const std::string preview = app.ResolveDisplayValue(field.Id, &effectiveField, currentValue);
+    const std::string preview = ResolveDrawingPaneDisplayValue(app, field.Id, &effectiveField, currentValue);
     const float cellAvail = ImGui::GetContentRegionAvail().x;
     // Arm-then-popup: see RenderSingleSelectEditor. Shared scaffold in ArmThenPopupCellGate.
     const std::string editorKey = ticket.id + "::" + field.Id;
@@ -1066,11 +1112,15 @@ void RenderMultiSelectEditor(AppController& app, const CachedTicket& ticket, con
     ImGui::SetNextItemWidth(-FLT_MIN);
     if (ImGui::BeginCombo("##multiselect", preview.c_str(),
                           ImGuiComboFlags_NoArrowButton | ImGuiComboFlags_HeightLargest)) {
+        const std::vector<std::string> selectedIds =
+            smatchet::gridlist::OpenValues(state, editorKey, ResolveCurrentSelectionIds(effectiveField, currentValue),
+                                           ImGui::GetFrameCount(), pendingEdits);
+        std::unordered_set<std::string> selectedSet(selectedIds.begin(), selectedIds.end());
         // Components have their own per-project lazy path, so the unscoped-catalog hint would
         // mislead there; every other project-scoped multi-select (versions, custom options) gets it.
         const bool catalogUnscoped = field.Id != "components" && opts->empty() && app.FieldCatalogLacksProjectScope();
         RenderMultiSelectComboBody(
-            ticket, field, pendingEdits, smatchet::recents::MakeScopeKey(cacheBackendKey, field.Id), opts,
+            app, ticket, field, state, smatchet::recents::MakeScopeKey(cacheBackendKey, field.Id), opts,
             optionsFreshness, rowComponents.lastError, selectedSet, catalogUnscoped,
             field.Id == "components" ? &app : nullptr,
             field.Id == "components" ? smatchet::ExtractIssueKeyPrefix(ticket.id) : std::string());
@@ -1085,7 +1135,7 @@ void RenderCascadingSelectEditor(const AppController& app, const CachedTicket& t
     std::string parentId;
     std::string childId;
     TryResolveCascadingSelection(field, currentValue, parentId, childId);
-    const std::string preview = app.ResolveDisplayValue(field.Id, &field, currentValue);
+    const std::string preview = ResolveDrawingPaneDisplayValue(app, field.Id, &field, currentValue);
 
     const float cellAvail = ImGui::GetContentRegionAvail().x;
     // Arm-then-popup: see RenderSingleSelectEditor. Shared scaffold in ArmThenPopupCellGate.
@@ -1188,7 +1238,7 @@ struct CellIdScope {
 // Text cells start the inline editor: F2 puts the caret at the end, Enter selects the value, and a typed character
 // replaces it; a typed seed on an F2 request (F2, then a character before the cell was drawn) is appended to the
 // value. Dropdown cells (single / multi select, cascading, labels) arm the popup, which opens on its next draw, and a
-// typed character is queued again so the dropdown's filter takes it. Date cells open their picker.
+// typed character is handed to the dropdown's filter. Date cells open their picker.
 // A typed seed counts as newer input than a value the tracker rejected: the editor opens on the live value plus the
 // seed, not on the rejected value (SeedFromRejectedValue reseeds only an untouched buffer). When the value plus the
 // seed does not fit the 511-byte edit buffer, the seed is dropped and F2 opens on the value alone; that limit is
@@ -1231,7 +1281,7 @@ void StartEditFromKey(const CachedTicket& ticket, const TicketGridColumn& column
         state.EditArmedKey = ticket.id + "::" + field.Id;
         state.EditArmedJustOpened = true;
         if (!seed.empty()) { // a Typed seed, or one an F2 request picked up while it waited
-            ImGui::GetIO().AddInputCharactersUTF8(seed.c_str());
+            smatchet::dropdown::TypeIntoNextOpen(seed);
         }
         break;
     default:
@@ -1318,7 +1368,7 @@ void RenderPlainTextCell(AppController& app, const CachedTicket& ticket, const T
             effectiveField.AllowedValueOptions = *pick.Options;
             displayField = &effectiveField;
         }
-        display = app.ResolveDisplayValue(column.FieldId, displayField, currentValue);
+        display = ResolveDrawingPaneDisplayValue(app, column.FieldId, displayField, currentValue);
     }
     if (disabled && display.empty()) {
         display = "-";
@@ -1351,7 +1401,7 @@ void TicketFieldEditor::RenderFieldCell(AppController& app, const CachedTicket& 
     // the Lua provider on a recorder which builds an opcode list we cache. See
     // docs/plans/shipped/lua-recorded-cmd-list.md and AppController::TryRenderCachedLuaField.
     // Passing `allowEdits` through means draw:input_text can't bypass grid-level edit-
-    // disabled states — read-only folds catalog + editmeta + allowEdits.
+    // disabled states — read-only folds catalog + allowEdits, which holds the editmeta answer.
     const bool handledByLua =
         app.TryRenderCachedLuaField(column.FieldId, ticket, currentValue, availWidth, field, allowEdits);
     if (handledByLua) {
@@ -1404,6 +1454,14 @@ bool TicketFieldEditor::DispatchEditorByPlan(
         return true;
     }
 
+    // The armed key is empty while no cell is edited, so the string is built for the frames of an edit only.
+    if (allowEdits && field->IsRequired &&
+        (state.IsEditingField(ticket.id, field->Id) ||
+         (!state.EditArmedKey.empty() && state.EditArmedKey == ticket.id + "::" + field->Id))) {
+        smatchet::ui::DrawRequiredMark();
+        ImGui::SameLine(0.0f, 4.0f);
+    }
+
     switch (column.Plan) {
     case TicketGridColumn::RenderPlan::SpecialTimeSpent:
         TicketFieldEditorWorklog::RenderTimeSpentButton(ticket, column.FieldId, currentValue, availWidth,
@@ -1418,11 +1476,11 @@ bool TicketFieldEditor::DispatchEditorByPlan(
             return true;
         }
         TrackerLabelsEditor::RenderLabelsFieldEditor(
-            app, ticket, *field, currentValue,
+            app, ticket, *field, currentValue, ResolveDrawingPaneDisplayValue(app, field->Id, field, currentValue),
             [&](const std::string& issueId, const TrackerField& fld, const std::vector<std::string>& values) {
-                QueueEdit(issueId, fld, values, pendingEdits, currentValue);
+                CollectListEdit(app, state, issueId, fld, values, currentValue);
             },
-            state, cacheBackendKey, singleClickToEdit);
+            state, pendingEdits, cacheBackendKey, singleClickToEdit);
         return true;
     case TicketGridColumn::RenderPlan::Cascading:
         if (!allowEdits) {

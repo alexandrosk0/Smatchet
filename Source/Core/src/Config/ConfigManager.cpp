@@ -254,6 +254,7 @@ const FieldDesc<bool> kBoolFields[] = {
     {"single_click_to_edit_grid_cells", &TrackerConfig::SingleClickToEditGridCells},
     {"highlight_grid_row_on_hover", &TrackerConfig::HighlightGridRowOnHover},
     {"load_parent_issues", &TrackerConfig::LoadParentIssues},
+    {"quick_create_another", &TrackerConfig::QuickCreateAnother},
     {"delta_sync_enabled", &TrackerConfig::DeltaSyncEnabled},
     {"default_long_text_editor_preview", &TrackerConfig::DefaultLongTextEditorPreview},
     {"read_only_mode", &TrackerConfig::ReadOnlyMode},

@@ -121,7 +121,8 @@ frame — no restart.
 ## Fixed keys
 
 These keys are not rebindable. The editor's **System shortcuts** section shows the same list, and binding a command
-to one of them is flagged. A key listed under a window acts only while that window has the keyboard.
+to one of them is flagged. A key listed under a window acts only while that window has the keyboard. An `Esc` that
+closes a popup or the command palette, or leaves a text field, does not count towards `Esc Esc`.
 
 | Where | Keys | Action |
 |---|---|---|
@@ -254,7 +255,7 @@ focus:
 | Merge-conflict resolver | `Alt+M` / `Alt+T` | **Use Mine** / **Use Theirs** |
 | New issue row | `Enter` in **Summary**, or `Ctrl+Enter` in any field | Create the issue (needs a project; without one the row says so) |
 | New issue row | `Esc` in a field | With nothing typed or attached, close the row; otherwise leave the field and ask before discarding. A field marked missing loses its mark as soon as it holds a value |
-| Quick Create | `Enter` in **Summary**, or `Ctrl+Enter` | Create the issue. With no summary or no project, the popup says which is missing (so does the disabled **Create** button on hover) |
+| Quick Create | `Enter` in **Summary**, or `Ctrl+Enter` | Create the issue. With no summary or no project, the popup says which is missing (so does the disabled **Create** button on hover). With **Create another** ticked the popup stays open, empty, on the same project and type |
 | Quick Create | `Esc` | Close at once when nothing is typed; otherwise ask before discarding |
 | Report a bug | `Ctrl+Enter` | Submit |
 | Views dashboard | `Up` / `Down`, then `Enter` in the views search box | `Up` / `Down` pick a view; `Enter` opens it, or with none picked the first view listed (the best match); with nothing typed and none picked, nothing happens. The tooltip over the box and the grid header's view selector name the `view.next` / `view.previous` keys |
@@ -266,6 +267,11 @@ focus:
 | Customize Toolbar | `Esc` | Cancel, when nothing is changed. With an edit made (a field, a move or a removal), the first `Esc` only leaves the field; with no field to leave, `Esc` (like **Cancel**) asks "Discard changes?", where `Esc` keeps the edits |
 | Save view as new | `Enter` in the name, or `Ctrl+Enter` | Save |
 | Save view as new | `Esc` | Cancel. With a name of your own typed and the caret in it, the first `Esc` only leaves the field |
+
+Files attached to a comment or to the new-issue row show as chips. `Tab` and `Shift+Tab` reach a
+chip's **x**; `Enter` or `Space` removes the file. In the new-issue row the same two keys press any
+button you have moved to with `Tab`, such as **Create**. An arrow key goes back to the grid's
+cells, where `Enter` edits the active cell again.
 
 A submit button names its key at its right edge (**Post Comment** `Ctrl+Enter`, **Save**
 `Ctrl+Enter`), the way a menu item names its shortcut, and a composer's placeholder sits
@@ -279,8 +285,8 @@ lose it. Sending, saving or choosing **Discard** erases it.
 Some actions can be taken back from their notification for a few seconds: clearing
 the Assistant conversation, deleting a view, discarding a conflicted edit in the
 offline queue, or removing a shortcut's combos in Preferences (Clear, or a combo's "x"). The notification has an **Undo**
-button, and `Ctrl+Z` does the same while no text field has the caret, no dialog is
-open, no shortcut capture is listening (there `Ctrl+Z` is the combo being bound) and no grid pane has the keyboard
+button, and `Ctrl+Z` does the same while no text field has the caret, no dialog, menu
+or dropdown is open, no shortcut capture is listening (there `Ctrl+Z` is the combo being bound) and no grid pane has the keyboard
 (a focused grid's `Ctrl+Z` undoes its own edits). Dismissing the notification, or letting it go, makes the action final. The Assistant's Clear is
 unavailable while a reply is coming in.
 
@@ -507,7 +513,7 @@ The ticket grid keeps one **active cell**, drawn with a focus ring. Click a cell
 | A letter, digit or symbol | Start editing the active cell with that text instead of its value (type-to-edit). On a dropdown cell the character goes into the dropdown's filter. |
 | `Ctrl+Z` | Undo the newest edit made in this grid pane: a cell you saved, or a whole bulk write (each row gets its own old value back). One paste, fill or clear is one step, however many columns it wrote. |
 | `Ctrl+Y` / `Ctrl+Shift+Z` | Redo the edit you undid last. A new edit in the pane ends what can be redone. |
-| `Ctrl+V` | Paste. One copied value goes to the active cell, or to every cell of the selected range. A copied block of cells is laid out from the active cell, rightwards and downwards. |
+| `Ctrl+V` | Paste. One copied value goes to the active cell, or to every cell of the selected range. A copied block of cells is laid out from the active cell, or from the top-left cell of the selected range, rightwards and downwards. |
 | `Ctrl+D` | Fill down: copy the top row of the selected range into the rows below it, column by column. |
 | `Delete` | Clear the selected cells (the range, every column of the selected rows, else the active cell). |
 | `Ctrl+X` | Cut: copy the selection as `Ctrl+C` does, then clear it. |
@@ -525,7 +531,7 @@ While a text cell is being edited:
 
 Moving after a save skips cells you cannot edit (read-only columns and issues), and opens no editor: press `Enter`, `F2` or just type to edit the next cell. With nothing editable that way, the active cell stays. Saving an unchanged value writes nothing and still moves. On a duration cell `Tab` keeps its old behaviour (it leaves the cell and saves), and the picker of a date cell opens on `F2` / `Enter` / typing without taking the typed text.
 
-Every saved grid edit also shows a **Saved** toast with an **Undo** button (about 6 seconds); `Ctrl+Z` on the grid undoes this pane's newest edit (the toast's Undo button does the same for its own edit), and never undoes a toast from another pane or window; the 50 newest edits of the pane stay undoable after the toast is gone. An edit that has not finished saving answers "Still saving" and stays undoable. An undo that finds the field changed meanwhile (by someone else, or by sync) reports a conflict instead of overwriting it. The cell's right-click menu has the same action as "Undo <field> on <issue> (Ctrl+Z)". Dates, cascading fields and option lists the editors write as text are not recorded. A cell whose save the tracker rejected reopens with the value you typed and the tracker's message under it (`Esc` drops it).
+Every saved grid edit also shows a **Saved** toast with an **Undo** button (about 6 seconds); `Ctrl+Z` on the grid undoes this pane's newest edit (the toast's Undo button does the same for its own edit), and never undoes a toast from another pane or window; the 50 newest edits of the pane stay undoable after the toast is gone. An edit that has not finished saving answers "Still saving" and stays undoable. An undo that finds the field changed meanwhile (by someone else, or by sync) reports a conflict instead of overwriting it. The cell's right-click menu has the same action as "Undo <field> on <issue> (Ctrl+Z)". Cascading fields and option lists the editors write as text are not recorded. A cell whose save the tracker rejected reopens with the value you typed and the tracker's message under it (`Esc` drops it).
 
 ### Columns and sort rules
 
@@ -535,7 +541,7 @@ Every saved grid edit also shows a **Saved** toast with an **Undo** button (abou
 
 The grid scrolls to keep the active cell in view, clear of the header row and the ID column. The active cell, a cell range and a row selection follow their issues: a sync or a re-sort does not drop them (only rows that left the view are dropped), and the active cell also follows its row through a search and comes back when the search is cleared. Typing in the search box still clears a range or row selection, as before. The arrow keys belong to the grid while it has the keyboard, so the generic focus cursor does not move with them.
 
-**Paste, fill down and `Ctrl+Enter`** write through the same path as a bulk "Set ... for N rows": cells you cannot edit and cells that already hold the value are skipped and counted, a column of several rows is one bulk write with one summary toast and one `Ctrl+Z` (a date column that is pasted or filled is written but has no undo), and a single cell is an ordinary edit. More than 10 cells ask "Apply ...?" first, and nothing is sent until you press Apply. Each pasted cell is read as its column's kind: a name in a dropdown column must be one of its options, a number column takes a number, a date and a duration are read the same tolerant way as when you type them, and text that does not fit is skipped, never written as raw text. One paste writes at most 2,000 cells; the rest are counted as skipped. Rich-text columns (Description) and the ID column take no paste. `Ctrl+C` in the grid and `Ctrl+V` back round-trip for text, numbers, durations, dropdown values and dates. Columns whose choices load on demand (people, for one) are skipped by a paste, and text that held a tab or a line break is copied flattened. A date copied from somewhere else must be a full date ("2026-03-04", "Mar 4"), because the grid's short form of an old date ("-2w") does not say which day it was. The cell's right-click menu has "Paste (Ctrl+V)" and "Fill down (Ctrl+D)"; Paste from the menu lands on the cell you clicked when it is outside the range. Design: `docs/plans/shipped/input-ux-w3-grid-spreadsheet.md`.
+**Paste, fill down and `Ctrl+Enter`** write through the same path as a bulk "Set ... for N rows": cells you cannot edit and cells that already hold the value are skipped and counted, a column of several rows is one bulk write with one summary toast and one `Ctrl+Z`, and a single cell is an ordinary edit. More than 10 cells ask "Apply ...?" first, and nothing is sent until you press Apply. Each pasted cell is read as its column's kind: a name in a dropdown column must be one of its options, a number column takes a number, a date and a duration are read the same tolerant way as when you type them, and text that does not fit is skipped, never written as raw text. One paste, fill, `Ctrl+Enter` or clear writes at most 2,000 cells; the rest are counted as skipped. Rich-text columns (Description) and the ID column take no paste. `Ctrl+C` in the grid and `Ctrl+V` back round-trip for text, numbers, durations, dropdown values and dates. Columns whose choices load on demand (people, for one) are skipped by a paste, and text that held a tab or a line break is copied flattened. A date copied from somewhere else must be a full date ("2026-03-04", "Mar 4"), because the grid's short form of an old date ("-2w") does not say which day it was. The cell's right-click menu has "Paste (Ctrl+V)" and "Fill down (Ctrl+D)"; Paste from the menu lands on the cell you clicked when it is outside the range. Design: `docs/plans/shipped/input-ux-w3-grid-spreadsheet.md`.
 
 **`Delete` and `Ctrl+X`** empty cells through the same path: the offline queue, the per-cell Saving / Saved / Error mark, the confirm above 10 cells and `Ctrl+Z` all apply. A field that must have a value (Summary, Status, Type, Project, or a required field) keeps it and a toast names it; read-only and rich-text cells are skipped and counted. When `Ctrl+Z` could not write a value back (a person picked from a list that loads on demand, a cascading choice), the confirm says so before anything is cleared, even for one cell. A cleared date can be undone. With a facet chip focused, `Delete` removes the chip and leaves the cells alone.
 

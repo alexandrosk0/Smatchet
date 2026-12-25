@@ -1,5 +1,6 @@
 #include "SmatchetBottomPanelDrag.h"
 
+#include "Config/KeybindingsConfig.h"
 #include "ConfigManager.h"
 #include "Logger.h"
 #include "SmatchetBottomPanelDragPure.h"
@@ -80,7 +81,8 @@ struct EdgePanelSpec {
     const char* hideHintFallback;
     const char* revealTipKey;
     const char* revealTipFallback;
-    const char* gripWindowName; // bottom panel only (side strips are draw-list overlays)
+    const char* toggleCommandId; // the command that shows this panel by key; named in the reveal tip
+    const char* gripWindowName;  // bottom panel only (side strips are draw-list overlays)
     const char* logName;
     bool TrackerConfig::*cfgFlag; // persisted visibility flag kept in step (null: none)
     EdgePanelDragState UiDrawSession::*state;
@@ -93,6 +95,7 @@ const EdgePanelSpec kBottomSpec = {SmatchetDockNodeIds::kBottomPanel,
                                    "Release to hide the panel",
                                    "panel.drag_to_open",
                                    "Drag up to open the panel",
+                                   "view.panel.bottom",
                                    "##BottomPanelRevealGrip",
                                    "BottomPanel",
                                    &TrackerConfig::ShowPanel,
@@ -108,6 +111,7 @@ const EdgePanelSpec kViewsSpec = {SmatchetDockNodeIds::kViewsColumn,
                                   "Release to hide the side panel",
                                   "panel.drag_to_open_side",
                                   "Drag left to open the side panel",
+                                  "view.sidebar.primary",
                                   nullptr,
                                   "ViewsColumn",
                                   &TrackerConfig::ShowPrimarySideBar,
@@ -120,6 +124,7 @@ const EdgePanelSpec kPrimarySideSpec = {SmatchetDockNodeIds::kPrimarySideBar,
                                         "Release to hide the side panel",
                                         "panel.drag_to_open_side",
                                         "Drag left to open the side panel",
+                                        "view.sidebar.primary",
                                         nullptr,
                                         "PrimarySideBar",
                                         &TrackerConfig::ShowPrimarySideBar,
@@ -132,6 +137,7 @@ const EdgePanelSpec kSecondarySideSpec = {SmatchetDockNodeIds::kSecondarySideBar
                                           "Release to hide the side panel",
                                           "panel.drag_to_open_side",
                                           "Drag left to open the side panel",
+                                          "view.sidebar.secondary",
                                           nullptr,
                                           "SecondarySideBar",
                                           &TrackerConfig::ShowSecondarySideBar,
@@ -382,6 +388,13 @@ bool ActiveItemIsProtected(ImGuiContext& g) {
                                          g.MovingWindow != nullptr, ActiveItemIsTableColumnDrag(g), bottomGrip);
 }
 
+void DrawRevealTip(const UiDrawSession& d, const EdgePanelSpec& spec) {
+    const std::string gesture = SmatchetLocalization::T(spec.revealTipKey, spec.revealTipFallback);
+    const std::string tip = SmatchetBottomPanelDragPure::RevealTipText(
+        gesture, BoundHotkeyDisplay(d.cfg.Keybindings.Bindings, spec.toggleCommandId));
+    ::ImGui::SetTooltip("%s", tip.c_str());
+}
+
 // Side-column reveal strip along the parent split's right edge. It overlaps the neighbour's
 // vertical scrollbar, grid cells and the splitter's grab zone, so it owns NO input up front:
 // it is a draw-list overlay that highlights while nothing is active, and a press inside it
@@ -435,7 +448,7 @@ void DrawSideRevealStrip(UiDrawSession& d, const EdgePanelSpec& spec, const ImGu
             ::ImGui::GetColorU32(st.revealArmed ? ImGuiCol_SeparatorActive : ImGuiCol_SeparatorHovered));
         // Don't replace a hovered grid cell's own tooltip.
         if (!st.revealArmed && g.HoveredId == 0) {
-            ::ImGui::SetTooltip("%s", SmatchetLocalization::T(spec.revealTipKey, spec.revealTipFallback));
+            DrawRevealTip(d, spec);
         }
     }
 }
@@ -483,7 +496,7 @@ void DrawRevealGrip(UiDrawSession& d, const EdgePanelSpec& spec, const ImGuiDock
                 ::ImGui::GetColorU32(active ? ImGuiCol_SeparatorActive : ImGuiCol_SeparatorHovered));
         }
         if (hovered && !active) {
-            ::ImGui::SetTooltip("%s", SmatchetLocalization::T(spec.revealTipKey, spec.revealTipFallback));
+            DrawRevealTip(d, spec);
         }
         const float mouse = ::ImGui::GetIO().MousePos[spec.axis];
         if (::ImGui::IsItemActivated()) {

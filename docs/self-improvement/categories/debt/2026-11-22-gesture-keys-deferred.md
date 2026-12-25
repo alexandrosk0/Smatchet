@@ -5,17 +5,16 @@ Details:
 The Views-dashboard row rebind and the drag check's `--strict` mode have landed. One thing is left:
 
 - **Mutation check of two `tests/ui/gesture_keys.test.cpp` cases.** `McpSplitter_KeysResize` needs a build with MCP on,
-  and `PanelResize_KeysNudgeAVisiblePanel` skips under headless software GL. Break the splitter's take in
-  `SmatchetMcpServerUi.cpp` and the resize in `GestureKeyCommands.cpp` on a scratch branch and confirm each goes red.
+  and `PanelResize_KeysNudgeAVisiblePanel` could skip itself in the headless lane until its skip was removed; it runs there.
+  Break the splitter's take in `SmatchetMcpServerUi.cpp` and the resize in `GestureKeyCommands.cpp` on a scratch branch and confirm each goes red.
   The other six cases were checked on 2026-12-24: each goes red when its key, command or default binding is broken.
 
 Already tracked elsewhere: column keys for Markdown tables (`debt/2026-12-24-markdown-table-column-keys.md`,
-exempted in the source with a dated deviation), the headless edge-panel gap
-(`tooling/2026-11-17-bucket-e-headless-lane-realises-no-edge-panel.md`), the WindowExpand dock flake
-(`tooling/2026-11-17-bucket-e-windowexpand-dock-flake`); #29 / #30 belong to Wave 3.
+exempted in the source with a dated deviation); #29 / #30 belong to Wave 3.
 
 Concrete next action:
-Run the two cases on a Windows desktop build with MCP on, broken and unbroken, then archive this entry.
+Run both cases broken and unbroken, then archive this entry. The splitter case needs a Windows desktop build with MCP
+on; the panel case can use the headless bucket-E lane from a scratch branch.
 
 Status: open
-Last-reviewed: 2026-12-24 (needs a real-GL desktop session: the headless Linux lane has no dock panel to resize)
+Last-reviewed: 2026-12-24 (the splitter case needs a Windows build with MCP on; the panel case needs one CI run per mutation)
