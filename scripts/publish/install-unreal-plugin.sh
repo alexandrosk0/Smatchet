@@ -58,7 +58,8 @@ resolve_existing_path() {
     local value="$1" description="$2"
     [ -n "${value//[[:space:]]/}" ] || die "$description path is required."
     [ -e "$value" ] || die "$description path not found: $value"
-    (cd "$value" 2>/dev/null && pwd) || die "$description path not found: $value"
+    # The real path (-P): find does not enter a start folder that is a symbolic link.
+    (cd "$value" 2>/dev/null && pwd -P) || die "$description path not found: $value"
 }
 
 if [ -z "${PLUGIN_ROOT//[[:space:]]/}" ]; then

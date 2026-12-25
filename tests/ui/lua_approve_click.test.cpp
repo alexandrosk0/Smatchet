@@ -25,6 +25,7 @@ AppController* SmatchetActiveUiTestAppController();
 
 namespace {
 
+// A fixed name, so the next run removes what a killed run left behind.
 constexpr const char* kScript = "smatchet_ui_test_approve_click.lua";
 #if defined(_WIN32)
 constexpr const char* kScriptOtherCase = "SMATCHET_UI_TEST_APPROVE_CLICK.lua"; // the same file here
@@ -151,6 +152,13 @@ class ApproveClickRig {
     /// The file list rescans at most every 0.35 s.
     void WaitForRescan() const { ctx_->SleepNoSkip(0.5f, 0.05f); }
 
+    /// Deletes the picked script and waits until the list has moved on: one rescan clears the selection and the next
+    /// one selects the first script in the list. The wait covers both, so the click never lands between them.
+    void DeletePicked() const {
+        Delete();
+        ctx_->SleepNoSkip(1.0f, 0.05f);
+    }
+
     void OpenFileList() const {
         // BeginCombo does not report its label to the test engine, so a wildcard ref cannot find it: hash the path
         // from the editor's parent window (##lua_script_pane) down to the combo.
@@ -163,7 +171,7 @@ class ApproveClickRig {
         OpenFileList();
         ctx_->ItemClick((std::string("//$FOCUSED/") + name).c_str());
     }
-    /// Loads the script again after its selection was cleared, so the editor text belongs to the picked script.
+    /// Loads the script again after the list moved on, so the editor text belongs to the picked script.
     void PickAgain(const char* text) const {
         WaitForRescan();
         Pick(kScript);
@@ -338,6 +346,7 @@ void StillLoading(ImGuiTestContext* ctx) {
     ctx->Yield();
     IM_CHECK(rig.IsPending()); // that frame did not send the click
     IM_CHECK(g_ui.gridEditError.find("is still loading") != std::string::npos);
+    IM_CHECK(rig.EditorShows(kActionA)); // the script was picked: its text landed
 }
 
 void UnsavedEdits(ImGuiTestContext* ctx) {
@@ -359,7 +368,7 @@ void UnsavedEdits(ImGuiTestContext* ctx) {
     IM_CHECK(rig.EditorShows(kActionA));
 }
 
-// The picked file disappears, which clears the selection, but its text stays on screen.
+// The picked file disappears, so the list selects another script, but the deleted one's text stays on screen.
 void NoLongerPicked(ImGuiTestContext* ctx) {
     IM_CHECK(CanRun());
     const ApproveClickRig rig(ctx);
@@ -368,8 +377,7 @@ void NoLongerPicked(ImGuiTestContext* ctx) {
     rig.WaitForRescan();
     rig.Pick(kScript);
     IM_CHECK(rig.EditorShows(kActionA));
-    rig.Delete();
-    rig.WaitForRescan();
+    rig.DeletePicked();
     IM_CHECK(rig.HoldBack(kVersionB));
     IM_CHECK(rig.EditorShows(kActionA));
 
@@ -386,8 +394,7 @@ void UnsavedEditsNoLongerPicked(ImGuiTestContext* ctx) {
     rig.Pick(kScript);
     IM_CHECK(rig.EditorShows(kActionA));
     rig.Paste("-- edited");
-    rig.Delete();
-    rig.WaitForRescan();
+    rig.DeletePicked();
     IM_CHECK(rig.Write(kVersionA));
     IM_CHECK(rig.EditorShows("-- edited"));
 
