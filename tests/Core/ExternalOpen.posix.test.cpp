@@ -80,8 +80,8 @@ bool TickUntilOpenersReaped(AppController& app) {
 
 const char* const kAttachmentUrl = "https://acme.atlassian.net/rest/api/3/attachment/content/1";
 
-// A configured Jira site with `kAttachmentUrl` already saved, so opening it needs no network.
-void SeedSavedAttachment(AttachmentAppUpdateService& service) {
+// A configured Jira site with `kAttachmentUrl` already saved under `fileName`, so opening it needs no network.
+void SeedSavedAttachment(AttachmentAppUpdateService& service, const std::string& fileName = "shot.png") {
     TrackerConfig cfg = ConfigManager::Load();
     cfg.Domain = "acme.atlassian.net";
     ConfigManager::Save(cfg);
@@ -90,7 +90,7 @@ void SeedSavedAttachment(AttachmentAppUpdateService& service) {
     file.Bytes = "pixels";
     file.Mime = "image/png";
     const std::string ns = smatchet::cache_keys::JiraSiteCacheKey(ConfigManager::Load(), "acme.atlassian.net");
-    REQUIRE(service.AttachmentCache()->Store(ns, kAttachmentUrl, "shot.png", file).has_value());
+    REQUIRE(service.AttachmentCache()->Store(ns, kAttachmentUrl, fileName, file).has_value());
 }
 
 } // namespace
@@ -177,4 +177,60 @@ TEST_CASE("an attachment whose viewer cannot be started reports the failure") {
     CHECK(error == "The file downloaded but the system viewer failed to launch.");
     CHECK_FALSE(fellBackToUrl); // the download worked, so the URL is not opened as well
     CHECK(deps.OpenUrlCalls.empty());
+}
+
+TEST_CASE("an attachment that could run is shown in its folder, never handed to the opener" *
+          doctest::test_suite("[high-risk]")) {
+    // The file name and bytes are another person's. `xdg-open` on a `.desktop` launcher or a script can
+    // run it, so the opener must receive the folder and nothing else.
+    // (A name with no extension is not in this list: the cache saves it with the extension of its
+    // content type, so what reaches the opener is judged by that saved name.)
+    const char* const names[] = {"run.desktop", "invoice.pdf.sh", "setup.exe", "macro.docm", "archive.jar"};
+    for (const char* name : names) {
+        CAPTURE(name);
+        smatchet_tests::TestEnvGuard env;
+        smatchet_tests::FakeAttachmentAppUpdateDeps deps;
+        AttachmentAppUpdateService service(deps);
+        SeedSavedAttachment(service, name);
+        smatchet_tests::ScopedTempDir bin("smatchet_fake_opener_");
+        InstallFakeOpener(bin.Path());
+        const OnlyThisDirOnPath path(bin.Path());
+        AppController app;
+
+        std::string error;
+        bool fellBackToUrl = true;
+        bool revealedInFolder = false;
+        REQUIRE(service.OpenAttachmentInSystemViewer(kAttachmentUrl, name, "application/octet-stream", &error,
+                                                     &fellBackToUrl, &revealedInFolder));
+        CHECK(revealedInFolder);
+        CHECK_FALSE(fellBackToUrl);
+        CHECK(error.empty());
+        REQUIRE(TickUntilOpenersReaped(app));
+        const std::string opened = OpenedArgument(bin.Path());
+        REQUIRE(opened.compare(0, 3, "1 /") == 0);
+        const std::string target = opened.substr(2);
+        CHECK(target.find(name) == std::string::npos); // the file itself was not passed
+        struct stat info;
+        REQUIRE(::stat(target.c_str(), &info) == 0);
+        CHECK(S_ISDIR(info.st_mode));
+        CHECK(deps.OpenUrlCalls.empty());
+    }
+}
+
+TEST_CASE("a display-only attachment reports that it opened, not that it was revealed") {
+    smatchet_tests::TestEnvGuard env;
+    smatchet_tests::FakeAttachmentAppUpdateDeps deps;
+    AttachmentAppUpdateService service(deps);
+    SeedSavedAttachment(service);
+    smatchet_tests::ScopedTempDir bin("smatchet_fake_opener_");
+    InstallFakeOpener(bin.Path());
+    const OnlyThisDirOnPath path(bin.Path());
+    AppController app;
+
+    bool revealedInFolder = true;
+    REQUIRE(service.OpenAttachmentInSystemViewer(kAttachmentUrl, "shot.png", "image/png", nullptr, nullptr,
+                                                 &revealedInFolder));
+    CHECK_FALSE(revealedInFolder);
+    REQUIRE(TickUntilOpenersReaped(app));
+    CHECK(OpenedArgument(bin.Path()).find("shot.png") != std::string::npos);
 }

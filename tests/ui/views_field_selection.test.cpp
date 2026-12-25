@@ -33,9 +33,6 @@
 #include <string>
 #include <unordered_set>
 
-// g_ui — the shared UI-thread state bag; the Views editor's closures read/write these same fields.
-extern UiDrawSession g_ui;
-
 namespace {
 
 template <typename Pred> bool YieldUntil(ImGuiTestContext* ctx, Pred pred, int maxFrames = 300) {

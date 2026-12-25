@@ -158,7 +158,7 @@ TEST_CASE("MainThreadDispatcher: BeginShutdown races concurrent posters without 
     CHECK(drainedAfterShutdown.load() == 0);
 }
 
-// ---- Completion posts (debt 2026-09-27-post-back-loss-strands-ui-latches) ----
+// ---- Completion posts ----
 // A completion releases a caller's in-flight latch, so the droppable overflow must never evict it,
 // every loss must be counted, and completions keep their FIFO place among droppable tasks.
 

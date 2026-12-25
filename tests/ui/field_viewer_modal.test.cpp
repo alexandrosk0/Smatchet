@@ -45,8 +45,6 @@
 #include <utility>
 #include <vector>
 
-extern UiDrawSession g_ui;
-
 namespace {
 
 bool OfflineFirstFixtureActive(ImGuiTestContext* ctx) {

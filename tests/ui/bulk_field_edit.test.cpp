@@ -63,8 +63,6 @@
 #include <string>
 #include <vector>
 
-extern UiDrawSession g_ui;
-
 // A check whose failure must stop the test: later lines dereference what it guards.
 #define BULK_REQUIRE(cond)                                                                                             \
     do {                                                                                                               \

@@ -12,7 +12,7 @@ namespace {
 
 // English is the fallback every string carries, so pin the text under en-US whatever the host config says.
 struct EnglishGuard {
-    EnglishGuard() { SmatchetLocalization::SetLanguage("en-US"); }
+    EnglishGuard() { SmatchetLocalization::SetLanguageWithoutOverrides("en-US"); }
 };
 
 struct DurationCase {
@@ -512,9 +512,9 @@ TEST_CASE("DescribeParseMessage: the text pins what to fix") {
 TEST_CASE("DescribeParseMessage follows the language, and falls back to English for a missing key") {
     ParseMessage m;
     m.Id = ParseMessageId::DurationNegative;
-    SmatchetLocalization::SetLanguage("fr-FR");
+    SmatchetLocalization::SetLanguageWithoutOverrides("fr-FR");
     const std::string french = DescribeParseMessage(m);
-    SmatchetLocalization::SetLanguage("en-US");
+    SmatchetLocalization::SetLanguageWithoutOverrides("en-US");
     const std::string english = DescribeParseMessage(m);
     CHECK(english == "A duration cannot be negative. Remove the minus sign.");
     CHECK(french != english); // the French row exists

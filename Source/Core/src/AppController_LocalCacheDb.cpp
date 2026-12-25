@@ -365,7 +365,9 @@ AppController::OpenStartupCacheOnWorker_(StartupCacheOpenRequest request) noexce
                             outcome.PlaneViewsToCheck.push_back(std::make_pair(view.Name, view.Jql));
                         }
                     }
-                    cache->SetCacheMetaFlag(kPlaneSweepFlag);
+                    if (!disk.FromUnreadableFile) { // nothing was checked: look again at the next start (#2898)
+                        cache->SetCacheMetaFlag(kPlaneSweepFlag);
+                    }
                 }
             } catch (const std::exception& ex) {
                 LOG_ERROR("AppController: legacy Plane-view sweep failed: %s", ex.what());
@@ -632,6 +634,7 @@ void AppController::StartStartupCacheOpenForTest(const std::string& dbPath, cons
     request.TargetPath = dbPath;
     request.LegacyCandidates = legacyCandidates;
     request.FocusedCacheKey = cacheKey;
+    request.ActiveTrackerType = cacheKey.substr(0, cacheKey.find('@'));
     LaunchStartupCacheOpen_(std::move(request));
 }
 
@@ -898,13 +901,12 @@ void AppController::Impl::StartStagedAttachmentSweep() {
     try {
         app_.LaunchBackgroundTask([this]() {
             /* PILLAR2_WORKER_ONLY */ // est-latency: four small table reads and one directory scan, ~20 ms
-            std::set<std::string> referenced;
-            if (!CollectStagedReferences(referenced)) {
+            std::size_t removed = 0;
+            if (!attachmentStaging_->SweepUnused(TimeNowPure::NowUnixSeconds(), removed)) {
                 LOG_TRACE("staged attachments: sweep skipped (the queues cannot be read in full)");
                 return;
             }
-            const std::size_t removed = attachmentStaging_->SweepOrphans(referenced, TimeNowPure::NowUnixSeconds());
-            LOG_TRACE("staged attachments: sweep removed %zu, %zu referenced", removed, referenced.size());
+            LOG_TRACE("staged attachments: sweep removed %zu", removed);
         });
     } catch (const std::exception& ex) {
         LOG_WARN("AppController: the staged attachment sweep did not start: %s", ex.what());
@@ -942,6 +944,12 @@ void AppController::RunCacheRetentionSweepOnWorker_(const std::weak_ptr<LocalCac
         const TrackerConfig cfg = ConfigManager::Load(); // may read the disk and the secret store: a worker only
         std::vector<std::string> paneKeys;
         const PersistentPanesFile panes = ConfigManager::LoadPanesFromDisk();
+        if (cfg.FromUnreadableFile || panes.FromUnreadableFile) {
+            LOG_WARN(
+                "cache.retention: sweep skipped, the settings or panes file could not be read, so the caches still "
+                "in use are unknown");
+            return;
+        }
         for (std::size_t i = 0; i < panes.Panes.size(); ++i) {
             paneKeys.push_back(panes.Panes[i].BackendKey);
         }
