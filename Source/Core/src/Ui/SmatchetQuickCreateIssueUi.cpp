@@ -7,6 +7,7 @@
 // SMATCHET_DEVIATION(rule=app-controller-fan-in; reason=popup needs the create pipeline (CreateIssueAsync/QueueCreateOffline/GetRequiredFieldSet/BuildDraftFromLastTicket) plus SmatchetProjectPicker::Draw which takes AppController&, same facet set as the grandfathered SmatchetNewIssueDraftUi.cpp; owner=quick-create-issue-unreal-context; revisit=2027-11-30)
 #include "AppController.h"
 #include "ConfigManager.h"
+#include "ConfigSaveWorker.h"
 #include "DraftStore.h"
 #include "Diagnostics/EngineContextFormat.h"
 #include "Diagnostics/EngineHostContext.h"
@@ -25,6 +26,7 @@
 #include "SmatchetWindowExpand.h"
 #include "StringUtil.h"
 #include "Ui/SmatchetComposerAssist.h"
+#include "Ui/SmatchetInput.h"
 #include "Ui/SmatchetSubmitKeys.h"
 
 #include "imgui.h"
@@ -253,7 +255,8 @@ void ClearOpenArgs(UiDrawSession& d) {
 // First-frame-open seed: allocate buffers, reset submit state, seed project/type
 // from the last-ticket draft heuristics, then apply (and clear) any prefills the
 // `issue.quick_create.open` command args carried.
-void SeedOnOpen(AppController& app, UiDrawSession& d) {
+// `nextIssue`: emptied for another issue after a create, so a kept draft is not put back into it.
+void SeedOnOpen(AppController& app, UiDrawSession& d, bool nextIssue) {
     // Closed with the window's X (not ResetAndClose): the next open starts on the box, not the preview.
     smatchet::ui::composer::Reset(s_quickCreateComposer);
     smatchet::ui::composer::LatchPane(s_quickCreateComposer, app.FocusedCacheBackendKey(),
@@ -290,7 +293,8 @@ void SeedOnOpen(AppController& app, UiDrawSession& d) {
     AssignBuf(d.quickCreateDescBuf, kQcDescBufCap, d.quickCreateArgDescription);
     // A description passed via args is caller content — the context prefill must not replace it.
     d.quickCreateDescUserEdited = !d.quickCreateArgDescription.empty();
-    RestoreQuickCreateDraft(app, d, !d.quickCreateArgSummary.empty() || !d.quickCreateArgDescription.empty());
+    RestoreQuickCreateDraft(app, d,
+                            nextIssue || !d.quickCreateArgSummary.empty() || !d.quickCreateArgDescription.empty());
     ClearOpenArgs(d);
     d.quickCreateError.clear();
     d.quickCreateInFlight = false;
@@ -374,6 +378,34 @@ void ResetAndClose(UiDrawSession& d) {
     d.quickCreateDescUserEdited = false;
 }
 
+// The issue was created or queued: close the popup, or with "Create another" on empty it for the next one, on the same
+// project and type (INPUT_UX_AUDIT.md #52). A popup closed while the create ran stays closed.
+void FinishSentIssue(AppController& app, UiDrawSession& d) {
+    EraseQuickCreateDraft();
+    const bool another = d.cfg.QuickCreateAnother && d.showQuickCreateIssue;
+    const bool reopening = d.quickCreateOpenLatch; // an open waiting to seed keeps its own arguments
+    const std::string project = d.quickCreateDraft.ProjectKey;
+    const std::string typeId = d.quickCreateDraft.IssueTypeId;
+    const std::string typeName = d.quickCreateDraft.IssueTypeName;
+    ResetAndClose(d);
+    if (!another) {
+        return;
+    }
+    d.showQuickCreateIssue = true;
+    if (reopening) {
+        return;
+    }
+    SeedOnOpen(app, d, /*nextIssue=*/true);
+    if (app.FocusedCacheBackendKey() == s_quickCreateSendKey) { // another pane's tracker has its own projects
+        d.quickCreateDraft.ProjectKey = project;
+        d.quickCreateDraft.IssueTypeId = typeId;
+        d.quickCreateDraft.IssueTypeName = typeName;
+        d.quickCreateLastFetchedProjectKey = project;
+    }
+    d.quickCreateFocusSummary = true;
+    LaunchContextPrefill(app, d);
+}
+
 // Fold the finished create future into toast / banner state. Runs even while the
 // window is hidden so a submit-then-close still reports its outcome.
 void PollCreateFuture(AppController& app, UiDrawSession& d) {
@@ -387,20 +419,19 @@ void PollCreateFuture(AppController& app, UiDrawSession& d) {
         SmatchetToastManager::Instance().Push(
             SmatchetLocalization::T("toast.quick_create", "Quick create"),
             SmatchetLocalization::Format("quickcreate.created", "Created %s", r.IssueKey.c_str()), ToastType::Success);
-        EraseQuickCreateDraft();
-        ResetAndClose(d);
+        FinishSentIssue(app, d);
         return;
     }
     if (IsOfflineQueueableFailure(r)) {
         // The tracker provably did not create it — stage the draft in the offline queue instead.
+        d.quickCreateDraft.QueuedAccount = r.QueuedAccount; // not the account the settings name by now
         std::string queueRefusal;
         if (app.QueueCreateOffline(d.quickCreateDraft, s_quickCreateSendKey, queueRefusal) > 0) {
             SmatchetToastManager::Instance().Push(
                 SmatchetLocalization::T("toast.quick_create", "Quick create"),
                 SmatchetLocalization::T("quickcreate.queued_offline", "Offline detected; queued for replay."),
                 ToastType::Info);
-            EraseQuickCreateDraft();
-            ResetAndClose(d);
+            FinishSentIssue(app, d);
             return;
         }
         d.quickCreateError = "Create failed (" + r.Error + ") and queue offline failed." +
@@ -460,15 +491,7 @@ void DrawProjectRow(AppController& app, UiDrawSession& d) {
         return;
     }
     d.quickCreateLastFetchedProjectKey = selected;
-    const TrackerConfig refetchCfg = cfg;
-    app.LaunchBackgroundTask([&app, refetchCfg, selected]() {
-        try {
-            app.RefreshFieldCatalog(refetchCfg, selected);
-        } catch (...) {
-            // RefreshFieldCatalog logs internally; never let an escape cross the worker boundary.
-            LOG_DEBUG("QuickCreateIssueUi: catalog refresh worker caught exception");
-        }
-    });
+    app.StartFieldCatalogRefresh(app, cfg, selected);
 }
 
 // Issue-type row: plain combo over the catalog's issuetype options; falls back to
@@ -515,6 +538,20 @@ void DrawIssueTypeRow(AppController& app, UiDrawSession& d) {
         d.quickCreateDraft.IssueTypeName = opt.Value;
     }
     ImGui::EndCombo();
+}
+
+// The "Create another" tick, saved with the settings (FinishSentIssue reads it).
+void DrawCreateAnotherTick(UiDrawSession& d) {
+    ImGui::SameLine();
+    if (ImGui::Checkbox(SmatchetLocalization::T("quickcreate.create_another", "Create another"),
+                        &d.cfg.QuickCreateAnother)) {
+        smatchet::config_save::EnqueueTrackerConfig(d.cfg);
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip)) {
+        ImGui::SetTooltip("%s",
+                          SmatchetLocalization::T("quickcreate.create_another_tip",
+                                                  "Stay open after Create, empty, on the same project and type."));
+    }
 }
 
 // Error banner + Create/Cancel + refresh-context, with Ctrl+Enter submit / Esc cancel.
@@ -565,6 +602,8 @@ void DrawActions(AppController& app, UiDrawSession& d, const QuickCreateKeys& ke
                 "%s", SmatchetLocalization::T("quickcreate.refresh_locked", "Description edited — refresh disabled."));
         }
     }
+
+    DrawCreateAnotherTick(d);
 
     // Create button, Ctrl+Enter anywhere in the popup, or Enter in Summary: one submit path. A
     // key press that cannot create yet says why, the way the disabled Create button would.
@@ -653,7 +692,7 @@ void SmatchetQuickCreateIssueUi_Draw(AppController& app, UiDrawSession& d) {
             }
             ClearOpenArgs(d);
         } else {
-            SeedOnOpen(app, d);
+            SeedOnOpen(app, d, /*nextIssue=*/false);
             LaunchContextPrefill(app, d);
         }
     }
@@ -670,6 +709,14 @@ void SmatchetQuickCreateIssueUi_Draw(AppController& app, UiDrawSession& d) {
     // First: the composer reads its keys (Ctrl+P, the people popup's) before this window's own.
     smatchet::ui::composer::BeginFrame(s_quickCreateComposer);
     const QuickCreateKeys keys = ReadQuickCreateKeys();
+    bool focusSummary = d.quickCreateOpenLatch;
+    if (d.quickCreateFocusSummary) {
+        // The caret goes back only if the keyboard is still here: a create can land while the user types elsewhere.
+        focusSummary = focusSummary || ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+        SmatchetInput::DropFieldEdit(ImGui::GetID("##quickcreate_summary"));
+        SmatchetInput::DropFieldEdit(ImGui::GetID("##quickcreate_desc"));
+        d.quickCreateFocusSummary = false;
+    }
 
     DrawQuickCreateDraftNotice(app, d);
     DrawProjectRow(app, d);
@@ -681,7 +728,7 @@ void SmatchetQuickCreateIssueUi_Draw(AppController& app, UiDrawSession& d) {
     if (d.quickCreateSummaryBuf.size() < kSummaryBufCap) {
         d.quickCreateSummaryBuf.assign(kSummaryBufCap, '\0');
     }
-    if (d.quickCreateOpenLatch) {
+    if (focusSummary) {
         ImGui::SetKeyboardFocusHere();
     }
     const bool summaryEnter = ImGui::InputText("##quickcreate_summary", d.quickCreateSummaryBuf.data(),

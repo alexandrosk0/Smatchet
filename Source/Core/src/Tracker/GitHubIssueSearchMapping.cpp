@@ -1,8 +1,12 @@
 #include "GitHubIssueSearchMapping.h"
 
+#include "StringUtil.h"
+
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 // Pure-logic JSON → CachedTicket mapping. Extracted out of
@@ -137,6 +141,29 @@ std::string CollectLabels(const nlohmann::json& issue) {
     return labelStr;
 }
 
+// Every assignee's login, sorted (the change monitor compares the text) and joined with ", ". REST and the reshaped
+// GraphQL node both carry `assignees`; the single `assignee` is the fallback for an answer without that list.
+std::string JoinedAssigneeLogins(const nlohmann::json& issue) {
+    std::vector<std::string> logins;
+    const auto add = [&logins](const nlohmann::json& person) {
+        std::string login = JsonString(person, "login");
+        if (!login.empty()) {
+            logins.push_back(std::move(login));
+        }
+    };
+    if (issue.is_object()) {
+        const auto list = issue.find("assignees");
+        const auto single = issue.find("assignee");
+        if (list != issue.end() && list->is_array()) {
+            std::for_each(list->begin(), list->end(), add);
+        } else if (single != issue.end()) {
+            add(*single);
+        }
+    }
+    std::sort(logins.begin(), logins.end());
+    return JoinStrings(logins, ", ");
+}
+
 } // namespace
 
 CachedTicket MapIssueOrPullRequestJsonToCachedTicket(const nlohmann::json& issue, const std::string& ownerHint,
@@ -170,11 +197,7 @@ CachedTicket MapIssueOrPullRequestJsonToCachedTicket(const nlohmann::json& issue
         ticket.fieldValues["status"] = state;
     }
 
-    if (issue.is_object() && issue.contains("assignee") && issue["assignee"].is_object()) {
-        ticket.fieldValues["assignee"] = JsonString(issue["assignee"], "login");
-    } else {
-        ticket.fieldValues["assignee"] = std::string();
-    }
+    ticket.fieldValues["assignee"] = JoinedAssigneeLogins(issue);
 
     // GitHub calls the creator `author` in the GraphQL/REST surface; Jira calls
     // it `reporter`. Write both so views can opt into either naming.
@@ -356,6 +379,22 @@ std::string MaybeString(const nlohmann::json& obj, const char* key) {
     return it->get<std::string>();
 }
 
+// assignees.nodes[]{login} → assignees[]{login}, plus REST's older single `assignee`.
+void ReshapeAssignees(const nlohmann::json& node, nlohmann::json& out) {
+    const auto connection = node.find("assignees");
+    if (connection == node.end() || !connection->is_object()) {
+        return;
+    }
+    const auto people = connection->find("nodes");
+    if (people == connection->end() || !people->is_array()) {
+        return;
+    }
+    out["assignees"] = *people;
+    if (!people->empty() && people->front().is_object()) {
+        out["assignee"] = nlohmann::json{{"login", MaybeString(people->front(), "login")}};
+    }
+}
+
 } // namespace
 
 nlohmann::json MapGraphQlNodeToRestShape(const nlohmann::json& node) {
@@ -399,16 +438,7 @@ nlohmann::json MapGraphQlNodeToRestShape(const nlohmann::json& node) {
         out["user"] = user;
     }
 
-    // assignees.nodes[0].login → assignee{login}  (REST shape exposes only the
-    // first assignee on the legacy `assignee` field; we mirror that contract.)
-    if (node.contains("assignees") && node["assignees"].is_object()) {
-        const auto& nodes = node["assignees"].value("nodes", nlohmann::json::array());
-        if (nodes.is_array() && !nodes.empty() && nodes.front().is_object()) {
-            nlohmann::json assignee = nlohmann::json::object();
-            assignee["login"] = MaybeString(nodes.front(), "login");
-            out["assignee"] = assignee;
-        }
-    }
+    ReshapeAssignees(node, out);
 
     // labels.nodes[].name → labels[]{name}
     if (node.contains("labels") && node["labels"].is_object()) {

@@ -231,6 +231,79 @@ TEST_CASE("Plane fetch — FetchIssuesForKeys cancels pagination once every key 
     CHECK(fx.RequestCount(kItemsPath) == 1);
 }
 
+TEST_CASE("Plane fetch — one key is asked for directly, with every assignee") {
+    JiraCatalogHttpFixture fx;
+    ScriptResolveAndStates(fx);
+    const std::string byKey = "/api/v1/workspaces/ws/work-items/OPS-7/";
+    nlohmann::json item = WorkItem(7, "seventh");
+    item["assignees"] = {{{"id", "u1"}, {"display_name", "Alice"}}, {{"id", "u2"}, {"display_name", "Bob"}}};
+    PlaneClient client;
+
+    SUBCASE("found, in any project") {
+        fx.ScriptJson(byKey, item);
+        const auto rows = client.FetchIssuesForKeys(PlaneConfig(fx), {"OPS-7"}, ViewsStore());
+        REQUIRE(rows.has_value());
+        REQUIRE(rows.value().size() == 1);
+        CHECK(rows.value().front().id == "OPS-7");
+        CHECK(rows.value().front().GetFieldValue("assignee") == "Alice, Bob");
+        CHECK(fx.RequestCount(kItemsPath) == 0);
+    }
+    SUBCASE("a server without the route falls back to the list") {
+        fx.ScriptStatus(byKey, 404);
+        fx.ScriptJson(kItemsPath, nlohmann::json{{"results", nlohmann::json::array()}, {"next_page_results", false}});
+        const auto rows = client.FetchIssuesForKeys(PlaneConfig(fx), {"OPS-7"}, ViewsStore());
+        REQUIRE(rows.has_value());
+        CHECK(rows.value().empty());
+        CHECK(fx.RequestCount(kItemsPath) == 1);
+    }
+    SUBCASE("any other failure keeps its kind") {
+        fx.ScriptStatus(byKey, 401);
+        const auto rows = client.FetchIssuesForKeys(PlaneConfig(fx), {"OPS-7"}, ViewsStore());
+        REQUIRE_FALSE(rows.has_value());
+        CHECK(rows.error().Kind == TrackerErrorKind::Auth);
+    }
+    SUBCASE("an answer that is another issue is refused") {
+        fx.ScriptJson(byKey, WorkItem(8, "eighth"));
+        const auto rows = client.FetchIssuesForKeys(PlaneConfig(fx), {"OPS-7"}, ViewsStore());
+        REQUIRE_FALSE(rows.has_value());
+        CHECK(rows.error().Kind == TrackerErrorKind::Parse);
+    }
+}
+
+TEST_CASE("Plane catalog — several assignees, five priorities, no commas in names, custom fields read-only") {
+    JiraCatalogHttpFixture fx;
+    ScriptResolveAndStates(fx);
+    const std::string project = std::string("/api/v1/workspaces/ws/projects/") + kProjectUuid;
+    fx.ScriptJson(project + "/members/", nlohmann::json::array({{{"id", "u1"}, {"display_name", "Doe, Jane"}}}));
+    fx.ScriptJson(project + "/work-item-types/", nlohmann::json::array({{{"id", "t1"}, {"is_active", true}}}));
+    fx.ScriptJson(project + "/work-item-types/t1/work-item-properties/",
+                  nlohmann::json::array({{{"id", "p1"}, {"display_name", "Points"}, {"property_type", "NUMBER"}}}));
+    PlaneClient client;
+    const auto catalog = client.FetchFieldCatalog(PlaneConfig(fx), kProjectUuid);
+    REQUIRE(catalog.has_value());
+    const auto find = [&catalog](const std::string& id) {
+        for (const TrackerField& field : catalog.value().Fields) {
+            if (field.Id == id) {
+                return field;
+            }
+        }
+        return TrackerField();
+    };
+    CHECK(find("assignee").Family == TrackerFieldFamily::UserMulti);
+    REQUIRE(find("assignee").AllowedValueOptions.size() == 1);
+    CHECK(find("assignee").AllowedValueOptions.front().Value == "Doe Jane");
+    CHECK(find("priority").AllowedValueOptions.size() == 5);
+    CHECK(find("p1").ReadOnly);
+
+    // With the members loaded, names become ids and an unknown name is refused.
+    const auto people = client.BuildFieldPayload(find("assignee"), {"Doe Jane"});
+    REQUIRE(people.has_value());
+    CHECK(people.value() == nlohmann::json{{"assignee", "u1"}});
+    CHECK_FALSE(client.BuildFieldPayload(find("assignee"), {"Doe Jane", "Zed"}).has_value());
+    const TrackerField assignee = find("assignee");
+    CHECK(client.ResolveDisplayValue("assignee", &assignee, "u1, Zed") == "Doe Jane, Zed");
+}
+
 TEST_CASE("Plane probe — status → reachability-kind classification matrix") {
     JiraCatalogHttpFixture fx;
     PlaneClient client;
