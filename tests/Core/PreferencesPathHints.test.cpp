@@ -33,7 +33,7 @@ using source_literal_scan::ReadFile;
 namespace {
 
 struct LanguageResetGuard {
-    ~LanguageResetGuard() { SmatchetLocalization::SetLanguage("en-US"); }
+    ~LanguageResetGuard() { SmatchetLocalization::SetLanguageWithoutOverrides("en-US"); }
 };
 
 enum class Lang { En, Fr };
@@ -83,7 +83,7 @@ PrefsTree LoadPrefsTree() {
     }
 
     LanguageResetGuard reset;
-    SmatchetLocalization::SetLanguage("fr-FR");
+    SmatchetLocalization::SetLanguageWithoutOverrides("fr-FR");
     for (std::vector<Labelled>* rows : {&tree.Categories, &tree.Sections, &tree.Settings}) {
         for (Labelled& row : *rows) {
             row.Fr = SmatchetLocalization::TranslateSource(row.En.c_str());

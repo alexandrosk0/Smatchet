@@ -5,6 +5,7 @@
 #include "SmatchetWindowExpand.h"
 #include "StringUtil.h"
 #include "TextMatchPure.h"
+#include "Ui/GestureKeys.h"
 #include "Ui/SmatchetAudit_detail.h"
 #include "Ui/SmatchetIconButtons.h"
 #include "IconsFontAwesome6.h"
@@ -137,6 +138,7 @@ bool TryCompleteAuditReload(UiDrawSession& d) {
 void DrawAuditTable(UiDrawSession& d, const std::vector<nlohmann::json>& events,
                     const std::vector<std::string>& eventFullJson, const std::vector<std::string>& eventDataJson,
                     const std::vector<std::size_t>& filteredIndices) {
+    // keyboard-equivalent: ui.table.column_grow, ui.table.column_shrink
     const ImGuiTableFlags flags = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable |
                                   ImGuiTableFlags_ScrollY | ImGuiTableFlags_ScrollX;
     if (!ImGui::BeginTable("BackendAuditTable", 8, flags, ImVec2(0.0f, 360.0f))) {
@@ -194,6 +196,7 @@ void DrawAuditTable(UiDrawSession& d, const std::vector<nlohmann::json>& events,
         }
     }
     ImGui::EndTable();
+    smatchet::ui::ResizeTableColumnFromKeys("BackendAuditTable");
 }
 
 // Filter toolbar: search box, Action/Result combos, newest-first toggle, rows-per-page input,

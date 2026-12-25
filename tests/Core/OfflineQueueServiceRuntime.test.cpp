@@ -960,12 +960,9 @@ TEST_CASE("OfflineQueueServiceRuntime: #854 scalar resolve on structured field r
 }
 
 // ---------------------------------------------------------------------------
-// #854 — "Use Mine" direction (keep the user's queued value): the resolved display label is the
-// user's own value, so rebuilding it through the same production builder reproduces the SAME
-// structured object the queue already held — it survives as an object, never flattened. (The UI
-// passes a display string with kind:"scalar" for all three scalar buttons, so the service treats
-// every direction identically by re-running the builder; "Use Mine" re-deriving the same shape is
-// the correctness guarantee.)
+// #854 — a typed value that names the user's own option: rebuilding it through the production builder
+// keeps the structured object shape, never a flattened label. (Use Mine does not come this way: it
+// re-queues the stored payload as `scalar_mine`, #3291.)
 // ---------------------------------------------------------------------------
 TEST_CASE("OfflineQueueServiceRuntime: #854 scalar resolve on structured field keeps object payload (mine)" *
           doctest::test_suite("[high-risk]")) {
@@ -980,7 +977,7 @@ TEST_CASE("OfflineQueueServiceRuntime: #854 scalar resolve on structured field k
     REQUIRE(err.empty());
     REQUIRE(id > 0);
 
-    // "Use Mine" passes the user's own display label ("Low").
+    // "Save value" passes the typed display label ("Low").
     svc.ResolveFieldEditConflict(id, "Low", std::string(), "scalar");
 
     REQUIRE(svc.GetPendingFieldEdits().size() == 1u);
@@ -1429,6 +1426,117 @@ TEST_CASE("OfflineQueueServiceRuntime: a sprint conflict on a custom field id re
     CHECK(ctx["kind"] == "scalar");
     CHECK(ctx["fieldId"] == "customfield_10020");
     CHECK(ctx.value("fieldKind", std::string()) == "sprint");
+}
+
+// Queues one edit whose captured base is `base`, makes the server's value `theirs`, and replays: the conflict
+// context recorded for it. The edit stays suspended, with its payload as it was queued.
+static nlohmann::json RecordScalarConflict(FakeOfflineQueueDeps& deps, OfflineQueueService& svc,
+                                           const std::string& fieldId, const nlohmann::json& payload,
+                                           const std::string& base, const std::string& theirs) {
+    CachedTicket fresh;
+    fresh.id = "PROJ-70";
+    fresh.fieldValues[fieldId] = theirs;
+    deps.BackendImpl->SetFetchIssuesForKeysResult(true, {fresh});
+    std::string err;
+    REQUIRE(svc.QueueFieldEditOffline("PROJ-70", fieldId, payload.dump(), err, std::string(), base, true) > 0);
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineFieldEdits();
+    REQUIRE(svc.GetPendingFieldEdits().size() == 1u);
+    const auto row = svc.GetPendingFieldEdits().front();
+    REQUIRE(row.HasMergeConflict);
+    CHECK(nlohmann::json::parse(row.FieldsPayloadJson) == payload);
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 0u);
+    return nlohmann::json::parse(row.ConflictContextJson);
+}
+
+// Use Mine on that conflict, then the next replay: what the tracker is sent.
+static nlohmann::json SentAfterUseMine(FakeOfflineQueueDeps& deps, OfflineQueueService& svc) {
+    REQUIRE(svc.ResolveFieldEditConflict(svc.GetPendingFieldEdits().front().Id, std::string(), std::string(),
+                                         "scalar_mine"));
+    const auto row = svc.GetPendingFieldEdits().front();
+    CHECK_FALSE(row.HasMergeConflict);
+    CHECK_FALSE(row.HasOriginalValue); // the base is cleared, so the replay does not ask again
+    deps.BackendImpl->EnqueueUpdateIssueFieldsSuccess();
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineFieldEdits();
+    CHECK(svc.GetPendingFieldEdits().empty());
+    REQUIRE(deps.BackendImpl->UpdateIssueFieldsCallCount() == 1u);
+    return deps.BackendImpl->UpdateIssueFieldsCalls().front().Fields;
+}
+
+// #3291: the dialog offered the value from before the edit as the user's own, and Use Mine sent it.
+TEST_CASE("OfflineQueueServiceRuntime: a labels conflict offers the queued labels as mine, and Use Mine sends them" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    deps.Fields = {MakeField("labels", TrackerFieldFamily::Labels)};
+    OfflineQueueService svc(deps);
+    const nlohmann::json payload = {{"labels", {"a", "b"}}};
+    const nlohmann::json ctx = RecordScalarConflict(deps, svc, "labels", payload, "a", "a, c");
+    CHECK(ctx["base"] == "a");
+    CHECK(ctx["mineKnown"] == true);
+    CHECK(ctx["mine"] == "a, b");
+    CHECK(ctx["theirs"] == "a, c");
+    CHECK(SentAfterUseMine(deps, svc) == payload);
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a queued value with no readable form is never replaced by the pre-edit one" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    std::string fieldId;
+    nlohmann::json payload;
+    SUBCASE("an option id, catalog not loaded") {
+        fieldId = "priority";
+        payload = {{"priority", {{"id", "3"}}}};
+    }
+    SUBCASE("a record id under the tracker's own field name") {
+        fieldId = "status";
+        payload = {{"state", "3f2504e0-4f89-41d3-9a0c-0305e82c3301"}};
+    }
+    OfflineQueueService svc(deps);
+    const nlohmann::json ctx = RecordScalarConflict(deps, svc, fieldId, payload, "Low", "High");
+    CHECK(ctx["mineKnown"] == false);
+    CHECK_FALSE(ctx.contains("mine"));
+    CHECK(SentAfterUseMine(deps, svc) == payload);
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: Use Mine keeps an edit suspended when its payload holds nothing to send") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    OfflineQueueService svc(deps);
+    std::string stored;
+    std::string fieldId = "labels";
+    SUBCASE("not JSON") { stored = "{broken"; }
+    SUBCASE("no field") { stored = "{}"; }
+    SUBCASE("an estimate payload without the edited estimate") {
+        fieldId = "timeoriginalestimate";
+        stored = nlohmann::json{{"timetracking", {{"remainingEstimate", "1d"}}}}.dump();
+    }
+    std::string err;
+    const auto id = svc.QueueFieldEditOffline("PROJ-71", fieldId, stored, err, std::string(), "a", true);
+    REQUIRE(id > 0);
+    CHECK_FALSE(svc.ResolveFieldEditConflict(id, std::string(), std::string(), "scalar_mine"));
+    REQUIRE(svc.GetPendingFieldEdits().size() == 1u);
+    CHECK(svc.GetPendingFieldEdits().front().FieldsPayloadJson == stored);
+    CHECK(svc.GetPendingFieldEdits().front().HasOriginalValue);
+}
+
+// The estimate the user did not edit is still re-read before the kept payload is sent.
+TEST_CASE("OfflineQueueServiceRuntime: Use Mine on an estimate sends the tracker's current other estimate") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    OfflineQueueService svc(deps);
+    const nlohmann::json payload = {{"timetracking", {{"originalEstimate", "3d"}, {"remainingEstimate", "1d"}}}};
+    const nlohmann::json ctx = RecordScalarConflict(deps, svc, "timeoriginalestimate", payload, "2d", "5d");
+    CHECK(ctx["mine"] == "3d");
+    CachedTicket fresh;
+    fresh.id = "PROJ-70";
+    fresh.fieldValues["timeoriginalestimate"] = "5d";
+    fresh.fieldValues["timeestimate"] = "4h";
+    deps.BackendImpl->SetFetchIssuesForKeysResult(true, {fresh});
+    CHECK(SentAfterUseMine(deps, svc) ==
+          nlohmann::json{{"timetracking", {{"originalEstimate", "3d"}, {"remainingEstimate", "4h"}}}});
 }
 
 // Resolving a sprint / estimate conflict rebuilds the payload in its own shape; a value that names no
@@ -2094,6 +2202,40 @@ TEST_CASE("OfflineQueueServiceRuntime: a live create that fails on the network k
     const std::vector<PendingCreate> rows = deps.CacheImpl->LoadPendingCreates();
     REQUIRE(rows.size() == 1u);
     CHECK(rows[0].Payload.find(id) != std::string::npos); // the queued draft still names the staged copy
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a live create that fails keeps its file from another row's replay until it is "
+          "queued") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    const std::string id(32, 'a');
+    deps.Staged[id] = FakeOfflineQueueDeps::StagedFile{"/staged/a.png", 0, std::string(64, '0')};
+    PrimeCreatePipelineHappy(deps);
+    deps.BackendImpl->SetSupportsAttachments(true);
+    deps.BackendImpl->EnqueueCreateIssueFailure(TrackerErrorTransport("connection refused"));
+    // The queued row this draft was opened from is replayed meanwhile: it uploaded the file and its row is gone.
+    const auto otherRowDone = [&]() {
+        smatchet::sync::RemoveStagedCopiesNoLongerNamed(deps.CacheImpl.get(), deps, {id});
+    };
+    deps.OnOpenStaged = otherRowDone;
+    IssueDraft draft = MakeBasicCreateDraft();
+    draft.StagedAttachments.push_back(StagedDraftFile(id, "a.png"));
+    OfflineQueueService svc(deps);
+    {
+        const IssueCreateResult result = RunLive(deps, svc, draft);
+        REQUIRE_FALSE(result.Ok);
+        CHECK(deps.Staged.count(id) == 1u); // while the create was in flight
+        otherRowDone();
+        CHECK(deps.Staged.count(id) == 1u); // failed, not queued yet
+        REQUIRE(svc.QueueCreateOffline(draft) > 0);
+    }
+    otherRowDone();
+    CHECK(deps.Staged.count(id) == 1u); // the queued row names it now
+    for (const PendingCreate& row : deps.CacheImpl->LoadPendingCreates()) {
+        deps.CacheImpl->DeletePendingCreate(row.Id);
+    }
+    otherRowDone();
+    CHECK(deps.Staged.count(id) == 0u); // nothing uses it any more: no lease was left behind
 }
 
 TEST_CASE("OfflineQueueServiceRuntime: a live create holds its files once the active Jira site changed") {

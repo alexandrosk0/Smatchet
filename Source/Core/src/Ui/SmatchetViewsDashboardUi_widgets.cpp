@@ -2,6 +2,7 @@
 #include "SmatchetJqlProjectPill_detail.h"
 
 #include "AppController.h"
+#include "Config/KeybindingsConfig.h" // BoundHotkeyDisplay
 #include "ConfigManager.h"
 #include "ConfigSaveWorker.h"
 #include "ITrackerBackend.h"
@@ -15,6 +16,7 @@
 #include "SmatchetUiSession.h"
 #include "Views.h"
 
+#include "Ui/GestureKeys.h"
 #include "Ui/TouchInputRouter.h"
 #include "imgui.h"
 #include "imgui_internal.h" // MarkItemEdited
@@ -27,6 +29,7 @@
 #include <cstring>
 #include <string>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace SmatchetViewsDashboardUiDetail {
@@ -92,6 +95,7 @@ void DrawDragHandle(const char* id, int rowIndex, const char* payloadType) {
     if (hovered) {
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     }
+    // keyboard-equivalent: ui.list.move_up, ui.list.move_down
     if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID)) {
         ImGui::SetDragDropPayload(payloadType, &rowIndex, sizeof(int));
         ImGui::TextDisabled("Move row %d", rowIndex);
@@ -113,6 +117,17 @@ void DrawDragHandle(const char* id, int rowIndex, const char* payloadType) {
     dl->AddCircleFilled(ImVec2(cx + dx, cy2), r, col);
     ImGui::PopID();
     ImGui::SameLine();
+}
+
+std::string ColumnOrderHint(const std::vector<Keybinding>& bindings) {
+    const std::string up = BoundHotkeyDisplay(bindings, "ui.list.move_up");
+    const std::string down = BoundHotkeyDisplay(bindings, "ui.list.move_down");
+    if (up.empty() || down.empty()) {
+        return SmatchetLocalization::T("views.columns.drag_hint", "— drag the handle");
+    }
+    return SmatchetLocalization::Format("views.columns.drag_or_keys_hint",
+                                        "— drag the handle, or select a row and press %s / %s", up.c_str(),
+                                        down.c_str());
 }
 
 bool HandleRowReorder(int rowIndex, std::vector<std::string>& order, int* keyboardFocusRow, const char* payloadType) {
@@ -139,40 +154,23 @@ bool HandleRowReorder(int rowIndex, std::vector<std::string>& order, int* keyboa
         }
         ImGui::EndDragDropTarget();
     }
-    // Keyboard reorder: Alt+Up / Alt+Down on the row whose index matches
-    // `keyboardFocusRow`. Gate on window-level focus (not IsItemFocused) because the
-    // focused item-ID belongs to the PREVIOUS Selectable widget — after a swap the
-    // PushID + label combo at this index is different, so the focus check would fail
-    // on every press after the first. Window focus is the correct shortcut scope.
-    // Hot-path: this helper runs once per visible row, every frame. Bail out on the
-    // cheapest checks first (focus-row mismatch, then `KeyAlt` test against the cached
-    // IO struct) before paying for `IsWindowFocused`. On a typical "no Alt held" frame
-    // with N rows, we now exit at the `io.KeyAlt` branch and skip 3N+ ImGui calls.
+    // Keyboard reorder: ui.list.move_up / ui.list.move_down on the row whose index matches `keyboardFocusRow`. The test
+    // is window-level focus, not IsItemFocused: after a swap the row at this index is another widget, so an item test
+    // would fail on every press after the first. A request is taken by the first row that asks, so a row moved down,
+    // which is drawn again later in this same frame, does not move twice.
     if (!keyboardFocusRow || *keyboardFocusRow != rowIndex) {
         return mutated;
     }
-    // A row moved down is drawn again as the next row of this same frame, with the key still pressed: without
-    // this, one press would carry it to the end of the list.
-    static int s_lastKeyMoveFrame = -1;
-    if (s_lastKeyMoveFrame == ImGui::GetFrameCount()) {
-        return mutated;
+    const int count = static_cast<int>(order.size());
+    int target = rowIndex;
+    if (smatchet::ui::TakeGestureKeyForCurrentWindow(smatchet::ui::GestureKey::ListMoveUp)) {
+        target = rowIndex - 1;
+    } else if (smatchet::ui::TakeGestureKeyForCurrentWindow(smatchet::ui::GestureKey::ListMoveDown)) {
+        target = rowIndex + 1;
     }
-    const ImGuiIO& io = ImGui::GetIO();
-    if (!io.KeyAlt) {
-        return mutated;
-    }
-    if (!ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) {
-        return mutated;
-    }
-    if (ImGui::IsKeyPressed(ImGuiKey_UpArrow) && rowIndex > 0) {
-        std::swap(order[static_cast<size_t>(rowIndex)], order[static_cast<size_t>(rowIndex - 1)]);
-        *keyboardFocusRow = rowIndex - 1;
-        s_lastKeyMoveFrame = ImGui::GetFrameCount();
-        mutated = true;
-    } else if (ImGui::IsKeyPressed(ImGuiKey_DownArrow) && rowIndex + 1 < static_cast<int>(order.size())) {
-        std::swap(order[static_cast<size_t>(rowIndex)], order[static_cast<size_t>(rowIndex + 1)]);
-        *keyboardFocusRow = rowIndex + 1;
-        s_lastKeyMoveFrame = ImGui::GetFrameCount();
+    if (target != rowIndex && target >= 0 && target < count && rowIndex >= 0 && rowIndex < count) {
+        std::swap(order[static_cast<size_t>(rowIndex)], order[static_cast<size_t>(target)]);
+        *keyboardFocusRow = target;
         mutated = true;
     }
     return mutated;
@@ -395,7 +393,7 @@ void DrawJqlQueryEditorEmbedded(AppController& app, UiDrawSession& d, JqlEditorS
     // the search above only fires while typing a value token, so it never covers these.
     // Jira-only: it is the one backend with a by-accountId lookup.
     if (smatchet::tracker::BackendIndexFromType(d.cfg.TrackerType) == smatchet::tracker::kBackendJira) {
-        TrackerQueryAcp_TickAccountIdResolve(app, app.GetAvailableUsers(), app.IsTrackerOffline(), st);
+        TrackerQueryAcp_TickPaneAccountIdResolve(app, app.FocusedCacheBackendKey(), app.GetAvailableUsers(), st);
     }
 
     std::vector<QuerySuggestion> merged = jqlSuggestBuild.Items;

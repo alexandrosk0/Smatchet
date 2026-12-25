@@ -860,11 +860,14 @@ bool TryGetInlineFieldIconTexture(const AppController& app, const TrackerField& 
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)
     std::string mapPath;
     if (app.TryGetFieldIconMapTarget(field.Id, &field, rawValue, mapPath)) {
-        const std::string resolved = app.ResolveFieldIconAssetPath(mapPath); // empty = refused, so never opened
-        if (LoadTextureForResolvedPath(app, resolved, outIcon, outError)) {
-            return true;
+        // An empty result is a refusal (a path outside the scripts folder, or one that does not
+        // resolve): the raw path is never loaded in its place.
+        const std::string resolved = app.ResolveFieldIconAssetPath(mapPath);
+        if (resolved.empty()) {
+            outError = "Icon path is not an allowed asset path.";
+            return false;
         }
-        return false;
+        return LoadTextureForResolvedPath(app, resolved, outIcon, outError);
     }
 #endif
     if (field.Id != "priority") {
@@ -928,10 +931,11 @@ bool TryDrawFieldValueIcon(const AppController& app, const std::string& fieldId,
     std::string pathOrUrl;
     // Icon maps replace the whole cell; never steal focus from editable SingleSelect / other editors.
     if (!allowCellEdits && app.TryGetFieldIconMapTarget(fieldId, field, rawValue, pathOrUrl)) {
+        // An empty result is a refusal: the raw path is never loaded in its place, the cell keeps its text.
         const std::string resolved = app.ResolveFieldIconAssetPath(pathOrUrl);
         std::string err;
         SmatchetLoadedIconTexture icon;
-        if (LoadTextureForResolvedPath(app, resolved, icon, err)) {
+        if (!resolved.empty() && LoadTextureForResolvedPath(app, resolved, icon, err)) {
             const float maxEdge = ImGui::GetFrameHeight();
             DrawLoadedIconWithLazyTooltip(icon, maxEdge, tooltipsEnabled, [&]() {
                 return field ? DisplayValueForTrackerDateField(fieldId, field, rawValue) : std::string(rawValue);

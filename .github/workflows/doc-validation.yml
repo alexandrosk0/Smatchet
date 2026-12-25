@@ -95,6 +95,11 @@ env:
   # incl. third-party actions with no Node 24 release yet.
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
+# Least privilege: the token every job gets unless the job asks for more below.
+permissions:
+  contents: read
+  pull-requests: read
+
 jobs:
   # Auto-sync the shipped-plan INDEX on PR branches so authors never hand-run
   # `test-plan-index.sh --fix`. Concurrent-archive drift (postmortems.md

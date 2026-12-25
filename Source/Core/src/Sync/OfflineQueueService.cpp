@@ -169,6 +169,23 @@ bool ForceMinePayload(const PendingFieldEditRecord& row, std::string& out) {
     out = payload.dump();
     return true;
 }
+
+// "Use Mine" on a scalar conflict replays the queued payload byte for byte. The copy of the estimate the user did
+// not edit stays in: the server was readable, and the replay re-reads that estimate before it sends. False when
+// the stored payload holds no edit to send.
+bool ScalarMinePayload(const PendingFieldEditRecord& row, std::string& out) {
+    std::string parseErr;
+    nlohmann::json payload = smatchet::json_safe::ParseBounded(row.FieldsPayloadJson, parseErr);
+    if (!parseErr.empty() || !payload.is_object() || payload.empty()) {
+        return false;
+    }
+    if (TrackerFieldPayloadPure::IsTimetrackingPayload(payload) &&
+        !TrackerFieldPayloadPure::DropUntouchedEstimate(row.FieldId, payload)) {
+        return false;
+    }
+    out = row.FieldsPayloadJson;
+    return true;
+}
 } // namespace
 
 namespace OfflineFieldEditMergeDetail {
@@ -785,9 +802,11 @@ bool OfflineQueueService::ResolveFieldEditConflict(std::int64_t id, const std::s
     // their `{"id":...}` / array shape (#854 — a bare display string dead-letters with HTTP 400).
     // An `unverified` resolution ("Force Mine") keeps the original queued payload, minus an Original Estimate
     // edit's copy of the remaining estimate. A queued sprint / estimate edit is rebuilt in its own shape (sprint id /
-    // `timetracking` object).
-    const bool isRichText = (kind != "scalar" && kind != "unverified");
+    // `timetracking` object). A `scalar_mine` resolution ("Use Mine") keeps the queued payload as it is: the
+    // dialog's text can lack the user's value, or name it in a form the builder does not take (#3291).
     const bool isUnverified = (kind == "unverified");
+    const bool isScalarMine = (kind == "scalar_mine");
+    const bool isRichText = (kind != "scalar" && !isUnverified && !isScalarMine);
     try {
         try {
             auto existing = deps_.Cache()->LoadPendingFieldEdits();
@@ -795,15 +814,15 @@ bool OfflineQueueService::ResolveFieldEditConflict(std::int64_t id, const std::s
                 std::find_if(existing.begin(), existing.end(), [&](const auto& row) { return row.Id == id; });
             if (rowIt != existing.end()) {
                 const auto& row = *rowIt;
-                if (isUnverified) {
+                if (isUnverified || isScalarMine) {
                     // Force Mine: replay the original backend-format payload; only the conflict flag +
                     // bases are cleared by ResolveFieldEditConflict. An Original Estimate edit drops its copy
                     // of the remaining estimate, which could not be re-read: the replay then sends only the
                     // edited estimate, skips the re-fetch (#2332), and never writes that stale copy back.
                     std::string forced;
-                    if (!ForceMinePayload(row, forced)) {
+                    if (!(isScalarMine ? ScalarMinePayload(row, forced) : ForceMinePayload(row, forced))) {
                         LOG_WARN("OfflineQueueService::ResolveFieldEditConflict id=%lld field=%s — the queued "
-                                 "estimate payload holds no edited estimate; the edit stays suspended",
+                                 "payload holds no edit to send; the edit stays suspended",
                                  static_cast<long long>(id), row.FieldId.c_str());
                         return false;
                     }
@@ -1191,26 +1210,27 @@ OfflineQueueService::ResolveFieldEditScalarConflict(const PendingFieldEditRecord
     if (!OfflineFieldConflictPolicy::ServerMovedFromCapturedBase(row.HasOriginalValue, row.OriginalValue, theirs)) {
         return FieldEditConflictOutcome::Proceed; // server unchanged → replay the queued value.
     }
-    // The locally-applied display value is the user's intent ("mine"); a structured queued payload
-    // is backend format and not shown, so the field's pre-edit display stands in for it.
-    std::string mine = row.OriginalValue;
-    std::string queuedValue;
-    if (TrackerFieldPayloadPure::TryDescribeQueuedFieldValue(fid, fieldsPayload, false, queuedValue)) {
-        mine = std::move(queuedValue);
-    }
+    const std::shared_ptr<const TrackerField> catalogField = FindCatalogField(fid);
+    // "mine" is the queued value in readable form, or absent. The pre-edit value never stands in for it: the user
+    // would read it as their edit, and send it back (#3291).
+    std::string mine;
+    const bool mineKnown =
+        TrackerFieldPayloadPure::TryDescribeQueuedFieldValueReadable(fid, catalogField.get(), fieldsPayload, mine);
     LOG_WARN("TickOfflineFieldEdits: scalar conflict issue=%s field=%s — suspending replay pending user resolution",
              row.IssueKey.c_str(), fid.c_str());
     nlohmann::json ctx;
     ctx["kind"] = "scalar";
     ctx["base"] = row.OriginalValue;
-    ctx["mine"] = mine;
+    ctx["mineKnown"] = mineKnown;
+    if (mineKnown) {
+        ctx["mine"] = mine;
+    }
     ctx["theirs"] = theirs;
     ctx["fieldId"] = fid;
     // The resolver's hint and rejection text depend on what the field takes, and a Jira sprint is a custom field
     // whose id does not say so (#2513). The queued sprint payload shape needs no loaded catalog, and the catalog
     // check covers a sprint field queued in another shape. Other fields carry no kind member at all.
     std::string queuedSprintId;
-    const std::shared_ptr<const TrackerField> catalogField = FindCatalogField(fid);
     if (TrackerFieldPayloadPure::TryParseSprintAddPayload(fieldsPayload, queuedSprintId) ||
         (catalogField && TrackerFieldPayloadPure::IsSprintField(*catalogField))) {
         ctx["fieldKind"] = "sprint";
@@ -1529,6 +1549,16 @@ CreateLeftoverOutcome QueueLeftoversNoThrow(IOfflineQueueDeps& deps, const std::
     }
 }
 
+std::vector<std::string> StagedIdsOf(const IssueDraft& draft) {
+    std::vector<std::string> ids;
+    for (const StagedAttachment& file : draft.StagedAttachments) {
+        if (!file.StagedId.empty()) {
+            ids.push_back(file.StagedId);
+        }
+    }
+    return ids;
+}
+
 // A create with files waits while the active Jira site (or the account on it) is not the one it was queued for (the
 // pane has not synced with the new site yet). Asked again before each upload.
 bool IsOffSite(const std::string& backendKey) {
@@ -1550,6 +1580,7 @@ IssueCreateResult OfflineQueueService::RunLiveCreate(ITrackerIssueMutations& mut
                         "then create it again.";
         return refused;
     }
+    smatchet::staging::StagedCopyLeases::Lease lease = deps_.StagedLeases().Acquire(StagedIdsOf(draft));
     IssueDraft sending = draft;
     std::vector<std::shared_ptr<void>> holds; // each checked copy stays open until the uploads are over
     const bool uploads = mutations.SupportsAttachments();
@@ -1569,7 +1600,8 @@ IssueCreateResult OfflineQueueService::RunLiveCreate(ITrackerIssueMutations& mut
                                                         [&backendKey]() { return !IsOffSite(backendKey); });
     holds.clear();
     if (!result.Ok) {
-        return result; // the draft, or the row it is queued as, still owns its files
+        result.StagedLease = std::move(lease); // the draft, or the row it is queued as, still owns its files
+        return result;
     }
     if (!result.AttachmentLeftovers.empty()) {
         const CreateLeftoverOutcome leftovers = QueueLeftoversNoThrow(deps_, backendKey, result);
@@ -1579,6 +1611,7 @@ IssueCreateResult OfflineQueueService::RunLiveCreate(ITrackerIssueMutations& mut
                  result.IssueKey.c_str(), result.AttachmentLeftovers.size(), leftovers.Queued, leftovers.Rejected,
                  leftovers.NeedsReview, leftovers.Lost.size());
     }
+    lease.reset(); // the files the issue did not get have rows of their own now
     smatchet::sync::RemoveStagedCopiesNoLongerNamed(cache, deps_, result.UploadedStagedIds);
     return result;
 }

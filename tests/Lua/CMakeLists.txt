@@ -38,6 +38,8 @@ add_executable(SmatchetLuaTests
     LuaIssueCreateSpec.test.cpp
     LuaOsTime.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/IssueTableSerializer.cpp"
+    # Sandboxed load of a scenario's cell provider (Lua/LuaSandboxedFunctionLoad.h). Header-only.
+    LuaSandboxedFunctionLoad.test.cpp
     # Phase 6b: link the lifted, ImGui-free production TU directly so the
     # round-trip test exercises the real `smatchet::lua::InitLuaCore` body
     # (per the Phase-5 mcp-pure recipe -- production .cpp on the test target's
@@ -73,6 +75,8 @@ add_executable(SmatchetLuaTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Commands/CommandRegistry.cpp"
     # CommandRegistry.cpp saves the palette's recent commands through the config save queue.
     "${CMAKE_SOURCE_DIR}/Source/Core/src/ConfigSaveWorker.cpp"
+    # ConfigSaveWorker.cpp writes the panes file too.
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Panes.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigTempSweep.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Commands/FuzzyMatch.cpp"
 )

@@ -672,6 +672,13 @@ void SmatchetUI::drawPerFrameTicksAndHandlers(AppController& app, UiDrawSession&
                                     "free disk space and that the settings files are not locked."),
             ToastType::Error, 15000);
     }
+    // Saved views or the pane layout were replaced by defaults (#2898). Polled, because the panes load after startup.
+    ConfigManager::StartupConfigWarning layoutWarning;
+    if (ConfigManager::TakeLayoutFileWarning(layoutWarning)) {
+        SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.settings", "Settings"),
+                                              smatchet::ui::LayoutFileWarningText(layoutWarning), ToastType::Warning,
+                                              12000);
+    }
     // The startup banners wait for the cache open: the legacy-pending banner and the cache notice are produced by it.
     if (d.cfgInitialized && !d.offlineLegacyStartupBannerConsumed && !app.IsLocalCacheOpening()) {
         d.offlineLegacyStartupBannerConsumed = true;
@@ -1159,6 +1166,7 @@ void SmatchetUI::rebuildKeybindingCache(UiDrawSession& d) {
             pk.commandId = b.CommandId;
             pk.argsJson = b.ArgsJson;
             pk.actionIndex = static_cast<int>(i);
+            pk.repeats = b.CommandId == "ui.list.move_up" || b.CommandId == "ui.list.move_down";
             keybindingCache_.push_back(std::move(pk));
         }
     }
@@ -1290,7 +1298,7 @@ void SmatchetUI::dispatchKeybindings(AppController& app, UiDrawSession& d) {
     bool wheelFired = false;
     for (size_t i = 0; i < keybindingCache_.size(); ++i) {
         const ParsedKeybinding& pk = keybindingCache_[i];
-        if (!smatchet::ui::MatchHotkey(io, pk.hk)) {
+        if (!smatchet::ui::MatchHotkey(io, pk.hk, pk.repeats)) {
             continue;
         }
         // Audit #88: nothing runs behind a modal dialog. A command there could change or remove what the

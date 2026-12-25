@@ -75,6 +75,8 @@ TEST_CASE("IsFocusScopedGestureCommand: the list and splitter commands, and noth
     CHECK(IsFocusScopedGestureCommand("ui.list.move_up"));
     CHECK(IsFocusScopedGestureCommand("ui.list.remove"));
     CHECK(IsFocusScopedGestureCommand("ui.splitter.grow"));
+    CHECK(IsFocusScopedGestureCommand("ui.table.column_grow"));
+    CHECK_FALSE(IsFocusScopedGestureCommand("ui.table"));
     CHECK_FALSE(IsFocusScopedGestureCommand("view.panel.grow")); // names its panel, not the focused widget
     CHECK_FALSE(IsFocusScopedGestureCommand("ui.zoom.in"));
     CHECK_FALSE(IsFocusScopedGestureCommand("ui.list"));

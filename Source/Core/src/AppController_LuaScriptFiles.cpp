@@ -34,10 +34,6 @@ bool AppController::SaveAutomationScriptContent(const std::string& content, std:
     return luaScriptLibrary().SaveAutomationScriptContent(content, outError);
 }
 
-bool AppController::IsLuaScriptConsented(const std::string& resolvedPath, bool interactive, std::string& outReason) {
-    return luaScriptLibrary().IsLuaScriptConsented(resolvedPath, interactive, outReason);
-}
-
 VoidResult AppController::ApproveLuaScript(const std::string& scriptName) {
     return luaScriptLibrary().ApproveLuaScript(scriptName);
 }

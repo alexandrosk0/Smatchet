@@ -325,10 +325,9 @@ bool LuaScriptLibraryService::IsLuaScriptBytesConsented(const std::string& resol
         return true;
     }
 
-    outReason =
-        "Lua script is not approved — review it, then approve it before it can run "
-        "(command: lua.approve-script, or set lua_script_consent_enforced to false in smatchet_config.json). Path: " +
-        resolvedPath;
+    outReason = "Lua script is not approved — review it, then approve it before it can run "
+                "(lua.approve-script in the command palette). Path: " +
+                resolvedPath;
     LOG_WARN("Lua consent: blocked unapproved script path=%s", resolvedPath.c_str());
     if (interactive) {
         deps_.RequestScriptingWindowOpen();

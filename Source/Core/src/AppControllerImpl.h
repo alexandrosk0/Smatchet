@@ -59,9 +59,11 @@ struct AppController::Impl {
     /// The copies of files the user attached that are not uploaded yet. Set once by WireCoreServices, before any
     /// worker runs, and destroyed after every worker is joined.
     std::unique_ptr<smatchet::staging::AttachmentStagingStore> attachmentStaging_;
-    /// Worker. Adds the staged ids the queues refer to. False when they cannot be read in full (no cache, a
-    /// session-only one, one that is damaged, being replaced or not this user-data folder's default): nothing may then
-    /// be deleted.
+    /// The copies live creates are using.
+    smatchet::staging::StagedCopyLeases stagedLeases_;
+    /// Worker. Adds the staged ids the queues refer to (the leased ones are the caller's to add). False when they
+    /// cannot be read in full (no cache, a session-only one, one that is damaged, being replaced or not this user-data
+    /// folder's default): nothing may then be deleted.
     bool CollectStagedReferences(std::set<std::string>& out);
     /// UI thread, once the cache is open: a worker deletes old staged copies that no queue row refers to.
     void StartStagedAttachmentSweep();
@@ -253,6 +255,12 @@ struct AppController::Impl {
 
     /// TryRenderCachedLuaField helper — resolve the cell provider by field id, else by name.
     sol::protected_function* ResolveLuaFieldProvider(const std::string& fieldId, const TrackerField* fieldMeta);
+    /// ScenarioRegisterLuaCachedProvider helper — run SmatchetHooks.lua, then each of `extraScripts`, from
+    /// the scripts root in a sandbox until one defines `luaFnName`. Invalid when none does; `outLoadError`
+    /// then holds the last script's failure. UI thread only.
+    sol::protected_function LoadScenarioProviderFromScripts(const std::string& luaFnName,
+                                                            const std::vector<std::string>& extraScripts,
+                                                            std::string& outLoadError);
 
     // ---- Lua state lifecycle (sol-typed; moved off AppController.h). ----
     void InitLuaCore(sol::state& state);

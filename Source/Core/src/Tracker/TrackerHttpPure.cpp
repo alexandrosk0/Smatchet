@@ -12,21 +12,27 @@ namespace TrackerHttpPure {
 
 namespace {
 
+// "scheme://" in front of the authority. A "://" further on (in a path or a query) is not a scheme.
+bool HasScheme(const std::string& trimmed) {
+    const std::size_t sep = trimmed.find("://");
+    return sep != std::string::npos && sep > 0 && trimmed.find_first_of("/?#") == sep + 1;
+}
+
 // Strip scheme, userinfo, path/query, and an optional :port from a base URL, leaving the
 // bare host. Handles bracketed IPv6 (`[::1]:443`). Returns lowercased host.
 std::string HostFromBase(const std::string& rawBase) {
     std::string s = TrimCopyIsspace(rawBase);
-    const std::size_t scheme = s.find("://");
-    if (scheme != std::string::npos) {
-        s = s.substr(scheme + 3);
+    if (HasScheme(s)) {
+        s = s.substr(s.find("://") + 3);
     }
     // Cut at the first path/query/fragment delimiter.
     const std::size_t pathCut = s.find_first_of("/?#");
     if (pathCut != std::string::npos) {
         s = s.substr(0, pathCut);
     }
-    // Drop userinfo (user:pass@host).
-    const std::size_t at = s.find('@');
+    // Drop userinfo (user:pass@host). libcurl refuses an address with two '@'; the last one counts
+    // here so that "x@localhost:1@host" never passes for this machine.
+    const std::size_t at = s.rfind('@');
     if (at != std::string::npos) {
         s = s.substr(at + 1);
     }
@@ -98,13 +104,32 @@ bool IsLoopbackHost(const std::string& host) {
     return false;
 }
 
+namespace {
+
+constexpr std::size_t kHttpPrefixLen = 7; // strlen("http://")
+
+bool HasHttpPrefix(const std::string& trimmed) {
+    return ToLowerAsciiCopy(trimmed.substr(0, kHttpPrefixLen)) == "http://";
+}
+
+} // namespace
+
 bool ShouldUpgradeCleartextBase(const std::string& rawBase) {
     const std::string s = TrimCopyIsspace(rawBase);
-    // Case-insensitive "http://" prefix check; https:// and anything else => no upgrade.
-    if (ToLowerAsciiCopy(s).compare(0, 7, "http://") != 0) {
-        return false;
+    // libcurl sends a URL without a scheme over http://, so "tracker.example.com" is as cleartext as
+    // "http://tracker.example.com".
+    if (HasScheme(s) ? !HasHttpPrefix(s) : HostFromBase(s).empty()) {
+        return false; // another scheme, or nothing that names a host
     }
     return !IsLoopbackHost(s);
+}
+
+std::string UpgradeCleartextBase(const std::string& rawBase) {
+    if (!ShouldUpgradeCleartextBase(rawBase)) {
+        return rawBase;
+    }
+    const std::string trimmed = TrimCopyIsspace(rawBase);
+    return "https://" + (HasHttpPrefix(trimmed) ? trimmed.substr(kHttpPrefixLen) : trimmed);
 }
 
 long ParseRetryAfterSeconds(const std::string& value) {

@@ -29,6 +29,7 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -50,6 +51,16 @@ std::string PrecompiledChunk(const std::string& source) {
         maker.safe_script("return string.dump(load(source))", sol::script_pass_on_error);
     return res.valid() ? res.get<std::string>() : std::string();
 }
+
+/// A suffix no other run uses, in this process or another one: the scripts folder belongs to the executable,
+/// not to the user data folder, and a registered tool or setup script stays until the app exits.
+std::string UniqueStamp() {
+    static const std::string process = std::to_string(std::random_device{}());
+    static int count = 0; // tests run on the UI thread only
+    return process + "_" + std::to_string(++count);
+}
+
+std::string UniqueScriptName(const std::string& stem) { return stem + "_" + UniqueStamp() + ".lua"; }
 
 /// A script in the scripts folder, approved as written; revoked and deleted on destruction.
 class ScopedApprovedScript {
@@ -151,7 +162,7 @@ void RegisterPrecompiledFileCase(ImGuiTestEngine* engine) {
     t->TestFunc = [](ImGuiTestContext*) {
         AppController* app = SmatchetActiveUiTestAppController();
         IM_CHECK(app != nullptr);
-        const char* const kName = "smatchet_ui_test_precompiled.lua";
+        const std::string kName = UniqueScriptName("smatchet_ui_test_precompiled");
         const ScopedApprovedScript script(*app, kName, PrecompiledChunk("return 'ran'"));
         IM_CHECK(script.Approved());
 
@@ -170,7 +181,7 @@ void RegisterPrecompiledJobCase(ImGuiTestEngine* engine) {
         AutomationLog& log = AutomationLog::Of(*app);
         log.Clear();
 
-        const char* const kFlat = "smatchet_ui_test_precompiled_flat.lua";
+        const std::string kFlat = UniqueScriptName("smatchet_ui_test_precompiled_flat");
         const ScopedApprovedScript flat(*app, kFlat, PrecompiledChunk("log_info('flat probe ran')"));
         IM_CHECK(flat.Approved());
         app->RunFlatScriptAsync(kFlat);
@@ -178,7 +189,7 @@ void RegisterPrecompiledJobCase(ImGuiTestEngine* engine) {
         IM_CHECK_EQ(log.Count("flat probe ran"), 0);
         log.Clear();
 
-        const char* const kAuto = "smatchet_ui_test_precompiled_auto.lua";
+        const std::string kAuto = UniqueScriptName("smatchet_ui_test_precompiled_auto");
         const ScopedApprovedScript perTicket(
             *app, kAuto, PrecompiledChunk("log_info('auto probe ran') function process_ticket() end"));
         IM_CHECK(perTicket.Approved());
@@ -197,7 +208,7 @@ void RegisterCaughtJobLimitCase(ImGuiTestEngine* engine) {
         AutomationLog& log = AutomationLog::Of(*app);
         log.Clear();
 
-        const char* const kName = "smatchet_ui_test_caught_limit.lua";
+        const std::string kName = UniqueScriptName("smatchet_ui_test_caught_limit");
         const ScopedApprovedScript script(*app, kName,
                                           "local _, err = pcall(function() while true do end end)\n"
                                           "log_info('caught probe: ' .. tostring(err))\n"
@@ -231,7 +242,7 @@ void RegisterTicketsAfterLimitCase(ImGuiTestEngine* engine) {
 
         AutomationLog& log = AutomationLog::Of(*app);
         log.Clear();
-        const char* const kName = "smatchet_ui_test_ticket_limit.lua";
+        const std::string kName = UniqueScriptName("smatchet_ui_test_ticket_limit");
         // The first ticket uses up the job's limit, the others cost next to nothing.
         const ScopedApprovedScript script(*app, kName,
                                           "local first = true\n"
@@ -280,7 +291,7 @@ void RegisterSourceFileCase(ImGuiTestEngine* engine) {
     t->TestFunc = [](ImGuiTestContext*) {
         AppController* app = SmatchetActiveUiTestAppController();
         IM_CHECK(app != nullptr);
-        const char* const kName = "smatchet_ui_test_source.lua";
+        const std::string kName = UniqueScriptName("smatchet_ui_test_source");
         // A BOM and a shebang line, as an editor or a Unix user may leave them.
         const ScopedApprovedScript script(*app, kName, "\xEF\xBB\xBF#!/usr/bin/lua\nreturn 'ran ' .. args.who\n");
         IM_CHECK(script.Approved());
@@ -302,7 +313,7 @@ void RegisterPrecompiledSetupCase(ImGuiTestEngine* engine) {
         AutomationLog& log = AutomationLog::Of(*app);
         log.Clear();
 
-        const char* const kName = "smatchet_ui_test_precompiled_setup.lua";
+        const std::string kName = UniqueScriptName("smatchet_ui_test_precompiled_setup");
         const ScopedApprovedScript script(*app, kName, PrecompiledChunk("log_info('setup probe ran')"));
         IM_CHECK(script.Approved());
         app->RunLuaSetupScript(kName);
@@ -327,25 +338,24 @@ void RegisterReplayCase(ImGuiTestEngine* engine) {
     t->TestFunc = [](ImGuiTestContext*) {
         AppController* app = SmatchetActiveUiTestAppController();
         IM_CHECK(app != nullptr);
-        const char* const kName = "smatchet_ui_test_long_setup.lua";
-        const char* const kRegister = "mcp.register_tool({ name = '__long_setup_tool', description = 'probe',\n"
+        const std::string kName = UniqueScriptName("smatchet_ui_test_long_setup");
+        const std::string kTool = "__long_setup_tool_" + UniqueStamp();
+        const std::string kRegister = "mcp.register_tool({ name = '" + kTool +
+                                      "', description = 'probe',\n"
                                       "                    parameters_json = '{}' }, function() return 'late' end)\n";
-        // The loop ends by itself, well past the limit of one run. The time stamp keeps the bytes unique.
-        const ScopedApprovedScript script(
-            *app, kName,
-            "-- " + std::to_string(std::chrono::system_clock::now().time_since_epoch().count()) +
-                "\nfor i = 1, 1000000 do end\n" + kRegister);
+        // The loop ends by itself, well past the limit of one run.
+        const ScopedApprovedScript script(*app, kName, "for i = 1, 1000000 do end\n" + kRegister);
         IM_CHECK(script.Approved());
 
         // Stopped by the limit here, before it registers the tool, but on the active list from now on.
         app->RunLuaSetupScript(kName);
         std::string err;
         std::string summary;
-        app->ExecuteLuaMcpTool("__long_setup_tool", "{}", err);
+        app->ExecuteLuaMcpTool(kTool, "{}", err);
         IM_CHECK(err.find("not found") != std::string::npos);
         IM_CHECK(app->ExecuteLuaConsoleSnippet(kRegister, err, summary));
 
-        const std::string ret = app->ExecuteLuaMcpTool("__long_setup_tool", "{}", err);
+        const std::string ret = app->ExecuteLuaMcpTool(kTool, "{}", err);
         app->ConsumeScriptingWindowRequest();
         // The replay is stopped by the same limit, so it never registers the tool.
         IM_CHECK_STR_EQ(ret.c_str(), "");
