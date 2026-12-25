@@ -651,40 +651,6 @@ TrackerError GitHubClient::AddIssueCommentPlain(const TrackerConfig& cfg, const 
     return TrackerError::Ok();
 }
 
-std::string GitHubClient::BuildBrowseUrl(const TrackerConfig& cfg, const std::string& issueKey) const {
-    // Resolve the browse host once (api.github.com → github.com, or strip the
-    // Enterprise `/api/v3` suffix). Shared by issue/PR and commit keys.
-    // Issue #979 — base URL resolves from the live cfg like every other request.
-    const std::string resolvedBaseUrl = ResolveAuth(&cfg).BaseUrl;
-    auto browseHost = [&resolvedBaseUrl]() -> std::string {
-        std::string host = resolvedBaseUrl;
-        const std::string apiSuffix = "/api/v3";
-        if (host.size() > apiSuffix.size() &&
-            host.compare(host.size() - apiSuffix.size(), apiSuffix.size(), apiSuffix) == 0) {
-            host.resize(host.size() - apiSuffix.size());
-        } else if (host == "https://api.github.com") {
-            host = "https://github.com";
-        }
-        return host;
-    };
-
-    // github-commit-tracker-rows — commit keys (`owner/repo@sha`) route to the
-    // /commit/<sha> path. Checked first because the issue-key parser rejects the
-    // `@` shape anyway.
-    smatchet::github::ParsedCommitKey commitKey;
-    if (smatchet::github::ParseGitHubCommitKey(issueKey, commitKey)) {
-        return browseHost() +
-               smatchet::github::BuildCommitBrowseUrlSuffix(commitKey.Owner, commitKey.Repo, commitKey.Sha);
-    }
-
-    smatchet::github::ParsedIssueKey parsed;
-    if (!smatchet::github::ParseGitHubIssueKey(issueKey, parsed)) {
-        return "";
-    }
-    // https://github.com/<owner>/<repo>/issues/<n>.
-    return browseHost() + "/" + parsed.Owner + "/" + parsed.Repo + "/issues/" + std::to_string(parsed.Number);
-}
-
 // github-commit-tracker-rows — shared read-only message for commit-key mutations.
 static const char* const kCommitReadOnlyError = "GitHub commit rows are immutable history and cannot be edited";
 

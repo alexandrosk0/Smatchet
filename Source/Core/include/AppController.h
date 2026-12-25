@@ -986,7 +986,11 @@ class AppController : public IAppThreading,
                            TrackerFieldCatalogResult& outCatalog, std::string& outError) const;
 
     std::string BuildIssueBrowseUrl(const TrackerConfig& cfg, const std::string& issueKey) const;
-    static std::string BuildJqlSearchUrl(const TrackerConfig& cfg, const std::string& jql);
+    /// The focused tracker's own search page for a view query; empty when it has none. Makes no request.
+    std::string BuildQueryBrowseUrl(const TrackerConfig& cfg, const std::string& query) const;
+    /// A view query, in the syntax of the tracker `backendKey` names, that lists only `issueKey`; empty when that
+    /// tracker cannot write one. Independent of the panes' live contexts, which a hidden pane loses. No I/O.
+    static std::string BuildIssueKeyQuery(const std::string& backendKey, const std::string& issueKey);
 
     /// The focused catalog as an immutable snapshot: the pointer is copied under the catalog mutex, so a catalog
     /// fetch, snapshot restore or backend switch landing on a worker thread swaps in a new generation instead of

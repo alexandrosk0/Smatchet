@@ -533,6 +533,12 @@ class FakeTrackerClient : public ITrackerBackend,
         return browseUrlBase_.empty() ? std::string() : browseUrlBase_ + issueKey;
     }
 
+    /// Opt-in search page for a view query: empty keeps the default, a tracker without one. UI thread only.
+    void SetQueryBrowseUrlBase(std::string base) { queryBrowseUrlBase_ = std::move(base); }
+    std::string BuildQueryBrowseUrl(const TrackerConfig& /*cfg*/, const std::string& query) const override {
+        return queryBrowseUrlBase_.empty() ? std::string() : queryBrowseUrlBase_ + query;
+    }
+
     // --- ITrackerFieldCatalog editmeta + per-project component surface ------------------------
     // Used by EditMetaCacheService (AppController-decomp Phase 1). FetchIssueEditMeta is keyed by
     // issueId with a static fallback; FetchProjectComponents is keyed by projectKey. Both record
@@ -1392,6 +1398,7 @@ class FakeTrackerClient : public ITrackerBackend,
 
   private:
     std::string browseUrlBase_;
+    std::string queryBrowseUrlBase_;
     /// The next scripted reply for a collaboration write, else success.
     static TrackerError PopWriteReply(std::deque<TrackerError>& replies) {
         if (replies.empty()) {

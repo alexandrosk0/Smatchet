@@ -2217,7 +2217,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearIssueSearch.cpp"
     # Slice 2 (same plan) — the GitHub shells. GitHubIssueSearch.cpp is free functions;
     # GitHubClientHttp.test.cpp instantiates GitHubClient, whose vtable spans
-    # GitHubClient.cpp + GitHubActivityFeed.cpp (both linked here). Their pure/support
+    # GitHubClient.cpp + GitHubBrowseUrls.cpp + GitHubActivityFeed.cpp (all linked here). Their pure/support
     # deps (GitHubClientHelpers, GitHubQueryFromJql, GitHubFetchPlan,
     # GitHubIssueSearchMapping, GitHubCommentMappingPure, GitHubActivityFeedPure,
     # GitHubCommitsParse, LabelEditDiffPure, BackendAuditTrail) are all already linked.
@@ -2236,6 +2236,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubProjectsV2.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubIssueSearch.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubClient.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubBrowseUrls.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubActivityFeed.cpp"
     # Gap-map Tier-2 close-out — GitHubCommitsForUser, the last backend HTTP shell
     # outside the rig. Same loopback fixture; its deps (GitHubCommitsParse,

@@ -240,4 +240,13 @@ class ITrackerIssueReader {
     virtual std::string BuildBrowseUrl(const TrackerConfig& /*cfg*/, const std::string& /*issueKey*/) const {
         return {};
     }
+
+    /// The service's own search page for a view query; empty when there is none. Makes no request.
+    virtual std::string BuildQueryBrowseUrl(const TrackerConfig& /*cfg*/, const std::string& /*query*/) const {
+        return {};
+    }
+
+    /// A view query, in this tracker's syntax, that returns only this issue; empty when it cannot be written.
+    /// Makes no request.
+    virtual std::string BuildIssueKeyQuery(const std::string& /*issueKey*/) const { return {}; }
 };

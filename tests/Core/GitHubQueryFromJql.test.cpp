@@ -459,6 +459,7 @@ TEST_CASE("TranslateJqlToGitHubSearch — key clause populates KeyFilter, no que
     const auto r = TranslateJqlToGitHubSearch("key = \"alexandrosk0/Smatchet#42\"", "", "");
     CHECK(r.Ok);
     CHECK(r.KeyFilter == "alexandrosk0/Smatchet#42");
+    CHECK(r.IncludePullRequests); // the number can be a pull request's
     CHECK(r.Query.empty());
     CHECK(r.Warning.empty());
 }

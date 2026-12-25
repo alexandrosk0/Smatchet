@@ -62,6 +62,7 @@ class LinearClient : public ITrackerBackend,
     std::string ResolveDisplayValue(const std::string& fieldId, const TrackerField* field,
                                     const std::string& value) const override;
     std::string BuildBrowseUrl(const TrackerConfig& cfg, const std::string& issueKey) const override;
+    std::string BuildIssueKeyQuery(const std::string& issueKey) const override;
 
     // === ITrackerFieldCatalog ===
     Result<TrackerFieldCatalogResult, TrackerError> FetchFieldCatalog(const TrackerConfig& cfg,
