@@ -632,6 +632,7 @@ bool ImageToJsonLocked(const TrackerConfig& configIn, ConsentSource consent, nlo
     j["migrated_action_keys_v1"] = config.MigratedActionKeysV1;
     j["migrated_tab_keys_v1"] = config.MigratedTabKeysV1;
     j["migrated_grid_column_keys_v1"] = config.MigratedGridColumnKeysV1;
+    j["migrated_table_column_keys_v1"] = config.MigratedTableColumnKeysV1;
     j["migrated_global_keys_v1"] = config.MigratedGlobalKeysV1;
     j["migrated_shortcuts_help_v1"] = config.MigratedShortcutsHelpV1;
     j["migrated_grid_search_focus_hotkey_v1"] = config.MigratedGridSearchFocusHotkeyV1;

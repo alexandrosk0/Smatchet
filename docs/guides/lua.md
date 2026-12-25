@@ -156,7 +156,7 @@ Global Smatchet application commands.
 
 - `preflight_err ~= ""` only for **pre-flight** problems (e.g. cache missing for offline queue, internal error before a result table exists). When `preflight_err == ""`, `result` is always a table.
 - **Blocking:** for live creates, the call waits on the background create pipeline (`std::future::get()`), so the UI thread blocks until the tracker responds (same idea as running a create to completion).
-- **Live create** — `result.ok`, `result.issue_key`, `result.error` mirror the internal create outcome. On validation failure, `result.missing_field_ids` is an array of field ids. If attachments failed after a successful create, `result.attachment_failures` is an array of `{ path = "...", reason = "..." }`.
+- **Live create** — `result.ok`, `result.issue_key`, `result.error` mirror the internal create outcome. On validation failure, `result.missing_field_ids` is an array of field ids. If attachments failed after a successful create, `result.attachment_failures` is an array of `{ path = "...", reason = "..." }`, and `result.attachments_queued` is how many of them wait in the offline queue and are sent later (absent when none). It does not say which ones. The other files are not sent automatically: some may be in the offline queue's failed list, and one whose reply was lost may already be on the issue, so check the issue before attaching a file again.
 - **Offline queue** — on success: `result.ok == true`, `result.offline_queued_id` set, and `result.issue_key == "offline:<id>"` (synthetic key for scripts). On queue failure: `result.ok == false`, `result.error` set.
 
 ### `tracker` compatibility (global)
@@ -179,6 +179,8 @@ Calls any command in the unified command registry — the same registry behind t
 This includes the `view.*` (saved-view CRUD, `view.refresh_active{full=true}`, `view.save_active`, `view.dashboard.*`) and `pane.*` (grid-pane scripting) groups, and `issue.new_draft`. The pane group: `pane.list`, `pane.focus{id=...}` (or `{index=N}`, 1-based, or `{last=true}`), `pane.next` / `pane.prev`, `pane.new` / `pane.duplicate` / `pane.split{direction=...}` (direction advisory), `pane.close{id=...}` (focused pane when omitted), `pane.reopen` (the last closed pane, up to five), and `pane.rename{title=..., id=...}` (session-scoped label override).
 
 **Destructive commands require explicit confirmation.** Lua is a non-UI automation source: a command flagged destructive (e.g. `view.delete`, `cache.recreate`, `app.quit`) is **blocked** with `error.code = "confirm-required"` unless the args table carries `__confirm = true`. This must be a deliberate per-call flag — the binding never auto-confirms on your behalf (security audit 2026-06-13 #2/#3). Use `__dry_run = true` to preview without mutating.
+
+**Do not forward an MCP tool's arguments to `commands.invoke`.** The call then comes from your approved script, with whatever `__confirm` the client put in, and checks that apply only to MCP callers do not see the client. Call fixed command names from a tool.
 
 ```lua
 -- Destructive: must pass __confirm explicitly, else confirm-required.
@@ -431,6 +433,7 @@ This section is for contributors changing the C++ side of the Lua surface. The b
 | `AppController_LuaStubs.cpp` | No-op stubs that link when Lua is compiled out |
 | `LuaAutomationHost.cpp` | Automation log and error sinks |
 | `Source/Core/include/Lua/LuaHookGuard.h` | The RAII instruction-count hook (`kLuaHookInstructionBudget`) |
+| `Source/Core/include/Lua/LuaSandboxedFunctionLoad.h` | Runs consent-checked script bytes in a sandbox and returns one function they define (scenario cell providers) |
 
 `Source/Core/CMakeLists.txt` compiles the six `AppController_LuaBindings*.cpp` sources only when `SMATCHET_WITH_LUA_AUTOMATION` is ON and `AppController_LuaStubs.cpp` only when it is OFF.
 

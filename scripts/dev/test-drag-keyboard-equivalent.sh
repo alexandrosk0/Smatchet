@@ -8,18 +8,23 @@
 #
 # A drag source is a line of code under Source/ (ThirdParty excluded) holding one of
 #   BeginDragDropSource(   IsMouseDragging(   GetMouseDragDelta(   ImGuiTableFlags_Reorderable
+#   ImGuiTableFlags_Resizable
 # Comment-only lines never count. Each one needs, on its own line or within the three lines above it, ONE of:
 #   // keyboard-equivalent: <command.id>[, <command.id>...]
 #       every id must be registered (its quoted id appears in a file under Source/Core/src/Commands/) and bound
-#       by default (its quoted id appears in Source/Core/src/Config/KeybindingsConfig.cpp);
+#       by default (its quoted id appears in Source/Core/src/Config/KeybindingsConfig.cpp); a ui.table.* id also needs
+#       a ResizeTableColumnFromKeys("<id>") call in the file for the id of the table the marker is on: the call
+#       makes that table answer the key. Comments do not count. One marker speaks for one table: a flags constant
+#       that two tables share is checked for the first of them only;
 #   // keyboard-equivalent: native(<why>)
 #       the gesture's keyboard path is ImGui's own, or the drag test is not a gesture; <why> says so;
 #   SMATCHET_DEVIATION(rule=drag-without-command; reason=...; owner=...; revisit=...)
 #       a genuinely mouse-only drag, with a dated revisit.
 #
-# Pending sites: a site in a file another open plan holds is listed in PENDING below with the follow-up it waits
-# on. It prints a WARN and does not fail, so the gate can land before the held files are free. `--strict` makes
-# every WARN a failure; the follow-up flips it on when the last pending site is marked.
+# Pending sites: a site that cannot have a marker yet is listed in PENDING below with the text its line holds and
+# the follow-up it waits on. It prints a WARN and does not fail. In that file every line with the same text is
+# pending; another kind of drag source still fails. `--strict` makes every WARN a failure. The list is empty now,
+# and tests/bats runs the real tree with `--strict`.
 #
 # Modes:
 #   (no args) | --check   check the repo (or $DRAG_KBD_ROOT, a git work tree).
@@ -36,7 +41,7 @@
 set -uo pipefail
 
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
-PATTERN='BeginDragDropSource\(|IsMouseDragging\(|GetMouseDragDelta\(|ImGuiTableFlags_Reorderable'
+PATTERN='BeginDragDropSource\(|IsMouseDragging\(|GetMouseDragDelta\(|ImGuiTableFlags_Reorderable|ImGuiTableFlags_Resizable'
 CONTEXT_LINES=3
 COMMANDS_DIR="Source/Core/src/Commands"
 BINDINGS_FILE="Source/Core/src/Config/KeybindingsConfig.cpp"
@@ -44,14 +49,16 @@ MARKER_RE='keyboard-equivalent:'
 DEVIATION_RE='SMATCHET_DEVIATION\(rule=drag-without-command;[^)]*reason='
 ID_RE='^[a-z][a-z0-9_]*(\.[a-z0-9_]+)+$'
 
-# Sites whose files another open plan holds. "<path>|<what waits>". Overridable for the selftest.
-DEFAULT_PENDING='Source/Core/src/Ui/SmatchetViewsDashboardUi_widgets.cpp|views-dashboard row reorder: rebind Alt+Up/Down to ui.list.* (shared-dropdown-recents lock)'
+# "<path>|<text on the source line>|<what waits>". Overridable for the selftest.
+DEFAULT_PENDING=''
 
-pending_reason() { # <path>  -> prints the reason when the path is pending
-    local want="$1" line
+pending_reason() { # <path> <source-line-text>  -> prints the reason when that site is pending
+    local want="$1" text="$2" line rest
     while IFS= read -r line; do
         [ -n "$line" ] || continue
-        [ "${line%%|*}" = "$want" ] && { printf '%s\n' "${line#*|}"; return 0; }
+        [ "${line%%|*}" = "$want" ] || continue
+        rest="${line#*|}"
+        [[ "$text" == *"${rest%%|*}"* ]] && { printf '%s\n' "${rest#*|}"; return 0; }
     done <<< "${DRAG_KBD_PENDING-$DEFAULT_PENDING}"
     return 1
 }
@@ -63,9 +70,21 @@ id_registered() { git -C "$1" grep -qF --untracked -e "\"$2\"" -- "$COMMANDS_DIR
 # id_bound <root> <id> — the quoted id appears in the default keybinding table.
 id_bound() { git -C "$1" grep -qF --untracked -e "\"$2\"" -- "$BINDINGS_FILE" 2>/dev/null; }
 
+# code_only <file> — the file with comments blanked, line numbers kept.
+code_only() { sed -E -e 's@/\*([^*]|\*+[^*/])*\*+/@@g' -e 's@^[[:space:]]*(/?\*).*$@@' -e 's@//.*$@@' "$1"; }
+
+# table_at <file> <line> — the id of the table whose flags are on <line>: the BeginTable the line sits in, or the
+# next one when the flags are a constant declared above it.
+table_at() {
+    local re='BeginTable\("[^"]+"' found
+    found="$(code_only "$1" | sed -n "$(($2 > CONTEXT_LINES ? $2 - CONTEXT_LINES : 1)),$2p" | grep -oE "$re" | tail -n 1)"
+    [ -n "$found" ] || found="$(code_only "$1" | sed -n "$2,$(($2 + 8))p" | grep -oE "$re" | head -n 1)"
+    found="${found#*\"}"; printf '%s' "${found%\"}"
+}
+
 # check_marker <root> <path> <line> <marker-text> — prints a problem, or nothing when the marker is sound.
 check_marker() {
-    local root="$1" rest id ids
+    local root="$1" rest id ids table
     rest="$(trim "${4#*"$MARKER_RE"}")"
     # Strip a trailing comment terminator or text after the list.
     rest="${rest%%\*/*}"
@@ -86,6 +105,14 @@ check_marker() {
         if ! [[ "$id" =~ $ID_RE ]]; then printf 'is not a command id: "%s"' "$id"; return 0; fi
         if ! id_registered "$root" "$id"; then printf 'names %s, which no file under %s registers' "$id" "$COMMANDS_DIR"; return 0; fi
         if ! id_bound "$root" "$id"; then printf 'names %s, which %s does not bind by default' "$id" "$BINDINGS_FILE"; return 0; fi
+        if [[ "$id" == ui.table.* ]]; then
+            table="$(table_at "$root/$2" "$3")"
+            if [ -z "$table" ]; then printf 'names %s, but no BeginTable("<id>" is near it' "$id"; return 0; fi
+            if ! code_only "$root/$2" | grep -F "ResizeTableColumnFromKeys(\"$table\")" >/dev/null; then
+                printf 'names %s, but the file never calls ResizeTableColumnFromKeys("%s")' "$id" "$table"
+                return 0
+            fi
+        fi
     done
     return 0
 }
@@ -122,7 +149,7 @@ check_root() {
         if printf '%s\n' "$ctx" | grep -qE "$DEVIATION_RE"; then
             continue
         fi
-        if why="$(pending_reason "$path")"; then
+        if why="$(pending_reason "$path" "$text")"; then
             echo "  WARN  $path:$line drag source with no keyboard equivalent yet — pending: $why"
             warn=$((warn + 1))
             continue
@@ -177,6 +204,8 @@ if [ "${1:-}" = "--selftest" ]; then
     expect 1 "GetMouseDragDelta is a drag source" "$d" "B.cpp:1 drag source"
     new_case; put B.cpp 'flags |= ImGuiTableFlags_Reorderable;\n'
     expect 1 "a reorderable table is a drag source" "$d" "B.cpp:1 drag source"
+    new_case; put B.cpp 'flags |= ImGuiTableFlags_Resizable;\n'
+    expect 1 "a resizable table is a drag source" "$d" "B.cpp:1 drag source"
     new_case; put B.cpp '// IsMouseDragging( in a comment\n * BeginDragDropSource( in a block comment\n'
     expect 0 "a comment that names the call is not a drag source" "$d" "scanned 1 drag source"
     new_case; put B.cpp '// keyboard-equivalent: ui.list.nope\nImGui::IsMouseDragging(0);\n'
@@ -196,6 +225,24 @@ if [ "${1:-}" = "--selftest" ]; then
     new_case; printf 'MakeBinding("Ctrl+Alt+PageUp", "view.panel.grow", "{}");\n' >> "$d/$BINDINGS_FILE"
     put B.cpp '// keyboard-equivalent: ui.list.move_up, view.panel.grow\nImGui::IsMouseDragging(0);\n'
     expect 0 "a list of registered, bound ids passes" "$d" "scanned 2 drag source"
+    new_case; printf 'c.Name = "ui.table.column_grow";\n' >> "$d/Source/Core/src/Commands/Cmds.cpp"
+    printf 'MakeBinding("Shift+Alt+=", "ui.table.column_grow", "{}");\n' >> "$d/$BINDINGS_FILE"
+    marked='// keyboard-equivalent: ui.table.column_grow\nflags |= ImGuiTableFlags_Resizable;\n'
+    put B.cpp "$marked"
+    expect 1 "a table marker with no table fails" "$d" 'no BeginTable("<id>" is near it'
+    put B.cpp "${marked}ImGui::BeginTable(\"t\", 2, flags);\n"
+    expect 1 "a table marker with no resize call fails" "$d" 'never calls ResizeTableColumnFromKeys("t")'
+    put B.cpp "${marked}ImGui::BeginTable(\"t\", 2, flags);\n// ResizeTableColumnFromKeys(\"t\");\nx(); // ResizeTableColumnFromKeys(\"t\")\n/* ResizeTableColumnFromKeys(\"t\") */\ny(); /* ResizeTableColumnFromKeys(\"t\") */ z();\n"
+    expect 1 "a resize call in a comment does not count" "$d" 'never calls ResizeTableColumnFromKeys("t")'
+    put B.cpp "${marked}ImGui::BeginTable(\"t\", 2, flags);\nResizeTableColumnFromKeys(\"other\");\n"
+    expect 1 "a resize call for another id does not count" "$d" 'never calls ResizeTableColumnFromKeys("t")'
+    put B.cpp "${marked}ImGui::BeginTable(\"t\", 2, flags);\nResizeTableColumnFromKeys(\"t\");\n"
+    expect 0 "a table marker with the resize call passes" "$d" "scanned 2 drag source"
+    second='ImGui::BeginTable("u", 2,\n// keyboard-equivalent: ui.table.column_grow\nImGuiTableFlags_Resizable);\n'
+    put B.cpp "${marked}ImGui::BeginTable(\"t\", 2, flags);\nResizeTableColumnFromKeys(\"t\");\n$second"
+    expect 1 "a second marked table without its own call fails" "$d" 'never calls ResizeTableColumnFromKeys("u")'
+    put B.cpp "${marked}ImGui::BeginTable(\"t\", 2, flags);\nResizeTableColumnFromKeys(\"t\");\n${second}ResizeTableColumnFromKeys(\"u\");\n"
+    expect 0 "two marked tables with a call each pass" "$d" "scanned 3 drag source"
     new_case; put B.cpp '// SMATCHET_DEVIATION(rule=drag-without-command; reason=mouse-only paint; owner=ui; revisit=2099-01-01)\nImGui::IsMouseDragging(0);\n'
     expect 0 "a drag-without-command deviation passes" "$d" "scanned 2 drag source"
     new_case; put B.cpp '// keyboard-equivalent: ui.list.move_up\n\n\n\nImGui::IsMouseDragging(0);\n'
@@ -204,9 +251,11 @@ if [ "${1:-}" = "--selftest" ]; then
     expect 0 "a marker within three lines counts" "$d" "scanned 2 drag source"
     new_case; mkdir -p "$d/Source/Core/ThirdParty/x"; printf 'ImGui::IsMouseDragging(0);\n' > "$d/Source/Core/ThirdParty/x/T.cpp"; git -C "$d" add -A
     expect 0 "ThirdParty is not scanned" "$d" "scanned 1 drag source"
-    new_case; put B.cpp 'ImGui::IsMouseDragging(0);\n'; PENDING_OVERRIDE='Source/Core/src/Ui/B.cpp|waits on a sibling plan'
+    new_case; put B.cpp 'ImGui::IsMouseDragging(0);\n'; PENDING_OVERRIDE='Source/Core/src/Ui/B.cpp|IsMouseDragging(|waits on a sibling plan'
     expect 0 "a pending site warns and passes" "$d" "pending: waits on a sibling plan"
     expect 1 "--strict fails a pending site" "$d" "--strict: 1 pending" 1
+    put B.cpp 'ImGui::IsMouseDragging(0);\nImGui::GetMouseDragDelta(0);\n'
+    expect 1 "another drag source in a pending file fails" "$d" "B.cpp:2 drag source with no keyboard equivalent"
     PENDING_OVERRIDE=''
     new_case; rm -rf "$d/Source"; expect 2 "a tree with no Source/ is an infra error" "$d" "no Source/"
     new_case; rm -rf "$d/Source/Core/src/Commands"; mkdir -p "$d/Source/Core/src/Commands"; git -C "$d" add -A

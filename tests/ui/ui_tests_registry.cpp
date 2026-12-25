@@ -18,6 +18,7 @@ extern "C" void SmatchetRegisterHelpMarkerKeyboardFocusTests(ImGuiTestEngine* en
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)
 extern "C" void SmatchetRegisterMcpLuaFreshStateRaceTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterAutomationReloadHooksRaceTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterScenarioLuaProviderBindTests(ImGuiTestEngine* engine);
 #endif
 #if defined(SMATCHET_WITH_MCP)
 extern "C" void SmatchetRegisterMcpLiveHttpAuthTests(ImGuiTestEngine* engine);
@@ -42,6 +43,7 @@ extern "C" void SmatchetRegisterAttachmentCommentsTests(ImGuiTestEngine* engine)
 extern "C" void SmatchetRegisterPlanDocViewerExternalOpenTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterNotificationCenterTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterLocalCacheNoticeTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterStartupConfigToastTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterLeftViewHistoryTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterFuncSizeWindowRenderSmokeTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterFuncSizePreferencesTabsTests(ImGuiTestEngine* engine);
@@ -80,6 +82,7 @@ extern "C" void SmatchetRegisterCommandPaletteInputRecoveryTests(ImGuiTestEngine
 extern "C" void SmatchetRegisterCommandPaletteCancelTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterDialogContractFormTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterGestureKeysTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterDatePickerTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterGlobalActionKeysTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterGridFacetChipsTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterGridSearchApplyTests(ImGuiTestEngine* engine);
@@ -120,6 +123,7 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)
     SmatchetRegisterMcpLuaFreshStateRaceTests(engine);
     SmatchetRegisterAutomationReloadHooksRaceTests(engine);
+    SmatchetRegisterScenarioLuaProviderBindTests(engine);
 #endif
 #if defined(SMATCHET_WITH_MCP)
     SmatchetRegisterMcpLiveHttpAuthTests(engine);
@@ -143,6 +147,7 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
     SmatchetRegisterPlanDocViewerExternalOpenTests(engine);
     SmatchetRegisterNotificationCenterTests(engine);
     SmatchetRegisterLocalCacheNoticeTests(engine);
+    SmatchetRegisterStartupConfigToastTests(engine);
     SmatchetRegisterLeftViewHistoryTests(engine);
     SmatchetRegisterFuncSizeWindowRenderSmokeTests(engine);
     SmatchetRegisterFuncSizePreferencesTabsTests(engine);
@@ -191,6 +196,7 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
     SmatchetRegisterWhisperHotkeyCaptureTests(engine);
 #endif
     SmatchetRegisterGestureKeysTests(engine);
+    SmatchetRegisterDatePickerTests(engine);
     SmatchetRegisterGlobalActionKeysTests(engine);
 #if defined(SMATCHET_WITH_AI)
     SmatchetRegisterAiAssistantPanelDockSwapTests(engine);

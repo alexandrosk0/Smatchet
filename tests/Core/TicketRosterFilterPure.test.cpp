@@ -10,6 +10,8 @@
 #include "doctest/doctest.h"
 
 using smatchet::DecidePaneRosterRead;
+using smatchet::OrderTicketsByIds;
+using smatchet::OrderTicketsLikeRoster;
 using smatchet::PaneRosterRead;
 using smatchet::RetainTicketsInKeepSet;
 
@@ -75,4 +77,40 @@ TEST_CASE("DecidePaneRosterRead: a recorded non-empty set reads exactly its ids"
 TEST_CASE("DecidePaneRosterRead: a retirement tombstone reads nothing unless the caller just saved a row") {
     CHECK(DecidePaneRosterRead(true, true, false) == PaneRosterRead::Nothing);
     CHECK(DecidePaneRosterRead(true, true, true) == PaneRosterRead::OwnedIds);
+}
+
+TEST_CASE("OrderTicketsByIds: rows take the listed order and the others follow as they were") {
+    std::vector<CachedTicket> rows = Roster({"P-2", "A-1", "A-10", "P-1", "A-2"});
+    CHECK(OrderTicketsByIds(rows, {"A-1", "A-2", "A-10"}));
+    CHECK(Ids(rows) == std::vector<std::string>({"A-1", "A-2", "A-10", "P-2", "P-1"}));
+}
+
+TEST_CASE("OrderTicketsByIds: a roster already in order is left alone") {
+    std::vector<CachedTicket> rows = Roster({"A-1", "A-2", "A-10", "P-1"});
+    CHECK_FALSE(OrderTicketsByIds(rows, {"A-1", "A-2", "A-10"}));
+    CHECK_FALSE(OrderTicketsByIds(rows, {"A-1", "A-7", "A-2", "A-10"})); // a listed id with no row
+    CHECK_FALSE(OrderTicketsByIds(rows, {"A-1", "A-2", "A-10", "P-1", "A-11"}));
+    CHECK_FALSE(OrderTicketsByIds(rows, {}));
+    CHECK(Ids(rows) == std::vector<std::string>({"A-1", "A-2", "A-10", "P-1"}));
+
+    std::vector<CachedTicket> none;
+    CHECK_FALSE(OrderTicketsByIds(none, {"A-1"}));
+}
+
+TEST_CASE("OrderTicketsByIds: the first place of a repeated id counts, and rows keep their content") {
+    std::vector<CachedTicket> rows = Roster({"A-3", "A-2", "A-1"});
+    rows[0].fieldValues["summary"] = "three";
+    CHECK(OrderTicketsByIds(rows, {"A-1", "A-2", "A-1", "A-3"}));
+    CHECK(Ids(rows) == std::vector<std::string>({"A-1", "A-2", "A-3"}));
+    CHECK(rows[2].GetFieldValue("summary") == "three");
+}
+
+TEST_CASE("OrderTicketsLikeRoster: a refresh keeps the shown order and puts new rows last") {
+    std::vector<CachedTicket> read = Roster({"A-1", "A-10", "A-11", "A-2"});
+    CHECK(OrderTicketsLikeRoster(read, Roster({"A-2", "A-9", "A-1", "A-10"})));
+    CHECK(Ids(read) == std::vector<std::string>({"A-2", "A-1", "A-10", "A-11"}));
+
+    std::vector<CachedTicket> seed = Roster({"A-1", "A-10", "A-2"});
+    CHECK_FALSE(OrderTicketsLikeRoster(seed, {})); // nothing shown yet: the read's own order stands
+    CHECK(Ids(seed) == std::vector<std::string>({"A-1", "A-10", "A-2"}));
 }
