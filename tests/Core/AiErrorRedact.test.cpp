@@ -319,3 +319,8 @@ TEST_CASE("RedactProviderErrorBody strips Basic-auth and raw api-key header line
         CHECK(out.find("BEARER [REDACTED]") != std::string::npos);
     }
 }
+
+TEST_CASE("RedactProviderErrorBody knows keys by their shape only" * doctest::test_suite("[high-risk]")) {
+    // Pinned gap: a gateway's key without a known prefix or field name goes through.
+    CHECK(RedactProviderErrorBody("<td>zz99-opaque-gateway-key</td>") == "<td>zz99-opaque-gateway-key</td>");
+}

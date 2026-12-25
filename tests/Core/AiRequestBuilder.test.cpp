@@ -62,3 +62,12 @@ TEST_CASE("BuildClientConfig applies the streaming total timeout") {
     TrackerConfig cfg;
     CHECK(BuildClientConfig(cfg, AiProvider::OpenAi).TotalTimeoutMs == 600000);
 }
+
+TEST_CASE("BuildClientConfig leaves the shared OpenAI client without an address when a local one is refused (#3082)") {
+    // Pinned bug: that client takes an empty BaseUrl for api.openai.com (AiWireIntrospect.test.cpp).
+    TrackerConfig cfg;
+    cfg.AiBaseUrl = "http://192.168.1.50:1234";
+    cfg.AiDeepSeekBaseUrl = "http://10.0.0.7:8000";
+    CHECK(BuildClientConfig(cfg, AiProvider::OllamaOpenAiCompat).BaseUrl.empty());
+    CHECK(BuildClientConfig(cfg, AiProvider::DeepSeek).BaseUrl.empty());
+}
