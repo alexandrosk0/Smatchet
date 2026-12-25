@@ -4,6 +4,7 @@
 #include "Json/BoundedJsonParse.h"
 #include "MarkdownConvert.h"
 #include "StringUtil.h"
+#include "Tracker/JqlUserDisplayPure.h"
 #include "Tracker/ParentHierarchyPure.h"
 #include "Tracker/TrackerFieldOptionLookup.h"
 #include "Tracker/TrackerFieldValueParseExplain.h"
@@ -839,6 +840,228 @@ bool TryDescribeQueuedFieldValue(const std::string& fieldId, const nlohmann::jso
     }
     out = it->dump();
     return true;
+}
+
+namespace {
+
+// The names a field's value is queued under when that is not the catalog id (BuildFieldPayload of each client).
+struct QueuedFieldAlias {
+    const char* FieldId;
+    const char* PlaneKey;
+    const char* LinearKey;
+};
+const QueuedFieldAlias kQueuedFieldAliases[] = {
+    {"summary", "name", "title"},        {"status", "state", "stateId"},  {"sprint", "cycle", nullptr},
+    {"assignee", nullptr, "assigneeId"}, {"labels", nullptr, "labelIds"}, {"project", nullptr, "projectId"},
+};
+
+const nlohmann::json* FindQueuedValue(const std::string& fieldId, const nlohmann::json& payload) {
+    if (!payload.is_object()) {
+        return nullptr;
+    }
+    const auto own = payload.find(fieldId);
+    if (own != payload.end()) {
+        return &(*own);
+    }
+    // A field edit queues one member, so an alias counts only when it is the whole payload.
+    if (payload.size() != 1) {
+        return nullptr;
+    }
+    for (const QueuedFieldAlias& alias : kQueuedFieldAliases) {
+        if (fieldId != alias.FieldId) {
+            continue;
+        }
+        for (const char* key : {alias.PlaneKey, alias.LinearKey}) {
+            if (key != nullptr && payload.begin().key() == key) {
+                return &payload.begin().value();
+            }
+        }
+    }
+    return nullptr;
+}
+
+std::string CatalogLabel(const TrackerField* field, const std::string& idOrName) {
+    return field != nullptr ? ResolveOptionLabel(field->AllowedValueOptions, idOrName) : std::string();
+}
+
+// A string is shown as its option's label, else as it is, unless it is an account / record id. Free text is
+// never taken for an id.
+bool DescribeQueuedString(const TrackerField* field, const std::string& text, std::string& out) {
+    const bool freeText = field != nullptr && field->Family == TrackerFieldFamily::Text;
+    std::string label = freeText ? std::string() : CatalogLabel(field, text);
+    if (label.empty() && !freeText && jql_user_display::LooksLikeAccountId(text)) {
+        return false;
+    }
+    out = label.empty() ? text : std::move(label);
+    return true;
+}
+
+// A number is the value itself only in a number field; elsewhere it is an option's id (a Linear priority).
+bool DescribeQueuedNumber(const TrackerField* field, const nlohmann::json& number, std::string& out) {
+    std::string text = number.dump();
+    if (field != nullptr && field->Family == TrackerFieldFamily::Number) {
+        // Number edits are queued as doubles: 5 is stored as 5.0, and the grid shows it as 5.
+        if (text.size() > 2 && text.compare(text.size() - 2, 2, ".0") == 0) {
+            text.resize(text.size() - 2);
+        }
+        out = std::move(text);
+        return true;
+    }
+    std::string label = CatalogLabel(field, text);
+    if (label.empty()) {
+        return false;
+    }
+    out = std::move(label);
+    return true;
+}
+
+// One option / user / component object, its `child` aside: the catalog label of its id, else a name it carries.
+bool DescribeQueuedOption(const TrackerField* field, const nlohmann::json& option, std::string& out) {
+    if (!option.is_object()) {
+        return false;
+    }
+    std::string id;
+    for (const char* key : {"id", "accountId", "groupId"}) {
+        const auto it = option.find(key);
+        if (it == option.end() || !(it->is_string() || it->is_number_integer())) {
+            continue;
+        }
+        id = it->is_string() ? it->get<std::string>() : it->dump();
+        std::string label = CatalogLabel(field, id);
+        if (!label.empty()) {
+            out = std::move(label);
+            return true;
+        }
+    }
+    for (const char* key : {"displayName", "value", "name", "key"}) {
+        const auto it = option.find(key);
+        if (it == option.end() || !it->is_string()) {
+            continue;
+        }
+        std::string name = it->get<std::string>();
+        // A status the catalog does not know is queued with its id as its name.
+        if (!name.empty() && name != id) {
+            out = std::move(name);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool DescribeQueuedObject(const TrackerField* field, const nlohmann::json& value, std::string& out) {
+    std::string parent;
+    if (!DescribeQueuedOption(field, value, parent)) {
+        return false;
+    }
+    const auto child = value.find("child");
+    if (child != value.end()) {
+        std::string childLabel;
+        if (!DescribeQueuedOption(field, *child, childLabel)) {
+            return false;
+        }
+        parent += " > " + childLabel;
+    }
+    out = std::move(parent);
+    return true;
+}
+
+// A GitHub Projects v2 edit: `{fieldId, value}`, where `value` is null (cleared) or holds one typed member.
+bool IsProjectV2Edit(const nlohmann::json& value) {
+    return value.is_object() && value.size() == 2 && value.contains("fieldId") && value.contains("value") &&
+           (value["value"].is_null() || value["value"].is_object());
+}
+
+bool DescribeProjectV2Edit(const TrackerField* field, const nlohmann::json& edit, std::string& out) {
+    const nlohmann::json& typed = edit["value"];
+    if (typed.is_null()) {
+        out.clear();
+        return true;
+    }
+    if (typed.size() != 1) {
+        return false;
+    }
+    const std::string kind = typed.begin().key();
+    const nlohmann::json& content = typed.begin().value();
+    if (kind == "number" && content.is_number()) {
+        return DescribeQueuedNumber(field, content, out);
+    }
+    if (!content.is_string()) {
+        return false;
+    }
+    std::string text = content.get<std::string>();
+    if (kind != "text" && kind != "date") {
+        text = CatalogLabel(field, text); // an option or iteration id
+        if (text.empty()) {
+            return false;
+        }
+    }
+    out = std::move(text);
+    return true;
+}
+
+// Every value but an array.
+bool DescribeQueuedItem(const TrackerField* field, const nlohmann::json& value, std::string& out) {
+    if (value.is_null()) {
+        out.clear();
+        return true;
+    }
+    if (value.is_string()) {
+        return DescribeQueuedString(field, value.get<std::string>(), out);
+    }
+    if (value.is_boolean()) {
+        out = value.get<bool>() ? "true" : "false";
+        return true;
+    }
+    if (value.is_number()) {
+        return DescribeQueuedNumber(field, value, out);
+    }
+    if (IsProjectV2Edit(value)) {
+        return DescribeProjectV2Edit(field, value, out);
+    }
+    return value.is_object() && DescribeQueuedObject(field, value, out);
+}
+
+// Every item, joined. False when one has no readable form: a partial list would misstate the edit.
+bool DescribeQueuedItems(const TrackerField* field, const nlohmann::json& items, std::string& out) {
+    std::vector<std::string> labels;
+    labels.reserve(items.size());
+    for (const nlohmann::json& item : items) {
+        std::string label;
+        if (!DescribeQueuedItem(field, item, label)) {
+            return false;
+        }
+        labels.push_back(std::move(label));
+    }
+    out = JoinStrings(labels, ", ");
+    return true;
+}
+
+} // namespace
+
+bool TryDescribeQueuedFieldValueReadable(const std::string& fieldId, const TrackerField* field,
+                                         const nlohmann::json& payload, std::string& out) {
+    std::string sprintId;
+    if (TryParseSprintAddPayload(payload, sprintId)) {
+        std::string label = CatalogLabel(field, sprintId);
+        out = label.empty() ? std::move(sprintId) : std::move(label);
+        return true;
+    }
+    if (IsTimetrackingPayload(payload)) {
+        return TryDescribeQueuedFieldValue(fieldId, payload, false, out);
+    }
+    const nlohmann::json* const value = FindQueuedValue(fieldId, payload);
+    if (value == nullptr) {
+        // `<fieldId>_html`: text, shown as it is stored.
+        return TryDescribeQueuedFieldValue(fieldId, payload, false, out);
+    }
+    if (value->is_array()) {
+        return DescribeQueuedItems(field, *value, out);
+    }
+    if (fieldId == "assignee" && value->is_string()) {
+        // Plane and GitHub queue several people as one text of ids or logins, which never hold a comma.
+        return DescribeQueuedItems(field, SplitCommaSeparatedTrimmed(value->get_ref<const std::string&>()), out);
+    }
+    return DescribeQueuedItem(field, *value, out);
 }
 
 const char* OtherEstimateFieldId(const std::string& fieldId) {

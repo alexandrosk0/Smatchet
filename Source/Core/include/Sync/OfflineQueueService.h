@@ -148,15 +148,16 @@ class OfflineQueueService {
     std::vector<DeadPendingFieldEdit> GetDeadPendingFieldEdits() const;
 
     /// Replace the queued payload with a user-resolved version and clear the conflict flag.
-    /// The edit will be retried on the next TickOfflineFieldEdits pass. `kind` (text|scalar|
+    /// The edit will be retried on the next TickOfflineFieldEdits pass. `kind` (text|scalar|scalar_mine|
     /// unverified, ADR-0016) selects how the resolution is applied: `text` reconverts
     /// `resolvedValue` Markdown→ADF/HTML via `richKind` (`markdown`: unchanged) into the payload key; `scalar` rebuilds
     /// the payload via the production `BuildFieldPayload` builder so a structured field keeps its
     /// `{"id":...}` / array shape (a bare display string dead-letters with HTTP 400 — #854; string
-    /// fields come back bare, verbatim write is the no-schema fallback); `unverified` ("Force
-    /// Mine") replays the queued payload unchanged and only clears the conflict state + bases. A queued
-    /// sprint / estimate edit is rebuilt in its own shape. Returns true when the edit was re-queued; false
-    /// when it stays suspended (row gone, cache error, or a value that names no sprint / estimate).
+    /// fields come back bare, and without the field's schema only a queued plain text is replaced); `scalar_mine` ("Use
+    /// Mine") replays the queued payload byte for byte and ignores `resolvedValue`; `unverified` ("Force Mine") replays
+    /// the queued payload unchanged and only clears the conflict state + bases. A queued sprint / estimate edit is
+    /// rebuilt in its own shape. Returns true when the edit was re-queued; false when it stays suspended (row gone,
+    /// cache error, or a value the field does not take).
     bool ResolveFieldEditConflict(std::int64_t id, const std::string& resolvedValue, const std::string& richKind,
                                   const std::string& kind = std::string("text"));
 
@@ -234,7 +235,8 @@ class OfflineQueueService {
     /// divergence, or unverifiable re-fetch) was recorded and the row must be skipped this pass.
     /// `RetryTransient` = a transient re-fetch failure for a based row that has not yet hit the
     /// attempt cap → bump attempts and try again next tick (never a silent replay).
-    enum class FieldEditConflictOutcome { Proceed, Suspend, RetryTransient };
+    /// `Held` = the settings named another site by the end of the re-fetch → skip, nothing recorded.
+    enum class FieldEditConflictOutcome { Proceed, Suspend, RetryTransient, Held };
 
     /// Pre-replay conflict gate. Dispatches rich (3-way text merge) vs scalar (2-way display
     /// compare) based on which base the row captured, performing the single server re-fetch and
@@ -248,11 +250,22 @@ class OfflineQueueService {
     /// catalog snapshot's lifetime, so a concurrent catalog swap cannot free it. Used by scalar
     /// conflict-resolution (#854) to rebuild the structured payload via the production builder.
     std::shared_ptr<const TrackerField> FindCatalogField(const std::string& fieldId) const;
+    /// What a conflict resolution needs to turn text into `row`'s payload shape. Both are null when the active tracker
+    /// site is not the row's own (`OtherSite`: its fields and option ids mean nothing there, #2979) or its catalog
+    /// lacks the field; `Mutations` alone is null when that tracker takes no edits.
+    struct RowFieldSchema {
+        bool OtherSite = false;
+        std::shared_ptr<const TrackerField> Field;
+        std::shared_ptr<ITrackerIssueMutations> Mutations;
+    };
+    RowFieldSchema FieldSchemaForRow(const PendingFieldEditRecord& row) const;
     /// ResolveFieldEditConflict's `scalar` rebuild: `resolvedValue` in the field's own payload shape, into
-    /// `payload`. False (payload untouched) when the field's builder rejects the value — the edit stays
+    /// `payload`: a multi-value field gets one item per value and an option name its id. False (payload untouched)
+    /// when the text cannot be mapped to the field's values or the field's builder rejects them — the edit stays
     /// suspended rather than replaying a shape the tracker would reject.
-    bool RebuildScalarResolutionPayload(const PendingFieldEditRecord& row, nlohmann::json& payload,
-                                        const std::string& payloadKey, const std::string& resolvedValue) const;
+    bool RebuildScalarResolutionPayload(const PendingFieldEditRecord& row, const RowFieldSchema& schema,
+                                        nlohmann::json& payload, const std::string& payloadKey,
+                                        const std::string& resolvedValue) const;
 
     /// Record a `kind:"unverified"` conflict (server value couldn't be read) and suspend the row.
     /// Context: `{kind:"unverified", mine, fieldId}`. Always returns Suspend.
@@ -262,7 +275,8 @@ class OfflineQueueService {
 
     /// Scalar 2-way conflict gate: compare the captured display base against the re-fetched
     /// display value via `ServerMovedFromBase`. On divergence records a `kind:"scalar"` conflict
-    /// and returns Suspend; otherwise Proceed.
+    /// and returns Suspend; otherwise Proceed. The context's `mine` is the queued value in readable form; when it
+    /// has none, `mineKnown` is false and there is no `mine`.
     FieldEditConflictOutcome ResolveFieldEditScalarConflict(const PendingFieldEditRecord& row,
                                                             const nlohmann::json& fieldsPayload,
                                                             const CachedTicket& fresh, ISyncCache* cache,
@@ -282,6 +296,10 @@ class OfflineQueueService {
                                   const std::string& payloadKey, bool isAdf, const TextMerge::MergeResult& merged,
                                   const std::string& baseMd, const std::string& mineMd, const std::string& theirsMd,
                                   ISyncCache* cache, FieldEditReplayTally& tally);
+
+    /// True when the settings name another site than the edit was queued for: it stays queued, no attempt spent, and
+    /// its error says why.
+    bool HoldFieldEditForOtherSite(const PendingFieldEditRecord& row, ISyncCache& cache, FieldEditReplayTally& tally);
 
     /// Replay a single queued field edit: attempt-cap gate, payload parse, 3-way merge, the
     /// tracker mutation, and the success / transport-retry / rejection / archive bookkeeping.

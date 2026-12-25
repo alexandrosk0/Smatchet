@@ -13,5 +13,5 @@ A catalog field without a `Family` keeps `TrackerFieldFamily::Unknown`, and `Fie
 ## Concrete next action
 
 - Add one test that takes the field catalog of each tracker client from the HTTP fixtures and checks `FieldEditSupportsOfflineQueue` for every field that is not read-only and that `FetchIssueEditMeta` marks editable.
-- In the same test, check that `TryDescribeQueuedFieldValue` finds the queued text in each `BuildFieldPayload` result, which is what the offline conflict dialog shows.
+- In the same test, check that `TryDescribeQueuedFieldValueReadable` finds the queued text in each `BuildFieldPayload` result, which is what the offline conflict dialog shows.
 - Check too that the editor which commits each such field leaves a conflict base, rich or scalar. The long-text editor left none for a tracker without rich text, and only the review of the whole branch saw it.

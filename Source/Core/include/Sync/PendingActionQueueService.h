@@ -43,11 +43,11 @@ namespace sync {
 /// not be read; the set is then incomplete and must not be used to delete anything.
 bool CollectStagedReferences(ISyncCache& cache, std::set<std::string>& out);
 
-/// Worker only. Delete each copy in `stagedIds` that no queued or failed row names any more. A draft queued twice
-/// names one copy in two rows, so the row that used a copy cannot delete it alone. Call after the caller's own row is
-/// gone. When the rows cannot be read nothing is deleted; the startup sweep removes the copies later. Unlike the sweep
-/// (AppController::Impl::CollectStagedReferences) it does not check which cache file this is: it only removes ids its
-/// caller just used, which are random and named by no other user-data folder.
+/// Worker only. Delete each copy in `stagedIds` that no queued or failed row names and no live create leases. A draft
+/// queued twice names one copy in two rows, so the row that used a copy cannot delete it alone. Call after the caller's
+/// own row is gone. When the rows cannot be read nothing is deleted; the startup sweep removes the copies later. Unlike
+/// the sweep (AppController::Impl::CollectStagedReferences) it does not check which cache file this is: it only removes
+/// ids its caller just used, which are random and named by no other user-data folder.
 void RemoveStagedCopiesNoLongerNamed(ISyncCache* cache, IOfflineQueueDeps& deps,
                                      const std::vector<std::string>& stagedIds);
 } // namespace sync
@@ -116,17 +116,20 @@ class PendingActionQueueService {
         int Successes = 0;
         int Failures = 0;
         bool TransportDown = false; ///< a send failed on the network: the pass stops there
-        bool OffSite = false;       ///< an upload was held because another Jira site is active
+        bool OffSite = false;       ///< an upload was held because another site or account is active
     };
 
-    SubmitOutcome Enqueue(PendingActionKind kind, const std::string& backendKey, const std::string& issueKey,
-                          const std::string& payloadJson, const char* state);
+    /// `cfg` is the config the action was submitted with: it names the account the row belongs to.
+    SubmitOutcome Enqueue(const TrackerConfig& cfg, PendingActionKind kind, const std::string& backendKey,
+                          const std::string& issueKey, const std::string& payloadJson, const char* state);
     /// One replay pass over this context's rows (worker). Returns the delay before the next pass.
     std::chrono::seconds RunReplayPass(ISyncCache& cache, const SendInterfaces& send, const std::string& backendKey);
-    void ReplayOne(ISyncCache& cache, const SendInterfaces& send, const TrackerConfig& cfg,
-                   const PendingActionRecord& row, ReplayTally& tally);
+    void ReplayOne(ISyncCache& cache, const SendInterfaces& send, const PendingActionRecord& row, ReplayTally& tally);
     /// True when a queued comment must wait because a file it refers to is still being uploaded.
     static bool WaitsForAttachments(ISyncCache& cache, const PendingActionRecord& row);
+    /// True when the settings name another site or account than the row was queued for: it stays queued, no attempt
+    /// spent, and its error says why.
+    static bool HoldForOtherAccount(ISyncCache& cache, const TrackerConfig& cfg, const PendingActionRecord& row);
     /// Persist this pass's `sending` claim on the row. False when another pass or process holds or changed it, or the
     /// write failed: the row is then not this pass's to check, write or send.
     bool ClaimRow(ISyncCache& cache, const PendingActionRecord& row, ReplayTally& tally);
