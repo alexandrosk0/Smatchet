@@ -1508,7 +1508,9 @@ void AppController::WarmIssueTypeEditMetaAtStartAsync(TrackerConfig trackerCfgFo
     if (components_) {
         components_->WarmForActiveTicketsAsync(trackerCfgForWorker);
     }
-    editMeta_->WarmIssueTypeEditMetaAtStartAsync(std::move(trackerCfgForWorker));
+    if (editMeta_) { // absent in a controller that was never Initialize()d (a headless embedder, a test)
+        editMeta_->WarmIssueTypeEditMetaAtStartAsync(std::move(trackerCfgForWorker));
+    }
 }
 
 void AppController::WarmIssueEditMetaAsync(const std::string& issueId) { editMeta_->WarmIssueEditMetaAsync(issueId); }

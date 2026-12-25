@@ -15,6 +15,7 @@
 #include "GridLiveContext.h"
 #include "LocalCacheManager.h"
 #include "Persistence/ISyncCache.h"
+#include "Sync/TicketSyncService.h"
 
 #include <SQLiteCpp/SQLiteCpp.h>
 
@@ -211,8 +212,10 @@ TEST_CASE("pane roster: a change probe issued before a local edit does not undo 
     const char* const kNewer = "2026-01-02T03:09:05.000+0000";
     rig.Adapter.CacheShared()->SaveTickets(
         kKey, {withStamp("A-1", "one", "To Do", kHeld), withStamp("A-2", "two", "To Do", kHeld)});
-    std::unique_ptr<smatchet_tests::FakeTrackerClient> client = std::make_unique<smatchet_tests::FakeTrackerClient>();
-    client->SetFetchIssuesResult({withStamp("A-1", "one", "To Do", kHeld), withStamp("A-2", "two", "Done", kNewer)});
+    std::unique_ptr<smatchet_tests::FakeTrackerClient> client =
+        std::make_unique<smatchet_tests::FakeTrackerClient>("Jira");
+    smatchet_tests::FakeTrackerClient* const tracker = client.get();
+    tracker->SetFetchIssuesResult({withStamp("A-1", "one", "To Do", kHeld), withStamp("A-2", "two", "To Do", kHeld)});
     rig.Adapter.SetBackend(std::move(client), kKey);
     rig.Adapter.SetLastTrackerConnectivityState(ITicketSyncDeps::ConnectivityState::AuthenticatedReachable);
     rig.Adapter.PublishOwnedTicketIds({"A-1", "A-2"});
@@ -226,7 +229,19 @@ TEST_CASE("pane roster: a change probe issued before a local edit does not undo 
         std::make_shared<const std::vector<TrackerField>>(std::vector<TrackerField>(1, status));
 
     TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Jira";
+    cfg.Domain = "pane-roster.example";
     cfg.TicketChangeMonitorEnabled = true;
+    const ViewsStore views;
+    pane->ticketSync_ = std::make_unique<TicketSyncService>(rig.Adapter);
+    rig.App.SyncWithBackend(&cfg, &views); // only a pane that has synced is probed (#3023)
+    REQUIRE(WaitUntil([&]() {
+        rig.App.mainThreadDispatcher.Drain();
+        rig.App.TickStreamingApply();
+        return !rig.App.IsSyncPendingOrActive();
+    }));
+    rig.Adapter.SetLastTrackerConnectivityState(ITicketSyncDeps::ConnectivityState::AuthenticatedReachable);
+    tracker->SetFetchIssuesResult({withStamp("A-1", "one", "To Do", kHeld), withStamp("A-2", "two", "Done", kNewer)});
     rig.App.TickChangeMonitors(cfg); // the silent baseline
     pane->nextChangePollAt = std::chrono::steady_clock::time_point();
     const std::chrono::system_clock::time_point anchor = pane->changeSinceAnchor;
@@ -248,6 +263,7 @@ TEST_CASE("pane roster: a change probe issued before a local edit does not undo 
     }));
     CHECK(statusOf("A-1") == "Done");
     CHECK(pane->changeSinceAnchor == anchor); // the skipped row is read again by the next probe
+    pane->ticketSync_.reset();                // before the adapter it reads
 }
 
 TEST_CASE("pane roster: a refresh of an empty roster lists the owned rows in the order the sync recorded") {

@@ -278,3 +278,24 @@ TEST_CASE("EnsurePaneLiveSyncStarted (#3306): the retry of a failed sync waits w
     CHECK(rig.Pane->initialSyncKicked);
     CHECK(rig.PumpUntilFetched());
 }
+
+TEST_CASE("TickChangeMonitors (#3023): a pane that never synced is not probed with the focused pane's query") {
+    GitHubPaneRig rig;
+    GridContextDepsAdapter adapter(rig.App, *rig.Pane);
+    adapter.SetBackend(std::make_unique<QueryRecordingBackend>("GitHub", rig.Queries));
+    REQUIRE(rig.App.OpenLocalCacheFileForTest(ConfigManager::GetUserDataDirectory() + "pane_scope_test.sqlite"));
+    adapter.SetLastTrackerConnectivityState(ITicketSyncDeps::ConnectivityState::AuthenticatedReachable);
+    REQUIRE(rig.App.GetLastTrackerConnectivityState() == TrackerConnectivityState::AuthenticatedReachable);
+    TrackerField status;
+    status.Id = "status";
+    status.Name = "Status";
+    rig.Pane->fieldCatalog.AvailableFields =
+        std::make_shared<const std::vector<TrackerField>>(std::vector<TrackerField>(1, status));
+    rig.Cfg.TicketChangeMonitorEnabled = true;
+    rig.App.TickChangeMonitors(rig.Cfg);
+    rig.Pane->nextChangePollAt = std::chrono::steady_clock::time_point();
+    rig.App.TickChangeMonitors(rig.Cfg);
+    // A dispatched probe pushes the next poll out; a skipped pane is asked again as soon as it has synced.
+    CHECK(rig.Pane->nextChangePollAt == std::chrono::steady_clock::time_point());
+    CHECK(rig.Queries->Get().empty());
+}

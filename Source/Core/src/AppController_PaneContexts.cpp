@@ -149,17 +149,19 @@ struct MonitorProbeResult {
 
 // The config and views a pane is probed with (UI thread): those of the pane's latest sync session - its query, its
 // repository / project, its fields and its active view - with the monitor's own settings from the global `cfg`.
-// A pane whose service has not started a session keeps the focused config, its query replaced by the kick stamp.
+// The caller has checked that a session started (PaneHasSyncSession).
 void ResolveMonitorProbeConfig(const GridLiveContext& ctx, const TrackerConfig& cfg, MonitorProbeJob& job) {
     TrackerConfig sessionCfg;
-    const bool sessionStarted = ctx.ticketSync_ && ctx.ticketSync_->LastSessionConfig(sessionCfg, job.Views);
-    job.Cfg = smatchet::sync::ChooseMonitorProbeConfig(cfg, sessionStarted, std::move(sessionCfg), ctx.lastSyncedJql);
+    (void)ctx.ticketSync_->LastSessionConfig(sessionCfg, job.Views);
+    job.Cfg = smatchet::sync::ChooseMonitorProbeConfig(cfg, std::move(sessionCfg));
 }
+
+bool PaneHasSyncSession(const GridLiveContext& ctx) { return ctx.ticketSync_ && ctx.ticketSync_->SessionEpoch() != 0; }
 
 // Worker half of one monitor cycle. False = soft failure (logged by the cycle): the caller skips the apply.
 bool RunMonitorProbe(MonitorProbeJob& job, MonitorProbeResult& result) {
-    // A pane with a session probes with the views that session ran (the bucket's active view can name another
-    // pane's view); only a pane that has not synced yet falls back to its config's saved bucket.
+    // The views the pane's session ran (the bucket's active view can name another pane's view); its config's saved
+    // bucket when the session recorded none.
     ViewsStore loadedViews;
     if (!job.Views) {
         loadedViews = ConfigManager::LoadViewsOrBootstrap(job.Cfg);
@@ -920,6 +922,10 @@ void AppController::TickChangeMonitors(const TrackerConfig& cfg) {
                                             paneRecentlyVisible, syncActive, ctx.nextChangePollAt)) {
             continue;
         }
+        // No session yet: the pane has no query of its own to probe with (#3023). Polled once its first sync has run.
+        if (!PaneHasSyncSession(ctx)) {
+            continue;
+        }
         // First poll per context: establish a SILENT baseline (seed the anchor + next-poll time,
         // no fetch, no toast) so enabling the monitor on an already-populated pane does not
         // replay the whole view as "changes".
@@ -947,7 +953,7 @@ void AppController::TickChangeMonitors(const TrackerConfig& cfg) {
         const std::uint64_t capturedGeneration = ctx.backendGeneration_.load();
         // Sync epoch at issue time: a streaming sync that starts while the probe is in flight writes
         // rows newer than the probe saw, so the apply drops the probe when this moved.
-        const std::uint64_t capturedSyncEpoch = ctx.ticketSync_ ? ctx.ticketSync_->SessionEpoch() : 0;
+        const std::uint64_t capturedSyncEpoch = ctx.ticketSync_->SessionEpoch();
         const std::chrono::system_clock::time_point sinceAnchor = ctx.changeSinceAnchor;
         // polledAt = the instant we ISSUE this poll; the next poll's anchor advances to it so a
         // change landing DURING the fetch is caught next round (no gap).

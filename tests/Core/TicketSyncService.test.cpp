@@ -3144,11 +3144,10 @@ TEST_CASE("Monitor probe config: an unfocused pane is probed with its own sessio
     const TrackerConfig focused = FocusedPaneConfigForProbe();
     // GitHub pane A (repo X) is unfocused while pane B (repo Y) has focus: A's probe must run against repo X,
     // or the membership reconcile reads A's rows as having left the view and drops them.
-    const TrackerConfig probed =
-        ChooseMonitorProbeConfig(focused, /*sessionStarted=*/true, UnfocusedPaneSessionConfigForProbe(), "stale-kick");
+    const TrackerConfig probed = ChooseMonitorProbeConfig(focused, UnfocusedPaneSessionConfigForProbe());
     CHECK(probed.GitHubOwner == "owner");
     CHECK(probed.GitHubRepo == "repo-x");
-    CHECK(probed.JqlQuery == "is:open label:pane-a"); // the session's query, never the kick stamp's
+    CHECK(probed.JqlQuery == "is:open label:pane-a"); // the session's query
     CHECK(probed.SelectedFields == std::vector<std::string>{"summary", "assignee"});
     // The monitor's own settings stay global.
     CHECK(probed.TicketChangeMonitorEnabled);
@@ -3160,27 +3159,9 @@ TEST_CASE("Monitor probe config: an empty session query is the backend's default
     using smatchet::sync::ChooseMonitorProbeConfig;
     TrackerConfig session = UnfocusedPaneSessionConfigForProbe();
     session.JqlQuery.clear();
-    const TrackerConfig probed =
-        ChooseMonitorProbeConfig(FocusedPaneConfigForProbe(), true, session, "creator=currentUser()");
+    const TrackerConfig probed = ChooseMonitorProbeConfig(FocusedPaneConfigForProbe(), session);
     CHECK(probed.JqlQuery.empty());
     CHECK(probed.GitHubRepo == "repo-x");
-}
-
-TEST_CASE("Monitor probe config: before a session the focused config is kept, its query from the kick stamp") {
-    using smatchet::sync::ChooseMonitorProbeConfig;
-    const TrackerConfig focused = FocusedPaneConfigForProbe();
-    // The session config is ignored when no session started (the service hands out an untouched default).
-    TrackerConfig probed =
-        ChooseMonitorProbeConfig(focused, /*sessionStarted=*/false, UnfocusedPaneSessionConfigForProbe(), "kicked");
-    CHECK(probed.JqlQuery == "kicked");
-    CHECK(probed.GitHubRepo == "repo-y");
-    CHECK(probed.SelectedFields == focused.SelectedFields);
-    CHECK(probed.TicketChangeMonitorIntervalSec == 45);
-
-    // Nothing known about the pane: the focused config's query stands.
-    probed = ChooseMonitorProbeConfig(focused, false, TrackerConfig(), "");
-    CHECK(probed.JqlQuery == "is:open label:focused");
-    CHECK(probed.GitHubRepo == "repo-y");
 }
 
 TEST_CASE("Monitor probe config: a token saved after the pane's sync reaches its probes on the same site") {
@@ -3195,7 +3176,7 @@ TEST_CASE("Monitor probe config: a token saved after the pane's sync reaches its
     global.ApiToken = "fresh-token"; // the user saved a new token; only the focused pane re-synced
     global.JqlQuery = "project = B";
 
-    const TrackerConfig probed = ChooseMonitorProbeConfig(global, true, session, "");
+    const TrackerConfig probed = ChooseMonitorProbeConfig(global, session);
     CHECK(probed.ApiToken == "fresh-token");
     CHECK(probed.Email == "dev@acme.test");
     CHECK(probed.JqlQuery == "project = A"); // the pane's own query still wins
@@ -3208,7 +3189,7 @@ TEST_CASE("Monitor probe config: a token saved after the pane's sync reaches its
     planeSession.PlaneApiKey = "old-key";
     TrackerConfig planeGlobal = planeSession;
     planeGlobal.PlaneApiKey = "new-key";
-    CHECK(ChooseMonitorProbeConfig(planeGlobal, true, planeSession, "").PlaneApiKey == "new-key");
+    CHECK(ChooseMonitorProbeConfig(planeGlobal, planeSession).PlaneApiKey == "new-key");
 }
 
 TEST_CASE("Monitor probe config: a pane on another site or account keeps its own secrets") {
@@ -3222,14 +3203,14 @@ TEST_CASE("Monitor probe config: a pane on another site or account keeps its own
     TrackerConfig otherSite = session;
     otherSite.Domain = "other.atlassian.net";
     otherSite.ApiToken = "other-token";
-    TrackerConfig probed = ChooseMonitorProbeConfig(otherSite, true, session, "");
+    TrackerConfig probed = ChooseMonitorProbeConfig(otherSite, session);
     CHECK(probed.Domain == "acme.atlassian.net");
     CHECK(probed.ApiToken == "acme-token"); // never the other site's token against this host
 
     TrackerConfig otherAccount = session;
     otherAccount.Email = "someone-else@acme.test";
     otherAccount.ApiToken = "someone-else-token";
-    probed = ChooseMonitorProbeConfig(otherAccount, true, session, "");
+    probed = ChooseMonitorProbeConfig(otherAccount, session);
     CHECK(probed.Email == "dev@acme.test");
     CHECK(probed.ApiToken == "acme-token");
 
@@ -3238,7 +3219,7 @@ TEST_CASE("Monitor probe config: a pane on another site or account keeps its own
     repoX.GitHubPat = "pat-x";
     TrackerConfig repoY = FocusedPaneConfigForProbe();
     repoY.GitHubPat = "pat-y";
-    CHECK(ChooseMonitorProbeConfig(repoY, true, repoX, "").GitHubPat == "pat-x");
+    CHECK(ChooseMonitorProbeConfig(repoY, repoX).GitHubPat == "pat-x");
 }
 
 TEST_CASE("Monitor pane state: the remembered refusals are bounded") {
