@@ -48,3 +48,15 @@ TEST_CASE("TruncateUtf8WithEllipsis cuts on a character boundary") {
     CHECK(TruncateUtf8WithEllipsis(std::string("ab") + "\xF0\x9F\x98\x80", 4) == "ab...");
     CHECK(TruncateUtf8WithEllipsis("abc", 0) == "...");
 }
+
+TEST_CASE("Utf8PrefixLength never cuts inside a character") {
+    const std::string text = "a\xC3\xA9\xE2\x82\xAC"; // a, e-acute (2 bytes), euro sign (3 bytes)
+    CHECK(Utf8PrefixLength(text, 99) == 6u);
+    CHECK(Utf8PrefixLength(text, 6) == 6u);
+    CHECK(Utf8PrefixLength(text, 5) == 3u);
+    CHECK(Utf8PrefixLength(text, 4) == 3u);
+    CHECK(Utf8PrefixLength(text, 3) == 3u);
+    CHECK(Utf8PrefixLength(text, 2) == 1u);
+    CHECK(Utf8PrefixLength(text, 0) == 0u);
+    CHECK(Utf8PrefixLength(std::string(), 4) == 0u);
+}
