@@ -1,4 +1,3 @@
-// SMATCHET_DEVIATION(rule=tu-line-ceiling; reason=UI orchestrator TU over the 1,200-line advisory ceiling; split in debt 2026-10-03-ui-tu-ceiling-splits; owner=orchestrator; revisit=2027-06-30)
 #include "SmatchetUI.h"
 #include "DraftStore.h"
 #include "AppController.h"
@@ -6,10 +5,8 @@
 #include <nlohmann/json.hpp> // fan-in Phase 2: AppController.h closed the transitive json door (json_fwd); this TU uses nlohmann::json directly.
 #include "SmatchetViewVisibility.h"
 #include "SmatchetBottomPanelDrag.h"
-#include "SmatchetDockNodeIds.h"
 #include "SmatchetStatusBarUi.h"
 #include "Commands/CommandPaletteUi.h"
-#include "Commands/CommandRegistry.h"
 #include "Commands/PaletteOpenLatch.h"
 #include "Commands/Scenarios/IScenario.h"
 #include "Commands/Scenarios/ScenarioCaptureQuiesce.h"
@@ -18,28 +15,18 @@
 #include "CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "ConfigSaveWorker.h"
-#include "Tracker/TrackerBackendKind.h"
 #include "TrackerGridFieldDisplay.h"
 #include "SmatchetGridUiSupport.h"
 #include "SmatchetImageTextureCache.h"
 #include "SmatchetAttachmentPreviewUi.h"
 #include "SmatchetTheme.h"
 #include "SmatchetUiDensity.h"
-#include "Ui/ActionKeysPure.h"
-#include "Ui/PaneKeysPure.h"
-#include "Ui/SmatchetScriptsKeyboard.h"
 #include "Ui/TouchInputRouter.h"
 #include "Ui/SmatchetDialogScope.h"
 #include "Ui/SmatchetFileDrop.h"
 #include "Ui/SmatchetLinkGesture.h"
 #include "Ui/StartupConfigWarningText.h"
 #include "Logger.h"
-#include "Sync/CatalogRestorePure.h"
-#include "Sync/LookupFreshnessPure.h"
-#include "TimeNowPure.h"
-#include "LookupPayloadsPure.h"
-#include "NavigationHistory.h"
-#include "ProjectResolver.h"
 #include "TicketGridModel.h"
 #include "UiPerfMonitor.h"
 #include "SmatchetPerfUi.h"
@@ -48,7 +35,6 @@
 #include "SmatchetBugReportUi.h"
 #include "SmatchetQuickCreateIssueUi.h"
 #include "SmatchetAboutUi.h"
-#include "ImGuiHotkey.h"
 #include "SmatchetTicketChangeNotifications.h"
 #include "SmatchetUiSession.h"
 #include "SmatchetWindowExpand.h"
@@ -79,12 +65,8 @@
 #define NOMINMAX
 #endif
 #endif
-#include <atomic>
 #include <chrono>
-#include <cstring>
 #include <exception>
-#include <future>
-#include <iterator>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -101,6 +83,9 @@ static bool g_openFilePathsHandlerInstalled = false;
 namespace smatchet {
 namespace ui_detail {
 void PersistWindowOpenPreferences(UiDrawSession& d);
+void StartAppUpdateCheck(UiDrawSession& d, AppController& app, bool manual);
+void DrainAppUpdateCheck(UiDrawSession& d);
+void DrawAppUpdateModal(AppController& app, UiDrawSession& d);
 } // namespace ui_detail
 } // namespace smatchet
 
@@ -108,295 +93,6 @@ static void ApplyLoggingSettingsFromConfig(const TrackerConfig& cfg) {
     Logger::Instance().SetMinLevel(Logger::ParseLogLevelString(cfg.LogMinLevel, LogLevel::Info));
     Logger::Instance().SetLogTrackerHttpBodies(cfg.LogTrackerHttpBodies);
     Logger::Instance().SetLogP4Io(cfg.LogP4Io);
-}
-
-static std::future<AppUpdateInfo> StartAppUpdateCheckAsync(AppController& app, const TrackerConfig& cfg) {
-    const bool includePrerelease = cfg.UpdateIncludePrerelease;
-    return std::async(std::launch::async,
-                      [&app, includePrerelease]() { return app.CheckForAppUpdate(includePrerelease); });
-}
-
-namespace smatchet {
-namespace ui_detail {
-
-void StartAppUpdateCheck(UiDrawSession& d, AppController& app, bool manual) {
-    if (d.appUpdateCheckInFlight) {
-        return;
-    }
-    d.appUpdateActionStatus.clear();
-    d.appUpdateCheckManual = manual;
-    d.appUpdateCheckInFlight = true;
-    d.appUpdateFuture = StartAppUpdateCheckAsync(app, d.cfg);
-}
-
-} // namespace ui_detail
-} // namespace smatchet
-
-/// In an ephemeral CLI-spawned session (`d.ephemeralSession`) the "Update Available"
-/// popup must never open: it is raised on whichever frame the async GitHub round-trip
-/// happens to land on, it takes ImGui nav focus, and it keeps that focus even after the
-/// popup itself stops being submitted. A bucket-C capture then renders every dock node
-/// in the unfocused TitleBg palette instead of the golden's TitleBgActive, with no modal
-/// in frame to explain the diff. Second line of defence behind the start-site gate below
-/// (a manual `app.checkUpdate` over MCP can still put a check in flight); the future is
-/// always drained here, only the UI surfacing is skipped.
-static void DrainAppUpdateCheck(UiDrawSession& d) {
-    if (!d.appUpdateCheckInFlight || !d.appUpdateFuture.valid()) {
-        return;
-    }
-    if (d.appUpdateFuture.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
-        return;
-    }
-
-    d.appUpdateCheckInFlight = false;
-    const char* const checkFailedMsg = SmatchetLocalization::T(
-        "updates.check_failed", "Update check failed — check your network connection and try again. You can "
-                                "also download releases from the GitHub page.");
-    try {
-        d.appUpdateInfo = d.appUpdateFuture.get();
-    } catch (const std::exception& ex) {
-        LOG_WARN("DrainAppUpdateCheck: %s", ex.what());
-        d.appUpdateInfo = {};
-        d.appUpdateInfo.Error = checkFailedMsg;
-    } catch (...) {
-        LOG_WARN("DrainAppUpdateCheck: unknown exception");
-        d.appUpdateInfo = {};
-        d.appUpdateInfo.Error = checkFailedMsg;
-    }
-
-    if (!d.appUpdateInfo.Error.empty()) {
-        if (d.appUpdateCheckManual) {
-            SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.updates", "Updates"),
-                                                  d.appUpdateInfo.Error, ToastType::Error, 5000);
-        }
-        return;
-    }
-    if (!d.appUpdateInfo.UpdateAvailable) {
-        if (d.appUpdateCheckManual) {
-            SmatchetToastManager::Instance().Push(
-                SmatchetLocalization::T("toast.updates", "Updates"),
-                SmatchetLocalization::T("updates.already_latest", "You are already on the latest release."),
-                ToastType::Success, 3500);
-        }
-        return;
-    }
-    if (!d.appUpdateCheckManual && !d.cfg.UpdateSkipVersion.empty() &&
-        d.cfg.UpdateSkipVersion == d.appUpdateInfo.LatestVersion) {
-        return;
-    }
-
-    if (d.ephemeralSession) {
-        return;
-    }
-    d.appUpdateModalOpen = true;
-    ImGui::OpenPopup("Update Available###AppUpdateAvailable");
-    if (d.appUpdateCheckManual) {
-        SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.updates", "Updates"),
-                                              SmatchetLocalization::T("updates.new_version", "New version found."),
-                                              ToastType::Info, 2500);
-    }
-}
-
-// Keys (smatchet::ui dialog contract): the dialog opens by itself, often while the user is typing, so the
-// keyboard starts on Later and Enter straight away installs nothing. Esc is Later.
-static smatchet::ui::DialogScopeState s_appUpdateDialog;
-
-static void DrawAppUpdateModal(AppController& app, UiDrawSession& d) {
-    if (d.appUpdateModalOpen) {
-        ImGui::OpenPopup("Update Available###AppUpdateAvailable");
-    }
-    // appUpdateModalOpen is authoritative for SUBMISSION, not only for opening.
-    // Clearing the flag alone does not close a popup that is already on ImGui's
-    // popup stack — BeginPopupModal would keep returning true and keep painting
-    // the dialog. Not submitting it does close it (ImGui drops a popup whose
-    // Begin* is skipped), which is what lets a screenshot scenario suppress a
-    // modal the async update check opened mid-capture (QuiesceCaptureFrame
-    // clears the flag from the scenario tick, which runs earlier in the frame).
-    // Production behaviour is unchanged: every path that clears the flag (Skip
-    // This Version / Later / the title-bar close) already closes the popup too.
-    if (!d.appUpdateModalOpen) {
-        return;
-    }
-    if (!smatchet::ui::BeginDialog(s_appUpdateDialog, "Update Available###AppUpdateAvailable", &d.appUpdateModalOpen,
-                                   ImGuiWindowFlags_AlwaysAutoResize)) {
-        return;
-    }
-
-    ImGui::Text("Current version: %s", d.appUpdateInfo.CurrentVersion.c_str());
-    ImGui::Text("Latest version:  %s", d.appUpdateInfo.LatestVersion.c_str());
-    if (!d.appUpdateInfo.ReleaseTag.empty()) {
-        ImGui::TextDisabled("Release tag: %s", d.appUpdateInfo.ReleaseTag.c_str());
-    }
-    if (!d.appUpdateInfo.ReleaseUrl.empty() && ImGui::SmallButton("Open Release Page")) {
-        app.OpenUrl(d.appUpdateInfo.ReleaseUrl);
-    }
-
-    ImGui::Spacing();
-    ImGui::TextWrapped("A newer Smatchet release is available on GitHub.");
-    if (!d.appUpdateInfo.ReleaseNotes.empty()) {
-        ImGui::Spacing();
-        ImGui::TextUnformatted("Release notes");
-        ImGui::BeginChild("UpdateReleaseNotes", ImVec2(620.0f, 220.0f), ImGuiChildFlags_Borders);
-        ImGui::TextWrapped("%s", d.appUpdateInfo.ReleaseNotes.c_str());
-        ImGui::EndChild();
-    }
-    if (!d.appUpdateActionStatus.empty()) {
-        ImGui::Spacing();
-        ImGui::TextWrapped("%s", d.appUpdateActionStatus.c_str());
-    }
-
-    ImGui::Spacing();
-    if (d.installerDownloadInFlight) {
-        ImGui::TextUnformatted("Downloading installer...");
-        // Indeterminate progress bar — cpr doesn't expose byte-count callbacks without restructuring
-        // the WriteCallback signature; the spinner satisfies the < 100ms-cue Pillar 2 contract.
-        const float t = static_cast<float>(ImGui::GetTime());
-        ImGui::ProgressBar(-1.0f * t, ImVec2(280.0f, 0.0f), "");
-        ImGui::SameLine();
-        if (ImGui::Button("Cancel##installer_cancel", ImVec2(90.0f, 0.0f))) {
-            if (d.installerDownloadCancel) {
-                d.installerDownloadCancel->store(true, std::memory_order_release);
-            }
-        }
-    } else {
-        // Auto-size: the labels translate, so a fixed width clips the French text.
-        smatchet::ui::ConfirmFooterSpec footer = smatchet::ui::ConsentFooter("Download and Install");
-        footer.AlternateLabel = "Skip This Version";
-        footer.CancelLabel = "Later";
-        const smatchet::dialogkeys::ConfirmPick pick = smatchet::ui::ConfirmFooter(s_appUpdateDialog, footer);
-        if (pick == smatchet::dialogkeys::ConfirmPick::Primary) {
-            d.installerDownloadInFlight = true;
-            d.installerDownloadCancel = std::make_shared<std::atomic<bool>>(false);
-            const std::string downloadUrl = d.appUpdateInfo.InstallerAsset.DownloadUrl;
-            const std::string assetName = d.appUpdateInfo.InstallerAsset.Name;
-            std::shared_ptr<std::atomic<bool>> cancelFlag = d.installerDownloadCancel;
-            d.appUpdateActionStatus =
-                SmatchetLocalization::T("updates.downloading_installer", "Downloading installer...");
-            app.LaunchBackgroundTask([&app, downloadUrl, assetName, cancelFlag]() {
-                const VoidResult r = app.DownloadAndLaunchInstallerUpdate(downloadUrl, assetName, cancelFlag);
-                const bool ok = r.has_value();
-                std::string err = ok ? std::string{} : r.error();
-                app.PostToMainThread([ok, err]() {
-                    g_ui.installerDownloadInFlight = false;
-                    g_ui.installerDownloadCancel.reset();
-                    if (ok) {
-                        g_ui.appUpdateActionStatus = SmatchetLocalization::T(
-                            "updates.installer_launched",
-                            "Installer launched. Smatchet will close so the update can proceed.");
-                    } else if (err.empty()) {
-                        g_ui.appUpdateActionStatus = SmatchetLocalization::T("updates.installer_launch_failed",
-                                                                             "Failed to launch installer update.");
-                    } else {
-                        g_ui.appUpdateActionStatus = err;
-                    }
-                });
-            });
-        } else if (pick == smatchet::dialogkeys::ConfirmPick::Alternate) {
-            d.cfg.UpdateSkipVersion = d.appUpdateInfo.LatestVersion;
-            ConfigManager::Save(d.cfg);
-            d.appUpdateModalOpen = false;
-            ImGui::CloseCurrentPopup();
-        } else if (pick == smatchet::dialogkeys::ConfirmPick::Cancel) {
-            d.appUpdateModalOpen = false; // ConfirmFooter closed the popup
-        }
-    }
-    smatchet::ui::EndDialog(s_appUpdateDialog);
-}
-
-/// The project the field catalog is scoped to for a view's JQL: the one value both the catalog fetch and the
-/// startup-skip decision (a saved snapshot must have been saved for the same project) must agree on.
-static std::string ResolveCatalogProjectKey(const std::shared_ptr<ITrackerBackend>& backend,
-                                            const TrackerConfig& fetchCfg, const std::string& activeViewJql) {
-    // Plane keeps its own resolver (its project is a UUID read from the view or the config query).
-    if (smatchet::tracker::IsPlaneBackendType(fetchCfg.TrackerType) && backend != nullptr) {
-        return smatchet::ResolvePlaneOperationProject(&backend->Connectivity(), activeViewJql, fetchCfg.JqlQuery);
-    }
-    return smatchet::ResolveProjectForDraft(backend ? &backend->Connectivity() : nullptr, activeViewJql, std::string(),
-                                            std::string());
-}
-
-// The grid's catalog fetch, run on a worker: fills `result`, which the UI thread applies.
-static void FetchGridFieldCatalogInto(FieldCatalogFetchResult& result, const TrackerConfig& fetchCfg,
-                                      const std::string& activeViewJql,
-                                      const std::shared_ptr<ITrackerBackend>& latchedBackend,
-                                      const std::string& cacheBackendKey) {
-    result.BackendKey = ConfigManager::NormalizeViewsBackendKey(fetchCfg.TrackerType);
-    result.CacheBackendKey = cacheBackendKey;
-    const std::shared_ptr<ITrackerBackend> backend = latchedBackend;
-    const std::string projectKey = ResolveCatalogProjectKey(backend, fetchCfg, activeViewJql);
-    result.ProjectKey = projectKey;
-    std::string error;
-    TrackerFieldCatalogResult catalog;
-    if (!backend) {
-        error = "Tracker backend is not initialized.";
-        result.Ok = false;
-        result.Error = error;
-        return;
-    }
-    if (!backend->FieldCatalog()) {
-        error = "FetchFieldCatalog is not supported by this backend.";
-        result.Ok = false;
-        result.Error = error;
-        return;
-    }
-    auto catalogResult = backend->FieldCatalog()->FetchFieldCatalog(fetchCfg, projectKey);
-    result.Ok = static_cast<bool>(catalogResult);
-    if (!result.Ok) {
-        result.Error = catalogResult.error().Detail;
-        result.ErrorTransient = catalogResult.error().IsRetryable();
-        return;
-    }
-    catalog = std::move(catalogResult.value());
-    result.Fields = std::move(catalog.Fields);
-    result.Components = std::move(catalog.Components);
-    result.IssueTypeMeta = std::move(catalog.IssueTypeMeta);
-    result.Users = std::move(catalog.Users);
-    result.Warning = std::move(catalog.Warning);
-    // Serialized here, off the UI thread, for the offline copy of the roster (Pillar 6). The fetch and the
-    // stored row have separate caps (jira_users_max_pages, lookup_max_stored_users), and SerializeUsers keeps
-    // only a prefix past the stored cap. A partial roster is never saved: the older full row stays instead.
-    if (result.Users.size() > smatchet::lookup::MaxStoredUsers()) {
-        LOG_WARN("SmatchetUI: user roster (%zu users) is over lookup_max_stored_users (%zu); not saving it for "
-                 "offline use",
-                 result.Users.size(), smatchet::lookup::MaxStoredUsers());
-    } else if (!result.Users.empty()) {
-        result.UsersPayloadJson = smatchet::lookup::SerializeUsers(result.Users);
-        if (result.UsersPayloadJson.empty()) {
-            LOG_WARN("SmatchetUI: user roster too large to save for offline use (%zu users)", result.Users.size());
-        }
-    }
-}
-
-// A fetch that threw still answers for its tracker and project, so the UI's failure path restores that
-// project's saved catalog. Nothing else it filled in is kept.
-static FieldCatalogFetchResult FailedGridCatalogFetch(const FieldCatalogFetchResult& partial, std::string error) {
-    FieldCatalogFetchResult failed;
-    failed.BackendKey = partial.BackendKey;
-    failed.CacheBackendKey = partial.CacheBackendKey;
-    failed.ProjectKey = partial.ProjectKey;
-    failed.Ok = false;
-    failed.Error = std::move(error);
-    return failed;
-}
-
-static std::future<FieldCatalogFetchResult>
-StartFieldCatalogFetchAsync(AppController& app, const TrackerConfig& fetchCfg, const std::string& activeViewJql) {
-    // Latch backend on the UI thread: focusedContext().Backend can become null while the worker
-    // runs (multi-grid Slice 3 — focus moves to a freshly spun-up pane before its sync swaps
-    // a backend in). FetchFieldCatalog re-reads focusedContext() and would fail spuriously.
-    const std::shared_ptr<ITrackerBackend> latchedBackend = app.BackendShared();
-    const std::string cacheBackendKey = app.FocusedCacheBackendKey();
-    return std::async(std::launch::async, [fetchCfg, activeViewJql, latchedBackend, cacheBackendKey]() {
-        FieldCatalogFetchResult result;
-        try {
-            FetchGridFieldCatalogInto(result, fetchCfg, activeViewJql, latchedBackend, cacheBackendKey);
-        } catch (const std::exception& ex) {
-            result = FailedGridCatalogFetch(result, std::string("Field catalog load failed: ") + ex.what());
-        } catch (...) {
-            result = FailedGridCatalogFetch(result, "Field catalog load failed.");
-        }
-        return result;
-    });
 }
 
 // `SmatchetUI::prepareTopLevelWindow`, `SmatchetUI::repairTopLevelWindow`,
@@ -475,7 +171,7 @@ void SmatchetUI::Draw(AppController& app) {
     }
 
     drawChromeAndModeToggles(app, d);
-    DrainAppUpdateCheck(d);
+    smatchet::ui_detail::DrainAppUpdateCheck(d);
     drawSecondaryWindows(app, d);
     // P4V-style bottom-panel gestures: splitter drag-to-hide + the drag-up reveal grip.
     // Runs after the docked windows so this frame's dock tree is settled.
@@ -671,6 +367,13 @@ void SmatchetUI::drawPerFrameTicksAndHandlers(AppController& app, UiDrawSession&
                                     "Some settings could not be saved to disk (see the log). If this persists, check "
                                     "free disk space and that the settings files are not locked."),
             ToastType::Error, 15000);
+    }
+    // Saved views or the pane layout were replaced by defaults (#2898). Polled, because the panes load after startup.
+    ConfigManager::StartupConfigWarning layoutWarning;
+    if (ConfigManager::TakeLayoutFileWarning(layoutWarning)) {
+        SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.settings", "Settings"),
+                                              smatchet::ui::LayoutFileWarningText(layoutWarning), ToastType::Warning,
+                                              12000);
     }
     // The startup banners wait for the cache open: the legacy-pending banner and the cache notice are produced by it.
     if (d.cfgInitialized && !d.offlineLegacyStartupBannerConsumed && !app.IsLocalCacheOpening()) {
@@ -1109,305 +812,6 @@ void SmatchetUI::drawChromeAndModeToggles(AppController& app, UiDrawSession& d) 
     }
 }
 
-#if defined(SMATCHET_BUILD_UI_TESTS)
-// Test seam: a bucket-E test that programmatically rebinds a hotkey needs to trigger the
-// dispatch-cache rebuild (MarkKeybindingsDirty), which no other accessor reaches on the live
-// SmatchetUI. The shim sets a process-global REQUEST FLAG rather than caching a SmatchetUI* — the
-// live instance consumes it at the top of its next dispatchKeybindings and marks itself dirty, so
-// there is no cached instance pointer to dangle if the UI object is torn down between calls. This is
-// the rebind→dirty→rebuild→fire seam that was the keybindings-editor residue; compiled out entirely
-// in ship builds (zero cost).
-namespace {
-std::atomic<bool> g_uiTestKeybindingsDirtyRequest{false};
-} // namespace
-extern "C" void SmatchetUiTestMarkKeybindingsDirty() {
-    g_uiTestKeybindingsDirtyRequest.store(true, std::memory_order_release);
-}
-#endif
-
-// Rebuilds keybindingCache_ from cfg.Keybindings: parses each enabled binding's hotkey
-// strings once, drops disabled / unparseable entries, and keeps ArgsJson as text (parsed
-// lazily at dispatch — only when a hotkey actually fires). Cleared + rebuilt whenever
-// keybindingCacheDirty_ is set: once after config load (drawInitConfigOnce) and on any
-// future editor save. Runs on the UI thread.
-//
-// A binding's alternative combos are FLATTENED into one cache entry each (all tagged
-// with the binding's index) so the per-frame loop stays flat; an unparseable combo is
-// skipped individually, leaving its siblings live.
-void SmatchetUI::rebuildKeybindingCache(UiDrawSession& d) {
-    keybindingCache_.clear();
-    size_t comboCount = 0;
-    for (size_t i = 0; i < d.cfg.Keybindings.Bindings.size(); ++i) {
-        comboCount += d.cfg.Keybindings.Bindings[i].Hotkeys.size();
-    }
-    keybindingCache_.reserve(comboCount);
-    actionLastFiredFrame_.assign(d.cfg.Keybindings.Bindings.size(), -1);
-    for (size_t i = 0; i < d.cfg.Keybindings.Bindings.size(); ++i) {
-        const Keybinding& b = d.cfg.Keybindings.Bindings[i];
-        if (!b.Enabled) {
-            continue;
-        }
-        for (size_t h = 0; h < b.Hotkeys.size(); ++h) {
-            smatchet::ui::ImGuiBugHotkey hk;
-            if (!smatchet::ui::ParseImGuiHotkey(b.Hotkeys[h], hk)) {
-                LOG_WARN("Keybindings: skipping unparseable hotkey \"%s\" for command \"%s\".", b.Hotkeys[h].c_str(),
-                         b.CommandId.c_str());
-                continue;
-            }
-            ParsedKeybinding pk;
-            pk.hk = hk;
-            pk.commandId = b.CommandId;
-            pk.argsJson = b.ArgsJson;
-            pk.actionIndex = static_cast<int>(i);
-            keybindingCache_.push_back(std::move(pk));
-        }
-    }
-    keybindingCacheDirty_ = false;
-}
-
-// Per-frame rebindable keyboard-shortcut dispatch. Replaces the former hardcoded
-// handleViewKeyboardShortcuts / handlePanelVisibilityShortcuts / handleViewRevealShortcuts
-// plus the inline dock-debug (Ctrl+Alt+D), F11, palette-toggle (Ctrl+Shift+P), and
-// bug-report polls. Lazily rebuilds the parse cache, then matches each binding against the
-// current ImGui input and routes a match through the command registry. The
-// ui.command_palette pseudo-binding is handled inline so it can self-gate on
-// BackendHasBeenReachable and drive the palette open/close directly (the palette is a UI
-// widget, not a registry command). Runs on the UI thread, before any sub-window draws.
-namespace {
-// Adds this frame's wheel delta to `accum` once (for the first wheel binding that matches) and
-// reports whether a whole notch in `wheelDir`'s direction is available. A touchpad sends many small
-// deltas per gesture; firing on each one's sign would zoom many steps per gesture.
-bool WheelNotchReady(float& accum, bool& accumulatedThisFrame, float wheelDelta, int wheelDir) {
-    if (!accumulatedThisFrame) {
-        if (accum != 0.0f && (accum > 0.0f) != (wheelDelta > 0.0f)) {
-            accum = 0.0f; // the direction flipped: start a new notch
-        }
-        accum += wheelDelta;
-        accumulatedThisFrame = true;
-    }
-    return wheelDir > 0 ? accum >= 1.0f : accum <= -1.0f;
-}
-
-// True when a tab key (Ui/PaneKeysPure.h) must not run this frame. Ctrl+W must not close a tab mid-edit,
-// or one the user cannot see because Preferences, the Log or the Assistant has the keyboard: a grid pane
-// window had it on the last frame when lastPaneFocusReport names a pane. Closing the only tab is refused
-// here with a notice, instead of the silent error result pane.close gives a CLI caller.
-bool TabKeySuppressed(const UiDrawSession& d, const ImGuiIO& io, const std::string& commandId) {
-    const bool desktop = d.effectiveUiMode != EffectiveUiMode::Mobile && !d.mobileDockSeeded;
-    if (!smatchet::ui::PaneKeyAllowed(commandId.c_str(), io.WantTextInput, !d.lastPaneFocusReport.empty(), desktop)) {
-        return true;
-    }
-    if (commandId == "pane.close" && d.gridPanes.size() <= 1) {
-        const std::string title = SmatchetLocalization::T("tabs.only_one.title", "Tab not closed");
-        const std::string body = SmatchetLocalization::T("tabs.only_one.body", "This is the only tab.");
-        SmatchetToastManager& toasts = SmatchetToastManager::Instance();
-        if (!toasts.HasLive(title, body)) {
-            toasts.Push(title, body, ToastType::Info, 2500);
-        }
-        return true;
-    }
-    return false;
-}
-
-// Where the keyboard was, for the app-wide action keys (Ui/ActionKeysPure.h). Every window stamp is from the
-// last frame a window drew, since dispatch runs before any window does.
-smatchet::ui::ActionKeyContext BuildActionKeyContext(const UiDrawSession& d, const ImGuiIO& io, int frame) {
-    smatchet::ui::ActionKeyContext at;
-    at.scriptsHasKeyboard = d.scriptsKeyboard.HeldAt(frame);
-    at.typing = io.WantTextInput || at.scriptsHasKeyboard;
-    const bool desktop = d.effectiveUiMode != EffectiveUiMode::Mobile && !d.mobileDockSeeded;
-    // lastPaneFocusReport is written only by the desktop pane host, so in the mobile shell it is stale.
-    at.focusedPaneHasKeyboard = desktop && !d.lastPaneFocusReport.empty() && d.lastPaneFocusReport == d.focusedPaneId;
-    at.viewUnsaved = d.viewsDirty;
-    at.viewsDashboardHasKeyboard = d.viewsDashboardKeyboard.HeldAt(frame);
-    return at;
-}
-
-// One frame older: a request the window that owns its action never consumed (that window is not drawn) dies.
-void CountDownActionRequests(UiDrawSession& d) {
-    for (int* frames : {&d.viewSaveRequestFrames, &d.viewSaveAsRequestFrames, &d.viewsDashboardNewRequestFrames,
-                        &d.viewsDashboardApplyRequestFrames}) {
-        if (*frames > 0) {
-            --*frames;
-        }
-    }
-}
-
-bool IsPlainF5(const smatchet::ui::ImGuiBugHotkey& hk) {
-    return hk.key == ImGuiKey_F5 && !hk.ctrl && !hk.shift && !hk.alt && !hk.super;
-}
-
-bool IsCtrlShiftV(const smatchet::ui::ImGuiBugHotkey& hk) {
-    return hk.key == ImGuiKey_V && hk.ctrl && hk.shift && !hk.alt && !hk.super;
-}
-
-// Whether a matched binding leaves this press to something else: a tab key or an action key outside the place
-// it acts in (Ui/PaneKeysPure.h, Ui/ActionKeysPure.h), or Ctrl+Shift+V pasting into a text field.
-bool BindingYields(const UiDrawSession& d, const ImGuiIO& io, const std::string& commandId,
-                   const smatchet::ui::ImGuiBugHotkey& hk, const smatchet::ui::ActionKeyContext& actionAt,
-                   bool pasteAsPlain) {
-    return TabKeySuppressed(d, io, commandId) ||
-           !smatchet::ui::ActionKeyAllowed(commandId.c_str(), IsPlainF5(hk), actionAt) ||
-           (pasteAsPlain && IsCtrlShiftV(hk));
-}
-} // namespace
-
-namespace smatchet {
-namespace ui {
-void NoteScriptsWindowKeyboard() { g_ui.scriptsKeyboard.Note(::ImGui::GetFrameCount()); }
-} // namespace ui
-} // namespace smatchet
-
-void SmatchetUI::dispatchKeybindings(AppController& app, UiDrawSession& d) {
-#if defined(SMATCHET_BUILD_UI_TESTS)
-    // Consume a pending rebuild request from the keybindings rebind test seam (flag, not a cached
-    // instance pointer — nothing to dangle). Runs before the dirty-check so the rebuild lands this
-    // same frame.
-    if (g_uiTestKeybindingsDirtyRequest.exchange(false, std::memory_order_acq_rel)) {
-        MarkKeybindingsDirty();
-    }
-#endif
-    if (keybindingCacheDirty_) {
-        rebuildKeybindingCache(d);
-    }
-    const ImGuiIO& io = ::ImGui::GetIO();
-    CountDownActionRequests(d);
-    // P2-M4: while a rebind control is capturing, the combo being pressed is INPUT to
-    // the capture, not a command — without this, pressing a combo during capture also
-    // executes its old binding on the same frame.
-    if (smatchet::ui::HotkeyCaptureArmedRecently()) {
-        return;
-    }
-    const int frame = ::ImGui::GetFrameCount();
-    const bool modalUp = smatchet::ui::AnyModalDialogOpen();
-    const smatchet::ui::ActionKeyContext actionAt = BuildActionKeyContext(d, io, frame);
-    // Ctrl+Shift+V over a text field is "paste as plain text", as in a browser (audit #150): no binding on that
-    // chord runs, and after the loop the field is shown Ctrl+V.
-    const bool pasteAsPlain = smatchet::ui::PastesAsPlainText(actionAt.typing, io.KeyCtrl, io.KeyShift, io.KeyAlt,
-                                                              io.KeySuper, ::ImGui::IsKeyDown(ImGuiKey_V));
-    bool consumedWheel = false;
-    bool wheelAccumulated = false;
-    bool wheelFired = false;
-    for (size_t i = 0; i < keybindingCache_.size(); ++i) {
-        const ParsedKeybinding& pk = keybindingCache_[i];
-        if (!smatchet::ui::MatchHotkey(io, pk.hk)) {
-            continue;
-        }
-        // Audit #88: nothing runs behind a modal dialog. A command there could change or remove what the
-        // dialog asks about (Delete view? with its pending target), or open the palette over it. Only zoom,
-        // fullscreen and the focus-scoped list / splitter keys pass (GlobalShortcutAllowedUnderModal). Checked
-        // first: a muted wheel combo leaves the wheel to the dialog, and a muted combo does not count as this
-        // frame's firing of its action in the alias de-dup.
-        if (modalUp && !smatchet::dialogkeys::GlobalShortcutAllowedUnderModal(pk.commandId.c_str())) {
-            continue;
-        }
-        // Wheel bindings own the delta for this frame — mark now, clear after the
-        // loop so every wheel binding can MatchHotkey against the live sign (Up vs
-        // Down and distinct actions on the same notch). Clear below so ImGui / grid /
-        // tooltip scroll do not also run (browser-like Ctrl+wheel = zoom only).
-        if (pk.hk.wheelDir != 0) {
-            consumedWheel = true;
-            if (!WheelNotchReady(wheelBindingAccum_, wheelAccumulated, io.MouseWheel, pk.hk.wheelDir)) {
-                continue;
-            }
-            wheelFired = true;
-        }
-        // P2-M4: combos that plain typing can produce (no Ctrl/Alt/Win, non-F-key —
-        // e.g. a legacy bare "K" binding) must not fire while a text field is active.
-        const bool typingSafe =
-            pk.hk.ctrl || pk.hk.alt || pk.hk.super || (pk.hk.key >= ImGuiKey_F1 && pk.hk.key <= ImGuiKey_F12);
-        // actionAt.typing, not io.WantTextInput alone: the Scripts editor has the caret without setting it, and a
-        // ? typed there must not open the shortcut list.
-        if (!typingSafe && actionAt.typing) {
-            continue;
-        }
-        if (BindingYields(d, io, pk.commandId, pk.hk, actionAt, pasteAsPlain)) {
-            continue;
-        }
-        // Alias de-dup: an action's alternative combos are separate cache entries and
-        // two of them can match in the same frame (Ctrl held while both '=' and the
-        // keypad '+' arrive), which would otherwise zoom twice. Fire each action at
-        // most once per frame; distinct actions on one keystroke still all fire, since
-        // the loop deliberately does not break. Ahead of the palette pseudo-binding so
-        // that cannot double-toggle either.
-        if (pk.actionIndex >= 0 && pk.actionIndex < static_cast<int>(actionLastFiredFrame_.size())) {
-            const std::size_t ai = static_cast<std::size_t>(pk.actionIndex);
-            if (actionLastFiredFrame_[ai] == frame) {
-                continue;
-            }
-            actionLastFiredFrame_[ai] = frame;
-        }
-        // Pseudo-binding: the command palette is a UI widget, not a registry command.
-        // Toggle it directly, gated exactly like the pre-migration Ctrl+Shift+P path.
-        if (pk.commandId == "ui.command_palette") {
-            if (g_ui.cfg.BackendHasBeenReachable) {
-                if (commandPalette_.IsOpen()) {
-                    commandPalette_.Close();
-                } else {
-                    commandPalette_.Open();
-                }
-            }
-            continue;
-        }
-        // Args that are not a JSON object are refused with a notice, the same as on a toolbar button: a
-        // shortcut set from a button carries that button's args.
-        smatchet::ui::DispatchCommandWithArgsText(app, pk.commandId, pk.argsJson,
-                                                  smatchet::ui::ArgsTextOrigin::Shortcut);
-    }
-    if (!consumedWheel && io.MouseWheel != 0.0f) {
-        // A wheel event no binding claimed (the modifier was released): a later gesture starts from
-        // zero. Frames with no wheel event leave the sum alone: touchpad deltas arrive less often
-        // than frames, so resetting on every quiet frame would never let them add up to a notch.
-        wheelBindingAccum_ = 0.0f;
-    } else if (wheelFired) {
-        wheelBindingAccum_ += wheelBindingAccum_ > 0.0f ? -1.0f : 1.0f; // one notch spent
-    }
-    if (consumedWheel) {
-        ::ImGuiIO& mutIo = ::ImGui::GetIO();
-        mutIo.MouseWheel = 0.0f;
-        mutIo.MouseWheelH = 0.0f;
-    }
-    if (pasteAsPlain) {
-        // Every frame the chord is down, key repeat included: Dear ImGui's InputText reads io.KeyMods and the
-        // script editor reads io.KeyShift, and both then see Ctrl+V. The chord is read from the physical keys
-        // again next frame, so nothing is left reduced once Shift is released.
-        ::ImGuiIO& mutIo = ::ImGui::GetIO();
-        mutIo.KeyMods &= ~ImGuiMod_Shift;
-        mutIo.KeyShift = false;
-    }
-}
-
-// Drives the shared "Set shortcut…" quick-bind modal for the toolbar + command-palette
-// right-click entry points. Each owner (toolbar_, commandPalette_) latches a one-shot
-// request id we poll-and-clear here; a non-empty id opens the modal seeded with the
-// command's registry Summary as the human label. A committed rebind marks the dispatch
-// cache dirty + arms the debounced ConfigManager::Save via the config-save worker.
-// Polled late in Draw (after both owners drew this frame) so a same-frame request opens
-// same-frame. This TU's `#define ImGui` does not reach the popup — it draws via the
-// shared smatchet::ui widget, which uses raw ImGui.
-void SmatchetUI::drawQuickBindPopup(AppController& app, UiDrawSession& d) {
-    // argsJson defaults to "{}"; the toolbar overwrites it with the clicked button's real args
-    // so a parametrized button binds its (commandId, args) identity, not the default variant.
-    // Command-palette rows are bare commands, so that path keeps the "{}" default.
-    std::string argsJson = "{}";
-    std::string cmdId = toolbar_.TakeQuickBindRequest(argsJson);
-    if (cmdId.empty()) {
-        cmdId = commandPalette_.TakeQuickBindRequest();
-    }
-    if (!cmdId.empty()) {
-        std::string label = cmdId;
-        const smatchet::cmd::Command* c = app.Commands().FindLocked(cmdId);
-        if (c != nullptr && !c->Summary.empty()) {
-            label = c->Summary;
-        }
-        quickBind_.Open(cmdId, label, argsJson);
-    }
-    if (quickBind_.Draw(d.cfg)) {
-        MarkKeybindingsDirty();
-        smatchet::config_save::EnqueueTrackerConfig(d.cfg);
-    }
-}
-
 // All secondary windows + the legacy startup banner, drawn after the menu bar / toolbar.
 // Each pre-existing SMATCHET_UI_PERF_SCOPE seam is reused verbatim.
 void SmatchetUI::drawSecondaryWindows(AppController& app, UiDrawSession& d) {
@@ -1578,7 +982,7 @@ void SmatchetUI::drawGlobalOverlays(AppController& app, UiDrawSession& d) {
         SMATCHET_UI_PERF_SCOPE("SmatchetToastManager::Render");
         SmatchetToastManager::Instance().Render();
     }
-    DrawAppUpdateModal(app, d);
+    smatchet::ui_detail::DrawAppUpdateModal(app, d);
     // Mode-independent home for the layout-reset confirm (latched by the View menu
     // items): if it were submitted only from the menu-bar path, flipping Zen mode (or the
     // mobile fork) mid-confirm would leave an unsubmitted modal in ImGui's popup stack —
@@ -1645,69 +1049,6 @@ void SmatchetUI::drawSecondaryWindowsTail(AppController& app, UiDrawSession& d) 
     }
     if (g_ui.showPerformance) {
         g_perfUi.DrawFpsOverlay();
-    }
-}
-
-// Dock-node debug overlay — toggled by the rebindable app.dock_debug.toggle keybinding
-// (default Ctrl+Alt+D). Owns its own ::ImGui::Begin/End pair.
-// LOG_DEBUG throttle counter hoisted to drawBodyState_.
-void SmatchetUI::drawDockDebugOverlay(UiDrawSession& d) {
-    if (!d.showDockDebug) {
-        return;
-    }
-    const ImGuiWindowFlags kDbgFlags = ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoCollapse |
-                                       ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings;
-    ::ImGui::Begin("##DockDebug", nullptr, kDbgFlags);
-    // Resolve the live hotkey bound to app.dock_debug.toggle so the hint stays correct
-    // after a rebind (default Ctrl+Alt+D); show no key if the user disabled the binding.
-    // Shares the one display lookup every other surface uses (menus, palette, toolbar).
-    const std::string dbgHotkey = BoundHotkeyDisplay(d.cfg.Keybindings.Bindings, "app.dock_debug.toggle");
-    if (dbgHotkey.empty()) {
-        ::ImGui::TextDisabled("Dock Node Debug");
-    } else {
-        ::ImGui::TextDisabled("Dock Node Debug (%s to hide)", dbgHotkey.c_str());
-    }
-    ::ImGui::Separator();
-    static const ImGuiID kNodes[] = {
-        SmatchetDockNodeIds::kPrimarySideBar,
-        SmatchetDockNodeIds::kBottomPanel,
-        SmatchetDockNodeIds::kSecondarySideBar,
-    };
-    static const char* const kNames[] = {
-        "PrimarySideBar(0x4)",
-        "BottomPanel(0xA)",
-        "SecondarySideBar(0x10)",
-    };
-    for (int i = 0; i < 3; ++i) {
-        ImGuiDockNode* node = ::ImGui::DockBuilderGetNode(kNodes[i]);
-        if (!node) {
-            ::ImGui::TextDisabled("%s: NOT FOUND", kNames[i]);
-            continue;
-        }
-        ::ImGui::Text("%s: size=(%.0f,%.0f) flags=0x%X tabs=%d empty=%d", kNames[i], node->Size.x, node->Size.y,
-                      static_cast<int>(node->LocalFlags), node->Windows.Size, static_cast<int>(node->IsEmpty()));
-    }
-    ::ImGui::Separator();
-    ::ImGui::Text("ShowPrimary=%d ShowPanel=%d ShowSecondary=%d", d.cfg.ShowPrimarySideBar, d.cfg.ShowPanel,
-                  d.cfg.ShowSecondarySideBar);
-    ::ImGui::End();
-
-    // Per-frame LOG_DEBUG throttled to every 120 frames.
-    ++drawBodyState_.dockDebugLogFrame;
-    if (drawBodyState_.dockDebugLogFrame >= 120) {
-        drawBodyState_.dockDebugLogFrame = 0;
-        for (int i = 0; i < 3; ++i) {
-            ImGuiDockNode* node = ::ImGui::DockBuilderGetNode(kNodes[i]);
-            if (!node) {
-                LOG_DEBUG("DockDebug: %s NOT FOUND", kNames[i]);
-            } else {
-                LOG_DEBUG("DockDebug: %s size=(%.0f,%.0f) flags=0x%X tabs=%d empty=%d", kNames[i], node->Size.x,
-                          node->Size.y, static_cast<int>(node->LocalFlags), node->Windows.Size,
-                          static_cast<int>(node->IsEmpty()));
-            }
-        }
-        LOG_DEBUG("DockDebug: ShowPrimary=%d ShowPanel=%d ShowSecondary=%d", d.cfg.ShowPrimarySideBar, d.cfg.ShowPanel,
-                  d.cfg.ShowSecondarySideBar);
     }
 }
 
@@ -1808,230 +1149,6 @@ void SmatchetUI::drawAiAssistantPanel(AppController& app, UiDrawSession& d, bool
     SmatchetDrawAiAssistantPanel(app, d, ViewState.GetActiveView(), embedded);
 }
 #endif
-
-namespace {
-// A saved catalog still inside its lifetime that covers every column of the active view stands in for the
-// startup fetch (offline-first: it is what the grid draws, with a "saved" cue); one refresh is scheduled for
-// when it expires.
-void TrySkipStartupCatalogFetch(AppController& app, UiDrawSession& d, const ViewDefinition* skipView) {
-    std::vector<std::string> catalogIds;
-    const std::shared_ptr<const std::vector<TrackerField>> catalog = app.GetAvailableFields();
-    for (const TrackerField& f : *catalog) {
-        catalogIds.push_back(f.Id);
-    }
-    const std::int64_t nowUnix = TimeNowPure::NowUnixSeconds();
-    const std::int64_t savedUnix = app.StartupCatalogSnapshotSavedUnix();
-    // The snapshot is only a stand-in for the fetch the view would make: same project scope, or it is
-    // missing the project-scoped data (component options) that fetch brings.
-    // UI thread: only the pure query parse is allowed here. Plane's resolver may list projects over the
-    // network when the query names none, so a Plane startup never skips (the worker fetch resolves it).
-    const bool pureResolve = !smatchet::tracker::IsPlaneBackendType(d.cfg.TrackerType);
-    const std::string viewProjectKey =
-        pureResolve ? ResolveCatalogProjectKey(app.BackendShared(), d.cfg, skipView ? skipView->Jql : d.cfg.JqlQuery)
-                    : std::string();
-    if (pureResolve &&
-        smatchet::sync::CanSkipCatalogFetch(savedUnix, nowUnix, d.cfg.FieldCatalogRefreshTtlSec,
-                                            skipView ? skipView->Fields : std::vector<std::string>(), catalogIds,
-                                            app.StartupCatalogSnapshotProjectKey(), viewProjectKey)) {
-        d.fieldCatalogFetchStarted = true;
-        d.catalogServedFromSnapshot = true;
-        d.catalogSnapshotRefreshAtUnix =
-            nowUnix + smatchet::sync::SecondsUntilLookupStale(savedUnix, nowUnix, d.cfg.FieldCatalogRefreshTtlSec);
-        app.SeedAvailableUsersFromStoreAsync(); // the roster the skipped fetch would have brought
-        LOG_INFO("SmatchetUI: saved field catalog is fresh; skipping the startup catalog fetch.");
-    }
-}
-
-// Consumes the finished catalog fetch (if any) into the AppController. Returns false when the result belonged to
-// another pane's site and was discarded (the caller ends the frame; a refetch is queued).
-bool ApplyReadyFieldCatalogFetch(AppController& app, UiDrawSession& d) {
-    if (d.fieldCatalogLoading && d.fieldCatalogFuture.valid() &&
-        d.fieldCatalogFuture.wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
-        try {
-            FieldCatalogFetchResult result = d.fieldCatalogFuture.get();
-            // Same tracker kind is not enough: focus may have moved to a pane on another site of that
-            // kind, whose catalog and users these are not.
-            if (result.BackendKey != ConfigManager::NormalizeViewsBackendKey(d.cfg.TrackerType) ||
-                result.CacheBackendKey != app.FocusedCacheBackendKey()) {
-                d.fieldCatalogLoading = false;
-                d.triggerCatalogRefetch = true;
-                return false;
-            }
-            // The result belongs to the pane and configuration latched when the fetch started (#2328): applied there,
-            // keyed by them, and dropped if that pane has since switched tracker or site or cleared its catalog. If
-            // focus moved to another pane of the same site meanwhile, that pane fetches its own.
-            const GridCatalogFetchLatch& latch = d.fieldCatalogFetchLatch;
-            if (!app.IsGridCatalogFetchForFocusedPane(latch)) {
-                d.triggerCatalogRefetch = true;
-            }
-            if (result.Ok) {
-                // The project the fetch was scoped to keys the snapshot (the project-scoped cache entry carries
-                // Phase-3 component options) and is pinned with the catalog.
-                const bool applied = app.ApplyGridFieldCatalogResult(
-                    latch, d.fieldCatalogFetchConfig, result.ProjectKey, std::move(result.Fields),
-                    std::move(result.Components), std::move(result.IssueTypeMeta), std::string(), false);
-                // Push the fetched user list into the AppController cache so JQL
-                // autocomplete can suggest assignees / reporters by display name. A catalog fetch still
-                // succeeds when its user lookup fails (the catalog carries a Warning and no users), so an
-                // empty list keeps the roster seeded from the store and never overwrites the saved one. The
-                // roster belongs to the site, which the check above matched to the focused pane, so it is kept
-                // even when the catalog itself was dropped; the catalog's warning is shown only with its catalog.
-                if (!result.Users.empty()) {
-                    app.SetAvailableUsers(std::move(result.Users));
-                    app.SaveAvailableUsersForOfflineAsync(result.CacheBackendKey, std::move(result.UsersPayloadJson));
-                }
-                if (applied && app.IsGridCatalogFetchForFocusedPane(latch)) {
-                    d.fieldCatalogWarning = result.Warning;
-                }
-            } else if (result.Error.find("Tracker backend is not initialized") != std::string::npos) {
-                d.fieldCatalogLoading = false;
-                d.fieldCatalogFetchStarted = false;
-                d.triggerCatalogRefetch = true;
-            } else {
-                // The failure is the fetch's project's too: its offline snapshot is the one to restore.
-                app.ApplyGridFieldCatalogResult(latch, d.fieldCatalogFetchConfig, result.ProjectKey, {}, {}, {},
-                                                result.Error.empty() ? std::string("Failed to fetch field catalog.")
-                                                                     : result.Error,
-                                                result.ErrorTransient);
-                d.fieldCatalogWarning.clear();
-            }
-        } catch (const std::exception& ex) {
-            // No result, so no resolved project: the failure restores the latched pane's unscoped snapshot.
-            app.ApplyGridFieldCatalogResult(d.fieldCatalogFetchLatch, d.fieldCatalogFetchConfig, std::string(), {}, {},
-                                            {}, std::string("Field catalog load failed: ") + ex.what(), false);
-            d.fieldCatalogWarning.clear();
-            LOG_ERROR("SmatchetUI: field catalog future exception: %s", ex.what());
-        } catch (...) {
-            app.ApplyGridFieldCatalogResult(d.fieldCatalogFetchLatch, d.fieldCatalogFetchConfig, std::string(), {}, {},
-                                            {}, "Field catalog load failed.", false);
-            d.fieldCatalogWarning.clear();
-            LOG_ERROR("SmatchetUI: field catalog future unknown exception");
-        }
-        d.fieldCatalogLoading = false;
-    }
-    return true;
-}
-
-// First initial-view apply: persist the config, clear the sync warning, and kick the focused pane's live sync
-// (unless a same-frame backend switch asked to suppress it).
-void StartInitialTicketSync(AppController& app, UiDrawSession& d) {
-    // Pillar 2 (#2145 audit): this block re-runs every frame until the grid panes are
-    // loaded (neither latch is set on that path), so the save is repeating, not one-shot.
-    // `d.cfg` is passed by pointer to the sync kicks below, so deferring only the disk
-    // write changes nothing they observe.
-    smatchet::config_save::EnqueueTrackerConfig(d.cfg);
-    app.ClearLastTrackerTicketSyncWarning();
-    // Initial refresh already covers a same-frame connectivity-recovery latch; skip the
-    // follow-up resync on the next frame (would duplicate SyncWithBackend / toasts).
-    d.connectivityRecoveryTicketResyncPending = false;
-    const bool suppressKeyMatches =
-        d.suppressNextBackendSwitchInitialSyncKey == ConfigManager::NormalizeViewsBackendKey(d.cfg.TrackerType);
-    const bool suppressThisKick = d.suppressNextBackendSwitchInitialSync && suppressKeyMatches;
-    // Consume-once either way — a stale latch (key mismatch, e.g. a same-frame
-    // Preferences backend switch) must not survive to swallow a later sync.
-    d.suppressNextBackendSwitchInitialSync = false;
-    d.suppressNextBackendSwitchInitialSyncKey.clear();
-    if (suppressThisKick) {
-        d.initialTicketSyncStarted = true;
-        d.appliedInitialView = true;
-    } else if (d.gridPanesLoaded && !d.gridPanes.empty()) {
-        const GridPane& focused = d.focusedPane();
-        if (!app.IsPaneSyncLive(focused.id)) {
-            TrackerConfig paneCfg = d.cfg;
-            if (!focused.backendKey.empty()) {
-                paneCfg.TrackerType = focused.backendKey;
-            }
-            app.EnsurePaneLiveSyncStarted(focused.id, paneCfg, focused.viewId);
-        }
-        d.initialTicketSyncStarted = true;
-        d.appliedInitialView = true;
-    }
-    // else: panes not loaded yet — drawGridPaneWindows kicks the focused pane same
-    // frame (EnsurePanesLoaded + SetFocusedPane) and marks initialTicketSyncStarted.
-}
-} // namespace
-
-// Fetch field catalog on first draw and trigger initial backend sync with configuration persistence.
-// Handles grid pane initialization and connectivity recovery sync attempts.
-void SmatchetUI::drawEnsureCatalogAndInitialSync(AppController& app, UiDrawSession& d) {
-    const auto startCatalogFetch = [&](const TrackerConfig& fetchCfg) {
-        if (d.fieldCatalogLoading) {
-            return;
-        }
-        if (!app.BackendShared()) {
-            return;
-        }
-        d.fieldCatalogLoading = true;
-        d.fieldCatalogFetchStarted = true;
-        d.catalogServedFromSnapshot = false;
-        d.catalogSnapshotRefreshAtUnix = 0;
-        // Pillar 6: a pane with no users yet shows the roster saved by an earlier session until (or
-        // unless) this fetch brings a live one.
-        app.SeedAvailableUsersFromStoreAsync();
-        const ViewDefinition* activeView = ViewState.GetActiveView();
-        const std::string jql = activeView ? activeView->Jql : fetchCfg.JqlQuery;
-        // Latched with the backend StartFieldCatalogFetchAsync latches: the result is applied to this pane, keyed by
-        // this configuration, or dropped (#2328). Focus moving to another pane of the same site does not redirect
-        // it; one on another site discards it first (ApplyReadyFieldCatalogFetch).
-        d.fieldCatalogFetchLatch = app.LatchGridCatalogFetch();
-        d.fieldCatalogFetchConfig = fetchCfg;
-        d.fieldCatalogFuture = StartFieldCatalogFetchAsync(app, fetchCfg, jql);
-    };
-
-    // A saved catalog still inside its lifetime that covers every column of the active view stands in for the
-    // startup fetch (offline-first: it is what the grid draws, with a "saved" cue); one refresh is scheduled for
-    // when it expires. Only the first start may skip: later requests are explicit (tracker or preference change).
-    // The saved catalog is read on a worker (Pillar 2): the skip decision reads its age, project and columns, so it
-    // (and the live fetch it would replace) waits for the read to land, a few frames at most.
-    app.PollStartupCatalogRestore();
-    const bool catalogRestorePending =
-        smatchet::sync::StartupCatalogDecisionMustWait(app.IsStartupCatalogRestorePending());
-    if (!catalogRestorePending && !d.fieldCatalogFetchStarted && !d.catalogStartupSkipTried && !d.fieldCatalogLoading) {
-        d.catalogStartupSkipTried = true;
-        TrySkipStartupCatalogFetch(app, d, ViewState.GetActiveView());
-    }
-    if (d.catalogSnapshotRefreshAtUnix != 0 && TimeNowPure::NowUnixSeconds() >= d.catalogSnapshotRefreshAtUnix) {
-        d.catalogSnapshotRefreshAtUnix = 0;
-        d.triggerCatalogRefetch = true; // the snapshot expired: refresh it
-    }
-
-    if (!catalogRestorePending && (!d.fieldCatalogFetchStarted || d.triggerCatalogRefetch) && !d.fieldCatalogLoading) {
-        d.triggerCatalogRefetch = false;
-        startCatalogFetch(d.cfg);
-    }
-
-    if (!ApplyReadyFieldCatalogFetch(app, d)) {
-        return; // focus moved to another site mid-fetch: the result was discarded and a refetch queued
-    }
-
-    if (!d.appliedInitialView) {
-        const ViewDefinition* activeView = ViewState.GetActiveView();
-        if (activeView) {
-            d.cfg.JqlQuery = activeView->Jql;
-            d.cfg.SelectedFields = activeView->Fields;
-            d.navHistory.Push(NavigationEntry{d.cfg.JqlQuery});
-        }
-        if (!d.initialTicketSyncStarted) {
-            StartInitialTicketSync(app, d);
-        }
-    }
-
-    else if (d.connectivityRecoveryTicketResyncPending) {
-        // In this branch `appliedInitialView` is already true (paired with the `if (!appliedInitialView)` above).
-        // Avoid overlapping with an in-flight streaming ticket sync (e.g. initial load): a second
-        // SyncWithBackend defers via supersede and replays with a second "Syncing" toast.
-        if (app.IsStreamingSyncActive()) {
-            return;
-        }
-        // Pillar 2 (#2145 audit): per-sync path — one write per connectivity recovery, on the
-        // frame thread. Same treatment as SyncWithCurrentView; SyncWithBackend reads `d.cfg` by
-        // pointer.
-        smatchet::config_save::EnqueueTrackerConfig(d.cfg);
-        app.ClearLastTrackerTicketSyncWarning();
-        d.connectivityRecoveryTicketResyncPending = false;
-        app.SyncWithBackend(&d.cfg, &ViewState.GetStore());
-    }
-}
 
 // `SmatchetUI::drawMainMenuBar` moved to `SmatchetUI_MainMenu.cpp` per
 // `docs/plans/shipped/large-files-and-phase-2.md` § A4. Only call site is

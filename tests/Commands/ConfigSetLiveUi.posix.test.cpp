@@ -56,6 +56,9 @@ struct LoadedSessionGuard {
 bool SetKey(CommandRegistry& reg, const char* key, const char* value, bool confirmed = false) {
     CommandContext ctx;
     ctx.Source = CommandSource::Mcp;
+    // The command line's own instance (`cmd config.set ... --spawn`): an MCP client of the user's window
+    // may not set a connection key such as trackerType.
+    ctx.FromLocalCommandLine = true;
     ctx.ConfirmedDestructive = confirmed;
     return reg.Dispatch("config.set", {{"key", key}, {"value", value}}, ctx).Ok;
 }

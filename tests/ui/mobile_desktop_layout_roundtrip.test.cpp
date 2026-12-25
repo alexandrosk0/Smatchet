@@ -37,8 +37,6 @@
 
 #include <vector>
 
-extern UiDrawSession g_ui;
-
 namespace {
 
 // One docked window captured before the round-trip, and whether it has been re-checked since.

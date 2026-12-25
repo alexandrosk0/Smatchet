@@ -11,6 +11,7 @@
 #include <nlohmann/json.hpp>      // this TU constructs nlohmann::json directly.
 #include "ConfigManager.h"
 #include "Diagnostics/AboutInfo.h"
+#include "Logger.h"
 #include "SmatchetLocalization.h"
 
 #include <cstddef>
@@ -178,6 +179,16 @@ void RegisterAppCommands(CommandRegistry& reg, IAppMeta& app, IMainThreadPoster&
         Command c = MakeCommand("app.set_readonly", "Enable or disable read-only mode (persists to config).",
                                 [live](const nlohmann::json& args, const CommandContext& ctx) {
                                     const bool on = args.value("on", false);
+                                    // Read-only mode is what keeps automation from changing tickets: an MCP
+                                    // client or a script may turn it on, and never off (as config.set).
+                                    if (!on && IsRemoteControl(ctx)) {
+                                        LOG_WARN("app.set_readonly: refused turning read-only mode off from source=%s",
+                                                 CommandSourceString(ctx.Source));
+                                        return CommandResult::Failure(
+                                            ErrorCode::Forbidden,
+                                            "Read-only mode can only be turned off by the person using this computer.",
+                                            "Turn it off in the app, or from the command line with --spawn.");
+                                    }
                                     if (ctx.DryRun) {
                                         return CommandResult::Success({{"wouldDo", {{"readOnlyMode", on}}}});
                                     }

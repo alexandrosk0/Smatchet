@@ -63,7 +63,9 @@ enum class ErrorCode {
     NotFound,
     BackendError,
     DryRunUnsupported,
-    Timeout
+    Timeout,
+    /// Refused because of who is asking, not how: no flag or argument changes the answer.
+    Forbidden
 };
 
 /// Stable kebab-case string for an `ErrorCode`. Never localized.
@@ -138,6 +140,14 @@ inline bool IsAutomationSource(CommandSource s) {
     return s == CommandSource::Cli || s == CommandSource::Mcp || s == CommandSource::Lua;
 }
 
+/// True when the caller is not the person at this computer: an MCP client (an AI agent, or anything
+/// that holds the token) or a Lua script. Both act on text other people wrote (ticket bodies,
+/// comments, script files), so a "confirmation" they attach to their own call is not a person's
+/// decision. The command line run in-process (`Cli`) is the user at their own terminal and is not
+/// in this set. Use IsRemoteControl(ctx) for the decision: it also knows the one MCP caller that is
+/// the user's terminal.
+inline bool IsRemoteControlSource(CommandSource s) { return s == CommandSource::Mcp || s == CommandSource::Lua; }
+
 /// Pure source-trust decision for the destructive guard. Returns true when the
 /// dispatch MUST be blocked with `ErrorCode::ConfirmRequired`. The rule under the
 /// "require-confirm destructive on non-UI sources" posture:
@@ -193,7 +203,18 @@ struct CommandContext {
     /// runs view.activate with an id, and a recent "View Activate" row would ask for a raw id (it records
     /// view.switcher instead).
     bool RecordRecent = true;
+    /// True for a command the local command line sent to the instance it started for that command
+    /// (`cmd <name> --spawn`; LocalCommandLineSession.h). It still arrives over MCP, so Source stays
+    /// Mcp and everything keyed on that is unchanged; this only says the caller is the person at the
+    /// terminal, not a client of the user's open window.
+    bool FromLocalCommandLine = false;
 };
+
+/// True when the caller is an MCP client or a Lua script and not the user's own terminal: the callers
+/// that may not run a LocalUserOnly command or make a change that widens what they can reach.
+inline bool IsRemoteControl(const CommandContext& ctx) {
+    return IsRemoteControlSource(ctx.Source) && !ctx.FromLocalCommandLine;
+}
 
 struct Command {
     std::string Name;        ///< dotted, e.g. "tickets.search_active"
@@ -209,6 +230,11 @@ struct Command {
     bool Idempotent = true;
     bool AsyncSafe = true;        ///< false => spawn-mode driver must wait on PendingAsyncResult()
     bool DryRunSupported = false; ///< honors ctx.DryRun by computing diff without mutating
+    /// Never runs for an MCP client or a Lua script (IsRemoteControl), with or without
+    /// `__confirm`: the command would let that caller widen what it may do (run code on the main
+    /// Lua state, approve a script for auto-run, take the app down). The person at the keyboard
+    /// still runs it from the palette, the menus or the command line (`cmd <name> --spawn`).
+    bool LocalUserOnly = false;
     /// A diagnostics or test command: the palette leaves it out of its list and its recents until the typed text
     /// is the start of its dotted id ("debug."). Every other surface (CLI, MCP, Lua, scenarios, keybindings) is
     /// unaffected.

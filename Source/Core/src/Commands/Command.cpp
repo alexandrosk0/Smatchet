@@ -11,6 +11,7 @@ namespace smatchet {
 namespace cmd {
 
 const char* ErrorCodeString(ErrorCode c) {
+    // SMATCHET_DEVIATION(rule=duplication; reason=an enum-to-name switch that only resembles the Whisper hotkey key-name switch token for token; the tables are unrelated and sharing code would couple Commands to a plugin; owner=commands; revisit=never)
     switch (c) {
     case ErrorCode::None:
         return "ok";
@@ -36,6 +37,8 @@ const char* ErrorCodeString(ErrorCode c) {
         return "dry-run-unsupported";
     case ErrorCode::Timeout:
         return "timeout";
+    case ErrorCode::Forbidden:
+        return "forbidden";
     }
     return "unknown";
 }
@@ -202,6 +205,9 @@ std::string Command::BuildHelpText() const {
     }
     os << "Idempotent: " << (Idempotent ? "yes" : "no") << "\n";
     os << "Destructive: " << (Destructive ? "yes" : "no") << "\n";
+    if (LocalUserOnly) {
+        os << "Local only: yes (not available to MCP clients or Lua scripts)\n";
+    }
     os << "Dry-run:    " << (DryRunSupported ? "yes" : "no") << "\n";
     os << "Async-safe: " << (AsyncSafe ? "yes" : "no") << "\n";
     if (!Aliases.empty()) {

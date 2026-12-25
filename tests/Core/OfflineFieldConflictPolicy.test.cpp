@@ -55,3 +55,38 @@ TEST_CASE("TrimWhitespace — strips leading + trailing ASCII whitespace") {
     CHECK(TrimWhitespace("   ").empty());
     CHECK(TrimWhitespace("").empty());
 }
+
+TEST_CASE("OfflineFieldConflictPolicy: a recorded mine is trusted only when it is the queued value") {
+    using OfflineFieldConflictPolicy::RecordedMineIsQueuedValue;
+    CHECK(RecordedMineIsQueuedValue(true, true, true, "a", "a")); // the context says so
+    CHECK_FALSE(RecordedMineIsQueuedValue(true, false, true, "a", ""));
+    CHECK(RecordedMineIsQueuedValue(false, false, true, "a", "b"));       // an older context: a value that was read
+    CHECK_FALSE(RecordedMineIsQueuedValue(false, false, true, "a", "a")); // the pre-edit value stood in for it
+    CHECK(RecordedMineIsQueuedValue(false, false, false, "", "5"));
+}
+
+TEST_CASE("OfflineFieldConflictPolicy: each part of a queued edit changes its key") {
+    using OfflineFieldConflictPolicy::QueuedEditKey;
+    const std::string key = QueuedEditKey("site", "A-1", "summary", "{}");
+    CHECK(key == QueuedEditKey("site", "A-1", "summary", "{}"));
+    CHECK(key != QueuedEditKey("other", "A-1", "summary", "{}"));
+    CHECK(key != QueuedEditKey("site", "A-2", "summary", "{}"));
+    CHECK(key != QueuedEditKey("site", "A-1", "labels", "{}"));
+    CHECK(key != QueuedEditKey("site", "A-1", "summary", "[]"));
+}
+
+TEST_CASE("OfflineFieldConflictPolicy: a kept resolution returns only to the edit it was typed for") {
+    using OfflineFieldConflictPolicy::KeptResolutionBase;
+    using OfflineFieldConflictPolicy::KeptResolutionBelongs;
+    const std::string kept = KeptResolutionBase("one", "");
+    CHECK(KeptResolutionBelongs(kept, "one", "", ""));
+    CHECK_FALSE(KeptResolutionBelongs(kept, "two", "", "")); // another edit that also opens empty
+    CHECK_FALSE(KeptResolutionBelongs(KeptResolutionBase("one", "a"), "two", "a", ""));
+    CHECK_FALSE(KeptResolutionBelongs(KeptResolutionBase("one", "a"), "one", "b", "")); // a side changed
+
+    // Kept by an older build: the base is what the field opened with, and nothing more.
+    CHECK(KeptResolutionBelongs("a", "one", "a", ""));
+    CHECK(KeptResolutionBelongs("a", "one", "", "a"));
+    CHECK_FALSE(KeptResolutionBelongs("b", "one", "", "a"));
+    CHECK_FALSE(KeptResolutionBelongs("", "one", "", ""));
+}

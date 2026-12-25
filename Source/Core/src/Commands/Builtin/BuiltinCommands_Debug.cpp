@@ -131,7 +131,7 @@ static void RegisterDebugThreadDumpCommand(CommandRegistry& reg) {
                                 nlohmann::json out;
                                 out["note"] = "Thread dump requires OS-specific APIs; counts are unavailable via this "
                                               "command. For per-thread stacks, call debug.dump_self and triage the "
-                                              "minidump with agents/scripts/core/dump-triage.sh.";
+                                              "minidump with agent-layer/agents/scripts/core/dump-triage.sh.";
                                 out["hardwareConcurrency"] = static_cast<int>(std::thread::hardware_concurrency());
                                 out["selfDumpAvailable"] = smatchet::diagnostics::HasSelfDumpProvider();
                                 return CommandResult::Success(std::move(out));
@@ -297,7 +297,7 @@ static void RegisterDebugDumpSelfCommand(CommandRegistry& reg) {
         "with no writer (DX12/Unreal, Android). Writes <userData>agent-dumps/ondemand-<epochMs>-<pid>.dmp "
         "using MiniDumpNormal|MiniDumpFilterModulePaths — the same scope the crash handler uses, chosen so "
         "heap-resident secrets are not swept into the dump and module paths (which embed the user's account "
-        "name) are stripped. Triage with `bash agents/scripts/core/dump-triage.sh <path>`. Example: "
+        "name) are stripped. Triage with `bash agent-layer/agents/scripts/core/dump-triage.sh <path>`. Example: "
         "`Smatchet.exe cmd debug.dump_self`.";
     c.Idempotent = false;
     c.DryRunSupported = true;
@@ -358,7 +358,8 @@ static void RegisterDebugLuaLogTestCommand(CommandRegistry& reg, IAppDebug& app,
         });
     c.Destructive = true;
     c.Idempotent = false;
-    c.EvaluatesLua = true; // refused over MCP unless mcpAllowLuaExecution is on
+    c.LocalUserOnly = true; // runs on the main Lua state; MCP has run_lua, behind its own setting
+    c.EvaluatesLua = true;
     c.Params = {PString("code", "Lua code to evaluate (snippet form, sandboxed).", true)};
     c.DeveloperOnly = true;
     reg.Register(std::move(c));
@@ -391,7 +392,10 @@ static void RegisterDebugLuaEvalCommand(CommandRegistry& reg, IAppDebug& app, IM
                     });
     c.Destructive = true;
     c.Idempotent = false;
-    c.EvaluatesLua = true; // refused over MCP unless mcpAllowLuaExecution is on
+    // Runs on the main Lua state. An MCP client has run_lua for this, off unless the user turns on
+    // mcp_allow_lua_execution; a Lua script calling it would leave its own isolated state.
+    c.LocalUserOnly = true;
+    c.EvaluatesLua = true;
     c.Params = {PString("code", "Lua code to evaluate.", true)};
     c.DeveloperOnly = true;
     reg.Register(std::move(c));
@@ -661,6 +665,7 @@ static void RegisterDebugCrashCommand(CommandRegistry& reg) {
         PString("kind", "Crash kind: segv (default) | abort | throw."),
     };
     c.Destructive = true;
+    c.LocalUserOnly = true; // taking the process down is the user's call, not an agent's or a script's
     c.Idempotent = false;
     c.DryRunSupported = true;
     c.DeveloperOnly = true;

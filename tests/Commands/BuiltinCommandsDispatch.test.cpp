@@ -361,6 +361,18 @@ TEST_CASE("builtins — debug.dump_self reports the capability as absent with no
     CHECK_FALSE((*r.Data)["reason"].get<std::string>().empty());
 }
 
+TEST_CASE("builtins — the self-dump help names the triage script where a host checkout has it") {
+    BuiltinsFixture fx;
+    const std::string script = "agent-layer/agents/scripts/core/dump-triage.sh";
+    const Command* dumpSelf = fx.Reg.FindLocked("debug.dump_self");
+    REQUIRE(dumpSelf != nullptr);
+    CHECK(dumpSelf->Description.find(script) != std::string::npos);
+
+    const CommandResult r = fx.Reg.Dispatch("debug.thread_dump", nlohmann::json::object(), fx.Ctx);
+    REQUIRE(r.Ok);
+    CHECK((*r.Data)["note"].get<std::string>().find(script) != std::string::npos);
+}
+
 TEST_CASE("builtins — debug.dump_self writes outside the crash dir, so it cannot evict crash dumps") {
     // CrashSink rotates <userData>crashes/ to the 5 newest *.dmp. If on-demand captures
     // landed there, five diagnostic dumps would silently evict every archived
@@ -496,13 +508,15 @@ TEST_CASE("builtins — diagnostics and test commands are marked developer-only,
     CHECK(marked > 0U);
 }
 
-TEST_CASE("builtins — the debug Lua commands are refused over MCP unless mcpAllowLuaExecution is on") {
+TEST_CASE("builtins — the debug Lua commands: never for an MCP client or a script, for --spawn only with the setting") {
     BuiltinsFixture fx;
     for (const char* name : {"debug.lua_eval", "debug.lua_log_test"}) {
         CAPTURE(name);
-        const auto dispatch = [&](CommandSource source, bool mcpLuaAllowed, bool confirmed, bool dryRun) {
+        const auto dispatch = [&](CommandSource source, bool mcpLuaAllowed, bool confirmed, bool dryRun,
+                                  bool fromLocalCommandLine = false) {
             CommandContext ctx = fx.Ctx;
             ctx.Source = source;
+            ctx.FromLocalCommandLine = fromLocalCommandLine;
             ctx.McpLuaAllowed = mcpLuaAllowed;
             ctx.ConfirmedDestructive = confirmed;
             ctx.DryRun = dryRun;
@@ -526,10 +540,21 @@ TEST_CASE("builtins — the debug Lua commands are refused over MCP unless mcpAl
         const CommandResult unconfirmed = dispatch(CommandSource::Mcp, true, false, false);
         REQUIRE_FALSE(unconfirmed.Ok);
         CHECK(unconfirmed.Error.Code == ErrorCode::ConfirmRequired); // the setting does not replace the confirmation
-        CHECK(reachedHandler(dispatch(CommandSource::Mcp, true, true, false)));
+        // With the setting on and a confirmation: still not for an MCP client or a script, only for the instance the
+        // user's own command line started.
+        const CommandResult client = dispatch(CommandSource::Mcp, true, true, false);
+        REQUIRE_FALSE(client.Ok);
+        CHECK(client.Error.Code == ErrorCode::Forbidden);
+        const CommandResult script = dispatch(CommandSource::Lua, true, true, false);
+        REQUIRE_FALSE(script.Ok);
+        CHECK(script.Error.Code == ErrorCode::Forbidden);
+        CHECK(reachedHandler(dispatch(CommandSource::Mcp, true, true, false, /*fromLocalCommandLine=*/true)));
+        const CommandResult spawnedSettingOff = dispatch(CommandSource::Mcp, false, true, false, true);
+        REQUIRE_FALSE(spawnedSettingOff.Ok);
+        CHECK(spawnedSettingOff.Error.Message.find("mcpAllowLuaExecution") != std::string::npos);
 
-        for (const CommandSource source : {CommandSource::Cli, CommandSource::Palette, CommandSource::Lua,
-                                           CommandSource::Unreal, CommandSource::Internal}) {
+        for (const CommandSource source :
+             {CommandSource::Cli, CommandSource::Palette, CommandSource::Unreal, CommandSource::Internal}) {
             CAPTURE(smatchet::cmd::CommandSourceString(source));
             CHECK(reachedHandler(dispatch(source, false, true, false)));
         }

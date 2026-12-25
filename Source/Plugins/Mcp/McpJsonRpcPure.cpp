@@ -220,7 +220,9 @@ bool IsAllowedMcpOrigin(const std::string& originHeader) {
     }
     const std::string lowered = ToLowerAscii(trimmed);
     if (lowered == "null") {
-        return true; // sandboxed / file:// origins serialize to the literal "null".
+        // An opaque origin: a sandboxed iframe on any web page, a file:// page, a data: URL. That is
+        // a browser context of unknown provenance, not a local MCP client (which sends no Origin).
+        return false;
     }
     const size_t schemeSep = lowered.find("://");
     if (schemeSep == std::string::npos) {
@@ -271,6 +273,18 @@ bool IsAllowedAttachmentHost(const std::string& host, const std::string& tracker
         return true;
     }
     return host == "api.media.atlassian.com";
+}
+
+bool IsAllowedAttachmentHostForTracker(const std::string& host, const std::string& trackerDomain,
+                                       const std::string& trackerType) {
+    if (!IsAllowedAttachmentHost(host, trackerDomain)) {
+        return false;
+    }
+    if (ToLowerAscii(trackerType) == "jira") {
+        return true;
+    }
+    // Not Jira: only the tracker's own host (or a subdomain of it), never the Atlassian exception.
+    return host == trackerDomain || host != "api.media.atlassian.com";
 }
 
 bool CanAcceptSseConnection(int currentActive) {

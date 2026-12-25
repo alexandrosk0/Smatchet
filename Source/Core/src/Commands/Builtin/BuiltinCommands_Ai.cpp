@@ -281,6 +281,9 @@ void RegisterProbeCommand(CommandRegistry& reg) {
         c.Params = {std::move(providerParam)};
         c.AsyncSafe = false;
         c.Idempotent = true;
+        // A real request with the user's saved AI key: a diagnostic for the person at the keyboard,
+        // not a way for an MCP client or a script to spend that key.
+        c.LocalUserOnly = true;
         c.DeveloperOnly = true;
         reg.Register(std::move(c));
     }
@@ -447,6 +450,9 @@ void RegisterSendOnceCommand(CommandRegistry& reg) {
         };
         c.AsyncSafe = false;
         c.Idempotent = false;
+        // Sends caller-chosen text to the AI provider with the user's saved key, outside the chat
+        // window and its rate limit: a diagnostic for the person at the keyboard only.
+        c.LocalUserOnly = true;
         c.DeveloperOnly = true;
         reg.Register(std::move(c));
     }
