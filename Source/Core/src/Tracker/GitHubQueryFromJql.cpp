@@ -20,7 +20,7 @@ namespace {
 enum class TokKind {
     Word,   // bareword (identifier or keyword)
     String, // quoted string (quotes stripped)
-    Op,     // =, !=, ~
+    Op,     // =, !=, ~, :, >=, <=
     LParen,
     RParen,
     Comma,
@@ -142,6 +142,15 @@ bool Tokenize(const std::string& src, std::vector<Tok>& out, std::string& error)
             ++i;
             continue;
         }
+        // `>=` / `<=` stay whole operators, so a field handler rejects them instead of reading `=`.
+        if ((c == '>' || c == '<') && i + 1 < src.size() && src[i + 1] == '=') {
+            Tok t;
+            t.Kind = TokKind::Op;
+            t.Text = src.substr(i, 2);
+            out.push_back(t);
+            i += 2;
+            continue;
+        }
         // Bareword: identifier chars + dots/dashes (for fields), plus `@` so a
         // leading-`@` value such as `@me` starts (and stays inside) one token.
         if (std::isalnum(c) != 0 || c == '_' || c == '-' || c == '.' || c == '@') {
@@ -258,23 +267,25 @@ void StripOrderByClause(std::vector<Tok>& tokens, std::string& warning) {
     }
 }
 
+// Every spelling of the open/closed filter goes through here.
+void AppendStateTerm(bool open, std::string& body, JqlToGitHubResult& result) {
+    AppendQueryTerm(body, open ? "is:open" : "is:closed");
+    result.HasStateFilter = true;
+}
+
 // status = "Open" → is:open, status != "Closed" → is:open, etc. Maps a small
 // set of common JQL statuses to GitHub's binary open/closed state.
-void HandleStatusClause(const std::string& op, const std::string& value, std::string& body, std::string& warning) {
+void HandleStatusClause(const std::string& op, const std::string& value, std::string& body, JqlToGitHubResult& result) {
     const std::string lowerVal = ToLower(value);
     bool isOpenLike =
         (lowerVal == "open" || lowerVal == "to do" || lowerVal == "in progress" || lowerVal == "reopened");
     bool isClosedLike = (lowerVal == "closed" || lowerVal == "done" || lowerVal == "resolved");
-    if (op == "=" && isOpenLike) {
-        AppendQueryTerm(body, "is:open");
-    } else if (op == "=" && isClosedLike) {
-        AppendQueryTerm(body, "is:closed");
-    } else if (op == "!=" && isClosedLike) {
-        AppendQueryTerm(body, "is:open");
-    } else if (op == "!=" && isOpenLike) {
-        AppendQueryTerm(body, "is:closed");
+    if ((op == "=" && isOpenLike) || (op == "!=" && isClosedLike)) {
+        AppendStateTerm(true, body, result);
+    } else if ((op == "=" && isClosedLike) || (op == "!=" && isOpenLike)) {
+        AppendStateTerm(false, body, result);
     } else {
-        AppendWarning(warning, "status '" + value + "' has no direct GitHub equivalent (dropped)");
+        AppendWarning(result.Warning, "status '" + value + "' has no direct GitHub equivalent (dropped)");
     }
 }
 
@@ -288,8 +299,7 @@ void HandleStateClause(const std::string& op, const std::string& value, std::str
         AppendWarning(result.Warning, "Unknown 'state:' value '" + value + "' — ignored (use 'open' or 'closed')");
     } else {
         const bool wantsOpen = (lowerVal == "open") == (op == "=");
-        AppendQueryTerm(body, wantsOpen ? "is:open" : "is:closed");
-        result.HasStateQualifier = true;
+        AppendStateTerm(wantsOpen, body, result);
     }
 }
 
@@ -342,10 +352,8 @@ void HandleIsClause(const std::string& op, const std::string& value, std::string
         result.IncludePullRequests = true;
     } else if (lowerVal == "issue") {
         AppendQueryTerm(body, "is:issue");
-    } else if (lowerVal == "open") {
-        AppendQueryTerm(body, "is:open");
-    } else if (lowerVal == "closed") {
-        AppendQueryTerm(body, "is:closed");
+    } else if (lowerVal == "open" || lowerVal == "closed") {
+        AppendStateTerm(lowerVal == "open", body, result);
     } else if (lowerVal == "merged" || lowerVal == "unmerged" || lowerVal == "draft" || lowerVal == "public" ||
                lowerVal == "private") {
         // Other GitHub-native is: qualifiers are PR/repo scoped — these imply PRs,
@@ -421,7 +429,7 @@ void HandleFieldClause(const std::string& field, const std::string& op, const st
     } else if (EqualsIgnoreCaseAscii(field, "reporter") || EqualsIgnoreCaseAscii(field, "author")) {
         HandleReporterClause(op, value, isCurrentUser, body, result.Warning);
     } else if (EqualsIgnoreCaseAscii(field, "status")) {
-        HandleStatusClause(op, value, body, result.Warning);
+        HandleStatusClause(op, value, body, result);
     } else if (EqualsIgnoreCaseAscii(field, "state")) {
         HandleStateClause(op, value, body, result);
     } else if (EqualsIgnoreCaseAscii(field, "labels") || EqualsIgnoreCaseAscii(field, "label")) {
@@ -561,8 +569,8 @@ JqlToGitHubResult TranslateJqlToGitHubSearch(const std::string& jql, const std::
     std::string body; // accumulator for the translated terms (excluding repo: prefix)
     TranslateClauses(tokens, body, result);
     // Checked after the walk so the clause order does not matter.
-    if (result.HasStateQualifier && !result.IncludeIssuesOrPullRequests) {
-        AppendWarning(result.Warning, "'state:' does not filter commit rows");
+    if (result.HasStateFilter && !result.IncludeIssuesOrPullRequests) {
+        AppendWarning(result.Warning, "open/closed state does not filter commit rows");
     }
 
     result.Query = ComposeQuery(owner, repo, body);
