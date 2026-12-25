@@ -300,6 +300,33 @@ bool FocusSearchWithChord(ImGuiTestContext* ctx) {
     return focused;
 }
 
+// Opens the Connections page with `saved` in `setting`: opening alone changes nothing, and text typed at the end of the
+// field `label` is added to it.
+void CheckActivityText(ImGuiTestContext* ctx, const SearchKeysCase& scope, const char* label, std::string& setting,
+                       const std::string& saved) {
+    scope.Close(ctx); // the page reads the config when it opens
+    const std::string original = setting;
+    setting = saved;
+    const bool open = OpenForSearchKeys(ctx);
+    if (open) {
+        g_ui.preferencesCategory = PreferencesCategory::Connections;
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(setting.c_str(), saved.c_str());
+        const ImGuiID id = SettingItemId("connections.activity", label);
+        ctx->ItemInput(id);
+        const bool active = ImGui::GetActiveID() == id;
+        IM_CHECK_NO_RET(active);
+        if (active) {
+            ctx->KeyPress(ImGuiKey_End);
+            ctx->KeyChars("x9");
+            ctx->Yield(2);
+            IM_CHECK_STR_EQ_NO_RET(setting.c_str(), (saved + "x9").c_str());
+        }
+    }
+    scope.Close(ctx);
+    setting = original;
+}
+
 void RegisterPrefsSearchKeys(ImGuiTestEngine* engine) {
     // Ctrl+Shift+, (preferences.search.focus) puts the caret in the box from wherever it is.
     ImGuiTest* t = IM_REGISTER_TEST(engine, "PrefsSearchFilter", "SearchKeys_ChordFocusesTheSearchBox");
@@ -452,6 +479,20 @@ void RegisterPrefsSearchKeys(ImGuiTestEngine* engine) {
             IM_CHECK_NO_RET(g_ui.preferencesCategory == PreferencesCategory::Shortcuts);
         }
         scope.Close(ctx);
+    };
+
+    // The two text settings of the activity feed are written to the config as they are typed.
+    t = IM_REGISTER_TEST(engine, "PrefsSearchFilter", "ActivityText_TypedTextReachesTheConfig");
+    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { ArmPreferencesIfWanted(); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        SearchKeysCase scope;
+        scope.KeepBottomPanelAlive(ctx);
+        CheckActivityText(ctx, scope, "Git commit repos", g_ui.cfg.GitCommitRepos, "owner/one");
+        CheckActivityText(ctx, scope, "Production group keyword", g_ui.cfg.ProductionGroupKeyword, "prod");
     };
 
     // F1 with Preferences closed and the section collapsed opens both.

@@ -614,6 +614,25 @@ void CheckTitleRename(ImGuiTestContext* ctx, AppController* app, const std::vect
     ctx->Yield(2);
 }
 
+// The Name field on the Filter tab writes each keystroke to the draft.
+void CheckFilterTabName(ImGuiTestContext* ctx, AppController* app, const std::vector<std::string>& created) {
+    ImGuiWindow* editor = OpenDashboardOn(ctx, app, created[0]);
+    if (editor == nullptr) {
+        return;
+    }
+    const std::string before = g_ui.viewDraft.Name;
+    ctx->SetRef(editor);
+    ctx->ItemClick("**/Filter");
+    ctx->ItemInput("**/##ViewNameInput");
+    ctx->KeyPress(ImGuiKey_End);
+    ctx->KeyChars(" two");
+    ctx->Yield();
+    IM_CHECK_STR_EQ_NO_RET(g_ui.viewDraft.Name.c_str(), (before + " two").c_str());
+    ImGui::ClearActiveID();
+    g_ui.viewDraftId = kReseedSentinel; // drop the unapplied name
+    ctx->Yield(2);
+}
+
 // 3. Rename... in a row's right-click menu takes the caret too, with no window focused beforehand.
 void CheckMenuRename(ImGuiTestContext* ctx, AppController* app, const std::vector<std::string>& created) {
     if (OpenDashboardOn(ctx, app, created[0]) == nullptr) {
@@ -664,6 +683,7 @@ void CheckSidebarSearchAndRename(ImGuiTestContext* ctx, AppController* app) {
         CheckSidebarEnterAndMarks(ctx, app, created);
         SetSidebarSearch("");
         CheckTitleRename(ctx, app, created);
+        CheckFilterTabName(ctx, app, created);
         ctx->SetInputMode(ImGuiInputSource_Mouse);
         CheckMenuRename(ctx, app, created);
         g_ui.requestViewsDashboardFocus = false;
