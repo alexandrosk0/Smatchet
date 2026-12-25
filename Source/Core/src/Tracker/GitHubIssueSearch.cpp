@@ -588,7 +588,8 @@ GitHubFetchSetup BuildGitHubFetchSetup(const std::string& owner, const std::stri
     }
     setup.graphQlQuery = std::move(graphQlQuery);
     setup.includePullRequests = plan.includePullRequests;
-    setup.includeCommits = plan.includeCommits;
+    // The qualifier narrows the search only: the commit list would come back whole on every probe.
+    setup.includeCommits = plan.includeCommits && extraSearchQualifier.empty();
     setup.includeIssuesOrPullRequests = plan.includeIssuesOrPullRequests;
     setup.keyFilter = translated.KeyFilter;
     return setup;

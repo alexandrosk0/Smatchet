@@ -477,6 +477,43 @@ TEST_CASE("GitHub change monitor — an unreachable tracker skips the cycle and 
     }
 }
 
+TEST_CASE("GitHub change monitor — a commit that left the latest page is not removed (#3022)") {
+    JiraCatalogHttpFixture fx;
+    ScriptMonitorCycle(fx);
+
+    SUBCASE("mixed views: only the issue is reported, and the probe asks for no commits") {
+        // More old commits than one cycle may probe: they must not keep the issue from being looked at.
+        std::vector<std::string> resident{"o/r#5"};
+        for (std::size_t i = 0; i <= smatchet::sync::kMaxVanishedProbesPerCycle; ++i) {
+            resident.push_back("o/r@old" + std::to_string(i));
+        }
+        resident.push_back("o/r#9");
+        const std::vector<std::string> queries{"type:all state:open", "type:any state:closed", "type:all",
+                                               "type:all is:open"};
+        for (const std::string& query : queries) {
+            CAPTURE(query);
+            const int commitRequestsBefore = fx.RequestCount(kMonitorCommitsPath);
+            const GitHubMonitorCycle cycle(GitHubConfig(fx), query, resident);
+            CHECK(cycle.Applied);
+            CHECK(cycle.Fetched.size() == 1); // the issue, no commit row
+            CHECK(cycle.Verdicts.size() == 1);
+            CHECK((!cycle.Verdicts.empty() && cycle.Verdicts[0].issueKey == "o/r#9"));
+            CHECK(fx.RequestCount(kMonitorCommitsPath) == commitRequestsBefore + 1); // the key list only
+        }
+    }
+    SUBCASE("a view of commits only has nothing to probe: skipped without a request") {
+        const std::vector<std::string> queries{"type:commit", "type = commit", "type:commit state:open"};
+        for (const std::string& query : queries) {
+            CAPTURE(query);
+            const GitHubMonitorCycle cycle(GitHubConfig(fx), query, {"o/r@oldsha"});
+            CHECK_FALSE(cycle.Applied);
+            CHECK(cycle.Verdicts.empty());
+        }
+        CHECK(fx.RequestCount(kMonitorSearchPath) == 0);
+        CHECK(fx.RequestCount(kMonitorCommitsPath) == 0);
+    }
+}
+
 TEST_CASE("GitHubClient: the search page of a query") {
     const GitHubClient client("http://bogus.invalid", "pat");
     TrackerConfig cfg;
