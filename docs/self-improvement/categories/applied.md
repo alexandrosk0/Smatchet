@@ -2124,3 +2124,61 @@ another site (it replaces the unbound `FetchUsersByAccountIds`, which nothing el
 `GridSearch/Suggest_AccountIdLookupLatchesThePaneItStartedFrom` and the `Pane-bound account-id lookup` doctest.
 
 Status: applied
+
+# The unreadable views and panes toasts have no on-screen test
+
+- **Category**: test
+- **Priority**: P3
+- **Date**: 2026-12-24
+- **Observed on**: Issue #2898 (PR #3165)
+- **Status**: applied
+
+## What happened
+
+An unreadable or damaged `smatchet_views.json` or `smatchet_panes.json` raises a startup toast (`layout.unreadable`, `layout.damaged`; text in `Source/Core/include/Ui/StartupConfigWarningText.h`). Unit tests cover when each is raised and which text is chosen. `StartupConfigToast` covers only the settings-file toast on screen.
+
+## What would close it
+
+Extend `tests/ui/startup_config_toast.test.cpp` and its driver script with a views file and a panes file over the 64 MiB read cap, and check that each toast shows its whole text in English and in French.
+
+Resolution: `StartupConfigToast/UnreadableViewsAndPanesToastsShowTheirWholeText`: the driver starts the app on a settings, a views and a panes file over the read cap; the app raises a toast for each layout file, and the unreadable and damaged texts are drawn whole in English and in French.
+
+# Two small follow-ups for the new spawn drivers in CI
+
+- **Category**: test
+- **Priority**: P3
+- **Date**: 2026-12-24
+- **Observed on**: independent review of the combined cloud PR (#3021, #3026, #3166)
+- **Status**: applied
+
+## What happened
+
+- `scripts/dev/test-spawn-mcp-default-auth.sh` does not set `SMATCHET_DB_PATH`. By reading, its app may open the local cache in the current directory instead of the throwaway profile. The other new drivers get the path from `ui_test_isolate_home`.
+- The Jira fixture job of `build-and-test.yml` has a 45 minute limit, took about 25 minutes before, and now runs three more drivers with two attempts each. If several of them retry, the job could be cancelled and hide which driver failed. It would still be red.
+
+## What would close it
+
+Set the path in the script, and raise the job's limit or split the job once its new normal duration is known.
+
+Resolution: with no `SMATCHET_DB_PATH` the cache already goes into the throwaway profile (checked by running it), so the current directory was never at risk. A caller's own `SMATCHET_DB_PATH` was: `test-spawn-mcp-default-auth.sh` now unsets it. The job's limit stays at 45 minutes: on develop run 51616169494, the first green one with the new drivers, the job took 18 minutes, of which under 8 were drivers, so a second attempt of each of those drivers would end at about 26. Two more drivers joined the job with this note (`test-ui-description-composer`, `test-ui-attachment-draft-row`) and are not in that figure.
+
+# Ctrl+Enter right after a programmatic Comments reopen is not posted
+
+- **Category**: test
+- **Priority**: P3
+- **Date**: 2026-12-17
+- **Observed on**: plan `input-ux-w3-description-templates`, slice S5 (bucket-E case `People_CommentsPostBox`).
+- **Status**: applied
+
+## What happened
+
+`People_CommentsPostBox` replaces the Comments viewer with another issue, reopens the first issue with `OpenCommentsModal(..., CommentsOpenFocus::Composer)`, waits for the caret to land in the post box (`ComposerActive`), then presses Ctrl+Enter. With no further frames between the caret landing and the key, nothing was posted: no "Posting comment" toast, no `AddIssueCommentPlain` call, the box kept its text. Three more frames before Ctrl+Enter and it posts. On the first open (no replace) Ctrl+Enter posted at once.
+
+The existing `Comments_DraftSurvivesReplaceAndComesBack` (`tests/ui/field_viewer_modal.test.cpp`) also waits three frames after the reopen, so the behaviour probably predates S5; the S5 code review judged the composer's key claims an unlikely cause (it claims keys only while the people popup is open, and Ctrl+P). Not checked against `develop`.
+
+## What to do
+
+Reproduce on `develop` with a bucket-E case that reopens a replaced Comments viewer and presses Ctrl+Enter as soon as `ComposerActive` is true. If a user can lose the key the same way (the caret is shown in the box while the key does nothing), find where the reopen frames drop it (`OpenOrBringBackModalPopup` / the dialog scope's first frames) and fix it; if only the test engine's timing can hit it, close this as a test-timing note.
+
+Resolution: test timing, not an app bug, and not about reopening: a first open does the same. Dear ImGui drops the key on the first two frames the caret is in the box: a text field reads no keys on the frame it becomes active, asks for its shortcuts on the next, and gets them on the one after. The text stays in the box, so a second press posts it. `DescriptionComposer/Comments_CtrlEnterPostsRightAfterTheCaretLands` checks that the key posts from the third frame on, on a first open and after a replace. Its driver, `test-ui-description-composer.sh`, now runs in the Jira fixture job.
+Last-reviewed: 2026-12-25

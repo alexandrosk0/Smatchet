@@ -41,7 +41,8 @@ echo "[test-ui-attachment-draft-row] launching ephemeral Smatchet (port $TEST_PO
 # 2026-12-11-bucket-e-timeout-520-does-not-bound-spawn-child). A killed run prints no envelope and
 # fails below like any other. Override the bound via UI_TEST_TIMEOUT.
 RUN_TIMEOUT="${UI_TEST_TIMEOUT:-240}"
-FIXTURE="${SMATCHET_TEST_JIRA_BACKEND_FIXTURE:-tests/fixtures/jira_backend/offline-first.json}"
+# Its own variable: the CI job exports another fixture for the drivers it runs before this one.
+FIXTURE="${SMATCHET_ATTACHMENT_DRAFT_ROW_FIXTURE:-tests/fixtures/jira_backend/offline-first.json}"
 if [ ! -f "$FIXTURE" ]; then
     echo "FAIL: fixture $FIXTURE not found (the draft-row tests would skip)" >&2
     exit 1

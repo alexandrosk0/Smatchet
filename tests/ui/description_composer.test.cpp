@@ -1076,6 +1076,50 @@ void RegisterPeopleInComments(ImGuiTestEngine* engine) {
     };
 }
 
+// Ctrl+Enter posts from the third frame the caret is in the box: on a first open, and when the viewer comes back with
+// the kept draft after another issue's comments replaced it. Dear ImGui drops the key on the first two: a text field
+// reads no keys on the frame it becomes active, asks for its shortcuts on the next, and gets them on the one after.
+void RegisterCommentsCtrlEnterRightAfterOpen(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DescriptionComposer", "Comments_CtrlEnterPostsRightAfterTheCaretLands");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        PeopleFixture people(ctx);
+        if (!people.Ready()) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope; // a read-only profile disables the post box
+        smatchet::drafts::ResetForTests();
+        const auto open = [&](const char* issueId, const char* prefill) {
+            OpenCommentsModal(people.App(), issueId, prefill, CommentsOpenFocus::Composer);
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return GetCommentsModalSnapshotForTests().ComposerActive; }, 60));
+            ctx->Yield();
+        };
+        const auto postWithCtrlEnter = [&](const char* expectedBody) {
+            const std::size_t postsBefore = people.Fake().AddCommentCalls().size();
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+            IM_CHECK_NO_RET(WaitPostSettled(ctx));
+            const std::size_t posts = people.Fake().AddCommentCalls().size();
+            IM_CHECK_EQ_NO_RET(posts, postsBefore + 1);
+            if (posts > postsBefore) {
+                IM_CHECK_STR_EQ_NO_RET(people.Fake().AddCommentCalls().back().IssueKey.c_str(), "OFF-1");
+                IM_CHECK_STR_EQ_NO_RET(people.Fake().AddCommentCalls().back().Body.c_str(), expectedBody);
+            }
+        };
+
+        open("OFF-1", "first");
+        postWithCtrlEnter("first");
+
+        open("OFF-1", "");
+        ctx->KeyChars("kept");
+        ctx->Yield(2);
+        open("OFF-2", "");
+        open("OFF-1", "");
+        postWithCtrlEnter("kept");
+
+        CloseCommentsWithEsc(ctx);
+        smatchet::drafts::ResetForTests();
+    };
+}
+
 // S5: a tracker without mentions gets a plain name. A token typed by hand into the post box goes out as `@Name`.
 void RegisterCommentsPlainWithoutMentions(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "DescriptionComposer", "People_CommentsPostPlainNameWithoutMentions");
@@ -1226,6 +1270,7 @@ extern "C" void SmatchetRegisterDescriptionComposerTests(ImGuiTestEngine* engine
     RegisterCommentsQueuedOffline(engine);
     RegisterCommentsPostFromPreview(engine);
     RegisterPeopleInComments(engine);
+    RegisterCommentsCtrlEnterRightAfterOpen(engine);
     RegisterCommentsPlainWithoutMentions(engine);
     RegisterPeopleKeys(engine);
     RegisterPeopleLiveSearch(engine);

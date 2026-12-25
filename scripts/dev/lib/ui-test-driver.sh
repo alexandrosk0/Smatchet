@@ -40,12 +40,10 @@
 #                                     after the call in a driver whose whole filter
 #                                     may legitimately skip.
 #         SMATCHET_DB_PATH=<dir>/Smatchet_LocalCache.sqlite
-#                                   — the SQLite cache. Its default is the RELATIVE
-#                                     kDefaultDbPath, which opens in the child's
-#                                     working directory (the repo root for every
-#                                     driver), not under SMATCHET_USER_DATA.
-#                                     Always overridden, so a developer's own
-#                                     SMATCHET_DB_PATH can never reach a test run.
+#                                   — the SQLite cache. By default it already goes
+#                                     under SMATCHET_USER_DATA; it is set here so a
+#                                     developer's own SMATCHET_DB_PATH can never
+#                                     reach a test run.
 #         SMATCHET_MCP_PORT=<port>  — SMATCHET_TEST_PORT, or a random one when that is
 #                                     unset or 0. The port `--spawn` tries before it
 #                                     launches anything; an --mcp-port flag wins.
