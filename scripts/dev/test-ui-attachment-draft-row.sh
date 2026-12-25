@@ -40,7 +40,10 @@ echo "[test-ui-attachment-draft-row] launching ephemeral Smatchet (port $TEST_PO
 # child that outlives the CLI cannot hold a `$(...)` pipe open forever (infra
 # 2026-12-11-bucket-e-timeout-520-does-not-bound-spawn-child). A killed run prints no envelope and
 # fails below like any other. Override the bound via UI_TEST_TIMEOUT.
-RUN_TIMEOUT="${UI_TEST_TIMEOUT:-240}"
+# Wall-clock budget of the --spawn run. Without --timeout the CLI derives 40 s from the frame count, which this
+# group outgrows under llvmpipe on CI. The outer bound adds 180 s for the spawn's ready / dispatch / quit steps.
+SPAWN_TIMEOUT_MS="${UI_TEST_SPAWN_TIMEOUT_MS:-240000}"
+RUN_TIMEOUT="${UI_TEST_TIMEOUT:-$((SPAWN_TIMEOUT_MS / 1000 + 180))}"
 FIXTURE="${SMATCHET_TEST_JIRA_BACKEND_FIXTURE:-tests/fixtures/jira_backend/offline-first.json}"
 if [ ! -f "$FIXTURE" ]; then
     echo "FAIL: fixture $FIXTURE not found (the draft-row tests would skip)" >&2
@@ -48,7 +51,7 @@ if [ ! -f "$FIXTURE" ]; then
 fi
 # Staged copies and queued files need the offline queue, so the run gets the throwaway in-memory local cache.
 export SMATCHET_UITEST_WITH_LOCAL_CACHE=1
-SMATCHET_TEST_JIRA_BACKEND_FIXTURE="$FIXTURE" ui_test_capture "$RUN_TIMEOUT" "$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes \
+SMATCHET_TEST_JIRA_BACKEND_FIXTURE="$FIXTURE" ui_test_capture "$RUN_TIMEOUT" "$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes --timeout="$SPAWN_TIMEOUT_MS" \
     --mcp-port="$TEST_PORT"
 RAW_OUTPUT="$UI_TEST_OUTPUT"
 
