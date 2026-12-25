@@ -2784,6 +2784,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         # Links and attachments handed to a stand-in xdg-open: argument, launch failure, reaping (#2702, #2703).
         Core/ExternalOpen.posix.test.cpp
         Core/AppControllerFieldCatalog.posix.test.cpp
+        # A refresh started for a worker fills the pane it was started in, not the one focused when it runs.
+        Core/AppControllerCatalogRefreshPane.posix.test.cpp
         # A settings file that cannot be read at startup: saved recent picks survive, and the toast text (#2646).
         Core/AppControllerUnreadableConfig.posix.test.cpp
         # The same file runs in SmatchetTests: this is the binary that runs on Linux (#2898).

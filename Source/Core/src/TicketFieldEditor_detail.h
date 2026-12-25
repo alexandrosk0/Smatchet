@@ -34,7 +34,8 @@ void CloseLongTextEditor();
 PendingActionTarget LatchDrawingPaneTarget(const IAppTicketMutations& mutations);
 /// The text a cell shows for a stored value, asked of the tracker of the pane that draws it: two panes can be on two
 /// trackers, and only a value's own tracker knows the names of its users, states and cycles. The value itself while
-/// that pane has no tracker yet. Cheap enough for every cell of every frame. UI thread.
+/// that pane has no tracker yet. An id the tracker hands back unchanged is named from `field`'s options. Cheap enough
+/// for every cell of every frame. UI thread.
 std::string ResolveDrawingPaneDisplayValue(const IAppTicketMutations& mutations, const std::string& fieldId,
                                            const TrackerField* field, const std::string& value);
 

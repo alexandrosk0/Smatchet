@@ -1558,9 +1558,40 @@ void RegisterDisplayValueFollowsTheDrawingPane(ImGuiTestEngine* engine) {
     };
 }
 
+// V. A second pane on a site takes the first pane's catalog, so its own client never fetched the lists behind an id and
+//    hands the id back. The cell names it from the catalog; an id the catalog does not list stays as stored.
+void RegisterDisplayValueFallsBackToTheCatalog(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DurationInlineEdit", "DisplayValueFallsBackToTheCatalog");
+    t->TestFunc = [](ImGuiTestContext*) {
+        RecordingWorklogMutations app;
+        app.SetPaneBackend("pane-a", std::make_shared<smatchet_tests::FakeTrackerClient>());
+        app.SetPaneBackend("pane-b", std::make_shared<NamingTracker>("b"));
+        TrackerFieldOption option;
+        option.Id = "uuid-1";
+        option.Value = "Named";
+        TrackerField field;
+        field.Id = "status";
+        field.AllowedValueOptions.push_back(option);
+        GridPane panes[2];
+        panes[0].id = "pane-a";
+        panes[1].id = "pane-b";
+        GridPane* const previous = g_ui.activePaneForDraw;
+        g_ui.activePaneForDraw = &panes[0];
+        const std::string listed = ResolveDrawingPaneDisplayValue(app, "status", &field, "uuid-1");
+        const std::string unlisted = ResolveDrawingPaneDisplayValue(app, "status", &field, "uuid-2");
+        g_ui.activePaneForDraw = &panes[1];
+        const std::string named = ResolveDrawingPaneDisplayValue(app, "status", &field, "uuid-1");
+        g_ui.activePaneForDraw = previous;
+        IM_CHECK_STR_EQ(listed.c_str(), "Named");
+        IM_CHECK_STR_EQ(unlisted.c_str(), "uuid-2");
+        IM_CHECK_STR_EQ(named.c_str(), "b:uuid-1"); // the tracker's own name wins
+    };
+}
+
 extern "C" void SmatchetRegisterDurationInlineEditCommitTests(ImGuiTestEngine* engine) {
     RegisterTouchCellEditors(engine);
     RegisterDisplayValueFollowsTheDrawingPane(engine);
+    RegisterDisplayValueFallsBackToTheCatalog(engine);
     RegisterTextCellCtrlTab(engine);
     RegisterExitEmptyUnchangedNoCommit(engine);                // A: empty unchanged exit → no PUT, ends
     RegisterChangeThenCommit(engine);                          // B: type → Enter → exactly one commit

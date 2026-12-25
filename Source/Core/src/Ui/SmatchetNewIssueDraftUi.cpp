@@ -539,22 +539,7 @@ void DrawNewIssueInactiveCell(AppController& app, UiDrawSession& d, const Tracke
 void MaybeRefetchCatalogForProjectChange(AppController& app, UiDrawSession& d, const TrackerConfig& cfg) {
     if (!d.newIssueDraft.ProjectKey.empty() && d.newIssueDraft.ProjectKey != d.newIssueDraftLastFetchedProjectKey) {
         d.newIssueDraftLastFetchedProjectKey = d.newIssueDraft.ProjectKey;
-        // Project is plumbed as an explicit per-call argument; no global cfg.ProjectKey /
-        // cfg.PlaneProjectId exist.
-        const TrackerConfig refetchCfg = cfg;
-        const std::string projectKey = d.newIssueDraft.ProjectKey;
-        // Fire-and-forget on the joined pool (not a raw detached thread — forbidden by the
-        // no-detach lint). Joined at shutdown, so the by-ref `&app` capture stays valid for the
-        // task's whole life. AppController serializes catalog writes via its own mutex.
-        app.LaunchBackgroundTask([&app, refetchCfg, projectKey]() {
-            try {
-                app.RefreshFieldCatalog(refetchCfg, projectKey);
-            } catch (...) {
-                // RefreshFieldCatalog / SetFieldCatalog log internally; this catch-all only guards
-                // against an unexpected escape so it never crosses the worker boundary.
-                LOG_DEBUG("SmatchetNewIssueDraftUi: catalog refresh worker caught exception");
-            }
-        });
+        app.StartFieldCatalogRefresh(app, cfg, d.newIssueDraft.ProjectKey);
     }
 }
 

@@ -20,6 +20,7 @@
 #include "TrackerFieldSchema.h"
 
 #include "Json/BoundedJsonParse.h"
+#include "Tracker/TrackerFieldOptionLookup.h"
 #include "Ui/DialogKeysPure.h"
 #include "Ui/GestureKeys.h"
 #include "Ui/SmatchetDialogScope.h"
@@ -880,7 +881,16 @@ std::string ResolveDrawingPaneDisplayValue(const IAppTicketMutations& mutations,
     // UI thread. The Pillar 2 scan reads any lock() as a mutex; this weak_ptr one only checks a reference count.
     /* PILLAR2_WORKER_ONLY */ // est-latency: 0.001ms
     const std::shared_ptr<ITrackerBackend> backend = s_Latched.Backend.lock();
-    return backend ? backend->Reader().ResolveDisplayValue(fieldId, field, value) : value;
+    std::string shown = backend ? backend->Reader().ResolveDisplayValue(fieldId, field, value) : value;
+    // A pane that took its catalog from another pane of the same site has a client that fetched no lists of its own,
+    // so it hands an id back unchanged. The catalog the cell was given still names it.
+    if (field != nullptr && !value.empty() && shown == value) {
+        const TrackerFieldOption* option = tracker_field_options::FindById(field->AllowedValueOptions, value);
+        if (option != nullptr && !option->Value.empty()) {
+            shown = option->Value;
+        }
+    }
+    return shown;
 }
 
 void OpenLongTextEditor(IAppThreading& app, const PendingActionTarget& owner,
