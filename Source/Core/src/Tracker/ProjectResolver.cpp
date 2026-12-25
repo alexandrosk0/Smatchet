@@ -8,20 +8,12 @@ namespace smatchet {
 namespace {
 // ASCII-only classification — std::isalpha/isalnum/isdigit from <cctype> are locale-dependent and
 // can accept non-ASCII bytes, contradicting the ASCII-only Jira-key grammar documented in the header.
-bool IsAsciiAlpha(char c) {
-    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
-}
-bool IsAsciiDigit(char c) {
-    return c >= '0' && c <= '9';
-}
-bool IsAsciiAlphaNum(char c) {
-    return IsAsciiAlpha(c) || IsAsciiDigit(c);
-}
+bool IsAsciiAlpha(char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); }
+bool IsAsciiDigit(char c) { return c >= '0' && c <= '9'; }
+bool IsAsciiAlphaNum(char c) { return IsAsciiAlpha(c) || IsAsciiDigit(c); }
 // Token alphabet for FindFirstIssueKeyInText — the chars that can appear inside a
 // candidate "KEY-123" token. Everything else is a word boundary.
-bool IsIssueKeyTokenChar(char c) {
-    return IsAsciiAlphaNum(c) || c == '_' || c == '-';
-}
+bool IsIssueKeyTokenChar(char c) { return IsAsciiAlphaNum(c) || c == '_' || c == '-'; }
 } // namespace
 
 std::string ExtractIssueKeyPrefix(const std::string& id) {
@@ -103,7 +95,7 @@ std::string ResolveProjectForDraft(const ITrackerConnectivity* client, const std
 }
 
 std::string ResolvePlaneOperationProject(ITrackerConnectivity* client, const std::string& viewQuery,
-                                         const std::string& cfgQuery) {
+                                         const std::string& cfgQuery, TrackerError* outListError) {
     if (client == nullptr || client->GetTrackerType() != "Plane") {
         return std::string();
     }
@@ -112,9 +104,13 @@ std::string ResolvePlaneOperationProject(ITrackerConnectivity* client, const std
         projectKey = client->ExtractProjectFromQuery(cfgQuery);
     }
     if (projectKey.empty()) {
-        const std::vector<RemoteProject> projects = client->ListProjects();
-        if (projects.size() == 1 && !projects.front().id.empty()) {
-            projectKey = projects.front().id;
+        const ProjectListResult listed = client->ListProjectsTyped();
+        if (!listed.has_value()) {
+            if (outListError != nullptr) {
+                *outListError = listed.error();
+            }
+        } else if (listed.value().size() == 1 && !listed.value().front().id.empty()) {
+            projectKey = listed.value().front().id;
         }
     }
     return projectKey;

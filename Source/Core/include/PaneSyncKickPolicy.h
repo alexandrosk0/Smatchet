@@ -12,11 +12,77 @@
 //     otherwise the queued pre-switch cfgCopy swaps the backend BACK (stale-cfg flip-flop)
 //     and seeds the old backend's cache rows into the new backend's grid.
 
+#include "TrackerError.h"
+
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 
 namespace smatchet {
+
+/// How a pane's last finished sync failed. None once a sync succeeded or a new one was requested.
+enum class PaneSyncFailure : std::uint8_t {
+    None,
+    MayPass, ///< can go away by itself: tried again after GridLiveContext::syncRetryAfter
+    Refused, ///< the tracker refused the query or the account: tried again after kRefusedSyncRetry (#3008)
+};
+
+/// How long an unchanged request waits after a refusal. Not for ever: a backend can report a passing condition as a
+/// refusal (a proxy's 408, a throttle answered with a 403), and then nothing else would wake the pane.
+constexpr std::chrono::minutes kRefusedSyncRetry(15);
+
+/// An outage, a throttle, an unusable answer and an unclassified failure may pass. A rejected query, a missing
+/// project and a refused sign-in do not.
+inline PaneSyncFailure ClassifyPaneSyncFailure(TrackerErrorKind kind) {
+    switch (kind) {
+    case TrackerErrorKind::None:
+        return PaneSyncFailure::None;
+    case TrackerErrorKind::Auth:
+    case TrackerErrorKind::NotFound:
+    case TrackerErrorKind::InvalidRequest:
+        return PaneSyncFailure::Refused;
+    case TrackerErrorKind::Transport:
+    case TrackerErrorKind::RateLimited:
+    case TrackerErrorKind::ServerError:
+    case TrackerErrorKind::Parse:
+    case TrackerErrorKind::Cancelled:
+    case TrackerErrorKind::Unknown:
+        break;
+    }
+    return PaneSyncFailure::MayPass;
+}
+
+/// What the last sync request for a pane asked, to tell a changed request from a repeated one.
+struct PaneSyncRequestMark {
+    std::size_t Connection = 0; ///< sync::TrackerConnectionFingerprint of its configuration
+    std::string ViewId;
+    std::string Query; ///< the query of the configuration it was given: the pane's own only while it has the focus
+};
+
+/// True when a pane whose last sync was refused should sync again at once: its tracker settings, its view or (for the
+/// focused pane, whose configuration carries its own query) its query changed. An explicit refresh never asks this.
+inline bool RefusedSyncRequestChanged(const PaneSyncRequestMark& refused, std::size_t connection,
+                                      const std::string& viewId, const std::string& query, bool paneFocused) {
+    return refused.Connection != connection || refused.ViewId != viewId || (paneFocused && refused.Query != query);
+}
+
+/// What the focused pane does when the tracker is reachable again.
+enum class RecoverySyncStep : std::uint8_t { Skip, Wait, SyncNow };
+
+/// - A loss a probe had reported (`endedProbedLoss`) ended: sync now, the rows may be old.
+/// - Otherwise only a failed fetch had marked the tracker as down, while its status address answered all along. A pane
+///   whose own sync failed waits out its retry window (`retryDue`), or a query that keeps timing out would be sent
+///   again without a pause (#2992); any other pane has nothing to catch up on.
+inline RecoverySyncStep DecideRecoverySync(bool endedProbedLoss, PaneSyncFailure failure, bool retryDue) {
+    if (endedProbedLoss) {
+        return RecoverySyncStep::SyncNow;
+    }
+    if (failure != PaneSyncFailure::MayPass) {
+        return RecoverySyncStep::Skip;
+    }
+    return retryDue ? RecoverySyncStep::SyncNow : RecoverySyncStep::Wait;
+}
 
 /// True when EnsurePaneLiveSyncStarted should kick the pane's initial sync: the one-shot
 /// latch is not set AND the failure-backoff retry window (if any) has elapsed. The retry of a failed session is

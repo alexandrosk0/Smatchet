@@ -60,15 +60,15 @@ struct TrackerHttpResult {
 
 /// Classify a cpr::Response into TrackerError. Maps HTTP status via TrackerErrorFromHttpStatus
 /// (so 401/403 = Auth, 404 = NotFound, 429 = RateLimited, 5xx = ServerError, other 4xx =
-/// InvalidRequest, status<=0 = Transport). Exception: a 403 carrying a `Retry-After` header is
-/// a throttle, not an auth failure (GitHub secondary rate limits / abuse detection respond
-/// this way), so it classifies RateLimited — retryable, and an offline-queueable transient for
-/// the field-edit chain instead of a hard credential error. The detail string is the upstream
-/// body if non-empty, otherwise the cpr error message, otherwise a generic "HTTP <code>" string.
+/// InvalidRequest, status<=0 = Transport). Exception: a 403 carrying a `Retry-After` header, or
+/// `x-ratelimit-remaining: 0` (GitHub's primary limit), is a throttle, not an auth failure (GitHub secondary rate
+/// limits / abuse detection respond this way), so it classifies RateLimited — retryable, and an offline-queueable
+/// transient for the field-edit chain instead of a hard credential error. The detail string is the upstream body if
+/// non-empty, otherwise the cpr error message, otherwise a generic "HTTP <code>" string.
 TrackerHttpResult ClassifyTrackerResponse(const cpr::Response& response);
 
-/// A response the caller rejected (ClassifyRejectedHttpStatus: a 2xx it cannot use is never Ok; a 403 with
-/// `Retry-After` is RateLimited, as in ClassifyTrackerResponse), with the caller's own message as the detail
+/// A response the caller rejected (ClassifyRejectedHttpStatus: a 2xx it cannot use is never Ok; a throttled 403
+/// is RateLimited, as in ClassifyTrackerResponse), with the caller's own message as the detail
 /// and RequestNotSent set only for a provably unsent request (a DNS, proxy or connect failure) — what a
 /// non-idempotent write consults before it is resent or queued.
 TrackerError ClassifyRejectedTrackerResponse(const cpr::Response& response, const std::string& detail);

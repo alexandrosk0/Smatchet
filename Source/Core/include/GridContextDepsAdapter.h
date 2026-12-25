@@ -148,7 +148,7 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     // the next pane focus switch retries instead of suppressing the re-sync forever
     // UI thread (TickStreamingApply) — same single-thread
     // discipline as the latch itself.
-    void OnStreamingSyncSessionFinished(bool fetchOk) override;
+    void OnStreamingSyncSessionFinished(TrackerErrorKind errorKind) override;
     // RequestDeferredLiveTrackerBackendSuccessNotify shared with IOfflineQueueDeps.
     std::mutex& ActiveTicketsMutex() override;
     std::vector<CachedTicket>& ActiveTickets() override;

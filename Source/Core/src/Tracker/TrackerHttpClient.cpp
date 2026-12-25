@@ -20,10 +20,15 @@ long RetryAfterSecondsFrom(const cpr::Response& response) {
 }
 
 // A 403 carrying `Retry-After` is a throttle wearing an auth status code — GitHub's secondary rate
-// limits and abuse detection respond exactly this way. It is rate-limited (retryable, and refused
-// without acting), not a hard auth failure. A plain 403 without the header stays an auth failure.
+// limits and abuse detection respond exactly this way, and its primary limit with `x-ratelimit-remaining: 0`
+// instead. It is rate-limited (retryable, and refused without acting), not a hard auth failure. A 403 without
+// either stays an auth failure.
 bool IsThrottled403(const cpr::Response& response) {
-    return response.status_code == 403 && RetryAfterSecondsFrom(response) >= 0;
+    if (response.status_code != 403) {
+        return false;
+    }
+    const cpr::Header::const_iterator remaining = response.header.find("x-ratelimit-remaining");
+    return RetryAfterSecondsFrom(response) >= 0 || (remaining != response.header.end() && remaining->second == "0");
 }
 
 // True only when the request provably never left this machine: no response, and cpr failed while

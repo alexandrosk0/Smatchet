@@ -4,6 +4,7 @@
 #include <string>
 
 class ITrackerConnectivity;
+struct TrackerError;
 
 namespace smatchet {
 
@@ -20,9 +21,9 @@ std::string ExtractIssueKeyPrefix(const std::string& id);
  *  at [4, 12)). Tokenizes on word boundaries (a token is a maximal run of [A-Za-z0-9_-]) and
  *  validates each token via ExtractIssueKeyPrefix — key validation stays single-source. */
 struct IssueKeyMatch {
-    std::string Key;        ///< "" when no key was found.
-    std::size_t Start = 0;  ///< byte offset of the key's first char in `text`.
-    std::size_t End = 0;    ///< one past the key's last char (Start == End when no match).
+    std::string Key;       ///< "" when no key was found.
+    std::size_t Start = 0; ///< byte offset of the key's first char in `text`.
+    std::size_t End = 0;   ///< one past the key's last char (Start == End when no match).
 };
 IssueKeyMatch FindFirstIssueKeyInText(const std::string& text);
 
@@ -45,8 +46,9 @@ std::string ResolveProjectForDraft(const ITrackerConnectivity* client, const std
                                    const std::string& lastVisibleTicketId, const std::string& legacyFallback);
 
 /** Plane-only operation scope: active-view query, then cfg query, then sole-project auto-pick.
- *  Returns "" when the workspace has zero or multiple projects and no query carries project_id. */
+ *  Returns "" when the workspace has zero or multiple projects and no query carries project_id, or when the project
+ *  list could not be read: `outListError`, when given, then says why. */
 std::string ResolvePlaneOperationProject(ITrackerConnectivity* client, const std::string& viewQuery,
-                                         const std::string& cfgQuery);
+                                         const std::string& cfgQuery, TrackerError* outListError = nullptr);
 
 } // namespace smatchet

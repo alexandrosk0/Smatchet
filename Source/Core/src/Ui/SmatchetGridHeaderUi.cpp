@@ -878,7 +878,8 @@ void ResolveTrackerChip(AppController& app, const TrackerConnectivityBannerForUi
         c.trColor = ImVec4(1.0f, 0.35f, 0.35f, 1.0f);
         c.trTip = trackerBanner.Message;
     } else if (trackerBanner.Kind == TrackerConnectivityBannerForUi::Level::Warning) {
-        c.trLabel = "● TRACKER OFFLINE";
+        c.trLabel = trackerBanner.WarningChipLabel(app.GetLastTrackerConnectivityState() ==
+                                                   AppController::TrackerConnectivityState::ReachableAuthOrConfigError);
         c.trColor = ImVec4(1.0f, 0.82f, 0.22f, 1.0f);
         c.trTip = trackerBanner.Message;
     } else {

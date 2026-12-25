@@ -1058,9 +1058,14 @@ class AppController : public IAppThreading,
      * One-shot: true when reachability improved to authenticated-reachable (including from
      * transport-down, service-unavailable, or auth/config errors, and cold-start when a catalog
      * offline banner is still set). Clears ticket sync + field-catalog warnings and nudges
-     * offline replay timers. UI should run catalog refetch + `SyncWithCurrentView` on the same frame.
+     * offline replay timers. UI should run catalog refetch on the same frame and follow
+     * `TakeRecoveryResync` for the issues.
      */
     bool ConsumeTrackerConnectivityRecovery();
+    /// True once after a consumed recovery when the focused pane should sync again: at once after a loss a probe had
+    /// seen, else only for a pane whose own sync failed, after its retry window (DecideRecoverySync, #2992). Ask it
+    /// every frame. UI thread.
+    bool TakeRecoveryResync();
     /**
      * One-shot: true after a successful live `SyncWithBackend` issue fetch cleared a stale offline
      * field-catalog banner. UI should set `triggerCatalogRefetch` (same as connectivity recovery).
@@ -2150,6 +2155,13 @@ class AppController : public IAppThreading,
     /// Records the site a sync request for `ctx` names (`cfg`; a null configuration names none and records nothing)
     /// in GridLiveContext::lastKickSiteKey. UI thread.
     static void noteRequestedSyncSite_(GridLiveContext& ctx, const TrackerConfig* cfg);
+    /// Records what a sync request for `ctx` asks and forgets how the last one ended (#3008). UI thread.
+    static void noteSyncRequest_(GridLiveContext& ctx, const TrackerConfig& cfg, const std::string& viewId);
+    smatchet::RecoverySyncStep nextRecoverySyncStep_() const;
+    void releaseRefusedPanes_();
+    bool recoverySyncUndecided_ = false; ///< a consumed recovery whose resync is still open. UI thread only.
+    /// SyncWithBackend / SyncWithBackendMode: one explicit request for the focused pane. UI thread.
+    void syncFocusedPane_(const TrackerConfig* cfg, const ViewsStore* views, smatchet::sync::SyncMode mode);
     /// What a pane's sync kick captured on the UI thread when it was launched; checked when its post lands.
     struct PaneKickCapture {
         std::uint64_t Generation = 0; ///< the context's backend generation (issue #1081)

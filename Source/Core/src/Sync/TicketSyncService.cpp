@@ -725,6 +725,9 @@ void TicketSyncService::FinalizeStreamingSessionIfDone() {
         deps_.PushOfflineReplayTimersDuringTransportOutage(nowProbe);
         deps_.NotifySyncStatus("Sync Failed", fetchError, ITicketSyncDeps::SyncNotifyLevel::Error, 5000);
     } else if (!fetchError.empty()) {
+        // A refused sync is not repeated by itself (#3008), so the banner says that the rows are the saved ones.
+        deps_.SetLastTrackerTicketSyncWarning("Showing cached issues — live refresh did not complete: " + fetchError,
+                                              /*transient=*/false);
         deps_.NotifySyncStatus("Sync Warning", fetchError, ITicketSyncDeps::SyncNotifyLevel::Warning, 5000);
     } else {
         // Soft warnings: data is good, just partial — still notify success but surface
@@ -745,7 +748,7 @@ void TicketSyncService::FinalizeStreamingSessionIfDone() {
     // Session-end deps hook (review MEDIUM-1): a failed session re-arms the owning pane
     // context's initial-sync latch so the next focus switch retries instead of adopting
     // the failed result forever. UI thread (TickStreamingApply), once per session.
-    deps_.OnStreamingSyncSessionFinished(fetchError.empty());
+    deps_.OnStreamingSyncSessionFinished(smatchet::sync::KindOfFetchError(fetchError, fetchErrorKind));
 
     totalStaleToDelete_ = 0;
     staleDeletedSoFar_ = 0;

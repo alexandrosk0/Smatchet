@@ -1,5 +1,6 @@
 #include "AppController.h"
 
+#include "AppActivity.h"
 #include "ConnectivityMonitorService.h"
 #include "EditMetaCacheService.h"
 #include "IssueTransitionsCacheService.h"
@@ -43,10 +44,53 @@ bool AppController::ConsumeTrackerConnectivityRecovery() {
         if (editMeta_) {
             editMeta_->OnConnectivityRecovered();
         }
-        std::lock_guard<std::mutex> lock(bulkImportPrefetchKeysMutex_);
-        bulkImportPrefetchRetryAfter_.clear();
+        {
+            std::lock_guard<std::mutex> lock(bulkImportPrefetchKeysMutex_);
+            bulkImportPrefetchRetryAfter_.clear();
+        }
+        // A live sync already refreshes the grid: another one after it would only repeat it.
+        recoverySyncUndecided_ = !IsStreamingSyncActive();
+        if (connectivity_->RecoveryEndedProbedLoss()) {
+            releaseRefusedPanes_();
+        }
     }
     return recovered;
+}
+
+// A sign-in page or gateway in front of the tracker can refuse every pane during the loss. The focused pane is synced
+// by the recovery itself (TakeRecoveryResync); the others are kicked again when next drawn.
+void AppController::releaseRefusedPanes_() {
+    for (std::map<std::string, std::unique_ptr<GridLiveContext>>::iterator it = gridContexts_.begin();
+         it != gridContexts_.end(); ++it) {
+        if (it->first != focusedPaneId_ && it->second->lastSyncFailure == smatchet::PaneSyncFailure::Refused) {
+            it->second->RearmFirstSync();
+        }
+    }
+}
+
+bool AppController::TakeRecoveryResync() {
+    if (!recoverySyncUndecided_) {
+        return false;
+    }
+    const smatchet::RecoverySyncStep step = nextRecoverySyncStep_();
+    if (step == smatchet::RecoverySyncStep::Wait) {
+        return false;
+    }
+    recoverySyncUndecided_ = false;
+    if (step == smatchet::RecoverySyncStep::Skip &&
+        focusedContext().lastSyncFailure == smatchet::PaneSyncFailure::None) {
+        connectivity_->ForgetTransientTicketSyncWarning(); // another pane's: this one is not offline
+    }
+    return step == smatchet::RecoverySyncStep::SyncNow;
+}
+
+smatchet::RecoverySyncStep AppController::nextRecoverySyncStep_() const {
+    const GridLiveContext& ctx = focusedContext();
+    const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+    const bool retryDue = smatchet::ShouldKickInitialSync(now, ctx.initialSyncKicked, ctx.syncRetryAfter,
+                                                          smatchet::activity::IsBackgroundIdle(now));
+    return smatchet::DecideRecoverySync(connectivity_ && connectivity_->RecoveryEndedProbedLoss(), ctx.lastSyncFailure,
+                                        retryDue);
 }
 
 bool AppController::ConsumeFieldCatalogRefetchAfterLiveTicketSync() {

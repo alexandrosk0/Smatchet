@@ -19,6 +19,18 @@ struct TrackerConnectivityBannerForUi {
     enum class Level { None, Warning, Error };
     Level Kind = Level::None;
     std::string Message;
+    /// The tracker answered and refused the last refresh, so it must not be shown as offline.
+    bool RefreshRefused = false;
+
+    /// The failed sync of a refused refresh has shown its own toast already.
+    bool NeedsToast() const { return Kind != Level::None && !RefreshRefused; }
+    /// The header chip's label for a Warning; `signInRefused` = the last probe was refused for its credentials.
+    const char* WarningChipLabel(bool signInRefused) const {
+        if (!RefreshRefused) {
+            return "● TRACKER OFFLINE";
+        }
+        return signInRefused ? "● TRACKER AUTH" : "● TRACKER ERROR";
+    }
 };
 
 /** Raw tracker issue fetch result; apply on the UI thread via AppController::ApplyIssueFetchPack. */

@@ -27,6 +27,7 @@
 #include "CachedTicketTypes.h"     // for CachedTicket (in vector & shared_ptr returns)
 #include "Sync/SyncSessionStats.h" // TrackerTrafficSample (per-session request/byte accounting)
 #include "TimeNowPure.h"           // NowUnixSeconds (the default clock)
+#include "TrackerError.h"          // TrackerErrorKind (how a session failed)
 
 class ISyncCache;
 struct TrackerConfig;
@@ -182,12 +183,12 @@ class ITicketSyncDeps {
                                   int durationMs) = 0;
     /// Session-end notification (UI thread — fired once per streaming session from
     /// `FinalizeStreamingSessionIfDone`, after the error/warning classification).
-    /// `fetchOk` is false when the session ended with a non-empty fetch error.
+    /// `errorKind` is None for a session that succeeded, else the kind of its fetch error (never None then).
     /// GridContextDepsAdapter uses a failed end to re-arm the context's initial-sync
     /// latch + drop its recorded JQL so the next pane focus switch retries instead of
     /// adopting the failed result forever (review MEDIUM-1). Defaulted no-op so test
     /// fixtures and future deps implementers without per-pane latches need no stub.
-    virtual void OnStreamingSyncSessionFinished(bool fetchOk) { (void)fetchOk; }
+    virtual void OnStreamingSyncSessionFinished(TrackerErrorKind /*errorKind*/) {}
 
     /// The wall clock, in unix seconds, that a delta session ages cached rows and remembered refusals against. Any
     /// thread. A seam so a test moves time forward instead of sleeping; production keeps the system clock.

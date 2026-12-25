@@ -389,3 +389,41 @@ TEST_CASE("Plane activity feed — a rejected or unreadable discovery page is a 
         CHECK(r.value().empty());
     }
 }
+
+TEST_CASE("Plane fetch — a view without a project keeps why the project list could not be read (#3008)") {
+    smatchet_tests::TestEnvGuard guard;
+    JiraCatalogHttpFixture fx;
+    TrackerConfig cfg = PlaneConfig(fx, " "); // no project in the query: the workspace's only project is looked up
+    TrackerErrorKind expected = TrackerErrorKind::InvalidRequest;
+    SUBCASE("the tracker is unreachable") {
+        cfg.PlaneUrl = "http://127.0.0.1:9";
+        expected = TrackerErrorKind::Transport;
+    }
+    SUBCASE("throttled") {
+        fx.ScriptRaw(kProjectsPath, 403, "{}", "application/json", "GET", {{"Retry-After", "60"}});
+        expected = TrackerErrorKind::RateLimited;
+    }
+    SUBCASE("read, but there is no single project to pick") {
+        fx.ScriptJson(kProjectsPath, nlohmann::json{{"results", nlohmann::json::array()}});
+    }
+    SUBCASE("not configured") { cfg.PlaneWorkspaceSlug.clear(); }
+    ConfigManager::Save(cfg);
+    PlaneClient client;
+    std::string fetchError;
+    TrackerError structured;
+    client.FetchIssues(nullptr, &cfg, nullptr, &fetchError, nullptr, &structured);
+    CHECK_FALSE(fetchError.empty());
+    CHECK(structured.Kind == expected);
+    CHECK(fx.RequestCount(kItemsPath) == 0);
+}
+
+TEST_CASE("Plane fetch — a throttled work-items page is not a refused sign-in (#3008)") {
+    JiraCatalogHttpFixture fx;
+    ScriptResolveAndStates(fx);
+    fx.ScriptRaw(kItemsPath, 403, "{}", "application/json", "GET", {{"Retry-After", "60"}});
+    PlaneClient client;
+    const TrackerConfig cfg = PlaneConfig(fx);
+    TrackerError structured;
+    client.FetchIssues(nullptr, &cfg, nullptr, nullptr, nullptr, &structured);
+    CHECK(structured.Kind == TrackerErrorKind::RateLimited);
+}

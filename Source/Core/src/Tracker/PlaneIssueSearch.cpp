@@ -164,6 +164,25 @@ std::string ValidatePlaneFetchConfig(const TrackerConfig& cfg, const std::string
     return std::string();
 }
 
+// The project a fetch runs in, or "" with the reason in `summary`. A project list that could not be read (offline, a
+// throttle) is not "no project chosen": its kind decides whether the pane tries again (#3008).
+std::string ResolvePlaneFetchProject(ITrackerConnectivity& client, const std::string& activeViewJql,
+                                     const TrackerConfig& cfg, TrackerIssueFetchSummary& summary) {
+    TrackerError listError;
+    const std::string projectKey =
+        smatchet::ResolvePlaneOperationProject(&client, activeViewJql, cfg.JqlQuery, &listError);
+    if (projectKey.empty() && !listError.IsOk() && ValidatePlaneFetchConfig(cfg, "configured").empty()) {
+        summary.FetchError = listError.Detail.empty() ? "Listing Plane projects failed." : listError.Detail;
+        summary.Error = listError;
+        return std::string();
+    }
+    summary.FetchError = ValidatePlaneFetchConfig(cfg, projectKey);
+    if (!summary.FetchError.empty()) {
+        summary.Error = TrackerErrorInvalidRequest(summary.FetchError);
+    }
+    return projectKey;
+}
+
 // Phase 3: fetch + parse the project `states` list into (id, name) pairs (display-value mapping).
 // Mirrors the original inline block exactly: only a 200 with a non-discarded body commits, and an
 // empty-but-valid parse still commits (clears stale states). The outShouldCommit flag tells the
@@ -268,10 +287,7 @@ PlaneIssuePageFetch FetchPlaneIssuePage(const std::string& planeApi, const std::
                    "scopes.";
         }
         out.Error = err;
-        // 2xx-other would map to Ok() in FromHttpStatus (FIX-1 precedent) — wrap Unknown.
-        out.Classified = (response.status_code >= 200 && response.status_code < 300)
-                             ? TrackerErrorUnknown(out.Error, static_cast<int>(response.status_code))
-                             : TrackerErrorFromHttpStatus(static_cast<int>(response.status_code), out.Error);
+        out.Classified = ClassifyRejectedTrackerResponse(response, out.Error);
         return out;
     }
 
@@ -490,12 +506,7 @@ PlaneClient::FetchIssuesStreamedImpl(const BatchCallback& onBatch, const CancelC
     const TrackerConfig cfg = configOverride ? *configOverride : ConfigManager::Load();
 
     const std::string activeViewJql = ActiveViewJqlFromStore(viewsOverride);
-    const std::string projectKey = smatchet::ResolvePlaneOperationProject(this, activeViewJql, cfg.JqlQuery);
-
-    summary.FetchError = ValidatePlaneFetchConfig(cfg, projectKey);
-    if (!summary.FetchError.empty()) {
-        summary.Error = TrackerErrorInvalidRequest(summary.FetchError);
-    }
+    const std::string projectKey = ResolvePlaneFetchProject(*this, activeViewJql, cfg, summary);
     if (!summary.FetchError.empty()) {
         return summary;
     }

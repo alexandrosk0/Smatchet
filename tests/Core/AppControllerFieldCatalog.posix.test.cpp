@@ -2010,11 +2010,15 @@ TEST_CASE("Retry after a site change with no sync running re-arms the pane's syn
     REQUIRE_FALSE(rig.Pane->ticketSync_->HasPendingWork());
     REQUIRE(rig.App.IsPaneSyncLive(kPaneId));
 
+    rig.Pane->lastSyncFailure = smatchet::PaneSyncFailure::Refused; // an earlier failure does not hold it back
+    rig.Pane->syncRetryAfter = std::chrono::steady_clock::now() + smatchet::kRefusedSyncRetry;
     const int fetchesBefore = rig.Script->Fetches.load();
     rig.App.RetryPaneFieldCatalog(kPaneId);
     // Re-armed, so the frame loop's next EnsurePaneLiveSyncStarted kicks the pane with its current (site-B)
     // configuration, and that kick fetches the catalog. Nothing was fetched with site A's configuration.
     CHECK_FALSE(rig.App.IsPaneSyncLive(kPaneId));
+    CHECK(rig.Pane->lastSyncFailure == smatchet::PaneSyncFailure::None);
+    CHECK(rig.Pane->syncRetryAfter == std::chrono::steady_clock::time_point());
     CHECK_FALSE(rig.App.GetPaneCatalogFetchStatus(kPaneId).InFlight);
     CHECK(rig.Script->Fetches.load() == fetchesBefore);
     CHECK_FALSE(rig.App.IsPaneFieldCatalogPopulated(kPaneId));

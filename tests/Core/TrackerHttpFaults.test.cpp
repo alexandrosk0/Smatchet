@@ -87,6 +87,18 @@ TEST_CASE("TrackerGetJson keeps the kind of every failure") {
         CHECK(r.error().HttpStatus == 403);
         CHECK(r.error().Detail.find("thing fetch") == 0);
     }
+    SUBCASE("a 403 with no requests left is GitHub's primary limit, not an auth failure (#3008)") {
+        fx.ScriptRaw("/thing", 403, "{}", "application/json", "GET", {{"X-RateLimit-Remaining", "0"}});
+        const auto r = fetch(Url(fx, "/thing"));
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().Kind == TrackerErrorKind::RateLimited);
+    }
+    SUBCASE("a 403 with requests left stays Auth") {
+        fx.ScriptRaw("/thing", 403, "{}", "application/json", "GET", {{"X-RateLimit-Remaining", "10"}});
+        const auto r = fetch(Url(fx, "/thing"));
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().Kind == TrackerErrorKind::Auth);
+    }
     SUBCASE("a plain 403 stays Auth") {
         fx.ScriptStatus("/thing", 403);
         const auto r = fetch(Url(fx, "/thing"));

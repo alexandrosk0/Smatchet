@@ -13,6 +13,7 @@
 #include "GridContextDepsAdapter.h"
 #include "GridLiveContext.h"
 #include "ITrackerBackendFactory.h"
+#include "Sync/TicketSyncService.h"
 
 #include <chrono>
 #include <memory>
@@ -181,10 +182,19 @@ class QueryLog {
         std::lock_guard<std::mutex> lock(mutex_);
         return queries_;
     }
+    void SetFailure(const TrackerError& failure) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        failure_ = failure;
+    }
+    TrackerError Failure() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return failure_;
+    }
 
   private:
     mutable std::mutex mutex_;
     std::vector<std::string> queries_;
+    TrackerError failure_;
 };
 
 class QueryRecordingBackend : public smatchet_tests::FakeTrackerClient {
@@ -195,6 +205,11 @@ class QueryRecordingBackend : public smatchet_tests::FakeTrackerClient {
                                           const ViewsStore* viewsOverride, std::string* outFetchError,
                                           std::string* outWarning, TrackerError* outFetchErrorStructured) override {
         log_->Add(configOverride != nullptr ? configOverride->JqlQuery : std::string("(no configuration)"));
+        const TrackerError failure = log_->Failure();
+        if (!failure.IsOk()) {
+            SetFetchIssuesResult({}, false);
+            EnqueueFetchResultWithError({}, false, failure);
+        }
         return smatchet_tests::FakeTrackerClient::FetchIssues(outFullSyncCompleted, configOverride, viewsOverride,
                                                               outFetchError, outWarning, outFetchErrorStructured);
     }
@@ -279,6 +294,163 @@ TEST_CASE("EnsurePaneLiveSyncStarted (#3306): the retry of a failed sync waits w
     CHECK(rig.PumpUntilFetched());
 }
 
+TEST_CASE("EnsurePaneLiveSyncStarted (#3008): a refused sync waits until what it asks changes") {
+    GitHubPaneRig rig;
+    rig.Queries->SetFailure(TrackerErrorInvalidRequest("The search is not valid", 422));
+    const auto kick = [&](const std::string& viewId) {
+        rig.App.EnsurePaneLiveSyncStarted(kGitHubPane, rig.Cfg, viewId);
+        return rig.Pane->initialSyncKicked;
+    };
+    const auto pumpUntilEnded = [&]() {
+        const std::chrono::steady_clock::time_point deadline =
+            std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        while (rig.Pane->initialSyncKicked && std::chrono::steady_clock::now() < deadline) {
+            rig.App.mainThreadDispatcher.Drain();
+            rig.App.TickAllContexts();
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        return !rig.Pane->initialSyncKicked;
+    };
+    REQUIRE(kick("v1"));
+    REQUIRE(pumpUntilEnded());
+    REQUIRE(rig.Queries->Get().size() == 1u);
+    CHECK(rig.Pane->syncRetryAfter > std::chrono::steady_clock::now() + std::chrono::minutes(10));
+
+    SUBCASE("the same request is not sent again") {
+        CHECK_FALSE(kick("v1"));
+        CHECK_FALSE(kick("v1"));
+        rig.Pane->syncRetryAfter = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+        CHECK(kick("v1")); // much later it is: the refusal may have been a passing one
+    }
+    SUBCASE("another query in the focused pane says nothing about this one") {
+        rig.Cfg.JqlQuery = "something else";
+        CHECK_FALSE(kick("v1"));
+    }
+    SUBCASE("a new token") {
+        rig.Cfg.GitHubPat = "new-token";
+        CHECK(kick("v1"));
+    }
+    SUBCASE("another view") { CHECK(kick("v2")); }
+    SUBCASE("a refresh by the user sends it, and no second sync beside it") {
+        rig.Queries->SetFailure(TrackerError::Ok());
+        rig.App.SetFocusedPane(kGitHubPane);
+        ViewsStore views;
+        views.ActiveViewId = "v1";
+        rig.App.SyncWithBackend(&rig.Cfg, &views);
+        CHECK(rig.Pane->initialSyncKicked);
+        CHECK(rig.Pane->lastSyncedJql == rig.Cfg.JqlQuery);
+    }
+    SUBCASE("a refresh with the saved configuration counts as the retry too") {
+        rig.App.SetFocusedPane(kGitHubPane);
+        rig.App.SyncWithBackend(nullptr, nullptr);
+        CHECK(rig.Pane->initialSyncKicked);
+        CHECK(rig.Pane->lastSyncFailure == smatchet::PaneSyncFailure::None);
+    }
+    SUBCASE("rows dropped to save memory are read again when the pane is shown") {
+        CachedTicket row;
+        row.id = "R-1";
+        rig.Pane->ActiveTickets.push_back(row);
+        for (const char* id : {"p1", "p2", "p3", "p4", "p5"}) { // more hidden panes than the cap of 4 keeps
+            GridLiveContext* const other = rig.App.EnsurePaneContextLive(id, "GitHub");
+            REQUIRE(other != nullptr);
+            other->ActiveTickets.push_back(row);
+        }
+        for (int frame = 0; frame < 4; ++frame) {
+            rig.App.TickAllContexts();
+        }
+        REQUIRE(rig.Pane->ActiveTickets.empty());
+        CHECK(kick("v1"));
+    }
+}
+
+TEST_CASE("EnsurePaneLiveSyncStarted (#3008): a failure that may pass keeps its 30 s retry") {
+    GitHubPaneRig rig;
+    GridContextDepsAdapter adapter(rig.App, *rig.Pane);
+    adapter.OnStreamingSyncSessionFinished(TrackerErrorKind::RateLimited);
+    CHECK(rig.Pane->syncRetryAfter > std::chrono::steady_clock::now() + std::chrono::seconds(20));
+    rig.App.EnsurePaneLiveSyncStarted(kGitHubPane, rig.Cfg, "v1");
+    CHECK_FALSE(rig.Pane->initialSyncKicked);
+    rig.Pane->syncRetryAfter = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+    rig.App.EnsurePaneLiveSyncStarted(kGitHubPane, rig.Cfg, "v1");
+    CHECK(rig.Pane->initialSyncKicked);
+}
+
+namespace {
+
+/// Marks the tracker as down the way a failed sync (or a probe) does, then lets a probe reach it again.
+void RecoverTracker(GitHubPaneRig& rig, bool probeSawTheLoss) {
+    GridContextDepsAdapter focused(rig.App);
+    smatchet_tests::FakeTrackerClient* client = nullptr;
+    {
+        std::unique_ptr<smatchet_tests::FakeTrackerClient> fake =
+            std::make_unique<smatchet_tests::FakeTrackerClient>("Jira");
+        client = fake.get();
+        focused.SetBackend(std::move(fake));
+    }
+    const auto probeUntil = [&](TrackerConnectivityState wanted) {
+        const std::chrono::steady_clock::time_point deadline =
+            std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        rig.App.RequestTrackerProbeNow();
+        while (rig.App.GetLastTrackerConnectivityState() != wanted && std::chrono::steady_clock::now() < deadline) {
+            rig.App.TickTrackerConnectivityMonitor(rig.Cfg);
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        return rig.App.GetLastTrackerConnectivityState() == wanted;
+    };
+    client->SetReachabilityResult(TrackerReachabilityProbeKind::AuthenticatedReachable, "ok");
+    REQUIRE(probeUntil(TrackerConnectivityState::AuthenticatedReachable));
+    (void)rig.App.ConsumeTrackerConnectivityRecovery();
+    (void)rig.App.TakeRecoveryResync();
+    if (probeSawTheLoss) {
+        client->SetReachabilityResult(TrackerReachabilityProbeKind::TransportDown, "refused");
+        focused.SetLastTrackerConnectivityState(ITicketSyncDeps::ConnectivityState::Unknown);
+        REQUIRE(probeUntil(TrackerConnectivityState::TransportDown));
+        client->SetReachabilityResult(TrackerReachabilityProbeKind::AuthenticatedReachable, "ok");
+    }
+    focused.SetLastTrackerTicketSyncWarning("Showing cached issues — live refresh did not complete: timeout", true);
+    focused.SetLastTrackerConnectivityState(ITicketSyncDeps::ConnectivityState::TransportDown);
+    REQUIRE(probeUntil(TrackerConnectivityState::AuthenticatedReachable));
+    REQUIRE(rig.App.ConsumeTrackerConnectivityRecovery());
+}
+
+} // namespace
+
+TEST_CASE("TakeRecoveryResync (#2992): a query that times out is not sent again as soon as a probe answers") {
+    GitHubPaneRig rig;
+    REQUIRE(rig.App.OpenLocalCacheFileForTest(ConfigManager::GetUserDataDirectory() + "pane_scope_test.sqlite"));
+    CHECK_FALSE(rig.App.TakeRecoveryResync()); // no recovery yet
+
+    SUBCASE("the pane whose sync failed waits for its retry window, then syncs once") {
+        GridContextDepsAdapter focused(rig.App);
+        focused.OnStreamingSyncSessionFinished(TrackerErrorKind::Transport);
+        RecoverTracker(rig, false);
+        CHECK_FALSE(rig.App.TakeRecoveryResync());
+        CHECK_FALSE(rig.App.GetLastTicketSyncWarning().empty()); // its rows are still the saved ones
+        rig.App.EnsurePaneContextLive("main", "Jira")->syncRetryAfter =
+            std::chrono::steady_clock::now() - std::chrono::seconds(1);
+        CHECK(rig.App.TakeRecoveryResync());
+        CHECK_FALSE(rig.App.TakeRecoveryResync());
+    }
+    SUBCASE("a pane that did not fail does nothing, and stops saying it is offline") {
+        RecoverTracker(rig, false);
+        CHECK_FALSE(rig.App.TakeRecoveryResync());
+        CHECK(rig.App.GetLastTicketSyncWarning().empty());
+    }
+    SUBCASE("a loss a probe saw: sync at once, and every refused pane may ask again") {
+        GridContextDepsAdapter pane(rig.App, *rig.Pane);
+        rig.App.EnsurePaneLiveSyncStarted(kGitHubPane, rig.Cfg, "v1"); // records what the pane asked
+        REQUIRE(rig.PumpUntilFetched());
+        rig.Pane->ticketSync_->CancelAndJoinActiveStreamingSync();
+        pane.OnStreamingSyncSessionFinished(TrackerErrorKind::Auth);
+        rig.App.EnsurePaneLiveSyncStarted(kGitHubPane, rig.Cfg, "v1");
+        REQUIRE_FALSE(rig.Pane->initialSyncKicked);
+        RecoverTracker(rig, true);
+        CHECK(rig.App.TakeRecoveryResync());
+        rig.App.EnsurePaneLiveSyncStarted(kGitHubPane, rig.Cfg, "v1");
+        CHECK(rig.Pane->initialSyncKicked);
+    }
+}
+
 TEST_CASE("TickChangeMonitors (#3023): a pane that never synced is not probed with the focused pane's query") {
     GitHubPaneRig rig;
     GridContextDepsAdapter adapter(rig.App, *rig.Pane);
@@ -298,4 +470,21 @@ TEST_CASE("TickChangeMonitors (#3023): a pane that never synced is not probed wi
     // A dispatched probe pushes the next poll out; a skipped pane is asked again as soon as it has synced.
     CHECK(rig.Pane->nextChangePollAt == std::chrono::steady_clock::time_point());
     CHECK(rig.Queries->Get().empty());
+}
+
+TEST_CASE("TickChangeMonitors (#3008): the probe does not repeat a query the tracker refused") {
+    GitHubPaneRig rig;
+    REQUIRE(rig.App.OpenLocalCacheFileForTest(ConfigManager::GetUserDataDirectory() + "pane_scope_test.sqlite"));
+    GridContextDepsAdapter adapter(rig.App, *rig.Pane);
+    rig.App.EnsurePaneLiveSyncStarted(kGitHubPane, rig.Cfg, "v1");
+    REQUIRE(rig.PumpUntilFetched());
+    adapter.OnStreamingSyncSessionFinished(TrackerErrorKind::InvalidRequest);
+    rig.Pane->ticketSync_->CancelAndJoinActiveStreamingSync();
+    adapter.SetLastTrackerConnectivityState(ITicketSyncDeps::ConnectivityState::AuthenticatedReachable);
+    rig.Cfg.TicketChangeMonitorEnabled = true;
+    rig.App.TickChangeMonitors(rig.Cfg);
+    CHECK_FALSE(rig.Pane->changeBaselineEstablished);
+    rig.Pane->lastSyncFailure = smatchet::PaneSyncFailure::None;
+    rig.App.TickChangeMonitors(rig.Cfg);
+    CHECK(rig.Pane->changeBaselineEstablished);
 }

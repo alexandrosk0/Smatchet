@@ -726,9 +726,7 @@ namespace {
 // service already replayed a request held back by the gate (opened mid-recreate) is syncing: left alone.
 void RearmFirstSync(GridLiveContext& ctx) {
     if (!ctx.ticketSync_ || !ctx.ticketSync_->HasPendingWork()) {
-        ctx.initialSyncKicked = false;
-        ctx.lastSyncedJql.clear();
-        ctx.syncRetryAfter = std::chrono::steady_clock::time_point();
+        ctx.RearmFirstSync();
     }
 }
 

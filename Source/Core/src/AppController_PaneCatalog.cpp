@@ -545,8 +545,7 @@ void AppController::RetryPaneFieldCatalog(const std::string& paneId) {
         }
         // No sync running: re-arm the pane's sync kick, the way a dropped kick does, so the frame loop kicks it again
         // with the pane's current configuration and that kick fetches the catalog.
-        ctx.initialSyncKicked = false;
-        ctx.lastSyncedJql.clear(); // cleared with the latch (GridLiveContext.h discipline)
+        ctx.RearmFirstSync(); // the user asked for it: no earlier failure holds it back
         LOG_INFO("AppController::RetryPaneFieldCatalog pane='%s': the pane's tracker site changed; its next sync "
                  "kick fetches the catalog.",
                  paneId.c_str());

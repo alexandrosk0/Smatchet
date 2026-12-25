@@ -292,3 +292,46 @@ TEST_CASE("GitHub key fetch — error taxonomy of the single-issue GET loop") {
         CHECK(fx.RequestCount("/repos/o/r/issues/7") == 1);
     }
 }
+
+TEST_CASE("GitHub search — a failed page keeps the kind that decides whether the pane asks again (#3008)") {
+    JiraCatalogHttpFixture fx;
+    TrackerErrorKind expected = TrackerErrorKind::RateLimited;
+    const auto graphQlError = [&fx](const char* type) {
+        const nlohmann::json error = {{"type", type}, {"message", "refused"}};
+        fx.ScriptJson(kGraphQlPath, nlohmann::json{{"errors", nlohmann::json::array({error})}}, "POST");
+    };
+    SUBCASE("a secondary limit: 403 with Retry-After") {
+        fx.ScriptRaw(kGraphQlPath, 403, "{}", "application/json", "POST", {{"Retry-After", "60"}});
+    }
+    SUBCASE("a refused token: 403 without it") {
+        fx.ScriptRaw(kGraphQlPath, 403, "{}", "application/json", "POST");
+        expected = TrackerErrorKind::Auth;
+    }
+    SUBCASE("the GraphQL limit, answered with HTTP 200") { graphQlError("RATE_LIMITED"); }
+    SUBCASE("a token without the scope, answered with HTTP 200") {
+        graphQlError("INSUFFICIENT_SCOPES");
+        expected = TrackerErrorKind::Auth;
+    }
+    SUBCASE("a throttle beside another error wins: the query must be sent again") {
+        const nlohmann::json errors = {{{"type", "FORBIDDEN"}, {"message", "a"}},
+                                       {{"type", "RATE_LIMITED"}, {"message", "b"}}};
+        fx.ScriptJson(kGraphQlPath, nlohmann::json{{"errors", errors}}, "POST");
+    }
+    SUBCASE("no access, answered with HTTP 200") {
+        graphQlError("FORBIDDEN");
+        expected = TrackerErrorKind::Auth;
+    }
+    SUBCASE("a repository that is not there, answered with HTTP 200") {
+        graphQlError("NOT_FOUND");
+        expected = TrackerErrorKind::NotFound;
+    }
+    SUBCASE("a type this code does not know") {
+        graphQlError("SOMETHING_ELSE");
+        expected = TrackerErrorKind::Parse;
+    }
+    std::string fetchError;
+    TrackerError structured;
+    FetchIssuesViaRestApi(Loopback(fx), "pat", "o", "r", "", nullptr, &fetchError, nullptr, nullptr, &structured);
+    CHECK_FALSE(fetchError.empty());
+    CHECK(structured.Kind == expected);
+}

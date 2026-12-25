@@ -110,11 +110,16 @@ void ConnectivityMonitorService::ApplyTrackerConnectivityProbeResult(const std::
     const bool coldStartCatalogBanner = (prev == TrackerConnectivityState::Unknown && nowAuthenticatedReachable &&
                                          !deps_.FocusedFieldCatalogWarning().empty());
     if (nowAuthenticatedReachable && (wasConnectivityDegraded || coldStartCatalogBanner)) {
+        const bool endedProbedLoss = probeReportedLoss_ || coldStartCatalogBanner;
+        recoveryEndedProbedLoss_ = endedProbedLoss || (recoveryPending_ && recoveryEndedProbedLoss_);
         if (!recoveryPending_) {
             recoveryPending_ = true;
-            LOG_INFO("ConnectivityMonitor: Tracker authenticated reachability restored; UI recovery pending.");
+            LOG_INFO("ConnectivityMonitor: Tracker authenticated reachability restored; UI recovery pending "
+                     "(probed loss=%d).",
+                     recoveryEndedProbedLoss_ ? 1 : 0);
         }
     }
+    probeReportedLoss_ = !nowAuthenticatedReachable && next != TrackerConnectivityState::Unknown;
 
     if (prev == TrackerConnectivityState::AuthenticatedReachable &&
         (next == TrackerConnectivityState::TransportDown || next == TrackerConnectivityState::ServiceUnavailable)) {
@@ -240,6 +245,7 @@ void ConnectivityMonitorService::applyLiveTrackerReachabilityAfterSuccessfulBack
     nextProbeAt_ =
         smatchet::NextProbeAfterLiveSuccess(nextProbeAt_, std::chrono::steady_clock::now(), wasHealthy, probeInFlight_);
     consecutiveDegradedProbes_ = 0;
+    probeReportedLoss_ = false; // the tracker answered a request
     lastState_ = TrackerConnectivityState::AuthenticatedReachable;
     lastTicketSyncWarning_.clear();
     lastTicketSyncWarningTransient_ = false;
@@ -368,6 +374,11 @@ TrackerConnectivityBannerForUi ConnectivityMonitorService::GetBannerForUi(const 
     } else if (haveCw) {
         headline = snapshotCatalogOnly ? "Offline: field catalog is a local snapshot until a live refresh succeeds."
                                        : "Offline: field catalog is from cache (not refreshed from tracker).";
+    } else if (!lastTicketSyncWarningTransient_ && !smatchet::offline::IsOfflineState(lastState_) &&
+               tw.find("Showing cached issues") == 0u) {
+        // The tracker answered, but the refresh was refused or unusable: it is not offline.
+        out.RefreshRefused = true;
+        headline = "The refresh failed: the issue list is from cache.";
     } else {
         headline = "Offline: issue list is from cache (live refresh did not complete).";
     }
@@ -394,13 +405,24 @@ TrackerConnectivityBannerForUi ConnectivityMonitorService::GetBannerForUi(const 
     return out;
 }
 
+void ConnectivityMonitorService::ForgetTransientTicketSyncWarning() {
+    if (lastTicketSyncWarningTransient_) {
+        lastTicketSyncWarning_.clear();
+        lastTicketSyncWarningTransient_ = false;
+    }
+}
+
 bool ConnectivityMonitorService::ConsumeTrackerConnectivityRecovery() {
     if (!recoveryPending_) {
         return false;
     }
     recoveryPending_ = false;
-    lastTicketSyncWarning_.clear();
-    lastTicketSyncWarningTransient_ = false;
+    if (recoveryEndedProbedLoss_) {
+        // The issues are synced again now. After any other recovery they are still the saved ones for a while, and the
+        // banner keeps saying so until a sync succeeds.
+        lastTicketSyncWarning_.clear();
+        lastTicketSyncWarningTransient_ = false;
+    }
     deps_.ClearFocusedFieldCatalogWarning();
     const auto now = std::chrono::steady_clock::now();
     deps_.RestartReplayTimers(now);

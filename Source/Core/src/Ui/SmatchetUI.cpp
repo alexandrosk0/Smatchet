@@ -673,12 +673,10 @@ void SmatchetUI::drawViewStateAndConnectivity(AppController& app, UiDrawSession&
     };
     if (app.ConsumeTrackerConnectivityRecovery()) {
         g_ui.triggerCatalogRefetch = true;
-        // A live ticket sync already refreshes the grid; queueing resync here while streaming runs
-        // caused a second "Syncing" toast after the first session finished.
-        if (!app.IsStreamingSyncActive()) {
-            g_ui.connectivityRecoveryTicketResyncPending = true;
-        }
         clearStaleQueuedOfflineGridBanner();
+    }
+    if (app.TakeRecoveryResync()) {
+        g_ui.connectivityRecoveryTicketResyncPending = true;
     }
     if (app.ConsumeDeferredLiveTrackerBackendSuccessNotifyIfAny()) {
         clearStaleQueuedOfflineGridBanner();

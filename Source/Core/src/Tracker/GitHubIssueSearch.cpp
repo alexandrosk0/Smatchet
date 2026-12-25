@@ -1,5 +1,7 @@
 #include "GitHubIssueSearch.h"
 
+#include "GraphQlPageInfoPure.h"
+
 #include "GitHubClientHelpers.h"
 #include "GitHubFetchPlan.h"
 #include "GitHubIssueSearchMapping.h"
@@ -177,10 +179,33 @@ namespace {
 struct GraphQlPageParse {
     bool Fatal = false;
     std::string Error;
+    TrackerErrorKind Kind = TrackerErrorKind::Parse; ///< of `Error`
     std::vector<CachedTicket> Tickets;
     bool HasNext = false;
     std::string EndCursor;
 };
+
+// GitHub answers a throttled or refused query with HTTP 200 and an `errors[]` entry whose `type` says why. Parse for
+// any other type. A throttle wins over the rest: it passes by itself, so the query must be sent again.
+TrackerErrorKind KindOfGraphQlErrors(const nlohmann::json& errors) {
+    TrackerErrorKind kind = TrackerErrorKind::Parse;
+    for (const nlohmann::json& error : errors) {
+        const nlohmann::json::const_iterator type = error.is_object() ? error.find("type") : error.end();
+        if (!error.is_object() || type == error.end() || !type->is_string()) {
+            continue;
+        }
+        const std::string& name = type->get_ref<const std::string&>();
+        if (name == "RATE_LIMITED") {
+            return TrackerErrorKind::RateLimited;
+        }
+        if (name == "FORBIDDEN" || name == "INSUFFICIENT_SCOPES") {
+            kind = TrackerErrorKind::Auth;
+        } else if (name == "NOT_FOUND") {
+            kind = TrackerErrorKind::NotFound;
+        }
+    }
+    return kind;
+}
 
 // Parse one GraphQL search-page HTTP response body into a GraphQlPageParse.
 // Covers: invalid JSON, GraphQL `errors[]`, missing `data.search`, non-array
@@ -202,17 +227,19 @@ GraphQlPageParse ParseGraphQlSearchPage(const std::string& responseText, const s
     if (!gqlErrors.empty()) {
         out.Fatal = true;
         out.Error = std::string("GitHub GraphQL error: ") + gqlErrors;
+        out.Kind = KindOfGraphQlErrors(parsed["errors"]);
         return out;
     }
 
-    if (!parsed.is_object() || !parsed.contains("data") || !parsed["data"].is_object() ||
-        !parsed["data"].contains("search") || !parsed["data"]["search"].is_object()) {
+    // SMATCHET_DEVIATION(rule=duplication; reason=each GraphQL tracker checks its own answer with its own messages; owner=tracker; revisit=never)
+    const nlohmann::json* const searchFound = smatchet::tracker::FindGraphQlConnection(parsed, "search");
+    if (searchFound == nullptr) {
         out.Fatal = true;
         out.Error = "GitHub GraphQL response missing data.search";
         return out;
     }
 
-    const nlohmann::json& search = parsed["data"]["search"];
+    const nlohmann::json& search = *searchFound;
     const nlohmann::json& nodes = search.value("nodes", nlohmann::json::array());
     if (!nodes.is_array()) {
         out.Fatal = true;
@@ -222,31 +249,20 @@ GraphQlPageParse ParseGraphQlSearchPage(const std::string& responseText, const s
 
     out.Tickets = MapGraphQlNodesToTickets(nodes, owner, repo, includePullRequests);
 
-    const nlohmann::json& pageInfo = search.value("pageInfo", nlohmann::json::object());
-    {
-        const auto it = pageInfo.find("hasNextPage");
-        if (it != pageInfo.end() && it->is_boolean()) {
-            out.HasNext = it->get<bool>();
-        }
-    }
-    {
-        const auto it = pageInfo.find("endCursor");
-        if (it != pageInfo.end() && it->is_string()) {
-            out.EndCursor = it->get<std::string>();
-        }
-    }
+    smatchet::tracker::ReadGraphQlPageInfo(search, out.HasNext, out.EndCursor);
     return out;
 }
 
 // Surface a fatal page-parse failure on the caller's out-params (split out of RunGraphQlIssueSearch to keep
 // that loop under the function-size cap).
-void ReportGraphQlParseFailure(const std::string& error, int page, std::string* outFetchError,
+void ReportGraphQlParseFailure(const std::string& error, TrackerErrorKind kind, int page, std::string* outFetchError,
                                TrackerError* outFetchErrorStructured, bool* outFatal) {
     if (outFetchError) {
         *outFetchError = error;
     }
     if (outFetchErrorStructured) {
         *outFetchErrorStructured = TrackerErrorParse(error);
+        outFetchErrorStructured->Kind = kind;
     }
     LOG_ERROR("GitHubIssueSearch::RunGraphQlIssueSearch parse failure on page %d: %s", page, error.c_str());
     if (outFatal) {
@@ -294,12 +310,9 @@ bool RunGraphQlIssueSearch(const std::string& endpoint, const cpr::Header& heade
                     std::string("GitHub fetch error (HTTP ") + std::to_string(resp.status_code) + "): " + msg;
             }
             if (outFetchErrorStructured) {
-                // 2xx-other would map to Ok() in FromHttpStatus (FIX-1 precedent) — wrap Unknown.
-                const std::string detail =
-                    std::string("GitHub fetch error (HTTP ") + std::to_string(resp.status_code) + "): " + msg;
-                *outFetchErrorStructured = (resp.status_code >= 200 && resp.status_code < 300)
-                                               ? TrackerErrorUnknown(detail, static_cast<int>(resp.status_code))
-                                               : TrackerErrorFromHttpStatus(static_cast<int>(resp.status_code), detail);
+                // Tells a throttled 403 from a refused sign-in: only the second stops the pane's retries (#3008).
+                *outFetchErrorStructured = ClassifyRejectedTrackerResponse(
+                    resp, std::string("GitHub fetch error (HTTP ") + std::to_string(resp.status_code) + "): " + msg);
             }
             LOG_ERROR("GitHubIssueSearch::RunGraphQlIssueSearch GraphQL HTTP %ld on page %d: %s", resp.status_code,
                       page, msg.c_str());
@@ -321,7 +334,7 @@ bool RunGraphQlIssueSearch(const std::string& endpoint, const cpr::Header& heade
 
         GraphQlPageParse parse = ParseGraphQlSearchPage(resp.text, owner, repo, includePullRequests);
         if (parse.Fatal) {
-            ReportGraphQlParseFailure(parse.Error, page, outFetchError, outFetchErrorStructured, outFatal);
+            ReportGraphQlParseFailure(parse.Error, parse.Kind, page, outFetchError, outFetchErrorStructured, outFatal);
             return false;
         }
 

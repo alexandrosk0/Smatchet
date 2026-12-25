@@ -472,12 +472,20 @@ void AppController::EnsurePaneLiveSyncStarted(const std::string& paneId, const T
     // Storm damping (issue #1081): a fast-failing backend re-armed initialSyncKicked every
     // failed session, and this per-frame kick site re-launched a full sync at frame rate.
     // The deps session-end hook opens a 30 s retry window (syncRetryAfter) — bail inside it.
+    // A refused request waits much longer, but a changed one does not wait at all (#3008).
+    if (it->second->lastSyncFailure == smatchet::PaneSyncFailure::Refused &&
+        smatchet::RefusedSyncRequestChanged(it->second->lastSyncRequest,
+                                            smatchet::sync::TrackerConnectionFingerprint(paneCfg), viewId,
+                                            paneCfg.JqlQuery, paneId == focusedPaneId_)) {
+        it->second->syncRetryAfter = std::chrono::steady_clock::time_point();
+    }
     const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
     if (!smatchet::ShouldKickInitialSync(now, it->second->initialSyncKicked, it->second->syncRetryAfter,
                                          smatchet::activity::IsBackgroundIdle(now))) {
         return;
     }
     it->second->initialSyncKicked = true;
+    noteSyncRequest_(*it->second, paneCfg, viewId);
     // The site this kick syncs: a Jira site switch re-arms a pane whose last kick named another site even while its
     // stamp still names the active one (ResyncPanesOffActiveJiraSite).
     noteRequestedSyncSite_(*it->second, &paneCfg);
@@ -723,6 +731,13 @@ void AppController::noteRequestedSyncSite_(GridLiveContext& ctx, const TrackerCo
     }
 }
 
+void AppController::noteSyncRequest_(GridLiveContext& ctx, const TrackerConfig& cfg, const std::string& viewId) {
+    ctx.lastSyncFailure = smatchet::PaneSyncFailure::None;
+    ctx.lastSyncRequest.Connection = smatchet::sync::TrackerConnectionFingerprint(cfg);
+    ctx.lastSyncRequest.ViewId = viewId;
+    ctx.lastSyncRequest.Query = cfg.JqlQuery;
+}
+
 std::size_t AppController::ResyncPanesOffActiveJiraSite(const TrackerConfig& cfg, bool skipFocused) {
     const std::string activeKey = smatchet::cache_keys::ActiveJiraSiteCacheKey(cfg);
     const GridLiveContext* const focused = &focusedContext();
@@ -787,9 +802,7 @@ bool AppController::resyncPaneForActiveJiraSite_(GridLiveContext& ctx, const std
     // each frame and kicks next frame with the configuration that now names the active site. The retry window is
     // cleared too: it was opened for the other site's failures. A kick prepared for the other site is superseded.
     ++ctx.syncKickEpoch;
-    ctx.initialSyncKicked = false;
-    ctx.lastSyncedJql.clear(); // cleared with the latch (GridLiveContext.h discipline)
-    ctx.syncRetryAfter = std::chrono::steady_clock::time_point();
+    ctx.RearmFirstSync();
     return true;
 }
 
@@ -924,6 +937,10 @@ void AppController::TickChangeMonitors(const TrackerConfig& cfg) {
         }
         // No session yet: the pane has no query of its own to probe with (#3023). Polled once its first sync has run.
         if (!PaneHasSyncSession(ctx)) {
+            continue;
+        }
+        // The probe sends the pane's query too: a refused one waits for the pane's own retry (#3008).
+        if (ctx.lastSyncFailure == smatchet::PaneSyncFailure::Refused) {
             continue;
         }
         // First poll per context: establish a SILENT baseline (seed the anchor + next-poll time,
@@ -1219,7 +1236,7 @@ void AppController::evictHiddenPanesOverCap_() {
             // EnsurePaneLiveSyncStarted re-seeds from tickets_v2 + re-syncs (the cap dropped the
             // in-memory snapshot, not the durable rows). Idle-only (busy panes are excluded by
             // the policy), so no worker is racing this flag.
-            ctx.initialSyncKicked = false;
+            ctx.RearmFirstSync(); // a refused pane too: its rows must be read again
             LOG_INFO("AppController: LRU-evicted hidden pane '%s' in-memory tickets (cap=%zu)", victimId.c_str(),
                      hiddenPaneResidentCap_);
         }
@@ -1541,9 +1558,7 @@ void AppController::resetLeftoverPaneContext_(const std::string& paneId) {
     }
     NotifyLuaTicketDataChanged();
     ++ctx.syncKickEpoch;
-    ctx.initialSyncKicked = false;
-    ctx.lastSyncedJql.clear(); // cleared with the latch (GridLiveContext.h discipline)
-    ctx.syncRetryAfter = std::chrono::steady_clock::time_point();
+    ctx.RearmFirstSync();
     ctx.resolvedOwnView.reset();
     LOG_INFO("AppController: pane '%s' reuses a closed pane's context; its rows and sync latch were reset",
              paneId.c_str());

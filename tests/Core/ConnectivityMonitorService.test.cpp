@@ -458,3 +458,55 @@ TEST_CASE("ConnectivityMonitorService down streak resets on recovery after a rea
     deps.Fake()->SetReachabilityResult(TrackerReachabilityProbeKind::TransportDown, "refused");
     CHECK(DelayNear(RunOneProbe(svc, cfg), std::chrono::seconds(20)));
 }
+
+TEST_CASE("ConnectivityMonitorService: a recovery says whether a probe had seen the loss (#2992)") {
+    FakeConnectivityDeps deps;
+    deps.Fake()->SetReachabilityResult(TrackerReachabilityProbeKind::AuthenticatedReachable, "ok");
+    ConnectivityMonitorService svc(deps);
+    TrackerConfig cfg;
+    REQUIRE(PumpUntilStateSettled(svc, cfg, TrackerConnectivityState::AuthenticatedReachable));
+
+    // A view's query timed out: the sync marks the tracker as down, and the probe reaches it at once.
+    const std::string warning = "Showing cached issues — live refresh did not complete: timeout";
+    svc.SetLastTicketSyncWarning(warning, /*transient=*/true);
+    svc.SetLastState(TrackerConnectivityState::TransportDown);
+    REQUIRE(PumpUntilStateSettled(svc, cfg, TrackerConnectivityState::AuthenticatedReachable));
+    REQUIRE(svc.ConsumeTrackerConnectivityRecovery()); // queued edits and lookups go on
+    CHECK_FALSE(svc.RecoveryEndedProbedLoss());
+    CHECK(svc.LastTicketSyncWarning() == warning); // the rows are still the saved ones
+
+    deps.Fake()->SetReachabilityResult(TrackerReachabilityProbeKind::TransportDown, "refused");
+    svc.SetLastState(TrackerConnectivityState::Unknown); // so that the pump waits for the probe
+    REQUIRE(PumpUntilStateSettled(svc, cfg, TrackerConnectivityState::TransportDown));
+    deps.Fake()->SetReachabilityResult(TrackerReachabilityProbeKind::AuthenticatedReachable, "ok");
+    REQUIRE(PumpUntilStateSettled(svc, cfg, TrackerConnectivityState::AuthenticatedReachable));
+    REQUIRE(svc.ConsumeTrackerConnectivityRecovery());
+    CHECK(svc.RecoveryEndedProbedLoss());
+    CHECK(svc.LastTicketSyncWarning().empty());
+}
+
+TEST_CASE("ConnectivityMonitorService: a refused refresh is not shown as offline (#3008)") {
+    FakeConnectivityDeps deps;
+    ConnectivityMonitorService svc(deps);
+    const std::string warning = "Showing cached issues — live refresh did not complete: The query is not valid";
+    svc.SetLastTicketSyncWarning(warning, /*transient=*/false);
+    CHECK(svc.GetBannerForUi(nullptr).RefreshRefused);
+    CHECK_FALSE(svc.GetBannerForUi(nullptr).NeedsToast()); // the failed sync has its own
+    CHECK(std::string(svc.GetBannerForUi(nullptr).WarningChipLabel(false)) == "● TRACKER ERROR");
+    CHECK(std::string(svc.GetBannerForUi(nullptr).WarningChipLabel(true)) == "● TRACKER AUTH");
+    svc.SetLastState(TrackerConnectivityState::TransportDown); // the network drops later: that is what to show
+    CHECK_FALSE(svc.GetBannerForUi(nullptr).RefreshRefused);
+    svc.SetLastState(TrackerConnectivityState::AuthenticatedReachable);
+    CHECK(svc.GetBannerForUi(nullptr).Message.find("Offline") == std::string::npos);
+    CHECK(svc.GetBannerForUi(nullptr).Message.find("The query is not valid") != std::string::npos);
+    svc.ForgetTransientTicketSyncWarning();
+    CHECK(svc.LastTicketSyncWarning() == warning);
+    svc.SetLastTicketSyncWarning(warning, /*transient=*/true);
+    CHECK_FALSE(svc.GetBannerForUi(nullptr).RefreshRefused);
+    CHECK(svc.GetBannerForUi(nullptr).Message.find("Offline") == 0u);
+    CHECK(svc.GetBannerForUi(nullptr).NeedsToast());
+    CHECK(std::string(svc.GetBannerForUi(nullptr).WarningChipLabel(true)) == "● TRACKER OFFLINE");
+    CHECK_FALSE(TrackerConnectivityBannerForUi().NeedsToast());
+    svc.ForgetTransientTicketSyncWarning();
+    CHECK(svc.LastTicketSyncWarning().empty());
+}

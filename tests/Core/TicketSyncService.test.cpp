@@ -24,7 +24,9 @@
 #include "ITicketSyncDeps.h"
 #include "TicketSyncService.h"
 #include "Sync/ChangeMonitorRosterProbe.h"
+#include "PaneSyncKickPolicy.h"
 #include "Sync/MonitorProbeConfigPure.h"
+#include "Sync/PaneQueryPure.h"
 #include "Sync/WalkOwnedKeysPure.h"
 #include "Sync/DeltaSyncPure.h"
 #include "Sync/RemoteChangeInvalidationPure.h"
@@ -4461,5 +4463,72 @@ TEST_CASE("Roster order: a sync that did not complete leaves the rows where they
     REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive() && svc.LastSessionStats().Valid; }));
 
     CHECK(RosterIds(deps.ActiveTicketsImpl) == std::vector<std::string>({"ABC-1", "ABC-10", "ABC-2"}));
+    svc.CancelAndJoinActiveStreamingSync();
+}
+
+TEST_CASE("Pane sync failures: a refusal is told from what can pass by itself (#3008)") {
+    using smatchet::ClassifyPaneSyncFailure;
+    using smatchet::PaneSyncFailure;
+    CHECK(ClassifyPaneSyncFailure(TrackerErrorKind::None) == PaneSyncFailure::None);
+    for (TrackerErrorKind kind :
+         {TrackerErrorKind::Auth, TrackerErrorKind::NotFound, TrackerErrorKind::InvalidRequest}) {
+        CHECK(ClassifyPaneSyncFailure(kind) == PaneSyncFailure::Refused);
+    }
+    for (TrackerErrorKind kind :
+         {TrackerErrorKind::Transport, TrackerErrorKind::RateLimited, TrackerErrorKind::ServerError,
+          TrackerErrorKind::Parse, TrackerErrorKind::Cancelled, TrackerErrorKind::Unknown}) {
+        CHECK(ClassifyPaneSyncFailure(kind) == PaneSyncFailure::MayPass);
+    }
+}
+
+TEST_CASE("A refused sync runs again when what it asks changed (#3008)") {
+    TrackerConfig cfg;
+    cfg.TrackerType = "Jira";
+    cfg.ApiToken = "expired";
+    smatchet::PaneSyncRequestMark refused;
+    refused.Connection = smatchet::sync::TrackerConnectionFingerprint(cfg);
+    refused.ViewId = "v1";
+    refused.Query = "bad";
+    const auto changed = [&](const TrackerConfig& now, const std::string& view, const std::string& query, bool focus) {
+        return smatchet::RefusedSyncRequestChanged(refused, smatchet::sync::TrackerConnectionFingerprint(now), view,
+                                                   query, focus);
+    };
+    CHECK_FALSE(changed(cfg, "v1", "bad", true));
+    CHECK_FALSE(changed(cfg, "v1", "the focused pane's", false)); // another pane's query says nothing about this one
+    CHECK(changed(cfg, "v1", "good", true));
+    CHECK(changed(cfg, "v2", "bad", true));
+    TrackerConfig fresh = cfg;
+    fresh.ApiToken = "fresh";
+    CHECK(changed(fresh, "v1", "bad", false));
+}
+
+TEST_CASE("Recovery sync: at once after a probed loss, else only a failed pane, after its retry window (#2992)") {
+    using smatchet::DecideRecoverySync;
+    using smatchet::PaneSyncFailure;
+    using smatchet::RecoverySyncStep;
+    CHECK(DecideRecoverySync(true, PaneSyncFailure::None, false) == RecoverySyncStep::SyncNow);
+    CHECK(DecideRecoverySync(true, PaneSyncFailure::MayPass, false) == RecoverySyncStep::SyncNow);
+    CHECK(DecideRecoverySync(false, PaneSyncFailure::MayPass, false) == RecoverySyncStep::Wait);
+    CHECK(DecideRecoverySync(false, PaneSyncFailure::MayPass, true) == RecoverySyncStep::SyncNow);
+    CHECK(DecideRecoverySync(false, PaneSyncFailure::None, true) == RecoverySyncStep::Skip);
+    CHECK(DecideRecoverySync(false, PaneSyncFailure::Refused, true) == RecoverySyncStep::Skip);
+}
+
+TEST_CASE("A refused streaming sync reports its kind and says that the rows are the saved ones (#3008)") {
+    struct Deps : FakeTicketSyncDeps {
+        std::vector<TrackerErrorKind> Ended;
+        void OnStreamingSyncSessionFinished(TrackerErrorKind kind) override { Ended.push_back(kind); }
+    } deps;
+    static_cast<FakeTrackerClient*>(deps.BackendImpl.get())
+        ->EnqueueFetchResultWithError({}, false, TrackerErrorInvalidRequest("The query is not valid", 400));
+    TicketSyncService svc(deps);
+    TrackerConfig cfg;
+    cfg.TrackerType = "fake";
+    ViewsStore views;
+    svc.SyncWithBackend(&cfg, &views);
+    REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive(); }));
+    CHECK(deps.Ended == std::vector<TrackerErrorKind>{TrackerErrorKind::InvalidRequest});
+    CHECK(deps.LastTrackerTicketSyncWarning.find("Showing cached issues") == 0u);
+    CHECK(deps.LastTrackerTicketSyncWarning.find("The query is not valid") != std::string::npos);
     svc.CancelAndJoinActiveStreamingSync();
 }

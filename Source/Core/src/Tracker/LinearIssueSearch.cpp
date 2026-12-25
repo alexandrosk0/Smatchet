@@ -1,5 +1,7 @@
 #include "LinearIssueSearch.h"
 
+#include "GraphQlPageInfoPure.h"
+
 #include "LinearClientHelpers.h"
 #include "LinearIssueMappingPure.h"
 #include "LinearQueryFromJql.h"
@@ -189,30 +191,18 @@ IssuesPageParse ParseIssuesPage(int httpStatus, const std::string& responseText)
         out.Error = errorMessage.empty() ? ExtractLinearErrorMessage(httpStatus, responseText) : errorMessage;
         return out;
     }
-    if (!parsed.is_object() || !parsed.contains("data") || !parsed["data"].is_object() ||
-        !parsed["data"].contains("issues") || !parsed["data"]["issues"].is_object()) {
+    const nlohmann::json* const issuesFound = smatchet::tracker::FindGraphQlConnection(parsed, "issues");
+    if (issuesFound == nullptr) {
         out.Fatal = true;
         out.Error = "Linear GraphQL response missing data.issues";
         return out;
     }
 
-    const nlohmann::json& issues = parsed["data"]["issues"];
+    const nlohmann::json& issues = *issuesFound;
     const nlohmann::json& nodes = issues.value("nodes", nlohmann::json::array());
     out.Tickets = MapLinearIssueNodesToTickets(nodes);
 
-    const nlohmann::json& pageInfo = issues.value("pageInfo", nlohmann::json::object());
-    {
-        nlohmann::json::const_iterator it = pageInfo.find("hasNextPage");
-        if (it != pageInfo.end() && it->is_boolean()) {
-            out.HasNext = it->get<bool>();
-        }
-    }
-    {
-        nlohmann::json::const_iterator it = pageInfo.find("endCursor");
-        if (it != pageInfo.end() && it->is_string()) {
-            out.EndCursor = it->get<std::string>();
-        }
-    }
+    smatchet::tracker::ReadGraphQlPageInfo(issues, out.HasNext, out.EndCursor);
     return out;
 }
 
@@ -276,6 +266,10 @@ FetchIssuesViaGraphQl(const std::string& apiUrl, const std::string& apiKey, cons
                     *outFetchErrorStructured = TrackerErrorParse(parse.Error);
                 } else if (resp.status_code >= 200 && resp.status_code < 300) {
                     *outFetchErrorStructured = TrackerErrorUnknown(parse.Error, static_cast<int>(resp.status_code));
+                } else if (resp.status_code == 400 && resp.text.find("\"RATELIMITED\"") != std::string::npos) {
+                    // Linear answers an exhausted request limit with a 400 that carries this code, not a 429. It
+                    // passes by itself; as a rejected query the pane would never ask again (#3008).
+                    *outFetchErrorStructured = TrackerErrorRateLimited(parse.Error, 400);
                 } else {
                     *outFetchErrorStructured =
                         TrackerErrorFromHttpStatus(static_cast<int>(resp.status_code), parse.Error);

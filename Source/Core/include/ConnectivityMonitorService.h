@@ -72,9 +72,16 @@ class ConnectivityMonitorService {
 
     /// One-shot: true when reachability improved to authenticated-reachable (including from
     /// transport-down, service-unavailable, or auth/config errors, and cold-start when a catalog
-    /// offline banner is still set). Clears ticket sync + field-catalog warnings and nudges offline
-    /// replay timers. UI runs catalog refetch + SyncWithCurrentView on the same frame.
+    /// offline banner is still set). Clears the field-catalog warning, and the ticket-sync one when the recovery ended
+    /// a loss a probe had reported, and nudges offline replay timers. UI runs the catalog refetch on the same frame.
     bool ConsumeTrackerConnectivityRecovery();
+
+    /// About the last recovery: true when a probe had found the tracker away (or it was the first contact), false when
+    /// only a failed fetch had marked it so while every probe reached it. The second kind must not start a sync at
+    /// once: a query that keeps timing out would be sent again without a pause (#2992). UI thread.
+    bool RecoveryEndedProbedLoss() const { return recoveryEndedProbedLoss_; }
+    /// Drops the ticket-sync warning of an outage that is over; a refusal's stays. UI thread.
+    void ForgetTransientTicketSyncWarning();
 
     /// One-shot: true after a successful live SyncWithBackend issue fetch cleared a stale offline
     /// field-catalog banner. UI sets triggerCatalogRefetch (same as connectivity recovery).
@@ -149,6 +156,10 @@ class ConnectivityMonitorService {
     std::atomic<TrackerConnectivityState> lastState_{TrackerConnectivityState::Unknown};
     std::string lastDiagnostic_;
     bool recoveryPending_ = false;
+    /// A probe found the tracker away since it was last known to answer; what RecoveryEndedProbedLoss reports is
+    /// latched from it when the recovery is armed. UI thread only.
+    bool probeReportedLoss_ = false;
+    bool recoveryEndedProbedLoss_ = false;
     std::atomic<bool> fieldCatalogRefetchAfterLiveTicketSyncPending_{false};
     mutable std::atomic<bool> deferredLiveTrackerBackendSuccessNotify_{false};
     // Single owner of the live ticket-sync warning string (Phase 3 R2): moving it here makes any

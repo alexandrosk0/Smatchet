@@ -769,10 +769,28 @@ void NoteRequestedSyncQuery(GridLiveContext& ctx, const TrackerConfig* cfg) {
 } // namespace
 
 void AppController::SyncWithBackend(const TrackerConfig* configOverride, const ViewsStore* viewsOverride) {
-    if (focusedContext().ticketSync_) {
-        noteRequestedSyncSite_(focusedContext(), configOverride);
-        NoteRequestedSyncQuery(focusedContext(), configOverride);
-        focusedContext().ticketSync_->SyncWithBackend(configOverride, viewsOverride);
+    syncFocusedPane_(configOverride, viewsOverride, smatchet::sync::SyncMode::Delta);
+}
+
+void AppController::syncFocusedPane_(const TrackerConfig* cfg, const ViewsStore* views, smatchet::sync::SyncMode mode) {
+    GridLiveContext& ctx = focusedContext();
+    if (!ctx.ticketSync_) {
+        return;
+    }
+    const bool retriesFailedSync = ctx.lastSyncFailure != smatchet::PaneSyncFailure::None;
+    noteRequestedSyncSite_(ctx, cfg);
+    NoteRequestedSyncQuery(ctx, cfg);
+    if (cfg != nullptr) {
+        noteSyncRequest_(ctx, *cfg, views != nullptr ? views->ActiveViewId : ctx.lastSyncRequest.ViewId);
+    } else {
+        ctx.lastSyncFailure = smatchet::PaneSyncFailure::None; // the saved configuration, read on a worker
+    }
+    ctx.ticketSync_->SyncWithBackend(cfg, views, mode);
+    if (retriesFailedSync && ctx.ticketSync_->HasPendingWork()) {
+        // This request is the retry the failure re-armed the latch for. Without this the per-frame kick starts a second
+        // sync in the same frame, with the saved view's query instead of the one just asked for.
+        ctx.initialSyncKicked = true;
+        ctx.lastSyncedJql = cfg != nullptr ? cfg->JqlQuery : std::string();
     }
 }
 
@@ -799,11 +817,7 @@ const std::vector<TrackerUser>& AppController::GetPaneAvailableUsers(const std::
 
 void AppController::SyncWithBackendMode(const TrackerConfig* configOverride, const ViewsStore* viewsOverride,
                                         smatchet::sync::SyncMode mode) {
-    if (focusedContext().ticketSync_) {
-        noteRequestedSyncSite_(focusedContext(), configOverride);
-        NoteRequestedSyncQuery(focusedContext(), configOverride);
-        focusedContext().ticketSync_->SyncWithBackend(configOverride, viewsOverride, mode);
-    }
+    syncFocusedPane_(configOverride, viewsOverride, mode);
 }
 
 bool AppController::IsStreamingSyncActive() const {
