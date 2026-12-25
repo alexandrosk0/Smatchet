@@ -2051,6 +2051,9 @@ add_executable(SmatchetTests
     Core/BulkFieldEditPure.test.cpp
     Core/BulkPickDropdownPure.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/BulkFieldEditPure.cpp"
+    # One edit per closed tick-box dropdown of a grid cell (GridListEdit.h). ImGui-free.
+    Core/GridListEdit.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/GridListEdit.cpp"
     # What one pasted grid cell writes (Ui/GridPastePure.h, input UX Wave 3): option lookup, date and duration
     # reading, the exact dates of this app's own copy. ImGui-free; its deps (BulkFieldEditPure, the parse-explain
     # and payload TUs, CompactDateFormatPure) are already linked into SmatchetTests.
@@ -2785,6 +2788,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         # Links and attachments handed to a stand-in xdg-open: argument, launch failure, reaping (#2702, #2703).
         Core/ExternalOpen.posix.test.cpp
         Core/AppControllerFieldCatalog.posix.test.cpp
+        # A refresh started for a worker fills the pane it was started in, not the one focused when it runs.
+        Core/AppControllerCatalogRefreshPane.posix.test.cpp
         # A settings file that cannot be read at startup: saved recent picks survive, and the toast text (#2646).
         Core/AppControllerUnreadableConfig.posix.test.cpp
         # The project picker's listing while the pane switches tracker: the old backend outlives the request.

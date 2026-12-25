@@ -1219,6 +1219,49 @@ void RegisterCommentsPrefillPlainName(ImGuiTestEngine* engine) {
     };
 }
 
+// Picking a project in Quick Create, or changing the row's, loads that project's fields, so the form can mark what it
+// requires before the send.
+void RegisterProjectChangeLoadsCatalog(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DescriptionComposer", "Project_ChangeLoadsItsFields");
+    t->GuiFunc = DrawRowHost;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        PeopleFixture people(ctx);
+        if (!people.Ready()) {
+            return;
+        }
+        AppController& app = people.App();
+        IM_CHECK_NO_RET(app.RefreshFieldCatalog(ConfigManager::Load(), "OFF"));
+
+        IM_CHECK_NO_RET(OpenQuickCreate(ctx));
+        g_ui.quickCreateDraft.ProjectKey = "OFF";
+        ctx->SetRef("Quick Create Issue");
+        ctx->ItemClick("quick_create_project/##projectpicker");
+        ctx->Yield(10); // the project list arrives from a worker
+        ctx->KeyChars("SIDE");
+        ctx->Yield(2);
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.ProjectKey.c_str(), "SIDE");
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&app] { return app.IsFieldCatalogScopedToProject("SIDE"); }, 600));
+        CloseQuickCreate(ctx);
+
+        ClearRow(app);
+        const bool readOnlyBefore = g_ui.cfg.ReadOnlyMode;
+        g_ui.cfg.ReadOnlyMode = true; // only the test's own table draws the row
+        s_drawRowHost = true;
+        g_ui.newIssueDraftLastFetchedProjectKey = "SIDE";
+        g_ui.newIssueDraft.ProjectKey = "OFF";
+        g_ui.newIssueDraftActive = true;
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&app] { return app.IsFieldCatalogScopedToProject("OFF"); }, 600));
+        ClearRow(app);
+        s_drawRowHost = false;
+        g_ui.cfg.ReadOnlyMode = readOnlyBefore;
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(app.RefreshFieldCatalog(ConfigManager::Load())); // the catalog the next case starts with
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterDescriptionComposerTests(ImGuiTestEngine* engine) {
@@ -1242,4 +1285,5 @@ extern "C" void SmatchetRegisterDescriptionComposerTests(ImGuiTestEngine* engine
     RegisterKeyClaimProbe(engine);
     RegisterTemplatePicker(engine);
     RegisterPreviewToggle(engine);
+    RegisterProjectChangeLoadsCatalog(engine);
 }

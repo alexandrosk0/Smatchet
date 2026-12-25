@@ -460,15 +460,7 @@ void DrawProjectRow(AppController& app, UiDrawSession& d) {
         return;
     }
     d.quickCreateLastFetchedProjectKey = selected;
-    const TrackerConfig refetchCfg = cfg;
-    app.LaunchBackgroundTask([&app, refetchCfg, selected]() {
-        try {
-            app.RefreshFieldCatalog(refetchCfg, selected);
-        } catch (...) {
-            // RefreshFieldCatalog logs internally; never let an escape cross the worker boundary.
-            LOG_DEBUG("QuickCreateIssueUi: catalog refresh worker caught exception");
-        }
-    });
+    app.StartFieldCatalogRefresh(app, cfg, selected);
 }
 
 // Issue-type row: plain combo over the catalog's issuetype options; falls back to

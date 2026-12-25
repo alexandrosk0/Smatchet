@@ -187,6 +187,32 @@ Applied 2026-12-22. Worked through V1-V22 against the current code. Covered by e
   Status: applied
   Last-reviewed: 2026-12-23
 
+# Inline grid-cell editor lacks the required-field glyph
+
+- **Category**: debt · **Priority**: P3 (fold-in) · **Filed**: 2026-08-29 (migrated from
+  `backlog/BACKLOG_CODE_REVIEW.md` A3 residual on ledger retirement)
+- **Where**: `Source/Core/src/TicketFieldEditor.cpp` (inline grid-cell editor).
+
+## Problem
+
+The required-field UI shipped everywhere else: the red-`*` glyph + `field.required_tooltip`
+render in `Source/Core/src/Ui/SmatchetNewIssueDraftUi.cpp` (required-ness fans in from the
+catalog's `IsRequired` and the issue type's `RequiredFieldIds`) and in
+`Source/Core/src/TicketFieldEditor_Modal.cpp`, with blank-required submit gated via the
+`missing` set. The inline grid-cell editor is the one remaining surface with no required
+marker.
+
+## Proposed shape
+
+Fold the same glyph + tooltip into the inline editor the next time
+`TicketFieldEditor.cpp` is touched — a fold-in, not a standalone PR.
+
+Resolution: DrawRequiredMark (Ui/SmatchetRequiredMark.h) replaces the two copies in the create form and the
+long-text editor, and TicketFieldEditor::DispatchEditorByPlan draws it before a required field's editor while that
+cell is being edited.
+Status: applied (2026-12-22; was: open)
+Last-reviewed: 2026-12-22
+
 - 2026-08-20 · orchestrator · [process] · P2 — UI feature sourced from a runtime-populated cache shipped non-functional in its headline flow (#2148 → #2149): trace the cache's producers (incl. empty/error paths), prefer interaction-time data capture, and never merge past an outstanding visual-validation pause on a bare "merge"
   Details: The #2148 `reads as` echo named accountIds only via `GetAvailableUsers()` + session search results; the catalog's user list is legitimately empty (warning-only fetch failure, cache-restored catalog), so the headline flow (select user → see name) rendered nothing. Green everywhere: pure tests stocked the catalog by construction, bucket-C/E goldens don't cover the query editor. The autocomplete row the user clicked carried both id and name the whole time — capture at the interaction point needed no cache and no network (what #2149 does). The visual-validation exception (AGENTS.md pause 5) was flagged open on every status update yet a bare "merge" executed without restating it.
   Concrete next action: (1) one sentence in `docs/agent-rules/ship-loops.md` § Visual-validation exception: a pending visual verdict survives a bare "merge" — restate the unverified behavior and require an explicit merge-anyway. (2) review-checklist line (code-review agent prompt or `docs/agent-rules/cpp-rules.md` § Quality): UI output read from an app-owned cache ⇒ PR body enumerates the cache's producers + the empty-state behavior; "renders nothing" is a finding unless intended. (3) promote the postmortem's eval case (postmortems.md 2026-08-20) into the subagent-eval suite.

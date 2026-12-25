@@ -350,6 +350,15 @@ Follow-up check (2026-10-18): verified in code, live run not possible here. The 
   Resolution: applied 2026-10-05 (backlog-sweep-2026-10, PR #2296) — postmortem-owed.sh keeps the fetch's rc + first stderr line, retries a 5xx/timeout at a halved --limit (60→30→15), prints 'merged-PR fetch failed (…) — window NOT scanned' and exits 3 under --blocking; the clean line is reachable only when rows were read and reports the real count. Not done (optional): ≤20-per-page chunking, so a degraded retry scans fewer merges.
   Status: applied (2026-10-04)
 
+- 2026-10-04 · orchestrator (backlog-sweep-2026-10) · [debt] · P2 — a non-focused grid pane resolves display values through the FOCUSED pane's backend reader
+  Details: residue split out of the archived 2026-06-08 "per-pane catalog VALUE-read routing" entry (now in applied.md). Per-pane catalog population and value routing shipped (`ChoosePaneCatalogSource` + `resolvePaneCatalog`, `populatePaneCatalogAfterSync_` in `Source/Core/src/AppController_PaneCatalog.cpp`), but backend `Reader().ResolveDisplayValue` stays focused-backend-routed — the only tracking is the comment at `Source/Core/src/Ui/SmatchetGridPaneWindows_detail.cpp:203-206` ("remains focused-backend-routed (separate follow-up)"). With two panes on different trackers, a value the catalog cannot render (user / option ids resolved by the reader) would be looked up against the wrong backend.
+  Concrete next action: confirm whether it is user-observable (two panes, different backends, a reader-resolved field visible in the unfocused pane). If it is, file a GitHub Issue per ADR-0014 and delete this entry; if not, route the reader per pane alongside the catalog.
+  Resolution: Fixed: a grid cell asks the tracker of the pane that draws it for the text of a value
+  (`ResolveDrawingPaneDisplayValue`), so an unfocused Plane pane beside a Jira one shows names, not ids. Pinned by
+  the bucket-E case `DurationInlineEdit/DisplayValueFollowsTheDrawingPane`.
+  Status: applied (2026-12-22; was: open)
+  Last-reviewed: 2026-12-22
+
 # Native auto-merge waits only on required contexts, so every arm path except `safe-merge.sh` merges past a red non-required check
 
 - **Category**: infra
