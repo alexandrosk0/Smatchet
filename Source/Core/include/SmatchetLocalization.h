@@ -14,6 +14,9 @@ struct LanguageInfo {
 const std::vector<LanguageInfo>& AvailableLanguages();
 std::string NormalizeLanguageCode(const std::string& code);
 void SetLanguage(const std::string& code);
+/// SetLanguage without `Locales/<lang>.json`: the built-in texts only, no file read. For tests, whose result a stray
+/// override file would change.
+void SetLanguageWithoutOverrides(const std::string& code);
 /// A counter that SetLanguage advances. Callers that memoize localized text compare it to rebuild on a switch.
 /// Returned by value under LocalizationMutex(), like every accessor in this file.
 std::uint64_t LanguageGeneration();

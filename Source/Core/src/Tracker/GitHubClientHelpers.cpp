@@ -1,4 +1,5 @@
 #include "GitHubClientHelpers.h"
+#include "Tracker/TrackerHttpPure.h"
 
 #include "Json/BoundedJsonParse.h"
 
@@ -377,6 +378,8 @@ GitHubRequestAuth ResolveGitHubRequestAuth(const std::string& cfgBaseUrl, const 
     } else {
         out.BaseUrl = "https://api.github.com";
     }
+    // The token rides on every request: never send it unencrypted to a host that is not this machine.
+    out.BaseUrl = TrackerHttpPure::UpgradeCleartextBase(out.BaseUrl);
     return out;
 }
 

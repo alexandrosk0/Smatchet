@@ -152,6 +152,10 @@ TEST_CASE("ClassifyTranscriptionError: local model failures") {
           fb::DictationFailure::LocalModelUnavailable);
     CHECK(fb::ClassifyTranscriptionError("whisper.cpp init returned null for model: C:/m.bin") ==
           fb::DictationFailure::LocalModelUnavailable);
+    // "Local" mode with no model installed: the request fails here, it is not sent to the cloud.
+    CHECK(fb::ClassifyTranscriptionError("local mode is selected but no speech model is installed; download a "
+                                         "model in Preferences, or choose another dictation mode") ==
+          fb::DictationFailure::LocalModelUnavailable);
 }
 
 TEST_CASE("ClassifyTranscriptionError: a clip with nothing in it is NoSpeech") {
