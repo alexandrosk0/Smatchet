@@ -41,8 +41,6 @@
 #include <utility>
 #include <vector>
 
-extern UiDrawSession g_ui;
-
 namespace {
 
 const char* const kReplicaWindow = "SmatchetTest::WhisperHotkeyPage";

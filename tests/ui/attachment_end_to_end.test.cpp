@@ -53,8 +53,6 @@
 #include <shlobj.h>
 #endif
 
-extern UiDrawSession g_ui;
-
 namespace {
 
 constexpr const char* kIssue = "OFF-1";

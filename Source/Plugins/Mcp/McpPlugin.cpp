@@ -144,6 +144,8 @@ struct McpPlugin::Impl {
     // Retained because the env var is scrubbed after first adoption, so a restart re-adopts
     // this value instead of coming back tokenless and 401ing every parent request.
     std::string adopted_spawn_token;
+    bool accept_spawn_token = false;   ///< AcceptSpawnToken was called
+    std::string replaced_config_token; ///< the configured token that adopted_spawn_token stands in for
     std::vector<std::string> export_fields;
     bool allow_lua_execution = false;
     bool require_token_on_loopback = true;
@@ -183,7 +185,8 @@ bool McpPlugin::AuthTokenMatches(const std::string& cfgToken) const {
     if (!impl_) {
         return true;
     }
-    return smatchet::mcp::McpAuthTokenSatisfiesConfig(impl_->auth_token, cfgToken, impl_->adopted_spawn_token);
+    return smatchet::mcp::McpAuthTokenSatisfiesConfig(impl_->auth_token, cfgToken, impl_->adopted_spawn_token,
+                                                      impl_->replaced_config_token);
 }
 
 bool McpPlugin::LuaExecutionEnabledMatches(const bool enabled) const {
@@ -207,6 +210,12 @@ void McpPlugin::StartWith(const TrackerConfig& live) {
     impl_->startAllowRemote = live.McpAllowRemote;
     impl_->startAllowLuaExecution = live.McpAllowLuaExecution;
     impl_->startAuthToken = live.McpAuthToken;
+}
+
+void McpPlugin::AcceptSpawnToken() {
+    if (impl_) {
+        impl_->accept_spawn_token = true;
+    }
 }
 
 bool McpPlugin::NeedsRestart(const TrackerConfig& cfg) const {
@@ -292,19 +301,13 @@ void McpPlugin::OnStart(AppController& app) {
     impl_->ApplyStartSettings(cfg);
     impl_->hasStartSettings = false; // a later start of this instance reads the file again
     impl_->bind_host = cfg.McpAllowRemote ? SmatchetDefaults::Mcp::kBindAny : SmatchetDefaults::Mcp::kBindLocalhost;
-    // Spawn-handshake token adoption. An ephemeral instance launched by the CLI
-    // --spawn parent has no persisted mcp_auth_token, yet McpRequireTokenOnLoopback
-    // is ON by default -- so a tokenless loopback caller (the parent's probe) is
-    // denied 401. The parent provisions a per-spawn random token and hands it to
-    // this child via the inherited SMATCHET_MCP_SPAWN_TOKEN env var; adopt it as the
-    // auth token so the parent's authenticated requests are accepted while EVERY
-    // other local caller still needs the token (the secure default is preserved --
-    // this strengthens the child, never weakens it). Only when no token is already
-    // configured: never override an operator-set mcp_auth_token. The adopted token is retained
-    // in impl_->adopted_spawn_token so a later restart (SyncMcpPluginWithConfig) re-adopts it
-    // even though the env var below is scrubbed after the first read (finding DR12a) -- otherwise
-    // the restart would come back tokenless under require_token_on_loopback and 401 every parent
-    // request.
+    // Spawn-handshake token adoption. McpRequireTokenOnLoopback is ON by default, so the CLI --spawn parent
+    // hands its child a per-spawn random token in the inherited SMATCHET_MCP_SPAWN_TOKEN env var, and the child
+    // requires exactly that one: every other local caller is still refused. It is used even when the profile has an
+    // mcp_auth_token, so the parent never needs that long-lived token. The adopted token is retained in
+    // impl_->adopted_spawn_token so a later start of this instance re-adopts it even though the env var below is
+    // scrubbed after the first read (finding DR12a). SyncMcpPluginWithConfig replaces the instance, so an MCP change
+    // in the child's Preferences ends the parent's access.
 #ifdef _MSC_VER
 #pragma warning(push)
 #pragma warning(disable : 4996) // getenv: cross-platform — _dupenv_s is MSVC-only
@@ -313,15 +316,19 @@ void McpPlugin::OnStart(AppController& app) {
 #ifdef _MSC_VER
 #pragma warning(pop)
 #endif
-    const std::string envSpawnToken = (spawnTokenEnv != nullptr) ? std::string(spawnTokenEnv) : std::string();
-    const smatchet::mcp::McpAuthTokenPlan tokenPlan =
-        smatchet::mcp::PlanMcpAuthToken(cfg.McpAuthToken, envSpawnToken, impl_->adopted_spawn_token);
+    const bool spawnTokenInEnv = spawnTokenEnv != nullptr && spawnTokenEnv[0] != '\0';
+    const std::string envSpawnToken =
+        (spawnTokenInEnv && impl_->accept_spawn_token) ? std::string(spawnTokenEnv) : std::string();
+    if (spawnTokenInEnv && !impl_->accept_spawn_token) {
+        LOG_WARN("MCP: ignoring SMATCHET_MCP_SPAWN_TOKEN, this app was not launched by --spawn");
+    }
+    const smatchet::mcp::McpAuthTokenPlan tokenPlan = smatchet::mcp::PlanMcpAuthToken(
+        cfg.McpAuthToken, envSpawnToken, impl_->adopted_spawn_token, impl_->replaced_config_token);
     impl_->auth_token = tokenPlan.effectiveToken;
     impl_->adopted_spawn_token = tokenPlan.retainedSpawnToken;
-    if (tokenPlan.scrubSpawnEnv) {
-        // Scrub the secret from this process's environment now that it has been adopted and
-        // retained: leaving it set would let any subprocess we later spawn inherit it, or any
-        // same-user reader pull it from the process env block.
+    impl_->replaced_config_token = tokenPlan.replacedConfigToken;
+    if (spawnTokenInEnv) {
+        // Scrub it, used or not: any subprocess we later spawn would inherit it.
 #if defined(_WIN32)
         _putenv_s("SMATCHET_MCP_SPAWN_TOKEN", ""); // empty value deletes the var on Windows
 #else

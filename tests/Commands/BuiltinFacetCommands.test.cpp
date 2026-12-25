@@ -114,19 +114,6 @@ struct FakeUsers : IAppUsers {
         votes.VoteCount = 3;
         return Result<TrackerIssueVotes>::Ok(std::move(votes));
     }
-    Result<std::vector<TrackerUser>> FetchUsersByAccountIds(const std::vector<std::string>& ids) const override {
-        if (Fail) {
-            return Result<std::vector<TrackerUser>>::Err("bulk boom");
-        }
-        std::vector<TrackerUser> out;
-        for (const auto& id : ids) {
-            TrackerUser u;
-            u.AccountId = id;
-            u.DisplayName = "Resolved " + id;
-            out.push_back(std::move(u));
-        }
-        return Result<std::vector<TrackerUser>>::Ok(std::move(out));
-    }
     Result<std::vector<TrackerUser>> SearchUsersByQuery(const std::string&) const override {
         if (Fail) {
             return Result<std::vector<TrackerUser>>::Err("search boom");
@@ -2007,6 +1994,50 @@ TEST_CASE("automation.* — id extraction shapes, empty-script guard, inline rel
         const CommandResult empty = reg.Dispatch("lua.approve-script", {{"script", ""}}, ctx);
         REQUIRE_FALSE(empty.Ok);
         CHECK(empty.Error.Code == ErrorCode::MissingRequiredArg);
+    }
+}
+
+TEST_CASE("lua script approvals: only the person at this computer approves; every caller revokes and lists" *
+          doctest::test_suite("[high-risk]")) {
+    struct Caller {
+        CommandSource Source;
+        bool FromLocalCommandLine;
+        bool Approves;
+    };
+    const Caller callers[] = {{CommandSource::Mcp, false, false},   {CommandSource::Lua, false, false},
+                              {CommandSource::Mcp, true, true}, // the instance `--spawn` started
+                              {CommandSource::Cli, false, true},    {CommandSource::Palette, false, true},
+                              {CommandSource::Unreal, false, true}, {CommandSource::Internal, false, true}};
+    for (const Caller& caller : callers) {
+        CAPTURE(smatchet::cmd::CommandSourceString(caller.Source));
+        CAPTURE(caller.FromLocalCommandLine);
+        FakeAutomation autom;
+        InlinePoster poster;
+        CommandRegistry reg;
+        smatchet::cmd::RegisterAutomationCommands(reg, autom, poster);
+        CommandContext ctx;
+        ctx.Source = caller.Source;
+        ctx.FromLocalCommandLine = caller.FromLocalCommandLine;
+        // Neither a confirmation nor the MCP Lua setting lets a remote caller approve.
+        for (const bool confirmed : {false, true}) {
+            for (const bool mcpLuaAllowed : {false, true}) {
+                CAPTURE(confirmed);
+                CAPTURE(mcpLuaAllowed);
+                ctx.ConfirmedDestructive = confirmed;
+                ctx.McpLuaAllowed = mcpLuaAllowed;
+                autom.LastApprovedScript.clear();
+                const CommandResult r = reg.Dispatch("lua.approve-script", {{"script", "Hooks.lua"}}, ctx);
+                CHECK(r.Ok == caller.Approves);
+                CHECK(autom.LastApprovedScript == (caller.Approves ? "Hooks.lua" : ""));
+                if (!caller.Approves) {
+                    CHECK(r.Error.Code == ErrorCode::Forbidden);
+                }
+            }
+        }
+        // Taking trust away, or reading the list, never lets a script run.
+        CHECK(reg.Dispatch("lua.revoke-script", {{"script", "Hooks.lua"}}, ctx).Ok);
+        CHECK(autom.LastRevokedScript == "Hooks.lua");
+        CHECK(reg.Dispatch("lua.list-script-approvals", {}, ctx).Ok);
     }
 }
 

@@ -14,7 +14,7 @@ The Smatchet CLI exposes the full [unified Command System](docs/plans/command-sy
   - [commands](#commands) · [app](#app) · [sync](#sync) · [view](#view)
   - [tickets](#tickets) · [ticket](#ticket) · [fields](#fields) · [users](#users)
   - [attach](#attach) · [offline](#offline) · [config](#config)
-  - [perf](#perf) · [scenario](#scenario) · [debug](#debug)
+  - [perf](#perf) · [lua](#lua) · [scenario](#scenario) · [debug](#debug)
 - [Local-user-only commands and settings](#local-user-only-commands-and-settings)
 - [Config overrides](#config-overrides)
 - [Environment variables](#environment-variables)
@@ -406,6 +406,18 @@ Smatchet.exe cmd ticket.create --projectKey=PROJ --summary="Fix auth bug" --offl
 
 ---
 
+### lua
+
+A script under `Scripts/` runs only after it is approved at its current content. Scripts that were already there when Smatchet first ran this check were approved automatically; `lua.list-script-approvals` shows them. The check is off when `lua_script_consent_enforced` is `false` in `smatchet_config.json`, or `SMATCHET_LUA_CONSENT` is `off`.
+
+| Command | Params | Notes |
+|---|---|---|
+| `lua.list-script-approvals` | — | `{approved:[...], count}`: the paths of the approved scripts |
+| `lua.approve-script` | `script` *(required)* | Approve a script at its current content; review it first. [Local-user-only](#local-user-only-commands-and-settings): use the command palette, or `--spawn` while no Smatchet window with MCP on is open (an open one receives the command and refuses it) |
+| `lua.revoke-script` | `script` *(required)* | Take the approval back, from any source |
+
+---
+
 ### scenario
 
 Automated multi-frame test scenarios driven inside the render loop.
@@ -527,7 +539,7 @@ Applied by the app at startup. All are stable API — renaming is a breaking cha
 | `SMATCHET_TRACKER_TOKEN` | `cfg.ApiToken` (Jira) / `cfg.PlaneApiKey` (Plane) / `cfg.GitHubPat` (GitHub) / `cfg.LinearApiKey` (Linear) | Never pass as argv — always use env |
 | `SMATCHET_TRACKER_BASE_URL` | `cfg.Domain` (Jira) / `cfg.PlaneUrl` (Plane) / `cfg.GitHubBaseUrl` (GitHub) / `cfg.LinearBaseUrl` (Linear) | Tracker origin URL, **except Linear** — that one is the full GraphQL POST endpoint (`https://api.linear.app/graphql`), used verbatim with no path appended, so an origin-only value fails. Routed by `trackerType` (case-insensitive). For Jira this overrides the **first** instance only; extra `jira_backends` rows are unchanged. |
 | `SMATCHET_LOG_LEVEL` | `cfg.LogMinLevel` | `trace`/`debug`/`info`/`warn`/`error` |
-| `SMATCHET_USER_DATA` | `ConfigManager::GetUserDataDirectory()` | Applied before first `Load()`; redirects config, DB, views, recents |
+| `SMATCHET_USER_DATA` | `ConfigManager::GetUserDataDirectory()` | Applied before first `Load()`; redirects config, DB, views, recents. Beats both the platform profile and portable mode, and an older cache found elsewhere is not imported |
 | `SMATCHET_MCP_PORT` | `cfg.McpPort` | Override MCP listen port |
 | `SMATCHET_MCP_ALLOW_REMOTE` | `cfg.McpAllowRemote` | `true`/`1` to bind all interfaces |
 | `SMATCHET_DB_PATH` | `cfg.DbPath` | Override SQLite database path |

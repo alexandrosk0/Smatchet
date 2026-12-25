@@ -12,6 +12,8 @@
 #include <unordered_set>
 #include <vector>
 
+struct Keybinding;
+
 class AppController;
 struct UiDrawSession;
 struct JqlEditorState;
@@ -323,9 +325,13 @@ bool DrawHorizontalSplitter(const char* id, float* widthLeft, float minLeft, flo
 /// source for the payload type "VIEWS_REORDER_ROW" carrying the row index.
 void DrawDragHandle(const char* id, int rowIndex, const char* payloadType);
 
+/// The words after "Column order": how to move a row, with the keys now bound to ui.list.move_up / move_down. Only the
+/// drag is named when one of them has no key.
+std::string ColumnOrderHint(const std::vector<Keybinding>& bindings);
+
 /// Begins a drag-and-drop target on the previously drawn item that accepts the
 /// "VIEWS_REORDER_ROW" payload and reorders entries in `order` accordingly.
-/// Also handles Alt+Up / Alt+Down for the focused row when keyboardFocusRow ==
+/// Also takes ui.list.move_up / ui.list.move_down for the focused row when keyboardFocusRow ==
 /// rowIndex, swapping with neighbour and updating *keyboardFocusRow.
 /// Returns true if the order was mutated this frame (caller can mark dirty).
 bool HandleRowReorder(int rowIndex, std::vector<std::string>& order, int* keyboardFocusRow, const char* payloadType);
