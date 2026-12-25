@@ -1392,6 +1392,8 @@ add_executable(SmatchetTests
     Core/AiLuaPromptRateLimit.test.cpp
     Core/CliArgCoercion.test.cpp
     Core/CliExitCodes.test.cpp
+    # Header-only (Source/Standalone/CliMcpCallFailure.h), against a loopback httplib server.
+    Core/CliMcpCallFailure.test.cpp
     Core/CliSpawnExit.test.cpp
     # EmitEnvelope flushes stdout before returning (the Bucket-E lane read an unflushed, lost envelope as a collapse).
     Core/CliEnvelopeEmit.test.cpp
@@ -2200,7 +2202,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearIssueSearch.cpp"
     # Slice 2 (same plan) — the GitHub shells. GitHubIssueSearch.cpp is free functions;
     # GitHubClientHttp.test.cpp instantiates GitHubClient, whose vtable spans
-    # GitHubClient.cpp + GitHubActivityFeed.cpp (both linked here). Their pure/support
+    # GitHubClient.cpp + GitHubBrowseUrls.cpp + GitHubActivityFeed.cpp (all linked here). Their pure/support
     # deps (GitHubClientHelpers, GitHubQueryFromJql, GitHubFetchPlan,
     # GitHubIssueSearchMapping, GitHubCommentMappingPure, GitHubActivityFeedPure,
     # GitHubCommitsParse, LabelEditDiffPure, BackendAuditTrail) are all already linked.
@@ -2219,6 +2221,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubProjectsV2.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubIssueSearch.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubClient.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubBrowseUrls.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubActivityFeed.cpp"
     # Gap-map Tier-2 close-out — GitHubCommitsForUser, the last backend HTTP shell
     # outside the rig. Same loopback fixture; its deps (GitHubCommitsParse,
@@ -2234,6 +2237,8 @@ add_executable(SmatchetTests
     # paths load ConfigManager per request, so these suites run under TestEnvGuard.
     Core/PlaneIssueMutationHttp.test.cpp
     Core/LinearIssueMutationHttp.test.cpp
+    # Queues an edit of every field each real client marks editable; the four clients are linked in this block.
+    Core/EditableFieldsQueueOffline.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearClient.cpp"
     # JiraClientSiteBinding.test.cpp builds its client through the factory; the four clients it names are linked above.
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/DefaultTrackerBackendFactory.cpp"

@@ -3,7 +3,7 @@
 // the live AppController because these entry points sit in TUs that need ImGui, which the doctest targets do not link.
 // The limit itself is covered by tests/Lua/LuaTimeout.test.cpp.
 //
-// Registered last: a setup script stays on the active list until the app exits, so the setup cases
+// Registered late: a setup script stays on the active list until the app exits, so the setup cases
 // would add their errors to every later test that builds a fresh Lua state.
 
 #if defined(SMATCHET_BUILD_UI_TESTS) && defined(SMATCHET_WITH_LUA_AUTOMATION)

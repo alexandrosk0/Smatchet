@@ -1,5 +1,6 @@
 #include "LinearQueryFromJql.h"
 
+#include "LinearClientHelpers.h"
 #include "StringUtil.h"
 
 #include <cctype>
@@ -221,6 +222,48 @@ void HandlePriority(ClauseOp op, const std::string& value, const std::string& va
     }
 }
 
+// The team key the filter already asks for; empty when none.
+std::string FilterTeamKey(const JqlToLinearResult& r) {
+    return r.HasFilter() && r.Filter.contains("team") ? r.Filter["team"]["key"]["eq"].get<std::string>()
+                                                      : std::string();
+}
+
+void WarnTeamIgnored(const std::string& team, JqlToLinearResult& r) {
+    AddWarning(r, "team '" + team + "' ignored: the issue key names its own team");
+}
+
+// key = "ENG-42" → the team and the number, which together name one issue. That team also replaces the configured
+// scope (BuildIssueFilter), so the clause finds an issue of another team.
+void HandleKey(ClauseOp op, const std::string& value, JqlToLinearResult& r) {
+    ParsedLinearIssueKey parsed;
+    if (op != kEq) {
+        AddWarning(r, "unsupported key operator");
+    } else if (!ParseLinearIssueKey(value, parsed)) {
+        AddWarning(r, "key value '" + value + "' is not a Linear issue key");
+    } else if (r.HasFilter() && r.Filter.contains("number")) {
+        AddWarning(r, "only one key clause is supported ('" + value + "' dropped)");
+    } else {
+        const std::string team = FilterTeamKey(r);
+        if (!team.empty() && !EqualsIgnoreCaseAscii(team, parsed.TeamKey)) {
+            WarnTeamIgnored(team, r);
+        }
+        r.Filter["team"]["key"]["eq"] = ToUpperAsciiCopy(parsed.TeamKey);
+        r.Filter["number"]["eq"] = parsed.Number;
+    }
+}
+
+void HandleTeam(ClauseOp op, const std::string& value, JqlToLinearResult& r) {
+    if (op != kEq) {
+        AddWarning(r, "unsupported team operator");
+    } else if (r.HasFilter() && r.Filter.contains("number")) { // a key clause came first
+        if (!EqualsIgnoreCaseAscii(value, FilterTeamKey(r))) {
+            WarnTeamIgnored(value, r);
+        }
+    } else {
+        r.Filter["team"]["key"]["eq"] = value;
+    }
+}
+
 bool IsTextField(const std::string& field) {
     return field == "text" || field == "summary" || field == "title" || field == "description";
 }
@@ -273,11 +316,9 @@ void ProcessClause(const std::string& clauseRaw, JqlToLinearResult& r) {
             AddWarning(r, "unsupported project operator");
         }
     } else if (field == "team") {
-        if (op == kEq) {
-            r.Filter["team"]["key"]["eq"] = value;
-        } else {
-            AddWarning(r, "unsupported team operator");
-        }
+        HandleTeam(op, value, r);
+    } else if (field == "key" || field == "issuekey") {
+        HandleKey(op, value, r);
     } else if (op == kContains && IsTextField(field)) {
         r.SearchTerm = value;
     } else {

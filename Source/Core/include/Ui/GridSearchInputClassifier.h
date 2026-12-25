@@ -21,8 +21,7 @@
 // (tests/Core/GridSearchInputClassifier.test.cpp). Ticket-key shape detection reuses
 // the single-source backend helpers (ExtractIssueKeyPrefix for Jira keys,
 // ParseGitHubIssueKey for GitHub keys) so the search box never re-implements key
-// validation. Plane ids are project-scoped UUIDs with no typeable key shape, so
-// the Plane backend never yields TicketKey — it degrades to Jql / TitleSearch.
+// validation.
 
 #include "GitHubClientHelpers.h"
 #include "ProjectResolver.h"
@@ -64,24 +63,31 @@ inline GridSearchBackend GridSearchBackendFromKey(const std::string& backendKey)
     return GridSearchBackend::Jira;
 }
 
+/// The name the query editor puts over its text box. Only Jira's queries are JQL. Pure.
+inline const char* QueryEditorLabel(GridSearchBackend backend) {
+    if (backend == GridSearchBackend::Jira) {
+        return "JQL";
+    }
+    return backend == GridSearchBackend::Plane ? "Plane filter" : "Query";
+}
+
 /// True when `input` is a bare, whole-string issue key for `backend`. Reuses the
-/// backend's own validator (no re-implementation): Jira and Linear (the same `TEAM-123`
-/// shape) via ExtractIssueKeyPrefix
+/// backend's own validator (no re-implementation): Jira, Plane and Linear (the same
+/// `TEAM-123` shape) via ExtractIssueKeyPrefix
 /// (which enforces `^[A-Za-z][A-Za-z0-9_]*-[0-9]+$` and keeps UUIDs out), GitHub
-/// via ParseGitHubIssueKey (strict `owner/repo#N`). Plane has no typeable key
-/// shape → always false. A multi-token query like "PROJ-123 AND status = Open"
+/// via ParseGitHubIssueKey (strict `owner/repo#N`). A multi-token query like "PROJ-123 AND status = Open"
 /// is NOT a bare key (the whole-string validators reject the spaces), so it falls
 /// through to the structured-query / title heuristics. Pure.
 inline bool LooksLikeTicketKey(const std::string& input, GridSearchBackend backend) {
     switch (backend) {
     case GridSearchBackend::Jira:
+    case GridSearchBackend::Plane:
     case GridSearchBackend::Linear:
         return !smatchet::ExtractIssueKeyPrefix(input).empty();
     case GridSearchBackend::GitHub: {
         smatchet::github::ParsedIssueKey parsed;
         return smatchet::github::ParseGitHubIssueKey(input, parsed);
     }
-    case GridSearchBackend::Plane:
     default:
         return false;
     }
@@ -199,7 +205,7 @@ inline bool LooksLikeStructuredQuery(const std::string& input) {
 }
 
 /// True when `input` is a pasted link to one issue the backend can open ("https://acme.atlassian.net/browse/
-/// PROJ-12", "https://github.com/owner/repo/issues/12"). Plane has no typeable key, so it never matches. Pure.
+/// PROJ-12", "https://github.com/owner/repo/issues/12"). Plane links are not read yet, so they never match. Pure.
 inline bool LooksLikePastedIssueUrl(const std::string& input, GridSearchBackend backend) {
     if (backend == GridSearchBackend::Plane || !TrackerParseExplain::LooksLikeUrl(input)) {
         return false;
@@ -209,9 +215,12 @@ inline bool LooksLikePastedIssueUrl(const std::string& input, GridSearchBackend 
 }
 
 /// The key Enter should jump to for text classified as TicketKey: the key inside a pasted link, else the
-/// trimmed text as typed. Pure.
+/// trimmed text as typed. A Plane key is uppercased: its page address is built from it. Pure.
 inline std::string TicketKeyFromSearchInput(const std::string& raw, GridSearchBackend backend) {
     const std::string input = TrimCopyAsciiWhitespace(raw);
+    if (backend == GridSearchBackend::Plane && LooksLikeTicketKey(input, backend)) {
+        return ToUpperAsciiCopy(input);
+    }
     return LooksLikePastedIssueUrl(input, backend) ? TrackerParseExplain::ParseIssueReference(input).Key : input;
 }
 
