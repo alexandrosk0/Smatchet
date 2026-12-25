@@ -46,11 +46,6 @@
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
-// g_ui — the shared bag of UI-thread state; ViewToggleCommands.cpp flips these
-// same fields. We set them directly to avoid threading a command dispatch through
-// the test (same pattern as data_dependent_windows_smoke.test.cpp).
-extern UiDrawSession g_ui;
-
 namespace {
 
 template <typename Pred> bool YieldUntil(ImGuiTestContext* ctx, Pred pred, int maxFrames = 300) {

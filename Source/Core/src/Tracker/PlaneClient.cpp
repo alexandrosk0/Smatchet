@@ -1,4 +1,5 @@
 #include "PlaneClient.h"
+#include "Tracker/TrackerHttpPure.h"
 #include "PlaneClient_Internal.h"
 
 #include "Json/BoundedJsonParse.h"
@@ -15,6 +16,7 @@
 #include <cctype>
 #include <cstdint>
 #include <string>
+#include <utility>
 
 namespace smatchet {
 namespace plane_detail {
@@ -42,7 +44,7 @@ void ParseHttpAuthority(const std::string& base, size_t hostStart, size_t hostEn
                    [](unsigned char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); });
 }
 
-std::string NormalizePlaneApiBase(std::string base) {
+std::string MapPlaneCloudHostToApi(std::string base) {
     TrimAsciiWs(base);
     while (!base.empty() && (base.back() == '/' || base.back() == '\\')) {
         base.pop_back();
@@ -82,6 +84,12 @@ std::string JsonFieldToString(const nlohmann::json& obj, const char* key) {
     if (v.is_boolean())
         return v.get<bool>() ? "true" : "false";
     return v.dump(); // fallback: JSON serialization
+}
+
+std::string NormalizePlaneApiBase(const std::string& base) {
+    // The API key rides on every request: never send it unencrypted to a host that is not this machine.
+    // First, so an address without a scheme gets one before the cloud host is looked for behind it.
+    return MapPlaneCloudHostToApi(TrackerHttpPure::UpgradeCleartextBase(base));
 }
 
 bool ResolvePlaneProject(const std::string& planeApi, const TrackerConfig& cfg, const std::string& projectKey,

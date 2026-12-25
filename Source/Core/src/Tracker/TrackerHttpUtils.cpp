@@ -399,7 +399,10 @@ TrackerDownloadResult TrackerDownloadLogged(const char* clientName, const std::s
 
         const std::string target = RedirectTarget(session);
         if (!target.empty() && !body.Exceeded() && redirects < kMaxDownloadRedirects) {
-            const RedirectStep step = smatchet::url_authority::DecideRedirect(currentUrl, target);
+            // The header as received is judged too: curl hands over a target it has already tidied.
+            const RedirectStep step = smatchet::url_authority::AnyLocationHeaderIsAmbiguous(response.raw_header)
+                                          ? RedirectStep::Refuse
+                                          : smatchet::url_authority::DecideRedirect(currentUrl, target);
             const bool mayFollow = step == RedirectStep::KeepCredentials ||
                                    (step == RedirectStep::DropCredentials && ClearCookies(session));
             if (mayFollow) {

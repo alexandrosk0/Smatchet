@@ -15,10 +15,29 @@ SmatchetMergeWatchNotifyServer::SmatchetMergeWatchNotifyServer() : running_(fals
 
 SmatchetMergeWatchNotifyServer::~SmatchetMergeWatchNotifyServer() { Stop(); }
 
+namespace {
+
+// False, with a 403 already written, for a request that did not come from a local tool
+// (MergeWatchNotifyPure::IsLocalToolRequest): a browser page, or a rebinding hostname.
+bool AdmitLocalToolRequest(const httplib::Request& req, httplib::Response& res) {
+    if (MergeWatchNotifyPure::IsLocalToolRequest(req.get_header_value("Host"), req.get_header_value("Origin"))) {
+        return true;
+    }
+    res.status = 403;
+    res.set_content("{\"error\":\"forbidden\"}", "application/json");
+    LOG_WARN("SmatchetMergeWatchNotifyServer: refused a request that is not from a local tool (Host/Origin).");
+    return false;
+}
+
+} // namespace
+
 void SmatchetMergeWatchNotifyServer::RegisterRoutes(IMainThreadPoster& poster) {
     // Capture the poster by reference — outlives the server per AppController's
     // dtor ordering (Stop() runs before mainThreadDispatcher.BeginShutdown).
     server_->Post("/merge-watch/notify", [&poster](const httplib::Request& req, httplib::Response& res) {
+        if (!AdmitLocalToolRequest(req, res)) {
+            return;
+        }
         // The whole attacker-reachable decision surface (bounded parse → shape/type
         // validation → state allow-list → sanitize → toast plan) lives in
         // MergeWatchNotifyPure::PlanMergeWatchNotify (gap map Tier 1 #6 — doctested in
@@ -40,7 +59,10 @@ void SmatchetMergeWatchNotifyServer::RegisterRoutes(IMainThreadPoster& poster) {
 
     // Health probe — daemon's smatchet-notify.sh can use to detect endpoint
     // availability without firing a real notification.
-    server_->Get("/merge-watch/health", [](const httplib::Request&, httplib::Response& res) {
+    server_->Get("/merge-watch/health", [](const httplib::Request& req, httplib::Response& res) {
+        if (!AdmitLocalToolRequest(req, res)) {
+            return;
+        }
         res.status = 200;
         res.set_content("{\"ok\":true}", "application/json");
     });
@@ -52,6 +74,12 @@ bool SmatchetMergeWatchNotifyServer::Start(IMainThreadPoster& poster, std::uint1
         return false;
     }
     server_ = std::make_unique<httplib::Server>();
+    // A notification is a few hundred bytes from a local script: read no more than that, and do not
+    // let a caller that stops sending hold one of the two workers.
+    server_->set_payload_max_length(MergeWatchNotifyPure::kMaxNotifyBodyBytes);
+    server_->set_read_timeout(5, 0);
+    server_->set_write_timeout(5, 0);
+    server_->set_keep_alive_max_count(1);
     RegisterRoutes(poster);
 
     // Bind 127.0.0.1 ONLY. cpp-httplib's bind_to_port returns true on success.
