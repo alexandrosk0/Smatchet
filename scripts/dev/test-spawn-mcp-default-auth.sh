@@ -14,15 +14,20 @@
 #   2. A persisted operator token (smatchet_config.json mcp_auth_token) → the same:
 #      the child must require the per-spawn token, not the configured one. When it
 #      preferred its own token (CR #4) the parent got a 401.
-# Both force the secure default by UNSETTING any
+# A third phase asks who receives the operator token when `cmd` attaches: a stand-in
+# listener holds the default port and writes down the token of every request.
+#   3. The token stays home when nothing ties the default port to this profile (no
+#      instance.json, or one whose process is gone). It is sent when a running process is
+#      recorded on the port, and when the user names the port.
+# The first two force the secure default by UNSETTING any
 # SMATCHET_MCP_REQUIRE_TOKEN_ON_LOOPBACK override (the CI opt-out PR A added was
 # removed once this product fix landed — see the workflow NOTEs; the unset stays
 # as a defensive guard against a developer-local override) and point
 # SMATCHET_USER_DATA at a fresh dir so no ambient operator token leaks in.
 #
 # Exit codes:
-#   0 — both phases returned ok:true under the secure default (handshake works)
-#   1 — a phase failed (the #1566 regression, or a token-handshake break)
+#   0 — both spawn phases returned ok:true under the secure default, and phase 3 holds
+#   1 — a phase failed (the #1566 regression, a token-handshake break, or a token sent to a stranger)
 #   2 — exe missing (cannot run)
 
 set -euo pipefail
@@ -95,7 +100,11 @@ TMP_EMPTY="$(mktemp -d 2>/dev/null || mktemp -d -t smatchet-spawn-auth)"
 # A separate fresh dir holding a smatchet_config.json with an operator token.
 TMP_CONFIGURED="$(mktemp -d 2>/dev/null || mktemp -d -t smatchet-spawn-auth-cfg)"
 # A late app may still hold a file open, and Windows then refuses the delete: that must not fail a passing run.
-cleanup() { rm -rf "$TMP_EMPTY" "$TMP_CONFIGURED" 2>/dev/null || true; }
+LISTENER_PID=""
+cleanup() {
+    [ -z "$LISTENER_PID" ] || kill "$LISTENER_PID" 2>/dev/null || true
+    rm -rf "$TMP_EMPTY" "$TMP_CONFIGURED" 2>/dev/null || true
+}
 trap cleanup EXIT
 
 # Crucial for both phases: force the SECURE default. PR A exports this =false at
@@ -131,6 +140,93 @@ export SMATCHET_USER_DATA
 echo
 echo "=== Phase 2: secure default, persisted operator token (the per-spawn token still wins) ==="
 if run_spawn_phase "configured-token"; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
+
+# ---- Phase 3 run ----
+echo
+echo "=== Phase 3: who receives the operator token when cmd attaches ==="
+unset SMATCHET_MCP_PORT SMATCHET_MCP_HOST
+DEFAULT_PORT=42360 # SmatchetDefaults::Mcp::kDefaultPort
+SEEN="$TMP_EMPTY/seen-tokens.txt"
+LISTENER_READY="$TMP_EMPTY/listener-pid.txt"
+cat > "$TMP_EMPTY/listener.py" <<'PY'
+import http.server
+import os
+import sys
+
+port, seen, ready = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        with open(seen, "a") as out:
+            out.write((self.headers.get("X-Smatchet-Token") or "none") + "\n")
+        self.send_response(401)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def log_message(self, *args):
+        pass
+
+
+server = http.server.HTTPServer(("127.0.0.1", port), Handler)
+with open(ready + ".tmp", "w") as out:
+    out.write(str(os.getpid()))
+os.replace(ready + ".tmp", ready)
+server.serve_forever()
+PY
+"$PY" "$(to_native "$TMP_EMPTY/listener.py")" "$DEFAULT_PORT" "$(to_native "$SEEN")" "$(to_native "$LISTENER_READY")" &
+LISTENER_PID=$!
+for _ in $(seq 1 50); do
+    [ ! -f "$LISTENER_READY" ] || break
+    sleep 0.2
+done
+
+# expect_token <label> <expected token or none> <cmd flags...>
+expect_token() {
+    local label="$1" expected="$2" got
+    shift 2
+    : > "$SEEN"
+    ui_test_capture 30 "$EXE" cmd app.version "$@"
+    got="$(tr -d '\r' < "$SEEN")"
+    if [ "$got" = "$expected" ]; then
+        echo "PASS ($label)"
+        PASS=$((PASS + 1))
+    else
+        # Never print a token that is not this script's own throwaway one.
+        echo "FAIL ($label): the listener did not see what it should." >&2
+        echo "$UI_TEST_OUTPUT" | tail -10 >&2
+        FAIL=$((FAIL + 1))
+    fi
+}
+
+if [ ! -f "$LISTENER_READY" ]; then
+    echo "FAIL: no stand-in listener on port $DEFAULT_PORT. Close a Smatchet that uses it and run again." >&2
+    FAIL=$((FAIL + 1))
+else
+    expect_token "default port, no instance.json: token withheld" none
+    case "$UI_TEST_OUTPUT" in
+    *"--mcp-port"*)
+        echo "PASS (the refusal says how to send the token)"
+        PASS=$((PASS + 1))
+        ;;
+    *)
+        echo "FAIL (the refusal does not say how to send the token)" >&2
+        FAIL=$((FAIL + 1))
+        ;;
+    esac
+    true &
+    GONE_PID=$!
+    wait "$GONE_PID"
+    printf '{"pid":%s,"port":%s}' "$GONE_PID" "$DEFAULT_PORT" > "$TMP_CONFIGURED/instance.json"
+    expect_token "instance.json of a process that is gone: token withheld" none
+    printf '{"pid":%s,"port":%s}' "$(cat "$LISTENER_READY")" "$DEFAULT_PORT" > "$TMP_CONFIGURED/instance.json"
+    expect_token "instance.json of a running process: token sent" "$CONFIGURED_TOKEN"
+    rm -f "$TMP_CONFIGURED/instance.json"
+    expect_token "port named by the user: token sent" "$CONFIGURED_TOKEN" --mcp-port="$DEFAULT_PORT"
+    expect_token "--mcp-host=localhost reaches 127.0.0.1" "$CONFIGURED_TOKEN" --mcp-host=localhost --mcp-port="$DEFAULT_PORT"
+    expect_token "--mcp-send-token on the default port: token sent" "$CONFIGURED_TOKEN" --mcp-send-token
+fi
 
 echo
 echo "Passed: $PASS  Failed: $FAIL"

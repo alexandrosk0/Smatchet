@@ -360,15 +360,14 @@ int RunCmdAttach(int argc, char** argv) {
     try {
         // Phase 1: parse args and discover host/port.
         ParsedArgs pa;
-        std::string host;
-        int port = 0;
-        if (!RunCmdAttachResolveHostPort(argc, argv, pa, host, port))
+        McpEndpoint endpoint;
+        if (!RunCmdAttachResolveHostPort(argc, argv, pa, endpoint))
             return kExitValidation;
 
         // Phase 2: resolve tool name/args and handle --help early-exit.
         std::string toolName;
         nlohmann::json argsToSend;
-        if (RunCmdAttachHandleHelp(pa, host, port, toolName, argsToSend))
+        if (RunCmdAttachHandleHelp(pa, endpoint.host, endpoint.port, toolName, argsToSend))
             return kExitOk;
 
         const bool doTokenEstimate = pa.tokens && !pa.wantHelp;
@@ -376,7 +375,7 @@ int RunCmdAttach(int argc, char** argv) {
         // Phase 3: POST command and extract envelope.
         nlohmann::json envelope;
         bool spawnHandled = false;
-        const int dispatchResult = RunCmdAttachDispatch(pa, host, port, toolName, argsToSend, envelope, spawnHandled);
+        const int dispatchResult = RunCmdAttachDispatch(pa, endpoint, toolName, argsToSend, envelope, spawnHandled);
         // --spawn is terminal: SpawnAndRun already emitted the result envelope and computed the
         // final exit code. Return it directly — `envelope` is empty on this path, so feeding it to
         // RunCmdAttachProcessResult would mis-map a clean ok:true child to kExitHandler (exit 4).

@@ -198,6 +198,10 @@ bool ParseArgs(int argc, char** argv, ParsedArgs& out, std::string& outError) {
             }
             continue;
         }
+        if (a == "--mcp-send-token") {
+            out.mcpSendToken = true;
+            continue;
+        }
         if (a.rfind("--mcp-port=", 0) == 0) {
             try {
                 out.mcpPort = std::stoi(a.substr(11));

@@ -1051,6 +1051,8 @@ add_executable(SmatchetTests
     Core/IconNegativeCacheBackoff.test.cpp
     Core/ResultExceptionSafety.test.cpp
     Core/McpSpawnTokenRetention.test.cpp
+    # Which `cmd` calls carry the saved MCP token (CliMcpTokenPolicy.h, header-only).
+    Core/CliMcpTokenPolicy.test.cpp
     Core/ViewsSaveMergeAndDelete.test.cpp
     Core/FieldEditorInlineTruncateGuard.test.cpp
     Core/LocalCacheManager.test.cpp

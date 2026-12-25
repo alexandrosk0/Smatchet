@@ -151,6 +151,8 @@ void PrintCliHelp(std::FILE* out, const std::string& mcpHost, int mcpPort) {
                  "  --timeout=<ms>          Cap async wait; 0=no cap (default: SMATCHET_SPAWN_TIMEOUT_MS or 0).\n"
                  "  --mcp-host=<host>       Override MCP host (env SMATCHET_MCP_HOST / 127.0.0.1).\n"
                  "  --mcp-port=<int>        Override MCP port (env SMATCHET_MCP_PORT / instance.json / %d).\n"
+                 "  --mcp-send-token        Send the saved MCP token to any address (default: only to this\n"
+                 "                          profile's running app or a port you name, on this machine).\n"
                  "\n"
                  "Exit codes: 0=ok 2=unknown-command 3=validation 4=handler 5=confirm-required/forbidden\n"
                  "            6=not-connected 7=transport 8=timeout 9=dry-run-unsupported\n"
@@ -178,10 +180,11 @@ namespace detail {
 // They are only ever called from RunCmdAttach's MCP-on branch, so they must be
 // excluded from the light (MCP-off) build — which otherwise fails to compile.
 
-/// Phase 1 of RunCmdAttach: parse argv and discover the MCP host/port.
+/// Phase 1 of RunCmdAttach: parse argv and discover the MCP host/port, and what chose the port.
 /// Priority: explicit flag > env > instance.json (PID-verified) > default.
 /// Returns false and emits an error envelope if ParseArgs fails.
-bool RunCmdAttachResolveHostPort(int argc, char** argv, ParsedArgs& outPa, std::string& outHost, int& outPort) {
+bool RunCmdAttachResolveHostPort(int argc, char** argv, ParsedArgs& outPa, McpEndpoint& outEndpoint) {
+    int& outPort = outEndpoint.port;
     std::string parseErr;
     if (!ParseArgs(argc, argv, outPa, parseErr)) {
         nlohmann::json env;
@@ -192,8 +195,9 @@ bool RunCmdAttachResolveHostPort(int argc, char** argv, ParsedArgs& outPa, std::
         return false;
     }
 
-    outHost = outPa.mcpHost.empty() ? EnvOr("SMATCHET_MCP_HOST", "127.0.0.1") : outPa.mcpHost;
+    outEndpoint.host = McpConnectHost(outPa.mcpHost.empty() ? EnvOr("SMATCHET_MCP_HOST", "127.0.0.1") : outPa.mcpHost);
     outPort = outPa.mcpPort > 0 ? outPa.mcpPort : EnvIntOr("SMATCHET_MCP_PORT", 0);
+    outEndpoint.portSource = McpPortSource::Named;
     if (outPort == 0) {
         const std::string instPath = ConfigManager::GetUserDataDirectory() + "instance.json";
 #ifdef _MSC_VER
@@ -240,6 +244,7 @@ bool RunCmdAttachResolveHostPort(int argc, char** argv, ParsedArgs& outPa, std::
 #endif
                     if (pidAlive && instPort > 0 && instPort <= 65535) {
                         outPort = instPort;
+                        outEndpoint.portSource = McpPortSource::InstanceRecord;
                     }
                 } catch (...) { // catch-all-ok: best-effort port discovery - any failure leaves outPort at default
                     // Best-effort instance.json port discovery: any failure here
@@ -248,8 +253,10 @@ bool RunCmdAttachResolveHostPort(int argc, char** argv, ParsedArgs& outPa, std::
                 }
         }
     }
-    if (outPort == 0)
+    if (outPort == 0) {
         outPort = SmatchetDefaults::Mcp::kDefaultPort;
+        outEndpoint.portSource = McpPortSource::Default;
+    }
     return true;
 }
 
@@ -295,9 +302,11 @@ bool RunCmdAttachHandleHelp(const ParsedArgs& pa, const std::string& host, int p
 /// See infra `spawn-smoke-teardown-exit4`: the Mesa-GL launch-smoke booted fine, answered
 /// app.version ok:true, yet the parent exited 4 because the empty envelope fell through to the
 /// RunCmdAttachProcessResult error path.
-int RunCmdAttachDispatch(const ParsedArgs& pa, const std::string& host, int port, const std::string& toolName,
+int RunCmdAttachDispatch(const ParsedArgs& pa, const McpEndpoint& endpoint, const std::string& toolName,
                          const nlohmann::json& argsToSend, nlohmann::json& outEnvelope, bool& outSpawnHandled) {
     outSpawnHandled = false;
+    const std::string& host = endpoint.host;
+    const int port = endpoint.port;
     // pa.timeoutMs now already carries the SMATCHET_SPAWN_TIMEOUT_MS default (ParseArgs resolves it
     // via ResolveCliTimeoutBudgetMs — #1983), so the separate env read this branch used to do is
     // gone: it was the ONLY place the advertised default was honoured, and only for this HTTP read
@@ -313,11 +322,17 @@ int RunCmdAttachDispatch(const ParsedArgs& pa, const std::string& host, int port
     // Present the configured MCP token on the direct attach path (finding DR12b), mirroring how
     // the --spawn path sets X-Smatchet-Token. Without it, a server guarding loopback with an
     // operator token 401s this request (res is set, so the !res --spawn fallback never engages).
+    // DecideMcpToken keeps it from a listener that nothing ties to this profile.
+    const char* withheldTokenHint = "";
     {
         std::string hdrName;
         std::string hdrValue;
         if (McpAttachAuthHeader(ConfigManager::Load().McpAuthToken, hdrName, hdrValue)) {
-            cli.set_default_headers({{hdrName, hdrValue}});
+            const McpTokenDecision decision = DecideMcpToken(endpoint, pa.mcpSendToken);
+            if (decision == McpTokenDecision::Send) {
+                cli.set_default_headers({{hdrName, hdrValue}});
+            }
+            withheldTokenHint = McpWithheldTokenHint(decision);
         }
     }
 
@@ -354,6 +369,9 @@ int RunCmdAttachDispatch(const ParsedArgs& pa, const std::string& host, int port
             {"message", "MCP server returned HTTP " + std::to_string(res->status) + "."},
             {"details", {{"body", res->body}}},
         };
+        if (res->status == 401 && *withheldTokenHint != '\0') {
+            env["error"]["hint"] = withheldTokenHint;
+        }
         EmitErrorToStderr(env);
         return kExitTransport;
     }

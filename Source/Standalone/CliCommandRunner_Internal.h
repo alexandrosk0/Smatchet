@@ -19,6 +19,8 @@
 // The non-MCP in-process runner + public entry points stay in the spine and are not
 // re-exposed here (they call the promoted helpers via `using namespace detail;`).
 
+#include "CliMcpTokenPolicy.h"
+
 #include <functional>
 #include <string>
 
@@ -47,6 +49,7 @@ struct ParsedArgs {
     int timeoutMs = 0;                              ///< --timeout=<ms> → passed as __timeout_ms; 0=no cap
     std::string mcpHost;                            ///< empty -> default
     int mcpPort = 0;                                ///< 0 -> resolve from env / default
+    bool mcpSendToken = false;                      ///< --mcp-send-token -> DecideMcpToken sends to any address
     nlohmann::json args = nlohmann::json::object(); ///< collected --key=value arguments
 };
 
@@ -172,10 +175,10 @@ nlohmann::json ExtractEnvelopeFromMcpResult(const nlohmann::json& body);
 int SpawnAndRun(const ParsedArgs& pa, const std::string& commandName, const nlohmann::json& argsToSendRaw);
 
 // -------- MCP-only RunCmdAttach phase helpers (defined in CliHelpAndAttach.cpp) -------
-bool RunCmdAttachResolveHostPort(int argc, char** argv, ParsedArgs& outPa, std::string& outHost, int& outPort);
+bool RunCmdAttachResolveHostPort(int argc, char** argv, ParsedArgs& outPa, McpEndpoint& outEndpoint);
 bool RunCmdAttachHandleHelp(const ParsedArgs& pa, const std::string& host, int port, std::string& outToolName,
                             nlohmann::json& outArgs);
-int RunCmdAttachDispatch(const ParsedArgs& pa, const std::string& host, int port, const std::string& toolName,
+int RunCmdAttachDispatch(const ParsedArgs& pa, const McpEndpoint& endpoint, const std::string& toolName,
                          const nlohmann::json& argsToSend, nlohmann::json& outEnvelope, bool& outSpawnHandled);
 int RunCmdAttachProcessResult(const ParsedArgs& pa, const nlohmann::json& envelope, bool doTokenEstimate);
 #endif // SMATCHET_WITH_MCP
