@@ -95,3 +95,9 @@ TEST_CASE("TranslateJqlToLinearFilter — OR and unknown fields warn + drop") {
     CHECK(mixed.Filter["state"]["name"]["eq"] == "Open");
     CHECK(mixed.Warning.find("unsupported field") != std::string::npos);
 }
+
+TEST_CASE("TranslateJqlToLinearFilter — an issue key clause") {
+    const JqlToLinearResult r = TranslateJqlToLinearFilter("key = \"ENG-42\"");
+    CHECK_FALSE(r.HasFilter()); // the clause is dropped, so the view would list every issue
+    CHECK(r.Warning.find("unsupported field 'key'") != std::string::npos);
+}
