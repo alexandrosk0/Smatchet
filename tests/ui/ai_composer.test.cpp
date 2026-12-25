@@ -700,38 +700,16 @@ void SaveDictationSettings(bool autoSend, bool tapToToggle, int maxClipSec = 60)
 }
 
 // Text dictated with the panel closed and the caret in no field opens the panel
-// and lands in its box, unsent.
+// and lands in its box, unsent. While a dialog is open, opening the Assistant would
+// close the dialog and what is in it: the text goes in the box, the panel stays
+// closed, and a notice says where the text is.
 void RegisterDictationWithPanelClosed(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiComposer", "DictationWithPanelClosed_OpensItWithTheText");
-    t->TestFunc = [](ImGuiTestContext* ctx) {
-        ComposerCase c(ctx);
-        IM_CHECK(c.Ready());
-        SaveDictationSettings(/*autoSend=*/true, /*tapToToggle=*/false);
-        IM_CHECK(TypeIntoMessageBox(ctx, "typed"));
-        DropCaret(ctx);
-        g_ui.assistantPanelOpen = false;
-        ctx->Yield(2);
-        MockSpeech speech("keep this.");
-        PressDictationKey();
-        ReleaseDictationKey();
-        IM_CHECK(SpeechLanded(ctx));
-        IM_CHECK(YieldUntil(ctx, [] { return WindowIsLive("Smatchet Assistant"); }));
-        ctx->Yield(4);
-        IM_CHECK(g_ui.assistantPanelOpen);
-        IM_CHECK_STR_EQ(g_ui.assistantInputBuf.c_str(), "typed keep this.");
-        IM_CHECK(!AiComposerStateForTest().AutoSendWaiting);
-        IM_CHECK_EQ(c.Turns(), 0);
-    };
-}
-
-// The same with a dialog open: opening the Assistant would close the dialog and what is in it, so the text goes in the
-// box, the panel stays closed, and a notice says where the text is.
-void RegisterDictationWithDialogOpen(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiComposer", "DictationWithADialogOpen_KeepsTheDialog");
-    static bool s_open;
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiComposer", "DictationWithPanelClosed_OpensItUnlessADialogIsOpen");
+    static bool s_openDialog;
+    s_openDialog = false;
     t->GuiFunc = [](ImGuiTestContext* /*ctx*/) {
-        if (s_open) {
-            s_open = false;
+        if (s_openDialog) {
+            s_openDialog = false;
             ImGui::OpenPopup("SmatchetTest::DictationDialog");
         }
         if (ImGui::BeginPopupModal("SmatchetTest::DictationDialog")) {
@@ -742,19 +720,19 @@ void RegisterDictationWithDialogOpen(ImGuiTestEngine* engine) {
     t->TestFunc = [](ImGuiTestContext* ctx) {
         ComposerCase c(ctx);
         IM_CHECK(c.Ready());
+        SaveDictationSettings(/*autoSend=*/true, /*tapToToggle=*/false);
         IM_CHECK(TypeIntoMessageBox(ctx, "typed"));
         DropCaret(ctx);
         g_ui.assistantPanelOpen = false;
-        ctx->Yield(2);
-        s_open = true;
+        s_openDialog = true;
         ctx->Yield(3);
         const int popups = ImGui::GetCurrentContext()->OpenPopupStack.Size;
         IM_CHECK_EQ(popups, 1);
-        g_dictationRouter.InsertIntoFocusedInputText("keep this.", ImGui::GetActiveID());
+        g_dictationRouter.InsertIntoFocusedInputText("in a dialog", ImGui::GetActiveID());
         ctx->Yield(6);
         IM_CHECK_EQ_NO_RET(ImGui::GetCurrentContext()->OpenPopupStack.Size, popups);
         IM_CHECK_NO_RET(!g_ui.assistantPanelOpen);
-        IM_CHECK_STR_EQ_NO_RET(g_ui.assistantInputBuf.c_str(), "typed keep this.");
+        IM_CHECK_STR_EQ_NO_RET(g_ui.assistantInputBuf.c_str(), "typed in a dialog");
         IM_CHECK_NO_RET(SmatchetToastManager::Instance().HasLive(
             SmatchetLocalization::T("ai.dictation_kept.title", "Dictated text kept"),
             SmatchetLocalization::T("ai.dictation_kept.body",
@@ -762,6 +740,17 @@ void RegisterDictationWithDialogOpen(ImGuiTestEngine* engine) {
         ctx->PopupCloseAll();
         SmatchetToastManager::Instance().DismissAllLive();
         ctx->Yield(2);
+
+        MockSpeech speech("keep this.");
+        PressDictationKey();
+        ReleaseDictationKey();
+        IM_CHECK(SpeechLanded(ctx));
+        IM_CHECK(YieldUntil(ctx, [] { return WindowIsLive("Smatchet Assistant"); }));
+        ctx->Yield(4);
+        IM_CHECK(g_ui.assistantPanelOpen);
+        IM_CHECK_STR_EQ(g_ui.assistantInputBuf.c_str(), "typed in a dialog keep this.");
+        IM_CHECK(!AiComposerStateForTest().AutoSendWaiting);
+        IM_CHECK_EQ(c.Turns(), 0);
     };
 }
 
@@ -1103,7 +1092,6 @@ extern "C" void SmatchetRegisterAiComposerTests(ImGuiTestEngine* engine) {
     RegisterSlashCommands(engine);
 #if defined(SMATCHET_WITH_WHISPER)
     RegisterDictationWithPanelClosed(engine);
-    RegisterDictationWithDialogOpen(engine);
     RegisterAutoSendWaits(engine);
     RegisterAutoSendEsc(engine);
     RegisterAutoSendWaitsForTheWindow(engine);
