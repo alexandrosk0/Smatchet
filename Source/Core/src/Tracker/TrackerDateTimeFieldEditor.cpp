@@ -920,7 +920,7 @@ bool RenderGenericDatePicker(const char* label, std::string& ioValue, bool isDat
     // Parse underlying ISO-8601 string to a ParsedJiraDateTime
     ParsedJiraDateTime parsed;
     if (!TryParseJiraDateTime(ioValue, parsed)) {
-        parsed = TodayUtcParsed(isDateTime);
+        parsed = TrackerDateTimePure::EmptyPickerSeed(!isDateTime);
     }
 
     // Format localized / friendly strings for buffers

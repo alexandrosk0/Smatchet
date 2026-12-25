@@ -76,6 +76,11 @@
 #       2026-12-11-bucket-e-timeout-520-does-not-bound-spawn-child).
 #       With UI_TEST_STDERR_FILE set, stderr goes to that file instead, so the
 #       `[spawn] ...` lines cannot land inside the one-line JSON envelope.
+#   ui_test_capture_or_fail <timeout-secs> <cmd> [args...]
+#       ui_test_capture for a driver with nothing to salvage from a killed run:
+#       on a timeout it prints the output's tail, a FAIL line and
+#       `Passed: 0  Failed: 1`, and returns 1; the driver does `|| exit 1`. It
+#       never retries: the killed run's child may still hold the port.
 #   ui_test_probe <timeout-secs> <needle> <exe> <cmd args...>
 #       Ask the exe a listing question (`cmd commands.list --spawn`) and look for
 #       <needle> in the answer. Returns 0 when found, 1 when the exe answered
@@ -253,6 +258,18 @@ ui_test_capture() {
     # delete then); a leftover temp file is harmless, a failed driver is not.
     rm -f "$out_file" 2>/dev/null || true
     return 0
+}
+
+ui_test_capture_or_fail() {
+    ui_test_capture "$@"
+    ui_test_timed_out || return 0
+    printf '%s\n' "$UI_TEST_OUTPUT" | tail -40
+    # The caller's own replay of the stderr file is skipped by its `|| exit`; the [spawn] lines
+    # there name the child's log.
+    if [ -n "${UI_TEST_STDERR_FILE:-}" ]; then tail -n 50 "$UI_TEST_STDERR_FILE" >&2 || true; fi
+    echo "FAIL: the run exceeded its ${1}s hard timeout (hung spawn?) and was killed." >&2
+    echo "Passed: 0  Failed: 1"
+    return 1
 }
 
 ui_test_probe() {

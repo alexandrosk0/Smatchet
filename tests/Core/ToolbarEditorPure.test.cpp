@@ -256,6 +256,41 @@ TEST_CASE("IconNameMatchesNoIcon: a typed name with no glyph, never a blank one"
     CHECK_FALSE(IconNameMatchesNoIcon("   ", ""));
 }
 
+TEST_CASE("TooltipAfterPick: the picked command names the button, typed text stays") {
+    using smatchet::toolbar_editor::CommandTooltip;
+    using smatchet::toolbar_editor::TooltipAfterPick;
+    CHECK(CommandTooltip("About", "app.about.open") == "About");
+    CHECK(CommandTooltip("", "app.about.open") == "app.about.open");
+    CHECK(TooltipAfterPick("New button", "New button", "", "About") == "About");
+    CHECK(TooltipAfterPick("  ", "New button", "", "About") == "About");
+    CHECK(TooltipAfterPick("Mine", "New button", "", "About") == "Mine");
+    // Picking again: the name the first pick gave goes with it, a name typed since does not.
+    CHECK(TooltipAfterPick("About", "New button", "About", "Exit") == "Exit");
+    CHECK(TooltipAfterPick("Mine", "New button", "About", "Exit") == "Mine");
+}
+
+TEST_CASE("IsUnknownCommandId: a typed id no command has") {
+    using smatchet::toolbar_editor::IsUnknownCommandId;
+    const std::vector<std::string> names = {"app.about.open", "app.exit"};
+    CHECK(IsUnknownCommandId("app.abuot.open", false, names));
+    CHECK(IsUnknownCommandId("app", false, names));
+    CHECK_FALSE(IsUnknownCommandId("app.exit", false, names));
+    CHECK_FALSE(IsUnknownCommandId("", false, names));
+    CHECK_FALSE(IsUnknownCommandId("ui.only", true, names)); // the toolbar's own commands are not in the registry
+}
+
+TEST_CASE("CommandArgsSummary: names, required marks and allowed values") {
+    using smatchet::toolbar_editor::CommandArgsSummary;
+    CHECK(CommandArgsSummary({}).empty());
+    smatchet::cmd::ParamSpec id;
+    id.Name = "id";
+    id.Required = true;
+    smatchet::cmd::ParamSpec action;
+    action.Name = "action";
+    action.Enum = {"toggle", "show"};
+    CHECK(CommandArgsSummary({id, action}) == "id (required), action: toggle | show");
+}
+
 TEST_CASE("MayEditTrackerButtons: only with a tracker whose saved buttons were read (#2898)") {
     using smatchet::toolbar_editor::MayEditTrackerButtons;
     PersistentViewsFile loaded; // no file, or one without buttons, is fine

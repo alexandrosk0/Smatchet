@@ -5,6 +5,7 @@
 // stay layout-only and the value-formatting / index math / shortcut resolution is
 // bucket-A testable. See docs/plans/shipped/decompose-top-20-monoliths.md.
 
+#include <algorithm>
 #include <cstddef>
 #include <string>
 #include <tuple>
@@ -13,6 +14,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "Commands/Command.h"         // ParamSpec
 #include "Config/ConfigManager.h"     // PersistentViewsFile
 #include "Config/KeybindingsConfig.h" // BoundHotkeyDisplayAll — tooltip shortcut resolution
 #include "Config/ToolbarConfig.h"
@@ -133,6 +135,44 @@ inline bool ArgsTextRuns(const std::string& text) {
     }
     nlohmann::json unused;
     return ParseToolbarArgsJson(text, unused) == ArgsJsonStatus::Ok;
+}
+
+// The tooltip a picked command gives its button: its title, or its id when it has none.
+inline std::string CommandTooltip(const std::string& title, const std::string& commandId) {
+    return title.empty() ? commandId : title;
+}
+
+// A button's tooltip once a command is picked for it: the command's own replaces an empty tooltip, the placeholder and
+// what the command picked before gave it (`replaced`, empty when there was none). Text the user typed stays (audit
+// #126).
+inline std::string TooltipAfterPick(const std::string& current, const std::string& placeholder,
+                                    const std::string& replaced, const std::string& picked) {
+    if (!TrimAscii(current).empty() && current != placeholder && current != replaced) {
+        return current;
+    }
+    return picked;
+}
+
+// Whether a typed command id names no command (audit #124). An empty id is not reported: nothing was typed yet.
+inline bool IsUnknownCommandId(const std::string& id, bool isUiPseudoCommand, const std::vector<std::string>& names) {
+    return !id.empty() && !isUiPseudoCommand && std::find(names.begin(), names.end(), id) == names.end();
+}
+
+// The parameters a command takes, for the line under the args field: "id (required), action: toggle | show"
+// (audit #123). Empty when it takes none.
+inline std::string CommandArgsSummary(const std::vector<smatchet::cmd::ParamSpec>& params) {
+    std::string out;
+    for (const smatchet::cmd::ParamSpec& p : params) {
+        out += out.empty() ? "" : ", ";
+        out += p.Name;
+        if (p.Required) {
+            out += " (required)";
+        }
+        for (std::size_t i = 0; i < p.Enum.size(); ++i) {
+            out += (i == 0 ? ": " : " | ") + p.Enum[i];
+        }
+    }
+    return out;
 }
 
 // The editor's icon-name line says "No such icon" when a name is typed that resolves to no glyph (audit #125).

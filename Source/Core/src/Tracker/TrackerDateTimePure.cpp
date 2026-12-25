@@ -208,6 +208,14 @@ ParsedJiraDateTime TodayUtcParsed(bool includeTime) {
     return p;
 }
 
+ParsedJiraDateTime EmptyPickerSeed(bool isDateOnly) {
+    ParsedJiraDateTime seed = TodayUtcParsed(!isDateOnly);
+    if (isDateOnly) {
+        TodayLocalDate(seed.Year, seed.Month, seed.Day); // leaves the UTC date when the clock cannot be read
+    }
+    return seed;
+}
+
 bool TodayLocalYmd(int& outYear, int& outMonth, int& outDay) {
     const std::time_t now = std::time(nullptr);
     std::tm local{};
@@ -281,7 +289,7 @@ void InitDatePickerWorking(const std::string& currentValue, bool isDateOnly, Par
         viewMonth = parsed.Month;
         ClampDayToMonth(working, viewYear, viewMonth);
     } else if (currentValue.empty()) {
-        working = TodayUtcParsed(!isDateOnly);
+        working = EmptyPickerSeed(isDateOnly);
         forceTextMode = false;
         viewYear = working.Year;
         viewMonth = working.Month;

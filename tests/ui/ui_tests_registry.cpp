@@ -17,6 +17,7 @@ extern "C" void SmatchetRegisterCallstackTooltipHoverTests(ImGuiTestEngine* engi
 extern "C" void SmatchetRegisterHelpMarkerKeyboardFocusTests(ImGuiTestEngine* engine);
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)
 extern "C" void SmatchetRegisterMcpLuaFreshStateRaceTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterLuaScriptRunLimitsTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterAutomationReloadHooksRaceTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterScenarioLuaProviderBindTests(ImGuiTestEngine* engine);
 #endif
@@ -40,6 +41,7 @@ extern "C" void SmatchetRegisterDataDependentWindowsSmokeTests(ImGuiTestEngine* 
 extern "C" void SmatchetRegisterDescriptionComposerTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterAttachmentDraftRowTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterAttachmentCommentsTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterAttachmentEndToEndTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterPlanDocViewerExternalOpenTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterNotificationCenterTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterLocalCacheNoticeTests(ImGuiTestEngine* engine);
@@ -144,6 +146,7 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
     SmatchetRegisterDescriptionComposerTests(engine);
     SmatchetRegisterAttachmentDraftRowTests(engine);
     SmatchetRegisterAttachmentCommentsTests(engine);
+    SmatchetRegisterAttachmentEndToEndTests(engine);
     SmatchetRegisterPlanDocViewerExternalOpenTests(engine);
     SmatchetRegisterNotificationCenterTests(engine);
     SmatchetRegisterLocalCacheNoticeTests(engine);
@@ -214,6 +217,9 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
 #endif
 #if defined(SMATCHET_WITH_AI) && defined(SMATCHET_WITH_WHISPER)
     SmatchetRegisterWhisperAiAssistantAutosendTests(engine);
+#endif
+#if defined(SMATCHET_WITH_LUA_AUTOMATION)
+    SmatchetRegisterLuaScriptRunLimitsTests(engine); // last: leaves a setup script on the active list
 #endif
 }
 

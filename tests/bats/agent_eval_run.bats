@@ -620,7 +620,7 @@ print([t["output"].strip() for t in json.load(open(sys.argv[1], encoding="utf-8"
     kill -TERM "$runner"
     rc=0; wait "$runner" || rc=$?
     [ "$rc" -eq 143 ]
-    ! kill -0 "$(cat "$WORK/pid")" 2>/dev/null
+    ! kill -0 "$(cat "$WORK/pid")" 2>/dev/null || false
     [ -z "$(ls -A "$TMPDIR")" ]
 }
 
