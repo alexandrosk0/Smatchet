@@ -85,7 +85,7 @@ class McpPlugin : public IPlugin, public IPluginMcpStatus {
     void StartServerThread();      ///< bind + listen on the worker thread
     void RunServer();              ///< the worker thread's body
     /// Binds the port and publishes instance.json, trying a busy port again until it is free. False when a stop
-    /// came first. Worker thread.
+    /// came first, or when a spawned instance gave up. Worker thread.
     bool BindAndPublish();
 
     /// Per-route REST handlers, extracted from the registration phases above so

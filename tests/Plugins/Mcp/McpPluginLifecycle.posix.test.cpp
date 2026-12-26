@@ -208,6 +208,26 @@ TEST_CASE("an MCP server whose port stays busy says it needs a restart and still
     server.OnStop();
 }
 
+TEST_CASE("an MCP server of a spawned instance tries its port once") {
+    smatchet_tests::TestEnvGuard env;
+    AppController app;
+    const int port = FreePort();
+    const TrackerConfig cfg = ServerConfig(port);
+    McpPlugin server(port);
+    server.StartWith(cfg);
+    server.AcceptSpawnToken();
+    server.SetBindRetryForTest(100, std::chrono::milliseconds(5));
+    httplib::Server other;
+    REQUIRE(other.bind_to_port("127.0.0.1", port));
+    server.OnStart(app);
+    CHECK(WaitFor([&]() { return server.GetStatus().ListenEnded; }));
+    CHECK(server.NeedsRestart(cfg)); // the next settings sync replaces it
+    other.stop();
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    CHECK_FALSE(server.GetStatus().ServerRunning);
+    server.OnStop();
+}
+
 TEST_CASE("a second Smatchet on its own port leaves the record of the one still serving alone (#3055)") {
     smatchet_tests::TestEnvGuard env;
     AppController app;

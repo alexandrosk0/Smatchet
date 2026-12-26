@@ -652,7 +652,6 @@ void RegisterPinnedBindRetryTest(ImGuiTestEngine* engine) {
         auto plugin = std::make_unique<McpPlugin>(kPort);
         plugin->StartWith(cfg);
         plugin->AcceptSpawnToken();
-        plugin->SetBindRetryForTest(1, std::chrono::milliseconds(10)); // reports the busy port after one try, not 30 s
         host.Register(std::move(plugin));
         host.PinMcpEndpoint(kPort);
         host.OnStart(*app);

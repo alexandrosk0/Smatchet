@@ -549,8 +549,7 @@ int SpawnAndRun(const ParsedArgs& pa, const std::string& commandName, const nloh
     int port = 0;
     bool spawnedReady = false;
     // Per-spawn MCP auth token: injected into the child's env, which then requires it (also when the profile has a
-    // token of its own), and sent on every request. The operator's own token is never read or sent here, so whoever
-    // else could answer on the child's port learns nothing of lasting use.
+    // token of its own), and sent on every request. The operator's own token is never read or sent here.
     const std::string requestToken = SpawnAuthToken();
     try {
         // outPath + a relative outLog are forwarded RAW — child-side confinement resolves them

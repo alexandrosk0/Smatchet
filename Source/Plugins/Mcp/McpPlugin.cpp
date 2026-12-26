@@ -1477,6 +1477,10 @@ bool McpPlugin::BindAndPublish() {
     AppendMcpActivityLine(impl_->app,
                           std::string("MCP: binding ") + impl_->bind_host + ":" + std::to_string(port_) + "...");
     constexpr std::chrono::seconds kSlowRetry(5);
+    // A server that `--ephemeral` starts tries its port once, and one that replaces it (it inherits the spawn token)
+    // stops after the quick tries: their parent waits for a limited time only.
+    const bool givesUp = impl_->accept_spawn_token || !impl_->adopted_spawn_token.empty();
+    const int quickTries = impl_->accept_spawn_token ? 1 : impl_->bindAttempts;
     for (int attempt = 0;; ++attempt) {
         {
             std::lock_guard<std::mutex> lifecycle(impl_->lifecycleMutex);
@@ -1496,16 +1500,21 @@ bool McpPlugin::BindAndPublish() {
             }
             impl_->svr.stop(); // clears the failed bind, which would refuse the next one
         }
-        if (attempt == 0) {
+        if (attempt == 0 && quickTries > 1) {
             AppendMcpActivityLine(impl_->app, "MCP: the port is in use or not permitted; trying again for a while.");
         }
-        const bool patient = attempt + 1 < impl_->bindAttempts;
-        if (attempt + 1 == impl_->bindAttempts) {
+        const bool patient = attempt + 1 < quickTries;
+        if (attempt + 1 == quickTries) {
             impl_->listenEnded.store(true);
-            AppendMcpActivityLine(impl_->app, "MCP: bind failed (port in use or permission denied); still trying.");
+            AppendMcpActivityLine(impl_->app, std::string("MCP: bind failed (port in use or permission denied)") +
+                                                  (givesUp ? "." : "; still trying."));
             LOG_ERROR("MCP server: bind_to_port failed for %s:%d", impl_->bind_host.c_str(), port_);
+            if (givesUp) {
+                return false;
+            }
         }
-        // Never gives up: on Windows the port stays taken until the last call of a stopped server has ended.
+        // Any other server keeps trying: on Windows the port stays taken until the last call of a stopped server has
+        // ended.
         const std::chrono::milliseconds delay = patient ? impl_->bindRetryDelay : kSlowRetry;
         std::unique_lock<std::mutex> lk(impl_->shutdownMutex);
         if (impl_->shutdownCv.wait_for(lk, delay, [this]() { return impl_->shuttingDown.load(); })) {
