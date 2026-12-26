@@ -31,8 +31,8 @@ struct ParsedLinearIssueKey {
 };
 
 /// Parse a Linear issue identifier of the form `TEAM-123` (e.g. `ENG-42`).
-/// Strict — a team key of one or more ASCII letters/digits starting with a
-/// letter, a single `-`, then a positive integer. Returns false + leaves `out`
+/// Strict — a team key of one or more ASCII letters/digits (Linear does not say
+/// that a letter comes first), a single `-`, then a positive integer. Returns false + leaves `out`
 /// unchanged on any mismatch. The team key doubles as the draft-scope prefix
 /// (Linear's draft scope is the Team — see plan § Approach), mirroring how
 /// Jira's project prefix is recovered from `PROJ-123`.
