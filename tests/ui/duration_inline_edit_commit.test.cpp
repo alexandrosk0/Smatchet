@@ -2148,10 +2148,34 @@ void RegisterDisplayValueFallsBackToTheCatalog(ImGuiTestEngine* engine) {
     };
 }
 
+// W. A description is asked of the tracker up to 4096 bytes, and shown as stored beyond: a crafted one would cost time
+//    every frame. Other fields have no such limit.
+void RegisterLongDescriptionIsDrawnAsStored(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DurationInlineEdit", "LongDescriptionIsDrawnAsStored");
+    t->TestFunc = [](ImGuiTestContext*) {
+        RecordingWorklogMutations app;
+        app.SetPaneBackend("pane-a", std::make_shared<NamingTracker>("a"));
+        GridPane pane;
+        pane.id = "pane-a";
+        const std::string atLimit(4096, 'x');
+        const std::string beyond(4097, 'x');
+        GridPane* const previous = g_ui.activePaneForDraw;
+        g_ui.activePaneForDraw = &pane;
+        const std::string resolved = ResolveDrawingPaneDisplayValue(app, "description", nullptr, atLimit);
+        const std::string stored = ResolveDrawingPaneDisplayValue(app, "description", nullptr, beyond);
+        const std::string other = ResolveDrawingPaneDisplayValue(app, "summary", nullptr, beyond);
+        g_ui.activePaneForDraw = previous;
+        IM_CHECK(resolved == "a:" + atLimit);
+        IM_CHECK(stored == beyond);
+        IM_CHECK(other == "a:" + beyond);
+    };
+}
+
 extern "C" void SmatchetRegisterDurationInlineEditCommitTests(ImGuiTestEngine* engine) {
     RegisterTouchCellEditors(engine);
     RegisterDisplayValueFollowsTheDrawingPane(engine);
     RegisterDisplayValueFallsBackToTheCatalog(engine);
+    RegisterLongDescriptionIsDrawnAsStored(engine);
     RegisterTextCellCtrlTab(engine);
     RegisterTextCellLongValue(engine);
     RegisterTextCellCap(engine);

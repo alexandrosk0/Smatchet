@@ -1237,6 +1237,8 @@ const TranslationEntry kEntries[] = {
     {"annotate.ask_ai", "Ask AI", u8"Demander à l'IA"},
     {"annotate.user_unknown_offline", "Unknown (offline)", u8"Inconnu (hors ligne)"},
     {"annotate.user_unknown", "Unknown", u8"Inconnu"},
+    {"annotate.user_unsure", "The tracker found people, but none of them is surely this Perforce user.",
+     u8"Le tracker a trouvé des personnes, mais aucune n'est à coup sûr cet utilisateur Perforce."},
     {"annotate.assign_unknown_offline",
      "The tracker is offline and the saved user list has no match for this Perforce user.",
      u8"Le tracker est hors ligne et la liste d'utilisateurs enregistrée ne contient pas cet utilisateur Perforce."},
