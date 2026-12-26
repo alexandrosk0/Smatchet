@@ -784,8 +784,8 @@ TEST_CASE("FieldEditPipelineService::CaptureTicketSnapshots takes the base the p
     CHECK(keep.IssueTypeKeySnapshot == "bug");
 }
 
-// #3384: a Jira row holds only the fields its view asked for. A missing one counts as blank.
-TEST_CASE("FieldEditPipelineService::CaptureTicketSnapshots and a field the row does not hold" *
+// #3384: a Jira row holds only the fields its view asked for. A missing one is unknown, so there is no base to compare.
+TEST_CASE("FieldEditPipelineService::CaptureTicketSnapshots takes no base from a field Jira did not send" *
           doctest::test_suite("[high-risk]")) {
     CachedTicket ticket = MakeTicket("ABC-1", "Bug");
     ticket.fieldValues["priority"] = "";
@@ -797,7 +797,7 @@ TEST_CASE("FieldEditPipelineService::CaptureTicketSnapshots and a field the row 
         CHECK(req.OriginalValue.empty());
         return req.HasOriginalValue;
     };
-    CHECK(hasBase("Jira@acme.atlassian.net#0123456789ab", "duedate"));
+    CHECK_FALSE(hasBase("Jira@acme.atlassian.net#0123456789ab", "duedate"));
     CHECK(hasBase("Jira@acme.atlassian.net#0123456789ab", "priority")); // fetched, and blank
     CHECK(hasBase("GitHub", "milestone"));                              // GitHub leaves out a blank milestone
 }

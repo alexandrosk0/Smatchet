@@ -37,8 +37,9 @@ The conflict is surfaced asynchronously in the existing Offline Queue UI (record
   - an estimate: the shown "1d" depends on the length of a working day;
   - a field whose catalog entry is not loaded, or belongs to another tracker site than the edit;
   - a GitHub project edit whose field id is not that of the field now shown under its name;
-  - a field the re-read ticket does not contain: that is "unknown", not "cleared". A Jira re-read contains only the active view's columns and a few basic fields, so an edit of any other field still asks.
+  - a field the re-read ticket does not contain: that is "unknown", not "cleared".
 
   The edit is sent rather than dropped, so it ends like any other replay (audit pair, cache update). Numbers are compared as shown: 10 significant digits for a GitHub project, 16 for Jira. A tracker value that differs only beyond them counts as equal and gets the user's number.
-- **Known residue**: legacy queued rows with no captured base still last-write-wins on replay — we cannot ask about a divergence we have no reference for. No backfill; the next edit captures a base naturally.
+- **The re-read asks for the edited field itself** (2026-12-26, [#3384](https://github.com/alexandrosk0/Smatchet/issues/3384)): Jira returns only the fields a request names, and the re-read used the active view's columns. An edited field without a column came back blank, so an edit nobody else touched was shown as a conflict with a blank server value. It now names the edited field and, for an estimate, the other estimate, whatever the view shows. The base follows the same rule: a command, script or Annotate edit of a field that the Jira row does not hold captures no base, because "not fetched" is not "blank", and it replays unasked like the rows below. Still shown as blank: a field that Jira itself leaves out of the answer.
+- **Known residue**: queued rows with no captured base (legacy ones, and Jira edits of a field that was never fetched) still last-write-wins on replay — we cannot ask about a divergence we have no reference for. No backfill; the next edit captures a base naturally.
 - Full design + verification buckets: `docs/plans/offline-conflict-ask-all-fields.md`.

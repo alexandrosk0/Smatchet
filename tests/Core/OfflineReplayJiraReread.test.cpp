@@ -1,5 +1,5 @@
 // The conflict check of an offline edit reads the issue again before it sends the edit. On Jira that read returns only
-// the active view's columns, so an edited field that the view does not show comes back blank (#3384).
+// the fields it asks for, so the edited field must be among them whatever columns the active view shows (#3384).
 // These cases run OfflineQueueService against a tracker that applies Jira's own field list and mapping code to one
 // scripted issue. The view is the default one: it has no due date, no estimate and no custom field.
 
@@ -94,26 +94,25 @@ struct Replay {
 
 } // namespace
 
-TEST_CASE("Offline replay on Jira: a due date nobody else changed, in a view without that column" *
+TEST_CASE("Offline replay on Jira: a due date nobody else changed is sent, also when the view has no such column" *
           doctest::test_suite("[high-risk]")) {
     OfflineQueueTestEnvGuard guard;
     Replay replay({{"summary", "S"}, {"duedate", "2026-12-01"}});
     const nlohmann::json payload = {{"duedate", "2026-12-20"}};
     replay.Queue("duedate", payload, std::string(), "2026-12-01");
     replay.Tick();
-    REQUIRE(replay.Conflict().is_object());
-    CHECK(replay.Conflict()["theirs"] == "");
-    CHECK(replay.Sent() == nlohmann::json());
+    CHECK(replay.Conflict() == nlohmann::json());
+    CHECK(replay.Sent() == payload);
 }
 
-TEST_CASE("Offline replay on Jira: a due date somebody else changed, in a view without that column" *
+TEST_CASE("Offline replay on Jira: a changed due date asks with the server's value, not a blank" *
           doctest::test_suite("[high-risk]")) {
     OfflineQueueTestEnvGuard guard;
     Replay replay({{"summary", "S"}, {"duedate", "2026-12-24"}});
     replay.Queue("duedate", {{"duedate", "2026-12-20"}}, std::string(), "2026-12-01");
     replay.Tick();
     REQUIRE(replay.Conflict().is_object());
-    CHECK(replay.Conflict()["theirs"] == "");
+    CHECK(replay.Conflict()["theirs"] == "2026-12-24");
     CHECK(replay.Sent() == nlohmann::json());
 }
 
@@ -127,7 +126,7 @@ TEST_CASE("Offline replay on Jira: a due date somebody else cleared still asks" 
     CHECK(replay.Sent() == nlohmann::json());
 }
 
-TEST_CASE("Offline replay on Jira: a line added to a formatted field, in a view without that column" *
+TEST_CASE("Offline replay on Jira: a line added to a formatted field keeps the text that was there" *
           doctest::test_suite("[high-risk]")) {
     OfflineQueueTestEnvGuard guard;
     const nlohmann::json before = MarkdownConvert::MarkdownToAdf("First\n\nSecond");
@@ -135,23 +134,17 @@ TEST_CASE("Offline replay on Jira: a line added to a formatted field, in a view 
     Replay replay({{"summary", "S"}, {"customfield_10200", before}});
     replay.Queue("customfield_10200", {{"customfield_10200", after}}, before.dump(), std::string());
     replay.Tick();
-    REQUIRE(replay.Conflict().is_object());
-    CHECK(replay.Conflict()["theirs"] == "");
-    CHECK(replay.Sent() == nlohmann::json());
+    CHECK(replay.Conflict() == nlohmann::json());
+    CHECK(replay.Sent() == nlohmann::json{{"customfield_10200", after}});
 }
 
-TEST_CASE("Offline replay on Jira: a remaining estimate, in a view without the estimates" *
+TEST_CASE("Offline replay on Jira: a remaining estimate is sent with the original estimate the server has" *
           doctest::test_suite("[high-risk]")) {
     OfflineQueueTestEnvGuard guard;
     Replay replay({{"summary", "S"}, {"timeoriginalestimate", 14400}, {"timeestimate", 7200}});
     const nlohmann::json payload = {{"timetracking", {{"originalEstimate", "4h"}, {"remainingEstimate", "1h"}}}};
     replay.Queue("timeestimate", payload, std::string(), "2h");
     replay.Tick();
-    REQUIRE(replay.Conflict().is_object());
-    CHECK(replay.Conflict()["theirs"] == "");
-    // "Use Mine", then the next replay.
-    REQUIRE(replay.Service->ResolveFieldEditConflict(replay.Service->GetPendingFieldEdits().front().Id, std::string(),
-                                                     std::string(), "scalar_mine"));
-    replay.Tick();
-    CHECK(replay.Sent() == nlohmann::json{{"timetracking", {{"remainingEstimate", "1h"}}}});
+    CHECK(replay.Conflict() == nlohmann::json());
+    CHECK(replay.Sent() == payload);
 }
