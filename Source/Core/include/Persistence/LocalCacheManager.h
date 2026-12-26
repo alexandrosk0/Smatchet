@@ -251,6 +251,11 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     std::vector<DeadPendingAction> LoadDeadPendingActions() override;
     bool RestoreDeadPendingAction(std::int64_t originalId) override;
     void DeleteDeadPendingAction(std::int64_t deadId) override;
+    // Discard with Undo — LocalCacheManager_QueueDiscards.cpp.
+    bool DiscardPendingRow(SyncQueue queue, std::int64_t id) override;
+    bool UndoDiscardedRow(SyncQueue queue, std::int64_t id) override;
+    bool DeleteDiscardedRow(SyncQueue queue, std::int64_t id) override;
+    bool HasPendingRow(SyncQueue queue, std::int64_t id) override;
     std::vector<DeadPendingCreate> LoadDeadPendingCreates() override;
     size_t GetDeadPendingCreateCount() override;
 
@@ -345,7 +350,8 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     /// Loads up to `cap` most-recent rows (sorted ascending by id so the UI displays
     /// in chronological order). `outMessages[i]` and `outIds[i]` are parallel — the
     /// row id at the same index identifies the SQLite row for that message.
-    void LoadChatMessages(std::size_t cap, std::vector<AiMessage>& outMessages, std::vector<std::int64_t>& outIds);
+    /// @return false when the read failed; both vectors are empty then, but rows may be stored.
+    bool LoadChatMessages(std::size_t cap, std::vector<AiMessage>& outMessages, std::vector<std::int64_t>& outIds);
     /// Removes every row from the chat table (user-driven Clear Chat).
     void ClearChatMessages();
     /// Keeps the most-recent `maxRows` non-pinned rows + every pinned row. Idempotent.
@@ -363,8 +369,15 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     /// can run more than once: it returns its outputs, never writes through a captured reference, and does no
     /// non-SQLite side effect.
     template <typename Body>
-    auto RunTxn_(const char* op,
-                 Body&& body) -> decltype(body(std::declval<const ConnGuard&>(), std::declval<SQLite::Database&>()));
+    auto RunTxn_(const char* op, Body&& body)
+        -> decltype(body(std::declval<const ConnGuard&>(), std::declval<SQLite::Database&>()));
+
+    /// DeletePending*: the live row, and its discarded copy when the user discarded it while it was being sent.
+    void DeleteQueueRow_(const char* op, SyncQueue queue, std::int64_t id);
+    /// ArchivePending* of a row that is not live: true when it had been discarded, its copy now being an ordinary dead
+    /// letter with this reason and (when not empty) this error.
+    static bool ArchiveDiscardedCopy_(const ConnGuard& guard, SQLite::Database& db, SyncQueue queue, std::int64_t id,
+                                      const std::string& terminalReason, const std::string& terminalError);
 
     // The helpers below take the guard first: they run inside a public method's guard, never take their own, and so
     // can be called from one without re-entering the lock.

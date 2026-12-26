@@ -80,6 +80,8 @@ class OfflineQueueService {
     /// instead of SQLite (Quality Pillar 2). Every queue change made through this service, and every replay
     /// pass, republishes it; the replay ticks decide from it whether there is anything to replay.
     std::shared_ptr<const OfflineQueueSnapshot> Snapshot() const;
+    /// Reread both queues from `cache` and publish them (worker).
+    void PublishSnapshot(ISyncCache& cache);
 
     /// Reread the queues (e.g. after the local cache file was replaced).
     void RequestSnapshotRefresh();
@@ -144,6 +146,9 @@ class OfflineQueueService {
                                        const std::string& originalValue = std::string(), bool hasOriginalValue = false,
                                        const std::string& backendKey = std::string());
 
+    /// The rows of the live table. A discarded edit with a conflict stays among them while its Undo is on offer (its
+    /// dead twin cannot keep the conflict); it is not left out here, so that a grid undo of the same field queues
+    /// behind it. The published snapshot, which the panel draws, leaves it out.
     std::vector<PendingFieldEditRecord> GetPendingFieldEdits() const;
     std::vector<DeadPendingFieldEdit> GetDeadPendingFieldEdits() const;
 
@@ -282,8 +287,9 @@ class OfflineQueueService {
     /// `ServerMovedFromCapturedBase`. On divergence, unless the tracker already holds the queued value
     /// (`ServerHoldsQueuedValue`), records a `kind:"scalar"` conflict and returns Suspend; otherwise Proceed. The
     /// context's `mine` is the queued value in readable form; when it has none, `mineKnown` is false and there is no
-    /// `mine`.
+    /// `mine`. Its `base` is `shownBase`: the captured base in the form the tracker shows it.
     FieldEditConflictOutcome ResolveFieldEditScalarConflict(const PendingFieldEditRecord& row,
+                                                            const std::string& shownBase,
                                                             const nlohmann::json& fieldsPayload,
                                                             const CachedTicket& fresh, ISyncCache* cache,
                                                             FieldEditReplayTally& tally);
@@ -366,8 +372,6 @@ class OfflineQueueService {
     void SweepOneLegacyPendingCreate(ISyncCache& cache, const PendingCreate& pc, const std::string& legacyForBackend,
                                      LegacyProjectSweepTally& tally);
 
-    /// Reread both queues from `cache` and publish them (worker).
-    void PublishSnapshot(ISyncCache& cache);
     /// Republish from the current cache on a worker. `force` skips the backoff that paces a failing first load.
     void RefreshSnapshotAsync(bool force);
     /// Start the first load when no view has been published yet. True once a view is available.

@@ -47,6 +47,10 @@ bool KeyHintButton(const char* label, const char* keyHint, const ImVec2& size = 
 /// The localized name of the composer submit key ("Ctrl+Enter").
 const char* CtrlEnterKeyName();
 
+/// The localized names of the two keys that answer a dialog ("Enter", "Esc").
+const char* EnterKeyName();
+const char* EscKeyName();
+
 #if defined(SMATCHET_BUILD_UI_TESTS)
 /// Bucket-E seams: the key name and the placeholder are draw-list text, not items, so a test asks what
 /// the current or the previous frame drew for a widget, by the label the caller passed (the key-hint

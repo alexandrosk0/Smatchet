@@ -11,6 +11,13 @@
 #include "PendingActionTypes.h"
 #include "TicketSyncMeta.h"
 
+/// The three offline queues, for the operations that work the same way on each.
+enum class SyncQueue { Creates, FieldEdits, Actions };
+
+/// The terminal reason of a row the user discarded whose Undo may still be on offer. It marks the row in the
+/// dead-letter table, so it is never confused with a failed send of the same row.
+constexpr const char* kDiscardedByUserReason = "discarded";
+
 /** ISyncCache — the sync/replay-facing surface of the local cache (ADR-0020).
  *
  * The slice of `LocalCacheManager` that `TicketSyncService`, `OfflineQueueService`, and the
@@ -153,7 +160,26 @@ class ISyncCache {
     /// Newest first (archived_at DESC, dead_id DESC).
     virtual std::vector<DeadPendingAction> LoadDeadPendingActions() = 0;
     /// Re-queue the newest dead row of `originalId` under its original backend key and state
-    /// (attempts reset to 0). False when there is none.
+    /// (attempts reset to 0). A `sending` row comes back as claimed when it was archived, like UndoDiscardedRow's.
+    /// False when there is none.
     virtual bool RestoreDeadPendingAction(std::int64_t originalId) = 0;
     virtual void DeleteDeadPendingAction(std::int64_t deadId) = 0;
+
+    // --- Discard with Undo, on any of the queues (Sync/QueuedRowDiscards.h) ----------------
+    // A send that was under way when the row was discarded still settles it: a DeletePending* of the row (it was
+    // sent) also deletes the discarded copy, and an ArchivePending* (it failed for good, or may have landed) turns
+    // the copy into an ordinary dead letter. Either way UndoDiscardedRow then finds nothing, so a discarded row can
+    // never be sent twice.
+    /// Move the live row to the dead-letter table as kDiscardedByUserReason. False when it is not there, or when it
+    /// is a field edit suspended on a conflict (the dead-letter table has no room for the conflict).
+    virtual bool DiscardPendingRow(SyncQueue queue, std::int64_t id) = 0;
+    /// Put a discarded row back exactly as it was, under its own id, so it keeps its place in the queue. An action
+    /// caught while it was being sent comes back as claimed at the discard, by nobody here: replay waits that lease
+    /// out and then checks the tracker before it sends.
+    /// False when there is no discarded copy.
+    virtual bool UndoDiscardedRow(SyncQueue queue, std::int64_t id) = 0;
+    /// Delete the discarded copy for good. False when there is none.
+    virtual bool DeleteDiscardedRow(SyncQueue queue, std::int64_t id) = 0;
+    /// True while the live queue holds the row.
+    virtual bool HasPendingRow(SyncQueue queue, std::int64_t id) = 0;
 };

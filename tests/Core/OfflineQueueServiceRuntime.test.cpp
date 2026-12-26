@@ -783,7 +783,15 @@ TEST_CASE("OfflineQueueServiceRuntime: a description the tracker keeps in anothe
     svc.TickOfflineFieldEdits();
 
     CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == sent);
-    CHECK(svc.GetPendingFieldEdits().size() == 1u - sent);
+    const std::vector<PendingFieldEditRecord> left = svc.GetPendingFieldEdits();
+    REQUIRE(left.size() == 1u - sent);
+    if (!left.empty()) {
+        // The base is recorded in the tracker's form: the panes compare it with "theirs", and a line that differs only
+        // in its form would be marked as changed by somebody.
+        const nlohmann::json ctx = nlohmann::json::parse(left.front().ConflictContextJson);
+        CHECK(ctx["base"] == "@jo");
+        CHECK(ctx["theirs"] == "@jo, please");
+    }
 }
 
 // ---------------------------------------------------------------------------
