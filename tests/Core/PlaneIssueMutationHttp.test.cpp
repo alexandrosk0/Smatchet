@@ -307,6 +307,9 @@ TEST_CASE("Plane writes stay with the workspace their client was made for (#2922
     CHECK(refused(client->Mutations()->CreateIssue(nlohmann::json{{"project", "SMT"}, {"name", "y"}}).error()));
     CHECK(refused(client->Collaboration()->AddIssueCommentPlain(other, kIssueUuid, "y")));
     CHECK(refused(client->Reader().FetchIssuesForKeys(other, {"SMT-1"}, ViewsStore()).error()));
+    const auto people = client->Collaboration()->SearchUsersByQuery(other, "jane");
+    REQUIRE_FALSE(people.has_value());
+    CHECK(refused(people.error()));
     CHECK(capture.Snapshot().size() == 1);
 
     other.PlaneWorkspaceSlug = "ws";

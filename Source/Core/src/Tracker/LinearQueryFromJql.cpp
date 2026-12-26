@@ -200,7 +200,11 @@ void HandleUser(const Clause& c, const char* relation, JqlToLinearResult& r) {
     if (c.Op == kEq && c.ValueLower == "currentuser()") {
         condition["isMe"]["eq"] = true;
     } else if (c.Op == kEq) {
-        condition["name"]["containsIgnoreCase"] = c.Value;
+        // Rows and lists show the display name; a full name may be typed.
+        nlohmann::json either = nlohmann::json::array({nlohmann::json::object(), nlohmann::json::object()});
+        either[0]["name"]["containsIgnoreCase"] = c.Value;
+        either[1]["displayName"]["containsIgnoreCase"] = c.Value;
+        condition["or"] = std::move(either);
     } else {
         AddWarning(r, std::string("unsupported ") + relation + " operator");
         return;

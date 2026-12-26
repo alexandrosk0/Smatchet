@@ -1051,6 +1051,11 @@ TEST_CASE("Linear writes — a client never sends to a team configured after it 
         REQUIRE_FALSE(comments.has_value());
         err = comments.error();
     }
+    SUBCASE("people search") {
+        const auto people = client->Collaboration()->SearchUsersByQuery(cfg, "jane");
+        REQUIRE_FALSE(people.has_value());
+        err = people.error();
+    }
     SUBCASE("issues by key, read for a queued edit's conflict check") {
         const auto issues = client->Reader().FetchIssuesForKeys(cfg, {"ENG-1"}, ViewsStore());
         REQUIRE_FALSE(issues.has_value());

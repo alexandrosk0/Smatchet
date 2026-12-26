@@ -110,6 +110,11 @@ class PlaneClient : public ITrackerBackend,
     TrackerError AddIssueCommentPlain(const TrackerConfig& cfg, const std::string& issueKey,
                                       const std::string& plainText) override;
 
+    /// The project's members by display name, full name or email. Reads the member list on every call. Mentions stay
+    /// off: Plane documents no markup for them.
+    Result<std::vector<TrackerUser>, TrackerError> SearchUsersByQuery(const TrackerConfig& cfg,
+                                                                      const std::string& query) override;
+
     std::string ExtractProjectFromQuery(const std::string& query) const override;
 
     /**

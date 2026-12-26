@@ -3,6 +3,7 @@
 #include "CommentNodeArrayPure.h"
 #include "GitHubClientHelpers.h" // ParseIso8601CreatedUpdated
 #include "JsonParseUtil.h"
+#include "LinearMentionPure.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -348,7 +349,7 @@ bool AppendLinearCommentsPage(const nlohmann::json& parsed, std::vector<TrackerI
         smatchet::tracker::MapCommentNodeArray(*nodes, [](const nlohmann::json& node) {
             TrackerIssueComment comment;
             comment.Id = StringOrEmpty(node, "id");
-            comment.Body = StringOrEmpty(node, "body");
+            comment.Body = ProfileAddressesToNames(StringOrEmpty(node, "body"));
             const auto user = node.find("user"); // null for a comment an integration made
             if (user != node.end()) {
                 comment.Author = StringOrEmpty(*user, "displayName");
