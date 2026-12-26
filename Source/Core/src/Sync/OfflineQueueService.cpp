@@ -1980,6 +1980,19 @@ void OfflineQueueService::ReplayOneCreate(const PendingCreate& pc, ISyncCache* c
     RecordFailedCreate(pc, *cache, result, tally);
 }
 
+void OfflineQueueService::FinishCreatePass(ISyncCache& cache, std::chrono::seconds delay, bool onlyHeld,
+                                           std::uint64_t settingsAtStart) {
+    PublishSnapshot(cache);
+    const auto nextAt = std::chrono::steady_clock::now() + delay;
+    std::lock_guard<std::mutex> lock(offlineReplayScheduleMutex_);
+    nextOfflineReplayAt_ = nextAt;
+    createsHeldAtSettings_ = kNothingHeld;
+    if (onlyHeld) {
+        createsHeldAtSettings_ = settingsAtStart;
+    }
+    offlineReplayInFlight_ = false;
+}
+
 void OfflineQueueService::TickOfflineCreates() {
     // The view is loaded whatever the gates below say: the status bar and the queue panel read it too.
     if (!EnsureSnapshotLoaded()) {
@@ -2037,15 +2050,8 @@ void OfflineQueueService::TickOfflineCreates() {
             const std::uint64_t settingsAtStart = ConfigManager::ChangeCount(); // read before any row looks at them
             CreateReplayTally tally;
             ScopeExit resetInFlight([this, &nextDelay, &tally, settingsAtStart, cache]() {
-                PublishSnapshot(*cache);
-                const auto nextAt = std::chrono::steady_clock::now() + nextDelay;
-                std::lock_guard<std::mutex> lock(offlineReplayScheduleMutex_);
-                nextOfflineReplayAt_ = nextAt;
-                createsHeldAtSettings_ = kNothingHeld;
-                if (tally.Held && tally.Failures == 0) { // a failed send keeps its backoff
-                    createsHeldAtSettings_ = settingsAtStart;
-                }
-                offlineReplayInFlight_ = false;
+                // A failed send keeps its backoff.
+                FinishCreatePass(*cache, nextDelay, tally.Held && tally.Failures == 0, settingsAtStart);
             });
 
             std::vector<PendingCreate> pending;

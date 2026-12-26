@@ -346,6 +346,11 @@ class OfflineQueueService {
     bool RunCreateCacheMutation(const char* action, std::int64_t id, const std::function<void()>& fn,
                                 CreateReplayTally& tally);
 
+    /// End a create replay pass: publish the queue it left, then allow the next pass after `delay`. `onlyHeld` says
+    /// that the pass held a row and failed no send: the next one is then also due once the settings differ from
+    /// `settingsAtStart`.
+    void FinishCreatePass(ISyncCache& cache, std::chrono::seconds delay, bool onlyHeld, std::uint64_t settingsAtStart);
+
     /// Replay a single queued offline create: attempt-cap gate, payload parse, the create
     /// pipeline run, and the success / retry / archive bookkeeping. Runs off the UI thread.
     /// `backendKey` is the cache namespace CAPTURED at work-capture time (issue #1081) — the
