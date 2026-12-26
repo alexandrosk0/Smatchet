@@ -17,6 +17,7 @@
 // Exit codes: 0 = every check that ran passed, 1 = a check failed, 2 = refused to start, or no key was set.
 // Without SMATCHET_LIVE_WRITES=1 nothing runs and the exit code is 0.
 
+#include "../support/ForgetAppSettings.h"
 #include "../support/TestEnvGuard.h"
 
 #include "CachedTicketTypes.h"
@@ -65,17 +66,16 @@ struct Report {
     std::vector<std::string> Secrets; // removed from every line printed
 
     void Line(const char* mark, const std::string& name, const std::string& detail) const {
-        std::string text = Masked(name + (detail.empty() ? "" : ": " + detail));
-        // Text from a service must not steer the terminal or start a line of its own.
-        for (std::size_t i = 0; i < text.size(); ++i) {
-            const unsigned char byte = static_cast<unsigned char>(text[i]);
-            const unsigned char last = i > 0 ? static_cast<unsigned char>(text[i - 1]) : 0;
-            const bool c1 = byte == 0xC2 && i + 1 < text.size() && static_cast<unsigned char>(text[i + 1]) < 0xA0;
-            const bool stray = byte >= 0x80 && byte < 0xA0 && last < 0x80; // no character starts with it
-            if (byte < 0x20 || byte == 0x7F || c1 || stray) {
-                text.replace(i, c1 ? 2 : 1, " ");
+        // Text from a service must not steer the terminal, start a line of its own or hide in odd bytes: control
+        // bytes go, anything outside ASCII becomes '?'. Before the masking, so they cannot split a key either.
+        std::string text;
+        for (const char c : name + (detail.empty() ? "" : ": " + detail)) {
+            const unsigned char byte = static_cast<unsigned char>(c);
+            if (byte >= 0x20 && byte != 0x7F) {
+                text += byte < 0x80 ? c : '?';
             }
         }
+        text = Masked(std::move(text));
         if (text.size() > kMaxLine) { // after the masking, so no part of a key is left at the cut
             text = text.substr(0, kMaxLine) + "...";
         }
@@ -111,6 +111,10 @@ struct Report {
         const char* const blanks = " \t\r\n";
         text.erase(0, std::min(text.size(), text.find_first_not_of(blanks)));
         text.erase(text.find_last_not_of(blanks) + 1);
+        if (std::any_of(text.begin(), text.end(), [](char c) { return c < '!' || c > '~'; })) {
+            // It would not be found in a printed line, and no server takes it.
+            throw std::runtime_error(std::string(name) + " holds a character that no key has; paste it again");
+        }
         if (!text.empty()) {
             Secrets.push_back(text);
         }
@@ -631,7 +635,7 @@ void CheckGitHubMention(Report& report, GitHubClient& client, const TrackerConfi
     report.Check("GitHub mention", ok, posted.IsOk() ? TextAt(last, {"body"}) : posted.Detail);
 }
 
-// The issue's row as a sync reads it: only the search path joins the board's values.
+// The issue's row as a sync reads it. A board that could not be read is a warning here, and fails the check.
 Result<CachedTicket, TrackerError> ReadBySearch(GitHubClient& client, TrackerConfig cfg, const std::string& key) {
     using TicketResult = Result<CachedTicket, TrackerError>;
     cfg.JqlQuery = client.BuildIssueKeyQuery(key);
@@ -718,6 +722,7 @@ int main() {
         std::printf("[SKIP] Set SMATCHET_LIVE_WRITES=1 to run the live write checks (throwaway accounts only).\n");
         return 0;
     }
+    smatchet_tests::ForgetAppSettings();
     for (const int stop : {SIGINT, SIGTERM, SIGHUP, SIGQUIT}) {
         std::signal(stop, &OnStopSignal);
     }

@@ -2,8 +2,7 @@
 
 > **Slug**: `tracker-parity` (matches this file's basename without `.md`).
 >
-> **Status**: `active` — approved 2026-12-23; S1 to S4 (#3342) and S6 (#3354) merged, S7 in review (§ Implementation log).
-> **Status**: `active` — approved 2026-12-23; S1 to S4 merged (#3342), S6, S7 and S8a in review (§ Implementation log).
+> **Status**: `active` — approved 2026-12-23; S1 to S4 (#3342) and S6 (#3354) merged, S7 and S8a in review (§ Implementation log).
 >
 > **Mandatory rules cross-link**: see `AGENTS.md` § Project rules § Plan location, § Plan-doc safety, § Plan revision after implementation, § Plan stress-test, § Plan template, § Plan-doc perf-gate section.
 
@@ -370,7 +369,7 @@ Commits:
 - **S8a**: the search asks GitHub's GraphQL `assignableUsers(query)` instead of reading the member list and filtering it, so a large repository is searched whole and a person is also found by name. The list shows logins, because a picked name is written into the query and rows hold logins.
 - **S8a**: a mention whose id cannot be a GitHub login (too long, or shaped like a Jira, Linear or Plane id) is sent as the name without `@`, so nobody else is notified. An id from another tracker that has the shape of a login cannot be told apart. Not changed: a Jira draft reopened in a GitHub pane becomes plain `@Name` text (`ComposerMentionPure.h`), which GitHub may read as a login.
 - **S8a**: a description queued offline on an issue created here is not held as a conflict when only the form of a mention differs.
-- **S8a**, measured by the reviewer (g++ -O2): resolving 50 visible descriptions of 8 KB each takes about 85 us a frame, about 1% of the frame budget.
+- **S8a**, measured by the reviewer (g++ -O2): resolving 50 visible descriptions of 8 KB each takes about 85 us a frame, about 1% of the frame budget. A text made to be slow (64 KB of backtick runs) took 12 ms each; the scan looks a run's length up instead of reading on for it now, and a description over 4 KB is drawn as stored.
 - **S8a**: only Annotate's assign, profile and look-up texts lose the word Jira; its field-mapping preferences keep it.
 - **S8a**: a comment with a mention that may already have been posted is now recognised when the queue checks for it (`CommentAlreadyPosted`, `Source/Core/src/PendingActionPolicyPure.cpp:149`). The token never matched the text the tracker gives back, on Jira either, so the comment would have been posted twice.
 - **S8a**: GitHub's query suggestions now find people; Linear's follow with S8b, which gives it a search.

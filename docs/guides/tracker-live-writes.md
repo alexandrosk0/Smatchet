@@ -29,7 +29,7 @@ be opened when this was written, so the wording in their settings may differ.
 ## Running it
 
 Linux. Set the keys in the shell that runs the program, never in a file of this repository. The program removes them
-from everything it prints, keeps its settings in a private temporary folder, and deletes that folder at the end.
+from everything it prints, ignores the app's own `SMATCHET_*` variables (such as `SMATCHET_TRACKER_TOKEN`), keeps its settings in a private temporary folder, and deletes that folder at the end.
 
 ```bash
 cmake --preset posix-core-check

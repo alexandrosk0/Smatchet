@@ -7,7 +7,9 @@
 //
 // Header-only and pure: no ImGui, no md4c, no json. Every scan is hand-written (no std::regex).
 
+#include <algorithm>
 #include <cstddef>
+#include <map>
 #include <string>
 #include <utility>
 
@@ -216,6 +218,49 @@ inline std::size_t CodeSpanClose(const std::string& s, std::size_t i, std::size_
     return std::string::npos;
 }
 
+/// CodeSpanClose for a left-to-right scan of one string. It remembers where each run length was last seen in the
+/// paragraph, so a run that never closes costs a lookup, not a scan to the paragraph's end: text full of unmatched
+/// runs (the text can be a stranger's) stays cheap.
+class CodeSpanFinder {
+  public:
+    explicit CodeSpanFinder(const std::string& s) : s_(s) {}
+
+    /// As CodeSpanClose(s, i, n). `i` must not go back between calls.
+    std::size_t Close(std::size_t i, std::size_t n) {
+        if (i >= paragraphEnd_) {
+            IndexParagraph(i);
+        }
+        const auto last = lastRun_.find(n);
+        return last == lastRun_.end() || last->second <= i ? std::string::npos : CodeSpanClose(s_, i, n);
+    }
+
+  private:
+    // Every backtick run from `i` to the next blank line.
+    void IndexParagraph(std::size_t i) {
+        lastRun_.clear();
+        while (i < s_.size()) {
+            if (s_[i] == '`') {
+                const std::size_t n = RunLength(s_, i, '`');
+                lastRun_[n] = i;
+                i += n;
+                continue;
+            }
+            if (s_[i] == '\n') {
+                const std::size_t next = s_.find_first_not_of(" \t\r", i + 1);
+                if (next == std::string::npos || s_[next] == '\n') {
+                    break;
+                }
+            }
+            ++i;
+        }
+        paragraphEnd_ = i;
+    }
+
+    const std::string& s_;
+    std::map<std::size_t, std::size_t> lastRun_; // run length -> where the paragraph's last run of it starts
+    std::size_t paragraphEnd_ = 0;
+};
+
 } // namespace detail
 
 /// Copies `markdown`, calling `write(plainName, id, next, out)` for every mention token: it appends to `out` what
@@ -232,6 +277,7 @@ template <typename WriteFn> std::string RewriteMentionTokens(const std::string& 
     bool inFence = false;
     char fenceChar = 0;
     std::size_t fenceLen = 0;
+    detail::CodeSpanFinder spans(markdown);
     std::size_t i = 0;
     while (i < markdown.size()) {
         if (i == 0 || markdown[i - 1] == '\n') {
@@ -265,7 +311,7 @@ template <typename WriteFn> std::string RewriteMentionTokens(const std::string& 
         if (c == '`') {
             // Inline code span: a run of N backticks closed by the next run of exactly N in the same paragraph.
             const std::size_t n = detail::RunLength(markdown, i, '`');
-            const std::size_t close = detail::CodeSpanClose(markdown, i, n);
+            const std::size_t close = spans.Close(i, n);
             if (close == std::string::npos) {
                 out.append(markdown, i, n);
                 i += n;
@@ -286,8 +332,14 @@ template <typename WriteFn> std::string RewriteMentionTokens(const std::string& 
                 continue;
             }
         }
-        out.push_back(c);
-        ++i;
+        // Everything up to the next byte that can mean something, in one piece.
+        std::size_t end = i + 1;
+        while (c != '\n' && end < markdown.size() && markdown[end] != '\\' && markdown[end] != '`' &&
+               markdown[end] != '[' && markdown[end] != '\n') {
+            ++end;
+        }
+        out.append(markdown, i, end - i);
+        i = end;
     }
     return out;
 }

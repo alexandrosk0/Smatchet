@@ -21,6 +21,8 @@
 // throwaway issue tagged "[smatchet-smoke]" and archives it on the way out;
 // archive failures are warned, not fatal (run against a sandbox team).
 
+#include "../support/ForgetAppSettings.h"
+
 #include "ConfigManager.h"
 #include "IssueDraft.h"
 #include "LinearClient.h"
@@ -150,6 +152,7 @@ int main() {
         }
     }
 
+    smatchet_tests::ForgetAppSettings();
     // Isolated profile dir so the smoke never writes a developer/runner's real
     // config, and so the cfg-less mutation paths (ResolveAuth(nullptr) →
     // ConfigManager::Load) read back exactly what we seed here.
