@@ -196,4 +196,4 @@ None open. Decided without asking (autonomous mode; listed in the PR body under 
 *The `git mv` is the step that reliably gets dropped (empirically ~62% of post-ship plans drifted stale-in-place). Bind it to the impl-log write: in the SAME PR that populates the three sections above —*
 1. *flip the § Status header to `shipped`,*
 2. *`git mv docs/plans/active/<slug>.md docs/plans/shipped/<slug>.md`,*
-3. *regen the index: `bash agents/scripts/core/test-plan-index.sh --fix`.*
+3. *regen the index: `bash agent-layer/agents/scripts/core/test-plan-index.sh --fix`.*

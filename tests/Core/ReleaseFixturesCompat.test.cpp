@@ -411,6 +411,38 @@ std::vector<std::string> CheckCacheSurvives(const std::string& dbPath, const jso
     return problems;
 }
 
+/// The panes file as ConfigManager loads it against the file's own JSON: a loader that drops what it cannot parse
+/// returns defaults without saying so, so every captured pane, its tracker and view, and the focus are compared.
+void CheckPanesSurvive(const fs::path& panesPath, std::vector<std::string>& problems) {
+    std::error_code ec;
+    if (!fs::exists(panesPath, ec)) {
+        problems.push_back("the set has no panes file");
+        return;
+    }
+    json raw;
+    if (!ReadJsonFile(panesPath, raw) || !raw.is_object() || !raw.contains("panes") || !raw["panes"].is_array() ||
+        raw["panes"].empty()) {
+        problems.push_back("the panes file holds no pane to compare");
+        return;
+    }
+    const PersistentPanesFile loaded = ConfigManager::LoadPanesFromDisk();
+    if (loaded.FromUnreadableFile || loaded.Panes.size() != raw["panes"].size()) {
+        problems.push_back("the panes file no longer loads every captured pane");
+        return;
+    }
+    for (std::size_t i = 0; i < loaded.Panes.size(); ++i) {
+        const json& want = raw["panes"][i];
+        const GridPaneDescriptor& pane = loaded.Panes[i];
+        if (pane.Id != StringAt(want, "id") || pane.ViewId != StringAt(want, "view_id") ||
+            pane.BackendKey != StringAt(want, "backend_key") || pane.Title != StringAt(want, "title")) {
+            problems.push_back("pane " + std::to_string(i) + " lost its id, title, tracker or view");
+        }
+    }
+    if (loaded.FocusedPaneId != StringAt(raw, "focused_pane_id")) {
+        problems.push_back("the panes file lost its focused pane");
+    }
+}
+
 /// Loads the set's settings files through ConfigManager from a private user-data directory.
 std::vector<std::string> CheckSettingsSurvive(const fs::path& setDir, const json& manifest) {
     std::vector<std::string> problems;
@@ -461,9 +493,7 @@ std::vector<std::string> CheckSettingsSurvive(const fs::path& setDir, const json
     } else {
         problems.push_back("the set has no saved views file");
     }
-    if (fs::exists(fs::path(env.Dir()) / kPanesName, ec) && ConfigManager::LoadPanesFromDisk().FromUnreadableFile) {
-        problems.push_back("the panes file is unreadable to this build");
-    }
+    CheckPanesSurvive(fs::path(env.Dir()) / kPanesName, problems);
     return problems;
 }
 
@@ -570,7 +600,18 @@ TEST_CASE("release fixtures: the move to site keys keeps every ticket and queued
             expect = ExpectUnderKey(expect, from, to);
         }
         LocalCacheManager cache(scratch.File(kDbName));
-        CHECK(cache.RunOneTimeCacheIdentityRekey(pairs) > 0u);
+        // A later release may have made the move itself (its completion flag is in the file). The call must then
+        // move nothing and leave every row where the release put it.
+        const bool alreadyMoved = cache.HasCacheMetaFlag("cache_identity_rekey_v1");
+        const std::size_t moved = cache.RunOneTimeCacheIdentityRekey(pairs);
+        if (alreadyMoved) {
+            CHECK(moved == 0u);
+            std::vector<std::string> untouched;
+            CheckCacheRows(cache, manifest.at("expect"), untouched);
+            CHECK_MESSAGE(untouched.empty(), name << " (already moved):" << Joined(untouched));
+            continue;
+        }
+        CHECK(moved > 0u);
         std::vector<std::string> problems;
         CheckCacheRows(cache, expect, problems);
         CHECK_MESSAGE(problems.empty(), name << " (after the move):" << Joined(problems));
@@ -694,6 +735,15 @@ TEST_CASE("release fixtures: the settings check reports a lost view and an unrea
     SUBCASE("the config lost the setting the capture changed") {
         WriteText(fs::path(damaged.Path()) / kConfigName, "{\"read_only_mode\": false}");
         CHECK(AnyContains(CheckSettingsSurvive(fs::path(damaged.Path()), manifest), "lost the log level"));
+    }
+    SUBCASE("a captured pane is gone") {
+        WriteText(fs::path(damaged.Path()) / kPanesName,
+                  "{\"version\": 1, \"focused_pane_id\": \"main\", \"panes\": [{\"id\": \"main\"}, 7]}");
+        CHECK(AnyContains(CheckSettingsSurvive(fs::path(damaged.Path()), manifest), "pane"));
+    }
+    SUBCASE("the panes file is not JSON any more") {
+        WriteText(fs::path(damaged.Path()) / kPanesName, "{ not json");
+        CHECK(AnyContains(CheckSettingsSurvive(fs::path(damaged.Path()), manifest), "panes file"));
     }
     SUBCASE("the config is not JSON any more") {
         WriteText(fs::path(damaged.Path()) / kConfigName, "{ not json");

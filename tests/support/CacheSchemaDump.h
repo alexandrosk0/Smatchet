@@ -93,9 +93,6 @@ inline std::vector<std::string> IndexLines(SQLite::Database& db, const std::stri
     }
     std::vector<std::string> lines;
     for (const Index& index : indexes) {
-        if (index.Origin == "pk") {
-            continue; // the primary key is already in the column lines (pk=N)
-        }
         std::string columns;
         SQLite::Statement q(db, "PRAGMA index_xinfo(" + QuoteIdent(index.Name) + ")");
         while (q.executeStep()) {
@@ -114,8 +111,11 @@ inline std::vector<std::string> IndexLines(SQLite::Database& db, const std::stri
                 columns += " COLLATE " + collation;
             }
         }
-        // An automatic index (a UNIQUE constraint) has a name SQLite numbers by creation order; its columns name it.
-        const std::string name = index.Origin == "c" ? index.Name : std::string("<constraint>");
+        // An automatic index has a name SQLite numbers by creation order; its origin and columns name it. The primary
+        // key's index is listed too: the column lines (pk=N) carry neither its sort order nor its collation.
+        const std::string name = index.Origin == "c"    ? index.Name
+                                 : index.Origin == "pk" ? std::string("<primary key>")
+                                                        : std::string("<constraint>");
         lines.push_back("  index " + table + " " + name + " unique=" + std::to_string(index.Unique) + " (" + columns +
                         ")" + (index.Partial != 0 ? " partial" : ""));
     }

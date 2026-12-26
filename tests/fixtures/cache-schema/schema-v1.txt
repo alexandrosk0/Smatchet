@@ -12,9 +12,11 @@ table ai_chat_messages
 table cache_meta
   column cache_meta.key TEXT notnull=0 default=- pk=1
   column cache_meta.value TEXT notnull=1 default=- pk=0
+  index cache_meta <primary key> unique=1 (key)
 table cache_namespace_seen
   column cache_namespace_seen.backend_key TEXT notnull=0 default=- pk=1
   column cache_namespace_seen.last_seen_at INTEGER notnull=1 default=- pk=0
+  index cache_namespace_seen <primary key> unique=1 (backend_key)
 table left_view_history
   autoincrement left_view_history
   column left_view_history.author TEXT notnull=1 default=- pk=0
@@ -42,6 +44,7 @@ table lookup_cache
   column lookup_cache.payload_json TEXT notnull=1 default=- pk=0
   column lookup_cache.schema_version INTEGER notnull=1 default=1 pk=0
   column lookup_cache.updated_at INTEGER notnull=1 default=- pk=0
+  index lookup_cache <primary key> unique=1 (backend_key,kind,cache_key)
 table pending_actions
   autoincrement pending_actions
   column pending_actions.attempts INTEGER notnull=1 default=0 pk=0
@@ -126,28 +129,35 @@ table ticket_field_rich_values
   column ticket_field_rich_values.field_key TEXT notnull=1 default=- pk=2
   column ticket_field_rich_values.field_value TEXT notnull=0 default=- pk=0
   column ticket_field_rich_values.ticket_id TEXT notnull=1 default=- pk=1
+  index ticket_field_rich_values <primary key> unique=1 (ticket_id,field_key)
 table ticket_field_rich_values_v2
   column ticket_field_rich_values_v2.backend_key TEXT notnull=1 default=- pk=1
   column ticket_field_rich_values_v2.field_key TEXT notnull=1 default=- pk=3
   column ticket_field_rich_values_v2.field_value TEXT notnull=0 default=- pk=0
   column ticket_field_rich_values_v2.ticket_id TEXT notnull=1 default=- pk=2
+  index ticket_field_rich_values_v2 <primary key> unique=1 (backend_key,ticket_id,field_key)
 table ticket_field_values
   column ticket_field_values.field_key TEXT notnull=1 default=- pk=2
   column ticket_field_values.field_value TEXT notnull=0 default=- pk=0
   column ticket_field_values.ticket_id TEXT notnull=1 default=- pk=1
+  index ticket_field_values <primary key> unique=1 (ticket_id,field_key)
 table ticket_field_values_v2
   column ticket_field_values_v2.backend_key TEXT notnull=1 default=- pk=1
   column ticket_field_values_v2.field_key TEXT notnull=1 default=- pk=3
   column ticket_field_values_v2.field_value TEXT notnull=0 default=- pk=0
   column ticket_field_values_v2.ticket_id TEXT notnull=1 default=- pk=2
+  index ticket_field_values_v2 <primary key> unique=1 (backend_key,ticket_id,field_key)
 table ticket_sync_meta
   column ticket_sync_meta.backend_key TEXT notnull=1 default=- pk=1
   column ticket_sync_meta.fields TEXT notnull=1 default=- pk=0
   column ticket_sync_meta.remote_updated TEXT notnull=1 default=- pk=0
   column ticket_sync_meta.synced_at INTEGER notnull=1 default=- pk=0
   column ticket_sync_meta.ticket_id TEXT notnull=1 default=- pk=2
+  index ticket_sync_meta <primary key> unique=1 (backend_key,ticket_id)
 table tickets
   column tickets.id TEXT notnull=0 default=- pk=1
+  index tickets <primary key> unique=1 (id)
 table tickets_v2
   column tickets_v2.backend_key TEXT notnull=1 default=- pk=1
   column tickets_v2.id TEXT notnull=1 default=- pk=2
+  index tickets_v2 <primary key> unique=1 (backend_key,id)

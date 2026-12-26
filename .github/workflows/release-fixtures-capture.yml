@@ -20,8 +20,10 @@ name: Release fixtures capture
 #     capture path is run against real published releases before it merges, so a
 #     broken script is found at review time and not at the next release.
 #
-# NOT a required branch-protection check: it depends on github.com release
-# downloads and on a GUI process starting on a hosted runner.
+# On a pull request that touches those paths this run counts like any other check:
+# all-checks-green.yml lists this workflow by name, so a red or unfinished run holds
+# the aggregate. It depends on github.com release downloads and on a GUI process
+# starting on a hosted runner; a failure there is re-run once, not waived.
 
 on:
   workflow_dispatch:
@@ -117,13 +119,12 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-fixtures-diagnostics-${{ github.run_id }}
-          # Step output, the directory listings and the scan report; plus the synthetic profile the
-          # build wrote, which holds no account and no tracker data. Never the executable.
+          # Only the script's own reports: the steps with their results and the directory listings,
+          # and the scan report, which names the file and the kind of match, never the matched text.
+          # The profile the build wrote and its process output are NOT uploaded: when the scan refuses
+          # a set, those are exactly the bytes it refused.
           path: |
-            C:\smatchet-fixture\work-*\logs
             C:\smatchet-fixture\work-*\diagnostics.json
             C:\smatchet-fixture\work-*\privacy-scan.json
-            C:\smatchet-fixture\work-*\ud
-            C:\smatchet-fixture\work-*\cwd
           if-no-files-found: warn
           retention-days: 7
