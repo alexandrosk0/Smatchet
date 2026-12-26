@@ -6,6 +6,7 @@
 #include "Config/TunableLimits.h"
 #include "ConfigManager.h"
 #include "FieldEditAuditSource.h"
+#include "FieldRereadViewPure.h"
 #include "IOfflineQueueDeps.h"
 #include "IssueCreatePipeline.h"
 #include "IssueDraft.h"
@@ -25,7 +26,6 @@
 #include "TextMerge.h"
 #include "Tracker/TrackerFieldDisplayTextPure.h"
 #include "TrackerFieldPayloadPure.h" // sprint_add + timetracking queued payloads
-#include "ViewColumnsPure.h"
 
 #include <algorithm>
 #include <chrono>
@@ -60,23 +60,6 @@ bool HasReplayableRow(const std::vector<RowT>& rows, const std::string& backendK
     return !backendKey.empty() && std::any_of(rows.begin(), rows.end(), [&](const RowT& row) {
         return row.BackendKey == backendKey && replayable(row);
     });
-}
-
-// The view the conflict check reads an issue with: the edited field and, for an estimate, the other one. Jira returns
-// only the fields a view asks for, so with the user's own view an edited field without a column came back blank and
-// looked cleared (#3384).
-ViewsStore ViewsForConflictReread(const std::string& fieldId) {
-    ViewDefinition view;
-    view.Id = "conflict_reread";
-    view.Columns.push_back({"field:" + fieldId, 0.0f});
-    if (const char* const otherEstimate = TrackerFieldPayloadPure::OtherEstimateFieldId(fieldId)) {
-        view.Columns.push_back({std::string("field:") + otherEstimate, 0.0f});
-    }
-    NormalizeViewDefinition(view);
-    ViewsStore views;
-    views.ActiveViewId = view.Id;
-    views.Views.push_back(std::move(view));
-    return views;
 }
 
 // Anonymous-namespace helpers (formerly in AppController_IssueCreateOffline.cpp). Used by the
@@ -1231,7 +1214,7 @@ OfflineQueueService::EvaluateFieldEditConflict(const PendingFieldEditRecord& row
     try {
         const TrackerConfig cfgForFetch = ConfigManager::Load();
         const std::vector<std::string> keysForFetch = {row.IssueKey};
-        auto fetchResult = reader->FetchIssuesForKeys(cfgForFetch, keysForFetch, ViewsForConflictReread(row.FieldId));
+        auto fetchResult = reader->FetchIssuesForKeys(cfgForFetch, keysForFetch, ViewsForFieldReread(row.FieldId));
         fetchOk = static_cast<bool>(fetchResult);
         if (fetchOk) {
             freshTickets = std::move(fetchResult.value());
@@ -1274,10 +1257,10 @@ OfflineQueueService::EvaluateFieldEditConflict(const PendingFieldEditRecord& row
     }
 
     const CachedTicket& fresh = freshTickets.front();
-    if (estimatePayload) {
-        TrackerFieldPayloadPure::RefreshUntouchedEstimate(
-            row.FieldId, fresh.GetFieldValue(TrackerFieldPayloadPure::OtherEstimateFieldId(row.FieldId)),
-            fieldsPayload);
+    // Also an Original Estimate edit queued without the other one: the issue has been read, so nothing is left to Jira.
+    if (const char* const otherEstimate = TrackerFieldPayloadPure::OtherEstimateFieldId(row.FieldId)) {
+        TrackerFieldPayloadPure::RefreshUntouchedEstimate(row.FieldId, fresh.GetFieldValue(otherEstimate),
+                                                          fieldsPayload);
     }
     if (hasRichBase) {
         return ResolveFieldEditThreeWayMerge(row, fieldsPayload, fresh, cache, tally);

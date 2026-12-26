@@ -4,19 +4,17 @@
 // scripted issue. The view is the default one: it has no due date, no estimate and no custom field.
 
 #include "../support/FakeOfflineQueueDeps.h"
-#include "../support/FakeTrackerClient.h"
+#include "../support/JiraFieldListTracker.h"
 #include "../support/OfflineQueueTestEnv.h"
 
 #include "ConfigManager.h"
 #include "MarkdownConvert.h"
 #include "OfflineQueueService.h"
-#include "Tracker/JiraIssueMappingPure.h"
 
 #include <doctest/doctest.h>
 
 #include <nlohmann/json.hpp>
 
-#include <algorithm>
 #include <chrono>
 #include <memory>
 #include <string>
@@ -25,35 +23,10 @@
 namespace {
 
 using smatchet_tests::FakeOfflineQueueDeps;
+using smatchet_tests::JiraFieldListTracker;
 using smatchet_tests::OfflineQueueTestEnvGuard;
 
 const char* const kKey = "PROJ-1";
-
-// Answers a keyed read as JiraClient does: only the fields the views ask for are in the answer.
-class JiraFieldListTracker : public smatchet_tests::FakeTrackerClient {
-  public:
-    nlohmann::json ServerFields = nlohmann::json::object();
-
-    Result<std::vector<CachedTicket>, TrackerError> FetchIssuesForKeys(const TrackerConfig& /*cfg*/,
-                                                                       const std::vector<std::string>& issueKeys,
-                                                                       const ViewsStore& views) override {
-        using FetchResult = Result<std::vector<CachedTicket>, TrackerError>;
-        std::vector<std::string> requested;
-        std::vector<std::string> selected;
-        smatchet::jira::BuildFetchFieldListsFromView(views, requested, selected);
-        nlohmann::json issue = {{"key", kKey}, {"fields", nlohmann::json::object()}};
-        for (const std::string& field : requested) {
-            if (ServerFields.contains(field)) {
-                issue["fields"][field] = ServerFields[field];
-            }
-        }
-        std::vector<CachedTicket> out;
-        REQUIRE(issueKeys == std::vector<std::string>{kKey});
-        REQUIRE(smatchet::jira::AppendCachedTicketFromJiraSearchIssue(
-            issue, selected, [](const std::string&, nlohmann::json&) { return false; }, out));
-        return FetchResult::Ok(std::move(out));
-    }
-};
 
 struct Replay {
     FakeOfflineQueueDeps Deps;
@@ -147,4 +120,16 @@ TEST_CASE("Offline replay on Jira: a remaining estimate is sent with the origina
     replay.Tick();
     CHECK(replay.Conflict() == nlohmann::json());
     CHECK(replay.Sent() == payload);
+}
+
+// #3387: queued from a row without a Remaining Estimate column, so the payload does not hold that one.
+TEST_CASE(
+    "Offline replay on Jira: an original estimate queued alone is sent with the remaining estimate the server has" *
+    doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    Replay replay({{"summary", "S"}, {"timeoriginalestimate", 14400}, {"timeestimate", 7200}});
+    replay.Queue("timeoriginalestimate", {{"timetracking", {{"originalEstimate", "5h"}}}}, std::string(), "4h");
+    replay.Tick();
+    CHECK(replay.Conflict() == nlohmann::json());
+    CHECK(replay.Sent() == nlohmann::json{{"timetracking", {{"originalEstimate", "5h"}, {"remainingEstimate", "2h"}}}});
 }

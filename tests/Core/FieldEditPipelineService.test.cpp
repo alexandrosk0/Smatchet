@@ -20,6 +20,7 @@
 #include "../support/FakeEditMetaDeps.h"
 #include "../support/FakeFieldEditDeps.h"
 #include "../support/FakeTrackerClient.h"
+#include "../support/JiraFieldListTracker.h"
 #include "../support/OfflineQueueTestEnv.h" // OfflineQueueTestEnvGuard (read_only_mode=false + audit temp dir)
 
 #include "BackendAuditTrail.h"
@@ -38,13 +39,16 @@
 #include <atomic>
 #include <chrono>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 using smatchet_tests::FakeEditMetaDeps;
 using smatchet_tests::FakeFieldEditDeps;
 using smatchet_tests::FakeTrackerClient;
+using smatchet_tests::JiraFieldListTracker;
 using smatchet_tests::OfflineQueueTestEnvGuard;
 
 namespace {
@@ -144,6 +148,35 @@ struct Rig {
         return o;
     }
 };
+
+// A pane on a Jira tracker whose row holds only what its view asked for (`rowEstimates`), and a server that holds
+// `serverEstimates` (seconds), so an estimate edit starts from the snapshots a real pane gives it.
+struct EstimateRig : Rig {
+    std::shared_ptr<JiraFieldListTracker> Tracker = std::make_shared<JiraFieldListTracker>();
+
+    EstimateRig(const std::unordered_map<std::string, std::string>& rowEstimates,
+                const nlohmann::json& serverEstimates) {
+        Tracker->ServerFields = serverEstimates;
+        fieldDeps.BackendImpl = Tracker;
+        editMetaDeps.BackendImpl = Tracker;
+        fieldDeps.ActiveTicketsImpl.front().fieldValues.insert(rowEstimates.begin(), rowEstimates.end());
+    }
+
+    FieldEditCommitRequest Edit(const std::string& fieldId, const std::string& value,
+                                TrackerConnectivityState connectivity = kOnline) const {
+        FieldEditCommitRequest req = MakeCommit(MakeTimetrackingField(fieldId), {value}, connectivity);
+        FieldEditPipelineService::CaptureTicketSnapshots(fieldDeps.ActiveTicketsImpl.front(), true, req);
+        return req;
+    }
+
+    // What the tracker was sent; null when nothing was.
+    nlohmann::json Sent() const {
+        const auto& calls = Tracker->UpdateIssueFieldsCalls();
+        return calls.empty() ? nlohmann::json() : calls.back().Fields;
+    }
+};
+
+nlohmann::json EstimatePayload(const nlohmann::json& estimates) { return {{"timetracking", estimates}}; }
 
 void WriteReadOnlyConfig() {
     const std::string cfgPath = ConfigManager::GetUserDataDirectory() + "smatchet_config.json";
@@ -490,6 +523,7 @@ TEST_CASE("FieldEditPipelineService::CommitOrQueue sends both estimates in one t
     Rig rig;
     FieldEditCommitRequest req = MakeCommit(MakeTimetrackingField(), {"3d"}, kOnline);
     req.RemainingEstimateSnapshot = "1d";
+    req.OtherEstimateKnown = true;
 
     const FieldEditCommitOutcome o = rig.CommitAndApply(req);
 
@@ -500,6 +534,114 @@ TEST_CASE("FieldEditPipelineService::CommitOrQueue sends both estimates in one t
     REQUIRE(rig.fieldDeps.UpdatedTickets.size() == 1);
     CHECK(rig.fieldDeps.UpdatedTickets.front().GetFieldValue("timeoriginalestimate") == "3d");
     CHECK(rig.fieldDeps.UpdatedTickets.front().GetFieldValue("timeestimate") == "1d");
+}
+
+// Both estimates are in the row, or one is there and blank: the edit needs no read of its own.
+TEST_CASE("FieldEditPipelineService::CommitOrQueue sends an estimate from the row that holds the other one" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard env;
+    EstimateRig both({{"timeoriginalestimate", "4h"}, {"timeestimate", "3h"}}, {{"timeoriginalestimate", 28800}});
+    const FieldEditCommitOutcome sent = both.CommitAndApply(both.Edit("timeestimate", "2h"));
+    CHECK(sent.Kind == FieldEditCommitKind::SavedOnline);
+    CHECK(both.Sent() == EstimatePayload({{"originalEstimate", "4h"}, {"remainingEstimate", "2h"}}));
+    CHECK(both.Tracker->KeyedReads == 0);
+
+    EstimateRig blank({{"timeoriginalestimate", ""}, {"timeestimate", "3h"}}, {{"timeoriginalestimate", nullptr}});
+    const FieldEditCommitOutcome alone = blank.CommitAndApply(blank.Edit("timeestimate", "2h"));
+    CHECK(alone.Kind == FieldEditCommitKind::SavedOnline);
+    CHECK(blank.Sent() == EstimatePayload({{"remainingEstimate", "2h"}}));
+    CHECK(alone.Apply.UpdatedDisplayValues.at("timeoriginalestimate").empty());
+    CHECK(blank.Tracker->KeyedReads == 0);
+}
+
+// #3387: the row has no column for the other estimate, so nobody knows it. Sent alone, the edit could overwrite it
+// (JRACLOUD-94324), and the row would show it as blank.
+TEST_CASE("FieldEditPipelineService::CommitOrQueue reads the other estimate the row does not hold" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard env;
+    const nlohmann::json server = {{"timeoriginalestimate", 14400}, {"timeestimate", 10800}};
+
+    EstimateRig remaining({{"timeestimate", "3h"}}, server);
+    const FieldEditCommitOutcome r = remaining.CommitAndApply(remaining.Edit("timeestimate", "2h"));
+    CHECK(r.Kind == FieldEditCommitKind::SavedOnline);
+    CHECK(remaining.Sent() == EstimatePayload({{"originalEstimate", "4h"}, {"remainingEstimate", "2h"}}));
+    REQUIRE(remaining.fieldDeps.UpdatedTickets.size() == 1);
+    CHECK(remaining.fieldDeps.UpdatedTickets.front().fieldValues.count("timeoriginalestimate") == 0); // still no column
+    CHECK(remaining.fieldDeps.UpdatedTickets.front().GetFieldValue("timeestimate") == "2h");
+
+    EstimateRig original({{"timeoriginalestimate", "4h"}}, server);
+    const FieldEditCommitOutcome o = original.CommitAndApply(original.Edit("timeoriginalestimate", "5h"));
+    CHECK(o.Kind == FieldEditCommitKind::SavedOnline);
+    CHECK(original.Sent() == EstimatePayload({{"originalEstimate", "5h"}, {"remainingEstimate", "3h"}}));
+
+    // An issue the pane does not show gives no snapshot at all (a command that names it).
+    EstimateRig unlisted({}, server);
+    const FieldEditCommitOutcome u =
+        unlisted.svc.CommitOrQueue(MakeCommit(MakeTimetrackingField("timeestimate"), {"2h"}, kOnline));
+    CHECK(u.Kind == FieldEditCommitKind::SavedOnline);
+    CHECK(unlisted.Sent() == EstimatePayload({{"originalEstimate", "4h"}, {"remainingEstimate", "2h"}}));
+
+    // Jira answers a moved issue under its new key.
+    EstimateRig moved({{"timeestimate", "3h"}}, server);
+    moved.Tracker->AnswerKey = "NEW-7";
+    const FieldEditCommitOutcome m = moved.CommitAndApply(moved.Edit("timeestimate", "2h"));
+    CHECK(m.Kind == FieldEditCommitKind::SavedOnline);
+    CHECK(moved.Sent() == EstimatePayload({{"originalEstimate", "4h"}, {"remainingEstimate", "2h"}}));
+}
+
+TEST_CASE("FieldEditPipelineService::CommitOrQueue sends an estimate alone once the tracker says there is no other" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard env;
+    EstimateRig rig({{"timeestimate", "3h"}}, {{"timeoriginalestimate", nullptr}, {"timeestimate", 10800}});
+    const FieldEditCommitOutcome o = rig.CommitAndApply(rig.Edit("timeestimate", "2h"));
+    CHECK(o.Kind == FieldEditCommitKind::SavedOnline);
+    CHECK(rig.Tracker->KeyedReads == 1);
+    CHECK(rig.Sent() == EstimatePayload({{"remainingEstimate", "2h"}}));
+}
+
+TEST_CASE("FieldEditPipelineService::CommitOrQueue sends no estimate while the other one is unknown" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard env;
+    const auto run = [](const std::function<void(FakeTrackerClient&)>& script) {
+        std::unique_ptr<Rig> rig(new Rig());
+        rig->fieldDeps.ActiveTicketsImpl.front().fieldValues["timeestimate"] = "3h";
+        script(*rig->fieldDeps.Fake());
+        FieldEditCommitRequest req = MakeCommit(MakeTimetrackingField("timeestimate"), {"2h"}, kOnline);
+        FieldEditPipelineService::CaptureTicketSnapshots(rig->fieldDeps.ActiveTicketsImpl.front(), true, req);
+        const FieldEditCommitOutcome o = rig->svc.CommitOrQueue(req);
+        CHECK(rig->fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 0);
+        CHECK(rig->fieldDeps.Enqueued.size() == (o.Kind == FieldEditCommitKind::QueuedOffline ? 1u : 0u));
+        return o;
+    };
+
+    // The replay reads the issue again before it sends (#3384), so a tracker that dropped keeps the edit.
+    const FieldEditCommitOutcome dropped =
+        run([](FakeTrackerClient& t) { t.SetFetchIssuesForKeysError(TrackerErrorTransport("timeout")); });
+    CHECK(dropped.Kind == FieldEditCommitKind::QueuedOffline);
+    CHECK(dropped.QueuedAfterTransportFailure);
+    CHECK(dropped.Apply.UpdatedDisplayValues.at("timeestimate") == "2h");
+    CHECK(dropped.Apply.UpdatedDisplayValues.count("timeoriginalestimate") == 0);
+
+    const FieldEditCommitOutcome refused =
+        run([](FakeTrackerClient& t) { t.SetFetchIssuesForKeysError(TrackerErrorInvalidRequest("no access", 400)); });
+    CHECK(refused.Kind == FieldEditCommitKind::Failed);
+    CHECK(refused.Error.find("no access") != std::string::npos);
+
+    const FieldEditCommitOutcome missing = run([](FakeTrackerClient& t) { t.SetFetchIssuesForKeysResult(true, {}); });
+    CHECK(missing.Kind == FieldEditCommitKind::Failed);
+    CHECK(missing.Error.find("ABC-1") != std::string::npos);
+}
+
+TEST_CASE("FieldEditPipelineService::CommitOrQueue queues an estimate without showing the unknown one as blank" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard env;
+    EstimateRig rig({{"timeestimate", "3h"}}, {{"timeoriginalestimate", 14400}});
+    const FieldEditCommitOutcome o = rig.CommitAndApply(rig.Edit("timeestimate", "2h", kOffline));
+    CHECK(o.Kind == FieldEditCommitKind::QueuedOffline);
+    CHECK(rig.Tracker->KeyedReads == 0); // offline: nothing is asked
+    REQUIRE(rig.fieldDeps.UpdatedTickets.size() == 1);
+    CHECK(rig.fieldDeps.UpdatedTickets.front().GetFieldValue("timeestimate") == "2h");
+    CHECK(rig.fieldDeps.UpdatedTickets.front().fieldValues.count("timeoriginalestimate") == 0);
 }
 
 TEST_CASE("FieldEditPipelineService::CommitOrQueue rejects clearing an estimate") {
@@ -668,6 +810,7 @@ TEST_CASE("FieldEditPipelineService::CommitOrQueue queues an offline estimate ed
     Rig rig;
     FieldEditCommitRequest req = MakeCommit(MakeTimetrackingField("timeestimate"), {"2h"}, kOffline);
     req.OriginalEstimateSnapshot = "1d";
+    req.OtherEstimateKnown = true;
 
     const FieldEditCommitOutcome o = rig.svc.CommitOrQueue(req);
 
