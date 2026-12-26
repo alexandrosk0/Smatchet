@@ -490,3 +490,112 @@ TEST_CASE("Plane activity feed — a rejected or unreadable discovery page is a 
         CHECK(r.value().empty());
     }
 }
+
+namespace {
+
+const std::string kMembersPath = std::string("/api/v1/workspaces/ws/projects/") + kProjectUuid + "/members/";
+
+nlohmann::json Member(const std::string& id, const std::string& displayName, const std::string& first,
+                      const std::string& last, const std::string& email) {
+    return nlohmann::json{
+        {"id", id}, {"display_name", displayName}, {"first_name", first}, {"last_name", last}, {"email", email}};
+}
+
+const char* const kJane = "aaaaaaaa-0000-4000-8000-000000000001";
+const char* const kOmar = "aaaaaaaa-0000-4000-8000-000000000002";
+
+} // namespace
+
+TEST_CASE("Plane members — every row shape becomes the same person") {
+    JiraCatalogHttpFixture fx;
+    ScriptResolveAndStates(fx);
+    nlohmann::json row = nlohmann::json::object();
+    std::string name = "jane";
+    std::string email = "jane@example.com";
+    SUBCASE("the person itself") { row = Member(kJane, "jane", "Jane", "Doe", email); }
+    SUBCASE("nested as member, next to the membership's own id") {
+        row["id"] = "membership-1";
+        row["member"] = Member(kJane, "jane", "Jane", "Doe", email);
+    }
+    SUBCASE("nested as user") {
+        row["id"] = "membership-1";
+        row["user"] = Member(kJane, "jane", "Jane", "Doe", email);
+    }
+    SUBCASE("nested without a display name: the one of the membership") {
+        row["display_name"] = "jane";
+        row["member"] = Member(kJane, "", "Jane", "Doe", email);
+    }
+    SUBCASE("nested without an id: the one of the membership") {
+        row["id"] = kJane;
+        row["member"] = nlohmann::json{{"display_name", "jane"}, {"email", email}};
+    }
+    SUBCASE("without a display name: the full name") {
+        row = Member(kJane, "", "Jane", "Doe", email);
+        name = "Jane Doe";
+    }
+    SUBCASE("with a last name only") {
+        row = Member(kJane, "", "", "Doe", email);
+        name = "Doe";
+    }
+    SUBCASE("without any name: the email") {
+        row = Member(kJane, "", "", "", email);
+        name = email;
+    }
+    SUBCASE("without a name or an email: the id") {
+        row["id"] = kJane;
+        name = kJane;
+        email.clear();
+    }
+    SUBCASE("a name with a comma, which lists of names cannot hold") {
+        row = Member(kJane, "Doe, Jane", "", "", email);
+        name = "Doe Jane";
+    }
+    fx.ScriptJson(kMembersPath, nlohmann::json::array({row, "no person", nlohmann::json::object()}));
+    PlaneClient client;
+    const auto catalog = client.FetchFieldCatalog(PlaneConfig(fx), kProjectUuid);
+    REQUIRE(catalog.has_value());
+    REQUIRE(catalog.value().Users.size() == 1);
+    CHECK(catalog.value().Users[0].AccountId == kJane);
+    CHECK(catalog.value().Users[0].DisplayName == name);
+    CHECK(catalog.value().Users[0].EmailAddress == email);
+}
+
+TEST_CASE("Plane members — a bare id as member, and a list that cannot be read") {
+    JiraCatalogHttpFixture fx;
+    ScriptResolveAndStates(fx);
+    PlaneClient client;
+    SUBCASE("the id stands for the person") {
+        nlohmann::json row = {{"member", kOmar}, {"display_name", "omar"}};
+        std::string id = kOmar;
+        SUBCASE("alone") {}
+        SUBCASE("next to the membership's own id, which is taken instead") {
+            row["id"] = "membership-1";
+            id = "membership-1";
+        }
+        fx.ScriptJson(kMembersPath, nlohmann::json::array({row}));
+        const auto catalog = client.FetchFieldCatalog(PlaneConfig(fx), kProjectUuid);
+        REQUIRE(catalog.has_value());
+        REQUIRE(catalog.value().Users.size() == 1);
+        CHECK(catalog.value().Users[0].AccountId == id);
+        CHECK(catalog.value().Users[0].DisplayName == "omar");
+    }
+    SUBCASE("the field list still loads, with a warning") {
+        fx.ScriptStatus(kMembersPath, 403);
+        const auto catalog = client.FetchFieldCatalog(PlaneConfig(fx), kProjectUuid);
+        REQUIRE(catalog.has_value());
+        CHECK(catalog.value().Users.empty());
+        CHECK(catalog.value().Warning.find("members: Members: permission denied (HTTP 403)") != std::string::npos);
+    }
+}
+
+TEST_CASE("Plane people search — refused, and nothing is requested") {
+    JiraCatalogHttpFixture fx;
+    ScriptResolveAndStates(fx);
+    fx.ScriptJson(kMembersPath, nlohmann::json::array({Member(kJane, "jane", "Jane", "Doe", "jane@example.com")}));
+    PlaneClient client;
+    const auto found = client.SearchUsersByQuery(PlaneConfig(fx), "jane");
+    REQUIRE_FALSE(found.has_value());
+    CHECK(found.error().Kind == TrackerErrorKind::InvalidRequest);
+    CHECK(fx.RequestCount(kMembersPath) == 0);
+    CHECK_FALSE(client.SupportsMentions());
+}
