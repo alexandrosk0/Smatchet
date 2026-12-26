@@ -64,7 +64,7 @@ std::string QueuedWriteHoldReason(const TrackerConfig& cfg, const std::string& k
 std::string QueuedCreateHoldReason(const TrackerConfig& cfg, const std::string& key, const std::string& storedMark,
                                    const std::string& project);
 
-/// The site half of QueuedWriteHoldReason, for a write that stores no account mark.
+/// The site half of QueuedWriteHoldReason. A replay loop asks for the whole of it.
 std::string QueuedSiteHoldReason(const TrackerConfig& cfg, const std::string& key);
 
 /// Every cache key the configuration can still reach: the active tracker's key, the site key of every configured

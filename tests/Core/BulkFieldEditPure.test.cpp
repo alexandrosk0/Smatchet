@@ -2,6 +2,7 @@
 // merge, the summary counts, the mixed-value label, the confirm threshold, the field classification and the
 // shared ADR-0016 scalar-base capture. No ImGui, no network, no SQLite.
 
+#include "PendingActionTypes.h"
 #include "SpreadsheetState.h"
 #include "Ui/BulkFieldEditPure.h"
 
@@ -587,4 +588,26 @@ TEST_CASE("GridRectSelection::Remap keeps the Shift anchor row on its issue") {
     CHECK(sel.PrimaryRow == 2); // C, not the lowest selected row
     sel.ClearAll();
     CHECK(sel.PrimaryIssueId.empty());
+}
+
+TEST_CASE("Grid edits name the account they are made with, and an undo keeps its own (#2922)") {
+    struct Edit {
+        PendingActionTarget Target;
+    };
+    std::vector<Edit> edits(4);
+    edits[0].Target.BackendKey = "Linear:ENG";
+    edits[1].Target.BackendKey = "Linear:ENG";
+    edits[1].Target.QueuedAccount = "earlier";
+    edits[2].Target.BackendKey = "Linear:ENG";
+    edits[3].Target.BackendKey = "Jira";
+    int asked = 0;
+    smatchet::grid::bulk::StampAccounts(edits, [&asked](const std::string& key) {
+        ++asked;
+        return key == "Jira" ? std::string() : std::string("now");
+    });
+    CHECK(edits[0].Target.QueuedAccount == "now");
+    CHECK(edits[1].Target.QueuedAccount == "earlier");
+    CHECK(edits[2].Target.QueuedAccount == "now");
+    CHECK(edits[3].Target.QueuedAccount.empty());
+    CHECK(asked == 2); // once per tracker, not once per row
 }
