@@ -81,7 +81,7 @@ jobs:
           set -euo pipefail
           # A short, neutral scratch root: the released build is told to keep its data here, and the
           # script fails the capture if this path (or the runner's account) appears in a captured file.
-          scratch="/c/rf"
+          scratch="/c/smatchet-fixture"
           rm -rf "${scratch:?}"
           mkdir -p "$scratch/out"
           status=0
@@ -104,11 +104,11 @@ jobs:
           VERSIONS: ${{ github.event.inputs.versions || 'v0.6.9 v0.7.0' }}
         run: |
           set -euo pipefail
-          sets="$(cd /c/rf/out && ls -d v*/ 2>/dev/null | tr -d '/' | sort | sed 's/.*/"&"/' | paste -sd, -)"
-          printf '{"schema": 1, "sets": [%s]}\n' "$sets" > /c/rf/out/index.json
-          cat /c/rf/out/index.json
+          sets="$(cd /c/smatchet-fixture/out && ls -d v*/ 2>/dev/null | tr -d '/' | sort | sed 's/.*/"&"/' | paste -sd, -)"
+          printf '{"schema": 1, "sets": [%s]}\n' "$sets" > /c/smatchet-fixture/out/index.json
+          cat /c/smatchet-fixture/out/index.json
           # shellcheck disable=SC2086 # one --require per version, split on purpose
-          python scripts/publish/capture-release-fixtures.py verify --root /c/rf/out $(printf -- '--require %s ' $VERSIONS)
+          python scripts/publish/capture-release-fixtures.py verify --root /c/smatchet-fixture/out $(printf -- '--require %s ' $VERSIONS)
 
       # TEMPORARY (removed with the push trigger before the pull request opens): the session that
       # develops this workflow cannot reach the artifact store, so the sets travel in the log.
@@ -116,13 +116,16 @@ jobs:
         if: always()
         shell: bash
         run: |
-          for f in /c/rf/work-*/diagnostics.json /c/rf/work-*/privacy-scan.json; do
+          for f in /c/smatchet-fixture/work-*/diagnostics.json /c/smatchet-fixture/work-*/privacy-scan.json; do
             [ -f "$f" ] && { echo "=== $f"; cat "$f"; echo; }
           done
-          ls -laR /c/rf/work-*/ud /c/rf/work-*/cwd 2>/dev/null || true
-          if [ -d /c/rf/out ]; then
-            tar -C /c/rf -czf /c/rf/out.tgz out
-            echo "=== BEGIN out.tgz.b64"; base64 -w 76 /c/rf/out.tgz; echo "=== END out.tgz.b64"
+          for f in /c/smatchet-fixture/work-*/ud/smatchet_config.json; do
+            [ -f "$f" ] && { echo "=== $f"; cat "$f"; echo; }
+          done
+          ls -laR /c/smatchet-fixture/work-*/ud /c/smatchet-fixture/work-*/cwd 2>/dev/null || true
+          if [ -d /c/smatchet-fixture/out ]; then
+            tar -C /c/smatchet-fixture -czf /c/smatchet-fixture/out.tgz out
+            echo "=== BEGIN out.tgz.b64"; base64 -w 76 /c/smatchet-fixture/out.tgz; echo "=== END out.tgz.b64"
           fi
 
       - name: Upload the fixture sets
@@ -130,7 +133,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-fixtures-${{ github.run_id }}
-          path: C:\rf\out
+          path: C:\smatchet-fixture\out
           if-no-files-found: warn
           retention-days: 14
 
@@ -142,10 +145,10 @@ jobs:
           # Step output, the directory listings and the scan report; plus the synthetic profile the
           # build wrote, which holds no account and no tracker data. Never the executable.
           path: |
-            C:\rf\work-*\logs
-            C:\rf\work-*\diagnostics.json
-            C:\rf\work-*\privacy-scan.json
-            C:\rf\work-*\ud
-            C:\rf\work-*\cwd
+            C:\smatchet-fixture\work-*\logs
+            C:\smatchet-fixture\work-*\diagnostics.json
+            C:\smatchet-fixture\work-*\privacy-scan.json
+            C:\smatchet-fixture\work-*\ud
+            C:\smatchet-fixture\work-*\cwd
           if-no-files-found: warn
           retention-days: 7

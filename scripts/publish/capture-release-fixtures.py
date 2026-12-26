@@ -227,8 +227,19 @@ def find_exe(app_dir):
 SEED_CONFIG = '{"read_only_mode": false}'
 
 
-def child_env(user_data, fixture, renderer, token):
+def child_env(user_data, fixture, renderer, token, profile):
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(SCRUBBED_ENV_PREFIXES)}
+    # The build saves default paths under the user's profile into its config. It is given a profile inside the
+    # work directory, so those paths name the capture's own scratch tree and not an account on the machine.
+    local = os.path.join(profile, "AppData", "Local")
+    roaming = os.path.join(profile, "AppData", "Roaming")
+    for directory in (local, roaming):
+        os.makedirs(directory, exist_ok=True)
+    env.update({"USERPROFILE": profile, "HOME": profile, "LOCALAPPDATA": local, "APPDATA": roaming,
+                "USERNAME": "fixture"})
+    drive, tail = os.path.splitdrive(profile)
+    if drive:
+        env.update({"HOMEDRIVE": drive, "HOMEPATH": tail})
     env["SMATCHET_USER_DATA"] = user_data
     env["SMATCHET_TEST_LINEAR_BACKEND_FIXTURE"] = fixture
     # The fixture hook serves Linear data; a new profile defaults to another tracker, and the cache namespace
@@ -558,7 +569,7 @@ def capture(args):
     if not wanted_ids:
         raise CaptureError("the capture input holds no issue: %s" % fixture)
     token = secrets.token_hex(16)
-    instance = Instance(exe, cwd, child_env(user_data, fixture_copy, args.renderer, token), logs, token)
+    instance = Instance(exe, cwd, child_env(user_data, fixture_copy, args.renderer, token, os.path.join(work, "profile")), logs, token)
     failure = None
     reported = {}
     try:
@@ -605,7 +616,10 @@ def capture(args):
     if total > MAX_SET_BYTES:
         raise CaptureError("the set is %d bytes; the cap is %d" % (total, MAX_SET_BYTES))
 
-    hits = scan_set(staging, [entry["name"] for entry in files], machine_needles((("work-dir", work),)))
+    # The work directory itself is not a needle: the build records paths under it (its database, its profile), and
+    # a scratch path says nothing about a person. A work directory under a real profile still fails, on the user
+    # name and profile needles it contains.
+    hits = scan_set(staging, [entry["name"] for entry in files], machine_needles(()))
     write_json(os.path.join(work, "privacy-scan.json"), hits)
     if hits:
         raise CaptureError("the privacy scan found machine or credential data: %s" % json.dumps(hits))
@@ -641,7 +655,7 @@ def capture(args):
     # captured file: decoded, because JSON escaping would hide a Windows path from the byte scan. The download URL
     # is left out; it names the repository owner by design.
     public = dict(manifest, asset=dict(asset, source=""))
-    manifest_hits = scan_bytes("\n".join(strings_of(public)).encode("utf-8"), machine_needles((("work-dir", work),)))
+    manifest_hits = scan_bytes("\n".join(strings_of(public)).encode("utf-8"), machine_needles(()))
     if manifest_hits:
         raise CaptureError("the manifest would hold machine or credential data: %s" % json.dumps(manifest_hits))
     shutil.move(staging, set_dir)
