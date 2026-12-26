@@ -247,7 +247,7 @@ focus:
 | Long-text editor | `Esc` | Cancel, also with the caret in the text (asks before discarding unsaved changes). Unsaved changes are kept per issue and field, and come back when the editor opens on it again (**Use saved text** drops them) |
 | Long-text editor | `Ctrl+P` | Cycle Edit / Split / Preview |
 | New Issue row / Quick Create description | `Ctrl+P` | Show the rendered preview in place of the box, and back (caret and text kept) |
-| New Issue row / Quick Create description | `@` and a name (Jira, GitHub) | List people to mention. `Up` / `Down` move, `Enter` or `Tab` insert the highlighted person, `Esc` closes the list only. With nobody listed, `Enter` types a new line; `Ctrl+Enter` always submits |
+| New Issue row / Quick Create description | `@` and a name (Jira, GitHub, Linear) | List people to mention. `Up` / `Down` move, `Enter` or `Tab` insert the highlighted person, `Esc` closes the list only. With nobody listed, `Enter` types a new line; `Ctrl+Enter` always submits |
 | Assistant | `Enter` while a reply is coming in | The message waits above the box and is sent when the reply has ended. One message can wait; **Cancel** next to it puts it back in the box |
 | Assistant | `Up` / `Down` in the message box | In the empty box, bring back an earlier message of this conversation, and later ones again. Once you change the text they move the caret, as in any text |
 | Assistant | `/clear` or `/model` in the message box | Clear the conversation (asks first), or pick the model. `Up` / `Down` move in the list, `Enter` or `Tab` pick, `Esc` closes it |

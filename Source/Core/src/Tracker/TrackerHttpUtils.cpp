@@ -202,9 +202,10 @@ cpr::Response TrackerGetLogged(const char* clientName, const std::string& url, c
 
 Result<nlohmann::json, TrackerError> TrackerGetJson(const char* clientName, const std::string& url,
                                                     const cpr::Header& headers, const std::string& what,
-                                                    const cpr::Parameters& params) {
+                                                    const cpr::Parameters& params,
+                                                    const std::function<bool()>& cancelled) {
     using JsonResult = Result<nlohmann::json, TrackerError>;
-    const cpr::Response response = TrackerGetLogged(clientName, url, headers, params);
+    const cpr::Response response = TrackerGetLogged(clientName, url, headers, params, cancelled);
     if (response.status_code != 200) {
         return JsonResult::Err(ClassifyRejectedTrackerResponse(response, DescribeRejectedResponse(what, response)));
     }

@@ -8,6 +8,7 @@
 
 #include "Json/BoundedJsonParse.h"
 #include "StringUtil.h"
+#include "UuidPure.h"
 
 #include <algorithm>
 #include <cctype>
@@ -253,29 +254,9 @@ std::string ExtractKeyFromPlaneQuery(const std::string& planeQueryJson) {
     return std::string();
 }
 
-// A canonical Plane work-item UUID (8-4-4-4-12 hex, lowercase or upper). We must NEVER treat a
-// bare UUID as a visual key: its final dash-segment is 12 hex chars that can, by chance, be all
-// decimal digits — which would otherwise slip past the "digit suffix" test below and send a
-// bogus `sequence_id__in` value. Detecting UUID shape lets us abandon the server filter cleanly.
-bool LooksLikePlaneUuid(const std::string& s) {
-    if (s.size() != 36) {
-        return false;
-    }
-    for (std::string::size_type i = 0; i < s.size(); ++i) {
-        const char c = s[i];
-        if (i == 8 || i == 13 || i == 18 || i == 23) {
-            if (c != '-') {
-                return false;
-            }
-            continue;
-        }
-        const bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
-        if (!hex) {
-            return false;
-        }
-    }
-    return true;
-}
+// A bare UUID is never a visual key: its last segment can, by chance, be all decimal digits and would then pass for a
+// sequence number.
+bool LooksLikePlaneUuid(const std::string& s) { return IsUuid(s); }
 
 namespace {
 
