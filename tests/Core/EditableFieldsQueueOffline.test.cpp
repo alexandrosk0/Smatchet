@@ -190,6 +190,7 @@ TEST_CASE("Linear: every editable field can wait in the offline queue") {
     cfg.LinearBaseUrl = LoopbackUrl(fx) + "/graphql";
     cfg.LinearApiKey = "fixture-key";
     cfg.LinearTeamId = "team-uuid";
+    cfg.LinearTeamKey = "ENG";
     const auto client = std::make_shared<LinearClient>(cfg.LinearBaseUrl, cfg.LinearApiKey);
     const auto catalog = client->FetchFieldCatalog(cfg, "ENG");
     REQUIRE(catalog.has_value());

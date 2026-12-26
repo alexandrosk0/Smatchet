@@ -32,20 +32,6 @@ constexpr const char* kApiKeyMissingError =
 /// the helper without copying it (mirrors GitHub's `BuildGitHubHeaders`).
 cpr::Header BuildLinearHeaders(const std::string& apiKey);
 
-/// POSTs one GraphQL document and returns the parsed answer. Err keeps the failure's kind: Transport / Auth / … for a
-/// failed request (RequestNotSent when it never left this machine), RateLimited for Linear's RATELIMITED code (sent
-/// with HTTP 400), ServerError for its internal error, InvalidRequest with Linear's message for other GraphQL `errors`,
-/// and Parse for an unreadable 200. After a ServerError or Parse the mutation may have run. Worker threads only.
-/// Defined in LinearClient.cpp.
-Result<nlohmann::json, TrackerError> PostLinearGraphQl(const std::string& apiUrl, const std::string& apiKey,
-                                                       const std::string& document, const nlohmann::json& variables);
-
-/// Look up the id of the team whose key is `teamKey` ("ENG"). Err keeps the failure's kind: Transport / Auth / … for
-/// a failed request, Parse for an unreadable answer, InvalidRequest for a GraphQL error or an unknown key. Only the
-/// first 100 teams are searched. Makes one request; defined in LinearClient.cpp.
-Result<std::string, TrackerError> ResolveLinearTeamIdByKey(const std::string& apiUrl, const std::string& apiKey,
-                                                           const std::string& teamKey);
-
 /// Slice 2 — cursor-paginated `issues` fetch used by LinearClient::FetchIssues
 /// and ::FetchIssuesStreamed. POSTs the GraphQL `issues(filter,first,after)`
 /// query to `apiUrl`, building the `filter` variable by merging the team scope
@@ -60,18 +46,19 @@ Result<std::string, TrackerError> ResolveLinearTeamIdByKey(const std::string& ap
 ///     GraphQL `errors[]`).
 ///   - `*outWarning` is set on non-fatal degradations (cap hit, translator
 ///     warnings).
+/// `shouldCancel` (optional) is polled before every page and while a page is retried; a cancelled fetch is neither
+/// complete nor an error.
 /// `onPage` fires `isLast == true` exactly once for any non-empty fetch (zero
 /// pages → no callback invocations); a terminal empty page is emitted on a
 /// fatal/zero-source path so the stream always closes.
 // SMATCHET_DEVIATION(rule=duplication; reason=backend API declaration symmetry with GitHubIssueSearch.h; owner=tracker; revisit=never)
-std::vector<CachedTicket>
-FetchIssuesViaGraphQl(const std::string& apiUrl, const std::string& apiKey, const std::string& teamId,
-                      const std::string& teamKey, const std::string& viewQuery, bool* outFullSyncCompleted,
-                      std::string* outFetchError, std::string* outWarning,
-                      /* `outFetchErrorStructured` (below, optional): classified twin of outFetchError
-                         (retire-transport-error-text item 12), filled at the same fatal branch. */
-                      const std::function<void(const std::vector<CachedTicket>& page, bool isLast)>& onPage,
-                      TrackerError* outFetchErrorStructured = nullptr);
+std::vector<CachedTicket> FetchIssuesViaGraphQl(
+    const std::string& apiUrl, const std::string& apiKey, const std::string& teamId, const std::string& teamKey,
+    const std::string& viewQuery, bool* outFullSyncCompleted, std::string* outFetchError, std::string* outWarning,
+    /* `outFetchErrorStructured` (below, optional): classified twin of outFetchError
+       (retire-transport-error-text item 12), filled at the same fatal branch. */
+    const std::function<void(const std::vector<CachedTicket>& page, bool isLast)>& onPage,
+    TrackerError* outFetchErrorStructured = nullptr, const std::function<bool()>& shouldCancel = nullptr);
 
 /// Slice 2 — per-key lookup used by LinearClient::FetchIssuesForKeys. Parses each
 /// `TEAM-123` key into {teamKey, number}, builds a single `issues` query with an

@@ -14,12 +14,12 @@ namespace JiraActivityFeed {
 
 /**
  * Discovery JQL for a user's activity window:
- * `(assignee WAS "<user>" OR reporter WAS "<user>") AND updated >= "<dayFrom>"
- *  AND updated <= "<dayTo>" [AND project = "<projectScope>"] ORDER BY updated DESC`.
- * Empty dayFrom/dayTo/projectScope drop the respective clause.
+ * `(assignee WAS "<user>" OR reporter WAS "<user>") AND updated >= "<day before dayFrom>"
+ *  [AND project = "<projectScope>"] ORDER BY updated DESC`. Empty dayFrom/projectScope drop the respective clause.
+ * It finds every issue that can hold an entry of the window and some that do not: EntriesFromIssueJson decides.
  */
 std::string BuildActivityDiscoveryJql(const std::string& accountId, const std::string& dayFrom,
-                                      const std::string& dayTo, const std::string& projectScope);
+                                      const std::string& projectScope);
 
 /**
  * Raw Jira estimate seconds -> "Xd Yh Zm" with an 8h workday. Zero units are omitted
@@ -30,8 +30,8 @@ std::string FormatEstimateSeconds(const std::string& rawSeconds);
 
 /**
  * One TrackerActivityEntry per changelog item authored by `accountId` whose history
- * timestamp day falls inside [dayFrom, dayTo] (leading-10-char lexicographic compare;
- * timestamps shorter than 10 chars are kept unconditionally; an empty bound is open).
+ * timestamp falls inside the UTC days [dayFrom, dayTo], whatever time zone it is written in (a timestamp that
+ * cannot be read is kept; an empty bound is open).
  * `browseBase` is the normalized base URL — IssueUrl becomes `<browseBase>/browse/<key>`.
  */
 std::vector<TrackerActivityEntry> EntriesFromIssueJson(const nlohmann::json& issue, const std::string& accountId,

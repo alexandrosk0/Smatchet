@@ -4,7 +4,7 @@
 # A change to this file is a contract change. Rule: tests/contracts/README.md
 Activity.ClearUserActivity #00 => sends-no-request
 Activity.FetchGroupMembers #01 => GET /rest/api/3/group/member ?groupname=developers&maxResults=50&startAt=0 | headers: accept: application/json; authorization: Basic <redacted> | body: none
-Activity.FetchUserActivity #01 => GET /rest/api/3/search/jql ?expand=changelog&fields=summary&jql=(assignee WAS "account-1" OR reporter WAS "account-1") AND updated >= "2026-01-01" AND updated <= "2026-01-31" AND project = "BLU" ORDER BY updated DESC&maxResults=100 | headers: accept: application/json; authorization: Basic <redacted> | body: none
+Activity.FetchUserActivity #01 => GET /rest/api/3/search/jql ?expand=changelog&fields=summary&jql=(assignee WAS "account-1" OR reporter WAS "account-1") AND updated >= "2025-12-31" AND project = "BLU" ORDER BY updated DESC&maxResults=100 | headers: accept: application/json; authorization: Basic <redacted> | body: none
 Activity.FetchUserGroupNames #01 => GET /rest/api/3/user ?accountId=account-1&expand=groups,applicationRoles | headers: accept: application/json; authorization: Basic <redacted> | body: none
 Collaboration.AddIssueCommentPlain #01 => POST /rest/api/3/issue/BLU-7/comment | headers: accept: application/json; authorization: Basic <redacted>; content-type: application/json | body: {"body":{"content":[{"content":[{"text":"A comment.","type":"text"}],"type":"paragraph"}],"type":"doc","version":1}}
 Collaboration.AddIssueWatcher #01 => GET /rest/api/3/myself | headers: accept: application/json; authorization: Basic <redacted>; content-type: application/json | body: none

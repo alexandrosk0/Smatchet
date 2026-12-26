@@ -144,4 +144,9 @@ bool Open(const std::string& url, const char* caller) {
     return PrepareOrNotify(url, caller, launchUrl) && LaunchChecked(launchUrl, caller);
 }
 
+void NotifyNoLink(const char* caller) {
+    LOG_INFO("%s: the item has no web address to open.", caller);
+    ToastLinkNotOpened(SmatchetLocalization::T("openurl.none", "This item has no web address."));
+}
+
 } // namespace ExternalUrlOpen

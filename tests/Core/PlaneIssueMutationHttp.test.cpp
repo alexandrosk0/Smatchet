@@ -13,11 +13,18 @@
 #include "PlaneClient.h"
 #include "TestEnvGuard.h"
 
+#include "DefaultTrackerBackendFactory.h"
+
 #include <doctest/doctest.h>
 
 #include <nlohmann/json.hpp>
 
+#include <atomic>
+#include <chrono>
+#include <future>
+#include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 using smatchet_tests::HttpRequestCapture;
@@ -38,6 +45,9 @@ constexpr const char* kOtherIssueUuid = "44444444-aaaa-bbbb-cccc-000000000004";
 const std::string kByKeyPath = "/api/v1/workspaces/ws/work-items/OPS-7/";
 const std::string kOtherItemPath =
     std::string("/api/v1/workspaces/ws/projects/") + kOtherProjectUuid + "/work-items/" + kOtherIssueUuid + "/";
+constexpr const char* kCycleUuid = "55555555-aaaa-bbbb-cccc-000000000005";
+constexpr const char* kAnnUuid = "66666666-aaaa-bbbb-cccc-000000000006";
+constexpr const char* kBobUuid = "77777777-aaaa-bbbb-cccc-000000000007";
 const std::string kCycleIssuesPath =
     std::string("/api/v1/workspaces/ws/projects/") + kProjectUuid + "/cycles/c1/cycle-issues/";
 
@@ -92,7 +102,256 @@ void ScriptProjectResolve(JiraCatalogHttpFixture& fx) {
                   nlohmann::json{{"results", {{{"id", kProjectUuid}, {"identifier", "SMT"}, {"name", "Smatchet"}}}}});
 }
 
+const std::string kWorkspacePath = "/api/v1/workspaces/ws/";
+const std::string kOtherItemsPath = kWorkspacePath + "projects/" + kOtherProjectUuid + "/work-items/";
+
+// Two projects in one workspace; the view on screen (LoopbackPlaneConfig) shows SMT.
+void ScriptTwoProjects(JiraCatalogHttpFixture& fx) {
+    fx.ScriptJson(kProjectsPath,
+                  nlohmann::json{{"results",
+                                  {{{"id", kProjectUuid}, {"identifier", "SMT"}, {"name", "Smatchet"}},
+                                   {{"id", kOtherProjectUuid}, {"identifier", "WEB"}, {"name", "Website"}}}}});
+}
+
+void ScriptItemByKey(JiraCatalogHttpFixture& fx, const std::string& key, const char* project, const char* uuid) {
+    fx.ScriptJson(kWorkspacePath + "work-items/" + key + "/",
+                  nlohmann::json{{"id", uuid}, {"project", project}, {"sequence_id", key.substr(key.rfind('-') + 1)}});
+}
+
+// Records the JSON bodies sent to `path`.
+void Record(JiraCatalogHttpFixture& fx, const std::string& path, const std::string& method, HttpRequestCapture& capture,
+            const nlohmann::json& reply) {
+    fx.ScriptHandler(
+        path,
+        [&capture, reply](const httplib::Request& req) {
+            capture.Push(req.body);
+            return reply;
+        },
+        method);
+}
+
+TrackerField OptionField(const char* id, TrackerFieldFamily family,
+                         const std::vector<std::pair<std::string, std::string>>& options) {
+    TrackerField field;
+    field.Id = id;
+    field.Name = id;
+    field.Family = family;
+    for (const auto& option : options) {
+        TrackerFieldOption o;
+        o.Id = option.first;
+        o.Value = option.second;
+        field.AllowedValueOptions.push_back(std::move(o));
+    }
+    return field;
+}
+
 } // namespace
+
+TEST_CASE("Plane writes go to the issue's own project, not the one on screen (#2928)") {
+    JiraCatalogHttpFixture fx;
+    smatchet_tests::TestEnvGuard env;
+    SaveLoopbackPlaneConfig(fx);
+    ScriptTwoProjects(fx);
+    PlaneClient client;
+    HttpRequestCapture capture;
+
+    SUBCASE("a create goes to the draft's project") {
+        Record(fx, kOtherItemsPath, "POST", capture, nlohmann::json{{"id", kOtherIssueUuid}, {"sequence_id", 4}});
+        IssueDraft draft;
+        draft.ProjectKey = "WEB";
+        draft.FieldValues["summary"] = "for the website";
+        const auto payload = client.BuildCreatePayload(draft, {});
+        REQUIRE(payload.has_value());
+        const auto created = client.CreateIssue(payload.value());
+        REQUIRE(created.has_value());
+        CHECK(created.value() == "WEB-4");
+        CHECK(fx.RequestCount(kItemsPath) == 0);
+        const std::vector<std::string> bodies = capture.Snapshot();
+        REQUIRE(bodies.size() == 1);
+        CHECK_FALSE(nlohmann::json::parse(bodies[0]).contains("project"));
+    }
+    SUBCASE("a create without a project is refused, not sent to the project on screen") {
+        const auto created = client.CreateIssue(nlohmann::json{{"name", "homeless"}});
+        REQUIRE_FALSE(created.has_value());
+        CHECK(created.error().Kind == TrackerErrorKind::InvalidRequest);
+        CHECK(created.error().RequestNotSent);
+        CHECK(fx.RequestCount(kItemsPath) == 0);
+    }
+    SUBCASE("an edit and a comment ask Plane for a key this run has not seen") {
+        ScriptItemByKey(fx, "WEB-4", kOtherProjectUuid, kOtherIssueUuid);
+        const std::string itemPath = kOtherItemsPath + kOtherIssueUuid + "/";
+        Record(fx, itemPath, "PATCH", capture, nlohmann::json{{"id", kOtherIssueUuid}});
+        Record(fx, itemPath + "comments/", "POST", capture, nlohmann::json{{"id", "c1"}});
+        CHECK(client.UpdateIssueFields("WEB-4", nlohmann::json{{"name", "renamed"}}).IsOk());
+        CHECK(client.AddIssueCommentPlain(LoopbackPlaneConfig(fx), "WEB-4", "hello").IsOk());
+        CHECK(capture.Snapshot().size() == 2);
+        CHECK(fx.RequestCount(kWorkspacePath + "work-items/WEB-4/") == 1); // asked once, then remembered
+    }
+    SUBCASE("a lookup that cannot reach Plane stays retryable, and nothing was sent") {
+        fx.ScriptStatus(kWorkspacePath + "work-items/WEB-4/", 503);
+        const TrackerError err = client.UpdateIssueFields("WEB-4", nlohmann::json{{"name", "renamed"}});
+        CHECK(err.IsRetryable());
+        CHECK(err.RequestNotSent);
+    }
+    SUBCASE("a parent key is sent as its UUID") {
+        ScriptItemByKey(fx, "WEB-1", kOtherProjectUuid, kIssueUuid);
+        Record(fx, kOtherItemsPath, "POST", capture, nlohmann::json{{"id", kOtherIssueUuid}, {"sequence_id", 5}});
+        IssueDraft draft;
+        draft.ProjectKey = "WEB";
+        draft.ParentKey = "WEB-1";
+        draft.FieldValues["summary"] = "child";
+        const auto payload = client.BuildCreatePayload(draft, {});
+        REQUIRE(payload.has_value());
+        REQUIRE(client.CreateIssue(payload.value()).has_value());
+        const std::vector<std::string> bodies = capture.Snapshot();
+        REQUIRE(bodies.size() == 1);
+        CHECK(nlohmann::json::parse(bodies[0]).value("parent", "") == kIssueUuid);
+    }
+}
+
+TEST_CASE("Plane names are looked up in the project a write goes to, not the one on screen (#2928)") {
+    JiraCatalogHttpFixture fx;
+    smatchet_tests::TestEnvGuard env;
+    SaveLoopbackPlaneConfig(fx);
+    ScriptTwoProjects(fx);
+    // Both projects have a "Todo" state, a "ui" label and somebody called Ann, each under ids of its own.
+    constexpr const char* kState[] = {"aaaaaaaa-0000-0000-0000-000000000001", "aaaaaaaa-0000-0000-0000-000000000002"};
+    constexpr const char* kLabel[] = {"bbbbbbbb-0000-0000-0000-000000000001", "bbbbbbbb-0000-0000-0000-000000000002"};
+    constexpr const char* kPerson[] = {kAnnUuid, kBobUuid};
+    const std::string projects[] = {kProjectsPath + kProjectUuid, kProjectsPath + kOtherProjectUuid};
+    for (int i = 0; i < 2; ++i) {
+        fx.ScriptJson(projects[i] + "/states/", nlohmann::json{{"results", {{{"id", kState[i]}, {"name", "Todo"}}}}});
+        fx.ScriptJson(projects[i] + "/labels/", nlohmann::json{{"results", {{{"id", kLabel[i]}, {"name", "ui"}}}}});
+        fx.ScriptJson(projects[i] + "/members/",
+                      nlohmann::json::array({nlohmann::json{{"id", kPerson[i]}, {"display_name", "Ann"}}}));
+    }
+    PlaneClient client;
+    REQUIRE(client.FetchFieldCatalog(LoopbackPlaneConfig(fx), "SMT").has_value()); // the project on screen
+    HttpRequestCapture capture;
+    Record(fx, kOtherItemsPath, "POST", capture, nlohmann::json{{"id", kOtherIssueUuid}, {"sequence_id", 4}});
+    IssueDraft draft;
+    draft.ProjectKey = "WEB";
+    draft.IssueTypeId = kCycleUuid;
+    draft.FieldValues = {{"summary", "new"}, {"assignee", "Ann"}, {"labels", "ui"}, {"status", "Todo"}};
+    const auto payload = client.BuildCreatePayload(draft, {});
+    REQUIRE(payload.has_value());
+
+    SUBCASE("a create") {
+        REQUIRE(client.CreateIssue(payload.value()).has_value());
+        const std::vector<std::string> bodies = capture.Snapshot();
+        REQUIRE(bodies.size() == 1);
+        CHECK(nlohmann::json::parse(bodies[0]) == nlohmann::json{{"name", "new"},
+                                                                 {"state", kState[1]},
+                                                                 {"assignees", {kPerson[1]}},
+                                                                 {"labels", {kLabel[1]}},
+                                                                 {"type_id", kCycleUuid}});
+    }
+    SUBCASE("a name nobody has there is refused, and nothing is sent") {
+        nlohmann::json unknown = payload.value();
+        unknown["assignee"] = nlohmann::json::array({"Zed"});
+        const auto created = client.CreateIssue(unknown);
+        REQUIRE_FALSE(created.has_value());
+        CHECK(created.error().Kind == TrackerErrorKind::InvalidRequest);
+        CHECK(created.error().RequestNotSent);
+        CHECK(created.error().Detail.find("Zed") == std::string::npos); // messages name nobody
+        CHECK(capture.Snapshot().empty());
+    }
+    SUBCASE("a label picked from the project on screen is refused, so the item keeps its labels") {
+        ScriptItemByKey(fx, "WEB-4", kOtherProjectUuid, kOtherIssueUuid);
+        const std::string itemPath = kOtherItemsPath + kOtherIssueUuid + "/";
+        Record(fx, itemPath, "PATCH", capture, nlohmann::json{{"id", kOtherIssueUuid}});
+        const TrackerField labels = OptionField("labels", TrackerFieldFamily::Labels, {{kLabel[0], "ui"}});
+        const auto edit = client.BuildFieldPayload(labels, {"ui"});
+        REQUIRE(edit.has_value());
+        const TrackerError err = client.UpdateIssueFields("WEB-4", edit.value());
+        CHECK(err.Kind == TrackerErrorKind::InvalidRequest);
+        CHECK(err.RequestNotSent);
+        CHECK(fx.RequestCount(itemPath) == 0);
+        CHECK(client.UpdateIssueFields("WEB-4", nlohmann::json{{"labels", {kLabel[1]}}}).IsOk());
+        CHECK(client.UpdateIssueFields("WEB-4", nlohmann::json{{"labels", nlohmann::json::array()}}).IsOk());
+        CHECK(fx.RequestCount(itemPath) == 2);
+    }
+    SUBCASE("a list that cannot be read keeps the create queued") {
+        fx.ScriptStatus(projects[1] + "/labels/", 503);
+        const auto created = client.CreateIssue(payload.value());
+        REQUIRE_FALSE(created.has_value());
+        CHECK(created.error().IsRetryable());
+        CHECK(created.error().RequestNotSent);
+        CHECK(capture.Snapshot().empty());
+    }
+    SUBCASE("a shutdown before the create sends nothing") {
+        client.SetMutationCancelToken(std::make_shared<std::atomic<bool>>(true));
+        const auto created = client.CreateIssue(nlohmann::json{{"project", "WEB"}, {"name", "x"}});
+        REQUIRE_FALSE(created.has_value());
+        CHECK(created.error().ProvablyNotApplied());
+        CHECK(capture.Snapshot().empty());
+    }
+}
+
+TEST_CASE("Plane writes stay with the workspace their client was made for (#2922)") {
+    JiraCatalogHttpFixture fx;
+    smatchet_tests::TestEnvGuard env;
+    SaveLoopbackPlaneConfig(fx);
+    ScriptTwoProjects(fx);
+    HttpRequestCapture capture;
+    Record(fx, kItemPath, "PATCH", capture, nlohmann::json{{"id", kIssueUuid}});
+    const std::unique_ptr<ITrackerBackend> client =
+        DefaultTrackerBackendFactory().Create("Plane", ConfigManager::Load());
+    REQUIRE(client->Mutations()->UpdateIssueFields(kIssueUuid, nlohmann::json{{"name", "x"}}).IsOk());
+
+    TrackerConfig other = ConfigManager::Load();
+    SUBCASE("no list loaded yet") {}
+    SUBCASE("a project's lists are loaded, so a people search needs no project lookup") {
+        fx.ScriptJson(kWorkspacePath + "projects/" + kProjectUuid + "/members/", nlohmann::json::array());
+        REQUIRE(client->FieldCatalog()->FetchFieldCatalog(other, "SMT").has_value());
+        REQUIRE(client->Collaboration()->SearchUsersByQuery(other, "jane").has_value());
+    }
+    other.PlaneWorkspaceSlug = "elsewhere";
+    ConfigManager::Save(other); // between two rows of a replay pass
+    const auto refused = [](const TrackerError& error) { return error.IsRetryable() && error.RequestNotSent; };
+    CHECK(refused(client->Mutations()->UpdateIssueFields(kIssueUuid, nlohmann::json{{"name", "y"}})));
+    CHECK(refused(client->Mutations()->CreateIssue(nlohmann::json{{"project", "SMT"}, {"name", "y"}}).error()));
+    CHECK(refused(client->Collaboration()->AddIssueCommentPlain(other, kIssueUuid, "y")));
+    CHECK(refused(client->Reader().FetchIssuesForKeys(other, {"SMT-1"}, ViewsStore()).error()));
+    const auto people = client->Collaboration()->SearchUsersByQuery(other, "jane");
+    REQUIRE_FALSE(people.has_value());
+    CHECK(refused(people.error()));
+    CHECK(capture.Snapshot().size() == 1);
+
+    other.PlaneWorkspaceSlug = "ws";
+    ConfigManager::Save(other);
+    CHECK(client->Mutations()->UpdateIssueFields(kIssueUuid, nlohmann::json{{"name", "y"}}).IsOk());
+}
+
+TEST_CASE("Plane cell text is resolved while a lookup waits for the server (#2931)") {
+    JiraCatalogHttpFixture fx;
+    smatchet_tests::TestEnvGuard env;
+    SaveLoopbackPlaneConfig(fx);
+    std::promise<void> asked;
+    std::promise<void> release;
+    const std::shared_future<void> released = release.get_future().share();
+    std::atomic<bool> first{true};
+    fx.ScriptHandler(kProjectsPath, [&, released](const httplib::Request&) {
+        if (first.exchange(false)) {
+            asked.set_value();
+        }
+        released.wait_for(std::chrono::seconds(8));
+        return nlohmann::json{{"results", nlohmann::json::array()}};
+    });
+    PlaneClient client;
+    std::future<TrackerError> edit = std::async(std::launch::async, [&client]() {
+        return client.UpdateIssueFields(kIssueUuid, nlohmann::json{{"name", "x"}});
+    });
+    const bool started = asked.get_future().wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+    std::future<std::string> cell =
+        std::async(std::launch::async, [&client]() { return client.ResolveDisplayValue("status", nullptr, "state"); });
+    const bool drawn = cell.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+    release.set_value(); // before any assertion, so a failure cannot leave a thread waiting
+    CHECK(started);
+    CHECK(drawn);
+    CHECK(cell.get() == "state");
+    CHECK_FALSE(edit.get().IsOk());
+}
 
 TEST_CASE("Plane update — PATCH wire shape, visual-key cache, and error taxonomy") {
     JiraCatalogHttpFixture fx;
@@ -176,12 +435,12 @@ TEST_CASE("Plane update — PATCH wire shape, visual-key cache, and error taxono
         HttpRequestCapture capture;
         CaptureBodies(fx, capture, kItemPath, "PATCH");
         nlohmann::json queued;
-        nlohmann::json expected = nlohmann::json::array({"u1"});
+        nlohmann::json expected = nlohmann::json::array({kAnnUuid});
         SUBCASE("several people") {
-            queued = "u1, u2";
-            expected = nlohmann::json::array({"u1", "u2"});
+            queued = std::string(kAnnUuid) + ", " + kBobUuid;
+            expected = nlohmann::json::array({kAnnUuid, kBobUuid});
         }
-        SUBCASE("one person, as older versions queued it") { queued = "u1"; }
+        SUBCASE("one person, as older versions queued it") { queued = kAnnUuid; }
         SUBCASE("nobody") {
             queued = "";
             expected = nlohmann::json::array();
@@ -216,7 +475,7 @@ TEST_CASE("Plane update — PATCH wire shape, visual-key cache, and error taxono
     }
     SUBCASE("non-2xx PATCH surfaces the Plane error body and maps the status kind") {
         fx.ScriptRaw(kItemPath, 400, R"({"error":"state is not a valid field"})", "application/json", "PATCH");
-        const TrackerError err = client.UpdateIssueFields(kIssueUuid, nlohmann::json{{"state", "bogus"}});
+        const TrackerError err = client.UpdateIssueFields(kIssueUuid, nlohmann::json{{"state", kOtherIssueUuid}});
         CHECK(err.Kind == TrackerErrorKind::InvalidRequest);
         CHECK(err.Detail.find("Plane API error: 400") != std::string::npos);
         CHECK(err.Detail.find("state is not a valid field") != std::string::npos);
@@ -232,7 +491,7 @@ TEST_CASE("Plane create — visual key derivation, key→UUID cache write, creat
 
     SUBCASE("201 with id + sequence_id returns the SMT-<seq> visual key and warms the cache") {
         fx.ScriptJson(kItemsPath, nlohmann::json{{"id", kIssueUuid}, {"sequence_id", 9}}, "POST");
-        const auto created = client.CreateIssue(nlohmann::json{{"name", "new item"}});
+        const auto created = client.CreateIssue(nlohmann::json{{"project", "SMT"}, {"name", "new item"}});
         REQUIRE(created.has_value());
         CHECK(created.value() == "SMT-9");
 
@@ -244,13 +503,13 @@ TEST_CASE("Plane create — visual key derivation, key→UUID cache write, creat
     }
     SUBCASE("2xx with an unparseable body is Ok(empty) — the created-key-unknown contract") {
         fx.ScriptRaw(kItemsPath, 200, "definitely not json", "text/plain", "POST");
-        const auto created = client.CreateIssue(nlohmann::json{{"name", "new item"}});
+        const auto created = client.CreateIssue(nlohmann::json{{"project", "SMT"}, {"name", "new item"}});
         REQUIRE(created.has_value());
         CHECK(created.value().empty());
     }
     SUBCASE("non-2xx create surfaces the field-error object and maps the status kind") {
         fx.ScriptRaw(kItemsPath, 400, R"({"name":["This field may not be blank."]})", "application/json", "POST");
-        const auto created = client.CreateIssue(nlohmann::json{{"name", ""}});
+        const auto created = client.CreateIssue(nlohmann::json{{"project", "SMT"}, {"name", ""}});
         REQUIRE_FALSE(created.has_value());
         CHECK(created.error().Kind == TrackerErrorKind::InvalidRequest);
         CHECK(created.error().Detail.find("may not be blank") != std::string::npos);
@@ -393,14 +652,15 @@ TEST_CASE("Plane create — sends the translated body, and nothing when the pare
     PlaneClient client;
     HttpRequestCapture capture;
     CaptureBodies(fx, capture, kItemsPath, "POST");
-    const nlohmann::json fields = {{"name", "t"}, {"assignee", "u1, u2"}, {"parent", "OPS-7"}};
+    const nlohmann::json fields = {
+        {"project", "SMT"}, {"name", "t"}, {"assignee", std::string(kAnnUuid) + ", " + kBobUuid}, {"parent", "OPS-7"}};
     const smatchet_tests::AuditEventWindow audit;
 
     SUBCASE("parent found") {
         fx.ScriptJson(kByKeyPath, OtherItem());
         CHECK(client.CreateIssue(fields).has_value());
         const nlohmann::json expected = {
-            {"name", "t"}, {"assignees", nlohmann::json::array({"u1", "u2"})}, {"parent", kOtherIssueUuid}};
+            {"name", "t"}, {"assignees", nlohmann::json::array({kAnnUuid, kBobUuid})}, {"parent", kOtherIssueUuid}};
         CHECK(OnlyBody(capture) == expected);
     }
     SUBCASE("parent lookup fails") {
@@ -436,10 +696,12 @@ TEST_CASE("Plane lookups with the network down — retryable and not sent, so th
         err = client.AddIssueCommentPlain(cfg, "OPS-7", "text");
     }
     SUBCASE("create with a parent") {
-        REQUIRE(client.AddIssueToSprint(kIssueUuid, "c1").Kind == TrackerErrorKind::NotFound); // resolves the project
+        REQUIRE(client.UpdateIssueFields(kIssueUuid, nlohmann::json{{"name", "x"}}).Kind ==
+                TrackerErrorKind::NotFound); // resolves the project
         cfg.PlaneUrl = "http://127.0.0.1:9";
         ConfigManager::Save(cfg);
-        const auto created = client.CreateIssue(nlohmann::json{{"name", "t"}, {"parent", "OPS-7"}});
+        const auto created =
+            client.CreateIssue(nlohmann::json{{"project", kProjectUuid}, {"name", "t"}, {"parent", "OPS-7"}});
         REQUIRE_FALSE(created.has_value());
         err = created.error();
     }
@@ -561,6 +823,16 @@ TEST_CASE("Plane comments — post converts markdown to comment_html; fetch maps
         const auto comments = client.FetchIssueComments(kIssueUuid);
         REQUIRE(comments.has_value());
         CHECK(comments.value().size() == 2);
+    }
+    SUBCASE("a comment without author details names the member the catalog loaded (#2969)") {
+        fx.ScriptJson(kProjectsPath + kProjectUuid + "/members/",
+                      nlohmann::json::array({nlohmann::json{{"id", kAnnUuid}, {"display_name", "Ann"}}}));
+        REQUIRE(client.FetchFieldCatalog(cfg, "SMT").has_value());
+        fx.ScriptJson(kCommentsPath, nlohmann::json::array({nlohmann::json{{"id", "c1"}, {"created_by", kAnnUuid}}}));
+        const auto comments = client.FetchIssueComments(kIssueUuid);
+        REQUIRE(comments.has_value());
+        REQUIRE(comments.value().size() == 1);
+        CHECK(comments.value().front().Author == "Ann");
     }
     SUBCASE("FetchIssueComments non-200 maps the status kind") {
         fx.ScriptStatus(kCommentsPath, 404);

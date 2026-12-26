@@ -2,6 +2,7 @@
 #include "Tracker/TrackerHttpPure.h"
 #include "PlaneClient_Internal.h"
 
+#include "CacheBackendKeyPure.h"
 #include "Json/BoundedJsonParse.h"
 #include "Logger.h"
 #include "PlaneIssueMappingPure.h"
@@ -94,9 +95,12 @@ std::string NormalizePlaneApiBase(const std::string& base) {
 
 bool ResolvePlaneProject(const std::string& planeApi, const TrackerConfig& cfg, const std::string& projectKey,
                          const cpr::Header& headers, std::string& outId, std::string& outIdentifier,
-                         std::string* outError, TrackerError* outClassified) {
+                         std::string* outError, TrackerError* outClassified, const std::function<bool()>& cancelled) {
     const std::string projectsUrl = planeApi + "/api/v1/workspaces/" + cfg.PlaneWorkspaceSlug + "/projects/";
     std::string available;
+    // The first project whose display name is `projectKey`: used only when no UUID or identifier matches.
+    std::string namedId;
+    std::string namedIdentifier;
     // The Plane cursor-pagination loop is the uniform tracker idiom; the per-page bodies differ, so a
     // shared callback helper across independent fetches is not worth the coupling.
     // SMATCHET_DEVIATION(rule=duplication; reason=Plane cursor-pagination idiom; owner=tracker-backend; revisit=2027-07-15)
@@ -109,17 +113,15 @@ bool ResolvePlaneProject(const std::string& planeApi, const TrackerConfig& cfg, 
         if (!cursor.empty()) {
             params.Add({"cursor", cursor});
         }
-        auto response = TrackerGetLogged("PlaneClient", projectsUrl, headers, params);
+        auto response = TrackerGetLogged("PlaneClient", projectsUrl, headers, params, cancelled);
         if (response.status_code != 200) {
             const std::string err = "Plane API error " + std::to_string(response.status_code) + " resolving project '" +
                                     projectKey + "': " + RedactHttpBodyForLog(response.text).substr(0, 300);
             if (outError)
                 *outError = err;
             if (outClassified)
-                // Guard 2xx-other on this failure branch (only 200 is success here): a raw
-                // TrackerErrorFromHttpStatus would map a 201/204/206 to Ok() on a return-false path
-                // (#1785). Shared with the Jira mutation branches.
-                *outClassified = ClassifyRejectedHttpStatus(response.status_code, err);
+                // Never Ok on this failure branch, even for a 2xx-other (#1785); keeps a rate limit's kind.
+                *outClassified = ClassifyRejectedTrackerResponse(response, err);
             return false;
         }
 
@@ -150,10 +152,14 @@ bool ResolvePlaneProject(const std::string& planeApi, const TrackerConfig& cfg, 
             const std::string id = JsonFieldToString(p, "id");
             const std::string identifier = JsonFieldToString(p, "identifier");
             const std::string name = JsonFieldToString(p, "name");
-            if (id == projectKey || identifier == projectKey || name == projectKey) {
+            if (id == projectKey || identifier == projectKey) {
                 outId = id;
                 outIdentifier = identifier;
                 return true;
+            }
+            if (namedId.empty() && name == projectKey) {
+                namedId = id;
+                namedIdentifier = identifier;
             }
             if (available.size() < 220) {
                 if (!available.empty())
@@ -166,6 +172,12 @@ bool ResolvePlaneProject(const std::string& planeApi, const TrackerConfig& cfg, 
         if (cursor.empty()) {
             break;
         }
+    }
+
+    if (!namedId.empty()) {
+        outId = namedId;
+        outIdentifier = namedIdentifier;
+        return true;
     }
 
     const std::string err = "Plane project '" + projectKey + "' was not found in workspace '" + cfg.PlaneWorkspaceSlug +
@@ -187,9 +199,67 @@ ITrackerIssueMutations* PlaneClient::Mutations() { return this; }
 ITrackerCollaboration* PlaneClient::Collaboration() { return this; }
 ITrackerActivity* PlaneClient::Activity() { return this; }
 
-PlaneClient::PlaneClient() : planeProjectId_(""), planeProjectIdentifier_("") {}
+PlaneClient::PlaneClient() {}
+
+PlaneClient::PlaneClient(const TrackerConfig& cfg)
+    : siteKey_(smatchet::cache_keys::ResolvePaneCacheKey(cfg, "Plane")) {}
 
 PlaneClient::~PlaneClient() {}
+
+TrackerError PlaneClient::CheckSite(const TrackerConfig& cfg) const {
+    if (siteKey_.empty() || smatchet::cache_keys::ConfigNamesCacheKeySite(cfg, siteKey_)) {
+        return TrackerError::Ok();
+    }
+    LOG_WARN("PlaneClient: request for '%s' not sent: the configuration names another workspace.",
+             smatchet::cache_keys::DescribeCacheBackendKey(siteKey_).c_str());
+    TrackerError other = TrackerErrorTransport("The configured Plane workspace has changed; nothing was sent.");
+    other.RequestNotSent = true;
+    return other;
+}
+
+Result<PlaneClient::ProjectRef, TrackerError> PlaneClient::ResolveProject(const TrackerConfig& cfg,
+                                                                          const std::string& projectKey) {
+    using ProjectResult = Result<ProjectRef, TrackerError>;
+    TrackerError error = CheckSite(cfg);
+    if (error.IsOk() && projectKey.empty()) {
+        error = TrackerErrorInvalidRequest("No Plane project was given; nothing was sent.");
+    }
+    if (!error.IsOk()) {
+        error.RequestNotSent = true;
+        return ProjectResult::Err(std::move(error));
+    }
+    {
+        std::lock_guard<std::recursive_mutex> lock(planeCacheMutex_);
+        const auto known = projectRefs_.find(projectKey);
+        if (known != projectRefs_.end()) {
+            return ProjectResult::Ok(known->second);
+        }
+    }
+    cpr::Header headers;
+    for (const auto& pair : BuildPlaneHeaders(cfg)) {
+        headers[pair.first] = pair.second;
+    }
+    ProjectRef project;
+    if (!smatchet::plane_detail::ResolvePlaneProject(smatchet::plane_detail::NormalizePlaneApiBase(cfg.PlaneUrl), cfg,
+                                                     projectKey, headers, project.Id, project.Identifier, nullptr,
+                                                     &error, CancelCheck())) {
+        error.RequestNotSent = true;
+        return ProjectResult::Err(std::move(error));
+    }
+    std::lock_guard<std::recursive_mutex> lock(planeCacheMutex_);
+    projectRefs_[projectKey] = project;
+    return ProjectResult::Ok(std::move(project));
+}
+
+bool PlaneClient::ListsAreOf(const std::string& projectKey) const {
+    std::lock_guard<std::recursive_mutex> lock(planeCacheMutex_);
+    if (projectKey.empty() || listsProject_.Id.empty()) {
+        return false;
+    }
+    const auto asked = projectRefs_.find(projectKey); // a display name
+    return projectKey == listsProject_.Id || projectKey == listsProject_.Identifier ||
+           (asked != projectRefs_.end() && asked->second.Id == listsProject_.Id);
+}
 
 std::unordered_map<std::string, std::string> PlaneClient::BuildPlaneHeaders(const TrackerConfig& cfg) {
     return {{"Accept", "application/json"}, {"Content-Type", "application/json"}, {"x-api-key", cfg.PlaneApiKey}};

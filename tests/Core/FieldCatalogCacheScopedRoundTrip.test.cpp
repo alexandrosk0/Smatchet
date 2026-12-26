@@ -298,3 +298,296 @@ TEST_CASE("FieldCatalogCache: TryLoadFirstFieldCatalogSnapshot loads the first c
                                                                         loadedIndex));
     }
 }
+
+namespace {
+
+std::vector<TrackerFieldOption> Roster(int count) {
+    std::vector<TrackerFieldOption> users;
+    for (int i = 0; i < count; ++i) {
+        TrackerFieldOption user;
+        user.Id = "712020:0f8fad5b-d9cb-469f-a165-" + std::to_string(100000000000LL + i);
+        user.Value = "Person Number " + std::to_string(i);
+        users.push_back(std::move(user));
+    }
+    return users;
+}
+
+TrackerField UserField(const std::string& id, const std::vector<TrackerFieldOption>& users) {
+    TrackerField field;
+    field.Id = id;
+    field.Name = id;
+    field.IsUserType = true;
+    field.Family = TrackerFieldFamily::UserSingle;
+    field.AllowedValueOptions = users;
+    for (const TrackerFieldOption& user : users) {
+        field.AllowedValues.push_back(user.Value);
+    }
+    return field;
+}
+
+TrackerConfig JiraConfig() {
+    TrackerConfig cfg;
+    cfg.TrackerType = "Jira";
+    cfg.Domain = "big.example";
+    return cfg;
+}
+
+std::string JiraKey(const std::string& project) {
+    return FieldCatalogCache::BuildFieldCatalogCacheKey(JiraConfig(), project);
+}
+
+nlohmann::json ReadCacheFile() {
+    std::ifstream in(ConfigManager::GetUserDataDirectory() + "smatchet_field_catalog_cache.json");
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    return nlohmann::json::parse(text);
+}
+
+void WriteCacheFile(const nlohmann::json& root) {
+    std::ofstream(ConfigManager::GetUserDataDirectory() + "smatchet_field_catalog_cache.json") << root.dump();
+}
+
+bool SaveJira(const std::string& project, const std::vector<TrackerField>& fields, int maxProjects = 16) {
+    std::string error;
+    return FieldCatalogCache::SaveFieldCatalogSnapshot(JiraKey(project), "Jira", "big.example", project, maxProjects,
+                                                       fields, {}, {}, error);
+}
+
+std::vector<TrackerField> LoadJira(const std::string& project, std::int64_t* savedUnix = nullptr) {
+    std::vector<TrackerField> fields;
+    std::vector<TrackerComponent> components;
+    std::vector<TrackerIssueTypeCreateMeta> meta;
+    std::string error;
+    (void)FieldCatalogCache::TryLoadFieldCatalogSnapshot(JiraKey(project), fields, components, meta, error, savedUnix);
+    return fields;
+}
+
+} // namespace
+
+TEST_CASE("FieldCatalogCache: a site with 7,000 users and six user fields loads again for every project (#2954)") {
+    smatchet_tests::TestEnvGuard env;
+    const std::vector<TrackerFieldOption> roster = Roster(7000);
+    std::vector<TrackerField> fields;
+    for (int i = 0; i < 6; ++i) {
+        fields.push_back(UserField("user_" + std::to_string(i), roster));
+    }
+    REQUIRE(SaveJira("ONE", fields));
+    REQUIRE(SaveJira("TWO", fields));
+    const std::vector<TrackerField> loaded = LoadJira("ONE");
+    REQUIRE(loaded.size() == 6);
+    CHECK(loaded[5].AllowedValueOptions.size() == 7000);
+    CHECK(loaded[5].AllowedValueOptions[6999].Id == roster[6999].Id);
+    CHECK(loaded[5].AllowedValues == fields[5].AllowedValues);
+    CHECK(LoadJira("TWO").size() == 6);
+}
+
+TEST_CASE("FieldCatalogCache: only a field whose options are the saved user list refers to it") {
+    smatchet_tests::TestEnvGuard env;
+    const std::vector<TrackerFieldOption> roster = Roster(3);
+    TrackerField reviewers = UserField("reviewers", Roster(2));
+    TrackerField approver = UserField("approver", roster);
+    approver.AllowedValueOptions[1].PayloadJson = "{\"accountId\":\"x\"}";
+    REQUIRE(SaveJira("ONE", {UserField("assignee", roster), reviewers, approver, UserField("empty", {})}));
+    const std::vector<TrackerField> loaded = LoadJira("ONE");
+    REQUIRE(loaded.size() == 4);
+    CHECK(loaded[0].AllowedValueOptions.size() == 3);
+    CHECK(loaded[1].AllowedValueOptions.size() == 2);
+    REQUIRE(loaded[2].AllowedValueOptions.size() == 3);
+    CHECK(loaded[2].AllowedValueOptions[1].PayloadJson == approver.AllowedValueOptions[1].PayloadJson);
+    CHECK(loaded[3].AllowedValueOptions.empty());
+}
+
+TEST_CASE("FieldCatalogCache: a user list leaves the file with the last project of its site") {
+    smatchet_tests::TestEnvGuard env;
+    REQUIRE(SaveJira("ONE", {UserField("assignee", Roster(3))}));
+    REQUIRE(SaveJira("TWO", {UserField("assignee", Roster(3))}));
+    const auto fileHoldsUsers = []() {
+        std::ifstream in(ConfigManager::GetUserDataDirectory() + "smatchet_field_catalog_cache.json");
+        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        return text.find("Person Number 1") != std::string::npos;
+    };
+    REQUIRE(FieldCatalogCache::ForgetProject("ONE", "Jira", "big.example"));
+    CHECK(fileHoldsUsers());
+    CHECK(LoadJira("TWO").at(0).AllowedValueOptions.size() == 3);
+    REQUIRE(FieldCatalogCache::ForgetProject("TWO", "Jira", "big.example"));
+    CHECK_FALSE(fileHoldsUsers());
+}
+
+TEST_CASE("FieldCatalogCache: a save never leaves a file that the next load would discard") {
+    smatchet_tests::TestEnvGuard env;
+    TrackerField big;
+    big.Id = "big";
+    big.RawFieldDefinitionJson.assign(1500 * 1024, 'x');
+    for (const char* project : {"ONE", "TWO", "THREE"}) { // 4.5 MB together, over the loader's 4 MB
+        REQUIRE(SaveJira(project, {big}));
+    }
+    CHECK(LoadJira("THREE").size() == 1);
+    big.RawFieldDefinitionJson.assign(5 * 1024 * 1024, 'x');
+    CHECK_FALSE(SaveJira("FOUR", {big})); // too large by itself: the file stays as it was
+    CHECK(LoadJira("THREE").size() == 1);
+}
+
+TEST_CASE("FieldCatalogCache: an incomplete catalog keeps the saved copy and is completed from it (#2933)") {
+    smatchet_tests::TestEnvGuard env;
+    TrackerField priority;
+    priority.Id = "priority";
+    priority.Family = TrackerFieldFamily::SelectSingle;
+    TrackerFieldOption high;
+    high.Id = "1";
+    high.Value = "High";
+    priority.AllowedValueOptions = {high};
+    priority.AllowedValues = {"High"};
+    TrackerField missing = priority;
+    missing.AllowedValueOptions.clear();
+    missing.AllowedValues.clear();
+    missing.Family = TrackerFieldFamily::Text;
+    missing.OptionsIncomplete = true;
+    TrackerField added;
+    added.Id = "customfield_1";
+
+    TrackerFieldCatalogResult fetched;
+    fetched.Fields = {missing, added};
+    SUBCASE("a saved copy exists") {
+        REQUIRE(SaveJira("ONE", {priority}));
+        FieldCatalogCache::FillIncompleteOptionsFromSnapshot(JiraConfig(), "ONE", fetched);
+        REQUIRE(fetched.Fields.size() == 2);
+        CHECK(fetched.Fields[0].AllowedValues == std::vector<std::string>{"High"});
+        CHECK(fetched.Fields[0].AllowedValueOptions.size() == 1);
+        CHECK(fetched.Fields[0].Family == TrackerFieldFamily::SelectSingle);
+        CHECK_FALSE(fetched.Warning.empty());
+        nlohmann::json root = ReadCacheFile();
+        root["entries"][0]["savedUnix"] = 1000; // an old copy
+        WriteCacheFile(root);
+        CHECK(SaveJira("ONE", fetched.Fields)); // the new field is kept, the save time stays that of the full copy
+        std::int64_t after = -1;
+        const std::vector<TrackerField> saved = LoadJira("ONE", &after);
+        REQUIRE(saved.size() == 2);
+        CHECK(saved[0].AllowedValueOptions.size() == 1);
+        CHECK(after == 1000);
+    }
+    SUBCASE("a save that would lose the saved options is not made") {
+        REQUIRE(SaveJira("ONE", {priority}));
+        CHECK(SaveJira("ONE", fetched.Fields)); // not filled first
+        CHECK(LoadJira("ONE").size() == 1);
+    }
+    SUBCASE("lists that load in parts keep what did load") {
+        const auto listField = [](const std::string& id, TrackerFieldFamily family,
+                                  const std::vector<std::string>& names) {
+            TrackerField field;
+            field.Id = id;
+            field.Family = family;
+            for (const std::string& name : names) {
+                TrackerFieldOption option;
+                option.Id = "id-" + name;
+                option.Value = name;
+                field.AllowedValueOptions.push_back(option);
+                field.AllowedValues.push_back(name);
+            }
+            return field;
+        };
+        REQUIRE(SaveJira("ONE", {listField("sprint", TrackerFieldFamily::Sprint, {"S1", "S2"}),
+                                 listField("components", TrackerFieldFamily::Unknown, {"UI"})}));
+        fetched.Fields = {listField("sprint", TrackerFieldFamily::Sprint, {"S2", "S42"}),
+                          listField("components", TrackerFieldFamily::Unknown, {"Core"})};
+        fetched.Fields[0].OptionsIncomplete = true;
+        fetched.Fields[1].OptionsIncomplete = true;
+        FieldCatalogCache::FillIncompleteOptionsFromSnapshot(JiraConfig(), "ONE", fetched);
+        CHECK(fetched.Fields[0].AllowedValues == std::vector<std::string>{"S2", "S42", "S1"});
+        CHECK(fetched.Fields[0].AllowedValueOptions.size() == 3);
+        CHECK(fetched.Fields[1].AllowedValues == std::vector<std::string>{"Core", "UI"});
+    }
+    SUBCASE("none exists: it is saved, but never counts as fresh") {
+        FieldCatalogCache::FillIncompleteOptionsFromSnapshot(JiraConfig(), "ONE", fetched);
+        CHECK(fetched.Fields[0].AllowedValueOptions.empty());
+        CHECK(SaveJira("ONE", fetched.Fields));
+        std::int64_t savedUnix = -1;
+        CHECK(LoadJira("ONE", &savedUnix).size() == 2);
+        CHECK(savedUnix == 0);
+    }
+    SUBCASE("a complete catalog is left alone") {
+        fetched.Fields[0].OptionsIncomplete = false;
+        REQUIRE(SaveJira("ONE", {priority}));
+        FieldCatalogCache::FillIncompleteOptionsFromSnapshot(JiraConfig(), "ONE", fetched);
+        CHECK(fetched.Fields[0].AllowedValueOptions.empty());
+        CHECK(fetched.Warning.empty());
+    }
+}
+
+TEST_CASE("FieldCatalogCache: a snapshot whose user list is gone does not count as fresh") {
+    smatchet_tests::TestEnvGuard env;
+    REQUIRE(SaveJira("ONE", {UserField("assignee", Roster(3))}));
+    CHECK(FieldCatalogCache::FieldCatalogSnapshotSavedUnix(JiraKey("ONE")) > 0);
+    nlohmann::json root = ReadCacheFile();
+    REQUIRE(root.erase("user_lists") == 1); // what an older build does to a key it does not know
+    WriteCacheFile(root);
+    std::int64_t savedUnix = -1;
+    CHECK(LoadJira("ONE", &savedUnix).size() == 1);
+    CHECK(savedUnix == 0);
+    CHECK(FieldCatalogCache::FieldCatalogSnapshotSavedUnix(JiraKey("ONE")) == 0);
+    // Nor does the copy that a fetch without users makes of it.
+    TrackerField assignee = UserField("assignee", {});
+    assignee.OptionsIncomplete = true;
+    REQUIRE(SaveJira("ONE", {assignee}));
+    CHECK(FieldCatalogCache::FieldCatalogSnapshotSavedUnix(JiraKey("ONE")) == 0);
+}
+
+TEST_CASE("FieldCatalogCache: saved components and issue types stand in only for the ones that did not load (#2933)") {
+    smatchet_tests::TestEnvGuard env;
+    const auto field = [](const std::string& id, bool incomplete) {
+        TrackerField f;
+        f.Id = id;
+        f.OptionsIncomplete = incomplete;
+        return f;
+    };
+    const auto issueType = [](const std::string& project, const std::string& name) {
+        TrackerIssueTypeCreateMeta meta;
+        meta.ProjectKey = project;
+        meta.IssueTypeName = name;
+        return meta;
+    };
+    TrackerComponent ui;
+    ui.Id = "1";
+    ui.Name = "UI";
+    TrackerComponent core;
+    core.Id = "2";
+    core.Name = "Core";
+    std::string error;
+    REQUIRE(FieldCatalogCache::SaveFieldCatalogSnapshot(
+        JiraKey("ONE"), "Jira", "big.example", "ONE", 16, {field("components", false), field("priority", false)},
+        {ui, core}, {issueType("ONE", "Bug"), issueType("OTHER", "Task")}, error));
+
+    TrackerFieldCatalogResult fetched;
+    SUBCASE("components that loaded in part are completed") {
+        fetched.Fields = {field("components", true), field("priority", false)};
+        fetched.Components = {ui};
+        FieldCatalogCache::FillIncompleteOptionsFromSnapshot(JiraConfig(), "ONE", fetched);
+        REQUIRE(fetched.Components.size() == 2);
+        CHECK(fetched.Components[1].Name == "Core");
+    }
+    SUBCASE("components that loaded are left alone, also when there are none") {
+        fetched.Fields = {field("components", false), field("priority", true)};
+        FieldCatalogCache::FillIncompleteOptionsFromSnapshot(JiraConfig(), "ONE", fetched);
+        CHECK(fetched.Components.empty());
+    }
+    SUBCASE("issue types come from the same project only") {
+        fetched.Fields = {field("priority", true)};
+        FieldCatalogCache::FillIncompleteOptionsFromSnapshot(JiraConfig(), "ONE", fetched);
+        REQUIRE(fetched.IssueTypeMeta.size() == 1);
+        CHECK(fetched.IssueTypeMeta[0].IssueTypeName == "Bug");
+    }
+    SUBCASE("a project key typed in lower case is the same project") {
+        TrackerFieldCatalogResult lower;
+        lower.Fields = {field("priority", true)};
+        REQUIRE(FieldCatalogCache::SaveFieldCatalogSnapshot(JiraKey("one"), "Jira", "big.example", "one", 16,
+                                                            {field("priority", false)}, {}, {issueType("ONE", "Bug")},
+                                                            error));
+        FieldCatalogCache::FillIncompleteOptionsFromSnapshot(JiraConfig(), "one", lower);
+        CHECK(lower.IssueTypeMeta.size() == 1);
+    }
+    SUBCASE("issue types that loaded are left alone") {
+        fetched.Fields = {field("priority", true)};
+        fetched.IssueTypeMeta = {issueType("ONE", "Story")};
+        FieldCatalogCache::FillIncompleteOptionsFromSnapshot(JiraConfig(), "ONE", fetched);
+        REQUIRE(fetched.IssueTypeMeta.size() == 1);
+        CHECK(fetched.IssueTypeMeta[0].IssueTypeName == "Story");
+    }
+}

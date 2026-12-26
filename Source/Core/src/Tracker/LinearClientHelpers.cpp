@@ -2,7 +2,9 @@
 #include "Tracker/TrackerHttpPure.h"
 
 #include "Json/BoundedJsonParse.h"
+#include "StringUtil.h"
 
+#include <algorithm>
 #include <cctype>
 #include <limits>
 #include <string>
@@ -188,6 +190,70 @@ bool LinearResponseHasErrors(const nlohmann::json& parsed, std::string& outMessa
         outMessage += messages[i];
     }
     return !outMessage.empty();
+}
+
+TrackerErrorKind LinearErrorsKind(const nlohmann::json& parsed) {
+    if (!parsed.is_object()) {
+        return TrackerErrorKind::None;
+    }
+    const nlohmann::json::const_iterator errors = parsed.find("errors");
+    if (errors == parsed.end() || !errors->is_array()) {
+        return TrackerErrorKind::None;
+    }
+    for (const nlohmann::json& error : *errors) {
+        if (!error.is_object()) {
+            continue;
+        }
+        const nlohmann::json::const_iterator extensions = error.find("extensions");
+        if (extensions == error.end() || !extensions->is_object()) {
+            continue;
+        }
+        for (const char* key : {"code", "type"}) {
+            const nlohmann::json::const_iterator value = extensions->find(key);
+            if (value == extensions->end() || !value->is_string()) {
+                continue;
+            }
+            const std::string name = ToLowerAsciiCopy(value->get_ref<const std::string&>());
+            if (name == "ratelimited") {
+                return TrackerErrorKind::RateLimited;
+            }
+            if (name == "authentication_error" || name == "authentication error" || name == "forbidden") {
+                return TrackerErrorKind::Auth;
+            }
+        }
+    }
+    return TrackerErrorKind::None;
+}
+
+std::string BuildLinearIssueUrl(const std::string& workspaceUrl, const std::string& issueKey) {
+    ParsedLinearIssueKey key;
+    if (!ParseLinearIssueKey(issueKey, key)) {
+        return std::string();
+    }
+    std::string url = TrimCopyAsciiWhitespace(workspaceUrl);
+    std::string::size_type hostStart = url.find("://");
+    if (hostStart == std::string::npos) {
+        url.insert(0, "https://");
+        hostStart = url.find("://");
+    }
+    // The link is also copied and stored, where nothing checks it again: only a plain https address will do.
+    const bool plain = std::all_of(url.begin(), url.end(), [](char c) {
+        return c > ' ' && c < 0x7f && c != '@' && c != '\\' && c != '"' && c != '<' && c != '>';
+    });
+    if (!plain || !EqualsIgnoreCaseAscii(url.substr(0, hostStart), "https")) {
+        return std::string();
+    }
+    hostStart += 3;
+    // The host, then exactly one path part: the workspace.
+    const std::string::size_type hostEnd = url.find('/', hostStart);
+    if (hostEnd == std::string::npos || hostEnd == hostStart) {
+        return std::string();
+    }
+    const std::string::size_type workspaceEnd = (std::min)(url.find_first_of("/?#", hostEnd + 1), url.size());
+    if (workspaceEnd == hostEnd + 1) {
+        return std::string();
+    }
+    return url.substr(0, workspaceEnd) + "/issue/" + issueKey;
 }
 
 std::string ExtractLinearErrorMessage(int httpStatus, const std::string& body) {

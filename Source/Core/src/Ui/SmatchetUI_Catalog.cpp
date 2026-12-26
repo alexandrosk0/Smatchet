@@ -8,6 +8,7 @@
 #include "CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "ConfigSaveWorker.h"
+#include "FieldCatalogCache.h"
 #include "Logger.h"
 #include "LookupPayloadsPure.h"
 #include "NavigationHistory.h"
@@ -38,11 +39,9 @@ static std::string ResolveCatalogProjectKey(const std::shared_ptr<ITrackerBacken
                                             std::string());
 }
 
-// The grid's catalog fetch, run on a worker: fills `result`, which the UI thread applies.
-static void FetchGridFieldCatalogInto(FieldCatalogFetchResult& result, const TrackerConfig& fetchCfg,
-                                      const std::string& activeViewJql,
-                                      const std::shared_ptr<ITrackerBackend>& latchedBackend,
-                                      const std::string& cacheBackendKey) {
+void FetchGridFieldCatalogInto(FieldCatalogFetchResult& result, const TrackerConfig& fetchCfg,
+                               const std::string& activeViewJql, const std::shared_ptr<ITrackerBackend>& latchedBackend,
+                               const std::string& cacheBackendKey) {
     result.BackendKey = ConfigManager::NormalizeViewsBackendKey(fetchCfg.TrackerType);
     result.CacheBackendKey = cacheBackendKey;
     const std::shared_ptr<ITrackerBackend> backend = latchedBackend;
@@ -70,6 +69,7 @@ static void FetchGridFieldCatalogInto(FieldCatalogFetchResult& result, const Tra
         return;
     }
     catalog = std::move(catalogResult.value());
+    FieldCatalogCache::FillIncompleteOptionsFromSnapshot(fetchCfg, projectKey, catalog);
     result.Fields = std::move(catalog.Fields);
     result.Components = std::move(catalog.Components);
     result.IssueTypeMeta = std::move(catalog.IssueTypeMeta);
