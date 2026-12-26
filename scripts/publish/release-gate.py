@@ -58,12 +58,22 @@ PAGE_SIZE = 100
 # 50 pages of 100: far above what one commit carries. Past it something is wrong
 # with the request, and guessing would be failing open.
 MAX_PAGES = 50
+# GitHub serves at most this many workflow runs of a filtered listing, then empty pages.
+LISTING_CAP = int(os.environ.get("RELEASE_GATE_LISTING_CAP", "1000"))
 # How long a dispatched or re-run lane may take to show up before it is called lost.
 START_GRACE_SECONDS = 600
 
 
 class GateError(Exception):
     """The gate could not decide. Always a refusal."""
+
+
+class ListingCut(GateError):
+    """A listing that GitHub cut short. `items` is the part that was served."""
+
+    def __init__(self, message, items):
+        super().__init__(message)
+        self.items = items
 
 
 # --------------------------------------------------------------------------- manifest
@@ -104,6 +114,10 @@ def load_manifest(path):
                 raise GateError("%s: ignored workflow %s needs a \"reason\"" % (path, name))
             if cls == "required":
                 _check_required_entry(path, name, entry)
+                stray = set(entry.get("proof_events") or ()) - set(manifest["counted_events"])
+                if stray:
+                    raise GateError("%s: %s \"proof_events\" names events that are not counted: %s"
+                                    % (path, name, ", ".join(sorted(stray))))
     if not workflows["required"]:
         raise GateError("%s: no required workflow, so nothing would have to pass" % path)
     return manifest
@@ -121,6 +135,12 @@ def _check_required_entry(path, name, entry):
             raise GateError("%s: optional job \"%s\" of %s needs a reason" % (path, job, name))
         if job in jobs:
             raise GateError("%s: job \"%s\" of %s is both required and optional" % (path, job, name))
+    proof = entry.get("proof_events")
+    if proof is not None:
+        if not isinstance(proof, list) or not proof or not all(isinstance(event, str) for event in proof):
+            raise GateError("%s: %s \"proof_events\" must be a non-empty list of event names" % (path, name))
+        if not str(entry.get("proof_events_reason", "")).strip():
+            raise GateError("%s: %s \"proof_events\" needs a \"proof_events_reason\"" % (path, name))
     dispatch = entry.get("dispatch")
     if dispatch is not None:
         inputs = dispatch.get("inputs", {}) if isinstance(dispatch, dict) else None
@@ -208,6 +228,10 @@ def evaluate(manifest, snapshot, ref=None):
                 "run %s was started by event \"%s\", which the manifest neither counts nor ignores" % (run.get("id"), event),
                 "add the event to counted_events or ignored_events in scripts/publish/release-gate.json"))
             continue
+        # A lane whose runs from some events hide a failure (a step that may not
+        # fail a pull request) is proven only by a run from an event it names.
+        if not _is_proof_event(manifest, workflow, event):
+            continue
         if not isinstance(run.get("id"), int):
             raise GateError("a run of %s has no numeric id" % workflow)
         _require_known_status(run, "run %s of %s" % (run.get("id"), workflow))
@@ -250,6 +274,12 @@ def evaluate(manifest, snapshot, ref=None):
 
     blockers.extend(_judge_other_checks(snapshot))
     return {"sha": sha, "proven": not blockers, "blockers": blockers, "passed": passed}
+
+
+def _is_proof_event(manifest, workflow, event):
+    """False for a run of a required workflow from an event its entry does not accept as proof."""
+    proof_events = manifest["workflows"]["required"].get(workflow, {}).get("proof_events")
+    return proof_events is None or event in proof_events
 
 
 def _deciding_run(runs):
@@ -376,8 +406,11 @@ def gh_json(path):
         raise GateError("`gh api %s` did not return JSON" % path)
 
 
-def gh_pages(path, list_key):
-    """All items of a paged list endpoint. `list_key` None means the body is the list."""
+def gh_pages(path, list_key, cap=None):
+    """All items of a paged list endpoint. `list_key` None means the body is the list.
+
+    `cap` is for an endpoint that stops at that many results without saying so (the runs
+    listing): reaching it raises ListingCut. Every endpoint is also held to its total_count."""
     separator = "&" if "?" in path else "?"
     items = []
     for page in range(1, MAX_PAGES + 1):
@@ -387,8 +420,35 @@ def gh_pages(path, list_key):
             raise GateError("`gh api %s` returned an unexpected shape" % path)
         items.extend(chunk)
         if len(chunk) < PAGE_SIZE:
+            # A short list must not be read as complete.
+            total = body.get("total_count") if isinstance(body, dict) else None
+            if (cap is not None and len(items) >= cap) or (isinstance(total, int) and total > len(items)):
+                raise ListingCut("`gh api %s` returned %d results and there are more; the list is cut short, "
+                                 "so it proves nothing" % (path, len(items)), items)
             return items
     raise GateError("`gh api %s` did not end within %d pages" % (path, MAX_PAGES))
+
+
+def _list_runs(manifest, repo, sha):
+    """Every run on the commit that the decision can depend on.
+
+    One listing of every event is the normal case. A commit with more runs than GitHub
+    serves (dozens of ignored-event runs attach to each default-branch commit) is read per
+    counted event instead; each of those listings must be complete. The runs of unclassified
+    events found in the cut listing are kept, so they still refuse."""
+    base = "repos/%s/actions/runs?head_sha=%s" % (repo, sha)
+    try:
+        return gh_pages(base, "workflow_runs", cap=LISTING_CAP)
+    except ListingCut as cut:
+        known = set(manifest["counted_events"]) | set(manifest["ignored_events"])
+        by_id = {}
+        strays = [run for run in cut.items if not isinstance(run, dict) or run.get("event") not in known]
+        for event in manifest["counted_events"]:
+            for run in gh_pages("%s&event=%s" % (base, event), "workflow_runs", cap=LISTING_CAP):
+                if not isinstance(run, dict) or run.get("event") != event:
+                    raise GateError("the runs list for event %s holds something else" % event)
+                by_id[run.get("id")] = run
+        return strays + list(by_id.values())
 
 
 def collect(manifest, repo, sha):
@@ -396,10 +456,14 @@ def collect(manifest, repo, sha):
     # One listing for the commit, every event: a run from an event the manifest does
     # not classify has to be seen to be refused.
     runs = []
-    for run in gh_pages("repos/%s/actions/runs?head_sha=%s" % (repo, sha), "workflow_runs"):
+    for run in _list_runs(manifest, repo, sha):
         if not isinstance(run, dict):
             raise GateError("the runs list holds a non-object")
         if run.get("event") in manifest["ignored_events"]:
+            continue
+        # Dropped here as in evaluate(), so the job lists fetched below and the
+        # "has a new run shown up" test are about runs that can be proof.
+        if not _is_proof_event(manifest, _workflow_file(run.get("path")), run.get("event")):
             continue
         runs.append({key: run.get(key) for key in
                      ("id", "path", "event", "status", "conclusion", "run_attempt", "head_sha", "html_url")})

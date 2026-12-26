@@ -31,7 +31,8 @@ fi
 OUT="$(bats --tap "$BATS_FILE" 2>&1)"
 RC=$?
 echo "$OUT"
-PASSED=$(printf '%s\n' "$OUT" | grep -cE '^ok [0-9]+' || true)
+# A skipped test (jq missing) is not a pass: left out, an all-skipped run hits the zero-run floor.
+PASSED=$(printf '%s\n' "$OUT" | grep -E '^ok [0-9]+' | grep -civE '# skip' || true)
 FAILED=$(printf '%s\n' "$OUT" | grep -cE '^not ok [0-9]+' || true)
 echo "Passed: ${PASSED}  Failed: ${FAILED}"
 # Zero-run floor (fail-open shape Z): a bats suite that parses to ZERO tests

@@ -72,6 +72,8 @@
       },
       "fuzz-smoke.yml": {
         "dispatch": {"inputs": {}},
+        "proof_events": ["workflow_dispatch", "schedule"],
+        "proof_events_reason": "On pull_request the fuzz step may not fail the job (continue-on-error), so a crash leaves a green run. Such a run can sit on a default-branch commit after a merge commit or a rebase merge.",
         "required_jobs": ["Fuzz smoke (Linux libFuzzer)"]
       }
     },

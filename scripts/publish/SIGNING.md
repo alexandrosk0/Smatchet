@@ -202,6 +202,21 @@ Things to know before tagging:
   otherwise), or delete the draft.
 - The run summary of `prove-commit` has a table with one row per lane and a "what to do" column.
 
+### What the gates do not cover
+
+- **One release at a time.** Each package's file list is compared with the newest published
+  release at the time `verify-shipped` runs. Two tags released at the same moment are both
+  compared with the same older release. Finish one release before starting the next.
+- **`Linear live smoke` passes without its sandbox key.** The lane exits green when the
+  `LINEAR_TEST_API_KEY` secret is absent, and the gate reads a green job as a pass. Before a
+  release, open the lane's log for the tagged commit and check that it talked to Linear.
+- **The fuzz lane counts only when dispatched or scheduled.** On a pull request its fuzz step
+  cannot fail the job, so `release-gate.json` names the events that prove it (`proof_events`).
+  A lane that gains such a step needs the same entry.
+- **Draft files are compared, then published.** `publish` checks the draft's files against the
+  tested ones and then makes that same release (by id) public. Someone with write access who
+  replaces a file between the two steps is not detected; do not edit a draft while a run is going.
+
 ### Overriding the commit proof
 
 A manual run can set `allow_unproven_commit=true`. `prove-commit` then still reads and prints

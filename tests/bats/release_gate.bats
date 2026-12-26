@@ -447,3 +447,84 @@ _assets_case() {
     run python3 "$GATE" assets-match --sums "$W/a/SHA256SUMS.txt" --assets "$W/bad.json"
     [ "$status" -eq 1 ]
 }
+
+# ---------------------------------------------------------------- proof events, cut-short listings
+
+@test "a pull_request run of the fuzz lane is not proof: its fuzz step cannot fail the job" {
+    _edit '(.runs[] | select(.path | endswith("/fuzz-smoke.yml")) | .event) = "pull_request"'
+    _eval "$W/case.json"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"fuzz-smoke.yml"*"no run of this workflow"* ]]
+    [[ "$output" == *"gh workflow run fuzz-smoke.yml --ref v9.9.9"* ]]
+}
+
+@test "a green pull_request fuzz run does not hide the dispatched run that failed" {
+    _edit --arg sha "$SHA" '.runs += [{id: 990001, path: ".github/workflows/fuzz-smoke.yml", event: "pull_request",
+        status: "completed", conclusion: "success", run_attempt: 1, head_sha: $sha, html_url: "u"}]
+      | .jobs["990001"] = [{name: "Fuzz smoke (Linux libFuzzer)", status: "completed", conclusion: "success"}]
+      | (.runs[] | select((.path | endswith("/fuzz-smoke.yml")) and .event == "workflow_dispatch") | .conclusion) = "failure"'
+    _eval "$W/case.json"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"fuzz-smoke.yml"* ]]
+}
+
+@test "a pull_request run still proves a lane that names no proof events" {
+    _edit '(.runs[] | select(.path | endswith("/tsan-linux-nightly.yml")) | .event) = "pull_request"'
+    _eval "$W/case.json"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "manifest: proof_events must be counted events and carry a reason" {
+    jq '.workflows.required["fuzz-smoke.yml"].proof_events = ["workflow_run"]' "$MANIFEST" > "$W/m.json"
+    run python3 "$GATE" evaluate --manifest "$W/m.json" --ref v9.9.9 --snapshot "$W/green.json"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"not counted"* ]]
+    jq 'del(.workflows.required["fuzz-smoke.yml"].proof_events_reason)' "$MANIFEST" > "$W/m.json"
+    run python3 "$GATE" evaluate --manifest "$W/m.json" --ref v9.9.9 --snapshot "$W/green.json"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"proof_events_reason"* ]]
+}
+
+@test "run: a newer pull_request fuzz run does not hide the dispatched run or its jobs" {
+    _edit --arg sha "$SHA" '.runs += [{id: 990001, path: ".github/workflows/fuzz-smoke.yml", event: "pull_request",
+        status: "completed", conclusion: "success", run_attempt: 1, head_sha: $sha, html_url: "u"}]
+      | .jobs["990001"] = [{name: "Fuzz smoke (Linux libFuzzer)", status: "completed", conclusion: "success"}]'
+    FAKE_GH_PHASES="$W/case.json" _gate_run
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"is proven"* ]]
+}
+
+@test "run: a listing that says there are more results than it served is refused" {
+    FAKE_GH_PHASES="$W/green.json" FAKE_GH_TOTAL_COUNT_EXTRA=1 _gate_run
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"cut short"* ]] || { echo "$output"; false; }
+    [[ "$output" != *"is proven"* ]]
+}
+
+@test "run: a commit with more runs than GitHub lists is read per counted event" {
+    FAKE_GH_PHASES="$W/green.json" FAKE_GH_RUNS_CAP=15 RELEASE_GATE_LISTING_CAP=15 _gate_run
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"is proven"* ]]
+}
+
+@test "run: a red lane beyond the cut of the run listing still refuses" {
+    # The fake serves the first 15 runs; the nightly lanes are appended, so the last one is past the cut.
+    jq '(.runs[-1].conclusion) = "failure"' "$W/green.json" > "$W/case.json"
+    FAKE_GH_PHASES="$W/case.json" FAKE_GH_RUNS_CAP=15 RELEASE_GATE_LISTING_CAP=15 _gate_run
+    [ "$status" -ne 0 ] || { echo "$output"; false; }
+    [[ "$output" != *"is proven"* ]]
+}
+
+@test "run: an unclassified event in a cut run listing still refuses" {
+    jq --arg sha "$SHA" '.runs = [{id: 5, path: ".github/workflows/build-and-test.yml", event: "deployment",
+        status: "completed", conclusion: "success", run_attempt: 1, head_sha: $sha, html_url: "u"}] + .runs' "$W/green.json" > "$W/case.json"
+    FAKE_GH_PHASES="$W/case.json" FAKE_GH_RUNS_CAP=15 RELEASE_GATE_LISTING_CAP=15 _gate_run
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"deployment"* ]] || { echo "$output"; false; }
+}
+
+@test "run: a per-event listing that is itself cut short is refused" {
+    FAKE_GH_PHASES="$W/green.json" FAKE_GH_RUNS_CAP=5 RELEASE_GATE_LISTING_CAP=5 _gate_run
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"cut short"* ]] || { echo "$output"; false; }
+}

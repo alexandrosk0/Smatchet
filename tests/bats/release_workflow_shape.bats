@@ -351,3 +351,17 @@ PY
     _lint
     [ "$status" -eq 2 ]
 }
+
+@test "publishing by tag name instead of the checked release id is refused" {
+    _swap "$RELEASE" '          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${release_id}" -f tag_name="$PARAM_TAG" -F draft=false -F prerelease="$prerelease" --silent' '          gh release edit "$PARAM_TAG" --repo "$GITHUB_REPOSITORY" --prerelease="$prerelease" --draft=false'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"no longer has the line"* ]]
+}
+
+@test "a workflow with a repeated mapping key is refused, not read as its last value" {
+    _swap "$RELEASE" $'\npermissions:\n  contents: read\n' $'\npermissions:\n  contents: read\n  contents: read\n'
+    _lint
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"duplicate key"* ]]
+}

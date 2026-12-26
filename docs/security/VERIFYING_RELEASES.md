@@ -125,9 +125,9 @@ Expect `Dynamic base`, `NX compatible`, `High Entropy Virtual Addresses` and Con
 
 ## What the release workflow checked before publishing
 
-The four checks above tell you that a file is the one the release workflow built. They do not tell you how much testing stood behind it. For releases made after this section was added, the workflow publishes only when all of this held for the exact commit and the exact files:
+The four checks above tell you that a file is the one the release workflow built. They do not tell you how much testing stood behind it. For releases made after this section was added, the workflow publishes only when all of this held for the exact commit and the exact files (the first point can be waived by the maintainer for one run, with a written reason; the other three cannot):
 
-- every CI lane on the tagged commit passed, including the lanes that run after a merge and the nightly lanes (sanitizers, fuzzing, UI monkey, performance), which are run against the tag; a cancelled or skipped lane does not count;
+- every required CI lane on the tagged commit passed, including the lanes that run after a merge and the nightly lanes (sanitizers, fuzzing, UI monkey, performance), which are run against the tag; a cancelled or skipped lane does not count. A lane that only starts when certain files change is held to its result when it ran on that commit, and is not required to have run;
 - the packages attached to the release were themselves installed, started and exercised on DX12, and their file lists were compared with the previous release;
 - the unit tests and the UI test suite passed on a build with the release's optimisation settings;
 - the files made public are byte-for-byte the files that were tested.

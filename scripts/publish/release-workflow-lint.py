@@ -96,7 +96,7 @@ PINNED_LINES = {
         "fi",
         "python3 scripts/publish/release-gate.py assets-match \\",
         '--sums tested-assets/SHA256SUMS.txt --assets "$RUNNER_TEMP/assets.json"',
-        'gh release edit "$PARAM_TAG" --repo "$GITHUB_REPOSITORY" --prerelease="$prerelease" --draft=false',
+        'gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${release_id}" -f tag_name="$PARAM_TAG" -F draft=false -F prerelease="$prerelease" --silent',
     ],
 }
 # preset -> (kinds it must exist as, options that must be ON, options that must not be ON)
@@ -118,9 +118,27 @@ WRITE_SCOPES_ALLOWED = {
 }
 
 
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """SafeLoader that refuses a mapping with a repeated key. PyYAML keeps the last
+    value and GitHub rejects the file, so a silent pass here would be a false one."""
+
+    def construct_mapping(self, node, deep=False):
+        seen = set()
+        for key_node, _ in node.value:
+            if key_node.tag == "tag:yaml.org,2002:merge":
+                continue
+            key = self.construct_object(key_node, deep=True)
+            if key in seen:
+                raise yaml.constructor.ConstructorError(
+                    "while constructing a mapping", node.start_mark,
+                    "found duplicate key %r" % (key,), key_node.start_mark)
+            seen.add(key)
+        return super().construct_mapping(node, deep=deep)
+
+
 def load_yaml(path):
     with open(path, "r", encoding="utf-8") as handle:
-        return yaml.safe_load(handle)
+        return yaml.load(handle, Loader=_UniqueKeyLoader)  # a SafeLoader subclass
 
 
 def triggers(workflow):

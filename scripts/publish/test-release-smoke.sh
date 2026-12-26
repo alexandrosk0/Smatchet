@@ -219,6 +219,16 @@ require_valid_signature() {
 # launch_package <exe>: start the app once and ask it for its version through the CLI. The
 # app runs on a throwaway profile; the renderer is whatever SMATCHET_RENDERER selects (the
 # shipped default, DX12, when unset).
+# Ends the processes started from this exact file. Not by image name: that would also end
+# a Smatchet the person running this script has open.
+kill_started_from() {
+    local native
+    native="$(cygpath -wa "$1" 2>/dev/null)" || return 0
+    MSYS_NO_PATHCONV=1 powershell.exe -NoProfile -NonInteractive -Command \
+        "Get-CimInstance Win32_Process | Where-Object { \$_.ExecutablePath -eq '${native//\'/\'\'}' } | ForEach-Object { Stop-Process -Id \$_.ProcessId -Force -ErrorAction SilentlyContinue }" \
+        >/dev/null 2>&1 || true
+}
+
 launch_package() {
     local exe="$1" profile out rc=0
     [ "$LAUNCH_PACKAGES" -eq 1 ] || return 0
@@ -226,7 +236,7 @@ launch_package() {
     out="$profile/launch.log"
     SMATCHET_USER_DATA="$(cygpath -m "$profile" 2>/dev/null || printf '%s' "$profile")" \
         timeout -k 5 120 "$exe" cmd app.version --spawn --yes >"$out" 2>&1 </dev/null || rc=$?
-    taskkill //F //IM "$(basename "$exe")" //T >/dev/null 2>&1 || true
+    kill_started_from "$exe"
     if [ "$rc" -ne 0 ] || ! grep -Eq '"ok"[[:space:]]*:[[:space:]]*true' "$out"; then
         cat "$out" >&2 || true
         die "$(basename "$exe") did not start and answer app.version (exit $rc, renderer ${SMATCHET_RENDERER:-default})."

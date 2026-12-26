@@ -11,6 +11,8 @@ and records every POST. Driven by environment variables:
   FAKE_GH_FAIL_ON  substring of a path: that call exits 1.
   FAKE_GH_FAIL_FIRST  number of calls that fail before calls start to succeed.
   FAKE_GH_GARBAGE_ON  substring of a path: that call prints text that is not JSON.
+  FAKE_GH_TOTAL_COUNT_EXTRA  number added to every runs listing's total_count (a cut-short list).
+  FAKE_GH_RUNS_CAP  the unfiltered runs listing serves only this many runs (GitHub's listing cap).
   FAKE_GH_POST_ERRORS  set: every POST is logged (accepted) and then exits 1.
 """
 import json
@@ -64,7 +66,14 @@ def main(argv):
 
     route = parts.path
     if route.endswith("/actions/runs"):
-        body = {"workflow_runs": paged(snapshot["runs"])}
+        listed = snapshot["runs"]
+        if "event" in query:
+            listed = [r for r in listed if r.get("event") == query["event"][0]]
+        else:
+            # GitHub serves only the newest FAKE_GH_RUNS_CAP runs of the unfiltered listing.
+            listed = listed[:int(os.environ.get("FAKE_GH_RUNS_CAP", str(len(listed) + 1)))]
+        extra = int(os.environ.get("FAKE_GH_TOTAL_COUNT_EXTRA", "0"))
+        body = {"workflow_runs": paged(listed), "total_count": len(listed) + extra}
     elif route.endswith("/jobs"):
         run_id = route.split("/")[-2]
         body = {"jobs": paged(snapshot["jobs"].get(run_id, []))}

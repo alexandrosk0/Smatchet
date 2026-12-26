@@ -85,9 +85,13 @@ while [ "$attempt" -lt "$ATTEMPTS" ]; do
         *\ *)
             passed="${parsed%% *}"
             failed="${parsed##* }"
-            if [ "$passed" -eq 0 ]; then
+            # A counted failure is a result, never a reason to try again: only an
+            # attempt that ran no test at all is broken.
+            if [ "$failed" -ne 0 ]; then
+                status=fail
+            elif [ "$passed" -eq 0 ]; then
                 status=broken
-            elif [ "$failed" -ne 0 ] || [ "$rc" -ne 0 ]; then
+            elif [ "$rc" -ne 0 ]; then
                 status=fail
             else
                 status=ok
