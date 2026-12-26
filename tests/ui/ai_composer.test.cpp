@@ -30,6 +30,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -485,6 +486,26 @@ void RegisterArrowsInMultilineText(ImGuiTestEngine* engine) {
         ctx->KeyChars("Y");
         ctx->Yield(2);
         IM_CHECK_STR_EQ(g_ui.assistantInputBuf.c_str(), "abX\nabY");
+    };
+}
+
+float BoxHeight(ImGuiTestContext* ctx) { return ctx->ItemInfo(kAiInputRef).RectFull.GetHeight(); }
+
+/// Text of `lines` lines in the message box.
+void PutLinesInBox(ImGuiTestContext* ctx, int lines) {
+    smatchet::ai::AiComposerSetText(g_ui, std::string(static_cast<std::size_t>(lines - 1), '\n') + "end");
+    ctx->Yield(3);
+}
+
+// The box is 4 lines tall while its text takes no more.
+void RegisterShortTextKeepsTheBoxSmall(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiComposer", "ShortText_BoxIsFourLinesTall");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        ComposerCase c(ctx);
+        IM_CHECK(c.Ready());
+        IM_CHECK_LT(std::fabs(BoxHeight(ctx) - ImGui::GetFontSize() * 4.0f), 1.0f);
+        PutLinesInBox(ctx, 3);
+        IM_CHECK_LT(std::fabs(BoxHeight(ctx) - ImGui::GetFontSize() * 4.0f), 1.0f);
     };
 }
 
@@ -1117,6 +1138,7 @@ extern "C" void SmatchetRegisterAiComposerTests(ImGuiTestEngine* engine) {
     RegisterQueueHeldWhenBoxIsFull(engine);
     RegisterPromptRecall(engine);
     RegisterArrowsInMultilineText(engine);
+    RegisterShortTextKeepsTheBoxSmall(engine);
     RegisterSlashCommands(engine);
 #if defined(SMATCHET_WITH_WHISPER)
     RegisterDictationWithPanelClosed(engine);
