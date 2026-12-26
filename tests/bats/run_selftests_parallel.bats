@@ -75,6 +75,55 @@ _headings() {
     grep -q '^ALL SUITES  Passed: 9  Failed: 0  Scripts: 4 ' <<<"$output"
 }
 
+@test "a worker that dies reds the run and its suites are reported without a result" {
+    # suite -> subshell capturing the output -> test-all.sh -> worker
+    _suite "$CORE/test-aaa-killer.sh" 'p=$$; for _ in 1 2 3; do p="$(ps -o ppid= -p "$p" | tr -d " ")"; done; kill -KILL "$p"; sleep 30'
+    _parallel --jobs 1
+    [ "$status" -eq 1 ]
+    grep -q 'a worker ended abnormally' <<<"$output"
+    grep -q '^  - agent-layer/agents/scripts/core/test-aaa-killer.sh (no result)$' <<<"$output"
+    grep -q '^  - scripts/dev/test-one.sh (no result)$' <<<"$output"
+}
+
+@test "a suite that is not run exactly once reds the run" {
+    printf 'echo "AGGREGATE  Passed: 1  Failed: 0  Scripts: 2"\n' > "$DEV/test-all.sh"
+    _parallel --jobs 1
+    [ "$status" -eq 1 ]
+    [ "$(grep -c '(ran 2 suites instead of one)$' <<<"$output")" -eq 3 ]
+}
+
+@test "a cancelled run has named the hanging suite and leaves nothing behind" {
+    export HUNG="$BATS_TEST_TMPDIR/hung"
+    _suite "$DEV/test-hang.sh" 'echo "$$" > "$HUNG.tmp"; mv "$HUNG.tmp" "$HUNG"; sleep 60; echo "Passed: 1  Failed: 0"'
+    bash "$DEV/run-selftests-parallel.sh" --jobs 4 > "$BATS_TEST_TMPDIR/log" 2>&1 3>&- &
+    runner=$!
+    for _ in $(seq 200); do [ -s "$HUNG" ] && break; sleep 0.1; done
+    [ -s "$HUNG" ]
+    kill -TERM "$runner"
+    rc=0
+    wait "$runner" || rc=$?
+    [ "$rc" -eq 143 ]
+    grep -q 'scripts/dev/test-hang.sh: start$' "$BATS_TEST_TMPDIR/log"
+    for _ in $(seq 50); do kill -0 "$(cat "$HUNG")" 2>/dev/null || break; sleep 0.1; done
+    run kill -0 "$(cat "$HUNG")"
+    [ "$status" -ne 0 ]
+    [ -z "$(ls -A "$TMPDIR")" ]
+}
+
+@test "the runner looks for suites where test-all.sh does" {
+    # The two lists are separate because test-all.sh is mirrored from the agent layer. If this
+    # fails, bring run-selftests-parallel.sh in line with test-all.sh, then update the text here.
+    all="$REPO_ROOT/scripts/dev/test-all.sh"
+    par="$REPO_ROOT/scripts/dev/run-selftests-parallel.sh"
+    glob="-maxdepth 1 -type f -name 'test-*.sh' ! -name 'test-all.sh' | sort)"
+    [ "$(grep -E 'TEST_ROOTS(\+)?=' "$all")" = 'TEST_ROOTS=(scripts/dev "${_ta_layer_prefix}agents/scripts/core" "${_ta_layer_prefix}agents/scripts/project")' ]
+    [ "$(grep -E '^for root in ' "$par")" = 'for root in scripts/dev "${LAYER_PREFIX}agents/scripts/core" "${LAYER_PREFIX}agents/scripts/project"; do' ]
+    [ "$(grep -E '(^|[^_])TESTS\+?=\(|TESTS < ' "$all" | head -n 1)" = "mapfile -t TESTS < <(find \"\${SEARCH_ROOTS[@]}\" $glob" ]
+    [ "$(grep -E 'SUITES < ' "$par")" = "mapfile -t SUITES < <(find \"\${ROOTS[@]}\" $glob" ]
+    # Nothing but --filter may change the list after it is built.
+    [ "$(grep -cE '(^|[^_A-Z])TESTS(\+)?=' "$all")" -eq 1 ]
+}
+
 @test "suites run at the same time, each in its own checkout and TMPDIR" {
     # Each of the two waits until the other has started, so one after the other cannot pass.
     export MEET="$BATS_TEST_TMPDIR/meet"
@@ -130,5 +179,6 @@ echo 'Passed: 0  Failed: 1'; exit 1"
     wf="$REPO_ROOT/.github/workflows/agentic-selftests.yml"
     [ "$(grep -cE '^ +run: bash scripts/dev/run-selftests-parallel\.sh$' "$wf")" -eq 1 ]
     [ "$(grep -cE '^    name: Agentic self-tests \(bats\)$' "$wf")" -eq 1 ]
-    [ "$(grep -c 'continue-on-error' "$wf")" -eq 0 ]
+    [ "$(grep -cE 'continue-on-error|^ +(- )?if:' "$wf")" -eq 0 ]
+    [ "$(grep -cE '^    timeout-minutes: 25$' "$wf")" -eq 1 ]
 }

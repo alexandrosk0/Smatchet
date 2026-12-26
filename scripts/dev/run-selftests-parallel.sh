@@ -4,7 +4,7 @@
 # NOT named test-*.sh ON PURPOSE: test-all.sh enrols that glob, and this script runs
 # the whole of test-all.sh.
 #
-# Only the scheduling is new. Every suite still runs as `test-all.sh --ci --filter <suite>`,
+# Only the scheduling is new. Every suite still runs as `test-all.sh --filter <suite> --ci`,
 # so the skip lists, the environment of a layer suite and the pass / fail rules stay in
 # test-all.sh. A suite runs exactly once, and all of them run even after a failure.
 #
@@ -16,7 +16,8 @@
 # Usage:  bash scripts/dev/run-selftests-parallel.sh [--jobs N]     (default: CPU count)
 #
 # Exit codes: 0 — every suite passed or was skipped by test-all.sh; 1 — a suite failed,
-# gave no result, or did not run exactly once, or no test passed at all; 2 — usage error or no suites found.
+# gave no result or did not run exactly once, or no test passed at all; 2 — usage error or
+# no suites found.
 
 set -euo pipefail
 
@@ -71,12 +72,13 @@ fi
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/selftests.XXXXXX")"
 WORK="$(cd "$WORK" && pwd -P)"
 PIDS=()
+# shellcheck disable=SC2329  # called by the EXIT trap
 cleanup() {
     local pid
+    # The whole process group: the worker, its running suite, and anything a suite left behind.
     for pid in ${PIDS[@]+"${PIDS[@]}"}; do
-        kill "$pid" 2>/dev/null || true
+        kill -KILL -- "-$pid" 2>/dev/null || true
     done
-    # A suite may leave files its worker is still writing; the runner is thrown away anyway.
     rm -rf "${WORK:?}" 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -91,7 +93,7 @@ echo 0 > "$WORK/next"
 # claim — print the index of the next suite nobody has taken; fail when none is left.
 claim() {
     (
-        flock 9
+        flock 9 || exit 1    # the suite then has no result, which is red
         i="$(cat "$WORK/next")"
         [ "$i" -lt "${#SUITES[@]}" ] || exit 1
         echo "$((i + 1))" > "$WORK/next"
@@ -109,6 +111,11 @@ worker() {
         out="$WORK/results/$i.out"
         rc=0
         started=$SECONDS
+        # Named before it runs, so a cancelled job shows which suite was hanging.
+        (
+            flock 9
+            echo "[worker $1] $suite: start"
+        ) 9> "$WORK/print.lock"
         (
             cd "$tree"
             # Both roots absolute and inside this worker's copy: a relative one would follow a
@@ -116,7 +123,7 @@ worker() {
             exec env TMPDIR="$tmp" PROJECT_ROOT="$tree" AGENT_LAYER_ROOT="$tree${LAYER_PREFIX:+/${LAYER_PREFIX%/}}" \
                 bash scripts/dev/test-all.sh --filter "$suite" --ci
         ) > "$out" 2>&1 < /dev/null || rc=$?
-        # Whole outputs, one at a time, as each suite ends: a cancelled job still shows what ran.
+        # Whole outputs, one at a time, as each suite ends.
         (
             flock 9
             cat "$out"
@@ -127,15 +134,16 @@ worker() {
 }
 
 echo "run-selftests-parallel: ${#SUITES[@]} suites, $JOBS at a time"
+set -m    # each worker leads its own process group, which cleanup stops as a whole
 for ((n = 1; n <= JOBS; n++)); do
     worker "$n" &
     PIDS+=("$!")
 done
+set +m
 WORKER_FAILED=0
 for pid in "${PIDS[@]}"; do
     wait "$pid" || WORKER_FAILED=1
 done
-PIDS=()
 
 # The verdict fails closed: a suite counts only with an exit status AND the one-suite
 # aggregate line that test-all.sh prints at its end.
