@@ -135,17 +135,20 @@ TEST_CASE("a batch file is known by its extension, whatever Windows drops after 
 }
 
 TEST_CASE("the path of a batch file may hold what cmd.exe leaves alone in quotes") {
-    using smatchet::executable_search::IsSafeQuotedBatchPath;
-    for (const char* path :
-         {"C:\\R&D\\p4.bat", "C:\\a^b (1)\\p4.bat", "C:\\hey! you!\\p4.bat", "C:\\a,b;c=d\\p4.bat"}) {
+    using smatchet::executable_search::BatchPathForCmd;
+    for (const char* path : {"C:\\R&D\\p4.bat", "C:\\a^b (1)\\p4.bat", "C:\\hey! you!\\p4.bat", "C:\\a,b;c=d\\p4.bat",
+                             "\\\\server\\share\\p4.bat"}) {
         CAPTURE(path);
-        CHECK(IsSafeQuotedBatchPath(path));
+        CHECK(BatchPathForCmd(path) == path);
     }
-    for (const char* path : {"", "C:\\100%\\p4.bat", "C:\\%TEMP%\\p4.bat", "C:\\a\"b\\p4.bat", "C:\\a\nb\\p4.bat"}) {
+    CHECK(BatchPathForCmd("C:/R&D/p4.bat . ") == "C:\\R&D\\p4.bat");
+    CHECK(BatchPathForCmd("//server/share/p4.bat") == "\\\\server\\share\\p4.bat");
+    for (const char* path : {"", "C:\\100%\\p4.bat", "C:\\%TEMP%\\p4.bat", "C:\\a\"b\\p4.bat", "C:\\a\nb\\p4.bat",
+                             "\\\\?\\C:\\p4.bat", "//./C:/p4.bat", "C:\\p4.exe:p4.bat"}) {
         CAPTURE(path);
-        CHECK_FALSE(IsSafeQuotedBatchPath(path));
+        CHECK(BatchPathForCmd(path).empty());
     }
-    CHECK_FALSE(IsSafeQuotedBatchPath(std::string("C:\\p4.bat\0x", 11)));
+    CHECK(BatchPathForCmd(std::string("C:\\p4.bat\0x", 11)).empty());
 }
 
 TEST_CASE("an argument with a control character never goes to a batch file") {
@@ -155,4 +158,14 @@ TEST_CASE("an argument with a control character never goes to a batch file") {
     }
     CHECK(HasCmdMetaCharacter(std::string("a\0b", 3)));
     CHECK_FALSE(HasCmdMetaCharacter("//depot/\xC3\xA9 (1)/a;b,c=d.cpp"));
+}
+
+TEST_CASE("a file from the internet is known by its zone") {
+    using smatchet::executable_search::NamesInternetZone;
+    CHECK(NamesInternetZone("[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=about:internet\r\n"));
+    CHECK(NamesInternetZone("[ZoneTransfer]\nzoneid=4"));
+    for (const char* text : {"", "[ZoneTransfer]\r\nZoneId=0\r\n", "[ZoneTransfer]\r\nZoneId=2", "ZoneId=", "3"}) {
+        CAPTURE(text);
+        CHECK_FALSE(NamesInternetZone(text));
+    }
 }

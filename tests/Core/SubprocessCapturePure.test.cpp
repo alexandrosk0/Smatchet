@@ -90,21 +90,27 @@ TEST_SUITE("SubprocessCapturePure::BuildCommandLineWindows") {
     }
 }
 
+TEST_SUITE("SubprocessCapturePure::BuildBatchParametersWindows") {
+
+    TEST_CASE("there are quotes around the path and around the whole command") {
+        using SubprocessCapturePure::BuildBatchParametersWindows;
+        CHECK(BuildBatchParametersWindows("C:\\R&D\\p4.bat", "a b") == "/d /s /v:off /c \"\"C:\\R&D\\p4.bat\" a b\"");
+        CHECK(BuildBatchParametersWindows("C:\\p4.bat", "") == "/d /s /v:off /c \"\"C:\\p4.bat\"\"");
+    }
+
+    TEST_CASE("an argument for a batch file has quotes unless each character is known to be plain") {
+        using SubprocessCapturePure::BuildArgumentsWindows;
+        CHECK(BuildArgumentsWindows({"a;b", "c d", "e", ""}, true) == "\"a;b\" \"c d\" e \"\"");
+        CHECK(BuildArgumentsWindows({"-c", "//depot/My_x-1.cpp#3", "C:\\a\\b.cpp@12"}, true) ==
+              "-c //depot/My_x-1.cpp#3 C:\\a\\b.cpp@12");
+        CHECK(BuildArgumentsWindows({"//depot/a)else(calc.exe/b.cpp"}, true) == "\"//depot/a)else(calc.exe/b.cpp\"");
+        CHECK(BuildArgumentsWindows({"//depot/a\xC2\xA0-x.cpp"}, true) == "\"//depot/a\xC2\xA0-x.cpp\"");
+        CHECK(BuildArgumentsWindows({"a(b)", "c"}, false) == "a(b) c");
+        CHECK(BuildArgumentsWindows({}, true).empty());
+    }
+}
+
 TEST_SUITE("SubprocessCapturePure::QuoteArgvPosix") {
-
-    TEST_CASE("for a batch file the program is always quoted, and so are arguments cmd.exe would split") {
-        CHECK(SubprocessCapturePure::BuildCommandLineWindows("C:\\R&D\\p4.bat", {"a;b", "c"}, true) ==
-              "\"C:\\R&D\\p4.bat\" \"a;b\" c");
-        CHECK(SubprocessCapturePure::BuildCommandLineWindows("C:\\a b\\p4.bat", {}, true) == "\"C:\\a b\\p4.bat\"");
-    }
-
-    TEST_CASE("a batch file is run by cmd.exe with quotes around the whole line and around the path") {
-        const std::string cmd = "C:\\Windows\\system32\\cmd.exe";
-        CHECK(SubprocessCapturePure::BuildBatchCommandLineWindows(cmd, "C:\\R&D\\p4.bat", {"a;b", "c d", "e", ""}) ==
-              "\"C:\\Windows\\system32\\cmd.exe\" /d /s /v:off /c \"\"C:\\R&D\\p4.bat\" \"a;b\" \"c d\" e \"\"\"");
-        CHECK(SubprocessCapturePure::BuildBatchCommandLineWindows(cmd, "C:\\p4.bat", {}) ==
-              "\"C:\\Windows\\system32\\cmd.exe\" /d /s /v:off /c \"\"C:\\p4.bat\"\"");
-    }
 
     TEST_CASE("empty argv element produces ''") { CHECK(SubprocessCapturePure::QuoteArgvPosix("") == "''"); }
 

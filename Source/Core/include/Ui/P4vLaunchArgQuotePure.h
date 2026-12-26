@@ -35,10 +35,6 @@ template <typename Char> std::basic_string<Char> QuoteWinArg(const std::basic_st
     using String = std::basic_string<Char>;
     const Char quote = static_cast<Char>('"');
     const Char backslash = static_cast<Char>('\\');
-    const Char special[] = {
-        static_cast<Char>(' '), static_cast<Char>('\t'), static_cast<Char>('\n'), static_cast<Char>('\v'), quote,
-        // cmd.exe splits the %1, %2 ... of a batch file at these too; for any other program the quotes change nothing.
-        static_cast<Char>(','), static_cast<Char>(';'), static_cast<Char>('='), static_cast<Char>(0)};
     // CPP_CODE_AUDIT.md #33 (empty argument dropped): an empty `arg` also has no
     // whitespace/quote, so it used to take the bare-token fast path below and return
     // "" (zero characters) — CommandLineToArgvW needs the literal two-character `""`
@@ -48,10 +44,10 @@ template <typename Char> std::basic_string<Char> QuoteWinArg(const std::basic_st
     if (arg.empty()) {
         return String(2, quote);
     }
-    // Bare token with none of those characters: paste verbatim. (A trailing
+    // Bare token: paste verbatim. The program may be a batch file; for any other the quotes change nothing. (A trailing
     // backslash here is harmless because there is no wrap quote to collide
     // with — CommandLineToArgvW treats unquoted backslashes literally.)
-    if (arg.find_first_of(special) == String::npos) {
+    if (smatchet::executable_search::IsBareBatchArgument(arg)) {
         return arg;
     }
     String out;
@@ -108,7 +104,8 @@ inline bool IsShellName(const std::string& program) {
     name.resize(name.find_last_not_of("0123456789") + 1); // python311
     static const std::string kShells =
         " cmd powershell powershell_ise pwsh pwsh-preview bash git-bash git-cmd sh dash ksh csh tcsh zsh "
-        "fish nu busybox wsl wt ssh plink wscript cscript mshta py python perl ruby node ";
+        "fish nu busybox wsl wt ssh plink wscript cscript mshta py pyw python pythonw perl ruby php lua luajit tclsh "
+        "node deno bun ";
     return !name.empty() && kShells.find(" " + name + " ") != std::string::npos;
 }
 
@@ -143,7 +140,8 @@ inline std::vector<std::string> TemplateWords(const std::string& commandTemplate
 /// True for a value that must not be handed to `exe`, which would read part of it as a command. A batch file is run
 /// by cmd.exe. A shell reads the whole line as its own language, so only characters without a meaning in one are let
 /// through; `commandTemplate` ("" for none) names it when another program starts it. The same goes for a template
-/// with `""` in it, since programs differ in what that does to the quotes around a value.
+/// with `""` in it, since programs differ in what that does to the quotes around a value, and for a batch file to one
+/// with an escaped quote (`\"`, `^"`), which cmd.exe counts differently from the program behind it.
 inline bool WouldRunAsCommand(const std::string& exe, const std::string& value,
                               const std::string& commandTemplate = std::string()) {
     const std::vector<std::string> words = detail::TemplateWords(commandTemplate);
@@ -151,9 +149,14 @@ inline bool WouldRunAsCommand(const std::string& exe, const std::string& value,
         commandTemplate.find("\"\"") != std::string::npos) {
         return !detail::IsPlainShellText(value);
     }
-    return (MayRunThroughCmd(exe) ||
-            std::any_of(words.begin(), words.end(), smatchet::executable_search::IsBatchFile)) &&
-           HasCmdMetaCharacter(value);
+    if (!MayRunThroughCmd(exe) && std::none_of(words.begin(), words.end(), smatchet::executable_search::IsBatchFile)) {
+        return false;
+    }
+    // An empty placeholder can bring a backslash and a quote together.
+    const bool escapes = commandTemplate.find('^') != std::string::npos ||
+                         commandTemplate.find("\\\"") != std::string::npos ||
+                         commandTemplate.find("\\{") != std::string::npos;
+    return HasCmdMetaCharacter(value) || (escapes && !detail::IsPlainShellText(value));
 }
 
 /// WouldRunAsCommand for the values `commandTemplate` uses: one that has no placeholder there is never passed on.
@@ -193,10 +196,12 @@ inline std::string FillPlaceholders(const std::string& args, const std::string& 
     // which CommandLineToArgvW reads as a quote character: a value next to one is joined to it instead.
     enum class Closed { No, ByTemplate, ByValue };
     Closed closed = Closed::No;
-    const auto reopen = [&out]() {
+    std::size_t joinedAt = std::string::npos; // where a run was reopened, while only backslashes came after it
+    const auto reopen = [&out, &joinedAt]() {
         out.pop_back();
         const std::size_t text = out.find_last_not_of('\\');    // npos + 1 is 0
         out.resize(out.size() - (out.size() - (text + 1)) / 2); // no longer in front of a quote: no longer doubled
+        joinedAt = out.size();
     };
     for (std::size_t i = 0; i < args.size();) {
         const std::string* value = nullptr;
@@ -224,11 +229,20 @@ inline std::string FillPlaceholders(const std::string& args, const std::string& 
                 }
             }
             closed = delimiter && !inQuotes ? Closed::ByTemplate : Closed::No;
+            if (joinedAt != std::string::npos && c != '\\') {
+                if (c == '"') { // the backslashes before the join are in front of a quote again
+                    const std::size_t text = out.substr(0, joinedAt).find_last_not_of('\\') + 1; // npos + 1 is 0
+                    out.insert(joinedAt, joinedAt - text, '\\');
+                }
+                joinedAt = std::string::npos;
+            }
             out.push_back(c);
             continue;
         }
         i += keySize;
         if (value->empty()) {
+            // Nothing stands between the quoted runs on either side of it, so they are joined as well.
+            closed = closed == Closed::ByTemplate ? Closed::ByValue : closed;
             continue;
         }
         const std::string quoted = inQuotes ? *value : QuoteWinArg(*value);
@@ -243,6 +257,7 @@ inline std::string FillPlaceholders(const std::string& args, const std::string& 
             out += quoted;
         }
         closed = addsQuotes ? Closed::ByValue : Closed::No;
+        joinedAt = std::string::npos;
         backslashes = 0; // no value ends in a backslash (P4vCustomCommandFieldRejected)
     }
     return out;

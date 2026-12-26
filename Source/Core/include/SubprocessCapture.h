@@ -105,6 +105,26 @@ std::wstring BuildInheritedEnvBlock(const std::vector<std::pair<std::string, std
 /// SearchPathW, CreateProcessW and ShellExecuteW a p4.exe in the folder the app was started from would run (#3157).
 /// Launch the returned path, never the bare name. `extensions` are tried in turn on a name without a dot.
 std::wstring ResolveTrustedExecutable(const std::wstring& name, std::initializer_list<const wchar_t*> extensions);
+
+/// What to start, or why not.
+struct PreparedLaunch {
+    enum class Status {
+        Ok,
+        NotFound,
+        BatchPath,  // cmd.exe cannot be given the path of the batch file (BatchPathForCmd)
+        Downloaded, // a batch file from the internet
+        TooLong,    // for the command line of cmd.exe
+        NoCmd,      // cmd.exe itself was not found
+    };
+    Status status = Status::NotFound;
+    std::wstring program; // full path
+    std::wstring parameters;
+};
+
+/// What to give ShellExecuteW for the program at the full path `program` and `parameters`, a quoted line. A batch file
+/// is started through cmd.exe with quotes around its path, which Windows does not reliably add; Windows would then not
+/// warn about a downloaded one, so that is refused. A path without an extension is completed here, never by Windows.
+PreparedLaunch PrepareShellLaunch(const std::wstring& program, const std::wstring& parameters);
 #endif
 
 } // namespace SubprocessCapture

@@ -46,20 +46,29 @@ struct BatchFolder {
         folder = root + L"\\" + name;
         CreateDirectoryW(root.c_str(), nullptr);
         CreateDirectoryW(folder.c_str(), nullptr);
-        const HANDLE file = CreateFileW(Path().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
-        if (file != INVALID_HANDLE_VALUE) {
-            DWORD written = 0;
-            ready = WriteFile(file, text.data(), static_cast<DWORD>(text.size()), &written, nullptr) != FALSE;
-            CloseHandle(file);
-        }
+        ready = Write(L"", text);
     }
     ~BatchFolder() {
+        DeleteFileW((Path() + L":Zone.Identifier").c_str());
         DeleteFileW(Path().c_str());
         RemoveDirectoryW(folder.c_str());
         RemoveDirectoryW(root.c_str()); // fails while another BatchFolder is in it
     }
     BatchFolder(const BatchFolder&) = delete;
     BatchFolder& operator=(const BatchFolder&) = delete;
+
+    /// Writes the batch file, or a stream of it.
+    bool Write(const std::wstring& stream, const std::string& text) const {
+        const HANDLE file =
+            CreateFileW((Path() + stream).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+        if (file == INVALID_HANDLE_VALUE) {
+            return false;
+        }
+        DWORD written = 0;
+        const bool ok = WriteFile(file, text.data(), static_cast<DWORD>(text.size()), &written, nullptr) != FALSE;
+        CloseHandle(file);
+        return ok;
+    }
 
     std::wstring Path() const { return folder + L"\\smatchet_tool.bat"; }
     std::string File() const {
@@ -300,6 +309,84 @@ TEST_SUITE("SubprocessCapture::Run") {
         }
     }
 
+    TEST_CASE("P4V is started as it is, or through cmd.exe when it is a batch file") {
+        using Status = SubprocessCapture::PreparedLaunch::Status;
+        using SubprocessCapture::PrepareShellLaunch;
+        const BatchFolder tool(L"R&D", "@echo ran\r\n");
+        const BatchFolder percent(L"100%", "@echo ran\r\n");
+        REQUIRE(tool.ready);
+        REQUIRE(percent.ready);
+
+        wchar_t own[MAX_PATH] = {};
+        GetModuleFileNameW(nullptr, own, MAX_PATH);
+        const SubprocessCapture::PreparedLaunch exe = PrepareShellLaunch(own, L"change 12");
+        CHECK(exe.status == Status::Ok);
+        CHECK((exe.program == own));
+        CHECK((exe.parameters == L"change 12"));
+
+        // A path without an extension is completed to the same file.
+        const std::wstring bare = tool.Path().substr(0, tool.Path().size() - 4);
+        for (const std::wstring& path : {tool.Path(), bare}) {
+            const SubprocessCapture::PreparedLaunch batch = PrepareShellLaunch(path, L"change 12");
+            CHECK(batch.status == Status::Ok);
+            CHECK((batch.program.substr(batch.program.size() - 8) == L"\\cmd.exe"));
+            CHECK((batch.parameters == L"/d /s /v:off /c \"\"" + tool.Path() + L"\" change 12\""));
+        }
+        CHECK(PrepareShellLaunch(percent.Path(), L"").status == Status::BatchPath);
+        CHECK(PrepareShellLaunch(tool.folder + L"\\other.bat", L"").status == Status::NotFound);
+        CHECK(PrepareShellLaunch(tool.folder + L"\\other", L"").status == Status::NotFound);
+        CHECK(PrepareShellLaunch(tool.folder + L"\\other.exe", L"").status == Status::NotFound);
+        CHECK(PrepareShellLaunch(tool.folder + L"\\smatchet_tool.1", L"").status == Status::NotFound);
+        CHECK(PrepareShellLaunch(tool.folder + L"\\", L"").status == Status::NotFound);
+        CHECK(PrepareShellLaunch(tool.Path(), std::wstring(8200, L'a')).status == Status::TooLong);
+    }
+
+    TEST_CASE("a downloaded batch file is not started for P4V") {
+        using Status = SubprocessCapture::PreparedLaunch::Status;
+        const BatchFolder tool(L"downloaded", "@echo ran\r\n");
+        REQUIRE(tool.ready);
+        DWORD flags = 0;
+        GetVolumeInformationW(tool.folder.substr(0, 3).c_str(), nullptr, 0, nullptr, nullptr, &flags, nullptr, 0);
+        const bool marked = tool.Write(L":Zone.Identifier", "[ZoneTransfer]\r\nZoneId=3\r\n");
+        REQUIRE((marked || (flags & FILE_NAMED_STREAMS) == 0)); // a FAT volume has no such mark
+        if (marked) {
+            CHECK(SubprocessCapture::PrepareShellLaunch(tool.Path(), L"").status == Status::Downloaded);
+            REQUIRE(tool.Write(L":Zone.Identifier", "[ZoneTransfer]\r\nZoneId=0\r\n"));
+        }
+        CHECK(SubprocessCapture::PrepareShellLaunch(tool.Path(), L"").status == Status::Ok);
+    }
+
+    TEST_CASE("an argument cannot end a block of the batch file") {
+        const BatchFolder tool(L"block", "@if defined SMATCHET_NOT_SET ( echo one %* )\r\n@echo two [%~1] [%~2]\r\n");
+        REQUIRE(tool.ready);
+        SubprocessCapture::CaptureOptions opts;
+        opts.timeoutMs = 10000;
+        opts.argv0 = tool.File();
+        for (const char* arg : {"//depot/a)else(echo.three/b.cpp",
+                                "//depot/a)\xC2\xA0"
+                                "else\xC2\xA0(echo.three/b.cpp",
+                                "//depot/a\xC2\xA0-x.cpp"}) {
+            CAPTURE(arg);
+            opts.args = {arg, "last"};
+            const Result<SubprocessCapture::CaptureResult> run = SubprocessCapture::Run(opts);
+            REQUIRE(run.has_value());
+            CHECK(run.value().stdoutText.compare(0, 5, "two [") == 0);
+            CHECK(run.value().stdoutText.find("] [last]") != std::string::npos);
+        }
+    }
+
+    TEST_CASE("a batch file is refused when a line for it would be too long") {
+        const BatchFolder tool(L"long", "@echo ran\r\n");
+        REQUIRE(tool.ready);
+        SubprocessCapture::CaptureOptions opts;
+        opts.timeoutMs = 10000;
+        opts.argv0 = tool.File();
+        opts.args = {std::string(8200, 'a')};
+        const Result<SubprocessCapture::CaptureResult> run = SubprocessCapture::Run(opts);
+        REQUIRE_FALSE(run.has_value());
+        CHECK(run.error().find("too long") != std::string::npos);
+    }
+
     TEST_CASE("a batch file is refused when cmd.exe would act on its path, or when it is missing") {
         for (const wchar_t* name : {L"100%", L"%TEMP%"}) {
             const BatchFolder tool(name, "@echo ran\r\n");
@@ -309,7 +396,7 @@ TEST_SUITE("SubprocessCapture::Run") {
             opts.argv0 = tool.File();
             const Result<SubprocessCapture::CaptureResult> run = SubprocessCapture::Run(opts);
             REQUIRE_FALSE(run.has_value());
-            CHECK(run.error().find("command prompt would act on") != std::string::npos);
+            CHECK(run.error().find("cannot take its path") != std::string::npos);
         }
         const BatchFolder tool(L"missing", "@echo ran\r\n");
         SubprocessCapture::CaptureOptions opts;

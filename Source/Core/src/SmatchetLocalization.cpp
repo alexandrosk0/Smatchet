@@ -2388,6 +2388,16 @@ const TranslationEntry kEntries[] = {
      "the item in P4V yourself.",
      u8"La commande n'a pas été exécutée : ce fichier ou cette liste de modifications contient un caractère qui "
      u8"casserait la ligne de commande. Ouvrez l'élément vous-même dans P4V."},
+    {"p4v.fail.batch_path",
+     "The command was not run: Windows cannot start this batch file safely from its folder. Use the .exe, or move the "
+     "file to a folder without % in its name.",
+     u8"La commande n'a pas été exécutée : Windows ne peut pas lancer ce fichier batch sans risque depuis son dossier. "
+     u8"Utilisez le .exe, ou déplacez le fichier dans un dossier sans % dans son nom."},
+    {"p4v.fail.downloaded",
+     "The command was not run: this batch file was downloaded from the internet. If you trust it, open its Properties "
+     "in Windows, select Unblock and try again.",
+     u8"La commande n'a pas été exécutée : ce fichier batch a été téléchargé depuis Internet. Si vous lui faites "
+     u8"confiance, ouvrez ses Propriétés dans Windows, cochez Débloquer et réessayez."},
     {"p4v.fail.line_break",
      "The command was not run: it has a line break in it. Fix the command under Preferences > Connections > Perforce "
      "so it is on one line.",

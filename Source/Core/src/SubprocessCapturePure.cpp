@@ -1,5 +1,7 @@
 #include "SubprocessCapturePure.h"
 
+#include "ExecutableSearchPure.h"
+
 #include <algorithm>
 
 #if defined(_WIN32)
@@ -54,7 +56,8 @@ std::string QuoteArgvWindows(const std::string& arg, bool forBatch) {
         return std::string("\"\"");
     }
     // Bare token without whitespace or quotes: no quoting needed.
-    if (arg.find_first_of(forBatch ? " \t\v\",;=" : " \t\v\"") == std::string::npos) {
+    if (forBatch ? smatchet::executable_search::IsBareBatchArgument(arg)
+                 : arg.find_first_of(" \t\v\"") == std::string::npos) {
         return arg;
     }
     std::string out;
@@ -89,21 +92,24 @@ std::string QuoteArgvWindows(const std::string& arg, bool forBatch) {
     return out;
 }
 
-std::string BuildCommandLineWindows(const std::string& argv0, const std::vector<std::string>& args, bool forBatch) {
-    std::string cmd = QuoteArgvWindows(argv0, forBatch);
-    if (forBatch && cmd.front() != '"') {
-        cmd = '"' + cmd + '"'; // a path to a file: it does not end in a backslash
+std::string BuildArgumentsWindows(const std::vector<std::string>& args, bool forBatch) {
+    std::string line;
+    for (const std::string& arg : args) {
+        if (!line.empty()) { // no quoted argument is empty
+            line.push_back(' ');
+        }
+        line += QuoteArgvWindows(arg, forBatch);
     }
-    for (size_t i = 0; i < args.size(); ++i) {
-        cmd.push_back(' ');
-        cmd.append(QuoteArgvWindows(args[i], forBatch));
-    }
-    return cmd;
+    return line;
 }
 
-std::string BuildBatchCommandLineWindows(const std::string& cmdExe, const std::string& batchPath,
-                                         const std::vector<std::string>& args) {
-    return "\"" + cmdExe + "\" /d /s /v:off /c \"" + BuildCommandLineWindows(batchPath, args, true) + "\"";
+std::string BuildCommandLineWindows(const std::string& argv0, const std::vector<std::string>& args, bool forBatch) {
+    const std::string program = QuoteArgvWindows(argv0, forBatch);
+    return args.empty() ? program : program + " " + BuildArgumentsWindows(args, forBatch);
+}
+
+std::string BuildBatchParametersWindows(const std::string& batchPath, const std::string& arguments) {
+    return "/d /s /v:off /c \"\"" + batchPath + (arguments.empty() ? "\"" : "\" ") + arguments + "\"";
 }
 
 std::string QuoteArgvPosix(const std::string& arg) {

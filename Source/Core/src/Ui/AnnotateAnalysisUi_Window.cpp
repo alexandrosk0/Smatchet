@@ -386,6 +386,13 @@ void DrawCallstackRowIndexCell(AnnotateDrawCtx& ctx, size_t i, const AnnotateRow
     }
 }
 
+// The status line for a P4V start that failed on its worker; the window may be gone by then.
+void ShowP4vFailure(const std::string& status) {
+    if (HasLiveStateInstance()) {
+        State().lastUiStatus = status;
+    }
+}
+
 // Function (col 1) + Location (col 2) cells: copy-name / open-timelapse links.
 void DrawCallstackRowFnLocCells(AnnotateDrawCtx& ctx, const AnnotateRow& row) {
     const AnnotateUiThemeColors& theme = ctx.Theme;
@@ -418,9 +425,9 @@ void DrawCallstackRowFnLocCells(AnnotateDrawCtx& ctx, const AnnotateRow& row) {
         const std::string shortLoc = shortPath + ":" + std::to_string(row.Parsed.LineNumber);
         PushAnnotateLinkTextOnly(theme);
         if (ImGui::SelectableRaw(shortLoc.c_str(), false, ImGuiSelectableFlags_AllowOverlap)) {
-            P4vLaunch::LaunchP4VcLikeReporting(State().annotateCfg, State().timeTpl, State().changeTpl, true,
+            P4vLaunch::LaunchP4VcLikeReporting(ctx.App, State().annotateCfg, State().timeTpl, State().changeTpl, true,
                                                row.PathForP4, row.Parsed.LineNumber, row.Annotate.Changelist,
-                                               &State().lastUiStatus);
+                                               ShowP4vFailure);
         }
         PopAnnotateLinkTextOnly();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
@@ -499,9 +506,9 @@ void DrawCallstackRowClDateCells(AnnotateDrawCtx& ctx, const AnnotateRow& row, b
             }
         }
         if (ImGui::IsItemClicked() && !pending && !row.Annotate.Changelist.empty()) {
-            P4vLaunch::LaunchP4VcLikeReporting(State().annotateCfg, State().timeTpl, State().changeTpl, false,
+            P4vLaunch::LaunchP4VcLikeReporting(ctx.App, State().annotateCfg, State().timeTpl, State().changeTpl, false,
                                                row.PathForP4, row.Parsed.LineNumber, row.Annotate.Changelist,
-                                               &State().lastUiStatus);
+                                               ShowP4vFailure);
         }
     }
 
@@ -679,8 +686,8 @@ void DrawEntryLineClCell(const EntryLineCtx& lc, const P4AnnotatedLine& ln) {
         PushAnnotateLinkTextOnly(theme);
         if (ImGui::SelectableRaw(ln.Changelist.c_str(), false, ImGuiSelectableFlags_AllowOverlap,
                                  ImVec2(clCellW, lc.HitH))) {
-            P4vLaunch::LaunchP4VcLikeReporting(State().annotateCfg, State().timeTpl, State().changeTpl, false,
-                                               lc.Row.PathForP4, ln.SourceLine, ln.Changelist, &State().lastUiStatus);
+            P4vLaunch::LaunchP4VcLikeReporting(lc.App, State().annotateCfg, State().timeTpl, State().changeTpl, false,
+                                               lc.Row.PathForP4, ln.SourceLine, ln.Changelist, ShowP4vFailure);
         }
         PopAnnotateLinkTextOnly();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
