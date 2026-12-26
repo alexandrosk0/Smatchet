@@ -783,7 +783,15 @@ TEST_CASE("OfflineQueueServiceRuntime: a description the tracker keeps in anothe
     svc.TickOfflineFieldEdits();
 
     CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == sent);
-    CHECK(svc.GetPendingFieldEdits().size() == 1u - sent);
+    const std::vector<PendingFieldEditRecord> left = svc.GetPendingFieldEdits();
+    REQUIRE(left.size() == 1u - sent);
+    if (!left.empty()) {
+        // The base is recorded in the tracker's form: the panes compare it with "theirs", and a line that differs only
+        // in its form would be marked as changed by somebody.
+        const nlohmann::json ctx = nlohmann::json::parse(left.front().ConflictContextJson);
+        CHECK(ctx["base"] == "@jo");
+        CHECK(ctx["theirs"] == "@jo, please");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -884,7 +892,12 @@ TEST_CASE("OfflineQueueServiceRuntime: transient re-fetch failure retries then u
     FakeOfflineQueueDeps deps;
     // Timeout is transient — scripted with the structured Transport kind the real backends now
     // classify at their own error sites (N12 item 13; the text is no longer sniffed).
-    deps.BackendImpl->SetFetchIssuesForKeysError(TrackerErrorTransport("Operation timed out after 30000 ms"));
+    SUBCASE("a timeout") {
+        deps.BackendImpl->SetFetchIssuesForKeysError(TrackerErrorTransport("Operation timed out after 30000 ms"));
+    }
+    SUBCASE("an answer that cannot be read, as a captive portal gives") {
+        deps.BackendImpl->SetFetchIssuesForKeysError(TrackerErrorParse("the answer is not JSON"));
+    }
 
     OfflineQueueService svc(deps);
     std::string err;
@@ -2598,13 +2611,44 @@ TEST_CASE("OfflineQueueServiceRuntime: a Linear create queued by team key waits 
 
     // A live create that failed after the switch keeps the account it was submitted with.
     IssueDraft failed = MakeBasicCreateDraft();
-    failed.QueuedAccount = smatchet::cache_keys::QueuedCreateAccountMark(cfg, deps.CacheBackendKeyImpl);
+    failed.QueuedAccount =
+        smatchet::cache_keys::QueuedCreateAccountMark(cfg, deps.CacheBackendKeyImpl, failed.ProjectKey);
     cfg.LinearApiKey = "lin_api_second_workspace";
     ConfigManager::Save(cfg);
     REQUIRE(svc.QueueCreateOffline(failed) > 0);
     ReplayQueuedNow(svc);
     CHECK(deps.BackendImpl->CreateIssueCallCount() == 1u);
     CHECK(deps.CacheImpl->LoadPendingCreates().size() == 1u);
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a Linear create for another team than the configured id waits for its API key" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Linear";
+    cfg.LinearTeamKey = "ENG";
+    cfg.LinearTeamId = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
+    cfg.LinearApiKey = "lin_api_first_workspace";
+    ConfigManager::Save(cfg);
+    FakeOfflineQueueDeps deps;
+    PrimeCreatePipelineHappy(deps);
+    deps.CacheBackendKeyImpl = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    OfflineQueueService svc(deps);
+    IssueDraft draft = MakeBasicCreateDraft();
+    draft.ProjectKey = "OPS"; // looked up by key, and the other workspace can have an OPS too
+    REQUIRE(svc.QueueCreateOffline(draft) > 0);
+
+    cfg.LinearApiKey = "lin_api_second_workspace"; // the team id is left as it was: the queue key is the same
+    ConfigManager::Save(cfg);
+    ReplayQueuedNow(svc);
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 0u);
+    REQUIRE(deps.CacheImpl->LoadPendingCreates().size() == 1u);
+    CHECK(deps.CacheImpl->LoadPendingCreates()[0].Attempts == 0);
+
+    cfg.LinearApiKey = "lin_api_first_workspace";
+    ConfigManager::Save(cfg);
+    ReplayQueuedNow(svc);
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 1u);
 }
 
 TEST_CASE("OfflineQueueServiceRuntime: nothing queued for a Plane workspace is sent while the settings name another" *

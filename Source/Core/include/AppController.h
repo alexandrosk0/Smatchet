@@ -548,8 +548,8 @@ class AppController : public IAppThreading,
     /// `LocalCacheManager::LoadChatMessages` so the AI panel's UI-side hydration path
     /// can pull persisted chat without needing direct access to the private `Cache`
     /// member. Output vectors are parallel — `outIds[i]` is the SQLite row id for
-    /// `outMessages[i]`. No-op (clears both vectors) if `Cache` is unset.
-    void LoadAiChatMessages(std::size_t cap, std::vector<AiMessage>& outMessages,
+    /// `outMessages[i]`. Clears both vectors and returns false when the read failed or `Cache` is unset.
+    bool LoadAiChatMessages(std::size_t cap, std::vector<AiMessage>& outMessages,
                             std::vector<std::int64_t>& outIds) const;
 #endif
 
@@ -1292,6 +1292,7 @@ class AppController : public IAppThreading,
     /// The same local cache as its ticket-store interface (null while the cache is not open). A worker holds the
     /// handle for its whole run, so a cache swap cannot free it underneath.
     std::shared_ptr<ISyncCache> SyncCacheShared() const;
+    smatchet::sync::QueuedRowDiscards* QueueDiscards() override;
     void DiscardPendingActions(const std::vector<std::int64_t>& ids) override;
     void RestoreDeadPendingActions(const std::vector<std::int64_t>& originalIds) override;
     void DeleteDeadPendingActions(const std::vector<std::int64_t>& deadIds) override;

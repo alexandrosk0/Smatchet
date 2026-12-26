@@ -3,7 +3,9 @@
 #include "CommentNodeArrayPure.h"
 #include "GitHubClientHelpers.h" // ParseIso8601CreatedUpdated
 #include "JsonParseUtil.h"
+#include "LinearClientHelpers.h" // ParseLinearIssueKey
 #include "LinearMentionPure.h"
+#include "ParentHierarchyPure.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -190,6 +192,13 @@ Result<nlohmann::json, TrackerError> BuildIssueCreateInput(const IssueDraft& dra
             TrackerErrorInvalidRequest("Linear issue create requires a non-empty title (summary)"));
     }
 
+    const std::string parentKey = ParentHierarchyPure::ParentKeyFromFieldValue(draft.ParentKey);
+    ParsedLinearIssueKey parsedParent;
+    if (!parentKey.empty() && !ParseLinearIssueKey(parentKey, parsedParent)) {
+        return PayloadResult::Err(
+            TrackerErrorInvalidRequest("'" + parentKey + "' is not a Linear issue. A parent is given as TEAM-123."));
+    }
+
     nlohmann::json input = nlohmann::json::object();
     if (!teamId.empty()) {
         input["teamId"] = teamId;
@@ -197,6 +206,9 @@ Result<nlohmann::json, TrackerError> BuildIssueCreateInput(const IssueDraft& dra
         input[kCreateTeamKeyField] = teamKey;
     }
     input["title"] = summary;
+    if (!parentKey.empty()) {
+        input["parentId"] = parentKey; // Linear takes the key as well as the id
+    }
 
     const std::string description = fieldOr("description");
     if (!description.empty()) {
@@ -218,7 +230,8 @@ Result<nlohmann::json, TrackerError> BuildIssueCreateInput(const IssueDraft& dra
         input["assigneeId"] = resolveViaCatalog("assignee", assignee);
     }
     const std::string project = fieldOr("project");
-    if (!project.empty()) {
+    // The new-issue form writes the draft's scope (a team, on Linear) into "project" as well; that is no project id.
+    if (!project.empty() && project != draft.ProjectKey) {
         input["projectId"] = resolveViaCatalog("project", project);
     }
     const std::string labelsCsv = fieldOr("labels");
@@ -302,6 +315,15 @@ nlohmann::json ToIssueUpdateInput(const nlohmann::json& fields) {
         input["title"] = std::move(title);
     }
     return input;
+}
+
+bool MutationSaysFailed(const nlohmann::json& parsed, const char* mutationName) {
+    if (!HasMutationPayload(parsed, mutationName)) {
+        return false;
+    }
+    const nlohmann::json& payload = parsed["data"][mutationName];
+    const auto success = payload.find("success");
+    return success != payload.end() && success->is_boolean() && !success->get<bool>();
 }
 
 bool HasMutationPayload(const nlohmann::json& parsed, const char* mutationName) {

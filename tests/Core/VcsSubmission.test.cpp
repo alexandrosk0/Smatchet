@@ -106,7 +106,9 @@ TEST_CASE("ParseGitHubCommitListJson: happy path + author fallback + first line"
             "author": {"login": "bob-gh"}
         }
     ])";
-    const std::vector<Vcs::VcsSubmission> rows = Vcs::ParseGitHubCommitListJson(body);
+    const auto parsed = Vcs::ParseGitHubCommitListJson(body);
+    REQUIRE(parsed);
+    const std::vector<Vcs::VcsSubmission>& rows = parsed.value();
     REQUIRE(rows.size() == 2);
     CHECK(rows[0].Source == Vcs::VcsSource::Git);
     CHECK(rows[0].Id == "abc123");
@@ -120,23 +122,31 @@ TEST_CASE("ParseGitHubCommitListJson: happy path + author fallback + first line"
     CHECK(rows[1].FirstLine == "fix: one-liner");
 }
 
-TEST_CASE("ParseGitHubCommitListJson: malformed rows skipped, bad bodies yield empty") {
+TEST_CASE("ParseGitHubCommitListJson: malformed rows skipped, an unreadable body is an error") {
     SUBCASE("rows without sha or non-object entries are skipped") {
         const std::string body = R"([
             {"html_url": "https://x", "commit": {"message": "no sha"}},
             42,
             {"sha": "keepme", "commit": {"message": "kept"}}
         ])";
-        const std::vector<Vcs::VcsSubmission> rows = Vcs::ParseGitHubCommitListJson(body);
+        const auto parsed = Vcs::ParseGitHubCommitListJson(body);
+        REQUIRE(parsed);
+        const std::vector<Vcs::VcsSubmission>& rows = parsed.value();
         REQUIRE(rows.size() == 1);
         CHECK(rows[0].Id == "keepme");
         CHECK(rows[0].FirstLine == "kept");
         CHECK(rows[0].Author == "");
         CHECK(rows[0].Timestamp == "");
     }
-    SUBCASE("non-array body") { CHECK(Vcs::ParseGitHubCommitListJson(R"({"message": "Bad credentials"})").empty()); }
-    SUBCASE("invalid JSON") { CHECK(Vcs::ParseGitHubCommitListJson("<html>oops</html>").empty()); }
-    SUBCASE("empty body") { CHECK(Vcs::ParseGitHubCommitListJson("").empty()); }
+    SUBCASE("non-array body") { CHECK_FALSE(Vcs::ParseGitHubCommitListJson(R"({"message": "Bad credentials"})")); }
+    SUBCASE("invalid JSON") { CHECK_FALSE(Vcs::ParseGitHubCommitListJson("<html>oops</html>")); }
+    SUBCASE("empty body") { CHECK_FALSE(Vcs::ParseGitHubCommitListJson("")); }
+    SUBCASE("entries of which none is a commit") { CHECK_FALSE(Vcs::ParseGitHubCommitListJson("[{}, 42]")); }
+    SUBCASE("no commits") {
+        const auto parsed = Vcs::ParseGitHubCommitListJson("[]");
+        REQUIRE(parsed);
+        CHECK(parsed.value().empty());
+    }
 }
 
 // --- MergeFeedsNewestFirst (spec 7.1) ---

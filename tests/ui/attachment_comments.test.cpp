@@ -624,7 +624,7 @@ void RegisterEscAsksWithOnlyFiles(ImGuiTestEngine* engine) {
         ctx->KeyPress(ImGuiKey_Escape);
         ctx->Yield(3);
         IM_CHECK_NO_RET(GetFieldViewerSnapshotForTests().Active);
-        IM_CHECK_NO_RET(ClickInTopModal(ctx, "Keep writing"));
+        IM_CHECK_NO_RET(ClickInTopModal(ctx, "Keep editing"));
         ctx->Yield(3);
         IM_CHECK_EQ_NO_RET(GetCommentsModalSnapshotForTests().AttachedFiles, static_cast<std::size_t>(1));
         CloseComments(ctx);
@@ -1557,7 +1557,7 @@ void RegisterPasteImage(ImGuiTestEngine* engine) {
     };
 }
 
-// Esc with an empty box asks while the only file is still being prepared, and Keep writing keeps it.
+// Esc with an empty box asks while the only file is still being prepared, and Keep editing keeps it.
 void RegisterEscWhilePreparing(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "AttachmentComments", "Esc_AsksWhileAFileIsPrepared");
     t->TestFunc = [](ImGuiTestContext* ctx) {
@@ -1588,7 +1588,7 @@ void RegisterEscWhilePreparing(ImGuiTestEngine* engine) {
         for (int i = 0; i < 2 && !asked; ++i) { // the first Esc may only leave the box
             ctx->KeyPress(ImGuiKey_Escape);
             ctx->Yield(3);
-            asked = ClickInTopModal(ctx, "Keep writing");
+            asked = ClickInTopModal(ctx, "Keep editing");
         }
         IM_CHECK_NO_RET(asked);
         IM_CHECK_NO_RET(GetFieldViewerSnapshotForTests().Active);
