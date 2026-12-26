@@ -6,7 +6,7 @@
 //   1. The transient-toast open path: SmatchetToastManager::RequestOpenCenter() (what a clicked
 //      toast raises) is consumed in SmatchetUI::Draw and flips showNotificationCenterWindow, so
 //      the window becomes live WITHOUT directly setting the flag — proving the open-center wiring.
-//   2. The window body renders its history rows + "Clear all", and Clear all empties the ring.
+//   2. The window body renders its history rows + "Clear all", and Clear all empties the ring once it is confirmed.
 // The ImGui Test Engine traps any in-frame IM_ASSERT (Begin/End or PushID/PopID imbalance), so a
 // future decomposition that unbalances the row loop fails here.
 //
@@ -42,7 +42,7 @@ bool WindowIsLive(const char* title) {
 }
 
 // Open via the manager's open-center request (the transient-toast click path), then assert the
-// window renders its rows + Clear all, and that Clear all empties the history ring.
+// window renders its rows + Clear all, and that a confirmed Clear all empties the history ring.
 void RegisterNotificationCenterOpenAndClear(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "NotificationCenter", "OpenViaToastClickRequest_RendersRowsAndClears");
     t->TestFunc = [](ImGuiTestContext* ctx) {
@@ -76,12 +76,12 @@ void RegisterNotificationCenterOpenAndClear(ImGuiTestEngine* engine) {
             const bool clearPresent = ctx->ItemExists("Clear all");
             IM_CHECK_NO_RET(clearPresent);
             if (clearPresent) {
-                // The first click only asks: the history is the one record of errors that faded.
                 ctx->ItemClick("Clear all");
-                ctx->Yield(2);
+                ctx->Yield();
+                // The first click only asks; the history goes with the second.
                 IM_CHECK_NO_RET(!mgr.History().empty());
                 ctx->ItemClick("Confirm clear all");
-                ctx->Yield(2);
+                ctx->Yield();
                 IM_CHECK_NO_RET(mgr.History().empty());
             }
         }
