@@ -361,6 +361,20 @@ TEST_CASE("FieldEditPipelineService::CommitOrQueue reports an edit editmeta deni
     CHECK(rig.fieldDeps.Enqueued.empty());
 }
 
+TEST_CASE("FieldEditPipelineService::CommitOrQueue neither sends nor queues an edit of a commit row") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    for (const TrackerConnectivityState connectivity : {kOnline, kOffline}) {
+        FieldEditCommitRequest edit = MakeStatusCommit(connectivity);
+        edit.IssueId = "o/r@0123456789abcdef0123456789abcdef01234567";
+        const FieldEditCommitOutcome o = rig.svc.CommitOrQueue(edit);
+        CHECK(o.Kind == FieldEditCommitKind::Failed);
+        CHECK(o.Error == "This row cannot be edited.");
+    }
+    CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 0);
+    CHECK(rig.fieldDeps.Enqueued.empty());
+}
+
 TEST_CASE("FieldEditPipelineService::CommitOrQueue retries after a 400 once editmeta is refreshed") {
     OfflineQueueTestEnvGuard env;
     Rig rig;
