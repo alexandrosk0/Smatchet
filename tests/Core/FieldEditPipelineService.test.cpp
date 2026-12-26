@@ -857,6 +857,24 @@ TEST_CASE("FieldEditPipelineService::CaptureTicketSnapshots takes the base the p
     CHECK(keep.IssueTypeKeySnapshot == "bug");
 }
 
+// #3384: a Jira row holds only the fields its view asked for. A missing one is unknown, so there is no base to compare.
+TEST_CASE("FieldEditPipelineService::CaptureTicketSnapshots takes no base from a field Jira did not send" *
+          doctest::test_suite("[high-risk]")) {
+    CachedTicket ticket = MakeTicket("ABC-1", "Bug");
+    ticket.fieldValues["priority"] = "";
+    const auto hasBase = [&ticket](const std::string& backendKey, const std::string& fieldId) {
+        FieldEditCommitRequest req;
+        req.Field = MakeTextField(fieldId);
+        req.Target.BackendKey = backendKey;
+        FieldEditPipelineService::CaptureTicketSnapshots(ticket, true, req);
+        CHECK(req.OriginalValue.empty());
+        return req.HasOriginalValue;
+    };
+    CHECK_FALSE(hasBase("Jira@acme.atlassian.net#0123456789ab", "duedate"));
+    CHECK(hasBase("Jira@acme.atlassian.net#0123456789ab", "priority")); // fetched, and blank
+    CHECK(hasBase("GitHub", "milestone"));                              // GitHub leaves out a blank milestone
+}
+
 // #2448: a quit queues the grid edits it left unsent, through QueueWithoutSending, so they replay on the next start.
 TEST_CASE("FieldEditPipelineService::QueueWithoutSending queues even while the tracker reads as online" *
           doctest::test_suite("[high-risk]")) {

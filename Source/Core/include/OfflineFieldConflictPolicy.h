@@ -7,8 +7,8 @@
 // Scope (ADR-0016): scalar conflict detection is 2-way on DISPLAY values — `base`
 // (the persisted pre-edit display string) vs `theirs` (the re-fetched display
 // string). The queued payload ("mine") is in backend format (account / transition
-// ids, ADF) and plays no part in the detection decision; it is shown in the resolve
-// modal for the user's benefit only.
+// ids, ADF) and plays no part in that comparison. Only a plain text, number or date
+// field also compares it with `theirs`, in OfflineQueueService::ServerHoldsQueuedValue.
 
 #include "Sha256.h"
 #include "Sync/RemoteVersionPure.h"

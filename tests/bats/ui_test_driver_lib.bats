@@ -27,6 +27,9 @@
 # Requires: bash, coreutils `timeout`, bats; python for the driver-level cases.
 # ----------------------------------------------------------------------------
 
+# Empty until set: teardown deletes it, also when setup skips or fails.
+FIX=""
+
 setup() {
     REPO_ROOT="$(git rev-parse --show-toplevel)"
     export REPO_ROOT
