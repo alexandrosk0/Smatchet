@@ -1,0 +1,331 @@
+# Plan — Bulk edit: one request for many rows
+
+> **Slug**: `bulk-edit-one-request` (matches this file's basename without `.md`).
+>
+> **Status**: `active` — replaces phase 3 of `docs/plans/bulk-edit-rows.md`; designed, not built.
+>
+> **Mandatory rules cross-link**: see `AGENTS.md` § Project rules § Plan location, § Plan-doc safety, § Plan revision after implementation, § Plan stress-test, § Plan template, § Plan-doc perf-gate section.
+
+## Context
+
+Setting one field on many issues sends one save after the other, and each save opens its own connection. On Linear a row takes two requests. The user was shown three ways to speed this up and chose "One bulk request" on 2026-12-26: send one request for many rows where the tracker can take it, and reuse the connection between requests. Saving several rows in parallel (decision D7 of the first plan) is dropped.
+
+After this lands, one field set to the same value on many issues is one write request per batch on Jira Cloud and Linear, and every row still ends with its own true result. GitHub, Plane, Jira Server / Data Center and everything offline stay row by row.
+
+## Approach
+
+The edit service decides whether a group of rows goes out as one batch, so the grid and the `ticket.set_field_bulk` command share one path. Each tracker client says how many rows it takes for a field and returns one result per row: applied, rejected, not applied, or unknown. A row whose result is unknown is read again; if that doesn't settle it, the row is shown as not confirmed. It is never reported as saved, and never sent again blindly.
+
+Connection reuse is the last PR. It starts after the branch `claude/backlog-k-trackers` has landed, because that branch rewrites the same HTTP file, and it ships only if the measured gain is worth it (§ 8).
+
+## Interface contracts
+
+### 1. Tracker seam
+
+```cpp
+// Tracker/TrackerBulkEditTypes.h
+enum class TrackerBulkRowState : std::uint8_t {
+    Applied,    // the tracker confirmed this row
+    Rejected,   // the tracker refused this row; Error says why
+    NotApplied, // provably nothing was written; Error says why
+    Unknown };  // it may have been written, or may still be
+struct TrackerBulkRowResult { std::string IssueId; TrackerBulkRowState State = TrackerBulkRowState::Unknown; TrackerError Error; };
+struct TrackerBulkLimits { std::size_t MinRows = 0; std::size_t MaxRows = 0; }; // MaxRows 0: not available
+
+// ITrackerIssueMutations, after AddIssueToSprint
+/// Memory only, safe on the UI thread.
+virtual TrackerBulkLimits BulkFieldEditLimits(const TrackerField&, const std::vector<std::string>& values) const { return TrackerBulkLimits(); }
+/// Worker only. Exactly one result per input id. The default returns NotApplied for every row.
+virtual std::vector<TrackerBulkRowResult> BulkUpdateField(const TrackerField& field, const std::vector<std::string>& values,
+    const nlohmann::json& payload, const std::vector<std::string>& issueIds, const std::function<bool()>& shouldStop);
+```
+
+Rejected:
+- `bool SupportsBulkFieldEdit()`: it cannot express per-field support or row limits.
+- `Result<vector, TrackerError>`: one error for the whole batch cannot express partial or unknown results.
+
+### 2. Where the path is chosen: `FieldEditPipelineService`
+
+```cpp
+/// 0 = send row by row. Memory only.
+std::size_t BulkChunkSize(const PendingActionTarget&, const TrackerField&, const std::vector<std::string>& values) const;
+/// Rows share target, field and values. Calls onRow exactly once per index, on the calling worker.
+void CommitBatchOrQueue(const std::vector<FieldEditCommitRequest>& rows, const std::function<bool()>& shouldStop,
+                        const std::function<void(std::size_t, FieldEditCommitOutcome&&)>& onRow);
+```
+
+`FieldEditCommitOutcome` gains `bool Unconfirmed = false`, used with `Kind = Failed`. Existing switches on `Kind` (`CommitOnWorker`, `SubmitFieldEdit_`, `QueueOneUnsent`, `RunAudited`) stay valid and can never read it as saved.
+
+Rejected: choosing the path in the grid pump and again in `RunBulkRows` (two implementations); a fourth `FieldEditCommitKind` (every switch would need a new case).
+
+### 3. Plumbing, hop by hop
+
+**Grid:** `PumpGridFieldEdits(app, d, readOnlyMode)` → `BuildGridCommitRequest(app, edit)` per row → worker → **new** `AppController::CommitFieldEditBatchOrQueue(rows, onRow)`, which passes `IsShuttingDown()` as `shouldStop` → service → `PostCompletionToMainThread` → `ApplyCommitResultOnUiThread` → `FoldBulkRowResult`.
+
+**These channels do not exist today and must be widened:**
+1. `UiDrawSession` holds one `inFlightEdit`. Add `std::vector<PendingFieldEdit> inFlightBatch` (the other rows). `HasUnlandedEdit`, the shutdown stash and `SmatchetUI_Layout.cpp:456` must read or clear it.
+2. `UnsentFieldEdits::InFlight` is one request. Add `std::vector<FieldEditCommitRequest> InFlightMore`. `QueueUnsentFieldEdits` queues them only when `InFlightStarted` is still false, before `Waiting`. `AppController.cpp:254-266` counts them.
+3. `ApplyCommitResultOnUiThread` always clears `hasInFlightEdit`. For a batch it may clear it only with the last row.
+4. `BuildGridCommitRequest` scans the pane's tickets per edit. Build one id index per batch, or 200 rows cost 200 scans in one frame.
+
+**Command:** `RunBulkRows` → **new** defaulted `IAppTicketMutations::SubmitFieldEditBatch(target, field, values, ids, onRow)` → `AppController` override using `BuildFieldEditRequest_` → service. The default loops over `SubmitFieldEditOrQueue`, so the three test implementers compile unchanged. `PendingActionSubmitResult` gains `Unconfirmed`. The local apply posted to the UI must run per row, as `SubmitFieldEdit_` does.
+
+**New visible state:** `BulkRowState::Unconfirmed` and `BulkSummary::Unconfirmed`; the command returns row state `"unconfirmed"`. No persisted format changes.
+
+### 4. What goes in bulk
+
+| In bulk | Row by row |
+|---|---|
+| Replace, with the same final values and an identical built payload on every row | Add/Remove, or any different value per row |
+| Jira Cloud: labels (REPLACE), priority, assignee, single/multi select, components, versions, number, date, single-line text | Jira status (transition id differs per workflow), both estimates, sprint, rich text, cascading, clearing a value, any type not listed |
+| Linear: every field `BuildIssueUpdateInput` accepts except description, including status and assignee | description; any batch Linear refuses |
+| | undo, redo, revert, `ticket.revert_bulk` (they carry their own conflict base and must queue behind a pending edit) |
+
+**Assignee is included.** The re-read protects trackers where a write replaces several people. Only GitHub and Plane return true from `ReplacesAllAssignees()`, and neither has a bulk path. The service still refuses a batch when it is true, so a later tracker cannot skip the check. Rejected: leaving assignee out, since it is the case the user first asked for.
+
+**Row counts**
+- Linear 2 to 50. 50 rows need 2 requests instead of 100.
+- Jira 10 to 200. Below about 10, one read + one POST + at least one poll does not clearly beat single saves; measure and adjust. The API allows 1,000 including subtasks; 200 leaves room for subtasks and limits how many rows one lost reply leaves unknown.
+
+Rejected for Add/Remove: Jira's label ADD/REMOVE actions. They differ from the replace semantics that undo and Revert record. Possible later step.
+
+### 5. Checks before a row joins
+
+Per batch, read fresh each time: read-only mode and connectivity through `RouteWrite`. Offline queues every row one by one, with no request.
+
+Per row:
+1. It has an issue id and no `QueueBehindPending`.
+2. No queued edit exists for the same cell (`HasQueuedFieldEdit`). Otherwise the row leaves the batch and behaves as today.
+3. `TryBuildFieldEditPayloadForNetwork` succeeds (permission from loaded editmeta) and its payload equals the batch's.
+
+No editmeta is fetched per row, since that would bring back one request per row. In place of the retry after HTTP 400:
+- A row Jira rejects is Failed with Jira's reason, and its editmeta cache is invalidated.
+- A 400 for the whole request sends the rows one by one, where the retry exists.
+
+Rows that leave the batch run after it, through `CommitOrQueueBound`. After the first retryable failure in that loop, the remaining rows are queued without more requests. Each row gets one `field_edit_diff` audit pair from the service, never two; the client adds one pair for the batch.
+
+### 6. Failure handling
+
+| Event | Row result | User sees |
+|---|---|---|
+| Jira: row in `processedAccessibleIssues` | Applied → saved | normal summary |
+| Jira: row in `failedAccessibleIssues` | Rejected → failed, not resent | "Jira did not change this issue: <reason>" |
+| Jira: task ended, row in neither list | re-read; not changed → Rejected | "Jira could not open or edit this issue" |
+| Jira: task FAILED or CANCELLED | processed rows saved, others re-read, then Rejected | per row |
+| Jira 403 (not throttled) or 404 on the POST | NotApplied → row by row | nothing; logged once |
+| 400 on the POST | NotApplied → row by row | per-row messages |
+| 401 | one row is tried; if refused, all fail with that message | existing sign-in message |
+| 429, or `RequestNotSent` | NotApplied → all queued | "queued" |
+| Linear refuses the batch | NotApplied → row by row, so only the bad row fails | "Linear saves a batch as a whole, so nothing was written. Sending the rows one by one." |
+| Timeout, 5xx or unreadable reply after the POST | Unknown → re-read | see below |
+| Poll limit reached, offline midway, or quit | Unknown → re-read if possible | see below |
+
+**403/404 memory:** in memory, per site and account, until restart or account change. Not saved, because an admin can grant the permission at any time.
+
+**The POST is never resent** unless `RequestNotSent` or 429. `TrackerPostLogged` already retries only the first case.
+
+**Unknown rows.** Re-read only that field after 2, 5 and 10 s.
+- Value equals ours: saved.
+- Value differs and the Jira task has ended: Rejected.
+- Otherwise: **Unconfirmed**. The row is not saved, not queued and not resent. It gets a Warning toast ("N rows not confirmed. Jira may still apply them; check them after the next sync."), a cell badge, and a Notification Center action that selects those rows. The next sync shows the truth. Its undo entry is dropped.
+
+**Why a set-to-value edit is not safe to replay here:** the first write may have landed and someone may have changed the value since, so a resend would overwrite them. Queueing has the ADR-0016 conflict check, but today a write that did land differs from the captured base, so every row would raise a false conflict question. The unmerged branch `claude/offline-same-value` removes that false question. Once it is merged, queueing unconfirmed rows that have a captured base is a sound follow-up; do not do it before.
+
+**Trade-off to state:** a single-row Linear save with a lost reply is queued today. In a batch it becomes Unconfirmed when the re-read also fails, so the user must check it.
+
+### 7. Progress, cancel, shutdown
+
+- Everything runs on the existing commit worker. Badges show on all rows of the batch, plus one toast "Saving N rows".
+- Poll after 0.5 s, 1 s, then every 2 s. Stop after 60 s without progress, or 3 min in total.
+- **Cost:** later grid edits wait behind the batch, up to that limit. Order is preserved.
+- Sleep in slices of at most 100 ms, checking `shouldStop` and the mutation cancel token. `shouldStop` must read `IsShuttingDown()`, because the token is raised only later, in `~AppController`.
+- On quit, unsent rows go to the offline queue. Sent but unconfirmed rows are written to the audit log and log file only; Jira's task continues on its server.
+- No Cancel button: none exists for bulk jobs today, and cancelling would not undo processed rows. The existing debt entry stays open.
+
+### 8. Connection reuse (A)
+
+**The gain is modest, and the risk sits in writes.** B removes most requests. A saves the connect and TLS setup on the rest.
+
+**Recommended:** keep a fresh `cpr::Session` per request and attach a leased `CURLSH` that shares connections, DNS and TLS sessions only.
+- Lease key: scheme + host + port + account + CA path. One request holds a lease at a time; the session is destroyed before the lease returns.
+- Headers, cookies, body and callbacks die with the session, so nothing carries over between requests, accounts or hosts. Redirects stay off.
+- Idle limit about 30 s. Drop the pool after a connectivity change and in `~AppController` after the join.
+- **POST always uses a fresh connection.** By my knowledge libcurl may resend a request itself, POST included, when a reused connection closes before any reply byte. That happens below our `RequestNotSent` rule.
+- Only GET, and K's read-only `TrackerPostQueryLogged`, reuse by default.
+
+Rejected: a pool of `cpr::Session` (cookies and callbacks persist); one global `CURLSH` with locks (libcurl documents connection sharing between concurrent threads as unsupported).
+
+Measure with a debug log of `CURLINFO_NUM_CONNECTS` and `CURLINFO_APPCONNECT_TIME`, plus 20 live reads before and after. **If the median saving per read is under 50 ms, do not ship it.**
+
+### 9. Jira request shapes
+
+Read on 2026-12-26 from Atlassian's OpenAPI document (`swagger-v3.v3.json`), not tried against a live site.
+
+- `POST /rest/api/3/bulk/issues/fields`: `selectedIssueIdsOrKeys[]`, `selectedActions[]` (field ids), `editedFieldsInput`, `sendBulkNotification`. Answers 201 `{taskId}`, 400, 401.
+- `editedFieldsInput` groups used here. `fieldId` is part of every item except `priority`:
+  - `labelsFields[]`: `{fieldId, bulkEditMultiSelectFieldOption: "REPLACE", labels: [{name}]}`
+  - `priority`: `{priorityId}` (one object, not a list)
+  - `singleSelectClearableUserPickerFields[]`: `{fieldId, user: {accountId}}`
+  - `multipleSelectClearableUserPickerFields[]`: `{fieldId, users: [{accountId}]}`
+  - `singleSelectFields[]`: `{fieldId, option: {optionId}}`; `multipleSelectFields[]`: `{fieldId, options: [{optionId}]}`. `optionId` is an integer.
+  - `multiselectComponents`: `{fieldId, bulkEditMultiSelectFieldOption: "REPLACE", components: [{componentId}]}` (one object; `componentId` is an integer)
+  - `multipleVersionPickerFields[]`: `{fieldId, bulkEditMultiSelectFieldOption: "REPLACE", versions: [{versionId}]}`; `singleVersionPickerFields[]`: `{fieldId, version: {versionId}}`
+  - `clearableNumberFields[]`: `{fieldId, value}`; `singleLineTextFields[]`: `{fieldId, text}`
+  - `datePickerFields[]`: `{fieldId, date: {formattedDate}}`, in `d/mmm/yy` or `dd-mm-yyyy`, not the ISO order a single save uses
+- `GET /rest/api/3/bulk/queue/{taskId}`: `status` is `ENQUEUED`, `RUNNING`, `COMPLETE`, `FAILED`, `CANCEL_REQUESTED`, `CANCELLED` or `DEAD`; `progressPercent`, `processedAccessibleIssues[]`, `failedAccessibleIssues{id: reasons[]}`, `invalidOrInaccessibleIssueCount`, `totalIssueCount`. `DEAD` is handled like `FAILED`; an unknown status counts as still running until the poll limit.
+- `POST /rest/api/3/issue/bulkfetch` exists: `issueIdsOrKeys[]`, `fields[]`; 100 issues per call by default. It serves the key-to-id read and the re-read, in calls of 100.
+
+## Files to modify
+
+New files where possible, because several unmerged branches change the existing ones (§ Risks).
+
+| Component | Files | Change |
+|---|---|---|
+| Tracker contract | new `Source/Core/include/Tracker/TrackerBulkEditTypes.h`; `include/ITrackerIssueMutations.h` | new file; two defaulted virtuals after `AddIssueToSprint` |
+| Linear | new `src/Tracker/LinearIssueBatchMutation.cpp`, new `LinearBatchPure.{h,cpp}`; `LinearClient.h` | new files, two overrides |
+| Jira | new `src/Tracker/JiraBulkEdit.cpp`, new `JiraBulkEditPure.{h,cpp}`; `JiraClient.h` | new files, two overrides, session memory for "bulk not available" |
+| Edit service (**the chokepoint**) | new `src/FieldEditBulkCommit.cpp`, new `FieldEditBulkPure.{h,cpp}`; `FieldEditPipelineService.{h,cpp}` | two public methods, `Unconfirmed` flag, `UnsentFieldEdits` widened |
+| App facade | `AppController.h`, `AppController_CatalogAndFieldEdit.cpp`, `AppController.cpp` (`StashUnsentFieldEdits`) | two forwards, shutdown widening |
+| Grid | new `src/SmatchetGridBulkCommit.cpp` + internal header; `SmatchetGridFieldEditPipeline.cpp`, `SmatchetUiSession.h`, `BulkFieldEditPure.{h,cpp}`, `SmatchetUI_Layout.cpp:456`, `SmatchetLocalization.cpp` | batch dispatch, new row state, strings |
+| Command | `include/Interfaces/IAppTicketMutations.h`, `PendingActionTypes.h`, `Commands/Builtin/BuiltinCommands_TicketMutations.cpp` | defaulted virtual, `Unconfirmed` flag, grouping in `RunBulkRows` |
+| HTTP (separate PR, after K) | new `TrackerConnectionPool.{h,cpp}`; `TrackerHttpUtils.cpp`, `TrackerHttpClient.*` | behaviour only |
+| Docs | Tracker and Ui leaf `AGENTS.md`, `docs/guides/{bulk-edit,cli,mcp,lua}.md` | "one edit, or one bulk batch, in flight"; the "unconfirmed" state |
+
+## Existing utilities reused
+
+- `RouteWrite`
+- `TryBuildFieldEditPayloadForNetwork`
+- `QueuePreparedEdit`
+- `RunAudited`
+- `TrackerError::ProvablyNotApplied`
+- `ExtractJiraErrorMessage`
+- `HasMutationPayload`
+- `SelectGridRowsByIssueIds`
+- `SetRowState`
+- `Summarize`
+
+## Extraction sizing (when this plan EXTRACTS or SPLITS code/docs)
+
+N/A — the plan extracts nothing. `SmatchetGridFieldEditPipeline.cpp` is over 1,300 lines, so the batch code goes into a new file.
+
+## UX Pillar callouts
+
+- **Pillar 1 (perf, 144 Hz / 6.94 ms steady-state)**: up to 200 results can land together. Each posts its own completion, so the dispatcher's time budget spreads them over frames.
+- **Pillar 2 (UI-thread never blocks > 100 ms without visible cue)**: every request, poll and re-read runs on the commit worker. All rows of the batch show the saving badge, and one toast names the row count.
+- **Pillar 3 (never crash)**: an exception in the batch still completes every remaining row, or the grid's save gate would stay closed.
+- **Pillar 4 (accessibility — keyboard nav / font scaling / WCAG AA)**: the not-confirmed state has text in the badge and the toast, not colour alone.
+- **Pillar 6 (offline-first)**: unchanged. Offline rows go through the queue one by one, and no batch request is made.
+
+## Perf-review-system gates (mandatory when diff touches `Source_Core/`; else `N/A — <reason>`)
+
+1. PR-fast: no mapped scenario found; run `perf.grid_edit_pump` before and after.
+2. Pillar 2 scanner: fires for the poll and re-read loops.
+3. Dispatcher drain: not changed, but loaded with up to 200 completions.
+4. Visible cue: badge on every row of the batch.
+5. Markers: none added.
+
+## Risks / non-goals
+
+- **Pillars.** 1: 200 results landing at once, so one completion per row, to let the dispatcher's time budget spread them. 2: all I/O on workers, poll loop marked `/* PILLAR2_WORKER_ONLY */`. 3: a throw in the batch must still complete every remaining row, or the grid gate stays closed. 4: badge and toast text, not colour alone. 6: offline is unchanged.
+- **Merge conflicts**
+
+| Branch | Overlap | Handling |
+|---|---|---|
+| K | rewrites `LinearIssueMutation.cpp` and `TrackerHttpUtils.cpp`, but **lacks develop's `SendWithAnswerLimit`** | bulk code in new files; A starts only from the merged result. K's `MutationWasRefused` / `ClassifyLinearFailure` are the right classifiers: reuse them once merged |
+| J | `PendingFieldEdit::Field` becomes `SharedTrackerField`; cell keys renamed; reads `inFlightEdit` in `PrepareJobCore` | small mechanical merge; `PrepareJobCore` must also see `inFlightBatch` |
+| M | rewrites the command file; `RunBulkRows` re-plans each row before sending | re-plan the chunk's rows, then group; keep this edit small |
+| F, B, G | small | none |
+
+- **Backend leakage:** task ids, numeric ids and UUIDs stay inside the clients.
+- **Two build targets:** the new files compile into `SmatchetCore_DX12` too. No feature flag.
+- **Custom Jira Cloud domains** fail `IsAtlassianCloudAuthority` and stay row by row. Safe, only slower.
+- **Unconfirmed, check before or during the slice:** whether `summary` may be bulk-edited (the schema's text group is `singleLineTextFields`; leave `summary` row by row until a live `GET` on the same path lists it); what the POST returns without the "Bulk change" permission (the spec lists only 201, 400 and 401 for the POST, 403 only for the GET); job duration and concurrency limit; Linear's tolerance for a 50-clause filter; libcurl 8.24.0's share and resend behaviour (pinned version checked, its source not).
+- **Non-goals:** parallel saves, bulk Add/Remove, bulk status changes on Jira, a Cancel button for bulk jobs.
+
+## Implementation handoff
+
+Sizes are rough line estimates (product + tests). Three PRs: S0 to S3 (the shared path and Linear), then S4 (Jira Cloud), then S5 (connection reuse). S4 is separate because it needs a live Jira Cloud run before it merges, and Linear should not wait for that.
+
+**S0 characterization tests** (0 + 150). Pin: one edit in flight, shutdown stash, `RunBulkRows` row order and states, one audit pair per row.
+
+**S1a seam and Linear** (Tracker; 350 + 350)
+- Write set: `TrackerBulkEditTypes.h`, `ITrackerIssueMutations.h`, `LinearClient.h`, the new Linear files, Tracker `AGENTS.md`, tests.
+- One lookup for all keys (`ParseLinearIssueKey`, `or:[{team.key, number}]`), then `issueBatchUpdate(ids, input)` with `ToIssueUpdateInput(payload)`.
+- An unresolved key is Rejected and leaves the batch. A failed lookup is NotApplied for all rows.
+
+**S1b service** (edit service; 300 + 350)
+- Write set: `FieldEditPipelineService.{h,cpp}`, `FieldEditBulkCommit.cpp`, `FieldEditBulkPure.{h,cpp}`, tests.
+- Invariants: `onRow` once per index; `Unconfirmed` never queued; rows that fall back reuse their open audit pair.
+
+**S2 grid** (Ui; 300 + 250)
+- Write set: the grid files in § Files to modify, the `AppController` forward, `UnsentFieldEdits` handling, Ui `AGENTS.md`. The facade and shutdown edits stay in this slice because the grid is their only caller.
+- Take only the **contiguous** front run with the same `BulkJobId`, target and values, not undo/redo, up to `BulkChunkSize`. Contiguous keeps the order of edits.
+- Keys: `grid.bulk.saving_rows`, `grid.bulk.unconfirmed`, `grid.bulk.unconfirmed_hint`, `grid.bulk.select_unconfirmed`, `grid.bulk.batch_refused`.
+
+**S3 command** (Commands; 120 + 150)
+- Write set: `IAppTicketMutations.h`, `PendingActionTypes.h`, `BuiltinCommands_TicketMutations.cpp`, the `AppController` override, guides.
+- Group contiguous rows without `Skip` or `HasBase` and with equal values.
+
+**S4 Jira Cloud** (Tracker; 650 + 600)
+- Write set: the new Jira files, `JiraClient.h`, `docs/guides/bulk-edit.md`, tests.
+- Use `AuthedSiteConfig(ConfigManager::Load(), ...)` and `json_safe::ParseBounded`. The core is a free function taking base URL and headers, so loopback tests need no seam in the client.
+- An unsupported field type gives `MaxRows = 0`. A key the id read does not return leaves the batch.
+
+**S5 connection reuse** (Tracker HTTP; 300 + 250). Only after K is on develop with `SendWithAnswerLimit` kept. Write set: `TrackerConnectionPool.*`, `TrackerHttpUtils.cpp`, `TrackerHttpClient.*`, tests.
+
+Add new test files to `tests/CMakeLists.txt`. The implementer fills in § Implementation log, § Deviations from plan and § Verification (actual) of this plan.
+
+## Verification
+
+- **Test-first (keep this bullet)**: S0 above; these tests land before any product commit.
+- **A, Linear HTTP** (`tests/Core/LinearIssueBatchHttp.test.cpp`): 50 rows give 2 requests; refusal, 429, lost reply with and without a matching re-read, unresolved key.
+- **A, Jira HTTP** (`tests/Core/JiraBulkEditHttp.test.cpp`): every Jira row of § 6; ids mapped to keys; POST sent once on timeout; 403 remembered for the session and forgotten on account change; poll bound; `shouldStop` ends the wait within 200 ms; DC never calls the endpoint.
+- **A, service** (`tests/Core/FieldEditBulkCommit.test.cpp`): one result and one audit pair per row; mixed eligible and ineligible rows; offline queues all with zero requests; read-only refuses all; unconfirmed never queued; a throw completes all rows.
+- **A, shutdown** (extend `AppControllerBulkEditShutdown.posix.test.cpp`): batch not started → queued; batch started → not queued twice.
+- **A, command** (extend `BuiltinFacetCommands.test.cpp`): grouping, `"unconfirmed"`, revert stays per row.
+- **A, S5:** client ports counted on the loopback server; two accounts never share a connection; cookies do not carry over; a server that closes an idle connection receives a POST exactly once.
+- **E** (extend `tests/ui/bulk_field_edit.test.cpp`): badges on all rows, gate released once, summary with unconfirmed rows, the select action, a later single edit lands after the batch.
+- **Perf:** p99 at most 10.0 ms while 200 rows land.
+- **Build:** `SmatchetStandalone` and `SmatchetCore_DX12`.
+- **E, live only** (follow-up: a credential-gated smoke test, before or with S4/S5): the unconfirmed API points above, timing for the row minimum, who gets notified, connection gain. **Do not merge S4 before one real Jira Cloud run**; fakes cannot prove the request shape.
+- **Doc validation (blocks plan-doc PRs — keep this bullet)**: the canonical `scripts/dev/test-docs.sh` suite green.
+- **Plan stress-test — `grill-with-docs` (keep this bullet)**: run against this plan before S1a starts; the outcome goes into § Deviations.
+- **Manual residue**: one live Jira Cloud run before S4 merges. It needs the user's own site and sign-in. The follow-up is a credential-gated smoke test.
+
+## Open questions
+
+- **Q1 (settled 2026-12-26 in autonomous mode, the user can change it):** does Jira notify watchers about a bulk edit? Yes (`sendBulkNotification: true`), because single saves notify today.
+- **Q2 (user, before S5):** may PUT, PATCH and DELETE reuse connections too? Recommended: yes, because our code already repeats them after a lost reply. Without it, a row-by-row save gains nothing from S5.
+- **Q3 (probe, S4):** the unconfirmed points in § Risks.
+
+## Out of scope (flagged, not designed)
+
+- Bulk Add/Remove of labels through Jira's own ADD / REMOVE actions: possible later; undo and Revert record replaced values today.
+- Queueing not-confirmed rows instead of leaving them to the user: sound only once the fix for #3363 is on develop.
+
+## Implementation log
+*(populated post-ship per `AGENTS.md` § Plan revision after implementation — bullet per shipped commit: `<sha> · <one-line summary>`)*
+
+## Deviations from plan
+*(populated post-ship — what changed, removed, or deferred relative to the original plan, with one-line rationale per item)*
+
+## Verification (actual)
+*(populated post-ship — what was actually tested + result, passed / failed / not-run)*
+
+## Archive (post-ship — DO IN THIS PR, never a follow-up)
+*The `git mv` is the step that reliably gets dropped (empirically ~62% of post-ship plans drifted stale-in-place). Bind it to the impl-log write: in the SAME PR that populates the three sections above —*
+1. *flip the § Status header to `shipped`,*
+2. *`git mv docs/plans/active/<slug>.md docs/plans/shipped/<slug>.md`,*
+   > **Keep the literal `<slug>` placeholder in this committed step — do NOT
+   > expand it to this plan's real filename.** Writing the actual basename here
+   > manufactures a `docs/plans/shipped/<name>.md` path that points at a file
+   > still living in `active/` (the move hasn't happened yet), which
+   > `test-plan-ref-integrity.sh` reports as a dangling self-reference. The gate
+   > carves out the *placeholder* form on the Archive `git mv` line; the
+   > expanded form defeats that carve-out. Run the literal command with your
+   > slug substituted at the shell — never bake the expansion into the file.
+3. *regen the index: `bash agents/scripts/core/test-plan-index.sh --fix`.*
+
+*No ref-sweep — references use the tier-less form `docs/plans/<slug>.md` (the gates resolve it against any tier; PR #890), so the move can't break them. Write new plan references tier-less.*
+
+*(Delete this `## Archive` block as part of step 2 — once moved to `shipped/`, the file is reference material and the checklist has served its purpose.)*
