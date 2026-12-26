@@ -461,10 +461,6 @@ struct TrackerConfig {
     // Side bar orientation: true = right (VS Code default), false = left.
     bool PrimarySideBarOnRight = true;
 
-    // "Don't ask again" for the confirm shown before Panel Position / Move Primary Side Bar
-    // (both currently reset the whole window layout — the targeted re-dock is deferred).
-    bool SkipLayoutResetConfirm = false;
-
     // --- Smatchet Assistant (AI) — Phase A' ---
     // AiProvider enum value persisted as int; unknown / out-of-range values clamp to 0 (OpenAi)
     // on Load so a future-version config opened by an older build degrades safely.
@@ -640,6 +636,8 @@ struct TrackerConfig {
 
     // Font setting
     std::string SelectedFontName = "Segoe UI";
+    // Chinese, Japanese and Korean glyphs from the system's fonts. Off: the files take about 50 MB of memory.
+    bool CjkGlyphs = false;
     // Font size in points, used by View > Zoom In/Out/Reset.
     // Default + clamp range come from SmatchetDefaults::kFontSize*Pt (single source of truth).
     int FontSizePt = SmatchetDefaults::kFontSizeDefaultPt;

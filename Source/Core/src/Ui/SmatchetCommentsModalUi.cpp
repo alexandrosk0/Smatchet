@@ -1081,7 +1081,7 @@ class CommentsViewerContent final : public IFieldViewerContent {
         return SmatchetLocalization::T("comments.discard_confirm", "Discard the comment you're writing?");
     }
     const char* DiscardButtonLabel() const override { return "Discard comment"; }
-    const char* KeepButtonLabel() const override { return "Keep writing"; }
+    const char* KeepButtonLabel() const override { return "Keep editing"; }
     // The user chose to throw the comment away: the kept draft goes with it, and so do its files, which were never
     // handed off. A post in flight owns its files, so they are only forgotten. A plain close, a replace by another
     // viewer or an exit keeps the draft and its files for the next open.

@@ -1,4 +1,5 @@
 #include "SmatchetGridUiSupport.h"
+#include "SmatchetDestructiveButton.h"
 #include "SmatchetNewIssueDraftUi_detail.h"
 
 #include "AppController.h"
@@ -679,7 +680,7 @@ void DrawDraftDiscardConfirm(AppController& app, UiDrawSession& d) {
     ImGui::TextUnformatted(SmatchetLocalization::T("draft.cancel_confirm",
                                                    "Discard this draft? Typed fields and staged "
                                                    "attachments will be lost."));
-    if (ImGui::Button("Discard draft")) {
+    if (SmatchetDestructiveButton("Discard draft")) {
         DiscardNewIssueDraftAndFiles(app, d);
         ImGui::CloseCurrentPopup();
     }
