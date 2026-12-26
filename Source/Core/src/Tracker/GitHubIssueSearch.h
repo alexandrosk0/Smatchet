@@ -85,6 +85,7 @@ std::vector<CachedTicket> FetchIssuesViaRestApi(const std::string& baseUrl, cons
 /// `extraSearchQualifier` (optional) is appended verbatim to the final GraphQL `search()`
 /// query string (space-separated) after JQL translation — used by the ticket-change monitor
 /// to add a native `updated:>=<ISO>` window that GitHub applies server-side. Empty = no-op.
+/// It cannot narrow the commit list, so a call with a qualifier fetches no commit rows.
 /// `shouldCancel` (optional) is polled before each page and inside its retry wait; when it fires, no further
 /// page is requested, no error is set and `*outFullSyncCompleted` stays false.
 std::vector<CachedTicket>

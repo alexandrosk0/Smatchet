@@ -14,6 +14,9 @@
 # Requires: bash, git, awk, sed, bats.
 # ----------------------------------------------------------------------------
 
+# Empty until set: teardown deletes it, also when setup skips or fails.
+SANDBOX=""
+
 setup() {
     REPO_ROOT="$(git rev-parse --show-toplevel)"
     SUT="$REPO_ROOT/scripts/dev/plan-ci-proof-check.sh"

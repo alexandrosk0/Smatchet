@@ -101,11 +101,20 @@ bool PickJiraAccountForP4User(const std::vector<TrackerUser>& users, const std::
             return true;
         }
     }
-    if (!users.empty()) {
+    // Where the id is a user name (a GitHub login), the same name is a better guess than the first result.
+    for (const auto& u : users) {
+        if (!pl.empty() && ToLowerAsciiCopy(u.AccountId) == pl) {
+            outAccountId = u.AccountId;
+            return true;
+        }
+    }
+    // A result whose id is all that is known of the person (a GitHub login) can have matched by the name they gave
+    // themselves, which anybody can set to somebody else's: no guess.
+    if (!users.empty() && users.front().AccountId != users.front().DisplayName) {
         outAccountId = users.front().AccountId;
         return true;
     }
-    outError = "No Jira user match.";
+    outError = "No tracker user match.";
     return false;
 }
 
@@ -117,6 +126,15 @@ UserLookupOutcome ClassifyUserLookupOutcome(bool searchOk, bool liveMatch, bool 
         return UserLookupOutcome::FoundInRoster;
     }
     return trackerUnreachable ? UserLookupOutcome::UnknownOffline : UserLookupOutcome::LookupFailed;
+}
+
+UserLookupOutcome ClassifyFoundUsers(const std::vector<TrackerUser>& users, const std::string& p4User) {
+    std::string accountId;
+    std::string error;
+    if (PickJiraAccountForP4User(users, p4User, accountId, error)) {
+        return UserLookupOutcome::Found;
+    }
+    return users.empty() ? UserLookupOutcome::NotFound : UserLookupOutcome::Unsure;
 }
 
 const TrackerUser* FindRosterUserForP4User(const std::vector<TrackerUser>& roster, const std::string& p4User) {

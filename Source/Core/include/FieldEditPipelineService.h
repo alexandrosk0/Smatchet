@@ -67,6 +67,9 @@ struct FieldEditCommitRequest {
     /// Set for a write that takes an earlier one back (undo, redo, revert). While the cell still has a queued edit
     /// this one is queued behind it: sent directly, the replay of the older edit would overwrite it.
     bool QueueBehindPending = false;
+    /// `Values` names one person to add: where the assignee is written as a whole list, everyone assigned when the edit
+    /// began (OriginalValue) stays. Elsewhere, as on Jira, that person replaces the assignee.
+    bool AddsAssignee = false;
 };
 
 /// Makes `req` take an earlier write back: it compares with `written`, what that write left, and keeps the order.

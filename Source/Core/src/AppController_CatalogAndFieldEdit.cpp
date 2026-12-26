@@ -1557,6 +1557,19 @@ PendingActionSubmitResult AppController::SubmitFieldEdit_(const PendingActionTar
     if (base != nullptr) {
         UseWriteAsConflictBase(req, *base);
     }
+    return CommitAndApplyFieldEdit_(req, queueOnly);
+}
+
+PendingActionSubmitResult AppController::AssignPersonOrQueue(const PendingActionTarget& target,
+                                                             const std::string& issueId,
+                                                             const TrackerField& assigneeField,
+                                                             const std::string& accountId) {
+    FieldEditCommitRequest req = BuildFieldEditRequest_(target, issueId, assigneeField, {accountId});
+    req.AddsAssignee = true;
+    return CommitAndApplyFieldEdit_(req, false);
+}
+
+PendingActionSubmitResult AppController::CommitAndApplyFieldEdit_(const FieldEditCommitRequest& req, bool queueOnly) {
     // queueOnly sends nothing: the quit path, where no frame runs any more and the row replays on the next start.
     FieldEditCommitOutcome outcome = queueOnly ? fieldEdit_->QueueWithoutSending(req) : fieldEdit_->CommitOrQueue(req);
 
@@ -1569,13 +1582,14 @@ PendingActionSubmitResult AppController::SubmitFieldEdit_(const PendingActionTar
     }
     result.K = outcome.Kind == FieldEditCommitKind::QueuedOffline ? PendingActionSubmitResult::Kind::Queued
                                                                   : PendingActionSubmitResult::Kind::Sent;
-    const auto shownIt = outcome.Apply.UpdatedDisplayValues.find(field.Id);
+    const auto shownIt = outcome.Apply.UpdatedDisplayValues.find(req.Field.Id);
     if (shownIt != outcome.Apply.UpdatedDisplayValues.end()) {
         result.AppliedDisplay = shownIt->second;
         result.HasAppliedDisplay = true;
     }
     // The local update and the probe request touch UI-thread state: run them there.
     const PendingActionTarget applyTarget = req.Target;
+    const std::string issueId = req.IssueId;
     const bool probeNow = outcome.QueuedAfterTransportFailure;
     std::function<void()> applyOnUi = [this, applyTarget, issueId, apply = std::move(outcome.Apply), probeNow]() {
         const VoidResult applied = fieldEdit_->ApplyFieldEditResult(applyTarget, issueId, apply);

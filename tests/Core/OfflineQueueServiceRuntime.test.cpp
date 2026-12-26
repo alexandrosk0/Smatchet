@@ -760,6 +760,32 @@ TEST_CASE("OfflineQueueServiceRuntime: scalar unchanged replays (no conflict)") 
     CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 1u);
 }
 
+TEST_CASE("OfflineQueueServiceRuntime: a description the tracker keeps in another form is no conflict") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    deps.BackendImpl->EnqueueUpdateIssueFieldsSuccess();
+    deps.BackendImpl->SetResolveDisplayValue([](const std::string& text) { return text == "token" ? "@jo" : text; });
+    CachedTicket fresh;
+    fresh.id = "PROJ-51";
+    std::size_t sent = 0;
+    SUBCASE("only the form differs: the edit is sent") {
+        fresh.fieldValues["description"] = "@jo";
+        sent = 1;
+    }
+    SUBCASE("somebody changed it: a conflict") { fresh.fieldValues["description"] = "@jo, please"; }
+    deps.BackendImpl->SetFetchIssuesForKeysResult(true, {fresh});
+
+    OfflineQueueService svc(deps);
+    std::string err;
+    const std::string payload = nlohmann::json{{"description", "mine"}}.dump();
+    REQUIRE(svc.QueueFieldEditOffline("PROJ-51", "description", payload, err, std::string(), "token", true) > 0);
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineFieldEdits();
+
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == sent);
+    CHECK(svc.GetPendingFieldEdits().size() == 1u - sent);
+}
+
 // ---------------------------------------------------------------------------
 // ADR-0016 decision (c) — permanent re-fetch failure with a base captured → kind:unverified
 // suspend (never silent dead-letter, never silent overwrite).

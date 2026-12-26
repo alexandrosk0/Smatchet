@@ -77,6 +77,7 @@ inline bool IsInCode(const std::string& text, std::size_t at) {
     if (inFence) {
         return true;
     }
+    md::CodeSpanFinder spans(text);
     std::size_t i = paragraph;
     while (i < at) {
         if (text[i] == '\\') {
@@ -88,7 +89,7 @@ inline bool IsInCode(const std::string& text, std::size_t at) {
             continue;
         }
         const std::size_t n = md::RunLength(text, i, '`');
-        const std::size_t close = md::CodeSpanClose(text, i, n);
+        const std::size_t close = spans.Close(i, n);
         if (close == std::string::npos) {
             i += n;
             continue;

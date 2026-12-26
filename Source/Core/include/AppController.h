@@ -1414,6 +1414,10 @@ class AppController : public IAppThreading,
     PendingActionSubmitResult SubmitFieldEditOrQueue(const PendingActionTarget& target, const std::string& issueId,
                                                      const TrackerField& field,
                                                      const std::vector<std::string>& values) override;
+    /// The same for "assign this person": where an issue holds several assignees they are kept and `accountId` is
+    /// added, elsewhere that person becomes the assignee.
+    PendingActionSubmitResult AssignPersonOrQueue(const PendingActionTarget& target, const std::string& issueId,
+                                                  const TrackerField& assigneeField, const std::string& accountId);
     /// The same edit queued offline with no network request (IAppTicketMutations; the bulk command's quit path).
     PendingActionSubmitResult QueueFieldEditWithoutSending(const PendingActionTarget& target,
                                                            const std::string& issueId, const TrackerField& field,
@@ -1859,6 +1863,8 @@ class AppController : public IAppThreading,
     PendingActionSubmitResult SubmitFieldEdit_(const PendingActionTarget& target, const std::string& issueId,
                                                const TrackerField& field, const std::vector<std::string>& values,
                                                bool queueOnly, const std::string* base = nullptr);
+    /// Its second half, for a request that is already built.
+    PendingActionSubmitResult CommitAndApplyFieldEdit_(const FieldEditCommitRequest& req, bool queueOnly);
     /// The commit request for that edit: `target` (the focused pane's when it names none) and the conflict base and
     /// estimate / issue-type snapshots from the ticket as that pane shows it. Any thread.
     FieldEditCommitRequest BuildFieldEditRequest_(const PendingActionTarget& target, const std::string& issueId,
