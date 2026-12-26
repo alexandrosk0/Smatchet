@@ -491,7 +491,7 @@ IAiClient::ErrorCallback AiAssistantController::MakeOnError(uint64_t turnGen) {
                 if (!ui->AssistantStreamBuf().empty()) {
                     AiMessage assistantMsg;
                     assistantMsg.Role = "assistant";
-                    assistantMsg.Content = ui->AssistantStreamBuf() + "\n[cancelled]";
+                    assistantMsg.Content = ui->AssistantStreamBuf() + kAiCancelledMarker;
                     assistantMsg.CreatedAtUnixMs = smatchet::ai::NowUnixMs();
                     // Phase 3 of ai-chat-claude-desktop-parity. Same enqueue shape as
                     // the normal-finalisation site; cancelled-with-partial-text rows

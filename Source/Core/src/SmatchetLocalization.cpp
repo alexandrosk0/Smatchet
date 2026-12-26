@@ -352,6 +352,20 @@ const TranslationEntry kEntries[] = {
      u8"openrouter) de recevoir cette clé, et autorise le http:// en clair vers des hôtes non "
      u8"locaux — la clé transite alors en clair. N'activez que si vous faites confiance au point "
      u8"d'accès configuré."},
+    {"prefs.assistant.allow_remote_server", "Allow a server on another machine",
+     u8"Autoriser un serveur sur une autre machine"},
+    {"prefs.assistant.remote_server_consent.short",
+     "The server receives your messages and the ticket text sent with them, possibly in cleartext. Enable only if "
+     "you trust it.",
+     u8"Le serveur reçoit vos messages et le texte des tickets qui les accompagne, parfois en clair. N'activez que si "
+     u8"vous lui faites confiance."},
+    {"prefs.assistant.remote_server_consent.help",
+     "By default Smatchet talks to a local AI provider only on this machine. With this on, it uses the server in the "
+     "base URL wherever it is, also over plain http://. Private network addresses such as 192.168.1.5 are refused "
+     "either way: use the server's name.",
+     u8"Par défaut, Smatchet ne contacte un fournisseur d'IA local que sur cette machine. Si cette option est activée, "
+     u8"il utilise le serveur de l'URL de base où qu'il soit, y compris en http:// non chiffré. Les adresses de réseau "
+     u8"privé comme 192.168.1.5 restent refusées : utilisez le nom du serveur."},
 
     // Assistant tab — shortened tooltips + (?) help bodies.
     {"prefs.assistant.reasoning_effort.short", "OpenAI `reasoning_effort` request parameter.",
@@ -553,11 +567,20 @@ const TranslationEntry kEntries[] = {
     {"prefs.integrations.mcp_token.short", "Clients must send the X-Smatchet-Token header.",
      u8"Les clients doivent envoyer l'en-tête X-Smatchet-Token."},
     {"prefs.integrations.mcp_token.help",
-     "If set, clients must send header X-Smatchet-Token with this value. If empty "
-     "and bind is localhost-only, only loopback clients may connect.",
-     u8"Si défini, les clients doivent envoyer l'en-tête X-Smatchet-Token avec cette valeur. "
-     u8"Si vide et que l'écoute est limitée à localhost, seuls les clients en boucle locale "
-     u8"peuvent se connecter."},
+     "Clients must send this value in the X-Smatchet-Token header. Without a token the "
+     "server answers nobody, unless mcp_require_token_on_loopback is off. Other machines "
+     "need a token of at least 16 characters.",
+     u8"Les clients doivent envoyer cette valeur dans l'en-tête X-Smatchet-Token. Sans jeton, le "
+     u8"serveur ne répond à personne, sauf si mcp_require_token_on_loopback est désactivé. Les autres "
+     u8"machines exigent un jeton d'au moins 16 caractères."},
+    {"prefs.integrations.mcp_token.generate", "Generate", u8"Générer"},
+    {"prefs.integrations.mcp_token.generate.tip",
+     "Fills in a random token that cannot be guessed. Use Show to read it for your MCP client.",
+     u8"Insère un jeton aléatoire impossible à deviner. Utilisez Show pour le lire et le donner à votre client MCP."},
+    {"prefs.integrations.mcp_token.too_short",
+     "This token is too short for the LAN: other machines are refused. Clear the field to generate one.",
+     u8"Ce jeton est trop court pour le réseau local : les autres machines sont refusées. Videz le champ pour en "
+     u8"générer un."},
     {"prefs.integrations.mcp_lua.short", "Lets MCP clients execute Lua. Off by default.",
      u8"Permet aux clients MCP d'exécuter du Lua. Désactivé par défaut."},
     {"prefs.integrations.mcp_lua.help",
@@ -1334,6 +1357,7 @@ const TranslationEntry kEntries[] = {
      u8"Enregistrement de dictée — relâchez la touche pour transcrire ; Échap pour annuler"},
     {"whisper.overlay.recordingLabel", "\xE2\x97\x8F REC", "\xE2\x97\x8F REC"},
     {"whisper.overlay.holdHint", "hold hotkey", u8"maintenez la touche"},
+    {"whisper.overlay.latchedHint", "press hotkey to stop", u8"appuyez sur la touche pour arrêter"},
     {"whisper.overlay.cancelButton", "Cancel (Esc)", u8"Annuler (Échap)"},
     {"whisper.preferences.apiKey", "OpenAI API key (cloud mode)", u8"Clé API OpenAI (mode cloud)"},
     {"whisper.preferences.apiKeyFallback", "(uses AI Assistant OpenAI key when empty)",
@@ -1357,7 +1381,10 @@ const TranslationEntry kEntries[] = {
     {"whisper.preferences.trim.label", "Trim leading/trailing silence", u8"Couper les silences au début et à la fin"},
     {"whisper.preferences.maxClipSec.label", "Max clip length:", u8"Durée maximale du clip :"},
     {"whisper.preferences.maxClipSec.unit", "seconds", u8"secondes"},
-    {"whisper.preferences.maxClipSec.hint", "(0 = unlimited; max 600)", u8"(0 = illimité ; max 600)"},
+    {"whisper.preferences.maxClipSec.hint", "(0 = no limit while you hold the key; max 600)",
+     u8"(0 = sans limite tant que la touche est maintenue ; max 600)"},
+    {"whisper.preferences.tapToggle.label", "Tap the hotkey to start and stop recording",
+     u8"Un appui bref sur la touche démarre et arrête l'enregistrement"},
     {"whisper.preferences.autoSend.label", "Auto-send AI chat on punctuation (\".\", \"!\", \"?\")",
      u8"Envoi automatique du chat IA sur ponctuation (« . », « ! », « ? »)"},
     {"whisper.preferences.rerunSetup.button", "Re-run setup banner", u8"Relancer la bannière de configuration"},
@@ -2082,6 +2109,27 @@ const TranslationEntry kEntries[] = {
 
     // Input UX Wave 1 strings (French added after the English fallbacks shipped).
     {"ai.cancel.tooltip", "Stop the reply (Esc)", u8"Arrêter la réponse (Échap)"},
+    {"ai.composer.hint", "Ask about your tickets. Type / for commands.",
+     u8"Posez une question sur vos tickets. Tapez / pour les commandes."},
+    {"ai.queue.button", "Queue", u8"Mettre en attente"},
+    {"ai.queue.button_tip", "Send it when the reply ends (Enter)",
+     u8"L'envoyer quand la réponse est terminée (Entrée)"},
+    {"ai.queue.waiting", "Queued: %s", u8"En attente : %s"},
+    {"ai.queue.not_sent", "Not sent, the box is full: %s", u8"Non envoyé, la zone de saisie est pleine : %s"},
+    {"ai.queue.cancel_tip", "Put the text back in the box", u8"Remettre le texte dans la zone de saisie"},
+    {"ai.queue.discard_tip", "Discard this message", u8"Abandonner ce message"},
+    {"ai.queue.discarded", "Message discarded", u8"Message abandonné"},
+    {"ai.queue.full", "Only one message can wait. Cancel it, or wait for the reply.",
+     u8"Un seul message peut attendre. Annulez-le ou attendez la réponse."},
+    {"ai.auto_send.waiting", "Sending\xE2\x80\xA6 Esc to cancel", u8"Envoi… Échap pour annuler"},
+    {"keybindings.fixed.assistant_recall", "Earlier or later message, in the empty box",
+     u8"Message précédent ou suivant, dans la zone vide"},
+    {"ai.slash.clear", "Clear the conversation", u8"Effacer la conversation"},
+    {"ai.slash.clear_busy", "A reply is coming in. Stop it (Esc) or wait for it before clearing.",
+     u8"Une réponse arrive. Arrêtez-la (Échap) ou attendez-la avant d'effacer."},
+    {"ai.slash.model", "Pick the model for this chat", u8"Choisir le modèle pour ce chat"},
+    {"ai.slash.default_model", "Default model", u8"Modèle par défaut"},
+    {"ai.slash.no_model", "No model matches", u8"Aucun modèle ne correspond"},
     {"comments.post_shortcut_hint", "Ctrl+Enter to post", u8"Ctrl+Entrée pour publier"},
     {"keybindings.bad_args.body_fix",
      "The args for \"%s\" are not a valid JSON object. Clear the shortcut in Preferences, under Shortcuts.",
@@ -2163,6 +2211,9 @@ const TranslationEntry kEntries[] = {
      u8"Smatchet n'a pas pu ouvrir le micro. Vérifiez qu'un micro est branché et que Windows autorise les applications "
      u8"à l'utiliser (Paramètres > Confidentialité > Microphone)."},
     {"whisper.fail.capture.title", "Microphone unavailable", u8"Micro indisponible"},
+    {"whisper.fail.clip_limit.body", "The clip reached the maximum length. Tap the dictation key to go on.",
+     u8"L'enregistrement a atteint la durée maximale. Appuyez sur la touche de dictée pour continuer."},
+    {"whisper.fail.clip_limit.title", "Recording stopped", u8"Enregistrement arrêté"},
     {"whisper.fail.consent_off.body",
      "Turn on \"Enable voice dictation\" in Preferences > AI & Voice. If it is already on, finish the dictation setup "
      "there.",
@@ -2259,12 +2310,15 @@ const TranslationEntry kEntries[] = {
      u8"Le tracker n'a pas exécuté cette requête : %s."},
     {"parse.query.clauses_dropped", "This tracker will ignore part of the query: %s.",
      u8"Ce tracker ignorera une partie de la requête : %s."},
-    {"parse.conflict.sprint", "That sprint was not found. Enter a sprint's name or its id.",
-     u8"Ce sprint est introuvable. Saisissez le nom du sprint ou son identifiant."},
+    {"parse.conflict.sprint", "That sprint was not found, or several have that name. Enter a sprint's name or its id.",
+     u8"Ce sprint est introuvable, ou plusieurs portent ce nom. Saisissez le nom du sprint ou son identifiant."},
     {"parse.conflict.estimate", "That estimate cannot be used. Enter a time like 3d or 2h 30m.",
      u8"Cette estimation est inutilisable. Saisissez une durée comme 3d ou 2h 30m."},
-    {"parse.conflict.generic", "That value cannot be used for this field. Enter one of the field's own values.",
-     u8"Cette valeur est inutilisable pour ce champ. Saisissez l'une des valeurs du champ."},
+    {"parse.conflict.generic",
+     "That value cannot be used for this field. Enter one of the field's own values, or its id if several share that "
+     "name.",
+     u8"Cette valeur est inutilisable pour ce champ. Saisissez l'une des valeurs du champ, ou son identifiant si "
+     u8"plusieurs portent ce nom."},
     {"field_editor.duration_not_saved", "Time not saved", u8"Durée non enregistrée"},
     {"worklog.duration_hint", "Examples: 1h 30m, 1.5h, 90m, 2d (d=8h, w=5d)",
      u8"Exemples : 1h 30m, 1.5h, 90m, 2d (d=8h, w=5j)"},
@@ -2278,6 +2332,8 @@ const TranslationEntry kEntries[] = {
      "Could not start p4vc (%s). Set the p4vc executable under Preferences > Connections > Perforce, or install P4V.",
      u8"Impossible de démarrer p4vc (%s). Indiquez l'exécutable p4vc dans Préférences > Connexions > Perforce, ou "
      u8"installez P4V."},
+    {"p4v.fail.not_a_path", "P4V was not started: this is not a file path or changelist.",
+     u8"P4V n'a pas été lancé : ce n'est ni un chemin de fichier ni une changelist."},
     {"p4v.fail.unsafe_value",
      "The command was not run: this file or changelist has a double quote or ends in a backslash, which would break "
      "the command line. Use the default p4vc command, or open the item in P4V yourself.",

@@ -82,7 +82,7 @@ static std::string LuaObjectToIssueFieldString(const sol::object& v, std::size_t
     if (v.is<std::string>()) {
         return v.as<std::string>();
     }
-    if (v.is<sol::table>()) {
+    if (smatchet::lua::IsLuaTable(v)) {
         sol::table tbl = v.as<sol::table>();
         std::size_t maxIdx = 0;
         bool hasNonIntKey = false;
@@ -171,7 +171,10 @@ static void LuaApplyIssueCreateKv(IssueDraft& draft, const std::string& rawKey, 
     IssueTableSerializer::ApplyKeyValueToDraft(draft, resolved, val);
 }
 
-static void LuaMergeIssueCreateSpec(IssueDraft& draft, sol::table spec, const std::vector<TrackerField>& catalog) {
+/// `depth`: a table may hold itself under `fields`.
+static void LuaMergeIssueCreateSpec(IssueDraft& draft, sol::table spec, const std::vector<TrackerField>& catalog,
+                                    int depth = 0) {
+    constexpr int kMaxFieldsDepth = 8;
     spec.for_each([&](sol::object kObj, sol::object vObj) {
         if (!kObj.is<std::string>()) {
             return;
@@ -181,8 +184,10 @@ static void LuaMergeIssueCreateSpec(IssueDraft& draft, sol::table spec, const st
         if (low == "offline" || low == "queue_offline") {
             return;
         }
-        if (low == "fields" && vObj.is<sol::table>()) {
-            LuaMergeIssueCreateSpec(draft, vObj.as<sol::table>(), catalog);
+        if (low == "fields" && smatchet::lua::IsLuaTable(vObj)) {
+            if (depth < kMaxFieldsDepth) {
+                LuaMergeIssueCreateSpec(draft, vObj.as<sol::table>(), catalog, depth + 1);
+            }
             return;
         }
         LuaApplyIssueCreateKv(draft, rawKey, LuaObjectToIssueFieldString(vObj), catalog);

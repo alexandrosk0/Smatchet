@@ -20,24 +20,6 @@
 namespace smatchet {
 namespace lua {
 
-/// Keeps what a script assigns to the standard library tables out of the main state: the ones the sandbox
-/// would share with the globals become copies. Tables CreateSandboxEnvironment already put in the sandbox
-/// are left as they are. The host's own API tables stay shared.
-inline void CopySharedLibraryTables(sol::state& lua, sol::environment& sandbox) {
-    for (const std::string name : {"string", "table", "math", "os", "utf8", "coroutine"}) {
-        const sol::object own = sandbox.raw_get<sol::object>(name);
-        const sol::object shared = lua[name];
-        if (own.get_type() != sol::type::lua_nil || shared.get_type() != sol::type::table) {
-            continue;
-        }
-        sol::table copy = lua.create_table();
-        for (const auto& entry : shared.as<sol::table>()) {
-            copy[entry.first] = entry.second;
-        }
-        sandbox[name] = copy;
-    }
-}
-
 /// Runs `scriptBytes` in `sandbox` under the instruction budget and returns the function the script
 /// defined there as `fnName`; an invalid function with `outError` set when there is none.
 ///
@@ -61,7 +43,6 @@ inline sol::protected_function LoadSandboxedFunction(sol::state& lua, sol::envir
         return sol::protected_function();
     }
     sol::protected_function run = script;
-    CopySharedLibraryTables(lua, sandbox);
     sandbox.set_on(run);
     {
         const LuaHookGuard hook(lua, instructionBudget);

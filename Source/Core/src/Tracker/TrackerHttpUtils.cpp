@@ -3,6 +3,7 @@
 #include "AiErrorRedact.h"
 #include "AttachmentCachePure.h"
 #include "CappedBodyAccumulator.h"
+#include "CappedHttpRequest.h"
 #include "Json/BoundedJsonParse.h"
 #include "Logger.h"
 #include "NetworkUsageTracker.h"
@@ -145,14 +146,14 @@ cpr::Redirect MakeTrackerRedirectPolicy() { return cpr::Redirect(/*follow=*/fals
 static cpr::Response ExecuteTrackerGet(const char* clientName, const std::string& url, const cpr::Header& headers,
                                        const cpr::Parameters* params, std::int32_t connectMs, std::int32_t overallMs) {
     cpr::Redirect redirect = MakeTrackerRedirectPolicy();
-    cpr::Response response;
-    if (params != nullptr) {
-        response = cpr::Get(cpr::Url{url}, headers, *params, redirect, cpr::ConnectTimeout{connectMs},
-                            cpr::Timeout{overallMs}, MakeTrackerSslOptions());
-    } else {
-        response = cpr::Get(cpr::Url{url}, headers, redirect, cpr::ConnectTimeout{connectMs}, cpr::Timeout{overallMs},
-                            MakeTrackerSslOptions());
-    }
+    const cpr::Response response = SendWithAnswerLimit([&](const cpr::WriteCallback& writeCb) {
+        if (params != nullptr) {
+            return cpr::Get(cpr::Url{url}, headers, *params, redirect, cpr::ConnectTimeout{connectMs},
+                            cpr::Timeout{overallMs}, MakeTrackerSslOptions(), writeCb);
+        }
+        return cpr::Get(cpr::Url{url}, headers, redirect, cpr::ConnectTimeout{connectMs}, cpr::Timeout{overallMs},
+                        MakeTrackerSslOptions(), writeCb);
+    });
     NetworkUsageTracker::Instance().Record(HttpTrafficKind::Tracker, NetworkUsageTracker::kEstimatedGetUploadBytes,
                                            response);
     LogTrackerHttpResult(clientName, "GET", url, response);
@@ -237,9 +238,10 @@ cpr::Response TrackerPostLogged(const char* clientName, const std::string& url, 
     TrackerHttpResult result = TrackerHttpRequestWithRetry(
         [&]() {
             cpr::Redirect redirect = MakeTrackerRedirectPolicy();
-            cpr::Response response =
-                cpr::Post(cpr::Url{url}, headers, cpr::Body{body}, redirect, cpr::ConnectTimeout{connectMs},
-                          cpr::Timeout{overallMs}, MakeTrackerSslOptions());
+            const cpr::Response response = SendWithAnswerLimit([&](const cpr::WriteCallback& writeCb) {
+                return cpr::Post(cpr::Url{url}, headers, cpr::Body{body}, redirect, cpr::ConnectTimeout{connectMs},
+                                 cpr::Timeout{overallMs}, MakeTrackerSslOptions(), writeCb);
+            });
             NetworkUsageTracker::Instance().Record(HttpTrafficKind::Tracker, static_cast<std::uint64_t>(body.size()),
                                                    response);
             LogTrackerHttpResult(clientName, "POST", url, response);
@@ -258,9 +260,10 @@ cpr::Response TrackerPutLogged(const char* clientName, const std::string& url, c
     TrackerHttpResult result = TrackerHttpRequestWithRetry(
         [&]() {
             cpr::Redirect redirect = MakeTrackerRedirectPolicy();
-            cpr::Response response =
-                cpr::Put(cpr::Url{url}, headers, cpr::Body{body}, redirect, cpr::ConnectTimeout{connectMs},
-                         cpr::Timeout{overallMs}, MakeTrackerSslOptions());
+            const cpr::Response response = SendWithAnswerLimit([&](const cpr::WriteCallback& writeCb) {
+                return cpr::Put(cpr::Url{url}, headers, cpr::Body{body}, redirect, cpr::ConnectTimeout{connectMs},
+                                cpr::Timeout{overallMs}, MakeTrackerSslOptions(), writeCb);
+            });
             NetworkUsageTracker::Instance().Record(HttpTrafficKind::Tracker, static_cast<std::uint64_t>(body.size()),
                                                    response);
             LogTrackerHttpResult(clientName, "PUT", url, response);
@@ -282,8 +285,10 @@ cpr::Response TrackerDeleteLogged(const char* clientName, const std::string& url
     TrackerHttpResult result = TrackerHttpRequestWithRetry(
         [&]() {
             cpr::Redirect redirect = MakeTrackerRedirectPolicy();
-            cpr::Response response = cpr::Delete(cpr::Url{url}, headers, redirect, cpr::ConnectTimeout{connectMs},
-                                                 cpr::Timeout{overallMs}, MakeTrackerSslOptions());
+            const cpr::Response response = SendWithAnswerLimit([&](const cpr::WriteCallback& writeCb) {
+                return cpr::Delete(cpr::Url{url}, headers, redirect, cpr::ConnectTimeout{connectMs},
+                                   cpr::Timeout{overallMs}, MakeTrackerSslOptions(), writeCb);
+            });
             NetworkUsageTracker::Instance().Record(HttpTrafficKind::Tracker,
                                                    NetworkUsageTracker::kEstimatedGetUploadBytes, response);
             LogTrackerHttpResult(clientName, "DELETE", url, response);
@@ -301,9 +306,10 @@ cpr::Response TrackerPatchLogged(const char* clientName, const std::string& url,
     TrackerHttpResult result = TrackerHttpRequestWithRetry(
         [&]() {
             cpr::Redirect redirect = MakeTrackerRedirectPolicy();
-            cpr::Response response =
-                cpr::Patch(cpr::Url{url}, headers, cpr::Body{body}, redirect, cpr::ConnectTimeout{connectMs},
-                           cpr::Timeout{overallMs}, MakeTrackerSslOptions());
+            const cpr::Response response = SendWithAnswerLimit([&](const cpr::WriteCallback& writeCb) {
+                return cpr::Patch(cpr::Url{url}, headers, cpr::Body{body}, redirect, cpr::ConnectTimeout{connectMs},
+                                  cpr::Timeout{overallMs}, MakeTrackerSslOptions(), writeCb);
+            });
             NetworkUsageTracker::Instance().Record(HttpTrafficKind::Tracker, static_cast<std::uint64_t>(body.size()),
                                                    response);
             LogTrackerHttpResult(clientName, "PATCH", url, response);
@@ -505,9 +511,10 @@ TrackerMultipartUpload TrackerPostMultipartFileLogged(const char* clientName, co
         buffered
             ? cpr::Multipart{cpr::Part(partName, cpr::Buffer(first, first + bytes.size(), std::string(uploadName)))}
             : cpr::Multipart{cpr::Part(partName, uploadName, cpr::File{absolutePath})};
-    out.Response =
-        cpr::Post(cpr::Url{url}, headers, multipart, MakeTrackerRedirectPolicy(), cpr::ConnectTimeout{connectMs},
-                  cpr::Timeout{overallTimeoutMs}, MakeTrackerSslOptions(), progress);
+    out.Response = SendWithAnswerLimit([&](const cpr::WriteCallback& writeCb) {
+        return cpr::Post(cpr::Url{url}, headers, multipart, MakeTrackerRedirectPolicy(), cpr::ConnectTimeout{connectMs},
+                         cpr::Timeout{overallTimeoutMs}, MakeTrackerSslOptions(), progress, writeCb);
+    });
     out.OverCap = overCap->load();
     NetworkUsageTracker::Instance().Record(HttpTrafficKind::Tracker, approxBytes, out.Response);
     LogTrackerHttpResult(clientName, "POST", url, out.Response);

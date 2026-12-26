@@ -663,7 +663,7 @@ jobs:
     # installer (release-github.sh --arch arm64 -> ninja-publish-msvc-arm64 LTO
     # publish + iscc with ArchitecturesAllowed=arm64) and smoke it (silent install
     # + launch under DX12/WARP). Kept SEPARATE from windows-arm64-native because it
-    # needs Inno Setup provisioning (choco) and a heavier LTO publish build; the
+    # needs Inno Setup provisioning and a heavier LTO publish build; the
     # atomics-gate job shouldn't carry that. BLOCKING (all-gates-blocking flip:
     # bring-up completed, the lane runs green — masks removed so a red is a real
     # installer/DX12-WARP regression); dormant behind ENABLE_WIN_ARM64_RUNNER like
@@ -733,15 +733,8 @@ jobs:
       - name: Fetch Font Awesome 6 Solid TTF (pinned + checksum-verified)
         uses: ./.github/actions/fetch-fontawesome
 
-      - name: Install Inno Setup 6 (ISCC.exe)
-        shell: pwsh
-        run: |
-          # release-github.sh requires Inno Setup's ISCC.exe (x86 binary, runs under
-          # emulation on ARM64). Not present on the windows-11-arm image by default.
-          choco install innosetup -y --no-progress
-          $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue
-          if ($iscc) { Write-Host "iscc: $($iscc.Source)" }
-          else { Write-Host "::warning::ISCC.exe not on PATH after choco; release-github.sh also searches fixed install dirs + the uninstall registry." }
+      - name: Install Inno Setup 6 (pinned + checksum-verified)
+        uses: ./.github/actions/install-innosetup
 
       - name: Build ARM64 installer (release-github.sh --arch arm64)
         shell: bash
@@ -862,14 +855,8 @@ jobs:
       - name: Fetch Font Awesome 6 Solid TTF (pinned + checksum-verified)
         uses: ./.github/actions/fetch-fontawesome
 
-      - name: Install Inno Setup 6 (ISCC.exe)
-        shell: pwsh
-        run: |
-          # release-github.sh requires Inno Setup's ISCC.exe to compile the installer.
-          choco install innosetup -y --no-progress
-          $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue
-          if ($iscc) { Write-Host "iscc: $($iscc.Source)" }
-          else { Write-Host "::warning::ISCC.exe not on PATH after choco; release-github.sh also searches fixed install dirs + the uninstall registry." }
+      - name: Install Inno Setup 6 (pinned + checksum-verified)
+        uses: ./.github/actions/install-innosetup
 
       - name: Build x64 installer (release-github.sh)
         shell: bash
