@@ -341,8 +341,9 @@ Result<std::vector<std::string>> PlaneClient::ResolveLabelIds(const TrackerField
     // The value is comma-joined text, so a label with a comma in its name arrives as its parts.
     std::vector<std::string> names;
     names.reserve(known.size());
-    std::transform(known.begin(), known.end(), std::back_inserter(names),
-                   [](const smatchet::plane::UserDisplayLookup& label) { return label.DisplayName; });
+    for (const smatchet::plane::UserDisplayLookup& label : known) {
+        names.push_back(label.DisplayName);
+    }
     std::vector<std::string> wanted = values;
     std::string unclearLabel;
     if (!TrackerLabelsPure::RejoinKnownLabels(names, wanted, unclearLabel)) {
