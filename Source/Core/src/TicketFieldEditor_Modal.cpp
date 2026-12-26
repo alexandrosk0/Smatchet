@@ -949,6 +949,12 @@ PendingActionTarget LatchDrawingPaneTarget(const IAppTicketMutations& mutations)
 
 std::string ResolveDrawingPaneDisplayValue(const IAppTicketMutations& mutations, const std::string& fieldId,
                                            const TrackerField* field, const std::string& value) {
+    // GitHub turns the mentions of a description into logins, which costs time by the byte, every frame. Only a
+    // description typed here needs it, until the next sync; a long one can be a stranger's and is drawn as stored.
+    constexpr std::size_t kMaxResolvedDescriptionBytes = 4096;
+    if (fieldId == "description" && value.size() > kMaxResolvedDescriptionBytes) {
+        return value;
+    }
     // One latch per pane and frame, not per cell. Weak, so a tracker that was switched away is not kept alive.
     struct Latched {
         const IAppTicketMutations* Source = nullptr;

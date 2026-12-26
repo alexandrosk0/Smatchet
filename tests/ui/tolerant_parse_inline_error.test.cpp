@@ -292,7 +292,7 @@ TrackerParseExplain::CivilDate LocalToday() {
     return today;
 }
 
-// The caret goes into the date field from the keyboard: a click on it also opens the calendar popup.
+// The caret goes into the date field from the keyboard.
 bool FocusDateField(ImGuiTestContext* ctx) {
     ctx->SetRef(kDateWindow);
     const ImGuiID id = ctx->GetID(kDateFieldRef);
