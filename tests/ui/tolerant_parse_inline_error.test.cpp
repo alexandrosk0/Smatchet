@@ -514,7 +514,7 @@ void RegisterPerforcePathFieldCommits(ImGuiTestEngine* engine) {
         const std::string original = ConfigManager::LoadAnnotateAnalysis().P4Executable;
         const PreferencesCategory categoryBefore = g_ui.preferencesCategory;
         const bool shownBefore = g_ui.showPreferences;
-        g_ui.prefsSearchBuf[0] = '\0';
+        g_ui.prefsSearch.clear();
         g_armPerforcePrefs = true;
         const bool open = prefs_test::OpenPreferences(ctx);
         IM_CHECK_NO_RET(open);

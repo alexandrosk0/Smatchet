@@ -15,6 +15,8 @@
 #
 # Exit codes: 0 — all of them hold; 1 — one does not; 2 — binary missing.
 # Env: SMATCHET_EXE, SMATCHET_TEST_PORT (five ports from here), UI_TEST_TIMEOUT (per command, default 120 s).
+# The cancel and attach cases start the app on a port of their own. One that is taken is replaced by another, so
+# SMATCHET_TEST_PORT names only the first port they try; without it, that one is random too.
 
 set -euo pipefail
 
@@ -78,35 +80,88 @@ check "a crash after the result fails the run (exit $UI_TEST_RC)" "$ok"
 
 echo "[test-spawn-outcome] cancel in the middle of a test ..."
 app_log="$UI_TEST_HOME/app.out"
-port="$((PORT + 2))"
-# This app is not a --spawn child, so no per-spawn token is handed to it.
-SMATCHET_MCP_REQUIRE_TOKEN_ON_LOOPBACK=false SMATCHET_UITEST_SPAWN_OUTCOME=cancel "$EXE" --ephemeral --mcp-port "$port" >"$app_log" 2>&1 </dev/null &
-APP_PID=$!
+app_sink="$UI_TEST_HOME/app.log" # the app's own log: its errors go here, not to its output
 ask() { ui_test_capture "$RUN_TIMEOUT" "$EXE" cmd "$@" --yes --mcp-port="$port"; }
-for _ in $(seq 1 60); do
+port_in_use=0
+port_answer_rc=6
+port_taken() { [ "$port_in_use" -eq 1 ] || grep -q 'bind_to_port failed' "$app_sink" 2>/dev/null; }
+app_state() {
+    if [ -z "$APP_PID" ]; then
+        echo "not started, the port question got exit $port_answer_rc instead of \"not connected\""
+    elif kill -0 "$APP_PID" 2>/dev/null; then
+        echo "still running"
+    else
+        echo "gone"
+    fi
+}
+# Starts the app on $port and waits for its answer. 0: it answers; 1: it does not, or the port belongs to another program.
+start_app() {
+    rm -f "$app_sink" "$app_log"
+    # Asked before the start: on Windows a second Smatchet can bind the same port without an error, and the first one
+    # goes on answering. Exit 6 is "not connected".
+    port_in_use=0
     ask app.version
-    if says '"ok":true'; then break; fi
-    sleep 0.5
+    if [ "$UI_TEST_RC" -ne 6 ]; then
+        port_in_use=1
+        port_answer_rc="$UI_TEST_RC"
+        printf '%s\n' "$UI_TEST_OUTPUT" >"$app_log" # what answered, for the report
+        return 1
+    fi
+    # This app is not a --spawn child, so no per-spawn token is handed to it.
+    SMATCHET_DEBUG_LOG="$app_sink" SMATCHET_MCP_REQUIRE_TOKEN_ON_LOOPBACK=false SMATCHET_UITEST_SPAWN_OUTCOME=cancel \
+        "$EXE" --ephemeral --mcp-port "$port" >"$app_log" 2>&1 </dev/null &
+    APP_PID=$!
+    for _ in $(seq 1 60); do
+        ask app.version
+        if port_taken || ! kill -0 "$APP_PID" 2>/dev/null; then return 1; fi
+        if says '"ok":true'; then return 0; fi
+        sleep 0.5
+    done
+    return 1
+}
+# Below Windows' range for automatic ports (49152 and up), where any program's connection can hold a port.
+random_port() { echo "$((40000 + RANDOM % 9000))"; }
+if [ "${SMATCHET_TEST_PORT:-0}" = 0 ]; then port="$(random_port)"; else port="$((PORT + 2))"; fi
+app_up=1
+for attempt in 1 2 3 4 5; do
+    if start_app; then app_up=0 && break; fi
+    # The last app is kept, so the report below can say how it is.
+    if ! port_taken || [ "$attempt" -eq 5 ]; then break; fi
+    echo "[test-spawn-outcome] port $port is taken, trying another"
+    stop_app
+    port="$(random_port)"
 done
-ask ui_test.run --name=RunsUntilCancelled
-sleep 3 # long enough for the test to be running, not only queued
-ask scenario.cancel
-ok=1
-if says '"wasCancelled":true'; then ok=0; fi
-check "the run was still going when it was cancelled" "$ok"
-ask app.version
-ok=1
-if says '"ok":true' && kill -0 "$APP_PID" 2>/dev/null; then ok=0; fi
-check "the app survives the cancel" "$ok"
-UI_TEST_OUTPUT="$(cat "$app_log")"
-ok=1
-if says 'CANCELLED' && says 'SpawnOutcome/RunsUntilCancelled'; then ok=0; fi
-check "the partial result names the test it stopped" "$ok"
-ask app.version --spawn
-ok=1
-if says '"ok":true' && says 'using it instead of launching one'; then ok=0; fi
-check "--spawn says that it used the running app" "$ok"
-stop_app
+if [ "$app_up" -ne 0 ]; then
+    # check prints the last 20 lines of this.
+    UI_TEST_OUTPUT="The app is $(app_state). Errors in its log:
+$(grep 'level=error' "$app_sink" 2>/dev/null | tail -n 5 || true)
+Its log ends with:
+$(tail -n 6 "$app_sink" 2>/dev/null || true)
+Its output ends with:
+$(tail -n 4 "$app_log" 2>/dev/null || true)"
+    check "the app answers on port $port" 1
+    stop_app
+else
+    ask ui_test.run --name=RunsUntilCancelled
+    sleep 3 # long enough for the test to be running, not only queued
+    ask scenario.cancel
+    ok=1
+    if says '"wasCancelled":true'; then ok=0; fi
+    check "the run was still going when it was cancelled" "$ok"
+    ask app.version
+    ok=1
+    if says '"ok":true' && kill -0 "$APP_PID" 2>/dev/null; then ok=0; fi
+    check "the app survives the cancel" "$ok"
+    UI_TEST_OUTPUT="$(cat "$app_log")"
+    ok=1
+    if says 'CANCELLED' && says 'SpawnOutcome/RunsUntilCancelled'; then ok=0; fi
+    check "the partial result names the test it stopped" "$ok"
+    ask app.version --spawn
+    ok=1
+    if says '"ok":true' && says 'using it instead of launching one'; then ok=0; fi
+    check "--spawn says that it used the running app" "$ok"
+    stop_app
+fi
 
 echo "[test-spawn-outcome] saved token in the platform profile ..."
 # --shadow-platform-dirs put the platform's profile under $UI_TEST_HOME too, in Smatchet/.
