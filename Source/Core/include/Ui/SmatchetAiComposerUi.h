@@ -40,8 +40,8 @@ float AiComposerBeginFrame(UiDrawSession& d);
 /// The rows above the box: the waiting message, the dictated message about to be sent, the command list.
 void AiComposerDrawRows(UiDrawSession& d);
 
-/// The box itself. True when Enter was pressed in it. `onResize` gets the CallbackResize events.
-bool AiComposerInput(UiDrawSession& d, float height, ImGuiInputTextFlags flags, ImGuiInputTextCallback onResize);
+/// The box itself. True when Enter was pressed in it. `onCharFilter` gets the CallbackCharFilter events.
+bool AiComposerInput(UiDrawSession& d, float height, ImGuiInputTextFlags flags, ImGuiInputTextCallback onCharFilter);
 
 /// After AiComposerInput and once `d.assistantInputBuf` is up to date: runs the command the user picked (`enterPressed`
 /// picks the selected one). True when the box held a command, so Enter must not send it.

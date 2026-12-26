@@ -522,10 +522,11 @@ FieldEditCommitOutcome FieldEditPipelineService::RunAudited(const FieldEditCommi
     BackendAuditTrail::AppendBegin("field_edit_diff", auditSource, req.IssueId, auditOp,
                                    nlohmann::json{{"field_id", req.Field.Id}, {"backend_key", target.BackendKey}});
     const FieldEditCommitOutcome out = queueOnly ? QueueBound(req, target) : CommitOrQueueBound(req, target);
+    const std::string& before = req.HasReplacedValue ? req.ReplacedValue : req.OriginalValue;
     BackendAuditTrail::AppendResult("field_edit_diff", auditSource, req.IssueId, auditOp,
                                     out.Kind != FieldEditCommitKind::Failed, out.Error,
                                     nlohmann::json{{"field_id", req.Field.Id},
-                                                   {"before", req.OriginalValue},
+                                                   {"before", before},
                                                    {"after", req.Values},
                                                    {"queued", out.Kind == FieldEditCommitKind::QueuedOffline}});
     return out;

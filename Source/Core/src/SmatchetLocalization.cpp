@@ -1002,6 +1002,9 @@ const TranslationEntry kEntries[] = {
     {"ai.thinking", "AI is thinking...", u8"L'IA réfléchit..."},
     {"ai.paste_truncated.title", "Paste truncated", u8"Collage tronqué"},
     {"ai.paste_truncated.body", "%d KB dropped (input limit %d KB)", u8"%d Ko supprimés (limite de saisie %d Ko)"},
+    {"ai.input_full.title", "Message box is full", u8"Zone de message pleine"},
+    {"ai.input_full.body", "New text is not added (input limit %d KB)",
+     u8"Le nouveau texte n'est pas ajouté (limite de saisie %d Ko)"},
 
     {"log.min_level", "Min log level", u8"Niveau minimal du journal"},
     {"log.tracker_bodies", "Log Tracker HTTP bodies (truncated)", u8"Journaliser les corps HTTP du suivi (tronqués)"},
