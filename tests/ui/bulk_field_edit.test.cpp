@@ -33,6 +33,7 @@
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
 #include "Commands/Scenarios/UiTestScenario.h"
+#include "Config/CacheBackendKeyPure.h"
 #include "Config/ConfigManager.h"
 #include "FakeNetworkSwitch.h"
 #include "FakeTrackerClient.h"
@@ -1517,6 +1518,120 @@ static void RegisterBulkRequestFailures(ImGuiTestEngine* engine) {
     };
 }
 
+// BulkFieldEdit/Account_EditAndItsUndoNameTheKeyTheyWereMadeWith (#2922): a Linear edit takes the account when the user
+// makes it, and its undo keeps that account after the key changed. No frame runs in between, so nothing is sent.
+static void RegisterEditNamesItsAccount(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Account_EditAndItsUndoNameTheKeyTheyWereMadeWith");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BULK_REQUIRE(StepUntil(ctx, 600, [] { return !g_ui.hasInFlightEdit && g_ui.queuedFieldEdits.empty(); }));
+        const std::shared_ptr<const TrackerField> priority = env.App->FindFieldSnapshotById(kPriorityField);
+        BULK_REQUIRE(priority != nullptr);
+        const TrackerConfig disk = ConfigManager::Load();
+        TrackerConfig linear = disk;
+        linear.LinearApiKey = "uitest-first-key";
+        ConfigManager::Save(linear);
+        const std::string key = "Linear:UITEST";
+        const std::string first = smatchet::cache_keys::QueuedAccountMark(ConfigManager::Load(), key);
+
+        PendingFieldEdit edit;
+        edit.IssueId = "UITEST-1";
+        edit.Field = *priority;
+        edit.Values = {"High"};
+        edit.OriginalValue = "Low";
+        edit.HasOriginalValue = true;
+        edit.Target = env.App->LatchPendingActionTarget();
+        edit.Target.BackendKey = key;
+        EnqueueGridFieldEdits(g_ui, std::vector<PendingFieldEdit>{edit}, false);
+        PendingFieldEdit queued;
+        if (!g_ui.queuedFieldEdits.empty()) {
+            queued = g_ui.queuedFieldEdits.back();
+        }
+        g_ui.queuedFieldEdits.clear();
+
+        linear.LinearApiKey = "uitest-second-key";
+        ConfigManager::Save(linear);
+        const std::string second = smatchet::cache_keys::QueuedAccountMark(ConfigManager::Load(), key);
+        const auto context = g_ui.gridUndoContext.find(queued.UndoEntryId);
+        const bool recorded = context != g_ui.gridUndoContext.end();
+        const std::string ofUndo = recorded ? context->second.Target.QueuedAccount : std::string();
+        g_ui.gridUndo = smatchet::grid::undo::History();
+        g_ui.gridUndoContext.clear();
+        ConfigManager::Save(disk);
+
+        IM_CHECK_NO_RET(!first.empty() && first != second);
+        IM_CHECK_STR_EQ_NO_RET(queued.Target.QueuedAccount.c_str(), first.c_str());
+        IM_CHECK_NO_RET(recorded);
+        IM_CHECK_STR_EQ_NO_RET(ofUndo.c_str(), first.c_str());
+    };
+}
+
+// BulkFieldEdit/Account_ToastSaysTheEditWaitsForItsKey (#2922): an edit that names another key than the settings is not
+// sent although the tracker is reachable. The toast says why, for one cell and in the summary of a bulk job.
+static void RegisterHeldEditToast(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Account_ToastSaysTheEditWaitsForItsKey");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        const auto idle = [] { return !g_ui.hasInFlightEdit && g_ui.queuedFieldEdits.empty(); };
+        BULK_REQUIRE(StepUntil(ctx, 600, idle));
+        const std::shared_ptr<const TrackerField> priority = env.App->FindFieldSnapshotById(kPriorityField);
+        BULK_REQUIRE(priority != nullptr);
+        BULK_REQUIRE(Pane().ticketsSnapshot && !Pane().ticketsSnapshot->empty());
+        SmatchetToastManager::Instance().ClearHistory();
+        const std::size_t callsBefore = env.Fake->UpdateIssueFieldsCallCount();
+
+        PendingFieldEdit edit;
+        edit.IssueId = Pane().ticketsSnapshot->front().id;
+        edit.Field = *priority;
+        edit.Values = {"1"};
+        edit.Target = env.App->LatchPendingActionTargetForPane(Pane().id);
+        edit.Target.QueuedAccount = "uitest-earlier-key";
+        const auto sendAndTakeBack = [&] {
+            EnqueueGridFieldEdits(g_ui, std::vector<PendingFieldEdit>{edit}, false);
+            const bool done = StepUntil(ctx, 600, idle);
+            // Never leak the row into a replay or a later test.
+            std::vector<std::int64_t> rows;
+            for (const PendingFieldEditRecord& rec : env.App->GetPendingFieldEdits()) {
+                rows.push_back(rec.Id);
+            }
+            if (!rows.empty()) {
+                env.App->DeletePendingFieldEdits(rows);
+            }
+            IM_CHECK_NO_RET(done);
+            IM_CHECK_NO_RET(rows.size() == 1);
+        };
+        const std::string reason = SmatchetLocalization::T(
+            "toast.field_edit_waits_for_key",
+            "Not sent: the API key was changed after this edit was made. It waits in the offline queue.");
+
+        sendAndTakeBack();
+        const ToastHistoryEntry* one =
+            LastToastTitled(SmatchetLocalization::T("toast.queued_offline", "Queued Offline"));
+        IM_CHECK_NO_RET(one != nullptr && one->Message == reason);
+
+        smatchet::grid::bulk::BulkFieldEditJob job;
+        job.Id = g_ui.nextBulkJobId++;
+        job.PaneId = Pane().id;
+        job.Field = *priority;
+        smatchet::grid::bulk::BulkRow row;
+        row.IssueId = edit.IssueId;
+        job.Rows.push_back(row);
+        g_ui.bulkFieldEditJobs[job.Id] = job;
+        edit.BulkJobId = job.Id;
+        sendAndTakeBack();
+        const ToastHistoryEntry* bulk = LastToastTitled(BulkToastTitle("Priority"));
+        IM_CHECK_NO_RET(bulk != nullptr && bulk->Message.find(reason) != std::string::npos);
+        IM_CHECK_NO_RET(env.Fake->UpdateIssueFieldsCallCount() == callsBefore);
+    };
+}
+
 // BulkFieldEdit/OpenDropdown_TicksSurvive*: the ticks of a cell's tick-box dropdown wait in the pane until it is gone.
 // The real grid host, closing the pane and quitting each take them; none may be lost. The dropdown's state is planted,
 // so no option list is needed.
@@ -2804,6 +2919,15 @@ std::string RevertBulkItemRef(int rows) {
            SmatchetLocalization::Format("grid.undo.menu_last_bulk", "Revert last bulk edit (%d rows)", rows);
 }
 
+// Waits until the panel above the grid lists `count` queued edits. A worker publishes them, and the panel pushes the
+// rows down when it appears, so a cell position read before that is stale by the time of the click.
+bool WaitForQueuePanel(ImGuiTestContext* ctx, const AppController& app, std::size_t count) {
+    const bool listed =
+        StepUntil(ctx, 600, [&] { return app.GetOfflineQueueSnapshot()->PendingEdits.size() >= count; });
+    ctx->Yield(3); // the panel's first frames
+    return listed;
+}
+
 // Right-clicks (`columnKey`, `row`) and takes the revert item. Returns the id the revert's job got, 0 when the menu
 // does not offer the item.
 std::uint64_t RevertLastBulkFromMenu(ImGuiTestContext* ctx, const std::string& columnKey, int row, int rows) {
@@ -3038,6 +3162,7 @@ static void RegisterRevertOffline(ImGuiTestEngine* engine) {
         ctx->Yield(3);
         BULK_REQUIRE(FindJob(jobId) != nullptr);
         BULK_REQUIRE(WaitJobDone(ctx, jobId));
+        BULK_REQUIRE(WaitForQueuePanel(ctx, *env.App, 3));
 
         SelectRows({});
         const std::uint64_t revertJob = RevertLastBulkFromMenu(ctx, kSummaryKey, 0, 3);
@@ -3112,7 +3237,7 @@ static void RegisterRevertBehindQueued(ImGuiTestEngine* engine) {
         BULK_REQUIRE(summary != nullptr);
         const std::string queuedId = *ids.begin();
         env.App->QueueFieldEditWithoutSending(target, queuedId, *summary, {"Queued rename"});
-        ctx->Yield(3);
+        BULK_REQUIRE(WaitForQueuePanel(ctx, *env.App, 1));
 
         const std::size_t callsBefore = env.Fake->UpdateIssueFieldsCallCount();
         const std::uint64_t revertJob = RevertLastBulkFromMenu(ctx, kSummaryKey, 0, 3);
@@ -3375,6 +3500,8 @@ extern "C" void SmatchetRegisterBulkFieldEditTests(ImGuiTestEngine* engine) {
     RegisterBulkRequest(engine);
     RegisterBulkRequestRules(engine);
     RegisterBulkRequestFailures(engine);
+    RegisterEditNamesItsAccount(engine);
+    RegisterHeldEditToast(engine);
     RegisterOpenDropdownTicks(engine);
     RegisterLabelsModeToggle(engine);
     RegisterLabelsAddMode(engine);

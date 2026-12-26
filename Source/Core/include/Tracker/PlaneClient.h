@@ -179,7 +179,9 @@ class PlaneClient : public ITrackerBackend,
     };
     const std::string siteKey_; // the workspace this client belongs to, as a cache key; empty when tied to none
     ProjectRef listsProject_;   // the project the cached lists above were read from
-    // Projects already looked up, by the name they were asked for (UUID, identifier or display name).
+    std::string listsAskedFor_; // the name it was asked for: UUID, identifier or display name
+    // Projects already looked up, by the name they were asked for. Every sync of the view starts it again, because a
+    // project can be renamed and its old name given to another one.
     std::unordered_map<std::string, ProjectRef> projectRefs_;
 
     /// Where a work item's own routes live. The project is kept with the id because a key can belong to another
@@ -207,6 +209,9 @@ class PlaneClient : public ITrackerBackend,
     /// Refuses `cfg` when it names another workspace than this client's; the error carries RequestNotSent.
     TrackerError CheckSite(const TrackerConfig& cfg) const;
 
+    /// For an issue listed by its UUID while no view and no sync says which project it is in: WaitsForSetup.
+    static TrackerError ProjectNotKnownYet(const std::string& issueKey);
+
     /// The project `projectKey` names, cached or looked up in the workspace. An empty key is refused. An error carries
     /// RequestNotSent: it is found before the request that needed the project.
     Result<ProjectRef, TrackerError> ResolveProject(const TrackerConfig& cfg, const std::string& projectKey);
@@ -232,10 +237,24 @@ class PlaneClient : public ITrackerBackend,
     /// Replaces a visual key in `wire["parent"]` with the parent's UUID.
     TrackerError ResolveParentInPlace(const TrackerConfig& cfg, nlohmann::json& wire);
 
-    /// UpdateIssueFields / CreateIssue / AddIssueToSprint without the Backend Audit entries.
-    TrackerError SendIssueUpdate(const std::string& issueId, const nlohmann::json& fields);
+    /// One write to an issue, with every name in it looked up.
+    struct IssueWrite {
+        bool Post = false; ///< a PATCH otherwise
+        std::string Url;
+        nlohmann::json Body;
+    };
+    /// The lookups and checks of UpdateIssueFields / AddIssueToSprint. They change nothing on the server.
+    Result<IssueWrite, TrackerError> PrepareIssueUpdate(const TrackerConfig& cfg, const std::string& issueId,
+                                                        const nlohmann::json& fields);
+    Result<IssueWrite, TrackerError> PrepareIssueToCycle(const TrackerConfig& cfg, const std::string& issueKey,
+                                                         const std::string& cycleId);
+    TrackerError SendIssueWrite(const TrackerConfig& cfg, const IssueWrite& write);
+    /// Sends `prepared` (or reports its error) between the two Backend Audit entries of `action`.
+    TrackerError SendAudited(const TrackerConfig& cfg, const Result<IssueWrite, TrackerError>& prepared,
+                             const char* action, const char* operation, const std::string& issueKey,
+                             const nlohmann::json& auditData, const nlohmann::json& resultData);
+    /// CreateIssue without the Backend Audit entries.
     Result<std::string, TrackerError> SendIssueCreate(const nlohmann::json& fields);
-    TrackerError SendIssueToCycle(const TrackerConfig& cfg, const std::string& issueKey, const std::string& cycleId);
 
     /// Polled by the retry loop of a write and of its lookups, so a worker unwinds promptly at shutdown (#1529). Holds
     /// its own reference to the token, which keeps it alive across a backend swap. Empty when no token is installed.

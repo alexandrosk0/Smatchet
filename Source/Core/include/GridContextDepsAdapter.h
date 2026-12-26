@@ -102,6 +102,7 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     bool StageAttachmentFromPath(StagedAttachment& file, std::string& outError) override;
     void RemoveStagedAttachment(const std::string& stagedId) override;
     smatchet::staging::StagedCopyLeases& StagedLeases() override;
+    const smatchet::sync::QueuedRowDiscards* QueuedDiscards() const override;
     CreateLeftoverOutcome QueueCreateLeftovers(const std::string& backendKey, const std::string& issueKey,
                                                const IssueCreateResult& result) override;
     void NotifyReplayedCreateAttachmentFailures(const std::string& issueKey, const std::string& summary) override;
@@ -185,10 +186,7 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     std::shared_ptr<const std::vector<CachedTicket>>
     TicketsSnapshotFor(const PendingActionTarget& target) const override;
     void UpdateTicketFor(const PendingActionTarget& target, const CachedTicket& ticket) override;
-    std::int64_t EnqueueOfflineFieldEdit(const std::string& backendKey, const std::string& issueKey,
-                                         const std::string& fieldId, const std::string& fieldsPayloadJson,
-                                         const std::string& originalRichValue, const std::string& originalValue,
-                                         bool hasOriginalValue, std::string& outError) override;
+    std::int64_t EnqueueOfflineFieldEdit(const PendingFieldEditRecord& edit, std::string& outError) override;
     bool HasQueuedFieldEdit(const std::string& backendKey, const std::string& issueKey,
                             const std::string& fieldId) const override;
     std::unordered_set<std::string> IssuesWithQueuedFieldEdit(const std::string& backendKey,

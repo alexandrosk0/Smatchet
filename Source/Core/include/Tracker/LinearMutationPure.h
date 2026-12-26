@@ -64,7 +64,7 @@ extern const char* const kCreateTeamKeyField;
 
 /// Build an IssueCreateInput from a draft + catalog. The team is REQUIRED (the Linear
 /// create scope): `teamId` wins, else `teamKey` travels under kCreateTeamKeyField. Err
-/// when both, or the title (summary), are empty. Select-like values resolve
+/// when both, or the title (summary), are empty, or the parent is not a Linear key. Select-like values resolve
 /// display→UUID via the matching catalog field's options.
 Result<nlohmann::json, TrackerError> BuildIssueCreateInput(const IssueDraft& draft,
                                                            const std::vector<TrackerField>& catalog,

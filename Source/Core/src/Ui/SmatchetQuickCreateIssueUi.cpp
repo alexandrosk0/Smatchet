@@ -11,6 +11,7 @@
 #include "Diagnostics/EngineContextFormat.h"
 #include "Diagnostics/EngineHostContext.h"
 #include "FilterDropdown.h"
+#include "SmatchetDestructiveButton.h"
 #include "TrackerOptionDropdown.h"
 #include "IssueDraft.h"
 #include "Json/BoundedJsonParse.h"
@@ -668,7 +669,7 @@ void DrawActions(AppController& app, UiDrawSession& d, const QuickCreateKeys& ke
         ImGui::TextUnformatted(SmatchetLocalization::T("quickcreate.discard_confirm",
                                                        "Discard this issue? The summary and description you typed "
                                                        "will be lost."));
-        if (ImGui::Button(SmatchetLocalization::T("quickcreate.discard", "Discard"))) {
+        if (SmatchetDestructiveButton(SmatchetLocalization::T("quickcreate.discard", "Discard"))) {
             ImGui::CloseCurrentPopup();
             EraseQuickCreateDraft();
             ResetAndClose(d);

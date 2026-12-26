@@ -7,6 +7,7 @@
 #include "../support/OfflineQueueTestEnv.h"
 
 #include "BackendAuditTrail.h"
+#include "Config/CacheBackendKeyPure.h"
 #include "Config/ConfigManager.h"
 #include "EditMetaCacheService.h"
 #include "FieldEditBulkPure.h"
@@ -162,7 +163,12 @@ TEST_CASE("CommitBatchOrQueue sends rows alone where there is no bulk request or
 TEST_CASE("CommitBatchOrQueue keeps rows that need their own checks out of the request") {
     BatchRig rig(5);
     std::string error;
-    REQUIRE(rig.Deps.EnqueueOfflineFieldEdit("Jira", Key(2), "status", "{}", "", "", false, error) != 0);
+    PendingFieldEditRecord queued;
+    queued.BackendKey = "Jira";
+    queued.IssueKey = Key(2);
+    queued.FieldId = "status";
+    queued.FieldsPayloadJson = "{}";
+    REQUIRE(rig.Deps.EnqueueOfflineFieldEdit(queued, error) != 0);
     rig.Batch.Rows[3].QueueBehindPending = true; // an undo
     rig.Batch.Rows[4].IssueId.clear();
     rig.Run();
@@ -247,6 +253,86 @@ TEST_CASE("CommitBatchOrQueue gives each row the result the tracker gave it") {
     REQUIRE(rig.SingleCalls() == 1);
     CHECK(rig.Deps.Fake()->UpdateIssueFieldsCalls()[0].IssueId == Key(3));
     CHECK(rig.Deps.Enqueued.empty());
+}
+
+TEST_CASE("CommitBatchOrQueue: when only some of 50 issues are saved, exactly the others are failed or queued") {
+    BatchRig rig(50);
+    rig.Deps.Fake()->OnBulkUpdate = [](const std::vector<std::string>& ids, const std::function<bool()>&) {
+        std::vector<TrackerBulkRowResult> rows = MakeTrackerBulkRows(ids, State::Applied, TrackerError::Ok());
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            if (i % 5 == 1) {
+                rows[i].State = State::Rejected;
+                rows[i].Error = TrackerErrorInvalidRequest("refused " + ids[i]);
+            } else if (i % 5 == 3) {
+                rows[i].State = State::NotApplied;
+                rows[i].Error = TrackerErrorRateLimited("slow down");
+            }
+        }
+        return rows;
+    };
+    rig.Run();
+    REQUIRE(rig.Out.size() == 50);
+    std::vector<std::string> expectedQueue;
+    for (std::size_t i = 0; i < rig.Out.size(); ++i) {
+        CAPTURE(i);
+        if (i % 5 == 1) {
+            CHECK(rig.Out[i].Kind == Kind::Failed);
+            CHECK(rig.Out[i].Error == "refused " + Key(i + 1));
+        } else if (i % 5 == 3) {
+            CHECK(rig.Out[i].Kind == Kind::QueuedOffline);
+            expectedQueue.push_back(Key(i + 1));
+        } else {
+            CHECK(rig.Out[i].Kind == Kind::SavedOnline);
+        }
+    }
+    std::vector<std::string> queue;
+    for (const PendingFieldEditRecord& edit : rig.Deps.Enqueued) {
+        queue.push_back(edit.IssueKey);
+    }
+    CHECK(queue == expectedQueue);
+    CHECK(rig.BulkCalls() == 1);
+    CHECK(rig.SingleCalls() == 0);
+}
+
+TEST_CASE("CommitBatchOrQueue sends nothing to another Linear account than the one it began with (#2922)") {
+    BatchRig rig(5, 2);
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Linear";
+    cfg.LinearTeamKey = "ENG"; // both workspaces have a team ENG, so the cache key stays the same
+    cfg.LinearApiKey = "lin_api_first_workspace";
+    ConfigManager::Save(cfg);
+    rig.Batch.Target.BackendKey = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    const std::string account = smatchet::cache_keys::QueuedAccountMark(cfg, rig.Batch.Target.BackendKey);
+    REQUIRE_FALSE(account.empty());
+    const auto signInElsewhere = [&cfg]() {
+        cfg.LinearApiKey = "lin_api_second_workspace";
+        ConfigManager::Save(cfg);
+    };
+    std::size_t firstQueued = 0;
+    SUBCASE("the key changes while the first request runs: the next chunk and the last single row are queued") {
+        firstQueued = 2;
+        rig.Deps.Fake()->OnBulkUpdate = [signInElsewhere](const std::vector<std::string>& ids,
+                                                          const std::function<bool()>&) {
+            signInElsewhere();
+            return MakeTrackerBulkRows(ids, State::Applied, TrackerError::Ok());
+        };
+    }
+    SUBCASE("the same, and the first request changed nothing: its rows are not sent alone either") {
+        rig.Deps.Fake()->OnBulkUpdate = [signInElsewhere](const std::vector<std::string>& ids,
+                                                          const std::function<bool()>&) {
+            signInElsewhere();
+            return MakeTrackerBulkRows(ids, State::NotApplied, TrackerErrorNotFound("not found"));
+        };
+    }
+    rig.Run();
+    CHECK(rig.BulkCalls() == 1);
+    CHECK(rig.SingleCalls() == 0);
+    CHECK(rig.Count(Kind::SavedOnline) == firstQueued);
+    REQUIRE(rig.Deps.Enqueued.size() == 5 - firstQueued);
+    for (std::size_t i = 0; i < rig.Deps.Enqueued.size(); ++i) {
+        CHECK(rig.Deps.Enqueued[i].IssueKey == Key(firstQueued + i + 1));
+        CHECK(rig.Deps.Enqueued[i].QueuedAccount == account); // the replay waits until that account is back
+    }
 }
 
 TEST_CASE("CommitBatchOrQueue queues what the tracker cannot take now") {

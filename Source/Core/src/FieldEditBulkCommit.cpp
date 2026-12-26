@@ -5,6 +5,7 @@
 #include "ITrackerBackend.h"
 #include "ITrackerIssueMutations.h"
 
+#include "Config/CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "Logger.h"
 #include "OfflineFirstPure.h" // RouteWrite
@@ -31,6 +32,8 @@ class FieldEditPipelineService::BatchRun {
           queueable_(FieldEditSupportsOfflineQueue(batch.Field)), requests_(batch.Rows), rows_(batch.Rows.size()) {
         req_.Field = batch.Field;
         req_.Values = batch.Values;
+        // Before req_ takes the target: a row queued later must name the account the batch began with.
+        target_.QueuedAccount = smatchet::cache_keys::QueuedAccountMark(ConfigManager::Load(), target_.BackendKey);
         req_.Target = target_;
         limits_ = svc.BulkLimits(target_, batch.Field, batch.Values);
     }
@@ -67,6 +70,16 @@ class FieldEditPipelineService::BatchRun {
     // The tracker may have dropped since the batch began, and an old "online" would make every remaining row wait out
     // the HTTP retries before it is queued.
     void RefreshConnectivity() { target_.Connectivity = svc_.deps_.LatchFocusedPaneTarget().Connectivity; }
+
+    // Why no more rows may be sent: the settings name another account than the one the batch began with, whose issues
+    // can have the same keys. Empty while it is still the same one.
+    std::string OtherAccountReason() const {
+        const TrackerConfig cfg = ConfigManager::Load();
+        if (smatchet::cache_keys::QueuedAccountMark(cfg, target_.BackendKey) == target_.QueuedAccount) {
+            return std::string();
+        }
+        return smatchet::cache_keys::QueuedWriteHoldReason(cfg, target_.BackendKey, target_.QueuedAccount);
+    }
 
     void OpenAudit(std::size_t i) {
         if (rows_[i].AuditOp.empty()) {
@@ -145,6 +158,7 @@ class FieldEditPipelineService::BatchRun {
 
     bool MaySendTogether() const {
         return limits_.MaxRows != 0 && !Stopping() && !trackerUnavailable_ && signInError_.empty() &&
+               OtherAccountReason().empty() &&
                smatchet::offline::RouteWrite(target_.Connectivity, queueable_, ConfigManager::Load().ReadOnlyMode) ==
                    smatchet::offline::WriteRoute::NetworkFirst;
     }
@@ -260,9 +274,12 @@ class FieldEditPipelineService::BatchRun {
             }
             Load(i);
             OpenAudit(i);
-            if (!signInError_.empty()) {
+            const std::string otherAccount = OtherAccountReason();
+            if (!otherAccount.empty() && !queueable_) {
+                out = FailedWith(otherAccount);
+            } else if (!signInError_.empty() && otherAccount.empty()) {
                 out = FailedWith(signInError_);
-            } else if (Stopping() || (trackerUnavailable_ && queueable_)) {
+            } else if (!otherAccount.empty() || Stopping() || (trackerUnavailable_ && queueable_)) {
                 out = svc_.QueueBound(req_, target_);
             } else {
                 RefreshConnectivity();

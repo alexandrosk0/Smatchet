@@ -499,14 +499,15 @@ bool PlaneClient::ResolveFetchProject(const std::string& planeApi, const Tracker
         return false; // classified at the resolve failure site (N12 slice 3)
     }
     std::lock_guard<std::recursive_mutex> lock(planeCacheMutex_);
-    projectRefs_[projectKey] = outProject;
     if (ofView) {
+        projectRefs_.clear();
         planeProjectId_ = outProject.Id;
         planeProjectIdentifier_ = outProject.Identifier;
         if (planeProjectId_ != previousId) {
             keyToId_.clear();
         }
     }
+    projectRefs_[projectKey] = outProject;
     return true;
 }
 
@@ -711,7 +712,15 @@ PlaneClient::FetchIssuesForKeys(const TrackerConfig& cfg, const std::vector<std:
 TrackerError PlaneClient::FetchKeysOfProject(const TrackerConfig& cfg, const std::string& project,
                                              const std::vector<std::string>& issueKeys,
                                              std::vector<CachedTicket>& outTickets) {
-    if (!project.empty()) {
+    if (project.empty()) {
+        const Result<std::string, TrackerError> viewProject = SyncProject(cfg, std::string());
+        if (!viewProject) {
+            return viewProject.error();
+        }
+        if (viewProject.value().empty() && ValidatePlaneFetchConfig(cfg, issueKeys.front()).empty()) {
+            return ProjectNotKnownYet(issueKeys.front());
+        }
+    } else {
         const Result<ProjectRef, TrackerError> resolved = ResolveProject(cfg, project);
         if (!resolved) {
             // No such project in this workspace: its issues are simply not found.
