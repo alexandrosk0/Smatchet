@@ -19,7 +19,12 @@ void RenderDateTimeFieldEditor(const CachedTicket& ticket, const TrackerField& f
                                const std::string& dateFormatOption = {}, int thresholdDays = 0,
                                bool singleClickToEdit = true);
 
-bool RenderGenericDatePicker(const char* label, std::string& ioValue, bool isDateTime, float totalWidth = 340.0f);
+/// A date (and time) field with a calendar button. Returns true when `ioValue` changed. With `outRefused`, typed text
+/// that does not read as a date stays in the field when the caret leaves it, with the reason under it (hidden
+/// while a popup is open or another item is in use), and `*outRefused` is true while the field holds such text: the
+/// caller must not act on `ioValue` then. Without it the field goes back to its value and a toast says why.
+bool RenderGenericDatePicker(const char* label, std::string& ioValue, bool isDateTime, float totalWidth = 340.0f,
+                             bool* outRefused = nullptr);
 
 /// What the user did in DrawFullDateTimePicker this frame.
 enum class FullPickerOutcome { None, Apply, Clear, Cancel };

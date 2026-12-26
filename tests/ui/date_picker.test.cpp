@@ -243,25 +243,28 @@ void RegisterGridTests(ImGuiTestEngine* engine) {
         IM_CHECK_STR_EQ(QueuedValue().c_str(), "2026-11-20");
     };
 
-    // Today: Ctrl+Enter also presses the button under the keyboard cursor, so the picked day is lost.
-    t = IM_REGISTER_TEST(engine, "DatePicker", "Grid_Today_CtrlEnterPressesTheFocusedButton");
+    // #2947: Ctrl+Enter applies the picked day; it does not also press the button under the keyboard cursor.
+    t = IM_REGISTER_TEST(engine, "DatePicker", "Grid_CtrlEnterIgnoresTheFocusedButton");
     t->GuiFunc = DrawGridHarness;
     t->TestFunc = [](ImGuiTestContext* ctx) {
         ResetGrid("date");
+        const std::string buttons[] = {"Clear", QuickPickRef(0, "calendar.today", "Today")};
+        for (const std::string& button : buttons) {
+            IM_CHECK(OpenGrid(ctx, kSeedDate));
+            ctx->ItemClick(NovemberDay(20).c_str());
+            ctx->NavMoveTo(button.c_str());
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+            IM_CHECK(GridClosed(ctx));
+            IM_CHECK_STR_EQ(QueuedValue().c_str(), "2026-11-20");
+        }
+        // A day under the keyboard cursor is a choice, not a button beside it: it is picked and applied.
         IM_CHECK(OpenGrid(ctx, kSeedDate));
         ctx->ItemClick(NovemberDay(20).c_str());
-        ctx->NavMoveTo("Clear");
+        ctx->KeyPress(ImGuiKey_RightArrow);
+        ctx->Yield(2);
         ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
         IM_CHECK(GridClosed(ctx));
-        IM_CHECK_STR_EQ(QueuedValue().c_str(), "");
-
-        const std::string today = LocalDatePlus(0);
-        IM_CHECK(OpenGrid(ctx, kSeedDate));
-        ctx->ItemClick(NovemberDay(20).c_str());
-        ctx->NavMoveTo(QuickPickRef(0, "calendar.today", "Today").c_str());
-        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
-        IM_CHECK(GridClosed(ctx));
-        IM_CHECK(IsDatePlus(QueuedValue(), today, 0));
+        IM_CHECK_STR_EQ(QueuedValue().c_str(), "2026-11-21");
     };
 
     t = IM_REGISTER_TEST(engine, "DatePicker", "Grid_TimeFooterAndRawIso");
@@ -448,7 +451,7 @@ bool OpenCompactCalendar(ImGuiTestContext* ctx) {
     return RefTopPopup(ctx);
 }
 
-// The caret goes into the field from the keyboard: a click on it also opens its popup.
+// The caret goes into the field from the keyboard.
 bool FocusCompactField(ImGuiTestContext* ctx, const char* ref) {
     ctx->SetRef(kCompactWindow);
     const ImGuiID id = ctx->GetID(ref);
@@ -531,7 +534,7 @@ void RegisterCompactTests(ImGuiTestEngine* engine) {
         ctx->Yield(2);
         IM_CHECK_STR_EQ(g_compact.Value.c_str(), "2026-11-16T00:00:00.000+0000");
 
-        ctx->ItemClick("##DP/##FriendlyTime");
+        ctx->ItemClick("##DP/▼"); // the slots open from their button, not from a click in the field
         IM_CHECK(RefTopPopup(ctx));
         ctx->ItemClick("1:30 PM");
         IM_CHECK(PopupClosed(ctx));
