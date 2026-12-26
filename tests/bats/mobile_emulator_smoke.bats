@@ -12,7 +12,9 @@ setup() {
     export SMATCHET_APK_PATH="$BATS_TEST_TMPDIR/app.apk"
     export SMATCHET_SMOKE_TIMEOUT_S=2 SMATCHET_ROTATE_TIMEOUT_S=1 SMATCHET_ROTATE_SETTLE_S=0 SMATCHET_PID_RETRY_S=0
     export STUB_MARKER="ImGui ready" STUB_CRASH_ON="" STUB_RESTART_ON="" STUB_IGNORE_ROTATION="" STUB_PID_FAILS=""
+    export STUB_AUTO_ROTATE_AT="" # the turns (1 2 3) right after which the system turns auto-rotate on
     echo 1 > "$STUB_STATE/rotation" # the device starts in landscape
+    echo 0 > "$STUB_STATE/auto_rotate"
     echo 4242 > "$STUB_STATE/pid"
 
     mkdir -p "$BATS_TEST_TMPDIR/bin"
@@ -28,18 +30,24 @@ case "$*" in
         printf '%s\r\n' "$(cat "$STUB_STATE/pid")"
         ;;
     "logcat -d -s "*) printf 'I Smatchet: Core booted\r\nI Smatchet: %s\r\n' "$STUB_MARKER" ;;
+    "shell settings get system accelerometer_rotation") printf '%s\r\n' "$(cat "$STUB_STATE/auto_rotate")" ;;
+    "shell settings put system accelerometer_rotation "*) echo "${*: -1}" > "$STUB_STATE/auto_rotate" ;;
     "shell settings put system user_rotation "*)
         r="${*: -1}"
         [ -n "$STUB_IGNORE_ROTATION" ] || echo "$r" > "$STUB_STATE/rotation"
         # The first turn is only the reset to portrait; a crash is staged on a real one.
         [ "$STUB_CRASH_ON" != "$r" ] || [ "$(grep -c user_rotation "$STUB_STATE/calls")" -lt 2 ] || : > "$STUB_STATE/pid"
         [ "$STUB_RESTART_ON" != "$r" ] || echo 5151 > "$STUB_STATE/pid"
+        case " $STUB_AUTO_ROTATE_AT " in
+            *" all "* | *" $(grep -c user_rotation "$STUB_STATE/calls") "*) echo 1 > "$STUB_STATE/auto_rotate" ;;
+        esac
         ;;
     "shell dumpsys activity activities")
         # The launcher stays in portrait: only the app's own record counts.
         printf '  mGlobalConfiguration={1.0 en-US ldltr sw411dp 420dpi nrml long port finger}\r\n'
         printf '    * Hist #0: ActivityRecord{1a u0 com.smatchet.mobile/.SmatchetActivity t5}\r\n'
-        if [ "$(cat "$STUB_STATE/rotation")" = 1 ]; then o=land; else o=port; fi
+        # With auto-rotate on, the emulator's upright sensor decides: portrait.
+        if [ "$(cat "$STUB_STATE/auto_rotate")" = 0 ] && [ "$(cat "$STUB_STATE/rotation")" = 1 ]; then o=land; else o=port; fi
         printf '      CurrentConfiguration={1.0 en-US ldltr sw411dp 420dpi nrml long %s finger}\r\n' "$o"
         printf '    * Hist #0: ActivityRecord{2b u0 com.android.launcher3/.Launcher t1}\r\n'
         printf '      CurrentConfiguration={1.0 en-US ldltr sw411dp 420dpi nrml long port finger}\r\n'
@@ -110,4 +118,35 @@ STUB
     STUB_PID_FAILS="2 4" run bash "$SCRIPT"
     [ "$status" -eq 0 ]
     [[ "$output" == *"PASS: first frame, landscape and back to portrait"* ]]
+}
+
+# The emulator turns auto-rotate on 1 to 2 seconds after it reports "Boot completed".
+# A run that had set its lock before that never got landscape.
+@test "auto-rotate coming on after the reset to portrait does not stop the turn to landscape" {
+    STUB_AUTO_ROTATE_AT=1 run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"alive (pid 4242) in land"* ]]
+}
+
+@test "auto-rotate coming on during the turn to landscape is locked again" {
+    STUB_AUTO_ROTATE_AT=2 run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"auto-rotate came on; locking the rotation again"* ]]
+    [[ "$output" == *"alive (pid 4242) in land"* ]]
+}
+
+@test "a lock that never holds fails and shows the rotation settings" {
+    STUB_AUTO_ROTATE_AT=all run bash "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"never got the land orientation"* ]]
+    [[ "$output" == *"accelerometer_rotation=1"* ]]
+    [[ "$output" != *"PASS"* ]]
+}
+
+@test "an app that ignores the turn fails even though the rotation stays locked" {
+    echo 0 > "$STUB_STATE/rotation"
+    STUB_IGNORE_ROTATION=1 run bash "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"accelerometer_rotation=0"* ]]
+    [[ "$output" != *"locking the rotation again"* ]]
 }
