@@ -57,7 +57,7 @@ jobs:
       # A wait that cannot be read ends the chain; the next push or schedule starts it again.
       # Runs of other events are left out: a fork's branch may be called develop, and its pull
       # request may change this file's triggers.
-      # The minimum also bounds the API calls: at most 12 sweeps an hour.
+      # The minimum also bounds the API calls: about 12 sweeps an hour, and two for each push.
       - name: Start the next run if this one waited for a runner
         env:
           GH_TOKEN: ${{ github.token }}
