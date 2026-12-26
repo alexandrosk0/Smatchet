@@ -19,6 +19,9 @@
 # Requires: bash, python (json stdlib only), bats.
 # ----------------------------------------------------------------------------
 
+# Empty until set: teardown deletes it, also when setup skips.
+STUBDIR=""
+
 setup() {
     REPO_ROOT="$(git rev-parse --show-toplevel)"
     export REPO_ROOT
@@ -39,7 +42,7 @@ setup() {
 }
 
 teardown() {
-    [ -n "${STUBDIR:-}" ] && rm -rf "$STUBDIR"
+    [ -z "${STUBDIR:-}" ] || rm -rf "$STUBDIR"
 }
 
 # make_exe_stub <passed> <failed> [log] — write a fake Smatchet.exe that ignores

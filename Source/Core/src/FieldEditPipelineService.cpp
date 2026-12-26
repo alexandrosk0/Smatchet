@@ -24,6 +24,7 @@
 #include "Config/CacheBackendKeyPure.h" // CacheBackendKeyKind (CaptureTicketSnapshots)
 #include "ConfigManager.h"
 #include "FieldEditAuditSource.h"
+#include "GitHubClientHelpers.h" // ParseGitHubCommitKey
 
 #include "Logger.h"
 #include "OfflineFirstPure.h" // RouteWrite (CommitOrQueue)
@@ -263,6 +264,13 @@ bool FieldEditPipelineService::TryBuildFieldEditPayloadForNetwork(
     }
     if (!backend) {
         outError = "Tracker backend is not initialized.";
+        return false;
+    }
+    // GitHub's commit rows are history. Edit metadata says so, but it may not be loaded, and it never holds back a
+    // status edit; the key alone tells, and no other tracker's key has this form.
+    smatchet::github::ParsedCommitKey commit;
+    if (smatchet::github::ParseGitHubCommitKey(issueId, commit)) {
+        outError = "This row cannot be edited.";
         return false;
     }
     if (TrackerFieldPayloadPure::IsSprintField(field) || IsNonEditableTimetrackingFieldId(field.Id) ||
@@ -519,10 +527,11 @@ FieldEditCommitOutcome FieldEditPipelineService::RunAudited(const FieldEditCommi
     BackendAuditTrail::AppendBegin("field_edit_diff", auditSource, req.IssueId, auditOp,
                                    nlohmann::json{{"field_id", req.Field.Id}, {"backend_key", target.BackendKey}});
     const FieldEditCommitOutcome out = queueOnly ? QueueBound(req, target) : CommitOrQueueBound(req, target);
+    const std::string& before = req.HasReplacedValue ? req.ReplacedValue : req.OriginalValue;
     BackendAuditTrail::AppendResult("field_edit_diff", auditSource, req.IssueId, auditOp,
                                     out.Kind != FieldEditCommitKind::Failed, out.Error,
                                     nlohmann::json{{"field_id", req.Field.Id},
-                                                   {"before", req.OriginalValue},
+                                                   {"before", before},
                                                    {"after", req.Values},
                                                    {"queued", out.Kind == FieldEditCommitKind::QueuedOffline}});
     return out;

@@ -4,6 +4,8 @@
 /// the keys, the item state and the frame counter, and these say what follows. Kept apart so the
 /// doctest rig can pin every rule without an ImGui context (docs/audits/INPUT_UX_AUDIT.md § 3, § 4.2).
 
+#include "Ui/TextCapPure.h"
+
 #include <cstddef>
 #include <cstring>
 #include <string>
@@ -18,6 +20,29 @@ namespace textinput {
 inline char* GrowStringForEdit(std::string& s, int newLength) {
     s.resize(newLength > 0 ? static_cast<std::size_t>(newLength) : 0u);
     return const_cast<char*>(s.c_str());
+}
+
+/// `pos` as an offset into `s`: a negative or past-the-end one is the end, and one inside a UTF-8 code point moves back
+/// to its start.
+inline std::size_t TextOffset(const std::string& s, int pos) {
+    if (pos < 0 || static_cast<std::size_t>(pos) >= s.size()) {
+        return s.size();
+    }
+    std::size_t at = static_cast<std::size_t>(pos);
+    while (at > 0 && IsUtf8Continuation(s[at])) {
+        --at;
+    }
+    return at;
+}
+
+/// Puts `text` into `s` over the selection between the two byte offsets (in either order; equal ones are a plain
+/// caret). Returns the offset just after it, where the caret goes next.
+inline std::size_t InsertOverSelection(std::string& s, int selStart, int selEnd, const std::string& text) {
+    const std::size_t a = TextOffset(s, selStart);
+    const std::size_t b = TextOffset(s, selEnd);
+    const std::size_t from = a < b ? a : b;
+    s.replace(from, (a < b ? b : a) - from, text);
+    return from + text.size();
 }
 
 /// The edge whitespace a committed value sheds: space, tab, CR, LF (the TrimCopyAsciiWhitespace set).
