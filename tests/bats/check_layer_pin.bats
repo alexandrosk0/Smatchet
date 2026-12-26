@@ -15,6 +15,9 @@
 # Requires: bash, git, bats.
 # ----------------------------------------------------------------------------
 
+# Empty until set: teardown deletes it, also when setup skips or fails.
+WORK=""
+
 setup() {
     REPO_ROOT="$(git rev-parse --show-toplevel)"
     GATE="$REPO_ROOT/scripts/dev/check-layer-pin.sh"

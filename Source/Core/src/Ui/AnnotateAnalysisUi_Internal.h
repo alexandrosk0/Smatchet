@@ -301,7 +301,7 @@ void DrawAnnotateCallstackTab(AnnotateDrawCtx& ctx);
 void DrawAnnotateEntryTab(AnnotateDrawCtx& ctx, size_t ti);
 /// The "annotate_assign" assign/comment popup modal.
 void DrawAnnotateAssignModal(AnnotateDrawCtx& ctx);
-/// The "Jira user profile" popup modal.
+/// The "User profile" popup modal.
 void DrawAnnotateProfileModal(AnnotateDrawCtx& ctx);
 
 } // namespace AnnotateInternal

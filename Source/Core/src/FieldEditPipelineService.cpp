@@ -21,8 +21,10 @@
 #include <nlohmann/json.hpp>
 
 #include "BackendAuditTrail.h"
+#include "Config/CacheBackendKeyPure.h" // CacheBackendKeyKind (CaptureTicketSnapshots)
 #include "ConfigManager.h"
 #include "FieldEditAuditSource.h"
+#include "GitHubClientHelpers.h" // ParseGitHubCommitKey
 
 #include "Logger.h"
 #include "OfflineFirstPure.h" // RouteWrite (CommitOrQueue)
@@ -108,6 +110,18 @@ std::vector<std::string> SortedNames(const std::string& joined) {
 std::vector<std::string> ShownAssignees(const TrackerField& field, const ITrackerBackend& backend,
                                         const std::string& stored) {
     return SortedNames(backend.Reader().ResolveDisplayValue(field.Id, &field, stored));
+}
+
+// `req` with the people already assigned put before the one it adds. The client accepts names and ids in one list.
+FieldEditCommitRequest KeepingAssignees(FieldEditCommitRequest req) {
+    std::vector<std::string> everyone = SplitAndTrim(req.OriginalValue);
+    for (std::string& added : req.Values) {
+        if (std::find(everyone.begin(), everyone.end(), added) == everyone.end()) {
+            everyone.push_back(std::move(added));
+        }
+    }
+    req.Values = std::move(everyone);
+    return req;
 }
 
 // Two people with one name cannot be told apart in a row, so an edit could swap one for the other. Returns false with
@@ -231,7 +245,11 @@ void FieldEditPipelineService::CaptureTicketSnapshots(const CachedTicket& ticket
     }
     req.OriginalRichValue.clear();
     req.OriginalValue = ticket.GetFieldValue(req.Field.Id);
-    req.HasOriginalValue = true; // a captured base, even when blank (ADR-0016)
+    // A captured base, even when blank (ADR-0016). A Jira row holds every field its view asked for, so a missing one is
+    // unknown, not blank: taken for blank, the replay would ask about a value nobody changed. Other trackers can leave
+    // a blank field out.
+    req.HasOriginalValue = ticket.fieldValues.count(req.Field.Id) != 0 ||
+                           smatchet::cache_keys::CacheBackendKeyKind(req.Target.BackendKey) != "Jira";
 }
 
 PendingActionTarget FieldEditPipelineService::BindTarget(const PendingActionTarget& target) const {
@@ -258,6 +276,13 @@ bool FieldEditPipelineService::TryBuildFieldEditPayloadForNetwork(
     }
     if (!backend) {
         outError = "Tracker backend is not initialized.";
+        return false;
+    }
+    // GitHub's commit rows are history. Edit metadata says so, but it may not be loaded, and it never holds back a
+    // status edit; the key alone tells, and no other tracker's key has this form.
+    smatchet::github::ParsedCommitKey commit;
+    if (smatchet::github::ParseGitHubCommitKey(issueId, commit)) {
+        outError = "This row cannot be edited.";
         return false;
     }
     if (TrackerFieldPayloadPure::IsSprintField(field) || IsNonEditableTimetrackingFieldId(field.Id) ||
@@ -507,17 +532,21 @@ FieldEditCommitOutcome FieldEditPipelineService::QueueWithoutSending(const Field
     return RunAudited(req, true);
 }
 
-FieldEditCommitOutcome FieldEditPipelineService::RunAudited(const FieldEditCommitRequest& req, bool queueOnly) {
-    const PendingActionTarget target = BindTarget(req.Target);
+FieldEditCommitOutcome FieldEditPipelineService::RunAudited(const FieldEditCommitRequest& asked, bool queueOnly) {
+    const PendingActionTarget target = BindTarget(asked.Target);
+    const bool addsToSeveral = asked.AddsAssignee && HoldsSeveralAssignees(asked.Field, target.Backend.get());
+    const FieldEditCommitRequest merged = addsToSeveral ? KeepingAssignees(asked) : FieldEditCommitRequest();
+    const FieldEditCommitRequest& req = addsToSeveral ? merged : asked;
     const std::string auditOp = BackendAuditTrail::MakeOperationId("field-edit");
     const char* const auditSource = FieldEditAuditSource::Current();
     BackendAuditTrail::AppendBegin("field_edit_diff", auditSource, req.IssueId, auditOp,
                                    nlohmann::json{{"field_id", req.Field.Id}, {"backend_key", target.BackendKey}});
     const FieldEditCommitOutcome out = queueOnly ? QueueBound(req, target) : CommitOrQueueBound(req, target);
+    const std::string& before = req.HasReplacedValue ? req.ReplacedValue : req.OriginalValue;
     BackendAuditTrail::AppendResult("field_edit_diff", auditSource, req.IssueId, auditOp,
                                     out.Kind != FieldEditCommitKind::Failed, out.Error,
                                     nlohmann::json{{"field_id", req.Field.Id},
-                                                   {"before", req.OriginalValue},
+                                                   {"before", before},
                                                    {"after", req.Values},
                                                    {"queued", out.Kind == FieldEditCommitKind::QueuedOffline}});
     return out;

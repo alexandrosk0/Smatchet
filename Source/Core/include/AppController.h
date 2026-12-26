@@ -772,12 +772,15 @@ class AppController : public IAppThreading,
     void NotePendingLuaScriptApproval(const std::string& scriptName);
     void ClearPendingLuaScriptApproval(const std::string& scriptName);
 
-    /// The Approve button: approves `scriptName` at its current content off the UI thread (file
-    /// read + hash + config write), then runs exactly those approved bytes as a setup script on the
-    /// main thread — no file I/O on the frame. The row leaves the pending list at once (so a second
+    /// The Approve button: approves `scriptName` off the UI thread (file read + hash + config write),
+    /// then runs exactly those approved bytes as a setup script on the main thread — no file I/O on
+    /// the frame. Approves only the version the user could review at the click: the one `editor` holds
+    /// when the script is open in the Scripting editor, else the version held back then. A file with
+    /// any other content is refused. The row leaves the pending list at once (so a second
     /// click cannot start a second approve); on failure it comes back and the reason goes to the
     /// Lua error sinks (the Scripting window's error panel).
-    void ApproveAndRunLuaSetupScriptAsync(const std::string& scriptName);
+    void ApproveAndRunLuaSetupScriptAsync(const std::string& scriptName,
+                                          const smatchet::lua_consent::EditorScriptVersion& editor);
 
     /// Main-thread half of ApproveAndRunLuaSetupScriptAsync: run `bytes` (already approved, read
     /// from `resolvedPath`) as the setup script `scriptName`, unless a revoke landed since the
@@ -1416,6 +1419,10 @@ class AppController : public IAppThreading,
     PendingActionSubmitResult SubmitFieldEditOrQueue(const PendingActionTarget& target, const std::string& issueId,
                                                      const TrackerField& field,
                                                      const std::vector<std::string>& values) override;
+    /// The same for "assign this person": where an issue holds several assignees they are kept and `accountId` is
+    /// added, elsewhere that person becomes the assignee.
+    PendingActionSubmitResult AssignPersonOrQueue(const PendingActionTarget& target, const std::string& issueId,
+                                                  const TrackerField& assigneeField, const std::string& accountId);
     /// The same edit queued offline with no network request (IAppTicketMutations; the bulk command's quit path).
     PendingActionSubmitResult QueueFieldEditWithoutSending(const PendingActionTarget& target,
                                                            const std::string& issueId, const TrackerField& field,
@@ -1871,6 +1878,8 @@ class AppController : public IAppThreading,
     PendingActionSubmitResult SubmitFieldEdit_(const PendingActionTarget& target, const std::string& issueId,
                                                const TrackerField& field, const std::vector<std::string>& values,
                                                bool queueOnly, const std::string* base = nullptr);
+    /// Its second half, for a request that is already built.
+    PendingActionSubmitResult CommitAndApplyFieldEdit_(const FieldEditCommitRequest& req, bool queueOnly);
     /// The commit request for that edit: `target` (the focused pane's when it names none) and the conflict base and
     /// estimate / issue-type snapshots from the ticket as that pane shows it. Any thread.
     FieldEditCommitRequest BuildFieldEditRequest_(const PendingActionTarget& target, const std::string& issueId,
