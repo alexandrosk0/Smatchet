@@ -179,6 +179,10 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/src/Ui/SmatchetAiAssistantUi.
     list(APPEND _SMATCHET_AI_SOURCES
         "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/src/Ui/SmatchetAiAssistantUi.cpp")
 endif()
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/src/Ui/SmatchetAiComposerUi.cpp")
+    list(APPEND _SMATCHET_AI_SOURCES
+        "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/src/Ui/SmatchetAiComposerUi.cpp")
+endif()
 foreach(_smatchet_ai_src IN LISTS _SMATCHET_AI_SOURCES)
     list(REMOVE_ITEM CORE_SOURCES "${_smatchet_ai_src}")
 endforeach()

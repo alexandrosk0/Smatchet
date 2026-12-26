@@ -623,6 +623,9 @@ struct TrackerConfig {
     // a user clicking the Send button would. Off-by-default; opt-in because hands-free
     // chat is a power-user shape and accidental sends are expensive.
     bool WhisperAutoSendOnPunctuation = false;
+    // A quick tap of the hotkey keeps recording and the next press ends the clip; a longer hold
+    // is push-to-talk either way.
+    bool WhisperTapToToggle = false;
 #endif
 
     // --- Transient UI state — not round-tripped through JSON. Reset on every launch. ---

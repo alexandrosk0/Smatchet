@@ -1437,6 +1437,7 @@ add_executable(SmatchetTests
     Core/DictationInsertionRouter.test.cpp
     Core/AiAssistantInputSeedDecision.test.cpp
     Core/AiAssistantSendButton.test.cpp
+    Core/AiComposerPure.test.cpp
     # Pure layout-arithmetic + picker-resolution helpers extracted from
     # SmatchetAiAssistantUi.cpp during the function-size decomposition. Header-only
     # (Source/Core/include/Ui/SmatchetAiAssistantUi_detail.h); no extra .cpp source.
@@ -2439,6 +2440,7 @@ if(SMATCHET_WITH_WHISPER)
         # Preferences page presence cache: stat off the UI thread (debt 2026-11-29) + draw-path source guard.
         Plugins/Whisper/ModelPresenceCache.test.cpp
         Core/WhisperConsentGate.test.cpp
+        Core/WhisperHotkeyTapLatch.test.cpp
         Core/WhisperModeRouter.test.cpp
         # Phase E — pure hotkey-descriptor parser.
         Core/HotkeyParse.test.cpp
