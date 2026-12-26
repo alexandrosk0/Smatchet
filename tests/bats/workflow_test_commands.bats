@@ -20,6 +20,9 @@
 # Requires: bash, python3 + PyYAML, bats.
 # ----------------------------------------------------------------------------
 
+# Empty until set: teardown deletes it, also when setup skips.
+SANDBOX=""
+
 setup() {
     REPO_ROOT="$(git rev-parse --show-toplevel)"
     PY3="$(command -v python3 || true)"
