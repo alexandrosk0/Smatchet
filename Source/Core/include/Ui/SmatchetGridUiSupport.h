@@ -68,6 +68,10 @@ void DrawTicketGridHeaderContextMenu(const TicketGridColumn& col, const TrackerF
 /// short-circuits before the classifier runs. Defined in SmatchetGridSearchUi.cpp.
 bool GridSearchFiltersRows(const GridPane& pane);
 
+/// True when emptying `pane`'s search box also takes back the query its Enter applied: that query is still the view's
+/// unsaved one. Defined in SmatchetGridSearchUi.cpp.
+bool GridSearchClearRevertsQuery(const UiDrawSession& d, const GridPane& pane);
+
 /// The text the row filter should match for `pane`: its trimmed search-box content when
 /// GridSearchFiltersRows holds, otherwise empty (which TicketMatchesGridFilter treats as
 /// "match everything"). Defined in SmatchetGridSearchUi.cpp.

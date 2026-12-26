@@ -17,6 +17,7 @@
 #include "Sync/CacheRecreatingMessage.h"
 #include "Sync/LazyEnrichmentCarryForwardPure.h"
 #include "Sync/PendingActionQueueService.h"
+#include "Sync/QueuedRowDiscards.h"
 #include "SmatchetLocalization.h"
 #include "MarkdownConvert.h"
 #include "OfflineFieldConflictPolicy.h"
@@ -309,11 +310,15 @@ void DescribeLongTextConflict(const nlohmann::json& fieldsPayload, const CachedT
 } // namespace
 
 OfflineQueueService::OfflineQueueService(IOfflineQueueDeps& deps)
-    : deps_(deps), snapshot_("OfflineQueueService", deps, [](ISyncCache& cache, OfflineQueueSnapshot& next) {
+    : deps_(deps), snapshot_("OfflineQueueService", deps, [&deps](ISyncCache& cache, OfflineQueueSnapshot& next) {
           next.PendingCreates = cache.LoadPendingCreates();
           next.DeadCreates = cache.LoadDeadPendingCreates();
           next.PendingEdits = cache.LoadPendingFieldEdits();
           next.DeadEdits = cache.LoadDeadPendingFieldEdits();
+          if (const smatchet::sync::QueuedRowDiscards* const discards = deps.QueuedDiscards()) {
+              discards->DropHeldRows(SyncQueue::Creates, next.PendingCreates, next.DeadCreates);
+              discards->DropHeldRows(SyncQueue::FieldEdits, next.PendingEdits, next.DeadEdits);
+          }
       }) {}
 
 std::shared_ptr<const OfflineQueueSnapshot> OfflineQueueService::Snapshot() const { return snapshot_.Get(); }
@@ -381,7 +386,12 @@ std::vector<DeadPendingCreate> OfflineQueueService::GetDeadPendingCreates() cons
         return {};
     }
     try {
-        return deps_.Cache()->LoadDeadPendingCreates();
+        std::vector<DeadPendingCreate> dead = deps_.Cache()->LoadDeadPendingCreates();
+        if (const smatchet::sync::QueuedRowDiscards* const discards = deps_.QueuedDiscards()) {
+            std::vector<PendingCreate> live;
+            discards->DropHeldRows(SyncQueue::Creates, live, dead);
+        }
+        return dead;
     } catch (const std::exception& ex) {
         LOG_ERROR("OfflineQueueService::GetDeadPendingCreates failed: %s", ex.what());
         return {};
@@ -817,7 +827,12 @@ std::vector<DeadPendingFieldEdit> OfflineQueueService::GetDeadPendingFieldEdits(
         return {};
     }
     try {
-        return deps_.Cache()->LoadDeadPendingFieldEdits();
+        std::vector<DeadPendingFieldEdit> dead = deps_.Cache()->LoadDeadPendingFieldEdits();
+        if (const smatchet::sync::QueuedRowDiscards* const discards = deps_.QueuedDiscards()) {
+            std::vector<PendingFieldEditRecord> live;
+            discards->DropHeldRows(SyncQueue::FieldEdits, live, dead);
+        }
+        return dead;
     } catch (const std::exception& ex) {
         LOG_ERROR("OfflineQueueService::GetDeadPendingFieldEdits failed: %s", ex.what());
         return {};
@@ -1142,7 +1157,8 @@ void OfflineQueueService::TickOfflineFieldEdits() {
 
             FieldEditReplayTally tally;
             for (const auto& row : pending) {
-                if (row.HasMergeConflict) {
+                if (row.HasMergeConflict ||
+                    !smatchet::sync::IsStillQueued(*cache, depsRef.QueuedDiscards(), SyncQueue::FieldEdits, row.Id)) {
                     continue;
                 }
                 ReplayOneFieldEdit(row, cache.get(), reader.get(), mutations.get(), depsRef, tally);
@@ -1299,12 +1315,15 @@ OfflineQueueService::EvaluateFieldEditConflict(const PendingFieldEditRecord& row
     }
     // A new issue's row keeps the description as typed until the next sync, while the tracker can keep another form of
     // it (GitHub: "@login" for a mention token). That is no change by anybody.
-    if (row.FieldId == "description" && !OfflineFieldConflictPolicy::ServerMovedFromCapturedBase(
-                                            true, reader->ResolveDisplayValue(row.FieldId, nullptr, row.OriginalValue),
-                                            fresh.GetFieldValue(row.FieldId))) {
-        return FieldEditConflictOutcome::Proceed;
+    std::string shownBase = row.OriginalValue;
+    if (row.FieldId == "description") {
+        shownBase = reader->ResolveDisplayValue(row.FieldId, nullptr, row.OriginalValue);
+        if (!OfflineFieldConflictPolicy::ServerMovedFromCapturedBase(true, shownBase,
+                                                                     fresh.GetFieldValue(row.FieldId))) {
+            return FieldEditConflictOutcome::Proceed;
+        }
     }
-    return ResolveFieldEditScalarConflict(row, fieldsPayload, fresh, cache, tally);
+    return ResolveFieldEditScalarConflict(row, shownBase, fieldsPayload, fresh, cache, tally);
 }
 
 OfflineQueueService::FieldEditConflictOutcome
@@ -1346,7 +1365,7 @@ bool OfflineQueueService::ServerHoldsQueuedValue(const PendingFieldEditRecord& r
 }
 
 OfflineQueueService::FieldEditConflictOutcome
-OfflineQueueService::ResolveFieldEditScalarConflict(const PendingFieldEditRecord& row,
+OfflineQueueService::ResolveFieldEditScalarConflict(const PendingFieldEditRecord& row, const std::string& shownBase,
                                                     const nlohmann::json& fieldsPayload, const CachedTicket& fresh,
                                                     ISyncCache* cache, FieldEditReplayTally& tally) {
     const std::string& fid = row.FieldId;
@@ -1370,7 +1389,7 @@ OfflineQueueService::ResolveFieldEditScalarConflict(const PendingFieldEditRecord
              row.IssueKey.c_str(), fid.c_str());
     nlohmann::json ctx;
     ctx["kind"] = "scalar";
-    ctx["base"] = row.OriginalValue;
+    ctx["base"] = shownBase;
     ctx["mineKnown"] = mineKnown;
     if (mineKnown) {
         ctx["mine"] = mine;
@@ -1545,6 +1564,10 @@ void OfflineQueueService::ReplayOneFieldEdit(const PendingFieldEditRecord& row, 
             tally);
         ++tally.Failures;
         return;
+    }
+
+    if (!smatchet::sync::IsStillQueued(*cache, depsRef.QueuedDiscards(), SyncQueue::FieldEdits, row.Id)) {
+        return; // discarded while the conflict check asked the tracker
     }
 
     // A sprint edit is queued as {"sprint_add": id} and replays through the agile API, like the live edit.
@@ -1936,9 +1959,10 @@ void OfflineQueueService::ReplayOneCreate(const PendingCreate& pc, ISyncCache* c
     const bool hadFiles = !draft.StagedAttachments.empty(); // before any is refused and dropped from the draft
     ReplayAttachments files =
         mutations->SupportsAttachments() ? PrepareReplayAttachments(draft, depsRef) : ReplayAttachments();
-    // Copying can outlast a site switch or a quit. A quit cancels the copy, which is no refusal: the row keeps the
-    // file.
-    if (hadFiles && (depsRef.IsShuttingDown() || IsOffSite(backendKey))) {
+    // Copying can outlast a site switch, a discard or a quit. A quit cancels the copy, which is no refusal: the row
+    // keeps the file.
+    if (hadFiles && (depsRef.IsShuttingDown() || IsOffSite(backendKey) ||
+                     !smatchet::sync::IsStillQueued(*cache, depsRef.QueuedDiscards(), SyncQueue::Creates, pc.Id))) {
         files.Holds.clear();
         RemoveStagedCopies(depsRef, files.NewStagedIds);
         return;
@@ -2033,6 +2057,9 @@ void OfflineQueueService::TickOfflineCreates() {
             for (const auto& pc : pending) {
                 if (depsRef.IsShuttingDown()) {
                     break; // the rows stay queued, with no attempt spent
+                }
+                if (!smatchet::sync::IsStillQueued(*cache, depsRef.QueuedDiscards(), SyncQueue::Creates, pc.Id)) {
+                    continue; // discarded since this pass read the queue
                 }
                 ReplayOneCreate(pc, cache.get(), mutations2.get(), *catalogCopy, capturedBackendKey, depsRef, tally);
             }

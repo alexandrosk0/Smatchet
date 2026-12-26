@@ -183,6 +183,10 @@ void GridContextDepsAdapter::RemoveStagedAttachment(const std::string& stagedId)
 
 smatchet::staging::StagedCopyLeases& GridContextDepsAdapter::StagedLeases() { return app_.impl_->stagedLeases_; }
 
+const smatchet::sync::QueuedRowDiscards* GridContextDepsAdapter::QueuedDiscards() const {
+    return app_.impl_->queuedDiscards_.get();
+}
+
 CreateLeftoverOutcome GridContextDepsAdapter::QueueCreateLeftovers(const std::string& backendKey,
                                                                    const std::string& issueKey,
                                                                    const IssueCreateResult& result) {

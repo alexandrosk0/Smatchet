@@ -2,6 +2,7 @@
 
 #include "SmatchetLocalizedImGui.h"
 #include "Ui/SmatchetDestructiveButton.h"
+#include "Ui/SmatchetSubmitKeys.h"
 #include "imgui_internal.h"
 
 #include <cstring>
@@ -162,7 +163,7 @@ dialogkeys::ConfirmPick ConfirmFooter(DialogScopeState& s, const ConfirmFooterSp
     const dialogkeys::EscapeAction escape =
         dialogkeys::ResolveEscape(esc, owns, s.OwnedKeyboardLastFrame, FieldActiveForEsc(s, g, esc), true);
 
-    const auto drawButton = [&](const char* label, bool destructive, bool enabled, bool takesFocus) {
+    const auto drawButton = [&](const char* label, const char* key, bool destructive, bool enabled, bool takesFocus) {
         if (takesFocus) {
             DialogFocusHere(s);
         }
@@ -170,7 +171,7 @@ dialogkeys::ConfirmPick ConfirmFooter(DialogScopeState& s, const ConfirmFooterSp
         if (destructive) {
             SmatchetPushDestructiveButtonColors();
         }
-        const bool clicked = SmatchetLocalizedImGui::Button(label, spec.ButtonSize);
+        const bool clicked = KeyHintButton(label, key, spec.ButtonSize);
         if (destructive) {
             SmatchetPopDestructiveButtonColors();
         }
@@ -178,18 +179,21 @@ dialogkeys::ConfirmPick ConfirmFooter(DialogScopeState& s, const ConfirmFooterSp
         return clicked && enabled;
     };
 
+    // Only the button a plain Enter runs names that key: in a destructive confirm Enter picks the safe button.
+    const char* const primaryKey = def == ConfirmDefault::Primary ? EnterKeyName() : nullptr;
     ConfirmPick pick = ConfirmPick::None;
-    if (drawButton(spec.PrimaryLabel, spec.PrimaryDestructive, spec.PrimaryEnabled, def == ConfirmDefault::Primary)) {
+    if (drawButton(spec.PrimaryLabel, primaryKey, spec.PrimaryDestructive, spec.PrimaryEnabled,
+                   def == ConfirmDefault::Primary)) {
         pick = ConfirmPick::Primary;
     }
     if (spec.AlternateLabel != nullptr) {
         ImGui::SameLine();
-        if (drawButton(spec.AlternateLabel, spec.AlternateDestructive, true, false)) {
+        if (drawButton(spec.AlternateLabel, nullptr, spec.AlternateDestructive, true, false)) {
             pick = ConfirmPick::Alternate;
         }
     }
     ImGui::SameLine();
-    if (drawButton(spec.CancelLabel != nullptr ? spec.CancelLabel : "Cancel", false, true,
+    if (drawButton(spec.CancelLabel != nullptr ? spec.CancelLabel : "Cancel", EscKeyName(), false, true,
                    def == ConfirmDefault::Safe)) {
         pick = ConfirmPick::Cancel;
     }

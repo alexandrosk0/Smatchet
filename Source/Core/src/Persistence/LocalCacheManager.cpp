@@ -724,12 +724,12 @@ void LocalCacheManager::UpdateChatMessagePin(std::int64_t id, bool pinned) {
     }
 }
 
-void LocalCacheManager::LoadChatMessages(std::size_t cap, std::vector<AiMessage>& outMessages,
+bool LocalCacheManager::LoadChatMessages(std::size_t cap, std::vector<AiMessage>& outMessages,
                                          std::vector<std::int64_t>& outIds) {
     outMessages.clear();
     outIds.clear();
     if (cap == 0) {
-        return;
+        return true;
     }
     try {
         const ConnGuard guard(*this, "LoadChatMessages");
@@ -752,10 +752,12 @@ void LocalCacheManager::LoadChatMessages(std::size_t cap, std::vector<AiMessage>
             outMessages.push_back(std::move(m));
             outIds.push_back(id);
         }
+        return true;
     } catch (const std::exception& ex) {
         LOG_WARN("LocalCacheManager::LoadChatMessages failed err=%s", ex.what());
         outMessages.clear();
         outIds.clear();
+        return false;
     }
 }
 

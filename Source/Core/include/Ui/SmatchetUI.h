@@ -295,13 +295,8 @@ class SmatchetUI {
     // nested BeginMenu/EndMenu pairs, matching the pre-decomposition order verbatim.
     void drawViewMenuThemeDensityFont(MainMenuDrawCtx& ctx);
     void drawViewMenuPanelPosition(MainMenuDrawCtx& ctx);
-    // Guard rail for layout-destroying appearance changes (Panel Position / side-bar swap,
-    // which currently apply via a full layout reset): the menu item latches the request,
-    // the confirm modal (drawn after EndMainMenuBar) applies or discards it. A persisted
-    // "Don't ask again" (cfg.SkipLayoutResetConfirm) short-circuits straight to apply.
+    // Layout-replacing appearance changes (Panel Position / side-bar swap, which apply via a full layout reset).
     void requestLayoutResetAction(UiDrawSession& d, PendingLayoutResetAction action);
-    void applyPendingLayoutResetAction(UiDrawSession& d);
-    void drawLayoutResetConfirmModal(UiDrawSession& d);
 
     // Section helpers for SmatchetUI::Draw (function-size-compliance, monoliths campaign).
     // No positional-ImGui scope pair is split across a helper boundary; each helper either
@@ -477,8 +472,10 @@ class SmatchetUI {
     // Action + chrome helpers split out of drawViewsDashboardWindow under the function-size cap. The
     // five "views*" methods hold the former action-closure bodies (the lambdas bound into
     // ViewsDashboardDrawCtx now just forward to these); the banner + shortcut helpers are chrome.
-    void viewsApplyAndSync(AppController& app, UiDrawSession& d, const ViewDefinition* activeView);
-    void viewsDiscardChanges(UiDrawSession& d);
+    /// Saves the editor's edits onto the active view. False when nothing was saved: no active view, or a changed query
+    /// that cannot be sent (a toast says why, and the edits stay in the editor).
+    bool viewsApplyAndSync(AppController& app, UiDrawSession& d, const ViewDefinition* activeView);
+    void viewsDiscardChanges(AppController& app, UiDrawSession& d);
     /// kickSync=false: adopt the view identity (Activate + buffers + cfg JQL/fields + Save +
     /// nav history) WITHOUT the SyncWithCurrentView network re-fetch — used by the pane
     /// focus-switch path when the pane's own GridLiveContext already synced (Slice 3).
@@ -498,6 +495,12 @@ class SmatchetUI {
     /// or another apply has since replaced is dropped).
     ApplyQueryResult applyQueryToPaneView(AppController& app, UiDrawSession& d, GridPane& target,
                                           const std::string& query, const std::string* expectedQuery = nullptr);
+    /// The second half of applyQueryToPaneView: `query` becomes `active`'s unsaved query and runs.
+    void applyQueryToActiveView(AppController& app, UiDrawSession& d, ViewDefinition& active, const std::string& query);
+    /// Enter in the Views editor's query field: runs the draft's query as an unsaved edit. Never saves.
+    void viewsRunEditorQuery(AppController& app, UiDrawSession& d);
+    /// Puts the active view's saved query back over an applied, unsaved one, and re-runs it.
+    void revertUnsavedQuery(AppController& app, UiDrawSession& d);
     /// Replays a latched facet chip edit (PaneDeferredActionKind::GridFacetApply) on `target`: applies `query` as an
     /// unsaved edit only while the pane still shows view `viewId` and that view still holds `source`, else raises one
     /// Warning toast. A successful apply waits for the tracker's answer like a typed query.
@@ -518,7 +521,7 @@ class SmatchetUI {
     /// Pillar 3 crash fix: a mid-frame Views::Create reallocates store.Views and dangles every
     /// ViewDefinition* resolved earlier in the frame). Called at the top of Draw, BEFORE any
     /// view pointer is resolved for the frame. Defined in SmatchetViewsDashboardUi_actions.cpp.
-    void applyPendingViewCreate(UiDrawSession& d);
+    void applyPendingViewCreate(AppController& app, UiDrawSession& d);
     /// Delete twin of applyPendingViewCreate — Views::DeleteActive erases from the same
     /// vector (same invalidation class). Defined in SmatchetViewsDashboardUi_actions.cpp.
     void applyPendingViewDelete(AppController& app, UiDrawSession& d);
@@ -671,7 +674,7 @@ class SmatchetUI {
     /// drawActiveProjectWindow. Behaviour-identical for this single-instance window;
     /// promoting to members removes the statics so the section helpers stay reentrant-safe.
     struct ActiveProjectWindowState {
-        char newViewNameBuf[128] = {}; // was `static char s_newViewName[128]`
+        std::string newViewName;
         // lastSearchBuf moved into GridPane (Slice 2) — the search box is per-pane state.
         /// DR22 — the "Save as new..." button lives inside the ##UnsavedLayoutStrip child
         /// window, so OpenPopup issued there resolves to a different id than the parent-scope

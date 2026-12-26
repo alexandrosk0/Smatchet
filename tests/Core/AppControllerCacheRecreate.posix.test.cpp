@@ -25,6 +25,7 @@
 #include <chrono>
 #include <cstdio>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <sqlite3.h>
 #include <string>
@@ -137,7 +138,17 @@ TEST_CASE("AppController cache recreate: a holder that outlives the bounded wait
     app.SetCacheRecreateHolderWaitForTest(std::chrono::milliseconds(200)); // the holder never lets go: keep it short
     const std::shared_ptr<ISyncCache> held = adapter.CacheShared();        // held across the whole recreate
     REQUIRE(held);
+    // The frame loop's tick reads the queue view. This one never replays the create, and there are no edits to send.
+    const auto pumpFrames = [&app](const std::function<bool()>& done) {
+        return PumpUntil(app, [&]() {
+            app.TickOfflineFieldEdits();
+            return done();
+        });
+    };
+    const std::shared_ptr<const OfflineQueueSnapshot> unread = app.GetOfflineQueueSnapshot();
+    REQUIRE(pumpFrames([&]() { return app.GetOfflineQueueSnapshot() != unread; }));
     held->EnqueuePendingCreate("Jira", "{\"summary\":\"written by the holder\"}");
+    REQUIRE(app.GetOfflineQueueSnapshot()->PendingCreates.empty()); // the view was read before the holder's write
 
     int doneCalls = 0;
     smatchet::sync::CacheRecreateOutcome outcome;
@@ -157,6 +168,8 @@ TEST_CASE("AppController cache recreate: a holder that outlives the bounded wait
     REQUIRE(after);
     CHECK(after.get() == held.get());                // the same cache is back in place, not a reopened one
     CHECK(after->LoadPendingCreates().size() == 1u); // and the holder's write is still in it
+    // The queue panel's view is read again too: a row whose Undo ended while no cache was open shows up there.
+    CHECK(pumpFrames([&]() { return app.GetOfflineQueueSnapshot()->PendingCreates.size() == 1u; }));
     // ...and in the file on disk: a second connection reads it by path, which an unlinked file would fail.
     CHECK(std::ifstream(db.Path, std::ios::binary).good());
     LocalCacheManager secondConnection(db.Path);

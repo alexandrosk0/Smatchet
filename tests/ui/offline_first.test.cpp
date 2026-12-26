@@ -1013,7 +1013,7 @@ namespace {
 
 const char* kHeldQueueTestWindow = "SmatchetTest::HeldQueue";
 
-// Shared by Queue_HeldForAnotherSiteIsNeverSent's GuiFunc (draws) and TestFunc (asserts). The engine hands
+// Shared by the queue panel tests' GuiFunc (draws) and TestFunc (asserts). The engine hands
 // control between the two, so they never run at the same time.
 struct HeldQueueProbe {
     bool Draw = false;         ///< draw the Offline Queue panel in the test window this frame
@@ -1025,6 +1025,29 @@ HeldQueueProbe& HeldQueueProbeState() {
     return probe;
 }
 
+// The real Offline Queue panel, drawn in a test-owned window that fills the work area. The grid pane
+// that normally hosts it is sized and shown by the dock layout, and a hidden or clipped table draws no
+// rows, so the check must not depend on where that pane ended up.
+void DrawQueuePanelProbe(ImGuiTestContext*) {
+    HeldQueueProbe& probe = HeldQueueProbeState();
+    AppController* app = SmatchetActiveUiTestAppController();
+    if (!probe.Draw || !app) {
+        return;
+    }
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(viewport->WorkPos, ImGuiCond_Always);
+    ImGui::SetNextWindowSize(viewport->WorkSize, ImGuiCond_Always);
+    if (ImGui::Begin(kHeldQueueTestWindow, nullptr,
+                     ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings |
+                         ImGuiWindowFlags_NoFocusOnAppearing)) {
+        // Count only this draw: the grid pane may draw the same panel in the same frame.
+        SmatchetOfflineQueueActionsUi::ResetHeldRowsDrawnForTests();
+        const bool drawn = DrawUnifiedOfflineQueuesPanel(*app, g_ui);
+        probe.HeldRowsLastDraw = drawn ? SmatchetOfflineQueueActionsUi::HeldRowsDrawnForTests() : 0;
+    }
+    ImGui::End();
+}
+
 } // namespace
 
 // OfflineFirst/Queue_HeldForAnotherSiteIsNeverSent (#2268): the cache is namespaced by tracker site and
@@ -1033,28 +1056,7 @@ HeldQueueProbe& HeldQueueProbeState() {
 // them as held.
 static void RegisterOfflineFirstQueueHeldForAnotherSiteIsNeverSent(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "Queue_HeldForAnotherSiteIsNeverSent");
-    // The real Offline Queue panel, drawn in a test-owned window that fills the work area. The grid pane
-    // that normally hosts it is sized and shown by the dock layout, and a hidden or clipped table draws no
-    // rows, so the check must not depend on where that pane ended up.
-    t->GuiFunc = [](ImGuiTestContext*) {
-        HeldQueueProbe& probe = HeldQueueProbeState();
-        AppController* app = SmatchetActiveUiTestAppController();
-        if (!probe.Draw || !app) {
-            return;
-        }
-        const ImGuiViewport* viewport = ImGui::GetMainViewport();
-        ImGui::SetNextWindowPos(viewport->WorkPos, ImGuiCond_Always);
-        ImGui::SetNextWindowSize(viewport->WorkSize, ImGuiCond_Always);
-        if (ImGui::Begin(kHeldQueueTestWindow, nullptr,
-                         ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings |
-                             ImGuiWindowFlags_NoFocusOnAppearing)) {
-            // Count only this draw: the grid pane may draw the same panel in the same frame.
-            SmatchetOfflineQueueActionsUi::ResetHeldRowsDrawnForTests();
-            const bool drawn = DrawUnifiedOfflineQueuesPanel(*app, g_ui);
-            probe.HeldRowsLastDraw = drawn ? SmatchetOfflineQueueActionsUi::HeldRowsDrawnForTests() : 0;
-        }
-        ImGui::End();
-    };
+    t->GuiFunc = DrawQueuePanelProbe;
     t->TestFunc = [](ImGuiTestContext* ctx) {
         HeldQueueProbeState() = HeldQueueProbe();
         if (!OfflineFirstFixtureActive(ctx)) {
@@ -1158,6 +1160,70 @@ static void RegisterOfflineFirstQueueHeldForAnotherSiteIsNeverSent(ImGuiTestEngi
         if (createId > 0) {
             app->DeletePendingCreates({createId});
         }
+    };
+}
+
+// OfflineFirst/Queue_DiscardOffersUndoAndNeverSends (audit finding #90): Discard on a queued comment takes it off the
+// list at once with no question asked. While its Undo is up a replay sends nothing; Undo puts the same row back, and a
+// discard whose Undo has gone never reaches the tracker.
+static void RegisterOfflineFirstQueueDiscardOffersUndoAndNeverSends(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "Queue_DiscardOffersUndoAndNeverSends");
+    t->GuiFunc = DrawQueuePanelProbe;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        HeldQueueProbeState() = HeldQueueProbe();
+        if (!OfflineFirstFixtureActive(ctx)) {
+            return;
+        }
+        smatchet_tests::ScopedFakeNetworkReset reset;
+        BucketE::UiTestWriteScope writeScope;
+        AppController* app = SmatchetActiveUiTestAppController();
+        IM_CHECK(app != nullptr);
+        const std::shared_ptr<ITrackerBackend> backend = app->BackendShared();
+        auto* fake = dynamic_cast<smatchet_tests::FakeTrackerClient*>(backend.get());
+        IM_CHECK(fake != nullptr);
+        IM_CHECK(app->GetPendingActionsSnapshot()->Pending.empty());
+        const std::size_t postsBefore = fake->AddCommentCalls().size();
+
+        IM_CHECK(WaitForConnectivity(ctx, *app, TrackerConnectivityState::AuthenticatedReachable));
+        smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
+        IM_CHECK(WaitForConnectivity(ctx, *app, TrackerConnectivityState::TransportDown));
+        const PendingActionSubmitResult queued =
+            app->SubmitOrQueueComment(app->LatchPendingActionTarget(), "OFF-1", "discard me");
+        IM_CHECK(queued.K == PendingActionSubmitResult::Kind::Queued);
+        const auto listed = [app, &queued]() {
+            const auto snap = app->GetPendingActionsSnapshot();
+            return snap->Pending.size() == 1 && snap->Pending[0].Id == queued.QueueId;
+        };
+        const auto gone = [app]() {
+            const auto snap = app->GetPendingActionsSnapshot();
+            return snap->Pending.empty() && snap->Dead.empty();
+        };
+        const char* const kDiscard = "//SmatchetTest::HeldQueue/**/Discard";
+        SmatchetToastManager& toasts = SmatchetToastManager::Instance();
+        toasts.DismissAllLive();
+        HeldQueueProbeState().Draw = true;
+        ctx->Yield(2);
+
+        ctx->ItemClick(kDiscard);
+        IM_CHECK_NO_RET(YieldUntil(ctx, 300, gone));
+        IM_CHECK_NO_RET(toasts.LiveUndoableCount() == 1);
+        IM_CHECK_NO_RET(toasts.UndoNewest());
+        IM_CHECK_NO_RET(YieldUntil(ctx, 300, listed)); // the same row, not a copy
+
+        ctx->ItemClick(kDiscard);
+        IM_CHECK_NO_RET(YieldUntil(ctx, 300, gone));
+        smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::Up);
+        IM_CHECK_NO_RET(WaitForConnectivity(ctx, *app, TrackerConnectivityState::AuthenticatedReachable));
+        app->RetryOfflineQueuesNow();
+        ctx->Yield(60);
+        IM_CHECK_NO_RET(fake->AddCommentCalls().size() == postsBefore);
+        toasts.CommitPendingUndos();
+        app->RetryOfflineQueuesNow();
+        ctx->Yield(60);
+        IM_CHECK_NO_RET(fake->AddCommentCalls().size() == postsBefore);
+        IM_CHECK_NO_RET(gone());
+        HeldQueueProbeState().Draw = false;
+        ctx->Yield();
     };
 }
 
@@ -1461,6 +1527,7 @@ extern "C" void SmatchetRegisterOfflineFirstTests(ImGuiTestEngine* engine) {
     RegisterOfflineFirstWatchersOfflineKeepsSavedList(engine);
     RegisterOfflineFirstUserInfoGroupsOfflineOfferRetry(engine);
     RegisterOfflineFirstQueueHeldForAnotherSiteIsNeverSent(engine);
+    RegisterOfflineFirstQueueDiscardOffersUndoAndNeverSends(engine);
     RegisterOfflineFirstUpdateTicketShowsNowAndSavesInOrder(engine);
     RegisterOfflineFirstBulkPrefetchFailureBacksOff(engine);
     RegisterOfflineFirstPendingCueGridRowShowsPending(engine);

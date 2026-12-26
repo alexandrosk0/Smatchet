@@ -29,7 +29,7 @@ void SyncSessionWithConfigKey(UiDrawSession& d, const std::string& jsonKey) {
     } else if (jsonKey == "log_tracker_http_bodies") {
         Logger::Instance().SetLogTrackerHttpBodies(d.cfg.LogTrackerHttpBodies);
     } else if (jsonKey == "git_commit_repos") {
-        CopyToBuffer(d.gitCommitReposBuf, d.cfg.GitCommitRepos);
+        d.gitCommitReposBuf = d.cfg.GitCommitRepos;
     } else if (jsonKey == "production_group_keyword") {
         CopyToBuffer(d.productionGroupKeywordBuf, d.cfg.ProductionGroupKeyword);
     } else if (jsonKey == "user_activity_day_window") {

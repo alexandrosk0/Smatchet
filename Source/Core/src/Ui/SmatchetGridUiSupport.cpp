@@ -910,5 +910,11 @@ void SyncWithCurrentView(AppController& app, UiDrawSession& d, const ViewsStore&
     smatchet::config_save::EnqueueTrackerConfig(d.cfg);
     if (pushHistory)
         d.navHistory.Push(NavigationEntry{d.cfg.JqlQuery});
+    if (app.IsPaneSyncLive(d.focusedPaneId) || app.GetPaneLastSyncSessionStats(d.focusedPaneId).RequestId != 0) {
+        // The pane's rows answer this query from now on: a focus switch back compares it with the view's. After a
+        // failed sync this also stops the timed retry, which would run the saved query over it. A pane that never ran
+        // a sync is left to its first one, which also loads its saved rows.
+        app.RecordPaneSyncKick(d.focusedPaneId, d.cfg.JqlQuery);
+    }
     app.SyncWithBackendMode(&d.cfg, &store, mode);
 }

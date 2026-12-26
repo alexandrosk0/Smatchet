@@ -7,13 +7,17 @@ class AppController; // fan-in Phase 6: this TU only names AppController& in sig
 #include "Logger.h"
 #include "SmatchetDockNodeIds.h"
 #include "SmatchetGridUiSupport.h" // StashUnsentGridFieldEditsForShutdown
+#include "SmatchetLayoutUndo.h"
 #include "SmatchetToast.h"
 #include "SmatchetWindowExpand.h"
+#include "Ui/SmatchetCjkFonts.h"
 
 #include <algorithm>
 #include <cstring>
 #include <exception>
 #include <future>
+#include <memory>
+#include <utility>
 
 #include <nlohmann/json.hpp>
 
@@ -263,11 +267,52 @@ void SmatchetUI_ResetLayoutToDefault(UiDrawSession& d) {
     d.pendingLayoutReset = true;
 }
 
+// The panel or side-bar move whose menu item asked for the reset.
+static void ApplyLayoutResetAction(UiDrawSession& d) {
+    switch (d.pendingLayoutResetAction) {
+    case PendingLayoutResetAction::PanelBottom:
+        d.cfg.PanelDockSide = TrackerConfig::PanelPosition::Bottom;
+        break;
+    case PendingLayoutResetAction::PanelRight:
+        d.cfg.PanelDockSide = TrackerConfig::PanelPosition::Right;
+        break;
+    case PendingLayoutResetAction::SwapPrimarySideBar:
+        d.cfg.PrimarySideBarOnRight = !d.cfg.PrimarySideBarOnRight;
+        break;
+    case PendingLayoutResetAction::None:
+    default:
+        break; // a plain reset
+    }
+    d.pendingLayoutResetAction = PendingLayoutResetAction::None;
+}
+
+static void PushLayoutResetUndoToast(UiDrawSession& d, std::shared_ptr<const smatchet::ui::LayoutSnapshot> before) {
+    UiDrawSession* const dp = &d; // the app's one session object
+    SmatchetToastManager::Instance().PushUndoable(
+        SmatchetLocalization::T("toast.layout_reset", "Layout reset"),
+        SmatchetLocalization::T("toast.layout_reset_body", "Undo brings your window arrangement back."), 8000,
+        [dp, before]() { dp->pendingLayoutRestore = before; }, nullptr);
+}
+
 void SmatchetUI_ApplyDeferredLayoutReset(UiDrawSession& d) {
+    if (d.pendingLayoutRestore) { // the Undo of an earlier reset, clicked this frame
+        const std::shared_ptr<const smatchet::ui::LayoutSnapshot> before = std::move(d.pendingLayoutRestore);
+        d.pendingLayoutRestore.reset();
+        if (!smatchet::ui::RestoreLayout(d, *before)) {
+            SmatchetToastManager::Instance().Push(
+                SmatchetLocalization::T("toast.layout_not_restored", "Layout not restored"),
+                SmatchetLocalization::T("toast.layout_not_restored_body",
+                                        "The app has changed between the desktop and the mobile layout since."),
+                ToastType::Warning);
+        }
+    }
     if (!d.pendingLayoutReset) {
         return;
     }
     d.pendingLayoutReset = false;
+    // Taken before anything changes, the menu item's own setting included.
+    const std::shared_ptr<const smatchet::ui::LayoutSnapshot> before = smatchet::ui::CaptureLayout(d);
+    ApplyLayoutResetAction(d);
 
     // Drop any expansion first: the reset's forced redock and the fullscreen pin are
     // mutually exclusive, and the user asked for the DEFAULT layout.
@@ -353,8 +398,8 @@ void SmatchetUI_ApplyDeferredLayoutReset(UiDrawSession& d) {
     d.cfg.AssistantPanelOnSecondarySide = false;
     d.cfg.ShowSecondarySideBar = false;
     d.assistantPendingSideSwap = true;
-    smatchet::config_save::EnqueueTrackerConfig(d.cfg);
 #endif
+    smatchet::config_save::EnqueueTrackerConfig(d.cfg);
 
     // Keep ImGui auto-save ON: the live tree now equals the default, so the periodic save
     // and the DestroyContext save both write the correct layout. Run the force-dock/repair
@@ -362,9 +407,9 @@ void SmatchetUI_ApplyDeferredLayoutReset(UiDrawSession& d) {
     // saved by SmatchetUI.cpp's end-of-frame SaveIniSettingsToDisk when the counter hits 0.
     d.layoutForceDefaultsFrames = 8;
 
-    SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.layout_reset", "Layout reset"),
-                                          SmatchetLocalization::T("toast.layout_restored", "Default layout restored."),
-                                          ToastType::Info, 3000);
+    if (std::exchange(d.pendingLayoutResetOffersUndo, true)) {
+        PushLayoutResetUndoToast(d, before);
+    }
     smatchet::ui_detail::PersistWindowOpenPreferences(d);
 }
 
@@ -408,6 +453,8 @@ void DrainUiDrawSessionFuturesBeforeAppTeardown(AppController& app) {
     // in flight at shutdown. Drain it here while AppController is still alive (teardown ordering).
     DrainFutureJoinQuiet(d.appUpdateFuture);
     d.appUpdateCheckInFlight = false;
+
+    SmatchetJoinCjkFontRead();
 
     // The query boxes' user search and id lookup run on workers that read the app's tracker.
     for (JqlEditorState* box : {&d.gridSearchAcp, &d.viewJqlEditor}) {

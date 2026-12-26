@@ -858,7 +858,7 @@ static void RegisterSaveAndSyncNeedsStagedWork(ImGuiTestEngine* engine) {
             originalInheritBuf = g_ui.newIssueInheritFieldsBuf;
             const std::string staged =
                 originalInheritBuf.empty() ? std::string("labels") : originalInheritBuf + ",labels";
-            std::snprintf(g_ui.newIssueInheritFieldsBuf, sizeof(g_ui.newIssueInheritFieldsBuf), "%s", staged.c_str());
+            g_ui.newIssueInheritFieldsBuf = staged;
             ctx->Yield();
             IM_CHECK_NO_RET(PrefsSaveAndSyncHasWork(g_ui));
             const std::uint64_t syncsBeforeSave = app->GetLastSyncSessionStats().RequestId;
@@ -880,8 +880,7 @@ static void RegisterSaveAndSyncNeedsStagedWork(ImGuiTestEngine* engine) {
         if (loaded && !committed) {
             // The save never ran, so the staged edit is still there: drop it, or the close below would
             // raise the unsaved-changes modal. A save that ran left the buffer matching cfg already.
-            std::snprintf(g_ui.newIssueInheritFieldsBuf, sizeof(g_ui.newIssueInheritFieldsBuf), "%s",
-                          originalInheritBuf.c_str());
+            g_ui.newIssueInheritFieldsBuf = originalInheritBuf;
         }
         const bool closed = ClosePreferences(ctx);
         IM_CHECK_NO_RET(closed);
@@ -1013,7 +1012,7 @@ static void RegisterConnectSavesVerified(ImGuiTestEngine* engine) {
             } else {
                 next = originalInheritBuf.empty() ? std::string("labels") : originalInheritBuf + ",labels";
             }
-            std::snprintf(g_ui.newIssueInheritFieldsBuf, sizeof(g_ui.newIssueInheritFieldsBuf), "%s", next.c_str());
+            g_ui.newIssueInheritFieldsBuf = next;
             staged = true;
             ctx->Yield();
             const auto flipCommitted = [hadLabels] {
@@ -1042,8 +1041,7 @@ static void RegisterConnectSavesVerified(ImGuiTestEngine* engine) {
         YieldUntil(ctx, [] { return !g_ui.prefsDirty; }, 600);
         if (staged && !committed) {
             // The save never ran: put the buffer back, or the close below raises the unsaved-changes modal.
-            std::snprintf(g_ui.newIssueInheritFieldsBuf, sizeof(g_ui.newIssueInheritFieldsBuf), "%s",
-                          originalInheritBuf.c_str());
+            g_ui.newIssueInheritFieldsBuf = originalInheritBuf;
         }
         g_ui.trackerPrefsTestVerifiedFingerprint.clear();
         g_ui.trackerPrefsConnectSavePending = false;

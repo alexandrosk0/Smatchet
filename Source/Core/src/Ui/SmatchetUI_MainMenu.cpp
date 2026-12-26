@@ -495,9 +495,8 @@ void SmatchetUI::drawViewMenuThemeDensityFont(MainMenuDrawCtx& ctx) {
 
 // Panel Position nested submenu inside View. Owns its own BeginMenu/EndMenu pair; runs
 // inside the active View scope. Both entries (and the side-bar swap) currently apply
-// by resetting the whole window layout (dock rebuild is complex and fragile), which would
-// silently destroy a user-arranged layout — so the change is latched and confirmed via the
-// modal in drawLayoutResetConfirmModal before anything is destroyed.
+// by resetting the whole window layout (dock rebuild is complex and fragile); the reset's
+// notification offers Undo.
 void SmatchetUI::drawViewMenuPanelPosition(MainMenuDrawCtx& ctx) {
     UiDrawSession& d = ctx.d;
     if (ImGui::BeginMenu("Panel Position")) {
@@ -515,102 +514,11 @@ void SmatchetUI::drawViewMenuPanelPosition(MainMenuDrawCtx& ctx) {
     }
 }
 
-// Latch a layout-resetting appearance change: applied immediately when the user opted out
-// of the confirm ("Don't ask again"), otherwise deferred to the confirm modal.
+// Applied at the end of the frame, at once: the notification's Undo brings the old arrangement and side back
+// (SmatchetUI_ApplyDeferredLayoutReset).
 void SmatchetUI::requestLayoutResetAction(UiDrawSession& d, PendingLayoutResetAction action) {
     d.pendingLayoutResetAction = action;
-    if (d.cfg.SkipLayoutResetConfirm) {
-        applyPendingLayoutResetAction(d);
-    } else {
-        d.openLayoutResetConfirm = true;
-        d.layoutResetDontAskStaged = false; // fresh modal, fresh checkbox
-    }
-}
-
-// Apply the confirmed layout-resetting change: mutate the config, persist, reset the dock
-// layout. The panel is repositioned as part of the default-layout rebuild.
-void SmatchetUI::applyPendingLayoutResetAction(UiDrawSession& d) {
-    switch (d.pendingLayoutResetAction) {
-    case PendingLayoutResetAction::PanelBottom:
-        d.cfg.PanelDockSide = TrackerConfig::PanelPosition::Bottom;
-        break;
-    case PendingLayoutResetAction::PanelRight:
-        d.cfg.PanelDockSide = TrackerConfig::PanelPosition::Right;
-        break;
-    case PendingLayoutResetAction::SwapPrimarySideBar:
-        d.cfg.PrimarySideBarOnRight = !d.cfg.PrimarySideBarOnRight;
-        break;
-    case PendingLayoutResetAction::ResetLayoutOnly:
-        break; // no config change - the shared tail below resets the layout (P2-M6)
-    case PendingLayoutResetAction::None:
-    default:
-        return;
-    }
-    d.pendingLayoutResetAction = PendingLayoutResetAction::None;
-    ConfigManager::Save(d.cfg);
     resetWindowLayoutToDefault(d);
-}
-
-// Confirm modal for layout-destroying appearance changes (H3): warns that the window
-// layout will be reset, with a persisted "Don't ask again" opt-out. Drawn after
-// EndMainMenuBar so OpenPopup and BeginPopupModal share one ID scope (DR22 pattern).
-void SmatchetUI::drawLayoutResetConfirmModal(UiDrawSession& d) {
-    if (d.openLayoutResetConfirm) {
-        ImGui::OpenPopup("Reset window layout?");
-        d.openLayoutResetConfirm = false;
-    }
-    // Keys: smatchet::ui::ConfirmFooter. The reset cannot be undone, so Cancel takes the keyboard on open and
-    // Enter cancels.
-    static smatchet::ui::DialogScopeState s_layoutResetDialog;
-    if (smatchet::ui::BeginDialog(s_layoutResetDialog, "Reset window layout?", nullptr,
-                                  ImGuiWindowFlags_AlwaysAutoResize)) {
-        // Whole sentences per action (not a "%s resets..." fragment) so translations
-        // are never forced into English sentence order (pass-1 L7 follow-up).
-        const char* sentence =
-            SmatchetLocalization::T("layoutReset.confirm.generic", "This appearance change resets the window layout.");
-        switch (d.pendingLayoutResetAction) {
-        case PendingLayoutResetAction::PanelBottom:
-            sentence = SmatchetLocalization::T("layoutReset.confirm.panelBottom",
-                                               "Moving the panel to the bottom resets the window layout.");
-            break;
-        case PendingLayoutResetAction::PanelRight:
-            sentence = SmatchetLocalization::T("layoutReset.confirm.panelRight",
-                                               "Moving the panel to the right resets the window layout.");
-            break;
-        case PendingLayoutResetAction::SwapPrimarySideBar:
-            sentence = SmatchetLocalization::T("layoutReset.confirm.sideBar",
-                                               "Moving the primary side bar resets the window layout.");
-            break;
-        case PendingLayoutResetAction::ResetLayoutOnly:
-            sentence = SmatchetLocalization::T("layoutReset.confirm.resetOnly",
-                                               "This resets the window layout to the default arrangement.");
-            break;
-        case PendingLayoutResetAction::None:
-        default:
-            break;
-        }
-        ImGui::TextUnformatted(sentence);
-        ImGui::TextWrapped("Your current window arrangement (docked panes, sizes, floating windows) will be replaced "
-                           "with the default layout. This cannot be undone.");
-        ImGui::Spacing();
-        // Staged: committed only on confirm (P2-M6) - ticking the box then cancelling
-        // must not silently disable every future confirmation.
-        ImGui::Checkbox("Don't ask again", &d.layoutResetDontAskStaged);
-        ImGui::Spacing();
-        const smatchet::dialogkeys::ConfirmPick pick = smatchet::ui::ConfirmFooter(
-            s_layoutResetDialog, smatchet::ui::DestructiveFooter("Reset layout and continue"));
-        if (pick == smatchet::dialogkeys::ConfirmPick::Primary) {
-            if (d.layoutResetDontAskStaged && !d.cfg.SkipLayoutResetConfirm) {
-                d.cfg.SkipLayoutResetConfirm = true; // persisted by the Save in apply below
-            }
-            applyPendingLayoutResetAction(d);
-            ImGui::CloseCurrentPopup();
-        } else if (pick == smatchet::dialogkeys::ConfirmPick::Cancel) {
-            d.pendingLayoutResetAction = PendingLayoutResetAction::None;
-            d.layoutResetDontAskStaged = false;
-        }
-        smatchet::ui::EndDialog(s_layoutResetDialog);
-    }
 }
 
 // View menu (themes, density, font, panel position, zoom, panel toggles).
@@ -802,9 +710,7 @@ void SmatchetUI::drawMenuBarWindowsMenu(MainMenuDrawCtx& ctx) {
         ImGui::EndMenu();
     }
     if (ImGui::MenuItem("Reset Layout")) {
-        // P2-M6: the most destructive layout action now shares the same confirm modal
-        // as the lesser panel moves (honoring the same "Don't ask again" opt-out).
-        requestLayoutResetAction(d, PendingLayoutResetAction::ResetLayoutOnly);
+        requestLayoutResetAction(d, PendingLayoutResetAction::None);
     }
     ImGui::EndMenu();
 }

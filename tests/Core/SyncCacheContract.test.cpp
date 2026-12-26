@@ -16,8 +16,12 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <ctime>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -31,6 +35,13 @@ struct RealCacheMaker {
 struct FakeCacheMaker {
     static std::unique_ptr<ISyncCache> Make() { return std::make_unique<smatchet_tests::FakeSyncCache>(); }
 };
+
+// A row's creation time has whole seconds: waits until "now" is a later one, so a copy that took the time anew shows.
+void WaitForLaterSecond(std::int64_t epochSec) {
+    while (static_cast<std::int64_t>(std::time(nullptr)) <= epochSec) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+}
 
 CachedTicket MakeTicket(const std::string& id, const std::string& summary) {
     CachedTicket t;
@@ -568,4 +579,170 @@ TEST_CASE_TEMPLATE(
     std::sort(expected.begin(), expected.end());
     const std::vector<CachedTicket> rows = c->GetTicketsByIds("Jira", want);
     CHECK(SortedIds(rows) == expected);
+}
+
+// --- What an undo of a discarded queue row relies on: ids are never handed out twice, and archiving a row loses
+// nothing but its place in the queue. ---
+TEST_CASE_TEMPLATE("ISyncCache: a queue id is never reused after its row left", M, RealCacheMaker, FakeCacheMaker) {
+    std::unique_ptr<ISyncCache> cache = M::Make();
+    const std::int64_t create = cache->EnqueuePendingCreate("Jira", "{}");
+    cache->ArchivePendingCreate(create, "gone", "");
+    CHECK(cache->EnqueuePendingCreate("Jira", "{}") > create);
+    const std::int64_t edit = cache->EnqueuePendingFieldEdit("Jira", "ABC-1", "summary", "{}");
+    cache->DeletePendingFieldEdit(edit);
+    CHECK(cache->EnqueuePendingFieldEdit("Jira", "ABC-1", "summary", "{}") > edit);
+    const std::int64_t action = cache->EnqueuePendingAction("Jira", "comment_add", "ABC-1", "{}", "pending");
+    cache->DeletePendingAction(action);
+    CHECK(cache->EnqueuePendingAction("Jira", "comment_add", "ABC-1", "{}", "pending") > action);
+}
+
+TEST_CASE_TEMPLATE("ISyncCache: an archived row keeps its payload, attempts, creation time and state", M,
+                   RealCacheMaker, FakeCacheMaker) {
+    std::unique_ptr<ISyncCache> cache = M::Make();
+    const std::string payload = "{\"ExistingIssueKey\":\"ABC-9\"}";
+    const std::int64_t create = cache->EnqueuePendingCreate("Jira", payload);
+    cache->UpdatePendingCreate(create, 3, "timeout");
+    const std::int64_t createdAt = cache->LoadPendingCreates()[0].CreatedAtEpochSec;
+    const std::int64_t action = cache->EnqueuePendingAction("Jira", "comment_add", "ABC-1", "{\"b\":1}", "pending");
+    const std::int64_t actionCreatedAt = cache->LoadPendingActions()[0].CreatedAtEpochSec;
+    WaitForLaterSecond(actionCreatedAt);
+    cache->ArchivePendingCreate(create, "gone", "");
+    const std::vector<DeadPendingCreate> creates = cache->LoadDeadPendingCreates();
+    REQUIRE(creates.size() == 1);
+    CHECK(creates[0].OriginalId == create);
+    CHECK(creates[0].Payload == payload);
+    CHECK(creates[0].Attempts == 3);
+    CHECK(creates[0].LastError == "timeout");
+    CHECK(creates[0].CreatedAtEpochSec == createdAt);
+
+    cache->UpdatePendingAction(action, "ambiguous", 2, "lost");
+    cache->ArchivePendingAction(action, "gone", "");
+    const std::vector<DeadPendingAction> actions = cache->LoadDeadPendingActions();
+    REQUIRE(actions.size() == 1);
+    CHECK(actions[0].Row.Id == action);
+    CHECK(actions[0].Row.State == "ambiguous");
+    CHECK(actions[0].Row.Attempts == 2);
+    CHECK(actions[0].Row.LastError == "lost");
+    CHECK(actions[0].Row.PayloadJson == "{\"b\":1}");
+    CHECK(actions[0].Row.CreatedAtEpochSec == actionCreatedAt);
+}
+
+// --- Discard with Undo: the row comes back as it was, in its place, and a send that settled it meanwhile wins. ---
+TEST_CASE_TEMPLATE("ISyncCache: an undone discard is the same row in the same place", M, RealCacheMaker,
+                   FakeCacheMaker) {
+    std::unique_ptr<ISyncCache> cache = M::Make();
+    const std::string payload = "{\"ExistingIssueKey\":\"ABC-9\"}";
+    const std::int64_t create = cache->EnqueuePendingCreate("Jira", payload);
+    cache->UpdatePendingCreate(create, 3, "timeout");
+    const std::int64_t createdAt = cache->LoadPendingCreates()[0].CreatedAtEpochSec;
+    cache->EnqueuePendingCreate("Jira", "{}");
+    WaitForLaterSecond(createdAt);
+    REQUIRE(cache->DiscardPendingRow(SyncQueue::Creates, create));
+    CHECK_FALSE(cache->HasPendingRow(SyncQueue::Creates, create));
+    REQUIRE(cache->LoadDeadPendingCreates().size() == 1);
+    CHECK(cache->LoadDeadPendingCreates()[0].TerminalReason == kDiscardedByUserReason);
+    REQUIRE(cache->UndoDiscardedRow(SyncQueue::Creates, create));
+    const std::vector<PendingCreate> creates = cache->LoadPendingCreates();
+    REQUIRE(creates.size() == 2);
+    CHECK(creates[0].Id == create);
+    CHECK(creates[0].Payload == payload); // not scrubbed: this is not a retry
+    CHECK(creates[0].Attempts == 3);
+    CHECK(creates[0].LastError == "timeout");
+    CHECK(creates[0].CreatedAtEpochSec == createdAt);
+    CHECK(cache->LoadDeadPendingCreates().empty());
+
+    const std::int64_t edit =
+        cache->EnqueuePendingFieldEdit("Plane", "ABC-1", "summary", "{\"a\":1}", "<p>old</p>", "old", true);
+    REQUIRE(cache->DiscardPendingRow(SyncQueue::FieldEdits, edit));
+    REQUIRE(cache->UndoDiscardedRow(SyncQueue::FieldEdits, edit));
+    const std::vector<PendingFieldEditRecord> edits = cache->LoadPendingFieldEdits();
+    REQUIRE(edits.size() == 1);
+    CHECK(edits[0].Id == edit);
+    CHECK(edits[0].BackendKey == "Plane");
+    CHECK(edits[0].FieldsPayloadJson == "{\"a\":1}");
+    CHECK(edits[0].OriginalRichValue == "<p>old</p>");
+    CHECK(edits[0].OriginalValue == "old");
+    CHECK(edits[0].HasOriginalValue);
+
+    const std::int64_t action = cache->EnqueuePendingAction("Jira", "comment_add", "ABC-1", "{}", "pending");
+    REQUIRE(cache->TransitionPendingAction(action, "pending", "sending", 1, "x"));
+    REQUIRE(cache->DiscardPendingRow(SyncQueue::Actions, action));
+    REQUIRE(cache->UndoDiscardedRow(SyncQueue::Actions, action));
+    const std::vector<PendingActionRecord> actions = cache->LoadPendingActions();
+    REQUIRE(actions.size() == 1);
+    CHECK(actions[0].Id == action);
+    CHECK(actions[0].State == "sending");    // replay checks the tracker before it sends this again
+    CHECK(actions[0].ClaimedAtEpochSec > 0); // and not while the send may still be under way, here or elsewhere
+    CHECK_FALSE(actions[0].ClaimIsOwn);
+
+    cache->UpdatePendingAction(action, "pending", 1, "x");
+    REQUIRE(cache->DiscardPendingRow(SyncQueue::Actions, action));
+    REQUIRE(cache->UndoDiscardedRow(SyncQueue::Actions, action));
+    CHECK(cache->LoadPendingActions()[0].ClaimedAtEpochSec == 0); // nobody was sending this one
+
+    // Retry from the failed rows, of one discarded during its send, waits for that send the same way.
+    REQUIRE(cache->TransitionPendingAction(action, "pending", "sending", 1, "x"));
+    REQUIRE(cache->DiscardPendingRow(SyncQueue::Actions, action));
+    REQUIRE(cache->RestoreDeadPendingAction(action));
+    const std::vector<PendingActionRecord> retried = cache->LoadPendingActions();
+    REQUIRE(retried.size() == 1);
+    CHECK(retried[0].State == "sending");
+    CHECK(retried[0].ClaimedAtEpochSec > 0);
+    CHECK_FALSE(retried[0].ClaimIsOwn);
+    const std::int64_t idle = cache->EnqueuePendingAction("Jira", "comment_add", "ABC-2", "{}", "pending");
+    REQUIRE(cache->DiscardPendingRow(SyncQueue::Actions, idle));
+    REQUIRE(cache->RestoreDeadPendingAction(idle));
+    CHECK(cache->LoadPendingActions().back().ClaimedAtEpochSec == 0);
+}
+
+TEST_CASE_TEMPLATE("ISyncCache: a discarded row that was sent or failed meanwhile cannot be undone", M, RealCacheMaker,
+                   FakeCacheMaker) {
+    std::unique_ptr<ISyncCache> cache = M::Make();
+    const SyncQueue queues[] = {SyncQueue::Creates, SyncQueue::FieldEdits, SyncQueue::Actions};
+    for (const SyncQueue queue : queues) {
+        const auto enqueue = [&]() {
+            return queue == SyncQueue::Creates ? cache->EnqueuePendingCreate("Jira", "{}")
+                   : queue == SyncQueue::FieldEdits
+                       ? cache->EnqueuePendingFieldEdit("Jira", "ABC-1", "summary", "{}")
+                       : cache->EnqueuePendingAction("Jira", "comment_add", "ABC-1", "{}", "pending");
+        };
+        const std::int64_t sent = enqueue();
+        const std::int64_t failed = enqueue();
+        const std::int64_t gone = enqueue();
+        REQUIRE(cache->DiscardPendingRow(queue, sent));
+        REQUIRE(cache->DiscardPendingRow(queue, failed));
+        REQUIRE(cache->DiscardPendingRow(queue, gone));
+        CHECK_FALSE(cache->DiscardPendingRow(queue, gone));
+        std::string reason;
+        if (queue == SyncQueue::Creates) {
+            cache->DeletePendingCreate(sent);
+            cache->ArchivePendingCreate(failed, "max_attempts", "boom");
+            reason = cache->LoadDeadPendingCreates().back().TerminalReason;
+        } else if (queue == SyncQueue::FieldEdits) {
+            cache->DeletePendingFieldEdit(sent);
+            cache->ArchivePendingFieldEdit(failed, "max_attempts", "boom");
+            reason = cache->LoadDeadPendingFieldEdits().back().TerminalReason;
+        } else {
+            cache->DeletePendingAction(sent);
+            cache->ArchivePendingAction(failed, "max_attempts", "boom");
+            reason = cache->LoadDeadPendingActions().back().TerminalReason;
+        }
+        CHECK(reason == "max_attempts"); // newest first, and `failed` is the oldest one left
+        CHECK_FALSE(cache->UndoDiscardedRow(queue, sent));
+        CHECK_FALSE(cache->UndoDiscardedRow(queue, failed));
+        CHECK_FALSE(cache->DeleteDiscardedRow(queue, failed));
+        CHECK(cache->DeleteDiscardedRow(queue, gone));
+        CHECK_FALSE(cache->UndoDiscardedRow(queue, gone));
+        CHECK_FALSE(cache->HasPendingRow(queue, sent));
+    }
+}
+
+TEST_CASE_TEMPLATE("ISyncCache: a conflicted edit is not discarded, so its conflict cannot be lost", M, RealCacheMaker,
+                   FakeCacheMaker) {
+    std::unique_ptr<ISyncCache> cache = M::Make();
+    const std::int64_t edit = cache->EnqueuePendingFieldEdit("Jira", "ABC-1", "summary", "{}");
+    cache->MarkFieldEditConflict(edit, "{\"kind\":\"text\"}");
+    CHECK_FALSE(cache->DiscardPendingRow(SyncQueue::FieldEdits, edit));
+    REQUIRE(cache->LoadPendingFieldEdits().size() == 1);
+    CHECK(cache->LoadPendingFieldEdits()[0].HasMergeConflict);
 }

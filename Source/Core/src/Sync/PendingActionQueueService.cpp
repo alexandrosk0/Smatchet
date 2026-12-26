@@ -8,6 +8,7 @@
 #include "ConfigManager.h"
 #include "IOfflineQueueDeps.h"
 #include "ISyncCache.h"
+#include "Sync/QueuedRowDiscards.h"
 #include "ITrackerBackend.h"
 #include "ITrackerCollaboration.h"
 #include "ITrackerIssueMutations.h"
@@ -240,9 +241,13 @@ void RemoveStagedCopiesNoLongerNamed(ISyncCache* cache, IOfflineQueueDeps& deps,
 } // namespace smatchet
 
 PendingActionQueueService::PendingActionQueueService(IOfflineQueueDeps& deps)
-    : deps_(deps), snapshot_("PendingActionQueueService", deps, [](ISyncCache& cache, PendingActionsSnapshot& next) {
+    : deps_(deps),
+      snapshot_("PendingActionQueueService", deps, [&deps](ISyncCache& cache, PendingActionsSnapshot& next) {
           next.Pending = cache.LoadPendingActions();
           next.Dead = cache.LoadDeadPendingActions();
+          if (const smatchet::sync::QueuedRowDiscards* const discards = deps.QueuedDiscards()) {
+              discards->DropHeldRows(SyncQueue::Actions, next.Pending, next.Dead);
+          }
       }) {}
 
 std::shared_ptr<const PendingActionsSnapshot> PendingActionQueueService::Snapshot() const { return snapshot_.Get(); }
@@ -578,7 +583,8 @@ std::chrono::seconds PendingActionQueueService::RunReplayPass(ISyncCache& cache,
               backendKey.c_str(), static_cast<long long>(leases.ActionSec),
               static_cast<long long>(leases.AttachmentSec));
     for (const PendingActionRecord& row : rows) {
-        if (!IsReplayable(row, backendKey, nowSec, leases)) {
+        if (!IsReplayable(row, backendKey, nowSec, leases) ||
+            !smatchet::sync::IsStillQueued(cache, deps_.QueuedDiscards(), SyncQueue::Actions, row.Id)) {
             continue;
         }
         LOG_TRACE("cache.queue: action replay id=%lld kind=%s issue=%s state=%s attempts=%d",
@@ -796,7 +802,20 @@ bool PendingActionQueueService::WaitsForAttachments(ISyncCache& cache, const Pen
     }
     try {
         // Read again, not the list the pass started with: an earlier row of this pass may have been the file.
-        return pendingaction::CommentWaitsForAttachments(awaited, cache.LoadPendingActions(), row.BackendKey);
+        std::vector<PendingActionRecord> uploads = cache.LoadPendingActions();
+        if (const smatchet::sync::QueuedRowDiscards* const discards = deps_.QueuedDiscards()) {
+            // A discarded file whose Undo is still on offer may come back, and the comment must not go out without it.
+            for (const DeadPendingAction& dead : cache.LoadDeadPendingActions()) {
+                if (dead.TerminalReason == kDiscardedByUserReason &&
+                    discards->IsHeld(SyncQueue::Actions, dead.Row.Id)) {
+                    uploads.push_back(dead.Row);
+                }
+            }
+            // And once more: an Undo between the two reads puts a file back that neither of them saw.
+            const std::vector<PendingActionRecord> again = cache.LoadPendingActions();
+            uploads.insert(uploads.end(), again.begin(), again.end());
+        }
+        return pendingaction::CommentWaitsForAttachments(awaited, uploads, row.BackendKey);
     } catch (const std::exception& ex) {
         LOG_ERROR("PendingActionQueueService: checking the attachments of id=%lld failed: %s",
                   static_cast<long long>(row.Id), ex.what());

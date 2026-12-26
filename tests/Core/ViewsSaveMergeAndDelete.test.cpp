@@ -1,18 +1,16 @@
 #include <doctest/doctest.h>
 
-#include "SmatchetViewsDashboardUi_detail.h" // FindViewName (pulls Views.h)
-#include "Views.h"                            // smatchet::views_merge helpers
+#include "Views.h" // smatchet::views_merge helpers
 
 #include <cstddef>
 #include <string>
 #include <vector>
 
 // DR13a + DR13b — pure, ImGui-free helpers backing the persistent-views clobber fix and the
-// delete/rename-wrong-view fix. See Views.h (views_merge) and SmatchetViewsDashboardUi_detail.h.
+// delete/rename-wrong-view fix. See Views.h (views_merge).
 
 using smatchet::views_merge::MergePersistentViewsToolbarAppend;
 using smatchet::views_merge::PickActiveViewIndexAfterErase;
-using SmatchetViewsDashboardUiDetail::FindViewName;
 
 namespace {
 
@@ -107,31 +105,4 @@ TEST_CASE("PickActiveViewIndexAfterErase: deleting the last view lands on the ne
 
 TEST_CASE("PickActiveViewIndexAfterErase: deleting the first view stays on the new first") {
     CHECK(PickActiveViewIndexAfterErase(/*erasedIndex=*/0, /*remainingCount=*/3) == 0);
-}
-
-// --- DR13b: FindViewName ---------------------------------------------------------------------------
-
-TEST_CASE("FindViewName: resolves a non-active target's display name for the delete prompt") {
-    ViewsStore store;
-    ViewDefinition a;
-    a.Id = "v1";
-    a.Name = "Active";
-    ViewDefinition b;
-    b.Id = "v2";
-    b.Name = "Other";
-    store.Views = {a, b};
-
-    // The delete-confirm targets the RIGHT-CLICKED id, not the active one.
-    CHECK(FindViewName(store, "v2", /*fallback=*/"Active") == "Other");
-    CHECK(FindViewName(store, "v1", "Active") == "Active");
-}
-
-TEST_CASE("FindViewName: unknown id falls back to the active view name") {
-    ViewsStore store;
-    ViewDefinition a;
-    a.Id = "v1";
-    a.Name = "Active";
-    store.Views = {a};
-
-    CHECK(FindViewName(store, "gone", /*fallback=*/"Active") == "Active");
 }

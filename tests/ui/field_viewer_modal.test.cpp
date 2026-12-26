@@ -359,7 +359,7 @@ static void RegisterCommentsProgrammaticOpenLeavesKeyboard(ImGuiTestEngine* engi
 }
 
 // OfflineFirst/Comments_EscKeepsTypedText: Esc in the post box leaves the box with the comment still
-// in it; the next Esc asks before discarding, and "Keep writing" keeps it.
+// in it; the next Esc asks before discarding, and "Keep editing" keeps it.
 static void RegisterCommentsEscKeepsTypedText(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "Comments_EscKeepsTypedText");
     t->TestFunc = [](ImGuiTestContext* ctx) {
@@ -380,7 +380,7 @@ static void RegisterCommentsEscKeepsTypedText(ImGuiTestEngine* engine) {
         ctx->KeyPress(ImGuiKey_Escape);
         ctx->Yield(3);
         IM_CHECK_NO_RET(GetFieldViewerSnapshotForTests().Active);
-        IM_CHECK_NO_RET(ClickInTopModal(ctx, "Keep writing"));
+        IM_CHECK_NO_RET(ClickInTopModal(ctx, "Keep editing"));
         ctx->Yield(3);
         IM_CHECK_NO_RET(GetFieldViewerSnapshotForTests().Active);
         IM_CHECK_STR_EQ_NO_RET(GetCommentsModalSnapshotForTests().PostDraft.c_str(), "draft one");
@@ -432,7 +432,7 @@ static void RegisterCommentsEscOnSpacesOnlyBoxLeavesThenAsks(ImGuiTestEngine* en
         ctx->Yield(3);
         top = TopModal();
         IM_CHECK_NO_RET(top != nullptr && top->ID != viewerId); // the second Esc asks
-        IM_CHECK_NO_RET(ClickInTopModal(ctx, "Keep writing"));
+        IM_CHECK_NO_RET(ClickInTopModal(ctx, "Keep editing"));
         ctx->Yield(3);
         IM_CHECK_NO_RET(GetFieldViewerSnapshotForTests().Active);
         CloseCommentsViewer(ctx);
@@ -441,7 +441,7 @@ static void RegisterCommentsEscOnSpacesOnlyBoxLeavesThenAsks(ImGuiTestEngine* en
 
 // OfflineFirst/Comments_DiscardConfirmKeysKeep: the discard confirm is on the dialog scope's destructive
 // footer. The Esc that opens it is not its answer (it stays up); Esc then keeps writing, and so does Enter,
-// since Keep writing has the keyboard. The comment survives both.
+// since Keep editing has the keyboard. The comment survives both.
 static void RegisterCommentsDiscardConfirmKeysKeep(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "Comments_DiscardConfirmKeysKeep");
     t->TestFunc = [](ImGuiTestContext* ctx) {
@@ -502,7 +502,7 @@ static void RegisterCommentsTitleBarCloseKeepsDraft(ImGuiTestEngine* engine) {
             }));
             IM_CHECK_STR_EQ_NO_RET(GetCommentsModalSnapshotForTests().PostDraft.c_str(), "draft one");
 
-            IM_CHECK_NO_RET(ClickInTopModal(ctx, "Keep writing"));
+            IM_CHECK_NO_RET(ClickInTopModal(ctx, "Keep editing"));
             ctx->Yield(3);
             IM_CHECK_NO_RET(GetFieldViewerSnapshotForTests().Active);
             IM_CHECK_STR_EQ_NO_RET(GetCommentsModalSnapshotForTests().PostDraft.c_str(), "draft one");
@@ -591,7 +591,7 @@ static void RegisterCommentsEscOnFilledBoxOnlyLeaves(ImGuiTestEngine* engine) {
         IM_CHECK_NO_RET(GetFieldViewerSnapshotForTests().Active);
         IM_CHECK_NO_RET(!GetCommentsModalSnapshotForTests().ComposerActive);
         IM_CHECK_STR_EQ_NO_RET(GetCommentsModalSnapshotForTests().PostDraft.c_str(), "template text");
-        IM_CHECK_NO_RET(!ClickInTopModal(ctx, "Keep writing")); // no discard question came up
+        IM_CHECK_NO_RET(!ClickInTopModal(ctx, "Keep editing")); // no discard question came up
         CloseCommentsViewer(ctx);
     };
 }

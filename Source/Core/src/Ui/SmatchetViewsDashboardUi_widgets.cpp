@@ -4,7 +4,6 @@
 #include "AppController.h"
 #include "Config/KeybindingsConfig.h" // BoundHotkeyDisplay
 #include "ConfigManager.h"
-#include "ConfigSaveWorker.h"
 #include "ITrackerBackend.h"
 #include "JqlProjectScope.h"
 #include "PlaneProjectScope.h"
@@ -12,6 +11,7 @@
 #include "FilterDropdown.h"
 #include "RecentSelections.h"
 #include "SmatchetAutocompleteUi.h"
+#include "SmatchetGridUiSupport.h" // SyncWithCurrentView
 #include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h"
 #include "Views.h"
@@ -20,6 +20,7 @@
 #include "Ui/TouchInputRouter.h"
 #include "imgui.h"
 #include "imgui_internal.h" // MarkItemEdited
+#include "Ui/SmatchetInput.h"
 #include "SmatchetLocalizedImGui.h"
 // Routes all ImGui::* calls in this TU through the localization/wrapper namespace.
 #define ImGui SmatchetLocalizedImGui
@@ -43,21 +44,8 @@ void SnapshotActiveViewIfNeeded(UiDrawSession& d, const ViewDefinition& view) {
     d.viewsHasOriginalSnapshot = true;
 }
 
-// Persist the current view's JQL query to history and trigger a backend sync with deferred config write.
-// The configuration is persisted through the coalescing config-save worker to avoid blocking the UI thread.
 void SyncWithCurrentView(AppController& app, UiDrawSession& d, const ViewsStore& store, bool pushHistory) {
-    // Pillar 2 (#2145): `ConfigManager::Save` funnels into `WriteConfigJson` (io mutex +
-    // ScopedFileLock + atomic whole-file replace). This helper sits on the view/sync path and ran
-    // that write inline on the frame thread every time a view was synced — the repeating half of
-    // the #2026 violation pair that was missed there. Route it through the coalescing config-save
-    // worker (started/stopped by AppController, so nothing outlives it). `d.cfg` is already
-    // up to date in memory and `SyncWithBackend` reads it by pointer, so the sync below and every
-    // downstream fetcher see exactly the same values as before; only the disk write is deferred.
-    smatchet::config_save::EnqueueTrackerConfig(d.cfg);
-    if (pushHistory) {
-        d.navHistory.Push(NavigationEntry{d.cfg.JqlQuery});
-    }
-    app.SyncWithBackend(&d.cfg, &store);
+    ::SyncWithCurrentView(app, d, store, pushHistory);
 }
 
 bool DrawHorizontalSplitter(const char* id, float* widthLeft, float minLeft, float maxLeft) {
@@ -217,7 +205,7 @@ namespace {
 // Project pill: clickable label under the query bar whose popup clamps the active view to
 // a single project. Jira uses JQL `project = …`; Plane stores `project_id` in structured JSON.
 void DrawJqlProjectPill(AppController& app, UiDrawSession& d) {
-    const std::string currentJql(d.viewJqlEditor.buf);
+    const std::string currentJql = d.viewJqlEditor.buf;
     const ITrackerBackend* backend = app.GetTrackerBackend();
     const bool isPlane = smatchet::tracker::IsPlaneBackendType(d.cfg.TrackerType);
     const FieldCatalogCache::FieldCatalogIndexIdentity cacheIndex =
@@ -278,7 +266,7 @@ void DrawJqlProjectPill(AppController& app, UiDrawSession& d) {
         if (ev.Kind == smatchet::dropdown::EventKind::Picked && !ev.Id.empty()) {
             const std::string newJql = isPlane ? PlaneProjectScope::SetProjectInQuery(currentJql, ev.Id)
                                                : JqlProjectScope::SetProjectClause(currentJql, ev.Id);
-            CopyStringToBuffer(d.viewJqlEditor.buf, newJql);
+            d.viewJqlEditor.buf = newJql;
             // Only ever reached from the dashboard's Filter tab (drawProjectPill is
             // hard-bound to it) — its own before/after buffer diff picks up this mutation
             // and writes d.viewDraft.Jql; no flag to set here (column-view-save-
@@ -327,8 +315,8 @@ void DrawJqlQueryEditorEmbedded(AppController& app, UiDrawSession& d, JqlEditorS
     jqlCb.kind = smatchet::tracker::IsPlaneBackendType(d.cfg.TrackerType) ? TrackerQuerySuggestKind::PlaneFilter
                                                                           : TrackerQuerySuggestKind::JiraJql;
     // An empty editor lists the recent queries of the focused pane's tracker, the ones its grid box applied. A pick
-    // fills the editor and does not apply: Enter here saves the view. With no recent query, the engine's rows show.
-    const bool listRecents = st.buf[0] == '\0' && !d.viewJqlRecentsBuild.Items.empty();
+    // fills the editor and does not run. With no recent query, the engine's rows show.
+    const bool listRecents = st.buf.empty() && !d.viewJqlRecentsBuild.Items.empty();
     if (listRecents) {
         jqlCb.presetBuild = &d.viewJqlRecentsBuild;
     }
@@ -344,15 +332,9 @@ void DrawJqlQueryEditorEmbedded(AppController& app, UiDrawSession& d, JqlEditorS
     ImGui::SetNextItemWidth((std::max)(120.0f, inputW));
     // Optional placeholder (callers that share the widget pass one) so each of the app's search entry points
     // states what it searches; the dashboard editor keeps its surrounding label chrome.
-    if (hint != nullptr) {
-        ImGui::InputTextWithHint("##JQLEmbedded", hint, st.buf, sizeof(st.buf),
-                                 ImGuiInputTextFlags_CallbackAlways | ImGuiInputTextFlags_CallbackHistory,
-                                 &TrackerQueryAcp_InputTextCallback, &jqlCb);
-    } else {
-        ImGui::InputText("##JQLEmbedded", st.buf, sizeof(st.buf),
-                         ImGuiInputTextFlags_CallbackAlways | ImGuiInputTextFlags_CallbackHistory,
-                         &TrackerQueryAcp_InputTextCallback, &jqlCb);
-    }
+    jqlCb.hostOwnsCtrlEnter = true; // Ctrl+Enter saves the view (view.dashboard.apply)
+    SmatchetInput::GrowingText("##JQLEmbedded", st.buf, ImGuiInputTextFlags_CallbackHistory,
+                               &TrackerQueryAcp_InputTextCallback, &jqlCb, hint);
     const bool jqlInputHot = ImGui::IsItemActive() || ImGui::IsItemFocused();
     if (ImGui::IsItemActivated()) {
         RefillViewQueryRecents(app, d);
@@ -368,7 +350,7 @@ void DrawJqlQueryEditorEmbedded(AppController& app, UiDrawSession& d, JqlEditorS
     }
     ImGui::SameLine();
     if (ImGui::Button("x##ClearQueryEmbedded")) {
-        std::memset(st.buf, 0, sizeof(st.buf));
+        st.buf.clear();
         st.jqlAcpAsyncUserItems.clear();
         st.jqlAcpAsyncUserError.clear();
         st.jqlAcpUserSearchFireAt = 0.0;

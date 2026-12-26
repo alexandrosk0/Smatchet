@@ -654,6 +654,13 @@ void AppController::FinishCacheRecreate_(
         // while it was out, so a pane can show rows SQLite never stored: re-read every pane from the file.
         // The owned id set marks a drain kept while the cache was withdrawn are written to it now (RP-4).
         PostPaneOwnedPersistDrain_();
+        // A discard whose Undo ended while no cache was open could not put its rows back into the queue views.
+        if (offlineQueue_) {
+            offlineQueue_->RequestSnapshotRefresh();
+        }
+        if (pendingActions_) {
+            pendingActions_->RequestSnapshotRefresh();
+        }
         RefreshLocalDataAsync();
         RereadOtherPanesFromCache_();
     }

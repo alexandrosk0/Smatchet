@@ -422,7 +422,6 @@ void CheckNewViewQueryIsSaved(ImGuiTestContext* ctx) {
     created.Fields = {"summary"};
     g_ui.viewsPendingCreatePayload = created;
     g_ui.viewsPendingCreateToastTitle = "View created";
-    g_ui.viewsPendingCreateAdoptCfg = true;
     g_ui.viewsPendingCreate = true;
     IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return g_ui.cfg.JqlQuery == kJql; }, 30));
     IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return SavedConfig().JqlQuery == kJql; }));

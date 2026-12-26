@@ -659,6 +659,12 @@ void RunRenderLoop(BootstrapContext& ctx, const std::function<bool()>& shouldSto
             ctx.app->mainThreadDispatcher.Drain();
         }
 
+        // As RenderOneFrame does (main.cpp): only the GL backend keeps the atlas texture itself.
+        if (SmatchetCheckAndApplyFontReload() && !useDx12) {
+            ImGui_ImplOpenGL3_DestroyDeviceObjects();
+            ImGui_ImplOpenGL3_CreateDeviceObjects();
+        }
+
         if (useDx12) {
             ctx.dx12->NewFrame();
         } else {

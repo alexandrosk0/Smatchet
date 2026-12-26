@@ -37,6 +37,8 @@
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "SmatchetUiModeIds.h"
 #include "SmatchetUiSession.h"
+#include "Ui/SmatchetDialogScope.h"
+#include "Ui/SmatchetSubmitKeys.h"
 #include "Ui/SmatchetToast.h"
 
 #include <string>
@@ -141,7 +143,8 @@ void RegisterMobileViewsConfirmModalRendersAtShellLevel(ImGuiTestEngine* engine)
 
 // ============================================================================
 // Dialog contract (input-ux-w2-dialog-contract; audit #85 #86 #88). The Views confirms draw through
-// smatchet::ui::ConfirmFooter, so they are the probe for the shared footer and for the shortcut mute.
+// smatchet::ui::ConfirmFooter, so they are the probe for the shared footer and for the shortcut mute. Their confirm
+// destroys nothing, so a destructive one is drawn by the test itself.
 // Same Mobile-shell seam as above: drawMobileViewsModals runs every frame and needs an active view.
 // ============================================================================
 
@@ -159,9 +162,6 @@ struct MobileViewsModalSeam {
         g_ui.mobilePage = MobilePage::Views;
     }
     ~MobileViewsModalSeam() {
-        g_ui.viewsShowDeleteConfirm = false;
-        g_ui.viewsPendingDeleteId.clear();
-        g_ui.viewsPendingDeleteActive = false;
         g_ui.viewsShowDiscardConfirm = false;
         g_ui.viewsPendingActivateId.clear();
         g_ui.viewsDirty = false;
@@ -173,49 +173,86 @@ struct MobileViewsModalSeam {
     }
 };
 
-// Opens "Delete view?" on a view id that does not exist (the prompt falls back to the active view's name).
-// Nothing is deleted unless Delete runs, and these tests never let it.
-bool OpenDeleteConfirm(ImGuiTestContext* ctx) {
-    g_ui.viewsPendingDeleteActive = false;
-    g_ui.viewsPendingDeleteId = "smatchet_test_dialog_contract_view";
-    g_ui.viewsShowDeleteConfirm = true;
-    if (!YieldUntil(ctx, [] { return WindowIsLive("Delete view?"); })) {
-        return false;
-    }
-    // Let the opening focus land: it waits for a frame where the dialog owns the keyboard.
-    for (int i = 0; i < 4; ++i) {
-        ctx->Yield();
-    }
-    return true;
+// Opens "Discard changes?" for a switch to a view id that does not exist, and lets the opening focus land: it waits
+// for a frame where the dialog owns the keyboard.
+bool OpenDiscardConfirm(ImGuiTestContext* ctx) {
+    g_ui.viewsDirty = true;
+    g_ui.viewsPendingActivateId = "smatchet_test_dialog_contract_other";
+    g_ui.viewsShowDiscardConfirm = true;
+    const bool live = YieldUntil(ctx, [] { return WindowIsLive("Discard changes?"); });
+    ctx->Yield(4);
+    return live;
 }
 
-void RegisterDeleteConfirmKeys(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "DialogContract", "DeleteViewConfirm_SafeButtonFocused_EnterAndEscCancel");
+// A destructive confirm of the test's own, through the same shared calls as every confirm in the app.
+const char* const kDestructiveProbe = "Delete the probe?";
+bool g_openDestructiveProbe = false;
+smatchet::dialogkeys::ConfirmPick g_destructiveProbePick = smatchet::dialogkeys::ConfirmPick::None;
+
+void DrawDestructiveProbe(ImGuiTestContext* /*ctx*/) {
+    static smatchet::ui::DialogScopeState s_dialog;
+    if (g_openDestructiveProbe) {
+        g_openDestructiveProbe = false;
+        ImGui::OpenPopup(kDestructiveProbe);
+    }
+    if (smatchet::ui::BeginDialog(s_dialog, kDestructiveProbe, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextUnformatted("Nothing is deleted.");
+        const smatchet::dialogkeys::ConfirmPick pick =
+            smatchet::ui::ConfirmFooter(s_dialog, smatchet::ui::DestructiveFooter("Delete"));
+        if (pick != smatchet::dialogkeys::ConfirmPick::None) {
+            g_destructiveProbePick = pick;
+        }
+        smatchet::ui::EndDialog(s_dialog);
+    }
+}
+
+bool OpenDestructiveProbe(ImGuiTestContext* ctx) {
+    g_destructiveProbePick = smatchet::dialogkeys::ConfirmPick::None;
+    g_openDestructiveProbe = true;
+    const bool live = YieldUntil(ctx, [] { return WindowIsLive(kDestructiveProbe); });
+    ctx->Yield(4);
+    return live;
+}
+
+void RegisterDestructiveConfirmKeys(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DialogContract", "DestructiveConfirm_SafeButtonFocused_EnterAndEscCancel");
+    t->GuiFunc = DrawDestructiveProbe;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        for (const ImGuiKey key : {ImGuiKey_Enter, ImGuiKey_Escape}) {
+            // On open the keyboard is on Cancel, not on the destructive Delete (#86); Esc cancels too (#85).
+            IM_CHECK(OpenDestructiveProbe(ctx));
+            ctx->SetRef(kDestructiveProbe);
+            IM_CHECK_EQ_NO_RET(GImGui->NavId, ctx->GetID("Cancel"));
+            ctx->KeyPress(key);
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !WindowIsLive(kDestructiveProbe); }, 30));
+            IM_CHECK_NO_RET(g_destructiveProbePick == smatchet::dialogkeys::ConfirmPick::Cancel);
+        }
+    };
+}
+
+// The footer's buttons name the key that runs them (#95), and only where the key really does.
+void RegisterFooterKeyHints(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DialogContract", "FooterButtonsNameTheirKeys");
+    t->GuiFunc = DrawDestructiveProbe;
     t->TestFunc = [](ImGuiTestContext* ctx) {
         if (SmatchetActiveUiTestAppController() == nullptr) {
             ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr - app not booted");
             return;
         }
+        using smatchet::ui::KeyHintDrawnForTest;
         MobileViewsModalSeam seam;
-        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return WindowIsLive("##MobileShell"); }));
-
-        // On open the keyboard is on Cancel, not on the destructive Delete (#86).
-        IM_CHECK_NO_RET(OpenDeleteConfirm(ctx));
-        ctx->SetRef("Delete view?");
-        IM_CHECK_EQ_NO_RET(GImGui->NavId, ctx->GetID("Cancel"));
-
-        // Enter cancels: nothing is deleted, the pending target is dropped, the dialog closes.
-        ctx->KeyPress(ImGuiKey_Enter);
-        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !WindowIsLive("Delete view?"); }, 30));
-        IM_CHECK_NO_RET(!g_ui.viewsPendingDeleteActive);
-        IM_CHECK_NO_RET(g_ui.viewsPendingDeleteId.empty());
-
-        // Esc cancels too (#85); a modal used to ignore it.
-        IM_CHECK_NO_RET(OpenDeleteConfirm(ctx));
+        IM_CHECK(YieldUntil(ctx, [] { return WindowIsLive("##MobileShell"); }));
+        IM_CHECK(OpenDestructiveProbe(ctx));
+        IM_CHECK_STR_EQ_NO_RET(KeyHintDrawnForTest("Cancel").c_str(), smatchet::ui::EscKeyName());
+        IM_CHECK_STR_EQ_NO_RET(KeyHintDrawnForTest("Delete").c_str(), ""); // Enter would cancel here
         ctx->KeyPress(ImGuiKey_Escape);
-        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !WindowIsLive("Delete view?"); }, 30));
-        IM_CHECK_NO_RET(!g_ui.viewsPendingDeleteActive);
-        IM_CHECK_NO_RET(g_ui.viewsPendingDeleteId.empty());
+        IM_CHECK(YieldUntil(ctx, [] { return !WindowIsLive(kDestructiveProbe); }, 30));
+
+        IM_CHECK(OpenDiscardConfirm(ctx));
+        IM_CHECK_STR_EQ_NO_RET(KeyHintDrawnForTest("Save & switch").c_str(), smatchet::ui::EnterKeyName());
+        IM_CHECK_STR_EQ_NO_RET(KeyHintDrawnForTest("Cancel").c_str(), smatchet::ui::EscKeyName());
+        ctx->KeyPress(ImGuiKey_Escape);
+        IM_CHECK(YieldUntil(ctx, [] { return !WindowIsLive("Discard changes?"); }, 30));
         ctx->Yield();
     };
 }
@@ -229,13 +266,7 @@ void RegisterDiscardConfirmEsc(ImGuiTestEngine* engine) {
         }
         MobileViewsModalSeam seam;
         IM_CHECK_NO_RET(YieldUntil(ctx, [] { return WindowIsLive("##MobileShell"); }));
-        g_ui.viewsDirty = true;
-        g_ui.viewsPendingActivateId = "smatchet_test_dialog_contract_other";
-        g_ui.viewsShowDiscardConfirm = true;
-        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return WindowIsLive("Discard changes?"); }));
-        for (int i = 0; i < 4; ++i) {
-            ctx->Yield();
-        }
+        IM_CHECK_NO_RET(OpenDiscardConfirm(ctx));
         // Saving is not destructive, so the action button holds the keyboard on open.
         ctx->SetRef("Discard changes?");
         IM_CHECK_EQ_NO_RET(GImGui->NavId, ctx->GetID("Save & switch"));
@@ -260,20 +291,8 @@ void RegisterOpeningEnterDoesNotAnswer(ImGuiTestEngine* engine) {
         IM_CHECK_NO_RET(YieldUntil(ctx, [] { return WindowIsLive("##MobileShell"); }));
 
         // The confirm opens on the frame Enter goes down, as it does when Enter on a view row or a button
-        // opened it. ImGui focuses a new popup at once; that Enter must not also answer the dialog.
-        g_ui.viewsPendingDeleteActive = false;
-        g_ui.viewsPendingDeleteId = "smatchet_test_dialog_contract_view";
-        g_ui.viewsShowDeleteConfirm = true;
-        ctx->KeyPress(ImGuiKey_Enter);
-        for (int i = 0; i < 4; ++i) {
-            ctx->Yield();
-        }
-        IM_CHECK_NO_RET(WindowIsLive("Delete view?"));
-        IM_CHECK_NO_RET(!g_ui.viewsPendingDeleteActive);
-        ctx->KeyPress(ImGuiKey_Escape);
-        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !WindowIsLive("Delete view?"); }, 30));
-
-        // Same for a confirm whose default is the action: the opening Enter must not save and switch.
+        // opened it. ImGui focuses a new popup at once; that Enter must not also answer the dialog (here: save and
+        // switch).
         g_ui.viewsDirty = true;
         g_ui.viewsPendingActivateId = "smatchet_test_dialog_contract_other";
         g_ui.viewsShowDiscardConfirm = true;
@@ -299,13 +318,7 @@ void RegisterMouseOnNonDefaultButton(ImGuiTestEngine* engine) {
         }
         MobileViewsModalSeam seam;
         IM_CHECK_NO_RET(YieldUntil(ctx, [] { return WindowIsLive("##MobileShell"); }));
-        g_ui.viewsDirty = true;
-        g_ui.viewsPendingActivateId = "smatchet_test_dialog_contract_other";
-        g_ui.viewsShowDiscardConfirm = true;
-        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return WindowIsLive("Discard changes?"); }));
-        for (int i = 0; i < 4; ++i) {
-            ctx->Yield();
-        }
+        IM_CHECK_NO_RET(OpenDiscardConfirm(ctx));
         // A click on a button that does not hold the keyboard registers: the opening focus is placed once,
         // not again on every frame, so it does not take the press away from the clicked button.
         // A toast drawn over the button would be focused by the engine to clear the way, which closes the modal
@@ -339,18 +352,17 @@ void RegisterShortcutsMutedUnderModal(ImGuiTestEngine* engine) {
         ctx->KeyPress(kPaletteChord); // toggles it closed again
         IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return !WindowIsLive(kPalette); }, 30));
 
-        // With "Delete view?" up, the same chord does nothing (#88).
-        IM_CHECK_NO_RET(OpenDeleteConfirm(ctx));
+        // With "Discard changes?" up, the same chord does nothing (#88).
+        IM_CHECK_NO_RET(OpenDiscardConfirm(ctx));
         ctx->KeyPress(kPaletteChord);
         for (int i = 0; i < 6; ++i) {
             ctx->Yield();
         }
         IM_CHECK_NO_RET(!WindowIsLive(kPalette));
-        IM_CHECK_NO_RET(WindowIsLive("Delete view?"));
+        IM_CHECK_NO_RET(WindowIsLive("Discard changes?"));
 
         ctx->KeyPress(ImGuiKey_Escape);
-        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !WindowIsLive("Delete view?"); }, 30));
-        IM_CHECK_NO_RET(!g_ui.viewsPendingDeleteActive);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !WindowIsLive("Discard changes?"); }, 30));
         ctx->Yield();
     };
 }
@@ -359,7 +371,8 @@ void RegisterShortcutsMutedUnderModal(ImGuiTestEngine* engine) {
 
 extern "C" void SmatchetRegisterMobileViewsConfirmModalTests(ImGuiTestEngine* engine) {
     RegisterMobileViewsConfirmModalRendersAtShellLevel(engine);
-    RegisterDeleteConfirmKeys(engine);
+    RegisterDestructiveConfirmKeys(engine);
+    RegisterFooterKeyHints(engine);
     RegisterDiscardConfirmEsc(engine);
     RegisterShortcutsMutedUnderModal(engine);
     RegisterOpeningEnterDoesNotAnswer(engine);

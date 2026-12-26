@@ -99,6 +99,8 @@ const PrefsSettingDesc kSettings[] = {
 
     // -- appearance.theme_font ----------------------------------------------
     {"appearance.theme_font.font", "appearance.theme_font", "Application Font", "appearance font size typeface"},
+    {"appearance.theme_font.cjk", "appearance.theme_font", "Show Chinese, Japanese and Korean text",
+     "appearance font glyphs cjk chinese japanese korean hanzi kanji hangul boxes"},
 
     // -- appearance.layout_density ------------------------------------------
     {"appearance.layout_density.ui_mode", "appearance.layout_density", "UI mode",
@@ -119,8 +121,6 @@ const PrefsSettingDesc kSettings[] = {
 
     // -- appearance.display -------------------------------------------------
     {"appearance.display.vsync", "appearance.display", "Enable vsync", "appearance vsync frame rate refresh"},
-    {"appearance.display.layout_reset_confirm", "appearance.display", "Ask before layout-resetting changes",
-     "appearance layout reset confirm skip"},
 
     // -- tracker.backend ----------------------------------------------------
     {"tracker.backend.read_only", "tracker.backend", "Read-only mode",

@@ -8,7 +8,7 @@
 #include "PendingActionTypes.h"
 
 #include "imgui.h"
-#include "Ui/SmatchetDialogScope.h"
+#include "Ui/SmatchetQueuedRowDiscardUi.h"
 #include "SmatchetLocalizedImGui.h"
 // Routes all ImGui::* calls in this TU through the localization/wrapper namespace.
 #define ImGui SmatchetLocalizedImGui
@@ -42,9 +42,7 @@ struct ActionRowView {
 
 std::shared_ptr<const PendingActionsSnapshot> s_viewSource;
 std::vector<ActionRowView> s_views;
-std::int64_t s_discardId = 0;           ///< queued row awaiting the discard confirmation, or 0
-bool s_discardConfirmRequested = false; ///< open the confirmation at the popup's own ID scope
-int s_heldRowsDrawn = 0;                ///< held rows drawn since the last test reset
+int s_heldRowsDrawn = 0; ///< held rows drawn since the last test reset
 
 const char* KindLabel(const std::string& wire) {
     PendingActionKind kind;
@@ -179,8 +177,10 @@ void DrawRowActions(IAppPendingActions& app, const ActionRowView& v) {
         ImGui::SameLine();
     }
     if (ImGui::SmallButton("Discard")) {
-        s_discardId = v.Id;
-        s_discardConfirmRequested = true; // opened by DrawDiscardConfirm: a row's ID scope differs
+        smatchet::sync::QueuedRowRef row;
+        row.Queue = SyncQueue::Actions;
+        row.Id = v.Id;
+        smatchet::ui::DiscardQueuedRowsWithUndo(app.QueueDiscards(), {row});
     }
 }
 
@@ -216,32 +216,6 @@ void DrawRow(IAppPendingActions& app, const ActionRowView& v, bool held, std::in
     ImGui::TextUnformatted(v.Preview.c_str());
     ImGui::TableNextColumn();
     DrawRowActions(app, v);
-}
-
-void DrawDiscardConfirm(IAppPendingActions& app) {
-    if (s_discardConfirmRequested) {
-        s_discardConfirmRequested = false;
-        ImGui::OpenPopup("Discard queued change?###pendingActionDiscard");
-    }
-    // Keys: smatchet::ui::ConfirmFooter. Destructive, so Keep takes the keyboard on open and Enter keeps.
-    static smatchet::ui::DialogScopeState s_discardDialog;
-    if (!smatchet::ui::BeginDialog(s_discardDialog, "Discard queued change?###pendingActionDiscard", nullptr,
-                                   ImGuiWindowFlags_AlwaysAutoResize)) {
-        return;
-    }
-    ImGui::TextUnformatted("This change has not reached the tracker. Discarding deletes the only copy.");
-    const smatchet::dialogkeys::ConfirmPick pick =
-        smatchet::ui::ConfirmFooter(s_discardDialog, smatchet::ui::DestructiveFooter("Discard", "Keep"));
-    if (pick == smatchet::dialogkeys::ConfirmPick::Primary) {
-        if (s_discardId != 0) {
-            app.DiscardPendingActions({s_discardId});
-        }
-        s_discardId = 0;
-        ImGui::CloseCurrentPopup();
-    } else if (pick == smatchet::dialogkeys::ConfirmPick::Cancel) {
-        s_discardId = 0;
-    }
-    smatchet::ui::EndDialog(s_discardDialog);
 }
 
 } // namespace
@@ -316,7 +290,6 @@ void Draw(IAppPendingActions& app) {
         ImGui::EndTable();
         smatchet::ui::ResizeTableColumnFromKeys("pendingActionsTbl");
     }
-    DrawDiscardConfirm(app);
     ImGui::PopID();
 }
 

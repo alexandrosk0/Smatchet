@@ -95,8 +95,11 @@ class PendingActionQueueService {
 
     /// The queue as last read by a worker; never null. Any thread.
     std::shared_ptr<const PendingActionsSnapshot> Snapshot() const;
+    /// Reload the snapshot from `cache` and publish it (worker).
+    void PublishSnapshot(ISyncCache& cache);
 
     /// Queue-panel actions. Each runs its SQLite work on a worker, then republishes the snapshot.
+    /// Delete queued actions for good, with no Undo (the panel's Discard goes through Sync/QueuedRowDiscards.h).
     void Discard(const std::vector<std::int64_t>& ids);
     void RestoreDead(const std::vector<std::int64_t>& originalIds);
     void DeleteDead(const std::vector<std::int64_t>& deadIds);
@@ -126,7 +129,7 @@ class PendingActionQueueService {
     std::chrono::seconds RunReplayPass(ISyncCache& cache, const SendInterfaces& send, const std::string& backendKey);
     void ReplayOne(ISyncCache& cache, const SendInterfaces& send, const PendingActionRecord& row, ReplayTally& tally);
     /// True when a queued comment must wait because a file it refers to is still being uploaded.
-    static bool WaitsForAttachments(ISyncCache& cache, const PendingActionRecord& row);
+    bool WaitsForAttachments(ISyncCache& cache, const PendingActionRecord& row);
     /// True when the settings name another site or account than the row was queued for: it stays queued, no attempt
     /// spent, and its error says why.
     static bool HoldForOtherAccount(ISyncCache& cache, const TrackerConfig& cfg, const PendingActionRecord& row);
@@ -164,8 +167,6 @@ class PendingActionQueueService {
     void Archive(ISyncCache& cache, const PendingActionRecord& row, const char* reason, const std::string& detail);
     /// Run a queue-panel action on a worker, then republish.
     void RunCacheActionAsync(const char* what, std::function<void(ISyncCache&)> action);
-    /// Reload the snapshot from `cache` and publish it (worker).
-    void PublishSnapshot(ISyncCache& cache);
     /// First load (and reload after RequestSnapshotRefresh) on a worker, with a backoff after failure.
     void LoadSnapshotAsync();
 

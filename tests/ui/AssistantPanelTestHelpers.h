@@ -85,16 +85,18 @@ inline bool OpenAssistantPanel(ImGuiTestContext* ctx) {
 
 // Open the panel and make its bottom message input reachable. In the headless dockspace the panel
 // docks into a short sidebar that clips the ##AiAssistantInput row off the fold (it never reaches
-// the item table). Undock it to a floating window, then WindowResize it tall enough for header +
-// history + input — WindowResize is a no-op on a DOCKED window, so the undock must come first.
+// the item table). Undock it to a floating window, then make it tall enough for header +
+// history + input — a size set on a DOCKED window does nothing, so the undock must come first.
 // Returns true once the input item is reachable. Used by the send/keyboard scenarios.
 inline bool OpenAssistantPanelWithInput(ImGuiTestContext* ctx) {
     if (!OpenAssistantPanel(ctx)) {
         return false;
     }
     ctx->UndockWindow("Smatchet Assistant");
-    ctx->WindowResize("Smatchet Assistant", ImVec2(520.0f, 700.0f));
-    ctx->Yield();
+    // Not with the mouse: a notice that comes up late can lie over the window's corner.
+    ctx->WindowFocus("Smatchet Assistant");
+    ImGui::SetWindowSize("Smatchet Assistant", ImVec2(520.0f, 700.0f), ImGuiCond_Always);
+    ctx->Yield(2);
     ctx->SetRef("Smatchet Assistant");
     return YieldUntil(ctx, [&] { return ctx->ItemExists("**/##AiAssistantInput"); }, 60);
 }
@@ -173,13 +175,13 @@ inline bool TypeIntoMessageBox(ImGuiTestContext* ctx, const char* text) {
 }
 
 /// Click the header clear button, mirroring its production label (FA trash glyph when the icon font
-/// is loaded, else the "Clear" text fallback), and wait for the confirm modal to go live.
-inline bool OpenClearConfirm(ImGuiTestContext* ctx, const char* panelRef) {
+/// is loaded, else the "Clear" text fallback). The conversation is gone at once; true when it is.
+inline bool ClickClearChat(ImGuiTestContext* ctx, const char* panelRef) {
     ctx->SetRef(panelRef);
     const std::string clearRef =
         SmatchetAreFaIconsLoaded() ? std::string("**/") + ICON_FA_TRASH : std::string("**/Clear");
     ctx->ItemClick(clearRef.c_str());
-    return YieldUntil(ctx, [] { return WindowIsLive("##ConfirmClearChat"); });
+    return YieldUntil(ctx, [] { return g_ui.assistantHistory.empty(); });
 }
 
 /// Has the worker delete the saved chat. It runs in order with the writes before it; nothing waits for it here.

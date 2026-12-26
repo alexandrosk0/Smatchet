@@ -784,7 +784,8 @@ void SmatchetUI::drawBulkExportWindow(AppController& app, UiDrawSession& d) {
     ImGui::TextUnformatted("Destination path (for Save):");
     ImGui::SameLine();
     ImGui::SetNextItemWidth(420);
-    ImGui::InputText("##bulkExportPath", d.bulkExportPathBuf, sizeof(d.bulkExportPathBuf));
+    SmatchetInput::TextBuf("##bulkExportPath", d.bulkExportPathBuf, sizeof(d.bulkExportPathBuf),
+                           SmatchetInput::ReplaceValueOptions());
     ImGui::SameLine();
     const char* kFormats[] = {"CSV", "TSV", "JSON"};
     ImGui::SetNextItemWidth(100);

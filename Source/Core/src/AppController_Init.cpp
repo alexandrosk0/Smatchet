@@ -233,6 +233,7 @@ void AppController::WireCoreServices() {
     }
     // OfflineQueueService — the legacy-pending startup migration below writes to
     // `offlineQueue_->legacyPendingStartupBanner_` (item 12 extraction).
+    impl_->InitQueuedDiscards();
     if (!offlineQueue_) {
         offlineQueue_ = std::make_unique<OfflineQueueService>(*depsAdapter_);
     }

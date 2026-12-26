@@ -4,6 +4,9 @@
 #include <cstddef>
 #include <iterator>
 #include <sstream>
+#include <string>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace TextMerge {
@@ -336,6 +339,76 @@ std::string WithoutConflictMarkers(const std::string& text, const std::string& m
         }
     }
     out.append(text, from, std::string::npos);
+    return out;
+}
+
+namespace {
+
+// The differing middle of two texts, compared on the UI thread when the conflict resolver opens: a quarter of
+// the merge's own budget, about a thousand differing lines on each side.
+constexpr std::size_t kMaxDisplayCells = 1000000;
+
+Lines SplitLinesWithoutCr(const std::string& text) {
+    Lines lines = SplitLines(text);
+    for (std::string& line : lines) {
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+    }
+    return lines;
+}
+
+// Each line replaced by a short number, the same one for equal lines: the comparison then costs the same for lines
+// of any length.
+Lines NumberLines(const Lines& lines, std::unordered_map<std::string, std::size_t>& numbers) {
+    Lines out;
+    out.reserve(lines.size());
+    for (const std::string& line : lines) {
+        out.push_back(std::to_string(numbers.emplace(line, numbers.size()).first->second));
+    }
+    return out;
+}
+
+} // namespace
+
+SideDiff DiffSide(const std::string& original, const std::string& side) {
+    const Lines from = SplitLinesWithoutCr(original);
+    const Lines to = SplitLinesWithoutCr(side);
+    // Equal lines at both ends cost nothing, so an edit in a long description still gets its marks.
+    const std::size_t shorter = (std::min)(from.size(), to.size());
+    std::size_t head = 0;
+    while (head < shorter && from[head] == to[head]) {
+        ++head;
+    }
+    std::size_t tail = 0;
+    while (tail < shorter - head && from[from.size() - 1 - tail] == to[to.size() - 1 - tail]) {
+        ++tail;
+    }
+    const auto middle = [&](const Lines& lines) {
+        return Lines(lines.begin() + static_cast<std::ptrdiff_t>(head),
+                     lines.end() - static_cast<std::ptrdiff_t>(tail));
+    };
+    const Lines fromMiddle = middle(from);
+    const Lines toMiddle = middle(to);
+
+    SideDiff out;
+    if (toMiddle.size() >= kMaxDisplayCells / (fromMiddle.size() + 1)) {
+        out.TooLarge = true;
+        return out;
+    }
+    std::unordered_map<std::string, std::size_t> numbers;
+    const Lines fromNumbers = NumberLines(fromMiddle, numbers);
+    const Lines toNumbers = NumberLines(toMiddle, numbers);
+    int shift = static_cast<int>(head); // line of `side` minus line of `fromMiddle`, before the hunk at hand
+    for (const Hunk& hunk : DiffHunks(fromNumbers, toNumbers)) {
+        SideChange change;
+        change.FirstLine = hunk.baseStart + shift;
+        change.LineCount = static_cast<int>(hunk.changed.size());
+        change.OriginalCount = hunk.baseEnd - hunk.baseStart;
+        change.Original = JoinLines(Lines(fromMiddle.begin() + hunk.baseStart, fromMiddle.begin() + hunk.baseEnd));
+        shift += change.LineCount - change.OriginalCount;
+        out.Changes.push_back(std::move(change));
+    }
     return out;
 }
 
