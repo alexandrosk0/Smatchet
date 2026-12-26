@@ -24,11 +24,13 @@
 #include "Commands/CommandRegistry.h"
 #include "Commands/SerialWorkLane.h"
 #include "Commands/IAppThreading.h"
+#include "Config/CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "Interfaces/IAppTicketMutations.h"
 #include "LocalCacheManager.h"
 #include "Logger.h"
 #include "Sync/OfflineQueueTypes.h"
+#include "Tracker/IssueDraft.h"
 #include "TrackerFieldSchema.h"
 
 #include <nlohmann/json.hpp>
@@ -93,13 +95,14 @@ class CountingBackendFactory : public ITrackerBackendFactory {
 };
 
 /// A controller initialized over a fake tracker and a temp cache file, with one text field in its catalog.
-std::unique_ptr<AppController> MakeApp(const std::string& dbPath, CountingBackendFactory*& factory) {
+std::unique_ptr<AppController> MakeApp(const std::string& dbPath, CountingBackendFactory*& factory,
+                                       const char* tracker = "Jira") {
     auto app = std::unique_ptr<AppController>(new AppController());
     auto owned = std::unique_ptr<CountingBackendFactory>(new CountingBackendFactory());
     factory = owned.get();
     app->SetBackendFactory(std::move(owned));
     app->SetLegacyCacheImportEnabled(false);
-    app->Initialize(dbPath, "Jira");
+    app->Initialize(dbPath, tracker);
     REQUIRE(app->WaitForLocalCacheOpen(std::chrono::seconds(20)));
     TrackerField notes;
     notes.Id = kFieldId;
@@ -558,6 +561,38 @@ TEST_CASE("offline.replay_now says whether a replay starts and why not (#2989)")
     const OfflineReplayStart held = app->ReplayOfflineQueuesNow(false);
     CHECK_FALSE(held.Started);
     CHECK(held.Reason == "held-rows");
+}
+
+TEST_CASE("offline.replay_now does not count what waits for another Linear account") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db("replay_account.sqlite");
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Linear";
+    cfg.LinearApiKey = "key-of-the-first-workspace";
+    cfg.LinearTeamId.clear();
+    ConfigManager::Save(cfg);
+    CountingBackendFactory* factory = nullptr;
+    std::unique_ptr<AppController> app = MakeApp(db.Path, factory, "Linear");
+    app->SetNoFrameLoop(true); // counts only: nothing is sent
+    PendingActionTarget offline = app->LatchPendingActionTarget();
+    offline.Connectivity = TrackerConnectivityState::TransportDown;
+    REQUIRE(app->SubmitOrQueueComment(offline, "ENG-1", "hi").K == PendingActionSubmitResult::Kind::Queued);
+    IssueDraft draft;
+    draft.QueuedAccount = smatchet::cache_keys::QueuedCreateAccountMark(cfg, offline.BackendKey);
+    LocalCacheManager other(db.Path);
+    other.EnqueuePendingCreate(offline.BackendKey, IssueDraftHelpers::ToJson(draft));
+
+    OfflineReplayStart start = app->ReplayOfflineQueuesNow(true);
+    CHECK(start.Reason == "no-frame-loop"); // there is something to send
+    CHECK(start.Creates == 1);
+    CHECK(start.Actions == 1);
+
+    cfg.LinearApiKey = "key-of-another-workspace";
+    ConfigManager::Save(cfg);
+    start = app->ReplayOfflineQueuesNow(true);
+    CHECK(start.Reason == "held-rows");
+    CHECK(start.Creates == 0);
+    CHECK(start.Actions == 0);
 }
 
 TEST_CASE("a fetch with no tracker or no database says so instead of finding nothing (#3102)") {

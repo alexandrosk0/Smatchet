@@ -1017,16 +1017,16 @@ std::vector<BulkCommandRow> PlanRevertRows(const IAppTicketMutations& app, const
 
 // Plans a revert's row again right before it is written: the job may have waited behind another write to the same
 // ticket, and putting the old value back over that write would lose it unseen. A ticket that left the pane meanwhile
-// keeps its plan.
+// is skipped like any that is not loaded, and stays revertible.
 BulkCommandRow RefreshRevertRow(const IAppTicketMutations& app, const PendingActionTarget& target,
                                 const TrackerField& field, const BulkJobRecord& job, const BulkCommandRow& planned) {
     const auto written = std::find_if(job.Rows.begin(), job.Rows.end(),
                                       [&planned](const BulkJobRow& row) { return row.Id == planned.Id; });
     CachedTicket ticket;
-    if (written == job.Rows.end() || !TicketNow(app, target, planned.Id, ticket)) {
+    if (written == job.Rows.end()) {
         return planned;
     }
-    return PlanRevertRow(field, *written, &ticket);
+    return PlanRevertRow(field, *written, TicketNow(app, target, planned.Id, ticket) ? &ticket : nullptr);
 }
 
 static void RegisterRevertBulkCommand(CommandRegistry& reg, IAppTicketMutations& app, const LanePtr& lane,

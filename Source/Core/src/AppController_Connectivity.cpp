@@ -1,10 +1,11 @@
 #include "AppController.h"
 
-#include "Config/CacheBackendKeyPure.h" // WaitsForWithheldToken
+#include "Config/CacheBackendKeyPure.h" // WaitsForWithheldToken, Queued*HoldReason
 #include "ConnectivityMonitorService.h"
 #include "EditMetaCacheService.h"
 #include "IssueTransitionsCacheService.h"
 #include "LabelListCacheService.h"
+#include "PendingActionPolicyPure.h" // QueuedAccountOf
 #include "ProjectComponentsCacheService.h"
 
 #include <chrono>
@@ -102,23 +103,33 @@ OfflineReplayStart AppController::ReplayOfflineQueuesNow(bool dryRun) {
     }
     // One latch: the rows counted are the ones a pass started now would send (#2871).
     const LatchedBackend latched = focusedContext().LatchBackend();
+    const TrackerConfig cfg = ConfigManager::Load();
+    // The replay leaves a row of another site or account queued (Sync/AGENTS.md), so it is not one to send.
+    const auto mayGo = [&cfg](const std::string& rowKey, const std::string& payload) {
+        namespace keys = smatchet::cache_keys;
+        const std::string mark = keys::QueuedAccountMark(cfg, rowKey).empty()
+                                     ? std::string()
+                                     : smatchet::pendingaction::QueuedAccountOf(payload);
+        return keys::QueuedWriteHoldReason(cfg, rowKey, mark).empty();
+    };
     int held = 0;
     const auto count = [&latched, &held](const std::string& rowKey, bool replayable, int& mine) {
         ++(rowKey == latched.CacheKey && replayable ? mine : held);
     };
     for (const PendingCreate& row : cache->LoadPendingCreates()) {
-        count(row.BackendKey, true, start.Creates);
+        count(row.BackendKey, mayGo(row.BackendKey, row.Payload), start.Creates);
     }
     for (const PendingFieldEditRecord& row : cache->LoadPendingFieldEdits()) {
-        count(row.BackendKey, !row.HasMergeConflict, start.FieldEdits);
+        const bool here = smatchet::cache_keys::QueuedSiteHoldReason(cfg, row.BackendKey).empty();
+        count(row.BackendKey, !row.HasMergeConflict && here, start.FieldEdits);
     }
     for (const PendingActionRecord& row : cache->LoadPendingActions()) {
-        count(row.BackendKey, row.State != PendingActionState::kNeedsReview, start.Actions);
+        count(row.BackendKey, row.State != PendingActionState::kNeedsReview && mayGo(row.BackendKey, row.PayloadJson),
+              start.Actions);
     }
     if (!latched.Backend || latched.CacheKey.empty()) {
         return refuse("no-tracker", "No tracker is connected.");
     }
-    const TrackerConfig cfg = ConfigManager::Load();
     if (cfg.ReadOnlyMode) {
         return refuse("read-only", "Read-only mode is enabled in Preferences.");
     }
@@ -127,8 +138,9 @@ OfflineReplayStart AppController::ReplayOfflineQueuesNow(bool dryRun) {
     }
     if (start.Creates + start.FieldEdits + start.Actions == 0) {
         return held == 0 ? refuse("nothing-queued", "Nothing is queued.")
-                         : refuse("held-rows", "The queued changes belong to another tracker or wait for your review "
-                                               "in the Offline Queue panel.");
+                         : refuse("held-rows",
+                                  "The queued changes belong to another tracker or account, or wait for your review "
+                                  "in the Offline Queue panel.");
     }
     if (!HasFrameLoop()) {
         // The replay runs on the frame ticks, and a one-shot process ends before a pass could.

@@ -1980,8 +1980,9 @@ const TranslationEntry kEntries[] = {
     {"cmdpalette.replay_token", "The tracker site changed: enter its token in Preferences first.",
      u8"Le site du suivi a chang\u00e9 : saisissez d'abord son jeton dans les pr\u00e9f\u00e9rences."},
     {"cmdpalette.replay_held",
-     "The queued changes belong to another tracker or wait for your review in the Offline Queue panel.",
-     u8"Les modifications en attente concernent un autre suivi ou attendent votre v\u00e9rification dans le panneau de "
+     "The queued changes belong to another tracker or account, or wait for your review in the Offline Queue panel.",
+     u8"Les modifications en attente concernent un autre suivi ou compte, ou attendent votre v\u00e9rification dans le "
+     u8"panneau de "
      u8"la file hors ligne."},
     {"cmdpalette.replay_no_cache", "The local database is not open.",
      u8"La base de donn\u00e9es locale n'est pas ouverte."},

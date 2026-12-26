@@ -335,11 +335,12 @@ bool OfflineQueueService::EnsureSnapshotLoaded() {
 }
 
 std::size_t OfflineQueueService::GetPendingCreateCount() const {
-    if (!deps_.Cache()) {
+    const std::shared_ptr<ISyncCache> cache = deps_.CacheShared(); // held for the read (GetPendingFieldEdits)
+    if (!cache) {
         return 0;
     }
     try {
-        return deps_.Cache()->LoadPendingCreates().size();
+        return cache->LoadPendingCreates().size();
     } catch (const std::exception& ex) {
         LOG_ERROR("OfflineQueueService::GetPendingCreateCount failed: %s", ex.what());
         return 0;
@@ -350,11 +351,12 @@ std::size_t OfflineQueueService::GetPendingCreateCount() const {
 }
 
 std::size_t OfflineQueueService::GetDeadPendingCreateCount() const {
-    if (!deps_.Cache()) {
+    const std::shared_ptr<ISyncCache> cache = deps_.CacheShared(); // held for the read (GetPendingFieldEdits)
+    if (!cache) {
         return 0;
     }
     try {
-        return deps_.Cache()->GetDeadPendingCreateCount();
+        return cache->GetDeadPendingCreateCount();
     } catch (const std::exception& ex) {
         LOG_ERROR("OfflineQueueService::GetDeadPendingCreateCount failed: %s", ex.what());
         return 0;
@@ -365,11 +367,12 @@ std::size_t OfflineQueueService::GetDeadPendingCreateCount() const {
 }
 
 std::vector<PendingCreate> OfflineQueueService::GetPendingCreates() const {
-    if (!deps_.Cache()) {
+    const std::shared_ptr<ISyncCache> cache = deps_.CacheShared(); // held for the read (GetPendingFieldEdits)
+    if (!cache) {
         return {};
     }
     try {
-        return deps_.Cache()->LoadPendingCreates();
+        return cache->LoadPendingCreates();
     } catch (const std::exception& ex) {
         LOG_ERROR("OfflineQueueService::GetPendingCreates failed: %s", ex.what());
         return {};
@@ -380,11 +383,12 @@ std::vector<PendingCreate> OfflineQueueService::GetPendingCreates() const {
 }
 
 std::vector<DeadPendingCreate> OfflineQueueService::GetDeadPendingCreates() const {
-    if (!deps_.Cache()) {
+    const std::shared_ptr<ISyncCache> cache = deps_.CacheShared(); // held for the read (GetPendingFieldEdits)
+    if (!cache) {
         return {};
     }
     try {
-        return deps_.Cache()->LoadDeadPendingCreates();
+        return cache->LoadDeadPendingCreates();
     } catch (const std::exception& ex) {
         LOG_ERROR("OfflineQueueService::GetDeadPendingCreates failed: %s", ex.what());
         return {};
@@ -800,11 +804,12 @@ std::vector<PendingFieldEditRecord> OfflineQueueService::GetPendingFieldEdits() 
 }
 
 std::vector<DeadPendingFieldEdit> OfflineQueueService::GetDeadPendingFieldEdits() const {
-    if (!deps_.Cache()) {
+    const std::shared_ptr<ISyncCache> cache = deps_.CacheShared(); // held for the read (GetPendingFieldEdits)
+    if (!cache) {
         return {};
     }
     try {
-        return deps_.Cache()->LoadDeadPendingFieldEdits();
+        return cache->LoadDeadPendingFieldEdits();
     } catch (const std::exception& ex) {
         LOG_ERROR("OfflineQueueService::GetDeadPendingFieldEdits failed: %s", ex.what());
         return {};

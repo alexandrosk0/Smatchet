@@ -2155,7 +2155,8 @@ TEST_CASE("ticket.revert_bulk — rows it cannot write stay under the job, rich 
         REQUIRE(rig.Set("Done").Ok);
         rig.ShowStatus("Done");
         const std::shared_ptr<const std::vector<CachedTicket>> loaded = rig.Mut.Snapshot;
-        rig.Mut.Snapshot = std::make_shared<const std::vector<CachedTicket>>();
+        const auto shown = rig.Mut.Snapshot;
+        rig.Mut.Snapshot = std::make_shared<std::vector<CachedTicket>>();
         rig.Mut.SentIds.clear();
         const CommandResult r = rig.Revert(1);
         REQUIRE(r.Ok);
@@ -2310,6 +2311,26 @@ TEST_CASE("ticket.revert_bulk — a write that was started before it is not over
     rig.Mut.AfterSend = nullptr;
     rig.Ctx.Threading = &rig.Threading;
     rig.ShowStatus("Done"); // the row was not written, so the job still reverts
+    CHECK(rig.Revert(1).Ok);
+    CHECK(rig.Mut.LastEditValues == std::vector<std::string>{"Open"});
+}
+
+TEST_CASE("ticket.revert_bulk — a ticket that left the view while the revert waited is skipped") {
+    smatchet_tests::TestEnvGuard env;
+    RevertRig rig;
+    REQUIRE(rig.Set("Done").Ok);
+    rig.ShowStatus("Done");
+    HeldTaskThreading held;
+    rig.Ctx.Threading = &held;
+    REQUIRE(rig.Revert(1).Ok);
+    rig.Mut.SentIds.clear();
+    const auto shown = rig.Mut.Snapshot;
+    rig.Mut.Snapshot = std::make_shared<std::vector<CachedTicket>>();
+    REQUIRE(held.Held);
+    held.Held();
+    CHECK(rig.Mut.SentIds.empty());
+    rig.Ctx.Threading = &rig.Threading;
+    rig.Mut.Snapshot = shown; // back in view: the job still reverts
     CHECK(rig.Revert(1).Ok);
     CHECK(rig.Mut.LastEditValues == std::vector<std::string>{"Open"});
 }

@@ -35,9 +35,11 @@
 #include <cstdlib>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #if defined(_WIN32)
@@ -2718,4 +2720,80 @@ TEST_CASE("OfflineQueueServiceRuntime: a live create with files is refused once 
     CHECK_FALSE(IsOfflineQueueableFailure(result)); // the user creates it again; it is not queued for the old site
     CHECK(deps.BackendImpl->CreateIssueCallCount() == 0u);
     CHECK(deps.RemovedStagedIds.empty());
+}
+
+namespace {
+
+/// A queue table whose owner lets go of it in the middle of a read, as a cache rebuild does.
+class RebuiltDuringReadCache : public smatchet_tests::FakeSyncCache {
+  public:
+    std::function<void()> Rebuild;
+    bool* Destroyed = nullptr;
+    bool* FreedDuringRead = nullptr;
+    ~RebuiltDuringReadCache() override { *Destroyed = true; }
+
+    std::vector<PendingCreate> LoadPendingCreates() override { return Rebuilding<std::vector<PendingCreate>>(); }
+    std::vector<DeadPendingCreate> LoadDeadPendingCreates() override {
+        return Rebuilding<std::vector<DeadPendingCreate>>();
+    }
+    std::size_t GetDeadPendingCreateCount() override { return Rebuilding<std::size_t>(); }
+    std::vector<PendingFieldEditRecord> LoadPendingFieldEdits() override {
+        return Rebuilding<std::vector<PendingFieldEditRecord>>();
+    }
+    std::vector<DeadPendingFieldEdit> LoadDeadPendingFieldEdits() override {
+        return Rebuilding<std::vector<DeadPendingFieldEdit>>();
+    }
+
+  private:
+    template <typename Rows> Rows Rebuilding() {
+        const std::function<void()> rebuild = Rebuild; // copies: this object may be gone after the call
+        const bool* const destroyed = Destroyed;
+        bool* const freed = FreedDuringRead;
+        rebuild();
+        *freed = *destroyed;
+        return Rows();
+    }
+};
+
+struct SharedCacheDeps : FakeOfflineQueueDeps {
+    std::shared_ptr<ISyncCache> Live;
+    ISyncCache* Cache() override { return Live.get(); }
+    std::shared_ptr<ISyncCache> CacheShared() override { return Live; }
+};
+
+} // namespace
+
+TEST_CASE("OfflineQueueServiceRuntime: a cache rebuild during a queue read does not free the cache under it") {
+    OfflineQueueTestEnvGuard guard;
+    SharedCacheDeps deps;
+    const OfflineQueueService svc(deps);
+    std::function<void()> read;
+    SUBCASE("pending creates") {
+        read = [&svc]() { svc.GetPendingCreates(); };
+    }
+    SUBCASE("pending create count") {
+        read = [&svc]() { svc.GetPendingCreateCount(); };
+    }
+    SUBCASE("dead creates") {
+        read = [&svc]() { svc.GetDeadPendingCreates(); };
+    }
+    SUBCASE("dead create count") {
+        read = [&svc]() { svc.GetDeadPendingCreateCount(); };
+    }
+    SUBCASE("field edits") {
+        read = [&svc]() { svc.GetPendingFieldEdits(); };
+    }
+    SUBCASE("dead field edits") {
+        read = [&svc]() { svc.GetDeadPendingFieldEdits(); };
+    }
+    bool destroyed = false;
+    bool freedDuringRead = false;
+    auto cache = std::make_shared<RebuiltDuringReadCache>();
+    cache->Destroyed = &destroyed;
+    cache->FreedDuringRead = &freedDuringRead;
+    cache->Rebuild = [&deps]() { deps.Live.reset(); };
+    deps.Live = std::move(cache);
+    read();
+    CHECK(destroyed); // the read was the last to hold it
+    CHECK_FALSE(freedDuringRead);
 }
