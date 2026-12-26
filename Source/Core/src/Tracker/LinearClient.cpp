@@ -31,11 +31,9 @@
 // the shared TrackerPostLogged helper — GraphQL is POST-only.
 
 using smatchet::linear::BuildLinearHeaders;
+using smatchet::linear::kApiKeyMissingError;
 
 namespace {
-
-const char* const kApiKeyMissingError =
-    "Linear API key not configured (set Preferences > Tracker > Backend & credentials > API Key)";
 
 // Fixed Linear priority scale (Int 0–4). Stable IDs; the field catalog reuses
 // these for the read-only priority column (plan § Approach: priority is the
@@ -349,8 +347,11 @@ LinearClient::FetchIssuesForKeys(const TrackerConfig& cfg, const std::vector<std
     return smatchet::linear::FetchIssuesForKeysViaGraphQl(auth.ApiUrl, auth.ApiKey, issueKeys);
 }
 
-std::string LinearClient::ResolveDisplayValue(const std::string& /*fieldId*/, const TrackerField* field,
+std::string LinearClient::ResolveDisplayValue(const std::string& fieldId, const TrackerField* field,
                                               const std::string& value) const {
+    if (fieldId == "description") {
+        return WithKnownMentions(value); // as it is sent and will be read back
+    }
     // Mirror GitHub: select-like values are already display-ready strings on the
     // mapped ticket. When the grid hands us an option Id (UUID), resolve it to
     // the option's display text via the field's AllowedValueOptions.

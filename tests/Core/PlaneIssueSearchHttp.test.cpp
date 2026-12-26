@@ -17,7 +17,9 @@
 
 #include <nlohmann/json.hpp>
 
+#include <atomic>
 #include <chrono>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -527,4 +529,277 @@ TEST_CASE("Plane fetch — a throttled work-items page is not a refused sign-in 
     TrackerError structured;
     client.FetchIssues(nullptr, &cfg, nullptr, nullptr, nullptr, &structured);
     CHECK(structured.Kind == TrackerErrorKind::RateLimited);
+}
+
+namespace {
+
+const std::string kMembersPath = std::string("/api/v1/workspaces/ws/projects/") + kProjectUuid + "/members/";
+
+nlohmann::json Member(const std::string& id, const std::string& displayName, const std::string& first,
+                      const std::string& last, const std::string& email) {
+    return nlohmann::json{
+        {"id", id}, {"display_name", displayName}, {"first_name", first}, {"last_name", last}, {"email", email}};
+}
+
+const char* const kJane = "aaaaaaaa-0000-4000-8000-000000000001";
+const char* const kOmar = "aaaaaaaa-0000-4000-8000-000000000002";
+
+} // namespace
+
+TEST_CASE("Plane members — every row shape becomes the same person") {
+    JiraCatalogHttpFixture fx;
+    ScriptResolveAndStates(fx);
+    nlohmann::json row = nlohmann::json::object();
+    std::string name = "jane";
+    std::string email = "jane@example.com";
+    SUBCASE("the person itself") { row = Member(kJane, "jane", "Jane", "Doe", email); }
+    SUBCASE("nested as member, next to the membership's own id") {
+        row["id"] = "membership-1";
+        row["member"] = Member(kJane, "jane", "Jane", "Doe", email);
+    }
+    SUBCASE("nested as user") {
+        row["id"] = "membership-1";
+        row["user"] = Member(kJane, "jane", "Jane", "Doe", email);
+    }
+    SUBCASE("nested without a display name: the one of the membership") {
+        row["display_name"] = "jane";
+        row["member"] = Member(kJane, "", "Jane", "Doe", email);
+    }
+    SUBCASE("nested without an id: the one of the membership") {
+        row["id"] = kJane;
+        row["member"] = nlohmann::json{{"display_name", "jane"}, {"email", email}};
+    }
+    SUBCASE("without a display name: the full name") {
+        row = Member(kJane, "", "Jane", "Doe", email);
+        name = "Jane Doe";
+    }
+    SUBCASE("with a blank display name: the full name") {
+        row = Member(kJane, " ", "Jane", "Doe", email);
+        name = "Jane Doe";
+    }
+    SUBCASE("nested as user, next to somebody's bare id") {
+        row["member"] = kOmar;
+        row["user"] = Member(kJane, "jane", "Jane", "Doe", email);
+    }
+    SUBCASE("with a last name only") {
+        row = Member(kJane, "", "", "Doe", email);
+        name = "Doe";
+    }
+    SUBCASE("without any name: the email") {
+        row = Member(kJane, "", "", "", email);
+        name = email;
+    }
+    SUBCASE("without a name or an email: the id") {
+        row["id"] = kJane;
+        name = kJane;
+        email.clear();
+    }
+    SUBCASE("a name with a comma, which lists of names cannot hold") {
+        row = Member(kJane, "Doe, Jane", "", "", email);
+        name = "Doe Jane";
+    }
+    fx.ScriptJson(kMembersPath, nlohmann::json::array({row, "no person", nlohmann::json::object()}));
+    PlaneClient client;
+    const auto catalog = client.FetchFieldCatalog(PlaneConfig(fx), kProjectUuid);
+    REQUIRE(catalog.has_value());
+    REQUIRE(catalog.value().Users.size() == 1);
+    CHECK(catalog.value().Users[0].AccountId == kJane);
+    CHECK(catalog.value().Users[0].DisplayName == name);
+    CHECK(catalog.value().Users[0].EmailAddress == email);
+}
+
+TEST_CASE("Plane members — a bare id as member, and a list that cannot be read") {
+    JiraCatalogHttpFixture fx;
+    ScriptResolveAndStates(fx);
+    PlaneClient client;
+    SUBCASE("the id stands for the person") {
+        nlohmann::json row = {{"member", kOmar}, {"display_name", "omar"}};
+        SUBCASE("alone") {}
+        SUBCASE("next to the membership's own id") { row["id"] = "membership-1"; }
+        fx.ScriptJson(kMembersPath, nlohmann::json::array({row}));
+        const auto catalog = client.FetchFieldCatalog(PlaneConfig(fx), kProjectUuid);
+        REQUIRE(catalog.has_value());
+        REQUIRE(catalog.value().Users.size() == 1);
+        CHECK(catalog.value().Users[0].AccountId == kOmar);
+        CHECK(catalog.value().Users[0].DisplayName == "omar");
+    }
+    SUBCASE("the field list still loads, with a warning") {
+        fx.ScriptStatus(kMembersPath, 403);
+        const auto catalog = client.FetchFieldCatalog(PlaneConfig(fx), kProjectUuid);
+        REQUIRE(catalog.has_value());
+        CHECK(catalog.value().Users.empty());
+        CHECK(catalog.value().Warning.find("members: Members: permission denied (HTTP 403)") != std::string::npos);
+    }
+}
+
+TEST_CASE("Plane people search — the project's members by name or email") {
+    JiraCatalogHttpFixture fx;
+    ScriptResolveAndStates(fx);
+    const char* const kBare = "aaaaaaaa-0000-4000-8000-000000000003";
+    const char* const kOuter = "aaaaaaaa-0000-4000-8000-000000000005";
+    const char* const kNameless = "aaaaaaaa-0000-4000-8000-000000000004";
+    fx.ScriptHandler(kMembersPath, [&](const httplib::Request& req) {
+        if (req.get_param_value("cursor") == "page-2") {
+            return nlohmann::json{{"results", {Member(kOmar, "Khan, Omar", "Omar", "Khan", "omar.k@example.com")}},
+                                  {"next_page_results", false}};
+        }
+        return nlohmann::json{
+            {"results",
+             {{{"id", "membership-1"}, {"member", Member(kJane, "jd", "Jane", "Doe", "jane@example.com")}},
+              Member("no-uuid", "jd too", "", "", ""),
+              Member(kNameless, "", "", "", "ops@example.com"),
+              {{"display_name", "outer"}, {"member", Member(kOuter, "", "", "", "")}},
+              {{"id", "membership-3"}, {"member", kBare}}}},
+            {"next_page_results", true},
+            {"next_cursor", "page-2"}};
+    });
+    PlaneClient client;
+    const TrackerConfig cfg = PlaneConfig(fx);
+    const auto idsFor = [&](const std::string& query) {
+        const auto found = client.SearchUsersByQuery(cfg, query);
+        REQUIRE(found.has_value());
+        std::string ids;
+        for (const TrackerUser& user : found.value()) {
+            ids += user.AccountId + ";";
+        }
+        return ids;
+    };
+    const std::string jane = std::string(kJane) + ";";
+    const std::string omar = std::string(kOmar) + ";";
+    CHECK(idsFor(" JD ") == jane);                       // display name; whoever has no account id is left out
+    CHECK(idsFor("ane do") == jane);                     // full name
+    CHECK(idsFor("Jane@Ex") == jane);                    // start of the email
+    CHECK(idsFor("example.com").empty());                // not the rest of it
+    CHECK(idsFor("khan omar") == omar);                  // second page; the name as it is shown
+    CHECK(idsFor("Khan, O") == omar);                    // and as Plane has it
+    CHECK(idsFor("outer") == std::string(kOuter) + ";"); // the name on the membership
+    CHECK(idsFor("ops@") == std::string(kNameless) + ";");
+    CHECK(idsFor("aaaaaaaa").empty()); // ids are not names
+    CHECK(idsFor("zed").empty());
+    CHECK_FALSE(client.SupportsMentions());
+
+    const auto found = client.SearchUsersByQuery(cfg, "omar");
+    REQUIRE(found.has_value());
+    REQUIRE(found.value().size() == 1);
+    CHECK(found.value()[0].DisplayName == "Khan Omar");
+    CHECK(found.value()[0].EmailAddress == "omar.k@example.com");
+
+    const std::size_t before = fx.RequestCount(kMembersPath);
+    CHECK(idsFor("  ").empty());
+    CHECK(fx.RequestCount(kMembersPath) == before);
+}
+
+TEST_CASE("Plane people search — uses the loaded project without asking for it") {
+    JiraCatalogHttpFixture fx;
+    ScriptResolveAndStates(fx);
+    fx.ScriptJson(kMembersPath, nlohmann::json::array({Member(kJane, "jane", "", "", "")}));
+    PlaneClient client;
+    REQUIRE(client.FetchFieldCatalog(PlaneConfig(fx), kProjectUuid).has_value());
+    const auto resolved = fx.RequestCount(kProjectsPath);
+    TrackerConfig cfg = PlaneConfig(fx);
+    cfg.JqlQuery.clear();
+    const auto found = client.SearchUsersByQuery(cfg, "jane");
+    REQUIRE(found.has_value());
+    CHECK(found.value().size() == 1);
+    CHECK(fx.RequestCount(kProjectsPath) == resolved);
+}
+
+TEST_CASE("Plane people search — a failure keeps its kind and is never an empty answer") {
+    JiraCatalogHttpFixture fx;
+    ScriptResolveAndStates(fx);
+    TrackerConfig cfg = PlaneConfig(fx);
+    TrackerErrorKind kind = TrackerErrorKind::Unknown;
+    std::size_t requests = 4; // the tries of one page
+    SUBCASE("server error") {
+        fx.ScriptStatus(kMembersPath, 503);
+        kind = TrackerErrorKind::ServerError;
+    }
+    SUBCASE("refused") {
+        fx.ScriptStatus(kMembersPath, 403);
+        kind = TrackerErrorKind::Auth;
+    }
+    SUBCASE("an answer without a list") {
+        fx.ScriptJson(kMembersPath, nlohmann::json{{"results", "none"}});
+        kind = TrackerErrorKind::Parse;
+    }
+    SUBCASE("a later page") {
+        fx.ScriptHandler(kMembersPath, [](const httplib::Request& req) {
+            if (!req.get_param_value("cursor").empty()) {
+                return nlohmann::json{{"results", 1}};
+            }
+            return nlohmann::json{{"results", {Member(kJane, "jane", "", "", "")}},
+                                  {"next_page_results", true},
+                                  {"next_cursor", "page-2"}};
+        });
+        kind = TrackerErrorKind::Parse;
+    }
+    SUBCASE("more members announced, but not where they start") {
+        fx.ScriptJson(kMembersPath,
+                      nlohmann::json{{"results", {Member(kJane, "jane", "", "", "")}}, {"next_page_results", true}});
+        kind = TrackerErrorKind::Parse;
+    }
+    SUBCASE("an empty page that announces more") {
+        fx.ScriptJson(kMembersPath, nlohmann::json{{"results", nlohmann::json::array()},
+                                                   {"next_page_results", true},
+                                                   {"next_cursor", "page-2"}});
+        kind = TrackerErrorKind::Parse;
+        requests = 1;
+    }
+    SUBCASE("pages without end, a new cursor on each") {
+        fx.ScriptHandler(kMembersPath, [](const httplib::Request& req) {
+            return nlohmann::json{{"results", {Member(kJane, "jane", "", "", "")}},
+                                  {"next_page_results", true},
+                                  {"next_cursor", req.get_param_value("cursor") + "x"}};
+        });
+        kind = TrackerErrorKind::InvalidRequest;
+        requests = 200;
+    }
+    SUBCASE("a list that never ends") {
+        fx.ScriptJson(kMembersPath, nlohmann::json{{"results", {Member(kJane, "jane", "", "", "")}},
+                                                   {"next_page_results", true},
+                                                   {"next_cursor", "same"}});
+        kind = TrackerErrorKind::Parse;
+    }
+    SUBCASE("more members than are read") {
+        nlohmann::json rows = nlohmann::json::array();
+        for (int i = 0; i < 10000; ++i) {
+            rows.push_back(nlohmann::json{{"id", i}});
+        }
+        fx.ScriptJson(kMembersPath,
+                      nlohmann::json{{"results", rows}, {"next_page_results", true}, {"next_cursor", "page-2"}});
+        kind = TrackerErrorKind::InvalidRequest;
+    }
+    SUBCASE("the app is closing") {
+        fx.ScriptStatus(kMembersPath, 503);
+        kind = TrackerErrorKind::Cancelled;
+    }
+    SUBCASE("the project cannot be looked up") {
+        fx.ScriptStatus(kProjectsPath, 503);
+        kind = TrackerErrorKind::ServerError;
+    }
+    SUBCASE("unreachable") {
+        cfg.PlaneUrl = "http://127.0.0.1:1";
+        kind = TrackerErrorKind::Transport;
+    }
+    SUBCASE("no key") {
+        cfg.PlaneApiKey.clear();
+        kind = TrackerErrorKind::Auth;
+    }
+    SUBCASE("no workspace") {
+        cfg.PlaneWorkspaceSlug.clear();
+        kind = TrackerErrorKind::InvalidRequest;
+    }
+    SUBCASE("no project") {
+        cfg.JqlQuery = "{}";
+        kind = TrackerErrorKind::InvalidRequest;
+    }
+    PlaneClient client;
+    if (kind == TrackerErrorKind::Cancelled) {
+        client.SetMutationCancelToken(std::make_shared<std::atomic<bool>>(true));
+    }
+    const auto found = client.SearchUsersByQuery(cfg, "jane");
+    REQUIRE_FALSE(found.has_value());
+    CHECK(found.error().Kind == kind);
+    CHECK(static_cast<std::size_t>(fx.RequestCount(kMembersPath)) <= requests);
+    CHECK_FALSE(found.error().Detail.empty());
 }
