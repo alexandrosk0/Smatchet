@@ -10,7 +10,9 @@ with the current code (release gate R4, docs/audits/TESTING_INFRA_AUDIT.md).
     capture  Run a released executable against an empty, isolated user-data
              directory, drive it through its own command line, and copy what it
              wrote into <out>/<version>/. Windows only (a release is a Windows
-             build). A captured file is never rewritten: the privacy scan fails
+             build). One instance is held open (`--ephemeral --mcp-port N`, as
+             the build's own `cmd --spawn` starts one) and driven through its
+             local command endpoint, then asked to quit. A captured file is never rewritten: the privacy scan fails
              the capture instead.
     verify   Check every stored set against its manifest and the index. Runs
              anywhere; needs no executable.
@@ -24,11 +26,15 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
+import urllib.error
 import urllib.request
 import zipfile
 
@@ -68,6 +74,9 @@ TOKEN_PATTERNS = (
     ("bearer", re.compile(rb"Bearer\s+[A-Za-z0-9._~+/-]{20,}")),
     ("basic-auth-url", re.compile(rb"https?://[^/\s:@\"]+:[^/\s:@\"]+@")),
     ("private-key", re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
+    ("atlassian-token", re.compile(rb"ATATT[A-Za-z0-9_=-]{20,}")),
+    ("api-key", re.compile(rb"\bsk-[A-Za-z0-9_-]{20,}")),
+    ("jwt", re.compile(rb"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}")),
 )
 
 
@@ -200,131 +209,145 @@ def find_exe(app_dir):
     raise CaptureError("no Smatchet.exe at the top of the release zip")
 
 
-def child_env(user_data, fixture, renderer):
+def child_env(user_data, fixture, renderer, token):
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(SCRUBBED_ENV_PREFIXES)}
     env["SMATCHET_USER_DATA"] = user_data
     env["SMATCHET_TEST_LINEAR_BACKEND_FIXTURE"] = fixture
-    env["SMATCHET_SPAWN_READY_MS"] = "30000"
+    # The fixture hook serves Linear data; a new profile defaults to another tracker, and the cache namespace
+    # follows the configured one. Naming the tracker keeps the rows under the key the fixture belongs to.
+    env["SMATCHET_TRACKER_TYPE"] = "Linear"
+    # The instance adopts this as its command-endpoint token, exactly as a `--spawn` child does.
+    env["SMATCHET_MCP_SPAWN_TOKEN"] = token
     if renderer:
         env["SMATCHET_RENDERER"] = renderer
     return env
 
 
-def stop_own_instances(exe):
-    """Stops instances of the extracted executable only (matched by full path), never another Smatchet."""
-    if os.name != "nt":
-        return
-    script = (
-        "Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $env:CAPTURE_EXE } "
-        "| Stop-Process -Force -ErrorAction SilentlyContinue"
-    )
-    env = dict(os.environ)
-    env["CAPTURE_EXE"] = exe
-    subprocess.run(
-        ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-        env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        timeout=60,
-        check=False,
-    )
+def free_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
 
 
-def own_instances_running(exe):
-    if os.name != "nt":
-        return False
-    script = "@(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $env:CAPTURE_EXE }).Count"
-    env = dict(os.environ)
-    env["CAPTURE_EXE"] = exe
-    done = subprocess.run(
-        ["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-    )
-    return done.stdout.strip() not in ("", "0")
-
-
-def wait_for_exit(exe, seconds):
-    """A --spawn child flushes its config and closes the cache as it exits; the files are final only after that."""
-    deadline = time.time() + seconds
-    while time.time() < deadline:
-        if not own_instances_running(exe):
-            return True
-        time.sleep(0.5)
-    return False
-
-
-def parse_envelope(text):
-    """The CLI prints one JSON envelope on stdout; a build may print other lines before it."""
-    text = text.strip()
-    if not text:
-        return None
-    try:
-        return json.loads(text)
-    except ValueError:
-        pass
-    for line in reversed(text.splitlines()):
-        line = line.strip()
-        if line.startswith("{"):
+def unwrap_result(body):
+    """The command endpoint answers either the command envelope itself or an MCP result whose first content item
+    holds the envelope as text."""
+    value = body
+    if isinstance(value, dict) and isinstance(value.get("result"), dict):
+        value = value["result"]
+    if isinstance(value, dict) and isinstance(value.get("content"), list) and value["content"]:
+        first = value["content"][0]
+        if isinstance(first, dict) and isinstance(first.get("text"), str):
             try:
-                return json.loads(line)
+                return json.loads(first["text"])
             except ValueError:
-                continue
-    return None
+                return {"ok": not value.get("isError", False), "data": first["text"]}
+    return value
 
 
-class Runner:
-    """Runs CLI steps against one executable and records each one."""
+class Instance:
+    """One running released build, driven through its own local command endpoint (the one its command line and
+    `--spawn` use). Held open for the whole capture: a sync is asynchronous, and an instance that quits right after
+    it was asked to sync drops the rows it had not applied yet."""
 
-    def __init__(self, exe, cwd, env, log_dir):
+    def __init__(self, exe, cwd, env, log_dir, token):
         self.exe = exe
-        self.cwd = cwd
-        self.env = env
+        self.token = token
         self.log_dir = log_dir
+        self.port = free_port()
         self.steps = []
+        self._out = open(os.path.join(log_dir, "instance.out.txt"), "wb")
+        self._err = open(os.path.join(log_dir, "instance.err.txt"), "wb")
+        print("capture: starting %s --ephemeral --mcp-port %d" % (os.path.basename(exe), self.port))
+        # --mcp-port takes its value as a separate argument.
+        self.process = subprocess.Popen(
+            [exe, "--ephemeral", "--mcp-port", str(self.port)],
+            cwd=cwd,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=self._out,
+            stderr=self._err,
+        )
 
-    def step(self, command, args=(), required=False, timeout=180):
-        argv = [self.exe, "cmd", command] + list(args) + ["--spawn", "--yes", "--timeout=120000"]
-        shown = ["Smatchet.exe"] + argv[1:]
-        index = len(self.steps) + 1
-        out_path = os.path.join(self.log_dir, "%02d-%s.out.txt" % (index, command))
-        err_path = os.path.join(self.log_dir, "%02d-%s.err.txt" % (index, command))
-        print("capture: step %d: %s" % (index, " ".join(shown)))
-        timed_out = False
-        exit_code = None
-        # Files, not pipes: a --spawn child inherits the handles and can hold a pipe open past the parent's exit.
-        with open(out_path, "wb") as out, open(err_path, "wb") as err:
+    def post(self, command, arguments, timeout):
+        body = json.dumps({"name": command, "arguments": arguments}).encode("utf-8")
+        request = urllib.request.Request(
+            "http://127.0.0.1:%d/mcp/tools/call" % self.port,
+            data=body,
+            headers={"Content-Type": "application/json", "X-Smatchet-Token": self.token},
+        )
+        # No proxy: the endpoint is on this machine.
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(request, timeout=timeout) as response:
+            return json.loads(response.read().decode("utf-8", errors="replace"))
+
+    def wait_ready(self, seconds):
+        deadline = time.time() + seconds
+        last = "no answer"
+        while time.time() < deadline:
+            if self.process.poll() is not None:
+                raise CaptureError("the build exited (code %s) before its command endpoint came up" % self.process.returncode)
             try:
-                done = subprocess.run(
-                    argv, cwd=self.cwd, env=self.env, stdin=subprocess.DEVNULL, stdout=out, stderr=err, timeout=timeout
-                )
-                exit_code = done.returncode
-            except subprocess.TimeoutExpired:
-                timed_out = True
-        exited = wait_for_exit(self.exe, 30)
-        if not exited:
-            stop_own_instances(self.exe)
-        with open(out_path, "r", encoding="utf-8", errors="replace") as handle:
-            stdout = handle.read()
-        envelope = parse_envelope(stdout)
-        ok = bool(exit_code == 0 and isinstance(envelope, dict) and envelope.get("ok") is True)
-        record = {
-            "command": command,
-            "argv": shown[1:],
-            "exit_code": exit_code,
-            "timed_out": timed_out,
-            "child_exited_cleanly": exited,
-            "ok": ok,
-            "required": required,
-        }
-        self.steps.append(record)
-        print("capture:   exit=%s ok=%s timed_out=%s child_exited=%s" % (exit_code, ok, timed_out, exited))
+                self.post("app.version", {}, 5)
+                return
+            except urllib.error.HTTPError as error:
+                if error.code == 401:
+                    raise CaptureError("the build refused the capture's endpoint token (HTTP 401)")
+                last = "HTTP %d" % error.code
+            except (OSError, ValueError) as error:
+                last = str(error)
+            time.sleep(0.5)
+        raise CaptureError("the build's command endpoint did not come up in %d s (%s)" % (seconds, last))
+
+    def call(self, command, arguments=None, required=False, record=True, timeout=120):
+        arguments = dict(arguments or {})
+        ok = False
+        data = None
+        error_text = None
+        try:
+            envelope = unwrap_result(self.post(command, arguments, timeout))
+            ok = isinstance(envelope, dict) and envelope.get("ok") is True
+            if ok:
+                data = envelope.get("data")
+            else:
+                error_text = json.dumps(envelope.get("error") if isinstance(envelope, dict) else envelope)[:400]
+        except urllib.error.HTTPError as error:
+            error_text = "HTTP %d" % error.code
+        except (OSError, ValueError) as error:
+            error_text = str(error)[:400]
+        if record:
+            step = {"command": command, "arguments": arguments, "ok": ok, "required": required}
+            if error_text:
+                step["error"] = error_text
+            self.steps.append(step)
+            print("capture: %s %s -> %s" % (command, json.dumps(arguments), "ok" if ok else "FAILED: %s" % error_text))
         if required and not ok:
-            raise CaptureError("required step %r failed (exit %s); see %s" % (command, exit_code, out_path))
-        return envelope.get("data") if ok else None
+            raise CaptureError("required step %r failed: %s" % (command, error_text))
+        return data
+
+    def quit(self, seconds):
+        """Asks the build to shut down and waits for it: it saves its config and closes the cache as it exits, so
+        the files are final only after a clean exit."""
+        self.call("app.quit", {"__confirm": True}, record=False, timeout=10)
+        try:
+            code = self.process.wait(timeout=seconds)
+        except subprocess.TimeoutExpired:
+            raise CaptureError("the build did not exit within %d s of app.quit; its files are not final" % seconds)
+        self.steps.append({"command": "app.quit", "arguments": {"__confirm": True}, "ok": code == 0, "required": True,
+                           "exit_code": code})
+        if code != 0:
+            raise CaptureError("the build exited with code %s" % code)
+
+    def close(self):
+        """Stops the process this object started, if it is still running. Never another Smatchet."""
+        if self.process.poll() is None:
+            self.process.kill()
+            try:
+                self.process.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                pass
+        self._out.close()
+        self._err.close()
 
 
 def items_of(data):
@@ -338,45 +361,65 @@ def items_of(data):
     return []
 
 
-def run_steps(runner, expected_version):
+def input_issue_ids(fixture):
+    document = read_json(fixture)
+    nodes = (document.get("data") or {}).get("issues", {}).get("nodes") or document.get("nodes") or []
+    return sorted(node["identifier"] for node in nodes if isinstance(node, dict) and "identifier" in node)
+
+
+def wait_for_tickets(instance, wanted, seconds):
+    """A new profile syncs on its own shortly after start; one explicit request covers a build that does not. Polls
+    until the build lists every issue of the capture input."""
+    deadline = time.time() + seconds
+    asked = False
+    listed = []
+    started = time.time()
+    while time.time() < deadline:
+        data = instance.call("tickets.list_active", {"limit": 200}, record=False)
+        listed = [item for item in items_of(data) if isinstance(item, dict)]
+        if sorted(str(item.get("id")) for item in listed) == wanted:
+            instance.steps.append({"command": "tickets.list_active", "arguments": {"limit": 200}, "ok": True,
+                                   "required": True, "waited_s": round(time.time() - started, 1)})
+            return [{"id": item.get("id"), "summary": item.get("summary")} for item in listed]
+        if not asked and time.time() - started > 10:
+            instance.call("sync.incremental")
+            asked = True
+        time.sleep(1)
+    raise CaptureError("the build listed %s, not the capture input's %s, within %d s"
+                       % (sorted(str(item.get("id")) for item in listed), wanted, seconds))
+
+
+def run_steps(instance, expected_version, wanted_ids):
     """Drives the released build. Returns what the build itself reported."""
     reported = {}
+    instance.wait_ready(90)
 
-    data = runner.step("app.version", required=True)
+    data = instance.call("app.version", required=True)
     reported["app_version"] = (data or {}).get("version")
-    if expected_version and str(reported["app_version"]).lstrip("v") != expected_version.lstrip("v"):
+    if str(reported["app_version"]).lstrip("v") != expected_version.lstrip("v"):
         raise CaptureError("the executable reports version %r, not %r" % (reported["app_version"], expected_version))
+    reported["config_path"] = instance.call("config.path")
 
-    data = runner.step("config.path", required=True)
-    reported["config_path"] = data
+    # The fixture backend serves the issues in the capture input; the sync writes them to the cache database.
+    reported["tickets"] = wait_for_tickets(instance, wanted_ids, 120)
 
-    # The fixture backend serves the issues in the capture input; a sync writes them to the cache database.
-    runner.step("sync.incremental")
-    runner.step("sync.full")
-    data = runner.step("tickets.list_active", ["--limit=200"], required=True)
-    reported["tickets"] = [
-        {"id": item.get("id"), "summary": item.get("summary")} for item in items_of(data) if isinstance(item, dict)
-    ]
-
-    # A create queued offline is a pending_creates row: the data a user would lose first.
-    runner.step("ticket.create", ["--projectKey=FIX", "--summary=Release fixture queued create", "--offline=true"])
-    data = runner.step("offline.list_pending")
-    reported["offline_pending"] = data
-
-    runner.step("view.create", ["--name=Release fixture view", "--triggerSync=false"])
-    data = runner.step("view.list")
+    instance.call("view.create", {"name": "Release fixture view", "triggerSync": False}, required=True)
     reported["views"] = [
-        {"id": item.get("id"), "name": item.get("name")} for item in items_of(data) if isinstance(item, dict)
+        {"id": item.get("id"), "name": item.get("name")}
+        for item in items_of(instance.call("view.list", required=True))
+        if isinstance(item, dict)
     ]
+    instance.call("config.set", {"key": "logMinLevel", "value": "debug"}, required=True)
+    reported["field_count"] = len(items_of(instance.call("fields.list_available", {"limit": 500})))
+    reported["pane_count"] = len(items_of(instance.call("pane.list")))
 
-    runner.step("config.set", ["--key=logMinLevel", "--value=debug"])
-    data = runner.step("config.get", ["--key=logMinLevel"])
-    reported["config_logMinLevel"] = data
-
-    data = runner.step("fields.list_available", ["--limit=500"])
-    reported["field_count"] = len(items_of(data))
-    data = runner.step("pane.list")
-    reported["pane_count"] = len(items_of(data))
+    # Last, and right before the exit: a create queued offline is the data a user would lose first. The fixture
+    # backend cannot create an issue, so a build left running retries the row and archives it as dead after a few
+    # attempts; the capture keeps whichever of the two tables the build left it in, and requires one of them.
+    instance.call("ticket.create",
+                  {"projectKey": "FIX", "summary": "Release fixture queued create", "offline": True}, required=True)
+    reported["offline_pending"] = instance.call("offline.list_pending")
+    instance.quit(60)
     return reported
 
 
@@ -404,9 +447,10 @@ def locate_captured(search_roots):
 
 
 def describe_database(path):
-    """Reads a COPY of the captured database (never the captured file) for the manifest's expectations."""
-    summary = {"tables": {}, "user_version": None, "backend_keys": [], "ticket_ids": []}
-    connection = sqlite3.connect("file:%s?mode=ro" % path.replace("\\", "/"), uri=True)
+    """Reads a COPY of a captured database (never the captured file) for the manifest's expectations."""
+    summary = {"tables": {}, "user_version": None, "backend_keys": [], "tickets": [], "pending_creates": [],
+               "pending_creates_dead": []}
+    connection = sqlite3.connect("file:%s?mode=ro" % urllib.request.pathname2url(os.path.abspath(path)), uri=True)
     try:
         summary["user_version"] = connection.execute("PRAGMA user_version").fetchone()[0]
         names = [row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")]
@@ -418,12 +462,18 @@ def describe_database(path):
         if "tickets_v2" in summary["tables"]:
             rows = connection.execute("SELECT backend_key, id FROM tickets_v2 ORDER BY backend_key, id").fetchall()
             summary["backend_keys"] = sorted({row[0] for row in rows})
-            summary["ticket_ids"] = [{"backend_key": row[0], "id": row[1]} for row in rows]
-        if "pending_creates" in summary["tables"]:
-            summary["pending_creates"] = [
-                {"id": row[0], "backend_key": row[1], "payload": row[2]}
-                for row in connection.execute("SELECT id, backend_key, payload FROM pending_creates ORDER BY id")
-            ]
+            for backend_key, ticket_id in rows:
+                found = connection.execute(
+                    "SELECT field_value FROM ticket_field_values_v2 WHERE backend_key = ? AND ticket_id = ? "
+                    "AND field_key = 'summary'", (backend_key, ticket_id)).fetchone()
+                summary["tickets"].append(
+                    {"backend_key": backend_key, "id": ticket_id, "summary": found[0] if found else None})
+        for table in ("pending_creates", "pending_creates_dead"):
+            if table in summary["tables"]:
+                summary[table] = [
+                    {"backend_key": row[0], "payload": row[1]}
+                    for row in connection.execute("SELECT backend_key, payload FROM %s ORDER BY rowid" % table)
+                ]
     finally:
         connection.close()
     return summary
@@ -479,20 +529,23 @@ def capture(args):
     else:
         exe = os.path.abspath(args.exe)
 
-    runner = Runner(exe, cwd, child_env(user_data, fixture_copy, args.renderer), logs)
+    wanted_ids = input_issue_ids(fixture)
+    if not wanted_ids:
+        raise CaptureError("the capture input holds no issue: %s" % fixture)
+    token = secrets.token_hex(16)
+    instance = Instance(exe, cwd, child_env(user_data, fixture_copy, args.renderer, token), logs, token)
     failure = None
     reported = {}
     try:
-        reported = run_steps(runner, args.version)
+        reported = run_steps(instance, args.version, wanted_ids)
     except CaptureError as error:
         failure = error
     finally:
-        stop_own_instances(exe)
-        wait_for_exit(exe, 15)
+        instance.close()
 
     listings = {"user_data": list_tree(user_data), "cwd": list_tree(cwd)}
-    diagnostics = {"steps": runner.steps, "reported": reported, "listings": listings}
-    write_json(os.path.join(work, "diagnostics.json"), diagnostics)
+    write_json(os.path.join(work, "diagnostics.json"),
+               {"steps": instance.steps, "reported": reported, "listings": listings})
     if failure:
         raise failure
 
@@ -502,16 +555,24 @@ def capture(args):
         raise CaptureError("the build wrote no %s (see %s)" % (", ".join(missing), os.path.join(work, "diagnostics.json")))
 
     database = describe_database(copy_database_for_reading(found, os.path.join(work, "db-read")))
-    if not database["ticket_ids"]:
-        raise CaptureError("the captured database holds no ticket; the sync did not reach the cache")
+    stored_ids = sorted(row["id"] for row in database["tickets"])
+    if stored_ids != wanted_ids:
+        raise CaptureError("the captured database holds tickets %s, not the capture input's %s" % (stored_ids, wanted_ids))
+    if len(database["backend_keys"]) != 1:
+        raise CaptureError("the tickets are stored under %s, not one backend key" % database["backend_keys"])
+    if not database["pending_creates"] and not database["pending_creates_dead"]:
+        raise CaptureError("the captured database holds no queued create, live or dead")
 
-    os.makedirs(set_dir)
+    # The set is built in the scratch directory and moved into --out only after every check has passed, so a
+    # refused set never sits where an upload or a commit would pick it up.
+    staging = os.path.join(work, "set")
+    os.makedirs(staging)
     files = []
     for name in CAPTURED_NAMES:
         if name not in found:
             continue
         label, source = found[name]
-        target = os.path.join(set_dir, name)
+        target = os.path.join(staging, name)
         shutil.copyfile(source, target)
         files.append({"name": name, "size": os.path.getsize(target), "sha256": sha256_file(target), "found_in": label})
 
@@ -519,11 +580,9 @@ def capture(args):
     if total > MAX_SET_BYTES:
         raise CaptureError("the set is %d bytes; the cap is %d" % (total, MAX_SET_BYTES))
 
-    needles = machine_needles((("work-dir", work),))
-    hits = scan_set(set_dir, [entry["name"] for entry in files], needles)
+    hits = scan_set(staging, [entry["name"] for entry in files], machine_needles((("work-dir", work),)))
     write_json(os.path.join(work, "privacy-scan.json"), hits)
     if hits:
-        shutil.rmtree(set_dir)
         raise CaptureError("the privacy scan found machine or credential data: %s" % json.dumps(hits))
 
     kept = {entry["name"] for entry in files}
@@ -534,12 +593,12 @@ def capture(args):
         "captured": {
             "at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "by": args.captured_by or "manual",
-            "runner": args.runner or "",
+            "image": args.runner or "",
             "script": "scripts/publish/capture-release-fixtures.py",
             "input": "tests/fixtures/releases/_capture-input/" + os.path.basename(fixture),
             "input_sha256": sha256_file(fixture),
         },
-        "steps": runner.steps,
+        "steps": instance.steps,
         "files": files,
         "not_kept": [entry["path"] for entry in listings["user_data"] if entry["path"] not in kept],
         "reported": {
@@ -549,18 +608,25 @@ def capture(args):
             "field_count": reported.get("field_count"),
             "pane_count": reported.get("pane_count"),
         },
-        "expect": {
-            "user_version": database["user_version"],
-            "tables": database["tables"],
-            "backend_keys": database["backend_keys"],
-            "tickets": database["ticket_ids"],
-            "pending_creates": database.get("pending_creates", []),
-            "layout_schema_version": layout_schema_version(os.path.join(set_dir, "smatchet_config.json")),
-        },
+        "expect": expectations(database, os.path.join(staging, "smatchet_config.json")),
     }
-    write_json(os.path.join(set_dir, "manifest.json"), manifest)
+    write_json(os.path.join(staging, "manifest.json"), manifest)
+    shutil.move(staging, set_dir)
     print("capture: wrote %s (%d files, %d bytes)" % (set_dir, len(files), total))
     return 0
+
+
+def expectations(database, config_path):
+    """What the compatibility test must find in the set, derived from the captured bytes."""
+    return {
+        "user_version": database["user_version"],
+        "tables": database["tables"],
+        "backend_keys": database["backend_keys"],
+        "tickets": database["tickets"],
+        "pending_creates": database["pending_creates"],
+        "pending_creates_dead": database["pending_creates_dead"],
+        "layout_schema_version": layout_schema_version(config_path),
+    }
 
 
 # --------------------------------------------------------------------------- verify
@@ -605,13 +671,37 @@ def verify_set(root, version, problems):
         if sha256_file(path) != entry.get("sha256"):
             problems.append("%s: %s was changed after capture (sha256 differs)" % (version, name))
     present = [name for name in on_disk if name in listed and os.path.isfile(os.path.join(set_dir, name))]
-    for hit in scan_set(set_dir, present + ["manifest.json"], machine_needles(())):
+    # Credential shapes only: the names and paths of the machine that CAPTURED the set were checked there, and this
+    # machine's own would only match by accident.
+    for hit in scan_set(set_dir, present + ["manifest.json"], ()):
         problems.append("%s: %s holds %s data (%s)" % (version, hit["file"], hit["kind"], hit["what"]))
     if sum(os.path.getsize(os.path.join(set_dir, name)) for name in present) > MAX_SET_BYTES:
         problems.append("%s: the set is over %d bytes" % (version, MAX_SET_BYTES))
-    expect = manifest.get("expect") or {}
-    if not expect.get("tickets"):
+    verify_expectations(set_dir, version, manifest, present, problems)
+
+
+def verify_expectations(set_dir, version, manifest, present, problems):
+    """The manifest's expectations must be what the captured bytes hold: an edited `expect` (a dropped ticket or
+    queued create) would otherwise make the compatibility test assert less than the release wrote."""
+    expect = manifest.get("expect")
+    if not isinstance(expect, dict) or not expect.get("tickets"):
         problems.append("%s: the manifest expects no ticket" % version)
+        return
+    if DB_NAME not in present or "smatchet_config.json" not in present:
+        return
+    with tempfile.TemporaryDirectory(prefix="release-fixture-verify-") as scratch:
+        found = {name: ("set", os.path.join(set_dir, name)) for name in present}
+        try:
+            database = describe_database(copy_database_for_reading(found, scratch))
+        except sqlite3.Error as error:
+            problems.append("%s: the database cannot be read (%s)" % (version, error))
+            return
+    actual = expectations(database, os.path.join(set_dir, "smatchet_config.json"))
+    for key in sorted(actual):
+        if expect.get(key) != actual[key]:
+            problems.append("%s: manifest expect.%s does not match the captured files" % (version, key))
+    if not actual["pending_creates"] and not actual["pending_creates_dead"]:
+        problems.append("%s: the database holds no queued create" % version)
 
 
 def verify(args):

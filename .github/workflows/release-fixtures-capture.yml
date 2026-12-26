@@ -5,7 +5,7 @@ name: Release fixtures capture
 # version, never by current code imitating an old format. A release is a Windows
 # executable, so this job downloads the published portable zip on a Windows runner,
 # runs it against an empty user-data directory with the Linear fixture backend that
-# ships in release builds, and uploads what the build wrote (plus a manifest) as an
+# ships in release builds (one hidden instance, driven through its local command endpoint), and uploads what the build wrote (plus a manifest) as an
 # artifact. A person or an agent session then commits the artifact unchanged;
 # this job never pushes.
 #
@@ -46,7 +46,8 @@ on:
       - 'tests/fixtures/releases/_capture-input/**'
 
 concurrency:
-  group: release-fixtures-capture-${{ github.ref }}
+  # The versions are part of the group, so two dispatches for different releases do not cancel each other.
+  group: release-fixtures-capture-${{ github.ref }}-${{ github.event.inputs.versions || 'default' }}
   cancel-in-progress: true
 
 env:
@@ -99,12 +100,15 @@ jobs:
 
       - name: Verify the captured sets against their manifests
         shell: bash
+        env:
+          VERSIONS: ${{ github.event.inputs.versions || 'v0.6.9 v0.7.0' }}
         run: |
           set -euo pipefail
           sets="$(cd /c/rf/out && ls -d v*/ 2>/dev/null | tr -d '/' | sort | sed 's/.*/"&"/' | paste -sd, -)"
           printf '{"schema": 1, "sets": [%s]}\n' "$sets" > /c/rf/out/index.json
           cat /c/rf/out/index.json
-          python scripts/publish/capture-release-fixtures.py verify --root /c/rf/out
+          # shellcheck disable=SC2086 # one --require per version, split on purpose
+          python scripts/publish/capture-release-fixtures.py verify --root /c/rf/out $(printf -- '--require %s ' $VERSIONS)
 
       - name: Upload the fixture sets
         if: always()
