@@ -148,6 +148,40 @@ TEST_CASE("Linear fetch — an answer without a list of issues is a complete, em
     CHECK(fetchError.empty());
 }
 
+TEST_CASE("Linear fetch — an answer that does not say whether more follows is a complete view") {
+    nlohmann::json page = IssuesPage(nlohmann::json::array({IssueNode(1, "first")}), true, "c2");
+    nlohmann::json& issues = page["data"]["issues"];
+    SUBCASE("no page info") { issues.erase("pageInfo"); }
+    SUBCASE("page info is null") { issues["pageInfo"] = nullptr; }
+    SUBCASE("no flag") { issues["pageInfo"].erase("hasNextPage"); }
+    SUBCASE("the flag is text") { issues["pageInfo"]["hasNextPage"] = "true"; }
+    JiraCatalogHttpFixture fx;
+    fx.ScriptJson(kGraphQlPath, page, "POST");
+    bool fullSync = false;
+    std::string fetchError;
+    const auto tickets = smatchet::linear::FetchIssuesViaGraphQl(LoopbackUrl(fx), "k", "t1", "LIN", "", &fullSync,
+                                                                 &fetchError, nullptr, nullptr);
+    CHECK(tickets.size() == 1);
+    CHECK(fullSync);
+    CHECK(fetchError.empty());
+}
+
+TEST_CASE("Linear fetch — a row that is no issue does not make the view incomplete") {
+    JiraCatalogHttpFixture fx;
+    fx.ScriptJson(kGraphQlPath,
+                  IssuesPage(nlohmann::json::array({IssueNode(1, "first"), nullptr, {{"title", "no key"}}}), false, ""),
+                  "POST");
+    bool fullSync = false;
+    std::string warning;
+    const auto tickets = smatchet::linear::FetchIssuesViaGraphQl(LoopbackUrl(fx), "k", "t1", "LIN", "", &fullSync,
+                                                                 nullptr, &warning, nullptr);
+    REQUIRE(tickets.size() == 2);
+    CHECK(tickets[0].id == "LIN-1");
+    CHECK(tickets[1].id.empty());
+    CHECK(fullSync);
+    CHECK(warning.empty());
+}
+
 TEST_CASE("Linear fetch — endCursor missing while hasNextPage=true stops early with a warning") {
     JiraCatalogHttpFixture fx;
     fx.ScriptJson(kGraphQlPath,
