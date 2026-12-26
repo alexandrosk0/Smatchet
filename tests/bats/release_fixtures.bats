@@ -246,6 +246,15 @@ PY
     [ ! -e "$WORK/out/v9.9.9" ]
 }
 
+@test "capture: the privacy scan reads a stored JSON file's strings decoded, so an escaped line break hides nothing" {
+    needs_posix_stub
+    STUB_CONFIG_EXTRA=', "auth_header": "Bearer\nCCCCCCCCCCCCCCCCCCCCCCCC"' run capture_stub v9.9.9
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"privacy scan"* ]]
+    [[ "$output" == *"bearer"* ]]
+    [ ! -e "$WORK/out/v9.9.9" ]
+}
+
 @test "capture: a credential in the build's error text reaches neither the log nor the diagnostics" {
     needs_posix_stub
     STUB_ERROR_TEXT="denied for ghp_0123456789abcdefghijABCDEFGHIJ012345" run capture_stub v9.9.9

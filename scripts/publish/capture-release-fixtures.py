@@ -186,11 +186,24 @@ def withheld_if_private(value, credentials_only=False):
     return value if isinstance(value, str) else json.dumps(value)
 
 
+def scan_file_bytes(data, needles):
+    """Hits in one stored file: in its bytes, and, when the file is JSON, in each string as it reads once decoded
+    (the bytes of "Bearer\\n<token>" hold an escape where a pattern expects whitespace)."""
+    hits = set(scan_bytes(data, needles))
+    try:
+        value = json.loads(data.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return sorted(hits)
+    for text in strings_of(value):
+        hits.update(scan_bytes(text.encode("utf-8"), needles))
+    return sorted(hits)
+
+
 def scan_set(set_dir, names, needles):
     hits = []
     for name in names:
         with open(os.path.join(set_dir, name), "rb") as handle:
-            for kind, label in scan_bytes(handle.read(), needles):
+            for kind, label in scan_file_bytes(handle.read(), needles):
                 hits.append({"file": name, "kind": kind, "what": label})
     return hits
 
