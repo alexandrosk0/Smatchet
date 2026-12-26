@@ -216,6 +216,14 @@ PY
     _fails_with replay-reversed "the creates are sent in the order they were queued -- sent: "
 }
 
+@test "a candidate installer that rewrites the Lua hooks around the user's edit fails" {
+    _fails_with hooks-rewritten-around-edit "the upgrade left Scripts/SmatchetHooks.lua as the user had it -- the installer changed the file around the edit"
+}
+
+@test "a candidate that rewrites the Lua hooks while it runs fails" {
+    _fails_with hooks-rewritten-at-start "the candidate left Scripts/SmatchetHooks.lua as the user had it -- the file changed while the candidate ran"
+}
+
 @test "a candidate installer that replaces the user's Lua hooks fails" {
     _fails_with hooks-overwritten "the upgrade kept the user's edit to Scripts/SmatchetHooks.lua -- the installer replaced the file"
 }

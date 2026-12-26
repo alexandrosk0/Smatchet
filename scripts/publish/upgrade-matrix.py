@@ -941,6 +941,7 @@ def upgrade_row(row, machine, options, old_tag, old_installer):
         setup_session(row, machine, old_tag, backend, options.renderer, old_version)
         before, control = create_data(row, machine, old_tag, backend, options.renderer)
         hooks = edit_hooks_script(row, machine, old_tag)
+        hooks_hash = capture.sha256_file(hooks) if hooks else None
         before_disk = snapshot_disk(row, machine, old_tag)
 
         # What the candidate's installer adds is what is new after it ran; a file a build wrote beside the
@@ -954,6 +955,9 @@ def upgrade_row(row, machine, options, old_tag, old_installer):
             with open(hooks, "r", encoding="utf-8", errors="replace") as handle:
                 row.check("the upgrade kept the user's edit to Scripts/SmatchetHooks.lua", LUA_MARKER in handle.read(),
                           "the installer replaced the file")
+            row.check("the upgrade left Scripts/SmatchetHooks.lua as the user had it",
+                      capture.sha256_file(hooks) == hooks_hash, "the installer changed the file around the edit")
+            hooks_hash = capture.sha256_file(hooks)  # the later check is about the sessions, not the installer
 
         label = "%s -> candidate" % old_tag
         after, log_text = offline_session(row, machine, "candidate", backend, options.renderer, options.candidate_version,
@@ -963,6 +967,10 @@ def upgrade_row(row, machine, options, old_tag, old_installer):
         check_intact(row, label, before, before_disk, after, after_disk, log_text)
         replay_session(row, machine, "candidate", backend, options.renderer, control, PENDING_SUMMARIES)
         second_start(row, machine, "candidate", backend, options.renderer)
+        if hooks:  # three sessions of the candidate have run since the upgrade
+            row.check("the candidate left Scripts/SmatchetHooks.lua as the user had it",
+                      os.path.isfile(hooks) and capture.sha256_file(hooks) == hooks_hash,
+                      "the file changed while the candidate ran")
         uninstall_and_check(row, machine, label, installer_files, logged_scripts)
         row.finished = True
     finally:

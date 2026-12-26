@@ -38,7 +38,7 @@ FAULTS = (
     "no-queue", "hooks-overwritten", "install-noop", "replay-reversed", "uninstall-leaves-shortcut",
     "uninstall-leaves-registration", "uninstall-deletes-legacy-cache", "stamp-changed", "focus-changed",
     "add-queued", "lose-user-file", "old-drops-view", "old-deletes-cache", "old-sends-queue-changed", "no-log",
-    "uninstall-deletes-scripts", "dangling-user-file", "rebind-panes", "stale-query", "replay-again-at-quit", "requeue-at-quit", "known-exit-crash", "candidate-exit-crash", "old-exit-other", "old-exit-crash-online", "old-dies-idle-offline",
+    "uninstall-deletes-scripts", "dangling-user-file", "rebind-panes", "stale-query", "replay-again-at-quit", "requeue-at-quit", "hooks-rewritten-around-edit", "hooks-rewritten-at-start", "known-exit-crash", "candidate-exit-crash", "old-exit-other", "old-exit-crash-online", "old-dies-idle-offline",
 )
 FAULT = os.environ.get("STUB_FAULT", "")
 assert FAULT == "" or FAULT in FAULTS, FAULT
@@ -95,6 +95,10 @@ def install(version):
     if is_current(version):
         if FAULT == "hooks-overwritten" or not os.path.exists(hooks):  # a current installer never replaces or uninstalls the user's scripts
             write(hooks, "-- hooks\n")
+        elif FAULT == "hooks-rewritten-around-edit":  # keeps the user's lines, replaces what was around them
+            with open(hooks, "r", encoding="utf-8") as handle:
+                kept = handle.read().split("\n", 1)[-1]
+            write(hooks, "-- hooks of %s\n%s" % (version, kept))
         extras = os.path.join(INSTALL_DIR, "Scripts", "SmatchetExtras.lua")  # a script no older installer shipped
         if not os.path.exists(extras):
             write(extras, "-- extras\n")
@@ -154,6 +158,8 @@ class App:
         self.token = os.environ["SMATCHET_MCP_SPAWN_TOKEN"]
         self.log_path = os.environ.get("SMATCHET_DEBUG_LOG", "")
         os.makedirs(USER_DATA, exist_ok=True)
+        if self.current and FAULT == "hooks-rewritten-at-start":
+            write(os.path.join(INSTALL_DIR, HOOKS), "-- hooks\n")
         self.config_path = os.path.join(USER_DATA, "smatchet_config.json")
         self.config = read_json(self.config_path, {})
         self.config.setdefault("read_only_mode", True)
