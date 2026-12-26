@@ -369,11 +369,12 @@ Add new test files to `tests/CMakeLists.txt`. The implementer fills in § Implem
 ## Verification (actual)
 *(populated post-ship — what was actually tested + result, passed / failed / not-run)*
 
-**S1 to S3, 2026-12-26, on Windows, with develop up to #3393 merged in:**
+**S1 to S3, 2026-12-26, on Windows, with develop up to #3403 merged in:**
 
-- Unit tests: 6,154 of 6,154 passed and 1 was skipped. Lua tests: 91 of 91.
+- Unit tests: 6,244 of 6,244 passed and 1 was skipped. Lua tests: 91 of 91.
 - UI tests: `BulkFieldEdit` 48 of 48.
-- Builds: the app with the UI tests, and `SmatchetPackageUnrealLibs_DX12` through `ninja-iter-unreal-msvc`.
+- Builds: the app with the UI tests. `SmatchetPackageUnrealLibs_DX12` through `ninja-iter-unreal-msvc` was built before #3403 was merged in, not after.
+- #3371 and #3404 came in after these runs. They change no C++.
 - Not run: a live Linear workspace, the frame-time checks (200 landing rows, and the frame that starts such a batch), and the POSIX and sanitizer lanes, which only CI has.
 - The shutdown tests (`AppControllerBulkEditShutdown.posix.test.cpp`) build in CI on Linux only. On Windows they were linked by hand against the Unreal core library: all 10 pass, and the refresh case fails on the code before the fix.
 
