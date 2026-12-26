@@ -9,7 +9,7 @@
 #
 # USAGE
 #   bash scripts/dev/update-contract-snapshots.sh              # every surface
-#   bash scripts/dev/update-contract-snapshots.sh --only lua   # or: --only commands
+#   bash scripts/dev/update-contract-snapshots.sh --only lua   # or: --only commands, --only=lua
 #
 #   The two test binaries must be built first, from this tree (tests/contracts/README.md § Regenerating).
 #   Their paths come from SMATCHET_COMMANDS_TESTS_BIN / SMATCHET_LUA_TESTS_BIN, else the first build
@@ -33,6 +33,10 @@ while [ "$#" -gt 0 ]; do
             [ "$#" -ge 2 ] || { echo "update-contract-snapshots: --only needs commands or lua" >&2; exit 2; }
             only="$2"
             shift 2
+            ;;
+        --only=*)
+            only="${1#--only=}"
+            shift
             ;;
         -h | --help)
             usage
