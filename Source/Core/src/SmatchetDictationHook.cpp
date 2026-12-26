@@ -5,15 +5,50 @@
 #include "imgui_internal.h" // ImGuiInputTextState: the caret, and the reload
 
 // Out-of-line definition of the dictation focus-hook, moved off the hot,
-// ~45-includer SmatchetLocalizedImGui.h header (debt 2026-05-18). The three routed
+// ~45-includer SmatchetLocalizedImGui.h header (debt 2026-05-18). The four routed
 // InputText wrappers in that header call this once per draw; keeping the body here
 // means the ImGui item-state queries (IsItemActive / IsItemFocused / GetItemID) and
 // the router splice compile in one TU instead of every TU that includes the header.
 
 namespace SmatchetLocalizedImGui {
 
-void HookDictationOnLastItem(char* buf, std::size_t buf_size) {
-    const bool active = ::ImGui::IsItemActive() || ::ImGui::IsItemFocused();
+namespace {
+
+// The field whose text the last drain reloaded, and the frame it did. UI thread only.
+ImGuiID s_reloadedItem = 0;
+int s_reloadedFrame = -1;
+
+// True once, on the first draw after dictated text was put in the last item. That is the drain's own frame for a panel
+// and the next one for the palette, Quick Create and the bug report, which draw before the drain. A field that is not
+// drawn in either has nothing to report: it reads the buffer afresh when it comes back.
+bool TakeReloadOfLastItem(ImGuiID itemId) {
+    if (itemId == 0 || itemId != s_reloadedItem || ::ImGui::GetFrameCount() - s_reloadedFrame > 1) {
+        return false;
+    }
+    if (::ImGui::IsItemActive()) {
+        ::ImGui::MarkItemEdited(itemId);
+    } else {
+        // The caret left before this draw, or the field only had the keyboard cursor: nothing else will end the edit,
+        // so IsItemDeactivatedAfterEdit() has to say it ended. Only now, after the draw: a field marked before it gets
+        // ImGui's older copy of the text written back over the dictated one.
+        ImGuiDeactivatedItemData& ended = GImGui->DeactivatedItemData;
+        if (ended.ID != 0 && ended.ID != itemId && ended.ElapseFrame >= ::ImGui::GetFrameCount()) {
+            s_reloadedFrame = ::ImGui::GetFrameCount(); // another field's edit ends in this frame: report in the next
+            return false;
+        }
+        ended.ID = itemId;
+        ended.ElapseFrame = ::ImGui::GetFrameCount();
+        ended.HasBeenEditedBefore = true;
+        GImGui->LastItemData.StatusFlags |= ImGuiItemStatusFlags_Edited;
+    }
+    s_reloadedItem = 0;
+    return true;
+}
+
+} // namespace
+
+bool HookDictationOnLastItem(char* buf, std::size_t buf_size, bool takesText) {
+    const bool active = takesText && (::ImGui::IsItemActive() || ::ImGui::IsItemFocused());
     if (active) {
         // Capture the just-drawn widget's ImGui id so the router can pick the
         // correct entry from multiple registered surfaces when
@@ -35,7 +70,10 @@ void HookDictationOnLastItem(char* buf, std::size_t buf_size) {
     } else {
         g_dictationRouter.UnregisterInputText(buf);
     }
+    return TakeReloadOfLastItem(::ImGui::GetItemID());
 }
+
+bool TakeDictatedEditOfLastItem() { return TakeReloadOfLastItem(::ImGui::GetItemID()); }
 
 bool InputTextMultilineWithHint(const char* label, const char* hint, char* buf, size_t buf_size, const ImVec2& size,
                                 ImGuiInputTextFlags flags, ImGuiInputTextCallback callback, void* user_data) {
@@ -43,8 +81,7 @@ bool InputTextMultilineWithHint(const char* label, const char* hint, char* buf, 
     const bool result =
         ::ImGui::InputTextEx(SmatchetLocalization::LabelFromSource(label), hint, buf, static_cast<int>(buf_size), size,
                              flags | ImGuiInputTextFlags_Multiline, callback, user_data);
-    HookDictationOnLastItem(buf, buf_size);
-    return result;
+    return RoutedInputResult(result, flags, buf, buf_size);
 }
 
 bool TakeDictatedText(ImGuiID itemId, std::string& value) {
@@ -94,6 +131,8 @@ void ApplyPendingDictationReload() {
     if (pendingReloadId == 0u) {
         return;
     }
+    s_reloadedItem = static_cast<ImGuiID>(pendingReloadId);
+    s_reloadedFrame = ::ImGui::GetFrameCount();
     // Null when that widget has no text state (never active, or another field took the caret since): nothing
     // then holds a stale copy to write back. The caret goes just after the dictated text; ImGui clamps it.
     if (ImGuiInputTextState* state = ::ImGui::GetInputTextState(static_cast<ImGuiID>(pendingReloadId))) {

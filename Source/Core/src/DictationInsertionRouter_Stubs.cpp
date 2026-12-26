@@ -76,7 +76,8 @@ bool DictationInsertionRouter::SendIfDictationEndedTheMessage(const std::string&
     return false;
 }
 
-void DictationInsertionRouter::RegisterStringTarget(unsigned int /*itemId*/) {}
+void DictationInsertionRouter::RegisterStringTarget(unsigned int /*itemId*/, bool /*ownsKeyboard*/,
+                                                    int /*drawnFrame*/) {}
 
 void DictationInsertionRouter::UnregisterStringTarget(unsigned int /*itemId*/) {}
 
