@@ -1451,6 +1451,11 @@ void WhisperPlugin::OnStart(AppController& app) {
 }
 
 void WhisperPlugin::OnStop() {
+    // The app joins the download's thread after this, with no time limit: a model still on its way would
+    // keep the closing window on screen until the last byte. The partial file stays, so the next download
+    // of that model resumes.
+    PluginOwnedDownloader().Cancel();
+    smatchet::whisper::banner::BannerOwnedDownloader().Cancel();
     if (phaseE_) {
         // Tear down the hotkey FIRST — the hook thread must stop before the
         // capture instance is destroyed, otherwise a late hook fire could

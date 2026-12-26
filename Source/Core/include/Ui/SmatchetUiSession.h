@@ -741,6 +741,7 @@ struct UiDrawSession {
     std::string assistantInputBuf;
     std::string assistantStreamBuf;
     bool assistantInFlight = false;
+    bool assistantLastTurnComplete = false; // IAiAssistantUiState::AssistantLastTurnComplete
     /// Cancel atom for the in-flight turn. UI thread sets to true via
     /// `AiAssistantController::Cancel`; worker's `WriteCallback` polls and
     /// aborts. Default-null; controller allocates a fresh atom per Submit.

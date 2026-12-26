@@ -77,12 +77,22 @@ void AppController::PromptAi(const std::string& prompt) {
         // new risk introduced here, and no shipped script (SmatchetHooks.lua) calls
         // `ai.prompt` off the UI thread today.
         IAiAssistantUiState& uiState = GetGlobalAiAssistantUiState();
+        if (uiState.AssistantInFlight()) {
+            // A script must not take over the reply the user is reading. Lua callers get an error from the
+            // ai.prompt gate before they reach this.
+            LOG_WARN("AppController::PromptAi: rejected, another AI reply is still coming in");
+            return;
+        }
         const uint64_t turnGen = uiState.BumpAssistantTurnGen();
         const bool accepted = impl_->aiAssistant_->Submit(turnGen, prompt, impl_->aiAssistant_->GetAiContext());
         if (!accepted) {
             uiState.RollbackAssistantTurnGen();
             LOG_WARN("AppController::PromptAi: Submit rejected (no live AI provider or shutting down)");
+            return;
         }
+        // As after the panel's own Send: the reply shows while it streams, Stop works, and a second prompt waits.
+        uiState.AssistantStreamBuf().clear();
+        uiState.SetAssistantInFlight(true);
     }
 #else
     (void)prompt;

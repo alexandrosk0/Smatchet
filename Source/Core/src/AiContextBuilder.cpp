@@ -101,7 +101,7 @@ std::string BuildSelectionBody(const std::vector<CachedTicket>& tickets, const s
     std::size_t emitted = 0;
     const std::size_t rowsCap = RowsCap();
     // `selectedRows` is `std::set<int>` so iteration is naturally sorted ascending —
-    // that preserves the sort order shown in the grid (RectSel.Rows holds sort-order
+    // that preserves the order shown in the grid (RectSel.Rows holds shown-row
     // indices). Cap at RowsCap() to bound the system-prompt size per plan rule.
     for (int row : selectedRows) {
         if (row < 0) {

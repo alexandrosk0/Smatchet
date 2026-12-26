@@ -4,7 +4,6 @@
 // for the reply (Enter during a reply), and the short wait before a dictated message is sent. No ImGui, no clock.
 
 #include "AiTypes.h"
-#include "StringUtil.h"
 #include "TextMatchPure.h"
 
 #include <cstddef>
@@ -35,19 +34,13 @@ inline AiSubmitAction DecideAiSubmit(bool inFlight, bool sendDisabled, bool hasQ
 
 enum class AiQueueStep { Wait, Send, GiveBack };
 
-/// The waiting message, each frame. It is sent only after a complete answer: a reply that was stopped or failed, or a
-/// send that would need the user first (`canSend` false), gives the text back instead.
+/// The waiting message, each frame. It is sent only after a complete answer: a reply that was stopped, failed or was
+/// cut off, or a send that would need the user first (`canSend` false), gives the text back instead.
 inline AiQueueStep DecideAiQueueStep(bool inFlight, bool lastReplyComplete, bool canSend) {
     if (inFlight) {
         return AiQueueStep::Wait;
     }
     return lastReplyComplete && canSend ? AiQueueStep::Send : AiQueueStep::GiveBack;
-}
-
-/// Whether the last row of the conversation is an answer that ran to its end. A stopped reply is kept with the marker
-/// AiAssistantController adds; a failed one leaves the user's own message last.
-inline bool AiLastReplyComplete(const std::string& lastRole, const std::string& lastContent) {
-    return lastRole == "assistant" && !EndsWithAscii(lastContent, kAiCancelledMarker);
 }
 
 /// The waiting message put back in front of what is in the box now.

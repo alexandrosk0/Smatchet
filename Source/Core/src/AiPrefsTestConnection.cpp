@@ -8,6 +8,7 @@
 #include "Commands/IAppThreading.h"
 #include "AiEndpointPolicy.h"
 #include "AiEndpointSanitize.h"
+#include "AiWirePure.h"
 #include "ConfigManager.h"
 #include "IAiClient.h"
 #include "Logger.h"
@@ -61,7 +62,11 @@ void PublishProbeResult(const std::string& errMsg, AiProvider provider, const st
 namespace AiPrefsTestConnection {
 
 std::string RunProbe(AiProvider provider, const AiClientConfig& clientCfg, const std::string& modelId,
-                     const std::shared_ptr<std::atomic<bool>>& cancel, const char* logTag) {
+                     const std::string& reasoningEffort, const std::shared_ptr<std::atomic<bool>>& cancel,
+                     const char* logTag) {
+    if (!clientCfg.EndpointError.empty()) {
+        return clientCfg.EndpointError;
+    }
     std::string errMsg;
     try {
         std::unique_ptr<IAiClient> client = AiClientFactory::MakeAiClient(provider);
@@ -83,11 +88,15 @@ std::string RunProbe(AiProvider provider, const AiClientConfig& clientCfg, const
                     userMsg.Role = "user";
                     userMsg.Content = "ping";
                     req.History.push_back(std::move(userMsg));
-                    req.MaxTokens = 4;
+                    req.ReasoningEffort = reasoningEffort;
+                    // A reasoning model thinks before its first visible token, and its cap covers that too:
+                    // 0 leaves the cap the chat uses.
+                    req.MaxTokens = smatchet::ai::pure::IsOpenAiReasoningModel(modelId) ? 0 : 4;
                     std::atomic<bool> sawDelta(false);
                     std::string chatErr;
                     auto onDelta = [&](const AiStreamDelta& d2) {
-                        if (!d2.TokenChunk.empty() || d2.IsFinal) {
+                        // "eof" only says that the connection closed, not that the model answered.
+                        if (!d2.TokenChunk.empty() || (d2.IsFinal && d2.FinishReason != "eof")) {
                             sawDelta.store(true);
                         }
                     };
@@ -129,15 +138,13 @@ void TriggerProbe(UiDrawSession& d, IAppThreading& app, AiProvider provider) {
     const AiPrefsTestConnectionPure::ProbePlan plan = AiPrefsTestConnectionPure::PlanProbe(probeCfg, provider, policy);
     const AiClientConfig clientCfg = plan.ClientCfg;
     const std::string modelId = plan.ModelId;
+    const std::string effort = plan.ReasoningEffort;
     const std::string defaultedBaseUrl = plan.DefaultedBaseUrl;
-    const std::string refusedReason = plan.RefusedReason;
 
     // Joined background-task pool, not a raw detached thread — the no-detach lint forbids that.
     // Joined at shutdown, so the &app capture stays valid for the task's whole life.
-    app.LaunchBackgroundTask([provider, clientCfg, cancel, defaultedBaseUrl, refusedReason, modelId, &app]() {
-        const std::string errMsg = refusedReason.empty()
-                                       ? RunProbe(provider, clientCfg, modelId, cancel, "AiPrefsTestConnection")
-                                       : refusedReason;
+    app.LaunchBackgroundTask([provider, clientCfg, cancel, defaultedBaseUrl, modelId, effort, &app]() {
+        const std::string errMsg = RunProbe(provider, clientCfg, modelId, effort, cancel, "AiPrefsTestConnection");
         app.PostToMainThread([errMsg, cancel, provider, defaultedBaseUrl]() {
             PublishProbeResult(errMsg, provider, defaultedBaseUrl, cancel);
         });

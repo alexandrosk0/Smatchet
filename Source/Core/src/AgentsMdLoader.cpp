@@ -1,15 +1,16 @@
 #include "AgentsMdLoader.h"
 
 #include "Logger.h"
+#include "Utf8RepairPure.h"
 
 #include <ghc/filesystem.hpp>
 
 #include <cstdint>
 #include <cstdio>
-#include <fstream>
 #include <limits>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace fs = ghc::filesystem;
@@ -94,8 +95,10 @@ bool ReadFileBytes(const std::string& path, std::string& out, std::size_t maxByt
     if (!fs::exists(path, ec) || ec) {
         return false;
     }
-    std::ifstream in(path, std::ios::binary);
+    // `path` is UTF-8. A narrow std::ifstream would read it in the ANSI code page on Windows.
+    fs::ifstream in(fs::path(path), std::ios::binary);
     if (!in.is_open()) {
+        LOG_WARN("AgentsMdLoader: '%s' exists but cannot be opened; its instructions are not used.", path.c_str());
         return false;
     }
     // Cap the read at min(maxBytes + 1, file_size): we still want one byte past
@@ -159,6 +162,11 @@ std::string LoadOneCapped(const std::string& path, std::size_t capBytes) {
         return std::string();
     }
     if (oversize) {
+        smatchet::utf8::TrimPartialTail(body);
+    }
+    // The text goes into the request's JSON, which refuses invalid UTF-8.
+    body = smatchet::utf8::ReplaceInvalid(std::move(body));
+    if (oversize) {
         // Resolve absolute path for the sentinel so multi-layer truncation messages
         // are distinguishable. Best-effort: a non-resolvable path is round-tripped
         // verbatim — the user still sees which layer was capped.
@@ -210,6 +218,29 @@ std::string FindProjectAgentsMd(const std::string& startDir, std::size_t maxDept
         dir = parent;
     }
     return std::string();
+}
+
+std::string LayerStamp(const std::string& globalPath, const std::string& projectPathOverride,
+                       bool autoDiscoverProject) {
+    std::string stamp;
+    const auto addFile = [&stamp](const std::string& path) {
+        stamp.append(path).push_back('|');
+        std::error_code timeEc;
+        std::error_code sizeEc;
+        const auto written = path.empty() ? fs::file_time_type() : fs::last_write_time(fs::path(path), timeEc);
+        const std::uintmax_t size = path.empty() ? 0 : fs::file_size(fs::path(path), sizeEc);
+        if (path.empty() || timeEc || sizeEc) {
+            stamp.append("absent\n");
+            return;
+        }
+        stamp.append(std::to_string(written.time_since_epoch().count())).push_back('|');
+        stamp.append(std::to_string(size)).push_back('\n');
+    };
+    addFile(globalPath);
+    addFile(projectPathOverride.empty() && autoDiscoverProject
+                ? FindProjectAgentsMd(std::string(), kDefaultWalkUpMaxDepth)
+                : projectPathOverride);
+    return stamp;
 }
 
 std::string LoadLayered(const std::string& globalPath, const std::string& projectPathOverride,

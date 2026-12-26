@@ -50,7 +50,9 @@
 #include "Ui/SmatchetDialogScope.h"
 #include "Ui/AiComposerPure.h"
 #include "Ui/SmatchetAiComposerUi.h"
+#include "Ui/SmatchetInput.h"
 #include "SmatchetLocalizedImGui.h"
+#include "StringUtil.h"
 // Routes all ImGui::* calls in this TU through the localization/wrapper namespace.
 #define ImGui SmatchetLocalizedImGui
 
@@ -202,18 +204,16 @@ void HydrateFromConfigOnce(AppController& app, UiDrawSession& d) {
     // and would leave the panel without the user's history for the whole session. So the read waits for the open, and
     // every later open that ends on the file (the Preferences Retry after a session-only start) reads it again. An open
     // is told apart by the controller's published-open counter, so one that happens while this panel is not drawn
-    // (another page of the mobile shell) is still noticed, and one that ends session-only again changes nothing.
+    // (another page of the mobile shell) is still noticed, and one that ends session-only again keeps the turns held
+    // here. The Retry clears `assistantHistoryHydrated` itself, so no reply is stored in the new file before this read.
     static unsigned s_seenOpenGeneration = 0;
     const unsigned openGeneration = app.LocalCacheOpenGeneration();
     if (app.IsLocalCacheOpening() || openGeneration == s_seenOpenGeneration) {
         return;
     }
-    const bool firstOpen = s_seenOpenGeneration == 0;
     s_seenOpenGeneration = openGeneration;
     if (app.GetLocalCacheStatus().State != smatchet::persistence::LocalCacheState::Ready) {
-        if (firstOpen) {
-            d.assistantHistoryHydrated = true; // a memory-only cache holds nothing to read; the panel is usable
-        }
+        d.assistantHistoryHydrated = true; // a memory-only cache holds nothing to read; the panel is usable
         return;
     }
     d.assistantHistoryHydrated = false; // gates Send and pin-toggle until the file's rows are in
@@ -226,6 +226,9 @@ void HydrateFromConfigOnce(AppController& app, UiDrawSession& d) {
     // a frame or more instead.
     const std::size_t cap =
         static_cast<std::size_t>(d.cfg.AssistantHistoryMaxRows > 0 ? d.cfg.AssistantHistoryMaxRows : 500);
+    // Turns no file has yet (a session-only start, then the Preferences Retry) follow the loaded rows and are
+    // stored with them. That holds for a reply still on its way too: one that ends before the rows are in joins
+    // the turns held here, one that ends later is stored like any other, below its question either way.
     // The worker cannot read d.cfg safely, so the cap is captured by value. Pillar 3: the worker captures `app`
     // by pointer; AppController outlives any panel frame because `~AppController` joins `chat_persist::Stop()`
     // before the LCM destructs, and `g_ui` is process-static. The posted callback may run after the panel was
@@ -235,20 +238,26 @@ void HydrateFromConfigOnce(AppController& app, UiDrawSession& d) {
     // Joined background-task pool, not a raw detached thread — the no-detach lint forbids that.
     // Joined at shutdown, which is exactly the lifetime guarantee the comment above relies on.
     app.LaunchBackgroundTask([appPtr, cap]() {
+        std::vector<AiMessage> loaded;
+        std::vector<std::int64_t> ids;
         try {
-            std::vector<AiMessage> loaded;
-            std::vector<std::int64_t> ids;
             appPtr->LoadAiChatMessages(cap, loaded, ids);
-            appPtr->PostCompletionToMainThread([loaded = std::move(loaded), ids = std::move(ids)]() mutable {
-                g_ui.assistantHistory = std::move(loaded);
-                g_ui.assistantHistoryRowIds = std::move(ids);
-                g_ui.assistantHistoryHydrated = true;
-            });
         } catch (...) {
-            // Graceful degradation — leave hydrated false so further dispatches no-op
-            // until the next session retries. The LCM already logged the LOG_WARN.
-            appPtr->PostCompletionToMainThread([]() { g_ui.assistantHistoryHydrated = true; });
+            // The panel stays usable without the older turns, and the turns held here are still stored.
+            LOG_WARN("AiAssistantUi: the stored chat history could not be read.");
+            loaded.clear();
+            ids.clear();
         }
+        appPtr->PostCompletionToMainThread([loaded = std::move(loaded), ids = std::move(ids)]() mutable {
+            const std::size_t firstNew = smatchet::ai::AiAppendUnstoredTurns(loaded, ids, g_ui.assistantHistory);
+            g_ui.assistantHistory = std::move(loaded);
+            g_ui.assistantHistoryRowIds = std::move(ids);
+            g_ui.assistantHistoryHydrated = true;
+            for (std::size_t i = firstNew; i < g_ui.assistantHistory.size(); ++i) {
+                smatchet::ai::chat_persist::EnqueueAppendAndTrim(g_ui.assistantHistory[i], i,
+                                                                 g_ui.cfg.AssistantHistoryMaxRows);
+            }
+        });
     });
 }
 
@@ -361,32 +370,6 @@ bool AiLayoutBasisChanged(float fontSize, float wrapWidth, float& lastFontSize, 
     return false;
 }
 
-// Helper: collapse newlines + truncate to a single-line preview for the pin strip
-// row label. ~80 chars matches the design doc; tail ellipsis added when truncated.
-std::string MakePinStripPreview(const std::string& body) {
-    constexpr std::size_t kMax = 80;
-    std::string preview;
-    preview.reserve((std::min)(body.size(), kMax + 4));
-    for (char c : body) {
-        if (preview.size() >= kMax) {
-            break;
-        }
-        if (c == '\n' || c == '\r' || c == '\t') {
-            // Collapse runs of whitespace into a single space so the preview
-            // reads as one continuous line.
-            if (!preview.empty() && preview.back() != ' ') {
-                preview.push_back(' ');
-            }
-        } else {
-            preview.push_back(c);
-        }
-    }
-    if (body.size() > preview.size()) {
-        preview.append("...");
-    }
-    return preview;
-}
-
 // Toggle the Pinned flag on a chat message and route the persistence side-effect
 // through the chat_persist worker. No-op (warn) when the row hasn't been
 // persisted yet (rowId == -1 means the worker hasn't reported back the SQLite
@@ -453,20 +436,27 @@ void DrawPinStripIfAny(UiDrawSession& d) {
             continue;
         }
         ImGui::PushID(static_cast<int>(i));
-        const std::string preview = MakePinStripPreview(m.Content);
+        const std::string preview = smatchet::ai::AiPinPreview(m.Content);
         const char* roleIcon = faLoaded ? ICON_FA_THUMBTACK : "*";
         const char* role = (m.Role == "user") ? "You" : "Assistant";
         // Render full-width Selectable so click anywhere triggers the jump.
         // The trailing X close button is laid out OVER the Selectable's right
         // edge via SameLine — same pattern as ImGui's CloseButton on tabs.
         char rowLabel[256];
-        std::snprintf(rowLabel, sizeof(rowLabel), "%s  %s: %s", roleIcon, role, preview.c_str());
+        std::snprintf(rowLabel, sizeof(rowLabel), "%s  %s: %s", roleIcon, role, preview.c_str()); // always fits
         const float closeBtnW =
             ImGui::CalcTextSize(faLoaded ? ICON_FA_XMARK : "X").x + ImGui::GetStyle().FramePadding.x * 2.0f;
         const float rowAvailW = ImGui::GetContentRegionAvail().x - closeBtnW - ImGui::GetStyle().ItemSpacing.x;
-        if (ImGui::Selectable(rowLabel, false, 0, ImVec2(rowAvailW, 0.0f))) {
+        // The text is drawn over the row, not used as its label: a label ends at the first "##", which is
+        // how most replies' headings start.
+        const ImVec2 textPos = ImGui::GetCursorScreenPos();
+        if (ImGui::Selectable("##pin", false, 0, ImVec2(rowAvailW, 0.0f))) {
             d.assistantScrollToMessageIndex = static_cast<int>(i);
         }
+        const ImVec2 rowMax = ImGui::GetItemRectMax();
+        const ImVec4 clip(textPos.x, textPos.y, rowMax.x, rowMax.y);
+        ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(), ImGui::GetFontSize(), textPos,
+                                            ImGui::GetColorU32(ImGuiCol_Text), rowLabel, nullptr, 0.0f, &clip);
         ImGui::SameLine();
         const char* closeLabel = faLoaded ? ICON_FA_XMARK : "X";
         if (ImGui::SmallButton(closeLabel)) {
@@ -744,8 +734,8 @@ void RenderHistoryTurn(AiHistoryDrawCtx& ctx, int messageIndex, const char* role
 
 // Consume the scroll-to-pinned-bookmark latch. Resizes + resets the per-message
 // Y-cache on a history-size change, then jumps the scroll-child to the target
-// message's last-known Y when available. Extracted verbatim from DrawHistoryArea.
-void ApplyScrollToPinnedLatch(UiDrawSession& d, std::vector<float>& messageYCache) {
+// message's last-known Y when available. True when it jumped on this frame.
+bool ApplyScrollToPinnedLatch(UiDrawSession& d, std::vector<float>& messageYCache) {
     if (messageYCache.size() != d.assistantHistory.size()) {
         messageYCache.assign(d.assistantHistory.size(), -1.0f);
     }
@@ -769,8 +759,30 @@ void ApplyScrollToPinnedLatch(UiDrawSession& d, std::vector<float>& messageYCach
             // navigated mid-history — pinning back to bottom on the next
             // frame would fight the bookmark jump.
             d.assistantAutoScrollAtTail = false;
+            return true;
         }
     }
+    return false;
+}
+
+// Keeps the history on its newest line while content grows, until the user scrolls up. Call at the end of
+// the history child. Nothing is decided on a frame that jumped to a bookmark: the jump lands on the next
+// one, so GetScrollY still reads the old position, usually the end, and following it would undo the jump.
+void FollowHistoryTail(UiDrawSession& d, bool jumpedThisFrame) {
+    static float s_expectedScrollY = 0.0f; // where the view is next frame if nobody moves it
+    const float scrollY = ImGui::GetScrollY();
+    const float scrollMax = ImGui::GetScrollMaxY();
+    if (jumpedThisFrame || d.assistantScrollToMessageIndex >= 0) {
+        s_expectedScrollY = scrollY;
+        return;
+    }
+    const smatchet::ai::AiTailFollow follow = smatchet::ai::AiDecideTailFollow(
+        d.assistantAutoScrollAtTail, scrollY, scrollMax, s_expectedScrollY, ImGui::GetTextLineHeightWithSpacing());
+    d.assistantAutoScrollAtTail = follow.armed;
+    if (follow.scrollToEnd) {
+        ImGui::SetScrollY(scrollMax);
+    }
+    s_expectedScrollY = follow.scrollToEnd ? scrollMax : scrollY;
 }
 
 void DrawHistoryArea(AppController& app, UiDrawSession& d, float availY) {
@@ -815,7 +827,7 @@ void DrawHistoryArea(AppController& app, UiDrawSession& d, float availY) {
         // (push_back grows; clear-chat / hydrate clears). Static is fine because
         // exactly one AI chat panel exists in the app at a time.
         static std::vector<float> s_messageYCache;
-        ApplyScrollToPinnedLatch(d, s_messageYCache);
+        const bool jumpedToPin = ApplyScrollToPinnedLatch(d, s_messageYCache);
         if (s_messageHashCache.size() != d.assistantHistory.size()) {
             s_messageHashCache.assign(d.assistantHistory.size(), 0u);
         }
@@ -864,17 +876,7 @@ void DrawHistoryArea(AppController& app, UiDrawSession& d, float availY) {
 
         SelectableText::End(selCtx);
 
-        // Tail tracking: update for next frame based on user's current scroll.
-        // Auto-scroll-to-tail re-pins when the user is already at the bottom.
-        const float scrollY = ImGui::GetScrollY();
-        const float scrollMax = ImGui::GetScrollMaxY();
-        const bool wasAtTail = d.assistantAutoScrollAtTail;
-        d.assistantAutoScrollAtTail = (scrollMax <= 0.0f) || (scrollY >= scrollMax - 1.0f);
-        if (wasAtTail && scrollMax > 0.0f && d.assistantScrollToMessageIndex < 0) {
-            // Don't auto-pin to tail when a bookmark jump is queued for next frame
-            // (e.g. Y-cache wasn't populated this frame); the bookmark wins.
-            ImGui::SetScrollY(scrollMax);
-        }
+        FollowHistoryTail(d, jumpedToPin);
     }
     ImGui::EndChild();
 }
@@ -913,21 +915,11 @@ void DrawContextBlockCheckboxes(UiDrawSession& d) {
     }
 }
 
-std::vector<AiContextBlock> BuildSendContext(AppController& app, const UiDrawSession& d,
-                                             const ViewDefinition* activeView) {
+std::vector<AiContextBlock> BuildSendContext(const UiDrawSession& d, const ViewDefinition* activeView) {
     AiContextBuilder::Inputs inputs;
     // AI auto-context targets the FOCUSED pane (ADR-0018 focused-pane semantics).
-    const GridPane& pane = d.focusedPane();
-    inputs.Tickets = app.GetActiveTicketsSnapshot();
-    inputs.SortedIndices = &pane.cachedSortedIndices;
-    inputs.SelectedRows = &pane.gridState.RectSel.Rows;
-    inputs.ActiveIssueId = pane.gridState.ActiveIssueId;
+    smatchet::ai::AiUsePaneRows(inputs, d.focusedPane());
     inputs.ActiveView = activeView;
-    // VisibleRows = the same sort-order list (capped internally at AiContextBuilder::RowsCap()). Phase B
-    // intentionally does not yet plumb the precise top-of-viewport range — using the
-    // sorted-index list gives a deterministic "top N rows" approximation matching the
-    // grid's natural rendering order.
-    inputs.VisibleRows = &pane.cachedSortedIndices;
     inputs.EnableSelection = d.cfg.AssistantContextBlockSelection;
     inputs.EnableVisibleRows = d.cfg.AssistantContextBlockVisibleRows;
     inputs.EnableActiveTicket = d.cfg.AssistantContextBlockActiveTicket;
@@ -1081,7 +1073,7 @@ void SeedInputBufferFromModel(UiDrawSession& d) {
 // the genuine byte counts that will leave the machine — not an estimate. The
 // audit-trail body is the deferred sentinel here; its row is flagged deferred by
 // BuildOutboundConsentRows and excluded from the displayed total.
-smatchet::ai::OutboundConsentInputs MeasureOutboundConsentInputs(AppController& app, const UiDrawSession& d,
+smatchet::ai::OutboundConsentInputs MeasureOutboundConsentInputs(const UiDrawSession& d,
                                                                  const ViewDefinition* activeView) {
     smatchet::ai::OutboundConsentInputs in;
     in.EnableSelection = d.cfg.AssistantContextBlockSelection;
@@ -1089,7 +1081,7 @@ smatchet::ai::OutboundConsentInputs MeasureOutboundConsentInputs(AppController& 
     in.EnableActiveTicket = d.cfg.AssistantContextBlockActiveTicket;
     in.EnableActiveView = d.cfg.AssistantContextBlockActiveView;
     in.EnableAuditTrail = d.cfg.AssistantContextBlockAuditTrail;
-    const std::vector<AiContextBlock> blocks = BuildSendContext(app, d, activeView);
+    const std::vector<AiContextBlock> blocks = BuildSendContext(d, activeView);
     for (std::vector<AiContextBlock>::const_iterator it = blocks.begin(); it != blocks.end(); ++it) {
         const std::size_t n = it->Body.size();
         if (it->Name == "selected_tickets") {
@@ -1111,7 +1103,7 @@ smatchet::ai::OutboundConsentInputs MeasureOutboundConsentInputs(AppController& 
 // successful ack append the user message to history + arm autoscroll. Returns
 // whether the turn was taken. The message box is the caller's: the text can come
 // from it or from the message that waited for the last reply.
-bool SendAiTurn(AppController& app, UiDrawSession& d, const ViewDefinition* activeView, AiAssistantController* ctrl,
+bool SendAiTurn(UiDrawSession& d, const ViewDefinition* activeView, AiAssistantController* ctrl,
                 const std::string& text) {
     // NOTE — the previous implementation flipped `assistantInFlight = true`
     // here unconditionally, BEFORE calling `ctrl->Submit(...)`. When Submit
@@ -1129,14 +1121,14 @@ bool SendAiTurn(AppController& app, UiDrawSession& d, const ViewDefinition* acti
         return false;
     }
     const uint64_t turnGen = ++d.assistantTurnGen;
-    std::vector<AiContextBlock> context = BuildSendContext(app, d, activeView);
+    std::vector<AiContextBlock> context = BuildSendContext(d, activeView);
     // Phase C: build the 5-block auto-context snapshot on the UI thread (where
     // all the source state lives) and pass it through Submit. The controller
     // then concatenates these + the agents.md prefix on the worker before
     // calling IAiClient::SendStreaming. Disabled blocks contribute empty bodies
     // — the controller skips empty-body entries when emitting tag wrappers.
     const bool accepted =
-        ctrl->Submit(turnGen, text, std::move(context), d.assistantPerTurnModel, d.assistantPerTurnEffort);
+        ctrl->Submit(turnGen, text, std::move(context), d.assistantPerTurnModel, d.assistantPerTurnEffort, true);
     if (!accepted) {
         // Submit rejected the turn (no live client or controller shutting
         // down). Roll back the turn-gen bump so a subsequent successful
@@ -1151,11 +1143,11 @@ bool SendAiTurn(AppController& app, UiDrawSession& d, const ViewDefinition* acti
     }
     d.assistantInFlight = true;
     d.assistantStreamBuf.clear();
-    d.assistantLastError.clear();
     AiMessage userMsg;
     userMsg.Role = "user";
     userMsg.Content = text;
     userMsg.CreatedAtUnixMs = smatchet::ai::NowUnixMs();
+    userMsg.SentTo = ctrl->Destination();
     // Phase 3 of ai-chat-claude-desktop-parity. Take an Append snapshot BEFORE
     // moving the message into the history vector — the worker copy survives
     // independently of the UI state. Grow `assistantHistoryRowIds` in lock-step
@@ -1176,8 +1168,7 @@ bool SendAiTurn(AppController& app, UiDrawSession& d, const ViewDefinition* acti
 }
 
 // Send what is in the message box. The box is emptied only once the turn is taken.
-void DispatchAiSend(AppController& app, UiDrawSession& d, const ViewDefinition* activeView,
-                    AiAssistantController* ctrl) {
+void DispatchAiSend(UiDrawSession& d, const ViewDefinition* activeView, AiAssistantController* ctrl) {
     // First-send outbound-context consent gate (security.md 2026-05-17 P2). On a
     // fresh profile, before any provider POST, disclose exactly which workspace
     // blocks (and how many bytes) are about to leave the machine. Measure the
@@ -1186,12 +1177,11 @@ void DispatchAiSend(AppController& app, UiDrawSession& d, const ViewDefinition* 
     // button records consent (persisted) and re-enters DispatchAiSend, where the
     // gate now passes and the turn sends with the user's text still in place.
     if (ctrl != nullptr && smatchet::ai::ShouldRequireOutboundConsent(d.cfg.AssistantOutboundConsentShown)) {
-        d.assistantConsentRows =
-            smatchet::ai::BuildOutboundConsentRows(MeasureOutboundConsentInputs(app, d, activeView));
+        d.assistantConsentRows = smatchet::ai::BuildOutboundConsentRows(MeasureOutboundConsentInputs(d, activeView));
         ImGui::OpenPopup(kOutboundConsentPopupId);
         return;
     }
-    if (SendAiTurn(app, d, activeView, ctrl, d.assistantInputBuf)) {
+    if (SendAiTurn(d, activeView, ctrl, d.assistantInputBuf)) {
         smatchet::ai::AiComposerSetText(d, std::string());
     }
 }
@@ -1205,7 +1195,7 @@ void AdvanceQueuedMessage(AppController& app, UiDrawSession& d, const ViewDefini
     const bool canSend = ctrl != nullptr && d.assistantHistoryHydrated &&
                          !smatchet::ai::ShouldRequireOutboundConsent(d.cfg.AssistantOutboundConsentShown);
     smatchet::ai::AiComposerAdvanceQueue(d, canSend, app.IsWindowFocused(), [&](const std::string& text) {
-        return SendAiTurn(app, d, activeView, ctrl, text);
+        return SendAiTurn(d, activeView, ctrl, text);
     });
 }
 
@@ -1227,8 +1217,7 @@ void StopReply(UiDrawSession& d, AiAssistantController* ctrl) {
 // accept it records consent (persisted) and re-enters DispatchAiSend so the same
 // turn dispatches; on cancel it leaves consent unset (modal re-shows next
 // attempt) with the typed text intact.
-void DrawOutboundConsentModal(AppController& app, UiDrawSession& d, const ViewDefinition* activeView,
-                              AiAssistantController* ctrl) {
+void DrawOutboundConsentModal(UiDrawSession& d, const ViewDefinition* activeView, AiAssistantController* ctrl) {
     // Keys: smatchet::ui::ConfirmFooter. A consent prompt, so Cancel takes the keyboard on open and Enter
     // cancels (the typed message stays); sending needs a deliberate click or Tab to the button.
     static smatchet::ui::DialogScopeState s_consentDialog;
@@ -1260,7 +1249,8 @@ void DrawOutboundConsentModal(AppController& app, UiDrawSession& d, const ViewDe
                            "grid pane — issue ids, summaries, statuses and field values already visible on screen. "
                            "audit_trail (off by default) additionally includes assignee emails and freeform comments. "
                            "Your global/project agents.md is prepended as the system prompt, and your typed message is "
-                           "sent verbatim. Nothing else leaves this machine.");
+                           "sent verbatim, with the earlier questions and replies of this conversation that went to "
+                           "the same provider and model since Smatchet started. Nothing else leaves this machine.");
         ImGui::TreePop();
     }
     ImGui::Spacing();
@@ -1270,7 +1260,7 @@ void DrawOutboundConsentModal(AppController& app, UiDrawSession& d, const ViewDe
         d.cfg.AssistantOutboundConsentShown = true;
         ScheduleConfigSaveDetached(d.cfg);
         ImGui::CloseCurrentPopup();
-        DispatchAiSend(app, d, activeView, ctrl);
+        DispatchAiSend(d, activeView, ctrl);
     }
     smatchet::ui::EndDialog(s_consentDialog);
 }
@@ -1360,10 +1350,10 @@ void LeaveAssistantInput() {
 }
 
 // Send what is in the box, or have it wait for the reply that is coming in. `onItsOwn`: the auto-send does it.
-void SubmitBox(AppController& app, UiDrawSession& d, const ViewDefinition* activeView, AiAssistantController* ctrl,
+void SubmitBox(UiDrawSession& d, const ViewDefinition* activeView, AiAssistantController* ctrl,
                smatchet::ai::AiSubmitAction action, bool onItsOwn = false) {
     if (action == smatchet::ai::AiSubmitAction::Send) {
-        DispatchAiSend(app, d, activeView, ctrl);
+        DispatchAiSend(d, activeView, ctrl);
     } else if (action == smatchet::ai::AiSubmitAction::Queue) {
         smatchet::ai::AiComposerQueueBox(d, onItsOwn);
     } else if (action == smatchet::ai::AiSubmitAction::QueueFull) {
@@ -1372,8 +1362,8 @@ void SubmitBox(AppController& app, UiDrawSession& d, const ViewDefinition* activ
 }
 
 // The Send button (Queue while a reply is coming in), Cancel for the reply, and the key hint.
-void DrawSendAndCancel(AppController& app, UiDrawSession& d, const ViewDefinition* activeView,
-                       AiAssistantController* ctrl, smatchet::ai::AiSubmitAction action) {
+void DrawSendAndCancel(UiDrawSession& d, const ViewDefinition* activeView, AiAssistantController* ctrl,
+                       smatchet::ai::AiSubmitAction action) {
     const bool disabled =
         action == smatchet::ai::AiSubmitAction::Ignore || action == smatchet::ai::AiSubmitAction::QueueFull;
     ImGui::BeginDisabled(disabled);
@@ -1395,7 +1385,7 @@ void DrawSendAndCancel(AppController& app, UiDrawSession& d, const ViewDefinitio
         }
     }
     if (pressed && !smatchet::ai::AiComposerRunSlashCommand(d, true)) {
-        SubmitBox(app, d, activeView, ctrl, action);
+        SubmitBox(d, activeView, ctrl, action);
     }
 
     // Compact help so the keybinding is discoverable on first view.
@@ -1479,7 +1469,7 @@ bool DrawInputAndButtons(AppController& app, UiDrawSession& d, const ViewDefinit
             ImGui::SetKeyboardFocusHere(-1);
         }
     } else if (enterSubmitted && submitAction() != smatchet::ai::AiSubmitAction::Ignore) {
-        SubmitBox(app, d, activeView, ctrl, submitAction());
+        SubmitBox(d, activeView, ctrl, submitAction());
         // Re-focus the same multiline input so the user can keep typing without
         // clicking back in. -1 targets the previously-submitted item.
         ImGui::SetKeyboardFocusHere(-1);
@@ -1497,15 +1487,15 @@ bool DrawInputAndButtons(AppController& app, UiDrawSession& d, const ViewDefinit
         smatchet::ai::AiComposerStartAutoSend(d);
     }
     if (smatchet::ai::AiComposerAutoSendDue(d, app.IsWindowFocused())) {
-        SubmitBox(app, d, activeView, ctrl, submitAction(), /*onItsOwn=*/true);
+        SubmitBox(d, activeView, ctrl, submitAction(), /*onItsOwn=*/true);
     }
 
-    DrawSendAndCancel(app, d, activeView, ctrl, submitAction());
+    DrawSendAndCancel(d, activeView, ctrl, submitAction());
 
     // Render the first-send consent modal here so it shares this window's id
     // stack with the OpenPopup raised inside DispatchAiSend's gate. No-op until
     // the gate opens it.
-    DrawOutboundConsentModal(app, d, activeView, ctrl);
+    DrawOutboundConsentModal(d, activeView, ctrl);
 
     return submittedByKey;
 }
@@ -1515,10 +1505,15 @@ bool DrawInputAndButtons(AppController& app, UiDrawSession& d, const ViewDefinit
 void DrawAssistantHeaderRow(AppController& app, UiDrawSession& d) {
     // Header strip: provider + swap-side toggle.
     {
-        AiAssistantController* ctrl = app.HasAiAssistantController() ? &app.GetAiAssistantController() : nullptr;
-        const std::string provider = ctrl ? ctrl->GetActiveProviderName() : std::string();
-        if (!provider.empty()) {
-            ImGui::TextDisabled("(%s)", provider.c_str());
+        if (app.HasAiAssistantController()) {
+            // The one chosen in Preferences, which is the one the next message goes to. Without the examples in
+            // brackets some names carry: the buttons after it must stay in view in a narrow side bar.
+            const char* const name = AiClientFactory::DisplayName(AiProviderFromKind(d.cfg.AiProviderKind));
+            const char* const examples = std::strstr(name, " (");
+            const std::size_t shown =
+                examples != nullptr ? static_cast<std::size_t>(examples - name) : std::strlen(name);
+            ImGui::TextDisabled("(%.*s)", static_cast<int>(shown), name);
+            ImGui::SetItemTooltip("%s", name);
         } else {
             ImGui::TextDisabled("(no provider)");
         }
@@ -1650,11 +1645,11 @@ void DrawPerTurnModelEffortRow(UiDrawSession& d) {
     if (modelRes.useFreeformInput) {
         // Provider has no published catalog (Ollama variants). Free-form
         // InputText sized to look like the Combo above.
-        char modelBuf[256] = {};
-        std::snprintf(modelBuf, sizeof(modelBuf), "%s", d.assistantPerTurnModel.c_str());
-        if (ImGui::InputTextWithHint("##AiTurnModel", "<default model>", modelBuf, sizeof(modelBuf))) {
-            d.assistantPerTurnModel = modelBuf;
-        }
+        // Over the string itself: a local buffer would be the target of a dictation that ends after this
+        // draw, which writes to it once it is gone.
+        SmatchetInput::TextOptions opts;
+        opts.hint = "<default model>";
+        SmatchetInput::Text("##AiTurnModel", d.assistantPerTurnModel, opts);
         ImGui::SetItemTooltip("Per-turn model override. Leave blank to use the Preferences-saved value for this "
                               "provider.");
     } else {
@@ -1679,8 +1674,9 @@ void DrawPerTurnModelEffortRow(UiDrawSession& d) {
     ImGui::SetItemTooltip("Per-turn OpenAI `reasoning_effort` override.");
     ImGui::SameLine();
     SmatchetHelpMarker::Render("ai.turn_effort.help",
-                               "Per-turn reasoning effort. Applied as the OpenAI `reasoning_effort` parameter; "
-                               "providers that don't understand the param ignore it.");
+                               "How long a reasoning model thinks, for the next messages. Sent to OpenAI reasoning "
+                               "models (o-series, GPT-5 and later), DeepSeek and local OpenAI-compatible "
+                               "servers; other models do not get it.");
 }
 
 // Phase 7 of ai-chat-claude-desktop-parity. Copy-toast strip — ghosted 1-line

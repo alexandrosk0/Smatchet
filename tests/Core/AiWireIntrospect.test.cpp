@@ -49,7 +49,7 @@ AiClientConfig MakeCfg(const std::string& base) {
 } // namespace
 
 TEST_CASE("OpenAi wire body: full system+history, default max_tokens, temperature omitted when unset") {
-    const nlohmann::json b = OpenAiBuildChatBodyJson(MakeReq());
+    const nlohmann::json b = OpenAiBuildChatBodyJson(MakeCfg("http://host:1234"), MakeReq());
     CHECK(b["model"] == "model-x");
     CHECK(b["stream"] == true);
     CHECK(b["max_tokens"] == 4096); // unset -> client default cap
@@ -64,9 +64,50 @@ TEST_CASE("OpenAi wire body: full system+history, default max_tokens, temperatur
 TEST_CASE("OpenAi emits temperature only when set") {
     AiChatRequest r = MakeReq();
     r.Temperature = 0.7f;
-    const nlohmann::json b = OpenAiBuildChatBodyJson(r);
+    const nlohmann::json b = OpenAiBuildChatBodyJson(MakeCfg("http://host:1234"), r);
     REQUIRE(b.find("temperature") != b.end());
     CHECK(b["temperature"].get<float>() == doctest::Approx(0.7f));
+}
+
+TEST_CASE("OpenAi wire body: OpenAI's own API gets max_completion_tokens, compatible servers max_tokens (#3141)") {
+    AiChatRequest r = MakeReq();
+    r.Model = "gpt-4o-mini";
+    for (const char* base : {"", "https://api.openai.com", "https://api.openai.com/v1"}) {
+        CAPTURE(base);
+        const nlohmann::json b = OpenAiBuildChatBodyJson(MakeCfg(base), r);
+        CHECK(b.value("max_completion_tokens", 0) == 4096);
+        CHECK_FALSE(b.contains("max_tokens"));
+    }
+    r.Model = "qwen3";
+    CHECK(OpenAiBuildChatBodyJson(MakeCfg("http://host:1234"), r).contains("max_tokens"));
+    CHECK(OpenAiBuildChatBodyJson(MakeCfg("https://api.deepseek.com"), r).contains("max_tokens"));
+
+    // A reasoning model rejects max_tokens behind a gateway too, and its cap also covers the hidden reasoning.
+    r.Model = "o3";
+    const nlohmann::json b = OpenAiBuildChatBodyJson(MakeCfg("https://gateway.example"), r);
+    CHECK_FALSE(b.contains("max_tokens"));
+    CHECK(b.value("max_completion_tokens", 0) > 4096);
+    r.MaxTokens = 77;
+    CHECK(OpenAiBuildChatBodyJson(MakeCfg(""), r).value("max_completion_tokens", 0) == 77);
+}
+
+TEST_CASE("OpenAi wire body: reasoning_effort only where it is accepted (#3318)") {
+    AiChatRequest r = MakeReq();
+    r.ReasoningEffort = "high";
+    const auto sent = [&r](const char* base, const char* model) {
+        r.Model = model;
+        return OpenAiBuildChatBodyJson(MakeCfg(base), r).contains("reasoning_effort");
+    };
+    CHECK_FALSE(sent("", "gpt-4o-mini")); // the default model
+    CHECK_FALSE(sent("", "gpt-5-chat-latest"));
+    CHECK_FALSE(sent("https://gateway.example", "gpt-4o"));
+    CHECK(sent("", "gpt-5.4-mini"));
+    CHECK(sent("", "o3"));
+    CHECK(sent("http://127.0.0.1:1234", "qwen3"));
+    CHECK(sent("http://127.0.0.1:1234", "gpt-oss-20b"));
+    CHECK(sent("https://api.deepseek.com", "deepseek-v4-pro"));
+    r.ReasoningEffort = "auto";
+    CHECK_FALSE(sent("", "o3"));
 }
 
 TEST_CASE("OpenAi chat URL strips a trailing /v1 (single-source with the client)") {
@@ -108,17 +149,4 @@ TEST_CASE("Chat URLs collapse a base URL's repeated trailing slashes") {
     CHECK(OpenAiResolveChatUrl(MakeCfg("http://host:1234/v1//")) == "http://host:1234/v1/chat/completions");
     CHECK(AnthropicResolveChatUrl(MakeCfg("https://proxy.example//")) == "https://proxy.example/v1/messages");
     CHECK(OllamaNativeResolveChatUrl(MakeCfg("http://localhost:11434///")) == "http://localhost:11434/api/chat");
-}
-
-TEST_CASE("OpenAi wire body: max_tokens and the chosen reasoning_effort are sent whatever the model (#3141, #3318)") {
-    AiChatRequest r = MakeReq();
-    r.ReasoningEffort = "high";
-    for (const char* model : {"gpt-4o-mini", "o3", "qwen3"}) {
-        CAPTURE(model);
-        r.Model = model;
-        const nlohmann::json b = OpenAiBuildChatBodyJson(r);
-        CHECK(b.value("max_tokens", 0) == 4096); // pinned bug: a reasoning model rejects it
-        CHECK_FALSE(b.contains("max_completion_tokens"));
-        CHECK(b.value("reasoning_effort", std::string()) == "high"); // pinned bug: gpt-4o-mini rejects it
-    }
 }

@@ -477,9 +477,7 @@ void AiComposerAdvanceQueue(UiDrawSession& d, bool canSend, bool appFocused,
     if (s_box.Queued.empty() || s_box.QueueHeld) {
         return;
     }
-    const bool complete = !d.assistantHistory.empty() &&
-                          AiLastReplyComplete(d.assistantHistory.back().Role, d.assistantHistory.back().Content);
-    const AiQueueStep step = DecideAiQueueStep(d.assistantInFlight, complete, canSend);
+    const AiQueueStep step = DecideAiQueueStep(d.assistantInFlight, d.assistantLastTurnComplete, canSend);
     if (step == AiQueueStep::Wait) {
         return;
     }

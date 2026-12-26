@@ -159,7 +159,6 @@ set(_SMATCHET_AI_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/src/AiContextBuilder.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/src/AiEndpointSanitize.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/src/AiModelCatalog.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/src/AiModelSignature.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/src/AiNdjsonParser.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/src/AiPrefsTestConnection.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/src/AiPrefsValidator.cpp"

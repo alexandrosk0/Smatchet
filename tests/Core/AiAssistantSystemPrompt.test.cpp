@@ -152,19 +152,4 @@ TEST_CASE("ComposeSystemPrompt: data-not-instructions preamble present iff a blo
     CHECK(some.find(smatchet::ai::pure::ContextDataNotInstructionsLine()) != std::string::npos);
 }
 
-TEST_CASE("ResolveChatModel: non-empty override always wins") {
-    const std::string out = smatchet::ai::pure::ResolveChatModel(AiProvider::OpenAi, "override-model", "openai-cfg",
-                                                                 "anthropic-cfg", "ollama-cfg", "deepseek-cfg");
-    CHECK(out == "override-model");
-}
-
-TEST_CASE("ResolveChatModel: provider maps to its configured model when no override") {
-    const std::string empty;
-    CHECK(smatchet::ai::pure::ResolveChatModel(AiProvider::OpenAi, empty, "o", "a", "ol", "d") == "o");
-    CHECK(smatchet::ai::pure::ResolveChatModel(AiProvider::Anthropic, empty, "o", "a", "ol", "d") == "a");
-    CHECK(smatchet::ai::pure::ResolveChatModel(AiProvider::OllamaNative, empty, "o", "a", "ol", "d") == "ol");
-    CHECK(smatchet::ai::pure::ResolveChatModel(AiProvider::OllamaOpenAiCompat, empty, "o", "a", "ol", "d") == "ol");
-    CHECK(smatchet::ai::pure::ResolveChatModel(AiProvider::DeepSeek, empty, "o", "a", "ol", "d") == "d");
-}
-
 #endif // SMATCHET_WITH_AI

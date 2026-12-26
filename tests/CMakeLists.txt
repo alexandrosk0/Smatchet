@@ -579,7 +579,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         #     cpr edge broken by tests/support/FakeAiClientFactory.cpp (the real AiClientFactory →
         #     Anthropic/OpenAi/Ollama clients → cpr is NOT linked); the test injects StubAiClient via
         #     SetTestOverride + a FakeAiAssistantUiState. The closure (AiContextBuilder/AgentsMdLoader/
-        #     AiModelSignature/AiEndpointPolicy/AiEndpointSanitize/AiChatTimestamp/SmatchetChatPersistWorker)
+        #     AiEndpointPolicy/AiEndpointSanitize/AiChatTimestamp/SmatchetChatPersistWorker)
         #     is cpr/ImGui-free; BackendAuditTrail + ConfigManager already linked above. Needs
         #     SMATCHET_WITH_AI (target-wide below — ConfigManager carries one AI-gated field).
         Core/AiAssistantStreamHandoff.test.cpp
@@ -589,7 +589,6 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         "${CMAKE_SOURCE_DIR}/Source/Core/src/AiAssistantController.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/AiContextBuilder.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/AgentsMdLoader.cpp"
-        "${CMAKE_SOURCE_DIR}/Source/Core/src/AiModelSignature.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/AiEndpointPolicy.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/AiEndpointSanitize.cpp"
         # AiAssistantController now resolves its per-turn AiClientConfig through the
@@ -1381,7 +1380,6 @@ add_executable(SmatchetTests
     # leading {role:"system"} message, not the ignored top-level `system` field.
     Core/OllamaRequestBody.test.cpp
     Core/AiModelCatalog.test.cpp
-    Core/AiModelSignature.test.cpp
     # Pure helpers extracted from AiAssistantController::RunRequest (monoliths
     # decomposition). Header-only — the helpers are `inline` in
     # AiAssistantController.h; no extra .cpp source.
@@ -2140,7 +2138,6 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/AgentsMdLoader.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/AiContextBuilder.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/AiModelCatalog.cpp"
-    "${CMAKE_SOURCE_DIR}/Source/Core/src/AiModelSignature.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/AiPrefsValidator.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Standalone/CliArgCoercion.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Standalone/CliExitCodes.cpp"

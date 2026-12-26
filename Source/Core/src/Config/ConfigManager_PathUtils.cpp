@@ -650,6 +650,69 @@ std::string ConfigManager::GetPlatformSharedUserDataDirectory() {
 #endif
 }
 
+namespace smatchet {
+namespace config_detail {
+
+namespace {
+
+#if defined(_WIN32)
+// The value of an environment variable as UTF-8; empty when it is not set.
+std::string EnvironmentUtf8(const wchar_t* name) {
+    const DWORD size = ::GetEnvironmentVariableW(name, nullptr, 0);
+    if (size == 0) {
+        return std::string();
+    }
+    std::wstring wide(size, L'\0');
+    const DWORD length = ::GetEnvironmentVariableW(name, &wide[0], size);
+    if (length == 0 || length >= size) {
+        return std::string();
+    }
+    const int bytes =
+        ::WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), static_cast<int>(length), nullptr, 0, nullptr, nullptr);
+    if (bytes <= 0) {
+        return std::string();
+    }
+    std::string out(static_cast<std::size_t>(bytes), '\0');
+    ::WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), static_cast<int>(length), &out[0], bytes, nullptr, nullptr);
+    return out;
+}
+#endif
+
+// GetPlatformSharedUserDataDirectory reads the environment in the ANSI code page on Windows. That spelling decides
+// where existing users' settings are, so it stays; this one names the same folder as the user sees it.
+std::string SharedUserDataDirectoryUtf8() {
+#if defined(_WIN32)
+    if (GetPlatformSharedOverrideRef().empty()) {
+        std::string base = EnvironmentUtf8(L"LOCALAPPDATA");
+        if (base.empty()) {
+            base = EnvironmentUtf8(L"APPDATA");
+        }
+        return base.empty() ? std::string() : NormalizeDirectoryPath(base + "\\Smatchet");
+    }
+#endif
+    return ConfigManager::GetPlatformSharedUserDataDirectory();
+}
+
+} // namespace
+
+std::string DefaultAgentsMdPath() {
+    const std::string shared = SharedUserDataDirectoryUtf8();
+    if (shared.empty()) {
+        return std::string();
+    }
+    const std::string path = shared + "agents.md";
+    try {
+        (void)nlohmann::json(path).dump(); // the check a save makes
+    } catch (const nlohmann::json::type_error&) {
+        LOG_DEBUG("ConfigManager: the shared data folder's name is not UTF-8; no default agents.md path");
+        return std::string();
+    }
+    return path;
+}
+
+} // namespace config_detail
+} // namespace smatchet
+
 namespace {
 
 // File name of a user config that was read but holds no JSON object, until the UI takes it. Guarded by

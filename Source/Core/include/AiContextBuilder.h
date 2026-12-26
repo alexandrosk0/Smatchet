@@ -13,8 +13,8 @@
 struct ViewDefinition;
 
 /// Snapshot-builder for the 5 auto-context blocks injected into the AI system prompt.
-/// Threading: **UI-thread only**. Reads from `AppController::GetActiveTicketsSnapshot()`,
-/// `SpreadsheetState::RectSel.Rows`, `SpreadsheetState::ActiveIssueId`, the cached sort
+/// Threading: **UI-thread only**. Reads from the focused pane's `ticketsSnapshot`,
+/// `SpreadsheetState::RectSel.Rows`, `SpreadsheetState::ActiveIssueId`, the pane's shown-row
 /// order, and the active view definition. These all live on UI-owned state. The
 /// builder takes a const snapshot once and hands the resulting `std::vector<AiContextBlock>`
 /// to the worker via the controller's queue, which is the threading-safe hand-off
@@ -39,16 +39,15 @@ std::size_t AuditCap();
 constexpr const char* kDeferredAuditTrailSentinel = "__SMATCHET_DEFERRED__";
 
 struct Inputs {
-    /// Active tickets snapshot (typically obtained via
-    /// `AppController::GetActiveTicketsSnapshot()` on the UI thread). May be null in
+    /// The snapshot the row indices below refer to (the grid pane's `ticketsSnapshot`). May be null in
     /// pure-logic tests — the builder degrades gracefully and emits empty bodies for
     /// ticket-dependent blocks when the snapshot is unavailable.
     std::shared_ptr<const std::vector<CachedTicket>> Tickets;
-    /// Sort-order indices into the active ticket snapshot (UI-side cache). Used by the
-    /// Selection + VisibleRows blocks to map `RectSel.Rows` (sort-order indices) back
-    /// to the underlying CachedTicket entries.
+    /// The rows the grid shows, in order, as indices into `Tickets` (the pane's `filteredIndices`). The
+    /// Selection block maps `RectSel.Rows` through it. Not the pane's `cachedSortedIndices`: that still
+    /// holds the rows the search box and hide-parents dropped, so a selected row would name another ticket.
     const std::vector<std::size_t>* SortedIndices = nullptr;
-    /// Whole-row selection set from the grid. Sort-order indices.
+    /// Whole-row selection set from the grid. Shown-row indices: positions in `SortedIndices`.
     const std::set<int>* SelectedRows = nullptr;
     /// Currently-active ticket id (one of the `CachedTicket::id` values). Empty means
     /// "no ticket focused" — the ActiveTicket block emits an empty body in that case.
@@ -61,9 +60,8 @@ struct Inputs {
     const CachedTicket* PreResolvedActiveTicket = nullptr;
     /// Snapshot of the currently-active view. May be null when no view is active.
     const ViewDefinition* ActiveView = nullptr;
-    /// First N rows of the visible-rows cap mapped to the same sort-order indices.
-    /// Pass `SortedIndices` again if you want all sorted rows; the builder caps
-    /// internally at `RowsCap()` rows.
+    /// Rows for the VisibleRows block, as indices into `Tickets`. Pass the same vector as
+    /// `SortedIndices` for the rows shown from the top; the builder caps at `RowsCap()` rows.
     const std::vector<std::size_t>* VisibleRows = nullptr;
     /// Per-block enable flags (mirrors the 5 `cfg.AssistantContextBlock*` bools).
     bool EnableSelection = true;
@@ -96,7 +94,7 @@ std::string MergeEnabled(const Inputs& in);
 // ---- Pure helpers exposed for tests (no AppController coupling) ----------
 
 /// Render a single block's body for the Selection block: at most `RowsCap()` rows,
-/// dereferenced via the provided tickets list + sort-order indices.
+/// dereferenced via the provided tickets list + shown-row indices.
 std::string BuildSelectionBody(const std::vector<CachedTicket>& tickets, const std::vector<std::size_t>& sortedIndices,
                                const std::set<int>& selectedRows);
 

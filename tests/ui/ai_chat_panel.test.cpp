@@ -27,6 +27,7 @@
 #include "Commands/Scenarios/IScenario.h"
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "ConfigManager.h"
+#include "DictationInsertionRouter.h"
 #include "IconsFontAwesome6.h"         // ICON_FA_COPY, ICON_FA_THUMBTACK — mirror the production button labels
 #include "SmatchetChatPersistWorker.h" // chat_persist::EnqueueAppendAndTrim / Enqueue(ClearAll)
 #include "SmatchetImGuiFonts.h"        // SmatchetAreFaIconsLoaded
@@ -43,6 +44,7 @@
 #include "imgui_te_engine.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <memory>
@@ -650,9 +652,6 @@ void RegisterEscIdleNoCaretNoOp(ImGuiTestEngine* engine) {
     };
 }
 
-// The cases below pin what the panel does today. "Pinned bug" marks behaviour that an open Issue calls wrong: its fix
-// changes that expectation here.
-
 // ---- The history's tail following (GitHub Issue #3188).
 
 // The scrolling child that holds the chat turns, or nullptr while it is not drawn.
@@ -712,8 +711,8 @@ bool ReachesNewestLine(ImGuiTestContext* ctx) {
         30);
 }
 
-void RegisterHistoryTailFollowing(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "History_TailFollowingAsItIs");
+void RegisterHistoryScrollUpStays(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "History_ScrollUpStaysWhileTextArrives");
     t->TestFunc = [](ImGuiTestContext* ctx) {
         if (SmatchetActiveUiTestAppController() == nullptr) {
             ctx->LogInfo("SKIP: app not booted");
@@ -723,22 +722,38 @@ void RegisterHistoryTailFollowing(ImGuiTestEngine* engine) {
         const bool ready = OpenLongConversation(ctx, saved);
         IM_CHECK_NO_RET(ready);
         if (ready) {
-            // One scroll up from the end is undone at once.
-            if (ImGuiWindow* h = HistoryChild()) {
-                ImGui::SetScrollY(h, 0.0f);
-            }
-            ctx->Yield(3);
-            IM_CHECK_NO_RET(ReachesNewestLine(ctx)); // pinned bug
-
-            // Messages that arrive while the view is at the end leave it behind. #3188 does not name this one, but
-            // its proposed fix changes it.
+            ImGuiWindow* const h = HistoryChild(); // drawn: the wait above saw it
+            // Text that arrives while the view is at the end keeps the newest line in view.
             for (int i = 0; i < 5; ++i) {
                 AppendTurn();
                 ctx->Yield();
             }
-            IM_CHECK_NO_RET(!ReachesNewestLine(ctx));
+            IM_CHECK_NO_RET(ReachesNewestLine(ctx));
 
-            // A send arms the following again.
+            // One small scroll up is enough to stay up, also while more text arrives.
+            const float up = h->Scroll.y - 60.0f;
+            ImGui::SetScrollY(h, up);
+            ctx->Yield(2);
+            const float endBefore = h->ScrollMax.y;
+            for (int i = 0; i < 5; ++i) {
+                AppendTurn();
+                ctx->Yield();
+            }
+            IM_CHECK_GT_NO_RET(h->ScrollMax.y, endBefore); // it did grow
+            IM_CHECK_LE_NO_RET(std::fabs(h->Scroll.y - up), 2.0f);
+
+            // Back at the end, following resumes.
+            ctx->Yield(2); // ScrollMax counts the last added turn one frame late
+            ImGui::SetScrollY(h, h->ScrollMax.y);
+            ctx->Yield(2);
+            AppendTurn();
+            ctx->Yield(2); // the new turn is laid out, so the old end is no longer the newest line
+            IM_CHECK_NO_RET(ReachesNewestLine(ctx));
+
+            // A send arms the following from anywhere.
+            ImGui::SetScrollY(h, 0.0f);
+            ctx->Yield(3);
+            IM_CHECK_LE_NO_RET(h->Scroll.y, 2.0f);
             g_ui.assistantAutoScrollAtTail = true;
             IM_CHECK_NO_RET(ReachesNewestLine(ctx));
         }
@@ -746,9 +761,8 @@ void RegisterHistoryTailFollowing(ImGuiTestEngine* engine) {
     };
 }
 
-// A jump from the end shows the pinned message for a frame or two, then the view goes back to the end (#3188).
-void RegisterPinJumpFromTheEndReturns(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "PinJump_FromTheEndGoesBackToTheEnd");
+void RegisterPinJumpFromTheEndStays(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "PinJump_FromTheEndStaysOnTheMessage");
     t->TestFunc = [](ImGuiTestContext* ctx) {
         if (SmatchetActiveUiTestAppController() == nullptr) {
             ctx->LogInfo("SKIP: app not booted");
@@ -758,46 +772,34 @@ void RegisterPinJumpFromTheEndReturns(ImGuiTestEngine* engine) {
         const bool ready = OpenLongConversation(ctx, saved);
         IM_CHECK_NO_RET(ready);
         if (ready) {
+            const ImGuiWindow* const h = HistoryChild(); // drawn: the wait above saw it
+            const float end = h->ScrollMax.y;
             g_ui.assistantScrollToMessageIndex = 0; // what a click on a pin-strip row sets
             IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.assistantScrollToMessageIndex < 0; }, 30));
             ctx->Yield(10);
-            IM_CHECK_NO_RET(ReachesNewestLine(ctx)); // pinned bug
+            IM_CHECK_LE_NO_RET(h->Scroll.y, end * 0.25f);
         }
         FinishMessageBoxCase(ctx, saved, ready);
     };
 }
 
-// While it lives, turns go to a local provider on a closed port, so nothing leaves the machine and they end with an
-// error. The panel's own copy of the settings is changed as well: a save of it would put the old provider back on disk.
-// Native Ollama is left to the message box cases (ai_composer.test.cpp): the controller builds a new client, and so
-// takes their stand-in, only when the provider changes.
-class ClosedLocalProvider {
-  public:
-    ClosedLocalProvider() : disk_(ConfigManager::Load()), kind_(g_ui.cfg.AiProviderKind), url_(g_ui.cfg.AiBaseUrl) {
-        TrackerConfig local = disk_;
-        local.AiProviderKind = 2; // OpenAI-compatible local server
-        local.AiBaseUrl = "http://127.0.0.1:9";
-        g_ui.cfg.AiProviderKind = local.AiProviderKind;
-        g_ui.cfg.AiBaseUrl = local.AiBaseUrl;
-        ConfigManager::Save(local);
-    }
-    ~ClosedLocalProvider() {
-        g_ui.cfg.AiProviderKind = kind_;
-        g_ui.cfg.AiBaseUrl = url_;
-        ConfigManager::Save(disk_);
-    }
-    ClosedLocalProvider(const ClosedLocalProvider&) = delete;
-    ClosedLocalProvider& operator=(const ClosedLocalProvider&) = delete;
-
-  private:
-    TrackerConfig disk_;
-    int kind_;
-    std::string url_;
-};
-
-// "Retry opening" after a session-only start replaces the turns of that session with those in the file (#3227).
-void RegisterRetryOpeningDropsTurns(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "RetryOpening_DropsTheHeldTurns");
+// The turns of a session-only start, and a reply that ends while the reopened file is being read, are stored once
+// each, below the turns the file already has (#3227).
+void RegisterRetryOpeningKeepsTurns(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "RetryOpening_StoresTheHeldTurnsOnce");
+    static bool s_replyDue = false;
+    t->GuiFunc = [](ImGuiTestContext*) {
+        if (s_replyDue && !g_ui.assistantHistoryHydrated) {
+            // What the controller does with a reply that ends while the file is being read: no store of its own.
+            s_replyDue = false;
+            AiMessage late;
+            late.Role = "assistant";
+            late.Content = "late reply";
+            late.CreatedAtUnixMs = smatchet::ai::NowUnixMs();
+            g_ui.assistantHistory.push_back(late);
+            g_ui.assistantHistoryRowIds.push_back(-1);
+        }
+    };
     t->TestFunc = [](ImGuiTestContext* ctx) {
         AppController* app = SmatchetActiveUiTestAppController();
         if (app == nullptr ||
@@ -839,21 +841,28 @@ void RegisterRetryOpeningDropsTurns(ImGuiTestEngine* engine) {
         g_ui.assistantHistory.assign(1, turn("user", "held"));
         g_ui.assistantHistoryRowIds.assign(1, -1);
 
+        s_replyDue = true;
         const VoidResult reopened = app->StartReopenLocalCache(); // what "Retry opening" in Preferences calls
         IM_CHECK_NO_RET(reopened.has_value());
-        const auto showsTheFile = [] {
-            return g_ui.assistantHistory.size() == 1 && g_ui.assistantHistory[0].Content == "in the file";
-        };
-        IM_CHECK_NO_RET(YieldUntil(ctx, showsTheFile, 900)); // pinned bug: "held" is gone
-        ctx->Yield(30);
-        IM_CHECK_STR_EQ_NO_RET(stored().c_str(), "in the file|"); // pinned bug: and was never stored
+        g_ui.assistantHistoryHydrated = false; // and what it does next
+        const bool loaded = YieldUntil(ctx, [] { return !s_replyDue && g_ui.assistantHistoryHydrated; }, 900);
+        s_replyDue = false;
+        IM_CHECK_NO_RET(loaded);
+        const std::string expected = "in the file|held|late reply|";
+        std::string shown;
+        for (const AiMessage& m : g_ui.assistantHistory) {
+            shown += m.Content + "|";
+        }
+        IM_CHECK_STR_EQ_NO_RET(shown.c_str(), expected.c_str());
+        const bool allStored = YieldUntil(ctx, [&] { return stored() == expected; });
+        IM_CHECK_NO_RET(allStored);
         IM_CHECK_NO_RET(app->GetLocalCacheStatus().State == smatchet::persistence::LocalCacheState::Ready);
 
         if (app->GetLocalCacheStatus().State == smatchet::persistence::LocalCacheState::SessionOnly) {
             app->SetLocalCacheStatusForTest(before); // it never opened: later tests need the file
         }
         // An opened file starts a refresh; it must not run into the cases after this one.
-        YieldUntil(ctx, [&] { return !app->IsSyncPendingOrActive(); }, 600);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return !app->IsSyncPendingOrActive(); }, 600));
         PurgePersistedChat(ctx);
         g_ui.assistantHistory.clear();
         g_ui.assistantHistoryRowIds.clear();
@@ -862,34 +871,31 @@ void RegisterRetryOpeningDropsTurns(ImGuiTestEngine* engine) {
     };
 }
 
-// A script's prompt takes over the reply the user is reading (#3135).
-void RegisterPromptAiTakesOverTheReply(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "ScriptPrompt_TakesOverTheReplyThatComesIn");
+// A script cannot take over the reply the user is reading (#3135).
+void RegisterPromptAiWaitsForTheReply(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "ScriptPrompt_RefusedWhileAReplyComesIn");
     t->TestFunc = [](ImGuiTestContext* ctx) {
         AppController* app = SmatchetActiveUiTestAppController();
-        if (app == nullptr || !app->HasAiAssistantController()) {
-            ctx->LogInfo("SKIP: no AI assistant controller");
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
             return;
         }
-        const ClosedLocalProvider provider;
         const std::string savedBuf = g_ui.assistantStreamBuf;
         const std::uint64_t gen = g_ui.assistantTurnGen;
         g_ui.assistantInFlight = true;
         g_ui.assistantStreamBuf = "half a reply";
         app->PromptAi("from a script");
-        IM_CHECK_NO_RET(g_ui.assistantTurnGen == gen + 1); // pinned bug: the user's reply is stale from here
-        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.assistantInFlight; }, 1200));
-        IM_CHECK_STR_EQ_NO_RET(g_ui.assistantStreamBuf.c_str(), ""); // pinned bug: and its text is gone
+        IM_CHECK_NO_RET(g_ui.assistantTurnGen == gen);
+        IM_CHECK_STR_EQ_NO_RET(g_ui.assistantStreamBuf.c_str(), "half a reply");
         g_ui.assistantStreamBuf = savedBuf;
-        g_ui.assistantLastError.clear();
         g_ui.assistantInFlight = false;
     };
 }
 
-// The chat benchmark swaps the shown conversation, whatever that is doing. Pinned bug (#3114, #3115): it also starts
-// while a reply is on its way or the stored history is still being read.
-void RegisterBenchmarkSwapsABusyChat(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "Benchmark_SwapsAChatThatIsAboutToChange");
+// The chat benchmark swaps the shown conversation, so it does not start over one that is about to change
+// (#3114, #3115), and Send is off while it runs.
+void RegisterBenchmarkRefusesABusyChat(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "Benchmark_RefusesAChatThatIsAboutToChange");
     t->TestFunc = [](ImGuiTestContext* ctx) {
         AppController* app = SmatchetActiveUiTestAppController();
         if (app == nullptr ||
@@ -901,28 +907,79 @@ void RegisterBenchmarkSwapsABusyChat(ImGuiTestEngine* engine) {
         }
         SeedHistory(2, false);
         const nlohmann::json args = nlohmann::json::object();
-        const auto runOnce = [&] {
-            const std::unique_ptr<smatchet::cmd::IScenario> bench = MakeAiChatHistoryRenderScenario();
+        const auto start = [&](smatchet::cmd::IScenario& scenario) {
             std::string err;
-            bench->OnStart(*app, args, err);
-            IM_CHECK_STR_EQ_NO_RET(err.c_str(), "");
-            IM_CHECK_NO_RET(g_ui.assistantHistory.size() > 2);
-            IM_CHECK_NO_RET(g_ui.assistantHistoryHydrated);
-            bench->OnCancel(*app);
-            IM_CHECK_EQ_NO_RET(static_cast<int>(g_ui.assistantHistory.size()), 2);
+            scenario.OnStart(*app, args, err);
+            return err;
         };
-        runOnce();
         g_ui.assistantInFlight = true;
-        runOnce();
+        IM_CHECK_NO_RET(!start(*MakeAiChatHistoryRenderScenario()).empty());
         g_ui.assistantInFlight = false;
+        IM_CHECK_EQ_NO_RET(static_cast<int>(g_ui.assistantHistory.size()), 2);
+
+        // Started while the history is still being read, it waits for it instead of replacing it.
         g_ui.assistantHistoryHydrated = false;
-        runOnce();
-        IM_CHECK_NO_RET(!g_ui.assistantHistoryHydrated);
+        const std::unique_ptr<smatchet::cmd::IScenario> early = MakeAiChatHistoryRenderScenario();
+        IM_CHECK_NO_RET(start(*early).empty());
+        early->OnFrame(*app, 0);
+        IM_CHECK_EQ_NO_RET(static_cast<int>(g_ui.assistantHistory.size()), 2);
+        IM_CHECK_NO_RET(!early->IsDone(100000));
         g_ui.assistantHistoryHydrated = true;
+        early->OnFrame(*app, 100000);
+        IM_CHECK_NO_RET(g_ui.assistantHistory.size() > 2);
+        IM_CHECK_NO_RET(!early->IsDone(100002)); // the frames count from here
+        early->OnCancel(*app);
+        IM_CHECK_EQ_NO_RET(static_cast<int>(g_ui.assistantHistory.size()), 2);
+        IM_CHECK_NO_RET(g_ui.assistantHistoryHydrated);
+
+        const std::unique_ptr<smatchet::cmd::IScenario> bench = MakeAiChatHistoryRenderScenario();
+        IM_CHECK_NO_RET(start(*bench).empty());
+        IM_CHECK_NO_RET(g_ui.assistantHistory.size() > 2);
+        IM_CHECK_NO_RET(!g_ui.assistantHistoryHydrated);
+        bench->OnCancel(*app);
+        IM_CHECK_EQ_NO_RET(static_cast<int>(g_ui.assistantHistory.size()), 2);
+        IM_CHECK_NO_RET(g_ui.assistantHistoryHydrated);
         g_ui.assistantHistory.clear();
         g_ui.assistantHistoryRowIds.clear();
     };
 }
+
+#if defined(SMATCHET_WITH_WHISPER) // the router is a no-op stub without Whisper
+
+// Dictated text goes into the per-turn model field, whose buffer outlives the frame (GitHub Issue #3301).
+void RegisterDictationIntoTurnModel(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "Dictation_ReachesTheTurnModelField");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        const std::string savedModel = g_ui.assistantPerTurnModel;
+        g_ui.assistantPerTurnModel.clear();
+        const int savedKind = g_ui.cfg.AiProviderKind;
+        g_ui.cfg.AiProviderKind = 3; // native Ollama: no model list, so the row is a text field
+        MessageBoxCaseState saved;
+        const bool ready = StartMessageBoxCase(ctx, saved);
+        IM_CHECK_NO_RET(ready);
+        if (ready) {
+            const char* const modelRef = "**/##AiTurnModel";
+            const bool shown = ctx->ItemExists(modelRef);
+            IM_CHECK_NO_RET(shown);
+            if (shown) {
+                ctx->ItemInput(modelRef);
+                ctx->Yield(2);
+                g_dictationRouter.InsertIntoFocusedInputText("model-x", GImGui->ActiveId);
+                IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.assistantPerTurnModel == "model-x"; }, 30));
+                DropCaret(ctx);
+            }
+        }
+        g_ui.assistantPerTurnModel = savedModel;
+        g_ui.cfg.AiProviderKind = savedKind;
+        FinishMessageBoxCase(ctx, saved, ready);
+    };
+}
+
+#endif // SMATCHET_WITH_WHISPER
 
 // ---- A paste longer than the message box holds (GitHub Issues #3187, #3226).
 
@@ -1138,11 +1195,14 @@ extern "C" void SmatchetRegisterAiChatPanelTests(ImGuiTestEngine* engine) {
     RegisterOverlongPasteWarnsOnce(engine);
     RegisterTypingInFullBoxWarnsOnce(engine);
     RegisterOverlongPrefillCutsOnCharacter(engine);
-    RegisterHistoryTailFollowing(engine);
-    RegisterPinJumpFromTheEndReturns(engine);
-    RegisterRetryOpeningDropsTurns(engine);
-    RegisterPromptAiTakesOverTheReply(engine);
-    RegisterBenchmarkSwapsABusyChat(engine);
+    RegisterHistoryScrollUpStays(engine);
+    RegisterPinJumpFromTheEndStays(engine);
+    RegisterRetryOpeningKeepsTurns(engine);
+    RegisterPromptAiWaitsForTheReply(engine);
+    RegisterBenchmarkRefusesABusyChat(engine);
+#if defined(SMATCHET_WITH_WHISPER)
+    RegisterDictationIntoTurnModel(engine);
+#endif
 #endif
 }
 

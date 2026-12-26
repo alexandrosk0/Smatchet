@@ -78,10 +78,17 @@ TEST_CASE("OllamaOpenAiCompat prefers the OpenAI-compat URL slot, falling back t
     const ProbeTarget withBase = ResolveProbeTarget(cfg, AiProvider::OllamaOpenAiCompat);
     CHECK(withBase.ApiKey == "openai-key");
     CHECK(withBase.BaseUrl == "https://openai.example");
+    CHECK(withBase.ModelId == "llama-x"); // what the chat sends (#3136)
 
     cfg.AiBaseUrl.clear();
     const ProbeTarget fallback = ResolveProbeTarget(cfg, AiProvider::OllamaOpenAiCompat);
     CHECK(fallback.BaseUrl == "http://127.0.0.1:11434");
+}
+
+TEST_CASE("PlanProbe carries the effort the chat would send (#3318)") {
+    TrackerConfig cfg = MakeCfg();
+    cfg.AiReasoningEffort = "high";
+    CHECK(PlanProbe(cfg, AiProvider::OpenAi, OpenPolicy()).ReasoningEffort == "high");
 }
 
 TEST_CASE("DefaultBaseUrlFor: canonical local/hosted defaults; empty for key-canonical providers") {
@@ -99,8 +106,7 @@ TEST_CASE("BuildProbeClientConfig strips header-smuggling characters from the ke
     hostileKey += "abc";
     hostileKey.push_back('\0');
     hostileKey += "def";
-    std::string refused;
-    const AiClientConfig cfg = BuildProbeClientConfig(hostileKey, "", OpenPolicy(), refused);
+    const AiClientConfig cfg = BuildProbeClientConfig(hostileKey, "", OpenPolicy());
     CHECK(cfg.ApiKey == "sk-abcdef");
     CHECK(cfg.ConnectTimeoutMs == 5000);
     CHECK(cfg.TotalTimeoutMs == 15000);
@@ -108,16 +114,15 @@ TEST_CASE("BuildProbeClientConfig strips header-smuggling characters from the ke
 
 TEST_CASE("BuildProbeClientConfig gates the base URL through the endpoint sanitiser") {
     // Loopback is always allowed (the legitimate local-Ollama case).
-    std::string refused;
-    const AiClientConfig ok = BuildProbeClientConfig("k", "http://127.0.0.1:1234", OpenPolicy(), refused);
-    CHECK(refused.empty());
+    const AiClientConfig ok = BuildProbeClientConfig("k", "http://127.0.0.1:1234", OpenPolicy());
     CHECK(!ok.BaseUrl.empty());
     CHECK(ok.BaseUrl.find("127.0.0.1") != std::string::npos);
 
-    // Cloud-metadata SSRF pivot is always rejected -> empty base (provider default).
-    const AiClientConfig rejected = BuildProbeClientConfig("k", "http://169.254.169.254/latest", OpenPolicy(), refused);
+    // Cloud-metadata SSRF pivot is always rejected, and the probe then reports that instead of asking another host.
+    const AiClientConfig rejected = BuildProbeClientConfig("k", "http://169.254.169.254/latest", OpenPolicy());
     CHECK(rejected.BaseUrl.empty());
-    CHECK_FALSE(refused.empty());
+    CHECK_FALSE(rejected.EndpointError.empty());
+    CHECK(ok.EndpointError.empty());
 }
 
 TEST_CASE("PlanProbe substitutes and records the provider default when the slot is empty") {
@@ -133,7 +138,7 @@ TEST_CASE("PlanProbe leaves DefaultedBaseUrl empty when the slot is configured")
     const ProbePlan plan = PlanProbe(MakeCfg(), AiProvider::OllamaNative, OpenPolicy());
     CHECK(plan.DefaultedBaseUrl.empty());
     CHECK(plan.ClientCfg.BaseUrl.find("127.0.0.1") != std::string::npos);
-    CHECK(plan.RefusedReason.empty());
+    CHECK(plan.ClientCfg.EndpointError.empty());
 }
 
 TEST_CASE("PlanProbe reports a refused address instead of testing the default one") {
@@ -142,7 +147,7 @@ TEST_CASE("PlanProbe reports a refused address instead of testing the default on
     smatchet::ai::pure::EndpointPolicy thisMachineOnly;
     thisMachineOnly.AllowCustomHost = false;
     const ProbePlan plan = PlanProbe(cfg, AiProvider::OllamaNative, thisMachineOnly);
-    CHECK_FALSE(plan.RefusedReason.empty());
+    CHECK_FALSE(plan.ClientCfg.EndpointError.empty());
     CHECK(plan.ClientCfg.BaseUrl.empty());
     CHECK(plan.DefaultedBaseUrl.empty());
 }

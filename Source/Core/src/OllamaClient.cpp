@@ -1,5 +1,6 @@
 #include "OllamaClient.h"
 
+#include "AiChatHttp.h"
 #include "AiErrorRedact.h"
 #include "AiProbeRequest.h"
 #include "AiNdjsonParser.h"
@@ -79,7 +80,9 @@ void DispatchOllamaLine(const nlohmann::json& j, const IAiClient::DeltaCallback&
 
 } // namespace
 
-std::string OllamaBuildRequestBodyJson(const AiChatRequest& req) { return BuildChatBody(req).dump(); }
+std::string OllamaBuildRequestBodyJson(const AiChatRequest& req) {
+    return smatchet::ai::pure::DumpRequestBody(BuildChatBody(req));
+}
 
 // Single-source wire introspection (AiWireIntrospect.h) — see OpenAiClient.cpp.
 // SMATCHET_DEVIATION(rule=duplication; reason=per-provider wire-introspection entry points (AiWireIntrospect.h); each must sit in its own TU to reach that TU's anonymous-namespace builders; owner=ai-clients; revisit=never)
@@ -93,6 +96,8 @@ std::string OllamaNativeResolveChatUrl(const AiClientConfig& cfg) { return JoinU
 std::string OllamaClient::GetProviderName() const { return "ollama"; }
 
 std::string OllamaClient::ProbeReachability(const AiClientConfig& cfg) {
+    if (!cfg.EndpointError.empty())
+        return cfg.EndpointError;
     // Ollama exposes a public unauthenticated `/api/tags` endpoint that lists
     // installed models. A 200 with a JSON body confirms reachability.
     const std::string url = JoinUrl(ResolveBaseUrl(cfg), "/api/tags");
@@ -107,8 +112,10 @@ std::string OllamaClient::ProbeReachability(const AiClientConfig& cfg) {
 
 void OllamaClient::SendStreaming(const AiClientConfig& cfg, const AiChatRequest& req, const DeltaCallback& onDelta,
                                  const ErrorCallback& onError, const CancelToken& cancel) {
+    if (smatchet::ai::http::ReportNothingSent(cfg, cfg.BaseUrl, onError))
+        return;
     const std::string url = JoinUrl(ResolveBaseUrl(cfg), "/api/chat");
-    const std::string body = BuildChatBody(req).dump();
+    const std::string body = OllamaBuildRequestBodyJson(req);
 
     cpr::Header headers{
         {"Accept", "application/x-ndjson"},
@@ -119,6 +126,8 @@ void OllamaClient::SendStreaming(const AiClientConfig& cfg, const AiChatRequest&
     // clients (defense-in-depth, security synthesis #11).
 
     AiNdjsonParser parser;
+    smatchet::ai::pure::ResponseBodyPrefix bodyPrefix(cfg.ApiKey);
+    bool sawReply = false;
     bool sawFinal = false;
     bool cancelObserved = false;
     bool sawStreamError = false;
@@ -133,71 +142,38 @@ void OllamaClient::SendStreaming(const AiClientConfig& cfg, const AiChatRequest&
         // The trailing sawStreamError branch then reports it via onError instead of
         // synthesizing a success `eof` that would commit truncated text (DR20).
         if (j.is_object() && j.contains("error") && j["error"].is_string()) {
-            streamErrorMessage = smatchet::ai::pure::RedactProviderErrorBody(j["error"].get<std::string>());
+            streamErrorMessage = smatchet::ai::pure::StreamErrorText(j["error"], cfg.ApiKey);
             sawStreamError = true;
             sawFinal = true;
             return;
         }
+        sawReply = sawReply || (j.is_object() && (j.contains("message") || j.contains("done")));
         DispatchOllamaLine(j, onDelta, sawFinal);
     };
-    auto onParseError = [](const std::string& rawLine) {
+    auto onParseError = [&cfg](const std::string& rawLine) {
         // The raw NDJSON line is server-supplied; a misconfigured proxy could echo the
         // request Authorization header into a malformed stream. Redact (Bearer / api-key
         // shapes) before logging, then cap the excerpt at 200 chars.
-        const std::string redacted = smatchet::ai::pure::RedactProviderErrorBody(rawLine);
+        const std::string redacted = smatchet::ai::pure::RedactProviderErrorBody(rawLine, cfg.ApiKey);
         LOG_WARN("OllamaClient: NDJSON line not valid JSON: %.*s",
                  static_cast<int>(redacted.size() > 200 ? 200 : redacted.size()), redacted.c_str());
     };
 
-    cpr::WriteCallback wcb{[&](const std::string& chunk, intptr_t) -> bool {
-                               if (cancel && cancel->load(std::memory_order_acquire)) {
-                                   cancelObserved = true;
-                                   return false;
-                               }
-                               parser.Feed(chunk.data(), chunk.size(), onLine, onParseError);
-                               if (cancel && cancel->load(std::memory_order_acquire)) {
-                                   cancelObserved = true;
-                                   return false;
-                               }
-                               return !sawFinal;
-                           },
-                           0};
-
-    cpr::Response r = cpr::Post(cpr::Url{url}, headers, cpr::Body{body}, wcb,
-                                cpr::Redirect{smatchet::ai::pure::kAiFollowRedirects, false},
-                                cpr::ConnectTimeout{cfg.ConnectTimeoutMs}, cpr::Timeout{cfg.TotalTimeoutMs});
-    NetworkUsageTracker::Instance().Record(HttpTrafficKind::Ai, static_cast<std::uint64_t>(body.size()), r);
-
+    const cpr::Response r = smatchet::ai::http::PostChat(
+        cfg, url, headers, body, cancel, cancelObserved, bodyPrefix, [&](const std::string& chunk) {
+            parser.Feed(chunk.data(), chunk.size(), onLine, onParseError);
+            return !sawFinal;
+        });
     if (!sawFinal)
         parser.Flush(onLine, onParseError);
-
-    if (cancelObserved) {
-        AiStreamError err;
-        err.WasCancelled = true;
-        err.Message = "Cancelled by user";
-        onError(err);
+    if (smatchet::ai::http::ReportRequestFailure("OllamaClient", r, cancelObserved, bodyPrefix, onError,
+                                                 &smatchet::ai::pure::FormatOllamaTransportError,
+                                                 &smatchet::ai::pure::FormatOllamaHttpError))
         return;
-    }
 
-    if (r.error.code != cpr::ErrorCode::OK && r.error.code != cpr::ErrorCode::REQUEST_CANCELLED) {
-        LOG_ERROR("OllamaClient: transport error - cpr code %d, message: %s", static_cast<int>(r.error.code),
-                  r.error.message.c_str());
-        AiStreamError err;
-        err.HttpStatus = r.status_code;
-        err.Message = smatchet::ai::pure::FormatOllamaTransportError(r.error.message);
-        onError(err);
-        return;
-    }
-
-    if (r.status_code < 200 || r.status_code >= 300) {
-        // Provider HTTP error visibility - see parallel comment in
-        // AnthropicClient.cpp. LOG_ERROR carries the redacted body so users
-        // can diagnose 400/401/429/5xx without leaking secrets.
-        const std::string redactedBody = smatchet::ai::pure::RedactProviderErrorBody(r.text);
-        LOG_ERROR("OllamaClient: HTTP %ld - body: %s", static_cast<long>(r.status_code), redactedBody.c_str());
-        AiStreamError err;
-        err.HttpStatus = r.status_code;
-        err.Message = smatchet::ai::pure::FormatOllamaHttpError(r.status_code, redactedBody);
+    if (!sawFinal && !sawReply) {
+        const AiStreamError err = smatchet::ai::pure::UnfinishedReplyError(r.status_code, false, bodyPrefix);
+        LOG_ERROR("OllamaClient: %s", err.Message.c_str());
         onError(err);
         return;
     }
@@ -213,9 +189,6 @@ void OllamaClient::SendStreaming(const AiClientConfig& cfg, const AiChatRequest&
         // Mid-stream provider `error` line on a 200 stream: transport/HTTP above saw
         // a clean 200 and the eof above was suppressed by the sawFinal flag set at
         // detection, so surface the failure here rather than as success (DR20).
-        AiStreamError err;
-        err.HttpStatus = r.status_code;
-        err.Message = streamErrorMessage.empty() ? std::string("provider stream error") : streamErrorMessage;
-        onError(err);
+        onError(smatchet::ai::pure::StreamFailure(r.status_code, streamErrorMessage));
     }
 }

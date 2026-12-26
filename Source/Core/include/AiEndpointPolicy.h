@@ -26,7 +26,7 @@ namespace ai {
 // cfg.AiAllowCustomEndpoint*.
 pure::EndpointPolicy EndpointPolicyForProvider(const TrackerConfig& cfg, AiProvider provider);
 
-// The base URL a provider uses when none is set, or when the set one is refused.
+// The base URL a provider uses when none is set. A set one that is refused is not replaced: nothing is sent.
 // Empty for OpenAi and Anthropic, whose clients have their own default. DeepSeek and
 // the OpenAI-compatible local server share the OpenAI client, so for them an empty URL
 // would send their key and prompt to OpenAI.

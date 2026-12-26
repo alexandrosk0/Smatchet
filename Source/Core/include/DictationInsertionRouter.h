@@ -249,15 +249,17 @@ class DictationInsertionRouter : public IDictationHost {
     // only when the shadow's buf is the one being explicitly unregistered
     // (panel-close paths) so dangling-pointer aliasing is impossible.
     //
-    // CPP_CODE_AUDIT.md #21: this invariant only holds because every current
-    // registration site (AI Assistant chat input, long-text editor buffer,
-    // Command Palette filter, focused-InputText catch-all) uses a buffer whose
-    // lifetime is process-static. If a future caller ever registers a non-static
-    // (heap/stack) buffer WITHOUT calling UnregisterInputText before that buffer
-    // is freed, the shadow fallback can splice into freed memory. Accepted as
-    // latent/unreachable rather than fixed with a validity-token mechanism
-    // (would require an IDictationHost interface change for a path zero current
-    // callers exercise) — see docs/plans/shipped/cpp-code-audit-remediation.md
+    // CPP_CODE_AUDIT.md #21: this invariant only holds while every registration
+    // site (AI Assistant chat input, long-text editor buffer, Command Palette
+    // filter, and through the focused-InputText catch-all ANY field drawn with
+    // the SmatchetLocalizedImGui wrapper) uses a buffer whose lifetime is
+    // process-static. A field over a function-local array breaks it (GitHub
+    // Issue #3301): draw such a field with SmatchetInput::Text instead. If a
+    // future caller ever registers a non-static (heap/stack) buffer WITHOUT
+    // calling UnregisterInputText before that buffer is freed, the shadow
+    // fallback can splice into freed memory. Accepted as
+    // latent rather than fixed with a validity-token mechanism (would require
+    // an IDictationHost interface change) — see docs/plans/shipped/cpp-code-audit-remediation.md
     // § Deviations. Any new non-static-buffer registration site MUST call
     // UnregisterInputText in its owner's destructor, not just on blur.
     char* shadowBuf_ = nullptr;

@@ -13,14 +13,18 @@
 // `ConfigManager::Load()` itself.
 // Threading — Start() spawns a single background thread via
 // IAppThreading::LaunchBackgroundTask; UI-thread callers poll `GetProgress()`
-// each frame for the progress bar. Cancel() flips the shared cancel atom
-// between chunks. The worker writes to `<dest>.partial` and renames onto
+// each frame for the progress bar. The app joins that thread when it closes, with
+// no time limit, so WhisperPlugin::OnStop cancels every downloader first; Cancel()
+// sets the shared cancel flag, which the worker reads before the transfer, several
+// times a second during it (also while no byte arrives) and during verification.
+// The worker writes to `<dest>.partial` and renames onto
 // `<dest>` only after SHA-256 verification passes — a mid-flight crash
 // leaves the partial file in place and the next Start() call resumes via
 // the HTTP Range header.
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -30,6 +34,26 @@ struct TrackerConfig;
 
 namespace smatchet {
 namespace whisper {
+
+namespace detail {
+
+/// How the HTTP transfer of a model ended.
+struct ModelFetchResult {
+    std::uint64_t bytesWritten = 0; ///< size of the partial file, the resumed part included
+    bool cancelled = false;         ///< stopped by the cancel flag; the partial file is kept
+    std::string error;              ///< empty when the bytes are ready to verify
+};
+
+/// Streams `url` onto the end of `partialPath` (from its current size, through a Range request). Blocks:
+/// worker thread only. `cancel` stops it within about a second even when the server sends nothing.
+/// `onBytes` gets the running total after every chunk. The caller has checked `url` with `isAllowedUrl`;
+/// the address a redirect landed on is checked with it here, and refused bytes are deleted. A cancel comes before that
+/// check and keeps them; the checksum of the whole file rejects them later.
+ModelFetchResult FetchModelToPartial(const std::string& url, const std::string& partialPath, const std::string& modelId,
+                                     bool (*isAllowedUrl)(const std::string&), const std::atomic<bool>& cancel,
+                                     const std::function<void(std::uint64_t)>& onBytes);
+
+} // namespace detail
 
 class ModelDownloader {
   public:
@@ -82,9 +106,9 @@ class ModelDownloader {
     /// polls every ~1 frame for the progress bar.
     Progress GetProgress() const;
 
-    /// Best-effort cancel. Idempotent; safe to call when no download is
-    /// running. Returns immediately — the worker observes the flag
-    /// between HTTP chunks and exits within ~100 ms typically.
+    /// Asks the running download to stop. Idempotent; safe to call from any
+    /// thread and when no download is running. Returns immediately; the worker
+    /// stops within about a second, keeping the partial file for a resume.
     void Cancel();
 
     /// Returns true when a worker thread is currently active (state ==
@@ -109,11 +133,13 @@ class ModelDownloader {
     // RunDownloadWorker to keep both halves under the size cap.
     static void FinalizeDownload(std::shared_ptr<Impl> impl, const std::string& finalPath,
                                  const std::string& partialPath, const std::string& expectedSha,
-                                 const std::string& modelId, std::uint64_t bytesWritten);
-    // shared_ptr so the detached worker dispatched by Start() can co-own Impl
-    // until the task exits. The destructor only flips the cancel atom; the
-    // worker captures its own shared_ptr<Impl> and tears down on its own
-    // thread once cancellation is observed between HTTP chunks.
+                                 const std::string& modelId, std::uint64_t bytesWritten,
+                                 const std::atomic<bool>& cancel);
+    // shared_ptr so the worker dispatched by Start() can co-own Impl until the
+    // task exits, whichever of the two goes first. The destructor sets the cancel
+    // flag, but both instances the app uses are function-local statics, destroyed
+    // only after main() returned, long after the app joined the worker: it is
+    // WhisperPlugin::OnStop that stops a download when the app closes.
     std::shared_ptr<Impl> impl_;
 };
 

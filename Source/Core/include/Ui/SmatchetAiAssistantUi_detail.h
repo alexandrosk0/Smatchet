@@ -8,10 +8,14 @@
 // Behaviour is byte-identical to the inline arithmetic the draw functions used
 // before the split — this is a mechanical extraction, not a logic change.
 
+#include "AiContextBuilder.h"
 #include "AiTypes.h"
+#include "GridPane.h"
+#include "Ui/AiComposerPure.h"
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -68,6 +72,62 @@ inline std::size_t AiTruncatedPasteDroppedBytes(int requestedTextLen, int bufCap
     return static_cast<std::size_t>(requestedTextLen - usable);
 }
 
+/// One line that names a pinned message: its first 80 bytes with line breaks and tabs as single spaces, and "..."
+/// when more follows. Never cuts a UTF-8 character.
+inline std::string AiPinPreview(const std::string& body) {
+    constexpr std::size_t kMax = 80;
+    std::string preview;
+    preview.reserve(kMax + 4);
+    for (const char c : body) {
+        if (preview.size() > kMax) {
+            break;
+        }
+        if (c != '\n' && c != '\r' && c != '\t') {
+            preview.push_back(c);
+        } else if (!preview.empty() && preview.back() != ' ') {
+            preview.push_back(' ');
+        }
+    }
+    if (preview.size() > kMax) {
+        preview.resize(AiWholeCharBytes(preview, kMax));
+        preview.append("...");
+    }
+    return preview;
+}
+
+/// Adds the turns of `current`, which no file has, after the `loaded` rows, each with row id -1 (not stored yet).
+/// Returns the index of the first one added.
+inline std::size_t AiAppendUnstoredTurns(std::vector<AiMessage>& loaded, std::vector<std::int64_t>& rowIds,
+                                         const std::vector<AiMessage>& current) {
+    const std::size_t firstNew = loaded.size();
+    loaded.insert(loaded.end(), current.begin(), current.end());
+    rowIds.resize(loaded.size(), -1);
+    return firstNew;
+}
+
+/// Whether the chat history keeps following its newest line.
+struct AiTailFollow {
+    bool armed = true;        ///< follow the end while content grows
+    bool scrollToEnd = false; ///< scroll to the end this frame
+};
+
+/// One frame of tail following. `expectedScrollY` is where the view should be if nobody moved it: the
+/// position asked for on the previous frame, else the one seen then. A view above it (allowing for the end
+/// itself having moved up) was scrolled up by the user, which stops the following until they come back to
+/// the end or a send arms it again. Content growing under an unmoved view keeps it. Coming down to within
+/// `endSlack` counts as the end: turns out of view have estimated heights, so the end moves a little when they
+/// come into view, under a user who had just reached it.
+inline AiTailFollow AiDecideTailFollow(bool armed, float scrollY, float scrollMax, float expectedScrollY,
+                                       float endSlack) {
+    AiTailFollow out;
+    const bool atEnd = scrollMax <= 0.0f || scrollY >= scrollMax - 1.0f;
+    const bool movedUp = scrollY < (std::min)(expectedScrollY, scrollMax) - 1.0f;
+    const bool cameDown = scrollY > expectedScrollY + 1.0f && scrollY >= scrollMax - endSlack;
+    out.armed = atEnd || cameDown || (armed && !movedUp);
+    out.scrollToEnd = out.armed && !atEnd;
+    return out;
+}
+
 /// Maps the persisted `cfg.AiProviderKind` int onto the AiProvider enum,
 /// clamping any out-of-range value to OpenAi (same policy as
 /// AiPrefsValidator::ClampProvider).
@@ -118,6 +178,19 @@ inline int AiEffortComboIndex(const std::string& effortId) {
         }
     }
     return 0;
+}
+
+/// Points the ticket blocks of the AI context at what `pane` shows. The grid's selected rows are SHOWN-row
+/// indices: positions in `pane.filteredIndices`, which leaves out the rows the search box and hide-parents
+/// dropped, never in `cachedSortedIndices`. The values in it index `pane.ticketsSnapshot`, the snapshot the
+/// pane drew. `inputs` borrows from `pane`, so it must not outlive it.
+inline void AiUsePaneRows(AiContextBuilder::Inputs& inputs, const GridPane& pane) {
+    inputs.Tickets = pane.ticketsSnapshot;
+    inputs.SortedIndices = &pane.filteredIndices;
+    inputs.SelectedRows = &pane.gridState.RectSel.Rows;
+    inputs.ActiveIssueId = pane.gridState.ActiveIssueId;
+    // The rows in the order shown, from the top; AiContextBuilder::RowsCap() bounds how many are sent.
+    inputs.VisibleRows = &pane.filteredIndices;
 }
 
 /// Copy-toast fade-out alpha. Full opacity until the final `fadeOutMs`, then a

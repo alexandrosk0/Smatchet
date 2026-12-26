@@ -11,24 +11,35 @@
 namespace smatchet {
 namespace ai {
 
-namespace {
-
-// Validate + (best-effort) normalise the user-configured endpoint URL against
-// `policy`. Returns the sanitised URL on success; empty + a structured warning on
-// rejection (the empty string causes the provider client to fall back to its
-// built-in default, which is the safe choice).
-std::string SanitizeBaseUrlOrLog(const std::string& raw, const char* providerLabel,
-                                 const smatchet::ai::pure::EndpointPolicy& policy) {
-    std::string normalised;
-    const smatchet::ai::pure::EndpointVerdict v = smatchet::ai::pure::SanitizeAiEndpointUrl(raw, policy, normalised);
-    if (v == smatchet::ai::pure::EndpointVerdict::Allowed)
-        return normalised;
-    LOG_ERROR("AiRequestBuilder: %s endpoint URL %s — falling back to provider default. Raw URL withheld.",
-              providerLabel, smatchet::ai::pure::EndpointVerdictDescription(v));
-    return std::string();
+void SetEndpoint(AiClientConfig& out, const std::string& raw, const pure::EndpointPolicy& policy, const char* caller) {
+    out.BaseUrl.clear();
+    out.EndpointError.clear();
+    const pure::EndpointVerdict verdict = pure::SanitizeAiEndpointUrl(raw, policy, out.BaseUrl);
+    if (verdict == pure::EndpointVerdict::Allowed) {
+        return;
+    }
+    out.BaseUrl.clear();
+    out.EndpointError = std::string("nothing was sent, base URL ") + pure::EndpointVerdictDescription(verdict);
+    LOG_ERROR("%s: %s. Raw URL withheld.", caller, out.EndpointError.c_str());
 }
 
-} // namespace
+std::string ResolveChatModel(const TrackerConfig& cfg, AiProvider provider, const std::string& modelOverride) {
+    if (!modelOverride.empty()) {
+        return modelOverride;
+    }
+    switch (provider) {
+    case AiProvider::Anthropic:
+        return cfg.AiModelAnthropic;
+    case AiProvider::OllamaNative:
+    case AiProvider::OllamaOpenAiCompat:
+        return cfg.AiModelOllama;
+    case AiProvider::DeepSeek:
+        return cfg.AiModelDeepSeek;
+    case AiProvider::OpenAi:
+    default:
+        return cfg.AiModelOpenAi;
+    }
+}
 
 std::string SanitizeHeaderValue(const std::string& value) {
     std::string out;
@@ -41,35 +52,32 @@ std::string SanitizeHeaderValue(const std::string& value) {
 AiClientConfig BuildClientConfig(const TrackerConfig& cfg, AiProvider provider) {
     AiClientConfig out;
     const smatchet::ai::pure::EndpointPolicy policy = EndpointPolicyForProvider(cfg, provider);
+    std::string baseUrl;
     switch (provider) {
     case AiProvider::Anthropic:
         out.ApiKey = SanitizeHeaderValue(cfg.AiAnthropicApiKey);
-        out.BaseUrl = SanitizeBaseUrlOrLog(cfg.AiBaseUrl, "anthropic", policy);
+        baseUrl = cfg.AiBaseUrl;
         break;
     case AiProvider::OllamaNative:
         out.ApiKey.clear(); // Ollama-native has no API key
-        out.BaseUrl = SanitizeBaseUrlOrLog(cfg.AiOllamaBaseUrl, "ollama", policy);
+        baseUrl = cfg.AiOllamaBaseUrl;
         break;
     case AiProvider::OllamaOpenAiCompat:
         out.ApiKey = SanitizeHeaderValue(cfg.AiApiKey);
-        // OllamaOpenAi-compat uses the user's base URL (typically http://localhost:11434/v1)
-        out.BaseUrl = SanitizeBaseUrlOrLog(cfg.AiBaseUrl.empty() ? cfg.AiOllamaBaseUrl : cfg.AiBaseUrl,
-                                           "ollama-openai-compat", policy);
+        baseUrl = cfg.AiBaseUrl.empty() ? cfg.AiOllamaBaseUrl : cfg.AiBaseUrl;
         break;
     case AiProvider::DeepSeek:
         out.ApiKey = SanitizeHeaderValue(cfg.AiDeepSeekApiKey);
-        out.BaseUrl = SanitizeBaseUrlOrLog(cfg.AiDeepSeekBaseUrl, "deepseek", policy);
+        baseUrl = cfg.AiDeepSeekBaseUrl;
         break;
     case AiProvider::OpenAi:
     default:
         out.ApiKey = SanitizeHeaderValue(cfg.AiApiKey);
-        out.BaseUrl = SanitizeBaseUrlOrLog(cfg.AiBaseUrl, "openai", policy);
+        baseUrl = cfg.AiBaseUrl;
         break;
     }
-    // Never empty for a provider that shares the OpenAI client: that client's own default is OpenAI's host.
-    if (out.BaseUrl.empty()) {
-        out.BaseUrl = DefaultBaseUrlFor(provider);
-    }
+    // The defaults go through the same check: a later rule must hold for them too.
+    SetEndpoint(out, baseUrl.empty() ? DefaultBaseUrlFor(provider) : baseUrl, policy, "AiRequestBuilder");
     // Streaming chat replies from reasoning-tuned models routinely exceed the
     // AiClientConfig default of 120s. cpr's `cpr::Timeout` is a total-envelope cap
     // and fires regardless of stream progress, so a long reply gets killed

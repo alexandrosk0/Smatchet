@@ -32,6 +32,10 @@ struct ProviderEntry {
 /// Enumerated for the Preferences Combo, stable order regardless of build flags.
 std::vector<ProviderEntry> EnumeratedProviders();
 
+/// The provider's user-facing label, e.g. "Anthropic". Names the provider, not the wire protocol: a DeepSeek or
+/// local server that speaks the OpenAI protocol is not "openai".
+const char* DisplayName(AiProvider provider);
+
 } // namespace AiClientFactory
 
 #endif

@@ -157,3 +157,11 @@ TEST_CASE("AiClientFactory: SetTestOverride hands out non-null on repeated calls
     }
     AiClientFactory::SetTestOverride(nullptr);
 }
+
+TEST_CASE("AiClientFactory::DisplayName names the provider, not the wire protocol it speaks (#3127)") {
+    CHECK(std::string(AiClientFactory::DisplayName(AiProvider::DeepSeek)) == "DeepSeek");
+    for (const auto& entry : AiClientFactory::EnumeratedProviders()) {
+        CHECK(entry.Display == AiClientFactory::DisplayName(entry.Kind));
+        CHECK(entry.Key == AiClientFactory::ProviderToString(entry.Kind));
+    }
+}
