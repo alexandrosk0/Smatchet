@@ -991,6 +991,11 @@ static void RegisterShutdownHandOff(ImGuiTestEngine* engine) {
             edit.BulkJobId = 1;
             g_ui.queuedFieldEdits.push_back(std::move(edit));
         }
+        // The last one as an inline edit whose cell was refreshed while its editor was open.
+        g_ui.queuedFieldEdits.back().OriginalValue = "opened on";
+        g_ui.queuedFieldEdits.back().HasOriginalValue = true;
+        g_ui.queuedFieldEdits.back().ReplacedValue = "refreshed to";
+        g_ui.queuedFieldEdits.back().HasReplacedValue = true;
 
         const auto started = std::chrono::steady_clock::now();
         StashUnsentGridFieldEditsForShutdown(*env.App, g_ui);
@@ -1015,6 +1020,12 @@ static void RegisterShutdownHandOff(ImGuiTestEngine* engine) {
                 break;
             }
         }
+        // The conflict base and the replaced value, which the audit log names, both arrive.
+        IM_CHECK_NO_RET(!handedOff.Waiting.front().HasReplacedValue);
+        const FieldEditCommitRequest& refreshed = handedOff.Waiting.back();
+        IM_CHECK_NO_RET(refreshed.HasOriginalValue && refreshed.HasReplacedValue);
+        IM_CHECK_STR_EQ_NO_RET(refreshed.OriginalValue.c_str(), "opened on");
+        IM_CHECK_STR_EQ_NO_RET(refreshed.ReplacedValue.c_str(), "refreshed to");
     };
 }
 

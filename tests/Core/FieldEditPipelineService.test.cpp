@@ -22,6 +22,7 @@
 #include "../support/FakeTrackerClient.h"
 #include "../support/OfflineQueueTestEnv.h" // OfflineQueueTestEnvGuard (read_only_mode=false + audit temp dir)
 
+#include "BackendAuditTrail.h"
 #include "CachedTicketTypes.h"
 #include "EditMetaCacheService.h"
 #include "FieldEditPipelineService.h"
@@ -35,6 +36,7 @@
 #include <nlohmann/json.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <fstream>
 #include <memory>
 #include <string>
@@ -930,6 +932,30 @@ TEST_CASE("QueueUnsentFieldEdits with nothing unsent queues nothing") {
     CHECK(summary.Queued == 0);
     CHECK(summary.NotQueued == 0);
     CHECK(rig.fieldDeps.Enqueued.empty());
+}
+
+TEST_CASE("FieldEditPipelineService::CommitOrQueue logs the value the edit replaced, not its older conflict base") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    rig.editMetaDeps.Fake()->SetDefaultIssueEditMetaSuccess({{"environment", true}});
+    FieldEditCommitRequest req = MakeCommit(MakeTextField("environment"), {"new"}, kOnline);
+    // Not the summary: the log hides the text of private fields.
+    req.OriginalValue = "opened on this";
+
+    const auto loggedBefore = [&rig, &req]() {
+        CHECK(rig.svc.CommitOrQueue(req).Kind == FieldEditCommitKind::SavedOnline);
+        REQUIRE(BackendAuditTrail::WaitForPendingWrites(std::chrono::seconds(5)));
+        const auto events = BackendAuditTrail::ReadRecentEvents(1);
+        REQUIRE(events.has_value());
+        REQUIRE(events.value().size() == 1);
+        return events.value().front().at("data").at("before").get<std::string>();
+    };
+    CHECK(loggedBefore() == "opened on this"); // nothing changed the cell while its editor was open
+    req.ReplacedValue = "refreshed to this";
+    req.HasReplacedValue = true;
+    CHECK(loggedBefore() == "refreshed to this");
+    req.ReplacedValue.clear();
+    CHECK(loggedBefore().empty()); // refreshed to blank
 }
 
 TEST_CASE("UseWriteAsConflictBase compares with the written value, drops the older rich base and keeps the order") {
