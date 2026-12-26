@@ -4,11 +4,11 @@
 //
 // Typing `vsy` must leave exactly one setting standing — "Enable vsync" — and
 // that survivor must be the real checkbox, still bound to cfg.VsyncEnabled and
-// still toggleable where it sits. The sibling setting in the same section
-// ("Ask before layout-resetting changes") is the negative control: if it is
+// still toggleable where it sits. The setting beside it in the same category
+// ("UI mode") is the negative control: if it is
 // still on screen, the filter is decorative.
 //
-// The query is set by writing g_ui.prefsSearchBuf directly. drawPreferencesWindow
+// The query is set by writing g_ui.prefsSearch directly. drawPreferencesWindow
 // feeds that buffer to PreferencesFilter::Update every frame, so this drives the
 // exact production path without depending on keystroke injection.
 
@@ -18,6 +18,7 @@
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
 #include "Commands/Scenarios/UiTestScenario.h"
+#include "SmatchetLocalizedImGui.h" // InsertDictatedText
 #include "SmatchetUiSession.h"
 #include "Config/FixedShortcuts.h"
 #include "Ui/SmatchetInput.h" // ClearSearch
@@ -44,7 +45,8 @@ using prefs_test::YieldUntil;
 
 const char* const kDisplaySection = "appearance.display";
 const char* const kVsyncLabel = "Enable vsync";
-const char* const kControlLabel = "Ask before layout-resetting changes";
+const char* const kControlSection = "appearance.layout_density";
+const char* const kControlLabel = "UI mode";
 
 // Set while a test needs the Preferences body kept alive (prefs_test_fixture.h, trap 1).
 bool g_armPreferences = false;
@@ -88,16 +90,11 @@ ImGuiID PrefsSearchId() {
 }
 
 // Opening Preferences puts the caret in the search box, unless a blank credential field takes it. A box with
-// the caret writes its own text back over prefsSearchBuf every frame, so it has to let go of the caret first.
+// the caret writes its own text back over prefsSearch every frame, so it has to let go of the caret first.
 void SetQuery(ImGuiTestContext* ctx, const char* query) {
-    std::memset(g_ui.prefsSearchBuf, 0, sizeof(g_ui.prefsSearchBuf));
-    SmatchetInput::ClearSearch(PrefsSearchId(), g_ui.prefsSearchBuf);
+    SmatchetInput::ClearSearch(PrefsSearchId(), g_ui.prefsSearch);
     if (query != nullptr) {
-#if defined(_MSC_VER)
-        strncpy_s(g_ui.prefsSearchBuf, sizeof(g_ui.prefsSearchBuf), query, _TRUNCATE);
-#else
-        std::strncpy(g_ui.prefsSearchBuf, query, sizeof(g_ui.prefsSearchBuf) - 1);
-#endif
+        g_ui.prefsSearch = query;
     }
     // Two frames for Update() to reindex, two more for the sections to settle.
     for (int i = 0; i < 4; ++i) {
@@ -128,7 +125,7 @@ void RegisterPrefsSearchFilter(ImGuiTestEngine* engine) {
         SetQuery(ctx, "");
 
         const ImGuiTestRef vsyncRef(SettingItemId(kDisplaySection, kVsyncLabel));
-        const ImGuiTestRef controlRef(SettingItemId(kDisplaySection, kControlLabel));
+        const ImGuiTestRef controlRef(SettingItemId(kControlSection, kControlLabel));
 
         // Baseline: both siblings render when nothing is filtered.
         IM_CHECK_NO_RET(ctx->ItemExists(vsyncRef));
@@ -147,7 +144,7 @@ void RegisterPrefsSearchFilter(ImGuiTestEngine* engine) {
             ctx->LogError("query 'vsy' hid the matching 'Enable vsync' checkbox");
         }
         if (!controlHidden) {
-            ctx->LogError("query 'vsy' left the non-matching 'Ask before layout-resetting changes' checkbox on screen "
+            ctx->LogError("query 'vsy' left the non-matching 'UI mode' setting on screen "
                           "— the filter is not filtering");
         }
         IM_CHECK_NO_RET(survivorDrawn);
@@ -217,7 +214,7 @@ smatchet::cmd::CommandResult RunCommand(ImGuiTestContext* ctx, AppController* ap
 // What a search-keys case changes and must put back, whichever step failed. The first-run lock keeps
 // Preferences open for as long as the backend has never been reachable, so these cases turn it off (as the
 // AiPrefs helper does) and the window can really close. A caret left in the search box would keep copying
-// its own text over prefsSearchBuf every frame and keep the filter on for whoever runs next: the window's
+// its own text over prefsSearch every frame and keep the filter on for whoever runs next: the window's
 // other pages stay hidden behind it, and the next case can neither open nor close Preferences.
 //
 // Closing Preferences for real has a side effect on the dock layout. Preferences, Log and Scripting share
@@ -237,7 +234,7 @@ class SearchKeysCase {
     ~SearchKeysCase() {
         g_armPreferences = false;
         ImGui::ClearActiveID();
-        g_ui.prefsSearchBuf[0] = '\0';
+        g_ui.prefsSearch.clear();
         g_ui.showPreferences = false;
         g_ui.cfg.BackendHasBeenReachable = reachable_;
         g_ui.preferencesCategory = category_;
@@ -261,7 +258,7 @@ class SearchKeysCase {
     void Close(ImGuiTestContext* ctx) const {
         g_armPreferences = false;
         ImGui::ClearActiveID();
-        g_ui.prefsSearchBuf[0] = '\0';
+        g_ui.prefsSearch.clear();
         g_ui.showPreferences = false;
         YieldUntil(ctx, [] { return PreferencesClosed(); }, 120);
     }
@@ -300,34 +297,6 @@ bool FocusSearchWithChord(ImGuiTestContext* ctx) {
     return focused;
 }
 
-// Opens the Connections page with `saved` in `setting`: opening alone changes nothing, and text typed at the end of the
-// field `label` is added to it.
-void CheckActivityText(ImGuiTestContext* ctx, const SearchKeysCase& scope, const char* label, std::string& setting,
-                       const std::string& saved) {
-    scope.Close(ctx); // the page reads the config when it opens
-    const std::string original = setting;
-    setting = saved;
-    const bool open = OpenForSearchKeys(ctx);
-    if (open) {
-        g_ui.preferencesCategory = PreferencesCategory::Connections;
-        ctx->Yield(3);
-        IM_CHECK_STR_EQ_NO_RET(setting.c_str(), saved.c_str());
-        const ImGuiID id = SettingItemId("connections.activity", label);
-        ctx->ItemInput(id);
-        const bool active = ImGui::GetActiveID() == id;
-        IM_CHECK_NO_RET(active);
-        if (active) {
-            ctx->KeyPress(ImGuiKey_End);
-            ctx->KeyChars("x9");
-            ctx->Yield(2);
-            IM_CHECK_STR_EQ_NO_RET(setting.c_str(), (saved + "x9").c_str());
-        }
-    }
-    scope.Close(ctx);
-    setting = original;
-    MarkPrefsDirty(g_ui); // the typed value may be on disk already
-}
-
 void RegisterPrefsSearchKeys(ImGuiTestEngine* engine) {
     // Ctrl+Shift+, (preferences.search.focus) puts the caret in the box from wherever it is.
     ImGuiTest* t = IM_REGISTER_TEST(engine, "PrefsSearchFilter", "SearchKeys_ChordFocusesTheSearchBox");
@@ -341,6 +310,35 @@ void RegisterPrefsSearchKeys(ImGuiTestEngine* engine) {
         scope.KeepBottomPanelAlive(ctx);
         if (OpenForSearchKeys(ctx)) {
             FocusSearchWithChord(ctx);
+        }
+        scope.Close(ctx);
+    };
+
+    // A query longer than the old 63-byte box is kept whole, typed and pasted alike (audit finding #2).
+    t = IM_REGISTER_TEST(engine, "PrefsSearchFilter", "SearchKeys_LongQueryIsKeptWhole");
+    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { ArmPreferencesIfWanted(); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        SearchKeysCase scope;
+        scope.KeepBottomPanelAlive(ctx);
+        if (OpenForSearchKeys(ctx) && FocusSearchWithChord(ctx)) {
+            const std::string typed(100, 'q');
+            const std::string pasted(200, 'w');
+            ctx->KeyChars(typed.c_str());
+            IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return g_ui.prefsSearch == typed; }, 60));
+            const char* clip = ImGui::GetClipboardText();
+            const std::string clipBefore = clip != nullptr ? clip : "";
+            ImGui::SetClipboardText(pasted.c_str());
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_V);
+            IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return g_ui.prefsSearch == typed + pasted; }, 60));
+            ImGui::SetClipboardText(clipBefore.c_str());
+            ctx->KeyPress(ImGuiKey_Escape);
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.prefsSearch.empty(); }, 30));
+            ctx->Yield(3); // the long text is not written back from ImGui's saved copy
+            IM_CHECK_NO_RET(g_ui.prefsSearch.empty());
         }
         scope.Close(ctx);
     };
@@ -359,13 +357,13 @@ void RegisterPrefsSearchKeys(ImGuiTestEngine* engine) {
             ctx->KeyChars("vsy");
             IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.prefsFilter.Active(); }, 30));
             ctx->KeyPress(ImGuiKey_Escape);
-            const bool cleared = YieldUntil(ctx, [] { return g_ui.prefsSearchBuf[0] == '\0'; }, 30);
+            const bool cleared = YieldUntil(ctx, [] { return g_ui.prefsSearch.empty(); }, 30);
             if (!cleared) {
                 ctx->LogError("Esc in the search box did not clear the query");
             }
             IM_CHECK_NO_RET(cleared);
             ctx->Yield(3); // a deactivated box writes its saved copy back on a later draw if that copy was kept
-            IM_CHECK_NO_RET(g_ui.prefsSearchBuf[0] == '\0');
+            IM_CHECK_NO_RET(g_ui.prefsSearch.empty());
             IM_CHECK_NO_RET(!PrefsSearchHasCaret());
         }
         scope.Close(ctx);
@@ -396,8 +394,8 @@ void RegisterPrefsSearchKeys(ImGuiTestEngine* engine) {
             }
             IM_CHECK_NO_RET(focused);
             ctx->Yield(3);
-            IM_CHECK_NO_RET(scope.VsyncUnchanged());                       // focused, not pressed
-            IM_CHECK_NO_RET(std::strcmp(g_ui.prefsSearchBuf, "vsy") == 0); // Enter keeps the query
+            IM_CHECK_NO_RET(scope.VsyncUnchanged());    // focused, not pressed
+            IM_CHECK_NO_RET(g_ui.prefsSearch == "vsy"); // Enter keeps the query
         }
         scope.Close(ctx);
     };
@@ -445,13 +443,13 @@ void RegisterPrefsSearchKeys(ImGuiTestEngine* engine) {
             IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.prefsFilter.Active(); }, 30));
             const smatchet::cmd::CommandResult r = RunCommand(ctx, app, "app.shortcuts.open");
             IM_CHECK_NO_RET(r.Ok);
-            const bool cleared = YieldUntil(ctx, [] { return g_ui.prefsSearchBuf[0] == '\0'; }, 60);
+            const bool cleared = YieldUntil(ctx, [] { return g_ui.prefsSearch.empty(); }, 60);
             if (!cleared) {
                 ctx->LogError("app.shortcuts.open left the settings query in place");
             }
             IM_CHECK_NO_RET(cleared);
             ctx->Yield(3); // a deactivated box writes its saved copy back on a later draw if that copy was kept
-            IM_CHECK_NO_RET(g_ui.prefsSearchBuf[0] == '\0');
+            IM_CHECK_NO_RET(g_ui.prefsSearch.empty());
             IM_CHECK_NO_RET(g_ui.preferencesCategory == PreferencesCategory::Shortcuts);
         }
         scope.Close(ctx);
@@ -476,29 +474,45 @@ void RegisterPrefsSearchKeys(ImGuiTestEngine* engine) {
                 ctx->LogError("F1 did not put the caret in the shortcut filter");
             }
             IM_CHECK_NO_RET(landed);
-            IM_CHECK_NO_RET(g_ui.prefsSearchBuf[0] == '\0');
+            IM_CHECK_NO_RET(g_ui.prefsSearch.empty());
             IM_CHECK_NO_RET(g_ui.preferencesCategory == PreferencesCategory::Shortcuts);
         }
         scope.Close(ctx);
     };
 
-    // The two text settings of the activity feed are written to the config as they are typed.
-    t = IM_REGISTER_TEST(engine, "PrefsSearchFilter", "ActivityText_TypedTextReachesTheConfig");
-    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { ArmPreferencesIfWanted(); };
+#if defined(SMATCHET_WITH_WHISPER)
+    // Text dictated into the page's shortcut filter goes in like typed text.
+    t = IM_REGISTER_TEST(engine, "PrefsSearchFilter", "ShortcutFilter_TakesDictatedText");
     t->TestFunc = [](ImGuiTestContext* ctx) {
-        if (SmatchetActiveUiTestAppController() == nullptr) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
             ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
             return;
         }
         SearchKeysCase scope;
         scope.KeepBottomPanelAlive(ctx);
-        CheckActivityText(ctx, scope, "Git commit repos", g_ui.cfg.GitCommitRepos, "owner/one");
-        CheckActivityText(ctx, scope, "Production group keyword", g_ui.cfg.ProductionGroupKeyword, "prod");
-        // Longer than the fixed fields used to hold: neither opening nor typing cuts the rest.
-        CheckActivityText(ctx, scope, "Git commit repos", g_ui.cfg.GitCommitRepos, std::string(400, 'r'));
-        CheckActivityText(ctx, scope, "Production group keyword", g_ui.cfg.ProductionGroupKeyword,
-                          std::string(300, 'k'));
+        ctx->PopupCloseAll();
+        scope.Close(ctx);
+        g_ui.appUpdateModalOpen = false;
+        ctx->KeyPress(ImGuiKey_F1);
+        const bool landed = YieldUntil(ctx, [] { return ShortcutFilterHasCaret(); }, 120);
+        IM_CHECK_NO_RET(landed);
+        if (landed) {
+            ctx->KeyChars("zq");
+            ctx->Yield(2);
+            app->mainThreadDispatcher.PostToMainThread([] { SmatchetLocalizedImGui::InsertDictatedText("xn"); });
+            ctx->Yield(3);
+            ctx->KeyChars("e");
+            ctx->Yield(2);
+            const ImGuiInputTextState* const state = ImGui::GetInputTextState(ImGui::GetActiveID());
+            IM_CHECK_STR_EQ_NO_RET(state != nullptr ? state->TextA.Data : "", "zqxne");
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+            ctx->KeyPress(ImGuiKey_Delete);
+            ctx->Yield(2);
+        }
+        scope.Close(ctx);
     };
+#endif
 
     // F1 with Preferences closed and the section collapsed opens both.
     t = IM_REGISTER_TEST(engine, "PrefsSearchFilter", "ShortcutsKey_F1_ExpandsACollapsedSection");
@@ -646,7 +660,7 @@ void RegisterPrefsSearchKeys(ImGuiTestEngine* engine) {
             IM_CHECK_NO_RET(YieldUntil(ctx, [] { return PrefsSearchHasCaret(); }, 60));
             SetQuery(ctx, "vsy");
             IM_CHECK_NO_RET(g_ui.prefsFilter.Active());
-            IM_CHECK_NO_RET(std::strcmp(g_ui.prefsSearchBuf, "vsy") == 0);
+            IM_CHECK_NO_RET(g_ui.prefsSearch == "vsy");
         }
         scope.Close(ctx);
     };
@@ -668,7 +682,7 @@ void RegisterPrefsSearchKeys(ImGuiTestEngine* engine) {
             g_armPreferences = false;
             g_ui.showPreferences = false;
             IM_CHECK_NO_RET(YieldUntil(ctx, [] { return PreferencesClosed(); }, 120));
-            IM_CHECK_NO_RET(g_ui.prefsSearchBuf[0] == '\0');
+            IM_CHECK_NO_RET(g_ui.prefsSearch.empty());
         }
         scope.Close(ctx);
     };

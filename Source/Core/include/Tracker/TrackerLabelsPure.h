@@ -57,6 +57,12 @@ std::vector<std::string> SortAndUniqueLabels(std::vector<std::string> values);
  */
 void AppendCsvLabels(std::vector<std::string>& out, const std::string& csv);
 
+/**
+ * The project whose labels an issue takes, read from its key: "owner/repo#12" -> "owner/repo", "PROJ-7" -> "PROJ".
+ * "" for a key that names no project (a UUID).
+ */
+std::string LabelProjectOfIssueKey(const std::string& issueKey);
+
 /// What ApplyLabelEvent did to the set.
 enum class LabelEventOutcome { Unchanged, Added, Removed };
 

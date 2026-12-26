@@ -603,3 +603,97 @@ TEST_CASE("Lua bindings · ai.* table is absent without InitLuaUi (off-UI-thread
     )");
     CHECK_EQ(r.get<bool>(), true);
 }
+
+// =============================================================================
+// Values of the wrong type
+// =============================================================================
+
+namespace {
+
+/// Runs `body` the way the host runs a script, with `tk` bound to a ticket. The error text, or "ok".
+std::string RunSandboxedWithTicket(CoreFixture& fx, const std::string& body) {
+    CachedTicket t;
+    t.id = "ABC-1";
+    t.fieldValues["summary"] = std::string(200, 's'); // on the heap, so a second free is one
+    fx.host.TicketsById["ABC-1"] = t;
+    sol::state& L = fx.state();
+    sol::environment sandbox = smatchet::lua::CreateSandboxEnvironment(L);
+    const sol::protected_function_result r =
+        L.safe_script("local tk = smatchet.get_ticket('ABC-1')\n" + body, sandbox, sol::script_pass_on_error);
+    if (r.valid()) {
+        return "ok";
+    }
+    const sol::error err = r;
+    return err.what();
+}
+
+} // namespace
+
+TEST_CASE("Lua bindings · a value of the wrong type is a Lua error, not a reinterpreted one" *
+          doctest::test_suite("[high-risk]")) {
+    for (const char* call : {"tk.get_field('x')", "tk.get_field()", "tk.get_field({}, 'summary')"}) {
+        CAPTURE(call);
+        CoreFixture fx;
+        CHECK(RunSandboxedWithTicket(fx, call) != "ok"); // refused by sol2 itself, in its own words
+    }
+    const char* const calls[] = {
+        "tk.set_field('x', 'summary', 'v')",
+        "tk.set_field({}, 'summary', 'v')",
+        "tk.set_field(nil, 'summary', 'v')",
+        "tk.transition('Done')",
+        "tk.transition(5, 'Done')",
+        "smatchet.create_issue('x')",
+        "smatchet.create_issue(tk)",
+        "smatchet.create_issue()",
+        "tracker.create_issue('x')",
+        "tracker.create_issue(tk)",
+        "mcp.register_tool('x', function() end)",
+        "mcp.register_tool(tk, function() end)",
+        "commands.invoke('no.such.command', tk)",
+        "commands.invoke('no.such.command', 5)",
+        "tk:set_field('summary', nil)", // an empty value would clear the field
+        "tk:set_field('summary', {})",
+        "tk:transition(nil)",
+    };
+    for (const char* call : calls) {
+        CAPTURE(call);
+        CoreFixture fx;
+        const std::string error = RunSandboxedWithTicket(fx, call);
+        CAPTURE(error);
+        const bool named =
+            error.find(": expected a ") != std::string::npos || error.find(": wrong 'self'") != std::string::npos;
+        CHECK(named);
+    }
+    CoreFixture fx;
+    CHECK_EQ(RunSandboxedWithTicket(fx, "assert(#tk:get_field('summary') == 200)"), std::string("ok"));
+}
+
+TEST_CASE("Lua bindings · a userdata inside a command's arguments is not walked as a table" *
+          doctest::test_suite("[high-risk]")) {
+    CoreFixture fx;
+    CHECK_EQ(RunSandboxedWithTicket(fx, "commands.invoke('no.such.command', { a = tk })"), std::string("ok"));
+    CHECK_EQ(RunSandboxedWithTicket(fx, "commands.invoke('no.such.command')"), std::string("ok"));
+}
+
+TEST_CASE("Lua bindings · a script does not reach a type's method table or the host pointer" *
+          doctest::test_suite("[high-risk]")) {
+    CoreFixture fx;
+    CHECK_EQ(RunSandboxedWithTicket(fx, "assert(not Ticket and not __smatchet_app and not _G.Ticket)"),
+             std::string("ok"));
+    // The global table itself still has the type: only the scripts' view of it is cut off.
+    const sol::object real = fx.state()["Ticket"];
+    CHECK(real.get_type() == sol::type::table);
+}
+
+TEST_CASE("Lua bindings · os.date refuses a format some C runtimes abort on") {
+    CoreFixture fx;
+    CHECK(RunSandboxedWithTicket(fx, "os.date('%Q')") != "ok");
+    CHECK(RunSandboxedWithTicket(fx, "os.date('100%')") != "ok");
+    CHECK_EQ(RunSandboxedWithTicket(fx, "assert(os.date('%Y 100%%', 0):sub(-4) == '100%')"), std::string("ok"));
+#if defined(_WIN32)
+    CHECK_EQ(RunSandboxedWithTicket(fx, "assert(#os.date('%#d', 86400 * 3) == 1)"), std::string("ok"));
+#else
+    CHECK_EQ(RunSandboxedWithTicket(fx, "assert(#os.date('%-d', 86400 * 3) == 1)"), std::string("ok"));
+    CHECK(RunSandboxedWithTicket(fx, "os.date('%-')") != "ok");
+#endif
+}

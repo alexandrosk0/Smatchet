@@ -8,6 +8,7 @@
 // redo is an undo of the undo. Entries one key press recorded share a group and are taken together. In memory only,
 // bounded, UI thread only.
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
@@ -196,6 +197,17 @@ class History {
     bool StepPending(std::uint64_t id) const {
         const Entry* e = Find(id);
         return e != nullptr && (IsPending(*e) || GroupPending(e->GroupId));
+    }
+
+    // True when taking entry `id` back also takes a bulk edit back: its own, or a group mate's.
+    bool StepHasBulk(std::uint64_t id) const {
+        const Entry* step = Find(id);
+        if (step == nullptr) {
+            return false;
+        }
+        return std::any_of(m_undo.begin(), m_undo.end(), [&](const Entry& e) {
+            return e.BulkJobId != 0 && (e.Id == id || (step->GroupId != 0 && e.GroupId == step->GroupId));
+        });
     }
 
     // How many issues taking entry `id` back writes: its own and its group mates'.

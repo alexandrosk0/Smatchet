@@ -128,13 +128,16 @@ jobs:
       # taken back, the Intent section removed, a PR reopened, a branch moved back to an
       # earlier commit. This job is required and runs on every such change: queued, it blocks
       # the merge at once, with no runner held. Before it can pass, it puts the aggregate back
-      # to pending; its end triggers the evaluation that decides again. First and without
+      # to pending; its end triggers the evaluation that decides again. A review starts this
+      # job as well, and that run can pass before the one queued for a change has a runner, so
+      # it does the same. A comment's run belongs to develop's head: it neither blocks nor
+      # frees the PR, and its event names no head. First and without
       # any checked-out code. If the write fails three times, the job fails and the merge
       # stays blocked. Not on a fork's PR: its token cannot write, so this required job
       # could never pass.
-      - name: PR opened or changed - put the aggregate back to pending
+      - name: PR opened, changed or reviewed - put the aggregate back to pending
         if: >-
-          github.event_name == 'pull_request' && github.event.pull_request.state == 'open' &&
+          github.event.pull_request.state == 'open' &&
           github.event.pull_request.head.repo.full_name == github.repository
         env:
           GH_TOKEN: ${{ github.token }}
@@ -147,7 +150,7 @@ jobs:
           for attempt in 1 2 3; do
             if timeout 30 gh api -X POST "repos/$REPO/statuses/$SHA" \
               -f context="$SELF" -f state=pending -f target_url="$DETAILS_URL" \
-              -f description='The pull request was opened or changed; evaluated again when this gate ends' \
+              -f description='The pull request was opened, changed or reviewed; evaluated again when this gate ends' \
               --jq '"published pending: status \(.id) by \(.creator.login)"'; then exit 0; fi
             echo "attempt $attempt of 3 failed" >&2
             [ "$attempt" = 3 ] || sleep "$(( attempt * 5 ))"

@@ -30,7 +30,10 @@ inline std::vector<dropdown::Item> BuildBulkPickItems(BulkFieldKind kind, const 
         return std::find(picked.begin(), picked.end(), id) != picked.end();
     };
     if (kind == BulkFieldKind::Labels) {
-        return dropdown::ItemsForLabels(suggestions, isPicked);
+        // Without case, like the pick itself: the tracker's list may arrive with another spelling of a ticked label.
+        return dropdown::ItemsForLabels(suggestions, [&picked](const char* id) {
+            return TrackerLabelsPure::ContainsLabelCaseInsensitive(picked, id);
+        });
     }
     if (kind == BulkFieldKind::MultiChoice) {
         return dropdown::ItemsForOptions(opts, true, isPicked);

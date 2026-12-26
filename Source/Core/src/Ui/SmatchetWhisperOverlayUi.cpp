@@ -54,7 +54,9 @@ void Render(AppController& /*app*/) {
         ImGui::TextUnformatted(SmatchetLocalization::T("whisper.overlay.recordingLabel", "\xE2\x97\x8F REC"));
         ImGui::PopStyleColor();
         ImGui::SameLine();
-        ImGui::TextDisabled("%s", SmatchetLocalization::T("whisper.overlay.holdHint", "hold hotkey"));
+        ImGui::TextDisabled("%s", g_dictationRouter.IsRecordingLatched()
+                                      ? SmatchetLocalization::T("whisper.overlay.latchedHint", "press hotkey to stop")
+                                      : SmatchetLocalization::T("whisper.overlay.holdHint", "hold hotkey"));
 
         // Live amplitude bar. 0..1 range; ProgressBar clamps internally.
         const float amp = g_dictationRouter.GetLastPeakAmplitude();

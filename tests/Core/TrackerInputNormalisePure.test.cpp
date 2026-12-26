@@ -38,6 +38,12 @@ TEST_CASE("Jira domain: a pasted browser URL is cut back to the host (#80)") {
         // A server may live under a context path; that stays, the Jira routes after it go.
         {"https://jira.corp.example/jira", "jira.corp.example/jira", true},
         {"https://jira.corp.example/jira/browse/OPS-7", "jira.corp.example/jira", true},
+        {"https://jira.corp.example/jira/projects/ABC/issues", "jira.corp.example/jira", true},
+        {"https://jira.corp.example/jira/issues/?jql=x", "jira.corp.example/jira", true},
+        {"https://jira.corp.example/jira/servicedesk/customer/portal/1", "jira.corp.example/jira", true},
+        // Cloud behind a custom domain: these pages exist on Cloud only, so /jira is part of the page there.
+        {"https://issues.corp.example/jira/software/projects/ABC/boards/1", "issues.corp.example", true},
+        {"https://acme.atlassian.net/jira/projects", "acme.atlassian.net", true},
         {"https://jira.corp.example/secure/Dashboard.jspa", "jira.corp.example", true},
         {"jira.corp.example:8443", "jira.corp.example:8443", false},
         // Atlassian Cloud has no context path, so a page that is not a Jira route is cut too; a server keeps it.

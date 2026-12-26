@@ -270,4 +270,32 @@ TEST_SUITE("LocalCacheRetention") {
         CHECK(Count(fx.Ref(), "cache_namespace_seen", "Jira") == 0);
         CHECK(Count(fx.Ref(), "cache_namespace_seen", "Jira@acme.example#abc") == 1);
     }
+
+    TEST_CASE("LocalCacheManager keeps the stored board values of a row fetched without them (#2934)") {
+        SqliteMemFixture fx;
+        LocalCacheManager& cache = fx.Ref();
+        CachedTicket stored = Row("ABC-1");
+        stored.fieldValues["pv2.priority"] = "High";
+        stored.fieldValues["pv2x"] = "no board field";
+        TicketSyncMeta meta;
+        meta.RemoteUpdated = "2026-01-01T00:00:00Z";
+        cache.SaveTicketsWithSyncMeta("GitHub", {stored}, {meta}, false);
+
+        CachedTicket got;
+        CachedTicket renamed = Row("ABC-1");
+        renamed.fieldValues["summary"] = "renamed";
+        meta.RemoteUpdated = "2026-01-02T00:00:00Z"; // a newer version, so the stored row is replaced
+        cache.SaveTicketsWithSyncMeta("GitHub", {renamed}, {meta}, false);
+        REQUIRE(cache.TryGetTicket("GitHub", "ABC-1", got));
+        CHECK(got.fieldValues["summary"] == "renamed");
+        CHECK(got.GetFieldValue("pv2.priority") == "High");
+        CHECK(got.fieldValues.count("pv2x") == 0);
+
+        meta.RemoteUpdated = "2026-01-03T00:00:00Z";
+        CachedTicket cleared = Row("ABC-1");
+        cleared.fieldValues["pv2.priority"] = "";
+        cache.SaveTicketsWithSyncMeta("GitHub", {cleared}, {meta}, false);
+        REQUIRE(cache.TryGetTicket("GitHub", "ABC-1", got));
+        CHECK(got.GetFieldValue("pv2.priority").empty());
+    }
 }

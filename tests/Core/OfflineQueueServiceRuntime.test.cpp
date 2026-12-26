@@ -760,6 +760,40 @@ TEST_CASE("OfflineQueueServiceRuntime: scalar unchanged replays (no conflict)") 
     CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 1u);
 }
 
+TEST_CASE("OfflineQueueServiceRuntime: a description the tracker keeps in another form is no conflict") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    deps.BackendImpl->EnqueueUpdateIssueFieldsSuccess();
+    deps.BackendImpl->SetResolveDisplayValue([](const std::string& text) { return text == "token" ? "@jo" : text; });
+    CachedTicket fresh;
+    fresh.id = "PROJ-51";
+    std::size_t sent = 0;
+    SUBCASE("only the form differs: the edit is sent") {
+        fresh.fieldValues["description"] = "@jo";
+        sent = 1;
+    }
+    SUBCASE("somebody changed it: a conflict") { fresh.fieldValues["description"] = "@jo, please"; }
+    deps.BackendImpl->SetFetchIssuesForKeysResult(true, {fresh});
+
+    OfflineQueueService svc(deps);
+    std::string err;
+    const std::string payload = nlohmann::json{{"description", "mine"}}.dump();
+    REQUIRE(svc.QueueFieldEditOffline("PROJ-51", "description", payload, err, std::string(), "token", true) > 0);
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineFieldEdits();
+
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == sent);
+    const std::vector<PendingFieldEditRecord> left = svc.GetPendingFieldEdits();
+    REQUIRE(left.size() == 1u - sent);
+    if (!left.empty()) {
+        // The base is recorded in the tracker's form: the panes compare it with "theirs", and a line that differs only
+        // in its form would be marked as changed by somebody.
+        const nlohmann::json ctx = nlohmann::json::parse(left.front().ConflictContextJson);
+        CHECK(ctx["base"] == "@jo");
+        CHECK(ctx["theirs"] == "@jo, please");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // ADR-0016 decision (c) — permanent re-fetch failure with a base captured → kind:unverified
 // suspend (never silent dead-letter, never silent overwrite).
@@ -787,6 +821,38 @@ TEST_CASE("OfflineQueueServiceRuntime: permanent re-fetch failure with base → 
     CHECK(row.HasMergeConflict);
     CHECK(row.ConflictContextJson.find("\"kind\":\"unverified\"") != std::string::npos);
     CHECK(svc.GetDeadPendingFieldEdits().empty());
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 0u);
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a board field the server read lacks is read again, then asks the user (#2935)" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    CachedTicket fresh;
+    fresh.id = "o/r#7";
+    fresh.fieldValues["summary"] = "seventh"; // the issue was read, its board was not
+    deps.BackendImpl->SetFetchIssuesForKeysResult(true, {fresh}, "");
+
+    OfflineQueueService svc(deps);
+    std::string err;
+    const std::string payload = nlohmann::json{{"pv2.priority", "Low"}}.dump();
+    REQUIRE(svc.QueueFieldEditOffline("o/r#7", "pv2.priority", payload, err, std::string(), "High", true) > 0);
+
+    // The board may be back at the next try, so the edit waits first.
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineFieldEdits();
+    REQUIRE(svc.GetPendingFieldEdits().size() == 1u);
+    CHECK_FALSE(svc.GetPendingFieldEdits().front().HasMergeConflict);
+    CHECK(svc.GetPendingFieldEdits().front().Attempts == 1);
+
+    for (int tick = 1; tick < OfflineQueueReplayPolicy::kMaxReplayAttempts; ++tick) {
+        svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+        svc.TickOfflineFieldEdits();
+    }
+    REQUIRE(svc.GetPendingFieldEdits().size() == 1u);
+    const auto row = svc.GetPendingFieldEdits().front();
+    CHECK(row.HasMergeConflict);
+    CHECK(row.ConflictContextJson.find("\"kind\":\"unverified\"") != std::string::npos);
     CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 0u);
 }
 
@@ -826,7 +892,12 @@ TEST_CASE("OfflineQueueServiceRuntime: transient re-fetch failure retries then u
     FakeOfflineQueueDeps deps;
     // Timeout is transient — scripted with the structured Transport kind the real backends now
     // classify at their own error sites (N12 item 13; the text is no longer sniffed).
-    deps.BackendImpl->SetFetchIssuesForKeysError(TrackerErrorTransport("Operation timed out after 30000 ms"));
+    SUBCASE("a timeout") {
+        deps.BackendImpl->SetFetchIssuesForKeysError(TrackerErrorTransport("Operation timed out after 30000 ms"));
+    }
+    SUBCASE("an answer that cannot be read, as a captive portal gives") {
+        deps.BackendImpl->SetFetchIssuesForKeysError(TrackerErrorParse("the answer is not JSON"));
+    }
 
     OfflineQueueService svc(deps);
     std::string err;
@@ -1566,6 +1637,189 @@ static nlohmann::json RecordScalarConflict(FakeOfflineQueueDeps& deps, OfflineQu
     CHECK(nlohmann::json::parse(row.FieldsPayloadJson) == payload);
     CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 0u);
     return nlohmann::json::parse(row.ConflictContextJson);
+}
+
+// Someone else has already set the field to the value queued offline (#3363). `field` is the only catalog entry, `base`
+// the value from before the edit, and `theirs` what the tracker shows now (null: the re-read has no such field).
+struct SameValueCase {
+    TrackerField Field;
+    nlohmann::json Payload;
+    std::string Base;
+    const char* Theirs = nullptr;
+    std::string TheirsRich = std::string(); // the formatted document behind `Theirs`, when there is one
+};
+
+// Replays that edit. True when it stopped with a conflict, false when it was sent as queued.
+static bool ReplayAsksAboutConflict(const SameValueCase& c, bool catalogLoaded = true) {
+    FakeOfflineQueueDeps deps;
+    if (catalogLoaded) {
+        deps.Fields = {c.Field};
+    }
+    CachedTicket fresh;
+    fresh.id = "PROJ-80";
+    if (c.Theirs != nullptr) {
+        fresh.fieldValues[c.Field.Id] = c.Theirs;
+    }
+    if (!c.TheirsRich.empty()) {
+        fresh.fieldRichValues[c.Field.Id] = c.TheirsRich;
+    }
+    deps.BackendImpl->SetFetchIssuesForKeysResult(true, {fresh});
+    deps.BackendImpl->EnqueueUpdateIssueFieldsSuccess();
+    OfflineQueueService svc(deps);
+    std::string err;
+    REQUIRE(svc.QueueFieldEditOffline("PROJ-80", c.Field.Id, c.Payload.dump(), err, std::string(), c.Base, true) > 0);
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineFieldEdits();
+    CHECK(svc.GetDeadPendingFieldEdits().empty());
+    const auto rows = svc.GetPendingFieldEdits();
+    if (!rows.empty()) {
+        REQUIRE(rows.front().HasMergeConflict);
+        const nlohmann::json context = nlohmann::json::parse(rows.front().ConflictContextJson);
+        CHECK(context.value("kind", "") == (c.Field.Id == "description" ? "text" : "scalar"));
+        CHECK(context.value("theirs", "?") == (c.Theirs != nullptr ? c.Theirs : ""));
+        CHECK(nlohmann::json::parse(rows.front().FieldsPayloadJson) == c.Payload);
+        CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 0u);
+        CHECK(deps.BackendImpl->AddIssueToSprintCallCount() == 0u);
+        return true;
+    }
+    REQUIRE(deps.BackendImpl->UpdateIssueFieldsCallCount() == 1u);
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCalls().front().Fields == c.Payload);
+    return false;
+}
+
+static TrackerField MakeTypedField(const std::string& id, TrackerFieldFamily family, const std::string& type) {
+    TrackerField f = MakeField(id, family);
+    f.Type = type;
+    return f;
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a plain value the tracker already holds is no conflict" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    SameValueCase c;
+    SUBCASE("a title") { c = {MakeField("summary"), {{"summary", "New title"}}, "Old title", "New title"}; }
+    SUBCASE("a title as Plane names it") {
+        c = {MakeField("summary"), {{"name", "New title"}}, "Old title", "New title"};
+    }
+    SUBCASE("a title an older version queued under Linear's name") {
+        c = {MakeField("summary"), {{"title", "New title"}}, "Old title", "New title"};
+    }
+    SUBCASE("a number") {
+        c = {MakeTypedField("customfield_10016", TrackerFieldFamily::Number, "number"),
+             {{"customfield_10016", 5.0}},
+             "3",
+             "5"};
+    }
+    SUBCASE("a date") {
+        c = {MakeTypedField("duedate", TrackerFieldFamily::Date, "date"),
+             {{"duedate", "2026-12-20"}},
+             "2026-12-01",
+             "2026-12-20"};
+    }
+    SUBCASE("one instant in two time zones") {
+        c = {MakeTypedField("customfield_10050", TrackerFieldFamily::DateTime, "datetime"),
+             {{"customfield_10050", "2026-01-05T10:00:00.000+0100"}},
+             "2026-01-01T08:00:00.000+0000",
+             "2026-01-05T09:00:00.000+0000"};
+    }
+    SUBCASE("a GitHub project number") {
+        c = {MakeTypedField("pv2.42", TrackerFieldFamily::Number, "number"),
+             {{"pv2.42", {{"fieldId", "PVTF_1"}, {"value", {{"number", 8.0}}}}}},
+             "3",
+             "8"};
+        c.Field.SchemaCustom = "PVTF_1";
+    }
+    SUBCASE("a cleared date") {
+        c = {MakeTypedField("duedate", TrackerFieldFamily::Date, "date"), {{"duedate", nullptr}}, "2026-12-01", ""};
+    }
+    CHECK_FALSE(ReplayAsksAboutConflict(c));
+}
+
+// The shown text does not prove that these are the same value, so the user decides.
+TEST_CASE("OfflineQueueServiceRuntime: an equal text asks when it does not identify the value" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    SameValueCase c;
+    bool catalogLoaded = true;
+    SUBCASE("two options share the name") {
+        c = {MakeTypedField("customfield_10100", TrackerFieldFamily::SelectSingle, "option"),
+             {{"customfield_10100", {{"id", "1"}}}},
+             "Blue",
+             "Red"};
+        c.Field.AllowedValueOptions = {MakeOption("1", "Red"), MakeOption("2", "Red"), MakeOption("3", "Blue")};
+    }
+    SUBCASE("an option whose name is unique in a list that may be old") {
+        c = {MakeField("status", TrackerFieldFamily::Status), {{"state", kStateDone}}, "Todo", "Done"};
+        c.Field.AllowedValueOptions = {MakeOption(kStateTodo, "Todo"), MakeOption(kStateDone, "Done")};
+    }
+    SUBCASE("a person") {
+        c = {MakeTypedField("assignee", TrackerFieldFamily::UserSingle, "user"),
+             {{"assignee", {{"accountId", "acc-1"}}}},
+             "Bo Ito",
+             "Ann Lee"};
+        c.Field.IsUserType = true;
+        c.Field.AllowedValueOptions = {MakeOption("acc-1", "Ann Lee"), MakeOption("acc-2", "Ann Lee")};
+    }
+    SUBCASE("a sprint") {
+        c = {MakeField("customfield_10020", TrackerFieldFamily::Sprint),
+             {{"sprint_add", "42"}},
+             "Sprint 41",
+             "Sprint 42"};
+        c.Field.AllowedValueOptions = {MakeOption("42", "Sprint 42"), MakeOption("43", "Sprint 42")};
+    }
+    SUBCASE("labels") { c = {MakeField("labels", TrackerFieldFamily::Labels), {{"labels", {"a", "b"}}}, "a", "a, b"}; }
+    SUBCASE("GitHub people, whose field is a text one without its people list") {
+        c = {MakeField("assignee"), {{"assignee", "octocat"}}, "", "octocat"};
+    }
+    SUBCASE("a GitHub milestone, whose field is a text one") {
+        c = {MakeField("milestone"), {{"milestone", "v2"}}, "v1", "v2"};
+    }
+    SUBCASE("a choice whose options are not in the catalog") {
+        c = {MakeTypedField("customfield_10101", TrackerFieldFamily::Text, "option"),
+             {{"customfield_10101", {{"id", "Red"}}}},
+             "Blue",
+             "Red"};
+    }
+    SUBCASE("a long text, which the tracker may show shortened") {
+        c = {MakeField("description"), {{"description", "new text"}}, "old text", "new text"};
+    }
+    SUBCASE("a text the tracker holds formatted") {
+        c = {MakeField("customfield_10102"), {{"customfield_10102", "bold"}}, "old", "bold"};
+        c.TheirsRich = MarkdownConvert::MarkdownToAdf("**bold**").dump();
+    }
+    SUBCASE("a GitHub project number, whose name another field has now") {
+        c = {MakeTypedField("pv2.42", TrackerFieldFamily::Number, "number"),
+             {{"pv2.42", {{"fieldId", "PVTF_1"}, {"value", {{"number", 8.0}}}}}},
+             "3",
+             "8"};
+        c.Field.SchemaCustom = "PVTF_2";
+    }
+    SUBCASE("an estimate, whose shown text depends on the working day") {
+        c = {MakeTypedField("timeoriginalestimate", TrackerFieldFamily::Number, "number"),
+             {{"timetracking", {{"originalEstimate", "1d"}}}},
+             "2d",
+             "1d"};
+    }
+    SUBCASE("a cleared value the re-read does not name") {
+        c = {
+            MakeTypedField("duedate", TrackerFieldFamily::Date, "date"), {{"duedate", nullptr}}, "2026-12-01", nullptr};
+    }
+    SUBCASE("a title, but the field list is not loaded") {
+        c = {MakeField("summary"), {{"summary", "New title"}}, "Old title", "New title"};
+        catalogLoaded = false;
+    }
+    SUBCASE("another title") { c = {MakeField("summary"), {{"summary", "New title"}}, "Old title", "Their title"}; }
+    CHECK(ReplayAsksAboutConflict(c, catalogLoaded));
+}
+
+// The field list may be another site's by the time the value is compared, where the same id can be another field.
+TEST_CASE("OfflineQueueServiceRuntime: an equal title asks when the active site changed during the replay") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    deps.Fields = {MakeField("summary")};
+    deps.OnBackendKeyRead = [&deps] { ++deps.BackendGenerationImpl; };
+    OfflineQueueService svc(deps);
+    RecordScalarConflict(deps, svc, "summary", nlohmann::json{{"summary", "New title"}}, "Old title", "New title");
 }
 
 // Use Mine on that conflict, then the next replay: what the tracker is sent.
@@ -2357,13 +2611,44 @@ TEST_CASE("OfflineQueueServiceRuntime: a Linear create queued by team key waits 
 
     // A live create that failed after the switch keeps the account it was submitted with.
     IssueDraft failed = MakeBasicCreateDraft();
-    failed.QueuedAccount = smatchet::cache_keys::QueuedCreateAccountMark(cfg, deps.CacheBackendKeyImpl);
+    failed.QueuedAccount =
+        smatchet::cache_keys::QueuedCreateAccountMark(cfg, deps.CacheBackendKeyImpl, failed.ProjectKey);
     cfg.LinearApiKey = "lin_api_second_workspace";
     ConfigManager::Save(cfg);
     REQUIRE(svc.QueueCreateOffline(failed) > 0);
     ReplayQueuedNow(svc);
     CHECK(deps.BackendImpl->CreateIssueCallCount() == 1u);
     CHECK(deps.CacheImpl->LoadPendingCreates().size() == 1u);
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a Linear create for another team than the configured id waits for its API key" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Linear";
+    cfg.LinearTeamKey = "ENG";
+    cfg.LinearTeamId = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
+    cfg.LinearApiKey = "lin_api_first_workspace";
+    ConfigManager::Save(cfg);
+    FakeOfflineQueueDeps deps;
+    PrimeCreatePipelineHappy(deps);
+    deps.CacheBackendKeyImpl = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    OfflineQueueService svc(deps);
+    IssueDraft draft = MakeBasicCreateDraft();
+    draft.ProjectKey = "OPS"; // looked up by key, and the other workspace can have an OPS too
+    REQUIRE(svc.QueueCreateOffline(draft) > 0);
+
+    cfg.LinearApiKey = "lin_api_second_workspace"; // the team id is left as it was: the queue key is the same
+    ConfigManager::Save(cfg);
+    ReplayQueuedNow(svc);
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 0u);
+    REQUIRE(deps.CacheImpl->LoadPendingCreates().size() == 1u);
+    CHECK(deps.CacheImpl->LoadPendingCreates()[0].Attempts == 0);
+
+    cfg.LinearApiKey = "lin_api_first_workspace";
+    ConfigManager::Save(cfg);
+    ReplayQueuedNow(svc);
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 1u);
 }
 
 TEST_CASE("OfflineQueueServiceRuntime: nothing queued for a Plane workspace is sent while the settings name another" *

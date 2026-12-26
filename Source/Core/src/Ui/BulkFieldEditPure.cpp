@@ -141,6 +141,9 @@ std::vector<std::string> ComputeValuesForRow(BulkMode mode, const std::vector<st
         }
         break;
     }
+    if (caseInsensitive) {
+        return TrackerLabelsPure::SortAndUniqueLabels(std::move(out)); // the order the rows keep labels in
+    }
     std::sort(out.begin(), out.end());
     return out;
 }

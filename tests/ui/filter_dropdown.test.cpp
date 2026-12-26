@@ -831,7 +831,7 @@ void DrawCellHarness() {
         if (app != nullptr) {
             CachedTicket ticket;
             ticket.id = "UIT-1";
-            ticket.fieldValues["labels"] = "Alpha,Gamma"; // what a labels cell suggests
+            ticket.fieldValues["labels"] = "Alpha,Gamma"; // offered in a labels cell, with the catalog's own
             TicketGridColumn column;
             column.ColumnKind = TicketGridColumn::Kind::FieldValue;
             column.FieldId = g_cell.field.Id;
@@ -959,7 +959,7 @@ void RegisterCellTicksLeaveAsOneEdit(ImGuiTestEngine* engine) {
     ImGuiTest* labels = RegisterDropdownTest(engine, "Cell_LabelsTicksLeaveAsOneEdit");
     labels->GuiFunc = [](ImGuiTestContext*) { DrawCellHarness(); };
     labels->TestFunc = [](ImGuiTestContext* ctx) {
-        TickTwoInCell(ctx, "labels", TicketGridColumn::RenderPlan::Labels, {"Alpha", "Gamma"});
+        TickTwoInCell(ctx, "labels", TicketGridColumn::RenderPlan::Labels, {"Alpha", "beta"});
     };
     // A label made with 'Add "<text>"' is a row like any other until the dropdown closes: it can be unticked, and
     // ticked again.

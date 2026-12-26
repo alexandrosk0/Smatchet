@@ -239,6 +239,7 @@ Replayed on #2313, the gate gives three WARNs and no red.
 Separately, `lock-claim.sh` should drop write-set entries under `.claude/worktrees/<id>/`. `shutdown-cancel-all-pane-syncs` lists every path twice, once with that prefix, and those entries can never match a repo path.
 
   Resolution (2026-12-22): fixed by the layer's #47: an overlap that merges cleanly is a warning. Effective with the agent-layer bump.
+
 - 2026-10-06 · agent-surface flip review · [debt] · P3 — two command help strings still name `agents/scripts/core/dump-triage.sh` at the host root
 
 Details:
@@ -300,6 +301,72 @@ Last-reviewed: 2026-12-22
   Last-reviewed: 2026-12-22
 
   Applied 2026-12-22. Action 1: `cmake --preset posix-core-check -DSMATCHET_BUILD_TESTS=ON -DSMATCHET_SANITIZER=tsan` now builds `SmatchetCommandsTests` with ThreadSanitizer, and the nightly TSan workflow runs its field-catalog cases in a job of their own. On Linux the 74 cases ran with no race reported; with the catalog mutex removed from the apply, the same run reports data races and use-after-free.
+
+# `pre-ship.sh` still registers untracked files from a line listing, which C-quotes non-ASCII names
+
+- **Category**: tooling
+- **Priority**: P3
+- **Date**: 2026-10-06
+- **Observed on**: the code-review pass over agent-layer PR alexandrosk0/the-unwilling-agentic-bunch#5.
+- **Status**: open. Blocked on the agent-layer bump that brings in the layer's NUL-safe `ra_ita_untracked`.
+
+## What happened
+
+The layer's `ra_ita_untracked` (`agent-layer/agents/scripts/core/lib/review-ack.sh`) now:
+
+- lists untracked files NUL-delimited;
+- returns an error when the listing or `git add --intent-to-add` fails, so nothing fingerprints a tree view with new files missing.
+
+The host `scripts/dev/pre-ship.sh` keeps its own copy, `preship_ita_untracked`, which still reads `git ls-files --others --exclude-standard` line by line. With the default `core.quotePath`, a non-ASCII untracked name reaches `git add` C-quoted. pre-ship then stops under `set -e`. That is a loud failure, not a wrong fingerprint, but it blocks a push for a legitimate file name.
+
+The two copies must also list the same files, or pre-ship and `record-review-verdict.sh` fingerprint different tree views.
+
+## Concrete next action
+
+Once the agent-layer pointer includes the NUL-safe `ra_ita_untracked`:
+
+- in `scripts/dev/pre-ship.sh`, replace `preship_ita_untracked` with a call to `ra_ita_untracked` from the sourced library, and stop if it returns an error;
+- delete the host copy.
+
+Bats coverage: an untracked file with a non-ASCII name is registered and fingerprinted, and the run stays green.
+
+Resolution (2026-12-22): `scripts/dev/pre-ship.sh` calls the layer's `ra_ita_untracked` and stops when it fails; the host copy is gone. Pinned by `tests/bats/preship_untracked.bats` (a non-ASCII untracked name is fingerprinted and left untracked).
+
+# The review fingerprint and the pre-ship clang-format pass skip `Source/Mobile/` and `Source/UnrealPlugins/`
+
+- **Category**: tooling
+- **Priority**: P2
+- **Date**: 2026-10-06
+- **Observed on**: the historical-review Batch 26 PR. Its `Source/Mobile/Android/android_main.cpp` change (the host `EndFrame()` call) is not in the review fingerprint, so a later edit there would not re-arm the review gate. Reported by the code-review agent's self-improvement note.
+- **Status**: open (partly fixed 2026-12-07: the review fingerprint now covers the Unreal plugin; `Source/Mobile/` and the pre-ship format pass remain)
+
+## What happened
+
+`RA_CPP_GLOBS` in `agent-layer/agents/scripts/core/lib/review-ack.sh` decides which diff content the `.review-ack` / `.review-findings.json` fingerprint covers:
+
+- `Source/Core`
+- `Source/Plugins`
+- `Source/Standalone`
+- `tests`
+
+The clang-format target globs in `scripts/dev/pre-ship.sh` have the same list; the two are kept in sync by comment. First-party C++ under `Source/Mobile/` and `Source/UnrealPlugins/` was in neither (as of 2026-10-06; see Progress). An acked review therefore stays valid after an unreviewed edit to those trees, and pre-ship never formats them.
+
+## Progress
+
+the-unwilling-agentic-bunch#32 (layer 9364ee5, pinned in Smatchet by the agent-layer bump to 9364ee5) added `Source/UnrealPlugins/*/Source/*.cpp` and `*.h` to `RA_CPP_GLOBS`, so the review fingerprint now covers the Unreal plugin's first-party C++. Still open:
+
+- `Source/Mobile/` is still outside the fingerprint.
+- The C++ path list in `scripts/dev/pre-ship.sh` (around lines 507-517) still lists only the original four trees, so pre-ship formats neither `Source/Mobile/` nor `Source/UnrealPlugins/`. The fingerprint and the format pass now cover different trees; the layer's comment says to keep the two in sync until pre-ship reuses `RA_CPP_GLOBS`.
+
+## Concrete next action
+
+Add `Source/Mobile/` to `RA_CPP_GLOBS` (excluding any `ThirdParty/` beneath it, using positive pathspecs as the Unreal entries do), and have `scripts/dev/pre-ship.sh` reuse `RA_CPP_GLOBS` for its format targets instead of its own list, which picks up `Source/UnrealPlugins/` and `Source/Mobile/` together. That is one layer PR plus the host `pre-ship.sh` change. Longer term the layer should not hard-code host paths: read the list from `project.config.json`.
+
+Every open branch's fingerprint changes when this lands, so land it between batches and re-record acks on in-flight branches.
+
+Bats coverage: an edit to `Source/Mobile/**.cpp` after a recorded ack re-arms the gate, and an edit under a `ThirdParty/` directory does not.
+
+Resolution (2026-12-22): `scripts/dev/pre-ship.sh` formats the trees in `RA_CPP_GLOBS` (its own list is gone), so the two cannot differ. `Source/Mobile/` joins the array in the layer repository (branch `claude/review-fingerprint-mobile`) and takes effect here with the next agent-layer bump. There is no `ThirdParty/` under `Source/Mobile/`, so the entry covers the whole tree.
 
 # `postmortem-owed.sh`'s batched GraphQL fetch times out at the default window, and the failure reads as "last 20 merges clean"
 
@@ -438,6 +505,7 @@ Re-scoped 2026-10-04 (backlog-sweep-2026-10): the aggregate workflow 'All checks
 The escape this entry predicted happened three times in five minutes, through a direct `gh pr merge N --squash` that does not arm auto-merge and so is outside the arm guard. #2380 (00:17:34Z), #2368 (00:21:56Z) and #2371 (00:22:37Z) merged with `All checks green (block-on-any-red)` red and `CR findings (0 actionable)` pending or failed. There was no override label and no merge-snapshot row. GitHub allowed each because all 22 required contexts were green.
 
 A required aggregate refuses all three: it was red on each head before its merge. Applied the same day with the maintainer's OK: `setup-branch-protection.sh` re-run on a green develop tip (`158060025`), the live list confirmed at 23 contexts, and the config edit in #2387. Ledger: `postmortems.md` 2026-11-03 "#2380, #2368, #2371".
+
 # Plan-lock release-on-close keys only on a `lock-slug:` PR-body line, so a merged PR that omits it orphans its lock and forces an override on the next PR
 
 - **Category**: tooling
@@ -446,7 +514,7 @@ A required aggregate refuses all three: it was red on each head before its merge
 - **Observed on**:
   - PR #2286 orphaned lock `crash-retire-terminate-prefs-enddisabled` when it merged 2026-10-04T01:59:46Z.
   - PR #2280 then merged at 04:47:49Z with `Plan-lock gate` red under `plan-lock-out-of-band`. The orphan was one of the two overlaps that label waived.
-  - PR #2164 is a second instance. It merged 2026-09-13T21:24:01Z with no `lock-slug:` line and orphaned `gate-selftest-msys-execbit`, which is still on origin on 2026-10-04 with stale-lock Issue #2215 open. See [`2026-10-04-stale-plan-lock-red-overridden-instead-of-rerun.md`](tooling/2026-10-04-stale-plan-lock-red-overridden-instead-of-rerun.md).
+  - PR #2164 is a second instance. It merged 2026-09-13T21:24:01Z with no `lock-slug:` line and orphaned `gate-selftest-msys-execbit`, which is still on origin on 2026-10-04 with stale-lock Issue #2215 open. See [`2026-10-04-stale-plan-lock-red-overridden-instead-of-rerun.md`](applied-2026-10.md).
 - **Status**: applied (2026-12-22; was: open)
 
 ## What happened
@@ -544,6 +612,74 @@ worktree on branch B holding a lock for path P may write P. In `lock-release.sh`
 collision stage for a pure `refs/locks/*` delete.
 
   Resolution (2026-12-22): fixed. The hook resolves the edited file's own worktree and branch and exempts the review artifact and ack (`.review-findings.json`, `.review-ack`), with cases in the layer's `guard_plan_lock.bats`.
+
+# A `Plan-lock gate` red is frozen at push time while the lock table it judged moves on, so a 12-day-old red got overridden instead of re-run
+
+- **Category**: tooling
+- **Priority**: P2
+- **Date**: 2026-10-04
+- **Observed on**: PR #2213. It merged 2026-09-24T13:48:26Z under `plan-lock-out-of-band`, crossing a `Plan-lock gate` red from 2026-09-12T00:46:43Z. A re-run at any time after 2026-09-12T17:22:38Z would have passed.
+- **Status**: applied (2026-12-26)
+
+## What happened
+
+`.github/workflows/plan-lock-gate.yml` runs on `pull_request: [opened, synchronize, reopened]` only. Its verdict depends on two inputs: the PR's diff, which is frozen between pushes, and the live `refs/locks/*` table, which is not. Locks get claimed and released, and `plan-lock-gate.sh:33` skips any lock older than its 14-day cutoff. Nothing re-runs the gate when the lock table changes, or when time alone ages a lock out.
+
+#2213 (`chore: archive multi-jira plan and record #2212 merge snapshot`, branch `cursor/archive-multi-jira-plan-2eef`) had exactly one `Plan-lock gate` run, job `103468437213` at 2026-09-12T00:46:43Z:
+
+```text
+plan-lock-gate: 'docs/plans/INDEX.md' overlaps the write set of plan-lock
+'gate-selftest-msys-execbit', held by a different branch.
+```
+
+That lock was **live** when the gate ran. Its branch `claude/stoic-mccarthy-082155` was the head of #2164, which was still open, and its write set lists `docs/plans/INDEX.md`. The red was correct when it was written. Then the inputs changed while the PR sat for 12 days:
+
+| UTC | change |
+|---|---|
+| 2026-09-12 17:22:38 | the lock's `updated` (2026-08-29T17:22:38Z) passed the 14-day cutoff. From here on the gate would skip it |
+| 2026-09-13 08:19:55 | `lock-staleness.yml` opened Issue #2215 "Stale plan-lock: gate-selftest-msys-execbit". It is still open, with 0 comments |
+| 2026-09-13 21:24:01 | #2164 merged. Its body has no `lock-slug:` line, so the lock was orphaned, not released |
+| 2026-09-24 11:36:31 | `plan-lock-out-of-band` applied to #2213. No disposition was recorded in the body or in a comment |
+| 2026-09-24 13:48:26 | #2213 merged directly (no auto-merge request, no `merge-snapshots.jsonl` row) |
+
+At the merge, the red was 12 days stale and its cause had expired twice over: the lock had aged past the cutoff, and its owner PR had merged. A re-run would have come back green, as `Plan-lock gate` did for #2243 (2026-09-24T17:12:44Z) and #2273 (2026-10-01), both of which edited `docs/plans/INDEX.md` while the same lock was still on origin. The override was load-bearing only because nobody re-ran the gate.
+
+## Why it matters
+
+- **A frozen red makes the hatch the path of least resistance.** The poller sees a terminal `failure` and lists the label as the way out, so the label gets used. A stale red and a real one look identical, and the waiver leaves no trace of which this was. This is the bare-boolean hatch from the #2160 entry, here used with no disposition at all.
+- **It also hides the opposite case.** A `Plan-lock gate` green from an old push is equally stale if a conflicting lock was claimed after it. Today that green is trusted at merge.
+- **The orphan is still there.** `refs/locks/gate-selftest-msys-execbit` is still on origin 21 days after #2164 merged. Past the cutoff it no longer blocks, but #2215 keeps being refreshed with no owner action. The staleness sweep has detected the orphan every day and done nothing about it, by design (Issue-only, never deletes).
+
+## Concrete next action
+
+1. **Re-evaluate a red `Plan-lock gate` at merge time, before honouring its override.** In `merge-gates.sh`, when the head's newest `Plan-lock gate` run is red:
+   - get the PR's changed files (`gh pr diff <n> --name-only`);
+   - `git fetch origin '+refs/locks/*:refs/locks/*'`;
+   - pipe the file list through `plan_lock_gate_decide "<head ref>"`, sourced from `plan-lock-gate.sh`, against the live table.
+
+   If it now comes back **clean**, the red is stale: refuse the `plan-lock-out-of-band` downgrade and print `gh run rerun <run id>`, the same way the duplicate-collapse WARN already prints its run lookup. If it is **still red**, the label applies, under the #2160 per-slug disposition rule.
+2. **Mirror it for a stale green.** In the same block, a green `Plan-lock gate` whose completion predates the newest `refs/locks/*` update covering a changed file is re-checked the same way. A new collision blocks with the slug named.
+3. **Re-run on lock changes (cheaper, partial).** Add `workflow_dispatch` plus a `schedule` (daily, after `lock-staleness.yml`) to `plan-lock-gate.yml` that re-runs the gate for every open PR whose latest run is red. This fixes the display but not the merge-time race, so (1) stays primary.
+4. **Clear the live orphan** (operator action, needs approval): `bash agents/scripts/core/lock-release.sh gate-selftest-msys-execbit`, then close #2215 with a pointer to this entry. The structural fix for the orphaning is filed in [`2026-10-04-lock-release-on-close-keys-only-on-a-body-line.md`](applied-2026-10.md), which covers #2164 as well as #2286.
+
+**Enumerator + replay**: the enumerator has two parts:
+- the newest `Plan-lock gate` check run on the PR head (`commits/{head}/check-runs?check_name=Plan-lock%20gate`), and the `overlaps the write set of plan-lock '<slug>'` lines it logged;
+- `refs/locks/*` on origin at evaluation time.
+
+Replayed on #2213 at 2026-09-24T13:48:26Z: the cutoff is 2026-09-10T13:48:26Z, and `gate-selftest-msys-execbit`'s epoch is 2026-08-29T17:22:38Z, which is older. `ltc_covering_slug docs/plans/INDEX.md other cursor/archive-multi-jira-plan-2eef <cutoff>` returns 1 (no covering lock), so the decision is clean. Action (1) refuses the label and prints the re-run for job `103468437213`. The re-run passes, and #2213 merges with no override.
+
+The bats case goes in `tests/bats/merge_gates.bats`: a red `Plan-lock gate` fixture plus `plan-lock-out-of-band`, with a lock fixture older than the cutoff, must report `stale red — re-run` and must **not** downgrade.
+
+Triggered-follow-up: when=pr-count:base=develop;since=2026-10-04;n=20; action=check whether merge-gates re-evaluates a red Plan-lock gate against the live lock table before honouring plan-lock-out-of-band, and whether refs/locks/gate-selftest-msys-execbit and Issue #2215 are gone; baseline=1 override of a 12-day-stale red (#2213) and 1 orphan lock 21 days past its PR's merge, 2026-10-04; fired=2026-10-18
+Follow-up check (2026-10-18): partly. merge-gates now re-checks a red Plan-lock gate against the live lock table before honouring `plan-lock-out-of-band` (#2296, layer #6), `refs/locks/gate-selftest-msys-execbit` is gone and Issue #2215 is closed. Items 2 (re-check a stale green) and 3 (scheduled re-run in plan-lock-gate.yml) are still open.
+
+Re-scoped 2026-10-04 (backlog-sweep-2026-10): item 1 landed (backlog-sweep PR #2296: when plan-lock-out-of-band is in force the poller re-runs plan_lock_gate_decide against the current lock table; a clean result refuses the override as 'stale red — re-run'); item 4 is moot (the orphan lock is gone, #2215 closed). Remaining: item 2 (re-check a stale GREEN Plan-lock gate against locks claimed after it ran — needs a design decision: a diff + refs/locks fetch on every pass decision, and a new block on a green check with no escape) and item 3 (a scheduled/dispatch re-run in plan-lock-gate.yml).
+
+Progress (2026-12-22): item 3 landed. `.github/workflows/plan-lock-gate-recheck.yml` runs `scripts/dev/plan-lock-gate-recheck.sh` daily and on dispatch; it re-runs a red `Plan-lock gate` on every open PR, then a red `All checks green` (`tests/bats/plan_lock_gate_recheck.bats`).
+
+Last-reviewed: 2026-12-22 — only item 2 is open (re-check a stale green against locks claimed after it ran). It needs a user decision: it adds a new block on a green check, and what clears that block has to be chosen first.
+
+Applied 2026-12-26. Item 2 landed as the user decided: a warning, not a block. When everything else passes, `merge-gates.sh` and `safe-admin-merge.sh` name each lock that another branch claimed or updated after the green `Plan-lock gate` ran, on a file the PR changes (layer #72, `tests/bats/merge_gates.bats`). Items 1, 3 and 4 were done before.
 
 - 2026-10-03 · deviation renewal (markers expiring 2026-12-31) · [debt] · P3 — the HTML and ADF Markdown engines each keep their own copy of the image-span and text-skip logic
 
@@ -672,48 +808,6 @@ Last-reviewed: 2026-10-04
 
   Resolution (2026-12-22): item 3 landed in the layer (#58): `archive-backlog-entry.sh` points inbound links at the month file an entry is rotated into. Item 2 needed no separate rotation: later archivals ran it, and no entry title is in both `applied.md` and a month file any more (checked 2026-12-25).
 
-- 2026-10-01 · deviation renewal (markers expiring 2026-11-30 / 12-01) · [debt] · P3 — Three window-layout repair helpers duplicate one dock-repair shape
-
-Details:
-`SmatchetUI::repairTopLevelWindow` (`Source/Core/src/Ui/SmatchetUI_Layout.cpp`),
-`RepairMcpWindowLayout` (`Source/Core/src/Ui/SmatchetMcpServerUi.cpp`) and `RepairLuaWindowLayout`
-(`Source/Plugins/LuaConsole/LuaConsolePlugin.cpp`) all do the same thing after `Begin`:
-
-- return early when the window is docked or expanded;
-- arm the re-dock latch (`pendingReDockWindows`) unless the mouse is down or just released;
-- snap a too-small or off-screen floating window back to a default rect.
-
-They differ in data: the layout key, the minimum size, the size they grow to, and the fallback
-position. `repairTopLevelWindow` also differs in control flow: it arms the latch only when
-`EnsureDockSlotAlive(DefaultDockSlotForLayoutKey(key))` finds a live slot, and then returns without
-snapping the rect (it snaps only when no live slot exists). The MCP and Lua helpers arm with no
-slot check and still snap in the same frame. `PrepareMcpWindowLayout` and `PrepareLuaWindowLayout`
-repeat the same pairing before `Begin`. Three duplication markers exempt the clone today:
-`LuaConsolePlugin.cpp` inside `RepairLuaWindowLayout`, and `SmatchetMcpServerUi.cpp` above
-`ClampMcpWindowPos` and in `PrepareMcpWindowLayout` (all revisit 2027-03-31).
-
-Merging them is not a mechanical refactor. The MCP repair also fires during a layout reset
-(`layoutForceDefaultsFrames`) while the Lua one does not, and each window grows to a different
-size. A shared helper changes window geometry unless those differences become parameters. The Lua
-console is a plugin TU, but it already includes Core's `SmatchetWindowExpand.h`,
-`SmatchetDockNodeIds.h` and `SmatchetUiSession.h`, so a shared helper adds no new layer edge.
-
-Concrete next action:
-Add one helper next to `repairTopLevelWindow` that takes a small spec (layout key, minimum size,
-grow-to size, fallback rect, whether layout reset forces the rect, and whether the arm is gated on a
-live dock slot and returns without snapping) and use it from the three call sites, keeping each
-window's current numbers and control flow. Cover it with the bucket-E window-layout tests
-(`tests/ui/window_expand.test.cpp`, the dock-slot tests) and check the MCP and Lua windows in the
-bucket-C captures. Then remove all three duplication markers.
-
-Resolution: `SmatchetToolWindowLayout::Prepare` / `Repair` (`Ui/SmatchetToolWindowLayout.h`) take a small spec and
-serve the MCP and Lua windows, each with its own numbers; the three duplication markers are gone.
-`repairTopLevelWindow` stays separate: its rect rule comes from a table of windows and it returns without snapping,
-so sharing it would couple two different rules. Covered by `WindowExpand/FloatedToolWindowReturnsToBottomPanel`
-(written against the old code first) and `ToolWindowLayout_FloatingRect`.
-Status: applied (2026-12-22; was: open)
-Last-reviewed: 2026-12-22
-
 - 2026-10-03 · deviation renewal (markers expiring 2026-12-31) · [debt] · P3 — Jira and Plane collect streamed batches with the same three lambdas
 
 Details:
@@ -794,6 +888,7 @@ Resolution: the page emit and summary code both clients repeated is `StreamedPag
 `Tracker/StreamedFetchCollect.h`; the duplication markers that named this entry are gone.
 Status: applied (2026-12-22; was: open)
 Last-reviewed: 2026-12-22
+
 - 2026-10-03 · claude-code · [infra] · P1 — The Windows "Clang ASan+UBSan" lanes apply ASan only, crash on C++ rethrow with today's flags, and the per-PR UBSan check runs the doctest rig uninstrumented
   Details: Found while making `sanitizer-nightly.yml` run tests (it had been registering none: `ctest` printed "No tests were found!!!" and exited 0 every night). That change moved the instrumented rig run to the MSVC ASan preset; three gaps in the clang-cl lanes remain and were NOT fixed by it.
   (1) **No UBSan on Windows.** `ninja-clang-asan` compiles with `clang-cl`, for which CMake sets `MSVC`, so `smatchet_apply_sanitizers()` in `cmake/Sanitizers.cmake` takes its MSVC branch and emits `/fsanitize=address` alone; `-fsanitize=undefined` is reached only on the non-MSVC (Linux) Clang branch. Evidence: a local `build/ninja-clang-asan/compile_commands.json` carries `/fsanitize=address` on 473 commands and `-fsanitize=undefined` on none. So neither the nightly's clang job ("Sanitizer nightly (Clang ASan+UBSan)") nor the REQUIRED per-PR check "Sanitizer (UBSan via Clang)" in `build-and-test.yml` runs UBSan, while that job's own comment ("Per-PR UBSan using ninja-clang-asan (Clang -fsanitize=address,undefined)"), the preset description and both job names say they do. UBSan today covers only what the Linux lanes build (`posix-core-check` under `monkey-nightly.yml`, and the fuzz targets).
@@ -802,3 +897,45 @@ Last-reviewed: 2026-12-22
   Concrete next action: a build fix per `BUILD.md` § Troubleshooting. (a) In the clang-cl branch of `smatchet_apply_sanitizers()` add `/clang:-fsanitize-address-use-after-return=never` to the compile flags — the `/clang:` spelling, and on sanitized targets only, since unsanitized it is an unused argument that `-Werror` makes fatal — then build the rig with `-DSMATCHET_SANITIZE_TESTS=ON` on `ninja-clang-asan` and run it on the runner. If it runs clean, the clang lanes can carry an instrumented rig after all and (2) closes by adding the knob to the per-PR job. (b) For UBSan, add `-fsanitize=undefined -fno-sanitize-recover=all` to the same branch (with ASan already linked this should need no extra runtime library — clang serves UBSan from the ASan runtime, and linking `clang_rt.ubsan_standalone` beside it would add a second copy; confirm on the first build), or move the UBSan lane to a Linux Clang preset. Either way expect real findings and triage them before the lane blocks. (c) Until (a) and (b) land, stop every surface claiming coverage that does not exist: the two job names and the step name "Build (Clang ASan+UBSan)", the per-PR job's comments in `build-and-test.yml`, `agents/_shared/skills/debug-instrument/SKILL.md`, `docs/guides/testing-surface.md`, the "ASan/UBSan" lane detail in `tools/repo-health/facts.json`, and — functional, not just prose — `_select_sanitizer_preset` in `agents/scripts/core/merge-watcher.py`, which hands UBSan failures to `ninja-clang-asan` as the preset that reproduces them (pinned by `tests/bats/merge_watcher.bats`, which also uses the nightly's job name as a sample). (d) Sweep the `ctest` invocations under `.github/workflows/`: none passes `--no-tests=error`, so each can go green on an empty test list the way the nightly did.
   Status: applied — (1)–(3) by `docs/plans/shipped/clang-cl-ubsan-lanes.md` (#2400) and the pinned LLVM 22 of #2415. (c) the wording now says clang-cl is ASan + UBSan in `BUILD.md` and `docs/guides/testing-surface.md`; the layer's `debug-instrument` reference and the `merge-watcher.py` comment follow in the layer repository (the preset it hands out, `ninja-clang-asan`, was already right). (d) every workflow `ctest` call carries `--no-tests=error`, held by `tests/bats/workflow_test_commands.bats`.
   Last-reviewed: 2026-12-22
+
+- 2026-10-01 · deviation renewal (markers expiring 2026-11-30 / 12-01) · [debt] · P3 — Three window-layout repair helpers duplicate one dock-repair shape
+
+Details:
+`SmatchetUI::repairTopLevelWindow` (`Source/Core/src/Ui/SmatchetUI_Layout.cpp`),
+`RepairMcpWindowLayout` (`Source/Core/src/Ui/SmatchetMcpServerUi.cpp`) and `RepairLuaWindowLayout`
+(`Source/Plugins/LuaConsole/LuaConsolePlugin.cpp`) all do the same thing after `Begin`:
+
+- return early when the window is docked or expanded;
+- arm the re-dock latch (`pendingReDockWindows`) unless the mouse is down or just released;
+- snap a too-small or off-screen floating window back to a default rect.
+
+They differ in data: the layout key, the minimum size, the size they grow to, and the fallback
+position. `repairTopLevelWindow` also differs in control flow: it arms the latch only when
+`EnsureDockSlotAlive(DefaultDockSlotForLayoutKey(key))` finds a live slot, and then returns without
+snapping the rect (it snaps only when no live slot exists). The MCP and Lua helpers arm with no
+slot check and still snap in the same frame. `PrepareMcpWindowLayout` and `PrepareLuaWindowLayout`
+repeat the same pairing before `Begin`. Three duplication markers exempt the clone today:
+`LuaConsolePlugin.cpp` inside `RepairLuaWindowLayout`, and `SmatchetMcpServerUi.cpp` above
+`ClampMcpWindowPos` and in `PrepareMcpWindowLayout` (all revisit 2027-03-31).
+
+Merging them is not a mechanical refactor. The MCP repair also fires during a layout reset
+(`layoutForceDefaultsFrames`) while the Lua one does not, and each window grows to a different
+size. A shared helper changes window geometry unless those differences become parameters. The Lua
+console is a plugin TU, but it already includes Core's `SmatchetWindowExpand.h`,
+`SmatchetDockNodeIds.h` and `SmatchetUiSession.h`, so a shared helper adds no new layer edge.
+
+Concrete next action:
+Add one helper next to `repairTopLevelWindow` that takes a small spec (layout key, minimum size,
+grow-to size, fallback rect, whether layout reset forces the rect, and whether the arm is gated on a
+live dock slot and returns without snapping) and use it from the three call sites, keeping each
+window's current numbers and control flow. Cover it with the bucket-E window-layout tests
+(`tests/ui/window_expand.test.cpp`, the dock-slot tests) and check the MCP and Lua windows in the
+bucket-C captures. Then remove all three duplication markers.
+
+Resolution: `SmatchetToolWindowLayout::Prepare` / `Repair` (`Ui/SmatchetToolWindowLayout.h`) take a small spec and
+serve the MCP and Lua windows, each with its own numbers; the three duplication markers are gone.
+`repairTopLevelWindow` stays separate: its rect rule comes from a table of windows and it returns without snapping,
+so sharing it would couple two different rules. Covered by `WindowExpand/FloatedToolWindowReturnsToBottomPanel`
+(written against the old code first) and `ToolWindowLayout_FloatingRect`.
+Status: applied (2026-12-22; was: open)
+Last-reviewed: 2026-12-22

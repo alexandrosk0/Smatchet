@@ -953,4 +953,122 @@ IssueReferenceParse ParseIssueReference(const std::string& input) {
     return r;
 }
 
+namespace {
+
+/// The digit groups of a typed time ("14:30:15" is three) plus an am/pm mark.
+struct TimeGroups {
+    std::string Digits[3];
+    int Count = 0;
+    char Meridiem = 0; ///< 'a', 'p', or 0 for a 24-hour time
+};
+
+/// Strips a trailing "am", "p.m.", "a" ... off `text` (lower-case) and returns 'a', 'p' or 0.
+char TakeMeridiem(std::string& text) {
+    static const char* const kMarks[] = {"a.m.", "p.m.", "a.m", "p.m", "am", "pm", "a", "p"};
+    for (const char* mark : kMarks) {
+        const std::string suffix(mark);
+        if (text.size() > suffix.size() && text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0) {
+            text = TrimCopy(text.substr(0, text.size() - suffix.size()));
+            return mark[0];
+        }
+    }
+    return 0;
+}
+
+/// Splits `text` on ':', '.' or 'h' into one to three digit groups; false when anything else is in it.
+bool SplitTimeGroups(const std::string& text, TimeGroups& out) {
+    out.Count = 1;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
+        if (IsDigit(c)) {
+            out.Digits[out.Count - 1].push_back(c);
+            continue;
+        }
+        const bool separator = c == ':' || c == '.' || (c == 'h' && out.Count == 1);
+        if (!separator || out.Digits[out.Count - 1].empty()) {
+            return false;
+        }
+        if (c == 'h' && i + 1 == text.size()) {
+            return true; // "14h"
+        }
+        if (++out.Count > 3) {
+            return false;
+        }
+    }
+    return !out.Digits[out.Count - 1].empty();
+}
+
+/// Digits alone: an hour, or the hour with two-digit minutes and seconds run together. False for any other length.
+bool SplitRunTogether(TimeGroups& g) {
+    const std::string run = g.Digits[0];
+    if (run.size() <= 2) {
+        return true;
+    }
+    if (run.size() > 6 || run.size() == 5) {
+        return false;
+    }
+    const std::size_t hourDigits = run.size() == 3 ? 1 : 2;
+    g.Digits[0] = run.substr(0, hourDigits);
+    g.Digits[1] = run.substr(hourDigits, 2);
+    g.Count = 2;
+    if (run.size() == 6) {
+        g.Digits[2] = run.substr(4, 2);
+        g.Count = 3;
+    }
+    return true;
+}
+
+} // namespace
+
+TimeParse ParseTimeInput(const std::string& input) {
+    TimeParse out;
+    const std::string typed = TrimCopy(input);
+    if (typed.empty()) {
+        out.Empty = true;
+        return out;
+    }
+    std::string text = ToLowerAsciiCopy(typed);
+    if (text == "noon" || text == "midnight") {
+        out.Ok = true;
+        out.Hour = text == "noon" ? 12 : 0;
+        return out;
+    }
+    TimeGroups g;
+    g.Meridiem = TakeMeridiem(text);
+    bool shaped = SplitTimeGroups(text, g) && (g.Count > 1 || SplitRunTogether(g)) && g.Digits[0].size() <= 2;
+    for (int i = 1; i < g.Count; ++i) {
+        shaped = shaped && g.Digits[i].size() == 2;
+    }
+    if (!shaped) {
+        out.Message = MakeParseMessage(ParseMessageId::TimeUnrecognised, typed, 0, typed.size());
+        return out;
+    }
+    int hour = std::atoi(g.Digits[0].c_str());
+    const int minute = std::atoi(g.Digits[1].c_str());
+    const int second = std::atoi(g.Digits[2].c_str());
+    const bool hourOnClock = g.Meridiem != 0 ? (hour >= 1 && hour <= 12) : hour <= 23;
+    if (!hourOnClock || minute > 59 || second > 59) {
+        out.Message = MakeParseMessage(ParseMessageId::TimeOutOfRange, typed, 0, typed.size());
+        return out;
+    }
+    if (g.Meridiem != 0) {
+        hour = hour % 12 + (g.Meridiem == 'p' ? 12 : 0);
+    }
+    out.Ok = true;
+    out.Hour = hour;
+    out.Minute = minute;
+    out.Second = second;
+    return out;
+}
+
+std::string FormatTimeOfDay(int hour, int minute, int second) {
+    char buf[40];
+    if (second != 0) {
+        std::snprintf(buf, sizeof(buf), "%02d:%02d:%02d", hour, minute, second);
+    } else {
+        std::snprintf(buf, sizeof(buf), "%02d:%02d", hour, minute);
+    }
+    return buf;
+}
+
 } // namespace TrackerParseExplain

@@ -285,6 +285,11 @@ std::string UploadCrashDumpRelease(const std::string& baseUrl, const std::string
     if (uploadUrl.empty()) {
         return "";
     }
+    if (!IsTrustedUploadUrl(baseUrl, uploadUrl)) {
+        LOG_WARN(
+            "BugReport: refusing to upload the crash dump — the release answer names a server other than GitHub's");
+        return "";
+    }
     // upload_url is a URI template ".../assets{?name,label}" — strip the template + add name.
     const std::size_t brace = uploadUrl.find('{');
     if (brace != std::string::npos) {

@@ -11,6 +11,7 @@
 #include "SmatchetUiSession.h"
 #include "SmatchetWindowExpand.h"
 #include "Ui/P4ClPreview.h"
+#include "Ui/SmatchetDialogScope.h"
 #include "Ui/SmatchetLayoutBreakpoints.h"
 #include "Vcs/GitHubCommits.h"
 
@@ -24,6 +25,8 @@
 #include <utility>
 
 namespace {
+
+smatchet::ui::DialogScopeState s_windowKeys; // for Esc; there is one User Info window
 
 // The groups / members error while the tracker is offline (no request is sent; Retry tries again).
 std::string OfflineLookupError() {
@@ -72,6 +75,7 @@ void SmatchetUserInfoUi::DrawWindow(AppController& app, UiDrawSession& d, bool* 
             closeCleanup(app);
             wasOpen_ = false;
         }
+        s_windowKeys = smatchet::ui::DialogScopeState();
         return;
     }
     wasOpen_ = true;
@@ -80,11 +84,12 @@ void SmatchetUserInfoUi::DrawWindow(AppController& app, UiDrawSession& d, bool* 
     }
     SmatchetWindowExpand::BeginWindow(d, "User Info");
     if (!ImGui::Begin("User Info", open)) {
+        s_windowKeys = smatchet::ui::DialogScopeState();
         ImGui::End();
         return;
     }
     SmatchetWindowExpand::DrawToggle(d);
-    if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+    if (smatchet::ui::EscCloses(s_windowKeys)) {
         *open = false;
     }
     const bool narrow = ImGui::GetContentRegionAvail().x < smatchet::ui::kNarrowLayoutWidthPx;
@@ -92,6 +97,7 @@ void SmatchetUserInfoUi::DrawWindow(AppController& app, UiDrawSession& d, bool* 
     drawVcsSection(app, d, narrow);
     drawActivitySection(app, d, narrow);
     drawGroupsSection(app, d);
+    smatchet::ui::RememberWindowKeys(s_windowKeys);
     ImGui::End();
     if (!*open) {
         closeCleanup(app);
@@ -245,6 +251,7 @@ void SmatchetUserInfoUi::launchActivityFetch(AppController& app) {
             // the backend's ClearUserActivity (signalled alongside this token by the
             // destructor / closeCleanup), which unblocks FetchPaneUserActivity from inside.
             if (cancel.IsCancelled()) {
+                p.Cancelled = true;
                 return p;
             }
             Result<std::vector<TrackerActivityEntry>> r =
@@ -253,6 +260,7 @@ void SmatchetUserInfoUi::launchActivityFetch(AppController& app) {
                 p.Entries = std::move(r.value());
             } else {
                 p.Error = r.error().empty() ? "Activity fetch failed." : r.error();
+                p.Cancelled = cancel.IsCancelled();
             }
             return p;
         });
@@ -370,14 +378,7 @@ void SmatchetUserInfoUi::pollActivityFuture(AppController& app) {
         return;
     }
     try {
-        ActivityPayload p = activityFuture_.get();
-        if (p.Gen == generation_) {
-            // Pillar 6: a failed reload keeps the activity already on screen (same target: a retarget
-            // bumps the generation and resets it); the error shows above it.
-            if (!p.Error.empty() && p.Entries.empty()) {
-                p.Entries = std::move(activity_.Entries);
-            }
-            activity_ = std::move(p);
+        if (smatchet::ui::AdoptUserActivity(activity_, activityFuture_.get(), generation_)) {
             activityLoaded_ = true;
         }
     } catch (const std::exception& ex) {

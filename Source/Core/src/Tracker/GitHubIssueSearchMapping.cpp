@@ -1,6 +1,7 @@
 #include "GitHubIssueSearchMapping.h"
 
 #include "StringUtil.h"
+#include "TrackerLabelsPure.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -18,10 +19,9 @@ namespace github {
 namespace {
 
 // Defensive upper bound on description bodies — caps memory + log volume for a
-// pathological payload. Set to GitHub's documented max issue/PR body length
-// (65536 chars) so no real body is ever clipped; mirrors the long-text field
-// editor buffer (kBufferSize = 64*1024 in TicketFieldEditor_Modal.cpp).
-constexpr std::size_t kGitHubBodyMaxBytes = 65536;
+// pathological payload. GitHub's documented max issue/PR body length is 65536
+// characters, up to four bytes each, so no real body is ever clipped.
+constexpr std::size_t kGitHubBodyMaxBytes = 65536 * 4;
 
 std::string JsonString(const nlohmann::json& j, const char* key) {
     if (!j.is_object()) {
@@ -118,27 +118,20 @@ std::string ResolvePullRequestStatus(const nlohmann::json& issue, const std::str
     return mergedAt.empty() ? std::string("closed") : std::string("merged-PR");
 }
 
-// Collect issue labels into the comma-separated string the grid stores.
+// The issue's labels as the comma-separated text the grid stores, in the order the label editor writes them: a queued
+// edit is compared with the row as text, so another order would read as a change made on GitHub.
 std::string CollectLabels(const nlohmann::json& issue) {
-    std::string labelStr;
+    std::vector<std::string> names;
     if (issue.is_object() && issue.contains("labels") && issue["labels"].is_array()) {
         for (const auto& lbl : issue["labels"]) {
-            std::string name;
             if (lbl.is_object()) {
-                name = JsonString(lbl, "name");
+                names.push_back(JsonString(lbl, "name"));
             } else if (lbl.is_string()) {
-                name = lbl.get<std::string>();
+                names.push_back(lbl.get<std::string>());
             }
-            if (name.empty()) {
-                continue;
-            }
-            if (!labelStr.empty()) {
-                labelStr.append(", ");
-            }
-            labelStr.append(name);
         }
     }
-    return labelStr;
+    return JoinStrings(TrackerLabelsPure::SortAndUniqueLabels(std::move(names)), ", ");
 }
 
 // Every assignee's login, sorted (the change monitor compares the text) and joined with ", ". REST and the reshaped
@@ -210,11 +203,7 @@ CachedTicket MapIssueOrPullRequestJsonToCachedTicket(const nlohmann::json& issue
 
     ticket.fieldValues["labels"] = CollectLabels(issue);
 
-    std::string body = JsonString(issue, "body");
-    if (body.size() > kGitHubBodyMaxBytes) {
-        body.resize(kGitHubBodyMaxBytes);
-    }
-    ticket.fieldValues["description"] = body;
+    ticket.fieldValues["description"] = TruncateUtf8WithEllipsis(JsonString(issue, "body"), kGitHubBodyMaxBytes);
 
     ticket.fieldValues["created"] = JsonString(issue, "created_at");
     ticket.fieldValues["updated"] = JsonString(issue, "updated_at");
@@ -279,14 +268,11 @@ CachedTicket MapCommitJsonToCachedTicket(const nlohmann::json& commit, const std
         }
     }
 
-    std::string message = JsonString(inner, "message");
+    const std::string message = JsonString(inner, "message");
     const std::string subject = FirstLine(message);
     ticket.fieldValues["summary"] = std::string("[commit ") + shortSha + "] " + subject;
 
-    if (message.size() > kGitHubBodyMaxBytes) {
-        message.resize(kGitHubBodyMaxBytes);
-    }
-    ticket.fieldValues["description"] = message;
+    ticket.fieldValues["description"] = TruncateUtf8WithEllipsis(message, kGitHubBodyMaxBytes);
     ticket.fieldValues["status"] = "commit";
 
     // Author/committer name+email come from the git metadata; the GitHub user

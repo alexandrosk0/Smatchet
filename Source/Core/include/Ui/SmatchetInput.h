@@ -19,9 +19,10 @@
 // wrappers do, so a call site passes the same strings it passed to ImGui::InputText. Plain ::ImGui
 // inside: safe to include above or below a TU's `#define ImGui SmatchetLocalizedImGui` line.
 //
-// Dictation: every field takes dictated text while it has the caret, at the end of its value. TextBuf
-// lets the router splice into its buffer. Text and Multiline append the text themselves on their next
-// draw, because a std::string moves its storage as it grows and the router must not point into it.
+// Dictation: every field takes dictated text while it has the caret, at the caret or over the
+// selection. TextBuf lets the router splice into its buffer. The std::string fields put the text in
+// themselves on their next draw, because a std::string moves its storage as it grows and the router must not point into
+// it.
 //
 // UI-thread only. Each call draws exactly one InputText; read the result before drawing anything else.
 
@@ -63,6 +64,17 @@ struct TextOptions {
     ImGuiInputTextCallback callback = nullptr;
     void* callbackUserData = nullptr;
 };
+
+/// The options for a value the user replaces whole (a domain, a URL, a path, a name): a click selects all of it, and
+/// edge whitespace a paste brought along is dropped when the edit ends.
+inline TextOptions ReplaceValueOptions(const char* hint = nullptr, ImGuiInputTextFlags flags = 0) {
+    TextOptions opts;
+    opts.hint = hint;
+    opts.selectAllOnFocus = true;
+    opts.trimOnCommit = true;
+    opts.flags = flags;
+    return opts;
+}
 
 /// What happened to a single-line field this frame.
 struct TextResult {
@@ -111,6 +123,22 @@ struct MultilineResult {
 MultilineResult Multiline(const char* label, std::string& value, const ImVec2& size,
                           const MultilineOptions& opts = MultilineOptions());
 
+/// A growing single-line field for an editor that reads the keys itself (the grid's cell editor). The text is never cut
+/// without a word: it grows up to textinput::kMaxFieldChars characters (Ui/TextCapPure.h), a longer existing value
+/// stays whole and editable, and typing or pasting past the limit leaves the rest out and says so in a warning toast.
+/// `callback` runs on every frame the field is active (ImGui's CallbackAlways), and for the other Callback* events
+/// asked for in `flags`; it edits the text through its ImGui data and must not write to `value`. Returns what
+/// ImGui::InputText returns; the label and the optional placeholder are translated.
+bool GrowingText(const char* label, std::string& value, ImGuiInputTextFlags flags = 0,
+                 ImGuiInputTextCallback callback = nullptr, void* callbackUserData = nullptr,
+                 const char* hint = nullptr);
+
+/// GrowingText with a placeholder. The hint is shown as given (no translation), so it can name a bound key.
+bool GrowingTextWithHint(const char* label, const char* shownHint, std::string& value, ImGuiInputTextFlags flags = 0);
+
+/// The multiline form, with the same limit.
+bool GrowingMultiline(const char* label, std::string& value, const ImVec2& size, ImGuiInputTextFlags flags = 0);
+
 /// Esc in a search box clears the query and leaves the box. Call before drawing the box, with the item id
 /// it had last frame (0 before its first draw). ImGui's keyboard-nav cancel runs in NewFrame and has usually
 /// taken the caret out already on the Esc frame, so the box counts as the Esc target when it held the caret
@@ -118,6 +146,7 @@ MultilineResult Multiline(const char* label, std::string& value, const ImVec2& s
 /// from ImGui's saved copy of the deactivated field; dropping that copy keeps the cleared buffer cleared.
 /// Returns true when it cleared the query.
 bool ClearSearchOnEscape(ImGuiID searchId, char* buf);
+bool ClearSearchOnEscape(ImGuiID searchId, std::string& query);
 
 /// Call before drawing the field `id` whose buffer was changed behind it: takes the caret out if it is there, and drops
 /// the copy of the old text ImGui would write back. Any other field is left alone; 0 does nothing.
@@ -126,6 +155,7 @@ void DropFieldEdit(ImGuiID id);
 /// Empties a search box from outside its draw, also while it holds the caret: ImGui writes an active (or just
 /// deactivated) field's own copy back over a buffer changed behind it. `searchId` 0 only clears the buffer.
 void ClearSearch(ImGuiID searchId, char* buf);
+void ClearSearch(ImGuiID searchId, std::string& query);
 
 /// A whole number in [lo, hi] typed into a box, with "(lo-hi)" shown after it. The value changes only
 /// when the edit ends (Enter, Tab, a click elsewhere, or a step button): a half-typed number is never

@@ -13,6 +13,7 @@ using smatchet::github::BuildGitHubIssueUpdatePlan;
 using smatchet::github::ExtractGitHubIssueLabelNames;
 using smatchet::github::FindGitHubMilestoneNumberByTitle;
 using smatchet::github::GitHubIssueUpdatePlan;
+using smatchet::github::GitHubMilestoneNumberFromText;
 
 TEST_CASE("BuildGitHubIssueUpdatePlan — scalar ids translate to GitHub REST names") {
     SUBCASE("summary → title") {
@@ -94,11 +95,12 @@ TEST_CASE("BuildGitHubIssueUpdatePlan — milestone shapes") {
         CHECK(r.value().PatchBody["milestone"].is_null());
         CHECK_FALSE(r.value().NeedsMilestoneResolve);
     }
-    SUBCASE("all-digit value is used as the milestone number directly") {
-        const auto r = BuildGitHubIssueUpdatePlan(nlohmann::json{{"milestone", "12"}});
+    SUBCASE("a number is looked up too: it can be a title") {
+        const auto r = BuildGitHubIssueUpdatePlan(nlohmann::json{{"milestone", "2024"}});
         REQUIRE(r);
-        CHECK(r.value().PatchBody["milestone"].get<std::int64_t>() == 12);
-        CHECK_FALSE(r.value().NeedsMilestoneResolve);
+        CHECK(r.value().NeedsMilestoneResolve);
+        CHECK(r.value().MilestoneTitle == "2024");
+        CHECK(r.value().PatchBody.empty());
     }
     SUBCASE("display title defers to the caller's lookup") {
         const auto r = BuildGitHubIssueUpdatePlan(nlohmann::json{{"milestone", "v1.0"}});
@@ -107,10 +109,13 @@ TEST_CASE("BuildGitHubIssueUpdatePlan — milestone shapes") {
         CHECK(r.value().MilestoneTitle == "v1.0");
         CHECK(r.value().PatchBody.find("milestone") == r.value().PatchBody.end());
     }
-    SUBCASE("an over-long digit run is treated as a title, not a number (stoll range)") {
-        const auto r = BuildGitHubIssueUpdatePlan(nlohmann::json{{"milestone", "99999999999999999999"}});
-        REQUIRE(r);
-        CHECK(r.value().NeedsMilestoneResolve);
+    SUBCASE("which texts are a number") {
+        CHECK(GitHubMilestoneNumberFromText("12") == 12);
+        CHECK(GitHubMilestoneNumberFromText("999999999") == 999999999);
+        for (const std::string& text : std::vector<std::string>{"", "0", "v1", "-3", "1.5", "99999999999999999999"}) {
+            CAPTURE(text);
+            CHECK(GitHubMilestoneNumberFromText(text) == 0);
+        }
     }
 }
 

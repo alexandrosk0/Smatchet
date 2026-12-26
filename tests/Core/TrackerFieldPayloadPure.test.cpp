@@ -1038,6 +1038,58 @@ TEST_CASE("TrackerFieldPayloadPure: TryDescribeQueuedFieldValueReadable shows th
     }
 }
 
+TEST_CASE("TrackerFieldPayloadPure: TryReadQueuedPlainValue reads only fields whose text is their value") {
+    const auto read = [](const TrackerField* field, const json& payload) {
+        std::string out = "<unchanged>";
+        const bool ok = TrackerFieldPayloadPure::TryReadQueuedPlainValue("f", field, payload, out);
+        CHECK(ok == (out != "<unchanged>"));
+        return ok ? out : std::string("<none>");
+    };
+    TrackerField field;
+    field.Id = "f";
+    field.Type = "string";
+    field.Family = TrackerFieldFamily::Text;
+
+    SUBCASE("text, number and date") {
+        CHECK(read(&field, json{{"f", "Red"}}) == "Red");
+        CHECK(read(&field, json{{"f", nullptr}}) == "");
+        const json projectEdit = {{"f", {{"fieldId", "PVTF_1"}, {"value", {{"text", "Red"}}}}}};
+        CHECK(read(&field, projectEdit) == "<none>"); // another field's edit
+        field.SchemaCustom = "PVTF_1";
+        CHECK(read(&field, projectEdit) == "Red");
+        field.Type = "number";
+        field.Family = TrackerFieldFamily::Number;
+        CHECK(read(&field, json{{"f", 5.0}}) == "5");
+        CHECK(read(&field, json{{"f", 0.25}}) == "0.25");
+        CHECK(read(&field, json{{"timetracking", {{"originalEstimate", "1d"}}}}) == "<none>");
+        field.Type = "date";
+        field.Family = TrackerFieldFamily::Date;
+        CHECK(read(&field, json{{"f", "2026-12-20"}}) == "2026-12-20");
+    }
+    SUBCASE("a value that is not a plain one") {
+        CHECK(read(nullptr, json{{"f", "Red"}}) == "<none>");
+        CHECK(read(&field, json{{"other", "Red"}}) == "<none>");
+        CHECK(read(&field, json{{"f", {"Red"}}}) == "<none>");
+        CHECK(read(&field, json{{"f", {{"type", "doc"}, {"content", json::array()}}}}) == "<none>");
+        CHECK(read(&field, json{{"f", {{"id", "1"}, {"value", "Red"}}}}) == "<none>");
+    }
+    SUBCASE("a field that names something else") {
+        const json payload = {{"f", "Red"}};
+        SUBCASE("options") { field.AllowedValueOptions.resize(1); }
+        SUBCASE("people") { field.IsUserType = true; }
+        SUBCASE("several values") { field.IsArray = true; }
+        SUBCASE("a type with no options loaded") { field.Type = "priority"; }
+        SUBCASE("a select") { field.Family = TrackerFieldFamily::SelectSingle; }
+        SUBCASE("a sprint") { field.Family = TrackerFieldFamily::Sprint; }
+        SUBCASE("a status") { field.Family = TrackerFieldFamily::Status; }
+        SUBCASE("no family") { field.Family = TrackerFieldFamily::Unknown; }
+        SUBCASE("GitHub people") { field.Id = "assignee"; }
+        SUBCASE("a GitHub milestone") { field.Id = "milestone"; }
+        SUBCASE("a long text") { field.Id = "description"; }
+        CHECK(read(&field, payload) == "<none>");
+    }
+}
+
 TEST_CASE("TrackerFieldPayloadPure: RebuildSpecialQueuedPayload keeps the queued shape") {
     TrackerField sprint;
     sprint.Id = "customfield_sprint";
@@ -1059,6 +1111,16 @@ TEST_CASE("TrackerFieldPayloadPure: RebuildSpecialQueuedPayload keeps the queued
     CHECK(TrackerFieldPayloadPure::RebuildSpecialQueuedPayload(sprint.Id, json{{"sprint_add", "42"}}, &sprint,
                                                                "Sprint 4, Sprint 5",
                                                                out) == SpecialPayloadRebuild::Unresolvable);
+
+    // Two boards can each have a sprint of the same name: only its id tells which.
+    s43.Id = "53";
+    sprint.AllowedValueOptions.push_back(s43);
+    CHECK(TrackerFieldPayloadPure::RebuildSpecialQueuedPayload(sprint.Id, json{{"sprint_add", "42"}}, &sprint,
+                                                               " Sprint 43 ",
+                                                               out) == SpecialPayloadRebuild::Unresolvable);
+    CHECK(TrackerFieldPayloadPure::RebuildSpecialQueuedPayload(sprint.Id, json{{"sprint_add", "42"}}, &sprint, "53",
+                                                               out) == SpecialPayloadRebuild::Rebuilt);
+    CHECK(out == json{{"sprint_add", "53"}});
 
     const json estimate = {{"timetracking", {{"originalEstimate", "3d"}, {"remainingEstimate", "1d"}}}};
     CHECK(TrackerFieldPayloadPure::RebuildSpecialQueuedPayload("timeestimate", estimate, nullptr, "6h", out) ==

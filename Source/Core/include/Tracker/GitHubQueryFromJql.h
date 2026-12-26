@@ -44,6 +44,8 @@ struct JqlToGitHubResult {
     /// should run. False only for `type:commit` (commits-only). Default true
     /// preserves the issues/PRs path.
     bool IncludeIssuesOrPullRequests = true;
+    /// True when a `state:`, `status` or `is:` clause added an open/closed filter term.
+    bool HasStateFilter = false;
     /// github-commit-tracker-rows — true when commit rows should be fetched via
     /// the REST `/repos/{o}/{r}/commits` path. Set for `type:commit` and
     /// `type:all`/`type:any`. Default false preserves issues-only behavior.
@@ -66,6 +68,8 @@ struct JqlToGitHubResult {
 ///   status = "Open"            → is:open
 ///   status = "Closed"          → is:closed
 ///   status != "Closed"         → is:open
+///   state:open / state:closed  → is:open / is:closed (!= inverts; other values
+///                                drop with a warning)
 ///   labels = "<label>"         → label:"<label>" (chained via space = AND)
 ///   text ~ "<phrase>"          → "<phrase>"
 ///   reporter = currentUser()   → author:@me

@@ -274,6 +274,8 @@ inline void CopyAssistantAiFields(const TrackerConfig& src, TrackerConfig& dst) 
     dst.AiReasoningEffort = src.AiReasoningEffort;
     dst.AiAllowCustomEndpointOpenAi = src.AiAllowCustomEndpointOpenAi;
     dst.AiAllowCustomEndpointAnthropic = src.AiAllowCustomEndpointAnthropic;
+    dst.AiAllowCustomEndpointDeepSeek = src.AiAllowCustomEndpointDeepSeek;
+    dst.AiAllowCustomEndpointOllama = src.AiAllowCustomEndpointOllama;
     dst.AgentsMdGlobalPath = src.AgentsMdGlobalPath;
     dst.ProjectAgentsMdPath = src.ProjectAgentsMdPath;
     dst.AgentsMdAutoDiscoverProject = src.AgentsMdAutoDiscoverProject;
@@ -291,6 +293,8 @@ inline bool AssistantAiFieldsDiffer(const TrackerConfig& a, const TrackerConfig&
            a.AiModelDeepSeek != b.AiModelDeepSeek || a.AiReasoningEffort != b.AiReasoningEffort ||
            a.AiAllowCustomEndpointOpenAi != b.AiAllowCustomEndpointOpenAi ||
            a.AiAllowCustomEndpointAnthropic != b.AiAllowCustomEndpointAnthropic ||
+           a.AiAllowCustomEndpointDeepSeek != b.AiAllowCustomEndpointDeepSeek ||
+           a.AiAllowCustomEndpointOllama != b.AiAllowCustomEndpointOllama ||
            a.AgentsMdGlobalPath != b.AgentsMdGlobalPath || a.ProjectAgentsMdPath != b.ProjectAgentsMdPath ||
            a.AgentsMdAutoDiscoverProject != b.AgentsMdAutoDiscoverProject;
 }

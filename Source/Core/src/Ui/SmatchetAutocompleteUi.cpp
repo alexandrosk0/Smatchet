@@ -11,6 +11,7 @@
 #include "Tracker/TrackerBackendKind.h"
 #include "SmatchetUiSession.h"
 #include "Ui/GuardedFutureGet.h"
+#include "Ui/QuerySuggestMemo.h"
 #include "SmatchetViewsDashboardUi_detail.h"
 #include "Logger.h"
 #include "SmatchetLocalization.h"
@@ -106,13 +107,32 @@ static void MergeAsyncUserSuggestionsIntoBuild(const JqlEditorState& st, QuerySu
     }
 }
 
-static void RunSuggestBuild(TrackerQuerySuggestKind kind, const char* buf, int bufLen, int cursor, int selStart,
-                            int selEnd, const std::vector<TrackerField>& fields, const std::vector<TrackerUser>& users,
-                            QuerySuggestBuild& out, QuerySuggestMeta* meta) {
-    if (kind == TrackerQuerySuggestKind::JiraJql) {
-        BuildJqlSuggestions(buf, bufLen, cursor, selStart, selEnd, fields, users, out, meta);
-    } else {
-        BuildPlaneQuerySuggestions(buf, bufLen, cursor, selStart, selEnd, fields, out, meta);
+static void RunSuggestBuild(const ImGuiInputTextCallbackData& data, const TrackerQueryAcpCallbackUserData& ud) {
+    // One box has the caret at a time, so one kept list is enough.
+    static QuerySuggestMemo s_memo;
+    QuerySuggestInputs inputs;
+    inputs.Kind = static_cast<int>(ud.kind);
+    inputs.Text.assign(data.Buf, static_cast<size_t>((std::max)(0, data.BufTextLen)));
+    inputs.Cursor = data.CursorPos;
+    inputs.SelectionStart = data.SelectionStart;
+    inputs.SelectionEnd = data.SelectionEnd;
+    inputs.Fields = ud.fields->data();
+    inputs.FieldCount = ud.fields->size();
+    inputs.Users = ud.users->data();
+    inputs.UserCount = ud.users->size();
+    QuerySuggestMeta meta;
+    s_memo.Fill(ImGui::GetFrameCount(), std::move(inputs), *ud.suggestBuild, meta,
+                [&data, &ud](QuerySuggestBuild& out, QuerySuggestMeta& outMeta) {
+                    if (ud.kind == TrackerQuerySuggestKind::JiraJql) {
+                        BuildJqlSuggestions(data.Buf, data.BufTextLen, data.CursorPos, data.SelectionStart,
+                                            data.SelectionEnd, *ud.fields, *ud.users, out, &outMeta);
+                    } else {
+                        BuildPlaneQuerySuggestions(data.Buf, data.BufTextLen, data.CursorPos, data.SelectionStart,
+                                                   data.SelectionEnd, *ud.fields, out, &outMeta);
+                    }
+                });
+    if (ud.meta != nullptr) {
+        *ud.meta = std::move(meta);
     }
 }
 
@@ -127,8 +147,7 @@ static void FillSuggestBuild(const ImGuiInputTextCallbackData* data, const Track
         *ud.suggestBuild = QuerySuggestBuild();
         return;
     }
-    RunSuggestBuild(ud.kind, data->Buf, data->BufTextLen, data->CursorPos, data->SelectionStart, data->SelectionEnd,
-                    *ud.fields, *ud.users, *ud.suggestBuild, ud.meta);
+    RunSuggestBuild(*data, ud);
     if (st != nullptr) {
         MergeAsyncUserSuggestionsIntoBuild(*st, *ud.suggestBuild);
     }
@@ -309,8 +328,6 @@ static void HandleAcpAlwaysEvent(ImGuiInputTextCallbackData* data, TrackerQueryA
         st->jqlAcpReplaceEnd = -1;
         st->jqlAcpReplaceText.clear();
         st->jqlAcpReplaceCaretOffset = -1;
-        // Sync the external buf so it reflects what ImGui has internally.
-        SmatchetViewsDashboardUiDetail::CopyStringToBuffer(st->buf, data->Buf);
         // Force cursor+scroll to end for a few more frames so ImGui's re-init (from
         // SetKeyboardFocusHere) does not leave the scroll at 0. Skip this when a
         // mid-insert caret was requested — the snap-to-end logic would fight the
@@ -328,10 +345,14 @@ static void HandleAcpAlwaysEvent(ImGuiInputTextCallbackData* data, TrackerQueryA
     if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) && st != nullptr) {
         st->jqlAcpListDismissed = true;
     }
+    if (st != nullptr && st->jqlAcpListDismissed) {
+        st->jqlAcpListSelected = -1; // a list that is not on screen has no row for Enter or Tab to take
+    }
     const int n = static_cast<int>(ud->suggestBuild->Items.size());
     if (st != nullptr) {
         const bool enterDown =
-            ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false);
+            !(ud->hostOwnsCtrlEnter && ImGui::GetIO().KeyCtrl) &&
+            (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false));
         // Ctrl+Tab is the next-tab key (pane.next), not a request to take the suggestion.
         const bool tabDown = !ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Tab, false);
         const SmatchetAutocompleteDetail::AcpCommitDecision commit =
@@ -482,8 +503,8 @@ void TrackerQueryAcp_ApplyUserNamesToBuffer(const std::vector<TrackerField>& fie
     merged.insert(merged.end(), st.jqlAcpSearchResolvedUsers.begin(), st.jqlAcpSearchResolvedUsers.end());
     int replaced = 0;
     std::string rendered = jql_user_display::RenderQueryWithUserNames(st.buf, fields, merged, &replaced);
-    if (replaced > 0 && rendered.size() < sizeof(st.buf) && rendered != st.buf) {
-        SmatchetViewsDashboardUiDetail::CopyStringToBuffer(st.buf, rendered);
+    if (replaced > 0 && rendered != st.buf) {
+        st.buf = rendered;
         // Cosmetic, not an edit: the views dirty-compare consumes this flag so the rewrite
         // alone never marks the view dirty.
         st.jqlBufSemanticRewrite = true;

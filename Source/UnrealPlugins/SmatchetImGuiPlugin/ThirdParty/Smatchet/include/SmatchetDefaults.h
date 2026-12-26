@@ -34,5 +34,7 @@ constexpr int kDefaultPort = 42360;
 constexpr char kBindLocalhost[] = "127.0.0.1";
 constexpr char kBindAny[] = "0.0.0.0";
 constexpr char kSsePath[] = "/mcp/sse";
+/// Shortest token that opens the all-interfaces bind to other machines.
+constexpr int kMinLanTokenLength = 16;
 } // namespace Mcp
 } // namespace SmatchetDefaults

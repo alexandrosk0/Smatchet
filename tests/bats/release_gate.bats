@@ -1,0 +1,584 @@
+#!/usr/bin/env bats
+#
+# release_gate.bats — release gate R1: release only a proven commit.
+#
+# System under test: scripts/publish/release-gate.py with the real manifest
+# scripts/publish/release-gate.json. The decision is exercised on recorded GitHub
+# API data: tests/fixtures/release-gate/develop-6d471bd.json is a develop commit
+# whose after-merge run passed in full, develop-ed50607-cancelled.json one whose
+# runs were cancelled by the next merge (audit finding 11). Each case below edits
+# a copy with jq, so the one thing it changes is visible in the test.
+#
+# selftest: asserts-failure — most cases assert a refusal; a gate that stopped
+# refusing fails them.
+#
+# Bucket A (CLI). Requires: bash, python3, jq, bats.
+
+SHA=6d471bd9da3f803b969308d8735f41657b63d194
+CANCELLED_SHA=ed506076399bc4dd4429f175b16144e24ff29782
+NIGHTLIES="sanitizer-nightly monkey-nightly ui-monkey-nightly perf-full fresh-clone-configure-nightly tsan-linux-nightly linear-live-smoke fuzz-smoke"
+
+setup() {
+    REPO_ROOT="$(git rev-parse --show-toplevel)"
+    command -v jq >/dev/null 2>&1 || skip "jq not on PATH"
+    GATE="$REPO_ROOT/scripts/publish/release-gate.py"
+    MANIFEST="$REPO_ROOT/scripts/publish/release-gate.json"
+    FIX="$REPO_ROOT/tests/fixtures/release-gate"
+    W="$BATS_TEST_TMPDIR"
+    _with_nightlies "$FIX/develop-6d471bd.json" > "$W/green.json"
+    # The fake gh, for the cases that go through `run`.
+    mkdir -p "$W/bin" "$W/state"
+    printf '#!/usr/bin/env bash\nexec python3 "%s/fake-gh.py" "$@"\n' "$FIX" > "$W/bin/gh"
+    chmod +x "$W/bin/gh"
+    export FAKE_GH_STATE="$W/state"
+    export RELEASE_GATE_GH="$W/bin/gh"
+    export RELEASE_GATE_POLL_SECONDS=0 RELEASE_GATE_API_RETRY_SECONDS=0
+    unset GITHUB_STEP_SUMMARY GITHUB_ACTOR
+}
+
+# Adds a passed nightly run (and its jobs, from the manifest) for every nightly lane.
+_with_nightlies() {
+    jq --arg sha "$SHA" --arg lanes "$NIGHTLIES" --slurpfile m "$MANIFEST" '
+      reduce ($lanes | split(" ") | to_entries[]) as $e (.;
+        (900000 + $e.key) as $id
+        | .runs += [{id: $id, path: (".github/workflows/" + $e.value + ".yml"), event: "workflow_dispatch",
+                     status: "completed", conclusion: "success", run_attempt: 1, head_sha: $sha, html_url: "u"}]
+        | .jobs[($id | tostring)] = [ $m[0].workflows.required[$e.value + ".yml"].required_jobs[]
+                                      | {name: ., status: "completed", conclusion: "success"} ])' "$1"
+}
+
+_eval() { run python3 "$GATE" evaluate --manifest "$MANIFEST" --ref v9.9.9 --snapshot "$1"; }
+_edit() { jq "$@" "$W/green.json" > "$W/case.json"; }
+_ci_run_id() { jq -r '.runs[] | select(.path | endswith("/build-and-test.yml")) | .id' "$W/green.json"; }
+_gate_run() { run python3 "$GATE" run --manifest "$MANIFEST" --repo o/r --sha "${GATE_SHA:-$SHA}" --ref v9.9.9 "$@"; }
+_posts() { cat "$W/state/posts.log" 2>/dev/null || true; }
+
+# ---------------------------------------------------------------- the decision
+
+@test "a commit whose after-merge run and nightly lanes all passed is proven" {
+    _eval "$W/green.json"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"is proven"* ]]
+}
+
+@test "the same commit without its nightly lanes is refused, naming each lane and its command" {
+    _eval "$FIX/develop-6d471bd.json"
+    [ "$status" -eq 1 ]
+    for lane in $NIGHTLIES; do
+        [[ "$output" == *"gh workflow run $lane.yml --ref v9.9.9"* ]] || { echo "no hint for $lane"; echo "$output"; false; }
+    done
+}
+
+@test "a commit whose runs were cancelled by the next merge is refused (finding 11)" {
+    _eval "$FIX/develop-ed50607-cancelled.json"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"build-and-test.yml"*"was cancelled"* ]]
+}
+
+@test "a required job skipped by a path filter is refused, with the full_run command" {
+    _edit '(.jobs[][] | select(.name == "Sanitizer (ASAN via MSVC)") | .conclusion) = "skipped"'
+    _eval "$W/case.json"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"Sanitizer (ASAN via MSVC)"*"was skipped"* ]]
+    [[ "$output" == *"gh workflow run build-and-test.yml --ref v9.9.9 -f full_run=true"* ]]
+}
+
+@test "a required job that is absent from the run is refused" {
+    _edit 'del(.jobs[][] | select(.name == "Windows x64 installer smoke"))'
+    _eval "$W/case.json"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"Windows x64 installer smoke"*"did not run"* ]]
+}
+
+@test "an optional job may be skipped" {
+    _edit '(.jobs[][] | select(.name | startswith("Windows-on-ARM")) | .conclusion) = "skipped"'
+    _eval "$W/case.json"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "a failed job in a run reported as passed is refused" {
+    _edit '(.jobs[][] | select(.name == "Bucket-E UI tests (Mesa headless GL)") | .conclusion) = "failure"'
+    _eval "$W/case.json"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"failed"*"Bucket-E UI tests"* ]]
+}
+
+@test "a failed nightly lane is refused" {
+    _edit '(.runs[] | select(.path | endswith("/monkey-nightly.yml")) | .conclusion) = "failure"'
+    _eval "$W/case.json"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"failed"*"monkey-nightly.yml"* ]]
+}
+
+@test "a failed workflow that is only checked-if-present is refused" {
+    _edit '(.runs[] | select(.path | endswith("/shell-lint.yml")) | .conclusion) = "failure"'
+    _eval "$W/case.json"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"shell-lint.yml"* ]]
+}
+
+@test "a checked workflow with no run on the commit does not block" {
+    _edit 'del(.runs[] | select(.path | endswith("/lua-mirror-smoke.yml")))'
+    _eval "$W/case.json"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "a run that has not finished is refused" {
+    for state in queued in_progress waiting requested pending; do
+        _edit --arg s "$state" '(.runs[] | select(.path | endswith("/perf-full.yml"))) |= (.status = $s | .conclusion = null)'
+        _eval "$W/case.json"
+        [ "$status" -eq 1 ] || { echo "$state passed"; false; }
+        [[ "$output" == *"pending"*"perf-full.yml"* ]]
+    done
+}
+
+@test "every conclusion other than success is refused" {
+    for conclusion in neutral timed_out action_required stale startup_failure failure something_new; do
+        _edit --arg c "$conclusion" '(.runs[] | select(.path | endswith("/fuzz-smoke.yml")) | .conclusion) = $c'
+        _eval "$W/case.json"
+        [ "$status" -eq 1 ] || { echo "$conclusion passed"; false; }
+    done
+}
+
+@test "a skipped run of a required workflow is not proof" {
+    _edit '(.runs[] | select(.path | endswith("/tsan-linux-nightly.yml")) | .conclusion) = "skipped"'
+    _eval "$W/case.json"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"missing"*"tsan-linux-nightly.yml"* ]]
+}
+
+@test "a newer run decides: a later pass repairs a cancelled run, a later failure overrides a pass" {
+    local id; id="$(_ci_run_id)"
+    # Older cancelled push run, newer passed run: proven.
+    _edit --arg sha "$SHA" '.runs += [{id: 1, path: ".github/workflows/build-and-test.yml", event: "push",
+        status: "completed", conclusion: "cancelled", run_attempt: 1, head_sha: $sha}]'
+    _eval "$W/case.json"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    # Newer failed dispatch after the passed push run: refused.
+    _edit --arg sha "$SHA" --argjson id "$((id + 1))" '.runs += [{id: $id, path: ".github/workflows/build-and-test.yml",
+        event: "workflow_dispatch", status: "completed", conclusion: "failure", run_attempt: 1, head_sha: $sha}]'
+    _eval "$W/case.json"
+    [ "$status" -eq 1 ]
+    # Newer skipped run: the older pass still stands.
+    _edit --arg sha "$SHA" --argjson id "$((id + 1))" '.runs += [{id: $id, path: ".github/workflows/build-and-test.yml",
+        event: "workflow_dispatch", status: "completed", conclusion: "skipped", run_attempt: 1, head_sha: $sha}]'
+    _eval "$W/case.json"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "a run from an ignored event does not count, in either direction" {
+    _edit --arg sha "$SHA" '.runs += [{id: 999999999999, path: ".github/workflows/build-and-test.yml", event: "workflow_run",
+        status: "completed", conclusion: "failure", run_attempt: 1, head_sha: $sha}]'
+    _eval "$W/case.json"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "a run from an event the manifest does not classify is refused" {
+    _edit --arg sha "$SHA" '.runs += [{id: 7, path: ".github/workflows/shell-lint.yml", event: "repository_dispatch",
+        status: "completed", conclusion: "success", run_attempt: 1, head_sha: $sha}]'
+    _eval "$W/case.json"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"unclassified"*"repository_dispatch"* ]]
+}
+
+@test "a workflow the manifest does not classify is refused" {
+    _edit --arg sha "$SHA" '.runs += [{id: 7, path: ".github/workflows/brand-new.yml", event: "push",
+        status: "completed", conclusion: "success", run_attempt: 1, head_sha: $sha}]'
+    _eval "$W/case.json"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"unclassified"*"brand-new.yml"* ]]
+}
+
+@test "an ignored workflow never blocks" {
+    _edit --arg sha "$SHA" '.runs += [{id: 7, path: ".github/workflows/release.yml", event: "push",
+        status: "in_progress", conclusion: null, run_attempt: 1, head_sha: $sha}]'
+    _eval "$W/case.json"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "a check from another app or a commit status must have passed" {
+    _edit '.check_runs = [{name: "scan", app_slug: "some-app", status: "completed", conclusion: "failure"}]'
+    _eval "$W/case.json"
+    [ "$status" -eq 1 ]
+    _edit '.check_runs = [{name: "scan", app_slug: "some-app", status: "in_progress", conclusion: null}]'
+    _eval "$W/case.json"
+    [ "$status" -eq 1 ]
+    _edit '.check_runs = [{name: "scan", app_slug: "some-app", status: "completed", conclusion: "neutral"}]'
+    _eval "$W/case.json"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    _edit '.statuses = [{context: "ci/other", state: "failure"}]'
+    _eval "$W/case.json"
+    [ "$status" -eq 1 ]
+    _edit '.statuses = [{context: "ci/other", state: "pending"}]'
+    _eval "$W/case.json"
+    [ "$status" -eq 1 ]
+}
+
+@test "data the gate cannot read is an error, never a pass" {
+    _edit '.runs[0].head_sha = "0000000000000000000000000000000000000000"'
+    _eval "$W/case.json"
+    [ "$status" -eq 3 ]
+    _edit '.runs[0].status = "brand_new_status"'
+    _eval "$W/case.json"
+    [ "$status" -eq 3 ]
+    _edit 'del(.jobs)'
+    _eval "$W/case.json"
+    [ "$status" -eq 3 ]
+    _edit --arg id "$(_ci_run_id)" 'del(.jobs[$id])'
+    _eval "$W/case.json"
+    [ "$status" -eq 3 ]
+    printf 'not json' > "$W/case.json"
+    _eval "$W/case.json"
+    [ "$status" -eq 3 ]
+}
+
+@test "a manifest that would weaken the gate is rejected" {
+    local m="$W/manifest.json"
+    jq '.workflows.required = {}' "$MANIFEST" > "$m"
+    run python3 "$GATE" evaluate --manifest "$m" --snapshot "$W/green.json"; [ "$status" -eq 3 ]
+    jq '.workflows.ignored["x.yml"] = {}' "$MANIFEST" > "$m"
+    run python3 "$GATE" evaluate --manifest "$m" --snapshot "$W/green.json"; [ "$status" -eq 3 ]
+    jq '.workflows.ignored["build-and-test.yml"] = {reason: "no"}' "$MANIFEST" > "$m"
+    run python3 "$GATE" evaluate --manifest "$m" --snapshot "$W/green.json"; [ "$status" -eq 3 ]
+    jq '.workflows.required["perf-full.yml"].required_jobs = []' "$MANIFEST" > "$m"
+    run python3 "$GATE" evaluate --manifest "$m" --snapshot "$W/green.json"; [ "$status" -eq 3 ]
+    jq '.counted_events = []' "$MANIFEST" > "$m"
+    run python3 "$GATE" evaluate --manifest "$m" --snapshot "$W/green.json"; [ "$status" -eq 3 ]
+    jq '.ignored_events += ["push"]' "$MANIFEST" > "$m"
+    run python3 "$GATE" evaluate --manifest "$m" --snapshot "$W/green.json"; [ "$status" -eq 3 ]
+    run python3 "$GATE" evaluate --manifest "$W/absent.json" --snapshot "$W/green.json"; [ "$status" -eq 3 ]
+}
+
+# ---------------------------------------------------------------- reading GitHub
+
+@test "run: a proven commit passes through the API path and starts nothing" {
+    export FAKE_GH_PHASES="$W/green.json"
+    _gate_run --dispatch --wait-minutes 5
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [ -z "$(_posts)" ]
+}
+
+@test "run: the listing is read to its last page" {
+    jq --arg sha "$SHA" '.runs = ([range(0; 230) | {id: (10 + .), path: ".github/workflows/all-checks-green.yml",
+        event: "schedule", status: "completed", conclusion: "success", run_attempt: 1, head_sha: $sha}] + .runs)' \
+        "$W/green.json" > "$W/many.json"
+    # The same snapshot with one failure, placed after 230 other runs.
+    jq '(.runs[] | select(.path | endswith("/perf-full.yml")) | .conclusion) = "failure"' "$W/many.json" > "$W/many-bad.json"
+    export FAKE_GH_PHASES="$W/many-bad.json"
+    _gate_run
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"perf-full.yml"* ]]
+}
+
+@test "run: an API failure refuses, and so does a reply that is not JSON" {
+    export FAKE_GH_PHASES="$W/green.json"
+    FAKE_GH_FAIL_ON="check-runs" _gate_run
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"refusing"* ]]
+    FAKE_GH_GARBAGE_ON="actions/runs" _gate_run
+    [ "$status" -eq 3 ]
+    RELEASE_GATE_GH="$W/bin/no-such-gh" _gate_run
+    [ "$status" -eq 3 ]
+}
+
+@test "run: a brief API outage is retried, not turned into a refusal" {
+    export FAKE_GH_PHASES="$W/green.json"
+    FAKE_GH_FAIL_FIRST=2 _gate_run
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "run: lanes that never ran are dispatched once against the tag, waited for, and then the commit passes" {
+    # Phase 1: no nightly has run and ASAN was skipped. Phase 2: everything is running. Phase 3: all passed.
+    jq '(.jobs[][] | select(.name == "Sanitizer (ASAN via MSVC)") | .conclusion) = "skipped"' "$FIX/develop-6d471bd.json" > "$W/p1.json"
+    jq --arg sha "$SHA" '(.runs[] | select(.event == "workflow_dispatch")) |= (.status = "in_progress" | .conclusion = null)
+        | .runs += [{id: 999999999999, path: ".github/workflows/build-and-test.yml", event: "workflow_dispatch",
+                     status: "queued", conclusion: null, run_attempt: 1, head_sha: $sha}]
+        | .jobs["999999999999"] = []' "$W/green.json" > "$W/p2.json"
+    jq --arg id "$(_ci_run_id)" --arg sha "$SHA" '.runs += [{id: 999999999999, path: ".github/workflows/build-and-test.yml",
+        event: "workflow_dispatch", status: "completed", conclusion: "success", run_attempt: 1, head_sha: $sha}]
+        | .jobs["999999999999"] = .jobs[$id]' "$W/green.json" > "$W/p3.json"
+    export FAKE_GH_PHASES="$W/p1.json $W/p2.json $W/p3.json"
+    _gate_run --dispatch --wait-minutes 5
+    [ "$status" -eq 0 ] || { echo "$output"; _posts; false; }
+    [ "$(_posts | wc -l)" -eq 9 ] || { _posts; false; }
+    [ "$(_posts | grep -c 'ref=v9.9.9')" -eq 9 ]
+    _posts | grep -q 'inputs\[full_run\]=true repos/o/r/actions/workflows/build-and-test.yml/dispatches'
+    _posts | grep -q 'repos/o/r/actions/workflows/sanitizer-nightly.yml/dispatches'
+}
+
+@test "run: a dispatch whose answer was an error is not sent again, and the lane is waited for" {
+    # GitHub can accept a request and still answer 502. Sending it again would start a second
+    # full run; the gate sends each request once and looks for the run instead.
+    jq '(.jobs[][] | select(.name == "Sanitizer (ASAN via MSVC)") | .conclusion) = "skipped"' "$FIX/develop-6d471bd.json" > "$W/p1.json"
+    jq --arg id "$(_ci_run_id)" --arg sha "$SHA" '.runs += [{id: 999999999999, path: ".github/workflows/build-and-test.yml",
+        event: "workflow_dispatch", status: "completed", conclusion: "success", run_attempt: 1, head_sha: $sha}]
+        | .jobs["999999999999"] = .jobs[$id]' "$W/green.json" > "$W/p2.json"
+    export FAKE_GH_PHASES="$W/p1.json $W/p2.json"
+    FAKE_GH_POST_ERRORS=1 _gate_run --dispatch --wait-minutes 5
+    [ "$status" -eq 0 ] || { echo "$output"; _posts; false; }
+    [ "$(_posts | wc -l)" -eq 9 ] || { _posts; false; }
+    [[ "$output" == *"could not confirm that build-and-test.yml was started"* ]]
+}
+
+@test "run: a dispatch that failed and started nothing is refused after the grace period" {
+    jq '(.jobs[][] | select(.name == "Sanitizer (ASAN via MSVC)") | .conclusion) = "skipped"' "$FIX/develop-6d471bd.json" > "$W/p1.json"
+    export FAKE_GH_PHASES="$W/p1.json"
+    FAKE_GH_POST_ERRORS=1 RELEASE_GATE_START_GRACE_SECONDS=0 _gate_run --dispatch --wait-minutes 5
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [ "$(_posts | wc -l)" -eq 9 ] || { _posts; false; }
+}
+
+@test "run: a lane that could not be started refuses at once, even while another lane is still running" {
+    jq '(.jobs[][] | select(.name == "Sanitizer (ASAN via MSVC)") | .conclusion) = "skipped"
+        | (.runs[] | select(.path == ".github/workflows/shell-lint.yml")) |= (.status = "in_progress" | .conclusion = null)' \
+        "$FIX/develop-6d471bd.json" > "$W/p1.json"
+    grep -q '"in_progress"' "$W/p1.json"
+    export FAKE_GH_PHASES="$W/p1.json"
+    FAKE_GH_POST_ERRORS=1 RELEASE_GATE_START_GRACE_SECONDS=0 RELEASE_GATE_POLL_SECONDS=1 _gate_run --dispatch --wait-minutes 5
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" != *"still waiting after"* ]]
+}
+
+@test "run: without --dispatch nothing is started and the commit is refused" {
+    export FAKE_GH_PHASES="$FIX/develop-6d471bd.json"
+    _gate_run --wait-minutes 5
+    [ "$status" -eq 1 ]
+    [ -z "$(_posts)" ]
+}
+
+@test "run: nothing is started when a check has failed" {
+    jq '(.runs[] | select(.path | endswith("/shell-lint.yml")) | .conclusion) = "failure"' "$FIX/develop-6d471bd.json" > "$W/p1.json"
+    export FAKE_GH_PHASES="$W/p1.json"
+    _gate_run --dispatch --wait-minutes 5
+    [ "$status" -eq 1 ]
+    [ -z "$(_posts)" ]
+    [[ "$output" == *"Nothing was built, signed or published"* ]]
+}
+
+@test "run: a cancelled run is re-run, not dispatched" {
+    SHA="$CANCELLED_SHA" _with_nightlies "$FIX/develop-ed50607-cancelled.json" > "$W/p1.json"
+    export FAKE_GH_PHASES="$W/p1.json" GATE_SHA="$CANCELLED_SHA"
+    RELEASE_GATE_START_GRACE_SECONDS=0 _gate_run --dispatch --wait-minutes 5
+    [ "$status" -eq 1 ]
+    _posts | grep -q 'repos/o/r/actions/runs/51832403570/rerun'
+    [ "$(_posts | grep -c dispatches || true)" -eq 0 ] || { _posts; false; }
+    [[ "$output" == *"never appeared"* ]]
+}
+
+@test "run: a dispatched lane that leaves the same gap is not dispatched twice" {
+    jq '(.jobs[][] | select(.name == "Sanitizer (ASAN via MSVC)") | .conclusion) = "skipped"' "$W/green.json" > "$W/p1.json"
+    jq --arg id "$(_ci_run_id)" --arg sha "$SHA" '.runs += [{id: 999999999999, path: ".github/workflows/build-and-test.yml",
+        event: "workflow_dispatch", status: "completed", conclusion: "success", run_attempt: 1, head_sha: $sha}]
+        | .jobs["999999999999"] = .jobs[$id]' "$W/p1.json" > "$W/p2.json"
+    export FAKE_GH_PHASES="$W/p1.json $W/p2.json"
+    _gate_run --dispatch --wait-minutes 5
+    [ "$status" -eq 1 ]
+    [ "$(_posts | wc -l)" -eq 1 ] || { _posts; false; }
+    [[ "$output" == *"the gap is still there"* ]]
+}
+
+@test "run: a lane still running at the deadline is refused" {
+    jq '(.runs[] | select(.path | endswith("/perf-full.yml"))) |= (.status = "in_progress" | .conclusion = null)' "$W/green.json" > "$W/p1.json"
+    export FAKE_GH_PHASES="$W/p1.json"
+    _gate_run --dispatch --wait-minutes 0
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"still waiting"* ]]
+}
+
+@test "run: report mode never refuses and never starts anything" {
+    export FAKE_GH_PHASES="$FIX/develop-ed50607-cancelled.json" GATE_SHA="$CANCELLED_SHA"
+    _gate_run --mode report --dispatch
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"NOT proven"* ]]
+    [ -z "$(_posts)" ]
+    FAKE_GH_FAIL_ON="actions/runs" _gate_run --mode report
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"could not decide"* ]]
+}
+
+@test "run: the override passes, starts nothing, and is written to the summary with what it overrode" {
+    export FAKE_GH_PHASES="$FIX/develop-ed50607-cancelled.json" GATE_SHA="$CANCELLED_SHA"
+    _gate_run --mode override --dispatch --actor some-owner --summary-file "$W/summary.md" \
+        --reason $'runner image `windows-2022` is broken;\nsee the incident'
+    [ "$status" -eq 0 ]
+    [ -z "$(_posts)" ]
+    grep -q 'OVERRIDDEN by `allow_unproven_commit`' "$W/summary.md"
+    grep -q 'some-owner' "$W/summary.md"
+    grep -q 'build-and-test.yml' "$W/summary.md"
+    # One line, and a backtick in the reason cannot close the code span it is written in.
+    grep -qF "Reason given: \`runner image 'windows-2022' is broken; see the incident\`" "$W/summary.md"
+}
+
+@test "run: an override with no reason, a blank one or an overlong one is a usage error and reads nothing" {
+    export FAKE_GH_PHASES="$FIX/develop-ed50607-cancelled.json" GATE_SHA="$CANCELLED_SHA"
+    _gate_run --mode override --actor some-owner --summary-file "$W/summary.md"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"needs --reason"* ]]
+    _gate_run --mode override --actor some-owner --summary-file "$W/summary.md" --reason $' \t\n '
+    [ "$status" -eq 2 ]
+    _gate_run --mode override --actor some-owner --summary-file "$W/summary.md" --reason "$(printf 'x %.0s' $(seq 1 251))"
+    [ "$status" -eq 2 ]
+    # Words typed into the input by habit are not a reason, and must not switch the gate off.
+    for word in true yes no n/a "a reason" unproven-commit-is-fine; do
+        _gate_run --mode override --actor some-owner --summary-file "$W/summary.md" "--reason=$word"
+        [ "$status" -eq 2 ] || { echo "accepted: $word"; false; }
+    done
+    # A reason that begins with a dash is still read as the reason.
+    _gate_run --mode override --actor some-owner --summary-file "$W/dash.md" "--reason=--broken lane on the runner image"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [ ! -s "$W/summary.md" ]
+}
+
+@test "run: a short commit id or a malformed repository is a usage error" {
+    run python3 "$GATE" run --repo o/r --sha 6d471bd --ref v1
+    [ "$status" -eq 2 ]
+    run python3 "$GATE" run --repo nope --sha "$SHA" --ref v1
+    [ "$status" -eq 2 ]
+}
+
+# ---------------------------------------------------------------- tested bits
+
+_assets_case() {
+    mkdir -p "$W/a"
+    printf 'exe' > "$W/a/Smatchet-setup.exe"; printf 'zip' > "$W/a/Smatchet-portable.zip"
+    (cd "$W/a" && sha256sum --binary -- Smatchet-portable.zip Smatchet-setup.exe > SHA256SUMS.txt)
+    (cd "$W/a" && for f in Smatchet-portable.zip Smatchet-setup.exe SHA256SUMS.txt; do
+        printf '{"name":"%s","digest":"sha256:%s"}\n' "$f" "$(sha256sum "$f" | cut -d' ' -f1)"; done) | jq -s . > "$W/assets.json"
+}
+
+@test "assets-match: the draft holds exactly the tested files" {
+    _assets_case
+    run python3 "$GATE" assets-match --sums "$W/a/SHA256SUMS.txt" --assets "$W/assets.json"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "assets-match: a replaced, extra, missing or digest-less asset is refused" {
+    _assets_case
+    jq '.[1].digest = "sha256:" + ("0" * 64)' "$W/assets.json" > "$W/bad.json"
+    run python3 "$GATE" assets-match --sums "$W/a/SHA256SUMS.txt" --assets "$W/bad.json"
+    [ "$status" -eq 1 ]; [[ "$output" == *"differs from the tested file"* ]]
+    jq '. + [{name: "extra.zip", digest: "sha256:00"}]' "$W/assets.json" > "$W/bad.json"
+    run python3 "$GATE" assets-match --sums "$W/a/SHA256SUMS.txt" --assets "$W/bad.json"
+    [ "$status" -eq 1 ]; [[ "$output" == *"extra.zip"* ]]
+    jq 'del(.[0])' "$W/assets.json" > "$W/bad.json"
+    run python3 "$GATE" assets-match --sums "$W/a/SHA256SUMS.txt" --assets "$W/bad.json"
+    [ "$status" -eq 1 ]; [[ "$output" == *"is not on the release"* ]]
+    jq '.[0].digest = null' "$W/assets.json" > "$W/bad.json"
+    run python3 "$GATE" assets-match --sums "$W/a/SHA256SUMS.txt" --assets "$W/bad.json"
+    [ "$status" -eq 1 ]; [[ "$output" == *"no sha256 digest"* ]]
+    jq '.[2].digest = "sha256:" + ("1" * 64)' "$W/assets.json" > "$W/bad.json"
+    run python3 "$GATE" assets-match --sums "$W/a/SHA256SUMS.txt" --assets "$W/bad.json"
+    [ "$status" -eq 1 ]
+}
+
+# ---------------------------------------------------------------- proof events, cut-short listings
+
+@test "a pull_request run of the fuzz lane is not proof: its fuzz step cannot fail the job" {
+    _edit '(.runs[] | select(.path | endswith("/fuzz-smoke.yml")) | .event) = "pull_request"'
+    _eval "$W/case.json"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"fuzz-smoke.yml"*"no run of this workflow"* ]]
+    [[ "$output" == *"gh workflow run fuzz-smoke.yml --ref v9.9.9"* ]]
+}
+
+@test "a green pull_request fuzz run does not hide the dispatched run that failed" {
+    _edit --arg sha "$SHA" '.runs += [{id: 990001, path: ".github/workflows/fuzz-smoke.yml", event: "pull_request",
+        status: "completed", conclusion: "success", run_attempt: 1, head_sha: $sha, html_url: "u"}]
+      | .jobs["990001"] = [{name: "Fuzz smoke (Linux libFuzzer)", status: "completed", conclusion: "success"}]
+      | (.runs[] | select((.path | endswith("/fuzz-smoke.yml")) and .event == "workflow_dispatch") | .conclusion) = "failure"'
+    _eval "$W/case.json"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"fuzz-smoke.yml"* ]]
+}
+
+@test "a pull_request run still proves a lane that names no proof events" {
+    _edit '(.runs[] | select(.path | endswith("/tsan-linux-nightly.yml")) | .event) = "pull_request"'
+    _eval "$W/case.json"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "manifest: proof_events must be counted events and carry a reason" {
+    jq '.workflows.required["fuzz-smoke.yml"].proof_events = ["workflow_run"]' "$MANIFEST" > "$W/m.json"
+    run python3 "$GATE" evaluate --manifest "$W/m.json" --ref v9.9.9 --snapshot "$W/green.json"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"not counted"* ]]
+    jq 'del(.workflows.required["fuzz-smoke.yml"].proof_events_reason)' "$MANIFEST" > "$W/m.json"
+    run python3 "$GATE" evaluate --manifest "$W/m.json" --ref v9.9.9 --snapshot "$W/green.json"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"proof_events_reason"* ]]
+}
+
+@test "run: a newer pull_request fuzz run does not hide the dispatched run or its jobs" {
+    _edit --arg sha "$SHA" '.runs += [{id: 990001, path: ".github/workflows/fuzz-smoke.yml", event: "pull_request",
+        status: "completed", conclusion: "success", run_attempt: 1, head_sha: $sha, html_url: "u"}]
+      | .jobs["990001"] = [{name: "Fuzz smoke (Linux libFuzzer)", status: "completed", conclusion: "success"}]'
+    FAKE_GH_PHASES="$W/case.json" _gate_run
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"is proven"* ]]
+}
+
+@test "run: a listing that says there are more results than it served is refused" {
+    FAKE_GH_PHASES="$W/green.json" FAKE_GH_TOTAL_COUNT_EXTRA=1 _gate_run
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"cut short"* ]] || { echo "$output"; false; }
+    [[ "$output" != *"is proven"* ]]
+}
+
+@test "run: a commit with more runs than GitHub lists is read per counted event" {
+    FAKE_GH_PHASES="$W/green.json" FAKE_GH_RUNS_CAP=15 RELEASE_GATE_LISTING_CAP=15 _gate_run
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"is proven"* ]]
+}
+
+@test "run: a red lane beyond the cut of the run listing still refuses" {
+    # The fake serves the first 15 runs; the nightly lanes are appended, so the last one is past the cut.
+    jq '(.runs[-1].conclusion) = "failure"' "$W/green.json" > "$W/case.json"
+    FAKE_GH_PHASES="$W/case.json" FAKE_GH_RUNS_CAP=15 RELEASE_GATE_LISTING_CAP=15 _gate_run
+    [ "$status" -ne 0 ] || { echo "$output"; false; }
+    [[ "$output" != *"is proven"* ]]
+}
+
+@test "run: an unclassified event beyond the cut of the run listing still refuses" {
+    # Appended, so it is past the 15 runs the fake serves: only the counts can show it.
+    jq --arg sha "$SHA" '.runs += [{id: 5, path: ".github/workflows/build-and-test.yml", event: "deployment",
+        status: "completed", conclusion: "success", run_attempt: 1, head_sha: $sha, html_url: "u"}]' "$W/green.json" > "$W/case.json"
+    FAKE_GH_PHASES="$W/case.json" FAKE_GH_RUNS_CAP=15 RELEASE_GATE_LISTING_CAP=15 _gate_run
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"are from events the manifest classifies"* ]] || { echo "$output"; false; }
+    [[ "$output" != *"is proven"* ]]
+}
+
+@test "run: ignored-event runs beyond the cut are counted, not mistaken for unclassified ones" {
+    jq --arg sha "$SHA" '.runs += [range(0; 30) | {id: (700 + .), path: ".github/workflows/cr-finding-gate.yml", event: "pull_request_review",
+        status: "completed", conclusion: "failure", run_attempt: 1, head_sha: $sha, html_url: "u"}]' "$W/green.json" > "$W/case.json"
+    FAKE_GH_PHASES="$W/case.json" FAKE_GH_RUNS_CAP=15 RELEASE_GATE_LISTING_CAP=15 _gate_run
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"is proven"* ]]
+}
+
+@test "run: a run of the fuzz lane from an unclassified event refuses, it is not dropped as non-proof" {
+    _edit --arg sha "$SHA" '.runs += [{id: 990002, path: ".github/workflows/fuzz-smoke.yml", event: "deployment",
+        status: "completed", conclusion: "success", run_attempt: 1, head_sha: $sha, html_url: "u"}]'
+    FAKE_GH_PHASES="$W/case.json" _gate_run
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"deployment"* ]] || { echo "$output"; false; }
+}
+
+@test "run: a per-event listing that is itself cut short is refused" {
+    FAKE_GH_PHASES="$W/green.json" FAKE_GH_RUNS_CAP=5 RELEASE_GATE_LISTING_CAP=5 _gate_run
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"cut short"* ]] || { echo "$output"; false; }
+}
+
+@test "run: a run count that moves while a cut listing is read is never taken as complete" {
+    FAKE_GH_PHASES="$W/green.json" FAKE_GH_RUNS_CAP=15 RELEASE_GATE_LISTING_CAP=15 FAKE_GH_TOTAL_DRIFT=99 _gate_run
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"changed during each of 3 readings"* ]] || { echo "$output"; false; }
+    [[ "$output" != *"is proven"* ]]
+}
+
+@test "run: a run count that settles after one moved reading is read again and decides" {
+    FAKE_GH_PHASES="$W/green.json" FAKE_GH_RUNS_CAP=15 RELEASE_GATE_LISTING_CAP=15 FAKE_GH_TOTAL_DRIFT=1 _gate_run
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"are from events the manifest classifies"* ]] || { echo "$output"; false; }
+}

@@ -220,13 +220,18 @@ class FakeSyncCache : public ISyncCache {
     void DeletePendingCreate(std::int64_t id) override {
         std::lock_guard<std::mutex> lk(m_);
         EraseById(creates_, id);
+        EraseDiscarded(deadCreates_, id);
     }
     void ArchivePendingCreate(std::int64_t id, const std::string& terminalReason,
                               const std::string& terminalError) override {
         std::lock_guard<std::mutex> lk(m_);
         PendingCreate* row = FindCreate(id);
         if (!row) {
-            return; // production throws on a missing row; no test depends on that
+            // Production throws when there is no discarded copy either; no test depends on that.
+            ArchiveDiscardedCopy(deadCreates_, id, terminalReason, [&](DeadPendingCreate& dead) {
+                dead.LastError = terminalError.empty() ? dead.LastError : terminalError;
+            });
+            return;
         }
         DeadPendingCreate dead;
         dead.DeadId = nextDeadCreateId_++;
@@ -338,8 +343,12 @@ class FakeSyncCache : public ISyncCache {
         }
     }
     void DeletePendingFieldEdit(std::int64_t id) override {
+        if (DeletePendingFieldEditThrows) {
+            throw std::runtime_error("injected delete failure");
+        }
         std::lock_guard<std::mutex> lk(m_);
         EraseById(edits_, id);
+        EraseDiscarded(deadEdits_, id);
     }
     void MarkFieldEditConflict(std::int64_t id, const std::string& contextJson) override {
         std::lock_guard<std::mutex> lk(m_);
@@ -368,6 +377,9 @@ class FakeSyncCache : public ISyncCache {
         std::lock_guard<std::mutex> lk(m_);
         PendingFieldEditRecord* row = FindEdit(id);
         if (!row) {
+            ArchiveDiscardedCopy(deadEdits_, id, terminalReason, [&](DeadPendingFieldEdit& dead) {
+                dead.LastError = terminalError.empty() ? dead.LastError : terminalError;
+            });
             return;
         }
         DeadPendingFieldEdit dead;
@@ -529,12 +541,19 @@ class FakeSyncCache : public ISyncCache {
     void DeletePendingAction(std::int64_t id) override {
         std::lock_guard<std::mutex> lk(m_);
         EraseById(actions_, id);
+        EraseDiscarded(deadActions_, id);
     }
     void ArchivePendingAction(std::int64_t id, const std::string& terminalReason,
                               const std::string& terminalError) override {
         std::lock_guard<std::mutex> lk(m_);
         PendingActionRecord* row = FindAction(id);
         if (!row) {
+            if (FindDiscarded(deadActions_, id)) {
+                ArchiveDiscardedCopy(deadActions_, id, terminalReason, [&](DeadPendingAction& dead) {
+                    dead.Row.LastError = terminalError.empty() ? dead.Row.LastError : terminalError;
+                });
+                return;
+            }
             throw std::runtime_error("pending_actions row not found");
         }
         DeadPendingAction dead;
@@ -571,7 +590,10 @@ class FakeSyncCache : public ISyncCache {
         if (idx < 0) {
             return false;
         }
-        PendingActionRecord row = deadActions_[static_cast<size_t>(idx)].Row; // key, kind, payload, state
+        const DeadPendingAction& dead = deadActions_[static_cast<size_t>(idx)];
+        PendingActionRecord row = dead.Row; // key, kind, payload, state
+        row.ClaimedAtEpochSec = row.State == PendingActionState::kSending ? dead.ArchivedAtEpochSec : 0;
+        row.ClaimIsOwn = false;
         row.Id = nextActionId_++;
         row.Attempts = 0;
         row.LastError.clear();
@@ -589,6 +611,120 @@ class FakeSyncCache : public ISyncCache {
             }
         }
     }
+
+    // --- Discard with Undo --------------------------------------------------------------
+    bool DiscardPendingRow(SyncQueue queue, std::int64_t id) override {
+        if (DiscardPendingRowThrows) {
+            throw std::runtime_error("injected discard failure");
+        }
+        if (DiscardPendingRowRefuses) {
+            return false;
+        }
+        if (!HasPendingRow(queue, id)) {
+            return false;
+        }
+        switch (queue) {
+        case SyncQueue::Creates:
+            ArchivePendingCreate(id, kDiscardedByUserReason, std::string());
+            return true;
+        case SyncQueue::FieldEdits: {
+            {
+                std::lock_guard<std::mutex> lk(m_);
+                if (FindEdit(id)->HasMergeConflict) {
+                    return false;
+                }
+            }
+            ArchivePendingFieldEdit(id, kDiscardedByUserReason, std::string());
+            return true;
+        }
+        case SyncQueue::Actions:
+            ArchivePendingAction(id, kDiscardedByUserReason, std::string());
+            return true;
+        }
+        return false;
+    }
+    bool UndoDiscardedRow(SyncQueue queue, std::int64_t id) override {
+        std::lock_guard<std::mutex> lk(m_);
+        switch (queue) {
+        case SyncQueue::Creates: {
+            DeadPendingCreate* dead = FindDiscarded(deadCreates_, id);
+            if (!dead) {
+                return false;
+            }
+            PendingCreate row;
+            row.Id = id;
+            row.Payload = dead->Payload;
+            row.BackendKey = dead->BackendKey;
+            row.Attempts = dead->Attempts;
+            row.LastError = dead->LastError;
+            row.CreatedAtEpochSec = dead->CreatedAtEpochSec;
+            InsertById(creates_, row);
+            return EraseDiscarded(deadCreates_, id);
+        }
+        case SyncQueue::FieldEdits: {
+            DeadPendingFieldEdit* dead = FindDiscarded(deadEdits_, id);
+            if (!dead) {
+                return false;
+            }
+            PendingFieldEditRecord row;
+            row.Id = id;
+            row.IssueKey = dead->IssueKey;
+            row.FieldId = dead->FieldId;
+            row.FieldsPayloadJson = dead->FieldsPayloadJson;
+            row.BackendKey = dead->BackendKey;
+            row.OriginalRichValue = parkedBases_[dead->DeadId].Rich;
+            row.OriginalValue = parkedBases_[dead->DeadId].Scalar;
+            row.HasOriginalValue = parkedBases_[dead->DeadId].HasScalar;
+            row.Attempts = dead->Attempts;
+            row.LastError = dead->LastError;
+            row.CreatedAtEpochSec = dead->CreatedAtEpochSec;
+            InsertById(edits_, row);
+            return EraseDiscarded(deadEdits_, id);
+        }
+        case SyncQueue::Actions: {
+            DeadPendingAction* dead = FindDiscarded(deadActions_, id);
+            if (!dead) {
+                return false;
+            }
+            PendingActionRecord row = dead->Row;
+            row.ClaimedAtEpochSec = row.State == PendingActionState::kSending ? dead->ArchivedAtEpochSec : 0;
+            row.ClaimIsOwn = false;
+            InsertById(actions_, row);
+            return EraseDiscarded(deadActions_, id);
+        }
+        }
+        return false;
+    }
+    bool DeleteDiscardedRow(SyncQueue queue, std::int64_t id) override {
+        std::lock_guard<std::mutex> lk(m_);
+        switch (queue) {
+        case SyncQueue::Creates:
+            return EraseDiscarded(deadCreates_, id);
+        case SyncQueue::FieldEdits:
+            return EraseDiscarded(deadEdits_, id);
+        case SyncQueue::Actions:
+            return EraseDiscarded(deadActions_, id);
+        }
+        return false;
+    }
+    bool HasPendingRow(SyncQueue queue, std::int64_t id) override {
+        std::lock_guard<std::mutex> lk(m_);
+        switch (queue) {
+        case SyncQueue::Creates:
+            return FindCreate(id) != nullptr;
+        case SyncQueue::FieldEdits:
+            return FindEdit(id) != nullptr;
+        case SyncQueue::Actions:
+            return FindAction(id) != nullptr;
+        }
+        return false;
+    }
+    /// Test knob: every DiscardPendingRow throws (a failing local database).
+    bool DiscardPendingRowThrows = false;
+    /// Test knob: every DiscardPendingRow leaves its row queued (another running copy queued it again meanwhile).
+    bool DiscardPendingRowRefuses = false;
+    /// Test knob: every DeletePendingFieldEdit throws.
+    bool DeletePendingFieldEditThrows = false;
 
     /// Test knob: every EnqueuePendingAction throws (a failing local database).
     bool EnqueuePendingActionThrows = false;
@@ -638,6 +774,36 @@ class FakeSyncCache : public ISyncCache {
     static std::int64_t NowEpochSec() {
         return std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
             .count();
+    }
+    static std::int64_t OriginalIdOf(const DeadPendingAction& row) { return row.Row.Id; }
+    template <typename Dead> static std::int64_t OriginalIdOf(const Dead& row) { return row.OriginalId; }
+    template <typename Dead> static Dead* FindDiscarded(std::vector<Dead>& rows, std::int64_t id) {
+        const auto it = std::find_if(rows.begin(), rows.end(), [id](const Dead& row) {
+            return OriginalIdOf(row) == id && row.TerminalReason == kDiscardedByUserReason;
+        });
+        return it == rows.end() ? nullptr : &*it;
+    }
+    template <typename Dead> static bool EraseDiscarded(std::vector<Dead>& rows, std::int64_t id) {
+        Dead* const found = FindDiscarded(rows, id);
+        if (!found) {
+            return false;
+        }
+        rows.erase(rows.begin() + (found - rows.data()));
+        return true;
+    }
+    // ArchivePending* of a row the user discarded while it was being sent: its copy becomes an ordinary dead letter.
+    template <typename Dead, typename SetError>
+    static void ArchiveDiscardedCopy(std::vector<Dead>& rows, std::int64_t id, const std::string& reason,
+                                     SetError setError) {
+        Dead* const found = FindDiscarded(rows, id);
+        if (found) {
+            found->TerminalReason = reason;
+            setError(*found);
+        }
+    }
+    template <typename Row> static void InsertById(std::vector<Row>& rows, const Row& row) {
+        const auto at = std::find_if(rows.begin(), rows.end(), [&row](const Row& other) { return other.Id > row.Id; });
+        rows.insert(at, row);
     }
     PendingCreate* FindCreate(std::int64_t id) {
         for (size_t i = 0; i < creates_.size(); ++i) {

@@ -32,6 +32,11 @@ namespace consent {
 /// who toggles Whisper back on after disabling.
 bool CanCaptureMic(const TrackerConfig& cfg);
 
+/// Predicate for a clip that is recording, read while it runs. As CanCaptureMic, but a settings file that could not be
+/// read just now says nothing about consent (it loads as defaults, with dictation off), so the clip goes on. The check
+/// before the transcription decides then, and it tells the user.
+bool CanGoOnRecording(const TrackerConfig& cfg);
+
 /// Predicate read by ModelDownloader::Start before any network fetch is
 /// issued. Returns true iff:
 ///   - cfg.WhisperEnabled is true (or about to be — the banner clicks
@@ -62,8 +67,8 @@ std::int64_t NowEpochSec();
 
 namespace feedback {
 
-/// Why a push-to-talk attempt ended without putting text anywhere. Also an index into the
-/// per-kind tables, so keep `Count` last.
+/// Why a push-to-talk attempt ended without putting text anywhere, or (ClipLimit) earlier than the user ended it. Also
+/// an index into the per-kind tables, so keep `Count` last.
 enum class DictationFailure : int {
     ConsentOff = 0,        // dictation not enabled, or its setup not finished
     CaptureStartFailed,    // the microphone could not be opened
@@ -77,6 +82,7 @@ enum class DictationFailure : int {
     ServiceError,          // any other HTTP status, or a reply that could not be read
     LocalModelUnavailable, // the local model is missing or could not be loaded
     Other,
+    ClipLimit, // a clip kept recording by a tap reached the longest clip length; its text still comes
     Count
 };
 

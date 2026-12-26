@@ -59,6 +59,7 @@ class Views {
     /// wrong-view-write class of bug this replaces: a strip Save that always targeted the
     /// active view could write a different pane's edits onto it).
     const ViewDefinition* Find(const std::string& id) const;
+    ViewDefinition* FindMutable(const std::string& id);
 
     bool Activate(const std::string& viewId);
     bool Create(const ViewDefinition& prototype);
@@ -71,6 +72,8 @@ class Views {
                                   const TrackerConfig& cfg, bool& outCreated);
     /// The slice for the active bucket, Disk for another; nullptr when absent. Valid until the next store mutation.
     const ViewDefinition* FindInBucket(const std::string& backendKey, const std::string& id) const;
+    /// The tracker whose views the store holds now, as NormalizeViewsBackendKey writes it; empty before the first load.
+    const std::string& Backend() const { return ActiveBackendKey; }
     bool UpdateActive(const ViewDefinition& updated);
     /// Update the view named by `id` in place (pointer-stable — no resize, so it's exempt
     /// from the Create/DeleteActive deferral-latch rule in Ui/AGENTS.md), whether or not it

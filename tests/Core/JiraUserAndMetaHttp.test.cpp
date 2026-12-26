@@ -666,3 +666,25 @@ TEST_CASE("JiraClient::FetchUsersByAccountIds — non-200 maps the status") {
     REQUIRE_FALSE(res.has_value());
     CHECK(res.error().Kind == TrackerErrorKind::ServerError);
 }
+
+TEST_CASE("JiraClient::FetchLabels — reads every page, and a failed page is an error of its own kind") {
+    JiraCatalogHttpFixture fx;
+    JiraClient client;
+    SUBCASE("a short first page: the second is asked from the number of rows received") {
+        fx.ScriptHandler("/rest/api/3/label", [](const httplib::Request& req) {
+            const std::string startAt = req.get_param_value("startAt");
+            const char* label = startAt == "0" ? "ui" : (startAt == "1" ? "perf" : "wrong offset");
+            return nlohmann::json{{"values", {label}}, {"isLast", startAt != "0"}};
+        });
+        const auto labels = client.FetchLabels(fx.Config(), "BLU");
+        REQUIRE(labels.has_value());
+        CHECK(labels.value() == std::vector<std::string>{"ui", "perf"});
+        CHECK(fx.RequestCount("/rest/api/3/label") == 2);
+    }
+    SUBCASE("a refused request") {
+        fx.ScriptStatus("/rest/api/3/label", 403);
+        const auto labels = client.FetchLabels(fx.Config(), "BLU");
+        REQUIRE_FALSE(labels.has_value());
+        CHECK(labels.error().Kind == TrackerErrorKind::Auth);
+    }
+}

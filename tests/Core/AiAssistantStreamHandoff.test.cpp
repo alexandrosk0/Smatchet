@@ -28,6 +28,7 @@
 
 #include "AiClientFactory.h"
 #include "AiTypes.h"
+#include "IAiClient.h"
 #include "MainThreadDispatcher.h"
 
 #include <doctest/doctest.h>
@@ -275,6 +276,237 @@ TEST_CASE("AiAssistantController: Submit then Cancel racing the worker is race-f
     // + post-drain consistency rather than a specific stream result; TSan-cleanliness is the point.
     CHECK(ui.history.size() == ui.historyRowIds.size());
     CHECK(dispatcher.QueueLen() == 0u);
+}
+
+// ---- How a turn ends in the conversation, as it is today. "Pinned bug" marks what an open Issue calls wrong.
+// One thread: the test drains while the worker streams.
+
+namespace {
+
+// The client factory for one test, also when a REQUIRE ends it early.
+struct ClientOverride {
+    explicit ClientOverride(AiClientFactory::TestOverrideFn factory) { AiClientFactory::SetTestOverride(factory); }
+    ~ClientOverride() { AiClientFactory::SetTestOverride(nullptr); }
+    ClientOverride(const ClientOverride&) = delete;
+    ClientOverride& operator=(const ClientOverride&) = delete;
+};
+
+// What the next client does on the worker: some text, then a final or an error.
+struct TurnScript {
+    std::string text;
+    std::string finishReason; // of the final delta
+    bool fail = false;        // report an error instead
+};
+TurnScript g_script;
+
+class TurnScriptClient final : public IAiClient {
+  public:
+    std::string GetProviderName() const override { return "script"; }
+    std::string ProbeReachability(const AiClientConfig&) override { return std::string(); }
+    void SendStreaming(const AiClientConfig&, const AiChatRequest&, const DeltaCallback& onDelta,
+                       const ErrorCallback& onError, const CancelToken&) override {
+        AiStreamDelta d;
+        d.TokenChunk = g_script.text;
+        onDelta(d); // well inside the flush window, so it is still held when the turn ends
+        if (g_script.fail) {
+            AiStreamError err;
+            err.Message = "connection reset";
+            onError(err);
+            return;
+        }
+        AiStreamDelta last;
+        last.IsFinal = true;
+        last.FinishReason = g_script.finishReason;
+        onDelta(last);
+    }
+};
+
+std::unique_ptr<IAiClient> MakeTurnScript(AiProvider /*provider*/) { return std::make_unique<TurnScriptClient>(); }
+
+// Runs one turn to its end; `ui` holds the state the panel would show.
+void RunTurn(smatchet_tests::FakeAiAssistantUiState& ui, AiClientFactory::TestOverrideFn factory) {
+    const ClientOverride clients(factory);
+    MainThreadDispatcher dispatcher;
+    ui.hydrated = false;
+    ui.turnGen = 5;
+    ui.inFlight = true;
+    {
+        AiAssistantController controller(dispatcher, ui);
+        CHECK(controller.Submit(5, "q", std::vector<AiContextBlock>()));
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (ui.inFlight && std::chrono::steady_clock::now() < deadline) {
+            dispatcher.Drain();
+            std::this_thread::yield();
+        }
+    }
+    smatchet_tests::DrainAll(dispatcher);
+    CHECK_FALSE(ui.inFlight);
+    CHECK(ui.streamBuf.empty());
+    CHECK(ui.history.size() == ui.historyRowIds.size());
+}
+
+} // namespace
+
+TEST_CASE("AiAssistantController: a failed turn drops the text that arrived and shows the error (#3134)") {
+    g_script = TurnScript{"half an ans", "", true};
+    smatchet_tests::FakeAiAssistantUiState ui;
+    RunTurn(ui, &MakeTurnScript);
+    CHECK(ui.history.empty()); // pinned bug
+    CHECK(ui.lastError.find("connection reset") != std::string::npos);
+}
+
+TEST_CASE("AiAssistantController: a reply that was cut off looks complete (#3133)") {
+    smatchet_tests::FakeAiAssistantUiState ui;
+    SUBCASE("complete") {
+        g_script = TurnScript{"done", "stop", false};
+        RunTurn(ui, &MakeTurnScript);
+        REQUIRE(ui.history.size() == 1u);
+        CHECK(ui.history[0].Content == "done");
+    }
+    SUBCASE("length limit") {
+        g_script = TurnScript{"the first par", "length", false};
+        RunTurn(ui, &MakeTurnScript);
+        REQUIRE(ui.history.size() == 1u);
+        CHECK(ui.history[0].Content == "the first par"); // pinned bug: no word about the limit
+    }
+    SUBCASE("no text at all") {
+        g_script = TurnScript{"", "length", false};
+        RunTurn(ui, &MakeTurnScript);
+        REQUIRE(ui.history.size() == 1u);
+        CHECK(ui.history[0].Content.empty()); // pinned bug: an empty message
+    }
+    CHECK(ui.lastError.empty());
+}
+
+TEST_CASE("AiAssistantController: text another turn left behind is mixed into this reply (#3135)") {
+    g_script = TurnScript{"mine", "stop", false};
+    smatchet_tests::FakeAiAssistantUiState ui;
+    ui.streamBuf = "theirs ";
+    RunTurn(ui, &MakeTurnScript);
+    REQUIRE(ui.history.size() == 1u);
+    CHECK(ui.history[0].Content == "theirs mine"); // pinned bug
+}
+
+// ---- What a turn sends, and what a model change does to the conversation.
+
+namespace {
+
+std::string Flat(const std::vector<AiMessage>& turns) {
+    std::string out;
+    for (const AiMessage& m : turns) {
+        out += m.Role.substr(0, 1) + ":" + m.Content + "|";
+    }
+    return out;
+}
+
+// Records what the worker sent; read by the test after the turn has ended.
+std::vector<AiMessage> g_sentTurns;
+std::atomic<bool> g_blockingStarted(false);
+
+class RecordingClient final : public IAiClient {
+  public:
+    std::string GetProviderName() const override { return "recording"; }
+    std::string ProbeReachability(const AiClientConfig&) override { return std::string(); }
+    void SendStreaming(const AiClientConfig&, const AiChatRequest& req, const DeltaCallback& onDelta,
+                       const ErrorCallback&, const CancelToken&) override {
+        g_sentTurns = req.History;
+        AiStreamDelta last;
+        last.TokenChunk = "answer";
+        last.IsFinal = true;
+        last.FinishReason = "stop";
+        onDelta(last);
+    }
+};
+
+// Answers nothing until it is cancelled.
+class BlockingClient final : public IAiClient {
+  public:
+    std::string GetProviderName() const override { return "blocking"; }
+    std::string ProbeReachability(const AiClientConfig&) override { return std::string(); }
+    void SendStreaming(const AiClientConfig&, const AiChatRequest&, const DeltaCallback&, const ErrorCallback& onError,
+                       const CancelToken& cancel) override {
+        g_blockingStarted.store(true);
+        while (!cancel->load()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        AiStreamError err;
+        err.WasCancelled = true;
+        onError(err);
+    }
+};
+
+template <typename Client> std::unique_ptr<IAiClient> Make(AiProvider /*provider*/) {
+    return std::make_unique<Client>();
+}
+
+// As the panel does: submit, then add the question; returns when the reply is in.
+void Ask(AiAssistantController& controller, MainThreadDispatcher& dispatcher,
+         smatchet_tests::FakeAiAssistantUiState& ui, const std::string& prompt, const std::string& model) {
+    REQUIRE(controller.Submit(++ui.turnGen, prompt, std::vector<AiContextBlock>(), model, std::string()));
+    ui.inFlight = true;
+    AiMessage question;
+    question.Role = "user";
+    question.Content = prompt;
+    ui.history.push_back(question);
+    ui.historyRowIds.push_back(-1);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (ui.inFlight && std::chrono::steady_clock::now() < deadline) {
+        dispatcher.Drain();
+        std::this_thread::yield();
+    }
+    REQUIRE_FALSE(ui.inFlight);
+}
+
+} // namespace
+
+TEST_CASE("AiAssistantController: only the last message is sent (#3088)") {
+    const ClientOverride clients(&Make<RecordingClient>);
+    MainThreadDispatcher dispatcher;
+    smatchet_tests::FakeAiAssistantUiState ui;
+    {
+        AiAssistantController controller(dispatcher, ui);
+        Ask(controller, dispatcher, ui, "list the risks", "m1");
+        Ask(controller, dispatcher, ui, "expand on the second", "m1");
+        CHECK(Flat(ui.history) == "u:list the risks|a:answer|u:expand on the second|a:answer|");
+        CHECK(Flat(g_sentTurns) == "u:expand on the second|"); // pinned bug
+        CHECK(ui.lastError.empty());
+    }
+}
+
+TEST_CASE("AiAssistantController: a model change clears the chat, the new question included (#3126)") {
+    const ClientOverride clients(&Make<RecordingClient>);
+    MainThreadDispatcher dispatcher;
+    smatchet_tests::FakeAiAssistantUiState ui;
+    {
+        AiAssistantController controller(dispatcher, ui);
+        Ask(controller, dispatcher, ui, "first", "m1");
+        Ask(controller, dispatcher, ui, "second", "m2");
+        CHECK(Flat(ui.history) == "a:answer|"); // pinned bug
+        CHECK(ui.history.size() == ui.historyRowIds.size());
+        CHECK(ui.lastError == "[model changed - chat cleared]");
+        CHECK(Flat(g_sentTurns) == "u:second|");
+    }
+}
+
+TEST_CASE("AiAssistantController: cancelling a turn that waits behind another leaves the panel busy (#3125)") {
+    const ClientOverride clients(&Make<BlockingClient>);
+    g_blockingStarted.store(false);
+    MainThreadDispatcher dispatcher;
+    smatchet_tests::FakeAiAssistantUiState ui;
+    {
+        AiAssistantController controller(dispatcher, ui);
+        REQUIRE(controller.Submit(++ui.turnGen, "script", std::vector<AiContextBlock>()));
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!g_blockingStarted.load() && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::yield();
+        }
+        REQUIRE(g_blockingStarted.load());
+        REQUIRE(controller.Submit(++ui.turnGen, "panel", std::vector<AiContextBlock>()));
+        ui.inFlight = true;
+        controller.Cancel();
+    } // joins the worker: both turns are over
+    smatchet_tests::DrainAll(dispatcher);
+    CHECK(ui.inFlight); // pinned bug
 }
 
 #endif // SMATCHET_WITH_AI
