@@ -114,7 +114,8 @@ class FieldEditPipelineService {
     static bool FieldEditSupportsOfflineQueue(const TrackerField& field);
 
     /// Fill `req`'s estimate and issue-type snapshots from the edited ticket as its pane shows it and, when
-    /// `captureBase`, the conflict base (ADR-0016): the rich value of an ADF / HTML field, else the display.
+    /// `captureBase`, the conflict base (ADR-0016): the rich value of an ADF / HTML field, else the display. A
+    /// field that a Jira row does not hold gives no base; `req.Target` must be set for that.
     static void CaptureTicketSnapshots(const CachedTicket& ticket, bool captureBase, FieldEditCommitRequest& req);
 
     /// Worker-safe commit-or-queue seam (Quality Pillar 6). While the tracker is known to be offline

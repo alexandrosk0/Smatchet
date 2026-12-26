@@ -21,6 +21,7 @@
 #include <nlohmann/json.hpp>
 
 #include "BackendAuditTrail.h"
+#include "Config/CacheBackendKeyPure.h" // CacheBackendKeyKind (CaptureTicketSnapshots)
 #include "ConfigManager.h"
 #include "FieldEditAuditSource.h"
 #include "GitHubClientHelpers.h" // ParseGitHubCommitKey
@@ -244,7 +245,11 @@ void FieldEditPipelineService::CaptureTicketSnapshots(const CachedTicket& ticket
     }
     req.OriginalRichValue.clear();
     req.OriginalValue = ticket.GetFieldValue(req.Field.Id);
-    req.HasOriginalValue = true; // a captured base, even when blank (ADR-0016)
+    // A captured base, even when blank (ADR-0016). A Jira row holds every field its view asked for, so a missing one is
+    // unknown, not blank: taken for blank, the replay would ask about a value nobody changed. Other trackers can leave
+    // a blank field out.
+    req.HasOriginalValue = ticket.fieldValues.count(req.Field.Id) != 0 ||
+                           smatchet::cache_keys::CacheBackendKeyKind(req.Target.BackendKey) != "Jira";
 }
 
 PendingActionTarget FieldEditPipelineService::BindTarget(const PendingActionTarget& target) const {
