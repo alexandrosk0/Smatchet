@@ -138,11 +138,6 @@ inline std::vector<std::string> TemplateWords(const std::string& commandTemplate
     return words;
 }
 
-inline bool IsBatchFileName(const std::string& word) {
-    const std::string extension = ToLowerAsciiCopy(word.substr(word.size() < 4 ? 0 : word.size() - 4));
-    return extension == ".bat" || extension == ".cmd";
-}
-
 } // namespace detail
 
 /// True for a value that must not be handed to `exe`, which would read part of it as a command. A batch file is run
@@ -156,7 +151,8 @@ inline bool WouldRunAsCommand(const std::string& exe, const std::string& value,
         commandTemplate.find("\"\"") != std::string::npos) {
         return !detail::IsPlainShellText(value);
     }
-    return (MayRunThroughCmd(exe) || std::any_of(words.begin(), words.end(), detail::IsBatchFileName)) &&
+    return (MayRunThroughCmd(exe) ||
+            std::any_of(words.begin(), words.end(), smatchet::executable_search::IsBatchFile)) &&
            HasCmdMetaCharacter(value);
 }
 

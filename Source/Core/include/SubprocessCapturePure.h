@@ -35,6 +35,14 @@ std::string QuoteArgvWindows(const std::string& arg, bool forBatch = false);
 std::string BuildCommandLineWindows(const std::string& argv0, const std::vector<std::string>& args,
                                     bool forBatch = false);
 
+/// The line that makes `cmdExe` (the full path of cmd.exe) run the batch file `batchPath` with `args`:
+/// `"cmd.exe" /d /s /v:off /c ""C:\R&D\p4.bat" args"`. With /s cmd.exe takes off the outer quotes and nothing else, so
+/// the path keeps its own; without them it may split the path at a `&`. /d skips the AutoRun commands of the registry,
+/// /v:off keeps `!` plain. The caller has checked the path with IsSafeQuotedBatchPath and each argument with
+/// HasCmdMetaCharacter (ExecutableSearchPure.h).
+std::string BuildBatchCommandLineWindows(const std::string& cmdExe, const std::string& batchPath,
+                                         const std::vector<std::string>& args);
+
 /// Quote a single argv element per POSIX shell rules using single-quote
 /// wrapping. Single quotes are escaped via the `'\''` trick. Used for
 /// diagnostic logging on POSIX — the real exec path uses execvp() with

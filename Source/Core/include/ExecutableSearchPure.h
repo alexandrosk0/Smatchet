@@ -73,10 +73,33 @@ inline bool MayRunThroughCmd(const std::string& exe) {
     return extension != ".exe" && extension != ".com";
 }
 
-/// True when `value` holds a character cmd.exe acts on: it may start another program (`&`, `|`), redirect a file or
-/// expand a variable. Such a value is never handed to a batch file.
+/// `path` without the dots and spaces at its end, which Windows drops when it opens the file: "p4.bat ." is p4.bat.
+inline std::string WithoutTrailingDotsAndSpaces(const std::string& path) {
+    return path.substr(0, path.find_last_not_of(". ") + 1); // npos + 1 is 0
+}
+
+/// True for the name or path of a file that Windows starts through cmd.exe.
+inline bool IsBatchFile(const std::string& path) {
+    const std::string file = WithoutTrailingDotsAndSpaces(path);
+    const std::string extension = file.size() < 4 ? std::string() : ToLowerAsciiCopy(file.substr(file.size() - 4));
+    return extension == ".bat" || extension == ".cmd";
+}
+
+inline bool HasControlCharacter(const std::string& value) {
+    return std::any_of(value.begin(), value.end(), [](char c) { return static_cast<unsigned char>(c) < 0x20; });
+}
+
+/// True when `value` holds a character cmd.exe acts on: it may start another program (`&`, `|`), redirect a file,
+/// expand a variable or end the line. Such a value is never handed to a batch file.
 inline bool HasCmdMetaCharacter(const std::string& value) {
-    return value.find_first_of("&|<>^%!\"\r\n") != std::string::npos;
+    return value.find_first_of("&|<>^%!\"") != std::string::npos || HasControlCharacter(value);
+}
+
+/// True for the path of a batch file that cmd.exe reads as nothing but a path when it stands in quotes on a line made
+/// by SubprocessCapturePure::BuildBatchCommandLineWindows. `&`, `^`, `!`, parentheses and spaces are plain text there;
+/// `%` is not, because cmd.exe expands variables in quotes too.
+inline bool IsSafeQuotedBatchPath(const std::string& path) {
+    return !path.empty() && path.find_first_of("%\"") == std::string::npos && !HasControlCharacter(path);
 }
 
 /// The folders to search, in the order CreateProcessW uses minus the current directory: the app's own, the system

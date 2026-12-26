@@ -98,6 +98,14 @@ TEST_SUITE("SubprocessCapturePure::QuoteArgvPosix") {
         CHECK(SubprocessCapturePure::BuildCommandLineWindows("C:\\a b\\p4.bat", {}, true) == "\"C:\\a b\\p4.bat\"");
     }
 
+    TEST_CASE("a batch file is run by cmd.exe with quotes around the whole line and around the path") {
+        const std::string cmd = "C:\\Windows\\system32\\cmd.exe";
+        CHECK(SubprocessCapturePure::BuildBatchCommandLineWindows(cmd, "C:\\R&D\\p4.bat", {"a;b", "c d", "e", ""}) ==
+              "\"C:\\Windows\\system32\\cmd.exe\" /d /s /v:off /c \"\"C:\\R&D\\p4.bat\" \"a;b\" \"c d\" e \"\"\"");
+        CHECK(SubprocessCapturePure::BuildBatchCommandLineWindows(cmd, "C:\\p4.bat", {}) ==
+              "\"C:\\Windows\\system32\\cmd.exe\" /d /s /v:off /c \"\"C:\\p4.bat\"\"");
+    }
+
     TEST_CASE("empty argv element produces ''") { CHECK(SubprocessCapturePure::QuoteArgvPosix("") == "''"); }
 
     TEST_CASE("bare safe token is unchanged") {

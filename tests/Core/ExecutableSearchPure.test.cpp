@@ -121,3 +121,38 @@ TEST_CASE("ExecutableSearch: the extension is added only to a name without one, 
     CHECK(FindInFolders(L"p4vc.com", {L"C:\\b"}, {L".exe"}, disk).empty());
     CHECK(FindInFolders(L"C:\\b\\p4vc.exe", {L"C:\\b"}, {L".exe"}, disk).empty()); // not a bare name
 }
+
+TEST_CASE("a batch file is known by its extension, whatever Windows drops after it") {
+    using smatchet::executable_search::IsBatchFile;
+    for (const char* path : {"p4.bat", "C:\\a b\\P4.CMD", "C:\\p4.bat.", "C:\\p4.cmd . .", ".bat"}) {
+        CAPTURE(path);
+        CHECK(IsBatchFile(path));
+    }
+    for (const char* path : {"", ".", "bat", "p4.exe", "C:\\x.bat\\p4.exe", "p4.bat.exe", "p4"}) {
+        CAPTURE(path);
+        CHECK_FALSE(IsBatchFile(path));
+    }
+}
+
+TEST_CASE("the path of a batch file may hold what cmd.exe leaves alone in quotes") {
+    using smatchet::executable_search::IsSafeQuotedBatchPath;
+    for (const char* path :
+         {"C:\\R&D\\p4.bat", "C:\\a^b (1)\\p4.bat", "C:\\hey! you!\\p4.bat", "C:\\a,b;c=d\\p4.bat"}) {
+        CAPTURE(path);
+        CHECK(IsSafeQuotedBatchPath(path));
+    }
+    for (const char* path : {"", "C:\\100%\\p4.bat", "C:\\%TEMP%\\p4.bat", "C:\\a\"b\\p4.bat", "C:\\a\nb\\p4.bat"}) {
+        CAPTURE(path);
+        CHECK_FALSE(IsSafeQuotedBatchPath(path));
+    }
+    CHECK_FALSE(IsSafeQuotedBatchPath(std::string("C:\\p4.bat\0x", 11)));
+}
+
+TEST_CASE("an argument with a control character never goes to a batch file") {
+    using smatchet::executable_search::HasCmdMetaCharacter;
+    for (const char* value : {"a\nb", "a\rb", "a\fb", "a\x1a", "a\tb"}) {
+        CHECK(HasCmdMetaCharacter(value));
+    }
+    CHECK(HasCmdMetaCharacter(std::string("a\0b", 3)));
+    CHECK_FALSE(HasCmdMetaCharacter("//depot/\xC3\xA9 (1)/a;b,c=d.cpp"));
+}

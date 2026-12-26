@@ -101,6 +101,11 @@ std::string BuildCommandLineWindows(const std::string& argv0, const std::vector<
     return cmd;
 }
 
+std::string BuildBatchCommandLineWindows(const std::string& cmdExe, const std::string& batchPath,
+                                         const std::vector<std::string>& args) {
+    return "\"" + cmdExe + "\" /d /s /v:off /c \"" + BuildCommandLineWindows(batchPath, args, true) + "\"";
+}
+
 std::string QuoteArgvPosix(const std::string& arg) {
     if (arg.empty()) {
         return std::string("''");

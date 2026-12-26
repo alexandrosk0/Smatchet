@@ -40,7 +40,7 @@ nlohmann's DOM parser is iterative, but destroying a deeply nested tree recurses
 ## Checklist
 
 **Injection and command construction**
-- `p4 …` in `P4Annotate.cpp`: arguments go as an argv array through `SubprocessCapture::Run`, never concatenated into a shell command. Flag `system()` / `popen` / `&&` chains.
+- `p4 …` in `P4Annotate.cpp`: arguments go as an argv array through `SubprocessCapture::Run`, never concatenated into a shell command. On Windows a `.bat` or `.cmd` program needs `cmd.exe`, which `SubprocessCapture.cpp` starts from the system folder with the full, quoted path of the file; a path or argument with a character `cmd.exe` would act on is refused (`IsSafeQuotedBatchPath`, `HasCmdMetaCharacter`). Flag `system()` / `popen` / `&&` chains.
 - SQLite in `LocalCacheManager` / `OfflineQueueService`: `?` placeholders only; flag string concatenation into SQL.
 - HTTP URLs built from user input (`TrackerHttpClient`): URL-encoded; no host override from user-controlled fields.
 - File paths from config (`PathRemaps`, the attachment download dir, the image cache): flag `..` traversal, absolute paths into system dirs, and symlink dereference.

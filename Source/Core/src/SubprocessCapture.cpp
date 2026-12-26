@@ -163,19 +163,55 @@ std::wstring ResolveApplicationName(const std::string& argv0) {
     return smatchet::executable_search::IsBareName(name) ? ResolveTrustedExecutable(name, {L".exe"}) : name;
 }
 
-// The command line: the program, then each argument, quoted so that they round-trip through CommandLineToArgvW in the
-// child. A batch file is run by cmd.exe instead, which looks the program up again from this line, in the current
-// directory first, so there it is the full path; an argument with a character cmd.exe acts on is refused (false).
-bool BuildWindowsCommandLine(const CaptureOptions& opts, const std::wstring& appName, std::wstring& out) {
-    const std::string app = WideToUtf8(appName);
-    const bool batch = smatchet::executable_search::MayRunThroughCmd(app);
-    if (batch && app.find('%') != std::string::npos) {
-        return false; // quotes do not stop cmd.exe from expanding it
-    }
-    if (batch && std::any_of(opts.args.begin(), opts.args.end(), smatchet::executable_search::HasCmdMetaCharacter)) {
+std::wstring SystemFolder() {
+    return ReadWindowsString([](wchar_t* buf, DWORD n) { return GetSystemDirectoryW(buf, n); });
+}
+
+// What CreateProcessW is given.
+struct WindowsLaunch {
+    std::wstring appName;
+    std::wstring cmdLine;
+};
+
+// A program gets its arguments quoted so that they round-trip through CommandLineToArgvW in the child. For a batch file
+// Windows would start cmd.exe with a line of its own making, which breaks at a `&` in the path; so cmd.exe is started
+// here, by its full path, with the full path of the file. False, with outError set, when the file is missing or when
+// cmd.exe would act on a character in its path or in an argument.
+bool PrepareWindowsLaunch(const CaptureOptions& opts, WindowsLaunch& out, std::string& outError) {
+    namespace search = smatchet::executable_search;
+    out.appName = ResolveApplicationName(opts.argv0);
+    if (out.appName.empty()) {
+        outError = opts.argv0.empty() ? "empty argv0" : "could not find \"" + opts.argv0 + "\" on PATH";
         return false;
     }
-    out = Utf8ToWide(SubprocessCapturePure::BuildCommandLineWindows(batch ? app : opts.argv0, opts.args, batch));
+    const std::string app = WideToUtf8(out.appName);
+    const bool mayReachCmd = search::MayRunThroughCmd(app);
+    if (mayReachCmd && (!search::IsSafeQuotedBatchPath(app) ||
+                        std::any_of(opts.args.begin(), opts.args.end(), search::HasCmdMetaCharacter))) {
+        outError = "\"" + opts.argv0 +
+                   "\" is a batch file, and its path or an argument has a character in it that the Windows "
+                   "command prompt would act on. Use the .exe itself";
+        LOG_WARN("SubprocessCapture: refused, a batch file and a path or argument with a cmd.exe character");
+        return false;
+    }
+    if (!search::IsBatchFile(app)) {
+        out.cmdLine = Utf8ToWide(
+            SubprocessCapturePure::BuildCommandLineWindows(mayReachCmd ? app : opts.argv0, opts.args, mayReachCmd));
+        return true;
+    }
+    const std::string batch = search::WithoutTrailingDotsAndSpaces(app);
+    if (!IsExistingFile(Utf8ToWide(batch))) { // cmd.exe would try other extensions
+        outError = "could not find \"" + opts.argv0 + "\"";
+        return false;
+    }
+    const std::wstring system = SystemFolder();
+    if (system.empty()) {
+        outError = "could not find the Windows system folder";
+        return false;
+    }
+    out.appName = system + L"\\cmd.exe";
+    out.cmdLine =
+        Utf8ToWide(SubprocessCapturePure::BuildBatchCommandLineWindows(WideToUtf8(out.appName), batch, opts.args));
     return true;
 }
 
@@ -399,8 +435,8 @@ void PumpWindowsLoop(const CaptureOptions& opts, CaptureResult& out, const Windo
 // concurrent Run's pipes on another thread (holding that capture open) and the
 // parent's own stdout pipe. Returns the CreateProcessW result; outError is set
 // only when the handle list could not be built.
-BOOL StartWindowsChild(const CaptureOptions& opts, const std::wstring& appName, const std::wstring& cmdLine,
-                       const WindowsPipes& pipes, PROCESS_INFORMATION& pi, std::string& outError) {
+BOOL StartWindowsChild(const CaptureOptions& opts, const WindowsLaunch& launch, const WindowsPipes& pipes,
+                       PROCESS_INFORMATION& pi, std::string& outError) {
     STARTUPINFOEXW si{};
     si.StartupInfo.cb = sizeof(si);
     si.StartupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
@@ -427,7 +463,7 @@ BOOL StartWindowsChild(const CaptureOptions& opts, const std::wstring& appName, 
     std::wstring cwdW = Utf8ToWide(opts.cwd);
     LPCWSTR cwdPtr = opts.cwd.empty() ? nullptr : cwdW.c_str();
 
-    std::vector<wchar_t> mutableCmd(cmdLine.begin(), cmdLine.end());
+    std::vector<wchar_t> mutableCmd(launch.cmdLine.begin(), launch.cmdLine.end());
     mutableCmd.push_back(L'\0');
     // CREATE_UNICODE_ENVIRONMENT — pairs with the UTF-16 env block built
     // above (envPtr points at a wchar_t buffer). Without this flag,
@@ -435,7 +471,7 @@ BOOL StartWindowsChild(const CaptureOptions& opts, const std::wstring& appName, 
     // non-ASCII byte in keys or values (Unicode paths, locale-translated
     // user-dirs, GH_TOKEN containing high-bit bytes, etc).
     // EXTENDED_STARTUPINFO_PRESENT — pairs with si.lpAttributeList (the handle list).
-    return CreateProcessW(appName.c_str(), mutableCmd.data(), nullptr, nullptr, TRUE,
+    return CreateProcessW(launch.appName.c_str(), mutableCmd.data(), nullptr, nullptr, TRUE,
                           CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT, envPtr, cwdPtr,
                           &si.StartupInfo, &pi);
 }
@@ -446,18 +482,8 @@ bool RunWindows(const CaptureOptions& opts, CaptureResult& out, std::string& out
         outError = "\"" + opts.argv0 + "\" is not a full path; write the whole path or only the program name";
         return false;
     }
-    const std::wstring appName = ResolveApplicationName(opts.argv0);
-    if (appName.empty()) {
-        outError = opts.argv0.empty() ? "empty argv0" : "could not find \"" + opts.argv0 + "\" on PATH";
-        return false;
-    }
-
-    std::wstring cmdLine;
-    if (!BuildWindowsCommandLine(opts, appName, cmdLine)) {
-        outError = "\"" + opts.argv0 +
-                   "\" is a batch file, and its path or an argument has a character in it that the Windows "
-                   "command prompt would act on. Use the .exe itself";
-        LOG_WARN("SubprocessCapture: refused, a batch file and a path or argument with a cmd.exe character");
+    WindowsLaunch launch;
+    if (!PrepareWindowsLaunch(opts, launch, outError)) {
         return false;
     }
 
@@ -471,7 +497,7 @@ bool RunWindows(const CaptureOptions& opts, CaptureResult& out, std::string& out
     }
 
     PROCESS_INFORMATION pi{};
-    const BOOL ok = StartWindowsChild(opts, appName, cmdLine, pipes, pi, outError);
+    const BOOL ok = StartWindowsChild(opts, launch, pipes, pi, outError);
     pipes.CloseWriteEnds();
     if (!ok) {
         if (outError.empty()) { // a handle-list failure already set + logged its own error
@@ -809,7 +835,7 @@ std::wstring BuildInheritedEnvBlock(const std::vector<std::pair<std::string, std
 
 std::wstring ResolveTrustedExecutable(const std::wstring& name, std::initializer_list<const wchar_t*> extensions) {
     const std::vector<std::wstring> folders = smatchet::executable_search::TrustedFolders(
-        OwnFolder(), ReadWindowsString([](wchar_t* buf, DWORD n) { return GetSystemDirectoryW(buf, n); }),
+        OwnFolder(), SystemFolder(),
         ReadWindowsString([](wchar_t* buf, DWORD n) { return GetWindowsDirectoryW(buf, n); }),
         ReadWindowsString([](wchar_t* buf, DWORD n) { return GetEnvironmentVariableW(L"PATH", buf, n); }));
     return smatchet::executable_search::FindInFolders(name, folders, extensions, IsExistingFile);
