@@ -288,6 +288,43 @@ TEST_CASE("Plane names are looked up in the project a write goes to, not the one
     }
 }
 
+TEST_CASE("Plane edit of an issue listed by UUID, when the view names no project") {
+    JiraCatalogHttpFixture fx;
+    smatchet_tests::TestEnvGuard env;
+    SaveLoopbackPlaneConfig(fx);
+    TrackerConfig cfg = ConfigManager::Load();
+    const std::string viewQuery = cfg.JqlQuery;
+    cfg.JqlQuery.clear();
+    ConfigManager::Save(cfg);
+    HttpRequestCapture capture;
+    Record(fx, kItemPath, "PATCH", capture, nlohmann::json{{"id", kIssueUuid}});
+    PlaneClient client;
+    const nlohmann::json edit = {{"name", "x"}};
+
+    SUBCASE("several projects: it waits, also once a field list is loaded, until a view names the project") {
+        ScriptTwoProjects(fx);
+        const auto waits = [](const TrackerError& error) {
+            return error.Kind == TrackerErrorKind::InvalidRequest && error.WaitsForSetup && error.RequestNotSent;
+        };
+        CHECK(waits(client.UpdateIssueFields(kIssueUuid, edit)));
+        REQUIRE(client.FetchFieldCatalog(cfg, "WEB").has_value());
+        CHECK(waits(client.UpdateIssueFields(kIssueUuid, edit)));
+        const auto read = client.FetchIssuesForKeys(cfg, {kIssueUuid}, ViewsStore());
+        REQUIRE_FALSE(read.has_value());
+        CHECK(waits(read.error()));
+        CHECK(capture.Snapshot().empty());
+        cfg.JqlQuery = viewQuery;
+        ConfigManager::Save(cfg);
+        CHECK(client.UpdateIssueFields(kIssueUuid, edit).IsOk());
+        CHECK(capture.Snapshot().size() == 1);
+    }
+    SUBCASE("the only project of the workspace takes it") {
+        ScriptProjectResolve(fx);
+        CHECK(client.UpdateIssueFields(kIssueUuid, edit).IsOk());
+        CHECK(capture.Snapshot().size() == 1);
+    }
+}
+
 TEST_CASE("Plane writes stay with the workspace their client was made for (#2922)") {
     JiraCatalogHttpFixture fx;
     smatchet_tests::TestEnvGuard env;

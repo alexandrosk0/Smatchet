@@ -271,38 +271,36 @@ void LocalCacheManager::DeleteDeadPendingCreate(const std::int64_t deadId) {
     }
 }
 
-std::int64_t LocalCacheManager::EnqueuePendingFieldEdit(const std::string& backendKey, const std::string& issueKey,
-                                                        const std::string& fieldId,
-                                                        const std::string& fieldsPayloadJson,
-                                                        const std::string& originalRichValue,
-                                                        const std::string& originalValue, bool hasOriginalValue) {
+std::int64_t LocalCacheManager::AddPendingFieldEdit(const PendingFieldEditRecord& edit) {
     try {
-        const ConnGuard guard(*this, "EnqueuePendingFieldEdit");
+        const ConnGuard guard(*this, "AddPendingFieldEdit");
         SQLite::Database& db = conn(guard);
         const auto now = std::chrono::system_clock::now();
         const std::int64_t epoch = std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count();
         SQLite::Statement insert(db, "INSERT INTO pending_field_edits (issue_key, field_id, fields_payload_json, "
                                      "original_rich_value, original_value, has_original_value, backend_key, attempts, "
-                                     "last_error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, '', ?) RETURNING id");
-        insert.bind(1, issueKey);
-        insert.bind(2, fieldId);
-        insert.bind(3, fieldsPayloadJson);
-        if (originalRichValue.empty())
+                                     "last_error, created_at, queued_account) "
+                                     "VALUES (?, ?, ?, ?, ?, ?, ?, 0, '', ?, ?) RETURNING id");
+        insert.bind(1, edit.IssueKey);
+        insert.bind(2, edit.FieldId);
+        insert.bind(3, edit.FieldsPayloadJson);
+        if (edit.OriginalRichValue.empty())
             insert.bind(4); // NULL
         else
-            insert.bind(4, originalRichValue);
+            insert.bind(4, edit.OriginalRichValue);
         // original_value is stored NULL when blank to save space, but has_original_value records
         // whether a base was CAPTURED (presence) independent of its emptiness (ADR-0016).
-        if (originalValue.empty())
+        if (edit.OriginalValue.empty())
             insert.bind(5); // NULL
         else
-            insert.bind(5, originalValue);
-        insert.bind(6, hasOriginalValue ? 1 : 0);
-        insert.bind(7, backendKey);
+            insert.bind(5, edit.OriginalValue);
+        insert.bind(6, edit.HasOriginalValue ? 1 : 0);
+        insert.bind(7, edit.BackendKey);
         insert.bind(8, epoch);
+        insert.bind(9, edit.QueuedAccount);
         return lcm_detail::StepReturningId(insert);
     } catch (const std::exception& ex) {
-        LOG_ERROR("LocalCacheManager::EnqueuePendingFieldEdit failed err=%s", ex.what());
+        LOG_ERROR("LocalCacheManager::AddPendingFieldEdit failed err=%s", ex.what());
         throw;
     }
 }
@@ -316,7 +314,7 @@ std::vector<PendingFieldEditRecord> LocalCacheManager::LoadPendingFieldEdits() {
                                     "COALESCE(original_rich_value, ''), "
                                     "COALESCE(has_merge_conflict, 0), COALESCE(conflict_context_json, ''), "
                                     "attempts, last_error, created_at, COALESCE(original_value, ''), "
-                                    "COALESCE(has_original_value, 0), COALESCE(backend_key, '') "
+                                    "COALESCE(has_original_value, 0), COALESCE(backend_key, ''), queued_account "
                                     "FROM pending_field_edits ORDER BY id ASC");
         while (query.executeStep()) {
             PendingFieldEditRecord row;
@@ -337,6 +335,7 @@ std::vector<PendingFieldEditRecord> LocalCacheManager::LoadPendingFieldEdits() {
                 query.getColumn(10).isNull() ? std::string() : std::string(query.getColumn(10).getText());
             row.HasOriginalValue = query.getColumn(11).getInt() != 0;
             row.BackendKey = query.getColumn(12).isNull() ? std::string() : std::string(query.getColumn(12).getText());
+            row.QueuedAccount = query.getColumn(13).getText();
             results.push_back(std::move(row));
         }
         return results;
@@ -418,7 +417,7 @@ void LocalCacheManager::ArchivePendingFieldEdit(std::int64_t id, const std::stri
             SQLite::Statement select(db, "SELECT issue_key, field_id, fields_payload_json, "
                                          "COALESCE(original_rich_value,''), attempts, last_error, created_at, "
                                          "COALESCE(original_value,''), COALESCE(has_original_value, 0), "
-                                         "COALESCE(backend_key, '') FROM "
+                                         "COALESCE(backend_key, ''), queued_account FROM "
                                          "pending_field_edits WHERE id = ?");
             select.bind(1, id);
             if (!select.executeStep()) {
@@ -443,6 +442,7 @@ void LocalCacheManager::ArchivePendingFieldEdit(std::int64_t id, const std::stri
             const bool hasOriginalValue = select.getColumn(8).getInt() != 0;
             const std::string backendKey =
                 select.getColumn(9).isNull() ? std::string() : std::string(select.getColumn(9).getText());
+            const std::string queuedAccount = select.getColumn(10).getText();
             const std::int64_t archivedAtEpochSec =
                 std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
                     .count();
@@ -451,7 +451,8 @@ void LocalCacheManager::ArchivePendingFieldEdit(std::int64_t id, const std::stri
                 db, "INSERT INTO pending_field_edits_dead "
                     "(original_id, issue_key, field_id, fields_payload_json, original_rich_value, "
                     "original_value, has_original_value, backend_key, attempts, last_error, created_at, "
-                    "archived_at, terminal_reason) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+                    "archived_at, terminal_reason, queued_account) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
             insert.bind(1, id);
             insert.bind(2, issueKey);
             insert.bind(3, fieldId);
@@ -471,6 +472,7 @@ void LocalCacheManager::ArchivePendingFieldEdit(std::int64_t id, const std::stri
             insert.bind(11, createdAtEpochSec);
             insert.bind(12, archivedAtEpochSec);
             insert.bind(13, terminalReason);
+            insert.bind(14, queuedAccount);
             insert.exec();
 
             SQLite::Statement del(db, "DELETE FROM pending_field_edits WHERE id = ?");
@@ -524,7 +526,8 @@ bool LocalCacheManager::RestoreDeadPendingFieldEdit(const std::int64_t originalP
             RunTxn_("RestoreDeadPendingFieldEdit", [&](const ConnGuard&, SQLite::Database& db) -> std::int64_t {
                 SQLite::Statement sel(db,
                                       "SELECT dead_id, issue_key, field_id, fields_payload_json, original_rich_value, "
-                                      "original_value, COALESCE(has_original_value, 0), COALESCE(backend_key, '') "
+                                      "original_value, COALESCE(has_original_value, 0), COALESCE(backend_key, ''), "
+                                      "queued_account "
                                       "FROM pending_field_edits_dead WHERE original_id = ? "
                                       "ORDER BY dead_id DESC LIMIT 1");
                 sel.bind(1, originalPendingId);
@@ -548,13 +551,15 @@ bool LocalCacheManager::RestoreDeadPendingFieldEdit(const std::int64_t originalP
                 // (multi-grid Slice 1c) — never the currently-focused context's key.
                 const std::string backendKey =
                     sel.getColumn(7).isNull() ? std::string() : std::string(sel.getColumn(7).getText());
+                const std::string queuedAccount = sel.getColumn(8).getText();
                 const auto now = std::chrono::system_clock::now();
                 const std::int64_t epoch =
                     std::chrono::duration_cast<std::chrono::seconds>(now.time_since_epoch()).count();
                 SQLite::Statement ins(db,
                                       "INSERT INTO pending_field_edits (issue_key, field_id, fields_payload_json, "
                                       "original_rich_value, original_value, has_original_value, backend_key, attempts, "
-                                      "last_error, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, '', ?)");
+                                      "last_error, created_at, queued_account) "
+                                      "VALUES (?, ?, ?, ?, ?, ?, ?, 0, '', ?, ?)");
                 ins.bind(1, issueKey);
                 ins.bind(2, fieldId);
                 ins.bind(3, payload);
@@ -569,6 +574,7 @@ bool LocalCacheManager::RestoreDeadPendingFieldEdit(const std::int64_t originalP
                 ins.bind(6, hasOriginalValue ? 1 : 0);
                 ins.bind(7, backendKey);
                 ins.bind(8, epoch);
+                ins.bind(9, queuedAccount);
                 ins.exec();
                 SQLite::Statement delDead(db, "DELETE FROM pending_field_edits_dead WHERE dead_id = ?");
                 delDead.bind(1, deadId);

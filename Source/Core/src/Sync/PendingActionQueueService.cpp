@@ -281,7 +281,8 @@ PendingActionQueueService::SubmitOutcome PendingActionQueueService::SubmitOrQueu
         deps_.RequestDeferredLiveTrackerBackendSuccessNotify();
         return out;
     }
-    const char* state = pendingaction::StateAfterFailedSend(kind, err);
+    // The tracker is reachable and the user can act on `WaitsForSetup` now; only a replayed action waits for it.
+    const char* state = err.WaitsForSetup ? "" : pendingaction::StateAfterFailedSend(kind, err);
     if (state[0] == '\0') {
         LOG_WARN("PendingActionQueueService: %s on %s rejected: %s", PendingActionKindWire(kind), issueKey.c_str(),
                  err.Detail.c_str());
@@ -660,8 +661,10 @@ void PendingActionQueueService::ReplayOne(ISyncCache& cache, const SendInterface
     const TrackerError err =
         Dispatch(send.Collab, send.Mutations, deps_, cfg, kind, row.BackendKey, row.IssueKey, row.PayloadJson);
     LOG_TRACE("cache.queue: action id=%lld send %s", static_cast<long long>(row.Id), err.IsOk() ? "ok" : "failed");
-    BackendAuditTrail::AppendResult("offline_replay_action", "offline_action_replay", row.IssueKey,
-                                    std::to_string(row.Id), err.IsOk(), err.Detail, AuditExtra(row));
+    if (!err.WaitsForSetup) { // nothing was sent, and a waiting row would add a line on every pass
+        BackendAuditTrail::AppendResult("offline_replay_action", "offline_action_replay", row.IssueKey,
+                                        std::to_string(row.Id), err.IsOk(), err.Detail, AuditExtra(row));
+    }
     if (!err.IsOk()) {
         RecordFailure(cache, row, err, pendingaction::StateAfterFailedSend(kind, err), tally);
         return;
@@ -940,7 +943,7 @@ void PendingActionQueueService::RecordFailure(ISyncCache& cache, const PendingAc
         Archive(cache, row, "replay_rejected", error.Detail);
         return;
     }
-    const int attempts = cancelled ? row.Attempts : row.Attempts + 1;
+    const int attempts = cancelled || error.WaitsForSetup ? row.Attempts : row.Attempts + 1;
     try {
         cache.UpdatePendingAction(row.Id, retryState, attempts, error.Detail);
     } catch (const std::exception& ex) {

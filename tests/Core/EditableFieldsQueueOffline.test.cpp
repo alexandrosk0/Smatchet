@@ -124,7 +124,7 @@ void CheckQueuedRow(const std::shared_ptr<ITrackerBackend>& backend, const std::
     CHECK_MESSAGE(outcome.Error.empty(), outcome.Error);
     REQUIRE(outcome.Kind == FieldEditCommitKind::QueuedOffline);
     REQUIRE(deps.Enqueued.size() == 1);
-    const FakeFieldEditDeps::EnqueuedEdit& row = deps.Enqueued.front();
+    const PendingFieldEditRecord& row = deps.Enqueued.front();
     CHECK(row.OriginalRichValue == richBase);
     CHECK(row.HasOriginalValue == richBase.empty());
     CHECK(row.OriginalValue == (richBase.empty() ? "before" : ""));

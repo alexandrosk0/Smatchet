@@ -217,6 +217,14 @@ TrackerError PlaneClient::CheckSite(const TrackerConfig& cfg) const {
     return other;
 }
 
+TrackerError PlaneClient::ProjectNotKnownYet(const std::string& issueKey) {
+    TrackerError error = TrackerErrorInvalidRequest("Plane issue " + issueKey +
+                                                    " has no key that names its project. Open a view that names it.");
+    error.RequestNotSent = true;
+    error.WaitsForSetup = true;
+    return error;
+}
+
 Result<PlaneClient::ProjectRef, TrackerError> PlaneClient::ResolveProject(const TrackerConfig& cfg,
                                                                           const std::string& projectKey) {
     using ProjectResult = Result<ProjectRef, TrackerError>;

@@ -207,8 +207,8 @@ std::string QueuedWriteHoldReason(const TrackerConfig& cfg, const std::string& k
         return TrimCopyAsciiWhitespace(cfg.LinearTeamId).empty() ? std::string(kUnknownAccountHold) : std::string();
     }
     return "Waiting: this was written with another Linear API key, which may belong to another workspace. Switch back "
-           "to that key to send it, or discard it and write it again. A comment's full text is in its issue's "
-           "comments window.";
+           "to that key to send it, or discard it and write it again. The full text of a comment is in the "
+           "comments window of its issue.";
 }
 
 std::string QueuedCreateHoldReason(const TrackerConfig& cfg, const std::string& key, const std::string& storedMark,

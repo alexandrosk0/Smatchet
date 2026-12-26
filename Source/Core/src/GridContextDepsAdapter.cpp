@@ -466,18 +466,15 @@ void GridContextDepsAdapter::UpdateTicketFor(const PendingActionTarget& target, 
 
 // Called on the field-edit worker (CommitOrQueue); QueueFieldEditOffline latches the cache once. The
 // row is stamped with the edit's latched namespace, so it goes straight to the queue service.
-std::int64_t GridContextDepsAdapter::EnqueueOfflineFieldEdit(const std::string& backendKey, const std::string& issueKey,
-                                                             const std::string& fieldId,
-                                                             const std::string& fieldsPayloadJson,
-                                                             const std::string& originalRichValue,
-                                                             const std::string& originalValue, bool hasOriginalValue,
+std::int64_t GridContextDepsAdapter::EnqueueOfflineFieldEdit(const PendingFieldEditRecord& edit,
                                                              std::string& outError) {
     if (!app_.offlineQueue_) {
         outError = "Offline queue not initialized.";
         return 0;
     }
-    return app_.offlineQueue_->QueueFieldEditOffline(issueKey, fieldId, fieldsPayloadJson, outError, originalRichValue,
-                                                     originalValue, hasOriginalValue, backendKey);
+    return app_.offlineQueue_->QueueFieldEditOffline(edit.IssueKey, edit.FieldId, edit.FieldsPayloadJson, outError,
+                                                     edit.OriginalRichValue, edit.OriginalValue, edit.HasOriginalValue,
+                                                     edit.BackendKey, edit.QueuedAccount);
 }
 
 bool GridContextDepsAdapter::HasQueuedFieldEdit(const std::string& backendKey, const std::string& issueKey,

@@ -207,6 +207,9 @@ class PlaneClient : public ITrackerBackend,
     /// Refuses `cfg` when it names another workspace than this client's; the error carries RequestNotSent.
     TrackerError CheckSite(const TrackerConfig& cfg) const;
 
+    /// For an issue listed by its UUID while no view and no sync says which project it is in: WaitsForSetup.
+    static TrackerError ProjectNotKnownYet(const std::string& issueKey);
+
     /// The project `projectKey` names, cached or looked up in the workspace. An empty key is refused. An error carries
     /// RequestNotSent: it is found before the request that needed the project.
     Result<ProjectRef, TrackerError> ResolveProject(const TrackerConfig& cfg, const std::string& projectKey);

@@ -137,12 +137,14 @@ class OfflineQueueService {
     /// whether the scalar base was CAPTURED (presence) independent of its emptiness, so a blank
     /// captured base is still conflict-checked rather than mistaken for a legacy no-base row.
     /// `backendKey` is the queue namespace (replay filters on it): the pane the edit was made in; empty
-    /// means the focused pane's.
+    /// means the focused pane's. `queuedAccount` is the account the edit was made with
+    /// (cache_keys::QueuedAccountMark); empty means the one the settings name now.
     std::int64_t QueueFieldEditOffline(const std::string& issueKey, const std::string& fieldId,
                                        const std::string& fieldsPayloadJson, std::string& outError,
                                        const std::string& originalRichValue,
                                        const std::string& originalValue = std::string(), bool hasOriginalValue = false,
-                                       const std::string& backendKey = std::string());
+                                       const std::string& backendKey = std::string(),
+                                       const std::string& queuedAccount = std::string());
 
     std::vector<PendingFieldEditRecord> GetPendingFieldEdits() const;
     std::vector<DeadPendingFieldEdit> GetDeadPendingFieldEdits() const;
@@ -303,9 +305,12 @@ class OfflineQueueService {
                                   const std::string& baseMd, const std::string& mineMd, const std::string& theirsMd,
                                   ISyncCache* cache, FieldEditReplayTally& tally);
 
-    /// True when the settings name another site than the edit was queued for: it stays queued, no attempt spent, and
-    /// its error says why.
+    /// True when the settings name another site or Linear account than the edit was queued for: it stays queued.
     bool HoldFieldEditForOtherSite(const PendingFieldEditRecord& row, ISyncCache& cache, FieldEditReplayTally& tally);
+
+    /// The edit cannot be sent now: no attempt is spent, and its error becomes `why`.
+    void LeaveFieldEditQueued(const PendingFieldEditRecord& row, ISyncCache& cache, const std::string& why,
+                              FieldEditReplayTally& tally);
 
     /// Replay a single queued field edit: attempt-cap gate, payload parse, 3-way merge, the
     /// tracker mutation, and the success / transport-retry / rejection / archive bookkeeping.

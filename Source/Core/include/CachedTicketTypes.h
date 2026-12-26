@@ -87,6 +87,9 @@ struct PendingFieldEditRecord {
     /// 4). Same contract as PendingCreate::BackendKey: stamped at enqueue, strict-equality
     /// replay match, legacy rows backfilled by the one-time stamp migration.
     std::string BackendKey;
+    /// The account the edit was made with (cache_keys::QueuedAccountMark). Empty except on Linear, where it is also
+    /// empty for an edit queued before accounts were recorded.
+    std::string QueuedAccount;
     /// Original rich-content payload (ADF JSON or HTML) at edit-open time. Used by
     /// `TickOfflineFieldEdits` to perform a 3-way merge with the current server content
     /// before replaying (base=this, mine=FieldsPayloadJson, theirs=server). Empty for
