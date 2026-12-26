@@ -1783,8 +1783,8 @@ static void RegisterClearAndCut(ImGuiTestEngine* engine) {
         ctx->KeyPress(ImGuiKey_Delete);
         ctx->Yield(20);
         IM_CHECK_NO_RET(SummaryOf(*app, kept) == keptSummary);
-        const std::vector<ToastHistoryEntry>& said = SmatchetToastManager::Instance().History();
-        IM_CHECK_NO_RET(std::any_of(said.begin(), said.end(), [](const ToastHistoryEntry& entry) {
+        const std::vector<ToastHistoryEntry>& history = SmatchetToastManager::Instance().History();
+        IM_CHECK_NO_RET(std::any_of(history.begin(), history.end(), [](const ToastHistoryEntry& entry) {
             return entry.Title == SmatchetLocalization::T("grid.clear.title", "Clear cells") &&
                    entry.Message.find("these were kept") != std::string::npos;
         }));
