@@ -1544,6 +1544,7 @@ const TranslationEntry kEntries[] = {
      u8"Rechercher des tickets : clé, requête ou texte du titre"},
     {"quickcreate.discard_confirm", "Discard this issue? The summary and description you typed will be lost.",
      u8"Abandonner ce ticket ? Le résumé et la description saisis seront perdus."},
+    {"quickcreate.discard_title", "Discard this issue?", u8"Abandonner ce ticket ?"},
     {"quickcreate.discard", "Discard", u8"Abandonner"},
     {"quickcreate.needs_summary_and_project", "Type a summary and pick a project to create the issue.",
      u8"Saisissez un résumé et choisissez un projet pour créer le ticket."},
@@ -1613,6 +1614,8 @@ const TranslationEntry kEntries[] = {
     // UX critique pass 2 (UX_DESIGN_CRITIQUE.md §8) — confirmation guards, probe verdicts,
     // and feedback strings added by the pass-2 implementation.
     {"toast.new_issue", "New issue", u8"Nouveau ticket"},
+    {"draft.cancel_title", "Discard draft?", u8"Abandonner le brouillon ?"},
+    {"draft.cancel_discard", "Discard draft", u8"Abandonner le brouillon"},
     {"draft.cancel_confirm", "Discard this draft? Typed fields and staged attachments will be lost.",
      u8"Abandonner ce brouillon ? Les champs saisis et les pièces jointes préparées seront perdus."},
     {"draft.discarded_on_view_change", "The in-progress new-issue draft was discarded by the view change.",

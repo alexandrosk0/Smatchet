@@ -10,6 +10,7 @@
 #include "Logger.h"
 #include "Ui/SmatchetAttachmentChips.h"
 #include "Ui/SmatchetComposerAssist.h"
+#include "Ui/SmatchetDialogScope.h"
 #include "Ui/SmatchetFileDrop.h"
 #include "Ui/SmatchetInput.h"
 #include "Ui/SmatchetNewIssueDraftFields.h"
@@ -70,6 +71,7 @@ bool s_focusSummaryForNextIssue = false;
 // Esc in a draft field with text in the draft asks before discarding. The key reader runs before
 // the Id cell, so it leaves this set and the Id cell opens the popup inside its own id stack.
 bool s_openDiscardConfirmPending = false;
+smatchet::ui::DialogScopeState s_discardQuestion;
 // The row's files still being prepared, the ones that failed, and the chip labels. The ready files are the draft's
 // own StagedAttachments.
 smatchet::ui::AttachmentChipStrip s_rowChips;
@@ -673,21 +675,14 @@ void DrawDraftDiscardConfirm(AppController& app, UiDrawSession& d) {
         s_openDiscardConfirmPending = false;
         ImGui::OpenPopup("Discard draft?##newissue_cancel_confirm");
     }
-    if (!ImGui::BeginPopup("Discard draft?##newissue_cancel_confirm")) {
-        return;
-    }
-    ImGui::TextUnformatted(SmatchetLocalization::T("draft.cancel_confirm",
-                                                   "Discard this draft? Typed fields and staged "
-                                                   "attachments will be lost."));
-    if (ImGui::Button("Discard draft")) {
+    const smatchet::dialogkeys::ConfirmPick pick = smatchet::ui::DiscardQuestion(
+        s_discardQuestion, "Discard draft?##newissue_cancel_confirm",
+        SmatchetLocalization::T("draft.cancel_confirm", "Discard this draft? Typed fields and staged "
+                                                        "attachments will be lost."),
+        "Discard draft", "Keep editing");
+    if (pick == smatchet::dialogkeys::ConfirmPick::Primary) {
         DiscardNewIssueDraftAndFiles(app, d);
-        ImGui::CloseCurrentPopup();
     }
-    ImGui::SameLine();
-    if (ImGui::Button("Keep editing")) {
-        ImGui::CloseCurrentPopup();
-    }
-    ImGui::EndPopup();
 }
 
 void DrawDraftIdColumnCell(AppController& app, UiDrawSession& d) {

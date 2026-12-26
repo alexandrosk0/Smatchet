@@ -316,7 +316,7 @@ leaves the keyboard where it is.
 
 Every confirm dialog (Delete view, Discard changes, Discard queued work, Delete local
 database, Reset keyboard shortcuts, Reset window layout, Clear conversation, the discard
-questions of the long-text editor and of Comments, Unsaved changes in Preferences or the
+questions of the long-text editor, Comments, Quick Create and the New Issue row, Unsaved changes in Preferences or the
 Lua console, and the custom-endpoint and outbound-context consent prompts) uses the same
 keys:
 
