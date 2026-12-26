@@ -13,6 +13,7 @@
 #include "Ui/GridPastePure.h"
 #include "Ui/GridSelectionRowsPure.h"
 #include "Ui/SmatchetUserInfoUi.h"
+#include "Ui/UserInfoTargetPure.h"
 
 #include "imgui.h"
 #include "SmatchetLocalizedImGui.h"
@@ -125,16 +126,7 @@ static void DrawAnnotateFromCallstackMenuIfAny(AppController* app, UiDrawSession
     }
 }
 
-const TrackerUser* FindUserMatchingValue(AppController& app, const std::string& value) {
-    for (const auto& u : app.GetAvailableUsers()) {
-        if (u.DisplayName == value || u.AccountId == value || u.EmailAddress == value) {
-            return &u;
-        }
-    }
-    return nullptr;
-}
-
-// "User Info..." on user-type cells (assignee/reporter/...): opens the dockable
+// "User Info..." on cells that name people (assignee/reporter/...): opens the dockable
 // User Info window targeted at the cell's user (user-info-window.md, Slice 5).
 static void DrawUserInfoMenuItemIfUserField(AppController* app, UiDrawSession* ui, const std::string& fieldId,
                                             const std::string& rawValue) {
@@ -142,29 +134,15 @@ static void DrawUserInfoMenuItemIfUserField(AppController* app, UiDrawSession* u
         return;
     }
     const std::shared_ptr<const TrackerField> field = app->FindFieldSnapshotById(fieldId);
-    if (!field || !field->IsUserType) {
+    if (!field || !smatchet::ui::OffersUserInfo(*field)) {
         return;
     }
     ImGui::Separator();
     if (!ImGui::MenuItem("User Info...")) {
         return;
     }
-    std::string value = TrimCopy(rawValue);
-    const TrackerUser* match = FindUserMatchingValue(*app, value);
-    if (!match) {
-        // Multi-user cells render comma-joined — retry with the first entry.
-        const size_t comma = value.find(',');
-        if (comma != std::string::npos) {
-            value = TrimCopy(value.substr(0, comma));
-            match = FindUserMatchingValue(*app, value);
-        }
-    }
-    // No catalog match (offline / stale catalog): open with the raw cell text as
-    // best-effort identity — VCS feeds still work off the email/name strings.
-    const std::string displayName = match ? match->DisplayName : value;
-    const std::string email = match ? match->EmailAddress : std::string();
-    const std::string accountId = match ? match->AccountId : value;
-    SmatchetUserInfoUi::Open(*ui, ui->pane().id, displayName, email, accountId);
+    const TrackerUser person = smatchet::ui::UserInfoTarget(rawValue, app->GetAvailableUsers());
+    SmatchetUserInfoUi::Open(*ui, ui->pane().id, person.DisplayName, person.EmailAddress, person.AccountId);
 }
 
 // One key a right-click on a key cell acts on.
