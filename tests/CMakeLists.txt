@@ -2471,6 +2471,9 @@ if(SMATCHET_WITH_WHISPER)
         Core/WhisperModeRouter.test.cpp
         # Phase E — pure hotkey-descriptor parser.
         Core/HotkeyParse.test.cpp
+        # The push-to-talk hook thread itself, not the fake. Windows only.
+        Plugins/Whisper/GlobalHotkeyRealHook.test.cpp
+        "${CMAKE_SOURCE_DIR}/Source/Plugins/Whisper/GlobalHotkey_Win32.cpp"
         # Phase F — silence-trim helper + config-fields round-trip.
         Core/SilenceTrim.test.cpp
         Core/WhisperPrefsFields.test.cpp
