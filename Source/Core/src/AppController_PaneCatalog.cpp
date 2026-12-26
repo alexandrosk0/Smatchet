@@ -244,6 +244,7 @@ AppController::PaneCatalogFetchResult AppController::fetchPaneCatalogOnWorker_(c
         auto fetched = backend.FieldCatalog()->FetchFieldCatalog(cfg, projectKey);
         if (fetched) {
             TrackerFieldCatalogResult catalog = std::move(fetched.value());
+            FieldCatalogCache::FillIncompleteOptionsFromSnapshot(cfg, projectKey, catalog);
             out.Fields = std::move(catalog.Fields);
             out.Components = std::move(catalog.Components);
             out.IssueTypeMeta = std::move(catalog.IssueTypeMeta);

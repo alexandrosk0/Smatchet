@@ -548,8 +548,8 @@ class AppController : public IAppThreading,
     /// `LocalCacheManager::LoadChatMessages` so the AI panel's UI-side hydration path
     /// can pull persisted chat without needing direct access to the private `Cache`
     /// member. Output vectors are parallel — `outIds[i]` is the SQLite row id for
-    /// `outMessages[i]`. No-op (clears both vectors) if `Cache` is unset.
-    void LoadAiChatMessages(std::size_t cap, std::vector<AiMessage>& outMessages,
+    /// `outMessages[i]`. Clears both vectors and returns false when the read failed or `Cache` is unset.
+    bool LoadAiChatMessages(std::size_t cap, std::vector<AiMessage>& outMessages,
                             std::vector<std::int64_t>& outIds) const;
 #endif
 
@@ -1292,6 +1292,7 @@ class AppController : public IAppThreading,
     /// The same local cache as its ticket-store interface (null while the cache is not open). A worker holds the
     /// handle for its whole run, so a cache swap cannot free it underneath.
     std::shared_ptr<ISyncCache> SyncCacheShared() const;
+    smatchet::sync::QueuedRowDiscards* QueueDiscards() override;
     void DiscardPendingActions(const std::vector<std::int64_t>& ids) override;
     void RestoreDeadPendingActions(const std::vector<std::int64_t>& originalIds) override;
     void DeleteDeadPendingActions(const std::vector<std::int64_t>& deadIds) override;
@@ -1414,6 +1415,10 @@ class AppController : public IAppThreading,
     PendingActionSubmitResult SubmitFieldEditOrQueue(const PendingActionTarget& target, const std::string& issueId,
                                                      const TrackerField& field,
                                                      const std::vector<std::string>& values) override;
+    /// The same for "assign this person": where an issue holds several assignees they are kept and `accountId` is
+    /// added, elsewhere that person becomes the assignee.
+    PendingActionSubmitResult AssignPersonOrQueue(const PendingActionTarget& target, const std::string& issueId,
+                                                  const TrackerField& assigneeField, const std::string& accountId);
     /// The same edit queued offline with no network request (IAppTicketMutations; the bulk command's quit path).
     PendingActionSubmitResult QueueFieldEditWithoutSending(const PendingActionTarget& target,
                                                            const std::string& issueId, const TrackerField& field,
@@ -1859,6 +1864,8 @@ class AppController : public IAppThreading,
     PendingActionSubmitResult SubmitFieldEdit_(const PendingActionTarget& target, const std::string& issueId,
                                                const TrackerField& field, const std::vector<std::string>& values,
                                                bool queueOnly, const std::string* base = nullptr);
+    /// Its second half, for a request that is already built.
+    PendingActionSubmitResult CommitAndApplyFieldEdit_(const FieldEditCommitRequest& req, bool queueOnly);
     /// The commit request for that edit: `target` (the focused pane's when it names none) and the conflict base and
     /// estimate / issue-type snapshots from the ticket as that pane shows it. Any thread.
     FieldEditCommitRequest BuildFieldEditRequest_(const PendingActionTarget& target, const std::string& issueId,

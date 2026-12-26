@@ -37,7 +37,10 @@ struct CachedProjectEntry {
 };
 
 /** Save signature: extra (backend, endpoint, projectKey, maxProjects) so the per-disk `entries`
- *  index can be upserted and LRU-capped in one round-trip. `maxProjects` <= 0 means "use default 16". */
+ *  index can be upserted and LRU-capped in one round-trip. `maxProjects` <= 0 means "use default 16".
+ *  An incomplete catalog (a field with OptionsIncomplete) keeps the save time of the copy it replaces (none: 0), so it
+ *  never counts as fresh, and is not saved at all when it would lose options the saved copy has. Older snapshots are
+ * evicted when the file would otherwise grow past what a load accepts. */
 bool SaveFieldCatalogSnapshot(const std::string& cacheKey, const std::string& backend, const std::string& endpoint,
                               const std::string& projectKey, int maxProjects, const std::vector<TrackerField>& fields,
                               const std::vector<TrackerComponent>& components,
@@ -62,6 +65,13 @@ bool TryLoadFirstFieldCatalogSnapshot(const std::vector<std::string>& cacheKeys,
                                       std::vector<TrackerComponent>& outComponents,
                                       std::vector<TrackerIssueTypeCreateMeta>& outIssueTypeMeta, std::string& outError,
                                       std::size_t& outLoadedIndex, std::int64_t* outSavedUnix = nullptr);
+
+/** Completes a catalog fetched for `projectKey` whose optional requests failed, from the project's snapshot or else the
+ *  unscoped one: fields marked OptionsIncomplete get the saved options (a list that loads in parts, sprints and
+ *  components, keeps what did load), missing issue types come from the same project, and `catalog.Warning` says so.
+ *  Reads nothing for a complete catalog. Worker threads only (it reads the cache file). */
+void FillIncompleteOptionsFromSnapshot(const TrackerConfig& cfg, const std::string& projectKey,
+                                       TrackerFieldCatalogResult& catalog);
 
 /** When the catalog under `cacheKey` was last saved from a live fetch (epoch seconds); 0 when unknown (no entry,
  *  or an entry saved before the stamp existed). A read does not move it. */

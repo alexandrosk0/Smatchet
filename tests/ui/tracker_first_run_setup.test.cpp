@@ -156,7 +156,7 @@ void CloseAndRestore(ImGuiTestContext* ctx, const TrackerConfig& cfgBackup, Pref
     g_keepTrackerBodyLive = false;
     ImGui::ClearActiveID();
     ctx->Yield();
-    g_ui.prefsSearchBuf[0] = '\0';
+    g_ui.prefsSearch.clear();
     std::snprintf(g_ui.domainBuf, sizeof(g_ui.domainBuf), "%s", g_ui.cfg.Domain.c_str());
     // A buffer left differing from cfg would raise the unsaved-changes modal here instead of
     // closing, and leave it up for every test that follows.
@@ -378,7 +378,7 @@ static void RegisterOpenFocusesBlankCredential(ImGuiTestEngine* engine) {
         BlankJiraCredentials(g_ui.cfg);
         g_ui.cfg.ApiToken = "ui-test-token"; // Domain stays the first (and only) blank required field
         g_ui.preferencesCategory = PreferencesCategory::Tracker;
-        g_ui.prefsSearchBuf[0] = '\0';
+        g_ui.prefsSearch.clear();
         g_keepTrackerBodyLive = true;
         const bool opened = OpenPreferences(ctx) && YieldUntil(ctx, [] { return g_ui.preferencesBuffersLoaded; });
         IM_CHECK_NO_RET(opened);
@@ -454,7 +454,7 @@ static void RegisterOpenFocusesSearchBox(ImGuiTestEngine* engine) {
         IM_CHECK_NO_RET(!TrackerSetupPure::NeedsSetup(g_ui.cfg));
         // The Tracker page is showing, so a blank credential WOULD be the target; none is blank.
         g_ui.preferencesCategory = PreferencesCategory::Tracker;
-        g_ui.prefsSearchBuf[0] = '\0';
+        g_ui.prefsSearch.clear();
         g_keepTrackerBodyLive = true;
         const bool opened = OpenPreferences(ctx) && YieldUntil(ctx, [] { return g_ui.preferencesBuffersLoaded; });
         IM_CHECK_NO_RET(opened);
@@ -470,7 +470,7 @@ static void RegisterOpenFocusesSearchBox(ImGuiTestEngine* engine) {
         if (searchFocused) {
             ctx->KeyChars("zzqq");
             ctx->Yield();
-            IM_CHECK_NO_RET(std::strcmp(g_ui.prefsSearchBuf, "zzqq") == 0);
+            IM_CHECK_NO_RET(g_ui.prefsSearch == "zzqq");
         }
 
         CloseAndRestore(ctx, cfgBackup, categoryBackup);
@@ -503,7 +503,7 @@ static void RegisterRestoredOpenLeavesKeyboardAlone(ImGuiTestEngine* engine) {
         // Set up, so an ASKED-FOR open would focus the search box (the sibling test above).
         g_ui.cfg.JiraBackends.clear();
         FillJiraCredentials(g_ui.cfg);
-        g_ui.prefsSearchBuf[0] = '\0';
+        g_ui.prefsSearch.clear();
         ImGui::ClearActiveID();
         g_ui.requestPreferencesFocus = false;
         g_ui.showPreferences = true; // shown, not requested: what the startup layout restore does
@@ -633,7 +633,7 @@ bool OpenPreferencesAtEmail(ImGuiTestContext* ctx) {
     // caret placement) on; CloseAndRestore latches reachability again before it closes.
     g_ui.cfg.BackendHasBeenReachable = false;
     g_ui.preferencesCategory = PreferencesCategory::Tracker;
-    g_ui.prefsSearchBuf[0] = '\0';
+    g_ui.prefsSearch.clear();
     g_keepTrackerBodyLive = true;
     const bool opened = OpenPreferences(ctx) && YieldUntil(ctx, [] { return g_ui.preferencesBuffersLoaded; });
     IM_CHECK_RETV(opened, false);
@@ -744,7 +744,7 @@ static void RegisterUndoneEditStagesNothing(ImGuiTestEngine* engine) {
         g_ui.cfg.JiraBackends.clear();
         g_ui.cfg.Domain = "https://probe.invalid/";
         g_ui.preferencesCategory = PreferencesCategory::Tracker;
-        g_ui.prefsSearchBuf[0] = '\0';
+        g_ui.prefsSearch.clear();
         g_keepTrackerBodyLive = true;
         const bool opened = OpenPreferences(ctx) && YieldUntil(ctx, [] {
                                 return g_ui.preferencesBuffersLoaded && TrackerCredentialFieldId("Domain") != 0;
@@ -858,7 +858,7 @@ static void RegisterSaveAndSyncNeedsStagedWork(ImGuiTestEngine* engine) {
             originalInheritBuf = g_ui.newIssueInheritFieldsBuf;
             const std::string staged =
                 originalInheritBuf.empty() ? std::string("labels") : originalInheritBuf + ",labels";
-            std::snprintf(g_ui.newIssueInheritFieldsBuf, sizeof(g_ui.newIssueInheritFieldsBuf), "%s", staged.c_str());
+            g_ui.newIssueInheritFieldsBuf = staged;
             ctx->Yield();
             IM_CHECK_NO_RET(PrefsSaveAndSyncHasWork(g_ui));
             const std::uint64_t syncsBeforeSave = app->GetLastSyncSessionStats().RequestId;
@@ -880,8 +880,7 @@ static void RegisterSaveAndSyncNeedsStagedWork(ImGuiTestEngine* engine) {
         if (loaded && !committed) {
             // The save never ran, so the staged edit is still there: drop it, or the close below would
             // raise the unsaved-changes modal. A save that ran left the buffer matching cfg already.
-            std::snprintf(g_ui.newIssueInheritFieldsBuf, sizeof(g_ui.newIssueInheritFieldsBuf), "%s",
-                          originalInheritBuf.c_str());
+            g_ui.newIssueInheritFieldsBuf = originalInheritBuf;
         }
         const bool closed = ClosePreferences(ctx);
         IM_CHECK_NO_RET(closed);
@@ -921,7 +920,7 @@ static void RegisterConnectWaitsForFields(ImGuiTestEngine* engine) {
         BlankJiraCredentials(g_ui.cfg);
         g_ui.cfg.Domain = "probe.invalid"; // the token stays blank: the one missing required field
         g_ui.preferencesCategory = PreferencesCategory::Tracker;
-        g_ui.prefsSearchBuf[0] = '\0';
+        g_ui.prefsSearch.clear();
         g_keepTrackerBodyLive = true;
         const bool opened = OpenPreferences(ctx) && YieldUntil(ctx, [] { return g_ui.preferencesBuffersLoaded; });
         IM_CHECK_NO_RET(opened);
@@ -1013,7 +1012,7 @@ static void RegisterConnectSavesVerified(ImGuiTestEngine* engine) {
             } else {
                 next = originalInheritBuf.empty() ? std::string("labels") : originalInheritBuf + ",labels";
             }
-            std::snprintf(g_ui.newIssueInheritFieldsBuf, sizeof(g_ui.newIssueInheritFieldsBuf), "%s", next.c_str());
+            g_ui.newIssueInheritFieldsBuf = next;
             staged = true;
             ctx->Yield();
             const auto flipCommitted = [hadLabels] {
@@ -1042,8 +1041,7 @@ static void RegisterConnectSavesVerified(ImGuiTestEngine* engine) {
         YieldUntil(ctx, [] { return !g_ui.prefsDirty; }, 600);
         if (staged && !committed) {
             // The save never ran: put the buffer back, or the close below raises the unsaved-changes modal.
-            std::snprintf(g_ui.newIssueInheritFieldsBuf, sizeof(g_ui.newIssueInheritFieldsBuf), "%s",
-                          originalInheritBuf.c_str());
+            g_ui.newIssueInheritFieldsBuf = originalInheritBuf;
         }
         g_ui.trackerPrefsTestVerifiedFingerprint.clear();
         g_ui.trackerPrefsConnectSavePending = false;
@@ -1102,7 +1100,7 @@ bool OpenFirstRunPreferences(ImGuiTestContext* ctx, AppController& app) {
     g_ui.cfg.ReadOnlyMode = true;
     g_ui.cfg.BackendHasBeenReachable = false;
     g_ui.preferencesCategory = PreferencesCategory::Tracker;
-    g_ui.prefsSearchBuf[0] = '\0';
+    g_ui.prefsSearch.clear();
     g_keepTrackerBodyLive = true;
     if (!OpenPreferences(ctx) || !YieldUntil(ctx, [] { return g_ui.preferencesBuffersLoaded; })) {
         return false;
@@ -1324,7 +1322,7 @@ static void RegisterSkipLiftsLock(ImGuiTestEngine* engine) {
         g_ui.trackerSetupSkipped = false;
         g_ui.cfg.BackendHasBeenReachable = false; // first run: the lock holds the window open
         g_ui.preferencesCategory = PreferencesCategory::Tracker;
-        g_ui.prefsSearchBuf[0] = '\0';
+        g_ui.prefsSearch.clear();
         g_keepTrackerBodyLive = true;
         const bool opened = OpenPreferences(ctx) && YieldUntil(ctx, [] { return g_ui.preferencesBuffersLoaded; });
         IM_CHECK_NO_RET(opened);

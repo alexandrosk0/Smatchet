@@ -21,6 +21,8 @@
 // throwaway issue tagged "[smatchet-smoke]" and archives it on the way out;
 // archive failures are warned, not fatal (run against a sandbox team).
 
+#include "../support/ForgetAppSettings.h"
+
 #include "ConfigManager.h"
 #include "IssueDraft.h"
 #include "LinearClient.h"
@@ -106,9 +108,9 @@ void ArchiveIssue(const std::string& apiUrl, const std::string& apiKey, const st
 
     nlohmann::json resolveVars;
     resolveVars["id"] = identifier;
-    const cpr::Response r1 = cpr::Post(cpr::Url{apiUrl}, header,
-                                       cpr::Body{smatchet::linear::BuildGraphQLBody(
-                                           "query($id:String!){ issue(id:$id){ id } }", resolveVars)});
+    const cpr::Response r1 = cpr::Post(
+        cpr::Url{apiUrl}, header,
+        cpr::Body{smatchet::linear::BuildGraphQLBody("query($id:String!){ issue(id:$id){ id } }", resolveVars)});
     const nlohmann::json p1 = nlohmann::json::parse(r1.text, nullptr, false);
     const std::string uuid =
         (!p1.is_discarded() && p1.contains("data") && p1["data"].contains("issue") && p1["data"]["issue"].is_object())
@@ -150,6 +152,7 @@ int main() {
         }
     }
 
+    smatchet_tests::ForgetAppSettings();
     // Isolated profile dir so the smoke never writes a developer/runner's real
     // config, and so the cfg-less mutation paths (ResolveAuth(nullptr) →
     // ConfigManager::Load) read back exactly what we seed here.
@@ -194,7 +197,8 @@ int main() {
              "no team scope — set SMATCHET_LINEAR_LIVE_TEAM_ID or a resolvable SMATCHET_LINEAR_LIVE_TEAM_KEY");
     } else {
         IssueDraft draft;
-        const std::string title = std::string("[smatchet-smoke] ") + std::to_string(static_cast<long>(std::time(nullptr)));
+        const std::string title =
+            std::string("[smatchet-smoke] ") + std::to_string(static_cast<long>(std::time(nullptr)));
         draft.FieldValues["summary"] = title;
         draft.FieldValues["description"] = "Automated Smatchet live smoke — safe to delete.";
         const Result<nlohmann::json, TrackerError> payload = client.BuildCreatePayload(draft, {});

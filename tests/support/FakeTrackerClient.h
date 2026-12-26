@@ -267,6 +267,9 @@ class FakeTrackerClient : public ITrackerBackend,
             OnRereadBySync();
         }
         fetchIssuesForKeysLastKeys_ = issueKeys;
+        if (OnFetchIssuesForKeys) {
+            OnFetchIssuesForKeys();
+        }
         {
             std::lock_guard<std::mutex> lock(fetchIssuesForKeysByKeyMutex_);
             for (const std::string& key : issueKeys) {
@@ -524,8 +527,10 @@ class FakeTrackerClient : public ITrackerBackend,
 
     std::string ResolveDisplayValue(const std::string& /*fieldId*/, const TrackerField* /*field*/,
                                     const std::string& value) const override {
-        return value;
+        return resolveDisplay_ ? resolveDisplay_(value) : value;
     }
+    /// The form the tracker keeps a written value in. Unset: as written.
+    void SetResolveDisplayValue(std::function<std::string(const std::string&)> fn) { resolveDisplay_ = std::move(fn); }
 
     /// Opt-in browse links (a fixture's "browseUrlBase"): empty keeps the default, a tracker with no link to give.
     void SetBrowseUrlBase(std::string base) { browseUrlBase_ = std::move(base); }
@@ -1190,6 +1195,8 @@ class FakeTrackerClient : public ITrackerBackend,
         fetchErrorStructured_ = std::move(error);
     }
 
+    /// Runs inside every FetchIssuesForKeys, on the calling thread: what the user does while the request is out.
+    std::function<void()> OnFetchIssuesForKeys;
     void SetFetchIssuesForKeysResult(bool ok, std::vector<CachedTicket> tickets,
                                      const std::string& error = std::string()) {
         fetchIssuesForKeysOk_ = ok;
@@ -1490,6 +1497,7 @@ class FakeTrackerClient : public ITrackerBackend,
     std::deque<ScriptedReply> updateIssueFieldsQueue_;
     ScriptedReply defaultUpdateIssueFields_;
     std::vector<UpdateIssueFieldsCall> updateIssueFieldsCalls_;
+    std::function<std::string(const std::string&)> resolveDisplay_;
 
     // UpdateField
     std::deque<ScriptedReply> updateFieldQueue_;

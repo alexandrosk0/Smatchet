@@ -50,13 +50,15 @@ bool AiComposerInput(UiDrawSession& d, float minHeight, ImGuiInputTextFlags flag
 /// picks the selected one). True when the box held a command, so Enter must not send it.
 bool AiComposerRunSlashCommand(UiDrawSession& d, bool enterPressed);
 
-/// True from /clear until the panel opens its confirm.
-bool AiComposerClearPending();
-
-/// True once after /clear: the panel opens its confirm for it.
+/// True once after /clear: the panel clears the conversation for it.
 bool AiComposerTakeClearRequest();
 
-/// Says that the conversation cannot be cleared while a reply is coming in.
+/// Why the conversation cannot be cleared now, or nullptr when it can. A reply that lands during the undo would be
+/// stored after the cleared turns and be deleted with them; before the saved history is read there is nothing in memory
+/// to undo with.
+const char* AiComposerClearRefusal(const UiDrawSession& d);
+
+/// Says above the box why /clear did nothing.
 void AiComposerNoteClearBusy(const UiDrawSession& d);
 
 /// Esc cancels the wait before a dictated send, else closes the command list. True when it did either.
@@ -78,7 +80,8 @@ void AiComposerAdvanceQueue(UiDrawSession& d, bool canSend, bool appFocused,
 
 /// Starts the wait before the dictated message in the box is sent; a command is left for Enter.
 void AiComposerStartAutoSend(const UiDrawSession& d);
-/// The user stopped the reply: neither the message that waits to be sent nor a clip still being transcribed goes out.
+/// The user stopped the reply or cleared the conversation: neither the message that waits to be sent nor a clip still
+/// being transcribed goes out.
 void AiComposerStopAutoSend();
 /// Asked when the text of a clip has landed and would be sent: false for the clip a stop has taken out.
 bool AiComposerTakesAutoSend();

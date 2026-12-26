@@ -10,6 +10,7 @@
 #if defined(SMATCHET_WITH_AI)
 
 #include "SmatchetPreferencesUi_detail.h"
+#include "Ui/SmatchetInput.h"
 #include "Ui/SmatchetSecretInput.h"
 #include "SmatchetUI.h"
 #include "ConfigManager.h"
@@ -494,7 +495,9 @@ void RenderProviderCredentials(UiDrawSession& d, TrackerConfig& work, AiProvider
         }
         const char* urlHint = isLocalCompat ? "http://127.0.0.1:1234 (LM Studio)" : "https://api.openai.com";
         if (d.prefsFilter.ShowSetting("ai_voice.assistant.base_url") &&
-            ImGui::InputTextWithHint("Base URL", urlHint, b.baseUrlBuf, sizeof(b.baseUrlBuf))) {
+            SmatchetInput::TextBuf("Base URL", b.baseUrlBuf, sizeof(b.baseUrlBuf),
+                                   SmatchetInput::ReplaceValueOptions(urlHint))
+                .edited) {
             work.AiBaseUrl = b.baseUrlBuf;
             ClearStaleTestResult(d);
         }
@@ -511,7 +514,9 @@ void RenderProviderCredentials(UiDrawSession& d, TrackerConfig& work, AiProvider
         // AiBaseUrl is shared with the OpenAI branch above — the probe + client
         // resolve Anthropic through the same field (see AiPrefsTestConnectionPure::ResolveProbeTarget).
         if (d.prefsFilter.ShowSetting("ai_voice.assistant.base_url") &&
-            ImGui::InputTextWithHint("Base URL", "https://api.anthropic.com", b.baseUrlBuf, sizeof(b.baseUrlBuf))) {
+            SmatchetInput::TextBuf("Base URL", b.baseUrlBuf, sizeof(b.baseUrlBuf),
+                                   SmatchetInput::ReplaceValueOptions("https://api.anthropic.com"))
+                .edited) {
             work.AiBaseUrl = b.baseUrlBuf;
             ClearStaleTestResult(d);
         }
@@ -521,8 +526,9 @@ void RenderProviderCredentials(UiDrawSession& d, TrackerConfig& work, AiProvider
                               AiProvider::OllamaNative, b.ollamaModelBuf, sizeof(b.ollamaModelBuf), work.AiModelOllama);
         }
         if (d.prefsFilter.ShowSetting("ai_voice.assistant.ollama_base_url") &&
-            ImGui::InputTextWithHint("Ollama base URL", "http://localhost:11434", b.ollamaBaseUrlBuf,
-                                     sizeof(b.ollamaBaseUrlBuf))) {
+            SmatchetInput::TextBuf("Ollama base URL", b.ollamaBaseUrlBuf, sizeof(b.ollamaBaseUrlBuf),
+                                   SmatchetInput::ReplaceValueOptions("http://localhost:11434"))
+                .edited) {
             work.AiOllamaBaseUrl = b.ollamaBaseUrlBuf;
             ClearStaleTestResult(d);
         }
@@ -537,8 +543,9 @@ void RenderProviderCredentials(UiDrawSession& d, TrackerConfig& work, AiProvider
                               sizeof(b.deepseekModelBuf), work.AiModelDeepSeek);
         }
         if (d.prefsFilter.ShowSetting("ai_voice.assistant.deepseek_base_url") &&
-            ImGui::InputTextWithHint("Base URL", "https://api.deepseek.com", b.deepseekBaseUrlBuf,
-                                     sizeof(b.deepseekBaseUrlBuf))) {
+            SmatchetInput::TextBuf("Base URL", b.deepseekBaseUrlBuf, sizeof(b.deepseekBaseUrlBuf),
+                                   SmatchetInput::ReplaceValueOptions("https://api.deepseek.com"))
+                .edited) {
             work.AiDeepSeekBaseUrl = b.deepseekBaseUrlBuf;
             ClearStaleTestResult(d);
         }
@@ -604,7 +611,9 @@ void RenderAgentsMdHarness(UiDrawSession& d, TrackerConfig& work, AssistantPrefs
         ImGui::Spacing();
     }
     if (d.prefsFilter.ShowSetting("ai_voice.agent_context.global_path")) {
-        if (ImGui::InputText("Global agents.md path", b.agentsMdGlobalBuf, sizeof(b.agentsMdGlobalBuf))) {
+        if (SmatchetInput::TextBuf("Global agents.md path", b.agentsMdGlobalBuf, sizeof(b.agentsMdGlobalBuf),
+                                   SmatchetInput::ReplaceValueOptions())
+                .edited) {
             work.AgentsMdGlobalPath = b.agentsMdGlobalBuf;
         }
         ImGui::SetItemTooltip("Override the global agents.md location.");
@@ -614,7 +623,9 @@ void RenderAgentsMdHarness(UiDrawSession& d, TrackerConfig& work, AssistantPrefs
                                    "at a checked-in shared file.");
     }
     if (d.prefsFilter.ShowSetting("ai_voice.agent_context.project_path")) {
-        if (ImGui::InputText("Project agents.md path (override)", b.projectAgentsMdBuf, sizeof(b.projectAgentsMdBuf))) {
+        if (SmatchetInput::TextBuf("Project agents.md path (override)", b.projectAgentsMdBuf,
+                                   sizeof(b.projectAgentsMdBuf), SmatchetInput::ReplaceValueOptions())
+                .edited) {
             work.ProjectAgentsMdPath = b.projectAgentsMdBuf;
         }
         ImGui::SetItemTooltip("Explicit project-layer path.");

@@ -4,7 +4,7 @@
 // ai_assistant_panel_dock_swap.test.cpp) over a seeded in-memory g_ui.assistantHistory via the
 // shared SeedAndOpenPanel helper. Covered so far:
 //   - ClearConversation_UndoBringsItBack / ClearConversation_DismissMakesItFinal — the header trash
-//     button's ##ConfirmClearChat modal (Cancel is a no-op), then the "Conversation cleared" toast offers
+//     button clears at once, without a question, and the "Conversation cleared" toast offers
 //     Undo: Ctrl+Z puts assistantHistory + assistantHistoryRowIds back; once the toast is dismissed the
 //     clear is final.
 //   - CopyMessage_WritesContentToClipboard — the per-turn Copy button writes the message content to
@@ -27,6 +27,7 @@
 #include "Commands/Scenarios/IScenario.h"
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "ConfigManager.h"
+#include "SmatchetLocalizedImGui.h"    // InsertDictatedText
 #include "IconsFontAwesome6.h"         // ICON_FA_COPY, ICON_FA_THUMBTACK — mirror the production button labels
 #include "SmatchetChatPersistWorker.h" // chat_persist::EnqueueAppendAndTrim / Enqueue(ClearAll)
 #include "SmatchetImGuiFonts.h"        // SmatchetAreFaIconsLoaded
@@ -63,20 +64,7 @@ bool SeedAndOpenPanel(ImGuiTestContext* ctx, bool pinFirst) {
     return OpenAssistantPanel(ctx);
 }
 
-// Clears the conversation the way a user does: the trash button, then "Clear" in the confirm. The test
-// reference goes back to the panel afterwards, so the caller's next lookup is not inside the closed dialog.
-bool ClearThroughConfirm(ImGuiTestContext* ctx, const char* panelRef) {
-    if (!OpenClearConfirm(ctx, panelRef)) {
-        return false;
-    }
-    ctx->SetRef("##ConfirmClearChat");
-    ctx->ItemClick("Clear");
-    const bool closed = YieldUntil(ctx, [] { return !WindowIsLive("##ConfirmClearChat"); });
-    ctx->SetRef(panelRef);
-    return closed;
-}
-
-// Cancel in the confirm keeps the conversation. Confirming clears it at once and the toast offers Undo.
+// The trash button clears the conversation at once, without a question, and the toast offers Undo.
 // Ctrl+Z (no text field active, no modal up) puts the conversation back.
 void RegisterClearConversationUndo(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "ClearConversation_UndoBringsItBack");
@@ -95,20 +83,8 @@ void RegisterClearConversationUndo(ImGuiTestEngine* engine) {
         if (panelLive) {
             IM_CHECK_NO_RET(g_ui.assistantHistory.size() == 2);
 
-            // Cancel keeps the conversation and leaves nothing to undo.
-            const bool modalOpenForCancel = OpenClearConfirm(ctx, kPanel);
-            IM_CHECK_NO_RET(modalOpenForCancel);
-            if (modalOpenForCancel) {
-                ctx->SetRef("##ConfirmClearChat");
-                ctx->ItemClick("Cancel");
-                YieldUntil(ctx, [] { return !WindowIsLive("##ConfirmClearChat"); });
-                IM_CHECK_NO_RET(g_ui.assistantHistory.size() == 2);
-                IM_CHECK_NO_RET(SmatchetToastManager::Instance().LiveUndoableCount() == 0);
-            }
-
-            IM_CHECK_NO_RET(ClearThroughConfirm(ctx, kPanel));
-            const bool cleared = YieldUntil(ctx, [] { return g_ui.assistantHistory.empty(); });
-            IM_CHECK_NO_RET(cleared);
+            IM_CHECK_NO_RET(ClickClearChat(ctx, kPanel));
+            IM_CHECK_NO_RET(GImGui->OpenPopupStack.Size == 0); // nothing is asked
             IM_CHECK_NO_RET(g_ui.assistantHistoryRowIds.empty());
             IM_CHECK_NO_RET(SmatchetToastManager::Instance().LiveUndoableCount() == 1);
 
@@ -147,8 +123,7 @@ void RegisterClearConversationFinal(ImGuiTestEngine* engine) {
         const bool panelLive = SeedAndOpenPanel(ctx, /*pinFirst=*/false);
         IM_CHECK_NO_RET(panelLive);
         if (panelLive) {
-            IM_CHECK_NO_RET(ClearThroughConfirm(ctx, kPanel));
-            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.assistantHistory.empty(); }));
+            IM_CHECK_NO_RET(ClickClearChat(ctx, kPanel));
             IM_CHECK_NO_RET(SmatchetToastManager::Instance().LiveUndoableCount() == 1);
 
             SmatchetToastManager::Instance().DismissAllLive();
@@ -336,6 +311,45 @@ void RegisterKeyboardEnterSubmits(ImGuiTestEngine* engine) {
     };
 }
 
+#if defined(SMATCHET_WITH_WHISPER) && defined(SMATCHET_WITH_AI)
+// Text dictated into the free-form model box beside the chat input goes in like typed text. A model that is in no
+// catalog makes the row show the box instead of the list.
+void RegisterModelBoxTakesDictatedText(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "ModelBox_TakesDictatedText");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        const bool origOpen = g_ui.assistantPanelOpen;
+        const bool origWhisperSetup = g_ui.cfg.WhisperSetupCompleted;
+        const std::string origModel = g_ui.assistantPerTurnModel;
+        g_ui.assistantPerTurnModel = "no-such-model";
+        SmatchetToastManager::Instance().DismissAllLive(); // a toast can cover the corner that resizes the panel
+        SeedHistory(/*turnCount=*/1, /*pinFirst=*/false);
+        const bool inputReachable = OpenAssistantPanelWithInput(ctx);
+        IM_CHECK_NO_RET(inputReachable);
+        if (inputReachable) {
+            ctx->ItemInput("**/##AiTurnModel");
+            ctx->KeyPress(ImGuiKey_End);
+            ctx->Yield(2);
+            app->mainThreadDispatcher.PostToMainThread([] { SmatchetLocalizedImGui::InsertDictatedText(" said"); });
+            ctx->Yield(3);
+            IM_CHECK_STR_EQ_NO_RET(g_ui.assistantPerTurnModel.c_str(), "no-such-model said");
+            ImGui::ClearActiveID();
+            ctx->Yield(2);
+        }
+        g_ui.assistantPerTurnModel = origModel;
+        g_ui.assistantPanelOpen = origOpen;
+        g_ui.cfg.WhisperSetupCompleted = origWhisperSetup;
+        g_ui.assistantHistory.clear();
+        g_ui.assistantHistoryRowIds.clear();
+        ctx->Yield(2);
+    };
+}
+#endif
+
 // History persistence: appending a turn through the chat_persist worker writes it to SQLite, and
 // LoadAiChatMessages reads it back with the row's SQLite id. This drives that round-trip directly
 // (no network / no AI response needed) — the persistence layer is the system under test. It runs in
@@ -439,8 +453,7 @@ void RegisterClearConversationCtrlZInMessageBox(ImGuiTestEngine* engine) {
         const bool ready = StartMessageBoxCase(ctx, saved);
         IM_CHECK_NO_RET(ready);
         if (ready) {
-            IM_CHECK_NO_RET(ClearThroughConfirm(ctx, "Smatchet Assistant"));
-            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.assistantHistory.empty(); }));
+            IM_CHECK_NO_RET(ClickClearChat(ctx, "Smatchet Assistant"));
             IM_CHECK_NO_RET(SmatchetToastManager::Instance().LiveUndoableCount() == 1);
 
             IM_CHECK_NO_RET(TypeIntoMessageBox(ctx, "x"));
@@ -1126,6 +1139,9 @@ extern "C" void SmatchetRegisterAiChatPanelTests(ImGuiTestEngine* engine) {
     RegisterPinBookmarkToggle(engine);
     RegisterKeyboardEnterSubmits(engine);
     RegisterHistoryPersistRoundTrip(engine);
+#if defined(SMATCHET_WITH_WHISPER) && defined(SMATCHET_WITH_AI)
+    RegisterModelBoxTakesDictatedText(engine);
+#endif
 #if defined(SMATCHET_WITH_AI)
     RegisterClearConversationCtrlZInMessageBox(engine);
     RegisterOpenRequestPutsCaretInInput(engine);

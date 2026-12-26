@@ -78,9 +78,14 @@ bool GitHubCommitsForUser(const TrackerConfig& cfg, const std::string& authorEma
             LOG_WARN("GitHubCommitsForUser: %s HTTP %ld", repos[i].c_str(), resp.status_code);
             continue;
         }
-        std::vector<VcsSubmission> repoRows = ParseGitHubCommitListJson(resp.text);
-        LOG_DEBUG("GitHubCommitsForUser: %s rows=%zu", repos[i].c_str(), repoRows.size());
-        outCommits = MergeFeedsNewestFirst(outCommits, repoRows);
+        const auto repoRows = ParseGitHubCommitListJson(resp.text);
+        if (!repoRows) {
+            AppendError(outError, repos[i] + ": GitHub sent an answer that cannot be read");
+            LOG_WARN("GitHubCommitsForUser: %s unreadable answer: %s", repos[i].c_str(), repoRows.error().c_str());
+            continue;
+        }
+        LOG_DEBUG("GitHubCommitsForUser: %s rows=%zu", repos[i].c_str(), repoRows.value().size());
+        outCommits = MergeFeedsNewestFirst(outCommits, repoRows.value());
     }
     if (outCommits.size() > static_cast<size_t>(capped)) {
         outCommits.resize(static_cast<size_t>(capped));

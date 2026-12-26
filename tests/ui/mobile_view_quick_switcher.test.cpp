@@ -157,11 +157,11 @@ void RegisterTabTapCleanSwitch(ImGuiTestEngine* engine) {
         const std::string beforeName(g_ui.viewNameBuf);      // "New View" — the just-created active view
         IM_CHECK_NO_RET(beforeName != "Default Plane View"); // precondition: we start on the other view
         ctx->ItemClick("**/Default Plane View");
-        const bool switched = YieldUntil(ctx, [] { return std::string(g_ui.viewNameBuf) == "Default Plane View"; });
+        const bool switched = YieldUntil(ctx, [] { return g_ui.viewNameBuf == "Default Plane View"; });
         if (!switched) {
             ctx->LogError("Clean tab-tap did not switch the active view — viewNameBuf stayed '%s' (the "
                           "tap was silently dropped or the band's clean-switch path no longer activates)",
-                          g_ui.viewNameBuf);
+                          g_ui.viewNameBuf.c_str());
             IM_CHECK(false);
         }
         IM_CHECK_NO_RET(!g_ui.viewsShowDiscardConfirm);

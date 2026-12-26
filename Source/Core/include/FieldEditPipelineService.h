@@ -55,6 +55,9 @@ struct FieldEditCommitRequest {
     bool HasReplacedValue = false;
     std::string OriginalEstimateSnapshot;
     std::string RemainingEstimateSnapshot;
+    /// True when the edited row holds the estimate this edit leaves alone, blank or not. Jira sends a row only the
+    /// fields its view asks for, so otherwise that estimate is unknown: a live edit reads it first (#3387).
+    bool OtherEstimateKnown = false;
     std::string IssueTypeKeySnapshot;
     /// The pane the user edited, latched where they acted: the edit is sent to its backend, checked against
     /// that backend's editmeta and queued under its cache key even if focus moves first. Its Connectivity (the
@@ -64,6 +67,9 @@ struct FieldEditCommitRequest {
     /// Set for a write that takes an earlier one back (undo, redo, revert). While the cell still has a queued edit
     /// this one is queued behind it: sent directly, the replay of the older edit would overwrite it.
     bool QueueBehindPending = false;
+    /// `Values` names one person to add: where the assignee is written as a whole list, everyone assigned when the edit
+    /// began (OriginalValue) stays. Elsewhere, as on Jira, that person replaces the assignee.
+    bool AddsAssignee = false;
 };
 
 /// Makes `req` take an earlier write back: it compares with `written`, what that write left, and keeps the order.
@@ -111,7 +117,8 @@ class FieldEditPipelineService {
     static bool FieldEditSupportsOfflineQueue(const TrackerField& field);
 
     /// Fill `req`'s estimate and issue-type snapshots from the edited ticket as its pane shows it and, when
-    /// `captureBase`, the conflict base (ADR-0016): the rich value of an ADF / HTML field, else the display.
+    /// `captureBase`, the conflict base (ADR-0016): the rich value of an ADF / HTML field, else the display. A
+    /// field that a Jira row does not hold gives no base; `req.Target` must be set for that.
     static void CaptureTicketSnapshots(const CachedTicket& ticket, bool captureBase, FieldEditCommitRequest& req);
 
     /// Worker-safe commit-or-queue seam (Quality Pillar 6). While the tracker is known to be offline
@@ -177,9 +184,10 @@ class FieldEditPipelineService {
     bool SubmitSprintFieldEditNetworkOnly(const FieldEditCommitRequest& req, const std::vector<std::string>& values,
                                           ITrackerIssueMutations& mutations, FieldEditResult& outResult);
 
-    /// SubmitFieldEditNetworkOnly helper — update one Jira time-tracking estimate.
+    /// SubmitFieldEditNetworkOnly helper — update one Jira time-tracking estimate, sent with the other one. Reads
+    /// that one from `backend` when the edited row does not hold it, and sends nothing when the read fails.
     bool SubmitTimetrackingFieldEditNetworkOnly(const FieldEditCommitRequest& req,
-                                                const std::vector<std::string>& values,
+                                                const std::vector<std::string>& values, ITrackerBackend& backend,
                                                 ITrackerIssueMutations& mutations, FieldEditResult& outResult);
 
     IFieldEditDeps& deps_;

@@ -93,9 +93,11 @@ const TrackerUser* SavedRosterMatch(const AppController& app, const P4UserSearch
     return search.Answered ? nullptr : AnnotateUiPure::FindRosterUserForP4User(app.GetAvailableUsers(), p4User);
 }
 
-AnnotateUiPure::UserLookupOutcome ClassifyLookup(const P4UserSearch& search, const TrackerUser* rosterUser) {
-    return AnnotateUiPure::ClassifyUserLookupOutcome(search.Answered, !search.Users.empty(), search.Unreachable,
-                                                     rosterUser != nullptr);
+AnnotateUiPure::UserLookupOutcome ClassifyLookup(const P4UserSearch& search, const std::string& p4User,
+                                                 const TrackerUser* rosterUser) {
+    return search.Answered
+               ? AnnotateUiPure::ClassifyFoundUsers(search.Users, p4User)
+               : AnnotateUiPure::ClassifyUserLookupOutcome(false, false, search.Unreachable, rosterUser != nullptr);
 }
 
 const char* UnknownOfflineLabel() {
@@ -103,6 +105,11 @@ const char* UnknownOfflineLabel() {
 }
 
 const char* UnknownLabel() { return SmatchetLocalization::T("annotate.user_unknown", "Unknown"); }
+
+const char* UnsureReason() {
+    return SmatchetLocalization::T("annotate.user_unsure",
+                                   "The tracker found people, but none of them is surely this Perforce user.");
+}
 
 // What the profile worker found: the search, and for a live match the best user and its groups.
 struct ProfileLookup {
@@ -117,7 +124,7 @@ struct ProfileLookup {
 void ApplyProfileLookup(const AppController& app, const std::string& p4User, const ProfileLookup& lookup) {
     State().profileInFlight = false;
     const TrackerUser* rosterUser = SavedRosterMatch(app, lookup.Search, p4User);
-    switch (ClassifyLookup(lookup.Search, rosterUser)) {
+    switch (ClassifyLookup(lookup.Search, p4User, rosterUser)) {
     case AnnotateUiPure::UserLookupOutcome::Found:
         State().profileName = lookup.Name;
         State().profileEmail = lookup.Email;
@@ -143,6 +150,11 @@ void ApplyProfileLookup(const AppController& app, const std::string& p4User, con
         State().profileEmail = p4User;
         State().profileErr = lookup.Search.Error;
         return;
+    case AnnotateUiPure::UserLookupOutcome::Unsure:
+        State().profileName = UnknownLabel();
+        State().profileEmail = p4User;
+        State().profileErr = UnsureReason();
+        return;
     case AnnotateUiPure::UserLookupOutcome::NotFound:
         State().profileName = "Past Employee";
         State().profileEmail = p4User;
@@ -157,7 +169,7 @@ void ApplyAssignLookup(const AppController& app, const std::string& p4User, cons
     const TrackerUser* rosterUser = SavedRosterMatch(app, search, p4User);
     std::string accountId;
     std::string displayName;
-    switch (ClassifyLookup(search, rosterUser)) {
+    switch (ClassifyLookup(search, p4User, rosterUser)) {
     case AnnotateUiPure::UserLookupOutcome::Found: {
         std::string pickError;
         if (AnnotateUiPure::PickJiraAccountForP4User(search.Users, p4User, accountId, pickError)) {
@@ -179,6 +191,10 @@ void ApplyAssignLookup(const AppController& app, const std::string& p4User, cons
         return;
     case AnnotateUiPure::UserLookupOutcome::LookupFailed:
         State().assignNoAccountReason = search.Error.empty() ? std::string("The user search failed.") : search.Error;
+        State().assignTitle = std::string(UnknownLabel()) + " (" + p4User + ")";
+        return;
+    case AnnotateUiPure::UserLookupOutcome::Unsure:
+        State().assignNoAccountReason = UnsureReason();
         State().assignTitle = std::string(UnknownLabel()) + " (" + p4User + ")";
         return;
     case AnnotateUiPure::UserLookupOutcome::NotFound:
@@ -398,11 +414,14 @@ void OpenTrackerUserProfileForP4User(const AppController& app, const std::string
         appMut.LaunchBackgroundTask([&appMut, capturedUser, generation]() {
             ProfileLookup lookup;
             lookup.Search = SearchTrackerForP4User(appMut, capturedUser);
-            if (lookup.Search.Answered && !lookup.Search.Users.empty()) {
+            std::string accountId;
+            std::string pickError;
+            if (lookup.Search.Answered &&
+                AnnotateUiPure::PickJiraAccountForP4User(lookup.Search.Users, capturedUser, accountId, pickError)) {
                 const std::vector<TrackerUser>& users = lookup.Search.Users;
-                auto it = std::find_if(users.begin(), users.end(),
-                                       [](const TrackerUser& u) { return !u.EmailAddress.empty(); });
-                const TrackerUser& best = (it != users.end()) ? *it : users[0];
+                const auto it = std::find_if(users.begin(), users.end(),
+                                             [&accountId](const TrackerUser& u) { return u.AccountId == accountId; });
+                const TrackerUser& best = (it != users.end()) ? *it : users.front();
                 lookup.Name = best.DisplayName;
                 lookup.Email = best.EmailAddress;
                 if (!best.AccountId.empty()) {

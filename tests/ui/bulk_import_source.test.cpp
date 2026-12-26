@@ -6,6 +6,7 @@
 
 #include "AppController.h"
 #include "Commands/Scenarios/UiTestScenario.h" // SmatchetActiveUiTestAppController
+#include "SmatchetLocalizedImGui.h"            // InsertDictatedText
 #include "SmatchetUiSession.h"
 
 #include "imgui.h"
@@ -170,6 +171,27 @@ void EditMarksThePreviewStale(ImGuiTestContext* ctx) {
     IM_CHECK_EQ(ImportWindow::Rows(), static_cast<std::size_t>(2));
 }
 
+#if defined(SMATCHET_WITH_WHISPER)
+// Dictated text changes the source like typed text does, also when the text fills its buffer.
+void DictationMarksThePreviewStale(ImGuiTestContext* ctx) {
+    ImportWindow window(ctx);
+    if (!window.Ready()) {
+        return;
+    }
+    window.Paste(kOneRow);
+    ctx->ItemInput("##bulkImportText");
+    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_End);
+    ctx->Yield(2);
+    IM_CHECK(!g_ui.bulkImportPreviewStale);
+    SmatchetLocalizedImGui::InsertDictatedText("Second issue");
+    ctx->Yield(2);
+    IM_CHECK(g_ui.bulkImportPreviewStale);
+    ctx->ItemClick("Parse preview");
+    ctx->Yield();
+    IM_CHECK_EQ(ImportWindow::Rows(), static_cast<std::size_t>(2));
+}
+#endif
+
 void AnotherFormatParsesAgain(ImGuiTestContext* ctx) {
     ImportWindow window(ctx);
     if (!window.Ready()) {
@@ -238,6 +260,10 @@ extern "C" void SmatchetRegisterBulkImportSourceTests(ImGuiTestEngine* engine) {
     IM_REGISTER_TEST(engine, "BulkImport", "Source_PasteIsPreviewed")->TestFunc = PasteIsPreviewed;
     IM_REGISTER_TEST(engine, "BulkImport", "Source_PastedDuringARunWaits")->TestFunc = PastedDuringARunWaits;
     IM_REGISTER_TEST(engine, "BulkImport", "Source_EditMarksThePreviewStale")->TestFunc = EditMarksThePreviewStale;
+#if defined(SMATCHET_WITH_WHISPER)
+    IM_REGISTER_TEST(engine, "BulkImport", "Source_DictationMarksThePreviewStale")->TestFunc =
+        DictationMarksThePreviewStale;
+#endif
     IM_REGISTER_TEST(engine, "BulkImport", "Source_AnotherFormatParsesAgain")->TestFunc = AnotherFormatParsesAgain;
     IM_REGISTER_TEST(engine, "BulkImport", "Source_CreatedRowsSurviveAnotherFormat")->TestFunc =
         CreatedRowsSurviveAnotherFormat;

@@ -9,6 +9,9 @@
 
 #include <doctest/doctest.h>
 
+#include <string>
+#include <vector>
+
 namespace pure = SmatchetBottomPanelDragPure;
 
 TEST_CASE("HideArmBandPx sits below the splitter's min-height clamp and never degenerates") {
@@ -220,4 +223,25 @@ TEST_CASE("NudgeTargetExtent moves the extent by one step and holds it inside th
     // The result is the same bound ApplyPendingExtent uses, so writing it changes nothing further.
     const float target = pure::NudgeTargetExtent(300.0f, 5000.0f, 40.0f, 900.0f);
     CHECK(pure::NudgeTargetExtent(target, 0.0f, 40.0f, 900.0f) == doctest::Approx(target));
+}
+
+TEST_CASE("NextUncoveredSpan walks the parts of a line that nothing lies over") {
+    const auto parts = [](const std::vector<pure::EdgeSpan>& covers) {
+        std::string text;
+        pure::EdgeSpan rest{0.0f, 100.0f};
+        pure::EdgeSpan part{0.0f, 0.0f};
+        while (pure::NextUncoveredSpan(rest, covers.data(), covers.size(), part)) {
+            text += std::to_string(static_cast<int>(part.from)) + "-" + std::to_string(static_cast<int>(part.to)) + " ";
+            rest.from = part.to;
+        }
+        return text;
+    };
+    CHECK(parts({}) == "0-100 ");
+    CHECK(parts({{-5.0f, 20.0f}}) == "20-100 ");                                // a banner over the top end
+    CHECK(parts({{93.0f, 120.0f}}) == "0-93 ");                                 // a strip over the bottom end
+    CHECK(parts({{40.0f, 60.0f}}) == "0-40 60-100 ");                           // a dialog in the middle
+    CHECK(parts({{50.0f, 70.0f}, {30.0f, 55.0f}}) == "0-30 70-100 ");           // overlapping, not in order
+    CHECK(parts({{60.0f, 80.0f}, {0.0f, 30.0f}, {30.0f, 60.0f}}) == "80-100 "); // end to end
+    CHECK(parts({{0.0f, 100.0f}}).empty());
+    CHECK(parts({{40.0f, 40.0f}}) == "0-100 "); // covers nothing
 }
