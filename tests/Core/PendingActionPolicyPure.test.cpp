@@ -104,6 +104,8 @@ TEST_CASE("CommentAlreadyPosted — different text, or nothing fetched, is not a
     fetched.push_back(Comment("hello there", kQueuedAt));
     CHECK_FALSE(CommentAlreadyPosted(fetched, "hello", kQueuedAt));
     CHECK_FALSE(CommentAlreadyPosted(fetched, "", kQueuedAt));
+    fetched.push_back(Comment(":)", kQueuedAt)); // a token with an empty id leaves no login to compare
+    CHECK_FALSE(CommentAlreadyPosted(fetched, "[@Bob](mention:)", kQueuedAt));
 }
 
 TEST_CASE("CommentAlreadyPosted — a body with no letters or digits compares its trimmed text") {
@@ -112,6 +114,13 @@ TEST_CASE("CommentAlreadyPosted — a body with no letters or digits compares it
     CHECK_FALSE(CommentAlreadyPosted(fetched, ":)", kQueuedAt));
     fetched.push_back(Comment(" :)\r\n", kQueuedAt));
     CHECK(CommentAlreadyPosted(fetched, ":)", kQueuedAt));
+}
+
+TEST_CASE("CommentAlreadyPosted — a mention comes back as a name or as a login") {
+    const std::string queued = "[@Jo Doe](mention:jdoe) and [@Al](mention:al-b), please look";
+    CHECK(CommentAlreadyPosted({Comment("@Jo Doe and @Al, please look", kQueuedAt)}, queued, kQueuedAt));
+    CHECK(CommentAlreadyPosted({Comment("@jdoe and @al-b, please look", kQueuedAt)}, queued, kQueuedAt));
+    CHECK_FALSE(CommentAlreadyPosted({Comment("@someone and @al-b, please look", kQueuedAt)}, queued, kQueuedAt));
 }
 
 TEST_CASE("Comment action payload — round trip, and malformed input is rejected") {

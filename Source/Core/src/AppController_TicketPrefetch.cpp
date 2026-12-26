@@ -23,9 +23,11 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -44,6 +46,28 @@ void ErasePrefetchInFlight(std::mutex& mutex, std::unordered_set<std::string>& i
     std::lock_guard<std::mutex> lock(mutex);
     for (const auto& k : inFlightKeys) {
         inFlight.erase(k);
+    }
+}
+
+// Releases the keys whose fetch has ended. One without a row in `answered` (deleted, mistyped, or all of them after a
+// failure) also waits before it is asked for again: the import window asks every frame. Both happen under one lock, so
+// an ask in between cannot resend at once. A connectivity recovery clears the wait early.
+void ReleasePrefetchKeys(std::mutex& mutex, std::unordered_set<std::string>& inFlight,
+                         std::unordered_map<std::string, std::chrono::steady_clock::time_point>& retryAfter,
+                         const std::vector<std::string>& inFlightKeys, const std::vector<std::string>& issueKeys,
+                         const std::vector<CachedTicket>& answered) {
+    std::unordered_set<std::string> answeredIds;
+    for (const CachedTicket& ticket : answered) {
+        answeredIds.insert(ticket.id);
+    }
+    const std::chrono::steady_clock::time_point retryAt =
+        std::chrono::steady_clock::now() + std::chrono::seconds(smatchet::offline::kLookupRetryAfterSeconds);
+    std::lock_guard<std::mutex> lock(mutex);
+    for (std::size_t i = 0; i < inFlightKeys.size(); ++i) {
+        if (answeredIds.count(issueKeys[i]) == 0) {
+            retryAfter[inFlightKeys[i]] = retryAt;
+        }
+        inFlight.erase(inFlightKeys[i]);
     }
 }
 
@@ -224,16 +248,10 @@ void AppController::FetchAndCachePrefetchedTickets(const std::vector<std::string
         }
     } inFlightClearGuard{this, inFlightKeys};
 
-    // Pillar 6: release the keys and start their backoff under one lock, so an ask in between cannot
-    // resend at once. A connectivity recovery clears the backoff early.
-    const auto releaseWithBackoff = [&]() {
-        const std::chrono::steady_clock::time_point retryAt =
-            std::chrono::steady_clock::now() + std::chrono::seconds(smatchet::offline::kLookupRetryAfterSeconds);
-        std::lock_guard<std::mutex> lock(bulkImportPrefetchKeysMutex_);
-        for (const auto& k : inFlightKeys) {
-            bulkImportPrefetchRetryAfter_[k] = retryAt;
-            bulkImportPrefetchKeysInFlight_.erase(k);
-        }
+    const auto releaseKeys = [&](const std::vector<CachedTicket>& answered) {
+        ReleasePrefetchKeys(bulkImportPrefetchKeysMutex_, bulkImportPrefetchKeysInFlight_,
+                            bulkImportPrefetchRetryAfter_, inFlightKeys, toFetch, answered);
+        inFlightClearGuard.armed = false;
     };
 
     TrackerConfig cfg = ConfigManager::Load();
@@ -241,8 +259,7 @@ void AppController::FetchAndCachePrefetchedTickets(const std::vector<std::string
         // Another site can answer the same issue key with its own issue, which must not be saved under this one.
         // Best effort: the cached rows stay, and the next sync of the site reads these keys. The backoff keeps a
         // caller that asks every frame from relaunching this worker until the pane has moved too.
-        releaseWithBackoff();
-        inFlightClearGuard.armed = false;
+        releaseKeys({});
         LOG_INFO("AppController::PrefetchIssueTicketsFrom: the tracker settings moved off %s, skipped %zu key(s)",
                  smatchet::cache_keys::DescribeCacheBackendKey(cacheBackendKey).c_str(), toFetch.size());
         return;
@@ -265,12 +282,7 @@ void AppController::FetchAndCachePrefetchedTickets(const std::vector<std::string
         err = fetchResult.error();
     }
 
-    if (ok) {
-        ErasePrefetchInFlight(bulkImportPrefetchKeysMutex_, bulkImportPrefetchKeysInFlight_, inFlightKeys);
-    } else {
-        releaseWithBackoff();
-    }
-    inFlightClearGuard.armed = false;
+    releaseKeys(tickets); // none after a failure
 
     if (!ok) {
 

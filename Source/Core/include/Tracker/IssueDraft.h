@@ -45,6 +45,7 @@ struct IssueDraft {
     /** The queued create this draft was opened from, null for any other draft. The queue leaves that row alone while a
      *  copy of the draft lives and deletes it once the draft is created or queued. Never written to JSON. */
     std::shared_ptr<const smatchet::sync::PendingCreateHold> ReplacesPending;
+    std::string QueuedAccount; // a create that may be queued: smatchet::cache_keys::QueuedCreateAccountMark at submit
 };
 
 struct RequiredFieldSet {
@@ -98,6 +99,8 @@ std::vector<std::string> MissingRequiredFields(const IssueDraft& draft, const Re
 
 /** JSON (de)serialization for the offline queue + JSON bulk import. */
 std::string ToJson(const IssueDraft& draft);
+/// A stored draft for showing or listing: without the account mark, which only the queue needs.
+std::string WithoutQueuedAccount(const std::string& json);
 bool FromJson(const std::string& json, IssueDraft& outDraft, std::string& outError);
 
 /** Fresh-create scrub for a queued create payload (dead-letter restore contract, CR-951-1):

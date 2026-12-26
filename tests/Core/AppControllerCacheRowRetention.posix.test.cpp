@@ -15,6 +15,7 @@
 #include "GridContextDepsAdapter.h"
 #include "GridLiveContext.h"
 #include "LocalCacheManager.h"
+#include "Persistence/CacheRetentionPolicyPure.h"
 #include "Sync/TicketSyncService.h"
 #include "TimeNowPure.h"
 
@@ -271,6 +272,42 @@ TEST_CASE(
     rig.SetSeen("B-1", now - 31 * kDay);
     rig.Sweep();
     CHECK(rig.Cached() == Ids({"B-1", "HELD-1", "OLD-2", "QUEUED-1"}));
+}
+
+TEST_CASE("cached rows (#3169): the sites share one sweep's row limit, and the next sweep removes the rest") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db;
+    PersistentPanesFile panes;
+    GridPaneDescriptor open;
+    open.Id = "pane-1";
+    open.BackendKey = "Jira";
+    panes.Panes.push_back(open);
+    panes.FocusedPaneId = open.Id;
+    REQUIRE(ConfigManager::SavePanesToDisk(panes));
+    AppController app;
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    app.RestorePaneOwnedIdsForTest();
+    const std::shared_ptr<LocalCacheManager> cache =
+        std::dynamic_pointer_cast<LocalCacheManager>(GridContextDepsAdapter(app).CacheShared());
+    REQUIRE(cache);
+    const std::vector<std::string> sites = {"Jira@x", "Jira@y"}; // no open tab uses either
+    constexpr std::size_t kPerSite = smatchet::persistence::kExpiredRowsPerSweep / 2 + 10;
+    std::vector<CachedTicket> rows(kPerSite);
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        rows[i].id = "OLD-" + std::to_string(i);
+    }
+    for (const std::string& site : sites) {
+        cache->SaveTickets(site, rows);
+    }
+    cache->StampCacheNamespacesSeen(sites, TimeNowPure::NowUnixSeconds());
+    LocalCacheManagerTestAccess::Exec(*cache, "UPDATE ticket_last_seen SET seen_at = 1");
+    const auto left = [&]() {
+        return cache->GetAllTicketIds(sites[0]).size() + cache->GetAllTicketIds(sites[1]).size();
+    };
+    RunSweep(app, *cache);
+    CHECK(left() == 2 * kPerSite - smatchet::persistence::kExpiredRowsPerSweep);
+    RunSweep(app, *cache);
+    CHECK(left() == 0u);
 }
 
 TEST_CASE("cached rows (#3169): a closed tab holds no row, in the session or after a restart") {

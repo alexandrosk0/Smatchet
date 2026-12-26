@@ -20,6 +20,8 @@
 #include "Commands/CommandRegistry.h"
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "Config/ConfigManager.h" // what reached the disk
+#include "FakeTrackerClient.h"    // a tracker with and without a search page
+#include "ITrackerBackend.h"
 #include "SmatchetUiModeIds.h"
 #include "SmatchetUiSession.h"
 #include "Ui/SmatchetToast.h" // the undo toast of a deleted view
@@ -35,6 +37,7 @@
 #include <cstring>
 #include <functional>
 #include <future>
+#include <memory>
 #include <nlohmann/json.hpp>
 #include <string>
 #include <vector>
@@ -1325,9 +1328,60 @@ void RegisterSidebarSplitter(ImGuiTestEngine* engine) {
     };
 }
 
+// ---- "Open in browser" on the Filter tab ----------------------------------------------------------------
+
+// The button is on only while the tracker has a search page for the query. Never clicked: that would open a browser.
+void CheckOpenInBrowserFollowsTracker(ImGuiTestContext* ctx, AppController* app,
+                                      smatchet_tests::FakeTrackerClient& tracker) {
+    ViewsDashboardStateGuard guard;
+    g_ui.cfg.UiMode = UiMode::Desktop;
+    g_ui.cfg.BackendHasBeenReachable = true;
+    IM_CHECK(OpenEditorTab(ctx, app, CurrentViewId(ctx, app), "Filter"));
+
+    // 1 on, 0 off, -1 not shown.
+    const auto button = [ctx] {
+        ImGuiWindow* pane = FindLiveEditorPane();
+        if (pane == nullptr) {
+            return -1;
+        }
+        ctx->SetRef(pane);
+        const ImGuiTestItemInfo item =
+            ctx->ItemInfo("##ViewsEditorTabs/Filter/Open in browser", ImGuiTestOpFlags_NoError);
+        return item.ID == 0 ? -1 : (IsDisabled(item) ? 0 : 1);
+    };
+    const auto becomes = [&](int want) {
+        return YieldUntil(ctx, [&] {
+            g_ui.requestViewsDashboardFocus = true;
+            return button() == want;
+        });
+    };
+    IM_CHECK_NO_RET(becomes(0)); // no search page, as on Plane and Linear
+    tracker.SetQueryBrowseUrlBase("https://tracker.example.test/search?q=");
+    IM_CHECK_NO_RET(becomes(1));
+    tracker.SetQueryBrowseUrlBase(std::string());
+    IM_CHECK_NO_RET(becomes(0));
+}
+
+void RegisterOpenInBrowserFollowsTracker(ImGuiTestEngine* engine) {
+    // Its own group: scripts/dev/test-ui-grid-search-apply.sh runs it with the fixture that supplies the fake tracker.
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "ViewsQueryTab", "OpenInBrowser_OffWithoutASearchPage");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        const std::shared_ptr<ITrackerBackend> backend = app != nullptr ? app->BackendShared() : nullptr;
+        auto* tracker = dynamic_cast<smatchet_tests::FakeTrackerClient*>(backend.get());
+        if (tracker == nullptr) {
+            ctx->LogInfo("SKIP: SMATCHET_TEST_JIRA_BACKEND_FIXTURE not set — fixture backend absent");
+            return;
+        }
+        CheckOpenInBrowserFollowsTracker(ctx, app, *tracker);
+        ctx->Yield();
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterViewsEditorHeaderTests(ImGuiTestEngine* engine) {
+    RegisterOpenInBrowserFollowsTracker(engine);
     RegisterEditorTabs(engine);
     RegisterSidebarSplitter(engine);
     RegisterDashboardKeysAndStrip(engine);

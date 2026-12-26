@@ -155,7 +155,7 @@ class OfflineQueueService {
     /// Replace the queued payload with a user-resolved version and clear the conflict flag.
     /// The edit will be retried on the next TickOfflineFieldEdits pass. `kind` (text|scalar|scalar_mine|
     /// unverified, ADR-0016) selects how the resolution is applied: `text` reconverts
-    /// `resolvedValue` Markdown→ADF/HTML via `richKind` into the payload key; `scalar` rebuilds
+    /// `resolvedValue` Markdown→ADF/HTML via `richKind` (`markdown`: unchanged) into the payload key; `scalar` rebuilds
     /// the payload via the production `BuildFieldPayload` builder so a structured field keeps its
     /// `{"id":...}` / array shape (a bare display string dead-letters with HTTP 400 — #854; string
     /// fields come back bare, and without the field's schema only a queued plain text is replaced); `scalar_mine` ("Use
@@ -215,22 +215,26 @@ class OfflineQueueService {
 
   private:
     using CreateHoldPtr = std::shared_ptr<const smatchet::sync::PendingCreateHold>;
-    /// The draft reached the tracker or the queue under `backendKey`: deletes the queued create it was opened from,
-    /// when that row belongs to the same site. A create sent to another site leaves the row queued for its own.
+    /// The draft reached the tracker or the queue under `backendKey` and `account` (IssueDraft::QueuedAccount): deletes
+    /// the queued create it was opened from, when that row belongs to the same site and account. A create sent to
+    /// another one leaves the row queued for its own.
     /// Worker: reads and writes the cache.
-    void DropReplacedCreate(const CreateHoldPtr& hold, ISyncCache* cache, const std::string& backendKey);
+    void DropReplacedCreate(const CreateHoldPtr& hold, ISyncCache* cache, const std::string& backendKey,
+                            const std::string& account);
     /// DropReplacedCreate on a worker, for a caller that may be the UI thread. The hold keeps the row from being sent
     /// until it is gone; a task the shutdown skips still deletes it.
     void DropReplacedCreateAsync(const CreateHoldPtr& hold, const std::shared_ptr<ISyncCache>& cache,
-                                 const std::string& backendKey);
+                                 const std::string& backendKey, const std::string& account);
     /// DropReplacedCreate without the new queue view. True when it deleted the row.
-    bool DeleteReplacedRow(const CreateHoldPtr& hold, ISyncCache* cache, const std::string& backendKey);
+    bool DeleteReplacedRow(const CreateHoldPtr& hold, ISyncCache* cache, const std::string& backendKey,
+                           const std::string& account);
     /// The draft's create may have reached the tracker (its response was lost): moves the row it was opened from to
     /// the failed list, so that closing the draft does not send the issue a second time.
     void ArchiveReplacedCreate(const IssueDraft& draft, ISyncCache* cache, const std::string& backendKey,
                                const std::string& error);
-    /// Whether `hold` is on a row of `cache` queued for `backendKey` (empty: any site).
-    static bool HoldsRowOf(const CreateHoldPtr& hold, ISyncCache* cache, const std::string& backendKey);
+    /// Whether `hold` is on a row of `cache` queued for `backendKey` and `account` (either one empty: any).
+    static bool HoldsRowOf(const CreateHoldPtr& hold, ISyncCache* cache, const std::string& backendKey,
+                           const std::string& account);
     /// The queued creates open as drafts. Shared with the holds, which may outlive this service.
     const std::shared_ptr<smatchet::sync::PendingCreateHolds> createHolds_ =
         std::make_shared<smatchet::sync::PendingCreateHolds>();
@@ -261,7 +265,8 @@ class OfflineQueueService {
     /// divergence, or unverifiable re-fetch) was recorded and the row must be skipped this pass.
     /// `RetryTransient` = a transient re-fetch failure for a based row that has not yet hit the
     /// attempt cap → bump attempts and try again next tick (never a silent replay).
-    enum class FieldEditConflictOutcome { Proceed, Suspend, RetryTransient };
+    /// `Held` = the settings named another site by the end of the re-fetch → skip, nothing recorded.
+    enum class FieldEditConflictOutcome { Proceed, Suspend, RetryTransient, Held };
 
     /// Pre-replay conflict gate. Dispatches rich (3-way text merge) vs scalar (2-way display
     /// compare) based on which base the row captured, performing the single server re-fetch and
@@ -298,10 +303,16 @@ class OfflineQueueService {
                                                                const nlohmann::json& fieldsPayload, ISyncCache* cache,
                                                                FieldEditReplayTally& tally);
 
-    /// Scalar 2-way conflict gate: compare the captured display base against the re-fetched
-    /// display value via `ServerMovedFromBase`. On divergence records a `kind:"scalar"` conflict
-    /// and returns Suspend; otherwise Proceed. The context's `mine` is the queued value in readable form; when it
-    /// has none, `mineKnown` is false and there is no `mine`.
+    /// True when `fresh` already shows the value `row` queued, in a field whose text is its value (plain text, number,
+    /// date: TrackerFieldPayloadPure::TryReadQueuedPlainValue). False when that cannot be told, so the user is asked.
+    bool ServerHoldsQueuedValue(const PendingFieldEditRecord& row, const nlohmann::json& fieldsPayload,
+                                const CachedTicket& fresh) const;
+
+    /// Scalar conflict gate: compare the captured display base against the re-fetched display value via
+    /// `ServerMovedFromCapturedBase`. On divergence, unless the tracker already holds the queued value
+    /// (`ServerHoldsQueuedValue`), records a `kind:"scalar"` conflict and returns Suspend; otherwise Proceed. The
+    /// context's `mine` is the queued value in readable form; when it has none, `mineKnown` is false and there is no
+    /// `mine`.
     FieldEditConflictOutcome ResolveFieldEditScalarConflict(const PendingFieldEditRecord& row,
                                                             const nlohmann::json& fieldsPayload,
                                                             const CachedTicket& fresh, ISyncCache* cache,
@@ -321,6 +332,10 @@ class OfflineQueueService {
                                   const std::string& payloadKey, bool isAdf, const TextMerge::MergeResult& merged,
                                   const std::string& baseMd, const std::string& mineMd, const std::string& theirsMd,
                                   ISyncCache* cache, FieldEditReplayTally& tally);
+
+    /// True when the settings name another site than the edit was queued for: it stays queued, no attempt spent, and
+    /// its error says why.
+    bool HoldFieldEditForOtherSite(const PendingFieldEditRecord& row, ISyncCache& cache, FieldEditReplayTally& tally);
 
     /// Replay a single queued field edit: attempt-cap gate, payload parse, 3-way merge, the
     /// tracker mutation, and the success / transport-retry / rejection / archive bookkeeping.

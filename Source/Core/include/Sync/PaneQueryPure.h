@@ -26,17 +26,35 @@ inline TrackerConfig PaneSyncConfig(const TrackerConfig& focusedCfg, const std::
     return cfg;
 }
 
-/// Identifies the tracker settings a request is sent with - tracker, site, account and credentials, not the query - so
-/// that a refused request is repeated only once they changed. A hash, so no second copy of a credential is kept.
+/// Identifies the settings a request to `cfg`'s tracker is sent with - site, account and credentials, not the query -
+/// so that a refused request is repeated only once they changed. The other trackers' settings are no part of it: saving
+/// any preference fills in their default addresses. A hash, so no second copy of a credential is kept.
 inline std::size_t TrackerConnectionFingerprint(const TrackerConfig& cfg) {
+    const std::string kind = ConfigManager::NormalizeViewsBackendKey(cfg.TrackerType);
     const std::hash<std::string> hashText;
-    std::size_t hash = std::hash<int>()(cfg.GitHubProjectNumber);
-    const std::string* const parts[] = {
-        &cfg.TrackerType,        &cfg.Domain,       &cfg.Email,         &cfg.ApiToken,      &cfg.PlaneUrl,
-        &cfg.PlaneWorkspaceSlug, &cfg.PlaneApiKey,  &cfg.GitHubPat,     &cfg.GitHubBaseUrl, &cfg.GitHubOwner,
-        &cfg.GitHubRepo,         &cfg.LinearApiKey, &cfg.LinearBaseUrl, &cfg.LinearTeamId,  &cfg.LinearTeamKey};
-    for (const std::string* part : parts) {
-        hash ^= hashText(*part) + static_cast<std::size_t>(0x9e3779b9u) + (hash << 6) + (hash >> 2);
+    std::size_t hash = hashText(kind);
+    const auto add = [&hash, &hashText](const std::string& part) {
+        hash ^= hashText(part) + static_cast<std::size_t>(0x9e3779b9u) + (hash << 6) + (hash >> 2);
+    };
+    if (kind == "Plane") {
+        add(cfg.PlaneUrl);
+        add(cfg.PlaneWorkspaceSlug);
+        add(cfg.PlaneApiKey);
+    } else if (kind == "GitHub") {
+        add(cfg.GitHubBaseUrl);
+        add(cfg.GitHubOwner);
+        add(cfg.GitHubRepo);
+        add(cfg.GitHubPat);
+        add(std::to_string(cfg.GitHubProjectNumber));
+    } else if (kind == "Linear") {
+        add(cfg.LinearBaseUrl);
+        add(cfg.LinearTeamId);
+        add(cfg.LinearTeamKey);
+        add(cfg.LinearApiKey);
+    } else {
+        add(cfg.Domain);
+        add(cfg.Email);
+        add(cfg.ApiToken);
     }
     return hash;
 }

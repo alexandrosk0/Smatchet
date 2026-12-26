@@ -13,6 +13,7 @@
 #include "AppController.h"
 #include "ConfigManager.h"
 #include "ConfigSaveWorker.h"
+#include "GridListEdit.h"
 #include "Config/CacheBackendKeyPure.h"
 #include "ITrackerBackend.h"
 #include "KnownJiraProjects.h"
@@ -169,20 +170,11 @@ namespace {
 
 /// RAII: routes shared grid helpers (header toolbar, cell support, new-issue
 /// draft) to THIS pane via UiDrawSession::pane() for the duration of one
-/// drawActiveProjectWindow call, and value display to its tracker; resets on every exit path.
+/// drawActiveProjectWindow call; resets on every exit path.
 struct ScopedActivePaneForDraw {
-    AppController& app;
     UiDrawSession& d;
-    ScopedActivePaneForDraw(AppController& a, UiDrawSession& session, GridPane& pane) : app(a), d(session) {
-        d.activePaneForDraw = &pane;
-        app.SetDisplayValuePane(pane.id);
-    }
-    ~ScopedActivePaneForDraw() {
-        d.activePaneForDraw = nullptr;
-        app.SetDisplayValuePane(std::string());
-    }
-    ScopedActivePaneForDraw(const ScopedActivePaneForDraw&) = delete;
-    ScopedActivePaneForDraw& operator=(const ScopedActivePaneForDraw&) = delete;
+    ScopedActivePaneForDraw(UiDrawSession& session, GridPane& pane) : d(session) { d.activePaneForDraw = &pane; }
+    ~ScopedActivePaneForDraw() { d.activePaneForDraw = nullptr; }
 };
 
 } // namespace
@@ -211,7 +203,7 @@ void SmatchetUI::drawGridPaneWindows(AppController& app, UiDrawSession& d) {
         SMATCHET_UI_PERF_SCOPE("pane.render");
         GridPane& pane = d.gridPanes[i];
         pane.focused = (pane.id == d.focusedPaneId);
-        ScopedActivePaneForDraw activePane(app, d, pane);
+        ScopedActivePaneForDraw activePane(d, pane);
         drawActiveProjectWindow(app, d, pane, trackerBanner);
         // A grid.search.focus request the header did not take this frame counts down and expires.
         if (pane.gridSearchFocusFramesLeft > 0) {
@@ -400,6 +392,12 @@ bool SmatchetUI::linkGestureSiteSwitchSafe(AppController& app, UiDrawSession& d)
             return false;
         }
     }
+    for (const GridPane& pane : d.gridPanes) {
+        const std::shared_ptr<PendingFieldEdit>& open = pane.gridState.ListEdit.Edit; // ticks not queued yet
+        if (open && QueuedEditMayReachJira(d, *open)) {
+            return false;
+        }
+    }
     return true;
 }
 
@@ -497,6 +495,20 @@ void SmatchetUI::serviceLinkGestureWatches(AppController& app, UiDrawSession& d)
 void SmatchetUI::pumpGridFieldEditsOncePerFrame(AppController& app, UiDrawSession& d,
                                                 const TrackerConnectivityBannerForUi& banner) {
     const bool readOnlyMode = d.cfg.ReadOnlyMode || (banner.Kind == TrackerConnectivityBannerForUi::Level::Error);
+    // A cell's tick-box dropdown sends its ticks once it is gone (GridListEdit.h). Checked here for every pane, not
+    // in the pane's draw, so a pane hidden with its dropdown open sends them too. Only the user's own Read-only
+    // preference drops them: a tracker error banner holds queued edits.
+    std::vector<PendingFieldEdit> closedLists;
+    for (GridPane& pane : d.gridPanes) {
+        if (pane.open) {
+            smatchet::gridlist::FinishClosed(pane.gridState, ImGui::GetFrameCount(), closedLists);
+        } else {
+            smatchet::gridlist::FinishNow(pane.gridState, closedLists); // removed later this frame
+        }
+    }
+    if (!closedLists.empty()) {
+        EnqueueGridFieldEdits(d, closedLists, d.cfg.ReadOnlyMode);
+    }
     PumpGridFieldEdits(app, d, readOnlyMode);
 }
 

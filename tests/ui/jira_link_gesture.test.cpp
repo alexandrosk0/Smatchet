@@ -36,6 +36,7 @@
 #include "Tracker/JiraLinkGesturePure.h"
 #include "Ui/LinkGestureSession.h"
 #include "Ui/SmatchetFileDrop.h"
+#include "Ui/SmatchetHotkeyCapture.h"
 #include "Ui/SmatchetLinkGesture.h"
 #include "Ui/SmatchetToast.h"
 #include "UiTestWriteScope.h"
@@ -55,6 +56,7 @@
 #include <nlohmann/json.hpp>
 #include <random>
 #include <set>
+#include <memory>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -123,8 +125,22 @@ struct TextHost {
 };
 
 TextHost g_textHost;
+bool g_captureArmed = false; // a shortcut capture listens: noted every frame, as a capture control does
+
+// While alive, the primary pane's planted tick-box dropdown counts as drawn in every frame, as an open one is.
+bool g_keepListOpen = false;
+struct KeepListOpen {
+    KeepListOpen() { g_keepListOpen = true; }
+    ~KeepListOpen() { g_keepListOpen = false; }
+};
 
 void DrawTextHost(ImGuiTestContext* /*ctx*/) {
+    if (g_keepListOpen && !g_ui.gridPanes.empty()) {
+        g_ui.gridPanes.front().gridState.ListEdit.DrawnFrame = ImGui::GetFrameCount();
+    }
+    if (g_captureArmed) {
+        smatchet::ui::NoteHotkeyCaptureArmed();
+    }
     if (!g_textHost.Armed) {
         return;
     }
@@ -657,6 +673,24 @@ void CaseShiftInsertSameGating(ImGuiTestContext* ctx, Sandbox& sb) {
     IM_CHECK_NO_RET(GestureIdle());
     IM_CHECK_NO_RET(sb.NewPaneIds().empty());
     IM_CHECK_EQ_NO_RET(CountViewsWithJql(ListViews(ctx, sb.App()), KeyInJql({"LG-8"})), 0);
+}
+
+// #2719: Ctrl+V pressed into an armed shortcut capture is the combo being bound. The same key opens the link again once
+// nothing listens.
+void CasePasteWhileCapturing(ImGuiTestContext* ctx, Sandbox& sb) {
+    LINK_REQUIRE(FocusPrimaryNoSelection(ctx));
+    g_captureArmed = true;
+    ctx->Yield(2);
+    Paste(ctx, Link(kFirstHost, "LG-26"));
+    ctx->Yield(10);
+    g_captureArmed = false;
+    ctx->Yield(3);
+    IM_CHECK_NO_RET(GestureIdle());
+    IM_CHECK_NO_RET(sb.NewPaneIds().empty());
+    IM_CHECK_EQ_NO_RET(CountViewsWithJql(ListViews(ctx, sb.App()), KeyInJql({"LG-26"})), 0);
+    LINK_REQUIRE(FocusPrimaryNoSelection(ctx));
+    Paste(ctx, Link(kFirstHost, "LG-26"));
+    LINK_REQUIRE(sb.WaitOneNewPane());
 }
 
 void CasePasteNoJiraLink(ImGuiTestContext* ctx, Sandbox& sb) {
@@ -1294,6 +1328,41 @@ struct HoldRelease {
     ~HoldRelease() { smatchet_tests::JiraFakeTrackerFixture::ReleaseUpdateIssueFieldsHold(); }
 };
 
+// Ticks in an open tick-box dropdown are a write too, though none is queued yet.
+void CaseKnownSiteSwitchWaitsForOpenTicks(ImGuiTestContext* ctx, Sandbox& sb) {
+    BucketE::UiTestWriteScope writeScope;
+    LINK_REQUIRE(FocusPrimaryNoSelection(ctx));
+    LINK_REQUIRE(YieldUntil(ctx, [] { return !g_ui.hasInFlightEdit && g_ui.queuedFieldEdits.empty(); }, 600));
+    PendingFieldEdit edit;
+    edit.IssueId = "LG-1";
+    edit.Field.Id = "labels";
+    edit.Values = {"ticked"};
+    edit.Target = sb.App()->LatchPendingActionTarget();
+    GridListEdit planted;
+    planted.Key = "LG-1::labels";
+    planted.Edit = std::make_shared<PendingFieldEdit>(edit);
+    planted.DrawnFrame = ImGui::GetFrameCount();
+    g_ui.gridPanes.front().gridState.ListEdit = planted;
+    const KeepListOpen keepOpen;
+    const std::string domainBefore = g_ui.cfg.Domain;
+    Paste(ctx, Link(kSecondHost, "LG-2"));
+    const bool waits = YieldUntil(ctx, [] { return g_ui.linkGesture.stage == lg::Stage::AwaitEditsDrain; }, 60);
+    bool switched = false;
+    const bool gaveUp = YieldUntil(
+        ctx,
+        [&] {
+            switched = switched || g_ui.cfg.Domain != domainBefore || !sb.NewPaneIds().empty();
+            return GestureIdle();
+        },
+        1200);
+    const bool stillOpen = g_ui.gridPanes.front().gridState.ListEdit.Edit != nullptr;
+    g_ui.gridPanes.front().gridState.ListEdit = GridListEdit(); // nothing is sent
+    IM_CHECK_NO_RET(waits);
+    IM_CHECK_NO_RET(gaveUp);
+    IM_CHECK_NO_RET(stillOpen);
+    IM_CHECK_NO_RET(!switched);
+}
+
 void CaseKnownSiteSwitchWaitsForEdits(ImGuiTestContext* ctx, Sandbox& sb) {
     BucketE::UiTestWriteScope writeScope;
     HoldRelease release;
@@ -1354,6 +1423,7 @@ const LinkCase kCases[] = {
     {"Paste_WithActiveCell_DoesCellPaste_NoView", kBasicFixture, Sites::FirstOnly, CasePasteWithActiveCell},
     {"Paste_InTextField_InsertsText_NoView", kBasicFixture, Sites::FirstOnly, CasePasteInTextField},
     {"ShiftInsert_SameGating", kBasicFixture, Sites::FirstOnly, CaseShiftInsertSameGating},
+    {"Paste_IntoAnArmedShortcutCapture_NoView", kBasicFixture, Sites::FirstOnly, CasePasteWhileCapturing},
     {"Paste_NoJiraLink_NoChange", kBasicFixture, Sites::FirstOnly, CasePasteNoJiraLink},
     {"Drop_TextWithoutLink_Silent", kBasicFixture, Sites::FirstOnly, CaseDropTextWithoutLink},
     {"Drop_MdFile_OpensPlanDocs", kBasicFixture, Sites::FirstOnly, CaseDropMdFile},
@@ -1396,6 +1466,8 @@ const LinkCase kCases[] = {
      CaseOfflineAddSiteWritesConfigOnly},
     {"KnownSiteSwitch_WithPendingGridEdits_WaitsThenGivesUp", kHoldFixture, Sites::SecondWithOwnAccount,
      CaseKnownSiteSwitchWaitsForEdits},
+    {"KnownSiteSwitch_WithOpenTicks_WaitsThenGivesUp", kBasicFixture, Sites::SecondWithOwnAccount,
+     CaseKnownSiteSwitchWaitsForOpenTicks},
 };
 
 void RunLinkCase(ImGuiTestContext* ctx) {

@@ -44,30 +44,42 @@ class LuaScriptLibraryService {
 
     /// True when the consent gate is off or the script's current bytes are approved. On a block,
     /// `outReason` says why and, when `interactive`, the Scripting window is requested.
+    /// Answers a question about the file only: to run the script use ReadConsentedLuaScript, because the
+    /// file may change between this call and a second read.
     bool IsLuaScriptConsented(const std::string& resolvedPath, bool interactive, std::string& outReason);
+    /// Reads the script once and hands back its bytes when they may run (non-interactive). On false
+    /// `outReason` says why and `outBytes` is empty. The caller runs these bytes and never reopens the file.
+    bool ReadConsentedLuaScript(const std::string& resolvedPath, std::string& outBytes, std::string& outReason);
     /// The same decision for bytes the caller already read from `resolvedPath`: no file I/O, so the
     /// bytes checked are exactly the bytes that run, and a check on the UI thread does not touch disk.
     bool IsLuaScriptBytesConsented(const std::string& resolvedPath, const std::string& bytes, bool interactive,
                                    std::string& outReason);
     /// The approve command: approves the script's bytes on disk now.
     VoidResult ApproveLuaScript(const std::string& scriptName);
-    /// The Approve and run button: approves only `heldBackVersion`, the version that was held back when
-    /// the user clicked (HeldBackVersion), and hands back the resolved path and the exact bytes it
-    /// fingerprinted and approved, so a caller can run them without reading the file again. A script
-    /// that changed since, including an edit saved from the Scripting editor, or one with nothing held
-    /// back in this process, is refused once and its current bytes become the version to approve.
+    /// The Approve and run button: approves only the version the user could review when they clicked, and
+    /// hands back the resolved path and the exact bytes it fingerprinted and approved, so a caller can run
+    /// them without reading the file again.
+    /// Script open in the Scripting editor (`editor`): only the version the editor loaded or saved. Any
+    /// other bytes on disk are refused on every click until the editor reloads them, and the refusal
+    /// drops the held-back version. When the editor shows it under another spelling, the click is
+    /// refused unless the file system says both are one file.
+    /// Script not open there: only `heldBackVersion`, the version held back at the click (HeldBackVersion).
+    /// A script that changed since, or one with nothing held back in this process, is refused once and its
+    /// current bytes become the version to approve.
     /// Also refuses (and stores nothing) when a revoke overlapped or followed `revokeSnapshot` (see
     /// RevokeSnapshot), so an approve that started before a revoke cannot put the revoked approval back.
-    VoidResult ApproveLuaScriptReturningBytes(const std::string& scriptName, const std::string& heldBackVersion,
-                                              std::uint64_t revokeSnapshot, std::string& outResolvedPath,
-                                              std::string& outBytes);
+    /// Reads and hashes the file: call it off the UI thread.
+    VoidResult ApproveLuaScriptReturningBytes(const std::string& scriptName,
+                                              const smatchet::lua_consent::EditorScriptVersion& editor,
+                                              const std::string& heldBackVersion, std::uint64_t revokeSnapshot,
+                                              std::string& outResolvedPath, std::string& outBytes);
     /// Fingerprint of the version of `scriptName` held back now; empty when none is. Taken at the click,
     /// so a reload that holds a newer version back before the worker runs cannot change what the click
     /// approves. Thread-safe, no file I/O.
     std::string HeldBackVersion(const std::string& scriptName) const;
     /// The setup gate: IsLuaScriptBytesConsented (non-interactive), and on a refusal records `bytes` as
     /// the version held back for the user to review, replacing any earlier one. Approve and run
-    /// approves only that version. Thread-safe.
+    /// approves only that version while the script is not open in the Scripting editor. Thread-safe.
     bool CheckSetupScriptConsent(const std::string& resolvedPath, const std::string& bytes, std::string& outReason);
     VoidResult RevokeLuaScript(const std::string& scriptName);
     std::vector<std::string> ListApprovedLuaScriptPaths() const;
@@ -89,7 +101,8 @@ class LuaScriptLibraryService {
 
   private:
     /// `onlyVersion`: the one fingerprint to approve; null approves whatever is on disk.
-    VoidResult ApproveLuaScriptImpl(const std::string& scriptName, const std::string* onlyVersion,
+    /// `fromEditor`: that version came from the Scripting editor, so a refusal drops the held-back version.
+    VoidResult ApproveLuaScriptImpl(const std::string& scriptName, const std::string* onlyVersion, bool fromEditor,
                                     std::uint64_t revokeSnapshot, std::string& outResolvedPath, std::string& outBytes);
 
     ILuaScriptLibraryDeps& deps_;

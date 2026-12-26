@@ -214,7 +214,7 @@ class TicketSyncService {
         std::vector<CachedTicket> Changed;
         std::vector<std::string> Refused;
         /// A key the roster listed as present came back with neither a row nor a refusal, or a children
-        /// fetch stopped at the backend's page cap: the walk cannot be authoritative (nothing may be purged
+        /// fetch stopped at the backend's page cap: the walk cannot be authoritative (no row may leave the pane
         /// on its strength).
         bool Incomplete = false;
     };
@@ -278,7 +278,7 @@ class TicketSyncService {
     /// Delta attempt: roster -> fetch set -> cached rows for the unchanged -> bodies for the changed ->
     /// queue + top-ups + publish. Never throws past the caller's fallback; see DeltaOutcome.
     DeltaOutcome RunDeltaFetch(std::uint64_t reqId, const TrackerConfig& cfgCopy, const ViewsStore& viewsCopy);
-    /// Ends the session with a (non-transient) error and no purge, for a failure after rows were queued.
+    /// Ends the session with a (non-transient) error and every row kept, for a failure after rows were queued.
     void FailDeltaSession(std::uint64_t reqId, const std::string& message);
 
     /// Queues the delta rows, runs the hierarchy top-ups and publishes the session result.
@@ -436,7 +436,7 @@ class TicketSyncService {
     /// Keys the tracker refused to serve on an earlier delta attempt of this service. Each such attempt falls back
     /// to a full fetch; without this memory a key that stays refused would make every later delta attempt do the
     /// same. They are skipped - their cached row stands in, so the session still counts the key as returned and
-    /// stays authoritative, and nothing is purged - until the memory is cleared by an
+    /// stays authoritative, and its row stays - until the memory is cleared by an
     /// explicit Full sync or a tracker switch, the key is served by a later fetch (the fallback full fetch
     /// included, at the version it was refused for or a newer one), it is older than DeltaSyncMaxRowAgeSec, or
     /// more than RefusedKeySet::MaxKeys() newer ones pushed it out. Worker-only during a session; cleared on the UI

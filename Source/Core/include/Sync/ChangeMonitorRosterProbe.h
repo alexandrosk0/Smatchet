@@ -30,19 +30,25 @@ constexpr std::size_t kMaxVanishedProbesPerCycle = 25;
 constexpr std::size_t kMaxMonitorBodiesPerCycle = 200;
 
 /// ProbeIssueExists for each of `removed` (capped) -> one verdict per probed key. A probe error is
-/// non-destructive (the row is reported as still existing).
+/// non-destructive (the row is reported as still existing). A key the client refuses without a request does not
+/// name an issue (a GitHub commit row): its absence proves nothing, so it gets no verdict and takes no probe slot.
 inline std::vector<MembershipRemovalVerdict> ProbeVanishedKeys(ITrackerIssueReader& reader, const TrackerConfig& cfg,
                                                                const std::vector<std::string>& removed,
                                                                const std::string& paneId) {
     std::vector<MembershipRemovalVerdict> verdicts;
-    for (std::size_t i = 0; i < removed.size() && i < kMaxVanishedProbesPerCycle; ++i) {
-        auto probe = reader.ProbeIssueExists(cfg, removed[i]);
+    std::size_t next = 0;
+    for (; next < removed.size() && verdicts.size() < kMaxVanishedProbesPerCycle; ++next) {
+        const auto probe = reader.ProbeIssueExists(cfg, removed[next]);
+        // A status is set when the tracker itself answered; only the client's own refusal has none.
+        if (!probe && probe.error().Kind == TrackerErrorKind::InvalidRequest && probe.error().HttpStatus == 0) {
+            continue;
+        }
         MembershipRemovalVerdict v;
-        v.issueKey = removed[i];
+        v.issueKey = removed[next];
         v.stillExists = static_cast<bool>(probe) ? probe.value() : true;
         verdicts.push_back(v);
     }
-    if (removed.size() > kMaxVanishedProbesPerCycle) {
+    if (next < removed.size()) {
         LOG_INFO("ChangeMonitor reconcile capped pane='%s': %zu vanished, probing %zu this cycle", paneId.c_str(),
                  removed.size(), kMaxVanishedProbesPerCycle);
     }

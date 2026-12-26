@@ -13,6 +13,7 @@
 #include "SmatchetTheme.h"
 #include "SmatchetUiSession.h"
 #include "SmatchetWindowExpand.h"
+#include "Ui/SmatchetDialogScope.h"
 #include "Ui/SmatchetSubmitKeys.h"
 
 #include "imgui.h"
@@ -34,6 +35,8 @@ namespace {
 
 const std::size_t kDescBufCap = 64u * 1024u;
 const double kShotCaptureTimeoutSec = 8.0;
+
+smatchet::ui::DialogScopeState s_dialogKeys; // for Esc and Ctrl+Enter; there is one bug report
 
 std::string DescriptionText(const UiDrawSession& d) {
     if (d.bugReportDescBuf.empty()) {
@@ -264,12 +267,24 @@ void DrawEgressPreview(IAppThreading& app, IAppMeta& meta, UiDrawSession& d) {
     }
 }
 
+#if defined(SMATCHET_BUILD_UI_TESTS)
+// While a test counts submits, none leaves the dialog: a test must not file a real report.
+bool s_countSubmitsOnly = false;
+int s_countedSubmits = 0;
+#endif
+
 // Apply a Submit action: flip in-flight, then either arm the redacted screenshot capture
 // (standalone, when requested) or launch the submit worker directly. Mirrors the original
 // inline Submit branch byte-for-byte.
 void OnSubmit(IAppThreading& app, IAppMeta& meta, UiDrawSession& d) {
     d.bugReportInFlight = true;
     d.bugReportResult.reset();
+#if defined(SMATCHET_BUILD_UI_TESTS)
+    if (s_countSubmitsOnly) {
+        ++s_countedSubmits;
+        return;
+    }
+#endif
 #ifndef SMATCHET_EMBEDDED_IN_UNREAL
     if (d.bugReportInclScreenshot) {
         // ARM the capture — don't request it on this frame (the modal is still drawn
@@ -295,8 +310,22 @@ void OnSubmit(IAppThreading& app, IAppMeta& meta, UiDrawSession& d) {
 #endif
 }
 
-// Error banner + Submit/Cancel buttons + key dispatch (Ctrl+Enter submit, Esc cancel).
-void DrawActions(IAppThreading& app, IAppMeta& meta, UiDrawSession& d) {
+// The dialog's keys, read before its fields so none of them sees the key too: ImGui's own Esc in a field puts back the
+// text from before the caret entered, which erased the description. Esc with text typed first leaves the field, the
+// next one closes and keeps the description; Ctrl+Enter is reported to the caller. Neither acts while a report is being
+// sent.
+bool ReadDialogKeys(UiDrawSession& d) {
+    const bool described = !DescriptionText(d).empty();
+    const smatchet::ui::DialogKeys keys = smatchet::ui::DialogReadKeys(
+        s_dialogKeys, !described && !d.bugReportPreviewUserEdited, described && !d.bugReportInFlight);
+    if (keys.Esc == smatchet::dialogkeys::EscapeAction::Cancel && !d.bugReportInFlight) {
+        d.showBugReport = false;
+    }
+    return keys.Submit;
+}
+
+// Error banner + Submit/Cancel buttons. `submitKey`: Ctrl+Enter was pressed in the dialog.
+void DrawActions(IAppThreading& app, IAppMeta& meta, UiDrawSession& d, bool submitKey) {
     // Error banner (failure keeps the modal open).
     if (d.bugReportResult && !d.bugReportResult->Ok && !d.bugReportResult->Error.empty()) {
         ImGui::TextColored(ImVec4(0.95f, 0.35f, 0.35f, 1.0f), "Submit failed: %s", d.bugReportResult->Error.c_str());
@@ -308,12 +337,6 @@ void DrawActions(IAppThreading& app, IAppMeta& meta, UiDrawSession& d) {
         smatchet::diagnostics::ResolveBugReportTarget(d.cfg, envTok ? std::string(envTok) : std::string());
     const std::string desc = DescriptionText(d);
     const bool canSubmit = target.Ok && !desc.empty() && !d.bugReportInFlight;
-
-    const bool ctrlEnter = ImGui::IsKeyDown(ImGuiKey_LeftCtrl) || ImGui::IsKeyDown(ImGuiKey_RightCtrl);
-    // Only while this window has the keyboard: Ctrl+Enter typed into another window or dialog (the
-    // comments box, the worklog dialog) must not also file this report.
-    const bool submitKey = ctrlEnter && ImGui::IsKeyPressed(ImGuiKey_Enter, false) &&
-                           ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
 
     // P2-M13: once the egress preview has seeded, IT is what Submit sends
     // (BodyOverride). If the description changed since the preview was built
@@ -331,7 +354,7 @@ void DrawActions(IAppThreading& app, IAppMeta& meta, UiDrawSession& d) {
     if (!canSubmit) {
         ImGui::BeginDisabled();
     }
-    // Submit names its key (Ctrl+Enter, read above while this window has the keyboard).
+    // Submit names its key (Ctrl+Enter, read by ReadDialogKeys).
     const bool submitClicked = d.bugReportInFlight
                                    ? ImGui::Button("Submitting…")
                                    : smatchet::ui::KeyHintButton("Submit", smatchet::ui::CtrlEnterKeyName());
@@ -347,20 +370,23 @@ void DrawActions(IAppThreading& app, IAppMeta& meta, UiDrawSession& d) {
     if (cancelClicked && !d.bugReportInFlight) {
         d.showBugReport = false;
     }
-    // Esc cancels when not in flight, and only while this window has the keyboard: Esc pressed in
-    // another dialog (the comments box, the worklog dialog) must not also hide this one.
-    if (!d.bugReportInFlight && ImGui::IsKeyPressed(ImGuiKey_Escape, false) &&
-        ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) {
-        d.showBugReport = false;
-    }
 }
 
 } // namespace
+
+#if defined(SMATCHET_BUILD_UI_TESTS)
+extern "C" void SmatchetUiTestCountBugReportSubmits(bool on) {
+    s_countSubmitsOnly = on;
+    s_countedSubmits = 0;
+}
+extern "C" int SmatchetUiTestBugReportSubmits() { return s_countedSubmits; }
+#endif
 
 void SmatchetBugReportUi_Draw(IAppThreading& app, IAppMeta& meta, UiDrawSession& d) {
     AdvanceShotHandshake(app, meta, d);
 
     if (!d.showBugReport) {
+        s_dialogKeys = smatchet::ui::DialogScopeState();
         return;
     }
 
@@ -378,11 +404,13 @@ void SmatchetBugReportUi_Draw(IAppThreading& app, IAppMeta& meta, UiDrawSession&
     ImGui::SetNextWindowSize(ImVec2(620, 560), ImGuiCond_FirstUseEver);
     SmatchetWindowExpand::BeginWindow(d, "Report a Bug");
     if (!ImGui::Begin("Report a Bug", &d.showBugReport)) {
+        s_dialogKeys = smatchet::ui::DialogScopeState();
         ImGui::End();
         return;
     }
     SmatchetWindowExpand::DrawToggle(d);
 
+    const bool submitKey = ReadDialogKeys(d);
     DrawDestination(d);
 
     // Description.
@@ -414,9 +442,10 @@ void SmatchetBugReportUi_Draw(IAppThreading& app, IAppMeta& meta, UiDrawSession&
     DrawCrashDumpConsent(d);
 
     DrawEgressPreview(app, meta, d);
-    DrawActions(app, meta, d);
+    DrawActions(app, meta, d, submitKey);
 
     d.bugReportOpenLatch = false;
+    smatchet::ui::RememberWindowKeys(s_dialogKeys);
     ImGui::End();
 }
 

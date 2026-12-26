@@ -39,13 +39,14 @@ namespace {
 // Quality Pillar 6: a synced row replaces the cached one wholesale, rich values included. Keep the
 // comment thread and tooltip blob this session already holds when the row brings none and the
 // comment count is unchanged (LazyEnrichmentCarryForwardPure.h), so the comments modal still has
-// the thread offline. Only the matching rows' comment fields are copied, under the lock; the
-// caller's save runs after it is released.
-void CarryForwardLazyComments(ITicketSyncDeps& deps, std::vector<CachedTicket>& incoming) {
+// the thread offline, and keep the project-board values when the board could not be read. Only the
+// matching rows' fields are copied, under the lock; the caller's save runs after it is released.
+void CarryForwardLazyFields(ITicketSyncDeps& deps, std::vector<CachedTicket>& incoming) {
     std::unordered_set<std::string> ids;
     for (const CachedTicket& t : incoming) {
         if (!t.id.empty() && (t.GetFieldValueRef("comment").empty() ||
-                              t.fieldRichValues.find(kCommentThreadRichKey) == t.fieldRichValues.end())) {
+                              t.fieldRichValues.find(kCommentThreadRichKey) == t.fieldRichValues.end() ||
+                              !smatchet::sync::HasBoardFields(t))) {
             ids.insert(t.id);
         }
     }
@@ -53,12 +54,20 @@ void CarryForwardLazyComments(ITicketSyncDeps& deps, std::vector<CachedTicket>& 
         return;
     }
     std::unordered_map<std::string, smatchet::sync::LazyCommentFields> previous;
+    std::unordered_map<std::string, std::vector<std::pair<std::string, std::string>>> previousBoard;
     {
         std::lock_guard<std::mutex> lock(deps.ActiveTicketsMutex());
         for (const CachedTicket& t : deps.ActiveTickets()) {
+            if (ids.find(t.id) == ids.end()) {
+                continue;
+            }
             smatchet::sync::LazyCommentFields fields;
-            if (ids.find(t.id) != ids.end() && smatchet::sync::SnapshotLazyCommentFields(t, fields)) {
+            if (smatchet::sync::SnapshotLazyCommentFields(t, fields)) {
                 previous.emplace(t.id, std::move(fields));
+            }
+            auto board = smatchet::sync::SnapshotBoardFields(t);
+            if (!board.empty()) {
+                previousBoard.emplace(t.id, std::move(board));
             }
         }
     }
@@ -66,6 +75,10 @@ void CarryForwardLazyComments(ITicketSyncDeps& deps, std::vector<CachedTicket>& 
         const auto it = previous.find(t.id);
         if (it != previous.end()) {
             smatchet::sync::CarryForwardLazyCommentFields(it->second, t);
+        }
+        const auto boardIt = previousBoard.find(t.id);
+        if (boardIt != previousBoard.end()) {
+            smatchet::sync::CarryForwardBoardFields(boardIt->second, t);
         }
     }
 }
@@ -353,7 +366,7 @@ void TicketSyncService::ApplyIssueFetchPack(TrackerIssueFetchPack pack) {
     // Latch the namespace once per apply — the key only changes on a backend swap, which
     // happens on this (UI) thread between sessions (multi-grid Slice 1b).
     const std::string backendKey = deps_.CacheBackendKey();
-    CarryForwardLazyComments(deps_, pack.Tickets);
+    CarryForwardLazyFields(deps_, pack.Tickets);
     // An inline pack is not a Full sync session (activeMode_ belongs to the last streaming session, not this
     // pack): keep the older-version guard.
     SaveRowsWithMeta(*deps_.Cache(), backendKey, freshTickets, /*overwriteOlder=*/false);
@@ -501,7 +514,7 @@ void TicketSyncService::DrainPendingStreamingBatches() {
 
         // The worker already persisted the batch (QueueBatch), so this thread touches memory only. Both kinds
         // keep a lazily fetched comment thread the resident row gained since the worker prepared the batch.
-        CarryForwardLazyComments(deps_, batchToProcess);
+        CarryForwardLazyFields(deps_, batchToProcess);
         for (const auto& t : batchToProcess) {
             if (!t.id.empty()) {
                 activeStreamingSync_.KeepIds.insert(t.id);
@@ -1253,7 +1266,7 @@ bool TicketSyncService::QueueBatch(std::uint64_t reqId, std::vector<CachedTicket
         }
         // Worker thread, no lock held: carry the comment thread forward (takes ActiveTicketsMutex alone),
         // drop rows older than the cached version, then persist rows + versions in one transaction.
-        CarryForwardLazyComments(deps_, rows);
+        CarryForwardLazyFields(deps_, rows);
         // A Full sync is authoritative: it neither drops nor refuses a row for being older than the cached copy.
         const bool fullSync = activeMode_ == smatchet::sync::SyncMode::Full;
         const std::size_t dropped = fullSync ? 0 : DropRowsOlderThanCached(rows, sessionMeta_, keepOnlyIds);
@@ -1301,20 +1314,20 @@ namespace {
 /// one sync into unbounded sequential fetches (a cycle already ends early through the keep-set
 /// dedup). Every sync restarts the walk from the streamed rows, so levels past the cap are not
 /// loaded by any sync; hitting it is logged and marks the sync partial (see
-/// MarkHierarchyWalkIncomplete), so ancestors cached earlier are kept rather than purged.
+/// MarkHierarchyWalkIncomplete), so ancestors the pane showed are kept.
 constexpr int kMaxParentFetchHops = 16;
 
 /// Ceiling on descendant hops chased within a single sync (the downward mirror of
 /// kMaxParentFetchHops). Bounds network round-trips for a pathologically wide/deep tree (a
 /// view showing one Epic that fans out into hundreds of stories/tasks/subtasks). As for the
 /// parents, descendants past the cap are not loaded by any sync; hitting it is logged and marks
-/// the sync partial, so descendants cached earlier are kept rather than purged.
+/// the sync partial, so descendants the pane showed are kept.
 constexpr int kMaxChildFetchHops = 16;
 
 /// A parent / children walk that stopped before it finished (a failed request or a hop cap) did not
 /// see every ticket the view holds through the hierarchy. The sync must then not be authoritative for
-/// the stale purge: rows cached by an earlier, complete walk are not in this sync's keep set, and
-/// treating them as gone would delete cached data after a failed fetch (Quality Pillar 6). The rows
+/// what the pane shows: rows an earlier, complete walk loaded are not in this sync's keep set, and
+/// treating them as gone would empty the pane after a failed fetch (Quality Pillar 6). The rows
 /// this sync did fetch still apply.
 void MarkHierarchyWalkIncomplete(TrackerIssueFetchSummary& summary, const std::string& warning) {
     summary.FullSyncCompleted = false;
@@ -1326,7 +1339,7 @@ using smatchet::sync::FetchKeysIsolatingRefusals;
 using smatchet::sync::RefusalSplitBudget;
 
 /// The tracker refused these keys one by one: a definitive answer that repeats on every sync, so the
-/// walk stays authoritative (a refused ticket's cached row may be purged) and the keys are named.
+/// walk stays authoritative (a refused ticket may leave the pane) and the keys are named.
 void NoteRefusedKeys(TrackerIssueFetchSummary& summary, const std::vector<std::string>& refusedKeys, const char* what) {
     if (refusedKeys.empty()) {
         return;
@@ -1752,8 +1765,8 @@ TicketSyncService::DeltaOutcome TicketSyncService::RunDeltaFetch(std::uint64_t r
     }
     if (!refused.empty()) {
         // The roster just listed these keys, so a 400/404/410-style refusal is not proof the ticket is gone (a proxy
-        // limit, a permission blip, an oversized request look the same): nothing is purged on its strength, the full
-        // fetch decides. The keys are remembered so one that stays refused does not repeat this on every attempt.
+        // limit, a permission blip, an oversized request look the same): nothing leaves the pane on its strength, the
+        // full fetch decides. The keys are remembered so one that stays refused does not repeat this on every attempt.
         RememberRefusals(refusedKeys_, refused, work.Roster, work.NowSec);
         out.FallbackReason = std::to_string(refused.size()) + " roster-listed issue(s) refused on download (" +
                              refused.front() + (refused.size() > 1 ? ", ..." : "") + ")";
@@ -1777,7 +1790,7 @@ void TicketSyncService::FinishDeltaFetch(std::uint64_t reqId, const TrackerConfi
                                          DeltaWork& work) {
     // Keep set: every row actually obtained (served from the cache or downloaded), plus roster keys that came
     // back with neither a row nor a refusal. Those are not proven gone, so they are kept - but the walk is then
-    // not authoritative (FullSyncCompleted off), so nothing is purged on the strength of an incomplete answer.
+    // not authoritative (FullSyncCompleted off), so nothing leaves the pane on the strength of an incomplete answer.
     std::unordered_set<std::string> obtained;
     for (const std::vector<CachedTicket>* rows : {&work.Unchanged, &work.Changed}) {
         for (const CachedTicket& row : *rows) {
@@ -1828,8 +1841,8 @@ void TicketSyncService::FinishDeltaFetch(std::uint64_t reqId, const TrackerConfi
             return; // superseded while queueing: the result is discarded
         }
     } catch (const std::exception& ex) {
-        // A failed save (SQLite) of the changed rows: some rows may be queued already, so no fallback and no
-        // purge. The session publishes what it has and says so.
+        // A failed save (SQLite) of the changed rows: some rows may be queued already, so no fallback, and
+        // no row leaves the pane. The session publishes what it has and says so.
         summary.FullSyncCompleted = false;
         summary.AppendWarning(std::string("some changed issue(s) could not be saved: ") + ex.what());
         LOG_WARN("TicketSyncService: delta queue threw: %s", ex.what());
@@ -1837,7 +1850,7 @@ void TicketSyncService::FinishDeltaFetch(std::uint64_t reqId, const TrackerConfi
         return;
     }
     // Rows are queued: from here a failure must NOT fall back to a second full queue. A throwing top-up just
-    // makes the result non-authoritative (no purge) and the session still publishes.
+    // makes the result non-authoritative (no row leaves the pane) and the session still publishes.
     // The parent and child top-ups are delta too: they list versions first and download only changed rows.
     HierarchyDelta hierarchyDelta;
     hierarchyDelta.Meta = &work.Meta;
@@ -1886,7 +1899,7 @@ TicketSyncService::FetchHierarchyHop(const TrackerConfig& cfgCopy, const ViewsSt
                 rows.Changed = std::move(downloaded.value());
                 rows.Refused = std::move(refused);
                 // A key the roster listed that came back with no row, or that the tracker refused, is not proven
-                // gone (a refusal of a roster-listed key is never authoritative): the walk must not purge on its
+                // gone (a refusal of a roster-listed key is never authoritative): no row leaves the pane on its
                 // strength. The refused keys are still named in the warning.
                 rows.Incomplete = !rows.Refused.empty() || set.ToFetch.size() > rows.Changed.size();
                 return HopResult::Ok(std::move(rows));

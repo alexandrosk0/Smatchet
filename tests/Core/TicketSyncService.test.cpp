@@ -312,6 +312,30 @@ TEST_CASE("TicketSyncService::ApplyIssueFetchPack carries the saved comment thre
     CHECK(got.GetFieldValue("comment").empty());
 }
 
+TEST_CASE("TicketSyncService::ApplyIssueFetchPack keeps the board values when the board was not read (#2934)") {
+    const auto withBoard = [](CachedTicket t, const std::string& priority) {
+        t.fieldValues["pv2.priority"] = priority;
+        return t;
+    };
+    FakeTicketSyncDeps deps;
+    deps.ActiveTicketsImpl.push_back(withBoard(MakeTicket("ABC-1"), "High"));
+    deps.ActiveTicketsImpl.push_back(withBoard(MakeTicket("ABC-2"), "Low"));
+    TicketSyncService svc(deps);
+
+    TrackerIssueFetchPack pack;
+    pack.Tickets.push_back(MakeTicket("ABC-1", "renamed"));     // no board field at all: not read
+    pack.Tickets.push_back(withBoard(MakeTicket("ABC-2"), "")); // read, and cleared on the board
+    pack.FullSyncCompleted = false;
+    svc.ApplyIssueFetchPack(pack);
+
+    CachedTicket got;
+    REQUIRE(deps.CacheImpl->TryGetTicket("Jira", "ABC-1", got));
+    CHECK(got.fieldValues["summary"] == "renamed");
+    CHECK(got.GetFieldValue("pv2.priority") == "High");
+    REQUIRE(deps.CacheImpl->TryGetTicket("Jira", "ABC-2", got));
+    CHECK(got.GetFieldValue("pv2.priority").empty());
+}
+
 TEST_CASE("TicketSyncService streaming apply carries the saved comment thread into cache and memory") {
     FakeTicketSyncDeps deps;
     deps.ActiveTicketsImpl.push_back(WithComments(MakeTicket("STREAM-1"), "1", "blob-1", "[\"thread-1\"]"));
@@ -4378,6 +4402,48 @@ TEST_CASE("A refused sync runs again when what it asks changed (#3008)") {
     TrackerConfig fresh = cfg;
     fresh.ApiToken = "fresh";
     CHECK(changed(fresh, "v1", "bad", false));
+    TrackerConfig saved = cfg; // saving any preference fills in the other trackers' addresses
+    saved.GitHubBaseUrl = "https://api.github.com";
+    saved.PlaneUrl = "https://api.plane.so";
+    CHECK_FALSE(changed(saved, "v1", "bad", true));
+}
+
+TEST_CASE("The connection fingerprint covers each setting of its own tracker, and no other's (#3008)") {
+    using smatchet::sync::TrackerConnectionFingerprint;
+    struct Setting {
+        const char* Tracker;
+        std::string TrackerConfig::*Field;
+    };
+    const Setting settings[] = {{"Jira", &TrackerConfig::Domain},
+                                {"Jira", &TrackerConfig::Email},
+                                {"Jira", &TrackerConfig::ApiToken},
+                                {"Plane", &TrackerConfig::PlaneUrl},
+                                {"Plane", &TrackerConfig::PlaneWorkspaceSlug},
+                                {"Plane", &TrackerConfig::PlaneApiKey},
+                                {"GitHub", &TrackerConfig::GitHubBaseUrl},
+                                {"GitHub", &TrackerConfig::GitHubOwner},
+                                {"GitHub", &TrackerConfig::GitHubRepo},
+                                {"GitHub", &TrackerConfig::GitHubPat},
+                                {"Linear", &TrackerConfig::LinearBaseUrl},
+                                {"Linear", &TrackerConfig::LinearTeamId},
+                                {"Linear", &TrackerConfig::LinearTeamKey},
+                                {"Linear", &TrackerConfig::LinearApiKey}};
+    for (const char* tracker : {"Jira", "Plane", "GitHub", "Linear"}) {
+        TrackerConfig before;
+        before.TrackerType = tracker;
+        for (std::size_t i = 0; i < sizeof(settings) / sizeof(settings[0]); ++i) {
+            CAPTURE(tracker);
+            CAPTURE(i);
+            TrackerConfig after = before;
+            after.*settings[i].Field = "changed";
+            const bool own = std::string(settings[i].Tracker) == tracker;
+            CHECK((TrackerConnectionFingerprint(after) != TrackerConnectionFingerprint(before)) == own);
+        }
+        TrackerConfig project = before;
+        project.GitHubProjectNumber = before.GitHubProjectNumber + 1;
+        CHECK((TrackerConnectionFingerprint(project) != TrackerConnectionFingerprint(before)) ==
+              (std::string(tracker) == "GitHub"));
+    }
 }
 
 TEST_CASE("Recovery sync: at once after a probed loss, else only a failed pane, after its retry window (#2992)") {

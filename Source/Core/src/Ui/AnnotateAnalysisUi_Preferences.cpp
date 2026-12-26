@@ -17,6 +17,7 @@
 #include <ghc/filesystem.hpp>
 
 #include <algorithm>
+#include <cstddef>
 #include <exception>
 #include <functional>
 #include <memory>
@@ -40,8 +41,9 @@ void PersistAnnotateCfg(const char* reason) {
 
 // A path or URL is replaced whole and never carries edge whitespace: a click selects it and the
 // commit trims it. A command template keeps its spaces (`trim` false).
-SmatchetInput::TextOptions SettingFieldOptions(bool trim) {
+SmatchetInput::TextOptions SettingFieldOptions(bool trim, const char* hint = nullptr) {
     SmatchetInput::TextOptions opts;
+    opts.hint = hint;
     opts.selectAllOnFocus = true;
     opts.trimOnCommit = trim;
     return opts;
@@ -49,8 +51,9 @@ SmatchetInput::TextOptions SettingFieldOptions(bool trim) {
 
 // One settings row: the shared text field over the form's std::string, persisted to `cfgField`
 // when an edit ends with a changed value (Enter, Tab, a click away; Esc reverts and saves nothing).
-void DrawSettingTextField(const char* label, std::string& text, std::string& cfgField, const char* reason, bool trim) {
-    if (SmatchetInput::Text(label, text, SettingFieldOptions(trim)).committed && text != cfgField) {
+void DrawSettingTextField(const char* label, std::string& text, std::string& cfgField, const char* reason, bool trim,
+                          const char* hint = nullptr) {
+    if (SmatchetInput::Text(label, text, SettingFieldOptions(trim, hint)).committed && text != cfgField) {
         cfgField = text;
         PersistAnnotateCfg(reason);
     }
@@ -248,6 +251,7 @@ void DrawAnnotateAnalysisFields(PreferencesFilter& filter) {
 
     if (filter.ShowSetting("annotate.analysis.max_frames")) {
         ImGui::InputInt("Max frames", &State().maxFramesVal);
+        ImGui::SetItemTooltip("%s", SmatchetLocalization::T("annotate.max_frames.range", "1 to 500"));
         if (ImGui::IsItemDeactivatedAfterEdit()) {
             State().maxFramesVal = std::max(1, std::min(500, State().maxFramesVal));
             cfg.DefaultMaxFrames = State().maxFramesVal;
@@ -262,6 +266,10 @@ void DrawAnnotateAnalysisFields(PreferencesFilter& filter) {
             cfg.DefaultIgnoreKeywords = SplitIgnoreKeywords(std::string(State().ignoreBuf.data()));
             PersistAnnotateCfg("edit_ignore");
         }
+        ImGui::TextDisabled("%s", SmatchetLocalization::T("annotate.ignore.rule",
+                                                          "Hides every frame whose text, function or path contains one "
+                                                          "of these, for example: Engine/Source, FMemory. Upper and "
+                                                          "lower case are the same."));
     }
 
     if (filter.ShowSetting("annotate.analysis.cache_size")) {
@@ -308,13 +316,15 @@ void DrawAnnotatePerforceFields(PreferencesFilter& filter, const AnnotatePrefsHo
 
     if (filter.ShowSetting("connections.perforce.timelapse_cmd")) {
         DrawSettingTextField("Timelapse command (optional)", State().timeTpl, cfg.TimelapseCommandTemplate,
-                             "edit_timelapse", false);
+                             "edit_timelapse", false, "p4vc.exe timelapse \"{file}\"");
         ImGui::TextDisabled("Placeholders: {file} {line} {cl}");
     }
 
     if (filter.ShowSetting("connections.perforce.change_cmd")) {
         DrawSettingTextField("Changelist command (optional)", State().changeTpl, cfg.ChangeCommandTemplate,
-                             "edit_change", false);
+                             "edit_change", false, "p4vc.exe change {cl}");
+        ImGui::TextDisabled(
+            "%s", SmatchetLocalization::T("annotate.change_cmd.placeholders", "Placeholders: {cl} {file} {line}"));
     }
 
     // One descriptor covers the whole remap-rule editor; its per-row from/to inputs are not
@@ -392,6 +402,41 @@ void DrawAnnotateRemapPreview(const std::vector<PathRemapRule>& remaps) {
     ImGui::TextDisabled("%s", shown.c_str());
 }
 
+// The last rule Remove took out, until the next Remove or the undo; index -1 = none. UI thread only.
+struct RemovedRemap {
+    PathRemapRule rule;
+    int index = -1;
+};
+RemovedRemap g_removedRemap;
+
+// What is wrong with rule `i` (#133), or null.
+const char* RemapRowProblem(const std::vector<PathRemapRule>& remaps, std::size_t i) {
+    switch (CheckPathRemap(remaps, i)) {
+    case PathRemapProblem::NoFrom:
+        return SmatchetLocalization::T("annotate.remap.no_from", "Fill in \"from\": this rule does nothing.");
+    case PathRemapProblem::Repeated:
+        return SmatchetLocalization::T("annotate.remap.duplicate",
+                                       "A rule below has the same \"from\", so this one does nothing.");
+    case PathRemapProblem::None:
+        break;
+    }
+    return nullptr;
+}
+
+// The "from" field of a row, framed in the error colour while the rule has a problem.
+bool DrawRemapFromField(std::string& from, bool bad) {
+    if (bad) {
+        ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 1.0f);
+        ImGui::PushStyleColor(ImGuiCol_Border, SmatchetTheme::GetActiveSemanticColors().ErrorText);
+    }
+    const bool committed = SmatchetInput::Text("from", from, SettingFieldOptions(true, "/build/agent/src")).committed;
+    if (bad) {
+        ImGui::PopStyleColor();
+        ImGui::PopStyleVar();
+    }
+    return committed;
+}
+
 } // namespace
 
 // Path-remap rules editor (per-row from/to + add/remove). Keeps the per-row edit buffers in
@@ -427,13 +472,12 @@ void DrawAnnotatePathRemaps(bool filtering) {
             s_focusFromRow = -1;
         }
         // Edge whitespace is trimmed on commit (ApplyPathRemaps ignores it anyway); a trailing separator is kept.
-        const bool fromDirty =
-            SmatchetInput::Text("from", State().remapBufs[i].from, SettingFieldOptions(true)).committed &&
-            State().remapBufs[i].from != remaps[i].FromPrefix;
+        const bool fromDirty = DrawRemapFromField(State().remapBufs[i].from, RemapRowProblem(remaps, i) != nullptr) &&
+                               State().remapBufs[i].from != remaps[i].FromPrefix;
         ImGui::SameLine();
         ImGui::SetNextItemWidth(220.f);
         const SmatchetInput::TextResult toEdit =
-            SmatchetInput::Text("to", State().remapBufs[i].to, SettingFieldOptions(true));
+            SmatchetInput::Text("to", State().remapBufs[i].to, SettingFieldOptions(true, "D:/Work/Game"));
         const bool toDirty = toEdit.committed && State().remapBufs[i].to != remaps[i].ToPrefix;
         // Enter in the last row's "to", with both halves filled, starts the next rule.
         if (toEdit.enterCommitted && i + 1 == remaps.size() && !State().remapBufs[i].from.empty() &&
@@ -443,6 +487,11 @@ void DrawAnnotatePathRemaps(bool filtering) {
         ImGui::SameLine();
         const bool remove = ImGui::Button("Remove");
         ImGui::PopID();
+        if (const char* problem = RemapRowProblem(remaps, i)) {
+            ImGui::PushStyleColor(ImGuiCol_Text, SmatchetTheme::GetActiveSemanticColors().ErrorText);
+            ImGui::TextWrapped("%s", problem);
+            ImGui::PopStyleColor();
+        }
         if (fromDirty || toDirty) {
             remaps[i].FromPrefix = State().remapBufs[i].from;
             remaps[i].ToPrefix = State().remapBufs[i].to;
@@ -453,6 +502,8 @@ void DrawAnnotatePathRemaps(bool filtering) {
         }
     }
     if (removeIdx >= 0) {
+        g_removedRemap.rule = remaps[static_cast<std::size_t>(removeIdx)];
+        g_removedRemap.index = removeIdx;
         remaps.erase(remaps.begin() + removeIdx);
         State().remapBufs.erase(State().remapBufs.begin() + removeIdx);
         PersistAnnotateCfg("remove_remap");
@@ -469,6 +520,19 @@ void DrawAnnotatePathRemaps(bool filtering) {
         State().remapBufs.push_back(RemapEditBuf{});
         s_focusFromRow = static_cast<int>(remaps.size()) - 1;
         PersistAnnotateCfg("add_remap");
+    }
+    if (g_removedRemap.index >= 0) {
+        ImGui::SameLine();
+        if (ImGui::Button(SmatchetLocalization::T("annotate.remap.undo_remove", "Undo remove"))) {
+            const std::size_t at = (std::min)(static_cast<std::size_t>(g_removedRemap.index), remaps.size());
+            RemapEditBuf row;
+            row.from = g_removedRemap.rule.FromPrefix;
+            row.to = g_removedRemap.rule.ToPrefix;
+            State().remapBufs.insert(State().remapBufs.begin() + static_cast<std::ptrdiff_t>(at), row);
+            remaps.insert(remaps.begin() + static_cast<std::ptrdiff_t>(at), g_removedRemap.rule);
+            g_removedRemap = RemovedRemap();
+            PersistAnnotateCfg("restore_remap");
+        }
     }
     DrawAnnotateRemapPreview(remaps);
 }
@@ -521,6 +585,7 @@ extern "C" void SmatchetUiTestAnnotateRemapsEnd() {
     State().annotateCfg.PathRemaps = AnnotateInternal::g_uiTestRemapStash;
     State().remapBufs.clear(); // re-seeded from the rules on the next draw
     State().remapPreviewSample.clear();
+    AnnotateInternal::g_removedRemap = AnnotateInternal::RemovedRemap();
     AnnotateInternal::g_uiTestRemapStash.clear();
     AnnotateInternal::PersistAnnotateCfg("ui_test_restore");
 }

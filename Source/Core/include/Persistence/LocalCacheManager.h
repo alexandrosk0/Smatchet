@@ -393,6 +393,9 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     /// Write one ticket's rows via the cached prepared statements. The caller owns the enclosing
     /// SQLite::Transaction (SaveTicket / SaveTickets). See the .cpp.
     void writeTicketRows_(const ConnGuard& guard, const std::string& backendKey, const CachedTicket& ticket);
+    /// The project-board values stored for one ticket (LazyEnrichmentCarryForwardPure.h).
+    std::vector<std::pair<std::string, std::string>>
+    readBoardFields_(const ConnGuard& guard, const std::string& backendKey, const std::string& ticketId);
     /// Read one ticket's rows (false when absent); no transaction needed.
     bool readTicketRows_(const ConnGuard& guard, const std::string& backendKey, const std::string& ticketId,
                          CachedTicket& out);
@@ -497,6 +500,7 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     std::unique_ptr<SQLite::Statement> stmt_save_insert_rich_;
     std::unique_ptr<SQLite::Statement> stmt_get_exists_;
     std::unique_ptr<SQLite::Statement> stmt_get_fields_;
+    std::unique_ptr<SQLite::Statement> stmt_get_board_fields_;
     std::unique_ptr<SQLite::Statement> stmt_get_rich_;
     std::unique_ptr<SQLite::Statement> stmt_get_exists_in_; // IN-list forms for readTicketRowsChunk_
     std::unique_ptr<SQLite::Statement> stmt_get_fields_in_;

@@ -459,6 +459,7 @@ TEST_CASE("TranslateJqlToGitHubSearch — key clause populates KeyFilter, no que
     const auto r = TranslateJqlToGitHubSearch("key = \"alexandrosk0/Smatchet#42\"", "", "");
     CHECK(r.Ok);
     CHECK(r.KeyFilter == "alexandrosk0/Smatchet#42");
+    CHECK(r.IncludePullRequests); // the number can be a pull request's
     CHECK(r.Query.empty());
     CHECK(r.Warning.empty());
 }
@@ -488,4 +489,111 @@ TEST_CASE("TranslateJqlToGitHubSearch — key clause composes with other clauses
     CHECK(r.Ok);
     CHECK(r.KeyFilter == "o/r#7");
     CHECK(r.Query == "is:open");
+}
+
+// #3022 — native GitHub `state:` qualifier. It used to be dropped as an unsupported JQL field, so a
+// `state:open` view also returned closed issues, and the warning turned the change probe off.
+
+TEST_CASE("TranslateJqlToGitHubSearch — state:open / state:closed filter like is: (#3022)") {
+    const auto open = TranslateJqlToGitHubSearch("state:open", "", "");
+    CHECK(open.Ok);
+    CHECK(open.Query == "is:open");
+    CHECK(open.Warning.empty());
+
+    const auto closed = TranslateJqlToGitHubSearch("STATE:CLOSED", "", "");
+    CHECK(closed.Ok);
+    CHECK(closed.Query == "is:closed");
+    CHECK(closed.Warning.empty());
+}
+
+TEST_CASE("TranslateJqlToGitHubSearch — state: combines with is:issue / is:pr (#3022)") {
+    const auto issues = TranslateJqlToGitHubSearch("is:issue state:open", "o", "r");
+    CHECK(issues.Query == "repo:o/r is:issue is:open");
+    CHECK(issues.IncludePullRequests == false);
+    CHECK(issues.Warning.empty());
+
+    const auto prs = TranslateJqlToGitHubSearch("is:pr state:closed", "o", "r");
+    CHECK(prs.Query == "repo:o/r is:pr is:closed");
+    CHECK(prs.IncludePullRequests == true);
+    CHECK(prs.Warning.empty());
+}
+
+TEST_CASE("TranslateJqlToGitHubSearch — state != inverts (#3022)") {
+    CHECK(TranslateJqlToGitHubSearch("state != closed", "", "").Query == "is:open");
+    CHECK(TranslateJqlToGitHubSearch("state != open", "", "").Query == "is:closed");
+}
+
+TEST_CASE("TranslateJqlToGitHubSearch — >= and <= are not read as = (#3022)") {
+    for (const char* q : {"state >= open", "state <= closed", "status >= open"}) {
+        CAPTURE(q);
+        const auto r = TranslateJqlToGitHubSearch(q, "", "");
+        CHECK(r.Query.empty());
+        CHECK_FALSE(r.Warning.empty());
+    }
+}
+
+TEST_CASE("TranslateJqlToGitHubSearch — state: on a commits-only view warns (#3022)") {
+    // Commit rows come from the REST commit list, which takes no state filter. Without a warning the
+    // change probe would treat the unfiltered fetch as a filtered one.
+    // `status` and `is:` ask for the same filter; the status chip rewrites `state:` into `status`.
+    for (const char* q : {"type:commit state:open", "state:closed type:commit", "type:commit status = \"Closed\"",
+                          "type:commit is:open"}) {
+        CAPTURE(q);
+        const auto r = TranslateJqlToGitHubSearch(q, "o", "r");
+        CHECK(r.IncludeCommits == true);
+        CHECK(Contains(r.Warning, "state"));
+    }
+    // type:all also runs the issue search, where the state filter does apply.
+    CHECK(TranslateJqlToGitHubSearch("type:all state:open", "o", "r").Warning.empty());
+}
+
+TEST_CASE("TranslateJqlToGitHubSearch — state takes open / closed only (#3022)") {
+    // `state:` is GitHub syntax, not a workflow status, so the JQL status names do not apply to it.
+    for (const char* q : {"state:done", "state:bogus", "state ~ open"}) {
+        CAPTURE(q);
+        const auto r = TranslateJqlToGitHubSearch(q, "", "");
+        CHECK(r.Query.empty());
+        CHECK(Contains(r.Warning, "state"));
+    }
+}
+
+TEST_CASE("TranslateJqlToGitHubSearch — state: next to values with punctuation (#3022, #2942)") {
+    const auto mixed = TranslateJqlToGitHubSearch("is:issue state:open label:area:ui label:C++", "o", "r");
+    CHECK(mixed.Query == "repo:o/r is:issue is:open label:\"area:ui\" label:\"C++\"");
+    CHECK(mixed.Warning.empty());
+
+    // A value is read whole, so one that only starts with a known state is unknown, not cut down to it.
+    // After an operator, `>=` starts a value; between a field and a value it is an operator.
+    for (const char* q : {"state:open/closed", "state:>=open", "labels >= C++"}) {
+        CAPTURE(q);
+        const auto r = TranslateJqlToGitHubSearch(q, "", "");
+        CHECK(r.Query.empty());
+        CHECK_FALSE(r.Warning.empty());
+    }
+    CHECK(TranslateJqlToGitHubSearch("label:>=5", "", "").Query == "label:\">=5\"");
+}
+
+// #2942 — an unquoted value was cut at the first character that is no identifier character.
+TEST_CASE("TranslateJqlToGitHubSearch — an unquoted value keeps / + : and non-ASCII letters (#2942)") {
+    const auto query = [](const std::string& q) {
+        const auto r = TranslateJqlToGitHubSearch(q, "", "");
+        CAPTURE(q);
+        CHECK(r.Ok);
+        CHECK(r.Warning.empty());
+        return r.Query;
+    };
+    CHECK(query("label:kind/bug") == "label:kind/bug");
+    CHECK(query("label:C++") == "label:\"C++\"");
+    CHECK(query("label:area:ui") == "label:\"area:ui\"");
+    CHECK(query("labels = \xC3\xBC"
+                "bung is:open") == "label:\"\xC3\xBC"
+                                   "bung\" is:open");
+    CHECK(query("author:app/dependabot") == "author:app/dependabot");
+    // A text to search for never becomes a qualifier or an exclusion, typed with or without quotes.
+    CHECK(query("text ~ is:closed") == "\"is:closed\"");
+    CHECK(query("text ~ \"repo:other/x\"") == "\"repo:other/x\"");
+    CHECK(query("summary ~ -foo") == "\"-foo\"");
+    CHECK(query("assignee = \"*\"") == "assignee:*"); // assigned to anyone
+    // What ends a value: a space, a comma, a closing parenthesis. currentUser() is still a call.
+    CHECK(query("(label:C++) AND assignee = currentUser()") == "label:\"C++\" assignee:@me");
 }

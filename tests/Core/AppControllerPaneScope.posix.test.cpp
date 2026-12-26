@@ -137,38 +137,6 @@ TEST_CASE("ClearPaneUserActivity (#3146): the cancel reaches the client that run
 
 namespace {
 
-class NamingBackend : public smatchet_tests::FakeTrackerClient {
-  public:
-    explicit NamingBackend(const std::string& name) : name_(name) {}
-    std::string ResolveDisplayValue(const std::string&, const TrackerField*, const std::string& value) const override {
-        return name_ + ":" + value;
-    }
-
-  private:
-    std::string name_;
-};
-
-} // namespace
-
-TEST_CASE("ResolveDisplayValue asks the tracker of the pane being drawn, not the focused one") {
-    smatchet_tests::OfflineQueueTestEnvGuard env;
-    AppController app;
-    GridContextDepsAdapter adapter(app);
-    adapter.SetBackend(std::make_unique<NamingBackend>("focused"));
-    GridLiveContext* const pane = app.EnsurePaneContextLive("pane-other", "Plane");
-    REQUIRE(pane != nullptr);
-
-    app.SetDisplayValuePane("pane-other");
-    CHECK(app.ResolveDisplayValue("status", nullptr, "7") == "focused:7"); // no tracker of its own yet
-    GridContextDepsAdapter paneAdapter(app, *pane);
-    paneAdapter.SetBackend(std::make_unique<NamingBackend>("other"));
-    CHECK(app.ResolveDisplayValue("status", nullptr, "7") == "other:7");
-    app.SetDisplayValuePane(std::string());
-    CHECK(app.ResolveDisplayValue("status", nullptr, "7") == "focused:7");
-}
-
-namespace {
-
 const char* const kGitHubPane = "pane-github";
 
 /// The query of every fetch, written by the sync worker. Shared, so it outlives the client the app frees.

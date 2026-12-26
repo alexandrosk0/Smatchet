@@ -49,6 +49,7 @@
 #include "imgui.h"
 #include "Logger.h"
 #include "Lua/LuaSandboxedFunctionLoad.h"
+#include "Lua/LuaSourceLoad.h"
 #include "LuaImagePathPolicyPure.h"
 #include "LuaScenarioProviderNamePure.h"
 #include "LuaScriptLibraryService.h"
@@ -600,8 +601,9 @@ bool AppController::TryRenderCachedLuaField(const std::string& fieldId, const Ca
         return false;
 
     const bool catalogReadOnly = fieldMeta ? fieldMeta->ReadOnly : false;
-    const bool editMetaReadOnly = !CanEditFieldForIssue(ticket.id, fieldId, fieldMeta);
-    const bool isReadOnly = catalogReadOnly || editMetaReadOnly || !allowEdits;
+    // `allowEdits` already holds the tracker's per-issue answer, asked of the drawing pane's own tracker. Asking again
+    // here would ask the focused pane's.
+    const bool isReadOnly = catalogReadOnly || !allowEdits;
     const std::string fieldName = fieldMeta ? fieldMeta->Name : std::string();
     const int intAvailWidth = static_cast<int>(std::lround(availWidth));
     const std::uint64_t curProviderGen = luaProviderGen_.load();
@@ -898,19 +900,19 @@ std::string AppController::ExecuteLuaMcpTool(const std::string& name, const std:
     // (declared AFTER callState so its protected_function members tear down BEFORE the
     // state — the protected_function-before-state invariant). The rebuilt callback is
     // bound to callState; nothing here touches `lua`.
-    sol::state callState;
+    smatchet::lua::LimitedLuaState callState;
     impl_->PrepareFreshLuaState(callState);
     std::vector<smatchet::lua::McpToolDefinition> localTools;
 
     sol::table mcpTbl = callState["mcp"];
     if (mcpTbl.valid()) {
         std::vector<smatchet::lua::McpToolDefinition>* sink = &localTools;
-        mcpTbl.set_function("register_tool", [sink](sol::table def, sol::function cb) {
-            if (!def.valid() || !cb.valid()) {
+        mcpTbl.set_function("register_tool", [sink](sol::object def, sol::function cb) {
+            if (!smatchet::lua::IsLuaTable(def) || !cb.valid()) {
                 return;
             }
             smatchet::lua::McpToolDefinition d;
-            AppController::Impl::ParseMcpToolDef(def, d);
+            AppController::Impl::ParseMcpToolDef(def.as<sol::table>(), d);
             d.callback = sol::protected_function(std::move(cb));
             sink->erase(std::remove_if(sink->begin(), sink->end(),
                                        [&](const smatchet::lua::McpToolDefinition& x) { return x.name == d.name; }),
@@ -920,7 +922,12 @@ std::string AppController::ExecuteLuaMcpTool(const std::string& name, const std:
     }
 
     sol::environment sandbox = CreateSandboxEnvironment(callState);
-    impl_->ReplayActiveSetupScripts(callState, sandbox);
+    const std::string refusal = impl_->ReplayActiveSetupScripts(callState, sandbox);
+    if (!refusal.empty()) {
+        outError = "Tool " + refusal;
+        LOG_TRACE("ExecuteLuaMcpTool: setup_stopped name=%s", name.c_str());
+        return "";
+    }
 
     sol::protected_function callback;
     for (auto& t : localTools) {
@@ -997,7 +1004,7 @@ std::string AppController::ExecuteLuaSnippetForMcp(const std::string& code, cons
 
     // Fresh per-call state: this runs on an httplib worker thread, while the main
     // `lua` state is driven by the UI thread. Never share a lua_State across threads.
-    sol::state callState;
+    smatchet::lua::LimitedLuaState callState;
     impl_->PrepareFreshLuaState(callState);
     sol::environment sandbox = CreateSandboxEnvironment(callState);
     sandbox["args"] = JsonToLua(callState, args);
@@ -1062,13 +1069,9 @@ bool AppController::ExecuteLuaConsoleSnippet(const std::string& code, std::strin
     sol::protected_function func = script;
     sandbox.set_on(func);
 
-    lua_sethook(
-        lua.lua_state(), [](lua_State* L, lua_Debug* /*ar*/) { luaL_error(L, "Script execution timeout exceeded."); },
-        LUA_MASKCOUNT, 100000);
-
+    const LuaHookGuard hook(lua);
     FieldEditAuditSource::ScopedOverride luaSource(FieldEditAuditSource::kLua);
     sol::protected_function_result result = func();
-    lua_sethook(lua.lua_state(), nullptr, 0, 0);
 
     if (!result.valid()) {
         sol::error e = result;
@@ -1118,9 +1121,8 @@ std::string AppController::ExecuteLuaScriptForMcp(const std::string& scriptName,
     }
     // Consent gate: MCP runs on an httplib worker → non-interactive, fail closed. An unapproved
     // Scripts/*.lua cannot be run by name via the MCP run_lua(mode="script") surface.
-    std::string consentReason;
-    if (!IsLuaScriptConsented(path, /*interactive=*/false, consentReason)) {
-        outError = consentReason;
+    std::string bytes;
+    if (!luaScriptLibrary().ReadConsentedLuaScript(path, bytes, outError)) {
         LOG_TRACE("ExecuteLuaScriptForMcp: consent_blocked path=%s", path.c_str());
         return "";
     }
@@ -1134,12 +1136,12 @@ std::string AppController::ExecuteLuaScriptForMcp(const std::string& scriptName,
 
     // Fresh per-call state: runs on an httplib worker thread; the main `lua` state
     // is the UI thread's. Never share a lua_State across threads.
-    sol::state callState;
+    smatchet::lua::LimitedLuaState callState;
     impl_->PrepareFreshLuaState(callState);
     sol::environment sandbox = CreateSandboxEnvironment(callState);
     sandbox["args"] = JsonToLua(callState, args);
 
-    sol::load_result script = callState.load_file(path, kLuaSourceTextOnly);
+    sol::load_result script = smatchet::lua::LoadLuaSourceBytes(callState, bytes, path);
     if (!script.valid()) {
         sol::error err = script;
         outError = err.what();

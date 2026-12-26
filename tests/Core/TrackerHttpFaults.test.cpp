@@ -9,6 +9,7 @@
 // The pure-unit half (classify table + predicate semantics, no socket) is in
 // TrackerHttpRetry.test.cpp.
 
+#include "CappedHttpRequest.h"
 #include "JiraCatalogHttpFixture.h"
 #include "TrackerHttpClient.h"
 #include "TrackerHttpUtils.h"
@@ -125,4 +126,39 @@ TEST_CASE("TrackerGetJson keeps the kind of every failure") {
         REQUIRE(good.has_value());
         CHECK(good.value().value("n", 0) == 1);
     }
+}
+
+TEST_CASE("An answer over the limit is dropped and keeps its status") {
+    JiraCatalogHttpFixture fx;
+    fx.ScriptRaw("/big", 200, std::string(200u * 1024u, 'x'), "text/plain", "GET");
+    const std::string url = Url(fx, "/big");
+    const auto send = [&url](const cpr::WriteCallback& writeCb) { return cpr::Get(cpr::Url{url}, writeCb); };
+
+    const cpr::Response over = SendWithAnswerLimit(send, 100u * 1024u);
+    CHECK(over.status_code == 200);
+    CHECK(over.text.empty());
+    CHECK(over.error.code != cpr::ErrorCode::OK);
+    CHECK(over.error.message.find("larger than") != std::string::npos);
+
+    const cpr::Response fits = SendWithAnswerLimit(send, 200u * 1024u);
+    CHECK(fits.error.code == cpr::ErrorCode::OK);
+    CHECK(fits.text.size() == 200u * 1024u);
+}
+
+TEST_CASE("A tracker answer over the limit is a parse failure and is requested once") {
+    JiraCatalogHttpFixture fx;
+    fx.ScriptRaw("/big", 200, std::string(kMaxHttpAnswerBytes + 1, ' '), "application/json", "GET");
+    fx.ScriptRaw("/big", 201, std::string(kMaxHttpAnswerBytes + 1, ' '), "application/json", "POST");
+    const TrackerConfig cfg = fx.Config();
+
+    const auto got = TrackerGetJson("test", Url(fx, "/big"), BuildTrackerHeaders(cfg), "Reading");
+    REQUIRE_FALSE(static_cast<bool>(got));
+    CHECK(got.error().Kind == TrackerErrorKind::Parse);
+    CHECK(fx.RequestCount("/big") == 1);
+
+    // The create was accepted: it keeps its status and is not sent again.
+    const cpr::Response created = TrackerPostLogged("test", Url(fx, "/big"), BuildTrackerHeaders(cfg, true), "{}");
+    CHECK(created.status_code == 201);
+    CHECK(created.text.empty());
+    CHECK(fx.RequestCount("/big") == 2);
 }

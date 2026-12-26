@@ -8,15 +8,20 @@
 // real config file.
 // Characterization tests — they pin CURRENT behaviour of the shipped shell.
 
+#include "FieldEditPipelineService.h"
 #include "GitHubClient.h"
 #include "HttpRequestCapture.h"
+#include "IssueDraft.h"
 #include "JiraCatalogHttpFixture.h"
+#include "Sync/ChangeMonitorRosterProbe.h"
 #include "TestEnvGuard.h"
+#include "TrackerQuerySuggestCommon.h"
 
 #include <doctest/doctest.h>
 
 #include <nlohmann/json.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <string>
 #include <vector>
@@ -28,15 +33,17 @@ namespace {
 // A TrackerConfig pointed at the loopback. Per issue #979 the live cfg wins over the
 // ctor snapshot, so tests construct the client with a bogus ctor base URL to prove the
 // cfg-resolution path is the one hitting the wire.
-TrackerConfig GitHubConfig(const JiraCatalogHttpFixture& fx) {
+TrackerConfig GitHubConfigOnPort(int port) {
     TrackerConfig cfg;
     cfg.TrackerType = "github";
-    cfg.GitHubBaseUrl = "http://127.0.0.1:" + std::to_string(fx.Port());
+    cfg.GitHubBaseUrl = "http://127.0.0.1:" + std::to_string(port);
     cfg.GitHubPat = "live-pat";
     cfg.GitHubOwner = "o";
     cfg.GitHubRepo = "r";
     return cfg;
 }
+
+TrackerConfig GitHubConfig(const JiraCatalogHttpFixture& fx) { return GitHubConfigOnPort(fx.Port()); }
 
 nlohmann::json SinglePageSearch() {
     return nlohmann::json{
@@ -93,10 +100,68 @@ TEST_CASE("GitHub probe — /rate_limit status → reachability-kind classificat
     }
     SUBCASE("404 is a base-URL config error, not TransportDown") {
         fx.ScriptStatus("/rate_limit", 404);
+        fx.ScriptStatus("/user", 404);
         const TrackerReachabilityProbeResult r = client.ProbeReachability(cfg);
         CHECK(r.Kind == TrackerReachabilityProbeKind::ReachableAuthOrConfigError);
         CHECK(r.Diagnostic.find("check Base URL") != std::string::npos);
     }
+    SUBCASE("429 says rate limited, not a wrong Base URL") {
+        fx.ScriptStatus("/rate_limit", 429);
+        const TrackerReachabilityProbeResult r = client.ProbeReachability(cfg);
+        CHECK(r.Kind == TrackerReachabilityProbeKind::ServiceUnavailable);
+        CHECK(r.Diagnostic.find("rate limited") != std::string::npos);
+        CHECK(r.Diagnostic.find("Base URL") == std::string::npos);
+        CHECK(fx.RequestCount("/user") == 0);
+    }
+}
+
+TEST_CASE("GitHub probe — an Enterprise Server with rate limits off is judged by /user (#3316)") {
+    JiraCatalogHttpFixture fx;
+    GitHubClient client("http://bogus.invalid", "ctor-pat");
+    const TrackerConfig cfg = GitHubConfig(fx);
+    fx.ScriptRaw("/rate_limit", 404, R"({"message":"Rate limiting is not enabled."})", "application/json");
+
+    SUBCASE("a valid token connects") {
+        fx.ScriptJson("/user", nlohmann::json{{"login", "octocat"}});
+        const TrackerReachabilityProbeResult r = client.ProbeReachability(cfg);
+        CHECK(r.Kind == TrackerReachabilityProbeKind::AuthenticatedReachable);
+    }
+    SUBCASE("an expired token is an auth error") {
+        fx.ScriptStatus("/user", 401);
+        const TrackerReachabilityProbeResult r = client.ProbeReachability(cfg);
+        CHECK(r.Kind == TrackerReachabilityProbeKind::ReachableAuthOrConfigError);
+        CHECK(r.Diagnostic.find("invalid or expired PAT") != std::string::npos);
+    }
+    SUBCASE("a 200 page that is not GitHub's stays a Base URL error") {
+        fx.ScriptRaw("/user", 200, "<html>login</html>", "text/html");
+        const TrackerReachabilityProbeResult r = client.ProbeReachability(cfg);
+        CHECK(r.Kind == TrackerReachabilityProbeKind::ReachableAuthOrConfigError);
+        CHECK(r.Diagnostic.find("check Base URL") != std::string::npos);
+    }
+    CHECK(fx.RequestCount("/user") == 1);
+}
+
+TEST_CASE("GitHub catalog — every built-in field an issue lets you edit can wait in the offline queue (#3299)") {
+    GitHubClient client("http://bogus.invalid", "pat");
+    TrackerConfig cfg; // no board configured, so neither call goes to the network
+    cfg.TrackerType = "github";
+    cfg.GitHubPat = "pat";
+    const auto catalog = client.FetchFieldCatalog(cfg, "o/r");
+    REQUIRE(catalog);
+    const auto editMeta = client.FetchIssueEditMeta(cfg, "o/r#7");
+    REQUIRE(editMeta);
+
+    int editable = 0;
+    for (const TrackerField& field : catalog.value().Fields) {
+        CAPTURE(field.Id);
+        const auto it = editMeta.value().find(field.Id);
+        const bool canEdit = it != editMeta.value().end() && it->second;
+        CHECK(FieldEditPipelineService::FieldEditSupportsOfflineQueue(field) == canEdit);
+        editable += canEdit ? 1 : 0;
+        // GitHub has no user search and no membersOf(), so the query box must not offer them.
+        CHECK_FALSE(tracker_query_suggest::IsQueryUserField(field));
+    }
+    CHECK(editable == 6);
 }
 
 TEST_CASE("GitHub comment post — wire shape and error taxonomy") {
@@ -134,12 +199,34 @@ TEST_CASE("GitHub comment post — wire shape and error taxonomy") {
         CHECK(err.Kind == TrackerErrorKind::Auth);
         CHECK(fx.RequestCount(commentsPath) == 0);
     }
+    SUBCASE("a 403 with Retry-After is a rate limit, so a queued comment is sent again (#2937)") {
+        fx.ScriptRaw(commentsPath, 403, R"({"message":"secondary rate limit"})", "application/json", "POST",
+                     httplib::Headers{{"Retry-After", "1"}});
+        const TrackerError err = client.AddIssueCommentPlain(cfg, "o/r#7", "text");
+        CHECK(err.Kind == TrackerErrorKind::RateLimited);
+        CHECK(err.IsRetryable());
+    }
     SUBCASE("422 maps to InvalidRequest carrying the extracted GitHub message") {
         fx.ScriptRaw(commentsPath, 422, R"({"message":"Validation Failed"})", "application/json", "POST");
         const TrackerError err = client.AddIssueCommentPlain(cfg, "o/r#7", "text");
         CHECK(err.Kind == TrackerErrorKind::InvalidRequest);
         CHECK(err.Detail == "Validation Failed");
     }
+}
+
+TEST_CASE("GitHub create — a project key that is no plain owner/repo is refused before any request (#3329)") {
+    GitHubClient client("http://bogus.invalid", "ctor-pat");
+    IssueDraft draft;
+    draft.FieldValues["summary"] = "t";
+    for (const char* key : {"o/r/../../user", "../r", "o/..", "o/r?x=1", "o/r#1", "o r/x", "o/", "/r"}) {
+        CAPTURE(key);
+        draft.ProjectKey = key;
+        const auto payload = client.BuildCreatePayload(draft, {});
+        REQUIRE_FALSE(payload.has_value());
+        CHECK(payload.error().Kind == TrackerErrorKind::InvalidRequest);
+    }
+    draft.ProjectKey = "my-org/my.repo_1";
+    CHECK(client.BuildCreatePayload(draft, {}).has_value());
 }
 
 TEST_CASE("GitHub streamed fetch — the class shim wires pages, summary, and live-cfg auth") {
@@ -285,12 +372,28 @@ TEST_CASE("GitHub streamed fetch — a cancel drops the batch, a failed page fil
     int batches = 0;
     const auto onBatch = [&batches](std::vector<CachedTicket>&&) { ++batches; };
 
-    SUBCASE("cancelled before the page is posted: counted, not posted") {
+    SUBCASE("cancelled before the first page: no request, no error, no full sync (#2919)") {
         fx.ScriptJson("/graphql", SinglePageSearch(), "POST");
         const TrackerIssueFetchSummary summary =
             client.FetchIssuesStreamed(onBatch, []() { return true; }, &cfg, nullptr);
         CHECK(batches == 0);
-        CHECK(summary.FetchedCount == 1);
+        CHECK(fx.RequestCount("/graphql") == 0);
+        CHECK(summary.FetchError.empty());
+        CHECK_FALSE(summary.FullSyncCompleted);
+    }
+    SUBCASE("cancelled while the page is on its way: the page is not posted") {
+        std::atomic<bool> cancelled{false};
+        fx.ScriptHandler(
+            "/graphql",
+            [&cancelled](const httplib::Request&) {
+                cancelled = true;
+                return SinglePageSearch();
+            },
+            "POST");
+        const TrackerIssueFetchSummary summary =
+            client.FetchIssuesStreamed(onBatch, [&cancelled]() { return cancelled.load(); }, &cfg, nullptr);
+        CHECK(batches == 0);
+        CHECK_FALSE(summary.FullSyncCompleted);
     }
     SUBCASE("401: error text and its kind reach the summary") {
         fx.ScriptStatus("/graphql", 401, "POST");
@@ -324,4 +427,175 @@ TEST_CASE("GitHub changed-since probe — a complete list with a warning is used
         fx.ScriptJson("/graphql", page, "POST");
         CHECK_FALSE(probe().has_value());
     }
+}
+
+namespace {
+
+// One changed-since monitor cycle (Sync/ChangeMonitorRosterProbe.h) of a real client at the loopback.
+struct GitHubMonitorCycle {
+    bool Applied = false;
+    bool AddNewRows = false;
+    std::vector<CachedTicket> Fetched;
+    std::vector<smatchet::MembershipRemovalVerdict> Verdicts;
+
+    GitHubMonitorCycle(TrackerConfig cfg, const std::string& query, const std::vector<std::string>& residentKeys) {
+        cfg.JqlQuery = query;
+        GitHubClient client("http://bogus.invalid", "ctor-pat");
+        Applied =
+            smatchet::sync::RunChangeProbeCycle(client, cfg, ViewsStore(), /*useRoster=*/false, {}, residentKeys,
+                                                std::chrono::seconds(120), {}, "pane", Fetched, Verdicts, AddNewRows);
+    }
+};
+
+const std::string kMonitorSearchPath = "/graphql";
+const std::string kMonitorCommitsPath = "/repos/o/r/commits";
+
+// The view holds issue 5 and one new commit; issue 9 was closed, issue 10 was deleted.
+void ScriptMonitorCycle(JiraCatalogHttpFixture& fx) {
+    fx.ScriptJson(kMonitorSearchPath, SinglePageSearch(), "POST");
+    fx.ScriptJson(kMonitorCommitsPath,
+                  nlohmann::json::array({nlohmann::json{{"sha", "newsha"}, {"commit", {{"message", "m"}}}}}));
+    fx.ScriptJson("/repos/o/r/issues/9", nlohmann::json{{"number", 9}, {"title", "nine"}, {"state", "closed"}});
+    fx.ScriptRaw("/repos/o/r/issues/10", 404, "{}", "application/json");
+}
+
+} // namespace
+
+TEST_CASE("GitHub change monitor — an issue that left the view is reported, with or without commit rows") {
+    JiraCatalogHttpFixture fx;
+    ScriptMonitorCycle(fx);
+    const std::vector<std::string> queries{"is:issue is:open", "type:all is:open", "type = any", "type:all"};
+    for (const std::string& query : queries) {
+        CAPTURE(query);
+        const GitHubMonitorCycle cycle(GitHubConfig(fx), query, {"o/r#5", "o/r#9", "o/r#10"});
+        CHECK(cycle.Applied);
+        CHECK_FALSE(cycle.AddNewRows);
+        REQUIRE_FALSE(cycle.Fetched.empty());
+        CHECK(cycle.Fetched[0].id == "o/r#5");
+        REQUIRE(cycle.Verdicts.size() == 2);
+        CHECK(cycle.Verdicts[0].issueKey == "o/r#9");
+        CHECK(cycle.Verdicts[0].stillExists);
+        CHECK(cycle.Verdicts[1].issueKey == "o/r#10");
+        CHECK_FALSE(cycle.Verdicts[1].stillExists);
+    }
+}
+
+TEST_CASE("GitHub change monitor — an unreachable tracker skips the cycle and removes nothing") {
+    TrackerConfig cfg = GitHubConfigOnPort(1); // a closed port; one that was just released could be taken again
+    const std::vector<std::string> queries{"is:issue is:open", "type:all"};
+    for (const std::string& query : queries) {
+        CAPTURE(query);
+        const GitHubMonitorCycle cycle(cfg, query, {"o/r#5", "o/r@oldsha"});
+        CHECK_FALSE(cycle.Applied);
+        CHECK(cycle.Fetched.empty());
+        CHECK(cycle.Verdicts.empty());
+
+        cfg.JqlQuery = query;
+        GitHubClient client("http://bogus.invalid", "ctor-pat");
+        const auto probe = client.FetchIssuesChangedSince(cfg, ViewsStore(), std::chrono::seconds(120), {});
+        REQUIRE_FALSE(probe);
+        CHECK(probe.error().Kind == TrackerErrorKind::Transport);
+    }
+}
+
+TEST_CASE("GitHub change monitor — a commit that left the latest page is not removed (#3022)") {
+    JiraCatalogHttpFixture fx;
+    ScriptMonitorCycle(fx);
+
+    SUBCASE("mixed views: only the issue is reported, and the probe asks for no commits") {
+        // More old commits than one cycle may probe: they must not keep the issue from being looked at.
+        std::vector<std::string> resident{"o/r#5"};
+        for (std::size_t i = 0; i <= smatchet::sync::kMaxVanishedProbesPerCycle; ++i) {
+            resident.push_back("o/r@old" + std::to_string(i));
+        }
+        resident.push_back("o/r#9");
+        const std::vector<std::string> queries{"type:all state:open", "type:any state:closed", "type:all",
+                                               "type:all is:open"};
+        for (const std::string& query : queries) {
+            CAPTURE(query);
+            const int commitRequestsBefore = fx.RequestCount(kMonitorCommitsPath);
+            const GitHubMonitorCycle cycle(GitHubConfig(fx), query, resident);
+            CHECK(cycle.Applied);
+            CHECK(cycle.Fetched.size() == 1); // the issue, no commit row
+            CHECK(cycle.Verdicts.size() == 1);
+            CHECK((!cycle.Verdicts.empty() && cycle.Verdicts[0].issueKey == "o/r#9"));
+            CHECK(fx.RequestCount(kMonitorCommitsPath) == commitRequestsBefore + 1); // the key list only
+        }
+    }
+    SUBCASE("a view of commits only has nothing to probe: skipped without a request") {
+        const std::vector<std::string> queries{"type:commit", "type = commit", "type:commit state:open"};
+        for (const std::string& query : queries) {
+            CAPTURE(query);
+            const GitHubMonitorCycle cycle(GitHubConfig(fx), query, {"o/r@oldsha"});
+            CHECK_FALSE(cycle.Applied);
+            CHECK(cycle.Verdicts.empty());
+        }
+        CHECK(fx.RequestCount(kMonitorSearchPath) == 0);
+        CHECK(fx.RequestCount(kMonitorCommitsPath) == 0);
+    }
+}
+
+TEST_CASE("GitHubClient::FetchLabels — reads the pages of the project's own repository") {
+    JiraCatalogHttpFixture fx;
+    GitHubClient client("http://bogus.invalid", "pat");
+    const TrackerConfig cfg = GitHubConfig(fx);
+    const char* const path = "/repos/other/repo/labels";
+    SUBCASE("a full page is followed by the next one") {
+        fx.ScriptHandler(path, [](const httplib::Request& req) {
+            nlohmann::json rows = nlohmann::json::array();
+            const std::string page = req.get_param_value("page");
+            for (int i = 0; i < (page == "1" ? 100 : 1); ++i) {
+                rows.push_back(nlohmann::json{{"name", "p" + page + "-" + std::to_string(i)}});
+            }
+            return rows;
+        });
+        const auto labels = client.FetchLabels(cfg, "other/repo");
+        REQUIRE(labels.has_value());
+        REQUIRE(labels.value().size() == 101);
+        CHECK(labels.value().back() == "p2-0");
+        CHECK(fx.RequestCount(path) == 2);
+    }
+    SUBCASE("a server error is not an empty list") {
+        fx.ScriptStatus(path, 404);
+        const auto labels = client.FetchLabels(cfg, "other/repo");
+        REQUIRE_FALSE(labels.has_value());
+        CHECK(labels.error().Kind == TrackerErrorKind::NotFound);
+    }
+    SUBCASE("a project key that is no repository asks nothing") {
+        const auto labels = client.FetchLabels(cfg, "not-a-repository");
+        REQUIRE_FALSE(labels.has_value());
+        CHECK(labels.error().Kind == TrackerErrorKind::InvalidRequest);
+    }
+}
+
+TEST_CASE("GitHubClient: the search page of a query") {
+    const GitHubClient client("http://bogus.invalid", "pat");
+    TrackerConfig cfg;
+    cfg.GitHubBaseUrl = "https://api.github.com";
+    cfg.GitHubOwner = "o";
+    cfg.GitHubRepo = "r";
+    cfg.Domain = "acme.atlassian.net"; // a configured Jira site must not leak into the address
+
+    CHECK(client.BuildQueryBrowseUrl(cfg, "status = Open") ==
+          "https://github.com/search?q=repo%3Ao%2Fr%20is%3Aopen&type=issues");
+    CHECK(client.BuildQueryBrowseUrl(cfg, "type:pr") ==
+          "https://github.com/search?q=repo%3Ao%2Fr%20is%3Apr&type=pullrequests");
+    CHECK(client.BuildQueryBrowseUrl(cfg, "is:merged") ==
+          "https://github.com/search?q=repo%3Ao%2Fr%20is%3Amerged&type=pullrequests");
+    CHECK(client.BuildQueryBrowseUrl(cfg, "type:all") == "https://github.com/search?q=repo%3Ao%2Fr&type=issues");
+    CHECK(client.BuildQueryBrowseUrl(cfg, "key = \"o/r#7\"") == "https://github.com/o/r/issues/7");
+    CHECK(client.BuildQueryBrowseUrl(cfg, "type:commit").empty());
+    CHECK(client.BuildQueryBrowseUrl(cfg, "").empty());
+    CHECK(client.BuildQueryBrowseUrl(cfg, "labels = \"unclosed").empty());
+
+    cfg.GitHubBaseUrl = "https://git.acme.com/api/v3";
+    CHECK(client.BuildQueryBrowseUrl(cfg, "status = Open") ==
+          "https://git.acme.com/search?q=repo%3Ao%2Fr%20is%3Aopen&type=issues");
+}
+
+TEST_CASE("GitHubClient: the query for one issue") {
+    const GitHubClient client("http://bogus.invalid", "pat");
+    CHECK(client.BuildIssueKeyQuery("o/r#7") == "key = \"o/r#7\"");
+    CHECK(client.BuildIssueKeyQuery("o/r@a1b2c3d4").empty()); // a commit row
+    CHECK(client.BuildIssueKeyQuery("PROJ-1").empty());
 }

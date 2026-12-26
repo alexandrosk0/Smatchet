@@ -252,6 +252,66 @@ bool IsMcpHostOriginAllowed(const std::string& hostHeader, const std::string& or
     return true;
 }
 
+namespace {
+
+bool HasSuffix(const std::string& value, const std::string& suffix) {
+    return value.size() > suffix.size() && value.compare(value.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+// Four decimal numbers of one to three digits: enough, since no DNS name ends in a numeric label.
+bool IsIpv4Literal(const std::string& host) {
+    int digits = 0;
+    int dots = 0;
+    for (const char c : host) {
+        if (c == '.') {
+            if (digits == 0) {
+                return false;
+            }
+            ++dots;
+            digits = 0;
+        } else if (c < '0' || c > '9' || ++digits > 3) {
+            return false;
+        }
+    }
+    return dots == 3 && digits > 0;
+}
+
+// `bareHost` as HostFromAuthority returns it.
+bool IsLanHost(const std::string& bareHost, const std::string& machineName) {
+    if (bareHost.empty() || bareHost.front() == '.' || bareHost.back() == '.') {
+        return false;
+    }
+    if (bareHost.find(':') != std::string::npos || IsIpv4Literal(bareHost)) { // only a bracketed IPv6 keeps a ':'
+        return true;
+    }
+    const std::string::size_type dot = bareHost.find('.');
+    if (dot == std::string::npos) {
+        return true;
+    }
+    for (const char* zone : {".local", ".lan", ".internal", ".home.arpa"}) {
+        if (HasSuffix(bareHost, zone)) {
+            return true;
+        }
+    }
+    const std::string machine = ToLowerAscii(machineName.substr(0, machineName.find('.')));
+    return !machine.empty() && bareHost.compare(0, dot, machine) == 0;
+}
+
+} // namespace
+
+bool IsMcpLanHostOriginAllowed(const std::string& hostHeader, const std::string& originHeader,
+                               const std::string& machineName, std::string& reason) {
+    if (!IsLanHost(HostFromAuthority(hostHeader), machineName)) {
+        reason = "bad_host";
+        return false;
+    }
+    if (!IsAllowedMcpOrigin(originHeader)) {
+        reason = "bad_origin";
+        return false;
+    }
+    return true;
+}
+
 bool ConstantTimeStringEquals(const std::string& a, const std::string& b) {
     const size_t n = std::max(a.size(), b.size());
     unsigned int diff = static_cast<unsigned int>(a.size() ^ b.size());

@@ -189,6 +189,13 @@ void SmatchetUI::Draw(AppController& app) {
 }
 
 void SmatchetUI::EndFrame() {
+    if (shiftHiddenForPaste_) {
+        // ImGui asserts at the end of the frame that io.KeyMods still matches the keys that are down.
+        ::ImGuiIO& io = ::ImGui::GetIO();
+        io.KeyMods |= ImGuiMod_Shift;
+        io.KeyShift = true;
+        shiftHiddenForPaste_ = false;
+    }
     UiDrawSession& d = g_ui;
     if (d.effectiveUiMode == EffectiveUiMode::Desktop && d.mobileDockSeeded) {
         drawMobileRestoreDesktopIni(d);
@@ -488,8 +495,8 @@ void SmatchetUI::drawPreWindowOverlays(AppController& app, UiDrawSession& d) {
     // Rebindable keyboard shortcuts (replaces the former hardcoded handle*Shortcuts plus
     // the inline dock-debug Ctrl+Alt+D, F11, palette-toggle, and bug-report polls). Runs
     // first so a bound hotkey is dispatched before any sub-window can swallow the key
-    // event. ui.command_palette is special-cased inside dispatchKeybindings so it can
-    // self-gate on BackendHasBeenReachable.
+    // event. ui.command_palette is special-cased inside dispatchKeybindings (the palette is a
+    // widget, not a registry command).
     dispatchKeybindings(app, d);
 
     // Unified Command System: palette window render. The Ctrl+Shift+P open/close is
@@ -792,22 +799,17 @@ void SmatchetUI::drawChromeAndModeToggles(AppController& app, UiDrawSession& d) 
             d.cfg.ZenMode = !d.cfg.ZenMode;
         }
     }
-    // Esc Esc to exit Zen Mode. Counter / timer hoisted to drawBodyState_.
-    if (d.cfg.ZenMode) {
-        drawBodyState_.zenEscTimer += ::ImGui::GetIO().DeltaTime;
-        if (drawBodyState_.zenEscTimer > 0.5f) {
-            drawBodyState_.zenEscCount = 0;
-            drawBodyState_.zenEscTimer = 0.0f;
-        }
-        if (::ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
-            ++drawBodyState_.zenEscCount;
-            drawBodyState_.zenEscTimer = 0.0f;
-            if (drawBodyState_.zenEscCount >= 2) {
-                d.cfg.ZenMode = false;
-                drawBodyState_.zenEscCount = 0;
-            }
-        }
+    // Esc Esc to exit Zen Mode; an Esc that closes a popup or the command palette (which is no ImGui popup), or leaves
+    // a text field, does not count (audit #93).
+    const bool escapeTakenNow =
+        ::ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel) ||
+        commandPalette_.IsOpen() || ::ImGui::GetIO().WantTextInput;
+    if (d.cfg.ZenMode && drawBodyState_.zenEscapes.Step(::ImGui::IsKeyPressed(ImGuiKey_Escape, false),
+                                                        escapeTakenNow || drawBodyState_.zenEscapeTakenLastFrame,
+                                                        ::ImGui::GetIO().DeltaTime)) {
+        d.cfg.ZenMode = false;
     }
+    drawBodyState_.zenEscapeTakenLastFrame = escapeTakenNow;
 }
 
 // All secondary windows + the legacy startup banner, drawn after the menu bar / toolbar.
@@ -948,8 +950,16 @@ void SmatchetUI::userInfoAddToQuery(AppController& app, UiDrawSession& d, const 
             ToastType::Warning);
         return;
     }
-    // Per-backend key clause: Plane filter syntax vs Jira JQL.
-    const std::string query = (target->backendKey == "plane") ? ("key:" + issueKey) : ("key = \"" + issueKey + "\"");
+    const std::string query = app.BuildIssueKeyQuery(target->backendKey, issueKey);
+    if (query.empty()) {
+        // Never apply an empty query: the view would list every issue.
+        SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.user_info", "User Info"),
+                                              SmatchetLocalization::Format("userinfo.query_unsupported",
+                                                                           "This view cannot be narrowed to %s.",
+                                                                           issueKey.c_str()),
+                                              ToastType::Warning);
+        return;
+    }
     // Shared apply path (slice 2b) — same core the grid search box drives. Each variant maps
     // to this command's own User-Info toast copy; UpdateFailed stays a silent no-op to match
     // the original behaviour (ViewState.UpdateActive false → no toast).

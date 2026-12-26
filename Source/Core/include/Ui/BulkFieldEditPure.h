@@ -99,6 +99,10 @@ BulkSummary Summarize(const BulkFieldEditJob& job);
 std::string BulkSummaryText(const BulkSummary& s);
 ToastType BulkSummaryToastType(const BulkSummary& s);
 
+/// Which issues the job saved, queued and failed on: one "Saved: A-1, A-2" line per outcome that has rows, keys in
+/// row order, at most `maxKeys` per line and then "+ N more". Empty when no row ended in any of those states.
+std::string BulkAffectedText(const BulkFieldEditJob& job, std::size_t maxKeys);
+
 /// Which rows were skipped and why: a "Skipped:" heading, then one "<issue>: <reason>" line per skipped row in row
 /// order, at most `maxLines` of them and then "+ N more". Empty when no row was skipped.
 std::string BulkSkippedText(const BulkFieldEditJob& job, std::size_t maxLines);
@@ -152,6 +156,16 @@ bool IsRowUnchanged(BulkFieldKind kind, const std::vector<std::string>& before, 
 template <class EditT> void CaptureScalarBase(const std::string& displayValue, EditT& edit) {
     edit.OriginalValue = displayValue;
     edit.HasOriginalValue = true; // a scalar base WAS captured, even if it is blank (ADR-0016)
+}
+
+/// The conflict base of a long-text edit: the rich value when the tracker has one (merged on replay), else the text
+/// the editor opened with. Without either, an offline replay would overwrite a newer text unasked.
+template <class EditT>
+void CaptureLongTextBase(const std::string& richValue, const std::string& displayValue, EditT& edit) {
+    edit.OriginalRichValue = richValue;
+    if (richValue.empty()) {
+        CaptureScalarBase(displayValue, edit);
+    }
 }
 
 } // namespace bulk

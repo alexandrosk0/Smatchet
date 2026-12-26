@@ -22,6 +22,9 @@
 
 bats_require_minimum_version 1.5.0
 
+# Empty until set: teardown deletes it, also when setup skips or fails.
+WORK=""
+
 setup() {
     REPO_ROOT="$(git rev-parse --show-toplevel)"
     export REPO_ROOT
@@ -70,7 +73,7 @@ done
 [ -n "$out" ] && base64 -d > "$out" <<'PNG'
 iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC
 PNG
-echo '{"data":{"captureRequested":true}}'
+echo '{"command":"scenario.run","data":{"captureRequested":true}}'
 exit 0
 STUB
     fi

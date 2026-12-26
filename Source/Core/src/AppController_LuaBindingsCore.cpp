@@ -29,6 +29,8 @@
 #include "ConfigManager.h"
 #include "FieldEditAuditSource.h"
 #include "Logger.h"
+#include "Lua/LuaArgCheck.h"
+#include "Lua/LuaHookGuard.h"
 #include "StringUtil.h"
 
 #include <algorithm>
@@ -36,6 +38,7 @@
 #include <cstdint>
 #include <ctime>
 #include <limits>
+#include <stdexcept>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -81,8 +84,10 @@ static std::tuple<bool, std::string> FieldEditLuaResult(const PendingActionSubmi
     return std::make_tuple(false, r.Error.empty() ? std::string("the tracker did not accept the edit") : r.Error);
 }
 
-std::tuple<bool, std::string> TicketSetFieldGlue(sol::this_state L, CachedTicket& t, const std::string& fieldId,
-                                                 const std::string& val) {
+std::tuple<bool, std::string> TicketSetFieldGlue(sol::this_state L, sol::object self, const std::string& fieldId,
+                                                 sol::object value) {
+    const CachedTicket& t = smatchet::lua::RequireUsertypeArg<CachedTicket>(self, "Ticket:set_field");
+    const std::string val = smatchet::lua::RequireTextArg(value, "Ticket:set_field");
     ILuaBindingHost* host = ResolveHost(L);
     if (!host) {
         return {false, "AppController not available for Ticket:set_field"};
@@ -100,7 +105,9 @@ std::tuple<bool, std::string> TicketSetFieldGlue(sol::this_state L, CachedTicket
     return FieldEditLuaResult(host->SubmitFieldEditOrQueue(t.EditTarget, t.id, fieldMeta, vals));
 }
 
-std::tuple<bool, std::string> TicketTransitionGlue(sol::this_state L, CachedTicket& t, const std::string& statusName) {
+std::tuple<bool, std::string> TicketTransitionGlue(sol::this_state L, sol::object self, sol::object status) {
+    const CachedTicket& t = smatchet::lua::RequireUsertypeArg<CachedTicket>(self, "Ticket:transition");
+    const std::string statusName = smatchet::lua::RequireTextArg(status, "Ticket:transition");
     ILuaBindingHost* host = ResolveHost(L);
     if (!host) {
         return {false, "AppController not available for Ticket:transition"};
@@ -141,29 +148,30 @@ std::tuple<sol::object, std::string> LuaDecodeJsonGlue(sol::this_state L, const 
     return host->LuaDecodeJsonBind(sol::state_view(L), s);
 }
 
-void LuaMcpRegisterToolGlue(sol::this_state L, sol::table toolDef, sol::function callback) {
+void LuaMcpRegisterToolGlue(sol::this_state L, sol::object toolDef, sol::function callback) {
     ILuaBindingHost* host = ResolveHost(L);
     if (host)
-        host->LuaMcpRegisterToolBind(std::move(toolDef), std::move(callback));
+        host->LuaMcpRegisterToolBind(smatchet::lua::RequireTableArg(toolDef, "mcp.register_tool"), std::move(callback));
 }
 
-std::tuple<sol::object, std::string> LuaCreateIssueGlue(sol::this_state L, sol::table spec) {
+std::tuple<sol::object, std::string> LuaCreateIssueGlue(sol::this_state L, sol::object spec) {
     ILuaBindingHost* host = ResolveHost(L);
     if (!host)
         return {sol::object(), "AppController not available for create_issue"};
-    return host->LuaCreateIssueBind(sol::state_view(L), std::move(spec));
+    return host->LuaCreateIssueBind(sol::state_view(L), smatchet::lua::RequireTableArg(spec, "smatchet.create_issue"));
 }
 
 // `tracker.get_type` is pure -- reads ConfigManager which has no transitive
 // ImGui / SQLite / cpr dependency.
 std::string LuaTrackerGetTypeGlue() { return TrimCopy(ConfigManager::Load().TrackerType); }
 
-std::tuple<std::string, std::string> LuaTrackerCreateIssueGlue(sol::this_state L, sol::table fields) {
+std::tuple<std::string, std::string> LuaTrackerCreateIssueGlue(sol::this_state L, sol::object fields) {
     ILuaBindingHost* host = ResolveHost(L);
     if (!host) {
         return {std::string(), std::string("AppController not available for tracker.create_issue")};
     }
-    std::tuple<sol::object, std::string> bindRet = host->LuaCreateIssueBind(sol::state_view(L), std::move(fields));
+    std::tuple<sol::object, std::string> bindRet =
+        host->LuaCreateIssueBind(sol::state_view(L), smatchet::lua::RequireTableArg(fields, "tracker.create_issue"));
     const std::string& preflightErr = std::get<1>(bindRet);
     const sol::object& resObj = std::get<0>(bindRet);
     if (!preflightErr.empty()) {
@@ -172,7 +180,7 @@ std::tuple<std::string, std::string> LuaTrackerCreateIssueGlue(sol::this_state L
     if (!resObj.valid() || resObj.get_type() == sol::type::lua_nil) {
         return {std::string(), std::string("create_issue returned no result")};
     }
-    if (!resObj.is<sol::table>()) {
+    if (!smatchet::lua::IsLuaTable(resObj)) {
         return {std::string(), std::string("create_issue returned unexpected type")};
     }
     sol::table r = resObj.as<sol::table>();
@@ -199,7 +207,7 @@ std::tuple<std::string, std::string> LuaTrackerCreateIssueGlue(sol::this_state L
 
 // commands.invoke -- wraps the host's CommandRegistry::Dispatch so Lua scripts
 // can call any registered command and receive a plain table {ok, data, error}.
-sol::table LuaCommandsInvokeGlue(sol::this_state L, const std::string& cmdName, sol::optional<sol::table> argsTable) {
+sol::table LuaCommandsInvokeGlue(sol::this_state L, const std::string& cmdName, sol::object argsTable) {
     sol::state_view sv(L);
     sol::table result = sv.create_table();
     ILuaBindingHost* host = ResolveHost(L);
@@ -208,7 +216,9 @@ sol::table LuaCommandsInvokeGlue(sol::this_state L, const std::string& cmdName, 
         result["error"] = std::string("AppController not available");
         return result;
     }
-    nlohmann::json args = (argsTable) ? LuaToJson(argsTable.value()) : nlohmann::json::object();
+    const bool hasArgs = argsTable.valid() && argsTable.get_type() != sol::type::lua_nil;
+    nlohmann::json args =
+        hasArgs ? LuaToJson(smatchet::lua::RequireTableArg(argsTable, "commands.invoke")) : nlohmann::json::object();
     smatchet::cmd::CommandContext ctx;
     // Behaviour-preservation: the host hands back the same underlying app that the
     // pre-lift glue stored, now upcast to the two narrow facets the command context
@@ -245,6 +255,7 @@ namespace lua {
 
 void InitLuaCore(sol::state& state, ILuaBindingHost* host) {
     state.open_libraries(sol::lib::base);
+    InstallLimitedXpcall(state);
     state.open_libraries(sol::lib::string);
     state.open_libraries(sol::lib::table);
     // math is common in cell providers (math.floor for percent formatting). Without it,
@@ -268,10 +279,14 @@ void InitLuaCore(sol::state& state, ILuaBindingHost* host) {
         const std::string format = fmt.value_or(std::string("%c"));
         std::tm tmbuf{};
 #if defined(_WIN32)
-        localtime_s(&tmbuf, &when);
+        const bool known = localtime_s(&tmbuf, &when) == 0;
 #else
-        localtime_r(&when, &tmbuf);
+        const bool known = localtime_r(&when, &tmbuf) != nullptr;
 #endif
+        // The Microsoft runtime ends the process on a conversion it does not know or a time out of range.
+        if (!known || !smatchet::lua::IsPortableDateFormat(format)) {
+            throw std::runtime_error("os.date: unsupported format or time");
+        }
         char out[256] = {};
         std::strftime(out, sizeof(out), format.c_str(), &tmbuf);
         return std::string(out);

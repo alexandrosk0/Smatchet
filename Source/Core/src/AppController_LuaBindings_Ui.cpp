@@ -155,11 +155,12 @@ void LuaUiUnregisterWindowGlue(sol::this_state L, const std::string& name) {
         app->LuaUiUnregisterWindowBind(name);
 }
 
-void LuaRegisterFieldIconMapGlue(sol::this_state L, const std::string& fieldKey, sol::table map,
+void LuaRegisterFieldIconMapGlue(sol::this_state L, const std::string& fieldKey, sol::object map,
                                  sol::optional<bool> byName) {
     AppController::Impl* app = ResolveApp(L);
     if (app)
-        app->LuaRegisterFieldIconMapBind(fieldKey, std::move(map), byName);
+        app->LuaRegisterFieldIconMapBind(fieldKey, smatchet::lua::RequireTableArg(map, "register_field_icon_map"),
+                                         byName);
 }
 
 void LuaUnregisterFieldIconMapGlue(sol::this_state L, const std::string& fieldKey, sol::optional<bool> byName) {

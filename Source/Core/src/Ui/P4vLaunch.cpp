@@ -5,6 +5,7 @@
 #include "Ui/P4vLaunch.h"
 
 #include "Logger.h"
+#include "P4ArgumentPure.h"
 #include "SmatchetLocalization.h"
 #include "StringUtil.h"
 #include "Ui/P4vLaunchArgQuotePure.h"
@@ -103,14 +104,6 @@ std::wstring ResolveP4VcExecutableWide(const AnnotateAnalysisConfig& cfg) {
     return wexe;
 }
 
-std::wstring WorkingDirWideForFile(const std::string& fileUtf8) {
-    const size_t slash = fileUtf8.find_last_of("\\/");
-    if (slash == std::string::npos || slash == 0) {
-        return std::wstring();
-    }
-    return Utf8ToWide(fileUtf8.substr(0, slash));
-}
-
 std::string WideToUtf8ForLog(const std::wstring& w) {
     if (w.empty()) {
         return std::string();
@@ -135,7 +128,12 @@ bool LaunchP4VcLike(const AnnotateAnalysisConfig& cfg, const std::string& timela
         }
         return false;
     };
-    const std::wstring workDir = WorkingDirWideForFile(file);
+    const std::wstring workDir = Utf8ToWide(smatchet::p4arg::LocalDriveFolder(file));
+    if (!smatchet::p4arg::IsSafeP4Argument(isTimelapse ? file : cl)) {
+        LOG_WARN("LaunchP4VcLike: refused a value that would be read as an option or that holds control characters");
+        return fail(SmatchetLocalization::T("p4v.fail.not_a_path",
+                                            "P4V was not started: this is not a file path or changelist."));
+    }
     const wchar_t* workDirPtr = workDir.empty() ? nullptr : workDir.c_str();
 
     bool customCmd = (isTimelapse && !timelapseTemplate.empty()) || (!isTimelapse && !changeTemplate.empty());

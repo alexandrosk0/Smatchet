@@ -36,7 +36,7 @@ class LinearClient : public ITrackerBackend,
     ITrackerConnectivity& Connectivity() override;
     ITrackerFieldCatalog* FieldCatalog() override;
     ITrackerIssueMutations* Mutations() override;
-    ITrackerCollaboration* Collaboration() override; // comment posting (slice 3)
+    ITrackerCollaboration* Collaboration() override; // comments: post and read
     ITrackerActivity* Activity() override;           // nullptr — activity feed out of MVP scope
     LinearClient(const std::string& baseUrl, const std::string& apiKey);
     ~LinearClient() override = default;
@@ -62,6 +62,7 @@ class LinearClient : public ITrackerBackend,
     std::string ResolveDisplayValue(const std::string& fieldId, const TrackerField* field,
                                     const std::string& value) const override;
     std::string BuildBrowseUrl(const TrackerConfig& cfg, const std::string& issueKey) const override;
+    std::string BuildIssueKeyQuery(const std::string& issueKey) const override;
 
     // === ITrackerFieldCatalog ===
     Result<TrackerFieldCatalogResult, TrackerError> FetchFieldCatalog(const TrackerConfig& cfg,
@@ -80,11 +81,15 @@ class LinearClient : public ITrackerBackend,
     // SMATCHET_DEVIATION(rule=duplication; reason=interface-mandated override-signature symmetry across independent backend clients; owner=tracker-backend; revisit=never)
     Result<nlohmann::json, TrackerError> BuildCreatePayload(const IssueDraft& draft,
                                                             const std::vector<TrackerField>& catalog) override;
+    /// Every value the draft sets, the status included; what Linear cannot edit is refused, not dropped.
+    Result<nlohmann::json, TrackerError> BuildUpdatePayload(const IssueDraft& draft,
+                                                            const std::vector<TrackerField>& catalog) override;
     Result<std::string, TrackerError> CreateIssue(const nlohmann::json& fields) override;
 
     // === ITrackerCollaboration overrides (slice 3: commentCreate) ===
     TrackerError AddIssueCommentPlain(const TrackerConfig& cfg, const std::string& issueKey,
                                       const std::string& plainText) override;
+    Result<std::vector<TrackerIssueComment>, TrackerError> FetchIssueComments(const std::string& issueKey) override;
 
   private:
     /// Issue #979 — resolve apiUrl + apiKey for one request. `configOverride`
