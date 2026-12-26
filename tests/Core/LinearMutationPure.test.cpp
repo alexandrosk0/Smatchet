@@ -299,6 +299,9 @@ TEST_CASE("BuildIssueUpdateInput keeps a label with a comma in its name") {
     const auto sent = BuildIssueUpdateInput(labels, {"bug", "new", "urgent"});
     REQUIRE(sent.has_value());
     CHECK(sent.value()["labelIds"] == nlohmann::json::array({"id-new", "id-comma"}));
+    const auto joined = BuildIssueUpdateInput(labels, {"bug, urgent, new"}); // as a command hands them over
+    REQUIRE(joined.has_value());
+    CHECK(joined.value() == sent.value());
 
     const TrackerField unclear =
         MakeField("labels", {{"id-bug", "bug"}, {"id-urgent", "urgent"}, {"id-comma", "bug, urgent"}});
