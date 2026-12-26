@@ -7,7 +7,6 @@
 //
 // Header-only and pure: no ImGui, no md4c, no json. Every scan is hand-written (no std::regex).
 
-#include <algorithm>
 #include <cstddef>
 #include <map>
 #include <string>
