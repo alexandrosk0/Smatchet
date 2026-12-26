@@ -22,6 +22,8 @@
 # ----------------------------------------------------------------------------
 
 setup() {
+    # The script checks its final error more strictly on a hosted runner; each case sets that itself.
+    unset GITHUB_ACTIONS
     REPO_ROOT="$(git rev-parse --show-toplevel)"
     SCRIPT="$REPO_ROOT/scripts/publish/capture-release-fixtures.py"
     INPUT="$REPO_ROOT/tests/fixtures/releases/_capture-input/linear-backend.json"
@@ -269,6 +271,29 @@ PY
     [[ "$output" != *"BBBBBBBBBBBBBBBBBBBBBBBB"* ]]
     run grep -rl "ghp_0123456789" "$WORK"/work-v9.9.9-*/diagnostics.json
     [ "$status" -eq 1 ]
+}
+
+@test "capture: an account name in the capture input is not printed when the ticket lists differ" {
+    needs_posix_stub
+    printf '{"data": {"issues": {"nodes": [{"identifier": "fixtureperson-9"}]}}}\n' > "$WORK/named-input.json"
+    USER=fixtureperson SMATCHET_CAPTURE_TICKET_WAIT_S=2 STUB_VERSION=9.9.9 \
+        run "$PY" "$SCRIPT" capture --version v9.9.9 --out "$WORK/out" --work "$WORK/work-named" \
+        --input "$WORK/named-input.json" --exe "$STUB"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"not the capture input's <withheld: matched user>"* ]]
+    [[ "$output" != *"fixtureperson-9"* ]]
+}
+
+@test "capture: on a hosted runner the final error passes the full check, on a person's machine it names its paths" {
+    needs_posix_stub
+    mkdir -p "$WORK/out/v9.9.9"
+    HOME="$WORK" run capture_stub v9.9.9
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"never overwritten: $WORK/out/v9.9.9"* ]]
+    GITHUB_ACTIONS=true HOME="$WORK" run capture_stub v9.9.9
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"withheld: matched home-path"* ]]
+    [[ "$output" != *"$WORK/out"* ]]
 }
 
 @test "capture: the privacy scan refuses a path under the capturing account's home" {

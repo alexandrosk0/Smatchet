@@ -235,7 +235,7 @@ def extract_zip(zip_path, destination):
         for member in archive.infolist():
             target = os.path.realpath(os.path.join(root, member.filename))
             if target != root and not target.startswith(root + os.sep):
-                raise CaptureError("zip member escapes the extraction directory: %r" % member.filename)
+                raise CaptureError("zip member escapes the extraction directory: %s" % withheld_if_private(member.filename))
         archive.extractall(root)
 
 
@@ -417,6 +417,10 @@ def items_of(data):
     return []
 
 
+# How long a new profile gets to list the capture input's issues. The variable is for the tests.
+TICKET_WAIT_S = int(os.environ.get("SMATCHET_CAPTURE_TICKET_WAIT_S", "120"))
+
+
 def input_issue_ids(fixture):
     document = read_json(fixture)
     nodes = (document.get("data") or {}).get("issues", {}).get("nodes") or document.get("nodes") or []
@@ -442,7 +446,7 @@ def wait_for_tickets(instance, wanted, seconds):
             asked = True
         time.sleep(1)
     raise CaptureError("the build listed %s, not the capture input's %s, within %d s"
-                       % (withheld_if_private(sorted(str(item.get("id")) for item in listed)), wanted, seconds))
+                       % (withheld_if_private(sorted(str(item.get("id")) for item in listed)), withheld_if_private(wanted), seconds))
 
 
 def run_steps(instance, expected_version, wanted_ids):
@@ -458,7 +462,7 @@ def run_steps(instance, expected_version, wanted_ids):
     reported["config_path"] = instance.call("config.path")
 
     # The fixture backend serves the issues in the capture input; the sync writes them to the cache database.
-    reported["tickets"] = wait_for_tickets(instance, wanted_ids, 120)
+    reported["tickets"] = wait_for_tickets(instance, wanted_ids, TICKET_WAIT_S)
 
     instance.call("view.create", {"name": "Release fixture view", "triggerSync": False}, required=True)
     reported["views"] = [
@@ -636,7 +640,7 @@ def capture(args):
     stored_ids = sorted(row["id"] for row in database["tickets"])
     if stored_ids != wanted_ids:
         raise CaptureError("the captured database holds tickets %s, not the capture input's %s"
-                           % (withheld_if_private(stored_ids), wanted_ids))
+                           % (withheld_if_private(stored_ids), withheld_if_private(wanted_ids)))
     if len(database["backend_keys"]) != 1:
         raise CaptureError("the tickets are stored under %s, not one backend key" % withheld_if_private(database["backend_keys"]))
     if not database["pending_creates"] and not database["pending_creates_dead"]:
@@ -862,7 +866,11 @@ def main(argv):
     try:
         return args.handler(args)
     except CaptureError as error:
-        print("%s: %s" % (args.mode, withheld_if_private(str(error), credentials_only=True)), file=sys.stderr)
+        # A message names local paths on purpose, so on a person's machine only credentials are withheld. A hosted
+        # run's log is public: there the whole message passes the full check, as a backstop for the values the
+        # raise sites already filter.
+        hosted = os.environ.get("GITHUB_ACTIONS", "") == "true"
+        print("%s: %s" % (args.mode, withheld_if_private(str(error), credentials_only=not hosted)), file=sys.stderr)
         return 1
 
 
