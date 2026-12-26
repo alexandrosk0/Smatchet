@@ -505,3 +505,13 @@ TEST_CASE("IssueDraft: the account mark survives the queue and is left out of a 
     CHECK(parsed.QueuedAccount == "0123456789ab");
     CHECK(IssueDraftHelpers::WithoutQueuedAccount(queued) == plain);
 }
+
+TEST_CASE("IssueDraftHelpers: an unchanged parent stored with its summary counts as a change") {
+    IssueDraft draft;
+    draft.ParentKey = "PROJ-100";
+    CachedTicket existing;
+    existing.fieldValues["parent"] = "PROJ-100 - The epic";
+    CHECK(IssueDraftHelpers::ComputeFieldChanges(draft, existing).size() == 1);
+    IssueDraftHelpers::PruneUnchangedFields(draft, existing);
+    CHECK(draft.ParentKey == "PROJ-100");
+}

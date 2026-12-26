@@ -136,6 +136,18 @@ TEST_CASE("Linear fetch — fatal page classification still emits the terminal p
     CHECK_FALSE(fetchError.empty());
 }
 
+TEST_CASE("Linear fetch — an answer without a list of issues is a complete, empty view") {
+    JiraCatalogHttpFixture fx;
+    fx.ScriptJson(kGraphQlPath, {{"data", {{"issues", nlohmann::json::object()}}}}, "POST");
+    bool fullSync = false;
+    std::string fetchError;
+    const auto tickets = smatchet::linear::FetchIssuesViaGraphQl(LoopbackUrl(fx), "k", "t1", "LIN", "", &fullSync,
+                                                                 &fetchError, nullptr, nullptr);
+    CHECK(tickets.empty());
+    CHECK(fullSync);
+    CHECK(fetchError.empty());
+}
+
 TEST_CASE("Linear fetch — endCursor missing while hasNextPage=true stops early with a warning") {
     JiraCatalogHttpFixture fx;
     fx.ScriptJson(kGraphQlPath,
