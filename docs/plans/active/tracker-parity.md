@@ -245,7 +245,7 @@ S1 and S4 share `LinearClient.cpp` and `LinearIssueMutation.cpp`, so S4 follows 
 - **Build gate**: `cmake --build --preset ninja-iter-msvc --target SmatchetStandalone SmatchetCore_DX12` (dual-target).
 - **Doc validation (blocks plan-doc PRs — keep this bullet)**: `bash scripts/dev/test-docs.sh` green.
 - **Plan stress-test — `grill-with-docs` (keep this bullet)**: see § Stress-test record.
-- **Manual residue**: live checks of Plane (S2, S11), Linear (S8b, S10) and GitHub mentions (S8a) need accounts. Automation is tracked by `docs/self-improvement/categories/tooling/2026-12-23-tracker-parity-live-write-checks.md`.
+- **Manual residue**: live checks of Plane (S2, S11), Linear (S8b, S10) and GitHub mentions (S8a) need accounts. The program for them is `tests/live/tracker_live_writes.cpp` (`docs/guides/tracker-live-writes.md`); it has not met a real account yet, which `docs/self-improvement/categories/tooling/2026-12-23-tracker-parity-live-write-checks.md` tracks.
 
 ### Stress-test record
 

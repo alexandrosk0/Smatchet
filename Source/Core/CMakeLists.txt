@@ -22,7 +22,8 @@
 # per-world OBJECT libs, SmatchetCoreInterface + the SmatchetCore{Mcp,Ai}Shim
 # INTERFACE libs, the smatchet_configure_*_core_impl_target() helper functions,
 # smatchet_assert_plugin_shim_links(), the SmatchetCore_DX12 STATIC lib (WIN32),
-# and the SmatchetCore_PosixCheck compile gate + SmatchetLinearLiveSmoke (Linux).
+# and the SmatchetCore_PosixCheck compile gate + the live programs SmatchetLinearLiveSmoke and
+# SmatchetTrackerLiveWrites (Linux).
 
 # ==============================================================================
 # 3. SMATCHET CORE LIBRARY (Engine-Agnostic)
@@ -473,6 +474,17 @@ if(SMATCHET_BUILD_POSIX_CORE_CHECK)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/live/linear_live_smoke.cpp")
     target_link_libraries(SmatchetLinearLiveSmoke PRIVATE SmatchetCore_PosixCheck)
     target_include_directories(SmatchetLinearLiveSmoke PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/include"
+            "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/include/Tracker"
+            "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/include/Config")
+
+
+    # Opt-in write-then-read-back checks against real Plane, Linear and GitHub accounts. No workflow builds or runs
+    # it, and it refuses to start where CI is set. How to run it: docs/guides/tracker-live-writes.md.
+    add_executable(SmatchetTrackerLiveWrites EXCLUDE_FROM_ALL
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/live/tracker_live_writes.cpp")
+    target_link_libraries(SmatchetTrackerLiveWrites PRIVATE SmatchetCore_PosixCheck ghc_filesystem)
+    target_include_directories(SmatchetTrackerLiveWrites PRIVATE
             "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/include"
             "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/include/Tracker"
             "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/include/Config")
