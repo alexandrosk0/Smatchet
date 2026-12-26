@@ -16,8 +16,12 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <ctime>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -31,6 +35,13 @@ struct RealCacheMaker {
 struct FakeCacheMaker {
     static std::unique_ptr<ISyncCache> Make() { return std::make_unique<smatchet_tests::FakeSyncCache>(); }
 };
+
+// A row's creation time has whole seconds: waits until "now" is a later one, so a copy that took the time anew shows.
+void WaitForLaterSecond(std::int64_t epochSec) {
+    while (static_cast<std::int64_t>(std::time(nullptr)) <= epochSec) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+}
 
 CachedTicket MakeTicket(const std::string& id, const std::string& summary) {
     CachedTicket t;
@@ -568,4 +579,50 @@ TEST_CASE_TEMPLATE(
     std::sort(expected.begin(), expected.end());
     const std::vector<CachedTicket> rows = c->GetTicketsByIds("Jira", want);
     CHECK(SortedIds(rows) == expected);
+}
+
+// --- What an undo of a discarded queue row relies on: ids are never handed out twice, and archiving a row loses
+// nothing but its place in the queue. ---
+TEST_CASE_TEMPLATE("ISyncCache: a queue id is never reused after its row left", M, RealCacheMaker, FakeCacheMaker) {
+    std::unique_ptr<ISyncCache> cache = M::Make();
+    const std::int64_t create = cache->EnqueuePendingCreate("Jira", "{}");
+    cache->ArchivePendingCreate(create, "gone", "");
+    CHECK(cache->EnqueuePendingCreate("Jira", "{}") > create);
+    const std::int64_t edit = cache->EnqueuePendingFieldEdit("Jira", "ABC-1", "summary", "{}");
+    cache->DeletePendingFieldEdit(edit);
+    CHECK(cache->EnqueuePendingFieldEdit("Jira", "ABC-1", "summary", "{}") > edit);
+    const std::int64_t action = cache->EnqueuePendingAction("Jira", "comment_add", "ABC-1", "{}", "pending");
+    cache->DeletePendingAction(action);
+    CHECK(cache->EnqueuePendingAction("Jira", "comment_add", "ABC-1", "{}", "pending") > action);
+}
+
+TEST_CASE_TEMPLATE("ISyncCache: an archived row keeps its payload, attempts, creation time and state", M,
+                   RealCacheMaker, FakeCacheMaker) {
+    std::unique_ptr<ISyncCache> cache = M::Make();
+    const std::string payload = "{\"ExistingIssueKey\":\"ABC-9\"}";
+    const std::int64_t create = cache->EnqueuePendingCreate("Jira", payload);
+    cache->UpdatePendingCreate(create, 3, "timeout");
+    const std::int64_t createdAt = cache->LoadPendingCreates()[0].CreatedAtEpochSec;
+    const std::int64_t action = cache->EnqueuePendingAction("Jira", "comment_add", "ABC-1", "{\"b\":1}", "pending");
+    const std::int64_t actionCreatedAt = cache->LoadPendingActions()[0].CreatedAtEpochSec;
+    WaitForLaterSecond(actionCreatedAt);
+    cache->ArchivePendingCreate(create, "gone", "");
+    const std::vector<DeadPendingCreate> creates = cache->LoadDeadPendingCreates();
+    REQUIRE(creates.size() == 1);
+    CHECK(creates[0].OriginalId == create);
+    CHECK(creates[0].Payload == payload);
+    CHECK(creates[0].Attempts == 3);
+    CHECK(creates[0].LastError == "timeout");
+    CHECK(creates[0].CreatedAtEpochSec == createdAt);
+
+    cache->UpdatePendingAction(action, "ambiguous", 2, "lost");
+    cache->ArchivePendingAction(action, "gone", "");
+    const std::vector<DeadPendingAction> actions = cache->LoadDeadPendingActions();
+    REQUIRE(actions.size() == 1);
+    CHECK(actions[0].Row.Id == action);
+    CHECK(actions[0].Row.State == "ambiguous");
+    CHECK(actions[0].Row.Attempts == 2);
+    CHECK(actions[0].Row.LastError == "lost");
+    CHECK(actions[0].Row.PayloadJson == "{\"b\":1}");
+    CHECK(actions[0].Row.CreatedAtEpochSec == actionCreatedAt);
 }

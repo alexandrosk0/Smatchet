@@ -1279,6 +1279,28 @@ void RegisterAccountIdLookupRetries(ImGuiTestEngine* engine) {
     };
 }
 
+// Clear on a box that only filters rows empties it and touches nothing else: no view query was applied from it.
+void RegisterClearOnTitleSearchKeepsViewQuery(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSearch", "Clear_TitleSearchKeepsViewQuery");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (PrepareGridSearch(ctx) == nullptr) {
+            return;
+        }
+        ReplaceGridSearch(ctx, "deterministic");
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(2);
+        // A sentinel that putting any query back, the view's saved one included, would overwrite.
+        const std::string queryBefore = g_ui.cfg.JqlQuery;
+        g_ui.cfg.JqlQuery = "zqx-sentinel-query";
+        ctx->SetRef(kPrimaryWindow);
+        ctx->ItemClick("Clear");
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(g_ui.focusedPane().gridSearchBuf, "");
+        IM_CHECK_STR_EQ_NO_RET(g_ui.cfg.JqlQuery.c_str(), "zqx-sentinel-query");
+        g_ui.cfg.JqlQuery = queryBefore;
+    };
+}
+
 // Registration entry point — called once from SmatchetRegisterAllUiTests (ui_tests_registry.cpp)
 // to enroll the grid-search apply-path tests into the engine.
 extern "C" void SmatchetRegisterGridSearchApplyTests(ImGuiTestEngine* engine) {
@@ -1302,6 +1324,7 @@ extern "C" void SmatchetRegisterGridSearchApplyTests(ImGuiTestEngine* engine) {
     RegisterGitHubPaneEnterAppliesAndRecents(engine);
     RegisterGitHubPaneUserInfoAddToQuery(engine);
     RegisterUserSearchLatchesItsPane(engine);
+    RegisterClearOnTitleSearchKeepsViewQuery(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

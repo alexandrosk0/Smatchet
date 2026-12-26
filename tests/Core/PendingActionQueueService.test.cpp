@@ -1324,6 +1324,19 @@ TEST_CASE("PendingActionQueueService comment with attachments: the comment is se
     CHECK(rig.Cache().LoadPendingActions().empty());
 }
 
+TEST_CASE("PendingActionQueueService comment with attachments: a discarded file no longer holds its comment") {
+    OfflineQueueTestEnvGuard env;
+    AttachmentRig rig;
+    const std::int64_t file = rig.QueueFile(kIdA, "a.png", PendingActionState::kPending);
+    rig.Cache().EnqueuePendingAction("Jira", "comment_add", "ABC-1",
+                                     smatchet::pendingaction::BuildCommentActionPayload("hi", kQueuedAt, {kIdA}),
+                                     PendingActionState::kPending);
+    rig.svc.Discard({file});
+    rig.ReplayNow();
+    CHECK(rig.Tracker().UploadAttachmentCalls().empty());
+    CHECK(rig.Tracker().AddCommentCalls().size() == 1);
+}
+
 TEST_CASE("PendingActionQueueService comment with attachments: a refused file stops the comment") {
     OfflineQueueTestEnvGuard env;
     AttachmentRig rig;
