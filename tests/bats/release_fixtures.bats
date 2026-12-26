@@ -318,6 +318,59 @@ PY
     [ -z "$(ls -A "$WORK/out/v9.9.9")" ]
 }
 
+# Runs python code with the capture script loaded as the module `cap` (its file name is not an identifier).
+with_capture_module() {
+    "$PY" - "$SCRIPT" "$@" <<PY_EOF
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("cap", sys.argv[1])
+cap = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(cap)
+args = sys.argv[2:]
+$CODE
+PY_EOF
+}
+
+@test "capture: a damaged zip member is one filtered error that does not quote the member" {
+    CODE='
+import zipfile
+path = args[0] + "/damaged.zip"
+with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+    archive.writestr("private-member-name.txt", "x" * 4096)
+raw = bytearray(open(path, "rb").read())
+start = raw.index(b"private-member-name.txt") + len("private-member-name.txt")
+raw[start:start + 8] = b"\xff" * 8
+open(path, "wb").write(bytes(raw))
+try:
+    cap.extract_zip(path, args[0] + "/extracted")
+except cap.CaptureError as error:
+    print("refused: %s" % error)
+' run with_capture_module "$WORK"
+    [ "$status" -eq 0 ]
+    [[ "$output" == "refused: the release zip could not be extracted ("*")" ]]
+    [[ "$output" != *"private-member-name"* ]]
+}
+
+@test "capture: a publish that fails part-way leaves no half-filled set behind" {
+    needs_posix_stub
+    CODE='
+import os
+real_move = cap.shutil.move
+moved = []
+def failing_move(source, target):
+    if moved:
+        raise OSError("disk full")
+    moved.append(target)
+    return real_move(source, target)
+cap.shutil.move = failing_move
+os.environ["STUB_VERSION"] = "9.9.9"
+code = cap.main(["capture", "--version", "v9.9.9", "--out", args[0] + "/out", "--work", args[0] + "/work-half",
+                 "--input", args[1], "--exe", args[2]])
+print("rc=%d moved=%d" % (code, len(moved)))
+' run with_capture_module "$WORK" "$INPUT" "$STUB"
+    [[ "$output" == *"rc=1 moved=1"* ]]
+    [ ! -e "$WORK/out/v9.9.9" ]
+}
+
 @test "capture: the privacy scan refuses a path under the capturing account's home" {
     needs_posix_stub
     STUB_CONFIG_EXTRA=', "db_path": "/home/fixtureperson/Smatchet_LocalCache.sqlite"' STUB_VERSION=9.9.9 \

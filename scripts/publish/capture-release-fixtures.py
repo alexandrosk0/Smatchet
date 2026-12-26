@@ -37,6 +37,7 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
+import zlib
 
 MANIFEST_SCHEMA = 1
 INDEX_SCHEMA = 1
@@ -202,7 +203,10 @@ def obtain_asset(args, work):
     if args.exe:
         return None, {"name": os.path.basename(args.exe), "source": "local-exe", "sha256": sha256_file(args.exe)}
     if args.zip:
-        zip_path = args.zip
+        # Hashed and extracted from a copy in the scratch directory, so the digest recorded is of the bytes extracted
+        # whatever happens to the caller's file meanwhile.
+        zip_path = os.path.join(work, os.path.basename(args.zip))
+        shutil.copyfile(args.zip, zip_path)
         source = "local-zip"
     else:
         if not REPO_RE.match(args.repo or ""):
@@ -236,7 +240,11 @@ def extract_zip(zip_path, destination):
             target = os.path.realpath(os.path.join(root, member.filename))
             if target != root and not target.startswith(root + os.sep):
                 raise CaptureError("zip member escapes the extraction directory: %s" % withheld_if_private(member.filename))
-        archive.extractall(root)
+        try:
+            archive.extractall(root)
+        except (zipfile.BadZipFile, RuntimeError, NotImplementedError, zlib.error, EOFError) as error:
+            # An encrypted, unsupported or damaged member; the library's message quotes the member's name.
+            raise CaptureError("the release zip could not be extracted (%s)" % type(error).__name__) from None
 
 
 def find_exe(app_dir):
@@ -714,8 +722,13 @@ def capture(args):
         os.mkdir(set_dir)
     except FileExistsError:
         raise CaptureError("the set already exists and is never overwritten: %s" % set_dir)
-    for name in sorted(os.listdir(staging)):
-        shutil.move(os.path.join(staging, name), os.path.join(set_dir, name))
+    try:
+        for name in sorted(os.listdir(staging)):
+            shutil.move(os.path.join(staging, name), os.path.join(set_dir, name))
+    except BaseException:
+        # The directory is this run's own claim; a half-filled one would read as a published set and block a retry.
+        shutil.rmtree(set_dir, ignore_errors=True)
+        raise
     os.rmdir(staging)
     print("capture: wrote %s (%d files, %d bytes)" % (set_dir, len(files), total))
     return 0
