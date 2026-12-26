@@ -592,7 +592,17 @@ TEST_CASE("Plane BuildFieldPayload sends the id of a label with a comma in its n
     REQUIRE(built.has_value());
     CHECK(built.value() == nlohmann::json{{"labels", nlohmann::json::array({"l-2", "l-1"})}});
 
-    const auto unclear = client.BuildFieldPayload(labels, {"a", "b"}); // "a, b", or the two labels?
-    REQUIRE_FALSE(unclear.has_value());
-    CHECK(unclear.error().Detail.find("a, b") != std::string::npos);
+    // A command hands the whole text over as one value.
+    const auto joined = client.BuildFieldPayload(labels, {"bug, urgent, new"});
+    REQUIRE(joined.has_value());
+    CHECK(joined.value() == built.value());
+    const auto whole = client.BuildFieldPayload(labels, {"a, b"}); // names one label exactly
+    REQUIRE(whole.has_value());
+    CHECK(whole.value() == nlohmann::json{{"labels", nlohmann::json::array({"l-4"})}});
+
+    for (const std::vector<std::string>& values : {std::vector<std::string>{"a", "b"}, {"a, b, new"}}) {
+        const auto unclear = client.BuildFieldPayload(labels, values); // "a, b", or the two labels?
+        REQUIRE_FALSE(unclear.has_value());
+        CHECK(unclear.error().Detail.find("a, b") != std::string::npos);
+    }
 }

@@ -14,7 +14,6 @@
 #include "SmatchetUiSession.h"
 #include "OfflineFieldConflictPolicy.h" // SameFieldValue
 #include "TicketFieldEditor.h"
-#include "TicketGridSortPure.h" // IsTrackerDateOrDateTimeField
 #include "TrackerHttpUtils.h"
 #include "Ui/BulkFieldEditPure.h"
 #include "Ui/GridPastePure.h" // IsFreeValueField

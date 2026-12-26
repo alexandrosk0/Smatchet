@@ -2495,7 +2495,7 @@ extern "C" void SmatchetRegisterDurationInlineEditCommitTests(ImGuiTestEngine* e
     RegisterWorklogUnreadableDateWaysOut(engine);
     RegisterWorklogReopenAfterUnreadableDate(engine);
     RegisterWorklogClickedDateTakesTyping(engine);
-    RegisterWorklogCancelKeepsEntry(engine);                   // M: Esc Esc keeps the entry, reopen restores
+    RegisterWorklogCancelKeepsEntry(engine); // M: Esc Esc keeps the entry, reopen restores
     RegisterWorklogTypedRemainingIsSent(engine);
     RegisterWorklogRestoredRemainingCorrected(engine);
     RegisterWorklogSaveNamesItsKey(engine);                    // N: Save names Ctrl+Enter, placeholder

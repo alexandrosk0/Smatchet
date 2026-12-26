@@ -34,6 +34,22 @@ void ReplacePartsWithLabel(const std::vector<std::string>& parts, const std::vec
     intended = std::move(result);
 }
 
+// A command or a draft hands over the whole joined text as one value, the grid one value per part. This gives both the
+// same form. A value that is a label of `known` as it stands is not cut.
+std::vector<std::string> SplitUnknownLabels(const std::vector<std::string>& known,
+                                            const std::vector<std::string>& values) {
+    std::vector<std::string> result;
+    result.reserve(values.size());
+    for (const std::string& value : values) {
+        if (value.find(',') == std::string::npos || std::find(known.begin(), known.end(), value) != known.end()) {
+            result.push_back(value);
+        } else {
+            AppendCsvLabels(result, value);
+        }
+    }
+    return result;
+}
+
 } // namespace
 
 std::vector<std::string> ParseCsv(const std::string& csv) {
@@ -126,6 +142,7 @@ bool RejoinCurrentLabels(const std::vector<std::string>& current, std::vector<st
 
 bool RejoinKnownLabels(const std::vector<std::string>& known, std::vector<std::string>& intended,
                        std::string& outUnclear) {
+    intended = SplitUnknownLabels(known, intended);
     const std::vector<std::string> edited = intended;
     for (const std::string& label : known) {
         if (label.find(',') == std::string::npos || ContainsLabelCaseInsensitive(edited, label)) {
@@ -149,13 +166,14 @@ bool RejoinKnownLabels(const std::vector<std::string>& known, std::vector<std::s
 
 bool EditCutsKnownLabel(const std::vector<std::string>& known, const std::vector<std::string>& original,
                         const std::vector<std::string>& intended, std::string& outUnclear) {
+    const std::vector<std::string> edited = SplitUnknownLabels(known, intended);
     for (const std::string& label : known) {
-        if (label.find(',') == std::string::npos || ContainsLabelCaseInsensitive(intended, label)) {
+        if (label.find(',') == std::string::npos || ContainsLabelCaseInsensitive(edited, label)) {
             continue;
         }
         const std::vector<std::string> parts = ParseCsv(label);
         const auto held = [&](const std::string& part) { return ContainsLabelCaseInsensitive(original, part); };
-        const auto left = [&](const std::string& part) { return ContainsLabelCaseInsensitive(intended, part); };
+        const auto left = [&](const std::string& part) { return ContainsLabelCaseInsensitive(edited, part); };
         if (!parts.empty() && std::all_of(parts.begin(), parts.end(), held) &&
             std::any_of(parts.begin(), parts.end(), left) && !std::all_of(parts.begin(), parts.end(), left)) {
             outUnclear = label;

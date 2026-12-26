@@ -387,6 +387,8 @@ TEST_CASE("EditCutsKnownLabel: an edit that keeps only some parts of a comma lab
     CHECK(unclear == "bug, urgent");
     CHECK_FALSE(EditCutsKnownLabel({"bug, urgent"}, {"bug", "urgent"}, {"bug", "new", "urgent"}, unclear));
     CHECK_FALSE(EditCutsKnownLabel({"bug, urgent"}, {"bug", "urgent"}, {"new"}, unclear));
+    CHECK(EditCutsKnownLabel({"bug, urgent"}, {"bug", "urgent"}, {"urgent, new"}, unclear)); // one joined value
+    CHECK_FALSE(EditCutsKnownLabel({"bug, urgent"}, {"bug", "urgent"}, {"bug, new, urgent"}, unclear));
     CHECK_FALSE(EditCutsKnownLabel({"bug, urgent", "urgent"}, {"urgent"}, {"urgent", "new"}, unclear));
 }
 

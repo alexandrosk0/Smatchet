@@ -74,7 +74,8 @@ bool RejoinCurrentLabels(const std::vector<std::string>& current, std::vector<st
  * The same for a tracker whose current set is not read before the write: `known` is every label name of the
  * catalog. Parts that are all in `intended` become the label again, unless a part is a known label too:
  * then both readings are possible and it returns false with the label in `outUnclear`. It cannot see a label
- * that lost only some of its parts: EditCutsKnownLabel does, with the text the edit started from.
+ * that lost only some of its parts: EditCutsKnownLabel does, with the text the edit started from. Both also take
+ * the labels joined in one value, as a command or a new issue's draft hands them over.
  */
 bool RejoinKnownLabels(const std::vector<std::string>& known, std::vector<std::string>& intended,
                        std::string& outUnclear);
