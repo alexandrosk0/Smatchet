@@ -1,9 +1,10 @@
 <!-- index-summary: release gate R6 — snapshot tests that freeze the command, MCP tool, Lua API, config key and tracker request contracts -->
 # Plan — Release gate R6: frozen contract surfaces
+<!-- plan-date: 2026-12-26 -->
 
 > **Slug**: `release-gate-r6-contract-snapshots` (matches this file's basename without `.md`).
 >
-> **Status**: `active`
+> **Status**: `shipped`
 
 ## Context
 
@@ -173,18 +174,51 @@ N/A — single session. Order inside it:
 - Full-feature (Windows, MCP + AI + Whisper + Lua UI) variants of the command, MCP, config and Lua snapshots — backlog entry.
 
 ## Implementation log
-*(populated post-ship)*
+
+- **Helper**: `tests/support/ContractSnapshot.h` (format, exact compare, BREAKING / ADDITIVE verdict, floors, update switch refused under `CI`) and `ContractSnapshotDoctest.h`; four cases of its own in `ContractSnapshotHelper.posix.test.cpp`.
+- **Commands and MCP tools**: `CommandContractSnapshot.posix.test.cpp` registers builtin, `view.*` and `pane.*` commands on a headless `AppController` (both open questions answered yes by the first build). 310 command entries, 311 MCP entries.
+- **Config keys**: `ConfigContractSnapshot.posix.test.cpp`, 260 entries.
+- **Tracker requests**: `TrackerRequestRecorder.h` plus `TrackerRequestContractSnapshot.posix.test.cpp`; one fresh client per operation against `JiraCatalogHttpFixture`, which gained `SetRequestObserver` and `SetFallbackHandler`. Requests recorded: Jira 49, GitHub 22, Linear 20, Plane 38.
+- **Lua API**: `tests/Lua/LuaApiContractSnapshot.test.cpp`, 113 entries. `SmatchetLuaTests` builds and passes on Linux from `build/posix-lua-tests` (open question answered yes).
+- **Product seam**: `AppendRegistryToolEntries` moved to `McpJsonRpcPure.{h,cpp}` with an explicit `localCommandLine` parameter; `McpPlugin.cpp` calls it.
+- **Regeneration**: `scripts/dev/update-contract-snapshots.sh`; rule and gaps in `tests/contracts/README.md`; guide row; backlog entry.
 
 ## Deviations from plan
-*(populated post-ship)*
+
+- **Request bodies keep their values**, not type names (plan-review finding): the driver's inputs are constants, and a type-only shape would hide a renamed enum value or a changed GraphQL variable. Date-times keep their format and lose their digits.
+- **Headers by exclusion, not an allow-list**: every header except the transport's own is recorded, and one whose name says credential keeps its scheme only. A new header a client starts sending is then visible.
+- **No `kNoRequestOperations` table**: an operation that sends nothing is recorded as `sends-no-request` from the run itself, which also catches one that starts to send.
+- **One client per operation**, so one operation's cache cannot decide what the next sends.
+- **MCP tools are split** into tool, property and enum-value entries (code-review finding): as one entry per tool, a new optional property read as BREAKING.
+- **Enum handling** (code-review finding): one entry per allowed value, and `enum=restricted` on the argument, so restricting a free-form argument is BREAKING and a new allowed value is ADDITIVE.
+- **The Lua walk starts from a bare state**, not `LuaHostFixture`, and reads the sandbox's own table copies (code-review finding): the fixture opens the same libraries itself and would have hidden one `InitLuaCore` stopped opening.
+- **`SetFallbackHandler`** takes a handler, not a fixed body: answers differ by path.
+- **`tests/_helpers/source_literal_scan.h`** is included by relative path; no include directory was added.
+- **`grill-with-docs`**: run as an independent plan review before implementation (APPROVE-WITH-CHANGES; its findings are the first four bullets and the per-backend `#00` markers). A second independent review ran on the finished diff.
+- **Not done, by design of this plan**: full-feature profile, UI-side Lua bindings, read-only config keys, MCP envelope, CLI flags — backlog entry `docs/self-improvement/categories/test/2026-12-26-contract-snapshots-full-feature-profile.md`.
 
 ## Verification (actual)
-*(populated post-ship)*
 
-## Archive (post-ship — DO IN THIS PR, never a follow-up)
-*The `git mv` is the step that reliably gets dropped. Bind it to the impl-log write: in the SAME PR that populates the three sections above —*
-1. *flip the § Status header to `shipped`,*
-2. *`git mv docs/plans/active/<slug>.md docs/plans/shipped/<slug>.md`,*
-3. *regen the index: `bash agents/scripts/core/test-plan-index.sh --fix`.*
+- `SmatchetCommandsTests` (Linux, `posix-core-check`): 297 cases pass, 18 of them contract snapshot cases. `SmatchetLuaTests` (Linux, `build/posix-lua-tests`): 93 cases pass. Baseline before the change: 279 cases pass.
+- **Each test shown to fail** (deliberate local break, rebuilt, reverted):
 
-*(Delete this `## Archive` block as part of step 2.)*
+  | Break | Surface | Verdict printed |
+  |---|---|---|
+  | rename `app.check_updates` | commands, mcp-tools | BREAKING (1 removed, 0 changed, 1 added) on each |
+  | new optional argument `attach.open note` | commands, mcp-tools | ADDITIVE (0 removed, 0 changed, 1 added) on each |
+  | the same argument made required | commands, mcp-tools | BREAKING (…1 added, 1 of them breaking) on each |
+  | default of `ai_prefs_verify_on_save` flipped, `agents_md_global_path` no longer saved | config-keys | BREAKING (1 removed, 1 changed, 0 added) |
+  | Jira `/watchers` path | requests-jira | BREAKING (0 removed, 1 changed) |
+  | GitHub `/comments` path | requests-github | BREAKING (0 removed, 1 changed) |
+  | Linear teams query document | requests-linear | BREAKING (0 removed, 2 changed) |
+  | Plane `/work-items/` path | requests-plane | BREAKING (0 removed, 4 changed) |
+  | `log_info` and `tracker.get_type` renamed | lua-api | BREAKING (2 removed, 0 changed, 2 added) |
+  | snapshot file missing | every surface | fails: "cannot read … Create it with …" |
+  | update switch with `CI` set | lua-api | fails: "never rewritten on CI" |
+
+- **Determinism**: three read-only runs equal; two regenerations byte-identical (sha256).
+- **Regeneration script**: exit 2 with `CI` set, on a bad `--only`, and on a missing binary (before anything is written).
+- **MCP call site**: `McpPlugin.cpp` and `McpJsonRpcPure.cpp` compiled with `SMATCHET_WITH_MCP=ON` in a second build directory.
+- **Gates**: `test-lint-rules.sh --diff origin/develop` pass; `dup_audit.py --diff origin/develop` clean; `scripts/dev/test-docs.sh` 19/19.
+- **Not run locally**: the Windows build and `SmatchetLuaTests` on Windows (CI), and the MCP-on test rig `SmatchetTests`, which does not build on Linux.
+- **Not checked by a human**: the eight snapshot files. They were generated and read by the agent that wrote the tests.

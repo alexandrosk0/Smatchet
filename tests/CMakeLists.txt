@@ -2885,8 +2885,20 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/TrackerDownloadRedirect.posix.test.cpp
         # The controller's edit-meta prune also bounds the live transitions map (#2537): the call site itself.
         Core/AppControllerTransitionsPrune.posix.test.cpp
+        # Frozen contract surfaces (release gate R6): the snapshot helper's own cases, then one TU per surface.
+        # Each compares what the running code exposes with a checked-in file under tests/contracts/.
+        Commands/ContractSnapshotHelper.posix.test.cpp
+        Commands/CommandContractSnapshot.posix.test.cpp
+        Commands/ConfigContractSnapshot.posix.test.cpp
+        Commands/TrackerRequestContractSnapshot.posix.test.cpp
+        # The MCP tools/list builder. This preset builds without MCP, so the plugin's pure TU is compiled here.
+        "${CMAKE_SOURCE_DIR}/Source/Plugins/Mcp/McpJsonRpcPure.cpp"
     )
+    # Where the contract snapshot tests find tests/contracts/ and the role-interface headers they scan.
+    target_compile_definitions(SmatchetCommandsTests PRIVATE
+        "SMATCHET_TESTS_REPO_ROOT=\"${CMAKE_SOURCE_DIR}\"")
     target_include_directories(SmatchetCommandsTests PRIVATE
+        "${CMAKE_SOURCE_DIR}/Source/Plugins/Mcp" # McpJsonRpcPure.h
         "${CMAKE_SOURCE_DIR}/Source/Core/include"
         "${CMAKE_SOURCE_DIR}/Source/Core/include/Tracker"
         "${CMAKE_SOURCE_DIR}/Source/Core/include/Sync"

@@ -1,0 +1,314 @@
+# Smatchet contract snapshot: commands
+# Profile: SmatchetCommandsTests on the posix-core-check preset (MCP, AI, Whisper and Lua off); builtin + view.* + pane.* commands
+# Generated from the running code. Do not edit by hand: bash scripts/dev/update-contract-snapshots.sh
+# A change to this file is a contract change. Rule: tests/contracts/README.md
+alias list_active_tickets => tickets.list_active
+alias notifications => view.toggle.notifications
+alias search_active_tickets => tickets.search_active
+alias view.toggle.panel => view.panel.bottom
+alias view.toggle.primary_side_bar => view.sidebar.primary
+alias view.toggle.secondary_side_bar => view.sidebar.secondary
+argument app.set_readonly on => type=bool required=yes
+argument attach.download_preview filename => type=string required=yes
+argument attach.download_preview mimeType => type=string required=no
+argument attach.download_preview url => type=string required=yes
+argument attach.open filename => type=string required=yes
+argument attach.open mimeType => type=string required=no
+argument attach.open url => type=string required=yes
+argument automation.run-flat script => type=string required=yes
+argument automation.run-script ids => type=json required=no
+argument automation.run-script process_all => type=bool required=no
+argument automation.run-script script => type=string required=yes
+argument bug.report description => type=string required=no
+argument bug.report screenshot => type=bool required=no default=true
+argument commands.help name => type=string required=yes
+argument commands.list category => type=string required=no
+argument commands.list full => type=bool required=no default=false
+argument commands.list limit => type=int required=no default=500
+argument commands.list offset => type=int required=no default=0
+argument commands.recents limit => type=int required=no default=16
+argument commands.search limit => type=int required=no default=10
+argument commands.search query => type=string required=yes
+argument config.get key => type=string required=no
+argument config.set key => type=string required=yes
+argument config.set value => type=string required=yes
+argument debug.crash kind => type=string required=no
+argument debug.grid.edit-burst count => type=int required=no default=200
+argument debug.grid.edit-burst field => type=string required=no
+argument debug.grid.edit-burst issue => type=string required=no
+argument debug.grid.edit-burst value => type=string required=no
+argument debug.log level => type=string required=no default="info" enum=restricted
+argument debug.log message => type=string required=yes
+argument debug.log_tail contains => type=string required=no
+argument debug.log_tail lines => type=int required=no default=100 min=1 max=300
+argument debug.log_tail minLevel => type=string required=no default="trace" enum=restricted
+argument debug.lua_eval code => type=string required=yes
+argument debug.lua_log_test code => type=string required=yes
+argument debug.window.resize height => type=int required=yes default=0
+argument debug.window.resize width => type=int required=yes default=0
+argument debug.window.screenshot path => type=string required=yes
+argument fields.get id => type=string required=yes
+argument fields.icon_for field => type=string required=yes
+argument fields.icon_for value => type=string required=yes
+argument fields.list_available limit => type=int required=no default=50
+argument fields.list_available offset => type=int required=no default=0
+argument grid.column.move_left column => type=string required=no default=""
+argument grid.column.move_right column => type=string required=no default=""
+argument grid.column.narrow column => type=string required=no default=""
+argument grid.column.widen column => type=string required=no default=""
+argument lua.approve-script script => type=string required=yes
+argument lua.revoke-script script => type=string required=yes
+argument offline.list_pending limit => type=int required=no default=50
+argument offline.list_pending offset => type=int required=no default=0
+argument pane.close id => type=string required=no
+argument pane.focus id => type=string required=no
+argument pane.focus index => type=int required=no
+argument pane.focus last => type=bool required=no
+argument pane.new backend => type=string required=no enum=restricted
+argument pane.new view => type=string required=no
+argument pane.rename id => type=string required=no
+argument pane.rename title => type=string required=yes
+argument pane.split direction => type=string required=no enum=restricted
+argument perf.dump outPath => type=string required=no
+argument perf.toggle_panel open => type=bool required=no
+argument scenario.run frames => type=int required=no default=600
+argument scenario.run name => type=string required=yes
+argument scenario.run outPath => type=string required=no
+argument ticket.add_comment body => type=string required=yes
+argument ticket.add_comment id => type=string required=yes
+argument ticket.add_worklog comment => type=string required=no
+argument ticket.add_worklog id => type=string required=yes
+argument ticket.add_worklog seconds => type=int required=yes min=1
+argument ticket.add_worklog started => type=string required=no
+argument ticket.create issueType => type=string required=no
+argument ticket.create offline => type=bool required=no default=false
+argument ticket.create projectKey => type=string required=yes
+argument ticket.create summary => type=string required=yes
+argument ticket.revert_bulk jobId => type=int required=yes
+argument ticket.set_field field => type=string required=yes
+argument ticket.set_field id => type=string required=yes
+argument ticket.set_field value => type=string required=yes
+argument ticket.set_field_bulk field => type=string required=yes
+argument ticket.set_field_bulk ids => type=json required=yes
+argument ticket.set_field_bulk mode => type=string required=no default="replace" enum=restricted
+argument ticket.set_field_bulk value => type=string required=no
+argument ticket.set_field_bulk values => type=json required=no
+argument ticket.set_fields fields => type=json required=yes
+argument ticket.set_fields id => type=string required=yes
+argument ticket.transition id => type=string required=yes
+argument ticket.transition toStatus => type=string required=yes
+argument tickets.exists id => type=string required=yes
+argument tickets.get id => type=string required=yes
+argument tickets.list_active limit => type=int required=no default=50
+argument tickets.list_active offset => type=int required=no default=0
+argument tickets.monitor action => type=string required=no
+argument tickets.search_active limit => type=int required=no default=50
+argument tickets.search_active offset => type=int required=no default=0
+argument tickets.search_active query => type=string required=yes
+argument ui.mode mode => type=string required=no
+argument ui_test.run all => type=bool required=no default=false
+argument ui_test.run name => type=string required=no
+argument ui_test.run outLog => type=string required=no
+argument ui_test.run outPath => type=string required=no
+argument users.search limit => type=int required=no default=20
+argument users.search query => type=string required=yes
+argument users.votes ticketId => type=string required=yes
+argument users.watchers ticketId => type=string required=yes
+argument view.activate id => type=string required=yes
+argument view.create columns => type=json required=no
+argument view.create fields => type=json required=no
+argument view.create jql => type=string required=no
+argument view.create name => type=string required=yes
+argument view.create triggerSync => type=bool required=no default=false
+argument view.delete id => type=string required=yes
+argument view.get id => type=string required=yes
+argument view.list limit => type=int required=no default=50
+argument view.list offset => type=int required=no default=0
+argument view.panel.grow panel => type=string required=no default="focused" enum=restricted
+argument view.panel.shrink panel => type=string required=no default="focused" enum=restricted
+argument view.refresh_active full => type=bool required=no default=false
+argument view.set_column_order id => type=string required=no
+argument view.set_column_order order => type=json required=yes
+argument view.set_column_width id => type=string required=no
+argument view.set_column_width key => type=string required=yes
+argument view.set_column_width width => type=number required=yes
+argument view.update columns => type=json required=no
+argument view.update fields => type=json required=no
+argument view.update jql => type=string required=no
+argument view.update name => type=string required=no
+command app.about.open => category=app flags=[idempotent,asyncSafe]
+command app.bug_report.open => category=app flags=[idempotent,asyncSafe]
+command app.check_updates => category=app flags=[asyncSafe]
+command app.dock_debug.toggle => category=app flags=[asyncSafe,developerOnly]
+command app.fullscreen.toggle => category=app flags=[asyncSafe]
+command app.quit => category=app flags=[destructive,idempotent,asyncSafe]
+command app.set_readonly => category=app flags=[destructive,idempotent,asyncSafe,dryRun]
+command app.shortcuts.open => category=app flags=[idempotent,asyncSafe]
+command app.version => category=app flags=[idempotent,asyncSafe]
+command attach.download_preview => category=attach flags=[asyncSafe]
+command attach.open => category=attach flags=[destructive,idempotent,asyncSafe]
+command automation.list-globals => category=automation flags=[idempotent,asyncSafe]
+command automation.reload-hooks => category=automation flags=[asyncSafe]
+command automation.run-flat => category=automation flags=[asyncSafe]
+command automation.run-script => category=automation flags=[asyncSafe]
+command bug.report => category=bug flags=[destructive,dryRun]
+command cache.recreate => category=cache flags=[destructive,dryRun]
+command commands.help => category=commands flags=[idempotent,asyncSafe]
+command commands.list => category=commands flags=[idempotent,asyncSafe]
+command commands.recents => category=commands flags=[idempotent,asyncSafe]
+command commands.search => category=commands flags=[idempotent,asyncSafe]
+command config.get => category=config flags=[idempotent,asyncSafe]
+command config.path => category=config flags=[idempotent,asyncSafe]
+command config.reload => category=config flags=[idempotent,asyncSafe]
+command config.set => category=config flags=[asyncSafe,dryRun]
+command debug.crash => category=debug flags=[destructive,asyncSafe,dryRun,localUserOnly,developerOnly]
+command debug.dock.dump => category=debug flags=[idempotent,asyncSafe,developerOnly]
+command debug.dock.reset => category=debug flags=[destructive,idempotent,asyncSafe,developerOnly]
+command debug.dump_self => category=debug flags=[asyncSafe,dryRun,developerOnly]
+command debug.grid.edit-burst => category=debug flags=[asyncSafe,developerOnly]
+command debug.log => category=debug flags=[idempotent,asyncSafe,developerOnly]
+command debug.log_tail => category=debug flags=[idempotent,asyncSafe,developerOnly]
+command debug.lua_eval => category=debug flags=[destructive,asyncSafe,localUserOnly,developerOnly,evaluatesLua]
+command debug.lua_log_test => category=debug flags=[destructive,asyncSafe,localUserOnly,developerOnly,evaluatesLua]
+command debug.mcp_status => category=debug flags=[idempotent,asyncSafe,developerOnly]
+command debug.thread_dump => category=debug flags=[idempotent,asyncSafe,developerOnly]
+command debug.window.resize => category=debug flags=[idempotent,asyncSafe,developerOnly]
+command debug.window.screenshot => category=debug flags=[asyncSafe,developerOnly]
+command fields.get => category=fields flags=[idempotent,asyncSafe]
+command fields.icon_for => category=fields flags=[idempotent,asyncSafe]
+command fields.list_available => category=fields flags=[idempotent,asyncSafe]
+command fields.refresh_catalog => category=fields flags=[asyncSafe]
+command grid.clear_selection => category=grid flags=[idempotent,asyncSafe]
+command grid.column.move_left => category=grid flags=[asyncSafe]
+command grid.column.move_right => category=grid flags=[asyncSafe]
+command grid.column.narrow => category=grid flags=[asyncSafe]
+command grid.column.widen => category=grid flags=[asyncSafe]
+command grid.search.add_filter => category=grid flags=[idempotent,asyncSafe]
+command grid.search.focus => category=grid flags=[idempotent,asyncSafe]
+command grid.sort.edit => category=grid flags=[idempotent,asyncSafe]
+command issue.new_draft => category=issue flags=[idempotent,asyncSafe]
+command issue.quick_create.open => category=issue flags=[idempotent,asyncSafe]
+command left_view.list => category=left_view flags=[idempotent]
+command lua.approve-script => category=lua flags=[asyncSafe,localUserOnly]
+command lua.list-script-approvals => category=lua flags=[idempotent,asyncSafe]
+command lua.revoke-script => category=lua flags=[asyncSafe]
+command offline.list_pending => category=offline flags=[idempotent,asyncSafe]
+command offline.prune_dead => category=offline flags=[destructive,idempotent,asyncSafe,dryRun]
+command offline.replay_now => category=offline flags=[destructive,asyncSafe,dryRun]
+command pane.close => category=pane flags=[asyncSafe]
+command pane.duplicate => category=pane flags=[asyncSafe]
+command pane.focus => category=pane flags=[asyncSafe]
+command pane.list => category=pane flags=[idempotent,asyncSafe]
+command pane.new => category=pane flags=[asyncSafe]
+command pane.next => category=pane flags=[asyncSafe]
+command pane.prev => category=pane flags=[asyncSafe]
+command pane.rename => category=pane flags=[asyncSafe]
+command pane.reopen => category=pane flags=[asyncSafe]
+command pane.split => category=pane flags=[asyncSafe]
+command perf.dump => category=perf flags=[idempotent,asyncSafe,developerOnly]
+command perf.frame_count => category=perf flags=[idempotent,asyncSafe,developerOnly]
+command perf.memory => category=perf flags=[idempotent,asyncSafe,developerOnly]
+command perf.reset => category=perf flags=[idempotent,asyncSafe,developerOnly]
+command perf.snapshot => category=perf flags=[idempotent,asyncSafe,developerOnly]
+command perf.toggle_panel => category=perf flags=[idempotent,asyncSafe,dryRun]
+command preferences.search.focus => category=preferences flags=[idempotent,asyncSafe]
+command scenario.cancel => category=scenario flags=[idempotent,asyncSafe,developerOnly]
+command scenario.list => category=scenario flags=[idempotent,asyncSafe,developerOnly]
+command scenario.run => category=scenario flags=[destructive,dryRun,developerOnly]
+command sync.fetch_active_view => category=sync flags=[]
+command sync.full => category=sync flags=[dryRun]
+command sync.incremental => category=sync flags=[dryRun]
+command sync.refresh_local => category=sync flags=[idempotent,asyncSafe]
+command sync.stats => category=sync flags=[idempotent,asyncSafe]
+command sync.tracker_status => category=sync flags=[idempotent,asyncSafe]
+command ticket.add_comment => category=ticket flags=[destructive,asyncSafe]
+command ticket.add_worklog => category=ticket flags=[destructive,asyncSafe]
+command ticket.create => category=ticket flags=[destructive,dryRun]
+command ticket.revert_bulk => category=ticket flags=[destructive,asyncSafe,dryRun]
+command ticket.set_field => category=ticket flags=[destructive,asyncSafe,dryRun]
+command ticket.set_field_bulk => category=ticket flags=[destructive,asyncSafe,dryRun]
+command ticket.set_fields => category=ticket flags=[destructive,asyncSafe,dryRun]
+command ticket.transition => category=ticket flags=[destructive,asyncSafe,dryRun]
+command tickets.exists => category=tickets flags=[idempotent,asyncSafe]
+command tickets.get => category=tickets flags=[idempotent,asyncSafe]
+command tickets.list_active => category=tickets flags=[idempotent,asyncSafe]
+command tickets.monitor => category=tickets flags=[asyncSafe,dryRun]
+command tickets.search_active => category=tickets flags=[idempotent,asyncSafe]
+command ui.list.move_down => category=ui flags=[asyncSafe]
+command ui.list.move_up => category=ui flags=[asyncSafe]
+command ui.list.remove => category=ui flags=[asyncSafe]
+command ui.mode => category=ui flags=[asyncSafe]
+command ui.open_view => category=ui flags=[asyncSafe]
+command ui.splitter.grow => category=ui flags=[asyncSafe]
+command ui.splitter.shrink => category=ui flags=[asyncSafe]
+command ui.table.column_grow => category=ui flags=[asyncSafe]
+command ui.table.column_shrink => category=ui flags=[asyncSafe]
+command ui.zoom.in => category=ui flags=[asyncSafe]
+command ui.zoom.out => category=ui flags=[asyncSafe]
+command ui.zoom.reset => category=ui flags=[idempotent,asyncSafe]
+command ui_test.run => category=ui_test flags=[dryRun,developerOnly]
+command users.search => category=users flags=[idempotent,asyncSafe]
+command users.votes => category=users flags=[idempotent,asyncSafe]
+command users.watchers => category=users flags=[idempotent,asyncSafe]
+command view.activate => category=view flags=[asyncSafe]
+command view.create => category=view flags=[asyncSafe,dryRun]
+command view.current => category=view flags=[idempotent,asyncSafe]
+command view.dashboard.apply => category=view flags=[idempotent,asyncSafe]
+command view.dashboard.new_view => category=view flags=[asyncSafe]
+command view.delete => category=view flags=[destructive,asyncSafe,dryRun]
+command view.get => category=view flags=[idempotent,asyncSafe]
+command view.list => category=view flags=[idempotent,asyncSafe]
+command view.next => category=view flags=[asyncSafe]
+command view.panel.bottom => category=view flags=[asyncSafe]
+command view.panel.grow => category=view flags=[asyncSafe]
+command view.panel.shrink => category=view flags=[asyncSafe]
+command view.previous => category=view flags=[asyncSafe]
+command view.refresh_active => category=view flags=[]
+command view.save_active => category=view flags=[idempotent,asyncSafe]
+command view.save_as_new => category=view flags=[idempotent,asyncSafe]
+command view.set_column_order => category=view flags=[idempotent,asyncSafe,dryRun]
+command view.set_column_width => category=view flags=[idempotent,asyncSafe,dryRun]
+command view.sidebar.primary => category=view flags=[asyncSafe]
+command view.sidebar.secondary => category=view flags=[asyncSafe]
+command view.switcher => category=view flags=[asyncSafe]
+command view.toggle.backend_audit => category=view flags=[asyncSafe]
+command view.toggle.bulk_export => category=view flags=[asyncSafe]
+command view.toggle.bulk_import => category=view flags=[asyncSafe]
+command view.toggle.left_view_history => category=view flags=[asyncSafe]
+command view.toggle.log => category=view flags=[asyncSafe]
+command view.toggle.notifications => category=view flags=[asyncSafe]
+command view.toggle.performance => category=view flags=[asyncSafe]
+command view.toggle.plan_doc_viewer => category=view flags=[asyncSafe]
+command view.toggle.preferences => category=view flags=[asyncSafe]
+command view.toggle.source_annotate => category=view flags=[asyncSafe]
+command view.toggle.views_dashboard => category=view flags=[asyncSafe]
+command view.update => category=view flags=[asyncSafe,dryRun]
+enum debug.log level debug => allowed
+enum debug.log level error => allowed
+enum debug.log level info => allowed
+enum debug.log level trace => allowed
+enum debug.log level warn => allowed
+enum debug.log_tail minLevel debug => allowed
+enum debug.log_tail minLevel error => allowed
+enum debug.log_tail minLevel info => allowed
+enum debug.log_tail minLevel trace => allowed
+enum debug.log_tail minLevel warn => allowed
+enum pane.new backend GitHub => allowed
+enum pane.new backend Jira => allowed
+enum pane.new backend Linear => allowed
+enum pane.new backend Plane => allowed
+enum pane.split direction down => allowed
+enum pane.split direction left => allowed
+enum pane.split direction right => allowed
+enum pane.split direction up => allowed
+enum ticket.set_field_bulk mode add => allowed
+enum ticket.set_field_bulk mode remove => allowed
+enum ticket.set_field_bulk mode replace => allowed
+enum view.panel.grow panel bottom => allowed
+enum view.panel.grow panel focused => allowed
+enum view.panel.grow panel primary => allowed
+enum view.panel.grow panel secondary => allowed
+enum view.panel.shrink panel bottom => allowed
+enum view.panel.shrink panel focused => allowed
+enum view.panel.shrink panel primary => allowed
+enum view.panel.shrink panel secondary => allowed

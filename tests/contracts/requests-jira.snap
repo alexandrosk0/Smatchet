@@ -1,0 +1,73 @@
+# Smatchet contract snapshot: requests-jira
+# Profile: SmatchetCommandsTests on the posix-core-check preset; the real jira client against the loopback fixture and the scripted answers of tests/Commands/TrackerRequestContractSnapshot.posix.test.cpp
+# Generated from the running code. Do not edit by hand: bash scripts/dev/update-contract-snapshots.sh
+# A change to this file is a contract change. Rule: tests/contracts/README.md
+Activity.ClearUserActivity #00 => sends-no-request
+Activity.FetchGroupMembers #01 => GET /rest/api/3/group/member ?groupname=developers&maxResults=50&startAt=0 | headers: accept: application/json; authorization: Basic <redacted> | body: none
+Activity.FetchUserActivity #01 => GET /rest/api/3/search/jql ?expand=changelog&fields=summary&jql=(assignee WAS "account-1" OR reporter WAS "account-1") AND updated >= "2026-01-01" AND updated <= "2026-01-31" AND project = "BLU" ORDER BY updated DESC&maxResults=100 | headers: accept: application/json; authorization: Basic <redacted> | body: none
+Activity.FetchUserGroupNames #01 => GET /rest/api/3/user ?accountId=account-1&expand=groups,applicationRoles | headers: accept: application/json; authorization: Basic <redacted> | body: none
+Collaboration.AddIssueCommentPlain #01 => POST /rest/api/3/issue/BLU-7/comment | headers: accept: application/json; authorization: Basic <redacted>; content-type: application/json | body: {"body":{"content":[{"content":[{"text":"A comment.","type":"text"}],"type":"paragraph"}],"type":"doc","version":1}}
+Collaboration.AddIssueWatcher #01 => GET /rest/api/3/myself | headers: accept: application/json; authorization: Basic <redacted>; content-type: application/json | body: none
+Collaboration.AddIssueWatcher #02 => POST /rest/api/3/issue/BLU-7/watchers | headers: accept: application/json; authorization: Basic <redacted>; content-type: application/json | body: "account-1"
+Collaboration.AddWorklog #01 => POST /rest/api/3/issue/BLU-7/worklog ?adjustEstimate=new&newEstimate=2h | headers: accept: application/json; authorization: Basic <redacted>; content-type: application/json | body: {"comment":{"content":[{"content":[{"text":"Worked on it.","type":"text"}],"type":"paragraph"}],"type":"doc","version":1},"started":"<time dddd-dd-ddTdd:dd:dd.ddd+dddd>","timeSpent":"1h"}
+Collaboration.FetchIssueComments #01 => GET /rest/api/3/issue/BLU-7/comment ?maxResults=100&startAt=0 | headers: accept: application/json; authorization: Basic <redacted> | body: none
+Collaboration.FetchIssueVotes #01 => GET /rest/api/3/issue/BLU-7/votes | headers: accept: application/json; authorization: Basic <redacted> | body: none
+Collaboration.FetchIssueWatchers #01 => GET /rest/api/3/issue/BLU-7/watchers | headers: accept: application/json; authorization: Basic <redacted> | body: none
+Collaboration.FetchUsersByAccountIds #01 => GET /rest/api/3/user/bulk ?accountId=account-1&maxResults=128&startAt=0 | headers: accept: application/json; authorization: Basic <redacted> | body: none
+Collaboration.SearchUsersByQuery #01 => GET /rest/api/3/user/search ?maxResults=100&query=ada | headers: accept: application/json; authorization: Basic <redacted> | body: none
+Collaboration.SupportsMentions #00 => sends-no-request
+Connectivity.ExtractProjectFromQuery #00 => sends-no-request
+Connectivity.GetTrackerType #00 => sends-no-request
+Connectivity.ListProjectsTyped #01 => GET /rest/api/3/project | headers: accept: application/json; authorization: Basic <redacted> | body: none
+Connectivity.ProbeReachability #01 => GET /rest/api/3/myself | headers: accept: application/json; authorization: Basic <redacted> | body: none
+FieldCatalog.FetchFieldCatalog #01 => GET /rest/api/3/field | headers: accept: application/json; authorization: Basic <redacted> | body: none
+FieldCatalog.FetchFieldCatalog #02 => GET /rest/api/3/issue/createmeta ?expand=projects.issuetypes.fields&projectKeys=BLU | headers: accept: application/json; authorization: Basic <redacted> | body: none
+FieldCatalog.FetchFieldCatalog #03 => GET /rest/api/3/project/BLU/component ?maxResults=100&orderBy=name&startAt=0 | headers: accept: application/json; authorization: Basic <redacted> | body: none
+FieldCatalog.FetchFieldCatalog #04 => GET /rest/api/3/users/search ?maxResults=1000&startAt=0 | headers: accept: application/json; authorization: Basic <redacted> | body: none
+FieldCatalog.FetchIssueEditMeta #01 => GET /rest/api/3/issue/BLU-7/editmeta | headers: accept: application/json; authorization: Basic <redacted> | body: none
+FieldCatalog.FetchIssueTransitions #01 => GET /rest/api/3/issue/BLU-7/transitions | headers: accept: application/json; authorization: Basic <redacted> | body: none
+FieldCatalog.FetchLabels #01 => GET /rest/api/3/label ?maxResults=1000&startAt=0 | headers: accept: application/json; authorization: Basic <redacted> | body: none
+FieldCatalog.FetchProjectComponents #01 => GET /rest/api/3/project/BLU/component ?maxResults=100&orderBy=name&startAt=0 | headers: accept: application/json; authorization: Basic <redacted> | body: none
+FieldCatalog.IssueEditMetaVariesPerIssue #00 => sends-no-request
+FieldCatalog.LabelListIsPerProject #00 => sends-no-request
+FieldCatalog.SupportsIssueTransitions #00 => sends-no-request
+FieldCatalog.SupportsLabelList #00 => sends-no-request
+Mutations.AddIssueToSprint #01 => POST /rest/agile/1.0/sprint/42/issue | headers: accept: application/json; authorization: Basic <redacted>; content-type: application/json | body: {"issues":["BLU-7"]}
+Mutations.AttachFilesToIssue #01 => GET /rest/api/3/attachment/meta | headers: accept: application/json; authorization: Basic <redacted> | body: none
+Mutations.AttachFilesToIssue #02 => POST /rest/api/3/issue/BLU-7/attachments | headers: accept: application/json; authorization: Basic <redacted>; content-type: multipart/form-data; boundary=<boundary>; x-atlassian-token: no-check | body: multipart(file:file[filename=contract-attachment.txt,type=text/plain])
+Mutations.BuildCreatePayload #00 => sends-no-request
+Mutations.BuildFieldPayload #00 => sends-no-request
+Mutations.BuildUpdatePayload #00 => sends-no-request
+Mutations.CreateIssue #01 => POST /rest/api/3/issue | headers: accept: application/json; authorization: Basic <redacted>; content-type: application/json | body: {"fields":{"issuetype":{"name":"Task"},"project":{"key":"BLU"},"summary":"A new issue"}}
+Mutations.ListIssueAttachments #01 => GET /rest/api/3/issue/BLU-7 ?fields=attachment | headers: accept: application/json; authorization: Basic <redacted> | body: none
+Mutations.ReplacesAllAssignees #00 => sends-no-request
+Mutations.RequiresIssueType #00 => sends-no-request
+Mutations.SetMutationCancelToken #00 => sends-no-request
+Mutations.SupportsAttachments #00 => sends-no-request
+Mutations.UpdateField #01 => PUT /rest/api/3/issue/BLU-7 | headers: accept: application/json; authorization: Basic <redacted>; content-type: application/json | body: {"fields":{"summary":"New title"}}
+Mutations.UpdateIssueFields #01 => PUT /rest/api/3/issue/BLU-7 | headers: accept: application/json; authorization: Basic <redacted>; content-type: application/json | body: {"fields":{"summary":"New title"}}
+Mutations.UploadIssueAttachment #01 => GET /rest/api/3/attachment/meta | headers: accept: application/json; authorization: Basic <redacted> | body: none
+Mutations.UploadIssueAttachment #02 => POST /rest/api/3/issue/BLU-7/attachments | headers: accept: application/json; authorization: Basic <redacted>; content-type: multipart/form-data; boundary=<boundary>; x-atlassian-token: no-check | body: multipart(file:file[filename=contract-attachment.txt,type=text/plain])
+Reader.BuildBrowseUrl #00 => sends-no-request
+Reader.BuildIssueKeyQuery #00 => sends-no-request
+Reader.BuildQueryBrowseUrl #00 => sends-no-request
+Reader.FetchChildRosterOfKeys #01 => GET /rest/api/3/search/jql ?fields=updated&jql=parent = "BLU-1"&maxResults=100 | headers: accept: application/json; authorization: Basic <redacted> | body: none
+Reader.FetchChildrenOfKeys #01 => GET /rest/api/3/search/jql ?fields=summary,description,status,assignee,priority,issuetype,parent,issuelinks,comment,updated&jql=parent = "BLU-1"&maxResults=100 | headers: accept: application/json; authorization: Basic <redacted> | body: none
+Reader.FetchChildrenOfKeysCancellable #01 => GET /rest/api/3/search/jql ?fields=summary,description,status,assignee,priority,issuetype,parent,issuelinks,comment,updated&jql=parent = "BLU-1"&maxResults=100 | headers: accept: application/json; authorization: Basic <redacted> | body: none
+Reader.FetchChildrenOfKeysReportingTruncation #01 => GET /rest/api/3/search/jql ?fields=summary,description,status,assignee,priority,issuetype,parent,issuelinks,comment,updated&jql=parent = "BLU-1"&maxResults=100 | headers: accept: application/json; authorization: Basic <redacted> | body: none
+Reader.FetchIssueFieldChanges #01 => GET /rest/api/3/search/jql ?expand=changelog&fields=summary&jql=key = "BLU-7"&maxResults=1 | headers: accept: application/json; authorization: Basic <redacted> | body: none
+Reader.FetchIssueKeysForView #01 => GET /rest/api/3/search/jql ?fields=*none&jql=project = BLU ORDER BY created DESC&maxResults=100 | headers: accept: application/json; authorization: Basic <redacted> | body: none
+Reader.FetchIssues #01 => GET /rest/api/3/search/jql ?fields=summary,description,status,assignee,priority,issuetype,parent,issuelinks,comment,updated&jql=project = BLU ORDER BY created DESC&maxResults=100 | headers: accept: application/json; authorization: Basic <redacted> | body: none
+Reader.FetchIssues #02 => GET /rest/api/3/myself | headers: accept: application/json; authorization: Basic <redacted> | body: none
+Reader.FetchIssuesChangedSince #01 => GET /rest/api/3/search/jql ?fields=summary,description,status,assignee,priority,issuetype,parent,issuelinks,comment,updated&jql=(project = BLU) AND updated >= -10m ORDER BY created DESC&maxResults=100 | headers: accept: application/json; authorization: Basic <redacted> | body: none
+Reader.FetchIssuesForKeys #01 => GET /rest/api/3/search/jql ?fields=summary,description,status,assignee,priority,issuetype,parent,issuelinks,comment,updated&jql=key = "BLU-7"&maxResults=1 | headers: accept: application/json; authorization: Basic <redacted> | body: none
+Reader.FetchIssuesForKeys #02 => GET /rest/api/3/issue/BLU-7 ?fields=summary,description,status,assignee,priority,issuetype,parent,issuelinks,comment,updated | headers: accept: application/json; authorization: Basic <redacted> | body: none
+Reader.FetchIssuesForKeysCancellable #01 => GET /rest/api/3/search/jql ?fields=summary,description,status,assignee,priority,issuetype,parent,issuelinks,comment,updated&jql=key = "BLU-7"&maxResults=1 | headers: accept: application/json; authorization: Basic <redacted> | body: none
+Reader.FetchIssuesForKeysCancellable #02 => GET /rest/api/3/issue/BLU-7 ?fields=summary,description,status,assignee,priority,issuetype,parent,issuelinks,comment,updated | headers: accept: application/json; authorization: Basic <redacted> | body: none
+Reader.FetchIssuesStreamed #01 => GET /rest/api/3/search/jql ?fields=summary,description,status,assignee,priority,issuetype,parent,issuelinks,comment,updated&jql=project = BLU ORDER BY created DESC&maxResults=100 | headers: accept: application/json; authorization: Basic <redacted> | body: none
+Reader.FetchIssuesStreamed #02 => GET /rest/api/3/myself | headers: accept: application/json; authorization: Basic <redacted> | body: none
+Reader.FetchRosterForKeys #01 => GET /rest/api/3/search/jql ?fields=updated&jql=key = "BLU-7"&maxResults=1 | headers: accept: application/json; authorization: Basic <redacted> | body: none
+Reader.FetchViewRoster #01 => GET /rest/api/3/search/jql ?fields=updated&jql=project = BLU ORDER BY created DESC&maxResults=100 | headers: accept: application/json; authorization: Basic <redacted> | body: none
+Reader.ProbeIssueExists #01 => GET /rest/api/3/issue/BLU-7 ?fields=*none | headers: accept: application/json; authorization: Basic <redacted> | body: none
+Reader.ResolveDisplayValue #00 => sends-no-request
+Reader.SupportsVersionedRoster #00 => sends-no-request

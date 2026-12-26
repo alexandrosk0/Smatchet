@@ -1,0 +1,117 @@
+# Smatchet contract snapshot: lua-api
+# Profile: SmatchetLuaTests; a bare state set up by smatchet::lua::InitLuaCore, and the sandbox from CreateSandboxEnvironment (the ImGui-side bindings of InitLuaUi are not in this binary)
+# Generated from the running code. Do not edit by hand: bash scripts/dev/update-contract-snapshots.sh
+# A change to this file is a contract change. Rule: tests/contracts/README.md
+global Ticket => table sandbox=blocked
+global _G => table sandbox=visible
+global _VERSION => string sandbox=visible
+global assert => function sandbox=visible
+global base => table sandbox=visible
+global collectgarbage => function sandbox=blocked
+global commands => table sandbox=visible
+global decode_json => function sandbox=visible
+global error => function sandbox=visible
+global getmetatable => function sandbox=blocked
+global ipairs => function sandbox=visible
+global load => function sandbox=blocked
+global log_info => function sandbox=visible
+global math => table sandbox=visible
+global mcp => table sandbox=visible
+global next => function sandbox=visible
+global os => table sandbox=visible
+global pairs => function sandbox=visible
+global pcall => function sandbox=visible
+global print => function sandbox=visible
+global rawequal => function sandbox=blocked
+global rawget => function sandbox=blocked
+global rawlen => function sandbox=blocked
+global rawset => function sandbox=blocked
+global register_field_display_cached => function sandbox=visible
+global register_field_display_cached_by_name => function sandbox=visible
+global register_field_icon_map => function sandbox=visible
+global select => function sandbox=visible
+global setmetatable => function sandbox=blocked
+global smatchet => table sandbox=visible
+global string => table sandbox=visible
+global table => table sandbox=visible
+global tonumber => function sandbox=visible
+global tostring => function sandbox=visible
+global tracker => table sandbox=visible
+global type => function sandbox=visible
+global ui => table sandbox=visible
+global unregister_field_display_cached => function sandbox=visible
+global unregister_field_display_cached_by_name => function sandbox=visible
+global unregister_field_icon_map => function sandbox=visible
+global xpcall => function sandbox=visible
+member Ticket.get_field => function
+member Ticket.new => function
+member Ticket.set_field => function
+member Ticket.transition => function
+member commands.invoke => function
+member math.abs => function
+member math.acos => function
+member math.asin => function
+member math.atan => function
+member math.ceil => function
+member math.cos => function
+member math.deg => function
+member math.exp => function
+member math.floor => function
+member math.fmod => function
+member math.huge => number
+member math.log => function
+member math.max => function
+member math.maxinteger => number
+member math.min => function
+member math.mininteger => number
+member math.modf => function
+member math.pi => number
+member math.rad => function
+member math.random => function
+member math.randomseed => function
+member math.sin => function
+member math.sqrt => function
+member math.tan => function
+member math.tointeger => function
+member math.type => function
+member math.ult => function
+member mcp.register_tool => function
+member os.clock => function
+member os.date => function
+member os.difftime => function
+member os.time => function
+member smatchet.create_issue => function
+member smatchet.get_active_tickets => function
+member smatchet.get_ticket => function
+member string.byte => function
+member string.char => function
+member string.find => function
+member string.format => function
+member string.gmatch => function
+member string.gsub => function
+member string.len => function
+member string.lower => function
+member string.match => function
+member string.pack => function
+member string.packsize => function
+member string.rep => function
+member string.reverse => function
+member string.sub => function
+member string.unpack => function
+member string.upper => function
+member table.concat => function
+member table.insert => function
+member table.move => function
+member table.pack => function
+member table.remove => function
+member table.sort => function
+member table.unpack => function
+member tracker.create_issue => function
+member tracker.get_type => function
+member ui.invalidate_field_cache => function
+member ui.invalidate_field_cache_for => function
+member ui.invalidate_window => function
+member ui.register_global_action => function
+member ui.register_ticket_action => function
+member ui.register_window => function
+member ui.unregister_window => function

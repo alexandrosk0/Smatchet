@@ -1,0 +1,65 @@
+# Smatchet contract snapshot: requests-github
+# Profile: SmatchetCommandsTests on the posix-core-check preset; the real github client against the loopback fixture and the scripted answers of tests/Commands/TrackerRequestContractSnapshot.posix.test.cpp
+# Generated from the running code. Do not edit by hand: bash scripts/dev/update-contract-snapshots.sh
+# A change to this file is a contract change. Rule: tests/contracts/README.md
+Activity.ClearUserActivity #00 => sends-no-request
+Activity.FetchGroupMembers #01 => GET /orgs/o/teams ?per_page=100 | headers: accept: application/vnd.github+json; authorization: Bearer <redacted>; x-github-api-version: 2022-11-28 | body: none
+Activity.FetchUserActivity #01 => GET /repos/o/r/issues/events ?page=1&per_page=100 | headers: accept: application/vnd.github+json; authorization: Bearer <redacted>; x-github-api-version: 2022-11-28 | body: none
+Activity.FetchUserGroupNames #01 => GET /orgs/o/teams ?per_page=100 | headers: accept: application/vnd.github+json; authorization: Bearer <redacted>; x-github-api-version: 2022-11-28 | body: none
+Collaboration.AddIssueCommentPlain #01 => POST /repos/o/r/issues/7/comments | headers: accept: application/vnd.github+json; authorization: Bearer <redacted>; content-type: application/x-www-form-urlencoded; x-github-api-version: 2022-11-28 | body: {"body":"A comment."}
+Collaboration.AddIssueWatcher #00 => sends-no-request
+Collaboration.AddWorklog #00 => sends-no-request
+Collaboration.FetchIssueComments #01 => GET /repos/o/r/issues/7/comments ?page=1&per_page=100 | headers: accept: application/vnd.github+json; authorization: Bearer <redacted>; x-github-api-version: 2022-11-28 | body: none
+Collaboration.FetchIssueVotes #00 => sends-no-request
+Collaboration.FetchIssueWatchers #00 => sends-no-request
+Collaboration.FetchUsersByAccountIds #00 => sends-no-request
+Collaboration.SearchUsersByQuery #01 => POST /graphql | headers: accept: application/vnd.github+json; authorization: Bearer <redacted>; content-type: application/x-www-form-urlencoded; x-github-api-version: 2022-11-28 | body: {"query":"query($owner: String!, $repo: String!, $query: String!) { repository(owner: $owner, name: $repo) { assignableUsers(first: 100, query: $query) { nodes { login } } } }","variables":{"owner":"o","query":"ada","repo":"r"}}
+Collaboration.SupportsMentions #00 => sends-no-request
+Connectivity.ExtractProjectFromQuery #00 => sends-no-request
+Connectivity.GetTrackerType #00 => sends-no-request
+Connectivity.ListProjectsTyped #01 => GET /user/repos ?page=1&per_page=100&sort=full_name | headers: accept: application/vnd.github+json; authorization: Bearer <redacted>; x-github-api-version: 2022-11-28 | body: none
+Connectivity.ProbeReachability #01 => GET /rate_limit | headers: accept: application/vnd.github+json; authorization: Bearer <redacted>; x-github-api-version: 2022-11-28 | body: none
+FieldCatalog.FetchFieldCatalog #01 => GET /repos/o/r/assignees ?page=1&per_page=100 | headers: accept: application/vnd.github+json; authorization: Bearer <redacted>; x-github-api-version: 2022-11-28 | body: none
+FieldCatalog.FetchFieldCatalog #02 => GET /repos/o/r/labels ?page=1&per_page=100 | headers: accept: application/vnd.github+json; authorization: Bearer <redacted>; x-github-api-version: 2022-11-28 | body: none
+FieldCatalog.FetchFieldCatalog #03 => GET /repos/o/r/milestones ?page=1&per_page=100&state=all | headers: accept: application/vnd.github+json; authorization: Bearer <redacted>; x-github-api-version: 2022-11-28 | body: none
+FieldCatalog.FetchIssueEditMeta #00 => sends-no-request
+FieldCatalog.FetchIssueTransitions #00 => sends-no-request
+FieldCatalog.FetchLabels #01 => GET /repos/o/r/labels ?page=1&per_page=100 | headers: accept: application/vnd.github+json; authorization: Bearer <redacted>; x-github-api-version: 2022-11-28 | body: none
+FieldCatalog.FetchProjectComponents #00 => sends-no-request
+FieldCatalog.IssueEditMetaVariesPerIssue #00 => sends-no-request
+FieldCatalog.LabelListIsPerProject #00 => sends-no-request
+FieldCatalog.SupportsIssueTransitions #00 => sends-no-request
+FieldCatalog.SupportsLabelList #00 => sends-no-request
+Mutations.AddIssueToSprint #00 => sends-no-request
+Mutations.AttachFilesToIssue #00 => sends-no-request
+Mutations.BuildCreatePayload #00 => sends-no-request
+Mutations.BuildFieldPayload #00 => sends-no-request
+Mutations.BuildUpdatePayload #00 => sends-no-request
+Mutations.CreateIssue #01 => POST /repos/o/r/issues | headers: accept: application/vnd.github+json; authorization: Bearer <redacted>; content-type: application/x-www-form-urlencoded; x-github-api-version: 2022-11-28 | body: {"title":"A new issue"}
+Mutations.ListIssueAttachments #00 => sends-no-request
+Mutations.ReplacesAllAssignees #00 => sends-no-request
+Mutations.RequiresIssueType #00 => sends-no-request
+Mutations.SetMutationCancelToken #00 => sends-no-request
+Mutations.SupportsAttachments #00 => sends-no-request
+Mutations.UpdateField #01 => PATCH /repos/o/r/issues/7 | headers: accept: application/vnd.github+json; authorization: Bearer <redacted>; content-type: application/x-www-form-urlencoded; x-github-api-version: 2022-11-28 | body: {"title":"New title"}
+Mutations.UpdateIssueFields #01 => PATCH /repos/o/r/issues/7 | headers: accept: application/vnd.github+json; authorization: Bearer <redacted>; content-type: application/x-www-form-urlencoded; x-github-api-version: 2022-11-28 | body: {"title":"New title"}
+Mutations.UploadIssueAttachment #00 => sends-no-request
+Reader.BuildBrowseUrl #00 => sends-no-request
+Reader.BuildIssueKeyQuery #00 => sends-no-request
+Reader.BuildQueryBrowseUrl #00 => sends-no-request
+Reader.FetchChildRosterOfKeys #00 => sends-no-request
+Reader.FetchChildrenOfKeys #00 => sends-no-request
+Reader.FetchChildrenOfKeysCancellable #00 => sends-no-request
+Reader.FetchChildrenOfKeysReportingTruncation #00 => sends-no-request
+Reader.FetchIssueFieldChanges #00 => sends-no-request
+Reader.FetchIssueKeysForView #01 => POST /graphql | headers: accept: application/vnd.github+json; authorization: Bearer <redacted>; content-type: application/x-www-form-urlencoded; x-github-api-version: 2022-11-28 | body: {"query":"query($q: String!, $first: Int!, $after: String) { search(query: $q, type: ISSUE, first: $first, after: $after) { issueCount pageInfo { hasNextPage endCursor } nodes { __typename ... on Issue { number title state body createdAt updatedAt author { login } assignees(first: 10) { nodes { login } } labels(first: 50) { nodes { name } } milestone { title } comments { totalCount } repository { name owner { login } } } ... on PullRequest { number title state body createdAt updatedAt mergedAt headRefName baseRefName mergeable isDraft author { login } assignees(first: 10) { nodes { login } } labels(first: 50) { nodes { name } } milestone { title } comments { totalCount } repository { name owner { login } } } } } }","variables":{"after":null,"first":100,"q":"repo:o/r is:open is:issue"}}
+Reader.FetchIssues #01 => POST /graphql | headers: accept: application/vnd.github+json; authorization: Bearer <redacted>; content-type: application/x-www-form-urlencoded; x-github-api-version: 2022-11-28 | body: {"query":"query($q: String!, $first: Int!, $after: String) { search(query: $q, type: ISSUE, first: $first, after: $after) { issueCount pageInfo { hasNextPage endCursor } nodes { __typename ... on Issue { number title state body createdAt updatedAt author { login } assignees(first: 10) { nodes { login } } labels(first: 50) { nodes { name } } milestone { title } comments { totalCount } repository { name owner { login } } } ... on PullRequest { number title state body createdAt updatedAt mergedAt headRefName baseRefName mergeable isDraft author { login } assignees(first: 10) { nodes { login } } labels(first: 50) { nodes { name } } milestone { title } comments { totalCount } repository { name owner { login } } } } } }","variables":{"after":null,"first":100,"q":"repo:o/r is:open is:issue"}}
+Reader.FetchIssuesChangedSince #01 => POST /graphql | headers: accept: application/vnd.github+json; authorization: Bearer <redacted>; content-type: application/x-www-form-urlencoded; x-github-api-version: 2022-11-28 | body: {"query":"query($q: String!, $first: Int!, $after: String) { search(query: $q, type: ISSUE, first: $first, after: $after) { issueCount pageInfo { hasNextPage endCursor } nodes { __typename ... on Issue { number title state body createdAt updatedAt author { login } assignees(first: 10) { nodes { login } } labels(first: 50) { nodes { name } } milestone { title } comments { totalCount } repository { name owner { login } } } ... on PullRequest { number title state body createdAt updatedAt mergedAt headRefName baseRefName mergeable isDraft author { login } assignees(first: 10) { nodes { login } } labels(first: 50) { nodes { name } } milestone { title } comments { totalCount } repository { name owner { login } } } } } }","variables":{"after":null,"first":100,"q":"repo:o/r is:open is:issue updated:>=<time dddd-dd-ddTdd:dd:ddZ>"}}
+Reader.FetchIssuesForKeys #01 => GET /repos/o/r/issues/7 | headers: accept: application/vnd.github+json; authorization: Bearer <redacted>; x-github-api-version: 2022-11-28 | body: none
+Reader.FetchIssuesForKeysCancellable #01 => GET /repos/o/r/issues/7 | headers: accept: application/vnd.github+json; authorization: Bearer <redacted>; x-github-api-version: 2022-11-28 | body: none
+Reader.FetchIssuesStreamed #01 => POST /graphql | headers: accept: application/vnd.github+json; authorization: Bearer <redacted>; content-type: application/x-www-form-urlencoded; x-github-api-version: 2022-11-28 | body: {"query":"query($q: String!, $first: Int!, $after: String) { search(query: $q, type: ISSUE, first: $first, after: $after) { issueCount pageInfo { hasNextPage endCursor } nodes { __typename ... on Issue { number title state body createdAt updatedAt author { login } assignees(first: 10) { nodes { login } } labels(first: 50) { nodes { name } } milestone { title } comments { totalCount } repository { name owner { login } } } ... on PullRequest { number title state body createdAt updatedAt mergedAt headRefName baseRefName mergeable isDraft author { login } assignees(first: 10) { nodes { login } } labels(first: 50) { nodes { name } } milestone { title } comments { totalCount } repository { name owner { login } } } } } }","variables":{"after":null,"first":100,"q":"repo:o/r is:open is:issue"}}
+Reader.FetchRosterForKeys #00 => sends-no-request
+Reader.FetchViewRoster #00 => sends-no-request
+Reader.ProbeIssueExists #01 => GET /repos/o/r/issues/7 | headers: accept: application/vnd.github+json; authorization: Bearer <redacted>; x-github-api-version: 2022-11-28 | body: none
+Reader.ResolveDisplayValue #00 => sends-no-request
+Reader.SupportsVersionedRoster #00 => sends-no-request

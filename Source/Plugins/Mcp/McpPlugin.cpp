@@ -49,6 +49,7 @@
 
 namespace {
 
+using ::smatchet::mcp::pure::AppendRegistryToolEntries;
 using ::smatchet::mcp::pure::BuildRunLuaSummary;
 using ::smatchet::mcp::pure::BuildRunLuaToolEntry;
 using ::smatchet::mcp::pure::BuildToolCallSummary;
@@ -69,23 +70,6 @@ using ::smatchet::mcp::pure::UrlHasAmbiguousAuthority;
 void AppendMcpActivityLine(AppController* app, const std::string& line) {
     if (app != nullptr) {
         app->AppendMcpActivity(line);
-    }
-}
-
-// One tools/list entry per registry command this caller can actually run. A LocalUserOnly command is
-// left out for an MCP client: the registry would refuse it, and a tool an agent cannot call is one it
-// should not be shown. The command line's own ephemeral instance lists those too. A command that runs
-// Lua while the server does not allow it (RefusesLuaOverMcp) is left out for every caller, as `run_lua` is.
-void AppendRegistryToolEntries(const std::vector<smatchet::cmd::Command>& commands, bool mcpLuaAllowed,
-                               nlohmann::json& out) {
-    const bool localCommandLine = smatchet::session::LaunchedByLocalCommandLine();
-    for (const smatchet::cmd::Command& c : commands) {
-        if ((c.LocalUserOnly && !localCommandLine) ||
-            smatchet::cmd::RefusesLuaOverMcp(smatchet::cmd::CommandSource::Mcp, c.EvaluatesLua, mcpLuaAllowed)) {
-            continue;
-        }
-        out.push_back(
-            nlohmann::json{{"name", c.Name}, {"description", c.Summary}, {"inputSchema", c.BuildJsonSchema()}});
     }
 }
 
@@ -1083,7 +1067,8 @@ nlohmann::json McpPlugin::BuildToolCatalogJson() const {
     // Unified Command System — canonical command catalog. Legacy names
     // `list_active_tickets` / `search_active_tickets` are aliases on the matching
     // registry commands, so they route through tools/call without a duplicate entry.
-    AppendRegistryToolEntries(impl_->app->Commands().All(), impl_->allow_lua_execution, toolList);
+    AppendRegistryToolEntries(impl_->app->Commands().All(), smatchet::session::LaunchedByLocalCommandLine(),
+                              impl_->allow_lua_execution, toolList);
 
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)
     if (impl_->allow_lua_execution) {

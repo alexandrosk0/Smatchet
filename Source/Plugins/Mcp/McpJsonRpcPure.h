@@ -4,8 +4,15 @@
 #include <cstddef>
 #include <iosfwd>
 #include <string>
+#include <vector>
 
 #include <nlohmann/json.hpp>
+
+namespace smatchet {
+namespace cmd {
+struct Command;
+} // namespace cmd
+} // namespace smatchet
 
 // Pure JSON-RPC / MCP-protocol helpers — no <httplib.h>, <cpr/*>, or <winsock2.h>.
 // Keeps the wire-format surface link-clean for the test rig and for any future
@@ -118,6 +125,14 @@ std::string TruncateOneLine(const std::string& s, std::size_t maxChars);
 
 /// Single canonical `run_lua` tool-list entry — eliminates the REST / JSON-RPC duplication (§5.1).
 nlohmann::json BuildRunLuaToolEntry();
+
+/// Appends one tools/list entry (`name`, `description`, `inputSchema`) per registry command this caller can
+/// actually run. A LocalUserOnly command is left out unless `localCommandLine` is true (the command line's own
+/// instance): the registry would refuse it, and a tool an agent cannot call is one it should not be shown. A
+/// command that runs Lua while the server does not allow it (RefusesLuaOverMcp) is left out for every caller,
+/// as `run_lua` is.
+void AppendRegistryToolEntries(const std::vector<smatchet::cmd::Command>& commands, bool localCommandLine,
+                               bool mcpLuaAllowed, nlohmann::json& out);
 
 /** Summarize `run_lua` arguments (mode, code/script size or basename, allowlisted nested `args`). */
 std::string BuildRunLuaSummary(const nlohmann::json& arguments);
