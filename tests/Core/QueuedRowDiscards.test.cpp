@@ -53,11 +53,12 @@ struct DiscardDeps : smatchet_tests::FakeOfflineQueueDeps {
 struct Rig {
     DiscardDeps deps;
     std::shared_ptr<ISyncCache> cache{deps.CacheImpl.get(), [](ISyncCache*) {}};
-    std::vector<std::function<void()>> held;
     bool hold = false;
     OfflineQueueService queue{deps};
     PendingActionQueueService actions{deps};
     std::unique_ptr<QueuedRowDiscards> discards;
+    // After `discards`: a task that never ran calls into it while it is destroyed.
+    std::vector<std::function<void()>> held;
     std::size_t notDiscarded = 0;
     std::size_t stillQueued = 0;
     QueuedRowUndoResult undone;
