@@ -524,8 +524,10 @@ class FakeTrackerClient : public ITrackerBackend,
 
     std::string ResolveDisplayValue(const std::string& /*fieldId*/, const TrackerField* /*field*/,
                                     const std::string& value) const override {
-        return value;
+        return resolveDisplay_ ? resolveDisplay_(value) : value;
     }
+    /// The form the tracker keeps a written value in. Unset: as written.
+    void SetResolveDisplayValue(std::function<std::string(const std::string&)> fn) { resolveDisplay_ = std::move(fn); }
 
     /// Opt-in browse links (a fixture's "browseUrlBase"): empty keeps the default, a tracker with no link to give.
     void SetBrowseUrlBase(std::string base) { browseUrlBase_ = std::move(base); }
@@ -1490,6 +1492,7 @@ class FakeTrackerClient : public ITrackerBackend,
     std::deque<ScriptedReply> updateIssueFieldsQueue_;
     ScriptedReply defaultUpdateIssueFields_;
     std::vector<UpdateIssueFieldsCall> updateIssueFieldsCalls_;
+    std::function<std::string(const std::string&)> resolveDisplay_;
 
     // UpdateField
     std::deque<ScriptedReply> updateFieldQueue_;

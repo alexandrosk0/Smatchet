@@ -111,6 +111,18 @@ std::vector<std::string> ShownAssignees(const TrackerField& field, const ITracke
     return SortedNames(backend.Reader().ResolveDisplayValue(field.Id, &field, stored));
 }
 
+// `req` with the people already assigned put before the one it adds. The client accepts names and ids in one list.
+FieldEditCommitRequest KeepingAssignees(FieldEditCommitRequest req) {
+    std::vector<std::string> everyone = SplitAndTrim(req.OriginalValue);
+    for (std::string& added : req.Values) {
+        if (std::find(everyone.begin(), everyone.end(), added) == everyone.end()) {
+            everyone.push_back(std::move(added));
+        }
+    }
+    req.Values = std::move(everyone);
+    return req;
+}
+
 // Two people with one name cannot be told apart in a row, so an edit could swap one for the other. Returns false with
 // the reason in `outError` when `names`, the issue's assignees, hold such a name. The reason names nobody: it is kept
 // in the audit trail, which bug reports copy.
@@ -515,8 +527,11 @@ FieldEditCommitOutcome FieldEditPipelineService::QueueWithoutSending(const Field
     return RunAudited(req, true);
 }
 
-FieldEditCommitOutcome FieldEditPipelineService::RunAudited(const FieldEditCommitRequest& req, bool queueOnly) {
-    const PendingActionTarget target = BindTarget(req.Target);
+FieldEditCommitOutcome FieldEditPipelineService::RunAudited(const FieldEditCommitRequest& asked, bool queueOnly) {
+    const PendingActionTarget target = BindTarget(asked.Target);
+    const bool addsToSeveral = asked.AddsAssignee && HoldsSeveralAssignees(asked.Field, target.Backend.get());
+    const FieldEditCommitRequest merged = addsToSeveral ? KeepingAssignees(asked) : FieldEditCommitRequest();
+    const FieldEditCommitRequest& req = addsToSeveral ? merged : asked;
     const std::string auditOp = BackendAuditTrail::MakeOperationId("field-edit");
     const char* const auditSource = FieldEditAuditSource::Current();
     BackendAuditTrail::AppendBegin("field_edit_diff", auditSource, req.IssueId, auditOp,

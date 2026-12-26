@@ -119,6 +119,8 @@ struct ActiveWorklogDialogState {
     std::string ErrorMsg;
     bool JustOpened = false;
     bool TimeRemainingManuallyEdited = false;
+    /// The start date field holds text that does not read as a date, so DateStarted is not what the user sees (#2945).
+    bool DateRefused = false;
     /// Pillar 2 (#2043): true from the moment Save dispatches the worklog POST onto a worker
     /// until its post-back lands. Drives the disabled Save button + the "Saving..." cue.
     bool SubmitInFlight = false;
@@ -455,6 +457,12 @@ void HandleWorklogSave(IAppThreading& threading, IAppTicketMutations& mutations)
         s_ActiveWorklogState.ErrorMsg = validationError;
         return;
     }
+    if (s_ActiveWorklogState.DateRefused) {
+        s_ActiveWorklogState.ErrorMsg =
+            SmatchetLocalization::T("worklog.date_unreadable",
+                                    "The start date cannot be read, so the worklog was not saved. Fix the date first.");
+        return;
+    }
     // A Time remaining the user typed must read too: Jira refuses a worklog whose remaining estimate it cannot parse.
     const TrackerParseExplain::ParseMessage remainingProblem = smatchet::worklog::TimeRemainingProblem(
         s_ActiveWorklogState.TimeRemainingManuallyEdited ? std::string(s_ActiveWorklogState.TimeRemaining)
@@ -705,7 +713,7 @@ bool ActiveFieldTextChanged(const ImGuiContext& g) {
 // - Esc: see smatchet::dialogkeys::ResolveEscape. Leaving the field here ends the edit the way clicking away does:
 //   Time spent, Time remaining and the description keep what was typed (ImGui's own Esc would put
 //   the field back to its text from before the caret entered); a start date or time that does not
-//   parse yet goes back to the last valid one, as it does on a click away.
+//   parse yet goes back to the last valid one.
 // Both are the dialog scope's (smatchet::ui::DialogReadKeys); this only says what "nothing typed" means here.
 WorklogKeys ReadWorklogKeys() {
     ActiveWorklogDialogState& st = s_ActiveWorklogState;
@@ -717,7 +725,7 @@ WorklogKeys ReadWorklogKeys() {
     // has a value), and the field holding the caret has not been typed in.
     const bool nothingTyped = st.TimeSpent[0] == '\0' && st.WorkDescription.empty() &&
                               st.TotalTimeRemaining == st.TimeRemaining && st.DateStarted == st.InitialDateStarted &&
-                              !(fieldActive && ActiveFieldTextChanged(g));
+                              !st.DateRefused && !(fieldActive && ActiveFieldTextChanged(g));
     const smatchet::ui::DialogKeys dialogKeys = smatchet::ui::DialogReadKeys(st.Dialog, nothingTyped);
     WorklogKeys keys;
     keys.Save = dialogKeys.Submit;
@@ -944,14 +952,17 @@ void RenderTimeTrackingModal(IAppThreading& threading, IAppTicketMutations& muta
     ImGui::Spacing();
     ImGui::Text("Date started *");
     ImGui::SetNextItemWidth(-FLT_MIN);
-    TrackerDateTimeFieldEditor::RenderGenericDatePicker("##WorklogDateStarted", s_ActiveWorklogState.DateStarted, true);
+    TrackerDateTimeFieldEditor::RenderGenericDatePicker("##WorklogDateStarted", s_ActiveWorklogState.DateStarted, true,
+                                                        340.0f, &s_ActiveWorklogState.DateRefused);
 
     ImGui::Spacing();
     DrawWorklogDescription();
 
     if (!s_ActiveWorklogState.ErrorMsg.empty()) {
         ImGui::Spacing();
+        ImGui::PushTextWrapPos(0.0f);
         ImGui::TextColored(ImVec4(1.0f, 0.3f, 0.3f, 1.0f), "%s", s_ActiveWorklogState.ErrorMsg.c_str());
+        ImGui::PopTextWrapPos();
     }
 
     ImGui::Spacing();

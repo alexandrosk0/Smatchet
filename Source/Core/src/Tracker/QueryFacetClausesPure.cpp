@@ -89,7 +89,8 @@ bool ScanQuoted(const std::string& q, std::size_t& pos, bool escapes, Tok& tok) 
 }
 
 /// An operator run: "=", "!=", and any other mix of operator bytes as one token. GitHub also reads ":" as an
-/// operator, and splits its operators the way its tokenizer does.
+/// operator. For GitHub only "!=" is scanned as two bytes here. Its translator keeps ">=" and "<=" whole too; this
+/// scanner splits them, and ReadOperator refuses the clause at the first byte.
 void ScanOperator(const std::string& q, std::size_t& pos, FacetDialect d, Tok& tok) {
     std::size_t end = pos + 1;
     if (d == FacetDialect::GitHubSubset) {
@@ -393,9 +394,10 @@ std::string FoldFieldName(FacetDialect d, const std::string& typedField) {
     return name;
 }
 
-/// GitHub's native "is:open" / "is:closed" say what `status = "Open"` / `"Closed"` translate to.
+/// GitHub's native "is:open" / "state:open" (and "closed") say what `status = "Open"` / `"Closed"` translate to.
 void ReadGitHubStateToken(RawClause& c) {
-    if (!EqualsIgnoreCaseAscii(c.Field, "is") || c.Values.size() != 1) {
+    const bool native = EqualsIgnoreCaseAscii(c.Field, "is") || EqualsIgnoreCaseAscii(c.Field, "state");
+    if (!native || c.Values.size() != 1) {
         return;
     }
     const bool open = EqualsIgnoreCaseAscii(c.Values.front(), "open");
