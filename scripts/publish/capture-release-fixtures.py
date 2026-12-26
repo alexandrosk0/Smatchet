@@ -162,15 +162,27 @@ def scan_bytes(data, needles):
     return hits
 
 
-def withheld_if_private(text, credentials_only=False):
-    """`text`, or a note naming what it matched: for anything this script prints or keeps outside the set.
+def scan_value(value, needles):
+    """Hits in a JSON value: in its serialized bytes, and in each string as it reads once decoded.
 
-    `credentials_only` is for this script's own messages, which name local paths on purpose.
+    A serialized string hides what its escapes spell ("Bearer\\n<token>" has no whitespace for a pattern to meet).
     """
-    hits = scan_bytes(text.encode("utf-8"), () if credentials_only else machine_needles(()))
-    if not hits:
-        return text
-    return "<withheld: matched %s>" % ", ".join(sorted({label for _, label in hits}))
+    hits = set(scan_bytes(json.dumps(value).encode("utf-8"), needles))
+    for text in strings_of(value):
+        hits.update(scan_bytes(text.encode("utf-8"), needles))
+    return sorted(hits)
+
+
+def withheld_if_private(value, credentials_only=False):
+    """`value` as text, or a note naming what it matched: for anything this script prints or keeps outside the set.
+
+    `value` is a string or a decoded JSON value. `credentials_only` is for this script's own messages, which name
+    local paths on purpose.
+    """
+    hits = scan_value(value, () if credentials_only else machine_needles(()))
+    if hits:
+        return "<withheld: matched %s>" % ", ".join(sorted({label for _, label in hits}))
+    return value if isinstance(value, str) else json.dumps(value)
 
 
 def scan_set(set_dir, names, needles):
@@ -350,7 +362,7 @@ class Instance:
             if ok:
                 data = envelope.get("data")
             else:
-                error_text = json.dumps(envelope.get("error") if isinstance(envelope, dict) else envelope)[:400]
+                error_text = withheld_if_private(envelope.get("error") if isinstance(envelope, dict) else envelope)[:400]
         except urllib.error.HTTPError as error:
             error_text = "HTTP %d" % error.code
         except (OSError, ValueError) as error:
@@ -607,7 +619,7 @@ def capture(args):
     # The diagnostics are uploaded whether or not the capture succeeds, so they pass the same scan as the set;
     # a match leaves a file that says what matched and nothing else.
     diagnostics = {"steps": instance.steps, "reported": reported, "listings": listings}
-    diagnostics_hits = scan_bytes(json.dumps(diagnostics).encode("utf-8"), machine_needles(()))
+    diagnostics_hits = scan_value(diagnostics, machine_needles(()))
     if diagnostics_hits:
         diagnostics = {"withheld": sorted({label for _, label in diagnostics_hits})}
     write_json(os.path.join(work, "diagnostics.json"), diagnostics)

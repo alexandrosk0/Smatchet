@@ -249,6 +249,14 @@ PY
     [[ "$output" != *"ghp_0123456789"* ]]
     run grep -rl "ghp_0123456789" "$WORK"/work-v9.9.9-*/diagnostics.json "$WORK/out/v9.9.9/manifest.json"
     [ "$status" -eq 1 ]
+    # A pattern that spans whitespace is met in the decoded text; the serialized form spells the newline "\\n".
+    rm -rf "$WORK/out/v9.9.9"
+    STUB_ERROR_TEXT=$'denied: Bearer\nAAAAAAAAAAAAAAAAAAAAAAAA' run capture_stub v9.9.9
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"withheld: matched bearer"* ]]
+    [[ "$output" != *"AAAAAAAAAAAAAAAAAAAAAAAA"* ]]
+    run grep -rl "AAAAAAAAAAAAAAAAAAAAAAAA" "$WORK"/work-v9.9.9-*/diagnostics.json "$WORK/out/v9.9.9/manifest.json"
+    [ "$status" -eq 1 ]
     # A value the build reports is not printed, but it is kept: the whole file is withheld then.
     rm -rf "$WORK/out/v9.9.9"
     STUB_VERSION_SUFFIX=" ghp_0123456789abcdefghijABCDEFGHIJ012345" run capture_stub v9.9.9
