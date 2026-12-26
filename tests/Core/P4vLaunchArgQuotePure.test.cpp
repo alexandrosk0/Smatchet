@@ -313,7 +313,8 @@ TEST_SUITE("P4vLaunch::custom command, joined quotes and other programs") {
                                          "git-bash.exe -c \"p4 annotate {file} | less\"",
                                          "launcher.exe --shell=pwsh {file}",
                                          "launcher.exe \"C:\\Program Files\\Python311\\python311.exe\" show.py {file}",
-                                         "ssh.exe host p4 annotate {file}"};
+                                         "ssh.exe host p4 annotate {file}",
+                                         "plink.exe host p4 annotate {file}"};
         for (const char* line : templates) {
             CAPTURE(line);
             const std::string exe = BuildCustomCommand(line, "x", 1, "").Exe;
@@ -325,6 +326,15 @@ TEST_SUITE("P4vLaunch::custom command, joined quotes and other programs") {
         const char* const batch = "conhost.exe C:\\tools\\show.CMD {file}";
         CHECK(WouldRunAsCommand("conhost.exe", "C:\\a&calc&.cpp", batch));
         CHECK_FALSE(WouldRunAsCommand("conhost.exe", "C:\\it's (1).cpp", batch));
+    }
+
+    TEST_CASE("only a value the template uses is checked") {
+        using P4vLaunch::TemplateWouldRunValue;
+        const char* const odd = "C:\\R&D\\a.cpp";
+        CHECK_FALSE(TemplateWouldRunValue("python.exe", "python.exe show.py {cl}", odd, "123"));
+        CHECK(TemplateWouldRunValue("python.exe", "python.exe show.py {file}", odd, "123"));
+        CHECK(TemplateWouldRunValue("python.exe", "python.exe show.py {cl}", "a.cpp", "1&calc"));
+        CHECK(TemplateWouldRunValue("python.exe", "python.exe show.py {cl} {file}", odd, "123"));
     }
 
     TEST_CASE("an editor or P4V template takes any path") {

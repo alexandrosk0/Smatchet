@@ -232,8 +232,7 @@ bool LaunchP4VcLike(const AnnotateAnalysisConfig& cfg, const std::string& timela
         return refused ? relativePath(exeUtf8) : notStarted();
     }
     const std::string program = WideToUtf8ForLog(wexe);
-    if (P4vLaunch::WouldRunAsCommand(program, file, commandTemplate) ||
-        P4vLaunch::WouldRunAsCommand(program, cl, commandTemplate)) {
+    if (P4vLaunch::TemplateWouldRunValue(program, commandTemplate, file, cl)) {
         LOG_WARN("LaunchP4VcLike: refused, a batch file or shell would read part of a value as a command");
         return fail(unsafeValue);
     }

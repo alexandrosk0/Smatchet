@@ -106,8 +106,9 @@ inline bool IsShellName(const std::string& program) {
     std::string name = ToLowerAsciiCopy(program.substr(program.find_last_of("\\/:") + 1)); // npos + 1 is 0
     name.resize((std::min)(name.find('.'), name.size()));
     name.resize(name.find_last_not_of("0123456789") + 1); // python311
-    static const std::string kShells = " cmd powershell powershell_ise pwsh pwsh-preview bash git-bash git-cmd sh zsh "
-                                       "fish nu busybox wsl wt ssh wscript cscript mshta py python perl ruby node ";
+    static const std::string kShells =
+        " cmd powershell powershell_ise pwsh pwsh-preview bash git-bash git-cmd sh dash ksh csh tcsh zsh "
+        "fish nu busybox wsl wt ssh plink wscript cscript mshta py python perl ruby node ";
     return !name.empty() && kShells.find(" " + name + " ") != std::string::npos;
 }
 
@@ -157,6 +158,15 @@ inline bool WouldRunAsCommand(const std::string& exe, const std::string& value,
     }
     return (MayRunThroughCmd(exe) || std::any_of(words.begin(), words.end(), detail::IsBatchFileName)) &&
            HasCmdMetaCharacter(value);
+}
+
+/// WouldRunAsCommand for the values `commandTemplate` uses: one that has no placeholder there is never passed on.
+inline bool TemplateWouldRunValue(const std::string& exe, const std::string& commandTemplate, const std::string& file,
+                                  const std::string& cl) {
+    const auto runs = [&](const char* placeholder, const std::string& value) {
+        return commandTemplate.find(placeholder) != std::string::npos && WouldRunAsCommand(exe, value, commandTemplate);
+    };
+    return runs("{file}", file) || runs("{cl}", cl);
 }
 
 /// A custom command split into the program and its argument line, with the placeholders filled in.
