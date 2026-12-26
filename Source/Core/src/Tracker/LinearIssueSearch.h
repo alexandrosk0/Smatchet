@@ -22,6 +22,9 @@
 namespace smatchet {
 namespace linear {
 
+constexpr const char* kApiKeyMissingError =
+    "Linear API key not configured (set Preferences > Tracker > Backend & credentials > API Key)";
+
 /// Build the Authorization + Content-Type header set used by every Linear
 /// GraphQL POST. Linear personal API keys are sent RAW (no `Bearer ` prefix —
 /// `BuildLinearAuthHeaderValue` pins that contract); the body is always JSON.

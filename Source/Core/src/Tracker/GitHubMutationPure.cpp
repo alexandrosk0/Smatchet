@@ -1,5 +1,6 @@
 #include "GitHubMutationPure.h"
 
+#include "GitHubClientHelpers.h"      // MentionTokensToLogins
 #include "GitHubIssueSearchMapping.h" // kPullRequestSummaryPrefix — shared with the read-path mapper
 #include "StringUtil.h"
 #include "TrackerFieldPayloadPure.h"
@@ -97,7 +98,7 @@ Result<GitHubIssueUpdatePlan, std::string> BuildGitHubIssueUpdatePlan(const nloh
             if (!ExtractScalarString(value, body)) {
                 return ErrNotAString(id);
             }
-            plan.PatchBody["body"] = body; // empty clears the body
+            plan.PatchBody["body"] = MentionTokensToLogins(body); // empty clears the body
         } else if (id == "status") {
             std::string state;
             if (!ExtractScalarString(value, state)) {

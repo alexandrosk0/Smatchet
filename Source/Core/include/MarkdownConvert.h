@@ -6,6 +6,7 @@
 // <nlohmann/json.hpp> to build/walk the ADF tree.
 #include <nlohmann/json_fwd.hpp>
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -54,5 +55,12 @@ std::string MarkdownToHtml(const std::string& md);
 /// outside the recognized allowlist — the caller should switch the modal to raw-mode and
 /// preserve the original HTML verbatim instead of trusting the lossy conversion.
 std::string HtmlSubsetToMarkdown(const std::string& html, bool* outFellBack = nullptr);
+
+/// For a tracker that takes Markdown and has its own way to write a mention: copies `md`, calling
+/// `write(plainName, id, next, out)` for every mention token outside code, to append what stands in its place.
+/// `plainName` is `@Display Name` as written, `next` the byte after the token (0 at the end), `out` the text so far.
+std::string RewriteMentionTokens(
+    const std::string& md,
+    const std::function<void(const std::string& plainName, const std::string& id, char next, std::string& out)>& write);
 
 } // namespace MarkdownConvert

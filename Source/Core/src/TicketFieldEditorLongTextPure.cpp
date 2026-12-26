@@ -133,10 +133,22 @@ LongTextSeedPlan PlanSeedCopy(const std::string& seed, std::size_t bufferCapacit
     if (bufferCapacity == 0) {
         return plan;
     }
-    const std::size_t copyLen = (std::min)(seed.size(), bufferCapacity - 1);
-    plan.Shown.assign(seed.data(), copyLen);
-    plan.Truncated = seed.size() > copyLen;
+    plan.Shown = FitInsertion(seed, 0, bufferCapacity);
+    plan.Truncated = seed.size() > plan.Shown.size();
     return plan;
+}
+
+std::string FitInsertion(const std::string& text, std::size_t keptBytes, std::size_t bufferCapacity) {
+    // Written so that neither side can wrap, whatever the caller passes.
+    const std::size_t room = keptBytes < bufferCapacity ? bufferCapacity - keptBytes - 1 : 0;
+    if (text.size() <= room) {
+        return text;
+    }
+    std::size_t end = room;
+    while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80) {
+        --end; // inside a character: back to its first byte
+    }
+    return text.substr(0, end);
 }
 
 bool ShouldQueueLongTextEdit(const std::string& newValue, const std::string& shownSeed) {

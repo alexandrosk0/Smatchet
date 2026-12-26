@@ -140,6 +140,33 @@ TEST_CASE("GitHub search — two-page GraphQL pagination, cursor threading, wire
     CHECK(second["variables"]["after"].get<std::string>() == "c2");
 }
 
+TEST_CASE("GitHub search — a state: view probes with the qualifier and no warning (#3022)") {
+    JiraCatalogHttpFixture fx;
+    HttpRequestCapture capture;
+    fx.ScriptHandler(
+        kGraphQlPath,
+        [&capture](const httplib::Request& req) {
+            capture.Push(req.body);
+            return SearchPage(nlohmann::json::array(), false, "");
+        },
+        "POST");
+
+    bool fullSync = false;
+    std::string fetchError;
+    std::string warning;
+    FetchIssuesViaRestApi(Loopback(fx), "pat", "o", "r", "is:issue state:open", &fullSync, &fetchError, &warning,
+                          nullptr, nullptr, "updated:>=2026-01-01T00:00:00Z");
+
+    CHECK(fetchError.empty());
+    // FetchIssuesChangedSince rejects a warned fetch.
+    CHECK(warning.empty());
+    CHECK(fullSync);
+    const std::vector<std::string> bodies = capture.Snapshot();
+    REQUIRE(bodies.size() == 1);
+    CHECK(nlohmann::json::parse(bodies[0])["variables"]["q"].get<std::string>() ==
+          "repo:o/r is:issue is:open updated:>=2026-01-01T00:00:00Z");
+}
+
 TEST_CASE("GitHub search — fatal page classification still emits exactly one terminal page") {
     JiraCatalogHttpFixture fx;
     std::string fetchError;

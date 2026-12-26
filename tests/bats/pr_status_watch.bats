@@ -9,6 +9,9 @@
 # Requires: bash, bats, jq.
 # ----------------------------------------------------------------------------
 
+# Empty until set: teardown deletes it, also when setup skips or fails.
+STUBDIR=""
+
 setup() {
     REPO_ROOT="$(git rev-parse --show-toplevel)"
     export SCRIPT="$REPO_ROOT/scripts/dev/pr-status-watch.sh"

@@ -248,7 +248,7 @@ void OpenShortcutEditor(UiDrawSession& d) {
     d.requestPreferencesFocus = true;
     d.preferencesCategory = PreferencesCategory::Shortcuts;
     // A settings search hides the page's filter box and narrows its table. F1 can come from inside that box.
-    SmatchetInput::ClearSearch(s_prefsSearchInputId, d.prefsSearchBuf);
+    SmatchetInput::ClearSearch(s_prefsSearchInputId, d.prefsSearch);
     s_shortcutFilterFocusRequestFrame = ::ImGui::GetFrameCount();
     // Not in the mobile shell: focusing a text field there raises the on-screen keyboard.
     s_shortcutFilterWantsCaret = d.effectiveUiMode != EffectiveUiMode::Mobile;
@@ -277,7 +277,7 @@ void SmatchetUI::resetPreferencesWindowState(UiDrawSession& d) {
     d.preferencesBuffersLoaded = false;
     s_prefsOpenFocus = PrefsOpenFocus{};
     // A query is about one visit: the next open starts on the full settings, not a stale filtered pane.
-    d.prefsSearchBuf[0] = '\0';
+    d.prefsSearch.clear();
     s_prefsSearchFocusRequestFrame = -1;
     s_shortcutFilterFocusRequestFrame = -1;
     d.mcpPrefsSavedHintUntil = {};
@@ -507,8 +507,7 @@ void UpdatePrefsOpenFocus(const UiDrawSession& d, bool openEdge) {
     // The credential rows only draw on the Tracker page, with no search query narrowing the pane
     // and the section expanded. Anywhere else, or once nothing is blank, the search box is the
     // useful place to start typing.
-    const bool credentialRowsDrawn = d.preferencesCategory == PreferencesCategory::Tracker &&
-                                     d.prefsSearchBuf[0] == '\0' &&
+    const bool credentialRowsDrawn = d.preferencesCategory == PreferencesCategory::Tracker && d.prefsSearch.empty() &&
                                      d.prefsCollapsedSections.count("tracker.backend") == 0;
     s_prefsOpenFocus.credentialBuf =
         credentialRowsDrawn && TrackerSetupPure::NeedsSetup(d.cfg) ? FirstBlankCredentialBuf(d) : nullptr;
@@ -1917,7 +1916,7 @@ bool DrawPrefsSearchBoxInput(UiDrawSession& d) {
         ImGui::SetKeyboardFocusHere();
         s_prefsOpenFocus.searchBox = false;
     }
-    SmatchetInput::ClearSearchOnEscape(s_prefsSearchInputId, d.prefsSearchBuf);
+    SmatchetInput::ClearSearchOnEscape(s_prefsSearchInputId, d.prefsSearch);
     // The placeholder names the bound key, read live so a rebind shows on the next frame.
     std::string hint = SmatchetLocalization::T("prefs.search.hint", "Search settings...");
     const std::string boundKey = BoundHotkeyDisplay(d.cfg.Keybindings.Bindings, "preferences.search.focus");
@@ -1925,17 +1924,17 @@ bool DrawPrefsSearchBoxInput(UiDrawSession& d) {
         hint += " (" + boundKey + ")";
     }
     ImGui::SetNextItemWidth(280.0f);
-    const bool enter = ImGui::InputTextWithHint("##PrefsSearch", hint.c_str(), d.prefsSearchBuf,
-                                                sizeof(d.prefsSearchBuf), ImGuiInputTextFlags_EnterReturnsTrue);
+    const bool enter = SmatchetInput::GrowingTextWithHint("##PrefsSearch", hint.c_str(), d.prefsSearch,
+                                                          ImGuiInputTextFlags_EnterReturnsTrue);
     s_prefsSearchInputId = ImGui::GetItemID();
-    const bool hasQuery = d.prefsSearchBuf[0] != '\0';
+    const bool hasQuery = !d.prefsSearch.empty();
     if (hasQuery) {
         // Clear button, drawn before the caller's Update() so the cleared buffer
         // takes effect this same frame rather than leaving one stale filtered
         // frame behind.
         ImGui::SameLine();
         if (ImGui::SmallButton("x###PrefsSearchClear")) {
-            d.prefsSearchBuf[0] = '\0';
+            d.prefsSearch.clear();
         }
         if (ImGui::IsItemHovered()) {
             ImGui::SetTooltip("%s", SmatchetLocalization::T("prefs.search.clear", "Clear search"));
@@ -2100,7 +2099,7 @@ void SmatchetUI::drawPreferencesWindow(AppController& app, UiDrawSession& d, boo
     UpdatePrefsOpenFocus(d, openEdge);
 
     const bool searchEnter = DrawPrefsSearchBoxInput(d);
-    d.prefsFilter.Update(d.prefsSearchBuf, d.cfg.UiLanguage);
+    d.prefsFilter.Update(d.prefsSearch.c_str(), d.cfg.UiLanguage);
     if (searchEnter) {
         // Enter in the search box: the caret goes to the first setting the query matches, drawn below.
         d.prefsFilter.RequestFocusOnFirstMatch(&FocusNextPrefsItem);

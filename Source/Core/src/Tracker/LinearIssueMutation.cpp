@@ -32,10 +32,9 @@
 // identifier and returns the canonical UUID — then issues the mutation against
 // that UUID (ResolveIssueUuid below).
 
-namespace {
+using smatchet::linear::kApiKeyMissingError;
 
-const char* const kApiKeyMissingError =
-    "Linear API key not configured (set Preferences > Tracker > Backend & credentials > API Key)";
+namespace {
 
 // Runs one mutation; Ok carries its payload's `issue` object (empty for commentCreate). An Err keeps the failure's
 // kind (PostLinearGraphQl); `success: false` is a refusal.
@@ -100,6 +99,11 @@ TrackerError LinearClient::UpdateIssueFields(const std::string& issueId, const n
 
     // A failure keeps its kind (Quality Pillar 6), so an edit an unreachable Linear did not take reaches the offline
     // queue. issueUpdate is a set-replace, so a replay after a lost response is safe.
+    nlohmann::json input = smatchet::linear::ToIssueUpdateInput(fields);
+    const TrackerError mentions = PutMentionsIn(auth, input);
+    if (!mentions.IsOk()) {
+        return mentions;
+    }
     const Result<std::string, TrackerError> uuid = ResolveIssueUuid(auth, issueId);
     if (!uuid) {
         LOG_ERROR("LinearClient::UpdateIssueFields: resolve %s failed — %s", issueId.c_str(),
@@ -109,7 +113,7 @@ TrackerError LinearClient::UpdateIssueFields(const std::string& issueId, const n
 
     nlohmann::json variables = nlohmann::json::object();
     variables["id"] = uuid.value();
-    variables["input"] = smatchet::linear::ToIssueUpdateInput(fields);
+    variables["input"] = std::move(input);
     const Result<nlohmann::json, TrackerError> updated =
         RunLinearMutation(auth, smatchet::linear::IssueUpdateMutationDocument(), variables, "issueUpdate");
     if (!updated) {
@@ -181,6 +185,13 @@ Result<std::string, TrackerError> LinearClient::CreateIssue(const nlohmann::json
         input["teamId"] = std::move(team.value());
     }
 
+    const TrackerError mentions = PutMentionsIn(auth, input);
+    if (!mentions.IsOk()) {
+        BackendAuditTrail::AppendResult("issue_create", "linear_client", std::string(), auditOp, false,
+                                        mentions.Detail);
+        return CreateResult::Err(mentions);
+    }
+
     nlohmann::json variables = nlohmann::json::object();
     variables["input"] = std::move(input);
     const Result<nlohmann::json, TrackerError> created =
@@ -226,10 +237,15 @@ TrackerError LinearClient::AddIssueCommentPlain(const TrackerConfig& cfg, const 
         return uuid.error();
     }
 
+    const Result<std::string, TrackerError> body = MentionsForSending(auth, plainText);
+    if (!body) {
+        return body.error();
+    }
+
     // After a lost reply the comment may be there: the error then lacks RequestNotSent, so the offline queue looks for
     // it (FetchIssueComments) before it sends the comment again.
     nlohmann::json variables = nlohmann::json::object();
-    variables["input"] = smatchet::linear::BuildCommentCreateInput(uuid.value(), plainText);
+    variables["input"] = smatchet::linear::BuildCommentCreateInput(uuid.value(), body.value());
     const Result<nlohmann::json, TrackerError> posted =
         RunLinearMutation(auth, smatchet::linear::CommentCreateMutationDocument(), variables, "commentCreate");
     if (!posted) {

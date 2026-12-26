@@ -20,7 +20,11 @@ TEST_CASE("TranslateJqlToLinearFilter — assignee currentUser + named") {
     CHECK(me.Filter["assignee"]["isMe"]["eq"] == true);
 
     JqlToLinearResult named = TranslateJqlToLinearFilter("assignee = \"jdoe\"");
-    CHECK(named.Filter["assignee"]["name"]["containsIgnoreCase"] == "jdoe");
+    // Rows and lists show the display name, so both names are asked for.
+    const nlohmann::json either = {
+        {"or", {{{"name", {{"containsIgnoreCase", "jdoe"}}}}, {{"displayName", {{"containsIgnoreCase", "jdoe"}}}}}}};
+    CHECK(named.Filter["assignee"] == either);
+    CHECK(TranslateJqlToLinearFilter("reporter = jdoe").Filter["creator"] == either);
 }
 
 TEST_CASE("TranslateJqlToLinearFilter — status eq / neq / in") {

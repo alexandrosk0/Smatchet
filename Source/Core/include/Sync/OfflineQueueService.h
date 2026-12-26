@@ -273,10 +273,16 @@ class OfflineQueueService {
                                                                const nlohmann::json& fieldsPayload, ISyncCache* cache,
                                                                FieldEditReplayTally& tally);
 
-    /// Scalar 2-way conflict gate: compare the captured display base against the re-fetched
-    /// display value via `ServerMovedFromBase`. On divergence records a `kind:"scalar"` conflict
-    /// and returns Suspend; otherwise Proceed. The context's `mine` is the queued value in readable form; when it
-    /// has none, `mineKnown` is false and there is no `mine`.
+    /// True when `fresh` already shows the value `row` queued, in a field whose text is its value (plain text, number,
+    /// date: TrackerFieldPayloadPure::TryReadQueuedPlainValue). False when that cannot be told, so the user is asked.
+    bool ServerHoldsQueuedValue(const PendingFieldEditRecord& row, const nlohmann::json& fieldsPayload,
+                                const CachedTicket& fresh) const;
+
+    /// Scalar conflict gate: compare the captured display base against the re-fetched display value via
+    /// `ServerMovedFromCapturedBase`. On divergence, unless the tracker already holds the queued value
+    /// (`ServerHoldsQueuedValue`), records a `kind:"scalar"` conflict and returns Suspend; otherwise Proceed. The
+    /// context's `mine` is the queued value in readable form; when it has none, `mineKnown` is false and there is no
+    /// `mine`.
     FieldEditConflictOutcome ResolveFieldEditScalarConflict(const PendingFieldEditRecord& row,
                                                             const nlohmann::json& fieldsPayload,
                                                             const CachedTicket& fresh, ISyncCache* cache,

@@ -14,9 +14,11 @@
 #include <algorithm>
 #include <cctype>
 #include <cpr/cpr.h>
+#include <functional>
 #include <iterator>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 using smatchet::plane_detail::JsonFieldToString;
@@ -203,60 +205,71 @@ TrackerField FetchPlaneCyclesField(const std::string& planeApi, const TrackerCon
     return sprintField;
 }
 
-// Phase: fetch the `members` list into TrackerUsers. Mirrors the original member-unwrap logic
-// (member/user nested object, bare-UUID member string, name/email fallbacks) byte-for-byte.
+std::string MembersUrl(const std::string& planeApi, const TrackerConfig& cfg, const std::string& planeProjectId) {
+    return planeApi + "/api/v1/workspaces/" + cfg.PlaneWorkspaceSlug + "/projects/" + planeProjectId + "/members/";
+}
+
+// The people `query` finds in the whole member list, or the reason it could not be read whole: a person missing from a
+// list cut short would look like somebody who has left. Only matches are kept from page to page.
+Result<std::vector<TrackerUser>, TrackerError> FindInMemberList(const std::string& membersUrl,
+                                                                const cpr::Header& headers, const std::string& query,
+                                                                const std::function<bool()>& cancelled) {
+    using UsersResult = Result<std::vector<TrackerUser>, TrackerError>;
+    // The server decides how long a page is and whether there is another, so both are bounded.
+    constexpr int kMaxPages = 200;
+    constexpr std::size_t kMaxMembers = 10000;
+    std::vector<TrackerUser> found;
+    std::unordered_set<std::string> seenCursors;
+    std::string cursor;
+    std::size_t members = 0;
+    for (int page = 0; page < kMaxPages && members < kMaxMembers; ++page) {
+        cpr::Parameters params;
+        params.Add({"per_page", "100"});
+        if (!cursor.empty()) {
+            params.Add({"cursor", cursor});
+        }
+        const Result<nlohmann::json, TrackerError> answer = TrackerGetJson(
+            "PlaneClient", membersUrl, headers, "Reading the Plane project's members", params, cancelled);
+        if (cancelled && cancelled()) { // the answer's own error does not tell
+            return UsersResult::Err(TrackerErrorCancelled());
+        }
+        if (!answer) {
+            return UsersResult::Err(answer.error());
+        }
+        const nlohmann::json& body = answer.value();
+        const bool wrapped = body.is_object() && body.contains("results");
+        const nlohmann::json& list = wrapped ? body["results"] : body;
+        if (!list.is_array()) {
+            return UsersResult::Err(TrackerErrorParse("Plane's answer holds no list of members."));
+        }
+        std::vector<TrackerUser> matches = smatchet::plane::FindPlaneMembers(list, query);
+        std::move(matches.begin(), matches.end(), std::back_inserter(found));
+        members += list.size();
+        const auto more = wrapped ? body.find("next_page_results") : body.end();
+        if (more == body.end() || !more->is_boolean() || !more->get<bool>()) {
+            return UsersResult::Ok(std::move(found));
+        }
+        cursor = smatchet::plane::NextPaginationCursor(body);
+        if (list.empty() || cursor.empty() || !seenCursors.insert(cursor).second) {
+            return UsersResult::Err(TrackerErrorParse("Plane says there are more members but not where they start."));
+        }
+    }
+    return UsersResult::Err(TrackerErrorInvalidRequest("The Plane project has too many members to search."));
+}
+
+// Phase: fetch the `members` list into TrackerUsers.
 void FetchPlaneMembers(const std::string& planeApi, const TrackerConfig& cfg, const std::string& planeProjectId,
                        const cpr::Header& headers, std::vector<TrackerUser>& outUsers,
                        std::vector<std::string>& warns) {
-    const std::string membersUrl =
-        planeApi + "/api/v1/workspaces/" + cfg.PlaneWorkspaceSlug + "/projects/" + planeProjectId + "/members/";
+    const std::string membersUrl = MembersUrl(planeApi, cfg, planeProjectId);
     std::vector<nlohmann::json> memberRows;
     std::string memberWarn;
     AppendPagedResults(membersUrl, headers, memberRows, &memberWarn, "Members");
-    for (const auto& m : memberRows) {
-        if (!m.is_object())
-            continue;
-
-        nlohmann::json u = m;
-        if (m.contains("member") && m["member"].is_object()) {
-            u = m["member"];
-        } else if (m.contains("user") && m["user"].is_object()) {
-            u = m["user"];
+    for (const nlohmann::json& row : memberRows) {
+        TrackerUser user;
+        if (smatchet::plane::PlaneMemberFromRow(row, user)) {
+            outUsers.push_back(std::move(user));
         }
-
-        TrackerUser tu;
-        tu.AccountId = JsonFieldToString(u, "id");
-        if (tu.AccountId.empty() && m.contains("member") && m["member"].is_string()) {
-            tu.AccountId = m["member"].get<std::string>(); // Sometimes member is just a UUID string!
-        }
-
-        tu.DisplayName = JsonFieldToString(u, "display_name");
-        if (tu.DisplayName.empty()) {
-            tu.DisplayName = JsonFieldToString(m, "display_name");
-        }
-
-        if (tu.DisplayName.empty()) {
-            std::string fn = JsonFieldToString(u, "first_name");
-            std::string ln = JsonFieldToString(u, "last_name");
-            if (!fn.empty() || !ln.empty())
-                tu.DisplayName = fn + (fn.empty() || ln.empty() ? "" : " ") + ln;
-        }
-        if (tu.DisplayName.empty() || tu.DisplayName == " ") {
-            tu.DisplayName = JsonFieldToString(u, "email");
-        }
-        tu.EmailAddress = JsonFieldToString(u, "email");
-
-        if (tu.AccountId.empty()) {
-            tu.AccountId = JsonFieldToString(m, "id");
-        }
-
-        if (tu.AccountId.empty())
-            continue;
-        if (tu.DisplayName.empty())
-            tu.DisplayName = tu.AccountId; // Fallback to ID so it's not empty
-        tu.DisplayName = smatchet::plane::PlanePersonLabel(tu.DisplayName);
-
-        outUsers.push_back(tu);
     }
     if (outUsers.empty() && !memberWarn.empty()) {
         warns.push_back(std::string("members: ") + memberWarn);
@@ -511,6 +524,51 @@ Result<TrackerFieldCatalogResult, TrackerError> PlaneClient::FetchFieldCatalog(c
     }
 
     return Result<TrackerFieldCatalogResult, TrackerError>::Ok(std::move(outCatalog));
+}
+
+Result<std::vector<TrackerUser>, TrackerError> PlaneClient::SearchUsersByQuery(const TrackerConfig& cfg,
+                                                                               const std::string& query) {
+    using UsersResult = Result<std::vector<TrackerUser>, TrackerError>;
+    if (cfg.PlaneApiKey.empty()) {
+        return UsersResult::Err(TrackerErrorAuth("Plane API key is missing. Set it in Preferences → Tracker."));
+    }
+    if (cfg.PlaneUrl.empty() || cfg.PlaneWorkspaceSlug.empty()) {
+        return UsersResult::Err(TrackerErrorInvalidRequest(
+            "Set the Plane URL and workspace in Preferences > Tracker to search for people."));
+    }
+    if (TrimCopy(query).empty()) {
+        return UsersResult::Ok(std::vector<TrackerUser>());
+    }
+    const std::string planeApi = NormalizePlaneApiBase(cfg.PlaneUrl);
+    cpr::Header headers;
+    for (const auto& kv : BuildPlaneHeaders(cfg)) {
+        headers.insert({kv.first, kv.second});
+    }
+    std::string projectId;
+    {
+        std::lock_guard<std::recursive_mutex> lock(planeCacheMutex_);
+        projectId = planeProjectId_;
+    }
+    if (projectId.empty()) { // nothing loaded yet: the view's query names the project
+        const std::string projectKey = ExtractProjectFromQuery(cfg.JqlQuery);
+        if (projectKey.empty()) {
+            return UsersResult::Err(
+                TrackerErrorInvalidRequest("Pick a Plane project for this view to search for people."));
+        }
+        std::string identifier;
+        std::string error;
+        TrackerError classified;
+        if (!ResolvePlaneProject(planeApi, cfg, projectKey, headers, projectId, identifier, &error, &classified)) {
+            return UsersResult::Err(classified.IsOk() ? TrackerErrorUnknown(error) : classified);
+        }
+    }
+    // Plane's API has no search for people, so the project's list is read and filtered here. It is read anew: the one
+    // kept with the field list can be hours old.
+    UsersResult found = FindInMemberList(MembersUrl(planeApi, cfg, projectId), headers, query, CancelCheck());
+    if (!found && found.error().Kind != TrackerErrorKind::Cancelled) {
+        LOG_ERROR("PlaneClient: %s", found.error().Detail.c_str());
+    }
+    return found;
 }
 
 Result<std::unordered_map<std::string, bool>, TrackerError>
