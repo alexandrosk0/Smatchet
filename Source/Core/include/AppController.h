@@ -767,12 +767,15 @@ class AppController : public IAppThreading,
     void NotePendingLuaScriptApproval(const std::string& scriptName);
     void ClearPendingLuaScriptApproval(const std::string& scriptName);
 
-    /// The Approve button: approves `scriptName` at its current content off the UI thread (file
-    /// read + hash + config write), then runs exactly those approved bytes as a setup script on the
-    /// main thread — no file I/O on the frame. The row leaves the pending list at once (so a second
+    /// The Approve button: approves `scriptName` off the UI thread (file read + hash + config write),
+    /// then runs exactly those approved bytes as a setup script on the main thread — no file I/O on
+    /// the frame. Approves only the version the user could review at the click: the one `editor` holds
+    /// when the script is open in the Scripting editor, else the version held back then. A file with
+    /// any other content is refused. The row leaves the pending list at once (so a second
     /// click cannot start a second approve); on failure it comes back and the reason goes to the
     /// Lua error sinks (the Scripting window's error panel).
-    void ApproveAndRunLuaSetupScriptAsync(const std::string& scriptName);
+    void ApproveAndRunLuaSetupScriptAsync(const std::string& scriptName,
+                                          const smatchet::lua_consent::EditorScriptVersion& editor);
 
     /// Main-thread half of ApproveAndRunLuaSetupScriptAsync: run `bytes` (already approved, read
     /// from `resolvedPath`) as the setup script `scriptName`, unless a revoke landed since the
