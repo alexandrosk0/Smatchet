@@ -243,6 +243,63 @@ TEST_CASE("FieldEditPipelineService::CommitOrQueue re-reads a several-people ass
     }
 }
 
+TEST_CASE("FieldEditPipelineService::CommitOrQueue adds an assignee without removing the others" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    rig.fieldDeps.Fake()->SetReplacesAllAssignees(true);
+    rig.editMetaDeps.Fake()->SetDefaultIssueEditMetaSuccess({{"assignee", true}});
+    TrackerField assignee;
+    assignee.Id = "assignee";
+    assignee.Family = TrackerFieldFamily::UserMulti;
+    CachedTicket server;
+    server.id = "ABC-1";
+    server.fieldValues["assignee"] = "alice, bob";
+    FieldEditCommitRequest request = MakeCommit(assignee, {"carol"}, kOnline);
+    request.OriginalValue = "alice, bob";
+    request.AddsAssignee = true;
+    std::string shown = "alice, bob, carol";
+    FieldEditCommitKind kind = FieldEditCommitKind::SavedOnline;
+
+    SUBCASE("the others stay") {}
+    SUBCASE("already assigned: nobody is listed twice") {
+        request.Values = {"bob"};
+        shown = "alice, bob";
+    }
+    SUBCASE("nobody was assigned") {
+        server.fieldValues["assignee"] = "";
+        request.OriginalValue.clear();
+        shown = "carol";
+    }
+    SUBCASE("a tracker with one assignee replaces them") {
+        rig.fieldDeps.Fake()->SetReplacesAllAssignees(false);
+        shown = "carol";
+    }
+    SUBCASE("offline: the whole list waits in the queue") {
+        request.Target.Connectivity = kOffline;
+        kind = FieldEditCommitKind::QueuedOffline;
+    }
+    SUBCASE("someone was added since the row was read: refused, as any edit") {
+        server.fieldValues["assignee"] = "alice, bob, dave";
+        kind = FieldEditCommitKind::Failed;
+    }
+    SUBCASE("the issue is not loaded and has assignees: refused") {
+        request.HasOriginalValue = false;
+        request.OriginalValue.clear();
+        kind = FieldEditCommitKind::Failed;
+    }
+    rig.fieldDeps.Fake()->SetFetchIssuesForKeysResult(true, {server});
+
+    const FieldEditCommitOutcome o = rig.svc.CommitOrQueue(request);
+    CHECK(o.Kind == kind);
+    if (kind != FieldEditCommitKind::Failed) {
+        REQUIRE(o.Apply.UpdatedDisplayValues.count("assignee") == 1);
+        CHECK(o.Apply.UpdatedDisplayValues.at("assignee") == shown);
+    } else {
+        CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 0);
+    }
+}
+
 TEST_CASE("FieldEditPipelineService::CommitOrQueue when the assignees cannot be re-read" *
           doctest::test_suite("[high-risk]")) {
     OfflineQueueTestEnvGuard env;
@@ -798,6 +855,24 @@ TEST_CASE("FieldEditPipelineService::CaptureTicketSnapshots takes the base the p
     FieldEditPipelineService::CaptureTicketSnapshots(ticket, false, keep);
     CHECK(keep.OriginalValue == "Low"); // the grid's base, captured when the cell was edited, stays
     CHECK(keep.IssueTypeKeySnapshot == "bug");
+}
+
+// #3384: a Jira row holds only the fields its view asked for. A missing one is unknown, so there is no base to compare.
+TEST_CASE("FieldEditPipelineService::CaptureTicketSnapshots takes no base from a field Jira did not send" *
+          doctest::test_suite("[high-risk]")) {
+    CachedTicket ticket = MakeTicket("ABC-1", "Bug");
+    ticket.fieldValues["priority"] = "";
+    const auto hasBase = [&ticket](const std::string& backendKey, const std::string& fieldId) {
+        FieldEditCommitRequest req;
+        req.Field = MakeTextField(fieldId);
+        req.Target.BackendKey = backendKey;
+        FieldEditPipelineService::CaptureTicketSnapshots(ticket, true, req);
+        CHECK(req.OriginalValue.empty());
+        return req.HasOriginalValue;
+    };
+    CHECK_FALSE(hasBase("Jira@acme.atlassian.net#0123456789ab", "duedate"));
+    CHECK(hasBase("Jira@acme.atlassian.net#0123456789ab", "priority")); // fetched, and blank
+    CHECK(hasBase("GitHub", "milestone"));                              // GitHub leaves out a blank milestone
 }
 
 // #2448: a quit queues the grid edits it left unsent, through QueueWithoutSending, so they replay on the next start.

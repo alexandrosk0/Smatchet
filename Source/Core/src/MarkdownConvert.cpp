@@ -112,4 +112,10 @@ std::string HtmlSubsetToMarkdown(const std::string& html, bool* outFellBack) {
     return md_detail::HtmlToMarkdown(html, outFellBack);
 }
 
+std::string RewriteMentionTokens(const std::string& md,
+                                 const std::function<void(const std::string& plainName, const std::string& id,
+                                                          char next, std::string& out)>& write) {
+    return smatchet::ui::mention::RewriteMentionTokens(md, write);
+}
+
 } // namespace MarkdownConvert

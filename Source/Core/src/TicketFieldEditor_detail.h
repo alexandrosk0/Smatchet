@@ -46,7 +46,8 @@ PendingActionTarget LatchDrawingPaneTarget(const IAppTicketMutations& mutations)
 /// The text a cell shows for a stored value, asked of the tracker of the pane that draws it: two panes can be on two
 /// trackers, and only a value's own tracker knows the names of its users, states and cycles. A status or sprint id left
 /// unnamed (that client fetched no lists, or the pane has no tracker yet) is named from `field`'s options, else the
-/// value is shown as stored. Called for every cell of every frame. UI thread.
+/// value is shown as stored. A description over 4 KB is shown as stored too. Called for every cell of every frame. UI
+/// thread.
 std::string ResolveDrawingPaneDisplayValue(const IAppTicketMutations& mutations, const std::string& fieldId,
                                            const TrackerField* field, const std::string& value);
 
