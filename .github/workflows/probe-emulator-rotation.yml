@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lock_at: ["3", "9"]
+        version: ["old", "new"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,7 +34,7 @@ jobs:
       - name: Probe
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         env:
-          LOCK_AT: ${{ matrix.lock_at }}
+          SMOKE_VERSION: ${{ matrix.version }}
         with:
           api-level: 30
           arch: x86_64
