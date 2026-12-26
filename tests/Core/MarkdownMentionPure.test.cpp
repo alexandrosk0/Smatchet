@@ -6,7 +6,10 @@
 
 #include "Ui/MarkdownMentionPure.h"
 
+#include <chrono>
+#include <random>
 #include <string>
+#include <vector>
 
 using smatchet::ui::mention::DowngradeMentionTokens;
 using smatchet::ui::mention::FormatMentionToken;
@@ -80,7 +83,57 @@ TEST_CASE("DowngradeMentionTokens: every token becomes @Name") {
         CHECK(DowngradeMentionTokens("`[@A](mention:1)` [@B](mention:2)") == "`[@A](mention:1)` @B");
         CHECK(DowngradeMentionTokens("```\n[@A](mention:1)\n```\n[@B](mention:2)") == "```\n[@A](mention:1)\n```\n@B");
     }
+    SUBCASE("a run that closes nothing hides no later token") {
+        CHECK(DowngradeMentionTokens("`` a ` b ``` [@A](mention:1) ` c [@B](mention:2)") ==
+              "`` a ` b ``` [@A](mention:1) ` c @B");
+        CHECK(DowngradeMentionTokens("\\`` x ` [@A](mention:1)") == "\\`` x ` @A");
+        CHECK(DowngradeMentionTokens("`` a\n \t\n` [@A](mention:1) ` ``") == "`` a\n \t\n` [@A](mention:1) ` ``");
+    }
     SUBCASE("text with no token is returned as is") { CHECK(DowngradeMentionTokens("plain @Jo") == "plain @Jo"); }
+}
+
+TEST_CASE("CodeSpanFinder: answers as CodeSpanClose does") {
+    using namespace smatchet::ui::mention::detail;
+    const std::vector<std::string> pieces = {"`", "``", "```", "\n", "\n \n", "x", " "};
+    std::mt19937 random(7);
+    for (int round = 0; round < 20000; ++round) {
+        std::string text;
+        for (int left = 14; left > 0; --left) {
+            text += pieces[random() % pieces.size()];
+        }
+        CodeSpanFinder finder(text);
+        for (std::size_t i = text.find('`'); i != std::string::npos; i = text.find('`', i + 1)) {
+            const std::size_t n = RunLength(text, i, '`');
+            REQUIRE_MESSAGE(finder.Close(i, n) == CodeSpanClose(text, i, n), text);
+        }
+    }
+}
+
+TEST_CASE("DowngradeMentionTokens: unmatched backtick runs do not multiply the time") {
+    const std::string token = "[@A](mention:1)";
+    std::string text = token;
+    SUBCASE("ever longer runs") {
+        for (std::size_t n = 1; text.size() < 8U * 1024U * 1024U; ++n) {
+            text += std::string(n, '`') + ' ';
+        }
+    }
+    SUBCASE("many lengths, then many short runs") {
+        for (std::size_t n = 2; text.size() < 4U * 1024U * 1024U; ++n) {
+            text += std::string(n, '`') + ' ';
+        }
+        while (text.size() < 8U * 1024U * 1024U) {
+            text += "` ";
+        }
+    }
+    const auto start = std::chrono::steady_clock::now();
+    CHECK(DowngradeMentionTokens(text).size() == text.size() - token.size() + 2);
+    const auto took = std::chrono::steady_clock::now() - start;
+    // Well under 0.5 s; a scan to the end for every run takes over 10 s. An instrumented build is many times slower.
+#if defined(__SANITIZE_ADDRESS__) || defined(SMATCHET_ASAN) || defined(SMATCHET_COVERAGE)
+    CHECK(took < std::chrono::seconds(50));
+#else
+    CHECK(took < std::chrono::seconds(5));
+#endif
 }
 
 // Include guard check: this TU includes only doctest and the header under test, so any of these macros being defined

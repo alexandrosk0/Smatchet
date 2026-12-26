@@ -9,6 +9,8 @@
 # Empty until set: teardown deletes them, also when setup skips.
 ORIGIN=""
 GHSTUB=""
+MAIN=""
+NOGH=""
 
 setup() {
     REPO_ROOT="$(git rev-parse --show-toplevel)"

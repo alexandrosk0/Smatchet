@@ -5,6 +5,9 @@
 # (backlog tooling 2026-12-24-clang-tidy-18-ignores-project-config). The cases run the real script in a scratch tree
 # against a stub clang-tidy; the last one gives the project's own .clang-tidy to the installed clang-tidy.
 
+# Empty until set: teardown deletes it, also when setup skips or fails.
+SANDBOX=""
+
 setup() {
     REPO_ROOT="$(git rev-parse --show-toplevel)"
     SANDBOX="$(mktemp -d "${BATS_TMPDIR:-/tmp}/run-clang-tidy.XXXXXX")"

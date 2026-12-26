@@ -22,6 +22,9 @@
 
 bats_require_minimum_version 1.5.0
 
+# Empty until set: teardown deletes it, also when setup skips or fails.
+WORK=""
+
 setup() {
     REPO_ROOT="$(git rev-parse --show-toplevel)"
     export REPO_ROOT
