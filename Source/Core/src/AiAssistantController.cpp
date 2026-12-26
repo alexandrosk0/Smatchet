@@ -78,10 +78,9 @@ void CommitStreamedReply(IAiAssistantUiState& ui, const std::string& ending, con
 // told that nothing was sent, the provider may refuse it each time, and a retry would send it twice. UI thread.
 void ForgetUnansweredQuestion(IAiAssistantUiState& ui, const std::string& destination) {
     std::vector<AiMessage>& history = ui.AssistantHistory();
-    const auto question =
-        std::find_if(history.rbegin(), history.rend(), [](const AiMessage& m) { return m.Role == "user"; });
-    if (question != history.rend() && question->SentTo == destination) {
-        question->SentTo.clear();
+    // A cancel can come right after the reply was stored: then the reply is the last row, and its question stays.
+    if (!history.empty() && history.back().Role == "user" && history.back().SentTo == destination) {
+        history.back().SentTo.clear();
     }
 }
 

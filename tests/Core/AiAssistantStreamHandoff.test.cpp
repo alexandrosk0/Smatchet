@@ -463,7 +463,8 @@ class RecordingClient final : public IAiClient {
     }
 };
 
-// Refuses "refuse", answers "empty" with no text and "half" with a cut-off reply.
+// Refuses "refuse", answers "empty" with no text and "half" with a cut-off reply, and reports a cancel after the
+// whole reply to "stopped late".
 class PickyClient final : public IAiClient {
   public:
     std::string GetProviderName() const override { return "picky"; }
@@ -484,6 +485,11 @@ class PickyClient final : public IAiClient {
         last.IsFinal = true;
         last.FinishReason = question == "half" ? "length" : "stop";
         onDelta(last);
+        if (question == "stopped late") {
+            AiStreamError err;
+            err.WasCancelled = true;
+            onError(err);
+        }
     }
 };
 
@@ -664,7 +670,13 @@ TEST_CASE("AiAssistantController: a question that got no reply text is not sent 
 
         Ask(controller, dispatcher, ui, "refuse", false); // a script's turn that fails counts as well
         CHECK_FALSE(ui.lastTurnComplete);
+
+        Ask(controller, dispatcher, ui, "stopped late");
     }
+    smatchet_tests::DrainAll(dispatcher); // the worker has ended, so its late cancel is in here at the latest
+    REQUIRE(ui.history.size() >= 2);
+    CHECK(ui.history.back().Content == "answer");
+    CHECK_FALSE(ui.history[ui.history.size() - 2].SentTo.empty()); // answered: it goes along with later prompts
 }
 
 TEST_CASE("AiAssistantController: a script's prompt leaves the conversation alone (#3126)") {

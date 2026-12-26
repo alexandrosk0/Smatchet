@@ -158,8 +158,8 @@ constexpr std::size_t kMaxPriorBytes = 64u * 1024u;
 
 /// The earlier turns of the conversation to send with the next prompt, oldest first: those held with `destination`
 /// (AiMessage::SentTo), within the bounds above. Questions and replies alternate, as some local chat templates demand:
-/// questions that got no reply are joined to the next one. The result starts with a question; it ends with one when
-/// the last question got no reply.
+/// should a question without a reply be left (AiAssistantController forgets those), it is joined to the next one. The
+/// result starts with a question; it ends with one when the last question got no reply.
 inline std::vector<AiMessage> BuildPriorTurns(const std::vector<AiMessage>& history, const std::string& destination) {
     std::vector<const AiMessage*> newestFirst;
     std::size_t bytes = 0;
