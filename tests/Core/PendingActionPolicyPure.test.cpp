@@ -77,6 +77,11 @@ TEST_CASE("StateAfterFailedSend — a request that never left the machine stays 
     CHECK(StateAfterFailedSend(PendingActionKind::CommentAdd, refused) == pending);
     CHECK(StateAfterFailedSend(PendingActionKind::WorklogAdd, refused) == pending);
     CHECK(StateAfterFailedSend(PendingActionKind::WatchAdd, refused) == pending);
+    // So does an unreadable answer to a lookup the send needs; an unreadable answer to the send itself does not.
+    TrackerError unread = TrackerErrorParse("the answer is not JSON");
+    CHECK(std::string(StateAfterFailedSend(PendingActionKind::CommentAdd, unread)).empty());
+    unread.RequestNotSent = true;
+    CHECK(StateAfterFailedSend(PendingActionKind::CommentAdd, unread) == pending);
 }
 
 TEST_CASE("NormalizeCommentForDedupe — keeps letters, digits and non-ASCII; drops formatting") {

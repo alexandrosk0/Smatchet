@@ -52,8 +52,11 @@ class JiraCatalogHttpFixture {
         server_.wait_until_ready();
     }
 
+    /// Refuse every further connection. A handler may call it: its own answer still goes out.
+    void StopListening() { server_.stop(); }
+
     ~JiraCatalogHttpFixture() {
-        server_.stop();
+        StopListening();
         if (serverThread_.joinable()) {
             serverThread_.join();
         }

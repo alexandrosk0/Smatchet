@@ -11,6 +11,7 @@
 #include "IssueDraft.h"
 #include "JiraCatalogHttpFixture.h"
 #include "PlaneClient.h"
+#include "Sync/RefusalIsolatingFetchPure.h"
 #include "TestEnvGuard.h"
 
 #include "DefaultTrackerBackendFactory.h"
@@ -330,6 +331,7 @@ TEST_CASE("Plane edit of an issue listed by UUID, when the view names no project
         const auto read = client.FetchIssuesForKeys(cfg, {kIssueUuid}, ViewsStore());
         REQUIRE_FALSE(read.has_value());
         CHECK(waits(read.error()));
+        CHECK_FALSE(smatchet::sync::IsTrackerRefusal(read.error())); // the tracker was not asked about the issue
         CHECK(capture.Snapshot().empty());
         cfg.JqlQuery = viewQuery;
         ConfigManager::Save(cfg);

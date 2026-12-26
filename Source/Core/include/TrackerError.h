@@ -59,6 +59,11 @@ struct TrackerError {
         return Kind == TrackerErrorKind::Transport || Kind == TrackerErrorKind::RateLimited ||
                Kind == TrackerErrorKind::ServerError;
     }
+    /// True when a queued write can be tried again: the failure can pass, or an answer that was needed before the write
+    /// could not be read (a captive portal's page), so nothing was sent.
+    bool CanRepeatQueuedWrite() const noexcept {
+        return IsRetryable() || (Kind == TrackerErrorKind::Parse && RequestNotSent);
+    }
     /// True when a failed READ says nothing about the data that was asked for: the failure can pass, or the
     /// tracker's answer could not be read. What was read or saved before is still the best known state and must not
     /// be replaced.

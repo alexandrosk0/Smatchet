@@ -875,10 +875,11 @@ TrackerError AddMilestoneToCreateBody(const std::string& baseUrl, const cpr::Hea
 // one DELETE per removal. Emits label_add / label_remove audit rows under the caller's
 // auditOp so the outer issue_update_fields pair brackets the per-primitive evidence
 // (plan § audit-row nesting). A DELETE 404 counts as converged — the label is already
-// gone and set-replace only cares about the end state. False → outError classified.
+// gone and set-replace only cares about the end state. False → outError classified, and RequestNotSent when the current
+// labels could not be read. `written` becomes true once GitHub has accepted a change.
 bool ApplyGitHubLabelSetReplace(const std::string& baseUrl, const cpr::Header& headers, const std::string& issueId,
                                 const smatchet::github::ParsedIssueKey& key, const std::vector<std::string>& intended,
-                                const std::string& auditOp, TrackerError& outError) {
+                                const std::string& auditOp, bool& written, TrackerError& outError) {
     const std::string issueSuffix = smatchet::github::BuildIssuePatchUrlSuffix(key.Owner, key.Repo, key.Number);
     const cpr::Response current = TrackerGetLogged("GitHubClient", baseUrl + issueSuffix, headers);
     if (current.status_code != 200) {
@@ -887,6 +888,7 @@ bool ApplyGitHubLabelSetReplace(const std::string& baseUrl, const cpr::Header& h
         LOG_ERROR("GitHubClient::UpdateIssueFields: label pre-fetch HTTP %ld for %s — %s", current.status_code,
                   issueId.c_str(), msg.c_str());
         outError = ClassifyRejectedTrackerResponse(current, "Label pre-fetch failed: " + msg);
+        outError.RequestNotSent = true;
         return false;
     }
     // Bounded parse of the untrusted HTTP body (discarded on failure) — audit: unbounded-recursion-DoS.
@@ -896,6 +898,7 @@ bool ApplyGitHubLabelSetReplace(const std::string& baseUrl, const cpr::Header& h
     if (!issueJson.is_object() || !issueJson.contains("labels") || !issueJson["labels"].is_array() ||
         names.size() != issueJson["labels"].size()) {
         outError = TrackerErrorParse("GitHub issue response (label pre-fetch) has no readable list of labels.");
+        outError.RequestNotSent = true;
         return false;
     }
     const smatchet::github::LabelEditDiff diff = smatchet::github::ComputeLabelEditDiff(names, intended);
@@ -916,6 +919,7 @@ bool ApplyGitHubLabelSetReplace(const std::string& baseUrl, const cpr::Header& h
             outError = ClassifyRejectedTrackerResponse(resp, "Label add failed: " + msg);
             return false;
         }
+        written = true;
     }
     for (const std::string& name : diff.ToRemove) {
         const cpr::Response resp =
@@ -932,6 +936,7 @@ bool ApplyGitHubLabelSetReplace(const std::string& baseUrl, const cpr::Header& h
             outError = ClassifyRejectedTrackerResponse(resp, "Label remove failed: " + msg);
             return false;
         }
+        written = true;
     }
     return true;
 }
@@ -941,15 +946,16 @@ bool ApplyGitHubLabelSetReplace(const std::string& baseUrl, const cpr::Header& h
 // first — Smatchet never auto-adds board items), then one update/clear mutation per
 // edit. Emits pv2_field_update audit rows under the caller's auditOp so the outer
 // issue_update_fields pair brackets the per-primitive evidence, mirroring
-// label_add / label_remove above. False → outError classified.
+// label_add / label_remove above, with `written` as there. False → outError classified.
 bool ApplyGitHubProjectV2Edits(const smatchet::github::GitHubRequestAuth& auth, const std::string& issueId,
                                const smatchet::github::ParsedIssueKey& key, const std::string& projectNodeId,
                                int projectNumber, const std::vector<smatchet::github::GitHubProjectV2Edit>& edits,
-                               const std::string& auditOp, TrackerError& outError) {
+                               const std::string& auditOp, bool& written, TrackerError& outError) {
     auto itemResult = smatchet::github::ResolveProjectV2ItemId(auth.BaseUrl, auth.Pat, key.Owner, key.Repo, key.Number,
                                                                projectNodeId);
     if (!itemResult) {
         outError = itemResult.error();
+        outError.RequestNotSent = true;
         return false;
     }
     const std::string itemId = itemResult.value();
@@ -970,6 +976,7 @@ bool ApplyGitHubProjectV2Edits(const smatchet::github::GitHubRequestAuth& auth, 
             outError = err;
             return false;
         }
+        written = true;
     }
     return true;
 }
@@ -989,8 +996,11 @@ TrackerError GitHubClient::UpdateIssueFields(const std::string& issueId, const n
     const std::string auditOp = BackendAuditTrail::MakeOperationId("issue-update");
     BackendAuditTrail::AppendBegin("issue_update_fields", "github_client", issueId, auditOp,
                                    nlohmann::json{{"diff", BackendAuditTrail::MakeFieldDiffUnknownBefore(fields)}});
-    // Single failure funnel — every reject below records the audit result exactly once.
-    auto fail = [&issueId, &auditOp](const TrackerError& error) {
+    // Single failure funnel — every reject below records the audit result exactly once. A step only knows about its own
+    // requests: once an earlier step has written, the edit as a whole was sent.
+    bool written = false;
+    auto fail = [&issueId, &auditOp, &written](TrackerError error) {
+        error.RequestNotSent = error.RequestNotSent && !written;
         BackendAuditTrail::AppendResult("issue_update_fields", "github_client", issueId, auditOp, false, error.Detail);
         return error;
     };
@@ -1010,6 +1020,7 @@ TrackerError GitHubClient::UpdateIssueFields(const std::string& issueId, const n
     const cpr::Header headers = BuildGitHubHeaders(auth.Pat);
     TrackerError milestoneError;
     if (!ResolvePlanMilestone(plan, auth.BaseUrl, headers, parsed, milestoneError)) {
+        milestoneError.RequestNotSent = true;
         return fail(milestoneError);
     }
     if (!plan.PatchBody.empty()) {
@@ -1023,10 +1034,11 @@ TrackerError GitHubClient::UpdateIssueFields(const std::string& issueId, const n
                       msg.c_str());
             return fail(ClassifyRejectedTrackerResponse(resp, msg));
         }
+        written = true;
     }
     if (plan.HasLabelsEdit) {
         TrackerError labelError;
-        if (!ApplyGitHubLabelSetReplace(auth.BaseUrl, headers, issueId, parsed, plan.LabelsIntended, auditOp,
+        if (!ApplyGitHubLabelSetReplace(auth.BaseUrl, headers, issueId, parsed, plan.LabelsIntended, auditOp, written,
                                         labelError)) {
             return fail(labelError);
         }
@@ -1045,11 +1057,13 @@ TrackerError GitHubClient::UpdateIssueFields(const std::string& issueId, const n
         }
         auto catalog = EnsureProjectV2Catalog(auth, cfg.GitHubOwner, cfg.GitHubProjectNumber, /*refresh=*/false);
         if (!catalog) {
-            return fail(catalog.error());
+            TrackerError catalogError = catalog.error();
+            catalogError.RequestNotSent = true;
+            return fail(catalogError);
         }
         TrackerError pv2Error;
         if (!ApplyGitHubProjectV2Edits(auth, issueId, parsed, catalog.value().ProjectNodeId, cfg.GitHubProjectNumber,
-                                       plan.ProjectV2Edits, auditOp, pv2Error)) {
+                                       plan.ProjectV2Edits, auditOp, written, pv2Error)) {
             return fail(pv2Error);
         }
     }

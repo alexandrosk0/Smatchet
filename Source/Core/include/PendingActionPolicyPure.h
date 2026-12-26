@@ -37,7 +37,7 @@ std::int64_t AttachmentClaimLeaseSec(std::int64_t uploadTimeoutMs, std::int64_t 
 bool IsForeignLiveClaim(const PendingActionRecord& record, std::int64_t nowSec, std::int64_t leaseSec);
 
 /// The state a failed send leaves the action in. "" when the failure is final (the tracker
-/// rejected it). kPending when the tracker certainly did not act on it
+/// rejected it, or its answer to the send could not be read). kPending when the tracker certainly did not act on it
 /// (TrackerError::ProvablyNotApplied: never sent, or rate limited), and for a watch in any retryable
 /// case (watching twice is harmless), and when the client does not know yet where to send it
 /// (TrackerError::WaitsForSetup). kAmbiguous when it may have acted: a timeout or 5xx after the
