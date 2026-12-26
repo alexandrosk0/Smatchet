@@ -208,9 +208,9 @@ void DrawCallstackProcessControls(AnnotateDrawCtx& ctx) {
         "and copies the result into this field.");
     ImGui::SameLine();
     ImGui::SetNextItemWidth(100.f);
-    if (SmatchetInput::TextBuf("##before_cl_optional", State().atClBuf, sizeof(State().atClBuf),
-                               SmatchetInput::ReplaceValueOptions())
-            .edited) {
+    const SmatchetInput::TextResult clField = SmatchetInput::TextBuf(
+        "##before_cl_optional", State().atClBuf, sizeof(State().atClBuf), SmatchetInput::ReplaceValueOptions());
+    if (clField.edited) {
         AbandonBeforeClResolve(); // a typed changelist wins over a day still being looked up
     }
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
@@ -259,8 +259,9 @@ void DrawCallstackProcessControls(AnnotateDrawCtx& ctx) {
         }
     }
 
-    // Poll the off-thread day→CL resolve (finding #761) and apply on the UI thread once ready.
-    if (State().beforeClResolving && State().beforeClFut.valid() &&
+    // Poll the off-thread day→CL resolve (finding #761) and apply on the UI thread once ready. Not while the caret is
+    // in the field: ImGui would write its own copy of the old text back over the changelist.
+    if (State().beforeClResolving && !clField.active && State().beforeClFut.valid() &&
         State().beforeClFut.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         State().beforeClResolving = false;
         const std::pair<std::string, std::string> res = State().beforeClFut.get();

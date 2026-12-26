@@ -99,6 +99,21 @@ struct AnnotateFixture {
         State().beforeClResolving = true;
         State().lastUiStatus = "Resolving first submitted changelist for that day...";
     }
+    /// Puts the caret into the "before changelist" field.
+    void FocusChangelistField(const std::string& issueKey) {
+        ImGuiWindow* const window = RawImGui::FindWindowByName("Annotate###AnnotateAnalysisModal");
+        REQUIRE(window != nullptr);
+        // The field sits inside the "Callstack" tab of the tab bar; ImGui pushes both onto the id stack.
+        const ImGuiID tabBar = window->GetID("annotate_main_tabs");
+        const ImGuiID tab = ImHashStr(SmatchetLocalization::LabelFromSource("Callstack"), 0, tabBar);
+        const ImGuiID field = ImHashStr("##before_cl_optional", 0, tab);
+        gui.Frame([&]() {
+            RawImGui::ActivateItemByID(field);
+            ui.DrawWindow(app, &open, issueKey);
+        });
+        Draw(issueKey);
+        REQUIRE(gui.ctx->ActiveId == field);
+    }
     /// Lets the scan end and gives the window every chance to apply its answer.
     void FinishDayLookup(HeldTask& scan, const std::string& issueKey) {
         scan.Release();
@@ -214,27 +229,34 @@ TEST_CASE("Annotate: closing drops the day lookup, so a reopen is not filled by 
 TEST_CASE("Annotate: a typed changelist wins over a day still being looked up (#3200)") {
     AnnotateFixture f;
     f.OpenOn("PROJ-1");
-    ImGuiWindow* const window = RawImGui::FindWindowByName("Annotate###AnnotateAnalysisModal");
-    REQUIRE(window != nullptr);
     HeldTask scan;
     f.StartDayLookup(scan);
-
-    // The field sits inside the "Callstack" tab of the tab bar; ImGui pushes both onto the id stack.
-    const ImGuiID tabBar = window->GetID("annotate_main_tabs");
-    const ImGuiID tab = ImHashStr(SmatchetLocalization::LabelFromSource("Callstack"), 0, tabBar);
-    const ImGuiID field = ImHashStr("##before_cl_optional", 0, tab);
-    f.gui.Frame([&]() {
-        RawImGui::ActivateItemByID(field);
-        f.ui.DrawWindow(f.app, &f.open, "PROJ-1");
-    });
-    f.Draw("PROJ-1");
-    REQUIRE(f.gui.ctx->ActiveId == field);
+    f.FocusChangelistField("PROJ-1");
     RawImGui::GetIO().AddInputCharacter('7');
     f.Draw("PROJ-1");
     f.Draw("PROJ-1");
     CHECK_FALSE(State().beforeClResolving);
     f.FinishDayLookup(scan, "PROJ-1");
     CHECK(std::string(State().atClBuf) == "7");
+}
+
+TEST_CASE("Annotate: a day's changelist waits while the caret is in the field, and is not lost (#3200)") {
+    AnnotateFixture f;
+    f.OpenOn("PROJ-1");
+    HeldTask scan;
+    f.StartDayLookup(scan);
+    f.FocusChangelistField("PROJ-1");
+
+    f.FinishDayLookup(scan, "PROJ-1");
+    // Not announced before it is in the field: ImGui writes its own copy back while the caret is there.
+    CHECK(State().beforeClResolving);
+    CHECK(std::string(State().atClBuf).empty());
+
+    RawImGui::ClearActiveID();
+    f.Draw("PROJ-1");
+    f.Draw("PROJ-1");
+    CHECK_FALSE(State().beforeClResolving);
+    CHECK(std::string(State().atClBuf) == "111");
 }
 
 TEST_CASE("Annotate: Esc in the assign dialog closes the dialog and leaves the window open (#3201)") {
