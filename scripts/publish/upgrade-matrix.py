@@ -877,7 +877,7 @@ def _check_replayed_creates(row, label, sent, control, summaries):
               "the old build sent %s; the replay sent %s" % (_short(wanted), "; ".join(different)))
 
 
-def uninstall_and_check(row, machine, label, installer_files, scripts_may_go):
+def uninstall_and_check(row, machine, label, installer_files, logged_scripts):
     """Runs the registered uninstaller. It must remove the program and leave the user's data."""
     data_before = user_data_files(machine, False)
     install_before = _tree(machine.install_dir)
@@ -895,12 +895,12 @@ def uninstall_and_check(row, machine, label, installer_files, scripts_may_go):
               {name: digest for name, digest in install_after.items() if name in own_before}, what="the user's")
     scripts_before = {name: digest for name, digest in install_before.items() if LUA_SCRIPT.match(name)}
     scripts_after = {name: digest for name, digest in install_after.items() if LUA_SCRIPT.match(name)}
-    if scripts_may_go:
-        gone = sorted(set(scripts_before) - set(scripts_after))
-        if gone:
-            print("[%s] note: %s: the uninstaller removed %s, which an installer up to 0.6.9 had put into its "
-                  "uninstall log" % (row.name, label, gone))
-        scripts_before = {name: digest for name, digest in scripts_before.items() if name in scripts_after}
+    # Only the scripts the old installer itself put there are in its uninstall log; any other must stay.
+    gone = sorted(name for name in scripts_before if name not in scripts_after and name in logged_scripts)
+    if gone:
+        print("[%s] note: %s: the uninstaller removed %s, which an installer up to 0.6.9 had put into its "
+              "uninstall log" % (row.name, label, gone))
+    scripts_before = {name: digest for name, digest in scripts_before.items() if name not in gone}
     row.equal("%s: the Lua scripts are left untouched" % label, scripts_before, scripts_after, what="the user's")
     data_after = user_data_files(machine, False)
     row.equal("%s: every user-data file is left untouched" % label, data_before, data_after, what="the user's")
@@ -917,6 +917,8 @@ def upgrade_row(row, machine, options, old_tag, old_installer):
         row.require("the machine is clean before the row", not machine.wipe(), "could not remove a previous install")
         install_build(row, machine, old_installer, old_tag, old_version)
         installer_files = machine.installed_files()
+        logged_scripts = (set(name for name in installer_files if LUA_SCRIPT.match(name))
+                          if _version_tuple(old_tag) <= SCRIPTS_IN_UNINSTALL_LOG_UP_TO else set())
         old_exe = capture.sha256_file(machine.exe)
         setup_session(row, machine, old_tag, backend, options.renderer, old_version)
         before, control = create_data(row, machine, old_tag, backend, options.renderer)
@@ -942,8 +944,7 @@ def upgrade_row(row, machine, options, old_tag, old_installer):
         after_disk = snapshot_disk(row, machine, "the candidate")
         check_intact(row, label, before, before_disk, after, after_disk, log_text)
         replay_session(row, machine, "candidate", backend, options.renderer, control, PENDING_SUMMARIES)
-        uninstall_and_check(row, machine, label, installer_files,
-                            _version_tuple(old_tag) <= SCRIPTS_IN_UNINSTALL_LOG_UP_TO)
+        uninstall_and_check(row, machine, label, installer_files, logged_scripts)
         row.finished = True
     finally:
         backend.close()

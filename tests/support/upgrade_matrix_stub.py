@@ -95,6 +95,9 @@ def install(version):
     if is_current(version):
         if FAULT == "hooks-overwritten" or not os.path.exists(hooks):  # a current installer never replaces or uninstalls the user's scripts
             write(hooks, "-- hooks\n")
+        extras = os.path.join(INSTALL_DIR, "Scripts", "SmatchetExtras.lua")  # a script no older installer shipped
+        if not os.path.exists(extras):
+            write(extras, "-- extras\n")
     elif version.startswith("0.7."):
         pass  # 0.7.0 shipped without its Lua scripts, and leaves the ones it finds
     else:

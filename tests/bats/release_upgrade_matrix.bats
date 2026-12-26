@@ -239,8 +239,14 @@ PY
     _fails_with uninstall-leaves-registration "the uninstall registration is gone -- it is still there"
 }
 
-@test "an uninstaller that deletes the Lua scripts fails, after a release that never listed them for removal" {
-    _fails_with uninstall-deletes-scripts "the Lua scripts are left untouched -- the user's data differs: Scripts/SmatchetHooks.lua is gone"
+@test "an uninstaller that deletes the Lua scripts fails: every script, after a release that never listed them for removal" {
+    _fails_with uninstall-deletes-scripts "v0.7.0 -> candidate: the Lua scripts are left untouched -- the user's data differs: Scripts/SmatchetExtras.lua is gone (was 91ef78bb70e7a63c07d9ec7cc3086488aaa71cecd7ca62159dc84dd7f419c4a0); Scripts/SmatchetHooks.lua is gone"
+}
+
+@test "an uninstaller that deletes the Lua scripts fails after 0.6.9 too: only the scripts 0.6.9 installed may go" {
+    _fails_with uninstall-deletes-scripts "v0.6.9 -> candidate: the Lua scripts are left untouched -- the user's data differs: Scripts/SmatchetExtras.lua is gone (was 91ef78bb70e7a63c07d9ec7cc3086488aaa71cecd7ca62159dc84dd7f419c4a0)"
+    [[ "$output" != *"v0.6.9 -> candidate: the Lua scripts are left untouched -- the user's data differs: Scripts/SmatchetExtras.lua is gone (was 91ef78bb70e7a63c07d9ec7cc3086488aaa71cecd7ca62159dc84dd7f419c4a0); Scripts/SmatchetHooks.lua"* ]]
+    [[ "$output" == *"v0.6.9 -> candidate: the uninstaller removed ['Scripts/SmatchetHooks.lua'], which an installer up to 0.6.9"* ]]
 }
 
 @test "a user-data file that cannot be read fails the row: a snapshot with a hole proves nothing" {
