@@ -446,7 +446,7 @@ TEST_CASE("GitHub assignees — picked from the repository's people, or typed wh
         }
         CHECK(fx.RequestCount("/repos/other/repo/assignees") == 0);
     }
-    SUBCASE("a list that cannot be read keeps the saved people; only a failure that may pass warns") {
+    SUBCASE("a list that cannot be read keeps the saved people; only a refusal does not warn") {
         bool warns = true;
         bool offline = false;
         SUBCASE("server error") { fx.ScriptStatus(path, 503); }
@@ -458,10 +458,7 @@ TEST_CASE("GitHub assignees — picked from the repository's people, or typed wh
             fx.ScriptStatus(path, 403);
             warns = false;
         }
-        SUBCASE("not a list") {
-            fx.ScriptJson(path, nlohmann::json::object());
-            warns = false;
-        }
+        SUBCASE("not a list") { fx.ScriptJson(path, nlohmann::json::object()); }
         cfg.GitHubOwner = "o";
         cfg.GitHubRepo = "r";
         const auto first = client.FetchFieldCatalog(cfg, "");

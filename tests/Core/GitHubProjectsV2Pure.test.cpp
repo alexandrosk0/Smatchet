@@ -140,7 +140,8 @@ TEST_CASE("ParseProjectV2Catalog — user-owned half and failure shapes") {
         const auto parsed = ParseProjectV2Catalog(nlohmann::json::parse(
             R"({"data": {"organization": null, "user": null}, "errors": [{"message": "nope"}]})"));
         REQUIRE_FALSE(parsed);
-        CHECK(parsed.error().find("project number") != std::string::npos);
+        CHECK(parsed.error().Kind == TrackerErrorKind::InvalidRequest);
+        CHECK(parsed.error().Detail.find("project number") != std::string::npos);
     }
     SUBCASE("missing project node id → Err") {
         CHECK_FALSE(

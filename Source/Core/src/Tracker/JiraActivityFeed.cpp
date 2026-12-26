@@ -260,20 +260,22 @@ JiraClient::FetchUserActivity(const TrackerConfig& cfg, const std::string& accou
         }
         try {
             const nlohmann::json& j = fetched.value();
-            const auto issues = j.value("issues", nlohmann::json::array());
-            if (issues.is_array()) {
-                progress.Total.fetch_add(static_cast<int>(issues.size()));
-                for (const auto& issue : issues) {
-                    if (activityCancel_.load()) {
-                        break;
-                    }
-                    std::vector<TrackerActivityEntry> entries =
-                        JiraActivityFeed::EntriesFromIssueJson(issue, accountId, dayFrom, dayTo, base);
-                    for (auto& entry : entries) {
-                        outEntries.push_back(std::move(entry));
-                    }
-                    progress.Current.fetch_add(1);
+            if (!j.contains("issues") || !j["issues"].is_array()) {
+                LOG_ERROR("JiraClient: activity search: expected a list of issues, got %s", j.type_name());
+                return FeedResult::Err(TrackerErrorParse("activity search: expected a list of issues."));
+            }
+            const nlohmann::json& issues = j["issues"];
+            progress.Total.fetch_add(static_cast<int>(issues.size()));
+            for (const auto& issue : issues) {
+                if (activityCancel_.load()) {
+                    break;
                 }
+                std::vector<TrackerActivityEntry> entries =
+                    JiraActivityFeed::EntriesFromIssueJson(issue, accountId, dayFrom, dayTo, base);
+                for (auto& entry : entries) {
+                    outEntries.push_back(std::move(entry));
+                }
+                progress.Current.fetch_add(1);
             }
             nextPageToken = j.value("nextPageToken", std::string());
         } catch (const std::exception& ex) {

@@ -644,11 +644,15 @@ TEST_CASE("FetchFieldCatalog — a field whose options may load later is marked,
         };
         const std::string sprintsOfOneBoard = SprintPath(2);
         const std::vector<Unreadable> lists = {
-            {"/rest/api/3/priority", "BLU", {}},     {"/rest/api/3/status", "BLU", {}},
-            {"/rest/api/3/issuetype", "", {}},       {"/rest/api/3/issue/createmeta", "BLU", {}},
-            {"/rest/api/3/project/BLU", "BLU", {}},  {"/rest/api/3/project/BLU/component", "BLU", {}},
-            {"/rest/api/3/users/search", "BLU", {}}, {"/rest/agile/1.0/board", "BLU", {}},
-            {sprintsOfOneBoard.c_str(), "BLU", {}}};
+            {"/rest/api/3/priority", "BLU", {"priority"}},
+            {"/rest/api/3/status", "BLU", {"status"}},
+            {"/rest/api/3/issuetype", "", {"issuetype"}},
+            {"/rest/api/3/issue/createmeta", "BLU", {"summary", "labels", "customfield_10010", "customfield_10020"}},
+            {"/rest/api/3/project/BLU", "BLU", {"issuetype"}},
+            {"/rest/api/3/project/BLU/component", "BLU", {"components"}},
+            {"/rest/api/3/users/search", "BLU", {"assignee", "customfield_10030"}},
+            {"/rest/agile/1.0/board", "BLU", {"customfield_10040"}},
+            {sprintsOfOneBoard.c_str(), "BLU", {"customfield_10040"}}};
         for (const Unreadable& list : lists) {
             for (const char* body : {"<html>proxy login</html>", R"({"message":"moved"})"}) {
                 CAPTURE(std::string(list.Path));

@@ -874,22 +874,6 @@ TEST_CASE("OfflineQueueServiceRuntime: replay classifies by the structured kind,
     CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 0u);
 }
 
-TEST_CASE("OfflineQueueServiceRuntime: a re-fetch answer that cannot be read asks the user at once" *
-          doctest::test_suite("[high-risk]")) {
-    OfflineQueueTestEnvGuard guard;
-    FakeOfflineQueueDeps deps;
-    deps.BackendImpl->SetFetchIssuesForKeysError(TrackerErrorParse("the answer is not JSON"));
-    OfflineQueueService svc(deps);
-    std::string err;
-    const std::string payload = nlohmann::json{{"status", "Done"}}.dump();
-    REQUIRE(svc.QueueFieldEditOffline("PROJ-54", "status", payload, err, std::string(), "In Progress", true) > 0);
-    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
-    svc.TickOfflineFieldEdits();
-    REQUIRE(svc.GetPendingFieldEdits().size() == 1u);
-    CHECK(svc.GetPendingFieldEdits().front().HasMergeConflict);
-    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 0u);
-}
-
 // ---------------------------------------------------------------------------
 // ADR-0016 decision (c) — transient re-fetch failure retries (bumps attempts), then routes to
 // unverified at the attempt cap. Never silently dead-lettered.
@@ -900,7 +884,12 @@ TEST_CASE("OfflineQueueServiceRuntime: transient re-fetch failure retries then u
     FakeOfflineQueueDeps deps;
     // Timeout is transient — scripted with the structured Transport kind the real backends now
     // classify at their own error sites (N12 item 13; the text is no longer sniffed).
-    deps.BackendImpl->SetFetchIssuesForKeysError(TrackerErrorTransport("Operation timed out after 30000 ms"));
+    SUBCASE("a timeout") {
+        deps.BackendImpl->SetFetchIssuesForKeysError(TrackerErrorTransport("Operation timed out after 30000 ms"));
+    }
+    SUBCASE("an answer that cannot be read, as a captive portal gives") {
+        deps.BackendImpl->SetFetchIssuesForKeysError(TrackerErrorParse("the answer is not JSON"));
+    }
 
     OfflineQueueService svc(deps);
     std::string err;
