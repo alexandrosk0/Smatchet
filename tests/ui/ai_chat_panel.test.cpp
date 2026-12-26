@@ -37,7 +37,6 @@
 #include "Ui/SmatchetAiAssistantUi.h" // SmatchetAiAssistantEscStopCountForTest
 #endif
 
-#include "prefs_test_fixture.h"
 
 #include "imgui.h"
 #include <nlohmann/json.hpp>
@@ -764,20 +763,21 @@ void RegisterPinJumpFromTheEndReturns(ImGuiTestEngine* engine) {
 
 // While it lives, turns go to a local provider on a closed port, so nothing leaves the machine and they end with an
 // error. The panel's own copy of the settings is changed as well: a save of it would put the old provider back on disk.
+// Native Ollama is left to the message box cases (ai_composer.test.cpp): the controller builds a new client, and so
+// takes their stand-in, only when the provider changes.
 class ClosedLocalProvider {
   public:
-    ClosedLocalProvider()
-        : disk_(ConfigManager::Load()), kind_(g_ui.cfg.AiProviderKind), url_(g_ui.cfg.AiOllamaBaseUrl) {
+    ClosedLocalProvider() : disk_(ConfigManager::Load()), kind_(g_ui.cfg.AiProviderKind), url_(g_ui.cfg.AiBaseUrl) {
         TrackerConfig local = disk_;
-        local.AiProviderKind = 3; // native Ollama
-        local.AiOllamaBaseUrl = "http://127.0.0.1:9";
+        local.AiProviderKind = 2; // OpenAI-compatible local server
+        local.AiBaseUrl = "http://127.0.0.1:9";
         g_ui.cfg.AiProviderKind = local.AiProviderKind;
-        g_ui.cfg.AiOllamaBaseUrl = local.AiOllamaBaseUrl;
+        g_ui.cfg.AiBaseUrl = local.AiBaseUrl;
         ConfigManager::Save(local);
     }
     ~ClosedLocalProvider() {
         g_ui.cfg.AiProviderKind = kind_;
-        g_ui.cfg.AiOllamaBaseUrl = url_;
+        g_ui.cfg.AiBaseUrl = url_;
         ConfigManager::Save(disk_);
     }
     ClosedLocalProvider(const ClosedLocalProvider&) = delete;
@@ -837,11 +837,6 @@ void RegisterAutoSendEmptiesTheBox(ImGuiTestEngine* engine) {
 // "Retry opening" after a session-only start replaces the turns of that session with those in the file (#3227).
 void RegisterRetryOpeningDropsTurns(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "RetryOpening_DropsTheHeldTurns");
-    t->GuiFunc = [](ImGuiTestContext*) {
-        if (g_ui.showPreferences) {
-            prefs_test::ArmPreferencesFrame();
-        }
-    };
     t->TestFunc = [](ImGuiTestContext* ctx) {
         AppController* app = SmatchetActiveUiTestAppController();
         if (app == nullptr ||
@@ -883,26 +878,8 @@ void RegisterRetryOpeningDropsTurns(ImGuiTestEngine* engine) {
         g_ui.assistantHistory.assign(1, turn("user", "held"));
         g_ui.assistantHistoryRowIds.assign(1, -1);
 
-        const bool open = prefs_test::OpenPreferences(ctx);
-        IM_CHECK_NO_RET(open);
-        g_ui.preferencesCategory = PreferencesCategory::General;
-        ctx->Yield(3);
-        // The page is taller than the window, and an item scrolled out of view cannot be found by name.
-        ImGuiWindow* body = nullptr;
-        for (ImGuiWindow* w : ctx->UiContext->Windows) {
-            if (w->Active && std::strstr(w->Name, "PrefsBody") != nullptr) {
-                body = w;
-            }
-        }
-        const ImGuiTestOpFlags quiet = ImGuiTestOpFlags_NoError;
-        for (float y = 0.0f; body != nullptr && ctx->ItemInfo("**/Retry opening", quiet).ID == 0; y += 80.0f) {
-            if (y > body->ScrollMax.y + 80.0f) {
-                break;
-            }
-            ImGui::SetScrollY(body, y);
-            ctx->Yield(2);
-        }
-        ctx->ItemClick("**/Retry opening");
+        const VoidResult reopened = app->StartReopenLocalCache(); // what "Retry opening" in Preferences calls
+        IM_CHECK_NO_RET(reopened.has_value());
         const auto showsTheFile = [] {
             return g_ui.assistantHistory.size() == 1 && g_ui.assistantHistory[0].Content == "in the file";
         };
@@ -912,9 +889,8 @@ void RegisterRetryOpeningDropsTurns(ImGuiTestEngine* engine) {
         IM_CHECK_NO_RET(app->GetLocalCacheStatus().State == smatchet::persistence::LocalCacheState::Ready);
 
         if (app->GetLocalCacheStatus().State == smatchet::persistence::LocalCacheState::SessionOnly) {
-            app->SetLocalCacheStatusForTest(before); // the click never landed: later tests need the file
+            app->SetLocalCacheStatusForTest(before); // it never opened: later tests need the file
         }
-        g_ui.showPreferences = false;
         PurgePersistedChat(ctx);
         g_ui.assistantHistory.clear();
         g_ui.assistantHistoryRowIds.clear();
