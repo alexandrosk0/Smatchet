@@ -60,6 +60,8 @@ PAGE_SIZE = 100
 MAX_PAGES = 50
 # GitHub serves at most this many workflow runs of a filtered listing, then empty pages.
 LISTING_CAP = int(os.environ.get("RELEASE_GATE_LISTING_CAP", "1000"))
+# Readings of a cut-short run listing before the gate gives up on a count that keeps moving.
+STABLE_COUNT_ATTEMPTS = 3
 # How long a dispatched or re-run lane may take to show up before it is called lost.
 START_GRACE_SECONDS = 600
 
@@ -449,7 +451,11 @@ def _list_runs(manifest, repo, sha):
     try:
         return gh_pages(base, "workflow_runs", cap=LISTING_CAP)
     except ListingCut:
-        # Read first: a run that starts while the rest is read can only raise the sum.
+        pass
+    # The sum is only a proof against a total that did not move while it was taken: a run
+    # that starts in between would be counted on one side only and could stand in for a
+    # run from an unclassified event.
+    for _ in range(STABLE_COUNT_ATTEMPTS):
         total = _run_count(base)
         by_id = {}
         for event in manifest["counted_events"]:
@@ -459,12 +465,17 @@ def _list_runs(manifest, repo, sha):
                 by_id[run.get("id")] = run
         classified = len(by_id) + sum(_run_count("%s&event=%s" % (base, event))
                                       for event in manifest["ignored_events"])
-        if classified < total:
-            raise GateError("the commit has %d runs and only %d are from events the manifest classifies; "
+        if _run_count(base) != total:
+            continue
+        if classified != total:
+            raise GateError("the commit has %d runs and %d are from events the manifest classifies; "
                             "the listing is cut short, so the others cannot be named. Find their event "
                             "(gh api '%s') and classify it in scripts/publish/release-gate.json"
                             % (total, classified, base))
         return list(by_id.values())
+    raise GateError("the number of runs on the commit changed during each of %d readings, so the "
+                    "cut-short listing could not be shown to be complete; run the gate again"
+                    % STABLE_COUNT_ATTEMPTS)
 
 
 def collect(manifest, repo, sha):

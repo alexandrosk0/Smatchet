@@ -521,7 +521,7 @@ _assets_case() {
         status: "completed", conclusion: "success", run_attempt: 1, head_sha: $sha, html_url: "u"}]' "$W/green.json" > "$W/case.json"
     FAKE_GH_PHASES="$W/case.json" FAKE_GH_RUNS_CAP=15 RELEASE_GATE_LISTING_CAP=15 _gate_run
     [ "$status" -ne 0 ]
-    [[ "$output" == *"only"*"are from events the manifest classifies"* ]] || { echo "$output"; false; }
+    [[ "$output" == *"are from events the manifest classifies"* ]] || { echo "$output"; false; }
     [[ "$output" != *"is proven"* ]]
 }
 
@@ -545,4 +545,17 @@ _assets_case() {
     FAKE_GH_PHASES="$W/green.json" FAKE_GH_RUNS_CAP=5 RELEASE_GATE_LISTING_CAP=5 _gate_run
     [ "$status" -ne 0 ]
     [[ "$output" == *"cut short"* ]] || { echo "$output"; false; }
+}
+
+@test "run: a run count that moves while a cut listing is read is never taken as complete" {
+    FAKE_GH_PHASES="$W/green.json" FAKE_GH_RUNS_CAP=15 RELEASE_GATE_LISTING_CAP=15 FAKE_GH_TOTAL_DRIFT=99 _gate_run
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"changed during each of 3 readings"* ]] || { echo "$output"; false; }
+    [[ "$output" != *"is proven"* ]]
+}
+
+@test "run: a run count that settles after one moved reading is read again and decides" {
+    FAKE_GH_PHASES="$W/green.json" FAKE_GH_RUNS_CAP=15 RELEASE_GATE_LISTING_CAP=15 FAKE_GH_TOTAL_DRIFT=1 _gate_run
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"are from events the manifest classifies"* ]] || { echo "$output"; false; }
 }

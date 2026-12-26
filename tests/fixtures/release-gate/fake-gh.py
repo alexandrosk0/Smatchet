@@ -12,6 +12,7 @@ and records every POST. Driven by environment variables:
   FAKE_GH_FAIL_FIRST  number of calls that fail before calls start to succeed.
   FAKE_GH_GARBAGE_ON  substring of a path: that call prints text that is not JSON.
   FAKE_GH_TOTAL_COUNT_EXTRA  number added to every runs listing's total_count (a cut-short list).
+  FAKE_GH_TOTAL_DRIFT  N: each reading of the unfiltered run count is one higher, up to N more.
   FAKE_GH_RUNS_CAP  the unfiltered runs listing serves only this many runs (GitHub's listing cap).
   FAKE_GH_POST_ERRORS  set: every POST is logged (accepted) and then exits 1.
 """
@@ -70,6 +71,13 @@ def main(argv):
         if "event" in query:
             listed = [r for r in listed if r.get("event") == query["event"][0]]
         total = len(listed) + int(os.environ.get("FAKE_GH_TOTAL_COUNT_EXTRA", "0"))
+        drift = os.environ.get("FAKE_GH_TOTAL_DRIFT")
+        if drift and "event" not in query and per_page == 1:
+            # Each reading of the total is one higher: runs keep starting (up to the limit given).
+            counter = os.path.join(state, "drift")
+            seen = int(open(counter).read()) if os.path.exists(counter) else 0
+            open(counter, "w").write(str(seen + 1))
+            total += min(seen, int(drift))
         if "event" not in query:
             # GitHub serves only the first FAKE_GH_RUNS_CAP runs of the unfiltered listing,
             # and still reports how many there are.
