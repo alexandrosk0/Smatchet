@@ -1036,6 +1036,24 @@ bool DescribeQueuedItems(const TrackerField* field, const nlohmann::json& items,
     return true;
 }
 
+// A field whose shown text is its value. The family alone does not say so: a field of an unknown kind, or a choice
+// without its options, is a Text one too, and so are GitHub's people and milestone, which no type tells apart.
+bool TextIsTheValue(const TrackerField& field) {
+    if (field.IsArray || field.IsUserType || !field.AllowedValueOptions.empty()) {
+        return false;
+    }
+    switch (field.Family) {
+    case TrackerFieldFamily::Number:
+    case TrackerFieldFamily::Date:
+    case TrackerFieldFamily::DateTime:
+        return true;
+    case TrackerFieldFamily::Text:
+        return field.Type == "string" && field.Id != "description" && field.Id != "assignee" && field.Id != "milestone";
+    default:
+        return false;
+    }
+}
+
 } // namespace
 
 bool TryDescribeQueuedFieldValueReadable(const std::string& fieldId, const TrackerField* field,
@@ -1060,6 +1078,22 @@ bool TryDescribeQueuedFieldValueReadable(const std::string& fieldId, const Track
     if (fieldId == "assignee" && value->is_string()) {
         // Plane and GitHub queue several people as one text of ids or logins, which never hold a comma.
         return DescribeQueuedItems(field, SplitCommaSeparatedTrimmed(value->get_ref<const std::string&>()), out);
+    }
+    return DescribeQueuedItem(field, *value, out);
+}
+
+bool TryReadQueuedPlainValue(const std::string& fieldId, const TrackerField* field, const nlohmann::json& payload,
+                             std::string& out) {
+    if (field == nullptr || !TextIsTheValue(*field)) {
+        return false;
+    }
+    const nlohmann::json* const value = FindQueuedValue(fieldId, payload);
+    if (value == nullptr || value->is_array()) {
+        return false; // no value under the field's name (an estimate), or several
+    }
+    // A GitHub project edit writes to the field with its `fieldId`. Another field may have that one's name by now.
+    if (value->is_object() && (!IsProjectV2Edit(*value) || (*value)["fieldId"] != field->SchemaCustom)) {
+        return false;
     }
     return DescribeQueuedItem(field, *value, out);
 }
@@ -1121,6 +1155,10 @@ SpecialPayloadRebuild RebuildSpecialQueuedPayload(const std::string& fieldId, co
                                                   nlohmann::json& out) {
     std::string queuedSprintId;
     if (TryParseSprintAddPayload(queued, queuedSprintId)) {
+        if (field != nullptr &&
+            tracker_field_options::IsAmbiguousName(field->AllowedValueOptions, TrimCopy(resolvedValue))) {
+            return SpecialPayloadRebuild::Unresolvable;
+        }
         const std::string sprintId = ResolveSprintIdForAgile(field != nullptr ? *field : TrackerField(), resolvedValue);
         if (sprintId.empty()) {
             return SpecialPayloadRebuild::Unresolvable;

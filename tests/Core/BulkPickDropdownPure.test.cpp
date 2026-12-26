@@ -67,6 +67,9 @@ TEST_CASE("BuildBulkPickItems: labels") {
     CHECK_FALSE(items[0].Checked);
     CHECK(items[1].Checked);
     CHECK(items[1].Tooltip == nullptr);
+    // A tracker list that arrives later may spell a ticked label its own way; the row stays ticked.
+    const std::vector<std::string> trackersSpelling = {"UI"};
+    CHECK(BuildBulkPickItems(BulkFieldKind::Labels, trackersSpelling, picked, {}, "ignored")[0].Checked);
 }
 
 TEST_CASE("BuildBulkPickItems: multi-choice has tooltip + exact picked ticks + disabled") {

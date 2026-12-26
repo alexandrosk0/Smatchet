@@ -103,6 +103,42 @@ TEST_CASE("IsMcpHostOriginAllowed combines checks and reports a reason on reject
     CHECK(reason == "bad_origin");
 }
 
+TEST_CASE("IsMcpLanHostOriginAllowed takes this machine's addresses and names, and no public name") {
+    using smatchet::mcp::pure::IsMcpLanHostOriginAllowed;
+    std::string reason;
+    for (const char* host :
+         {"192.168.1.20:42360", "10.0.0.5", "[fe80::1]:42360", "127.0.0.1", "localhost:42360", "PC7:42360", "pc7.local",
+          "nas.lan", "pc7.home.arpa", "dev.internal", "pc7.corp.example:42360"}) {
+        CAPTURE(host);
+        CHECK(IsMcpLanHostOriginAllowed(host, "", "PC7", reason));
+        CHECK(reason.empty());
+    }
+    for (const char* host :
+         {"", "attacker.example.com", "attacker.example.com:42360", "pc7x.example.com", "192.168.1.20.example.com",
+          "1.2.3", "1.2.3.4.", "1.2.3.4444", "local.example", ".local", "localhost.", "[fe80::1"}) {
+        CAPTURE(host);
+        reason.clear();
+        CHECK_FALSE(IsMcpLanHostOriginAllowed(host, "", "PC7", reason));
+        CHECK_EQ(reason, std::string("bad_host"));
+    }
+    // Without a machine name no public name is taken for it.
+    CHECK_FALSE(IsMcpLanHostOriginAllowed("pc7.corp.example", "", "", reason));
+    // A machine name that is itself qualified counts by its first label.
+    CHECK(IsMcpLanHostOriginAllowed("pc7.corp.example", "", "pc7.other.example", reason));
+}
+
+TEST_CASE("IsMcpLanHostOriginAllowed refuses web pages like the loopback bind does") {
+    using smatchet::mcp::pure::IsMcpLanHostOriginAllowed;
+    std::string reason;
+    CHECK(IsMcpLanHostOriginAllowed("192.168.1.20", "http://localhost:3000", "pc7", reason));
+    for (const char* origin : {"https://attacker.example.com", "http://192.168.1.20:42360", "null"}) {
+        CAPTURE(origin);
+        reason.clear();
+        CHECK_FALSE(IsMcpLanHostOriginAllowed("192.168.1.20", origin, "pc7", reason));
+        CHECK_EQ(reason, std::string("bad_origin"));
+    }
+}
+
 // Concurrent-SSE bound (security synthesis #20): the MCP server admits at most
 // kMaxConcurrentSseConnections SSE streams so an unbounded number cannot exhaust the
 // fixed httplib worker pool. CanAcceptSseConnection is the pure admit/reject decision.
@@ -115,8 +151,8 @@ TEST_CASE("CanAcceptSseConnection admits below the cap and rejects at/above it")
 }
 
 // SSE CORS policy: never a wildcard. Echo the Authorize-vetted Origin on the loopback bind
-// only; on the 0.0.0.0 bind (Host/Origin gate intentionally skipped) emit no CORS header at
-// all, so an arbitrary web origin can never read the token-authenticated SSE stream.
+// only; on the 0.0.0.0 bind emit no CORS header at all, so an arbitrary web origin can never read the
+// token-authenticated SSE stream.
 TEST_CASE("ResolveSseCorsOrigin echoes a vetted Origin only on the loopback bind") {
     using smatchet::mcp::pure::ResolveSseCorsOrigin;
 

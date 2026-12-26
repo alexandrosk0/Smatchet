@@ -22,6 +22,7 @@
 #include "../support/FakeTrackerClient.h"
 #include "../support/OfflineQueueTestEnv.h" // OfflineQueueTestEnvGuard (read_only_mode=false + audit temp dir)
 
+#include "BackendAuditTrail.h"
 #include "CachedTicketTypes.h"
 #include "EditMetaCacheService.h"
 #include "FieldEditPipelineService.h"
@@ -35,6 +36,7 @@
 #include <nlohmann/json.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <fstream>
 #include <memory>
 #include <string>
@@ -241,6 +243,63 @@ TEST_CASE("FieldEditPipelineService::CommitOrQueue re-reads a several-people ass
     }
 }
 
+TEST_CASE("FieldEditPipelineService::CommitOrQueue adds an assignee without removing the others" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    rig.fieldDeps.Fake()->SetReplacesAllAssignees(true);
+    rig.editMetaDeps.Fake()->SetDefaultIssueEditMetaSuccess({{"assignee", true}});
+    TrackerField assignee;
+    assignee.Id = "assignee";
+    assignee.Family = TrackerFieldFamily::UserMulti;
+    CachedTicket server;
+    server.id = "ABC-1";
+    server.fieldValues["assignee"] = "alice, bob";
+    FieldEditCommitRequest request = MakeCommit(assignee, {"carol"}, kOnline);
+    request.OriginalValue = "alice, bob";
+    request.AddsAssignee = true;
+    std::string shown = "alice, bob, carol";
+    FieldEditCommitKind kind = FieldEditCommitKind::SavedOnline;
+
+    SUBCASE("the others stay") {}
+    SUBCASE("already assigned: nobody is listed twice") {
+        request.Values = {"bob"};
+        shown = "alice, bob";
+    }
+    SUBCASE("nobody was assigned") {
+        server.fieldValues["assignee"] = "";
+        request.OriginalValue.clear();
+        shown = "carol";
+    }
+    SUBCASE("a tracker with one assignee replaces them") {
+        rig.fieldDeps.Fake()->SetReplacesAllAssignees(false);
+        shown = "carol";
+    }
+    SUBCASE("offline: the whole list waits in the queue") {
+        request.Target.Connectivity = kOffline;
+        kind = FieldEditCommitKind::QueuedOffline;
+    }
+    SUBCASE("someone was added since the row was read: refused, as any edit") {
+        server.fieldValues["assignee"] = "alice, bob, dave";
+        kind = FieldEditCommitKind::Failed;
+    }
+    SUBCASE("the issue is not loaded and has assignees: refused") {
+        request.HasOriginalValue = false;
+        request.OriginalValue.clear();
+        kind = FieldEditCommitKind::Failed;
+    }
+    rig.fieldDeps.Fake()->SetFetchIssuesForKeysResult(true, {server});
+
+    const FieldEditCommitOutcome o = rig.svc.CommitOrQueue(request);
+    CHECK(o.Kind == kind);
+    if (kind != FieldEditCommitKind::Failed) {
+        REQUIRE(o.Apply.UpdatedDisplayValues.count("assignee") == 1);
+        CHECK(o.Apply.UpdatedDisplayValues.at("assignee") == shown);
+    } else {
+        CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 0);
+    }
+}
+
 TEST_CASE("FieldEditPipelineService::CommitOrQueue when the assignees cannot be re-read" *
           doctest::test_suite("[high-risk]")) {
     OfflineQueueTestEnvGuard env;
@@ -355,6 +414,20 @@ TEST_CASE("FieldEditPipelineService::CommitOrQueue reports an edit editmeta deni
 
     CHECK(o.Kind == FieldEditCommitKind::Failed);
     CHECK(o.Error.find("edit metadata") != std::string::npos);
+    CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 0);
+    CHECK(rig.fieldDeps.Enqueued.empty());
+}
+
+TEST_CASE("FieldEditPipelineService::CommitOrQueue neither sends nor queues an edit of a commit row") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    for (const TrackerConnectivityState connectivity : {kOnline, kOffline}) {
+        FieldEditCommitRequest edit = MakeStatusCommit(connectivity);
+        edit.IssueId = "o/r@0123456789abcdef0123456789abcdef01234567";
+        const FieldEditCommitOutcome o = rig.svc.CommitOrQueue(edit);
+        CHECK(o.Kind == FieldEditCommitKind::Failed);
+        CHECK(o.Error == "This row cannot be edited.");
+    }
     CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 0);
     CHECK(rig.fieldDeps.Enqueued.empty());
 }
@@ -784,6 +857,24 @@ TEST_CASE("FieldEditPipelineService::CaptureTicketSnapshots takes the base the p
     CHECK(keep.IssueTypeKeySnapshot == "bug");
 }
 
+// #3384: a Jira row holds only the fields its view asked for. A missing one is unknown, so there is no base to compare.
+TEST_CASE("FieldEditPipelineService::CaptureTicketSnapshots takes no base from a field Jira did not send" *
+          doctest::test_suite("[high-risk]")) {
+    CachedTicket ticket = MakeTicket("ABC-1", "Bug");
+    ticket.fieldValues["priority"] = "";
+    const auto hasBase = [&ticket](const std::string& backendKey, const std::string& fieldId) {
+        FieldEditCommitRequest req;
+        req.Field = MakeTextField(fieldId);
+        req.Target.BackendKey = backendKey;
+        FieldEditPipelineService::CaptureTicketSnapshots(ticket, true, req);
+        CHECK(req.OriginalValue.empty());
+        return req.HasOriginalValue;
+    };
+    CHECK_FALSE(hasBase("Jira@acme.atlassian.net#0123456789ab", "duedate"));
+    CHECK(hasBase("Jira@acme.atlassian.net#0123456789ab", "priority")); // fetched, and blank
+    CHECK(hasBase("GitHub", "milestone"));                              // GitHub leaves out a blank milestone
+}
+
 // #2448: a quit queues the grid edits it left unsent, through QueueWithoutSending, so they replay on the next start.
 TEST_CASE("FieldEditPipelineService::QueueWithoutSending queues even while the tracker reads as online" *
           doctest::test_suite("[high-risk]")) {
@@ -916,6 +1007,30 @@ TEST_CASE("QueueUnsentFieldEdits with nothing unsent queues nothing") {
     CHECK(summary.Queued == 0);
     CHECK(summary.NotQueued == 0);
     CHECK(rig.fieldDeps.Enqueued.empty());
+}
+
+TEST_CASE("FieldEditPipelineService::CommitOrQueue logs the value the edit replaced, not its older conflict base") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    rig.editMetaDeps.Fake()->SetDefaultIssueEditMetaSuccess({{"environment", true}});
+    FieldEditCommitRequest req = MakeCommit(MakeTextField("environment"), {"new"}, kOnline);
+    // Not the summary: the log hides the text of private fields.
+    req.OriginalValue = "opened on this";
+
+    const auto loggedBefore = [&rig, &req]() {
+        CHECK(rig.svc.CommitOrQueue(req).Kind == FieldEditCommitKind::SavedOnline);
+        REQUIRE(BackendAuditTrail::WaitForPendingWrites(std::chrono::seconds(5)));
+        const auto events = BackendAuditTrail::ReadRecentEvents(1);
+        REQUIRE(events.has_value());
+        REQUIRE(events.value().size() == 1);
+        return events.value().front().at("data").at("before").get<std::string>();
+    };
+    CHECK(loggedBefore() == "opened on this"); // nothing changed the cell while its editor was open
+    req.ReplacedValue = "refreshed to this";
+    req.HasReplacedValue = true;
+    CHECK(loggedBefore() == "refreshed to this");
+    req.ReplacedValue.clear();
+    CHECK(loggedBefore().empty()); // refreshed to blank
 }
 
 TEST_CASE("UseWriteAsConflictBase compares with the written value, drops the older rich base and keeps the order") {

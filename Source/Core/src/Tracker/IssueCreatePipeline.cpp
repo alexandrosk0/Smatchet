@@ -53,10 +53,24 @@ bool IsSprintCatalogFieldId(const std::string& fieldId, const std::vector<Tracke
     return TrackerFieldPayload::IsSprintField(*sprintField);
 }
 
-// Apply the draft's "status" via UpdateIssueFields. Returns true on a successful
-// transition, letting the caller merge the new status into the cached ticket.
+// Whether every member of `part` is in `whole` with the same value; false for an empty `part`.
+bool CarriesAll(const nlohmann::json& whole, const nlohmann::json& part) {
+    if (!whole.is_object() || !part.is_object() || part.empty()) {
+        return false;
+    }
+    for (auto it = part.begin(); it != part.end(); ++it) {
+        const auto found = whole.find(it.key());
+        if (found == whole.end() || *found != it.value()) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Apply the draft's "status" via UpdateIssueFields, unless `sent` (the fields already written) carries it. Returns
+// true when the issue has the status, letting the caller merge it into the cached ticket.
 bool ApplyPostIssueStatusStep(ITrackerIssueMutations& client, const std::string& issueKey, const IssueDraft& draft,
-                              const std::vector<TrackerField>& catalog) {
+                              const std::vector<TrackerField>& catalog, const nlohmann::json& sent) {
     const auto statusIt = draft.FieldValues.find("status");
     if (statusIt == draft.FieldValues.end()) {
         return false;
@@ -77,6 +91,9 @@ bool ApplyPostIssueStatusStep(ITrackerIssueMutations& client, const std::string&
         LOG_WARN("IssueCreatePipeline: issue %s: status payload invalid: %s", issueKey.c_str(),
                  statusUpdate.error().Detail.c_str());
         return false;
+    }
+    if (CarriesAll(sent, statusUpdate.value())) {
+        return true;
     }
     const TrackerError transitionErr = client.UpdateIssueFields(issueKey, statusUpdate.value());
     if (!transitionErr.IsOk()) {
@@ -224,9 +241,10 @@ void ApplyPostIssueAttachmentStep(ITrackerIssueMutations& client, const std::str
 
 PostIssueStepsOutcome ApplyPostIssueSteps(ITrackerIssueMutations& client, const std::string& issueKey,
                                           const IssueDraft& draft, const std::vector<TrackerField>& catalog,
-                                          IssueCreateResult& result, const std::function<bool()>& mayUpload) {
+                                          const nlohmann::json& sent, IssueCreateResult& result,
+                                          const std::function<bool()>& mayUpload) {
     PostIssueStepsOutcome outcome;
-    outcome.mergeStatusFromDraft = ApplyPostIssueStatusStep(client, issueKey, draft, catalog);
+    outcome.mergeStatusFromDraft = ApplyPostIssueStatusStep(client, issueKey, draft, catalog, sent);
     outcome.mergeSprintFieldsFromDraft = ApplyPostIssueSprintSteps(client, issueKey, draft, catalog);
     ApplyPostIssueAttachmentStep(client, issueKey, draft, result, mayUpload);
     return outcome;
@@ -353,7 +371,8 @@ IssueCreateResult RunUpdateExisting(ITrackerIssueMutations& client, ISyncCache* 
 
     result.Ok = true;
     result.IssueKey = issueKey;
-    const PostIssueStepsOutcome postOutcome = ApplyPostIssueSteps(client, issueKey, draft, catalog, result, mayUpload);
+    const PostIssueStepsOutcome postOutcome =
+        ApplyPostIssueSteps(client, issueKey, draft, catalog, fields, result, mayUpload);
 
     // SaveTicket replaces all `ticket_field_values` for the id — merge only fields from the successful PUT and,
     // separately, status/sprint after transition/sprint APIs succeed (they are not in the PUT payload).
@@ -430,7 +449,8 @@ IssueCreateResult Run(ITrackerIssueMutations& client, ISyncCache* cache, const s
     result.Ok = true;
     result.IssueKey = issueKey;
 
-    const PostIssueStepsOutcome postOutcome = ApplyPostIssueSteps(client, issueKey, work, catalog, result, mayUpload);
+    const PostIssueStepsOutcome postOutcome =
+        ApplyPostIssueSteps(client, issueKey, work, catalog, nlohmann::json::object(), result, mayUpload);
 
     result.SeededTicket = SeedCachedTicketFromDraft(work, catalog, issueKey);
     MergePostStepDraftIntoCachedTicket(result.SeededTicket, work, catalog, postOutcome);

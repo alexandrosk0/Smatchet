@@ -15,6 +15,7 @@
 #include "FieldEditAuditSource.h"
 #include "IssueTableSerializer.h"
 #include "Lua/LuaHookGuard.h"
+#include "Lua/LuaMemoryLimit.h"
 #include "Lua/LuaSourceLoad.h"
 #include "LuaAutomationHookPolicyPure.h"
 #include "SmatchetLocalization.h"
@@ -244,7 +245,7 @@ void AppController::Impl::ParseMcpToolDef(const sol::table& toolDef, smatchet::l
     out.description = toolDef.get_or<std::string>("description", "");
 
     sol::object params = toolDef["parameters"];
-    if (params.is<sol::table>()) {
+    if (smatchet::lua::IsLuaTable(params)) {
         out.parametersSchema = LuaToJson(params);
     } else {
         std::string schemaStr = toolDef.get_or<std::string>("parameters_json", "{}");
@@ -389,7 +390,8 @@ std::string AppController::Impl::ReplayActiveSetupScripts(sol::state& state, sol
             app_.scriptingWindowOpenRequested_.store(true);
             if (smatchet::lua::LuaLimitReached(state.lua_state())) {
                 return "not started: the setup script " + path + " was stopped by its limit of " +
-                       std::to_string(smatchet::lua::kLuaHookInstructionBudget) + " instructions";
+                       std::to_string(smatchet::lua::kLuaHookInstructionBudget) + " instructions or " +
+                       std::to_string(smatchet::lua::kLuaMemoryLimitBytes / (1024u * 1024u)) + " MiB of memory";
             }
         }
     }
@@ -418,7 +420,7 @@ void AppController::Impl::AutomationWorkerLoop() {
         try {
             // Fresh per-job sol::state for isolation — see PrepareFreshLuaState /
             // ReplayActiveSetupScripts. Same pattern the MCP run_lua / tool handlers use.
-            sol::state bgState;
+            smatchet::lua::LimitedLuaState bgState;
             PrepareFreshLuaState(bgState);
             sol::environment sandbox = CreateSandboxEnvironment(bgState);
             const std::string refusal = ReplayActiveSetupScripts(bgState, sandbox);

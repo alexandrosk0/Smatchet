@@ -4,6 +4,7 @@
 #include "EditMetaCacheService.h"
 #include "GridContextDepsAdapter.h"
 #include "IssueTransitionsCacheService.h"
+#include "LabelListCacheService.h"
 #include "Logger.h"
 #include "OfflineQueueService.h"
 #include "ProjectComponentsCacheService.h"
@@ -45,6 +46,9 @@ bool AppController::ConsumeTrackerConnectivityRecovery() {
         }
         if (components_) {
             components_->OnConnectivityRecovered();
+        }
+        if (labelLists_) {
+            labelLists_->OnConnectivityRecovered();
         }
         if (editMeta_) {
             editMeta_->OnConnectivityRecovered();

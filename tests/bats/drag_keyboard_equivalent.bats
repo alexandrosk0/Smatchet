@@ -8,6 +8,9 @@
 # directory or the default-binding table that the gate no longer reads shows up here.
 # ----------------------------------------------------------------------------
 
+# Empty until set: teardown deletes it, also when setup skips or fails.
+FIX=""
+
 setup() {
     REPO_ROOT="$(git rev-parse --show-toplevel)"
     GATE="$REPO_ROOT/scripts/dev/test-drag-keyboard-equivalent.sh"

@@ -41,6 +41,7 @@
 #include "Ui/BulkImportStatusPure.h" // SetAsideHandoffs (rows already sent that the import preview does not show)
 #include "Ui/DialogScopeState.h"     // the keyboard state of the bulk confirm dialog and the bulk picker
 #include "Ui/GridUndoPure.h"         // History (the grid's undoable cell writes)
+#include "Ui/SavedToastRunPure.h"    // SavedToastRun (what the "saved" toast stands for)
 #include "Ui/LinkGestureSession.h"   // Session (the Jira link gesture's stages and first-fetch watches)
 #include "SmatchetFocusRequest.h"
 #include "SmatchetWindowExpand.h"
@@ -134,7 +135,7 @@ struct PendingFieldEdit {
     ///   base = OriginalRichValue, mine = queued payload, theirs = current server content.
     /// Empty for non-ADF/HTML fields and for edits made before this field was introduced.
     std::string OriginalRichValue;
-    /// Original scalar DISPLAY value (CachedTicket::GetFieldValue) at edit-commit time — the
+    /// Original scalar DISPLAY value (CachedTicket::GetFieldValue) the edit was made from — the
     /// scalar twin of OriginalRichValue. Persisted with the offline queue entry so replay can
     /// detect a concurrent server change for non-rich fields (base vs re-fetched display). Empty
     /// for rich fields (which use OriginalRichValue) and for edits with no captured base. ADR-0016.
@@ -144,6 +145,10 @@ struct PendingFieldEdit {
     /// QueueEdit choke point for scalar edits, and by a long-text save when the tracker had no rich value; stays
     /// false for an edit with a rich base. See ADR-0016.
     bool HasOriginalValue = false;
+    /// The display value the edit replaces, when a refresh changed the cell under its open editor: OriginalValue is
+    /// then older, and an undo puts this one back. Only read when HasReplacedValue is set. Never persisted.
+    std::string ReplacedValue;
+    bool HasReplacedValue = false;
     /// The pane the edit was made in, latched when its pane enqueues it (#2260): the edit is sent to,
     /// queued for and applied in that pane even if focus moves first. Empty = the focused pane at dispatch.
     PendingActionTarget Target;
@@ -185,7 +190,8 @@ struct BulkEditPopupRequest {
     std::string FreeText;                   ///< date / text / number / duration fields: the typed value ("" clears)
     smatchet::ui::DialogScopeState Scope;   ///< the picker dialog's keyboard state (Esc cancels, the caret returns)
     smatchet::ui::DialogScopeState ConfirmScope; ///< the confirm step's, a dialog of its own
-    std::vector<std::string> LabelSuggestions;   ///< labels fields: every label seen in the pane's tickets
+    std::vector<std::string> LabelSuggestions;   ///< labels fields: the labels offered, refreshed while open
+    std::vector<std::string> LabelProjectKeys;   ///< labels fields: the projects the selected rows are in
     /// The status field only: one transitions query per row the job will touch, taken when the popup opens (project,
     /// issue type and current status of the row), so the picker offers the moves every one of them allows.
     std::vector<TransitionsQuery> StatusQueries;
@@ -1305,6 +1311,8 @@ struct UiDrawSession {
     /// Grid cell writes that can be undone (Ui/GridUndoPure.h), and the pane target + field behind each entry.
     smatchet::grid::undo::History gridUndo;
     std::map<std::uint64_t, GridUndoContext> gridUndoContext;
+    /// The "saved" toast that is up and the saved edits it stands for (Ui/SavedToastRunPure.h).
+    smatchet::grid::SavedToastRun savedToastRun;
     BulkEditPopupRequest bulkEditPopupRequest;
     PendingBulkConfirm pendingBulkConfirm;
     bool hasInFlightEdit = false;
@@ -1369,7 +1377,9 @@ struct UiDrawSession {
      *  after SetKeyboardFocusHere runs, or when the draft is cancelled / discarded. */
     bool newIssueFocusSummaryPending = false;
     IssueDraft newIssueDraft;
-    std::unordered_map<std::string, std::vector<char>> newIssueDraftEditBufs;
+    /** The text of each draft field whose input has drawn, live while the user types. Read it as a C string: the
+     *  description's is NUL-padded to a fixed size. */
+    std::unordered_map<std::string, std::string> newIssueDraftEditBufs;
     std::future<IssueCreateResult> newIssueCreateFuture;
     bool newIssueCreateInFlight = false;
     std::vector<std::string> newIssueMissingFieldIds;
@@ -1541,7 +1551,6 @@ struct UiDrawSession {
     // via mainThreadDispatcher and the create future is polled per frame.
     bool showQuickCreateIssue = false;
     bool quickCreateOpenLatch = false;       // set when newly opened — drives first-frame seed + focus
-    bool quickCreateFocusSummary = false;    // emptied for the next issue — drop its old text
     bool quickCreateInFlight = false;        // create submit in progress (future polled per frame)
     bool quickCreateQueueOffered = false;    // non-auto-queued failure — offer explicit "Queue offline"
     bool quickCreateCtxGenerating = false;   // engine-context prefill building on a worker

@@ -90,6 +90,25 @@ TEST_CASE("ConfigManager::SetBaseDirectoryForFiles sets both runtime + user-data
     CHECK(ConfigManager::GetRuntimeAssetDirectory().empty());
 }
 
+TEST_CASE("the default agents.md path keeps the folder's bytes, and settings cannot be saved if they are not UTF-8") {
+    smatchet_tests::TestEnvGuard env;
+    struct RestoreOverride {
+        ~RestoreOverride() { ConfigManager::SetPlatformSharedUserDataDirectoryOverride(""); }
+    } const restore;
+    SUBCASE("a UTF-8 folder") {
+        ConfigManager::SetPlatformSharedUserDataDirectoryOverride("/home/b\xC3\xBCro");
+        const TrackerConfig cfg = ConfigManager::Load();
+        CHECK(cfg.AgentsMdGlobalPath == "/home/b\xC3\xBCro/agents.md");
+        CHECK_NOTHROW(ConfigManager::Save(cfg));
+    }
+    SUBCASE("a folder in another encoding, as on Windows with a non-ASCII profile name (#3029)") {
+        ConfigManager::SetPlatformSharedUserDataDirectoryOverride("/home/b\xFCro");
+        const TrackerConfig cfg = ConfigManager::Load();
+        CHECK(cfg.AgentsMdGlobalPath == "/home/b\xFCro/agents.md");
+        CHECK_THROWS(ConfigManager::Save(cfg)); // pinned bug
+    }
+}
+
 TEST_CASE("ConfigManager::SetPlatformSharedUserDataDirectoryOverride wins over OS resolution") {
     // Capture whatever the OS resolver yields on this platform (may be empty on a degraded
     // env). The override must take precedence over this baseline and clearing must restore it,
@@ -450,7 +469,6 @@ TrackerConfig MakeNonDefaultConfig() {
     c.AnnotateAllowCustomCommands = true;
     c.DefaultIssueTypeId = "10042";
     c.DefaultIssueTypeName = "Bug";
-    c.QuickCreateAnother = true;
     c.ImportMaxConcurrent = 9;
     c.LastImportDirectory = "/rt/import";
     c.LastExportDirectory = "/rt/export";
@@ -501,6 +519,8 @@ TrackerConfig MakeNonDefaultConfig() {
     c.AssistantContextBlockAuditTrail = true;
     c.AssistantHistoryMaxRows = 777;
     c.AiPrefsVerifyOnSave = false;
+    c.AiAllowCustomEndpointDeepSeek = !TrackerConfig().AiAllowCustomEndpointDeepSeek;
+    c.AiAllowCustomEndpointOllama = !TrackerConfig().AiAllowCustomEndpointOllama;
     c.LayoutSchemaVersion = 4;
     c.SelectedFontName = "Consolas";
     c.FontSizePt = 20;
@@ -520,6 +540,7 @@ TrackerConfig MakeNonDefaultConfig() {
     c.QuickCreateCtxPieState = false;
     c.QuickCreateCtxSelectedActors = false;
     c.QuickCreateCtxLogTail = false;
+    c.CreateAnotherIssue = true;    // default false
     c.QuickCreateCtxLogLines = 120; // inside the [1, 300] clamp band
     JiraBackendInstance first;
     first.Domain = c.Domain;
@@ -581,7 +602,6 @@ TEST_CASE("ConfigManager Save/Load per-field round-trip preserves every persiste
     CHECK(out.McpAuthToken == in.McpAuthToken);
     CHECK(out.DefaultIssueTypeId == in.DefaultIssueTypeId);
     CHECK(out.DefaultIssueTypeName == in.DefaultIssueTypeName);
-    CHECK(out.QuickCreateAnother == in.QuickCreateAnother);
     CHECK(out.LastImportDirectory == in.LastImportDirectory);
     CHECK(out.LastExportDirectory == in.LastExportDirectory);
     CHECK(out.DateFormatOption == in.DateFormatOption);
@@ -636,6 +656,8 @@ TEST_CASE("ConfigManager Save/Load per-field round-trip preserves every persiste
     CHECK(out.AssistantContextBlockActiveView == in.AssistantContextBlockActiveView);
     CHECK(out.AssistantContextBlockAuditTrail == in.AssistantContextBlockAuditTrail);
     CHECK(out.AiPrefsVerifyOnSave == in.AiPrefsVerifyOnSave);
+    CHECK(out.AiAllowCustomEndpointDeepSeek == in.AiAllowCustomEndpointDeepSeek);
+    CHECK(out.AiAllowCustomEndpointOllama == in.AiAllowCustomEndpointOllama);
     CHECK(out.ShowPrimarySideBar == in.ShowPrimarySideBar);
     CHECK(out.ShowSecondarySideBar == in.ShowSecondarySideBar);
     CHECK(out.ShowPanel == in.ShowPanel);
@@ -654,6 +676,7 @@ TEST_CASE("ConfigManager Save/Load per-field round-trip preserves every persiste
     CHECK(out.QuickCreateCtxPieState == in.QuickCreateCtxPieState);
     CHECK(out.QuickCreateCtxSelectedActors == in.QuickCreateCtxSelectedActors);
     CHECK(out.QuickCreateCtxLogTail == in.QuickCreateCtxLogTail);
+    CHECK(out.CreateAnotherIssue == in.CreateAnotherIssue);
 
     // Ints.
     CHECK(out.GridEndWheelSwallowsBeforeHorizontal == in.GridEndWheelSwallowsBeforeHorizontal);
@@ -803,6 +826,38 @@ TEST_CASE("ConfigManager Load treats a non-string touchInput as Auto and keeps l
     const TrackerConfig out = ConfigManager::Load();
     CHECK(out.TouchInput == TouchInputMode::Auto);
     CHECK(out.UiLanguage == "fr-FR");
+}
+
+TEST_CASE("ConfigManager Load keeps a custom DeepSeek or local AI server that predates its consent setting") {
+    smatchet_tests::TestEnvGuard env;
+    const auto load = [](const char* json) {
+        {
+            std::ofstream o(ConfigManager::GetConfigPath(), std::ios::trunc);
+            o << json;
+        }
+        ConfigManager::InvalidateCache();
+        return ConfigManager::Load();
+    };
+    TrackerConfig cfg = load(R"({"ai_deepseek_base_url":"https://proxy.example.test",)"
+                             R"("ai_ollama_base_url":"http://gpu-box.example.test:11434"})");
+    CHECK(cfg.AiAllowCustomEndpointDeepSeek);
+    CHECK(cfg.AiAllowCustomEndpointOllama);
+
+    cfg = load(R"({"ai_deepseek_base_url":"https://api.deepseek.com","ai_ollama_base_url":"http://127.0.0.1:11434"})");
+    CHECK_FALSE(cfg.AiAllowCustomEndpointDeepSeek);
+    CHECK_FALSE(cfg.AiAllowCustomEndpointOllama);
+
+    // The shared base URL counts for a local server only while that provider is the one in use.
+    cfg = load(R"({"ai_provider_kind":2,"ai_base_url":"http://gpu-box.example.test:1234"})");
+    CHECK(cfg.AiAllowCustomEndpointOllama);
+    cfg = load(R"({"ai_provider_kind":0,"ai_base_url":"https://proxy.example.test"})");
+    CHECK_FALSE(cfg.AiAllowCustomEndpointOllama);
+
+    // Once the setting is written, it decides.
+    cfg = load(R"({"ai_deepseek_base_url":"https://proxy.example.test","ai_allow_custom_endpoint_deepseek":false,)"
+               R"("ai_ollama_base_url":"http://gpu-box.example.test","ai_allow_custom_endpoint_ollama":false})");
+    CHECK_FALSE(cfg.AiAllowCustomEndpointDeepSeek);
+    CHECK_FALSE(cfg.AiAllowCustomEndpointOllama);
 }
 
 // ---- description_templates (docs/plans/input-ux-w3-description-templates.md § S3) ----

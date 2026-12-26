@@ -97,7 +97,7 @@ struct PendingFieldEditRecord {
     /// before replaying (base=this, mine=FieldsPayloadJson, theirs=server). Empty for
     /// non-ADF fields and edits queued before this field was introduced.
     std::string OriginalRichValue;
-    /// Original scalar DISPLAY value (CachedTicket::GetFieldValue) at edit-commit time — the
+    /// Original scalar DISPLAY value (CachedTicket::GetFieldValue) the edit was made from — the
     /// scalar twin of OriginalRichValue. Used by `TickOfflineFieldEdits` to detect a concurrent
     /// server change for non-rich fields (base=this vs theirs=re-fetched display) via
     /// OfflineFieldConflictPolicy::ServerMovedFromBase. Empty for rich fields and for edits

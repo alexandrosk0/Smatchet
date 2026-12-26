@@ -10,6 +10,9 @@
 # Drives the real hook against a throwaway fixture repo with a synthetic lock
 # table (LTC_ROWS_OVERRIDE) held by another branch.
 
+# Empty until set: teardown deletes it, also when setup skips.
+FIX=""
+
 setup() {
     # A hook or linked worktree exports these; left set, every `git -C "$FIX"`
     # below would act on the caller's repository instead of the fixture.

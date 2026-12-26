@@ -206,10 +206,19 @@ bool TryDescribeQueuedFieldValue(const std::string& fieldId, const nlohmann::jso
 bool TryDescribeQueuedFieldValueReadable(const std::string& fieldId, const TrackerField* field,
                                          const nlohmann::json& payload, std::string& out);
 
+/// The queued value of a plain text, number or date field, as the grid shows it ("" when cleared). For these fields two
+/// equal texts are one value, so a tracker that already shows `out` holds the user's edit (ADR-0016). False, `out`
+/// unchanged, for everything whose text does not identify the value: a choice, a person, a sprint, labels (two options
+/// can share a name), a long text (shown shortened or without its formatting), an estimate, and a field whose catalog
+/// entry is not loaded (`field` null).
+bool TryReadQueuedPlainValue(const std::string& fieldId, const TrackerField* field, const nlohmann::json& payload,
+                             std::string& out);
+
 enum class SpecialPayloadRebuild : unsigned char {
     NotSpecial,   ///< not a sprint / estimate payload: the caller builds it the usual way
     Rebuilt,      ///< `out` holds the payload for `resolvedValue`
-    Unresolvable, ///< a sprint / estimate payload, but `resolvedValue` cannot fill it (unknown sprint, empty)
+    Unresolvable, ///< a sprint / estimate payload, but `resolvedValue` cannot fill it (unknown sprint, a name sprints
+                  ///< share, empty)
 };
 
 /// Rebuild a queued sprint / estimate payload around the value the user chose in the conflict dialog. A

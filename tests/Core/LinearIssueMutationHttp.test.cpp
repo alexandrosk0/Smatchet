@@ -21,6 +21,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <initializer_list>
 #include <string>
 #include <vector>
 
@@ -788,4 +789,55 @@ TEST_CASE("Linear ListProjectsTyped — teams on success; a failure keeps its ki
 
 TEST_CASE("Linear holds one assignee, so an assignee edit needs no re-read") {
     CHECK_FALSE(LinearClient("", "").ReplacesAllAssignees());
+}
+
+TEST_CASE("Linear update by key — a draft that names an existing issue changes only what it sets") {
+    JiraCatalogHttpFixture fx;
+    smatchet_tests::TestEnvGuard env;
+    SaveLoopbackLinearConfig(fx);
+    LinearClient client(LoopbackGraphQlUrl(fx), "fixture-key");
+    LinearGraphQlScript script;
+    script.MutationResponse = MutationOk("issueUpdate");
+    script.Install(fx);
+    const auto listField = [](const char* id, std::initializer_list<const char*> names) {
+        TrackerField field;
+        field.Id = id;
+        for (const char* name : names) {
+            TrackerFieldOption option;
+            option.Value = name;
+            option.Id = std::string("uuid-") + name;
+            field.AllowedValueOptions.push_back(option);
+        }
+        return field;
+    };
+    const std::vector<TrackerField> catalog = {listField("status", {"Done"}), listField("labels", {"bug", "p1"}),
+                                               listField("project", {"Apollo"})};
+    IssueDraft draft;
+    draft.ExistingIssueKey = "ENG-123";
+    draft.FieldValues["summary"] = "renamed";
+
+    SUBCASE("names become ids, several labels stay several") {
+        draft.FieldValues["status"] = "Done";
+        draft.FieldValues["labels"] = "bug, p1";
+        draft.FieldValues["project"] = "Apollo";
+        draft.FieldValues["priority"] = "High";
+        draft.FieldValues["description"] = "";
+        const auto result = IssueCreatePipeline::Run(client, nullptr, "Linear", draft, RequiredFieldSet(), catalog);
+        CHECK(result.Ok);
+        const std::vector<std::string> bodies = script.Capture.Snapshot();
+        REQUIRE(bodies.size() == 2); // the id lookup, then one update
+        CHECK(nlohmann::json::parse(bodies[1])["variables"]["input"] ==
+              nlohmann::json{{"title", "renamed"},
+                             {"stateId", "uuid-Done"},
+                             {"labelIds", nlohmann::json::array({"uuid-bug", "uuid-p1"})},
+                             {"projectId", "uuid-Apollo"},
+                             {"priority", 2}});
+    }
+    SUBCASE("a field Linear cannot edit is refused, not dropped") {
+        draft.FieldValues["estimate"] = "3";
+        const auto result = IssueCreatePipeline::Run(client, nullptr, "Linear", draft, RequiredFieldSet(), catalog);
+        CHECK_FALSE(result.Ok);
+        CHECK(result.Error.find("'estimate'") != std::string::npos);
+        CHECK(fx.RequestCount(kGraphQlPath) == 0);
+    }
 }

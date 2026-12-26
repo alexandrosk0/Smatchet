@@ -19,13 +19,14 @@
 #include "LocalCommandLineSession.h" // is this the instance the local command line started
 #include "Json/BoundedJsonParse.h"   // smatchet::json_safe::ParseBounded — depth/node-bounded ingress parse (#1271)
 #include "JsonParseUtil.h"           // ParseJsonIntFieldLoose — range-checked int reads of client JSON
+#include "McpAuthFailureLimitPure.h"
 #include "McpJsonRpcPure.h"
 #include "StringUtil.h" // Base64Encode — single-sourced base64 (was duplicated in mcp::pure)
 #include "McpRateLimitPure.h"
 #include <cstdio>  // std::remove, std::fopen/fwrite/fclose
 #include <cstdlib> // std::getenv — spawn-token handshake (SMATCHET_MCP_SPAWN_TOKEN)
 #if !defined(_WIN32)
-#include <unistd.h> // getpid()
+#include <unistd.h> // getpid(), gethostname()
 #endif
 #include "Commands/CommandRegistry.h"
 #include "Logger.h"
@@ -58,6 +59,7 @@ using ::smatchet::mcp::pure::ExtractJsonRpcErrorMessage;
 using ::smatchet::mcp::pure::IsAllowedAttachmentHostForTracker;
 using ::smatchet::mcp::pure::IsLoopbackAddress;
 using ::smatchet::mcp::pure::IsMcpHostOriginAllowed;
+using ::smatchet::mcp::pure::IsMcpLanHostOriginAllowed;
 using ::smatchet::mcp::pure::LooksLikeHttpUrl;
 using ::smatchet::mcp::pure::NormalizeDomain;
 using ::smatchet::mcp::pure::ResolveSseCorsOrigin;
@@ -90,6 +92,25 @@ void AppendRegistryToolEntries(const std::vector<smatchet::cmd::Command>& comman
 long long NowMonotonicMs() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
         .count();
+}
+
+/// This machine's name, which other machines may use in the Host header; empty when the system gives none.
+std::string LocalMachineName() {
+    char name[256] = {};
+    if (gethostname(name, sizeof(name) - 1) != 0) {
+        return std::string();
+    }
+    return std::string(name);
+}
+
+/// Answers a refused request in plain text, and logs who was refused and why (never the token).
+void DenyRequest(AppController* app, const httplib::Request& req, httplib::Response& res, int status,
+                 const char* reason, const char* body) {
+    res.status = status;
+    res.set_content(body, "text/plain");
+    LOG_WARN("MCP: auth denied remote=%s status=%d reason=%s", req.remote_addr.c_str(), status, reason);
+    AppendMcpActivityLine(app, "MCP: auth denied remote=" + req.remote_addr + " status=" + std::to_string(status) +
+                                   " reason=" + reason);
 }
 
 } // namespace
@@ -141,6 +162,9 @@ struct McpPlugin::Impl {
     bool routes_installed = false;
     std::string bind_host = SmatchetDefaults::Mcp::kBindLocalhost;
     std::string auth_token;
+    std::string machine_name; ///< LocalMachineName, for the Host check of the all-interfaces bind
+    std::mutex authFailuresMutex;
+    smatchet::mcp::pure::McpAuthFailureLimiter authFailures;
     // Spawn token adopted from SMATCHET_MCP_SPAWN_TOKEN by this instance, or by the one it
     // replaces (InheritSpawnToken). Retained because the env var is scrubbed after first
     // adoption, so a restart re-adopts this value instead of coming back tokenless and
@@ -259,53 +283,75 @@ bool McpPlugin::Authorize(const httplib::Request& req, httplib::Response& res) {
     // Host (`127.0.0.1:<port>` / `localhost`) and no (or a loopback) Origin. A
     // malicious web page that rebinds DNS to 127.0.0.1 reaches this port with the
     // attacker's hostname in Host and the attacker's Origin -- both rejected here,
-    // independent of the bearer token. Skipped when McpAllowRemote bound us to
-    // 0.0.0.0, where a non-loopback Host is the operator's explicit intent.
-    if (impl_->bind_host == SmatchetDefaults::Mcp::kBindLocalhost) {
-        std::string hoReason;
-        if (!IsMcpHostOriginAllowed(req.get_header_value("Host"), req.get_header_value("Origin"), hoReason)) {
-            res.status = 403;
-            res.set_content("MCP access denied: invalid Host/Origin.", "text/plain");
-            LOG_WARN("MCP: auth denied remote=%s status=403 reason=%s", req.remote_addr.c_str(), hoReason.c_str());
-            AppendMcpActivityLine(impl_->app, std::string("MCP: auth denied remote=") + req.remote_addr +
-                                                  " status=403 reason=" + hoReason);
-            return false;
-        }
+    // independent of the bearer token. When McpAllowRemote bound us to 0.0.0.0, other machines
+    // name this one by its address or name, so the Host rule is wider and the Origin rule the
+    // same. Without a token only this machine is served, whatever the bind.
+    const bool thisMachineOnly = impl_->bind_host == SmatchetDefaults::Mcp::kBindLocalhost || impl_->auth_token.empty();
+    if (impl_->auth_token.empty() && !IsLoopbackAddress(req.remote_addr)) {
+        DenyRequest(impl_->app, req, res, 403, "localhost_only", "MCP access denied: localhost only.");
+        return false;
+    }
+    const std::string host = req.get_header_value("Host");
+    const std::string origin = req.get_header_value("Origin");
+    std::string hoReason;
+    if (!(thisMachineOnly ? IsMcpHostOriginAllowed(host, origin, hoReason)
+                          : IsMcpLanHostOriginAllowed(host, origin, impl_->machine_name, hoReason))) {
+        DenyRequest(impl_->app, req, res, 403, hoReason.c_str(), "MCP access denied: invalid Host/Origin.");
+        return false;
     }
     if (impl_->auth_token.empty()) {
-        if (!IsLoopbackAddress(req.remote_addr)) {
-            res.status = 403;
-            res.set_content("MCP access denied: localhost only.", "text/plain");
-            AppendMcpActivityLine(impl_->app, std::string("MCP: auth denied remote=") + req.remote_addr +
-                                                  " status=403 reason=localhost_only");
-            return false;
-        }
         // Security hardening: a tokenless loopback server is reachable by ANY local
         // process. With McpRequireTokenOnLoopback ON (default), deny rather than admit
         // an unauthenticated local caller into the command registry. The operator opts
         // back into the legacy behavior by setting McpRequireTokenOnLoopback=false.
         if (impl_->require_token_on_loopback) {
-            res.status = 401;
             res.set_header("WWW-Authenticate", "Token realm=\"Smatchet MCP\"");
-            res.set_content("MCP requires an auth token. Set mcp_auth_token, or set "
-                            "mcp_require_token_on_loopback=false to allow tokenless loopback access.",
-                            "text/plain");
-            AppendMcpActivityLine(impl_->app, std::string("MCP: auth denied remote=") + req.remote_addr +
-                                                  " status=401 reason=token_required_on_loopback");
+            DenyRequest(impl_->app, req, res, 401, "token_required_on_loopback",
+                        "MCP requires an auth token. Set mcp_auth_token, or set "
+                        "mcp_require_token_on_loopback=false to allow tokenless loopback access.");
             return false;
         }
         return true;
     }
-    const auto token = req.get_header_value("X-Smatchet-Token");
-    if (!ConstantTimeStringEquals(token, impl_->auth_token)) {
-        res.status = 401;
-        res.set_header("WWW-Authenticate", "Token realm=\"Smatchet MCP\"");
-        res.set_content("Missing or invalid MCP token.", "text/plain");
-        AppendMcpActivityLine(impl_->app, std::string("MCP: auth denied remote=") + req.remote_addr +
-                                              " status=401 reason=invalid_or_missing_token");
+    if (impl_->auth_token.size() < static_cast<size_t>(SmatchetDefaults::Mcp::kMinLanTokenLength) &&
+        !IsLoopbackAddress(req.remote_addr)) {
+        DenyRequest(impl_->app, req, res, 403, "token_too_short_for_lan",
+                    "MCP access denied: other machines may connect only once a longer auth token is set in Smatchet.");
         return false;
     }
-    return true;
+    return AuthorizeToken(req, res);
+}
+
+bool McpPlugin::AuthorizeToken(const httplib::Request& req, httplib::Response& res) {
+    const std::string token = req.get_header_value("X-Smatchet-Token");
+    const bool right = ConstantTimeStringEquals(token, impl_->auth_token);
+    // A long token cannot be guessed, so the right one always passes: another client on the same address that
+    // keeps sending an old one must not lock this one out. A short one has to wait with everyone else, or the
+    // answer would keep telling a guesser which one is right.
+    if (right && impl_->auth_token.size() >= static_cast<size_t>(SmatchetDefaults::Mcp::kMinLanTokenLength)) {
+        return true;
+    }
+    long long waitMs = 0;
+    // Only a sent token can be a guess: a request without one is not counted, and is answered 401 below.
+    if (!token.empty()) {
+        std::lock_guard<std::mutex> lock(impl_->authFailuresMutex);
+        const long long nowMs = NowMonotonicMs();
+        waitMs = impl_->authFailures.BlockedForMs(req.remote_addr, nowMs);
+        if (waitMs == 0) {
+            if (right) {
+                return true;
+            }
+            impl_->authFailures.RecordFailure(req.remote_addr, nowMs);
+        }
+    }
+    if (waitMs > 0) {
+        res.set_header("Retry-After", std::to_string((waitMs + 999) / 1000));
+        DenyRequest(impl_->app, req, res, 429, "too_many_wrong_tokens", "Too many wrong MCP tokens. Try again later.");
+        return false;
+    }
+    res.set_header("WWW-Authenticate", "Token realm=\"Smatchet MCP\"");
+    DenyRequest(impl_->app, req, res, 401, "invalid_or_missing_token", "Missing or invalid MCP token.");
+    return false;
 }
 
 void McpPlugin::OnStart(AppController& app) {
@@ -321,6 +367,7 @@ void McpPlugin::OnStart(AppController& app) {
     impl_->ApplyStartSettings(cfg);
     impl_->hasStartSettings = false; // a later start of this instance reads the file again
     impl_->bind_host = cfg.McpAllowRemote ? SmatchetDefaults::Mcp::kBindAny : SmatchetDefaults::Mcp::kBindLocalhost;
+    impl_->machine_name = LocalMachineName();
     // Spawn-handshake token adoption. McpRequireTokenOnLoopback is ON by default, so the CLI --spawn parent
     // hands its child a per-spawn random token in the inherited SMATCHET_MCP_SPAWN_TOKEN env var, and the child
     // requires exactly that one: every other local caller is still refused. It is used even when the profile has an
@@ -856,9 +903,7 @@ void McpPlugin::RegisterSseRoute() {
         res.set_header("Cache-Control", "no-cache");
         res.set_header("Connection", "keep-alive");
         // CORS: never wildcard — see ResolveSseCorsOrigin. Echo the Authorize-vetted Origin on
-        // the loopback bind; emit no CORS header on the 0.0.0.0 bind (where the Host/Origin
-        // gate is intentionally skipped and a grant would expose the token-authenticated
-        // stream to arbitrary web origins).
+        // the loopback bind; emit no CORS header on the 0.0.0.0 bind.
         const std::string corsOrigin = ResolveSseCorsOrigin(req.get_header_value("Origin"),
                                                             impl->bind_host == SmatchetDefaults::Mcp::kBindLocalhost);
         if (!corsOrigin.empty()) {

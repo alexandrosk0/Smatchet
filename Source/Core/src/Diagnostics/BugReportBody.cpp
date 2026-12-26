@@ -8,7 +8,10 @@
 #include "GitHubClientHelpers.h"
 #include "Json/BoundedJsonParse.h"
 #include "TextRedaction.h"
+#include "TrackerHttpPure.h"
+#include "UrlAuthorityPure.h"
 
+#include <algorithm>
 #include <sstream>
 
 namespace smatchet {
@@ -36,6 +39,17 @@ bool SplitOwnerRepo(const std::string& s, std::string& owner, std::string& repo)
     owner = s.substr(0, slash);
     repo = s.substr(slash + 1);
     return owner.find('/') == std::string::npos && repo.find('/') == std::string::npos;
+}
+
+// A report carries logs, a screenshot and sometimes a crash dump, so it never travels in clear text over a network.
+bool IsUsableRelayUrl(const std::string& url) {
+    const bool cleanBytes = std::none_of(url.begin(), url.end(), [](char ch) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        return c <= 0x20 || c == 0x7F;
+    });
+    const std::string origin = smatchet::url_authority::OriginOf(url);
+    return cleanBytes && !origin.empty() &&
+           (origin.compare(0, 8, "https://") == 0 || TrackerHttpPure::IsLoopbackHost(origin));
 }
 
 } // namespace
@@ -75,6 +89,10 @@ ResolvedBugTarget ResolveBugReportTarget(const TrackerConfig& cfg, const std::st
     // Relay mode (preferred for external distribution) — the server holds the
     // token, so the client needs no owner/repo/PAT. Overrides the direct path.
     if (!cfg.BugReportRelayUrl.empty()) {
+        if (!IsUsableRelayUrl(cfg.BugReportRelayUrl)) {
+            out.Error = "The bug-report relay address (bugreport_relay_url) must be an https:// address.";
+            return out;
+        }
         out.UseRelay = true;
         out.RelayUrl = cfg.BugReportRelayUrl;
         out.RelayKey = cfg.BugReportRelayKey;
@@ -133,6 +151,15 @@ ResolvedBugTarget ResolveBugReportTarget(const TrackerConfig& cfg, const std::st
 
     out.Ok = true;
     return out;
+}
+
+bool IsTrustedUploadUrl(const std::string& baseUrl, const std::string& uploadUrl) {
+    const std::string base = smatchet::url_authority::OriginOf(baseUrl);
+    const std::string upload = smatchet::url_authority::OriginOf(uploadUrl);
+    if (base == "https://api.github.com") {
+        return upload == "https://uploads.github.com";
+    }
+    return upload == base && upload.compare(0, 8, "https://") == 0;
 }
 
 nlohmann::json BuildRelayRequest(const std::string& title, const std::string& body, const std::string& screenshotBase64,

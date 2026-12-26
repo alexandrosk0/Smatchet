@@ -256,6 +256,17 @@ TEST_CASE("query_facets: GitHub shorthand reads as facet clauses with canonical 
                              Clause("status", "Open")) == "status = \"Open\"");
 }
 
+TEST_CASE("query_facets: GitHub state: reads as a status chip, like is: (#3022)") {
+    const std::string q = "is:issue AND state:open";
+    const FacetParse p = Parse(q, FacetDialect::GitHubSubset);
+    REQUIRE(p.Chippable);
+    REQUIRE(p.Clauses.size() == 1);
+    CHECK(p.Clauses[0].FieldId == "status");
+    CHECK(p.Clauses[0].Values == std::vector<std::string>{"Open"});
+    CHECK(ReplaceFacetClause(q, FacetDialect::GitHubSubset, p.Clauses[0].At, p.Clauses[0].Len,
+                             Clause("status", "Closed")) == "is:issue AND status = \"Closed\"");
+}
+
 TEST_CASE("query_facets: a GitHub clause the tracker drops is not a chip") {
     for (const char* q :
          {"assignee != \"bob\"", "status = \"Blocked\"", "labels in (\"a\", \"b\")", "status != \"Closed\""}) {

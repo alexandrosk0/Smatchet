@@ -25,6 +25,7 @@
 #include "TextMerge.h"
 #include "Tracker/TrackerFieldDisplayTextPure.h"
 #include "TrackerFieldPayloadPure.h" // sprint_add + timetracking queued payloads
+#include "ViewColumnsPure.h"
 
 #include <algorithm>
 #include <chrono>
@@ -59,6 +60,23 @@ bool HasReplayableRow(const std::vector<RowT>& rows, const std::string& backendK
     return !backendKey.empty() && std::any_of(rows.begin(), rows.end(), [&](const RowT& row) {
         return row.BackendKey == backendKey && replayable(row);
     });
+}
+
+// The view the conflict check reads an issue with: the edited field and, for an estimate, the other one. Jira returns
+// only the fields a view asks for, so with the user's own view an edited field without a column came back blank and
+// looked cleared (#3384).
+ViewsStore ViewsForConflictReread(const std::string& fieldId) {
+    ViewDefinition view;
+    view.Id = "conflict_reread";
+    view.Columns.push_back({"field:" + fieldId, 0.0f});
+    if (const char* const otherEstimate = TrackerFieldPayloadPure::OtherEstimateFieldId(fieldId)) {
+        view.Columns.push_back({std::string("field:") + otherEstimate, 0.0f});
+    }
+    NormalizeViewDefinition(view);
+    ViewsStore views;
+    views.ActiveViewId = view.Id;
+    views.Views.push_back(std::move(view));
+    return views;
 }
 
 // Anonymous-namespace helpers (formerly in AppController_IssueCreateOffline.cpp). Used by the
@@ -983,7 +1001,7 @@ bool OfflineQueueService::ResolveFieldEditConflict_(const std::shared_ptr<ISyncC
                                      resolvedValue, specialPayload);
                 if (special == TrackerFieldPayloadPure::SpecialPayloadRebuild::Unresolvable) {
                     LOG_WARN("OfflineQueueService::ResolveFieldEditConflict id=%lld field=%s — the chosen value is "
-                             "not a known sprint or a non-empty estimate; the edit stays suspended",
+                             "not one known sprint or a non-empty estimate; the edit stays suspended",
                              static_cast<long long>(id), row.FieldId.c_str());
                     return false;
                 }
@@ -1270,9 +1288,8 @@ OfflineQueueService::EvaluateFieldEditConflict(const PendingFieldEditRecord& row
     bool fetchErrTransient = false;
     try {
         const TrackerConfig cfgForFetch = ConfigManager::Load();
-        const ViewsStore viewsForFetch = ConfigManager::LoadViewsOrBootstrap(cfgForFetch);
         const std::vector<std::string> keysForFetch = {row.IssueKey};
-        auto fetchResult = reader->FetchIssuesForKeys(cfgForFetch, keysForFetch, viewsForFetch);
+        auto fetchResult = reader->FetchIssuesForKeys(cfgForFetch, keysForFetch, ViewsForConflictReread(row.FieldId));
         fetchOk = static_cast<bool>(fetchResult);
         if (fetchOk) {
             freshTickets = std::move(fetchResult.value());
@@ -1338,6 +1355,13 @@ OfflineQueueService::EvaluateFieldEditConflict(const PendingFieldEditRecord& row
                  row.IssueKey.c_str(), row.FieldId.c_str());
         return RecordUnverifiedFieldEditConflict(row, fieldsPayload, cache, tally);
     }
+    // A new issue's row keeps the description as typed until the next sync, while the tracker can keep another form of
+    // it (GitHub: "@login" for a mention token). That is no change by anybody.
+    if (row.FieldId == "description" && !OfflineFieldConflictPolicy::ServerMovedFromCapturedBase(
+                                            true, reader->ResolveDisplayValue(row.FieldId, nullptr, row.OriginalValue),
+                                            fresh.GetFieldValue(row.FieldId))) {
+        return FieldEditConflictOutcome::Proceed;
+    }
     return ResolveFieldEditScalarConflict(row, fieldsPayload, fresh, cache, tally);
 }
 
@@ -1365,6 +1389,21 @@ OfflineQueueService::RecordUnverifiedFieldEditConflict(const PendingFieldEditRec
     return FieldEditConflictOutcome::Suspend;
 }
 
+bool OfflineQueueService::ServerHoldsQueuedValue(const PendingFieldEditRecord& row, const nlohmann::json& fieldsPayload,
+                                                 const CachedTicket& fresh) const {
+    // A field the re-read does not name is unknown, not blank, and a rich value holds more than the text shows.
+    const auto theirs = fresh.fieldValues.find(row.FieldId);
+    if (theirs == fresh.fieldValues.end() || !fresh.GetFieldRichValue(row.FieldId).empty()) {
+        return false;
+    }
+    std::string mine;
+    // The schema is the row's own site's or none: another site's field of the same id can be of another kind.
+    const std::shared_ptr<const TrackerField> field =
+        FindCatalogField(deps_.TrackerForQueuedRow(row.BackendKey), row.FieldId);
+    return TrackerFieldPayloadPure::TryReadQueuedPlainValue(row.FieldId, field.get(), fieldsPayload, mine) &&
+           OfflineFieldConflictPolicy::SameFieldValue(mine, theirs->second);
+}
+
 OfflineQueueService::FieldEditConflictOutcome
 OfflineQueueService::ResolveFieldEditScalarConflict(const PendingFieldEditRecord& row,
                                                     const nlohmann::json& fieldsPayload, const CachedTicket& fresh,
@@ -1374,6 +1413,11 @@ OfflineQueueService::ResolveFieldEditScalarConflict(const PendingFieldEditRecord
     // Presence-aware: a captured BLANK base is a real reference, so blank→non-blank is a move.
     if (!OfflineFieldConflictPolicy::ServerMovedFromCapturedBase(row.HasOriginalValue, row.OriginalValue, theirs)) {
         return FieldEditConflictOutcome::Proceed; // server unchanged → replay the queued value.
+    }
+    if (ServerHoldsQueuedValue(row, fieldsPayload, fresh)) {
+        LOG_INFO("TickOfflineFieldEdits: the tracker already holds the queued value issue=%s field=%s — no conflict",
+                 row.IssueKey.c_str(), fid.c_str());
+        return FieldEditConflictOutcome::Proceed; // both sides made the same change → nothing to ask.
     }
     const std::shared_ptr<const TrackerField> catalogField =
         FindCatalogField(deps_.TrackerForQueuedRow(row.BackendKey), fid);
