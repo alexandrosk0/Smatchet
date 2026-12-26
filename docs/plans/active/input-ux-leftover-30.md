@@ -122,9 +122,9 @@ None.
 
 Part C, 2026-12-26, on `develop` with parts A and B:
 
-- **Unit suite**: 6,096 passed, 1 skipped.
-- **UI groups**: every touched group and its neighbours, plus the 14 Jira fixture drivers of the CI lane, pass on their own.
-- **Whole UI suite in one app** on a new profile, as CI runs it: at 1280x800, and at CI's 1028x709 under AddressSanitizer. No crash and no memory error. The one case that fails there is the Backend Audit case of [`2026-12-25-audit-window-test-depends-on-the-icon-font.md`](../../self-improvement/categories/test/2026-12-25-audit-window-test-depends-on-the-icon-font.md).
+- **Unit suite**: 6,125 passed, 1 skipped.
+- **UI groups**: every touched group and its neighbours pass on their own. The 14 Jira fixture drivers of the CI lane passed before the last fix (Clear while the saved chat loads) and were not repeated after it.
+- **Whole UI suite in one app** on a new profile, as CI runs it: at 1280x800 (936 of 937), and before the last fix also at CI's 1028x709 under AddressSanitizer. No crash and no memory error. The one case that fails there is the Backend Audit case of [`2026-12-25-audit-window-test-depends-on-the-icon-font.md`](../../self-improvement/categories/test/2026-12-25-audit-window-test-depends-on-the-icon-font.md).
 - **Found by the full run**: the line of a hidden side panel (#140) vanished when any window touched it, which a first-run banner always does. Only the covered part is left out now.
 - **Builds**: `SmatchetStandalone` and `SmatchetCore_DX12`.
 - **Not tested**: a real input method for Chinese, Japanese and Korean text, a real microphone, and Windows on another drive than `C:`.
