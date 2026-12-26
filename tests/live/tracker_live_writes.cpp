@@ -26,6 +26,7 @@
 #include "IssueDraft.h"
 #include "Json/BoundedJsonParse.h"
 #include "LinearClient.h"
+#include "PendingActionPolicyPure.h"
 #include "PlaneClient.h"
 #include "TrackerFieldSchema.h"
 #include "TrackerHttpPure.h"
@@ -519,7 +520,7 @@ void CheckLinearUpload(Report& report, const GraphQl& linear, const std::string&
     report.Check(name, shown, shown ? "listed" : "not listed; attach " + attached.Describe());
 }
 
-// Linear documents no Markdown form for a mention, so two are tried: the person's profile address alone, and as a link.
+// The client sends the person's profile address alone. A link to it is tried too, in case that is needed one day.
 // A mention keeps the person's id in the comment's stored form; a plain link does not.
 void CheckLinearMention(Report& report, const GraphQl& linear, const std::string& key) {
     const Reply me = linear.Ask("query{ viewer{ id url displayName } }", json::object());
@@ -547,6 +548,31 @@ void CheckLinearMention(Report& report, const GraphQl& linear, const std::string
     }
     report.Check("Linear mention", !worked.empty(),
                  worked.empty() ? "neither form became a mention" : "stored as a mention: " + worked);
+}
+
+// A mention through the client: found by the search, posted as a token, and read back as the offline queue reads it
+// when it asks whether the comment is there already.
+void CheckLinearPeople(Report& report, LinearClient& client, const TrackerConfig& cfg, const GraphQl& linear,
+                       const std::string& key) {
+    const std::string name =
+        TextAt(linear.Ask("query{ viewer{ displayName } }", json::object()).Body, {"data", "viewer", "displayName"});
+    const auto found = client.SearchUsersByQuery(cfg, name);
+    const std::vector<TrackerUser> people = found ? found.value() : std::vector<TrackerUser>();
+    const auto me = std::find_if(people.begin(), people.end(),
+                                 [&name](const TrackerUser& user) { return user.DisplayName == name; });
+    report.Check("Linear people search", me != people.end(),
+                 found ? std::to_string(people.size()) + " found" : found.error().Detail);
+    if (me == people.end()) {
+        return;
+    }
+    const std::string text = "Live check of the app: [@" + name + "](mention:" + me->AccountId + "), done";
+    const TrackerError posted = client.AddIssueCommentPlain(cfg, key, text);
+    const auto comments = client.FetchIssueComments(key);
+    const bool recognised = comments && smatchet::pendingaction::CommentAlreadyPosted(comments.value(), text, 0);
+    report.Check("Linear mention through the app", posted.IsOk() && recognised,
+                 !posted.IsOk()                          ? posted.Detail
+                 : comments && !comments.value().empty() ? "read back as: " + comments.value().back().Body
+                                                         : "not read back");
 }
 
 // The view query a key turns into filters by issue number. A number nobody has must find nothing: with one issue in the
@@ -598,6 +624,7 @@ void CheckLinear(Report& report) {
                             {{"Authorization", cfg.LinearApiKey}, {"Content-Type", "application/json"}}};
     CheckLinearUpload(report, linear, key);
     CheckLinearMention(report, linear, key);
+    CheckLinearPeople(report, client, cfg, linear, key);
     const Reply removed = linear.Ask("mutation($id:String!){ issueArchive(id:$id){ success } }", json{{"id", key}});
     const bool archived = At(removed.Body, {"data", "issueArchive", "success"}) == json(true);
     report.Line("INFO", "Linear cleanup", key + ": " + (archived ? "archived" : removed.Describe()));

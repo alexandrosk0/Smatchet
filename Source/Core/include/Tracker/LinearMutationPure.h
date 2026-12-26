@@ -116,8 +116,9 @@ bool HasMutationPayload(const nlohmann::json& parsed, const char* mutationName);
 /// The cursor of a GraphQL connection's next page; empty when `pageInfo` names none.
 std::string NextLinearCursor(const nlohmann::json& connection);
 
-/// Appends one page of an IssueCommentsQueryDocument answer to `comments`, bodies as Linear's Markdown. False when the
-/// answer holds no comment list, or says that more follow without a cursor to ask for them.
+/// Appends one page of an IssueCommentsQueryDocument answer to `comments`, bodies as Linear's Markdown with each
+/// mention as `@name`. False when the answer holds no comment list, or says that more follow without a cursor to ask
+/// for them.
 bool AppendLinearCommentsPage(const nlohmann::json& parsed, std::vector<TrackerIssueComment>& comments,
                               std::string& outNextCursor);
 

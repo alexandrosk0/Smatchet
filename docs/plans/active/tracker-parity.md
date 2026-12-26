@@ -2,7 +2,7 @@
 
 > **Slug**: `tracker-parity` (matches this file's basename without `.md`).
 >
-> **Status**: `active` — approved 2026-12-23; S1 to S4 (#3342), S6 (#3354) and S7 (#3357) merged, S8a in review (§ Implementation log).
+> **Status**: `active` — approved 2026-12-23; S1 to S4 (#3342), S6 (#3354) and S7 (#3357) merged, S8a (#3388) and S8b in review (§ Implementation log).
 >
 > **Mandatory rules cross-link**: see `AGENTS.md` § Project rules § Plan location, § Plan-doc safety, § Plan revision after implementation, § Plan stress-test, § Plan template, § Plan-doc perf-gate section.
 
@@ -287,7 +287,7 @@ Each has a default, so approval of the plan alone is enough to start S1 to S7.
 
 ## Implementation log
 
-One Issue per slice: S1 #2882, S2 #2883, S3 #2884, S4 #2885, S5 #2886, S6 #2887, S7 #3299, S8a #3358.
+One Issue per slice: S1 #2882, S2 #2883, S3 #2884, S4 #2885, S5 #2886, S6 #2887, S7 #3299, S8a #3358, S8b #3389.
 
 Slices are grouped so that each PR is pushed once; every slice still gets its own review before its commit.
 
@@ -304,6 +304,7 @@ Commits:
 - **S7** (#3299): tests on unchanged code, then GitHub offers the repository's states, labels and milestones, and GitHub and Linear can update an issue by its key.
 - **S6** (#2887): tests on unchanged code, then "Open in browser" asks the tracker for its own search page, and the User Info action writes a query the pane's tracker understands.
 - **S8a** (#3358): tests on unchanged code, then the GitHub people search, mentions sent as `@login`, and an Annotate assign that keeps the current assignees.
+- **S8b** (#3389): tests on unchanged code, then the Linear people search and mentions sent as profile addresses.
 
 ## Deviations from plan
 
@@ -373,6 +374,12 @@ Commits:
 - **S8a**: only Annotate's assign, profile and look-up texts lose the word Jira; its field-mapping preferences keep it.
 - **S8a**: a comment with a mention that may already have been posted is now recognised when the queue checks for it (`CommentAlreadyPosted`, `Source/Core/src/PendingActionPolicyPure.cpp:149`). The token never matched the text the tracker gives back, on Jira either, so the comment would have been posted twice.
 - **S8a**: GitHub's query suggestions now find people; Linear's follow with S8b, which gives it a search.
+- **S8b**: Linear makes a mention of a person's plain profile address, so a mention token needs a look-up by id before it is sent. It is one request for every text with a mention; if it fails, the write was not sent and can wait in the offline queue. The queue keeps the token: an address holds a name, which can pass to somebody else in the meantime.
+- **S8b**: a description with the mention of a person seen in this session is shown with the profile address, the text sent to Linear. With a person not seen yet it shows the token until the next sync, so a second, offline edit in between can be held as a conflict for the user to settle.
+- **S8b**: a comment read from Linear shows a profile address, and a link to one, as `@name`; the offline queue recognises its own comment by that. The name is the last part of the address; where that differs from the display name in more than case and punctuation, a comment whose reply was lost could be posted twice.
+- **S8b**: Annotate names nobody on Linear unless the email fits the Perforce user. Its fallback to the first result would have trusted a name that anybody can give themselves (security review); trackers with plain UUIDs are excluded from it, which covers Plane in S8c.
+- **S8b**: a view query's `assignee` and `reporter` now match the display name too. Lists offered display names, but only the full name was compared.
+- **S8b**, not checked against a live workspace: that a plain profile address becomes a mention comes from Linear's documentation, read as search excerpts because the site could not be opened; the field and filter names come from its published schema. The live write program checks both.
 
 ## Verification (actual)
 *(populated post-ship — what was actually tested + result, passed / failed / not-run)*

@@ -57,7 +57,7 @@ std::string NormalizeCommentForDedupe(const std::string& text);
 
 /// True when `fetched` holds a comment created no earlier than kCommentDedupeWindowSec before
 /// `queuedAtSec` whose text matches `body` (NormalizeCommentForDedupe, each mention token read as the person's name
-/// or as their id; a body with no letters or
+/// or as their id, and a Linear profile address read as `@name`; a body with no letters or
 /// digits compares its trimmed, CRLF-normalized text) — an ambiguous send that did land.
 bool CommentAlreadyPosted(const std::vector<TrackerIssueComment>& fetched, const std::string& body,
                           std::int64_t queuedAtSec);

@@ -55,5 +55,6 @@ passed. 1: a check failed. 2: refused to start, or no key was set. Without `SMAT
 - Every writable field of the tracker's own field list: write a value, read the issue again, compare the text.
 - Plane and Linear uploads: the requests themselves, because the clients cannot upload yet (slices S10 and S11 of
   `docs/plans/active/tracker-parity.md`). When they can, call the clients here instead.
-- Linear: the view query that filters by issue number, and which Markdown form becomes a mention.
+- Linear: the view query that filters by issue number, which Markdown form becomes a mention, people search, and a
+  mention posted and read back through the client.
 - GitHub: people search, a mention posted through the client, and the fields of the Projects board.

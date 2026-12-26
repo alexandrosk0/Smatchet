@@ -4,6 +4,7 @@
 #include "P4Annotate.h"
 #include "StringUtil.h"
 #include "Tracker/TrackerFieldSchema.h"
+#include "Tracker/UuidPure.h"
 
 #include <algorithm>
 #include <sstream>
@@ -108,9 +109,9 @@ bool PickJiraAccountForP4User(const std::vector<TrackerUser>& users, const std::
             return true;
         }
     }
-    // A result whose id is all that is known of the person (a GitHub login) can have matched by the name they gave
-    // themselves, which anybody can set to somebody else's: no guess.
-    if (!users.empty() && users.front().AccountId != users.front().DisplayName) {
+    // The search of a tracker with logins (GitHub: the id is the name shown) or with plain UUIDs (Linear) also matches
+    // the name people gave themselves, which anybody can set to somebody else's: no guess.
+    if (!users.empty() && users.front().AccountId != users.front().DisplayName && !IsUuid(users.front().AccountId)) {
         outAccountId = users.front().AccountId;
         return true;
     }
