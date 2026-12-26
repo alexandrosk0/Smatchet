@@ -884,7 +884,12 @@ TEST_CASE("OfflineQueueServiceRuntime: transient re-fetch failure retries then u
     FakeOfflineQueueDeps deps;
     // Timeout is transient — scripted with the structured Transport kind the real backends now
     // classify at their own error sites (N12 item 13; the text is no longer sniffed).
-    deps.BackendImpl->SetFetchIssuesForKeysError(TrackerErrorTransport("Operation timed out after 30000 ms"));
+    SUBCASE("a timeout") {
+        deps.BackendImpl->SetFetchIssuesForKeysError(TrackerErrorTransport("Operation timed out after 30000 ms"));
+    }
+    SUBCASE("an answer that cannot be read, as a captive portal gives") {
+        deps.BackendImpl->SetFetchIssuesForKeysError(TrackerErrorParse("the answer is not JSON"));
+    }
 
     OfflineQueueService svc(deps);
     std::string err;

@@ -1224,8 +1224,8 @@ OfflineQueueService::EvaluateFieldEditConflict(const PendingFieldEditRecord& row
     }
 
     // Single server re-fetch shared by both kinds. Decision (c): a based edit never dies
-    // silently — a transient failure retries (until the cap, then asks); a permanent failure
-    // (4xx, TrackerError::IsRetryable()==false) asks immediately.
+    // silently — a transient failure or an answer that cannot be read (a captive portal's page) retries
+    // (until the cap, then asks); a permanent failure (4xx) asks immediately.
     std::vector<CachedTicket> freshTickets;
     bool fetchOk = false;
     bool fetchErrTransient = false;
@@ -1238,7 +1238,7 @@ OfflineQueueService::EvaluateFieldEditConflict(const PendingFieldEditRecord& row
             freshTickets = std::move(fetchResult.value());
         } else {
             // N12 item 13: the backend's structured kind decides retryability — no text sniff.
-            fetchErrTransient = fetchResult.error().IsRetryable();
+            fetchErrTransient = fetchResult.error().KeepsCachedData();
         }
     } catch (const std::exception& ex) {
         fetchOk = false;

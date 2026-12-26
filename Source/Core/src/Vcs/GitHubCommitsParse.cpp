@@ -5,6 +5,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include <utility>
+
 namespace Vcs {
 
 namespace {
@@ -20,12 +22,16 @@ std::string FirstLineOf(const std::string& s) {
 
 } // namespace
 
-std::vector<VcsSubmission> ParseGitHubCommitListJson(const std::string& body) {
+Result<std::vector<VcsSubmission>, std::string> ParseGitHubCommitListJson(const std::string& body) {
+    using RowsResult = Result<std::vector<VcsSubmission>, std::string>;
     std::vector<VcsSubmission> rows;
     std::string parseErr;
     const nlohmann::json parsed = smatchet::json_safe::ParseBounded(body, parseErr);
-    if (!parseErr.empty() || !parsed.is_array()) {
-        return rows;
+    if (!parseErr.empty()) {
+        return RowsResult::Err(parseErr);
+    }
+    if (!parsed.is_array()) {
+        return RowsResult::Err("the answer is not a list of commits");
     }
     rows.reserve(parsed.size());
     for (const auto& c : parsed) {
@@ -57,7 +63,10 @@ std::vector<VcsSubmission> ParseGitHubCommitListJson(const std::string& body) {
             LOG_DEBUG("ParseGitHubCommitListJson: skipped malformed commit entry: %s", ex.what());
         }
     }
-    return rows;
+    if (rows.empty() && !parsed.empty()) {
+        return RowsResult::Err("no entry in the answer is a commit");
+    }
+    return RowsResult::Ok(std::move(rows));
 }
 
 } // namespace Vcs
