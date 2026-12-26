@@ -10,6 +10,7 @@
 #include "Ui/MarkdownPreviewRender.h"
 #include "Ui/SelectableTextRun.h"
 #include "Ui/SmatchetPlanDocViewerUi.h"
+#include "Ui/SmatchetToast.h"
 #include "Ui/SmatchetUiSession.h"
 
 #include "imgui.h"
@@ -20,6 +21,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <thread>
 
@@ -351,4 +353,47 @@ TEST_CASE("Plan Docs: opening the shown document again shows what it says now (#
     REQUIRE(WriteFile(path, longer));
     smatchet::PlanDocViewerOpenExternalFile(session, path);
     CHECK(drawUntil(before * 10.0f));
+}
+
+TEST_CASE(
+    "Plan Docs: opening the shown document again after it was deleted says so once, and it opens when it is back") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    HeadlessImGui gui;
+    UiDrawSession session;
+    SmatchetToastManager& toasts = SmatchetToastManager::Instance();
+    toasts.DismissAllLive();
+    toasts.ClearHistory();
+    const std::string path = (ghc::filesystem::absolute(env.Dir()) / "notes.md").generic_string();
+    const auto drawUntil = [&](const std::function<bool()>& done) {
+        for (int i = 0; i < 500; ++i) {
+            gui.Frame([&]() { smatchet::DrawPlanDocViewer(session); });
+            if (done()) {
+                return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        return false;
+    };
+    REQUIRE(WriteFile(path, "one line\n"));
+    smatchet::PlanDocViewerOpenExternalFile(session, path);
+    REQUIRE(drawUntil([]() { return BodyHeight() > 5.0f; }));
+
+    REQUIRE(ghc::filesystem::remove(path));
+    smatchet::PlanDocViewerOpenExternalFile(session, path);
+    REQUIRE(drawUntil([&]() { return !toasts.History().empty(); }));
+    CHECK(toasts.History()[0].Message.find("notes.md") != std::string::npos);
+    int frames = 0;
+    drawUntil([&]() { return ++frames == 20; });
+    CHECK(toasts.History().size() == 1u); // not read again on every frame
+
+    std::string longer;
+    for (int i = 0; i < 40; ++i) {
+        longer += "paragraph\n\n";
+    }
+    REQUIRE(WriteFile(path, longer));
+    smatchet::PlanDocViewerOpenExternalFile(session, path);
+    CHECK(drawUntil([]() { return BodyHeight() > 200.0f; }));
+    CHECK(toasts.History().size() == 1u);
+    toasts.DismissAllLive();
+    toasts.ClearHistory();
 }

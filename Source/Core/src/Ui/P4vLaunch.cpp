@@ -111,7 +111,7 @@ std::string WideToUtf8ForLog(const std::wstring& w) {
     return s;
 }
 
-// COM for this thread: ShellExecuteExW may hand the start to a shell extension.
+// COM for this thread: Windows may hand the start of a program or a link to a shell extension.
 class ComScope {
   public:
     ComScope() : initialized_(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE))) {}
@@ -146,7 +146,6 @@ bool StartProgram(const std::wstring& app, const std::wstring& params, const std
     if (launch.status != Status::Ok) {
         return false; // logged there
     }
-    const ComScope com;
     SHELLEXECUTEINFOW info{};
     info.cbSize = sizeof(info);
     info.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI; // this thread may end right after
@@ -173,6 +172,7 @@ bool LaunchP4VcLike(const AnnotateAnalysisConfig& cfg, const std::string& timela
         }
         return false;
     };
+    const ComScope com; // for the program and for a web link
     SubprocessCapture::KeepCmdOutOfCurrentDirectory();
     const std::wstring workDir = Utf8ToWide(smatchet::p4arg::LocalDriveFolder(file));
     if (!smatchet::p4arg::IsSafeP4Argument(isTimelapse ? file : cl)) {
