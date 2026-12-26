@@ -1545,6 +1545,9 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearClientHelpers.cpp"
     Core/LinearIssueMappingPure.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearIssueMappingPure.cpp"
+    # The issue history behind "why did it leave the view" (S13a).
+    Core/LinearHistoryPure.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearHistoryPure.cpp"
     Core/LinearQueryFromJql.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearQueryFromJql.cpp"
     # linear-tracker-backend.md Slice 3 — pure write-path builders/parsers.
