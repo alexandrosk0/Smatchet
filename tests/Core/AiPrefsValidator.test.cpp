@@ -554,6 +554,30 @@ TEST_CASE("AiPrefsValidator: OpenAI custom host PASSES once custom-endpoint cons
     CHECK_FALSE(ContainsSubstring(v.Errors, "non-provider host"));
 }
 
+TEST_CASE("[high-risk] AiPrefsValidator: DeepSeek and local providers need consent for another host") {
+    TrackerConfig cfg = DefaultCfg();
+    cfg.AiProviderKind = 4; // DeepSeek
+    cfg.AiDeepSeekApiKey = "sk-test";
+    cfg.AiDeepSeekBaseUrl = "https://gateway.example.test";
+    CHECK(ContainsSubstring(smatchet::ai::ValidateAiPrefs(cfg).Errors, "non-provider host"));
+    cfg.AiAllowCustomEndpointDeepSeek = true;
+    CHECK(smatchet::ai::ValidateAiPrefs(cfg).IsOk());
+
+    cfg.AiProviderKind = 3; // OllamaNative
+    cfg.AiOllamaBaseUrl = "http://gpu-box.example.test:11434";
+    CHECK(ContainsSubstring(smatchet::ai::ValidateAiPrefs(cfg).Errors, "non-provider host"));
+    cfg.AiAllowCustomEndpointOllama = true;
+    CHECK(smatchet::ai::ValidateAiPrefs(cfg).IsOk());
+}
+
+TEST_CASE("AiPrefsValidator: another provider's leftover address is not judged") {
+    TrackerConfig cfg = DefaultCfg();
+    cfg.AiProviderKind = 4; // DeepSeek does not read AiBaseUrl
+    cfg.AiDeepSeekApiKey = "sk-test";
+    cfg.AiBaseUrl = "https://gateway.example.test/v1";
+    CHECK(smatchet::ai::ValidateAiPrefs(cfg).IsOk());
+}
+
 TEST_CASE("AiPrefsValidator: local Ollama http://localhost:11434 stays allowed (no false positive)") {
     TrackerConfig cfg = DefaultCfg();
     cfg.AiProviderKind = 3; // OllamaNative

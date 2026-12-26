@@ -64,6 +64,9 @@ namespace AiPrefsTestConnection {
 std::string RunProbe(AiProvider provider, const AiClientConfig& clientCfg, const std::string& modelId,
                      const std::string& reasoningEffort, const std::shared_ptr<std::atomic<bool>>& cancel,
                      const char* logTag) {
+    if (!clientCfg.EndpointError.empty()) {
+        return clientCfg.EndpointError;
+    }
     std::string errMsg;
     try {
         std::unique_ptr<IAiClient> client = AiClientFactory::MakeAiClient(provider);

@@ -2,6 +2,7 @@
 
 #if defined(SMATCHET_WITH_AI)
 
+#include "AiEndpointPolicy.h"
 #include "AiEndpointSanitize.h"
 #include "AiRequestBuilder.h"
 #include "AiTypes.h"
@@ -44,6 +45,8 @@ AiClientConfig BuildProbeClientConfig(const std::string& apiKey, const std::stri
 /// The complete pre-network probe decision: resolved client config + model, plus the
 /// default base URL that was substituted for an empty configured slot (recorded so the
 /// success callback can persist it back into cfg; empty when no defaulting happened).
+/// With `ClientCfg.EndpointError` set nothing is sent: testing the default address instead
+/// would report on a server the user did not name.
 struct ProbePlan {
     AiClientConfig ClientCfg;
     std::string ModelId;

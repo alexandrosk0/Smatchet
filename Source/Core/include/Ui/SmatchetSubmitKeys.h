@@ -12,9 +12,7 @@
 #include "imgui.h"
 
 #include <cstddef>
-#if defined(SMATCHET_BUILD_UI_TESTS)
 #include <string>
-#endif
 
 namespace smatchet {
 namespace ui {
@@ -34,6 +32,11 @@ namespace ui {
 bool SubmitMultilineInput(const char* label, char* buf, std::size_t bufSize, const ImVec2& size,
                           const char* placeholder, ImGuiInputTextFlags extraFlags = 0, bool dictation = true,
                           ImGuiInputTextCallback callback = nullptr, void* callbackUserData = nullptr);
+
+/// The same composer over a std::string that grows with the text, so nothing typed, pasted or put there by the caller
+/// is cut without a word (SmatchetInput::GrowingMultiline has the limit). It always takes dictated text.
+bool SubmitMultilineInput(const char* label, std::string& value, const ImVec2& size, const char* placeholder,
+                          ImGuiInputTextFlags extraFlags = 0);
 
 /// A button that prints `keyHint` dim at its right edge, inside the frame. The label sits at the
 /// left; the button widens to fit both, and `size.x` is a minimum width (0 = fit). The id comes from

@@ -23,11 +23,6 @@ namespace ai {
 /// header-smuggling control characters into an outbound request.
 std::string SanitizeHeaderValue(const std::string& value);
 
-/// The address to use when none is configured, or empty for OpenAI and Anthropic, whose clients have their own. The
-/// OpenAI-compatible local provider and DeepSeek share OpenAI's client, so without an address of their own their
-/// prompts would go to OpenAI.
-std::string DefaultBaseUrlFor(AiProvider provider);
-
 /// Checks `raw` against `policy` and stores it in `out.BaseUrl`. A refused address leaves BaseUrl empty and says why
 /// in `out.EndpointError`, which keeps every client from sending (GitHub Issue #3082). `caller` names the log line.
 void SetEndpoint(AiClientConfig& out, const std::string& raw, const pure::EndpointPolicy& policy, const char* caller);

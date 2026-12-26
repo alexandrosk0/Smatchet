@@ -41,6 +41,8 @@ std::string TrimmedLf(const std::string& text) {
     return lf.substr(first, lf.find_last_not_of(" \t\n") - first + 1);
 }
 
+constexpr const char* kQueuedAccountKey = "queuedAccount";
+
 // Payloads carry user-typed text: replace invalid UTF-8 instead of throwing.
 std::string DumpPayload(const nlohmann::json& payload) {
     return payload.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
@@ -56,7 +58,7 @@ bool ParsePayloadObject(const std::string& json, nlohmann::json& out) {
 // The WorklogAdd payload keys and the fields they carry: the one mapping both directions use.
 struct WorklogField {
     const char* Key;
-    std::string WorklogActionPayload::* Member;
+    std::string WorklogActionPayload::*Member;
 };
 const WorklogField kWorklogFields[] = {
     {"timeSpent", &WorklogActionPayload::TimeSpent},
@@ -171,6 +173,20 @@ std::string BuildCommentActionPayload(const std::string& body, std::int64_t crea
         payload["awaitStaged"] = awaitStagedIds;
     }
     return DumpPayload(payload);
+}
+
+std::string WithQueuedAccount(const std::string& payloadJson, const std::string& mark) {
+    nlohmann::json parsed;
+    if (mark.empty() || !ParsePayloadObject(payloadJson, parsed)) {
+        return payloadJson;
+    }
+    parsed[kQueuedAccountKey] = mark;
+    return DumpPayload(parsed);
+}
+
+std::string QueuedAccountOf(const std::string& payloadJson) {
+    nlohmann::json parsed;
+    return ParsePayloadObject(payloadJson, parsed) ? JsonStringFieldOr(parsed, kQueuedAccountKey) : std::string();
 }
 
 bool ParseCommentAwaitStaged(const std::string& json, std::vector<std::string>& outIds) {

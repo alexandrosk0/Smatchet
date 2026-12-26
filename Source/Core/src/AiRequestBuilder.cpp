@@ -11,19 +11,6 @@
 namespace smatchet {
 namespace ai {
 
-std::string DefaultBaseUrlFor(AiProvider provider) {
-    if (provider == AiProvider::OllamaOpenAiCompat) {
-        return "http://127.0.0.1:1234";
-    }
-    if (provider == AiProvider::OllamaNative) {
-        return "http://localhost:11434";
-    }
-    if (provider == AiProvider::DeepSeek) {
-        return "https://api.deepseek.com";
-    }
-    return std::string();
-}
-
 void SetEndpoint(AiClientConfig& out, const std::string& raw, const pure::EndpointPolicy& policy, const char* caller) {
     out.BaseUrl.clear();
     out.EndpointError.clear();

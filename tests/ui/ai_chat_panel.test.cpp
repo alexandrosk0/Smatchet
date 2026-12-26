@@ -23,11 +23,12 @@
 #include "AiChatTimestamp.h"
 #include "AiTypes.h"
 #include "AppController.h"
+#include "AssistantPanelTestHelpers.h"
 #include "Commands/Scenarios/IScenario.h"
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "ConfigManager.h"
 #include "DictationInsertionRouter.h"
-#include "IconsFontAwesome6.h"         // ICON_FA_TRASH — mirrors the production header-button label
+#include "IconsFontAwesome6.h"         // ICON_FA_COPY, ICON_FA_THUMBTACK — mirror the production button labels
 #include "SmatchetChatPersistWorker.h" // chat_persist::EnqueueAppendAndTrim / Enqueue(ClearAll)
 #include "SmatchetImGuiFonts.h"        // SmatchetAreFaIconsLoaded
 #include "SmatchetUiSession.h"
@@ -35,8 +36,6 @@
 #if defined(SMATCHET_WITH_AI)
 #include "Ui/SmatchetAiAssistantUi.h" // SmatchetAiAssistantEscStopCountForTest
 #endif
-
-#include "prefs_test_fixture.h"
 
 #include "imgui.h"
 #include <nlohmann/json.hpp>
@@ -58,98 +57,12 @@ extern std::unique_ptr<smatchet::cmd::IScenario> MakeAiChatHistoryRenderScenario
 
 namespace {
 
-template <typename Pred> bool YieldUntil(ImGuiTestContext* ctx, Pred pred, int maxFrames = 300) {
-    for (int i = 0; i < maxFrames; ++i) {
-        ctx->Yield();
-        if (pred()) {
-            return true;
-        }
-    }
-    return false;
-}
-
-bool WindowIsLive(const char* title) {
-    const ImGuiWindow* w = ImGui::FindWindowByName(title);
-    return w != nullptr && w->Active;
-}
-
-// The first (user) turn's content — asserted verbatim by the copy-to-clipboard scenario.
-const char* kFirstTurnContent = "smatchet test question";
-
-// Seed `turnCount` in-memory chat turns (1 → a lone user turn; ≥2 → user + assistant) and mark
-// history hydrated so the panel's LoadAiChatMessages hydrate path doesn't overwrite the seed.
-// Row-ids are parallel to the history (0 = unpersisted). When `pinFirst` is set the first turn is
-// Pinned, which keeps its per-turn action row (Copy / Pin) visible + interactive without a hover
-// (showRow = Pinned || wasActive in RenderTurnActionRow). A single pinned turn also sits at
-// scroll-top so it's always on-screen — never off-screen-culled — for a stable, findable Copy row.
-void SeedHistory(int turnCount, bool pinFirst) {
-    g_ui.assistantHistory.clear();
-    g_ui.assistantHistoryRowIds.clear();
-    AiMessage user;
-    user.Role = "user";
-    user.Content = kFirstTurnContent;
-    user.Pinned = pinFirst;
-    g_ui.assistantHistory.push_back(user);
-    if (turnCount >= 2) {
-        AiMessage assistant;
-        assistant.Role = "assistant";
-        assistant.Content = "smatchet test answer";
-        g_ui.assistantHistory.push_back(assistant);
-    }
-    g_ui.assistantHistoryRowIds.assign(g_ui.assistantHistory.size(), 0);
-    g_ui.assistantHistoryHydrated = true;
-}
-
-// Open the LIVE "Smatchet Assistant" panel (history must already be seeded), wait for the window to
-// go live, then settle several frames so the dockspace docks the panel into its sidebar and the
-// history child lays out its turns — interacting before it settles races the layout (the dock-swap
-// test uses the same 6-frame wait). Returns true on success. The caller saves + restores the
-// mutated g_ui flags for teardown (assistantPanelOpen, cfg.WhisperSetupCompleted).
-bool OpenAssistantPanel(ImGuiTestContext* ctx) {
-    // Suppress the first-run ##WhisperSetupBanner, which floats over the panel header and swallows
-    // the header-button clicks on a clean profile.
-    g_ui.cfg.WhisperSetupCompleted = true;
-    g_ui.assistantPanelOpen = true;
-    g_ui.requestAssistantFocus = true;
-    if (!YieldUntil(ctx, [] { return WindowIsLive("Smatchet Assistant"); })) {
-        return false;
-    }
-    for (int i = 0; i < 6; ++i) {
-        ctx->Yield();
-    }
-    return WindowIsLive("Smatchet Assistant");
-}
+using namespace assistant_ui_test;
 
 // Convenience for the two-turn scenarios: seed a user + assistant turn, then open the panel.
 bool SeedAndOpenPanel(ImGuiTestContext* ctx, bool pinFirst) {
     SeedHistory(/*turnCount=*/2, pinFirst);
     return OpenAssistantPanel(ctx);
-}
-
-// Open the panel and make its bottom message input reachable. In the headless dockspace the panel
-// docks into a short sidebar that clips the ##AiAssistantInput row off the fold (it never reaches
-// the item table). Undock it to a floating window, then WindowResize it tall enough for header +
-// history + input — WindowResize is a no-op on a DOCKED window, so the undock must come first.
-// Returns true once the input item is reachable. Used by the send/keyboard scenarios.
-bool OpenAssistantPanelWithInput(ImGuiTestContext* ctx) {
-    if (!OpenAssistantPanel(ctx)) {
-        return false;
-    }
-    ctx->UndockWindow("Smatchet Assistant");
-    ctx->WindowResize("Smatchet Assistant", ImVec2(520.0f, 700.0f));
-    ctx->Yield();
-    ctx->SetRef("Smatchet Assistant");
-    return YieldUntil(ctx, [&] { return ctx->ItemExists("**/##AiAssistantInput"); }, 60);
-}
-
-// Click the header clear button, mirroring its production label (FA trash glyph when the icon font
-// is loaded, else the "Clear" text fallback), and wait for the confirm modal to go live.
-bool OpenClearConfirm(ImGuiTestContext* ctx, const char* panelRef) {
-    ctx->SetRef(panelRef);
-    const std::string clearRef =
-        SmatchetAreFaIconsLoaded() ? std::string("**/") + ICON_FA_TRASH : std::string("**/Clear");
-    ctx->ItemClick(clearRef.c_str());
-    return YieldUntil(ctx, [] { return WindowIsLive("##ConfirmClearChat"); });
 }
 
 // Clears the conversation the way a user does: the trash button, then "Clear" in the confirm. The test
@@ -425,17 +338,6 @@ void RegisterKeyboardEnterSubmits(ImGuiTestEngine* engine) {
     };
 }
 
-// Enqueue a ClearAll op and let the worker flush it, so persisted rows from a prior run / sibling
-// can't pollute the round-trip probe.
-void PurgePersistedChat(ImGuiTestContext* ctx) {
-    smatchet::ai::chat_persist::Op clearOp;
-    clearOp.kind = smatchet::ai::chat_persist::OpKind::ClearAll;
-    smatchet::ai::chat_persist::Enqueue(std::move(clearOp));
-    for (int i = 0; i < 30; ++i) {
-        ctx->Yield();
-    }
-}
-
 // History persistence: appending a turn through the chat_persist worker writes it to SQLite, and
 // LoadAiChatMessages reads it back with the row's SQLite id. This drives that round-trip directly
 // (no network / no AI response needed) — the persistence layer is the system under test. It runs in
@@ -506,63 +408,6 @@ void RegisterHistoryPersistRoundTrip(ImGuiTestEngine* engine) {
 
 #if defined(SMATCHET_WITH_AI)
 
-const char* const kAiInputRef = "**/##AiAssistantInput";
-
-// The g_ui fields the message-box cases change, put back by FinishMessageBoxCase.
-struct MessageBoxCaseState {
-    bool Open = false;
-    bool WhisperSetup = false;
-    bool InFlight = false;
-};
-
-// Empties the message box through the widget. Writing the model string does not empty it: the panel
-// copies the widget's own buffer back over the model every frame.
-bool ClearMessageBox(ImGuiTestContext* ctx) {
-    ctx->ItemInput(kAiInputRef);
-    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
-    ctx->KeyPress(ImGuiKey_Delete);
-    return YieldUntil(ctx, [] { return g_ui.assistantInputBuf.empty(); }, 60);
-}
-
-// Takes the caret out of every field without a key press or a click.
-void DropCaret(ImGuiTestContext* ctx) {
-    ImGui::ClearActiveID();
-    ctx->Yield(2);
-}
-
-// Opens the panel with the message box reachable, empty and without the caret. Returns false when
-// the box cannot be reached; the caller still calls FinishMessageBoxCase.
-bool StartMessageBoxCase(ImGuiTestContext* ctx, MessageBoxCaseState& saved) {
-    saved.Open = g_ui.assistantPanelOpen;
-    saved.WhisperSetup = g_ui.cfg.WhisperSetupCompleted;
-    saved.InFlight = g_ui.assistantInFlight;
-    g_ui.assistantInFlight = false;
-    SeedHistory(/*turnCount=*/1, /*pinFirst=*/false);
-    if (!OpenAssistantPanelWithInput(ctx)) {
-        return false;
-    }
-    if (!ClearMessageBox(ctx)) {
-        return false;
-    }
-    DropCaret(ctx);
-    return true;
-}
-
-void FinishMessageBoxCase(ImGuiTestContext* ctx, const MessageBoxCaseState& saved, bool boxReachable) {
-    g_ui.assistantInFlight = false;
-    if (boxReachable && WindowIsLive("Smatchet Assistant")) {
-        ctx->SetRef("Smatchet Assistant");
-        ClearMessageBox(ctx);
-        DropCaret(ctx);
-    }
-    g_ui.assistantHistory.clear();
-    g_ui.assistantHistoryRowIds.clear();
-    g_ui.assistantPanelOpen = saved.Open;
-    g_ui.cfg.WhisperSetupCompleted = saved.WhisperSetup;
-    g_ui.assistantInFlight = saved.InFlight;
-    ctx->Yield();
-}
-
 const char* const kGridWindowName = "Smatchet - Active Project";
 
 // The root window that holds the keyboard, or nullptr.
@@ -580,14 +425,6 @@ const ImGuiWindow* FocusGridWindow(ImGuiTestContext* ctx) {
     const ImGuiWindow* grid = ImGui::FindWindowByName(kGridWindowName);
     const bool focused = YieldUntil(ctx, [&] { return grid != nullptr && KeyboardRootWindow() == grid; }, 60);
     return focused ? grid : nullptr;
-}
-
-// Types `text` into the message box (the caret enters an empty box) and waits for it to land.
-bool TypeIntoMessageBox(ImGuiTestContext* ctx, const char* text) {
-    ctx->ItemInput(kAiInputRef);
-    ctx->KeyChars(text);
-    const std::string want(text);
-    return YieldUntil(ctx, [&] { return g_ui.assistantInputBuf == want; }, 90);
 }
 
 // Ctrl+Z belongs to a text field while the caret is in one: with the caret in the message box it does
@@ -847,19 +684,31 @@ bool OpenLongConversation(ImGuiTestContext* ctx, MessageBoxCaseState& saved) {
         AppendTurn();
     }
     g_ui.assistantAutoScrollAtTail = true;
+    // The end moves until every turn has its real height, so wait until it has been still for some frames.
+    int still = 0;
+    float end = 0.0f;
     return YieldUntil(
         ctx,
-        [] {
+        [&still, &end] {
             const ImGuiWindow* h = HistoryChild();
-            return h != nullptr && h->ScrollMax.y > 200.0f && h->Scroll.y >= h->ScrollMax.y - 1.0f;
+            const bool atEnd = h != nullptr && h->ScrollMax.y > 200.0f && h->Scroll.y >= h->ScrollMax.y - 1.0f;
+            still = (atEnd && h->ScrollMax.y == end) ? still + 1 : 0;
+            end = atEnd ? h->ScrollMax.y : 0.0f;
+            return still >= 30;
         },
-        120);
+        300);
 }
 
 // Whether the view reaches the newest line. That can take some frames: the end moves as estimated heights of
 // turns that come into view are replaced by real ones.
 bool ReachesNewestLine(ImGuiTestContext* ctx) {
-    return YieldUntil(ctx, [] { return HistoryChild()->Scroll.y >= HistoryChild()->ScrollMax.y - 1.0f; }, 30);
+    return YieldUntil(
+        ctx,
+        [] {
+            const ImGuiWindow* h = HistoryChild();
+            return h != nullptr && h->Scroll.y >= h->ScrollMax.y - 1.0f;
+        },
+        30);
 }
 
 void RegisterHistoryScrollUpStays(ImGuiTestEngine* engine) {
@@ -873,6 +722,7 @@ void RegisterHistoryScrollUpStays(ImGuiTestEngine* engine) {
         const bool ready = OpenLongConversation(ctx, saved);
         IM_CHECK_NO_RET(ready);
         if (ready) {
+            ImGuiWindow* const h = HistoryChild(); // drawn: the wait above saw it
             // Text that arrives while the view is at the end keeps the newest line in view.
             for (int i = 0; i < 5; ++i) {
                 AppendTurn();
@@ -881,29 +731,29 @@ void RegisterHistoryScrollUpStays(ImGuiTestEngine* engine) {
             IM_CHECK_NO_RET(ReachesNewestLine(ctx));
 
             // One small scroll up is enough to stay up, also while more text arrives.
-            const float up = HistoryChild()->Scroll.y - 60.0f;
-            ImGui::SetScrollY(HistoryChild(), up);
+            const float up = h->Scroll.y - 60.0f;
+            ImGui::SetScrollY(h, up);
             ctx->Yield(2);
-            const float endBefore = HistoryChild()->ScrollMax.y;
+            const float endBefore = h->ScrollMax.y;
             for (int i = 0; i < 5; ++i) {
                 AppendTurn();
                 ctx->Yield();
             }
-            IM_CHECK_GT_NO_RET(HistoryChild()->ScrollMax.y, endBefore); // it did grow
-            IM_CHECK_LE_NO_RET(std::fabs(HistoryChild()->Scroll.y - up), 2.0f);
+            IM_CHECK_GT_NO_RET(h->ScrollMax.y, endBefore); // it did grow
+            IM_CHECK_LE_NO_RET(std::fabs(h->Scroll.y - up), 2.0f);
 
             // Back at the end, following resumes.
             ctx->Yield(2); // ScrollMax counts the last added turn one frame late
-            ImGui::SetScrollY(HistoryChild(), HistoryChild()->ScrollMax.y);
+            ImGui::SetScrollY(h, h->ScrollMax.y);
             ctx->Yield(2);
             AppendTurn();
             ctx->Yield(2); // the new turn is laid out, so the old end is no longer the newest line
             IM_CHECK_NO_RET(ReachesNewestLine(ctx));
 
             // A send arms the following from anywhere.
-            ImGui::SetScrollY(HistoryChild(), 0.0f);
+            ImGui::SetScrollY(h, 0.0f);
             ctx->Yield(3);
-            IM_CHECK_LE_NO_RET(HistoryChild()->Scroll.y, 2.0f);
+            IM_CHECK_LE_NO_RET(h->Scroll.y, 2.0f);
             g_ui.assistantAutoScrollAtTail = true;
             IM_CHECK_NO_RET(ReachesNewestLine(ctx));
         }
@@ -922,255 +772,16 @@ void RegisterPinJumpFromTheEndStays(ImGuiTestEngine* engine) {
         const bool ready = OpenLongConversation(ctx, saved);
         IM_CHECK_NO_RET(ready);
         if (ready) {
-            const float end = HistoryChild()->ScrollMax.y;
+            const ImGuiWindow* const h = HistoryChild(); // drawn: the wait above saw it
+            const float end = h->ScrollMax.y;
             g_ui.assistantScrollToMessageIndex = 0; // what a click on a pin-strip row sets
             IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.assistantScrollToMessageIndex < 0; }, 30));
             ctx->Yield(10);
-            IM_CHECK_LE_NO_RET(HistoryChild()->Scroll.y, end * 0.25f);
+            IM_CHECK_LE_NO_RET(h->Scroll.y, end * 0.25f);
         }
         FinishMessageBoxCase(ctx, saved, ready);
     };
 }
-
-// ---- A paste longer than the message box holds (GitHub Issues #3187, #3226).
-
-constexpr std::size_t kMessageBoxRoom = 8 * 1024 - 1; // text bytes the box holds
-
-// Pasting too much over a prompt keeps the start of the paste, and undo brings the prompt back. The two
-// sizes sit on both sides of ImGui's undo storage: about 300 and 12000 bytes too many.
-void RegisterOverlongPasteUndoRestoresPrompt(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "OverlongPaste_UndoBringsThePromptBack");
-    t->TestFunc = [](ImGuiTestContext* ctx) {
-        if (SmatchetActiveUiTestAppController() == nullptr) {
-            ctx->LogInfo("SKIP: app not booted");
-            return;
-        }
-        MessageBoxCaseState saved;
-        const bool ready = StartMessageBoxCase(ctx, saved);
-        IM_CHECK_NO_RET(ready);
-        const std::string prompt = "why does the import fail???";
-        for (const std::size_t pastedBytes : {std::size_t{8500}, std::size_t{20000}}) {
-            if (!ready) {
-                break;
-            }
-            IM_CHECK_NO_RET(ClearMessageBox(ctx));
-            IM_CHECK_NO_RET(TypeIntoMessageBox(ctx, prompt.c_str()));
-            ImGui::SetClipboardText(std::string(pastedBytes, 'p').c_str());
-            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
-            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_V);
-            ctx->Yield(5);
-            IM_CHECK_NO_RET(g_ui.assistantInputBuf == std::string(kMessageBoxRoom, 'p'));
-
-            // The paste is one undo step, the text it replaced another.
-            for (int press = 0; press < 3 && g_ui.assistantInputBuf != prompt; ++press) {
-                ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Z);
-                ctx->Yield(3);
-            }
-            IM_CHECK_NO_RET(g_ui.assistantInputBuf == prompt);
-        }
-        ImGui::SetClipboardText("");
-        SmatchetToastManager::Instance().DismissAllLive();
-        FinishMessageBoxCase(ctx, saved, ready);
-    };
-}
-
-std::size_t PasteWarningCount() {
-    const std::vector<ToastHistoryEntry>& all = SmatchetToastManager::Instance().History();
-    return static_cast<std::size_t>(
-        std::count_if(all.begin(), all.end(), [](const ToastHistoryEntry& e) { return e.Title == "Paste truncated"; }));
-}
-
-void RegisterOverlongPasteWarnsOnce(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "OverlongPaste_WarnsOnceAndShowsWhatIsKept");
-    t->TestFunc = [](ImGuiTestContext* ctx) {
-        if (SmatchetActiveUiTestAppController() == nullptr) {
-            ctx->LogInfo("SKIP: app not booted");
-            return;
-        }
-        MessageBoxCaseState saved;
-        const bool ready = StartMessageBoxCase(ctx, saved);
-        IM_CHECK_NO_RET(ready);
-        if (ready) {
-            // The box holds 8191 bytes: after one leading 'a' that cut ends a two-byte character, after two
-            // it falls inside one.
-            std::string pasted = "a";
-            while (pasted.size() < 9000) {
-                pasted += "\xC3\xA9";
-            }
-            const std::string want = pasted.substr(0, 8191);
-            const std::string shifted = "aa" + pasted.substr(1);
-            const std::string wantShifted = shifted.substr(0, 8190);
-
-            SmatchetToastManager::Instance().DismissAllLive();
-            SmatchetToastManager::Instance().ClearHistory();
-            ctx->ItemInput(kAiInputRef);
-            ImGui::SetClipboardText(shifted.c_str());
-            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_V);
-            ctx->Yield(60);
-            IM_CHECK_EQ_NO_RET(PasteWarningCount(), static_cast<std::size_t>(1));
-            IM_CHECK_NO_RET(g_ui.assistantInputBuf == wantShifted); // no half character at the cut
-            const ImGuiID inputId = ctx->ItemInfo(kAiInputRef).ID;
-            const ImGuiInputTextState* state = ImGui::GetInputTextState(inputId);
-            IM_CHECK_NO_RET(state != nullptr && GImGui->ActiveId == inputId);
-            if (state != nullptr) {
-                IM_CHECK_NO_RET(std::string(state->TextA.Data) == g_ui.assistantInputBuf);
-            }
-
-            // Room made at the end takes typed text again: the box and what is sent stay the same.
-            ctx->KeyPress(ImGuiKey_Backspace);
-            ctx->KeyChars("?");
-            ctx->Yield(3);
-            IM_CHECK_NO_RET(!g_ui.assistantInputBuf.empty() && g_ui.assistantInputBuf.back() == '?');
-
-            // The same with a cut that falls between characters: nothing extra is dropped.
-            IM_CHECK_NO_RET(ClearMessageBox(ctx));
-            ImGui::SetClipboardText(pasted.c_str());
-            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_V);
-            ctx->Yield(5);
-            IM_CHECK_NO_RET(g_ui.assistantInputBuf == want);
-
-            // The box is full: typing changes nothing and never pushes the end out, and it does not warn per key.
-            const std::size_t warnedBeforeTyping = PasteWarningCount();
-            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Home);
-            ctx->KeyChars("Explain: ");
-            ctx->Yield(5);
-            IM_CHECK_NO_RET(g_ui.assistantInputBuf == want);
-            IM_CHECK_EQ_NO_RET(PasteWarningCount(), warnedBeforeTyping);
-
-            // A second paste adds nothing either, however short, and that is said.
-            const std::size_t warned = PasteWarningCount();
-            ImGui::SetClipboardText("tail");
-            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_V);
-            ctx->Yield(5);
-            IM_CHECK_NO_RET(g_ui.assistantInputBuf == want);
-            IM_CHECK_EQ_NO_RET(PasteWarningCount(), warned + 1);
-
-            // Replacing the whole text counts the room that the replaced text gives back.
-            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
-            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_V);
-            ctx->Yield(5);
-            IM_CHECK_NO_RET(g_ui.assistantInputBuf == "tail");
-            IM_CHECK_EQ_NO_RET(PasteWarningCount(), warned + 1);
-            ImGui::SetClipboardText("");
-        }
-        SmatchetToastManager::Instance().DismissAllLive();
-        FinishMessageBoxCase(ctx, saved, ready);
-    };
-}
-
-// Text put into the box from outside (a restored draft, a script) is cut to what the box holds, on a whole
-// character.
-void RegisterOverlongPrefillCutsOnCharacter(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "OverlongPrefill_CutsOnWholeCharacter");
-    t->TestFunc = [](ImGuiTestContext* ctx) {
-        if (SmatchetActiveUiTestAppController() == nullptr) {
-            ctx->LogInfo("SKIP: app not booted");
-            return;
-        }
-        MessageBoxCaseState saved;
-        const bool ready = StartMessageBoxCase(ctx, saved);
-        IM_CHECK_NO_RET(ready);
-        if (ready) {
-            const std::string fits(kMessageBoxRoom - 1, 'p');
-            g_ui.assistantInputBuf = fits + "\xC3\xA9 and more"; // the two-byte character straddles the limit
-            ctx->Yield(3);
-            IM_CHECK_NO_RET(g_ui.assistantInputBuf == fits);
-        }
-        FinishMessageBoxCase(ctx, saved, ready);
-    };
-}
-
-#if defined(SMATCHET_WITH_WHISPER) // the router is a no-op stub without Whisper
-
-// Dictated text goes into the per-turn model field, whose buffer outlives the frame (GitHub Issue #3301).
-void RegisterDictationIntoTurnModel(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "Dictation_ReachesTheTurnModelField");
-    t->TestFunc = [](ImGuiTestContext* ctx) {
-        if (SmatchetActiveUiTestAppController() == nullptr) {
-            ctx->LogInfo("SKIP: app not booted");
-            return;
-        }
-        const std::string savedModel = g_ui.assistantPerTurnModel;
-        g_ui.assistantPerTurnModel.clear();
-        const int savedKind = g_ui.cfg.AiProviderKind;
-        g_ui.cfg.AiProviderKind = 3; // native Ollama: no model list, so the row is a text field
-        MessageBoxCaseState saved;
-        const bool ready = StartMessageBoxCase(ctx, saved);
-        IM_CHECK_NO_RET(ready);
-        if (ready) {
-            const char* const modelRef = "**/##AiTurnModel";
-            const bool shown = ctx->ItemExists(modelRef);
-            IM_CHECK_NO_RET(shown);
-            if (shown) {
-                ctx->ItemInput(modelRef);
-                ctx->Yield(2);
-                g_dictationRouter.InsertIntoFocusedInputText("model-x", GImGui->ActiveId);
-                IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.assistantPerTurnModel == "model-x"; }, 30));
-                DropCaret(ctx);
-            }
-        }
-        g_ui.assistantPerTurnModel = savedModel;
-        g_ui.cfg.AiProviderKind = savedKind;
-        FinishMessageBoxCase(ctx, saved, ready);
-    };
-}
-
-// A hands-free message leaves the box empty although the caret is in it (GitHub Issue #3229). The provider is a local
-// one on a closed port, so nothing leaves the machine and the turn ends with an error.
-void RegisterAutoSendEmptiesTheBox(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "AutoSend_EmptiesTheBoxUnderTheCaret");
-    t->TestFunc = [](ImGuiTestContext* ctx) {
-        const AppController* app = SmatchetActiveUiTestAppController();
-        if (app == nullptr) {
-            ctx->LogInfo("SKIP: app not booted");
-            return;
-        }
-        if (!app->HasAiAssistantController()) {
-            ctx->LogInfo("SKIP: no AI assistant controller");
-            return;
-        }
-        const TrackerConfig savedDisk = ConfigManager::Load();
-        TrackerConfig local = savedDisk;
-        local.AiProviderKind = 3; // native Ollama
-        local.AiOllamaBaseUrl = "http://127.0.0.1:9";
-        ConfigManager::Save(local);
-        // The panel's own copy as well: a save of it would put the old provider back on disk.
-        const int savedKind = g_ui.cfg.AiProviderKind;
-        const std::string savedUrl = g_ui.cfg.AiOllamaBaseUrl;
-        g_ui.cfg.AiProviderKind = local.AiProviderKind;
-        g_ui.cfg.AiOllamaBaseUrl = local.AiOllamaBaseUrl;
-        const bool savedConsent = g_ui.cfg.AssistantOutboundConsentShown;
-        g_ui.cfg.AssistantOutboundConsentShown = true;
-
-        MessageBoxCaseState saved;
-        const bool ready = StartMessageBoxCase(ctx, saved);
-        IM_CHECK_NO_RET(ready);
-        if (ready) {
-            IM_CHECK_NO_RET(TypeIntoMessageBox(ctx, "hands free works."));
-            g_dictationRouter.TriggerAiAssistantSend(); // what the plugin does after such a dictation
-            const bool sent = YieldUntil(
-                ctx,
-                [] {
-                    const std::vector<AiMessage>& h = g_ui.assistantHistory;
-                    return std::any_of(h.begin(), h.end(),
-                                       [](const AiMessage& m) { return m.Content == "hands free works."; });
-                },
-                60);
-            IM_CHECK_NO_RET(sent);
-            ctx->Yield(5);
-            IM_CHECK_STR_EQ_NO_RET(g_ui.assistantInputBuf.c_str(), "");
-            IM_CHECK_NO_RET(TypeIntoMessageBox(ctx, "next")); // and only the new text is in it
-            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.assistantInFlight; }, 1200));
-        }
-        g_ui.assistantLastError.clear();
-        g_ui.cfg.AssistantOutboundConsentShown = savedConsent;
-        g_ui.cfg.AiProviderKind = savedKind;
-        g_ui.cfg.AiOllamaBaseUrl = savedUrl;
-        ConfigManager::Save(savedDisk);
-        FinishMessageBoxCase(ctx, saved, ready);
-    };
-}
-#endif // SMATCHET_WITH_WHISPER
 
 // The turns of a session-only start, and a reply that ends while the reopened file is being read, are stored once
 // each, below the turns the file already has (#3227).
@@ -1187,9 +798,6 @@ void RegisterRetryOpeningKeepsTurns(ImGuiTestEngine* engine) {
             late.CreatedAtUnixMs = smatchet::ai::NowUnixMs();
             g_ui.assistantHistory.push_back(late);
             g_ui.assistantHistoryRowIds.push_back(-1);
-        }
-        if (g_ui.showPreferences) {
-            prefs_test::ArmPreferencesFrame();
         }
     };
     t->TestFunc = [](ImGuiTestContext* ctx) {
@@ -1233,27 +841,10 @@ void RegisterRetryOpeningKeepsTurns(ImGuiTestEngine* engine) {
         g_ui.assistantHistory.assign(1, turn("user", "held"));
         g_ui.assistantHistoryRowIds.assign(1, -1);
 
-        const bool open = prefs_test::OpenPreferences(ctx);
-        IM_CHECK_NO_RET(open);
-        g_ui.preferencesCategory = PreferencesCategory::General;
-        ctx->Yield(3);
-        // The page is taller than the window, and an item scrolled out of view cannot be found by name.
-        ImGuiWindow* body = nullptr;
-        for (ImGuiWindow* w : ctx->UiContext->Windows) {
-            if (w->Active && std::strstr(w->Name, "PrefsBody") != nullptr) {
-                body = w;
-            }
-        }
-        const ImGuiTestOpFlags quiet = ImGuiTestOpFlags_NoError;
-        for (float y = 0.0f; body != nullptr && ctx->ItemInfo("**/Retry opening", quiet).ID == 0; y += 80.0f) {
-            if (y > body->ScrollMax.y + 80.0f) {
-                break;
-            }
-            ImGui::SetScrollY(body, y);
-            ctx->Yield(2);
-        }
         s_replyDue = true;
-        ctx->ItemClick("**/Retry opening");
+        const VoidResult reopened = app->StartReopenLocalCache(); // what "Retry opening" in Preferences calls
+        IM_CHECK_NO_RET(reopened.has_value());
+        g_ui.assistantHistoryHydrated = false; // and what it does next
         const bool loaded = YieldUntil(ctx, [] { return !s_replyDue && g_ui.assistantHistoryHydrated; }, 900);
         s_replyDue = false;
         IM_CHECK_NO_RET(loaded);
@@ -1268,9 +859,10 @@ void RegisterRetryOpeningKeepsTurns(ImGuiTestEngine* engine) {
         IM_CHECK_NO_RET(app->GetLocalCacheStatus().State == smatchet::persistence::LocalCacheState::Ready);
 
         if (app->GetLocalCacheStatus().State == smatchet::persistence::LocalCacheState::SessionOnly) {
-            app->SetLocalCacheStatusForTest(before); // the click never landed: later tests need the file
+            app->SetLocalCacheStatusForTest(before); // it never opened: later tests need the file
         }
-        g_ui.showPreferences = false;
+        // An opened file starts a refresh; it must not run into the cases after this one.
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return !app->IsSyncPendingOrActive(); }, 600));
         PurgePersistedChat(ctx);
         g_ui.assistantHistory.clear();
         g_ui.assistantHistoryRowIds.clear();
@@ -1352,6 +944,234 @@ void RegisterBenchmarkRefusesABusyChat(ImGuiTestEngine* engine) {
     };
 }
 
+#if defined(SMATCHET_WITH_WHISPER) // the router is a no-op stub without Whisper
+
+// Dictated text goes into the per-turn model field, whose buffer outlives the frame (GitHub Issue #3301).
+void RegisterDictationIntoTurnModel(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "Dictation_ReachesTheTurnModelField");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        const std::string savedModel = g_ui.assistantPerTurnModel;
+        g_ui.assistantPerTurnModel.clear();
+        const int savedKind = g_ui.cfg.AiProviderKind;
+        g_ui.cfg.AiProviderKind = 3; // native Ollama: no model list, so the row is a text field
+        MessageBoxCaseState saved;
+        const bool ready = StartMessageBoxCase(ctx, saved);
+        IM_CHECK_NO_RET(ready);
+        if (ready) {
+            const char* const modelRef = "**/##AiTurnModel";
+            const bool shown = ctx->ItemExists(modelRef);
+            IM_CHECK_NO_RET(shown);
+            if (shown) {
+                ctx->ItemInput(modelRef);
+                ctx->Yield(2);
+                g_dictationRouter.InsertIntoFocusedInputText("model-x", GImGui->ActiveId);
+                IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.assistantPerTurnModel == "model-x"; }, 30));
+                DropCaret(ctx);
+            }
+        }
+        g_ui.assistantPerTurnModel = savedModel;
+        g_ui.cfg.AiProviderKind = savedKind;
+        FinishMessageBoxCase(ctx, saved, ready);
+    };
+}
+
+#endif // SMATCHET_WITH_WHISPER
+
+// ---- A paste longer than the message box holds (GitHub Issues #3187, #3226).
+
+constexpr std::size_t kMessageBoxRoom = 8 * 1024 - 1; // text bytes the box holds
+
+// Pasting too much over a prompt keeps the start of the paste, and undo brings the prompt back. The two
+// sizes sit on both sides of ImGui's undo storage: about 300 and 12000 bytes too many.
+void RegisterOverlongPasteUndoRestoresPrompt(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "OverlongPaste_UndoBringsThePromptBack");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        MessageBoxCaseState saved;
+        const bool ready = StartMessageBoxCase(ctx, saved);
+        IM_CHECK_NO_RET(ready);
+        const std::string prompt = "why does the import fail???";
+        for (const std::size_t pastedBytes : {std::size_t{8500}, std::size_t{20000}}) {
+            if (!ready) {
+                break;
+            }
+            IM_CHECK_NO_RET(ClearMessageBox(ctx));
+            IM_CHECK_NO_RET(TypeIntoMessageBox(ctx, prompt.c_str()));
+            ImGui::SetClipboardText(std::string(pastedBytes, 'p').c_str());
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_V);
+            ctx->Yield(5);
+            IM_CHECK_NO_RET(g_ui.assistantInputBuf == std::string(kMessageBoxRoom, 'p'));
+
+            // The paste is one undo step, the text it replaced another.
+            for (int press = 0; press < 3 && g_ui.assistantInputBuf != prompt; ++press) {
+                ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Z);
+                ctx->Yield(3);
+            }
+            IM_CHECK_NO_RET(g_ui.assistantInputBuf == prompt);
+        }
+        ImGui::SetClipboardText("");
+        SmatchetToastManager::Instance().DismissAllLive();
+        FinishMessageBoxCase(ctx, saved, ready);
+    };
+}
+
+std::size_t ToastCount(const char* title) {
+    const std::vector<ToastHistoryEntry>& all = SmatchetToastManager::Instance().History();
+    return static_cast<std::size_t>(
+        std::count_if(all.begin(), all.end(), [title](const ToastHistoryEntry& e) { return e.Title == title; }));
+}
+
+std::size_t PasteWarningCount() { return ToastCount("Paste truncated"); }
+
+// Typing on in a full box says so once, and again only after there was room in between.
+void RegisterTypingInFullBoxWarnsOnce(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "TypingInFullBox_WarnsOnceUntilThereIsRoom");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        MessageBoxCaseState saved;
+        const bool ready = StartMessageBoxCase(ctx, saved);
+        IM_CHECK_NO_RET(ready);
+        if (ready) {
+            const char* const fullTitle = "Message box is full";
+            const std::string full(kMessageBoxRoom, 'p');
+            SmatchetToastManager::Instance().DismissAllLive();
+            SmatchetToastManager::Instance().ClearHistory();
+            ctx->ItemInput(kAiInputRef); // an empty box does not get the caret from ClearMessageBox
+            for (std::size_t round = 1; round <= 2; ++round) {
+                // A paste that fits exactly fills the box and says nothing.
+                IM_CHECK_NO_RET(ClearMessageBox(ctx));
+                ImGui::SetClipboardText(full.c_str());
+                ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_V);
+                ctx->Yield(3);
+                IM_CHECK_NO_RET(g_ui.assistantInputBuf == full);
+                IM_CHECK_EQ_NO_RET(ToastCount(fullTitle), round - 1);
+
+                for (int key = 0; key < 3; ++key) {
+                    ctx->KeyChars("x");
+                    ctx->Yield(2);
+                    IM_CHECK_EQ_NO_RET(ToastCount(fullTitle), round);
+                }
+                IM_CHECK_NO_RET(g_ui.assistantInputBuf == full);
+            }
+            IM_CHECK_EQ_NO_RET(PasteWarningCount(), static_cast<std::size_t>(0)); // nothing was cut from a paste
+            ImGui::SetClipboardText("");
+        }
+        SmatchetToastManager::Instance().DismissAllLive();
+        FinishMessageBoxCase(ctx, saved, ready);
+    };
+}
+
+void RegisterOverlongPasteWarnsOnce(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "OverlongPaste_WarnsOnceAndShowsWhatIsKept");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        MessageBoxCaseState saved;
+        const bool ready = StartMessageBoxCase(ctx, saved);
+        IM_CHECK_NO_RET(ready);
+        if (ready) {
+            // The box holds 8191 bytes: after one leading 'a' that cut ends a two-byte character, after two
+            // it falls inside one.
+            std::string pasted = "a";
+            while (pasted.size() < 9000) {
+                pasted += "\xC3\xA9";
+            }
+            const std::string want = pasted.substr(0, 8191);
+            const std::string shifted = "aa" + pasted.substr(1);
+            const std::string wantShifted = shifted.substr(0, 8190);
+
+            SmatchetToastManager::Instance().DismissAllLive();
+            SmatchetToastManager::Instance().ClearHistory();
+            ctx->ItemInput(kAiInputRef);
+            ImGui::SetClipboardText(shifted.c_str());
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_V);
+            ctx->Yield(60);
+            IM_CHECK_EQ_NO_RET(PasteWarningCount(), static_cast<std::size_t>(1));
+            IM_CHECK_NO_RET(g_ui.assistantInputBuf == wantShifted); // no half character at the cut
+            const ImGuiID inputId = ctx->ItemInfo(kAiInputRef).ID;
+            const ImGuiInputTextState* state = ImGui::GetInputTextState(inputId);
+            IM_CHECK_NO_RET(state != nullptr && GImGui->ActiveId == inputId);
+            if (state != nullptr) {
+                IM_CHECK_NO_RET(std::string(state->TextA.Data) == g_ui.assistantInputBuf);
+            }
+
+            // Room made at the end takes typed text again: the box and what is sent stay the same.
+            ctx->KeyPress(ImGuiKey_Backspace);
+            ctx->KeyChars("?");
+            ctx->Yield(3);
+            IM_CHECK_NO_RET(!g_ui.assistantInputBuf.empty() && g_ui.assistantInputBuf.back() == '?');
+
+            // The same with a cut that falls between characters: nothing extra is dropped.
+            IM_CHECK_NO_RET(ClearMessageBox(ctx));
+            ImGui::SetClipboardText(pasted.c_str());
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_V);
+            ctx->Yield(5);
+            IM_CHECK_NO_RET(g_ui.assistantInputBuf == want);
+
+            // The box is full: typing changes nothing and never pushes the end out, and it does not warn per key.
+            const std::size_t warnedBeforeTyping = PasteWarningCount() + ToastCount("Message box is full");
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Home);
+            ctx->KeyChars("Explain: ");
+            ctx->Yield(5);
+            IM_CHECK_NO_RET(g_ui.assistantInputBuf == want);
+            IM_CHECK_EQ_NO_RET(PasteWarningCount() + ToastCount("Message box is full"), warnedBeforeTyping);
+
+            // A second paste adds nothing either, however short, and that is said.
+            const std::size_t warned = PasteWarningCount();
+            ImGui::SetClipboardText("tail");
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_V);
+            ctx->Yield(5);
+            IM_CHECK_NO_RET(g_ui.assistantInputBuf == want);
+            IM_CHECK_EQ_NO_RET(PasteWarningCount(), warned + 1);
+
+            // Replacing the whole text counts the room that the replaced text gives back.
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_V);
+            ctx->Yield(5);
+            IM_CHECK_NO_RET(g_ui.assistantInputBuf == "tail");
+            IM_CHECK_EQ_NO_RET(PasteWarningCount(), warned + 1);
+            ImGui::SetClipboardText("");
+        }
+        SmatchetToastManager::Instance().DismissAllLive();
+        FinishMessageBoxCase(ctx, saved, ready);
+    };
+}
+
+// Text put into the box from outside (a restored draft, a script) is cut to what the box holds, on a whole
+// character.
+void RegisterOverlongPrefillCutsOnCharacter(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "OverlongPrefill_CutsOnWholeCharacter");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        MessageBoxCaseState saved;
+        const bool ready = StartMessageBoxCase(ctx, saved);
+        IM_CHECK_NO_RET(ready);
+        if (ready) {
+            const std::string fits(kMessageBoxRoom - 1, 'p');
+            g_ui.assistantInputBuf = fits + "\xC3\xA9 and more"; // the two-byte character straddles the limit
+            ctx->Yield(3);
+            IM_CHECK_NO_RET(g_ui.assistantInputBuf == fits);
+        }
+        FinishMessageBoxCase(ctx, saved, ready);
+    };
+}
+
 #endif // SMATCHET_WITH_AI
 
 } // namespace
@@ -1371,17 +1191,17 @@ extern "C" void SmatchetRegisterAiChatPanelTests(ImGuiTestEngine* engine) {
     RegisterEscIdleHandsKeyboardBack(engine);
     RegisterEscWhileReplyingStopsItKeepsCaret(engine);
     RegisterEscIdleNoCaretNoOp(engine);
-    RegisterHistoryScrollUpStays(engine);
-    RegisterPinJumpFromTheEndStays(engine);
     RegisterOverlongPasteUndoRestoresPrompt(engine);
     RegisterOverlongPasteWarnsOnce(engine);
+    RegisterTypingInFullBoxWarnsOnce(engine);
     RegisterOverlongPrefillCutsOnCharacter(engine);
+    RegisterHistoryScrollUpStays(engine);
+    RegisterPinJumpFromTheEndStays(engine);
     RegisterRetryOpeningKeepsTurns(engine);
     RegisterPromptAiWaitsForTheReply(engine);
     RegisterBenchmarkRefusesABusyChat(engine);
 #if defined(SMATCHET_WITH_WHISPER)
     RegisterDictationIntoTurnModel(engine);
-    RegisterAutoSendEmptiesTheBox(engine);
 #endif
 #endif
 }

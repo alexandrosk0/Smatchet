@@ -43,6 +43,15 @@ CommandResult ScenarioRunner::Start(const std::string& name, const nlohmann::jso
         return r;
     }
 
+    std::unique_ptr<IScenario> scenario = it->second();
+    if (scenario->LocalUserOnly() && IsRemoteControl(ctx)) {
+        LOG_WARN("ScenarioRunner: refused local-user-only scenario '%s' from source=%s", name.c_str(),
+                 CommandSourceString(ctx.Source));
+        return CommandResult::Failure(ErrorCode::Forbidden,
+                                      "Scenario '" + name + "' can only be run by the person using this computer.",
+                                      "Run it from the command line with --spawn.");
+    }
+
     // Dry-run: return what the scenario would do without running it.
     if (ctx.DryRun) {
         return CommandResult::Success({{"wouldDo", {{"scenario", name}, {"args", args}}}});
@@ -80,8 +89,6 @@ CommandResult ScenarioRunner::Start(const std::string& name, const nlohmann::jso
     // hit this while debugging). Unlink before scenario starts so the poller
     // can only ever see the result of this run.
     std::remove(outPath_.c_str());
-
-    std::unique_ptr<IScenario> scenario = it->second();
 
     // DR7: a scenario is already running when this Start arrives. Tear the
     // outgoing one down through the normal Cancel path FIRST. Cancel drives its

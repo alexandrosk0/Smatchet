@@ -94,6 +94,7 @@ class AiHttpFixture {
         perChunkSleepMs_ = perChunkSleepMs;
         errorStatus_ = 0;
         errorBody_.clear();
+        silenceMs_ = 0;
     }
 
     /// Script a hard HTTP error (e.g. 401) whose body is served verbatim — used
@@ -103,6 +104,7 @@ class AiHttpFixture {
         errorStatus_ = status;
         errorBody_ = body;
         chunks_.clear();
+        silenceMs_ = 0;
     }
 
     /// Script a 200 response with these exact chunks, then a normal end of the body.

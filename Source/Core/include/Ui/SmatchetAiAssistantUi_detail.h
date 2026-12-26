@@ -11,7 +11,7 @@
 #include "AiContextBuilder.h"
 #include "AiTypes.h"
 #include "GridPane.h"
-#include "StringUtil.h"
+#include "Ui/AiComposerPure.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -89,7 +89,7 @@ inline std::string AiPinPreview(const std::string& body) {
         }
     }
     if (preview.size() > kMax) {
-        preview.resize(Utf8PrefixLength(preview, kMax));
+        preview.resize(AiWholeCharBytes(preview, kMax));
         preview.append("...");
     }
     return preview;

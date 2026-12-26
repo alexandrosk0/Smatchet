@@ -9,9 +9,11 @@
 
 #include "WhisperPreferencesPage.h"
 
+#include "CappedHttpRequest.h"
 #include "ConfigManager.h"
 #include "Ui/PreferencesSectionChrome.h"
 #include "Ui/SmatchetSecretInput.h"
+#include "Ui/ActionKeysPure.h"        // KeybindingRowSuffix
 #include "Ui/SmatchetHotkeyCapture.h" // shared capture + conflict check (#81)
 #include "Ui/ImGuiHotkey.h"
 #include "Commands/IAppThreading.h"
@@ -57,6 +59,7 @@ namespace {
 struct WhisperPrefsTabState {
     // Hotkey capture.
     bool capturing = false;
+    int lastDrawnFrame = -1; ///< a capture left armed when the page was closed is dropped on return
     std::string hotkeyError;
     // An in-app shortcut on the same combo (#81): both fire, so the row says which one.
     std::string hotkeyConflict;
@@ -291,9 +294,11 @@ void CommitCapturedHotkey(WhisperPlugin& plugin, UiDrawSession& d, WhisperPrefsT
         LOG_INFO("Whisper preferences: hot rebind applied to '%s'", newDescriptor.c_str());
         // The global hook swallows its combo before the app sees it, so a Shortcuts action on the same combo stops
         // firing while push-to-talk holds it: say which action that is.
-        const std::string clash =
-            smatchet::ui::FindKeybindingConflict(d.cfg.Keybindings.Bindings, imguiCombo, std::string(), std::string());
+        std::string clashArgs;
+        std::string clash = smatchet::ui::FindKeybindingConflict(d.cfg.Keybindings.Bindings, imguiCombo, std::string(),
+                                                                 std::string(), &clashArgs);
         if (!clash.empty()) {
+            clash += smatchet::ui::KeybindingRowSuffix(clash, clashArgs); // two rows can share one command
             state.hotkeyConflict = SmatchetLocalization::Format(
                 "whisper.preferences.hotkeyConflictTaken",
                 "Push-to-talk takes this combo: the Shortcuts action \"%s\" will not run.", clash.c_str());
@@ -313,6 +318,13 @@ void DrawWhisperHotkey(WhisperPlugin& plugin, UiDrawSession& d, WhisperPrefsTabS
         std::snprintf(state.hotkeyDisplay, sizeof(state.hotkeyDisplay), "%s", d.cfg.WhisperHotkey.c_str());
         state.hotkeyDisplaySeeded = true;
     }
+
+    const int frame = ImGui::GetFrameCount();
+    if (state.capturing && state.lastDrawnFrame >= 0 && frame - state.lastDrawnFrame > 1) {
+        state.capturing = false; // the page was away: the user is not pressing a combo for it any more
+        state.hotkeyError.clear();
+    }
+    state.lastDrawnFrame = frame;
 
     if (!state.capturing) {
         ImGui::TextDisabled("%s", state.hotkeyDisplay);
@@ -411,9 +423,11 @@ void DrawWhisperTestConnection(IAppThreading& app, UiDrawSession& d, WhisperPref
                 try {
                     /* PILLAR2_WORKER_ONLY */ // est-latency: ~15000ms — enclosing background task
                                               // (LaunchBackgroundTask); 15s total timeout.
-                    cpr::Response r = cpr::Get(cpr::Url{"https://api.openai.com/v1/models"},
-                                               cpr::Header{{"Authorization", std::string("Bearer ") + resolvedKey}},
-                                               cpr::ConnectTimeout{5000}, cpr::Timeout{15000});
+                    const cpr::Response r = SendWithAnswerLimit([&](const cpr::WriteCallback& writeCb) {
+                        return cpr::Get(cpr::Url{"https://api.openai.com/v1/models"},
+                                        cpr::Header{{"Authorization", std::string("Bearer ") + resolvedKey}},
+                                        cpr::ConnectTimeout{5000}, cpr::Timeout{15000}, writeCb);
+                    });
                     if (r.error.code != cpr::ErrorCode::OK) {
                         errMsg = std::string("transport: ") + r.error.message;
                     } else if (r.status_code < 200 || r.status_code >= 300) {
@@ -842,7 +856,7 @@ void DrawWhisperAdvancedRows(UiDrawSession& d) {
         MarkPrefsDirty(d);
     }
 
-    // Max clip length: int input with explicit clamp on edit. 0 = unlimited.
+    // Max clip length: int input with explicit clamp on edit. 0 = no limit while the key is held.
     if (d.prefsFilter.ShowSetting("ai_voice.dictation.max_clip")) {
         int maxClip = d.cfg.WhisperMaxClipSec;
         ImGui::TextUnformatted(SmatchetLocalization::T("whisper.preferences.maxClipSec.label", "Max clip length:"));
@@ -859,8 +873,15 @@ void DrawWhisperAdvancedRows(UiDrawSession& d) {
         ImGui::SameLine();
         ImGui::TextDisabled("%s", SmatchetLocalization::T("whisper.preferences.maxClipSec.unit", "seconds"));
         ImGui::SameLine();
-        ImGui::TextDisabled("%s",
-                            SmatchetLocalization::T("whisper.preferences.maxClipSec.hint", "(0 = unlimited; max 600)"));
+        ImGui::TextDisabled("%s", SmatchetLocalization::T("whisper.preferences.maxClipSec.hint",
+                                                          "(0 = no limit while you hold the key; max 600)"));
+    }
+
+    if (d.prefsFilter.ShowSetting("ai_voice.dictation.tap_toggle") &&
+        ImGui::Checkbox(SmatchetLocalization::T("whisper.preferences.tapToggle.label",
+                                                "Tap the hotkey to start and stop recording"),
+                        &d.cfg.WhisperTapToToggle)) {
+        MarkPrefsDirty(d);
     }
 
     if (d.prefsFilter.ShowSetting("ai_voice.dictation.auto_send") &&

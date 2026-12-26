@@ -86,6 +86,11 @@ class IScenario {
     /// that otherwise dominate p99 and trip the absolute ceiling are dropped.
     /// See tooling.md `p99-gate-warmup-frame-exclusion`.
     virtual int WarmupFrames() const { return 0; }
+
+    /// True for a scenario that does something only the person at this computer may do: Start refuses it to an MCP
+    /// client and a script. A scenario dispatches its commands as CommandSource::Internal, so a command's own check of
+    /// the caller does not hold inside one.
+    virtual bool LocalUserOnly() const { return false; }
 };
 
 /// Owns the active scenario instance, drives it from SmatchetUI::Draw, and

@@ -1,4 +1,4 @@
-- 2026-11-16 · input-ux-w2-text-field · [debt] · P2 — Text-field migration stopped at other branches' plan-locks; its tests sit in neighbouring files
+- 2026-11-16 · input-ux-w2-text-field · [debt] · P2 — Text-field migration stopped at files other branches were editing
 
 Details:
 The shared text field (`Source/Core/include/Ui/SmatchetInput.h`, plan `docs/plans/input-ux-w2-text-field.md`)
@@ -6,23 +6,14 @@ shipped with Preferences (Tracker credential rows, templates, Annotate), the ico
 and the toolbar editor migrated. These surfaces were left on raw `InputText` because their files were
 held by another branch's plan-lock when it was written (no lock override was used):
 
-- Grid inline text edit, 512 B buffer, commit refused when the stored value is longer (#36):
-  `Source/Core/include/SpreadsheetState.h` (`EditBuffer`) and `Source/Core/src/TicketFieldEditor.cpp`.
 - Suggestion popup for fields other than the view JQL editor (#10): `SmatchetViewsDashboardUi_widgets.cpp`.
 - Every buffer that lives in `Source/Core/include/Ui/SmatchetUiSession.h` still goes through
   `SmatchetInput::TextBuf` (fixed buffer, byte counter, select-all, trim), not `std::string`: the
   Preferences search box (64 B, #2), the tracker credential buffers, the view name buffer.
 - Offline conflict resolver: `conflictResolveBuf` (64 KiB / 8 KiB, #112) is in `SmatchetUiSession.h`.
 
-Tests: the doctest cases for `SmatchetInputPure.h` are in `tests/Core/SmatchetWorklogSubmitPure.test.cpp`
-and the bucket-E tests for the text field are in `tests/ui/tracker_first_run_setup.test.cpp` (probe window and
-Preferences Email row) and `tests/ui/toolbar_append_cache_cue.test.cpp` (icon picker), because a new test
-file needs `tests/CMakeLists.txt`, `tests/ui/CMakeLists.txt` and `tests/ui/ui_tests_registry.cpp`, all locked.
-
 Concrete next action:
-When those locks release, move the cases to `tests/Core/SmatchetInputPure.test.cpp`,
-`tests/ui/text_field.test.cpp` and `tests/ui/icon_picker.test.cpp` (with their registry entries), then
-migrate each surface above to `SmatchetInput::Text` and delete the matching bullet here.
+When those files are free, migrate each surface above to `SmatchetInput::Text` and delete the matching bullet here.
 
 2026-11-20 review: the plan-locks are gone, and the view rename (#5) landed
 (`SmatchetViewsDashboardUi.cpp`, input UX Wave 2 lock-deferrals PR). Of what is left, these wait on open PRs:
@@ -37,7 +28,7 @@ focus (#3) and the suggestion popup (#10): no open PR touches their files.
 (`docs/plans/shipped/input-ux-w2-surface-leftovers.md`); their bullets are gone. `SmatchetUiSession.h` is held by
 the `bulk-status-allowed-transitions` plan-lock and `tests/CMakeLists.txt`, `tests/ui/CMakeLists.txt` and
 `tests/ui/ui_tests_registry.cpp` by `input-ux-w3-grid-s2`, so the test moves and the session buffers still wait;
-the grid inline edit (#36) stays here: Wave 3 (`docs/plans/shipped/input-ux-w3-grid-spreadsheet.md`) left it out. When `SmatchetUiSession.h` is
+the grid inline edit (#36) stayed here then: Wave 3 (`docs/plans/shipped/input-ux-w3-grid-spreadsheet.md`) left it out. When `SmatchetUiSession.h` is
 free, also move the view-rename start latch (`s_titleWasEditing`, a static in `drawViewsEditorHeader`) onto
 `UiDrawSession` beside `viewsTitleEditing` and reset both in `LoadBuffersFromView` (CodeRabbit nitpick on the
 lock-deferrals PR #2463).
@@ -47,5 +38,17 @@ lock-deferrals PR #2463).
 comment box, worklog description, AI composer, Quick Create and new-issue description. The comment box, the test
 registry and both CMake test lists wait on the `att-w3-s7b-comments` plan-lock.
 
+Dictated text goes in at the caret, or over the selection, only in fields on a fixed buffer. A `std::string` field
+gets it at the end (`SmatchetLocalizedImGui::TakeDictatedText`), and so do the long-text editor and the command palette
+search, which register their buffer without a caret (`TicketFieldEditor_Modal.cpp`, `CommandPaletteUi.cpp`). Give the
+string fields the caret before the composers move, or the composers lose it. The palette also registers without an item
+id, so while the AI panel is a hidden dock tab the router falls back to the AI input and the palette gets nothing;
+registering it with its id fixes that.
+
+2026-12-25 review: the test moves are done (`tests/Core/SmatchetInputPure.test.cpp`, `tests/ui/text_field.test.cpp`,
+`tests/ui/icon_picker.test.cpp`; the Preferences Email row stays in `tests/ui/tracker_first_run_setup.test.cpp`, whose
+setup helpers it needs), so the notes above about them are history. The grid inline edit (#36) is done too: it edits a
+`std::string` of any length, and its bullet is gone. No open PR edits the file of the suggestion popup (#10).
+
 Status: open
-Last-reviewed: 2026-12-22
+Last-reviewed: 2026-12-25

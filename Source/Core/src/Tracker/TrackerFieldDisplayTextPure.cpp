@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <set>
 #include <utility>
 
 namespace tracker_field_text {
@@ -52,13 +53,18 @@ bool TakesRecord(const TrackerField& field) {
 
 std::string OptionKey(const TrackerFieldOption& option) { return option.Id.empty() ? option.Value : option.Id; }
 
-// The id `text` stands for. An id is kept as given: a status merged from several workflows answers to more than one.
+// The id `text` stands for. The caller has refused a name that several options share (IsAmbiguousName).
+// An id is kept as given: a status merged from several workflows answers to more than one.
 bool FindOptionValue(const TrackerField& field, const std::string& text, std::string& out) {
     const TrackerFieldOption* const option = tracker_field_options::FindByIdOrName(field.AllowedValueOptions, text);
     if (option == nullptr) {
         return false;
     }
-    out = option->HasId(text) ? text : OptionKey(*option);
+    if (option->HasId(text)) {
+        out = text;
+        return true;
+    }
+    out = OptionKey(*option);
     return true;
 }
 
@@ -113,7 +119,7 @@ class ValueSplitter {
             return ValuesResult::Err("a value is not one of the options of '" + field_.Id + "'");
         }
         if (ways > 1) {
-            return ValuesResult::Err("the commas in the text can be read in more than one way for '" + field_.Id + "'");
+            return ValuesResult::Err("the text can be read in more than one way for '" + field_.Id + "'");
         }
         std::vector<std::string> values;
         for (std::size_t at = 0; at < starts_.size(); at += runs_[at].Pieces) {
@@ -137,23 +143,27 @@ class ValueSplitter {
         return TrimCopy(text_.substr(starts_[first], end - starts_[first]));
     }
 
-    bool ReadRun(std::size_t first, std::size_t pieces, bool allowUnmapped, std::string& out) const {
+    // How many values the run can mean, counted up to 2 (a name that several options share); `out` gets the value of 1.
+    std::size_t ReadRun(std::size_t first, std::size_t pieces, bool allowUnmapped, std::string& out) const {
         const std::string piece = PieceText(first, pieces);
         if (piece.empty()) {
             out.clear();
-            return pieces == 1;
+            return pieces == 1 ? 1 : 0;
+        }
+        if (tracker_field_options::IsAmbiguousName(field_.AllowedValueOptions, piece)) {
+            return 2;
         }
         if (FindOptionValue(field_, piece, out)) {
-            return true;
+            return 1;
         }
         if (!allowUnmapped || pieces != 1 || !CanSendUnmapped(field_, piece, ref_)) {
-            return false;
+            return 0;
         }
         if (IsComponentField(field_) && starts_.size() > 1) {
-            return false; // a component name may hold a comma, so this piece may be part of one
+            return 0; // a component name may hold a comma, so this piece may be part of one
         }
         out = piece;
-        return true;
+        return 1;
     }
 
     // Fills `runs_` with one grouping and returns how many there are, counted up to 2.
@@ -166,10 +176,12 @@ class ValueSplitter {
             const std::size_t longest = (std::min)(longestRun_, count - first);
             for (std::size_t pieces = 1; pieces <= longest; ++pieces) {
                 std::string value;
-                if (ways[first + pieces] == 0 || !ReadRun(first, pieces, allowUnmapped, value)) {
+                const std::size_t meanings =
+                    ways[first + pieces] == 0 ? 0 : ReadRun(first, pieces, allowUnmapped, value);
+                if (meanings == 0) {
                     continue;
                 }
-                ways[first] = (std::min)(ways[first] + ways[first + pieces], static_cast<std::size_t>(2));
+                ways[first] = (std::min)(ways[first] + meanings * ways[first + pieces], static_cast<std::size_t>(2));
                 runs_[first].Pieces = pieces;
                 runs_[first].Value = std::move(value);
             }
@@ -185,39 +197,45 @@ class ValueSplitter {
     std::size_t longestRun_ = 1;      // most pieces one option name spans
 };
 
-const TrackerFieldOption* FindTopLevel(const std::vector<TrackerFieldOption>& options, const std::string& idOrName) {
-    auto it = std::find_if(options.begin(), options.end(), [&](const auto& option) { return option.HasId(idOrName); });
-    if (it == options.end()) {
-        it = std::find_if(options.begin(), options.end(), [&](const auto& option) { return option.HasName(idOrName); });
+// The options `idOrName` can mean, children left out: the one with that id, else every one with that name.
+std::vector<const TrackerFieldOption*> FindTopLevel(const std::vector<TrackerFieldOption>& options,
+                                                    const std::string& idOrName) {
+    std::vector<const TrackerFieldOption*> named;
+    for (const TrackerFieldOption& option : options) {
+        if (option.HasId(idOrName)) {
+            return {&option};
+        }
+        if (option.HasName(idOrName)) {
+            named.push_back(&option);
+        }
     }
-    return it == options.end() ? nullptr : &*it;
+    return named;
 }
 
 ValuesResult CascadingValue(const TrackerField& field, const std::string& text) {
-    std::vector<std::string> readings;
-    if (const TrackerFieldOption* const parent = FindTopLevel(field.AllowedValueOptions, text)) {
-        readings.push_back(OptionKey(*parent));
+    std::set<std::string> readings;
+    for (const TrackerFieldOption* const parent : FindTopLevel(field.AllowedValueOptions, text)) {
         if (parent->HasId(text)) {
-            return ValuesResult::Ok(std::move(readings));
+            return ValuesResult::Ok(std::vector<std::string>{OptionKey(*parent)});
         }
+        readings.insert(OptionKey(*parent));
     }
     // A name can hold the separator itself, so every place it occurs is tried.
     const std::string separator = " > ";
     for (std::size_t at = text.find(separator); at != std::string::npos; at = text.find(separator, at + 1)) {
-        const TrackerFieldOption* const parent = FindTopLevel(field.AllowedValueOptions, TrimCopy(text.substr(0, at)));
-        if (parent == nullptr) {
-            continue;
-        }
-        if (const TrackerFieldOption* const child =
-                FindTopLevel(parent->Children, TrimCopy(text.substr(at + separator.size())))) {
-            readings.push_back(OptionKey(*parent) + kCascadingSeparator + OptionKey(*child));
+        const std::string childText = TrimCopy(text.substr(at + separator.size()));
+        for (const TrackerFieldOption* const parent :
+             FindTopLevel(field.AllowedValueOptions, TrimCopy(text.substr(0, at)))) {
+            for (const TrackerFieldOption* const child : FindTopLevel(parent->Children, childText)) {
+                readings.insert(OptionKey(*parent) + kCascadingSeparator + OptionKey(*child));
+            }
         }
     }
     if (readings.size() > 1) {
         return ValuesResult::Err("the text names more than one option of '" + field.Id + "'");
     }
     return readings.empty() ? ValuesResult::Err("the value is not one of the options of '" + field.Id + "'")
-                            : ValuesResult::Ok(std::move(readings));
+                            : ValuesResult::Ok(std::vector<std::string>(readings.begin(), readings.end()));
 }
 
 } // namespace
@@ -236,6 +254,10 @@ ValuesResult ValuesFromText(const TrackerField& field, const std::string& text, 
     }
     if (field.Family == TrackerFieldFamily::CascadingSelect) {
         return CascadingValue(field, trimmed);
+    }
+    // Refused before a fallback could send the name as text: BuildValue would take the first option of that name.
+    if (tracker_field_options::IsAmbiguousName(field.AllowedValueOptions, trimmed)) {
+        return ValuesResult::Err("several options of '" + field.Id + "' share the name");
     }
     std::string value;
     if (FindOptionValue(field, trimmed, value)) {

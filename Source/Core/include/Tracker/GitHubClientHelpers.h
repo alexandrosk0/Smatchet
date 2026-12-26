@@ -24,6 +24,10 @@ struct ParsedIssueKey {
     std::int64_t Number = 0;
 };
 
+/// True for text that can stand as an owner or repository name in a request path: letters, digits, '-', '_' and '.',
+/// but not "." or "..", which would move the request to another path.
+bool IsGitHubNameSegment(const std::string& name);
+
 /// Parse a canonical GitHub issue key of the form `owner/repo#N` (e.g.
 /// `alexandrosk0/Smatchet#42`). Strict — exactly one `/` separates owner from
 /// repo, exactly one `#` separates repo from number, the number is a positive

@@ -70,7 +70,7 @@ done
 [ -n "$out" ] && base64 -d > "$out" <<'PNG'
 iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC
 PNG
-echo '{"data":{"captureRequested":true}}'
+echo '{"command":"scenario.run","data":{"captureRequested":true}}'
 exit 0
 STUB
     fi

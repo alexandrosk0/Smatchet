@@ -72,6 +72,8 @@ std::unique_ptr<IAiClient> MakeModelChangeStub(AiProvider /*provider*/) {
 // providerKind: 1 = Anthropic, 4 = DeepSeek (AiTypes.h AiProvider enum).
 void ChooseProvider(int providerKind) {
     g_ui.cfg.AiProviderKind = providerKind;
+    g_ui.cfg.AiBaseUrl.clear(); // an earlier test may have left an address that this provider refuses
+    g_ui.cfg.AiDeepSeekBaseUrl.clear();
     g_ui.cfg.AiModelAnthropic = "claude-sonnet-4-6";
     g_ui.cfg.AiModelDeepSeek = "deepseek-chat";
     g_ui.cfg.AiAnthropicApiKey = "stub-key";
@@ -138,6 +140,15 @@ void RegisterModelChangeKeepsHistory(ImGuiTestEngine* engine) {
         AiClientFactory::SetTestOverride(&MakeModelChangeStub);
         const TrackerConfig savedCfg = g_ui.cfg;
 
+        // assistantHistoryHydrated stays false so the final-delta commit does
+        // NOT enqueue SQLite persist ops (keeps the test off the cache layer).
+        g_ui.assistantHistoryHydrated = false;
+
+        // The controller remembers the last turn's model for the whole session, and a test that ran before this
+        // one may have left any. A turn under DeepSeek makes the first one below a change.
+        ChooseProvider(4 /* DeepSeek */);
+        DriveTurnAndSettle(ctx, *app, ctrl, "warm-up turn under deepseek");
+
         // Reset the assistant session to a known baseline, then seed one stub
         // assistant message so there is prior history for the model change to
         // keep.
@@ -146,10 +157,6 @@ void RegisterModelChangeKeepsHistory(ImGuiTestEngine* engine) {
         g_ui.assistantStreamBuf.clear();
         g_ui.assistantLastError.clear();
         g_ui.assistantInFlight = false;
-        // assistantHistoryHydrated stays false so the final-delta commit does
-        // NOT enqueue SQLite persist ops (keeps the test off the cache layer).
-        g_ui.assistantHistoryHydrated = false;
-
         AiMessage seeded;
         seeded.Role = "assistant";
         seeded.Content = "seeded-prior-turn";

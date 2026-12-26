@@ -653,6 +653,27 @@ static void RegisterLongTextUntouchedEscCloses(ImGuiTestEngine* engine) {
     };
 }
 
+// OfflineFirst/LongText_CtrlBMarksTheSelection: Ctrl+B and Ctrl+I mark the text in the long-text editor too, the
+// change counts as an edit, and Ctrl+Z takes it back.
+static void RegisterLongTextFormatKeys(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "LongText_CtrlBMarksTheSelection");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        const auto text = []() { return std::string(SmatchetTest_GetLongTextEditorSnapshot().Buffer.c_str()); };
+        OpenLongTextForTest(*app, "seed text");
+        ctx->Yield(4);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_B);
+        IM_CHECK_NO_RET(YieldUntil(ctx, 30, [&]() { return text() == "**seed text**"; }));
+        IM_CHECK_NO_RET(SmatchetTest_GetLongTextEditorSnapshot().Dirty);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_I);
+        IM_CHECK_NO_RET(YieldUntil(ctx, 30, [&]() { return text() == "***seed text***"; }));
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Z);
+        IM_CHECK_NO_RET(YieldUntil(ctx, 30, [&]() { return text() == "**seed text**"; }));
+        CloseLongTextForTest(ctx);
+    };
+}
+
 // OfflineFirst/LongText_EscWithTextAsksAndKeeps: the editor opens with the caret in it; Esc with typed
 // text asks first, Esc again keeps editing, and the caret is back where it was.
 static void RegisterLongTextEscWithTextAsksAndKeeps(ImGuiTestEngine* engine) {
@@ -819,7 +840,8 @@ static void RegisterCommentsDraftSurvivesReplace(ImGuiTestEngine* engine) {
 // text. The router writes the buffer without an edit event, so a draft kept only on IsItemEdited would
 // miss it, and a stale draft would come back after the comment was posted. A key typed after the splice
 // keeps the dictated text: the frame's one drain (#2458) has the box re-read its buffer, and the box has
-// no drain of its own, so without it ImGui's own copy of the text would be written back.
+// no drain of its own, so without it ImGui's own copy of the text would be written back. Dictated text lands at
+// the caret, or over the selection.
 static void RegisterCommentsDictatedTextIsKept(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "Comments_DictatedTextIsKeptAsDraft");
     t->TestFunc = [](ImGuiTestContext* ctx) {
@@ -834,8 +856,26 @@ static void RegisterCommentsDictatedTextIsKept(ImGuiTestEngine* engine) {
         ctx->KeyChars("!");
         ctx->Yield(2);
 
+        IM_CHECK_STR_EQ_NO_RET(GetCommentsModalSnapshotForTests().PostDraft.c_str(), "typed and dictated!");
+
+        // At a caret inside the text the words land there, and typing goes on right after them.
+        ctx->KeyPress(ImGuiKey_Home);
+        ctx->KeyPress(ImGuiKey_RightArrow, 5);
+        ctx->Yield(2);
+        g_dictationRouter.InsertIntoFocusedInputText(", said", GImGui->ActiveId);
+        ctx->Yield(3);
+        ctx->KeyChars(",");
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(GetCommentsModalSnapshotForTests().PostDraft.c_str(), "typed, said, and dictated!");
+
+        // Over a selection they replace it.
+        ctx->KeyPress(ImGuiKey_LeftArrow | ImGuiMod_Shift, 7);
+        ctx->Yield(2);
+        g_dictationRouter.InsertIntoFocusedInputText(" words", GImGui->ActiveId);
+        ctx->Yield(3);
+
         const std::string box = GetCommentsModalSnapshotForTests().PostDraft;
-        IM_CHECK_STR_EQ_NO_RET(box.c_str(), "typed and dictated!");
+        IM_CHECK_STR_EQ_NO_RET(box.c_str(), "typed words and dictated!");
         smatchet::drafts::DraftEntry stored;
         IM_CHECK_NO_RET(smatchet::drafts::Get("comments", CommentsDraftScopeForTest(*app, "OFF-1"), stored));
         IM_CHECK_STR_EQ_NO_RET(stored.Text.c_str(), box.c_str());
@@ -1203,6 +1243,7 @@ extern "C" void SmatchetRegisterFieldViewerModalTests(ImGuiTestEngine* engine) {
     RegisterCommentsPostButtonNamesKey(engine);
     RegisterLongTextUntouchedEscCloses(engine);
     RegisterLongTextEscWithTextAsksAndKeeps(engine);
+    RegisterLongTextFormatKeys(engine);
     RegisterLongTextCancelAsksDiscardCloses(engine);
     RegisterLongTextTitleBarCloseKeepsText(engine);
     RegisterCommentsDraftSurvivesReplace(engine);

@@ -146,6 +146,8 @@ void CheckOneBaseUrl(PrefsValidation& v, const std::string& url, const char* fie
 // the page nor used by the request.
 void CheckBaseUrls(PrefsValidation& v, const TrackerConfig& cfg, AiProvider provider) {
     const pure::EndpointPolicy policy = EndpointPolicyForProvider(cfg, provider);
+    // Only the field the provider reads (as in BuildClientConfig): the policy is that provider's, so another
+    // provider's leftover address would be judged by the wrong one.
     if (provider == AiProvider::DeepSeek) {
         CheckOneBaseUrl(v, cfg.AiDeepSeekBaseUrl, PrefsFieldKey::kAiDeepSeekBaseUrl, "DeepSeek base URL", policy);
     } else if (provider == AiProvider::OllamaNative ||

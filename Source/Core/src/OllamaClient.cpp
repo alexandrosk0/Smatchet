@@ -2,6 +2,7 @@
 
 #include "AiChatHttp.h"
 #include "AiErrorRedact.h"
+#include "AiProbeRequest.h"
 #include "AiNdjsonParser.h"
 #include "AiWireIntrospect.h"
 #include "AiWirePure.h"
@@ -101,9 +102,7 @@ std::string OllamaClient::ProbeReachability(const AiClientConfig& cfg) {
     // installed models. A 200 with a JSON body confirms reachability.
     const std::string url = JoinUrl(ResolveBaseUrl(cfg), "/api/tags");
     cpr::Header headers{{"Accept", "application/json"}};
-    cpr::Response r = cpr::Get(cpr::Url{url}, headers, cpr::Redirect{smatchet::ai::pure::kAiFollowRedirects, false},
-                               cpr::ConnectTimeout{cfg.ConnectTimeoutMs}, cpr::Timeout{cfg.TotalTimeoutMs});
-    NetworkUsageTracker::Instance().Record(HttpTrafficKind::Ai, NetworkUsageTracker::kEstimatedGetUploadBytes, r);
+    const cpr::Response r = SendAiProbeGet(url, headers, cfg);
     if (r.error.code != cpr::ErrorCode::OK)
         return std::string("transport: ") + r.error.message;
     if (r.status_code < 200 || r.status_code >= 300)

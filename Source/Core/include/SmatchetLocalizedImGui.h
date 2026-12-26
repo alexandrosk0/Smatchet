@@ -108,17 +108,13 @@ inline bool Combo(const char* label, int* current_item, const char* (*getter)(vo
 // InputTextWithHint call registers its buffer with the dictation router for
 // the lifetime of the widget's focus. Registration is idempotent (re-asserting
 // each frame is cheap) and the router's stub TU exports the same symbol as a
-// no-op shell, so call sites need no SMATCHET_WITH_WHISPER ifdefs. Cursor is
-// passed as nullptr — ImGui does not expose a per-widget byte cursor through
-// the C++14 surface; insertion lands at end-of-content, which is correct for
-// the four target surfaces (AI Assistant input, Command Palette filter,
-// long-text editor, focused-InputText catch-all). Tighter splice-at-cursor
-// for the multiline editor lands when an ImGuiInputTextCallback wire-up is
-// added (Phase E or later).
+// no-op shell, so call sites need no SMATCHET_WITH_WHISPER ifdefs. The hook
+// also hands over the active field's caret or selection, so dictated text lands there; a field that is
+// focused but not being edited gets it at the end.
 // Defined out-of-line in SmatchetDictationHook.cpp (debt 2026-05-18) so this hot,
 // ~45-includer header carries only the declaration — the body's ImGui item-state
 // queries (IsItemActive / IsItemFocused / GetItemID) stay out of every TU that
-// merely draws a localized widget. Behaviour is identical to the prior inline body.
+// merely draws a localized widget.
 void HookDictationOnLastItem(char* buf, std::size_t buf_size);
 
 // The same for a field over a std::string, in two halves around its draw. Before: appends the dictated text
@@ -126,6 +122,10 @@ void HookDictationOnLastItem(char* buf, std::size_t buf_size);
 // `value`. After: keeps the last item registered while it has the caret and drops it once it has not.
 bool TakeDictatedText(ImGuiID itemId, std::string& value);
 void HookStringDictationOnLastItem(ImGuiID itemId);
+
+// Puts dictated text into the field that has the caret. Fields that are no longer on screen are forgotten first, so
+// the text goes to the Assistant instead of into a field the user cannot see. UI thread.
+void InsertDictatedText(const std::string& text);
 
 // The one drain of the dictation router's pending reload (#2458). A splice into the active field writes its
 // buffer, but ImGui edits its own copy of an active field's text and would write that back on the next
@@ -151,6 +151,10 @@ inline bool InputTextMultiline(const char* label, char* buf, size_t buf_size, co
     HookDictationOnLastItem(buf, buf_size);
     return result;
 }
+
+/// InputTextMultiline with a dim `hint` while the field is empty. `hint` is shown as given (already localized).
+bool InputTextMultilineWithHint(const char* label, const char* hint, char* buf, size_t buf_size, const ImVec2& size,
+                                ImGuiInputTextFlags flags, ImGuiInputTextCallback callback, void* user_data);
 
 inline bool InputTextWithHint(const char* label, const char* hint, char* buf, size_t buf_size,
                               ImGuiInputTextFlags flags = 0, ImGuiInputTextCallback callback = nullptr,

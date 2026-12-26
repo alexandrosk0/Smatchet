@@ -428,7 +428,7 @@ EndpointVerdict SanitizeAiEndpointUrl(const std::string& url, const EndpointPoli
             return v6;
     }
 
-    // Loopback is auto-exempt ONLY for unpinned providers (Ollama / DeepSeek):
+    // Loopback is auto-exempt ONLY for the local providers (Ollama):
     // a pinned cloud provider repointed at http://127.0.0.1 is still a
     // config-write redirect of a key-bearing request to an arbitrary local
     // listener, so it must clear the same consent gates. Pinning makes the
@@ -436,14 +436,15 @@ EndpointVerdict SanitizeAiEndpointUrl(const std::string& url, const EndpointPoli
     const bool loopback = IsLoopbackHost(host);
     const bool allowLoopbackWithoutConsent = loopback && policy.CanonicalHost.empty();
     // Cleartext API key on the wire: plain http:// needs explicit consent unless
-    // it is loopback on an unpinned/local provider.
+    // it is loopback on a local provider.
     if (scheme == "http" && !allowLoopbackWithoutConsent && !policy.AllowInsecureHttp)
         return EndpointVerdict::RejectedInsecureHttp;
 
     // Per-provider host pin: a config-write attacker must not silently repoint a
     // cloud provider's key-bearing request at an arbitrary host — including a
-    // local one. Empty CanonicalHost = unpinned provider (Ollama / DeepSeek).
-    if (!policy.CanonicalHost.empty() && !policy.AllowCustomHost && host != policy.CanonicalHost)
+    // local one — nor a local provider's prompts at another machine.
+    const bool ownHost = policy.CanonicalHost.empty() ? loopback : host == policy.CanonicalHost;
+    if (!policy.AllowCustomHost && !ownHost)
         return EndpointVerdict::RejectedNonProviderHost;
 
     out_url = url;
@@ -482,7 +483,7 @@ const char* EndpointVerdictDescription(EndpointVerdict v) {
     case EndpointVerdict::RejectedMalformed:
         return "rejected: malformed URL (missing host)";
     case EndpointVerdict::RejectedNonProviderHost:
-        return "rejected: non-provider host — enable 'allow custom endpoint' in Preferences to use a proxy/gateway";
+        return "rejected: non-provider host. To allow it, tick the box under the base URL in Preferences";
     case EndpointVerdict::RejectedInsecureHttp:
         return "rejected: plain http:// to a non-loopback host would send the API key in cleartext";
     }

@@ -49,10 +49,10 @@ AiProvider ProviderFromConfig(const TrackerConfig& cfg) {
     }
 }
 
-// Moves the streamed text into the conversation as the assistant's reply, ending with "[note]" when `note` is not
-// empty, and queues it for storage. `destination` is where the turn went (AiMessage::SentTo). Does nothing when no
-// text arrived. UI thread.
-void CommitStreamedReply(IAiAssistantUiState& ui, const std::string& note, const std::string& destination) {
+// Moves the streamed text into the conversation as the assistant's reply, followed by `ending` (a marker or a
+// notice, may be empty), and queues it for storage. `destination` is where the turn went (AiMessage::SentTo). Does
+// nothing when no text arrived. UI thread.
+void CommitStreamedReply(IAiAssistantUiState& ui, const std::string& ending, const std::string& destination) {
     std::string& buf = ui.AssistantStreamBuf();
     if (buf.empty()) {
         return;
@@ -60,9 +60,7 @@ void CommitStreamedReply(IAiAssistantUiState& ui, const std::string& note, const
     AiMessage reply;
     reply.Role = "assistant";
     reply.Content.swap(buf);
-    if (!note.empty()) {
-        reply.Content.append("\n[").append(note).append("]");
-    }
+    reply.Content.append(ending);
     reply.CreatedAtUnixMs = smatchet::ai::NowUnixMs();
     reply.SentTo = destination;
     // Row-id slot grows in lock-step so the persist worker's callback can backfill the SQLite id. Gated on
@@ -79,7 +77,7 @@ void CommitStreamedReply(IAiAssistantUiState& ui, const std::string& note, const
 // off when this one took over: it is kept as its own message, never mixed with this reply. UI thread.
 void AppendStreamText(IAiAssistantUiState& ui, std::uint64_t turnGen, const std::string& chunk) {
     if (ui.AssistantStreamOwner() != turnGen) {
-        CommitStreamedReply(ui, "interrupted", std::string()); // whose it was is not known here
+        CommitStreamedReply(ui, kAiInterruptedMarker, std::string()); // whose it was is not known here
         ui.AssistantStreamOwner() = turnGen;
     }
     if (chunk.empty()) {
@@ -480,7 +478,7 @@ IAiClient::DeltaCallback AiAssistantController::MakeOnDelta(const std::shared_pt
                 ui->AssistantLastError() =
                     "The AI provider sent no reply text" + (notice.empty() ? std::string(".") : " (" + notice + ").");
             } else {
-                CommitStreamedReply(*ui, notice, destination);
+                CommitStreamedReply(*ui, notice.empty() ? notice : "\n[" + notice + "]", destination);
             }
             ui->SetAssistantInFlight(false);
         };
@@ -521,7 +519,7 @@ IAiClient::ErrorCallback AiAssistantController::MakeOnError(const std::shared_pt
             AppendStreamText(*ui, turnGen, chunk);
             // The text the user was reading stays in the conversation and is stored, whether they
             // stopped it (Scenario 3 contract) or the connection did.
-            CommitStreamedReply(*ui, wasCancelled ? "cancelled" : "interrupted", destination);
+            CommitStreamedReply(*ui, wasCancelled ? kAiCancelledMarker : kAiInterruptedMarker, destination);
             ui->SetAssistantInFlight(false);
             if (wasCancelled) {
                 ui->AssistantLastError().clear();

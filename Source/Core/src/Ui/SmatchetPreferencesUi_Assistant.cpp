@@ -369,14 +369,17 @@ void RenderModelPicker(UiDrawSession& d, const char* comboLabel, const char* fre
 }
 
 // Custom-endpoint consent toggle + one-time confirm modal (SSRF / cleartext-key
-// defense-in-depth). By default OpenAi / Anthropic requests are pinned to the
-// canonical host over https. Ticking it on opens a modal that explains the risk,
-// the consent flag only commits on explicit confirm. Unticking commits false
-// immediately. Local / DeepSeek providers are unpinned and don't render it.
+// defense-in-depth). By default a cloud provider's requests are pinned to its
+// canonical host over https, and a local provider's to this machine (empty
+// `canonicalHost`). Ticking it on opens a modal that explains the risk, the
+// consent flag only commits on explicit confirm. Unticking commits false
+// immediately.
 void RenderCustomEndpointConsent(UiDrawSession& d, AiProvider prov, bool& flag, const char* providerLabel,
                                  const char* canonicalHost, int& consentModalProvider) {
+    const bool localProvider = canonicalHost[0] == '\0';
     bool checked = flag;
-    if (ImGui::Checkbox("Allow custom endpoint (proxy / gateway)", &checked)) {
+    if (ImGui::Checkbox(localProvider ? "Allow a server on another machine" : "Allow custom endpoint (proxy / gateway)",
+                        &checked)) {
         if (checked && !flag) {
             consentModalProvider = static_cast<int>(prov);
             ImGui::OpenPopup("Allow custom AI endpoint?");
@@ -394,19 +397,32 @@ void RenderCustomEndpointConsent(UiDrawSession& d, AiProvider prov, bool& flag, 
                                       ImGuiWindowFlags_AlwaysAutoResize)) {
             // Consent modal: the cleartext-key risk must stay visible (informed
             // consent); only the supporting detail moves into the (?) tooltip.
-            ImGui::TextWrapped("%s", SmatchetLocalization::Format(
-                                         "prefs.assistant.endpoint_consent.short",
-                                         "A custom endpoint can receive your %s API key - possibly in cleartext. "
-                                         "Enable only if you trust it.",
-                                         providerLabel));
+            const std::string consentShort =
+                localProvider
+                    ? SmatchetLocalization::T("prefs.assistant.remote_server_consent.short",
+                                              "The server receives your messages and the ticket text sent "
+                                              "with them, possibly in cleartext. Enable only if you trust it.")
+                    : SmatchetLocalization::Format(
+                          "prefs.assistant.endpoint_consent.short",
+                          "A custom endpoint can receive your %s API key - possibly in cleartext. "
+                          "Enable only if you trust it.",
+                          providerLabel);
+            ImGui::TextWrapped("%s", consentShort.c_str());
             ImGui::SameLine();
-            const std::string consentDetail = SmatchetLocalization::Format(
-                "prefs.assistant.endpoint_consent.help",
-                "By default Smatchet sends your %s API key only to %s over HTTPS. Enabling custom "
-                "endpoints lets a proxy / gateway host (Azure OpenAI, LiteLLM, openrouter) receive "
-                "that key, and permits plain http:// to non-loopback hosts - sending the key in "
-                "cleartext. Enable only if you trust the endpoint you configure.",
-                providerLabel, canonicalHost);
+            const std::string consentDetail =
+                localProvider
+                    ? SmatchetLocalization::T(
+                          "prefs.assistant.remote_server_consent.help",
+                          "By default Smatchet talks to a local AI provider only on this machine. With this on, it "
+                          "uses the server in the base URL wherever it is, also over plain http://. Private network "
+                          "addresses such as 192.168.1.5 are refused either way: use the server's name.")
+                    : SmatchetLocalization::Format(
+                          "prefs.assistant.endpoint_consent.help",
+                          "By default Smatchet sends your %s API key only to %s over HTTPS. Enabling custom "
+                          "endpoints lets a proxy / gateway host (Azure OpenAI, LiteLLM, openrouter) receive "
+                          "that key, and permits plain http:// to non-loopback hosts - sending the key in "
+                          "cleartext. Enable only if you trust the endpoint you configure.",
+                          providerLabel, canonicalHost);
             SmatchetHelpMarker::RenderText(consentDetail.c_str());
             ImGui::Separator();
             const smatchet::dialogkeys::ConfirmPick pick =
@@ -421,6 +437,30 @@ void RenderCustomEndpointConsent(UiDrawSession& d, AiProvider prov, bool& flag, 
             }
             smatchet::ui::EndDialog(s_consentDialog);
         }
+    }
+}
+
+// The consent row under the base URL of the selected provider.
+void RenderEndpointConsentRow(UiDrawSession& d, TrackerConfig& work, AiProvider kind, int& consentModalProvider) {
+    const char* settingId = "ai_voice.assistant.allow_custom_ollama";
+    bool* flag = &work.AiAllowCustomEndpointOllama;
+    const char* label = "";
+    if (kind == AiProvider::OpenAi) {
+        settingId = "ai_voice.assistant.allow_custom_openai";
+        flag = &work.AiAllowCustomEndpointOpenAi;
+        label = "OpenAI";
+    } else if (kind == AiProvider::Anthropic) {
+        settingId = "ai_voice.assistant.allow_custom_anthropic";
+        flag = &work.AiAllowCustomEndpointAnthropic;
+        label = "Anthropic";
+    } else if (kind == AiProvider::DeepSeek) {
+        settingId = "ai_voice.assistant.allow_custom_deepseek";
+        flag = &work.AiAllowCustomEndpointDeepSeek;
+        label = "DeepSeek";
+    }
+    if (d.prefsFilter.ShowSetting(settingId)) {
+        const std::string host = smatchet::ai::EndpointPolicyForProvider(work, kind).CanonicalHost;
+        RenderCustomEndpointConsent(d, kind, *flag, label, host.c_str(), consentModalProvider);
     }
 }
 
@@ -453,11 +493,6 @@ void RenderProviderCredentials(UiDrawSession& d, TrackerConfig& work, AiProvider
             work.AiBaseUrl = b.baseUrlBuf;
             ClearStaleTestResult(d);
         }
-        // Real OpenAi only. The local-compat shim is unpinned - its base URL is the config itself.
-        if (!isLocalCompat && d.prefsFilter.ShowSetting("ai_voice.assistant.allow_custom_openai")) {
-            RenderCustomEndpointConsent(d, AiProvider::OpenAi, work.AiAllowCustomEndpointOpenAi, "OpenAI",
-                                        "api.openai.com", consentModalProvider);
-        }
     } else if (selectedKind == AiProvider::Anthropic) {
         if (d.prefsFilter.ShowSetting("ai_voice.assistant.anthropic_api_key") &&
             SmatchetSecretInputText("Anthropic API key", b.anthropicKeyBuf, sizeof(b.anthropicKeyBuf))) {
@@ -474,10 +509,6 @@ void RenderProviderCredentials(UiDrawSession& d, TrackerConfig& work, AiProvider
             ImGui::InputTextWithHint("Base URL", "https://api.anthropic.com", b.baseUrlBuf, sizeof(b.baseUrlBuf))) {
             work.AiBaseUrl = b.baseUrlBuf;
             ClearStaleTestResult(d);
-        }
-        if (d.prefsFilter.ShowSetting("ai_voice.assistant.allow_custom_anthropic")) {
-            RenderCustomEndpointConsent(d, AiProvider::Anthropic, work.AiAllowCustomEndpointAnthropic, "Anthropic",
-                                        "api.anthropic.com", consentModalProvider);
         }
     } else if (selectedKind == AiProvider::OllamaNative) {
         if (d.prefsFilter.ShowSetting("ai_voice.assistant.model_ollama")) {
@@ -507,6 +538,7 @@ void RenderProviderCredentials(UiDrawSession& d, TrackerConfig& work, AiProvider
             ClearStaleTestResult(d);
         }
     }
+    RenderEndpointConsentRow(d, work, selectedKind, consentModalProvider);
 }
 
 // Default reasoning effort (all providers). Stored as a string enum:

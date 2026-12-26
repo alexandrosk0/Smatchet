@@ -85,7 +85,7 @@ All flags apply to every `cmd` invocation.
 | `--yes` | Confirm a destructive command. Without it the command exits **5** (`confirm-required`) and never prompts. It does not unlock a [local-user-only](#local-user-only-commands-and-settings) command. |
 | `--dry-run` | Preview a mutation: validate args, compute the `wouldDo` diff, return without mutating. Commands without dry-run support exit **9** (`dry-run-unsupported`). |
 | `--tokens` | Estimate output size in tokens (`bytes ÷ 4`, ±30%) and print `{tokens_estimate, bytes}` to stderr. No stdout. Use to pre-check before pulling large results into agent context. |
-| `--timeout=<ms>` | Cap async wait; passed as `__timeout_ms` to the server. Default: `SMATCHET_SPAWN_TIMEOUT_MS` or no cap. |
+| `--timeout=<ms>` | Cap async wait; passed as `__timeout_ms` to the server. Default: `SMATCHET_SPAWN_TIMEOUT_MS` or no cap; without a cap the CLI waits up to 10 minutes for the answer. |
 | `--mcp-host=<host>` | Override the MCP host (default: `127.0.0.1` / `SMATCHET_MCP_HOST`). |
 | `--mcp-port=<int>` | Override the MCP port (default: `SMATCHET_MCP_PORT` / `instance.json` / `42360`). |
 | `--help` / `-h` | After a command name: print human-readable schema. Without a name: print this flag summary. |
@@ -114,8 +114,8 @@ Stable across versions. Agents should branch on these.
 | `4` | Handler error, backend error, or not found |
 | `5` | Confirm required — destructive command without `--yes`. Also `forbidden`: a [local-user-only](#local-user-only-commands-and-settings) command or setting asked for through an open window; `--yes` does not change that, `--spawn` does |
 | `6` | Not connected — no running instance reachable |
-| `7` | Transport error — HTTP failed after connecting |
-| `8` | Timeout — async wait exceeded `--timeout` |
+| `7` | Transport error — HTTP failed after connecting; the command may have run |
+| `8` | Timeout — no answer or no result within the wait; the command may still be running |
 | `9` | Dry-run unsupported — `--dry-run` passed to a read-only command |
 
 ---
@@ -316,7 +316,8 @@ Mutations — all destructive (`--yes`), dry-run supported where noted.
 |---|---|---|
 | `ticket.set_field` | `id`, `field`, `value` *(all required)* | Update one field. Dry-run returns `{wouldDo:{ticket, field, from, to}}`. |
 | `ticket.set_fields` | `id` *(required)*, `fields` *(JSON object)* | Update multiple fields in one call. Dry-run supported. |
-| `ticket.set_field_bulk` | `ids` *(JSON array, required, at most 500)*, `field` *(required)*, `value` or `values` *(JSON array)*, `mode?` (`replace` / `add` / `remove`) | Set one field on several tickets. Each ticket is a separate update: it is saved or queued offline, and audited like `ticket.set_field`. `add` / `remove` merge into a multi-value field (labels, components, multi-select). Returns `{rows:[{id, state, message?}], saved, queued, failed, skipped}`; from the palette it returns `{started:true, rowCount}` at once and saves in the background. Dry-run returns `{wouldDo:{rows:[{id, from, to, skip?}]}}`. |
+| `ticket.set_field_bulk` | `ids` *(JSON array, required, at most 500)*, `field` *(required)*, `value` or `values` *(JSON array)*, `mode?` (`replace` / `add` / `remove`) | Set one field on several tickets. Each ticket is a separate update: it is saved or queued offline, and audited like `ticket.set_field`. `add` / `remove` merge into a multi-value field (labels, components, multi-select). Returns `{rows:[{id, state, message?}], saved, queued, failed, skipped, jobId}` (no `jobId` when nothing was written); from the palette it returns `{started:true, rowCount, jobId}` at once and saves in the background. Dry-run returns `{wouldDo:{rows:[{id, from, to, skip?}]}}`. |
+| `ticket.revert_bulk` | `jobId` *(required)* | Write back the values a `ticket.set_field_bulk` job replaced. Needs `--yes`. Rows that changed since, are not loaded in the focused view, or whose previous value was not known (rich text included) are `skipped` with a reason. Rows not written stay under `jobId` to run again. Returns the same shape, with a new `jobId` when it wrote a row. Jobs live in the running app (newest 50), so the one-shot in-process CLI of a build without MCP has nothing to revert. Dry-run supported. |
 | `ticket.transition` | `id`, `toStatus` *(both required)* | Change status. Dry-run supported. |
 | `ticket.add_comment` | `id`, `body` *(both required)* | Post plain-text comment. |
 | `ticket.add_worklog` | `id`, `seconds` *(both required)*, `started?`, `comment?` | Log time. `seconds` is converted to `1h 30m` notation. |
@@ -333,6 +334,8 @@ Smatchet.exe cmd ticket.set_fields --id=PROJ-1 --fields='{"priority":"High","lab
 # One field on several tickets (preview, then apply)
 Smatchet.exe cmd ticket.set_field_bulk --ids='["PROJ-1","PROJ-2"]' --field=labels --values='["needs-review"]' --mode=add --dry-run
 Smatchet.exe cmd ticket.set_field_bulk --ids='["PROJ-1","PROJ-2"]' --field=labels --values='["needs-review"]' --mode=add --yes
+# Take that job back (the jobId comes from its result)
+Smatchet.exe cmd ticket.revert_bulk --jobId=1 --yes
 
 # Queue a create for later
 Smatchet.exe cmd ticket.create --projectKey=PROJ --summary="Fix auth bug" --offline=true --yes

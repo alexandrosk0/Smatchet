@@ -66,7 +66,9 @@ TEST_CASE("BuildClientConfig never leaves a local or DeepSeek prompt without its
     cfg.AiDeepSeekApiKey = "sk-deepseek";
     // An empty BaseUrl means api.openai.com to the client these two providers share with OpenAI, so it must
     // come with an EndpointError, which stops the client.
-    SUBCASE("refused address") {
+    SUBCASE("refused address, which consent does not open") {
+        cfg.AiAllowCustomEndpointOllama = true;
+        cfg.AiAllowCustomEndpointDeepSeek = true;
         cfg.AiBaseUrl = "http://192.168.1.50:1234";
         cfg.AiDeepSeekBaseUrl = "http://10.0.0.7:8000";
         for (const AiProvider p : {AiProvider::OllamaOpenAiCompat, AiProvider::DeepSeek}) {
@@ -84,6 +86,26 @@ TEST_CASE("BuildClientConfig never leaves a local or DeepSeek prompt without its
         CHECK(local.EndpointError.empty());
         CHECK(BuildClientConfig(cfg, AiProvider::DeepSeek).BaseUrl == "https://api.deepseek.com");
     }
+}
+
+TEST_CASE("BuildClientConfig sends to another host of DeepSeek or a local provider only with consent") {
+    const auto refused = [](const TrackerConfig& cfg, AiProvider provider) {
+        const AiClientConfig out = BuildClientConfig(cfg, provider);
+        return out.BaseUrl.empty() && !out.EndpointError.empty(); // not the default address either
+    };
+    TrackerConfig cfg;
+    cfg.AiDeepSeekBaseUrl = "https://proxy.example.test";
+    CHECK(refused(cfg, AiProvider::DeepSeek));
+    cfg.AiAllowCustomEndpointDeepSeek = true;
+    CHECK(BuildClientConfig(cfg, AiProvider::DeepSeek).BaseUrl == "https://proxy.example.test");
+
+    cfg.AiBaseUrl = "http://gpu-box.example.test:1234";
+    cfg.AiOllamaBaseUrl = "http://gpu-box.example.test:11434";
+    CHECK(refused(cfg, AiProvider::OllamaOpenAiCompat));
+    CHECK(refused(cfg, AiProvider::OllamaNative));
+    cfg.AiAllowCustomEndpointOllama = true;
+    CHECK(BuildClientConfig(cfg, AiProvider::OllamaOpenAiCompat).BaseUrl == "http://gpu-box.example.test:1234");
+    CHECK(BuildClientConfig(cfg, AiProvider::OllamaNative).BaseUrl == "http://gpu-box.example.test:11434");
 }
 
 TEST_CASE("BuildClientConfig applies the streaming total timeout") {

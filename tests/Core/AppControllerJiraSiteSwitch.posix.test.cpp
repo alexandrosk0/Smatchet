@@ -394,6 +394,35 @@ TEST_CASE("Issue create (#2871): a site switch while it starts queues the unsent
     CHECK(queued[0].BackendKey == "site-a");
 }
 
+TEST_CASE("Issue create: a failed create belongs to the Linear account it was submitted with") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    std::unique_ptr<AppController> app = std::make_unique<AppController>();
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.LinearTeamKey = "ENG";
+    cfg.LinearApiKey = "lin_api_first_workspace";
+    ConfigManager::Save(cfg);
+    const std::string eng = smatchet::cache_keys::ResolvePaneCacheKey(cfg, "Linear");
+    const std::string mark = smatchet::cache_keys::QueuedAccountMark(cfg, eng);
+    SwitchDuringCreate pane(*app, eng, eng);
+    // The settings change while the create starts, after the submit.
+    pane.First->OnMutations = [cfg]() mutable {
+        cfg.LinearApiKey = "lin_api_second_workspace";
+        ConfigManager::Save(cfg);
+    };
+    pane.First->EnqueueCreateIssueFailure(TrackerErrorRateLimited("slow down"));
+
+    SUBCASE("queued by the create itself") {
+        REQUIRE(app->CreateOrQueueIssueAsync(DraftForCreate()).get().QueuedOfflineId > 0);
+        const std::vector<PendingCreate> queued = GridContextDepsAdapter(*app).CacheShared()->LoadPendingCreates();
+        REQUIRE(queued.size() == 1u);
+        CHECK(queued[0].Payload.find(mark) != std::string::npos);
+    }
+    SUBCASE("queued by the caller afterwards, as Quick Create does") {
+        CHECK(app->CreateIssueAsync(DraftForCreate()).get().QueuedAccount == mark);
+    }
+    CHECK(ConfigManager::Load().LinearApiKey == "lin_api_second_workspace");
+}
+
 TEST_CASE(
     "Issue create (#2871): the new issue is read back from the tracker that created it, not the one switched to") {
     smatchet_tests::OfflineQueueTestEnvGuard env;

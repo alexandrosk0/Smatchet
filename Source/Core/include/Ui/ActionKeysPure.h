@@ -51,10 +51,32 @@ inline bool ActionKeyAllowed(const char* commandId, bool plainF5, const ActionKe
     return true;
 }
 
+/// True for a command whose menu item is greyed out until a tracker connection has worked once
+/// (TrackerConfig::BackendHasBeenReachable): its key must not run then either. "Skip for now" on the first-run
+/// setup opens the menus with that flag still off. Ctrl+O and Ctrl+Shift+E run one command; only Ctrl+O, "Open
+/// Project View", needs the tracker, and its args say so.
+inline bool KeyNeedsTracker(const std::string& commandId, const std::string& argsJson) {
+    static const char* const kNeedsTracker[] = {"ui.command_palette",    "ui.open_view",    "view.switcher",
+                                                "view.refresh_active",   "issue.new_draft", "view.toggle.bulk_import",
+                                                "view.toggle.mcp_server"};
+    for (const char* const id : kNeedsTracker) {
+        if (commandId == id) {
+            return true;
+        }
+    }
+    return commandId == "view.toggle.views_dashboard" && argsJson.find("open_project_view") != std::string::npos;
+}
+
 /// Ctrl+Shift+V over a text field is "paste as plain text", as in a browser: no binding on the chord runs, and
 /// the field is shown Ctrl+V instead. Every Smatchet field is plain text.
 inline bool PastesAsPlainText(bool typing, bool ctrl, bool shift, bool alt, bool super, bool keyIsV) {
     return typing && ctrl && shift && !alt && !super && keyIsV;
+}
+
+/// Ctrl+B and Ctrl+I while a description or comment box has the caret make the selection bold or italic
+/// (Ui/MarkdownFormatPure.h): no binding on the chord runs, so Ctrl+B does not also toggle the side bar.
+inline bool FormatsText(bool markdownBoxHasCaret, bool ctrl, bool shift, bool alt, bool super, bool keyIsBOrI) {
+    return markdownBoxHasCaret && ctrl && !shift && !alt && !super && keyIsBOrI;
 }
 
 /// A button's hover text with one more line naming its keys ("F5 / Ctrl+R"). `keys` is empty when the row was
@@ -81,10 +103,19 @@ inline std::string RefreshRowSuffix(const std::string& commandId, const std::str
     return full ? std::string(" (full download)") : std::string();
 }
 
+/// Tells the two shipped rows that open the Views dashboard apart: File > Open Project View (Ctrl+O) says so in its
+/// args, the other (Ctrl+Shift+E) is the dashboard itself.
+inline std::string OpenProjectViewRowSuffix(const std::string& commandId, const std::string& argsJson) {
+    const bool fileMenu =
+        commandId == "view.toggle.views_dashboard" && argsJson.find("open_project_view") != std::string::npos;
+    return fileMenu ? std::string(" (File menu)") : std::string();
+}
+
 /// What follows the command's summary for a row in the shortcut editor, so rows of one command read apart: the
 /// table row and the "<combo> is used by <action>" question both use it.
 inline std::string KeybindingRowSuffix(const std::string& commandId, const std::string& argsJson) {
-    return PaneFocusRowSuffix(commandId, argsJson) + RefreshRowSuffix(commandId, argsJson);
+    return PaneFocusRowSuffix(commandId, argsJson) + RefreshRowSuffix(commandId, argsJson) +
+           OpenProjectViewRowSuffix(commandId, argsJson);
 }
 
 } // namespace ui

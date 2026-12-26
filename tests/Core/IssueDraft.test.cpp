@@ -490,3 +490,18 @@ TEST_CASE("IssueDraftHelpers::DefaultNewIssueInheritFieldIds returns the canonic
     CHECK(std::find(ids.begin(), ids.end(), "priority") != ids.end());
     CHECK(std::find(ids.begin(), ids.end(), "labels") != ids.end());
 }
+
+TEST_CASE("IssueDraft: the account mark survives the queue and is left out of a listing") {
+    IssueDraft draft;
+    draft.ProjectKey = "ENG";
+    draft.FieldValues["description"] = R"(x,"queuedAccount":"kept")"; // typed text is never taken for the mark
+    const std::string plain = IssueDraftHelpers::ToJson(draft);
+    CHECK(IssueDraftHelpers::WithoutQueuedAccount(plain) == plain);
+    draft.QueuedAccount = "0123456789ab";
+    const std::string queued = IssueDraftHelpers::ToJson(draft);
+    IssueDraft parsed;
+    std::string err;
+    REQUIRE(IssueDraftHelpers::FromJson(queued, parsed, err));
+    CHECK(parsed.QueuedAccount == "0123456789ab");
+    CHECK(IssueDraftHelpers::WithoutQueuedAccount(queued) == plain);
+}

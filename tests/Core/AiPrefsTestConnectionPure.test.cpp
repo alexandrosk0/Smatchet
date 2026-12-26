@@ -138,6 +138,18 @@ TEST_CASE("PlanProbe leaves DefaultedBaseUrl empty when the slot is configured")
     const ProbePlan plan = PlanProbe(MakeCfg(), AiProvider::OllamaNative, OpenPolicy());
     CHECK(plan.DefaultedBaseUrl.empty());
     CHECK(plan.ClientCfg.BaseUrl.find("127.0.0.1") != std::string::npos);
+    CHECK(plan.ClientCfg.EndpointError.empty());
+}
+
+TEST_CASE("PlanProbe reports a refused address instead of testing the default one") {
+    TrackerConfig cfg = MakeCfg();
+    cfg.AiOllamaBaseUrl = "http://gpu-box:11434";
+    smatchet::ai::pure::EndpointPolicy thisMachineOnly;
+    thisMachineOnly.AllowCustomHost = false;
+    const ProbePlan plan = PlanProbe(cfg, AiProvider::OllamaNative, thisMachineOnly);
+    CHECK_FALSE(plan.ClientCfg.EndpointError.empty());
+    CHECK(plan.ClientCfg.BaseUrl.empty());
+    CHECK(plan.DefaultedBaseUrl.empty());
 }
 
 #endif // defined(SMATCHET_WITH_AI)

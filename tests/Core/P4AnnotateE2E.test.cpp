@@ -86,6 +86,19 @@ TEST_CASE("P4AnnotateFile: stdout-capped fixture still parses available lines") 
     CHECK(rows[0].User == "dave");
 }
 
+TEST_CASE("P4 commands are not run with a value p4 would read as an option") {
+    smatchet_tests::FakeP4Runner runner;
+    const AnnotateAnalysisConfig cfg = MakeCfgFromFixture(runner, "annotate_happy.json");
+
+    CHECK_FALSE(P4AnnotateFile(cfg, "-x", "").has_value());
+    CHECK_FALSE(P4AnnotateFile(cfg, "//depot/foo.cpp", "1\n2").has_value());
+    CHECK_FALSE(P4AnnotateLine(cfg, "--field", 1, "").Error.empty());
+    CHECK_FALSE(P4ChangesForUser(cfg, "-a", 5).has_value());
+    P4ChangelistDescribeCache cache(4);
+    CHECK_FALSE(cache.GetOrFetch(cfg, "-S").Error.empty());
+    CHECK(runner.CallCount() == 0);
+}
+
 TEST_CASE("P4AnnotateFile: timeout (override returns false) surfaces failed-to-run error") {
     smatchet_tests::FakeP4Runner runner;
     AnnotateAnalysisConfig cfg = MakeCfgFromFixture(runner, "annotate_happy.json");

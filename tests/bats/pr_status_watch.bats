@@ -55,7 +55,7 @@ STUB
     # Under block-on-any-red every non-required red gates EXCEPT a check whose
     # name carries the "advisory" token (no production lane does; the fixture
     # name below keeps the retired suffix precisely to exercise the escape).
-    _stub_gh '{"state":"OPEN","labels":[],"statusCheckRollup":[{"name":"Windows + MSVC","status":"COMPLETED","conclusion":"SUCCESS"},{"name":"C++ lint (catch-all + cppcheck, advisory)","status":"COMPLETED","conclusion":"FAILURE"}],"reviews":[{"author":{"login":"coderabbitai"},"state":"APPROVED","body":""}]}'
+    _stub_gh '{"state":"OPEN","labels":[],"statusCheckRollup":[{"name":"Windows + MSVC","status":"COMPLETED","conclusion":"SUCCESS"},{"name":"C++ lint (catch-all + cppcheck, advisory)","status":"COMPLETED","conclusion":"FAILURE"},{"context":"All checks green (block-on-any-red)","state":"SUCCESS"}],"reviews":[{"author":{"login":"coderabbitai"},"state":"APPROVED","body":""}]}'
     run env PATH="$STUBDIR:$PATH" PR_STATUS_WATCH_REQUIRED_CONTEXTS=$'Windows + MSVC\nTest-delta gate' bash "$SCRIPT" --once 21
     [ "$status" -eq 0 ]
     [[ "$output" != *"RED"* ]]
@@ -91,7 +91,7 @@ STUB
 }
 
 @test "--once flags green + CR clear (CI green, CR approved, still OPEN)" {
-    _stub_gh '{"state":"OPEN","statusCheckRollup":[{"name":"Windows + MSVC","status":"COMPLETED","conclusion":"SUCCESS"}],"reviews":[{"author":{"login":"coderabbitai"},"state":"APPROVED","body":""}]}'
+    _stub_gh '{"state":"OPEN","statusCheckRollup":[{"name":"Windows + MSVC","status":"COMPLETED","conclusion":"SUCCESS"},{"context":"All checks green (block-on-any-red)","state":"SUCCESS"}],"reviews":[{"author":{"login":"coderabbitai"},"state":"APPROVED","body":""}]}'
     run env PATH="$STUBDIR:$PATH" bash "$SCRIPT" --once 7
     [ "$status" -eq 0 ]
     [[ "$output" == *"PR #7 all green + CR clear — awaiting watcher merge"* ]]
@@ -123,4 +123,46 @@ STUB
     run env PATH="$STUBDIR:$PATH" bash "$SCRIPT" --once 8
     [ "$status" -eq 0 ]
     [[ "$output" != *"PR #8"* ]]
+}
+
+# A commit status has a state and a context, no status, conclusion or name.
+@test "--once: a red commit status is RED, a pending one holds, a pending All-checks-green has its own line" {
+    local st ci='{"name":"Windows + MSVC","status":"COMPLETED","conclusion":"SUCCESS"}' ok='[{"author":{"login":"coderabbitai"},"state":"APPROVED","body":""}]'
+    _stub_gh "{\"state\":\"OPEN\",\"statusCheckRollup\":[$ci,{\"context\":\"All checks green (block-on-any-red)\",\"state\":\"SUCCESS\"}],\"reviews\":$ok}"
+    run env PATH="$STUBDIR:$PATH" bash "$SCRIPT" --once 7
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"PR #7 all green + CR clear"* ]]
+    # Pending gets its own line, as a commit status and as the job of an older head.
+    for st in '"context":"All checks green (block-on-any-red)","state":"PENDING"' '"name":"All checks green (block-on-any-red)","status":"QUEUED"'; do
+        _stub_gh "{\"state\":\"OPEN\",\"statusCheckRollup\":[$ci,{$st}],\"reviews\":$ok}"
+        run env PATH="$STUBDIR:$PATH" bash "$SCRIPT" --once 7
+        [ "$status" -eq 0 ]
+        [[ "$output" == *"PR #7 checks passed"*"is still pending"* ]]
+        [[ "$output" != *"all green"* ]]
+    done
+    # Missing altogether blocks the merge too.
+    _stub_gh "{\"state\":\"OPEN\",\"statusCheckRollup\":[$ci,{\"context\":\"ext\",\"state\":\"SUCCESS\"}],\"reviews\":$ok}"
+    run env PATH="$STUBDIR:$PATH" bash "$SCRIPT" --once 7
+    [[ "$output" == *"PR #7 checks passed"*"is still pending or missing"* ]]
+    [[ "$output" != *"all green"* ]]
+    _stub_gh "{\"state\":\"OPEN\",\"statusCheckRollup\":[$ci,{\"context\":\"ext\",\"state\":\"SUCCESS\"},{\"context\":\"All checks green (block-on-any-red)\",\"state\":\"SUCCESS\"}],\"reviews\":$ok}"
+    run env PATH="$STUBDIR:$PATH" bash "$SCRIPT" --once 7
+    [[ "$output" == *"PR #7 all green + CR clear"* ]]
+    _stub_gh "{\"state\":\"OPEN\",\"statusCheckRollup\":[$ci,{\"context\":\"ext\",\"state\":\"PENDING\"}],\"reviews\":$ok}"
+    run env PATH="$STUBDIR:$PATH" bash "$SCRIPT" --once 7
+    [[ "$output" != *"PR #7"* ]]
+    # The aggregate's red stands for reds this watch does not list, a cancelled check here.
+    local red='{"name":"Shell lint","status":"COMPLETED","conclusion":"CANCELLED"}' name
+    for name in "ext/scan" "All checks green (block-on-any-red)"; do
+        for st in FAILURE ERROR; do
+            _stub_gh "{\"state\":\"OPEN\",\"statusCheckRollup\":[$ci,$red,{\"context\":\"$name\",\"state\":\"$st\"}],\"reviews\":$ok}"
+            run env PATH="$STUBDIR:$PATH" bash "$SCRIPT" --once 7
+            [[ "$output" == *"RED"*"$name"* ]]
+            [[ "$output" != *"all green"* ]]
+        done
+    done
+    # A CodeRabbit red is reported from the review, not as a CI failure.
+    _stub_gh "{\"state\":\"OPEN\",\"headRefOid\":\"H\",\"statusCheckRollup\":[$ci,{\"context\":\"CR findings (0 actionable)\",\"state\":\"FAILURE\"},{\"context\":\"All checks green (block-on-any-red)\",\"state\":\"PENDING\"}],\"reviews\":[{\"author\":{\"login\":\"coderabbitai\"},\"state\":\"COMMENTED\",\"commit\":{\"oid\":\"H\"},\"body\":\"**Actionable comments posted: 2**\"}]}"
+    run env PATH="$STUBDIR:$PATH" bash "$SCRIPT" --once 7
+    [[ "$output" == *"CodeRabbit has 2 actionable"* ]]
 }
