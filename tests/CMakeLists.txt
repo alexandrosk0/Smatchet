@@ -2267,6 +2267,8 @@ add_executable(SmatchetTests
     # paths load ConfigManager per request, so these suites run under TestEnvGuard.
     Core/PlaneIssueMutationHttp.test.cpp
     Core/LinearIssueMutationHttp.test.cpp
+    # The user search and what mention tokens look like on the wire (same rig).
+    Core/LinearPeople.test.cpp
     # Queues an edit of every field each real client marks editable; the four clients are linked in this block.
     Core/EditableFieldsQueueOffline.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearClient.cpp"
