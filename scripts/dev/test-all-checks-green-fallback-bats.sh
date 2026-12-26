@@ -7,7 +7,7 @@
 #
 # The wrapped suite covers the failed-checkout fallback step of
 # .github/workflows/all-checks-green.yml against a stub gh; it needs only bash,
-# python3 with PyYAML, and bats.
+# python3 with PyYAML, jq, GNU timeout, and bats.
 #
 # Fail-closed: a run with no parsed TAP result fails (the PASSED floor below).
 #
@@ -60,7 +60,7 @@ fi
 if [ "$FAILED" -gt 0 ] || [ "$RC" -ne 0 ]; then
     exit 1
 fi
-# Every test skipped (python3 or PyYAML missing) proves nothing.
+# Every test skipped (a prerequisite missing) proves nothing.
 if [ "$PASSED" -eq 0 ]; then
     exit 2
 fi

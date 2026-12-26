@@ -32,7 +32,7 @@
 #   PR #N CLOSED (not merged)
 #   PR #N CI green but CodeRabbit has N actionable …    blocked on review (not a CI fail)
 #   PR #N all green + CR clear — awaiting watcher merge surfaces a wedged/dead watcher
-#   PR #N checks passed + CR clear, but "All checks green" is still pending
+#   PR #N checks passed + CR clear, but "All checks green" is still pending or missing
 # (silent while CI checks or the CodeRabbit review are still in-flight.)
 #
 # Exit 0 when every PR is terminal (MERGED/CLOSED) or after one --once pass.
@@ -95,7 +95,7 @@ classify_pr_line() {
     if [ "${ci_pending:-0}" -gt 0 ] 2>/dev/null; then return; fi   # CI still running -> silent
     case "$cr" in
         actionable:*) printf 'PR #%s CI green but CodeRabbit has %s actionable finding(s) — blocked on review\n' "$pr" "${cr#actionable:}" ;;
-        aggregate)    printf 'PR #%s checks passed + CR clear, but "All checks green" is still pending — waiting for its evaluation\n' "$pr" ;;
+        aggregate)    printf 'PR #%s checks passed + CR clear, but "All checks green" is still pending or missing — waiting for its evaluation\n' "$pr" ;;
         clear)        printf 'PR #%s all green + CR clear — awaiting watcher merge\n' "$pr" ;;
         *)            : ;;   # CR review still pending -> silent (in-progress, like CI)
     esac
@@ -234,9 +234,10 @@ poll_pr() { # $1=pr
     crbody="$(printf '%s' "$j" | jq -r '[.reviews[]? | select(.author.login | test("coderabbit";"i"))] | last | .body // ""')"
     crcommit="$(printf '%s' "$j" | jq -r '[.reviews[]? | select(.author.login | test("coderabbit";"i"))] | last | .commit.oid // ""')"
     cr="$(classify_cr "$crstate" "$crbody" "$crcommit" "$head")"
-    # `aggregate`: CodeRabbit is clear, but the aggregate (a status, or a job on an older head) is not done.
-    if [ "$cr" = clear ] && printf '%s' "$j" | jq -e --arg aggregate "$AGGREGATE" 'any(.statusCheckRollup[]?; (.name // .context) == $aggregate
-        and (if .state then (.state | IN("PENDING", "EXPECTED")) else .status != "COMPLETED" end))' >/dev/null; then
+    # `aggregate`: CodeRabbit is clear, but the aggregate (a status, or a job on an older head) is
+    # not done, or has not reported at all, which blocks the merge as well.
+    if [ "$cr" = clear ] && printf '%s' "$j" | jq -e --arg aggregate "$AGGREGATE" '[.statusCheckRollup[]? | select((.name // .context) == $aggregate)]
+        | length == 0 or any(.[]; if .state then (.state | IN("PENDING", "EXPECTED")) else .status != "COMPLETED" end)' >/dev/null; then
         cr=aggregate
     fi
     printf '%s%s%s%s%s%s%s' "$st" "$SEP" "$failed" "$SEP" "$ci_pending" "$SEP" "$cr"
