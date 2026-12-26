@@ -112,8 +112,8 @@ KNOWN_EXIT_DEFECTS = {
 # The check name is the part after the row's "<from> -> <to>: " label.
 EXPECTED_DIFFERENCES = {
     ("every setting keeps its value", "jqlQuery"):
-        "not a stored setting in a running window: it mirrors the query of the focused pane's view, so it reads "
-        "differently once the new pane has the focus at start. The views and the panes are compared themselves.",
+        "stored, but overwritten at each start with the query of the active view, so it reads differently once "
+        "the new pane has the focus at start. check_intact requires that rule instead; views and panes are compared.",
 }
 
 
@@ -658,15 +658,24 @@ def create_data(row, machine, label, backend, renderer):
         row.require("%s replays its own queued create" % label, len(control) == 1,
                     "the tracker received %d create request(s)" % len(control))
         wait_synced(current, backend)
+        # A second pane first, then the view. A new view becomes the active one, and the pane with the focus
+        # follows the active view; pane.new gives the new pane the focus. So the new pane ends on the new view
+        # and `main` stays on the default one: two panes that differ, which a build that binds every pane to
+        # one view at start cannot keep. (No pane.rename: a renamed tab is a label for the session only.)
+        current.call("pane.new")
+        panes = current.poll("pane.list", {}, lambda data: len(capture.items_of(data)) >= 2 and isinstance(data, dict)
+                             and data.get("focusedId") not in (None, "", "main"), 60,
+                             "the new pane is listed and has the focus")
+        new_pane = str(panes.get("focusedId"))
         view = current.call("view.create", {"name": VIEW_NAME, "jql": VIEW_JQL, "triggerSync": False}) or {}
-        current.call("pane.new", {"view": view.get("id", "")})
-        panes = current.poll("pane.list", {}, lambda data: len(capture.items_of(data)) >= 2, 60,
-                             "the new pane is listed")
-        new_pane = [str(item["id"]) for item in capture.items_of(panes) if isinstance(item, dict)
-                    and item.get("id") != "main"]
-        # No pane.rename: a renamed tab is a label for the session only, by design; a pane's stored title is
-        # its view's name. What must survive is the pane, its view and the focus.
-        row.require("%s opens a second pane" % label, bool(new_pane), "panes: %s" % _short(panes))
+        view_id = str(view.get("id", ""))
+
+        def bound(data):
+            by_id = {str(item.get("id")): item for item in capture.items_of(data) if isinstance(item, dict)}
+            return (by_id.get(new_pane, {}).get("viewId") == view_id and "main" in by_id
+                    and by_id["main"].get("viewId") not in (None, "", view_id))
+
+        current.poll("pane.list", {}, bound, 60, "the new pane shows the new view and `main` keeps another view")
         # 3. The writes an upgrade must not lose: queued with the tracker out of reach, so they stay queued.
         backend.down()
         for summary in PENDING_SUMMARIES:
@@ -679,8 +688,8 @@ def create_data(row, machine, label, backend, renderer):
                 "it lists %s" % _short(state["pending_creates"]))
     row.require("%s lists the new view and pane" % label,
                 any(view["name"] == VIEW_NAME for view in state["views"].values())
-                and any(pane["viewId"] == view.get("id") and pane["title"] == VIEW_NAME
-                        for pane in state["panes"].values()),
+                and state["panes"].get(new_pane, {}).get("viewId") == view_id
+                and len(set(pane["viewId"] for pane in state["panes"].values())) >= 2,
                 "views %s, panes %s" % (_short(state["views"]), _short(state["panes"])))
     row.require("%s lists the tracker's issues" % label, sorted(state["tickets"]) == backend.issue_keys(),
                 "it lists %s" % sorted(state["tickets"]))
@@ -744,6 +753,11 @@ def check_intact(row, label, before, before_disk, after, after_disk, log_text):
     row.check("%s: the same pane has the focus" % label, before["focused_pane"] == after["focused_pane"],
               "was %r, is %r" % (before["focused_pane"], after["focused_pane"]))
     row.equal("%s: every setting keeps its value" % label, before["config"], after["config"])
+    focused_view = after["panes"].get(str(after["focused_pane"]), {}).get("viewId")
+    wanted_query = after["views"].get(str(focused_view), {}).get("jql")
+    row.check("%s: the stored query is the query of the focused pane's view" % label,
+              wanted_query is not None and after["config"].get("jqlQuery") == wanted_query,
+              "the setting is %r, the view's query is %r" % (after["config"].get("jqlQuery"), wanted_query))
     row.equal("%s: every queued create is listed with the same payload" % label,
               before["pending_creates"], after["pending_creates"])
     row.check("%s: no queued create was added" % label, len(after["pending_creates"]) == len(before["pending_creates"]),

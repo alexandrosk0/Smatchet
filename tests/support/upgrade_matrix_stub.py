@@ -38,7 +38,7 @@ FAULTS = (
     "no-queue", "hooks-overwritten", "install-noop", "replay-reversed", "uninstall-leaves-shortcut",
     "uninstall-leaves-registration", "uninstall-deletes-legacy-cache", "stamp-changed", "focus-changed",
     "add-queued", "lose-user-file", "old-drops-view", "old-deletes-cache", "old-sends-queue-changed", "no-log",
-    "known-exit-crash", "candidate-exit-crash", "old-exit-other", "old-exit-crash-online", "old-dies-idle-offline",
+    "rebind-panes", "stale-query", "known-exit-crash", "candidate-exit-crash", "old-exit-other", "old-exit-crash-online", "old-dies-idle-offline",
 )
 FAULT = os.environ.get("STUB_FAULT", "")
 assert FAULT == "" or FAULT in FAULTS, FAULT
@@ -174,6 +174,8 @@ class App:
         # In a running window the query is the focused pane's view's, as it was when the build started.
         focused_view = next((p["viewId"] for p in self.panes["panes"] if p["id"] == self.panes["focused"]), "")
         self.session_jql = next((v["jql"] for v in self.views if v["id"] == focused_view), "")
+        if FAULT == "stale-query" and self.current and len(self.panes["panes"]) > 1:
+            self.session_jql = "assignee=currentUser()"
         self.started_offline = None  # whether the tracker was out of reach when the build first tried it
 
     def log(self, text):
@@ -257,6 +259,11 @@ class App:
                 os.remove(os.path.join(USER_DATA, "smatchet_field_catalog_cache.json"))
             except OSError:
                 pass
+        if FAULT == "rebind-panes" and len(self.panes["panes"]) > 1:
+            # Binds every pane to the view of the pane with the focus.
+            focused = next(p for p in self.panes["panes"] if p["id"] == self.panes["focused"])
+            for pane in self.panes["panes"]:
+                pane["viewId"], pane["title"] = focused["viewId"], focused["title"]
         if FAULT == "lose-view":
             self.views = self.views[:1]
         if FAULT == "lose-config" and self.config.get("domain"):
@@ -374,15 +381,18 @@ class App:
             view = {"id": args["name"].lower().replace(" ", "_"), "name": args["name"], "jql": args.get("jql", ""),
                     "fields": ["summary", "status"]}
             self.views.append(view)
+            for pane in self.panes["panes"]:  # a new view becomes the active one; the focused pane follows it
+                if pane["id"] == self.panes["focused"]:
+                    pane["viewId"], pane["title"] = view["id"], view["name"]
             self.save()
             return dict(view, created=True)
         if name == "view.list":
             return {"items": self.views}
         if name == "pane.new":
             pane_id = "pane_%d" % (len(self.panes["panes"]) + 1)
-            view_id = args.get("view", "default_view")
-            title = next((v["name"] for v in self.views if v["id"] == view_id), "Pane")  # a tab is named after its view
-            self.panes["panes"].append({"id": pane_id, "title": title, "viewId": view_id})
+            # A new pane copies the pane with the focus; a `view` argument without a backend is ignored.
+            focused = next(p for p in self.panes["panes"] if p["id"] == self.panes["focused"])
+            self.panes["panes"].append({"id": pane_id, "title": focused["title"], "viewId": focused["viewId"]})
             self.panes["focused"] = pane_id
             self.save()
             return {"requested": True}

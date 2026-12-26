@@ -158,6 +158,14 @@ PY
     _fails_with lose-view "every view is listed with the same name, query and fields -- the old build's data differs: upgrade_matrix_view is gone"
 }
 
+@test "an upgrade that binds every pane to one view fails" {
+    _fails_with rebind-panes "every pane is listed with the same title and view -- the old build's data differs: main changed from"
+}
+
+@test "an upgrade after which the stored query is not the focused view's fails" {
+    _fails_with stale-query "the stored query is the query of the focused pane's view -- the setting is 'assignee=currentUser()'"
+}
+
 @test "an upgrade that loses a setting fails" {
     _fails_with lose-config "every setting keeps its value -- the old build's data differs: logMinLevel changed from debug to info"
 }
