@@ -64,6 +64,9 @@ struct FieldEditCommitRequest {
     /// Set for a write that takes an earlier one back (undo, redo, revert). While the cell still has a queued edit
     /// this one is queued behind it: sent directly, the replay of the older edit would overwrite it.
     bool QueueBehindPending = false;
+    /// `Values` names one person to add: where the assignee is written as a whole list, everyone assigned when the edit
+    /// began (OriginalValue) stays. Elsewhere, as on Jira, that person replaces the assignee.
+    bool AddsAssignee = false;
 };
 
 /// Makes `req` take an earlier write back: it compares with `written`, what that write left, and keeps the order.
@@ -111,7 +114,8 @@ class FieldEditPipelineService {
     static bool FieldEditSupportsOfflineQueue(const TrackerField& field);
 
     /// Fill `req`'s estimate and issue-type snapshots from the edited ticket as its pane shows it and, when
-    /// `captureBase`, the conflict base (ADR-0016): the rich value of an ADF / HTML field, else the display.
+    /// `captureBase`, the conflict base (ADR-0016): the rich value of an ADF / HTML field, else the display. A
+    /// field that a Jira row does not hold gives no base; `req.Target` must be set for that.
     static void CaptureTicketSnapshots(const CachedTicket& ticket, bool captureBase, FieldEditCommitRequest& req);
 
     /// Worker-safe commit-or-queue seam (Quality Pillar 6). While the tracker is known to be offline

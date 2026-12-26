@@ -3,8 +3,8 @@
 
 // Private header — cpr-bound orchestration for the GitHub Projects v2 field
 // surface (docs/plans/shipped/github-projects-v2-fields.md). Lives next to its
-// implementation like GitHubIssueSearch.h: only GitHubClient.cpp and
-// GitHubProjectsV2.cpp pick it up. The pure wire contract (documents, parsers,
+// implementation like GitHubIssueSearch.h: only the GitHub client's .cpp files
+// pick it up. The pure wire contract (documents, parsers,
 // value builders) is in the public GitHubProjectsV2Pure.h; this layer only adds
 // the GraphQL POSTs, pagination, and error classification.
 
@@ -19,6 +19,13 @@
 
 namespace smatchet {
 namespace github {
+
+/// One GraphQL POST, its answer parsed within the bounded-JSON limits and every failure classified. `what` names the
+/// call in errors and logs. `tolerateErrors` returns an answer that also lists errors (the dual org/user project query
+/// has one by design); the caller then judges the data. Used by GitHubPeople.cpp too.
+Result<nlohmann::json, TrackerError> RunGraphQlQuery(const std::string& baseUrl, const std::string& pat,
+                                                     const char* document, const nlohmann::json& variables,
+                                                     const char* what, bool tolerateErrors);
 
 /// Fetch the configured project's identity + representable custom fields.
 /// One GraphQL round-trip. `owner` is cfg.GitHubOwner (org or user login);

@@ -353,3 +353,47 @@ TEST_CASE("ResolveGitHubRequestAuth — the token is never sent over cleartext h
     // A local mock server stays reachable.
     CHECK(ResolveGitHubRequestAuth("http://127.0.0.1:18080", "pat", "").BaseUrl == "http://127.0.0.1:18080");
 }
+
+TEST_CASE("MentionTokensToLogins — a token becomes @login wherever GitHub would read one") {
+    CHECK(MentionTokensToLogins("") == "");
+    CHECK(MentionTokensToLogins("plain @jo and [a](https://x)") == "plain @jo and [a](https://x)");
+    CHECK(MentionTokensToLogins("[@Jo Doe](mention:jdoe)") == "@jdoe");
+    CHECK(MentionTokensToLogins("([@Jo](mention:jdoe)).") == "(@jdoe).");
+    SUBCASE("text that would change who is named is kept apart") {
+        CHECK(MentionTokensToLogins("[@Jo](mention:jo)[@Al](mention:al)") == "@jo @al");
+        CHECK(MentionTokensToLogins("mail[@Jo](mention:jo)") == "mail @jo");
+        CHECK(MentionTokensToLogins("a_[@Jo](mention:jo)") == "a_ @jo");
+        CHECK(MentionTokensToLogins("\xC3\xA9[@Jo](mention:jo)") == "\xC3\xA9 @jo");
+        CHECK(MentionTokensToLogins("[@Jo](mention:jo)e") == "@jo e");
+        CHECK(MentionTokensToLogins("[@Jo](mention:jo)-e") == "@jo -e");
+        CHECK(MentionTokensToLogins("[@Jo](mention:jo)/team") == "@jo /team");
+        CHECK(MentionTokensToLogins("[@Jo](mention:jo)(mention:x)") == "@jo(mention:x)");
+        CHECK(MentionTokensToLogins("[@Jo](mention:jo)[@Smith](mention:a:b)") == "@jo Smith");
+        CHECK(MentionTokensToLogins("[@Jo](mention:org)[@/team](mention:a:b)") == "@org /team");
+        CHECK(MentionTokensToLogins("[@Jo](mention:org)\\/team") == "@org \\/team");
+        CHECK(MentionTokensToLogins("[@Jo](mention:org)&#47;team") == "@org &#47;team");
+        CHECK(MentionTokensToLogins("**[@Jo](mention:jo)**: [@Jo](mention:jo).") == "**@jo**: @jo.");
+    }
+    SUBCASE("an id that is no login notifies nobody") {
+        CHECK(MentionTokensToLogins("hi [@Jo Doe](mention:557058:ab.c)!") == "hi Jo Doe!");
+        CHECK(MentionTokensToLogins("[@Jo](mention:)") == "Jo");
+        CHECK(MentionTokensToLogins("[@Jo](mention:-jo)") == "Jo");
+        CHECK(MentionTokensToLogins("[@Jo](mention:5b10a2844c20165700ede21f)") == "Jo");
+        CHECK(MentionTokensToLogins("[@Jo](mention:0f8fad5b-d9cb-469f-a165-70867728950e)") == "Jo");
+        CHECK(MentionTokensToLogins("[@Jo](mention:" + std::string(40, 'a') + ")") == "Jo");
+        CHECK(MentionTokensToLogins("[@Jo](mention:" + std::string(39, 'a') + ")") == "@" + std::string(39, 'a'));
+        CHECK(MentionTokensToLogins("[@@evil](mention:a:b) [@Jo @evil](mention:a:b)") == "evil Jo evil");
+        CHECK(MentionTokensToLogins("@[@Jo](mention:a:b)") == "@ Jo");
+        CHECK(MentionTokensToLogins("@jane[@Smith](mention:a:b) @org[@/team](mention:a:b)") ==
+              "@jane Smith @org /team");
+    }
+    SUBCASE("code is left as it is") {
+        CHECK(MentionTokensToLogins("`[@A](mention:a)` [@B](mention:b)") == "`[@A](mention:a)` @b");
+        CHECK(MentionTokensToLogins("```\n[@A](mention:a)\n```\n[@B](mention:b)") == "```\n[@A](mention:a)\n```\n@b");
+    }
+    SUBCASE("converting twice changes nothing more") {
+        const std::string once = MentionTokensToLogins("x[@Jo](mention:jo)y [@N](mention:a:b)");
+        CHECK(once == "x @jo y N");
+        CHECK(MentionTokensToLogins(once) == once);
+    }
+}
