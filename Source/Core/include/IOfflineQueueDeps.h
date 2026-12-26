@@ -27,6 +27,11 @@
 #include "TrackerFieldSchema.h"               // for TrackerField
 
 class ISyncCache;
+namespace smatchet {
+namespace sync {
+class QueuedRowDiscards;
+} // namespace sync
+} // namespace smatchet
 class ITrackerCollaboration;
 class ITrackerIssueReader;
 class ITrackerIssueMutations;
@@ -176,6 +181,10 @@ class IOfflineQueueDeps {
 
     /// The copies live creates are using (one table per app).
     virtual smatchet::staging::StagedCopyLeases& StagedLeases() = 0;
+
+    /// The rows the user discarded whose Undo is still on offer: replay skips them and the queue views leave them out.
+    /// Null when there is no such thing (test doubles).
+    virtual const smatchet::sync::QueuedRowDiscards* QueuedDiscards() const { return nullptr; }
 
     /// Called once after every successful `IssueCreatePipeline::Run`, live or replayed: gives each file that was not
     /// uploaded an upload row of its own (PendingActionQueueService::QueueCreateLeftovers). The caller then deletes

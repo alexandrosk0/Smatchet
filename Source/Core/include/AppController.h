@@ -1289,6 +1289,7 @@ class AppController : public IAppThreading,
     /// The same local cache as its ticket-store interface (null while the cache is not open). A worker holds the
     /// handle for its whole run, so a cache swap cannot free it underneath.
     std::shared_ptr<ISyncCache> SyncCacheShared() const;
+    smatchet::sync::QueuedRowDiscards* QueueDiscards() override;
     void DiscardPendingActions(const std::vector<std::int64_t>& ids) override;
     void RestoreDeadPendingActions(const std::vector<std::int64_t>& originalIds) override;
     void DeleteDeadPendingActions(const std::vector<std::int64_t>& deadIds) override;

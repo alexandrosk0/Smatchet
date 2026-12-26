@@ -412,8 +412,6 @@ bool AiComposerRunSlashCommand(UiDrawSession& d, bool enterPressed) {
     return true;
 }
 
-bool AiComposerClearPending() { return s_box.ClearRequested; }
-
 bool AiComposerTakeClearRequest() {
     const bool requested = s_box.ClearRequested;
     s_box.ClearRequested = false;

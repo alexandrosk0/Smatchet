@@ -303,3 +303,20 @@ TEST_CASE("SuggestModeFor: a pane other than Jira gets no engine list") {
         CHECK(Mode("sta", b, &fields) == GridSearchSuggestMode::Off);
     }
 }
+
+TEST_CASE("ClearTakesBackQuery: only the query this box applied, while it is still the view's unsaved one") {
+    using smatchet::gridsearch::ClearTakesBackQuery;
+    smatchet::gridsearch::UnsavedViewQuery now;
+    now.Unsaved = true;
+    now.ViewId = "v1";
+    now.Query = "status = Open";
+    CHECK(ClearTakesBackQuery("status = Open", "v1", "v1", now));
+    CHECK_FALSE(ClearTakesBackQuery("", "", "v1", now));                // the box applied nothing
+    CHECK_FALSE(ClearTakesBackQuery("status = Done", "v1", "v1", now)); // a chip edit or another apply came after
+    CHECK_FALSE(ClearTakesBackQuery("status = Open", "v1", "v2", now)); // the pane shows another view now
+    now.ViewId = "v2";
+    CHECK_FALSE(ClearTakesBackQuery("status = Open", "v1", "v1", now)); // the unsaved query is another view's
+    now.ViewId = "v1";
+    now.Unsaved = false;
+    CHECK_FALSE(ClearTakesBackQuery("status = Open", "v1", "v1", now)); // saved since
+}

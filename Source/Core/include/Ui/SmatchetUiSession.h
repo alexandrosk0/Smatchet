@@ -73,6 +73,9 @@ namespace diagnostics {
 struct SubmitResult; // log-a-bug-github — held by shared_ptr in UiDrawSession
 struct AboutInfo;    // about-dialog-help-menu — held by shared_ptr in UiDrawSession
 } // namespace diagnostics
+namespace ui {
+struct LayoutSnapshot; // Ui/SmatchetLayoutUndo.h
+} // namespace ui
 } // namespace smatchet
 
 struct AttachmentCollectionRequest {
@@ -270,9 +273,9 @@ struct AuditDisplayCachePayload {
 enum class CellWriteState { Saving, Success, Error };
 
 /// Appearance change that requires a full window-layout reset (Panel Position / Move
-/// Primary Side Bar). Namespace-scope (not nested in UiDrawSession) so SmatchetUI.h can
+/// Primary Side Bar). None: a plain reset. Namespace-scope (not nested in UiDrawSession) so SmatchetUI.h can
 /// name it in member signatures against the forward-declared session.
-enum class PendingLayoutResetAction { None, PanelBottom, PanelRight, SwapPrimarySideBar, ResetLayoutOnly };
+enum class PendingLayoutResetAction { None, PanelBottom, PanelRight, SwapPrimarySideBar };
 
 /// Which Preferences category the left nav rail (or the narrow-width combo)
 /// has selected. Set by the rail/combo click handler in drawPreferencesWindow;
@@ -317,7 +320,8 @@ struct GridUndoContext {
 /// an independent instance so their in-flight async user-search request-ids never
 /// collide (a shared id let one surface's stale completion clobber the other's).
 struct JqlEditorState {
-    char buf[512]{};
+    /// Grows with the query (SmatchetInput::GrowingText draws it), so a long one is never cut.
+    std::string buf;
     /** Last cursor/selection from JQL InputText callback (for autocomplete). */
     int jqlAcpLastCursor = 0;
     int jqlAcpLastSelectionStart = 0;
@@ -497,19 +501,9 @@ struct UiDrawSession {
     std::vector<char> conflictResolveBuf;
     std::string conflictResolveError; ///< Re-queue failure displayed without discarding the edited value.
 
-    /// Pending appearance change that requires a full window-layout reset (Panel Position /
-    /// Move Primary Side Bar — the targeted DockBuilder re-dock stays deferred). The menu
-    /// item latches the request; a confirm modal applies or discards it, so the user's
-    /// arranged layout is never silently destroyed. Enum defined at namespace scope (above
-    /// this struct) so SmatchetUI.h can name it against the forward-declared session.
+    /// The appearance change the pending layout reset applies (Panel Position / Move Primary Side Bar — the
+    /// targeted DockBuilder re-dock stays deferred).
     PendingLayoutResetAction pendingLayoutResetAction = PendingLayoutResetAction::None;
-    /// "Don't ask again" checkbox STAGED while the layout-reset confirm modal is open;
-    /// committed to cfg.SkipLayoutResetConfirm only when the user confirms (P2-M6 —
-    /// previously a checked box persisted even when the modal was cancelled).
-    bool layoutResetDontAskStaged = false;
-    /// One-shot OpenPopup latch for the layout-reset confirm modal (popup must be opened
-    /// in the same ID scope that draws it — see the DR22 pattern).
-    bool openLayoutResetConfirm = false;
 
     bool showPreferences = false;
     /// Selected Preferences category (left nav rail / narrow-width combo).
@@ -665,6 +659,9 @@ struct UiDrawSession {
     /// next NewFrame while the same-frame redock corrupts the stale tree (orphans 0x02/0x04/
     /// 0x08). drawEndOfFramePersistence drains this via SmatchetUI_ApplyDeferredLayoutReset.
     bool pendingLayoutReset = false;
+    bool pendingLayoutResetOffersUndo = true; ///< false for a reset the user did not ask for
+    /// Set by the Undo of a layout reset; drained at the same end-of-frame point, for the same reason.
+    std::shared_ptr<const smatchet::ui::LayoutSnapshot> pendingLayoutRestore;
     /// Per-window "expand over the whole workspace" toggle state (SmatchetWindowExpand.h).
     SmatchetWindowExpand::WindowExpandState windowExpand;
 
@@ -876,13 +873,13 @@ struct UiDrawSession {
     char linearTeamKeyBuf[128]{};
     char linearTeamIdBuf[128]{};
     char linearWorkspaceUrlBuf[256]{};
-    char newIssueInheritFieldsBuf[512]{};
-    char newIssueInheritFieldsPlaneBuf[512]{};
-    char newIssueInheritFieldsGitHubBuf[512]{};
-    char newIssueInheritFieldsLinearBuf[512]{};
+    std::string newIssueInheritFieldsBuf;
+    std::string newIssueInheritFieldsPlaneBuf;
+    std::string newIssueInheritFieldsGitHubBuf;
+    std::string newIssueInheritFieldsLinearBuf;
     // User Info window / VCS commit feed (docs/plans/user-info-window.md). Edited in the
     // Tracker tab; written immediately on change (MCP-style immediate-dirty, no Save button).
-    char gitCommitReposBuf[256]{};
+    std::string gitCommitReposBuf;
     char productionGroupKeywordBuf[128]{};
     int userActivityDayWindow = 30;
     int maxUserChanges = 50;
@@ -951,7 +948,7 @@ struct UiDrawSession {
     /// of viewDraft.Name, not itself the source of truth. Written on draft load/discard;
     /// read back into viewDraft.Name on commit (Enter / deactivate). Same relationship as
     /// viewJqlEditor.buf below.
-    char viewNameBuf[128]{};
+    std::string viewNameBuf;
     /// Dashboard Views JQL editor (buffer + autocomplete state), held in a reusable
     /// JqlEditorState. Its `.buf` is a display mirror of viewDraft.Jql — one write
     /// direction: buffer -> viewDraft.Jql on an edit frame (via
@@ -1052,11 +1049,9 @@ struct UiDrawSession {
     int viewsSidebarHighlight = -1;
     // One-shot: the highlight just moved, so bring its row into view this frame (every frame would fight the wheel).
     bool viewsSidebarScrollToHighlight = false;
-    // Modal state: discard-changes confirm when switching views, delete-view confirm,
-    // and the "rename inline" buffer for the editor title.
+    // Modal state: discard-changes confirm when switching views, and the "rename inline" buffer for the editor title.
     bool viewsShowDiscardConfirm = false;
     std::string viewsPendingActivateId;
-    bool viewsShowDeleteConfirm = false;
     bool viewsTitleEditing = false;
     // Grid-side ONLY (paired with viewsDirty above): snapshot of the active view taken by
     // applyQueryToPaneView right before it writes the new Jql, so the unsaved-QUERY strip's
@@ -1080,16 +1075,14 @@ struct UiDrawSession {
     ViewDefinition viewsPendingCreatePayload;
     std::string viewsPendingCreateToastTitle;
     int viewsPendingCreateToastMs = 1800;
-    /// Grid "Save as new" also adopts the created view's Jql/fields into cfg + saves.
-    bool viewsPendingCreateAdoptCfg = false;
     /// Same deferral for DELETE: Views::DeleteActive erases from the same vector
     /// (same invalidation class as Create — it was safe pre-latch only because the
     /// delete modal happened to be the frame's last view-pointer reader). Consumed
     /// by SmatchetUI::applyPendingViewDelete, immediately after the create latch.
     bool viewsPendingDeleteActive = false;
     std::string viewsPendingDeleteToastName;
-    /// DR13b — the id of the view targeted by the delete-confirm modal + delete latch. Set at
-    /// right-click "Delete view..." (the right-clicked row) or the editor-header Delete button
+    /// DR13b — the id of the view targeted by the delete latch. Set at
+    /// right-click "Delete view" (the right-clicked row) or the editor-header Delete button
     /// (the active view). Lets deletion hit the right-clicked view regardless of which view is
     /// active or whether the active view's editor is dirty. Empty falls back to the active view.
     std::string viewsPendingDeleteId;
@@ -1102,6 +1095,7 @@ struct UiDrawSession {
     /// active right after the delete (where those panes fell back to) and the pane focused at the delete.
     bool viewsPendingRestore = false;
     ViewDefinition viewsPendingRestorePayload;
+    ViewDefinition viewsPendingRestoreDraft; ///< the editor's unapplied edits of it; empty id = none
     bool viewsPendingRestoreWasActive = false;
     std::string viewsPendingRestoreBackendKey;
     std::vector<std::string> viewsPendingRestorePaneIds;
@@ -1154,6 +1148,7 @@ struct UiDrawSession {
         RefreshViewFull,
         NewIssueDraft,
         GridSearchCommit,
+        GridSearchRevert, ///< Clear or Esc in the search box: also take back the query its Enter applied
         GridFacetApply,
     };
     /// One-frame deferred toolbar action from a not-yet-focused pane ({paneId, kind}):
@@ -1428,7 +1423,7 @@ struct UiDrawSession {
     // Pillar 2 — bulk-tickets file I/O deferred via worker. The button stays disabled while a
     // load/save is in flight; result is posted back through MainThreadDispatcher. Cancel atom
     // is checked by the worker so a modal close (or app shutdown) short-circuits the post-back.
-    bool bulkImportLoadInFlight = false;
+    bool bulkImportLoadInFlight = false; ///< a file is being read, or the source text parsed
     std::shared_ptr<std::atomic<bool>> bulkImportLoadCancel;
     bool bulkExportSaveInFlight = false;
     std::shared_ptr<std::atomic<bool>> bulkExportSaveCancel;

@@ -255,13 +255,14 @@ struct GridLiveContext {
     /// moves. Overwritten by the next request, never cleared.
     std::string lastKickSiteKey;
     /// JQL the most-recent kicked sync for this context used (UI thread only — written by
-    /// the EnsurePaneLiveSyncStarted main-thread post and AppController::RecordPaneSyncKick,
+    /// the EnsurePaneLiveSyncStarted main-thread post and AppController::RecordPaneSyncKick (a focus switch, and every
+    /// SyncWithCurrentView of the focused pane, a query run without saving it included),
     /// cleared by the session-end deps hook on fetch error; same single-thread discipline
     /// as initialSyncKicked). Compared against the adopted view's saved JQL on a pane focus
     /// switch: a drift (view edited after the context synced) re-kicks the sync instead of
-    /// rendering stale rows (review MEDIUM-2). Not updated when a view is opened in place, so it is
-    /// NOT the query the pane's rows answer: the change monitor polls with
-    /// TicketSyncService::LastSessionConfig and falls back to this only before the first session.
+    /// rendering stale rows (review MEDIUM-2). It names the query asked for, not the one a session
+    /// ran: the change monitor polls with TicketSyncService::LastSessionConfig and falls back to this only before the
+    /// first session.
     std::string lastSyncedJql;
 
     /// The pane's OWN ViewDefinition, resolved from ITS backend's views bucket by the

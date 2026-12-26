@@ -13,6 +13,7 @@
 #include "SmatchetTheme.h"
 #include "TextMatchPure.h"
 #include "Ui/SmatchetDialogScope.h"
+#include "Ui/SmatchetInput.h"
 #include "Ui/SmatchetMatchHighlight.h"
 #include "ViewPickerPure.h"
 
@@ -394,18 +395,12 @@ void CommandPaletteUi::dispatchSelected() {
             argFormBufs_.clear();
             argFormSeeds_.clear();
             for (size_t i = 0; i < cmd.Params.size(); ++i) {
-                argFormBufs_.emplace_back(256, '\0');
-                // Seed from default if present. A default that does not fit the field is left out
-                // rather than cut short: a truncated JSON value would fail, the registry's default would not.
-                std::string def;
+                std::string def; // the field starts with the parameter's default, if it has one
                 if (cmd.Params[i].Default && !cmd.Params[i].Default->is_null()) {
                     const nlohmann::json& d = *cmd.Params[i].Default;
                     def = d.is_string() ? d.get<std::string>() : d.dump();
-                    if (def.size() > 255U) {
-                        def.clear();
-                    }
-                    std::memcpy(argFormBufs_.back().data(), def.c_str(), def.size());
                 }
+                argFormBufs_.push_back(def);
                 argFormSeeds_.push_back(def);
             }
             return;
@@ -483,7 +478,7 @@ void CommandPaletteUi::drawDispatchError() const {
 // text fields whose hint is the parameter's description.
 bool CommandPaletteUi::drawArgInput(std::size_t i) {
     const ParamSpec& p = argFormCmd_.Params[i];
-    std::vector<char>& buf = argFormBufs_[i];
+    std::string& buf = argFormBufs_[i];
     const std::string label = "##arg" + std::to_string(i);
     std::vector<std::string> choices = p.Enum;
     if (choices.empty() && p.Type == ParamType::Bool) {
@@ -491,24 +486,22 @@ bool CommandPaletteUi::drawArgInput(std::size_t i) {
         choices.emplace_back("false");
     }
     if (choices.empty()) {
-        return ImGui::InputTextWithHint(label.c_str(), p.Description.c_str(), buf.data(), buf.size());
+        return SmatchetInput::GrowingText(label.c_str(), buf, 0, nullptr, nullptr, p.Description.c_str());
     }
-    const char* preview = buf[0] != '\0'           ? buf.data()
+    const char* preview = !buf.empty()             ? buf.c_str()
                           : !p.Description.empty() ? p.Description.c_str()
                                                    : SmatchetLocalization::T("cmdpalette.arg_pick", "Pick a value");
     bool changed = false;
     if (ImGui::BeginCombo(label.c_str(), preview)) {
         // An optional argument can be left out again after a value was picked.
-        if (!p.Required &&
-            ImGui::Selectable(SmatchetLocalization::T("cmdpalette.arg_none", "(none)"), buf[0] == '\0')) {
-            std::fill(buf.begin(), buf.end(), '\0');
+        if (!p.Required && ImGui::Selectable(SmatchetLocalization::T("cmdpalette.arg_none", "(none)"), buf.empty())) {
+            buf.clear();
             changed = true;
         }
         for (const std::string& choice : choices) {
-            const bool current = std::strcmp(buf.data(), choice.c_str()) == 0;
+            const bool current = buf == choice;
             if (ImGui::Selectable(choice.c_str(), current)) {
-                std::fill(buf.begin(), buf.end(), '\0');
-                std::memcpy(buf.data(), choice.c_str(), (std::min)(choice.size(), buf.size() - 1U));
+                buf = choice;
                 changed = true;
             }
             if (current) {
@@ -554,7 +547,7 @@ void CommandPaletteUi::drawArgForm() {
 void CommandPaletteUi::drawArgFormButtons() {
     std::string missing;
     for (std::size_t i = 0; i < argFormCmd_.Params.size(); ++i) {
-        if (argFormCmd_.Params[i].Required && argFormBufs_[i][0] == '\0') {
+        if (argFormCmd_.Params[i].Required && argFormBufs_[i].empty()) {
             if (!missing.empty()) {
                 missing += ", ";
             }
@@ -577,7 +570,7 @@ void CommandPaletteUi::drawArgFormButtons() {
     if (run) {
         nlohmann::json args = nlohmann::json::object();
         for (std::size_t i = 0; i < argFormCmd_.Params.size(); ++i) {
-            const std::string val = argFormBufs_[i].data();
+            const std::string& val = argFormBufs_[i];
             if (!val.empty()) {
                 args[argFormCmd_.Params[i].Name] = val;
             }
@@ -632,8 +625,8 @@ void CommandPaletteUi::closeOnOutsideClick() {
         return;
     }
     for (std::size_t i = 0; argFormStep_ >= 0 && i < argFormBufs_.size(); ++i) {
-        const bool seeded = i < argFormSeeds_.size() && argFormSeeds_[i] == argFormBufs_[i].data();
-        if (argFormBufs_[i][0] != '\0' && !seeded) {
+        const bool seeded = i < argFormSeeds_.size() && argFormSeeds_[i] == argFormBufs_[i];
+        if (!argFormBufs_[i].empty() && !seeded) {
             return; // a value the user typed or picked
         }
     }

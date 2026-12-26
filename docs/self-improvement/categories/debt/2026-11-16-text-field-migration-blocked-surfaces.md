@@ -50,5 +50,13 @@ registering it with its id fixes that.
 setup helpers it needs), so the notes above about them are history. The grid inline edit (#36) is done too: it edits a
 `std::string` of any length, and its bullet is gone. No open PR edits the file of the suggestion popup (#10).
 
+2026-12-25, part C of `docs/plans/active/input-ux-leftover-30.md`: these keep a `std::string` of any length now: the
+four lists of inherited fields, the Git commit repositories, the name of a new view, the extra Jira domain and email,
+the Linear workspace URL, the production keyword, the assistant's addresses and `agents.md` paths, the changelist box in
+Annotate, the command palette's arguments and the bulk export path. Left on a fixed buffer on purpose, because nothing
+is lost there: the Quick Create summary (1,024 bytes), the search boxes, the assistant's model names and the bulk import
+path. The conflict resolver takes a long text whole (#112). Findings #1, #2, #9 and #10 are Done in the audit with that
+scope; what is left here is the composers listed in the 2026-12-22 review.
+
 Status: open
 Last-reviewed: 2026-12-25

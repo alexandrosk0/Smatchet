@@ -64,6 +64,17 @@ struct TextOptions {
     void* callbackUserData = nullptr;
 };
 
+/// The options for a value the user replaces whole (a domain, a URL, a path, a name): a click selects all of it, and
+/// edge whitespace a paste brought along is dropped when the edit ends.
+inline TextOptions ReplaceValueOptions(const char* hint = nullptr, ImGuiInputTextFlags flags = 0) {
+    TextOptions opts;
+    opts.hint = hint;
+    opts.selectAllOnFocus = true;
+    opts.trimOnCommit = true;
+    opts.flags = flags;
+    return opts;
+}
+
 /// What happened to a single-line field this frame.
 struct TextResult {
     bool edited = false;         ///< the text changed this frame
@@ -114,10 +125,12 @@ MultilineResult Multiline(const char* label, std::string& value, const ImVec2& s
 /// A growing single-line field for an editor that reads the keys itself (the grid's cell editor). The text is never cut
 /// without a word: it grows up to textinput::kMaxFieldChars characters (Ui/TextCapPure.h), a longer existing value
 /// stays whole and editable, and typing or pasting past the limit leaves the rest out and says so in a warning toast.
-/// `alwaysCallback` runs on every frame the field is active (ImGui's CallbackAlways). Returns what ImGui::InputText
-/// returns; the label is translated.
+/// `callback` runs on every frame the field is active (ImGui's CallbackAlways), and for the other Callback* events
+/// asked for in `flags`; it edits the text through its ImGui data and must not write to `value`. Returns what
+/// ImGui::InputText returns; the label and the optional placeholder are translated.
 bool GrowingText(const char* label, std::string& value, ImGuiInputTextFlags flags = 0,
-                 ImGuiInputTextCallback alwaysCallback = nullptr, void* callbackUserData = nullptr);
+                 ImGuiInputTextCallback callback = nullptr, void* callbackUserData = nullptr,
+                 const char* hint = nullptr);
 
 /// The multiline form, with the same limit.
 bool GrowingMultiline(const char* label, std::string& value, const ImVec2& size, ImGuiInputTextFlags flags = 0);

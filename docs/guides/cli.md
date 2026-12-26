@@ -200,7 +200,7 @@ derived from it (same order, ids only) and kept for existing consumers.
 | `view.list` | `limit?`, `offset?` | All configured views |
 | `view.get` | `id` *(required)* | Single view by id |
 | `view.current` | — | Currently active view |
-| `view.activate` | `id` *(required)* | Switch active view + trigger sync. `{activated}`. Asks first on unapplied Views-editor edits, like `view.next` (`{activated: null, pendingConfirm}`) |
+| `view.activate` | `id` *(required)* | Switch active view + trigger sync. `{activated}`, plus `unchanged: true` when that view is active already: nothing is synced then, use `view.refresh_active` for that. Asks first on unapplied Views-editor edits, like `view.next` (`{activated: null, pendingConfirm}`) |
 | `view.switcher` | — | Open the app's command palette on the saved views, picked by name (`Enter` runs `view.activate`). `{opened: true}` |
 | `view.next` | — | Switch to the next view in the view list (wraps) + trigger sync. `{activated}`. Default key `Ctrl+PageDown`. With unapplied edits in the Views editor it asks "Discard changes?" instead and returns `{activated: null, pendingConfirm}` |
 | `view.previous` | — | Switch to the previous view (wraps) + trigger sync. `{activated}`. Default key `Ctrl+PageUp`. Asks first on unapplied editor edits, like `view.next` |

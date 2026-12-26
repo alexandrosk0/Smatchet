@@ -88,28 +88,21 @@ void LocalCacheManager::UpdatePendingCreatePayload(std::int64_t id, const std::s
 }
 
 void LocalCacheManager::DeletePendingCreate(std::int64_t id) {
-    try {
-        const ConnGuard guard(*this, "DeletePendingCreate");
-        SQLite::Database& db = conn(guard);
-        SQLite::Statement del(db, "DELETE FROM pending_creates WHERE id = ?");
-        del.bind(1, id);
-        del.exec();
-    } catch (const std::exception& ex) {
-        LOG_ERROR("LocalCacheManager::DeletePendingCreate failed id=%lld err=%s", static_cast<long long>(id),
-                  ex.what());
-        throw;
-    }
+    DeleteQueueRow_("DeletePendingCreate", SyncQueue::Creates, id);
 }
 
 void LocalCacheManager::ArchivePendingCreate(std::int64_t id, const std::string& terminalReason,
                                              const std::string& terminalError) {
     try {
         // A missing row throws runtime_error, which is not a transient code: the attempt rolls back and propagates.
-        RunTxn_("ArchivePendingCreate", [&](const ConnGuard&, SQLite::Database& db) {
+        RunTxn_("ArchivePendingCreate", [&](const ConnGuard& guard, SQLite::Database& db) {
             SQLite::Statement select(
                 db, "SELECT payload, attempts, last_error, created_at, backend_key FROM pending_creates WHERE id = ?");
             select.bind(1, id);
             if (!select.executeStep()) {
+                if (ArchiveDiscardedCopy_(guard, db, SyncQueue::Creates, id, terminalReason, terminalError)) {
+                    return;
+                }
                 throw std::runtime_error("pending_create row not found");
             }
             const std::string payload =
@@ -397,24 +390,14 @@ void LocalCacheManager::ResolveFieldEditConflict(std::int64_t id, const std::str
 }
 
 void LocalCacheManager::DeletePendingFieldEdit(std::int64_t id) {
-    try {
-        const ConnGuard guard(*this, "DeletePendingFieldEdit");
-        SQLite::Database& db = conn(guard);
-        SQLite::Statement del(db, "DELETE FROM pending_field_edits WHERE id = ?");
-        del.bind(1, id);
-        del.exec();
-    } catch (const std::exception& ex) {
-        LOG_ERROR("LocalCacheManager::DeletePendingFieldEdit failed id=%lld err=%s", static_cast<long long>(id),
-                  ex.what());
-        throw;
-    }
+    DeleteQueueRow_("DeletePendingFieldEdit", SyncQueue::FieldEdits, id);
 }
 
 void LocalCacheManager::ArchivePendingFieldEdit(std::int64_t id, const std::string& terminalReason,
                                                 const std::string& terminalError) {
     try {
         // A missing row throws runtime_error, which is not a transient code: the attempt rolls back and propagates.
-        RunTxn_("ArchivePendingFieldEdit", [&](const ConnGuard&, SQLite::Database& db) {
+        RunTxn_("ArchivePendingFieldEdit", [&](const ConnGuard& guard, SQLite::Database& db) {
             SQLite::Statement select(db, "SELECT issue_key, field_id, fields_payload_json, "
                                          "COALESCE(original_rich_value,''), attempts, last_error, created_at, "
                                          "COALESCE(original_value,''), COALESCE(has_original_value, 0), "
@@ -422,6 +405,9 @@ void LocalCacheManager::ArchivePendingFieldEdit(std::int64_t id, const std::stri
                                          "pending_field_edits WHERE id = ?");
             select.bind(1, id);
             if (!select.executeStep()) {
+                if (ArchiveDiscardedCopy_(guard, db, SyncQueue::FieldEdits, id, terminalReason, terminalError)) {
+                    return;
+                }
                 throw std::runtime_error("pending_field_edits row not found");
             }
             const std::string issueKey =

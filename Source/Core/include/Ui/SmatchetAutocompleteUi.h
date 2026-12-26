@@ -36,6 +36,8 @@ struct TrackerQueryAcpCallbackUserData {
      *  `fields`, `users` and `suggestBuild` must be set in all three. */
     bool runEngine = true;
     const QuerySuggestBuild* presetBuild = nullptr;
+    /** The host has its own Ctrl+Enter: that press neither picks a row nor asks for an apply here. */
+    bool hostOwnsCtrlEnter = false;
 };
 
 /** How one host wants its suggestion list drawn. */

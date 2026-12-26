@@ -69,6 +69,13 @@ void ArmGridSearchRejectWatch(const AppController& app, GridPane& target, const 
     watch.NextPollAt = 0;
 }
 
+// The empty query boxes list this tracker's recent queries: record what the user typed, not the id-canonical form.
+// The config-save worker writes it; the frame never waits.
+void RecordRecentQuery(const std::string& backendKey, const std::string& typed) {
+    smatchet::recents::RecordAndPersist(
+        smatchet::recents::MakeScopeKey(backendKey, smatchet::recents::kQueryScopeFieldId), typed);
+}
+
 void PushViewUnavailableToast() {
     SmatchetToastManager::Instance().Push(
         SmatchetLocalization::T("toast.search", "Search"),
@@ -164,11 +171,9 @@ void SmatchetUI::applyGridSearchEnter(AppController& app, UiDrawSession& d, Grid
     case ApplyQueryResult::Ok: {
         // The grid re-runs with no toast; the line under the box shows the tracker's answer.
         ArmGridSearchRejectWatch(app, target, query);
-        // The box lists this tracker's recent queries while it is empty: record what the user typed, not the
-        // id-canonical form. The config-save worker writes it; the frame never waits.
-        smatchet::recents::RecordAndPersist(
-            smatchet::recents::MakeScopeKey(app.PaneCacheBackendKey(target.id), smatchet::recents::kQueryScopeFieldId),
-            input);
+        target.gridSearchAppliedQuery = query; // Clear and Esc take it back
+        target.gridSearchAppliedViewId = target.viewId;
+        RecordRecentQuery(app.PaneCacheBackendKey(target.id), input);
         break;
     }
     case ApplyQueryResult::ViewUnavailable:
@@ -250,20 +255,83 @@ SmatchetUI::ApplyQueryResult SmatchetUI::applyQueryToPaneView(AppController& app
     if (expectedQuery != nullptr && mutableActive->Jql != *expectedQuery) {
         return ApplyQueryResult::SourceChanged;
     }
+    applyQueryToActiveView(app, d, *mutableActive, query);
+    return ApplyQueryResult::Ok;
+}
+
+// The unsaved-edit half of applyQueryToPaneView, for a caller that already holds the active view.
+void SmatchetUI::applyQueryToActiveView(AppController& app, UiDrawSession& d, ViewDefinition& active,
+                                        const std::string& query) {
     // Snapshot BEFORE the mutation so the strip's Discard can restore the saved query.
-    SmatchetViewsDashboardUiDetail::SnapshotActiveViewIfNeeded(d, *mutableActive);
-    mutableActive->Jql = query;
+    SmatchetViewsDashboardUiDetail::SnapshotActiveViewIfNeeded(d, active);
+    active.Jql = query;
     ViewState.BumpRevision();
     d.viewsDirty = true;
     d.cfg.JqlQuery = query;
     // The search is the user's latest query action, so it replaces the Views editor's query as
     // a whole — box, draft and the draft's rebase base — never just the box, which would show one
     // query while Apply commits another.
-    if (d.viewDraftId == mutableActive->Id) {
+    if (d.viewDraftId == active.Id) {
         d.viewDraft.Jql = query;
         d.viewDraftBase.Jql = query;
     }
-    SmatchetViewsDashboardUiDetail::CopyStringToBuffer(d.viewJqlEditor.buf, query);
+    d.viewJqlEditor.buf = query;
     SmatchetViewsDashboardUiDetail::SyncWithCurrentView(app, d, ViewState.GetStore(), true);
-    return ApplyQueryResult::Ok;
+}
+
+// Enter in the Views editor (INPUT_UX_AUDIT.md #64): run the query the way the grid's search box does, as an unsaved
+// edit with the Save / Discard strip, and leave the saved view alone. The query comes from the draft, which holds the
+// id-canonical form of what the box shows.
+void SmatchetUI::viewsRunEditorQuery(AppController& app, UiDrawSession& d) {
+    ViewDefinition* const active = ViewState.GetActiveViewMutable();
+    if (active == nullptr || active->Id != d.viewDraftId) {
+        return;
+    }
+    const std::string typed = TrimCopyAsciiWhitespace(d.viewJqlEditor.buf);
+    const std::string query = d.viewDraft.Jql;
+    if (query == active->Jql) {
+        // Nothing new to keep or discard: run it again.
+        SmatchetViewsDashboardUiDetail::SyncWithCurrentView(app, d, ViewState.GetStore(), true);
+    } else {
+        applyQueryToActiveView(app, d, *active, query);
+    }
+    GridPane& pane = d.focusedPane();
+    if (pane.viewId == active->Id) {
+        pane.gridSearchRejection = TrackerParseExplain::ParseMessage();
+        ArmGridSearchRejectWatch(app, pane, query);
+    }
+    if (!typed.empty()) {
+        RecordRecentQuery(app.FocusedCacheBackendKey(), typed);
+    }
+}
+
+// Puts the saved query back over an applied, unsaved one and re-runs it: the strip's Discard, the Views editor's
+// Discard, and Clear or Esc in the search box. Only the query is restored. Layout (column width and order, sort,
+// hide-parents, story-group) keeps autosaving into this same live view after the snapshot was taken, so putting the
+// whole snapshot back would undo it.
+void SmatchetUI::revertUnsavedQuery(AppController& app, UiDrawSession& d) {
+    ViewDefinition* const active = ViewState.GetActiveViewMutable();
+    if (active == nullptr) {
+        return;
+    }
+    SmatchetViewsDashboardUiDetail::DropUnsavedQuery(app, d, ViewState);
+    for (GridPane& pane : d.gridPanes) {
+        if (pane.gridSearchAppliedViewId == active->Id) {
+            pane.gridSearchAppliedQuery.clear(); // nothing left for Clear or Esc to take back
+            pane.gridSearchAppliedViewId.clear();
+        }
+    }
+    ViewState.BumpRevision(); // the grid rebuilds its columns and rows from the restored view
+    if (d.cfg.JqlQuery != active->Jql) {
+        d.cfg.JqlQuery = active->Jql;
+        SmatchetViewsDashboardUiDetail::SyncWithCurrentView(app, d, ViewState.GetStore(), true);
+    }
+    SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.reverted_layout", "Reverted query"),
+                                          active->Name, ToastType::Info, 1500);
+}
+
+bool GridSearchClearRevertsQuery(const UiDrawSession& d, const GridPane& pane) {
+    const gs::UnsavedViewQuery now = {d.viewsDirty && d.viewsHasOriginalSnapshot, d.viewsOriginalSnapshot.Id,
+                                      d.cfg.JqlQuery};
+    return gs::ClearTakesBackQuery(pane.gridSearchAppliedQuery, pane.gridSearchAppliedViewId, pane.viewId, now);
 }

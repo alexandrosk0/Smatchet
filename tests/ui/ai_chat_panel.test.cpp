@@ -4,7 +4,7 @@
 // ai_assistant_panel_dock_swap.test.cpp) over a seeded in-memory g_ui.assistantHistory via the
 // shared SeedAndOpenPanel helper. Covered so far:
 //   - ClearConversation_UndoBringsItBack / ClearConversation_DismissMakesItFinal — the header trash
-//     button's ##ConfirmClearChat modal (Cancel is a no-op), then the "Conversation cleared" toast offers
+//     button clears at once, without a question, and the "Conversation cleared" toast offers
 //     Undo: Ctrl+Z puts assistantHistory + assistantHistoryRowIds back; once the toast is dismissed the
 //     clear is final.
 //   - CopyMessage_WritesContentToClipboard — the per-turn Copy button writes the message content to
@@ -50,20 +50,7 @@ bool SeedAndOpenPanel(ImGuiTestContext* ctx, bool pinFirst) {
     return OpenAssistantPanel(ctx);
 }
 
-// Clears the conversation the way a user does: the trash button, then "Clear" in the confirm. The test
-// reference goes back to the panel afterwards, so the caller's next lookup is not inside the closed dialog.
-bool ClearThroughConfirm(ImGuiTestContext* ctx, const char* panelRef) {
-    if (!OpenClearConfirm(ctx, panelRef)) {
-        return false;
-    }
-    ctx->SetRef("##ConfirmClearChat");
-    ctx->ItemClick("Clear");
-    const bool closed = YieldUntil(ctx, [] { return !WindowIsLive("##ConfirmClearChat"); });
-    ctx->SetRef(panelRef);
-    return closed;
-}
-
-// Cancel in the confirm keeps the conversation. Confirming clears it at once and the toast offers Undo.
+// The trash button clears the conversation at once, without a question, and the toast offers Undo.
 // Ctrl+Z (no text field active, no modal up) puts the conversation back.
 void RegisterClearConversationUndo(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "ClearConversation_UndoBringsItBack");
@@ -82,20 +69,8 @@ void RegisterClearConversationUndo(ImGuiTestEngine* engine) {
         if (panelLive) {
             IM_CHECK_NO_RET(g_ui.assistantHistory.size() == 2);
 
-            // Cancel keeps the conversation and leaves nothing to undo.
-            const bool modalOpenForCancel = OpenClearConfirm(ctx, kPanel);
-            IM_CHECK_NO_RET(modalOpenForCancel);
-            if (modalOpenForCancel) {
-                ctx->SetRef("##ConfirmClearChat");
-                ctx->ItemClick("Cancel");
-                YieldUntil(ctx, [] { return !WindowIsLive("##ConfirmClearChat"); });
-                IM_CHECK_NO_RET(g_ui.assistantHistory.size() == 2);
-                IM_CHECK_NO_RET(SmatchetToastManager::Instance().LiveUndoableCount() == 0);
-            }
-
-            IM_CHECK_NO_RET(ClearThroughConfirm(ctx, kPanel));
-            const bool cleared = YieldUntil(ctx, [] { return g_ui.assistantHistory.empty(); });
-            IM_CHECK_NO_RET(cleared);
+            IM_CHECK_NO_RET(ClickClearChat(ctx, kPanel));
+            IM_CHECK_NO_RET(GImGui->OpenPopupStack.Size == 0); // nothing is asked
             IM_CHECK_NO_RET(g_ui.assistantHistoryRowIds.empty());
             IM_CHECK_NO_RET(SmatchetToastManager::Instance().LiveUndoableCount() == 1);
 
@@ -134,8 +109,7 @@ void RegisterClearConversationFinal(ImGuiTestEngine* engine) {
         const bool panelLive = SeedAndOpenPanel(ctx, /*pinFirst=*/false);
         IM_CHECK_NO_RET(panelLive);
         if (panelLive) {
-            IM_CHECK_NO_RET(ClearThroughConfirm(ctx, kPanel));
-            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.assistantHistory.empty(); }));
+            IM_CHECK_NO_RET(ClickClearChat(ctx, kPanel));
             IM_CHECK_NO_RET(SmatchetToastManager::Instance().LiveUndoableCount() == 1);
 
             SmatchetToastManager::Instance().DismissAllLive();
@@ -426,8 +400,7 @@ void RegisterClearConversationCtrlZInMessageBox(ImGuiTestEngine* engine) {
         const bool ready = StartMessageBoxCase(ctx, saved);
         IM_CHECK_NO_RET(ready);
         if (ready) {
-            IM_CHECK_NO_RET(ClearThroughConfirm(ctx, "Smatchet Assistant"));
-            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.assistantHistory.empty(); }));
+            IM_CHECK_NO_RET(ClickClearChat(ctx, "Smatchet Assistant"));
             IM_CHECK_NO_RET(SmatchetToastManager::Instance().LiveUndoableCount() == 1);
 
             IM_CHECK_NO_RET(TypeIntoMessageBox(ctx, "x"));

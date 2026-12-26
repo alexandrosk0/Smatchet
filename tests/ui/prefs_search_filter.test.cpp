@@ -4,8 +4,8 @@
 //
 // Typing `vsy` must leave exactly one setting standing — "Enable vsync" — and
 // that survivor must be the real checkbox, still bound to cfg.VsyncEnabled and
-// still toggleable where it sits. The sibling setting in the same section
-// ("Ask before layout-resetting changes") is the negative control: if it is
+// still toggleable where it sits. The setting beside it in the same category
+// ("UI mode") is the negative control: if it is
 // still on screen, the filter is decorative.
 //
 // The query is set by writing g_ui.prefsSearchBuf directly. drawPreferencesWindow
@@ -44,7 +44,8 @@ using prefs_test::YieldUntil;
 
 const char* const kDisplaySection = "appearance.display";
 const char* const kVsyncLabel = "Enable vsync";
-const char* const kControlLabel = "Ask before layout-resetting changes";
+const char* const kControlSection = "appearance.layout_density";
+const char* const kControlLabel = "UI mode";
 
 // Set while a test needs the Preferences body kept alive (prefs_test_fixture.h, trap 1).
 bool g_armPreferences = false;
@@ -128,7 +129,7 @@ void RegisterPrefsSearchFilter(ImGuiTestEngine* engine) {
         SetQuery(ctx, "");
 
         const ImGuiTestRef vsyncRef(SettingItemId(kDisplaySection, kVsyncLabel));
-        const ImGuiTestRef controlRef(SettingItemId(kDisplaySection, kControlLabel));
+        const ImGuiTestRef controlRef(SettingItemId(kControlSection, kControlLabel));
 
         // Baseline: both siblings render when nothing is filtered.
         IM_CHECK_NO_RET(ctx->ItemExists(vsyncRef));
@@ -147,7 +148,7 @@ void RegisterPrefsSearchFilter(ImGuiTestEngine* engine) {
             ctx->LogError("query 'vsy' hid the matching 'Enable vsync' checkbox");
         }
         if (!controlHidden) {
-            ctx->LogError("query 'vsy' left the non-matching 'Ask before layout-resetting changes' checkbox on screen "
+            ctx->LogError("query 'vsy' left the non-matching 'UI mode' setting on screen "
                           "— the filter is not filtering");
         }
         IM_CHECK_NO_RET(survivorDrawn);

@@ -78,7 +78,7 @@ struct GridColumnRequest {
     int Frame = -1;     ///< ImGui frame the command ran in; -1 = no request.
 };
 
-/// Search-box capacity; matches JqlEditorState::buf so a typed query is never truncated.
+/// Search-box capacity, in bytes.
 /// Plain `constexpr` — the posix/Android portability gate compiles this header at C++14.
 constexpr std::size_t kGridSearchBufSize = 512;
 
@@ -127,6 +127,10 @@ struct GridPane {
     TrackerParseExplain::ParseMessage gridSearchRejection;
     /// Its ViewId outlives the answer, so a view switch can clear the rejection it left.
     smatchet::gridsearch::QueryRejectWatch gridSearchRejectWatch;
+    /// The query the box's last Enter put on the view gridSearchAppliedViewId, as an unsaved edit. Clear and Esc take
+    /// it back while it is still the view's query (gridsearch::ClearTakesBackQuery).
+    std::string gridSearchAppliedQuery;
+    std::string gridSearchAppliedViewId;
     /// RAW box text the cached projection was built from — raw, not the effective filter, so
     /// a classification flip alone still invalidates it.
     char lastSearchBuf[kGridSearchBufSize] = {};
@@ -296,6 +300,10 @@ struct GridPane {
     /// read as "+ did nothing". Counted down over several frames because the dock node's tab
     /// bar does not exist yet on the frame the window first docks.
     int selectTabFrames = 0;
+
+    /// The unsaved query this pane last asked for on its own, to catch up with its view. Asked once: a query the
+    /// tracker refuses is not sent again with every retry of the sync. Empty while the view is saved. Runtime-only.
+    std::string caughtUpQuery;
 
     /// Which pane had the keyboard more recently: the larger number wins, 0 = never. Closing the focused pane
     /// hands focus to the largest one left. Runtime-only.

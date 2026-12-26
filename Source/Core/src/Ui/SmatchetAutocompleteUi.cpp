@@ -309,8 +309,6 @@ static void HandleAcpAlwaysEvent(ImGuiInputTextCallbackData* data, TrackerQueryA
         st->jqlAcpReplaceEnd = -1;
         st->jqlAcpReplaceText.clear();
         st->jqlAcpReplaceCaretOffset = -1;
-        // Sync the external buf so it reflects what ImGui has internally.
-        SmatchetViewsDashboardUiDetail::CopyStringToBuffer(st->buf, data->Buf);
         // Force cursor+scroll to end for a few more frames so ImGui's re-init (from
         // SetKeyboardFocusHere) does not leave the scroll at 0. Skip this when a
         // mid-insert caret was requested — the snap-to-end logic would fight the
@@ -334,7 +332,8 @@ static void HandleAcpAlwaysEvent(ImGuiInputTextCallbackData* data, TrackerQueryA
     const int n = static_cast<int>(ud->suggestBuild->Items.size());
     if (st != nullptr) {
         const bool enterDown =
-            ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false);
+            !(ud->hostOwnsCtrlEnter && ImGui::GetIO().KeyCtrl) &&
+            (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false));
         // Ctrl+Tab is the next-tab key (pane.next), not a request to take the suggestion.
         const bool tabDown = !ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Tab, false);
         const SmatchetAutocompleteDetail::AcpCommitDecision commit =
@@ -485,8 +484,8 @@ void TrackerQueryAcp_ApplyUserNamesToBuffer(const std::vector<TrackerField>& fie
     merged.insert(merged.end(), st.jqlAcpSearchResolvedUsers.begin(), st.jqlAcpSearchResolvedUsers.end());
     int replaced = 0;
     std::string rendered = jql_user_display::RenderQueryWithUserNames(st.buf, fields, merged, &replaced);
-    if (replaced > 0 && rendered.size() < sizeof(st.buf) && rendered != st.buf) {
-        SmatchetViewsDashboardUiDetail::CopyStringToBuffer(st.buf, rendered);
+    if (replaced > 0 && rendered != st.buf) {
+        st.buf = rendered;
         // Cosmetic, not an edit: the views dirty-compare consumes this flag so the rewrite
         // alone never marks the view dirty.
         st.jqlBufSemanticRewrite = true;

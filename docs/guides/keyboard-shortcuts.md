@@ -250,7 +250,7 @@ focus:
 | New Issue row / Quick Create description | `@` and a name (Jira) | List people to mention. `Up` / `Down` move, `Enter` or `Tab` insert the highlighted person, `Esc` closes the list only. With nobody listed, `Enter` types a new line; `Ctrl+Enter` always submits |
 | Assistant | `Enter` while a reply is coming in | The message waits above the box and is sent when the reply has ended. One message can wait; **Cancel** next to it puts it back in the box |
 | Assistant | `Up` / `Down` in the message box | In the empty box, bring back an earlier message of this conversation, and later ones again. Once you change the text they move the caret, as in any text |
-| Assistant | `/clear` or `/model` in the message box | Clear the conversation (asks first), or pick the model. `Up` / `Down` move in the list, `Enter` or `Tab` pick, `Esc` closes it |
+| Assistant | `/clear` or `/model` in the message box | Clear the conversation (its notification has **Undo**), or pick the model. `Up` / `Down` move in the list, `Enter` or `Tab` pick, `Esc` closes it |
 | Assistant | `Esc` while a dictated message is about to be sent | Do not send it. The text stays in the box. The wait stands still while another program is in front |
 | Assistant | `Esc` while a reply is coming in | Stop the reply. The message box keeps the caret and what you typed, and a waiting message goes back into it |
 | Assistant | `Esc` in the message box | Leave the box, keeping the text, and go back to where you were |
@@ -289,8 +289,9 @@ Assistant message box and a typed merge resolution), so a restart or a crash doe
 lose it. Sending, saving or choosing **Discard** erases it.
 
 Some actions can be taken back from their notification for a few seconds: clearing
-the Assistant conversation, deleting a view, discarding a conflicted edit in the
-offline queue, or removing a shortcut's combos in Preferences (Clear, or a combo's "x"). The notification has an **Undo**
+the Assistant conversation, deleting a view, discarding queued changes in the
+offline queue, resetting the window layout (**Reset Layout**, or moving the panel or the
+primary side bar), or removing a shortcut's combos in Preferences (Clear, or a combo's "x"). The notification has an **Undo**
 button, and `Ctrl+Z` does the same while no text field has the caret, no dialog, menu
 or dropdown is open, no shortcut capture is listening (there `Ctrl+Z` is the combo being bound) and no grid pane has the keyboard
 (a focused grid's `Ctrl+Z` undoes its own edits). Dismissing the notification, or letting it go, makes the action final. The Assistant's Clear is
@@ -312,24 +313,26 @@ Asking for the Assistant (`Ctrl+Shift+A`, **Windows → Assistant**, or revealin
 puts the caret in the message box. A panel that was already open when the app started
 leaves the keyboard where it is.
 
-### Confirm dialogs
+### Dialogs
 
-Every confirm dialog (Delete view, Discard changes, Discard queued work, Delete local
-database, Reset keyboard shortcuts, Reset window layout, Clear conversation, the discard
-questions of the long-text editor and of Comments, Unsaved changes in Preferences or the
-Lua console, and the custom-endpoint and outbound-context consent prompts) uses the same
-keys:
+Every confirm dialog (Discard changes, Delete local database, Reset keyboard
+shortcuts, the discard questions of the long-text editor and of Comments, Unsaved
+changes in Preferences or the Lua console, and the custom-endpoint and
+outbound-context consent prompts) uses the same keys:
 
 | Shortcut | Action |
 |---|---|
 | `Enter` | Run the button that has the keyboard. `Ctrl+Enter` does not: it is the save key of the form under the confirm |
-| `Esc` | Cancel: the same as the last button (**Cancel**, **Keep**, **Keep editing**, **Keep writing**, **Keep my shortcuts**) |
+| `Esc` | Cancel: the same as the last button (**Cancel**, or **Keep editing** when the action would drop what you typed) |
 | `Tab` / arrows | Move between the buttons |
 
 When a confirm opens, the keyboard is on its safe button if the action deletes or
 replaces something, or if it is a consent prompt. Otherwise it is on the action
 (**Save & switch**, **Save & Sync**, **Save**). So pressing `Enter` straight away never
 deletes anything. A destructive action button is red.
+
+The buttons name their keys in dim text: `Esc` on the last button, and `Enter` on the action when
+`Enter` runs it. A red action never shows `Enter`.
 
 The **Pick Icon** dialog opens with the caret in its search box. `Up` / `Down` highlight an icon in
 the grid, and `Left` / `Right` move the highlight once one is up (or while nothing is typed). `Enter`
@@ -375,7 +378,7 @@ window. Where a dialog's row in the tables above differs, the row describes what
   focus, so it cannot fire a dialog hidden behind another one.
 - A global shortcut (the table below) fires from anywhere, unless a text field has the caret
   and the combo is one typing can produce. While a modal dialog is open they do nothing, except
-  the zoom shortcuts, **Full Screen** and the list and divider keys (see **Confirm dialogs** above).
+  the zoom shortcuts, **Full Screen** and the list and divider keys (see **Dialogs** above).
 
 ## App-wide action keys
 
@@ -481,10 +484,15 @@ No row is highlighted until you press a key:
 | `Down` / `Up` | Highlight the next / previous row |
 | `Enter` | With a row highlighted, take it (a recent query is applied at once); with none, run the box as typed (filter titles, open a key, or apply a query) |
 | `Tab` | Take the highlighted row; with none, move on |
-| `Esc` | Close the list and keep the text; with no list showing, clear the search and leave the box |
+| `Esc` | Close the list and keep the text; with no list showing, clear the search and leave the box. A query this box applied and you have not saved goes too: the view runs its saved query again. **Clear** does the same |
 
 The Views editor's query field lists the same recent queries while it is empty; picking
-one fills the field without saving the view.
+one fills the field without saving the view. In that field:
+
+| Keys | Action |
+|---|---|
+| `Enter` | With a row highlighted, take it; with none, run the query as an unsaved edit, which the Save / Discard strip keeps or drops |
+| `Ctrl+Enter` | Save the view and sync (**Apply & Sync**). A changed query that cannot be sent is not saved |
 
 ### Filter chips
 

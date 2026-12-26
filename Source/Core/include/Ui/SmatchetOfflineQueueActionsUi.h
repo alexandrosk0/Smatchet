@@ -13,7 +13,7 @@ namespace SmatchetOfflineQueueActionsUi {
 /// True when there is a queued or failed action to list.
 bool HasRows(const IAppPendingActions& app);
 
-/// Draws the table (nothing when empty) with discard (confirmed), send-again, retry and delete actions.
+/// Draws the table (nothing when empty) with discard (undoable), send-again, retry and delete actions.
 void Draw(IAppPendingActions& app);
 
 /// A queued row is held when it was written for a tracker site no live pane uses (#2268): replay keeps it
@@ -35,6 +35,3 @@ bool SmatchetOfflineConflictDraftRestoredForTest();
 void SmatchetOfflineConflictDraftsClearForTest();
 /// The text of the resolver's "not saved" hint, shown after an Esc around a typed resolution.
 const char* SmatchetOfflineConflictUnsavedHintTextForTest();
-/// Conflict rows held by "Discard my edit" while its Undo toast is live (#116), and whether `id` is one.
-int SmatchetOfflineConflictDiscardHeldCountForTest();
-bool SmatchetOfflineConflictDiscardHeldForTest(std::int64_t id);

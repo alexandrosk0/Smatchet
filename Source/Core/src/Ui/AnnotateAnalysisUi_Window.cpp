@@ -20,6 +20,7 @@
 #include "Ui/P4vLaunch.h"
 #include "Ui/PendingActionSubmitAsync.h"
 #include "Ui/SmatchetDialogScope.h"
+#include "Ui/SmatchetInput.h"
 #include "Ui/SmatchetSubmitKeys.h"
 #include "Ui/SmatchetTheme.h"
 #include "Tracker/AnnotateContextCommentPure.h"
@@ -205,7 +206,8 @@ void DrawCallstackProcessControls(AnnotateDrawCtx& ctx) {
         "and copies the result into this field.");
     ImGui::SameLine();
     ImGui::SetNextItemWidth(100.f);
-    ImGui::InputText("##before_cl_optional", State().atClBuf, sizeof(State().atClBuf));
+    SmatchetInput::TextBuf("##before_cl_optional", State().atClBuf, sizeof(State().atClBuf),
+                           SmatchetInput::ReplaceValueOptions());
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
         ImGui::SetTooltip("Perforce changelist number only (decimal digits).");
     }

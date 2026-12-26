@@ -47,6 +47,7 @@
 #include "SmatchetLeftViewHistoryUi.h"
 #include "SmatchetNotificationCenterUi.h"
 #include "SmatchetImGuiFonts.h"
+#include "Ui/SmatchetCjkFonts.h"
 #include "SmatchetLocalization.h"
 #if defined(SMATCHET_WITH_WHISPER)
 #include "SmatchetWhisperOverlayUi.h"
@@ -136,7 +137,7 @@ void SmatchetUI::Draw(AppController& app) {
     // they can never invalidate a live pointer held by the dashboard / pane draw
     // contexts. Every Views store mutation that resizes the vector MUST go through
     // one of these latches — never mid-frame from a click handler.
-    applyPendingViewCreate(d);
+    applyPendingViewCreate(app, d);
     applyPendingViewDelete(app, d);
     // A pasted or dropped Jira link text, and the gesture's next step; it can add a view, so it runs here too.
     applyPendingLinkGesture(app, d);
@@ -234,6 +235,7 @@ void SmatchetUI::drawInitConfigOnce(AppController& app, UiDrawSession& d) {
         LOG_INFO("SmatchetUI: LayoutSchemaVersion %d < %d — resetting layout to VS shell default.",
                  g_ui.cfg.LayoutSchemaVersion, ConfigManager::kCurrentLayoutSchemaVersion);
         resetWindowLayoutToDefault(g_ui);
+        g_ui.pendingLayoutResetOffersUndo = false; // the old layout does not fit this version
         g_ui.cfg.LayoutSchemaVersion = ConfigManager::kCurrentLayoutSchemaVersion;
         ConfigManager::Save(g_ui.cfg);
     }
@@ -250,6 +252,7 @@ void SmatchetUI::drawInitConfigOnce(AppController& app, UiDrawSession& d) {
     if (!g_ui.cfg.SelectedFontName.empty() && g_ui.cfg.SelectedFontName != "Segoe UI") {
         SmatchetRequestFontReload(g_ui.cfg.SelectedFontName, 16.0f);
     }
+    SmatchetSetCjkGlyphs(g_ui.cfg.CjkGlyphs);
 }
 
 // Per-frame zoom / density / theme re-application. All three are idempotent and only
@@ -599,8 +602,8 @@ static void ResetOnCacheSiteChange(AppController& app, UiDrawSession& d) {
 void SmatchetUI::drawViewStateAndConnectivity(AppController& app, UiDrawSession& d) {
     {
         SMATCHET_UI_PERF_SCOPE("ViewState::EnsureLoaded");
-        ViewState.EnsureLoaded(g_ui.cfg);
         const std::string bk = ConfigManager::NormalizeViewsBackendKey(d.cfg.TrackerType);
+        ViewState.EnsureLoaded(g_ui.cfg);
         // SESSION-level backend-change detector (review HIGH-4): the state this reset
         // guards (catalog, initial sync, live context, view-editor buffers) is
         // session-scoped, so the delta must be too. Per-pane tracking went blind on
@@ -993,11 +996,6 @@ void SmatchetUI::drawGlobalOverlays(AppController& app, UiDrawSession& d) {
         SmatchetToastManager::Instance().Render();
     }
     smatchet::ui_detail::DrawAppUpdateModal(app, d);
-    // Mode-independent home for the layout-reset confirm (latched by the View menu
-    // items): if it were submitted only from the menu-bar path, flipping Zen mode (or the
-    // mobile fork) mid-confirm would leave an unsubmitted modal in ImGui's popup stack —
-    // invisible, yet blocking all mouse input via GetTopMostPopupModal.
-    drawLayoutResetConfirmModal(d);
     // Global-overlay placement is deliberate: About must be reachable regardless of
     // docking layout or which panel has focus.
     DrawAboutModal(app, d);

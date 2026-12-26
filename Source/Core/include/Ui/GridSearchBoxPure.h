@@ -55,6 +55,21 @@ inline GridSearchLine PickGridSearchLine(const TrackerParseExplain::ParseMessage
     return line;
 }
 
+/// The unsaved query of the active view, as the session holds it.
+struct UnsavedViewQuery {
+    bool Unsaved = false; ///< a query was applied and neither saved nor discarded
+    std::string ViewId;   ///< the view it was applied to
+    std::string Query;    ///< the query in force
+};
+
+/// Whether emptying the search box also takes back the query its last Enter applied: only while that very query is
+/// still the unsaved query of the pane's own view. A chip edit, another apply, Save or a view switch ends that.
+inline bool ClearTakesBackQuery(const std::string& appliedQuery, const std::string& appliedViewId,
+                                const std::string& paneViewId, const UnsavedViewQuery& now) {
+    return !appliedViewId.empty() && now.Unsaved && appliedViewId == paneViewId && appliedViewId == now.ViewId &&
+           appliedQuery == now.Query;
+}
+
 /// What the line says about `input` read as a query on a pane of `backend`, before Enter: a structural fault (it
 /// blocks the apply), an unknown field, or the part of the query a GitHub or Linear translator will ignore
 /// (QueryClausesDropped); ParseMessageId::None when there is nothing to say. Jira is JQL with its field names

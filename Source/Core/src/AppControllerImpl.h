@@ -21,6 +21,7 @@
 #include "Interfaces/IAppTicketMutations.h" // UnrunFieldEditJob (a job a quit destroyed unrun, queued after the join)
 #include "ILuaScriptLibraryDeps.h"
 #include "LuaScriptLibraryService.h"
+#include "Sync/QueuedRowDiscards.h"
 
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)
 #include "ILuaBindingHost.h"        // sol2 + the ILuaBindingHost interface + smatchet::lua::McpToolDefinition
@@ -60,6 +61,10 @@ struct AppController::Impl {
     std::unique_ptr<smatchet::staging::AttachmentStagingStore> attachmentStaging_;
     /// The copies live creates are using.
     smatchet::staging::StagedCopyLeases stagedLeases_;
+    /// The queued rows discarded with their Undo still on offer. Set once by WireCoreServices, before the queue
+    /// services that read it through their deps.
+    std::unique_ptr<smatchet::sync::QueuedRowDiscards> queuedDiscards_;
+    void InitQueuedDiscards();
     /// Worker. Adds the staged ids the queues refer to (the leased ones are the caller's to add). False when they
     /// cannot be read in full (no cache, a session-only one, one that is damaged, being replaced or not this user-data
     /// folder's default): nothing may then be deleted.

@@ -19,8 +19,6 @@
 #include "SmatchetToast.h"
 #include "SmatchetUiSession.h"
 
-#include "ui_test_skip.h" // SmatchetUiTestIsHeadlessSoftwareGl
-
 #include "imgui.h"
 #include "imgui_internal.h" // FindWindowByName — docked-window-by-title probe
 #include "imgui_te_context.h"
@@ -53,13 +51,6 @@ void RegisterNotificationCenterOpenAndClear(ImGuiTestEngine* engine) {
             ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
             return;
         }
-        if (SmatchetUiTestIsHeadlessSoftwareGl()) {
-            // Under llvmpipe the "Clear all" ItemClick lands but History() never
-            // empties within the yield budget (deterministic on every CI run;
-            // passes on real GL).
-            ctx->LogInfo("SKIP: render/timing-dependent under headless software GL (see ui_test_skip.h)");
-            return;
-        }
 
         SmatchetToastManager& mgr = SmatchetToastManager::Instance();
 
@@ -85,8 +76,12 @@ void RegisterNotificationCenterOpenAndClear(ImGuiTestEngine* engine) {
             const bool clearPresent = ctx->ItemExists("Clear all");
             IM_CHECK_NO_RET(clearPresent);
             if (clearPresent) {
+                // The first click only asks: the history is the one record of errors that faded.
                 ctx->ItemClick("Clear all");
-                ctx->Yield();
+                ctx->Yield(2);
+                IM_CHECK_NO_RET(!mgr.History().empty());
+                ctx->ItemClick("Confirm clear all");
+                ctx->Yield(2);
                 IM_CHECK_NO_RET(mgr.History().empty());
             }
         }

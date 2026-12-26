@@ -1457,9 +1457,8 @@ bool DrawInputAndButtons(AppController& app, UiDrawSession& d, const ViewDefinit
 
     bool submittedByKey = false;
     if (smatchet::ai::AiComposerRunSlashCommand(d, enterSubmitted)) {
-        // Enter or a click took the caret out of the box. Not for /clear: a caret taken back would close the question
-        // it asks.
-        if (ImGui::GetActiveID() != s_inputItemId && !smatchet::ai::AiComposerClearPending()) {
+        // Enter or a click took the caret out of the box.
+        if (ImGui::GetActiveID() != s_inputItemId) {
             ImGui::SetKeyboardFocusHere(-1);
         }
     } else if (enterSubmitted && submitAction() != smatchet::ai::AiSubmitAction::Ignore) {
@@ -1556,8 +1555,8 @@ void DrawAssistantHeaderRow(AppController& app, UiDrawSession& d) {
     ImGui::SameLine();
     {
         // Phase 7 of ai-chat-claude-desktop-parity. Clear-chat header button — FA trash glyph when the icon
-        // font is loaded, short text fallback otherwise. It asks first; the confirmed clear can then be
-        // undone from its toast for a few seconds (ClearConversationWithUndo).
+        // font is loaded, short text fallback otherwise. It asks nothing: the clear can be undone from its
+        // toast for a few seconds (ClearConversationWithUndo).
         const bool faLoaded = SmatchetAreFaIconsLoaded();
         const char* clearLabel = faLoaded ? ICON_FA_TRASH : "Clear";
         // Not while a reply is coming in: it would be stored after the cleared turns (see
@@ -1566,32 +1565,20 @@ void DrawAssistantHeaderRow(AppController& app, UiDrawSession& d) {
         const bool clearPressed = ImGui::SmallButton(clearLabel);
         ImGui::EndDisabled();
         if (clearPressed || smatchet::ai::AiComposerTakeClearRequest()) { // the button, or /clear in the box
-            ImGui::OpenPopup("##ConfirmClearChat");
+            if (d.assistantInFlight) {                                    // a reply started since /clear was typed
+                smatchet::ai::AiComposerNoteClearBusy(d);
+            } else {
+                // A dictated message about to go out would end the undo with it: it stays in the box instead.
+                smatchet::ai::AiComposerStopAutoSend();
+                ClearConversationWithUndo(d);
+            }
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
             ImGui::SetTooltip("%s", d.assistantInFlight
                                         ? "A reply is coming in. Stop it (Esc) or wait for it before clearing."
-                                        : "Clear conversation history (asks for confirmation).");
-        }
-        // Keys: smatchet::ui::ConfirmFooter. Destructive, so Cancel takes the keyboard on open and Enter cancels.
-        static smatchet::ui::DialogScopeState s_clearChatDialog;
-        if (smatchet::ui::BeginDialog(s_clearChatDialog, "##ConfirmClearChat", nullptr,
-                                      ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
-            ImGui::TextUnformatted("Clear the entire conversation?");
-            ImGui::TextDisabled("Undo (or Ctrl+Z) brings it back for a few seconds; after that the stored history is "
-                                "deleted.");
-            ImGui::Spacing();
-            smatchet::ui::ConfirmFooterSpec spec = smatchet::ui::DestructiveFooter("Clear");
-            spec.ButtonSize = ImVec2(120, 0);
-            if (smatchet::ui::ConfirmFooter(s_clearChatDialog, spec) == smatchet::dialogkeys::ConfirmPick::Primary) {
-                if (d.assistantInFlight) { // a reply started behind the question
-                    smatchet::ai::AiComposerNoteClearBusy(d);
-                } else {
-                    ClearConversationWithUndo(d);
-                }
-                ImGui::CloseCurrentPopup();
-            }
-            smatchet::ui::EndDialog(s_clearChatDialog);
+                                        : SmatchetLocalization::T("assistant.clear_tip",
+                                                                  "Clear the conversation. The notification's Undo "
+                                                                  "brings it back."));
         }
     }
 }

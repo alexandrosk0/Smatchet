@@ -116,6 +116,16 @@ class ReadSnapshot {
     SQLite::Transaction txn_;
 };
 
+/// The offline queue's error contract: log the failure with its row id, then rethrow for the caller to count.
+template <typename Fn> auto LoggedQueueOp(const char* op, std::int64_t id, Fn&& fn) -> decltype(fn()) {
+    try {
+        return fn();
+    } catch (const std::exception& ex) {
+        LOG_ERROR("LocalCacheManager::%s failed id=%lld err=%s", op, static_cast<long long>(id), ex.what());
+        throw;
+    }
+}
+
 } // namespace lcm_detail
 
 /// Runs `body(guard, db)` inside one transaction on the shared connection and returns its value (or nothing for a

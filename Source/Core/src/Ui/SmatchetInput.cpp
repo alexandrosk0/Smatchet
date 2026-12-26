@@ -145,15 +145,14 @@ int GrowingCallback(ImGuiInputTextCallbackData* data) {
         data->Buf = ti::GrowStringForEdit(*edit->Value, data->BufTextLen);
         return 0;
     }
-    if (data->EventFlag != ImGuiInputTextFlags_CallbackAlways) {
-        return 0;
-    }
-    const ti::TextCut cut =
-        ti::OverflowCut(data->Buf, static_cast<std::size_t>(data->BufTextLen),
-                        static_cast<std::size_t>(data->CursorPos), edit->CharsBefore, ti::kMaxFieldChars);
-    if (cut.Count != 0) {
-        data->DeleteChars(static_cast<int>(cut.Pos), static_cast<int>(cut.Count));
-        edit->Cut = true;
+    if (data->EventFlag == ImGuiInputTextFlags_CallbackAlways) {
+        const ti::TextCut cut =
+            ti::OverflowCut(data->Buf, static_cast<std::size_t>(data->BufTextLen),
+                            static_cast<std::size_t>(data->CursorPos), edit->CharsBefore, ti::kMaxFieldChars);
+        if (cut.Count != 0) {
+            data->DeleteChars(static_cast<int>(cut.Pos), static_cast<int>(cut.Count));
+            edit->Cut = true;
+        }
     }
     if (edit->Next == nullptr) {
         return 0;
@@ -210,12 +209,13 @@ bool DrawGrowingField(const char* shownLabel, std::string& value, ImGuiInputText
 
 } // namespace
 
-bool GrowingText(const char* label, std::string& value, ImGuiInputTextFlags flags,
-                 ImGuiInputTextCallback alwaysCallback, void* callbackUserData) {
+bool GrowingText(const char* label, std::string& value, ImGuiInputTextFlags flags, ImGuiInputTextCallback callback,
+                 void* callbackUserData, const char* hint) {
     const char* shownLabel = SmatchetLocalization::LabelFromSource(label);
-    return DrawGrowingField(shownLabel, value, flags, alwaysCallback, callbackUserData,
+    return DrawGrowingField(shownLabel, value, flags, callback, callbackUserData,
                             [&](char* buf, std::size_t bufSize, ImGuiInputTextFlags allFlags, GrowingEdit* edit) {
-                                return ImGui::InputText(shownLabel, buf, bufSize, allFlags, GrowingCallback, edit);
+                                return ImGui::InputTextWithHint(shownLabel, TranslatedHint(hint), buf, bufSize,
+                                                                allFlags, GrowingCallback, edit);
                             });
 }
 

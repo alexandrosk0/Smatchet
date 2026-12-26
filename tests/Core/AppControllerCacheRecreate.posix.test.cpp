@@ -157,6 +157,8 @@ TEST_CASE("AppController cache recreate: a holder that outlives the bounded wait
     REQUIRE(after);
     CHECK(after.get() == held.get());                // the same cache is back in place, not a reopened one
     CHECK(after->LoadPendingCreates().size() == 1u); // and the holder's write is still in it
+    // The queue panel's view is read again too: a row whose Undo ended while no cache was open shows up there.
+    CHECK(PumpUntil(app, [&]() { return app.GetOfflineQueueSnapshot()->PendingCreates.size() == 1u; }));
     // ...and in the file on disk: a second connection reads it by path, which an unlinked file would fail.
     CHECK(std::ifstream(db.Path, std::ios::binary).good());
     LocalCacheManager secondConnection(db.Path);

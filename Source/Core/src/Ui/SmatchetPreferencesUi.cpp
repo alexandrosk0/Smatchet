@@ -55,6 +55,7 @@
 #include "imgui.h"
 #include "imgui_internal.h" // ClearActiveID, GImGui->LastItemData
 #include "Ui/SmatchetDialogScope.h"
+#include "Ui/SmatchetUnsavedQuery.h"
 #include "SmatchetLocalizedImGui.h"
 // Routes all ImGui::* calls in this TU through the localization/wrapper namespace.
 #define ImGui SmatchetLocalizedImGui
@@ -402,11 +403,11 @@ void SmatchetUI::loadPreferencesBuffers(UiDrawSession& d) {
     CopyStringToBuffer(d.linearTeamKeyBuf, d.cfg.LinearTeamKey);
     CopyStringToBuffer(d.linearTeamIdBuf, d.cfg.LinearTeamId);
     CopyStringToBuffer(d.linearWorkspaceUrlBuf, d.cfg.LinearWorkspaceUrl);
-    CopyStringToBuffer(d.newIssueInheritFieldsBuf, JoinCsv(d.cfg.NewIssueInheritFieldIds));
-    CopyStringToBuffer(d.newIssueInheritFieldsPlaneBuf, JoinCsv(d.cfg.NewIssueInheritFieldIdsPlane));
-    CopyStringToBuffer(d.newIssueInheritFieldsGitHubBuf, JoinCsv(d.cfg.NewIssueInheritFieldIdsGitHub));
-    CopyStringToBuffer(d.newIssueInheritFieldsLinearBuf, JoinCsv(d.cfg.NewIssueInheritFieldIdsLinear));
-    CopyStringToBuffer(d.gitCommitReposBuf, d.cfg.GitCommitRepos);
+    d.newIssueInheritFieldsBuf = JoinCsv(d.cfg.NewIssueInheritFieldIds);
+    d.newIssueInheritFieldsPlaneBuf = JoinCsv(d.cfg.NewIssueInheritFieldIdsPlane);
+    d.newIssueInheritFieldsGitHubBuf = JoinCsv(d.cfg.NewIssueInheritFieldIdsGitHub);
+    d.newIssueInheritFieldsLinearBuf = JoinCsv(d.cfg.NewIssueInheritFieldIdsLinear);
+    d.gitCommitReposBuf = d.cfg.GitCommitRepos;
     CopyStringToBuffer(d.productionGroupKeywordBuf, d.cfg.ProductionGroupKeyword);
     d.userActivityDayWindow = d.cfg.UserActivityDayWindow;
     d.maxUserChanges = d.cfg.MaxUserChanges;
@@ -676,11 +677,11 @@ void DrawTrackerJiraExtraBackends(UiDrawSession& d) {
             if (ConsumePreferencesRevealRow(d, row.domain)) {
                 ImGui::SetScrollHereY(0.25f);
             }
-            ImGui::InputText("Domain", row.domain, sizeof(row.domain), ImGuiInputTextFlags_CharsNoBlank);
-            ImGui::InputTextWithHint(
-                "Email",
-                SmatchetLocalization::T("prefs.tracker.jira_extras.email_hint", "optional — defaults to first site"),
-                row.email, sizeof(row.email));
+            SmatchetInput::TextBuf("Domain", row.domain, sizeof(row.domain),
+                                   SmatchetInput::ReplaceValueOptions(nullptr, ImGuiInputTextFlags_CharsNoBlank));
+            SmatchetInput::TextBuf("Email", row.email, sizeof(row.email),
+                                   SmatchetInput::ReplaceValueOptions(SmatchetLocalization::T(
+                                       "prefs.tracker.jira_extras.email_hint", "optional — defaults to first site")));
             SmatchetSecretInputText("API Token", row.token, sizeof(row.token));
             ImGui::SetItemTooltip("%s", SmatchetLocalization::T("prefs.tracker.jira_extras.token_hint",
                                                                 "optional — defaults to first site"));
@@ -756,8 +757,7 @@ bool DrawTrackerJiraConfig(UiDrawSession& d, bool chrome) {
     // projects for visibility / Forget.
     if (d.prefsFilter.ShowSetting("tracker.backend.jira_inherit")) {
         ImGui::Spacing();
-        ImGui::InputText("New issue: inherit fields from last row (Jira)", d.newIssueInheritFieldsBuf,
-                         sizeof(d.newIssueInheritFieldsBuf));
+        SmatchetInput::Text("New issue: inherit fields from last row (Jira)", d.newIssueInheritFieldsBuf);
         ImGui::SetItemTooltip("Comma-separated Jira field ids.");
         ImGui::SameLine();
         SmatchetHelpMarker::Render("prefs.tracker.inherit_jira.help",
@@ -791,8 +791,7 @@ bool DrawTrackerPlaneConfig(UiDrawSession& d, bool chrome) {
     }
     if (d.prefsFilter.ShowSetting("tracker.backend.plane_inherit")) {
         ImGui::Spacing();
-        ImGui::InputText("New issue: inherit fields from last row (Plane)", d.newIssueInheritFieldsPlaneBuf,
-                         sizeof(d.newIssueInheritFieldsPlaneBuf));
+        SmatchetInput::Text("New issue: inherit fields from last row (Plane)", d.newIssueInheritFieldsPlaneBuf);
         ImGui::SetItemTooltip("Comma-separated Plane field ids.");
         ImGui::SameLine();
         SmatchetHelpMarker::Render("prefs.tracker.inherit_plane.help",
@@ -858,8 +857,7 @@ bool DrawTrackerGitHubConfig(UiDrawSession& d, bool chrome) {
     }
     if (d.prefsFilter.ShowSetting("tracker.backend.gh_inherit")) {
         ImGui::Spacing();
-        ImGui::InputText("New issue: inherit fields from last row (GitHub)", d.newIssueInheritFieldsGitHubBuf,
-                         sizeof(d.newIssueInheritFieldsGitHubBuf));
+        SmatchetInput::Text("New issue: inherit fields from last row (GitHub)", d.newIssueInheritFieldsGitHubBuf);
         ImGui::SetItemTooltip("Comma-separated GitHub field ids.");
         ImGui::SameLine();
         SmatchetHelpMarker::Render("prefs.tracker.inherit_github.help",
@@ -898,14 +896,13 @@ bool DrawTrackerLinearConfig(UiDrawSession& d, bool chrome) {
                        enterPressed;
     }
     if (d.prefsFilter.ShowSetting("tracker.backend.linear_workspace_url")) {
-        ImGui::InputText("Workspace URL", d.linearWorkspaceUrlBuf, sizeof(d.linearWorkspaceUrlBuf),
-                         ImGuiInputTextFlags_CharsNoBlank);
+        SmatchetInput::TextBuf("Workspace URL", d.linearWorkspaceUrlBuf, sizeof(d.linearWorkspaceUrlBuf),
+                               SmatchetInput::ReplaceValueOptions(nullptr, ImGuiInputTextFlags_CharsNoBlank));
         ImGui::SetItemTooltip("Optional workspace URL / display hint.");
     }
     if (d.prefsFilter.ShowSetting("tracker.backend.linear_inherit")) {
         ImGui::Spacing();
-        ImGui::InputText("New issue: inherit fields from last row (Linear)", d.newIssueInheritFieldsLinearBuf,
-                         sizeof(d.newIssueInheritFieldsLinearBuf));
+        SmatchetInput::Text("New issue: inherit fields from last row (Linear)", d.newIssueInheritFieldsLinearBuf);
         ImGui::SetItemTooltip("Comma-separated Linear field ids.");
         ImGui::SameLine();
         SmatchetHelpMarker::Render("prefs.tracker.inherit_linear.help",
@@ -1039,7 +1036,7 @@ void DrawUserInfoFeedSettings(UiDrawSession& d) {
     // Each row below writes a session buffer; the dirty-compare at the end reads those
     // buffers, so a filtered-out row simply keeps its current value — no desync.
     if (d.prefsFilter.ShowSetting("connections.activity.git_repos")) {
-        ImGui::InputText("Git commit repos", d.gitCommitReposBuf, sizeof(d.gitCommitReposBuf));
+        SmatchetInput::Text("Git commit repos", d.gitCommitReposBuf);
         ImGui::SameLine();
         SmatchetHelpMarker::Render("prefs.userinfo.git_commit_repos.help",
                                    "Comma-separated owner/repo list the GitHub commit feed queries in the User "
@@ -1047,7 +1044,8 @@ void DrawUserInfoFeedSettings(UiDrawSession& d) {
                                    "tracker's own Owner/Repo. Auth reuses the GitHub PAT.");
     }
     if (d.prefsFilter.ShowSetting("connections.activity.production_keyword")) {
-        ImGui::InputText("Production group keyword", d.productionGroupKeywordBuf, sizeof(d.productionGroupKeywordBuf));
+        SmatchetInput::TextBuf("Production group keyword", d.productionGroupKeywordBuf,
+                               sizeof(d.productionGroupKeywordBuf), SmatchetInput::ReplaceValueOptions());
         ImGui::SameLine();
         SmatchetHelpMarker::Render("prefs.userinfo.production_group.help",
                                    "Case-insensitive substring marking a tracker user-group as \"production\" "
@@ -1070,7 +1068,7 @@ void DrawUserInfoFeedSettings(UiDrawSession& d) {
                                    "unified: commits from all sources merged newest-first. separate: one "
                                    "section per VCS source.");
     }
-    const bool reposEdited = BufferEdited(d.gitCommitReposBuf, d.cfg.GitCommitRepos);
+    const bool reposEdited = d.gitCommitReposBuf != d.cfg.GitCommitRepos;
     const bool prodEdited = BufferEdited(d.productionGroupKeywordBuf, d.cfg.ProductionGroupKeyword);
     const std::string layout = (d.vcsFeedLayoutIndex == 1) ? "separate" : "unified";
     const bool dirty = reposEdited || prodEdited || d.userActivityDayWindow != d.cfg.UserActivityDayWindow ||
@@ -1728,8 +1726,8 @@ namespace {
 // the implicit "summary"), fall back to the default set when empty, and canonicalize the buffer
 // back to the joined form. Collapses the three identical Jira/Plane/GitHub blocks that previously
 // inlined this in onPreferencesSaveAndSync (over-100-line decomposition); behaviour-identical.
-template <std::size_t N> void ApplyInheritFieldsBuf(char (&buf)[N], std::vector<std::string>& out) {
-    std::vector<std::string> parsedInherit = ParseCsv(std::string(buf));
+void ApplyInheritFieldsBuf(std::string& buf, std::vector<std::string>& out) {
+    std::vector<std::string> parsedInherit = ParseCsv(buf);
     out.clear();
     for (const auto& s : parsedInherit) {
         if (!s.empty() && s != "summary") {
@@ -1739,7 +1737,7 @@ template <std::size_t N> void ApplyInheritFieldsBuf(char (&buf)[N], std::vector<
     if (out.empty()) {
         out = IssueDraftHelpers::DefaultNewIssueInheritFieldIds();
     }
-    CopyStringToBuffer(buf, JoinCsv(out));
+    buf = JoinCsv(out);
 }
 
 } // namespace
@@ -1850,6 +1848,9 @@ void SmatchetUI::onPreferencesSaveAndSync(AppController& app, UiDrawSession& d) 
     }
     d.triggerCatalogRefetch = true;
     const std::string oldBackend = d.lastViewsBackendKey; // session-level (review HIGH-4)
+    if (oldBackend != ConfigManager::NormalizeViewsBackendKey(d.cfg.TrackerType)) {
+        SmatchetViewsDashboardUiDetail::DropUnsavedQuery(app, d, ViewState); // before the store moves to that backend
+    }
     ViewState.EnsureLoaded(d.cfg);
     const std::string newBackend = ConfigManager::NormalizeViewsBackendKey(d.cfg.TrackerType);
     if (oldBackend != newBackend) {

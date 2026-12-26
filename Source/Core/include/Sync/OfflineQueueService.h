@@ -80,6 +80,8 @@ class OfflineQueueService {
     /// instead of SQLite (Quality Pillar 2). Every queue change made through this service, and every replay
     /// pass, republishes it; the replay ticks decide from it whether there is anything to replay.
     std::shared_ptr<const OfflineQueueSnapshot> Snapshot() const;
+    /// Reread both queues from `cache` and publish them (worker).
+    void PublishSnapshot(ISyncCache& cache);
 
     /// Reread the queues (e.g. after the local cache file was replaced).
     void RequestSnapshotRefresh();
@@ -360,8 +362,6 @@ class OfflineQueueService {
     void SweepOneLegacyPendingCreate(ISyncCache& cache, const PendingCreate& pc, const std::string& legacyForBackend,
                                      LegacyProjectSweepTally& tally);
 
-    /// Reread both queues from `cache` and publish them (worker).
-    void PublishSnapshot(ISyncCache& cache);
     /// Republish from the current cache on a worker. `force` skips the backoff that paces a failing first load.
     void RefreshSnapshotAsync(bool force);
     /// Start the first load when no view has been published yet. True once a view is available.

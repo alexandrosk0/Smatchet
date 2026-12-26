@@ -1,6 +1,7 @@
 #include "SmatchetNotificationCenterUi.h"
 
 #include "NotificationCenterPure.h"
+#include "SmatchetDestructiveButton.h"
 #include "SmatchetToast.h"
 #include "SmatchetUiSession.h"
 #include "SmatchetWindowExpand.h"
@@ -66,12 +67,12 @@ void SmatchetDrawNotificationCenterWindow(UiDrawSession& d) {
                 storage->SetBool(armId, true);
             }
         } else {
-            if (ImGui::Button("Confirm clear all")) {
+            if (SmatchetDestructiveButton("Confirm clear all")) {
                 clearRequested = true;
                 storage->SetBool(armId, false);
             }
             ImGui::SameLine();
-            if (ImGui::Button("Keep")) {
+            if (ImGui::Button("Cancel")) {
                 storage->SetBool(armId, false);
             }
         }

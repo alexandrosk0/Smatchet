@@ -267,6 +267,9 @@ class FakeTrackerClient : public ITrackerBackend,
             OnRereadBySync();
         }
         fetchIssuesForKeysLastKeys_ = issueKeys;
+        if (OnFetchIssuesForKeys) {
+            OnFetchIssuesForKeys();
+        }
         {
             std::lock_guard<std::mutex> lock(fetchIssuesForKeysByKeyMutex_);
             for (const std::string& key : issueKeys) {
@@ -1190,6 +1193,8 @@ class FakeTrackerClient : public ITrackerBackend,
         fetchErrorStructured_ = std::move(error);
     }
 
+    /// Runs inside every FetchIssuesForKeys, on the calling thread: what the user does while the request is out.
+    std::function<void()> OnFetchIssuesForKeys;
     void SetFetchIssuesForKeysResult(bool ok, std::vector<CachedTicket> tickets,
                                      const std::string& error = std::string()) {
         fetchIssuesForKeysOk_ = ok;
