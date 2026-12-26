@@ -33,6 +33,15 @@ bool MapPlanePropertyToField(const nlohmann::json& prop, TrackerField& out);
 std::string AppendPlaneRowOption(const nlohmann::json& row, const char* idKey, const char* nameKey,
                                  TrackerField& field);
 
+/// The person in one row of a project's member list: the row itself, or its `member` / `user` object. The name shown
+/// is the display name, else the full name, the email or the id, without commas (PlanePersonLabel). False when the row
+/// names nobody.
+bool PlaneMemberFromRow(const nlohmann::json& row, TrackerUser& out);
+
+/// The people in the array `rows` whose display name or full name contains `query`, or whose email starts with it,
+/// without regard to ASCII case. Whoever has no account UUID is left out. A blank query finds nobody.
+std::vector<TrackerUser> FindPlaneMembers(const nlohmann::json& rows, const std::string& query);
+
 } // namespace plane
 } // namespace smatchet
 

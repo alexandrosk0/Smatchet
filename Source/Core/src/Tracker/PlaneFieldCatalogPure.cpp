@@ -4,12 +4,15 @@
 
 #include "PlaneFieldCatalogPure.h"
 
+#include "PlaneIssueMappingPure.h" // PlanePersonLabel, LooksLikePlaneUuid
 #include "PlaneJsonFieldPure.h"
 #include "StringUtil.h"
 
 #include <algorithm>
 #include <cctype>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace smatchet {
 namespace plane {
@@ -128,6 +131,84 @@ std::string AppendPlaneRowOption(const nlohmann::json& row, const char* idKey, c
     opt.Value = name.empty() ? id : name;
     field.AllowedValueOptions.push_back(std::move(opt));
     return id;
+}
+
+namespace {
+
+// The object of a member row that holds the person's own fields.
+const nlohmann::json& PersonInRow(const nlohmann::json& row) {
+    for (const char* const key : {"member", "user"}) {
+        const auto nested = row.find(key);
+        if (nested != row.end() && nested->is_object()) {
+            return *nested;
+        }
+    }
+    return row;
+}
+
+std::string FullName(const nlohmann::json& person) {
+    const std::string first = JsonFieldToString(person, "first_name");
+    const std::string last = JsonFieldToString(person, "last_name");
+    return first + (first.empty() || last.empty() ? "" : " ") + last;
+}
+
+} // namespace
+
+bool PlaneMemberFromRow(const nlohmann::json& row, TrackerUser& out) {
+    if (!row.is_object()) {
+        return false;
+    }
+    const nlohmann::json& person = PersonInRow(row);
+    TrackerUser user;
+    const auto bareId = row.find("member");
+    if (&person == &row && bareId != row.end() && bareId->is_string()) { // the row's own `id` is the membership's
+        user.AccountId = bareId->get<std::string>();
+    }
+    for (const nlohmann::json* const holder : {&person, &row}) {
+        if (user.AccountId.empty()) {
+            user.AccountId = JsonFieldToString(*holder, "id");
+        }
+    }
+    if (user.AccountId.empty()) {
+        return false;
+    }
+    user.EmailAddress = JsonFieldToString(person, "email");
+    for (std::string name : {JsonFieldToString(person, "display_name"), JsonFieldToString(row, "display_name"),
+                             FullName(person), user.EmailAddress, user.AccountId}) {
+        if (!TrimCopy(name).empty()) {
+            user.DisplayName = PlanePersonLabel(name);
+            break;
+        }
+    }
+    out = std::move(user);
+    return true;
+}
+
+std::vector<TrackerUser> FindPlaneMembers(const nlohmann::json& rows, const std::string& query) {
+    std::vector<TrackerUser> found;
+    const std::string wanted = ToLowerAsciiCopy(TrimCopy(query));
+    if (wanted.empty()) {
+        return found;
+    }
+    const auto holds = [&wanted](const std::string& text) {
+        return ToLowerAsciiCopy(text).find(wanted) != std::string::npos;
+    };
+    for (const nlohmann::json& row : rows) {
+        TrackerUser user;
+        if (!PlaneMemberFromRow(row, user) || !LooksLikePlaneUuid(user.AccountId)) {
+            continue;
+        }
+        const nlohmann::json& person = PersonInRow(row);
+        std::string name = JsonFieldToString(person, "display_name");
+        if (TrimCopy(name).empty()) {
+            name = JsonFieldToString(row, "display_name");
+        }
+        if (holds(name) || holds(PlanePersonLabel(name)) || holds(FullName(person)) ||
+            ToLowerAsciiCopy(user.EmailAddress).compare(0, wanted.size(), wanted) == 0) {
+            found.push_back(std::move(user));
+        }
+    }
+    return found;
 }
 
 } // namespace plane
