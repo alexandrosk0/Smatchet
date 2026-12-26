@@ -1307,6 +1307,20 @@ OfflineQueueService::RecordUnverifiedFieldEditConflict(const PendingFieldEditRec
     return FieldEditConflictOutcome::Suspend;
 }
 
+bool OfflineQueueService::ServerHoldsQueuedValue(const PendingFieldEditRecord& row, const nlohmann::json& fieldsPayload,
+                                                 const CachedTicket& fresh) const {
+    // A field the re-read does not name is unknown, not blank, and a rich value holds more than the text shows.
+    const auto theirs = fresh.fieldValues.find(row.FieldId);
+    if (theirs == fresh.fieldValues.end() || !fresh.GetFieldRichValue(row.FieldId).empty()) {
+        return false;
+    }
+    std::string mine;
+    // The schema is the row's own site's or none: another site's field of the same id can be of another kind.
+    return TrackerFieldPayloadPure::TryReadQueuedPlainValue(row.FieldId, FieldSchemaForRow(row).Field.get(),
+                                                            fieldsPayload, mine) &&
+           OfflineFieldConflictPolicy::SameFieldValue(mine, theirs->second);
+}
+
 OfflineQueueService::FieldEditConflictOutcome
 OfflineQueueService::ResolveFieldEditScalarConflict(const PendingFieldEditRecord& row,
                                                     const nlohmann::json& fieldsPayload, const CachedTicket& fresh,
@@ -1316,6 +1330,11 @@ OfflineQueueService::ResolveFieldEditScalarConflict(const PendingFieldEditRecord
     // Presence-aware: a captured BLANK base is a real reference, so blank→non-blank is a move.
     if (!OfflineFieldConflictPolicy::ServerMovedFromCapturedBase(row.HasOriginalValue, row.OriginalValue, theirs)) {
         return FieldEditConflictOutcome::Proceed; // server unchanged → replay the queued value.
+    }
+    if (ServerHoldsQueuedValue(row, fieldsPayload, fresh)) {
+        LOG_INFO("TickOfflineFieldEdits: the tracker already holds the queued value issue=%s field=%s — no conflict",
+                 row.IssueKey.c_str(), fid.c_str());
+        return FieldEditConflictOutcome::Proceed; // both sides made the same change → nothing to ask.
     }
     const std::shared_ptr<const TrackerField> catalogField = FindCatalogField(fid);
     // "mine" is the queued value in readable form, or absent. The pre-edit value never stands in for it: the user
