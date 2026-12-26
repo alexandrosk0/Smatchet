@@ -1394,6 +1394,8 @@ add_executable(SmatchetTests
     Core/CliExitCodes.test.cpp
     # Header-only (Source/Standalone/CliMcpCallFailure.h), against a loopback httplib server.
     Core/CliMcpCallFailure.test.cpp
+    # Header-only (Source/Standalone/FrameLoopException.h); CrashSink.cpp is linked below.
+    Core/FrameLoopException.test.cpp
     Core/CliSpawnExit.test.cpp
     # EmitEnvelope flushes stdout before returning (the Bucket-E lane read an unflushed, lost envelope as a collapse).
     Core/CliEnvelopeEmit.test.cpp
@@ -1580,6 +1582,8 @@ add_executable(SmatchetTests
     # SECURITY_AUDIT_2026-06-13 LOW — Logger file sink now redacts on the persist
     # path (Logger.cpp + TextRedaction.cpp already linked into this rig below).
     Core/LoggerFileSinkRedaction.test.cpp
+    # The file sink stops every time it is told to (#3154).
+    Core/LoggerFileSinkStop.test.cpp
     # PR5 of docs/design/github-tracker-backend.md — JQL → GitHub-search translator.
     Core/GitHubQueryFromJql.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubQueryFromJql.cpp"
