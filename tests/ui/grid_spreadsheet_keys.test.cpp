@@ -2324,7 +2324,7 @@ static bool EditActiveSummary(ImGuiTestContext* ctx, AppController& app, const s
 // The text of the newest toast, from the notification history.
 static std::string NewestToastMessage() {
     const std::vector<ToastHistoryEntry>& history = SmatchetToastManager::Instance().History();
-    return history.empty() ? std::string() : history.back().Message;
+    return history.empty() ? std::string() : history.back().Message; // whole history: for the log
 }
 
 // GridSpreadsheet/Undo_ARunOfEditsKeepsOneToast
