@@ -143,7 +143,16 @@ TEST_CASE("PickJiraAccountForP4User — email local-part beats first-result fall
     {
         REQUIRE_FALSE(PickJiraAccountForP4User({}, "jdoe", accountId, err));
         CHECK(accountId.empty());
-        CHECK(err == "No Jira user match.");
+        CHECK(err == "No tracker user match.");
+    }
+    {
+        // A login equal to the Perforce user beats an earlier result that only begins with it.
+        TrackerUser longer;
+        longer.AccountId = "jdoe-bot";
+        TrackerUser login;
+        login.AccountId = "JDoe";
+        REQUIRE(PickJiraAccountForP4User({longer, login}, "jdoe", accountId, err));
+        CHECK(accountId == "JDoe");
     }
     {
         // A user with an email that has no '@' matches on the whole address.

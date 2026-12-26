@@ -3,6 +3,7 @@
 > **Slug**: `tracker-parity` (matches this file's basename without `.md`).
 >
 > **Status**: `active` — approved 2026-12-23; S1 to S4 (#3342) and S6 (#3354) merged, S7 in review (§ Implementation log).
+> **Status**: `active` — approved 2026-12-23; S1 to S4 merged (#3342), S6, S7 and S8a in review (§ Implementation log).
 >
 > **Mandatory rules cross-link**: see `AGENTS.md` § Project rules § Plan location, § Plan-doc safety, § Plan revision after implementation, § Plan stress-test, § Plan template, § Plan-doc perf-gate section.
 
@@ -287,7 +288,7 @@ Each has a default, so approval of the plan alone is enough to start S1 to S7.
 
 ## Implementation log
 
-One Issue per slice: S1 #2882, S2 #2883, S3 #2884, S4 #2885, S5 #2886, S6 #2887.
+One Issue per slice: S1 #2882, S2 #2883, S3 #2884, S4 #2885, S5 #2886, S6 #2887, S7 #3299, S8a #3358.
 
 Slices are grouped so that each PR is pushed once; every slice still gets its own review before its commit.
 
@@ -303,6 +304,7 @@ Commits:
 - **S4** (#2885): Linear titles and descriptions can be edited, long option lists are read page by page, and comments can be read and wait offline.
 - **S7** (#3299): tests on unchanged code, then GitHub offers the repository's states, labels and milestones, and GitHub and Linear can update an issue by its key.
 - **S6** (#2887): tests on unchanged code, then "Open in browser" asks the tracker for its own search page, and the User Info action writes a query the pane's tracker understands.
+- **S8a** (#3358): tests on unchanged code, then the GitHub people search, mentions sent as `@login`, and an Annotate assign that keeps the current assignees.
 
 ## Deviations from plan
 
@@ -365,6 +367,13 @@ Commits:
 - **S6**: the UI tests check the button on the fixture's tracker and the User Info action on a GitHub pane; the label for each tracker is a unit test. Not done: pasted Plane links are still read as plain text in the search box.
 - **S6**, not checked against live trackers: the GitHub search address and Linear's `number` filter in a view query (the read by key already sends the same filter).
 - **Grouping**: PR A and PR B replace the planned one PR per slice, to use fewer CI runs.
+- **S8a**: the search asks GitHub's GraphQL `assignableUsers(query)` instead of reading the member list and filtering it, so a large repository is searched whole and a person is also found by name. The list shows logins, because a picked name is written into the query and rows hold logins.
+- **S8a**: a mention whose id cannot be a GitHub login (too long, or shaped like a Jira, Linear or Plane id) is sent as the name without `@`, so nobody else is notified. An id from another tracker that has the shape of a login cannot be told apart. Not changed: a Jira draft reopened in a GitHub pane becomes plain `@Name` text (`ComposerMentionPure.h`), which GitHub may read as a login.
+- **S8a**: a description queued offline on an issue created here is not held as a conflict when only the form of a mention differs.
+- **S8a**, measured by the reviewer (g++ -O2): resolving 50 visible descriptions of 8 KB each takes about 85 us a frame, about 1% of the frame budget.
+- **S8a**: only Annotate's assign, profile and look-up texts lose the word Jira; its field-mapping preferences keep it.
+- **S8a**: a comment with a mention that may already have been posted is now recognised when the queue checks for it (`CommentAlreadyPosted`, `Source/Core/src/PendingActionPolicyPure.cpp:149`). The token never matched the text the tracker gives back, on Jira either, so the comment would have been posted twice.
+- **S8a**: GitHub's query suggestions now find people; Linear's follow with S8b, which gives it a search.
 
 ## Verification (actual)
 *(populated post-ship — what was actually tested + result, passed / failed / not-run)*

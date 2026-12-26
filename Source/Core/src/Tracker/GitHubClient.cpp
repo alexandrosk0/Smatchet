@@ -765,7 +765,7 @@ TrackerError GitHubClient::AddIssueCommentPlain(const TrackerConfig& cfg, const 
                             smatchet::github::BuildIssuePatchUrlSuffix(parsed.Owner, parsed.Repo, parsed.Number) +
                             "/comments";
     nlohmann::json body = nlohmann::json::object();
-    body["body"] = plainText;
+    body["body"] = smatchet::github::MentionTokensToLogins(plainText);
     const cpr::Response resp = TrackerPostLogged("GitHubClient", url, BuildGitHubHeaders(auth.Pat), body.dump());
     if (resp.status_code != 201 && resp.status_code != 200) {
         const std::string msg =
@@ -1107,7 +1107,7 @@ Result<nlohmann::json, TrackerError> GitHubClient::BuildFieldPayload(const Track
     }
     if (field.Id == "summary" || field.Id == "description" || field.Id == "status" || field.Id == "milestone") {
         nlohmann::json outPayload = nlohmann::json::object();
-        outPayload[field.Id] = values.empty() ? std::string() : values.front();
+        outPayload[field.Id] = values.empty() ? std::string() : ResolveDisplayValue(field.Id, &field, values.front());
         // Refused now, not when it is sent: an edit made offline would be queued and shown until then.
         const auto plan = smatchet::github::BuildGitHubIssueUpdatePlan(outPayload);
         if (!plan) {
@@ -1174,6 +1174,9 @@ std::string GitHubClient::ResolveDisplayValue(const std::string& fieldId, const 
         std::transform(logins.begin(), logins.end(), logins.begin(),
                        [field](const std::string& login) { return ListedLogin(field, login); });
         return JoinStrings(logins, ", ");
+    }
+    if (fieldId == "description") {
+        return smatchet::github::MentionTokensToLogins(value); // as it is sent and will be read back
     }
     // GitHub's enum-like fields (state, milestone) carry display-ready strings server-side.
     return value;

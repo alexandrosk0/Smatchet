@@ -101,11 +101,18 @@ bool PickJiraAccountForP4User(const std::vector<TrackerUser>& users, const std::
             return true;
         }
     }
+    // Where the id is a user name (a GitHub login), the same name is a better guess than the first result.
+    for (const auto& u : users) {
+        if (!pl.empty() && ToLowerAsciiCopy(u.AccountId) == pl) {
+            outAccountId = u.AccountId;
+            return true;
+        }
+    }
     if (!users.empty()) {
         outAccountId = users.front().AccountId;
         return true;
     }
-    outError = "No Jira user match.";
+    outError = "No tracker user match.";
     return false;
 }
 

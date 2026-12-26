@@ -2251,6 +2251,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubIssueSearch.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubClient.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubBrowseUrls.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubPeople.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubActivityFeed.cpp"
     # Gap-map Tier-2 close-out — GitHubCommitsForUser, the last backend HTTP shell
     # outside the rig. Same loopback fixture; its deps (GitHubCommitsParse,
@@ -2844,6 +2845,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/JiraClientSiteBinding.test.cpp
         # The mention popup's people search never reaches, or credits its answer to, another site than the latched one.
         Core/AppControllerPaneBoundSearch.posix.test.cpp
+        # Annotate's assign keeps the people already assigned where a tracker writes the whole list.
+        Core/AppControllerAssignPerson.posix.test.cpp
         # File-backed by design (named in .coderabbit.yaml's test rules): the cache recreate deletes and reopens
         # the database file, so this TU opens a real file inside the test env's temp directory.
         Core/AppControllerCacheRecreate.posix.test.cpp

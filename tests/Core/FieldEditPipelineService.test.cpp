@@ -241,6 +241,63 @@ TEST_CASE("FieldEditPipelineService::CommitOrQueue re-reads a several-people ass
     }
 }
 
+TEST_CASE("FieldEditPipelineService::CommitOrQueue adds an assignee without removing the others" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    rig.fieldDeps.Fake()->SetReplacesAllAssignees(true);
+    rig.editMetaDeps.Fake()->SetDefaultIssueEditMetaSuccess({{"assignee", true}});
+    TrackerField assignee;
+    assignee.Id = "assignee";
+    assignee.Family = TrackerFieldFamily::UserMulti;
+    CachedTicket server;
+    server.id = "ABC-1";
+    server.fieldValues["assignee"] = "alice, bob";
+    FieldEditCommitRequest request = MakeCommit(assignee, {"carol"}, kOnline);
+    request.OriginalValue = "alice, bob";
+    request.AddsAssignee = true;
+    std::string shown = "alice, bob, carol";
+    FieldEditCommitKind kind = FieldEditCommitKind::SavedOnline;
+
+    SUBCASE("the others stay") {}
+    SUBCASE("already assigned: nobody is listed twice") {
+        request.Values = {"bob"};
+        shown = "alice, bob";
+    }
+    SUBCASE("nobody was assigned") {
+        server.fieldValues["assignee"] = "";
+        request.OriginalValue.clear();
+        shown = "carol";
+    }
+    SUBCASE("a tracker with one assignee replaces them") {
+        rig.fieldDeps.Fake()->SetReplacesAllAssignees(false);
+        shown = "carol";
+    }
+    SUBCASE("offline: the whole list waits in the queue") {
+        request.Target.Connectivity = kOffline;
+        kind = FieldEditCommitKind::QueuedOffline;
+    }
+    SUBCASE("someone was added since the row was read: refused, as any edit") {
+        server.fieldValues["assignee"] = "alice, bob, dave";
+        kind = FieldEditCommitKind::Failed;
+    }
+    SUBCASE("the issue is not loaded and has assignees: refused") {
+        request.HasOriginalValue = false;
+        request.OriginalValue.clear();
+        kind = FieldEditCommitKind::Failed;
+    }
+    rig.fieldDeps.Fake()->SetFetchIssuesForKeysResult(true, {server});
+
+    const FieldEditCommitOutcome o = rig.svc.CommitOrQueue(request);
+    CHECK(o.Kind == kind);
+    if (kind != FieldEditCommitKind::Failed) {
+        REQUIRE(o.Apply.UpdatedDisplayValues.count("assignee") == 1);
+        CHECK(o.Apply.UpdatedDisplayValues.at("assignee") == shown);
+    } else {
+        CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 0);
+    }
+}
+
 TEST_CASE("FieldEditPipelineService::CommitOrQueue when the assignees cannot be re-read" *
           doctest::test_suite("[high-risk]")) {
     OfflineQueueTestEnvGuard env;

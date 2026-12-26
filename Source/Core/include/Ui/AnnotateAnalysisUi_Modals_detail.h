@@ -56,9 +56,10 @@ std::string BuildCallstackRowTsv(const AnnotateRowView& row, std::size_t display
 /** One clipboard TSV row for an annotated source line (cells sanitized). */
 std::string BuildAnnotatedRowTsv(const P4AnnotatedLine& ln);
 
-/** Jira account for a Perforce user from a user-search result: prefer the exact
- *  email-local-part match (case-insensitive), else the first result; false with
- *  "No Jira user match." when the search returned nothing. */
+/** Tracker account for a Perforce user from a user-search result: prefer the exact
+ *  email-local-part match (case-insensitive), then an account id equal to the user
+ *  name (a GitHub login), else the first result; false with "No tracker user match." when the search returned nothing.
+ */
 bool PickJiraAccountForP4User(const std::vector<TrackerUser>& users, const std::string& p4User,
                               std::string& outAccountId, std::string& outError);
 

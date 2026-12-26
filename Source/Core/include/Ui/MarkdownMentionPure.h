@@ -218,12 +218,12 @@ inline std::size_t CodeSpanClose(const std::string& s, std::size_t i, std::size_
 
 } // namespace detail
 
-/// Every mention token -> `@Display Name` (the name kept as written, so it stays the same Markdown text). A token
-/// with an invalid id is downgraded too: it can never become a mention, and its `mention:` link must not reach a
-/// backend. Text inside an inline code span or a fenced code block is left as is; an unterminated token is left as
-/// is. Not recognised (left as typed): a token with a link title, an angle-bracket destination, a reference-style
-/// token, and fences indented four or more spaces.
-inline std::string DowngradeMentionTokens(const std::string& markdown) {
+/// Copies `markdown`, calling `write(plainName, id, next, out)` for every mention token: it appends to `out` what
+/// stands in the token's place. `plainName` is `@Display Name` as written, `id` may be invalid, `next` is the byte
+/// after the token (0 at the end). Text inside an inline code span or a fenced code block is left as is; an
+/// unterminated token is left as is. Not recognised (left as typed): a token with a link title, an angle-bracket
+/// destination, a reference-style token, and fences indented four or more spaces.
+template <typename WriteFn> std::string RewriteMentionTokens(const std::string& markdown, WriteFn write) {
     if (markdown.find("](mention:") == std::string::npos) {
         return markdown;
     }
@@ -279,7 +279,9 @@ inline std::string DowngradeMentionTokens(const std::string& markdown) {
             std::string plain;
             std::size_t end = 0;
             if (detail::MatchToken(markdown, i, plain, end)) {
-                out += plain;
+                const std::size_t idStart = markdown.rfind("(mention:", end - 1) + 1 + kMentionSchemeLen;
+                write(plain, markdown.substr(idStart, end - 1 - idStart), end < markdown.size() ? markdown[end] : '\0',
+                      out);
                 i = end;
                 continue;
             }
@@ -288,6 +290,14 @@ inline std::string DowngradeMentionTokens(const std::string& markdown) {
         ++i;
     }
     return out;
+}
+
+/// Every mention token -> `@Display Name` (the name kept as written, so it stays the same Markdown text). A token
+/// with an invalid id is downgraded too: it can never become a mention, and its `mention:` link must not reach a
+/// backend. What counts as a token: RewriteMentionTokens.
+inline std::string DowngradeMentionTokens(const std::string& markdown) {
+    return RewriteMentionTokens(markdown, [](const std::string& plainName, const std::string& /*id*/, char /*next*/,
+                                             std::string& out) { out += plainName; });
 }
 
 } // namespace mention

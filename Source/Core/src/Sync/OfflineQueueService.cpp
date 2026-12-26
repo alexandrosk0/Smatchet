@@ -1280,6 +1280,13 @@ OfflineQueueService::EvaluateFieldEditConflict(const PendingFieldEditRecord& row
                  row.IssueKey.c_str(), row.FieldId.c_str());
         return RecordUnverifiedFieldEditConflict(row, fieldsPayload, cache, tally);
     }
+    // A new issue's row keeps the description as typed until the next sync, while the tracker can keep another form of
+    // it (GitHub: "@login" for a mention token). That is no change by anybody.
+    if (row.FieldId == "description" && !OfflineFieldConflictPolicy::ServerMovedFromCapturedBase(
+                                            true, reader->ResolveDisplayValue(row.FieldId, nullptr, row.OriginalValue),
+                                            fresh.GetFieldValue(row.FieldId))) {
+        return FieldEditConflictOutcome::Proceed;
+    }
     return ResolveFieldEditScalarConflict(row, fieldsPayload, fresh, cache, tally);
 }
 

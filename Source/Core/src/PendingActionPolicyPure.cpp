@@ -4,6 +4,7 @@
 #include "AttachmentStagingPure.h"
 #include "Json/BoundedJsonParse.h"
 #include "JsonParseUtil.h"
+#include "Ui/MarkdownMentionPure.h"
 
 #include <nlohmann/json.hpp>
 
@@ -148,7 +149,11 @@ std::string NormalizeCommentForDedupe(const std::string& text) {
 
 bool CommentAlreadyPosted(const std::vector<TrackerIssueComment>& fetched, const std::string& body,
                           std::int64_t queuedAtSec) {
-    const std::string wanted = NormalizeCommentForDedupe(body);
+    // A tracker gives a mention back as the person's name (Jira) or as their login (GitHub), never as the token.
+    const std::string wanted = NormalizeCommentForDedupe(smatchet::ui::mention::DowngradeMentionTokens(body));
+    const std::string wantedLogins = NormalizeCommentForDedupe(
+        smatchet::ui::mention::RewriteMentionTokens(body, [](const std::string& /*plainName*/, const std::string& id,
+                                                             char /*next*/, std::string& out) { out += id; }));
     const std::string wantedRaw = wanted.empty() ? TrimmedLf(body) : std::string();
     if (wanted.empty() && wantedRaw.empty()) {
         return false;
@@ -157,7 +162,14 @@ bool CommentAlreadyPosted(const std::vector<TrackerIssueComment>& fetched, const
         if (c.CreatedAtSec < queuedAtSec - kCommentDedupeWindowSec) {
             continue;
         }
-        if (wanted.empty() ? TrimmedLf(c.Body) == wantedRaw : NormalizeCommentForDedupe(c.Body) == wanted) {
+        if (wanted.empty()) {
+            if (TrimmedLf(c.Body) == wantedRaw) {
+                return true;
+            }
+            continue;
+        }
+        const std::string posted = NormalizeCommentForDedupe(c.Body);
+        if (posted == wanted || (!wantedLogins.empty() && posted == wantedLogins)) {
             return true;
         }
     }
