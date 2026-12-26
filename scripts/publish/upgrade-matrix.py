@@ -365,7 +365,7 @@ class Session:
                 return data
             if self.instance.process.poll() is not None:
                 break
-            time.sleep(1)
+            time.sleep(SETTLE)  # one second on a runner
         self.row.require("%s: %s" % (self.label, what), False,
                          "not within %d s; the last answer was %s%s"
                          % (seconds, _short(data), "; " + more() if more else ""))
