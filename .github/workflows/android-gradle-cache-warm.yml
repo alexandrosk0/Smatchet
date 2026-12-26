@@ -123,7 +123,7 @@ jobs:
           java-version: "17"
 
       - name: Restore the nearest APK lane entry
-        # Exact key or the newest entry with the "apk" prefix, so only the delta is
+        # Exact key, else the nearest entry of either lane, so only the delta is
         # downloaded. Restore only: the saves below run after Gradle succeeded.
         if: steps.plan.outputs.warm == 'true'
         uses: ./.github/actions/android-gradle-cache

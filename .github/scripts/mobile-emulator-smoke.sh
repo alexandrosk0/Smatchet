@@ -64,12 +64,28 @@ app_orientation() {
             }' || true
 }
 
-# turn_to <0|1> <port|land> <pid>: set the user rotation, then require both the new
+# lock_rotation <0|1>: auto-rotate off and the screen in this rotation. With auto-rotate
+# on, the emulator's upright sensor keeps the screen in portrait.
+lock_rotation() {
+    adb shell settings put system accelerometer_rotation 0
+    adb shell settings put system user_rotation "$1"
+}
+
+auto_rotate() {
+    adb shell settings get system accelerometer_rotation 2>/dev/null | tr -d '\r' || true
+}
+
+# turn_to <0|1> <port|land> <pid>: lock the rotation, then require both the new
 # orientation and the same live process.
+#
+# The emulator turns auto-rotate on by itself 1 to 2 seconds after it reports "Boot
+# completed", which can be after the first frame and undoes a lock set before it. So
+# every turn sets the lock, and sets it again when auto-rotate came on. The app cannot
+# hide behind this: it may not write system settings.
 turn_to() {
     local rotation="$1" want="$2" pid="$3" deadline now
     echo "==> turning the screen to $want"
-    adb shell settings put system user_rotation "$rotation"
+    lock_rotation "$rotation"
     deadline=$((SECONDS + ROTATE_TIMEOUT_S))
     # Only the orientation ends this wait, so no failed adb call can skip it.
     until [ "$(app_orientation)" = "$want" ]; do
@@ -80,10 +96,16 @@ turn_to() {
                 return 1
             fi
             echo "::error::the app never got the $want orientation within ${ROTATE_TIMEOUT_S}s"
+            echo "---- rotation settings ----"
+            echo "accelerometer_rotation=$(auto_rotate) (must be 0), user_rotation wanted: $rotation"
             echo "---- configurations in the activity dump ----"
             adb shell dumpsys activity activities 2>/dev/null | grep -E 'Hist #|Configuration' | head -20 || true
             dump_logs
             return 1
+        fi
+        if [ "$(auto_rotate)" = 1 ]; then
+            echo "==> auto-rotate came on; locking the rotation again"
+            lock_rotation "$rotation"
         fi
         sleep 1
     done
@@ -140,7 +162,6 @@ while [ "$SECONDS" -lt "$deadline" ]; do
         pid="$(app_pid)"
         if [ -n "$pid" ]; then
             echo "==> $PKG alive (pid $pid) and reached '$MARKER'"
-            adb shell settings put system accelerometer_rotation 0 # the sensor must not turn it back
             turn_to 0 port "$pid" || exit 1 # a known start: both turns below are real
             turn_to 1 land "$pid" || exit 1
             turn_to 0 port "$pid" || exit 1
