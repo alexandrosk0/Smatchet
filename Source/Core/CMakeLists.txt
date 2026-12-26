@@ -237,6 +237,7 @@ if(SMATCHET_WITH_LUA_AUTOMATION)
     target_include_directories(SmatchetCoreInterface SYSTEM INTERFACE
             ${sol2_SOURCE_DIR}/single
     )
+    target_compile_definitions(SmatchetCoreInterface INTERFACE SOL_SAFE_USERTYPE=1) # see Smatchet_Lua_Internal
     if(MSVC AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 19.29)
         target_compile_options(SmatchetCoreInterface INTERFACE "$<$<COMPILE_LANGUAGE:CXX>:/external:W0>")
     endif()

@@ -64,7 +64,7 @@ A hostile tracker server can still return any content (see boundary 1), make the
 
 | Listener | Default | Protection |
 |---|---|---|
-| MCP server, `127.0.0.1:42360` | Off | When on: bearer token required (also on loopback), constant-time compare, Host and Origin checks against DNS rebinding and browser requests, per-client rate limit. Binding to all interfaces is a separate, explicit setting |
+| MCP server, `127.0.0.1:42360` | Off | When on: bearer token required (also on loopback), constant-time compare, Host and Origin checks against DNS rebinding and browser requests, per-client rate limit, and a pause for an address that keeps sending wrong tokens. Binding to all interfaces is a separate, explicit setting; other machines are then refused unless the token has at least 16 characters |
 | Merge-watch notification endpoint, `127.0.0.1:7679` | Off (developer tool, opt-in by environment variable) | Loopback only, refuses browser-originated requests, 16 KiB input cap, fixed message allow-list |
 | Command-line helper instance | Only while a `--spawn` command runs | Loopback, random port, random one-time token passed to the child process |
 
@@ -76,7 +76,7 @@ Every action in the application is a named command that goes through one dispatc
 - **Confirmation for destructive commands.** A caller must state it explicitly.
 - **Local-user-only commands and settings.** Some things can only be done by the person at the keyboard (the window's own UI, or a command line they started), never by an MCP client or a script, whatever confirmation it passes: evaluating arbitrary Lua, approving a script, sending an AI prompt, filing a bug report unattended, turning read-only mode off, changing the tracker address or account, changing the MCP port, enabling the MCP server, remote MCP access, MCP Lua execution or HTTP body logging. This is what stops a prompt-injected agent from widening its own access or pointing the application, and its credentials, at another server.
 
-Lua runs in a sandbox: no file, process, package or debug libraries; no bytecode loading; an instruction budget that interrupts runaway code; and every script file must be approved by the user (path and SHA-256) before it is loaded. A script can read ticket data, draw UI and invoke commands, subject to the rules above.
+Lua runs in a sandbox: no file, process, package or debug libraries; no bytecode loading; an instruction budget and a memory limit that stop runaway code; API tables of its own, so one script cannot alter what another sees; and every script file must be approved by the user (path and SHA-256) before it is loaded. A script can read ticket data, draw UI and invoke commands, subject to the rules above.
 
 *Residual risk:* an approved script, or an agent holding the MCP token, can read everything the user can see in the application and can perform any non-restricted command, including editing tickets. Approving a script or giving an agent the token is a grant of that access. Read-only mode is the control for limiting it.
 

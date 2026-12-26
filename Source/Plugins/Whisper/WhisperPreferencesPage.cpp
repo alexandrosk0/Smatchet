@@ -9,6 +9,7 @@
 
 #include "WhisperPreferencesPage.h"
 
+#include "CappedHttpRequest.h"
 #include "ConfigManager.h"
 #include "Ui/PreferencesSectionChrome.h"
 #include "Ui/SmatchetSecretInput.h"
@@ -422,9 +423,11 @@ void DrawWhisperTestConnection(IAppThreading& app, UiDrawSession& d, WhisperPref
                 try {
                     /* PILLAR2_WORKER_ONLY */ // est-latency: ~15000ms — enclosing background task
                                               // (LaunchBackgroundTask); 15s total timeout.
-                    cpr::Response r = cpr::Get(cpr::Url{"https://api.openai.com/v1/models"},
-                                               cpr::Header{{"Authorization", std::string("Bearer ") + resolvedKey}},
-                                               cpr::ConnectTimeout{5000}, cpr::Timeout{15000});
+                    const cpr::Response r = SendWithAnswerLimit([&](const cpr::WriteCallback& writeCb) {
+                        return cpr::Get(cpr::Url{"https://api.openai.com/v1/models"},
+                                        cpr::Header{{"Authorization", std::string("Bearer ") + resolvedKey}},
+                                        cpr::ConnectTimeout{5000}, cpr::Timeout{15000}, writeCb);
+                    });
                     if (r.error.code != cpr::ErrorCode::OK) {
                         errMsg = std::string("transport: ") + r.error.message;
                     } else if (r.status_code < 200 || r.status_code >= 300) {

@@ -352,6 +352,20 @@ const TranslationEntry kEntries[] = {
      u8"openrouter) de recevoir cette clé, et autorise le http:// en clair vers des hôtes non "
      u8"locaux — la clé transite alors en clair. N'activez que si vous faites confiance au point "
      u8"d'accès configuré."},
+    {"prefs.assistant.allow_remote_server", "Allow a server on another machine",
+     u8"Autoriser un serveur sur une autre machine"},
+    {"prefs.assistant.remote_server_consent.short",
+     "The server receives your messages and the ticket text sent with them, possibly in cleartext. Enable only if "
+     "you trust it.",
+     u8"Le serveur reçoit vos messages et le texte des tickets qui les accompagne, parfois en clair. N'activez que si "
+     u8"vous lui faites confiance."},
+    {"prefs.assistant.remote_server_consent.help",
+     "By default Smatchet talks to a local AI provider only on this machine. With this on, it uses the server in the "
+     "base URL wherever it is, also over plain http://. Private network addresses such as 192.168.1.5 are refused "
+     "either way: use the server's name.",
+     u8"Par défaut, Smatchet ne contacte un fournisseur d'IA local que sur cette machine. Si cette option est activée, "
+     u8"il utilise le serveur de l'URL de base où qu'il soit, y compris en http:// non chiffré. Les adresses de réseau "
+     u8"privé comme 192.168.1.5 restent refusées : utilisez le nom du serveur."},
 
     // Assistant tab — shortened tooltips + (?) help bodies.
     {"prefs.assistant.reasoning_effort.short", "OpenAI `reasoning_effort` request parameter.",
@@ -553,11 +567,20 @@ const TranslationEntry kEntries[] = {
     {"prefs.integrations.mcp_token.short", "Clients must send the X-Smatchet-Token header.",
      u8"Les clients doivent envoyer l'en-tête X-Smatchet-Token."},
     {"prefs.integrations.mcp_token.help",
-     "If set, clients must send header X-Smatchet-Token with this value. If empty "
-     "and bind is localhost-only, only loopback clients may connect.",
-     u8"Si défini, les clients doivent envoyer l'en-tête X-Smatchet-Token avec cette valeur. "
-     u8"Si vide et que l'écoute est limitée à localhost, seuls les clients en boucle locale "
-     u8"peuvent se connecter."},
+     "Clients must send this value in the X-Smatchet-Token header. Without a token the "
+     "server answers nobody, unless mcp_require_token_on_loopback is off. Other machines "
+     "need a token of at least 16 characters.",
+     u8"Les clients doivent envoyer cette valeur dans l'en-tête X-Smatchet-Token. Sans jeton, le "
+     u8"serveur ne répond à personne, sauf si mcp_require_token_on_loopback est désactivé. Les autres "
+     u8"machines exigent un jeton d'au moins 16 caractères."},
+    {"prefs.integrations.mcp_token.generate", "Generate", u8"Générer"},
+    {"prefs.integrations.mcp_token.generate.tip",
+     "Fills in a random token that cannot be guessed. Use Show to read it for your MCP client.",
+     u8"Insère un jeton aléatoire impossible à deviner. Utilisez Show pour le lire et le donner à votre client MCP."},
+    {"prefs.integrations.mcp_token.too_short",
+     "This token is too short for the LAN: other machines are refused. Clear the field to generate one.",
+     u8"Ce jeton est trop court pour le réseau local : les autres machines sont refusées. Videz le champ pour en "
+     u8"générer un."},
     {"prefs.integrations.mcp_lua.short", "Lets MCP clients execute Lua. Off by default.",
      u8"Permet aux clients MCP d'exécuter du Lua. Désactivé par défaut."},
     {"prefs.integrations.mcp_lua.help",
@@ -2278,6 +2301,8 @@ const TranslationEntry kEntries[] = {
      "Could not start p4vc (%s). Set the p4vc executable under Preferences > Connections > Perforce, or install P4V.",
      u8"Impossible de démarrer p4vc (%s). Indiquez l'exécutable p4vc dans Préférences > Connexions > Perforce, ou "
      u8"installez P4V."},
+    {"p4v.fail.not_a_path", "P4V was not started: this is not a file path or changelist.",
+     u8"P4V n'a pas été lancé : ce n'est ni un chemin de fichier ni une changelist."},
     {"p4v.fail.unsafe_value",
      "The command was not run: this file or changelist has a double quote or ends in a backslash, which would break "
      "the command line. Use the default p4vc command, or open the item in P4V yourself.",

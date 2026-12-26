@@ -33,16 +33,16 @@ enum class EndpointVerdict {
 
 // Per-provider enforcement policy threaded in by the caller (the pure validator
 // has no ConfigManager access). Defaults are intentionally PERMISSIVE so the
-// legacy two-arg overload + the unpinned providers (Ollama / DeepSeek) preserve
-// the prior "any host" behaviour; the cloud providers (OpenAi / Anthropic) pass
-// a strict policy built from the per-provider consent flags.
+// legacy two-arg overload preserves the prior "any host" behaviour; every
+// provider passes a strict policy built from the per-provider consent flags
+// (AiEndpointPolicy.h).
 struct EndpointPolicy {
     // Canonical host the provider's API key is scoped to (e.g. "api.openai.com").
-    // Empty = no host pinning (proxy-friendly; used for Ollama / DeepSeek).
+    // Empty = a local provider (Ollama), whose own host is loopback.
     std::string CanonicalHost;
     // User granted explicit consent (Preferences toggle) to point this provider
-    // at a non-canonical host. When false + CanonicalHost set, a mismatching host
-    // is RejectedNonProviderHost.
+    // at another host. When false, a host other than CanonicalHost (other than
+    // loopback when CanonicalHost is empty) is RejectedNonProviderHost.
     bool AllowCustomHost = true;
     // User granted explicit consent to use plain http:// to a NON-loopback host
     // (cleartext API key on the wire). Loopback (localhost / 127.0.0.0/8) is

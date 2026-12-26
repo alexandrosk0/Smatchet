@@ -313,8 +313,8 @@ copy_standalone_runtime_payload() {
 
 # --- Tool discovery -----------------------------------------------------------
 
-# PATH -> the three fixed install dirs -> the Uninstall registry keys. The CI
-# installer step's warning text names this chain, so keep all three tiers.
+# PATH -> the three fixed install dirs -> the Uninstall registry keys. CI puts its
+# pinned copy on PATH (.github/actions/install-innosetup), so PATH stays first.
 resolve_inno_setup_compiler() {
     local candidate hive install_loc
     if command -v ISCC.exe >/dev/null 2>&1; then

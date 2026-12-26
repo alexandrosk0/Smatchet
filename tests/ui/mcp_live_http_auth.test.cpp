@@ -37,6 +37,7 @@
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "ConfigManager.h"
 #include "LocalCommandLineSession.h"
+#include "McpAuthFailureLimitPure.h"
 #include "McpJsonRpcPure.h"
 #include "McpPlugin.h"
 #include "PluginHost.h"
@@ -272,6 +273,37 @@ void RegisterSpawnTokenTest(ImGuiTestEngine* engine) {
             IM_CHECK_EQ(ToolsListStatus(port, kTestToken), spawned ? 401 : 200);
             IM_CHECK_EQ(ToolsListStatus(port, spawnToken), spawned ? 200 : 401);
         }
+    };
+}
+
+// After too many wrong tokens an address waits, whichever token it sends; a request without one is still a 401.
+void RegisterWrongTokenLimitTest(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "McpLiveHttp", "WrongTokens_AreLimited");
+
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        TrackerConfig shown = ConfigManager::Load();
+        shown.McpAuthToken = kTestToken;
+        shown.McpAllowRemote = false;
+        LiveMcpFixture fx;
+        SnapshotInstanceJson(fx);
+        const int port = StartOnFreePort(fx, *app, &shown);
+        IM_CHECK(port != 0);
+        IM_CHECK_EQ(ToolsListStatus(port, kTestToken), 200);
+        for (int i = 0; i < smatchet::mcp::pure::kAuthFailureBurst; ++i) {
+            IM_CHECK_EQ(ToolsListStatus(port, "not-the-token"), 401);
+        }
+        // One failure is forgotten every few seconds, so more are sent until the limit is met.
+        int status = 401;
+        for (int i = 0; i < 5 && status == 401; ++i) {
+            status = ToolsListStatus(port, "not-the-token");
+        }
+        IM_CHECK_EQ(status, 429);
+        IM_CHECK_EQ(ToolsListStatus(port, nullptr), 401);
     };
 }
 
@@ -670,6 +702,7 @@ extern "C" void SmatchetRegisterMcpLiveHttpAuthTests(ImGuiTestEngine* engine) {
     RegisterLiveHttpAuthTest(engine);
     RegisterStartWithTest(engine);
     RegisterSpawnTokenTest(engine);
+    RegisterWrongTokenLimitTest(engine);
     RegisterAttachmentProxySiteTest(engine);
     RegisterSpawnedRestartTest(engine);
     RegisterPinnedBindRetryTest(engine);

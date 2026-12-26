@@ -1,6 +1,7 @@
 #include "OpenAiClient.h"
 
 #include "AiErrorRedact.h"
+#include "AiProbeRequest.h"
 #include "AiSseParser.h"
 #include "AiWireIntrospect.h"
 #include "AiWirePure.h"
@@ -126,9 +127,7 @@ std::string OpenAiClient::ProbeReachability(const AiClientConfig& cfg) {
     if (!cfg.ApiKey.empty())
         headers["Authorization"] = std::string("Bearer ") + cfg.ApiKey;
 
-    cpr::Response r = cpr::Get(cpr::Url{url}, headers, cpr::Redirect{smatchet::ai::pure::kAiFollowRedirects, false},
-                               cpr::ConnectTimeout{cfg.ConnectTimeoutMs}, cpr::Timeout{cfg.TotalTimeoutMs});
-    NetworkUsageTracker::Instance().Record(HttpTrafficKind::Ai, NetworkUsageTracker::kEstimatedGetUploadBytes, r);
+    const cpr::Response r = SendAiProbeGet(url, headers, cfg);
     if (r.error.code != cpr::ErrorCode::OK)
         return std::string("transport: ") + r.error.message;
     if (r.status_code < 200 || r.status_code >= 300) {

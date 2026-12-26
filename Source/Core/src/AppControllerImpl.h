@@ -24,6 +24,7 @@
 
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)
 #include "ILuaBindingHost.h"        // sol2 + the ILuaBindingHost interface + smatchet::lua::McpToolDefinition
+#include "Lua/LuaMemoryLimit.h"     // smatchet::lua::LimitedLuaState
 #include "AppController_LuaTypes.h" // smatchet::lua::ImCmd / ... — uses sol::, so MUST follow ILuaBindingHost.h
 #endif
 
@@ -115,7 +116,7 @@ struct AppController::Impl {
     // docs/plans §Shutdown ordering. Threading invariant: `lua` is driven EXCLUSIVELY by the
     // UI thread; off-UI-thread Lua runs on a fresh per-call sol::state (PrepareFreshLuaState).
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)
-    sol::state lua;
+    smatchet::lua::LimitedLuaState lua;
     std::unordered_map<std::string, sol::protected_function> fieldDisplayCachedProviders_;
     /** Lowercased Jira field display name (from catalog) -> handler. */
     std::unordered_map<std::string, sol::protected_function> fieldDisplayCachedProvidersByName_;
