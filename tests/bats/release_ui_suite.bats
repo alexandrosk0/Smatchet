@@ -127,17 +127,18 @@ _calls() { cat "$W/calls"; }
 #!/usr/bin/env bash
 cmd="${@: -1}"
 printf '%s\n' "$cmd" >> "$(dirname "$0")/../ps.log"
-case "$cmd" in *"-join ' '"*) printf '4242 77\r\n' ;; esac
+case "$cmd" in *"-join ' '"*) [ -f "$(dirname "$0")/../ps-broken" ] && exit 1; printf '4242 77\r\n' ;; esac
 SH
     chmod +x "$W/bin/cygpath" "$W/bin/powershell.exe"
-    run env PATH="$W/bin:$PATH" bash -c '. "$1"; before="$(pids_started_from "$2")"; echo "before=[$before]"; kill_started_from "$2" "$before"; kill_started_from "$2" "12; Stop-Process 1"; kill_started_from "$2"' _ \
-        "$REPO_ROOT/scripts/publish/lib/own-processes.sh" "$W/Smatchet.exe"
+    run env PATH="$W/bin:$PATH" bash -c '. "$1"; before="$(pids_started_from "$2")"; echo "before=[$before]"; kill_started_from "$2" "$before"; kill_started_from "$2" "12; Stop-Process 1"; kill_started_from "$2"; kill_started_from "$2" ""; touch "$3"; kill_started_from "$2" "$(pids_started_from "$2")"' _ \
+        "$REPO_ROOT/scripts/publish/lib/own-processes.sh" "$W/Smatchet.exe" "$W/ps-broken"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [[ "$output" == *"before=[4242 77]"* ]] || { echo "$output"; false; }
+    # Exactly two kills ran: the one with the list, and the one where nothing was running
+    # before. A list that is not ids, no list at all, and a listing that failed end nothing.
+    run grep -c 'Stop-Process' "$W/ps.log"
+    [ "$output" = 2 ] || { cat "$W/ps.log"; false; }
     run grep -c 'ProcessId -notin @(4242,77) } | ForEach-Object { Stop-Process' "$W/ps.log"
-    [ "$output" = 1 ] || { cat "$W/ps.log"; false; }
-    # Anything that is not a process id never reaches the command.
-    run grep -c 'ProcessId -notin @(1) }' "$W/ps.log"
     [ "$output" = 1 ] || { cat "$W/ps.log"; false; }
     run grep -c 'ProcessId -notin @() }' "$W/ps.log"
     [ "$output" = 1 ] || { cat "$W/ps.log"; false; }
