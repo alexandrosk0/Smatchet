@@ -286,12 +286,19 @@ void RegisterFailedRunKeepsArgs(ImGuiTestEngine* engine) {
         IM_CHECK_STR_EQ(g_lastValue.c_str(), "bad");
         IM_CHECK(g_recovery.palette.IsOpen());
 
+        // A long value reaches the command whole (INPUT_UX_AUDIT.md #1).
+        const std::string longValue(600, 'x');
+        ctx->ItemInputValue("##arg0", longValue.c_str());
+        ctx->Yield(3);
+        IM_CHECK_EQ(g_runCount, 3);
+        IM_CHECK_STR_EQ(g_lastValue.c_str(), longValue.c_str());
+
         // Correcting the value succeeds, clears the message and closes the palette.
         ctx->ItemInputValue("##arg0", "good");
         ctx->Yield();
         ctx->Yield();
         ctx->Yield();
-        IM_CHECK_EQ(g_runCount, 3);
+        IM_CHECK_EQ(g_runCount, 4);
         IM_CHECK_STR_EQ(g_lastValue.c_str(), "good");
         IM_CHECK(!g_recovery.palette.IsOpen());
         IM_CHECK(g_recovery.palette.DispatchError().empty());

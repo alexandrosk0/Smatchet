@@ -1869,7 +1869,7 @@ static void RegisterTextCellLongValue(ImGuiTestEngine* engine) {
     };
 }
 
-std::size_t CountTextLimitToasts() {
+static std::size_t CountTextLimitToasts() {
     return toast_ui_test::CountToasts(SmatchetLocalization::T("input.text_limit_title", "Text limit reached"));
 }
 
