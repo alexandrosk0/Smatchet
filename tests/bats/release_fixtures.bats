@@ -382,7 +382,7 @@ os.makedirs(given)
 with zipfile.ZipFile(given + "/linear-backend.json", "w") as archive:
     archive.writestr("Smatchet.exe", "not a build")
 path, asset = cap.obtain_asset(argparse.Namespace(exe=None, zip=given + "/linear-backend.json"), work)
-print(os.path.relpath(path, work), asset["name"], open(work + "/linear-backend.json").read())
+print(os.path.relpath(path, work).replace(os.sep, "/"), asset["name"], open(work + "/linear-backend.json").read())
 ' run with_capture_module "$WORK"
     [ "$status" -eq 0 ]
     [ "$output" = "asset/linear-backend.json linear-backend.json the input copy" ]
