@@ -41,7 +41,9 @@
 #include "Commands/CommandPaletteUi.h"         // CommandPaletteUi, FilterText()
 #include "Commands/CommandRegistry.h"          // CommandRegistry, Register / HasExact
 #include "Commands/Scenarios/UiTestScenario.h" // SmatchetActiveUiTestAppController
-#include "SmatchetUiSession.h"                 // g_ui: the first-launch gate the live launcher test lifts
+#include "DictationInsertionRouter.h"
+#include "SmatchetLocalizedImGui.h" // ApplyPendingDictationReload
+#include "SmatchetUiSession.h"      // g_ui: the first-launch gate the live launcher test lifts
 
 #include "imgui.h"
 #include "imgui_internal.h" // ImGuiWindow, FindWindowByName
@@ -61,6 +63,7 @@ namespace {
 const char* kCmdAlpha = "buckete.palette.zqxinline_alpha";
 const char* kCmdBeta = "buckete.palette.other_beta";
 const char* kUniqueQuery = "zqxinline"; // substring of kCmdAlpha only
+int g_alphaRuns = 0;                    // times kCmdAlpha ran
 
 // Register the two synthetic commands into the live registry once. Idempotent:
 // HasExact guards the throw-on-duplicate Register so re-entry (sibling test, or a
@@ -74,6 +77,7 @@ void EnsureSyntheticCommands(AppController& app) {
         c.Category = "buckete";
         c.Summary = "Synthetic palette filter probe (alpha)";
         c.Handler = [](const nlohmann::json&, const smatchet::cmd::CommandContext&) {
+            ++g_alphaRuns;
             return smatchet::cmd::CommandResult::Success(nlohmann::json::object());
         };
         reg.Register(std::move(c));
@@ -163,6 +167,87 @@ void RegisterTypingNarrowsFilterPreEnter(ImGuiTestEngine* engine) {
         ctx->Yield();
     };
 }
+
+#if defined(SMATCHET_WITH_WHISPER)
+// Text dictated into the search field goes in at its caret and narrows the list like typed text, also while another
+// input is registered in front of it (the AI Assistant's, whose panel can be a hidden dock tab).
+void RegisterDictationNarrowsFilter(ImGuiTestEngine* engine) {
+    static std::string s_dictateAfterDraw;
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "CommandPalette", "InlineTyping_DictationNarrowsFilter");
+    t->UserData = &g_state;
+    t->GuiFunc = [](ImGuiTestContext* ctx) {
+        // The desktop loop's order: the palette draws, then the drained transcription splices and the reload runs. The
+        // palette shows the text on its next draw.
+        DrawPaletteHarness(ctx);
+        if (!s_dictateAfterDraw.empty()) {
+            SmatchetLocalizedImGui::InsertDictatedText(s_dictateAfterDraw);
+            SmatchetLocalizedImGui::ApplyPendingDictationReload();
+            s_dictateAfterDraw.clear();
+        }
+    };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        EnsureSyntheticCommands(*app);
+        static char hiddenAiInput[64];
+        hiddenAiInput[0] = '\0';
+        g_dictationRouter.RegisterInputTextWithItemId(hiddenAiInput, sizeof(hiddenAiInput), nullptr, 0x5A17u);
+
+        g_state.app = app;
+        g_state.palette.Open();
+        g_state.opened = true;
+        ctx->Yield(2);
+        ctx->SetRef("##cmdpalette");
+        ctx->ItemClick("##cmdq");
+        ctx->KeyChars("zqxne");
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(g_state.palette.FilterText(), "zqxne");
+
+        ctx->KeyPress(ImGuiKey_LeftArrow);
+        ctx->KeyPress(ImGuiKey_LeftArrow);
+        ctx->Yield(2);
+        s_dictateAfterDraw = "inli";
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(g_state.palette.FilterText(), kUniqueQuery);
+        IM_CHECK_EQ_NO_RET(g_state.palette.FilteredCount(), 1);
+        IM_CHECK_STR_EQ_NO_RET(g_state.palette.FilteredName(0), kCmdAlpha);
+        IM_CHECK_STR_EQ_NO_RET(hiddenAiInput, "");
+
+        // Without the caret (an Enter that is refused takes it out) the open palette still takes dictated text.
+        g_dictationRouter.UnregisterInputText(hiddenAiInput);
+        const std::size_t routed = g_dictationRouter.RegisteredCountForTest();
+        ImGui::ClearActiveID();
+        ctx->Yield(2);
+        IM_CHECK_EQ_NO_RET(g_dictationRouter.RegisteredCountForTest(), routed);
+        s_dictateAfterDraw = " more";
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(g_state.palette.FilterText(), "zqxinli morene"); // where the caret was
+        ctx->ItemClick("##cmdq");
+
+        // Enter in the very frame that first shows dictated text: the caret leaves the field in that draw, and Enter
+        // still runs the best match for the new text, not for the old one.
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+        ctx->KeyChars("palette.other_beta");
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(g_state.palette.FilteredName(0), kCmdBeta);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+        const int runsBefore = g_alphaRuns;
+        s_dictateAfterDraw = kUniqueQuery;
+        ctx->Yield(); // put in the buffer after this draw; the next one shows it and gets the Enter
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(3);
+        IM_CHECK_EQ_NO_RET(g_alphaRuns, runsBefore + 1);
+
+        g_state.palette.Close();
+        g_state.opened = false;
+        g_state.app = nullptr;
+        ctx->Yield();
+    };
+}
+#endif
 
 // Second variant — SetFilterText seeds the buffer BEFORE the modal appears (the
 // inline-bar pre-filter path: g_ui.requestCommandPaletteFilter -> SetFilterText),
@@ -480,6 +565,9 @@ void RegisterMenuBarLauncherOpensPalette(ImGuiTestEngine* engine) {
 extern "C" void SmatchetRegisterCommandPaletteInlineTypingTests(ImGuiTestEngine* engine) {
     RegisterTypingNarrowsFilterPreEnter(engine);
     RegisterPreseedThenTypeAppends(engine);
+#if defined(SMATCHET_WITH_WHISPER)
+    RegisterDictationNarrowsFilter(engine);
+#endif
     RegisterDeveloperCommandsHidden(engine);
     RegisterSharedMatcherRanksAndMarks(engine);
     RegisterViewSwitcherListsViewsByName(engine);

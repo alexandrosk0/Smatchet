@@ -2717,3 +2717,48 @@ Creating an issue on GitHub or Linear was refused for lack of an issue type, and
 A bucket-E case on the second-tracker pane (`tests/ui/two_tracker_panes.h`): fill the new-issue row with a title and no issue type, submit, and check that the create reaches that pane's tracker and the row appears.
 
 Applied 2026-12-25. `GridPanes/SecondTracker_CreatesWithoutAnIssueType` opens a GitHub pane beside the Jira one, types a title into its new-issue row, leaves the issue type empty and presses Create. The create reaches the GitHub client only, and the row appears in that pane. It runs on Linux too.
+
+- 2026-12-24 · code-review · [debt] · P3 — text dictated into the Annotate ignore list is not saved
+  Details: the Annotate settings page now draws through `SmatchetLocalizedImGui`, so its ignore list
+  (`DrawAnnotateAnalysisFields`, `Source/Core/src/Ui/AnnotateAnalysisUi_Preferences.cpp`) accepts dictation. Dictated text
+  reaches the buffer without marking the field as edited, so `IsItemDeactivatedAfterEdit` stays false and leaving the
+  field saves nothing unless a key was typed too. Comparing the list on every exit is no fix by itself: the buffer holds
+  4096 bytes, so a longer saved list would be cut short by a visit.
+  Concrete next action: compare with the buffer's text from when the field was activated, and add a bucket-E case for
+  dictated text saved, an unedited visit saving nothing, and an oversized list surviving.
+  Status: applied 2026-12-25. The shared dictation hook (`HookDictationOnLastItem`) now marks the field edited, so
+  leaving it saves; a visit without a change still saves nothing (`AnnotatePrefs/IgnoreListSavesDictatedText`).
+  Last-reviewed: 2026-12-25
+
+- 2026-12-25 · code-review · [debt] · P3 — Bulk Import does not say its preview is out of date after dictation into the source box
+
+Details:
+An edit in the Bulk Import source box shows "The text changed after this preview was made" (`DrawBulkImportRunControls` in
+`Source/Core/src/Ui/SmatchetBulkTicketsUi.cpp`). Text dictated into the box goes into the buffer through the dictation
+router, which has ImGui reload it, and a reload is not reported as an edit. The line stays away, and Run import sends the
+rows of the old preview.
+
+Concrete next action:
+Compare the source with the text last parsed (or mark the preview out of date when the router reloads this field), with a
+bucket-E case beside `BulkImport/Source_EditMarksThePreviewStale` in `tests/ui/bulk_import_source.test.cpp`.
+
+Status: applied 2026-12-25. The dictated text did not arrive at all: the buffer was always exactly as long as its text,
+and the router kept a pointer into it across a file load. The source is now a `std::string` drawn with
+`SmatchetInput::Multiline`, which takes dictated text and reports it as an edit
+(`BulkImport/Source_DictationMarksThePreviewStale`).
+Last-reviewed: 2026-12-25
+
+- 2026-12-23 · batch/app merge · [debt] · P3 — Dictation still appends in the long-text editor
+
+Details:
+Text fields take dictated text at the caret or over the selection, `std::string` fields included. One kind does not:
+the long-text editor registers its buffer without a caret (`TicketFieldEditor_Modal.cpp`), so dictation there goes to
+the end of the text.
+
+Concrete next action:
+Insert at the editor's caret or selection.
+
+Status: applied 2026-12-26. The long-text editor registers as the owner of the keyboard and puts dictated text in at its
+caret or over its selection, as one undo step (`tests/ui/field_viewer_modal.test.cpp`). The command palette search takes
+it at the caret too (`tests/ui/command_palette_inline_typing.test.cpp`).
+Last-reviewed: 2026-12-26

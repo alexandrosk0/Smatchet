@@ -14,6 +14,8 @@
 #include "imgui.h"
 #include "imgui_internal.h" // SetKeyOwner / owner-aware IsKeyPressed for the calendar keys
 #include "SmatchetLocalizedImGui.h"
+// The library itself, named before the macro below, which rewrites `::ImGui::` too.
+namespace PlainImGui = ImGui;
 // Routes all ImGui::* calls in this TU through the localization/wrapper namespace.
 #define ImGui SmatchetLocalizedImGui
 
@@ -913,7 +915,8 @@ void DrawGenericTimeColumn(float colWidth, ParsedJiraDateTime& parsed, bool isDa
 
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2.0f, 0.0f));
     ImGui::SetNextItemWidth(colWidth - 26.0f);
-    if (ImGui::InputText("##FriendlyTime", timeBuf, timeBufSize)) {
+    // PlainImGui: `timeBuf` lives for this frame only, and the dictation hook keeps a routed field's buffer pointer.
+    if (PlainImGui::InputText("##FriendlyTime", timeBuf, timeBufSize)) {
         int h = 0, m = 0;
         if (ParseFriendlyTime(timeBuf, h, m)) {
             parsed = TrackerDateTimePure::WithWallTime(parsed, h, m);
@@ -994,8 +997,9 @@ bool RenderGenericDatePicker(const char* label, std::string& ioValue, bool isDat
         }
     }
     ImGui::SetNextItemWidth(colWidth - 26.0f);
+    // PlainImGui: `dateBuf` lives for this frame only, and the dictation hook keeps a routed field's buffer pointer.
     const bool enterPressed =
-        ImGui::InputText("##FriendlyDate", dateBuf, kTypedDateBufSize, ImGuiInputTextFlags_EnterReturnsTrue);
+        PlainImGui::InputText("##FriendlyDate", dateBuf, kTypedDateBufSize, ImGuiInputTextFlags_EnterReturnsTrue);
     const bool dateEdited = ImGui::IsItemEdited();
     const bool dateActive = ImGui::IsItemActive();
     const bool dateDeactivated = ImGui::IsItemDeactivated();

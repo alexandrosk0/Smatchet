@@ -274,7 +274,7 @@ TextResult TextBuf(const char* label, char* buf, std::size_t bufSize, const Text
     r.edited = ImGui::InputTextWithHint(shownLabel, TranslatedHint(opts.hint), buf, bufSize, SingleLineFlags(opts),
                                         opts.callback, opts.callbackUserData);
     r.active = ImGui::IsItemActive();
-    SmatchetLocalizedImGui::HookDictationOnLastItem(buf, bufSize);
+    r.edited = SmatchetLocalizedImGui::RoutedInputResult(r.edited, opts.flags, buf, bufSize);
     ApplyEnd(r, ReadSingleLineEnd(heldKeyboard));
     if (r.committed && opts.trimOnCommit && ti::TrimEdgeWhitespace(buf, bufSize)) {
         r.edited = true;

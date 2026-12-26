@@ -71,7 +71,7 @@ RoundTripPreview ComputeRoundTripPreview(LongTextRichKind kind, const std::strin
 std::string RichValueToTooltipMarkdown(const std::string& rich, const std::string& strippedFallback);
 
 /// What SeedLongTextBuffer (TicketFieldEditor_Modal.cpp) actually loads into the fixed-size
-/// edit buffer: the seed's first `bufferCapacity - 1` bytes plus whether anything was cut.
+/// edit buffer: the seed, or as many whole characters of it as fit, plus whether anything was cut.
 struct LongTextSeedPlan {
     std::string Shown;
     bool Truncated = false;
@@ -86,6 +86,13 @@ struct LongTextSeedPlan {
  * `bufferCapacity == 0` yields an empty plan.
  */
 LongTextSeedPlan PlanSeedCopy(const std::string& seed, std::size_t bufferCapacity);
+
+/**
+ * The part of `text` that can go into an edit buffer of `bufferCapacity` bytes (one reserved for the NUL terminator)
+ * next to `keptBytes` that stay in it: all of it, or its longest start that fits and ends on a whole UTF-8 character.
+ * Inserting more would push the end of the text already there out of the buffer.
+ */
+std::string FitInsertion(const std::string& text, std::size_t keptBytes, std::size_t bufferCapacity);
 
 /// True when the Save action should queue a PendingFieldEdit: the edited buffer differs from
 /// `shownSeed` (the LongTextSeedPlan::Shown actually loaded, NOT the untruncated original).
