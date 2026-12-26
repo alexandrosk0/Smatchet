@@ -13,6 +13,7 @@
 #include "CachedTicketTypes.h"
 #include "SmatchetLocalization.h"
 #include "Sync/OfflineQueueTypes.h"
+#include "Tracker/IssueDraft.h"
 #include "Ui/ToastHistoryPure.h"
 #include <nlohmann/json.hpp> // this TU constructs nlohmann::json directly.
 
@@ -114,7 +115,7 @@ CommandResult ListPending(const IAppOfflineQueue& app, int limit, int offset) {
         nlohmann::json one;
         one["id"] = static_cast<long long>(pc.Id);
         one["attempts"] = pc.Attempts;
-        one["payload"] = pc.Payload;
+        one["payload"] = IssueDraftHelpers::WithoutQueuedAccount(pc.Payload);
         creates.push_back(std::move(one));
     }
     nlohmann::json edits = nlohmann::json::array();

@@ -24,6 +24,7 @@ BulkRow MakeRow(const std::string& id, const std::string& before, BulkRowState s
 }
 
 struct FakeEdit {
+    std::string OriginalRichValue;
     std::string OriginalValue;
     bool HasOriginalValue = false;
 };
@@ -62,6 +63,11 @@ TEST_CASE("ComputeValuesForRow compares ignoring case only when asked (labels)")
     CHECK(ComputeValuesForRow(BulkMode::Remove, {"Bug", "ui"}, {"BUG"}, true) == std::vector<std::string>{"ui"});
     CHECK(ComputeValuesForRow(BulkMode::Remove, {"Bug", "ui"}, {"BUG"}, false) ==
           std::vector<std::string>{"Bug", "ui"});
+}
+
+TEST_CASE("ComputeValuesForRow keeps labels in the order the label editor and the rows use") {
+    CHECK(ComputeValuesForRow(BulkMode::Add, {"bug"}, {"Zed"}, true) == std::vector<std::string>{"bug", "Zed"});
+    CHECK(ComputeValuesForRow(BulkMode::Add, {"bug"}, {"Zed"}, false) == std::vector<std::string>{"Zed", "bug"});
 }
 
 TEST_CASE("Summarize counts each state and reports Done only when nothing is pending or saving") {
@@ -118,6 +124,21 @@ TEST_CASE("BulkSkippedText names each skipped row with its reason, capped, and i
     CHECK(capped.find("+ 1 more") != std::string::npos); // the rest are counted
 }
 
+TEST_CASE("BulkAffectedText lists the issue keys per outcome, capped, and leaves skipped rows out") {
+    BulkFieldEditJob job;
+    CHECK(BulkAffectedText(job, 3).empty());
+    job.Rows.push_back(MakeRow("A-1", "x", BulkRowState::Skipped));
+    job.Rows.push_back(MakeRow("A-2", "x", BulkRowState::Pending));
+    CHECK(BulkAffectedText(job, 3).empty());
+
+    job.Rows.push_back(MakeRow("A-3", "x", BulkRowState::Saved));
+    job.Rows.push_back(MakeRow("A-4", "x", BulkRowState::Failed));
+    job.Rows.push_back(MakeRow("A-5", "x", BulkRowState::Queued));
+    job.Rows.push_back(MakeRow("A-6", "x", BulkRowState::Saved));
+    CHECK(BulkAffectedText(job, 3) == "Saved: A-3, A-6\nQueued: A-5\nFailed: A-4");
+    CHECK(BulkAffectedText(job, 1) == "Saved: A-3 + 1 more\nQueued: A-5\nFailed: A-4");
+}
+
 TEST_CASE("SetRowState finds a row by issue id and keeps the first final outcome") {
     BulkFieldEditJob job;
     job.Rows.push_back(MakeRow("A-1", "x"));
@@ -172,6 +193,19 @@ TEST_CASE("CaptureScalarBase records the display value and marks the base as cap
     CaptureScalarBase(std::string(), blank);
     CHECK(blank.OriginalValue.empty());
     CHECK(blank.HasOriginalValue);
+}
+
+TEST_CASE("CaptureLongTextBase always leaves a base: the rich value, or the opened text without one") {
+    FakeEdit rich;
+    CaptureLongTextBase("<p>old</p>", "old", rich);
+    CHECK(rich.OriginalRichValue == "<p>old</p>");
+    CHECK_FALSE(rich.HasOriginalValue);
+
+    FakeEdit plain;
+    CaptureLongTextBase(std::string(), "old", plain);
+    CHECK(plain.OriginalRichValue.empty());
+    CHECK(plain.OriginalValue == "old");
+    CHECK(plain.HasOriginalValue);
 }
 
 TEST_CASE("ClassifyBulkField follows the grid editor dispatch for choice fields") {

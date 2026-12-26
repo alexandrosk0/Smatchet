@@ -10,6 +10,7 @@
 
 #include "JiraCatalogHttpFixture.h"
 #include "PlaneClient.h"
+#include "PlaneIssueMappingPure.h"
 #include "TestEnvGuard.h"
 
 #include <doctest/doctest.h>
@@ -206,6 +207,33 @@ TEST_CASE("Plane fetch — structured-query key filter narrows the stream client
     CHECK(tickets[0].id == "SMT-2");
 }
 
+TEST_CASE("Plane fetch — the query for one issue names the key's own project and lists only that issue") {
+    JiraCatalogHttpFixture fx;
+    ScriptResolveAndStates(fx);
+    fx.ScriptJson(kItemsPath, nlohmann::json{{"results", {WorkItem(1, "first"), WorkItem(2, "second")}},
+                                             {"next_page_results", false},
+                                             {"next_cursor", ""}});
+    PlaneClient client;
+    std::string fetchError;
+
+    const std::string query = client.BuildIssueKeyQuery("smt-2"); // as a commit message may spell it
+    CHECK(nlohmann::json::parse(query) == nlohmann::json{{"project_id", "SMT"}, {"key", "SMT-2"}});
+    const TrackerConfig byIdentifier = PlaneConfig(fx, query);
+    const std::vector<CachedTicket> one = client.FetchIssues(nullptr, &byIdentifier, nullptr, &fetchError, nullptr);
+    CHECK(fetchError.empty());
+    REQUIRE(one.size() == 1);
+    CHECK(one[0].id == "SMT-2");
+
+    // The Jira text User Info used to write is not Plane's query form: it names no key.
+    CHECK(smatchet::plane::ExtractKeyFromPlaneQuery("key = \"SMT-2\"").empty());
+    CHECK(smatchet::plane::ExtractKeyFromPlaneQuery("key:SMT-2").empty());
+
+    CHECK(client.BuildIssueKeyQuery(kProjectUuid).empty()); // a bare id names no project
+    CHECK(client.BuildIssueKeyQuery("").empty());
+    CHECK_FALSE(client.BuildIssueKeyQuery("\xff-7").empty()); // bytes that are not UTF-8 do not throw
+    CHECK(client.BuildQueryBrowseUrl(byIdentifier, query).empty());
+}
+
 TEST_CASE("Plane fetch — FetchIssuesForKeys cancels pagination once every key is found") {
     JiraCatalogHttpFixture fx;
     ScriptResolveAndStates(fx);
@@ -229,6 +257,79 @@ TEST_CASE("Plane fetch — FetchIssuesForKeys cancels pagination once every key 
     CHECK(result.value()[0].id == "SMT-1");
     // The wanted key lives on page 1; the early-exit cancel must stop before page 2.
     CHECK(fx.RequestCount(kItemsPath) == 1);
+}
+
+TEST_CASE("Plane fetch — one key is asked for directly, with every assignee") {
+    JiraCatalogHttpFixture fx;
+    ScriptResolveAndStates(fx);
+    const std::string byKey = "/api/v1/workspaces/ws/work-items/OPS-7/";
+    nlohmann::json item = WorkItem(7, "seventh");
+    item["assignees"] = {{{"id", "u1"}, {"display_name", "Alice"}}, {{"id", "u2"}, {"display_name", "Bob"}}};
+    PlaneClient client;
+
+    SUBCASE("found, in any project") {
+        fx.ScriptJson(byKey, item);
+        const auto rows = client.FetchIssuesForKeys(PlaneConfig(fx), {"OPS-7"}, ViewsStore());
+        REQUIRE(rows.has_value());
+        REQUIRE(rows.value().size() == 1);
+        CHECK(rows.value().front().id == "OPS-7");
+        CHECK(rows.value().front().GetFieldValue("assignee") == "Alice, Bob");
+        CHECK(fx.RequestCount(kItemsPath) == 0);
+    }
+    SUBCASE("a server without the route falls back to the list") {
+        fx.ScriptStatus(byKey, 404);
+        fx.ScriptJson(kItemsPath, nlohmann::json{{"results", nlohmann::json::array()}, {"next_page_results", false}});
+        const auto rows = client.FetchIssuesForKeys(PlaneConfig(fx), {"OPS-7"}, ViewsStore());
+        REQUIRE(rows.has_value());
+        CHECK(rows.value().empty());
+        CHECK(fx.RequestCount(kItemsPath) == 1);
+    }
+    SUBCASE("any other failure keeps its kind") {
+        fx.ScriptStatus(byKey, 401);
+        const auto rows = client.FetchIssuesForKeys(PlaneConfig(fx), {"OPS-7"}, ViewsStore());
+        REQUIRE_FALSE(rows.has_value());
+        CHECK(rows.error().Kind == TrackerErrorKind::Auth);
+    }
+    SUBCASE("an answer that is another issue is refused") {
+        fx.ScriptJson(byKey, WorkItem(8, "eighth"));
+        const auto rows = client.FetchIssuesForKeys(PlaneConfig(fx), {"OPS-7"}, ViewsStore());
+        REQUIRE_FALSE(rows.has_value());
+        CHECK(rows.error().Kind == TrackerErrorKind::Parse);
+    }
+}
+
+TEST_CASE("Plane catalog — several assignees, five priorities, no commas in names, custom fields read-only") {
+    JiraCatalogHttpFixture fx;
+    ScriptResolveAndStates(fx);
+    const std::string project = std::string("/api/v1/workspaces/ws/projects/") + kProjectUuid;
+    fx.ScriptJson(project + "/members/", nlohmann::json::array({{{"id", "u1"}, {"display_name", "Doe, Jane"}}}));
+    fx.ScriptJson(project + "/work-item-types/", nlohmann::json::array({{{"id", "t1"}, {"is_active", true}}}));
+    fx.ScriptJson(project + "/work-item-types/t1/work-item-properties/",
+                  nlohmann::json::array({{{"id", "p1"}, {"display_name", "Points"}, {"property_type", "NUMBER"}}}));
+    PlaneClient client;
+    const auto catalog = client.FetchFieldCatalog(PlaneConfig(fx), kProjectUuid);
+    REQUIRE(catalog.has_value());
+    const auto find = [&catalog](const std::string& id) {
+        for (const TrackerField& field : catalog.value().Fields) {
+            if (field.Id == id) {
+                return field;
+            }
+        }
+        return TrackerField();
+    };
+    CHECK(find("assignee").Family == TrackerFieldFamily::UserMulti);
+    REQUIRE(find("assignee").AllowedValueOptions.size() == 1);
+    CHECK(find("assignee").AllowedValueOptions.front().Value == "Doe Jane");
+    CHECK(find("priority").AllowedValueOptions.size() == 5);
+    CHECK(find("p1").ReadOnly);
+
+    // With the members loaded, names become ids and an unknown name is refused.
+    const auto people = client.BuildFieldPayload(find("assignee"), {"Doe Jane"});
+    REQUIRE(people.has_value());
+    CHECK(people.value() == nlohmann::json{{"assignee", "u1"}});
+    CHECK_FALSE(client.BuildFieldPayload(find("assignee"), {"Doe Jane", "Zed"}).has_value());
+    const TrackerField assignee = find("assignee");
+    CHECK(client.ResolveDisplayValue("assignee", &assignee, "u1, Zed") == "Doe Jane, Zed");
 }
 
 TEST_CASE("Plane probe — status → reachability-kind classification matrix") {

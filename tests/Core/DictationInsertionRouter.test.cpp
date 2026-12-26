@@ -232,6 +232,45 @@ TEST_CASE("DictationInsertionRouter: InsertIntoFocusedInputText with no target i
     CHECK(buf[0] == '\0');
 }
 
+TEST_CASE("DictationInsertionRouter: text no field takes goes to the unclaimed callback, once and unlocked") {
+    DictationInsertionRouter router;
+    std::string got;
+    int calls = 0;
+    router.SetUnclaimedTextCallback([&](const std::string& text) {
+        ++calls;
+        got = text;
+        CHECK(router.RegisteredCountForTest() == 0u); // takes the router's lock: would hang if it were held here
+    });
+    router.InsertIntoFocusedInputText("hello", 0u);
+    CHECK(calls == 1);
+    CHECK(got == "hello");
+    CHECK_FALSE(router.LastInsertEndedTheText());
+    CHECK_FALSE(router.SendIfDictationEndedTheMessage("hello.", true)); // never sent on its own
+
+    char buf[32] = {0};
+    router.RegisterInputText(buf, sizeof(buf), nullptr);
+    router.InsertIntoFocusedInputText("field", 0u);
+    CHECK(calls == 1); // a field takes it first
+    CHECK(std::string(buf) == "field");
+}
+
+TEST_CASE("DictationInsertionRouter: a cancel runs the discard callback, and any recording change drops the latch") {
+    DictationInsertionRouter router;
+    int calls = 0;
+    router.SetDiscardCallback([&]() { ++calls; });
+    router.SetRecording(true);
+    CHECK_FALSE(router.IsRecordingLatched());
+    router.SetRecordingLatched(true);
+    CHECK(router.IsRecordingLatched());
+    router.RequestDiscard();
+    CHECK(calls == 1);
+    CHECK_FALSE(router.IsRecordingLatched());
+    CHECK(router.TakeDiscardRequest());
+    router.SetDiscardCallback(nullptr);
+    router.RequestDiscard();
+    CHECK(calls == 1);
+}
+
 TEST_CASE("DictationInsertionRouter: InsertIntoFocusedInputText splices into the registered buf") {
     DictationInsertionRouter router;
     char buf[32] = {0};
@@ -436,7 +475,7 @@ TEST_CASE("DictationInsertionRouter::ConsumePendingReloadItemId: set by splice i
     // non-zero (i.e. the wrapper-level hook captured a live ImGui id, so the
     // widget is currently focused), it must record that id in the pending-
     // reload slot so the next InputText draw can call
-    // `ImGuiInputTextState::ReloadUserBufAndMoveToEnd()`. Without that, the
+    // `ImGuiInputTextState::ReloadUserBufAndKeepSelection()`. Without that, the
     // freshly-spliced buffer is silently overwritten by ImGui's stale
     // internal `state->TextA`.
     DictationInsertionRouter router;
@@ -456,6 +495,83 @@ TEST_CASE("DictationInsertionRouter::ConsumePendingReloadItemId: set by splice i
     CHECK(router.ConsumePendingReloadItemId() == 0u);
 
     router.UnregisterInputText(ai);
+}
+
+namespace {
+
+// One focused field holding `text`, spliced once with the given selection.
+struct SplicedField {
+    DictationInsertionRouter Router;
+    char Buf[32] = {0};
+
+    SplicedField(const char* text, int selStart, int selEnd, const std::string& dictated) {
+        std::strcpy(Buf, text);
+        Router.RegisterInputTextWithItemId(Buf, sizeof(Buf), nullptr, 7u);
+        Router.SetInputTextSelection(Buf, selStart, selEnd);
+        Router.InsertIntoFocusedInputText(dictated, 7u);
+    }
+};
+
+} // namespace
+
+TEST_CASE("DictationInsertionRouter::SetInputTextSelection: the splice lands at the caret") {
+    SplicedField f("one three", 4, 4, "two ");
+    CHECK(std::string(f.Buf) == "one two three");
+    CHECK(f.Router.ConsumePendingReloadItemId() == 7u);
+    CHECK(f.Router.ConsumedReloadCaret() == 8);
+
+    // A second splice before the field draws again follows the first.
+    f.Router.InsertIntoFocusedInputText("and a half ", 7u);
+    CHECK(std::string(f.Buf) == "one two and a half three");
+    CHECK(f.Router.ConsumePendingReloadItemId() == 7u);
+    CHECK(f.Router.ConsumedReloadCaret() == 19);
+}
+
+TEST_CASE("DictationInsertionRouter::SetInputTextSelection: the splice replaces the selection") {
+    // Offsets in either order: a selection made right to left has its end first.
+    CHECK(std::string(SplicedField("one two three", 4, 7, "2").Buf) == "one 2 three");
+    CHECK(std::string(SplicedField("one two three", 7, 4, "2").Buf) == "one 2 three");
+    CHECK(std::string(SplicedField("one", 0, 3, "a longer text").Buf) == "a longer text");
+    // Nothing to insert deletes nothing.
+    CHECK(std::string(SplicedField("one two", 0, 3, "").Buf) == "one two");
+}
+
+TEST_CASE("DictationInsertionRouter::SetInputTextSelection: a selection frees its room in a full field") {
+    const std::string full(31, 'x'); // cap 32
+    CHECK(std::string(SplicedField(full.c_str(), 31, 31, "yy").Buf) == full);
+    CHECK(std::string(SplicedField(full.c_str(), 0, 2, "yyy").Buf) == "yy" + std::string(29, 'x'));
+}
+
+TEST_CASE("DictationInsertionRouter::SetInputTextSelection: unknown or stale offsets stay inside the text") {
+    CHECK(std::string(SplicedField("one", -1, -1, " two").Buf) == "one two");
+    CHECK(std::string(SplicedField("one", 1, -1, " two").Buf) == "one two");
+    CHECK(std::string(SplicedField("one", 20, 25, " two").Buf) == "one two");
+    // Offset 2 is inside the two-byte e-acute: the splice goes in front of it, never through it.
+    CHECK(std::string(SplicedField("a\xC3\xA9z", 2, 2, "-").Buf) == "a-\xC3\xA9z");
+}
+
+TEST_CASE("DictationInsertionRouter::LastInsertEndedTheText: only for a splice at the end") {
+    CHECK(SplicedField("one", 3, 3, " two.").Router.LastInsertEndedTheText());
+    CHECK(SplicedField("one two", 4, 7, "2.").Router.LastInsertEndedTheText()); // the selection reached the end
+    CHECK_FALSE(SplicedField("one two", 3, 3, " and a half.").Router.LastInsertEndedTheText());
+    // A dropped insert clears what the one before it left.
+    SplicedField f("one", 3, 3, " two.");
+    f.Router.InsertIntoFocusedInputText(std::string(), 7u);
+    CHECK_FALSE(f.Router.LastInsertEndedTheText());
+}
+
+TEST_CASE("DictationInsertionRouter::SetInputTextSelection: a blurred field gets the text at its end") {
+    DictationInsertionRouter router;
+    char buf[32] = "one three";
+    char other[32] = {0};
+    router.SetInputTextSelection(buf, 4, 4); // not registered: ignored
+    router.RegisterInputTextWithItemId(buf, sizeof(buf), nullptr, 7u);
+    router.SetInputTextSelection(buf, 4, 4);
+    router.RegisterInputTextWithItemId(other, sizeof(other), nullptr, 8u);
+    router.SetInputTextSelection(buf, -1, -1);
+    router.InsertIntoFocusedInputText(" four", 7u);
+    CHECK(std::string(buf) == "one three four");
+    CHECK(std::string(other).empty());
 }
 
 TEST_CASE("DictationInsertionRouter::TakeLastConsumedReloadItemIdForTest: reports a drained id once") {
@@ -529,7 +645,7 @@ TEST_CASE("DictationInsertionRouter::ConsumePendingReloadItemId: AI Assistant co
     //   4. Drain ConsumePendingReloadItemId on the next frame.
     // Without the fix, step 4 would observe 0 and ImGui would overwrite the
     // splice. With the fix, step 4 observes the real ItemId so the AI panel
-    // can call ImGuiInputTextState::ReloadUserBufAndMoveToEnd before its
+    // can call ImGuiInputTextState::ReloadUserBufAndKeepSelection before its
     // InputTextMultiline draw.
     DictationInsertionRouter router;
     char ai[64] = {0};
@@ -553,7 +669,7 @@ TEST_CASE("DictationInsertionRouter::ConsumePendingReloadItemId: AI Assistant co
     CHECK(std::string(ai) == "hello.");
 
     // (4) Drain — production AI panel does this BEFORE InputTextMultiline,
-    //     calls ImGui::GetInputTextState(id)->ReloadUserBufAndMoveToEnd() so
+    //     calls ImGui::GetInputTextState(id)->ReloadUserBufAndKeepSelection() so
     //     ImGui re-reads ai instead of clobbering it with stale state->TextA.
     CHECK(router.ConsumePendingReloadItemId() == kAiId);
     // Test-and-clear semantics — a second drain reads 0 (no reload pending).
@@ -584,6 +700,90 @@ TEST_CASE("DictationInsertionRouter::auto-send callback fires only when register
     router.SetAiAssistantSendCallback({});
     router.TriggerAiAssistantSend();
     CHECK(fires == 2);
+}
+
+TEST_CASE("DictationInsertionRouter::SendIfDictationEndedTheMessage: sends only a finished message") {
+    struct Dictation {
+        const char* Before;
+        int Caret;
+        const char* Text;
+        bool Enabled;
+        bool Sends;
+    };
+    const Dictation cases[] = {
+        {"", 0, "Hello.", true, true},
+        {"Hello", 5, " there! ", true, true},     // trailing spaces do not hide the mark
+        {"Hello there", 5, " you.", true, false}, // a sentence put in front of other text
+        {"Hello", 5, " there", true, false},      // no end mark
+        {"Hello", 5, " there.", false, false},    // the setting is off
+    };
+    for (const Dictation& c : cases) {
+        CAPTURE(c.Text);
+        DictationInsertionRouter router;
+        char buf[64] = {0};
+        std::strcpy(buf, c.Before);
+        int sends = 0;
+        router.SetAiAssistantSendCallback([&sends]() { ++sends; });
+        router.RegisterAiAssistantInputText(buf, sizeof(buf), nullptr);
+        router.RegisterInputTextWithItemId(buf, sizeof(buf), nullptr, 7u); // the widget has the keyboard
+        router.SetInputTextSelection(buf, c.Caret, c.Caret);
+        router.InsertIntoFocusedInputText(c.Text, 7u);
+        CHECK(router.SendIfDictationEndedTheMessage(c.Text, c.Enabled) == c.Sends);
+        CHECK(sends == (c.Sends ? 1 : 0));
+    }
+
+    // Another field took the text: nothing to send.
+    DictationInsertionRouter router;
+    char other[32] = {0};
+    int sends = 0;
+    router.SetAiAssistantSendCallback([&sends]() { ++sends; });
+    router.RegisterInputTextWithItemId(other, sizeof(other), nullptr, 8u);
+    router.InsertIntoFocusedInputText("Hello.", 8u);
+    CHECK_FALSE(router.SendIfDictationEndedTheMessage("Hello.", true));
+    CHECK(sends == 0);
+
+    // A std::string field took it while the AI Assistant input is still registered with a finished message.
+    DictationInsertionRouter both;
+    char ai[32] = {0};
+    both.SetAiAssistantSendCallback([&sends]() { ++sends; });
+    both.RegisterAiAssistantInputText(ai, sizeof(ai), nullptr);
+    both.RegisterInputTextWithItemId(ai, sizeof(ai), nullptr, 7u);
+    both.RegisterStringTarget(9u);
+    both.InsertIntoFocusedInputText("Hello.", 7u);
+    REQUIRE(both.LastInsertEndedTheText());
+    both.InsertIntoFocusedInputText("Note.", 9u);
+    CHECK_FALSE(both.LastInsertEndedTheText());
+    CHECK_FALSE(both.SendIfDictationEndedTheMessage("Note.", true));
+    CHECK(sends == 0);
+
+    // The panel is a hidden tab: its input stays registered first, with its id, while another field is typed in.
+    both.RegisterInputTextWithItemId(other, sizeof(other), nullptr, 8u);
+    both.InsertIntoFocusedInputText(" More.", 8u);
+    REQUIRE(both.LastInsertEndedTheText());
+    CHECK(std::string(ai) == "Hello.");
+    CHECK_FALSE(both.SendIfDictationEndedTheMessage(" More.", true));
+    CHECK(sends == 0);
+    both.InsertIntoFocusedInputText(" Bye.", 7u); // back in the AI input: this one is sent
+    CHECK(both.SendIfDictationEndedTheMessage(" Bye.", true));
+    CHECK(sends == 1);
+    // The active field is one the router has no id for (the command palette): the fallback picks the AI input.
+    both.InsertIntoFocusedInputText(" Open.", 99u);
+    REQUIRE(both.LastInsertEndedTheText());
+    CHECK_FALSE(both.SendIfDictationEndedTheMessage(" Open.", true));
+    // No field is active any more when the transcription arrives: the AI input was the one dictated into.
+    both.InsertIntoFocusedInputText(" Late.", 0u);
+    CHECK(both.SendIfDictationEndedTheMessage(" Late.", true));
+    CHECK(sends == 2);
+
+    // Only the panel registered its input, the widget never had the keyboard.
+    DictationInsertionRouter panelOnly;
+    char idle[32] = {0};
+    panelOnly.SetAiAssistantSendCallback([&sends]() { ++sends; });
+    panelOnly.RegisterAiAssistantInputText(idle, sizeof(idle), nullptr);
+    panelOnly.InsertIntoFocusedInputText("Hello.", 0u);
+    REQUIRE(panelOnly.LastInsertEndedTheText());
+    CHECK_FALSE(panelOnly.SendIfDictationEndedTheMessage("Hello.", true));
+    CHECK(sends == 2);
 }
 
 TEST_CASE("DictationInsertionRouter::IsFocusedTargetAiAssistant: false when another buf is the front entry") {
@@ -658,6 +858,42 @@ TEST_CASE("DictationInsertionRouter: a string field is picked by its id only, bu
     CHECK(router.TakeStringTargetText(7u) == "field");
 }
 
+TEST_CASE("DictationInsertionRouter: a field that is no longer drawn gets no text") {
+    DictationInsertionRouter router;
+    std::string unclaimed;
+    router.SetUnclaimedTextCallback([&unclaimed](const std::string& text) { unclaimed += text; });
+    char gone[32] = {0};
+    char shown[32] = {0};
+    router.RegisterInputTextWithItemId(gone, sizeof(gone), nullptr, 7u, 10);
+    router.RegisterInputTextWithItemId(shown, sizeof(shown), nullptr, 8u, 11);
+
+    router.DropFieldsNotDrawnSince(10); // both were drawn in frame 10 or later
+    CHECK(router.RegisteredCountForTest() == 2u);
+
+    router.DropFieldsNotDrawnSince(11);
+    CHECK(router.RegisteredCountForTest() == 1u);
+    router.InsertIntoFocusedInputText("a", 0u);
+    CHECK(std::string(gone).empty());
+    CHECK(std::string(shown) == "a");
+
+    // The last field goes too, and it is not kept as the fallback target.
+    router.DropFieldsNotDrawnSince(12);
+    router.InsertIntoFocusedInputText("b", 0u);
+    CHECK(std::string(gone).empty());
+    CHECK(std::string(shown) == "a");
+    CHECK(unclaimed == "b");
+}
+
+TEST_CASE("DictationInsertionRouter: a field its owner registered stays while it is not drawn") {
+    DictationInsertionRouter router;
+    char buf[32] = {0};
+    router.RegisterInputTextWithItemId(buf, sizeof(buf), nullptr, 7u, 10); // the widget, drawn in frame 10
+    router.RegisterAiAssistantInputText(buf, sizeof(buf), nullptr);        // its panel, hidden from frame 11 on
+    router.DropFieldsNotDrawnSince(99);
+    router.InsertIntoFocusedInputText("kept", 0u);
+    CHECK(std::string(buf) == "kept");
+}
+
 TEST_CASE("DictationInsertionRouter: a discard request stops the indicator and is taken once") {
     DictationInsertionRouter router;
     CHECK_FALSE(router.TakeDiscardRequest()); // nothing asked
@@ -702,6 +938,10 @@ TEST_CASE("DictationInsertionRouter stubs: every method is a no-op") {
     router.InsertIntoFocusedInputText("ignored");
     CHECK(buf[0] == '\0');
 
+    // The caret calls link and change nothing.
+    router.SetInputTextSelection(buf, 0, 0);
+    CHECK(router.ConsumedReloadCaret() == 0);
+
     // The g_dictationRouter global must link in stub mode too (sentinel for
     // bindings/stubs drift — the standalone OFF build links this TU and the
     // four UI surfaces call g_dictationRouter unconditionally).
@@ -714,10 +954,20 @@ TEST_CASE("DictationInsertionRouter stubs: every method is a no-op") {
     router.UnregisterStringTarget(7u);
     CHECK(router.RegisteredCountForTest() == 0u);
 
+    router.RegisterInputTextWithItemId(buf, sizeof(buf), nullptr, 7u, 1);
+    router.DropFieldsNotDrawnSince(2);
+    CHECK(router.RegisteredCountForTest() == 0u);
+
     // The discard flag links and never reports a request.
     router.RequestDiscard();
     CHECK_FALSE(router.TakeDiscardRequest());
     router.ClearDiscardRequest();
+
+    router.SetRecordingLatched(true);
+    CHECK_FALSE(router.IsRecordingLatched());
+    router.SetDiscardCallback(nullptr);
+    router.SetUnclaimedTextCallback([](const std::string&) { FAIL("no text is ever dictated without Whisper"); });
+    router.InsertIntoFocusedInputText("ignored", 0u);
 }
 
 #endif // SMATCHET_WITH_WHISPER

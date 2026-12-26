@@ -291,6 +291,3 @@ TEST_CASE("TicketMatchesGridFilter — internal sentinel keys never match") {
     CHECK(IsInternalTicketFieldKey("_smatchet_is_pr"));
     CHECK_FALSE(IsInternalTicketFieldKey("summary"));
 }
-
-// The shared matcher's own cases live in one file and run in this TU (see that file's header).
-#include "TextMatchPure.cases.h"

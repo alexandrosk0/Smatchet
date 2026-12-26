@@ -143,8 +143,6 @@ struct TypedDateRow {
 };
 TypedDateRow g_typedDateRow;
 
-void ResetTypedDateRow() { g_typedDateRow = TypedDateRow(); }
-
 // Draws the row. Returns true when Enter was pressed on a date that reads (the picker applies it).
 bool DrawTypedDateRow(ParsedJiraDateTime& working, int& viewYear, int& viewMonth) {
     ImGui::TextUnformatted("Type a date:");
@@ -169,6 +167,57 @@ bool DrawTypedDateRow(ParsedJiraDateTime& working, int& viewYear, int& viewMonth
         }
     }
     DrawTypedDateFeedback(parsed, g_typedDateRow.BlocksApply, nullptr);
+    return enter && parsed.Ok;
+}
+
+// The time box of the full picker: one typed field, holding the picker's time as text until it is edited. Seconds
+// show only when the time has them. Apply stays off while the text does not read, like the typed date's.
+struct TypedTimeRow {
+    char Buf[32] = {};
+    bool Seeded = false; ///< Buf was filled from the picker's time since the picker opened
+    bool BlocksApply = false;
+};
+TypedTimeRow g_typedTimeRow;
+
+// Both typed rows of a full picker that just opened. A field with no value starts on the time now, to the minute.
+void ResetTypedRows(const std::string& storedValue, ParsedJiraDateTime& working) {
+    g_typedDateRow = TypedDateRow();
+    g_typedTimeRow = TypedTimeRow();
+    if (storedValue.empty()) {
+        working.Second = 0;
+    }
+}
+
+// Draws the row and moves `working` to a typed time that reads. Returns true when Enter was pressed on one.
+bool DrawTypedTimeRow(ParsedJiraDateTime& working) {
+    TypedTimeRow& row = g_typedTimeRow;
+    if (!row.Seeded) {
+        row.Seeded = true;
+        std::snprintf(row.Buf, sizeof(row.Buf), "%s",
+                      TrackerParseExplain::FormatTimeOfDay(working.Hour, working.Minute, working.Second).c_str());
+    }
+    ImGui::TextUnformatted("Time (UTC wall)");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(120.0f);
+    const bool enter = ImGui::InputTextWithHint(
+        "##typedTime", SmatchetLocalization::T("date_field.time_hint", "14:30"), row.Buf, sizeof(row.Buf),
+        ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+    const bool edited = ImGui::IsItemEdited();
+    TrackerParseExplain::TimeParse parsed = TrackerParseExplain::ParseTimeInput(row.Buf);
+    if (parsed.Empty) {
+        parsed.Message = TrackerParseExplain::MakeParseMessage(TrackerParseExplain::ParseMessageId::TimeMissing,
+                                                               std::string(), 0, 0);
+    }
+    row.BlocksApply = !parsed.Ok;
+    if (enter && !parsed.Ok) {
+        ImGui::SetKeyboardFocusHere(-1); // the caret stays in the box to fix it
+    }
+    if (parsed.Ok && (edited || enter)) {
+        working.Hour = parsed.Hour;
+        working.Minute = parsed.Minute;
+        working.Second = parsed.Second;
+    }
+    smatchet::ui::DrawInlineParseError(parsed.Message); // draws nothing when the time reads
     return enter && parsed.Ok;
 }
 
@@ -502,29 +551,19 @@ PickerAction DrawDayGrid(ParsedJiraDateTime& working, int& viewYear, int& viewMo
     return PickerAction::None;
 }
 
-// Time-of-day drag fields (date-time only) and the Apply/Clear/Cancel/Raw-ISO action
+// The time box (date-time only) and the Apply/Clear/Cancel/Raw-ISO action
 // row, shown in full (non-dropdown) mode.
 PickerAction DrawTimeAndActionFooter(ParsedJiraDateTime& working, bool isDateOnly, char* textModeBuffer,
                                      size_t textModeBufferSize, bool& forceTextMode, bool allowClear) {
-    int h = working.Hour;
-    int m = working.Minute;
-    int sec = working.Second;
+    bool applyByEnter = false;
     if (!isDateOnly) {
         ImGui::Separator();
-        ImGui::TextUnformatted("Time (UTC wall)");
-        ImGui::SetNextItemWidth(60.0f);
-        ImGui::DragInt("##h", &h, 0.25f, 0, 23, "%02d h");
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(60.0f);
-        ImGui::DragInt("##m", &m, 0.25f, 0, 59, "%02d m");
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(60.0f);
-        ImGui::DragInt("##s", &sec, 0.25f, 0, 59, "%02d s");
+        applyByEnter = DrawTypedTimeRow(working);
     }
-    TrackerDateTimePure::NormalizeFooterTime(working, isDateOnly, h, m, sec);
+    TrackerDateTimePure::NormalizeFooterTime(working, isDateOnly, working.Hour, working.Minute, working.Second);
 
     ImGui::Separator();
-    const bool applyBlocked = g_typedDateRow.BlocksApply;
+    const bool applyBlocked = g_typedDateRow.BlocksApply || g_typedTimeRow.BlocksApply;
     if (applyBlocked) {
         ImGui::BeginDisabled();
     }
@@ -532,7 +571,7 @@ PickerAction DrawTimeAndActionFooter(ParsedJiraDateTime& working, bool isDateOnl
     if (applyBlocked) {
         ImGui::EndDisabled();
     }
-    if (applyClicked) {
+    if (applyClicked || (applyByEnter && !applyBlocked)) {
         return PickerAction::Apply;
     }
     if (allowClear) {
@@ -566,7 +605,8 @@ PickerAction DrawCalendarPicker(ParsedJiraDateTime& working, int& viewYear, int&
 
     if (!isDropdown) {
         DrawSelectionSummary(working, isDateOnly, originalValue);
-        if (DrawTypedDateRow(working, viewYear, viewMonth)) {
+        // Not over a time that does not read: applying would save the time from before it was typed.
+        if (DrawTypedDateRow(working, viewYear, viewMonth) && !g_typedTimeRow.BlocksApply) {
             return PickerAction::Apply;
         }
     }
@@ -588,7 +628,8 @@ PickerAction DrawCalendarPicker(ParsedJiraDateTime& working, int& viewYear, int&
     if (!isDropdown) {
         const PickerAction footer =
             DrawTimeAndActionFooter(working, isDateOnly, textModeBuffer, textModeBufferSize, forceTextMode, allowClear);
-        return applyByKey && footer == PickerAction::None ? PickerAction::Apply : footer;
+        const bool keyApplies = applyByKey && !g_typedTimeRow.BlocksApply && !g_typedDateRow.BlocksApply;
+        return keyApplies && footer == PickerAction::None ? PickerAction::Apply : footer;
     }
     return PickerAction::None;
 }
@@ -720,9 +761,9 @@ void RenderDateTimeFieldEditor(const CachedTicket& ticket, const TrackerField& f
 
     const bool editJustStarted = state.EditJustStarted;
     if (editJustStarted) {
-        ResetTypedDateRow();
         TrackerDateTimePure::InitDatePickerWorking(currentValue, isDateOnly, session.Working, session.ViewYear,
                                                    session.ViewMonth, session.ForceTextMode);
+        ResetTypedRows(currentValue, session.Working);
         if (SmatchetTouchEdit::TouchBuild()) {
             // Touch: anchoring the picker at the touch point pins it to a screen edge and can clip the
             // Apply / Clear / Cancel footer off-screen (phone trap). Center it on the display instead.
@@ -794,13 +835,13 @@ FullPickerOutcome DrawFullDateTimePicker(const std::string& seedValue, bool isDa
     PickerSession& session = g_bulkSession;
     const bool isDateOnly = !isDateTime;
     if (restart) {
-        ResetTypedDateRow();
         std::snprintf(session.RawBuf, sizeof(session.RawBuf), "%s",
                       seedValue.c_str()); // the raw-ISO editor starts on the value
         // The footer labels its time as UTC, and the value is written to many rows: the picker starts on the
         // seed's own instant in UTC, so the time the user edits is the time that is written.
         TrackerDateTimePure::InitFullPickerWorking(seedValue, isDateOnly, session.Working, session.ViewYear,
                                                    session.ViewMonth, session.ForceTextMode);
+        ResetTypedRows(seedValue, session.Working);
     }
     const PickerAction action = DrawCalendarPicker(
         session.Working, session.ViewYear, session.ViewMonth, session.ForceTextMode, isDateOnly, seedValue,
@@ -920,7 +961,7 @@ bool RenderGenericDatePicker(const char* label, std::string& ioValue, bool isDat
     // Parse underlying ISO-8601 string to a ParsedJiraDateTime
     ParsedJiraDateTime parsed;
     if (!TryParseJiraDateTime(ioValue, parsed)) {
-        parsed = TodayUtcParsed(isDateTime);
+        parsed = TrackerDateTimePure::EmptyPickerSeed(!isDateTime);
     }
 
     // Format localized / friendly strings for buffers

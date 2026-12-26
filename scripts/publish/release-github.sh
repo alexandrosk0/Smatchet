@@ -281,11 +281,22 @@ copy_if_present() {
     cp -RF "$src" "$dest" 2>/dev/null || cp -R "$src" "$dest"
 }
 
+# Every package that holds a binary carries both files: the linked libraries' licences ask for
+# their notice in each copy. A missing one fails the release.
+copy_legal_notices() {
+    local dest_dir="$1"
+    cp -f "$LICENSE_PATH" "$dest_dir/LICENSE" || die "Could not copy $LICENSE_PATH"
+    cp -f "$THIRD_PARTY_LICENSES_PATH" "$dest_dir/THIRD_PARTY_LICENSES.md" \
+        || die "Could not copy $THIRD_PARTY_LICENSES_PATH"
+}
+
 copy_standalone_runtime_payload() {
     local src_dir="$1" dest_dir="$2"
     if [ -d "$src_dir/Scripts" ]; then
         mkdir -p "$dest_dir/Scripts"
-        find "$src_dir/Scripts" -maxdepth 1 -type f -name '*.lua' -exec cp -f {} "$dest_dir/Scripts/" \;
+        # -H: with a Ninja preset the build's Scripts is a link to the source folder, and find
+        # does not enter a start folder that is a link, so it would copy nothing and succeed.
+        find -H "$src_dir/Scripts" -maxdepth 1 -type f -name '*.lua' -exec cp -f {} "$dest_dir/Scripts/" \;
         if [ -d "$src_dir/Scripts/art" ]; then
             rm -rf "$dest_dir/Scripts/art"
             cp -R "$src_dir/Scripts/art" "$dest_dir/Scripts/art"
@@ -296,12 +307,14 @@ copy_standalone_runtime_payload() {
         cp -R "$src_dir/Locales" "$dest_dir/Locales"
     fi
     copy_if_present "$src_dir/default_settings.json" "$dest_dir/default_settings.json"
+    # The icon font the build puts beside the exe; its licence text is in THIRD_PARTY_LICENSES.md.
+    cp -f "$src_dir/fa-solid-900.ttf" "$dest_dir/fa-solid-900.ttf" || die "Could not copy $src_dir/fa-solid-900.ttf"
 }
 
 # --- Tool discovery -----------------------------------------------------------
 
-# PATH -> the three fixed install dirs -> the Uninstall registry keys. The CI
-# installer step's warning text names this chain, so keep all three tiers.
+# PATH -> the three fixed install dirs -> the Uninstall registry keys. CI puts its
+# pinned copy on PATH (.github/actions/install-innosetup), so PATH stays first.
 resolve_inno_setup_compiler() {
     local candidate hive install_loc
     if command -v ISCC.exe >/dev/null 2>&1; then
@@ -567,7 +580,7 @@ new_standalone_portable_zip() {
     done < <(find "$exe_dir" -maxdepth 1 -type f -name '*.dll' 2>/dev/null || true)
 
     copy_standalone_runtime_payload "$exe_dir" "$stage_dir"
-    [ -f "$LICENSE_PATH" ] && cp -f "$LICENSE_PATH" "$stage_dir/LICENSE"
+    copy_legal_notices "$stage_dir"
     [ -f "$README_PATH" ] && cp -f "$README_PATH" "$stage_dir/README.md"
 
     if [ "$SIGN" -eq 1 ]; then
@@ -583,6 +596,7 @@ new_standalone_portable_zip() {
 PRESET_FILE="$REPO_ROOT/CMakePresets.json"
 PLUGIN_ROOT="$REPO_ROOT/Source/UnrealPlugins/SmatchetImGuiPlugin"
 LICENSE_PATH="$REPO_ROOT/LICENSE"
+THIRD_PARTY_LICENSES_PATH="$REPO_ROOT/THIRD_PARTY_LICENSES.md"
 README_PATH="$REPO_ROOT/README.md"
 INSTALLER_SCRIPT="$SCRIPT_DIR/installer/SmatchetStandalone.iss"
 PLUGIN_INSTALL_SCRIPT="$SCRIPT_DIR/install-unreal-plugin.sh"
@@ -786,6 +800,8 @@ if [ "$SKIP_UNREAL" -eq 0 ]; then
     for noise in Binaries Intermediate Saved .vs; do
         remove_if_present "$PLUGIN_DEST/$noise"
     done
+
+    copy_legal_notices "$PLUGIN_DEST"
 
     smatchet_set_plugin_manifest_version "$PLUGIN_DEST/SmatchetImGuiPlugin.uplugin" "$PROJECT_VERSION"
     cp -f "$PLUGIN_INSTALL_SCRIPT" "$PLUGIN_STAGE/install-unreal-plugin.sh"

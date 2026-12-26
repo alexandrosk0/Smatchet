@@ -361,6 +361,64 @@ TEST_CASE("Jira site switch: a catalog request or kick key for another Jira site
     CHECK_FALSE(IsOffActiveJiraSite("Plane", siteA)); // another tracker's request is never superseded
 }
 
+TEST_CASE("QueuedAccountMark: only a Linear write gets one, and it never holds the API key") {
+    using smatchet::cache_keys::QueuedAccountMark;
+    using smatchet::cache_keys::QueuedCreateAccountMark;
+    TrackerConfig cfg;
+    cfg.TrackerType = "Linear";
+    cfg.LinearTeamKey = "ENG";
+    cfg.LinearApiKey = " lin_api_one ";
+    const std::string key = TrackerCacheBackendKey(cfg);
+    const std::string mark = QueuedAccountMark(cfg, key);
+    CHECK(mark.size() == 12u);
+    CHECK(QueuedAccountMark(cfg, "Linear") == mark); // no team configured: the draft names it
+    cfg.LinearApiKey = "lin_api_one";
+    CHECK(QueuedAccountMark(cfg, key) == mark);
+    cfg.LinearApiKey = "lin_api_two";
+    CHECK(QueuedAccountMark(cfg, key) != mark);
+    CHECK(QueuedAccountMark(cfg, "Plane@plane.example.com/one").empty());
+    CHECK(QueuedAccountMark(cfg, "Jira@a.example.com#0123456789ab").empty());
+    CHECK(QueuedCreateAccountMark(cfg, key) == QueuedAccountMark(cfg, key));
+    cfg.LinearTeamId = "3f2504e0-4f89-41d3-9a0c-0305e82c3301"; // another workspace has no such team
+    CHECK(QueuedCreateAccountMark(cfg, TrackerCacheBackendKey(cfg)).empty());
+    CHECK_FALSE(QueuedAccountMark(cfg, TrackerCacheBackendKey(cfg)).empty()); // but it can have the same issue key
+    cfg.LinearTeamId.clear();
+    cfg.LinearApiKey.clear();
+    CHECK(QueuedAccountMark(cfg, key) == "none");
+}
+
+TEST_CASE("QueuedWriteHoldReason: a write waits for the site and account it was queued for") {
+    using smatchet::cache_keys::QueuedSiteHoldReason;
+    using smatchet::cache_keys::QueuedWriteHoldReason;
+    TrackerConfig cfg;
+    cfg.TrackerType = "Linear";
+    cfg.LinearTeamKey = "ENG";
+    cfg.LinearApiKey = "lin_api_one";
+    const std::string key = TrackerCacheBackendKey(cfg);
+    const std::string mark = smatchet::cache_keys::QueuedAccountMark(cfg, key);
+    CHECK(QueuedWriteHoldReason(cfg, key, mark).empty());
+    CHECK_FALSE(QueuedWriteHoldReason(cfg, key, "").empty()); // queued before marks existed: its account is unknown
+    CHECK_FALSE(QueuedWriteHoldReason(cfg, key, "none").empty());
+    CHECK(QueuedSiteHoldReason(cfg, key).empty());
+    CHECK(QueuedWriteHoldReason(cfg, "Linear", mark).empty());
+    cfg.LinearTeamId = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
+    const std::string idKey = TrackerCacheBackendKey(cfg);
+    CHECK(QueuedWriteHoldReason(cfg, idKey, "").empty());
+    CHECK(QueuedWriteHoldReason(cfg, idKey, mark).empty());
+    CHECK_FALSE(QueuedWriteHoldReason(cfg, idKey, "0123456789ab").empty());
+    CHECK_FALSE(QueuedWriteHoldReason(cfg, "Linear", "0123456789ab").empty());
+    cfg.LinearTeamId.clear();
+    cfg.LinearTeamKey = "OPS";
+    CHECK_FALSE(QueuedWriteHoldReason(cfg, key, mark).empty());
+    CHECK_FALSE(QueuedSiteHoldReason(cfg, key).empty());
+
+    cfg.GitHubOwner = "octo";
+    cfg.GitHubRepo = "one";
+    CHECK_FALSE(QueuedSiteHoldReason(cfg, "GitHub@api.github.com/octo/two").empty());
+    CHECK(QueuedWriteHoldReason(cfg, "Jira@elsewhere.example.com#0123456789ab", "").empty());
+    CHECK(QueuedWriteHoldReason(cfg, "Plane", "").empty());
+}
+
 TEST_CASE("ConfigNamesCacheKeySite: an answer may be saved under a key only while the settings name its site") {
     using smatchet::cache_keys::ConfigNamesCacheKeySite;
     TrackerConfig cfg;

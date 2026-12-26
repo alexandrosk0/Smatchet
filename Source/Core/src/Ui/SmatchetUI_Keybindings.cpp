@@ -14,6 +14,7 @@
 #include "SmatchetToast.h"
 #include "Ui/ActionKeysPure.h"
 #include "Ui/PaneKeysPure.h"
+#include "Ui/SmatchetComposerAssist.h"
 #include "Ui/SmatchetDialogScope.h"
 #include "Ui/SmatchetScriptsKeyboard.h"
 
@@ -84,9 +85,9 @@ void SmatchetUI::rebuildKeybindingCache(UiDrawSession& d) {
 // plus the inline dock-debug (Ctrl+Alt+D), F11, palette-toggle (Ctrl+Shift+P), and
 // bug-report polls. Lazily rebuilds the parse cache, then matches each binding against the
 // current ImGui input and routes a match through the command registry. The
-// ui.command_palette pseudo-binding is handled inline so it can self-gate on
-// BackendHasBeenReachable and drive the palette open/close directly (the palette is a UI
-// widget, not a registry command). Runs on the UI thread, before any sub-window draws.
+// ui.command_palette pseudo-binding is handled inline and drives the palette open/close
+// directly (the palette is a UI widget, not a registry command); BindingYields gates it, like
+// every key that needs a tracker. Runs on the UI thread, before any sub-window draws.
 namespace {
 // Adds this frame's wheel delta to `accum` once (for the first wheel binding that matches) and
 // reports whether a whole notch in `wheelDir`'s direction is available. A touchpad sends many small
@@ -156,13 +157,17 @@ bool IsCtrlShiftV(const smatchet::ui::ImGuiBugHotkey& hk) {
 }
 
 // Whether a matched binding leaves this press to something else: a tab key or an action key outside the place
-// it acts in (Ui/PaneKeysPure.h, Ui/ActionKeysPure.h), or Ctrl+Shift+V pasting into a text field.
-bool BindingYields(const UiDrawSession& d, const ImGuiIO& io, const std::string& commandId,
+// it acts in (Ui/PaneKeysPure.h, Ui/ActionKeysPure.h), a key whose menu item is greyed out because no tracker
+// connection has worked yet, Ctrl+Shift+V pasting into a text field, or Ctrl+B / Ctrl+I in a description box.
+bool BindingYields(const UiDrawSession& d, const ImGuiIO& io, const std::string& commandId, const std::string& argsJson,
                    const smatchet::ui::ImGuiBugHotkey& hk, const smatchet::ui::ActionKeyContext& actionAt,
                    bool pasteAsPlain) {
     return TabKeySuppressed(d, io, commandId) ||
+           (!d.cfg.BackendHasBeenReachable && smatchet::ui::KeyNeedsTracker(commandId, argsJson)) ||
            !smatchet::ui::ActionKeyAllowed(commandId.c_str(), IsPlainF5(hk), actionAt) ||
-           (pasteAsPlain && IsCtrlShiftV(hk));
+           (pasteAsPlain && IsCtrlShiftV(hk)) ||
+           smatchet::ui::FormatsText(smatchet::ui::composer::AnyBoxHasCaret(), hk.ctrl, hk.shift, hk.alt, hk.super,
+                                     hk.key == ImGuiKey_B || hk.key == ImGuiKey_I);
 }
 } // namespace
 
@@ -235,7 +240,7 @@ void SmatchetUI::dispatchKeybindings(AppController& app, UiDrawSession& d) {
         if (!typingSafe && actionAt.typing) {
             continue;
         }
-        if (BindingYields(d, io, pk.commandId, pk.hk, actionAt, pasteAsPlain)) {
+        if (BindingYields(d, io, pk.commandId, pk.argsJson, pk.hk, actionAt, pasteAsPlain)) {
             continue;
         }
         // Alias de-dup: an action's alternative combos are separate cache entries and
@@ -252,14 +257,12 @@ void SmatchetUI::dispatchKeybindings(AppController& app, UiDrawSession& d) {
             actionLastFiredFrame_[ai] = frame;
         }
         // Pseudo-binding: the command palette is a UI widget, not a registry command.
-        // Toggle it directly, gated exactly like the pre-migration Ctrl+Shift+P path.
+        // Toggle it directly (BindingYields has checked the tracker flag).
         if (pk.commandId == "ui.command_palette") {
-            if (g_ui.cfg.BackendHasBeenReachable) {
-                if (commandPalette_.IsOpen()) {
-                    commandPalette_.Close();
-                } else {
-                    commandPalette_.Open();
-                }
+            if (commandPalette_.IsOpen()) {
+                commandPalette_.Close();
+            } else {
+                commandPalette_.Open();
             }
             continue;
         }
@@ -283,11 +286,11 @@ void SmatchetUI::dispatchKeybindings(AppController& app, UiDrawSession& d) {
     }
     if (pasteAsPlain) {
         // Every frame the chord is down, key repeat included: Dear ImGui's InputText reads io.KeyMods and the
-        // script editor reads io.KeyShift, and both then see Ctrl+V. The chord is read from the physical keys
-        // again next frame, so nothing is left reduced once Shift is released.
+        // script editor reads io.KeyShift, and both then see Ctrl+V. EndFrame puts Shift back.
         ::ImGuiIO& mutIo = ::ImGui::GetIO();
         mutIo.KeyMods &= ~ImGuiMod_Shift;
         mutIo.KeyShift = false;
+        shiftHiddenForPaste_ = true;
     }
 }
 

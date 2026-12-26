@@ -18,6 +18,8 @@
 //   7. keys  — the tab keys (INPUT_UX_AUDIT.md #143-#146): Ctrl+T opens a tab, Ctrl+1..9 and
 //              Ctrl+Tab move between tabs, Ctrl+W closes the focused one (never the only one,
 //              never while typing) and pane.reopen brings it back.
+//   8. create — the new-issue row of a pane on a second tracker files the issue there, without
+//              asking for an issue type that tracker does not have (#2882).
 //
 // Follows the funcsize_grid_render.test.cpp fixture-coupled recipe: fixture-gate,
 // boot-check, sync, data-check, focus latch, bare-ref widget probes. Registered
@@ -29,6 +31,7 @@
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "Config/ConfigManager.h"
 #include "Config/JiraBackendInstancesPure.h"
+#include "FakeNetworkSwitch.h" // the offline two-site case
 #include "SmatchetLocalization.h"
 #include "SmatchetToast.h"
 #include "SmatchetUiSession.h"
@@ -37,6 +40,7 @@
 #include "Commands/CommandRegistry.h"
 #include "Logger.h"
 #include "TicketGridModel.h" // GridCatalogCue
+#include "UiTestWriteScope.h"
 #include "two_tracker_panes.h"
 
 #include "imgui.h"
@@ -44,7 +48,9 @@
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
+#include <algorithm>
 #include <atomic>
+#include <cstddef>
 #include <cstdlib>
 #include <nlohmann/json.hpp>
 #include <memory>
@@ -464,6 +470,33 @@ ImGuiWindow* OpenPickerPopup(ImGuiTestContext* ctx) {
     return popup;
 }
 
+// Clicks the picker's row for a Jira site and returns on the first frame the new pane exists. False, after a logged
+// failure, when it does not open. With saved Jira views the row is a submenu: `viewName` is the view to pick there.
+bool OpenPaneOnSite(ImGuiTestContext* ctx, const std::string& host, const std::string& viewName) {
+    ImGuiWindow* popup = OpenPickerPopup(ctx);
+    if (popup == nullptr) {
+        return false;
+    }
+    const std::size_t before = g_ui.gridPanes.size();
+    ctx->SetRef(popup->ID);
+    ctx->ItemClick(JiraSiteRowLabel(host).c_str());
+    ctx->Yield();
+    ImGuiWindow* submenu = TopPopupWindow();
+    if (g_ui.gridPanes.size() == before && submenu != nullptr && submenu != popup) {
+        ctx->SetRef(submenu->ID);
+        ctx->ItemClick(viewName.c_str());
+    }
+    return YieldUntil(ctx, [&] { return g_ui.gridPanes.size() == before + 1; });
+}
+
+// Closes the second pane and lets the sync it started settle.
+bool ClosePaneTwo(ImGuiTestContext* ctx, AppController* app) {
+    if (g_ui.gridPanes.size() == 2) {
+        g_ui.gridPanes[1].open = false;
+    }
+    return YieldUntil(ctx, [&] { return g_ui.gridPanes.size() == 1 && !app->IsSyncPendingOrActive(); }, 600);
+}
+
 } // namespace
 
 static void RegisterTwoJiraSitesShowPickerCaret(ImGuiTestEngine* engine) {
@@ -512,34 +545,14 @@ static void RegisterTwoJiraSitesRowOpensPaneOnSite(ImGuiTestEngine* engine) {
         const std::string sourceViewName = g_ui.gridPanes.front().title;
         TwoJiraSitesGuard guard;
         IM_CHECK_NO_RET(guard.seeded);
-        ImGuiWindow* popup = OpenPickerPopup(ctx);
-        IM_CHECK_NO_RET(popup != nullptr);
-        if (popup == nullptr) {
-            return;
-        }
         guard.resyncApp = app; // from the click on, the switch may have saved the config
-        ctx->SetRef(popup->ID);
-        ctx->ItemClick(JiraSiteRowLabel(kSecondHost).c_str());
-        // With saved Jira views the row is a submenu: pick the view the source pane shows.
-        ctx->Yield();
-        ImGuiWindow* submenu = TopPopupWindow();
-        if (g_ui.gridPanes.size() == 1 && submenu != nullptr && submenu != popup) {
-            ctx->SetRef(submenu->ID);
-            ctx->ItemClick(sourceViewName.c_str());
-        }
-        // Read the new pane's rows on the FIRST frame it exists, before its own sync can publish.
-        std::shared_ptr<const std::vector<CachedTicket>> rowsAtCreation;
-        const bool paneAdded = YieldUntil(ctx, [&] {
-            if (g_ui.gridPanes.size() != 2) {
-                return false;
-            }
-            rowsAtCreation = g_ui.gridPanes[1].ticketsSnapshot;
-            return true;
-        });
+        const bool paneAdded = OpenPaneOnSite(ctx, kSecondHost, sourceViewName);
         IM_CHECK_NO_RET(paneAdded);
         if (!paneAdded) {
             return;
         }
+        // The new pane's rows on the first frame it exists, before its own sync can publish.
+        const std::shared_ptr<const std::vector<CachedTicket>> rowsAtCreation = g_ui.gridPanes[1].ticketsSnapshot;
         const std::string paneTwoId = g_ui.gridPanes[1].id;
         IM_CHECK_NO_RET(smatchet::jira_backends::HostsMatch(g_ui.cfg.ActiveJiraDomain, kSecondHost));
         IM_CHECK_NO_RET(smatchet::jira_backends::HostsMatch(g_ui.cfg.Domain, kSecondHost));
@@ -554,6 +567,46 @@ static void RegisterTwoJiraSitesRowOpensPaneOnSite(ImGuiTestEngine* engine) {
         }
         IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return g_ui.gridPanes.size() == 1; }));
         IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return !app->IsSyncPendingOrActive(); }));
+    };
+}
+
+// With the tracker unreachable, a pane opened on the other Jira site shows the rows saved for that site, and the app
+// says it is offline: never an empty or loading-only grid (Quality Pillar 6).
+static void RegisterTwoJiraSitesRowOpensPaneOffline(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "TwoJiraSitesRowOpensPaneOffline");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = BootSyncPrimaryLive(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        const std::string viewName = g_ui.gridPanes.front().title;
+        TwoJiraSitesGuard guard;
+        IM_CHECK_NO_RET(guard.seeded);
+        guard.resyncApp = app;
+        struct NetworkUpOnExit {
+            ~NetworkUpOnExit() { smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::Up); }
+        } networkUp; // after `guard`: the network is back before the guard syncs again
+        const auto paneTwoHasRows = [] {
+            return g_ui.gridPanes.size() == 2 && g_ui.gridPanes[1].ticketsSnapshot != nullptr &&
+                   !g_ui.gridPanes[1].ticketsSnapshot->empty();
+        };
+
+        // Online: a visit to the second site saves its rows, then back to the first site.
+        IM_CHECK(OpenPaneOnSite(ctx, kSecondHost, viewName));
+        IM_CHECK(YieldUntil(ctx, [&] { return paneTwoHasRows() && !app->IsSyncPendingOrActive(); }, 600));
+        IM_CHECK(ClosePaneTwo(ctx, app));
+        IM_CHECK(OpenPaneOnSite(ctx, guard.FirstHost(), viewName));
+        IM_CHECK(ClosePaneTwo(ctx, app));
+
+        smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
+        IM_CHECK(OpenPaneOnSite(ctx, kSecondHost, viewName));
+        IM_CHECK(smatchet::jira_backends::HostsMatch(g_ui.cfg.ActiveJiraDomain, kSecondHost));
+        IM_CHECK(YieldUntil(ctx, [&] { return app->IsTrackerOffline() && !app->IsSyncPendingOrActive(); }, 600));
+        IM_CHECK(YieldUntil(ctx, paneTwoHasRows)); // the saved rows, kept after the failed sync
+        ctx->Yield(10);
+        IM_CHECK(paneTwoHasRows());
+
+        IM_CHECK_NO_RET(ClosePaneTwo(ctx, app));
     };
 }
 
@@ -1117,11 +1170,74 @@ static void RegisterCatalogCue(ImGuiTestEngine* engine) {
     };
 }
 
+// Types a title into the new-issue row of `gitHub`'s own grid, leaves the issue type empty and presses Create.
+static void CreateOnGitHubPane(ImGuiTestContext* ctx, AppController* app, const two_tracker::GitHubPane& gitHub,
+                               const smatchet_tests::FakeTrackerClient& jira) {
+    const char* const kKey = "ui-test-owner/ui-test-repo#41";
+    const char* const kTitle = "Filed on the second tracker";
+    IM_CHECK(DispatchFromWorker(ctx, app, "view.update", {{"fields", {"status", "summary"}}}).Ok);
+    gitHub.Client()->SetRequiresIssueType(false); // as GitHub answers; the fake's own default is Jira's
+    gitHub.Client()->EnqueueCreateIssueSuccess(kKey);
+    const std::size_t jiraCreates = jira.CreateIssueCallCount();
+
+    const std::string window = gitHub.WindowName();
+    ctx->SetRef(window.c_str());
+    IM_CHECK(YieldUntil(ctx, [&] { return ctx->ItemExists("**/+ New Issue"); }));
+    ctx->ItemClick("**/+ New Issue");
+    IM_CHECK(YieldUntil(ctx, [] {
+        return g_ui.newIssueDraftActive && !g_ui.newIssueFocusSummaryPending && ImGui::GetIO().WantTextInput;
+    }));
+    g_ui.newIssueDraft.ProjectKey = "ui-test-owner/ui-test-repo";
+    ctx->Yield(2);
+    ctx->KeyChars(kTitle);
+    ctx->Yield(2);
+    IM_CHECK(g_ui.newIssueDraft.IssueTypeId.empty() && g_ui.newIssueDraft.IssueTypeName.empty());
+
+    ctx->ItemClick("**/Create");
+    IM_CHECK(YieldUntil(ctx, [] { return !g_ui.newIssueCreateInFlight && !g_ui.newIssueDraftActive; }));
+    IM_CHECK_STR_EQ(g_ui.gridEditError.c_str(), "");
+    IM_CHECK_EQ(gitHub.Client()->CreateIssueCallCount(), static_cast<std::size_t>(1));
+    IM_CHECK_EQ(jira.CreateIssueCallCount(), jiraCreates); // the other pane's tracker was not asked
+    IM_CHECK(YieldUntil(ctx, [&] {
+        const auto rows = app->GetPaneTicketsSnapshot(gitHub.Id());
+        return rows != nullptr && std::any_of(rows->begin(), rows->end(), [&](const CachedTicket& row) {
+                   return row.id == kKey && row.GetFieldValue("summary") == kTitle;
+               });
+    }));
+}
+
+// GridPanes / SecondTracker_CreatesWithoutAnIssueType: GitHub and Linear have no issue types, and creating there was
+// refused for the lack of one (#2882). The row of a GitHub pane beside a Jira one must file the issue on GitHub.
+static void RegisterSecondTrackerCreate(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "SecondTracker_CreatesWithoutAnIssueType");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = BootSyncPrimaryLive(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        const std::shared_ptr<ITrackerBackend> home = app->BackendShared();
+        const auto* const jira = dynamic_cast<const smatchet_tests::FakeTrackerClient*>(home.get());
+        IM_CHECK(jira != nullptr);
+        const BucketE::UiTestWriteScope writable; // a fresh profile is read-only
+        two_tracker::GitHubPane gitHub;
+        const bool ready = gitHub.Open(ctx, *app) && gitHub.LoadCatalog(ctx, *app);
+        IM_CHECK_NO_RET(ready);
+        if (ready) {
+            CreateOnGitHubPane(ctx, app, gitHub, *jira);
+        }
+        // Only a failed case leaves the row open; the next one must not find it.
+        g_ui.newIssueDraftActive = false;
+        g_ui.gridEditSuccess.clear();
+        IM_CHECK_NO_RET(gitHub.Close(ctx, *app));
+    };
+}
+
 extern "C" void SmatchetRegisterGridPaneWindowsTests(ImGuiTestEngine* engine) {
     RegisterGridPaneNewSplitFocusClose(engine);
     RegisterNonFocusedVisiblePaneSyncs(engine);
     RegisterTwoJiraSitesShowPickerCaret(engine);
     RegisterTwoJiraSitesRowOpensPaneOnSite(engine);
+    RegisterTwoJiraSitesRowOpensPaneOffline(engine);
     RegisterTabKeys(engine);
     RegisterPaneFocusById(engine);
     RegisterCtrlTabHeld(engine);
@@ -1131,6 +1247,7 @@ extern "C" void SmatchetRegisterGridPaneWindowsTests(ImGuiTestEngine* engine) {
     RegisterAddReplacesLatch(engine);
     RegisterHiddenPaneRetires(engine);
     RegisterCatalogCue(engine);
+    RegisterSecondTrackerCreate(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

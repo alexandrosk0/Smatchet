@@ -5,6 +5,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <cstdio> // snprintf / sscanf — some toolchains don't transitively include via <ctime>/<sstream>
@@ -15,6 +16,15 @@
 
 namespace smatchet {
 namespace github {
+
+bool IsGitHubNameSegment(const std::string& name) {
+    if (name.empty() || name == "." || name == "..") {
+        return false;
+    }
+    return std::all_of(name.begin(), name.end(), [](char c) {
+        return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '-' || c == '_' || c == '.';
+    });
+}
 
 bool ParseGitHubIssueKey(const std::string& issueKey, ParsedIssueKey& out) {
     // Format: <owner>/<repo>#<positive-int>. Owner + repo: GitHub allows
@@ -34,18 +44,7 @@ bool ParseGitHubIssueKey(const std::string& issueKey, ParsedIssueKey& out) {
     const std::string repo = issueKey.substr(slash + 1, hash - slash - 1);
     const std::string numStr = issueKey.substr(hash + 1);
 
-    auto valid_seg = [](const std::string& s) {
-        if (s.empty()) {
-            return false;
-        }
-        for (char c : s) {
-            if (!std::isalnum(static_cast<unsigned char>(c)) && c != '-' && c != '_' && c != '.') {
-                return false;
-            }
-        }
-        return true;
-    };
-    if (!valid_seg(owner) || !valid_seg(repo)) {
+    if (!IsGitHubNameSegment(owner) || !IsGitHubNameSegment(repo)) {
         return false;
     }
     for (char c : numStr) {
@@ -86,18 +85,7 @@ bool ParseGitHubCommitKey(const std::string& commitKey, ParsedCommitKey& out) {
     const std::string repo = commitKey.substr(slash + 1, at - slash - 1);
     const std::string sha = commitKey.substr(at + 1);
 
-    auto valid_seg = [](const std::string& s) {
-        if (s.empty()) {
-            return false;
-        }
-        for (char c : s) {
-            if (!std::isalnum(static_cast<unsigned char>(c)) && c != '-' && c != '_' && c != '.') {
-                return false;
-            }
-        }
-        return true;
-    };
-    if (!valid_seg(owner) || !valid_seg(repo)) {
+    if (!IsGitHubNameSegment(owner) || !IsGitHubNameSegment(repo)) {
         return false;
     }
     if (sha.size() < 7 || sha.size() > 40) {

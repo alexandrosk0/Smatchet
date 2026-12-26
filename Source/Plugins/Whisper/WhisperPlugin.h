@@ -51,12 +51,14 @@ class WhisperPlugin : public IPlugin, public IPluginMainWindowBanner, public IPl
     /// Test-injection seam — when set, the hotkey press/release path bypasses
     /// the real WASAPI capture loop and the cloud / local transcription
     /// backends entirely. On release, the plugin spawns a worker that sleeps
-    /// for `delay` then posts `g_dictationRouter.InsertIntoFocusedInputText(text)`
+    /// for `delay` then posts `SmatchetLocalizedImGui::InsertDictatedText(text)`
     /// onto the UI thread via `MainThreadDispatcher`. Production code never
     /// sets this — it exists for the `whisper-dictation-roundtrip` scenario
     /// (Source/Core/src/Commands/Scenarios/WhisperDictationScenario.cpp) so
     /// regression tests can exercise the press → capture → transcribe → insert
-    /// pipeline end-to-end without mic hardware or network credits. Process-
+    /// pipeline end-to-end without mic hardware or network credits. The Preferences page's end-to-end test
+    /// returns the same text in place of the backend; it still opens the capture
+    /// device unless `WindowsAudioCapture::SetFakeDeviceForTests` is set. Process-
     /// wide singleton (one mock at a time); thread-safe (mutex-guarded copy).
     struct MockTranscription {
         std::string text;
@@ -66,6 +68,9 @@ class WhisperPlugin : public IPlugin, public IPluginMainWindowBanner, public IPl
     static void ClearMockTranscription();
     static bool MockTranscriptionActive();
     static MockTranscription CurrentMockTranscription();
+
+    /// While true, the push-to-talk path finds that no background thread can be started. Test code only.
+    static void SetLaunchFailsForTests(bool fails);
 
     /// Phase F — hot-rebind the global push-to-talk hotkey at runtime.
     /// `descriptor` is a HotkeyParse-compatible string (e.g. "Ctrl+Alt+Space");

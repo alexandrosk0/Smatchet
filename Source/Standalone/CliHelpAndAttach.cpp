@@ -28,6 +28,8 @@
 #endif
 
 #include <httplib.h>
+
+#include "CliMcpCallFailure.h"
 #endif // SMATCHET_WITH_MCP
 
 #include <ghc/filesystem.hpp>
@@ -292,6 +294,26 @@ bool RunCmdAttachHandleHelp(const ParsedArgs& pa, const std::string& host, int p
     return false;
 }
 
+/// Reports a call that got no HTTP response and returns the exit code for it.
+int ReportAttachCallFailure(McpCallFailure failure, const std::string& toolName, const std::string& host, int port,
+                            int readTimeoutSec) {
+    const std::string endpoint = host + ":" + std::to_string(port);
+    const char* code = "not-connected";
+    std::string message = "Could not reach Smatchet MCP at " + endpoint + ".";
+    const char* hint = "Start Smatchet (with MCP enabled), or pass --spawn to launch automatically.";
+    if (failure == McpCallFailure::TimedOut) {
+        code = "timeout";
+        message = "No answer from Smatchet at " + endpoint + " within " + std::to_string(readTimeoutSec) + " s.";
+        hint = "The command may still be running. Check its result before you start it again, or raise --timeout.";
+    } else if (failure == McpCallFailure::ConnectionLost) {
+        code = "transport";
+        message = "Smatchet at " + endpoint + " closed the connection before it answered.";
+        hint = "The command may have run. Check that Smatchet is still running before you start it again.";
+    }
+    EmitErrorToStderr(MakeErrorEnvelope(toolName, code, message, hint));
+    return ExitCodeForErrorCode(code);
+}
+
 /// Phase 3 of RunCmdAttach: POST the command to the MCP endpoint and extract the response envelope.
 /// On connection failure, delegates to SpawnAndRun if pa.spawn is set.
 /// Returns kExitOk with envelope filled; otherwise emits an error to stderr and returns exit code.
@@ -311,7 +333,7 @@ int RunCmdAttachDispatch(const ParsedArgs& pa, const McpEndpoint& endpoint, cons
     // via ResolveCliTimeoutBudgetMs — #1983), so the separate env read this branch used to do is
     // gone: it was the ONLY place the advertised default was honoured, and only for this HTTP read
     // timeout rather than for the wait budget itself.
-    const int readTimeoutSec = (pa.timeoutMs > 0) ? (pa.timeoutMs / 1000 + 5) : 30;
+    const int readTimeoutSec = McpCallReadTimeoutSec(pa.timeoutMs);
     nlohmann::json body;
     body["name"] = toolName;
     body["arguments"] = argsToSend;
@@ -336,25 +358,22 @@ int RunCmdAttachDispatch(const ParsedArgs& pa, const McpEndpoint& endpoint, cons
         }
     }
 
-    auto res = cli.Post("/mcp/tools/call", body.dump(), "application/json");
+    std::chrono::milliseconds elapsed{0};
+    const auto res =
+        TimedMcpCall([&]() { return cli.Post("/mcp/tools/call", body.dump(), "application/json"); }, elapsed);
     if (!res) {
-        // --spawn: launch an ephemeral instance and retry in-process. SpawnAndRun is terminal —
-        // it emits the result envelope itself and returns the final exit code, so flag the caller
-        // to return that code directly instead of re-processing the (still-empty) outEnvelope.
-        if (pa.spawn) {
+        const McpCallFailure failure =
+            ClassifyMcpCallFailure(res.error(), elapsed, std::chrono::seconds(readTimeoutSec));
+        // --spawn: launch an ephemeral instance and retry in-process, but only when nothing took the
+        // command: after a timeout it is still running, and a second instance would run it again.
+        // SpawnAndRun is terminal — it emits the result envelope itself and returns the final exit
+        // code, so flag the caller to return that code directly instead of re-processing the
+        // (still-empty) outEnvelope.
+        if (pa.spawn && failure == McpCallFailure::NotConnected) {
             outSpawnHandled = true;
             return SpawnAndRun(pa, toolName, argsToSend);
         }
-        nlohmann::json env;
-        env["ok"] = false;
-        env["command"] = toolName;
-        env["error"] = {
-            {"code", "not-connected"},
-            {"message", "Could not reach Smatchet MCP at " + host + ":" + std::to_string(port) + "."},
-            {"hint", "Start Smatchet (with MCP enabled), or pass --spawn to launch automatically."},
-        };
-        EmitErrorToStderr(env);
-        return kExitNotConnected;
+        return ReportAttachCallFailure(failure, toolName, host, port, readTimeoutSec);
     }
     if (pa.spawn) {
         std::fprintf(stderr, "[spawn] a running Smatchet answered on %s:%d; using it instead of launching one\n",

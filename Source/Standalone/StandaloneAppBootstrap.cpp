@@ -397,6 +397,7 @@ bool InitAppAndPlugins(BootstrapContext& ctx, const TrackerConfig& cfg, const bo
             auto mcp = std::make_unique<McpPlugin>(mcpPort);
             if (forceMcp) {
                 mcp->AcceptSpawnToken(); // --ephemeral
+                ctx.pluginHost->PinMcpEndpoint(mcpPort);
             }
             ctx.pluginHost->Register(std::move(mcp));
         }

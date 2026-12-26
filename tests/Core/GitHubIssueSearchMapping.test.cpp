@@ -2,6 +2,8 @@
 // enrichment helper (the mapping slice of docs/plans/shipped/github-tracker-backend.md).
 
 #include "GitHubIssueSearchMapping.h"
+#include "StringUtil.h"
+#include "TrackerLabelsPure.h"
 
 #include <doctest/doctest.h>
 
@@ -237,6 +239,20 @@ TEST_CASE("MapGraphQlNodeToRestShape — assignees.nodes[0].login flattens to as
     const nlohmann::json rest = MapGraphQlNodeToRestShape(node);
     REQUIRE(rest.contains("assignee"));
     CHECK(rest["assignee"]["login"].get<std::string>() == "alice");
+}
+
+TEST_CASE("Every assignee is mapped, sorted, whichever shape the answer has") {
+    nlohmann::json issue = {{"number", 1}, {"title", "t"}, {"state", "open"}};
+    const auto assignee = [&issue]() {
+        return MapIssueOrPullRequestJsonToCachedTicket(issue, "o", "r").fieldValues.at("assignee");
+    };
+    CHECK(assignee().empty());
+    issue["assignee"] = {{"login", "zoe"}};
+    CHECK(assignee() == "zoe");
+    issue["assignees"] = nlohmann::json::array({{{"login", "zoe"}}, 7, {{"login", nullptr}}, {{"login", "bob"}}});
+    CHECK(assignee() == "bob, zoe");
+    issue["assignees"] = nlohmann::json::array(); // the list decides, also when it is empty
+    CHECK(assignee().empty());
 }
 
 TEST_CASE("MapGraphQlNodeToRestShape — labels.nodes[].name flattens to labels[].name") {
@@ -562,14 +578,38 @@ TEST_CASE("MapIssueOrPullRequestJsonToCachedTicket — body at GitHub max (64KB)
 }
 
 TEST_CASE("MapIssueOrPullRequestJsonToCachedTicket — pathological over-max body is bounded") {
-    const std::string body(70000, 'y');
+    const std::string body(300000, 'y');
     nlohmann::json issue;
     issue["number"] = 1;
     issue["title"] = "t";
     issue["state"] = "open";
     issue["body"] = body;
     const CachedTicket t = MapIssueOrPullRequestJsonToCachedTicket(issue, "o", "r");
-    CHECK(GetField(t, "description").size() == 65536);
+    CHECK(GetField(t, "description").size() == 65536 * 4 + 3); // the cut is marked with "..."
+}
+
+TEST_CASE("GitHub mapping — a long description in a multi-byte script stays whole and valid UTF-8 (#2955)") {
+    std::string body;
+    for (int i = 0; i < 30000; ++i) {
+        body += "\xE6\xBC\xA2";
+    }
+    nlohmann::json issue;
+    issue["number"] = 1;
+    issue["title"] = "t";
+    issue["state"] = "open";
+    issue["body"] = body;
+    CHECK(GetField(MapIssueOrPullRequestJsonToCachedTicket(issue, "o", "r"), "description") == body);
+
+    // A commit message has no documented limit, so it can still be cut: never inside a character.
+    for (int i = 0; i < 70000; ++i) {
+        body += "\xE6\xBC\xA2";
+    }
+    nlohmann::json commit;
+    commit["sha"] = "0123456789abcdef0123456789abcdef01234567";
+    commit["commit"]["message"] = "x" + body;
+    const nlohmann::json out = GetField(MapCommitJsonToCachedTicket(commit, "o", "r"), "description");
+    CHECK(out.get_ref<const std::string&>().size() < body.size());
+    CHECK_NOTHROW(out.dump());
 }
 
 // ---- github-commit-tracker-rows — commit JSON → CachedTicket mapping ----
@@ -925,5 +965,19 @@ TEST_CASE("AppendGitHubReposAsRemoteProjects — /user/repos page → owner/repo
         AppendGitHubReposAsRemoteProjects(nlohmann::json::array({nlohmann::json{{"id", 1}, {"full_name", "a/b"}}}),
                                           out);
         CHECK(out.size() == 2);
+    }
+}
+
+TEST_CASE("Labels — a row keeps them in the order the label editor writes, whatever order GitHub lists them in") {
+    // A queued label edit is compared with the row as text, so another order would read as a change made on GitHub.
+    for (const std::vector<std::string>& listed :
+         {std::vector<std::string>{"p1", "Bug", "docs"}, std::vector<std::string>{"docs", "p1", "Bug"}}) {
+        nlohmann::json issue{{"number", 7}, {"title", "t"}, {"state", "open"}, {"labels", nlohmann::json::array()}};
+        for (const std::string& name : listed) {
+            issue["labels"].push_back({{"name", name}});
+        }
+        const std::string row = MapIssueOrPullRequestJsonToCachedTicket(issue, "o", "r").GetFieldValue("labels");
+        CHECK(row == "Bug, docs, p1");
+        CHECK(row == JoinStrings(TrackerLabelsPure::SortAndUniqueLabels(listed), ", "));
     }
 }

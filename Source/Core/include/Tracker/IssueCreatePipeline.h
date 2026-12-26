@@ -66,6 +66,8 @@ struct IssueCreateResult {
     std::int64_t QueuedOfflineId = 0;
     /// The create's task was destroyed before its body ran (the app is quitting): nothing was sent or queued.
     bool NotStarted = false;
+    /// The account the draft was submitted with (IssueDraft::QueuedAccount), for a caller that queues it afterwards.
+    std::string QueuedAccount;
     /// On a failed live create: keeps the draft's staged copies from being deleted by the replay of another row that
     /// shares them, until the caller has queued the draft or dropped the result (OfflineQueueService::RunLiveCreate).
     smatchet::staging::StagedCopyLeases::Lease StagedLease;

@@ -771,6 +771,73 @@ void RegisterEmptyBoxListsRecentQueries(ImGuiTestEngine* engine) {
     };
 }
 
+// A query field with the shared suggestion callback and one row, for the key rules of a list closed with Esc (#3231).
+struct EscListHarness {
+    bool Shown = false;
+    JqlEditorState Editor;
+    std::vector<TrackerField> Fields;
+    std::vector<TrackerUser> Users;
+    QuerySuggestBuild Rows;
+    QuerySuggestBuild Preset;
+    QuerySuggestMeta Meta;
+} g_escList;
+
+void DrawEscListHarness(ImGuiTestContext*) {
+    if (!g_escList.Shown) {
+        return;
+    }
+    TrackerQueryAcpCallbackUserData cb;
+    cb.session = &g_ui;
+    cb.editor = &g_escList.Editor;
+    cb.fields = &g_escList.Fields;
+    cb.users = &g_escList.Users;
+    cb.suggestBuild = &g_escList.Rows;
+    cb.meta = &g_escList.Meta;
+    cb.runEngine = false;
+    cb.presetBuild = &g_escList.Preset;
+    if (ImGui::Begin("SmatchetTest::EscList", nullptr, ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings)) {
+        ImGui::InputText("##q", g_escList.Editor.buf, sizeof(g_escList.Editor.buf),
+                         ImGuiInputTextFlags_CallbackAlways | ImGuiInputTextFlags_CallbackHistory,
+                         &TrackerQueryAcp_InputTextCallback, &cb);
+    }
+    ImGui::End();
+}
+
+// Esc closes the list; Enter afterwards applies the query as typed and never takes the row that was highlighted.
+void RegisterEscDropsTheHighlightedRow(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSearch", "Suggest_EnterAfterEscTakesNoHiddenRow");
+    t->GuiFunc = DrawEscListHarness;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        g_escList = EscListHarness();
+        QuerySuggestion row;
+        row.Insert = "status";
+        row.Label = "status";
+        g_escList.Preset.Items.push_back(row);
+        g_escList.Shown = true;
+        ctx->Yield(2);
+        ctx->SetRef("SmatchetTest::EscList");
+        ctx->ItemClick("##q");
+        ctx->KeyChars("sta");
+        ctx->KeyPress(ImGuiKey_DownArrow);
+        ctx->Yield();
+        IM_CHECK_NO_RET(g_escList.Editor.jqlAcpListSelected == 0);
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield();
+        IM_CHECK_NO_RET(g_escList.Editor.jqlAcpListDismissed);
+        ctx->ItemClick("##q");
+        ctx->KeyPress(ImGuiKey_End);
+        ctx->KeyChars("x");
+        g_escList.Editor.jqlWantsApplyFromEnter = false;
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(!g_escList.Editor.jqlAcpApplyReplace);
+        IM_CHECK_NO_RET(std::strstr(g_escList.Editor.buf, "status") == nullptr);
+        IM_CHECK_NO_RET(g_escList.Editor.jqlWantsApplyFromEnter);
+        g_escList.Shown = false;
+        ctx->Yield();
+    };
+}
+
 // Case 11 — the close-matches hint: the line under the box says so only while the rows shown came from the
 // letters-in-order fallback, not for words a title holds as typed, and not when the fallback found nothing either.
 void RegisterCloseMatchesHint(ImGuiTestEngine* engine) {
@@ -897,6 +964,34 @@ void RegisterGitHubPaneEnterAppliesAndRecents(ImGuiTestEngine* engine) {
         }
         IM_CHECK_NO_RET(gitHub.Close(ctx, *app));
         smatchet::recents::EndSharedTestScope();
+        IM_CHECK_STR_EQ_NO_RET(g_ui.cfg.JqlQuery.c_str(), jiraQuery.c_str()); // the Jira view kept its query
+    };
+}
+
+// User Info's "Add to view query" writes the query of the pane's own tracker, and an issue that tracker cannot name
+// leaves the view's query alone: an empty query would list every issue.
+void RegisterGitHubPaneUserInfoAddToQuery(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSearch", "GitHubPane_UserInfoAddToViewQuery");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = PrepareGridSearch(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        IM_CHECK(YieldUntil(ctx, [] { return static_cast<bool>(g_ui.onUserInfoAddToQuery); }));
+        const std::string jiraQuery = g_ui.cfg.JqlQuery;
+        two_tracker::GitHubPane gitHub;
+        const bool open = gitHub.Open(ctx, *app);
+        IM_CHECK_NO_RET(open);
+        if (open) {
+            const std::string wanted = "key = \"ui-test-owner/ui-test-repo#7\"";
+            g_ui.onUserInfoAddToQuery(gitHub.Id(), "ui-test-owner/ui-test-repo#7");
+            IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return g_ui.cfg.JqlQuery == wanted; }));
+
+            g_ui.onUserInfoAddToQuery(gitHub.Id(), "ui-test-owner/ui-test-repo@a1b2c3d4"); // a commit row
+            ctx->Yield(10);
+            IM_CHECK_STR_EQ_NO_RET(g_ui.cfg.JqlQuery.c_str(), wanted.c_str());
+        }
+        IM_CHECK_NO_RET(gitHub.Close(ctx, *app));
         IM_CHECK_STR_EQ_NO_RET(g_ui.cfg.JqlQuery.c_str(), jiraQuery.c_str()); // the Jira view kept its query
     };
 }
@@ -1199,11 +1294,13 @@ extern "C" void SmatchetRegisterGridSearchApplyTests(ImGuiTestEngine* engine) {
     RegisterFieldPrefixOffersFieldEnterFiltersTitles(engine);
     RegisterEscClosesListThenClears(engine);
     RegisterEmptyBoxListsRecentQueries(engine);
+    RegisterEscDropsTheHighlightedRow(engine);
     RegisterCloseMatchesHint(engine);
     RegisterTabTakesHighlightedSuggestion(engine);
     RegisterCtrlTabOnHighlightedSuggestion(engine);
     RegisterGitHubPaneNamesIgnoredClauses(engine);
     RegisterGitHubPaneEnterAppliesAndRecents(engine);
+    RegisterGitHubPaneUserInfoAddToQuery(engine);
     RegisterUserSearchLatchesItsPane(engine);
 }
 

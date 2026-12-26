@@ -22,7 +22,8 @@ namespace plane {
 /// byte-for-byte (NUMBER/DATE/DATETIME/OPTION/MULTI_SELECT/MEMBER/MULTI_MEMBER/
 /// BOOLEAN and the string+Text default), the OPTION nested-options parse, and the
 /// RawFieldDefinitionJson dump. Returns false (leaving `out` untouched) when the
-/// node has no usable `id`. Marks IsCustom = true.
+/// node has no usable `id`. Marks IsCustom = true and ReadOnly = true: Smatchet
+/// does not write custom values, whatever `is_readonly` says.
 bool MapPlanePropertyToField(const nlohmann::json& prop, TrackerField& out);
 
 /// Append a `{id, value}` option to `field`'s AllowedValueOptions from a Plane row

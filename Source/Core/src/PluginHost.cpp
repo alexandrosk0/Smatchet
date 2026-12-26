@@ -172,18 +172,56 @@ void PluginHost::RetireMcpPlugin_(size_t index) {
     retired_.Retire(std::move(plugin));
 }
 
+void PluginHost::RememberMcpSpawnToken(IPlugin& mcp) {
+    IPluginMcpStatus* cap = QueryPluginCapability<IPluginMcpStatus>(mcp);
+    const McpAdoptedSpawnToken adopted = cap != nullptr ? cap->AdoptedSpawnToken() : McpAdoptedSpawnToken();
+    if (!adopted.Token.empty()) {
+        mcpSpawnToken_ = adopted;
+    }
+}
+
+void PluginHost::HandOverMcpSpawnToken(IPlugin& mcp) const {
+    if (IPluginMcpStatus* cap = QueryPluginCapability<IPluginMcpStatus>(mcp)) {
+        cap->InheritSpawnToken(mcpSpawnToken_);
+    }
+}
+
+bool PluginHost::McpNeedsRestart(IPlugin& mcp, const TrackerConfig& cfg) const {
+    if (mcp.NeedsRestart(cfg)) {
+        return true;
+    }
+    if (pinnedMcpPort_ == 0) {
+        return false;
+    }
+    IPluginMcpStatus* cap = QueryPluginCapability<IPluginMcpStatus>(mcp);
+    McpServerStatus status;
+    return cap != nullptr && cap->TryGetMcpStatusSnapshot(status) && status.ListenEnded;
+}
+
 void PluginHost::SyncMcpPluginWithConfig(AppController& app, const TrackerConfig& cfg) {
+    if (pinnedMcpPort_ != 0 && (!cfg.McpEnabled || cfg.McpPort != pinnedMcpPort_)) {
+        TrackerConfig pinned = cfg;
+        pinned.McpEnabled = true;
+        pinned.McpPort = pinnedMcpPort_;
+        LOG_INFO("PluginHost: spawned instance: MCP stays on, on port %d, whatever the settings say", pinnedMcpPort_);
+        SyncMcpPluginWithConfig(app, pinned);
+        return;
+    }
+
     const auto mcpIt = std::find_if(plugins_.begin(), plugins_.end(), [](const std::unique_ptr<IPlugin>& p) {
         return p && std::strcmp(p->Id(), "mcp") == 0;
     });
     const size_t mcpIndex = mcpIt != plugins_.end() ? static_cast<size_t>(mcpIt - plugins_.begin()) : plugins_.size();
     bool hasMcp = mcpIndex < plugins_.size();
+    if (hasMcp) {
+        RememberMcpSpawnToken(*plugins_[mcpIndex]);
+    }
     const int port = (cfg.McpPort >= 1 && cfg.McpPort <= 65535) ? cfg.McpPort : SmatchetDefaults::Mcp::kDefaultPort;
 
     if (cfg.McpEnabled) {
         bool needFresh = !hasMcp;
         if (hasMcp) {
-            needFresh = plugins_[mcpIndex]->NeedsRestart(cfg);
+            needFresh = McpNeedsRestart(*plugins_[mcpIndex], cfg);
         }
 
         if (needFresh && !mcpFactory_) {
@@ -211,6 +249,7 @@ void PluginHost::SyncMcpPluginWithConfig(AppController& app, const TrackerConfig
             plugins_.push_back(std::move(fresh));
             if (on_start_completed_) {
                 auto& p = plugins_.back();
+                HandOverMcpSpawnToken(*p);
                 try {
                     p->OnStart(app);
                 } catch (const std::exception& ex) {

@@ -3,6 +3,7 @@
 
 #include "BuiltinCommands_Internal.h"
 
+#include "Commands/BulkJobLog.h"
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
 #include "Commands/IAppThreading.h"
@@ -12,7 +13,8 @@
 // The facet forward-declares the rank-3 Tracker payload types; this TU includes their full
 // definitions (below) since it constructs/derefs them and reads IssueCreateResult from the future.
 #include "Interfaces/IAppTicketMutations.h"
-#include <nlohmann/json.hpp> // this TU constructs nlohmann::json directly.
+#include <nlohmann/json.hpp>     // this TU constructs nlohmann::json directly.
+#include "CacheBackendKeyPure.h" // QueuedCreateAccountMark
 #include "ConfigManager.h"
 #include "IssueDraft.h"
 #include "LocalCacheManager.h"
@@ -21,7 +23,10 @@
 #include "IssueCreatePipeline.h" // IssueCreateResult (returned by CreateIssueAsync().get())
 #include "TrackerFieldSchema.h"
 #include "Tracker/TrackerFieldValueUtils.h"
+#include "OfflineFieldConflictPolicy.h"      // SameFieldValue
+#include "Tracker/TrackerFieldPayloadPure.h" // FieldUsesAdfDocument
 #include "Ui/BulkFieldEditPure.h"
+#include "Ui/GridPastePure.h" // CanRestore
 #include "Ui/SmatchetToast.h"
 
 #include <algorithm>
@@ -30,6 +35,7 @@
 #include <exception>
 #include <functional>
 #include <future>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -497,6 +503,10 @@ struct BulkCommandRow {
     std::vector<std::string> Values; ///< what this ticket gets written
     std::string From;                ///< the cached display value before the edit ("" when not cached)
     std::string Skip;                ///< non-empty: not sent, and why
+    std::vector<std::string> Before; ///< the values that would put `From` back
+    bool Restorable = false;         ///< `From` is known and can be written back
+    std::string Base;                ///< revert only: the value the reverted job left (its conflict base)
+    bool HasBase = false;
 };
 
 // Reads and validates the arguments. Returns "" on success, else the message for a validation error.
@@ -561,6 +571,13 @@ BulkCommandRow PlanBulkRow(const TrackerField& field, bulk::BulkFieldKind kind, 
     row.From = loaded ? ticket->GetFieldValue(a.FieldId) : std::string();
     const std::vector<std::string> before =
         loaded ? bulk::BeforeValuesFor(field, kind, row.From) : std::vector<std::string>();
+    // A blank value is put back by clearing; anything else only when the editor can write what is shown. Rich text
+    // never: the ticket shows it flattened, so writing that back would lose its formatting.
+    row.Restorable = loaded && !TrackerFieldPayloadPure::FieldUsesAdfDocument(field) &&
+                     (row.From.empty() || smatchet::grid::paste::CanRestore(field, row.From));
+    if (row.Restorable) {
+        row.Before = kind == bulk::BulkFieldKind::Unsupported ? std::vector<std::string>{row.From} : before;
+    }
     if (a.Mode == bulk::BulkMode::Replace) {
         row.Values = a.Picked;
     } else if (ticket == nullptr) {
@@ -604,24 +621,38 @@ std::vector<BulkCommandRow> PlanBulkRows(IAppTicketMutations& app, const Pending
     return rows;
 }
 
+// Copies ticket `id` as the target's pane has it now, with the edits its grid does not show yet. False when that pane
+// no longer holds it.
+bool TicketNow(const IAppTicketMutations& app, const PendingActionTarget& target, const std::string& id,
+               CachedTicket& out) {
+    const std::shared_ptr<const std::vector<CachedTicket>> snap = app.TicketsSnapshotForTarget(target);
+    if (!snap) {
+        return false;
+    }
+    const auto it =
+        std::find_if(snap->begin(), snap->end(), [&id](const CachedTicket& ticket) { return ticket.id == id; });
+    if (it == snap->end()) {
+        return false;
+    }
+    out = *it;
+    app.AddUnappliedFieldEdits(target, out);
+    return true;
+}
+
+// Plans a row again right before it is written.
+using RefreshRowFn = std::function<BulkCommandRow(const BulkCommandRow&)>;
+
 // Plans a row again from the ticket as it is now. The job may have waited or run for minutes since it was planned, and
 // an add / remove writes the whole set: a label a sync brought in meanwhile must be part of the merge (#3104). A row
 // skipped as unchanged is written after all when an earlier write changed the ticket. A ticket that left the pane
 // meanwhile keeps its plan.
-BulkCommandRow RefreshBulkRow(IAppTicketMutations& app, const PendingActionTarget& target, const TrackerField& field,
-                              const BulkCommandArgs& a, const BulkCommandRow& planned) {
-    const std::shared_ptr<const std::vector<CachedTicket>> snap = app.TicketsSnapshotForTarget(target);
-    if (!snap) {
-        return planned;
-    }
-    const auto it = std::find_if(snap->begin(), snap->end(),
-                                 [&planned](const CachedTicket& ticket) { return ticket.id == planned.Id; });
-    if (it == snap->end()) {
+BulkCommandRow RefreshBulkRow(const IAppTicketMutations& app, const PendingActionTarget& target,
+                              const TrackerField& field, const BulkCommandArgs& a, const BulkCommandRow& planned) {
+    CachedTicket ticket;
+    if (!TicketNow(app, target, planned.Id, ticket)) {
         return planned;
     }
     const bulk::BulkFieldKind kind = bulk::ClassifyBulkField(field);
-    CachedTicket ticket = *it;
-    app.AddUnappliedFieldEdits(target, ticket);
     return PlanBulkRow(field, kind, a, PickedIds(field, kind, a), planned.Id, &ticket);
 }
 
@@ -640,20 +671,47 @@ nlohmann::json BulkDryRunData(const BulkCommandArgs& a, const std::vector<BulkCo
 struct BulkRunTotals {
     nlohmann::json Rows = nlohmann::json::array();
     bulk::BulkSummary Summary;
+    std::vector<BulkJobRow> Written; ///< the rows saved or queued, for ticket.revert_bulk
 };
 
+BulkJobRow WrittenRow(const BulkCommandRow& row, const PendingActionSubmitResult& result) {
+    BulkJobRow written;
+    written.Id = row.Id;
+    written.Before = row.Before;
+    written.BeforeDisplay = row.From;
+    written.After = row.Values;
+    written.Wrote = result.AppliedDisplay;
+    written.HasWrote = result.HasAppliedDisplay;
+    written.Restorable = row.Restorable;
+    return written;
+}
+
+// One row of a job: a revert writes against the value the reverted job left, any other edit against what the ticket
+// shows. The connectivity and the quit are read as in SendFieldEdit.
+PendingActionSubmitResult SendBulkRow(IAppTicketMutations& app, PendingActionTarget target, const TrackerField& field,
+                                      const BulkCommandRow& row) {
+    if (!row.HasBase) {
+        return SendFieldEdit(app, std::move(target), row.Id, field, row.Values);
+    }
+    target.Connectivity = app.GetLastTrackerConnectivityState();
+    return app.SubmitFieldEditWithBase(target, row.Id, field, row.Values, row.Base, app.IsShuttingDown());
+}
+
 BulkRunTotals RunBulkRows(IAppTicketMutations& app, const PendingActionTarget& target, const TrackerField& field,
-                          const BulkCommandArgs& a, const std::vector<BulkCommandRow>& rows) {
+                          const std::vector<BulkCommandRow>& rows, const RefreshRowFn& refresh) {
     BulkRunTotals t;
     for (const BulkCommandRow& planned : rows) {
-        const BulkCommandRow row = RefreshBulkRow(app, target, field, a, planned);
+        const BulkCommandRow row = refresh(planned);
         nlohmann::json entry = {{"id", row.Id}};
         if (!row.Skip.empty()) {
             entry["state"] = "skipped";
             entry["message"] = row.Skip;
             ++t.Summary.Skipped;
         } else {
-            const PendingActionSubmitResult r = SendFieldEdit(app, target, row.Id, field, row.Values);
+            const PendingActionSubmitResult r = SendBulkRow(app, target, field, row);
+            if (r.K != PendingActionSubmitResult::Kind::Failed) {
+                t.Written.push_back(WrittenRow(row, r));
+            }
             if (r.K == PendingActionSubmitResult::Kind::Failed) {
                 entry["state"] = "failed";
                 entry["message"] = PendingActionError(r);
@@ -669,8 +727,8 @@ BulkRunTotals RunBulkRows(IAppTicketMutations& app, const PendingActionTarget& t
         }
         t.Rows.push_back(std::move(entry));
     }
-    LOG_INFO("ticket.set_field_bulk: field=%s saved=%d queued=%d failed=%d skipped=%d", field.Id.c_str(),
-             t.Summary.Saved, t.Summary.Queued, t.Summary.Failed, t.Summary.Skipped);
+    LOG_INFO("ticket bulk edit: field=%s saved=%d queued=%d failed=%d skipped=%d", field.Id.c_str(), t.Summary.Saved,
+             t.Summary.Queued, t.Summary.Failed, t.Summary.Skipped);
     return t;
 }
 
@@ -682,12 +740,6 @@ nlohmann::json BulkResultData(const BulkRunTotals& t) {
             {"skipped", t.Summary.Skipped}};
 }
 
-OutcomeToast BulkTotalsToast(const TrackerField& field, const bulk::BulkSummary& summary) {
-    const std::string name = field.Name.empty() ? field.Id : field.Name;
-    return {SmatchetLocalization::Format("grid.bulk.done_title", "Bulk edit: %s", name.c_str()),
-            bulk::BulkSummaryText(summary), bulk::BulkSummaryToastType(summary)};
-}
-
 bulk::BulkSummary BulkSummaryFromData(const nlohmann::json& data) {
     bulk::BulkSummary summary;
     summary.Saved = data.value("saved", 0);
@@ -695,6 +747,20 @@ bulk::BulkSummary BulkSummaryFromData(const nlohmann::json& data) {
     summary.Failed = data.value("failed", 0);
     summary.Skipped = data.value("skipped", 0);
     return summary;
+}
+
+OutcomeToast BulkTotalsToast(const TrackerField& field, const nlohmann::json& data) {
+    const bulk::BulkSummary summary = BulkSummaryFromData(data);
+    const std::string name = field.Name.empty() ? field.Id : field.Name;
+    // The caller of a background job never sees its result, so the toast carries the id ticket.revert_bulk takes.
+    std::string message = bulk::BulkSummaryText(summary);
+    const std::uint64_t jobId = data.value("jobId", std::uint64_t{0});
+    if (jobId != 0) {
+        message += '\n';
+        message += SmatchetLocalization::Format("grid.bulk.job_id", "Job id: %s", std::to_string(jobId).c_str());
+    }
+    return {SmatchetLocalization::Format("grid.bulk.done_title", "Bulk edit: %s", name.c_str()), message,
+            bulk::BulkSummaryToastType(summary)};
 }
 
 // The rows of a bulk job whose task the quit destroyed before it ran, for the shutdown to queue (#2700). A row
@@ -712,40 +778,72 @@ UnrunFieldEditJob UnrunBulkJob(const PendingActionTarget& target, const std::sha
     return job;
 }
 
-// Runs the rows here, or on a worker when dispatched on the UI thread (RunOffUiThread). If the app starts quitting
-// before the worker runs the task, every row goes to the shutdown, which queues them offline once the workers are
-// joined (#2700, Pillar 6), instead of dropping them unseen.
-CommandResult StartBulk(IAppTicketMutations& app, const CommandContext& ctx, const LanePtr& lane,
-                        const PendingActionTarget& target, const std::shared_ptr<const TrackerField>& field,
-                        const BulkCommandArgs& a, std::vector<BulkCommandRow> rows) {
+using BulkWrittenFn = std::function<void(const std::vector<BulkJobRow>&)>;
+
+// A planned bulk job, ticket.set_field_bulk or ticket.revert_bulk. Everything by value, so the worker reads no state
+// of the dispatching thread.
+struct BulkRun {
+    std::string Name; ///< the command id
+    PendingActionTarget Target;
+    std::shared_ptr<const TrackerField> Field; ///< never null
+    std::vector<BulkCommandRow> Rows;
+    RefreshRowFn Refresh;
+    std::shared_ptr<BulkJobLog> Jobs;
+    BulkWrittenFn OnWritten; ///< optional: hears which rows were saved or queued, on the thread that ran them
+};
+
+CommandResult RunBulk(IAppTicketMutations& app, const BulkRun& run, std::uint64_t jobId) {
+    BulkRunTotals totals = RunBulkRows(app, run.Target, *run.Field, run.Rows, run.Refresh);
+    nlohmann::json data = BulkResultData(totals);
+    if (run.OnWritten) {
+        run.OnWritten(totals.Written);
+    }
+    if (run.Jobs->Finish(jobId, std::move(totals.Written))) {
+        data["jobId"] = jobId; // nothing kept: no id that ticket.revert_bulk would not find
+    }
+    return CommandResult::Success(std::move(data));
+}
+
+// Runs the rows here, or on a worker when dispatched on the UI thread (RunOffUiThread), as a job ticket.revert_bulk can
+// take back. If the app starts quitting before the worker runs the task, every row goes to the shutdown, which queues
+// them offline once the workers are joined (#2700, Pillar 6), instead of dropping them unseen.
+CommandResult StartBulk(IAppTicketMutations& app, const CommandContext& ctx, const LanePtr& lane, BulkRun planned) {
+    if (!ctx.Threading) {
+        // A context without the threading facet cannot say which thread it is on, and N tracker round-trips on the UI
+        // thread would freeze the frame (Pillar 2): refuse instead of guessing.
+        return CommandResult::Failure(ErrorCode::HandlerError,
+                                      "A bulk edit needs a threading context (palette, CLI, MCP or Lua).");
+    }
     IAppTicketMutations* const appPtr = &app;
-    const auto jobRows = std::make_shared<const std::vector<BulkCommandRow>>(std::move(rows));
+    const auto run = std::make_shared<const BulkRun>(std::move(planned));
+    const std::uint64_t jobId = run->Jobs->Open(run->Target.BackendKey, run->Field->Id);
     BlockingCommand command;
-    command.Name = "ticket.set_field_bulk";
-    command.Title = SmatchetLocalization::Format("grid.bulk.done_title", "Bulk edit: %s",
-                                                 (field->Name.empty() ? field->Id : field->Name).c_str());
-    command.Work = [appPtr, target, field, a, jobRows]() {
-        return CommandResult::Success(BulkResultData(RunBulkRows(*appPtr, target, *field, a, *jobRows)));
-    };
-    command.Describe = [field](const nlohmann::json& data) {
-        return BulkTotalsToast(*field, BulkSummaryFromData(data));
-    };
+    command.Name = run->Name;
+    command.Title =
+        SmatchetLocalization::Format("grid.bulk.done_title", "Bulk edit: %s",
+                                     (run->Field->Name.empty() ? run->Field->Id : run->Field->Name).c_str());
+    command.Work = [appPtr, run, jobId]() { return RunBulk(*appPtr, *run, jobId); };
+    command.Describe = [run](const nlohmann::json& data) { return BulkTotalsToast(*run->Field, data); };
     command.Lane = lane; // after the writes started before it, whose result the rows are planned on
-    command.OnUnrun = [appPtr, target, field, a, jobRows]() {
-        UnrunFieldEditJob job = UnrunBulkJob(target, field, *jobRows);
-        job.Replan = [appPtr, target, field, a, jobRows]() {
+    command.OnUnrun = [appPtr, run, jobId]() {
+        run->Jobs->Finish(jobId, std::vector<BulkJobRow>()); // nothing written: nothing to revert
+        UnrunFieldEditJob job = UnrunBulkJob(run->Target, run->Field, run->Rows);
+        job.Replan = [run]() {
             std::vector<BulkCommandRow> now;
-            now.reserve(jobRows->size());
-            for (const BulkCommandRow& planned : *jobRows) {
-                now.push_back(RefreshBulkRow(*appPtr, target, *field, a, planned));
-            }
-            return UnrunBulkJob(target, field, now).Rows;
+            now.reserve(run->Rows.size());
+            std::transform(run->Rows.begin(), run->Rows.end(), std::back_inserter(now), run->Refresh);
+            return UnrunBulkJob(run->Target, run->Field, now).Rows;
         };
         appPtr->StashUnrunFieldEdits(std::move(job));
     };
-    command.Started["rowCount"] = static_cast<int>(jobRows->size());
-    command.Started["field"] = a.FieldId;
-    return RunOffUiThread(ctx, std::move(command));
+    command.Started["rowCount"] = static_cast<int>(run->Rows.size());
+    command.Started["field"] = run->Field->Id;
+    command.Started["jobId"] = jobId;
+    CommandResult result = RunOffUiThread(ctx, std::move(command));
+    if (!result.Ok) {
+        run->Jobs->Finish(jobId, std::vector<BulkJobRow>()); // it could not start
+    }
+    return result;
 }
 
 // Checks the `mode` / `values` pair against the field before any row is planned: add / remove needs a multi-value
@@ -775,10 +873,11 @@ std::string ValidateBulkMode(const TrackerField& field, const BulkCommandArgs& a
     return std::string();
 }
 
-static void RegisterSetFieldBulkCommand(CommandRegistry& reg, IAppTicketMutations& app, const LanePtr& lane) {
+static void RegisterSetFieldBulkCommand(CommandRegistry& reg, IAppTicketMutations& app, const LanePtr& lane,
+                                        const std::shared_ptr<BulkJobLog>& jobs) {
     Command c = MakeCommand(
         "ticket.set_field_bulk", "Set one field to the same value on several tickets.",
-        [&app, lane](const nlohmann::json& args, const CommandContext& ctx) {
+        [&app, lane, jobs](const nlohmann::json& args, const CommandContext& ctx) {
             BulkCommandArgs a;
             const std::string argError = ParseBulkArgs(args, a);
             if (!argError.empty()) {
@@ -802,14 +901,17 @@ static void RegisterSetFieldBulkCommand(CommandRegistry& reg, IAppTicketMutation
             if (ctx.DryRun) {
                 return CommandResult::Success(BulkDryRunData(a, rows));
             }
-            if (!ctx.Threading) {
-                // A context without the threading facet cannot say which thread it is on, and N tracker round-trips
-                // on the UI thread would freeze the frame (Pillar 2): refuse instead of guessing.
-                return CommandResult::Failure(
-                    ErrorCode::HandlerError,
-                    "ticket.set_field_bulk needs a threading context (palette, CLI, MCP or Lua).");
-            }
-            return StartBulk(app, ctx, lane, target, fieldMeta, a, std::move(rows));
+            IAppTicketMutations* const appPtr = &app;
+            BulkRun run;
+            run.Name = "ticket.set_field_bulk";
+            run.Target = target;
+            run.Field = fieldMeta;
+            run.Rows = std::move(rows);
+            run.Refresh = [appPtr, target, fieldMeta, a](const BulkCommandRow& planned) {
+                return RefreshBulkRow(*appPtr, target, *fieldMeta, a, planned);
+            };
+            run.Jobs = jobs;
+            return StartBulk(app, ctx, lane, std::move(run));
         });
     c.Destructive = true;
     c.Idempotent = false;
@@ -819,8 +921,10 @@ static void RegisterSetFieldBulkCommand(CommandRegistry& reg, IAppTicketMutation
         "and audited like ticket.set_field). `mode` add / remove merges `values` into the current set of a "
         "multi-value field (labels, components, multi-select); replace (default) writes `value` / `values` as is. "
         "Returns {rows:[{id, state: saved|queued|failed|skipped, message?, offlineId?}], saved, queued, failed, "
-        "skipped}; when dispatched on the UI thread (the command palette, a Lua ticket action) it returns "
-        "{started:true, rowCount:N} at once, saves in the background and shows the totals as a toast. If the app "
+        "skipped, jobId (when a row was written)}; when dispatched on the UI thread (the command palette, a Lua "
+        "ticket action) it returns "
+        "{started:true, rowCount:N, jobId} at once, saves in the background and shows the totals as a toast. If the "
+        "app "
         "starts closing before or during the job, the rows not sent yet are queued offline without a request and "
         "sent on the next start. --dry-run returns {wouldDo:{rows:[{id, from, to, skip?}]}}. Example: "
         "ticket.set_field_bulk --ids='[\"PROJ-1\",\"PROJ-2\"]' --field=assignee --value=<accountId> --yes";
@@ -851,6 +955,154 @@ static void RegisterSetFieldBulkCommand(CommandRegistry& reg, IAppTicketMutation
             p.Default = std::make_shared<nlohmann::json>("replace");
             p.Enum = {"replace", "add", "remove"};
             p.Description = "replace (default), or add / remove for a multi-value field.";
+            return p;
+        }()},
+    };
+    reg.Register(std::move(c));
+}
+
+// `shown` is the same value as `other`. A multi value is compared as a set: a tracker may return its own order.
+bool SameShownValue(const TrackerField& field, const std::string& shown, const std::string& other) {
+    const bulk::BulkFieldKind kind = bulk::ClassifyBulkField(field);
+    if (bulk::IsMultiValueKind(kind)) {
+        return bulk::IsRowUnchanged(kind, bulk::BeforeValuesFor(field, kind, shown),
+                                    bulk::BeforeValuesFor(field, kind, other));
+    }
+    return OfflineFieldConflictPolicy::SameFieldValue(shown, other);
+}
+
+// The row that puts one row of a job back: its previous value, written against the value the job left. A row whose
+// previous value is unknown, that is not loaded (null `ticket`, so a later change would go unseen), or that shows
+// something else by now, is skipped with its reason.
+BulkCommandRow PlanRevertRow(const TrackerField& field, const BulkJobRow& written, const CachedTicket* ticket) {
+    BulkCommandRow row;
+    row.Id = written.Id;
+    row.From = ticket != nullptr ? ticket->GetFieldValue(field.Id) : written.Wrote;
+    if (!written.Restorable) {
+        row.Skip = "its previous value is unknown or cannot be written back";
+    } else if (ticket == nullptr) {
+        row.Skip = "not loaded in the focused view, so a later change could not be seen";
+    } else if (written.HasWrote && !SameShownValue(field, row.From, written.Wrote) &&
+               !SameShownValue(field, row.From, written.BeforeDisplay)) {
+        // Still showing the previous value is not a change: the job's own edit may be waiting in the queue.
+        row.Skip = "changed since the job wrote it, or the tracker now shows it in another form";
+    } else {
+        row.Values = written.Before;
+        row.Before = written.After;
+        row.Restorable = written.HasWrote;
+        row.From = written.HasWrote ? written.Wrote : row.From;
+        row.HasBase = written.HasWrote;
+        row.Base = written.Wrote;
+    }
+    return row;
+}
+
+std::vector<BulkCommandRow> PlanRevertRows(const IAppTicketMutations& app, const PendingActionTarget& target,
+                                           const TrackerField& field, const BulkJobRecord& job) {
+    const std::shared_ptr<const std::vector<CachedTicket>> snap = app.TicketsSnapshotForTarget(target);
+    std::unordered_map<std::string, const CachedTicket*> byId;
+    if (snap) {
+        for (const CachedTicket& t : *snap) {
+            byId.emplace(t.id, &t);
+        }
+    }
+    std::vector<BulkCommandRow> rows;
+    rows.reserve(job.Rows.size());
+    for (const BulkJobRow& written : job.Rows) {
+        const auto it = byId.find(written.Id);
+        rows.push_back(PlanRevertRow(field, written, it != byId.end() ? it->second : nullptr));
+    }
+    return rows;
+}
+
+// Plans a revert's row again right before it is written: the job may have waited behind another write to the same
+// ticket, and putting the old value back over that write would lose it unseen. A ticket that left the pane meanwhile
+// keeps its plan.
+BulkCommandRow RefreshRevertRow(const IAppTicketMutations& app, const PendingActionTarget& target,
+                                const TrackerField& field, const BulkJobRecord& job, const BulkCommandRow& planned) {
+    const auto written = std::find_if(job.Rows.begin(), job.Rows.end(),
+                                      [&planned](const BulkJobRow& row) { return row.Id == planned.Id; });
+    CachedTicket ticket;
+    if (written == job.Rows.end() || !TicketNow(app, target, planned.Id, ticket)) {
+        return planned;
+    }
+    return PlanRevertRow(field, *written, &ticket);
+}
+
+static void RegisterRevertBulkCommand(CommandRegistry& reg, IAppTicketMutations& app, const LanePtr& lane,
+                                      const std::shared_ptr<BulkJobLog>& jobs) {
+    Command c = MakeCommand(
+        "ticket.revert_bulk", "Put back the values a bulk edit replaced.",
+        [&app, lane, jobs](const nlohmann::json& args, const CommandContext& ctx) {
+            const std::uint64_t jobId = static_cast<std::uint64_t>(std::max(0LL, args.value("jobId", 0LL)));
+            BulkJobRecord job;
+            const BulkJobLog::Lookup found = jobs->Read(jobId, job);
+            if (found == BulkJobLog::Lookup::Running) {
+                return CommandResult::Failure(ErrorCode::ValidationError, "That bulk edit is still running.");
+            }
+            if (found == BulkJobLog::Lookup::Unknown) {
+                return CommandResult::Failure(ErrorCode::NotFound, "No bulk edit with that jobId to revert.",
+                                              "Only the newest jobs of this run are kept, and each reverts once.");
+            }
+            const std::shared_ptr<const TrackerField> fieldMeta = app.FindFieldSnapshotById(job.FieldId);
+            if (!fieldMeta) {
+                return CommandResult::Failure(ErrorCode::NotFound, "Field '" + job.FieldId + "' not found in catalog.",
+                                              "Run fields.refresh_catalog first.");
+            }
+            const PendingActionTarget target = app.LatchPendingActionTarget();
+            if (target.BackendKey != job.BackendKey) {
+                return CommandResult::Failure(ErrorCode::ValidationError,
+                                              "That bulk edit ran on another tracker than the focused pane shows.",
+                                              "Focus a pane on that tracker, then run it again.");
+            }
+            if (ctx.DryRun) {
+                BulkCommandArgs a;
+                a.FieldId = job.FieldId;
+                a.ModeName = "revert";
+                return CommandResult::Success(BulkDryRunData(a, PlanRevertRows(app, target, *fieldMeta, job)));
+            }
+            if (!jobs->Claim(jobId, job)) {
+                return CommandResult::Failure(ErrorCode::NotFound, "That bulk edit was reverted already.");
+            }
+            IAppTicketMutations* const appPtr = &app;
+            const auto reverted = std::make_shared<const BulkJobRecord>(job);
+            BulkRun run;
+            run.Name = "ticket.revert_bulk";
+            run.Target = target;
+            run.Field = fieldMeta;
+            run.Rows = PlanRevertRows(app, target, *fieldMeta, job);
+            run.Refresh = [appPtr, target, fieldMeta, reverted](const BulkCommandRow& planned) {
+                return RefreshRevertRow(*appPtr, target, *fieldMeta, *reverted, planned);
+            };
+            run.Jobs = jobs;
+            // Rows the revert cannot write (refused, failed or skipped) stay revertible under the same jobId.
+            run.OnWritten = [jobs, reverted](const std::vector<BulkJobRow>& written) {
+                jobs->RestoreUnwritten(*reverted, written);
+            };
+            CommandResult result = StartBulk(app, ctx, lane, std::move(run));
+            if (!result.Ok) {
+                jobs->Restore(std::move(job)); // nothing ran: it can be reverted again
+            }
+            return result;
+        });
+    c.Destructive = true;
+    c.Idempotent = false;
+    c.DryRunSupported = true;
+    c.Description =
+        "Writes back the values that the ticket.set_field_bulk job `jobId` replaced (add / remove jobs get their "
+        "previous set back). Rows whose previous value is unknown (rich text included), that are not loaded, or that "
+        "changed since, are skipped with a reason. Rows not written stay under `jobId` to revert again. "
+        "Returns the same shape as ticket.set_field_bulk, with a new jobId when it wrote a row, so a revert can be "
+        "reverted. Jobs are "
+        "kept in memory: the newest 50 of this run. --dry-run returns {wouldDo:{rows}}. "
+        "Example: ticket.revert_bulk --jobId=3 --yes";
+    c.Params = {
+        {[] {
+            ParamSpec p;
+            p.Name = "jobId";
+            p.Type = ParamType::Int;
+            p.Required = true;
+            p.Description = "The jobId ticket.set_field_bulk returned.";
             return p;
         }()},
     };
@@ -974,10 +1226,12 @@ OutcomeToast CreateToast(const std::string& summary, const nlohmann::json& data)
 // namespace is latched here for the same reason: a script that dispatches ticket.create then pane.next would otherwise
 // stamp a queued create with the next pane's tracker, which replay (an exact key match) would send it to or never send
 // it at all.
-CommandResult StartCreate(IAppTicketMutations& app, const CommandContext& ctx, const IssueDraft& draft,
+CommandResult StartCreate(IAppTicketMutations& app, const CommandContext& ctx, IssueDraft draft,
                           const std::string& summary, bool offline) {
     IAppTicketMutations* const appPtr = &app;
     const std::string backendKey = app.LatchPendingActionTarget().BackendKey;
+    // The account too: a draft queued later replays only for the account it was submitted with.
+    draft.QueuedAccount = cache_keys::QueuedCreateAccountMark(ConfigManager::Load(), backendKey);
     BlockingCommand command;
     command.Name = offline ? "ticket.create --offline" : "ticket.create";
     command.Title = SmatchetLocalization::T("toast.new_issue", "New issue");
@@ -1086,7 +1340,9 @@ void RegisterTicketMutationCommands(CommandRegistry& reg, IAppTicketMutations& a
     RegisterAddWorklogCommand(reg, app, lane);
     RegisterTransitionCommand(reg, app, lane);
     RegisterSetFieldsCommand(reg, app, lane);
-    RegisterSetFieldBulkCommand(reg, app, lane);
+    const auto bulkJobs = std::make_shared<BulkJobLog>();
+    RegisterSetFieldBulkCommand(reg, app, lane, bulkJobs);
+    RegisterRevertBulkCommand(reg, app, lane, bulkJobs);
     RegisterCreateCommand(reg, app);
 }
 

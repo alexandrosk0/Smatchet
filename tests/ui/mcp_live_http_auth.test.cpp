@@ -17,6 +17,8 @@
 // restores both the persisted config (OnStart re-reads ConfigManager::Load()
 // for the auth token) and instance.json (OnStart of the test plugin overwrites
 // it; OnStop deletes it — either would orphan the rig's own discovery file).
+// The one exception is SpawnedInstance_LaunchPinsEndpoint: it syncs the rig's
+// own host to prove that an --ephemeral launch keeps its server.
 //
 // ASSERTED OVER REAL HTTP (loopback bind, token configured,
 // require_token_on_loopback ON — the secure defaults):
@@ -35,8 +37,11 @@
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "ConfigManager.h"
 #include "LocalCommandLineSession.h"
+#include "McpAuthFailureLimitPure.h"
 #include "McpJsonRpcPure.h"
 #include "McpPlugin.h"
+#include "PluginHost.h"
+#include "Ui/SmatchetUiSession.h"
 
 #include "imgui.h"
 #include "imgui_te_context.h"
@@ -150,6 +155,18 @@ int StartOnFreePort(LiveMcpFixture& fx, AppController& app, const TrackerConfig*
     return 0;
 }
 
+// The environment's bind wins over McpPlugin::StartWith, so a test whose token is in the source skips when it is set.
+bool EnvironmentSetsBind() {
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4996) // getenv: cross-platform — _dupenv_s is MSVC-only
+#endif
+    return std::getenv("SMATCHET_MCP_ALLOW_REMOTE") != nullptr;
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+}
+
 // A Preferences change of an MCP restart setting reaches the file only with its debounced save, and Load() gives a
 // restart key's running value while a config.set of it waits for the next start. The restart Preferences drives must
 // still run what Preferences shows: turning Lua execution off there must turn it off now, and a new token saved with
@@ -163,17 +180,9 @@ void RegisterStartWithTest(ImGuiTestEngine* engine) {
             ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
             return;
         }
-        // Loopback only: this server's token is in the source. The environment's bind wins over StartWith.
-#ifdef _MSC_VER
-#pragma warning(push)
-#pragma warning(disable : 4996) // getenv: cross-platform — _dupenv_s is MSVC-only
-#endif
-        const bool envBind = std::getenv("SMATCHET_MCP_ALLOW_REMOTE") != nullptr;
-#ifdef _MSC_VER
-#pragma warning(pop)
-#endif
+        // Loopback only: this server's token is in the source.
         const TrackerConfig loaded = ConfigManager::Load();
-        if (envBind || loaded.McpAllowRemote) {
+        if (EnvironmentSetsBind() || loaded.McpAllowRemote) {
             ctx->LogInfo("SKIP: the profile or SMATCHET_MCP_ALLOW_REMOTE binds MCP to the network");
             return;
         }
@@ -216,12 +225,21 @@ bool SpawnTokenVarIsSet() {
     return value != nullptr && value[0] != '\0';
 }
 
+// The status of a tools/list request, retried while the server is still binding; 0 when it never answers.
 int ToolsListStatus(int port, const char* token) {
-    httplib::Client cli = MakeClient(port);
-    httplib::Headers headers;
-    headers.emplace("X-Smatchet-Token", token);
-    const httplib::Result result = cli.Get("/mcp/tools/list", headers);
-    return result ? result->status : 0;
+    for (int i = 0; i < 30; ++i) {
+        httplib::Client cli = MakeClient(port);
+        httplib::Headers h;
+        if (token != nullptr) {
+            h.emplace("X-Smatchet-Token", token);
+        }
+        httplib::Result httpRes = cli.Get("/mcp/tools/list", h);
+        if (httpRes) {
+            return httpRes->status;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    return 0;
 }
 
 // The one-time token of `cmd --spawn` replaces the configured one only in the app that was launched for it. A value
@@ -255,6 +273,37 @@ void RegisterSpawnTokenTest(ImGuiTestEngine* engine) {
             IM_CHECK_EQ(ToolsListStatus(port, kTestToken), spawned ? 401 : 200);
             IM_CHECK_EQ(ToolsListStatus(port, spawnToken), spawned ? 200 : 401);
         }
+    };
+}
+
+// After too many wrong tokens an address waits, whichever token it sends; a request without one is still a 401.
+void RegisterWrongTokenLimitTest(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "McpLiveHttp", "WrongTokens_AreLimited");
+
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        TrackerConfig shown = ConfigManager::Load();
+        shown.McpAuthToken = kTestToken;
+        shown.McpAllowRemote = false;
+        LiveMcpFixture fx;
+        SnapshotInstanceJson(fx);
+        const int port = StartOnFreePort(fx, *app, &shown);
+        IM_CHECK(port != 0);
+        IM_CHECK_EQ(ToolsListStatus(port, kTestToken), 200);
+        for (int i = 0; i < smatchet::mcp::pure::kAuthFailureBurst; ++i) {
+            IM_CHECK_EQ(ToolsListStatus(port, "not-the-token"), 401);
+        }
+        // One failure is forgotten every few seconds, so more are sent until the limit is met.
+        int status = 401;
+        for (int i = 0; i < 5 && status == 401; ++i) {
+            status = ToolsListStatus(port, "not-the-token");
+        }
+        IM_CHECK_EQ(status, 429);
+        IM_CHECK_EQ(ToolsListStatus(port, nullptr), 401);
     };
 }
 
@@ -455,13 +504,210 @@ void RegisterAttachmentProxySiteTest(ImGuiTestEngine* engine) {
     };
 }
 
+struct SpawnTokenEnvGuard {
+    explicit SpawnTokenEnvGuard(const char* value) { SetSpawnTokenVar(value); }
+    ~SpawnTokenEnvGuard() { SetSpawnTokenVar(""); }
+};
+
+// Starts `host` the way a `--spawn` child starts: one MCP plugin, its token in the environment. Returns the port, or 0.
+int StartSpawnedHost(std::unique_ptr<PluginHost>& host, AppController& app, const TrackerConfig& cfg,
+                     const char* token) {
+    const int kCandidatePorts[] = {39847, 46901, 53011};
+    for (size_t p = 0; p < sizeof(kCandidatePorts) / sizeof(kCandidatePorts[0]); ++p) {
+        SetSpawnTokenVar(token);
+        host = std::make_unique<PluginHost>();
+        host->SetMcpPluginFactory(&McpPlugin::CreateStartingWith);
+        auto plugin = std::make_unique<McpPlugin>(kCandidatePorts[p]);
+        plugin->StartWith(cfg);
+        plugin->AcceptSpawnToken();
+        host->Register(std::move(plugin));
+        host->OnStart(app);
+        for (int i = 0; i < 300 && !host->GetMcpServerStatus().ServerRunning; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        if (host->GetMcpServerStatus().ServerRunning) {
+            return kCandidatePorts[p];
+        }
+        host->OnStop();
+    }
+    return 0;
+}
+
+// Drives the real restart: PluginHost replaces the plugin instance, so a token kept only in the old one is lost and
+// the parent process gets 401 for every later request, its quit included.
+void RegisterSpawnedRestartTest(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "McpLiveHttp", "SpawnedInstance_KeepsTokenAndEndpoint");
+
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        const char* const kSpawnToken = "bucket-e-spawn-token";
+        const char* const kConfiguredToken = "bucket-e-configured-token";
+        TrackerConfig cfg = ConfigManager::Load();
+        if (EnvironmentSetsBind() || !cfg.McpRequireTokenOnLoopback) {
+            ctx->LogInfo("SKIP: SMATCHET_MCP_ALLOW_REMOTE is set, or loopback needs no token here");
+            return;
+        }
+        cfg.McpAuthToken = kConfiguredToken; // the spawn token stands in for it, also after a restart
+        cfg.McpAllowRemote = false;
+        cfg.McpEnabled = true;
+
+        LiveMcpFixture fx; // restores the rig's instance.json after the host below stops
+        SnapshotInstanceJson(fx);
+        const SpawnTokenEnvGuard env("");
+        std::unique_ptr<PluginHost> host;
+        const int port = StartSpawnedHost(host, *app, cfg, kSpawnToken);
+        IM_CHECK(port != 0);
+        cfg.McpPort = port;
+        IM_CHECK_EQ(ToolsListStatus(port, kSpawnToken), 200);
+
+        // A setting that restarts the server.
+        cfg.McpAllowLuaExecution = !cfg.McpAllowLuaExecution;
+        host->SyncMcpPluginWithConfig(*app, cfg);
+        IM_CHECK_EQ(ToolsListStatus(port, kSpawnToken), 200);
+        IM_CHECK_EQ(ToolsListStatus(port, kConfiguredToken), 401);
+        IM_CHECK_EQ(ToolsListStatus(port, nullptr), 401);
+
+        // Off and on again.
+        cfg.McpEnabled = false;
+        host->SyncMcpPluginWithConfig(*app, cfg);
+        IM_CHECK(!host->GetMcpServerStatus().PluginRegistered);
+        cfg.McpEnabled = true;
+        host->SyncMcpPluginWithConfig(*app, cfg);
+        IM_CHECK_EQ(ToolsListStatus(port, kSpawnToken), 200);
+
+        // A different token configured since then wins.
+        cfg.McpAuthToken = kTestToken;
+        host->SyncMcpPluginWithConfig(*app, cfg);
+        IM_CHECK_EQ(ToolsListStatus(port, kTestToken), 200);
+        IM_CHECK_EQ(ToolsListStatus(port, kSpawnToken), 401);
+        cfg.McpAuthToken = kConfiguredToken;
+
+        // Launched with --ephemeral: the saved settings say MCP is off, on another port. The server stays put.
+        host->PinMcpEndpoint(port);
+        cfg.McpEnabled = false;
+        cfg.McpPort = port + 1;
+        host->SyncMcpPluginWithConfig(*app, cfg);
+        IM_CHECK_EQ(host->GetMcpServerStatus().ListenPort, port);
+        IM_CHECK_EQ(ToolsListStatus(port, kSpawnToken), 200);
+    };
+}
+
+// Holds a port the way another program would, so an MCP server on it cannot bind.
+class PortBlocker {
+  public:
+    explicit PortBlocker(int port) {
+        svr_.set_socket_options([](socket_t sock) {
+#if defined(_WIN32)
+            httplib::set_socket_opt(sock, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, 1);
+#else
+            httplib::set_socket_opt(sock, SOL_SOCKET, SO_REUSEADDR, 1);
+#endif
+        });
+        holds_ = svr_.bind_to_port("127.0.0.1", port);
+    }
+    ~PortBlocker() { Release(); }
+    bool Holds() const { return holds_; }
+    void Release() { svr_.stop(); }
+
+  private:
+    httplib::Server svr_;
+    bool holds_ = false;
+};
+
+// The launch port was busy. A pinned server cannot be turned off and on, so the next sync retries it; one that
+// listens is left alone.
+void RegisterPinnedBindRetryTest(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "McpLiveHttp", "SpawnedInstance_RetriesBusyPort");
+
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        TrackerConfig cfg = ConfigManager::Load();
+        if (app == nullptr || EnvironmentSetsBind() || !cfg.McpRequireTokenOnLoopback) {
+            ctx->LogInfo("SKIP: app not booted, SMATCHET_MCP_ALLOW_REMOTE is set, or loopback needs no token here");
+            return;
+        }
+        const char* const kSpawnToken = "bucket-e-spawn-token";
+        const int kPort = 41873;
+        cfg.McpAuthToken.clear();
+        cfg.McpAllowRemote = false;
+        cfg.McpEnabled = false; // the saved settings of a spawned instance
+        cfg.McpPort = kPort;
+
+        LiveMcpFixture fx; // restores the rig's instance.json after the host below stops
+        SnapshotInstanceJson(fx);
+        PortBlocker blocker(kPort);
+        IM_CHECK(blocker.Holds());
+
+        const SpawnTokenEnvGuard env(kSpawnToken);
+        int built = 0;
+        PluginHost host;
+        host.SetMcpPluginFactory([&built](int port, const TrackerConfig& live) {
+            ++built;
+            return McpPlugin::CreateStartingWith(port, live);
+        });
+        auto plugin = std::make_unique<McpPlugin>(kPort);
+        plugin->StartWith(cfg);
+        plugin->AcceptSpawnToken();
+        plugin->SetBindRetryForTest(1, std::chrono::milliseconds(10)); // reports the busy port after one try, not 30 s
+        host.Register(std::move(plugin));
+        host.PinMcpEndpoint(kPort);
+        host.OnStart(*app);
+        for (int i = 0; i < 500 && !host.GetMcpServerStatus().ListenEnded; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        IM_CHECK(host.GetMcpServerStatus().ListenEnded);
+
+        blocker.Release();
+        host.SyncMcpPluginWithConfig(*app, cfg);
+        IM_CHECK_EQ(built, 1);
+        IM_CHECK_EQ(ToolsListStatus(kPort, kSpawnToken), 200);
+
+        host.SyncMcpPluginWithConfig(*app, cfg);
+        IM_CHECK_EQ(built, 1);
+        host.OnStop();
+    };
+}
+
+// The instance running this test was itself launched with --ephemeral, and its profile has MCP off: saving that profile
+// must leave the server its parent talks to running.
+void RegisterEphemeralLaunchPinTest(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "McpLiveHttp", "SpawnedInstance_LaunchPinsEndpoint");
+
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        PluginHost* host = app != nullptr ? app->RuntimePluginHost() : nullptr;
+        if (host == nullptr || !g_ui.ephemeralSession) {
+            ctx->LogInfo("SKIP: not an --ephemeral launch");
+            return;
+        }
+        const int port = host->GetMcpServerStatus().ListenPort;
+        TrackerConfig cfg = ConfigManager::Load();
+        cfg.McpEnabled = false;
+        host->SyncMcpPluginWithConfig(*app, cfg);
+        const McpServerStatus after = host->GetMcpServerStatus();
+        cfg.McpEnabled = true; // when the pin is broken, give the parent its server back so it can still quit us
+        cfg.McpPort = port;
+        host->SyncMcpPluginWithConfig(*app, cfg);
+        IM_CHECK(after.ServerRunning);
+        IM_CHECK_EQ(after.ListenPort, port);
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterMcpLiveHttpAuthTests(ImGuiTestEngine* engine) {
     RegisterLiveHttpAuthTest(engine);
     RegisterStartWithTest(engine);
     RegisterSpawnTokenTest(engine);
+    RegisterWrongTokenLimitTest(engine);
     RegisterAttachmentProxySiteTest(engine);
+    RegisterSpawnedRestartTest(engine);
+    RegisterPinnedBindRetryTest(engine);
+    RegisterEphemeralLaunchPinTest(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS && SMATCHET_WITH_MCP

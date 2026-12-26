@@ -19,7 +19,7 @@
 // TicketFieldEditor.cpp; SmatchetTest_RenderTextInlineEdit (declared in TicketFieldEditor_detail.h,
 // SMATCHET_BUILD_UI_TESTS-only) is a thin external-linkage forwarder onto it. The GuiFunc below
 // calls that forwarder every frame the cell is "editing", exactly as RenderTextEditor's editing
-// branch does in production — so the duration widget, the popup, the dirty-check, and the
+// branch does in production — so the duration widget, its list, the dirty-check, and the
 // session-end logic are all the REAL code. The only thing the test owns is the per-frame call site
 // (which is a 1:1 mirror of RenderTextEditor.cpp:602-604) and the observation of the caller-owned
 // pendingEdits vector (the exact vector the production caller passes and later drains to the PUT
@@ -35,6 +35,7 @@
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
+#include "GridListEdit.h"              // FinishClosed: the grid step that sends a closed dropdown's ticks
 #include "TicketFieldEditor.h"         // RenderFieldCell: the touch cases draw whole cells
 #include "TicketFieldEditor_detail.h"  // SmatchetTest_RenderTextInlineEdit forwarder
 #include "TicketFieldEditor_Worklog.h" // the worklog dialog + its test snapshot
@@ -42,6 +43,7 @@
 
 #include "AppController.h"                         // IAppThreading for the dialog's worker; IssueCreateResult
 #include "CachedTicketTypes.h"                     // CachedTicket
+#include "DictationInsertionRouter.h"              // speaks into the text cell
 #include "DraftStore.h"                            // the entry the worklog dialog keeps
 #include "Commands/Scenarios/UiTestScenario.h"     // SmatchetActiveUiTestAppController
 #include "GridPane.h"                              // the pane the harness draws the dialog in
@@ -55,7 +57,10 @@
 #include "Tracker/TrackerGridFieldDisplay.h"       // TrackerGridFieldAsyncState
 #include "Tracker/TrackerFieldValueParseExplain.h" // the dialog and the field explain a bad time with it
 #include "TrackerFieldSchema.h"                    // TrackerField
-#include "Ui/SmatchetToast.h"                      // the toast a save result goes to when no dialog shows it
+#include "FakeTrackerClient.h"                     // a tracker per pane
+#include "SmatchetLocalization.h"
+#include "Ui/TextCapPure.h"   // the cap of a growing text field
+#include "Ui/SmatchetToast.h" // the toast a save result goes to when no dialog shows it
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -72,6 +77,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 extern "C" void SmatchetUiTestMarkKeybindingsDirty(); // Ui/SmatchetUI_Keybindings.cpp, UI-test builds only
@@ -126,21 +132,22 @@ void StartEditing(const std::string& currentValue) {
 bool IsEditing() { return g_state.state.IsEditingField(kIssueId, kFieldId); }
 
 // GuiFunc — mirrors RenderTextEditor.cpp's editing branch (lines 602-604): while the cell is in
-// the editing state, draw the REAL inline editor. A trailing dummy button gives the TestFunc a
+// the editing state, draw the REAL inline editor. A dummy button above it gives the TestFunc a
 // concrete "other cell" to click for the focus-loss / click-away gesture.
 void DrawDurationEditorHarness(ImGuiTestContext* ctx) {
     auto* s = static_cast<DurationEditState*>(ctx->Test->UserData);
     ImGui::SetNextWindowSize(ImVec2(420, 160), ImGuiCond_Appearing);
     if (ImGui::Begin("SmatchetTest::DurationInlineEdit", nullptr,
                      ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings)) {
+        // Above the editor: the suggestions list opens below it and must not cover the "other cell".
+        if (ImGui::Button("Elsewhere##other_cell")) {
+            ++s->elsewhereClicks;
+        }
         if (s->state.IsEditingField(kIssueId, kFieldId)) {
             // THE PRODUCTION CALL — duration widget, popup, dirty-check, session-end logic.
             SmatchetTest_RenderTextInlineEdit(s->ticket, s->field, s->state, s->pendingEdits);
         } else {
             ImGui::TextUnformatted("(not editing)");
-        }
-        if (ImGui::Button("Elsewhere##other_cell")) {
-            ++s->elsewhereClicks;
         }
     }
     ImGui::End();
@@ -149,17 +156,11 @@ void DrawDurationEditorHarness(ImGuiTestContext* ctx) {
 const char* kElsewhereRef = "Elsewhere##other_cell";
 
 // Drive the focus-loss / click-away gesture until the edit session ends, or the frame budget is
-// spent. The duration field opens its suggestions popup on the first activation of an EMPTY buffer;
-// the first click then lands on the popup (closing it, NOT committing — the production refocus
-// branch), so a single click is not always enough. Re-click "Elsewhere" each iteration until the
+// spent. The caret needs a frame or two to reach the field, and a click before that does not end the
+// edit, so a single click is not always enough. Re-click "Elsewhere" each iteration until the
 // editor closes (IsEditing() == false). Returns true if the session ended within the budget.
 bool ClickAwayUntilEnded(ImGuiTestContext* ctx, int maxAttempts = 12) {
     for (int i = 0; i < maxAttempts && IsEditing(); ++i) {
-        // MouseMove + MouseClick (geometry) rather than ItemClick (by ref): when the suggestions
-        // popup is open over an empty cell it occludes the "Elsewhere" button, and a ref-based
-        // ItemClick errors the context on the occlusion. A geometric click hits the button rect
-        // regardless and, on the popup-open frame, lands on the popup first (closing it) — exactly
-        // the production refocus-vs-commit sequence — so we re-attempt until the session ends.
         ctx->MouseMove(kElsewhereRef);
         ctx->MouseClick(0);
         ctx->Yield();
@@ -196,9 +197,8 @@ void RegisterExitEmptyUnchangedNoCommit(ImGuiTestEngine* engine) {
 // B. Open an EMPTY editor, type a value, COMMIT → exactly one edit with the typed value.
 // ============================================================================
 // The commit-side complement that proves the no-commit assertions (A/C/D) are not vacuous: a
-// genuine change DOES queue exactly one edit carrying the typed value. Typing into an empty duration
-// cell reliably fills the buffer via the widget's type-to-edit splice (the empty cell opens the
-// suggestions popup; the splice routes the printable chars into the buffer and closes it). The
+// genuine change DOES queue exactly one edit carrying the typed value. The suggestions list is up over
+// an empty cell and leaves the caret in the field. The
 // commit gesture is Enter (EnterReturnsTrue) — the deterministic submit for the duration widget,
 // whose focus self-management makes a synthetic pure-focus-loss commit unreliable in the headless
 // engine (see the residue NOTE at the end of this file).
@@ -213,8 +213,7 @@ void RegisterChangeThenCommit(ImGuiTestEngine* engine) {
         ctx->Yield();
         ctx->Yield();
 
-        // Editor auto-focuses; type straight into it. The empty-cell suggestions popup's
-        // type-to-edit splice routes the chars into the buffer.
+        // Editor auto-focuses; type straight into it.
         ctx->KeyChars("2h");
         ctx->Yield();
         ctx->Yield();
@@ -236,6 +235,36 @@ void RegisterChangeThenCommit(ImGuiTestEngine* engine) {
             if (!e.Values.empty()) {
                 IM_CHECK_STR_EQ(e.Values.front().c_str(), "2h");
             }
+        }
+    };
+}
+
+// A refresh that replaces the value under the open editor: the edit records the value it opened on, which the offline
+// replay compares with the server (ADR-0016), and apart from it the value it replaces.
+void RegisterRefreshUnderEditorKeepsBase(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DurationInlineEdit", "RefreshUnderTheEditor_KeepsTheOpeningBase");
+    t->UserData = &g_state;
+    t->GuiFunc = [](ImGuiTestContext* ctx) { DrawDurationEditorHarness(ctx); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        for (const bool refreshed : {false, true}) {
+            ResetFixture(/*seedValue=*/"");
+            StartEditing(/*currentValue=*/"");
+            ctx->SetRef("SmatchetTest::DurationInlineEdit");
+            ctx->Yield(2);
+            ctx->KeyChars("2h");
+            ctx->Yield(2);
+            if (refreshed) {
+                g_state.ticket.fieldValues[kFieldId] = "5h";
+            }
+            ctx->KeyPress(ImGuiKey_Enter);
+            ctx->Yield(2);
+            IM_CHECK(!IsEditing());
+            IM_CHECK_EQ(static_cast<int>(g_state.pendingEdits.size()), 1);
+            const PendingFieldEdit& e = g_state.pendingEdits.front();
+            IM_CHECK_NO_RET(e.HasOriginalValue);
+            IM_CHECK_STR_EQ_NO_RET(e.OriginalValue.c_str(), "");
+            IM_CHECK_EQ_NO_RET(e.HasReplacedValue, refreshed);
+            IM_CHECK_STR_EQ_NO_RET(e.ReplacedValue.c_str(), refreshed ? "5h" : "");
         }
     };
 }
@@ -274,8 +303,8 @@ void RegisterEscapeCancelsNoCommit(ImGuiTestEngine* engine) {
 // so there is NO raw-vs-formatted split. The two invariants under test are the real remaining bugs:
 //   - bug "stuck editor" (focus-loss must END an UNCHANGED duration edit): the duration widget's
 //     deactivation now flows through IsItemDeactivated() (not ...AfterEdit, which fires only after a
-//     real edit). An existing value opens with NO auto-popup, so a single click-away deactivates the
-//     input and ends the session. NO Escape fallback here — the IM_CHECK(!IsEditing()) below has
+//     real edit). A click away, which may first close the suggestions popup, ends the
+//     session. NO Escape fallback here — the IM_CHECK(!IsEditing()) below has
 //     teeth: against the pre-fix ...AfterEdit it stays open and FAILS.
 //   - bug "no-op PUT" (unchanged value must NEVER commit): the dirty check (valueChanged) keeps the
 //     session-end from queuing an edit.
@@ -299,21 +328,324 @@ void RegisterUnchangedExistingValueNoCommit(ImGuiTestEngine* engine) {
     };
 }
 
+// ============================================================================
+// D8. A stored duration longer than the editor's fixed buffer: its cut copy is never committed.
+// ============================================================================
+void RegisterTooLongStoredValueNeverCommits(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DurationInlineEdit", "TooLongStoredValue_NeverCommits");
+    t->UserData = &g_state;
+    t->GuiFunc = [](ImGuiTestContext* ctx) { DrawDurationEditorHarness(ctx); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        std::string stored = "1h";
+        while (stored.size() < 600) {
+            stored += " 1h";
+        }
+        ctx->SetRef("SmatchetTest::DurationInlineEdit");
+        for (const bool enter : {true, false}) {
+            ResetFixture(stored);
+            StartEditing(stored);
+            ctx->Yield(2);
+            IM_CHECK(IsEditing());
+            // A sync shortens the stored value meanwhile: what counts is the value the editor was opened on.
+            g_state.ticket.fieldValues[kFieldId] = "2h";
+            ctx->Yield(2);
+            if (enter) {
+                IM_CHECK(ImGui::GetActiveID() != 0);
+                ctx->KeyPress(ImGuiKey_Enter);
+                ctx->Yield(2);
+            } else {
+                IM_CHECK(ClickAwayUntilEnded(ctx));
+            }
+            IM_CHECK(!IsEditing());
+            IM_CHECK_EQ(static_cast<int>(g_state.pendingEdits.size()), 0);
+        }
+    };
+}
+
+// The suggestions list row that reads `text`, in whichever window shows it. Zero when no list shows it.
+ImGuiID SuggestionRow(ImGuiTestContext* ctx, const char* text) {
+    // The ids first: looking one up yields frames, and a frame may reorder or grow the window list.
+    std::vector<ImGuiID> candidates;
+    for (const ImGuiWindow* w : GImGui->Windows) {
+        if (w->Active && std::string(w->Name) != "SmatchetTest::DurationInlineEdit") {
+            candidates.push_back(ImHashStr(text, 0, w->ID));
+        }
+    }
+    for (const ImGuiID id : candidates) {
+        if (ctx->ItemInfo(id, ImGuiTestOpFlags_NoError).ID != 0) {
+            return id;
+        }
+    }
+    return 0;
+}
+
+bool ClickSuggestionRow(ImGuiTestContext* ctx, const char* text) {
+    const ImGuiID id = SuggestionRow(ctx, text);
+    if (id == 0) {
+        return false;
+    }
+    ctx->MouseMoveToPos(ctx->ItemInfo(id).RectClipped.GetCenter());
+    ctx->MouseClick(0);
+    ctx->Yield(6); // the caret goes back to the field over the next frames
+    return true;
+}
+
+// D2. Down in the field opens the suggestions; clicking one puts it in the field, keeps the cell open and commits
+// nothing until Enter.
+void RegisterPickSuggestionThenCommit(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DurationInlineEdit", "PickSuggestion_FillsField_EnterCommits");
+    t->UserData = &g_state;
+    t->GuiFunc = [](ImGuiTestContext* ctx) { DrawDurationEditorHarness(ctx); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const std::vector<std::string> offered = g_ui.cfg.DurationSuggestions;
+        IM_CHECK(!offered.empty());
+        ResetFixture("");
+        StartEditing("");
+        ctx->SetRef("SmatchetTest::DurationInlineEdit");
+        ctx->Yield(4);
+        if (SuggestionRow(ctx, offered.back().c_str()) == 0) {
+            ctx->KeyPress(ImGuiKey_DownArrow);
+            ctx->Yield(3);
+        }
+        IM_CHECK(ClickSuggestionRow(ctx, offered.back().c_str()));
+        IM_CHECK(IsEditing());
+        IM_CHECK_STR_EQ(g_state.state.EditBuffer, offered.back().c_str());
+        IM_CHECK_EQ(static_cast<int>(g_state.pendingEdits.size()), 0);
+
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(3);
+        IM_CHECK(!IsEditing());
+        IM_CHECK_EQ(static_cast<int>(g_state.pendingEdits.size()), 1);
+        IM_CHECK_EQ(static_cast<int>(g_state.pendingEdits[0].Values.size()), 1);
+        IM_CHECK_STR_EQ(g_state.pendingEdits[0].Values[0].c_str(), offered.back().c_str());
+    };
+}
+
+// Sets the configured suggestions for one test.
+class SuggestionsForTest {
+  public:
+    explicit SuggestionsForTest(std::vector<std::string> suggestions) : m_Before(g_ui.cfg.DurationSuggestions) {
+        g_ui.cfg.DurationSuggestions = std::move(suggestions);
+    }
+    ~SuggestionsForTest() { g_ui.cfg.DurationSuggestions = m_Before; }
+    SuggestionsForTest(const SuggestionsForTest&) = delete;
+    SuggestionsForTest& operator=(const SuggestionsForTest&) = delete;
+
+  private:
+    std::vector<std::string> m_Before;
+};
+
+// D3. The list follows the typed text while the caret stays in the field, and the arrows and Enter pick from it
+// (audit #46).
+void RegisterSuggestionsFollowTyping(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DurationInlineEdit", "Suggestions_FollowTypingWithoutTakingTheCaret");
+    t->UserData = &g_state;
+    t->GuiFunc = [](ImGuiTestContext* ctx) { DrawDurationEditorHarness(ctx); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const SuggestionsForTest suggestions({"15m", "1h", "1h 30m", "2h"});
+        ResetFixture("");
+        StartEditing("");
+        ctx->SetRef("SmatchetTest::DurationInlineEdit");
+        ctx->Yield(4);
+        IM_CHECK_NO_RET(SuggestionRow(ctx, "15m") != 0);
+        IM_CHECK_NO_RET(SuggestionRow(ctx, "2h") != 0);
+        const ImGuiID field = GImGui->ActiveId;
+        IM_CHECK(field != 0);
+
+        ctx->KeyChars("1");
+        ctx->KeyChars("h");
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(SuggestionRow(ctx, "1h 30m") != 0);
+        IM_CHECK_NO_RET(SuggestionRow(ctx, "2h") == 0);
+        IM_CHECK_EQ_NO_RET(GImGui->ActiveId, field);
+        ctx->KeyChars(" 3"); // typing goes on in the field with the list up
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(g_state.state.EditBuffer, "1h 3");
+
+        ctx->KeyPress(ImGuiKey_DownArrow);
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(2);
+        IM_CHECK(IsEditing()); // Enter took the row, not the edit
+        IM_CHECK_STR_EQ_NO_RET(g_state.state.EditBuffer, "1h 30m");
+        IM_CHECK_EQ_NO_RET(GImGui->ActiveId, field);
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(!IsEditing());
+        IM_CHECK_EQ(static_cast<int>(g_state.pendingEdits.size()), 1);
+        IM_CHECK_STR_EQ_NO_RET(g_state.pendingEdits[0].Values[0].c_str(), "1h 30m");
+    };
+}
+
+// D4. A list longer than it shows scrolls with the arrows. Esc closes the list first, then cancels the edit.
+void RegisterSuggestionsScrollAndEsc(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DurationInlineEdit", "Suggestions_LongListScrolls_EscClosesItFirst");
+    t->UserData = &g_state;
+    t->GuiFunc = [](ImGuiTestContext* ctx) { DrawDurationEditorHarness(ctx); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        std::vector<std::string> many;
+        for (int i = 1; i <= 14; ++i) {
+            many.push_back(std::to_string(i) + "h");
+        }
+        const SuggestionsForTest suggestions(many);
+        ResetFixture("");
+        StartEditing("");
+        ctx->SetRef("SmatchetTest::DurationInlineEdit");
+        ctx->Yield(4);
+        ctx->KeyPress(ImGuiKey_DownArrow, 14);
+        ctx->Yield(3);
+        const ImGuiID last = SuggestionRow(ctx, "14h");
+        IM_CHECK(last != 0);
+        IM_CHECK_GT_NO_RET(ctx->ItemInfo(last).RectClipped.GetHeight(), 4.0f);
+
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(2);
+        IM_CHECK(IsEditing());
+        IM_CHECK_NO_RET(SuggestionRow(ctx, "14h") == 0);
+        IM_CHECK_STR_EQ_NO_RET(g_state.state.EditBuffer, "");
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(!IsEditing());
+        IM_CHECK_EQ_NO_RET(static_cast<int>(g_state.pendingEdits.size()), 0);
+    };
+}
+
+// The suggestions list window, while one is up.
+ImGuiWindow* SuggestionsWindow() {
+    for (ImGuiWindow* w : GImGui->Windows) {
+        if (w->Active && std::strncmp(w->Name, "##duration_suggestions_", 23) == 0) {
+            return w;
+        }
+    }
+    return nullptr;
+}
+
+// Presses the left button at `pos` for a few frames, as a hand does.
+void PressAt(ImGuiTestContext* ctx, const ImVec2& pos) {
+    ctx->MouseMoveToPos(pos);
+    ctx->MouseDown(0);
+    ctx->Yield(3);
+    ctx->MouseUp(0);
+    ctx->Yield(3);
+}
+
+// D5. The list button opens and closes the list, a press on it or beside the rows keeps the edit and gives the caret
+// back, and a press elsewhere still ends the edit.
+void RegisterSuggestionsButton(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DurationInlineEdit", "Suggestions_ButtonAndPaddingKeepTheEdit");
+    t->UserData = &g_state;
+    t->GuiFunc = [](ImGuiTestContext* ctx) { DrawDurationEditorHarness(ctx); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        std::vector<std::string> many;
+        for (int i = 1; i <= 14; ++i) {
+            many.push_back(std::to_string(i) + "h");
+        }
+        const SuggestionsForTest suggestions(many);
+        ResetFixture("3h");
+        StartEditing("3h");
+        ctx->SetRef("SmatchetTest::DurationInlineEdit");
+        ctx->Yield(4);
+        const ImGuiID field = GImGui->ActiveId;
+        IM_CHECK(field != 0);
+        const ImRect box = ctx->ItemInfo(field).RectFull;
+        const ImVec2 button(box.Max.x + 12.0f, box.GetCenter().y);
+        IM_CHECK(SuggestionsWindow() != nullptr); // the edit opened it
+        PressAt(ctx, button);
+        IM_CHECK_NO_RET(SuggestionsWindow() == nullptr);
+        IM_CHECK(IsEditing());
+        IM_CHECK_EQ_NO_RET(GImGui->ActiveId, field);
+
+        PressAt(ctx, button);
+        IM_CHECK(SuggestionsWindow() != nullptr);
+        IM_CHECK_EQ_NO_RET(GImGui->ActiveId, field);
+
+        // The scrollbar, then a press on the button that is let go elsewhere.
+        const ImRect bar = ImGui::GetWindowScrollbarRect(SuggestionsWindow(), ImGuiAxis_Y);
+        PressAt(ctx, bar.GetCenter());
+        IM_CHECK(IsEditing());
+        IM_CHECK_NO_RET(SuggestionsWindow() != nullptr);
+        IM_CHECK_EQ_NO_RET(GImGui->ActiveId, field);
+        ctx->MouseMoveToPos(button);
+        ctx->MouseDown(0);
+        ctx->Yield(2);
+        ctx->MouseMoveToPos(ImVec2(box.Min.x + 10.0f, box.Min.y - 60.0f));
+        ctx->MouseUp(0);
+        ctx->Yield(3);
+        IM_CHECK(IsEditing());
+        IM_CHECK_EQ_NO_RET(GImGui->ActiveId, field);
+        IM_CHECK_STR_EQ_NO_RET(g_state.state.EditBuffer, "3h");
+
+        IM_CHECK_NO_RET(ClickAwayUntilEnded(ctx));
+        IM_CHECK_NO_RET(SuggestionsWindow() == nullptr);
+        IM_CHECK_EQ_NO_RET(static_cast<int>(g_state.pendingEdits.size()), 0);
+    };
+}
+
+// D6. A press elsewhere while the caret is on its way back from the list ends the edit.
+void RegisterPressWhileCaretReturns(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DurationInlineEdit", "Suggestions_PressElsewhereWhileTheCaretReturnsEnds");
+    t->UserData = &g_state;
+    t->GuiFunc = [](ImGuiTestContext* ctx) { DrawDurationEditorHarness(ctx); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const SuggestionsForTest suggestions({"15m", "1h"});
+        ResetFixture("3h");
+        StartEditing("3h");
+        ctx->SetRef("SmatchetTest::DurationInlineEdit");
+        ctx->Yield(4);
+        const ImRect box = ctx->ItemInfo(GImGui->ActiveId).RectFull;
+        const ImVec2 elsewhere = ctx->ItemInfo(kElsewhereRef).RectFull.GetCenter();
+        ctx->MouseMoveToPos(ImVec2(box.Max.x + 12.0f, box.GetCenter().y));
+        ctx->MouseDown(0);
+        ctx->MouseMoveToPos(elsewhere);
+        IM_CHECK(IsEditing());
+        ctx->MouseUp(0); // asks for the caret; the next press comes before it is back
+        ctx->MouseDown(0);
+        ctx->Yield(3);
+        ctx->MouseUp(0);
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(!IsEditing());
+        IM_CHECK_EQ_NO_RET(static_cast<int>(g_state.pendingEdits.size()), 0);
+    };
+}
+
+// D7. A typed character that opens the cell already narrows the list (type-to-edit), and Esc then closes the list
+// before it drops the text.
+void RegisterSuggestionsTypedOpen(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DurationInlineEdit", "Suggestions_TypedOpenIsNarrowed");
+    t->UserData = &g_state;
+    t->GuiFunc = [](ImGuiTestContext* ctx) { DrawDurationEditorHarness(ctx); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const SuggestionsForTest suggestions({"15m", "30m", "2h", "2h 30m"});
+        ResetFixture("1h");
+        g_state.state.StartEditingFieldWithText(kIssueId, kFieldId, "1h", "2");
+        ctx->SetRef("SmatchetTest::DurationInlineEdit");
+        ctx->Yield(4);
+        IM_CHECK_NO_RET(SuggestionRow(ctx, "2h 30m") != 0);
+        IM_CHECK_NO_RET(SuggestionRow(ctx, "15m") == 0);
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(2);
+        IM_CHECK(IsEditing());
+        IM_CHECK_NO_RET(SuggestionsWindow() == nullptr);
+        IM_CHECK_STR_EQ_NO_RET(g_state.state.EditBuffer, "2");
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(!IsEditing());
+        IM_CHECK_EQ_NO_RET(static_cast<int>(g_state.pendingEdits.size()), 0);
+    };
+}
+
 // NOTE on the two duration gestures NOT covered as bucket-E here:
 //   - Pure FOCUS-LOSS commit of a *changed* duration value, and
 //   - In-place EDIT (backspace/replace) of an existing duration value,
-// both fight the duration widget's per-frame focus self-management (needRepositionAndFocus +
-// type-to-edit splice + deselect-on-open caret reset) when driven by synthetic engine input, so
-// they cannot be driven deterministically without product changes. The COMMIT path itself is
-// proven by case B (type → Enter), and the no-op/no-PUT + session-end invariants (the three fixed
-// bugs) are fully covered by A/C/D. The pure DECISION logic for those gestures is already covered
-// by tests/Core/TicketFieldEditorCommitPolicyPure.test.cpp.
+// both were not drivable with synthetic engine input while the suggestions were a popup that took the caret. The COMMIT
+// path itself is proven by case B (type → Enter), and the no-op/no-PUT + session-end invariants (the three fixed bugs)
+// are fully covered by A/C/D. The pure DECISION logic for those gestures is already covered by
+// tests/Core/TicketFieldEditorCommitPolicyPure.test.cpp.
 
 // ============================================================================
 // Worklog dialog keyboard contract (TicketFieldEditor_Worklog.cpp)
 // ============================================================================
-// The dialog is the other user of the duration field, and it steers that field's private popup state
-// to keep the caret in Time spent on open (PrimeTimeSpentFocus). These cases drive the REAL dialog:
+// The dialog is the other user of the duration field, and it tells that field to keep its list closed
+// while the caret lands in Time spent on open (PrimeTimeSpentFocus). These cases drive the REAL dialog:
 // the caret on open, Enter in Time spent, Ctrl+Enter from any field, and Esc. The save goes to a
 // recording IAppTicketMutations, so a test counts saves and reads what was sent without a tracker.
 
@@ -351,6 +683,10 @@ class RecordingWorklogMutations final : public IAppTicketMutations {
         if (it != m_PaneSites.end()) {
             target.BackendKey = it->second;
         }
+        const auto backend = m_PaneBackends.find(paneId);
+        if (backend != m_PaneBackends.end()) {
+            target.Backend = backend->second;
+        }
         return target;
     }
     PendingActionSubmitResult SubmitFieldEditOrQueue(const PendingActionTarget&, const std::string&,
@@ -381,7 +717,7 @@ class RecordingWorklogMutations final : public IAppTicketMutations {
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
         PendingActionSubmitResult result;
-        result.K = PendingActionSubmitResult::Kind::Sent;
+        result.K = m_Fail.load() ? PendingActionSubmitResult::Kind::Failed : PendingActionSubmitResult::Kind::Sent;
         return result;
     }
     std::int64_t QueueCreateOffline(const IssueDraft&) override { return 0; }
@@ -406,10 +742,17 @@ class RecordingWorklogMutations final : public IAppTicketMutations {
     /// SetFocusedPane. Reset leaves them alone.
     void SetPaneSite(const std::string& paneId, const std::string& backendKey) { m_PaneSites[paneId] = backendKey; }
     void ClearPaneSites() { m_PaneSites.clear(); }
+    /// The tracker client of a named pane. UI-thread only, like SetPaneSite.
+    void SetPaneBackend(const std::string& paneId, std::shared_ptr<ITrackerBackend> backend) {
+        m_PaneBackends[paneId] = std::move(backend);
+    }
+    void ClearPaneBackends() { m_PaneBackends.clear(); }
     /// The last connectivity probe, as the controller reports it. Reset puts it back to reachable.
     void SetConnectivity(TrackerConnectivityState state) { m_Connectivity.store(state); }
     /// While held, a submit stays "in flight" (the worker waits) so a test can act during the save.
     void SetHold(bool hold) { m_Hold.store(hold); }
+    /// The tracker turns the next submits down. Reset ends it.
+    void SetFail(bool fail) { m_Fail.store(fail); }
     std::vector<Call> Calls() const {
         std::lock_guard<std::mutex> lock(m_Mutex);
         return m_Calls;
@@ -417,6 +760,7 @@ class RecordingWorklogMutations final : public IAppTicketMutations {
     int CallCount() const { return static_cast<int>(Calls().size()); }
     void Reset() {
         m_Hold.store(false);
+        m_Fail.store(false);
         m_Connectivity.store(TrackerConnectivityState::AuthenticatedReachable);
         std::lock_guard<std::mutex> lock(m_Mutex);
         m_Calls.clear();
@@ -426,10 +770,12 @@ class RecordingWorklogMutations final : public IAppTicketMutations {
     mutable std::mutex m_Mutex;
     std::vector<Call> m_Calls;
     std::atomic<bool> m_Hold{false};
+    std::atomic<bool> m_Fail{false};
     std::atomic<TrackerConnectivityState> m_Connectivity{TrackerConnectivityState::AuthenticatedReachable};
     std::string m_FocusedPaneId;
     std::string m_BackendKey;
     std::map<std::string, std::string> m_PaneSites;
+    std::map<std::string, std::shared_ptr<ITrackerBackend>> m_PaneBackends;
 };
 
 // TU-lifetime: the dialog's worker keeps a pointer to the facet until its submit returns.
@@ -577,13 +923,18 @@ bool WaitForCaretInTimeSpent(ImGuiTestContext* ctx) {
 
 ImGuiTest* RegisterWorklogDialogTest(ImGuiTestEngine* engine, const char* name) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "DurationInlineEdit", name);
-    t->GuiFunc = [](ImGuiTestContext* ctx) { DrawWorklogDialogHarness(ctx); };
+    t->GuiFunc = [](ImGuiTestContext* ctx) {
+        if (ctx->IsFirstGuiFrame()) {
+            smatchet::recents::BeginSharedTestScope(); // a save remembers its values; not in the user's own list
+        }
+        DrawWorklogDialogHarness(ctx);
+    };
+    t->TeardownFunc = [](ImGuiTestContext*) { smatchet::recents::EndSharedTestScope(); };
     return t;
 }
 
 // E. The dialog opens with the caret in Time spent and nothing on top of it, so typing lands there.
-// Fails if PrimeTimeSpentFocus and the duration field's last-active storage key drift apart: the
-// suggestions popup would open over the field and take the keyboard.
+// Fails if PrimeTimeSpentFocus stops keeping the suggestions list closed for a caret the dialog placed.
 void RegisterWorklogOpensWithCaretInTimeSpent(ImGuiTestEngine* engine) {
     ImGuiTest* t = RegisterWorklogDialogTest(engine, "WorklogDialog_OpensWithCaretInTimeSpent");
     t->TestFunc = [](ImGuiTestContext* ctx) {
@@ -1148,6 +1499,88 @@ void RegisterWorklogSubmitOnOneSiteLeavesTheOther(ImGuiTestEngine* engine) {
         }
     };
 }
+
+// U. A description longer than the old 1,024-byte box is sent whole (audit #36).
+void RegisterWorklogLongDescription(ImGuiTestEngine* engine) {
+    ImGuiTest* t = RegisterWorklogDialogTest(engine, "WorklogDialog_LongDescriptionIsSentWhole");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!OpenWorklogDialogForTest(ctx)) {
+            return;
+        }
+        IM_CHECK_NO_RET(WaitForCaretInTimeSpent(ctx));
+        ctx->KeyChars("1h");
+        ImGuiWindow* dialog = WorklogDialogOnTop();
+        IM_CHECK_NO_RET(dialog != nullptr);
+        if (dialog != nullptr) {
+            const std::string text = std::string(3000, 'd') + "\nend";
+            ctx->SetRef(dialog->ID);
+            ctx->ItemClick("##WorklogDesc");
+            ImGui::SetClipboardText(text.c_str());
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_V);
+            ctx->Yield(2);
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+            IM_CHECK_NO_RET(WorklogYieldUntil(ctx, 300, []() { return !GetWorklogDialogSnapshotForTests().Active; }));
+            const std::vector<RecordingWorklogMutations::Call> calls = g_worklogMutations.Calls();
+            IM_CHECK_NO_RET(calls.size() == 1 && calls.front().Description == text);
+        }
+        CloseWorklogDialog(ctx);
+    };
+}
+
+// V. What a worklog used comes back as chips on the next one: a duration fills Time spent and lowers Time remaining, a
+// description goes under what is typed. Another tracker site has its own (audit #47).
+void RegisterWorklogRecentChips(ImGuiTestEngine* engine) {
+    ImGuiTest* t = RegisterWorklogDialogTest(engine, "WorklogDialog_RecentValuesAreChips");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const char* const timeChip = "worklog_recent_times/$$0/##chip";
+        const char* const descriptionChip = "worklog_recent_descriptions/$$0/##chip";
+        const auto dialogRef = [ctx] {
+            ImGuiWindow* dialog = WorklogDialogOnTop();
+            IM_CHECK_NO_RET(dialog != nullptr);
+            ctx->SetRef(dialog != nullptr ? dialog->ID : 0);
+            return dialog != nullptr;
+        };
+        if (OpenWorklogDialogForTest(ctx) && WaitForCaretInTimeSpent(ctx) && dialogRef()) {
+            IM_CHECK_NO_RET(!ctx->ItemExists(timeChip)); // nothing logged yet, so no row
+            ctx->KeyChars("45m");
+            ctx->ItemClick("##WorklogDesc");
+            ctx->KeyChars("Code review ");    // remembered without the space
+            g_worklogMutations.SetFail(true); // a worklog the tracker turned down is not remembered
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+            IM_CHECK_NO_RET(
+                WorklogYieldUntil(ctx, 300, []() { return !GetWorklogDialogSnapshotForTests().ErrorMsg.empty(); }));
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(!ctx->ItemExists(timeChip));
+            g_worklogMutations.SetFail(false);
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+            IM_CHECK_NO_RET(WorklogYieldUntil(ctx, 300, []() { return !GetWorklogDialogSnapshotForTests().Active; }));
+        }
+        if (OpenWorklogDialogForTest(ctx) && WaitForCaretInTimeSpent(ctx) && dialogRef()) {
+            ctx->KeyPress(ImGuiKey_Tab); // the chips are not on the Tab path
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(GImGui->NavId != ctx->GetID(timeChip));
+            ctx->ItemClick(timeChip);
+            ctx->Yield(2);
+            IM_CHECK_STR_EQ_NO_RET(GetWorklogDialogSnapshotForTests().TimeSpent.c_str(), "45m");
+            IM_CHECK_STR_EQ_NO_RET(GetWorklogDialogSnapshotForTests().TimeRemaining.c_str(), "3h 15m");
+            ctx->ItemClick("##WorklogDesc");
+            ctx->KeyChars("Mine");
+            ctx->ItemClick(descriptionChip);
+            ctx->Yield(2);
+            IM_CHECK_STR_EQ_NO_RET(GetWorklogDialogSnapshotForTests().Description.c_str(), "Mine\nCode review");
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+            IM_CHECK_NO_RET(WorklogYieldUntil(ctx, 300, []() { return !GetWorklogDialogSnapshotForTests().Active; }));
+            const std::vector<RecordingWorklogMutations::Call> calls = g_worklogMutations.Calls();
+            IM_CHECK_NO_RET(calls.size() == 1 && calls.front().TimeSpent == "45m" &&
+                            calls.front().Description == "Mine\nCode review");
+        }
+        if (OpenWorklogDialogForTest(ctx, /*keepDrafts=*/false, kWorklogOtherSiteKey) && dialogRef()) {
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(!ctx->ItemExists(timeChip));
+        }
+        CloseWorklogDialog(ctx);
+    };
+}
 } // namespace
 
 // ============================================================================
@@ -1205,6 +1638,143 @@ static void RegisterTextCellCtrlTab(ImGuiTestEngine* engine) {
 
         IM_CHECK(g_state.state.IsEditingField(kIssueId, kTextFieldId));
         IM_CHECK_EQ(static_cast<int>(g_state.pendingEdits.size()), 0);
+    };
+}
+
+static void StartTextCell(ImGuiTestContext* ctx, const std::string& value) {
+    ResetFixture(/*seedValue=*/"");
+    g_state.field.Id = kTextFieldId;
+    g_state.field.Name = "Summary";
+    g_state.ticket.fieldValues[kTextFieldId] = value;
+    g_state.state.StartEditingField(kIssueId, kTextFieldId, value);
+    ctx->SetRef("SmatchetTest::TextCellInlineEdit");
+}
+
+// A value longer than the old 512-byte box edits and saves whole (audit #2).
+static void RegisterTextCellLongValue(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DurationInlineEdit", "TextCell_LongValueSavesWhole");
+    t->UserData = &g_state;
+    t->GuiFunc = [](ImGuiTestContext* ctx) { DrawTextCellHarness(ctx); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const std::string value = std::string(2000, 'v') + " tail";
+        StartTextCell(ctx, value);
+        ctx->Yield(3);
+        ctx->KeyChars(" more");
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(2);
+        IM_CHECK_EQ(static_cast<int>(g_state.pendingEdits.size()), 1);
+        IM_CHECK_NO_RET(g_state.pendingEdits[0].Values[0] == value + " more");
+    };
+}
+
+// Text past the cap is left out and a toast says so.
+static void RegisterTextCellCap(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DurationInlineEdit", "TextCell_PastingPastTheLimitSaysSo");
+    t->UserData = &g_state;
+    t->GuiFunc = [](ImGuiTestContext* ctx) { DrawTextCellHarness(ctx); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SmatchetToastManager::Instance().DismissAllLive();
+        SmatchetToastManager::Instance().ClearHistory();
+        StartTextCell(ctx, "Old");
+        ctx->Yield(3);
+        ImGui::SetClipboardText(std::string(40000, 'p').c_str());
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_V);
+        ctx->Yield(3);
+        IM_CHECK_EQ_NO_RET(g_state.state.EditText.size(), smatchet::textinput::kMaxFieldChars);
+        IM_CHECK_STR_EQ_NO_RET(g_state.state.EditText.substr(0, 4).c_str(), "Oldp");
+        const std::vector<ToastHistoryEntry>& history = SmatchetToastManager::Instance().History();
+        IM_CHECK_EQ(static_cast<int>(history.size()), 1);
+        IM_CHECK_STR_EQ_NO_RET(history.back().Title.c_str(),
+                               SmatchetLocalization::T("input.text_limit_title", "Text limit reached"));
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(2);
+        SmatchetToastManager::Instance().DismissAllLive();
+        SmatchetToastManager::Instance().ClearHistory();
+    };
+}
+
+// A value that came in past the cap can be shortened and the deletion undone.
+static void RegisterTextCellPastCapUndo(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DurationInlineEdit", "TextCell_UndoRestoresAValuePastTheLimit");
+    t->UserData = &g_state;
+    t->GuiFunc = [](ImGuiTestContext* ctx) { DrawTextCellHarness(ctx); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SmatchetToastManager::Instance().DismissAllLive();
+        SmatchetToastManager::Instance().ClearHistory();
+        const std::string value(smatchet::textinput::kMaxFieldChars + 500, 'v');
+        StartTextCell(ctx, value);
+        ctx->Yield(3);
+        ctx->KeyPress(ImGuiKey_Backspace, 3);
+        ctx->Yield(2);
+        IM_CHECK_EQ_NO_RET(g_state.state.EditText.size(), value.size() - 3);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Z, 3);
+        ctx->Yield(2);
+        IM_CHECK_EQ_NO_RET(g_state.state.EditText.size(), value.size());
+        IM_CHECK_NO_RET(SmatchetToastManager::Instance().History().empty());
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(2);
+    };
+}
+
+#if defined(SMATCHET_WITH_WHISPER) // the router is a no-op stub without Whisper
+// Dictated text goes in at the caret of the cell, and in a full one the part past the cap is left out, not the text
+// that was there.
+static void RegisterTextCellDictation(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DurationInlineEdit", "TextCell_DictationGoesInAtTheCaret");
+    t->UserData = &g_state;
+    t->GuiFunc = [](ImGuiTestContext* ctx) { DrawTextCellHarness(ctx); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const std::string full = std::string(smatchet::textinput::kMaxFieldChars - 3, 'v') + "e";
+        for (const std::string& value : {std::string("Old"), full}) {
+            StartTextCell(ctx, value);
+            ctx->Yield(3);
+            ctx->KeyPress(ImGuiKey_Home);
+            ctx->Yield();
+            g_dictationRouter.InsertIntoFocusedInputText("Said ", ImGui::GetActiveID());
+            ctx->Yield(3);
+            IM_CHECK(g_state.state.IsEditingField(kIssueId, kTextFieldId));
+            IM_CHECK_NO_RET(g_state.state.EditText == (value == full ? "Sa" : "Said ") + value);
+            ctx->KeyPress(ImGuiKey_Escape);
+            ctx->Yield(2);
+        }
+        // Tab ends the edit with the field still active: the router must not keep it.
+        const std::size_t registered = g_dictationRouter.RegisteredCountForTest();
+        StartTextCell(ctx, "Old");
+        ctx->Yield(3);
+        IM_CHECK_EQ_NO_RET(g_dictationRouter.RegisteredCountForTest(), registered + 1);
+        ctx->KeyPress(ImGuiKey_Tab);
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(!g_state.state.IsEditingField(kIssueId, kTextFieldId));
+        IM_CHECK_EQ_NO_RET(g_dictationRouter.RegisteredCountForTest(), registered);
+        SmatchetToastManager::Instance().DismissAllLive();
+        SmatchetToastManager::Instance().ClearHistory();
+    };
+}
+#endif // SMATCHET_WITH_WHISPER
+
+// An Esc still held from closing something else does not cancel an edit that opens under it (audit #91).
+static void RegisterTextCellHeldEsc(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DurationInlineEdit", "TextCell_HeldEscDoesNotCancel");
+    t->UserData = &g_state;
+    t->GuiFunc = [](ImGuiTestContext* ctx) { DrawTextCellHarness(ctx); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const auto heldFor = [ctx](float seconds) {
+            return WorklogYieldUntil(
+                ctx, 600, [seconds]() { return ImGui::GetKeyData(ImGuiKey_Escape)->DownDuration > seconds; });
+        };
+        ctx->KeyDown(ImGuiKey_Escape);
+        IM_CHECK_NO_RET(heldFor(0.5f)); // repeating by now
+        StartTextCell(ctx, "Old");
+        IM_CHECK_NO_RET(heldFor(1.2f));
+        IM_CHECK_NO_RET(g_state.state.IsEditingField(kIssueId, kTextFieldId));
+        ctx->KeyUp(ImGuiKey_Escape);
+        ctx->KeyChars(" new");
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(g_state.state.EditText.c_str(), "Old new");
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(!g_state.state.IsEditingField(kIssueId, kTextFieldId));
+        IM_CHECK_EQ_NO_RET(static_cast<int>(g_state.pendingEdits.size()), 0);
     };
 }
 
@@ -1302,6 +1872,8 @@ void DrawTouchHost(ImGuiTestContext*) {
         g_touch->outside = ImVec2(pos.x + size.x - 20.0f, pos.y + 8.0f); // the title bar: no popup reaches up to it
     }
     ImGui::End();
+    // As the grid does after its panes drew: a tick-box dropdown that closed sends its ticks as one edit.
+    smatchet::gridlist::FinishClosed(g_touch->state, ImGui::GetFrameCount(), g_touch->pendingEdits);
 }
 
 bool TouchCellOpen(std::size_t i) {
@@ -1507,13 +2079,103 @@ void RegisterTouchCellEditors(ImGuiTestEngine* engine) {
 
 } // namespace
 
+// A tracker that knows the name behind every id, as Plane does for its users, states and cycles.
+class NamingTracker final : public smatchet_tests::FakeTrackerClient {
+  public:
+    explicit NamingTracker(std::string site) : m_Site(std::move(site)) {}
+    std::string ResolveDisplayValue(const std::string&, const TrackerField*, const std::string& value) const override {
+        return m_Site + ":" + value;
+    }
+
+  private:
+    std::string m_Site;
+};
+
+// U. Two panes on two trackers drawn in one frame: each names a value with its own tracker, and a pane with no tracker
+//    yet shows the value as stored.
+void RegisterDisplayValueFollowsTheDrawingPane(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DurationInlineEdit", "DisplayValueFollowsTheDrawingPane");
+    t->TestFunc = [](ImGuiTestContext*) {
+        RecordingWorklogMutations app;
+        app.SetPaneBackend("pane-a", std::make_shared<NamingTracker>("a"));
+        app.SetPaneBackend("pane-b", std::make_shared<NamingTracker>("b"));
+        GridPane panes[3];
+        panes[0].id = "pane-a";
+        panes[1].id = "pane-b";
+        panes[2].id = "pane-new";
+        GridPane* const previous = g_ui.activePaneForDraw;
+        std::string shown[4];
+        for (int i = 0; i < 3; ++i) {
+            g_ui.activePaneForDraw = &panes[i];
+            shown[i] = ResolveDrawingPaneDisplayValue(app, "assignee", nullptr, "id-1");
+        }
+        // The tracker of pane-b is switched away within the frame: nothing keeps the old client alive.
+        g_ui.activePaneForDraw = &panes[1];
+        (void)ResolveDrawingPaneDisplayValue(app, "assignee", nullptr, "id-1");
+        app.ClearPaneBackends();
+        shown[3] = ResolveDrawingPaneDisplayValue(app, "assignee", nullptr, "id-1");
+        g_ui.activePaneForDraw = previous;
+        IM_CHECK_STR_EQ(shown[0].c_str(), "a:id-1");
+        IM_CHECK_STR_EQ(shown[1].c_str(), "b:id-1");
+        IM_CHECK_STR_EQ(shown[2].c_str(), "id-1");
+        IM_CHECK_STR_EQ(shown[3].c_str(), "id-1");
+    };
+}
+
+// V. A second pane on a site takes the first pane's catalog, so its own client never fetched the lists behind an id and
+//    hands the id back. The cell names it from the catalog; an id the catalog does not list stays as stored.
+void RegisterDisplayValueFallsBackToTheCatalog(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DurationInlineEdit", "DisplayValueFallsBackToTheCatalog");
+    t->TestFunc = [](ImGuiTestContext*) {
+        RecordingWorklogMutations app;
+        app.SetPaneBackend("pane-a", std::make_shared<smatchet_tests::FakeTrackerClient>());
+        app.SetPaneBackend("pane-b", std::make_shared<NamingTracker>("b"));
+        TrackerFieldOption option;
+        option.Id = "uuid-1";
+        option.Value = "Named";
+        TrackerField field;
+        field.Id = "status";
+        field.AllowedValueOptions.push_back(option);
+        GridPane panes[2];
+        panes[0].id = "pane-a";
+        panes[1].id = "pane-b";
+        GridPane* const previous = g_ui.activePaneForDraw;
+        g_ui.activePaneForDraw = &panes[0];
+        const std::string listed = ResolveDrawingPaneDisplayValue(app, "status", &field, "uuid-1");
+        const std::string unlisted = ResolveDrawingPaneDisplayValue(app, "status", &field, "uuid-2");
+        g_ui.activePaneForDraw = &panes[1];
+        const std::string named = ResolveDrawingPaneDisplayValue(app, "status", &field, "uuid-1");
+        g_ui.activePaneForDraw = previous;
+        IM_CHECK_STR_EQ(listed.c_str(), "Named");
+        IM_CHECK_STR_EQ(unlisted.c_str(), "uuid-2");
+        IM_CHECK_STR_EQ(named.c_str(), "b:uuid-1"); // the tracker's own name wins
+    };
+}
+
 extern "C" void SmatchetRegisterDurationInlineEditCommitTests(ImGuiTestEngine* engine) {
     RegisterTouchCellEditors(engine);
+    RegisterDisplayValueFollowsTheDrawingPane(engine);
+    RegisterDisplayValueFallsBackToTheCatalog(engine);
     RegisterTextCellCtrlTab(engine);
-    RegisterExitEmptyUnchangedNoCommit(engine);                // A: empty unchanged exit → no PUT, ends
-    RegisterChangeThenCommit(engine);                          // B: type → Enter → exactly one commit
+    RegisterTextCellLongValue(engine);
+    RegisterTextCellCap(engine);
+    RegisterTextCellPastCapUndo(engine);
+    RegisterTextCellHeldEsc(engine);
+#if defined(SMATCHET_WITH_WHISPER)
+    RegisterTextCellDictation(engine);
+#endif
+    RegisterExitEmptyUnchangedNoCommit(engine); // A: empty unchanged exit → no PUT, ends
+    RegisterChangeThenCommit(engine);           // B: type → Enter → exactly one commit
+    RegisterRefreshUnderEditorKeepsBase(engine);
     RegisterEscapeCancelsNoCommit(engine);                     // C: Escape → no PUT, ends
     RegisterUnchangedExistingValueNoCommit(engine);            // D: existing unchanged → no PUT, ends
+    RegisterPickSuggestionThenCommit(engine);                  // D2: a picked suggestion fills the field
+    RegisterSuggestionsFollowTyping(engine);                   // D3: the list filters, arrows and Enter pick
+    RegisterSuggestionsScrollAndEsc(engine);                   // D4: a long list scrolls, Esc closes it first
+    RegisterSuggestionsButton(engine);                         // D5: the button, the scrollbar
+    RegisterPressWhileCaretReturns(engine);                    // D6: a press elsewhere still ends the edit
+    RegisterSuggestionsTypedOpen(engine);                      // D7: a typed character narrows the list
+    RegisterTooLongStoredValueNeverCommits(engine);            // D8: too long for the buffer → no PUT, ends
     RegisterWorklogOpensWithCaretInTimeSpent(engine);          // E: worklog dialog, caret on open
     RegisterWorklogEnterOnBadTimeSpent(engine);                // F: Enter on a bad value
     RegisterWorklogEnterSavesOnce(engine);                     // G: Enter saves once
@@ -1530,6 +2192,8 @@ extern "C" void SmatchetRegisterDurationInlineEditCommitTests(ImGuiTestEngine* e
     RegisterWorklogOwnerPaneWithoutTrackerFailsClosed(engine); // R: a pane with no tracker fails closed
     RegisterWorklogOwnerPaneStopsDrawing(engine);              // S: the owning pane stops drawing mid-save
     RegisterWorklogSubmitOnOneSiteLeavesTheOther(engine);      // T: a save on one site, the same key on another
+    RegisterWorklogLongDescription(engine);                    // U: a long description is sent whole
+    RegisterWorklogRecentChips(engine);                        // V: recent durations and descriptions
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

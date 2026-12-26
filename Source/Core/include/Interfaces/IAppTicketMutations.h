@@ -97,6 +97,18 @@ class IAppTicketMutations {
                                                                    const std::string& issueId,
                                                                    const TrackerField& field,
                                                                    const std::vector<std::string>& values) = 0;
+    /// SubmitFieldEditOrQueue for a write that takes an earlier one back (ticket.revert_bulk): `base` is the value
+    /// that earlier write left, used as the conflict base instead of what the ticket shows now, and the edit is
+    /// queued behind a still-queued edit of the same cell. `queueOnly` sends nothing (the quit path). Default: an
+    /// ordinary write (an implementer with no queue needs no override).
+    virtual PendingActionSubmitResult SubmitFieldEditWithBase(const PendingActionTarget& target,
+                                                              const std::string& issueId, const TrackerField& field,
+                                                              const std::vector<std::string>& values,
+                                                              const std::string& base, bool queueOnly) {
+        (void)base;
+        return queueOnly ? QueueFieldEditWithoutSending(target, issueId, field, values)
+                         : SubmitFieldEditOrQueue(target, issueId, field, values);
+    }
     /// Keep `job`'s rows for the shutdown, which queues them offline with no network request after every background
     /// worker is joined. For a job whose task a quit destroyed unrun: call it from the release of the task's
     /// LaunchClaim (LaunchClaim.h). Any thread; takes one leaf lock, sends nothing, launches nothing. A job handed

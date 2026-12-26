@@ -129,6 +129,9 @@ struct PendingActionSubmitResult {
     /// "accepted"; the real outcome follows in the grid, or as a toast when it fails.
     bool Started = false;
     std::string Error;
+    /// A field edit that was sent or queued: the value as the ticket shows it now (empty: cleared).
+    std::string AppliedDisplay;
+    bool HasAppliedDisplay = false;
 };
 
 /// A file in the attachment staging store that is submitted together with a comment.
