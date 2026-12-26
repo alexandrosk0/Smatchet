@@ -18,7 +18,6 @@
           "Bucket-C screenshot diff (Mesa headless GL)",
           "Bucket-E UI tests (Mesa headless GL)",
           "Bucket-E Jira fixture-backend (Mesa GL, hard)",
-          "Mobile texture-guard smoke (Mesa headless GL, advisory)",
           "Bucket launch-smoke (Mesa GL)",
           "Sanitizer (ASAN via MSVC)",
           "Sanitizer (UBSan via Clang)",
@@ -32,6 +31,7 @@
         ],
         "optional_jobs": {
           "Bucket-C golden bootstrap (CI-native, manual)": "Runs only when a person asks for new goldens; it tests nothing.",
+          "Mobile texture-guard smoke (Mesa headless GL, advisory)": "Advisory: its scenario step is masked, so the job is green when the scenario fails. A green job proves nothing, and the gate does not read it as proof.",
           "Windows-on-ARM native build + ctest (atomics gate, runner-gated)": "Needs the ENABLE_WIN_ARM64_RUNNER repository variable; the release ships x64 only.",
           "Windows-on-ARM ARM64 installer smoke (runner-gated)": "Needs the ENABLE_WIN_ARM64_RUNNER repository variable; the release ships x64 only."
         }

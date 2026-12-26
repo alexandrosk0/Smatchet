@@ -17,6 +17,8 @@ line="$(sed -n "${n}p" "$dir/script")"; [ -n "$line" ] || line="$(tail -n 1 "$di
 rc="${line%% *}"; counts="${line#* }"
 [ -n "${SMATCHET_MCP_PORT+set}${SMATCHET_MCP_HOST+set}" ] && echo "inherited endpoint" > "$dir/leaked"
 [ -f "$dir/attached" ] || echo "[spawn] launching ephemeral instance on port 51234 ..." >&2
+[ -n "${UI_TEST_STDERR_FILE+set}" ] && echo "inherited stderr file" > "$dir/leaked"
+[ -f "$dir/started" ] && [ "$n" -eq 1 ] && echo "[0000] Test: 'Views' 'ColumnsReorder'.."
 if [ -f "$dir/childlog" ]; then printf '[spawn] child stdout/stderr \xe2\x86\x92 %s\n' "$dir/childlog" >&2; fi
 if [ "$counts" != none ]; then
     printf '{"command":"ui_test.run","data":{"failed":%s,"passed":%s},"ok":true}\n' "${counts#* }" "${counts%% *}"
@@ -99,9 +101,9 @@ _calls() { cat "$W/calls"; }
     [ "$(_calls)" -eq 1 ]
 }
 
-@test "an MCP endpoint inherited from the caller's shell does not reach the exe" {
+@test "an MCP endpoint or a stderr file inherited from the caller's shell does not reach the run" {
     echo "0 12 0" > "$W/script"
-    SMATCHET_MCP_HOST=127.0.0.1 SMATCHET_MCP_PORT=7777 run bash "$SUITE" --exe "$EXE"
+    SMATCHET_MCP_HOST=127.0.0.1 SMATCHET_MCP_PORT=7777 UI_TEST_STDERR_FILE="$W/elsewhere.log" run bash "$SUITE" --exe "$EXE"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [ ! -e "$W/leaked" ]
 }
@@ -115,6 +117,24 @@ _calls() { cat "$W/calls"; }
     run bash "$SUITE" --exe "$EXE"
     [[ "$output" == *"last lines of the child log"* ]] || { echo "$output"; false; }
     [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [ "$(_calls)" -eq 1 ] || { echo "$output"; false; }
+}
+
+@test "a run that began a test and ended without counts is a failure, not retried into a later pass" {
+    printf '1 none\n0 12 0\n' > "$W/script"
+    touch "$W/started"
+    run bash "$SUITE" --exe "$EXE"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"began running tests and ended without a result"* ]] || { echo "$output"; false; }
+    [ "$(_calls)" -eq 1 ] || { echo "$output"; false; }
+}
+
+@test "the same, when only the child log shows that a test began" {
+    printf '1 none\n0 12 0\n' > "$W/script"
+    printf '%s\n' "[0000] Test: 'Views' 'ColumnsReorder'.." > "$W/childlog"
+    run bash "$SUITE" --exe "$EXE"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"began running tests and ended without a result"* ]] || { echo "$output"; false; }
     [ "$(_calls)" -eq 1 ] || { echo "$output"; false; }
 }
 

@@ -11,7 +11,8 @@
 # when at least one test ran and none failed.
 #
 # A collapse (no test ran: the software GL context did not come up) is retried, because it says
-# nothing about the build. A run in which tests ran and some failed is never retried.
+# nothing about the build. A run in which tests ran and some failed is never retried, and
+# neither is one that began a test and ended without counts.
 #
 # Usage: bash scripts/publish/run-release-ui-suite.sh --exe <path/to/Smatchet.exe>
 # Env:   RELEASE_UI_ATTEMPTS (default 3), RELEASE_UI_ATTEMPT_SECS (1080), RELEASE_UI_DEADLINE_MS (960000)
@@ -62,8 +63,11 @@ failed=0
 attempt=0
 # An endpoint inherited from the caller's shell would point the CLI at their instance.
 unset SMATCHET_MCP_HOST SMATCHET_MCP_PORT
+# The spawn marker and the child-log path arrive on stderr, and this script reads both from the
+# combined capture: a caller's UI_TEST_STDERR_FILE would send them elsewhere.
+unset UI_TEST_STDERR_FILE
 attempt_log="$(mktemp)" || { echo "run-release-ui-suite: mktemp failed" >&2; exit 1; }
-trap 'rm -f "$attempt_log"' EXIT
+trap 'rm -f "$attempt_log" "$attempt_log.child"' EXIT
 while [ "$attempt" -lt "$ATTEMPTS" ]; do
     attempt=$((attempt + 1))
     home="$(mktemp -d)" || { echo "run-release-ui-suite: mktemp -d failed" >&2; exit 1; }
@@ -89,10 +93,28 @@ while [ "$attempt" -lt "$ATTEMPTS" ]; do
     fi
     parsed="$(printf '%s' "$out" | "$PY" "$REPO_ROOT/scripts/ci/bucket-e-parse-counts.py" --childlog "$childlog" || true)"
     parsed="${parsed//$'\r'/}"
-    rm -rf "$home" 2>/dev/null || true
     printf '%s\n' "$out" > "$attempt_log"
+    # The child log may live in the profile that is removed next; keep what the check below reads.
+    childlog_copy=""
+    if [ -n "$childlog" ] && [ -f "$childlog" ]; then
+        childlog_copy="$attempt_log.child"
+        grep -E "^\[[0-9]+\] Test: '" "$childlog" 2>/dev/null | head -n 1 > "$childlog_copy" || true
+    fi
+    rm -rf "$home" 2>/dev/null || true
+    # No counts, but the test engine had begun a test: the run died or was killed part-way.
+    # That is not a collapse, and a later clean attempt must not hide it.
+    started=0
+    if grep -Eq "^\[[0-9]+\] Test: '" "$attempt_log" 2>/dev/null \
+        || { [ -n "$childlog_copy" ] && grep -Eq "^\[[0-9]+\] Test: '" "$childlog_copy" 2>/dev/null; }; then
+        started=1
+    fi
     case "$parsed" in
-        *[!0-9\ ]* | "" | *\ *\ *) passed=0; failed=0; status=broken ;;
+        *[!0-9\ ]* | "" | *\ *\ *)
+            passed=0
+            failed=0
+            status=broken
+            if [ "$started" -eq 1 ]; then status=cutshort; fi
+            ;;
         *\ *)
             passed="${parsed%% *}"
             failed="${parsed##* }"
@@ -114,7 +136,12 @@ while [ "$attempt" -lt "$ATTEMPTS" ]; do
                 status=ok
             fi
             ;;
-        *) passed=0; failed=0; status=broken ;;
+        *)
+            passed=0
+            failed=0
+            status=broken
+            if [ "$started" -eq 1 ]; then status=cutshort; fi
+            ;;
     esac
     echo "release-ui: attempt $attempt/$ATTEMPTS: status=$status passed=$passed failed=$failed exit=$rc"
     [ "$status" = broken ] || break
@@ -124,6 +151,11 @@ case "$status" in
     ok)
         echo "release-ui: OK, $passed test(s) passed on the Release/LTO build."
         exit 0
+        ;;
+    cutshort)
+        echo "release-ui: FAILED, attempt $attempt began running tests and ended without a result (exit $rc): it crashed," >&2
+        echo "hung past the bound or was killed part-way. That is not retried: a later clean attempt would hide it." >&2
+        exit 1
         ;;
     fail)
         echo "release-ui: FAILED, $failed of $((passed + failed)) test(s) failed on the Release/LTO build (exit $rc)." >&2

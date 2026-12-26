@@ -207,6 +207,12 @@ Things to know before tagging:
 - **One release at a time.** Each package's file list is compared with the newest published
   release at the time `verify-shipped` runs. Two tags released at the same moment are both
   compared with the same older release. Finish one release before starting the next.
+- **The mobile texture-guard smoke is not proof.** That job is advisory: its scenario step is
+  masked, so the job is green when the scenario fails. The gate lists it as optional and does
+  not read it. Until the lane is made blocking, the dynamic-texture crash class is not gated
+  by a release.
+- **A draft beyond the newest 100 releases is not found.** The publish step looks for the
+  draft among the 100 newest releases. A draft just made by the same run is always there.
 - **`Linear live smoke` passes without its sandbox key.** The lane exits green when the
   `LINEAR_TEST_API_KEY` secret is absent, and the gate reads a green job as a pass. Before a
   release, open the lane's log for the tagged commit and check that it talked to Linear.
