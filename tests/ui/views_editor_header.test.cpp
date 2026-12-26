@@ -714,6 +714,37 @@ void CheckMenuRename(ImGuiTestContext* ctx, AppController* app, const std::vecto
     ctx->Yield(2);
 }
 
+// 4. Rename... on another row while a rename was left open without the caret is a new rename: it brings the editor to
+// the front again.
+void CheckMenuRenameOverAnOpenOne(ImGuiTestContext* ctx, AppController* app, const std::vector<std::string>& created) {
+    ImGuiWindow* editor = OpenDashboardOn(ctx, app, created[0]);
+    if (editor == nullptr) {
+        return;
+    }
+    ImGuiWindow* const list = FindLiveSidebarChild("/ViewsSidebarList_");
+    IM_CHECK_NO_RET(list != nullptr);
+    if (list == nullptr) {
+        return;
+    }
+    g_ui.requestViewsDashboardFocus = false;
+    ImGui::FocusWindow(nullptr);
+    ctx->Yield(2);
+    g_ui.viewsTitleEditing = true; // open, already drawn, and no window has the keyboard
+    g_ui.viewsTitleWasEditing = true;
+    ctx->Yield(3);
+    IM_CHECK_NO_RET(g_ui.viewsTitleEditing);
+    IM_CHECK_NO_RET(ImGui::GetCurrentContext()->NavWindow != editor);
+
+    ctx->SetRef(list);
+    ctx->ItemClick((created[1] + "/##row").c_str(), ImGuiMouseButton_Right, ImGuiTestOpFlags_NoFocusWindow);
+    ctx->ItemClick("//$FOCUSED/Rename...");
+    IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return g_ui.viewDraftId == created[1] && g_ui.viewsTitleEditing; }, 30));
+    IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return ImGui::GetCurrentContext()->NavWindow == editor; }, 30));
+
+    g_ui.viewDraftId = kReseedSentinel; // ends the rename
+    ctx->Yield(2);
+}
+
 void CheckSidebarSearchAndRename(ImGuiTestContext* ctx, AppController* app) {
     std::vector<std::string> created;
     for (const char* name : {"zz sidebar keys alpha", "zz sidebar keys kilo"}) {
@@ -736,6 +767,7 @@ void CheckSidebarSearchAndRename(ImGuiTestContext* ctx, AppController* app) {
         CheckFilterTabName(ctx, app, created);
         ctx->SetInputMode(ImGuiInputSource_Mouse);
         CheckMenuRename(ctx, app, created);
+        CheckMenuRenameOverAnOpenOne(ctx, app, created);
         g_ui.requestViewsDashboardFocus = false;
     }
     for (const std::string& id : created) {

@@ -892,7 +892,7 @@ struct UiDrawSession {
     // User Info window / VCS commit feed (docs/plans/user-info-window.md). Edited in the
     // Tracker tab; written immediately on change (MCP-style immediate-dirty, no Save button).
     std::string gitCommitReposBuf;
-    char productionGroupKeywordBuf[128]{};
+    std::string productionGroupKeywordBuf;
     int userActivityDayWindow = 30;
     int maxUserChanges = 50;
     int vcsFeedLayoutIndex = 0; // 0=unified, 1=separate
@@ -1065,6 +1065,8 @@ struct UiDrawSession {
     bool viewsShowDiscardConfirm = false;
     std::string viewsPendingActivateId;
     bool viewsTitleEditing = false;
+    /// viewsTitleEditing as the title row last drew it: a rename starts where the two differ.
+    bool viewsTitleWasEditing = false;
     // Grid-side ONLY (paired with viewsDirty above): snapshot of the active view taken by
     // applyQueryToPaneView right before it writes the new Jql, so the unsaved-QUERY strip's
     // Discard button can restore it. Captured lazily, on the transition into dirty.

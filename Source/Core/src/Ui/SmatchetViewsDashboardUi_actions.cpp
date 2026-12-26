@@ -54,6 +54,7 @@ void LoadBuffersFromView(UiDrawSession& d, const ViewDefinition& view) {
     }
     d.viewsKeyboardReorderRow = -1;
     d.viewsTitleEditing = false;
+    d.viewsTitleWasEditing = false; // a rename asked for right after this is a new one
 }
 
 // Bring the editor draft in line with the active view before anything reads it: reload on a
