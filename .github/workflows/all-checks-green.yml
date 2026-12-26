@@ -95,6 +95,7 @@ on:
       - Perf PR-fast
       - Pillar 2 scanner
       - Plan-lock gate
+      - Release fixtures capture
       - Shell lint
       - TSan Linux nightly
   check_run:

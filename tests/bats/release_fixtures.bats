@@ -1,0 +1,367 @@
+#!/usr/bin/env bats
+# tests/bats/release_fixtures.bats
+# ----------------------------------------------------------------------------
+# Guards scripts/publish/capture-release-fixtures.py (release gate R4,
+# docs/audits/TESTING_INFRA_AUDIT.md § 6.3) and the committed fixture sets.
+#
+# Properties:
+#   1. the committed sets under tests/fixtures/releases/ match their manifests,
+#      and the two floor releases are among them;
+#   2. `capture` writes a set whose manifest records the build's own data, and
+#      never overwrites a set;
+#   3. `verify` refuses a changed file, an unlisted file, a set missing from
+#      the index, an index entry with no set, and an empty index;
+#   4. the privacy scan refuses machine or credential data instead of
+#      rewriting a captured file.
+#
+# The capture cases run a STUB executable (a small local HTTP server that answers
+# the command endpoint and writes a profile); a real capture needs a released Windows
+# build and runs in .github/workflows/release-fixtures-capture.yml.
+#
+# selftest: every NEGATIVE case asserts a non-zero exit AND the reason text.
+# ----------------------------------------------------------------------------
+
+setup() {
+    # The script checks its final error more strictly on a hosted runner; each case sets that itself.
+    unset GITHUB_ACTIONS
+    REPO_ROOT="$(git rev-parse --show-toplevel)"
+    SCRIPT="$REPO_ROOT/scripts/publish/capture-release-fixtures.py"
+    INPUT="$REPO_ROOT/tests/fixtures/releases/_capture-input/linear-backend.json"
+    PY="$(command -v python3 || command -v python)"
+    WORK="$BATS_TEST_TMPDIR"
+    STUB="$WORK/stub/Smatchet"
+    mkdir -p "$WORK/stub" "$WORK/out"
+    cat > "$STUB" <<STUB_EOF
+#!$PY
+STUB_EOF
+    cat >> "$STUB" <<'STUB_EOF'
+# A stand-in for a released build: `--ephemeral --mcp-port N` serves the command endpoint the capture drives,
+# writes a small profile on the first ticket listing, and exits 0 on app.quit.
+import json, os, sqlite3, sys, threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+ud = os.environ["SMATCHET_USER_DATA"]
+token = os.environ["SMATCHET_MCP_SPAWN_TOKEN"]
+assert os.environ["SMATCHET_TRACKER_TYPE"] == "Linear"
+ids = ["FIX-1", "FIX-2", "FIX-3"]
+
+
+def read_only():
+    """As the released builds: a profile with no config file, or one that does not say otherwise, is read-only."""
+    try:
+        with open(os.path.join(ud, "smatchet_config.json"), encoding="utf-8") as handle:
+            return json.load(handle).get("read_only_mode", True) is not False
+    except (OSError, ValueError):
+        return True
+
+
+def write_profile():
+    extra = os.environ.get("STUB_CONFIG_EXTRA", "")
+    # As the released builds: a save keeps the keys already in the file.
+    keep = "" if read_only() else ', "read_only_mode": false'
+    with open(os.path.join(ud, "smatchet_config.json"), "w") as f:
+        f.write('{"layout_schema_version": 9, "log_min_level": "info"%s%s}\n' % (keep, extra))
+    with open(os.path.join(ud, "instance.json"), "w") as f:
+        f.write("not kept\n")
+    c = sqlite3.connect(os.path.join(ud, "Smatchet_LocalCache.sqlite"))
+    c.execute("CREATE TABLE IF NOT EXISTS tickets_v2 (backend_key TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(backend_key, id))")
+    c.execute("CREATE TABLE IF NOT EXISTS ticket_field_values_v2 (backend_key TEXT, ticket_id TEXT, field_key TEXT, field_value TEXT)")
+    c.execute("CREATE TABLE IF NOT EXISTS pending_creates (id INTEGER PRIMARY KEY, payload TEXT NOT NULL, backend_key TEXT NOT NULL)")
+    for i in ids:
+        c.execute("INSERT OR IGNORE INTO tickets_v2 VALUES ('linear', ?)", (i,))
+        c.execute("INSERT INTO ticket_field_values_v2 VALUES ('linear', ?, 'summary', ?)", (i, "Summary of " + i))
+    c.commit()
+    c.close()
+
+
+def queue_create():
+    c = sqlite3.connect(os.path.join(ud, "Smatchet_LocalCache.sqlite"))
+    c.execute("INSERT INTO pending_creates (payload, backend_key) VALUES ('{\"summary\":\"queued\"}', 'linear')")
+    c.commit()
+    c.close()
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.headers.get("X-Smatchet-Token") != token:
+            self.send_response(401)
+            self.end_headers()
+            return
+        name = body["name"]
+        envelope = {"ok": True, "data": {"items": []}}
+        if name == "app.version":
+            envelope["data"] = {"version": os.environ.get("STUB_VERSION", "9.9.9") + os.environ.get("STUB_VERSION_SUFFIX", "")}
+        elif name == "tickets.list_active":
+            write_profile()
+            envelope["data"] = {"items": [{"id": i, "summary": "Summary of " + i} for i in ids]}
+        elif name == "ticket.create" and body["arguments"].get("__confirm") is not True:
+            envelope = {"ok": False, "error": {"code": "confirm-required"}}
+        elif name == "ticket.create" and read_only():
+            envelope = {"ok": False, "error": {"code": "handler-error", "message": "Failed to queue offline create."}}
+        elif name == "ticket.create" and os.environ.get("STUB_NO_QUEUE") != "1":
+            queue_create()
+        elif name == "pane.list":
+            envelope = {"ok": False, "error": {"code": "unsupported", "message": os.environ.get("STUB_ERROR_TEXT", "")}}
+        elif name == "app.quit":
+            threading.Thread(target=self.server.shutdown).start()
+        # The MCP result shape: the envelope as the text of the first content item.
+        payload = json.dumps({"content": [{"type": "text", "text": json.dumps(envelope)}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+
+assert sys.argv[1:3] == ["--ephemeral", "--mcp-port"], sys.argv
+HTTPServer(("127.0.0.1", int(sys.argv[3])), Handler).serve_forever()
+sys.exit(int(os.environ.get("STUB_EXIT_CODE", "0")))
+STUB_EOF
+    chmod +x "$STUB"
+}
+
+# Captures one set with the stub. $1 = version, rest = extra capture arguments.
+capture_stub() {
+    local version="$1"
+    shift
+    STUB_VERSION="${version#v}" "$PY" "$SCRIPT" capture --version "$version" --out "$WORK/out" \
+        --work "$WORK/work-$version-$RANDOM" --input "$INPUT" --exe "$STUB" "$@"
+}
+
+write_index() {
+    printf '{"schema": 1, "sets": [%s]}\n' "$1" > "$WORK/out/index.json"
+}
+
+needs_posix_stub() {
+    case "$(uname -s)" in
+        MINGW* | MSYS* | CYGWIN*) skip "the stub executable is a script; Windows cannot spawn it as a process" ;;
+    esac
+}
+
+@test "committed sets: every set matches its manifest, and the floor releases are present" {
+    run "$PY" "$SCRIPT" verify --root "$REPO_ROOT/tests/fixtures/releases" --require v0.6.9 --require v0.7.0
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"v0.6.9"* ]]
+    [[ "$output" == *"v0.7.0"* ]]
+}
+
+@test "committed sets: verify fails when a required release has no set" {
+    run "$PY" "$SCRIPT" verify --root "$REPO_ROOT/tests/fixtures/releases" --require v99.0.0
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"required set v99.0.0 is not in index.json"* ]]
+}
+
+@test "capture: the manifest records the files, the steps and the build's own data" {
+    needs_posix_stub
+    run capture_stub v9.9.9
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [ -f "$WORK/out/v9.9.9/smatchet_config.json" ]
+    [ -f "$WORK/out/v9.9.9/Smatchet_LocalCache.sqlite" ]
+    [ ! -e "$WORK/out/v9.9.9/instance.json" ]
+    run "$PY" - "$WORK/out/v9.9.9/manifest.json" <<'PY'
+import json, sys
+m = json.load(open(sys.argv[1]))
+assert m["schema"] == 1 and m["version"] == "v9.9.9", m
+assert sorted(f["name"] for f in m["files"]) == ["Smatchet_LocalCache.sqlite", "smatchet_config.json"], m["files"]
+assert all(len(f["sha256"]) == 64 and f["size"] > 0 for f in m["files"])
+assert [t["id"] for t in m["expect"]["tickets"]] == ["FIX-1", "FIX-2", "FIX-3"], m["expect"]
+assert m["expect"]["tickets"][0] == {"backend_key": "linear", "id": "FIX-1", "summary": "Summary of FIX-1"}
+assert m["expect"]["backend_keys"] == ["linear"]
+assert m["expect"]["pending_creates"] == [{"backend_key": "linear", "payload": '{"summary":"queued"}'}]
+assert m["expect"]["user_version"] == 0 and m["expect"]["layout_schema_version"] == 9
+assert len(m["reported"]["tickets"]) == 3
+assert "instance.json" in m["not_kept"]
+failed = [s["command"] for s in m["steps"] if not s["ok"]]
+assert failed == ["pane.list"], failed
+assert m["steps"][-1]["command"] == "app.quit" and m["steps"][-1]["exit_code"] == 0
+assert m["captured"]["input_sha256"] and "work-" not in json.dumps(m)
+PY
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    write_index '"v9.9.9"'
+    run "$PY" "$SCRIPT" verify --root "$WORK/out" --require v9.9.9
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "capture: a set that exists is never overwritten" {
+    needs_posix_stub
+    capture_stub v9.9.9
+    before="$(cksum < "$WORK/out/v9.9.9/manifest.json")"
+    run capture_stub v9.9.9
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"never overwritten"* ]]
+    [ "$(cksum < "$WORK/out/v9.9.9/manifest.json")" = "$before" ]
+}
+
+@test "capture: a build that reports another version is refused" {
+    needs_posix_stub
+    run env STUB_VERSION=1.2.3 "$PY" "$SCRIPT" capture --version v9.9.9 --out "$WORK/out" \
+        --work "$WORK/work-mismatch" --input "$INPUT" --exe "$STUB"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"reports version"* ]]
+    [ ! -e "$WORK/out/v9.9.9" ]
+}
+
+@test "capture: a build that queues no create, or exits uncleanly, yields no set" {
+    needs_posix_stub
+    STUB_NO_QUEUE=1 run capture_stub v9.9.9
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"no queued create"* ]]
+    [ ! -e "$WORK/out/v9.9.9" ]
+    STUB_EXIT_CODE=3 run capture_stub v9.9.9
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"exited with code 3"* ]]
+    [ ! -e "$WORK/out/v9.9.9" ]
+}
+
+@test "verify: a manifest whose expectations were edited is refused" {
+    needs_posix_stub
+    capture_stub v9.9.9
+    write_index '"v9.9.9"'
+    "$PY" - "$WORK/out/v9.9.9/manifest.json" <<'PY'
+import json, sys
+m = json.load(open(sys.argv[1]))
+m["expect"]["pending_creates"] = []
+m["expect"]["tickets"] = m["expect"]["tickets"][:1]
+json.dump(m, open(sys.argv[1], "w"))
+PY
+    run "$PY" "$SCRIPT" verify --root "$WORK/out"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"expect.pending_creates does not match"* ]]
+    [[ "$output" == *"expect.tickets does not match"* ]]
+}
+
+@test "capture: the privacy scan refuses a credential instead of rewriting the file" {
+    needs_posix_stub
+    STUB_CONFIG_EXTRA=', "api_token": "ghp_0123456789abcdefghijABCDEFGHIJ012345"' run capture_stub v9.9.9
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"privacy scan"* ]]
+    [[ "$output" == *"github-token"* ]]
+    [ ! -e "$WORK/out/v9.9.9" ]
+}
+
+@test "capture: a credential in the build's error text reaches neither the log nor the diagnostics" {
+    needs_posix_stub
+    STUB_ERROR_TEXT="denied for ghp_0123456789abcdefghijABCDEFGHIJ012345" run capture_stub v9.9.9
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"withheld: matched github-token"* ]]
+    [[ "$output" != *"ghp_0123456789"* ]]
+    run grep -rl "ghp_0123456789" "$WORK"/work-v9.9.9-*/diagnostics.json "$WORK/out/v9.9.9/manifest.json"
+    [ "$status" -eq 1 ]
+    # A pattern that spans whitespace is met in the decoded text; the serialized form spells the newline "\\n".
+    rm -rf "$WORK/out/v9.9.9"
+    STUB_ERROR_TEXT=$'denied: Bearer\nAAAAAAAAAAAAAAAAAAAAAAAA' run capture_stub v9.9.9
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"withheld: matched bearer"* ]]
+    [[ "$output" != *"AAAAAAAAAAAAAAAAAAAAAAAA"* ]]
+    run grep -rl "AAAAAAAAAAAAAAAAAAAAAAAA" "$WORK"/work-v9.9.9-*/diagnostics.json "$WORK/out/v9.9.9/manifest.json"
+    [ "$status" -eq 1 ]
+    # A value the build reports is not printed, but it is kept: the whole file is withheld then.
+    rm -rf "$WORK/out/v9.9.9"
+    STUB_VERSION_SUFFIX=" ghp_0123456789abcdefghijABCDEFGHIJ012345" run capture_stub v9.9.9
+    [ "$status" -eq 1 ]
+    [[ "$output" != *"ghp_0123456789"* ]]
+    # The same for a value the script quotes in its own error, newline and all.
+    STUB_VERSION_SUFFIX=$' Bearer\nBBBBBBBBBBBBBBBBBBBBBBBB' run capture_stub v9.9.9
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"reports version <withheld: matched bearer>"* ]]
+    [[ "$output" != *"BBBBBBBBBBBBBBBBBBBBBBBB"* ]]
+    run grep -rl "ghp_0123456789" "$WORK"/work-v9.9.9-*/diagnostics.json
+    [ "$status" -eq 1 ]
+}
+
+@test "capture: an account name in the capture input is not printed when the ticket lists differ" {
+    needs_posix_stub
+    printf '{"data": {"issues": {"nodes": [{"identifier": "fixtureperson-9"}]}}}\n' > "$WORK/named-input.json"
+    USER=fixtureperson SMATCHET_CAPTURE_TICKET_WAIT_S=2 STUB_VERSION=9.9.9 \
+        run "$PY" "$SCRIPT" capture --version v9.9.9 --out "$WORK/out" --work "$WORK/work-named" \
+        --input "$WORK/named-input.json" --exe "$STUB"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"not the capture input's <withheld: matched user>"* ]]
+    [[ "$output" != *"fixtureperson-9"* ]]
+}
+
+@test "capture: on a hosted runner the final error passes the full check, on a person's machine it names its paths" {
+    needs_posix_stub
+    mkdir -p "$WORK/out/v9.9.9"
+    HOME="$WORK" run capture_stub v9.9.9
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"never overwritten: $WORK/out/v9.9.9"* ]]
+    GITHUB_ACTIONS=true HOME="$WORK" run capture_stub v9.9.9
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"withheld: matched home-path"* ]]
+    [[ "$output" != *"$WORK/out"* ]]
+}
+
+@test "capture: the privacy scan refuses a path under the capturing account's home" {
+    needs_posix_stub
+    STUB_CONFIG_EXTRA=', "db_path": "/home/fixtureperson/Smatchet_LocalCache.sqlite"' STUB_VERSION=9.9.9 \
+        HOME=/home/fixtureperson \
+        run "$PY" "$SCRIPT" capture --version v9.9.9 --out "$WORK/out" --work "$WORK/work-leak" --input "$INPUT" --exe "$STUB"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"home-path"* ]]
+    [ ! -e "$WORK/out/v9.9.9" ]
+}
+
+@test "capture: a path under the capture's own scratch directory is kept" {
+    needs_posix_stub
+    scratch="$WORK/work-scratch"
+    STUB_CONFIG_EXTRA=", \"db_path\": \"$scratch/cwd/Smatchet_LocalCache.sqlite\"" STUB_VERSION=9.9.9 \
+        HOME=/home/fixtureperson USER=fixtureperson LOGNAME=fixtureperson \
+        run "$PY" "$SCRIPT" capture --version v9.9.9 --out "$WORK/out" --work "$scratch" --input "$INPUT" --exe "$STUB"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [ -f "$WORK/out/v9.9.9/manifest.json" ]
+}
+
+@test "capture: a work directory named after the account is refused, however short the name" {
+    needs_posix_stub
+    STUB_VERSION=9.9.9 USER=bob \
+        run "$PY" "$SCRIPT" capture --version v9.9.9 --out "$WORK/out" --work "$WORK/bob/cap" --input "$INPUT" --exe "$STUB"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"must not name an account or machine (bob)"* ]]
+    [ ! -e "$WORK/out/v9.9.9" ]
+}
+
+@test "verify: a file changed after capture is refused" {
+    needs_posix_stub
+    capture_stub v9.9.9
+    write_index '"v9.9.9"'
+    printf '{"layout_schema_version": 9, "log_min_level": "warn"}\n' > "$WORK/out/v9.9.9/smatchet_config.json"
+    run "$PY" "$SCRIPT" verify --root "$WORK/out"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"smatchet_config.json was changed after capture"* ]]
+}
+
+@test "verify: a file the manifest does not list is refused" {
+    needs_posix_stub
+    capture_stub v9.9.9
+    write_index '"v9.9.9"'
+    echo "[Window]" > "$WORK/out/v9.9.9/imgui.ini"
+    run "$PY" "$SCRIPT" verify --root "$WORK/out"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"imgui.ini is not in the manifest"* ]]
+}
+
+@test "verify: a set on disk that the index skips is refused, and so is an index entry with no set" {
+    needs_posix_stub
+    capture_stub v9.9.9
+    write_index ''
+    run "$PY" "$SCRIPT" verify --root "$WORK/out"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"index.json names no set"* ]]
+    [[ "$output" == *"v9.9.9 is on disk but not in index.json"* ]]
+
+    write_index '"v9.9.9", "v9.9.8"'
+    run "$PY" "$SCRIPT" verify --root "$WORK/out"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"v9.9.8 is in index.json but not on disk"* ]]
+}
+
+@test "verify: a missing index is an error, not an empty pass" {
+    run "$PY" "$SCRIPT" verify --root "$WORK/out"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"no index.json"* ]]
+}
