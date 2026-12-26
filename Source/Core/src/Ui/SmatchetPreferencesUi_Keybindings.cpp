@@ -25,6 +25,7 @@
 #include "SmatchetUI.h"
 #include "SmatchetUiSession.h"
 #include "TextMatchPure.h"
+#include "Ui/SmatchetInput.h"
 #include "Ui/ActionKeysPure.h"
 #include "Ui/PaneKeysPure.h"
 #include "Ui/PreferencesFilter.h"
@@ -551,17 +552,13 @@ void DrawKeybindingsSectionBody(SmatchetUI& ui, IAppCommands& app, UiDrawSession
     // takes the row filter over and the local box is hidden — two live filters over
     // one table is a trap.
     if (!globalActive) {
-        char searchBuf[160];
-        std::snprintf(searchBuf, sizeof(searchBuf), "%s", filter.c_str());
         ImGui::SetNextItemWidth(280.0f);
         if (smatchet::ui::TakeShortcutFilterFocusRequest()) {
             ImGui::SetKeyboardFocusHere();
         }
-        if (ImGui::InputTextWithHint("###kbSearch",
-                                     SmatchetLocalization::T("keybindings.editor.searchHint", "Filter shortcuts..."),
-                                     searchBuf, sizeof(searchBuf))) {
-            filter = searchBuf;
-        }
+        SmatchetInput::TextOptions search;
+        search.hint = SmatchetLocalization::T("keybindings.editor.searchHint", "Filter shortcuts...");
+        SmatchetInput::Text("###kbSearch", filter, search);
     }
     std::string filterLower = PreferencesFilter::ToLowerFold(globalActive ? d.prefsSearch : filter);
 

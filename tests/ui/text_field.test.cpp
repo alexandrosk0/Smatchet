@@ -16,6 +16,7 @@
 #include "Ui/SmatchetDialogScope.h" // the dialog contract (piece 4.1) the field must work inside
 #include "Ui/SmatchetInput.h"       // the shared text field under test
 #include "Ui/SmatchetUiSession.h"
+#include "SmatchetLocalizedImGui.h" // the routed InputText
 
 #include "../../Source/Core/src/Ui/SmatchetPreferencesUi_detail.h" // DrawCommentTemplateBodyField
 
@@ -522,6 +523,35 @@ static void RegisterTextFieldTakesDictation(ImGuiTestEngine* engine) {
         IM_CHECK_STR_EQ(g_textProbe.composer.c_str(), ("line" + spoken + "?late").c_str());
     };
 }
+
+// The panes that show a value to copy (the offline conflict dialog) draw a string that lives for one frame. The router
+// must never keep such a pointer, so a read-only field is not registered while it has the caret (Issue #3320).
+static void RegisterReadOnlyFieldTakesNoDictation(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "TextField", "ReadOnlyFieldTakesNoDictation");
+    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) {
+        ImGui::SetNextWindowSize(ImVec2(420, 160), ImGuiCond_Appearing);
+        if (ImGui::Begin("SmatchetTest::ReadOnlyField", nullptr,
+                         ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings)) {
+            char shown[] = "server value"; // one buffer each: the router tells fields apart by their buffer
+            char shownLines[] = "server\nvalue";
+            SmatchetLocalizedImGui::InputText("##Shown", shown, sizeof(shown), ImGuiInputTextFlags_ReadOnly);
+            SmatchetLocalizedImGui::InputTextMultiline("##ShownLines", shownLines, sizeof(shownLines), ImVec2(200, 50),
+                                                       ImGuiInputTextFlags_ReadOnly);
+        }
+        ImGui::End();
+    };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        ctx->SetRef("SmatchetTest::ReadOnlyField");
+        ctx->Yield(2);
+        const std::size_t routed = g_dictationRouter.RegisteredCountForTest();
+        for (const char* field : {"##Shown", "##ShownLines"}) {
+            ctx->ItemClick(field);
+            ctx->Yield(2);
+            IM_CHECK_EQ(ImGui::GetActiveID(), ctx->GetID(field));
+            IM_CHECK_EQ(g_dictationRouter.RegisteredCountForTest(), routed);
+        }
+    };
+}
 #endif
 
 static void RegisterTextFieldInsideDialogScope(ImGuiTestEngine* engine) {
@@ -628,6 +658,7 @@ extern "C" void SmatchetRegisterTextFieldTests(ImGuiTestEngine* engine) {
     RegisterTextFieldTemplateBodyEscKeepsText(engine);
 #if defined(SMATCHET_WITH_WHISPER)
     RegisterTextFieldTakesDictation(engine);
+    RegisterReadOnlyFieldTakesNoDictation(engine);
 #endif
     RegisterTextFieldInsideDialogScope(engine);
     RegisterTextFieldBoundedInt(engine);
