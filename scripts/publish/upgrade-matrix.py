@@ -82,6 +82,7 @@ PENDING_SUMMARIES = ("Upgrade matrix queued create one", "Upgrade matrix queued 
 LUA_MARKER = "-- edited by the upgrade matrix"
 LAYOUT_RESET_LOG = "resetting layout"
 MAX_RELEASES = 10
+UI_COMMANDS = frozenset(("view.list", "pane.list"))
 CI_SECRET_NAME = re.compile(r"(TOKEN|SECRET|PASSWORD|CREDENTIAL|_KEY$)", re.IGNORECASE)
 INSTALL_TIMEOUT_S = 900
 # Waits that let a build finish something it does on a timer. Fixed on Windows; the bats cases, which run
@@ -297,6 +298,19 @@ class Session:
         except (capture.CaptureError, OSError) as error:
             self.close()
             row.require("%s: the build starts and answers" % label, False, str(error))
+        # The endpoint answers before the first frame, and the view and pane commands are registered from
+        # that frame. Nothing is read, and no command list is trusted, before they are there.
+        deadline = time.time() + 120
+        names = []
+        while time.time() < deadline and not UI_COMMANDS.issubset(names):
+            names = self._listed_tools()
+            if UI_COMMANDS.issubset(names) or self.instance.process.poll() is not None:
+                break
+            time.sleep(0.5)
+        if not UI_COMMANDS.issubset(names):
+            self.close()
+            row.require("%s: the build registers its view and pane commands" % label, False,
+                        "missing: %s" % sorted(UI_COMMANDS - set(names)))
 
     def call(self, command, arguments=None, confirm=False, timeout=120):
         """Runs a command that must succeed; a failure ends the row."""
@@ -309,8 +323,9 @@ class Session:
             self.row.require("%s: %s" % (self.label, command), False, str(error))
             return None
 
-    def poll(self, command, arguments, accept, seconds, what):
-        """Repeats a read-only command until `accept(data)` is true. A timeout ends the row."""
+    def poll(self, command, arguments, accept, seconds, what, more=None):
+        """Repeats a read-only command until `accept(data)` is true. A timeout ends the row; `more()` adds to
+        what is then reported."""
         deadline = time.time() + seconds
         data = None
         while time.time() < deadline:
@@ -321,24 +336,30 @@ class Session:
                 break
             time.sleep(1)
         self.row.require("%s: %s" % (self.label, what), False,
-                         "not within %d s; the last answer was %s" % (seconds, _short(data)))
+                         "not within %d s; the last answer was %s%s"
+                         % (seconds, _short(data), "; " + more() if more else ""))
         return None
 
-    def tool_names(self):
-        """The build's own command list (GET /mcp/tools/list)."""
+    def _listed_tools(self):
+        """The build's own command list (GET /mcp/tools/list); empty when it cannot be read."""
         request = urllib.request.Request("http://127.0.0.1:%d/mcp/tools/list" % self.instance.port,
                                          headers={"X-Smatchet-Token": self.instance.token})
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         try:
             with opener.open(request, timeout=30) as response:
                 body = json.loads(response.read().decode("utf-8", errors="replace"))
-        except (OSError, ValueError) as error:
-            self.row.require("%s: the build lists its commands" % self.label, False, str(error))
+        except (OSError, ValueError):
+            return []
         tools = body.get("tools") if isinstance(body, dict) else body
         if isinstance(body, dict) and isinstance(body.get("result"), dict):
             tools = body["result"].get("tools")
-        names = sorted(str(tool.get("name")) for tool in tools or [] if isinstance(tool, dict))
-        self.row.require("%s: the build lists its commands" % self.label, bool(names), "the list is empty")
+        if not isinstance(tools, list):
+            return []
+        return sorted(str(tool.get("name")) for tool in tools if isinstance(tool, dict))
+
+    def tool_names(self):
+        names = self._listed_tools()
+        self.row.require("%s: the build lists its commands" % self.label, bool(names), "the list is empty or unreadable")
         return names
 
     def quit(self):
@@ -541,13 +562,20 @@ def setup_session(row, machine, label, backend, renderer, expect_version):
     return version
 
 
-def wait_synced(current, backend, seconds=180):
-    """Waits until the build lists exactly the stand-in's issues."""
+def wait_synced(current, backend, seconds=180, at_least=False):
+    """Waits until the build lists exactly the stand-in's issues. With `at_least`, until it lists every issue
+    the stand-in had when the wait began: for a session in which the build may itself create more."""
     wanted = backend.issue_keys()
-    try:
-        capture.wait_for_tickets(current.instance, wanted, seconds)
-    except capture.CaptureError as error:
-        current.row.require("%s: the build syncs the tracker's issues" % current.label, False, str(error))
+    if at_least:
+        current.poll("tickets.list_active", {"limit": 200},
+                     lambda data: set(wanted) <= set(str(item.get("id")) for item in capture.items_of(data)
+                                                     if isinstance(item, dict)),
+                     seconds, "the build syncs the tracker's issues")
+    else:
+        try:
+            capture.wait_for_tickets(current.instance, wanted, seconds)
+        except capture.CaptureError as error:
+            current.row.require("%s: the build syncs the tracker's issues" % current.label, False, str(error))
     current.row.check("%s: the build syncs the tracker's issues" % current.label, True)
 
 
@@ -558,7 +586,8 @@ def wait_replayed(current, backend, mark, count):
     current.poll("offline.list_pending", {"limit": 200},
                  lambda data: len(backend.creates_since(mark)) >= count and isinstance(data, dict)
                  and not capture.items_of(data.get("creates")) and not capture.items_of(data.get("fieldEdits")),
-                 seconds, "the tracker receives %d queued create(s) and the queue is then empty" % count)
+                 seconds, "the tracker receives %d queued create(s) and the queue is then empty" % count,
+                 more=lambda: "the tracker received %d" % len(backend.creates_since(mark)))
 
 
 def queue_create(current, summary):
@@ -642,6 +671,19 @@ def snapshot_disk(row, machine, label):
     return {"databases": databases, "layout": read_layout(machine), "files": user_data_files(machine, True)}
 
 
+def without_sent(state, disk, sent_summaries):
+    """A build's reported state and disk snapshot, minus the queued creates whose summary is in `sent_summaries`."""
+    sent = set(sent_summaries)
+    state = dict(state, pending_creates={key: payload for key, payload in state["pending_creates"].items()
+                                         if _summary_of(payload) not in sent})
+    databases = []
+    for database in disk["databases"]:
+        pending = {table: [entry for entry in entries if _summary_of(_payload(entry.get("payload"))) not in sent]
+                   for table, entries in database["pending"].items()}
+        databases.append(dict(database, pending=pending))
+    return state, dict(disk, databases=databases)
+
+
 def queue_database(disk):
     """The database that holds the queued rows (a build has one; after a downgrade two files exist)."""
     with_rows = [database for database in disk["databases"] if pending_identity(database)]
@@ -667,11 +709,14 @@ def check_intact(row, label, before, before_disk, after, after_disk, log_text):
               pending_identity(old_db), pending_identity(new_db))
     row.check("%s: no queued row was given up as dead" % label, dead_count(new_db) == dead_count(old_db),
               "%d dead row(s) before, %d now: %s" % (dead_count(old_db), dead_count(new_db), _short(new_db["dead"])))
-    row.check("%s: every queued row is filed under one tracker key" % label, len(new_db["keys"]) == 1,
+    # No key at all is possible only where no row is expected (a downgrade after which the old build sent
+    # them all); a missing row is caught by the comparison above.
+    row.check("%s: every queued row is filed under one tracker key" % label,
+              len(new_db["keys"]) == (1 if pending_identity(old_db) or new_db["keys"] else 0),
               "keys: %s" % sorted(new_db["keys"]))
     ticket_keys = set(new_db["tickets"].values())
     row.check("%s: the tickets are filed under the queue's tracker key" % label,
-              bool(ticket_keys) and ticket_keys == new_db["keys"],
+              bool(ticket_keys) and (ticket_keys == new_db["keys"] or not new_db["keys"] and len(ticket_keys) == 1),
               "tickets under %s, queue under %s" % (sorted(ticket_keys), sorted(new_db["keys"])))
     row.equal("%s: every cached ticket is still in the cache database" % label,
               {key: True for key in old_db["tickets"]}, {key: True for key in new_db["tickets"]})
@@ -825,22 +870,15 @@ def downgrade_row(row, machine, options, old_tag, old_installer):
                   what="the candidate's")
         row.equal("%s: every setting keeps its value" % label, before["config"], old_state["config"], what="the candidate's")
         backend.up()
-        # Marked before the build starts: a build replays what it finds right after it starts. The old builds
-        # keep their own cache and do not see the candidate's queue; one that does must send it unchanged.
+        # Marked before the build starts: a build replays what it finds right after it starts. A build that
+        # keeps its cache elsewhere does not see the candidate's queue and sends nothing. One that shares the
+        # cache file may send the queue, which is as right as leaving it: each create must then be sent once,
+        # unchanged, and only the rest may still be queued.
         mark = backend.mark()
         with session(row, machine, old_tag + " online", options.renderer) as current:
-            wait_synced(current, backend)
+            wait_synced(current, backend, at_least=True)
+            time.sleep(12 * SETTLE)  # a replay, if this build does one, starts with its first frame
             current.quit()
-        mid_disk = snapshot_disk(row, machine, old_tag)
-        survivors = [database for database in mid_disk["databases"] if database["path"] == queue_before["path"]]
-        row.require("%s: the candidate's cache database is still there" % label, bool(survivors),
-                    "%s is gone" % queue_before["path"])
-        row.equal("%s: every queued row is in the candidate's cache database, unchanged" % label,
-                  pending_identity(queue_before), pending_identity(survivors[0]), what="the candidate's")
-        row.check("%s: no queued row was given up as dead" % label, dead_count(survivors[0]) == dead_count(queue_before),
-                  "%d dead row(s) before, %d now" % (dead_count(queue_before), dead_count(survivors[0])))
-        gone = sorted(set(before_disk["files"]) - set(mid_disk["files"]))
-        row.check("%s: no user-data file is gone" % label, not gone, "gone: %s" % gone)
         sent_by_old = backend.creates_since(mark)
         already_sent = [recording_jira.summary_of(request) for request in sent_by_old]
         wanted = recording_jira.comparable(control)
@@ -850,6 +888,25 @@ def downgrade_row(row, machine, options, old_tag, old_installer):
                   "the candidate sent %s; the old build sent %s" % (_short(wanted), "; ".join(different)))
         row.check("%s: the old build sends only creates that were queued" % label,
                   all(summary in PENDING_SUMMARIES for summary in already_sent), "sent: %s" % _short(already_sent))
+        row.check("%s: the old build sent none of the candidate's queued creates twice" % label,
+                  len(already_sent) == len(set(already_sent)), "sent: %s" % _short(already_sent))
+        # From here on the expectation is the candidate's data without the creates the old build delivered.
+        expected, expected_disk = without_sent(before, before_disk, already_sent)
+        queue_expected = queue_database(expected_disk)
+
+        mid_disk = snapshot_disk(row, machine, old_tag)
+        survivors = [database for database in mid_disk["databases"] if database["path"] == queue_before["path"]]
+        row.require("%s: the candidate's cache database is still there" % label, bool(survivors),
+                    "%s is gone" % queue_before["path"])
+        row.equal("%s: every queued row the old build did not send is in the candidate's cache database, unchanged"
+                  % label, pending_identity(queue_expected), pending_identity(survivors[0]), what="the candidate's")
+        row.check("%s: no queued row was added to the candidate's cache database" % label,
+                  len(pending_identity(survivors[0])) == len(pending_identity(queue_expected)),
+                  "%d expected, %d there" % (len(pending_identity(queue_expected)), len(pending_identity(survivors[0]))))
+        row.check("%s: no queued row was given up as dead" % label, dead_count(survivors[0]) == dead_count(queue_before),
+                  "%d dead row(s) before, %d now" % (dead_count(queue_before), dead_count(survivors[0])))
+        gone = sorted(set(before_disk["files"]) - set(mid_disk["files"]))
+        row.check("%s: no user-data file is gone" % label, not gone, "gone: %s" % gone)
 
         install_build(row, machine, options.candidate_installer, "the candidate again", options.candidate_version)
         label = "candidate -> %s -> candidate" % old_tag
@@ -857,15 +914,7 @@ def downgrade_row(row, machine, options, old_tag, old_installer):
                                           options.candidate_version, len(before["tickets"]))
         after_disk = snapshot_disk(row, machine, "the candidate")
         remaining = tuple(summary for summary in PENDING_SUMMARIES if summary not in already_sent)
-        row.check("%s: the old build sent none of the candidate's queued creates twice" % label,
-                  len(already_sent) == len(set(already_sent)), "sent: %s" % already_sent)
-        if not already_sent:
-            check_intact(row, label, before, before_disk, after, after_disk, log_text)
-        else:
-            # The old build found and replayed the queue itself: also a correct outcome. What is left must match.
-            row.check("%s: the creates the old build did not send are still queued" % label,
-                      sorted(_summary_of(payload) for payload in after["pending_creates"].values()) == sorted(remaining),
-                      "queued now: %s" % _short(after["pending_creates"]))
+        check_intact(row, label, expected, expected_disk, after, after_disk, log_text)
         replay_session(row, machine, "candidate again", backend, options.renderer, control, remaining)
         row.finished = True
     finally:

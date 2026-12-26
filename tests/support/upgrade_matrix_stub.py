@@ -94,8 +94,10 @@ def install(version):
     if is_current(version):
         if FAULT == "hooks-overwritten" or not os.path.exists(hooks):  # a current installer never replaces or uninstalls the user's scripts
             write(hooks, "-- hooks\n")
+    elif version.startswith("0.7."):
+        pass  # 0.7.0 shipped without its Lua scripts, and leaves the ones it finds
     else:
-        write(hooks, "-- hooks\n")  # an old installer overwrites them and lists them for removal
+        write(hooks, "-- hooks\n")  # an older installer overwrites them and lists them for removal
         listed.add(HOOKS)
     write(INSTALLED_LIST, json.dumps(sorted(listed)))
     write(REGISTRY, json.dumps({"UninstallString": '"%s"' % os.path.join(INSTALL_DIR, "unins000.exe"),
@@ -165,8 +167,9 @@ class App:
             write(os.path.join(USER_DATA, "smatchet_field_catalog_cache.json"), "{}\n")
         self.apply_faults_on_start()
         self.save()
-        self.replay()
-        self.sync()
+        # Like a build whose cache opens in the background: until the first ticket list, or the second look at
+        # the queue, the queue reads as empty and nothing has been replayed yet.
+        self.opening = 2
 
     def log(self, text):
         if self.log_path and not (FAULT == "no-log" and self.current):
@@ -311,15 +314,26 @@ class App:
             self.db.execute("DELETE FROM pending_creates WHERE id = ?", (row_id,))
         self.db.commit()
 
+    def opened(self, looks=2):
+        """Ends the opening window (see __init__) once it has been looked at often enough; True when it is over."""
+        if self.opening:
+            self.opening = max(0, self.opening - looks)
+            if not self.opening:
+                self.replay()
+        return not self.opening
+
     def tickets(self):
+        self.opened()
         self.sync()
         rows = self.db.execute("SELECT id, summary, status FROM tickets_v2 WHERE backend_key = ? ORDER BY id",
                                (self.key,)).fetchall()
         return {"items": [{"id": r[0], "summary": r[1], "status": r[2]} for r in rows]}
 
     def pending(self):
-        rows = self.db.execute("SELECT id, attempts, payload FROM pending_creates WHERE backend_key = ? ORDER BY id",
-                               (self.key,)).fetchall()
+        rows = []
+        if self.opened(looks=1):
+            rows = self.db.execute("SELECT id, attempts, payload FROM pending_creates WHERE backend_key = ? "
+                                   "ORDER BY id", (self.key,)).fetchall()
         return {"creates": {"items": [{"id": r[0], "attempts": r[1], "payload": r[2]} for r in rows], "total": len(rows)},
                 "fieldEdits": {"items": [], "total": 0}}
 

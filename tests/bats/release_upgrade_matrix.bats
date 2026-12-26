@@ -101,6 +101,19 @@ PY
     grep -q '"path": "/rest/api/3/issue"' "$W/work/row-1-upgrade-from-v0.7.0/tracker-requests.jsonl"
 }
 
+@test "the matrix passes between two releases that share a cache file: the downgraded build may send the queue" {
+    # What the pull-request workflow runs: the newest published installer stands in as the candidate. Both
+    # builds keep the cache beside the program, so the downgraded build finds the queue and delivers it.
+    _installer "$W/candidate/Smatchet-candidate-windows-setup.exe" 0.7.0
+    _matrix --candidate-tag v0.7.0 --candidate-version 0.7.0 --baseline-tag v0.6.9 --releases 3 --min-releases 1
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"PASS  upgrade from v0.6.9"* ]]
+    [[ "$output" == *"PASS  downgrade to v0.6.9"* ]]
+    [[ "$output" == *"upgrade-matrix: OK (2 rows)"* ]]
+    # The old build sent both creates, and the candidate had nothing left to send.
+    [ "$(grep -c '"path": "/rest/api/3/issue"' "$W/work/row-2-downgrade-to-v0.6.9/tracker-requests.jsonl")" -eq 3 ]
+}
+
 # ---- what an upgrade must not do to the user's data ------------------------------------------------
 
 @test "an upgrade that loses a cached ticket fails" {
@@ -232,7 +245,7 @@ PY
 }
 
 @test "a downgrade after which the candidate's queued creates are gone fails" {
-    _fails_with old-destroys-queue "candidate -> v0.7.0: every queued row is in the candidate's cache database, unchanged -- the candidate's data differs"
+    _fails_with old-destroys-queue "candidate -> v0.7.0: every queued row the old build did not send is in the candidate's cache database, unchanged -- the candidate's data differs"
     [[ "$output" == *"FAIL  downgrade to v0.7.0"* ]]
 }
 
