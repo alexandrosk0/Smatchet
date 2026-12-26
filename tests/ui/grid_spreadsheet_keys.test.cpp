@@ -1129,6 +1129,138 @@ static void RegisterToastUndoClickSurvivesAnOlderToastEnding(ImGuiTestEngine* en
     };
 }
 
+// Presses the Undo button of the newest toast, runs `during` while the mouse is down, and releases.
+static void PressNewestUndoDuring(ImGuiTestContext* ctx, const std::function<void()>& during) {
+    SmatchetToastManager& toasts = SmatchetToastManager::Instance();
+    ctx->MouseMove(("//" + toasts.HitWindowName(toasts.LiveCount() - 1) + "/**/undo").c_str());
+    ctx->MouseDown();
+    during();
+    ctx->Yield(2);
+    ctx->MouseUp();
+    ctx->Yield(2);
+}
+
+// A toast that arrives while the mouse is down (the 30 s background sync pushes one) lifts the pressed toast away from
+// the mouse. The click still counts, and only for the button it was pressed on.
+static void RegisterToastClickSurvivesANewToast(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Undo_ToastButtonClickSurvivesANewToast");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SmatchetToastManager& toasts = SmatchetToastManager::Instance();
+        toasts.DismissAllLive();
+        ctx->Yield(2);
+        const std::shared_ptr<int> undone = std::make_shared<int>(0);
+        const auto pushUndoable = [&toasts, undone] {
+            toasts.PushUndoable("Saved", "Undo this one", 60000, [undone] { *undone += 1; }, std::function<void()>());
+        };
+        const auto pushOther = [&toasts] { toasts.Push("Other", "Arrives", ToastType::Info, 60000); };
+        pushUndoable();
+        ctx->Yield(60); // past the fade-in, which moves the toast
+        PressNewestUndoDuring(ctx, pushOther);
+        IM_CHECK_EQ_NO_RET(*undone, 1);
+
+        // Moving the mouse off the button before the release still takes the click back.
+        toasts.DismissAllLive();
+        pushUndoable();
+        ctx->Yield(60);
+        PressNewestUndoDuring(ctx, [&] {
+            pushOther();
+            ctx->MouseMoveToPos(ImVec2(ImGui::GetIO().MousePos.x - 200.0f, ImGui::GetIO().MousePos.y));
+        });
+        IM_CHECK_EQ_NO_RET(*undone, 1);
+        IM_CHECK_EQ_NO_RET(static_cast<int>(toasts.LiveUndoableCount()), 1);
+        toasts.DismissAllLive();
+        ctx->Yield(2);
+    };
+}
+
+// A click on an error toast closes it, and opens the Notification Center unless it was on the close cross. That goes by
+// where the press was, also when a toast that arrives during the click moves the pressed one.
+static void RegisterErrorToastClickKeepsItsMeaning(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Toast_ErrorClickKeepsItsMeaningWhenItMoves");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SmatchetToastManager& toasts = SmatchetToastManager::Instance();
+        const bool centerWasOpen = g_ui.showNotificationCenterWindow;
+        for (int variant = 0; variant < 4; ++variant) {
+            const bool onCross = (variant & 1) != 0;
+            const bool moves = (variant & 2) != 0;
+            toasts.DismissAllLive();
+            g_ui.showNotificationCenterWindow = false;
+            ctx->Yield(2);
+            toasts.Push("Failed", "Close this one", ToastType::Error);
+            ctx->Yield(60); // past the fade-in, which moves the toast
+            const ImGuiWindow* const hitWindow = ctx->GetWindowByRef(("//" + toasts.HitWindowName(0)).c_str());
+            SPREADSHEET_REQUIRE(hitWindow != nullptr);
+            const float fromRight = onCross ? 14.0f : 160.0f;
+            ctx->MouseMoveToPos(ImVec2(hitWindow->Pos.x + hitWindow->Size.x - fromRight, hitWindow->Pos.y + 14.0f));
+            ctx->Yield(2);
+            ctx->MouseDown();
+            if (moves) {
+                toasts.Push("Other", "Arrives", ToastType::Info, 60000);
+            }
+            ctx->Yield(2);
+            ctx->MouseUp();
+            ctx->Yield(2);
+            IM_CHECK_EQ_NO_RET(g_ui.showNotificationCenterWindow, !onCross);
+            IM_CHECK_NO_RET(!toasts.HasLive("Failed", "Close this one"));
+            // The click is for the pressed toast only; the center, when it opens, takes every toast down.
+            IM_CHECK_EQ_NO_RET(toasts.HasLive("Other", "Arrives"), moves && onCross);
+        }
+        toasts.DismissAllLive();
+        g_ui.showNotificationCenterWindow = centerWasOpen;
+        ctx->Yield(2);
+    };
+}
+
+// Two toasts that arrive during a click at the live cap: the first pushes the pressed toast out, the second takes its
+// slot. The click was not meant for that one.
+static void RegisterToastClickIsNotForTheNextInItsSlot(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Toast_ClickIsNotForTheNextInItsSlot");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SmatchetToastManager& toasts = SmatchetToastManager::Instance();
+        toasts.DismissAllLive();
+        ctx->Yield(2);
+        for (std::size_t i = 0; i < SmatchetToastManager::MaxLiveToasts(); ++i) {
+            toasts.Push("Old", "Number " + std::to_string(i), ToastType::Info, 60000);
+        }
+        ctx->Yield(60); // past the fade-in, which moves the toast
+        const std::string pressed = toasts.HitWindowName(0);
+        ctx->MouseMove(("//" + pressed + "/body").c_str());
+        ctx->MouseDown();
+        toasts.Push("New", "First", ToastType::Info, 60000);
+        toasts.Push("New", "Second", ToastType::Info, 60000);
+        IM_CHECK_NO_RET(toasts.HitWindowName(toasts.LiveCount() - 1) == pressed ||
+                        toasts.HitWindowName(toasts.LiveCount() - 2) == pressed);
+        ctx->Yield(2);
+        ctx->MouseUp();
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(toasts.HasLive("New", "First"));
+        IM_CHECK_NO_RET(toasts.HasLive("New", "Second"));
+        toasts.DismissAllLive();
+        ctx->Yield(2);
+    };
+}
+
+// A click that starts while the toast slides in counts, although the button moves away under the mouse.
+static void RegisterToastUndoClickSurvivesTheSlideIn(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Undo_ToastButtonClickSurvivesTheSlideIn");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SmatchetToastManager& toasts = SmatchetToastManager::Instance();
+        toasts.DismissAllLive();
+        ctx->Yield(2);
+        const std::shared_ptr<int> undone = std::make_shared<int>(0);
+        float& fixedDelta = ctx->EngineIO->ConfigFixedDeltaTime;
+        const float fixedDeltaBefore = fixedDelta;
+        fixedDelta = 0.001f; // the slide takes 0.25 s: it has barely begun at the press
+        toasts.PushUndoable("Saved", "Undo this one", 60000, [undone] { *undone += 1; }, std::function<void()>());
+        ctx->Yield(2);
+        PressNewestUndoDuring(ctx, [&fixedDelta] { fixedDelta = 0.25f; }); // the rest of the slide in one frame
+        fixedDelta = fixedDeltaBefore;
+        IM_CHECK_EQ_NO_RET(*undone, 1);
+        toasts.DismissAllLive();
+        ctx->Yield(2);
+    };
+}
+
 // A press on Undo that ends after the toast took over a newer save undoes neither: the user meant the older one.
 static void RegisterToastUndoClickIsForThePressedEdit(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Undo_ToastButtonClickIsForThePressedEdit");
@@ -2559,6 +2691,10 @@ extern "C" void SmatchetRegisterGridSpreadsheetKeysTests(ImGuiTestEngine* engine
     RegisterUndoSingle(engine);
     RegisterUndoForeignToast(engine);
     RegisterToastUndoClickSurvivesAnOlderToastEnding(engine);
+    RegisterToastClickSurvivesANewToast(engine);
+    RegisterErrorToastClickKeepsItsMeaning(engine);
+    RegisterToastClickIsNotForTheNextInItsSlot(engine);
+    RegisterToastUndoClickSurvivesTheSlideIn(engine);
     RegisterToastUndoClickIsForThePressedEdit(engine);
     RegisterUndoBulk(engine);
     RegisterRejectedValue(engine);
