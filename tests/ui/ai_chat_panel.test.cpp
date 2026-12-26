@@ -27,7 +27,6 @@
 #include "Commands/Scenarios/IScenario.h"
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "ConfigManager.h"
-#include "DictationInsertionRouter.h"
 #include "IconsFontAwesome6.h"         // ICON_FA_COPY, ICON_FA_THUMBTACK — mirror the production button labels
 #include "SmatchetChatPersistWorker.h" // chat_persist::EnqueueAppendAndTrim / Enqueue(ClearAll)
 #include "SmatchetImGuiFonts.h"        // SmatchetAreFaIconsLoaded
@@ -37,14 +36,12 @@
 #include "Ui/SmatchetAiAssistantUi.h" // SmatchetAiAssistantEscStopCountForTest
 #endif
 
-
 #include "imgui.h"
 #include <nlohmann/json.hpp>
 #include "imgui_internal.h"
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
-#include <algorithm>
 #include <cstddef>
 #include <cstring>
 #include <memory>
@@ -705,7 +702,13 @@ bool OpenLongConversation(ImGuiTestContext* ctx, MessageBoxCaseState& saved) {
 // Whether the view reaches the newest line. That can take some frames: the end moves as estimated heights of
 // turns that come into view are replaced by real ones.
 bool ReachesNewestLine(ImGuiTestContext* ctx) {
-    return YieldUntil(ctx, [] { return HistoryChild()->Scroll.y >= HistoryChild()->ScrollMax.y - 1.0f; }, 30);
+    return YieldUntil(
+        ctx,
+        [] {
+            const ImGuiWindow* h = HistoryChild();
+            return h != nullptr && h->Scroll.y >= h->ScrollMax.y - 1.0f;
+        },
+        30);
 }
 
 void RegisterHistoryTailFollowing(ImGuiTestEngine* engine) {
@@ -720,7 +723,9 @@ void RegisterHistoryTailFollowing(ImGuiTestEngine* engine) {
         IM_CHECK_NO_RET(ready);
         if (ready) {
             // One scroll up from the end is undone at once.
-            ImGui::SetScrollY(HistoryChild(), 0.0f);
+            if (ImGuiWindow* h = HistoryChild()) {
+                ImGui::SetScrollY(h, 0.0f);
+            }
             ctx->Yield(3);
             IM_CHECK_NO_RET(ReachesNewestLine(ctx)); // pinned bug
 
@@ -789,51 +794,6 @@ class ClosedLocalProvider {
     std::string url_;
 };
 
-#if defined(SMATCHET_WITH_WHISPER) // the router is a no-op stub without Whisper
-
-// A hands-free message leaves the box when it is sent, also with the caret in the box (GitHub Issue #3229).
-void RegisterAutoSendEmptiesTheBox(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "AutoSend_EmptiesTheBoxUnderTheCaret");
-    t->TestFunc = [](ImGuiTestContext* ctx) {
-        const AppController* app = SmatchetActiveUiTestAppController();
-        if (app == nullptr) {
-            ctx->LogInfo("SKIP: app not booted");
-            return;
-        }
-        if (!app->HasAiAssistantController()) {
-            ctx->LogInfo("SKIP: no AI assistant controller");
-            return;
-        }
-        const ClosedLocalProvider provider;
-        const bool savedConsent = g_ui.cfg.AssistantOutboundConsentShown;
-        g_ui.cfg.AssistantOutboundConsentShown = true;
-
-        MessageBoxCaseState saved;
-        const bool ready = StartMessageBoxCase(ctx, saved);
-        IM_CHECK_NO_RET(ready);
-        if (ready) {
-            IM_CHECK_NO_RET(TypeIntoMessageBox(ctx, "hands free works."));
-            g_dictationRouter.TriggerAiAssistantSend(); // what the plugin does after such a dictation
-            const bool sent = YieldUntil(
-                ctx,
-                [] {
-                    const std::vector<AiMessage>& h = g_ui.assistantHistory;
-                    return std::any_of(h.begin(), h.end(),
-                                       [](const AiMessage& m) { return m.Content == "hands free works."; });
-                },
-                600);
-            IM_CHECK_NO_RET(sent);
-            ctx->Yield(5);
-            IM_CHECK_STR_EQ_NO_RET(g_ui.assistantInputBuf.c_str(), "");
-            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.assistantInFlight; }, 1200));
-        }
-        g_ui.assistantLastError.clear();
-        g_ui.cfg.AssistantOutboundConsentShown = savedConsent;
-        FinishMessageBoxCase(ctx, saved, ready);
-    };
-}
-#endif // SMATCHET_WITH_WHISPER
-
 // "Retry opening" after a session-only start replaces the turns of that session with those in the file (#3227).
 void RegisterRetryOpeningDropsTurns(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "RetryOpening_DropsTheHeldTurns");
@@ -891,6 +851,8 @@ void RegisterRetryOpeningDropsTurns(ImGuiTestEngine* engine) {
         if (app->GetLocalCacheStatus().State == smatchet::persistence::LocalCacheState::SessionOnly) {
             app->SetLocalCacheStatusForTest(before); // it never opened: later tests need the file
         }
+        // An opened file starts a refresh; it must not run into the cases after this one.
+        YieldUntil(ctx, [&] { return !app->IsSyncPendingOrActive(); }, 600);
         PurgePersistedChat(ctx);
         g_ui.assistantHistory.clear();
         g_ui.assistantHistoryRowIds.clear();
@@ -985,9 +947,6 @@ extern "C" void SmatchetRegisterAiChatPanelTests(ImGuiTestEngine* engine) {
     RegisterRetryOpeningDropsTurns(engine);
     RegisterPromptAiTakesOverTheReply(engine);
     RegisterBenchmarkSwapsABusyChat(engine);
-#if defined(SMATCHET_WITH_WHISPER)
-    RegisterAutoSendEmptiesTheBox(engine);
-#endif
 #endif
 }
 

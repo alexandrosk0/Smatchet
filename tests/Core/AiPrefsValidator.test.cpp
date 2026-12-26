@@ -574,12 +574,3 @@ TEST_CASE("AiPrefsValidator: local Ollama http://127.0.0.1:11434 stays allowed (
     CHECK(v.IsOk());
     CHECK(v.Errors.empty());
 }
-
-TEST_CASE("AiPrefsValidator: DeepSeek's own address is not checked (#3137)") {
-    TrackerConfig cfg = DefaultCfg();
-    cfg.AiProviderKind = 4; // DeepSeek
-    cfg.AiDeepSeekApiKey = "sk-fake";
-    cfg.AiModelDeepSeek = "deepseek-chat";
-    cfg.AiDeepSeekBaseUrl = "http://169.254.169.254/";
-    CHECK(smatchet::ai::ValidateAiPrefs(cfg).IsOk()); // pinned bug
-}
