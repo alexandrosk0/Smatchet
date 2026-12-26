@@ -129,3 +129,38 @@ TEST_CASE("TranslateJqlToLinearFilter — an apostrophe inside a list item is te
     CHECK(TranslateJqlToLinearFilter("labels in (\"open, bug)").Warning.find("has no end") != std::string::npos);
     CHECK(TranslateJqlToLinearFilter("labels in (bug, ui").Warning.find("has no end") != std::string::npos);
 }
+
+TEST_CASE("TranslateJqlToLinearFilter — an issue key clause") {
+    for (const char* query : {"key = \"ENG-42\"", "issuekey = eng-42", "KEY = 'ENG-42' "}) {
+        CAPTURE(query);
+        const JqlToLinearResult r = TranslateJqlToLinearFilter(query);
+        CHECK(r.Warning.empty());
+        CHECK(r.Filter["team"]["key"]["eq"] == "ENG");
+        CHECK(r.Filter["number"]["eq"] == 42);
+        CHECK(r.Filter.size() == 2);
+    }
+    for (const char* query :
+         {"key = 42", "key = \"o/r#7\"", "key != ENG-42", "key in (ENG-1, ENG-2)", "key = ENG-99999999999999999999"}) {
+        CAPTURE(query);
+        const JqlToLinearResult r = TranslateJqlToLinearFilter(query);
+        CHECK_FALSE(r.HasFilter());
+        CHECK_FALSE(r.Warning.empty());
+    }
+}
+
+TEST_CASE("TranslateJqlToLinearFilter — a team clause never turns an issue key into another issue") {
+    for (const char* query : {"key = \"ENG-42\" AND team = \"OPS\"", "team = \"OPS\" AND key = \"ENG-42\""}) {
+        CAPTURE(query);
+        const JqlToLinearResult r = TranslateJqlToLinearFilter(query);
+        CHECK(r.Filter["team"]["key"]["eq"] == "ENG");
+        CHECK(r.Filter["number"]["eq"] == 42);
+        CHECK(r.Warning.find("team 'OPS' ignored") != std::string::npos);
+    }
+    CHECK(TranslateJqlToLinearFilter("key = ENG-42 AND team = eng").Warning.empty());
+    CHECK(TranslateJqlToLinearFilter("team = eng AND key = ENG-42").Warning.empty());
+
+    const JqlToLinearResult two = TranslateJqlToLinearFilter("key = ENG-42 AND key = OPS-7");
+    CHECK(two.Filter["team"]["key"]["eq"] == "ENG");
+    CHECK(two.Filter["number"]["eq"] == 42);
+    CHECK(two.Warning.find("only one key") != std::string::npos);
+}

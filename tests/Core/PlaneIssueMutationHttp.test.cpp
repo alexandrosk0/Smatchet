@@ -507,6 +507,18 @@ TEST_CASE("Plane create — visual key derivation, key→UUID cache write, creat
     }
 }
 
+TEST_CASE("Plane BuildFieldPayload — a label's id wins over another label's name") {
+    PlaneClient client; // empty cache, so the field's own options are used: no HTTP
+    TrackerField labels;
+    labels.Id = "labels";
+    labels.AllowedValueOptions = {TrackerFieldOption{"l1", "l2"}, TrackerFieldOption{"l2", "Bug"}};
+    for (const char* const value : {"l2", "Bug"}) {
+        const auto built = client.BuildFieldPayload(labels, {value});
+        REQUIRE(built);
+        CHECK(built.value()["labels"] == nlohmann::json::array({"l2"}));
+    }
+}
+
 TEST_CASE("Plane BuildFieldPayload — the body each grid edit sends") {
     // Pure on an empty cache: no HTTP, no ConfigManager.
     PlaneClient client;

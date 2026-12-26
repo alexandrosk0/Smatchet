@@ -790,6 +790,38 @@ TEST_CASE("OfflineQueueServiceRuntime: permanent re-fetch failure with base → 
     CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 0u);
 }
 
+TEST_CASE("OfflineQueueServiceRuntime: a board field the server read lacks is read again, then asks the user (#2935)" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    CachedTicket fresh;
+    fresh.id = "o/r#7";
+    fresh.fieldValues["summary"] = "seventh"; // the issue was read, its board was not
+    deps.BackendImpl->SetFetchIssuesForKeysResult(true, {fresh}, "");
+
+    OfflineQueueService svc(deps);
+    std::string err;
+    const std::string payload = nlohmann::json{{"pv2.priority", "Low"}}.dump();
+    REQUIRE(svc.QueueFieldEditOffline("o/r#7", "pv2.priority", payload, err, std::string(), "High", true) > 0);
+
+    // The board may be back at the next try, so the edit waits first.
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineFieldEdits();
+    REQUIRE(svc.GetPendingFieldEdits().size() == 1u);
+    CHECK_FALSE(svc.GetPendingFieldEdits().front().HasMergeConflict);
+    CHECK(svc.GetPendingFieldEdits().front().Attempts == 1);
+
+    for (int tick = 1; tick < OfflineQueueReplayPolicy::kMaxReplayAttempts; ++tick) {
+        svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+        svc.TickOfflineFieldEdits();
+    }
+    REQUIRE(svc.GetPendingFieldEdits().size() == 1u);
+    const auto row = svc.GetPendingFieldEdits().front();
+    CHECK(row.HasMergeConflict);
+    CHECK(row.ConflictContextJson.find("\"kind\":\"unverified\"") != std::string::npos);
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 0u);
+}
+
 TEST_CASE("OfflineQueueServiceRuntime: replay classifies by the structured kind, not the error text" *
           doctest::test_suite("[high-risk]")) {
     // N12 item 13 regression witness: a re-fetch failure whose TEXT looks like a timeout but

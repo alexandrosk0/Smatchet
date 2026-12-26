@@ -321,3 +321,33 @@ TEST_CASE("Linear fetch by keys keeps the kind of a failure (#2959)") {
     CHECK(offline.error().Kind == TrackerErrorKind::Transport);
     CHECK(offline.error().RequestNotSent);
 }
+
+TEST_CASE("LinearClient: the query for one issue asks for that team and number only") {
+    JiraCatalogHttpFixture fx;
+    std::string sent;
+    fx.ScriptHandler(
+        kGraphQlPath,
+        [&sent](const httplib::Request& req) {
+            sent = req.body;
+            return IssuesPage(nlohmann::json::array({IssueNode(42, "one")}), false, "");
+        },
+        "POST");
+    LinearClient client("http://bogus.invalid", "ctor-key");
+    TrackerConfig cfg;
+    cfg.TrackerType = "Linear";
+    cfg.LinearBaseUrl = LoopbackUrl(fx);
+    cfg.LinearApiKey = "live-key";
+    cfg.LinearTeamId = "team-uuid"; // the configured team does not hide an issue of another one
+    cfg.JqlQuery = client.BuildIssueKeyQuery("ENG-42");
+    CHECK(cfg.JqlQuery == "key = \"ENG-42\"");
+
+    std::string fetchError;
+    client.FetchIssues(nullptr, &cfg, nullptr, &fetchError, nullptr);
+    CHECK(fetchError.empty());
+    const nlohmann::json filter = nlohmann::json::parse(sent)["variables"]["filter"];
+    CHECK(filter == nlohmann::json::parse(R"({"team":{"key":{"eq":"ENG"}},"number":{"eq":42}})"));
+
+    CHECK(client.BuildIssueKeyQuery("o/r#7").empty());
+    CHECK(client.BuildIssueKeyQuery("").empty());
+    CHECK(client.BuildQueryBrowseUrl(cfg, cfg.JqlQuery).empty());
+}

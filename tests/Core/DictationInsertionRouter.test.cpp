@@ -232,6 +232,45 @@ TEST_CASE("DictationInsertionRouter: InsertIntoFocusedInputText with no target i
     CHECK(buf[0] == '\0');
 }
 
+TEST_CASE("DictationInsertionRouter: text no field takes goes to the unclaimed callback, once and unlocked") {
+    DictationInsertionRouter router;
+    std::string got;
+    int calls = 0;
+    router.SetUnclaimedTextCallback([&](const std::string& text) {
+        ++calls;
+        got = text;
+        CHECK(router.RegisteredCountForTest() == 0u); // takes the router's lock: would hang if it were held here
+    });
+    router.InsertIntoFocusedInputText("hello", 0u);
+    CHECK(calls == 1);
+    CHECK(got == "hello");
+    CHECK_FALSE(router.LastInsertEndedTheText());
+    CHECK_FALSE(router.SendIfDictationEndedTheMessage("hello.", true)); // never sent on its own
+
+    char buf[32] = {0};
+    router.RegisterInputText(buf, sizeof(buf), nullptr);
+    router.InsertIntoFocusedInputText("field", 0u);
+    CHECK(calls == 1); // a field takes it first
+    CHECK(std::string(buf) == "field");
+}
+
+TEST_CASE("DictationInsertionRouter: a cancel runs the discard callback, and any recording change drops the latch") {
+    DictationInsertionRouter router;
+    int calls = 0;
+    router.SetDiscardCallback([&]() { ++calls; });
+    router.SetRecording(true);
+    CHECK_FALSE(router.IsRecordingLatched());
+    router.SetRecordingLatched(true);
+    CHECK(router.IsRecordingLatched());
+    router.RequestDiscard();
+    CHECK(calls == 1);
+    CHECK_FALSE(router.IsRecordingLatched());
+    CHECK(router.TakeDiscardRequest());
+    router.SetDiscardCallback(nullptr);
+    router.RequestDiscard();
+    CHECK(calls == 1);
+}
+
 TEST_CASE("DictationInsertionRouter: InsertIntoFocusedInputText splices into the registered buf") {
     DictationInsertionRouter router;
     char buf[32] = {0};
@@ -819,6 +858,42 @@ TEST_CASE("DictationInsertionRouter: a string field is picked by its id only, bu
     CHECK(router.TakeStringTargetText(7u) == "field");
 }
 
+TEST_CASE("DictationInsertionRouter: a field that is no longer drawn gets no text") {
+    DictationInsertionRouter router;
+    std::string unclaimed;
+    router.SetUnclaimedTextCallback([&unclaimed](const std::string& text) { unclaimed += text; });
+    char gone[32] = {0};
+    char shown[32] = {0};
+    router.RegisterInputTextWithItemId(gone, sizeof(gone), nullptr, 7u, 10);
+    router.RegisterInputTextWithItemId(shown, sizeof(shown), nullptr, 8u, 11);
+
+    router.DropFieldsNotDrawnSince(10); // both were drawn in frame 10 or later
+    CHECK(router.RegisteredCountForTest() == 2u);
+
+    router.DropFieldsNotDrawnSince(11);
+    CHECK(router.RegisteredCountForTest() == 1u);
+    router.InsertIntoFocusedInputText("a", 0u);
+    CHECK(std::string(gone).empty());
+    CHECK(std::string(shown) == "a");
+
+    // The last field goes too, and it is not kept as the fallback target.
+    router.DropFieldsNotDrawnSince(12);
+    router.InsertIntoFocusedInputText("b", 0u);
+    CHECK(std::string(gone).empty());
+    CHECK(std::string(shown) == "a");
+    CHECK(unclaimed == "b");
+}
+
+TEST_CASE("DictationInsertionRouter: a field its owner registered stays while it is not drawn") {
+    DictationInsertionRouter router;
+    char buf[32] = {0};
+    router.RegisterInputTextWithItemId(buf, sizeof(buf), nullptr, 7u, 10); // the widget, drawn in frame 10
+    router.RegisterAiAssistantInputText(buf, sizeof(buf), nullptr);        // its panel, hidden from frame 11 on
+    router.DropFieldsNotDrawnSince(99);
+    router.InsertIntoFocusedInputText("kept", 0u);
+    CHECK(std::string(buf) == "kept");
+}
+
 TEST_CASE("DictationInsertionRouter: a discard request stops the indicator and is taken once") {
     DictationInsertionRouter router;
     CHECK_FALSE(router.TakeDiscardRequest()); // nothing asked
@@ -879,10 +954,20 @@ TEST_CASE("DictationInsertionRouter stubs: every method is a no-op") {
     router.UnregisterStringTarget(7u);
     CHECK(router.RegisteredCountForTest() == 0u);
 
+    router.RegisterInputTextWithItemId(buf, sizeof(buf), nullptr, 7u, 1);
+    router.DropFieldsNotDrawnSince(2);
+    CHECK(router.RegisteredCountForTest() == 0u);
+
     // The discard flag links and never reports a request.
     router.RequestDiscard();
     CHECK_FALSE(router.TakeDiscardRequest());
     router.ClearDiscardRequest();
+
+    router.SetRecordingLatched(true);
+    CHECK_FALSE(router.IsRecordingLatched());
+    router.SetDiscardCallback(nullptr);
+    router.SetUnclaimedTextCallback([](const std::string&) { FAIL("no text is ever dictated without Whisper"); });
+    router.InsertIntoFocusedInputText("ignored", 0u);
 }
 
 #endif // SMATCHET_WITH_WHISPER

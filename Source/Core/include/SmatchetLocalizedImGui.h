@@ -117,11 +117,16 @@ inline bool Combo(const char* label, int* current_item, const char* (*getter)(vo
 // merely draws a localized widget.
 void HookDictationOnLastItem(char* buf, std::size_t buf_size);
 
-// The same for a field over a std::string, in two halves around its draw. Before: appends the dictated text
-// waiting for the active field `itemId` to `value` and has ImGui reload the field; returns true when it changed
-// `value`. After: keeps the last item registered while it has the caret and drops it once it has not.
+// The same for a field over a std::string, in two halves around its draw. Before: puts the dictated text
+// waiting for the active field `itemId` into `value`, at its caret or over its selection, has ImGui reload the
+// field, and returns true when it changed `value`. After: keeps the last item registered while it has the caret and
+// drops it once it has not.
 bool TakeDictatedText(ImGuiID itemId, std::string& value);
 void HookStringDictationOnLastItem(ImGuiID itemId);
+
+// Puts dictated text into the field that has the caret. Fields that are no longer on screen are forgotten first, so
+// the text goes to the Assistant instead of into a field the user cannot see. UI thread.
+void InsertDictatedText(const std::string& text);
 
 // The one drain of the dictation router's pending reload (#2458). A splice into the active field writes its
 // buffer, but ImGui edits its own copy of an active field's text and would write that back on the next
@@ -147,6 +152,10 @@ inline bool InputTextMultiline(const char* label, char* buf, size_t buf_size, co
     HookDictationOnLastItem(buf, buf_size);
     return result;
 }
+
+/// InputTextMultiline with a dim `hint` while the field is empty. `hint` is shown as given (already localized).
+bool InputTextMultilineWithHint(const char* label, const char* hint, char* buf, size_t buf_size, const ImVec2& size,
+                                ImGuiInputTextFlags flags, ImGuiInputTextCallback callback, void* user_data);
 
 inline bool InputTextWithHint(const char* label, const char* hint, char* buf, size_t buf_size,
                               ImGuiInputTextFlags flags = 0, ImGuiInputTextCallback callback = nullptr,

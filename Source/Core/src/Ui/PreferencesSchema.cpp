@@ -243,12 +243,16 @@ const PrefsSettingDesc kSettings[] = {
     {"ai_voice.assistant.model_ollama", "ai_voice.assistant", "Ollama model", "assistant ai ollama local", true},
     {"ai_voice.assistant.ollama_base_url", "ai_voice.assistant", "Ollama base URL",
      "assistant ai ollama endpoint local", true},
+    {"ai_voice.assistant.allow_custom_ollama", "ai_voice.assistant", "Allow a server on another machine",
+     "assistant ai ollama lm studio endpoint remote network", true},
     {"ai_voice.assistant.deepseek_api_key", "ai_voice.assistant", "DeepSeek API key",
      "assistant ai deepseek credentials key", true},
     {"ai_voice.assistant.model_deepseek", "ai_voice.assistant", "DeepSeek model", "assistant ai deepseek", true},
     // DeepSeek's endpoint row has its own buffer, distinct from the shared
     // OpenAI/Anthropic one above.
     {"ai_voice.assistant.deepseek_base_url", "ai_voice.assistant", "Base URL", "assistant ai deepseek endpoint", true},
+    {"ai_voice.assistant.allow_custom_deepseek", "ai_voice.assistant", "Allow custom endpoint (proxy / gateway)",
+     "assistant ai deepseek endpoint proxy", true},
     {"ai_voice.assistant.reasoning_effort", "ai_voice.assistant", "Default reasoning effort",
      "assistant ai reasoning effort thinking"},
 
@@ -280,6 +284,8 @@ const PrefsSettingDesc kSettings[] = {
      "whisper voice dictation audio silence"},
     {"ai_voice.dictation.max_clip", "ai_voice.dictation",
      "Max clip length:", "whisper voice dictation audio recording length"},
+    {"ai_voice.dictation.tap_toggle", "ai_voice.dictation", "Tap the hotkey to start and stop recording",
+     "whisper voice dictation hotkey tap toggle latch hands-free"},
     {"ai_voice.dictation.auto_send", "ai_voice.dictation", "Auto-send AI chat on punctuation (\".\", \"!\", \"?\")",
      "whisper voice dictation auto send chat punctuation"},
     // ConditionalDraw: safe-true — icon button appears only after the setup

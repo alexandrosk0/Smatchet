@@ -10,6 +10,11 @@
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_NO_FAILURE_STRINGS
 #define STBI_NO_STDIO
+// Only the formats trackers serve: every other stb decoder is code that hostile image bytes could reach for nothing.
+#define STBI_ONLY_PNG
+#define STBI_ONLY_JPEG
+#define STBI_ONLY_GIF
+#define STBI_ONLY_BMP
 #include <stb/stb_image.h>
 
 #include <algorithm>

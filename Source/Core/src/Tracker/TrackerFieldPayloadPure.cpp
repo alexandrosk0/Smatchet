@@ -1121,6 +1121,10 @@ SpecialPayloadRebuild RebuildSpecialQueuedPayload(const std::string& fieldId, co
                                                   nlohmann::json& out) {
     std::string queuedSprintId;
     if (TryParseSprintAddPayload(queued, queuedSprintId)) {
+        if (field != nullptr &&
+            tracker_field_options::IsAmbiguousName(field->AllowedValueOptions, TrimCopy(resolvedValue))) {
+            return SpecialPayloadRebuild::Unresolvable;
+        }
         const std::string sprintId = ResolveSprintIdForAgile(field != nullptr ? *field : TrackerField(), resolvedValue);
         if (sprintId.empty()) {
             return SpecialPayloadRebuild::Unresolvable;

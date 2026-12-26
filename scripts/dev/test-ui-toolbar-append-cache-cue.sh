@@ -21,8 +21,8 @@ set -euo pipefail
 EXE="${SMATCHET_EXE:-build/ninja-ui-test-msvc/Smatchet.exe}"
 PY="${PYTHON:-python}"
 TEST_PORT="${SMATCHET_TEST_PORT:-58752}"
-# imgui_test_engine filter is substring match, with a comma for "or". The file registers
-# the append-cache cue ("ToolbarAppendCue" test names) and the icon picker ("IconPicker").
+# imgui_test_engine filter is substring match, with a comma for "or": the append-cache cue
+# ("ToolbarAppendCue" test names) and the icon picker ("IconPicker", tests/ui/icon_picker.test.cpp).
 FILTER="${UI_TEST_FILTER:-ToolbarAppendCue,IconPicker}"
 
 if [ ! -f "$EXE" ]; then

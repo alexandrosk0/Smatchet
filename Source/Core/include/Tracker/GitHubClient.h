@@ -84,6 +84,8 @@ class GitHubClient : public ITrackerBackend,
     Result<TrackerFieldCatalogResult, TrackerError> FetchFieldCatalog(const TrackerConfig& cfg,
                                                                       const std::string& projectKey) override;
     std::string BuildBrowseUrl(const TrackerConfig& cfg, const std::string& issueKey) const override;
+    std::string BuildQueryBrowseUrl(const TrackerConfig& cfg, const std::string& query) const override;
+    std::string BuildIssueKeyQuery(const std::string& issueKey) const override;
     TrackerError UpdateIssueFields(const std::string& issueId, const nlohmann::json& fields) override;
     bool ReplacesAllAssignees() const override { return true; }
     TrackerError UpdateField(const std::string& issueId, const TrackerField& field,
@@ -95,9 +97,17 @@ class GitHubClient : public ITrackerBackend,
                                                             const std::vector<TrackerField>& catalog) override;
     std::string ResolveDisplayValue(const std::string& fieldId, const TrackerField* field,
                                     const std::string& value) const override;
+    /// Every value the draft sets, the state included; what GitHub cannot edit is refused, not dropped.
+    Result<nlohmann::json, TrackerError> BuildUpdatePayload(const IssueDraft& draft,
+                                                            const std::vector<TrackerField>& catalog) override;
     Result<std::string, TrackerError> CreateIssue(const nlohmann::json& fields) override;
     std::string ExtractProjectFromQuery(const std::string& query) const override;
     ProjectListResult ListProjectsTyped() override;
+    /// GET /repos/{owner}/{repo}/labels (paged); `projectKey` is "owner/repo".
+    Result<std::vector<std::string>, TrackerError> FetchLabels(const TrackerConfig& cfg,
+                                                               const std::string& projectKey) override;
+    bool SupportsLabelList() const override { return true; }
+    bool LabelListIsPerProject() const override { return true; }
     // GitHub issues have no per-issue editmeta concept (no field-level permission API like
     // Jira's `/issue/{key}/editmeta`). All 6 native fields are editable when the PAT has
     // repo write scope. Return an all-`true` map for the static catalog so AppController
@@ -150,19 +160,21 @@ class GitHubClient : public ITrackerBackend,
     /// probe async, and the UI thread).
     smatchet::github::GitHubRequestAuth ResolveAuth(const TrackerConfig* configOverride) const;
 
-    /// Turns `assignee` into a multi-select of the people who can be assigned in the configured repository, whose
-    /// issues the rows are (`projectKey` names it when none is configured). When the list cannot be read, the people of
-    /// the saved catalog stand in. Without any, or with too many for a picker, it stays a text box that takes logins.
+    /// Gives `assignee`, `labels` and `milestone` in `fields` the choices of the configured repository, whose issues
+    /// the rows are (`projectKey` names it when none is configured). A list that cannot be read is taken from the saved
+    /// catalog. Without any choices, or with too many for a picker, assignee and milestone stay text boxes.
     /// Ok carries a warning when a failure may pass, else "". Err only when GitHub cannot be reached and a catalog is
     /// saved: the caller restores that one, and a catalog would count as proof that GitHub answered. Defined in
     /// GitHubIssueSearch.cpp, with the other REST reads.
-    static Result<std::string, TrackerError> AddAssigneeOptions(const TrackerConfig& cfg,
-                                                                const smatchet::github::GitHubRequestAuth& auth,
-                                                                const std::string& projectKey, TrackerField& assignee);
+    static Result<std::string, TrackerError> AddRepositoryOptions(const TrackerConfig& cfg,
+                                                                  const smatchet::github::GitHubRequestAuth& auth,
+                                                                  const std::string& projectKey,
+                                                                  std::vector<TrackerField>& fields);
 
     /// Projects v2 catalog for the configured owner + project number
-    /// (docs/plans/shipped/github-projects-v2-fields.md). Fetched once per client and
-    /// re-fetched when the config anchor changes; consumed by FetchFieldCatalog (column
+    /// (docs/plans/shipped/github-projects-v2-fields.md). Fetched once per client, and
+    /// again when the config anchor changes or on `refresh` (which falls back to the last one
+    /// when the board cannot be reached); consumed by FetchFieldCatalog (column
     /// list), the fetch enrichment (value join), FetchIssueEditMeta (editability map —
     /// the editmeta cache is default-deny for ids it has never seen), and the
     /// UpdateIssueFields projects-v2 write path. Const because read paths call it; the
@@ -170,15 +182,21 @@ class GitHubClient : public ITrackerBackend,
     /// all reach it). Returns Err when the project is unreachable/unknown — callers on
     /// read paths degrade with a warning; the write path surfaces the error.
     Result<smatchet::github::ProjectV2Catalog, TrackerError>
-    EnsureProjectV2Catalog(const smatchet::github::GitHubRequestAuth& auth, const std::string& owner,
-                           int projectNumber) const;
+    EnsureProjectV2Catalog(const smatchet::github::GitHubRequestAuth& auth, const std::string& owner, int projectNumber,
+                           bool refresh) const;
 
-    /// Fetch the configured board's per-item field values for one sync (catalog ensure +
-    /// paginated items walk), keyed by ticket key. Never fails the sync: any error
-    /// degrades to an appended `*outWarning` and an empty map. Worker-thread only.
-    std::map<std::string, std::vector<std::pair<std::string, std::string>>>
-    FetchProjectV2ValuesForSync(const smatchet::github::GitHubRequestAuth& auth, const TrackerConfig& cfg,
-                                std::string* outWarning) const;
+    /// Fetch the configured board's per-item field values (catalog + paginated items walk). `refreshCatalog`
+    /// re-reads the board's field list first, so new fields and options appear without a restart. With
+    /// `wantedKeys` the walk ends when all were found. Worker-thread only.
+    Result<smatchet::github::ProjectV2BoardValues, TrackerError>
+    FetchProjectV2BoardValues(const smatchet::github::GitHubRequestAuth& auth, const TrackerConfig& cfg,
+                              bool refreshCatalog, const std::vector<std::string>& wantedKeys, std::string* outWarning,
+                              const CancelCallback& shouldCancel) const;
+
+    /// Adds the board values to issues that were not read by a view sync. Returns the error when the board
+    /// could not be read this time; Ok without values when it is gone for good, and when none is configured.
+    TrackerError AddProjectV2Values(const smatchet::github::GitHubRequestAuth& auth, const TrackerConfig& cfg,
+                                    std::vector<CachedTicket>& tickets) const;
 
     std::string baseUrl_; // ctor snapshot fallback for the base URL only (issue #979)
     std::string pat_;     // ctor snapshot, log-visibility only; never used for requests (issue #979)

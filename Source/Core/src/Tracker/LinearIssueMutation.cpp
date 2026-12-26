@@ -2,6 +2,7 @@
 
 #include "BackendAuditTrail.h"
 #include "ConfigManager.h"
+#include "IssueCreatePipelineHelpers.h"
 #include "IssueDraft.h"
 #include "Json/BoundedJsonParse.h"
 #include "LinearClientHelpers.h"
@@ -171,6 +172,11 @@ Result<nlohmann::json, TrackerError> LinearClient::BuildFieldPayload(const Track
     // Pure — maps the Smatchet field id + set-replace values to a single
     // IssueUpdateInput key. Unknown ids → Err "field not editable on Linear".
     return smatchet::linear::BuildIssueUpdateInput(field, values);
+}
+
+Result<nlohmann::json, TrackerError> LinearClient::BuildUpdatePayload(const IssueDraft& draft,
+                                                                      const std::vector<TrackerField>& catalog) {
+    return IssueCreatePipelineHelpers::BuildUpdatePayloadFromFields(*this, draft, catalog);
 }
 
 Result<nlohmann::json, TrackerError> LinearClient::BuildCreatePayload(const IssueDraft& draft,

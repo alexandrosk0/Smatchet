@@ -347,6 +347,11 @@ std::string LinearClient::BuildBrowseUrl(const TrackerConfig& cfg, const std::st
     return smatchet::linear::BuildLinearIssueUrl(cfg.LinearWorkspaceUrl, issueKey);
 }
 
+std::string LinearClient::BuildIssueKeyQuery(const std::string& issueKey) const {
+    smatchet::linear::ParsedLinearIssueKey parsed;
+    return smatchet::linear::ParseLinearIssueKey(issueKey, parsed) ? "key = \"" + issueKey + "\"" : std::string();
+}
+
 namespace {
 
 void AddCatalogTextField(TrackerFieldCatalogResult& catalog, const char* id, const char* name) {

@@ -60,6 +60,15 @@ struct DialogKeys {
 /// pane is not mistaken for leaving the field, and only that field is left on Esc / Ctrl+Enter.
 DialogKeys DialogReadKeys(DialogScopeState& s, bool nothingTyped, bool readSubmit = true, ImGuiID typingField = 0);
 
+/// The same Esc rule for a plain window that closes on it (Annotate, User Info): call EscCloses at the top of its body,
+/// RememberWindowKeys before its End, and reset the state on frames it is not drawn. True on the press that closes the
+/// window or dialog; a held Esc, or one a popup or dialog above it took, is not that press. Closing on the first Esc,
+/// it is for windows that keep what was typed.
+bool EscCloses(DialogScopeState& s);
+
+/// What EndDialog records, for a window that ends with ImGui::End.
+void RememberWindowKeys(DialogScopeState& s);
+
 /// The button row of a confirm dialog: [Primary] [Alternate] [Cancel], action first (P2-M16 order).
 struct ConfirmFooterSpec {
     const char* PrimaryLabel = nullptr;   ///< required

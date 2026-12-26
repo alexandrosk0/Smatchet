@@ -5,10 +5,11 @@
 
 #include "SmatchetLocalization.h"
 #include "SmatchetLocalizedImGui.h"
+#include "Ui/SmatchetInput.h"
 #include "Ui/SubmitKeysPure.h"
 
-#if defined(SMATCHET_BUILD_UI_TESTS)
 #include <string>
+#if defined(SMATCHET_BUILD_UI_TESTS)
 #include <unordered_map>
 #endif
 
@@ -46,6 +47,32 @@ void DrawDimTextInLastItem(const ImVec2& pos, const char* text, float wrapWidth)
                                           ::ImGui::GetColorU32(ImGuiCol_TextDisabled), text, nullptr, wrapWidth, &clip);
 }
 
+// Dim placeholder in the field just drawn, while `text` is empty.
+void DrawPlaceholder(const char* label, const char* text, const char* placeholder) {
+    if (placeholder == nullptr || placeholder[0] == '\0' || !submitkeys::ShowsPlaceholder(text)) {
+        return;
+    }
+    const ImGuiStyle& style = ::ImGui::GetStyle();
+    const ImVec2 min = ::ImGui::GetItemRectMin();
+    const ImVec2 max = ::ImGui::GetItemRectMax();
+    const float wrap = max.x - min.x - style.FramePadding.x * 2.0f;
+    DrawDimTextInLastItem(ImVec2(min.x + style.FramePadding.x, min.y + style.FramePadding.y), placeholder,
+                          wrap > 0.0f ? wrap : 0.0f);
+#if defined(SMATCHET_BUILD_UI_TESTS)
+    DrawnForTest& d = PlaceholdersDrawn()[label != nullptr ? label : ""];
+    d.Text = placeholder;
+    d.Frame = ::ImGui::GetFrameCount();
+#else
+    (void)label;
+#endif
+}
+
+// Enter types a new line, Ctrl+Enter submits, Tab moves on, whatever else the caller asks for.
+ImGuiInputTextFlags ComposerFlags(ImGuiInputTextFlags extraFlags) {
+    return (extraFlags & ~(ImGuiInputTextFlags_AllowTabInput | ImGuiInputTextFlags_CtrlEnterForNewLine)) |
+           ImGuiInputTextFlags_EnterReturnsTrue;
+}
+
 } // namespace
 
 bool SubmitMultilineInput(const char* label, char* buf, std::size_t bufSize, const ImVec2& size,
@@ -55,27 +82,21 @@ bool SubmitMultilineInput(const char* label, char* buf, std::size_t bufSize, con
         return false;
     }
     const ImGuiInputTextFlags flags =
-        (extraFlags & ~(ImGuiInputTextFlags_AllowTabInput | ImGuiInputTextFlags_CtrlEnterForNewLine)) |
-        ImGuiInputTextFlags_EnterReturnsTrue | (callback != nullptr ? ImGuiInputTextFlags_CallbackAlways : 0);
+        ComposerFlags(extraFlags) | (callback != nullptr ? ImGuiInputTextFlags_CallbackAlways : 0);
     // The localized wrapper translates the label and registers the buffer for dictation; without
     // dictation only the label is translated.
     const bool submitted = dictation ? SmatchetLocalizedImGui::InputTextMultiline(label, buf, bufSize, size, flags,
                                                                                   callback, callbackUserData)
                                      : ::ImGui::InputTextMultiline(SmatchetLocalization::LabelFromSource(label), buf,
                                                                    bufSize, size, flags, callback, callbackUserData);
-    if (placeholder != nullptr && placeholder[0] != '\0' && submitkeys::ShowsPlaceholder(buf)) {
-        const ImGuiStyle& style = ::ImGui::GetStyle();
-        const ImVec2 min = ::ImGui::GetItemRectMin();
-        const ImVec2 max = ::ImGui::GetItemRectMax();
-        const float wrap = max.x - min.x - style.FramePadding.x * 2.0f;
-        DrawDimTextInLastItem(ImVec2(min.x + style.FramePadding.x, min.y + style.FramePadding.y), placeholder,
-                              wrap > 0.0f ? wrap : 0.0f);
-#if defined(SMATCHET_BUILD_UI_TESTS)
-        DrawnForTest& d = PlaceholdersDrawn()[label != nullptr ? label : ""];
-        d.Text = placeholder;
-        d.Frame = ::ImGui::GetFrameCount();
-#endif
-    }
+    DrawPlaceholder(label, buf, placeholder);
+    return submitted;
+}
+
+bool SubmitMultilineInput(const char* label, std::string& value, const ImVec2& size, const char* placeholder,
+                          ImGuiInputTextFlags extraFlags) {
+    const bool submitted = SmatchetInput::GrowingMultiline(label, value, size, ComposerFlags(extraFlags));
+    DrawPlaceholder(label, value.c_str(), placeholder);
     return submitted;
 }
 

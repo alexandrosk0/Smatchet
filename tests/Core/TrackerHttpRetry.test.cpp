@@ -70,6 +70,26 @@ TEST_CASE("ClassifyTrackerResponse — 403 + Retry-After is a throttle, not an a
         resp.header["retry-after"] = "5";
         CHECK(ClassifyTrackerResponse(resp).Error.Kind == TrackerErrorKind::RateLimited);
     }
+    SUBCASE("403 with a used-up hourly allowance → RateLimited, without any Retry-After (#2937)") {
+        cpr::Response resp;
+        resp.status_code = 403;
+        resp.header["X-RateLimit-Remaining"] = "0";
+        CHECK(ClassifyTrackerResponse(resp).Error.Kind == TrackerErrorKind::RateLimited);
+        CHECK(ClassifyRejectedTrackerResponse(resp, "limit").IsRetryable());
+        resp.status_code = 401; // a refused token stays a sign-in failure
+        CHECK(ClassifyTrackerResponse(resp).Error.Kind == TrackerErrorKind::Auth);
+        resp.status_code = 200; // the last request that the allowance covered succeeded
+        CHECK(ClassifyTrackerResponse(resp).IsOk());
+    }
+    SUBCASE("403 with allowance left is a real refusal") {
+        cpr::Response resp;
+        resp.status_code = 403;
+        for (const char* left : {"4999", "10", "", "none"}) {
+            CAPTURE(left);
+            resp.header["X-RateLimit-Remaining"] = left;
+            CHECK(ClassifyTrackerResponse(resp).Error.Kind == TrackerErrorKind::Auth);
+        }
+    }
     SUBCASE("403 with an unparseable Retry-After (HTTP-date form) stays Auth") {
         const TrackerHttpResult r = ResultFromStatusWithRetryAfter(403, "Wed, 21 Oct 2026 07:28:00 GMT");
         CHECK(r.Error.Kind == TrackerErrorKind::Auth);

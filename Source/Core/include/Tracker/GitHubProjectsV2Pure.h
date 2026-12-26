@@ -18,7 +18,9 @@
 
 #include <nlohmann/json.hpp>
 
+#include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace smatchet {
@@ -105,6 +107,13 @@ Result<nlohmann::json, std::string> BuildProjectV2FieldValue(const TrackerField&
 /// non-alphanumerics collapse to single '-', trimmed of leading/trailing '-'.
 /// Empty input → "field".
 std::string SlugifyProjectV2FieldName(const std::string& name);
+
+/// The board values for one fetch, keyed by ticket key ("owner/repo#N").
+struct ProjectV2BoardValues {
+    std::vector<std::string> FieldIds; ///< every field of the board
+    std::map<std::string, std::vector<std::pair<std::string, std::string>>> ByKey;
+    bool Complete = false; ///< every item was read: a key that is not in ByKey is not on the board
+};
 
 } // namespace github
 } // namespace smatchet

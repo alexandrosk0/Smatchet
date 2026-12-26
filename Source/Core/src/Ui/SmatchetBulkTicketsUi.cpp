@@ -15,6 +15,7 @@
 #include "Ui/BulkImportAbandon.h"
 #include "Ui/BulkImportStatusPure.h"
 #include "Ui/SmatchetDialogScope.h"
+#include "Ui/SmatchetInput.h"
 #include "SmatchetWindowExpand.h"
 #include "SmatchetTheme.h"
 #include "SmatchetToast.h"
@@ -28,6 +29,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <fstream>
 #include <memory>
 #include <set>
@@ -136,8 +138,12 @@ void BulkImportRunParse(AppController& app, UiDrawSession& d, const std::string&
         return;
     }
     std::vector<std::string> previousDrafts;
+    std::vector<std::string> previousUpdates; // the ones that change an existing issue
     for (const auto& row : d.bulkImportPreview.Rows) {
         previousDrafts.push_back(IssueDraftHelpers::ToJson(row.Draft));
+        if (!row.Draft.ExistingIssueKey.empty()) {
+            previousUpdates.push_back(previousDrafts.back());
+        }
     }
     const std::string text(d.bulkImportTextBuf.data());
     const IssueTableSerializer::Format fmt = BulkFormatFromIndex(d.bulkImportFormatSel);
@@ -147,12 +153,13 @@ void BulkImportRunParse(AppController& app, UiDrawSession& d, const std::string&
     for (const auto& row : d.bulkImportPreview.Rows) {
         drafts.push_back(IssueDraftHelpers::ToJson(row.Draft));
     }
-    d.bulkImportStatus =
-        smatchet::ui::bulkimport::PreserveHandedOffStatuses(previousDrafts, d.bulkImportStatus, drafts);
+    d.bulkImportStatus = smatchet::ui::bulkimport::PreserveHandedOffStatuses(
+        previousDrafts, d.bulkImportStatus, previousUpdates, drafts, d.bulkImportSetAside);
     d.bulkImportError = d.bulkImportPreview.Error;
     d.bulkImportCompleted = static_cast<size_t>(std::count_if(d.bulkImportStatus.begin(), d.bulkImportStatus.end(),
                                                               smatchet::ui::bulkimport::IsStatusHandedOff));
     d.bulkImportRunning = false;
+    d.bulkImportPreviewStale = false;
     BulkImportAbandonFutures(d);
     d.bulkImportFutures.resize(d.bulkImportPreview.Rows.size());
 }
@@ -295,57 +302,99 @@ void BulkImportResetOnClose(UiDrawSession& d) {
     BulkImportAbandonFutures(d);
     d.bulkImportCompleted = 0;
     d.bulkImportRunning = false;
+    d.bulkImportParsePending = false;
+    d.bulkImportPreviewStale = false;
+    d.bulkImportSourceReplaced = false;
+    d.bulkImportSetAside.clear();
     d.bulkImportError.clear();
     d.bulkImportWasOpen = false;
 }
 
-/** Path field + Load/Paste/Format-combo toolbar row. */
+/** The preview no longer matches the source or its format: parse again, and say so until that has happened. */
+void BulkImportAskForPreview(UiDrawSession& d) {
+    d.bulkImportParsePending = true;
+    d.bulkImportPreviewStale = !d.bulkImportPreview.Rows.empty();
+}
+
+/** Puts `text` in as the source and asks for a preview of it (#57). */
+void BulkImportSetSource(UiDrawSession& d, const std::string& text) {
+    d.bulkImportTextBuf.assign(text.begin(), text.end());
+    d.bulkImportTextBuf.push_back('\0');
+    d.bulkImportError.clear();
+    d.bulkImportSourceReplaced = true;
+    BulkImportAskForPreview(d);
+}
+
+/** Reads `path` on a worker, then makes it the source. */
+void BulkImportStartLoad(AppController& app, UiDrawSession& d, const std::string& path) {
+    d.bulkImportLoadInFlight = true;
+    d.bulkImportLoadCancel = std::make_shared<std::atomic<bool>>(false);
+    const std::shared_ptr<std::atomic<bool>> cancel = d.bulkImportLoadCancel;
+    app.LaunchBackgroundTask([&app, &d, path, cancel]() {
+        std::string text, err;
+        const bool ok = ReadEntireFile(path, text, err);
+        app.PostCompletionToMainThread([&d, ok, text = std::move(text), err = std::move(err), cancel]() {
+            d.bulkImportLoadInFlight = false;
+            if (cancel->load()) {
+                return;
+            }
+            if (ok) {
+                BulkImportSetSource(d, text);
+            } else {
+                d.bulkImportError = err;
+            }
+        });
+    });
+}
+
+/** The system file dialog, from the folder of the path in the box or else the last one attachments came from. */
+void BulkImportBrowse(AppController& app, UiDrawSession& d) {
+    const std::string typed(d.bulkImportPathBuf);
+    const std::string folder = typed.substr(0, typed.size() - FileNameOfPath(typed).size());
+    app.RequestOpenFilePaths(
+        false, folder.empty() ? d.cfg.LastImportDirectory : folder, [&app, &d](const std::vector<std::string>& paths) {
+            if (paths.empty()) {
+                return; // cancelled
+            }
+            const std::string& picked = paths.front();
+            // The box only shows the path; one too long for it is loaded all the same.
+            const bool fits = picked.size() < sizeof(d.bulkImportPathBuf);
+            std::snprintf(d.bulkImportPathBuf, sizeof(d.bulkImportPathBuf), "%s", fits ? picked.c_str() : "");
+            BulkImportStartLoad(app, d, picked);
+        });
+}
+
+/** Path field + Browse/Load/Paste/Format-combo toolbar row. New source text is parsed without another press (#57). */
 void DrawBulkImportSourceToolbar(AppController& app, UiDrawSession& d) {
     ImGui::TextUnformatted("Source:");
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(520);
+    ImGui::SetNextItemWidth(d.openFileDialogAvailable ? 430.0f : 520.0f);
     ImGui::InputText("##bulkImportPath", d.bulkImportPathBuf, sizeof(d.bulkImportPathBuf));
     ImGui::SameLine();
     // Pillar 2 — file read is deferred to a worker. Files can be megabytes (bulk-import scenarios
-    // with 1000s of tickets); the inline ifstream blocked the UI thread. The button disables while
+    // with 1000s of tickets); the inline ifstream blocked the UI thread. The buttons disable while
     // in-flight; result posts back via MainThreadDispatcher.
-    if (d.bulkImportLoadInFlight) {
-        ImGui::BeginDisabled();
-        ImGui::Button("Load file");
-        ImGui::EndDisabled();
+    const bool loading = d.bulkImportLoadInFlight;
+    ImGui::BeginDisabled(loading);
+    if (d.openFileDialogAvailable) {
+        if (ImGui::Button("Browse...")) {
+            BulkImportBrowse(app, d);
+        }
+        ImGui::SameLine();
+    }
+    if (ImGui::Button("Load file") && !d.bulkImportLoadInFlight) {
+        BulkImportStartLoad(app, d, d.bulkImportPathBuf);
+    }
+    ImGui::EndDisabled();
+    if (loading) {
         ImGui::SameLine();
         ImGui::TextDisabled("Loading...");
-    } else if (ImGui::Button("Load file")) {
-        const std::string capturedPath = d.bulkImportPathBuf;
-        d.bulkImportLoadInFlight = true;
-        d.bulkImportLoadCancel = std::make_shared<std::atomic<bool>>(false);
-        auto cancel = d.bulkImportLoadCancel;
-        app.LaunchBackgroundTask([&app, &d, capturedPath, cancel]() {
-            std::string text, err;
-            const bool ok = ReadEntireFile(capturedPath, text, err);
-            app.PostCompletionToMainThread([&d, ok, text = std::move(text), err = std::move(err), cancel]() mutable {
-                d.bulkImportLoadInFlight = false;
-                if (cancel && cancel->load()) {
-                    return;
-                }
-                if (ok) {
-                    d.bulkImportTextBuf.assign(text.begin(), text.end());
-                    d.bulkImportTextBuf.push_back('\0');
-                    d.bulkImportError.clear();
-                } else {
-                    d.bulkImportError = err;
-                }
-            });
-        });
     }
     ImGui::SameLine();
     if (ImGui::Button("Paste clipboard")) {
         const char* clip = ImGui::GetClipboardText();
         if (clip && *clip) {
-            const std::string s(clip);
-            d.bulkImportTextBuf.assign(s.begin(), s.end());
-            d.bulkImportTextBuf.push_back('\0');
-            d.bulkImportError.clear();
+            BulkImportSetSource(d, clip);
         } else {
             d.bulkImportError = "Clipboard is empty.";
         }
@@ -353,14 +402,22 @@ void DrawBulkImportSourceToolbar(AppController& app, UiDrawSession& d) {
     ImGui::SameLine();
     ImGui::SetNextItemWidth(100);
     const char* kFormats[] = {"Auto", "CSV", "TSV", "JSON"};
-    ImGui::Combo("##bulkImportFmt", &d.bulkImportFormatSel, kFormats, IM_ARRAYSIZE(kFormats));
+    if (ImGui::Combo("##bulkImportFmt", &d.bulkImportFormatSel, kFormats, IM_ARRAYSIZE(kFormats))) {
+        if (d.bulkImportTextBuf.front() != '\0') {
+            BulkImportAskForPreview(d);
+        }
+    }
     ImGui::SameLine();
 }
 
 /** Parse-preview button + the target-project modal it opens when the view has no project scope. */
 void DrawBulkImportParseControls(AppController& app, UiDrawSession& d) {
     ImGui::BeginDisabled(d.bulkImportRunning);
-    if (ImGui::Button("Parse preview")) {
+    const bool pressed = ImGui::Button("Parse preview");
+    // A run keeps the preview it was started from; the button parses the new text once the run is over.
+    const bool parse = pressed || (d.bulkImportParsePending && !d.bulkImportRunning);
+    d.bulkImportParsePending = false;
+    if (parse) {
         // If the active view has no project scope, ask the user before parsing — the parser
         // needs a fallbackProjectKey for "create" rows that don't carry their own project column.
         const ITrackerBackend* backend = app.GetTrackerBackend();
@@ -417,12 +474,25 @@ void DrawBulkImportParseControls(AppController& app, UiDrawSession& d) {
 void DrawBulkImportRunControls(UiDrawSession& d, int maxConcurrent) {
     ImGui::Separator();
     ImGui::TextDisabled("Paste / edit source text here (headers = field ids or display names):");
-    ImGui::InputTextMultiline("##bulkImportText", d.bulkImportTextBuf.data(), d.bulkImportTextBuf.size(),
-                              ImVec2(-FLT_MIN, 160.0f),
-                              ImGuiInputTextFlags_AllowTabInput | ImGuiInputTextFlags_CallbackResize,
-                              &BulkImportTextResizeCallback, &d.bulkImportTextBuf);
+    if (d.bulkImportSourceReplaced) {
+        SmatchetInput::DropFieldEdit(ImGui::GetID("##bulkImportText"));
+        d.bulkImportSourceReplaced = false;
+    }
+    if (ImGui::InputTextMultiline("##bulkImportText", d.bulkImportTextBuf.data(), d.bulkImportTextBuf.size(),
+                                  ImVec2(-FLT_MIN, 160.0f),
+                                  ImGuiInputTextFlags_AllowTabInput | ImGuiInputTextFlags_CallbackResize,
+                                  &BulkImportTextResizeCallback, &d.bulkImportTextBuf)) {
+        d.bulkImportPreviewStale = !d.bulkImportPreview.Rows.empty();
+    }
 
     ImGui::Separator();
+    if (d.bulkImportPreviewStale) {
+        ImGui::TextColored(
+            SmatchetTheme::GetActiveSemanticColors().WarningText, "%s",
+            SmatchetLocalization::T("bulk.preview_stale",
+                                    "The text changed after this preview was made. Run import still sends "
+                                    "the rows below; press Parse preview to read the text again."));
+    }
     ImGui::Text("Parsed rows: %zu", d.bulkImportPreview.Rows.size());
     ImGui::SameLine();
     ImGui::Text("| Max concurrent: %d", maxConcurrent);

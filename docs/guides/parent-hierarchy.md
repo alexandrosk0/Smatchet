@@ -111,8 +111,7 @@ field:
 | Backend | Parent source | Children query |
 |---|---|---|
 | Jira | The `parent` field. When it is absent (classic projects, some issue types) the inward **is part of** issue link is used as a fallback. | JQL `parent in (...)`. |
-| Plane | The `parent` field. | Not implemented — a Plane view only ever gets ancestors, never descendants, today. |
-| GitHub Issues, Linear | No parent field is mapped today, so the toggles have no effect on those backends. | Not implemented. |
+| Plane, GitHub Issues, Linear | No parent field is mapped today, so the toggles have no effect on those backends. | Not implemented. |
 
 ## Related
 

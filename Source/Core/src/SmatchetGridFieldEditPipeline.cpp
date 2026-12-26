@@ -1,9 +1,11 @@
 // Every grid cell commit goes through this pipeline: Source/Core/src/Ui/AGENTS.md § Grid.
+#include "SmatchetGridSaveToast.h"
 #include "SmatchetGridUiSupport.h"
 
 #include "AppController.h"
 #include "ConfigManager.h"
 #include "FieldEditPipelineService.h" // FieldEditCommitRequest / FieldEditCommitOutcome (CommitOrQueueFieldEdit)
+#include "GridListEdit.h"
 #include "Logger.h"
 #include "MainThreadDispatcher.h"
 #include "SmatchetLocalization.h"
@@ -156,6 +158,11 @@ bool IsRecordableChange(const TrackerField& field, const std::string& before, co
            smatchet::grid::paste::IsFreeValueField(field);
 }
 
+// The value an undo of `edit` puts back: what the cell held when the edit was committed.
+const std::string& ValueBefore(const PendingFieldEdit& edit) {
+    return edit.HasReplacedValue ? edit.ReplacedValue : edit.OriginalValue;
+}
+
 // Which single edits the history records: a scalar write with a captured base, made in a pane, that is not itself an
 // undo, a redo or a bulk row (a bulk job records one entry for all its rows), and that an undo can take back.
 bool IsRecordable(const PendingFieldEdit& edit) {
@@ -163,7 +170,7 @@ bool IsRecordable(const PendingFieldEdit& edit) {
         edit.Target.PaneId.empty()) {
         return false;
     }
-    return IsRecordableChange(edit.Field, edit.OriginalValue, edit.Values);
+    return IsRecordableChange(edit.Field, ValueBefore(edit), edit.Values);
 }
 
 // A user's new edit in a pane ends that pane's redo chain.
@@ -186,9 +193,9 @@ void RecordUndoEntries(UiDrawSession& d, std::vector<PendingFieldEdit>& edits) {
         CellChange change;
         change.IssueId = edit.IssueId;
         change.FieldId = edit.Field.Id;
-        change.Before = UndoBeforeValues(edit.Field, edit.OriginalValue);
+        change.Before = UndoBeforeValues(edit.Field, ValueBefore(edit));
         change.After = edit.Values;
-        change.BeforeDisplay = edit.OriginalValue;
+        change.BeforeDisplay = ValueBefore(edit);
         entry.Changes.push_back(std::move(change));
         edit.UndoEntryId = d.gridUndo.Push(std::move(entry));
         GridUndoContext context;
@@ -294,7 +301,7 @@ void RunInverse(AppController& app, UiDrawSession& d, const smatchet::grid::undo
     const GridUndoContext context = ctxIt->second;
     d.gridUndoContext.erase(ctxIt);
     // The entry is spent, so its toast (when still up) loses the Undo button instead of keeping a dead one.
-    SmatchetToastManager::Instance().CommitUndo(context.ToastUndoId);
+    SettleTakenEntryToast(d, context.ToastUndoId);
     const std::vector<CellChange> inverse =
         FilterUndoConflicts(app, d, context, from, smatchet::grid::undo::Inverse(entry));
     if (inverse.empty()) {
@@ -345,46 +352,6 @@ void RunTaken(AppController& app, UiDrawSession& d, smatchet::grid::undo::Entry 
     } while (d.gridUndo.TakeMate(entry.GroupId, entry, from));
     d.gridUndo.EndGroup();
     PruneUndoContext(d);
-}
-
-// Puts the Undo button's toast on a landed entry and keeps its id, so taking the entry can remove the button.
-void PushUndoToast(AppController& app, UiDrawSession& d, std::uint64_t entryId, const std::string& title,
-                   const std::string& message, bool opensCenter = false, ToastType type = ToastType::Success,
-                   int durationMs = 6000, ToastRowAction rowAction = ToastRowAction()) {
-    UiDrawSession* session = &d;
-    AppController* controller = &app;
-    const std::uint64_t toastId = SmatchetToastManager::Instance().PushUndoable(
-        title, message, durationMs,
-        [session, controller, entryId]() { UndoGridEntryById(*controller, *session, entryId); },
-        std::function<void()>(), opensCenter, type, std::move(rowAction));
-    const std::map<std::uint64_t, GridUndoContext>::iterator ctx = d.gridUndoContext.find(entryId);
-    if (ctx != d.gridUndoContext.end()) {
-        ctx->second.ToastUndoId = toastId;
-    }
-}
-
-// The save succeeded: for a recorded single edit the toast carries Undo (replacing the plain "saved" toast), for an
-// undo's own commit it says so, and a bulk row stays quiet (its job's summary toast reports).
-void PushSavedToast(AppController& app, UiDrawSession& d, const PendingFieldEdit& edit, bool bulkRow) {
-    if (bulkRow) {
-        return;
-    }
-    if (edit.IsUndo) {
-        SmatchetToastManager::Instance().Push(
-            SmatchetLocalization::T("grid.undo.done_title", "Undone"),
-            SmatchetLocalization::T("grid.undo.done_message", "The previous value was restored."), ToastType::Success);
-        return;
-    }
-    const std::string title = edit.IsRedo ? SmatchetLocalization::T("grid.redo.done_title", "Redone")
-                                          : SmatchetLocalization::T("toast.success", "Success");
-    const std::string message =
-        edit.IsRedo ? SmatchetLocalization::T("grid.redo.done_message", "The change was applied again.")
-                    : SmatchetLocalization::T("toast.field_update_saved", "Field update saved to Tracker.");
-    if (edit.UndoEntryId == 0 || !d.gridUndo.Contains(edit.UndoEntryId)) {
-        SmatchetToastManager::Instance().Push(title, message, ToastType::Success);
-        return;
-    }
-    PushUndoToast(app, d, edit.UndoEntryId, title, message);
 }
 
 // Apply the final commit result on the UI thread. Runs from the
@@ -714,6 +681,8 @@ FieldEditCommitRequest BuildGridCommitRequest(AppController& app, const PendingF
     req.OriginalRichValue = edit.OriginalRichValue;
     req.OriginalValue = edit.OriginalValue;
     req.HasOriginalValue = edit.HasOriginalValue;
+    req.ReplacedValue = edit.ReplacedValue;
+    req.HasReplacedValue = edit.HasReplacedValue;
     req.Target = edit.Target;
     req.QueueBehindPending = edit.IsUndo || edit.IsRedo;
     const std::shared_ptr<const std::vector<CachedTicket>> paneTickets = app.TicketsSnapshotForTarget(edit.Target);
@@ -826,6 +795,14 @@ void PumpGridFieldEdits(AppController& app, UiDrawSession& d, bool readOnlyMode)
 }
 
 void StashUnsentGridFieldEditsForShutdown(AppController& app, UiDrawSession& d) {
+    // A tick-box dropdown still open holds its ticks: they are queued like any other edit first.
+    std::vector<PendingFieldEdit> openLists;
+    for (GridPane& pane : d.gridPanes) {
+        smatchet::gridlist::FinishNow(pane.gridState, openLists);
+    }
+    if (!openLists.empty()) {
+        EnqueueGridFieldEdits(d, openLists, d.cfg.ReadOnlyMode);
+    }
     UnsentFieldEdits unsent;
     if (d.hasInFlightEdit && d.inFlightCommitStarted) {
         // The in-flight edit was bound and its Connectivity latched at dispatch; the request is rebuilt from the same

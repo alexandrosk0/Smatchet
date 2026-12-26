@@ -124,6 +124,26 @@ bool ParseProjects(const std::string& json, std::vector<RemoteProject>& out) {
                           });
 }
 
+std::string SerializeLabels(const std::vector<std::string>& labels) {
+    return nlohmann::json(labels).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+}
+
+bool ParseLabels(const std::string& json, std::vector<std::string>& out) {
+    out.clear();
+    std::string err;
+    const nlohmann::json parsed = smatchet::json_safe::ParseBounded(json, err);
+    if (!err.empty() || !parsed.is_array()) {
+        return false;
+    }
+    out.reserve(parsed.size());
+    for (const nlohmann::json& entry : parsed) {
+        if (entry.is_string() && !entry.get_ref<const std::string&>().empty()) {
+            out.push_back(entry.get<std::string>());
+        }
+    }
+    return true;
+}
+
 std::string SerializeEditPermissions(const std::unordered_map<std::string, bool>& fieldCanEdit) {
     nlohmann::json obj = nlohmann::json::object();
     for (const auto& kv : fieldCanEdit) {

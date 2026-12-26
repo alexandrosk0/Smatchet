@@ -1,5 +1,6 @@
 #include "LinearQueryFromJql.h"
 
+#include "LinearClientHelpers.h"
 #include "StringUtil.h"
 
 #include <cctype>
@@ -291,6 +292,46 @@ void HandleText(const Clause& c, JqlToLinearResult& r) {
     AddCondition(r, "or", std::move(either));
 }
 
+// The team key the filter already asks for; empty when none.
+std::string FilterTeamKey(const JqlToLinearResult& r) {
+    return r.HasFilter() && r.Filter.contains("team") ? r.Filter["team"]["key"]["eq"].get<std::string>()
+                                                      : std::string();
+}
+
+void WarnTeamIgnored(const std::string& team, JqlToLinearResult& r) {
+    AddWarning(r, "team '" + team + "' ignored: the issue key names its own team");
+}
+
+// key = "ENG-42" → the team and the number, which together name one issue. That team also replaces the configured
+// scope (BuildIssueFilter), so the clause finds an issue of another team.
+void HandleKey(const Clause& c, JqlToLinearResult& r) {
+    ParsedLinearIssueKey parsed;
+    if (c.Op != kEq) {
+        AddWarning(r, "unsupported key operator");
+    } else if (!ParseLinearIssueKey(c.Value, parsed)) {
+        AddWarning(r, "key value '" + c.Value + "' is not a Linear issue key");
+    } else if (r.HasFilter() && r.Filter.contains("number")) {
+        AddWarning(r, "only one key clause is supported ('" + c.Value + "' dropped)");
+    } else {
+        const std::string team = FilterTeamKey(r);
+        if (!team.empty() && !EqualsIgnoreCaseAscii(team, parsed.TeamKey)) {
+            WarnTeamIgnored(team, r);
+        }
+        r.Filter["team"]["key"]["eq"] = ToUpperAsciiCopy(parsed.TeamKey);
+        r.Filter["number"]["eq"] = parsed.Number;
+    }
+}
+
+void HandleTeam(const Clause& c, JqlToLinearResult& r) {
+    if (c.Op == kEq && r.HasFilter() && r.Filter.contains("number")) { // a key clause came first
+        if (!EqualsIgnoreCaseAscii(c.Value, FilterTeamKey(r))) {
+            WarnTeamIgnored(c.Value, r);
+        }
+    } else {
+        HandleNamedRelation(c, "team", "key", r);
+    }
+}
+
 bool IsTextField(const std::string& field) {
     return field == "text" || field == "summary" || field == "title" || field == "description";
 }
@@ -354,7 +395,9 @@ void ProcessClause(const std::string& clauseRaw, JqlToLinearResult& r) {
     } else if (c.Field == "project") {
         HandleNamedRelation(c, "project", "name", r);
     } else if (c.Field == "team") {
-        HandleNamedRelation(c, "team", "key", r);
+        HandleTeam(c, r);
+    } else if (c.Field == "key" || c.Field == "issuekey") {
+        HandleKey(c, r);
     } else if (c.Op == kContains && IsTextField(c.Field)) {
         HandleText(c, r);
     } else {

@@ -2,6 +2,7 @@
 
 #include "AiPrefsTestConnectionPure.h"
 
+#include "AiEndpointPolicy.h"
 #include "Logger.h"
 
 #include <algorithm>
@@ -42,21 +43,10 @@ ProbeTarget ResolveProbeTarget(const TrackerConfig& cfg, AiProvider provider) {
     return t;
 }
 
-std::string DefaultBaseUrlFor(AiProvider provider) {
-    if (provider == AiProvider::OllamaOpenAiCompat) {
-        return "http://127.0.0.1:1234";
-    }
-    if (provider == AiProvider::OllamaNative) {
-        return "http://localhost:11434";
-    }
-    if (provider == AiProvider::DeepSeek) {
-        return "https://api.deepseek.com";
-    }
-    return std::string();
-}
+std::string DefaultBaseUrlFor(AiProvider provider) { return smatchet::ai::DefaultBaseUrlFor(provider); }
 
 AiClientConfig BuildProbeClientConfig(const std::string& apiKey, const std::string& baseUrl,
-                                      const smatchet::ai::pure::EndpointPolicy& policy) {
+                                      const smatchet::ai::pure::EndpointPolicy& policy, std::string& refusedReason) {
     std::string sanitisedKey;
     sanitisedKey.reserve(apiKey.size());
     std::copy_if(apiKey.begin(), apiKey.end(), std::back_inserter(sanitisedKey),
@@ -69,8 +59,8 @@ AiClientConfig BuildProbeClientConfig(const std::string& apiKey, const std::stri
         if (v == smatchet::ai::pure::EndpointVerdict::Allowed) {
             sanitisedBase = normalised;
         } else {
-            LOG_WARN("AiPrefsTestConnection: endpoint URL %s; falling back to provider default.",
-                     smatchet::ai::pure::EndpointVerdictDescription(v));
+            refusedReason = smatchet::ai::pure::EndpointVerdictDescription(v);
+            LOG_WARN("AiPrefsTestConnection: endpoint URL %s; not probed.", refusedReason.c_str());
         }
     }
     AiClientConfig clientCfg;
@@ -93,7 +83,7 @@ ProbePlan PlanProbe(const TrackerConfig& cfg, AiProvider provider, const smatche
         plan.DefaultedBaseUrl = DefaultBaseUrlFor(provider);
         target.BaseUrl = plan.DefaultedBaseUrl;
     }
-    plan.ClientCfg = BuildProbeClientConfig(target.ApiKey, target.BaseUrl, policy);
+    plan.ClientCfg = BuildProbeClientConfig(target.ApiKey, target.BaseUrl, policy, plan.RefusedReason);
     plan.ModelId = target.ModelId;
     return plan;
 }

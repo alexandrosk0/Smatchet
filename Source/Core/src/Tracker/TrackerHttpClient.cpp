@@ -1,6 +1,7 @@
 #include "TrackerHttpClient.h"
 
 #include "Logger.h"
+#include "CappedHttpRequest.h"
 #include "StringUtil.h"
 #include "TrackerHttpPure.h"
 
@@ -20,26 +21,28 @@ long RetryAfterSecondsFrom(const cpr::Response& response) {
     return TrackerHttpPure::ParseRetryAfterSeconds(it->second);
 }
 
+// True when the answer says that the request allowance is used up (GitHub's hourly limit). That answer has no
+// `Retry-After`; it names the count that is left.
+bool HasNoRequestsLeft(const cpr::Response& response) {
+    const cpr::Header::const_iterator it = response.header.find("X-RateLimit-Remaining");
+    return it != response.header.end() && TrimCopyAsciiWhitespace(it->second) == "0";
+}
+
 // A 403 carrying `Retry-After` is a throttle wearing an auth status code — GitHub's secondary rate
 // limits and abuse detection respond exactly this way — and so is one that says the hourly allowance is
 // used up (`x-ratelimit-remaining: 0`). It is rate-limited (retryable, and refused without acting), not a
 // hard auth failure. Any other 403 stays an auth failure.
 bool IsThrottled403(const cpr::Response& response) {
-    if (response.status_code != 403) {
-        return false;
-    }
-    if (RetryAfterSecondsFrom(response) >= 0) {
-        return true;
-    }
-    const cpr::Header::const_iterator remaining = response.header.find("x-ratelimit-remaining");
-    return remaining != response.header.end() && TrimCopyAsciiWhitespace(remaining->second) == "0";
+    return response.status_code == 403 && (RetryAfterSecondsFrom(response) >= 0 || HasNoRequestsLeft(response));
 }
 
 // True when the tracker answered with a success or redirect status, but the transfer then failed (the connection
 // dropped or the time limit passed inside the body): what arrived is not the whole answer. A refusal (4xx / 5xx) keeps
-// its status, which says more than the lost rest of its body.
+// its status, which says more than the lost rest of its body. An answer over the size limit is complete on the
+// tracker's side and would be as large the next time, so it is not one either.
 bool IsCutOffResponse(const cpr::Response& response) {
-    return response.error.code != cpr::ErrorCode::OK && response.status_code > 0 && response.status_code < 400;
+    return response.error.code != cpr::ErrorCode::OK && response.status_code > 0 && response.status_code < 400 &&
+           !AnswerExceededLimit(response);
 }
 
 // True only when the request provably never left this machine: no response, and cpr failed while

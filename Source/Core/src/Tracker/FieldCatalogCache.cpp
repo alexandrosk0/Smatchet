@@ -7,6 +7,7 @@
 #include "Logger.h"
 #include "Json/BoundedJsonParse.h"
 #include "JsonParseUtil.h"
+#include "Tracker/GitHubNativeFieldFamilyPure.h"
 #include "Tracker/StatusOptionMergePure.h"
 
 #include <algorithm>
@@ -148,10 +149,10 @@ std::vector<TrackerFieldOption> UserListFromJson(const nlohmann::json& root, con
 }
 
 bool SameUsers(const std::vector<TrackerFieldOption>& a, const std::vector<TrackerFieldOption>& b) {
-    return a.size() == b.size() &&
-           std::equal(a.begin(), a.end(), b.begin(), [](const TrackerFieldOption& x, const TrackerFieldOption& y) {
-               return x.Id == y.Id && x.Value == y.Value;
-           });
+    const auto same = [](const TrackerFieldOption& x, const TrackerFieldOption& y) {
+        return x.Id == y.Id && x.Value == y.Value;
+    };
+    return std::equal(a.begin(), a.end(), b.begin(), b.end(), same);
 }
 
 nlohmann::json FieldToJson(const TrackerField& f, bool optionsFromUserList) {
@@ -876,6 +877,16 @@ bool LoadSnapshotFromRootLocked(nlohmann::json& root, const std::string& cacheKe
         for (TrackerField& field : outFields) {
             if (field.Id == "status") {
                 smatchet::statusoptions::MergeSameNameStatusOptions(field);
+            }
+        }
+    }
+
+    // A snapshot saved before the built-in GitHub fields had a family would keep refusing offline edits until the
+    // next catalog fetch, which a machine that starts offline does not make.
+    if (resolvedKey.rfind("GitHub", 0) == 0) {
+        for (TrackerField& field : outFields) {
+            if (field.Family == TrackerFieldFamily::Unknown) {
+                field.Family = smatchet::github::NativeFieldFamily(field.Id);
             }
         }
     }

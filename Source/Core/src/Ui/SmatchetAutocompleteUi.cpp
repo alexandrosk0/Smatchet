@@ -347,6 +347,9 @@ static void HandleAcpAlwaysEvent(ImGuiInputTextCallbackData* data, TrackerQueryA
     if (ImGui::IsKeyPressed(ImGuiKey_Escape, false) && st != nullptr) {
         st->jqlAcpListDismissed = true;
     }
+    if (st != nullptr && st->jqlAcpListDismissed) {
+        st->jqlAcpListSelected = -1; // a list that is not on screen has no row for Enter or Tab to take
+    }
     const int n = static_cast<int>(ud->suggestBuild->Items.size());
     if (st != nullptr) {
         const bool enterDown =

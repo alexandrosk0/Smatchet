@@ -5,24 +5,7 @@ A re-check of every finding in `docs/audits/INPUT_UX_AUDIT.md` against `origin/d
 
 **Text-entry primitives**
 
-- **#2** (partly done, effort M): Worklog description and grid EditBuffer still clip silently; move to std::string / add counter + dropped-bytes toast in TicketFieldEditor_Worklog.cpp and SubmitMultilineInput.
 - **#11** (open, effort M): Add lazy CJK font merge behind a preference in src/Ui/SmatchetImGuiFonts.cpp (+ IME position check in the platform backend).
-
-**Grid**
-
-- **#34** (partly done, effort M): Still one success toast per single edit and serial queue; edit PipelineCpp PushSavedToast to drop toast for SavedOnline (cell badge + Ctrl+Z remain), and coalesce/parallelise in FieldEditPipelineService.cpp.
-- **#35** (open, effort S): No ImGuiMouseCursor_NotAllowed, no hover reason, no lock glyph on read-only headers; edit RenderPlainTextCell/RenderClippedFieldText (TicketFieldEditor.cpp:1302-1340) + SmatchetGridHeaderUi.cpp.
-
-**Typed field editors**
-
-- **#44** (partly done, effort S): Time still three DragInt fields labelled "Time (UTC wall)" (:492-500); swap for HH:MM text box like ##FriendlyTime (:828) in TrackerDateTimeFieldEditor.cpp.
-- **#46** (open, effort M): Filter suggestions by typed text, open with ImGuiWindowFlags_NoFocusOnAppearing, in TicketFieldEditor.cpp (+ TicketFieldEditor_Worklog.cpp caller).
-- **#47** (partly done, effort S): an empty date field opens on the local day; still no last-used duration/description chips in the worklog dialog (TicketFieldEditor_Worklog.cpp).
-
-**Issue creation and composing**
-
-- **#52** (open, effort S): "Create another" checkbox/chord: on r.Ok reseed via app.BuildDraftFromLastTicket, set newIssueFocusSummaryPending=true instead of closing (SmatchetNewIssueDraftUi.cpp ~:451, SmatchetQuickCreateIssueUi.cpp success path); persist flag in cfg.
-- **#57** (open, effort M): Browse button via app.RequestOpenFilePaths and auto-call BulkImportRunParse after Load/Paste in SmatchetBulkTicketsUi.cpp.
 
 **Search and filters**
 
@@ -36,7 +19,6 @@ A re-check of every finding in `docs/audits/INPUT_UX_AUDIT.md` against `origin/d
 **Cross-cutting keyboard and dialogs**
 
 - **#90** (partly done, effort L): Confirms were kept in front of undoable actions (view-delete confirm still says "This cannot be undone", SmatchetViewsDashboardUi.cpp:1082); queued-row discard (SmatchetOfflineQueueUi.cpp:1944, _Actions.cpp:218) and layout reset (SmatchetUI_MainMenu.cpp:509) have no Undo; needs a Sync/ archive-restore entry point.
-- **#91** (partly done, effort M): Per-TU Esc reads remain: TicketFieldEditor.cpp:658 (repeat on), Ui/SmatchetUserInfoUi.cpp:87 (repeat on), SmatchetBugReportUi.cpp:352, SmatchetQuickCreateIssueUi.cpp:313, AnnotateAnalysisUi_Window.cpp:1219, Commands/CommandPaletteUi.cpp:367,510; route through DialogReadKeys or pass repeat=false.
 - **#94** (partly done, effort S): Safe-button wording still varies: "Keep" (SmatchetOfflineQueueUi.cpp:1944, _Actions.cpp:218, SmatchetLeftViewHistoryUi.cpp:242, SmatchetNotificationCenterUi.cpp:74), "Keep my shortcuts" (SmatchetPreferencesUi_Keybindings.cpp:201), "Keep writing" (SmatchetCommentsModalUi.cpp:735); unify to Cancel or "Keep editing".
 - **#95** (partly done, effort S): ConfirmFooter buttons (SmatchetDialogScope.cpp:140-175) print no Esc/Enter hint; use KeyHintButton there.
 
@@ -48,7 +30,6 @@ A re-check of every finding in `docs/audits/INPUT_UX_AUDIT.md` against `origin/d
 - **#103** (partly done, effort S): Dictation with panel closed has no target (open panel + insert) in Source/Core/src/DictationInsertionRouter_Whisper.cpp / Source/Core/src/Ui/SmatchetAiAssistantUi.cpp.
 - **#104** (open, effort M): Add WhisperToggleMode tap-latch + 'Sending... (Esc to undo)' delay in Source/Plugins/Whisper/WhisperPlugin.cpp (+ TrackerConfig).
 - **#106** (open, effort L): Placeholder overlay + /clear,/model completion callback in Source/Core/src/Ui/SmatchetAiAssistantUi.cpp.
-- **#107** (partly done, effort S): Live recognised-frame count while pasting (only 'Callstack Frames' after process, :142) in AnnotateAnalysisUi_Window.cpp.
 
 **Offline conflict resolver**
 
@@ -62,4 +43,4 @@ Concrete next action:
 One PR per surface, each with a bucket-E case beside the surface's existing tests. Delete each bullet as its finding lands and move the finding to Done in § 9 of the audit; archive this entry when it is empty.
 
 Status: open
-Last-reviewed: 2026-12-22
+Last-reviewed: 2026-12-25

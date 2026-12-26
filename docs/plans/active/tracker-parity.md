@@ -2,7 +2,7 @@
 
 > **Slug**: `tracker-parity` (matches this file's basename without `.md`).
 >
-> **Status**: `active` — approved 2026-12-23; S1 to S4 in progress (§ Implementation log).
+> **Status**: `active` — approved 2026-12-23; S1 to S4 (#3342) and S6 (#3354) merged, S7 in review (§ Implementation log).
 >
 > **Mandatory rules cross-link**: see `AGENTS.md` § Project rules § Plan location, § Plan-doc safety, § Plan revision after implementation, § Plan stress-test, § Plan template, § Plan-doc perf-gate section.
 
@@ -94,7 +94,7 @@ The trade-off: some features stay different on purpose. GitHub gets no attachmen
 
 ## Interface contracts
 
-All are C++14, with a default that means "not offered". Approving this plan approved these, except `ReplacesAllAssignees`, added in S2 (see Deviations).
+All are C++14, with a default that means "not offered". Approving this plan approved these, except `ReplacesAllAssignees`, added in S2, and the dropped `cfg` parameter of `BuildIssueKeyQuery` in S6 (see Deviations).
 
 ```cpp
 // include/ITrackerIssueMutations.h
@@ -112,7 +112,7 @@ virtual bool SupportsWatch() const { return false; }
 /// The service's own search page for a view query; empty when there is none.
 virtual std::string BuildQueryBrowseUrl(const TrackerConfig& cfg, const std::string& query) const { return {}; }
 /// A view query, in this tracker's syntax, that returns exactly this issue; empty when it cannot be written.
-virtual std::string BuildIssueKeyQuery(const TrackerConfig& cfg, const std::string& issueKey) const { return {}; }
+virtual std::string BuildIssueKeyQuery(const std::string& issueKey) const { return {}; }
 ```
 
 | Member | Implemented by | Path to its use |
@@ -122,7 +122,7 @@ virtual std::string BuildIssueKeyQuery(const TrackerConfig& cfg, const std::stri
 | `SupportsWorklog` | Jira: true | `CanSend` in `PendingActionQueueService.cpp`, reached from `SubmitOrQueue` and replay |
 | `SupportsWatch` | Jira: true; GitHub and Linear in S9 | Same as above |
 | `BuildQueryBrowseUrl` | Jira, GitHub | A new `AppController` accessor replaces the static `BuildJqlSearchUrl`; read by the views dashboard |
-| `BuildIssueKeyQuery` | All four | `Ui/SmatchetUI.cpp:1554`, through the **target pane's** backend. It takes `cfg` because Plane's query also carries the project. |
+| `BuildIssueKeyQuery` | All four | `Ui/SmatchetUI.cpp:1554`, through a client of the **target pane's** tracker. Plane reads the project from the key (see Deviations). |
 
 Existing virtuals gain real bodies: `FetchIssueComments`, `UploadIssueAttachment`, `ListIssueAttachments`, `SearchUsersByQuery`, `AddIssueWatcher`, `FetchIssueWatchers`, `BuildUpdatePayload`, `FetchChildrenOfKeys`, `FetchIssuesChangedSince`, `ProbeIssueExists`, `FetchIssueFieldChanges`.
 
@@ -282,7 +282,7 @@ Each has a default, so approval of the plan alone is enough to start S1 to S7.
 - **GitHub issue types, close reasons, dependencies; Linear relations** — follow-up when asked for.
 - **Several repositories, workspaces or teams at once** — separate from Issue #2445.
 - **Versioned roster for the other trackers** — stays with `docs/plans/delta-sync.md`.
-- **Focused-pane lookups** — already tracked: `debt/2026-10-04-pane-display-value-resolution-uses-focused-backend`, `debt/2026-11-13-dropdown-recents-scope-uses-focused-backend`, and PRs #2820 and #2835.
+- **Focused-pane lookups** — done outside this plan: a cell names its values by its own pane's tracker and catalog since #3338 (merged with #3347).
 - **S8 of the attachment plan** — stays with `docs/plans/input-ux-w3-attachments-drop-paste.md`; S10 and S11 here implement its two upload follow-ups.
 
 ## Implementation log
@@ -301,13 +301,15 @@ Commits:
 - **S2** (#2883): Plane shows and writes every assignee, sends the names its API has, and finds an issue by key.
 - **S3** (#2884): GitHub shows every assignee and offers the repository's people to pick from.
 - **S4** (#2885): Linear titles and descriptions can be edited, long option lists are read page by page, and comments can be read and wait offline.
+- **S7** (#3299): tests on unchanged code, then GitHub offers the repository's states, labels and milestones, and GitHub and Linear can update an issue by its key.
+- **S6** (#2887): tests on unchanged code, then "Open in browser" asks the tracker for its own search page, and the User Info action writes a query the pane's tracker understands.
 
 ## Deviations from plan
 
 - **S1**: three files beyond the list. `Source/Core/src/Tracker/LinearIssueSearch.h` declares the shared team lookup, `Source/Core/include/Tracker/LinearMutationPure.h` carries the team-key field, `tests/Core/IssueCreatePipelineIntegration.test.cpp` tests the flag.
 - **S1**: loading Linear's field list with a team key now reports why the team lookup failed (refused, unreadable, unknown key) instead of "no Linear team configured".
 - **S1**: a GitHub milestone lookup refused with a throttling 403 now counts as rate limiting, not a login failure, for edits as well as creates.
-- **S1**: the UI test that creates a row on the second-tracker pane is deferred to `docs/self-improvement/categories/test/2026-12-24-second-tracker-pane-create-ui-test.md`; it needs the Windows UI-test build. The sanitizer run covers the tracker HTTP tests on Linux; the full sanitizer builds are left to CI.
+- **S1**: the UI test that creates a row on the second-tracker pane came later: `GridPanes/SecondTracker_CreatesWithoutAnIssueType` in `tests/ui/grid_pane_windows.test.cpp`. The sanitizer run covers the tracker HTTP tests on Linux; the full sanitizer builds are left to CI.
 - **S2**: the check before an assignee write also lets an edit through when people were only added since and the edit keeps them all. A second tick made while the first is still being sent looks like that; the planned rule would have refused it. Unticking in that window is still refused, with the current names.
 - **S2**: the check asks the tracker (`ReplacesAllAssignees()`), not the field's family: a field list saved by the previous version still calls Plane's assignee a single person until a live refresh succeeds (after 12 hours by default, configurable up to 30 days). This is a sixth interface member, beyond the five approved with the plan; it went in under autonomous mode after an `architect` pass. Rejected without it: refusing every assignee edit until the refresh (blocks normal edits after an upgrade); comparing the tracker's name in shared code (the pattern S1 removed for D1, and the cause of D9); reading the payload's shape (Plane would have to queue a list, which the conflict dialog cannot show).
 - **S2**: files beyond the list: `Source/Core/include/ITrackerIssueMutations.h`, `tests/support/FakeTrackerClient.h` and the Jira and Linear mutation tests (the default stays off) for that member, `Source/Core/src/Tracker/PlaneFieldCatalogPure.cpp` for read-only custom fields.
@@ -341,6 +343,27 @@ Commits:
 - **S2**: `PlaneCustomPropertyPure` has no caller now that custom fields are read-only. It stays, with its tests, for the slice that writes them.
 - **S2**: taking an issue out of its cycle is refused, as before; it needs Plane's removal route.
 - **Known limit, for S7**: a milestone title of 1 to 9 digits ("2024") is read as a milestone number, on create as on edit.
+- **S7**: a milestone is now looked up by title first, and read as a number only when no milestone has that title ("2024"), on create as on edit. A number therefore costs a lookup too.
+- **S7**: the families that let an offline GitHub edit be queued (#3299) landed first, with #3350; S7 keeps them and makes the milestone a pick list when the repository has any.
+- **S7**: an update by key refuses what the tracker cannot change (an unknown field, a parent) instead of dropping it. The issue type is left out, and so is the table column `project`, which the import reads as the place for a new issue; on Linear it could also mean the issue's project.
+- **S7**: closed milestones are offered too, after the open ones, because an issue can be in one. More than about 400 milestones leave a text box; of more than 200 labels the field list holds the first 200, which the query suggestions offer; the label editors read the longer list (#3372). A label whose name has a comma is left out, since labels are edited as one comma-joined text.
+- **S7**: the three lists are read one after the other, and when GitHub cannot be reached the rest are not asked for.
+- **S7**: files beyond the list: `IssueCreatePipelineHelpers` holds the shared update builder. The label editors (`TrackerLabelsEditor.cpp`, `SmatchetBulkFieldEditPopup.cpp`) offer the labels the field lists, Linear's too; the code for it is `TrackerLabelsEditor::LabelSuggestions` from #3372, so those two files are not changed here.
+- **S7**: GitHub and Linear rows keep labels in the order the label editor and the bulk edit write them. A queued edit is compared with the row as text, so the tracker's own order would have shown a conflict with the same labels on both sides.
+- **S7**: a state other than open or closed, and a blank title, are refused when the edit is made, not when a queued one is sent. An edit of a commit row is refused too, by its key.
+- **S7**: GitHub's state counts as the status for change notices, which it did not before (the field is named "State").
+- **S7**, limits: a field list saved by an older version is used for up to 12 hours after an update, and until then GitHub's states, labels and milestones are not offered from it; refreshing the fields ends that. A pull request title typed without its "[PR] ", or a milestone typed as a number, that is edited again before the first edit is sent asks about a conflict. Once after the update, a row whose labels were saved in the old order can announce a label change that is none, and a Linear label edit queued before it can ask about one. A label whose name has a comma can still do so.
+- **S7**: UI tests check that the cell's label list and the bulk edit window offer a label no row uses (`FilterDropdown/Cell_LabelsTicksLeaveAsOneEdit`, `BulkFieldEdit/Labels_OffersTheFieldsOwnLabels`).
+- **S7**, not done: a check against live GitHub and Linear.
+- **S6**: `BuildIssueKeyQuery` takes no configuration. Plane's project comes from the key itself, so an issue of another project than the view's is found too; the project lookup accepts the short identifier.
+- **S6**: a tracker that cannot write the query (a commit row, a bare id) now gets a message, and the view keeps its query. An empty query would have listed every issue.
+- **S6**: the search page of a GitHub view that names one issue is that issue's page, because GitHub's search has no key qualifier. A commits-only view has none, so the button is off.
+- **S6**: the User Info query is asked from a client made for the pane's tracker, not from the pane's live backend, because a pane hidden for 30 seconds has none.
+- **S6**: a GitHub view query for one key now also shows a pull request. In a Linear query the key wins over a `team` clause that names another team, with a warning.
+- **S6**: GitHub's page addresses and key query moved to `Source/Core/src/Tracker/GitHubBrowseUrls.cpp`, because `GitHubClient.cpp` went over 1,200 lines.
+- **S6**: a Linear query with an issue key offers no Team filter chip, since the key names its own team.
+- **S6**: the UI tests check the button on the fixture's tracker and the User Info action on a GitHub pane; the label for each tracker is a unit test. Not done: pasted Plane links are still read as plain text in the search box.
+- **S6**, not checked against live trackers: the GitHub search address and Linear's `number` filter in a view query (the read by key already sends the same filter).
 - **Grouping**: PR A and PR B replace the planned one PR per slice, to use fewer CI runs.
 
 ## Verification (actual)

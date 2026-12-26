@@ -45,10 +45,12 @@ struct JqlToLinearResult {
 ///   priority = High|Urgent|Medium|Low|"No priority" -> { priority: { eq: <0-4> } }
 ///   project = "X"                 -> { project: { name: { eq } } }
 ///   team = "X"                    -> { team: { key: { eq } } }
+///   key = "ENG-42"                -> { team: { key: { eq } }, number: { eq } }
 ///   summary|title ~ "phrase"      -> { title: { containsIgnoreCase } }
 ///   description ~ "phrase"        -> { description: { containsIgnoreCase } }
 ///   text ~ "phrase"               -> { or: [ title, description ] }
-/// A second clause on the same key goes into the filter's `and` list, so both hold.
+/// A second clause on the same key goes into the filter's `and` list, so both hold;
+/// only one `key` clause is taken.
 /// Unsupported (warned + dropped): OR / parentheses grouping, ORDER BY, unknown
 /// fields, and any operator a field doesn't support. Empty input -> Ok=true,
 /// empty Filter.
