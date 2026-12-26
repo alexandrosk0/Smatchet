@@ -1807,6 +1807,12 @@ add_executable(SmatchetTests
     # CommandLineToArgvW backslash-run doubling (trailing-backslash + embedded-
     # quote injection fix). Header-only pure helper, no production .cpp to link.
     Core/P4vLaunchArgQuotePure.test.cpp
+    # The launcher's App Paths lookup and the open-file dialog's options. Bodies under _WIN32 (empty elsewhere).
+    # P4vLaunch.cpp opens links through the stand-in in MarkdownPreviewPlan.test.cpp.
+    Core/P4vLaunchAppPaths.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/P4vLaunch.cpp"
+    Core/Win32PickFiles.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Win32PickFiles.cpp"
     # Shared http/https/mailto policy for every link handed to the OS open verb (Markdown preview,
     # AppController::OpenUrl, Unreal host callback). Header-only pure helper, no production .cpp to link.
     Core/ExternalUrlPolicyPure.test.cpp
