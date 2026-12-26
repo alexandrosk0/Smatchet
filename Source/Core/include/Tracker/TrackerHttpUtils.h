@@ -79,8 +79,9 @@ Result<nlohmann::json, TrackerError> TrackerGetJsonOrLogError(const char* client
 cpr::Response TrackerPostLogged(const char* clientName, const std::string& url, const cpr::Header& headers,
                                 const std::string& body, const std::function<bool()>& cancelled = nullptr);
 /// A POST that only reads (a GraphQL query): a reply cut off inside its body comes back as a lost connection (status 0,
-/// no text), never as a 200 with half a document. With `cancelled` it is retried like a GET; without, like any POST,
-/// only when it never left this machine, so that closing the app does not wait for more attempts. Never for a mutation.
+/// no text), never as a 200 with half a document. With `cancelled` it is retried and can be stopped on the way like a
+/// GET; without, like any POST, only when it never left this machine, so that closing the app does not wait for more
+/// attempts. Never for a mutation.
 cpr::Response TrackerPostQueryLogged(const char* clientName, const std::string& url, const cpr::Header& headers,
                                      const std::string& body, const std::function<bool()>& cancelled = nullptr);
 cpr::Response TrackerPutLogged(const char* clientName, const std::string& url, const cpr::Header& headers,

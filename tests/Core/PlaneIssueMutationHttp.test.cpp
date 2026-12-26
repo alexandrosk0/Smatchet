@@ -325,6 +325,63 @@ TEST_CASE("Plane edit of an issue listed by UUID, when the view names no project
     }
 }
 
+TEST_CASE("Plane create payload — lists loaded by a project's display name are known as that project's") {
+    JiraCatalogHttpFixture fx;
+    smatchet_tests::TestEnvGuard env;
+    SaveLoopbackPlaneConfig(fx);
+    ScriptTwoProjects(fx);
+    const char* const labelId = "aaaaaaaa-0000-0000-0000-000000000001";
+    fx.ScriptJson(kWorkspacePath + "projects/" + kOtherProjectUuid + "/labels/",
+                  nlohmann::json{{"results", {{{"id", labelId}, {"name", "ui"}}}}});
+    PlaneClient client;
+    const auto catalog = client.FetchFieldCatalog(ConfigManager::Load(), "Website");
+    REQUIRE(catalog.has_value());
+    IssueDraft draft;
+    draft.ProjectKey = "Website";
+    draft.FieldValues["summary"] = "x";
+    draft.FieldValues["labels"] = "ui";
+    const auto payload = client.BuildCreatePayload(draft, catalog.value().Fields);
+    REQUIRE(payload.has_value());
+    CHECK(payload.value()["labels"] == nlohmann::json::array({labelId})); // a name when the lists are another project's
+}
+
+TEST_CASE("Plane create after a sync goes to the project that has the name now") {
+    JiraCatalogHttpFixture fx;
+    smatchet_tests::TestEnvGuard env;
+    SaveLoopbackPlaneConfig(fx);
+    ScriptTwoProjects(fx);
+    const std::string newWebItems = kWorkspacePath + "projects/88888888-aaaa-bbbb-cccc-000000000008/work-items/";
+    HttpRequestCapture first;
+    HttpRequestCapture second;
+    Record(fx, kOtherItemsPath, "POST", first, nlohmann::json{{"id", kOtherIssueUuid}, {"sequence_id", 4}});
+    Record(fx, newWebItems, "POST", second, nlohmann::json{{"id", kIssueUuid}, {"sequence_id", 1}});
+    fx.ScriptJson(kItemsPath, nlohmann::json{{"results", nlohmann::json::array()}, {"next_page_results", false}});
+    PlaneClient client;
+    IssueDraft draft;
+    draft.ProjectKey = "WEB";
+    draft.FieldValues["summary"] = "for the website";
+    const auto create = [&]() {
+        const auto payload = client.BuildCreatePayload(draft, {});
+        return payload.has_value() && client.CreateIssue(payload.value()).has_value();
+    };
+    REQUIRE(create());
+    CHECK(first.Snapshot().size() == 1);
+
+    // WEB is renamed, and another project takes the identifier.
+    fx.ScriptJson(
+        kProjectsPath,
+        nlohmann::json{
+            {"results",
+             {{{"id", kProjectUuid}, {"identifier", "SMT"}, {"name", "Smatchet"}},
+              {{"id", kOtherProjectUuid}, {"identifier", "OLD"}, {"name", "Old website"}},
+              {{"id", "88888888-aaaa-bbbb-cccc-000000000008"}, {"identifier", "WEB"}, {"name", "Website"}}}}});
+    const TrackerConfig cfg = ConfigManager::Load();
+    (void)client.FetchIssuesStreamed([](std::vector<CachedTicket>&&) {}, nullptr, &cfg, nullptr);
+    REQUIRE(create());
+    CHECK(first.Snapshot().size() == 1);
+    CHECK(second.Snapshot().size() == 1);
+}
+
 TEST_CASE("Plane writes stay with the workspace their client was made for (#2922)") {
     JiraCatalogHttpFixture fx;
     smatchet_tests::TestEnvGuard env;

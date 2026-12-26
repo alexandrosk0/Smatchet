@@ -190,7 +190,7 @@ class GitHubClient : public ITrackerBackend,
     /// read paths degrade with a warning; the write path surfaces the error.
     Result<smatchet::github::ProjectV2Catalog, TrackerError>
     EnsureProjectV2Catalog(const smatchet::github::GitHubRequestAuth& auth, const std::string& owner, int projectNumber,
-                           bool refresh) const;
+                           bool refresh, const CancelCallback& shouldCancel = nullptr) const;
 
     /// Fetch the configured board's per-item field values (catalog + paginated items walk). `refreshCatalog`
     /// re-reads the board's field list first, so new fields and options appear without a restart. With

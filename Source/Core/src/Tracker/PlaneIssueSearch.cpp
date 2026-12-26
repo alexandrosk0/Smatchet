@@ -499,14 +499,15 @@ bool PlaneClient::ResolveFetchProject(const std::string& planeApi, const Tracker
         return false; // classified at the resolve failure site (N12 slice 3)
     }
     std::lock_guard<std::recursive_mutex> lock(planeCacheMutex_);
-    projectRefs_[projectKey] = outProject;
     if (ofView) {
+        projectRefs_.clear();
         planeProjectId_ = outProject.Id;
         planeProjectIdentifier_ = outProject.Identifier;
         if (planeProjectId_ != previousId) {
             keyToId_.clear();
         }
     }
+    projectRefs_[projectKey] = outProject;
     return true;
 }
 

@@ -341,7 +341,7 @@ bool RunGraphQlIssueSearch(const std::string& endpoint, const cpr::Header& heade
             break;
         }
         const std::string body = BuildGraphQlBody(graphQlQuery, cursor);
-        const cpr::Response resp = TrackerPostLogged("GitHubClient", endpoint, headers, body, shouldCancel);
+        const cpr::Response resp = TrackerPostQueryLogged("GitHubClient", endpoint, headers, body, shouldCancel);
         if (IsCancelled(shouldCancel)) {
             return false; // an incomplete walk, not a failed one
         }
@@ -442,12 +442,13 @@ bool RunGraphQlIssueSearch(const std::string& endpoint, const cpr::Header& heade
 bool RunCommitFetch(const std::string& baseUrl, const cpr::Header& headers, const std::string& owner,
                     const std::string& repo, bool isFinalSource, bool isOnlySource, std::vector<CachedTicket>& accum,
                     const std::function<void(const std::vector<CachedTicket>&, bool)>& emitPage,
-                    std::string* outFetchError, std::string* outWarning, TrackerError* outFetchErrorStructured) {
+                    std::string* outFetchError, std::string* outWarning, TrackerError* outFetchErrorStructured,
+                    const std::function<bool()>& shouldCancel) {
     const std::string url = baseUrl + BuildCommitListUrlSuffix(owner, repo, kGitHubPerPage);
-    const limits::LimitsConfig lim = limits::Get();
-    const cpr::Response resp =
-        TrackerGetLogged("GitHubClient", url, headers, static_cast<long>(lim.TrackerConnectTimeoutMs),
-                         static_cast<long>(lim.TrackerOverallTimeoutMs));
+    const cpr::Response resp = TrackerGetLogged("GitHubClient", url, headers, shouldCancel);
+    if (IsCancelled(shouldCancel)) {
+        return false; // an incomplete fetch, not a failed one
+    }
 
     if (resp.status_code != 200) {
         const std::string msg = ExtractGitHubErrorMessage(static_cast<int>(resp.status_code), resp.text);
@@ -720,7 +721,7 @@ FetchIssuesViaRestApi(const std::string& baseUrl, const std::string& pat, const 
     } else if (willRunCommits) {
         commitsFullSync =
             RunCommitFetch(baseUrl, headers, owner, repo, /*isFinalSource=*/true, /*isOnlySource=*/!willRunIssues,
-                           results, emit, outFetchError, outWarning, outFetchErrorStructured);
+                           results, emit, outFetchError, outWarning, outFetchErrorStructured, shouldCancel);
     }
 
     // Safety net — if neither source emitted a terminal page (e.g. a

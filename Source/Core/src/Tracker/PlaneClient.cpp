@@ -264,9 +264,7 @@ bool PlaneClient::ListsAreOf(const std::string& projectKey) const {
     if (projectKey.empty() || listsProject_.Id.empty()) {
         return false;
     }
-    const auto asked = projectRefs_.find(projectKey); // a display name
-    return projectKey == listsProject_.Id || projectKey == listsProject_.Identifier ||
-           (asked != projectRefs_.end() && asked->second.Id == listsProject_.Id);
+    return projectKey == listsProject_.Id || projectKey == listsProject_.Identifier || projectKey == listsAskedFor_;
 }
 
 std::unordered_map<std::string, std::string> PlaneClient::BuildPlaneHeaders(const TrackerConfig& cfg) {
