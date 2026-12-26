@@ -358,7 +358,9 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         #     the service-test TU links in the TSan rig too. cpr/ImGui/SQLite-free (header-only
         #     FakeFieldEditDeps / FakeEditMetaDeps / FakeTrackerClient).
         Core/FieldEditPipelineService.test.cpp
+        Core/FieldEditBulkCommit.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/FieldEditPipelineService.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/FieldEditBulkCommit.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/IssueTransitionsCacheService.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/LearnedWorkflowPure.cpp"
         # Offline lookups (offline-first S11): EditMetaCacheService saves per-type permissions
@@ -1274,6 +1276,7 @@ add_executable(SmatchetTests
     # AppController/ImGui/cpr/SQLite. Production TU added to the prod-src block below; the audit
     # pair (BackendAuditTrail + FieldEditAuditSource) it links is already in this target.
     Core/FieldEditPipelineService.test.cpp
+    Core/FieldEditBulkCommit.test.cpp
     # ConnectivityMonitorService (AppController god-object decomposition Phase 3) — the tracker
     # connectivity-probe FSM: the banner-formatter matrix (error-priority / session-note / both-
     # warnings / snapshot-catalog / suffix-dedup / truncation — first-ever banner coverage), the
@@ -1934,6 +1937,7 @@ add_executable(SmatchetTests
     # TrackerFieldSchema — all already in this target. cpr/ImGui/SQLite-free;
     # Core/FieldEditPipelineService.test.cpp drives it via header-only fakes.
     "${CMAKE_SOURCE_DIR}/Source/Core/src/FieldEditPipelineService.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/FieldEditBulkCommit.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/IssueTransitionsCacheService.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/LearnedWorkflowPure.cpp"
     # Offline lookups (offline-first S11): the lookup payload codecs (EditMetaCacheService, the
@@ -2267,6 +2271,11 @@ add_executable(SmatchetTests
     # paths load ConfigManager per request, so these suites run under TestEnvGuard.
     Core/PlaneIssueMutationHttp.test.cpp
     Core/LinearIssueMutationHttp.test.cpp
+    # One value for many Linear issues (docs/plans/bulk-edit-one-request.md).
+    Core/LinearIssueBatchHttp.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearBatchPure.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearIssueBatchMutation.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerBulkEditWait.cpp"
     # Queues an edit of every field each real client marks editable; the four clients are linked in this block.
     Core/EditableFieldsQueueOffline.test.cpp
     Core/OfflineReplayJiraReread.test.cpp
@@ -2687,6 +2696,7 @@ set(_smatchet_pure_sync_test_files
     # FieldEditPipelineService (Phase 2) + its fake stay SQLite-free too (HasCache() is a
     # predicate, not the raw Cache* — ADR-0020 sync-cache purity).
     Core/FieldEditPipelineService.test.cpp
+    Core/FieldEditBulkCommit.test.cpp
     # ConnectivityMonitorService (Phase 3) + its fake stay SQLite-free — the FSM is plain in-memory
     # state + a std::async probe future; no LocalCacheManager. Replay-timer pushes route through the
     # deps interface (recorded in the fake), never a Cache*.

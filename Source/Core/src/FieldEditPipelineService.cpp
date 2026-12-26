@@ -90,6 +90,7 @@ Result<TrackerFieldPayloadPure::TimetrackingEstimateEdit> BuildEstimateEdit(cons
 void ClassifyMutationFailure(const TrackerError& err, FieldEditResult& out) {
     out.ErrorTransient = err.IsRetryable();
     out.ErrorCancelled = err.Kind == TrackerErrorKind::Cancelled;
+    out.ErrorAuth = err.Kind == TrackerErrorKind::Auth;
 }
 
 // True when writing `field` replaces a whole list of assignees (Jira's holds one person).
@@ -196,6 +197,9 @@ bool AssigneesAllowEdit(const FieldEditCommitRequest& req, ITrackerBackend& back
 }
 
 } // namespace
+
+const char* const kFieldEditThrewMessage =
+    "Saving this edit failed unexpectedly. If the cell still shows the old value, edit it again.";
 
 FieldEditPipelineService::FieldEditPipelineService(IFieldEditDeps& deps, EditMetaCacheService& editMeta,
                                                    IssueTransitionsCacheService& transitions)
@@ -411,6 +415,7 @@ bool FieldEditPipelineService::ApplyFieldUpdateWithEditMetaRetry(const FieldEdit
                 "Field cannot be edited for this issue (Jira edit metadata refreshed after validation failure).";
             outResult.ErrorTransient = false;
             outResult.ErrorCancelled = false;
+            outResult.ErrorAuth = false;
             LOG_WARN("FieldEditPipelineService::SubmitFieldEditNetworkOnly blocked after editmeta refresh issue=%s "
                      "field=%s",
                      issueId.c_str(), field.Id.c_str());
@@ -537,19 +542,28 @@ FieldEditCommitOutcome FieldEditPipelineService::RunAudited(const FieldEditCommi
     const bool addsToSeveral = asked.AddsAssignee && HoldsSeveralAssignees(asked.Field, target.Backend.get());
     const FieldEditCommitRequest merged = addsToSeveral ? KeepingAssignees(asked) : FieldEditCommitRequest();
     const FieldEditCommitRequest& req = addsToSeveral ? merged : asked;
-    const std::string auditOp = BackendAuditTrail::MakeOperationId("field-edit");
-    const char* const auditSource = FieldEditAuditSource::Current();
-    BackendAuditTrail::AppendBegin("field_edit_diff", auditSource, req.IssueId, auditOp,
-                                   nlohmann::json{{"field_id", req.Field.Id}, {"backend_key", target.BackendKey}});
+    const std::string auditOp = AuditBegin(req, target.BackendKey);
     const FieldEditCommitOutcome out = queueOnly ? QueueBound(req, target) : CommitOrQueueBound(req, target);
+    AuditEnd(req, auditOp, out);
+    return out;
+}
+
+std::string FieldEditPipelineService::AuditBegin(const FieldEditCommitRequest& req, const std::string& backendKey) {
+    const std::string auditOp = BackendAuditTrail::MakeOperationId("field-edit");
+    BackendAuditTrail::AppendBegin("field_edit_diff", FieldEditAuditSource::Current(), req.IssueId, auditOp,
+                                   nlohmann::json{{"field_id", req.Field.Id}, {"backend_key", backendKey}});
+    return auditOp;
+}
+
+void FieldEditPipelineService::AuditEnd(const FieldEditCommitRequest& req, const std::string& auditOp,
+                                        const FieldEditCommitOutcome& out) {
     const std::string& before = req.HasReplacedValue ? req.ReplacedValue : req.OriginalValue;
-    BackendAuditTrail::AppendResult("field_edit_diff", auditSource, req.IssueId, auditOp,
+    BackendAuditTrail::AppendResult("field_edit_diff", FieldEditAuditSource::Current(), req.IssueId, auditOp,
                                     out.Kind != FieldEditCommitKind::Failed, out.Error,
                                     nlohmann::json{{"field_id", req.Field.Id},
                                                    {"before", before},
                                                    {"after", req.Values},
                                                    {"queued", out.Kind == FieldEditCommitKind::QueuedOffline}});
-    return out;
 }
 
 FieldEditCommitOutcome FieldEditPipelineService::QueueBound(const FieldEditCommitRequest& req,
@@ -728,7 +742,9 @@ UnsentFieldEditsSummary QueueUnsentFieldEdits(FieldEditPipelineService& svc, con
     // A started commit queued or sent itself before its worker was joined; only one that never ran is ours to queue,
     // and it goes first: replay sends rows oldest first, so a later edit of the same cell must land after it.
     if (edits.InFlightStarted && !edits.InFlightStarted->load()) {
-        count(QueueOneUnsent(svc, edits.InFlight));
+        for (const FieldEditCommitRequest& req : edits.InFlight) {
+            count(QueueOneUnsent(svc, req));
+        }
     }
     for (const FieldEditCommitRequest& req : edits.Waiting) {
         count(QueueOneUnsent(svc, req));

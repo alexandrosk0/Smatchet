@@ -235,6 +235,8 @@ struct FieldEditCommitResult {
     /// QueuedOffline only: a live request failed with a retryable error first (the tracker just
     /// dropped), so the UI asks for a connectivity probe now.
     bool QueuedAfterTransportFailure = false;
+    /// Failed only: the tracker may have applied the edit, or may still (FieldEditCommitOutcome::Unconfirmed).
+    bool Unconfirmed = false;
 };
 
 struct FieldCatalogFetchResult {
@@ -1317,8 +1319,13 @@ struct UiDrawSession {
     PendingBulkConfirm pendingBulkConfirm;
     bool hasInFlightEdit = false;
     PendingFieldEdit inFlightEdit;
-    /// Set by the in-flight edit's commit worker as it starts. A quit reads it after the workers are joined: a commit
-    /// that never started was never sent or queued, so the shutdown queues it (#2448). Null when no worker was made.
+    /// The bulk rows being saved together; null while `inFlightEdit` is a single edit's.
+    std::shared_ptr<const std::vector<PendingFieldEdit>> inFlightBatch;
+    /// By row of `inFlightBatch`: its result has been applied, so the ticket shows what became of it.
+    std::vector<char> inFlightBatchApplied;
+    /// Set by the in-flight edit's (or batch's) commit worker as it starts. A quit reads it after the workers are
+    /// joined: a commit that never started was never sent or queued, so the shutdown queues it (#2448). Null when no
+    /// worker was made.
     std::shared_ptr<std::atomic<bool>> inFlightCommitStarted;
     std::string inFlightOriginalEstimateSnapshot;
     std::string inFlightRemainingEstimateSnapshot;

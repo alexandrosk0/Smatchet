@@ -512,7 +512,8 @@ namespace smatchet {
 namespace linear {
 
 Result<nlohmann::json, TrackerError> PostLinearGraphQl(const std::string& apiUrl, const std::string& apiKey,
-                                                       const std::string& document, const nlohmann::json& variables) {
+                                                       const std::string& document, const nlohmann::json& variables,
+                                                       nlohmann::json* outRefused) {
     using GraphQlResult = Result<nlohmann::json, TrackerError>;
     /* PILLAR2_WORKER_ONLY */ // est-latency: 15000ms
     const cpr::Response resp =
@@ -524,6 +525,9 @@ Result<nlohmann::json, TrackerError> PostLinearGraphQl(const std::string& apiUrl
     const bool refused = !parsed.is_discarded() && LinearResponseHasErrors(parsed, message);
     if (message.empty()) {
         message = ExtractLinearErrorMessage(static_cast<int>(resp.status_code), resp.text);
+    }
+    if (refused && outRefused != nullptr) {
+        *outRefused = parsed;
     }
     message = RedactHttpBodyForLog(message); // Linear's own text: no reflected key, bounded length
     const TrackerErrorKind kind = LinearResponseErrorKind(parsed);

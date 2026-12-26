@@ -952,7 +952,7 @@ TEST_CASE("QueueUnsentFieldEdits queues a never-started in-flight edit first, th
     Rig rig;
     UnsentFieldEdits unsent;
     unsent.InFlightStarted = std::make_shared<const std::atomic<bool>>(false); // its worker never ran
-    unsent.InFlight = MakeUnsentStatusEdit(rig.fieldDeps, "ABC-1", "2");
+    unsent.InFlight.push_back(MakeUnsentStatusEdit(rig.fieldDeps, "ABC-1", "2"));
     unsent.Waiting.push_back(MakeUnsentStatusEdit(rig.fieldDeps, "ABC-2", "2"));
     unsent.Waiting.push_back(MakeUnsentStatusEdit(rig.fieldDeps, "ABC-3", "2"));
 
@@ -970,7 +970,7 @@ TEST_CASE("QueueUnsentFieldEdits leaves a started in-flight commit to its own wo
     Rig rig;
     UnsentFieldEdits unsent;
     unsent.InFlightStarted = std::make_shared<const std::atomic<bool>>(true); // it sent or queued itself
-    unsent.InFlight = MakeUnsentStatusEdit(rig.fieldDeps, "ABC-1", "2");
+    unsent.InFlight.push_back(MakeUnsentStatusEdit(rig.fieldDeps, "ABC-1", "2"));
     unsent.Waiting.push_back(MakeUnsentStatusEdit(rig.fieldDeps, "ABC-2", "2"));
 
     const UnsentFieldEditsSummary summary = QueueUnsentFieldEdits(rig.svc, unsent);

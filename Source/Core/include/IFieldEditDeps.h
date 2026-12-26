@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "CachedTicketTypes.h"  // CachedTicket (per-pane snapshot + UpdateTicketFor arg)
@@ -66,4 +67,8 @@ class IFieldEditDeps {
     /// the queue itself, not the asynchronously refreshed snapshot, so a row enqueued a moment ago is seen.
     virtual bool HasQueuedFieldEdit(const std::string& backendKey, const std::string& issueKey,
                                     const std::string& fieldId) const = 0;
+
+    /// HasQueuedFieldEdit for a whole batch with one read of the queue: the issues with a queued edit of this field.
+    virtual std::unordered_set<std::string> IssuesWithQueuedFieldEdit(const std::string& backendKey,
+                                                                      const std::string& fieldId) const = 0;
 };

@@ -125,6 +125,8 @@ struct PendingActionSubmitResult {
     /// Queued but never resent on its own: a worklog whose send may have landed (a timeout or 5xx after the
     /// request went out) waits for the user to check the issue and send or discard it (`needs_review`).
     bool NeedsReview = false;
+    /// Failed only: a field edit that was sent and may have been applied, or may still be. Neither queued nor resent.
+    bool Unconfirmed = false;
     std::string Error;
     /// A field edit that was sent or queued: the value as the ticket shows it now (empty: cleared).
     std::string AppliedDisplay;

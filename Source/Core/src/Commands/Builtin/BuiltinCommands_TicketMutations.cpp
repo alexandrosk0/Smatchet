@@ -271,8 +271,8 @@ static void RegisterSetFieldsCommand(CommandRegistry& reg, IAppTicketMutations& 
     reg.Register(std::move(c));
 }
 
-// ticket.set_field_bulk — one field, one value, N tickets (docs/plans/bulk-edit-rows.md). Each ticket is its own
-// SubmitFieldEditOrQueue, so every row is saved or queued offline and audited exactly like ticket.set_field.
+// ticket.set_field_bulk — one field, one value, N tickets (docs/plans/bulk-edit-rows.md). SubmitFieldEditBatch may
+// send tickets together, but every row is still saved or queued offline and audited exactly like ticket.set_field.
 constexpr std::size_t kMaxBulkTickets = 500;
 
 namespace bulk = smatchet::grid::bulk;
@@ -426,43 +426,67 @@ BulkJobRow WrittenRow(const BulkCommandRow& row, const PendingActionSubmitResult
     return written;
 }
 
-// One row of a job: a revert writes against the value the reverted job left, any other edit against what the ticket
-// shows. Once the app is closing, the row is queued with no network request.
-PendingActionSubmitResult SubmitBulkRow(IAppTicketMutations& app, const PendingActionTarget& target,
-                                        const TrackerField& field, const BulkCommandRow& row) {
-    const bool queueOnly = app.IsShuttingDown();
-    if (row.HasBase) {
-        return app.SubmitFieldEditWithBase(target, row.Id, field, row.Values, row.Base, queueOnly);
+// Writes the rows and returns their results by row index. Neighbours that get the same values go out together.
+std::vector<PendingActionSubmitResult> SubmitBulkRows(IAppTicketMutations& app, const PendingActionTarget& target,
+                                                      const TrackerField& field,
+                                                      const std::vector<BulkCommandRow>& rows) {
+    std::vector<PendingActionSubmitResult> results(rows.size());
+    std::vector<std::size_t> group;
+    std::vector<std::string> ids;
+    const auto flush = [&]() {
+        if (!group.empty()) {
+            app.SubmitFieldEditBatch(
+                target, field, rows[group.front()].Values, ids,
+                [&](std::size_t k, PendingActionSubmitResult&& result) { results[group.at(k)] = std::move(result); });
+        }
+        group.clear();
+        ids.clear();
+    };
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        const BulkCommandRow& row = rows[i];
+        if (!row.Skip.empty()) {
+            continue; // writes nothing, so it does not split a group
+        }
+        if (row.HasBase || (!group.empty() && rows[group.front()].Values != row.Values)) {
+            flush();
+        }
+        if (row.HasBase) {
+            // Read now, not at dispatch: the tracker may have dropped mid-run, and a stale "online" would make every
+            // remaining row wait out the HTTP retry window before it queues.
+            PendingActionTarget rowTarget = target;
+            rowTarget.Connectivity = app.GetLastTrackerConnectivityState();
+            // Quitting joins this worker: the rows not sent yet go to the offline queue with no network request, so
+            // the quit waits on local writes only and the edits replay on the next start (Pillar 6, #2697).
+            results[i] =
+                app.SubmitFieldEditWithBase(rowTarget, row.Id, field, row.Values, row.Base, app.IsShuttingDown());
+            continue;
+        }
+        group.push_back(i);
+        ids.push_back(row.Id);
     }
-    return queueOnly ? app.QueueFieldEditWithoutSending(target, row.Id, field, row.Values)
-                     : app.SubmitFieldEditOrQueue(target, row.Id, field, row.Values);
+    flush();
+    return results;
 }
 
 BulkRunTotals RunBulkRows(IAppTicketMutations& app, const PendingActionTarget& target, const TrackerField& field,
                           const std::vector<BulkCommandRow>& rows) {
     BulkRunTotals t;
-    for (const BulkCommandRow& row : rows) {
+    const std::vector<PendingActionSubmitResult> results = SubmitBulkRows(app, target, field, rows);
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        const BulkCommandRow& row = rows[i];
+        const PendingActionSubmitResult& r = results[i];
         nlohmann::json entry = {{"id", row.Id}};
         if (!row.Skip.empty()) {
             entry["state"] = "skipped";
             entry["message"] = row.Skip;
             ++t.Summary.Skipped;
+        } else if (r.K == PendingActionSubmitResult::Kind::Failed) {
+            entry["state"] = r.Unconfirmed ? "unconfirmed" : "failed";
+            entry["message"] = PendingActionError(r);
+            ++(r.Unconfirmed ? t.Summary.Unconfirmed : t.Summary.Failed);
         } else {
-            // Read now, not at dispatch: the tracker may have dropped mid-run, and a stale "online" would make every
-            // remaining row wait out the HTTP retry window before it queues (the grid pump does the same per send).
-            PendingActionTarget rowTarget = target;
-            rowTarget.Connectivity = app.GetLastTrackerConnectivityState();
-            // Quitting joins this worker: the rows not sent yet go to the offline queue with no network request, so
-            // the quit waits on local writes only and the edits replay on the next start (Pillar 6, #2697).
-            const PendingActionSubmitResult r = SubmitBulkRow(app, rowTarget, field, row);
-            if (r.K != PendingActionSubmitResult::Kind::Failed) {
-                t.Written.push_back(WrittenRow(row, r));
-            }
-            if (r.K == PendingActionSubmitResult::Kind::Failed) {
-                entry["state"] = "failed";
-                entry["message"] = PendingActionError(r);
-                ++t.Summary.Failed;
-            } else if (r.K == PendingActionSubmitResult::Kind::Queued) {
+            t.Written.push_back(WrittenRow(row, r));
+            if (r.K == PendingActionSubmitResult::Kind::Queued) {
                 entry["state"] = "queued";
                 entry["offlineId"] = r.QueueId;
                 ++t.Summary.Queued;
@@ -473,8 +497,8 @@ BulkRunTotals RunBulkRows(IAppTicketMutations& app, const PendingActionTarget& t
         }
         t.Rows.push_back(std::move(entry));
     }
-    LOG_INFO("ticket bulk edit: field=%s saved=%d queued=%d failed=%d skipped=%d", field.Id.c_str(), t.Summary.Saved,
-             t.Summary.Queued, t.Summary.Failed, t.Summary.Skipped);
+    LOG_INFO("ticket bulk edit: field=%s saved=%d queued=%d failed=%d unconfirmed=%d skipped=%d", field.Id.c_str(),
+             t.Summary.Saved, t.Summary.Queued, t.Summary.Failed, t.Summary.Unconfirmed, t.Summary.Skipped);
     return t;
 }
 
@@ -483,6 +507,7 @@ nlohmann::json BulkResultData(const BulkRunTotals& t) {
             {"saved", t.Summary.Saved},
             {"queued", t.Summary.Queued},
             {"failed", t.Summary.Failed},
+            {"unconfirmed", t.Summary.Unconfirmed},
             {"skipped", t.Summary.Skipped}};
 }
 
@@ -657,11 +682,14 @@ static void RegisterSetFieldBulkCommand(CommandRegistry& reg, IAppTicketMutation
     c.Idempotent = false;
     c.DryRunSupported = true;
     c.Description =
-        "Writes `field` on every ticket in `ids`, one tracker update per ticket (each is saved, or queued offline, "
-        "and audited like ticket.set_field). `mode` add / remove merges `values` into the current set of a "
+        "Writes `field` on every ticket in `ids` (each is saved, or queued offline, and audited like ticket.set_field; "
+        "on Linear, up to 50 tickets go out in one request). `mode` add / remove merges `values` into the current set "
+        "of a "
         "multi-value field (labels, components, multi-select); replace (default) writes `value` / `values` as is. "
-        "Returns {rows:[{id, state: saved|queued|failed|skipped, message?, offlineId?}], saved, queued, failed, "
-        "skipped, jobId (when a row was written)}; when dispatched on the UI thread (the command palette, a Lua "
+        "Returns {rows:[{id, state: saved|queued|failed|unconfirmed|skipped, message?, offlineId?}], saved, "
+        "queued, failed, unconfirmed, skipped, jobId (when a row was written)}; an unconfirmed ticket was sent but the "
+        "tracker's answer is missing: check it after the next sync (ticket.revert_bulk does not cover it); when "
+        "dispatched on the UI thread (the command palette, a Lua "
         "ticket action) it returns "
         "{started:true, rowCount:N, jobId} at once, saves in the background and shows the totals as a toast. If the "
         "app "

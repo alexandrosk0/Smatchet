@@ -1612,6 +1612,90 @@ TEST_CASE("ticket.set_field_bulk — a quit queues the rows not sent yet, in ord
     }
 }
 
+// Records what goes out together, and answers one issue as sent but not confirmed.
+struct BatchRecordingMutations : FakeMutations {
+    std::vector<std::vector<std::string>> BatchIds;
+    std::vector<std::vector<std::string>> BatchValues;
+    std::string UnconfirmedId;
+    void SubmitFieldEditBatch(const PendingActionTarget& target, const TrackerField& field,
+                              const std::vector<std::string>& values, const std::vector<std::string>& issueIds,
+                              const std::function<void(std::size_t, PendingActionSubmitResult&&)>& onRow) override {
+        BatchIds.push_back(issueIds);
+        BatchValues.push_back(values);
+        IAppTicketMutations::SubmitFieldEditBatch(
+            target, field, values, issueIds, [&](std::size_t i, PendingActionSubmitResult&& result) {
+                if (issueIds[i] == UnconfirmedId) {
+                    result = Outcome(PendingActionSubmitResult::Kind::Failed, "Not confirmed.");
+                    result.Unconfirmed = true;
+                }
+                onRow(i, std::move(result));
+            });
+    }
+};
+
+TEST_CASE("ticket.set_field_bulk — tickets that get one value go out together, and an unconfirmed one says so") {
+    BatchRecordingMutations mut;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterTicketMutationCommands(reg, mut);
+    OffUiThreading threading;
+    CommandContext ctx = AutomationCtx(/*confirmed*/ true);
+    ctx.Threading = &threading;
+    mut.UnconfirmedId = "PROJ-2";
+    const CommandResult r = reg.Dispatch(
+        "ticket.set_field_bulk",
+        {{"ids", nlohmann::json::array({"PROJ-1", "PROJ-2", "PROJ-3"})}, {"field", "status"}, {"value", "Done"}}, ctx);
+    REQUIRE(r.Ok);
+    REQUIRE(mut.BatchIds.size() == 1);
+    CHECK(mut.BatchIds[0] == std::vector<std::string>{"PROJ-1", "PROJ-2", "PROJ-3"});
+    CHECK(mut.BatchValues[0] == std::vector<std::string>{"Done"});
+    const nlohmann::json& rows = (*r.Data)["rows"];
+    REQUIRE(rows.size() == 3);
+    CHECK(rows[0]["state"] == "saved");
+    CHECK(rows[1]["id"] == "PROJ-2");
+    CHECK(rows[1]["state"] == "unconfirmed");
+    CHECK(rows[1]["message"].get<std::string>().find("Not confirmed.") != std::string::npos);
+    CHECK(rows[2]["state"] == "saved");
+    CHECK((*r.Data)["saved"] == 2);
+    CHECK((*r.Data)["unconfirmed"] == 1);
+    CHECK((*r.Data)["failed"] == 0);
+}
+
+TEST_CASE("ticket.set_field_bulk — add mode sends only neighbours with the same resulting set together") {
+    BatchRecordingMutations mut;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterTicketMutationCommands(reg, mut);
+    OffUiThreading threading;
+    CommandContext ctx = AutomationCtx(/*confirmed*/ true);
+    ctx.Threading = &threading;
+    mut.StatusField.Id = "labels"; // still looked up as "status"; the id is what makes it a labels field
+    mut.StatusField.Family = TrackerFieldFamily::Labels;
+    const auto tickets = std::make_shared<std::vector<CachedTicket>>();
+    const std::vector<std::pair<std::string, std::string>> held = {
+        {"PROJ-1", "red"}, {"PROJ-2", "red"}, {"PROJ-3", "red"}, {"PROJ-4", "blue"}, {"PROJ-5", "red"}};
+    for (const std::pair<std::string, std::string>& one : held) {
+        CachedTicket ticket;
+        ticket.id = one.first;
+        ticket.fieldValues["status"] = one.second;
+        tickets->push_back(ticket);
+    }
+    mut.Snapshot = tickets;
+    // PROJ-404 is not loaded: it is skipped, and does not split the group around it.
+    const nlohmann::json ids = nlohmann::json::array({"PROJ-1", "PROJ-2", "PROJ-404", "PROJ-3", "PROJ-4", "PROJ-5"});
+    const CommandResult r = reg.Dispatch(
+        "ticket.set_field_bulk",
+        {{"ids", ids}, {"field", "status"}, {"values", nlohmann::json::array({"extra"})}, {"mode", "add"}}, ctx);
+    REQUIRE(r.Ok);
+    using Strings = std::vector<std::string>;
+    CHECK(mut.BatchIds == std::vector<Strings>{{"PROJ-1", "PROJ-2", "PROJ-3"}, Strings{"PROJ-4"}, Strings{"PROJ-5"}});
+    CHECK(mut.BatchValues == std::vector<Strings>{{"extra", "red"}, {"blue", "extra"}, {"extra", "red"}});
+    const nlohmann::json& rows = (*r.Data)["rows"];
+    REQUIRE(rows.size() == 6);
+    CHECK(rows[2]["id"] == "PROJ-404");
+    CHECK(rows[2]["state"] == "skipped");
+    CHECK(rows[4]["id"] == "PROJ-4");
+    CHECK((*r.Data)["saved"] == 5);
+}
+
 TEST_CASE("ticket.set_field_bulk — a background job a quit destroys unrun hands its rows to the shutdown (#2700)") {
     FakeMutations mut;
     CommandRegistry reg;

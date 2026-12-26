@@ -33,9 +33,11 @@ cpr::Header BuildLinearHeaders(const std::string& apiKey);
 /// failed request (RequestNotSent when it never left this machine), RateLimited for Linear's RATELIMITED code (sent
 /// with HTTP 400), ServerError for its internal error, InvalidRequest with Linear's message for other GraphQL `errors`,
 /// and Parse for an unreadable 200. After a ServerError or Parse the mutation may have run. Worker threads only.
+/// `outRefused` gets the answer that held the GraphQL `errors`, for a caller that must know how far the request got.
 /// Defined in LinearClient.cpp.
 Result<nlohmann::json, TrackerError> PostLinearGraphQl(const std::string& apiUrl, const std::string& apiKey,
-                                                       const std::string& document, const nlohmann::json& variables);
+                                                       const std::string& document, const nlohmann::json& variables,
+                                                       nlohmann::json* outRefused = nullptr);
 
 /// Look up the id of the team whose key is `teamKey` ("ENG"). Err keeps the failure's kind: Transport / Auth / … for
 /// a failed request, Parse for an unreadable answer, InvalidRequest for a GraphQL error or an unknown key. Only the

@@ -7,7 +7,7 @@ Select several rows in a ticket grid and set one field on all of them in a singl
 1. **Select the rows.** Click the ID column, then Shift+click or Ctrl+click for more, or drag down the ID column. `Ctrl+A` selects every row in the view.
 2. **Right-click a cell** in a selected row, in the column you want to change. A selection of one row shows the normal menu. With two or more selected rows the menu also shows **Set \<Field\> for N rows…**.
 3. **Pick a value** in the dialog that opens, then press **Apply** (or `Enter` in the list).
-4. **Read the summary toast**: how many rows were saved, queued, failed or skipped.
+4. **Read the summary toast**: how many rows were saved, queued, failed, not confirmed or skipped.
 
 The selection survives the edit. When the grid re-sorts after the first save, the same tickets stay selected, so you can follow up with a second bulk edit straight away.
 
@@ -64,7 +64,8 @@ A palette, Lua or MCP job (`ticket.set_field_bulk`) is reverted with `ticket.rev
 
 Bulk edit never bypasses the offline queue.
 
-- Online, rows are saved as normal ticket edits.
+- Online, rows are saved as normal ticket edits. On Linear, rows that get the same value go out together, up to 50 in one request, so a large selection saves much faster. Each row still gets its own result. On the other trackers each row is one request.
+- **Not confirmed** means that a row was sent together with others and the tracker's answer never arrived, so the row may or may not have been saved. It is not queued and not sent again, because that could overwrite a newer change. Check it after the next sync; if it still shows the old value, edit it again. The toast's entry in the Notification Center selects these rows together with the failed ones. Undo and `ticket.revert_bulk` do not cover them.
 - Offline, or when the tracker is unreachable, each row is **queued** and replayed when the connection returns. The toast counts these as *queued*, not *failed*.
 - If someone changed a row's value after you selected it, a queued row that replays later raises the usual edit conflict instead of overwriting their change.
 - Every row writes its own audit entry, visible in the backend audit trail.
@@ -73,7 +74,7 @@ Quitting the app while a grid bulk edit is still sending keeps the rows not yet 
 
 ## The summary toast
 
-Titled `Bulk edit: <field>`, with the counts that apply, for example `12 saved, 2 queued, 1 failed, 3 skipped`. The first error message is added under the counts, cut to 160 characters. A one-shot `Saving N rows...` toast shows when the job starts; it does not count up. The toast is a success toast when everything saved, an info toast when some rows are queued, a warning when some failed and others saved, and an error when nothing could be saved.
+Titled `Bulk edit: <field>`, with the counts that apply, for example `12 saved, 2 queued, 1 failed, 3 skipped`. The first error message is added under the counts, cut to 160 characters. A one-shot `Saving N rows...` toast shows when the job starts; it does not count up. The toast is a success toast when everything saved, an info toast when some rows are queued, a warning when some are not confirmed, or when some failed and others saved, and an error when nothing could be saved.
 
 ## Command line, MCP and Lua
 
@@ -84,6 +85,6 @@ The same job runs from the command registry as `ticket.set_field_bulk`: at most 
 - Undo history and job ids are not kept across a restart.
 - Offline, a row whose queued edit is still waiting while a sync shows the old value may be taken as changed and left out of a revert.
 - No cancel button for a running job.
-- Rows are saved one after another, so a very large selection takes a while; the summary toast appears when the last row finishes.
+- Outside Linear, rows are saved one after another, so a very large selection takes a while; the summary toast appears when the last row finishes.
 
 Design and status: [plans/active/bulk-edit-rows.md](../plans/active/bulk-edit-rows.md).

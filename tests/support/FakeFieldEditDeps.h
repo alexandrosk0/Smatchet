@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace smatchet_tests {
@@ -110,6 +111,17 @@ class FakeFieldEditDeps : public IFieldEditDeps {
             }
         }
         return false;
+    }
+
+    std::unordered_set<std::string> IssuesWithQueuedFieldEdit(const std::string& backendKey,
+                                                              const std::string& fieldId) const override {
+        std::unordered_set<std::string> issues;
+        for (const EnqueuedEdit& e : Enqueued) {
+            if (e.BackendKey == backendKey && e.FieldId == fieldId) {
+                issues.insert(e.IssueKey);
+            }
+        }
+        return issues;
     }
 
     std::int64_t EnqueueOfflineFieldEdit(const std::string& backendKey, const std::string& issueKey,

@@ -258,7 +258,7 @@ void AppController::QueueUnsentFieldEditsAfterJoin_() {
     if (service == nullptr) { // never initialized: nothing could have been edited, but say so rather than drop rows
         const bool inFlightUnrun = edits.InFlightStarted && !edits.InFlightStarted->load();
         LOG_WARN("cache.shutdown: no field-edit service; %zu unsent field edit(s) and %zu unrun job(s) are lost",
-                 edits.Waiting.size() + (inFlightUnrun ? 1u : 0u), unrun.size());
+                 edits.Waiting.size() + (inFlightUnrun ? edits.InFlight.size() : 0u), unrun.size());
         return;
     }
     QueueUnsentFieldEditsOnWorker([this, service, &edits, &unrun]() {

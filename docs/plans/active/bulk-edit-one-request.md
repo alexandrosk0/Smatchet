@@ -111,7 +111,7 @@ No editmeta is fetched per row, since that would bring back one request per row.
 - A row Jira rejects is Failed with Jira's reason, and its editmeta cache is invalidated.
 - A 400 for the whole request sends the rows one by one, where the retry exists.
 
-Rows that leave the batch run after it, through `CommitOrQueueBound`. After the first retryable failure in that loop, the remaining rows are queued without more requests. Each row gets one `field_edit_diff` audit pair from the service, never two; the client adds one pair for the batch.
+Rows that leave the batch run after it, through `CommitOrQueueBound`. After the first retryable failure in that loop, the remaining rows are queued without more requests. Each row gets one `field_edit_diff` audit pair from the service, never two; the client writes none.
 
 ### 6. Failure handling
 
@@ -315,7 +315,7 @@ Add new test files to `tests/CMakeLists.txt`. The implementer fills in § Implem
 - **E, live only** (follow-up: a credential-gated smoke test, before or with S4/S5): the unconfirmed API points above, timing for the row minimum, who gets notified, connection gain. **Do not merge S4 before one real Jira Cloud run**; fakes cannot prove the request shape.
 - **Doc validation (blocks plan-doc PRs — keep this bullet)**: the canonical `scripts/dev/test-docs.sh` suite green.
 - **Plan stress-test — `grill-with-docs` (keep this bullet)**: done 2026-12-26 as an independent review against the code; the outcome is in § Deviations.
-- **Manual residue**: one live Jira Cloud run before S4 merges. It needs the user's own site and sign-in. The follow-up is a credential-gated smoke test.
+- **Manual residue**: one live Jira Cloud run before S4 merges. It needs the user's own site and sign-in. The follow-up is a credential-gated smoke test ([backlog entry](../../self-improvement/categories/tooling/2026-12-26-jira-cloud-bulk-edit-live-smoke-test.md)).
 
 ## Open questions
 
@@ -331,14 +331,48 @@ Add new test files to `tests/CMakeLists.txt`. The implementer fills in § Implem
 ## Implementation log
 *(populated post-ship per `AGENTS.md` § Plan revision after implementation — bullet per shipped commit: `<sha> · <one-line summary>`)*
 
+- S1 to S3 (first PR): shared batch path and Linear; grid and progress; `ticket.set_field_bulk`; tests, guides and the smoke-test follow-up.
+- Open: S4 (Jira Cloud, second PR) and S5 (connection reuse, third PR).
+
 ## Deviations from plan
 *(populated post-ship — what changed, removed, or deferred relative to the original plan, with one-line rationale per item)*
 
 - **Before coding, 2026-12-26: stress test.** An independent review of the first draft against the code reported 15 findings. Changed because of it: later writes to a cell wait for an unfinished Jira task; the client owns the re-read; errors are routed by kind; unsettled rows are queued on quit; the service splits large batches; one separate completion releases the grid's save gate; Jira number, date and text fields stay row by row; one in-flight vector instead of two members; more tests.
 - **Not adopted:** a plan of its own for connection reuse (S5), because the user chose both parts together; and the reported dead link to this file, because tier-less plan links are the project's convention and the link check resolves them.
 
+**S1 to S3 (shared path, Linear, grid, command):**
+
+- The rows of a batch share one field and value (`FieldEditBatchRequest`), so the payload is built once and not compared per row.
+- The routing helper (`FieldEditBulkPure.h`) is header-only. `WaitUnlessStopped` is a shared helper that takes its delays as arguments, so tests do not wait.
+- After any retryable bulk error the rest of the batch is queued, not tried row by row against a tracker that just failed.
+- The session keeps `inFlightEdit` for a single edit and adds `inFlightBatch`, instead of one vector for both. The existing UI tests and diagnostics read `inFlightEdit`.
+- The grid's batch code is a new file (`SmatchetGridBulkCommit.cpp`), because the pipeline file is over the 1,200-line guideline.
+- Fewer texts than S2 lists: a count, a line label and the cell message for "not confirmed". A batch that Linear refuses as a whole goes row by row and leaves a log line, not a toast.
+- `IAppTicketMutations::SubmitFieldEditBatch` has a default that writes row by row, so other implementers need no change.
+- Moved to S4: dropping a Jira issue's cached edit rules when the tracker rejects its row.
+
+**After the code review of S1 to S3:**
+
+- A Linear answer with errors counts as "not applied" only when nothing in it shows that the mutation ran. An error below the mutation, or next to its payload, makes the rows unknown, and they are read back instead of sent again.
+- After a refused sign-in one row is tried by itself. Only when that row is refused for the same reason are the other rows failed without a request, across every chunk of the batch.
+- A row that was sent and could then not be saved offline stays "not confirmed".
+- Undo no longer waits for the last row of a batch: rows whose result is applied count as landed.
+- Applying up to 50 results does not need a publish of its own: the main-thread queue stops after 4 ms per frame and carries the rest over (`MainThreadDispatcher::DrainBudget`). Reasoned from the code, not measured.
+- `FailCommitsAtForTest` (private to the grid's commit files) makes the worker's start, the sending or the applying fail on request. No input reaches those three paths, and each must still settle every row and open the gate.
+- A row that is sent by itself takes its ticket's estimates and issue type again right before it goes out (`FieldEditBatchRequest::Refresh`). A long job on a tracker without a bulk request would otherwise send an estimate as it was when the job began. The conflict base stays the one read when the rows of one value started. In add and remove mode the values are older than that: this gap is on develop too and stays open as Issue #3104.
+- The tests of S1 to S3 land in the same commit as the code, not before it: the code they pin already had tests (`tests/Core/FieldEditPipelineService.test.cpp:729` and `:949`, `tests/Commands/BuiltinFacetCommands.test.cpp:1540`, `tests/ui/bulk_field_edit.test.cpp:660`).
+- The merge of #3393 changed what `CaptureTicketSnapshots` needs: the bulk path sets the row's target before it, so a field that a Jira row does not hold gives no base.
+
 ## Verification (actual)
 *(populated post-ship — what was actually tested + result, passed / failed / not-run)*
+
+**S1 to S3, 2026-12-26, on Windows, with develop up to #3393 merged in:**
+
+- Unit tests: 6,154 of 6,154 passed and 1 was skipped. Lua tests: 91 of 91.
+- UI tests: `BulkFieldEdit` 48 of 48.
+- Builds: the app with the UI tests, and `SmatchetPackageUnrealLibs_DX12` through `ninja-iter-unreal-msvc`.
+- Not run: a live Linear workspace, the frame-time checks (200 landing rows, and the frame that starts such a batch), and the POSIX and sanitizer lanes, which only CI has.
+- The shutdown tests (`AppControllerBulkEditShutdown.posix.test.cpp`) build in CI on Linux only. On Windows they were linked by hand against the Unreal core library: all 10 pass, and the refresh case fails on the code before the fix.
 
 ## Archive (post-ship — DO IN THIS PR, never a follow-up)
 *The `git mv` is the step that reliably gets dropped (empirically ~62% of post-ship plans drifted stale-in-place). Bind it to the impl-log write: in the SAME PR that populates the three sections above —*

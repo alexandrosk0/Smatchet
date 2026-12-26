@@ -23,6 +23,8 @@ struct FieldEditResult {
     /// retry, before it is sent). Queued like a transient failure: a field edit replaces the value and replay checks
     /// the conflict base, so sending it again is safe even when an earlier, failed attempt may have landed.
     bool ErrorCancelled = false;
+    /// The tracker refused the sign-in or the permission (TrackerErrorKind::Auth).
+    bool ErrorAuth = false;
     std::unordered_map<std::string, std::string> UpdatedDisplayValues;
 };
 
