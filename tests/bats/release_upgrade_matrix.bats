@@ -152,6 +152,10 @@ PY
     _fails_with replay-again-at-quit "each queued create is sent once -- 2 queued, 3 create request(s) received"
 }
 
+@test "a build that puts delivered creates back as it quits fails: the next start would send them again" {
+    _fails_with requeue-at-quit "a second start sends no create again -- 2 create request(s) received"
+}
+
 @test "an upgrade that resets the layout fails" {
     _fails_with reset-layout "the build did not reset the layout -- its log says the layout was reset"
     [[ "$output" == *"every docked window is still docked -- "* ]]

@@ -38,7 +38,7 @@ FAULTS = (
     "no-queue", "hooks-overwritten", "install-noop", "replay-reversed", "uninstall-leaves-shortcut",
     "uninstall-leaves-registration", "uninstall-deletes-legacy-cache", "stamp-changed", "focus-changed",
     "add-queued", "lose-user-file", "old-drops-view", "old-deletes-cache", "old-sends-queue-changed", "no-log",
-    "uninstall-deletes-scripts", "dangling-user-file", "rebind-panes", "stale-query", "replay-again-at-quit", "known-exit-crash", "candidate-exit-crash", "old-exit-other", "old-exit-crash-online", "old-dies-idle-offline",
+    "uninstall-deletes-scripts", "dangling-user-file", "rebind-panes", "stale-query", "replay-again-at-quit", "requeue-at-quit", "known-exit-crash", "candidate-exit-crash", "old-exit-other", "old-exit-crash-online", "old-dies-idle-offline",
 )
 FAULT = os.environ.get("STUB_FAULT", "")
 assert FAULT == "" or FAULT in FAULTS, FAULT
@@ -338,6 +338,7 @@ class App:
                                 (str(error), row_id))
                 continue
             self.db.execute("DELETE FROM pending_creates WHERE id = ?", (row_id,))
+            self.delivered = getattr(self, "delivered", []) + [payload]
         self.db.commit()
 
     def opened(self, looks=2):
@@ -433,6 +434,10 @@ class App:
             dead = self.db.execute("SELECT COUNT(*) FROM pending_creates_dead").fetchone()[0]
             return {"wouldDo": {"deadCreates": dead, "deadFieldEdits": 0}}
         if name == "app.quit":
+            if self.current and FAULT == "requeue-at-quit":  # puts the delivered rows back as the build goes
+                for payload in getattr(self, "delivered", []):
+                    self.db.execute("INSERT INTO pending_creates (payload, backend_key) VALUES (?, ?)", (payload, self.key))
+                self.db.commit()
             if self.current and FAULT == "replay-again-at-quit" and getattr(self, "last_sent", None):
                 try:  # a second send of a delivered create, as late as a build can make one
                     self.http("POST", "/rest/api/3/issue", self.last_sent)

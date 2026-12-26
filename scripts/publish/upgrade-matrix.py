@@ -854,6 +854,24 @@ def replay_session(row, machine, label, backend, renderer, control, summaries):
             _check_replayed_creates(row, label, backend.creates_since(mark), control, summaries)
 
 
+def second_start(row, machine, label, backend, renderer):
+    """The build starts once more, tracker in reach. A create that was delivered must stay delivered: none is
+    listed as queued, and none is sent again. (A row put back at shutdown would become a duplicate issue on
+    the user's next start.)"""
+    mark = backend.mark()
+    with session(row, machine, label + " second start", renderer) as current:
+        wait_synced(current, backend, at_least=True)  # not "exactly": a wrong resend adds issues, and is counted below
+        time.sleep(8 * SETTLE)  # a replay comes with the first tick
+        state = read_state(current)
+        row.check("%s: after a second start no create is queued" % label, not state["pending_creates"],
+                  "the build lists %s" % _short(state["pending_creates"]))
+        current.quit()
+    time.sleep(SETTLE)
+    again = [recording_jira.summary_of(request) for request in backend.creates_since(mark)]
+    row.check("%s: a second start sends no create again" % label, not again,
+              "%d create request(s) received: %s" % (len(again), _short(again)))
+
+
 def _rest_of_replay_session(row, label, current, backend):
     time.sleep(8 * SETTLE)  # a second, wrong replay would come with the next tick (5 s after a success)
     dry = current.call("offline.prune_dead", {"__dry_run": True}, confirm=True) or {}
@@ -944,6 +962,7 @@ def upgrade_row(row, machine, options, old_tag, old_installer):
         after_disk = snapshot_disk(row, machine, "the candidate")
         check_intact(row, label, before, before_disk, after, after_disk, log_text)
         replay_session(row, machine, "candidate", backend, options.renderer, control, PENDING_SUMMARIES)
+        second_start(row, machine, "candidate", backend, options.renderer)
         uninstall_and_check(row, machine, label, installer_files, logged_scripts)
         row.finished = True
     finally:
@@ -1022,6 +1041,7 @@ def downgrade_row(row, machine, options, old_tag, old_installer):
         remaining = tuple(summary for summary in PENDING_SUMMARIES if summary not in already_sent)
         check_intact(row, label, expected, expected_disk, after, after_disk, log_text)
         replay_session(row, machine, "candidate again", backend, options.renderer, control, remaining)
+        second_start(row, machine, "candidate again", backend, options.renderer)
         row.finished = True
     finally:
         backend.close()
