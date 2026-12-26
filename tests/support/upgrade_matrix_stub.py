@@ -38,6 +38,7 @@ FAULTS = (
     "no-queue", "hooks-overwritten", "install-noop", "replay-reversed", "uninstall-leaves-shortcut",
     "uninstall-leaves-registration", "uninstall-deletes-legacy-cache", "stamp-changed", "focus-changed",
     "add-queued", "lose-user-file", "old-drops-view", "old-deletes-cache", "old-sends-queue-changed", "no-log",
+    "known-exit-crash", "candidate-exit-crash", "old-exit-other",
 )
 FAULT = os.environ.get("STUB_FAULT", "")
 assert FAULT == "" or FAULT in FAULTS, FAULT
@@ -170,6 +171,7 @@ class App:
         # Like a build whose cache opens in the background: until the first ticket list, or the second look at
         # the queue, the queue reads as empty and nothing has been replayed yet.
         self.opening = 2
+        self.started_offline = None  # whether the tracker was out of reach when the build first tried it
 
     def log(self, text):
         if self.log_path and not (FAULT == "no-log" and self.current):
@@ -285,7 +287,11 @@ class App:
         try:
             found = self.http("GET", "/rest/api/3/search/jql?jql=" + urllib.parse.quote(self.config.get("jql", "")))
         except (OSError, ValueError):
+            if self.started_offline is None:
+                self.started_offline = bool(self.config.get("domain"))
             return False
+        if self.started_offline is None:
+            self.started_offline = False
         self.db.execute("DELETE FROM tickets_v2 WHERE backend_key = ?", (self.key,))
         for issue in found["issues"]:
             self.db.execute("INSERT INTO tickets_v2 VALUES (?, ?, ?, ?)",
@@ -443,6 +449,13 @@ def serve(app):
 
     HTTPServer(("127.0.0.1", app.port), Handler).serve_forever()
     app.db.close()
+    if app.started_offline:
+        # 0.6.9 and 0.7.0 can end in std::terminate when they quit while the tracker is out of reach.
+        published_with_defect = app.version in ("0.6.9", "0.7.0")
+        if (FAULT == "known-exit-crash" and published_with_defect) or (FAULT == "candidate-exit-crash" and app.current):
+            return 0xC0000409 & 0xFF
+        if FAULT == "old-exit-other" and published_with_defect:
+            return 5
     return 3 if FAULT == "exit-nonzero" and app.current and app.config.get("domain") else 0
 
 

@@ -74,7 +74,7 @@ jobs:
             --dest "$RUNNER_TEMP/candidate" --skip portable --skip light
           installer="$(find "$RUNNER_TEMP/candidate" -maxdepth 1 -type f -name '*windows-setup.exe')"
           python scripts/publish/upgrade-matrix.py run --candidate-installer "$installer" \
-            --repo "$GITHUB_REPOSITORY" --work "$RUNNER_TEMP/upgrade-matrix" --releases 3 --min-releases 1 --disposable-machine \
+            --repo "$GITHUB_REPOSITORY" --work "$RUNNER_TEMP/upgrade-matrix" --releases 3 --min-releases 1 --candidate-is-published --disposable-machine \
             --candidate-tag "${tags[0]}" --candidate-version "${tags[0]#v}" --baseline-tag "${tags[1]}"
 
       - name: Upload the matrix report and logs

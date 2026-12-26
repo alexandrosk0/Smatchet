@@ -94,6 +94,19 @@ VOLATILE_USER_DATA = re.compile(r"(\.lock$|^instance\.json$|\.log$|\.log\.\d+$)"
 # script is a failure: the "an upgrade keeps the user's edit" check must not drop out unseen.
 NO_HOOKS_SCRIPT = {"v0.7.0": "0.7.0's installer did not carry the Lua scripts"}
 
+# Defects a PUBLISHED release is known to have, each with the issue that records it. A published build
+# cannot be fixed, and the downgrade row has to run one, so its known way of ending is accepted, and only
+# that: the exact exit code, only in a session that ran with the tracker out of reach, and never for a
+# candidate that is about to be published (see known_exit_defect). Everything else such a build does is
+# checked as for any build, including that its data is intact after it ended this way.
+STD_TERMINATE_ON_EXIT = 0xC0000409  # what abort() ends a Windows process with
+KNOWN_EXIT_DEFECTS = {
+    "v0.6.9": {"code": STD_TERMINATE_ON_EXIT, "issue": "#2308",
+               "what": "a task launched while the app shuts down is never joined (std::terminate on exit)"},
+    "v0.7.0": {"code": STD_TERMINATE_ON_EXIT, "issue": "#2308",
+               "what": "a task launched while the app shuts down is never joined (std::terminate on exit)"},
+}
+
 # (check name, item) -> reason. A comparison leaves these items out. Each entry is a difference
 # between versions that was looked at and found intended; nothing else may differ.
 EXPECTED_DIFFERENCES = {}
@@ -104,6 +117,19 @@ def clean_environment():
     and builds. Nothing that could point a build at a real tracker or profile, and no CI credential."""
     return {name: value for name, value in os.environ.items()
             if not name.upper().startswith("SMATCHET_") and not CI_SECRET_NAME.search(name)}
+
+
+def known_exit_defect(options, tag, is_candidate):
+    """The known exit defect that may be accepted for the build of `tag`, or None. A candidate has none, unless
+    the caller declared (and matrix_tags verified) that the candidate is itself a published release."""
+    if is_candidate and not options.candidate_is_published:
+        return None
+    return KNOWN_EXIT_DEFECTS.get(tag)
+
+
+def _same_exit_code(code, known):
+    # Off Windows (the bats cases) a process can only report the low byte of an exit code.
+    return code == known or (os.name != "nt" and code == known & 0xFF)
 
 
 class RowAborted(Exception):
@@ -362,12 +388,21 @@ class Session:
         self.row.require("%s: the build lists its commands" % self.label, bool(names), "the list is empty or unreadable")
         return names
 
-    def quit(self):
+    def quit(self, known=None):
+        """Asks the build to exit and requires exit code 0. `known` is a KNOWN_EXIT_DEFECTS entry the caller
+        may accept for this session (a published build, the tracker out of reach), or None."""
         try:
             self.instance.quit(90)
             self.row.check("%s: the build exits with code 0" % self.label, True)
         except capture.CaptureError as error:
-            self.row.require("%s: the build exits with code 0" % self.label, False, str(error))
+            code = self.instance.process.poll()
+            if known and code is not None and _same_exit_code(code, known["code"]):
+                self.row.check("%s: the build exits with code 0, or as this published release is known to (%s)"
+                               % (self.label, known["issue"]), True)
+                print("[%s] note: %s ended with exit code %s, a known defect of that release: %s (%s)"
+                      % (self.row.name, self.label, code, known["what"], known["issue"]))
+            else:
+                self.row.require("%s: the build exits with code 0" % self.label, False, str(error))
         finally:
             self.close()
 
@@ -737,8 +772,9 @@ def check_intact(row, label, before, before_disk, after, after_disk, log_text):
     row.check("%s: no user-data file is gone" % label, not gone, "gone: %s" % gone)
 
 
-def offline_session(row, machine, label, backend, renderer, expect_version, ticket_count):
-    """Starts the installed build with the tracker out of reach and reads back what it kept."""
+def offline_session(row, machine, label, backend, renderer, expect_version, ticket_count, known=None):
+    """Starts the installed build with the tracker out of reach and reads back what it kept. `known`: the
+    exit defect accepted for this build, if it is a published one that has it."""
     backend.down()
     with session(row, machine, label + " offline", renderer) as current:
         # A build opens its cache in the background; give it time to list the rows before reading them. A
@@ -754,7 +790,7 @@ def offline_session(row, machine, label, backend, renderer, expect_version, tick
             row.check("%s reports version %s" % (label, expect_version), state["version"].lstrip("v") == expect_version,
                       "it reports %r" % state["version"])
         time.sleep(2 * SETTLE)
-        current.quit()
+        current.quit(known)
         return state, current.log_text()
 
 
@@ -837,7 +873,8 @@ def upgrade_row(row, machine, options, old_tag, old_installer):
 
         label = "%s -> candidate" % old_tag
         after, log_text = offline_session(row, machine, "candidate", backend, options.renderer, options.candidate_version,
-                                          len(before["tickets"]))
+                                          len(before["tickets"]),
+                                          known_exit_defect(options, options.candidate_tag, True))
         after_disk = snapshot_disk(row, machine, "the candidate")
         check_intact(row, label, before, before_disk, after, after_disk, log_text)
         replay_session(row, machine, "candidate", backend, options.renderer, control, PENDING_SUMMARIES)
@@ -863,7 +900,8 @@ def downgrade_row(row, machine, options, old_tag, old_installer):
 
         install_build(row, machine, old_installer, "%s over the candidate" % old_tag, old_version)
         label = "candidate -> %s" % old_tag
-        old_state, _ = offline_session(row, machine, old_tag, backend, options.renderer, old_version, 0)
+        old_state, _ = offline_session(row, machine, old_tag, backend, options.renderer, old_version, 0,
+                                       known_exit_defect(options, old_tag, False))
         row.equal("%s: every view is listed with the same name, query and fields" % label, before["views"], old_state["views"],
                   what="the candidate's")
         row.equal("%s: every pane is listed with the same title and view" % label, before["panes"], old_state["panes"],
@@ -911,7 +949,8 @@ def downgrade_row(row, machine, options, old_tag, old_installer):
         install_build(row, machine, options.candidate_installer, "the candidate again", options.candidate_version)
         label = "candidate -> %s -> candidate" % old_tag
         after, log_text = offline_session(row, machine, "candidate again", backend, options.renderer,
-                                          options.candidate_version, len(before["tickets"]))
+                                          options.candidate_version, len(before["tickets"]),
+                                          known_exit_defect(options, options.candidate_tag, True))
         after_disk = snapshot_disk(row, machine, "the candidate")
         remaining = tuple(summary for summary in PENDING_SUMMARIES if summary not in already_sent)
         check_intact(row, label, expected, expected_disk, after, after_disk, log_text)
@@ -972,6 +1011,14 @@ def matrix_tags(options):
     if len(tags) < options.min_releases:
         raise SystemExit("upgrade-matrix: only %d published release(s) to upgrade from (%s); at least %d are required"
                          % (len(tags), ", ".join(tags), options.min_releases))
+    if options.candidate_is_published:
+        # Only a workflow that tests the script itself passes this (a published installer stands in for the
+        # candidate). It is checked, not believed: a release that is still a draft is not in this list.
+        published = [line.strip() for line in run_tool(
+            ["releases", "--repo", options.repo, "--count", "100"], "cannot list the published releases").splitlines()]
+        if options.candidate_tag not in published:
+            raise SystemExit("upgrade-matrix: --candidate-is-published, but %r is not a published release"
+                             % options.candidate_tag)
     baseline = options.baseline_tag or run_tool(["baseline"], "cannot read the baseline release").strip()
     # The baseline is a committed, reviewed name of a published release. If the list from the API does not
     # hold it, the list is cut short or wrong, and a shorter matrix must not pass for the whole one.
@@ -991,6 +1038,10 @@ def run(options):
         return 2
     if not 1 <= options.releases <= MAX_RELEASES:
         print("upgrade-matrix: --releases must be between 1 and %d" % MAX_RELEASES, file=sys.stderr)
+        return 2
+    if options.candidate_is_published and (options.expect_latest or not options.candidate_tag):
+        print("upgrade-matrix: --candidate-is-published needs --candidate-tag and cannot be combined with "
+              "--expect-latest (a publishing run tests an unpublished candidate)", file=sys.stderr)
         return 2
     if not 1 <= options.min_releases <= options.releases:
         print("upgrade-matrix: --min-releases must be between 1 and --releases", file=sys.stderr)
@@ -1071,6 +1122,9 @@ def main(argv):
                         help="release that must be in the matrix (default: the approved-changes baseline)")
     runner.add_argument("--expect-latest", action="store_true",
                         help="the baseline must be the newest published release (a publishing run)")
+    runner.add_argument("--candidate-is-published", action="store_true",
+                        help="the candidate is the published release --candidate-tag, standing in for a new build "
+                             "(testing this script); the known defects of that release then apply to it")
     runner.add_argument("--renderer", default="dx12", help="SMATCHET_RENDERER for every build ('' to leave unset)")
     runner.set_defaults(handler=run)
     try:

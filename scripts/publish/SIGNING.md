@@ -239,6 +239,12 @@ Things to know before tagging:
   (tickets, views, panes, settings, queued rows, files). Any other check (the layout version
   stamp, the docked windows, the focused pane) is accepted by changing that check. Both are code
   changes, reviewed like any other. There is no option that skips a release.
+- **A published release's known defect is accepted for that release only.** v0.6.9 and v0.7.0 can
+  end in `std::terminate` when they quit while the tracker is out of reach (#2308, fixed since).
+  The downgrade row has to run such a build, so `KNOWN_EXIT_DEFECTS` in the script accepts exactly
+  that exit code, from that release, in a session that ran with the tracker out of reach; the data
+  is still checked afterwards. It never applies to the build being released: a candidate that
+  ends this way fails. An entry needs the issue that records the defect.
 - **Raise `--min-releases` after a release.** `verify-upgrade` asks for the three newest published
   releases and fails when it finds fewer than `--min-releases` (2 today: v0.7.0 and v0.6.9 are all
   that exist). Once a third release is published, set it to 3 in `release.yml` and in
