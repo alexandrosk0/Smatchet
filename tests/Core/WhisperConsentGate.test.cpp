@@ -204,8 +204,19 @@ TEST_CASE("CopyFor: the text names the fix, and routine misses are not warnings"
     CHECK_FALSE(fb::CopyFor(fb::DictationFailure::Busy).warning);
     CHECK_FALSE(fb::CopyFor(fb::DictationFailure::NoSpeech).warning);
     CHECK_FALSE(fb::CopyFor(fb::DictationFailure::TooShort).warning);
+    CHECK_FALSE(fb::CopyFor(fb::DictationFailure::ClipLimit).warning);
     CHECK(fb::CopyFor(fb::DictationFailure::ConsentOff).warning);
     CHECK(fb::CopyFor(fb::DictationFailure::Network).warning);
+}
+
+TEST_CASE("CanGoOnRecording: switching dictation off ends a clip, a file that cannot be read now does not") {
+    TrackerConfig cfg = EnabledAndCompleted();
+    CHECK(gate::CanGoOnRecording(cfg));
+    cfg.WhisperEnabled = false;
+    CHECK_FALSE(gate::CanGoOnRecording(cfg));
+    cfg.FromUnreadableFile = true; // loaded as defaults
+    CHECK(gate::CanGoOnRecording(cfg));
+    CHECK_FALSE(gate::CanCaptureMic(cfg)); // but no clip starts, and none is transcribed
 }
 
 TEST_CASE("CopyFor: an out-of-range kind gets the generic notice") {

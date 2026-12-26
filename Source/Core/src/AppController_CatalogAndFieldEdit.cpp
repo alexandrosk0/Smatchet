@@ -13,7 +13,8 @@
 #include "Sync/CatalogRestorePure.h"  // which snapshot keys the startup restore tries, and when it may apply
 #include "Sync/LookupFreshnessPure.h" // a restored snapshot inside its lifetime is current, not an offline stand-in
 #include "TimeNowPure.h"
-#include "Ui/AsyncLoadGatePure.h"          // LaunchIntoSlot / TakeFromSlot for the single-slot startup restore
+#include "Ui/AsyncLoadGatePure.h" // LaunchIntoSlot / TakeFromSlot for the single-slot startup restore
+#include "LabelListCacheService.h"
 #include "ProjectComponentsCacheService.h" // component delegators forward to components_.
 
 #include <algorithm>
@@ -1393,6 +1394,10 @@ bool AppController::EnsureProjectComponentsLoaded(const std::string& projectKey)
 
 bool AppController::RefreshProjectComponents(const std::string& projectKey) {
     return components_ && components_->RefreshComponents(projectKey);
+}
+
+LabelListLookup AppController::TrackerLabelsForProject(const std::string& projectKey) const {
+    return labelLists_ ? labelLists_->LabelsFor(projectKey) : LabelListLookup();
 }
 
 namespace {

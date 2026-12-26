@@ -12,6 +12,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 
 TEST_CASE("SmatchetToastManager: live stack bounded at MaxLiveToasts(); history + unread errors keep the trail") {
@@ -224,5 +225,71 @@ TEST_CASE("SmatchetToastManager: CommitUndo settles one pending undo and takes i
     mgr.DismissAllLive();
     CHECK(first.Committed == 1);
     CHECK(second.Committed == 0);
+    mgr.ClearHistory();
+}
+
+TEST_CASE("SmatchetToastManager: ReplaceUndoable updates the toast in place and its Undo runs the new action") {
+    SmatchetToastManager& mgr = SmatchetToastManager::Instance();
+    mgr.DismissAllLive();
+    mgr.ClearHistory();
+    ToastUndoCounts first;
+    ToastUndoCounts foreign;
+    int secondUndone = 0;
+    const std::uint64_t firstId =
+        mgr.PushUndoable("Success", "one", 8000, [&first]() { ++first.Undone; }, [&first]() { ++first.Committed; });
+    PushCountedUndoable(mgr, "View deleted", foreign);
+    CHECK(mgr.IsUndoLive(firstId));
+
+    const std::uint64_t secondId =
+        mgr.ReplaceUndoable(firstId, "Success", "two", 8000, [&secondUndone]() { ++secondUndone; });
+    CHECK(secondId != firstId);
+    CHECK_FALSE(mgr.IsUndoLive(firstId));
+    CHECK(mgr.IsUndoLive(secondId));
+    CHECK(first.Committed == 1); // no longer undoable from the toast
+    CHECK(first.Undone == 0);
+    CHECK(mgr.LiveCount() == 2);
+    CHECK(mgr.HasLive("Success", "two"));
+    CHECK_FALSE(mgr.HasLive("Success", "one"));
+    // One history entry for it, the newest.
+    REQUIRE(mgr.History().size() == 2);
+    CHECK(mgr.History().back().Message == "two");
+
+    // It is the newest action again, so Ctrl+Z takes it before the toast pushed in between.
+    CHECK(mgr.UndoNewest());
+    CHECK(secondUndone == 1);
+    CHECK(foreign.Undone == 0);
+    mgr.DismissAllLive();
+    mgr.ClearHistory();
+}
+
+TEST_CASE("SmatchetToastManager: ReplaceUndoable of a toast that is gone pushes a new one") {
+    SmatchetToastManager& mgr = SmatchetToastManager::Instance();
+    mgr.DismissAllLive();
+    mgr.ClearHistory();
+    const std::uint64_t gone = mgr.PushUndoable("Success", "one", 0, []() {}, std::function<void()>()); // expired
+    CHECK_FALSE(mgr.IsUndoLive(gone));
+    CHECK_FALSE(mgr.IsUndoLive(0));
+    const std::uint64_t id = mgr.ReplaceUndoable(gone, "Success", "two", 8000, []() {});
+    CHECK(mgr.IsUndoLive(id));
+    CHECK(mgr.History().size() == 2);
+    mgr.DismissAllLive();
+    mgr.ClearHistory();
+}
+
+TEST_CASE("SmatchetToastManager: DismissUndoable commits and takes the toast down") {
+    SmatchetToastManager& mgr = SmatchetToastManager::Instance();
+    mgr.DismissAllLive();
+    ToastUndoCounts counts;
+    const std::uint64_t id =
+        mgr.PushUndoable("Success", "two", 8000, [&counts]() { ++counts.Undone; }, [&counts]() { ++counts.Committed; });
+    mgr.Push("Copied", "", ToastType::Info, 4000);
+    CHECK_FALSE(mgr.DismissUndoable(0));
+    CHECK(mgr.LiveCount() == 2);
+    CHECK(mgr.DismissUndoable(id));
+    CHECK(mgr.LiveCount() == 1);
+    CHECK(counts.Committed == 1);
+    CHECK(counts.Undone == 0);
+    CHECK_FALSE(mgr.DismissUndoable(id));
+    mgr.DismissAllLive();
     mgr.ClearHistory();
 }

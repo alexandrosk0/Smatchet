@@ -18,6 +18,8 @@
 //   7. keys  — the tab keys (INPUT_UX_AUDIT.md #143-#146): Ctrl+T opens a tab, Ctrl+1..9 and
 //              Ctrl+Tab move between tabs, Ctrl+W closes the focused one (never the only one,
 //              never while typing) and pane.reopen brings it back.
+//   8. create — the new-issue row of a pane on a second tracker files the issue there, without
+//              asking for an issue type that tracker does not have (#2882).
 //
 // Follows the funcsize_grid_render.test.cpp fixture-coupled recipe: fixture-gate,
 // boot-check, sync, data-check, focus latch, bare-ref widget probes. Registered
@@ -38,6 +40,7 @@
 #include "Commands/CommandRegistry.h"
 #include "Logger.h"
 #include "TicketGridModel.h" // GridCatalogCue
+#include "UiTestWriteScope.h"
 #include "two_tracker_panes.h"
 
 #include "imgui.h"
@@ -45,7 +48,9 @@
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
+#include <algorithm>
 #include <atomic>
+#include <cstddef>
 #include <cstdlib>
 #include <nlohmann/json.hpp>
 #include <memory>
@@ -1165,6 +1170,68 @@ static void RegisterCatalogCue(ImGuiTestEngine* engine) {
     };
 }
 
+// Types a title into the new-issue row of `gitHub`'s own grid, leaves the issue type empty and presses Create.
+static void CreateOnGitHubPane(ImGuiTestContext* ctx, AppController* app, const two_tracker::GitHubPane& gitHub,
+                               const smatchet_tests::FakeTrackerClient& jira) {
+    const char* const kKey = "ui-test-owner/ui-test-repo#41";
+    const char* const kTitle = "Filed on the second tracker";
+    IM_CHECK(DispatchFromWorker(ctx, app, "view.update", {{"fields", {"status", "summary"}}}).Ok);
+    gitHub.Client()->SetRequiresIssueType(false); // as GitHub answers; the fake's own default is Jira's
+    gitHub.Client()->EnqueueCreateIssueSuccess(kKey);
+    const std::size_t jiraCreates = jira.CreateIssueCallCount();
+
+    const std::string window = gitHub.WindowName();
+    ctx->SetRef(window.c_str());
+    IM_CHECK(YieldUntil(ctx, [&] { return ctx->ItemExists("**/+ New Issue"); }));
+    ctx->ItemClick("**/+ New Issue");
+    IM_CHECK(YieldUntil(ctx, [] {
+        return g_ui.newIssueDraftActive && !g_ui.newIssueFocusSummaryPending && ImGui::GetIO().WantTextInput;
+    }));
+    g_ui.newIssueDraft.ProjectKey = "ui-test-owner/ui-test-repo";
+    ctx->Yield(2);
+    ctx->KeyChars(kTitle);
+    ctx->Yield(2);
+    IM_CHECK(g_ui.newIssueDraft.IssueTypeId.empty() && g_ui.newIssueDraft.IssueTypeName.empty());
+
+    ctx->ItemClick("**/Create");
+    IM_CHECK(YieldUntil(ctx, [] { return !g_ui.newIssueCreateInFlight && !g_ui.newIssueDraftActive; }));
+    IM_CHECK_STR_EQ(g_ui.gridEditError.c_str(), "");
+    IM_CHECK_EQ(gitHub.Client()->CreateIssueCallCount(), static_cast<std::size_t>(1));
+    IM_CHECK_EQ(jira.CreateIssueCallCount(), jiraCreates); // the other pane's tracker was not asked
+    IM_CHECK(YieldUntil(ctx, [&] {
+        const auto rows = app->GetPaneTicketsSnapshot(gitHub.Id());
+        return rows != nullptr && std::any_of(rows->begin(), rows->end(), [&](const CachedTicket& row) {
+                   return row.id == kKey && row.GetFieldValue("summary") == kTitle;
+               });
+    }));
+}
+
+// GridPanes / SecondTracker_CreatesWithoutAnIssueType: GitHub and Linear have no issue types, and creating there was
+// refused for the lack of one (#2882). The row of a GitHub pane beside a Jira one must file the issue on GitHub.
+static void RegisterSecondTrackerCreate(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "SecondTracker_CreatesWithoutAnIssueType");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = BootSyncPrimaryLive(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        const std::shared_ptr<ITrackerBackend> home = app->BackendShared();
+        const auto* const jira = dynamic_cast<const smatchet_tests::FakeTrackerClient*>(home.get());
+        IM_CHECK(jira != nullptr);
+        const BucketE::UiTestWriteScope writable; // a fresh profile is read-only
+        two_tracker::GitHubPane gitHub;
+        const bool ready = gitHub.Open(ctx, *app) && gitHub.LoadCatalog(ctx, *app);
+        IM_CHECK_NO_RET(ready);
+        if (ready) {
+            CreateOnGitHubPane(ctx, app, gitHub, *jira);
+        }
+        // Only a failed case leaves the row open; the next one must not find it.
+        g_ui.newIssueDraftActive = false;
+        g_ui.gridEditSuccess.clear();
+        IM_CHECK_NO_RET(gitHub.Close(ctx, *app));
+    };
+}
+
 extern "C" void SmatchetRegisterGridPaneWindowsTests(ImGuiTestEngine* engine) {
     RegisterGridPaneNewSplitFocusClose(engine);
     RegisterNonFocusedVisiblePaneSyncs(engine);
@@ -1180,6 +1247,7 @@ extern "C" void SmatchetRegisterGridPaneWindowsTests(ImGuiTestEngine* engine) {
     RegisterAddReplacesLatch(engine);
     RegisterHiddenPaneRetires(engine);
     RegisterCatalogCue(engine);
+    RegisterSecondTrackerCreate(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

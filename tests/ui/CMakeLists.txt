@@ -31,6 +31,7 @@ set(_SMATCHET_UI_TEST_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/mcp_resources.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/mcp_prefs_commit_gate.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/automation_reload_hooks_race.test.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/lua_approve_click.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/scenario_lua_provider_bind.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ai_assistant_panel_dock_swap.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ai_assistant_enter_send.test.cpp"
@@ -88,6 +89,7 @@ set(_SMATCHET_UI_TEST_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/touch_gestures.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/user_info_window.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/ai_chat_panel.test.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/ai_composer.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/keybindings_editor_rebind.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/keybindings_editor_table.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/command_palette_inline_typing.test.cpp"
@@ -113,6 +115,7 @@ set(_SMATCHET_UI_TEST_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/image_texture_cache_eviction.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/priority_icon_bad_bytes.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/window_expand.test.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/window_escape_keys.test.cpp"
     # nightly-monkey-tester Layer 2 — random-input UI monkey (opt-in via SMATCHET_UI_MONKEY=1;
     # inert under `ui_test.run --all`). Compiled here so the Bucket-E build type-checks it.
     "${CMAKE_CURRENT_SOURCE_DIR}/ui_monkey.test.cpp"

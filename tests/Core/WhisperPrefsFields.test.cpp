@@ -29,6 +29,7 @@ TEST_CASE("WhisperPrefsFields fresh-install defaults match the documented values
     CHECK(cfg.WhisperTrim == true);
     CHECK(cfg.WhisperMaxClipSec == 60);
     CHECK(cfg.WhisperAutoSendOnPunctuation == false);
+    CHECK(cfg.WhisperTapToToggle == false);
 }
 
 TEST_CASE("WhisperPrefsFields round-trip through Save -> Load") {
@@ -40,6 +41,7 @@ TEST_CASE("WhisperPrefsFields round-trip through Save -> Load") {
     cfg.WhisperTrim = false;
     cfg.WhisperMaxClipSec = 120;
     cfg.WhisperAutoSendOnPunctuation = true;
+    cfg.WhisperTapToToggle = true;
     ConfigManager::Save(cfg);
     ConfigManager::InvalidateCache();
     const TrackerConfig loaded = ConfigManager::Load();
@@ -47,6 +49,7 @@ TEST_CASE("WhisperPrefsFields round-trip through Save -> Load") {
     CHECK(loaded.WhisperTrim == false);
     CHECK(loaded.WhisperMaxClipSec == 120);
     CHECK(loaded.WhisperAutoSendOnPunctuation == true);
+    CHECK(loaded.WhisperTapToToggle == true);
 }
 
 TEST_CASE("WhisperMaxClipSec clamps negative and > 600 inputs on load") {

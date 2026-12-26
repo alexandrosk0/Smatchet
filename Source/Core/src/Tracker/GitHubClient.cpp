@@ -29,6 +29,7 @@
 #include "TrackerHttpClient.h"
 #include "TrackerHttpPure.h"
 #include "TrackerHttpUtils.h"
+#include "TrackerLabelListPure.h"
 
 #include <cpr/cpr.h>
 
@@ -1287,4 +1288,29 @@ ProjectListResult GitHubClient::ListProjectsTyped() {
     }
     LOG_INFO("GitHubClient::ListProjects: %zu repo(s) visible to the PAT.", projects.size());
     return ProjectListResult::Ok(std::move(projects));
+}
+
+smatchet::labels::LabelListResult GitHubClient::FetchLabels(const TrackerConfig& cfg, const std::string& projectKey) {
+    using smatchet::labels::LabelListResult;
+    smatchet::github::ParsedIssueKey repo;
+    if (!smatchet::github::ParseGitHubIssueKey(projectKey + "#1", repo)) { // the one owner/repo check
+        return LabelListResult::Err(TrackerErrorInvalidRequest("FetchLabels needs an owner/repo project key."));
+    }
+    const smatchet::github::GitHubRequestAuth auth = ResolveAuth(&cfg);
+    if (auth.Pat.empty()) {
+        return LabelListResult::Err(TrackerErrorAuth(kPatMissingError));
+    }
+    constexpr std::size_t kPerPage = 100;
+    const std::string listUrl = auth.BaseUrl + "/repos/" + UrlEncode(repo.Owner) + "/" + UrlEncode(repo.Repo) +
+                                "/labels?per_page=" + std::to_string(kPerPage) + "&page=";
+    const cpr::Header headers = BuildGitHubHeaders(auth.Pat);
+    return smatchet::labels::CollectLabelPages(
+        smatchet::limits::Get().GitHubReposMaxPages,
+        [&](int page) {
+            return TrackerGetJson("GitHubClient", listUrl + std::to_string(page + 1), headers,
+                                  "Fetching the GitHub label list");
+        },
+        [&](const nlohmann::json& body, std::vector<std::string>& names, bool& last) {
+            return smatchet::labels::ReadGitHubLabelPage(body, kPerPage, names, last);
+        });
 }

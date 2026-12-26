@@ -100,6 +100,11 @@ class GitHubClient : public ITrackerBackend,
     Result<std::string, TrackerError> CreateIssue(const nlohmann::json& fields) override;
     std::string ExtractProjectFromQuery(const std::string& query) const override;
     ProjectListResult ListProjectsTyped() override;
+    /// GET /repos/{owner}/{repo}/labels (paged); `projectKey` is "owner/repo".
+    Result<std::vector<std::string>, TrackerError> FetchLabels(const TrackerConfig& cfg,
+                                                               const std::string& projectKey) override;
+    bool SupportsLabelList() const override { return true; }
+    bool LabelListIsPerProject() const override { return true; }
     // GitHub issues have no per-issue editmeta concept (no field-level permission API like
     // Jira's `/issue/{key}/editmeta`). All 6 native fields are editable when the PAT has
     // repo write scope. Return an all-`true` map for the static catalog so AppController

@@ -299,3 +299,10 @@ TEST_CASE("Suggestion pool already holds every selected label (the old merge pas
         CHECK(ContainsLabelCaseInsensitive(suggestions, label));
     }
 }
+
+TEST_CASE("TrackerLabelsPure: LabelProjectOfIssueKey reads the project out of an issue key") {
+    CHECK(TrackerLabelsPure::LabelProjectOfIssueKey("PROJ-7") == "PROJ");
+    CHECK(TrackerLabelsPure::LabelProjectOfIssueKey("owner/repo.js#12") == "owner/repo.js");
+    CHECK(TrackerLabelsPure::LabelProjectOfIssueKey("550e8400-e29b-41d4").empty());
+    CHECK(TrackerLabelsPure::LabelProjectOfIssueKey("").empty());
+}
