@@ -18,10 +18,12 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdio>
 #include <exception>
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "SmatchetLocalizedImGui.h"
 // Routes all ImGui::* calls in this TU through the localization/wrapper namespace.
@@ -655,4 +657,36 @@ extern "C" const char* SmatchetUiTestAnnotateP4ExeVerdict() {
 
 // Text in the field that is not saved, as while the user types.
 extern "C" void SmatchetUiTestAnnotateP4ExeSetText(const char* text) { State().p4Exe = text; }
+#endif
+
+#if defined(SMATCHET_BUILD_UI_TESTS)
+// Bucket-E seams for the ignore list (tests/ui/annotate_prefs_persist_flow.test.cpp). Begin stashes the saved list and
+// puts `saved` in its place with `shown` in the field, which differ when the list is longer than the field holds; End
+// puts the list back and saves it.
+namespace {
+std::vector<std::string> g_uiTestIgnoreStash;
+std::vector<char> g_uiTestIgnoreBufStash;
+} // namespace
+
+extern "C" void SmatchetUiTestDrawAnnotateAnalysisFields() {
+    PreferencesFilter filter; // empty query: every row draws
+    AnnotateInternal::DrawAnnotateAnalysisFields(filter);
+}
+
+extern "C" void SmatchetUiTestAnnotateIgnoreBegin(const char* saved, const char* shown) {
+    g_uiTestIgnoreStash = State().annotateCfg.DefaultIgnoreKeywords;
+    g_uiTestIgnoreBufStash = State().ignoreBuf;
+    State().annotateCfg.DefaultIgnoreKeywords = AnnotateInternal::SplitIgnoreKeywords(saved);
+    std::snprintf(State().ignoreBuf.data(), State().ignoreBuf.size(), "%s", shown);
+}
+
+extern "C" void SmatchetUiTestAnnotateIgnoreEnd() {
+    State().annotateCfg.DefaultIgnoreKeywords = g_uiTestIgnoreStash;
+    std::copy(g_uiTestIgnoreBufStash.begin(), g_uiTestIgnoreBufStash.end(), State().ignoreBuf.begin());
+    AnnotateInternal::PersistAnnotateCfg("ui_test_restore");
+}
+
+extern "C" int SmatchetUiTestAnnotateIgnoreCount() {
+    return static_cast<int>(State().annotateCfg.DefaultIgnoreKeywords.size());
+}
 #endif

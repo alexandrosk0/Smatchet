@@ -3,6 +3,7 @@
 
 #if defined(SMATCHET_WITH_AI)
 
+#include "Ui/SmatchetInput.h"
 #include "Ui/SmatchetAiAssistantUi_detail.h"
 
 #include "AiAssistantController.h"
@@ -1667,11 +1668,9 @@ void DrawPerTurnModelEffortRow(UiDrawSession& d) {
     if (modelRes.useFreeformInput) {
         // Provider has no published catalog (Ollama variants). Free-form
         // InputText sized to look like the Combo above.
-        char modelBuf[256] = {};
-        std::snprintf(modelBuf, sizeof(modelBuf), "%s", d.assistantPerTurnModel.c_str());
-        if (ImGui::InputTextWithHint("##AiTurnModel", "<default model>", modelBuf, sizeof(modelBuf))) {
-            d.assistantPerTurnModel = modelBuf;
-        }
+        SmatchetInput::TextOptions model;
+        model.hint = "<default model>";
+        SmatchetInput::Text("##AiTurnModel", d.assistantPerTurnModel, model);
         ImGui::SetItemTooltip("Per-turn model override. Leave blank to use the Preferences-saved value for this "
                               "provider.");
     } else {
@@ -1740,7 +1739,8 @@ void RegisterAssistantDictationInput() {
 }
 
 // Dictated text that no text field took: show the panel and put the text in the message box, where the user can see
-// it, rather than lose it. It is never sent on its own.
+// it, rather than lose it. It is never sent on its own. While a dialog or a menu is open the panel stays as it is:
+// focusing it would close them, with anything in them that is not kept as a draft. A notice says where the text went.
 void RegisterUnclaimedDictation(UiDrawSession& d) {
     static bool s_registered = false;
     if (s_registered) {
@@ -1751,6 +1751,14 @@ void RegisterUnclaimedDictation(UiDrawSession& d) {
     g_dictationRouter.SetUnclaimedTextCallback([dp](const std::string& text) {
         SeedInputBufferFromModel(*dp); // a draft of an earlier run comes first
         smatchet::ai::AiComposerSetText(*dp, smatchet::ai::AiAppendDictated(s_inputCharBuf.data(), text));
+        if (ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) {
+            SmatchetToastManager::Instance().Push(
+                SmatchetLocalization::T("ai.dictation_kept.title", "Dictated text kept"),
+                SmatchetLocalization::T("ai.dictation_kept.body",
+                                        "No field took the dictated text. It is in the Assistant's message box."),
+                ToastType::Info, 6000);
+            return;
+        }
         dp->assistantPanelOpen = true;
         dp->requestAssistantFocus = true;
     });

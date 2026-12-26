@@ -38,11 +38,8 @@ lock-deferrals PR #2463).
 comment box, worklog description, AI composer, Quick Create and new-issue description. The comment box, the test
 registry and both CMake test lists wait on the `att-w3-s7b-comments` plan-lock.
 
-Dictated text goes in at the caret, or over the selection, in every `SmatchetInput` field and every routed
-`InputText`. The long-text editor and the command palette search still get it at the end, because they register their
-buffer without a caret (`TicketFieldEditor_Modal.cpp`, `CommandPaletteUi.cpp`). The palette also registers without an
-item id, so while the AI panel is a hidden dock tab the router falls back to the AI input and the palette gets nothing;
-registering it with its id fixes that.
+Dictated text goes in at the caret, or over the selection, in every `SmatchetInput` field, every routed `InputText`, the
+long-text editor and the command palette search.
 
 2026-12-25 review: the test moves are done (`tests/Core/SmatchetInputPure.test.cpp`, `tests/ui/text_field.test.cpp`,
 `tests/ui/icon_picker.test.cpp`; the Preferences Email row stays in `tests/ui/tracker_first_run_setup.test.cpp`, whose

@@ -10,6 +10,7 @@
 #include "DictationInsertionRouter.h"
 #include "Logger.h"
 #include "SmatchetLocalization.h"
+#include "SmatchetLocalizedImGui.h" // HookDictationOnLastItem
 #include "SmatchetTheme.h"
 #include "TextMatchPure.h"
 #include "Ui/SmatchetDialogScope.h"
@@ -110,11 +111,9 @@ void CommandPaletteUi::Open() {
     filtered_.clear();
     recentCount_ = 0;
     listStale_ = true;
-    // Register the filter buffer with the dictation router for the duration
-    // of the palette being open. The palette's ::ImGui::InputText call below
-    // bypasses the SmatchetLocalizedImGui wrapper (raw ImGui by design — the
-    // palette label is its own translation surface), so this explicit
-    // register / unregister is the only path that wires dictation up here.
+    // Register the filter buffer with the dictation router for as long as the palette is open.
+    // Draw() draws the field with raw ImGui (the palette label is its own translation surface), so
+    // no wrapper registers it; Draw() renews the entry with the field's item id, and its caret while it has one.
     g_dictationRouter.RegisterInputText(filterBuf_, sizeof(filterBuf_), nullptr);
 }
 
@@ -711,14 +710,21 @@ void CommandPaletteUi::Draw(AppController& app) {
         (std::max)(1.0f, (std::min)(ImGui::CalcItemWidth(), rowWidth - cancelWidth - style.ItemSpacing.x)));
     const char* filterHint = viewSwitcher_ ? SmatchetLocalization::T("cmdpalette.hint_view", "Type a view name...")
                                            : SmatchetLocalization::T("cmdpalette.hint", "Type a command or search...");
-    const bool filterChanged =
-        ImGui::InputTextWithHint("##cmdq", filterHint, filterBuf_, sizeof(filterBuf_),
-                                 ImGuiInputTextFlags_CallbackHistory, KeepArrowKeysInFilterInput);
+    bool filterChanged = ImGui::InputTextWithHint("##cmdq", filterHint, filterBuf_, sizeof(filterBuf_),
+                                                  ImGuiInputTextFlags_CallbackHistory, KeepArrowKeysInFilterInput);
     if (ImGui::IsItemActive()) {
         // A one-line input leaves PageUp/PageDown unowned, and ImGui's page navigation would then move
         // the keyboard off the query. Claimed here, they only page the highlight (moveSelectionByKeys).
         ImGui::SetKeyOwner(ImGuiKey_PageUp, ImGui::GetItemID());
         ImGui::SetKeyOwner(ImGuiKey_PageDown, ImGui::GetItemID());
+        filterChanged |= SmatchetLocalizedImGui::HookDictationOnLastItem(filterBuf_, sizeof(filterBuf_));
+    } else {
+        // Not the whole hook: it would unregister a field without the caret, and the palette takes dictated text while
+        // it is open. Enter in the draw that is the first to show such text takes the caret out, and the list has to
+        // re-rank before Enter picks from it.
+        g_dictationRouter.RegisterInputTextWithItemId(filterBuf_, sizeof(filterBuf_), nullptr, ImGui::GetItemID(),
+                                                      ImGui::GetFrameCount());
+        filterChanged |= SmatchetLocalizedImGui::TakeDictatedEditOfLastItem();
     }
     if (filterChanged) {
         // A new query re-ranks the list, so the old index now names an unrelated row:

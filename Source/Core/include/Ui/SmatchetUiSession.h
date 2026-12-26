@@ -1396,7 +1396,7 @@ struct UiDrawSession {
     bool bulkImportProjectModalOpen = false;
     std::string bulkImportProjectModalChosenKey;
 
-    std::vector<char> bulkImportTextBuf;
+    std::string bulkImportText;
     char bulkImportPathBuf[1024]{};
     int bulkImportFormatSel = 0;
     IssueTableSerializer::ImportResult bulkImportPreview;

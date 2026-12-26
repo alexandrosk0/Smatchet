@@ -12,8 +12,6 @@ locks have since been released:
 - **`DraftStore` worker tests** live in bucket E (`DraftStore_PersistsWithoutStopAndReloads`) because
   `DraftStore.cpp` is not in `SmatchetTests`' source list; add it and move the worker cases back into
   `tests/Core/IssueDraft.test.cpp`.
-- **Dictation into the long-text editor** changes the buffer without a text-changed event, so it is not stored
-  until the next typed edit.
 
 Concrete next action:
 View-delete Undo, the conflict "Discard my edit" Undo (#116), the create drafts and Undo for discarded queue rows
@@ -21,4 +19,4 @@ View-delete Undo, the conflict "Discard my edit" Undo (#116), the create drafts 
 cases of its file. Delete each bullet as it lands.
 
 Status: open
-Last-reviewed: 2026-12-23 (the queue's "Open as draft" now settles a finished create; the fr-FR rows are in)
+Last-reviewed: 2026-12-25 (text dictated into the long-text editor is now kept as a draft; the queue's "Open as draft" now settles a finished create; the fr-FR rows are in)
