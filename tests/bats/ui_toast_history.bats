@@ -7,7 +7,8 @@
 # A line that is safe anyway says why at its end: `// whole history: <reason>`, for example because it reads the
 # history in the frame that cleared it. A search loop from the newest entry (`i = history.size(); i > 0`) is allowed.
 # A reference to the history must be named `history`, so that this check knows it.
-# Not seen: `history[n]` with a variable index (a search looks the same), and a history handed to a function.
+# Not seen: `history[n]` with a variable index (a search looks the same), a history in brackets, its `data()`, and
+# one handed to a function.
 # ----------------------------------------------------------------------------
 
 setup() {
@@ -19,8 +20,8 @@ setup() {
 judgements() {
     local h='(\.History\(\)|\bhistory)'
     grep -aE -e "$h(\.(empty|size|front|back|at)\(|\[[0-9]|\.c?r?begin\(\)(->| *[!=]=)|\.c?r?end\(\)\[)" \
-        -e "(\*|\b(prev|next|distance)\()[^;]*$h\.c?r?(begin|end)\(" \
-        -e '= [^;]*\.History\(\);' -e '\.History\(\)[[:space:]]*$' |
+        -e "(\*|\b(prev|next|distance)\()([^;()]|\(\))*$h\.c?r?(begin|end)\(" \
+        -e '\.History\(\);' -e '\.History\(\)[[:space:]]*$' |
         grep -avE '// whole history: [^ ]|i = history\.size\(\); i > 0|\bhistory = [^;]*\.History\(\);'
 }
 
@@ -31,6 +32,7 @@ judgements() {
         '(*toasts.History().rbegin()).Title' 'toasts.History().end()[-1].Title' \
         'std::prev(toasts.History().end())->Title' 'std::distance(history.begin(), history.end()) == 1' \
         'toasts.History().begin() == toasts.History().end()' 'const auto& all = toasts.History();' \
+        '    SmatchetToastManager::Instance().History();' \
         'const ToastHistoryEntry& e = toasts.History()' $'history.size(); // \xe9'; do
         echo "not found: $line"
         judgements <<< "$line"
@@ -40,6 +42,7 @@ judgements() {
 @test "a search, a reason and other histories are not found" {
     for line in 'for (std::size_t i = history.size(); i > 0; --i) {' 'if (history[i - 1].Title == title) {' \
         'return std::any_of(history.begin(), history.end(),' \
+        'const ToastHistoryEntry* hit = &*std::find_if(history.begin(), history.end(), named);' \
         'for (auto it = history.rbegin(); it != history.rend(); ++it) {' \
         'const std::vector<ToastHistoryEntry>& history = SmatchetToastManager::Instance().History();' 'toasts.ClearHistory();' \
         'g_ui.gridUndo = smatchet::grid::undo::History();' \
