@@ -75,7 +75,6 @@ FIXTURE_EMAIL = "fixture@example.invalid"
 PROJECT_KEY = recording_jira.PROJECT_KEY
 VIEW_NAME = "Upgrade matrix view"
 VIEW_JQL = "project = %s ORDER BY created DESC" % PROJECT_KEY
-PANE_TITLE = "Upgrade matrix pane"
 CONTROL_SUMMARY = "Upgrade matrix control create"
 # One plain, one with text outside ASCII: an encoding slip in a migration shows on the second.
 PENDING_SUMMARIES = ("Upgrade matrix queued create one", "Upgrade matrix queued create two \u2014 \u00e9\u00f1\u00fc \u65e5\u672c")
@@ -110,7 +109,12 @@ KNOWN_EXIT_DEFECTS = {
 
 # (check name, item) -> reason. A comparison leaves these items out. Each entry is a difference
 # between versions that was looked at and found intended; nothing else may differ.
-EXPECTED_DIFFERENCES = {}
+# The check name is the part after the row's "<from> -> <to>: " label.
+EXPECTED_DIFFERENCES = {
+    ("every setting keeps its value", "jqlQuery"):
+        "not a stored setting in a running window: it mirrors the query of the focused pane's view, so it reads "
+        "differently once the new pane has the focus at start. The views and the panes are compared themselves.",
+}
 
 
 def clean_environment():
@@ -163,7 +167,7 @@ class Row:
         """`after` must equal `before`, item by item; EXPECTED_DIFFERENCES items are left out."""
         problems = []
         for key in sorted(set(before) | set(after), key=str):
-            if (name, key) in EXPECTED_DIFFERENCES:
+            if (name.split(": ", 1)[-1], key) in EXPECTED_DIFFERENCES:
                 continue
             if key not in after:
                 problems.append("%s is gone (was %s)" % (key, _short(before[key])))
@@ -595,7 +599,7 @@ def setup_session(row, machine, label, backend, renderer, expect_version):
                   "this build can create drafts (%s); add them to the data set of upgrade-matrix.py"
                   % ", ".join(draft_commands))
         for key, value in (("readOnlyMode", "false"), ("trackerType", "Jira"), ("domain", backend.url),
-                           ("email", FIXTURE_EMAIL), ("logMinLevel", "debug"), ("jqlQuery", VIEW_JQL)):
+                           ("email", FIXTURE_EMAIL), ("logMinLevel", "debug")):
             current.call("config.set", {"key": key, "value": value}, confirm=True)
         current.quit()
     return version
@@ -660,7 +664,9 @@ def create_data(row, machine, label, backend, renderer):
                              "the new pane is listed")
         new_pane = [str(item["id"]) for item in capture.items_of(panes) if isinstance(item, dict)
                     and item.get("id") != "main"]
-        current.call("pane.rename", {"title": PANE_TITLE, "id": new_pane[-1]})
+        # No pane.rename: a renamed tab is a label for the session only, by design; a pane's stored title is
+        # its view's name. What must survive is the pane, its view and the focus.
+        row.require("%s opens a second pane" % label, bool(new_pane), "panes: %s" % _short(panes))
         # 3. The writes an upgrade must not lose: queued with the tracker out of reach, so they stay queued.
         backend.down()
         for summary in PENDING_SUMMARIES:
@@ -673,7 +679,8 @@ def create_data(row, machine, label, backend, renderer):
                 "it lists %s" % _short(state["pending_creates"]))
     row.require("%s lists the new view and pane" % label,
                 any(view["name"] == VIEW_NAME for view in state["views"].values())
-                and any(pane["title"] == PANE_TITLE for pane in state["panes"].values()),
+                and any(pane["viewId"] == view.get("id") and pane["title"] == VIEW_NAME
+                        for pane in state["panes"].values()),
                 "views %s, panes %s" % (_short(state["views"]), _short(state["panes"])))
     row.require("%s lists the tracker's issues" % label, sorted(state["tickets"]) == backend.issue_keys(),
                 "it lists %s" % sorted(state["tickets"]))

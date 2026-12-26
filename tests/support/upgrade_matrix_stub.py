@@ -171,6 +171,9 @@ class App:
         # Like a build whose cache opens in the background: until the first ticket list, or the second look at
         # the queue, the queue reads as empty and nothing has been replayed yet.
         self.opening = 2
+        # In a running window the query is the focused pane's view's, as it was when the build started.
+        focused_view = next((p["viewId"] for p in self.panes["panes"] if p["id"] == self.panes["focused"]), "")
+        self.session_jql = next((v["jql"] for v in self.views if v["id"] == focused_view), "")
         self.started_offline = None  # whether the tracker was out of reach when the build first tried it
 
     def log(self, text):
@@ -355,7 +358,7 @@ class App:
         if name == "config.get":
             return {"readOnlyMode": self.config["read_only_mode"], "trackerType": self.config.get("tracker_type", "Jira"),
                     "domain": self.config.get("domain", ""), "email": self.config.get("email", ""),
-                    "jqlQuery": self.config.get("jql", ""), "logMinLevel": self.config.get("log_min_level", "info")}
+                    "jqlQuery": self.session_jql, "logMinLevel": self.config.get("log_min_level", "info")}
         if name == "config.set":
             keys = {"readOnlyMode": "read_only_mode", "trackerType": "tracker_type", "domain": "domain", "email": "email",
                     "jqlQuery": "jql", "logMinLevel": "log_min_level"}
@@ -377,7 +380,9 @@ class App:
             return {"items": self.views}
         if name == "pane.new":
             pane_id = "pane_%d" % (len(self.panes["panes"]) + 1)
-            self.panes["panes"].append({"id": pane_id, "title": "Pane", "viewId": args.get("view", "default_view")})
+            view_id = args.get("view", "default_view")
+            title = next((v["name"] for v in self.views if v["id"] == view_id), "Pane")  # a tab is named after its view
+            self.panes["panes"].append({"id": pane_id, "title": title, "viewId": view_id})
             self.panes["focused"] = pane_id
             self.save()
             return {"requested": True}
