@@ -148,6 +148,10 @@ PY
     _fails_with replay-twice "each queued create is sent once -- 2 queued, 4 create request(s) received"
 }
 
+@test "a replay that sends a create again while the build quits fails" {
+    _fails_with replay-again-at-quit "each queued create is sent once -- 2 queued, 3 create request(s) received"
+}
+
 @test "an upgrade that resets the layout fails" {
     _fails_with reset-layout "the build did not reset the layout -- its log says the layout was reset"
     [[ "$output" == *"every docked window is still docked -- "* ]]
@@ -233,6 +237,14 @@ PY
 
 @test "an uninstaller that stays registered fails" {
     _fails_with uninstall-leaves-registration "the uninstall registration is gone -- it is still there"
+}
+
+@test "an uninstaller that deletes the Lua scripts fails, after a release that never listed them for removal" {
+    _fails_with uninstall-deletes-scripts "the Lua scripts are left untouched -- the user's data differs: Scripts/SmatchetHooks.lua is gone"
+}
+
+@test "a user-data file that cannot be read fails the row: a snapshot with a hole proves nothing" {
+    _fails_with dangling-user-file "cannot read"
 }
 
 @test "an uninstaller that deletes the cache an old build kept beside the program fails" {

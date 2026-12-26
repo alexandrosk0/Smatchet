@@ -38,7 +38,7 @@ FAULTS = (
     "no-queue", "hooks-overwritten", "install-noop", "replay-reversed", "uninstall-leaves-shortcut",
     "uninstall-leaves-registration", "uninstall-deletes-legacy-cache", "stamp-changed", "focus-changed",
     "add-queued", "lose-user-file", "old-drops-view", "old-deletes-cache", "old-sends-queue-changed", "no-log",
-    "rebind-panes", "stale-query", "known-exit-crash", "candidate-exit-crash", "old-exit-other", "old-exit-crash-online", "old-dies-idle-offline",
+    "uninstall-deletes-scripts", "dangling-user-file", "rebind-panes", "stale-query", "replay-again-at-quit", "known-exit-crash", "candidate-exit-crash", "old-exit-other", "old-exit-crash-online", "old-dies-idle-offline",
 )
 FAULT = os.environ.get("STUB_FAULT", "")
 assert FAULT == "" or FAULT in FAULTS, FAULT
@@ -123,6 +123,8 @@ def uninstall():
             os.remove(path)
         except OSError:
             pass
+    if FAULT == "uninstall-deletes-scripts":
+        shutil.rmtree(os.path.join(INSTALL_DIR, "Scripts"), ignore_errors=True)
     if FAULT == "uninstall-deletes-user-data":
         shutil.rmtree(USER_DATA, ignore_errors=True)
     if FAULT == "uninstall-deletes-legacy-cache":
@@ -254,6 +256,10 @@ class App:
             self.config["layout_schema_version"] = 11
         if FAULT == "focus-changed" and len(self.panes["panes"]) > 1:
             self.panes["focused"] = "main"
+        if FAULT == "dangling-user-file" and self.current:
+            link = os.path.join(USER_DATA, "unreadable.json")  # a file that is listed and cannot be read
+            if not os.path.lexists(link):
+                os.symlink(os.path.join(USER_DATA, "no-such-file"), link)
         if FAULT == "lose-user-file":
             try:
                 os.remove(os.path.join(USER_DATA, "smatchet_field_catalog_cache.json"))
@@ -323,6 +329,7 @@ class App:
             try:
                 for _ in range(2 if self.current and FAULT == "replay-twice" else 1):
                     self.http("POST", "/rest/api/3/issue", body)
+                self.last_sent = body
             except (OSError, ValueError) as error:
                 self.db.execute("UPDATE pending_creates SET attempts = attempts + 1, last_error = ? WHERE id = ?",
                                 (str(error), row_id))
@@ -423,6 +430,11 @@ class App:
             dead = self.db.execute("SELECT COUNT(*) FROM pending_creates_dead").fetchone()[0]
             return {"wouldDo": {"deadCreates": dead, "deadFieldEdits": 0}}
         if name == "app.quit":
+            if self.current and FAULT == "replay-again-at-quit" and getattr(self, "last_sent", None):
+                try:  # a second send of a delivered create, as late as a build can make one
+                    self.http("POST", "/rest/api/3/issue", self.last_sent)
+                except (OSError, ValueError):
+                    pass
             return {"requested": True}
         raise ValueError("unknown-command")
 

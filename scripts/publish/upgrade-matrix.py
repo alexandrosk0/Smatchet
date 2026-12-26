@@ -91,6 +91,11 @@ VOLATILE_USER_DATA = re.compile(r"(\.lock$|^instance\.json$|\.log$|\.log\.\d+$)"
 
 # Releases that shipped without Scripts/SmatchetHooks.lua, with the reason. For any other release a missing
 # script is a failure: the "an upgrade keeps the user's edit" check must not drop out unseen.
+# An installer up to 0.6.9 wrote the Lua scripts into its uninstall log, and that log outlives an upgrade.
+# After such a release the uninstaller may still remove them (SmatchetStandalone.iss says so); after any
+# later one it must leave every script as it found it.
+SCRIPTS_IN_UNINSTALL_LOG_UP_TO = (0, 6, 9)
+LUA_SCRIPT = re.compile(r"^Scripts/[^/]+\.lua$")
 NO_HOOKS_SCRIPT = {"v0.7.0": "0.7.0's installer did not carry the Lua scripts"}
 
 # Defects a PUBLISHED release is known to have, each with the issue that records it. A published build
@@ -286,16 +291,32 @@ def _second_phase_running():
     return result.stdout.decode("ascii", "replace").strip() != "0"
 
 
-def _tree(root):
-    """{relative path with forward slashes: sha256} of every file under root."""
+def _version_tuple(tag):
+    """v0.6.9 -> (0, 6, 9). A tag that is not a plain version sorts after every release."""
+    parts = tag.lstrip("v").split(".")
+    return tuple(int(part) for part in parts) if all(part.isdigit() for part in parts) else (10 ** 9,)
+
+
+def _tree(root, skip=None):
+    """{relative path with forward slashes: sha256} of every file under root, without the base names `skip`
+    matches. A directory or a file that cannot be read fails the row: a snapshot with a hole in it proves
+    nothing about what was kept."""
     files = {}
-    for directory, _, names in os.walk(root):
+    if not os.path.isdir(root):
+        return files
+
+    def unreadable(error):
+        raise capture.CaptureError("cannot list %s: %s" % (getattr(error, "filename", None) or root, error))
+
+    for directory, _, names in os.walk(root, onerror=unreadable):
         for name in names:
+            if skip is not None and skip.search(name):
+                continue
             path = os.path.join(directory, name)
             try:
                 files[os.path.relpath(path, root).replace("\\", "/")] = capture.sha256_file(path)
             except OSError as error:
-                files[os.path.relpath(path, root).replace("\\", "/")] = "unreadable: %s" % error
+                raise capture.CaptureError("cannot read %s: %s" % (path, error))
     return files
 
 
@@ -560,10 +581,7 @@ def read_layout(machine):
 
 
 def user_data_files(machine, stable_only):
-    files = _tree(machine.user_data)
-    if stable_only:
-        files = {name: digest for name, digest in files.items() if not VOLATILE_USER_DATA.search(os.path.basename(name))}
-    return files
+    return _tree(machine.user_data, VOLATILE_USER_DATA if stable_only else None)
 
 
 # --------------------------------------------------------------------------- the steps of a row
@@ -826,27 +844,40 @@ def replay_session(row, machine, label, backend, renderer, control, summaries):
     mark = backend.mark()
     with session(row, machine, label + " replay", renderer) as current:
         wait_replayed(current, backend, mark, len(summaries))
-        time.sleep(8 * SETTLE)  # a second, wrong replay would come with the next tick (5 s after a success)
-        sent = backend.creates_since(mark)
-        row.check("%s: each queued create is sent once" % label, len(sent) == len(summaries),
-                  "%d queued, %d create request(s) received" % (len(summaries), len(sent)))
-        row.check("%s: the creates are sent in the order they were queued" % label,
-                  [recording_jira.summary_of(request) for request in sent] == list(summaries),
-                  "sent: %s" % _short([recording_jira.summary_of(request) for request in sent]))
-        wanted = recording_jira.comparable(control)
-        different = [_short(recording_jira.comparable(request)) for request in sent
-                     if recording_jira.comparable(request) != wanted]
-        row.check("%s: each replayed request equals the one the old build sends" % label, not different,
-                  "the old build sent %s; the replay sent %s" % (_short(wanted), "; ".join(different)))
-        dry = current.call("offline.prune_dead", {"__dry_run": True}, confirm=True) or {}
-        would = dry.get("wouldDo") if isinstance(dry.get("wouldDo"), dict) else dry
-        row.check("%s: no queued row was given up as dead" % label,
-                  would.get("deadCreates") == 0 and would.get("deadFieldEdits") == 0, "the build reports %s" % _short(dry))
-        wait_synced(current, backend)
-        current.quit()
+        try:
+            _rest_of_replay_session(row, label, current, backend)
+        finally:
+            # Counted when the session is over, however it ended, so a second, wrong send at any moment of
+            # it is seen. The stand-in records a request on its own thread: give the last one time to land.
+            current.close()
+            time.sleep(SETTLE)
+            _check_replayed_creates(row, label, backend.creates_since(mark), control, summaries)
 
 
-def uninstall_and_check(row, machine, label, installer_files):
+def _rest_of_replay_session(row, label, current, backend):
+    time.sleep(8 * SETTLE)  # a second, wrong replay would come with the next tick (5 s after a success)
+    dry = current.call("offline.prune_dead", {"__dry_run": True}, confirm=True) or {}
+    would = dry.get("wouldDo") if isinstance(dry.get("wouldDo"), dict) else dry
+    row.check("%s: no queued row was given up as dead" % label,
+              would.get("deadCreates") == 0 and would.get("deadFieldEdits") == 0, "the build reports %s" % _short(dry))
+    wait_synced(current, backend)
+    current.quit()
+
+
+def _check_replayed_creates(row, label, sent, control, summaries):
+    row.check("%s: each queued create is sent once" % label, len(sent) == len(summaries),
+              "%d queued, %d create request(s) received" % (len(summaries), len(sent)))
+    row.check("%s: the creates are sent in the order they were queued" % label,
+              [recording_jira.summary_of(request) for request in sent] == list(summaries),
+              "sent: %s" % _short([recording_jira.summary_of(request) for request in sent]))
+    wanted = recording_jira.comparable(control)
+    different = [_short(recording_jira.comparable(request)) for request in sent
+                 if recording_jira.comparable(request) != wanted]
+    row.check("%s: each replayed request equals the one the old build sends" % label, not different,
+              "the old build sent %s; the replay sent %s" % (_short(wanted), "; ".join(different)))
+
+
+def uninstall_and_check(row, machine, label, installer_files, scripts_may_go):
     """Runs the registered uninstaller. It must remove the program and leave the user's data."""
     data_before = user_data_files(machine, False)
     install_before = _tree(machine.install_dir)
@@ -858,11 +889,19 @@ def uninstall_and_check(row, machine, label, installer_files):
     row.check("%s: the Start Menu shortcut is gone" % label, not os.path.exists(machine.shortcut), machine.shortcut)
     install_after = _tree(machine.install_dir)
     # The Lua scripts are the user's to edit, and the installer leaves them on purpose (SmatchetStandalone.iss).
-    left = sorted(name for name in install_after if name in installer_files
-                  and not re.match(r"^Scripts/[^/]+\.lua$", name))
+    left = sorted(name for name in install_after if name in installer_files and not LUA_SCRIPT.match(name))
     row.check("%s: no installed program file is left" % label, not left, "left: %s" % left[:20])
     row.equal("%s: files the app wrote beside the program are left untouched" % label, own_before,
               {name: digest for name, digest in install_after.items() if name in own_before}, what="the user's")
+    scripts_before = {name: digest for name, digest in install_before.items() if LUA_SCRIPT.match(name)}
+    scripts_after = {name: digest for name, digest in install_after.items() if LUA_SCRIPT.match(name)}
+    if scripts_may_go:
+        gone = sorted(set(scripts_before) - set(scripts_after))
+        if gone:
+            print("[%s] note: %s: the uninstaller removed %s, which an installer up to 0.6.9 had put into its "
+                  "uninstall log" % (row.name, label, gone))
+        scripts_before = {name: digest for name, digest in scripts_before.items() if name in scripts_after}
+    row.equal("%s: the Lua scripts are left untouched" % label, scripts_before, scripts_after, what="the user's")
     data_after = user_data_files(machine, False)
     row.equal("%s: every user-data file is left untouched" % label, data_before, data_after, what="the user's")
     row.check("%s: the user-data directory holds data" % label, bool(data_before), "it was empty before the uninstall")
@@ -903,7 +942,8 @@ def upgrade_row(row, machine, options, old_tag, old_installer):
         after_disk = snapshot_disk(row, machine, "the candidate")
         check_intact(row, label, before, before_disk, after, after_disk, log_text)
         replay_session(row, machine, "candidate", backend, options.renderer, control, PENDING_SUMMARIES)
-        uninstall_and_check(row, machine, label, installer_files)
+        uninstall_and_check(row, machine, label, installer_files,
+                            _version_tuple(old_tag) <= SCRIPTS_IN_UNINSTALL_LOG_UP_TO)
         row.finished = True
     finally:
         backend.close()
@@ -942,6 +982,7 @@ def downgrade_row(row, machine, options, old_tag, old_installer):
             wait_synced(current, backend, at_least=True)
             time.sleep(12 * SETTLE)  # a replay, if this build does one, starts with its first frame
             current.quit()
+        time.sleep(SETTLE)  # the stand-in records a request on its own thread
         sent_by_old = backend.creates_since(mark)
         already_sent = [recording_jira.summary_of(request) for request in sent_by_old]
         wanted = recording_jira.comparable(control)
