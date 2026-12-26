@@ -300,28 +300,6 @@ TEST_CASE("Suggestion pool already holds every selected label (the old merge pas
     }
 }
 
-// #2889: the open labels combo asks for its suggestions on every frame.
-TEST_CASE("SnapshotLabelPool: walks the tickets once per snapshot") {
-    const auto ticketWith = [](const std::string& labels) {
-        CachedTicket t;
-        t.fieldValues["labels"] = labels;
-        return t;
-    };
-    TrackerLabelsPure::SnapshotLabelPool pool;
-    auto tickets = std::make_shared<const std::vector<CachedTicket>>(
-        std::vector<CachedTicket>{ticketWith("beta, alpha"), ticketWith("Beta"), ticketWith(""), CachedTicket{}});
-
-    CHECK(pool.SuggestionsFor(tickets, "alpha") == std::vector<std::string>{"alpha", "Beta"});
-    CHECK(pool.SuggestionsFor(tickets, "gamma, aaa") == std::vector<std::string>{"aaa", "alpha", "Beta", "gamma"});
-    CHECK(pool.SuggestionsFor(tickets, "") == std::vector<std::string>{"alpha", "Beta"}); // nothing leaked in
-    CHECK(pool.RebuildCount() == 1);
-
-    tickets = std::make_shared<const std::vector<CachedTicket>>(std::vector<CachedTicket>{ticketWith("delta")});
-    CHECK(pool.SuggestionsFor(tickets, "") == std::vector<std::string>{"delta"});
-    CHECK(pool.RebuildCount() == 2);
-    CHECK(pool.SuggestionsFor(nullptr, "x, x") == std::vector<std::string>{"x"});
-}
-
 // #2951: labels are edited as comma-joined text, so "bug, urgent" comes back as two labels.
 TEST_CASE("RejoinCurrentLabels: a comma label the issue holds survives an edit of another label") {
     using TrackerLabelsPure::RejoinCurrentLabels;
@@ -410,4 +388,11 @@ TEST_CASE("EditCutsKnownLabel: an edit that keeps only some parts of a comma lab
     CHECK_FALSE(EditCutsKnownLabel({"bug, urgent"}, {"bug", "urgent"}, {"bug", "new", "urgent"}, unclear));
     CHECK_FALSE(EditCutsKnownLabel({"bug, urgent"}, {"bug", "urgent"}, {"new"}, unclear));
     CHECK_FALSE(EditCutsKnownLabel({"bug, urgent", "urgent"}, {"urgent"}, {"urgent", "new"}, unclear));
+}
+
+TEST_CASE("TrackerLabelsPure: LabelProjectOfIssueKey reads the project out of an issue key") {
+    CHECK(TrackerLabelsPure::LabelProjectOfIssueKey("PROJ-7") == "PROJ");
+    CHECK(TrackerLabelsPure::LabelProjectOfIssueKey("owner/repo.js#12") == "owner/repo.js");
+    CHECK(TrackerLabelsPure::LabelProjectOfIssueKey("550e8400-e29b-41d4").empty());
+    CHECK(TrackerLabelsPure::LabelProjectOfIssueKey("").empty());
 }

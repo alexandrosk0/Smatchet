@@ -1,11 +1,11 @@
 #include "TrackerLabelsPure.h"
 
 #include "StringUtil.h"
+#include "Tracker/ProjectResolver.h"
 
 #include <algorithm>
 #include <iterator>
 #include <string>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -58,7 +58,7 @@ std::vector<std::string> ParseCsv(const std::string& csv) {
 }
 
 bool LabelsEqualCaseInsensitive(const std::string& a, const std::string& b) {
-    return ToLowerAsciiCopy(a) == ToLowerAsciiCopy(b);
+    return EqualsIgnoreCaseAscii(a, b); // no copies: an open list compares thousands of labels each frame
 }
 
 bool ContainsLabelCaseInsensitive(const std::vector<std::string>& values, const std::string& needle) {
@@ -170,31 +170,9 @@ std::string UnclearLabelError(const std::string& label) {
            "\" has a comma in its name, so this change to the labels is not clear. Change them in the tracker.";
 }
 
-std::vector<std::string> SnapshotLabelPool::SuggestionsFor(const Snapshot& tickets, const std::string& currentValue) {
-    if (!tickets) {
-        return SortAndUniqueLabels(ParseCsv(currentValue));
-    }
-    if (source_.lock() != tickets) {
-        // Drop exact repeats before the sort: a roster has many tickets and few distinct labels.
-        std::unordered_set<std::string> distinct;
-        for (const CachedTicket& ticket : *tickets) {
-            for (std::string& label : ParseCsv(ticket.GetFieldValueRef("labels"))) {
-                distinct.insert(std::move(label));
-            }
-        }
-        pooled_ = SortAndUniqueLabels(std::vector<std::string>(distinct.begin(), distinct.end()));
-        source_ = tickets;
-        ++rebuildCount_;
-    }
-    std::vector<std::string> suggestions = pooled_;
-    bool added = false;
-    for (std::string& label : ParseCsv(currentValue)) {
-        if (!ContainsLabelCaseInsensitive(suggestions, label)) {
-            suggestions.push_back(std::move(label));
-            added = true;
-        }
-    }
-    return added ? SortAndUniqueLabels(std::move(suggestions)) : suggestions;
+std::string LabelProjectOfIssueKey(const std::string& issueKey) {
+    const std::size_t hash = issueKey.rfind('#');
+    return hash != std::string::npos ? issueKey.substr(0, hash) : smatchet::ExtractIssueKeyPrefix(issueKey);
 }
 
 LabelEventOutcome ApplyLabelEvent(std::vector<std::string>& labels, const std::string& id, bool create) {

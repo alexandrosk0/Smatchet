@@ -82,6 +82,9 @@ struct AnnotateAnalysisUi::AnnotateState {
     WorkerState worker;
 
     char callstackBuf[65536]{};
+    // The callstack text last counted, and the frames Process would find in it (DrawRecognisedFrameCount).
+    std::string countedCallstack;
+    std::size_t recognisedFrames = 0;
     std::vector<char> ignoreBuf = std::vector<char>(4096, '\0');
     char atClBuf[64]{};
     std::string beforeDateIso;
@@ -284,7 +287,7 @@ void DrawAnnotateCallstackTab(AnnotateDrawCtx& ctx);
 void DrawAnnotateEntryTab(AnnotateDrawCtx& ctx, size_t ti);
 /// The "annotate_assign" assign/comment popup modal.
 void DrawAnnotateAssignModal(AnnotateDrawCtx& ctx);
-/// The "Jira user profile" popup modal.
+/// The "User profile" popup modal.
 void DrawAnnotateProfileModal(AnnotateDrawCtx& ctx);
 
 } // namespace AnnotateInternal

@@ -13,7 +13,8 @@
 #include "Sync/CatalogRestorePure.h"  // which snapshot keys the startup restore tries, and when it may apply
 #include "Sync/LookupFreshnessPure.h" // a restored snapshot inside its lifetime is current, not an offline stand-in
 #include "TimeNowPure.h"
-#include "Ui/AsyncLoadGatePure.h"          // LaunchIntoSlot / TakeFromSlot for the single-slot startup restore
+#include "Ui/AsyncLoadGatePure.h" // LaunchIntoSlot / TakeFromSlot for the single-slot startup restore
+#include "LabelListCacheService.h"
 #include "ProjectComponentsCacheService.h" // component delegators forward to components_.
 
 #include <algorithm>
@@ -40,6 +41,7 @@
 #include "Tracker/CollaborationPreconditionPure.h" // shared, unit-tested collaboration preflight + error map
 #include "Tracker/CommentBlobFormatPure.h"         // shared Comments-cell tooltip blob formatter
 #include "FieldCatalogCache.h"
+#include "DefaultTrackerBackendFactory.h"
 #include "ITrackerActivity.h"
 #include "JiraClient.h"
 #include "ProjectResolver.h"
@@ -769,8 +771,32 @@ void AppController::UpdateTicketForTarget_(const PendingActionTarget& target, co
 bool AppController::RefreshFieldCatalog(const TrackerConfig& cfg) { return RefreshFieldCatalog(cfg, std::string()); }
 
 bool AppController::RefreshFieldCatalog(const TrackerConfig& cfg, const std::string& projectKey) {
-    // Runs on a background worker (the new-issue draft / picker catalog refresh). Latch the focused
-    // context ONCE and both read its backend and write its catalog through that latch: resolving focus
+    return RefreshFieldCatalog(LatchGridCatalogFetch(), cfg, projectKey);
+}
+
+void AppController::StartFieldCatalogRefresh(IAppThreading& threading, const TrackerConfig& cfg,
+                                             const std::string& projectKey) {
+    // Latched here, on the UI thread: on the worker, focus may already be on another pane.
+    const GridCatalogFetchLatch latch = LatchGridCatalogFetch();
+    // The background-task pool is joined at shutdown, before the panes go, so `this` outlives the task.
+    threading.LaunchBackgroundTask([this, latch, cfg, projectKey]() {
+        try {
+            RefreshFieldCatalog(latch, cfg, projectKey);
+        } catch (const std::exception& e) {
+            LOG_WARN("AppController: the background catalog refresh failed: %s", e.what());
+        } catch (...) {
+            LOG_WARN("AppController: the background catalog refresh failed");
+        }
+    });
+}
+
+bool AppController::RefreshFieldCatalog(const GridCatalogFetchLatch& latch, const TrackerConfig& cfg,
+                                        const std::string& projectKey) {
+    if (latch.Pane == nullptr) {
+        return false;
+    }
+    // Runs on a background worker (the new-issue draft / picker catalog refresh). Both read the pane's
+    // backend and write its catalog through the latch the caller took: resolving focus
     // again (a second focusedContext(), or SetFieldCatalog's fieldCatalog() at completion) would pair
     // one pane's backend with another pane's catalog, or land the result in whichever pane is focused
     // when the fetch finishes. The retired-context husk graveyard keeps the latched context valid for
@@ -778,13 +804,18 @@ bool AppController::RefreshFieldCatalog(const TrackerConfig& cfg, const std::str
     // result whose pane switched tracker, was retired, had its catalog cleared, or started a newer
     // refresh during the fetch. The project is pinned with the catalog it was fetched for, so the
     // catalog never claims a project whose answer has not landed.
-    GridLiveContext& ctx = focusedContext();
+    GridLiveContext& ctx = *latch.Pane;
     GridContextFieldCatalog& cat = ctx.fieldCatalog;
     CatalogWriteGuard guard;
     guard.Generation = &ctx.backendGeneration_;
-    guard.ExpectedGeneration = ctx.backendGeneration_.load();
+    guard.ExpectedGeneration = latch.PaneGeneration;
     guard.Epoch = &cat.CatalogEpoch;
-    guard.ExpectedEpoch = cat.CatalogEpoch.load();
+    guard.ExpectedEpoch = latch.CatalogEpoch;
+    if (!guard.Holds()) {
+        LOG_INFO("AppController::RefreshFieldCatalog: pane '%s' moved on before the fetch started; skipped",
+                 ctx.PaneId.c_str());
+        return false;
+    }
     TrackerConfig fetchCfg;
     const std::string paneKey = ctx.CacheBackendKeyCopy();
     if (!ResolvePaneFetchConfig(paneKey, cfg, projectKey, fetchCfg)) {
@@ -914,22 +945,18 @@ std::string AppController::BuildIssueBrowseUrl(const TrackerConfig& cfg, const s
     return backend ? backend->Reader().BuildBrowseUrl(cfg, issueKey) : std::string();
 }
 
-std::string AppController::ResolveDisplayValue(const std::string& fieldId, const TrackerField* field,
-                                               const std::string& value) const {
-    std::shared_ptr<ITrackerBackend> backend = std::atomic_load(
+std::string AppController::BuildQueryBrowseUrl(const TrackerConfig& cfg, const std::string& query) const {
+    const std::shared_ptr<ITrackerBackend> backend = std::atomic_load(
         &focusedContext()
              .Backend); // latch: live tracker swap (SetBackend) must not free the backend mid-call (ADR 0012)
-    if (!backend) {
-        return value;
-    }
-    return backend->Reader().ResolveDisplayValue(fieldId, field, value);
+    return backend ? backend->Reader().BuildQueryBrowseUrl(cfg, query) : std::string();
 }
 
-std::string AppController::BuildJqlSearchUrl(const TrackerConfig& cfg, const std::string& jql) {
-    if (cfg.Domain.empty() || jql.empty()) {
-        return std::string();
-    }
-    return NormalizeBaseUrl(cfg.Domain) + "/issues/?jql=" + UrlEncode(jql);
+std::string AppController::BuildIssueKeyQuery(const std::string& backendKey, const std::string& issueKey) {
+    // The query needs the tracker's syntax only, so the client is built without any site or credentials. Never through
+    // an injected factory: a fixture one reads its file, and this runs on the UI thread.
+    const std::unique_ptr<ITrackerBackend> backend = DefaultTrackerBackendFactory().Create(backendKey, TrackerConfig());
+    return backend ? backend->Reader().BuildIssueKeyQuery(issueKey) : std::string();
 }
 
 void AppController::SetFieldCatalog(std::vector<TrackerField> fields, std::vector<TrackerComponent> components,
@@ -1369,6 +1396,10 @@ bool AppController::RefreshProjectComponents(const std::string& projectKey) {
     return components_ && components_->RefreshComponents(projectKey);
 }
 
+LabelListLookup AppController::TrackerLabelsForProject(const std::string& projectKey) const {
+    return labelLists_ ? labelLists_->LabelsFor(projectKey) : LabelListLookup();
+}
+
 namespace {
 
 std::string CatalogProjectKeyOf(const GridContextFieldCatalog& cat) {
@@ -1491,6 +1522,13 @@ PendingActionSubmitResult AppController::QueueFieldEditWithoutSending(const Pend
     return SubmitFieldEdit_(target, issueId, field, values, true);
 }
 
+PendingActionSubmitResult AppController::SubmitFieldEditWithBase(const PendingActionTarget& target,
+                                                                 const std::string& issueId, const TrackerField& field,
+                                                                 const std::vector<std::string>& values,
+                                                                 const std::string& base, bool queueOnly) {
+    return SubmitFieldEdit_(target, issueId, field, values, queueOnly, &base);
+}
+
 FieldEditCommitRequest AppController::BuildFieldEditRequest_(const PendingActionTarget& target,
                                                              const std::string& issueId, const TrackerField& field,
                                                              const std::vector<std::string>& values) const {
@@ -1513,8 +1551,25 @@ FieldEditCommitRequest AppController::BuildFieldEditRequest_(const PendingAction
 
 PendingActionSubmitResult AppController::SubmitFieldEdit_(const PendingActionTarget& target, const std::string& issueId,
                                                           const TrackerField& field,
-                                                          const std::vector<std::string>& values, bool queueOnly) {
+                                                          const std::vector<std::string>& values, bool queueOnly,
+                                                          const std::string* base) {
     FieldEditCommitRequest req = BuildFieldEditRequest_(target, issueId, field, values);
+    if (base != nullptr) {
+        UseWriteAsConflictBase(req, *base);
+    }
+    return CommitAndApplyFieldEdit_(req, queueOnly);
+}
+
+PendingActionSubmitResult AppController::AssignPersonOrQueue(const PendingActionTarget& target,
+                                                             const std::string& issueId,
+                                                             const TrackerField& assigneeField,
+                                                             const std::string& accountId) {
+    FieldEditCommitRequest req = BuildFieldEditRequest_(target, issueId, assigneeField, {accountId});
+    req.AddsAssignee = true;
+    return CommitAndApplyFieldEdit_(req, false);
+}
+
+PendingActionSubmitResult AppController::CommitAndApplyFieldEdit_(const FieldEditCommitRequest& req, bool queueOnly) {
     // queueOnly sends nothing: the quit path, where no frame runs any more and the row replays on the next start.
     FieldEditCommitOutcome outcome = queueOnly ? fieldEdit_->QueueWithoutSending(req) : fieldEdit_->CommitOrQueue(req);
 
@@ -1527,8 +1582,14 @@ PendingActionSubmitResult AppController::SubmitFieldEdit_(const PendingActionTar
     }
     result.K = outcome.Kind == FieldEditCommitKind::QueuedOffline ? PendingActionSubmitResult::Kind::Queued
                                                                   : PendingActionSubmitResult::Kind::Sent;
+    const auto shownIt = outcome.Apply.UpdatedDisplayValues.find(req.Field.Id);
+    if (shownIt != outcome.Apply.UpdatedDisplayValues.end()) {
+        result.AppliedDisplay = shownIt->second;
+        result.HasAppliedDisplay = true;
+    }
     // The local update and the probe request touch UI-thread state: run them there.
     const PendingActionTarget applyTarget = req.Target;
+    const std::string issueId = req.IssueId;
     const bool probeNow = outcome.QueuedAfterTransportFailure;
     std::function<void()> applyOnUi = [this, applyTarget, issueId, apply = std::move(outcome.Apply), probeNow]() {
         const VoidResult applied = fieldEdit_->ApplyFieldEditResult(applyTarget, issueId, apply);

@@ -31,6 +31,7 @@
 #include "EmailMaskForLog.h"
 #include "IssueDraft.h"
 #include "Logger.h"
+#include "SecureRandom.h"
 #include "SmatchetUiSession.h"
 #include "SmatchetWindowExpand.h"
 #include "Tracker/TrackerBackendKind.h"
@@ -42,6 +43,7 @@
 #include "SmatchetLocalization.h"
 #include "SmatchetToast.h"
 #include "SmatchetTheme.h"
+#include "Ui/McpServerInfoTextPure.h" // LanTokenTooShort
 #include "Ui/SmatchetInput.h"
 #include "Ui/SmatchetPrefsSearchFocus.h"
 #include "Ui/SmatchetSecretInput.h"
@@ -1586,6 +1588,20 @@ void SmatchetUI::drawPreferencesUserInfoTab(UiDrawSession& d) {
 #if defined(SMATCHET_WITH_MCP)
 namespace {
 
+// Offers a random token while the field is empty, and says when the typed one does not open the LAN bind.
+void DrawMcpTokenAdvice(UiDrawSession& d, bool tokenEditing) {
+    if (d.mcpAuthTokenBuf[0] == '\0') {
+        if (ImGui::Button("Generate")) {
+            std::snprintf(d.mcpAuthTokenBuf, sizeof(d.mcpAuthTokenBuf), "%s", smatchet::SecureRandomHex(32).c_str());
+        }
+        ImGui::SetItemTooltip(
+            "Fills in a random token that cannot be guessed. Use Show to read it for your MCP client.");
+    } else if (!tokenEditing && smatchet::mcp_ui::LanTokenTooShort(d.mcpAllowRemote, d.mcpAuthTokenBuf)) {
+        ImGui::TextWrapped("This token is too short for the LAN: other machines are refused. Clear the field to "
+                           "generate one.");
+    }
+}
+
 // MCP-server section body (immediate-save semantics — the dirty-diff block below writes cfg +
 // syncs the plugin host as soon as a checkbox changes; the two typed fields wait until they are
 // no longer being edited, #2110). Split out of the old Integrations tab so the PrefsSection
@@ -1631,8 +1647,10 @@ void DrawMcpSectionBody(AppController& app, UiDrawSession& d) {
                                 &tokenEditing);
         ImGui::SameLine();
         SmatchetHelpMarker::Render("prefs.integrations.mcp_token.help",
-                                   "If set, clients must send header X-Smatchet-Token with this value. If empty "
-                                   "and bind is localhost-only, only loopback clients may connect.");
+                                   "Clients must send this value in the X-Smatchet-Token header. Without a token the "
+                                   "server answers nobody, unless mcp_require_token_on_loopback is off. Other machines "
+                                   "need a token of at least 16 characters.");
+        DrawMcpTokenAdvice(d, tokenEditing);
     }
     if (d.prefsFilter.ShowSetting("connections.mcp.allow_lua")) {
         ImGui::Checkbox("Allow MCP run_lua tool (dangerous)", &d.mcpAllowLuaExecution);

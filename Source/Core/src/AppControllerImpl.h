@@ -24,6 +24,7 @@
 
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)
 #include "ILuaBindingHost.h"        // sol2 + the ILuaBindingHost interface + smatchet::lua::McpToolDefinition
+#include "Lua/LuaMemoryLimit.h"     // smatchet::lua::LimitedLuaState
 #include "AppController_LuaTypes.h" // smatchet::lua::ImCmd / ... — uses sol::, so MUST follow ILuaBindingHost.h
 #endif
 
@@ -115,7 +116,7 @@ struct AppController::Impl {
     // docs/plans §Shutdown ordering. Threading invariant: `lua` is driven EXCLUSIVELY by the
     // UI thread; off-UI-thread Lua runs on a fresh per-call sol::state (PrepareFreshLuaState).
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)
-    sol::state lua;
+    smatchet::lua::LimitedLuaState lua;
     std::unordered_map<std::string, sol::protected_function> fieldDisplayCachedProviders_;
     /** Lowercased Jira field display name (from catalog) -> handler. */
     std::unordered_map<std::string, sol::protected_function> fieldDisplayCachedProvidersByName_;
@@ -222,7 +223,14 @@ struct AppController::Impl {
     void InitLuaCore(sol::state& state);
     void InitLuaUi(sol::state& state);
     void PrepareFreshLuaState(sol::state& state);
-    void ReplayActiveSetupScripts(sol::state& state, sol::environment& sandbox);
+    /// Runs the active setup scripts in `sandbox`. Returns why nothing may run on this state after them: the
+    /// limit stopped a script halfway, so what it defined may be incomplete. Empty when a run may go on; a
+    /// script that fails in another way is reported and does not hold the run back.
+    std::string ReplayActiveSetupScripts(sol::state& state, sol::environment& sandbox);
+    /// The script at `resolvedPath` compiled on `state` and not yet run; an invalid function with `outError`
+    /// set when it cannot be read, is not approved or is not Lua source. Read once: what was approved runs.
+    sol::protected_function LoadConsentedScript(sol::state& state, const std::string& resolvedPath,
+                                                std::string& outError);
 
     // ---- Automation worker (sol-typed; moved off AppController.h). ----
     void AutomationWorkerLoop();

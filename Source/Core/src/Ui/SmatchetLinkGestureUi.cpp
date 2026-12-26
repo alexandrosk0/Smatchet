@@ -869,8 +869,10 @@ void SmatchetUI::noteLinkGesturePasteChord(UiDrawSession& d) {
     EnsureLinkPasteHooks(d);
     lg::Session& s = d.linkGesture;
     const ImGuiIO& io = ::ImGui::GetIO();
-    if ((io.KeyCtrl || io.KeyShift) && (::ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_V) ||
-                                        ::ImGui::IsKeyChordPressed(ImGuiMod_Shift | ImGuiKey_Insert))) {
+    // A chord pressed into an armed shortcut capture is being bound, not pasted (#2719).
+    if (!smatchet::ui::HotkeyCaptureArmedRecently() && (io.KeyCtrl || io.KeyShift) &&
+        (::ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_V) ||
+         ::ImGui::IsKeyChordPressed(ImGuiMod_Shift | ImGuiKey_Insert))) {
         s.pasteChordPending = true;
         s.pasteEligible = s.stage == lg::Stage::Idle && FocusedGridAllowsLinkPaste(d);
     }

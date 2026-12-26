@@ -263,6 +263,9 @@ class FakeTrackerClient : public ITrackerBackend,
             return Result<std::vector<CachedTicket>, TrackerError>::Err(network_->MakeError());
         }
         ++fetchIssuesForKeysCalls_;
+        if (OnRereadBySync) {
+            OnRereadBySync();
+        }
         fetchIssuesForKeysLastKeys_ = issueKeys;
         {
             std::lock_guard<std::mutex> lock(fetchIssuesForKeysByKeyMutex_);
@@ -495,10 +498,15 @@ class FakeTrackerClient : public ITrackerBackend,
         return Result<nlohmann::json, TrackerError>::Ok(nlohmann::json{{"values", std::move(arr)}});
     }
 
+    /// Default true: this fake stands in for Jira unless a test says otherwise.
+    bool RequiresIssueType() const override { return requiresIssueType_; }
+    bool ReplacesAllAssignees() const override { return replacesAllAssignees_; }
+
     Result<nlohmann::json, TrackerError> BuildCreatePayload(const IssueDraft& draft,
                                                             const std::vector<TrackerField>& /*catalog*/) override {
         ++buildCreatePayloadCalls_;
         lastCreateFieldValues_ = draft.FieldValues;
+        lastCreateParentKey_ = draft.ParentKey;
         if (!buildCreatePayloadOk_) {
             return Result<nlohmann::json, TrackerError>::Err(TrackerErrorInvalidRequest(buildCreatePayloadError_));
         }
@@ -516,13 +524,21 @@ class FakeTrackerClient : public ITrackerBackend,
 
     std::string ResolveDisplayValue(const std::string& /*fieldId*/, const TrackerField* /*field*/,
                                     const std::string& value) const override {
-        return value;
+        return resolveDisplay_ ? resolveDisplay_(value) : value;
     }
+    /// The form the tracker keeps a written value in. Unset: as written.
+    void SetResolveDisplayValue(std::function<std::string(const std::string&)> fn) { resolveDisplay_ = std::move(fn); }
 
     /// Opt-in browse links (a fixture's "browseUrlBase"): empty keeps the default, a tracker with no link to give.
     void SetBrowseUrlBase(std::string base) { browseUrlBase_ = std::move(base); }
     std::string BuildBrowseUrl(const TrackerConfig& /*cfg*/, const std::string& issueKey) const override {
         return browseUrlBase_.empty() ? std::string() : browseUrlBase_ + issueKey;
+    }
+
+    /// Opt-in search page for a view query: empty keeps the default, a tracker without one. UI thread only.
+    void SetQueryBrowseUrlBase(std::string base) { queryBrowseUrlBase_ = std::move(base); }
+    std::string BuildQueryBrowseUrl(const TrackerConfig& /*cfg*/, const std::string& query) const override {
+        return queryBrowseUrlBase_.empty() ? std::string() : queryBrowseUrlBase_ + query;
     }
 
     // --- ITrackerFieldCatalog editmeta + per-project component surface ------------------------
@@ -580,6 +596,45 @@ class FakeTrackerClient : public ITrackerBackend,
         }
         return Result<TrackerProjectComponents, TrackerError>::Err(
             TrackerErrorInvalidRequest("no scripted components for project"));
+    }
+
+    // --- ITrackerFieldCatalog label list --------------------------------------------------------
+    Result<std::vector<std::string>, TrackerError> FetchLabels(const TrackerConfig& cfg,
+                                                               const std::string& projectKey) override {
+        RequestedDomainLog::Record(cfg.Domain);
+        if (NetworkDown()) {
+            return Result<std::vector<std::string>, TrackerError>::Err(network_->MakeError());
+        }
+        std::lock_guard<std::mutex> lock(labelListMutex_);
+        fetchLabelsKeys_.push_back(projectKey);
+        if (!labelListError_.empty()) {
+            return Result<std::vector<std::string>, TrackerError>::Err(TrackerErrorTransport(labelListError_));
+        }
+        return Result<std::vector<std::string>, TrackerError>::Ok(labelList_);
+    }
+    bool SupportsLabelList() const override { return labelListSupported_; }
+    bool LabelListIsPerProject() const override { return labelListPerProject_; }
+    /// Makes this tracker one with a label list; `perProject` as LabelListIsPerProject.
+    void SetLabelList(std::vector<std::string> labels, bool perProject) {
+        std::lock_guard<std::mutex> lock(labelListMutex_);
+        labelListSupported_ = true;
+        labelListPerProject_ = perProject;
+        labelList_ = std::move(labels);
+        labelListError_.clear();
+    }
+    /// Back to a tracker without a label list.
+    void ClearLabelList() {
+        std::lock_guard<std::mutex> lock(labelListMutex_);
+        labelListSupported_ = false;
+        labelListError_.clear();
+    }
+    void SetLabelListError(const std::string& error) {
+        std::lock_guard<std::mutex> lock(labelListMutex_);
+        labelListError_ = error;
+    }
+    std::vector<std::string> FetchLabelsKeys() const {
+        std::lock_guard<std::mutex> lock(labelListMutex_);
+        return fetchLabelsKeys_;
     }
 
     Result<std::string, TrackerError> CreateIssue(const nlohmann::json& fields) override {
@@ -734,6 +789,9 @@ class FakeTrackerClient : public ITrackerBackend,
             return Result<std::vector<TrackerIssueComment>, TrackerError>::Err(network_->MakeError());
         }
         ++fetchIssueCommentsCalls_;
+        if (OnRereadBySync) {
+            OnRereadBySync();
+        }
         if (!issueCommentsError_.IsOk()) {
             return Result<std::vector<TrackerIssueComment>, TrackerError>::Err(issueCommentsError_);
         }
@@ -794,7 +852,10 @@ class FakeTrackerClient : public ITrackerBackend,
     struct AddCommentCall {
         std::string IssueKey;
         std::string Body;
+        std::string LinearApiKey; // of the config the comment was sent with
     };
+    std::function<void()> OnAddComment;   // runs while a comment is being sent
+    std::function<void()> OnRereadBySync; // runs while a replay re-reads an issue or its comments
 
     TrackerError AddIssueCommentPlain(const TrackerConfig& cfg, const std::string& issueKey,
                                       const std::string& plainText) override {
@@ -805,6 +866,10 @@ class FakeTrackerClient : public ITrackerBackend,
         AddCommentCall call;
         call.IssueKey = issueKey;
         call.Body = plainText;
+        call.LinearApiKey = cfg.LinearApiKey;
+        if (OnAddComment) {
+            OnAddComment();
+        }
         addCommentCalls_.push_back(std::move(call));
         addCommentCallCount_.fetch_add(1, std::memory_order_release);
         std::shared_future<void> hold;
@@ -941,6 +1006,7 @@ class FakeTrackerClient : public ITrackerBackend,
     std::size_t BuildCreatePayloadCallCount() const { return buildCreatePayloadCalls_; }
     /// Field values of the last draft BuildCreatePayload was given. Read it once that create has settled.
     const std::unordered_map<std::string, std::string>& LastCreateFieldValues() const { return lastCreateFieldValues_; }
+    const std::string& LastCreateParentKey() const { return lastCreateParentKey_; }
     std::size_t BuildUpdatePayloadCallCount() const { return buildUpdatePayloadCalls_; }
     std::size_t BuildFieldPayloadCallCount() const { return buildFieldPayloadCalls_; }
 
@@ -1032,6 +1098,8 @@ class FakeTrackerClient : public ITrackerBackend,
         defaultAddIssueToSprint_.Error = error;
     }
 
+    void SetRequiresIssueType(bool value) { requiresIssueType_ = value; }
+    void SetReplacesAllAssignees(bool value) { replacesAllAssignees_ = value; }
     void SetBuildCreatePayloadResult(bool ok, nlohmann::json payload, const std::string& error = std::string()) {
         buildCreatePayloadOk_ = ok;
         buildCreatePayloadResult_ = std::move(payload);
@@ -1332,6 +1400,7 @@ class FakeTrackerClient : public ITrackerBackend,
 
   private:
     std::string browseUrlBase_;
+    std::string queryBrowseUrlBase_;
     /// The next scripted reply for a collaboration write, else success.
     static TrackerError PopWriteReply(std::deque<TrackerError>& replies) {
         if (replies.empty()) {
@@ -1423,6 +1492,7 @@ class FakeTrackerClient : public ITrackerBackend,
     std::deque<ScriptedReply> updateIssueFieldsQueue_;
     ScriptedReply defaultUpdateIssueFields_;
     std::vector<UpdateIssueFieldsCall> updateIssueFieldsCalls_;
+    std::function<std::string(const std::string&)> resolveDisplay_;
 
     // UpdateField
     std::deque<ScriptedReply> updateFieldQueue_;
@@ -1450,11 +1520,14 @@ class FakeTrackerClient : public ITrackerBackend,
     std::map<std::string, std::vector<TrackerIssueAttachment>> listedAttachments_;
 
     // BuildXPayload
+    bool requiresIssueType_ = true;
+    bool replacesAllAssignees_ = false;
     bool buildCreatePayloadOk_ = true;
     nlohmann::json buildCreatePayloadResult_ = nlohmann::json::object();
     std::string buildCreatePayloadError_;
     std::size_t buildCreatePayloadCalls_ = 0;
     std::unordered_map<std::string, std::string> lastCreateFieldValues_;
+    std::string lastCreateParentKey_;
 
     bool buildUpdatePayloadOk_ = true;
     nlohmann::json buildUpdatePayloadResult_ = nlohmann::json::object();
@@ -1477,6 +1550,14 @@ class FakeTrackerClient : public ITrackerBackend,
     std::vector<std::string> fetchIssueEditMetaKeys_;
     std::function<void(const std::string&)> fetchIssueEditMetaHook_;
     mutable std::mutex editMetaMutex_; // guards the five editmeta members above
+
+    // FetchLabels: one scripted list + recording.
+    mutable std::mutex labelListMutex_;
+    bool labelListSupported_ = false;
+    bool labelListPerProject_ = false;
+    std::vector<std::string> labelList_;
+    std::string labelListError_;
+    std::vector<std::string> fetchLabelsKeys_;
 
     // FetchProjectComponents — per-project scripted result + recording.
     struct ScriptedComponents {

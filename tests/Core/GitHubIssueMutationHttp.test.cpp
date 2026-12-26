@@ -5,20 +5,25 @@
 // request, so cases run under TestEnvGuard with the loopback config saved into the
 // guard's private dir (JiraIssueMutationHttp / PlaneIssueMutationHttp precedent).
 
+#include "AuditEventWindow.h"
 #include "BackendAuditTrail.h"
+#include "ConfigManager.h"
+#include "FieldCatalogCache.h"
+#include "SalientRosterResolve.h"
 #include "GitHubClient.h"
 #include "HttpRequestCapture.h"
+#include "IssueCreatePipeline.h"
+#include "IssueDraft.h"
 #include "JiraCatalogHttpFixture.h"
 #include "TestEnvGuard.h"
 #include "TrackerFieldSchema.h"
 
+#include <algorithm>
 #include <doctest/doctest.h>
 
 #include <nlohmann/json.hpp>
 
-#include <chrono>
 #include <string>
-#include <thread>
 #include <vector>
 
 using smatchet_tests::HttpRequestCapture;
@@ -186,6 +191,21 @@ TEST_CASE("GitHub UpdateIssueFields — milestone title resolves to its number b
         REQUIRE(bodies.size() == 1);
         CHECK(nlohmann::json::parse(bodies[0]) == nlohmann::json{{"milestone", 3}});
     }
+    SUBCASE("a title that looks like a number is still that title, not milestone 2024") {
+        fx.ScriptJson(kMilestonesPath, nlohmann::json::array({{{"number", 3}, {"title", "2024"}}}));
+        HttpRequestCapture capture;
+        fx.ScriptHandler(
+            kIssuePath,
+            [&capture](const httplib::Request& req) {
+                capture.Push(req.body);
+                return nlohmann::json{{"number", 7}};
+            },
+            "PATCH");
+        CHECK(client.UpdateIssueFields("o/r#7", nlohmann::json{{"milestone", "2024"}}).IsOk());
+        const std::vector<std::string> bodies = capture.Snapshot();
+        REQUIRE(bodies.size() == 1);
+        CHECK(nlohmann::json::parse(bodies[0]) == nlohmann::json{{"milestone", 3}});
+    }
     SUBCASE("an unknown title is InvalidRequest and the PATCH never fires") {
         fx.ScriptJson(kMilestonesPath, nlohmann::json::array());
         const TrackerError err = client.UpdateIssueFields("o/r#7", nlohmann::json{{"milestone", "v9.9"}});
@@ -232,51 +252,12 @@ TEST_CASE("GitHub UpdateIssueFields — failure statuses classify into the Track
     }
     SUBCASE("a rejected PATCH records exactly one failed audit result carrying the returned detail") {
         fx.ScriptStatus(kIssuePath, 400, "PATCH");
-        // The audit writer is async and FIFO: a sentinel line that reads back proves every line
-        // queued before it is on disk. Earlier subcases can leave lines that land in this run's
-        // file, so only lines strictly between the two sentinels are counted.
-        const std::string fromId = BackendAuditTrail::MakeOperationId("audit-barrier-from");
-        const std::string toId = BackendAuditTrail::MakeOperationId("audit-barrier-to");
-        // Polls (2 s budget) until the sentinel reads back; returns the events read, or empty on timeout.
-        auto awaitSentinel = [](const std::string& operationId) {
-            for (int attempt = 0; attempt < 200; ++attempt) {
-                const std::vector<nlohmann::json> events =
-                    BackendAuditTrail::ReadRecentEvents(500).value_or(std::vector<nlohmann::json>{});
-                for (const auto& e : events) {
-                    if (e.value("operation_id", std::string()) == operationId) {
-                        return events;
-                    }
-                }
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            }
-            return std::vector<nlohmann::json>{};
-        };
-
-        BackendAuditTrail::AppendResult("audit_barrier", "test", "barrier", fromId, true, "", nlohmann::json::object());
-        REQUIRE_FALSE(awaitSentinel(fromId).empty());
-
+        const smatchet_tests::AuditEventWindow audit;
         const TrackerError err = client.UpdateIssueFields("o/r#7", fields);
         REQUIRE_FALSE(err.IsOk());
-
-        BackendAuditTrail::AppendResult("audit_barrier", "test", "barrier", toId, true, "", nlohmann::json::object());
-        const std::vector<nlohmann::json> events = awaitSentinel(toId);
-        REQUIRE_FALSE(events.empty());
-
-        std::vector<nlohmann::json> failedResults;
-        bool insideWindow = false;
-        for (const auto& e : events) {
-            const std::string op = e.value("operation_id", std::string());
-            if (op == toId) {
-                break;
-            }
-            if (insideWindow && e.value("action", std::string()) == "issue_update_fields" &&
-                e.value("phase", std::string()) == "result" && e.value("success", true) == false) {
-                failedResults.push_back(e);
-            }
-            if (op == fromId) {
-                insideWindow = true;
-            }
-        }
+        bool auditRead = false;
+        const std::vector<nlohmann::json> failedResults = audit.FailedResults("issue_update_fields", auditRead);
+        REQUIRE(auditRead);
         REQUIRE(failedResults.size() == 1);
         CHECK_FALSE(err.Detail.empty());
         CHECK(failedResults.front().value("error", std::string()) == err.Detail);
@@ -286,22 +267,439 @@ TEST_CASE("GitHub UpdateIssueFields — failure statuses classify into the Track
 TEST_CASE("GitHub BuildFieldPayload — catalog-id-keyed payloads for the edit pipeline") {
     GitHubClient client("http://bogus.invalid", "ctor-pat");
 
-    SUBCASE("labels / assignee split the comma-joined grid cell into a string array") {
+    SUBCASE("labels are sent as a list; the assignees stay one text, which the conflict dialog can show") {
         const auto r = client.BuildFieldPayload(FieldWithId("labels"), {"bug, p0"});
         REQUIRE(r);
         CHECK(r.value() == nlohmann::json{{"labels", nlohmann::json::array({"bug", "p0"})}});
         const auto a = client.BuildFieldPayload(FieldWithId("assignee"), {"alice"});
         REQUIRE(a);
-        CHECK(a.value() == nlohmann::json{{"assignee", nlohmann::json::array({"alice"})}});
+        CHECK(a.value() == nlohmann::json{{"assignee", "alice"}});
+        const auto several = client.BuildFieldPayload(FieldWithId("assignee"), {"alice, bob", "carol"});
+        REQUIRE(several);
+        CHECK(several.value() == nlohmann::json{{"assignee", "alice, bob, carol"}});
+        const auto none = client.BuildFieldPayload(FieldWithId("assignee"), {});
+        REQUIRE(none);
+        CHECK(none.value() == nlohmann::json{{"assignee", ""}});
     }
     SUBCASE("scalar ids key the first value; empty values clear") {
         const auto r = client.BuildFieldPayload(FieldWithId("milestone"), {});
         REQUIRE(r);
         CHECK(r.value() == nlohmann::json{{"milestone", ""}});
     }
+    SUBCASE("a value GitHub would refuse is refused before it can be queued") {
+        for (const auto& bad : {std::make_pair("status", "Done"), std::make_pair("status", ""),
+                                std::make_pair("summary", "  "), std::make_pair("summary", "[PR] ")}) {
+            CAPTURE(std::string(bad.first) + "=" + bad.second);
+            const auto r = client.BuildFieldPayload(FieldWithId(bad.first), {bad.second});
+            REQUIRE_FALSE(r);
+            CHECK(r.error().Kind == TrackerErrorKind::InvalidRequest);
+        }
+        CHECK(client.BuildFieldPayload(FieldWithId("status"), {"Closed"}).has_value());
+    }
     SUBCASE("read-only ids are rejected before any audit/HTTP work") {
         const auto r = client.BuildFieldPayload(FieldWithId("comments"), {"3"});
         REQUIRE_FALSE(r);
         CHECK(r.error().Kind == TrackerErrorKind::InvalidRequest);
+    }
+}
+
+TEST_CASE("GitHub create — which draft fields reach POST /issues") {
+    smatchet_tests::TestEnvGuard guard;
+    JiraCatalogHttpFixture fx;
+    SaveLoopbackGitHubConfig(fx);
+    GitHubClient client("http://bogus.invalid", "ctor-pat");
+    HttpRequestCapture capture;
+    fx.ScriptHandler(
+        "/repos/o/r/issues",
+        [&capture](const httplib::Request& req) {
+            capture.Push(req.body);
+            return nlohmann::json{{"number", 12}};
+        },
+        "POST");
+
+    IssueDraft draft;
+    draft.ProjectKey = "o/r";
+    draft.FieldValues["summary"] = "Title";
+    draft.FieldValues["description"] = "Body";
+    draft.FieldValues["labels"] = "bug, p1";
+    nlohmann::json expected = {{"title", "Title"}, {"body", "Body"}, {"labels", nlohmann::json::array({"bug", "p1"})}};
+
+    SUBCASE("title, body and labels are sent, the target repo only shapes the URL") {}
+    SUBCASE("the catalog's assignee and milestone title are sent, the title as its number") {
+        draft.FieldValues["assignee"] = "octocat";
+        draft.FieldValues["milestone"] = "v1.0";
+        fx.ScriptJson(kMilestonesPath, nlohmann::json::array({{{"number", 4}, {"title", "v1.0"}}}));
+        expected["assignees"] = nlohmann::json::array({"octocat"});
+        expected["milestone"] = 4;
+    }
+    SUBCASE("a milestone number works when no milestone has it as its title, and so does GitHub's own `assignees`") {
+        fx.ScriptJson(kMilestonesPath, nlohmann::json::array({{{"number", 7}, {"title", "v1.0"}}}));
+        draft.FieldValues["assignees"] = "octocat, hubot";
+        draft.FieldValues["milestone"] = "7";
+        expected["assignees"] = nlohmann::json::array({"octocat", "hubot"});
+        expected["milestone"] = 7;
+    }
+
+    const auto payload = client.BuildCreatePayload(draft, {});
+    REQUIRE(payload.has_value());
+    const auto created = client.CreateIssue(payload.value());
+    REQUIRE(created.has_value());
+    CHECK(created.value() == "o/r#12");
+    const std::vector<std::string> bodies = capture.Snapshot();
+    REQUIRE(bodies.size() == 1);
+    CHECK(nlohmann::json::parse(bodies[0]) == expected);
+}
+
+TEST_CASE("GitHub create — a milestone that cannot be looked up creates nothing, and the failure keeps its kind") {
+    smatchet_tests::TestEnvGuard guard;
+    JiraCatalogHttpFixture fx;
+    SaveLoopbackGitHubConfig(fx);
+    GitHubClient client("http://bogus.invalid", "ctor-pat");
+    fx.ScriptJson("/repos/o/r/issues", nlohmann::json{{"number", 12}}, "POST");
+    IssueDraft draft;
+    draft.ProjectKey = "o/r";
+    draft.FieldValues["summary"] = "Title";
+    draft.FieldValues["milestone"] = "v1.0";
+    bool queueable = false;
+    std::string detail = "Milestone";
+
+    SUBCASE("GitHub is down: the draft can wait in the offline queue") {
+        fx.ScriptStatus(kMilestonesPath, 503);
+        queueable = true;
+    }
+    SUBCASE("GitHub throttles with a 403: it can wait too, it is not a login failure") {
+        fx.ScriptRaw(kMilestonesPath, 403, R"({"message":"secondary rate limit"})", "application/json", "GET",
+                     {{"Retry-After", "1"}});
+        queueable = true;
+    }
+    SUBCASE("no milestone has that title") {
+        fx.ScriptJson(kMilestonesPath, nlohmann::json::array());
+        detail = "'v1.0' not found";
+    }
+
+    const smatchet_tests::AuditEventWindow audit;
+    const auto result = IssueCreatePipeline::Run(client, nullptr, "github", draft, RequiredFieldSet(), {});
+    CHECK_FALSE(result.Ok);
+    CHECK(IsOfflineQueueableFailure(result) == queueable);
+    CHECK_FALSE(IsAmbiguousCreateFailure(result));
+    CHECK(result.Error.find(detail) != std::string::npos);
+    CHECK(fx.RequestCount("/repos/o/r/issues") == 0);
+    bool auditRead = false;
+    const std::vector<nlohmann::json> failedCreates = audit.FailedResults("issue_create", auditRead);
+    REQUIRE(auditRead);
+    REQUIRE(failedCreates.size() == 1);
+    CHECK(failedCreates.front().value("error", std::string()) == result.Error);
+}
+
+TEST_CASE("GitHub create through the pipeline — a draft status closes the issue after it is created") {
+    smatchet_tests::TestEnvGuard guard;
+    JiraCatalogHttpFixture fx;
+    SaveLoopbackGitHubConfig(fx);
+    GitHubClient client("http://bogus.invalid", "ctor-pat");
+    HttpRequestCapture created;
+    HttpRequestCapture patched;
+    const auto answerIssue7 = [](HttpRequestCapture& capture) {
+        return [&capture](const httplib::Request& req) {
+            capture.Push(req.body);
+            return nlohmann::json{{"number", 7}};
+        };
+    };
+    fx.ScriptHandler("/repos/o/r/issues", answerIssue7(created), "POST");
+    fx.ScriptHandler(kIssuePath, answerIssue7(patched), "PATCH");
+
+    IssueDraft draft;
+    draft.ProjectKey = "o/r";
+    draft.FieldValues["summary"] = "Title";
+    draft.FieldValues["status"] = "Closed";
+    const auto result = IssueCreatePipeline::Run(client, nullptr, "github", draft, RequiredFieldSet(), {});
+    CHECK(result.Ok);
+    CHECK(result.IssueKey == "o/r#7");
+
+    // POST /issues cannot create a closed issue, so the status must not travel in it.
+    REQUIRE(created.Snapshot().size() == 1);
+    CHECK_FALSE(nlohmann::json::parse(created.Snapshot()[0]).contains("state"));
+    REQUIRE(patched.Snapshot().size() == 1);
+    CHECK(nlohmann::json::parse(patched.Snapshot()[0]) == nlohmann::json{{"state", "closed"}});
+}
+
+namespace {
+
+TrackerField CatalogFieldOf(const TrackerFieldCatalogResult& catalog, const std::string& id) {
+    for (const TrackerField& field : catalog.Fields) {
+        if (field.Id == id) {
+            return field;
+        }
+    }
+    return TrackerField();
+}
+
+TrackerField AssigneeFieldOf(const TrackerFieldCatalogResult& catalog) { return CatalogFieldOf(catalog, "assignee"); }
+
+} // namespace
+
+TEST_CASE("GitHub assignees — picked from the repository's people, or typed when there is no list") {
+    JiraCatalogHttpFixture fx;
+    smatchet_tests::TestEnvGuard env;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.GitHubBaseUrl = "http://127.0.0.1:" + std::to_string(fx.Port());
+    cfg.GitHubPat = "pat";
+    cfg.TrackerType = "GitHub";
+    GitHubClient client(cfg.GitHubBaseUrl, "pat");
+    const std::string path = "/repos/o/r/assignees";
+    CHECK(client.ReplacesAllAssignees());
+
+    SUBCASE("listed: a multi-select, and a typed login takes the listed spelling") {
+        fx.ScriptJson(path, nlohmann::json::array({{{"login", "Alice"}}, {{"login", "bob"}}, 7}));
+        const auto catalog = client.FetchFieldCatalog(cfg, "o/r");
+        REQUIRE(catalog.has_value());
+        const TrackerField field = AssigneeFieldOf(catalog.value());
+        CHECK(field.Family == TrackerFieldFamily::UserMulti);
+        REQUIRE(field.AllowedValueOptions.size() == 2);
+        CHECK(client.BuildFieldPayload(field, {"alice, zed"}).value() == nlohmann::json{{"assignee", "Alice, zed"}});
+        CHECK(client.ResolveDisplayValue("assignee", &field, "BOB, alice") == "bob, Alice");
+    }
+    SUBCASE("the configured repository decides: the rows are its issues, whatever the view's query names") {
+        cfg.GitHubOwner = "o";
+        cfg.GitHubRepo = "r";
+        fx.ScriptJson(path, nlohmann::json::array({{{"login", "bob"}}}));
+        for (const char* projectKey : {"", "other/repo"}) {
+            const auto catalog = client.FetchFieldCatalog(cfg, projectKey);
+            REQUIRE(catalog.has_value());
+            CHECK(AssigneeFieldOf(catalog.value()).AllowedValueOptions.size() == 1);
+        }
+        CHECK(fx.RequestCount("/repos/other/repo/assignees") == 0);
+    }
+    SUBCASE("a list that cannot be read keeps the saved people; only a failure that may pass warns") {
+        bool warns = true;
+        bool offline = false;
+        SUBCASE("server error") { fx.ScriptStatus(path, 503); }
+        SUBCASE("network down") {
+            cfg.GitHubBaseUrl = "http://127.0.0.1:9";
+            offline = true;
+        }
+        SUBCASE("refused") {
+            fx.ScriptStatus(path, 403);
+            warns = false;
+        }
+        SUBCASE("not a list") {
+            fx.ScriptJson(path, nlohmann::json::object());
+            warns = false;
+        }
+        cfg.GitHubOwner = "o";
+        cfg.GitHubRepo = "r";
+        const auto first = client.FetchFieldCatalog(cfg, "");
+        REQUIRE(first.has_value());
+        CHECK(first.value().Fields.size() > 10); // every built-in field is there with nothing saved
+        CHECK(AssigneeFieldOf(first.value()).AllowedValueOptions.empty());
+        CHECK(AssigneeFieldOf(first.value()).Family != TrackerFieldFamily::UserMulti);
+        CHECK(first.value().Warning.empty() != warns);
+
+        TrackerFieldOption bob;
+        bob.Id = bob.Value = "bob";
+        TrackerField saved = FieldWithId("assignee");
+        saved.AllowedValueOptions.push_back(bob);
+        std::string error;
+        REQUIRE(FieldCatalogCache::SaveFieldCatalogSnapshot(FieldCatalogCache::BuildFieldCatalogCacheKey(cfg, ""),
+                                                            "GitHub", "e", "", 0, {saved}, {}, {}, error));
+        const auto second = client.FetchFieldCatalog(cfg, "");
+        if (offline) {
+            // The caller restores the saved catalog; a success would read as "GitHub answered".
+            REQUIRE_FALSE(second.has_value());
+            CHECK(second.error().IsTransport());
+            return;
+        }
+        REQUIRE(second.has_value());
+        const TrackerField field = AssigneeFieldOf(second.value());
+        CHECK(field.Family == TrackerFieldFamily::UserMulti);
+        REQUIRE(field.AllowedValueOptions.size() == 1);
+        CHECK(field.AllowedValueOptions[0].Value == "bob");
+    }
+    SUBCASE("more people than a picker is given: text box") {
+        std::size_t people = 100;
+        std::size_t requests = 2;
+        SUBCASE("in pages") {}
+        SUBCASE("at once, from a server that ignores the page size") {
+            people = 101;
+            requests = 1;
+        }
+        nlohmann::json page = nlohmann::json::array();
+        for (std::size_t i = 0; i < people; ++i) {
+            page.push_back({{"login", "u" + std::to_string(i)}});
+        }
+        fx.ScriptJson(path, page);
+        const auto catalog = client.FetchFieldCatalog(cfg, "o/r");
+        REQUIRE(catalog.has_value());
+        CHECK(AssigneeFieldOf(catalog.value()).AllowedValueOptions.empty());
+        CHECK(catalog.value().Warning.empty());
+        CHECK(fx.RequestCount(path) == requests);
+    }
+    SUBCASE("no repository anywhere: nothing is asked") {
+        CHECK(client.FetchFieldCatalog(cfg, "").has_value());
+        CHECK(fx.RequestCount(path) == 0);
+    }
+}
+
+TEST_CASE("GitHub field list — status offers open and closed, a milestone without a list is typed") {
+    JiraCatalogHttpFixture fx;
+    smatchet_tests::TestEnvGuard env;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.GitHubBaseUrl = "http://127.0.0.1:" + std::to_string(fx.Port());
+    cfg.GitHubPat = "pat";
+    GitHubClient client(cfg.GitHubBaseUrl, "pat");
+    const auto catalog = client.FetchFieldCatalog(cfg, "o/r"); // the repository's lists cannot be read here
+    REQUIRE(catalog.has_value());
+
+    const TrackerField status = CatalogFieldOf(catalog.value(), "status");
+    CHECK(status.Family == TrackerFieldFamily::Status);
+    // So a change of state is announced like a change of status on the other trackers.
+    const auto roster = smatchet::ResolveSalientRoster(catalog.value().Fields);
+    CHECK(std::count_if(roster.begin(), roster.end(),
+                        [](const smatchet::SalientFieldRole& role) { return role.fieldId == "status"; }) == 1);
+    REQUIRE(status.AllowedValueOptions.size() == 2);
+    CHECK(status.AllowedValueOptions[0].Id == "open");
+    CHECK(status.AllowedValueOptions[1].Id == "closed");
+    CHECK(CatalogFieldOf(catalog.value(), "milestone").Family == TrackerFieldFamily::Text); // typed, without a list
+}
+
+TEST_CASE("GitHub labels and milestones — picked from the repository's lists") {
+    JiraCatalogHttpFixture fx;
+    smatchet_tests::TestEnvGuard env;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "GitHub";
+    cfg.GitHubBaseUrl = "http://127.0.0.1:" + std::to_string(fx.Port());
+    cfg.GitHubPat = "pat";
+    cfg.GitHubOwner = "o";
+    cfg.GitHubRepo = "r";
+    GitHubClient client(cfg.GitHubBaseUrl, "pat");
+    const std::string labelsPath = "/repos/o/r/labels";
+    const auto namesOf = [&client, &cfg](const char* fieldId, TrackerFieldFamily& family, std::string& warning) {
+        std::vector<std::string> names;
+        const auto catalog = client.FetchFieldCatalog(cfg, "");
+        REQUIRE(catalog.has_value());
+        warning = catalog.value().Warning;
+        const TrackerField field = CatalogFieldOf(catalog.value(), fieldId);
+        family = field.Family;
+        for (const TrackerFieldOption& option : field.AllowedValueOptions) {
+            CHECK(option.Id == option.Value);
+            names.push_back(option.Value);
+        }
+        return names;
+    };
+    TrackerFieldFamily family = TrackerFieldFamily::Unknown;
+    std::string warning;
+    fx.ScriptJson("/repos/o/r/assignees", nlohmann::json::array());
+
+    SUBCASE("milestones: closed ones are offered too, last") {
+        HttpRequestCapture queries;
+        fx.ScriptHandler(
+            kMilestonesPath,
+            [&queries](const httplib::Request& req) {
+                queries.Push(req.get_param_value("state"));
+                return nlohmann::json::array({{{"title", "v1"}, {"state", "closed"}},
+                                              {{"title", "2024"}, {"state", "open"}},
+                                              {{"number", 9}},
+                                              "junk"});
+            },
+            "GET");
+        CHECK(namesOf("milestone", family, warning) == std::vector<std::string>{"2024", "v1"});
+        CHECK(family == TrackerFieldFamily::SelectSingle);
+        CHECK(queries.Snapshot() == std::vector<std::string>{"all"});
+    }
+    SUBCASE("labels: one whose name has a comma is left out, it would be written as two") {
+        fx.ScriptJson(labelsPath, nlohmann::json::array({{{"name", "bug"}}, {{"name", "a, b"}}, {{"name", "p1"}}}));
+        CHECK(namesOf("labels", family, warning) == std::vector<std::string>{"bug", "p1"});
+        CHECK(family == TrackerFieldFamily::Labels);
+    }
+    SUBCASE("too many: labels keep the first ones, since others can be typed; milestones become a text box") {
+        nlohmann::json labels = nlohmann::json::array();
+        nlohmann::json milestones = nlohmann::json::array();
+        for (int i = 0; i < 100; ++i) {
+            labels.push_back({{"name", "l" + std::to_string(i)}});
+            milestones.push_back({{"title", "m" + std::to_string(i)}});
+        }
+        fx.ScriptJson(labelsPath, labels);
+        fx.ScriptJson(kMilestonesPath, milestones);
+        CHECK(namesOf("labels", family, warning).size() == 200);
+        CHECK(namesOf("milestone", family, warning).empty());
+        CHECK(family == TrackerFieldFamily::Text);
+        CHECK(warning.empty());
+    }
+    SUBCASE("a list that cannot be read keeps the saved choices, and one that can is not lost with it") {
+        fx.ScriptJson(kMilestonesPath, nlohmann::json::array({{{"title", "v1"}}}));
+        fx.ScriptStatus(labelsPath, 503);
+        TrackerFieldOption bug;
+        bug.Id = bug.Value = "bug";
+        TrackerField saved = FieldWithId("labels");
+        saved.AllowedValueOptions.push_back(bug);
+        std::string error;
+        REQUIRE(FieldCatalogCache::SaveFieldCatalogSnapshot(FieldCatalogCache::BuildFieldCatalogCacheKey(cfg, ""),
+                                                            "GitHub", "e", "", 0, {saved}, {}, {}, error));
+        CHECK(namesOf("labels", family, warning) == std::vector<std::string>{"bug"});
+        CHECK(warning.find("labels of o/r") != std::string::npos);
+        CHECK(namesOf("milestone", family, warning) == std::vector<std::string>{"v1"});
+    }
+}
+
+TEST_CASE("GitHub update by key — a draft that names an existing issue changes only what it sets") {
+    smatchet_tests::TestEnvGuard guard;
+    JiraCatalogHttpFixture fx;
+    SaveLoopbackGitHubConfig(fx);
+    GitHubClient client("http://bogus.invalid", "ctor-pat");
+    HttpRequestCapture patched;
+    fx.ScriptHandler(
+        kIssuePath,
+        [&patched](const httplib::Request& req) {
+            patched.Push(req.body);
+            return nlohmann::json{{"number", 7}};
+        },
+        "PATCH");
+    IssueDraft draft;
+    draft.ExistingIssueKey = "o/r#7";
+    const auto run = [&client, &draft]() {
+        return IssueCreatePipeline::Run(client, nullptr, "github", draft, RequiredFieldSet(), {});
+    };
+
+    SUBCASE("title, people and state go out together; empty and server-made values do not") {
+        draft.FieldValues["summary"] = "renamed";
+        draft.FieldValues["assignee"] = "alice, bob";
+        draft.FieldValues["status"] = "closed";
+        draft.FieldValues["description"] = "";
+        draft.FieldValues["created"] = "2026-01-01";
+        draft.FieldValues["__local"] = "x";
+        const auto result = run();
+        CHECK(result.Ok);
+        CHECK(result.IssueKey == "o/r#7");
+        const std::vector<std::string> bodies = patched.Snapshot();
+        REQUIRE(bodies.size() == 1); // the state is not sent a second time
+        CHECK(nlohmann::json::parse(bodies[0]) == nlohmann::json{{"title", "renamed"},
+                                                                 {"assignees", nlohmann::json::array({"alice", "bob"})},
+                                                                 {"state", "closed"}});
+        CHECK(fx.RequestCount("/repos/o/r/issues") == 0); // nothing is created
+    }
+    SUBCASE("what GitHub cannot change is refused, not dropped") {
+        draft.FieldValues["summary"] = "renamed";
+        std::string named;
+        SUBCASE("a read-only field") {
+            draft.FieldValues["author"] = "mallory";
+            named = "'author'";
+        }
+        SUBCASE("a state that is not one") {
+            draft.FieldValues["status"] = "Done";
+            named = "'done'";
+        }
+        SUBCASE("a parent") {
+            draft.ParentKey = "o/r#1";
+            named = "parent";
+        }
+        const auto result = run();
+        CHECK_FALSE(result.Ok);
+        CHECK_FALSE(IsOfflineQueueableFailure(result));
+        CHECK(result.Error.find(named) != std::string::npos);
+        CHECK(patched.Snapshot().empty());
+    }
+    SUBCASE("GitHub is down: the update can wait in the offline queue") {
+        fx.ScriptStatus(kIssuePath, 503, "PATCH");
+        draft.FieldValues["summary"] = "renamed";
+        CHECK(IsOfflineQueueableFailure(run()));
     }
 }

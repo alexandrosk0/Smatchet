@@ -459,6 +459,66 @@ TEST_CASE("LooksLikeUrl and LooksLikeProjectIssueKey") {
     CHECK_FALSE(LooksLikeProjectIssueKey(""));
 }
 
+namespace {
+
+// "14:30" / "14:30:15" of what `text` reads as, or "<fail>".
+std::string TimeOf(const char* text) {
+    const TimeParse p = ParseTimeInput(text);
+    return p.Ok ? FormatTimeOfDay(p.Hour, p.Minute, p.Second) : std::string("<fail>");
+}
+
+} // namespace
+
+TEST_CASE("ParseTimeInput: 24-hour, 12-hour and run-together spellings") {
+    CHECK(TimeOf("14:30") == "14:30");
+    CHECK(TimeOf(" 9:05 ") == "09:05");
+    CHECK(TimeOf("14:30:15") == "14:30:15");
+    CHECK(TimeOf("14:30:00") == "14:30");
+    CHECK(TimeOf("14.30") == "14:30");
+    CHECK(TimeOf("14h30") == "14:30");
+    CHECK(TimeOf("14H") == "14:00");
+    CHECK(TimeOf("2:30 pm") == "14:30");
+    CHECK(TimeOf("2:30:15PM") == "14:30:15");
+    CHECK(TimeOf("9a") == "09:00");
+    CHECK(TimeOf("9 p.m.") == "21:00");
+    CHECK(TimeOf("12 am") == "00:00");
+    CHECK(TimeOf("12:15 pm") == "12:15");
+    CHECK(TimeOf("9") == "09:00");
+    CHECK(TimeOf("930") == "09:30");
+    CHECK(TimeOf("1430") == "14:30");
+    CHECK(TimeOf("143015") == "14:30:15");
+    CHECK(TimeOf("Noon") == "12:00");
+    CHECK(TimeOf("midnight") == "00:00");
+    CHECK(TimeOf("0:00") == "00:00");
+    CHECK(TimeOf("23:59:59") == "23:59:59");
+}
+
+TEST_CASE("ParseTimeInput: blank is empty, not an error") {
+    for (const char* text : {"", "   "}) {
+        const TimeParse p = ParseTimeInput(text);
+        CHECK(p.Empty);
+        CHECK_FALSE(p.Ok);
+        CHECK_FALSE(p.Message.IsError());
+    }
+}
+
+TEST_CASE("ParseTimeInput: text that is not a time says which way it is wrong") {
+    for (const char* text : {"9:3", "14:", ":30", "14:30:", "14:30:1", "1:2:3:4", "soon", "pm", "12345", "1234567",
+                             "123:00", "-1", "9h5", "14:30h", "9:30 xm", "14:h30"}) {
+        INFO(text);
+        const TimeParse p = ParseTimeInput(text);
+        CHECK_FALSE(p.Ok);
+        CHECK(p.Message.Id == ParseMessageId::TimeUnrecognised);
+        CHECK(p.Message.Arg == text);
+    }
+    for (const char* text : {"24:00", "14:60", "14:30:60", "13 pm", "0 am", "2575"}) {
+        INFO(text);
+        const TimeParse p = ParseTimeInput(text);
+        CHECK_FALSE(p.Ok);
+        CHECK(p.Message.Id == ParseMessageId::TimeOutOfRange);
+    }
+}
+
 TEST_CASE("DescribeParseMessage: every id has text, with its argument substituted and no stray specifier") {
     EnglishGuard english;
     CHECK(DescribeParseMessage(ParseMessage()).empty());

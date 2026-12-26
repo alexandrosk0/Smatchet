@@ -30,9 +30,9 @@ EXE="${SMATCHET_EXE:-build/ninja-ui-test-msvc/Smatchet.exe}"
 PY="${PYTHON:-python}"
 TEST_PORT="${SMATCHET_TEST_PORT:-58815}"
 # imgui_test_engine's filter is substring-match with optional ^ / $ / comma —
-# NOT a glob. The file registers two categories: "TrackerFirstRun" (the Preferences
-# first-run surface) and "TextField" (the shared text field, Ui/SmatchetInput.h), so
-# the default filter lists both.
+# NOT a glob. Two categories: "TrackerFirstRun" (the Preferences first-run
+# surface) and "TextField" (the shared text field: tests/ui/text_field.test.cpp, and the
+# Email row in the file above), so the default filter lists both.
 FILTER="${UI_TEST_FILTER:-TrackerFirstRun,TextField}"
 
 if [ ! -f "$EXE" ]; then
@@ -47,8 +47,9 @@ ui_test_require_fresh_exe "$EXE" || exit 2
 ui_test_isolate_home
 
 echo "[test-ui-tracker-first-run-setup] launching ephemeral Smatchet (port $TEST_PORT)..."
-RAW_OUTPUT="$("$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes \
-    --mcp-port="$TEST_PORT" 2>&1 || true)"
+ui_test_capture_or_fail "${UI_TEST_TIMEOUT:-240}" "$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes \
+    --mcp-port="$TEST_PORT" || exit 1
+RAW_OUTPUT="$UI_TEST_OUTPUT"
 
 echo "$RAW_OUTPUT" | tail -40
 

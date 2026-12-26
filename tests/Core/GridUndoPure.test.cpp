@@ -347,3 +347,39 @@ TEST_CASE("History: a change that landed out of view keeps the value it expects 
     REQUIRE(h.TakeNewest("p", out, Stack::Redo) == History::TakeResult::Taken);
     CHECK(out.Changes[0].AfterDisplay == "Open");
 }
+
+TEST_CASE("History: the newest bulk entry is found under newer single edits, with its size and pending state") {
+    History h;
+    CHECK(h.PeekNewestBulk("p") == nullptr);
+    Entry bulkEntry = One("p", "A-1", "a", "b");
+    bulkEntry.BulkJobId = 7;
+    bulkEntry.Changes.push_back(Change("A-2", "summary", "c", "d"));
+    const std::uint64_t id = h.Push(std::move(bulkEntry));
+    h.Push(One("p", "A-3", "e", "f"));
+    h.Push(One("q", "A-4", "g", "h"));
+
+    REQUIRE(h.PeekNewestBulk("p") != nullptr);
+    CHECK(h.PeekNewestBulk("p")->Id == id);
+    CHECK(h.PeekNewestBulk("q") == nullptr);
+    CHECK(h.StepPending(id));
+    CHECK(h.StepIssueCount(id) == 2);
+    h.MarkLanded(id, "A-1", "summary", "b");
+    h.MarkLanded(id, "A-2", "summary", "d");
+    CHECK_FALSE(h.StepPending(id));
+    CHECK_FALSE(h.StepPending(9999));
+    CHECK(h.StepIssueCount(9999) == 0);
+}
+
+TEST_CASE("History: a step has a bulk edit when any entry of its group is one") {
+    History h;
+    Entry bulkEntry = One("p", "A-1", "a", "b");
+    bulkEntry.BulkJobId = 7;
+    h.BeginGroup();
+    h.Push(std::move(bulkEntry));
+    const std::uint64_t mixed = h.Push(One("p", "A-2", "c", "d"));
+    h.EndGroup();
+    const std::uint64_t alone = h.Push(One("p", "A-3", "e", "f"));
+    CHECK(h.StepHasBulk(mixed));
+    CHECK_FALSE(h.StepHasBulk(alone));
+    CHECK_FALSE(h.StepHasBulk(9999));
+}

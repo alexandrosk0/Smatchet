@@ -20,12 +20,17 @@ struct TrackerConfig;
 namespace smatchet {
 namespace ai {
 
-// Cloud providers OpenAi and Anthropic are pinned to their canonical host over
-// https unless the user granted the per-provider custom-endpoint consent via
-// cfg.AiAllowCustomEndpoint*. Local / OpenAI-compat providers — Ollama and
-// DeepSeek — stay unpinned and proxy-friendly through the permissive
-// EndpointPolicy defaults.
+// Cloud providers OpenAi, Anthropic and DeepSeek are pinned to their canonical host
+// over https, and the local providers (Ollama native + OpenAI-compatible) to this
+// machine, unless the user granted the custom-endpoint consent via
+// cfg.AiAllowCustomEndpoint*.
 pure::EndpointPolicy EndpointPolicyForProvider(const TrackerConfig& cfg, AiProvider provider);
+
+// The base URL a provider uses when none is set, or when the set one is refused.
+// Empty for OpenAi and Anthropic, whose clients have their own default. DeepSeek and
+// the OpenAI-compatible local server share the OpenAI client, so for them an empty URL
+// would send their key and prompt to OpenAI.
+std::string DefaultBaseUrlFor(AiProvider provider);
 
 } // namespace ai
 } // namespace smatchet

@@ -165,6 +165,42 @@ bool ReadAnswersForCacheKey(const TrackerConfig& cfg, const std::string& key) {
     return CacheBackendKeyKind(key) == "Jira" || ConfigNamesCacheKeySite(cfg, key);
 }
 
+std::string QueuedAccountMark(const TrackerConfig& cfg, const std::string& key) {
+    if (CacheBackendKeyKind(key) != "Linear") {
+        return std::string();
+    }
+    const std::string apiKey = TrimCopyAsciiWhitespace(cfg.LinearApiKey);
+    return apiKey.empty() ? std::string("none") : hashing::Sha256Hex(apiKey).substr(0, kAccountHashHexChars);
+}
+
+std::string QueuedCreateAccountMark(const TrackerConfig& cfg, const std::string& key) {
+    return TrimCopyAsciiWhitespace(cfg.LinearTeamId).empty() ? QueuedAccountMark(cfg, key) : std::string();
+}
+
+std::string QueuedSiteHoldReason(const TrackerConfig& cfg, const std::string& key) {
+    if (CacheBackendKeyKind(key) == "Jira" || ConfigNamesCacheKeySite(cfg, key)) {
+        return std::string();
+    }
+    return "Waiting: this was written for " + DescribeCacheBackendKey(key) + ", but the settings name another site.";
+}
+
+std::string QueuedWriteHoldReason(const TrackerConfig& cfg, const std::string& key, const std::string& storedMark) {
+    const std::string site = QueuedSiteHoldReason(cfg, key);
+    if (!site.empty() || QueuedAccountMark(cfg, key) == storedMark) {
+        return site;
+    }
+    if (storedMark.empty()) {
+        if (!TrimCopyAsciiWhitespace(cfg.LinearTeamId).empty()) {
+            return std::string();
+        }
+        return "Waiting: this was saved without a record of its Linear account, so it cannot be sent safely. Discard "
+               "it and write it again.";
+    }
+    return "Waiting: this was written with another Linear API key, which may belong to another workspace. Switch back "
+           "to that key to send it, or discard it and write it again. A comment's full text is in its issue's "
+           "comments window.";
+}
+
 std::vector<std::string> ConfiguredCacheBackendKeys(const TrackerConfig& cfg,
                                                     const std::vector<std::string>& paneKeys) {
     std::vector<std::string> keys;

@@ -38,8 +38,10 @@
 #include "Ui/CachedProjectsPure.h"   // RemoveForgottenProjects (a stale read must not resurrect a Forget)
 #include "Ui/ActionKeysPure.h"       // KeyboardStamp (which window had the keyboard on the last frame)
 #include "Ui/BulkFieldEditPure.h"    // BulkFieldEditJob (the bulk field-edit jobs of this session)
+#include "Ui/BulkImportStatusPure.h" // SetAsideHandoffs (rows already sent that the import preview does not show)
 #include "Ui/DialogScopeState.h"     // the keyboard state of the bulk confirm dialog and the bulk picker
 #include "Ui/GridUndoPure.h"         // History (the grid's undoable cell writes)
+#include "Ui/SavedToastRunPure.h"    // SavedToastRun (what the "saved" toast stands for)
 #include "Ui/LinkGestureSession.h"   // Session (the Jira link gesture's stages and first-fetch watches)
 #include "SmatchetFocusRequest.h"
 #include "SmatchetWindowExpand.h"
@@ -154,15 +156,20 @@ struct PendingFieldEdit {
     /// An edit that could not be saved goes back to the draft store under them (KeepUnsavedLongTextEdit).
     std::string LongTextDraftScope;
     std::string LongTextDraftBase;
-    /// Original scalar DISPLAY value (CachedTicket::GetFieldValue) at edit-commit time — the
+    /// Original scalar DISPLAY value (CachedTicket::GetFieldValue) the edit was made from — the
     /// scalar twin of OriginalRichValue. Persisted with the offline queue entry so replay can
     /// detect a concurrent server change for non-rich fields (base vs re-fetched display). Empty
     /// for rich fields (which use OriginalRichValue) and for edits with no captured base. ADR-0016.
     std::string OriginalValue;
     /// True when OriginalValue is a CAPTURED scalar base (even if blank), distinguishing a genuinely
     /// empty captured base from "no base captured" so replay still conflict-checks it. Set at the
-    /// QueueEdit choke point for scalar edits; stays false for rich edits. See ADR-0016.
+    /// QueueEdit choke point for scalar edits, and by a long-text save when the tracker had no rich value; stays
+    /// false for an edit with a rich base. See ADR-0016.
     bool HasOriginalValue = false;
+    /// The display value the edit replaces, when a refresh changed the cell under its open editor: OriginalValue is
+    /// then older, and an undo puts this one back. Only read when HasReplacedValue is set. Never persisted.
+    std::string ReplacedValue;
+    bool HasReplacedValue = false;
     /// The pane the edit was made in, latched when its pane enqueues it (#2260): the edit is sent to,
     /// queued for and applied in that pane even if focus moves first. Empty = the focused pane at dispatch.
     PendingActionTarget Target;
@@ -198,12 +205,14 @@ struct BulkEditPopupRequest {
     // Draw-time state, rebuilt when the popup opens.
     smatchet::grid::bulk::BulkFieldEditJob Preview; ///< rows with before-values and pre-flight skips; no values yet
     smatchet::grid::bulk::BulkMode Mode = smatchet::grid::bulk::BulkMode::Replace;
-    std::vector<std::string> Picked;           ///< multi-value fields: the ticked option ids
-    std::vector<std::string> PendingValues;    ///< the values waiting for the confirm step
-    bool Clear = false;                        ///< the pending apply clears the field
-    std::string FreeText;                      ///< date / text / number / duration fields: the typed value ("" clears)
-    smatchet::ui::DialogScopeState Scope;      ///< the picker dialog's keyboard state (Esc cancels, the caret returns)
-    std::vector<std::string> LabelSuggestions; ///< labels fields: every label seen in the pane's tickets
+    std::vector<std::string> Picked;        ///< multi-value fields: the ticked option ids
+    std::vector<std::string> PendingValues; ///< the values waiting for the confirm step
+    bool Clear = false;                     ///< the pending apply clears the field
+    std::string FreeText;                   ///< date / text / number / duration fields: the typed value ("" clears)
+    smatchet::ui::DialogScopeState Scope;   ///< the picker dialog's keyboard state (Esc cancels, the caret returns)
+    smatchet::ui::DialogScopeState ConfirmScope; ///< the confirm step's, a dialog of its own
+    std::vector<std::string> LabelSuggestions;   ///< labels fields: the labels offered, refreshed while open
+    std::vector<std::string> LabelProjectKeys;   ///< labels fields: the projects the selected rows are in
     /// The status field only: one transitions query per row the job will touch, taken when the popup opens (project,
     /// issue type and current status of the row), so the picker offers the moves every one of them allows.
     std::vector<TransitionsQuery> StatusQueries;
@@ -1323,6 +1332,8 @@ struct UiDrawSession {
     /// Grid cell writes that can be undone (Ui/GridUndoPure.h), and the pane target + field behind each entry.
     smatchet::grid::undo::History gridUndo;
     std::map<std::uint64_t, GridUndoContext> gridUndoContext;
+    /// The "saved" toast that is up and the saved edits it stands for (Ui/SavedToastRunPure.h).
+    smatchet::grid::SavedToastRun savedToastRun;
     BulkEditPopupRequest bulkEditPopupRequest;
     PendingBulkConfirm pendingBulkConfirm;
     bool hasInFlightEdit = false;
@@ -1387,7 +1398,9 @@ struct UiDrawSession {
      *  after SetKeyboardFocusHere runs, or when the draft is cancelled / discarded. */
     bool newIssueFocusSummaryPending = false;
     IssueDraft newIssueDraft;
-    std::unordered_map<std::string, std::vector<char>> newIssueDraftEditBufs;
+    /** The text of each draft field whose input has drawn, live while the user types. Read it as a C string: the
+     *  description's is NUL-padded to a fixed size. */
+    std::unordered_map<std::string, std::string> newIssueDraftEditBufs;
     std::future<IssueCreateResult> newIssueCreateFuture;
     bool newIssueCreateInFlight = false;
     std::vector<std::string> newIssueMissingFieldIds;
@@ -1422,6 +1435,14 @@ struct UiDrawSession {
     std::vector<std::future<IssueCreateResult>> bulkImportFutureGraveyard;
     size_t bulkImportCompleted = 0;
     bool bulkImportRunning = false;
+    // New source text (a file, the clipboard, another format) waits for the window to parse it.
+    bool bulkImportParsePending = false;
+    // The source text was edited after the preview was made from it.
+    bool bulkImportPreviewStale = false;
+    // The source text was replaced; its box drops the text it was editing at its next draw.
+    bool bulkImportSourceReplaced = false;
+    // Rows already sent that the current preview does not show, so that a later parse does not send them again.
+    smatchet::ui::bulkimport::SetAsideHandoffs bulkImportSetAside;
     std::string bulkImportError;
     bool bulkImportWasOpen = false;
 

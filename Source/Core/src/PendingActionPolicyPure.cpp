@@ -4,6 +4,7 @@
 #include "AttachmentStagingPure.h"
 #include "Json/BoundedJsonParse.h"
 #include "JsonParseUtil.h"
+#include "Ui/MarkdownMentionPure.h"
 
 #include <nlohmann/json.hpp>
 
@@ -41,6 +42,8 @@ std::string TrimmedLf(const std::string& text) {
     return lf.substr(first, lf.find_last_not_of(" \t\n") - first + 1);
 }
 
+constexpr const char* kQueuedAccountKey = "queuedAccount";
+
 // Payloads carry user-typed text: replace invalid UTF-8 instead of throwing.
 std::string DumpPayload(const nlohmann::json& payload) {
     return payload.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
@@ -56,7 +59,7 @@ bool ParsePayloadObject(const std::string& json, nlohmann::json& out) {
 // The WorklogAdd payload keys and the fields they carry: the one mapping both directions use.
 struct WorklogField {
     const char* Key;
-    std::string WorklogActionPayload::* Member;
+    std::string WorklogActionPayload::*Member;
 };
 const WorklogField kWorklogFields[] = {
     {"timeSpent", &WorklogActionPayload::TimeSpent},
@@ -146,7 +149,11 @@ std::string NormalizeCommentForDedupe(const std::string& text) {
 
 bool CommentAlreadyPosted(const std::vector<TrackerIssueComment>& fetched, const std::string& body,
                           std::int64_t queuedAtSec) {
-    const std::string wanted = NormalizeCommentForDedupe(body);
+    // A tracker gives a mention back as the person's name (Jira) or as their login (GitHub), never as the token.
+    const std::string wanted = NormalizeCommentForDedupe(smatchet::ui::mention::DowngradeMentionTokens(body));
+    const std::string wantedLogins = NormalizeCommentForDedupe(
+        smatchet::ui::mention::RewriteMentionTokens(body, [](const std::string& /*plainName*/, const std::string& id,
+                                                             char /*next*/, std::string& out) { out += id; }));
     const std::string wantedRaw = wanted.empty() ? TrimmedLf(body) : std::string();
     if (wanted.empty() && wantedRaw.empty()) {
         return false;
@@ -155,7 +162,14 @@ bool CommentAlreadyPosted(const std::vector<TrackerIssueComment>& fetched, const
         if (c.CreatedAtSec < queuedAtSec - kCommentDedupeWindowSec) {
             continue;
         }
-        if (wanted.empty() ? TrimmedLf(c.Body) == wantedRaw : NormalizeCommentForDedupe(c.Body) == wanted) {
+        if (wanted.empty()) {
+            if (TrimmedLf(c.Body) == wantedRaw) {
+                return true;
+            }
+            continue;
+        }
+        const std::string posted = NormalizeCommentForDedupe(c.Body);
+        if (posted == wanted || (!wantedLogins.empty() && posted == wantedLogins)) {
             return true;
         }
     }
@@ -171,6 +185,20 @@ std::string BuildCommentActionPayload(const std::string& body, std::int64_t crea
         payload["awaitStaged"] = awaitStagedIds;
     }
     return DumpPayload(payload);
+}
+
+std::string WithQueuedAccount(const std::string& payloadJson, const std::string& mark) {
+    nlohmann::json parsed;
+    if (mark.empty() || !ParsePayloadObject(payloadJson, parsed)) {
+        return payloadJson;
+    }
+    parsed[kQueuedAccountKey] = mark;
+    return DumpPayload(parsed);
+}
+
+std::string QueuedAccountOf(const std::string& payloadJson) {
+    nlohmann::json parsed;
+    return ParsePayloadObject(payloadJson, parsed) ? JsonStringFieldOr(parsed, kQueuedAccountKey) : std::string();
 }
 
 bool ParseCommentAwaitStaged(const std::string& json, std::vector<std::string>& outIds) {

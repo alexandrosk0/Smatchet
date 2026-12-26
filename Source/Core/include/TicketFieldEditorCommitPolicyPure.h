@@ -4,7 +4,7 @@
 #include <cstring>
 
 // Pure commit-vs-cancel policy for the inline cell text editor (RenderTextInlineEdit in
-// TicketFieldEditor.cpp), split out so both platform branches are unit-testable on the desktop
+// TicketFieldEditor_InlineText.cpp), split out so both platform branches are unit-testable on the desktop
 // test build (no ImGui, no platform macro - caller passes the compile-time isMobile value).
 // WS4 item 16: desktop commits an inline edit on focus-loss (click-away), but imgui_impl_android
 // maps neither Back nor any touch gesture to ImGuiKey_Escape, so the desktop Escape-cancel guard
@@ -39,19 +39,18 @@ inline bool ShouldCommitInlineFieldEdit(bool explicitSubmit, bool deactivated, b
     return deactivated; // desktop: commit a real change on focus-loss (click-away)
 }
 
-// DR23 — true when the value loaded into the inline editor's fixed buffer was truncated on seed
-// (the stored value is at least the buffer's capacity, so its tail was dropped). The inline cell
-// editor rounds the stored value through a fixed char[N]; committing that truncated copy would
-// silently overwrite the tracker field, destroying the untruncated tail. The caller ANDs this into
-// the commit gate to refuse a truncated commit (the value is preserved intact) and surface a
-// warning, keeping the single-line hard cap. `bufferCapacity` is sizeof(buffer) — the truncation
-// happens when the stored value needs the full capacity (value size >= capacity, since one byte is
-// the NUL terminator). Pure — unit-testable without ImGui.
+// DR23 — true when the value loaded into the inline duration editor's fixed buffer was truncated on seed
+// (the stored value is at least the buffer's capacity, so its tail was dropped). That editor
+// rounds the stored value through a fixed char[N] (a plain text cell uses a std::string); committing that truncated
+// copy would silently overwrite the tracker field, destroying the untruncated tail. The caller ANDs this into the
+// commit gate to refuse a truncated commit (the value is preserved intact) and surface a warning, keeping the
+// single-line hard cap. `bufferCapacity` is sizeof(buffer): one byte is the NUL terminator, so a value as long as the
+// capacity is already cut. Pure — unit-testable without ImGui.
 inline bool InlineEditLoadedTruncated(std::size_t originalValueSize, std::size_t bufferCapacity) {
     return bufferCapacity > 0 && originalValueSize >= bufferCapacity;
 }
 
-// #2600 — a rejected value the user typed is reseeded into the inline editor's fixed buffer only when
+// #2600 — a rejected value the user typed is reseeded into the inline duration editor's fixed buffer only when
 // it fits whole (size < capacity, one byte is the NUL). A longer one is never seeded cut short: a
 // truncated seed differs from the edit's start value, so Enter / click-away would commit it and
 // silently drop the tail of what the user entered (possibly mid-UTF-8 sequence). Returns true and

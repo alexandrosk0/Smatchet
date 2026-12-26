@@ -24,6 +24,10 @@ struct ParsedIssueKey {
     std::int64_t Number = 0;
 };
 
+/// True for text that can stand as an owner or repository name in a request path: letters, digits, '-', '_' and '.',
+/// but not "." or "..", which would move the request to another path.
+bool IsGitHubNameSegment(const std::string& name);
+
 /// Parse a canonical GitHub issue key of the form `owner/repo#N` (e.g.
 /// `alexandrosk0/Smatchet#42`). Strict — exactly one `/` separates owner from
 /// repo, exactly one `#` separates repo from number, the number is a positive
@@ -134,6 +138,15 @@ Result<std::int64_t, std::string> ParseIso8601ToUnixSec(const std::string& iso86
 /// `updatedIso` falls back to the created value ("never edited"). Never throws.
 void ParseIso8601CreatedUpdated(const std::string& createdIso, const std::string& updatedIso,
                                 std::int64_t& outCreatedSec, std::int64_t& outUpdatedSec);
+
+/// Whether `text` can be a GitHub login: up to 39 letters, digits, `-` and `_`, not starting with a
+/// separator, and not an account id of the shape Jira, Linear or Plane uses.
+bool IsGitHubLogin(const std::string& text);
+
+/// Every mention token in `markdown` outside code -> `@login`, with a space where the neighbouring text would stop
+/// GitHub from reading exactly that login. An id that is no login is written as the name without its `@`, so nobody
+/// else is notified. Text without tokens is returned unchanged, so converting twice is harmless.
+std::string MentionTokensToLogins(const std::string& markdown);
 
 } // namespace github
 } // namespace smatchet

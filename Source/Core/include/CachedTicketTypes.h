@@ -92,7 +92,7 @@ struct PendingFieldEditRecord {
     /// before replaying (base=this, mine=FieldsPayloadJson, theirs=server). Empty for
     /// non-ADF fields and edits queued before this field was introduced.
     std::string OriginalRichValue;
-    /// Original scalar DISPLAY value (CachedTicket::GetFieldValue) at edit-commit time — the
+    /// Original scalar DISPLAY value (CachedTicket::GetFieldValue) the edit was made from — the
     /// scalar twin of OriginalRichValue. Used by `TickOfflineFieldEdits` to detect a concurrent
     /// server change for non-rich fields (base=this vs theirs=re-fetched display) via
     /// OfflineFieldConflictPolicy::ServerMovedFromBase. Empty for rich fields and for edits
@@ -109,7 +109,7 @@ struct PendingFieldEditRecord {
     bool HasMergeConflict = false;
     /// JSON blob populated when HasMergeConflict is true. Top-level `kind` ∈ {text, scalar,
     /// unverified} selects the conflict category (absent = legacy rich "text"); the rich `text`
-    /// shape additionally carries `richKind` ∈ {adf, html} for reconversion. See ADR-0016 /
+    /// shape additionally carries `richKind` ∈ {adf, html, markdown} for reconversion. See ADR-0016 /
     /// docs/plans/rich-text-editing-v2-remaining.md.
     std::string ConflictContextJson;
     int Attempts = 0;

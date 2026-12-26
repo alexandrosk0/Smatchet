@@ -7,6 +7,7 @@
 #include "Logger.h"
 #include "Json/BoundedJsonParse.h"
 #include "JsonParseUtil.h"
+#include "Tracker/GitHubNativeFieldFamilyPure.h"
 #include "Tracker/StatusOptionMergePure.h"
 
 #include <algorithm>
@@ -693,6 +694,16 @@ bool LoadSnapshotFromRootLocked(nlohmann::json& root, const std::string& cacheKe
         for (TrackerField& field : outFields) {
             if (field.Id == "status") {
                 smatchet::statusoptions::MergeSameNameStatusOptions(field);
+            }
+        }
+    }
+
+    // A snapshot saved before the built-in GitHub fields had a family would keep refusing offline edits until the
+    // next catalog fetch, which a machine that starts offline does not make.
+    if (resolvedKey.rfind("GitHub", 0) == 0) {
+        for (TrackerField& field : outFields) {
+            if (field.Family == TrackerFieldFamily::Unknown) {
+                field.Family = smatchet::github::NativeFieldFamily(field.Id);
             }
         }
     }

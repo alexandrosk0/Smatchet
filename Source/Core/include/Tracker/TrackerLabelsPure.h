@@ -1,20 +1,18 @@
 #ifndef SMATCHET_TRACKER_LABELS_PURE_H
 #define SMATCHET_TRACKER_LABELS_PURE_H
 
-#include "CachedTicketTypes.h"
 #include "FilterDropdown.h"
 
-#include <memory>
 #include <string>
 #include <vector>
 
 /**
  * Pure-logic helpers lifted from TrackerLabelsEditor.cpp's anonymous namespace so they can
- * be unit-tested without ImGui / AppController. Implementations are
+ * be unit-tested without ImGui / AppController / CachedTicket. Implementations are
  * byte-identical to the originals (control flow + comparator preserved); the only change
  * is namespace + linkage.
  *
- * No ImGui, no cpr, no SQLite, no AppController. Stdlib + StringUtil + the CachedTicket POD only.
+ * No ImGui, no cpr, no SQLite, no AppController. Stdlib + StringUtil only.
  *
  * Owner: TrackerLabelsEditor (UI) — pure helpers live here.
  * Test surface: tests/Core/TrackerLabelsPure.test.cpp.
@@ -60,27 +58,6 @@ std::vector<std::string> SortAndUniqueLabels(std::vector<std::string> values);
 void AppendCsvLabels(std::vector<std::string>& out, const std::string& csv);
 
 /**
- * The labels in use across a tickets snapshot, sorted and de-duplicated: the suggestions of an open labels
- * combo. Reading them walks every cached ticket, so the result is kept until the snapshot changes. It holds
- * the snapshot weakly, so a closed pane's tickets are not kept alive. Not thread-safe (UI thread only).
- */
-class SnapshotLabelPool {
-  public:
-    using Snapshot = std::shared_ptr<const std::vector<CachedTicket>>;
-
-    /// The pooled labels plus those of `currentValue` (a label just added may not be in the snapshot yet).
-    std::vector<std::string> SuggestionsFor(const Snapshot& tickets, const std::string& currentValue);
-
-    /// How many times the snapshot was walked (tests).
-    int RebuildCount() const { return rebuildCount_; }
-
-  private:
-    std::weak_ptr<const std::vector<CachedTicket>> source_;
-    std::vector<std::string> pooled_;
-    int rebuildCount_ = 0;
-};
-
-/**
  * Labels are cached and edited as comma-joined text, so a label with a comma in its own name comes back from
  * an edit as its parts. This puts such labels back together before the set is written.
  *
@@ -109,6 +86,12 @@ bool EditCutsKnownLabel(const std::vector<std::string>& known, const std::vector
 
 /// The reason shown when an edit is refused for `label`.
 std::string UnclearLabelError(const std::string& label);
+
+/**
+ * The project whose labels an issue takes, read from its key: "owner/repo#12" -> "owner/repo", "PROJ-7" -> "PROJ".
+ * "" for a key that names no project (a UUID).
+ */
+std::string LabelProjectOfIssueKey(const std::string& issueKey);
 
 /// What ApplyLabelEvent did to the set.
 enum class LabelEventOutcome { Unchanged, Added, Removed };

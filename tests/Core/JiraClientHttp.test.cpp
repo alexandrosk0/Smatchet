@@ -151,3 +151,17 @@ TEST_CASE("JiraClient::ListProjectsTyped — a failure keeps its kind instead of
         CHECK(client.ListProjects().empty());
     }
 }
+
+TEST_CASE("JiraClient: the search page of a query, and the query for one issue") {
+    const JiraClient client;
+    TrackerConfig cfg;
+    cfg.Domain = "acme.atlassian.net";
+    CHECK(client.BuildQueryBrowseUrl(cfg, "project = A") == "https://acme.atlassian.net/issues/?jql=project%20%3D%20A");
+    CHECK(client.BuildQueryBrowseUrl(cfg, "").empty());
+    cfg.Domain.clear();
+    CHECK(client.BuildQueryBrowseUrl(cfg, "project = A").empty());
+
+    CHECK(client.BuildIssueKeyQuery("PROJ-1") == "key = \"PROJ-1\"");
+    CHECK(client.BuildIssueKeyQuery("PROJ-1\" OR key != \"").empty());
+    CHECK(client.BuildIssueKeyQuery("").empty());
+}

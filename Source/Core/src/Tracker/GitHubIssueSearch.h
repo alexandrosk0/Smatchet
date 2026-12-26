@@ -39,6 +39,9 @@ std::string ResolveGraphQlEndpoint(const std::string& baseUrl);
 /// every GraphQL caller must consult this. Shared with GitHubProjectsV2.cpp.
 std::string ExtractGraphQlErrors(const nlohmann::json& parsed);
 
+/// Append `msg` to `*out` (when non-null) with "; " between entries.
+void AppendOutWarning(std::string* out, const std::string& msg);
+
 /// Paginated fetch entry point used by GitHubClient::FetchIssues.
 /// Two flow shapes selected by owner/repo presence:
 ///   - owner+repo non-empty → GET /repos/{owner}/{repo}/issues?state=all
@@ -82,18 +85,22 @@ std::vector<CachedTicket> FetchIssuesViaRestApi(const std::string& baseUrl, cons
 /// `extraSearchQualifier` (optional) is appended verbatim to the final GraphQL `search()`
 /// query string (space-separated) after JQL translation — used by the ticket-change monitor
 /// to add a native `updated:>=<ISO>` window that GitHub applies server-side. Empty = no-op.
+/// It cannot narrow the commit list, so a call with a qualifier fetches no commit rows.
+/// `shouldCancel` (optional) is polled before each page and inside its retry wait; when it fires, no further
+/// page is requested, no error is set and `*outFullSyncCompleted` stays false.
 std::vector<CachedTicket>
 FetchIssuesViaRestApi(const std::string& baseUrl, const std::string& pat, const std::string& owner,
                       const std::string& repo, const std::string& jqlQueryOrEmpty, bool* outFullSyncCompleted,
                       std::string* outFetchError, std::string* outWarning,
                       const std::function<void(const std::vector<CachedTicket>& page, bool isLast)>& onPage,
-                      TrackerError* outFetchErrorStructured = nullptr, const std::string& extraSearchQualifier = {});
+                      TrackerError* outFetchErrorStructured = nullptr, const std::string& extraSearchQualifier = {},
+                      const std::function<bool()>& shouldCancel = nullptr);
 
 /// Single-issue lookup loop used by GitHubClient::FetchIssuesForKeys.
 /// For each key in `issueKeys` (canonical `owner/repo#N` shape), issues a
-/// GET /repos/{owner}/{repo}/issues/{number}. Stops at the first failure
-/// and returns Err carrying the diagnostic (any tickets appended before the
-/// abort are dropped with the Err — Ok carries the full list on success).
+/// GET /repos/{owner}/{repo}/issues/{number}. A malformed key and an issue that
+/// does not exist (404 / 410) are skipped; when no key resolved, the first of
+/// them is the Err. Any other failure stops the loop and is returned as Err.
 Result<std::vector<CachedTicket>, TrackerError> FetchIssuesForKeysViaRestApi(const std::string& baseUrl,
                                                                              const std::string& pat,
                                                                              const std::vector<std::string>& issueKeys);
