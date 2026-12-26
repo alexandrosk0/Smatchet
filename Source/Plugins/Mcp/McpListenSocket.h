@@ -12,9 +12,7 @@ namespace smatchet {
 namespace mcp {
 
 /// One server per port, for httplib's `set_socket_options`. httplib's defaults (SO_REUSEPORT on Linux, SO_REUSEADDR on
-/// Windows) let a second process bind a port that is being served, so a bind would not mean that this server owns it,
-/// and calls with their token could reach the other one. SO_REUSEADDR on POSIX only skips the wait for closed
-/// connections.
+/// Windows) would let a second process bind it. SO_REUSEADDR on POSIX only skips the wait for closed connections.
 inline void OwnPortExclusively(socket_t sock) {
     const int on = 1;
 #if defined(_WIN32)

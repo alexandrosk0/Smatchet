@@ -1,5 +1,5 @@
-// Two servers on one port, on every platform: the second must fail instead of silently sharing the calls. The plugin's
-// own port tests are POSIX-only (McpPluginLifecycle.posix.test.cpp), and Windows needs a different socket option.
+// Two servers on one port, on every platform: the second must fail to bind. The plugin's own port tests
+// are POSIX-only (McpPluginLifecycle.posix.test.cpp), and Windows needs a different socket option.
 
 #include "McpListenSocket.h"
 
