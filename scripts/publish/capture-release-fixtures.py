@@ -536,6 +536,15 @@ def capture(args):
     work = os.path.abspath(args.work)
     if os.path.exists(work) and os.listdir(work):
         raise CaptureError("--work must be an empty or missing directory: %s" % work)
+    # The build records paths under the work directory, so the directory ends up in the set. A component that is
+    # the account or machine name is refused here whatever its length; the scan's needles skip short names.
+    names = {os.environ.get(key, "").lower()
+             for key in ("USERNAME", "USER", "LOGNAME", "COMPUTERNAME", "HOSTNAME", "USERDOMAIN")} - {""}
+    parts = [part.lower() for part in re.split(r"[\\/]+", work) if part]
+    named = sorted(names.intersection(parts))
+    if named:
+        raise CaptureError("--work is recorded in the set and must not name an account or machine (%s): %s"
+                           % (", ".join(named), work))
     fixture = os.path.abspath(args.input)
     if not os.path.isfile(fixture):
         raise CaptureError("capture input not found: %s" % fixture)
@@ -800,7 +809,7 @@ def main(argv):
     cap = commands.add_parser("capture", help="capture one release's fixture set (Windows)")
     cap.add_argument("--version", required=True, help="release tag, e.g. v0.7.0")
     cap.add_argument("--out", required=True, help="directory that receives <version>/")
-    cap.add_argument("--work", required=True, help="empty scratch directory (neutral path; it is scanned for)")
+    cap.add_argument("--work", required=True, help="empty scratch directory; its path is recorded in the set, so it must not name a person, machine or client")
     cap.add_argument("--input", required=True, help="Linear fixture JSON the released build loads")
     cap.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""), help="owner/name to download from")
     cap.add_argument("--zip", help="a portable zip already on disk, instead of downloading")
