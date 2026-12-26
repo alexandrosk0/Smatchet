@@ -1,0 +1,452 @@
+#!/usr/bin/env python3
+"""upgrade_matrix_stub.py -- a stand-in installer, app and uninstaller for tests/bats/release_upgrade_matrix.bats.
+
+scripts/publish/upgrade-matrix.py drives real Smatchet installers and builds on Windows. The bats
+cases run it on any machine against this stub, which behaves like the builds in the ways the
+matrix depends on:
+
+  install    copies an "app" into $LOCALAPPDATA/Programs/Smatchet, registers an uninstaller
+             (a JSON file standing in for the registry), keeps a list of what it installed.
+  app        `--ephemeral --mcp-port N`: serves the command endpoint, syncs from and replays
+             its queue to the tracker over real HTTP, and keeps config, views, panes, layout
+             and a SQLite cache. A version below 1.0 is an OLD build: its cache sits in the
+             working directory under the tracker key "Jira". From 1.0 on it is a CURRENT
+             build: the cache is in the user-data directory, an old cache beside the exe is
+             imported once, and the rows are re-keyed to "Jira@site".
+  uninstall  removes what the installers listed, and nothing else.
+
+STUB_FAULT names one deliberate defect (see FAULTS); each bats weakening case sets one and
+asserts that the matrix reports it. The faults hit current builds unless they say otherwise.
+"""
+
+import base64
+import json
+import os
+import shutil
+import sqlite3
+import sys
+import threading
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+FAULTS = (
+    "lose-ticket", "lose-queued", "change-payload", "dead-on-import", "split-keys", "replay-differs",
+    "replay-twice", "reset-layout", "lose-view", "lose-config", "exit-nonzero", "draft-command",
+    "install-fails", "uninstall-deletes-user-data", "uninstall-leaves-exe", "old-destroys-queue",
+    "no-queue", "hooks-overwritten", "install-noop", "replay-reversed", "uninstall-leaves-shortcut",
+    "uninstall-leaves-registration", "uninstall-deletes-legacy-cache", "stamp-changed", "focus-changed",
+    "add-queued", "lose-user-file", "old-drops-view", "old-deletes-cache", "old-sends-queue-changed", "no-log",
+)
+FAULT = os.environ.get("STUB_FAULT", "")
+assert FAULT == "" or FAULT in FAULTS, FAULT
+DB = "Smatchet_LocalCache.sqlite"
+LOCAL = os.environ["LOCALAPPDATA"]
+INSTALL_DIR = os.path.join(LOCAL, "Programs", "Smatchet")
+USER_DATA = os.path.join(LOCAL, "Smatchet")
+REGISTRY = os.environ["UPGRADE_MATRIX_REGISTRY_FILE"]
+SHORTCUT = os.path.join(os.environ["APPDATA"], "Microsoft", "Windows", "Start Menu", "Programs", "Smatchet.lnk")
+INSTALLED_LIST = os.path.join(INSTALL_DIR, "unins000.dat")
+PROGRAM_FILES = ("Smatchet.exe", "unins000.exe", "payload.dll", "resources/font.ttf")
+HOOKS = "Scripts/SmatchetHooks.lua"
+# The matrix must start nothing that came out of a release with a CI credential in its environment.
+LEAKED = sorted(name for name in os.environ if name in ("GH_TOKEN", "GITHUB_TOKEN", "ACTIONS_RUNTIME_TOKEN"))
+
+
+def is_current(version):
+    return int(version.split(".")[0]) >= 1
+
+
+def write(path, text, executable=False):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(text)
+    if executable:
+        os.chmod(path, 0o755)
+
+
+def read_json(path, default):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return default
+
+
+# --------------------------------------------------------------------------- installer and uninstaller
+
+
+def install(version):
+    if FAULT == "install-fails" and version == os.environ.get("STUB_FAULT_VERSION", version):
+        return 3
+    if FAULT == "install-noop" and is_current(version) and os.path.exists(os.path.join(INSTALL_DIR, "Smatchet.exe")):
+        return 0  # reports success and installs nothing
+    me = os.path.abspath(__file__)
+    launcher = "#!/bin/sh\nexec '%s' '%s' %%s \"$@\"\n" % (sys.executable, me)
+    write(os.path.join(INSTALL_DIR, "Smatchet.exe"), launcher % ("app --version " + version), executable=True)
+    write(os.path.join(INSTALL_DIR, "unins000.exe"), launcher % "uninstall", executable=True)
+    write(os.path.join(INSTALL_DIR, "payload.dll"), "payload of %s\n" % version)
+    write(os.path.join(INSTALL_DIR, "resources", "font.ttf"), "font\n")
+    listed = set(read_json(INSTALLED_LIST, []))
+    listed.update(PROGRAM_FILES)
+    hooks = os.path.join(INSTALL_DIR, HOOKS)
+    if is_current(version):
+        if FAULT == "hooks-overwritten" or not os.path.exists(hooks):  # a current installer never replaces or uninstalls the user's scripts
+            write(hooks, "-- hooks\n")
+    else:
+        write(hooks, "-- hooks\n")  # an old installer overwrites them and lists them for removal
+        listed.add(HOOKS)
+    write(INSTALLED_LIST, json.dumps(sorted(listed)))
+    write(REGISTRY, json.dumps({"UninstallString": '"%s"' % os.path.join(INSTALL_DIR, "unins000.exe"),
+                                "DisplayVersion": version}))
+    write(SHORTCUT, "shortcut\n")
+    return 0
+
+
+def uninstall():
+    listed = read_json(INSTALLED_LIST, [])
+    for name in listed:
+        if FAULT == "uninstall-leaves-exe" and name == "Smatchet.exe":
+            continue
+        try:
+            os.remove(os.path.join(INSTALL_DIR, name))
+        except OSError:
+            pass
+    for path in (INSTALLED_LIST, SHORTCUT, REGISTRY):
+        if (FAULT, path) in (("uninstall-leaves-shortcut", SHORTCUT), ("uninstall-leaves-registration", REGISTRY)):
+            continue
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    if FAULT == "uninstall-deletes-user-data":
+        shutil.rmtree(USER_DATA, ignore_errors=True)
+    if FAULT == "uninstall-deletes-legacy-cache":
+        try:
+            os.remove(os.path.join(INSTALL_DIR, DB))
+        except OSError:
+            pass
+    for directory, _, _ in sorted(os.walk(INSTALL_DIR), reverse=True):
+        try:
+            os.rmdir(directory)
+        except OSError:
+            pass
+    return 0
+
+
+# --------------------------------------------------------------------------- the app
+
+
+class App:
+    def __init__(self, version, port):
+        self.version = version
+        self.current = is_current(version)
+        self.port = port
+        self.token = os.environ["SMATCHET_MCP_SPAWN_TOKEN"]
+        self.log_path = os.environ.get("SMATCHET_DEBUG_LOG", "")
+        os.makedirs(USER_DATA, exist_ok=True)
+        self.config_path = os.path.join(USER_DATA, "smatchet_config.json")
+        self.config = read_json(self.config_path, {})
+        self.config.setdefault("read_only_mode", True)
+        self.config.setdefault("layout_schema_version", 10)
+        self.views = read_json(os.path.join(USER_DATA, "smatchet_views.json"),
+                               [{"id": "default_view", "name": "Default View", "jql": "assignee=currentUser()",
+                                 "fields": ["summary", "status"]}])
+        self.panes = read_json(os.path.join(USER_DATA, "smatchet_panes.json"),
+                               {"focused": "main", "panes": [{"id": "main", "title": "Main", "viewId": "default_view"}]})
+        self.key = "Jira"
+        if self.current and self.config.get("domain"):
+            self.key = "Jira@" + urllib.parse.urlsplit(self.config["domain"]).hostname
+        self.db_path = os.path.join(USER_DATA if self.current else os.getcwd(), DB)
+        self.open_cache()
+        self.log("Logger file sink: %s" % self.log_path)
+        if not self.current:
+            write(os.path.join(USER_DATA, "smatchet_field_catalog_cache.json"), "{}\n")
+        self.apply_faults_on_start()
+        self.save()
+        self.replay()
+        self.sync()
+
+    def log(self, text):
+        if self.log_path and not (FAULT == "no-log" and self.current):
+            with open(self.log_path, "a", encoding="utf-8") as handle:
+                handle.write(text + "\n")
+
+    def open_cache(self):
+        legacy = os.path.join(INSTALL_DIR, DB)
+        imported = False
+        if self.current and not os.path.exists(self.db_path) and os.path.exists(legacy):
+            shutil.copyfile(legacy, self.db_path)  # the one-time import of an old build's cache
+            imported = True
+        self.db = sqlite3.connect(self.db_path, check_same_thread=False)
+        self.db.executescript(
+            "CREATE TABLE IF NOT EXISTS tickets_v2 (backend_key TEXT NOT NULL, id TEXT NOT NULL, summary TEXT, "
+            "status TEXT, PRIMARY KEY(backend_key, id));"
+            "CREATE TABLE IF NOT EXISTS pending_creates (id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT NOT NULL, "
+            "backend_key TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT, created_at TEXT);"
+            "CREATE TABLE IF NOT EXISTS pending_creates_dead (dead_id INTEGER PRIMARY KEY AUTOINCREMENT, original_id "
+            "INTEGER, payload TEXT, backend_key TEXT, terminal_reason TEXT);")
+        if self.current and self.key != "Jira":
+            self.db.execute("UPDATE tickets_v2 SET backend_key = ? WHERE backend_key = 'Jira'", (self.key,))
+            only_first = " AND id = (SELECT MIN(id) FROM pending_creates)" if FAULT == "split-keys" else ""
+            self.db.execute("UPDATE pending_creates SET backend_key = ? WHERE backend_key = 'Jira'" + only_first,
+                            (self.key,))
+        if imported:
+            first = self.db.execute("SELECT id FROM pending_creates ORDER BY id LIMIT 1").fetchone()
+            if FAULT == "lose-ticket":
+                self.db.execute("DELETE FROM tickets_v2 WHERE id = (SELECT MIN(id) FROM tickets_v2)")
+            if first and FAULT == "lose-queued":
+                self.db.execute("DELETE FROM pending_creates WHERE id = ?", first)
+            if first and FAULT == "change-payload":
+                self.db.execute("UPDATE pending_creates SET payload = replace(payload, 'Task', 'Bug') WHERE id = ?", first)
+            if first and FAULT == "add-queued":
+                self.db.execute("INSERT INTO pending_creates (payload, backend_key, created_at) "
+                                "SELECT payload, backend_key, created_at FROM pending_creates WHERE id = ?", first)
+            if first and FAULT == "dead-on-import":
+                self.db.execute("INSERT INTO pending_creates_dead (original_id, payload, backend_key, terminal_reason) "
+                                "SELECT id, payload, backend_key, 'max_attempts' FROM pending_creates WHERE id = ?", first)
+                self.db.execute("DELETE FROM pending_creates WHERE id = ?", first)
+        self.db.commit()
+
+    def apply_faults_on_start(self):
+        if not self.current:
+            if FAULT == "old-destroys-queue":
+                newer = os.path.join(USER_DATA, DB)
+                if os.path.exists(newer):  # an old build "repairing" a cache it does not understand
+                    other = sqlite3.connect(newer)
+                    other.execute("DELETE FROM pending_creates")
+                    other.commit()
+                    other.close()
+            newer = os.path.join(USER_DATA, DB)
+            if FAULT == "old-drops-view" and os.path.exists(newer):
+                self.views = self.views[:1]
+            if FAULT == "old-deletes-cache" and os.path.exists(newer):
+                os.remove(newer)
+            if FAULT == "old-sends-queue-changed" and os.path.exists(newer):
+                other = sqlite3.connect(newer)  # an old build that finds the newer queue and sends it its own way
+                for row_id, payload in other.execute("SELECT id, payload FROM pending_creates ORDER BY id").fetchall():
+                    draft = json.loads(payload)
+                    try:
+                        self.http("POST", "/rest/api/3/issue", {"fields": {
+                            "issuetype": {"name": "Bug"}, "project": {"key": draft["projectKey"]},
+                            "summary": draft["fields"]["summary"]}})
+                    except (OSError, ValueError):
+                        continue
+                    other.execute("DELETE FROM pending_creates WHERE id = ?", (row_id,))
+                other.commit()
+                other.close()
+            return
+        if FAULT == "reset-layout" and len(self.panes["panes"]) > 1:
+            self.log("SmatchetUI: LayoutSchemaVersion 9 < 10 — resetting layout to VS shell default.")
+            self.panes = {"focused": "main", "panes": self.panes["panes"][:1]}
+        if FAULT == "stamp-changed" and self.config.get("domain"):
+            self.config["layout_schema_version"] = 11
+        if FAULT == "focus-changed" and len(self.panes["panes"]) > 1:
+            self.panes["focused"] = "main"
+        if FAULT == "lose-user-file":
+            try:
+                os.remove(os.path.join(USER_DATA, "smatchet_field_catalog_cache.json"))
+            except OSError:
+                pass
+        if FAULT == "lose-view":
+            self.views = self.views[:1]
+        if FAULT == "lose-config" and self.config.get("domain"):
+            self.config["log_min_level"] = "info"
+
+    def save(self):
+        write(self.config_path, json.dumps(self.config, indent=1))
+        write(os.path.join(USER_DATA, "smatchet_views.json"), json.dumps(self.views, indent=1))
+        write(os.path.join(USER_DATA, "smatchet_panes.json"), json.dumps(self.panes, indent=1))
+        lines = ["[Window][Log]", "Pos=0,0", "DockId=0x0000000A,1", ""]
+        for pane in self.panes["panes"]:
+            lines += ["[Window][%s###pane_%s]" % (pane["title"], pane["id"]), "Pos=0,0", "DockId=0x00000002,0", ""]
+        lines += ["[Docking][Data]", "DockSpace ID=0x08BD597D", ""]
+        write(os.path.join(USER_DATA, "imgui.ini"), "\n".join(lines))
+        write(os.path.join(USER_DATA, "instance.json"), json.dumps({"pid": os.getpid(), "port": self.port}))
+
+    def http(self, method, path, body=None):
+        domain = self.config.get("domain")
+        if not domain or self.config.get("tracker_type") != "Jira":
+            raise OSError("no tracker configured")
+        credentials = "%s:%s" % (self.config.get("email", ""), os.environ.get("SMATCHET_TRACKER_TOKEN", ""))
+        request = urllib.request.Request(
+            domain + path, data=None if body is None else json.dumps(body).encode("utf-8"), method=method,
+            headers={"Authorization": "Basic " + base64.b64encode(credentials.encode()).decode(),
+                     "Content-Type": "application/json", "Accept": "application/json"})
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(request, timeout=5) as response:
+            return json.loads(response.read().decode("utf-8"))
+
+    def sync(self):
+        try:
+            found = self.http("GET", "/rest/api/3/search/jql?jql=" + urllib.parse.quote(self.config.get("jql", "")))
+        except (OSError, ValueError):
+            return False
+        self.db.execute("DELETE FROM tickets_v2 WHERE backend_key = ?", (self.key,))
+        for issue in found["issues"]:
+            self.db.execute("INSERT INTO tickets_v2 VALUES (?, ?, ?, ?)",
+                            (self.key, issue["key"], issue["fields"]["summary"], issue["fields"]["status"]["name"]))
+        self.db.commit()
+        return True
+
+    def replay(self):
+        rows = self.db.execute("SELECT id, payload FROM pending_creates WHERE backend_key = ? ORDER BY id",
+                               (self.key,)).fetchall()
+        if self.current and FAULT == "replay-reversed":
+            rows.reverse()
+        for row_id, payload in rows:
+            draft = json.loads(payload)
+            body = {"fields": {"issuetype": {"name": draft["issueTypeName"]}, "project": {"key": draft["projectKey"]},
+                               "summary": draft["fields"]["summary"]}}
+            if self.current and FAULT == "replay-differs":
+                body["fields"]["labels"] = ["added-by-the-new-build"]
+            try:
+                for _ in range(2 if self.current and FAULT == "replay-twice" else 1):
+                    self.http("POST", "/rest/api/3/issue", body)
+            except (OSError, ValueError) as error:
+                self.db.execute("UPDATE pending_creates SET attempts = attempts + 1, last_error = ? WHERE id = ?",
+                                (str(error), row_id))
+                continue
+            self.db.execute("DELETE FROM pending_creates WHERE id = ?", (row_id,))
+        self.db.commit()
+
+    def tickets(self):
+        self.sync()
+        rows = self.db.execute("SELECT id, summary, status FROM tickets_v2 WHERE backend_key = ? ORDER BY id",
+                               (self.key,)).fetchall()
+        return {"items": [{"id": r[0], "summary": r[1], "status": r[2]} for r in rows]}
+
+    def pending(self):
+        rows = self.db.execute("SELECT id, attempts, payload FROM pending_creates WHERE backend_key = ? ORDER BY id",
+                               (self.key,)).fetchall()
+        return {"creates": {"items": [{"id": r[0], "attempts": r[1], "payload": r[2]} for r in rows], "total": len(rows)},
+                "fieldEdits": {"items": [], "total": 0}}
+
+    def run(self, name, args):
+        """Returns the command's data, or raises ValueError(code) for a refusal."""
+        if name == "app.version":
+            return {"version": self.version}
+        if name == "config.get":
+            return {"readOnlyMode": self.config["read_only_mode"], "trackerType": self.config.get("tracker_type", "Jira"),
+                    "domain": self.config.get("domain", ""), "email": self.config.get("email", ""),
+                    "jqlQuery": self.config.get("jql", ""), "logMinLevel": self.config.get("log_min_level", "info")}
+        if name == "config.set":
+            keys = {"readOnlyMode": "read_only_mode", "trackerType": "tracker_type", "domain": "domain", "email": "email",
+                    "jqlQuery": "jql", "logMinLevel": "log_min_level"}
+            value = args["value"]
+            self.config[keys[args["key"]]] = {"true": True, "false": False}.get(value, value)
+            self.save()
+            return {"written": True}
+        if name == "tickets.list_active":
+            return self.tickets()
+        if name == "sync.incremental":
+            return {"triggered": True}
+        if name == "view.create":
+            view = {"id": args["name"].lower().replace(" ", "_"), "name": args["name"], "jql": args.get("jql", ""),
+                    "fields": ["summary", "status"]}
+            self.views.append(view)
+            self.save()
+            return dict(view, created=True)
+        if name == "view.list":
+            return {"items": self.views}
+        if name == "pane.new":
+            pane_id = "pane_%d" % (len(self.panes["panes"]) + 1)
+            self.panes["panes"].append({"id": pane_id, "title": "Pane", "viewId": args.get("view", "default_view")})
+            self.panes["focused"] = pane_id
+            self.save()
+            return {"requested": True}
+        if name == "pane.rename":
+            for pane in self.panes["panes"]:
+                if pane["id"] == args["id"]:
+                    pane["title"] = args["title"]
+            self.save()
+            return {"id": args["id"], "title": args["title"]}
+        if name == "pane.list":
+            return {"items": [dict(p, focused=p["id"] == self.panes["focused"]) for p in self.panes["panes"]],
+                    "focusedId": self.panes["focused"]}
+        if name == "ticket.create":
+            if args.get("__confirm") is not True:
+                raise ValueError("confirm-required")
+            if self.config["read_only_mode"] or FAULT == "no-queue":
+                raise ValueError("Failed to queue offline create.")
+            payload = {"attachments": [], "fields": {"summary": args["summary"]}, "issueTypeId": "",
+                       "issueTypeName": "Task", "parentKey": "", "projectKey": args["projectKey"]}
+            cursor = self.db.execute(
+                "INSERT INTO pending_creates (payload, backend_key, created_at) VALUES (?, ?, '2026-01-01 00:00:00')",
+                (json.dumps(payload, ensure_ascii=False), self.key))
+            self.db.commit()
+            return {"queued": True, "offlineId": cursor.lastrowid}
+        if name == "offline.list_pending":
+            return self.pending()
+        if name == "offline.prune_dead":
+            dead = self.db.execute("SELECT COUNT(*) FROM pending_creates_dead").fetchone()[0]
+            return {"wouldDo": {"deadCreates": dead, "deadFieldEdits": 0}}
+        if name == "app.quit":
+            return {"requested": True}
+        raise ValueError("unknown-command")
+
+
+def serve(app):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def reply(self, status, value):
+            payload = json.dumps(value).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def authorised(self):
+            if self.headers.get("X-Smatchet-Token") == app.token:
+                return True
+            self.reply(401, {})
+            return False
+
+        def do_GET(self):
+            if not self.authorised():
+                return
+            names = ["app.version", "config.get", "config.set", "tickets.list_active", "view.create", "view.list",
+                     "pane.new", "pane.list", "pane.rename", "ticket.create", "offline.list_pending", "app.quit"]
+            if FAULT == "draft-command":
+                names.append("draft.save")
+            self.reply(200, {"tools": [{"name": name} for name in names]})
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            if not self.authorised():
+                return
+            try:
+                envelope = {"ok": True, "command": body["name"], "data": app.run(body["name"], body.get("arguments") or {})}
+            except ValueError as error:
+                envelope = {"ok": False, "command": body["name"], "error": {"code": "handler-error", "message": str(error)}}
+            self.reply(200, {"content": [{"type": "text", "text": json.dumps(envelope)}]})
+            if body["name"] == "app.quit" and envelope["ok"]:
+                threading.Thread(target=self.server.shutdown).start()
+
+    HTTPServer(("127.0.0.1", app.port), Handler).serve_forever()
+    app.db.close()
+    return 3 if FAULT == "exit-nonzero" and app.current and app.config.get("domain") else 0
+
+
+def main(argv):
+    role = argv[0]
+    if LEAKED:
+        sys.stderr.write("stub %s: started with a CI credential in its environment: %s\n" % (role, ", ".join(LEAKED)))
+        return 9
+    if role == "install":
+        return install(argv[argv.index("--version") + 1])
+    if role == "uninstall":
+        return uninstall()
+    if role == "app":
+        version = argv[argv.index("--version") + 1]
+        assert "--ephemeral" in argv, argv
+        return serve(App(version, int(argv[argv.index("--mcp-port") + 1])))
+    raise SystemExit("unknown role %r" % role)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

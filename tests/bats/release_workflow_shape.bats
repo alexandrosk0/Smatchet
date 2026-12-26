@@ -45,17 +45,71 @@ _lint() { run python3 "$LINT" --root "$T"; }
 }
 
 @test "publish no longer waiting for the shipped-package tests is refused" {
-    _swap "$RELEASE" "needs: [prove-commit, release, verify-shipped, verify-release-tests]" "needs: [prove-commit, release, verify-release-tests]"
+    _swap "$RELEASE" "needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade]" "needs: [prove-commit, release, verify-release-tests, verify-upgrade]"
     _lint
     [ "$status" -eq 1 ]
     [[ "$output" == *'job `publish` does not need `verify-shipped`'* ]]
 }
 
 @test "publish no longer waiting for prove-commit or the Release/LTO tests is refused" {
-    _swap "$RELEASE" "needs: [prove-commit, release, verify-shipped, verify-release-tests]" "needs: [release, verify-shipped]"
+    _swap "$RELEASE" "needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade]" "needs: [release, verify-shipped]"
     _lint
     [ "$status" -eq 1 ]
     [[ "$output" == *'`prove-commit`'*'`verify-release-tests`'* ]]
+}
+
+@test "publish no longer waiting for the upgrade matrix is refused (R3)" {
+    _swap "$RELEASE" "needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade]" "needs: [prove-commit, release, verify-shipped, verify-release-tests]"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `publish` does not need `verify-upgrade`'* ]]
+}
+
+@test "an upgrade matrix that can be skipped, or whose failure is ignored, is refused (R3)" {
+    _swap "$RELEASE" "    name: Upgrade from the published releases" "    name: Upgrade from the published releases
+    if: \${{ needs.prove-commit.outputs.publish == 'true' }}"
+    _swap "$RELEASE" "      - name: Upgrade from each published release, then downgrade once" "      - name: Upgrade from each published release, then downgrade once
+        continue-on-error: true"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'gate job `verify-upgrade` has an `if`'* ]]
+    [[ "$output" == *'step `Upgrade from each published release, then downgrade once` has `continue-on-error`'* ]]
+}
+
+@test "an upgrade matrix replaced by a no-op, or whose verdict is thrown away, is refused (R3)" {
+    _swap "$RELEASE" '          python scripts/publish/upgrade-matrix.py "${matrix_args[@]}"' '          python scripts/publish/upgrade-matrix.py "${matrix_args[@]}" || true'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-upgrade` no longer has the line `python scripts/publish/upgrade-matrix.py'* ]]
+}
+
+@test "an upgrade matrix shrunk to fewer releases is refused (R3)" {
+    _swap "$RELEASE" '"$RUNNER_TEMP/upgrade-matrix" --releases 3 --min-releases 2 --disposable-machine' '"$RUNNER_TEMP/upgrade-matrix" --releases 3 --min-releases 1 --disposable-machine'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-upgrade` no longer has the line `matrix_args=(run --candidate-installer'* ]]
+}
+
+@test "an upgrade matrix that no longer insists on the latest release on a publishing run is refused (R3)" {
+    _swap "$RELEASE" '          if [ "$PARAM_PUBLISH" = "true" ]; then matrix_args+=(--expect-latest); fi' '          if false; then matrix_args+=(--expect-latest); fi'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-upgrade` no longer has the line `if [ "$PARAM_PUBLISH" = "true" ]; then matrix_args+=(--expect-latest); fi`'* ]]
+}
+
+@test "an upgrade matrix run on another installer than the one built, or without the build, is refused (R3)" {
+    _swap "$RELEASE" "          (cd out/release/assets && sha256sum --check --strict SHA256SUMS.txt)
+          installer=" "          installer="
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-upgrade` no longer has the line `(cd out/release/assets && sha256sum --check --strict SHA256SUMS.txt)`'* ]]
+    cp "$REPO_ROOT/.github/workflows/release.yml" "$RELEASE"
+    _swap "$RELEASE" "    name: Upgrade from the published releases
+    needs: [prove-commit, release]" "    name: Upgrade from the published releases
+    needs: [prove-commit]"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-upgrade` does not need `release`'* ]]
 }
 
 @test "publish running after a failed gate (always()) is refused" {
@@ -164,9 +218,9 @@ _lint() { run python3 "$LINT" --root "$T"; }
 
 @test "write-all permissions on a job is a finding, not a crash" {
     _swap "$RELEASE" "    name: Make the release public
-    needs: [prove-commit, release, verify-shipped, verify-release-tests]" "    name: Make the release public
+    needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade]" "    name: Make the release public
     permissions: write-all
-    needs: [prove-commit, release, verify-shipped, verify-release-tests]"
+    needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade]"
     run python3 - "$RELEASE" <<'PY'
 import sys
 path = sys.argv[1]

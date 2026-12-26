@@ -12,7 +12,8 @@ telling the truth:
     * the gate jobs always run: no `if` (a step may have `if: always()`, nothing else), no
       `continue-on-error`, on the job or on a step;
     * the lines that do the gating are there word for word (PINNED_LINES): the gate call and
-      its mode selection, the two R2 script calls, `ctest`, `--draft` on every published build,
+      its mode selection, the two R2 script calls, `ctest`, the R3 upgrade matrix call with the
+      number of releases it covers, `--draft` on every published build,
       the tag and tested-files checks before the release is made public;
     * every later job needs `prove-commit` and checks out the commit id it resolved;
     * every action is pinned by a full commit id, no expression is written into a `run:` script
@@ -48,8 +49,8 @@ except ImportError:  # pragma: no cover - reported, not worked around
     sys.stderr.write("release-workflow-lint: PyYAML is required (pip install pyyaml)\n")
     sys.exit(2)
 
-GATE_JOBS = ("prove-commit", "release", "verify-shipped", "verify-release-tests")
-ALWAYS_RUN_JOBS = ("prove-commit", "verify-shipped", "verify-release-tests")
+GATE_JOBS = ("prove-commit", "release", "verify-shipped", "verify-release-tests", "verify-upgrade")
+ALWAYS_RUN_JOBS = ("prove-commit", "verify-shipped", "verify-release-tests", "verify-upgrade")
 PROVEN_SHA = "${{ needs.prove-commit.outputs.sha }}"
 PR_ONLY_CANCEL = "${{ github.event_name == 'pull_request' }}"
 STATUS_FUNCTIONS = re.compile(r"\b(always|failure|cancelled|success)\s*\(")
@@ -99,6 +100,17 @@ PINNED_LINES = {
         "cmake --preset ninja-publish-ui-test-msvc",
         "cmake --build --preset ninja-publish-ui-test-msvc",
         "bash scripts/publish/run-release-ui-suite.sh --exe build/ninja-publish-ui-test-msvc/Smatchet.exe",
+    ],
+    # R3. `--releases 3` is the reviewed size of the matrix and `--min-releases` its floor (a release list
+    # that comes back shorter fails); `--disposable-machine` is not a gate, it is
+    # the script's guard against a developer's profile, and without it the script refuses to run.
+    "verify-upgrade": [
+        "set -euo pipefail",
+        "(cd out/release/assets && sha256sum --check --strict SHA256SUMS.txt)",
+        'matrix_args=(run --candidate-installer "$installer" --repo "$GITHUB_REPOSITORY" --work '
+        '"$RUNNER_TEMP/upgrade-matrix" --releases 3 --min-releases 2 --disposable-machine --candidate-tag "$PARAM_TAG")',
+        'if [ "$PARAM_PUBLISH" = "true" ]; then matrix_args+=(--expect-latest); fi',
+        'python scripts/publish/upgrade-matrix.py "${matrix_args[@]}"',
     ],
     "publish": [
         "set -euo pipefail",
@@ -260,10 +272,11 @@ def lint_release(workflow, problems):
             problems.append("release.yml: job `%s` does not need `prove-commit`" % name)
     if needs_of(jobs["prove-commit"]):
         problems.append("release.yml: job `prove-commit` must not wait for another job")
-    if "release" not in needs_of(jobs["verify-shipped"]):
-        problems.append("release.yml: job `verify-shipped` does not need `release` (it tests what that job built)")
+    for name in ("verify-shipped", "verify-upgrade"):
+        if "release" not in needs_of(jobs[name]):
+            problems.append("release.yml: job `%s` does not need `release` (it tests what that job built)" % name)
 
-    for name in ("release", "verify-shipped", "verify-release-tests", "publish"):
+    for name in ("release", "verify-shipped", "verify-release-tests", "verify-upgrade", "publish"):
         checkouts = [step for step in steps_of(jobs[name]) if str(step.get("uses", "")).startswith("actions/checkout@")]
         if not checkouts:
             problems.append("release.yml: job `%s` has no checkout step" % name)

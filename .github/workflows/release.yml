@@ -20,7 +20,7 @@ name: Release
 # and why Trusted Signing is the SmartScreen-reputation path, are in
 # scripts/publish/SIGNING.md.
 #
-# Two gates stand between a tag and a public release (scripts/publish/SIGNING.md,
+# Three gates stand between a tag and a public release (scripts/publish/SIGNING.md,
 # "What a release run checks"):
 #
 #   R1, job prove-commit: the tagged commit is released only when every other
@@ -34,9 +34,20 @@ name: Release
 #   as a draft; the packages in it are then tested as they are (file lists
 #   against the previous release, install, launch, command-line probes,
 #   scenarios and screenshots on DX12), and ctest plus the UI suite run on a
-#   Release/LTO sibling build with the test code compiled in. Only the last
-#   job, publish, makes the draft public, and only when every job before it
-#   succeeded. A failed check leaves a draft that was never visible.
+#   Release/LTO sibling build with the test code compiled in.
+#
+#   R3, job verify-upgrade: each of the newest published releases is installed
+#   from its own installer, creates data with its own commands (settings, a
+#   view, a pane, cached issues, queued creates), and is then upgraded with the
+#   installer built by this run. The data must be intact, the queue must replay
+#   with the requests the old build sends, the layout must not be reset, and
+#   the uninstaller must remove the program and leave the data. One row
+#   downgrades to the newest published release and back
+#   (scripts/publish/upgrade-matrix.py).
+#
+#   Only the last job, publish, makes the draft public, and only when every
+#   job before it succeeded. A failed check leaves a draft that was never
+#   visible.
 #
 # release-github.sh refuses to --publish a tag that doesn't match the
 # CMakeLists.txt SmatchetApp VERSION (smatchet_version_tag) — bump the
@@ -837,13 +848,75 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: "1"
         run: bash scripts/publish/run-release-ui-suite.sh --exe build/ninja-publish-ui-test-msvc/Smatchet.exe
 
+  # R3: what a user of a published release gets when they install this one over
+  # it. The script downloads the newest published installers itself, installs
+  # for the runner's own user and deletes that user's Smatchet data between
+  # rows (--disposable-machine), so it has a runner to itself. A release that
+  # cannot be downloaded or installed, or a build that cannot create the data,
+  # fails the job: there is no flag that skips a row.
+  verify-upgrade:
+    name: Upgrade from the published releases
+    needs: [prove-commit, release]
+    runs-on: windows-2022
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          ref: ${{ needs.prove-commit.outputs.sha }}
+          persist-credentials: false
+
+      - name: Download the release assets built by this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: smatchet-release-${{ needs.prove-commit.outputs.tag }}
+          path: out/release/assets
+
+      - name: Upgrade from each published release, then downgrade once
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PARAM_TAG: ${{ needs.prove-commit.outputs.tag }}
+          PARAM_PUBLISH: ${{ needs.prove-commit.outputs.publish }}
+        run: |
+          set -euo pipefail
+          # The installer under test is the file the release job built, not a look-alike.
+          (cd out/release/assets && sha256sum --check --strict SHA256SUMS.txt)
+          installer="$(find out/release/assets -maxdepth 1 -type f -name '*windows-setup.exe' ! -name '*arm64*')"
+          # --min-releases is how many published releases are known to exist, up to
+          # --releases: fewer found is a failure. Raise it to 3 after the next release.
+          matrix_args=(run --candidate-installer "$installer" --repo "$GITHUB_REPOSITORY" --work "$RUNNER_TEMP/upgrade-matrix" --releases 3 --min-releases 2 --disposable-machine --candidate-tag "$PARAM_TAG")
+          # A release tag names the version the candidate must report; a dry
+          # run on a commit id has no version to compare with.
+          if [[ "$PARAM_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+            matrix_args+=(--candidate-version "${PARAM_TAG#v}")
+          fi
+          # A publishing run upgrades from the latest published release and
+          # refuses when the approved-changes file still names an older one.
+          if [ "$PARAM_PUBLISH" = "true" ]; then matrix_args+=(--expect-latest); fi
+          python scripts/publish/upgrade-matrix.py "${matrix_args[@]}"
+
+      - name: Upload the matrix report and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verify-upgrade-logs-${{ needs.prove-commit.outputs.tag }}
+          path: |
+            ${{ runner.temp }}/upgrade-matrix/
+            !${{ runner.temp }}/upgrade-matrix/installers/
+          if-no-files-found: ignore
+          retention-days: 14
+
   # The only place a release becomes public. `needs` without `always()`: a
   # failed, cancelled or skipped job above leaves this one skipped and the
   # release a draft nobody saw. Do not publish such a draft by hand
   # (scripts/publish/SIGNING.md, "When a release run fails").
   publish:
     name: Make the release public
-    needs: [prove-commit, release, verify-shipped, verify-release-tests]
+    needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade]
     if: ${{ needs.prove-commit.outputs.publish == 'true' && needs.prove-commit.outputs.draft != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15

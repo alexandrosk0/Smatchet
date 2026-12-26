@@ -1,0 +1,1035 @@
+#!/usr/bin/env python3
+"""upgrade-matrix.py -- release gate R3: upgrade from each published release, with real data.
+
+For each of the newest published releases the script runs one ROW on this machine:
+
+    install the old release -> create data with the old build's own commands -> install the
+    candidate over it -> check the data, replay the queued writes, check the layout ->
+    uninstall and check what is gone and what is left.
+
+One more row installs the newest published release over the candidate (a downgrade), checks
+that nothing is destroyed, then installs the candidate again and replays the queue.
+
+The script never builds. The caller hands it the candidate installer; the old installers are
+downloaded with package-contents.py (digest-checked). Every build is driven through its local
+command endpoint, as its own `cmd --spawn` drives it (one hidden instance per session). The
+tracker is a recording stand-in on 127.0.0.1 (lib/recording_jira.py): no real tracker, token
+or user data is involved.
+
+It installs to the per-user install location and uses the default user-data directory, on
+purpose: SMATCHET_USER_DATA would switch off the import of an old build's cache, which is one
+of the upgrade paths under test. Both directories are wiped between rows, so the script
+refuses to start without --disposable-machine.
+
+Everything fails closed. A release that cannot be listed, downloaded or installed, a build
+that cannot create the data, a session that does not exit 0 and a row that did not run are
+failures. There is no flag that skips a row or a check. A difference between two versions
+that is intended goes into EXPECTED_DIFFERENCES below, with its reason, in a reviewed change (the
+comparisons made item by item read it; any other check is changed itself, in the same way).
+
+What each row asserts, and why: the plan `release-gate-r3-upgrade-matrix` under docs/plans/.
+
+Usage:
+  upgrade-matrix.py run --candidate-installer <setup.exe> --repo <owner/name> --work <dir>
+                        --releases <n> --min-releases <m> --disposable-machine [--candidate-tag <tag>]
+                        [--candidate-version <v>] [--baseline-tag <tag>] [--expect-latest]
+
+Exit: 0 every row passed · 1 a row failed or did not run · 2 bad usage.
+"""
+
+import argparse
+import contextlib
+import importlib.util
+import json
+import os
+import re
+import secrets
+import shutil
+import sqlite3
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def _load(name, relative):
+    """Imports a sibling script by path: the publish scripts have hyphenated file names."""
+    spec = importlib.util.spec_from_file_location(name, os.path.join(HERE, relative))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# Starting and driving a released build is R4's code (release fixtures); it is reused, not copied.
+capture = _load("capture_release_fixtures", "capture-release-fixtures.py")
+recording_jira = _load("recording_jira", os.path.join("lib", "recording_jira.py"))
+
+APP_ID_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{6A63A3FA-86B2-4574-B0F6-7C8781B10C0F}_is1"
+SILENT = ("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART")
+DB_NAME = capture.DB_NAME
+FIXTURE_TOKEN = "upgrade-matrix-fixture-token"
+FIXTURE_EMAIL = "fixture@example.invalid"
+PROJECT_KEY = recording_jira.PROJECT_KEY
+VIEW_NAME = "Upgrade matrix view"
+VIEW_JQL = "project = %s ORDER BY created DESC" % PROJECT_KEY
+PANE_TITLE = "Upgrade matrix pane"
+CONTROL_SUMMARY = "Upgrade matrix control create"
+# One plain, one with text outside ASCII: an encoding slip in a migration shows on the second.
+PENDING_SUMMARIES = ("Upgrade matrix queued create one", "Upgrade matrix queued create two \u2014 \u00e9\u00f1\u00fc \u65e5\u672c")
+LUA_MARKER = "-- edited by the upgrade matrix"
+LAYOUT_RESET_LOG = "resetting layout"
+MAX_RELEASES = 10
+CI_SECRET_NAME = re.compile(r"(TOKEN|SECRET|PASSWORD|CREDENTIAL|_KEY$)", re.IGNORECASE)
+INSTALL_TIMEOUT_S = 900
+# Waits that let a build finish something it does on a timer. Fixed on Windows; the bats cases, which run
+# a stub that has no timers, shorten them.
+SETTLE = 1.0 if os.name == "nt" else float(os.environ.get("UPGRADE_MATRIX_SETTLE", "1"))
+VOLATILE_USER_DATA = re.compile(r"(\.lock$|^instance\.json$|\.log$|\.log\.\d+$)")
+
+# Releases that shipped without Scripts/SmatchetHooks.lua, with the reason. For any other release a missing
+# script is a failure: the "an upgrade keeps the user's edit" check must not drop out unseen.
+NO_HOOKS_SCRIPT = {"v0.7.0": "0.7.0's installer did not carry the Lua scripts"}
+
+# (check name, item) -> reason. A comparison leaves these items out. Each entry is a difference
+# between versions that was looked at and found intended; nothing else may differ.
+EXPECTED_DIFFERENCES = {}
+
+
+def clean_environment():
+    """The environment for everything the matrix starts that came out of a release: installers, uninstallers
+    and builds. Nothing that could point a build at a real tracker or profile, and no CI credential."""
+    return {name: value for name, value in os.environ.items()
+            if not name.upper().startswith("SMATCHET_") and not CI_SECRET_NAME.search(name)}
+
+
+class RowAborted(Exception):
+    """The row cannot go on (an install failed, a build did not start). Already recorded as a failed check."""
+
+
+class Row:
+    """One row of the matrix: its checks, in order. A row passes when it ran to its end and no check failed."""
+
+    def __init__(self, name, work):
+        self.name = name
+        self.work = work
+        self.checks = []
+        self.finished = False
+        self.started = time.time()
+        self.seconds = 0.0
+        os.makedirs(work)
+
+    def check(self, name, ok, detail=""):
+        self.checks.append({"name": name, "ok": bool(ok), "detail": detail if not ok else ""})
+        print("[%s] %s: %s%s" % (self.name, "ok" if ok else "FAIL", name, "" if ok or not detail else " -- " + detail))
+        sys.stdout.flush()
+        return bool(ok)
+
+    def require(self, name, ok, detail=""):
+        if not self.check(name, ok, detail):
+            raise RowAborted(name)
+
+    def equal(self, name, before, after, what="the old build's"):
+        """`after` must equal `before`, item by item; EXPECTED_DIFFERENCES items are left out."""
+        problems = []
+        for key in sorted(set(before) | set(after), key=str):
+            if (name, key) in EXPECTED_DIFFERENCES:
+                continue
+            if key not in after:
+                problems.append("%s is gone (was %s)" % (key, _short(before[key])))
+            elif key not in before:
+                continue  # a newer build may add; what a user had must stay
+            elif before[key] != after[key]:
+                problems.append("%s changed from %s to %s" % (key, _short(before[key]), _short(after[key])))
+        return self.check(name, not problems, "%s data differs: %s" % (what, "; ".join(problems)))
+
+    @property
+    def ok(self):
+        return self.finished and bool(self.checks) and all(entry["ok"] for entry in self.checks)
+
+    def report(self):
+        return {"name": self.name, "ok": self.ok, "finished": self.finished, "seconds": round(self.seconds, 1),
+                "checks": self.checks}
+
+
+def _short(value):
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, sort_keys=True)
+    return text if len(text) <= 160 else text[:157] + "..."
+
+
+# --------------------------------------------------------------------------- the machine
+
+
+class Machine:
+    """Where an installed Smatchet lives for the current user, and how it is installed and removed."""
+
+    def __init__(self):
+        local = os.environ.get("LOCALAPPDATA", "")
+        roaming = os.environ.get("APPDATA", "")
+        if not local or not roaming:
+            raise SystemExit("upgrade-matrix: LOCALAPPDATA and APPDATA must be set (a Windows user profile)")
+        self.install_dir = os.path.join(local, "Programs", "Smatchet")
+        self.user_data = os.path.join(local, "Smatchet")
+        self.exe = os.path.join(self.install_dir, "Smatchet.exe")
+        self.uninstaller = os.path.join(self.install_dir, "unins000.exe")
+        self.shortcut = os.path.join(roaming, "Microsoft", "Windows", "Start Menu", "Programs", "Smatchet.lnk")
+
+    def uninstall_entry(self):
+        """The per-user uninstall registration, or None. Off Windows (the bats cases) a JSON file stands in."""
+        if os.name == "nt":
+            import winreg
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, APP_ID_KEY) as key:
+                    entry = {}
+                    for name in ("UninstallString", "DisplayVersion"):
+                        try:
+                            entry[name] = str(winreg.QueryValueEx(key, name)[0])
+                        except OSError:
+                            entry[name] = ""
+                    return entry
+            except OSError:
+                return None
+        path = os.environ.get("UPGRADE_MATRIX_REGISTRY_FILE", "")
+        if not path:
+            raise SystemExit("upgrade-matrix: off Windows, UPGRADE_MATRIX_REGISTRY_FILE must name the stand-in registry")
+        try:
+            return capture.read_json(path)
+        except (OSError, ValueError):
+            return None
+
+    def install(self, installer, log):
+        """Runs an installer silently. Returns its exit code (0 is the only success)."""
+        result = subprocess.run([installer] + list(SILENT) + ["/LOG=" + log], stdin=subprocess.DEVNULL,
+                                env=clean_environment(), timeout=INSTALL_TIMEOUT_S, check=False)
+        return result.returncode
+
+    def uninstall(self):
+        """Runs the registered uninstaller and waits until it is done. Returns False when none is registered."""
+        entry = self.uninstall_entry()
+        if not entry or not entry.get("UninstallString", "").strip():
+            return False
+        subprocess.run([entry["UninstallString"].strip().strip('"')] + list(SILENT), stdin=subprocess.DEVNULL,
+                       env=clean_environment(), timeout=INSTALL_TIMEOUT_S, check=False)
+        # Inno's uninstaller hands over to a temporary copy of itself and returns at once. The key goes first
+        # and unins000.exe last, so both are waited for: a following install must not lose its uninstaller.
+        deadline = time.time() + 120 * SETTLE
+        while time.time() < deadline and (self.uninstall_entry() is not None or _second_phase_running()):
+            time.sleep(1)
+        return True
+
+    def wipe(self):
+        """Removes any installed Smatchet through its own uninstaller, then both directories."""
+        try:
+            self.uninstall()
+        except OSError:
+            pass  # a registration whose uninstaller is gone: reported below as a leftover
+        for directory in (self.install_dir, self.user_data):
+            for _ in range(10):
+                shutil.rmtree(directory, ignore_errors=True)
+                if not os.path.exists(directory):
+                    break
+                time.sleep(1)
+        leftovers = [path for path in (self.install_dir, self.user_data) if os.path.exists(path)]
+        if self.uninstall_entry() is not None:
+            leftovers.append("the uninstall registration")
+        return leftovers
+
+    def installed_files(self):
+        return set(_tree(self.install_dir))
+
+
+def _second_phase_running():
+    """True while Inno's temporary uninstaller copy runs (it carries /SECONDPHASE= on its command line)."""
+    if os.name != "nt":
+        return False
+    query = ("@(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and "
+             "$_.CommandLine -like '*/SECONDPHASE=*' }).Count")
+    try:
+        result = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", query],
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return True  # an unreadable process list counts as "still running": the caller times out, it does not race
+    return result.stdout.decode("ascii", "replace").strip() != "0"
+
+
+def _tree(root):
+    """{relative path with forward slashes: sha256} of every file under root."""
+    files = {}
+    for directory, _, names in os.walk(root):
+        for name in names:
+            path = os.path.join(directory, name)
+            try:
+                files[os.path.relpath(path, root).replace("\\", "/")] = capture.sha256_file(path)
+            except OSError as error:
+                files[os.path.relpath(path, root).replace("\\", "/")] = "unreadable: %s" % error
+    return files
+
+
+# --------------------------------------------------------------------------- one build session
+
+
+class Session:
+    """One hidden instance of the installed build, from start to a clean exit."""
+
+    def __init__(self, row, machine, label, renderer):
+        self.row = row
+        self.label = label
+        self.log_dir = os.path.join(row.work, label)
+        os.makedirs(self.log_dir)
+        self.debug_log = os.path.join(self.log_dir, "smatchet-debug.log")
+        token = secrets.token_hex(16)
+        env = clean_environment()
+        env.update({
+            "SMATCHET_MCP_SPAWN_TOKEN": token,
+            # The only secret a build needs, and it is not one: the stand-in accepts this literal.
+            "SMATCHET_TRACKER_TOKEN": FIXTURE_TOKEN,
+            "SMATCHET_UPDATE_CHECK": "0",
+            "SMATCHET_DEBUG_LOG": self.debug_log,
+        })
+        if renderer:
+            env["SMATCHET_RENDERER"] = renderer
+        # The working directory of the Start Menu shortcut: the builds up to 0.7.0 keep their cache there.
+        try:
+            self.instance = capture.Instance(machine.exe, machine.install_dir, env, self.log_dir, token)
+            self.instance.wait_ready(120)
+        except (capture.CaptureError, OSError) as error:
+            self.close()
+            row.require("%s: the build starts and answers" % label, False, str(error))
+
+    def call(self, command, arguments=None, confirm=False, timeout=120):
+        """Runs a command that must succeed; a failure ends the row."""
+        arguments = dict(arguments or {})
+        if confirm:
+            arguments["__confirm"] = True
+        try:
+            return self.instance.call(command, arguments, required=True, record=True, timeout=timeout)
+        except capture.CaptureError as error:
+            self.row.require("%s: %s" % (self.label, command), False, str(error))
+            return None
+
+    def poll(self, command, arguments, accept, seconds, what):
+        """Repeats a read-only command until `accept(data)` is true. A timeout ends the row."""
+        deadline = time.time() + seconds
+        data = None
+        while time.time() < deadline:
+            data = self.instance.call(command, dict(arguments or {}), record=False)
+            if data is not None and accept(data):
+                return data
+            if self.instance.process.poll() is not None:
+                break
+            time.sleep(1)
+        self.row.require("%s: %s" % (self.label, what), False,
+                         "not within %d s; the last answer was %s" % (seconds, _short(data)))
+        return None
+
+    def tool_names(self):
+        """The build's own command list (GET /mcp/tools/list)."""
+        request = urllib.request.Request("http://127.0.0.1:%d/mcp/tools/list" % self.instance.port,
+                                         headers={"X-Smatchet-Token": self.instance.token})
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        try:
+            with opener.open(request, timeout=30) as response:
+                body = json.loads(response.read().decode("utf-8", errors="replace"))
+        except (OSError, ValueError) as error:
+            self.row.require("%s: the build lists its commands" % self.label, False, str(error))
+        tools = body.get("tools") if isinstance(body, dict) else body
+        if isinstance(body, dict) and isinstance(body.get("result"), dict):
+            tools = body["result"].get("tools")
+        names = sorted(str(tool.get("name")) for tool in tools or [] if isinstance(tool, dict))
+        self.row.require("%s: the build lists its commands" % self.label, bool(names), "the list is empty")
+        return names
+
+    def quit(self):
+        try:
+            self.instance.quit(90)
+            self.row.check("%s: the build exits with code 0" % self.label, True)
+        except capture.CaptureError as error:
+            self.row.require("%s: the build exits with code 0" % self.label, False, str(error))
+        finally:
+            self.close()
+
+    def close(self):
+        instance = getattr(self, "instance", None)
+        if instance is not None:
+            instance.close()
+
+    def log_text(self):
+        try:
+            with open(self.debug_log, "r", encoding="utf-8", errors="replace") as handle:
+                return handle.read()
+        except OSError:
+            return ""
+
+
+@contextlib.contextmanager
+def session(row, machine, label, renderer):
+    current = Session(row, machine, label, renderer)
+    try:
+        yield current
+    finally:
+        current.close()
+
+
+# --------------------------------------------------------------------------- reading state
+
+
+def read_state(current):
+    """What the build itself reports: the user's view of their data."""
+    tickets = {}
+    for item in capture.items_of(current.call("tickets.list_active", {"limit": 200})):
+        if isinstance(item, dict) and "id" in item:
+            tickets[str(item["id"])] = {"summary": item.get("summary"), "status": item.get("status")}
+    views = {}
+    for item in capture.items_of(current.call("view.list", {"limit": 200})):
+        if isinstance(item, dict) and "id" in item:
+            views[str(item["id"])] = {"name": item.get("name"), "jql": item.get("jql"), "fields": item.get("fields")}
+    pane_data = current.call("pane.list") or {}
+    panes = {}
+    for item in capture.items_of(pane_data):
+        if isinstance(item, dict) and "id" in item:
+            panes[str(item["id"])] = {"title": item.get("title"), "viewId": item.get("viewId")}
+    pending = current.call("offline.list_pending", {"limit": 200}) or {}
+    creates = {}
+    for item in capture.items_of(pending.get("creates") if isinstance(pending, dict) else None):
+        if isinstance(item, dict) and "id" in item:
+            creates[str(item["id"])] = _payload(item.get("payload"))
+    edits = capture.items_of(pending.get("fieldEdits") if isinstance(pending, dict) else None)
+    config = current.call("config.get") or {}
+    return {
+        "version": str((current.call("app.version") or {}).get("version", "")),
+        "tickets": tickets,
+        "views": views,
+        "panes": panes,
+        "focused_pane": pane_data.get("focusedId") if isinstance(pane_data, dict) else None,
+        "pending_creates": creates,
+        "pending_field_edits": len(edits),
+        "config": config if isinstance(config, dict) else {},
+    }
+
+
+def _payload(value):
+    """A queued payload as the build lists it: JSON text or already an object."""
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return value
+    return value
+
+
+def cache_databases(machine):
+    """Every cache database on the machine, newest location first: the user-data directory (current builds),
+    then the install directory (the working directory of the builds up to 0.7.0)."""
+    return [path for path in (os.path.join(machine.user_data, DB_NAME), os.path.join(machine.install_dir, DB_NAME))
+            if os.path.isfile(path)]
+
+
+def read_database(path, scratch):
+    """The queue and ticket rows of one cache database, read from a copy so the file itself is never touched."""
+    found = {DB_NAME: ("matrix", path)}
+    if os.path.isfile(path + "-wal"):
+        found[DB_NAME + "-wal"] = ("matrix", path + "-wal")
+    if os.path.exists(scratch):
+        shutil.rmtree(scratch)
+    copy = capture.copy_database_for_reading(found, scratch)
+    connection = sqlite3.connect(copy)
+    connection.row_factory = sqlite3.Row
+    try:
+        tables = [row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")]
+        result = {"path": path, "pending": {}, "dead": {}, "tickets": {}, "keys": set()}
+        for table in tables:
+            if not table.startswith("pending_"):
+                continue
+            rows = [dict(row) for row in connection.execute('SELECT * FROM "%s" ORDER BY rowid' % table)]
+            result["keys"].update(str(row["backend_key"]) for row in rows if "backend_key" in row)
+            result["dead" if table.endswith("_dead") else "pending"][table] = rows
+        if "tickets_v2" in tables:
+            for backend_key, ticket_id in connection.execute("SELECT backend_key, id FROM tickets_v2"):
+                result["tickets"][str(ticket_id)] = str(backend_key)
+        return result
+    finally:
+        connection.close()
+
+
+# What identifies a queued row and what it will send. `attempts` and `last_error` move every time the
+# backend is tried, and `backend_key` is re-keyed once by a current build; both are checked on their own.
+ROW_IDENTITY_SKIP = ("attempts", "last_error", "backend_key", "claimed_by", "claimed_at", "state")
+
+
+def pending_identity(database):
+    rows = {}
+    for table, entries in database["pending"].items():
+        for entry in entries:
+            rows["%s#%s" % (table, entry.get("id"))] = {k: v for k, v in entry.items() if k not in ROW_IDENTITY_SKIP}
+    return rows
+
+
+def dead_count(database):
+    return sum(len(entries) for entries in database["dead"].values())
+
+
+def read_layout(machine):
+    """The parts of the saved layout a reset would change: the schema stamp and which windows are docked."""
+    stamp = None
+    try:
+        stamp = capture.read_json(os.path.join(machine.user_data, "smatchet_config.json")).get("layout_schema_version")
+    except (OSError, ValueError):
+        pass
+    docked = set()
+    window = None
+    try:
+        with open(os.path.join(machine.user_data, "imgui.ini"), "r", encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                line = line.strip()
+                match = re.match(r"^\[Window\]\[(.*)\]$", line)
+                if match:
+                    window = match.group(1)
+                elif line.startswith("["):
+                    window = None
+                elif window and line.startswith("DockId="):
+                    docked.add(window)
+    except OSError:
+        pass
+    return {"layout_schema_version": stamp, "docked": docked}
+
+
+def user_data_files(machine, stable_only):
+    files = _tree(machine.user_data)
+    if stable_only:
+        files = {name: digest for name, digest in files.items() if not VOLATILE_USER_DATA.search(os.path.basename(name))}
+    return files
+
+
+# --------------------------------------------------------------------------- the steps of a row
+
+
+def install_build(row, machine, installer, label, expect_version):
+    log = os.path.join(row.work, "install-%s.log" % re.sub(r"[^A-Za-z0-9.]+", "-", label))
+    try:
+        code = machine.install(installer, log)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        row.require("%s installs" % label, False, str(error))
+    row.require("%s installs" % label, code == 0, "the installer exited with code %s (log: %s)" % (code, log))
+    row.require("%s: Smatchet.exe and unins000.exe are installed" % label,
+                os.path.isfile(machine.exe) and os.path.isfile(machine.uninstaller),
+                "missing under %s" % machine.install_dir)
+    entry = machine.uninstall_entry()
+    row.require("%s: the uninstaller is registered for the user" % label,
+                bool(entry and entry.get("UninstallString")), "no uninstall registration")
+    if expect_version:
+        row.check("%s: the registration names version %s" % (label, expect_version),
+                  entry.get("DisplayVersion") == expect_version, "it names %r" % entry.get("DisplayVersion"))
+
+
+def setup_session(row, machine, label, backend, renderer, expect_version):
+    """Configures the tracker through the build's own config.set. Those keys need a restart, so the build quits."""
+    with session(row, machine, label + " setup", renderer) as current:
+        version = str((current.call("app.version") or {}).get("version", ""))
+        if expect_version:
+            row.require("%s reports version %s" % (label, expect_version), version.lstrip("v") == expect_version,
+                        "it reports %r" % version)
+        draft_commands = [name for name in current.tool_names() if name.startswith("draft.") or name.startswith("drafts.")]
+        row.check("%s: no draft command the data set leaves out" % label, not draft_commands,
+                  "this build can create drafts (%s); add them to the data set of upgrade-matrix.py"
+                  % ", ".join(draft_commands))
+        for key, value in (("readOnlyMode", "false"), ("trackerType", "Jira"), ("domain", backend.url),
+                           ("email", FIXTURE_EMAIL), ("logMinLevel", "debug"), ("jqlQuery", VIEW_JQL)):
+            current.call("config.set", {"key": key, "value": value}, confirm=True)
+        current.quit()
+    return version
+
+
+def wait_synced(current, backend, seconds=180):
+    """Waits until the build lists exactly the stand-in's issues."""
+    wanted = backend.issue_keys()
+    try:
+        capture.wait_for_tickets(current.instance, wanted, seconds)
+    except capture.CaptureError as error:
+        current.row.require("%s: the build syncs the tracker's issues" % current.label, False, str(error))
+    current.row.check("%s: the build syncs the tracker's issues" % current.label, True)
+
+
+def wait_replayed(current, backend, mark, count):
+    """Waits until the tracker received `count` creates since `mark` AND the build lists an empty queue. The
+    empty list alone proves nothing: a build also answers with it while its cache is still opening."""
+    seconds = max(15, int(240 * SETTLE))
+    current.poll("offline.list_pending", {"limit": 200},
+                 lambda data: len(backend.creates_since(mark)) >= count and isinstance(data, dict)
+                 and not capture.items_of(data.get("creates")) and not capture.items_of(data.get("fieldEdits")),
+                 seconds, "the tracker receives %d queued create(s) and the queue is then empty" % count)
+
+
+def queue_create(current, summary):
+    data = current.call("ticket.create", {"projectKey": PROJECT_KEY, "summary": summary, "offline": True}, confirm=True)
+    current.row.require("%s: the build queues %r" % (current.label, summary),
+                        isinstance(data, dict) and data.get("queued") is True, "it answered %s" % _short(data))
+
+
+def create_data(row, machine, label, backend, renderer):
+    """Creates the data set with the installed build's own commands. Returns what the build then reports."""
+    # 1. Sync, then queue the control create with the tracker out of reach.
+    backend.up()
+    with session(row, machine, label + " sync", renderer) as current:
+        wait_synced(current, backend)
+        backend.down()
+        queue_create(current, CONTROL_SUMMARY)
+        current.quit()
+    # 2. A build replays its queue right after it starts. The control create is the only row, so the request
+    #    recorded here is what THIS build sends for a queued create: the reference for the replay check.
+    backend.up()
+    mark = backend.mark()
+    with session(row, machine, label + " data", renderer) as current:
+        wait_replayed(current, backend, mark, 1)
+        control = backend.creates_since(mark)
+        row.require("%s replays its own queued create" % label, len(control) == 1,
+                    "the tracker received %d create request(s)" % len(control))
+        wait_synced(current, backend)
+        view = current.call("view.create", {"name": VIEW_NAME, "jql": VIEW_JQL, "triggerSync": False}) or {}
+        current.call("pane.new", {"view": view.get("id", "")})
+        panes = current.poll("pane.list", {}, lambda data: len(capture.items_of(data)) >= 2, 60,
+                             "the new pane is listed")
+        new_pane = [str(item["id"]) for item in capture.items_of(panes) if isinstance(item, dict)
+                    and item.get("id") != "main"]
+        current.call("pane.rename", {"title": PANE_TITLE, "id": new_pane[-1]})
+        # 3. The writes an upgrade must not lose: queued with the tracker out of reach, so they stay queued.
+        backend.down()
+        for summary in PENDING_SUMMARIES:
+            queue_create(current, summary)
+        time.sleep(3 * SETTLE)  # a pane change is saved half a second after it happens
+        state = read_state(current)
+        current.quit()
+    row.require("%s lists the queued creates" % label,
+                sorted(_summary_of(payload) for payload in state["pending_creates"].values()) == sorted(PENDING_SUMMARIES),
+                "it lists %s" % _short(state["pending_creates"]))
+    row.require("%s lists the new view and pane" % label,
+                any(view["name"] == VIEW_NAME for view in state["views"].values())
+                and any(pane["title"] == PANE_TITLE for pane in state["panes"].values()),
+                "views %s, panes %s" % (_short(state["views"]), _short(state["panes"])))
+    row.require("%s lists the tracker's issues" % label, sorted(state["tickets"]) == backend.issue_keys(),
+                "it lists %s" % sorted(state["tickets"]))
+    return state, control[0]
+
+
+def _summary_of(payload):
+    if isinstance(payload, dict):
+        fields = payload.get("fields")
+        if isinstance(fields, dict):
+            return fields.get("summary")
+    return None
+
+
+def edit_hooks_script(row, machine, tag):
+    """Appends a line to the Lua hooks script, as the app's Lua console does. Returns the path, or None for a
+    release listed in NO_HOOKS_SCRIPT that indeed has none."""
+    path = os.path.join(machine.install_dir, "Scripts", "SmatchetHooks.lua")
+    if not os.path.isfile(path):
+        row.check("%s ships Scripts/SmatchetHooks.lua, or is listed as a release without it" % tag,
+                  tag in NO_HOOKS_SCRIPT, "the script is missing and NO_HOOKS_SCRIPT does not name %s" % tag)
+        if tag in NO_HOOKS_SCRIPT:
+            print("[%s] note: no Lua hooks script to edit (%s)" % (row.name, NO_HOOKS_SCRIPT[tag]))
+        return None
+    with open(path, "a", encoding="utf-8", newline="\n") as handle:
+        handle.write("\n%s\n" % LUA_MARKER)
+    return path
+
+
+def snapshot_disk(row, machine, label):
+    databases = [read_database(path, os.path.join(row.work, "db-read")) for path in cache_databases(machine)]
+    row.require("%s wrote a cache database" % label, bool(databases),
+                "none under %s or %s" % (machine.user_data, machine.install_dir))
+    return {"databases": databases, "layout": read_layout(machine), "files": user_data_files(machine, True)}
+
+
+def queue_database(disk):
+    """The database that holds the queued rows (a build has one; after a downgrade two files exist)."""
+    with_rows = [database for database in disk["databases"] if pending_identity(database)]
+    return (with_rows or disk["databases"])[0]
+
+
+def check_intact(row, label, before, before_disk, after, after_disk, log_text):
+    """`after` is what the newer build reports with the tracker out of reach: only what the upgrade kept."""
+    row.equal("%s: every ticket is listed with the same summary and status" % label, before["tickets"], after["tickets"])
+    row.equal("%s: every view is listed with the same name, query and fields" % label, before["views"], after["views"])
+    row.equal("%s: every pane is listed with the same title and view" % label, before["panes"], after["panes"])
+    row.check("%s: the same pane has the focus" % label, before["focused_pane"] == after["focused_pane"],
+              "was %r, is %r" % (before["focused_pane"], after["focused_pane"]))
+    row.equal("%s: every setting keeps its value" % label, before["config"], after["config"])
+    row.equal("%s: every queued create is listed with the same payload" % label,
+              before["pending_creates"], after["pending_creates"])
+    row.check("%s: no queued create was added" % label, len(after["pending_creates"]) == len(before["pending_creates"]),
+              "%d before, %d now" % (len(before["pending_creates"]), len(after["pending_creates"])))
+
+    old_db = queue_database(before_disk)
+    new_db = queue_database(after_disk)
+    row.equal("%s: every queued row is in the cache database, unchanged" % label,
+              pending_identity(old_db), pending_identity(new_db))
+    row.check("%s: no queued row was given up as dead" % label, dead_count(new_db) == dead_count(old_db),
+              "%d dead row(s) before, %d now: %s" % (dead_count(old_db), dead_count(new_db), _short(new_db["dead"])))
+    row.check("%s: every queued row is filed under one tracker key" % label, len(new_db["keys"]) == 1,
+              "keys: %s" % sorted(new_db["keys"]))
+    ticket_keys = set(new_db["tickets"].values())
+    row.check("%s: the tickets are filed under the queue's tracker key" % label,
+              bool(ticket_keys) and ticket_keys == new_db["keys"],
+              "tickets under %s, queue under %s" % (sorted(ticket_keys), sorted(new_db["keys"])))
+    row.equal("%s: every cached ticket is still in the cache database" % label,
+              {key: True for key in old_db["tickets"]}, {key: True for key in new_db["tickets"]})
+
+    old_layout, new_layout = before_disk["layout"], after_disk["layout"]
+    row.check("%s: the layout version stamp is unchanged" % label,
+              old_layout["layout_schema_version"] is not None
+              and old_layout["layout_schema_version"] == new_layout["layout_schema_version"],
+              "was %r, is %r" % (old_layout["layout_schema_version"], new_layout["layout_schema_version"]))
+    lost = sorted(old_layout["docked"] - new_layout["docked"])
+    row.check("%s: every docked window is still docked" % label, bool(old_layout["docked"]) and not lost,
+              "docked before: %d; no longer docked: %s" % (len(old_layout["docked"]), lost))
+    row.check("%s: the build wrote its log" % label, bool(log_text.strip()),
+              "the log is empty or missing, so it cannot show whether the layout was reset")
+    row.check("%s: the build did not reset the layout" % label, LAYOUT_RESET_LOG not in log_text.lower(),
+              "its log says the layout was reset")
+    gone = sorted(set(before_disk["files"]) - set(after_disk["files"]))
+    row.check("%s: no user-data file is gone" % label, not gone, "gone: %s" % gone)
+
+
+def offline_session(row, machine, label, backend, renderer, expect_version, ticket_count):
+    """Starts the installed build with the tracker out of reach and reads back what it kept."""
+    backend.down()
+    with session(row, machine, label + " offline", renderer) as current:
+        # A build opens its cache in the background; give it time to list the rows before reading them. A
+        # build that lost rows never lists them all: the wait ends and the comparison below reports it.
+        deadline = time.time() + 45 * SETTLE
+        while time.time() < deadline:
+            listed = capture.items_of(current.instance.call("tickets.list_active", {"limit": 200}, record=False))
+            if len(listed) >= ticket_count:
+                break
+            time.sleep(1)
+        state = read_state(current)
+        if expect_version:
+            row.check("%s reports version %s" % (label, expect_version), state["version"].lstrip("v") == expect_version,
+                      "it reports %r" % state["version"])
+        time.sleep(2 * SETTLE)
+        current.quit()
+        return state, current.log_text()
+
+
+def replay_session(row, machine, label, backend, renderer, control, summaries):
+    """Starts the installed build with the tracker in reach: the queue must replay, each row once, as the
+    control request with only the summary replaced."""
+    backend.up()
+    mark = backend.mark()
+    with session(row, machine, label + " replay", renderer) as current:
+        wait_replayed(current, backend, mark, len(summaries))
+        time.sleep(8 * SETTLE)  # a second, wrong replay would come with the next tick (5 s after a success)
+        sent = backend.creates_since(mark)
+        row.check("%s: each queued create is sent once" % label, len(sent) == len(summaries),
+                  "%d queued, %d create request(s) received" % (len(summaries), len(sent)))
+        row.check("%s: the creates are sent in the order they were queued" % label,
+                  [recording_jira.summary_of(request) for request in sent] == list(summaries),
+                  "sent: %s" % _short([recording_jira.summary_of(request) for request in sent]))
+        wanted = recording_jira.comparable(control)
+        different = [_short(recording_jira.comparable(request)) for request in sent
+                     if recording_jira.comparable(request) != wanted]
+        row.check("%s: each replayed request equals the one the old build sends" % label, not different,
+                  "the old build sent %s; the replay sent %s" % (_short(wanted), "; ".join(different)))
+        dry = current.call("offline.prune_dead", {"__dry_run": True}, confirm=True) or {}
+        would = dry.get("wouldDo") if isinstance(dry.get("wouldDo"), dict) else dry
+        row.check("%s: no queued row was given up as dead" % label,
+                  would.get("deadCreates") == 0 and would.get("deadFieldEdits") == 0, "the build reports %s" % _short(dry))
+        wait_synced(current, backend)
+        current.quit()
+
+
+def uninstall_and_check(row, machine, label, installer_files):
+    """Runs the registered uninstaller. It must remove the program and leave the user's data."""
+    data_before = user_data_files(machine, False)
+    install_before = _tree(machine.install_dir)
+    own_before = {name: digest for name, digest in install_before.items() if name not in installer_files}
+    row.require("%s: the uninstaller runs" % label, machine.uninstall(), "no uninstaller is registered")
+    row.check("%s: the uninstall registration is gone" % label, machine.uninstall_entry() is None, "it is still there")
+    row.check("%s: Smatchet.exe and unins000.exe are gone" % label,
+              not os.path.exists(machine.exe) and not os.path.exists(machine.uninstaller), "still on disk")
+    row.check("%s: the Start Menu shortcut is gone" % label, not os.path.exists(machine.shortcut), machine.shortcut)
+    install_after = _tree(machine.install_dir)
+    # The Lua scripts are the user's to edit, and the installer leaves them on purpose (SmatchetStandalone.iss).
+    left = sorted(name for name in install_after if name in installer_files
+                  and not re.match(r"^Scripts/[^/]+\.lua$", name))
+    row.check("%s: no installed program file is left" % label, not left, "left: %s" % left[:20])
+    row.equal("%s: files the app wrote beside the program are left untouched" % label, own_before,
+              {name: digest for name, digest in install_after.items() if name in own_before}, what="the user's")
+    data_after = user_data_files(machine, False)
+    row.equal("%s: every user-data file is left untouched" % label, data_before, data_after, what="the user's")
+    row.check("%s: the user-data directory holds data" % label, bool(data_before), "it was empty before the uninstall")
+
+
+# --------------------------------------------------------------------------- rows
+
+
+def upgrade_row(row, machine, options, old_tag, old_installer):
+    old_version = old_tag.lstrip("v")
+    backend = recording_jira.RecordingJira(os.path.join(row.work, "tracker-requests.jsonl"))
+    try:
+        row.require("the machine is clean before the row", not machine.wipe(), "could not remove a previous install")
+        install_build(row, machine, old_installer, old_tag, old_version)
+        installer_files = machine.installed_files()
+        old_exe = capture.sha256_file(machine.exe)
+        setup_session(row, machine, old_tag, backend, options.renderer, old_version)
+        before, control = create_data(row, machine, old_tag, backend, options.renderer)
+        hooks = edit_hooks_script(row, machine, old_tag)
+        before_disk = snapshot_disk(row, machine, old_tag)
+
+        # What the candidate's installer adds is what is new after it ran; a file a build wrote beside the
+        # program (the old builds' cache) was there before and stays the user's.
+        present = machine.installed_files()
+        install_build(row, machine, options.candidate_installer, "the candidate", options.candidate_version)
+        installer_files |= machine.installed_files() - present
+        row.check("the candidate replaced Smatchet.exe", capture.sha256_file(machine.exe) != old_exe,
+                  "the exe is the old one")
+        if hooks:
+            with open(hooks, "r", encoding="utf-8", errors="replace") as handle:
+                row.check("the upgrade kept the user's edit to Scripts/SmatchetHooks.lua", LUA_MARKER in handle.read(),
+                          "the installer replaced the file")
+
+        label = "%s -> candidate" % old_tag
+        after, log_text = offline_session(row, machine, "candidate", backend, options.renderer, options.candidate_version,
+                                          len(before["tickets"]))
+        after_disk = snapshot_disk(row, machine, "the candidate")
+        check_intact(row, label, before, before_disk, after, after_disk, log_text)
+        replay_session(row, machine, "candidate", backend, options.renderer, control, PENDING_SUMMARIES)
+        uninstall_and_check(row, machine, label, installer_files)
+        row.finished = True
+    finally:
+        backend.close()
+        _keep_evidence(row, machine)
+
+
+def downgrade_row(row, machine, options, old_tag, old_installer):
+    """The candidate creates the data, the newest published release is installed over it, then the candidate
+    again. The old build must run, show what it can read, and destroy nothing."""
+    old_version = old_tag.lstrip("v")
+    backend = recording_jira.RecordingJira(os.path.join(row.work, "tracker-requests.jsonl"))
+    try:
+        row.require("the machine is clean before the row", not machine.wipe(), "could not remove a previous install")
+        install_build(row, machine, options.candidate_installer, "the candidate", options.candidate_version)
+        setup_session(row, machine, "candidate", backend, options.renderer, options.candidate_version)
+        before, control = create_data(row, machine, "candidate", backend, options.renderer)
+        before_disk = snapshot_disk(row, machine, "the candidate")
+        queue_before = queue_database(before_disk)
+
+        install_build(row, machine, old_installer, "%s over the candidate" % old_tag, old_version)
+        label = "candidate -> %s" % old_tag
+        old_state, _ = offline_session(row, machine, old_tag, backend, options.renderer, old_version, 0)
+        row.equal("%s: every view is listed with the same name, query and fields" % label, before["views"], old_state["views"],
+                  what="the candidate's")
+        row.equal("%s: every pane is listed with the same title and view" % label, before["panes"], old_state["panes"],
+                  what="the candidate's")
+        row.equal("%s: every setting keeps its value" % label, before["config"], old_state["config"], what="the candidate's")
+        backend.up()
+        # Marked before the build starts: a build replays what it finds right after it starts. The old builds
+        # keep their own cache and do not see the candidate's queue; one that does must send it unchanged.
+        mark = backend.mark()
+        with session(row, machine, old_tag + " online", options.renderer) as current:
+            wait_synced(current, backend)
+            current.quit()
+        mid_disk = snapshot_disk(row, machine, old_tag)
+        survivors = [database for database in mid_disk["databases"] if database["path"] == queue_before["path"]]
+        row.require("%s: the candidate's cache database is still there" % label, bool(survivors),
+                    "%s is gone" % queue_before["path"])
+        row.equal("%s: every queued row is in the candidate's cache database, unchanged" % label,
+                  pending_identity(queue_before), pending_identity(survivors[0]), what="the candidate's")
+        row.check("%s: no queued row was given up as dead" % label, dead_count(survivors[0]) == dead_count(queue_before),
+                  "%d dead row(s) before, %d now" % (dead_count(queue_before), dead_count(survivors[0])))
+        gone = sorted(set(before_disk["files"]) - set(mid_disk["files"]))
+        row.check("%s: no user-data file is gone" % label, not gone, "gone: %s" % gone)
+        sent_by_old = backend.creates_since(mark)
+        already_sent = [recording_jira.summary_of(request) for request in sent_by_old]
+        wanted = recording_jira.comparable(control)
+        different = [_short(recording_jira.comparable(request)) for request in sent_by_old
+                     if recording_jira.comparable(request) != wanted]
+        row.check("%s: a create the old build sends equals the one the candidate sends" % label, not different,
+                  "the candidate sent %s; the old build sent %s" % (_short(wanted), "; ".join(different)))
+        row.check("%s: the old build sends only creates that were queued" % label,
+                  all(summary in PENDING_SUMMARIES for summary in already_sent), "sent: %s" % _short(already_sent))
+
+        install_build(row, machine, options.candidate_installer, "the candidate again", options.candidate_version)
+        label = "candidate -> %s -> candidate" % old_tag
+        after, log_text = offline_session(row, machine, "candidate again", backend, options.renderer,
+                                          options.candidate_version, len(before["tickets"]))
+        after_disk = snapshot_disk(row, machine, "the candidate")
+        remaining = tuple(summary for summary in PENDING_SUMMARIES if summary not in already_sent)
+        row.check("%s: the old build sent none of the candidate's queued creates twice" % label,
+                  len(already_sent) == len(set(already_sent)), "sent: %s" % already_sent)
+        if not already_sent:
+            check_intact(row, label, before, before_disk, after, after_disk, log_text)
+        else:
+            # The old build found and replayed the queue itself: also a correct outcome. What is left must match.
+            row.check("%s: the creates the old build did not send are still queued" % label,
+                      sorted(_summary_of(payload) for payload in after["pending_creates"].values()) == sorted(remaining),
+                      "queued now: %s" % _short(after["pending_creates"]))
+        replay_session(row, machine, "candidate again", backend, options.renderer, control, remaining)
+        row.finished = True
+    finally:
+        backend.close()
+        _keep_evidence(row, machine)
+
+
+def _keep_evidence(row, machine):
+    """Copies what a person needs to read a failed row: the config, layout and view files as the last build left
+    them. The cache is left out (it is large, and its queue rows are in the report)."""
+    target = os.path.join(row.work, "user-data-at-end")
+    try:
+        os.makedirs(target, exist_ok=True)
+        for name in ("smatchet_config.json", "smatchet_views.json", "smatchet_panes.json", "imgui.ini"):
+            source = os.path.join(machine.user_data, name)
+            if os.path.isfile(source):
+                shutil.copyfile(source, os.path.join(target, name))
+    except OSError as error:
+        print("[%s] could not keep the user-data files: %s" % (row.name, error))
+
+
+# --------------------------------------------------------------------------- the matrix
+
+
+def run_tool(arguments, what):
+    """Runs package-contents.py; its output is the answer. A failure ends the run: nothing can be assumed."""
+    result = subprocess.run([sys.executable, os.path.join(HERE, "package-contents.py")] + arguments,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+    if result.returncode != 0:
+        raise SystemExit("upgrade-matrix: %s: %s" % (what, result.stderr.decode("utf-8", "replace").strip()[:600]))
+    return result.stdout.decode("utf-8", "replace")
+
+
+def fetch_installer(repo, tag, destination):
+    run_tool(["fetch", "--repo", repo, "--tag", tag, "--dest", destination, "--skip", "portable", "--skip", "light"],
+             "cannot download the installer of %s" % tag)
+    found = [name for name in os.listdir(destination) if name.endswith("-setup.exe")]
+    if len(found) != 1:
+        raise SystemExit("upgrade-matrix: %s: expected one installer under %s, found %s" % (tag, destination, found))
+    installer = os.path.join(destination, found[0])
+    os.chmod(installer, 0o755)  # a download is not executable off Windows; on Windows this changes nothing
+    return installer
+
+
+def matrix_tags(options):
+    tags = [line.strip() for line in run_tool(
+        ["releases", "--repo", options.repo, "--count", str(options.releases), "--candidate-tag", options.candidate_tag],
+        "cannot list the published releases").splitlines() if line.strip()]
+    if not tags:
+        raise SystemExit("upgrade-matrix: no published release to upgrade from")
+    print("upgrade-matrix: %d release(s) asked for, %d found, at least %d required"
+          % (options.releases, len(tags), options.min_releases))
+    # The floor is the caller's committed count of releases that exist. A list that came back shorter (a
+    # release unpublished, an answer cut short) must not pass as the whole matrix.
+    if len(tags) < options.min_releases:
+        raise SystemExit("upgrade-matrix: only %d published release(s) to upgrade from (%s); at least %d are required"
+                         % (len(tags), ", ".join(tags), options.min_releases))
+    baseline = options.baseline_tag or run_tool(["baseline"], "cannot read the baseline release").strip()
+    # The baseline is a committed, reviewed name of a published release. If the list from the API does not
+    # hold it, the list is cut short or wrong, and a shorter matrix must not pass for the whole one.
+    if options.expect_latest and tags[0] != baseline:
+        raise SystemExit("upgrade-matrix: the newest published release is %s, but the approved-changes baseline is %s"
+                         % (tags[0], baseline))
+    if baseline not in tags:
+        raise SystemExit("upgrade-matrix: the baseline release %s is not among the releases to upgrade from (%s)"
+                         % (baseline, ", ".join(tags)))
+    return tags
+
+
+def run(options):
+    if not options.disposable_machine:
+        print("upgrade-matrix: this installs and removes Smatchet for the current user and DELETES its user data. "
+              "Pass --disposable-machine on a machine where that is acceptable (a CI runner).", file=sys.stderr)
+        return 2
+    if not 1 <= options.releases <= MAX_RELEASES:
+        print("upgrade-matrix: --releases must be between 1 and %d" % MAX_RELEASES, file=sys.stderr)
+        return 2
+    if not 1 <= options.min_releases <= options.releases:
+        print("upgrade-matrix: --min-releases must be between 1 and --releases", file=sys.stderr)
+        return 2
+    if not os.path.isfile(options.candidate_installer):
+        print("upgrade-matrix: no candidate installer at %s" % options.candidate_installer, file=sys.stderr)
+        return 1
+    options.candidate_installer = os.path.abspath(options.candidate_installer)
+    work = os.path.abspath(options.work)
+    if os.path.exists(work) and os.listdir(work):
+        print("upgrade-matrix: --work must be an empty or missing directory: %s" % work, file=sys.stderr)
+        return 2
+    os.makedirs(work, exist_ok=True)
+
+    machine = Machine()
+    tags = matrix_tags(options)
+    print("upgrade-matrix: upgrading from %s; downgrading to %s" % (", ".join(tags), tags[0]))
+    installers = {tag: fetch_installer(options.repo, tag, os.path.join(work, "installers", tag)) for tag in tags}
+
+    plan = [("upgrade from %s" % tag, upgrade_row, tag) for tag in tags]
+    plan.append(("downgrade to %s" % tags[0], downgrade_row, tags[0]))
+    rows = []
+    for index, (name, body, tag) in enumerate(plan):
+        row = Row(name, os.path.join(work, "row-%d-%s" % (index + 1, re.sub(r"[^A-Za-z0-9.]+", "-", name))))
+        rows.append(row)
+        try:
+            body(row, machine, options, tag, installers[tag])
+        except RowAborted:
+            pass
+        except Exception as error:  # a bug in this script or an unreadable file: the row did not run to its end
+            row.check("the row ran to its end", False, "%s: %s" % (type(error).__name__, error))
+        row.seconds = time.time() - row.started
+    try:
+        leftovers = machine.wipe()
+    except (OSError, subprocess.TimeoutExpired) as error:
+        leftovers = ["%s: %s" % (type(error).__name__, error)]
+
+    report = {"candidate_installer": os.path.basename(options.candidate_installer), "releases": tags,
+              "leftovers": leftovers, "rows": [row.report() for row in rows],
+              "ok": bool(rows) and all(row.ok for row in rows) and not leftovers}
+    capture.write_json(os.path.join(work, "upgrade-matrix-report.json"), report)
+    print("")
+    for row in rows:
+        failed = [entry for entry in row.checks if not entry["ok"]]
+        print("%s  %s  (%d checks, %.0f s)%s" % ("PASS" if row.ok else "FAIL", row.name, len(row.checks), row.seconds,
+                                                 "" if row.finished else "  -- did not run to its end"))
+        for entry in failed:
+            print("      %s -- %s" % (entry["name"], entry["detail"]))
+    if leftovers:
+        print("upgrade-matrix: could not clean up after the last row: %s" % ", ".join(leftovers), file=sys.stderr)
+    if not report["ok"]:
+        print("upgrade-matrix: FAILED. The candidate is not fit to publish: an upgrade from a published release "
+              "loses or changes data, or a row could not run. Fix the cause; do not publish the draft.", file=sys.stderr)
+        return 1
+    print("upgrade-matrix: OK (%d rows)" % len(rows))
+    return 0
+
+
+def main(argv):
+    # A Windows runner's piped stdout is cp1252 and strict; a check name or a detail holds ticket text.
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="mode")
+    commands.required = True
+    runner = commands.add_parser("run", help="run the matrix on this machine")
+    runner.add_argument("--candidate-installer", required=True, help="the setup.exe about to be published")
+    runner.add_argument("--repo", required=True, help="owner/name the published releases are downloaded from")
+    runner.add_argument("--work", required=True, help="empty scratch directory for logs, downloads and the report")
+    runner.add_argument("--releases", required=True, type=int, help="how many published releases to upgrade from")
+    runner.add_argument("--min-releases", required=True, type=int,
+                        help="fewer published releases than this is a failure (how many are known to exist, up to --releases)")
+    runner.add_argument("--disposable-machine", action="store_true",
+                        help="required: the run deletes the current user's Smatchet install and user data")
+    runner.add_argument("--candidate-tag", default="", help="tag being released; left out of the published list")
+    runner.add_argument("--candidate-version", default="", help="version the candidate must report (tag without v)")
+    runner.add_argument("--baseline-tag", default="",
+                        help="release that must be in the matrix (default: the approved-changes baseline)")
+    runner.add_argument("--expect-latest", action="store_true",
+                        help="the baseline must be the newest published release (a publishing run)")
+    runner.add_argument("--renderer", default="dx12", help="SMATCHET_RENDERER for every build ('' to leave unset)")
+    runner.set_defaults(handler=run)
+    try:
+        options = parser.parse_args(argv)
+    except SystemExit as error:
+        return 2 if error.code not in (0, None) else 0
+    return options.handler(options)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

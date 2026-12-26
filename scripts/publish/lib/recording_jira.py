@@ -1,0 +1,252 @@
+"""recording_jira.py -- a Jira Cloud stand-in on 127.0.0.1 that records every request.
+
+Used by scripts/publish/upgrade-matrix.py (release gate R3). A released Smatchet build is
+pointed at it (`domain = http://127.0.0.1:<port>`; the builds accept plain http to a loopback
+host) and talks to it over real HTTP, so what a build sends when it replays its offline queue
+can be compared between versions. No real tracker, account or token is involved.
+
+It answers what the Jira client asks for on its own (written from the client code, routes
+under /rest/api/3): the reachability probe, the issue search, the catalog lookups with empty
+answers, and issue creation. Anything else gets 404 `{}` and is recorded like the rest, so a
+route a newer build starts to need shows in the request log instead of failing silently.
+
+`down()` closes the listening socket: a request is then refused before it is sent, which is
+what "offline" is for the builds (a 5xx answer to a create is treated as "may have been
+applied" by current builds and would retire the queued row). `up()` listens again on the same
+port, so the address a build saved in its config stays valid.
+
+Standard library only. Not a test double for unit tests: tests/support has those.
+"""
+
+import base64
+import json
+import re
+import socket
+import threading
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+PROJECT_KEY = "UPG"
+CREATE_PATH = "/rest/api/3/issue"
+SEARCH_PATH = "/rest/api/3/search/jql"
+SEED_ISSUES = (
+    ("Upgrade matrix issue one", "To Do"),
+    ("Upgrade matrix issue two", "In Progress"),
+    ("Upgrade matrix issue three \u2014 \u00e9\u00f1\u00fc \u65e5\u672c", "Done"),
+)
+KEY_LIST = re.compile(r"\bkey\s+in\s*\(([^)]*)\)", re.IGNORECASE)
+KEY_EQUALS = re.compile(r"\bkey\s*=\s*\"?([A-Za-z][A-Za-z0-9_]*-\d+)\"?", re.IGNORECASE)
+PARENT_CLAUSE = re.compile(r"\bparent\s*(=|in\b)", re.IGNORECASE)
+
+
+def summary_of(request):
+    """The summary a recorded create request carries, or None."""
+    body = request.get("body")
+    if isinstance(body, dict) and isinstance(body.get("fields"), dict):
+        return body["fields"].get("summary")
+    return None
+
+
+def comparable(request):
+    """A recorded create request with its summary blanked: what two builds must agree on for the same queued row
+    kind. Headers are left out; the stand-in already refuses a request without the right credentials."""
+    body = json.loads(json.dumps(request.get("body")))
+    if isinstance(body, dict) and isinstance(body.get("fields"), dict) and "summary" in body["fields"]:
+        body["fields"]["summary"] = "<summary>"
+    return {"method": request.get("method"), "path": request.get("path"), "body": body}
+
+
+class RecordingJira:
+    def __init__(self, log_path, email="fixture@example.invalid", token="upgrade-matrix-fixture-token"):
+        self._lock = threading.Lock()
+        self._log_path = log_path
+        self._expected_auth = "Basic " + base64.b64encode(("%s:%s" % (email, token)).encode("utf-8")).decode("ascii")
+        self._email = email
+        self._requests = []
+        self._issues = []
+        for summary, status in SEED_ISSUES:
+            self._add_issue(summary, status)
+        self._server = None
+        self._thread = None
+        # The port is picked once and kept: the builds save the address in their config.
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            probe.bind(("127.0.0.1", 0))
+            self.port = probe.getsockname()[1]
+        self.url = "http://127.0.0.1:%d" % self.port
+        self.up()
+
+    # ----------------------------------------------------------------- switch
+
+    def up(self):
+        if self._server is not None:
+            return
+        handler = self._handler_class()
+        last_error = None
+        for _ in range(50):
+            try:
+                server = HTTPServer(("127.0.0.1", self.port), handler)
+                break
+            except OSError as error:  # the port is still closing from the last down()
+                last_error = error
+                time.sleep(0.2)
+        else:
+            raise RuntimeError("recording_jira: cannot listen on 127.0.0.1:%d again: %s" % (self.port, last_error))
+        self._server = server
+        self._thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+        self._thread.start()
+
+    def down(self):
+        server, thread = self._server, self._thread
+        self._server = None
+        self._thread = None
+        if server is not None:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=30)
+
+    def close(self):
+        self.down()
+
+    # ----------------------------------------------------------------- what was recorded
+
+    def mark(self):
+        """A position in the request log; pass it to creates_since()."""
+        with self._lock:
+            return len(self._requests)
+
+    def creates_since(self, mark):
+        """The create requests the stand-in accepted since `mark`, in the order they arrived."""
+        with self._lock:
+            return [request for request in self._requests[mark:]
+                    if request["method"] == "POST" and request["path"] == CREATE_PATH and request["status"] == 201]
+
+    def issue_keys(self):
+        with self._lock:
+            return sorted(issue["key"] for issue in self._issues)
+
+    # ----------------------------------------------------------------- internals
+
+    def _add_issue(self, summary, status="To Do"):
+        number = len(self._issues) + 1
+        issue = {
+            "id": str(10000 + number),
+            "key": "%s-%d" % (PROJECT_KEY, number),
+            "fields": {
+                "summary": summary,
+                "status": {"id": "1", "name": status},
+                "issuetype": {"id": "10001", "name": "Task"},
+                # A fixed row version: a build that syncs by "what changed" sees these rows as unchanged.
+                "created": "2026-01-01T00:00:00.000+0000",
+                "updated": "2026-01-01T00:00:00.000+0000",
+            },
+        }
+        self._issues.append(issue)
+        return issue
+
+    def _record(self, entry):
+        with self._lock:
+            self._requests.append(entry)
+            try:
+                with open(self._log_path, "a", encoding="utf-8", newline="\n") as handle:
+                    handle.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n")
+            except OSError:
+                pass  # the log is evidence for a person; the checks read the list in memory
+
+    def _search(self, jql):
+        with self._lock:
+            issues = list(self._issues)
+        if PARENT_CLAUSE.search(jql):
+            return []  # "children of these rows": the seed issues have none
+        listed = KEY_LIST.search(jql)
+        if listed:
+            wanted = {part.strip().strip("\"'").upper() for part in listed.group(1).split(",")}
+            return [issue for issue in issues if issue["key"] in wanted]
+        single = KEY_EQUALS.search(jql)
+        if single:
+            return [issue for issue in issues if issue["key"] == single.group(1).upper()]
+        return issues
+
+    def _answer(self, method, path, query, body):
+        """Returns (status, JSON value)."""
+        if method == "GET":
+            if path == "/rest/api/3/myself":
+                return 200, {"accountId": "fixture-account", "displayName": "Fixture User", "emailAddress": self._email}
+            if path == SEARCH_PATH:
+                jql = (query.get("jql") or [""])[0]
+                return 200, {"issues": self._search(jql), "isLast": True}
+            if path in ("/rest/api/3/field", "/rest/api/3/users/search"):
+                return 200, []
+            if path == "/rest/api/3/issue/createmeta":
+                return 200, {"projects": []}
+            if path == "/rest/api/3/project/%s" % PROJECT_KEY:
+                return 200, {"id": "10000", "key": PROJECT_KEY, "name": "Upgrade matrix",
+                             "issueTypes": [{"id": "10001", "name": "Task"}]}
+            if path == "/rest/api/3/project/%s/component" % PROJECT_KEY:
+                return 200, {"values": [], "isLast": True}
+            if path.startswith(CREATE_PATH + "/"):
+                key = path[len(CREATE_PATH) + 1:].upper()
+                with self._lock:
+                    found = [issue for issue in self._issues if issue["key"] == key]
+                return (200, found[0]) if found else (404, {})
+        if method == "POST" and path == CREATE_PATH:
+            summary = summary_of({"body": body})
+            if not isinstance(summary, str) or not summary:
+                return 400, {"errorMessages": [], "errors": {"summary": "You must specify a summary of the issue."}}
+            with self._lock:
+                issue = self._add_issue(summary)
+            return 201, {"id": issue["id"], "key": issue["key"], "self": "%s%s/%s" % (self.url, CREATE_PATH, issue["id"])}
+        return 404, {}
+
+    def _handler_class(self):
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            # HTTP/1.0: one request per connection, so a build never keeps a connection that outlives down().
+            protocol_version = "HTTP/1.0"
+
+            def log_message(self, *args):
+                pass
+
+            def _serve(self, method):
+                parsed = urllib.parse.urlsplit(self.path)
+                query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+                raw = b""
+                length = int(self.headers.get("Content-Length") or 0)
+                if length > 0:
+                    raw = self.rfile.read(length)
+                body = None
+                if raw:
+                    try:
+                        body = json.loads(raw.decode("utf-8"))
+                    except ValueError:
+                        body = {"unparsed": raw.decode("utf-8", "replace")[:2000]}
+                if self.headers.get("Authorization") != owner._expected_auth:
+                    status, answer = 401, {"errorMessages": ["The stand-in was not given its fixture credentials."]}
+                else:
+                    status, answer = owner._answer(method, parsed.path.rstrip("/") or "/", query, body)
+                owner._record({"method": method, "path": parsed.path, "query": parsed.query, "body": body,
+                               "status": status, "user_agent": self.headers.get("User-Agent", "")})
+                payload = json.dumps(answer).encode("utf-8")
+                try:
+                    self.send_response(status)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                except OSError:
+                    pass  # the build gave up on the request; it is recorded all the same
+
+            def do_GET(self):
+                self._serve("GET")
+
+            def do_POST(self):
+                self._serve("POST")
+
+            def do_PUT(self):
+                self._serve("PUT")
+
+            def do_DELETE(self):
+                self._serve("DELETE")
+
+        return Handler

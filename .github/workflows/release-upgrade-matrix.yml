@@ -1,0 +1,89 @@
+name: Release upgrade matrix
+
+# Release gate R3 (docs/audits/TESTING_INFRA_AUDIT.md § 6.3): the upgrade matrix
+# itself, tried against real published builds when its own code changes.
+#
+# scripts/publish/upgrade-matrix.py installs each published release, creates data
+# with that build's own commands, installs a candidate over it and checks the
+# data, the queue replay, the layout and the uninstaller. Its real runs are the
+# `verify-upgrade` job of release.yml (the candidate is the installer about to
+# be published) and the "Windows x64 installer smoke" lane of build-and-test.yml
+# (the candidate is the installer built from a develop commit). Neither runs on
+# a pull request, and both need a full release build.
+#
+# This workflow needs no build: the NEWEST published installer stands in as the
+# candidate, and the matrix upgrades to it from the releases before it. That
+# exercises everything the script does to a published build (download, silent
+# install, the command endpoint, the recording tracker, the uninstaller) on a
+# Windows runner, so a broken script is found at review time and not at the
+# next release. It says nothing about the code of the pull request itself.
+#
+# On a pull request that touches the paths below this run counts like any other
+# check: all-checks-green.yml lists this workflow by name. It depends on
+# github.com release downloads and on a GUI process starting on a hosted runner;
+# a failure there is re-run once, not waived.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [develop]
+    paths:
+      - 'scripts/publish/upgrade-matrix.py'
+      - 'scripts/publish/lib/recording_jira.py'
+      - 'scripts/publish/capture-release-fixtures.py'
+      - 'scripts/publish/package-contents.py'
+      - '.github/workflows/release-upgrade-matrix.yml'
+
+concurrency:
+  group: release-upgrade-matrix-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Force JS actions onto Node 24 (Node 20 deprecated 2026-06-16).
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+# Least privilege: read the checkout and the public release downloads.
+permissions:
+  contents: read
+
+jobs:
+  published:
+    name: Upgrade matrix between published releases
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No history, no submodule and no token: the job reads three scripts.
+          persist-credentials: false
+
+      - name: Upgrade to the newest published release from the ones before it
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # The newest release is the stand-in candidate; the one before it must be in the matrix.
+          mapfile -t tags < <(python scripts/publish/package-contents.py releases --repo "$GITHUB_REPOSITORY" --count 2 | tr -d '\r')
+          if [ "${#tags[@]}" -lt 2 ]; then
+            echo "Two published releases are needed (found: ${tags[*]:-none})." >&2
+            exit 1
+          fi
+          python scripts/publish/package-contents.py fetch --repo "$GITHUB_REPOSITORY" --tag "${tags[0]}" \
+            --dest "$RUNNER_TEMP/candidate" --skip portable --skip light
+          installer="$(find "$RUNNER_TEMP/candidate" -maxdepth 1 -type f -name '*windows-setup.exe')"
+          python scripts/publish/upgrade-matrix.py run --candidate-installer "$installer" \
+            --repo "$GITHUB_REPOSITORY" --work "$RUNNER_TEMP/upgrade-matrix" --releases 3 --min-releases 1 --disposable-machine \
+            --candidate-tag "${tags[0]}" --candidate-version "${tags[0]#v}" --baseline-tag "${tags[1]}"
+
+      - name: Upload the matrix report and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upgrade-matrix-published-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/upgrade-matrix/
+            !${{ runner.temp }}/upgrade-matrix/installers/
+          if-no-files-found: warn
+          retention-days: 7
