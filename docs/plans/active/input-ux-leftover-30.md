@@ -108,7 +108,7 @@ None.
 
 ## Deviations from plan
 
-- **A, #102**: only the height and counter helper (`AiComposerSizePure.h`) and its tests. Wiring it into the box waits for the paste fixes of #3187 and #3226, which change the same callback; tracked in [`2026-12-24-assistant-box-height-not-wired.md`](../../self-improvement/categories/debt/2026-12-24-assistant-box-height-not-wired.md).
+- **A, #102**: the height and counter helper (`AiComposerSizePure.h`) shipped with PR A; the box uses it since the paste fixes of #3187 and #3226 landed. It grows inside `SmatchetAiComposerUi.cpp` (`AiComposerBeginFrame` returns the extra height), so the panel's own layout did not change. A long line does not wrap and counts as one line.
 - **B, #42**: no existing call returns labels, so `ITrackerFieldCatalog` gains three defaulted virtuals: `Result<std::vector<std::string>, TrackerError> FetchLabels(const TrackerConfig&, const std::string& projectKey)`, `bool SupportsLabelList() const` (default `false`) and `bool LabelListIsPerProject() const` (default `false`). Jira and GitHub implement them; Linear and Plane already list labels as field options.
 
 ## Verification (actual)

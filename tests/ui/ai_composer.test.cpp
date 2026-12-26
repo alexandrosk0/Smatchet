@@ -491,6 +491,9 @@ void RegisterArrowsInMultilineText(ImGuiTestEngine* engine) {
 
 float BoxHeight(ImGuiTestContext* ctx) { return ctx->ItemInfo(kAiInputRef).RectFull.GetHeight(); }
 
+/// Where the box ends. It stays put while the panel reserves just what the rows above the box and the box take.
+float BoxBottom(ImGuiTestContext* ctx) { return ctx->ItemInfo(kAiInputRef).RectFull.Max.y; }
+
 /// Text of `lines` lines in the message box.
 void PutLinesInBox(ImGuiTestContext* ctx, int lines) {
     smatchet::ai::AiComposerSetText(g_ui, std::string(static_cast<std::size_t>(lines - 1), '\n') + "end");
@@ -506,6 +509,92 @@ void RegisterShortTextKeepsTheBoxSmall(ImGuiTestEngine* engine) {
         IM_CHECK_LT(std::fabs(BoxHeight(ctx) - ImGui::GetFontSize() * 4.0f), 1.0f);
         PutLinesInBox(ctx, 3);
         IM_CHECK_LT(std::fabs(BoxHeight(ctx) - ImGui::GetFontSize() * 4.0f), 1.0f);
+    };
+}
+
+// The box grows with its text up to 10 lines and shrinks again.
+void RegisterBoxGrowsWithItsText(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiComposer", "LongText_BoxGrowsToTenLines");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        ComposerCase c(ctx);
+        IM_CHECK(c.Ready());
+        const float line = ImGui::GetFontSize();
+        const float padding = ImGui::GetStyle().FramePadding.y * 2.0f;
+        IM_CHECK(TypeIntoMessageBox(ctx, "one"));
+        for (int i = 0; i < 6; ++i) {
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+        }
+        ctx->Yield(3);
+        IM_CHECK_LT(std::fabs(BoxHeight(ctx) - (line * 7.0f + padding)), 1.0f);
+        PutLinesInBox(ctx, 1);
+        const float bottom = BoxBottom(ctx);
+        PutLinesInBox(ctx, 40);
+        IM_CHECK_LT(std::fabs(BoxHeight(ctx) - (line * 10.0f + padding)), 1.0f);
+        IM_CHECK_LT(std::fabs(BoxBottom(ctx) - bottom), 1.0f);
+        IM_CHECK(ClearMessageBox(ctx));
+        ctx->Yield(3);
+        IM_CHECK_LT(std::fabs(BoxHeight(ctx) - line * 4.0f), 1.0f);
+    };
+
+    // In a short panel the box takes nothing that the buttons below it need.
+    ImGuiTest* shortPanel = IM_REGISTER_TEST(engine, "AiComposer", "LongText_ShortPanelKeepsItsButtons");
+    shortPanel->TestFunc = [](ImGuiTestContext* ctx) {
+        ComposerCase c(ctx);
+        IM_CHECK(c.Ready());
+        const ImGuiWindow* panel = ImGui::FindWindowByName("Smatchet Assistant");
+        IM_CHECK(panel != nullptr);
+        for (const float height : {360.0f, 420.0f, 500.0f}) {
+            ctx->WindowResize("//Smatchet Assistant", ImVec2(520.0f, height));
+            PutLinesInBox(ctx, 1);
+            IM_CHECK_EQ(panel->Size.y, height);
+            const float scrollBefore = panel->ScrollMax.y;
+            PutLinesInBox(ctx, 40);
+            IM_CHECK_LE(panel->ScrollMax.y, scrollBefore);
+        }
+    };
+
+    // The same with pinned messages above the conversation and a long error below it.
+    ImGuiTest* strips = IM_REGISTER_TEST(engine, "AiComposer", "LongText_PinsAndErrorKeepTheButtons");
+    strips->TestFunc = [](ImGuiTestContext* ctx) {
+        ComposerCase c(ctx);
+        IM_CHECK(c.Ready());
+        const ImGuiWindow* panel = ImGui::FindWindowByName("Smatchet Assistant");
+        IM_CHECK(panel != nullptr);
+        AiMessage pinned;
+        pinned.Role = "user";
+        pinned.Content = "pinned";
+        pinned.Pinned = true;
+        g_ui.assistantHistory.assign(4, pinned);
+        g_ui.assistantHistoryRowIds.assign(4, -1);
+        g_ui.assistantLastError = "one\ntwo\nthree\nfour\nfive";
+        for (float height = 520.0f; height <= 660.0f; height += 20.0f) {
+            ctx->WindowResize("//Smatchet Assistant", ImVec2(520.0f, height));
+            PutLinesInBox(ctx, 1);
+            const float scrollBefore = panel->ScrollMax.y;
+            PutLinesInBox(ctx, 40);
+            IM_CHECK_LE(panel->ScrollMax.y, scrollBefore);
+        }
+        g_ui.assistantHistory.clear();
+        g_ui.assistantHistoryRowIds.clear();
+    };
+}
+
+// How full the box is shows only when it is nearly full.
+void RegisterSizeShownWhenNearlyFull(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiComposer", "NearlyFullBox_ShowsItsSize");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        ComposerCase c(ctx);
+        IM_CHECK(c.Ready());
+        const auto put = [ctx](std::size_t bytes) {
+            smatchet::ai::AiComposerSetText(g_ui, std::string(bytes, 'x'));
+            ctx->Yield(3);
+            return AiComposerStateForTest().SizeShown;
+        };
+        IM_CHECK(!put(6 * 1024));
+        const float bottom = BoxBottom(ctx);
+        IM_CHECK(put(7 * 1024));
+        IM_CHECK_LT(std::fabs(BoxBottom(ctx) - bottom), 1.0f); // its row is drawn, not only reserved
+        IM_CHECK(!put(10));
     };
 }
 
@@ -1139,6 +1228,8 @@ extern "C" void SmatchetRegisterAiComposerTests(ImGuiTestEngine* engine) {
     RegisterPromptRecall(engine);
     RegisterArrowsInMultilineText(engine);
     RegisterShortTextKeepsTheBoxSmall(engine);
+    RegisterBoxGrowsWithItsText(engine);
+    RegisterSizeShownWhenNearlyFull(engine);
     RegisterSlashCommands(engine);
 #if defined(SMATCHET_WITH_WHISPER)
     RegisterDictationWithPanelClosed(engine);

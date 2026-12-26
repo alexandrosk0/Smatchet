@@ -236,11 +236,13 @@ TEST_CASE("AiSlash: the selection wraps") {
 TEST_CASE("AiComposerSize: the box follows its lines between 4 and 10, and leaves the conversation half the panel") {
     CHECK(AiComposerLineCount("", 0) == 1);
     CHECK(AiComposerLineCount("a\nb\n", 4) == 3);
-    CHECK(AiComposerHeight(1, 10.0f, 1000.0f) == doctest::Approx(40.0f));
-    CHECK(AiComposerHeight(7, 10.0f, 1000.0f) == doctest::Approx(70.0f));
-    CHECK(AiComposerHeight(50, 10.0f, 1000.0f) == doctest::Approx(100.0f));
-    CHECK(AiComposerHeight(50, 10.0f, 120.0f) == doctest::Approx(60.0f));
-    CHECK(AiComposerHeight(50, 10.0f, 20.0f) == doctest::Approx(40.0f)); // never under today's 4 lines
+    CHECK(AiComposerHeight(1, 10.0f, 6.0f, 1000.0f) == doctest::Approx(40.0f));
+    CHECK(AiComposerHeight(3, 10.0f, 6.0f, 1000.0f) == doctest::Approx(40.0f));
+    CHECK(AiComposerHeight(4, 10.0f, 6.0f, 1000.0f) == doctest::Approx(46.0f)); // the frame hides no part of a line
+    CHECK(AiComposerHeight(7, 10.0f, 6.0f, 1000.0f) == doctest::Approx(76.0f));
+    CHECK(AiComposerHeight(50, 10.0f, 6.0f, 1000.0f) == doctest::Approx(106.0f));
+    CHECK(AiComposerHeight(50, 10.0f, 6.0f, 120.0f) == doctest::Approx(60.0f));
+    CHECK(AiComposerHeight(50, 10.0f, 6.0f, 20.0f) == doctest::Approx(40.0f)); // never under 4 lines
 }
 
 TEST_CASE("AiComposerSize: the counter shows from 80 percent") {

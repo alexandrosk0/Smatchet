@@ -2142,6 +2142,7 @@ const TranslationEntry kEntries[] = {
     {"ai.cancel.tooltip", "Stop the reply (Esc)", u8"Arrêter la réponse (Échap)"},
     {"ai.composer.hint", "Ask about your tickets. Type / for commands.",
      u8"Posez une question sur vos tickets. Tapez / pour les commandes."},
+    {"ai.composer.size", "%.1f of %d KB used", u8"%.1f Ko utilisés sur %d"},
     {"ai.queue.button", "Queue", u8"Mettre en attente"},
     {"ai.queue.button_tip", "Send it when the reply ends (Enter)",
      u8"L'envoyer quand la réponse est terminée (Entrée)"},

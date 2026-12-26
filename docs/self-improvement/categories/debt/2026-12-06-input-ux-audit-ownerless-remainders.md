@@ -26,7 +26,6 @@ A re-check of every finding in `docs/audits/INPUT_UX_AUDIT.md` against `origin/d
 
 - **#100** (open, effort M): Add pending-send slot drained when assistantInFlight clears, or 'Stop' hint/Send-as-Stop in DrawInputAndButtons ({A}).
 - **#101** (open, effort M): Add history ring + ImGuiInputTextFlags_CallbackHistory on empty buffer in Source/Core/src/Ui/SmatchetAiAssistantUi.cpp.
-- **#102** (open, effort M): Auto-grow inputH by line count + near-cap counter in DrawInputAndButtons (Source/Core/src/Ui/SmatchetAiAssistantUi.cpp).
 - **#103** (partly done, effort S): Dictation with panel closed has no target (open panel + insert) in Source/Core/src/DictationInsertionRouter_Whisper.cpp / Source/Core/src/Ui/SmatchetAiAssistantUi.cpp.
 - **#104** (open, effort M): Add WhisperToggleMode tap-latch + 'Sending... (Esc to undo)' delay in Source/Plugins/Whisper/WhisperPlugin.cpp (+ TrackerConfig).
 - **#106** (open, effort L): Placeholder overlay + /clear,/model completion callback in Source/Core/src/Ui/SmatchetAiAssistantUi.cpp.

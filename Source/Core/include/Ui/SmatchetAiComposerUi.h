@@ -34,14 +34,17 @@ void AiComposerStoreDraft(const UiDrawSession& d);
 /// The unsent text of an earlier run. What does not fit in the box waits as a message that could not be put back.
 void AiComposerRestoreDraft(UiDrawSession& d, const std::string& text);
 
-/// Before the panel's layout: works out what is shown above the box and returns the height to leave for it.
+/// Before the panel's layout: works out what is shown above the box and how far the box grows with its text. Returns
+/// the height to leave for both, on top of a box of `minHeight` (AiComposerInput).
 float AiComposerBeginFrame(UiDrawSession& d);
 
-/// The rows above the box: the waiting message, the dictated message about to be sent, the command list.
+/// The rows above the box: the waiting message, the dictated message about to be sent, the command list, and how full
+/// the box is once it is nearly full.
 void AiComposerDrawRows(UiDrawSession& d);
 
-/// The box itself. True when Enter was pressed in it. `onCharFilter` gets the CallbackCharFilter events.
-bool AiComposerInput(UiDrawSession& d, float height, ImGuiInputTextFlags flags, ImGuiInputTextCallback onCharFilter);
+/// The box itself, `minHeight` tall or more. True when Enter was pressed in it. `onCharFilter` gets the
+/// CallbackCharFilter events.
+bool AiComposerInput(UiDrawSession& d, float minHeight, ImGuiInputTextFlags flags, ImGuiInputTextCallback onCharFilter);
 
 /// After AiComposerInput and once `d.assistantInputBuf` is up to date: runs the command the user picked (`enterPressed`
 /// picks the selected one). True when the box held a command, so Enter must not send it.
@@ -94,6 +97,7 @@ struct AiComposerTestState {
     bool ClearBusyShown = false;
     int SlashRows = 0;
     int SlashSelected = 0;
+    bool SizeShown = false;
 };
 AiComposerTestState AiComposerStateForTest();
 

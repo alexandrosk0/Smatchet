@@ -1765,7 +1765,7 @@ Re-derived on 2026-12-06 against `origin/develop` 1c877f693 by reading the code 
 
 | | Done | Partly | Open |
 |---|---:|---:|---:|
-| All 159 findings | 140 | 10 | 9 |
+| All 159 findings | 141 | 10 | 8 |
 
 The 2026-12-14 supplement added #143 to #159 (§ 7.14). #143 to #146 (the tab keys) are Done, from `docs/plans/active/tab-keys-wave.md`; #154 to #156 are Done (`docs/plans/shipped/input-ux-grid-edit-keys.md`); #147 to #151, #157 and #159 are Done, from the `global-action-keys` plan (#159's Exit and Edit menu shipped with `docs/plans/input-ux-menu-edit-items.md`, its New Issue and Save items with the commands of this plan); #152, #153 and #158 are Done (`docs/plans/shipped/shortcut-fixed-keys-help.md`); #54 and #137 are Done (`docs/plans/shipped/input-ux-w3-attachments-drop-paste.md`). The other Done and Partly counts are as re-derived on 2026-12-06.
 
@@ -1786,7 +1786,6 @@ Not done yet, by owner:
 | #95 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #100 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #101 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #102 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #103 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #104 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
 | #106 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
@@ -1807,3 +1806,4 @@ Partly on 2026-12-17 by the description-templates plan (S1 to S5): #55 (descript
 Closed on 2026-12-25 by part B of the input-ux-leftover-30 plan: #36 (cell, worklog and new-issue text is edited and sent whole; of #2 only the Preferences search box is left), #35 (a read-only cell shows the not-allowed cursor and says why, and its column header has a lock), #42 (label fields offer the tracker's own labels), #44 (one text box for the time), #46 (duration suggestions follow typing and leave the caret in the field), #47 (recent durations and descriptions as buttons in Log work), #52 (a remembered "Create another" in the new-issue row and Quick Create), #55 (Ctrl+B and Ctrl+I) and #91 (a held Esc closes one thing). #34 now shows one toast with Undo for a run of edits; saves still go out one at a time, which `docs/plans/active/bulk-edit-rows.md` owns.
 Closed on 2026-12-22 by the dictation and pane-permission PR (#2835) and the shortcut-rules PR (#2817): #85 (the bulk edit popups close with Esc), #93 (Zen mode ignores an Esc taken by a popup, the command palette or a text field).
 Closed on 2026-12-25 by the small input-UX batch: #57 (Bulk Import has a Browse button and previews a pasted or loaded source by itself), #107 (the callstack box says how many frames it recognised while text is pasted or typed).
+Closed on 2026-12-26 by the message-box PR: #102 (the Assistant's message box grows with its text from 4 to 10 lines and says how full it is from 80 percent of its limit; long lines still do not wrap, and the limit stays 8 KB).
