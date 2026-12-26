@@ -36,6 +36,11 @@ TEST_CASE("ParseGitHubIssueKey — rejects empty / missing parts / bad chars") {
     CHECK_FALSE(ParseGitHubIssueKey("owner/repo#0", k));   // non-positive
     CHECK_FALSE(ParseGitHubIssueKey("owner/repo#-1", k));  // negative
     CHECK_FALSE(ParseGitHubIssueKey("ow ner/repo#1", k));  // space
+    CHECK_FALSE(ParseGitHubIssueKey("../repo#1", k));      // dot segments
+    CHECK_FALSE(ParseGitHubIssueKey("owner/..#1", k));
+    CHECK_FALSE(ParseGitHubIssueKey("owner/.#1", k));
+    ParsedCommitKey commit;
+    CHECK_FALSE(ParseGitHubCommitKey("owner/..@0123abc", commit));
 }
 
 TEST_CASE("BuildIssueListUrlSuffix — clamps perPage + appends since when non-zero") {

@@ -402,6 +402,39 @@ TEST_CASE("GitHub streamed fetch — a cancel drops the batch, a failed page fil
     }
 }
 
+TEST_CASE("GitHubClient::FetchLabels — reads the pages of the project's own repository") {
+    JiraCatalogHttpFixture fx;
+    GitHubClient client("http://bogus.invalid", "pat");
+    const TrackerConfig cfg = GitHubConfig(fx);
+    const char* const path = "/repos/other/repo/labels";
+    SUBCASE("a full page is followed by the next one") {
+        fx.ScriptHandler(path, [](const httplib::Request& req) {
+            nlohmann::json rows = nlohmann::json::array();
+            const std::string page = req.get_param_value("page");
+            for (int i = 0; i < (page == "1" ? 100 : 1); ++i) {
+                rows.push_back(nlohmann::json{{"name", "p" + page + "-" + std::to_string(i)}});
+            }
+            return rows;
+        });
+        const auto labels = client.FetchLabels(cfg, "other/repo");
+        REQUIRE(labels.has_value());
+        REQUIRE(labels.value().size() == 101);
+        CHECK(labels.value().back() == "p2-0");
+        CHECK(fx.RequestCount(path) == 2);
+    }
+    SUBCASE("a server error is not an empty list") {
+        fx.ScriptStatus(path, 404);
+        const auto labels = client.FetchLabels(cfg, "other/repo");
+        REQUIRE_FALSE(labels.has_value());
+        CHECK(labels.error().Kind == TrackerErrorKind::NotFound);
+    }
+    SUBCASE("a project key that is no repository asks nothing") {
+        const auto labels = client.FetchLabels(cfg, "not-a-repository");
+        REQUIRE_FALSE(labels.has_value());
+        CHECK(labels.error().Kind == TrackerErrorKind::InvalidRequest);
+    }
+}
+
 TEST_CASE("GitHubClient: the search page of a query") {
     const GitHubClient client("http://bogus.invalid", "pat");
     TrackerConfig cfg;

@@ -111,6 +111,17 @@ struct MultilineResult {
 MultilineResult Multiline(const char* label, std::string& value, const ImVec2& size,
                           const MultilineOptions& opts = MultilineOptions());
 
+/// A growing single-line field for an editor that reads the keys itself (the grid's cell editor). The text is never cut
+/// without a word: it grows up to textinput::kMaxFieldChars characters (Ui/TextCapPure.h), a longer existing value
+/// stays whole and editable, and typing or pasting past the limit leaves the rest out and says so in a warning toast.
+/// `alwaysCallback` runs on every frame the field is active (ImGui's CallbackAlways). Returns what ImGui::InputText
+/// returns; the label is translated.
+bool GrowingText(const char* label, std::string& value, ImGuiInputTextFlags flags = 0,
+                 ImGuiInputTextCallback alwaysCallback = nullptr, void* callbackUserData = nullptr);
+
+/// The multiline form, with the same limit.
+bool GrowingMultiline(const char* label, std::string& value, const ImVec2& size, ImGuiInputTextFlags flags = 0);
+
 /// Esc in a search box clears the query and leaves the box. Call before drawing the box, with the item id
 /// it had last frame (0 before its first draw). ImGui's keyboard-nav cancel runs in NewFrame and has usually
 /// taken the caret out already on the Esc frame, so the box counts as the Esc target when it held the caret

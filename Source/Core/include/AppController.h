@@ -129,6 +129,7 @@ class AiAssistantController;
 #include "Interfaces/IAppAutomation.h"
 #include "Interfaces/IAppTicketData.h"
 #include "Interfaces/IAppTicketMutations.h"
+#include "Interfaces/IAppTrackerLabels.h"
 #include "Interfaces/IAppCommands.h"
 #include "Interfaces/IAppScenarioHost.h"
 #include "Interfaces/IAppSync.h"
@@ -162,9 +163,11 @@ class AttachmentAppUpdateService;
 class IssueTransitionsCacheService;
 class LuaAutomationHost;
 class LuaScriptLibraryService;
+class LabelListCacheService;
 class ProjectComponentsCacheService;
 struct TrackerActivityEntry;
 struct TrackerActivityProgress;
+struct LabelListLookup;
 struct ProjectComponentsLookup;
 struct TransitionsLookup;
 struct TransitionsQuery;
@@ -189,6 +192,7 @@ class AppController : public IAppThreading,
                       public IAppDebug,
                       public IAppAutomation,
                       public IAppTicketData,
+                      public IAppTrackerLabels,
                       public IAppTicketMutations,
                       public IAppCommands,
                       public IAppScenarioHost,
@@ -1275,7 +1279,7 @@ class AppController : public IAppThreading,
     std::int64_t FindQueuedPendingActionId(PendingActionKind kind, const std::string& issueKey) const;
     /// Cache key of the focused backend; it namespaces the offline queues, so UI state tied to a queued row is
     /// scoped by it too.
-    std::string FocusedCacheBackendKey() const;
+    std::string FocusedCacheBackendKey() const override;
     /// The cache namespace key of pane `paneId`'s context (the focused one's when the pane has none). UI thread.
     std::string PaneCacheBackendKey(const std::string& paneId) const;
     std::vector<std::string> LiveCacheBackendKeys() const override;
@@ -1370,6 +1374,10 @@ class AppController : public IAppThreading,
     /** The components editor's Refresh: asks the tracker for `projectKey`'s components now, even while a saved
      *  list is still inside its lifetime or a failure backoff is pending. True when a fetch started. */
     bool RefreshProjectComponents(const std::string& projectKey);
+    /** The tracker's own label names for a labels field of `projectKey` (LabelListCacheService): live or saved, with
+     *  how fresh it is. Starts a background fetch when one is allowed, so
+     *  call it while a labels list is open, not per closed cell. Never blocks. */
+    LabelListLookup TrackerLabelsForProject(const std::string& projectKey) const override;
 
     /**
      * Per-issue tracker edit metadata: true if the field may be edited for this issue.
@@ -1604,6 +1612,9 @@ class AppController : public IAppThreading,
     /// adapter; GetComponentOptionsForProject / EnsureProjectComponentsLoaded forward to it, and the
     /// post-sync warm (WarmIssueTypeEditMetaAtStartAsync) warms it next to the editmeta cache.
     std::unique_ptr<ProjectComponentsCacheService> components_;
+    /// Owns the tracker's own label lists (per site or per project, saved for offline use) behind
+    /// TrackerLabelsForProject. Constructed eagerly in `Initialize` on the focused-pane deps adapter.
+    std::unique_ptr<LabelListCacheService> labelLists_;
     /// Owns the field-edit network pipeline (SubmitFieldEdit / SubmitFieldEditNetworkOnly /
     /// TryPrepareOfflineFieldEdit / ApplyFieldEditResult + their branch helpers). Constructed
     /// eagerly in `Initialize` after `editMeta_` and `transitions_` (it holds an
