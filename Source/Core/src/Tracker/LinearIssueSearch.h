@@ -9,6 +9,7 @@
 // GitHubIssueSearch.h thin-adapter/pure-TU split.
 
 #include "CachedTicketTypes.h"
+#include "LinearClientHelpers.h" // LinearRequestAuth
 #include "SmatchetResult.h"
 #include "TrackerError.h"
 
@@ -60,14 +61,18 @@ std::vector<CachedTicket> FetchIssuesViaGraphQl(
     const std::function<void(const std::vector<CachedTicket>& page, bool isLast)>& onPage,
     TrackerError* outFetchErrorStructured = nullptr, const std::function<bool()>& shouldCancel = nullptr);
 
-/// Slice 2 — per-key lookup used by LinearClient::FetchIssuesForKeys. Parses each
-/// `TEAM-123` key into {teamKey, number}, builds a single `issues` query with an
-/// `or:[{team,number}, ...]` filter, and maps the result. Stops at the first
-/// failure and returns Err carrying the diagnostic; Ok carries the full list on
-/// success (mirrors GitHub's FetchIssuesForKeysViaRestApi).
-Result<std::vector<CachedTicket>, TrackerError> FetchIssuesForKeysViaGraphQl(const std::string& apiUrl,
-                                                                             const std::string& apiKey,
-                                                                             const std::vector<std::string>& issueKeys);
+/// The issues with these keys ("TEAM-123"), 50 per request. The first failure ends it and keeps its kind; a key of
+/// another shape is refused before any request. A key Linear does not know has no row. `cancelled` (optional) is asked
+/// before each request and while one is retried.
+Result<std::vector<CachedTicket>, TrackerError>
+FetchIssuesForKeysViaGraphQl(const LinearRequestAuth& auth, const std::vector<std::string>& issueKeys,
+                             const std::function<bool()>& cancelled = nullptr);
+
+/// The direct sub-issues of these issues, whatever team they are in, with the rules of the fetch by key. `truncated`
+/// says that not all were read: there were more pages than are asked for, or no usable cursor to the next one.
+Result<std::vector<CachedTicket>, TrackerError>
+FetchChildrenOfKeysViaGraphQl(const LinearRequestAuth& auth, const std::vector<std::string>& parentKeys,
+                              const std::function<bool()>& cancelled, bool& truncated);
 
 } // namespace linear
 } // namespace smatchet

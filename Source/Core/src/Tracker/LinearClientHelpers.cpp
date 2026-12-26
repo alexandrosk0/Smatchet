@@ -77,11 +77,7 @@ bool ParseLinearIssueKey(const std::string& issueKey, ParsedLinearIssueKey& out)
     const std::string teamKey = issueKey.substr(0, dash);
     const std::string numberPart = issueKey.substr(dash + 1);
 
-    // Team key: first char ASCII letter, remaining ASCII letters/digits.
-    if (!std::isalpha(static_cast<unsigned char>(teamKey[0]))) {
-        return false;
-    }
-    for (std::string::size_type i = 1; i < teamKey.size(); ++i) {
+    for (std::string::size_type i = 0; i < teamKey.size(); ++i) {
         if (!std::isalnum(static_cast<unsigned char>(teamKey[i]))) {
             return false;
         }

@@ -4,9 +4,10 @@
     checks need a real account: Plane field writes (S2), Linear uploads (S10), Plane uploads (S11), and
     GitHub and Linear mentions that notify the person (S8).
   Progress: `tests/live/tracker_live_writes.cpp` (opt-in, never in CI) writes and reads back every field, both uploads,
-    the mentions and the GitHub board. It has run only against stand-in servers.
+    the mentions and the GitHub board. It has run only against stand-in servers. It does not cover parents on Linear
+    (S13a): a new issue whose `parentId` is a key, and the `parent: { or: [...] }` filter that lists sub-issues.
   Concrete next action: run it with throwaway accounts (`docs/guides/tracker-live-writes.md` lists what they must
     hold), fix what it finds, then close this entry.
   Cross-ref: `docs/plans/active/tracker-parity.md` § Verification; `tests/Core/PlaneIssueMutationHttp.test.cpp`
   Status: open
-  Last-reviewed: 2026-12-25
+  Last-reviewed: 2026-12-26

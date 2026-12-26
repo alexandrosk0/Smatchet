@@ -2,7 +2,7 @@
 
 > **Slug**: `tracker-parity` (matches this file's basename without `.md`).
 >
-> **Status**: `active` — approved 2026-12-23; S1 to S4 (#3342), S6 (#3354), S7 (#3357) and S8a (#3388) merged, S8b and S8c in review (§ Implementation log).
+> **Status**: `active` — approved 2026-12-23; S1 to S4 (#3342), S6 (#3354), S7 (#3357), S8a (#3388), S8b and S8c (#3397) merged, S13a part 1 in review (§ Implementation log).
 >
 > **Mandatory rules cross-link**: see `AGENTS.md` § Project rules § Plan location, § Plan-doc safety, § Plan revision after implementation, § Plan stress-test, § Plan template, § Plan-doc perf-gate section.
 
@@ -232,6 +232,10 @@ S1 and S4 share `LinearClient.cpp` and `LinearIssueMutation.cpp`, so S4 follows 
 - **S10, S11**: implement `UploadIssueAttachment` and `ListIssueAttachments`; drop, paste, queue and previews follow without UI work. Linear's address expires after one minute [src], so it is requested right before each upload. Previews must send credentials only where the service needs them.
 - **S12**: the user-gated loop applies (`docs/work/items/`), because it opens new handling of untrusted text. Starting point: recognise a link only when its host and repository, workspace or team match the tracker already configured; never add a site or an account from a link; keep `jira_links` as it is and move only the authority grammar to a shared place. It needs queries that name several keys: Linear by `number`, Plane by a key list, GitHub by separate handling because its search has no key list.
 - **S13**: map `parent` as `"KEY - Summary"` through `ParentHierarchyPure`; Linear gets `updatedAt` filtering and `issue.history`; GitHub gets sub-issues and timeline events; Plane filters `updated` in the client and stops paging once an ordered page is older than the window.
+- **S13a** (revision, checked against Linear's published schema): three parts, each with its own Issue.
+  1. *Parents*: `parent { identifier title }` with every issue; sub-issues by the filter `parent: { or: [{ team, number }] }`; a new issue gets `parentId`, which takes the key. Lookups by key go out 50 at a time, because Linear limits what one query may cost.
+  2. *Refresh and reasons*: `FetchIssuesChangedSince` adds `updatedAt: { gte }` to the view's filter, `FetchIssueKeysForView` asks for keys only, `ProbeIssueExists` asks for one issue, and `FetchIssueFieldChanges` reads `issue.history`.
+  3. *Activity*: Linear has no list of one person's changes, so it is read from the histories of the issues updated in the chosen days, up to a cap.
 
 **Open PRs in the same files**: #2816 (`include/AppController.h`, `SmatchetLocalization.cpp`, `tests/support/FakeTrackerClient.h`) before S1, S5, S6, S10 and S11; #2820 owns the new-issue and quick-create pickers, so S1 is re-tested on top of it; #2835 and every slice touch `tests/CMakeLists.txt`; #2861 adds second-tracker panes to the UI tests, which S6 uses.
 
@@ -287,7 +291,7 @@ Each has a default, so approval of the plan alone is enough to start S1 to S7.
 
 ## Implementation log
 
-One Issue per slice: S1 #2882, S2 #2883, S3 #2884, S4 #2885, S5 #2886, S6 #2887, S7 #3299, S8a #3358, S8b #3389, S8c #3391.
+One Issue per slice: S1 #2882, S2 #2883, S3 #2884, S4 #2885, S5 #2886, S6 #2887, S7 #3299, S8a #3358, S8b #3389, S8c #3391, S13a part 1 #3398.
 
 Slices are grouped so that each PR is pushed once; every slice still gets its own review before its commit.
 
@@ -306,6 +310,7 @@ Commits:
 - **S8a** (#3358): tests on unchanged code, then the GitHub people search, mentions sent as `@login`, and an Annotate assign that keeps the current assignees.
 - **S8b** (#3389): tests on unchanged code, then the Linear people search and mentions sent as profile addresses.
 - **S8c** (#3391): tests on unchanged code, then the Plane people search. Shares a PR with S8b, to use fewer CI runs.
+- **S13a, part 1** (#3398): tests on unchanged code, then parents and sub-issues on Linear.
 
 ## Deviations from plan
 
@@ -385,6 +390,14 @@ Commits:
 - **S8c**: a list that could not be read whole (a failed page, a page that cannot be found, more than 10,000 members or 200 pages) is an error, never "nobody found", which Annotate would show as a past employee.
 - **S8c**: Annotate on Plane now goes by the email, as on Linear. While the search always failed, the saved user list could match an exact display name; that is left for when Plane cannot be reached.
 - **S8c**: the people are those of the project loaded last. For an issue of another project Annotate may find nobody, though the person is a member there.
+- **S13a, part 1**: a lookup by key asked for all keys at once and read the first 250 rows; longer lists lost the rest without a word. It now sends 50 keys per request.
+- **S13a, part 1**: a Linear answer without a list of issues, or without a readable `hasNextPage`, is an error, and a row without a usable key makes the sync incomplete. A sync read all three as a complete view, which removes the cached rows it does not name.
+- **S13a, part 1**: Linear answers an unknown key with a missing row, so a rejected request there is `Unknown` and not a refusal of its keys (security review). As a refusal, one failed request would have removed the cached parents or sub-issues of a small view.
+- **S13a, part 1**: a lookup by key keeps only the rows it asked for. The conflict check of a queued edit takes the first row of that answer.
+- **S13a, part 1**: a team key may start with a digit. Linear does not rule it out, and a row whose key cannot be read is now left out of the grid.
+- **S13a, part 1**: a cap on all rows of one hierarchy walk is not part of this slice (#3399). Each hop is bounded (2,500 sub-issues for each 50 parents, 16 hops), the whole walk is not; that is so on Jira too and belongs in the shared walk.
+- **S13a, part 1**: an import compares parents by key, on every tracker. The stored parent carries its title, so an unchanged one looked changed: Jira was sent it again, and Linear would have refused the row.
+- **S13a, part 1**: the parent is not offered as a column on Linear and cannot be changed there; the tree shows it.
 - **S9** waits for S5, and needs more than the plan lists: the only place to start watching is the Watchers column, which only Jira fills. Linear can fill it too (`Issue.subscribers`); GitHub has no list, so it needs a control of its own.
 - **S8b**, not checked against a live workspace: that a plain profile address becomes a mention comes from Linear's documentation, read as search excerpts because the site could not be opened; the field and filter names come from its published schema. The live write program checks both.
 

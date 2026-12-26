@@ -311,16 +311,32 @@ TrackerIssueFetchSummary LinearClient::FetchIssuesStreamed(const BatchCallback& 
     return summary;
 }
 
+// SMATCHET_DEVIATION(rule=duplication; reason=interface-mandated override-signature symmetry across independent backend clients; owner=tracker-backend; revisit=never)
 Result<std::vector<CachedTicket>, TrackerError>
 LinearClient::FetchIssuesForKeys(const TrackerConfig& cfg, const std::vector<std::string>& issueKeys,
-                                 const ViewsStore& /*views*/) {
-    // Single batched `or:[{team,number}]` query per call (issue #979 — live-cfg
-    // credentials). The team scope is embedded per-key in the filter, so the
-    // configured team isn't consulted here.
+                                 const ViewsStore& views) {
+    return FetchIssuesForKeysCancellable(cfg, issueKeys, views, CancelCallback());
+}
+
+Result<std::vector<CachedTicket>, TrackerError>
+LinearClient::FetchIssuesForKeysCancellable(const TrackerConfig& cfg, const std::vector<std::string>& issueKeys,
+                                            const ViewsStore& /*views*/, const CancelCallback& shouldCancel) {
+    // Issue #979 — live-cfg credentials. Each key names its team, so the configured one isn't consulted here.
     using KeysResult = Result<std::vector<CachedTicket>, TrackerError>;
     const Result<smatchet::linear::LinearRequestAuth, TrackerError> auth = SiteAuth(cfg);
-    return auth ? smatchet::linear::FetchIssuesForKeysViaGraphQl(auth.value().ApiUrl, auth.value().ApiKey, issueKeys)
+    return auth ? smatchet::linear::FetchIssuesForKeysViaGraphQl(auth.value(), issueKeys, shouldCancel)
                 : KeysResult::Err(auth.error());
+}
+
+Result<std::vector<CachedTicket>, TrackerError> LinearClient::FetchChildrenOfKeysReportingTruncation(
+    const TrackerConfig& cfg, const std::vector<std::string>& parentKeys, const ViewsStore& /*views*/,
+    const CancelCallback& shouldCancel, bool& truncated) {
+    truncated = false;
+    const Result<smatchet::linear::LinearRequestAuth, TrackerError> auth = SiteAuth(cfg);
+    if (!auth) {
+        return Result<std::vector<CachedTicket>, TrackerError>::Err(auth.error());
+    }
+    return smatchet::linear::FetchChildrenOfKeysViaGraphQl(auth.value(), parentKeys, shouldCancel, truncated);
 }
 
 std::string LinearClient::ResolveDisplayValue(const std::string& fieldId, const TrackerField* field,

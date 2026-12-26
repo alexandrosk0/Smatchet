@@ -3,7 +3,9 @@
 #include "CommentNodeArrayPure.h"
 #include "GitHubClientHelpers.h" // ParseIso8601CreatedUpdated
 #include "JsonParseUtil.h"
+#include "LinearClientHelpers.h" // ParseLinearIssueKey
 #include "LinearMentionPure.h"
+#include "ParentHierarchyPure.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -190,6 +192,13 @@ Result<nlohmann::json, TrackerError> BuildIssueCreateInput(const IssueDraft& dra
             TrackerErrorInvalidRequest("Linear issue create requires a non-empty title (summary)"));
     }
 
+    const std::string parentKey = ParentHierarchyPure::ParentKeyFromFieldValue(draft.ParentKey);
+    ParsedLinearIssueKey parsedParent;
+    if (!parentKey.empty() && !ParseLinearIssueKey(parentKey, parsedParent)) {
+        return PayloadResult::Err(
+            TrackerErrorInvalidRequest("'" + parentKey + "' is not a Linear issue. A parent is given as TEAM-123."));
+    }
+
     nlohmann::json input = nlohmann::json::object();
     if (!teamId.empty()) {
         input["teamId"] = teamId;
@@ -197,6 +206,9 @@ Result<nlohmann::json, TrackerError> BuildIssueCreateInput(const IssueDraft& dra
         input[kCreateTeamKeyField] = teamKey;
     }
     input["title"] = summary;
+    if (!parentKey.empty()) {
+        input["parentId"] = parentKey; // Linear takes the key as well as the id
+    }
 
     const std::string description = fieldOr("description");
     if (!description.empty()) {

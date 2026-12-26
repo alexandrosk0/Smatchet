@@ -352,6 +352,11 @@ namespace {
 
 std::string TrimForDiff(const std::string& s) { return TrimCopyAsciiWhitespace(s); }
 
+// The stored parent carries its summary, a draft's parent usually only the key.
+bool SameParent(const std::string& draftParent, const CachedTicket& existing) {
+    return ParentHierarchyPure::ParentKeyFromFieldValue(draftParent) == ParentHierarchyPure::ParentKeyOf(existing);
+}
+
 /** Draft field ids we never want to show in the diff (caller-owned / server-managed). */
 bool IsDiffSkippedFieldId(const std::string& fieldId) {
     if (fieldId.size() >= 2 && fieldId[0] == '_' && fieldId[1] == '_') {
@@ -387,11 +392,8 @@ std::vector<FieldChange> ComputeFieldChanges(const IssueDraft& draft, const Cach
         out.push_back(FieldChange{kv.first, oldVal, newVal});
     }
 
-    if (!draft.ParentKey.empty()) {
-        const std::string oldParent = TrimForDiff(existing.GetFieldValue("parent"));
-        if (TrimForDiff(draft.ParentKey) != oldParent) {
-            out.push_back(FieldChange{"parent", oldParent, draft.ParentKey});
-        }
+    if (!draft.ParentKey.empty() && !SameParent(draft.ParentKey, existing)) {
+        out.push_back(FieldChange{"parent", TrimForDiff(existing.GetFieldValue("parent")), draft.ParentKey});
     }
 
     std::sort(out.begin(), out.end(), [](const FieldChange& a, const FieldChange& b) { return a.FieldId < b.FieldId; });
@@ -418,11 +420,8 @@ void PruneUnchangedFields(IssueDraft& draft, const CachedTicket& existing) {
             ++it;
         }
     }
-    if (!draft.ParentKey.empty()) {
-        const std::string oldParent = TrimForDiff(existing.GetFieldValue("parent"));
-        if (TrimForDiff(draft.ParentKey) == oldParent) {
-            draft.ParentKey.clear();
-        }
+    if (SameParent(draft.ParentKey, existing)) {
+        draft.ParentKey.clear();
     }
 }
 

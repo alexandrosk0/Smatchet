@@ -136,6 +136,53 @@ TEST_CASE("Linear fetch — fatal page classification still emits the terminal p
     CHECK_FALSE(fetchError.empty());
 }
 
+TEST_CASE("Linear fetch — an answer without a list of issues is an error, not an empty view") {
+    JiraCatalogHttpFixture fx;
+    nlohmann::json page = IssuesPage(nlohmann::json::array(), false, "");
+    page["data"]["issues"].erase("nodes");
+    fx.ScriptJson(kGraphQlPath, page, "POST");
+    bool fullSync = true;
+    std::string fetchError;
+    const auto tickets = smatchet::linear::FetchIssuesViaGraphQl(LoopbackUrl(fx), "k", "t1", "LIN", "", &fullSync,
+                                                                 &fetchError, nullptr, nullptr);
+    CHECK(tickets.empty());
+    CHECK_FALSE(fullSync);
+    CHECK_FALSE(fetchError.empty());
+}
+
+TEST_CASE("Linear fetch — an answer that does not say whether more follows is an error") {
+    nlohmann::json page = IssuesPage(nlohmann::json::array({IssueNode(1, "first")}), true, "c2");
+    nlohmann::json& issues = page["data"]["issues"];
+    SUBCASE("no page info") { issues.erase("pageInfo"); }
+    SUBCASE("page info is null") { issues["pageInfo"] = nullptr; }
+    SUBCASE("no flag") { issues["pageInfo"].erase("hasNextPage"); }
+    SUBCASE("the flag is text") { issues["pageInfo"]["hasNextPage"] = "true"; }
+    JiraCatalogHttpFixture fx;
+    fx.ScriptJson(kGraphQlPath, page, "POST");
+    bool fullSync = true;
+    std::string fetchError;
+    const auto tickets = smatchet::linear::FetchIssuesViaGraphQl(LoopbackUrl(fx), "k", "t1", "LIN", "", &fullSync,
+                                                                 &fetchError, nullptr, nullptr);
+    CHECK(tickets.empty());
+    CHECK_FALSE(fullSync);
+    CHECK_FALSE(fetchError.empty());
+}
+
+TEST_CASE("Linear fetch — a row that is no issue makes the view incomplete") {
+    JiraCatalogHttpFixture fx;
+    fx.ScriptJson(kGraphQlPath,
+                  IssuesPage(nlohmann::json::array({IssueNode(1, "first"), nullptr, {{"title", "no key"}}}), false, ""),
+                  "POST");
+    bool fullSync = true;
+    std::string warning;
+    const auto tickets = smatchet::linear::FetchIssuesViaGraphQl(LoopbackUrl(fx), "k", "t1", "LIN", "", &fullSync,
+                                                                 nullptr, &warning, nullptr);
+    REQUIRE(tickets.size() == 1);
+    CHECK(tickets[0].id == "LIN-1");
+    CHECK_FALSE(fullSync);
+    CHECK_FALSE(warning.empty());
+}
+
 TEST_CASE("Linear fetch — endCursor missing while hasNextPage=true stops early with a warning") {
     JiraCatalogHttpFixture fx;
     fx.ScriptJson(kGraphQlPath,
@@ -170,7 +217,7 @@ TEST_CASE("Linear fetch — page cap (20) bounds an always-hasNextPage server wi
 
 TEST_CASE("Linear key fetch — invalid key is an InvalidRequest error with zero HTTP calls") {
     JiraCatalogHttpFixture fx;
-    const auto result = smatchet::linear::FetchIssuesForKeysViaGraphQl(LoopbackUrl(fx), "k", {"LIN-1", "not-a-key"});
+    const auto result = smatchet::linear::FetchIssuesForKeysViaGraphQl({LoopbackUrl(fx), "k"}, {"LIN-1", "not-a-key"});
 
     REQUIRE_FALSE(result.has_value());
     CHECK(result.error().Kind == TrackerErrorKind::InvalidRequest);
@@ -185,11 +232,13 @@ TEST_CASE("Linear key fetch — or-disjunction wire shape and result mapping") {
         kGraphQlPath,
         [&capture](const httplib::Request& req) {
             capture.Push(req.body);
-            return IssuesPage(nlohmann::json::array({IssueNode(7, "seventh"), IssueNode(9, "ninth")}), false, "");
+            nlohmann::json ninth = IssueNode(9, "ninth");
+            ninth["identifier"] = "ABC-9";
+            return IssuesPage(nlohmann::json::array({IssueNode(7, "seventh"), ninth}), false, "");
         },
         "POST");
 
-    const auto result = smatchet::linear::FetchIssuesForKeysViaGraphQl(LoopbackUrl(fx), "k", {"LIN-7", "ABC-9"});
+    const auto result = smatchet::linear::FetchIssuesForKeysViaGraphQl({LoopbackUrl(fx), "k"}, {"LIN-7", "ABC-9"});
 
     REQUIRE(result.has_value());
     REQUIRE(result.value().size() == 2);
@@ -205,7 +254,7 @@ TEST_CASE("Linear key fetch — or-disjunction wire shape and result mapping") {
     CHECK(orClauses[0]["number"]["eq"].get<int>() == 7);
     CHECK(orClauses[1]["team"]["key"]["eq"].get<std::string>() == "ABC");
     CHECK(orClauses[1]["number"]["eq"].get<int>() == 9);
-    CHECK(body["variables"]["first"].get<int>() == 2);
+    CHECK(body["variables"]["first"].get<int>() == 50);
     CHECK(body["variables"]["after"].is_null());
 }
 
@@ -313,10 +362,10 @@ TEST_CASE("Linear fetch by keys keeps the kind of a failure (#2959)") {
     fx.ScriptRaw(kGraphQlPath, 400,
                  R"({"errors":[{"message":"Rate limit exceeded","extensions":{"code":"RATELIMITED"}}]})",
                  "application/json", "POST");
-    const auto limited = smatchet::linear::FetchIssuesForKeysViaGraphQl(LoopbackUrl(fx), "k", {"LIN-1"});
+    const auto limited = smatchet::linear::FetchIssuesForKeysViaGraphQl({LoopbackUrl(fx), "k"}, {"LIN-1"});
     REQUIRE_FALSE(limited.has_value());
     CHECK(limited.error().Kind == TrackerErrorKind::RateLimited);
-    const auto offline = smatchet::linear::FetchIssuesForKeysViaGraphQl("http://127.0.0.1:1/graphql", "k", {"LIN-1"});
+    const auto offline = smatchet::linear::FetchIssuesForKeysViaGraphQl({"http://127.0.0.1:1/graphql", "k"}, {"LIN-1"});
     REQUIRE_FALSE(offline.has_value());
     CHECK(offline.error().Kind == TrackerErrorKind::Transport);
     CHECK(offline.error().RequestNotSent);
