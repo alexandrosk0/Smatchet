@@ -1522,7 +1522,7 @@ static const char* ConflictMarkersLeftText() {
                                    "Keep both.");
 }
 
-// Compared, not tracked per edit: dictation and Keep both change the field without an edit of its widget.
+// Compared, not tracked per edit: Keep both changes the field without an edit of its widget.
 static bool ConflictCopyStands(const UiDrawSession& d) {
     return g_conflictCopyUndoable && !d.conflictResolveBuf.empty() &&
            g_conflictCopiedText == d.conflictResolveBuf.data();

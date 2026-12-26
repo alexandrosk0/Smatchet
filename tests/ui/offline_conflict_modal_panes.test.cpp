@@ -1151,6 +1151,7 @@ void CaseTextCopyToResolved(ImGuiTestContext* ctx, const KeyboardCase& c) {
     IM_CHECK_NO_RET(ResolvedText().find('X') != std::string::npos);
     IM_CHECK_NO_RET(!ctx->ItemExists("Undo copy"));
 
+#if defined(SMATCHET_WITH_WHISPER)
     // Dictated text, which reaches the field without a key press, counts as typed.
     ctx->ItemClick("##CRTheirs/Copy to resolved");
     ctx->Yield(3);
@@ -1159,6 +1160,7 @@ void CaseTextCopyToResolved(ImGuiTestContext* ctx, const KeyboardCase& c) {
     ctx->Yield(3);
     IM_CHECK_NO_RET(ResolvedText().find(" dictated") != std::string::npos);
     IM_CHECK_NO_RET(!ctx->ItemExists("Undo copy"));
+#endif
 }
 
 // "Discard selected" in the panel: the selected rows are held and hidden, Undo brings them back, and a toast that
