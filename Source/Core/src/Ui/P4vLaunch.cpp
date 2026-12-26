@@ -2,6 +2,7 @@
 
 #include "Ui/P4vLaunch.h"
 
+#include "Commands/IAppThreading.h"
 #include "Logger.h"
 #include "P4ArgumentPure.h"
 #include "SmatchetLocalization.h"
@@ -17,10 +18,13 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <objbase.h>
 #include <shellapi.h>
 #endif
 
 #include <algorithm>
+#include <exception>
+#include <functional>
 #include <string>
 
 namespace P4vLaunch {
@@ -107,6 +111,56 @@ std::string WideToUtf8ForLog(const std::wstring& w) {
     return s;
 }
 
+// COM for this thread: Windows may hand the start of a program or a link to a shell extension.
+class ComScope {
+  public:
+    ComScope() : initialized_(SUCCEEDED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE))) {}
+    ~ComScope() {
+        if (initialized_) {
+            CoUninitialize();
+        }
+    }
+    ComScope(const ComScope&) = delete;
+    ComScope& operator=(const ComScope&) = delete;
+
+  private:
+    const bool initialized_;
+};
+
+// ShellExecuteExW for the program at the full path `app`. When it did not start, `reason` is set if there is more to
+// say than that.
+bool StartProgram(const std::wstring& app, const std::wstring& params, const std::wstring& workDir,
+                  std::string& reason) {
+    using Status = SubprocessCapture::PreparedLaunch::Status;
+    const SubprocessCapture::PreparedLaunch launch = SubprocessCapture::PrepareShellLaunch(app, params);
+    if (launch.status == Status::BatchPath) {
+        reason = SmatchetLocalization::T("p4v.fail.batch_path",
+                                         "The command was not run: Windows cannot start this batch file safely from "
+                                         "its folder. Use the .exe, or move the file to a folder without % in its "
+                                         "name.");
+    } else if (launch.status == Status::Downloaded) {
+        reason = SmatchetLocalization::T(
+            "p4v.fail.downloaded", "The command was not run: this batch file was downloaded from the internet. If "
+                                   "you trust it, open its Properties in Windows, select Unblock and try again.");
+    }
+    if (launch.status != Status::Ok) {
+        return false; // logged there
+    }
+    SHELLEXECUTEINFOW info{};
+    info.cbSize = sizeof(info);
+    info.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI; // this thread may end right after
+    info.lpFile = launch.program.c_str();
+    info.lpParameters = launch.parameters.empty() ? nullptr : launch.parameters.c_str();
+    info.lpDirectory = workDir.empty() ? nullptr : workDir.c_str();
+    info.nShow = SW_SHOW;
+    if (ShellExecuteExW(&info) == FALSE) {
+        const unsigned long error = static_cast<unsigned long>(GetLastError());
+        LOG_WARN("P4vLaunch: ShellExecuteExW failed, GetLastError=%lu", error);
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 bool LaunchP4VcLike(const AnnotateAnalysisConfig& cfg, const std::string& timelapseTemplate,
@@ -118,6 +172,7 @@ bool LaunchP4VcLike(const AnnotateAnalysisConfig& cfg, const std::string& timela
         }
         return false;
     };
+    const ComScope com; // for the program and for a web link
     SubprocessCapture::KeepCmdOutOfCurrentDirectory();
     const std::wstring workDir = Utf8ToWide(smatchet::p4arg::LocalDriveFolder(file));
     if (!smatchet::p4arg::IsSafeP4Argument(isTimelapse ? file : cl)) {
@@ -125,7 +180,6 @@ bool LaunchP4VcLike(const AnnotateAnalysisConfig& cfg, const std::string& timela
         return fail(SmatchetLocalization::T("p4v.fail.not_a_path",
                                             "P4V was not started: this is not a file path or changelist."));
     }
-    const wchar_t* workDirPtr = workDir.empty() ? nullptr : workDir.c_str();
 
     bool customCmd = (isTimelapse && !timelapseTemplate.empty()) || (!isTimelapse && !changeTemplate.empty());
 
@@ -152,6 +206,7 @@ bool LaunchP4VcLike(const AnnotateAnalysisConfig& cfg, const std::string& timela
             exeUtf8.c_str()));
     };
     bool refused = false; // the path depends on the current directory
+    std::string reason;
     if (!customCmd) {
         const std::string configured = cfg.P4VcExecutable.empty() ? std::string("p4vc") : cfg.P4VcExecutable;
         const std::wstring app = ResolveProgram(configured, refused);
@@ -181,16 +236,8 @@ bool LaunchP4VcLike(const AnnotateAnalysisConfig& cfg, const std::string& timela
         }
         LOG_INFO("LaunchP4VcLike (direct p4vc): %s | CWD=%s",
                  (WideToUtf8ForLog(app) + " " + WideToUtf8ForLog(params)).c_str(),
-                 workDirPtr ? WideToUtf8ForLog(workDir).c_str() : "(inherit)");
-        SetLastError(0);
-        const INT_PTR r = reinterpret_cast<INT_PTR>(
-            ShellExecuteW(nullptr, nullptr, app.c_str(), params.c_str(), workDirPtr, SW_SHOW));
-        if (r <= 32) {
-            LOG_WARN("LaunchP4VcLike: ShellExecuteW failed, result=%lld GetLastError=%lu", static_cast<long long>(r),
-                     static_cast<unsigned long>(GetLastError()));
-            return notStarted();
-        }
-        return true;
+                 workDir.empty() ? "(inherit)" : WideToUtf8ForLog(workDir).c_str());
+        return StartProgram(app, params, workDir, reason) || (reason.empty() ? notStarted() : fail(reason));
     }
 
     const std::string& commandTemplate = isTimelapse ? timelapseTemplate : changeTemplate;
@@ -236,16 +283,7 @@ bool LaunchP4VcLike(const AnnotateAnalysisConfig& cfg, const std::string& timela
         LOG_WARN("LaunchP4VcLike: refused, a batch file or shell would read part of a value as a command");
         return fail(unsafeValue);
     }
-    const std::wstring wargs = Utf8ToWide(argsUtf8);
-    SetLastError(0);
-    const INT_PTR r = reinterpret_cast<INT_PTR>(
-        ShellExecuteW(nullptr, nullptr, wexe.c_str(), wargs.empty() ? nullptr : wargs.c_str(), workDirPtr, SW_SHOW));
-    if (r <= 32) {
-        LOG_WARN("LaunchP4VcLike: ShellExecuteW(custom) failed, result=%lld GetLastError=%lu",
-                 static_cast<long long>(r), static_cast<unsigned long>(GetLastError()));
-        return notStarted();
-    }
-    return true;
+    return StartProgram(wexe, Utf8ToWide(argsUtf8), workDir, reason) || (reason.empty() ? notStarted() : fail(reason));
 }
 
 #else
@@ -261,23 +299,38 @@ bool LaunchP4VcLike(const AnnotateAnalysisConfig&, const std::string&, const std
 
 #endif
 
-bool LaunchP4VcLikeReporting(const AnnotateAnalysisConfig& cfg, const std::string& timelapseTemplate,
-                             const std::string& changeTemplate, bool isTimelapse, const std::string& file, int line,
-                             const std::string& cl, std::string* outStatusLine) {
-    std::string reason;
-    if (LaunchP4VcLike(cfg, timelapseTemplate, changeTemplate, isTimelapse, file, line, cl, &reason)) {
-        return true;
-    }
-    if (reason.empty()) {
-        reason = SmatchetLocalization::T("p4v.fail.generic", "P4V did not start. Check the P4V settings under "
-                                                             "Preferences > Connections > Perforce.");
-    }
+namespace {
+
+void ShowFailure(const std::string& cause, const std::function<void(const std::string&)>& onFailure) {
+    const std::string reason =
+        cause.empty() ? SmatchetLocalization::T("p4v.fail.generic", "P4V did not start. Check the P4V settings under "
+                                                                    "Preferences > Connections > Perforce.")
+                      : cause;
     SmatchetToastManager::Instance().Push(SmatchetLocalization::T("p4v.fail.title", "Could not open Perforce"), reason,
                                           ToastType::Error);
-    if (outStatusLine != nullptr) {
-        *outStatusLine = "Error: " + reason;
+    if (onFailure) {
+        onFailure("Error: " + reason);
     }
-    return false;
+}
+
+} // namespace
+
+void LaunchP4VcLikeReporting(IAppThreading& app, const AnnotateAnalysisConfig& cfg,
+                             const std::string& timelapseTemplate, const std::string& changeTemplate, bool isTimelapse,
+                             const std::string& file, int line, const std::string& cl,
+                             std::function<void(const std::string&)> onFailure) {
+    try {
+        app.LaunchBackgroundTask(
+            [&app, cfg, timelapseTemplate, changeTemplate, isTimelapse, file, line, cl, onFailure]() {
+                std::string reason;
+                if (!LaunchP4VcLike(cfg, timelapseTemplate, changeTemplate, isTimelapse, file, line, cl, &reason)) {
+                    app.PostToMainThread([reason, onFailure]() { ShowFailure(reason, onFailure); });
+                }
+            });
+    } catch (const std::exception& ex) {
+        LOG_WARN("P4vLaunch: could not start a worker: %s", ex.what());
+        ShowFailure(std::string(), onFailure);
+    }
 }
 
 } // namespace P4vLaunch

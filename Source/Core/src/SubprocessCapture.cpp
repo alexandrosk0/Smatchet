@@ -167,16 +167,68 @@ std::wstring SystemFolder() {
     return ReadWindowsString([](wchar_t* buf, DWORD n) { return GetSystemDirectoryW(buf, n); });
 }
 
+// True when Windows marked the file as coming from the internet.
+bool IsFromInternet(const std::wstring& path) {
+    const HANDLE stream = CreateFileW((path + L":Zone.Identifier").c_str(), GENERIC_READ,
+                                      FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (stream == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    char text[1024];
+    DWORD got = 0;
+    const bool read = ReadFile(stream, text, sizeof(text), &got, nullptr) != FALSE;
+    CloseHandle(stream);
+    return read && smatchet::executable_search::NamesInternetZone(std::string(text, got));
+}
+
+// cmd.exe and the parameters with which it runs the batch file at the full path `batch`; `arguments` are quoted as
+// SubprocessCapturePure::BuildBatchParametersWindows describes.
+PreparedLaunch PrepareBatchLaunch(const std::string& batch, const std::string& arguments) {
+    using Status = PreparedLaunch::Status;
+    constexpr std::size_t kCmdLineLimit = 8191; // of cmd.exe, in UTF-16 units; the path of cmd.exe itself counts too
+    PreparedLaunch out;
+    const std::string path = smatchet::executable_search::BatchPathForCmd(batch);
+    const std::wstring systemFolder = SystemFolder();
+    if (path.empty()) {
+        out.status = Status::BatchPath;
+    } else if (!IsExistingFile(Utf8ToWide(path))) { // cmd.exe would try other extensions
+        out.status = Status::NotFound;
+    } else if (systemFolder.empty()) {
+        out.status = Status::NoCmd;
+    } else {
+        out.program = systemFolder + L"\\cmd.exe";
+        out.parameters = Utf8ToWide(SubprocessCapturePure::BuildBatchParametersWindows(path, arguments));
+        const std::size_t length = out.program.size() + out.parameters.size() + 3; // two quotes and a space
+        out.status = length < kCmdLineLimit ? Status::Ok : Status::TooLong;
+    }
+    if (out.status != Status::Ok) {
+        LOG_WARN("SubprocessCapture: batch file not started, reason %d", static_cast<int>(out.status));
+    }
+    return out;
+}
+
+std::string BatchFailureText(PreparedLaunch::Status status, const std::string& batch) {
+    using Status = PreparedLaunch::Status;
+    if (status == Status::BatchPath) {
+        return "\"" + batch +
+               "\" is a batch file, and the Windows command prompt cannot take its path. Use the .exe itself, or a "
+               "folder without % in its name";
+    }
+    if (status == Status::TooLong) {
+        return "the command line is too long for a batch file";
+    }
+    return status == Status::NoCmd ? "could not find the Windows system folder" : "could not find \"" + batch + "\"";
+}
+
 // What CreateProcessW is given.
 struct WindowsLaunch {
     std::wstring appName;
     std::wstring cmdLine;
 };
 
-// A program gets its arguments quoted so that they round-trip through CommandLineToArgvW in the child. For a batch file
-// Windows would start cmd.exe with a line of its own making, which breaks at a `&` in the path; so cmd.exe is started
-// here, by its full path, with the full path of the file. False, with outError set, when the file is missing or when
-// cmd.exe would act on a character in its path or in an argument.
+// A program gets its arguments quoted so that they round-trip through CommandLineToArgvW in the child; a batch file
+// goes through PrepareBatchLaunch. False, with outError set, when there is nothing to start or cmd.exe would act on a
+// character in an argument.
 bool PrepareWindowsLaunch(const CaptureOptions& opts, WindowsLaunch& out, std::string& outError) {
     namespace search = smatchet::executable_search;
     out.appName = ResolveApplicationName(opts.argv0);
@@ -185,33 +237,28 @@ bool PrepareWindowsLaunch(const CaptureOptions& opts, WindowsLaunch& out, std::s
         return false;
     }
     const std::string app = WideToUtf8(out.appName);
-    const bool mayReachCmd = search::MayRunThroughCmd(app);
-    if (mayReachCmd && (!search::IsSafeQuotedBatchPath(app) ||
-                        std::any_of(opts.args.begin(), opts.args.end(), search::HasCmdMetaCharacter))) {
+    if (!search::MayRunThroughCmd(app)) {
+        out.cmdLine = Utf8ToWide(SubprocessCapturePure::BuildCommandLineWindows(opts.argv0, opts.args));
+        return true;
+    }
+    if (std::any_of(opts.args.begin(), opts.args.end(), search::HasCmdMetaCharacter)) {
         outError = "\"" + opts.argv0 +
-                   "\" is a batch file, and its path or an argument has a character in it that the Windows "
-                   "command prompt would act on. Use the .exe itself";
-        LOG_WARN("SubprocessCapture: refused, a batch file and a path or argument with a cmd.exe character");
+                   "\" is a batch file, and an argument has a character in it that the Windows command prompt would "
+                   "act on. Use the .exe itself";
+        LOG_WARN("SubprocessCapture: refused, a batch file and an argument with a cmd.exe character");
         return false;
     }
     if (!search::IsBatchFile(app)) {
-        out.cmdLine = Utf8ToWide(
-            SubprocessCapturePure::BuildCommandLineWindows(mayReachCmd ? app : opts.argv0, opts.args, mayReachCmd));
+        out.cmdLine = Utf8ToWide(SubprocessCapturePure::BuildCommandLineWindows(app, opts.args, true));
         return true;
     }
-    const std::string batch = search::WithoutTrailingDotsAndSpaces(app);
-    if (!IsExistingFile(Utf8ToWide(batch))) { // cmd.exe would try other extensions
-        outError = "could not find \"" + opts.argv0 + "\"";
+    PreparedLaunch batch = PrepareBatchLaunch(app, SubprocessCapturePure::BuildArgumentsWindows(opts.args, true));
+    if (batch.status != PreparedLaunch::Status::Ok) {
+        outError = BatchFailureText(batch.status, opts.argv0);
         return false;
     }
-    const std::wstring system = SystemFolder();
-    if (system.empty()) {
-        outError = "could not find the Windows system folder";
-        return false;
-    }
-    out.appName = system + L"\\cmd.exe";
-    out.cmdLine =
-        Utf8ToWide(SubprocessCapturePure::BuildBatchCommandLineWindows(WideToUtf8(out.appName), batch, opts.args));
+    out.cmdLine = L"\"" + batch.program + L"\" " + batch.parameters;
+    out.appName = std::move(batch.program);
     return true;
 }
 
@@ -831,6 +878,33 @@ void KeepCmdOutOfCurrentDirectory() {
 
 std::wstring BuildInheritedEnvBlock(const std::vector<std::pair<std::string, std::string>>& overrides) {
     return SubprocessCapturePure::BuildEnvBlockWindows(MergeParentEnvWindows(overrides, /*scrub=*/false, {}));
+}
+
+PreparedLaunch PrepareShellLaunch(const std::wstring& program, const std::wstring& parameters) {
+    namespace search = smatchet::executable_search;
+    PreparedLaunch out;
+    out.program = program;
+    const std::size_t file = program.find_last_of(L"\\/") + 1; // npos + 1 is 0
+    if (program.find(L'.', file) == std::wstring::npos) {
+        out.program = search::FindInFolders(program.substr(file), {program.substr(0, file)},
+                                            {L".exe", L".com", L".bat", L".cmd"}, IsExistingFile);
+        if (out.program.empty()) {
+            return out;
+        }
+    }
+    const std::string path = WideToUtf8(out.program);
+    if (!search::IsBatchFile(path)) {
+        // Windows would try extensions on a name that is no file.
+        out.status = IsExistingFile(out.program) ? PreparedLaunch::Status::Ok : PreparedLaunch::Status::NotFound;
+        out.parameters = parameters;
+        return out;
+    }
+    out = PrepareBatchLaunch(path, WideToUtf8(parameters));
+    if (out.status == PreparedLaunch::Status::Ok && IsFromInternet(Utf8ToWide(search::BatchPathForCmd(path)))) {
+        LOG_WARN("SubprocessCapture: batch file not started: it was downloaded from the internet");
+        out.status = PreparedLaunch::Status::Downloaded;
+    }
+    return out;
 }
 
 std::wstring ResolveTrustedExecutable(const std::wstring& name, std::initializer_list<const wchar_t*> extensions) {

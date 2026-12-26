@@ -95,11 +95,40 @@ inline bool HasCmdMetaCharacter(const std::string& value) {
     return value.find_first_of("&|<>^%!\"") != std::string::npos || HasControlCharacter(value);
 }
 
-/// True for the path of a batch file that cmd.exe reads as nothing but a path when it stands in quotes on a line made
-/// by SubprocessCapturePure::BuildBatchCommandLineWindows. `&`, `^`, `!`, parentheses and spaces are plain text there;
-/// `%` is not, because cmd.exe expands variables in quotes too.
-inline bool IsSafeQuotedBatchPath(const std::string& path) {
-    return !path.empty() && path.find_first_of("%\"") == std::string::npos && !HasControlCharacter(path);
+/// The path of the batch file `path` as cmd.exe is given it, in quotes on a line made by
+/// SubprocessCapturePure::BuildBatchParametersWindows: with backslashes, and without the ending Windows drops. "" when
+/// cmd.exe would not read it as nothing but a path. `&`, `^`, `!`, parentheses and spaces are plain text in those
+/// quotes; `%` is not, because variables are expanded in quotes too. Device paths (`\\?\`) and a `:` after the drive
+/// are not supported there.
+inline std::string BatchPathForCmd(const std::string& path) {
+    std::string batch = WithoutTrailingDotsAndSpaces(path);
+    std::replace(batch.begin(), batch.end(), '/', '\\');
+    const bool device = batch.compare(0, 3, "\\\\?") == 0 || batch.compare(0, 3, "\\\\.") == 0;
+    const bool stream = batch.size() > 2 && batch.find(':', 2) != std::string::npos;
+    return device || stream || batch.find_first_of("%\"") != std::string::npos || HasControlCharacter(batch)
+               ? std::string()
+               : batch;
+}
+
+/// True for an argument a batch file may get without quotes. An allow-list: cmd.exe ends a block at a `)` that a
+/// batch file pastes in with %*, and splits %1, %2 ... at `,`, `;`, `=` and some characters beyond ASCII.
+template <typename Char> bool IsBareBatchArgument(const std::basic_string<Char>& arg) {
+    static const std::string kPlain = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-./\\:@#+";
+    const auto isPlain = [](Char c) {
+        const char ascii = static_cast<char>(c);
+        return static_cast<Char>(ascii) == c && kPlain.find(ascii) != std::string::npos;
+    };
+    return !arg.empty() && std::all_of(arg.begin(), arg.end(), isPlain);
+}
+
+/// True for the text of a `Zone.Identifier` stream, which Windows adds to a file from another computer, when it names
+/// the internet zone (3) or a less trusted one.
+inline bool NamesInternetZone(const std::string& zoneIdentifier) {
+    static const std::string kKey = "zoneid=";
+    const std::size_t key = ToLowerAsciiCopy(zoneIdentifier).find(kKey);
+    const std::size_t digit = key + kKey.size();
+    return key != std::string::npos && digit < zoneIdentifier.size() && zoneIdentifier[digit] >= '3' &&
+           zoneIdentifier[digit] <= '9';
 }
 
 /// The folders to search, in the order CreateProcessW uses minus the current directory: the app's own, the system

@@ -10,6 +10,8 @@
 #include "../support/OfflineQueueTestEnv.h"
 
 #include "AppController.h"
+#include "Ui/P4vLaunch.h"
+#include "Ui/SmatchetToast.h"
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -22,10 +24,13 @@ namespace RawImGui = ImGui;
 #include <atomic>
 #include <chrono>
 #include <future>
+#include <functional>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace {
 
@@ -320,4 +325,54 @@ TEST_CASE("Annotate: letting go of a loading file and of a day lookup stops thei
     CHECK_FALSE(State().beforeClCancel->load());
     AnnotateInternal::CloseAnnotateModal(&f.open);
     CHECK(State().detailCancel == next);
+}
+
+namespace {
+
+/// Holds what it is given until the test runs it.
+struct HeldThreading final : IAppThreading {
+    bool IsOnUiThread() const override { return true; }
+    void PostToMainThread(std::function<void()> fn) override { posts.push_back(std::move(fn)); }
+    void LaunchBackgroundTask(std::function<void()> task) override {
+        if (refuse) {
+            throw std::runtime_error("no thread");
+        }
+        tasks.push_back(std::move(task));
+    }
+    bool refuse = false;
+    std::vector<std::function<void()>> tasks;
+    std::vector<std::function<void()>> posts;
+};
+
+} // namespace
+
+TEST_CASE("P4V is started on a worker, and a failure is shown on the UI thread") {
+    SmatchetToastManager& toasts = SmatchetToastManager::Instance();
+    toasts.ClearHistory();
+    HeldThreading threads;
+    std::string status;
+    const auto click = [&]() {
+        P4vLaunch::LaunchP4VcLikeReporting(threads, AnnotateAnalysisConfig(), "", "", true, "//depot/a.cpp", 3, "12",
+                                           [&status](const std::string& text) { status = text; });
+    };
+    click();
+    REQUIRE(threads.tasks.size() == 1u);
+    CHECK(threads.posts.empty()); // nothing was tried on the UI thread
+
+    threads.tasks[0](); // there is no P4V start on this platform, so it fails
+    CHECK(status.empty());
+    CHECK(toasts.History().empty());
+    REQUIRE(threads.posts.size() == 1u);
+    threads.posts[0]();
+    CHECK(status == "Error: Opening P4V from here only works on Windows.");
+    REQUIRE(toasts.History().size() == 1u);
+    CHECK(toasts.History()[0].Message == "Opening P4V from here only works on Windows.");
+
+    threads.refuse = true;
+    status.clear();
+    click();
+    CHECK(status.compare(0, 7, "Error: ") == 0);
+    CHECK(toasts.History().size() == 2u);
+    toasts.DismissAllLive();
+    toasts.ClearHistory();
 }

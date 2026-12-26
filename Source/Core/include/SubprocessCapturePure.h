@@ -22,26 +22,27 @@ namespace SubprocessCapturePure {
 /// and ParseCmdLineW.
 /// Returns the input unchanged when it contains no whitespace, no
 /// quote characters (the caller can paste it into a command line
-/// verbatim) and, for a batch file (`forBatch`), none of the `,;=` at which
-/// cmd.exe splits %1, %2 ... as well. Otherwise wraps it in double quotes and escapes embedded
+/// verbatim); for a batch file (`forBatch`), only when it is an
+/// IsBareBatchArgument (ExecutableSearchPure.h). Otherwise wraps it in double quotes and escapes embedded
 /// quotes and the backslash runs that precede them.
 std::string QuoteArgvWindows(const std::string& arg, bool forBatch = false);
 
 /// A Windows command line: QuoteArgvWindows(argv0) then each of `args`
 /// quoted the same way, space-separated, so argv[0..] round-trip through
-/// CommandLineToArgvW in the child. With `forBatch` the program is always
-/// quoted: cmd.exe would split a path like C:\R&D\p4.bat. Byte-transparent (UTF-8 or ANSI in,
+/// CommandLineToArgvW in the child. Byte-transparent (UTF-8 or ANSI in,
 /// same encoding out).
 std::string BuildCommandLineWindows(const std::string& argv0, const std::vector<std::string>& args,
                                     bool forBatch = false);
 
-/// The line that makes `cmdExe` (the full path of cmd.exe) run the batch file `batchPath` with `args`:
-/// `"cmd.exe" /d /s /v:off /c ""C:\R&D\p4.bat" args"`. With /s cmd.exe takes off the outer quotes and nothing else, so
-/// the path keeps its own; without them it may split the path at a `&`. /d skips the AutoRun commands of the registry,
-/// /v:off keeps `!` plain. The caller has checked the path with IsSafeQuotedBatchPath and each argument with
-/// HasCmdMetaCharacter (ExecutableSearchPure.h).
-std::string BuildBatchCommandLineWindows(const std::string& cmdExe, const std::string& batchPath,
-                                         const std::vector<std::string>& args);
+/// `args` quoted and space-separated, without a program.
+std::string BuildArgumentsWindows(const std::vector<std::string>& args, bool forBatch);
+
+/// The parameters that make cmd.exe run the batch file `batchPath` with `arguments`, a line already quoted:
+/// `/d /s /v:off /c ""C:\R&D\p4.bat" arguments"`. With /s cmd.exe takes off the outer quotes and nothing else, so the
+/// path keeps its own; without them it may split the path at a `&`. /d skips the AutoRun commands of the registry,
+/// /v:off keeps `!` plain. `batchPath` comes from BatchPathForCmd, and no value in `arguments` has a character for
+/// which HasCmdMetaCharacter is true (ExecutableSearchPure.h).
+std::string BuildBatchParametersWindows(const std::string& batchPath, const std::string& arguments);
 
 /// Quote a single argv element per POSIX shell rules using single-quote
 /// wrapping. Single quotes are escaped via the `'\''` trick. Used for

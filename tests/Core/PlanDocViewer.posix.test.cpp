@@ -10,6 +10,7 @@
 #include "Ui/MarkdownPreviewRender.h"
 #include "Ui/SelectableTextRun.h"
 #include "Ui/SmatchetPlanDocViewerUi.h"
+#include "Ui/SmatchetToast.h"
 #include "Ui/SmatchetUiSession.h"
 
 #include "imgui.h"
@@ -17,11 +18,14 @@
 
 #include <ghc/filesystem.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -351,4 +355,53 @@ TEST_CASE("Plan Docs: opening the shown document again shows what it says now (#
     REQUIRE(WriteFile(path, longer));
     smatchet::PlanDocViewerOpenExternalFile(session, path);
     CHECK(drawUntil(before * 10.0f));
+}
+
+TEST_CASE("Plan Docs: a shown document that was deleted is reported once, and opens when it is back") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    HeadlessImGui gui;
+    UiDrawSession session;
+    SmatchetToastManager& toasts = SmatchetToastManager::Instance();
+    toasts.DismissAllLive();
+    toasts.ClearHistory();
+    const std::string path = (ghc::filesystem::absolute(env.Dir()) / "comes-back.md").generic_string();
+    // The viewer keeps the files of earlier tests, which are gone by now too.
+    const auto reports = [&toasts]() {
+        const std::vector<ToastHistoryEntry>& all = toasts.History();
+        return std::count_if(all.begin(), all.end(), [](const ToastHistoryEntry& entry) {
+            return entry.Message.find("comes-back.md") != std::string::npos;
+        });
+    };
+    const auto drawUntil = [&](const std::function<bool()>& done) {
+        for (int i = 0; i < 500; ++i) {
+            gui.Frame([&]() { smatchet::DrawPlanDocViewer(session); });
+            if (done()) {
+                return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        return false;
+    };
+    REQUIRE(WriteFile(path, "one line\n"));
+    smatchet::PlanDocViewerOpenExternalFile(session, path);
+    REQUIRE(drawUntil([]() { return BodyHeight() > 5.0f; }));
+
+    REQUIRE(ghc::filesystem::remove(path));
+    smatchet::PlanDocViewerOpenExternalFile(session, path);
+    REQUIRE(drawUntil([&]() { return reports() > 0; }));
+    int frames = 0;
+    drawUntil([&]() { return ++frames == 20; });
+    CHECK(reports() == 1); // not read again on every frame
+
+    std::string longer;
+    for (int i = 0; i < 40; ++i) {
+        longer += "paragraph\n\n";
+    }
+    const float other = BodyHeight(); // of the scanned document shown instead, when there is one
+    REQUIRE(WriteFile(path, longer));
+    smatchet::PlanDocViewerOpenExternalFile(session, path);
+    CHECK(drawUntil([other]() { return BodyHeight() > 200.0f && BodyHeight() != other; }));
+    CHECK(reports() == 1);
+    toasts.DismissAllLive();
+    toasts.ClearHistory();
 }

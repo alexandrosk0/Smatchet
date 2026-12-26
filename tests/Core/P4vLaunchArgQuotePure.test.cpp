@@ -88,6 +88,12 @@ TEST_SUITE("P4vLaunch::QuoteWinArgWidePure") {
         CHECK(QuoteWinArgWidePure(L"C:\\path\\") == L"C:\\path\\");
     }
 
+    TEST_CASE("a character cmd.exe may act on in a batch file forces quoting") {
+        CHECK(QuoteWinArgWidePure(L"//depot/a)else(calc.exe/b.cpp") == L"\"//depot/a)else(calc.exe/b.cpp\"");
+        CHECK(QuoteWinArgWidePure(L"//depot/a\u00A0-x.cpp") == L"\"//depot/a\u00A0-x.cpp\"");
+        CHECK(QuoteWinArgWidePure(L"a=b,c;d") == L"\"a=b,c;d\"");
+    }
+
     TEST_CASE("whitespace forces quoting") { CHECK(QuoteWinArgWidePure(L"a b") == L"\"a b\""); }
 
     TEST_CASE("trailing backslash before a wrap quote is doubled (the injection bug)") {
@@ -220,7 +226,7 @@ TEST_SUITE("P4vLaunch::BuildCustomCommand") {
     }
 
     TEST_CASE("a value's own placeholder text is not filled in again") {
-        CHECK(BuildCustomCommand("p {file} {cl}", "{cl}", 1, "7").Args == "{cl} 7");
+        CHECK(BuildCustomCommand("p {file} {cl}", "{cl}", 1, "7").Args == "\"{cl}\" 7");
     }
 
     TEST_CASE("the program is the template's own text") {
@@ -271,6 +277,14 @@ TEST_SUITE("P4vLaunch::custom command, joined quotes and other programs") {
         CHECK(BuildCustomCommand("p {file}{cl}", "a b", 1, "c d").Args == "\"a bc d\"");
         CHECK(BuildCustomCommand("p {file}\" x y\" z", "a b", 1, "").Args == "\"a b x y\" z");
         CHECK(BuildCustomCommand("p {file} \"x y\"", "a b", 1, "").Args == "\"a b\" \"x y\"");
+        // An empty value leaves no \"\" between the runs around it.
+        CHECK(BuildCustomCommand("p \"{file}\"{cl}\"{file}\"", "a b", 1, "").Args == "\"a ba b\"");
+        CHECK(BuildCustomCommand("p \"C:\\my root\\\\\"{cl}\"{file}\"", "a b", 1, "").Args == "\"C:\\my root\\a b\"");
+        // A backslash before the join stays one when a quote follows after all.
+        CHECK(BuildCustomCommand("p \"C:\\r\\\\\"{cl}\"{cl}\" {file}", "a b", 1, "").Args == "\"C:\\r\\\\\" \"a b\"");
+        CHECK(BuildCustomCommand("p \"C:\\r\\\\\"{cl}\"\\\"x\" {file}", "a b", 1, "").Args ==
+              "\"C:\\r\\\\\\\"x\" \"a b\"");
+        CHECK(BuildCustomCommand("p \"{cl}\" {file}", "a b", 1, "").Args == "\"\" \"a b\"");
     }
 
     TEST_CASE("a value with a character at which cmd.exe splits arguments is quoted") {
@@ -326,6 +340,19 @@ TEST_SUITE("P4vLaunch::custom command, joined quotes and other programs") {
         const char* const batch = "conhost.exe C:\\tools\\show.CMD {file}";
         CHECK(WouldRunAsCommand("conhost.exe", "C:\\a&calc&.cpp", batch));
         CHECK_FALSE(WouldRunAsCommand("conhost.exe", "C:\\it's (1).cpp", batch));
+    }
+
+    TEST_CASE("a batch file whose template escapes a quote takes only plain values") {
+        // cmd.exe does not know \\", so such a value may stand outside the quotes it sees.
+        const std::string file = "//depot/a)else(calc.exe/b.cpp";
+        for (const char* line : {"C:\\p4v.bat -cmd \"annotate \\\"{file}\\\" -i\"", "C:\\p4v.bat \\\"{file}\\\"",
+                                 "C:\\p4v.bat ^\"{file}^\"", "C:\\p4v.bat \\{cl}\"{file}\""}) {
+            CAPTURE(line);
+            CHECK(WouldRunAsCommand("C:\\p4v.bat", file, line));
+            CHECK_FALSE(WouldRunAsCommand("C:\\p4v.bat", "//depot/My Game/a.cpp", line));
+            CHECK_FALSE(WouldRunAsCommand("C:\\p4v.exe", file, std::string("C:\\p4v.exe") + (line + 10)));
+        }
+        CHECK_FALSE(WouldRunAsCommand("C:\\p4v.bat", file, "C:\\p4v.bat \"{file}\""));
     }
 
     TEST_CASE("only a value the template uses is checked") {
