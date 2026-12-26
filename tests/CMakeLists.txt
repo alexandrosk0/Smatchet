@@ -1371,6 +1371,7 @@ add_executable(SmatchetTests
     # pull <cpr/cpr.h>; the fixture pulls <httplib.h>, both already linked below).
     Core/AiClientCancel.test.cpp
     Core/AiClientErrorRedact.test.cpp
+    Core/AiClientReplyEnd.test.cpp
     # PR #991 — pure Ollama stream-error message formatting (transport + non-2xx
     # HTTP) extracted from OllamaClient::SendStreaming. OllamaStreamError.cpp is
     # cpr-free (delegates body redaction to AiErrorRedact), linked in the CORE
