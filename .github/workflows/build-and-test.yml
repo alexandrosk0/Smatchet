@@ -86,11 +86,25 @@ on:
           first. See #2099.
         type: boolean
         default: false
+      full_run:
+        description: >-
+          Run every lane on this ref, whatever the last commit touched, including
+          the develop-only high-integrity lanes. The release gate dispatches this
+          against a tag when the commit's own run skipped a lane
+          (scripts/publish/release-gate.py); use it by hand to prove a commit.
+        type: boolean
+        default: false
 
-# Cancel in-flight runs for the same branch on a new push.
+# A pull request's superseded run is cancelled: only the newest push to the PR
+# matters. Every other run (a push to develop, a merge-queue entry, a manual or
+# release-gate dispatch) gets a group of its own and always finishes. Develop
+# used to share one group with cancel-in-progress, so a second merge within the
+# run's ~40 minutes cancelled the after-merge lanes of the first, and most
+# develop commits never got a complete verdict; the release gate now needs one
+# for the exact commit it releases.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # Fast gate: did any NON-docs path change? Build jobs key off this so a
@@ -117,6 +131,8 @@ jobs:
       - name: Detect non-docs changes
         id: detect
         shell: bash
+        env:
+          INPUT_FULL_RUN: ${{ inputs.full_run }}
         run: |
           set -uo pipefail
           # Merge-queue: a queued merge MUST report both MSVC required contexts
@@ -136,8 +152,12 @@ jobs:
           # be docs-only would compute code=false, skip windows-msvc, and silently
           # skip the bootstrap job the operator explicitly asked for. Force the
           # build, same shape as the merge_group forcing above (#2099).
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.bootstrap_goldens }}" = "true" ]; then
-            echo "golden bootstrap requested — forcing full build (code=true)."
+          #
+          # full_run (the release gate, or a maintainer proving a commit) asks for
+          # the same thing outright: every lane, no path-based skipping. It arrives
+          # through the environment, never written into this script.
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && { [ "${{ inputs.bootstrap_goldens }}" = "true" ] || [ "${INPUT_FULL_RUN:-}" = "true" ]; }; then
+            echo "golden bootstrap or full_run requested — forcing full build (code=true, source_core_cpp=true)."
             echo "code=true" >> "$GITHUB_OUTPUT"
             echo "source_core_cpp=true" >> "$GITHUB_OUTPUT"
             echo "android_only=false" >> "$GITHUB_OUTPUT"
@@ -790,7 +810,8 @@ jobs:
     # it on a topic branch before merging via the Actions "Run workflow" button.
     if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.code == 'true' && needs.changes.outputs.android_only != 'true' }}
     runs-on: windows-2022
-    timeout-minutes: 60
+    # Build (~25 min) + the shipped-binary checks below (~20 min).
+    timeout-minutes: 90
     permissions:
       contents: read
 
@@ -852,6 +873,22 @@ jobs:
             --skip-unreal --skip-light-standalone --skip-source-zip --skip-fab-bundle \
             --out-dir out/x64-installer
 
+      # The same checks release.yml runs on the signed packages before a
+      # release becomes public, here on every develop commit so they fail long
+      # before a tag: the package file lists against the previous release
+      # (the check that would have caught v0.7.0 shipping without its Lua
+      # scripts), install / upgrade / uninstall, and the command-line probes,
+      # scenarios and screenshots against the LTO exe on DX12. First on the
+      # clean runner: the steps below leave the app installed.
+      - name: Test the packages and the shipped exe (verify-shipped-binaries.sh)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash scripts/publish/verify-shipped-binaries.sh \
+            --release-dir out/x64-installer --repo "$GITHUB_REPOSITORY" \
+            --skip-light-standalone --skip-source-zip
+
       - name: Silent-install + launch smoke (DX12/WARP)
         shell: pwsh
         env:
@@ -911,7 +948,11 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: smatchet-x64-installer-${{ github.run_id }}
-          path: out/x64-installer/assets/*windows-setup.exe
+          path: |
+            out/x64-installer/assets/*windows-setup.exe
+            out/x64-installer/*.log
+            out/x64-installer/scenario-runs/
+            out/x64-installer/screenshots/
           if-no-files-found: ignore
           retention-days: 3
 
@@ -2726,7 +2767,8 @@ jobs:
     # the committed snapshot diverged. CI stays read-only against develop — it
     # never auto-commits; the remediation is for a contributor to refresh + commit.
     # See docs/plans/shipped/high-integrity-cpp-enforcement.md § CI baseline-refresh policy.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+    # Also on a full_run dispatch, so the release gate can get this verdict for a tagged commit.
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/develop') || (github.event_name == 'workflow_dispatch' && inputs.full_run)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -2753,7 +2795,8 @@ jobs:
     # Windows-only. Mirrors high-integrity-baseline-drift: develop-push gated,
     # read-only, fails forward post-merge rather than blocking every PR on a clang
     # configure. See docs/plans/shipped/high-integrity-cpp-enforcement.md § Deviations.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+    # Also on a full_run dispatch, so the release gate can get this verdict for a tagged commit.
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/develop') || (github.event_name == 'workflow_dispatch' && inputs.full_run)
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
