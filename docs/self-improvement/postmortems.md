@@ -1352,7 +1352,7 @@ Companions:
 none — not agent-reviewable. The gap is in the gate's own lifecycle: a time- and state-dependent check evaluated only at push, plus the override contract. #2213's diff (plan archive + a ledger row) contains nothing a review agent would score.
 
 ### Filed as
-- [`categories/tooling/2026-10-04-stale-plan-lock-red-overridden-instead-of-rerun.md`](categories/tooling/2026-10-04-stale-plan-lock-red-overridden-instead-of-rerun.md) (P2 — merge-time re-evaluation; also records the live orphan `gate-selftest-msys-execbit` / Issue #2215 for operator release)
+- [`categories/tooling/2026-10-04-stale-plan-lock-red-overridden-instead-of-rerun.md`](categories/applied-2026-10.md) (P2 — merge-time re-evaluation; also records the live orphan `gate-selftest-msys-execbit` / Issue #2215 for operator release)
 - [`categories/tooling/2026-10-04-lock-release-on-close-keys-only-on-a-body-line.md`](categories/applied-2026-10.md) (#2164 added as a second orphan instance)
 - [`categories/process/2026-09-12-plan-lock-out-of-band-waives-the-whole-gate-with-no-disposition-trail.md`](categories/applied-2026-09.md) § Follow-up measurement — 2026-10-04
 
