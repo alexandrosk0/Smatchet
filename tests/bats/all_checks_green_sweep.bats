@@ -58,7 +58,7 @@ sha="$(grep -oE '[ab]{40}' <<<"$ep" || true)"
 case "$method $ep" in
     "GET rate_limit") jq -n --argjson n "$(cat "$W/left")" '{resources: {core: {remaining: $n}}}' ;;
     "GET repos/o/r/actions/runs/7") cat "$W/run.json" ;;
-    "GET repos/o/r/actions/workflows/all-checks-green-sweep.yml/runs?status=completed&branch=develop&per_page=20") cat "$W/before.json" ;;
+    "GET repos/o/r/actions/workflows/all-checks-green-sweep.yml/runs?status=completed&branch=develop&per_page=100") cat "$W/before.json" ;;
     "POST repos/o/r/actions/workflows/all-checks-green-sweep.yml/dispatches") exit 0 ;;
     "GET repos/o/r/pulls?state=open&base=develop&"*) cat "$W/prs.json" ;;
     "GET repos/o/r/actions/runs?head_sha="*) cat "$W/runs.$sha.json" ;;
@@ -78,10 +78,10 @@ case "$method $ep" in
 esac | jq -r "$filter"
 GH
     chmod +x "$T/bin/gh"
-    export W="$T/w" PATH="$T/bin:$PATH" REPO=o/r RUN_ID=7 MIN_WAIT_SECONDS=120
+    export W="$T/w" PATH="$T/bin:$PATH" REPO=o/r RUN_ID=7 MIN_WAIT_SECONDS=300
     export AGENT_LAYER_ROOT="$ROOT/agent-layer" PROJECT_ROOT="$ROOT" PC_CONFIG_FILE="$ROOT/project.config.json"
     export ACG_REPO=o/r ACG_SELF="$SELF" SELF ACG_REQUIRED_CONTEXTS=Build ACG_DETAILS_URL=https://example.invalid/run
-    export DETAILS_URL=https://example.invalid/run OPEN="$T/open" MIN_CALLS_LEFT=300
+    export DETAILS_URL=https://example.invalid/run OPEN="$T/open" MIN_CALLS_LEFT=500
     unset ACG_SHA GITHUB_STEP_SUMMARY
     mkdir -p "$W"
     echo 900 > "$W/left"
@@ -184,8 +184,10 @@ PY
 # waited <seconds since this run was started> <seconds since the run before ended>
 waited() {
     jq -n --argjson s "$1" '{run_started_at: (now - $s | floor | todate)}' > "$W/run.json"
-    jq -n --argjson s "$2" '{workflow_runs: [{conclusion: "cancelled", updated_at: (now | floor | todate)},
-        {conclusion: "success", updated_at: (now - $s | floor | todate)}, {conclusion: "success", updated_at: "2026-01-01T00:00:00Z"}]}' > "$W/before.json"
+    jq -n --argjson s "$2" '{workflow_runs: [{event: "push", conclusion: "cancelled", updated_at: (now | floor | todate)},
+        {event: "pull_request", conclusion: "action_required", updated_at: (now | floor | todate)},
+        {event: "workflow_dispatch", conclusion: "success", updated_at: (now - $s | floor | todate)},
+        {event: "push", conclusion: "success", updated_at: "2026-01-01T00:00:00Z"}]}' > "$W/before.json"
     rm -f "$W/calls"
     EVENT=workflow_dispatch run bash -e "$T/next.sh"
 }
@@ -200,6 +202,8 @@ waited() {
     done
 }
 
+# The list also holds a cancelled run and one of a fork's pull request whose branch is called
+# develop. Both ended just now, and neither may count as the run before.
 @test "a run that waited for a runner starts the next one; one that did not ends the chain" {
     waited 900 3600
     [ "$status" -eq 0 ]
@@ -232,6 +236,8 @@ waited() {
         [ "$status" -ne 0 ]
         [ "$(calls dispatches)" -eq 0 ]
     done
+    # Each read is tried three times.
+    [ "$(wc -l < "$W/calls")" -eq 4 ]
     echo dispatches > "$W/fail"; rm "$W/calls"
     EVENT=push run bash -e "$T/next.sh"
     [ "$status" -ne 0 ]
@@ -268,14 +274,28 @@ sweep() { run bash -e "$T/sweep.sh"; echo "$output"; }
 
 @test "with few API calls left, or an unreadable count, nothing is judged" {
     prs "$A"; world "$A" success
-    echo 299 > "$W/left"
+    echo 499 > "$W/left"
     sweep
     [ "$status" -eq 0 ]
     [ "$(cat "$W/calls")" = "GET rate_limit " ]
+    echo 900 > "$W/left"
     echo rate_limit > "$W/fail"
     sweep
-    [ "$status" -ne 0 ]
+    [ "$status" -eq 0 ]
     [ "$(verdict "$A")" = none ]
+}
+
+@test "a sweep whose API calls run out stops before the next head" {
+    need_layer
+    prs "$A" "$B"
+    world "$A" success; world "$B" success
+    # The first verdict is written, then little is left.
+    sed -i 's|^    "POST repos/o/r/statuses/"\*)|&\n        echo 499 > "$W/left"|' "$T/bin/gh"
+    sweep
+    [ "$status" -eq 0 ]
+    [ "$(calls '^POST')" -eq 1 ]
+    [ "$( (verdict "$A"; verdict "$B") | sort | tr '\n' ' ')" = "none success " ]
+    [ ! -s "$OPEN" ]
 }
 
 @test "a head whose evaluation fails is put back to pending; the others are still judged" {
@@ -324,12 +344,18 @@ SH
 
 # ---------- two evaluations of one head at once ----------
 
-# overlap <conclusion the check turns to> — one evaluation that starts on a green head. At its
-# Nth API call the check turns, and a second evaluation runs from start to end; then the
-# first goes on. For every N. Prints one line per N: the state left on the head.
+# seed <verdict title> — the pending verdict an earlier evaluation left on $A, if any.
+seed() {
+    [ -z "$1" ] || jq -n --arg t "$1" --arg n "$SELF" '[{id: 1, context: $n, state: "pending", description: "\($t) [as of 2026-01-01T00:00:00Z]",
+        created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z"}]' > "$W/statuses.$A.json"
+}
+
+# overlap <state the check turns to> [title of the pending verdict on the head] — one evaluation
+# that starts on a green head. At its Nth API call the check turns, and a second evaluation runs
+# from start to end; then the first goes on. For every N. One line per N: the state left.
 overlap() {
     local n total
-    prs "$A"; world "$A" success
+    prs "$A"; world "$A" success; seed "${2-}"
     ACG_SHA="$A" bash "$GATE" >/dev/null 2>&1
     [ "$(verdict "$A")" = success ] || return 1
     total="$(wc -l < "$W/calls")"
@@ -342,7 +368,7 @@ overlap() {
         (
             export W="$T/w$n"
             mkdir "$W"
-            prs "$A"; world "$A" success
+            prs "$A"; world "$A" success; seed "${2-}"
             echo "$n" > "$W/hook.at"
             printf 'cp "%s"/*.json "$W/"\nACG_SHA=%s bash "%s"\n' "$T/after" "$A" "$GATE" > "$W/hook"
             ACG_SHA="$A" bash "$GATE" > "$W/log" 2>&1
@@ -357,15 +383,20 @@ overlap() {
 
 @test "overlap: a green read before a check turned red or started again never stands" {
     need_layer
-    local c
+    local c title
     for c in failure in_progress; do
-        rm -rf "$W" "$T"/w[0-9]* "$T/after"; mkdir -p "$W"
-        run overlap "$c"
-        echo "$output"
-        [ "$status" -eq 0 ]
-        [ "${#lines[@]}" -ge 9 ]
-        [ "$(grep -cE ': (pending|failure)$' <<<"$output")" -eq "${#lines[@]}" ]
+        # With the second title the other evaluation finds its verdict on the head and writes nothing.
+        for title in "" "Waiting on 2 check(s) or workflow run(s)"; do
+            rm -rf "$W" "$T"/w[0-9]* "$T/after"; mkdir -p "$W"
+            run overlap "$c" "$title"
+            echo "$c, '$title': $output"
+            [ "$status" -eq 0 ]
+            [ "${#lines[@]}" -ge 9 ]
+            [ "$(grep -cE ': (pending|failure)$' <<<"$output")" -eq "${#lines[@]}" ]
+        done
     done
+    # It did write nothing, or this shows less than it says.
+    grep -q "verdict unchanged" "$T"/w[0-9]*/log
 }
 
 @test "overlap: two evaluations of a green head end green or pending, and the next sweep ends the pending" {

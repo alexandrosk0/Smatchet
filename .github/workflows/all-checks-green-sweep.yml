@@ -3,7 +3,8 @@ name: All checks green sweep
 # Gives finished PRs their `All checks green (block-on-any-red)` verdict while runners
 # are short. all-checks-green.yml evaluates a head when one of its workflows ends, but
 # GitHub gives such a job (event workflow_run) a runner long after the ones a push or a
-# manual start creates: over 30 hours the medians were 27-160 minutes against 6-24.
+# manual start creates: over 30 hours in
+# December 2026 the medians were 27-160 minutes against 6-24.
 # So this workflow is started like a manual run, by itself:
 #   - a push to develop, or the hourly schedule, starts it;
 #   - `next` starts the following run if this one had to wait for a runner, and stops
@@ -15,14 +16,14 @@ name: All checks green sweep
 #
 # Security: the triggers all use develop's version of this file and of the script, never a
 # PR's, and no PR code is checked out. `next` holds actions: write (it has to start a
-# workflow), has no checkout, and reads nothing a PR controls; `sweep`, which does read
+# workflow), has no checkout, and reads only the times of this workflow's own runs; `sweep`, which does read
 # labels and descriptions, cannot start anything. A manual run from another branch
 # does nothing. Never add a pull_request* or workflow_run trigger here.
 #
 # Two evaluations of one head can overlap, because an evaluation of all-checks-green.yml
 # that waits for a runner holds its commit's concurrency group and would block this one.
 # The script allows for that: a green is withheld or taken back if anyone else has written
-# the verdict since it began to read. Two greens at once can therefore end as pending,
+# the verdict, or any check has changed, since it began to read. Two greens at once can therefore end as pending,
 # which the next run here or the hourly schedule of all-checks-green.yml clears.
 # Tests: tests/bats/all_checks_green_sweep.bats.
 
@@ -54,20 +55,30 @@ jobs:
       # so only a later run can tell whether runners are short.
       # The wait counts from the end of the run before, which this one may have waited for.
       # A wait that cannot be read ends the chain; the next push or schedule starts it again.
+      # Runs of other events are left out: a fork's branch may be called develop, and its pull
+      # request may change this file's triggers.
+      # The minimum also bounds the API calls: at most 12 sweeps an hour.
       - name: Start the next run if this one waited for a runner
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
           EVENT: ${{ github.event_name }}
-          MIN_WAIT_SECONDS: "120"
+          MIN_WAIT_SECONDS: "300"
         run: |
           set -euo pipefail
+          read_time() {  # <endpoint> <jq filter> - a time in seconds, up to 3 attempts
+            local attempt t
+            for attempt in 1 2 3; do
+              if t="$(timeout 15 gh api "$1" --jq "$2")" && [[ "$t" =~ ^[0-9]+$ ]]; then echo "$t"; return 0; fi
+              echo "reading $1: attempt $attempt of 3 failed" >&2
+            done
+            return 1
+          }
           if [ "$EVENT" = workflow_dispatch ]; then
-            started="$(timeout 30 gh api "repos/$REPO/actions/runs/$RUN_ID" --jq '.run_started_at | fromdate')"
-            before="$(timeout 30 gh api "repos/$REPO/actions/workflows/all-checks-green-sweep.yml/runs?status=completed&branch=develop&per_page=20" \
-              --jq '[.workflow_runs[] | select(.conclusion != "cancelled") | .updated_at | fromdate] | max // 0')"
-            [[ "$started" =~ ^[0-9]+$ && "$before" =~ ^[0-9]+$ ]]
+            started="$(read_time "repos/$REPO/actions/runs/$RUN_ID" '.run_started_at | fromdate')"
+            before="$(read_time "repos/$REPO/actions/workflows/all-checks-green-sweep.yml/runs?status=completed&branch=develop&per_page=100" \
+              '[.workflow_runs[] | select(.conclusion != "cancelled" and (.event | IN("push", "schedule", "workflow_dispatch"))) | .updated_at | fromdate] | max // 0')"
             waited=$(( $(date +%s) - (started > before ? started : before) ))
             echo "waited $waited s for a runner"
             if [ "$waited" -lt "$MIN_WAIT_SECONDS" ]; then
@@ -121,13 +132,17 @@ jobs:
           ACG_DETAILS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           PC_CONFIG_FILE: ${{ github.workspace }}/project.config.json
           OPEN: ${{ runner.temp }}/open-evaluations
-          MIN_CALLS_LEFT: "300"
+          MIN_CALLS_LEFT: "500"
         run: |
           set -euo pipefail
-          left="$(timeout 30 gh api rate_limit --jq .resources.core.remaining)"
-          echo "API calls left this hour: $left"
-          if [ "$left" -lt "$MIN_CALLS_LEFT" ]; then
-            echo "::notice::too few API calls left; nothing evaluated"
+          enough_calls() {  # reading the limit does not count against it
+            local left
+            left="$(timeout 15 gh api rate_limit --jq .resources.core.remaining)" || return 1
+            echo "API calls left this hour: $left"
+            [[ "$left" =~ ^[0-9]+$ ]] && [ "$left" -ge "$MIN_CALLS_LEFT" ]
+          }
+          if ! enough_calls; then
+            echo "::notice::too few API calls left, or their number cannot be read; nothing evaluated"
             exit 0
           fi
           gate="$AGENT_LAYER_ROOT/agents/scripts/core/all-checks-green.sh"
@@ -136,8 +151,8 @@ jobs:
           failed=0
           SECONDS=0
           for sha in $(jq -r '.[]' <<<"$heads"); do
-            if [ "$SECONDS" -ge 180 ]; then
-              echo "::notice::out of time; the next sweep judges the rest"
+            if [ "$SECONDS" -ge 180 ] || ! enough_calls; then
+              echo "::notice::out of time or of API calls; the next sweep judges the rest"
               break
             fi
             echo "$sha" >> "$OPEN"
