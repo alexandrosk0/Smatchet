@@ -40,6 +40,7 @@
 #include "Tracker/CollaborationPreconditionPure.h" // shared, unit-tested collaboration preflight + error map
 #include "Tracker/CommentBlobFormatPure.h"         // shared Comments-cell tooltip blob formatter
 #include "FieldCatalogCache.h"
+#include "DefaultTrackerBackendFactory.h"
 #include "ITrackerActivity.h"
 #include "JiraClient.h"
 #include "ProjectResolver.h"
@@ -943,11 +944,18 @@ std::string AppController::BuildIssueBrowseUrl(const TrackerConfig& cfg, const s
     return backend ? backend->Reader().BuildBrowseUrl(cfg, issueKey) : std::string();
 }
 
-std::string AppController::BuildJqlSearchUrl(const TrackerConfig& cfg, const std::string& jql) {
-    if (cfg.Domain.empty() || jql.empty()) {
-        return std::string();
-    }
-    return NormalizeBaseUrl(cfg.Domain) + "/issues/?jql=" + UrlEncode(jql);
+std::string AppController::BuildQueryBrowseUrl(const TrackerConfig& cfg, const std::string& query) const {
+    const std::shared_ptr<ITrackerBackend> backend = std::atomic_load(
+        &focusedContext()
+             .Backend); // latch: live tracker swap (SetBackend) must not free the backend mid-call (ADR 0012)
+    return backend ? backend->Reader().BuildQueryBrowseUrl(cfg, query) : std::string();
+}
+
+std::string AppController::BuildIssueKeyQuery(const std::string& backendKey, const std::string& issueKey) {
+    // The query needs the tracker's syntax only, so the client is built without any site or credentials. Never through
+    // an injected factory: a fixture one reads its file, and this runs on the UI thread.
+    const std::unique_ptr<ITrackerBackend> backend = DefaultTrackerBackendFactory().Create(backendKey, TrackerConfig());
+    return backend ? backend->Reader().BuildIssueKeyQuery(issueKey) : std::string();
 }
 
 void AppController::SetFieldCatalog(std::vector<TrackerField> fields, std::vector<TrackerComponent> components,

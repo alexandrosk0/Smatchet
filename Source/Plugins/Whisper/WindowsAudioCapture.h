@@ -22,6 +22,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -74,6 +75,8 @@ class WindowsAudioCapture {
     struct FakeDevice {
         std::vector<std::int16_t> pcm;
         std::string startError;
+        /// Called on the thread that stops the capture, where the real device joins its capture thread.
+        std::function<void()> onStop;
     };
 
     /// Process-wide; null puts the real device back. A session already started keeps what it started with.
@@ -93,6 +96,7 @@ class WindowsAudioCapture {
     std::atomic<bool> stopRequested_{false};
 
     std::thread captureThread_;
+    std::function<void()> fakeOnStop_; // FakeDevice::onStop of the running session
 
     // Error message set by CaptureThreadMain on initialisation failure inside
     // the worker (where Start() has already returned). Surfaced via the next

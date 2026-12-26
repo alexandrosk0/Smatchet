@@ -36,6 +36,9 @@ inline AiProvider AiProviderFromKind(int kind) {
     }
 }
 
+/// Ends the content of an answer the user stopped part-way.
+constexpr const char* kAiCancelledMarker = "\n[cancelled]";
+
 struct AiMessage {
     std::string Role;
     std::string Content;

@@ -55,7 +55,7 @@ STUB
     # Under block-on-any-red every non-required red gates EXCEPT a check whose
     # name carries the "advisory" token (no production lane does; the fixture
     # name below keeps the retired suffix precisely to exercise the escape).
-    _stub_gh '{"state":"OPEN","labels":[],"statusCheckRollup":[{"name":"Windows + MSVC","status":"COMPLETED","conclusion":"SUCCESS"},{"name":"C++ lint (catch-all + cppcheck, advisory)","status":"COMPLETED","conclusion":"FAILURE"}],"reviews":[{"author":{"login":"coderabbitai"},"state":"APPROVED","body":""}]}'
+    _stub_gh '{"state":"OPEN","labels":[],"statusCheckRollup":[{"name":"Windows + MSVC","status":"COMPLETED","conclusion":"SUCCESS"},{"name":"C++ lint (catch-all + cppcheck, advisory)","status":"COMPLETED","conclusion":"FAILURE"},{"context":"All checks green (block-on-any-red)","state":"SUCCESS"}],"reviews":[{"author":{"login":"coderabbitai"},"state":"APPROVED","body":""}]}'
     run env PATH="$STUBDIR:$PATH" PR_STATUS_WATCH_REQUIRED_CONTEXTS=$'Windows + MSVC\nTest-delta gate' bash "$SCRIPT" --once 21
     [ "$status" -eq 0 ]
     [[ "$output" != *"RED"* ]]
@@ -91,7 +91,7 @@ STUB
 }
 
 @test "--once flags green + CR clear (CI green, CR approved, still OPEN)" {
-    _stub_gh '{"state":"OPEN","statusCheckRollup":[{"name":"Windows + MSVC","status":"COMPLETED","conclusion":"SUCCESS"}],"reviews":[{"author":{"login":"coderabbitai"},"state":"APPROVED","body":""}]}'
+    _stub_gh '{"state":"OPEN","statusCheckRollup":[{"name":"Windows + MSVC","status":"COMPLETED","conclusion":"SUCCESS"},{"context":"All checks green (block-on-any-red)","state":"SUCCESS"}],"reviews":[{"author":{"login":"coderabbitai"},"state":"APPROVED","body":""}]}'
     run env PATH="$STUBDIR:$PATH" bash "$SCRIPT" --once 7
     [ "$status" -eq 0 ]
     [[ "$output" == *"PR #7 all green + CR clear — awaiting watcher merge"* ]]
@@ -140,7 +140,12 @@ STUB
         [[ "$output" == *"PR #7 checks passed"*"is still pending"* ]]
         [[ "$output" != *"all green"* ]]
     done
+    # Missing altogether blocks the merge too.
     _stub_gh "{\"state\":\"OPEN\",\"statusCheckRollup\":[$ci,{\"context\":\"ext\",\"state\":\"SUCCESS\"}],\"reviews\":$ok}"
+    run env PATH="$STUBDIR:$PATH" bash "$SCRIPT" --once 7
+    [[ "$output" == *"PR #7 checks passed"*"is still pending or missing"* ]]
+    [[ "$output" != *"all green"* ]]
+    _stub_gh "{\"state\":\"OPEN\",\"statusCheckRollup\":[$ci,{\"context\":\"ext\",\"state\":\"SUCCESS\"},{\"context\":\"All checks green (block-on-any-red)\",\"state\":\"SUCCESS\"}],\"reviews\":$ok}"
     run env PATH="$STUBDIR:$PATH" bash "$SCRIPT" --once 7
     [[ "$output" == *"PR #7 all green + CR clear"* ]]
     _stub_gh "{\"state\":\"OPEN\",\"statusCheckRollup\":[$ci,{\"context\":\"ext\",\"state\":\"PENDING\"}],\"reviews\":$ok}"
