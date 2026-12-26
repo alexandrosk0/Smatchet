@@ -48,6 +48,7 @@ struct JqlToLinearResult {
 ///   priority = High|Urgent|Medium|Low|"No priority" -> { priority: { eq: <0-4> } }
 ///   project = "X"                 -> { project: { name: { eq } } }
 ///   team = "X"                    -> { team: { key: { eq } } }
+///   key = "ENG-42"                -> { team: { key: { eq } }, number: { eq } }
 ///   text ~ "phrase"               -> result.SearchTerm = "phrase"
 /// Unsupported (warned + dropped): OR / parentheses grouping, ORDER BY, unknown
 /// fields, and any operator a field doesn't support. Empty input -> Ok=true,

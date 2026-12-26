@@ -1357,6 +1357,7 @@ add_executable(SmatchetTests
     # pull <cpr/cpr.h>; the fixture pulls <httplib.h>, both already linked below).
     Core/AiClientCancel.test.cpp
     Core/AiClientErrorRedact.test.cpp
+    Core/AiClientReplyEnd.test.cpp
     # PR #991 — pure Ollama stream-error message formatting (transport + non-2xx
     # HTTP) extracted from OllamaClient::SendStreaming. OllamaStreamError.cpp is
     # cpr-free (delegates body redaction to AiErrorRedact), linked in the CORE
@@ -1392,6 +1393,10 @@ add_executable(SmatchetTests
     Core/AiLuaPromptRateLimit.test.cpp
     Core/CliArgCoercion.test.cpp
     Core/CliExitCodes.test.cpp
+    # Header-only (Source/Standalone/CliMcpCallFailure.h), against a loopback httplib server.
+    Core/CliMcpCallFailure.test.cpp
+    # Header-only (Source/Standalone/FrameLoopException.h); CrashSink.cpp is linked below.
+    Core/FrameLoopException.test.cpp
     Core/CliSpawnExit.test.cpp
     # EmitEnvelope flushes stdout before returning (the Bucket-E lane read an unflushed, lost envelope as a collapse).
     Core/CliEnvelopeEmit.test.cpp
@@ -1433,6 +1438,7 @@ add_executable(SmatchetTests
     Core/DictationInsertionRouter.test.cpp
     Core/AiAssistantInputSeedDecision.test.cpp
     Core/AiAssistantSendButton.test.cpp
+    Core/AiComposerPure.test.cpp
     # Pure layout-arithmetic + picker-resolution helpers extracted from
     # SmatchetAiAssistantUi.cpp during the function-size decomposition. Header-only
     # (Source/Core/include/Ui/SmatchetAiAssistantUi_detail.h); no extra .cpp source.
@@ -1578,6 +1584,8 @@ add_executable(SmatchetTests
     # SECURITY_AUDIT_2026-06-13 LOW — Logger file sink now redacts on the persist
     # path (Logger.cpp + TextRedaction.cpp already linked into this rig below).
     Core/LoggerFileSinkRedaction.test.cpp
+    # The file sink stops every time it is told to (#3154).
+    Core/LoggerFileSinkStop.test.cpp
     # PR5 of docs/design/github-tracker-backend.md — JQL → GitHub-search translator.
     Core/GitHubQueryFromJql.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubQueryFromJql.cpp"
@@ -1812,6 +1820,10 @@ add_executable(SmatchetTests
     Plugins/Mcp/McpDispatch.test.cpp
     Plugins/Mcp/McpHostOrigin.test.cpp
     Plugins/Mcp/McpRateLimit.test.cpp
+    Plugins/Mcp/McpAuthFailureLimit.test.cpp
+    Core/SecureRandom.test.cpp
+    Core/P4ArgumentPure.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/SecureRandom.cpp"
     Plugins/LuaConsole/LuaAutocompletePure.test.cpp
     Plugins/LuaConsole/LuaConsoleSelection.test.cpp
     Plugins/LuaConsole/LuaConsoleSelectionByPath.test.cpp
@@ -2200,7 +2212,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearIssueSearch.cpp"
     # Slice 2 (same plan) — the GitHub shells. GitHubIssueSearch.cpp is free functions;
     # GitHubClientHttp.test.cpp instantiates GitHubClient, whose vtable spans
-    # GitHubClient.cpp + GitHubActivityFeed.cpp (both linked here). Their pure/support
+    # GitHubClient.cpp + GitHubBrowseUrls.cpp + GitHubActivityFeed.cpp (all linked here). Their pure/support
     # deps (GitHubClientHelpers, GitHubQueryFromJql, GitHubFetchPlan,
     # GitHubIssueSearchMapping, GitHubCommentMappingPure, GitHubActivityFeedPure,
     # GitHubCommitsParse, LabelEditDiffPure, BackendAuditTrail) are all already linked.
@@ -2219,6 +2231,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubProjectsV2.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubIssueSearch.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubClient.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubBrowseUrls.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubActivityFeed.cpp"
     # Gap-map Tier-2 close-out — GitHubCommitsForUser, the last backend HTTP shell
     # outside the rig. Same loopback fixture; its deps (GitHubCommitsParse,
@@ -2234,6 +2247,8 @@ add_executable(SmatchetTests
     # paths load ConfigManager per request, so these suites run under TestEnvGuard.
     Core/PlaneIssueMutationHttp.test.cpp
     Core/LinearIssueMutationHttp.test.cpp
+    # Queues an edit of every field each real client marks editable; the four clients are linked in this block.
+    Core/EditableFieldsQueueOffline.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearClient.cpp"
     # JiraClientSiteBinding.test.cpp builds its client through the factory; the four clients it names are linked above.
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/DefaultTrackerBackendFactory.cpp"
@@ -2426,6 +2441,7 @@ if(SMATCHET_WITH_WHISPER)
         # Preferences page presence cache: stat off the UI thread (debt 2026-11-29) + draw-path source guard.
         Plugins/Whisper/ModelPresenceCache.test.cpp
         Core/WhisperConsentGate.test.cpp
+        Core/WhisperHotkeyTapLatch.test.cpp
         Core/WhisperModeRouter.test.cpp
         # Phase E — pure hotkey-descriptor parser.
         Core/HotkeyParse.test.cpp

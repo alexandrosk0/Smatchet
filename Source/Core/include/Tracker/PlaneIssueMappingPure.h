@@ -84,6 +84,11 @@ std::string NextPaginationCursor(const nlohmann::json& listPayload);
 /// member" and "malformed JSON" — callers treat empty as "no key clause".
 std::string ExtractKeyFromPlaneQuery(const std::string& planeQueryJson);
 
+/// Inverse of `ExtractKeyFromPlaneQuery`: the structured query that lists one issue. Its project is the one the key
+/// names, which can differ from the view's; the project lookup accepts an identifier as well as a UUID. Empty for a
+/// key that names no project (a bare UUID).
+std::string BuildPlaneIssueKeyQuery(const std::string& issueKey);
+
 /// BACKLOG_CODE_REVIEW.md §B4-v2 — build the comma-joined `sequence_id__in` value
 /// for Plane's work-items list filter from a set of requested issue keys.
 /// Each visual key is `<identifier>-<sequence_id>` (e.g. `SMT-123`); the numeric

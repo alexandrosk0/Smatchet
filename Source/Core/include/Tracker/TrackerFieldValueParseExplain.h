@@ -58,7 +58,7 @@ enum class ParseMessageId : unsigned char {
     QueryClausesDropped,    ///< Arg: what the tracker will ignore (query_facets::IgnoredClauseNote)
 
     // Conflict resolver (field-specific hints for a value the replay refused)
-    ConflictValueRejectedSprint,   ///< the sprint name or id was not found
+    ConflictValueRejectedSprint,   ///< the sprint name or id was not found, or several sprints share the name
     ConflictValueRejectedEstimate, ///< the estimate could not be used
     ConflictValueRejectedGeneric,  ///< any other field
 };

@@ -169,6 +169,7 @@ closes a popup or the command palette, or leaves a text field, does not count to
 | New issue row | `Esc` | Leave the field, or close the row |
 | Assistant | `Enter` | Send the message |
 | Assistant | `Ctrl+Enter` | New line |
+| Assistant | `Up` / `Down` | Earlier or later message, in the empty box |
 | Assistant | `Esc` | Stop the reply, else leave the box |
 | Offline queue | `Enter` | Open the merge-conflict resolver |
 | Offline queue | `Ctrl+C` | Copy the selected rows |
@@ -246,7 +247,11 @@ focus:
 | Long-text editor | `Ctrl+P` | Cycle Edit / Split / Preview |
 | New Issue row / Quick Create description | `Ctrl+P` | Show the rendered preview in place of the box, and back (caret and text kept) |
 | New Issue row / Quick Create description | `@` and a name (Jira) | List people to mention. `Up` / `Down` move, `Enter` or `Tab` insert the highlighted person, `Esc` closes the list only. With nobody listed, `Enter` types a new line; `Ctrl+Enter` always submits |
-| Assistant | `Esc` while a reply is coming in | Stop the reply. The message box keeps the caret and what you typed |
+| Assistant | `Enter` while a reply is coming in | The message waits above the box and is sent when the reply has ended. One message can wait; **Cancel** next to it puts it back in the box |
+| Assistant | `Up` / `Down` in the message box | In the empty box, bring back an earlier message of this conversation, and later ones again. Once you change the text they move the caret, as in any text |
+| Assistant | `/clear` or `/model` in the message box | Clear the conversation (asks first), or pick the model. `Up` / `Down` move in the list, `Enter` or `Tab` pick, `Esc` closes it |
+| Assistant | `Esc` while a dictated message is about to be sent | Do not send it. The text stays in the box. The wait stands still while another program is in front |
+| Assistant | `Esc` while a reply is coming in | Stop the reply. The message box keeps the caret and what you typed, and a waiting message goes back into it |
 | Assistant | `Esc` in the message box | Leave the box, keeping the text, and go back to where you were |
 | Offline queue | `Enter` on a **Conflict** (or **Held**) row | Open the merge-conflict resolver |
 | Merge-conflict resolver | `Enter` in the value field | Save the value |

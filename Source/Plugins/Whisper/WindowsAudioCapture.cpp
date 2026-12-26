@@ -492,6 +492,7 @@ bool WindowsAudioCapture::Start(std::string& outError) {
             std::lock_guard<std::mutex> lk(pcmMutex_);
             pcmBuffer_ = fake->pcm;
         }
+        fakeOnStop_ = fake->onStop;
         running_.store(true, std::memory_order_release);
         return true;
     }
@@ -523,6 +524,7 @@ bool WindowsAudioCapture::Start(std::string& outError) {
         deferredError_.clear();
     }
     lastPeakAmplitude_.store(0.0f, std::memory_order_release);
+    fakeOnStop_ = nullptr;
     running_.store(true, std::memory_order_release);
     captureThread_ = std::thread([this]() { CaptureThreadMain(); });
     return true;
@@ -539,6 +541,9 @@ void WindowsAudioCapture::Stop() {
     stopRequested_.store(true, std::memory_order_release);
     if (captureThread_.joinable()) {
         captureThread_.join();
+    }
+    if (fakeOnStop_) {
+        fakeOnStop_();
     }
     running_.store(false, std::memory_order_release);
     lastPeakAmplitude_.store(0.0f, std::memory_order_release);

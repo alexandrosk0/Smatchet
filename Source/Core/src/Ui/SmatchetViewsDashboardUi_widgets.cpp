@@ -230,12 +230,8 @@ void DrawJqlProjectPill(AppController& app, UiDrawSession& d) {
     const char* pillLabel = nullptr;
     std::string pillBuf;
     if (single) {
-        // The loc fmt is "Project: %s"; one snprintf per frame is fine — this is header chrome,
-        // not per-row hot path.
-        const char* fmt = SmatchetLocalization::T("view.projectPill.single", "Project: %s");
-        char tmp[128];
-        std::snprintf(tmp, sizeof(tmp), fmt, scopeProj.c_str());
-        pillBuf = tmp;
+        // One format per frame is fine — this is header chrome, not per-row hot path.
+        pillBuf = SmatchetLocalization::Format("view.projectPill.single", "Project: %s", scopeProj.c_str());
         pillLabel = pillBuf.c_str();
     } else {
         pillLabel = SmatchetLocalization::T("view.projectPill.multi", "Project: multi");

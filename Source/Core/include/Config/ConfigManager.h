@@ -562,6 +562,10 @@ struct TrackerConfig {
     // grandfathered to true on Load so an upgrade never silently breaks a proxy.
     bool AiAllowCustomEndpointOpenAi = false;
     bool AiAllowCustomEndpointAnthropic = false;
+    // The same consent for DeepSeek (api.deepseek.com) and for the local providers,
+    // Ollama native and OpenAI-compatible, whose own host is this machine.
+    bool AiAllowCustomEndpointDeepSeek = false;
+    bool AiAllowCustomEndpointOllama = false;
 
 #if defined(SMATCHET_WITH_WHISPER)
     // --- Whisper dictation (push-to-talk) — Phase A schema (additive; no schema bump). ---
@@ -619,6 +623,9 @@ struct TrackerConfig {
     // a user clicking the Send button would. Off-by-default; opt-in because hands-free
     // chat is a power-user shape and accidental sends are expensive.
     bool WhisperAutoSendOnPunctuation = false;
+    // A quick tap of the hotkey keeps recording and the next press ends the clip; a longer hold
+    // is push-to-talk either way.
+    bool WhisperTapToToggle = false;
 #endif
 
     // --- Transient UI state — not round-tripped through JSON. Reset on every launch. ---
