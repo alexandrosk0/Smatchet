@@ -264,6 +264,41 @@ TEST_CASE("#2734: a write whose site was removed from the configuration is not s
     CHECK(sites.New.Count(path) == 0);
 }
 
+TEST_CASE("#2922: a client does not act for another account of its site") {
+    TwoSites sites;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.Email = "someone-else@test.invalid";
+    SUBCASE("another email") {}
+    SUBCASE("no email any more") { cfg.Email.clear(); }
+    for (JiraBackendInstance& site : cfg.JiraBackends) {
+        if (site.Domain == cfg.Domain) {
+            site.Email = cfg.Email;
+        }
+    }
+    ConfigManager::Save(cfg);
+    const TrackerConfig live = ConfigManager::Load();
+    REQUIRE(live.Email == cfg.Email);
+
+    const TrackerError err = sites.Client->Mutations()->UpdateIssueFields("SMT-1", nlohmann::json{{"summary", "s"}});
+    CHECK(err.Kind == TrackerErrorKind::Transport);
+    CHECK(err.RequestNotSent);
+    CHECK_FALSE(sites.Client->Reader().FetchIssuesForKeys(live, {"SMT-1"}, ViewsStore()).has_value());
+    CHECK(sites.Old.Count(kIssue) == 0);
+    CHECK(sites.Old.Count(kSearch) == 0);
+}
+
+TEST_CASE("#2922: a client of a site without an account keeps working") {
+    smatchet_tests::TestEnvGuard env;
+    Site site;
+    TrackerConfig cfg = site.Http.Config();
+    cfg.Email.clear();
+    ConfigManager::Save(cfg);
+    const std::unique_ptr<ITrackerBackend> client =
+        DefaultTrackerBackendFactory().Create("Jira", ConfigManager::Load());
+    CHECK(client->Mutations()->UpdateIssueFields("SMT-1", nlohmann::json{{"summary", "s"}}).IsOk());
+    CHECK(site.Count(kIssue) == 1);
+}
+
 TEST_CASE("#2734: a client built before any site was configured follows the configuration") {
     smatchet_tests::TestEnvGuard env;
     const std::unique_ptr<ITrackerBackend> client = DefaultTrackerBackendFactory().Create("Jira", TrackerConfig());

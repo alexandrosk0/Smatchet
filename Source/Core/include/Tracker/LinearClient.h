@@ -12,6 +12,7 @@
 #include <atomic>
 #include <cstddef>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -27,6 +28,7 @@
 // live (LinearIssueMutation.cpp). Collaboration() now self-returns (comment
 // posting); Activity() stays nullptr (the activity-feed role is out of MVP scope).
 
+// SMATCHET_DEVIATION(rule=duplication; reason=interface-mandated override-signature symmetry across independent backend clients; owner=tracker-backend; revisit=never)
 class LinearClient : public ITrackerBackend,
                      public ITrackerIssueReader,
                      public ITrackerConnectivity,
@@ -40,7 +42,11 @@ class LinearClient : public ITrackerBackend,
     ITrackerIssueMutations* Mutations() override;
     ITrackerCollaboration* Collaboration() override; // comments: post and read
     ITrackerActivity* Activity() override;           // nullptr — activity feed out of MVP scope
+    /// A client tied to no team: it uses whatever configuration each request is given.
     LinearClient(const std::string& baseUrl, const std::string& apiKey);
+    /// A client of the team `cfg` names. While the configuration names another one, its reads by key and its writes
+    /// are refused unsent with a Transport error, so a queued one waits instead of landing in the other team.
+    explicit LinearClient(const TrackerConfig& cfg);
     ~LinearClient() override = default;
 
     // === ITrackerConnectivity ===
@@ -69,9 +75,7 @@ class LinearClient : public ITrackerBackend,
     // === ITrackerFieldCatalog ===
     Result<TrackerFieldCatalogResult, TrackerError> FetchFieldCatalog(const TrackerConfig& cfg,
                                                                       const std::string& projectKey) override;
-    // Linear has no per-issue editmeta/permission API — all fields editable with a
-    // write-scoped key. Return an all-true map so AppController caches a positive
-    // result and stops re-fetching per UI frame (mirrors GitHubClient).
+    // Linear has no per-issue editmeta/permission API: a fixed answer, without a request.
     Result<std::unordered_map<std::string, bool>, TrackerError>
     FetchIssueEditMeta(const TrackerConfig& cfg, const std::string& issueKeyOrId) override;
 
@@ -99,6 +103,12 @@ class LinearClient : public ITrackerBackend,
     TrackerError AddIssueCommentPlain(const TrackerConfig& cfg, const std::string& issueKey,
                                       const std::string& plainText) override;
     Result<std::vector<TrackerIssueComment>, TrackerError> FetchIssueComments(const std::string& issueKey) override;
+    /// The people of the workspace who can be assigned and mentioned, by full name, display name or the start of their
+    /// email. Defined in LinearPeople.cpp, with the mention helpers below.
+    Result<std::vector<TrackerUser>, TrackerError> SearchUsersByQuery(const TrackerConfig& cfg,
+                                                                      const std::string& query) override;
+    /// A mention token is sent as the person's profile address, which Linear makes a mention of.
+    bool SupportsMentions() const override { return true; }
 
   private:
     /// Issue #979 — resolve apiUrl + apiKey for one request. `configOverride`
@@ -107,9 +117,38 @@ class LinearClient : public ITrackerBackend,
     /// the rotation-visibility log counter is mutable + atomic.
     smatchet::linear::LinearRequestAuth ResolveAuth(const TrackerConfig* configOverride) const;
 
+    /// ResolveAuth for a request that belongs to this client's team: refused (RequestNotSent) when `cfg` names another
+    /// one, and an Auth error without an API key.
+    Result<smatchet::linear::LinearRequestAuth, TrackerError> SiteAuth(const TrackerConfig& cfg) const;
+
+    /// The UUID of the team named by `teamKeyOrId`: the configured team for its own key, its id or an empty name,
+    /// without a request when its UUID is configured; any other team is looked up. Worker threads only.
+    Result<std::string, TrackerError> ResolveTeamId(const smatchet::linear::LinearRequestAuth& auth,
+                                                    const TrackerConfig& cfg, const std::string& teamKeyOrId) const;
+
+    using ProfileAddresses = std::unordered_map<std::string, std::string>; // account id -> profile address
+    void RememberProfileAddresses(const ProfileAddresses& addresses);
+    /// `markdown` with the mention tokens of people seen in this session as profile addresses, for showing. Makes no
+    /// request.
+    std::string WithKnownMentions(const std::string& markdown) const;
+    /// `markdown` as Linear takes it. The mentioned people are looked up in one request, and whoever Linear does not
+    /// know becomes a plain name. An Err has RequestNotSent: the write the text is for was not sent. Worker threads
+    /// only.
+    Result<std::string, TrackerError> MentionsForSending(const smatchet::linear::LinearRequestAuth& auth,
+                                                         const std::string& markdown);
+    /// MentionsForSending for the `description` of an issue input, if it has one.
+    TrackerError PutMentionsIn(const smatchet::linear::LinearRequestAuth& auth, nlohmann::json& issueInput);
+
     std::string baseUrl_; // ctor snapshot fallback for the API URL only (#979)
     std::string apiKey_;  // ctor snapshot, log-visibility only (#979)
+    // The team this client belongs to, as a cache key and as configured then; empty when tied to none.
+    std::string siteKey_;
+    std::string teamId_;
+    std::string teamKey_;
     mutable std::atomic<std::size_t> lastLoggedKeyBytes_;
+    // Only for showing a text just sent. Workers write it, the UI thread reads it.
+    mutable std::mutex profileAddressesMutex_;
+    ProfileAddresses profileAddresses_;
 };
 
 #endif // SMATCHET_LINEAR_CLIENT_H

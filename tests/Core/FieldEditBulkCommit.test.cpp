@@ -316,6 +316,15 @@ TEST_CASE("CommitBatchOrQueue and a refused sign-in: one row is tried, then the 
     }
 }
 
+TEST_CASE("CommitBatchOrQueue: one ticket without access does not stop the other rows") {
+    BatchRig rig(120);                                                                // more than one chunk
+    rig.Answer(State::NotApplied, TrackerErrorAuth("no access to this ticket", 200)); // Linear's FORBIDDEN
+    rig.Deps.Fake()->EnqueueUpdateIssueFieldsError(TrackerErrorAuth("no access to this ticket", 200));
+    rig.Run();
+    CHECK(rig.Count(Kind::Failed) == 1);
+    CHECK(rig.Count(Kind::SavedOnline) == 119);
+}
+
 TEST_CASE("CommitBatchOrQueue never queues or resends an unconfirmed row, except when the app quits") {
     BatchRig rig(60);
     rig.Answer(State::Unknown, TrackerErrorTransport("timed out"));
@@ -425,6 +434,10 @@ TEST_CASE("RouteBulkRow routes by the kind of the error") {
     row.Error = TrackerErrorAuth("revoked");
     row.Error.RequestNotSent = true;
     CHECK(RouteBulkRow(row, false) == BulkRowRoute::ProbeSignIn);
+    row.Error = TrackerErrorAuth("revoked", 401);
+    CHECK(RouteBulkRow(row, false) == BulkRowRoute::ProbeSignIn);
+    row.Error = TrackerErrorAuth("no access to this ticket", 403);
+    CHECK(RouteBulkRow(row, false) == BulkRowRoute::SendAlone);
     row.Error = TrackerErrorParse("unreadable lookup");
     CHECK(RouteBulkRow(row, false) == BulkRowRoute::SendAlone);
 }

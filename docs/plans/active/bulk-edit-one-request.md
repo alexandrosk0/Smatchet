@@ -353,7 +353,7 @@ Add new test files to `tests/CMakeLists.txt`. The implementer fills in § Implem
 
 **After the code review of S1 to S3:**
 
-- A Linear answer with errors counts as "not applied" only when nothing in it shows that the mutation ran. An error below the mutation, or next to its payload, makes the rows unknown, and they are read back instead of sent again.
+- A Linear answer with errors counts as "not applied" only when nothing in it shows that the mutation ran. After an error below the mutation, or one that does not blame the input, the rows are unknown, and they are read back instead of sent again. When the answer says `success: true` beside an error, the issues it lists are saved and only the others are read back.
 - After a refused sign-in one row is tried by itself. Only when that row is refused for the same reason are the other rows failed without a request, across every chunk of the batch.
 - A row that was sent and could then not be saved offline stays "not confirmed".
 - Undo no longer waits for the last row of a batch: rows whose result is applied count as landed.
@@ -362,6 +362,9 @@ Add new test files to `tests/CMakeLists.txt`. The implementer fills in § Implem
 - A row that is sent by itself takes its ticket's estimates and issue type again right before it goes out (`FieldEditBatchRequest::Refresh`). A long job on a tracker without a bulk request would otherwise send an estimate as it was when the job began. The conflict base stays the one read when the rows of one value started. In add and remove mode the values are older than that: this gap is on develop too and stays open as Issue #3104.
 - The tests of S1 to S3 land in the same commit as the code, not before it: the code they pin already had tests (`tests/Core/FieldEditPipelineService.test.cpp:729` and `:949`, `tests/Commands/BuiltinFacetCommands.test.cpp:1540`, `tests/ui/bulk_field_edit.test.cpp:660`).
 - The merge of #3393 changed what `CaptureTicketSnapshots` needs: the bulk path sets the row's target before it, so a field that a Jira row does not hold gives no base.
+- The merge of #3403 brought one place for Linear requests (`LinearGraphQl`). The single save's rules for a mutation's answer moved there as `PostLinearMutation`, and both paths use them. The bulk path's own rule came along: an error whose path goes below the mutation means that the write ran. So a create whose new issue could not be read back is no longer reported as refused.
+- `BulkUpdateField` goes through `LinearClient::SiteAuth`, so a batch is not sent once the settings name another team. Like the single save, the check knows host and team, not the account.
+- Since #3403 Linear's `FORBIDDEN` counts as a sign-in error. It can be about one ticket, so only HTTP 401 or a missing key stops the other rows (`IsSignInRefusal`); after any other such error each row is tried by itself.
 
 ## Verification (actual)
 *(populated post-ship — what was actually tested + result, passed / failed / not-run)*

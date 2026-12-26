@@ -264,6 +264,11 @@ struct FieldCatalogFetchResult {
     std::string Warning;
 };
 
+/// The grid's catalog fetch: fills `result`, which the UI thread applies. Sends requests, so it runs on a worker only.
+void FetchGridFieldCatalogInto(FieldCatalogFetchResult& result, const TrackerConfig& fetchCfg,
+                               const std::string& activeViewJql, const std::shared_ptr<ITrackerBackend>& latchedBackend,
+                               const std::string& cacheBackendKey);
+
 /** Worker-built snapshot for Backend Audit window (applied on UI thread). */
 struct AuditDisplayCachePayload {
     std::vector<nlohmann::json> Events;
@@ -526,8 +531,8 @@ struct UiDrawSession {
     /// Settings-search box atop the Preferences window (UX critique M4). The query
     /// feeds prefsFilter, which hides non-matching widgets in place across every
     /// category — no jump chips, no per-tab keyword index.
-    char prefsSearchBuf[64] = {};
-    /// Live in-place settings filter, driven by prefsSearchBuf each frame from
+    std::string prefsSearch;
+    /// Live in-place settings filter, driven by prefsSearch each frame from
     /// drawPreferencesWindow. Inactive (shows everything) while the query is empty.
     PreferencesFilter prefsFilter;
     /// Does the live global query hit at least one keybinding row? Cached in
@@ -1405,7 +1410,7 @@ struct UiDrawSession {
     bool bulkImportProjectModalOpen = false;
     std::string bulkImportProjectModalChosenKey;
 
-    std::vector<char> bulkImportTextBuf;
+    std::string bulkImportText;
     char bulkImportPathBuf[1024]{};
     int bulkImportFormatSel = 0;
     IssueTableSerializer::ImportResult bulkImportPreview;

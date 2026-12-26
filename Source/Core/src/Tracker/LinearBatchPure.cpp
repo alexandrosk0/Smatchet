@@ -2,7 +2,6 @@
 
 #include "LinearMutationPure.h" // StringOrEmpty
 
-#include <algorithm>
 #include <map>
 #include <set>
 
@@ -135,10 +134,8 @@ nlohmann::json BuildIssueBatchValuesVariables(const std::vector<std::string>& uu
     return variables;
 }
 
-const nlohmann::json* FindIssueNodes(const nlohmann::json& parsed) {
-    const nlohmann::json* data = FindMember(parsed, "data");
-    const nlohmann::json* issues = data == nullptr ? nullptr : FindMember(*data, "issues");
-    const nlohmann::json* nodes = issues == nullptr ? nullptr : FindMember(*issues, "nodes");
+const nlohmann::json* FindIssueNodes(const nlohmann::json& issues) {
+    const nlohmann::json* nodes = FindMember(issues, "nodes");
     return nodes != nullptr && nodes->is_array() ? nodes : nullptr;
 }
 
@@ -154,25 +151,9 @@ std::unordered_map<std::string, std::string> MapIdentifiersToUuids(const nlohman
     return uuids;
 }
 
-bool LinearErrorFollowsMutation(const nlohmann::json& answer, const char* mutationName) {
-    if (HasMutationPayload(answer, mutationName)) {
-        return true;
-    }
-    const nlohmann::json* errors = FindMember(answer, "errors");
-    if (errors == nullptr || !errors->is_array()) {
-        return false;
-    }
-    return std::any_of(errors->begin(), errors->end(), [mutationName](const nlohmann::json& error) {
-        const nlohmann::json* path = FindMember(error, "path");
-        return path != nullptr && path->is_array() && path->size() > 1 && path->front() == mutationName;
-    });
-}
-
-std::vector<std::string> ParseBatchUpdatedUuids(const nlohmann::json& parsed) {
+std::vector<std::string> ParseBatchUpdatedUuids(const nlohmann::json& payload) {
     std::vector<std::string> uuids;
-    const nlohmann::json* data = FindMember(parsed, "data");
-    const nlohmann::json* payload = data == nullptr ? nullptr : FindMember(*data, "issueBatchUpdate");
-    const nlohmann::json* issues = payload == nullptr ? nullptr : FindMember(*payload, "issues");
+    const nlohmann::json* issues = FindMember(payload, "issues");
     if (issues == nullptr || !issues->is_array()) {
         return uuids;
     }

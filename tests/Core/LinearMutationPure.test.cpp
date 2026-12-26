@@ -292,3 +292,12 @@ TEST_CASE("ParseCreatedIssueIdentifier returns the identifier or empty") {
     CHECK(ParseCreatedIssueIdentifier(nlohmann::json::parse(R"({"id":"u"})")).empty());
     CHECK(ParseCreatedIssueIdentifier(nlohmann::json()).empty());
 }
+
+TEST_CASE("MutationSaysFailed — only an explicit success:false is a refusal") {
+    const auto says = [](const char* text) { return MutationSaysFailed(nlohmann::json::parse(text), "issueUpdate"); };
+    CHECK(says(R"({"data":{"issueUpdate":{"success":false}}})"));
+    CHECK_FALSE(says(R"({"data":{"issueUpdate":{"success":true}}})"));
+    CHECK_FALSE(says(R"({"data":{"issueUpdate":{"success":null}}})"));
+    CHECK_FALSE(says(R"({"data":{"issueUpdate":null}})"));
+    CHECK_FALSE(says("[]"));
+}

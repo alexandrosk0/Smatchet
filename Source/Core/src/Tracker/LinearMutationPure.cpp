@@ -3,6 +3,7 @@
 #include "CommentNodeArrayPure.h"
 #include "GitHubClientHelpers.h" // ParseIso8601CreatedUpdated
 #include "JsonParseUtil.h"
+#include "LinearMentionPure.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -217,7 +218,8 @@ Result<nlohmann::json, TrackerError> BuildIssueCreateInput(const IssueDraft& dra
         input["assigneeId"] = resolveViaCatalog("assignee", assignee);
     }
     const std::string project = fieldOr("project");
-    if (!project.empty()) {
+    // The new-issue form writes the draft's scope (a team, on Linear) into "project" as well; that is no project id.
+    if (!project.empty() && project != draft.ProjectKey) {
         input["projectId"] = resolveViaCatalog("project", project);
     }
     const std::string labelsCsv = fieldOr("labels");
@@ -303,6 +305,27 @@ nlohmann::json ToIssueUpdateInput(const nlohmann::json& fields) {
     return input;
 }
 
+bool MutationSaysFailed(const nlohmann::json& parsed, const char* mutationName) {
+    if (!HasMutationPayload(parsed, mutationName)) {
+        return false;
+    }
+    const nlohmann::json& payload = parsed["data"][mutationName];
+    const auto success = payload.find("success");
+    return success != payload.end() && success->is_boolean() && !success->get<bool>();
+}
+
+bool LinearErrorFollowsMutation(const nlohmann::json& parsed, const char* mutationName) {
+    const auto errors = parsed.is_object() ? parsed.find("errors") : parsed.end();
+    if (!parsed.is_object() || errors == parsed.end() || !errors->is_array()) {
+        return false;
+    }
+    return std::any_of(errors->begin(), errors->end(), [mutationName](const nlohmann::json& error) {
+        const auto path = error.is_object() ? error.find("path") : error.end();
+        return error.is_object() && path != error.end() && path->is_array() && path->size() > 1 &&
+               path->front() == mutationName;
+    });
+}
+
 bool HasMutationPayload(const nlohmann::json& parsed, const char* mutationName) {
     const auto data = parsed.is_object() ? parsed.find("data") : parsed.end();
     if (!parsed.is_object() || data == parsed.end() || !data->is_object()) {
@@ -338,7 +361,7 @@ bool AppendLinearCommentsPage(const nlohmann::json& parsed, std::vector<TrackerI
         smatchet::tracker::MapCommentNodeArray(*nodes, [](const nlohmann::json& node) {
             TrackerIssueComment comment;
             comment.Id = StringOrEmpty(node, "id");
-            comment.Body = StringOrEmpty(node, "body");
+            comment.Body = ProfileAddressesToNames(StringOrEmpty(node, "body"));
             const auto user = node.find("user"); // null for a comment an integration made
             if (user != node.end()) {
                 comment.Author = StringOrEmpty(*user, "displayName");

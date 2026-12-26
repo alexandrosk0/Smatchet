@@ -1300,7 +1300,7 @@ static ConflictModalCtx ParseConflictModalCtx(const std::string& json) {
             struct TextMember {
                 const char* Key;
                 const char* Fallback;
-                std::string ConflictModalCtx::*Member;
+                std::string ConflictModalCtx::* Member;
             };
             static const TextMember kMembers[] = {
                 {"kind", "text", &ConflictModalCtx::Kind},        {"mine", "", &ConflictModalCtx::Mine},
@@ -1499,7 +1499,7 @@ static void KeepTypedAndResetConflict(UiDrawSession& d) {
 // on the first press: the resolver stays open and says so.
 static void CancelConflictModal(UiDrawSession& d) {
     const std::string text = d.conflictResolveBuf.empty() ? std::string() : std::string(d.conflictResolveBuf.data());
-    const bool warned = !text.empty() && g_conflictCancelWarnedText == text; // dictated text reports no edit
+    const bool warned = !text.empty() && g_conflictCancelWarnedText == text;
     if (!warned && KeepConflictDraft(d) == ConflictDraft::TooLong) {
         g_conflictCancelWarnedText = text;
         d.conflictResolveError =

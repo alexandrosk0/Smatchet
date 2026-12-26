@@ -1,6 +1,7 @@
 // One value for many Linear issues with one issueBatchUpdate (docs/plans/bulk-edit-one-request.md), against an
 // in-process loopback server over real cpr HTTP. The cfg-less client path runs under TestEnvGuard.
 
+#include "FieldEditBulkPure.h"
 #include "HttpRequestCapture.h"
 #include "ITrackerIssueMutations.h"
 #include "JiraCatalogHttpFixture.h"
@@ -196,7 +197,12 @@ TEST_CASE("Linear batch: an answer that does not say what happened is settled by
     SUBCASE("no payload") { script.Update = nlohmann::json{{"data", nlohmann::json::object()}}; }
     SUBCASE("an error below the mutation: the write ran, reading one issue back failed") {
         script.Update = ErrorAnswer("no access to this issue", "FORBIDDEN");
+        script.Update["errors"][0]["extensions"]["userError"] = true;
         script.Update["errors"][0]["path"] = nlohmann::json::array({"issueBatchUpdate", "issues", 1});
+        script.Update["data"] = nullptr;
+    }
+    SUBCASE("an error that does not blame the input") {
+        script.Update = ErrorAnswer("no such state", "INVALID_INPUT");
         script.Update["data"] = nullptr;
     }
     SUBCASE("an error next to the mutation's payload") {
@@ -222,8 +228,15 @@ TEST_CASE("Linear batch: a refused write is NotApplied, keeps its kind and is no
     SUBCASE("bad input, with the path of the mutation itself") {
         script.Update = ErrorAnswer("no such state", "INVALID_INPUT");
         script.Update["errors"][0]["path"] = nlohmann::json::array({"issueBatchUpdate"});
+        script.Update["errors"][0]["extensions"]["userError"] = true;
         script.Update["data"] = nullptr;
         expected = TrackerErrorKind::InvalidRequest;
+    }
+    SUBCASE("no access to one of the tickets: no refused sign-in, so each row is tried by itself") {
+        script.Update = ErrorAnswer("no access", "FORBIDDEN");
+        script.Update["errors"][0]["path"] = nlohmann::json::array({"issueBatchUpdate"});
+        script.Update["data"] = nullptr;
+        expected = TrackerErrorKind::Auth;
     }
     SUBCASE("rate limit") {
         script.Update = ErrorAnswer("slow down", "RATELIMITED");
@@ -238,6 +251,7 @@ TEST_CASE("Linear batch: a refused write is NotApplied, keeps its kind and is no
     REQUIRE(rows.size() == 2);
     CHECK(CountState(rows, TrackerBulkRowState::NotApplied) == 2);
     CHECK(rows[0].Error.Kind == expected);
+    CHECK_FALSE(smatchet::fieldedit::IsSignInRefusal(rows[0].Error));
     CHECK(script.ReadBacks == 0);
 }
 
@@ -265,6 +279,7 @@ TEST_CASE("Linear batch: a failed lookup writes nothing and keeps the kind of th
         CHECK(CountState(rows, TrackerBulkRowState::NotApplied) == 2);
         CHECK(rows[0].Error.Kind == TrackerErrorKind::Auth);
         CHECK_FALSE(rows[0].Error.IsRetryable());
+        CHECK(smatchet::fieldedit::IsSignInRefusal(rows[0].Error));
         CHECK(fx.RequestCount(kPath) == 1);
     }
     SUBCASE("a server error can be retried") {
@@ -391,6 +406,39 @@ TEST_CASE("LinearClient: a batch keeps the account it began with when the user s
     CHECK(other.RequestCount(kPath) == 0);
 }
 
+TEST_CASE("LinearClient: a batch is not sent to a team configured after the client was made") {
+    JiraCatalogHttpFixture fx;
+    smatchet_tests::TestEnvGuard env;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Linear";
+    cfg.LinearBaseUrl = AuthFor(fx).ApiUrl;
+    cfg.LinearApiKey = "fixture-key";
+    cfg.LinearTeamKey = "ENG";
+    cfg.LinearTeamId = "team-eng";
+    ConfigManager::Save(cfg);
+    LinearClient client(cfg);
+    BatchScript script;
+    script.Lookup = LookupAnswer(Keys(2));
+    script.Update = UpdateAnswer(Keys(2));
+    script.Install(fx);
+    TrackerField field;
+    field.Id = "summary";
+    const nlohmann::json payload = {{"summary", "renamed"}};
+    CHECK(CountState(client.BulkUpdateField(field, {"renamed"}, payload, Keys(2), nullptr),
+                     TrackerBulkRowState::Applied) == 2);
+    const auto sentBefore = fx.RequestCount(kPath);
+
+    cfg.LinearTeamKey = "OPS";
+    cfg.LinearTeamId = "team-ops";
+    ConfigManager::Save(cfg);
+    const auto rows = client.BulkUpdateField(field, {"renamed"}, payload, Keys(2), nullptr);
+    REQUIRE(rows.size() == 2);
+    CHECK(CountState(rows, TrackerBulkRowState::NotApplied) == 2);
+    CHECK(rows[1].Error.Kind == TrackerErrorKind::Transport); // retryable, so the edit waits for its own team
+    CHECK(rows[1].Error.RequestNotSent);
+    CHECK(fx.RequestCount(kPath) == sentBefore);
+}
+
 TEST_CASE("Linear batch: comparing an issue with the value that was written") {
     using smatchet::linear::IssueBatchValuesDocument;
     using smatchet::linear::IssueNodeHoldsInput;
@@ -411,7 +459,8 @@ TEST_CASE("Linear batch: comparing an issue with the value that was written") {
     CHECK(IssueBatchValuesDocument(kInput).find("assignee{ id }") != std::string::npos);
     CHECK(IssueBatchValuesDocument(kInput).find("labels") == std::string::npos);
     CHECK(IssueBatchValuesDocument(nlohmann::json{{"other", 1}}).empty());
-    CHECK(smatchet::linear::FindIssueNodes(nlohmann::json::parse(R"({"data":{"issues":null}})")) == nullptr);
+    CHECK(smatchet::linear::FindIssueNodes(nlohmann::json()) == nullptr);
+    CHECK(smatchet::linear::FindIssueNodes(nlohmann::json{{"nodes", "none"}}) == nullptr);
 }
 
 TEST_CASE("WaitUnlessStopped ends early, and only then returns false") {

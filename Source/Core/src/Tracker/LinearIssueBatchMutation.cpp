@@ -1,7 +1,8 @@
 #include "LinearIssueBatchMutation.h"
 
+#include "ConfigManager.h"
 #include "LinearClient.h"
-#include "LinearIssueSearch.h" // PostLinearGraphQl
+#include "LinearGraphQl.h"
 #include "LinearMutationPure.h"
 #include "Logger.h"
 #include "Tracker/LinearBatchPure.h"
@@ -67,7 +68,7 @@ void ResolveUuids(const LinearRequestAuth& auth, BatchRows& rows) {
         return;
     }
     const Result<nlohmann::json, TrackerError> answer =
-        PostLinearGraphQl(auth.ApiUrl, auth.ApiKey, IssueBatchLookupDocument(), BuildIssueBatchLookupVariables(keys));
+        PostLinearObjectQuery(auth, IssueBatchLookupDocument(), BuildIssueBatchLookupVariables(keys), "issues");
     const nlohmann::json* nodes = answer ? FindIssueNodes(answer.value()) : nullptr;
     if (nodes == nullptr) {
         TrackerError error = answer ? TrackerErrorParse("Linear's issue lookup is unreadable") : answer.error();
@@ -114,8 +115,7 @@ void ReadBackUnknownRows(const LinearRequestAuth& auth, const nlohmann::json& in
         if (!HasUnknownRow(rows) || !tracker::WaitUnlessStopped(delayMs, shouldStop)) {
             return;
         }
-        const Result<nlohmann::json, TrackerError> answer =
-            PostLinearGraphQl(auth.ApiUrl, auth.ApiKey, document, variables);
+        const Result<nlohmann::json, TrackerError> answer = PostLinearObjectQuery(auth, document, variables, "issues");
         const nlohmann::json* nodes = answer ? FindIssueNodes(answer.value()) : nullptr;
         if (nodes == nullptr) {
             LOG_WARN("LinearClient::BulkUpdateField: could not read the issues back — %s",
@@ -134,33 +134,20 @@ void ReadBackUnknownRows(const LinearRequestAuth& auth, const nlohmann::json& in
 
 // Sends the write once and sets every sent row to Applied, NotApplied or Unknown.
 void SendBatch(const LinearRequestAuth& auth, const nlohmann::json& input, BatchRows& rows) {
-    const char* const mutation = "issueBatchUpdate";
     nlohmann::json variables = nlohmann::json::object();
     variables["ids"] = UniqueSentUuids(rows);
     variables["input"] = input;
-    nlohmann::json refused;
-    const Result<nlohmann::json, TrackerError> answer =
-        PostLinearGraphQl(auth.ApiUrl, auth.ApiKey, IssueBatchUpdateMutationDocument(), variables, &refused);
-    if (!answer) {
-        const TrackerError& error = answer.error();
-        LOG_ERROR("LinearClient::BulkUpdateField: %s failed — %s", mutation, error.Detail.c_str());
-        const bool notApplied = error.ProvablyNotApplied() && !LinearErrorFollowsMutation(refused, mutation);
-        SetSentRows(rows, notApplied ? TrackerBulkRowState::NotApplied : TrackerBulkRowState::Unknown, error);
-        return;
-    }
-    if (!HasMutationPayload(answer.value(), mutation)) {
-        SetSentRows(rows, TrackerBulkRowState::Unknown,
-                    TrackerErrorParse("Linear's answer does not say whether issueBatchUpdate ran"));
-        return;
-    }
-    nlohmann::json unusedIssue;
-    if (!ParseMutationSucceeded(answer.value(), mutation, unusedIssue)) {
-        SetSentRows(rows, TrackerBulkRowState::NotApplied,
-                    TrackerErrorInvalidRequest("Linear issueBatchUpdate returned success=false"));
+    const Result<nlohmann::json, TrackerError> payload =
+        PostLinearMutation(auth, IssueBatchUpdateMutationDocument(), variables, "issueBatchUpdate");
+    if (!payload) {
+        const TrackerError& error = payload.error();
+        LOG_ERROR("LinearClient::BulkUpdateField: issueBatchUpdate failed — %s", error.Detail.c_str());
+        SetSentRows(rows, error.ProvablyNotApplied() ? TrackerBulkRowState::NotApplied : TrackerBulkRowState::Unknown,
+                    error);
         return;
     }
     SetSentRows(rows, TrackerBulkRowState::Unknown, TrackerErrorParse("Linear's answer does not list this issue"));
-    MarkApplied(rows, ParseBatchUpdatedUuids(answer.value()));
+    MarkApplied(rows, ParseBatchUpdatedUuids(payload.value()));
 }
 
 } // namespace
@@ -217,12 +204,11 @@ std::vector<TrackerBulkRowResult> LinearClient::BulkUpdateField(const TrackerFie
                                                                 const nlohmann::json& payload,
                                                                 const std::vector<std::string>& issueIds,
                                                                 const std::function<bool()>& shouldStop) {
-    const smatchet::linear::LinearRequestAuth auth = ResolveAuth(nullptr);
-    if (auth.ApiKey.empty()) {
-        return MakeTrackerBulkRows(issueIds, TrackerBulkRowState::NotApplied,
-                                   TrackerErrorAuth("Linear API key not configured (set Preferences > Tracker > "
-                                                    "Backend & credentials > API Key)"));
+    // One load for the whole batch: the same address and key for the lookup, the write and the read-back.
+    const Result<smatchet::linear::LinearRequestAuth, TrackerError> site = SiteAuth(ConfigManager::Load());
+    if (!site) {
+        return MakeTrackerBulkRows(issueIds, TrackerBulkRowState::NotApplied, site.error());
     }
-    return smatchet::linear::RunIssueBatchUpdate(auth, smatchet::linear::ToIssueUpdateInput(payload), issueIds,
+    return smatchet::linear::RunIssueBatchUpdate(site.value(), smatchet::linear::ToIssueUpdateInput(payload), issueIds,
                                                  shouldStop, {2000, 5000, 10000});
 }

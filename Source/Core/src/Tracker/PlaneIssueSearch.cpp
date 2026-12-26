@@ -6,7 +6,6 @@
 
 #include "Json/BoundedJsonParse.h"
 #include "Logger.h"
-#include "ProjectResolver.h"
 #include "Sync/JqlChangedSincePure.h"
 #include "Tracker/SearchFetchGuards.h"
 #include "Tracker/StreamedFetchCollect.h"
@@ -21,6 +20,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cpr/cpr.h>
+#include <map>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -480,74 +480,95 @@ TrackerIssueFetchSummary PlaneClient::FetchIssuesStreamed(const BatchCallback& o
     return FetchIssuesStreamedImpl(onBatch, shouldCancel, configOverride, viewsOverride, std::string());
 }
 
+bool PlaneClient::ResolveFetchProject(const std::string& planeApi, const TrackerConfig& cfg,
+                                      const std::string& projectKey, bool ofView, ProjectRef& outProject,
+                                      std::vector<TrackerUser>& outUsers, TrackerIssueFetchSummary& summary) {
+    {
+        std::lock_guard<std::recursive_mutex> lock(planeCacheMutex_);
+        outProject = ProjectRef{planeProjectId_, planeProjectIdentifier_};
+        outUsers = cachedUsers_;
+        const auto known = projectRefs_.find(projectKey);
+        if (!ofView && known != projectRefs_.end()) {
+            outProject = known->second;
+            return true;
+        }
+    }
+    const std::string previousId = outProject.Id;
+    if (!ResolvePlaneProject(planeApi, cfg, projectKey, ToCprHeader(BuildPlaneHeaders(cfg)), outProject.Id,
+                             outProject.Identifier, &summary.FetchError, &summary.Error)) {
+        return false; // classified at the resolve failure site (N12 slice 3)
+    }
+    std::lock_guard<std::recursive_mutex> lock(planeCacheMutex_);
+    projectRefs_[projectKey] = outProject;
+    if (ofView) {
+        planeProjectId_ = outProject.Id;
+        planeProjectIdentifier_ = outProject.Identifier;
+        if (planeProjectId_ != previousId) {
+            keyToId_.clear();
+        }
+    }
+    return true;
+}
+
 TrackerIssueFetchSummary
 PlaneClient::FetchIssuesStreamedImpl(const BatchCallback& onBatch, const CancelCallback& shouldCancel,
                                      const TrackerConfig* configOverride, const ViewsStore* viewsOverride,
-                                     const std::string& sequenceIdInFilter, const std::string& updatedAtGteFilter) {
+                                     const std::string& sequenceIdInFilter, const std::string& updatedAtGteFilter,
+                                     const std::string& projectOverride) {
 
     TrackerIssueFetchSummary summary;
 
     const TrackerConfig cfg = configOverride ? *configOverride : ConfigManager::Load();
 
-    const std::string activeViewJql = ActiveViewJqlFromStore(viewsOverride);
-    const std::string projectKey = smatchet::ResolvePlaneOperationProject(this, activeViewJql, cfg.JqlQuery);
+    summary.Error = CheckSite(cfg); // another workspace's keys would be remembered as this one's
+    if (!summary.Error.IsOk()) {
+        summary.FetchError = summary.Error.Detail;
+        return summary;
+    }
+    const bool ofView = projectOverride.empty();
+    const Result<std::string, TrackerError> project = ofView ? SyncProject(cfg, ActiveViewJqlFromStore(viewsOverride))
+                                                             : Result<std::string, TrackerError>::Ok(projectOverride);
+    if (!project) {
+        summary.Error = project.error();
+        summary.FetchError = summary.Error.Detail;
+        return summary;
+    }
+    const std::string& projectKey = project.value();
 
     summary.FetchError = ValidatePlaneFetchConfig(cfg, projectKey);
     if (!summary.FetchError.empty()) {
         summary.Error = TrackerErrorInvalidRequest(summary.FetchError);
-    }
-    if (!summary.FetchError.empty()) {
         return summary;
     }
 
     // Plan user-info-window.md item 18b: a `key` member in the structured query narrows the
     // stream to one issue (client-side post-filter — Plane's list endpoint has no key filter).
     // Same match rule as FetchIssuesForKeys: UUID or visual key, exact.
-    const std::string keyFilter = smatchet::plane::ExtractKeyFromPlaneQuery(cfg.JqlQuery);
+    const std::string keyFilter = ofView ? smatchet::plane::ExtractKeyFromPlaneQuery(cfg.JqlQuery) : std::string();
     const BatchCallback filteredOnBatch = WrapPlaneKeyFilterBatch(keyFilter, onBatch);
 
     const std::string planeApi = NormalizeAndLogPlaneApiBase(cfg.PlaneUrl);
 
     const cpr::Header headers = ToCprHeader(BuildPlaneHeaders(cfg));
 
-    std::string prevProjectId;
-    std::string tempProjectId;
-    std::string tempProjectIdentifier;
+    ProjectRef target;
     std::vector<TrackerUser> localCachedUsers;
-    {
-        std::lock_guard<std::recursive_mutex> lock(planeCacheMutex_);
-        prevProjectId = planeProjectId_;
-        tempProjectId = planeProjectId_;
-        tempProjectIdentifier = planeProjectIdentifier_;
-        localCachedUsers = cachedUsers_;
-    }
-
-    std::string resolveError;
-    TrackerError resolveClassified;
-    if (!ResolvePlaneProject(planeApi, cfg, projectKey, headers, tempProjectId, tempProjectIdentifier, &resolveError,
-                             &resolveClassified)) {
-        summary.FetchError = resolveError;
-        summary.Error = resolveClassified; // classified at the resolve failure site (N12 slice 3)
+    if (!ResolveFetchProject(planeApi, cfg, projectKey, ofView, target, localCachedUsers, summary)) {
         return summary;
     }
-
-    {
-        std::lock_guard<std::recursive_mutex> lock(planeCacheMutex_);
-        planeProjectId_ = tempProjectId;
-        planeProjectIdentifier_ = tempProjectIdentifier;
-        if (planeProjectId_ != prevProjectId) {
-            keyToId_.clear();
-        }
-    }
-    const std::string& planeProjectId = tempProjectId;
+    const std::string& planeProjectId = target.Id;
     std::unordered_map<std::string, std::string> localKeyToId;
 
     try {
         // Phase 3: fetch states for display value mapping. A 200 + parseable body commits even when
         // the parsed list is empty (clears stale states); non-200 / discarded leave the cache as-is.
+        // The names shown belong to the view, so a read of another project leaves them alone.
         bool shouldCommitStates = false;
-        std::vector<std::pair<std::string, std::string>> statePairs =
-            FetchPlaneStatePairs(planeApi, cfg.PlaneWorkspaceSlug, planeProjectId, headers, shouldCommitStates);
+        std::vector<std::pair<std::string, std::string>> statePairs;
+        if (ofView) {
+            statePairs =
+                FetchPlaneStatePairs(planeApi, cfg.PlaneWorkspaceSlug, planeProjectId, headers, shouldCommitStates);
+        }
         if (shouldCommitStates) {
             std::vector<CachedState> tempCachedStates = PairsToCached<CachedState>(statePairs);
             std::lock_guard<std::recursive_mutex> lock(planeCacheMutex_);
@@ -560,8 +581,8 @@ PlaneClient::FetchIssuesStreamedImpl(const BatchCallback& onBatch, const CancelC
 
         // Phases 4-6: drive the cursor-paginated work-items fetch/map/stream loop.
         PlanePageLoopResult loop = RunPlanePageLoop(
-            planeApi, cfg.PlaneWorkspaceSlug, planeProjectId, tempProjectIdentifier, headers, userLookup,
-            filteredOnBatch, shouldCancel, sequenceIdInFilter, updatedAtGteFilter, localKeyToId, summary,
+            planeApi, cfg.PlaneWorkspaceSlug, planeProjectId, target.Identifier, headers, userLookup, filteredOnBatch,
+            shouldCancel, sequenceIdInFilter, updatedAtGteFilter, localKeyToId, summary,
             // A changed-since probe (updated_at__gte window) is a background membership check: give it the
             // looser probe ceiling so a busy window is not rejected as a partial walk.
             updatedAtGteFilter.empty() ? smatchet::search_guards::PlaneCaps() : smatchet::search_guards::ProbeCaps());
@@ -630,6 +651,10 @@ PlaneClient::FetchIssuesForKeys(const TrackerConfig& cfg, const std::vector<std:
     if (issueKeys.empty()) {
         return FetchResult::Ok(std::move(outTickets));
     }
+    TrackerError error = CheckSite(cfg);
+    if (!error.IsOk()) {
+        return FetchResult::Err(std::move(error));
+    }
 
     // One key is asked for directly: Plane CE ignores the list filter below, so the list would be walked page by
     // page (and stop at the page cap) for one issue. A 404 falls through to the list, for a server without this
@@ -654,6 +679,45 @@ PlaneClient::FetchIssuesForKeys(const TrackerConfig& cfg, const std::vector<std:
             }
             return FetchResult::Err(
                 TrackerErrorParse("Plane's answer for " + issueKeys.front() + " is not that issue."));
+        }
+    }
+
+    // Each key is read from its own project, which need not be the view's (#2928). Only a UUID names none: it is
+    // looked for in the view's project ("").
+    std::map<std::string, std::vector<std::string>> keysByProject;
+    for (const std::string& key : issueKeys) {
+        keysByProject[smatchet::plane::PlaneProjectIdentifierOfKey(key)].push_back(key);
+    }
+    std::size_t refused = 0;
+    for (const auto& group : keysByProject) {
+        TrackerError groupError = FetchKeysOfProject(cfg, group.first, group.second, outTickets);
+        if (groupError.IsOk()) {
+            continue;
+        }
+        if (groupError.Kind != TrackerErrorKind::Auth || groupError.HttpStatus != 403) {
+            return FetchResult::Err(std::move(groupError));
+        }
+        LOG_WARN("PlaneClient::FetchIssuesForKeys: %zu issue(s) left out: %s", group.second.size(),
+                 groupError.Detail.c_str());
+        ++refused;
+        error = std::move(groupError);
+    }
+    if (refused == keysByProject.size()) {
+        return FetchResult::Err(std::move(error)); // a project this account may not read hides only its own issues
+    }
+    return FetchResult::Ok(std::move(outTickets));
+}
+
+TrackerError PlaneClient::FetchKeysOfProject(const TrackerConfig& cfg, const std::string& project,
+                                             const std::vector<std::string>& issueKeys,
+                                             std::vector<CachedTicket>& outTickets) {
+    if (!project.empty()) {
+        const Result<ProjectRef, TrackerError> resolved = ResolveProject(cfg, project);
+        if (!resolved) {
+            // No such project in this workspace: its issues are simply not found.
+            return resolved.error().Kind == TrackerErrorKind::NotFound && resolved.error().HttpStatus == 0
+                       ? TrackerError::Ok()
+                       : resolved.error();
         }
     }
 
@@ -692,17 +756,17 @@ PlaneClient::FetchIssuesForKeys(const TrackerConfig& cfg, const std::vector<std:
     };
     auto shouldCancel = [&]() { return found.size() >= wanted.size(); };
 
-    TrackerIssueFetchSummary summary =
-        FetchIssuesStreamedImpl(onBatch, shouldCancel, &cfg, nullptr, sequenceIdInFilter);
+    const TrackerIssueFetchSummary summary =
+        FetchIssuesStreamedImpl(onBatch, shouldCancel, &cfg, nullptr, sequenceIdInFilter, std::string(), project);
     if (!summary.FetchError.empty()) {
-        // The summary now carries the kind classified at the page-fetch site (item 12); fall back
-        // to Unknown only for a legacy path that did not classify.
-        if (!summary.Error.IsOk()) {
-            return FetchResult::Err(summary.Error);
-        }
-        return FetchResult::Err(TrackerErrorUnknown(summary.FetchError));
+        // Carries the kind classified at the page-fetch site (item 12); Unknown only for a path that did not classify.
+        return summary.Error.IsOk() ? TrackerErrorUnknown(summary.FetchError) : summary.Error;
     }
-    return FetchResult::Ok(std::move(outTickets));
+    if (found.empty() && !summary.FullSyncCompleted) {
+        // The walk stopped at a limit before it met any of the keys: that does not say they do not exist.
+        return TrackerErrorUnknown("The Plane project is too large to look through for " + issueKeys.front() + ".");
+    }
+    return TrackerError::Ok();
 }
 
 Result<std::vector<CachedTicket>, TrackerError>
@@ -741,17 +805,43 @@ void PlaneClient::InvalidateListProjectsCache() {
     cachedProjectsAtUnix_ = 0;
 }
 
-ProjectListResult PlaneClient::ListProjectsTyped() {
+ProjectListResult PlaneClient::ListProjectsTyped() { return ListProjectsFor(ConfigManager::Load()); }
+
+Result<std::string, TrackerError> PlaneClient::SyncProject(const TrackerConfig& cfg, const std::string& viewQuery) {
+    using ProjectResult = Result<std::string, TrackerError>;
+    std::string project = ExtractProjectFromQuery(viewQuery);
+    if (project.empty()) {
+        project = ExtractProjectFromQuery(cfg.JqlQuery);
+    }
+    // Missing settings are the caller's to report.
+    if (project.empty() && !cfg.PlaneUrl.empty() && !cfg.PlaneWorkspaceSlug.empty() && !cfg.PlaneApiKey.empty()) {
+        const ProjectListResult projects = ListProjectsFor(cfg);
+        if (!projects) {
+            return ProjectResult::Err(projects.error());
+        }
+        if (projects.value().size() == 1) {
+            project = projects.value().front().id;
+        }
+    }
+    return ProjectResult::Ok(std::move(project));
+}
+
+ProjectListResult PlaneClient::ListProjectsFor(const TrackerConfig& cfg) {
+    TrackerError site = CheckSite(cfg);
+    if (!site.IsOk()) {
+        return ProjectListResult::Err(std::move(site));
+    }
+    const std::string listOf = cfg.PlaneUrl + '\n' + cfg.PlaneWorkspaceSlug + '\n' + cfg.PlaneApiKey;
     // Fast path: serve from cache when still warm.
     {
         std::lock_guard<std::recursive_mutex> lock(planeCacheMutex_);
         const std::int64_t now = TimeNowPure::NowUnixSeconds();
-        if (!cachedProjects_.empty() && (now - cachedProjectsAtUnix_) < kPlaneListProjectsTtlSeconds) {
+        if (!cachedProjects_.empty() && cachedProjectsOf_ == listOf &&
+            (now - cachedProjectsAtUnix_) < kPlaneListProjectsTtlSeconds) {
             return ProjectListResult::Ok(cachedProjects_);
         }
     }
 
-    const TrackerConfig cfg = ConfigManager::Load();
     if (cfg.PlaneWorkspaceSlug.empty()) {
         LOG_WARN("PlaneClient::ListProjects: PlaneWorkspaceSlug is empty.");
         return ProjectListResult::Err(TrackerErrorInvalidRequest("No Plane workspace is configured."));
@@ -825,6 +915,7 @@ ProjectListResult PlaneClient::ListProjectsTyped() {
     {
         std::lock_guard<std::recursive_mutex> lock(planeCacheMutex_);
         cachedProjects_ = projects;
+        cachedProjectsOf_ = listOf;
         cachedProjectsAtUnix_ = TimeNowPure::NowUnixSeconds();
     }
     return ProjectListResult::Ok(std::move(projects));

@@ -176,7 +176,7 @@ bool OwnedByPost(const std::string& stagedId) { return s_postOwnedFiles.count(st
 
 /// Resets the comments state. The post box registers PostBuf with the dictation router while it has the
 /// caret, and the router keeps that pointer past blur as its sticky target, so the buffer is unregistered
-/// before the reset frees it (the long-text editor's CloseLongTextEditor does the same).
+/// before the reset frees it.
 void ResetCommentsState() {
     smatchet::ui::composer::Reset(s_commentsComposer);
     if (!s_CommentsState.PostBuf.empty()) {

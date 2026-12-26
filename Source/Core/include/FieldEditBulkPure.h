@@ -18,6 +18,12 @@ enum class BulkRowRoute : std::uint8_t {
     Unconfirmed, ///< It may have been written.
 };
 
+/// True for a refused sign-in: HTTP 401, or no key to send (no status). A 403, or Linear's FORBIDDEN in a 200, can be
+/// about one ticket, so it says nothing about the other rows.
+inline bool IsSignInRefusal(const TrackerError& error) {
+    return error.Kind == TrackerErrorKind::Auth && (error.HttpStatus == 401 || error.HttpStatus == 0);
+}
+
 /// Routes by the kind of the error: `RequestNotSent` alone is also set for a sign-in that will never work.
 /// `quitting` queues an unknown row, because nobody would see its warning any more; the replay compares the values.
 inline BulkRowRoute RouteBulkRow(const TrackerBulkRowResult& row, bool quitting) {
@@ -34,7 +40,7 @@ inline BulkRowRoute RouteBulkRow(const TrackerBulkRowResult& row, bool quitting)
     if (row.Error.IsRetryable() || row.Error.Kind == TrackerErrorKind::Cancelled) {
         return BulkRowRoute::Queue;
     }
-    return row.Error.Kind == TrackerErrorKind::Auth ? BulkRowRoute::ProbeSignIn : BulkRowRoute::SendAlone;
+    return IsSignInRefusal(row.Error) ? BulkRowRoute::ProbeSignIn : BulkRowRoute::SendAlone;
 }
 
 } // namespace fieldedit
