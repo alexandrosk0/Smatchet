@@ -14,6 +14,7 @@
 #include "MainThreadDispatcher.h"
 #include "SmatchetChatPersistWorker.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -71,6 +72,17 @@ void CommitStreamedReply(IAiAssistantUiState& ui, const std::string& ending, con
     }
     ui.AssistantHistory().push_back(std::move(reply));
     ui.AssistantHistoryRowIds().push_back(-1);
+}
+
+// A question whose turn ended without any reply text is not sent again with the next prompt: the user may have been
+// told that nothing was sent, the provider may refuse it each time, and a retry would send it twice. UI thread.
+void ForgetUnansweredQuestion(IAiAssistantUiState& ui, const std::string& destination) {
+    std::vector<AiMessage>& history = ui.AssistantHistory();
+    const auto question =
+        std::find_if(history.rbegin(), history.rend(), [](const AiMessage& m) { return m.Role == "user"; });
+    if (question != history.rend() && question->SentTo == destination) {
+        question->SentTo.clear();
+    }
 }
 
 // Adds a chunk of turn `turnGen` to the stream buffer. Text another turn left there is that turn's reply, cut
@@ -195,6 +207,7 @@ bool AiAssistantController::Submit(uint64_t turnGen, std::string prompt, std::ve
             return false;
         }
         uiState_.AssistantLastError().clear();
+        uiState_.AssistantLastTurnComplete() = false;
         if (continueConversation) {
             ContinueConversation(req);
         }
@@ -473,7 +486,9 @@ IAiClient::DeltaCallback AiAssistantController::MakeOnDelta(const std::shared_pt
                 return;
             }
             const std::string notice = smatchet::ai::pure::ReplyCutOffNotice(finishReason);
+            ui->AssistantLastTurnComplete() = notice.empty() && !ui->AssistantStreamBuf().empty();
             if (ui->AssistantStreamBuf().empty()) {
+                ForgetUnansweredQuestion(*ui, destination);
                 // Nothing to store: say why instead of leaving an empty reply in the conversation.
                 ui->AssistantLastError() =
                     "The AI provider sent no reply text" + (notice.empty() ? std::string(".") : " (" + notice + ").");
@@ -512,11 +527,16 @@ IAiClient::ErrorCallback AiAssistantController::MakeOnError(const std::shared_pt
         std::string chunk;
         chunk.swap(stream->Pending);
         const std::string destination = stream->Destination;
-        dispatcher->PostCompletionToMainThread([ui, turnGen, httpStatus, message, wasCancelled, chunk, destination]() {
+        const bool continued = stream->Continued;
+        dispatcher->PostCompletionToMainThread([ui, turnGen, httpStatus, message, wasCancelled, chunk, destination,
+                                                continued]() {
             if (ui->AssistantTurnGen() != turnGen) {
                 return;
             }
             AppendStreamText(*ui, turnGen, chunk);
+            if (ui->AssistantStreamBuf().empty()) {
+                ForgetUnansweredQuestion(*ui, destination);
+            }
             // The text the user was reading stays in the conversation and is stored, whether they
             // stopped it (Scenario 3 contract) or the connection did.
             CommitStreamedReply(*ui, wasCancelled ? kAiCancelledMarker : kAiInterruptedMarker, destination);
@@ -527,6 +547,10 @@ IAiClient::ErrorCallback AiAssistantController::MakeOnError(const std::shared_pt
                 // Below 400 there is no HTTP error to name: a local failure (0) or a reply that broke off (200).
                 ui->AssistantLastError() =
                     "API Error: " + (httpStatus >= 400 ? std::to_string(httpStatus) + " " : std::string()) + message;
+                if (continued && (httpStatus == 400 || httpStatus == 413)) {
+                    // The provider gives no common code for this, and every later question would fail the same way.
+                    ui->AssistantLastError() += " (if the conversation is too long for this model, clear it)";
+                }
             }
         });
     };
@@ -558,6 +582,7 @@ void AiAssistantController::StreamAndDispatch(const AiChatRequest& chatReq, cons
                                               const Request& req) {
     // Both callbacks run on this thread, one after the other, and share the text not posted yet.
     const auto stream = std::make_shared<TurnStream>(req.TurnGen, req.Destination);
+    stream->Continued = !req.PriorTurns.empty();
     const IAiClient::DeltaCallback onDelta = MakeOnDelta(stream);
     const IAiClient::ErrorCallback onError = MakeOnError(stream);
 

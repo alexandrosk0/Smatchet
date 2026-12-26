@@ -284,13 +284,7 @@ class AiAssistantController {
     /// This is necessary, not just thorough: a turn Submit() just enqueued may not have
     /// been popped by WorkerLoop yet, so it has no representation in `currentCancel_` —
     /// without also flipping `pending_` tokens here, a Cancel() that lands in that window
-    /// would silently fail to stop it. The one caller that can have more than one turn
-    /// queued at once is the ungated `AppController::PromptAi` (Lua/automation) path — a
-    /// panel Cancel() click while a Lua-submitted turn is queued behind the visible one
-    /// will also cancel that queued turn, not just the visible one. Accepted: there is no
-    /// per-turn Cancel UI, and `PromptAi` turns are already dropped by the UI's stale-turn
-    /// gate regardless (CPP_CODE_AUDIT.md #33) — cancelling one changes what silently
-    /// discards it, not whether it was ever visible to the user.
+    /// would silently fail to stop it.
     void Cancel();
 
     /// UI-thread only. Returns the current state. Reads an atomic — cheap.
@@ -345,6 +339,7 @@ class AiAssistantController {
         const uint64_t TurnGen;
         const std::string Destination; // as in Request
         std::string Pending;
+        bool Continued = false; // earlier turns were sent along
         std::chrono::steady_clock::time_point LastPostAt = std::chrono::steady_clock::now();
     };
 

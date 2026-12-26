@@ -177,7 +177,7 @@ std::string OpenAiClient::ProbeReachability(const AiClientConfig& cfg) {
 // SMATCHET_DEVIATION(rule=duplication; reason=the IAiClient override signature and request set-up every client starts with; owner=ai-clients; revisit=never)
 void OpenAiClient::SendStreaming(const AiClientConfig& cfg, const AiChatRequest& req, const DeltaCallback& onDelta,
                                  const ErrorCallback& onError, const CancelToken& cancel) {
-    if (smatchet::ai::http::ReportRefusedEndpoint(cfg, onError))
+    if (smatchet::ai::http::ReportNothingSent(cfg, ResolveBaseUrl(cfg), onError))
         return;
     const std::string url = JoinUrl(ResolveBaseUrl(cfg), "/v1/chat/completions");
     const std::string body = smatchet::ai::pure::DumpRequestBody(BuildChatBody(cfg, req));

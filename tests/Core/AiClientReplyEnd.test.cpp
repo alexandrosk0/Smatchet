@@ -6,8 +6,10 @@
 
 #include "AiHttpFixture.h"
 
+#include "AiRequestBuilder.h"
 #include "AiTypes.h"
 #include "AnthropicClient.h"
+#include "ConfigManager.h"
 #include "IAiClient.h"
 #include "OllamaClient.h"
 #include "OpenAiClient.h"
@@ -212,6 +214,47 @@ TEST_CASE("Every client sends nothing while the configured address is refused (#
         CHECK(client->ProbeReachability(cfg) == "base URL rejected");
     }
     CHECK(fx.RequestCount() == 0);
+}
+
+TEST_CASE("A cloud provider without a key gets no prompt, as after a damaged settings file") {
+    const auto send = [](const std::string& baseUrl, const std::string& key = std::string()) {
+        AiClientConfig cfg = smatchet::ai::BuildClientConfig(TrackerConfig(), AiProvider::OpenAi);
+        REQUIRE(cfg.ApiKey.empty());
+        cfg.ApiKey = key;
+        cfg.BaseUrl = baseUrl;
+        cfg.ConnectTimeoutMs = 1; // a request that is made after all fails with another message
+        cfg.TotalTimeoutMs = 1;
+        std::string error;
+        const auto client = [&]() -> std::unique_ptr<IAiClient> {
+            if (baseUrl.find("anthropic") != std::string::npos) {
+                return std::unique_ptr<IAiClient>(new AnthropicClient());
+            }
+            return std::unique_ptr<IAiClient>(new OpenAiClient());
+        }();
+        client->SendStreaming(
+            cfg, AiChatRequest(), [](const AiStreamDelta&) {}, [&error](const AiStreamError& e) { error += e.Message; },
+            nullptr);
+        return error;
+    };
+    CHECK(send("") == "nothing was sent, no API key is set for api.openai.com");
+    CHECK(send("", "  ") == "nothing was sent, no API key is set for api.openai.com");
+    CHECK(send("https://api.openai.com/v1") == "nothing was sent, no API key is set for api.openai.com");
+    CHECK(send("https://api.deepseek.com") == "nothing was sent, no API key is set for api.deepseek.com");
+    CHECK(send("https://api.anthropic.com") == "nothing was sent, no API key is set for api.anthropic.com");
+}
+
+TEST_CASE("A server of the user's own needs no key") {
+    AiHttpFixture fx;
+    fx.ScriptStream(AiWireProtocol::OpenAiSse, {"hi"}, 0);
+    AiClientConfig cfg;
+    cfg.BaseUrl = fx.BaseUrl();
+    std::string text;
+    int errors = 0;
+    OpenAiClient().SendStreaming(
+        cfg, AiChatRequest(), [&text](const AiStreamDelta& d) { text += d.TokenChunk; },
+        [&errors](const AiStreamError&) { ++errors; }, nullptr);
+    CHECK(text == "hi");
+    CHECK(errors == 0);
 }
 
 TEST_CASE("Every client can be cancelled while the server is silent (#3089)") {

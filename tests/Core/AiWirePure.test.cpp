@@ -124,8 +124,8 @@ TEST_CASE("IsOpenAiReasoningModel knows the o-series and gpt-5 and later") {
         CAPTURE(id);
         CHECK(IsOpenAiReasoningModel(id));
     }
-    for (const char* id : {"", "o", "ollama", "gpt-", "gpt-4o", "gpt-4.1", "gpt-3.5-turbo", "gpt-oss-20b",
-                           "gpt-5-chat-latest", "qwen3", "llama3"}) {
+    for (const char* id : {"", "o", "ollama", "gpt-", "gpt-4o", "gpt-4.1", "gpt-3.5-turbo", "gpt-35-turbo",
+                           "gpt-oss-20b", "gpt-5-chat-latest", "qwen3", "llama3"}) {
         CAPTURE(id);
         CHECK_FALSE(IsOpenAiReasoningModel(id));
     }

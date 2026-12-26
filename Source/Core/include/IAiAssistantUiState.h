@@ -48,6 +48,10 @@ struct IAiAssistantUiState {
     /// must not be appended to that turn's text.
     virtual std::uint64_t& AssistantStreamOwner() = 0;
 
+    /// Whether the last turn, of the panel or of a script, ended with a whole reply. False while a turn runs, and after
+    /// one that failed, was stopped, was cut off or brought no text. A message waiting in the box is sent only if true.
+    virtual bool& AssistantLastTurnComplete() = 0;
+
     virtual bool AssistantInFlight() const = 0;
     virtual void SetAssistantInFlight(bool inFlight) = 0;
 };

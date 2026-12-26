@@ -350,6 +350,8 @@ TEST_CASE("RedactProviderErrorBody removes the key that was sent, whatever its s
     const std::string key = "zz99-opaque-gateway-key";
     CHECK(RedactProviderErrorBody("'x': '" + key + "' <td>" + key + "</td>", key) ==
           "'x': '[REDACTED]' <td>[REDACTED]</td>");
+    CHECK(RedactProviderErrorBody(R"(got Zm9v\/YmFyYmF6)", "Zm9v/YmFyYmF6") ==
+          "got [REDACTED]");                                                                   // as JSON may write it
     CHECK(RedactProviderErrorBody("the model a is unknown", "a") == "the model a is unknown"); // too short to match
     CHECK(RedactProviderErrorBody(R"({"X-API-KEY":"zz99-opaque"})").find("zz99") == std::string::npos);
 }

@@ -47,7 +47,8 @@ struct ModelFetchResult {
 /// Streams `url` onto the end of `partialPath` (from its current size, through a Range request). Blocks:
 /// worker thread only. `cancel` stops it within about a second even when the server sends nothing.
 /// `onBytes` gets the running total after every chunk. The caller has checked `url` with `isAllowedUrl`;
-/// the address a redirect landed on is checked with it here, and refused bytes are deleted.
+/// the address a redirect landed on is checked with it here, and refused bytes are deleted. A cancel comes before that
+/// check and keeps them; the checksum of the whole file rejects them later.
 ModelFetchResult FetchModelToPartial(const std::string& url, const std::string& partialPath, const std::string& modelId,
                                      bool (*isAllowedUrl)(const std::string&), const std::atomic<bool>& cancel,
                                      const std::function<void(std::uint64_t)>& onBytes);

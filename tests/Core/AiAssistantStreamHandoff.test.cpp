@@ -283,6 +283,14 @@ TEST_CASE("AiAssistantController: Submit then Cancel racing the worker is race-f
 
 namespace {
 
+/// Installs a stub provider for one scope: a failing REQUIRE must not leave it to the next test.
+struct ClientOverride {
+    explicit ClientOverride(AiClientFactory::TestOverrideFn factory) { AiClientFactory::SetTestOverride(factory); }
+    ~ClientOverride() { AiClientFactory::SetTestOverride(nullptr); }
+    ClientOverride(const ClientOverride&) = delete;
+    ClientOverride& operator=(const ClientOverride&) = delete;
+};
+
 // What the next client does on the worker: some text, then a final or an error.
 struct TurnScript {
     std::string text;
@@ -322,7 +330,7 @@ std::unique_ptr<IAiClient> MakeLimited(AiProvider provider) {
 
 // Runs one turn to its end; `ui` holds the state the panel would show.
 void RunTurn(smatchet_tests::FakeAiAssistantUiState& ui, AiClientFactory::TestOverrideFn factory) {
-    AiClientFactory::SetTestOverride(factory);
+    const ClientOverride clients(factory);
     MainThreadDispatcher dispatcher;
     ui.hydrated = false;
     ui.turnGen = 5;
@@ -337,7 +345,6 @@ void RunTurn(smatchet_tests::FakeAiAssistantUiState& ui, AiClientFactory::TestOv
         }
     }
     smatchet_tests::DrainAll(dispatcher);
-    AiClientFactory::SetTestOverride(nullptr);
     CHECK_FALSE(ui.inFlight);
     CHECK(ui.streamBuf.empty());
     CHECK(ui.history.size() == ui.historyRowIds.size());
@@ -392,7 +399,7 @@ TEST_CASE("AiAssistantController: text another turn left behind is not mixed int
 TEST_CASE("AiAssistantController: a turn whose provider cannot be built ends with an error") {
     g_script = TurnScript{"unused", "stop", false};
     smatchet_tests::FakeAiAssistantUiState ui;
-    AiClientFactory::SetTestOverride(&MakeLimited);
+    const ClientOverride clients(&MakeLimited);
     g_clientsLeft = 1;
     MainThreadDispatcher dispatcher;
     ui.hydrated = false;
@@ -410,7 +417,6 @@ TEST_CASE("AiAssistantController: a turn whose provider cannot be built ends wit
         }
     }
     smatchet_tests::DrainAll(dispatcher);
-    AiClientFactory::SetTestOverride(nullptr);
     CHECK_FALSE(ui.inFlight);
     CHECK(ui.history.empty());
     CHECK(ui.lastError.find("not available") != std::string::npos);
@@ -453,6 +459,30 @@ class RecordingClient final : public IAiClient {
         last.TokenChunk = "answer";
         last.IsFinal = true;
         last.FinishReason = "stop";
+        onDelta(last);
+    }
+};
+
+// Refuses "refuse", answers "empty" with no text and "half" with a cut-off reply.
+class PickyClient final : public IAiClient {
+  public:
+    std::string GetProviderName() const override { return "picky"; }
+    std::string ProbeReachability(const AiClientConfig&) override { return std::string(); }
+    void SendStreaming(const AiClientConfig&, const AiChatRequest& req, const DeltaCallback& onDelta,
+                       const ErrorCallback& onError, const CancelToken&) override {
+        g_sentTurns = req.History;
+        const std::string question = req.History.back().Content;
+        if (question == "refuse") {
+            AiStreamError err;
+            err.HttpStatus = 400;
+            err.Message = "bad request";
+            onError(err);
+            return;
+        }
+        AiStreamDelta last;
+        last.TokenChunk = question == "empty" ? "" : question == "half" ? "part" : "answer";
+        last.IsFinal = true;
+        last.FinishReason = question == "half" ? "length" : "stop";
         onDelta(last);
     }
 };
@@ -534,7 +564,7 @@ TEST_CASE("BuildPriorTurns: bounded by count and bytes, newest kept (#3088)") {
 }
 
 TEST_CASE("AiAssistantController: a follow-up is sent with the turns before it (#3088)") {
-    AiClientFactory::SetTestOverride(&Make<RecordingClient>);
+    const ClientOverride clients(&Make<RecordingClient>);
     MainThreadDispatcher dispatcher;
     smatchet_tests::FakeAiAssistantUiState ui;
     ui.cfg.AiProviderKind = 2; // OpenAI-compatible local
@@ -560,11 +590,10 @@ TEST_CASE("AiAssistantController: a follow-up is sent with the turns before it (
         Ask(controller, dispatcher, ui, "and more");
         CHECK(Flat(g_sentTurns) == "u:new server|a:answer|u:and more|");
     }
-    AiClientFactory::SetTestOverride(nullptr);
 }
 
 TEST_CASE("AiAssistantController: a model change keeps the chat, says so and sends none of it (#3126)") {
-    AiClientFactory::SetTestOverride(&Make<RecordingClient>);
+    const ClientOverride clients(&Make<RecordingClient>);
     MainThreadDispatcher dispatcher;
     smatchet_tests::FakeAiAssistantUiState ui;
     ui.cfg.AiModelOpenAi = "m1";
@@ -587,11 +616,10 @@ TEST_CASE("AiAssistantController: a model change keeps the chat, says so and sen
         CHECK(Flat(g_sentTurns) == "u:first|a:answer|u:fourth|");
         CHECK(ui.lastError == smatchet::ai::pure::kEarlierTurnsNotSentNotice);
     }
-    AiClientFactory::SetTestOverride(nullptr);
 }
 
 TEST_CASE("AiAssistantController: a question that a refused address stopped is not sent to the next one (#3082)") {
-    AiClientFactory::SetTestOverride(&Make<RecordingClient>);
+    const ClientOverride clients(&Make<RecordingClient>);
     MainThreadDispatcher dispatcher;
     smatchet_tests::FakeAiAssistantUiState ui;
     ui.cfg.AiBaseUrl = "http://192.168.1.50";
@@ -603,11 +631,44 @@ TEST_CASE("AiAssistantController: a question that a refused address stopped is n
         Ask(controller, dispatcher, ui, "q");
         CHECK(Flat(g_sentTurns) == "u:q|");
     }
-    AiClientFactory::SetTestOverride(nullptr);
+}
+
+TEST_CASE("AiAssistantController: a question that got no reply text is not sent again") {
+    const ClientOverride clients(&Make<PickyClient>);
+    MainThreadDispatcher dispatcher;
+    smatchet_tests::FakeAiAssistantUiState ui;
+    {
+        AiAssistantController controller(dispatcher, ui);
+        Ask(controller, dispatcher, ui, "good");
+        CHECK(ui.lastTurnComplete);
+        for (const char* const bad : {"refuse", "empty"}) {
+            CAPTURE(bad);
+            Ask(controller, dispatcher, ui, bad);
+            CHECK_FALSE(ui.lastTurnComplete);
+            CHECK_FALSE(ui.lastError.empty());
+            CHECK(ui.history.back().Content == bad); // it stays on screen
+            Ask(controller, dispatcher, ui, "good");
+            CHECK(Flat(g_sentTurns).find(bad) == std::string::npos);
+            CHECK(ui.lastTurnComplete);
+        }
+        Ask(controller, dispatcher, ui, "refuse");
+        CHECK(ui.lastError.find("clear it") != std::string::npos); // the earlier turns went along
+        Ask(controller, dispatcher, ui, "half");
+        CHECK_FALSE(ui.lastTurnComplete); // cut off
+        ui.cfg.FromUnreadableFile = true;
+        Ask(controller, dispatcher, ui, "confidential");
+        ui.cfg.FromUnreadableFile = false;
+        Ask(controller, dispatcher, ui, "good");
+        CHECK(Flat(g_sentTurns).find("confidential") == std::string::npos);
+        CHECK(Flat(g_sentTurns).find("u:half|a:part|") != std::string::npos);
+
+        Ask(controller, dispatcher, ui, "refuse", false); // a script's turn that fails counts as well
+        CHECK_FALSE(ui.lastTurnComplete);
+    }
 }
 
 TEST_CASE("AiAssistantController: a script's prompt leaves the conversation alone (#3126)") {
-    AiClientFactory::SetTestOverride(&Make<RecordingClient>);
+    const ClientOverride clients(&Make<RecordingClient>);
     MainThreadDispatcher dispatcher;
     smatchet_tests::FakeAiAssistantUiState ui;
     ui.cfg.AiModelOpenAi = "m1";
@@ -622,11 +683,10 @@ TEST_CASE("AiAssistantController: a script's prompt leaves the conversation alon
         CHECK(Flat(g_sentTurns) == "u:first|a:answer|u:second|");
         CHECK(ui.lastError.empty());
     }
-    AiClientFactory::SetTestOverride(nullptr);
 }
 
 TEST_CASE("AiAssistantController: a turn goes where the panel says, not where the settings file says (#3082)") {
-    AiClientFactory::SetTestOverride(&Make<RecordingClient>);
+    const ClientOverride clients(&Make<RecordingClient>);
     MainThreadDispatcher dispatcher;
     smatchet_tests::FakeAiAssistantUiState ui; // the file on disk still names the default provider, OpenAI
     ui.cfg.AiProviderKind = 3;                 // native Ollama
@@ -642,11 +702,10 @@ TEST_CASE("AiAssistantController: a turn goes where the panel says, not where th
         CHECK(g_sentTurns.empty());
         CHECK(ui.lastError.find("could not be read") != std::string::npos);
     }
-    AiClientFactory::SetTestOverride(nullptr);
 }
 
 TEST_CASE("AiAssistantController: cancelling a turn that waits behind another ends it in the panel (#3125)") {
-    AiClientFactory::SetTestOverride(&Make<BlockingClient>);
+    const ClientOverride clients(&Make<BlockingClient>);
     g_blockingStarted.store(false);
     MainThreadDispatcher dispatcher;
     smatchet_tests::FakeAiAssistantUiState ui;
@@ -668,7 +727,6 @@ TEST_CASE("AiAssistantController: cancelling a turn that waits behind another en
         CHECK_FALSE(ui.inFlight);
         CHECK(ui.lastError.empty());
     }
-    AiClientFactory::SetTestOverride(nullptr);
 }
 
 #endif // SMATCHET_WITH_AI

@@ -6,6 +6,7 @@
 #ifndef SMATCHET_AI_CHAT_HTTP_H
 #define SMATCHET_AI_CHAT_HTTP_H
 
+#include "AiEndpointSanitize.h"
 #include "AiErrorRedact.h"
 #include "AiWirePure.h"
 #include "IAiClient.h"
@@ -23,13 +24,22 @@ namespace smatchet {
 namespace ai {
 namespace http {
 
-/// Reports a configured address that was refused and returns true: then nothing may be sent, to any host.
-inline bool ReportRefusedEndpoint(const AiClientConfig& cfg, const IAiClient::ErrorCallback& onError) {
-    if (cfg.EndpointError.empty()) {
-        return false;
+/// Reports why nothing may be sent, to any host, and returns true; returns false when the prompt may go to `baseUrl`.
+/// That is a configured address that was refused, or a cloud provider without a key. The provider would answer 401,
+/// but would have the prompt by then: a damaged settings file loses the key and falls back to OpenAI's address.
+inline bool ReportNothingSent(const AiClientConfig& cfg, const std::string& baseUrl,
+                              const IAiClient::ErrorCallback& onError) {
+    if (!cfg.EndpointError.empty()) {
+        onError(pure::StreamFailure(0, cfg.EndpointError));
+        return true;
     }
-    onError(pure::StreamFailure(0, cfg.EndpointError));
-    return true;
+    const std::string host = pure::ExtractUrlHost(baseUrl);
+    const bool hasKey = cfg.ApiKey.find_first_not_of(" \t") != std::string::npos;
+    if (!hasKey && (host == "api.openai.com" || host == "api.anthropic.com" || host == "api.deepseek.com")) {
+        onError(pure::StreamFailure(0, "nothing was sent, no API key is set for " + host));
+        return true;
+    }
+    return false;
 }
 
 /// Posts `body` and hands every received chunk to `feed` until that returns false (the reply is complete).

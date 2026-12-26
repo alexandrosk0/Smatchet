@@ -210,6 +210,14 @@ std::string RedactProviderErrorBody(const std::string& body, const std::string& 
         }
     }
     RedactLiteral(s, secret);
+    std::string escaped; // some servers write '/' as "\\/" in JSON
+    for (const char c : secret) {
+        if (c == '/') {
+            escaped.push_back('\\');
+        }
+        escaped.push_back(c);
+    }
+    RedactLiteral(s, escaped);
     RedactAuthSchemes(s);
     RedactJsonSecretFields(s);
     RedactIdPrefixes(s);

@@ -112,7 +112,7 @@ std::string OllamaClient::ProbeReachability(const AiClientConfig& cfg) {
 
 void OllamaClient::SendStreaming(const AiClientConfig& cfg, const AiChatRequest& req, const DeltaCallback& onDelta,
                                  const ErrorCallback& onError, const CancelToken& cancel) {
-    if (smatchet::ai::http::ReportRefusedEndpoint(cfg, onError))
+    if (smatchet::ai::http::ReportNothingSent(cfg, cfg.BaseUrl, onError))
         return;
     const std::string url = JoinUrl(ResolveBaseUrl(cfg), "/api/chat");
     const std::string body = OllamaBuildRequestBodyJson(req);

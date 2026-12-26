@@ -29,6 +29,8 @@ class GlobalAiAssistantUiState final : public IAiAssistantUiState {
 
     std::uint64_t& AssistantStreamOwner() override { return streamOwner_; }
 
+    bool& AssistantLastTurnComplete() override { return g_ui.assistantLastTurnComplete; }
+
     bool AssistantInFlight() const override { return g_ui.assistantInFlight; }
     void SetAssistantInFlight(bool inFlight) override { g_ui.assistantInFlight = inFlight; }
 

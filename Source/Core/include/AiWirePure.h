@@ -113,7 +113,8 @@ inline bool IsOpenAiReasoningModel(const std::string& modelId) {
     };
     if (!modelId.empty() && modelId[0] == 'o')
         return digitAt(1);
-    if (modelId.compare(0, 4, "gpt-") != 0 || !digitAt(4) || modelId.find("-chat") != std::string::npos)
+    if (modelId.compare(0, 4, "gpt-") != 0 || !digitAt(4) || modelId.find("-chat") != std::string::npos ||
+        modelId.compare(0, 6, "gpt-35") == 0) // Azure's spelling of gpt-3.5
         return false;
     return modelId[4] >= '5' || digitAt(5);
 }

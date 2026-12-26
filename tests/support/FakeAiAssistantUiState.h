@@ -32,6 +32,8 @@ class FakeAiAssistantUiState : public IAiAssistantUiState {
 
     std::uint64_t& AssistantStreamOwner() override { return streamOwner; }
 
+    bool& AssistantLastTurnComplete() override { return lastTurnComplete; }
+
     bool AssistantInFlight() const override { return inFlight; }
     void SetAssistantInFlight(bool v) override { inFlight = v; }
 
@@ -46,6 +48,7 @@ class FakeAiAssistantUiState : public IAiAssistantUiState {
     std::vector<std::int64_t> historyRowIds;
     std::string lastError;
     bool inFlight = false;
+    bool lastTurnComplete = false;
 };
 
 } // namespace smatchet_tests
