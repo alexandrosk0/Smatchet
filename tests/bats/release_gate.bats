@@ -398,12 +398,35 @@ _posts() { cat "$W/state/posts.log" 2>/dev/null || true; }
 
 @test "run: the override passes, starts nothing, and is written to the summary with what it overrode" {
     export FAKE_GH_PHASES="$FIX/develop-ed50607-cancelled.json" GATE_SHA="$CANCELLED_SHA"
-    _gate_run --mode override --dispatch --actor some-owner --summary-file "$W/summary.md"
+    _gate_run --mode override --dispatch --actor some-owner --summary-file "$W/summary.md" \
+        --reason $'runner image `windows-2022` is broken;\nsee the incident'
     [ "$status" -eq 0 ]
     [ -z "$(_posts)" ]
     grep -q 'OVERRIDDEN by `allow_unproven_commit`' "$W/summary.md"
     grep -q 'some-owner' "$W/summary.md"
     grep -q 'build-and-test.yml' "$W/summary.md"
+    # One line, and a backtick in the reason cannot close the code span it is written in.
+    grep -qF "Reason given: \`runner image 'windows-2022' is broken; see the incident\`" "$W/summary.md"
+}
+
+@test "run: an override with no reason, a blank one or an overlong one is a usage error and reads nothing" {
+    export FAKE_GH_PHASES="$FIX/develop-ed50607-cancelled.json" GATE_SHA="$CANCELLED_SHA"
+    _gate_run --mode override --actor some-owner --summary-file "$W/summary.md"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"needs --reason"* ]]
+    _gate_run --mode override --actor some-owner --summary-file "$W/summary.md" --reason $' \t\n '
+    [ "$status" -eq 2 ]
+    _gate_run --mode override --actor some-owner --summary-file "$W/summary.md" --reason "$(printf 'x %.0s' $(seq 1 251))"
+    [ "$status" -eq 2 ]
+    # Words typed into the input by habit are not a reason, and must not switch the gate off.
+    for word in true yes no n/a "a reason" unproven-commit-is-fine; do
+        _gate_run --mode override --actor some-owner --summary-file "$W/summary.md" "--reason=$word"
+        [ "$status" -eq 2 ] || { echo "accepted: $word"; false; }
+    done
+    # A reason that begins with a dash is still read as the reason.
+    _gate_run --mode override --actor some-owner --summary-file "$W/dash.md" "--reason=--broken lane on the runner image"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [ ! -s "$W/summary.md" ]
 }
 
 @test "run: a short commit id or a malformed repository is a usage error" {

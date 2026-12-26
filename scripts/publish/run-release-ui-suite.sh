@@ -50,6 +50,8 @@ PY="${PYTHON:-python}"
 
 # shellcheck source=scripts/dev/lib/ui-test-driver.sh
 . "$REPO_ROOT/scripts/dev/lib/ui-test-driver.sh"
+# shellcheck source=scripts/publish/lib/own-processes.sh
+. "$REPO_ROOT/scripts/publish/lib/own-processes.sh"
 export UI_TEST_TAG=release-ui
 
 to_native() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
@@ -58,6 +60,10 @@ status=broken
 passed=0
 failed=0
 attempt=0
+# An endpoint inherited from the caller's shell would point the CLI at their instance.
+unset SMATCHET_MCP_HOST SMATCHET_MCP_PORT
+attempt_log="$(mktemp)" || { echo "run-release-ui-suite: mktemp failed" >&2; exit 1; }
+trap 'rm -f "$attempt_log"' EXIT
 while [ "$attempt" -lt "$ATTEMPTS" ]; do
     attempt=$((attempt + 1))
     home="$(mktemp -d)" || { echo "run-release-ui-suite: mktemp -d failed" >&2; exit 1; }
@@ -70,9 +76,12 @@ while [ "$attempt" -lt "$ATTEMPTS" ]; do
     if ui_test_timed_out; then
         echo "release-ui: attempt $attempt hit the ${ATTEMPT_SECS}s bound; its process tree was killed."
     fi
-    if command -v taskkill >/dev/null 2>&1; then taskkill //F //IM "$(basename "$EXE")" //T >/dev/null 2>&1 || true; fi
+    # The --spawn child detaches, so the bound above does not reach it. End what was started
+    # from this exe and nothing else.
+    kill_started_from "$EXE"
     printf '%s\n' "$out" | tail -n 60
-    childlog="$(printf '%s\n' "$out" | sed -n 's/.*\[spawn\] child stdout\/stderr -> *//p' | tail -n 1 | tr -d '\r')"
+    # The CLI prints an arrow after "stderr"; which arrow is not this script's business.
+    childlog="$(printf '%s\n' "$out" | sed -n 's/.*\[spawn\] child stdout\/stderr[^A-Za-z/]*//p' | tail -n 1 | tr -d '\r')"
     if [ -n "$childlog" ] && [ -f "$childlog" ]; then
         echo "--- last lines of the child log ($childlog)"
         tail -n 40 "$childlog" || true
@@ -80,11 +89,18 @@ while [ "$attempt" -lt "$ATTEMPTS" ]; do
     parsed="$(printf '%s' "$out" | "$PY" "$REPO_ROOT/scripts/ci/bucket-e-parse-counts.py" --childlog "$childlog" || true)"
     parsed="${parsed//$'\r'/}"
     rm -rf "$home" 2>/dev/null || true
+    printf '%s\n' "$out" > "$attempt_log"
     case "$parsed" in
         *[!0-9\ ]* | "" | *\ *\ *) passed=0; failed=0; status=broken ;;
         *\ *)
             passed="${parsed%% *}"
             failed="${parsed##* }"
+            # --spawn uses an instance that is already listening when there is one. Its counts
+            # are not this build's, so they are no result, and trying again would ask it again.
+            if ! spawned_own_instance "$attempt_log"; then
+                echo "::error::release-ui: counts came back, but the CLI did not start its own instance: a Smatchet that was already running answered. Close it and run again." >&2
+                exit 1
+            fi
             # A counted failure is a result, never a reason to try again: only an
             # attempt that ran no test at all is broken.
             if [ "$failed" -ne 0 ]; then

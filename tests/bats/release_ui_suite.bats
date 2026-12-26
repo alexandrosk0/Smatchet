@@ -15,6 +15,9 @@ dir="$(dirname "$0")"
 n="$(cat "$dir/calls" 2>/dev/null || echo 0)"; n=$((n + 1)); echo "$n" > "$dir/calls"
 line="$(sed -n "${n}p" "$dir/script")"; [ -n "$line" ] || line="$(tail -n 1 "$dir/script")"
 rc="${line%% *}"; counts="${line#* }"
+[ -n "${SMATCHET_MCP_PORT+set}${SMATCHET_MCP_HOST+set}" ] && echo "inherited endpoint" > "$dir/leaked"
+[ -f "$dir/attached" ] || echo "[spawn] launching ephemeral instance on port 51234 ..." >&2
+if [ -f "$dir/childlog" ]; then printf '[spawn] child stdout/stderr \xe2\x86\x92 %s\n' "$dir/childlog" >&2; fi
 if [ "$counts" != none ]; then
     printf '{"command":"ui_test.run","data":{"failed":%s,"passed":%s},"ok":true}\n' "${counts#* }" "${counts%% *}"
 fi
@@ -68,4 +71,76 @@ _calls() { cat "$W/calls"; }
     run bash "$SUITE" --exe "$EXE"
     [ "$status" -eq 1 ]
     [ "$(_calls)" -eq 1 ]
+}
+
+# ---------------------------------------------------------------- package-only process handling
+
+@test "a --spawn reply counts as the package's only when the CLI started its own instance" {
+    . "$REPO_ROOT/scripts/publish/lib/own-processes.sh"
+    printf '%s\r\n' '[spawn] launching ephemeral instance on port 51234 ...' '{"ok": true}' > "$W/own.log"
+    printf '%s\n' '{"ok": true}' > "$W/attached.log"
+    printf '%s\n' 'note: [spawn] launching ephemeral instance on port x' '{"ok": true}' > "$W/lookalike.log"
+    run spawned_own_instance "$W/own.log"
+    [ "$status" -eq 0 ]
+    run spawned_own_instance "$W/attached.log"
+    [ "$status" -ne 0 ]
+    run spawned_own_instance "$W/lookalike.log"
+    [ "$status" -ne 0 ]
+    run spawned_own_instance "$W/missing.log"
+    [ "$status" -ne 0 ]
+}
+
+@test "counts from a Smatchet that was already running are refused, and not asked for again" {
+    echo "0 12 0" > "$W/script"
+    touch "$W/attached"
+    run bash "$SUITE" --exe "$EXE"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"did not start its own instance"* ]]
+    [ "$(_calls)" -eq 1 ]
+}
+
+@test "an MCP endpoint inherited from the caller's shell does not reach the exe" {
+    echo "0 12 0" > "$W/script"
+    SMATCHET_MCP_HOST=127.0.0.1 SMATCHET_MCP_PORT=7777 run bash "$SUITE" --exe "$EXE"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [ ! -e "$W/leaked" ]
+}
+
+@test "the child log is found behind the arrow the CLI really prints, and its counts stand in for a lost reply" {
+    # The parent printed no envelope; the child log says a test failed. That is a failure, not
+    # a broken attempt to retry into a later pass.
+    printf '1 none\n0 12 0\n' > "$W/script"
+    printf '%s\n' "[ui_test] run complete: filter='(all)' tested=12 passed=11 failed=1" \
+        "[ui_test] Tests Result: Errors (11/12 passed)" > "$W/childlog"
+    run bash "$SUITE" --exe "$EXE"
+    [[ "$output" == *"last lines of the child log"* ]] || { echo "$output"; false; }
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [ "$(_calls)" -eq 1 ] || { echo "$output"; false; }
+}
+
+@test "the release scripts never end processes by image name" {
+    run grep -nE 'taskkill[^|]*//IM|Stop-Process +-Name' \
+        "$REPO_ROOT/scripts/publish/run-release-ui-suite.sh" "$REPO_ROOT/scripts/publish/test-release-smoke.sh" \
+        "$REPO_ROOT/scripts/publish/lib/own-processes.sh"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+}
+
+@test "the package launch drops an inherited MCP endpoint and refuses an attached reply" {
+    SMOKE="$REPO_ROOT/scripts/publish/test-release-smoke.sh"
+    run grep -c 'env -u SMATCHET_MCP_HOST -u SMATCHET_MCP_PORT' "$SMOKE"
+    [ "$output" = 1 ]
+    run grep -c 'if \[ "\$kind" = full \] && ! spawned_own_instance "\$out"; then' "$SMOKE"
+    [ "$output" = 1 ]
+    run grep -c '^launch_package "\$PORTABLE_EXE" full$' "$SMOKE"
+    [ "$output" = 1 ]
+    # Run the function itself against a stand-in that answers without the spawn marker.
+    fn="$(sed -n '/^launch_package() {$/,/^}$/p' "$SMOKE")"
+    printf '#!/usr/bin/env bash\necho \047{"ok": true}\047\n' > "$W/Attached.exe"; chmod +x "$W/Attached.exe"
+    run bash -c '. "$1"; die() { echo "DIE: $*"; exit 9; }; LAUNCH_PACKAGES=1; eval "$2"; launch_package "$3" full' _ \
+        "$REPO_ROOT/scripts/publish/lib/own-processes.sh" "$fn" "$W/Attached.exe"
+    [ "$status" -eq 9 ] || { echo "$output"; false; }
+    [[ "$output" == *"already running"* ]]
+    run bash -c '. "$1"; die() { echo "DIE: $*"; exit 9; }; LAUNCH_PACKAGES=1; eval "$2"; launch_package "$3" light' _ \
+        "$REPO_ROOT/scripts/publish/lib/own-processes.sh" "$fn" "$W/Attached.exe"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
 }

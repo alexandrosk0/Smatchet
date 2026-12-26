@@ -92,10 +92,10 @@ on:
         required: false
         default: false
       allow_unproven_commit:
-        description: "DANGER: release a commit whose other checks are NOT all proven green (overrides the prove-commit gate). Manual runs only; the run summary records who asked and what was unproven. The tests of the shipped packages still run and still block."
-        type: boolean
+        description: "DANGER: release a commit whose other checks are NOT all proven green (overrides the prove-commit gate). Leave empty to keep the gate. To override, write the reason here: one sentence of 15 to 500 characters saying why the release cannot wait (a bare true or yes fails the run). Manual runs only; the run summary records who asked, the reason and what was unproven. The tests of the shipped packages still run and still block."
+        type: string
         required: false
-        default: false
+        default: ""
       notes:
         description: "Release notes body. Leave empty to auto-generate from commits since the previous release — but note that the FIRST release has no previous release to diff against, so auto-generation spans the whole history and GitHub rejects it with 'body is too long (maximum is 125000 characters)'. Supply a short body for a bootstrap release."
         required: false
@@ -186,7 +186,11 @@ jobs:
           "allow_unsigned=$($allowUnsigned.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           # Same rule as allow_unsigned_publish: a tag push carries no inputs, so
           # the override below can only ever come from a manual run.
-          $allowUnproven = $env:INPUT_ALLOW_UNPROVEN -eq 'true'
+          # The input is the written reason itself: empty (or 'false') keeps the
+          # gate. Anything else asks for the override, and release-gate.py then
+          # refuses a reason that is not a sentence ('true', 'yes', 'n/a').
+          $unprovenReason = "$env:INPUT_ALLOW_UNPROVEN".Trim()
+          $allowUnproven = ($unprovenReason -ne '') -and ($unprovenReason -ne 'false')
           "allow_unproven=$($allowUnproven.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           # Which credential signs. 'auto' (and a tag push, which carries no
           # inputs context) prefers Azure Trusted Signing whenever the account
@@ -280,6 +284,9 @@ jobs:
           PARAM_SHA: ${{ steps.commit.outputs.sha }}
           PARAM_PUBLISH: ${{ steps.params.outputs.publish }}
           PARAM_ALLOW_UNPROVEN: ${{ steps.params.outputs.allow_unproven }}
+          # Free text typed by the person starting the run: read only through
+          # the environment, never spliced into the script.
+          PARAM_UNPROVEN_REASON: ${{ github.event.inputs.allow_unproven_commit }}
         run: |
           set -euo pipefail
           gate_args=(run --repo "$GITHUB_REPOSITORY" --sha "$PARAM_SHA" --ref "$PARAM_TAG"
@@ -287,8 +294,9 @@ jobs:
           if [ "$PARAM_ALLOW_UNPROVEN" = "true" ]; then
             # Owner override, manual runs only. The script still reads and
             # prints every lane; it records the override instead of refusing.
-            echo "::warning::allow_unproven_commit=true: releasing without proof that every check passed on $PARAM_SHA (requested by $GITHUB_ACTOR)."
-            gate_args+=(--mode override)
+            echo "::warning::allow_unproven_commit is set: releasing without proof that every check passed on $PARAM_SHA (requested by $GITHUB_ACTOR)."
+            # release-gate.py refuses the override when the reason is not a sentence.
+            gate_args+=(--mode override "--reason=$PARAM_UNPROVEN_REASON")
           elif [ "$PARAM_PUBLISH" = "true" ]; then
             gate_args+=(--mode enforce --dispatch --wait-minutes 340)
           else

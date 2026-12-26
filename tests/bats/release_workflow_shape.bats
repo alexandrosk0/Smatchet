@@ -103,6 +103,27 @@ _lint() { run python3 "$LINT" --root "$T"; }
     [[ "$output" == *'job `prove-commit` no longer has the line `if [ "$PARAM_ALLOW_UNPROVEN" = "true" ]; then`'* ]]
 }
 
+@test "an override that drops the written reason is refused" {
+    _swap "$RELEASE" '            gate_args+=(--mode override "--reason=$PARAM_UNPROVEN_REASON")' '            gate_args+=(--mode override "--reason=because someone asked")'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'no longer has the line `gate_args+=(--mode override "--reason=$PARAM_UNPROVEN_REASON")`'* ]]
+}
+
+@test "an override switched on for every run, tag pushes included, is refused" {
+    _swap "$RELEASE" "          \$allowUnproven = (\$unprovenReason -ne '') -and (\$unprovenReason -ne 'false')" '          $allowUnproven = $true'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `prove-commit` no longer has the line `$allowUnproven = '* ]]
+}
+
+@test "an override reason that does not come from the manual-run input is refused" {
+    _swap "$RELEASE" '          PARAM_UNPROVEN_REASON: ${{ github.event.inputs.allow_unproven_commit }}' '          PARAM_UNPROVEN_REASON: an automatic reason for every run'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'must set `PARAM_UNPROVEN_REASON: ${{ github.event.inputs.allow_unproven_commit }}`'* ]]
+}
+
 @test "a gate verdict that is thrown away (|| true) is refused" {
     _swap "$RELEASE" '          python3 scripts/publish/release-gate.py "${gate_args[@]}"' '          python3 scripts/publish/release-gate.py "${gate_args[@]}" || true'
     _lint

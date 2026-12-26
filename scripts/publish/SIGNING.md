@@ -216,13 +216,23 @@ Things to know before tagging:
 - **Draft files are compared, then published.** `publish` checks the draft's files against the
   tested ones and then makes that same release (by id) public. Someone with write access who
   replaces a file between the two steps is not detected; do not edit a draft while a run is going.
+- **The previous release's installer runs in CI.** To compare installed file lists, the
+  installer lane and `verify-shipped` download the newest published installer (checked against the
+  digest, or failing that the size, GitHub reports for it) and run it. Whoever can replace a published release file
+  can therefore run code in those jobs. They hold a read-only token and no signing credential.
+- **A repository with no published release cannot publish through this workflow.** The package
+  comparison needs a previous release and nothing waives it. A fork's first release has to be
+  published by hand, once.
 
 ### Overriding the commit proof
 
-A manual run can set `allow_unproven_commit=true`. `prove-commit` then still reads and prints
-every lane, records in the run summary who asked for the override and what was unproven, and lets
-the build start. Use it for a release that cannot wait for a lane that is broken for a reason
-unrelated to the product (a runner image, an expired sandbox key). It does not exist on a tag
+A manual run can fill in `allow_unproven_commit` with the reason for the override: one sentence
+of 15 to 500 characters saying why the release cannot wait. Empty (or `false`) keeps the gate.
+Anything that is not a sentence, such as `true`, `yes` or `n/a`, fails the run: it records no
+reason.
+`prove-commit` then still reads and prints every lane, records in the run summary who asked for
+the override, the reason and what was unproven, and lets the build start. Use it for a release
+that cannot wait for a lane that is broken for a reason unrelated to the product (a runner image, an expired sandbox key). It does not exist on a tag
 push, and it does not skip `verify-shipped` or `verify-release-tests`: nothing skips those.
 
 It picks the signing identity itself: **Azure Trusted Signing** when the

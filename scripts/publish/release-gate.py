@@ -689,11 +689,22 @@ def _progress(blocker, started, newest, grace, options, manifest):
     return "final"
 
 
+OVERRIDE_REASON_MIN = 15
+OVERRIDE_REASON_MAX = 500
+
+
+def _clean_reason(text):
+    """An override's reason as one printable line that is safe inside the summary's Markdown."""
+    reason = " ".join("".join(char if char.isprintable() else " " for char in (text or "")).split())
+    return reason.replace("`", "'")
+
+
 def _run_once_without_refusing(options, manifest):
     """Modes report and override: say what the gate sees, never refuse."""
     if options.mode == "override":
-        heading = ("**OVERRIDDEN by `allow_unproven_commit`** (requested by %s). The problems below were "
-                   "not required to be fixed for this release." % (options.actor or "an unnamed actor"))
+        heading = ("**OVERRIDDEN by `allow_unproven_commit`** (requested by %s). Reason given: %s\n\n"
+                   "The problems below were not required to be fixed for this release."
+                   % (options.actor or "an unnamed actor", "`%s`" % options.reason))
     else:
         heading = "Report only: this run does not publish, so the gate is not enforced."
     try:
@@ -784,6 +795,7 @@ def build_parser():
     run_parser.add_argument("--wait-minutes", type=int, default=0, help="how long to wait for unfinished lanes")
     run_parser.add_argument("--summary-file", default=os.environ.get("GITHUB_STEP_SUMMARY"))
     run_parser.add_argument("--actor", default=os.environ.get("GITHUB_ACTOR"))
+    run_parser.add_argument("--reason", default=None, help="why the proof is waived (required with --mode override)")
     run_parser.add_argument("--snapshot-out", default=None, help="write what was read from GitHub to this file")
     run_parser.set_defaults(handler=cmd_run)
 
@@ -804,6 +816,16 @@ def main(argv):
             parser.error("--repo must be owner/name")
         if options.wait_minutes < 0:
             parser.error("--wait-minutes must not be negative")
+        if options.mode == "override":
+            # The run summary is the only record of why a release went out without proof.
+            options.reason = _clean_reason(options.reason)
+            # A reason is a sentence. `true`, `yes` or `n/a` typed into the input is not one, and
+            # must not switch the gate off.
+            if len(options.reason) < OVERRIDE_REASON_MIN or " " not in options.reason:
+                parser.error("--mode override needs --reason: a sentence (at least %d characters, more than "
+                             "one word) saying why this release cannot wait for the proof" % OVERRIDE_REASON_MIN)
+            if len(options.reason) > OVERRIDE_REASON_MAX:
+                parser.error("--reason must be at most %d characters" % OVERRIDE_REASON_MAX)
     try:
         return options.handler(options)
     except GateError as error:

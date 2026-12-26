@@ -57,11 +57,22 @@ PINNED_ACTION = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
 UNDRAFT = re.compile(r"--draft=false|\"draft\"\s*:\s*false|-[fF]\s+draft=false")
 # job -> lines that must be in one of its `run:` scripts, whole (indentation aside) and in this
 # order. An edit that neuters one of them (`|| true`, `if true`, another mode) no longer matches.
+# (step of prove-commit, env name, value): where the override and its reason may come from. A tag
+# push has no inputs, so these expressions are empty there and the override cannot be on.
+PINNED_ENV = (
+    ("Resolve release parameters", "INPUT_ALLOW_UNPROVEN", "${{ github.event.inputs.allow_unproven_commit }}"),
+    ("Prove every other check on the commit", "PARAM_ALLOW_UNPROVEN", "${{ steps.params.outputs.allow_unproven }}"),
+    ("Prove every other check on the commit", "PARAM_UNPROVEN_REASON",
+     "${{ github.event.inputs.allow_unproven_commit }}"),
+)
 PINNED_LINES = {
     "prove-commit": [
+        '$unprovenReason = "$env:INPUT_ALLOW_UNPROVEN".Trim()',
+        "$allowUnproven = ($unprovenReason -ne '') -and ($unprovenReason -ne 'false')",
+        '"allow_unproven=$($allowUnproven.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT',
         "set -euo pipefail",
         'if [ "$PARAM_ALLOW_UNPROVEN" = "true" ]; then',
-        "gate_args+=(--mode override)",
+        'gate_args+=(--mode override "--reason=$PARAM_UNPROVEN_REASON")',
         'elif [ "$PARAM_PUBLISH" = "true" ]; then',
         "gate_args+=(--mode enforce --dispatch --wait-minutes 340)",
         "else",
@@ -221,6 +232,11 @@ def lint_release(workflow, problems):
             if "if" in step and str(step["if"]).strip() not in ("always()", "${{ always() }}"):
                 problems.append("release.yml: job `%s`, step `%s` has an `if`; a skipped gate step is not a "
                                 "passed one (only `if: always()` is allowed here)" % (name, step.get("name", "?")))
+    for step_name, variable, wanted in PINNED_ENV:
+        step = next((step for step in steps_of(jobs["prove-commit"]) if step.get("name") == step_name), None)
+        if step is None or (step.get("env") or {}).get(variable) != wanted:
+            problems.append("release.yml: job `prove-commit`, step `%s` must set `%s: %s` (the override and its "
+                            "reason come from the manual-run input and from nowhere else)" % (step_name, variable, wanted))
     for name, wanted in PINNED_LINES.items():
         have = [line.strip() for step in steps_of(jobs[name]) for line in str(step.get("run") or "").splitlines()]
         position = 0

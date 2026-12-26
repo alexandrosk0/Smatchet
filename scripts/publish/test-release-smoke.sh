@@ -108,6 +108,8 @@ _trs_layer="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 [ -f "$_trs_layer/agent-layer/scripts/dev/project-config.sh" ] && _trs_layer="$_trs_layer/agent-layer"
 # shellcheck source=agents/scripts/core/lib/resolve-py.sh
 . "$_trs_layer/agents/scripts/core/lib/resolve-py.sh"
+# shellcheck source=scripts/publish/lib/own-processes.sh
+. "$SCRIPT_DIR/lib/own-processes.sh"
 PYTHON="$(resolve_py)" || PYTHON=""
 command -v "$PYTHON" >/dev/null 2>&1 || die "python is required."
 
@@ -216,30 +218,27 @@ require_valid_signature() {
         || die "$path has no valid Authenticode signature: $out"
 }
 
-# launch_package <exe>: start the app once and ask it for its version through the CLI. The
-# app runs on a throwaway profile; the renderer is whatever SMATCHET_RENDERER selects (the
-# shipped default, DX12, when unset).
-# Ends the processes started from this exact file. Not by image name: that would also end
-# a Smatchet the person running this script has open.
-kill_started_from() {
-    local native
-    native="$(cygpath -wa "$1" 2>/dev/null)" || return 0
-    MSYS_NO_PATHCONV=1 powershell.exe -NoProfile -NonInteractive -Command \
-        "Get-CimInstance Win32_Process | Where-Object { \$_.ExecutablePath -eq '${native//\'/\'\'}' } | ForEach-Object { Stop-Process -Id \$_.ProcessId -Force -ErrorAction SilentlyContinue }" \
-        >/dev/null 2>&1 || true
-}
-
+# launch_package <exe> <full|light>: start the app once and ask it for its version through the
+# CLI. The app runs on a throwaway profile; the renderer is whatever SMATCHET_RENDERER selects
+# (the shipped default, DX12, when unset). A full build must have started an instance of its
+# own: an answer from a Smatchet that was already running says nothing about the package. The
+# light build has no MCP server and answers in-process, so there is nothing to attach to.
 launch_package() {
-    local exe="$1" profile out rc=0
+    local exe="$1" kind="$2" profile out rc=0
     [ "$LAUNCH_PACKAGES" -eq 1 ] || return 0
     profile="$(mktemp -d)"
     out="$profile/launch.log"
     SMATCHET_USER_DATA="$(cygpath -m "$profile" 2>/dev/null || printf '%s' "$profile")" \
+        env -u SMATCHET_MCP_HOST -u SMATCHET_MCP_PORT \
         timeout -k 5 120 "$exe" cmd app.version --spawn --yes >"$out" 2>&1 </dev/null || rc=$?
     kill_started_from "$exe"
     if [ "$rc" -ne 0 ] || ! grep -Eq '"ok"[[:space:]]*:[[:space:]]*true' "$out"; then
         cat "$out" >&2 || true
         die "$(basename "$exe") did not start and answer app.version (exit $rc, renderer ${SMATCHET_RENDERER:-default})."
+    fi
+    if [ "$kind" = full ] && ! spawned_own_instance "$out"; then
+        cat "$out" >&2 || true
+        die "app.version was answered by a Smatchet that was already running, not by $(basename "$exe") from the package. Close it and run again."
     fi
     echo "test-release-smoke: $(basename "$exe") started and answered app.version (renderer ${SMATCHET_RENDERER:-default})." >&2
 }
@@ -280,7 +279,7 @@ require_package_files "$PORTABLE_DIR" "$PORTABLE_ZIP"
 PORTABLE_VERSION_JSON="$("$PYTHON" "$SCRIPT_DIR/test-windows-version-info.py" \
     "$PORTABLE_EXE" --expected-version "$EXPECTED_VERSION")"
 require_valid_signature "$PORTABLE_EXE"
-launch_package "$PORTABLE_EXE"
+launch_package "$PORTABLE_EXE" full
 
 LIGHT_VERSION_JSON="null"
 LIGHT_CLI_JSON="null"
@@ -325,7 +324,7 @@ PY
     "$LIGHT_EXE" cmd ai.send-once >/dev/null 2>&1 || ai_exit=$?
     [ "$ai_exit" -eq 2 ] \
         || die "ai.send-once should exit 2 (unknown command) on the light build, got $ai_exit."
-    launch_package "$LIGHT_EXE"
+    launch_package "$LIGHT_EXE" light
     LIGHT_CLI_JSON="$("$PYTHON" -c 'import json,sys; print(json.dumps({"CommandsListExitCode": 0, "AiSendOnceExitCode": 2, "CommandCount": int(sys.argv[1])}))' "$command_count")"
 fi
 

@@ -146,6 +146,7 @@ None for the implementer. For the owner, stated in the PR: whether path-filtered
 - `d3544f8d`, `997d1210`, `f6e9af3e`, `438705d1` · fixes the live installer lane found: a failure-location trap in the three smoke scripts, an unguarded `reg query /v` (pre-existing), and a wait for Inno's uninstaller copy before the next install.
 - `04ff480c` · a negated assertion in `release_gate.bats` that could not fail.
 - `c5bf37a4` and merges of `develop` · grants-ledger rows, no behaviour.
+- After the second bot review: the commit-proof override takes a written reason (`allow_unproven_commit` is now that sentence; `release-gate.py` refuses one that is missing, not a sentence or over 500 characters, and writes it to the run summary); `scripts/publish/lib/own-processes.sh` (end only processes started from the exe under test; accept a `--spawn` reply only from an instance the CLI started); the UI suite finds the child log behind the arrow the CLI prints.
 
 ## Deviations from plan
 *(what changed relative to the first committed version of this plan, with one-line rationale per item)*
