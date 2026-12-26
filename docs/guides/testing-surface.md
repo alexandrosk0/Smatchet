@@ -28,6 +28,7 @@ counts below differ from it, the audit is newer.
 | Unit (doctest, pure C++14) | **156** | [`tests/Core`](../../tests/Core) | ctest (`ninja-test-msvc`) | **required** — `Windows + MSVC` |
 | Lua sandbox/timeout/bindings | 4 | [`tests/Lua`](../../tests/Lua) | ctest | **required** |
 | MCP dispatch/envelope/schema | 4 | [`tests/Plugins/Mcp`](../../tests/Plugins/Mcp) | ctest | **required** |
+| Contract snapshots (release gate R6) | 8 files | [`tests/contracts`](../../tests/contracts/README.md) | `SmatchetCommandsTests` (Linux, `Mobile — POSIX core compile gate (Linux clang)`) + `SmatchetLuaTests` (ctest) | **blocks** on any difference; regenerated only by `scripts/dev/update-contract-snapshots.sh` |
 | LuaConsole plugin | 1 | [`tests/Plugins/LuaConsole`](../../tests/Plugins/LuaConsole) | ctest | **required** |
 | Bucket-A CLI probe (`test-*.sh`) | 39 | [`scripts/dev`](../../scripts/dev) | `test-all.sh` | partial — non-UI subset in `Windows + MSVC` |
 | Bucket-E ImGui Test Engine | **58** (2026-08-29) | [`tests/ui`](../../tests/ui) | `ninja-ui-test-msvc` | **blocks** on broken harness AND on per-test failures (`status=fail` fails lane-integrity since 2026-08-29, PR #2161; 4 llvmpipe-only tests self-skip via `tests/ui/ui_test_skip.h`) |

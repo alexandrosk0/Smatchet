@@ -268,6 +268,7 @@ The table below is **auto-generated** by `agents/scripts/core/test-plan-index.sh
 | [`input-ux-menu-edit-items`](shipped/input-ux-menu-edit-items.md) | 2026-12-15 | Plan — Input UX: File > Exit and the standard Edit menu (#159) |
 | [`global-action-keys`](shipped/global-action-keys.md) | 2026-12-16 | App-wide refresh, new-issue, save-view, palette and paste-as-plain-text keys (INPUT_UX_AUDIT #147-#151, #157). |
 | [`shortcut-fixed-keys-help`](shipped/shortcut-fixed-keys-help.md) | 2026-12-17 | Plan — fixed-key table, shortcut guide and Help entry |
+| [`release-gate-r6-contract-snapshots`](shipped/release-gate-r6-contract-snapshots.md) | 2026-12-26 | release gate R6 — snapshot tests that freeze the command, MCP tool, Lua API, config key and tracker request contracts |
 <!-- END auto-plan-index -->
 
 ### Notes
