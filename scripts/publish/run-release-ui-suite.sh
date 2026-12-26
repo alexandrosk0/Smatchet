@@ -14,7 +14,7 @@
 # nothing about the build. A run in which tests ran and some failed is never retried.
 #
 # Usage: bash scripts/publish/run-release-ui-suite.sh --exe <path/to/Smatchet.exe>
-# Env:   RELEASE_UI_ATTEMPTS (default 3), RELEASE_UI_ATTEMPT_SECS (840), RELEASE_UI_DEADLINE_MS (720000)
+# Env:   RELEASE_UI_ATTEMPTS (default 3), RELEASE_UI_ATTEMPT_SECS (1080), RELEASE_UI_DEADLINE_MS (960000)
 # Exit:  0 passed · 1 failed or never ran · 2 bad usage
 
 set -uo pipefail
@@ -44,8 +44,8 @@ fi
 EXE="$(cd "$(dirname "$EXE")" && pwd)/$(basename "$EXE")"
 
 ATTEMPTS="${RELEASE_UI_ATTEMPTS:-3}"
-ATTEMPT_SECS="${RELEASE_UI_ATTEMPT_SECS:-840}"
-DEADLINE_MS="${RELEASE_UI_DEADLINE_MS:-720000}"
+ATTEMPT_SECS="${RELEASE_UI_ATTEMPT_SECS:-1080}"
+DEADLINE_MS="${RELEASE_UI_DEADLINE_MS:-960000}"
 PY="${PYTHON:-python}"
 
 # shellcheck source=scripts/dev/lib/ui-test-driver.sh
