@@ -36,6 +36,48 @@ std::string HelperPath(const char* basename) {
     return p;
 }
 
+#ifdef _WIN32
+/// A new folder with smatchet_tool.bat in it, under one of this process in the temporary folder.
+struct BatchFolder {
+    BatchFolder(const wchar_t* name, const std::string& text) {
+        wchar_t temp[MAX_PATH] = {};
+        GetTempPathW(MAX_PATH, temp);
+        root = std::wstring(temp) + L"smatchet_batch_" + std::to_wstring(GetCurrentProcessId());
+        folder = root + L"\\" + name;
+        CreateDirectoryW(root.c_str(), nullptr);
+        CreateDirectoryW(folder.c_str(), nullptr);
+        const HANDLE file = CreateFileW(Path().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+        if (file != INVALID_HANDLE_VALUE) {
+            DWORD written = 0;
+            ready = WriteFile(file, text.data(), static_cast<DWORD>(text.size()), &written, nullptr) != FALSE;
+            CloseHandle(file);
+        }
+    }
+    ~BatchFolder() {
+        DeleteFileW(Path().c_str());
+        RemoveDirectoryW(folder.c_str());
+        RemoveDirectoryW(root.c_str()); // fails while another BatchFolder is in it
+    }
+    BatchFolder(const BatchFolder&) = delete;
+    BatchFolder& operator=(const BatchFolder&) = delete;
+
+    std::wstring Path() const { return folder + L"\\smatchet_tool.bat"; }
+    std::string File() const {
+        const std::wstring path = Path();
+        std::string utf8(path.size() * 3, '\0');
+        const int n = WideCharToMultiByte(CP_UTF8, 0, path.data(), static_cast<int>(path.size()), &utf8[0],
+                                          static_cast<int>(utf8.size()), nullptr, nullptr);
+        utf8.resize(static_cast<std::size_t>(n));
+        return utf8;
+    }
+
+    std::wstring root;
+    std::wstring folder;
+    bool ready = false;
+};
+
+#endif
+
 } // namespace
 
 TEST_SUITE("SubprocessCapture::Run") {
@@ -209,33 +251,17 @@ TEST_SUITE("SubprocessCapture::Run") {
     }
 
     TEST_CASE("a batch file runs from its full path, and never with text cmd.exe acts on (#3157)") {
-        wchar_t temp[MAX_PATH] = {};
+        const BatchFolder installed(L"R&D", "@echo installed [%~1] [%~2]\r\n");
+        const BatchFolder planted(L"planted", "@echo planted\r\n");
+        REQUIRE(installed.ready);
+        REQUIRE(planted.ready);
         wchar_t oldCwd[MAX_PATH] = {};
-        GetTempPathW(MAX_PATH, temp);
         GetCurrentDirectoryW(MAX_PATH, oldCwd);
-        const std::wstring root = std::wstring(temp) + L"smatchet_batch_" + std::to_wstring(GetCurrentProcessId());
-        const std::wstring installed = root + L"\\R&D";
-        const std::wstring planted = root + L"\\planted";
-        CreateDirectoryW(root.c_str(), nullptr);
-        CreateDirectoryW(installed.c_str(), nullptr);
-        CreateDirectoryW(planted.c_str(), nullptr);
-        const auto writeBatch = [](const std::wstring& folder, const std::string& text) {
-            const std::wstring path = folder + L"\\smatchet_tool.bat";
-            const HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
-            DWORD written = 0;
-            const bool ok = file != INVALID_HANDLE_VALUE &&
-                            WriteFile(file, text.data(), static_cast<DWORD>(text.size()), &written, nullptr) != FALSE;
-            if (file != INVALID_HANDLE_VALUE) {
-                CloseHandle(file);
-            }
-            return ok;
-        };
-        const bool ready = writeBatch(installed, "@echo installed [%~1] [%~2]\r\n") &&
-                           writeBatch(planted, "@echo planted\r\n") && SetCurrentDirectoryW(planted.c_str()) != FALSE;
         std::vector<wchar_t> path(32767);
         const DWORD n = GetEnvironmentVariableW(L"PATH", path.data(), static_cast<DWORD>(path.size()));
         const std::wstring oldPath(path.data(), n < path.size() ? n : 0);
-        SetEnvironmentVariableW(L"PATH", (installed + L";" + oldPath).c_str());
+        const bool moved = SetCurrentDirectoryW(planted.folder.c_str()) != FALSE;
+        SetEnvironmentVariableW(L"PATH", (installed.folder + L";" + oldPath).c_str());
 
         SubprocessCapture::CaptureOptions opts;
         opts.argv0 = "smatchet_tool.bat";
@@ -247,15 +273,51 @@ TEST_SUITE("SubprocessCapture::Run") {
 
         SetEnvironmentVariableW(L"PATH", oldPath.c_str());
         SetCurrentDirectoryW(oldCwd);
-        DeleteFileW((installed + L"\\smatchet_tool.bat").c_str());
-        DeleteFileW((planted + L"\\smatchet_tool.bat").c_str());
-        RemoveDirectoryW(installed.c_str());
-        RemoveDirectoryW(planted.c_str());
-        RemoveDirectoryW(root.c_str());
-        REQUIRE(ready);
+        REQUIRE(moved);
         REQUIRE(plain.has_value());
         CHECK(plain.value().stdoutText.find("installed [a;b,c=d] [e f]") != std::string::npos);
         CHECK_FALSE(meta.has_value());
+    }
+
+    TEST_CASE("a batch file runs from a folder with special characters in its name") {
+        for (const wchar_t* name : {L"R&D", L"a & echo.b", L"a^b", L"hey! you!", L"!PATH!", L"tools (1)", L"a) b(",
+                                    L"a;b,c=d", L"a 'b' `c", L"@a ~b"}) {
+            const BatchFolder tool(name, "@echo ran [%~1] [%~2] [%~3]\r\n@exit /b 7\r\n");
+            const std::string batch = tool.File();
+            CAPTURE(batch);
+            REQUIRE(tool.ready);
+            SubprocessCapture::CaptureOptions opts;
+            opts.timeoutMs = 10000;
+            opts.args = {"e f", "", "g"};
+            for (const char* ending : {"", " .", "."}) { // Windows drops these
+                opts.argv0 = batch + ending;
+                const Result<SubprocessCapture::CaptureResult> run = SubprocessCapture::Run(opts);
+                REQUIRE(run.has_value());
+                CHECK(run.value().stdoutText == "ran [e f] [] [g]\r\n");
+                CHECK(run.value().stderrText == "");
+                CHECK(run.value().exitCode == 7);
+            }
+        }
+    }
+
+    TEST_CASE("a batch file is refused when cmd.exe would act on its path, or when it is missing") {
+        for (const wchar_t* name : {L"100%", L"%TEMP%"}) {
+            const BatchFolder tool(name, "@echo ran\r\n");
+            REQUIRE(tool.ready);
+            SubprocessCapture::CaptureOptions opts;
+            opts.timeoutMs = 10000;
+            opts.argv0 = tool.File();
+            const Result<SubprocessCapture::CaptureResult> run = SubprocessCapture::Run(opts);
+            REQUIRE_FALSE(run.has_value());
+            CHECK(run.error().find("command prompt would act on") != std::string::npos);
+        }
+        const BatchFolder tool(L"missing", "@echo ran\r\n");
+        SubprocessCapture::CaptureOptions opts;
+        opts.timeoutMs = 10000;
+        opts.argv0 = tool.File() + ".bat";
+        const Result<SubprocessCapture::CaptureResult> run = SubprocessCapture::Run(opts);
+        REQUIRE_FALSE(run.has_value());
+        CHECK(run.error().find("could not find") != std::string::npos);
     }
 #endif
 }
