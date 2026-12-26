@@ -46,6 +46,7 @@ key bugreport_persist_pat => bool = false
 key bugreport_relay_key => string = "SmatchetKey"
 key bugreport_relay_url => string = "https://smatchet-bug-report-relay.smatchet.workers.dev/report"
 key bugreport_screenshot_default => bool = true
+key cjk_glyphs => bool = false
 key create_another_issue => bool = false
 key date_compact_relative_threshold_days => int = 21
 key date_format_option => string = "compact"
@@ -232,7 +233,6 @@ key show_secondary_side_bar => bool = false
 key show_status_bar => bool = true
 key show_views_dashboard_window => bool = true
 key single_click_to_edit_grid_cells => bool = true
-key skip_layout_reset_confirm => bool = false
 key status_bar_auto_hide => bool = false
 key theme => string = "ImGuiDefaultDark"
 key ticket_change_monitor_enabled => bool = true

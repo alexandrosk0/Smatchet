@@ -117,8 +117,8 @@ argument users.watchers ticketId => type=string required=yes
 argument view.activate id => type=string required=yes
 argument view.create columns => type=json required=no
 argument view.create fields => type=json required=no
-argument view.create jql => type=string required=no
-argument view.create name => type=string required=yes
+argument view.create jql => type=string required=no maxLen=32767
+argument view.create name => type=string required=yes maxLen=1024
 argument view.create triggerSync => type=bool required=no default=false
 argument view.delete id => type=string required=yes
 argument view.get id => type=string required=yes
@@ -134,8 +134,8 @@ argument view.set_column_width key => type=string required=yes
 argument view.set_column_width width => type=number required=yes
 argument view.update columns => type=json required=no
 argument view.update fields => type=json required=no
-argument view.update jql => type=string required=no
-argument view.update name => type=string required=no
+argument view.update jql => type=string required=no maxLen=32767
+argument view.update name => type=string required=no maxLen=1024
 command app.about.open => category=app flags=[idempotent,asyncSafe]
 command app.bug_report.open => category=app flags=[idempotent,asyncSafe]
 command app.check_updates => category=app flags=[asyncSafe]
