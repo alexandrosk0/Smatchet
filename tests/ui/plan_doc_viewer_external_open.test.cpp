@@ -52,6 +52,17 @@ template <typename Pred> bool YieldUntil(ImGuiTestContext* ctx, Pred pred, int m
     return false;
 }
 
+// The history entries whose text names `text`. Once frames run, a background sync can add toasts of its own.
+std::vector<ToastHistoryEntry> HistoryNaming(const std::string& text) {
+    std::vector<ToastHistoryEntry> found;
+    for (const ToastHistoryEntry& entry : SmatchetToastManager::Instance().History()) {
+        if (entry.Message.find(text) != std::string::npos) {
+            found.push_back(entry);
+        }
+    }
+    return found;
+}
+
 // True once a top-level window with `title` exists and is Active (Begin()
 // returned true this frame, so its children were submitted).
 bool WindowIsLive(const char* title) {
@@ -238,12 +249,8 @@ void RegisterDropThroughSeamUnclaimed(ImGuiTestEngine* engine) {
         ctx->Yield(2);
 
         IM_CHECK_NO_RET(g_ui.showPlanDocViewer);
-        // The .txt was not opened. Only that notice is counted: frames ran, so a background sync retry can add its own.
-        int notices = 0;
-        for (const ToastHistoryEntry& entry : toasts.History()) {
-            notices += entry.Message.find("1 of 2") != std::string::npos ? 1 : 0;
-        }
-        IM_CHECK_EQ_NO_RET(notices, 1);
+        // The .txt was not opened.
+        IM_CHECK_EQ_NO_RET(static_cast<int>(HistoryNaming("1 of 2").size()), 1);
         g_ui.showPlanDocViewer = false;
         toasts.DismissAllLive();
         ctx->Yield();
@@ -259,15 +266,12 @@ void RegisterDropUnreadableIsForgotten(ImGuiTestEngine* engine) {
         std::vector<std::string> dropped;
         dropped.push_back("/smatchet-uitest-no-such-dir/missing_doc.md");
         smatchet::PlanDocViewerOpenDroppedPaths(g_ui, dropped);
-        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return !toasts.History().empty(); }));
-        if (!toasts.History().empty()) {
-            const ToastHistoryEntry& entry = toasts.History().back();
-            IM_CHECK_NO_RET(entry.Type == ToastType::Warning);
-            IM_CHECK_NO_RET(entry.Message.find("missing_doc.md") != std::string::npos);
-        }
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !HistoryNaming("missing_doc.md").empty(); }));
         // The row is gone, so nothing reads it again: no second warning.
         ctx->Yield(30);
-        IM_CHECK_EQ_NO_RET(static_cast<int>(toasts.History().size()), 1);
+        const std::vector<ToastHistoryEntry> warnings = HistoryNaming("missing_doc.md");
+        IM_CHECK_EQ_NO_RET(static_cast<int>(warnings.size()), 1);
+        IM_CHECK_NO_RET(!warnings.empty() && warnings.front().Type == ToastType::Warning);
         g_ui.showPlanDocViewer = false;
         toasts.DismissAllLive();
         ctx->Yield();
@@ -288,7 +292,7 @@ void RegisterDropUnreadableThenReadable(ImGuiTestEngine* engine) {
         const std::string missing = "/smatchet-uitest-no-such-dir/missing_first.md";
         smatchet::PlanDocViewerOpenDroppedPaths(g_ui, {missing, mdPath});
         IM_CHECK_STR_EQ_NO_RET(smatchet::PlanDocViewerSelectedPathForTest().c_str(), missing.c_str());
-        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return !toasts.History().empty(); }));
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !HistoryNaming("missing_first.md").empty(); }));
         IM_CHECK_STR_EQ_NO_RET(smatchet::PlanDocViewerSelectedPathForTest().c_str(), mdPath.c_str());
         g_ui.showPlanDocViewer = false;
         toasts.DismissAllLive();
