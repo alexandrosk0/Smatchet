@@ -111,7 +111,11 @@ field:
 | Backend | Parent source | Children query |
 |---|---|---|
 | Jira | The `parent` field. When it is absent (classic projects, some issue types) the inward **is part of** issue link is used as a fallback. | JQL `parent in (...)`. |
-| Plane, GitHub Issues, Linear | No parent field is mapped today, so the toggles have no effect on those backends. | Not implemented. |
+| Linear | The parent issue, in whatever team it is. | The issues whose parent is one of the given ones, 50 parents per request. At most 2,500 sub-issues are read for each 50 parents; a longer list is reported in the sync summary, and cached rows stay. |
+| Plane, GitHub Issues | No parent field is mapped today, so the toggles have no effect on those backends. | Not implemented. |
+
+A new issue with a parent (a pasted or imported row, or a row that copies its parent from the one above) is created
+under it on Jira, Plane and Linear. Changing the parent of an existing issue works on Jira only.
 
 ## Related
 

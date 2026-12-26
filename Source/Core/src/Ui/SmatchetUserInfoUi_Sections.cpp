@@ -310,10 +310,7 @@ void SmatchetUserInfoUi::drawIssueKeyContextMenu(AppController& app, UiDrawSessi
         }
     }
     if (ImGui::MenuItem("Open in browser")) {
-        const std::string url = !issueUrl.empty() ? issueUrl : app.BuildIssueBrowseUrl(d.cfg, issueKey);
-        if (!url.empty()) {
-            app.OpenUrl(url);
-        }
+        app.OpenUrl(!issueUrl.empty() ? issueUrl : app.BuildIssueBrowseUrl(d.cfg, issueKey));
     }
     if (ImGui::MenuItem("Copy key")) {
         ImGui::SetClipboardText(issueKey.c_str());

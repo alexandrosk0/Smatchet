@@ -31,8 +31,15 @@ void ResolveOwnerRepo(const TrackerConfig& cfg, const std::string& projectScope,
     }
 }
 
+/// The error for a 200 answer that is not the list it should be. An empty list would read as "no groups".
+TrackerError UnreadableList(const char* what, const std::string& reason) {
+    LOG_WARN("GitHubClient: %s: unreadable answer: %s", what, reason.c_str());
+    return TrackerErrorParse(std::string("GitHub ") + what + ": the answer cannot be read: " + reason);
+}
+
 } // namespace
 
+// SMATCHET_DEVIATION(rule=duplication; reason=same ITrackerActivity signature and opening guards as JiraClient, an independent client; owner=tracker; revisit=never)
 Result<std::vector<TrackerActivityEntry>, TrackerError>
 GitHubClient::FetchUserActivity(const TrackerConfig& cfg, const std::string& accountId, const std::string& dayFrom,
                                 const std::string& dayTo, const std::string& projectScope,
@@ -124,12 +131,10 @@ Result<std::vector<std::string>, TrackerError> GitHubClient::FetchUserGroupNames
         std::string parseErr;
         const auto teams = smatchet::json_safe::ParseBounded(resp.text, parseErr);
         if (!parseErr.empty()) {
-            LOG_WARN("GitHubClient: org teams parse error: %s", parseErr.c_str());
-            return GroupsResult::Ok(std::move(outGroupNames));
+            return GroupsResult::Err(UnreadableList("org teams", parseErr));
         }
         if (!teams.is_array()) {
-            LOG_WARN("GitHubClient: org teams: expected array, body=%s", RedactHttpBodyForLog(resp.text).c_str());
-            return GroupsResult::Ok(std::move(outGroupNames));
+            return GroupsResult::Err(UnreadableList("org teams", "expected array."));
         }
         const int kMaxTeamChecks =
             smatchet::limits::Get().GitHubActivityMaxTeamChecks; // one membership probe per team — sanity bound
@@ -157,8 +162,7 @@ Result<std::vector<std::string>, TrackerError> GitHubClient::FetchUserGroupNames
             }
         }
     } catch (const std::exception& ex) {
-        LOG_WARN("GitHubClient: org teams parse error: %s", ex.what());
-        return GroupsResult::Ok(std::move(outGroupNames));
+        return GroupsResult::Err(UnreadableList("org teams", ex.what()));
     }
     return GroupsResult::Ok(std::move(outGroupNames));
 }
@@ -191,28 +195,27 @@ Result<std::vector<TrackerUser>, TrackerError> GitHubClient::FetchGroupMembers(c
         std::string parseErr;
         const auto teams = smatchet::json_safe::ParseBounded(teamsResp.text, parseErr);
         if (!parseErr.empty()) {
-            LOG_WARN("GitHubClient: org teams parse error: %s", parseErr.c_str());
-            return MembersResult::Ok(std::move(outMembers));
+            return MembersResult::Err(UnreadableList("org teams", parseErr));
+        }
+        if (!teams.is_array()) {
+            return MembersResult::Err(UnreadableList("org teams", "expected array."));
         }
         const std::string wanted = ToLowerAsciiCopy(groupName);
-        if (teams.is_array()) {
-            for (const auto& team : teams) {
-                if (!team.is_object()) {
-                    continue;
-                }
-                const std::string name =
-                    team.contains("name") && team["name"].is_string() ? team["name"].get<std::string>() : std::string();
-                const std::string teamSlug =
-                    team.contains("slug") && team["slug"].is_string() ? team["slug"].get<std::string>() : std::string();
-                if (ToLowerAsciiCopy(name) == wanted || ToLowerAsciiCopy(teamSlug) == wanted) {
-                    slug = teamSlug;
-                    break;
-                }
+        for (const auto& team : teams) {
+            if (!team.is_object()) {
+                continue;
+            }
+            const std::string name =
+                team.contains("name") && team["name"].is_string() ? team["name"].get<std::string>() : std::string();
+            const std::string teamSlug =
+                team.contains("slug") && team["slug"].is_string() ? team["slug"].get<std::string>() : std::string();
+            if (ToLowerAsciiCopy(name) == wanted || ToLowerAsciiCopy(teamSlug) == wanted) {
+                slug = teamSlug;
+                break;
             }
         }
     } catch (const std::exception& ex) {
-        LOG_WARN("GitHubClient: org teams parse error: %s", ex.what());
-        return MembersResult::Ok(std::move(outMembers));
+        return MembersResult::Err(UnreadableList("org teams", ex.what()));
     }
     if (slug.empty()) {
         return MembersResult::Ok(std::move(outMembers));
@@ -229,23 +232,22 @@ Result<std::vector<TrackerUser>, TrackerError> GitHubClient::FetchGroupMembers(c
         std::string parseErr;
         const auto members = smatchet::json_safe::ParseBounded(resp.text, parseErr);
         if (!parseErr.empty()) {
-            LOG_WARN("GitHubClient: team members parse error: %s", parseErr.c_str());
-            return MembersResult::Ok(std::move(outMembers));
+            return MembersResult::Err(UnreadableList("team members", parseErr));
         }
-        if (members.is_array()) {
-            for (const auto& member : members) {
-                if (!member.is_object() || !member.contains("login") || !member["login"].is_string()) {
-                    continue;
-                }
-                TrackerUser u;
-                u.AccountId = member["login"].get<std::string>();
-                u.DisplayName = u.AccountId; // GitHub member list carries logins only
-                outMembers.push_back(std::move(u));
+        if (!members.is_array()) {
+            return MembersResult::Err(UnreadableList("team members", "expected array."));
+        }
+        for (const auto& member : members) {
+            if (!member.is_object() || !member.contains("login") || !member["login"].is_string()) {
+                continue;
             }
+            TrackerUser u;
+            u.AccountId = member["login"].get<std::string>();
+            u.DisplayName = u.AccountId; // GitHub member list carries logins only
+            outMembers.push_back(std::move(u));
         }
     } catch (const std::exception& ex) {
-        LOG_WARN("GitHubClient: team members parse error: %s", ex.what());
-        return MembersResult::Ok(std::move(outMembers));
+        return MembersResult::Err(UnreadableList("team members", ex.what()));
     }
     return MembersResult::Ok(std::move(outMembers));
 }

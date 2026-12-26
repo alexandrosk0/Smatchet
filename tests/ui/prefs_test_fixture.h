@@ -16,7 +16,13 @@
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
+#include "AppController.h"
 #include "SmatchetUiSession.h"
+#if defined(SMATCHET_WITH_MCP)
+#include "McpServerStatus.h"
+#include "PluginHost.h"
+#include "SmatchetDefaults.h"
+#endif
 
 #include "imgui.h"
 #include "imgui_internal.h" // ImGuiWindow, FindWindowByName
@@ -69,6 +75,30 @@ inline bool OpenPreferences(ImGuiTestContext* ctx) {
         g_ui.requestPreferencesFocus = true;
         return WindowIsLive("Preferences");
     });
+}
+
+// The window's save (the modal's Save & Sync button, Ctrl+S) re-applies the MCP settings to the
+// plugin host. This spawned app serves the test driver over an MCP server the command line forced
+// on, which the profile's config knows nothing about; re-applying that config as it stands would
+// stop the server the whole run is driven through. Describe the running server in the config
+// first, so the re-apply finds nothing to change. Only while the window is closed: it loads its
+// MCP buffers from cfg on open, and an open window would read the change as an unsaved MCP edit.
+inline void DescribeLiveMcpServerInConfig(const AppController* app) {
+#if defined(SMATCHET_WITH_MCP)
+    g_ui.cfg.McpEnabled = false;
+    const PluginHost* host = app->RuntimePluginHost();
+    if (host == nullptr) {
+        return;
+    }
+    const McpServerStatus status = host->GetMcpServerStatus();
+    if (status.PluginRegistered) {
+        g_ui.cfg.McpEnabled = true;
+        g_ui.cfg.McpPort = status.ListenPort;
+        g_ui.cfg.McpAllowRemote = status.BindHost == SmatchetDefaults::Mcp::kBindAny;
+    }
+#else
+    (void)app;
+#endif
 }
 
 } // namespace prefs_test

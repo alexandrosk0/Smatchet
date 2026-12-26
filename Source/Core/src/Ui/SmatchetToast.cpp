@@ -136,6 +136,7 @@ void SmatchetToastManager::PushImpl(const std::string& title, const std::string&
                        [&toast](const ToastNotification& live) { return live.Slot == toast.Slot; })) {
         ++toast.Slot;
     }
+    toast.Serial = ++m_lastSerial;
     m_toasts.push_back(std::move(toast));
     // Bound the live stack: sticky error toasts never expire, so a burst of failures
     // (e.g. one toast per failed bulk edit) would otherwise pile past the viewport top
@@ -362,9 +363,27 @@ struct ToastHit {
     bool Hovered = false;
     bool CloseHovered = false;
     bool BodyClicked = false;
+    bool CloseClicked = false; // the body click was on the close cross
     bool UndoHovered = false;
     bool UndoClicked = false;
 };
+
+// Call right after a toast button: true when it was clicked. `clicked` is ImGui's answer, which wants the mouse over
+// the button at the release. When the toast moved in between, the release counts where the button was pressed.
+// `toast` is the serial: a new toast may take the slot, and so the button id, of a pressed one that is gone.
+bool ToastButtonClicked(bool clicked, bool onClose, std::uint64_t toast, ToastPress& press) {
+    const ImGuiID item = ImGui::GetItemID();
+    if (ImGui::IsItemActivated()) {
+        press.Item = item;
+        press.Toast = toast;
+        press.Min = ImGui::GetItemRectMin();
+        press.Max = ImGui::GetItemRectMax();
+        press.OnClose = onClose;
+    }
+    return clicked ||
+           (press.Item == item && press.Toast == toast && ImGui::IsItemDeactivated() &&
+            ImGui::IsMouseReleased(ImGuiMouseButton_Left) && ImGui::IsMouseHoveringRect(press.Min, press.Max, false));
+}
 
 // Input CAPTURE (P2-H6): the visuals paint on the foreground draw list, but hit-testing goes through a
 // real (invisible) ImGui window pinned over the toast rect and brought to the display front — so a
@@ -373,7 +392,8 @@ struct ToastHit {
 // is a second invisible button over the body; the body allows the overlap, so the button takes the
 // click.
 ToastHit HitTestToast(const std::string& windowName, const ImVec2& pos, const ImVec2& size, const ImVec2& closeMin,
-                      const ImVec2& closeMax, const ToastUndoButton& undo, std::uint64_t undoId) {
+                      const ImVec2& closeMax, const ToastUndoButton& undo, const ToastNotification& toast,
+                      ToastPress& press) {
     ToastHit hit;
     ImGui::SetNextWindowPos(pos);
     ImGui::SetNextWindowSize(size);
@@ -390,18 +410,26 @@ ToastHit HitTestToast(const std::string& windowName, const ImVec2& pos, const Im
         if (undo.Present) {
             ImGui::SetNextItemAllowOverlap();
         }
-        hit.BodyClicked = ImGui::InvisibleButton("body", size);
+        const bool overClose = ImGui::IsMouseHoveringRect(closeMin, closeMax, false);
+        const bool bodyClicked = ImGui::InvisibleButton("body", size);
         hit.Hovered = ImGui::IsItemHovered();
+        hit.BodyClicked = ToastButtonClicked(bodyClicked, overClose, toast.Serial, press);
+        // A toast that moved may have taken its cross away from the mouse, or put it there: go by the press then.
+        const ImVec2 bodyMin = ImGui::GetItemRectMin();
+        const bool moved = bodyMin.x != press.Min.x || bodyMin.y != press.Min.y;
+        hit.CloseClicked = hit.BodyClicked && (moved ? press.OnClose : overClose);
         if (undo.Present) {
             ImGui::SetCursorScreenPos(undo.Min);
             // By undo id too: a slot is reused, and a press on one toast's Undo must not end as another's.
-            ImGui::PushID(std::to_string(undoId).c_str());
-            hit.UndoClicked = ImGui::InvisibleButton("undo", ImVec2(undo.Max.x - undo.Min.x, undo.Max.y - undo.Min.y));
+            ImGui::PushID(std::to_string(toast.UndoId).c_str());
+            const bool undoClicked =
+                ImGui::InvisibleButton("undo", ImVec2(undo.Max.x - undo.Min.x, undo.Max.y - undo.Min.y));
+            hit.UndoClicked = ToastButtonClicked(undoClicked, false, toast.Serial, press);
             hit.UndoHovered = ImGui::IsItemHovered();
             ImGui::PopID();
             hit.Hovered = hit.Hovered || hit.UndoHovered;
         }
-        hit.CloseHovered = hit.Hovered && ImGui::IsMouseHoveringRect(closeMin, closeMax, false);
+        hit.CloseHovered = hit.Hovered && overClose;
         if (hit.Hovered) {
             ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         }
@@ -486,16 +514,16 @@ void SmatchetToastManager::Render() {
         ImVec2 closeMax(closeMin.x + closeSize, closeMin.y + closeSize);
         const ToastUndoButton undoButton = LayoutToastUndoButton(t.UndoId != 0, rectMax);
         const ToastHit hit = HitTestToast(HitWindowName(static_cast<std::size_t>(i)), pos,
-                                          ImVec2(toastWidth, toastHeight), closeMin, closeMax, undoButton, t.UndoId);
+                                          ImVec2(toastWidth, toastHeight), closeMin, closeMax, undoButton, t, m_press);
         const bool hovered = hit.Hovered;
         const bool closeHovered = hit.CloseHovered;
         if (hit.UndoClicked) {
             undoIndex = i;
         } else if (hit.BodyClicked) {
-            if ((t.Type == ToastType::Error || t.OpenCenterOnClick) && !closeHovered) {
+            if ((t.Type == ToastType::Error || t.OpenCenterOnClick) && !hit.CloseClicked) {
                 m_openCenterRequested = true;
             }
-            if (t.RunRowActionOnClick && !closeHovered) {
+            if (t.RunRowActionOnClick && !hit.CloseClicked) {
                 clickAction = t.RowAction;
             }
             dismissIndex = i;

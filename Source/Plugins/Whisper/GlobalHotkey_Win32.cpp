@@ -86,7 +86,10 @@ struct GlobalHotkey_Win32::Impl {
 
     HHOOK hook = nullptr;
     HWND messageWindow = nullptr;
-    DWORD threadId = 0;
+    // Set by the hook thread once it can receive messages; 0 before that.
+    std::atomic<DWORD> threadId{0};
+    // Tells a hook thread that is not that far yet to end instead of starting.
+    std::atomic<bool> stop{false};
     std::thread thread;
 
     std::atomic<bool> registered{false};
@@ -263,8 +266,23 @@ bool EnsureMessageWindowClass() {
     return s_ok;
 }
 
+// See SetHookThreadDelayForTests.
+std::atomic<long long>& HookThreadDelayMs() {
+    static std::atomic<long long> s{0};
+    return s;
+}
+
 void HookThreadMain(GlobalHotkey_Win32::Impl* impl) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(HookThreadDelayMs().load()));
+    // A thread has no message queue until it asks for one, and a WM_QUIT posted before that is lost.
+    MSG probe;
+    PeekMessageW(&probe, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
+    // Published first, checked second; StopHookThread does the reverse. So this thread sees `stop`, or WM_QUIT reaches
+    // its queue. Both atomics keep the default (sequentially consistent) order for that.
     impl->threadId = GetCurrentThreadId();
+    if (impl->stop) {
+        return;
+    }
 
     auto signalStartup = [impl](const std::string& err) {
         {
@@ -332,6 +350,19 @@ void HookThreadMain(GlobalHotkey_Win32::Impl* impl) {
     impl->registered.store(false, std::memory_order_release);
 }
 
+// Ends the hook thread, however far it has come, and waits for it.
+void StopHookThread(GlobalHotkey_Win32::Impl& impl) {
+    impl.stop = true;
+    const DWORD tid = impl.threadId;
+    if (tid != 0) {
+        PostThreadMessageW(tid, WM_QUIT, 0, 0);
+    }
+    if (impl.thread.joinable()) {
+        impl.thread.join();
+    }
+    impl.threadId = 0;
+}
+
 } // namespace
 
 bool GlobalHotkey_Win32::RegisterOsHook(const hotkey::Hotkey& hk, PressCallback onPress, ReleaseCallback onRelease,
@@ -369,6 +400,7 @@ bool GlobalHotkey_Win32::RegisterOsHook(const hotkey::Hotkey& hk, PressCallback 
         impl_->startupDone = false;
         impl_->startupError.clear();
     }
+    impl_->stop = false;
 
     impl_->thread = std::thread(HookThreadMain, impl_.get());
 
@@ -378,24 +410,14 @@ bool GlobalHotkey_Win32::RegisterOsHook(const hotkey::Hotkey& hk, PressCallback 
     std::unique_lock<std::mutex> lk(impl_->startupMutex);
     if (!impl_->startupCv.wait_for(lk, std::chrono::seconds(2), [this]() { return impl_->startupDone; })) {
         outError = "hotkey worker thread did not initialise within 2s";
-        // Force the worker to exit so the destructor doesn't deadlock on join.
-        if (impl_->threadId != 0) {
-            PostThreadMessageW(impl_->threadId, WM_QUIT, 0, 0);
-        }
         lk.unlock();
-        if (impl_->thread.joinable()) {
-            impl_->thread.join();
-        }
-        impl_->threadId = 0;
+        StopHookThread(*impl_);
         return false;
     }
     if (!impl_->startupError.empty()) {
         outError = impl_->startupError;
         lk.unlock();
-        if (impl_->thread.joinable()) {
-            impl_->thread.join();
-        }
-        impl_->threadId = 0;
+        StopHookThread(*impl_);
         return false;
     }
     return true;
@@ -405,14 +427,7 @@ void GlobalHotkey_Win32::UnregisterOsHook() {
     if (!impl_) {
         return;
     }
-    const DWORD tid = impl_->threadId;
-    if (tid != 0) {
-        PostThreadMessageW(tid, WM_QUIT, 0, 0);
-    }
-    if (impl_->thread.joinable()) {
-        impl_->thread.join();
-    }
-    impl_->threadId = 0;
+    StopHookThread(*impl_);
     impl_->pressed.store(false, std::memory_order_release);
     impl_->onPress = PressCallback();
     impl_->onRelease = ReleaseCallback();
@@ -420,6 +435,10 @@ void GlobalHotkey_Win32::UnregisterOsHook() {
 
 bool GlobalHotkey_Win32::IsOsHookRegistered() const noexcept {
     return impl_ && impl_->registered.load(std::memory_order_acquire);
+}
+
+void GlobalHotkey_Win32::SetHookThreadDelayForTests(std::chrono::milliseconds delay) {
+    HookThreadDelayMs().store(delay.count());
 }
 
 #else // !_WIN32
@@ -440,6 +459,8 @@ void GlobalHotkey_Win32::UnregisterOsHook() {}
 
 // cppcheck-suppress functionStatic
 bool GlobalHotkey_Win32::IsOsHookRegistered() const noexcept { return false; }
+
+void GlobalHotkey_Win32::SetHookThreadDelayForTests(std::chrono::milliseconds /*delay*/) {}
 
 #endif // _WIN32
 

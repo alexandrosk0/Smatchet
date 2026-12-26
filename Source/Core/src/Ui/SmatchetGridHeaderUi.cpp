@@ -25,6 +25,7 @@
 #include "Ui/SmatchetInlineError.h"
 #include "Ui/SmatchetAutocompleteUi.h"
 #include "Ui/SmatchetInput.h"
+#include "Ui/SmatchetUnsavedQuery.h"
 #include "Ui/SmatchetViewSwitchTooltip.h"
 #include "SmatchetImGuiFonts.h"
 
@@ -394,6 +395,17 @@ void ClearGridSearchRejection(GridPane& pane) {
     pane.gridSearchRejectWatch.Armed = false;
 }
 
+// The box was emptied by Clear or Esc: the answer to its last apply goes with the text, and so does the query that
+// apply put on the view, unless something else has replaced or saved it since. The view is re-run after the pane
+// loop, like the Enter that applied it.
+void NoteGridSearchCleared(UiDrawSession& d, GridPane& pane) {
+    ClearGridSearchRejection(pane);
+    if (GridSearchClearRevertsQuery(d, pane)) {
+        d.paneDeferredActionPaneId = pane.id;
+        d.paneDeferredActionKind = UiDrawSession::PaneDeferredActionKind::GridSearchRevert;
+    }
+}
+
 // Re-validates the box's text only when it, the pane's backend or its field catalog changed since the last check.
 // A steady-state frame compares three keys and runs nothing. Only text that reads as a query is validated: plain
 // words and a key never reach the tracker as a query.
@@ -503,7 +515,7 @@ void HandleGridSearchEscape(UiDrawSession& d, GridPane& pane, bool ownsAcp) {
         return;
     }
     if (SmatchetInput::ClearSearchOnEscape(pane.gridSearchInputId, pane.gridSearchBuf)) {
-        ClearGridSearchRejection(pane); // the answer was about the text Esc just cleared
+        NoteGridSearchCleared(d, pane);
     }
 }
 
@@ -721,7 +733,14 @@ void DrawGridSearchBox(const AppController& app, UiDrawSession& d, GridPane& pan
         ImGui::SameLine();
         if (ImGui::Button("Clear")) {
             pane.gridSearchBuf[0] = '\0';
-            ClearGridSearchRejection(pane);
+            NoteGridSearchCleared(d, pane);
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("%s", GridSearchClearRevertsQuery(d, pane)
+                                        ? SmatchetLocalization::T("gridsearch.clear_tip_revert",
+                                                                  "Empty the box and go back to the view's saved "
+                                                                  "query (Esc in the box)")
+                                        : SmatchetLocalization::T("gridsearch.clear_tip", "Empty the box (Esc in it)"));
         }
     }
 }
@@ -799,8 +818,12 @@ void DrawHeaderViewToolbar(AppController& app, UiDrawSession& d, ViewDefinition*
         const std::string recentsScope = smatchet::recents::MakeScopeKey(app.PaneCacheBackendKey(pane.id), "view");
         const smatchet::dropdown::Event ev =
             smatchet::dropdown::DrawBody(items, smatchet::dropdown::SingleSelect(recentsScope));
+        // The view the pane already shows: picking it is no switch, and must not drop an unsaved query.
+        const bool samePick = headerViewIsPanesOwn && activeViewForGrid->Id == ev.Id;
         // `items` points into the store Activate may change: nothing reads it past this line.
-        if (ev.Kind == smatchet::dropdown::EventKind::Picked && viewState.Activate(ev.Id)) {
+        if (ev.Kind == smatchet::dropdown::EventKind::Picked && !samePick && viewState.Find(ev.Id) != nullptr) {
+            SmatchetViewsDashboardUiDetail::DropUnsavedQuery(app, d, viewState);
+            viewState.Activate(ev.Id);
             activeViewForGrid = viewState.GetActiveViewMutable();
             if (activeViewForGrid) {
                 d.cfg.JqlQuery = activeViewForGrid->Jql;

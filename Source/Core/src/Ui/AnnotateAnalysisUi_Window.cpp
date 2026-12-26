@@ -21,6 +21,7 @@
 #include "Ui/P4vLaunch.h"
 #include "Ui/PendingActionSubmitAsync.h"
 #include "Ui/SmatchetDialogScope.h"
+#include "Ui/SmatchetInput.h"
 #include "Ui/SmatchetSubmitKeys.h"
 #include "Ui/SmatchetTheme.h"
 #include "Ui/SmatchetToolWindowLayout.h"
@@ -207,7 +208,9 @@ void DrawCallstackProcessControls(AnnotateDrawCtx& ctx) {
         "and copies the result into this field.");
     ImGui::SameLine();
     ImGui::SetNextItemWidth(100.f);
-    if (ImGui::InputText("##before_cl_optional", State().atClBuf, sizeof(State().atClBuf))) {
+    if (SmatchetInput::TextBuf("##before_cl_optional", State().atClBuf, sizeof(State().atClBuf),
+                               SmatchetInput::ReplaceValueOptions())
+            .edited) {
         AbandonBeforeClResolve(); // a typed changelist wins over a day still being looked up
     }
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {

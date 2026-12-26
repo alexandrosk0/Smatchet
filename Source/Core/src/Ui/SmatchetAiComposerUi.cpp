@@ -127,12 +127,12 @@ float SlashListHeight() {
     return ImGui::GetTextLineHeightWithSpacing() * static_cast<float>(rows) + ImGui::GetStyle().WindowPadding.y * 2.0f;
 }
 
-const char* NoteLabel(Note note) {
+const char* NoteLabel(const UiDrawSession& d, Note note) {
     if (note == Note::QueueFull) {
         return SmatchetLocalization::T("ai.queue.full", "Only one message can wait. Cancel it, or wait for the reply.");
     }
-    return SmatchetLocalization::T("ai.slash.clear_busy",
-                                   "A reply is coming in. Stop it (Esc) or wait for it before clearing.");
+    const char* const refusal = AiComposerClearRefusal(d);
+    return refusal != nullptr ? refusal : "";
 }
 
 /// The first line of the waiting message, shortened.
@@ -328,7 +328,7 @@ float AiComposerBeginFrame(UiDrawSession& d) {
     if (s_box.QueueHeld && d.assistantInputBuf.empty()) {
         AiComposerGiveBackQueued(d); // there is room now
     }
-    const bool noteOver = s_box.Shown == Note::QueueFull ? s_box.Queued.empty() : !d.assistantInFlight;
+    const bool noteOver = s_box.Shown == Note::QueueFull ? s_box.Queued.empty() : AiComposerClearRefusal(d) == nullptr;
     if (noteOver || s_box.NoteText != d.assistantInputBuf) {
         s_box.Shown = Note::None;
     }
@@ -347,7 +347,7 @@ void AiComposerDrawRows(UiDrawSession& d) {
     }
     if (s_box.Shown != Note::None) {
         ImGui::AlignTextToFramePadding();
-        ImGui::TextUnformatted(NoteLabel(s_box.Shown));
+        ImGui::TextUnformatted(NoteLabel(d, s_box.Shown));
     }
     if (s_box.Slash.IsCommand) {
         DrawSlashList();
@@ -399,7 +399,7 @@ bool AiComposerRunSlashCommand(UiDrawSession& d, bool enterPressed) {
         AiComposerSetText(d, "/model ");
         return true;
     }
-    if (row.Kind == AiSlashKind::Clear && d.assistantInFlight) {
+    if (row.Kind == AiSlashKind::Clear && AiComposerClearRefusal(d) != nullptr) {
         AiComposerNoteClearBusy(d); // same rule as the header's Clear button
         return true;
     }
@@ -411,8 +411,6 @@ bool AiComposerRunSlashCommand(UiDrawSession& d, bool enterPressed) {
     AiComposerSetText(d, std::string());
     return true;
 }
-
-bool AiComposerClearPending() { return s_box.ClearRequested; }
 
 bool AiComposerTakeClearRequest() {
     const bool requested = s_box.ClearRequested;
@@ -432,6 +430,17 @@ bool AiComposerTakeEsc() {
         s_box.Slash = AiSlashList();
     }
     return true;
+}
+
+const char* AiComposerClearRefusal(const UiDrawSession& d) {
+    if (d.assistantInFlight) {
+        return SmatchetLocalization::T("ai.slash.clear_busy",
+                                       "A reply is coming in. Stop it (Esc) or wait for it before clearing.");
+    }
+    if (!d.assistantHistoryHydrated) {
+        return SmatchetLocalization::T("ai.slash.clear_loading", "The saved conversation is still loading.");
+    }
+    return nullptr;
 }
 
 void AiComposerNoteClearBusy(const UiDrawSession& d) { ShowNote(d, Note::ClearBusy); }

@@ -62,6 +62,7 @@ void AppController::OpenUrl(const std::string& url) const { TryOpenUrl(url); }
 
 bool AppController::TryOpenUrl(const std::string& url) const {
     if (url.empty()) {
+        ExternalUrlOpen::NotifyNoLink("AppController::OpenUrl");
         return false;
     }
     // The shared policy (ExternalUrlPolicyPure.h) allows only http(s) and mailto, parsed strictly; a refusal is
