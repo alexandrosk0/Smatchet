@@ -8,12 +8,16 @@
 //   closes, and the description is there on the next open (issue #3236), as after Cancel.
 //   - Report a Bug: Ctrl+Enter submits once, and not without a description or while a report is being sent.
 //   - A held Esc closes one window, not the one beneath it too.
+// And one placement rule of the same window:
+//   - Annotate opens whole inside the work area, also when its saved place is partly outside it.
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
 #include "Commands/Scenarios/UiTestScenario.h" // SmatchetActiveUiTestAppController
 #include "SmatchetUiSession.h"
+#include "Ui/SmatchetDockNodeIds.h"
 #include "Ui/SmatchetToast.h" // DismissAllLive
+#include "Ui/SmatchetUI.h"    // SmatchetUI_ResetLayoutToDefault
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -138,6 +142,93 @@ void RegisterAnnotateEscKeepsCallstack(ImGuiTestEngine* engine) {
         ctx->KeyCharsReplace("");
         ctx->Yield(2);
         g_ui.showAnnotateAnalysis = false;
+        ctx->Yield(2);
+    };
+}
+
+bool AnnotateIsWholeOnScreen() {
+    const ImGuiWindow* win = ImGui::FindWindowByName(kAnnotateWindow);
+    const ImRect work = static_cast<ImGuiViewportP*>(ImGui::GetMainViewport())->GetWorkRect();
+    return win != nullptr && win->Pos.x >= work.Min.x - 1.0f && win->Pos.y >= work.Min.y - 1.0f &&
+           win->Pos.x + win->Size.x <= work.Max.x + 1.0f && win->Pos.y + win->Size.y <= work.Max.y + 1.0f;
+}
+
+// Closes the floating window at this rect and opens it again, as a start on a smaller display would find it.
+void ReopenAnnotateFrom(ImGuiTestContext* ctx, const ImVec2& pos, const ImVec2& size) {
+    ImGui::SetWindowPos(kAnnotateWindow, pos, ImGuiCond_Always);
+    ImGui::SetWindowSize(kAnnotateWindow, size, ImGuiCond_Always);
+    ctx->Yield(3);
+    IM_CHECK_NO_RET(!AnnotateIsWholeOnScreen()); // left where it was put while it is open
+    g_ui.showAnnotateAnalysis = false;
+    ctx->Yield(3);
+    IM_CHECK_NO_RET(!WindowIsLive(kAnnotateWindow));
+    g_ui.showAnnotateAnalysis = true;
+    IM_CHECK_NO_RET(YieldUntil(ctx, [] { return WindowIsLive(kAnnotateWindow); }));
+    ctx->Yield(3);
+    IM_CHECK_NO_RET(AnnotateIsWholeOnScreen());
+}
+
+void RegisterAnnotateOpensOnScreen(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "WindowEscapeKeys", "Annotate_OpensWholeOnScreen");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        IM_CHECK(SmatchetActiveUiTestAppController() != nullptr);
+        // An earlier test may have closed the bottom slot for good. A window docked to a dead id becomes an orphan
+        // node.
+        const ImGuiID slot = SmatchetDockNodeIds::kBottomPanel;
+        if (ImGui::DockBuilderGetNode(slot) == nullptr) {
+            SmatchetUI_ResetLayoutToDefault(g_ui);
+            IM_CHECK(YieldUntil(ctx, [] { return !g_ui.pendingLayoutReset && g_ui.layoutForceDefaultsFrames == 0; }));
+        }
+        // A second tab keeps the slot alive while Annotate floats.
+        const bool showLog = g_ui.showLogWindow;
+        g_ui.showLogWindow = true;
+        IM_CHECK(YieldUntil(ctx, [] { return WindowIsLive("Log"); }));
+        IM_CHECK(OpenAnnotate(ctx));
+        const ImGuiWindow* win = ImGui::FindWindowByName(kAnnotateWindow);
+        if (win->DockIsActive) {
+            ctx->UndockWindow((std::string("//") + kAnnotateWindow).c_str());
+            ctx->Yield(2);
+        }
+        IM_CHECK(!win->DockIsActive);
+        const ImVec2 pos = win->Pos;
+        const ImVec2 size = win->SizeFull;
+        const ImRect work = static_cast<ImGuiViewportP*>(ImGui::GetMainViewport())->GetWorkRect();
+        const ImVec2 small(400.0f, 300.0f);
+        ReopenAnnotateFrom(ctx, ImVec2(work.Min.x, work.Max.y - 150.0f), small); // hangs below the bottom edge
+        IM_CHECK_NO_RET(ImFabs(win->SizeFull.y - small.y) <= 1.0f);              // moved, not shrunk
+        ReopenAnnotateFrom(ctx, ImVec2(work.Max.x - 150.0f, work.Min.y), small); // past the right edge
+        ReopenAnnotateFrom(ctx, work.Min, ImVec2(work.GetWidth() + 200.0f, work.GetHeight() + 200.0f)); // larger
+
+        // Alone in a floating dock node, as after floating it with another tab and closing that one.
+        const ImGuiID floatingNode = ImGui::DockBuilderAddNode(0, ImGuiDockNodeFlags_None);
+        ImGui::DockBuilderSetNodePos(floatingNode, work.Min);
+        ImGui::DockBuilderSetNodeSize(floatingNode, small);
+        ImGui::DockBuilderDockWindow(kAnnotateWindow, floatingNode);
+        ImGui::DockBuilderFinish(floatingNode);
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(win->DockNode != nullptr && !win->DockIsActive);
+        ReopenAnnotateFrom(ctx, ImVec2(work.Min.x, work.Max.y - 150.0f), small);
+        IM_CHECK_NO_RET(win->DockId == floatingNode);
+        ImGui::DockBuilderDockWindow(kAnnotateWindow, 0);
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(win->DockId == 0);
+
+        ImGui::SetWindowPos(kAnnotateWindow, pos, ImGuiCond_Always);
+        ImGui::SetWindowSize(kAnnotateWindow, size, ImGuiCond_Always);
+        ctx->Yield(2);
+        // Back in its default slot, a reopened Annotate stays docked. Not through OpenAnnotate, which may float it.
+        IM_CHECK(ImGui::DockBuilderGetNode(slot) != nullptr);
+        ImGui::DockBuilderDockWindow(kAnnotateWindow, slot);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [win] { return win->DockIsActive; }));
+        g_ui.showAnnotateAnalysis = false;
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(!WindowIsLive(kAnnotateWindow));
+        g_ui.showAnnotateAnalysis = true;
+        IM_CHECK_NO_RET(YieldUntil(ctx, [win] { return win->DockIsActive; }));
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(win->DockIsActive && win->DockId == slot);
+        g_ui.showAnnotateAnalysis = false;
+        g_ui.showLogWindow = showLog;
         ctx->Yield(2);
     };
 }
@@ -295,6 +386,7 @@ extern "C" void SmatchetRegisterWindowEscapeKeysTests(ImGuiTestEngine* engine) {
     RegisterAnnotateEscHides(engine);
     RegisterAnnotateEscKeepsCallstack(engine);
     RegisterAnnotateDialogs(engine);
+    RegisterAnnotateOpensOnScreen(engine);
     RegisterHeldEscClosesOneWindow(engine);
     RegisterBugReportEscOnEmpty(engine);
     RegisterBugReportEscKeepsText(engine);
