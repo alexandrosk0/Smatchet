@@ -75,7 +75,8 @@ PIDS=()
 # shellcheck disable=SC2329  # called by the EXIT trap
 cleanup() {
     local pid
-    # The whole process group: the worker, its running suite, and anything a suite left behind.
+    # The whole process group: the worker, its running suite and what that started. A command
+    # with a group of its own (`timeout`, `setsid`) is not reached and ends by itself.
     for pid in ${PIDS[@]+"${PIDS[@]}"}; do
         kill -KILL -- "-$pid" 2>/dev/null || true
     done

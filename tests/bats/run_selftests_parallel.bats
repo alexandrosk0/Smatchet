@@ -92,7 +92,7 @@ _headings() {
     [ "$(grep -c '(ran 2 suites instead of one)$' <<<"$output")" -eq 3 ]
 }
 
-@test "a cancelled run has named the hanging suite and leaves nothing behind" {
+@test "a cancelled run has named the hanging suite, stopped it and removed its copies" {
     export HUNG="$BATS_TEST_TMPDIR/hung"
     _suite "$DEV/test-hang.sh" 'echo "$$" > "$HUNG.tmp"; mv "$HUNG.tmp" "$HUNG"; sleep 60; echo "Passed: 1  Failed: 0"'
     bash "$DEV/run-selftests-parallel.sh" --jobs 4 > "$BATS_TEST_TMPDIR/log" 2>&1 3>&- &
