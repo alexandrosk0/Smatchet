@@ -991,6 +991,11 @@ static void RegisterShutdownHandOff(ImGuiTestEngine* engine) {
             edit.BulkJobId = 1;
             g_ui.queuedFieldEdits.push_back(std::move(edit));
         }
+        // The last one as an inline edit whose cell was refreshed while its editor was open.
+        g_ui.queuedFieldEdits.back().OriginalValue = "opened on";
+        g_ui.queuedFieldEdits.back().HasOriginalValue = true;
+        g_ui.queuedFieldEdits.back().ReplacedValue = "refreshed to";
+        g_ui.queuedFieldEdits.back().HasReplacedValue = true;
 
         const auto started = std::chrono::steady_clock::now();
         StashUnsentGridFieldEditsForShutdown(*env.App, g_ui);
@@ -1015,6 +1020,12 @@ static void RegisterShutdownHandOff(ImGuiTestEngine* engine) {
                 break;
             }
         }
+        // The conflict base and the replaced value, which the audit log names, both arrive.
+        IM_CHECK_NO_RET(!handedOff.Waiting.front().HasReplacedValue);
+        const FieldEditCommitRequest& refreshed = handedOff.Waiting.back();
+        IM_CHECK_NO_RET(refreshed.HasOriginalValue && refreshed.HasReplacedValue);
+        IM_CHECK_STR_EQ_NO_RET(refreshed.OriginalValue.c_str(), "opened on");
+        IM_CHECK_STR_EQ_NO_RET(refreshed.ReplacedValue.c_str(), "refreshed to");
     };
 }
 
@@ -1272,6 +1283,33 @@ static void RegisterLabelsAddMode(ImGuiTestEngine* engine) {
         }
         const ToastHistoryEntry* toast = LastToastTitled(BulkToastTitle("Labels"));
         IM_CHECK_NO_RET(toast != nullptr);
+        SelectRows({});
+    };
+}
+
+// BulkFieldEdit/Labels_OffersTheFieldsOwnLabels: a label the tracker lists is offered although no row carries it. Were
+// it missing, Enter would make a new label of the typed part.
+static void RegisterLabelsOfTheField(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Labels_OffersTheFieldsOwnLabels");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        ctx->SetRef(kGridWindow);
+        const std::set<int> rows = EditableRows(2);
+        SelectRows(rows);
+        const std::size_t callsBefore = env.Fake->UpdateIssueFieldsCallCount();
+
+        BULK_REQUIRE(OpenBulkPopup(ctx, "Labels", 2, *rows.begin(), kLabelsKey));
+        PickByTyping(ctx, "omega");
+        IM_CHECK_NO_RET(g_ui.bulkEditPopupRequest.Picked == std::vector<std::string>{"omega-team"});
+
+        ctx->ItemClick(PickCancelRef().c_str());
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(!g_ui.bulkEditPopupRequest.Active);
+        IM_CHECK_NO_RET(env.Fake->UpdateIssueFieldsCallCount() == callsBefore);
         SelectRows({});
     };
 }
@@ -2849,6 +2887,7 @@ extern "C" void SmatchetRegisterBulkFieldEditTests(ImGuiTestEngine* engine) {
     RegisterOpenDropdownTicks(engine);
     RegisterLabelsModeToggle(engine);
     RegisterLabelsAddMode(engine);
+    RegisterLabelsOfTheField(engine);
     RegisterLabelsRemoveMode(engine);
     RegisterLabelsEnterKeepsModal(engine);
     RegisterLabelsEnterNothingTicked(engine);
