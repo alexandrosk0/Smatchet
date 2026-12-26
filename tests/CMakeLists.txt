@@ -2265,6 +2265,7 @@ add_executable(SmatchetTests
     Core/LinearIssueMutationHttp.test.cpp
     # Queues an edit of every field each real client marks editable; the four clients are linked in this block.
     Core/EditableFieldsQueueOffline.test.cpp
+    Core/OfflineReplayJiraReread.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearClient.cpp"
     # JiraClientSiteBinding.test.cpp builds its client through the factory; the four clients it names are linked above.
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/DefaultTrackerBackendFactory.cpp"
