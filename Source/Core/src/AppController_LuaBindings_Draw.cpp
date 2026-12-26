@@ -901,19 +901,19 @@ std::string AppController::ExecuteLuaMcpTool(const std::string& name, const std:
     // (declared AFTER callState so its protected_function members tear down BEFORE the
     // state — the protected_function-before-state invariant). The rebuilt callback is
     // bound to callState; nothing here touches `lua`.
-    sol::state callState;
+    smatchet::lua::LimitedLuaState callState;
     impl_->PrepareFreshLuaState(callState);
     std::vector<smatchet::lua::McpToolDefinition> localTools;
 
     sol::table mcpTbl = callState["mcp"];
     if (mcpTbl.valid()) {
         std::vector<smatchet::lua::McpToolDefinition>* sink = &localTools;
-        mcpTbl.set_function("register_tool", [sink](sol::table def, sol::function cb) {
-            if (!def.valid() || !cb.valid()) {
+        mcpTbl.set_function("register_tool", [sink](sol::object def, sol::function cb) {
+            if (!smatchet::lua::IsLuaTable(def) || !cb.valid()) {
                 return;
             }
             smatchet::lua::McpToolDefinition d;
-            AppController::Impl::ParseMcpToolDef(def, d);
+            AppController::Impl::ParseMcpToolDef(def.as<sol::table>(), d);
             d.callback = sol::protected_function(std::move(cb));
             sink->erase(std::remove_if(sink->begin(), sink->end(),
                                        [&](const smatchet::lua::McpToolDefinition& x) { return x.name == d.name; }),
@@ -1005,7 +1005,7 @@ std::string AppController::ExecuteLuaSnippetForMcp(const std::string& code, cons
 
     // Fresh per-call state: this runs on an httplib worker thread, while the main
     // `lua` state is driven by the UI thread. Never share a lua_State across threads.
-    sol::state callState;
+    smatchet::lua::LimitedLuaState callState;
     impl_->PrepareFreshLuaState(callState);
     sol::environment sandbox = CreateSandboxEnvironment(callState);
     sandbox["args"] = JsonToLua(callState, args);
@@ -1137,7 +1137,7 @@ std::string AppController::ExecuteLuaScriptForMcp(const std::string& scriptName,
 
     // Fresh per-call state: runs on an httplib worker thread; the main `lua` state
     // is the UI thread's. Never share a lua_State across threads.
-    sol::state callState;
+    smatchet::lua::LimitedLuaState callState;
     impl_->PrepareFreshLuaState(callState);
     sol::environment sandbox = CreateSandboxEnvironment(callState);
     sandbox["args"] = JsonToLua(callState, args);

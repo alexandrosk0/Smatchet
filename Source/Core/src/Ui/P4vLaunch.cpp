@@ -3,6 +3,7 @@
 #include "Ui/P4vLaunch.h"
 
 #include "Logger.h"
+#include "P4ArgumentPure.h"
 #include "SmatchetLocalization.h"
 #include "Ui/P4vLaunchArgQuotePure.h"
 #include "Ui/SmatchetToast.h"
@@ -93,19 +94,6 @@ std::wstring ResolveProgram(const std::string& exeUtf8, bool& refused) {
     return found;
 }
 
-// The folder of a file on a drive, or "" (keep ours). Not for `//server/share/...`: the path may be text from a ticket,
-// and starting a program there would contact whatever server it names.
-std::wstring WorkingDirWideForFile(const std::string& fileUtf8) {
-    if (fileUtf8.size() < 3 || fileUtf8[1] != ':') {
-        return std::wstring();
-    }
-    const size_t slash = fileUtf8.find_last_of("\\/");
-    if (slash == std::string::npos || slash == 0) {
-        return std::wstring();
-    }
-    return Utf8ToWide(fileUtf8.substr(0, slash));
-}
-
 std::string WideToUtf8ForLog(const std::wstring& w) {
     if (w.empty()) {
         return std::string();
@@ -131,7 +119,12 @@ bool LaunchP4VcLike(const AnnotateAnalysisConfig& cfg, const std::string& timela
         return false;
     };
     SubprocessCapture::KeepCmdOutOfCurrentDirectory();
-    const std::wstring workDir = WorkingDirWideForFile(file);
+    const std::wstring workDir = Utf8ToWide(smatchet::p4arg::LocalDriveFolder(file));
+    if (!smatchet::p4arg::IsSafeP4Argument(isTimelapse ? file : cl)) {
+        LOG_WARN("LaunchP4VcLike: refused a value that would be read as an option or that holds control characters");
+        return fail(SmatchetLocalization::T("p4v.fail.not_a_path",
+                                            "P4V was not started: this is not a file path or changelist."));
+    }
     const wchar_t* workDirPtr = workDir.empty() ? nullptr : workDir.c_str();
 
     bool customCmd = (isTimelapse && !timelapseTemplate.empty()) || (!isTimelapse && !changeTemplate.empty());
@@ -173,8 +166,8 @@ bool LaunchP4VcLike(const AnnotateAnalysisConfig& cfg, const std::string& timela
             return refused ? relativePath(configured) : notStarted();
         }
         const std::string& value = isTimelapse ? file : cl;
-        if (P4vLaunch::ReadsAsOption(value) || P4vLaunch::WouldRunAsCommand(WideToUtf8ForLog(app), value)) {
-            LOG_WARN("LaunchP4VcLike: refused, the file or changelist would be read as an option or by cmd.exe");
+        if (P4vLaunch::WouldRunAsCommand(WideToUtf8ForLog(app), value)) {
+            LOG_WARN("LaunchP4VcLike: refused, cmd.exe would read part of the file or changelist as a command");
             return fail(unsafeValue);
         }
         std::wstring params;
@@ -200,8 +193,8 @@ bool LaunchP4VcLike(const AnnotateAnalysisConfig& cfg, const std::string& timela
         return true;
     }
 
-    const P4vLaunch::CustomCommand command =
-        P4vLaunch::BuildCustomCommand(isTimelapse ? timelapseTemplate : changeTemplate, file, line, cl);
+    const std::string& commandTemplate = isTimelapse ? timelapseTemplate : changeTemplate;
+    const P4vLaunch::CustomCommand command = P4vLaunch::BuildCustomCommand(commandTemplate, file, line, cl);
     using Status = P4vLaunch::CustomCommand::Status;
     if (command.Result == Status::UnsafeValue) {
         LOG_WARN("LaunchP4VcLike: custom command rejected because a {file}/{cl} value would break its command line");
@@ -239,7 +232,8 @@ bool LaunchP4VcLike(const AnnotateAnalysisConfig& cfg, const std::string& timela
         return refused ? relativePath(exeUtf8) : notStarted();
     }
     const std::string program = WideToUtf8ForLog(wexe);
-    if (P4vLaunch::WouldRunAsCommand(program, file) || P4vLaunch::WouldRunAsCommand(program, cl)) {
+    if (P4vLaunch::WouldRunAsCommand(program, file, commandTemplate) ||
+        P4vLaunch::WouldRunAsCommand(program, cl, commandTemplate)) {
         LOG_WARN("LaunchP4VcLike: refused, a batch file or shell would read part of a value as a command");
         return fail(unsafeValue);
     }

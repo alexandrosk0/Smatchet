@@ -3,6 +3,7 @@
 #include "Logger.h"
 #include "UiThreadAffinity.h"
 #include "P4AnnotateParse.h"
+#include "P4ArgumentPure.h"
 #include "P4ErrorUtil.h"
 #include "StringUtil.h"
 #include "SubprocessCapture.h"
@@ -155,6 +156,13 @@ P4ExecutableCheck CheckP4Executable(const AnnotateAnalysisConfig& cfg, const std
     return r;
 }
 
+static const char kUnsafeP4Path[] = "p4 was not run: this is not a file path";
+
+/// `path`, at `changelist` when one is given and the path names no revision itself.
+static std::string PathAtChangelist(const std::string& path, const std::string& changelist) {
+    return changelist.empty() || path.find_first_of("@#") != std::string::npos ? path : path + "@" + changelist;
+}
+
 P4LineAnnotate P4AnnotateLine(const AnnotateAnalysisConfig& cfg, const std::string& depotOrPath, int oneBasedLine,
                               const std::string& atChangelist, const P4CancelFlag& cancel) {
     P4LineAnnotate result;
@@ -164,9 +172,11 @@ P4LineAnnotate P4AnnotateLine(const AnnotateAnalysisConfig& cfg, const std::stri
         return result;
     }
 
-    std::string pathArg = depotOrPath;
-    if (!atChangelist.empty() && pathArg.find('@') == std::string::npos && pathArg.find('#') == std::string::npos) {
-        pathArg += "@" + atChangelist;
+    const std::string pathArg = PathAtChangelist(depotOrPath, atChangelist);
+    if (!smatchet::p4arg::IsSafeP4Argument(pathArg)) {
+        result.Error = kUnsafeP4Path;
+        LOG_WARN("P4AnnotateLine: refused a path that p4 would read as an option or that holds control characters");
+        return result;
     }
     LOG_DEBUG("P4AnnotateLine: pathArg=%s line=%d atCl=%s", pathArg.c_str(), oneBasedLine, atChangelist.c_str());
     const std::vector<std::string> args = {"annotate", "-u", "-c", "-q", pathArg};
@@ -259,9 +269,10 @@ Result<std::vector<P4AnnotatedLine>> P4AnnotateFile(const AnnotateAnalysisConfig
         LOG_WARN("P4AnnotateFile: empty depot path");
         return Result<std::vector<P4AnnotatedLine>>::Err("empty path");
     }
-    std::string pathArg = depotOrPath;
-    if (!atChangelist.empty() && pathArg.find('@') == std::string::npos && pathArg.find('#') == std::string::npos) {
-        pathArg += "@" + atChangelist;
+    const std::string pathArg = PathAtChangelist(depotOrPath, atChangelist);
+    if (!smatchet::p4arg::IsSafeP4Argument(pathArg)) {
+        LOG_WARN("P4AnnotateFile: refused a path that p4 would read as an option or that holds control characters");
+        return Result<std::vector<P4AnnotatedLine>>::Err(kUnsafeP4Path);
     }
     LOG_DEBUG("P4AnnotateFile: pathArg=%s atCl=%s", pathArg.c_str(), atChangelist.c_str());
     const std::vector<std::string> args = {"annotate", "-u", "-c", "-q", pathArg};
@@ -381,6 +392,9 @@ Result<std::vector<P4ChangeSummary>> P4ChangesForUser(const AnnotateAnalysisConf
     if (p4User.empty()) {
         return R::Err("empty p4 user");
     }
+    if (!smatchet::p4arg::IsSafeP4Argument(p4User)) {
+        return R::Err("p4 was not run: this is not a p4 user name");
+    }
     const int capped = maxN > 0 ? maxN : 1;
     const std::vector<std::string> args = {"changes", "-u", p4User, "-m", std::to_string(capped), "-s", "submitted"};
     int code = 0;
@@ -472,6 +486,12 @@ P4ChangelistDetails P4ChangelistDescribeCache::GetOrFetch(const AnnotateAnalysis
                                                           const std::string& changelist, const P4CancelFlag& cancel) {
     if (changelist.empty()) {
         return P4ChangelistDetails();
+    }
+    if (!smatchet::p4arg::IsSafeP4Argument(changelist)) {
+        P4ChangelistDetails refused;
+        refused.Loaded = true;
+        refused.Error = "p4 was not run: this is not a changelist";
+        return refused;
     }
     {
         std::lock_guard<std::mutex> lock(mutex_);

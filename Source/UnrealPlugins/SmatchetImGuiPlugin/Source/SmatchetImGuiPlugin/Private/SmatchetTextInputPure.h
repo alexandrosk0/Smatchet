@@ -1,7 +1,7 @@
 #pragma once
 
-// Turns the WM_CHAR stream into characters for ImGui. No Unreal or Windows types, so
-// tests/Core/UnrealTextInputPure.test.cpp runs it without an engine.
+// What the overlay types into ImGui: from the WM_CHAR stream, or else from the key events. No Unreal or Windows types,
+// so tests/Core/UnrealTextInputPure.test.cpp runs it without an engine.
 
 #include <cstdint>
 
@@ -31,6 +31,13 @@ class Utf16TextAssembler {
   private:
     std::uint16_t pendingHigh_ = 0;
 };
+
+/// The character a key event types, or 0 for none. `textFromMessages`: WM_CHAR delivers the text, so typing it here
+/// too would double it. `blockingModifier`: Ctrl, Alt or Cmd is held; the engine still reports 'v' for Ctrl+V, which
+/// is a shortcut and not text.
+inline std::uint32_t KeyEventCharacter(bool textFromMessages, bool blockingModifier, std::uint32_t character) {
+    return textFromMessages || blockingModifier ? 0u : character;
+}
 
 } // namespace unreal_input
 } // namespace smatchet

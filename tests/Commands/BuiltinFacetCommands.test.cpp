@@ -209,7 +209,7 @@ struct FakeOfflineQueue : IAppOfflineQueue {
         PendingCreate pc;
         pc.Id = 11;
         pc.Attempts = 2;
-        pc.Payload = "{\"summary\":\"queued\"}";
+        pc.Payload = R"({"projectKey":"ENG","queuedAccount":"0123456789ab"})";
         return {pc};
     }
     std::vector<PendingFieldEditRecord> GetPendingFieldEdits() const override {
@@ -1007,6 +1007,7 @@ TEST_CASE("offline.* — queue projections, replay ticks, dead-letter prune pass
         const CommandResult r = reg.Dispatch("offline.list_pending", {}, AutomationCtx());
         REQUIRE(r.Ok);
         CHECK((*r.Data)["creates"]["items"][0]["id"] == 11);
+        CHECK((*r.Data)["creates"]["items"][0]["payload"] == R"({"projectKey":"ENG"})"); // the account mark stays out
         CHECK((*r.Data)["fieldEdits"]["items"][0]["ticketId"] == "PROJ-9");
     }
     {

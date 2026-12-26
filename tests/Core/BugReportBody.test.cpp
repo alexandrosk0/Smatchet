@@ -240,6 +240,44 @@ TEST_CASE("ResolveBugReportTarget — error paths: missing repo / no PAT / bad b
     CHECK(t.Error.find("base URL") != std::string::npos);
 }
 
+TEST_CASE("ResolveBugReportTarget — the relay must be https, except on this machine") {
+    TrackerConfig cfg;
+    const auto resolves = [&cfg](const char* url) {
+        cfg.BugReportRelayUrl = url;
+        const ResolvedBugTarget t = ResolveBugReportTarget(cfg, "");
+        CHECK(t.Ok == t.UseRelay);
+        CHECK(t.Ok != t.RelayUrl.empty());
+        CHECK(t.Ok == t.Error.empty());
+        return t.Ok;
+    };
+    CHECK(resolves("https://relay.example.test/report"));
+    CHECK(resolves("HTTPS://relay.example.test:8443/report"));
+    CHECK(resolves("http://127.0.0.1:8787/report"));
+    CHECK(resolves("http://localhost:8787/report"));
+    CHECK_FALSE(resolves("http://relay.example.test/report"));
+    CHECK_FALSE(resolves("http://127.0.0.1.example.test/report"));
+    CHECK_FALSE(resolves("https://relay.example.test@other.example/report"));
+    CHECK_FALSE(resolves("ftp://relay.example.test/report"));
+    CHECK_FALSE(resolves("relay.example.test/report"));
+    CHECK_FALSE(resolves("https://relay.example.test/report\r\nX: y"));
+}
+
+TEST_CASE("IsTrustedUploadUrl — GitHub's upload host, or the Enterprise server itself") {
+    using smatchet::diagnostics::IsTrustedUploadUrl;
+    const std::string cloud = "https://api.github.com";
+    CHECK(IsTrustedUploadUrl(cloud, "https://uploads.github.com/repos/o/r/releases/1/assets{?name,label}"));
+    CHECK_FALSE(IsTrustedUploadUrl(cloud, "http://uploads.github.com/repos/o/r/releases/1/assets"));
+    CHECK_FALSE(IsTrustedUploadUrl(cloud, "https://uploads.github.com.example.test/assets"));
+    CHECK_FALSE(IsTrustedUploadUrl(cloud, "https://uploads.github.com@example.test/assets"));
+    CHECK_FALSE(IsTrustedUploadUrl(cloud, ""));
+
+    const std::string enterprise = "https://github.example.test/api/v3";
+    CHECK(IsTrustedUploadUrl(enterprise, "https://github.example.test/api/uploads/repos/o/r/releases/1/assets"));
+    CHECK_FALSE(IsTrustedUploadUrl(enterprise, "https://uploads.github.com/repos/o/r/releases/1/assets"));
+    CHECK_FALSE(IsTrustedUploadUrl(enterprise, "https://github.example.test:8443/assets"));
+    CHECK_FALSE(IsTrustedUploadUrl("", ""));
+}
+
 // --------------------------------------------------------------------------
 // BuildMarkdownBody
 // --------------------------------------------------------------------------

@@ -151,6 +151,8 @@ TEST_SUITE("P4vLaunch::P4vCustomCommandFieldRejected") {
     TEST_CASE("a value that reads as an option, or has a line break, is rejected") {
         CHECK(P4vCustomCommandFieldRejected("-phost:1666"));
         CHECK(P4vCustomCommandFieldRejected("a\nb"));
+        CHECK(P4vCustomCommandFieldRejected("a\tb"));
+        CHECK(P4vCustomCommandFieldRejected("a\fb")); // cmd.exe splits arguments here
         CHECK_FALSE(P4vCustomCommandFieldRejected("a-b"));
     }
 
@@ -303,5 +305,41 @@ TEST_SUITE("P4vLaunch::custom command, joined quotes and other programs") {
         }
         CHECK_FALSE(WouldRunAsCommand("C:\\p4\\p4vc.exe", "C:\\a&b.cpp"));
         CHECK(WouldRunAsCommand("C:\\p4\\p4vc.bat", "C:\\a&b.cpp"));
+    }
+
+    TEST_CASE("a shell or batch file that another program of the template starts counts too") {
+        const char* const templates[] = {"conhost.exe cmd.exe /c p4 annotate {file}",
+                                         "conhost.exe \"C:\\Windows\\System32\\cmd.exe\" /c p4 annotate {file}",
+                                         "git-bash.exe -c \"p4 annotate {file} | less\"",
+                                         "launcher.exe --shell=pwsh {file}",
+                                         "launcher.exe \"C:\\Program Files\\Python311\\python311.exe\" show.py {file}",
+                                         "ssh.exe host p4 annotate {file}"};
+        for (const char* line : templates) {
+            CAPTURE(line);
+            const std::string exe = BuildCustomCommand(line, "x", 1, "").Exe;
+            CHECK(WouldRunAsCommand(exe, "C:\\a&calc&.cpp", line));
+            CHECK(WouldRunAsCommand(exe, "C:/x/$(calc).cpp", line));
+            CHECK_FALSE(WouldRunAsCommand(exe, "//depot/My Game/a-b_c.cpp", line));
+            CHECK_FALSE(WouldRunAsCommand(exe, "", line));
+        }
+        const char* const batch = "conhost.exe C:\\tools\\show.CMD {file}";
+        CHECK(WouldRunAsCommand("conhost.exe", "C:\\a&calc&.cpp", batch));
+        CHECK_FALSE(WouldRunAsCommand("conhost.exe", "C:\\it's (1).cpp", batch));
+    }
+
+    TEST_CASE("an editor or P4V template takes any path") {
+        for (const char* line : {"Code.exe -g \"{file}\":{line}", "p4vc.exe timelapse \"{file}\"",
+                                 "devenv.exe /edit {file}", "C:\\shell\\commander.exe {file}"}) {
+            CAPTURE(line);
+            const std::string exe = BuildCustomCommand(line, "x", 1, "").Exe;
+            CHECK_FALSE(WouldRunAsCommand(exe, "C:\\R&D\\it's (1) $x -y.cpp", line));
+        }
+    }
+
+    TEST_CASE("a template with doubled quotes takes only plain values") {
+        // Programs disagree on whether `""` leaves the quoted part, so a space in the value could split it.
+        const char* const line = "tool.exe \"\"\"{file}\"";
+        CHECK(WouldRunAsCommand("tool.exe", "C:\\a -x b.cpp", line));
+        CHECK_FALSE(WouldRunAsCommand("tool.exe", "C:\\a\\b.cpp", line));
     }
 }

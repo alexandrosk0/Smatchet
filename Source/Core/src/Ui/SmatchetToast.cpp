@@ -6,7 +6,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
+#include <string>
 #include <vector>
 
 namespace {
@@ -66,6 +66,56 @@ bool SmatchetToastManager::CommitUndo(std::uint64_t undoId) {
     return m_undo.Commit(undoId);
 }
 
+std::size_t SmatchetToastManager::FindUndoable(std::uint64_t undoId) const {
+    const auto now = std::chrono::steady_clock::now();
+    const auto it = std::find_if(m_toasts.begin(), m_toasts.end(), [&](const ToastNotification& t) {
+        return undoId != 0 && t.UndoId == undoId && (t.Sticky || now < t.Expiry);
+    });
+    return static_cast<std::size_t>(it - m_toasts.begin());
+}
+
+bool SmatchetToastManager::IsUndoLive(std::uint64_t undoId) const { return FindUndoable(undoId) < m_toasts.size(); }
+
+std::uint64_t SmatchetToastManager::ReplaceUndoable(std::uint64_t undoId, const std::string& title,
+                                                    const std::string& message, int durationMs,
+                                                    std::function<void()> undo) {
+    const std::size_t at = FindUndoable(undoId);
+    if (at == m_toasts.size()) {
+        return PushUndoable(title, message, durationMs, std::move(undo), std::function<void()>());
+    }
+    const std::uint64_t newId = m_undo.Add(std::move(undo), std::function<void()>());
+    ToastNotification toast = std::move(m_toasts[at]);
+    m_toasts.erase(m_toasts.begin() + static_cast<std::ptrdiff_t>(at));
+    toast.Title = title;
+    toast.Message = message;
+    toast.Expiry = std::chrono::steady_clock::now() + std::chrono::milliseconds(durationMs);
+    toast.UndoId = newId;
+    m_toasts.push_back(std::move(toast));
+    const auto kept = std::find_if(m_history.begin(), m_history.end(),
+                                   [undoId](const ToastHistoryEntry& entry) { return entry.UndoId == undoId; });
+    if (kept != m_history.end()) {
+        ToastHistoryEntry entry = std::move(*kept);
+        m_history.erase(kept);
+        entry.CreatedAt = std::chrono::system_clock::now();
+        entry.Title = title;
+        entry.Message = message;
+        entry.UndoId = newId;
+        m_history.push_back(std::move(entry));
+    }
+    m_undo.Commit(undoId); // last: a commit may push a toast of its own
+    return newId;
+}
+
+bool SmatchetToastManager::DismissUndoable(std::uint64_t undoId) {
+    if (undoId == 0) {
+        return false;
+    }
+    m_toasts.erase(std::remove_if(m_toasts.begin(), m_toasts.end(),
+                                  [undoId](const ToastNotification& t) { return t.UndoId == undoId; }),
+                   m_toasts.end());
+    return m_undo.Commit(undoId);
+}
+
 void SmatchetToastManager::PushImpl(const std::string& title, const std::string& message, ToastType type,
                                     int durationMs, ToastRowAction rowAction, bool runRowActionOnClick,
                                     std::uint64_t undoId, bool openCenterOnClick) {
@@ -82,6 +132,10 @@ void SmatchetToastManager::PushImpl(const std::string& title, const std::string&
     toast.RunRowActionOnClick = runRowActionOnClick;
     toast.UndoId = undoId;
     toast.OpenCenterOnClick = openCenterOnClick;
+    while (std::any_of(m_toasts.begin(), m_toasts.end(),
+                       [&toast](const ToastNotification& live) { return live.Slot == toast.Slot; })) {
+        ++toast.Slot;
+    }
     m_toasts.push_back(std::move(toast));
     // Bound the live stack: sticky error toasts never expire, so a burst of failures
     // (e.g. one toast per failed bulk edit) would otherwise pile past the viewport top
@@ -105,6 +159,7 @@ void SmatchetToastManager::PushImpl(const std::string& title, const std::string&
     entry.Message = message;
     entry.Type = type;
     entry.RowAction = std::move(rowAction);
+    entry.UndoId = undoId;
     PushBoundedHistory(m_history, std::move(entry), HistoryCap());
 }
 
@@ -127,6 +182,10 @@ void SmatchetToastManager::CommitPendingUndos() {
         t.UndoId = 0;
     }
     m_undo.CommitAll();
+}
+
+std::string SmatchetToastManager::HitWindowName(std::size_t index) const {
+    return "##toast_hit_" + std::to_string(m_toasts[index].Slot);
 }
 
 std::size_t SmatchetToastManager::LiveUndoableCount() const {
@@ -313,11 +372,9 @@ struct ToastHit {
 // scrollbar sits underneath, and hover no longer highlights widgets through the toast. The Undo button
 // is a second invisible button over the body; the body allows the overlap, so the button takes the
 // click.
-ToastHit HitTestToast(int index, const ImVec2& pos, const ImVec2& size, const ImVec2& closeMin, const ImVec2& closeMax,
-                      const ToastUndoButton& undo) {
+ToastHit HitTestToast(const std::string& windowName, const ImVec2& pos, const ImVec2& size, const ImVec2& closeMin,
+                      const ImVec2& closeMax, const ToastUndoButton& undo, std::uint64_t undoId) {
     ToastHit hit;
-    char hitId[40];
-    std::snprintf(hitId, sizeof(hitId), "##toast_hit_%d", index);
     ImGui::SetNextWindowPos(pos);
     ImGui::SetNextWindowSize(size);
     const ImGuiWindowFlags hitFlags =
@@ -326,7 +383,7 @@ ToastHit HitTestToast(int index, const ImVec2& pos, const ImVec2& size, const Im
         ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoDocking;
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-    if (ImGui::Begin(hitId, nullptr, hitFlags)) {
+    if (ImGui::Begin(windowName.c_str(), nullptr, hitFlags)) {
         // Keep the hit window above every other window so clicks over the toast
         // always route here (the painted toast is on the foreground list anyway).
         ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
@@ -337,8 +394,11 @@ ToastHit HitTestToast(int index, const ImVec2& pos, const ImVec2& size, const Im
         hit.Hovered = ImGui::IsItemHovered();
         if (undo.Present) {
             ImGui::SetCursorScreenPos(undo.Min);
+            // By undo id too: a slot is reused, and a press on one toast's Undo must not end as another's.
+            ImGui::PushID(std::to_string(undoId).c_str());
             hit.UndoClicked = ImGui::InvisibleButton("undo", ImVec2(undo.Max.x - undo.Min.x, undo.Max.y - undo.Min.y));
             hit.UndoHovered = ImGui::IsItemHovered();
+            ImGui::PopID();
             hit.Hovered = hit.Hovered || hit.UndoHovered;
         }
         hit.CloseHovered = hit.Hovered && ImGui::IsMouseHoveringRect(closeMin, closeMax, false);
@@ -425,7 +485,8 @@ void SmatchetToastManager::Render() {
         ImVec2 closeMin(rectMax.x - closeSize - 6.0f, pos.y + 6.0f);
         ImVec2 closeMax(closeMin.x + closeSize, closeMin.y + closeSize);
         const ToastUndoButton undoButton = LayoutToastUndoButton(t.UndoId != 0, rectMax);
-        const ToastHit hit = HitTestToast(i, pos, ImVec2(toastWidth, toastHeight), closeMin, closeMax, undoButton);
+        const ToastHit hit = HitTestToast(HitWindowName(static_cast<std::size_t>(i)), pos,
+                                          ImVec2(toastWidth, toastHeight), closeMin, closeMax, undoButton, t.UndoId);
         const bool hovered = hit.Hovered;
         const bool closeHovered = hit.CloseHovered;
         if (hit.UndoClicked) {

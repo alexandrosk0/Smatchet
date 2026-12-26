@@ -129,6 +129,7 @@ class AiAssistantController;
 #include "Interfaces/IAppAutomation.h"
 #include "Interfaces/IAppTicketData.h"
 #include "Interfaces/IAppTicketMutations.h"
+#include "Interfaces/IAppTrackerLabels.h"
 #include "Interfaces/IAppCommands.h"
 #include "Interfaces/IAppScenarioHost.h"
 #include "Interfaces/IAppSync.h"
@@ -162,9 +163,11 @@ class AttachmentAppUpdateService;
 class IssueTransitionsCacheService;
 class LuaAutomationHost;
 class LuaScriptLibraryService;
+class LabelListCacheService;
 class ProjectComponentsCacheService;
 struct TrackerActivityEntry;
 struct TrackerActivityProgress;
+struct LabelListLookup;
 struct ProjectComponentsLookup;
 struct TransitionsLookup;
 struct TransitionsQuery;
@@ -189,6 +192,7 @@ class AppController : public IAppThreading,
                       public IAppDebug,
                       public IAppAutomation,
                       public IAppTicketData,
+                      public IAppTrackerLabels,
                       public IAppTicketMutations,
                       public IAppCommands,
                       public IAppScenarioHost,
@@ -969,6 +973,14 @@ class AppController : public IAppThreading,
      *  under the right per-project cache entry. Empty projectKey ≡ unscoped, identical to the
      *  no-argument overload. */
     bool RefreshFieldCatalog(const TrackerConfig& cfg, const std::string& projectKey);
+    /// UI thread: loads `projectKey`'s catalog on a worker of `threading`, for the pane focused now. Focus may move
+    /// before the worker starts; the catalog still lands in this pane. The project pickers call this on a change.
+    void StartFieldCatalogRefresh(IAppThreading& threading, const TrackerConfig& cfg, const std::string& projectKey);
+    /// The refresh for the pane `latch` (LatchGridCatalogFetch) names, not the one focused when this runs. Nothing is
+    /// fetched, and false is returned, when the pane has switched tracker, been retired or had its catalog cleared
+    /// since the latch.
+    bool RefreshFieldCatalog(const GridCatalogFetchLatch& latch, const TrackerConfig& cfg,
+                             const std::string& projectKey);
     bool FetchFieldCatalog(const TrackerConfig& cfg, TrackerFieldCatalogResult& outCatalog,
                            std::string& outError) const;
     /** Scoped fetch overload. Used by the startup / view-switch catalog refresh in SmatchetUI
@@ -978,12 +990,12 @@ class AppController : public IAppThreading,
     bool FetchFieldCatalog(const TrackerConfig& cfg, const std::string& projectKey,
                            TrackerFieldCatalogResult& outCatalog, std::string& outError) const;
 
-    /** Resolve a raw tracker value (e.g. accountId, label UUID) to a display name. */
-    std::string ResolveDisplayValue(const std::string& fieldId, const TrackerField* field,
-                                    const std::string& value) const;
-
     std::string BuildIssueBrowseUrl(const TrackerConfig& cfg, const std::string& issueKey) const;
-    static std::string BuildJqlSearchUrl(const TrackerConfig& cfg, const std::string& jql);
+    /// The focused tracker's own search page for a view query; empty when it has none. Makes no request.
+    std::string BuildQueryBrowseUrl(const TrackerConfig& cfg, const std::string& query) const;
+    /// A view query, in the syntax of the tracker `backendKey` names, that lists only `issueKey`; empty when that
+    /// tracker cannot write one. Independent of the panes' live contexts, which a hidden pane loses. No I/O.
+    static std::string BuildIssueKeyQuery(const std::string& backendKey, const std::string& issueKey);
 
     /// The focused catalog as an immutable snapshot: the pointer is copied under the catalog mutex, so a catalog
     /// fetch, snapshot restore or backend switch landing on a worker thread swaps in a new generation instead of
@@ -1091,8 +1103,8 @@ class AppController : public IAppThreading,
     /// the banner; "Plane" also selects the Plane catalog fix-ups).
     void HandleFieldCatalogError(const std::string& error, bool errorTransient, const std::string& catalogCacheKey,
                                  const std::string& backendKey);
-    /// UI thread, as the grid starts its field-catalog fetch: latches the focused pane, its backend generation,
-    /// catalog epoch and cache namespace, for ApplyGridFieldCatalogResult.
+    /// UI thread, as a field-catalog fetch starts: latches the focused pane, its backend generation, catalog epoch
+    /// and cache namespace, for ApplyGridFieldCatalogResult or RefreshFieldCatalog.
     GridCatalogFetchLatch LatchGridCatalogFetch();
     /// True when `latch` was taken for the pane that is focused now (UI thread).
     bool IsGridCatalogFetchForFocusedPane(const GridCatalogFetchLatch& latch) const;
@@ -1272,7 +1284,7 @@ class AppController : public IAppThreading,
     std::int64_t FindQueuedPendingActionId(PendingActionKind kind, const std::string& issueKey) const;
     /// Cache key of the focused backend; it namespaces the offline queues, so UI state tied to a queued row is
     /// scoped by it too.
-    std::string FocusedCacheBackendKey() const;
+    std::string FocusedCacheBackendKey() const override;
     /// The cache namespace key of pane `paneId`'s context (the focused one's when the pane has none). UI thread.
     std::string PaneCacheBackendKey(const std::string& paneId) const;
     std::vector<std::string> LiveCacheBackendKeys() const override;
@@ -1293,8 +1305,8 @@ class AppController : public IAppThreading,
     /// Replace the queued payload with a user-resolved version and clear the conflict flag.
     /// The edit will be retried on the next TickOfflineFieldEdits pass. `kind` (text|scalar|
     /// unverified, per ADR-0016) selects how the resolution is applied: `text` reconverts
-    /// `resolvedValue` Markdown→ADF/HTML via `richKind` into the payload key; `scalar` rebuilds the
-    /// payload for `resolvedValue` (the field's own shape; no Markdown conversion); `unverified` ("Force Mine")
+    /// `resolvedValue` Markdown→ADF/HTML via `richKind` (`markdown`: unchanged) into the payload key; `scalar` rebuilds
+    /// the payload for `resolvedValue` (the field's own shape; no Markdown conversion); `unverified` ("Force Mine")
     /// ignores `resolvedValue`, replays the existing queued payload (an Original Estimate edit without its copy
     /// of the remaining estimate) and clears the conflict state + bases. Returns true when the edit was re-queued;
     /// false when it stays suspended (see OfflineQueueService::ResolveFieldEditConflict).
@@ -1367,6 +1379,10 @@ class AppController : public IAppThreading,
     /** The components editor's Refresh: asks the tracker for `projectKey`'s components now, even while a saved
      *  list is still inside its lifetime or a failure backoff is pending. True when a fetch started. */
     bool RefreshProjectComponents(const std::string& projectKey);
+    /** The tracker's own label names for a labels field of `projectKey` (LabelListCacheService): live or saved, with
+     *  how fresh it is. Starts a background fetch when one is allowed, so
+     *  call it while a labels list is open, not per closed cell. Never blocks. */
+    LabelListLookup TrackerLabelsForProject(const std::string& projectKey) const override;
 
     /**
      * Per-issue tracker edit metadata: true if the field may be edited for this issue.
@@ -1607,6 +1623,9 @@ class AppController : public IAppThreading,
     /// adapter; GetComponentOptionsForProject / EnsureProjectComponentsLoaded forward to it, and the
     /// post-sync warm (WarmIssueTypeEditMetaAtStartAsync) warms it next to the editmeta cache.
     std::unique_ptr<ProjectComponentsCacheService> components_;
+    /// Owns the tracker's own label lists (per site or per project, saved for offline use) behind
+    /// TrackerLabelsForProject. Constructed eagerly in `Initialize` on the focused-pane deps adapter.
+    std::unique_ptr<LabelListCacheService> labelLists_;
     /// Owns the field-edit network pipeline (SubmitFieldEdit / SubmitFieldEditNetworkOnly /
     /// TryPrepareOfflineFieldEdit / ApplyFieldEditResult + their branch helpers). Constructed
     /// eagerly in `Initialize` after `editMeta_` and `transitions_` (it holds an
@@ -2038,6 +2057,8 @@ class AppController : public IAppThreading,
     /// feeds GLFW_FOCUSED each frame; targets with no focus signal leave it true. Read by
     /// TickChangeMonitors' poll gate so a backgrounded window stops polling.
     void SetWindowFocused(bool focused);
+    /// False while another program has the keyboard. True on targets with no focus signal.
+    bool IsWindowFocused() const { return windowFocused_.load(); }
 
   private:
     /// Main-thread completion of a change probe: re-find the pane context (dropped if retired)

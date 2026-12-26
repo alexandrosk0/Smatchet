@@ -82,6 +82,9 @@ struct AnnotateAnalysisUi::AnnotateState {
     WorkerState worker;
 
     char callstackBuf[65536]{};
+    // The callstack text last counted, and the frames Process would find in it (DrawRecognisedFrameCount).
+    std::string countedCallstack;
+    std::size_t recognisedFrames = 0;
     std::vector<char> ignoreBuf = std::vector<char>(4096, '\0');
     char atClBuf[64]{};
     std::string beforeDateIso;
@@ -164,8 +167,6 @@ struct AnnotateAnalysisUi::AnnotateState {
     bool annotatePendingAutoProcess = false;
     /** Esc pressed while a callstack / results exist: window hides but state survives (P2-H5). */
     bool annotateHidePreservesState = false;
-    /** A popup was open when the window was last drawn: the Esc that closes it is not one for the window. */
-    bool popupOpenLastDraw = false;
 
     std::string lastCallstackIssueKey;
     bool annotateCfgDiskHydrated = false;

@@ -69,6 +69,11 @@ std::string BuildCommentActionPayload(const std::string& body, std::int64_t crea
 /// Inverse of BuildCommentActionPayload (bounded parse). False when malformed or the body is empty.
 bool ParseCommentActionPayload(const std::string& json, std::string& outBody, std::int64_t& outCreatedAtSec);
 
+/// `payloadJson` (any kind's payload) with the account it was queued for (cache_keys::QueuedAccountMark) added, and
+/// that mark read back: empty when there is none. An empty mark or a malformed payload is returned unchanged.
+std::string WithQueuedAccount(const std::string& payloadJson, const std::string& mark);
+std::string QueuedAccountOf(const std::string& payloadJson);
+
 /// The WorklogAdd payload: the ITrackerCollaboration::AddWorklog arguments.
 struct WorklogActionPayload {
     std::string TimeSpent; ///< e.g. "2h 30m"; required

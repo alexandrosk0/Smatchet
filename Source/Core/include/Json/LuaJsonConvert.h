@@ -95,7 +95,7 @@ inline nlohmann::json LuaToJsonImpl(sol::object obj, int depth, std::size_t& nod
         return obj.as<double>();
     if (obj.is<std::string>())
         return obj.as<std::string>();
-    if (obj.is<sol::table>()) {
+    if (obj.get_type() == sol::type::table) { // is<sol::table>() is also true for a userdata
         sol::table t = obj.as<sol::table>();
         bool is_array = true;
         size_t max_idx = 0;

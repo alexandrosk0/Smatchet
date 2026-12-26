@@ -11,6 +11,7 @@
 #include "SmatchetUiSession.h"
 #include "SmatchetWindowExpand.h"
 #include "Ui/P4ClPreview.h"
+#include "Ui/SmatchetDialogScope.h"
 #include "Ui/SmatchetLayoutBreakpoints.h"
 #include "Vcs/GitHubCommits.h"
 
@@ -24,6 +25,8 @@
 #include <utility>
 
 namespace {
+
+smatchet::ui::DialogScopeState s_windowKeys; // for Esc; there is one User Info window
 
 // The groups / members error while the tracker is offline (no request is sent; Retry tries again).
 std::string OfflineLookupError() {
@@ -72,6 +75,7 @@ void SmatchetUserInfoUi::DrawWindow(AppController& app, UiDrawSession& d, bool* 
             closeCleanup(app);
             wasOpen_ = false;
         }
+        s_windowKeys = smatchet::ui::DialogScopeState();
         return;
     }
     if (d.userInfoRequestPending) {
@@ -82,11 +86,12 @@ void SmatchetUserInfoUi::DrawWindow(AppController& app, UiDrawSession& d, bool* 
     wasOpen_ = true;
     SmatchetWindowExpand::BeginWindow(d, "User Info");
     if (!ImGui::Begin("User Info", open)) {
+        s_windowKeys = smatchet::ui::DialogScopeState();
         ImGui::End();
         return;
     }
     SmatchetWindowExpand::DrawToggle(d);
-    if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+    if (smatchet::ui::EscCloses(s_windowKeys)) {
         *open = false;
     }
     const bool narrow = ImGui::GetContentRegionAvail().x < smatchet::ui::kNarrowLayoutWidthPx;
@@ -94,6 +99,7 @@ void SmatchetUserInfoUi::DrawWindow(AppController& app, UiDrawSession& d, bool* 
     drawVcsSection(app, d, narrow);
     drawActivitySection(app, d, narrow);
     drawGroupsSection(app, d);
+    smatchet::ui::RememberWindowKeys(s_windowKeys);
     ImGui::End();
     if (!*open) {
         closeCleanup(app);

@@ -45,7 +45,7 @@ The instance Views - Jira, the live `JiraClient`, and the ticket cache namespace
 A read-only backend (`GitHubFixtureBackend`, `PlaneFixtureBackend`) that loads canned JSON from disk instead of a live API; writes are logged no-ops.
 
 **TrackerIssueKey**:
-The canonical, opaque issue identifier carried across the backend virtuals, with a per-backend shape (Jira `PROJ-123`, Plane UUID, GitHub `owner/repo#N`); only the owning backend parses it.
+The canonical, opaque issue identifier carried across the backend virtuals, with a per-backend shape (Jira `PROJ-123`, Plane `PROJ-123` or a UUID when the project prefix is unknown, GitHub `owner/repo#N`, Linear `ENG-123`); only the owning backend parses it.
 
 **Issue reference**:
 What a user types or pastes to name an issue: a key (`proj-12`, or a GitHub `owner/repo#12`), or a link with one in it. A key is read from a link only where a tracker puts one: a GitHub `github.com/<owner>/<repo>/issues/12`, `/pull/12` or `/pulls/12` URL (read as `owner/repo#12`; on github.com only these are read); a `selectedIssue=` query parameter (as on a Jira board); the path segment right after `/browse/`, `/issues/` or `/issue/` (Jira `/browse/PROJ-12` and `/issues/PROJ-12`, Linear `/issue/ENG-123/<slug>`, YouTrack); or the key that ends a Jira Service Management queue or portal link (`/servicedesk/projects/SD/queues/custom/1/SD-12`, `/servicedesk/customer/portal/2/SD-12`). A key-shaped segment anywhere else in a URL (a wiki page `Release-2`, a file `ADR-12`) is not read as a key: the link is rejected with `IssueRefNoKeyInUrl`, because a key read from it could become a ticket's parent in a write. `TrackerParseExplain::ParseIssueReference` turns the reference into the **TrackerIssueKey** the owning backend already uses and does nothing else: it never asks whether the issue exists. Distinct from a **TrackerIssueKey**, which is already canonical and opaque.
@@ -109,7 +109,7 @@ The per-query-language autocomplete (`JqlSuggestEngine` for Jira JQL, `PlaneQuer
 The translator that maps a JQL query into GitHub search qualifiers, since GitHub has no JQL. A GitHub or Linear (`LinearQueryFromJql`) view query is written as JQL, and only a translated subset of it reaches the tracker; the rest is dropped with a warning.
 
 **Key clause**:
-The per-language query clause naming explicit issue keys. Jira JQL (`key in (…)`) filters server-side; Plane (`key:PROJ-123`) and GitHub (`key = "owner/repo#N"`) filter client-side as a post-fetch step — the **only** clauses Plane evaluates locally (see Flagged ambiguities). A Plane view query filters by key only.
+The per-language query clause naming explicit issue keys. Jira JQL (`key in (…)`) filters server-side; Linear (`key = "ENG-42"`) does too, one key only; Plane (`{"project_id":"PROJ","key":"PROJ-123"}`) and GitHub (`key = "owner/repo#N"`) filter client-side as a post-fetch step — the **only** clauses Plane evaluates locally (see Flagged ambiguities). `ITrackerIssueReader::BuildIssueKeyQuery` writes the clause for each tracker. A Plane view query filters by key only.
 
 **Facet clause**:
 One condition of a view query on a field a filter chip can show (status, assignee, labels and a few more, per dialect), which the tracker applies as written: `query_facets::FacetClause`, with the canonical field id, the operator, the values and the span in the query. A condition the tracker drops, changes or applies in part is not a facet clause; it is kept byte for byte, and in a GitHub or Linear query it locks its field.

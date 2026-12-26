@@ -46,3 +46,13 @@ TEST_CASE("Utf16TextAssembler: a half without its partner types nothing and does
     CHECK(Typed({0xD83D, 'a', 0xDE00, 'b'}) == Chars{'a', 'b'});
     CHECK(Typed({0xD83D, 0xD83D, 0xDE00}) == Chars{0x1F600});
 }
+
+TEST_CASE("Unreal key events type their character only where no WM_CHAR does, and never with Ctrl or Alt held") {
+    using smatchet::unreal_input::KeyEventCharacter;
+    CHECK(KeyEventCharacter(false, false, 'a') == 'a');
+    CHECK(KeyEventCharacter(false, false, 0x20AC) == 0x20AC);
+    CHECK(KeyEventCharacter(false, false, 0) == 0); // a key without a character, such as F1
+    CHECK(KeyEventCharacter(false, true, 'v') == 0);
+    CHECK(KeyEventCharacter(true, false, 'a') == 0);
+    CHECK(KeyEventCharacter(true, true, 'q') == 0);
+}

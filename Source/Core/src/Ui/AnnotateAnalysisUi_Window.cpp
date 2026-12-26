@@ -22,6 +22,7 @@
 #include "Ui/PendingActionSubmitAsync.h"
 #include "Ui/SmatchetDialogScope.h"
 #include "Ui/SmatchetSubmitKeys.h"
+#include "Ui/SmatchetTheme.h"
 #include "Tracker/AnnotateContextCommentPure.h"
 #include "Tracker/TrackerInputNormalisePure.h"
 
@@ -291,6 +292,26 @@ void DrawCallstackProcessControls(AnnotateDrawCtx& ctx) {
     PopAnnotateLinkButtonColors();
 }
 
+// Under the box: how many frames Process will find in it, so a paste that holds none shows before a run (#107). Counted
+// again only when the text changes.
+void DrawRecognisedFrameCount() {
+    const char* text = State().callstackBuf;
+    if (text[0] == '\0') {
+        return;
+    }
+    if (State().countedCallstack != text) {
+        State().countedCallstack = text;
+        State().recognisedFrames = ParseCallstackText(State().countedCallstack).size();
+    }
+    if (State().recognisedFrames == 0) {
+        ImGui::TextColored(SmatchetTheme::GetActiveSemanticColors().WarningText, "%s",
+                           SmatchetLocalization::T("annotate.callstack_no_frames", "No callstack frames recognised."));
+    } else {
+        ImGui::TextDisabled("%s", SmatchetLocalization::Format("annotate.callstack_frames", "Frames recognised: %zu",
+                                                               State().recognisedFrames));
+    }
+}
+
 // Raw (read-only colored) or multiline editable callstack buffer field. Ctrl+Enter in the editable box
 // runs Process, as the button does, unless a run is already going (`busy`).
 void DrawCallstackBufferField(bool busy) {
@@ -329,6 +350,7 @@ void DrawCallstackBufferField(bool busy) {
         if (submitted && !busy) {
             RunAnnotateProcessFromBuffers();
         }
+        DrawRecognisedFrameCount();
     }
 }
 
@@ -1090,10 +1112,12 @@ void DrawAssignModalBody(AnnotateDrawCtx& ctx, const TrackerConfig& cfg, bool re
 // Enter straight away posts nothing, and Esc closes. Arrows reach the actions above Close.
 smatchet::ui::DialogScopeState s_assignDialog;
 smatchet::ui::DialogScopeState s_profileDialog;
+// The Annotate window itself: an Esc that closes one of the dialogs above is not also the window's.
+smatchet::ui::DialogScopeState s_windowKeys;
 
 // Esc closes the dialog. Read before any item of the dialog.
 void CloseOnEsc(smatchet::ui::DialogScopeState& s) {
-    if (smatchet::ui::DialogReadKeys(s, true, /*readSubmit=*/false).Esc == smatchet::dialogkeys::EscapeAction::Cancel) {
+    if (smatchet::ui::EscCloses(s)) {
         ImGui::CloseCurrentPopup();
     }
 }
@@ -1195,6 +1219,7 @@ void DrawAnnotateProfileModal(AnnotateDrawCtx& ctx) {
 
 void AnnotateAnalysisUi::DrawWindow(AppController& app, bool* pOpen, const std::string& selectedJiraIssueKey) {
     if (!pOpen || !*pOpen) {
+        s_windowKeys = smatchet::ui::DialogScopeState();
         // An Esc-hide with work in flight keeps the pasted callstack / results alive for
         // reopen (P2-H5); every other closed state still runs the full teardown.
         if (pOpen && !State().annotateHidePreservesState)
@@ -1207,6 +1232,7 @@ void AnnotateAnalysisUi::DrawWindow(AppController& app, bool* pOpen, const std::
     ImGui::SetNextWindowSize(ImVec2(640.0f, 480.0f), ImGuiCond_FirstUseEver);
     SmatchetWindowExpand::BeginWindow(g_ui, "Annotate###AnnotateAnalysisModal");
     if (!ImGui::Begin("Annotate###AnnotateAnalysisModal", pOpen, kPanelFlags)) {
+        s_windowKeys = smatchet::ui::DialogScopeState(); // collapsed or behind another tab
         if (!*pOpen) {
             CloseAnnotateModal(pOpen);
         }
@@ -1221,14 +1247,7 @@ void AnnotateAnalysisUi::DrawWindow(AppController& app, bool* pOpen, const std::
     }
     // Visible again: a subsequent explicit close (title-bar X / Close button) must wipe.
     State().annotateHidePreservesState = false;
-    // The Esc that closes a dialog or popup of this window is not one for the window (#3201). A dialog is still open
-    // here, and counts as a child without NoPopupHierarchy; ImGui has closed any other popup, and focused this
-    // window again, before this frame's draw. No key repeat: the same press must not go on to the window.
-    const bool popupWasOpen = State().popupOpenLastDraw;
-    State().popupOpenLastDraw = false;
-    if (!popupWasOpen &&
-        ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows | ImGuiFocusedFlags_NoPopupHierarchy) &&
-        ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+    if (smatchet::ui::EscCloses(s_windowKeys)) {
         // Esc is a reflexive "get this out of my way" — it must not destroy a pasted
         // callstack or computed annotation rows (P2-H5). With work present the window
         // just hides; the destructive reset stays on the explicit close paths.
@@ -1249,11 +1268,18 @@ void AnnotateAnalysisUi::DrawWindow(AppController& app, bool* pOpen, const std::
     }
     bool wantClose = false;
     DrawContent(app, &wantClose, selectedJiraIssueKey);
-    State().popupOpenLastDraw = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
     if (wantClose)
         CloseAnnotateModal(pOpen);
+    smatchet::ui::RememberWindowKeys(s_windowKeys);
     ImGui::End();
 }
+
+#if defined(SMATCHET_BUILD_UI_TESTS)
+// Bucket-E seams (tests/ui/window_escape_keys.test.cpp): both dialogs open from an annotated row, which needs a p4
+// server.
+extern "C" void SmatchetUiTestOpenAnnotateProfileDialog() { State().openProfileModal = true; }
+extern "C" void SmatchetUiTestOpenAnnotateAssignDialog() { State().openAssignModal = true; }
+#endif
 
 void AnnotateAnalysisUi::DrawContent(AppController& app, bool* wantClose, const std::string& selectedJiraIssueKey) {
     ensureSettingsBuffersLoaded();
@@ -1331,3 +1357,17 @@ void AnnotateAnalysisUi::DrawContent(AppController& app, bool* wantClose, const 
     DrawAnnotateAssignModal(ctx);
     DrawAnnotateProfileModal(ctx);
 }
+
+#if defined(SMATCHET_BUILD_UI_TESTS)
+// Bucket-E seams for the callstack box (tests/ui/annotate_before_cl_cue.test.cpp): draw it in a test window with no run
+// possible, swap its text, and read how many frames the line under it reports.
+extern "C" void SmatchetUiTestDrawAnnotateCallstackField() { DrawCallstackBufferField(/*busy=*/true); }
+
+extern "C" const char* SmatchetUiTestAnnotateCallstackText() { return State().callstackBuf; }
+
+extern "C" void SmatchetUiTestAnnotateSetCallstackText(const char* text) {
+    std::snprintf(State().callstackBuf, sizeof(State().callstackBuf), "%s", text);
+}
+
+extern "C" int SmatchetUiTestAnnotateRecognisedFrames() { return static_cast<int>(State().recognisedFrames); }
+#endif

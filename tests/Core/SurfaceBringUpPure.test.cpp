@@ -15,14 +15,15 @@ struct FakeHost {
     bool contextLost = false;
     bool imguiReady = false;
     bool windowUsable = true;
+    bool contextAvailable = true; // eglCreateContext succeeds
     std::vector<std::string> calls;
 
     bool HasContext() { return contextExists; }
     bool CreateContext() {
         calls.push_back("context");
-        contextExists = true;
+        contextExists = contextAvailable;
         contextLost = false;
-        return true;
+        return contextAvailable;
     }
     bool CreateSurface() {
         calls.push_back("surface");
@@ -32,6 +33,7 @@ struct FakeHost {
     bool RebuildWithImGui() {
         calls.push_back("rebuild-imgui");
         contextLost = false;
+        imguiReady = windowUsable; // a failed rebuild tears ImGui down, see RecreateAfterContextLoss
         return windowUsable;
     }
     void DropContext() {
@@ -86,4 +88,43 @@ TEST_CASE("BringUpSurface: a window that takes no surface is tried once more, no
     fresh.windowUsable = false;
     CHECK_FALSE(smatchet::mobile::BringUpSurface(fresh));
     CHECK(fresh.calls == Calls{"context", "surface"});
+}
+
+TEST_CASE("BringUpSurface: start-up without a context reports failure and asks for no surface") {
+    FakeHost host;
+    host.contextAvailable = false;
+    CHECK_FALSE(smatchet::mobile::BringUpSurface(host));
+    CHECK(host.calls == Calls{"context"});
+
+    // The next window starts from the beginning.
+    host.contextAvailable = true;
+    host.calls.clear();
+    CHECK(smatchet::mobile::BringUpSurface(host));
+    CHECK(host.calls == Calls{"context", "surface"});
+}
+
+TEST_CASE("BringUpSurface: going to the background and back keeps the context every time") {
+    FakeHost host;
+    REQUIRE(smatchet::mobile::BringUpSurface(host));
+    host.imguiReady = true;
+    host.calls.clear();
+    for (int i = 0; i < 3; ++i) {
+        CHECK(smatchet::mobile::BringUpSurface(host));
+    }
+    CHECK(host.calls == Calls{"surface", "surface", "surface"});
+}
+
+TEST_CASE("BringUpSurface: a rebuild that fails is not repeated for this window; the next window recovers") {
+    FakeHost host;
+    host.contextExists = true;
+    host.contextLost = true;
+    host.imguiReady = true;
+    host.windowUsable = false;
+    CHECK_FALSE(smatchet::mobile::BringUpSurface(host));
+    CHECK(host.calls == Calls{"surface", "rebuild-imgui"});
+
+    host.windowUsable = true;
+    host.calls.clear();
+    CHECK(smatchet::mobile::BringUpSurface(host));
+    CHECK(host.calls == Calls{"surface"});
 }

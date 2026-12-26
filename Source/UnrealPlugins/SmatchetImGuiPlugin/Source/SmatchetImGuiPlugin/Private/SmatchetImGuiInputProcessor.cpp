@@ -374,11 +374,10 @@ bool FSmatchetImGuiInputProcessor::HandleKeyDownEvent(FSlateApplication& SlateAp
     // GetCharacter() is uint32; avoid TCHAR (may be 16-bit) to prevent C4244 narrowing warnings.
     // Do not inject characters when modifiers are held — UE still returns 'v' for Ctrl+V and
     // ImGui would type it instead of pasting from the clipboard.
-    if (!TextComesFromWindowMessages() && !HasTextInputBlockingModifier(InKeyEvent)) {
-        const uint32 Character = InKeyEvent.GetCharacter();
-        if (Character != 0) {
-            SmatchetHost_AddInputCharacter(Host, static_cast<unsigned int>(Character));
-        }
+    const uint32 Character = smatchet::unreal_input::KeyEventCharacter(
+        TextComesFromWindowMessages(), HasTextInputBlockingModifier(InKeyEvent), InKeyEvent.GetCharacter());
+    if (Character != 0) {
+        SmatchetHost_AddInputCharacter(Host, static_cast<unsigned int>(Character));
     }
 
     return true;

@@ -19,13 +19,14 @@
 //   * Backslashes not adjacent to a quote pass through unchanged.
 
 #include "ExecutableSearchPure.h"
+#include "P4ArgumentPure.h"
 #include "StringUtil.h"
 #include "Tracker/TrackerHttpPure.h" // UrlEncode
 
 #include <algorithm>
 #include <cstddef>
-#include <iterator>
 #include <string>
+#include <vector>
 
 namespace P4vLaunch {
 
@@ -84,39 +85,78 @@ template <typename Char> std::basic_string<Char> QuoteWinArg(const std::basic_st
 
 inline std::wstring QuoteWinArgWidePure(const std::wstring& arg) { return QuoteWinArg(arg); }
 
-/// True for a value the program would read as an option (`-phost:1666`), quoted or not. No path or changelist
-/// starts with a '-'.
-inline bool ReadsAsOption(const std::string& value) { return !value.empty() && value.front() == '-'; }
-
 /// #1712 — a {file} / {cl} value no custom command can carry safely, whether or not the template quotes the
 /// placeholder. A double quote closes the template's wrap quote and can add arguments; a trailing backslash
-/// escapes that closing quote (`"foo\"`) and swallows the template tokens after it. A line break ends the command.
+/// escapes that closing quote (`"foo\"`) and swallows the template tokens after it. A line break ends the command,
+/// and cmd.exe splits arguments at some of the other control characters.
 /// Returns true when the value must be rejected.
 inline bool P4vCustomCommandFieldRejected(const std::string& value) {
-    return value.find_first_of("\"\r\n") != std::string::npos || (!value.empty() && value.back() == '\\') ||
-           ReadsAsOption(value);
+    return value.find('"') != std::string::npos || (!value.empty() && value.back() == '\\') ||
+           (!value.empty() && !smatchet::p4arg::IsSafeP4Argument(value));
 }
 
 using smatchet::executable_search::HasCmdMetaCharacter;
 using smatchet::executable_search::MayRunThroughCmd;
 
-/// True for a value that must not be handed to `exe`, which would read part of it as a command. A batch file is run
-/// by cmd.exe; a shell started by the template itself (`cmd.exe /c ...`, `powershell -Command ...`) reads the whole
-/// line as its own language, so only characters without a meaning in either are let through.
-inline bool WouldRunAsCommand(const std::string& exe, const std::string& value) {
-    std::string name = ToLowerAsciiCopy(exe.substr(exe.find_last_of("\\/:") + 1)); // npos + 1 is 0
-    static const char* const kShells[] = {"cmd", "powershell", "pwsh", "bash", "sh", "wsl", "wt"};
+namespace detail {
+
+/// True when `program`, a path or a name as a command line gives it, is a shell or an interpreter: one that may read
+/// its arguments as code of its own.
+inline bool IsShellName(const std::string& program) {
+    std::string name = ToLowerAsciiCopy(program.substr(program.find_last_of("\\/:") + 1)); // npos + 1 is 0
     name.resize((std::min)(name.find('.'), name.size()));
-    if (std::find(std::begin(kShells), std::end(kShells), name) == std::end(kShells)) {
-        return MayRunThroughCmd(exe) && HasCmdMetaCharacter(value);
-    }
+    name.resize(name.find_last_not_of("0123456789") + 1); // python311
+    static const std::string kShells = " cmd powershell powershell_ise pwsh pwsh-preview bash git-bash git-cmd sh zsh "
+                                       "fish nu busybox wsl wt ssh wscript cscript mshta py python perl ruby node ";
+    return !name.empty() && kShells.find(" " + name + " ") != std::string::npos;
+}
+
+/// True when every character of `value` is without a meaning of its own in any shell, and the value has no option in
+/// it that would stand alone once a shell has split the line.
+inline bool IsPlainShellText(const std::string& value) {
     if (value.find(" -") != std::string::npos || value.find(" /") != std::string::npos) {
-        return true; // an option of its own once the shell has split the line
+        return false;
     }
-    return std::any_of(value.begin(), value.end(), [](char c) {
+    return std::all_of(value.begin(), value.end(), [](char c) {
         const bool alphanumeric = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
-        return !alphanumeric && std::string(" _-./\\:@#+~").find(c) == std::string::npos;
+        return alphanumeric || std::string(" _-./\\:@#+~").find(c) != std::string::npos;
     });
+}
+
+/// The words of a command template, for finding the programs it names wherever they stand
+/// (`conhost.exe cmd.exe /c ...`, `git-bash.exe -c "p4 ..."`).
+inline std::vector<std::string> TemplateWords(const std::string& commandTemplate) {
+    static const char kSeparators[] = " \t\"'`=,;&|()<>";
+    std::vector<std::string> words;
+    std::size_t begin = commandTemplate.find_first_not_of(kSeparators);
+    while (begin != std::string::npos) {
+        const std::size_t end = commandTemplate.find_first_of(kSeparators, begin);
+        words.push_back(commandTemplate.substr(begin, end == std::string::npos ? end : end - begin));
+        begin = commandTemplate.find_first_not_of(kSeparators, end); // npos stays npos
+    }
+    return words;
+}
+
+inline bool IsBatchFileName(const std::string& word) {
+    const std::string extension = ToLowerAsciiCopy(word.substr(word.size() < 4 ? 0 : word.size() - 4));
+    return extension == ".bat" || extension == ".cmd";
+}
+
+} // namespace detail
+
+/// True for a value that must not be handed to `exe`, which would read part of it as a command. A batch file is run
+/// by cmd.exe. A shell reads the whole line as its own language, so only characters without a meaning in one are let
+/// through; `commandTemplate` ("" for none) names it when another program starts it. The same goes for a template
+/// with `""` in it, since programs differ in what that does to the quotes around a value.
+inline bool WouldRunAsCommand(const std::string& exe, const std::string& value,
+                              const std::string& commandTemplate = std::string()) {
+    const std::vector<std::string> words = detail::TemplateWords(commandTemplate);
+    if (detail::IsShellName(exe) || std::any_of(words.begin(), words.end(), detail::IsShellName) ||
+        commandTemplate.find("\"\"") != std::string::npos) {
+        return !detail::IsPlainShellText(value);
+    }
+    return (MayRunThroughCmd(exe) || std::any_of(words.begin(), words.end(), detail::IsBatchFileName)) &&
+           HasCmdMetaCharacter(value);
 }
 
 /// A custom command split into the program and its argument line, with the placeholders filled in.

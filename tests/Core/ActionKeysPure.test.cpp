@@ -6,6 +6,7 @@
 
 using smatchet::ui::ActionKeyAllowed;
 using smatchet::ui::ActionKeyContext;
+using smatchet::ui::FormatsText;
 using smatchet::ui::KeybindingRowSuffix;
 using smatchet::ui::KeyboardStamp;
 using smatchet::ui::PastesAsPlainText;
@@ -91,6 +92,16 @@ TEST_CASE("Ctrl+Shift+V pastes only over a text field and only with exactly thos
     CHECK_FALSE(PastesAsPlainText(true, true, true, true, false, true));
     CHECK_FALSE(PastesAsPlainText(true, true, true, false, true, true));
     CHECK_FALSE(PastesAsPlainText(true, true, true, false, false, false));
+}
+
+TEST_CASE("Ctrl+B and Ctrl+I format only in a description or comment box and only with Ctrl alone") {
+    CHECK(FormatsText(true, true, false, false, false, true));
+    CHECK_FALSE(FormatsText(false, true, false, false, false, true));
+    CHECK_FALSE(FormatsText(true, false, false, false, false, true));
+    CHECK_FALSE(FormatsText(true, true, true, false, false, true));
+    CHECK_FALSE(FormatsText(true, true, false, true, false, true));
+    CHECK_FALSE(FormatsText(true, true, false, false, true, true));
+    CHECK_FALSE(FormatsText(true, true, false, false, false, false));
 }
 
 TEST_CASE("a keyboard stamp holds for the frame after it and then expires") {

@@ -48,6 +48,16 @@ class ITrackerIssueMutations {
     virtual Result<nlohmann::json, TrackerError> BuildFieldPayload(const TrackerField& field,
                                                                    const std::vector<std::string>& values) = 0;
 
+    /// True when this tracker refuses a new issue that has no issue type. A draft for any other backend is not
+    /// asked for one.
+    virtual bool RequiresIssueType() const { return false; }
+
+    /// True when an issue takes several assignees, so writing `assignee` replaces the whole list. The field-edit
+    /// pipeline then re-reads the issue before the write and refuses one that would remove someone the user did not
+    /// see. Return true only if FetchIssuesForKeys answers for a single key and every read maps all assignees, as names
+    /// sorted and joined with ", ". Not derived from the field's family: a saved catalog can hold an outdated one.
+    virtual bool ReplacesAllAssignees() const { return false; }
+
     virtual Result<nlohmann::json, TrackerError> BuildCreatePayload(const IssueDraft& /*draft*/,
                                                                     const std::vector<TrackerField>& /*catalog*/) {
         return Result<nlohmann::json, TrackerError>::Err(
