@@ -2,7 +2,7 @@
 
 > **Slug**: `bulk-edit-one-request` (matches this file's basename without `.md`).
 >
-> **Status**: `active` — replaces phase 3 of `docs/plans/bulk-edit-rows.md`; designed, not built.
+> **Status**: `active` — replaces phase 3 of `docs/plans/bulk-edit-rows.md`; S1 to S3 built (first PR); S4 and S5 open.
 >
 > **Mandatory rules cross-link**: see `AGENTS.md` § Project rules § Plan location, § Plan-doc safety, § Plan revision after implementation, § Plan stress-test, § Plan template, § Plan-doc perf-gate section.
 
@@ -331,8 +331,9 @@ Add new test files to `tests/CMakeLists.txt`. The implementer fills in § Implem
 ## Implementation log
 *(populated post-ship per `AGENTS.md` § Plan revision after implementation — bullet per shipped commit: `<sha> · <one-line summary>`)*
 
-- S1 to S3 (first PR): shared batch path and Linear; grid and progress; `ticket.set_field_bulk`; tests, guides and the smoke-test follow-up.
-- Open: S4 (Jira Cloud, second PR) and S5 (connection reuse, third PR).
+- `cbb833770` · S1 to S3 (first PR): shared batch path and Linear; grid and progress; `ticket.set_field_bulk`; tests, guides and the smoke-test follow-up.
+- `e3962033a` · merge of #3403: the Linear batch moved onto its request code, and a ticket without access no longer stops the other rows.
+- Open: S4 (Jira Cloud, second PR; it must set `FieldEditBatchRequest::Refresh` in the grid batch or keep the estimate fields out of it) and S5 (connection reuse, third PR).
 
 ## Deviations from plan
 *(populated post-ship — what changed, removed, or deferred relative to the original plan, with one-line rationale per item)*
