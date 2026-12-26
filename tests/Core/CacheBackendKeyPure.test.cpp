@@ -379,6 +379,7 @@ TEST_CASE("QueuedAccountMark: only a Linear write gets one, and it never holds t
     CHECK(QueuedAccountMark(cfg, "Plane@plane.example.com/one").empty());
     CHECK(QueuedAccountMark(cfg, "Jira@a.example.com#0123456789ab").empty());
     CHECK(QueuedCreateAccountMark(cfg, key, "ENG") == QueuedAccountMark(cfg, key));
+    CHECK(QueuedCreateAccountMark(cfg, key, "Mobile-App") == QueuedAccountMark(cfg, key)); // a project, no team id
     cfg.LinearTeamId = "3f2504e0-4f89-41d3-9a0c-0305e82c3301"; // another workspace has no such team
     const std::string idKey = TrackerCacheBackendKey(cfg);
     CHECK(QueuedCreateAccountMark(cfg, idKey, "").empty());

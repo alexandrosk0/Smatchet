@@ -300,6 +300,12 @@ TEST_CASE("Plane writes stay with the workspace their client was made for (#2922
     REQUIRE(client->Mutations()->UpdateIssueFields(kIssueUuid, nlohmann::json{{"name", "x"}}).IsOk());
 
     TrackerConfig other = ConfigManager::Load();
+    SUBCASE("no list loaded yet") {}
+    SUBCASE("a project's lists are loaded, so a people search needs no project lookup") {
+        fx.ScriptJson(kWorkspacePath + "projects/" + kProjectUuid + "/members/", nlohmann::json::array());
+        REQUIRE(client->FieldCatalog()->FetchFieldCatalog(other, "SMT").has_value());
+        REQUIRE(client->Collaboration()->SearchUsersByQuery(other, "jane").has_value());
+    }
     other.PlaneWorkspaceSlug = "elsewhere";
     ConfigManager::Save(other); // between two rows of a replay pass
     const auto refused = [](const TrackerError& error) { return error.IsRetryable() && error.RequestNotSent; };

@@ -3,6 +3,7 @@
 #include "JiraBackendInstancesPure.h"
 #include "Sha256.h"
 #include "StringUtil.h"
+#include "UuidPure.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -169,8 +170,8 @@ const char* const kUnknownAccountHold =
 
 // True when LinearClient sends a create for `project` with a team id instead of looking a team key up.
 bool LinearCreateNamesTeamId(const TrackerConfig& cfg, const std::string& project) {
-    if (project.find('-') != std::string::npos) {
-        return true; // a team key has no '-'
+    if (IsUuid(project)) {
+        return true;
     }
     return !TrimCopyAsciiWhitespace(cfg.LinearTeamId).empty() &&
            (project.empty() || EqualsIgnoreCaseAscii(project, cfg.LinearTeamKey));
