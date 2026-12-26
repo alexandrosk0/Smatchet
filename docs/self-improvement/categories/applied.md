@@ -57,6 +57,7 @@ When the lock on `SmatchetLocalization.cpp` lifts, add an English + French row f
 `bash agent-layer/agents/scripts/project/test-localization-drift.sh --diff origin/develop`.
 
 Resolution: rows added for `offline.conflict.esc_unsaved_kept` and `offline.conflict.draft_saved`; the unused `esc_unsaved` and `draft_kept` rows are gone.
+
 - 2026-11-16 · input-ux-w2-gesture-keys · [debt] · P3 — column resize on the read-only tables has no keyboard equivalent
 
 Details:
@@ -1011,6 +1012,7 @@ A probe failure is reported as "Whisper is off" and exits 0, so on a machine whe
 - Check `scripts/dev/test-whisper-roundtrip.sh`, which uses the same probe shape.
 
 Applied 2026-12-22. `ui_test_probe` in `scripts/dev/lib/ui-test-driver.sh` tells found, absent and no answer apart. `test-whisper-ai-assistant-autosend.sh`, `test-whisper-roundtrip.sh` and `test-ai-assistant.sh` (same probe shape) use it with a throwaway profile, a 60 s probe timeout and a 180 s run timeout. No answer is a FAIL; only an answer without the feature is a SKIP. Covered by `tests/bats/ui_test_driver_lib.bats`.
+
 # `ubuntu-latest` flipped to 26.04 and reddened every Mobile lane for ~a day; lanes pinned to `ubuntu-24.04` until ported
 
 - **Category**: infra
@@ -1603,15 +1605,6 @@ Add `TolerantParse` cases in `tests/ui/tolerant_parse_inline_error.test.cpp` tha
 
 Applied 2026-12-22. `TolerantParse/PerforcePathField_CleansQuotesAndRefusesAFolder` in `tests/ui/tolerant_parse_inline_error.test.cpp` types a quoted path (the field and the saved config hold it unquoted) and then a folder (reason shown, old path kept after clicking away). The p4vc and AI chat URL fields use the same function and have no case of their own.
 
-- 2026-06-10 · orchestrator (ui-help-marker-tooltips) · [test] · P2 — no bucket-E hover coverage for the new `SmatchetHelpMarker` (?) tooltips; keyboard-only reachability regressed by design
-  Details: The help-marker feature (`feat/help-marker`, plan `docs/plans/shipped/ui-help-marker-tooltips.md`) moved ~38 long-form UI explanations from always-visible inline text into hover-only tooltips behind a `(?)` glyph (`Source/Core/src/Ui/SmatchetHelpMarker.cpp`). Two gaps: (a) **no automated coverage** — ImGui Test Engine has no hover-surface tests today, so the `AllowWhenDisabled` contract (tooltip must fire inside `BeginDisabled` blocks, e.g. the Assistant custom-endpoint group), wrap-pos behaviour, and FA-glyph/`"(?)"` fallback are all eye-test-only; (b) **keyboard-only users lost access** to the long-form text entirely (was visible inline, now mouse-hover-only) — a Pillar-4 accessibility regression, accepted as a known deviation at ship time. At ship, the keyboard-access regression should be elevated to a GitHub Issue (user-observable, per issue-triage.md) — this entry owns only the test-coverage half.
-  Concrete next action: wire bucket-E ImGui Test Engine coverage (`test-authoring` skill): `ItemHover` on a marker inside the Assistant disabled block + assert tooltip window appears with the expected localized body; one case each for the `Render(key,fallback)` and `RenderText` paths; a fallback case with the FA atlas absent. For keyboard access, the cheap product fix candidate is ImGui 1.92's `ImGuiHoveredFlags_ForTooltip` + nav-highlight hover semantics (marker becomes focusable, tooltip fires on nav focus) — evaluate when picking up the Issue.
-  Update 2026-06-13 (ui-host, GitHub Issue #1128): half (b) — keyboard reachability — is RESOLVED. `SmatchetHelpMarker::RenderText` now renders the glyph over an `InvisibleButton` + `ImGuiButtonFlags_EnableNav` (nav-only focusable, no new mouse tab-stop) and fires the tooltip on `IsItemHovered() || IsItemFocused()`. Bucket-E gate `tests/ui/help_marker_keyboard_focus.test.cpp` (filter `HelpMarker`) drives keyboard nav to focus the real marker + asserts the tooltip submits, with a pre-fix-replica negative control. Half (a) remains OPEN: the `AllowWhenDisabled`-inside-`BeginDisabled` hover case and the FA-glyph/`"(?)"` fallback case still lack dedicated bucket-E coverage.
-  Update 2026-07-12 (bucket-E authored locally): half (a)'s **AllowWhenDisabled hover** case is now covered. `help_marker_keyboard_focus.test.cpp` gains a third variant `Hover_InsideDisabledBlock_ShowsTooltip` — it renders the real `SmatchetHelpMarker::RenderText` inside `ImGui::BeginDisabled()`, mouse-hovers the marker (`SleepNoSkip` accumulates the production `ImGuiHoveredFlags_DelayShort` timer past ~0.15s, which Fast-mode Yield skips), and asserts a tooltip submits — proving help stays reachable in a disabled group. Verified locally via `ui_test.run --name=HelpMarker --spawn` (3/3). RESIDUAL: the **FA-glyph/`"(?)"` fallback** sub-case still lacks coverage — `SmatchetAreFaIconsLoaded()` picks the glyph and there is no test seam to force the atlas-absent branch (the glyph is painted via `AddText`, not an ImGui item, so it isn't probe-able either); needs a font-atlas-state injection seam. Wrap-pos behaviour also remains eye-test-only (low value).
-  Status: applied (2026-12-22)
-  Last-reviewed: 2026-06-13
-  Applied 2026-12-22. The last sub-case is `HelpMarker/NoIconFont_DrawsTextGlyphAndKeepsHelp` in `tests/ui/help_marker_keyboard_focus.test.cpp`: without the icon font the marker draws "(?)" and its help still opens. `SmatchetSetFaIconsLoadedForTests` (test builds only) sets the font state.
-
 # The plan CI-proof gate turns a failed commit-status read into a final "never ran" block
 
 - **Category**: tooling
@@ -1819,14 +1812,6 @@ Applied 2026-12-23. `StartupConfigToast` in `tests/ui/startup_config_toast.test.
 
 Status: applied (2026-12-23; was: open)
 
-- 2026-06-07 · code-review (via orchestrator) · [test] · P2 — bucket-E coverage missing for multi-grid Slice-3 observable lifecycle (PR #975)
-  Details: PR #975 (multi-grid Slice 3 — N concurrent live contexts, per-context catalog, visibility lifecycle) ships with bucket-A unit coverage only. The two user-observable lifecycle behaviours have no headless ImGui-Test-Engine coverage: (1) a non-focused but VISIBLE pane goes live and receives ticket updates (`EnsurePaneLiveSyncStarted` one-shot kick + `TickAllContexts` streaming apply); (2) a hidden pane's context is retired after the grace window and a reshow regenerates a fresh context (fresh initial-sync kick, catalog starts empty). Regressions in either would be silent — nothing red-flags a pane that stops syncing or a retired context that never regenerates.
-  Concrete next action: use the `test-authoring` skill — two `tests/ui/*.test.cpp` bucket-E cases on the deterministic fake-tracker fixture: (a) open two panes, focus one, script a fetch for the non-focused visible pane, assert its grid rows update; (b) hide a pane past `kHiddenContextGrace` (or inject a short grace), assert context retirement (husk), reshow, assert a fresh context syncs from scratch. Cite PR #975.
-  Update 2026-07-12 (bucket-E authored locally): case (a) is covered — `tests/ui/grid_pane_windows.test.cpp` gains `NonFocusedVisiblePaneReceivesTickets`: boots the fixture, opens a 2nd pane via `+##PaneAdd`, refocuses the primary so pane 2 is non-focused-but-VISIBLE, and asserts `g_ui.gridPanes[1].ticketsSnapshot` fills from pane 2's OWN live context (the Slice-3 `EnsurePaneLiveSyncStarted` / `TickAllContexts` per-context sync — a regression that stopped a visible pane syncing is now caught). The shared boot preamble was extracted into a `BootSyncPrimaryLive` helper (both cases share it, no dup) which also suppresses the first-run `##WhisperSetupBanner` (`cfg.WhisperSetupCompleted = true`) that otherwise swallows the `+##PaneAdd` click on a clean profile — hardening the existing case too. Verified locally: `ui_test.run --name=GridPanes --spawn` → 2/2. RESIDUAL: case (b) — hide past `kHiddenContextGrace` → context retirement (husk) → reshow → fresh-context resync — needs grace-window timing injection and stays uncovered.
-  Status: applied (2026-12-22)
-  Last-reviewed: 2026-06-07
-  Applied 2026-12-22. Case (b) is `GridPanes/HiddenPaneRetiresAndComesBackFresh` in `tests/ui/grid_pane_windows.test.cpp`: a pane hidden behind another tab loses its live context after the grace window, and showing it again starts a fresh context that syncs from scratch. `SetHiddenPaneGraceForTest` (`Source/Core/include/GridPaneEvictionPolicy.h`) shortens the 30 s window. The case failed on a build whose retirement pass never retired.
-
 # Whisper model download checks consent against the disk copy of the config
 
 - **Category**: debt
@@ -1890,6 +1875,7 @@ the seed append, a bucket-E case that types into a dropdown cell and asserts the
 
 Status: applied (2026-12-22; was: open)
 Last-reviewed: 2026-11-25
+
 # Whisper preferences hardware probes have no bucket-E seam
 
 - **Category**: test
@@ -2311,6 +2297,7 @@ rows or the tracker change; the fetched list is no longer copied per frame. The 
 dropdown's own item list, which holds pointers into those rows. No 5,000-project timing was taken.
 Status: applied (2026-12-22; was: open)
 Last-reviewed: 2026-12-22
+
 # A spawned UI-test run that crashes after writing its result still passes
 
 - **Category**: test
@@ -2411,84 +2398,6 @@ Applied 2026-12-23. `ui_test_isolate_home` now also exports `SMATCHET_MCP_PORT` 
 
 Status: applied (2026-12-23; was: open)
 
-- 2026-05-28 · deep-audit · [debt] · P3 — Three minor architecture/coupling cleanups (code-health)
-  Details: (1) Extracted services still depend on `AppController`'s nested result structs: `Source/Core/include/Sync/OfflineQueueService.h:32` `#include`s the full `AppController.h` and returns `AppController::DeadLetterRestoreSummary` / `*DeleteSummary` (:65-93) — behaviour is inverted via `IOfflineQueueDeps` but the data contract still lives on the god-object, so the service header can't compile standalone. (2) `Source/Core/src/PluginHost.cpp:124` constructs `McpPlugin` by name (`make_unique<McpPlugin>(port)`), the one core spot `IPlugin` isn't fully inverted — build-gated + ADR-0002-governed + dual-target-safe, but Source/Core isn't strictly plugin-agnostic. (3) `Source/Core/src/Tracker/DefaultTrackerBackendFactory.cpp:19-25` hides a synchronous `ConfigManager::Load()` disk-read inside `Create("github")` while the Jira/Plane branches construct arg-less — asymmetric, bakes credentials into the instance. All verified (deep-audit, adversarially confirmed).
-  Concrete next action: (1) relocate the queue/dead-letter result structs to `Source/Core/include/Sync/OfflineQueueTypes.h` + re-export aliases on AppController for back-compat; (2) register a `PluginHost::SetMcpPluginFactory(...)` callback wired from bootstrap (mirror `ITrackerBackendFactory`); (3) pass a `TrackerConfig` snapshot into `Create(type, const TrackerConfig&)` or have `GitHubClient` read config lazily like Jira/Plane. Each ~1 h, independent.
-  Update (2026-06-20 · backlog triple-check re-verify): items (1) and (3) have SHIPPED; only (2) remains. (1) `Source/Core/include/Sync/OfflineQueueTypes.h` now exists and `OfflineQueueService.h:32` `#include`s it (NOT `AppController.h` — verified absent from the include list) and returns global `::DeadLetterRestoreSummary` — shipped by **#1282** (`feat(core): DAG-ify Source/Core include graph`, merge 907257d1, 2026-06-15). (3) `DefaultTrackerBackendFactory.cpp` is now built from the caller's live cfg with the `ConfigManager::Load()` disk-read removed (`:23` "Built from the CALLER's live cfg, never a ConfigManager::Load() disk re-read") — shipped by **#983** (`fix(tracker): thread live config into backend factory`, merge 525bbe90, 2026-06-07). REMAINING (why still tracked): only (2) — no `PluginHost::SetMcpPluginFactory` exists; `PluginHost.cpp` still constructs `McpPlugin` by name (build-gated, ADR-0002-governed, dual-target-safe), the one core spot `IPlugin` isn't fully inverted.
-  Update (2026-12-06 · debt sweep): (2) re-verified still open and DEFERRED, not attempted. `PluginHost.cpp:7` includes `McpPlugin.h` and `SyncMcpPluginWithConfig` calls `std::make_unique<McpPlugin>(port)` under `#if defined(SMATCHET_WITH_MCP)`; the three bootstrap sites that already build an `McpPlugin` are `StandaloneAppBootstrap.cpp:406`, `SmatchetImGuiHost.cpp:555` (the Unreal DX12 host) and, for the Sync path only, `PluginHost` itself — Android's `android_main.cpp` registers none. The factory must be wired at all three hosts, and an unset factory must not silently turn MCP sync into a no-op. Neither Linux preset compiles it (`ninja-test-linux` and `posix-core-check` both build with `SMATCHET_WITH_MCP=OFF`; `PluginHost.cpp` needs `AppController`, so it is not in the doctest rig either). A hand-configured Linux full-app build with MCP ON can compile it (`docs/plans/shipped/whisper-prefs-plugin-surface.md`), but the DX12 host `SmatchetImGuiHost.cpp` is Windows-only, and ADR-0002 governs the plugin/shim link graph. Per `AI_POLICY.md` § Escalate, don't assume: do it where the MCP-ON standalone and DX12 targets build, with the factory wired at every host and a test that an unset factory logs an error.
-  Resolution: the last item, (2), shipped: `PluginHost::SetMcpPluginFactory` is set by both programs that link the
-  plugin (`StandaloneAppBootstrap.cpp`, `SmatchetImGuiHost.cpp`) with `McpPlugin::CreateStartingWith`, and the core
-  no longer includes `McpPlugin.h`. Without a factory the failure is logged and shown in the MCP activity list.
-  Test: bucket-E `PluginSurface/McpFactory_StartsRestartsAndStops`. Android registers no MCP plugin, and still has
-  none.
-  Status: applied (2026-12-22; was: partially applied)
-  Last-reviewed: 2026-12-22
-# `pre-ship.sh` still registers untracked files from a line listing, which C-quotes non-ASCII names
-
-- **Category**: tooling
-- **Priority**: P3
-- **Date**: 2026-10-06
-- **Observed on**: the code-review pass over agent-layer PR alexandrosk0/the-unwilling-agentic-bunch#5.
-- **Status**: open. Blocked on the agent-layer bump that brings in the layer's NUL-safe `ra_ita_untracked`.
-
-## What happened
-
-The layer's `ra_ita_untracked` (`agent-layer/agents/scripts/core/lib/review-ack.sh`) now:
-
-- lists untracked files NUL-delimited;
-- returns an error when the listing or `git add --intent-to-add` fails, so nothing fingerprints a tree view with new files missing.
-
-The host `scripts/dev/pre-ship.sh` keeps its own copy, `preship_ita_untracked`, which still reads `git ls-files --others --exclude-standard` line by line. With the default `core.quotePath`, a non-ASCII untracked name reaches `git add` C-quoted. pre-ship then stops under `set -e`. That is a loud failure, not a wrong fingerprint, but it blocks a push for a legitimate file name.
-
-The two copies must also list the same files, or pre-ship and `record-review-verdict.sh` fingerprint different tree views.
-
-## Concrete next action
-
-Once the agent-layer pointer includes the NUL-safe `ra_ita_untracked`:
-
-- in `scripts/dev/pre-ship.sh`, replace `preship_ita_untracked` with a call to `ra_ita_untracked` from the sourced library, and stop if it returns an error;
-- delete the host copy.
-
-Bats coverage: an untracked file with a non-ASCII name is registered and fingerprinted, and the run stays green.
-
-Resolution (2026-12-22): `scripts/dev/pre-ship.sh` calls the layer's `ra_ita_untracked` and stops when it fails; the host copy is gone. Pinned by `tests/bats/preship_untracked.bats` (a non-ASCII untracked name is fingerprinted and left untracked).
-
-# The review fingerprint and the pre-ship clang-format pass skip `Source/Mobile/` and `Source/UnrealPlugins/`
-
-- **Category**: tooling
-- **Priority**: P2
-- **Date**: 2026-10-06
-- **Observed on**: the historical-review Batch 26 PR. Its `Source/Mobile/Android/android_main.cpp` change (the host `EndFrame()` call) is not in the review fingerprint, so a later edit there would not re-arm the review gate. Reported by the code-review agent's self-improvement note.
-- **Status**: open (partly fixed 2026-12-07: the review fingerprint now covers the Unreal plugin; `Source/Mobile/` and the pre-ship format pass remain)
-
-## What happened
-
-`RA_CPP_GLOBS` in `agent-layer/agents/scripts/core/lib/review-ack.sh` decides which diff content the `.review-ack` / `.review-findings.json` fingerprint covers:
-
-- `Source/Core`
-- `Source/Plugins`
-- `Source/Standalone`
-- `tests`
-
-The clang-format target globs in `scripts/dev/pre-ship.sh` have the same list; the two are kept in sync by comment. First-party C++ under `Source/Mobile/` and `Source/UnrealPlugins/` was in neither (as of 2026-10-06; see Progress). An acked review therefore stays valid after an unreviewed edit to those trees, and pre-ship never formats them.
-
-## Progress
-
-the-unwilling-agentic-bunch#32 (layer 9364ee5, pinned in Smatchet by the agent-layer bump to 9364ee5) added `Source/UnrealPlugins/*/Source/*.cpp` and `*.h` to `RA_CPP_GLOBS`, so the review fingerprint now covers the Unreal plugin's first-party C++. Still open:
-
-- `Source/Mobile/` is still outside the fingerprint.
-- The C++ path list in `scripts/dev/pre-ship.sh` (around lines 507-517) still lists only the original four trees, so pre-ship formats neither `Source/Mobile/` nor `Source/UnrealPlugins/`. The fingerprint and the format pass now cover different trees; the layer's comment says to keep the two in sync until pre-ship reuses `RA_CPP_GLOBS`.
-
-## Concrete next action
-
-Add `Source/Mobile/` to `RA_CPP_GLOBS` (excluding any `ThirdParty/` beneath it, using positive pathspecs as the Unreal entries do), and have `scripts/dev/pre-ship.sh` reuse `RA_CPP_GLOBS` for its format targets instead of its own list, which picks up `Source/UnrealPlugins/` and `Source/Mobile/` together. That is one layer PR plus the host `pre-ship.sh` change. Longer term the layer should not hard-code host paths: read the list from `project.config.json`.
-
-Every open branch's fingerprint changes when this lands, so land it between batches and re-record acks on in-flight branches.
-
-Bats coverage: an edit to `Source/Mobile/**.cpp` after a recorded ack re-arms the gate, and an edit under a `ThirdParty/` directory does not.
-
-Resolution (2026-12-22): `scripts/dev/pre-ship.sh` formats the trees in `RA_CPP_GLOBS` (its own list is gone), so the two cannot differ. `Source/Mobile/` joins the array in the layer repository (branch `claude/review-fingerprint-mobile`) and takes effect here with the next agent-layer bump. There is no `ThirdParty/` under `Source/Mobile/`, so the entry covers the whole tree.
-
 - 2026-11-28 · cache-hardening · [debt] · P2 — An `ambiguous` pending comment is checked against the tracker BEFORE it is claimed, so a failed check by one Smatchet can undo another's live claim
 
 Details:
@@ -2513,17 +2422,6 @@ for rows read as `sending`.
 Found by the SQ-5 code review (cache-hardening plan, `docs/plans/cache-hardening.md`).
 
 Status: applied (2026-12-22; was: open)
-
-- 2026-08-09 · code-review (PR #1993 CodeRabbit deferrals) · [debt] · P3 — Preferences render path takes the command-registry lock per keybinding-row label (`prefs-render-command-registry-snapshot`)
-  Details: CodeRabbit flagged (then withdrew as pre-existing) the render-thread `std::mutex` acquisitions in the Preferences keybindings surface: `CommandLabel` → `CommandRegistry::FindLocked` runs under the registry lock once per visible row per frame in `DrawKeybindingsSectionBody` (`SmatchetPreferencesUi_Keybindings.cpp`), and the query scan `AnyKeybindingRowMatchesQuery` uses the same path (PR #1993 reduced that scan from every-frame-while-searching to edges only, but did not remove the lock). The `.coderabbit.yaml` path instruction says `Smatchet*Ui*` render paths must not perform synchronous mutex locks; today's acquisitions are brief and uncontended in practice, so this is debt, not a defect.
-  Concrete next action: give `CommandRegistry` an immutable snapshot handle (e.g. `std::shared_ptr<const std::vector<Command>>` swapped on `Register`, or a revision-checked cached copy owned by the UI session) and route `CommandLabel` + `AnyKeybindingRowMatchesQuery` through it; drop the per-row `FindLocked`. ~2 h incl. a doctest that a concurrent `Register` during a scan neither blocks nor invalidates the snapshot.
-  Re-scoped 2026-10-04 (backlog-sweep-2026-10): the premise changed: FindLocked took NO lock, so the UI-thread lookups raced Register calls that debug.lua_eval / debug.lua_log_test can issue from an MCP or automation worker (TSan: 10 reports before, 0 after). FindLocked now takes the registry lock (backlog-sweep PR #2296). What remains is this entry's original cost concern — one uncontended lock per visible keybinding row per frame, in SmatchetPreferencesUi_Keybindings.cpp (a visual-glob file), whose :39-40 comment about a concurrent Register invalidating the pointer is now outdated.
-  Resolution: `CommandRegistry::Revision()` changes on every Register and is read without the lock;
-  `CommandLabelCache` keyed on it serves `CommandLabel`, so the table and the settings search take the registry lock
-  once per command id instead of once per row per frame. The outdated comment is gone. Covered in
-  `tests/Core/CommandRegistryConcurrency.test.cpp` (TSan subset).
-  Status: applied (2026-12-22; was: open)
-  Last-reviewed: 2026-12-22
 
 - 2026-12-22 · issue-2734-review · [debt] · P3 — An off-UI-thread write target can pair one client with another site's key, and a rebuilt client has no shutdown cancel token
 
@@ -2732,7 +2630,8 @@ Applied 2026-12-25. `GridPanes/SecondTracker_CreatesWithoutAnIssueType` opens a 
   Status: applied (2026-12-25)
   Last-reviewed: 2026-12-25
 
-  Applied 2026-12-25. Fixed in two pull requests. The agent layer (the-unwilling-agentic-bunch#73) had 10 suites whose teardown failed after a skip, not three, and 10 that deleted a variable a skipped `setup` never sets; both are fixed there, and rule 11 of `test-shell-lint.sh` refuses both shapes in every bats suite. A `setup` that stops on an ordinary failing command is not covered; see `2026-12-25-teardown-deletes-inherited-path-when-setup-fails.md`. That rule reads the suites of this repository too, so its 10 suites with either shape were fixed first, together with the wording of `shell-lint.yml`. With no working Python, the three named suites reported 68 failures before and 68 skips after.
+  Applied 2026-12-25. Fixed in two pull requests. The agent layer (the-unwilling-agentic-bunch#73) had 10 suites whose teardown failed after a skip, not three, and 10 that deleted a variable a skipped `setup` never sets; both are fixed there, and rule 11 of `test-shell-lint.sh` refuses both shapes in every bats suite. A `setup` that stops on an ordinary failing command was left to the next entry. That rule reads the suites of this repository too, so its 10 suites with either shape were fixed first, together with the wording of `shell-lint.yml`. With no working Python, the three named suites reported 68 failures before and 68 skips after.
+
 - 2026-12-24 · code-review · [debt] · P3 — text dictated into the Annotate ignore list is not saved
   Details: the Annotate settings page now draws through `SmatchetLocalizedImGui`, so its ignore list
   (`DrawAnnotateAnalysisFields`, `Source/Core/src/Ui/AnnotateAnalysisUi_Preferences.cpp`) accepts dictation. Dictated text
@@ -2777,3 +2676,11 @@ Status: applied 2026-12-26. The long-text editor registers as the owner of the k
 caret or over its selection, as one undo step (`tests/ui/field_viewer_modal.test.cpp`). The command palette search takes
 it at the caret too (`tests/ui/command_palette_inline_typing.test.cpp`).
 Last-reviewed: 2026-12-26
+
+- 2026-12-25 · code-review · [test] · P3 — Bats teardowns delete an inherited path when setup fails on a command
+  Details: rule 11 of `agent-layer/agents/scripts/core/test-shell-lint.sh` accepts a variable that `setup` sets before its first `skip`, `return` or `exit`. `setup` also stops on any failing command, such as `git rev-parse` in a repository with "dubious ownership", and bats still runs `teardown`. If the environment holds a variable of the same name, `rm -rf "$NAME"` then deletes that path. Reproduced on `git_janitor.bats` with a failing `git` and `WORKDIR` set; that suite is fixed. 51 more layer suites and 22 of this repository's have the shape. It needs a failing command and an inherited name at once, so it is rare.
+  Concrete next action: add `NAME=""` at file level to the 22 suites here, then to the 51 in the layer, then let rule 11 accept only file-level values (and `setup_file`, whose variables an empty start would wipe). To list them, stop the scanner from counting assignments in `setup`.
+  Status: applied (2026-12-26)
+  Last-reviewed: 2026-12-26
+
+  Applied 2026-12-26. Fixed in this pull request (22 suites) and in the-unwilling-agentic-bunch#74 (51 suites), where rule 11 of `test-shell-lint.sh` now accepts a value from `setup` only when nothing before it can fail. With a failing `git` and every such variable pointing at a marker folder, the old suites deleted 77 of 85 folders and the new ones none.
