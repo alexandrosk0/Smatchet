@@ -5,8 +5,9 @@ description: >-
   nowhere else, so the lanes that restore the cache and the warm-up workflow that
   seeds it cannot drift apart. The key is
   `gradle-<prefix>-<runner.os>-<hash of the AndroidApp Gradle files and the
-  Robolectric sdk pin>`, and the
-  restore-keys fall back to the newest `gradle-<prefix>-<runner.os>-` entry. The
+  Robolectric sdk pin>`. The restore-keys fall back to the other lane's entry for
+  the same files, then to the newest entry of either lane: the warm-up saves the same
+  content for both, and GitHub evicts entries one at a time. The
   Robolectric android-all jar is a Gradle dependency (app/build.gradle), so it is in
   this cache too. Callers: mobile-android-apk (build-and-test.yml, prefix "apk"),
   mobile-emulator-smoke (prefix "emulator"), android-gradle-cache-warm (seeds both).
@@ -83,7 +84,18 @@ runs:
           exit 1
         fi
         echo "key=${key}" >> "$GITHUB_OUTPUT"
-        echo "restore-prefix=gradle-${PREFIX}-${RUNNER_OS}-" >> "$GITHUB_OUTPUT"
+        case "$PREFIX" in
+          apk) sibling=emulator ;;
+          emulator) sibling=apk ;;
+          *) sibling="" ;;
+        esac
+        {
+          echo "restore-keys<<RESTORE_KEYS"
+          [ -z "$sibling" ] || echo "gradle-${sibling}-${RUNNER_OS}-${GRADLE_FILES_HASH}"
+          echo "gradle-${PREFIX}-${RUNNER_OS}-"
+          [ -z "$sibling" ] || echo "gradle-${sibling}-${RUNNER_OS}-"
+          echo "RESTORE_KEYS"
+        } >> "$GITHUB_OUTPUT"
 
     - name: Cache Gradle dependencies
       id: cache
@@ -94,8 +106,7 @@ runs:
           ~/.gradle/caches
           ~/.gradle/wrapper
         key: ${{ steps.key.outputs.key }}
-        restore-keys: |
-          ${{ steps.key.outputs.restore-prefix }}
+        restore-keys: ${{ steps.key.outputs.restore-keys }}
 
     - name: Restore Gradle dependencies
       id: restore
@@ -106,8 +117,7 @@ runs:
           ~/.gradle/caches
           ~/.gradle/wrapper
         key: ${{ steps.key.outputs.key }}
-        restore-keys: |
-          ${{ steps.key.outputs.restore-prefix }}
+        restore-keys: ${{ steps.key.outputs.restore-keys }}
 
     - name: Look up Gradle dependencies
       id: lookup
