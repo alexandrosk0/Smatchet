@@ -1651,7 +1651,11 @@ static void RegisterClearAndCut(ImGuiTestEngine* engine) {
         ctx->KeyPress(ImGuiKey_Delete);
         ctx->Yield(20);
         IM_CHECK_NO_RET(SummaryOf(*app, kept) == keptSummary);
-        IM_CHECK_NO_RET(!SmatchetToastManager::Instance().History().empty());
+        const std::vector<ToastHistoryEntry>& said = SmatchetToastManager::Instance().History();
+        IM_CHECK_NO_RET(std::any_of(said.begin(), said.end(), [](const ToastHistoryEntry& entry) {
+            return entry.Title == SmatchetLocalization::T("grid.clear.title", "Clear cells") &&
+                   entry.Message.find("these were kept") != std::string::npos;
+        }));
 
         // Delete empties an emptiable cell, and Ctrl+Z puts it back.
         IM_CHECK_NO_RET(PressMoves(ctx, ImGuiKey_RightArrow, 1, 2));
@@ -2327,6 +2331,18 @@ static std::string NewestToastMessage() {
     return history.empty() ? std::string() : history.back().Message;
 }
 
+// The texts of the toasts in the history that say an edit was saved, oldest first. A background sync adds its own
+// toasts.
+static std::vector<std::string> SavedToastMessages() {
+    std::vector<std::string> messages;
+    for (const ToastHistoryEntry& entry : SmatchetToastManager::Instance().History()) {
+        if (entry.Message.find("saved to Tracker") != std::string::npos) {
+            messages.push_back(entry.Message);
+        }
+    }
+    return messages;
+}
+
 // GridSpreadsheet/Undo_ARunOfEditsKeepsOneToast
 static void RegisterSavedRunToast(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Undo_ARunOfEditsKeepsOneToast");
@@ -2345,19 +2361,21 @@ static void RegisterSavedRunToast(ImGuiTestEngine* engine) {
         const std::string originalA = SummaryOf(*app, a);
         SPREADSHEET_REQUIRE(EditActiveSummary(ctx, *app, a, "Run A"));
         SPREADSHEET_REQUIRE(SavedToastsReach(ctx, 1));
-        const std::string single = NewestToastMessage();
+        const std::vector<std::string> single = SavedToastMessages();
+        SPREADSHEET_REQUIRE(single.size() == 1);
         const std::string b = State().ActiveIssueId;
         SPREADSHEET_REQUIRE(!b.empty() && b != a);
         const std::string originalB = SummaryOf(*app, b);
         SPREADSHEET_REQUIRE(EditActiveSummary(ctx, *app, b, "Run B"));
-        SPREADSHEET_REQUIRE(StepUntil(ctx, 600, [&] { return NewestToastMessage() != single; }));
+        SPREADSHEET_REQUIRE(StepUntil(ctx, 600, [&] { return SavedToastMessages() != single; }));
 
         // The second save updated the first toast: it counts both and names the one its Undo takes back.
-        IM_CHECK_EQ_NO_RET(static_cast<int>(toasts.LiveCount()), 1);
         IM_CHECK_EQ_NO_RET(static_cast<int>(toasts.LiveUndoableCount()), 1);
-        IM_CHECK_EQ_NO_RET(static_cast<int>(toasts.History().size()), 1);
-        IM_CHECK_NO_RET(NewestToastMessage().find('2') != std::string::npos);
-        IM_CHECK_NO_RET(NewestToastMessage().find(b + ", Summary") != std::string::npos);
+        IM_CHECK_NO_RET(!toasts.HasLive(SmatchetLocalization::T("toast.success", "Success"), single.front()));
+        const std::vector<std::string> run = SavedToastMessages();
+        SPREADSHEET_REQUIRE(run.size() == 1);
+        IM_CHECK_NO_RET(run.front().find('2') != std::string::npos);
+        IM_CHECK_NO_RET(run.front().find(b + ", Summary") != std::string::npos);
 
         // Undo takes back exactly that one, and the toast that described it goes.
         ctx->KeyPress(ImGuiKey_Z | ImGuiMod_Ctrl);

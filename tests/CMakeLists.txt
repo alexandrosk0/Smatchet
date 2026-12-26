@@ -2270,6 +2270,8 @@ add_executable(SmatchetTests
     # elsewhere in this target.
     Core/GitHubCommitsHttp.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Vcs/GitHubCommits.cpp"
+    # A 200 answer that cannot be read is an error in the GitHub and Jira clients, never "no data".
+    Core/TrackerUnreadableAnswer.test.cpp
     # Slice 3 (same plan) — the Plane/Linear WRITE shells (the audit's data-loss class).
     # PlaneIssueMutation.cpp is already linked above (PlaneClient vtable); the LinearClient
     # vtable spans LinearClient.cpp + LinearIssueMutation.cpp (both here). Their deps
@@ -2278,6 +2280,7 @@ add_executable(SmatchetTests
     # paths load ConfigManager per request, so these suites run under TestEnvGuard.
     Core/PlaneIssueMutationHttp.test.cpp
     Core/LinearIssueMutationHttp.test.cpp
+    Core/LinearParents.test.cpp
     # The user search and what mention tokens look like on the wire (same rig).
     Core/LinearPeople.test.cpp
     # Queues an edit of every field each real client marks editable; the four clients are linked in this block.

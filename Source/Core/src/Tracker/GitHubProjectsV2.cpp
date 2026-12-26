@@ -95,13 +95,13 @@ Result<ProjectV2Catalog, TrackerError> FetchProjectV2Catalog(const std::string& 
     auto parsed = ParseProjectV2Catalog(response.value());
     if (!parsed) {
         const std::string gqlErrors = ExtractGraphQlErrors(response.value());
-        std::string detail = parsed.error();
+        TrackerError error = parsed.error();
         if (!gqlErrors.empty()) {
-            detail += " (GraphQL: " + gqlErrors + ")";
+            error.Detail += " (GraphQL: " + gqlErrors + ")";
         }
         LOG_WARN("GitHubProjectsV2: catalog fetch for %s/#%d failed — %s", owner.c_str(), projectNumber,
-                 detail.c_str());
-        return CatalogResult::Err(TrackerErrorInvalidRequest(detail));
+                 error.Detail.c_str());
+        return CatalogResult::Err(std::move(error));
     }
     LOG_INFO("GitHubProjectsV2: catalog for '%s' — %zu representable field(s).", parsed.value().ProjectTitle.c_str(),
              parsed.value().Fields.size());
@@ -146,7 +146,7 @@ FetchProjectV2ItemValues(const std::string& baseUrl, const std::string& pat, con
         const bool allFound =
             !wantedKeys.empty() && std::all_of(wantedKeys.begin(), wantedKeys.end(),
                                                [&out](const std::string& key) { return out.count(key) != 0; });
-        if (allFound || !parsed.value().HasNext || parsed.value().EndCursor.empty()) {
+        if (allFound || !parsed.value().HasNext) {
             return ValuesResult::Ok(std::move(out));
         }
         cursor = parsed.value().EndCursor;
