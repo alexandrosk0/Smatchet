@@ -231,7 +231,7 @@ void RegisterChangeThenCommit(ImGuiTestEngine* engine) {
         if (!g_state.pendingEdits.empty()) {
             const PendingFieldEdit& e = g_state.pendingEdits.front();
             IM_CHECK_STR_EQ(e.IssueId.c_str(), kIssueId);
-            IM_CHECK_STR_EQ(e.Field->Id.c_str(), kFieldId);
+            IM_CHECK_STR_EQ(e.Field.Id.c_str(), kFieldId);
             IM_CHECK_EQ(static_cast<int>(e.Values.size()), 1);
             if (!e.Values.empty()) {
                 IM_CHECK_STR_EQ(e.Values.front().c_str(), "2h");
@@ -898,72 +898,10 @@ void RegisterWorklogEscKeepsTypedDate(ImGuiTestEngine* engine) {
         CloseWorklogDialog(ctx);
     };
 }
-
-// #2945: a start date that does not read is not replaced by the old one behind the user's back: neither Ctrl+Enter nor
-// Save sends the worklog, and the text stays with its error until it is fixed.
-void CheckUnreadableDateBlocksSave(ImGuiTestContext* ctx, bool withKeyboard) {
-    if (!OpenWorklogDialogForTest(ctx)) {
-        return;
-    }
-    IM_CHECK_NO_RET(WaitForCaretInTimeSpent(ctx));
-    ctx->KeyChars("1h");
-    ImGuiWindow* dialog = WorklogDialogOnTop();
-    IM_CHECK_NO_RET(dialog != nullptr);
-    if (dialog != nullptr) {
-        ctx->SetRef(dialog->ID);
-        const char* const dateRef = "##WorklogDateStarted/##FriendlyDate";
-        ctx->ItemClick("##WorklogDesc"); // closes the suggestions that opened under Time spent
-        ctx->Yield(2);
-        ctx->ItemClick(dateRef);
-        ctx->Yield(2);
-        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
-        ctx->KeyChars("yesterdy");
-        ctx->Yield(2);
-        const auto save = [ctx, withKeyboard]() {
-            if (withKeyboard) {
-                ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
-            } else {
-                ctx->ItemClick("Save");
-            }
-            ctx->Yield(6);
-        };
-        const std::string unreadable =
-            SmatchetLocalization::T("worklog.date_unreadable",
-                                    "The start date cannot be read, so the worklog was not saved. Fix the date first.");
-        for (int i = 0; i < 2; ++i) { // a second press must not get past it either
-            save();
-            IM_CHECK_NO_RET(GetWorklogDialogSnapshotForTests().Active);
-            IM_CHECK_NO_RET(g_worklogMutations.CallCount() == 0);
-            IM_CHECK_STR_EQ_NO_RET(GetWorklogDialogSnapshotForTests().ErrorMsg.c_str(), unreadable.c_str());
-        }
-
-        ctx->ItemClick(dateRef);
-        ctx->Yield(2);
-        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
-        ctx->KeyChars("2026-03-04");
-        ctx->Yield(2);
-        save();
-        IM_CHECK_NO_RET(WorklogYieldUntil(ctx, 300, []() { return !GetWorklogDialogSnapshotForTests().Active; }));
-        const std::vector<RecordingWorklogMutations::Call> calls = g_worklogMutations.Calls();
-        IM_CHECK_NO_RET(calls.size() == 1);
-        if (calls.size() == 1) {
-            IM_CHECK_STR_EQ_NO_RET(calls.front().Started.substr(0, 10).c_str(), "2026-03-04");
-        }
-    }
-    CloseWorklogDialog(ctx);
-}
-
-void RegisterWorklogUnreadableDate(ImGuiTestEngine* engine) {
-    ImGuiTest* keyboard = RegisterWorklogDialogTest(engine, "WorklogDialog_UnreadableDate_CtrlEnterSavesNothing");
-    keyboard->TestFunc = [](ImGuiTestContext* ctx) { CheckUnreadableDateBlocksSave(ctx, true); };
-    ImGuiTest* button = RegisterWorklogDialogTest(engine, "WorklogDialog_UnreadableDate_SaveSavesNothing");
-    button->TestFunc = [](ImGuiTestContext* ctx) { CheckUnreadableDateBlocksSave(ctx, false); };
-}
-
-// #2946: a click on the start date or time puts the caret there and typing replaces the text; no popup takes the
-// keyboard away.
-void RegisterWorklogClickedDateTakesTyping(ImGuiTestEngine* engine) {
-    ImGuiTest* t = RegisterWorklogDialogTest(engine, "WorklogDialog_ClickedDateAndTimeTakeTyping");
+// Today: a click on the start date opens the calendar over the field, and a start date that does not read is dropped
+// when Save is pressed: the worklog goes out with the date from before.
+void RegisterWorklogTodayDate(ImGuiTestEngine* engine) {
+    ImGuiTest* t = RegisterWorklogDialogTest(engine, "WorklogDialog_Today_ClickOpensCalendar_UnreadableDateDropped");
     t->TestFunc = [](ImGuiTestContext* ctx) {
         if (!OpenWorklogDialogForTest(ctx)) {
             return;
@@ -974,24 +912,29 @@ void RegisterWorklogClickedDateTakesTyping(ImGuiTestEngine* engine) {
         IM_CHECK_NO_RET(dialog != nullptr);
         if (dialog != nullptr) {
             ctx->SetRef(dialog->ID);
+            const char* const dateRef = "##WorklogDateStarted/##FriendlyDate";
+            const ImGuiID dateId = ctx->GetID(dateRef);
             ctx->ItemClick("##WorklogDesc");
             ctx->Yield(2);
-            ctx->ItemClick("##WorklogDateStarted/##FriendlyDate");
+            ctx->ItemClick(dateRef);
             ctx->Yield(3);
-            IM_CHECK_NO_RET(WorklogDialogOnTop() == dialog); // no calendar on top
-            ctx->KeyChars("2026-03-04");
-            ctx->Yield(2);
-            ctx->ItemClick("##WorklogDateStarted/##FriendlyTime");
+            IM_CHECK_NO_RET(WorklogDialogOnTop() == nullptr); // the calendar is on top
+            ctx->KeyPress(ImGuiKey_Escape);
             ctx->Yield(3);
             IM_CHECK_NO_RET(WorklogDialogOnTop() == dialog);
-            ctx->KeyChars("9:15");
+            ctx->NavMoveTo(dateRef);
+            ctx->NavInput(); // Enter on the keyboard cursor: the caret goes into the date field
+            IM_CHECK_NO_RET(WorklogYieldUntil(ctx, 10, [dateId]() { return GImGui->ActiveId == dateId; }));
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+            ctx->KeyChars("yesterdy");
             ctx->Yield(2);
             ctx->ItemClick("Save");
             IM_CHECK_NO_RET(WorklogYieldUntil(ctx, 300, []() { return !GetWorklogDialogSnapshotForTests().Active; }));
             const std::vector<RecordingWorklogMutations::Call> calls = g_worklogMutations.Calls();
             IM_CHECK_NO_RET(calls.size() == 1);
             if (calls.size() == 1) {
-                IM_CHECK_STR_EQ_NO_RET(calls.front().Started.substr(0, 16).c_str(), "2026-03-04T09:15");
+                const std::string& started = calls.front().Started; // a date and time, not the typed text
+                IM_CHECK_NO_RET(started.size() > 10 && started[4] == '-' && started[7] == '-' && started[10] == 'T');
             }
         }
         CloseWorklogDialog(ctx);
@@ -1601,7 +1544,7 @@ void CheckTouchCommit(ImGuiTestContext* ctx) {
             CloseTouchCell(ctx);
             IM_CHECK_EQ_NO_RET(static_cast<int>(g_touch->pendingEdits.size()), 1);
             if (!g_touch->pendingEdits.empty()) {
-                IM_CHECK_STR_EQ_NO_RET(g_touch->pendingEdits.front().Field->Id.c_str(), cell.FieldId);
+                IM_CHECK_STR_EQ_NO_RET(g_touch->pendingEdits.front().Field.Id.c_str(), cell.FieldId);
                 IM_CHECK_NO_RET(g_touch->pendingEdits.front().Values == cell.Queued);
             }
         }
@@ -1703,10 +1646,9 @@ extern "C" void SmatchetRegisterDurationInlineEditCommitTests(ImGuiTestEngine* e
     RegisterWorklogCtrlEnterDoesNotPressFocusedButton(engine); // K: Ctrl+Enter with the cursor on Cancel
     RegisterWorklogEscKeepsTypedDate(engine);                  // L: Esc, start date typed into
     RegisterWorklogCancelKeepsEntry(engine);                   // M: Esc Esc keeps the entry, reopen restores
-    RegisterWorklogUnreadableDate(engine);
-    RegisterWorklogClickedDateTakesTyping(engine);
     RegisterWorklogTypedRemainingIsSent(engine);
     RegisterWorklogRestoredRemainingCorrected(engine);
+    RegisterWorklogTodayDate(engine);
     RegisterWorklogSaveNamesItsKey(engine);                    // N: Save names Ctrl+Enter, placeholder
     RegisterWorklogKeptEntryStaysOnItsSite(engine);            // O: the kept entry is per tracker site
     RegisterWorklogActsForThePaneThatDrawsIt(engine);          // P: a click in a pane focus has not reached

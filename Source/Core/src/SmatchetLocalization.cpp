@@ -1131,8 +1131,6 @@ const TranslationEntry kEntries[] = {
     {"worklog.templates", "Templates ▼", u8"Modèles ▼"},
     {"worklog.no_templates", "No templates configured in Preferences.",
      u8"Aucun modèle configuré dans les Préférences."},
-    {"worklog.date_unreadable", "The start date cannot be read, so the worklog was not saved. Fix the date first.",
-     u8"La date de début est illisible : le travail n'a pas été enregistré. Corrigez d'abord la date."},
     {"worklog.saving", "Saving worklog...", u8"Enregistrement du travail..."},
     {"worklog.click_hint", "Click to log work / edit estimates.",
      u8"Cliquez pour saisir le travail / modifier les estimations."},

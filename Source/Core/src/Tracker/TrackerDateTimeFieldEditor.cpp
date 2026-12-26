@@ -266,7 +266,7 @@ void ViewedDate(const ParsedJiraDateTime& working, int viewYear, int viewMonth, 
 // The calendar's own keys, read while its popup has the keyboard and nothing is being typed: PageUp /
 // PageDown a month, with Shift a year; Home / End the first / last day; T today; Ctrl+Enter applies in the
 // full picker. The arrows stay ImGui's own navigation between the day buttons, and Enter picks the focused
-// day. Returns true for a Ctrl+Enter that applies: never while the typed date does not read, as the Apply button.
+// day. Returns true for Ctrl+Enter.
 bool HandleCalendarKeys(ParsedJiraDateTime& working, int& viewYear, int& viewMonth, bool isDropdown) {
     const ImGuiIO& io = ImGui::GetIO();
     if (!ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) || io.WantTextInput) {
@@ -304,16 +304,7 @@ bool HandleCalendarKeys(ParsedJiraDateTime& working, int& viewYear, int& viewMon
     const bool ctrlEnter =
         io.KeyCtrl && !io.KeyAlt && !io.KeyShift &&
         (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false));
-    if (isDropdown || !ctrlEnter) {
-        return false;
-    }
-    // ImGui activates the item under the keyboard cursor on Enter whatever the modifiers: without this, Ctrl+Enter
-    // would also press Today or Clear.
-    ImGuiContext& g = *ImGui::GetCurrentContext();
-    g.NavActivateId = 0;
-    g.NavActivateDownId = 0;
-    g.NavActivatePressedId = 0;
-    return !g_typedDateRow.BlocksApply;
+    return !isDropdown && ctrlEnter;
 }
 
 // Today / Tomorrow / In a week. In the dropdown a quick pick applies at once, as a day click does; in the
@@ -613,7 +604,6 @@ struct TypedDateState {
     std::string Text;
     bool Edited = false;   ///< the text was typed into since the caret arrived
     int RefocusFrames = 0; ///< frames left to put the caret back after an Enter that did not read
-    bool Refused = false;  ///< the caret left text that does not read; the field keeps it and shows why
 };
 TypedDateState g_typedDate;
 
@@ -635,10 +625,9 @@ constexpr int kRefocusFrames = 3;
 constexpr std::size_t kTypedDateBufSize = 64;
 
 // Draws the feedback for a date being typed and says what to do with it. Returns true when `outDate` is a
-// date to commit now. `keepRefused`: text that does not read stays in the field (TypedDateState::Refused) when the
-// caret leaves it, instead of giving way to the stored date.
-bool ResolveTypedDate(ImGuiID dateId, bool enterPressed, bool active, bool deactivated, bool keepRefused,
-                      const ImVec2& rectMin, const ImVec2& rectMax, TrackerParseExplain::CivilDate& outDate) {
+// date to commit now.
+bool ResolveTypedDate(ImGuiID dateId, bool enterPressed, bool active, bool deactivated, const ImVec2& rectMin,
+                      const ImVec2& rectMax, TrackerParseExplain::CivilDate& outDate) {
     TypedDateState& typed = g_typedDate;
     if (typed.Id != dateId || !typed.Edited) {
         return false;
@@ -646,13 +635,12 @@ bool ResolveTypedDate(ImGuiID dateId, bool enterPressed, bool active, bool deact
     const TrackerParseExplain::DateParse parsed = ParseTypedDate(typed.Text);
     const bool unreadable = TrackerDateTimePure::TypedDateBlocksApply(parsed.Ok, parsed.Empty);
     const bool refocusing = typed.RefocusFrames > 0;
-    if (active || refocusing || typed.Refused) {
+    if (active || refocusing) {
         const FeedbackRect rect{rectMin, rectMax};
         DrawTypedDateFeedback(parsed, unreadable, &rect);
     }
     if (active) {
         typed.RefocusFrames = 0; // the caret is back
-        typed.Refused = false;
         return false;
     }
     if (enterPressed) {
@@ -670,10 +658,6 @@ bool ResolveTypedDate(ImGuiID dateId, bool enterPressed, bool active, bool deact
     }
     if (deactivated) {
         const bool escape = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
-        if (keepRefused && unreadable && !escape) {
-            typed.Refused = true;
-            return false;
-        }
         typed = TypedDateState();
         if (escape || parsed.Empty) {
             return false; // Esc leaves the field as it was, without a word
@@ -688,11 +672,7 @@ bool ResolveTypedDate(ImGuiID dateId, bool enterPressed, bool active, bool deact
         return false;
     }
     if (refocusing && --typed.RefocusFrames == 0) {
-        if (keepRefused) {
-            typed.Refused = true;
-        } else {
-            typed = TypedDateState(); // the caret never came back: let the field show its date again
-        }
+        typed = TypedDateState(); // the caret never came back: let the field show its date again
     }
     return false;
 }
@@ -891,8 +871,8 @@ void DrawGenericTimeColumn(float colWidth, ParsedJiraDateTime& parsed, bool isDa
     ImGui::SameLine(0.0f, 6.0f);
 
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2.0f, 0.0f));
-    ImGui::SetNextItemWidth(colWidth - 52.0f);
-    if (ImGui::InputText("##FriendlyTime", timeBuf, timeBufSize, ImGuiInputTextFlags_AutoSelectAll)) {
+    ImGui::SetNextItemWidth(colWidth - 26.0f);
+    if (ImGui::InputText("##FriendlyTime", timeBuf, timeBufSize)) {
         int h = 0, m = 0;
         if (ParseFriendlyTime(timeBuf, h, m)) {
             parsed = TrackerDateTimePure::WithWallTime(parsed, h, m);
@@ -900,8 +880,7 @@ void DrawGenericTimeColumn(float colWidth, ParsedJiraDateTime& parsed, bool isDa
             valueChanged = true;
         }
     }
-    ImGui::SameLine();
-    if (ImGui::Button("▼", ImVec2(24.0f, 0.0f))) { // not the field's own click, as for the date
+    if (ImGui::IsItemClicked()) {
         ImGui::OpenPopup("time_dropdown");
     }
     ImGui::SameLine();
@@ -935,8 +914,7 @@ void DrawGenericTimeColumn(float colWidth, ParsedJiraDateTime& parsed, bool isDa
     }
 }
 
-bool RenderGenericDatePicker(const char* label, std::string& ioValue, bool isDateTime, float totalWidth,
-                             bool* outRefused) {
+bool RenderGenericDatePicker(const char* label, std::string& ioValue, bool isDateTime, float totalWidth) {
     ImGui::PushID(label);
 
     // Parse underlying ISO-8601 string to a ParsedJiraDateTime
@@ -967,11 +945,8 @@ bool RenderGenericDatePicker(const char* label, std::string& ioValue, bool isDat
     // caret leaving commits it; "tomorrow", "fri", "+3d", "2026-11-20" and "11/20" all read (#40).
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2.0f, 0.0f));
     const ImGuiID dateId = ImGui::GetID("##FriendlyDate");
-    if (g_typedDate.Id == dateId && ImGui::IsWindowAppearing()) {
-        g_typedDate = TypedDateState(); // text refused in an earlier open of this window
-    }
     if (g_typedDate.Id == dateId && g_typedDate.Edited &&
-        (g_typedDate.Refused || g_typedDate.RefocusFrames > 0 || ImGui::GetActiveID() == dateId)) {
+        (g_typedDate.RefocusFrames > 0 || ImGui::GetActiveID() == dateId)) {
         std::snprintf(dateBuf, sizeof(dateBuf), "%s", g_typedDate.Text.c_str());
         if (g_typedDate.RefocusFrames > 0) {
             ImGui::SetKeyboardFocusHere();
@@ -979,16 +954,15 @@ bool RenderGenericDatePicker(const char* label, std::string& ioValue, bool isDat
     }
     ImGui::SetNextItemWidth(colWidth - 26.0f);
     const bool enterPressed =
-        ImGui::InputText("##FriendlyDate", dateBuf, kTypedDateBufSize,
-                         ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+        ImGui::InputText("##FriendlyDate", dateBuf, kTypedDateBufSize, ImGuiInputTextFlags_EnterReturnsTrue);
     const bool dateEdited = ImGui::IsItemEdited();
     const bool dateActive = ImGui::IsItemActive();
     const bool dateDeactivated = ImGui::IsItemDeactivated();
     const ImVec2 dateRectMin = ImGui::GetItemRectMin();
     const ImVec2 dateRectMax = ImGui::GetItemRectMax();
-    // A caret put back on text that did not read is the same session: it keeps the typed text and its error.
-    const bool cameBack = g_typedDate.Id == dateId && (g_typedDate.RefocusFrames > 0 || g_typedDate.Refused);
-    if (ImGui::IsItemActivated() && !dateEdited && !cameBack) {
+    // A caret put back after an Enter that did not read is the same session: it keeps the typed text and its error.
+    const bool cameBackAfterEnter = g_typedDate.Id == dateId && g_typedDate.RefocusFrames > 0;
+    if (ImGui::IsItemActivated() && !dateEdited && !cameBackAfterEnter) {
         g_typedDate = TypedDateState();
         g_typedDate.Id = dateId;
         g_typedDate.Text = dateBuf;
@@ -1002,15 +976,16 @@ bool RenderGenericDatePicker(const char* label, std::string& ioValue, bool isDat
         g_typedDate.Edited = true;
     }
     TrackerParseExplain::CivilDate typedDate;
-    if (ResolveTypedDate(dateId, enterPressed, dateActive, dateDeactivated, outRefused != nullptr, dateRectMin,
-                         dateRectMax, typedDate)) {
+    if (ResolveTypedDate(dateId, enterPressed, dateActive, dateDeactivated, dateRectMin, dateRectMax, typedDate)) {
         parsed.Year = typedDate.Year;
         parsed.Month = typedDate.Month;
         parsed.Day = typedDate.Day;
         ioValue = FormatJiraDateOrDateTimeForApi(!isDateTime, parsed);
         valueChanged = true;
     }
-    // Only the button opens the calendar: a popup opened by the click would take the keyboard from the field (#2946).
+    if (ImGui::IsItemClicked()) {
+        ImGui::OpenPopup("calendar_dropdown");
+    }
     ImGui::SameLine();
     if (ImGui::Button("📅", ImVec2(24.0f, 0.0f))) {
         ImGui::OpenPopup("calendar_dropdown");
@@ -1018,15 +993,7 @@ bool RenderGenericDatePicker(const char* label, std::string& ioValue, bool isDat
     ImGui::PopStyleVar();
 
     // Dropdown Calendar Popup
-    bool datePicked = false;
-    DrawGenericCalendarDropdown(parsed, isDateTime, ioValue, datePicked);
-    valueChanged = valueChanged || datePicked;
-    if (datePicked && g_typedDate.Id == dateId) {
-        g_typedDate = TypedDateState(); // the picked day replaces text that did not read
-    }
-    if (outRefused != nullptr) {
-        *outRefused = g_typedDate.Id == dateId && (g_typedDate.Refused || g_typedDate.RefocusFrames > 0);
-    }
+    DrawGenericCalendarDropdown(parsed, isDateTime, ioValue, valueChanged);
 
     // Column 2 (Time Field): Side-by-side with close button, only if isDateTime is true
     if (isDateTime) {

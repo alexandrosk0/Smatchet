@@ -221,7 +221,7 @@ TrackerParseExplain::CivilDate LocalToday() {
     return today;
 }
 
-// The caret goes into the date field from the keyboard.
+// The caret goes into the date field from the keyboard: a click on it also opens the calendar popup.
 bool FocusDateField(ImGuiTestContext* ctx) {
     ctx->SetRef(kDateWindow);
     const ImGuiID id = ctx->GetID(kDateFieldRef);
@@ -344,65 +344,31 @@ ImGuiWindow* PickerOnTop() {
     return (top != nullptr && (top->Flags & ImGuiWindowFlags_Modal) != 0) ? top : nullptr;
 }
 
-// Opens the modal picker on a due date of 2026-01-01; null (and a failed check) when it does not come up.
-ImGuiWindow* OpenPickerForTest(ImGuiTestContext* ctx) {
-    g_picker.Ticket = CachedTicket{};
-    g_picker.Ticket.id = "TOL-2";
-    g_picker.Field = TrackerField{};
-    g_picker.Field.Id = "duedate";
-    g_picker.Field.Name = "Due date";
-    g_picker.Field.Type = "date";
-    g_picker.State = SpreadsheetState{};
-    g_picker.Queued.clear();
-    smatchet::ui::ResetInlineErrorForTests();
-    g_picker.State.StartEditingField(g_picker.Ticket.id, g_picker.Field.Id, "2026-01-01");
-    YieldUntil(ctx, 30, [] { return PickerOnTop() != nullptr; });
-    ImGuiWindow* picker = PickerOnTop();
-    IM_CHECK_RETV(picker != nullptr, nullptr);
-    ctx->SetRef(picker->ID);
-    return picker;
-}
-
-// #2947: Ctrl+Enter follows the same rule as the Apply button, and does not also press the button under the keyboard
-// cursor.
-void RegisterGridDatePickerCtrlEnter(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "TolerantParse", "GridDatePicker_CtrlEnterAppliesOnlyTheTypedDate");
+// Today: Ctrl+Enter applies the picker although the typed text does not read and the Apply button is off.
+void RegisterGridDatePickerToday(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "TolerantParse", "GridDatePicker_Today_CtrlEnterIgnoresUnreadableText");
     t->GuiFunc = [](ImGuiTestContext* ctx) { DrawPickerHarness(ctx); };
     t->TestFunc = [](ImGuiTestContext* ctx) {
-        // Text that does not read, then the caret leaves the row: Apply is off, and so is the shortcut.
-        ImGuiWindow* picker = OpenPickerForTest(ctx);
-        if (picker == nullptr) {
-            return;
-        }
+        g_picker.Ticket = CachedTicket{};
+        g_picker.Ticket.id = "TOL-2";
+        g_picker.Field = TrackerField{};
+        g_picker.Field.Id = "duedate";
+        g_picker.Field.Name = "Due date";
+        g_picker.Field.Type = "date";
+        g_picker.State = SpreadsheetState{};
+        g_picker.Queued.clear();
+        g_picker.State.StartEditingField(g_picker.Ticket.id, g_picker.Field.Id, "2026-01-01");
+        IM_CHECK(YieldUntil(ctx, 30, [] { return PickerOnTop() != nullptr; }));
+        ctx->SetRef(PickerOnTop()->ID);
         ctx->ItemClick("##typedDate");
         ctx->KeyChars("nxt fri");
         ctx->Yield(2);
         ctx->KeyPress(ImGuiKey_Tab);
         ctx->Yield(3);
-        IM_CHECK(!ImGui::GetIO().WantTextInput);
         IM_CHECK((ctx->ItemInfo("Apply").ItemFlags & ImGuiItemFlags_Disabled) != 0);
         ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
         ctx->Yield(3);
-        IM_CHECK_EQ(static_cast<int>(g_picker.Queued.size()), 0);
-        IM_CHECK(g_picker.State.IsEditingField(g_picker.Ticket.id, g_picker.Field.Id));
-
-        // A date that reads, with the keyboard cursor on Clear: the typed date is applied, nothing is cleared.
-        ctx->ItemClick("##typedDate");
-        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
-        ctx->KeyChars("2026-12-24");
-        ctx->Yield(2);
-        ctx->KeyPress(ImGuiKey_Tab);
-        ctx->Yield(2);
-        ctx->NavMoveTo("Clear");
-        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
-        ctx->Yield(3);
-        IM_CHECK_EQ(static_cast<int>(g_picker.Queued.size()), 1);
-        if (!g_picker.Queued.empty()) {
-            IM_CHECK_EQ(static_cast<int>(g_picker.Queued.front().size()), 1);
-            if (!g_picker.Queued.front().empty()) {
-                IM_CHECK_STR_EQ(g_picker.Queued.front().front().c_str(), "2026-12-24");
-            }
-        }
+        IM_CHECK(!g_picker.State.IsEditingField(g_picker.Ticket.id, g_picker.Field.Id));
     };
 }
 
@@ -410,9 +376,24 @@ void RegisterGridDatePickerTypedRow(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "TolerantParse", "GridDatePicker_TypedRowExplainsAndApplies");
     t->GuiFunc = [](ImGuiTestContext* ctx) { DrawPickerHarness(ctx); };
     t->TestFunc = [](ImGuiTestContext* ctx) {
-        if (OpenPickerForTest(ctx) == nullptr) {
+        g_picker.Ticket = CachedTicket{};
+        g_picker.Ticket.id = "TOL-2";
+        g_picker.Field = TrackerField{};
+        g_picker.Field.Id = "duedate";
+        g_picker.Field.Name = "Due date";
+        g_picker.Field.Type = "date";
+        g_picker.State = SpreadsheetState{};
+        g_picker.Queued.clear();
+        smatchet::ui::ResetInlineErrorForTests();
+        g_picker.State.StartEditingField(g_picker.Ticket.id, g_picker.Field.Id, "2026-01-01");
+
+        IM_CHECK(YieldUntil(ctx, 30, [] { return PickerOnTop() != nullptr; }));
+        ImGuiWindow* picker = PickerOnTop();
+        IM_CHECK(picker != nullptr);
+        if (picker == nullptr) {
             return;
         }
+        ctx->SetRef(picker->ID);
 
         // A date that is not on the calendar: the reason shows under the row and Enter applies nothing.
         ctx->ItemClick("##typedDate");
@@ -540,7 +521,7 @@ extern "C" void SmatchetRegisterTolerantParseInlineErrorTests(ImGuiTestEngine* e
     RegisterFocusLossOnUnreadableToasts(engine);                  // 3: click away on "3x": nothing saved, toast
     RegisterDateTomorrowPreviewsAndCommits(engine);               // 4: generic date field, "tomorrow"
     RegisterDateUnreadableExplainedValueKept(engine);             // 5: generic date field, "32/13"
-    RegisterGridDatePickerCtrlEnter(engine);
+    RegisterGridDatePickerToday(engine);
     RegisterGridDatePickerTypedRow(engine);   // 6: grid date picker "Type a date" row
     RegisterPerforcePathFieldCommits(engine); // 7: Preferences > Perforce, a pasted path
 }
