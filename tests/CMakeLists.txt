@@ -2268,6 +2268,8 @@ add_executable(SmatchetTests
     # outside the rig. Same loopback fixture; its deps (GitHubCommitsParse,
     # VcsSubmission, GitHubClientHelpers, TrackerHttpUtils, cpr) are all linked
     # elsewhere in this target.
+    # A 200 answer that cannot be read is an error in the GitHub and Jira clients, never "no data".
+    Core/TrackerUnreadableAnswer.test.cpp
     Core/GitHubCommitsHttp.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Vcs/GitHubCommits.cpp"
     # Slice 3 (same plan) — the Plane/Linear WRITE shells (the audit's data-loss class).
