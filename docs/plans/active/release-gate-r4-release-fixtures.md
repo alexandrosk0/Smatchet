@@ -73,7 +73,7 @@ Docs and ledgers:
 
 - `LocalCacheManager::InitSchema` (`Source/Core/src/Persistence/LocalCacheManager.cpp`) — the one place every open path initialises the schema; the stamp goes at its end.
 - `LocalCacheManager::NoteIfCorruption_` — raises the corruption latch from the stamp's error path.
-- `smatchet_tests::TempDbFile` (`tests/_helpers/TempDbFile.h`) and `tests/support/ScopedTempDir.h` — temporary files for the copies the tests open.
+- `smatchet_tests::TempDbFile` (`TempDbFile.h`) and `tests/support/ScopedTempDir.h` — temporary files for the copies the tests open.
 - `SMATCHET_TESTS_REPO_ROOT` (compile definition on both test targets, `tests/CMakeLists.txt`) — locates the fixture root without a working-directory guess.
 - `json_safe::ParseBounded` (`Source/Core/include/Json/BoundedJsonParse.h`) — parses the manifest and index.
 - `Sha256` (`Source/Core/include/Sha256.h`) — the test checks each captured file against the manifest digest.
@@ -112,7 +112,7 @@ N/A — nothing is extracted or split.
 - **Fixture privacy.** The capture runs in a neutral directory on a hosted runner with synthetic tracker data; the script scans every captured file (text and database bytes) for the runner's user name, machine name, profile path and anything shaped like a token, and fails the capture on a hit rather than rewriting a file.
 - **Fixture size.** Each set is a config, a small SQLite file and a few JSON and INI files; the script refuses a set over 2 MiB.
 - **What a release build does not write.** The Linear fixture backend is read-only and may publish no field catalog, so a set may hold no field-catalog cache or no queued field edit. The manifest records what was written; the test asserts what the manifest lists, and requires the config, the database and at least one ticket in every set.
-- **`.github/` change.** The new workflow is a guarded path (root `AGENTS.md` § Outside contributions): it is not merged on a green gate alone; the PR is left for the owner.
+- **`.github/` change.** The new workflow is a guarded path (the root `AGENTS.md` rule that a change to what guards the repository needs the owner): it is not merged on a green gate alone; the PR is left for the owner.
 - Non-goals: R3 (install and upgrade matrix), R5–R9, the database-schema part of R6 beyond the snapshot named here, any change to `release.yml`.
 
 ## Implementation handoff
