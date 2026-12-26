@@ -9,11 +9,12 @@
 
 # pids_started_from <exe>
 # Prints the ids of the processes running from this exact file, on one line. Take it before a
-# launch and hand it to kill_started_from afterwards. Prints `unknown` when the listing
-# failed, and nothing where cygpath is missing (anything but Windows).
+# launch and hand it to kill_started_from afterwards. Prints `unknown` when the path
+# conversion or the listing failed, and nothing where cygpath is missing (anything but Windows).
 pids_started_from() {
     local native listed
-    native="$(cygpath -wa "$1" 2>/dev/null)" || return 0
+    command -v cygpath >/dev/null 2>&1 || return 0
+    native="$(cygpath -wa "$1" 2>/dev/null)" || { echo unknown; return 0; }
     if listed="$(MSYS_NO_PATHCONV=1 powershell.exe -NoProfile -NonInteractive -Command \
         "(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object { \$_.ExecutablePath -eq '${native//\'/\'\'}' } | ForEach-Object { \$_.ProcessId }) -join ' '" \
         2>/dev/null)"; then
