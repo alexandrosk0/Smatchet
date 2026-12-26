@@ -51,7 +51,6 @@
 #include "Ui/AiComposerPure.h"
 #include "Ui/SmatchetAiComposerUi.h"
 #include "SmatchetLocalizedImGui.h"
-#include "StringUtil.h"
 // Routes all ImGui::* calls in this TU through the localization/wrapper namespace.
 #define ImGui SmatchetLocalizedImGui
 
@@ -134,8 +133,16 @@ int SelectedInputBytes() {
     return std::abs(state->GetSelectionEnd() - state->GetSelectionStart());
 }
 
-// Tells the user about text that did not fit. A paste is always reported, typing on in a full box once.
-void AnnounceDroppedInput(int bytesBefore, int bytesSelected, bool pasted) {
+// Whether a paste key was pressed for the message box in this frame. With ImGuiInputFlags_Repeat a held key counts
+// each time it repeats, as the box itself does.
+bool PasteKeyPressed(ImGuiInputFlags flags) {
+    return ImGui::GetActiveID() == s_inputItemId && (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_V, flags) ||
+                                                     ImGui::IsKeyChordPressed(ImGuiMod_Shift | ImGuiKey_Insert, flags));
+}
+
+// Tells the user about text that did not fit. Each press of a paste key is reported; typing on in a full box, or
+// holding the paste key down, once.
+void AnnounceDroppedInput(int bytesBefore, int bytesSelected, bool pasted, bool pasteRepeats) {
     if (bytesBefore + 4 < kInputBufCap) { // room for any character again
         s_inputFullAnnounced = false;
     }
@@ -148,6 +155,14 @@ void AnnounceDroppedInput(int bytesBefore, int bytesSelected, bool pasted) {
         return;
     }
     s_inputFullAnnounced = true;
+    if (!pasted && !pasteRepeats) {
+        SmatchetToastManager::Instance().Push(SmatchetLocalization::T("ai.input_full.title", "Message box is full"),
+                                              SmatchetLocalization::Format("ai.input_full.body",
+                                                                           "New text is not added (input limit %d KB)",
+                                                                           kInputBufCap / 1024),
+                                              ToastType::Warning, 5000);
+        return;
+    }
     const int droppedKb = static_cast<int>((dropped + 1023u) / 1024u); // round up, min 1 KB
     SmatchetToastManager::Instance().Push(SmatchetLocalization::T("ai.paste_truncated.title", "Paste truncated"),
                                           SmatchetLocalization::Format("ai.paste_truncated.body",
@@ -1054,7 +1069,7 @@ void SeedInputBufferFromModel(UiDrawSession& d) {
                                                                           d.assistantInputBuf.size(), bytesDiffer);
     if (willSeed) {
         s_inputCharBufSeeded = true;
-        const size_t copy = Utf8PrefixLength(d.assistantInputBuf, s_inputCharBuf.size() - 1);
+        const size_t copy = smatchet::ai::AiWholeCharBytes(d.assistantInputBuf, s_inputCharBuf.size() - 1);
         std::memcpy(s_inputCharBuf.data(), d.assistantInputBuf.data(), copy);
         s_inputCharBuf[copy] = '\0';
     }
@@ -1414,9 +1429,8 @@ bool DrawInputAndButtons(AppController& app, UiDrawSession& d, const ViewDefinit
     }
     const int bytesBefore = static_cast<int>(std::strlen(s_inputCharBuf.data()));
     const int bytesSelected = SelectedInputBytes();
-    const bool pasted =
-        ImGui::GetActiveID() == s_inputItemId && (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_V) ||
-                                                  ImGui::IsKeyChordPressed(ImGuiMod_Shift | ImGuiKey_Insert));
+    const bool pasted = PasteKeyPressed(ImGuiInputFlags_None);
+    const bool pasteRepeats = PasteKeyPressed(ImGuiInputFlags_Repeat);
     s_inputAcceptedBytes = 0;
     const bool enterSubmitted = smatchet::ai::AiComposerInput(d, inputH, inputFlags, &CountAcceptedInputBytes);
     s_inputItemId = ImGui::GetItemID();
@@ -1435,7 +1449,7 @@ bool DrawInputAndButtons(AppController& app, UiDrawSession& d, const ViewDefinit
         smatchet::ai::AiComposerStoreDraft(d);
     }
 
-    AnnounceDroppedInput(bytesBefore, bytesSelected, pasted);
+    AnnounceDroppedInput(bytesBefore, bytesSelected, pasted, pasteRepeats);
 
     // Defense-in-depth recovery: if a prior turn left `assistantInFlight = true`
     // but the controller has since gone away (mid-shutdown, controller torn

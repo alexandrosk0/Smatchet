@@ -10,6 +10,7 @@
 #include "SmatchetChatPersistWorker.h"
 #include "SmatchetImGuiFonts.h" // SmatchetAreFaIconsLoaded
 #include "SmatchetUiSession.h"
+#include "Ui/SmatchetToast.h"
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -132,6 +133,8 @@ inline bool StartMessageBoxCase(ImGuiTestContext* ctx, MessageBoxCaseState& save
     saved.WhisperSetup = g_ui.cfg.WhisperSetupCompleted;
     saved.InFlight = g_ui.assistantInFlight;
     g_ui.assistantInFlight = false;
+    // The app's start-up notifications can cover the corner that resizes the panel.
+    SmatchetToastManager::Instance().DismissAllLive();
     SeedHistory(/*turnCount=*/1, /*pinFirst=*/false);
     if (!OpenAssistantPanelWithInput(ctx)) {
         return false;

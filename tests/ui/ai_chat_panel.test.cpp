@@ -966,10 +966,53 @@ void RegisterOverlongPasteUndoRestoresPrompt(ImGuiTestEngine* engine) {
     };
 }
 
-std::size_t PasteWarningCount() {
+std::size_t ToastCount(const char* title) {
     const std::vector<ToastHistoryEntry>& all = SmatchetToastManager::Instance().History();
     return static_cast<std::size_t>(
-        std::count_if(all.begin(), all.end(), [](const ToastHistoryEntry& e) { return e.Title == "Paste truncated"; }));
+        std::count_if(all.begin(), all.end(), [title](const ToastHistoryEntry& e) { return e.Title == title; }));
+}
+
+std::size_t PasteWarningCount() { return ToastCount("Paste truncated"); }
+
+// Typing on in a full box says so once, and again only after there was room in between.
+void RegisterTypingInFullBoxWarnsOnce(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "TypingInFullBox_WarnsOnceUntilThereIsRoom");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        MessageBoxCaseState saved;
+        const bool ready = StartMessageBoxCase(ctx, saved);
+        IM_CHECK_NO_RET(ready);
+        if (ready) {
+            const char* const fullTitle = "Message box is full";
+            const std::string full(kMessageBoxRoom, 'p');
+            SmatchetToastManager::Instance().DismissAllLive();
+            SmatchetToastManager::Instance().ClearHistory();
+            ctx->ItemInput(kAiInputRef); // an empty box does not get the caret from ClearMessageBox
+            for (std::size_t round = 1; round <= 2; ++round) {
+                // A paste that fits exactly fills the box and says nothing.
+                IM_CHECK_NO_RET(ClearMessageBox(ctx));
+                ImGui::SetClipboardText(full.c_str());
+                ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_V);
+                ctx->Yield(3);
+                IM_CHECK_NO_RET(g_ui.assistantInputBuf == full);
+                IM_CHECK_EQ_NO_RET(ToastCount(fullTitle), round - 1);
+
+                for (int key = 0; key < 3; ++key) {
+                    ctx->KeyChars("x");
+                    ctx->Yield(2);
+                    IM_CHECK_EQ_NO_RET(ToastCount(fullTitle), round);
+                }
+                IM_CHECK_NO_RET(g_ui.assistantInputBuf == full);
+            }
+            IM_CHECK_EQ_NO_RET(PasteWarningCount(), static_cast<std::size_t>(0)); // nothing was cut from a paste
+            ImGui::SetClipboardText("");
+        }
+        SmatchetToastManager::Instance().DismissAllLive();
+        FinishMessageBoxCase(ctx, saved, ready);
+    };
 }
 
 void RegisterOverlongPasteWarnsOnce(ImGuiTestEngine* engine) {
@@ -1022,12 +1065,12 @@ void RegisterOverlongPasteWarnsOnce(ImGuiTestEngine* engine) {
             IM_CHECK_NO_RET(g_ui.assistantInputBuf == want);
 
             // The box is full: typing changes nothing and never pushes the end out, and it does not warn per key.
-            const std::size_t warnedBeforeTyping = PasteWarningCount();
+            const std::size_t warnedBeforeTyping = PasteWarningCount() + ToastCount("Message box is full");
             ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Home);
             ctx->KeyChars("Explain: ");
             ctx->Yield(5);
             IM_CHECK_NO_RET(g_ui.assistantInputBuf == want);
-            IM_CHECK_EQ_NO_RET(PasteWarningCount(), warnedBeforeTyping);
+            IM_CHECK_EQ_NO_RET(PasteWarningCount() + ToastCount("Message box is full"), warnedBeforeTyping);
 
             // A second paste adds nothing either, however short, and that is said.
             const std::size_t warned = PasteWarningCount();
@@ -1093,6 +1136,7 @@ extern "C" void SmatchetRegisterAiChatPanelTests(ImGuiTestEngine* engine) {
     RegisterEscIdleNoCaretNoOp(engine);
     RegisterOverlongPasteUndoRestoresPrompt(engine);
     RegisterOverlongPasteWarnsOnce(engine);
+    RegisterTypingInFullBoxWarnsOnce(engine);
     RegisterOverlongPrefillCutsOnCharacter(engine);
     RegisterHistoryTailFollowing(engine);
     RegisterPinJumpFromTheEndReturns(engine);
