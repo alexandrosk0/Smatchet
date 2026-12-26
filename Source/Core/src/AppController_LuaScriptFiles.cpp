@@ -140,13 +140,28 @@ void AppController::ApproveAndRunLuaSetupScriptAsync(const std::string& scriptNa
                 errorSinks_.InvokeAll(msg); // the Scripting window's error panel; sinks are worker-safe
                 return;                     // the guard puts the row back
             }
+            const std::string approvedVersion = smatchet::lua_consent::FingerprintLuaScript(bytes);
             // A completion post: droppable traffic never evicts it, but completion overflow or
             // shutdown still can; the guard then puts the row back (the stored approval stays).
-            mainThreadDispatcher.PostCompletionToMainThread(
-                [this, guard, scriptName, resolved, bytes, revokeSnapshot]() {
-                    guard->ran = true;
-                    RunApprovedLuaSetupScript(scriptName, resolved, bytes, revokeSnapshot);
-                });
+            mainThreadDispatcher.PostCompletionToMainThread([this, guard, scriptName, resolved, bytes, revokeSnapshot,
+                                                             approvedVersion]() {
+                // The click took the row away, so a row there now is from a reload that held a version back since.
+                // Unless that is the version approved, it still waits for the user: put the row back after the
+                // run, which removes it by name.
+                bool heldBackSince = false;
+                {
+                    std::lock_guard<std::mutex> lock(pendingLuaApprovalsMutex_);
+                    heldBackSince = std::find(pendingLuaApprovals_.begin(), pendingLuaApprovals_.end(), scriptName) !=
+                                    pendingLuaApprovals_.end();
+                }
+                const bool newerWaits =
+                    heldBackSince && luaScriptLibrary().HeldBackVersion(scriptName) != approvedVersion;
+                guard->ran = true;
+                RunApprovedLuaSetupScript(scriptName, resolved, bytes, revokeSnapshot);
+                if (newerWaits) {
+                    NotePendingLuaScriptApproval(scriptName);
+                }
+            });
         });
     } catch (const std::exception& e) {
         const std::string msg = "[LUA setup] could not start approving " + scriptName + ": " + e.what();

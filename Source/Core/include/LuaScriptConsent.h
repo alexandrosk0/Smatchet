@@ -49,7 +49,8 @@ struct EditorScriptVersion {
         SavedText   // the editor wrote SavedBytes to the file itself; hashed on the worker
     };
     Kind Source = Kind::NotOpen;
-    std::string Sha256; // empty with LoadedFile: the editor shows the new-file text, so no file matches
+    std::string ScriptName; // the script the editor shows; may be another spelling of the one clicked
+    std::string Sha256;     // empty with LoadedFile: the editor shows the new-file text, so no file matches
     std::string SavedBytes;
 };
 

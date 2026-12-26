@@ -214,15 +214,12 @@ TEST_CASE("Approve and run approves only the text the editor shows (#2901)") {
         CHECK(v.Source == EditorScriptVersion::Kind::NotOpen);
         CHECK(VersionToApprove(v, "held-back") == "held-back");
     }
-    SUBCASE("a name in another case is the open file only where file names ignore case") {
+    SUBCASE("a name in another case: the worker learns which file the editor shows") {
         editor.selectedName = "M.LUA";
         editor.contentName = "M.LUA";
         CHECK(DecideApproveClick("m.lua", editor, "", v) == ApproveClick::Send);
-#if defined(_WIN32) || defined(__APPLE__)
+        CHECK(v.ScriptName == "M.LUA");
         CHECK(VersionToApprove(v, "held-back") == "sha-of-raw-file");
-#else
-        CHECK(VersionToApprove(v, "held-back") == "held-back"); // another file: the editor says nothing about it
-#endif
     }
 }
 

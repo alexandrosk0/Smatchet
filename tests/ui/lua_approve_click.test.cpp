@@ -5,6 +5,7 @@
 #if defined(SMATCHET_BUILD_UI_TESTS) && defined(SMATCHET_WITH_LUA_AUTOMATION)
 
 #include "AppController.h"
+#include "LuaScriptConsent.h"
 #include "SmatchetUiSession.h"
 
 #include "imgui.h"
@@ -19,6 +20,7 @@
 #include <cstring>
 #include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 AppController* SmatchetActiveUiTestAppController();
@@ -186,6 +188,25 @@ class ApproveClickRig {
         ctx_->Yield(2); // the click was handled
         return YieldUntil(ctx_, [&] { return IsPending(); }) && g_ui.gridEditError.empty() && !Ran(kActionA) &&
                !Ran(kActionB);
+    }
+
+    /// Approves `shown` as the editor's version and holds `newer` back before the approved run starts. No Yield in
+    /// between: the run waits for the next frame.
+    bool ApproveThenHoldBack(const char* shown, const char* newer) const {
+        smatchet::lua_consent::EditorScriptVersion version;
+        version.Source = smatchet::lua_consent::EditorScriptVersion::Kind::LoadedFile;
+        version.ScriptName = kScript;
+        version.Sha256 = smatchet::lua_consent::FingerprintLuaScript(shown);
+        app_.ApproveAndRunLuaSetupScriptAsync(kScript, version);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!IsApproved()) {
+            if (std::chrono::steady_clock::now() > deadline) {
+                return false;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        (void)HoldBack(newer); // its row stays hidden until the approve is done
+        return true;
     }
 
     /// The editor belongs to the plugin, so read it as a user would: focus it, select all, copy.
@@ -495,6 +516,31 @@ void OnlyTheVersionTheEditorShows(ImGuiTestContext* ctx) {
     IM_CHECK(rig.WaitRan(kActionC));
 }
 
+// The hooks reload while an approve is finishing: the version held back then still needs its own row.
+void NewerVersionHeldBackMeanwhile(ImGuiTestContext* ctx) {
+    IM_CHECK(CanRun());
+    const ApproveClickRig rig(ctx);
+    IM_CHECK(rig.Ready());
+    IM_CHECK(rig.HoldBack(kVersionA));
+    IM_CHECK(rig.ApproveThenHoldBack(kVersionA, kVersionB));
+    IM_CHECK(rig.WaitRan(kActionA));
+    IM_CHECK(!rig.Ran(kActionB));
+    IM_CHECK(YieldUntil(ctx, [&] { return rig.IsPending(); }));
+}
+
+// The same when that version is the one held back at the click: the editor approved another.
+void SameVersionHeldBackAgainMeanwhile(ImGuiTestContext* ctx) {
+    IM_CHECK(CanRun());
+    const ApproveClickRig rig(ctx);
+    IM_CHECK(rig.Ready());
+    IM_CHECK(rig.HoldBack(kVersionA));
+    IM_CHECK(rig.Write(kVersionB));
+    IM_CHECK(rig.ApproveThenHoldBack(kVersionB, kVersionA));
+    IM_CHECK(rig.WaitRan(kActionB));
+    IM_CHECK(!rig.Ran(kActionA));
+    IM_CHECK(YieldUntil(ctx, [&] { return rig.IsPending(); }));
+}
+
 void RegisterCase(ImGuiTestEngine* engine, const char* name, ImGuiTestTestFunc func) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "LuaConsole", name);
     t->TestFunc = func;
@@ -515,6 +561,8 @@ extern "C" void SmatchetRegisterLuaApproveClickTests(ImGuiTestEngine* engine) {
 #endif
     RegisterCase(engine, "ApproveClick_UnsavedEditsNoLongerPicked", UnsavedEditsNoLongerPicked);
     RegisterCase(engine, "ApproveClick_AfterSave", AfterSave);
+    RegisterCase(engine, "ApproveClick_NewerVersionHeldBackMeanwhile", NewerVersionHeldBackMeanwhile);
+    RegisterCase(engine, "ApproveClick_SameVersionHeldBackAgainMeanwhile", SameVersionHeldBackAgainMeanwhile);
     RegisterCase(engine, "EditorText_CarriageReturns", CarriageReturns);
     RegisterCase(engine, "ApproveAndRun_OnlyTheVersionTheEditorShows", OnlyTheVersionTheEditorShows);
 }

@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <string>
+#include <system_error>
 #include <vector>
 
 using smatchet::lua_consent::EditorScriptVersion;
@@ -372,6 +373,7 @@ TEST_CASE("Approve and run approves only the version open in the Scripting edito
     const auto loaded = [](const std::string& rawFileBytes) {
         EditorScriptVersion v;
         v.Source = EditorScriptVersion::Kind::LoadedFile;
+        v.ScriptName = "a.lua";
         v.Sha256 = FingerprintLuaScript(rawFileBytes);
         return v;
     };
@@ -443,6 +445,7 @@ TEST_CASE("Approve and run approves only the version open in the Scripting edito
     SUBCASE("saved in the editor: approved without a second click, unless the file changed since") {
         EditorScriptVersion saved;
         saved.Source = EditorScriptVersion::Kind::SavedText;
+        saved.ScriptName = "a.lua";
         saved.SavedBytes = "print('mine')";
         WriteFile(f.scripts.File("a.lua"), "print('theirs')");
         REQUIRE_FALSE(click(saved).has_value());
@@ -453,7 +456,52 @@ TEST_CASE("Approve and run approves only the version open in the Scripting edito
     SUBCASE("the editor shows the new-file text: a file that appears later is refused") {
         EditorScriptVersion noFile;
         noFile.Source = EditorScriptVersion::Kind::LoadedFile;
+        noFile.ScriptName = "a.lua";
         REQUIRE_FALSE(click(noFile).has_value());
+    }
+}
+
+TEST_CASE("The editor's version counts only for the file the editor shows") {
+    Fixture f;
+    const std::string path = f.Script("a.lua", "print('v1')");
+    std::string reason;
+    std::string resolved;
+    std::string bytes;
+    EditorScriptVersion editor; // the editor shows b.lua, which holds v2
+    editor.Source = EditorScriptVersion::Kind::LoadedFile;
+    editor.ScriptName = "b.lua";
+    editor.Sha256 = FingerprintLuaScript("print('v2')");
+    REQUIRE_FALSE(f.service.CheckSetupScriptConsent(path, "print('v1')", reason));
+    const auto click = [&] {
+        return f.service.ApproveLuaScriptReturningBytes("a.lua", editor, f.service.HeldBackVersion("a.lua"),
+                                                        f.service.RevokeSnapshot(), resolved, bytes);
+    };
+
+    SUBCASE("another file with the same bytes: the held-back version decides") {
+        f.Script("b.lua", "print('v2')");
+        WriteFile(f.scripts.File("a.lua"), "print('v2')");
+        REQUIRE_FALSE(click().has_value()); // v1 was held back
+        CHECK(f.service.ListApprovedLuaScriptPaths().empty());
+    }
+    SUBCASE("another file: it does not block the held-back version either") {
+        f.Script("b.lua", "print('v2')");
+        REQUIRE(click().has_value());
+        CHECK(bytes == "print('v1')");
+    }
+    SUBCASE("a second name of the same file: the editor's version decides") {
+        std::error_code ec;
+        ghc::filesystem::create_hard_link(path, f.scripts.File("b.lua"), ec);
+        REQUIRE_FALSE(ec);
+        REQUIRE_FALSE(click().has_value()); // the file holds v1, the editor shows v2
+        WriteFile(f.scripts.File("a.lua"), "print('v2')");
+        REQUIRE(click().has_value());
+        CHECK(bytes == "print('v2')");
+    }
+    SUBCASE("the file the editor shows is gone, so nothing tells: refused") {
+        for (int i = 0; i < 2; ++i) {
+            REQUIRE_FALSE(click().has_value());
+        }
+        CHECK(f.service.ListApprovedLuaScriptPaths().empty());
     }
 }
 

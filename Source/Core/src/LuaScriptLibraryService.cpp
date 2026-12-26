@@ -335,12 +335,48 @@ VoidResult LuaScriptLibraryService::ApproveLuaScript(const std::string& scriptNa
                                 bytes);
 }
 
+namespace {
+enum class SameFile { Yes, No, Unknown };
+
+// Whether two script names, resolved to `pathA` and `pathB`, are one file. Only the volume knows whether case matters.
+// `listed` is the scripts folder's listing.
+SameFile CompareScriptFiles(const std::string& a, const std::string& pathA, const std::string& b,
+                            const std::string& pathB, const std::vector<std::string>& listed) {
+    if (pathA.empty() || pathB.empty()) {
+        return SameFile::Unknown;
+    }
+    std::error_code ec;
+    if (ghc::filesystem::equivalent(ghc::filesystem::u8path(pathA), ghc::filesystem::u8path(pathB), ec)) {
+        return SameFile::Yes;
+    }
+    // Not proof of two files: equivalent() also compares size and time, so a write between its two lookups makes one
+    // file look like two. A folder that lists both spellings holds two; one that ignores case lists only one.
+    const bool bothListed = std::find(listed.begin(), listed.end(), a) != listed.end() &&
+                            std::find(listed.begin(), listed.end(), b) != listed.end();
+    return bothListed ? SameFile::No : SameFile::Unknown;
+}
+} // namespace
+
 VoidResult LuaScriptLibraryService::ApproveLuaScriptReturningBytes(
     const std::string& scriptName, const smatchet::lua_consent::EditorScriptVersion& editor,
     const std::string& heldBackVersion, std::uint64_t revokeSnapshot, std::string& outResolvedPath,
     std::string& outBytes) {
-    const std::string onlyVersion = smatchet::lua_consent::VersionToApprove(editor, heldBackVersion);
-    const bool fromEditor = editor.Source != smatchet::lua_consent::EditorScriptVersion::Kind::NotOpen;
+    std::string onlyVersion = smatchet::lua_consent::VersionToApprove(editor, heldBackVersion);
+    bool fromEditor = editor.Source != smatchet::lua_consent::EditorScriptVersion::Kind::NotOpen;
+    if (fromEditor && editor.ScriptName != scriptName) {
+        switch (CompareScriptFiles(editor.ScriptName, ResolveLuaScriptPath(editor.ScriptName), scriptName,
+                                   ResolveLuaScriptPath(scriptName), ListLuaScriptFiles())) {
+        case SameFile::Yes:
+            break;
+        case SameFile::No: // the editor shows another file, so this one is not open
+            fromEditor = false;
+            onlyVersion = heldBackVersion;
+            break;
+        case SameFile::Unknown:
+            onlyVersion.clear(); // matches no file: refused below
+            break;
+        }
+    }
     return ApproveLuaScriptImpl(scriptName, &onlyVersion, fromEditor, revokeSnapshot, outResolvedPath, outBytes);
 }
 

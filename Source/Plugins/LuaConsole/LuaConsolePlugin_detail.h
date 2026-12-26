@@ -112,17 +112,6 @@ inline bool EditorBufferMatchesSelection(const std::string& editorContentName, c
     return editorContentName == selectedName;
 }
 
-/// True when two script names mean the same file. Windows and macOS ignore case in file names; elsewhere `m.lua` and
-/// `M.lua` are two files, so the text shown for one says nothing about the other. (On a Linux mount that ignores case
-/// the other spelling counts as not open, and only its held-back version can be approved.)
-inline bool SameScriptFile(const std::string& a, const std::string& b) {
-#if defined(_WIN32) || defined(__APPLE__)
-    return smatchet::lua_consent::LuaScriptBasenameKey(a) == smatchet::lua_consent::LuaScriptBasenameKey(b);
-#else
-    return a == b;
-#endif
-}
-
 /// Replaces the file with `content`. True only when every byte was handed to the system: a full disk can show up as
 /// late as the flush in close(), and the caller records a true result as the text on disk.
 inline bool WriteFileAll(const std::string& path, const std::string& content, std::string& err) {
@@ -159,14 +148,16 @@ enum class ApproveClick {
 
 /// Decides an Approve and run click on `name`. Every state where `name` is picked but its text is not on screen is
 /// refused: falling back to the held-back version there would approve bytes the user never saw (#2901).
-/// A file listed under two spellings (see SameScriptFile) counts as open under both. `diskSnapshot` is what
-/// Save last wrote, copied only when that is the version to approve. No hashing here: this runs on the UI thread.
+/// Names match without case, so another file whose name differs only in case is refused in those states too. For a
+/// click that is sent, the approve worker asks the file system whether both spellings are one file. `diskSnapshot` is
+/// what Save last wrote, copied only when that is the version to approve. No hashing here: this runs on the UI thread.
 inline ApproveClick DecideApproveClick(const std::string& name, const ApproveEditorState& editor,
                                        const std::string& diskSnapshot,
                                        smatchet::lua_consent::EditorScriptVersion& outVersion) {
     outVersion = smatchet::lua_consent::EditorScriptVersion();
-    const bool shown = SameScriptFile(editor.contentName, name);
-    const bool picked = SameScriptFile(editor.selectedName, name);
+    const std::string key = smatchet::lua_consent::LuaScriptBasenameKey(name);
+    const bool shown = smatchet::lua_consent::LuaScriptBasenameKey(editor.contentName) == key;
+    const bool picked = smatchet::lua_consent::LuaScriptBasenameKey(editor.selectedName) == key;
     if (!shown && !picked) {
         return ApproveClick::Send; // NotOpen: the held-back version decides
     }
@@ -176,6 +167,7 @@ inline ApproveClick DecideApproveClick(const std::string& name, const ApproveEdi
     if (!shown) {
         return editor.loadInFlight ? ApproveClick::StillLoading : ApproveClick::NotReadable;
     }
+    outVersion.ScriptName = editor.contentName;
     if (editor.savedSinceLoad) {
         outVersion.Source = smatchet::lua_consent::EditorScriptVersion::Kind::SavedText;
         outVersion.SavedBytes = diskSnapshot;
