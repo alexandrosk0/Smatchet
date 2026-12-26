@@ -475,6 +475,8 @@ GitHubClient::FetchIssuesChangedSince(const TrackerConfig& cfg, const ViewsStore
     // Lightweight change probe: append a native `updated:>=<ISO>` qualifier to the translated
     // GraphQL search so GitHub filters server-side — an idle poll returns a near-empty page instead
     // of the whole view. The `since` lower bound is now minus the caller's window (anchor + margin).
+    // Commit rows are left out: a commit does not change, and the window cannot narrow the commit list.
+    // A view of commits only therefore has nothing to probe and is refused below as an incomplete fetch.
     const smatchet::github::GitHubRequestAuth auth = ResolveAuth(&cfg);
     if (auth.Pat.empty()) {
         return FetchResult::Err(TrackerErrorAuth(kPatMissingError));
