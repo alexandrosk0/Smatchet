@@ -1,0 +1,150 @@
+# Plan — Release gate R3: upgrade matrix against published releases
+
+> **Slug**: `release-gate-r3-upgrade-matrix` (matches this file's basename without `.md`).
+>
+> **Status**: `active`
+
+<!-- index-summary: Release gate R3 — install each published release, create data with its own CLI, upgrade with the candidate installer, assert the data, the queue replay and the layout; uninstall; one downgrade. -->
+
+## Context
+
+[`docs/audits/TESTING_INFRA_AUDIT.md`](../../audits/TESTING_INFRA_AUDIT.md) finding 17: no test installs an old version and upgrades it. § 6.3 names the gate:
+
+> **R3. Upgrade matrix.** For each of the last N releases: download it, install it, create data through the CLI (config, layouts, cache, an offline queue with pending writes, drafts), upgrade with the new installer, then assert that the data is intact, the queue replays and the layout loads. Also run the uninstaller, and one downgrade.
+
+R1 and R2 merged as PR #3371. `scripts/publish/test-installer-smoke.sh` already "upgrades", but it installs the candidate over itself with no user data. Two facts found while planning make a real old-to-new run worth having:
+
+- v0.6.9 and v0.7.0 open `Smatchet_LocalCache.sqlite` relative to the working directory. Started from the Start Menu shortcut, that is the install directory. The current build keeps the cache in `%LOCALAPPDATA%\Smatchet` and imports an old one from the working directory, the exe directory or the shared directory. No test runs that import against a file an old build wrote.
+- The current build re-keys every cache and queue row from the tracker kind (`Jira`) to a site-qualified key, once, on first open. No test runs that against rows an old build queued.
+
+After this lands: a release stays a draft unless, for every release in the matrix, data created by that release's own build survives the candidate installer, the queued writes replay with the requests the old build would have sent, the layout is not reset, the uninstaller removes the program and leaves the data, and one downgrade loses nothing.
+
+## Approach
+
+One script, `scripts/publish/upgrade-matrix.py`, runs the matrix and never builds. Callers hand it the candidate installer. It lists the published releases, downloads each installer (digest-checked, through the existing `package-contents.py`), and runs one **row** per release on the machine's real per-user install location (`%LOCALAPPDATA%\Programs\Smatchet`) and real user-data directory (`%LOCALAPPDATA%\Smatchet`), with the working directory the Start Menu shortcut gives. It deliberately does **not** set `SMATCHET_USER_DATA`: that override turns off the legacy cache import, which is the upgrade path under test. Because it wipes those directories, it refuses to start unless `--disposable-machine` is passed (the workflows pass it; a developer's profile is never touched by accident).
+
+The backend is a recording Jira stand-in on `127.0.0.1` (`scripts/publish/lib/recording_jira.py`, standard library, runs in the driver process). All three builds accept plain http to a loopback Jira host, so the builds send real HTTP and every request is recorded. The Linear file fixture R4 uses is read-only: a queued create can never be replayed against it, so it cannot show "the queue replays with the same requests". No real tracker, token or user data is involved: the token is the literal `upgrade-matrix-fixture-token` and the email is `fixture@example.invalid`.
+
+Each build is driven as R4 drives it: one hidden instance (`--ephemeral --mcp-port N`) per session, commands over its local endpoint, `app.quit`, exit code 0 required. The `Instance` class, `unwrap_result`, `items_of`, `sha256_file`, `read_json` and `write_json` are imported from R4's `scripts/publish/capture-release-fixtures.py`, not copied; this PR is therefore stacked on #3406.
+
+**An upgrade row** (old release `T`, candidate `C`):
+
+1. Clean machine state (uninstall any Smatchet through its own uninstaller, remove the install and user-data directories). Fetch and install `T` silently. Assert the exe, `unins000.exe` and the per-user uninstall key.
+2. *Setup session* (`T`): `config.set` `readOnlyMode=false`, `trackerType=Jira`, `domain=http://127.0.0.1:<port>`, `email`, `logMinLevel=debug`, `jqlQuery`. These need a restart, so quit.
+3. *Data session* (`T`), backend up: wait until `tickets.list_active` lists the backend's issues. `view.create` (name, JQL, fields), `pane.new` on that view, `pane.rename`. Queue a **control create** (`ticket.create offline=true`) and wait until the build has replayed it: the recorded `POST /rest/api/3/issue` is what `T` sends for a queued create. Then take the backend **down** (the listening socket is closed, so a request is refused before it is sent) and queue two more creates, one with non-ASCII text. Read back everything through the CLI (tickets with `tickets.get`, views, panes, `config.get`, `offline.list_pending`), quit, and snapshot the files: hashes of every user-data file, every row of every `pending_*` table, the ticket rows, `layout_schema_version`, the docked windows in `imgui.ini`.
+4. Install `C` over it, silently. Assert the install is `C` (exe hash changed; version when the caller names one).
+5. *Offline session* (`C`), backend still down. This is the intact check, and it runs offline on purpose so that it reads the migrated cache and not a fresh download: `app.version`; tickets equal (id, summary, status); views equal (id, name, JQL, fields); panes equal (id, title, view, focus); every `config.get` key the old build reported still has its value; `offline.list_pending` lists the same creates with equal payloads. After quit: every pending row is still there with the same id, payload and creation time; no row moved to a `_dead` table; all rows carry the one backend key the candidate uses; `layout_schema_version` is unchanged; every window docked before is still docked; the log has no layout-reset line.
+6. *Replay session* (`C`), backend up: `offline.replay_now`, wait until the queue is empty. The recorded writes must be exactly one `POST /rest/api/3/issue` per queued row, in queue order, each equal to the control request with only the summary replaced. No dead rows. The created issues are listed after the sync.
+7. Uninstall with `C`'s uninstaller. Must remove: the exe, `unins000.exe`, the uninstall key, the Start Menu shortcut, and every file an installer wrote except `Scripts\*.lua` (kept by design since 0.7.x, see `SmatchetStandalone.iss`). Must leave, byte for byte: every file under `%LOCALAPPDATA%\Smatchet`, and a legacy cache file an old build left in the install directory.
+
+**The downgrade row** (candidate `C`, then the latest published release `T`): steps 1 to 3 with `C` creating the data, then `T`'s installer over it. What `T` must do with data `C` touched: start, answer commands and exit 0 (no crash) offline and online; list the same views and panes and report the same config values (it reads those files); list the backend's tickets once it has synced; and destroy nothing: every user-data file `C` wrote still exists, and every pending row is unchanged in the cache database `C` used. `T` keeps its own cache elsewhere and does not see `C`'s queue; that is stated, not asserted against. The row then installs `C` again and asserts what a user who rolls back and forward gets: the queued creates are listed and replay as in step 6.
+
+**Which releases, and N.** N = 3: the newest three published, non-draft releases other than the candidate tag, prereleases included (R8 will ship them to users). Only v0.7.0 and v0.6.9 exist today, so the matrix is both. A row costs two silent installs, an uninstall and four to seven app sessions; the estimate is 5 to 8 minutes per row, so N = 3 plus the downgrade fits a 60-minute job beside `verify-shipped` (90) and well inside `verify-release-tests` (240), which bounds the release. The first run's timings go into § Verification (actual), and N is revisited there. The newest row must be the `baseline:` tag of `package-contents-approved.txt`, which `verify-shipped` already proves is the latest published release on a publishing run; a truncated release list therefore fails instead of shrinking the matrix.
+
+**Fail closed.** A release that cannot be listed, downloaded, digest-checked or installed, a build that cannot create the data, a session that does not exit 0, a row that did not run: each is a failed row and exit 1. There is no skip flag and no exclusion list. A release that can truly no longer be installed is the owner's reviewed decision to change N. Every assertion of a row runs and is reported (a JSON report plus logs, recorded requests and file snapshots, uploaded as an artifact); the row fails if any failed. A difference between versions that is intended is listed in the script's `EXPECTED_DIFFERENCES` table with its reason: a reviewed code change, never a flag.
+
+**Drafts.** No published release has a draft store and no build, the current one included, has a command that writes a draft, so drafts cannot be created "through the CLI" today. The matrix does not hand-write a drafts file. It carries a tripwire instead: it reads each build's command list (`GET /mcp/tools/list`), and a build that offers a `draft.*` command fails its row with "this build can create drafts; add them to the data set". The gap is recorded under § Out of scope.
+
+**Wiring.** `release.yml` gains job `verify-upgrade` (Windows, `needs: [prove-commit, release]`, no `if`), and `publish` needs it. `build-and-test.yml`'s "Windows x64 installer smoke" lane runs the same script on the installer it just built, on every develop commit and on dispatch: that is where the candidate path is proven from a branch. A new workflow, `release-upgrade-matrix.yml`, runs the script on pull requests that touch it, with the latest published installer standing in as the candidate (no build): the old-build side of the matrix is exercised at review time.
+
+## Interface contracts
+
+N/A for product interfaces — no C++, command, MCP, config or cache format changes. Script contracts added:
+
+- `package-contents.py releases --repo <owner/name> [--candidate-tag <tag>] --count <n>`: prints up to `n` tags, newest first, one per line; exit 1 when none. `latest_published_tag` is rewritten on the same helper.
+- `upgrade-matrix.py run --candidate-installer <setup.exe> --repo <owner/name> --work <dir> --releases <n> --disposable-machine [--candidate-tag <tag>] [--candidate-version <v>] [--baseline-tag <tag>] [--downgrade-to <tag>] [--renderer dx12]`. Exit 0 every row passed · 1 a row failed or did not run · 2 bad usage.
+- `release.yml`: job id `verify-upgrade`; `publish.needs` gains it.
+
+## Files to modify
+
+1. `scripts/publish/upgrade-matrix.py` (new) — the matrix driver: rows, sessions, snapshots, assertions, report.
+2. `scripts/publish/lib/recording_jira.py` (new) — the loopback Jira stand-in: serves reads, records every request, `up` / `down` switch.
+3. `scripts/publish/package-contents.py` — `releases` subcommand; `latest_published_tag` shares its helper.
+4. `.github/workflows/release.yml` — job `verify-upgrade`; `publish` needs it; header comment.
+5. `scripts/publish/release-workflow-lint.py` — `verify-upgrade` is a gate job that always runs; its script call and `--releases 3` are pinned lines.
+6. `.github/workflows/build-and-test.yml` — the installer lane runs the matrix on its own installer.
+7. `.github/workflows/release-upgrade-matrix.yml` (new) — pull-request and dispatch self-check with published installers.
+8. `scripts/publish/release-gate.json` — classify the new workflow.
+9. `.github/workflows/all-checks-green.yml` — name the new workflow (it runs on pull requests).
+10. `tests/bats/release_upgrade_matrix.bats` (new) — the driver against stub installers and a stub app; one weakening case per assertion.
+11. `tests/support/upgrade_matrix_stub.py` (new) — the stub installer, app and uninstaller those cases run.
+12. `scripts/dev/test-release-upgrade-matrix-bats.sh` (new) — bats wrapper.
+13. `tests/bats/release_workflow_shape.bats` — weakening cases for the new job.
+14. `tests/bats/release_package_contents.bats` — `releases` cases.
+15. `scripts/publish/SIGNING.md` — "What a release run checks" gains R3.
+16. `scripts/publish/INSTALLER_SMOKE_TEST.md` — points at the matrix.
+17. `docs/plans/INDEX.md` — regenerated.
+
+## Existing utilities reused
+
+- `Instance`, `unwrap_result`, `items_of`, `sha256_file`, `read_json`, `write_json` — `scripts/publish/capture-release-fixtures.py` (R4, PR #3406): starting and driving a released build.
+- `cmd_fetch` — `scripts/publish/package-contents.py`: downloads a release's installer and checks GitHub's digest.
+- `package-contents.py baseline` — the committed name of the latest published release.
+- The uninstall sequence of `scripts/publish/test-installer-smoke.sh` (read `UninstallString`, wait for the key, wait for the second-phase copy) — reimplemented in Python against `winreg`, because the driver is Python; the shell version stays for the smoke test. Not a C++ clone, and the two differ in language; noted for the reviewer.
+
+## Extraction sizing (when this plan EXTRACTS or SPLITS code/docs)
+
+N/A — nothing is extracted or split.
+
+## UX Pillar callouts
+
+- **Pillar 1**: no impact (no product code).
+- **Pillar 2**: no impact (no product code).
+- **Pillar 3 (never crash)**: gains a gate — every session of every build must exit 0 on data another version touched.
+- **Pillar 4**: no impact.
+- **Pillar 6 (offline-first)**: gains a gate — after an upgrade the cached tickets must render with the backend down, and queued writes must replay.
+
+## Perf-review-system gates (mandatory when diff touches `Source_Core/`; else `N/A — <reason>`)
+
+N/A — the diff is scripts, workflows, tests and docs; nothing under `Source/`.
+
+## Risks / non-goals
+
+- **The script cannot be run on Linux against a real build** (releases are Windows executables). Mitigation: bats cases run the whole driver against a stub installer and app; the pull-request self-check runs it against real published builds on a Windows runner; the candidate path is proven through one dispatch of the installer lane.
+- **The Jira stand-in is written from reading the client code.** A request it does not know is answered 404 and recorded, so the first real run shows any gap in the uploaded request log.
+- **A real upgrade defect is likely to be found.** It is a product bug: filed as a GitHub Issue, the assertion stays, and the PR says which row is red and why.
+- **Stacked on #3406.** If that PR changes the imported names, this branch merges it again.
+- **Runner time.** The matrix adds about 20 minutes to the installer lane (90-minute timeout today) and one Windows job to a release run.
+- Non-goals: the in-app updater's download path (audit § 7 row 7), ARM64, the Unreal plugin, differential output comparison (R5).
+
+## Implementation handoff
+
+N/A — single slice, this session. Order: plan → merge #3406's branch → tests and stub → driver and backend → lint and workflows → docs → pull-request self-check green → one dispatch of the installer lane.
+
+## Verification
+
+- **Test-first (keep this bullet)**: no existing behaviour changes. New behaviour lands with its tests: `tests/bats/release_upgrade_matrix.bats` (driver), `release_workflow_shape.bats` (wiring), `release_package_contents.bats` (`releases`). `latest_published_tag` is refactored: its existing cases in `release_package_contents.bats` pin it and must stay green unmodified.
+- **Bucket A (CLI, bats)**: a passing stub matrix; then one case per way the gate can be weakened or the product can regress, each asserting exit 1 and the reason: a ticket lost by the upgrade, a queued create lost, a queued payload changed, a row moved to dead, a replayed request that differs, a duplicate replay, a layout reset, a view lost, a config value lost, a session that exits non-zero, an uninstaller that deletes user data, an uninstaller that leaves the exe, a downgrade that deletes a queue row, a release that cannot be downloaded, an installer that fails, an empty release list, a newest row that is not the baseline, a build offering `draft.*`, a run without `--disposable-machine`.
+- **Bucket A (lint)**: `publish` not needing `verify-upgrade`; the job given an `if`; the script call replaced; `--releases` lowered; `continue-on-error` on its step.
+- **Live, Windows runner**: `release-upgrade-matrix.yml` on this PR (v0.6.9 → v0.7.0, downgrade v0.7.0 → v0.6.9); one `workflow_dispatch` of `build-and-test.yml` on this branch for the candidate rows.
+- **Bucket E / build gate**: N/A — no product code.
+- **Doc validation (blocks plan-doc PRs — keep this bullet)**: `scripts/dev/test-docs.sh` green.
+- **Plan stress-test — `grill-with-docs` (keep this bullet)**: run before finalising; outcome recorded in § Deviations.
+- **Manual residue**: none planned.
+
+## Open questions
+
+None for the owner. Settled by the first live run, and recorded in § Verification (actual): the per-row time; whether any `config.get` value or request body legitimately differs between versions.
+
+## Out of scope (flagged, not designed)
+
+**Deferral residue-sweep (keep this note)** — per `AGENTS.md` § Process rules § Scope-reduction edits: before finalising, grep `**/CONTEXT*.md`, `docs/adr/`, `agents/*.md`, and `docs/self-improvement/categories/` for stray references to anything deferred here, and revise or delete them.
+
+- **Drafts in the data set** — needs a product command that writes a draft (none exists). Follow-up entry under `docs/self-improvement/categories/`; the tripwire above fails the matrix the day a build has one.
+- **Queued field edits and comments from an old build** — v0.6.9 and v0.7.0 queue these from the grid UI only, not from a command. Covered for creates; the generic "every `pending_*` row survives" assertion covers any other row a later build can queue.
+- **The in-app updater path** — it starts the same installer interactively; audit § 7 row 7.
+
+## Implementation log
+*(populated post-ship per `AGENTS.md` § Plan revision after implementation — bullet per shipped commit: `<sha> · <one-line summary>`)*
+
+## Deviations from plan
+*(populated post-ship — what changed, removed, or deferred relative to the original plan, with one-line rationale per item)*
+
+## Verification (actual)
+*(populated post-ship — what was actually tested + result, passed / failed / not-run)*
+
+## Archive (post-ship — DO IN THIS PR, never a follow-up)
+*The `git mv` is the step that reliably gets dropped (empirically ~62% of post-ship plans drifted stale-in-place). Bind it to the impl-log write: in the SAME PR that populates the three sections above —*
+1. *flip the § Status header to `shipped`,*
+2. *`git mv docs/plans/active/<slug>.md docs/plans/shipped/<slug>.md`,*
+3. *regen the index: `bash agents/scripts/core/test-plan-index.sh --fix`.*
