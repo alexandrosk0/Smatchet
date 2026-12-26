@@ -4,7 +4,7 @@ name: Release fixtures capture
 # tests/fixtures/releases/<version>/ are written by the PUBLISHED build of that
 # version, never by current code imitating an old format. A release is a Windows
 # executable, so this job downloads the published portable zip on a Windows runner,
-# runs it against an empty user-data directory with the Linear fixture backend that
+# runs it against a user-data directory holding only a seed config, with the Linear fixture backend that
 # ships in release builds (one hidden instance, driven through its local command endpoint), and uploads what the build wrote (plus a manifest) as an
 # artifact. A person or an agent session then commits the artifact unchanged;
 # this job never pushes.
@@ -32,14 +32,6 @@ on:
         default: "v0.6.9 v0.7.0"
   pull_request:
     branches: [develop]
-    paths:
-      - 'scripts/publish/capture-release-fixtures.py'
-      - '.github/workflows/release-fixtures-capture.yml'
-      - 'tests/fixtures/releases/_capture-input/**'
-  # TEMPORARY (removed before the pull request opens): lets the branch that adds this
-  # workflow run it before the file exists on the default branch.
-  push:
-    branches: [claude/release-gate-r4-fixtures]
     paths:
       - 'scripts/publish/capture-release-fixtures.py'
       - '.github/workflows/release-fixtures-capture.yml'
@@ -79,8 +71,9 @@ jobs:
           CAPTURED_BY: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          # A short, neutral scratch root: the released build is told to keep its data here, and the
-          # script fails the capture if this path (or the runner's account) appears in a captured file.
+          # A short scratch root that names nobody: the released build keeps its data and its profile
+          # here, and records paths under it in the set. The script fails the capture if the runner's
+          # account or machine name appears in a captured file.
           scratch="/c/smatchet-fixture"
           rm -rf "${scratch:?}"
           mkdir -p "$scratch/out"
@@ -109,24 +102,6 @@ jobs:
           cat /c/smatchet-fixture/out/index.json
           # shellcheck disable=SC2086 # one --require per version, split on purpose
           python scripts/publish/capture-release-fixtures.py verify --root /c/smatchet-fixture/out $(printf -- '--require %s ' $VERSIONS)
-
-      # TEMPORARY (removed with the push trigger before the pull request opens): the session that
-      # develops this workflow cannot reach the artifact store, so the sets travel in the log.
-      - name: Print the capture results (temporary)
-        if: always()
-        shell: bash
-        run: |
-          for f in /c/smatchet-fixture/work-*/diagnostics.json /c/smatchet-fixture/work-*/privacy-scan.json; do
-            [ -f "$f" ] && { echo "=== $f"; cat "$f"; echo; }
-          done
-          for f in /c/smatchet-fixture/work-*/ud/smatchet_config.json; do
-            [ -f "$f" ] && { echo "=== $f"; cat "$f"; echo; }
-          done
-          ls -laR /c/smatchet-fixture/work-*/ud /c/smatchet-fixture/work-*/cwd 2>/dev/null || true
-          if [ -d /c/smatchet-fixture/out ]; then
-            tar -C /c/smatchet-fixture -czf /c/smatchet-fixture/out.tgz out
-            echo "=== BEGIN out.tgz.b64"; base64 -w 76 /c/smatchet-fixture/out.tgz; echo "=== END out.tgz.b64"
-          fi
 
       - name: Upload the fixture sets
         if: always()

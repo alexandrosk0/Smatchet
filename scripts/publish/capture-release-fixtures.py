@@ -7,8 +7,8 @@ manifest.json that says how the set was made and what that build reported about
 its own data. tests/Core/ReleaseFixturesCompat.test.cpp opens every stored set
 with the current code (release gate R4, docs/audits/TESTING_INFRA_AUDIT.md).
 
-    capture  Run a released executable against an empty, isolated user-data
-             directory, drive it through its own command line, and copy what it
+    capture  Run a released executable against an isolated user-data directory
+             that holds only the seed config, drive it through its own command line, and copy what it
              wrote into <out>/<version>/. Windows only (a release is a Windows
              build). One instance is held open (`--ephemeral --mcp-port N`, as
              the build's own `cmd --spawn` starts one) and driven through its

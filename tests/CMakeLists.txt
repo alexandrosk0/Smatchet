@@ -260,6 +260,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         Core/LocalCacheManagerOpenOptions.test.cpp
         # Release gate R4: the cache format version (PRAGMA user_version) and the schema snapshot.
         Core/LocalCacheFormatVersion.test.cpp
+        Core/ReleaseFixturesCompat.test.cpp
         Core/CacheSchemaSnapshot.test.cpp
         Core/LocalCacheManagerSalvage.test.cpp
         Core/LocalCacheManagerPendingActionsPersist.test.cpp
@@ -1075,6 +1076,7 @@ add_executable(SmatchetTests
     Core/LocalCacheManagerOpenOptions.test.cpp
     # Release gate R4: the cache format version (PRAGMA user_version) and the schema snapshot.
     Core/LocalCacheFormatVersion.test.cpp
+    Core/ReleaseFixturesCompat.test.cpp
     Core/CacheSchemaSnapshot.test.cpp
     Core/LocalCacheManagerSalvage.test.cpp
     # One-time import of a legacy cache into its planned location (read-only source, init-lock, no-replace publish).

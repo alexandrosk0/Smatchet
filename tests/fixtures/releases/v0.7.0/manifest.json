@@ -1,0 +1,219 @@
+{
+  "asset": {
+    "name": "Smatchet-v0.7.0-windows-portable.zip",
+    "sha256": "24619d8087136f1d3b7816ee4ca7ef394d6e058bc2cd77bdf7e746b1a217d243",
+    "size": 5242444,
+    "source": "https://github.com/alexandrosk0/Smatchet/releases/download/v0.7.0/Smatchet-v0.7.0-windows-portable.zip"
+  },
+  "captured": {
+    "at": "2026-12-26T13:19:45Z",
+    "by": "https://github.com/alexandrosk0/Smatchet/actions/runs/51953414497",
+    "image": "win22 20261213.394.1",
+    "input": "tests/fixtures/releases/_capture-input/linear-backend.json",
+    "input_sha256": "2b318767c7a3ae4dc43d5613e09243559935985d44138ea9cfbceb7de02a37d7",
+    "script": "scripts/publish/capture-release-fixtures.py",
+    "seed_config": "{\"read_only_mode\": false}"
+  },
+  "expect": {
+    "backend_keys": [
+      "Linear"
+    ],
+    "layout_schema_version": 10,
+    "pending_creates": [
+      {
+        "backend_key": "Linear",
+        "payload": "{\"attachments\":[],\"fields\":{\"summary\":\"Release fixture queued create\"},\"issueTypeId\":\"\",\"issueTypeName\":\"Task\",\"parentKey\":\"\",\"projectKey\":\"FIX\"}"
+      }
+    ],
+    "pending_creates_dead": [],
+    "tables": {
+      "ai_chat_messages": 0,
+      "cache_meta": 4,
+      "pending_creates": 1,
+      "pending_creates_dead": 0,
+      "pending_field_edits": 0,
+      "pending_field_edits_dead": 0,
+      "ticket_field_rich_values": 0,
+      "ticket_field_rich_values_v2": 0,
+      "ticket_field_values": 0,
+      "ticket_field_values_v2": 39,
+      "tickets": 0,
+      "tickets_v2": 3
+    },
+    "tickets": [
+      {
+        "backend_key": "Linear",
+        "id": "FIX-1",
+        "summary": "Release fixture issue one"
+      },
+      {
+        "backend_key": "Linear",
+        "id": "FIX-2",
+        "summary": "Release fixture issue two"
+      },
+      {
+        "backend_key": "Linear",
+        "id": "FIX-3",
+        "summary": "Release fixture issue three \u2014 non-ASCII \u00e9\u00f1\u00fc \u65e5\u672c"
+      }
+    ],
+    "user_version": 0
+  },
+  "files": [
+    {
+      "found_in": "user-data",
+      "name": "smatchet_config.json",
+      "sha256": "bc99d7697bea2bd92bd289a4ebda321b43c30a76450d9f45124d1c6bc288f94a",
+      "size": 17833
+    },
+    {
+      "found_in": "user-data",
+      "name": "smatchet_views.json",
+      "sha256": "8da0ed5348ae07904907041602237a2de784e284fdd8f8ec1a9111d53a6ae7d7",
+      "size": 2155
+    },
+    {
+      "found_in": "user-data",
+      "name": "smatchet_panes.json",
+      "sha256": "1a6817c784ca9bf1aa9f3d94249d923fc388b3f947f5228b8f9fe02b5856ebb6",
+      "size": 247
+    },
+    {
+      "found_in": "user-data",
+      "name": "imgui.ini",
+      "sha256": "e5f1afa587bb29ebae3053fdea820d0fda9307c286adc8c468a15d39fd3ea333",
+      "size": 2478
+    },
+    {
+      "found_in": "cwd",
+      "name": "Smatchet_LocalCache.sqlite",
+      "sha256": "dba1d20a5afa9256b90bdf473b537095f8521da82ef5047eee71478711337649",
+      "size": 106496
+    }
+  ],
+  "not_kept": [
+    "imgui.ini.lock",
+    "smatchet_backend_audit.jsonl",
+    "smatchet_config.json.lock",
+    "smatchet_panes.json.lock",
+    "smatchet_views.json.lock"
+  ],
+  "reported": {
+    "app_version": "0.7.0",
+    "field_count": 0,
+    "pane_count": 1,
+    "tickets": [
+      {
+        "id": "FIX-1",
+        "summary": "Release fixture issue one"
+      },
+      {
+        "id": "FIX-2",
+        "summary": "Release fixture issue two"
+      },
+      {
+        "id": "FIX-3",
+        "summary": "Release fixture issue three \u2014 non-ASCII \u00e9\u00f1\u00fc \u65e5\u672c"
+      }
+    ],
+    "views": [
+      {
+        "id": "linear_default_view",
+        "name": "Default Linear View"
+      },
+      {
+        "id": "release_fixture_view",
+        "name": "Release fixture view"
+      }
+    ]
+  },
+  "schema": 1,
+  "steps": [
+    {
+      "arguments": {},
+      "command": "app.version",
+      "ok": true,
+      "required": true
+    },
+    {
+      "arguments": {},
+      "command": "config.path",
+      "ok": true,
+      "required": false
+    },
+    {
+      "arguments": {
+        "limit": 200
+      },
+      "command": "tickets.list_active",
+      "ok": true,
+      "required": true,
+      "waited_s": 0.2
+    },
+    {
+      "arguments": {
+        "name": "Release fixture view",
+        "triggerSync": false
+      },
+      "command": "view.create",
+      "ok": true,
+      "required": true
+    },
+    {
+      "arguments": {},
+      "command": "view.list",
+      "ok": true,
+      "required": true
+    },
+    {
+      "arguments": {
+        "key": "logMinLevel",
+        "value": "debug"
+      },
+      "command": "config.set",
+      "ok": true,
+      "required": true
+    },
+    {
+      "arguments": {
+        "limit": 500
+      },
+      "command": "fields.list_available",
+      "ok": true,
+      "required": false
+    },
+    {
+      "arguments": {},
+      "command": "pane.list",
+      "ok": true,
+      "required": false
+    },
+    {
+      "arguments": {
+        "__confirm": true,
+        "offline": true,
+        "projectKey": "FIX",
+        "summary": "Release fixture queued create"
+      },
+      "command": "ticket.create",
+      "ok": true,
+      "required": true
+    },
+    {
+      "arguments": {},
+      "command": "offline.list_pending",
+      "ok": true,
+      "required": false
+    },
+    {
+      "arguments": {
+        "__confirm": true
+      },
+      "command": "app.quit",
+      "exit_code": 0,
+      "ok": true,
+      "required": true
+    }
+  ],
+  "version": "v0.7.0"
+}

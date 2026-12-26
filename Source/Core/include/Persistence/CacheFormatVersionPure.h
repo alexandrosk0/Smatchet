@@ -8,8 +8,8 @@
 ///
 /// The number says which versioned step a file has been through, not which columns it has: the schema is
 /// additive-only (Persistence AGENTS.md), so an added column or table does NOT bump it. A bump is reserved for the
-/// rare change the additive rule forbids, which needs its own approved plan and decides there what an older build
-/// does with the newer file.
+/// rare change the additive rule forbids, which needs its own approved plan. That step must be safe for builds
+/// already released: they open the newer file as is (the precedent is `tickets_v2`, a new table set beside the old).
 ///
 /// Until such a step exists the stamp is a record, never a gate:
 ///   - an unstamped file is stamped on open, and nothing else about it changes;

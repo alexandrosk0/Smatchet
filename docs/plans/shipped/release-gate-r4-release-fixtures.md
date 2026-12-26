@@ -1,8 +1,9 @@
 # Plan — Release gate R4: release fixtures kept forever, and an explicit cache format version
+<!-- plan-date: 2026-12-26 -->
 
 > **Slug**: `release-gate-r4-release-fixtures`
 >
-> **Status**: `active`
+> **Status**: `shipped`
 
 ## Context
 
@@ -20,7 +21,7 @@ The owner asked for the release gate to be implemented gate by gate ("start with
 
 **The workflow is also the script's test.** It runs on `workflow_dispatch` (inputs: versions) and on a pull request that changes the script, the workflow, or the capture input. A change to the capture path is therefore exercised against a real published release before it merges, and the release-time hook (below) is one more caller of the same script.
 
-**`PRAGMA user_version` is a stamp, not a gate.** `kCacheFormatVersion` is 1. At the end of `InitSchema` the cache reads `user_version`: 0 (every database made before this change, and a new file) is set to 1; 1 is left alone; a higher number is left alone and logged once. Nothing else changes on disk. The stamp is one 4-byte header field that SQLite writes atomically in its own transaction; an interrupted or failed stamp leaves 0, and the next open stamps it. A failed stamp never fails the open (the database is fully usable unstamped); a corruption error from it raises the existing corruption latch. Because the schema is additive-only (Persistence invariant), a database stamped by a newer build is still readable by this one, so it opens normally and its stamp is never lowered. Builds released before this change never read or write `user_version`, and SQLite preserves it through their writes, so a user who goes back to v0.7.0 keeps a working cache and the stamp.
+**`PRAGMA user_version` is a stamp, not a gate.** `kCacheFormatVersion` is 1. At the end of `InitSchema` the cache reads `user_version`: 0 (every database made before this change, and a new file) is set to 1; 1 is left alone; a higher number is left alone and logged once. Nothing else changes on disk. The stamp is one 4-byte header field that SQLite writes atomically in its own transaction; an interrupted or failed stamp leaves 0, and the next open stamps it. A failed stamp never fails the open (the database is fully usable unstamped); a corruption error from it raises the existing corruption latch. Because the schema is additive-only (Persistence invariant), a database stamped by a newer build is still readable by this one, so it opens normally and its stamp is never lowered. Builds through v0.7.0 never read or write `user_version`. By default a user who goes back to one of them does not meet the stamped file at all: those builds keep the database in the working directory, and this build copies it to the user-data directory and leaves the original. On a file both share (an absolute path), the older build opens it and SQLite keeps the stamp, but it does not see rows this build has already moved to site keys; queued writes there are held, not lost.
 
 **The compatibility test is strict about its own inputs.** `tests/Core/ReleaseFixturesCompat.test.cpp` reads `tests/fixtures/releases/index.json`, lists the set directories on disk, and fails when the two differ, when a set named in a floor list compiled into the test (`v0.6.9`, `v0.7.0`) is missing, or when the fixture root is not found. For each set it copies the files to a temporary directory and opens the copy with the current code: the database with `LocalCacheManager` (no rebuild, no quarantine, every manifest ticket and queued create present, `user_version` stamped, the one-time migrations lose no row, the upgraded schema holds every table and column of the current schema snapshot), the config with `ConfigManager`, the views and panes files with their loaders, the field-catalog cache with `FieldCatalogCache` when the release wrote one. A cache-schema snapshot test (`tests/Core/CacheSchemaSnapshot.test.cpp`) pins the tables, columns and indexes a fresh database gets, so a schema change shows up in review as a diff of `tests/fixtures/cache-schema/schema-v1.txt`.
 
@@ -107,9 +108,9 @@ N/A — nothing is extracted or split.
 
 - **A stamp write on a database another process holds.** `InitSchema` already runs with the open's busy handler, and the stamp is skipped when the value is not 0, so a steady-state open adds no write. A `BUSY` on the first stamp is logged and retried at the next open.
 - **A read-only or failing file.** The stamp failure is swallowed with a `LOG_WARN`; behaviour is exactly today's.
-- **An older build meets a stamped database.** Builds through v0.7.0 never read `user_version`; they open the file as before. Asserted indirectly: both tags have no `user_version` reference in `Source/`.
+- **An older build meets a stamped database.** Builds through v0.7.0 never read `user_version` (no reference in `Source/` at either tag). By default they go on using their own pre-upgrade copy in the working directory; on a shared file they open it as before and the stamp survives, with the site-key caveat in § Approach.
 - **A newer build's stamp meets this build.** Opened normally, stamp untouched, one `LOG_WARN`. Tested.
-- **A future non-additive change.** Out of scope; the version number gives that change a place to be recorded, and its plan decides what older builds do.
+- **A future non-additive change.** Out of scope; the version number gives that change a place to be recorded, and its plan must be safe for builds already released, which open the file as is.
 - **Fixture privacy.** The capture runs in a neutral directory on a hosted runner with synthetic tracker data; the script scans every captured file (text and database bytes) for the runner's user name, machine name, profile path and anything shaped like a token, and fails the capture on a hit rather than rewriting a file.
 - **Fixture size.** Each set is a config, a small SQLite file and a few JSON and INI files; the script refuses a set over 2 MiB.
 - **What a release build does not write.** The Linear fixture backend is read-only and may publish no field catalog, so a set may hold no field-catalog cache or no queued field edit. The manifest records what was written; the test asserts what the manifest lists, and requires the config, the database and at least one ticket in every set.
@@ -141,25 +142,55 @@ Pre-resolved decisions: additive-only schema (no table or column changes; `user_
 
 ## Open questions
 
-None. (Autonomous mode: forks are decided and listed in the PR body under *Decisions taken*.)
+None open. Decided without asking (autonomous mode; listed in the PR body under *Decisions taken*, grill answers logged as one `pause` grant):
+
+- *What does an older build do with a stamped file?* Ignores the stamp; by default it uses its own older copy (§ Approach).
+- *May a later plan choose what released builds do with a higher stamp?* No. Their behaviour is fixed: open as is. A bump has to be safe under that.
+- *Is a seed config compatible with "written by the released build"?* Yes, when recorded: the build rewrites the file with its own keys, and the manifest names the seed.
+- *Which captured files must have a reader?* All but `imgui.ini`; the test fails on any other file it cannot read.
 
 ## Out of scope (flagged, not designed)
 
 **Deferral residue-sweep (keep this note)** — per `AGENTS.md` § Process rules § Scope-reduction edits: before finalising, grep `**/CONTEXT*.md`, `docs/adr/`, `agents/*.md`, and `docs/self-improvement/categories/` for stray references to anything deferred here, and revise or delete them.
 
-- **The capture step in `release.yml`.** PR #3371 changes that workflow. After it merges, a step after the publish step runs `capture-release-fixtures.py --version <tag>` and opens a PR with the new set (or the release checklist dispatches `release-fixtures-capture.yml`). Follow-up, tracked in the backlog entry.
+- **The capture step in `release.yml`.** PR #3371 changes that workflow. After it merges, a step after the publish step runs `capture-release-fixtures.py --version <tag>` and opens a PR with the new set (until then the workflow is dispatched by hand). Follow-up, tracked in the backlog entry.
 - **R3, R5–R9** — other sessions or later plans.
 - **Fixture sets for releases before v0.6.9** — no action; the two latest are the floor the audit names.
 - **A Jira-shaped set.** The Jira fixture hook is compiled only into UI-test builds, so a release binary cannot produce one without credentials. No action.
 
 ## Implementation log
-*(populated post-ship per `AGENTS.md` § Plan revision after implementation — bullet per shipped commit: `<sha> · <one-line summary>`)*
+
+- `815898ef`, `d906040f` · this plan.
+- `26e1de23` · capture script, the Windows capture workflow, the synthetic capture input.
+- `19e02c83` · characterization tests for the cache open on old files (before any product change) and the schema snapshot.
+- `165467cd`, `b224cad3`, `1de687b4` · capture rework after review: one held instance driven over its command endpoint, confirmed destructive commands, manifest scan, sets exempt from ignore rules and line-ending normalization.
+- `61c65ebd`, `b2a988c3`, `305adf28` · fixes from the first two capture runs on `windows-2022`: read-only first-run profile, profile paths in the config, work-directory naming.
+- `2b93e02b` · product: `CacheFormatVersionPure.h`, `StampFormatVersion_`, `ReadFormatVersion`, the Persistence leaf invariant; the format-version tests switch from characterization to the stamp.
+- final commit · the v0.6.9 and v0.7.0 sets (workflow run 51953414497), `index.json`, README, `ReleaseFixturesCompat.test.cpp`, the bats suite, docs and ledgers.
 
 ## Deviations from plan
-*(populated post-ship — what changed, removed, or deferred relative to the original plan, with one-line rationale per item)*
+
+- **The capture drives one held instance over its command endpoint**, not one `cmd --spawn` per command: a spawned instance quits right after its command, before the sync has written the tickets.
+- **The set's config starts from a seed** (`{"read_only_mode": false}`, recorded as `captured.seed_config`). A first-run profile is read-only and refuses the queued create; clearing it by command works in v0.6.9 and v0.7.0 but current code refuses that over the endpoint, so a seed is the route that keeps working for later releases.
+- **The build runs under a profile inside the scratch tree.** Both builds save default paths under the user's profile into the config; the privacy scan refused the first complete capture for it. The paths in the sets are `C:/smatchet-fixture/...`. The work directory is no longer a scan needle; a component equal to the account or machine name is refused up front instead.
+- **The stamp is decided again under an `IMMEDIATE` transaction** (review finding): with a plain read-then-write, this build could lower a stamp a newer build wrote between the two statements.
+- **No `smatchet_field_catalog_cache.json` in either set.** The Linear fixture backend publishes no catalog, so the builds wrote none. The audit row names that file; a set that holds one needs a backend the release binary can serve without credentials, which does not exist today.
+- **The upgraded-file schema check compares table and column names**, not full lines: a column an old build created and one a later `ALTER TABLE` added may differ in their default.
+- **`tests/support/LocalCacheManagerTestAccess.h` gained `StampFormatVersion`** (not in § Files to modify): the only way to test a stamp that cannot be written and the lock hand-over.
+- **During development the sets reached this session through the job log**, because the session's network could not reach the artifact store. That step and the branch `push:` trigger were removed before the pull request opened. The bytes were checked against each manifest's SHA-256 with `verify`.
+- **The compatibility test reads the catalog cache only once a set has one.** § Approach promised a `FieldCatalogCache` read "when the release wrote one"; no set has the file, so there is no reader, and the test fails on a set that holds a file without a reader (`HasReader` / `IsChecksumOnly`). `imgui.ini` is checksummed only.
+- **The identity re-key has its own case.** The two migrations the plan named are already flagged done in both sets, so they prove only that a second run changes nothing; the move to site keys is the one with work to do on these files.
+- **`grill-with-docs` ran after the product commit**, not before it, and without a user (autonomous mode): see § Verification (actual).
 
 ## Verification (actual)
-*(populated post-ship — what was actually tested + result, passed / failed / not-run)*
+
+- `SmatchetTsanTests` (Linux, `ninja-test-linux`): 2,528 cases passed, 1 skipped. Includes `cache format version*` (7 cases), `cache schema*` (2), `release fixtures*` (7, with the negative cases).
+- `tests/bats/release_fixtures.bats`: 15 of 15, including `verify` over the two committed sets.
+- `capture-release-fixtures.py verify --root tests/fixtures/releases --require v0.6.9 --require v0.7.0`: both sets match their manifests.
+- Capture end to end: workflow run 51953414497 on `windows-2022`, both published builds, success. Two earlier runs failed and are the source of the fixes above.
+- Code review: six rounds on Opus over the growing diff; every finding fixed (listed in the pull request).
+- Not run locally: MSVC builds, `SmatchetTests` (Windows), bucket E. They run in CI on the pull request.
+- `grill-with-docs` (non-interactive, a separate Opus pass over the plan, the Persistence leaf and glossary, ADR-0018, ADR-0026, Pillar 6, the audit row and the implementation): the additive-only, "record, not a gate" policy agrees with all of them; no ADR is needed. Twelve findings, all applied: the downgrade statement now accounts for the cache-location change and the site-key move; the test gained the re-key case and the reader lists; the README says what in a set does not come from the build alone and which files are read; the "a later plan decides what older builds do" wording is gone from the header, the leaf and this plan; the audit and backlog note the missing catalog cache; "format version" and "release fixture set" are in the Persistence glossary; stale "empty directory" and "release checklist" wording is corrected. Deferral residue sweep: clean.
 
 ## Archive (post-ship — DO IN THIS PR, never a follow-up)
 *The `git mv` is the step that reliably gets dropped (empirically ~62% of post-ship plans drifted stale-in-place). Bind it to the impl-log write: in the SAME PR that populates the three sections above —*
