@@ -30,9 +30,10 @@ TEST_PORT="${SMATCHET_TEST_PORT:-58780}"
 FILTER="${UI_TEST_FILTER:-GridSpreadsheet}"
 MAX_ATTEMPTS="${UI_TEST_WARMUP_RETRIES:-8}"
 # Wall-clock budget of one --spawn run. Without --timeout the CLI derives it from the frame count (600 frames ->
-# 40 s, ScenarioWaitMs in CliArgCoercion.cpp), and under llvmpipe a test of this group costs ~3 s: 11 tests used
-# 32 s, and 15 ran past 40 s on both attempts. 120 s is ~2.7x the ~44 s that 15 tests need.
-SPAWN_TIMEOUT_MS="${UI_TEST_SPAWN_TIMEOUT_MS:-120000}"
+# 40 s, ScenarioWaitMs in CliArgCoercion.cpp), and under llvmpipe a test of this group costs ~2.5 s. On 2026-12-26
+# its 42 tests took 95 to 120 s in seven CI runs that passed, and an eighth ran past the old 120 s on both attempts.
+# 240 s is twice the slowest of them; one hung run still cannot eat the CI job's 45-minute cap.
+SPAWN_TIMEOUT_MS="${UI_TEST_SPAWN_TIMEOUT_MS:-240000}"
 # This lane owns its fixture: the CI loop exports basic-grid.json for the other drivers, and the test needs 60 rows.
 FIXTURE="${SMATCHET_FIXTURE_DIR:-tests/fixtures/jira_backend}/grid-spreadsheet.json"
 
