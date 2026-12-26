@@ -1,8 +1,9 @@
 # Plan — Release gates R1 and R2
+<!-- plan-date: 2026-12-25 -->
 
 > **Slug**: `release-gate-r1-r2` (matches this file's basename without `.md`).
 >
-> **Status**: `active`
+> **Status**: `shipped`
 
 ## Context
 
@@ -137,7 +138,14 @@ None for the implementer. For the owner, stated in the PR: whether path-filtered
 - Extracting the bucket-E run step of `build-and-test.yml` into a shared script — the release UI run uses its own small driver (`run-release-ui-suite.sh`, which reuses the lane's `ui-test-driver.sh` and `bucket-e-parse-counts.py`). Not planned: the lane's step also carries lane-status and retry bookkeeping the release run has no use for.
 
 ## Implementation log
-*(populated post-ship per `AGENTS.md` § Plan revision after implementation — bullet per shipped commit: `<sha> · <one-line summary>`)*
+- `745d58c7` · the plan.
+- `eed449f7` · `release-gate.py`, its manifest, `package-contents.py` comparison, the approved-changes file and their bats suites.
+- `d0e3d7e7` · `release.yml` jobs `prove-commit`, `verify-shipped`, `verify-release-tests`, `publish`; PR-only cancellation in every required or checked workflow; nightly lanes made to answer for the ref they run on; the workflow lint; docs.
+- `3d3db210` · two Release/LTO test presets instead of one; the gate refuses at once when a lane cannot be started.
+- `ea7610a4` · `SMATCHET_LTO_TESTS`, so `ctest` in the gate runs on LTO code.
+- `d3544f8d`, `997d1210`, `f6e9af3e`, `438705d1` · fixes the live installer lane found: a failure-location trap in the three smoke scripts, an unguarded `reg query /v` (pre-existing), and a wait for Inno's uninstaller copy before the next install.
+- `04ff480c` · a negated assertion in `release_gate.bats` that could not fail.
+- `c5bf37a4` and merges of `develop` · grants-ledger rows, no behaviour.
 
 ## Deviations from plan
 *(what changed relative to the first committed version of this plan, with one-line rationale per item)*
@@ -151,7 +159,11 @@ None for the implementer. For the owner, stated in the PR: whether path-filtered
 - **A cancelled lane is re-run, not dispatched afresh** (`POST .../actions/runs/<id>/rerun`): the verdict then belongs to the original event (a push to develop), and no second run competes for the newest-run rule.
 
 ## Verification (actual)
-*(populated post-ship — what was actually tested + result, passed / failed / not-run)*
+- **Passed, locally**: `release_gate.bats` 39, `release_package_diff.bats` 11, `release_workflow_shape.bats` 34, `msys_argv_switches.bats` 8 (one new), `release_package_contents.bats`, `detect_changes.bats`; a mutation check of `release-gate.py` (four weakenings, each fails a test); `release-workflow-lint.py` on the tree; `actionlint` (nothing new against `develop`); `shellcheck`; `scripts/dev/pre-ship.sh`.
+- **Passed, on Windows runners** (manual runs on the branch):
+  - `release.yml` dry run 51842333361 (`publish=false`, `sign=false`, tag = the branch head `ea7610a4`): `prove-commit` in report mode, and `verify-release-tests` (both new presets build; `ctest` and the whole UI suite pass on Release/LTO code).
+  - `build-and-test.yml` dispatch 51862688501 on `438705d1`, all jobs green. Its installer lane ran `verify-shipped-binaries.sh` on DX12 (WARP): portable and installed file lists match v0.7.0 apart from the approved changes (which confirmed the `installer` entries), the previous release installs and uninstalls, the candidate installs, re-installs, launches and uninstalls, 4 command-line probes, 7 scenarios, 7 screenshots.
+- **Not run**: `release.yml` jobs `release`, `verify-shipped` and `publish`. The `release` environment only deploys from protected refs, so they cannot run from a branch, and a tag push is the owner's. `verify-shipped` runs the same script the installer lane ran, plus the checksum, signature and light-package checks, which have only their bats and lint coverage. `prove-commit` in enforce mode (dispatching, re-running, waiting) has run only against recorded API responses.
 
 ## Archive (post-ship — DO IN THIS PR, never a follow-up)
 *The `git mv` is the step that reliably gets dropped. Bind it to the impl-log write: in the SAME PR that populates the three sections above —*
