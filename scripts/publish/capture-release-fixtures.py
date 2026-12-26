@@ -224,6 +224,9 @@ def find_exe(app_dir):
     raise CaptureError("no Smatchet.exe at the top of the release zip")
 
 
+SEED_CONFIG = '{"read_only_mode": false}'
+
+
 def child_env(user_data, fixture, renderer, token):
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith(SCRUBBED_ENV_PREFIXES)}
     env["SMATCHET_USER_DATA"] = user_data
@@ -431,9 +434,7 @@ def run_steps(instance, expected_version, wanted_ids):
     # Last, and right before the exit: a create queued offline is the data a user would lose first. The fixture
     # backend cannot create an issue, so a build left running retries the row and archives it as dead after a few
     # attempts; the capture keeps whichever of the two tables the build left it in, and requires one of them.
-    # Both are destructive commands: the endpoint refuses them without the explicit confirmation. A first run is
-    # read-only by default and the queue refuses a create in that mode, so it is turned off the way a user would.
-    instance.call("app.set_readonly", {"on": False, "__confirm": True}, required=True)
+    # ticket.create is a destructive command: the endpoint refuses it without the explicit confirmation.
     instance.call("ticket.create",
                   {"projectKey": "FIX", "summary": "Release fixture queued create", "offline": True,
                    "__confirm": True}, required=True)
@@ -537,6 +538,11 @@ def capture(args):
     logs = os.path.join(work, "logs")
     for directory in (app_dir, user_data, cwd, logs):
         os.makedirs(directory)
+    # A profile with no config file is read-only (the first-run default), and the queue refuses a create in that
+    # mode. The capture starts from the one setting a configured user has turned off; the build rewrites the file
+    # with its own keys when a setting is saved. Recorded in the manifest as `captured.seed_config`.
+    with open(os.path.join(user_data, "smatchet_config.json"), "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(SEED_CONFIG)
     # The build reads its input from a copy, so its path never names the checkout.
     fixture_copy = os.path.join(work, "linear-backend.json")
     shutil.copyfile(fixture, fixture_copy)
@@ -616,6 +622,7 @@ def capture(args):
             "script": "scripts/publish/capture-release-fixtures.py",
             "input": "tests/fixtures/releases/_capture-input/" + os.path.basename(fixture),
             "input_sha256": sha256_file(fixture),
+            "seed_config": SEED_CONFIG,
         },
         "steps": instance.steps,
         "files": files,

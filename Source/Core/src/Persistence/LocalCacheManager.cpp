@@ -3,6 +3,7 @@
 
 #include "IssueDraft.h"
 #include "Logger.h"
+#include "Persistence/CacheFormatVersionPure.h"
 #include "Persistence/SqliteOpenRecoveryPure.h"
 #include "UiThreadAffinity.h"
 
@@ -517,6 +518,71 @@ void LocalCacheManager::InitSchema(const ConnGuard& guard) {
             "pinned INTEGER NOT NULL DEFAULT 0)");
     db.exec("CREATE INDEX IF NOT EXISTS idx_ai_chat_messages_id_desc ON ai_chat_messages(id DESC)");
 #endif
+    // Last, so a file is stamped only once every table above exists.
+    StampFormatVersion_(guard);
+}
+
+namespace {
+
+/// Logging allocates, so it can throw; nothing may leave the noexcept stamp.
+void LogStampFailure(const char* what) noexcept {
+    try {
+        LOG_WARN("LocalCacheManager: could not stamp the cache format version (a later open retries): %s", what);
+    } catch (...) {
+        // catch-all-ok: a logging failure must not escape a noexcept function
+    }
+}
+
+} // namespace
+
+void LocalCacheManager::StampFormatVersion_(const ConnGuard& guard) noexcept {
+    using smatchet::persistence::CacheFormatStamp;
+    using smatchet::persistence::DecideCacheFormatStamp;
+    using smatchet::persistence::kCacheFormatVersion;
+    try {
+        SQLite::Database& db = conn(guard);
+        // Read without a write lock first, so an already stamped file costs no write on open.
+        int onDisk = db.execAndGet("PRAGMA user_version").getInt();
+        CacheFormatStamp decision = DecideCacheFormatStamp(onDisk);
+        if (decision == CacheFormatStamp::Stamp) {
+            // Decide again under the write lock: another process (a newer build) may have stamped the file since
+            // the read, and its higher number must never be lowered. The header field is written with the
+            // transaction, so an interrupted stamp leaves the old value and the next open stamps again.
+            SQLite::Transaction txn(db, SQLite::TransactionBehavior::IMMEDIATE);
+            onDisk = db.execAndGet("PRAGMA user_version").getInt();
+            decision = DecideCacheFormatStamp(onDisk);
+            if (decision == CacheFormatStamp::Stamp) {
+                // The value is a compile-time integer, never user input.
+                db.exec("PRAGMA user_version = " + std::to_string(kCacheFormatVersion));
+                txn.commit();
+                LOG_INFO("LocalCacheManager: stamped cache format %d on '%s' (was %d)", kCacheFormatVersion,
+                         dbPath_.c_str(), onDisk);
+                return;
+            }
+        }
+        if (decision == CacheFormatStamp::NewerOnDisk) {
+            // Additive-only schema: everything this build knows is still there. The stamp is left for the newer
+            // build the user may return to.
+            LOG_WARN("LocalCacheManager: cache file '%s' was written by a newer build (format %d, this build %d); "
+                     "opening it as is",
+                     dbPath_.c_str(), onDisk, kCacheFormatVersion);
+        }
+    } catch (const SQLite::Exception& ex) {
+        NoteIfCorruption_("StampFormatVersion", ex);
+        LogStampFailure(ex.what());
+    } catch (const std::exception& ex) {
+        LogStampFailure(ex.what());
+    }
+}
+
+int LocalCacheManager::ReadFormatVersion() {
+    try {
+        const ConnGuard guard(*this, "ReadFormatVersion");
+        return conn(guard).execAndGet("PRAGMA user_version").getInt();
+    } catch (const std::exception& ex) {
+        LOG_ERROR("LocalCacheManager::ReadFormatVersion failed err=%s", ex.what());
+        throw;
+    }
 }
 
 SQLite::Statement& LocalCacheManager::stmt(const ConnGuard& guard, std::unique_ptr<SQLite::Statement>& slot,

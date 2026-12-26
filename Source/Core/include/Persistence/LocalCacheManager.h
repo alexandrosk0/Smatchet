@@ -195,6 +195,10 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     bool CorruptionSuspected() const noexcept { return corruptionSuspected_.load(std::memory_order_acquire); }
     /// The last rebuild recorded in the file, from this or an earlier launch. False when none was recorded.
     bool ReadLastRecoveryReport(smatchet::persistence::LocalCacheRecoveryReport& out);
+    /// The format version stamped in the file (`PRAGMA user_version`; see `CacheFormatVersionPure.h`). After a normal
+    /// open this is `kCacheFormatVersion`, or higher when a newer build wrote the file. Worker threads only. Throws
+    /// on a database error.
+    int ReadFormatVersion();
 
     // ---- Retention of unused cache namespaces (LocalCacheManager_Retention.cpp), worker threads only ----
     // A namespace is one backend key's rows in the cache tables (tickets, field values, sync meta, saved lookups). The
@@ -407,6 +411,9 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     /// Create/upgrade every cache table (additive-only schema). Re-runnable on a fresh
     /// file — the ctor calls it after quarantining + reopening an unreadable cache.
     void InitSchema(const ConnGuard& guard);
+    /// Stamp an unstamped file with `kCacheFormatVersion`; the last step of InitSchema. Never throws and never fails
+    /// the open: the stamp is a record, so a file that cannot be stamped now is stamped by a later open.
+    void StampFormatVersion_(const ConnGuard& guard) noexcept;
     /// Create the lookup_cache table (Pillar 6 offline reads); called from InitSchema.
     void InitLookupCacheSchema_(const ConnGuard& guard);
     /// Create the left_view_history table; called from InitSchema.
