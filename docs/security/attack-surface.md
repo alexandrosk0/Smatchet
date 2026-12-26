@@ -64,7 +64,7 @@ nlohmann's DOM parser is iterative, but destroying a deeply nested tree recurses
 - Every sandbox environment comes from `Lua/LuaSandboxEnv.h` (`CreateSandboxEnvironment`), which shadows `_G` with the sandbox itself and blocks the loaders; every host-side load passes `kLuaSourceTextOnly`. Flag a hand-built environment or a load that accepts a binary chunk: Lua 5.3 does not verify bytecode.
 - The `lua_sethook` instruction-count protection stays enabled; flag any binding that disables or extends it without justification. A limit hook raises its error with `RaiseLuaLimitError` (`Lua/LuaHookGuard.h`), so catching it does not buy more time; flag a bare `luaL_error` in one, and a script run with no hook.
 - API and standard library tables are copied for each sandbox, so one script cannot change what another sees; flag a shared table that a script can write to.
-- Host functions check their argument types (`Lua/LuaArgCheck.h`); flag a function registered without it. Every state is a `LimitedLuaState`.
+- Host functions check their argument types (`Lua/LuaArgCheck.h`); flag a function registered without it, and one that returns a C++ container (scripts get tables only). Every state is a `LimitedLuaState`.
 - A Lua function chosen by a command argument passes a name allow-list before the lookup; flag a lookup of a caller-supplied name in the globals.
 - A script file is read once and the consent-checked bytes are the ones that run (`ReadConsentedLuaScript`, then `LoadLuaSourceBytes`); flag a `load_file` or `script_file`.
 - A new binding exposing filesystem, process or network access is default-deny and needs an explicit rationale.
