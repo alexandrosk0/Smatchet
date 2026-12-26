@@ -75,6 +75,28 @@ const nlohmann::json* FindProjectNode(const nlohmann::json& body) {
     return nullptr;
 }
 
+// True when a body without a project is GitHub's own "no such project": it reports an error, or it answers for both
+// owner kinds with null. Anything else is not an answer to the query.
+bool SaysProjectNotFound(const nlohmann::json& body) {
+    const nlohmann::json* errors = JsonArrayAt(body, "errors");
+    if (errors != nullptr && !errors->empty()) {
+        return true;
+    }
+    const nlohmann::json* data = JsonObjectAt(body, "data");
+    if (data == nullptr) {
+        return false;
+    }
+    const auto isNullAt = [](const nlohmann::json& obj, const char* key) {
+        const auto it = obj.find(key);
+        return it != obj.end() && it->is_null();
+    };
+    const auto answersNone = [&](const char* kind) {
+        const nlohmann::json* owner = JsonObjectAt(*data, kind);
+        return owner != nullptr ? isNullAt(*owner, "projectV2") : isNullAt(*data, kind);
+    };
+    return answersNone("organization") && answersNone("user");
+}
+
 // Map a ProjectV2 field dataType to the grid's family + type strings. Returns
 // false for the built-in projections this slice does not surface as columns.
 bool MapDataTypeToFamily(const std::string& dataType, TrackerFieldFamily& outFamily, std::string& outType,
@@ -182,24 +204,28 @@ std::string SlugifyProjectV2FieldName(const std::string& name) {
     return out.empty() ? std::string("field") : out;
 }
 
-Result<ProjectV2Catalog, std::string> ParseProjectV2Catalog(const nlohmann::json& body) {
-    using CatalogResult = Result<ProjectV2Catalog, std::string>;
+Result<ProjectV2Catalog, TrackerError> ParseProjectV2Catalog(const nlohmann::json& body) {
+    using CatalogResult = Result<ProjectV2Catalog, TrackerError>;
     const nlohmann::json* project = FindProjectNode(body);
     if (project == nullptr) {
-        return CatalogResult::Err("GitHub project not found for the configured owner + project number "
-                                  "(check Preferences > Tracker > Backend & credentials > Project number)");
+        if (!SaysProjectNotFound(body)) {
+            return CatalogResult::Err(TrackerErrorParse("GitHub projectV2 response has no project in it"));
+        }
+        return CatalogResult::Err(
+            TrackerErrorInvalidRequest("GitHub project not found for the configured owner + project number "
+                                       "(check Preferences > Tracker > Backend & credentials > Project number)"));
     }
     ProjectV2Catalog out;
     out.ProjectNodeId = JsonStringOr(*project, "id");
     out.ProjectTitle = JsonStringOr(*project, "title");
     if (out.ProjectNodeId.empty()) {
-        return CatalogResult::Err("GitHub projectV2 response missing the project node id");
+        return CatalogResult::Err(TrackerErrorParse("GitHub projectV2 response missing the project node id"));
     }
 
     const nlohmann::json* fieldsObj = JsonObjectAt(*project, "fields");
     const nlohmann::json* nodes = fieldsObj ? JsonArrayAt(*fieldsObj, "nodes") : nullptr;
     if (nodes == nullptr) {
-        return CatalogResult::Ok(std::move(out)); // a project with no representable fields is valid
+        return CatalogResult::Err(TrackerErrorParse("GitHub projectV2 response missing the list of fields"));
     }
 
     std::set<std::string> takenSlugs;
@@ -322,20 +348,20 @@ Result<ProjectV2ItemsPage, std::string> ParseProjectV2ItemsPage(const nlohmann::
 
     ProjectV2ItemsPage out;
     const nlohmann::json* pageInfo = JsonObjectAt(*items, "pageInfo");
-    if (pageInfo != nullptr) {
-        const auto hasNextIt = pageInfo->find("hasNextPage");
-        out.HasNext = hasNextIt != pageInfo->end() && hasNextIt->is_boolean() && hasNextIt->get<bool>();
-        out.EndCursor = JsonStringOr(*pageInfo, "endCursor");
-    }
-
     const nlohmann::json* nodes = JsonArrayAt(*items, "nodes");
-    if (nodes == nullptr) {
-        return PageResult::Ok(std::move(out));
+    if (pageInfo == nullptr || nodes == nullptr || !pageInfo->contains("hasNextPage") ||
+        !(*pageInfo)["hasNextPage"].is_boolean()) {
+        return PageResult::Err("GitHub projectV2 items response missing its items or paging");
+    }
+    out.HasNext = (*pageInfo)["hasNextPage"].get<bool>();
+    out.EndCursor = JsonStringOr(*pageInfo, "endCursor");
+    if (out.HasNext && out.EndCursor.empty()) {
+        return PageResult::Err("GitHub projectV2 items response has more pages but no endCursor");
     }
 
     for (const auto& item : *nodes) {
         if (!item.is_object()) {
-            continue;
+            return PageResult::Err("GitHub projectV2 items response has an item that cannot be read");
         }
         ProjectV2ItemValues parsed;
         parsed.TicketKey = TicketKeyFromItemContent(item);
@@ -345,22 +371,23 @@ Result<ProjectV2ItemsPage, std::string> ParseProjectV2ItemsPage(const nlohmann::
 
         const nlohmann::json* fieldValues = JsonObjectAt(item, "fieldValues");
         const nlohmann::json* valueNodes = fieldValues ? JsonArrayAt(*fieldValues, "nodes") : nullptr;
-        if (valueNodes != nullptr) {
-            for (const auto& value : *valueNodes) {
-                if (!value.is_object()) {
-                    continue;
-                }
-                const nlohmann::json* fieldRef = JsonObjectAt(value, "field");
-                const std::string fieldNodeId = fieldRef ? JsonStringOr(*fieldRef, "id") : std::string();
-                const std::string slugId =
-                    fieldNodeId.empty() ? std::string() : SlugIdForFieldNodeId(catalogFields, fieldNodeId);
-                if (slugId.empty()) {
-                    continue; // a built-in projection value — not one of our columns
-                }
-                std::string display = DisplayValueFromFieldValueNode(value);
-                if (!display.empty()) {
-                    parsed.Values.emplace_back(slugId, std::move(display));
-                }
+        if (valueNodes == nullptr) {
+            return PageResult::Err("GitHub projectV2 items response missing the field values of " + parsed.TicketKey);
+        }
+        for (const auto& value : *valueNodes) {
+            if (!value.is_object()) {
+                continue;
+            }
+            const nlohmann::json* fieldRef = JsonObjectAt(value, "field");
+            const std::string fieldNodeId = fieldRef ? JsonStringOr(*fieldRef, "id") : std::string();
+            const std::string slugId =
+                fieldNodeId.empty() ? std::string() : SlugIdForFieldNodeId(catalogFields, fieldNodeId);
+            if (slugId.empty()) {
+                continue; // a built-in projection value — not one of our columns
+            }
+            std::string display = DisplayValueFromFieldValueNode(value);
+            if (!display.empty()) {
+                parsed.Values.emplace_back(slugId, std::move(display));
             }
         }
         out.Items.push_back(std::move(parsed));
@@ -380,7 +407,7 @@ Result<std::string, std::string> ParseProjectV2ItemIdForProject(const nlohmann::
     const nlohmann::json* projectItems = JsonObjectAt(*issueNode, "projectItems");
     const nlohmann::json* nodes = projectItems ? JsonArrayAt(*projectItems, "nodes") : nullptr;
     if (nodes == nullptr) {
-        return ItemResult::Ok(std::string());
+        return ItemResult::Err("GitHub projectV2 item lookup: the answer has no list of project items");
     }
     for (const auto& node : *nodes) {
         if (!node.is_object()) {
