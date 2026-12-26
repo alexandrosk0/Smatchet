@@ -135,9 +135,11 @@ STUB
     [[ "$output" == *"alive (pid 4242) in land"* ]]
 }
 
-@test "a lock that never holds fails and shows the rotation settings" {
-    STUB_AUTO_ROTATE_AT=all run bash "$SCRIPT"
+@test "a lock that never holds fails at the deadline and shows the rotation settings" {
+    # 3 s leaves room for several new locks: none of them may move the deadline.
+    SMATCHET_ROTATE_TIMEOUT_S=3 STUB_AUTO_ROTATE_AT=all run timeout 20 bash "$SCRIPT"
     [ "$status" -eq 1 ]
+    [ "$(grep -c "locking the rotation again" <<<"$output")" -ge 2 ]
     [[ "$output" == *"never got the land orientation"* ]]
     [[ "$output" == *"accelerometer_rotation=1"* ]]
     [[ "$output" != *"PASS"* ]]

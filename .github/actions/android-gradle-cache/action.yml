@@ -6,8 +6,9 @@ description: >-
   seeds it cannot drift apart. The key is
   `gradle-<prefix>-<runner.os>-<hash of the AndroidApp Gradle files and the
   Robolectric sdk pin>`. The restore-keys fall back to the other lane's entry for
-  the same files, then to the newest entry of either lane: the warm-up saves the same
-  content for both, and GitHub evicts entries one at a time. The
+  the same files, then to the newest entry of either lane, as GitHub evicts entries
+  one at a time. The warm-up saves the same content for both; an entry the emulator lane
+  saved itself holds less, and Gradle then downloads the rest. The
   Robolectric android-all jar is a Gradle dependency (app/build.gradle), so it is in
   this cache too. Callers: mobile-android-apk (build-and-test.yml, prefix "apk"),
   mobile-emulator-smoke (prefix "emulator"), android-gradle-cache-warm (seeds both).
@@ -18,7 +19,8 @@ inputs:
   prefix:
     description: >-
       Per-lane key prefix, lowercase letters, digits and dashes (e.g. "apk"). The APK
-      lane also runs testDebugUnitTest, so its entry holds more than the emulator's.
+      lane also runs testDebugUnitTest, so an entry it saves holds more than one the
+      emulator lane saves.
     required: true
   mode:
     description: >-
