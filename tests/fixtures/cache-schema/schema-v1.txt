@@ -1,0 +1,153 @@
+# The cache database schema a new file gets (tests/Core/CacheSchemaSnapshot.test.cpp).
+# Additive-only: a correct change adds lines. Regenerate with
+# SMATCHET_UPDATE_CACHE_SCHEMA_SNAPSHOT=1 and commit the diff.
+table ai_chat_messages
+  autoincrement ai_chat_messages
+  column ai_chat_messages.content TEXT notnull=1 default=- pk=0
+  column ai_chat_messages.created_at INTEGER notnull=1 default=- pk=0
+  column ai_chat_messages.id INTEGER notnull=0 default=- pk=1
+  column ai_chat_messages.pinned INTEGER notnull=1 default=0 pk=0
+  column ai_chat_messages.role TEXT notnull=1 default=- pk=0
+  index ai_chat_messages idx_ai_chat_messages_id_desc unique=0 (id DESC)
+table cache_meta
+  column cache_meta.key TEXT notnull=0 default=- pk=1
+  column cache_meta.value TEXT notnull=1 default=- pk=0
+table cache_namespace_seen
+  column cache_namespace_seen.backend_key TEXT notnull=0 default=- pk=1
+  column cache_namespace_seen.last_seen_at INTEGER notnull=1 default=- pk=0
+table left_view_history
+  autoincrement left_view_history
+  column left_view_history.author TEXT notnull=1 default=- pk=0
+  column left_view_history.backend_key TEXT notnull=1 default=- pk=0
+  column left_view_history.browse_url TEXT notnull=1 default=- pk=0
+  column left_view_history.id INTEGER notnull=0 default=- pk=1
+  column left_view_history.issue_key TEXT notnull=1 default=- pk=0
+  column left_view_history.kind INTEGER notnull=1 default=- pk=0
+  column left_view_history.last_known_json TEXT notnull=1 default=- pk=0
+  column left_view_history.left_at INTEGER notnull=1 default=- pk=0
+  column left_view_history.listed_at INTEGER notnull=1 default=- pk=0
+  column left_view_history.pane_id TEXT notnull=1 default=- pk=0
+  column left_view_history.query TEXT notnull=1 default=- pk=0
+  column left_view_history.reason TEXT notnull=1 default=- pk=0
+  column left_view_history.reason_detail_json TEXT notnull=1 default=- pk=0
+  column left_view_history.reason_kind INTEGER notnull=1 default=- pk=0
+  column left_view_history.summary TEXT notnull=1 default=- pk=0
+  column left_view_history.view_id TEXT notnull=1 default=- pk=0
+  column left_view_history.view_name TEXT notnull=1 default=- pk=0
+  index left_view_history idx_left_view_history_left_at unique=0 (left_at DESC,id DESC)
+table lookup_cache
+  column lookup_cache.backend_key TEXT notnull=1 default=- pk=1
+  column lookup_cache.cache_key TEXT notnull=1 default=- pk=3
+  column lookup_cache.kind TEXT notnull=1 default=- pk=2
+  column lookup_cache.payload_json TEXT notnull=1 default=- pk=0
+  column lookup_cache.schema_version INTEGER notnull=1 default=1 pk=0
+  column lookup_cache.updated_at INTEGER notnull=1 default=- pk=0
+table pending_actions
+  autoincrement pending_actions
+  column pending_actions.attempts INTEGER notnull=1 default=0 pk=0
+  column pending_actions.backend_key TEXT notnull=1 default='' pk=0
+  column pending_actions.claimed_at INTEGER notnull=1 default=0 pk=0
+  column pending_actions.claimed_by TEXT notnull=1 default='' pk=0
+  column pending_actions.created_at INTEGER notnull=1 default=- pk=0
+  column pending_actions.id INTEGER notnull=0 default=- pk=1
+  column pending_actions.issue_key TEXT notnull=1 default=- pk=0
+  column pending_actions.kind TEXT notnull=1 default=- pk=0
+  column pending_actions.last_error TEXT notnull=0 default=- pk=0
+  column pending_actions.payload_json TEXT notnull=1 default=- pk=0
+  column pending_actions.state TEXT notnull=1 default='pending' pk=0
+  index pending_actions idx_pending_actions_backend unique=0 (backend_key,created_at)
+table pending_actions_dead
+  autoincrement pending_actions_dead
+  column pending_actions_dead.archived_at INTEGER notnull=1 default=- pk=0
+  column pending_actions_dead.attempts INTEGER notnull=1 default=- pk=0
+  column pending_actions_dead.backend_key TEXT notnull=1 default='' pk=0
+  column pending_actions_dead.created_at INTEGER notnull=1 default=- pk=0
+  column pending_actions_dead.dead_id INTEGER notnull=0 default=- pk=1
+  column pending_actions_dead.issue_key TEXT notnull=1 default=- pk=0
+  column pending_actions_dead.kind TEXT notnull=1 default=- pk=0
+  column pending_actions_dead.last_error TEXT notnull=0 default=- pk=0
+  column pending_actions_dead.original_id INTEGER notnull=1 default=- pk=0
+  column pending_actions_dead.payload_json TEXT notnull=1 default=- pk=0
+  column pending_actions_dead.state TEXT notnull=1 default='pending' pk=0
+  column pending_actions_dead.terminal_reason TEXT notnull=1 default=- pk=0
+table pending_creates
+  autoincrement pending_creates
+  column pending_creates.attempts INTEGER notnull=1 default=0 pk=0
+  column pending_creates.backend_key TEXT notnull=1 default='' pk=0
+  column pending_creates.created_at INTEGER notnull=1 default=- pk=0
+  column pending_creates.id INTEGER notnull=0 default=- pk=1
+  column pending_creates.last_error TEXT notnull=0 default=- pk=0
+  column pending_creates.payload TEXT notnull=1 default=- pk=0
+table pending_creates_dead
+  autoincrement pending_creates_dead
+  column pending_creates_dead.archived_at INTEGER notnull=1 default=- pk=0
+  column pending_creates_dead.attempts INTEGER notnull=1 default=- pk=0
+  column pending_creates_dead.backend_key TEXT notnull=1 default='' pk=0
+  column pending_creates_dead.created_at INTEGER notnull=1 default=- pk=0
+  column pending_creates_dead.dead_id INTEGER notnull=0 default=- pk=1
+  column pending_creates_dead.last_error TEXT notnull=0 default=- pk=0
+  column pending_creates_dead.original_id INTEGER notnull=1 default=- pk=0
+  column pending_creates_dead.payload TEXT notnull=1 default=- pk=0
+  column pending_creates_dead.terminal_reason TEXT notnull=1 default=- pk=0
+  index pending_creates_dead idx_pending_creates_dead_archived_at unique=0 (archived_at DESC)
+table pending_field_edits
+  autoincrement pending_field_edits
+  column pending_field_edits.attempts INTEGER notnull=1 default=0 pk=0
+  column pending_field_edits.backend_key TEXT notnull=1 default='' pk=0
+  column pending_field_edits.conflict_context_json TEXT notnull=0 default=- pk=0
+  column pending_field_edits.created_at INTEGER notnull=1 default=- pk=0
+  column pending_field_edits.field_id TEXT notnull=1 default=- pk=0
+  column pending_field_edits.fields_payload_json TEXT notnull=1 default=- pk=0
+  column pending_field_edits.has_merge_conflict INTEGER notnull=1 default=0 pk=0
+  column pending_field_edits.has_original_value INTEGER notnull=1 default=0 pk=0
+  column pending_field_edits.id INTEGER notnull=0 default=- pk=1
+  column pending_field_edits.issue_key TEXT notnull=1 default=- pk=0
+  column pending_field_edits.last_error TEXT notnull=0 default=- pk=0
+  column pending_field_edits.original_rich_value TEXT notnull=0 default=- pk=0
+  column pending_field_edits.original_value TEXT notnull=0 default=- pk=0
+table pending_field_edits_dead
+  autoincrement pending_field_edits_dead
+  column pending_field_edits_dead.archived_at INTEGER notnull=1 default=- pk=0
+  column pending_field_edits_dead.attempts INTEGER notnull=1 default=- pk=0
+  column pending_field_edits_dead.backend_key TEXT notnull=1 default='' pk=0
+  column pending_field_edits_dead.created_at INTEGER notnull=1 default=- pk=0
+  column pending_field_edits_dead.dead_id INTEGER notnull=0 default=- pk=1
+  column pending_field_edits_dead.field_id TEXT notnull=1 default=- pk=0
+  column pending_field_edits_dead.fields_payload_json TEXT notnull=1 default=- pk=0
+  column pending_field_edits_dead.has_original_value INTEGER notnull=1 default=0 pk=0
+  column pending_field_edits_dead.issue_key TEXT notnull=1 default=- pk=0
+  column pending_field_edits_dead.last_error TEXT notnull=0 default=- pk=0
+  column pending_field_edits_dead.original_id INTEGER notnull=1 default=- pk=0
+  column pending_field_edits_dead.original_rich_value TEXT notnull=0 default=- pk=0
+  column pending_field_edits_dead.original_value TEXT notnull=0 default=- pk=0
+  column pending_field_edits_dead.terminal_reason TEXT notnull=1 default=- pk=0
+  index pending_field_edits_dead idx_pending_field_edits_dead_archived_at unique=0 (archived_at DESC)
+table ticket_field_rich_values
+  column ticket_field_rich_values.field_key TEXT notnull=1 default=- pk=2
+  column ticket_field_rich_values.field_value TEXT notnull=0 default=- pk=0
+  column ticket_field_rich_values.ticket_id TEXT notnull=1 default=- pk=1
+table ticket_field_rich_values_v2
+  column ticket_field_rich_values_v2.backend_key TEXT notnull=1 default=- pk=1
+  column ticket_field_rich_values_v2.field_key TEXT notnull=1 default=- pk=3
+  column ticket_field_rich_values_v2.field_value TEXT notnull=0 default=- pk=0
+  column ticket_field_rich_values_v2.ticket_id TEXT notnull=1 default=- pk=2
+table ticket_field_values
+  column ticket_field_values.field_key TEXT notnull=1 default=- pk=2
+  column ticket_field_values.field_value TEXT notnull=0 default=- pk=0
+  column ticket_field_values.ticket_id TEXT notnull=1 default=- pk=1
+table ticket_field_values_v2
+  column ticket_field_values_v2.backend_key TEXT notnull=1 default=- pk=1
+  column ticket_field_values_v2.field_key TEXT notnull=1 default=- pk=3
+  column ticket_field_values_v2.field_value TEXT notnull=0 default=- pk=0
+  column ticket_field_values_v2.ticket_id TEXT notnull=1 default=- pk=2
+table ticket_sync_meta
+  column ticket_sync_meta.backend_key TEXT notnull=1 default=- pk=1
+  column ticket_sync_meta.fields TEXT notnull=1 default=- pk=0
+  column ticket_sync_meta.remote_updated TEXT notnull=1 default=- pk=0
+  column ticket_sync_meta.synced_at INTEGER notnull=1 default=- pk=0
+  column ticket_sync_meta.ticket_id TEXT notnull=1 default=- pk=2
+table tickets
+  column tickets.id TEXT notnull=0 default=- pk=1
+table tickets_v2
+  column tickets_v2.backend_key TEXT notnull=1 default=- pk=1
+  column tickets_v2.id TEXT notnull=1 default=- pk=2

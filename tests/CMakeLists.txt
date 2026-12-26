@@ -258,6 +258,9 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         Core/LocalCacheManagerConnectionSerialization.test.cpp
         # Interruptible open: OpenOptions::Abort ends a wait on a locked file promptly.
         Core/LocalCacheManagerOpenOptions.test.cpp
+        # Release gate R4: the cache format version (PRAGMA user_version) and the schema snapshot.
+        Core/LocalCacheFormatVersion.test.cpp
+        Core/CacheSchemaSnapshot.test.cpp
         Core/LocalCacheManagerSalvage.test.cpp
         Core/LocalCacheManagerPendingActionsPersist.test.cpp
         # One-time import of a legacy cache into its planned location (read-only source, init-lock, no-replace publish).
@@ -1070,6 +1073,9 @@ add_executable(SmatchetTests
     Core/LocalCacheManagerConnectionSerialization.test.cpp
     # Interruptible open: OpenOptions::Abort ends a wait on a locked file promptly.
     Core/LocalCacheManagerOpenOptions.test.cpp
+    # Release gate R4: the cache format version (PRAGMA user_version) and the schema snapshot.
+    Core/LocalCacheFormatVersion.test.cpp
+    Core/CacheSchemaSnapshot.test.cpp
     Core/LocalCacheManagerSalvage.test.cpp
     # One-time import of a legacy cache into its planned location (read-only source, init-lock, no-replace publish).
     Core/LocalCacheLocationMigration.test.cpp
