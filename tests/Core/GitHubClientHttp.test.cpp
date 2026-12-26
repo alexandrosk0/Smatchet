@@ -33,15 +33,17 @@ namespace {
 // A TrackerConfig pointed at the loopback. Per issue #979 the live cfg wins over the
 // ctor snapshot, so tests construct the client with a bogus ctor base URL to prove the
 // cfg-resolution path is the one hitting the wire.
-TrackerConfig GitHubConfig(const JiraCatalogHttpFixture& fx) {
+TrackerConfig GitHubConfigOnPort(int port) {
     TrackerConfig cfg;
     cfg.TrackerType = "github";
-    cfg.GitHubBaseUrl = "http://127.0.0.1:" + std::to_string(fx.Port());
+    cfg.GitHubBaseUrl = "http://127.0.0.1:" + std::to_string(port);
     cfg.GitHubPat = "live-pat";
     cfg.GitHubOwner = "o";
     cfg.GitHubRepo = "r";
     return cfg;
 }
+
+TrackerConfig GitHubConfig(const JiraCatalogHttpFixture& fx) { return GitHubConfigOnPort(fx.Port()); }
 
 nlohmann::json SinglePageSearch() {
     return nlohmann::json{
@@ -456,11 +458,7 @@ TEST_CASE("GitHub change monitor — an issue that left the view is reported, wi
 }
 
 TEST_CASE("GitHub change monitor — an unreachable tracker skips the cycle and removes nothing") {
-    TrackerConfig cfg;
-    {
-        JiraCatalogHttpFixture fx;
-        cfg = GitHubConfig(fx);
-    } // nothing listens on the port any more
+    TrackerConfig cfg = GitHubConfigOnPort(1); // a closed port; one that was just released could be taken again
     const std::vector<std::string> queries{"is:issue is:open", "type:all"};
     for (const std::string& query : queries) {
         CAPTURE(query);
