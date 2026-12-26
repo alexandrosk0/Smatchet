@@ -606,7 +606,9 @@ def capture(args):
     else:
         exe = os.path.abspath(args.exe)
 
-    wanted_ids = input_issue_ids(fixture)
+    # The expected ids and the recorded digest come from the copy the build reads, not from a path someone may save
+    # to while the capture runs.
+    wanted_ids = input_issue_ids(fixture_copy)
     if not wanted_ids:
         raise CaptureError("the capture input holds no issue: %s" % fixture)
     token = secrets.token_hex(16)
@@ -682,7 +684,7 @@ def capture(args):
             "image": args.runner or "",
             "script": "scripts/publish/capture-release-fixtures.py",
             "input": "tests/fixtures/releases/_capture-input/" + os.path.basename(fixture),
-            "input_sha256": sha256_file(fixture),
+            "input_sha256": sha256_file(fixture_copy),
             "seed_config": SEED_CONFIG,
         },
         "steps": instance.steps,
@@ -705,7 +707,16 @@ def capture(args):
     manifest_hits = scan_bytes("\n".join(strings_of(public)).encode("utf-8"), machine_needles(()))
     if manifest_hits:
         raise CaptureError("the manifest would hold machine or credential data: %s" % json.dumps(manifest_hits))
-    shutil.move(staging, set_dir)
+    # Creating the directory is the claim on the version: it fails if another capture published first, where a
+    # move would put this set inside the other one.
+    os.makedirs(os.path.dirname(set_dir), exist_ok=True)
+    try:
+        os.mkdir(set_dir)
+    except FileExistsError:
+        raise CaptureError("the set already exists and is never overwritten: %s" % set_dir)
+    for name in sorted(os.listdir(staging)):
+        shutil.move(os.path.join(staging, name), os.path.join(set_dir, name))
+    os.rmdir(staging)
     print("capture: wrote %s (%d files, %d bytes)" % (set_dir, len(files), total))
     return 0
 
@@ -865,7 +876,8 @@ def main(argv):
     args = parser.parse_args(argv)
     try:
         return args.handler(args)
-    except CaptureError as error:
+    except (CaptureError, OSError, zipfile.BadZipFile) as error:
+        # A file or network error takes the same path as the script's own: a traceback would print its path raw.
         # A message names local paths on purpose, so on a person's machine only credentials are withheld. A hosted
         # run's log is public: there the whole message passes the full check, as a backstop for the values the
         # raise sites already filter.

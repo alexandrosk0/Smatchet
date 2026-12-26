@@ -56,6 +56,9 @@ def read_only():
 
 
 def write_profile():
+    race = os.environ.get("STUB_RACE_DIR", "")
+    if race:
+        os.makedirs(race, exist_ok=True)
     extra = os.environ.get("STUB_CONFIG_EXTRA", "")
     # As the released builds: a save keeps the keys already in the file.
     keep = "" if read_only() else ', "read_only_mode": false'
@@ -294,6 +297,25 @@ PY
     [ "$status" -eq 1 ]
     [[ "$output" == *"withheld: matched home-path"* ]]
     [[ "$output" != *"$WORK/out"* ]]
+}
+
+@test "capture: a file error is reported through the filtered handler, with no traceback" {
+    # A missing executable stands in for any file or network error (a missing --zip is the same on Windows).
+    GITHUB_ACTIONS=true HOME="$WORK" run "$PY" "$SCRIPT" capture --version v9.9.9 --out "$WORK/out" \
+        --work "$WORK/work-noexe" --input "$INPUT" --exe "$WORK/absent-exe"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"capture: <withheld: matched home-path>"* ]]
+    [[ "$output" != *"Traceback"* ]]
+    [[ "$output" != *"absent-exe"* ]]
+}
+
+@test "capture: a set another capture published meanwhile is refused, not nested into" {
+    needs_posix_stub
+    # The stub publishes the same version while the capture is still running, after the capture's first check.
+    STUB_CONFIG_EXTRA="" STUB_RACE_DIR="$WORK/out/v9.9.9" run capture_stub v9.9.9
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"never overwritten"* ]]
+    [ -z "$(ls -A "$WORK/out/v9.9.9")" ]
 }
 
 @test "capture: the privacy scan refuses a path under the capturing account's home" {
