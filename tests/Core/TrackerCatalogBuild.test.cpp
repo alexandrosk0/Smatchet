@@ -616,9 +616,9 @@ TEST_CASE("FetchFieldCatalog — a field whose options may load later is marked,
     for (int board = 1; board <= 3; ++board) {
         fx.ScriptJson(SprintPath(board), OneSprint(board));
     }
-    const auto incomplete = [&fx](const std::string& project) {
+    const auto incompleteOf = [](const JiraCatalogHttpFixture& server, const std::string& project) {
         JiraClient client;
-        const auto catalog = client.FetchFieldCatalog(fx.Config(), project);
+        const auto catalog = client.FetchFieldCatalog(server.Config(), project);
         REQUIRE(catalog.has_value());
         std::vector<std::string> ids;
         for (const TrackerField& field : catalog.value().Fields) {
@@ -628,12 +628,44 @@ TEST_CASE("FetchFieldCatalog — a field whose options may load later is marked,
         }
         return ids;
     };
+    const auto incomplete = [&](const std::string& project) { return incompleteOf(fx, project); };
     using Ids = std::vector<std::string>;
     SUBCASE("nothing fails") { CHECK(incomplete("BLU").empty()); }
     SUBCASE("a server error on the global lists") {
         fx.ScriptStatus("/rest/api/3/priority", 503);
         fx.ScriptStatus("/rest/api/3/status", 503);
         CHECK(incomplete("BLU") == Ids{"priority", "status"});
+    }
+    SUBCASE("an answer that cannot be read") {
+        struct Unreadable {
+            const char* Path;
+            const char* Project;
+            Ids Marked;
+        };
+        const std::string sprintsOfOneBoard = SprintPath(2);
+        const std::vector<Unreadable> lists = {
+            {"/rest/api/3/priority", "BLU", {"priority"}},
+            {"/rest/api/3/status", "BLU", {"status"}},
+            {"/rest/api/3/issuetype", "", {"issuetype"}},
+            {"/rest/api/3/issue/createmeta", "BLU", {"summary", "labels", "customfield_10010", "customfield_10020"}},
+            {"/rest/api/3/project/BLU", "BLU", {"issuetype"}},
+            {"/rest/api/3/project/BLU/component", "BLU", {"components"}},
+            {"/rest/api/3/users/search", "BLU", {"assignee", "customfield_10030"}},
+            {"/rest/agile/1.0/board", "BLU", {"customfield_10040"}},
+            {sprintsOfOneBoard.c_str(), "BLU", {"customfield_10040"}}};
+        for (const Unreadable& list : lists) {
+            for (const char* body : {"<html>proxy login</html>", R"({"message":"moved"})"}) {
+                CAPTURE(std::string(list.Path));
+                CAPTURE(std::string(body));
+                JiraCatalogHttpFixture broken;
+                ScriptSprintProject(broken);
+                for (int board = 1; board <= 3; ++board) {
+                    broken.ScriptJson(SprintPath(board), OneSprint(board));
+                }
+                broken.ScriptRaw(list.Path, 200, body, "application/json");
+                CHECK(incompleteOf(broken, list.Project) == list.Marked);
+            }
+        }
     }
     SUBCASE("a refusal is final") {
         fx.ScriptStatus("/rest/api/3/priority", 403);

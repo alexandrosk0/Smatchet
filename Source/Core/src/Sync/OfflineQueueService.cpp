@@ -1245,8 +1245,8 @@ OfflineQueueService::EvaluateFieldEditConflict(const PendingFieldEditRecord& row
     }
 
     // Single server re-fetch shared by both kinds. Decision (c): a based edit never dies
-    // silently — a transient failure retries (until the cap, then asks); a permanent failure
-    // (4xx, TrackerError::IsRetryable()==false) asks immediately.
+    // silently — a transient failure or an answer that cannot be read (a captive portal's page) retries
+    // (until the cap, then asks); a permanent failure (4xx) asks immediately.
     std::vector<CachedTicket> freshTickets;
     bool fetchOk = false;
     bool fetchErrTransient = false;
@@ -1259,7 +1259,7 @@ OfflineQueueService::EvaluateFieldEditConflict(const PendingFieldEditRecord& row
             freshTickets = std::move(fetchResult.value());
         } else {
             // N12 item 13: the backend's structured kind decides retryability — no text sniff.
-            fetchErrTransient = fetchResult.error().IsRetryable();
+            fetchErrTransient = fetchResult.error().KeepsCachedData();
             if (fetchResult.error().WaitsForSetup) {
                 LeaveFieldEditQueued(row, *cache, fetchResult.error().Detail, tally);
                 return FieldEditConflictOutcome::Held;
@@ -1611,7 +1611,10 @@ void OfflineQueueService::HandleFieldEditUpdateFailure(const PendingFieldEditRec
         LeaveFieldEditQueued(row, *cache, err, tally);
         return;
     }
-    if (updateErr.IsRetryable()) {
+    // An answer that could not be read before anything was sent (a captive portal's page) can pass too. After a send
+    // the write may have landed, so there it cannot be repeated.
+    const bool unreadBeforeSend = updateErr.Kind == TrackerErrorKind::Parse && updateErr.RequestNotSent;
+    if (updateErr.IsRetryable() || unreadBeforeSend) {
         const int nextAttempts = row.Attempts + 1;
         if (OfflineQueueReplayPolicy::ShouldArchive(nextAttempts)) {
             const std::string terminal =

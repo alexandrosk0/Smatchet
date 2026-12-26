@@ -884,7 +884,12 @@ TEST_CASE("OfflineQueueServiceRuntime: transient re-fetch failure retries then u
     FakeOfflineQueueDeps deps;
     // Timeout is transient — scripted with the structured Transport kind the real backends now
     // classify at their own error sites (N12 item 13; the text is no longer sniffed).
-    deps.BackendImpl->SetFetchIssuesForKeysError(TrackerErrorTransport("Operation timed out after 30000 ms"));
+    SUBCASE("a timeout") {
+        deps.BackendImpl->SetFetchIssuesForKeysError(TrackerErrorTransport("Operation timed out after 30000 ms"));
+    }
+    SUBCASE("an answer that cannot be read, as a captive portal gives") {
+        deps.BackendImpl->SetFetchIssuesForKeysError(TrackerErrorParse("the answer is not JSON"));
+    }
 
     OfflineQueueService svc(deps);
     std::string err;
@@ -2775,6 +2780,29 @@ TEST_CASE("OfflineQueueServiceRuntime: settings saved during an outage spend no 
     CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == sent);
     CHECK(deps.CacheImpl->LoadPendingFieldEdits().size() == 2u);
     CHECK(deps.CacheImpl->LoadDeadPendingFieldEdits().empty());
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: an unreadable answer before the send is tried again, one after it is not" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    OfflineQueueService svc(deps);
+    std::string err;
+    REQUIRE(svc.QueueFieldEditOffline("PROJ-1", "summary", R"({"summary":"x"})", err, std::string()) > 0);
+    TrackerError unread = TrackerErrorParse("the answer is not JSON");
+    unread.RequestNotSent = true;
+    deps.BackendImpl->EnqueueUpdateIssueFieldsError(unread);
+    ReplayQueuedNow(svc);
+    const std::vector<PendingFieldEditRecord> rows = deps.CacheImpl->LoadPendingFieldEdits();
+    REQUIRE(rows.size() == 1u);
+    CHECK(rows[0].Attempts == 1);
+    CHECK(deps.CacheImpl->LoadDeadPendingFieldEdits().empty());
+
+    unread.RequestNotSent = false; // the tracker may have applied it
+    deps.BackendImpl->EnqueueUpdateIssueFieldsError(unread);
+    ReplayQueuedNow(svc);
+    CHECK(deps.CacheImpl->LoadPendingFieldEdits().empty());
+    CHECK(deps.CacheImpl->LoadDeadPendingFieldEdits().size() == 1u);
 }
 
 TEST_CASE("OfflineQueueServiceRuntime: an edit whose project is not known yet waits and is never archived" *

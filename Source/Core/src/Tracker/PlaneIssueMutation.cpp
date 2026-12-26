@@ -268,7 +268,7 @@ TrackerError PlaneClient::ResolveNamesInPlace(const TrackerConfig& cfg, const st
         const Result<std::vector<smatchet::plane::UserDisplayLookup>, TrackerError> known =
             FetchProjectOptions(cfg, projectId, key);
         if (!known) {
-            if (!named && !known.error().IsRetryable()) {
+            if (!named && !known.error().KeepsCachedData()) {
                 continue; // a list this account may not read: Plane decides
             }
             return NotSent(known.error());

@@ -270,6 +270,15 @@ TEST_CASE("Plane names are looked up in the project a write goes to, not the one
         CHECK(client.UpdateIssueFields("WEB-4", nlohmann::json{{"labels", {kLabel[1]}}}).IsOk());
         CHECK(client.UpdateIssueFields("WEB-4", nlohmann::json{{"labels", nlohmann::json::array()}}).IsOk());
         CHECK(fx.RequestCount(itemPath) == 2);
+        // An answer that is not a list proves nothing about the label, so the edit is not sent unchecked.
+        fx.ScriptRaw(projects[1] + "/labels/", 200, "<html>Sign in</html>", "text/html");
+        const TrackerError unread = client.UpdateIssueFields("WEB-4", nlohmann::json{{"labels", {kLabel[1]}}});
+        CHECK(unread.Kind == TrackerErrorKind::Parse);
+        CHECK(unread.RequestNotSent);
+        fx.ScriptRaw(projects[1] + "/labels/", 403, "{}", "application/json"); // not readable for this account
+        CHECK(fx.RequestCount(itemPath) == 2);
+        CHECK(client.UpdateIssueFields("WEB-4", nlohmann::json{{"labels", {kLabel[1]}}}).IsOk());
+        CHECK(fx.RequestCount(itemPath) == 3);
     }
     SUBCASE("a list that cannot be read keeps the create queued") {
         fx.ScriptStatus(projects[1] + "/labels/", 503);

@@ -478,6 +478,64 @@ TEST_CASE("GitHub search — a page cut off inside its body is asked for again a
     CHECK(fx.RequestCount(kGraphQlPath) == TrackerHttpDefaultMaxAttempts());
 }
 
+TEST_CASE("GitHub search — a cut-off page is asked for again before it counts as unreadable (#2929)") {
+    JiraCatalogHttpFixture fx;
+    bool secondPageReadable = true;
+    fx.ScriptHandler(
+        kGraphQlPath,
+        [&secondPageReadable](const httplib::Request& req) -> nlohmann::json {
+            const nlohmann::json body = nlohmann::json::parse(req.body, nullptr, false);
+            if (!body["variables"].contains("after") || !body["variables"]["after"].is_string()) {
+                return SearchPage(nlohmann::json::array({IssueNode(1, "first")}), true, "c2");
+            }
+            if (!secondPageReadable) {
+                return nlohmann::json{{"data", {{"search", {{"issueCount", 2}}}}}}; // complete, but without a list
+            }
+            return SearchPage(nlohmann::json::array({IssueNode(2, "second")}), false, "");
+        },
+        "POST");
+    int cutOffTimes = 1;
+    // The connection breaks inside the second page.
+    const auto breakAfterFirstPage = [&fx, &cutOffTimes](const std::vector<CachedTicket>&, bool isLast) {
+        if (!isLast) {
+            fx.ScriptCutOff(kGraphQlPath, 200, R"({"data": {"search")", "POST", cutOffTimes);
+        }
+    };
+    bool fullSync = false;
+    std::string fetchError;
+    TrackerError error;
+    const auto search = [&] {
+        return FetchIssuesViaRestApi(Loopback(fx), "pat", "o", "r", "", &fullSync, &fetchError, nullptr,
+                                     breakAfterFirstPage, &error, std::string(), []() { return false; });
+    };
+    SUBCASE("the next answer is whole: a full sync") {
+        CHECK(search().size() == 2);
+        CHECK(fullSync);
+        CHECK(fetchError.empty());
+        CHECK(fx.RequestCount(kGraphQlPath) == 3);
+    }
+    SUBCASE("the next answer is whole but unreadable: a Parse error, not asked for again") {
+        secondPageReadable = false;
+        fullSync = true;
+        search();
+        CHECK_FALSE(fullSync);
+        CHECK_FALSE(fetchError.empty());
+        CHECK(error.Kind == TrackerErrorKind::Parse);
+        CHECK(error.KeepsCachedData());
+        CHECK(fx.RequestCount(kGraphQlPath) == 3);
+    }
+    SUBCASE("it stays cut off: a connection error") {
+        cutOffTimes = 0;
+        fullSync = true;
+        search();
+        CHECK_FALSE(fullSync);
+        CHECK_FALSE(fetchError.empty());
+        CHECK(error.Kind == TrackerErrorKind::Transport);
+        CHECK(error.KeepsCachedData());
+        CHECK(fx.RequestCount(kGraphQlPath) == 1 + TrackerHttpDefaultMaxAttempts());
+    }
+}
+
 TEST_CASE("GitHub commits — a list cut off inside its body is asked for again and is a connection error (#2929)") {
     JiraCatalogHttpFixture fx;
     fx.ScriptCutOff(kCommitsPath, 200, "[{");
