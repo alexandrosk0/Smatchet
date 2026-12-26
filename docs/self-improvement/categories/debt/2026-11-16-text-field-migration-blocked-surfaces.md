@@ -9,7 +9,7 @@ held by another branch's plan-lock when it was written (no lock override was use
 - Suggestion popup for fields other than the view JQL editor (#10): `SmatchetViewsDashboardUi_widgets.cpp`.
 - Every buffer that lives in `Source/Core/include/Ui/SmatchetUiSession.h` still goes through
   `SmatchetInput::TextBuf` (fixed buffer, byte counter, select-all, trim), not `std::string`: the
-  Preferences search box (64 B, #2), the tracker credential buffers, the view name buffer.
+  tracker credential buffers.
 - Offline conflict resolver: `conflictResolveBuf` (64 KiB / 8 KiB, #112) is in `SmatchetUiSession.h`.
 
 Concrete next action:

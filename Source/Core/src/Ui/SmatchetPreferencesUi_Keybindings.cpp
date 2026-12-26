@@ -562,7 +562,7 @@ void DrawKeybindingsSectionBody(SmatchetUI& ui, IAppCommands& app, UiDrawSession
             filter = searchBuf;
         }
     }
-    std::string filterLower = PreferencesFilter::ToLowerFold(globalActive ? std::string(d.prefsSearchBuf) : filter);
+    std::string filterLower = PreferencesFilter::ToLowerFold(globalActive ? d.prefsSearch : filter);
 
     bool mutated = false;
 
@@ -746,7 +746,7 @@ bool AnyKeybindingRowMatchesQuery(IAppCommands& app, UiDrawSession& d) {
         return false;
     }
     const smatchet::textmatch::Query query =
-        smatchet::textmatch::MakeQuery(PreferencesFilter::ToLowerFold(std::string(d.prefsSearchBuf)));
+        smatchet::textmatch::MakeQuery(PreferencesFilter::ToLowerFold(d.prefsSearch));
     const std::vector<Keybinding>& binds = d.cfg.Keybindings.Bindings;
     for (std::size_t i = 0; i < binds.size(); ++i) {
         if (RowMatchesFilter(query, RowLabel(app, binds[i].CommandId, binds[i].ArgsJson), binds[i].CommandId,

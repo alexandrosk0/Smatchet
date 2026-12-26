@@ -23,6 +23,7 @@
 #include "Ui/SmatchetInput.h"
 #include "Ui/SmatchetSubmitKeys.h"
 #include "Ui/SmatchetTheme.h"
+#include "Ui/SmatchetToolWindowLayout.h"
 #include "Tracker/AnnotateContextCommentPure.h"
 #include "Tracker/TrackerInputNormalisePure.h"
 
@@ -1243,6 +1244,7 @@ void AnnotateAnalysisUi::DrawWindow(AppController& app, bool* pOpen, const std::
         ImGui::End();
         return;
     }
+    SmatchetToolWindowLayout::FitOnAppear(g_ui);
     SmatchetWindowExpand::DrawToggle(g_ui);
     if (!*pOpen) {
         CloseAnnotateModal(pOpen);

@@ -133,6 +133,9 @@ bool GrowingText(const char* label, std::string& value, ImGuiInputTextFlags flag
                  ImGuiInputTextCallback callback = nullptr, void* callbackUserData = nullptr,
                  const char* hint = nullptr);
 
+/// GrowingText with a placeholder. The hint is shown as given (no translation), so it can name a bound key.
+bool GrowingTextWithHint(const char* label, const char* shownHint, std::string& value, ImGuiInputTextFlags flags = 0);
+
 /// The multiline form, with the same limit.
 bool GrowingMultiline(const char* label, std::string& value, const ImVec2& size, ImGuiInputTextFlags flags = 0);
 
@@ -143,6 +146,7 @@ bool GrowingMultiline(const char* label, std::string& value, const ImVec2& size,
 /// from ImGui's saved copy of the deactivated field; dropping that copy keeps the cleared buffer cleared.
 /// Returns true when it cleared the query.
 bool ClearSearchOnEscape(ImGuiID searchId, char* buf);
+bool ClearSearchOnEscape(ImGuiID searchId, std::string& query);
 
 /// Call before drawing the field `id` whose buffer was changed behind it: takes the caret out if it is there, and drops
 /// the copy of the old text ImGui would write back. Any other field is left alone; 0 does nothing.
@@ -151,6 +155,7 @@ void DropFieldEdit(ImGuiID id);
 /// Empties a search box from outside its draw, also while it holds the caret: ImGui writes an active (or just
 /// deactivated) field's own copy back over a buffer changed behind it. `searchId` 0 only clears the buffer.
 void ClearSearch(ImGuiID searchId, char* buf);
+void ClearSearch(ImGuiID searchId, std::string& query);
 
 /// A whole number in [lo, hi] typed into a box, with "(lo-hi)" shown after it. The value changes only
 /// when the edit ends (Enter, Tab, a click elsewhere, or a step button): a half-typed number is never

@@ -437,7 +437,7 @@ struct StagedEditTestBackup {
 };
 
 StagedEditTestBackup CaptureStagedEditTestBackup() {
-    return StagedEditTestBackup{g_ui.cfg, g_ui.preferencesCategory, std::string(g_ui.prefsSearchBuf)};
+    return StagedEditTestBackup{g_ui.cfg, g_ui.preferencesCategory, g_ui.prefsSearch};
 }
 
 // The driver's MCP server as the plugin host sees it: the port it listens on (0 when this app has
@@ -487,7 +487,7 @@ void LogPreferencesState(ImGuiTestContext* ctx, const char* what) {
                   what, g_ui.showPreferences ? 1 : 0, g_ui.preferencesBuffersLoaded ? 1 : 0,
                   g_ui.assistantPrefsWorkingSeeded ? 1 : 0, g_ui.prefsTrackerCloseGuardOpen ? 1 : 0, windowLive ? 1 : 0,
                   g_ui.cfg.BackendHasBeenReachable ? 1 : 0, static_cast<int>(g_ui.preferencesCategory),
-                  g_ui.prefsSearchBuf, ImGui::GetCurrentContext()->OpenPopupStack.Size);
+                  g_ui.prefsSearch.c_str(), ImGui::GetCurrentContext()->OpenPopupStack.Size);
 }
 
 // Opens Preferences on the Assistant page, waits until the page has seeded its working copy from
@@ -506,7 +506,7 @@ bool OpenAssistantPageWithStagedEdit(ImGuiTestContext* ctx, const char* stagedEf
         prefs_test::DescribeLiveMcpServerInConfig(savingApp);
     }
     g_ui.preferencesCategory = PreferencesCategory::AiVoice;
-    g_ui.prefsSearchBuf[0] = '\0';
+    g_ui.prefsSearch.clear();
     g_ui.showPreferences = true;
     // Re-arm the focus request each frame: a docked Preferences tab only draws its body once it
     // is the selected tab, and the draw code consumes the request in one frame.
@@ -547,7 +547,7 @@ void RestoreAfterStagedEditTest(ImGuiTestContext* ctx, const StagedEditTestBacku
     YieldUntil(ctx, [] { return PreferencesFullyClosed(); });
     g_ui.cfg = backup.cfg;
     g_ui.preferencesCategory = backup.category;
-    std::snprintf(g_ui.prefsSearchBuf, sizeof(g_ui.prefsSearchBuf), "%s", backup.search.c_str());
+    g_ui.prefsSearch = backup.search;
 }
 
 // The saving variants ran a real Save & Sync. Let the sync it started and the debounced config

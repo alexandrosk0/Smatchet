@@ -207,6 +207,13 @@ bool DrawGrowingField(const char* shownLabel, std::string& value, ImGuiInputText
     return result || (dictated && (flags & ImGuiInputTextFlags_EnterReturnsTrue) == 0);
 }
 
+// Was this frame's Esc meant for the search box? It counts when the box held the caret this frame or the last one.
+bool EscAimedAtSearch(ImGuiID searchId) {
+    const ImGuiContext& g = *ImGui::GetCurrentContext();
+    return searchId != 0 && (g.ActiveId == searchId || g.ActiveIdPreviousFrame == searchId) &&
+           ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+}
+
 } // namespace
 
 bool GrowingText(const char* label, std::string& value, ImGuiInputTextFlags flags, ImGuiInputTextCallback callback,
@@ -216,6 +223,15 @@ bool GrowingText(const char* label, std::string& value, ImGuiInputTextFlags flag
                             [&](char* buf, std::size_t bufSize, ImGuiInputTextFlags allFlags, GrowingEdit* edit) {
                                 return ImGui::InputTextWithHint(shownLabel, TranslatedHint(hint), buf, bufSize,
                                                                 allFlags, GrowingCallback, edit);
+                            });
+}
+
+bool GrowingTextWithHint(const char* label, const char* shownHint, std::string& value, ImGuiInputTextFlags flags) {
+    const char* shownLabel = SmatchetLocalization::LabelFromSource(label);
+    return DrawGrowingField(shownLabel, value, flags, nullptr, nullptr,
+                            [&](char* buf, std::size_t bufSize, ImGuiInputTextFlags allFlags, GrowingEdit* edit) {
+                                return ImGui::InputTextWithHint(shownLabel, shownHint, buf, bufSize, allFlags,
+                                                                GrowingCallback, edit);
                             });
 }
 
@@ -357,17 +373,28 @@ bool BoundedInt(const char* label, int& value, int lo, int hi, int step, const c
 }
 
 bool ClearSearchOnEscape(ImGuiID searchId, char* buf) {
-    const ImGuiContext& g = *ImGui::GetCurrentContext();
-    if (searchId == 0 || (g.ActiveId != searchId && g.ActiveIdPreviousFrame != searchId) ||
-        !ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+    if (!EscAimedAtSearch(searchId)) {
         return false;
     }
     ClearSearch(searchId, buf);
     return true;
 }
 
+bool ClearSearchOnEscape(ImGuiID searchId, std::string& query) {
+    if (!EscAimedAtSearch(searchId)) {
+        return false;
+    }
+    ClearSearch(searchId, query);
+    return true;
+}
+
 void ClearSearch(ImGuiID searchId, char* buf) {
     buf[0] = '\0';
+    DropFieldEdit(searchId);
+}
+
+void ClearSearch(ImGuiID searchId, std::string& query) {
+    query.clear();
     DropFieldEdit(searchId);
 }
 

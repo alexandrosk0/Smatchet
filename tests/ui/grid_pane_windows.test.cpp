@@ -1611,7 +1611,7 @@ namespace {
 bool SaveTrackerInPreferences(ImGuiTestContext* ctx, AppController* app, const char* tracker) {
     prefs_test::DescribeLiveMcpServerInConfig(app); // or the save would stop the server that drives this run
     g_ui.preferencesCategory = PreferencesCategory::Connections;
-    g_ui.prefsSearchBuf[0] = '\0';
+    g_ui.prefsSearch.clear();
     if (!prefs_test::OpenPreferences(ctx) || !YieldUntil(ctx, [] {
             g_ui.requestPreferencesFocus = true;
             return g_ui.preferencesBuffersLoaded;
