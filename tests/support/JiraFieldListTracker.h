@@ -19,6 +19,8 @@ class JiraFieldListTracker : public FakeTrackerClient {
   public:
     /// The issue's `fields` on the server. The issue answers to any key it is asked for.
     nlohmann::json ServerFields = nlohmann::json::object();
+    /// The key it answers with, when that is not the one it was asked for (a moved issue).
+    std::string AnswerKey;
     int KeyedReads = 0;
 
     Result<std::vector<CachedTicket>, TrackerError> FetchIssuesForKeys(const TrackerConfig& /*cfg*/,
@@ -29,7 +31,8 @@ class JiraFieldListTracker : public FakeTrackerClient {
         std::vector<std::string> selected;
         smatchet::jira::BuildFetchFieldListsFromView(views, requested, selected);
         REQUIRE(issueKeys.size() == 1);
-        nlohmann::json issue = {{"key", issueKeys.front()}, {"fields", nlohmann::json::object()}};
+        nlohmann::json issue = {{"key", AnswerKey.empty() ? issueKeys.front() : AnswerKey},
+                                {"fields", nlohmann::json::object()}};
         for (const std::string& field : requested) {
             if (ServerFields.contains(field)) {
                 issue["fields"][field] = ServerFields[field];

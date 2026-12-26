@@ -121,3 +121,15 @@ TEST_CASE("Offline replay on Jira: a remaining estimate is sent with the origina
     CHECK(replay.Conflict() == nlohmann::json());
     CHECK(replay.Sent() == payload);
 }
+
+// #3387: queued from a row without a Remaining Estimate column, so the payload does not hold that one.
+TEST_CASE(
+    "Offline replay on Jira: an original estimate queued alone is sent with the remaining estimate the server has" *
+    doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    Replay replay({{"summary", "S"}, {"timeoriginalestimate", 14400}, {"timeestimate", 7200}});
+    replay.Queue("timeoriginalestimate", {{"timetracking", {{"originalEstimate", "5h"}}}}, std::string(), "4h");
+    replay.Tick();
+    CHECK(replay.Conflict() == nlohmann::json());
+    CHECK(replay.Sent() == nlohmann::json{{"timetracking", {{"originalEstimate", "5h"}, {"remainingEstimate", "2h"}}}});
+}

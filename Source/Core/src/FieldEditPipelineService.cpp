@@ -24,6 +24,7 @@
 #include "Config/CacheBackendKeyPure.h" // CacheBackendKeyKind (CaptureTicketSnapshots)
 #include "ConfigManager.h"
 #include "FieldEditAuditSource.h"
+#include "FieldRereadViewPure.h"
 #include "GitHubClientHelpers.h" // ParseGitHubCommitKey
 
 #include "Logger.h"
@@ -70,11 +71,16 @@ std::string SprintDisplayValue(const TrackerField& field, const std::string& spr
     return option != nullptr ? option->Value : sprintId;
 }
 
-// Both estimates are sent together, so both displays change together.
-void PutEstimateDisplays(const TrackerFieldPayloadPure::TimetrackingEstimateEdit& edit,
+// Both estimates are sent together, so both displays change together. One the row does not hold stays out of it: a
+// blank would read as "none", and no refresh of that view would ever correct a value.
+void PutEstimateDisplays(const FieldEditCommitRequest& req,
+                         const TrackerFieldPayloadPure::TimetrackingEstimateEdit& edit,
                          std::unordered_map<std::string, std::string>& displays) {
     displays["timeoriginalestimate"] = edit.OriginalEstimate;
     displays["timeestimate"] = edit.RemainingEstimate;
+    if (!req.OtherEstimateKnown) {
+        displays.erase(TrackerFieldPayloadPure::OtherEstimateFieldId(req.Field.Id));
+    }
 }
 
 Result<TrackerFieldPayloadPure::TimetrackingEstimateEdit> BuildEstimateEdit(const FieldEditCommitRequest& req,
@@ -90,6 +96,30 @@ Result<TrackerFieldPayloadPure::TimetrackingEstimateEdit> BuildEstimateEdit(cons
 void ClassifyMutationFailure(const TrackerError& err, FieldEditResult& out) {
     out.ErrorTransient = err.IsRetryable();
     out.ErrorCancelled = err.Kind == TrackerErrorKind::Cancelled;
+}
+
+// Fills in the estimate `req` leaves alone from the tracker. False with the reason in `out` when it could not be read:
+// the edit must not go out alone then, since Jira can overwrite the other estimate (JRACLOUD-94324). A retryable
+// failure lets the caller queue the edit, and the replay reads the issue itself.
+bool ReadOtherEstimate(ITrackerBackend& backend, FieldEditCommitRequest& req, FieldEditResult& out) {
+    const Result<std::vector<CachedTicket>, TrackerError> fetched =
+        backend.Reader().FetchIssuesForKeys(ConfigManager::Load(), {req.IssueId}, ViewsForFieldReread(req.Field.Id));
+    if (!fetched) {
+        out.Error =
+            "Not saved: the current estimates of " + req.IssueId + " could not be read. " + fetched.error().Detail;
+        ClassifyMutationFailure(fetched.error(), out);
+        return false;
+    }
+    if (fetched.value().empty()) {
+        out.Error = "Not saved: " + req.IssueId + " was not found, so its current estimates are unknown.";
+        return false;
+    }
+    // One issue was asked for. Jira answers with its own spelling of the key, or the new key of a moved issue.
+    const CachedTicket& row = fetched.value().front();
+    req.OriginalEstimateSnapshot = row.GetFieldValue("timeoriginalestimate");
+    req.RemainingEstimateSnapshot = row.GetFieldValue("timeestimate");
+    req.OtherEstimateKnown = true;
+    return true;
 }
 
 // True when writing `field` replaces a whole list of assignees (Jira's holds one person).
@@ -220,6 +250,8 @@ void FieldEditPipelineService::CaptureTicketSnapshots(const CachedTicket& ticket
                                                       FieldEditCommitRequest& req) {
     req.OriginalEstimateSnapshot = ticket.GetFieldValue("timeoriginalestimate");
     req.RemainingEstimateSnapshot = ticket.GetFieldValue("timeestimate");
+    const char* const otherEstimate = TrackerFieldPayloadPure::OtherEstimateFieldId(req.Field.Id);
+    req.OtherEstimateKnown = otherEstimate != nullptr && ticket.fieldValues.count(otherEstimate) != 0;
     req.IssueTypeKeySnapshot = ToLowerAsciiCopy(TrimCopy(ticket.GetFieldValue("issuetype")));
     if (!captureBase) {
         return;
@@ -352,7 +384,7 @@ FieldEditResult FieldEditPipelineService::SubmitFieldEditNetworkOnly(const Field
         return result;
     }
     if (IsEditableTimetrackingEstimateFieldId(req.Field.Id)) {
-        SubmitTimetrackingFieldEditNetworkOnly(req, values, *mutations, result);
+        SubmitTimetrackingFieldEditNetworkOnly(req, values, *target.Backend, *mutations, result);
         return result;
     }
 
@@ -449,9 +481,15 @@ bool FieldEditPipelineService::SubmitSprintFieldEditNetworkOnly(const FieldEditC
 
 bool FieldEditPipelineService::SubmitTimetrackingFieldEditNetworkOnly(const FieldEditCommitRequest& req,
                                                                       const std::vector<std::string>& values,
+                                                                      ITrackerBackend& backend,
                                                                       ITrackerIssueMutations& mutations,
                                                                       FieldEditResult& outResult) {
-    const Result<TrackerFieldPayloadPure::TimetrackingEstimateEdit> edit = BuildEstimateEdit(req, values);
+    FieldEditCommitRequest complete = req;
+    // An empty value is refused below; it needs no read.
+    if (!req.OtherEstimateKnown && !values.empty() && !ReadOtherEstimate(backend, complete, outResult)) {
+        return false;
+    }
+    const Result<TrackerFieldPayloadPure::TimetrackingEstimateEdit> edit = BuildEstimateEdit(complete, values);
     if (!edit) {
         outResult.Error = edit.error();
         return false;
@@ -463,7 +501,7 @@ bool FieldEditPipelineService::SubmitTimetrackingFieldEditNetworkOnly(const Fiel
         return false;
     }
     outResult.Ok = true;
-    PutEstimateDisplays(edit.value(), outResult.UpdatedDisplayValues);
+    PutEstimateDisplays(req, edit.value(), outResult.UpdatedDisplayValues);
     deps_.RequestDeferredLiveTrackerBackendSuccessNotify();
     return true;
 }
@@ -492,7 +530,7 @@ bool FieldEditPipelineService::TryPrepareOfflineFieldEdit(const FieldEditCommitR
             outError = edit.error();
             return false;
         }
-        PutEstimateDisplays(edit.value(), displayValues);
+        PutEstimateDisplays(req, edit.value(), displayValues);
         fieldsPayload = std::move(edit.value().FieldsPayload);
     } else if (!TryBuildFieldEditPayloadForNetwork(req, target, fieldsPayload, displayValues, outError)) {
         return false;
