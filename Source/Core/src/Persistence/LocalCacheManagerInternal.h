@@ -140,8 +140,8 @@ template <typename Fn> auto LoggedQueueOp(const char* op, std::int64_t id, Fn&& 
 /// replay-safe: it returns its outputs (never writes through a captured reference) and does no non-SQLite side
 /// effect; log and publish after the call returns.
 template <typename Body>
-auto LocalCacheManager::RunTxn_(const char* op, Body&& body) -> decltype(body(std::declval<const ConnGuard&>(),
-                                                                              std::declval<SQLite::Database&>())) {
+auto LocalCacheManager::RunTxn_(const char* op, Body&& body)
+    -> decltype(body(std::declval<const ConnGuard&>(), std::declval<SQLite::Database&>())) {
     using Result = decltype(body(std::declval<const ConnGuard&>(), std::declval<SQLite::Database&>()));
     constexpr int kMaxWriteAttempts = 5;
     const std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
