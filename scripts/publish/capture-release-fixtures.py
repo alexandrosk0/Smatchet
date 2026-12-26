@@ -124,12 +124,19 @@ def machine_needles(extra_paths):
     return needles
 
 
-def owner_needle_labels(repo):
-    """The account-name needles that equal the repository owner: the manifest's download URL names it by design."""
-    owner = repo.split("/")[0].lower()
-    return {
-        name.lower() for name in ("USERNAME", "USER", "LOGNAME", "USERDOMAIN") if os.environ.get(name, "").lower() == owner
-    }
+def strings_of(value):
+    """Every string in a JSON value, keys included."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            yield str(key)
+            for text in strings_of(item):
+                yield text
+    elif isinstance(value, list):
+        for item in value:
+            for text in strings_of(item):
+                yield text
 
 
 def needle_encodings(value):
@@ -621,11 +628,11 @@ def capture(args):
         "expect": expectations(database, os.path.join(staging, "smatchet_config.json")),
     }
     write_json(os.path.join(staging, "manifest.json"), manifest)
-    # The manifest quotes the build's own error text for a failed optional step, so it is scanned like a captured
-    # file. The asset URL is the one string in it that legitimately names the repository owner.
-    manifest_hits = scan_set(staging, ["manifest.json"], machine_needles((("work-dir", work),)))
-    manifest_hits = [hit for hit in manifest_hits if not (hit["kind"] == "machine" and args.repo
-                                                          and hit["what"] in owner_needle_labels(args.repo))]
+    # The manifest quotes the build's own error text for a failed optional step, so its strings are scanned like a
+    # captured file: decoded, because JSON escaping would hide a Windows path from the byte scan. The download URL
+    # is left out; it names the repository owner by design.
+    public = dict(manifest, asset=dict(asset, source=""))
+    manifest_hits = scan_bytes("\n".join(strings_of(public)).encode("utf-8"), machine_needles((("work-dir", work),)))
     if manifest_hits:
         raise CaptureError("the manifest would hold machine or credential data: %s" % json.dumps(manifest_hits))
     shutil.move(staging, set_dir)
