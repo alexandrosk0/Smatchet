@@ -90,6 +90,14 @@ _lint() { run python3 "$LINT" --root "$T"; }
     [[ "$output" == *'job `verify-upgrade` no longer has the line `matrix_args=(run --candidate-installer'* ]]
 }
 
+@test "an upgrade matrix that treats the release candidate as a published release is refused (R3)" {
+    _swap "$RELEASE" '          python scripts/publish/upgrade-matrix.py "${matrix_args[@]}"' '          matrix_args+=(--candidate-is-published)
+          python scripts/publish/upgrade-matrix.py "${matrix_args[@]}"'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-upgrade` passes `--candidate-is-published`'* ]]
+}
+
 @test "an upgrade matrix that no longer insists on the latest release on a publishing run is refused (R3)" {
     _swap "$RELEASE" '          if [ "$PARAM_PUBLISH" = "true" ]; then matrix_args+=(--expect-latest); fi' '          if false; then matrix_args+=(--expect-latest); fi'
     _lint

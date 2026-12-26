@@ -260,6 +260,11 @@ def lint_release(workflow, problems):
                                 "It is part of a release gate: see PINNED_LINES in release-workflow-lint.py"
                                 % (name, line))
                 break
+    # The stand-in flag belongs to the workflow that tests the script with a published installer. Here the
+    # candidate is the build being released, and a published release's known defect is never its own.
+    if any("--candidate-is-published" in str(step.get("run") or "") for step in steps_of(jobs["verify-upgrade"])):
+        problems.append("release.yml: job `verify-upgrade` passes `--candidate-is-published`; the candidate of a "
+                        "release run is not a published release")
     for name in GATE_JOBS:
         job = jobs[name]
         if job.get("continue-on-error"):

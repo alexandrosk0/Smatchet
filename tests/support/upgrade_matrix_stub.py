@@ -38,7 +38,7 @@ FAULTS = (
     "no-queue", "hooks-overwritten", "install-noop", "replay-reversed", "uninstall-leaves-shortcut",
     "uninstall-leaves-registration", "uninstall-deletes-legacy-cache", "stamp-changed", "focus-changed",
     "add-queued", "lose-user-file", "old-drops-view", "old-deletes-cache", "old-sends-queue-changed", "no-log",
-    "known-exit-crash", "candidate-exit-crash", "old-exit-other",
+    "known-exit-crash", "candidate-exit-crash", "old-exit-other", "old-exit-crash-online", "old-dies-idle-offline",
 )
 FAULT = os.environ.get("STUB_FAULT", "")
 assert FAULT == "" or FAULT in FAULTS, FAULT
@@ -347,6 +347,10 @@ class App:
         """Returns the command's data, or raises ValueError(code) for a refusal."""
         if name == "app.version":
             return {"version": self.version}
+        if name == "config.get" and FAULT == "old-dies-idle-offline" and self.started_offline \
+                and self.version in ("0.6.9", "0.7.0") and os.path.exists(os.path.join(USER_DATA, DB)):
+            # Dies by itself, with the code of the known exit defect, before anyone asks it to quit.
+            threading.Timer(0.2, lambda: os._exit(0xC0000409 & 0xFF)).start()
         if name == "config.get":
             return {"readOnlyMode": self.config["read_only_mode"], "trackerType": self.config.get("tracker_type", "Jira"),
                     "domain": self.config.get("domain", ""), "email": self.config.get("email", ""),
@@ -449,9 +453,12 @@ def serve(app):
 
     HTTPServer(("127.0.0.1", app.port), Handler).serve_forever()
     app.db.close()
+    published_with_defect = app.version in ("0.6.9", "0.7.0")
+    if FAULT == "old-exit-crash-online" and published_with_defect and app.started_offline is False \
+            and os.path.exists(os.path.join(USER_DATA, DB)):
+        return 0xC0000409 & 0xFF  # the same code, in a session the known defect does not cover
     if app.started_offline:
         # 0.6.9 and 0.7.0 can end in std::terminate when they quit while the tracker is out of reach.
-        published_with_defect = app.version in ("0.6.9", "0.7.0")
         if (FAULT == "known-exit-crash" and published_with_defect) or (FAULT == "candidate-exit-crash" and app.current):
             return 0xC0000409 & 0xFF
         if FAULT == "old-exit-other" and published_with_defect:

@@ -254,12 +254,20 @@ PY
 @test "a published release that ends as it is known to (std::terminate on exit, offline) does not fail the candidate" {
     STUB_FAULT=known-exit-crash _matrix
     [ "$status" -eq 0 ] || { echo "$output"; false; }
-    [[ "$output" == *"v0.7.0 offline: the build exits with code 0, or as this published release is known to (#2308)"* ]]
+    [[ "$output" == *"v0.7.0 offline: the build exits with code 0, or as this published release is known to (#2282)"* ]]
     [[ "$output" == *"note: v0.7.0 offline ended with exit code 9, a known defect of that release"* ]]
 }
 
 @test "a candidate that ends the same way fails: the known defect is not the candidate's" {
     _fails_with candidate-exit-crash "candidate offline: the build exits with code 0 -- the build exited with code 9"
+}
+
+@test "a published release that ends that way with the tracker in reach fails: the defect is known offline only" {
+    _fails_with old-exit-crash-online "v0.7.0 online: the build exits with code 0 -- the build exited with code 9"
+}
+
+@test "a published release that dies before it is asked to quit fails, whatever its exit code" {
+    _fails_with old-dies-idle-offline "v0.7.0 offline: the build exits with code 0 -- the build exited with code 9"
 }
 
 @test "a published release that ends with another exit code fails" {
@@ -274,7 +282,7 @@ PY
     STUB_FAULT=known-exit-crash _matrix --candidate-tag v0.7.0 --candidate-version 0.7.0 --baseline-tag v0.6.9 --min-releases 1 \
         --candidate-is-published --work "$W/work2"
     [ "$status" -eq 0 ] || { echo "$output"; false; }
-    [[ "$output" == *"candidate offline: the build exits with code 0, or as this published release is known to (#2308)"* ]]
+    [[ "$output" == *"candidate offline: the build exits with code 0, or as this published release is known to (#2282)"* ]]
     _matrix --candidate-tag v0.9.0 --candidate-is-published --work "$W/work3"
     [ "$status" -ne 0 ]
     [[ "$output" == *"--candidate-is-published, but 'v0.9.0' is not a published release"* ]]

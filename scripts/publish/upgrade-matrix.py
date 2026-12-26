@@ -99,12 +99,13 @@ NO_HOOKS_SCRIPT = {"v0.7.0": "0.7.0's installer did not carry the Lua scripts"}
 # that: the exact exit code, only in a session that ran with the tracker out of reach, and never for a
 # candidate that is about to be published (see known_exit_defect). Everything else such a build does is
 # checked as for any build, including that its data is intact after it ended this way.
+# #2282: with two panes and the tracker out of reach, both pane syncs are in flight at quit; these releases
+# join only the focused pane's worker (fixed by #2286 and #2291, after 0.7.0). #2308, a task launched during
+# the shutdown join, ends the same way and is fixed too.
 STD_TERMINATE_ON_EXIT = 0xC0000409  # what abort() ends a Windows process with
 KNOWN_EXIT_DEFECTS = {
-    "v0.6.9": {"code": STD_TERMINATE_ON_EXIT, "issue": "#2308",
-               "what": "a task launched while the app shuts down is never joined (std::terminate on exit)"},
-    "v0.7.0": {"code": STD_TERMINATE_ON_EXIT, "issue": "#2308",
-               "what": "a task launched while the app shuts down is never joined (std::terminate on exit)"},
+    "v0.6.9": {"code": STD_TERMINATE_ON_EXIT, "issue": "#2282", "what": "the sync worker of a pane without focus is not joined when the app exits (std::terminate)"},
+    "v0.7.0": {"code": STD_TERMINATE_ON_EXIT, "issue": "#2282", "what": "the sync worker of a pane without focus is not joined when the app exits (std::terminate)"},
 }
 
 # (check name, item) -> reason. A comparison leaves these items out. Each entry is a difference
@@ -391,12 +392,15 @@ class Session:
     def quit(self, known=None):
         """Asks the build to exit and requires exit code 0. `known` is a KNOWN_EXIT_DEFECTS entry the caller
         may accept for this session (a published build, the tracker out of reach), or None."""
+        # The known defect is one of exiting. A build that was already gone when it was asked to quit died of
+        # something else, whatever its exit code.
+        alive_when_asked = self.instance.process.poll() is None
         try:
             self.instance.quit(90)
             self.row.check("%s: the build exits with code 0" % self.label, True)
         except capture.CaptureError as error:
             code = self.instance.process.poll()
-            if known and code is not None and _same_exit_code(code, known["code"]):
+            if known and alive_when_asked and code is not None and _same_exit_code(code, known["code"]):
                 self.row.check("%s: the build exits with code 0, or as this published release is known to (%s)"
                                % (self.label, known["issue"]), True)
                 print("[%s] note: %s ended with exit code %s, a known defect of that release: %s (%s)"
