@@ -1,5 +1,6 @@
 #include "LinearIssueMappingPure.h"
 
+#include "LinearClientHelpers.h" // ParseLinearIssueKey
 #include "StringUtil.h"
 #include "TrackerLabelsPure.h"
 
@@ -142,6 +143,17 @@ CachedTicket MapLinearIssueNodeToCachedTicket(const nlohmann::json& node) {
     ticket.fieldValues["team"] = (team != nullptr) ? JStr(*team, "key") : std::string();
 
     ticket.fieldValues["cycle"] = CycleLabel(node);
+
+    // "KEY - Summary", the form ParentHierarchyPure reads.
+    const nlohmann::json* parent = JObj(node, "parent");
+    std::string parentKey = parent != nullptr ? JStr(*parent, "identifier") : std::string();
+    ParsedLinearIssueKey parsedKey;
+    if (!ParseLinearIssueKey(parentKey, parsedKey)) {
+        parentKey.clear(); // one bad key would fail the lookup of all parents
+    }
+    const std::string parentTitle = parent != nullptr ? JStr(*parent, "title") : std::string();
+    ticket.fieldValues["parent"] =
+        parentKey.empty() || parentTitle.empty() ? parentKey : parentKey + " - " + parentTitle;
 
     // Persist the issue URL for browse links (empty when the API didn't return one).
     ticket.fieldValues["url"] = JStr(node, "url");
