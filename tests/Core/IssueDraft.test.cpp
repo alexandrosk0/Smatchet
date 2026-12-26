@@ -506,12 +506,22 @@ TEST_CASE("IssueDraft: the account mark survives the queue and is left out of a 
     CHECK(IssueDraftHelpers::WithoutQueuedAccount(queued) == plain);
 }
 
-TEST_CASE("IssueDraftHelpers: an unchanged parent stored with its summary counts as a change") {
+TEST_CASE("IssueDraftHelpers: a parent is compared by its key") {
     IssueDraft draft;
-    draft.ParentKey = "PROJ-100";
     CachedTicket existing;
     existing.fieldValues["parent"] = "PROJ-100 - The epic";
-    CHECK(IssueDraftHelpers::ComputeFieldChanges(draft, existing).size() == 1);
-    IssueDraftHelpers::PruneUnchangedFields(draft, existing);
-    CHECK(draft.ParentKey == "PROJ-100");
+    SUBCASE("the same parent, with or without its summary, is no change") {
+        for (const char* same : {"PROJ-100", " PROJ-100 ", "PROJ-100 - The epic", "PROJ-100 - Its old name"}) {
+            draft.ParentKey = same;
+            CHECK(IssueDraftHelpers::ComputeFieldChanges(draft, existing).empty());
+            IssueDraftHelpers::PruneUnchangedFields(draft, existing);
+            CHECK(draft.ParentKey.empty());
+        }
+    }
+    SUBCASE("another parent is a change") {
+        draft.ParentKey = "PROJ-10";
+        CHECK(IssueDraftHelpers::ComputeFieldChanges(draft, existing).size() == 1);
+        IssueDraftHelpers::PruneUnchangedFields(draft, existing);
+        CHECK(draft.ParentKey == "PROJ-10");
+    }
 }

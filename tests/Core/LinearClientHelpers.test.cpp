@@ -21,6 +21,11 @@ TEST_CASE("ParseLinearIssueKey — canonical TEAM-123") {
     REQUIRE(ParseLinearIssueKey("ABC2-999999", k2)); // team key may contain digits
     CHECK(k2.TeamKey == "ABC2");
     CHECK(k2.Number == 999999);
+
+    ParsedLinearIssueKey digitFirst;
+    REQUIRE(ParseLinearIssueKey("3D-7", digitFirst));
+    CHECK(digitFirst.TeamKey == "3D");
+    CHECK(digitFirst.Number == 7);
 }
 
 TEST_CASE("ParseLinearIssueKey — rejects malformed identifiers") {
@@ -32,7 +37,6 @@ TEST_CASE("ParseLinearIssueKey — rejects malformed identifiers") {
     CHECK_FALSE(ParseLinearIssueKey("ENG-abc", k)); // non-numeric
     CHECK_FALSE(ParseLinearIssueKey("ENG-0", k));   // non-positive
     CHECK_FALSE(ParseLinearIssueKey("EN G-1", k));  // space
-    CHECK_FALSE(ParseLinearIssueKey("2NG-1", k));   // team key must start with a letter
 }
 
 TEST_CASE("ParseLinearIssueKey — rejects an int64-overflowing number instead of wrapping (UB)") {
