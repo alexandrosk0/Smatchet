@@ -180,8 +180,15 @@ Result<PlaneClient::IssueTarget, TrackerError> PlaneClient::ResolveIssueTarget(c
         if (!target.ProjectId.empty()) {
             return TargetResult::Ok(std::move(target));
         }
-        // No global cfg.PlaneProjectId: the active view's query carries the project.
-        const Result<ProjectRef, TrackerError> project = ResolveProject(cfg, ExtractProjectFromQuery(cfg.JqlQuery));
+        // Before the first sync: the project the view would sync, never the one whose field list was loaded.
+        const Result<std::string, TrackerError> viewProject = SyncProject(cfg, std::string());
+        if (!viewProject) {
+            return TargetResult::Err(NotSent(viewProject.error()));
+        }
+        if (viewProject.value().empty()) {
+            return TargetResult::Err(ProjectNotKnownYet(issueKey));
+        }
+        const Result<ProjectRef, TrackerError> project = ResolveProject(cfg, viewProject.value());
         if (!project) {
             return TargetResult::Err(project.error());
         }

@@ -13,6 +13,7 @@
 #include "JiraCatalogHttpFixture.h"
 #include "TestEnvGuard.h"
 #include "TrackerFieldSchema.h"
+#include "TrackerHttpClient.h"
 
 #include <doctest/doctest.h>
 
@@ -20,6 +21,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -295,6 +297,56 @@ TEST_CASE("Projects v2 — a used-up GraphQL allowance is a retryable rate limit
     const auto catalog = smatchet::github::FetchProjectV2Catalog(BaseUrl(fx), "pat", "o", 1);
     REQUIRE_FALSE(catalog);
     CHECK(catalog.error().Kind == TrackerErrorKind::RateLimited);
+}
+
+TEST_CASE("Projects v2 — a reply cut off inside its body: a read is asked for again, an edit is not (#2929)") {
+    JiraCatalogHttpFixture fx;
+    fx.ScriptCutOff(kGraphQlPath, 200, R"({"data": )", "POST");
+    SUBCASE("board values") {
+        const auto values = smatchet::github::FetchProjectV2ItemValues(BaseUrl(fx), "pat", "PVT_1", {}, nullptr, {},
+                                                                       []() { return false; });
+        REQUIRE_FALSE(values.has_value());
+        CHECK(values.error().Kind == TrackerErrorKind::Transport);
+        CHECK(fx.RequestCount(kGraphQlPath) == TrackerHttpDefaultMaxAttempts());
+    }
+    SUBCASE("a field edit") {
+        const TrackerError error = smatchet::github::UpdateProjectV2FieldValue(
+            BaseUrl(fx), "pat", "PVT_1", "PVTI_1", "PVTF_text", nlohmann::json{{"text", "x"}});
+        CHECK(error.Kind == TrackerErrorKind::Transport); // GitHub may have taken it: an offline edit stays queued
+        CHECK_FALSE(error.RequestNotSent);
+        CHECK(fx.RequestCount(kGraphQlPath) == 1);
+    }
+}
+
+TEST_CASE("Projects v2 — a cancel during a page is Cancelled, not a failure (#2919)") {
+    JiraCatalogHttpFixture fx;
+    std::atomic<bool> cancelled{false};
+    fx.ScriptHandler(
+        kGraphQlPath,
+        [&cancelled](const httplib::Request&) -> nlohmann::json {
+            cancelled = true;
+            throw std::runtime_error("no answer");
+        },
+        "POST");
+    const auto cancel = [&cancelled]() { return cancelled.load(); };
+    SUBCASE("the board values") {
+        const auto values =
+            smatchet::github::FetchProjectV2ItemValues(BaseUrl(fx), "pat", "PVT_1", {}, nullptr, {}, cancel);
+        REQUIRE_FALSE(values.has_value());
+        CHECK(values.error().Kind == TrackerErrorKind::Cancelled);
+    }
+    SUBCASE("a whole sync, cancelled while it reads the board's field list") {
+        smatchet_tests::TestEnvGuard env;
+        SaveLoopbackGitHubConfig(fx, 5);
+        const TrackerConfig cfg = ConfigManager::Load();
+        GitHubClient client(cfg.GitHubBaseUrl, cfg.GitHubPat);
+        const TrackerIssueFetchSummary summary =
+            client.FetchIssuesStreamed([](std::vector<CachedTicket>&&) {}, cancel, &cfg, nullptr);
+        CHECK_FALSE(summary.FullSyncCompleted);
+        CHECK(summary.Warning.empty());
+        CHECK(summary.FetchError.empty());
+    }
+    CHECK(fx.RequestCount(kGraphQlPath) == 1);
 }
 
 TEST_CASE("Projects v2 — a validation error stays a refused edit (#2936)") {

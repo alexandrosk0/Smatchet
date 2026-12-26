@@ -15,6 +15,7 @@
 #include "TrackerFieldSchema.h"
 #include "TrackerHttpClient.h"
 #include "TrackerHttpUtils.h"
+#include "UuidPure.h"
 
 #include <nlohmann/json.hpp>
 
@@ -225,8 +226,7 @@ Result<nlohmann::json, TrackerError> LinearClient::BuildCreatePayload(const Issu
         inProject.FieldValues.emplace("project", asked); // a project the row sets itself wins
         return smatchet::linear::BuildIssueCreateInput(inProject, catalog, ownId, ownKey);
     }
-    const bool isId = asked.find('-') != std::string::npos; // a team key has no '-'
-    return smatchet::linear::BuildIssueCreateInput(draft, catalog, isId ? asked : std::string(), asked);
+    return smatchet::linear::BuildIssueCreateInput(draft, catalog, IsUuid(asked) ? asked : std::string(), asked);
 }
 
 Result<std::string, TrackerError> LinearClient::CreateIssue(const nlohmann::json& fields) {

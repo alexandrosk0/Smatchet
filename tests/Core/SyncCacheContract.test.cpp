@@ -242,8 +242,8 @@ TEST_CASE_TEMPLATE("ISyncCache: dead-letter rows carry the key; restore re-queue
     CHECK(active.front().BackendKey == "Plane"); // original key, NOT any focused context's key
     CHECK(active.front().Attempts == 0);
 
-    const std::int64_t editId =
-        c->EnqueuePendingFieldEdit("GitHub", "OWN/REPO#7", "summary", "{}", "rich base", "scalar base", true);
+    const std::int64_t editId = c->EnqueuePendingFieldEdit("GitHub", "OWN/REPO#7", "summary", "{}", "rich base",
+                                                           "scalar base", true, "account");
     c->ArchivePendingFieldEdit(editId, "replay_rejected", "terminal");
     std::vector<DeadPendingFieldEdit> deadEdits = c->LoadDeadPendingFieldEdits();
     REQUIRE(deadEdits.size() == 1u);
@@ -266,13 +266,15 @@ TEST_CASE_TEMPLATE("ISyncCache: dead-letter rows carry the key; restore re-queue
     CHECK(activeEdits.front().OriginalRichValue == "rich base");
     CHECK(activeEdits.front().OriginalValue == "scalar base");
     CHECK(activeEdits.front().HasOriginalValue);
+    CHECK(activeEdits.front().QueuedAccount == "account"); // else a restored edit could go to another account
 }
 
 // --- Resolve clears BOTH bases (production UPDATE column list; HasOriginalValue untouched) --
 TEST_CASE_TEMPLATE("ISyncCache: ResolveFieldEditConflict clears flag, context, and both bases", M, RealCacheMaker,
                    FakeCacheMaker) {
     auto c = M::Make();
-    const std::int64_t e = c->EnqueuePendingFieldEdit("Jira", "PROJ-1", "summary", "{}", "rich", "scalar", true);
+    const std::int64_t e =
+        c->EnqueuePendingFieldEdit("Jira", "PROJ-1", "summary", "{}", "rich", "scalar", true, "account");
     c->MarkFieldEditConflict(e, "{\"kind\":\"scalar\"}");
     c->ResolveFieldEditConflict(e, "{\"summary\":\"r\"}");
     std::vector<PendingFieldEditRecord> rows = c->LoadPendingFieldEdits();
@@ -282,6 +284,7 @@ TEST_CASE_TEMPLATE("ISyncCache: ResolveFieldEditConflict clears flag, context, a
     CHECK(rows[0].OriginalRichValue.empty());
     CHECK(rows[0].OriginalValue.empty());
     CHECK(rows[0].FieldsPayloadJson == "{\"summary\":\"r\"}");
+    CHECK(rows[0].QueuedAccount == "account");
 }
 
 // --- Pending actions (comments / worklogs / watch; Quality Pillar 6) ---------------------------

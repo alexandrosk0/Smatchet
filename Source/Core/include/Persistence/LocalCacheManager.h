@@ -277,11 +277,7 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     /** Permanently remove a dead-letter row (user discard). */
     void DeleteDeadPendingCreate(std::int64_t deadId) override;
 
-    std::int64_t EnqueuePendingFieldEdit(const std::string& backendKey, const std::string& issueKey,
-                                         const std::string& fieldId, const std::string& fieldsPayloadJson,
-                                         const std::string& originalRichValue = std::string(),
-                                         const std::string& originalValue = std::string(),
-                                         bool hasOriginalValue = false) override;
+    std::int64_t AddPendingFieldEdit(const PendingFieldEditRecord& edit) override;
     std::vector<PendingFieldEditRecord> LoadPendingFieldEdits() override;
     void UpdatePendingFieldEdit(std::int64_t id, int attempts, const std::string& lastError) override;
     void DeletePendingFieldEdit(std::int64_t id) override;

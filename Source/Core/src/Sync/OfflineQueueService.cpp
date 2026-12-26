@@ -736,9 +736,11 @@ std::int64_t OfflineQueueService::QueueFieldEditOffline(const std::string& issue
                                                         const std::string& fieldsPayloadJson, std::string& outError,
                                                         const std::string& originalRichValue,
                                                         const std::string& originalValue, bool hasOriginalValue,
-                                                        const std::string& backendKey) {
+                                                        const std::string& backendKey,
+                                                        const std::string& queuedAccount) {
     outError.clear();
-    if (ConfigManager::Load().ReadOnlyMode) {
+    const TrackerConfig cfg = ConfigManager::Load();
+    if (cfg.ReadOnlyMode) {
         outError = "Read-only mode is enabled in Preferences.";
         LOG_WARN("OfflineQueueService::QueueFieldEditOffline blocked by read-only mode issue=%s field=%s",
                  issueKey.c_str(), fieldId.c_str());
@@ -775,9 +777,12 @@ std::int64_t OfflineQueueService::QueueFieldEditOffline(const std::string& issue
     try {
         // Stamp the backend namespace of the pane the edit was made in (multi-grid Slice 1c) — see
         // QueueCreateOffline.
+        const std::string stampKey = backendKey.empty() ? deps_.CacheBackendKey() : backendKey;
+        const std::string account =
+            queuedAccount.empty() ? smatchet::cache_keys::QueuedAccountMark(cfg, stampKey) : queuedAccount;
         const std::int64_t id =
-            cache->EnqueuePendingFieldEdit(backendKey.empty() ? deps_.CacheBackendKey() : backendKey, issueKey, fieldId,
-                                           fieldsPayloadJson, originalRichValue, originalValue, hasOriginalValue);
+            cache->EnqueuePendingFieldEdit(stampKey, issueKey, fieldId, fieldsPayloadJson, originalRichValue,
+                                           originalValue, hasOriginalValue, account);
         LOG_INFO("OfflineQueueService: queued offline field edit id=%lld issue=%s field=%s", static_cast<long long>(id),
                  issueKey.c_str(), fieldId.c_str());
         BackendAuditTrail::AppendResult("offline_queue_field_edit", "ui", issueKey, std::to_string(id), true,
@@ -1239,6 +1244,11 @@ OfflineQueueService::EvaluateFieldEditConflict(const PendingFieldEditRecord& row
         } else {
             // N12 item 13: the backend's structured kind decides retryability — no text sniff.
             fetchErrTransient = fetchResult.error().IsRetryable();
+            if (fetchResult.error().WaitsForSetup) {
+                LeaveFieldEditQueued(row, *cache, fetchResult.error().Detail, tally);
+                ++tally.Failures;
+                return FieldEditConflictOutcome::Held;
+            }
         }
     } catch (const std::exception& ex) {
         fetchOk = false;
@@ -1467,17 +1477,23 @@ bool OfflineQueueService::ApplyOrRecordMergeResult(const PendingFieldEditRecord&
 
 bool OfflineQueueService::HoldFieldEditForOtherSite(const PendingFieldEditRecord& row, ISyncCache& cache,
                                                     FieldEditReplayTally& tally) {
-    const std::string hold = smatchet::cache_keys::QueuedSiteHoldReason(ConfigManager::Load(), row.BackendKey);
+    const std::string hold =
+        smatchet::cache_keys::QueuedWriteHoldReason(ConfigManager::Load(), row.BackendKey, row.QueuedAccount);
     if (hold.empty()) {
         return false;
     }
-    LOG_INFO("OfflineQueueService: field edit id=%lld left queued: %s", static_cast<long long>(row.Id), hold.c_str());
-    if (row.LastError != hold) {
+    LeaveFieldEditQueued(row, cache, hold, tally);
+    return true;
+}
+
+void OfflineQueueService::LeaveFieldEditQueued(const PendingFieldEditRecord& row, ISyncCache& cache,
+                                               const std::string& why, FieldEditReplayTally& tally) {
+    LOG_INFO("OfflineQueueService: field edit id=%lld left queued: %s", static_cast<long long>(row.Id), why.c_str());
+    if (row.LastError != why) {
         (void)RunFieldEditCacheMutation(
-            "hold_pending_field_edit", row.Id, [&]() { cache.UpdatePendingFieldEdit(row.Id, row.Attempts, hold); },
+            "hold_pending_field_edit", row.Id, [&]() { cache.UpdatePendingFieldEdit(row.Id, row.Attempts, why); },
             tally);
     }
-    return true;
 }
 
 void OfflineQueueService::ReplayOneFieldEdit(const PendingFieldEditRecord& row, ISyncCache* cache,
@@ -1575,6 +1591,11 @@ void OfflineQueueService::HandleFieldEditUpdateFailure(const PendingFieldEditRec
     // N12 item 13: the mutation path returns a structured TrackerError — its kind decides
     // retryability directly; the Detail text is only for messages/audit.
     const std::string& err = updateErr.Detail;
+    if (updateErr.WaitsForSetup) {
+        LeaveFieldEditQueued(row, *cache, err, tally);
+        ++tally.Failures; // the next pass comes later than after a success
+        return;
+    }
     if (updateErr.IsRetryable()) {
         const int nextAttempts = row.Attempts + 1;
         if (OfflineQueueReplayPolicy::ShouldArchive(nextAttempts)) {

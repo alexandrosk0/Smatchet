@@ -12,11 +12,16 @@
 #include "GitHubIssueSearch.h"
 #include "HttpRequestCapture.h"
 #include "JiraCatalogHttpFixture.h"
+#include "Logger.h"
+#include "TrackerHttpClient.h"
 
 #include <doctest/doctest.h>
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
+#include <atomic>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -455,6 +460,81 @@ TEST_CASE("GitHub search — a cancel stops the page walk (#2919)") {
     CHECK_FALSE(fullSync);
     CHECK(fetchError.empty());
     CHECK(terminalPages == 1);
+}
+
+TEST_CASE("GitHub search — a page cut off inside its body is asked for again and is a connection error (#2929)") {
+    JiraCatalogHttpFixture fx;
+    fx.ScriptCutOff(kGraphQlPath, 200, R"({"data": {"search")", "POST");
+    bool fullSync = true;
+    std::string fetchError;
+    TrackerError error;
+    const std::vector<CachedTicket> tickets =
+        FetchIssuesViaRestApi(Loopback(fx), "pat", "o", "r", "", &fullSync, &fetchError, nullptr, nullptr, &error,
+                              std::string(), []() { return false; });
+    CHECK(tickets.empty());
+    CHECK_FALSE(fullSync);
+    CHECK_FALSE(fetchError.empty());
+    CHECK(error.Kind == TrackerErrorKind::Transport);
+    CHECK(fx.RequestCount(kGraphQlPath) == TrackerHttpDefaultMaxAttempts());
+}
+
+TEST_CASE("GitHub commits — a list cut off inside its body is asked for again and is a connection error (#2929)") {
+    JiraCatalogHttpFixture fx;
+    fx.ScriptCutOff(kCommitsPath, 200, "[{");
+    bool fullSync = true;
+    std::string fetchError;
+    TrackerError error;
+    const std::vector<CachedTicket> tickets = FetchIssuesViaRestApi(Loopback(fx), "pat", "o", "r", "type:commit",
+                                                                    &fullSync, &fetchError, nullptr, nullptr, &error);
+    CHECK(tickets.empty());
+    CHECK_FALSE(fullSync);
+    CHECK_FALSE(fetchError.empty());
+    CHECK(error.Kind == TrackerErrorKind::Transport);
+    CHECK(fx.RequestCount(kCommitsPath) == TrackerHttpDefaultMaxAttempts());
+}
+
+TEST_CASE("GitHub commits — a cancel during the request is not reported as a failure (#2919)") {
+    JiraCatalogHttpFixture fx;
+    std::atomic<bool> cancelled{false};
+    // A 500 is asked for again unless the request itself knows that it was cancelled.
+    fx.ScriptHandler(kCommitsPath, [&cancelled](const httplib::Request&) -> nlohmann::json {
+        cancelled = true;
+        throw std::runtime_error("no answer");
+    });
+    bool fullSync = true;
+    std::string fetchError;
+    std::string warning;
+    int terminalPages = 0;
+    FetchIssuesViaRestApi(
+        Loopback(fx), "pat", "o", "r", "type:commit", &fullSync, &fetchError, &warning,
+        [&terminalPages](const std::vector<CachedTicket>&, bool isLast) { terminalPages += isLast ? 1 : 0; }, nullptr,
+        std::string(), [&cancelled]() { return cancelled.load(); });
+    CHECK(fx.RequestCount(kCommitsPath) == 1);
+    CHECK_FALSE(fullSync);
+    CHECK(fetchError.empty());
+    CHECK(warning.empty());
+    CHECK(terminalPages == 1);
+}
+
+TEST_CASE("GitHub search — an empty change probe logs no warning about its is: qualifier (#3025)") {
+    JiraCatalogHttpFixture fx;
+    fx.ScriptJson(kGraphQlPath, SearchPage(nlohmann::json::array(), false, ""), "POST");
+    std::string changedSince;
+    bool warns = true;
+    SUBCASE("a whole view that maps no row") {}
+    SUBCASE("a change probe") {
+        changedSince = "updated:>=2026-01-01T00:00:00Z";
+        warns = false;
+    }
+    Logger::Instance().Clear();
+    FetchIssuesViaRestApi(Loopback(fx), "pat", "o", "r", "is:pr", nullptr, nullptr, nullptr, nullptr, nullptr,
+                          changedSince);
+    REQUIRE(fx.RequestCount(kGraphQlPath) == 1);
+    const std::vector<LogEntry> entries = Logger::Instance().GetEntriesSnapshot();
+    const bool warned = std::any_of(entries.begin(), entries.end(), [](const LogEntry& entry) {
+        return entry.message.find("0 rows for an is:-qualified query") != std::string::npos;
+    });
+    CHECK(warned == warns);
 }
 
 TEST_CASE("GitHub key fetch — error taxonomy of the single-issue GET loop") {

@@ -49,6 +49,9 @@ TEST_CASE("StateAfterFailedSend — a rejection is final, a maybe-landed send is
     CHECK(StateAfterFailedSend(PendingActionKind::WorklogAdd, TrackerErrorTransport("timeout")) == ambiguous);
     // Watching twice is harmless, so a watch is simply retried.
     CHECK(StateAfterFailedSend(PendingActionKind::WatchAdd, TrackerErrorTransport("timeout")) == pending);
+    TrackerError waits = TrackerErrorInvalidRequest("no project yet");
+    waits.WaitsForSetup = true;
+    CHECK(StateAfterFailedSend(PendingActionKind::CommentAdd, waits) == pending);
     CHECK(StateAfterFailedSend(PendingActionKind::WatchAdd, TrackerErrorServer("503", 503)) == pending);
 }
 

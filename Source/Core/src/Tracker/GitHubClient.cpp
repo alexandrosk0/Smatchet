@@ -180,7 +180,7 @@ smatchet::github::GitHubRequestAuth GitHubClient::ResolveAuth(const TrackerConfi
 
 Result<smatchet::github::ProjectV2Catalog, TrackerError>
 GitHubClient::EnsureProjectV2Catalog(const smatchet::github::GitHubRequestAuth& auth, const std::string& owner,
-                                     int projectNumber, bool refresh) const {
+                                     int projectNumber, bool refresh, const CancelCallback& shouldCancel) const {
     using CatalogResult = Result<smatchet::github::ProjectV2Catalog, TrackerError>;
     const auto cachedForAnchor = [&]() { // caller holds pv2Mutex_
         return pv2CatalogLoaded_ && pv2CatalogOwner_ == owner && pv2CatalogNumber_ == projectNumber;
@@ -191,7 +191,7 @@ GitHubClient::EnsureProjectV2Catalog(const smatchet::github::GitHubRequestAuth& 
             return CatalogResult::Ok(pv2Catalog_);
         }
     }
-    auto fetched = smatchet::github::FetchProjectV2Catalog(auth.BaseUrl, auth.Pat, owner, projectNumber);
+    auto fetched = smatchet::github::FetchProjectV2Catalog(auth.BaseUrl, auth.Pat, owner, projectNumber, shouldCancel);
     if (!fetched) {
         std::lock_guard<std::mutex> lock(pv2Mutex_);
         if (fetched.error().IsRetryable() && cachedForAnchor()) {
@@ -218,7 +218,8 @@ GitHubClient::FetchProjectV2BoardValues(const smatchet::github::GitHubRequestAut
         return BoardResult::Err(TrackerErrorCancelled());
     }
     smatchet::github::ProjectV2BoardValues board;
-    const auto catalog = EnsureProjectV2Catalog(auth, cfg.GitHubOwner, cfg.GitHubProjectNumber, refreshCatalog);
+    const auto catalog =
+        EnsureProjectV2Catalog(auth, cfg.GitHubOwner, cfg.GitHubProjectNumber, refreshCatalog, shouldCancel);
     if (!catalog) {
         return BoardResult::Err(catalog.error());
     }

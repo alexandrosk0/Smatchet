@@ -101,14 +101,27 @@ class ISyncCache {
     virtual void DeleteDeadPendingCreate(std::int64_t deadId) = 0;
 
     // --- Pending field edits ---
-    // NOTE (ADR-0020): the default arguments below are part of the contract and MUST stay
-    // identical on every implementation's override — default args on virtuals bind statically
-    // by the call-site's static type, so divergent defaults would silently fork the API.
-    virtual std::int64_t EnqueuePendingFieldEdit(const std::string& backendKey, const std::string& issueKey,
-                                                 const std::string& fieldId, const std::string& fieldsPayloadJson,
-                                                 const std::string& originalRichValue = std::string(),
-                                                 const std::string& originalValue = std::string(),
-                                                 bool hasOriginalValue = false) = 0;
+    /// Queues `edit` and returns its row id. Id, Attempts, LastError, CreatedAtEpochSec and the conflict fields are
+    /// set by the queue.
+    virtual std::int64_t AddPendingFieldEdit(const PendingFieldEditRecord& edit) = 0;
+    /// AddPendingFieldEdit from its parts.
+    std::int64_t EnqueuePendingFieldEdit(const std::string& backendKey, const std::string& issueKey,
+                                         const std::string& fieldId, const std::string& fieldsPayloadJson,
+                                         const std::string& originalRichValue = std::string(),
+                                         const std::string& originalValue = std::string(),
+                                         bool hasOriginalValue = false,
+                                         const std::string& queuedAccount = std::string()) {
+        PendingFieldEditRecord edit;
+        edit.BackendKey = backendKey;
+        edit.IssueKey = issueKey;
+        edit.FieldId = fieldId;
+        edit.FieldsPayloadJson = fieldsPayloadJson;
+        edit.OriginalRichValue = originalRichValue;
+        edit.OriginalValue = originalValue;
+        edit.HasOriginalValue = hasOriginalValue;
+        edit.QueuedAccount = queuedAccount;
+        return AddPendingFieldEdit(edit);
+    }
     virtual std::vector<PendingFieldEditRecord> LoadPendingFieldEdits() = 0;
     virtual void UpdatePendingFieldEdit(std::int64_t id, int attempts, const std::string& lastError) = 0;
     virtual void DeletePendingFieldEdit(std::int64_t id) = 0;

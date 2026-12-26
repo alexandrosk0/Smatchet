@@ -18,6 +18,9 @@
 
 #include <nlohmann/json.hpp>
 
+#include <atomic>
+#include <chrono>
+#include <future>
 #include <string>
 
 namespace {
@@ -189,6 +192,42 @@ TEST_CASE("A reply cut off inside its body is a connection error, never a succes
         CHECK(TrackerGetLogged("test", Url(fx, "/secret"), BuildTrackerHeaders(cfg)).status_code == 401);
         CHECK(fx.RequestCount("/secret") == 1);
     }
+}
+
+TEST_CASE("A cancel ends a read that is still waiting for its answer, and never a write (#2919)") {
+    JiraCatalogHttpFixture fx;
+    const TrackerConfig cfg = fx.Config();
+    std::atomic<bool> arrived{false};
+    std::promise<void> release;
+    const std::shared_future<void> released = release.get_future().share();
+    std::chrono::milliseconds serverWait(20000);
+    const auto cancelled = [&arrived]() { return arrived.load(); };
+    const auto slow = [&](const httplib::Request&) {
+        arrived = true;
+        released.wait_for(serverWait);
+        return nlohmann::json{{"done", true}};
+    };
+    const auto start = std::chrono::steady_clock::now();
+    cpr::Response resp;
+    SUBCASE("GET") {
+        fx.ScriptHandler("/slow", slow);
+        resp = TrackerGetLogged("test", Url(fx, "/slow"), BuildTrackerHeaders(cfg), cancelled);
+        CHECK(resp.status_code == 0);
+    }
+    SUBCASE("a POST that only reads") {
+        fx.ScriptHandler("/slow", slow, "POST");
+        resp = TrackerPostQueryLogged("test", Url(fx, "/slow"), BuildTrackerHeaders(cfg, true), "{}", cancelled);
+        CHECK(resp.status_code == 0);
+    }
+    SUBCASE("a write is not cut short: its answer says whether it landed") {
+        serverWait = std::chrono::milliseconds(1500); // longer than curl waits between two looks at the callback
+        fx.ScriptHandler("/slow", slow, "POST");
+        resp = TrackerPostLogged("test", Url(fx, "/slow"), BuildTrackerHeaders(cfg, true), "{}", cancelled);
+        CHECK(resp.status_code == 200);
+    }
+    release.set_value();
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(10));
+    CHECK(fx.RequestCount("/slow") == 1);
 }
 
 TEST_CASE("An answer over the limit is dropped and keeps its status") {

@@ -179,7 +179,9 @@ class PlaneClient : public ITrackerBackend,
     };
     const std::string siteKey_; // the workspace this client belongs to, as a cache key; empty when tied to none
     ProjectRef listsProject_;   // the project the cached lists above were read from
-    // Projects already looked up, by the name they were asked for (UUID, identifier or display name).
+    std::string listsAskedFor_; // the name it was asked for: UUID, identifier or display name
+    // Projects already looked up, by the name they were asked for. Every sync of the view starts it again, because a
+    // project can be renamed and its old name given to another one.
     std::unordered_map<std::string, ProjectRef> projectRefs_;
 
     /// Where a work item's own routes live. The project is kept with the id because a key can belong to another
@@ -206,6 +208,9 @@ class PlaneClient : public ITrackerBackend,
 
     /// Refuses `cfg` when it names another workspace than this client's; the error carries RequestNotSent.
     TrackerError CheckSite(const TrackerConfig& cfg) const;
+
+    /// For an issue listed by its UUID while no view and no sync says which project it is in: WaitsForSetup.
+    static TrackerError ProjectNotKnownYet(const std::string& issueKey);
 
     /// The project `projectKey` names, cached or looked up in the workspace. An empty key is refused. An error carries
     /// RequestNotSent: it is found before the request that needed the project.

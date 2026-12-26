@@ -15,6 +15,7 @@
 #include "TrackerHttpClient.h"
 #include "TrackerHttpPure.h"
 #include "TrackerHttpUtils.h"
+#include "UuidPure.h"
 
 #include <cpr/cpr.h>
 #include <nlohmann/json.hpp>
@@ -490,8 +491,8 @@ Result<std::string, TrackerError> LinearClient::ResolveTeamId(const smatchet::li
         return TeamResult::Err(TrackerErrorInvalidRequest(
             "no Linear team configured (set Preferences > Tracker > Backend & credentials > Team Key, or Team)"));
     }
-    if (wanted.find('-') != std::string::npos) {
-        return TeamResult::Ok(wanted); // a team key has no '-', so this is the team's own id
+    if (IsUuid(wanted)) {
+        return TeamResult::Ok(wanted);
     }
     nlohmann::json variables = nlohmann::json::object();
     variables["key"] = wanted;

@@ -111,6 +111,9 @@ struct PendingActionTarget {
     /// That pane's backend generation when latched. A local update applies only while it still matches, so a
     /// pane that was retired or switched tracker since never receives another tracker's rows (#1081).
     std::uint64_t BackendGeneration = 0;
+    /// The account the write was made with (cache_keys::QueuedAccountMark); a field edit fills it when its commit
+    /// starts, so an edit queued after a failed send is not taken for the account the settings name by then.
+    std::string QueuedAccount;
 };
 
 /// Outcome of submitting a tracker write: an action (PendingActionQueueService::SubmitOrQueue) or a field

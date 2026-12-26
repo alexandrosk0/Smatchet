@@ -44,19 +44,18 @@ bool HasRateLimitError(const nlohmann::json& parsed, const std::string& messages
            text.find("rate limit already exceeded") != std::string::npos;
 }
 
-} // namespace
-
-Result<nlohmann::json, TrackerError> RunGraphQlQuery(const std::string& baseUrl, const std::string& pat,
-                                                     const char* document, const nlohmann::json& variables,
-                                                     const char* what, bool tolerateErrors) {
-    using QueryResult = Result<nlohmann::json, TrackerError>;
+std::string GraphQlRequestBody(const char* document, const nlohmann::json& variables) {
     nlohmann::json body = nlohmann::json::object();
     body["query"] = document;
     body["variables"] = variables;
+    return body.dump();
+}
+
+// The answer to a query or a mutation, parsed, or its failure classified.
+Result<nlohmann::json, TrackerError> ReadGraphQlAnswer(const cpr::Response& resp, const char* what,
+                                                       bool tolerateErrors) {
+    using QueryResult = Result<nlohmann::json, TrackerError>;
     const std::string subject = std::string("GitHub ") + what;
-    const std::string endpoint = ResolveGraphQlEndpoint(baseUrl);
-    /* PILLAR2_WORKER_ONLY */ // est-latency: 15000ms
-    const cpr::Response resp = TrackerPostLogged("GitHubClient", endpoint, BuildGitHubHeaders(pat), body.dump());
     if (resp.status_code != 200) {
         const std::string msg = ExtractGitHubErrorMessage(static_cast<int>(resp.status_code), resp.text);
         LOG_ERROR("%s: GraphQL HTTP %ld — %s", subject.c_str(), resp.status_code, msg.c_str());
@@ -79,16 +78,33 @@ Result<nlohmann::json, TrackerError> RunGraphQlQuery(const std::string& baseUrl,
     return QueryResult::Ok(std::move(parsed));
 }
 
+} // namespace
+
+Result<nlohmann::json, TrackerError> RunGraphQlQuery(const std::string& baseUrl, const std::string& pat,
+                                                     const char* document, const nlohmann::json& variables,
+                                                     const char* what, bool tolerateErrors,
+                                                     const std::function<bool()>& shouldCancel) {
+    /* PILLAR2_WORKER_ONLY */ // est-latency: 15000ms
+    const cpr::Response resp =
+        TrackerPostQueryLogged("GitHubClient", ResolveGraphQlEndpoint(baseUrl), BuildGitHubHeaders(pat),
+                               GraphQlRequestBody(document, variables), shouldCancel);
+    if (resp.status_code != 200 && shouldCancel && shouldCancel()) {
+        return Result<nlohmann::json, TrackerError>::Err(TrackerErrorCancelled());
+    }
+    return ReadGraphQlAnswer(resp, what, tolerateErrors);
+}
+
 Result<ProjectV2Catalog, TrackerError> FetchProjectV2Catalog(const std::string& baseUrl, const std::string& pat,
-                                                             const std::string& owner, int projectNumber) {
+                                                             const std::string& owner, int projectNumber,
+                                                             const std::function<bool()>& shouldCancel) {
     using CatalogResult = Result<ProjectV2Catalog, TrackerError>;
     nlohmann::json variables = nlohmann::json::object();
     variables["owner"] = owner;
     variables["number"] = projectNumber;
     // tolerateErrors: the dual org/user query yields an errors[] entry for the
     // owner kind that doesn't match this login even on success.
-    auto response =
-        RunGraphQlQuery(baseUrl, pat, ProjectV2FieldsQueryDocument(), variables, "projectV2", /*tolerateErrors=*/true);
+    auto response = RunGraphQlQuery(baseUrl, pat, ProjectV2FieldsQueryDocument(), variables, "projectV2",
+                                    /*tolerateErrors=*/true, shouldCancel);
     if (!response) {
         return CatalogResult::Err(response.error());
     }
@@ -132,7 +148,7 @@ FetchProjectV2ItemValues(const std::string& baseUrl, const std::string& pat, con
             variables["after"] = cursor;
         }
         auto response = RunGraphQlQuery(baseUrl, pat, ProjectV2ItemsQueryDocument(), variables, "projectV2",
-                                        /*tolerateErrors=*/false);
+                                        /*tolerateErrors=*/false, shouldCancel);
         if (!response) {
             return ValuesResult::Err(response.error());
         }
@@ -190,9 +206,18 @@ TrackerError UpdateProjectV2FieldValue(const std::string& baseUrl, const std::st
     if (!clear) {
         variables["value"] = valueOrNull;
     }
-    auto response = RunGraphQlQuery(
-        baseUrl, pat, clear ? ProjectV2ClearFieldValueMutationDocument() : ProjectV2UpdateFieldValueMutationDocument(),
-        variables, "projectV2", /*tolerateErrors=*/false);
+    const char* const document =
+        clear ? ProjectV2ClearFieldValueMutationDocument() : ProjectV2UpdateFieldValueMutationDocument();
+    /* PILLAR2_WORKER_ONLY */ // est-latency: 15000ms
+    const cpr::Response resp = TrackerPostLogged("GitHubClient", ResolveGraphQlEndpoint(baseUrl),
+                                                 BuildGitHubHeaders(pat), GraphQlRequestBody(document, variables));
+    if (resp.status_code == 200) {
+        TrackerError lost = ClassifyTrackerResponse(resp).Error;
+        if (lost.IsTransport()) {
+            return lost; // cut off, so whether GitHub took the value is unknown; setting it again is harmless
+        }
+    }
+    const auto response = ReadGraphQlAnswer(resp, "projectV2", /*tolerateErrors=*/false);
     if (!response) {
         return response.error();
     }
