@@ -57,17 +57,6 @@ IssueTableSerializer::Format BulkFormatFromIndex(int idx) {
     }
 }
 
-int BulkImportTextResizeCallback(ImGuiInputTextCallbackData* data) {
-    if (data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
-        auto* buf = static_cast<std::vector<char>*>(data->UserData);
-        buf->resize(static_cast<size_t>(data->BufTextLen) + 1);
-        // ImGui owns Buf only until the next edit; storage lives in UserData (bulkImportTextBuf).
-        // cppcheck-suppress autoVariables
-        data->Buf = buf->data();
-    }
-    return 0;
-}
-
 bool ReadEntireFile(const std::string& path, std::string& outText, std::string& outError) {
     /* PILLAR2_WORKER_ONLY */ // est-latency: ~50ms — sole caller (line 172) inside app.LaunchBackgroundTask lambda.
     std::ifstream f(path, std::ios::binary);
@@ -145,10 +134,10 @@ void BulkImportRunParse(AppController& app, UiDrawSession& d, const std::string&
             previousUpdates.push_back(previousDrafts.back());
         }
     }
-    const std::string text(d.bulkImportTextBuf.data());
     const IssueTableSerializer::Format fmt = BulkFormatFromIndex(d.bulkImportFormatSel);
-    d.bulkImportPreview = IssueTableSerializer::ParseDrafts(text, fmt, *app.GetAvailableFields(), fallbackProject,
-                                                            d.cfg.DefaultIssueTypeId, d.cfg.DefaultIssueTypeName);
+    d.bulkImportPreview =
+        IssueTableSerializer::ParseDrafts(d.bulkImportText, fmt, *app.GetAvailableFields(), fallbackProject,
+                                          d.cfg.DefaultIssueTypeId, d.cfg.DefaultIssueTypeName);
     std::vector<std::string> drafts;
     for (const auto& row : d.bulkImportPreview.Rows) {
         drafts.push_back(IssueDraftHelpers::ToJson(row.Draft));
@@ -294,7 +283,7 @@ void BulkImportResetOnClose(UiDrawSession& d) {
     if (d.bulkImportLoadCancel) {
         d.bulkImportLoadCancel->store(true);
     }
-    d.bulkImportTextBuf.clear();
+    d.bulkImportText.clear();
     d.bulkImportPathBuf[0] = '\0';
     d.bulkImportFormatSel = 0;
     d.bulkImportPreview = {};
@@ -318,8 +307,7 @@ void BulkImportAskForPreview(UiDrawSession& d) {
 
 /** Puts `text` in as the source and asks for a preview of it (#57). */
 void BulkImportSetSource(UiDrawSession& d, const std::string& text) {
-    d.bulkImportTextBuf.assign(text.begin(), text.end());
-    d.bulkImportTextBuf.push_back('\0');
+    d.bulkImportText = text.c_str(); // up to the first NUL, which is where the field ends the text too
     d.bulkImportError.clear();
     d.bulkImportSourceReplaced = true;
     BulkImportAskForPreview(d);
@@ -403,7 +391,7 @@ void DrawBulkImportSourceToolbar(AppController& app, UiDrawSession& d) {
     ImGui::SetNextItemWidth(100);
     const char* kFormats[] = {"Auto", "CSV", "TSV", "JSON"};
     if (ImGui::Combo("##bulkImportFmt", &d.bulkImportFormatSel, kFormats, IM_ARRAYSIZE(kFormats))) {
-        if (d.bulkImportTextBuf.front() != '\0') {
+        if (!d.bulkImportText.empty()) {
             BulkImportAskForPreview(d);
         }
     }
@@ -478,10 +466,10 @@ void DrawBulkImportRunControls(UiDrawSession& d, int maxConcurrent) {
         SmatchetInput::DropFieldEdit(ImGui::GetID("##bulkImportText"));
         d.bulkImportSourceReplaced = false;
     }
-    if (ImGui::InputTextMultiline("##bulkImportText", d.bulkImportTextBuf.data(), d.bulkImportTextBuf.size(),
-                                  ImVec2(-FLT_MIN, 160.0f),
-                                  ImGuiInputTextFlags_AllowTabInput | ImGuiInputTextFlags_CallbackResize,
-                                  &BulkImportTextResizeCallback, &d.bulkImportTextBuf)) {
+    SmatchetInput::MultilineOptions source;
+    source.submitOnCtrlEnter = false;
+    source.flags = ImGuiInputTextFlags_AllowTabInput;
+    if (SmatchetInput::Multiline("##bulkImportText", d.bulkImportText, ImVec2(-FLT_MIN, 160.0f), source).edited) {
         d.bulkImportPreviewStale = !d.bulkImportPreview.Rows.empty();
     }
 
@@ -685,9 +673,6 @@ void SmatchetUI::drawBulkImportWindow(AppController& app, UiDrawSession& d) {
         return;
     }
     repairTopLevelWindow(d, "bulk_import", 520.0f, 360.0f);
-
-    if (d.bulkImportTextBuf.empty())
-        d.bulkImportTextBuf.assign(1, '\0');
 
     DrawBulkImportSourceToolbar(app, d);
     DrawBulkImportParseControls(app, d);

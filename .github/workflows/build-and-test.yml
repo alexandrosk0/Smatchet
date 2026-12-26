@@ -3051,8 +3051,9 @@ jobs:
         # skips on develop pushes, so the android-gradle-cache-warm workflow seeds the
         # develop entry every PR restores (backlog: infra/2026-12-11-android-gradle-cold-
         # cache-maven-429). Key, restore-keys and paths live in the shared action.
-        # The prefix is per lane: this one also runs testDebugUnitTest, whose classpath the
-        # emulator lane's assembleDebug-only entry lacks.
+        # The prefix is per lane: this one also runs testDebugUnitTest, whose classpath an
+        # entry saved by the emulator lane's assembleDebug lacks. When this lane's entry is
+        # gone it restores the emulator lane's, and Gradle downloads what is missing.
         uses: ./.github/actions/android-gradle-cache
         with:
           prefix: apk

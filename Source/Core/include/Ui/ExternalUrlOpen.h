@@ -18,4 +18,7 @@ bool PrepareOrNotify(const std::string& url, const char* caller, std::string& ou
 /// (macOS) or `xdg-open` (Linux), never through a shell. Returns true when the launch was started.
 bool Open(const std::string& url, const char* caller);
 
+/// Says that an item has no address to open, for a click that would otherwise do nothing.
+void NotifyNoLink(const char* caller);
+
 } // namespace ExternalUrlOpen

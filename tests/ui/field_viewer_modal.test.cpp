@@ -9,6 +9,8 @@
 #include "AppController.h"
 #include "CachedTicketTypes.h"
 #include "DictationInsertionRouter.h" // a dictation splice into the comment box
+#include "SmatchetLocalizedImGui.h"   // InsertDictatedText
+#include "Ui/SmatchetToast.h"         // the notice that dictated text was cut
 #include "DraftStore.h"
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "FakeNetworkSwitch.h"
@@ -704,6 +706,189 @@ static void RegisterLongTextEscWithTextAsksAndKeeps(ImGuiTestEngine* engine) {
     };
 }
 
+#if defined(SMATCHET_WITH_WHISPER)
+// OfflineFirst/LongText_DictationGoesInAtTheCaret: dictated text goes into the long-text editor at its caret or over
+// its selection, as one undo step that keeps what was typed before it. In Preview, which has no caret, it goes to the
+// end. The AI Assistant's input, registered while its panel is hidden, never gets it.
+static void RegisterLongTextDictationGoesInAtTheCaret(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "LongText_DictationGoesInAtTheCaret");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        static char hiddenAiInput[64];
+        hiddenAiInput[0] = '\0';
+        g_dictationRouter.RegisterInputTextWithItemId(hiddenAiInput, sizeof(hiddenAiInput), nullptr, 0x5A17u);
+
+        const auto bufferIs = [ctx](const char* expected) {
+            YieldUntil(ctx, 30, [expected]() { return SmatchetTest_GetLongTextEditorSnapshot().Buffer == expected; });
+            IM_CHECK_STR_EQ_NO_RET(SmatchetTest_GetLongTextEditorSnapshot().Buffer.c_str(), expected);
+        };
+        const auto dictate = [](const char* text) { SmatchetLocalizedImGui::InsertDictatedText(text); };
+        OpenLongTextForTest(*app, "seed text\nlast line");
+        IM_CHECK_NO_RET(TypeIntoLongText(ctx, "abc "));
+        dictate("said ");
+        bufferIs("abc said seed text\nlast line");
+        ctx->KeyChars("on ");
+        bufferIs("abc said on seed text\nlast line"); // the caret follows the dictated text
+
+        for (int i = 0; i < 3; ++i) {
+            ctx->KeyPress(ImGuiMod_Shift | ImGuiKey_LeftArrow);
+        }
+        dictate("over\ntwo lines ");
+        bufferIs("abc said over\ntwo lines seed text\nlast line");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Z);
+        bufferIs("abc said on seed text\nlast line"); // one step back, not the whole text
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Y);
+        bufferIs("abc said over\ntwo lines seed text\nlast line");
+
+        // Ctrl+B and dictated text in one frame: the text replaces the selection inside the marks.
+        ctx->KeyPress(ImGuiKey_LeftArrow);
+        for (int i = 0; i < 5; ++i) {
+            ctx->KeyPress(ImGuiMod_Shift | ImGuiKey_LeftArrow); // "lines"
+        }
+        dictate("rows");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_B);
+        bufferIs("abc said over\ntwo **rows** seed text\nlast line");
+
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_P); // Edit -> Split
+        ctx->Yield(2);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_P); // Split -> Preview
+        ctx->Yield(2);
+        dictate(" end");
+        bufferIs("abc said over\ntwo **rows** seed text\nlast line end");
+
+        IM_CHECK_STR_EQ_NO_RET(hiddenAiInput, "");
+        CloseLongTextForTest(ctx);
+        dictate("later");
+        IM_CHECK_STR_EQ_NO_RET(hiddenAiInput, "later"); // closed: the editor no longer claims it
+        g_dictationRouter.UnregisterInputText(hiddenAiInput);
+    };
+}
+
+// OfflineFirst/LongText_DictationNeverPushesTextOut: dictated text that does not fit the editor is cut short, at a
+// whole character. The text already there stays, up to its last byte, and the edit can still be undone.
+static void RegisterLongTextDictationKeepsTheEnd(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "LongText_DictationNeverPushesTextOut");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        const std::size_t limit = 64 * 1024 - 1; // what the editor's buffer holds
+        std::string seed;
+        while (seed.size() + 80 < limit) {
+            seed += std::string(79, 'x') + "\n";
+        }
+        seed += std::string(limit - 4 - 3 - seed.size(), 'y') + "END"; // room for four more bytes
+        OpenLongTextForTest(*app, seed.c_str());
+        ctx->Yield(4);
+
+        SmatchetLocalizedImGui::InsertDictatedText("abc\xC3\xA9 more"); // e-acute: bytes 4 and 5
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(SmatchetTest_GetLongTextEditorSnapshot().Buffer == "abc" + seed);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Z);
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(SmatchetTest_GetLongTextEditorSnapshot().Buffer == seed);
+
+        // Over a selection, the room of the selected text counts too.
+        ctx->KeyPress(ImGuiMod_Shift | ImGuiKey_DownArrow); // the first line: 80 bytes
+        ctx->Yield(2);
+        const std::string spoken(100, 'z');
+        SmatchetLocalizedImGui::InsertDictatedText(spoken);
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(SmatchetTest_GetLongTextEditorSnapshot().Buffer == std::string(84, 'z') + seed.substr(80));
+        const char* const title = SmatchetLocalization::T("longtext.dictation_cut.title", "Dictated text cut short");
+        const char* const body =
+            SmatchetLocalization::T("longtext.dictation_cut.body", "The text has reached the editor's size limit.");
+        IM_CHECK_NO_RET(SmatchetToastManager::Instance().HasLive(title, body));
+        SmatchetToastManager::Instance().DismissAllLive();
+        CloseLongTextForTest(ctx);
+    };
+}
+
+// OfflineFirst/LongText_DictationIgnoresTheLastFieldsSelection: one text editor serves every field. The selection the
+// last field left behind is not what dictated text replaces in the next one, which may be shorter.
+static void RegisterLongTextDictationIgnoresLastSelection(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "LongText_DictationIgnoresTheLastFieldsSelection");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        OpenLongTextForTest(*app, "one\ntwo\nthree\nfour");
+        ctx->Yield(4);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+        ctx->Yield(2);
+        CloseLongTextForTest(ctx);
+
+        OpenLongTextForTest(*app, "short");
+        ctx->Yield(4);
+        SmatchetLocalizedImGui::InsertDictatedText("said ");
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(SmatchetTest_GetLongTextEditorSnapshot().Buffer.c_str(), "said short");
+        CloseLongTextForTest(ctx);
+    };
+}
+
+// Keeps the worker task a long value is parsed on until the case runs it.
+class HeldBackgroundTask : public IAppThreading {
+  public:
+    explicit HeldBackgroundTask(AppController& app) : app_(app) {}
+    bool IsOnUiThread() const override { return app_.IsOnUiThread(); }
+    void PostToMainThread(std::function<void()> task) override { app_.PostToMainThread(std::move(task)); }
+    void LaunchBackgroundTask(std::function<void()> task) override { held_ = std::move(task); }
+    bool Run() {
+        if (!held_) {
+            return false;
+        }
+        held_();
+        held_ = nullptr;
+        return true;
+    }
+
+  private:
+    AppController& app_;
+    std::function<void()> held_;
+};
+
+// OfflineFirst/LongText_DictationWaitsForTheValue: text dictated while a long value is still loading goes into the
+// loaded text, not into the placeholder it replaces. While "Discard changes?" is up it waits for the answer.
+static void RegisterLongTextDictationWaits(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "LongText_DictationWaitsForTheValue");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        const std::string words(40000, 'w'); // over the size that is parsed on a worker
+        const std::string rich =
+            R"({"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":")" + words +
+            R"("}]}]})";
+        TrackerField field;
+        field.Id = "description";
+        field.Name = "Description";
+        PendingActionTarget owner;
+        owner.BackendKey = kLongTextSiteA;
+        owner.PaneId = kLongTextOpenerPane;
+        HeldBackgroundTask held(*app);
+        OpenLongTextEditor(held, owner, BothLongTextSites(), "OFF-1", field, "Description", words, rich);
+        ctx->Yield(4);
+        const std::string placeholder = SmatchetTest_GetLongTextEditorSnapshot().Buffer;
+        IM_CHECK_NO_RET(placeholder.size() < words.size());
+        SmatchetLocalizedImGui::InsertDictatedText("said ");
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(SmatchetTest_GetLongTextEditorSnapshot().Buffer.c_str(), placeholder.c_str());
+
+        IM_CHECK_NO_RET(held.Run());
+        IM_CHECK_NO_RET(YieldUntil(
+            ctx, 30, [&words]() { return SmatchetTest_GetLongTextEditorSnapshot().Buffer.size() > words.size(); }));
+        IM_CHECK_NO_RET(SmatchetTest_GetLongTextEditorSnapshot().Buffer.compare(0, 6, "said w") == 0);
+
+        ctx->KeyPress(ImGuiKey_Escape);
+        IM_CHECK_NO_RET(
+            YieldUntil(ctx, 30, []() { return SmatchetTest_GetLongTextEditorSnapshot().DiscardConfirmOpen; }));
+        SmatchetLocalizedImGui::InsertDictatedText("more ");
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(SmatchetTest_GetLongTextEditorSnapshot().DiscardConfirmOpen);
+        ctx->KeyPress(ImGuiKey_Escape);
+        IM_CHECK_NO_RET(YieldUntil(ctx, 30, []() {
+            return SmatchetTest_GetLongTextEditorSnapshot().Buffer.compare(0, 11, "said more w") == 0;
+        }));
+        CloseLongTextForTest(ctx);
+    };
+}
+#endif
+
 // OfflineFirst/LongText_CancelAsks_DiscardCloses: Cancel with typed text asks first; Ctrl+Enter while
 // the question is up saves nothing and answers nothing, even with the keyboard cursor on Discard;
 // "Discard changes" closes the editor.
@@ -1248,6 +1433,10 @@ extern "C" void SmatchetRegisterFieldViewerModalTests(ImGuiTestEngine* engine) {
     RegisterLongTextTitleBarCloseKeepsText(engine);
     RegisterCommentsDraftSurvivesReplace(engine);
 #if defined(SMATCHET_WITH_WHISPER)
+    RegisterLongTextDictationGoesInAtTheCaret(engine);
+    RegisterLongTextDictationKeepsTheEnd(engine);
+    RegisterLongTextDictationIgnoresLastSelection(engine);
+    RegisterLongTextDictationWaits(engine);
     RegisterCommentsDictatedTextIsKept(engine);
 #endif
     RegisterCommentsReopenWhilePostingClears(engine);

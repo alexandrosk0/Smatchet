@@ -11,6 +11,7 @@
 #include "Tracker/TrackerBackendKind.h"
 #include "SmatchetUiSession.h"
 #include "Ui/GuardedFutureGet.h"
+#include "Ui/QuerySuggestMemo.h"
 #include "SmatchetViewsDashboardUi_detail.h"
 #include "Logger.h"
 #include "SmatchetLocalization.h"
@@ -106,13 +107,32 @@ static void MergeAsyncUserSuggestionsIntoBuild(const JqlEditorState& st, QuerySu
     }
 }
 
-static void RunSuggestBuild(TrackerQuerySuggestKind kind, const char* buf, int bufLen, int cursor, int selStart,
-                            int selEnd, const std::vector<TrackerField>& fields, const std::vector<TrackerUser>& users,
-                            QuerySuggestBuild& out, QuerySuggestMeta* meta) {
-    if (kind == TrackerQuerySuggestKind::JiraJql) {
-        BuildJqlSuggestions(buf, bufLen, cursor, selStart, selEnd, fields, users, out, meta);
-    } else {
-        BuildPlaneQuerySuggestions(buf, bufLen, cursor, selStart, selEnd, fields, out, meta);
+static void RunSuggestBuild(const ImGuiInputTextCallbackData& data, const TrackerQueryAcpCallbackUserData& ud) {
+    // One box has the caret at a time, so one kept list is enough.
+    static QuerySuggestMemo s_memo;
+    QuerySuggestInputs inputs;
+    inputs.Kind = static_cast<int>(ud.kind);
+    inputs.Text.assign(data.Buf, static_cast<size_t>((std::max)(0, data.BufTextLen)));
+    inputs.Cursor = data.CursorPos;
+    inputs.SelectionStart = data.SelectionStart;
+    inputs.SelectionEnd = data.SelectionEnd;
+    inputs.Fields = ud.fields->data();
+    inputs.FieldCount = ud.fields->size();
+    inputs.Users = ud.users->data();
+    inputs.UserCount = ud.users->size();
+    QuerySuggestMeta meta;
+    s_memo.Fill(ImGui::GetFrameCount(), std::move(inputs), *ud.suggestBuild, meta,
+                [&data, &ud](QuerySuggestBuild& out, QuerySuggestMeta& outMeta) {
+                    if (ud.kind == TrackerQuerySuggestKind::JiraJql) {
+                        BuildJqlSuggestions(data.Buf, data.BufTextLen, data.CursorPos, data.SelectionStart,
+                                            data.SelectionEnd, *ud.fields, *ud.users, out, &outMeta);
+                    } else {
+                        BuildPlaneQuerySuggestions(data.Buf, data.BufTextLen, data.CursorPos, data.SelectionStart,
+                                                   data.SelectionEnd, *ud.fields, out, &outMeta);
+                    }
+                });
+    if (ud.meta != nullptr) {
+        *ud.meta = std::move(meta);
     }
 }
 
@@ -127,8 +147,7 @@ static void FillSuggestBuild(const ImGuiInputTextCallbackData* data, const Track
         *ud.suggestBuild = QuerySuggestBuild();
         return;
     }
-    RunSuggestBuild(ud.kind, data->Buf, data->BufTextLen, data->CursorPos, data->SelectionStart, data->SelectionEnd,
-                    *ud.fields, *ud.users, *ud.suggestBuild, ud.meta);
+    RunSuggestBuild(*data, ud);
     if (st != nullptr) {
         MergeAsyncUserSuggestionsIntoBuild(*st, *ud.suggestBuild);
     }

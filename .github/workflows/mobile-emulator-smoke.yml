@@ -110,8 +110,8 @@ jobs:
         # Gradle plugin portal for what changed. The android-gradle-cache-warm workflow
         # seeds the develop entry PRs restore; key, restore-keys and paths live in the
         # shared action. The prefix is per lane: this one only runs assembleDebug, so it
-        # must not share an entry with the APK lane in build-and-test.yml (which also runs
-        # testDebugUnitTest).
+        # saves under its own key, not the APK lane's (build-and-test.yml), which also
+        # runs testDebugUnitTest. When its entry is gone it restores the APK lane's.
         uses: ./.github/actions/android-gradle-cache
         with:
           prefix: emulator

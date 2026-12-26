@@ -15,8 +15,8 @@ using tracker_query_suggest::AppendTerms;
 using tracker_query_suggest::AppendValueSuggestions;
 using tracker_query_suggest::BeginQuerySuggestPass;
 using tracker_query_suggest::FindTrackerField;
-using tracker_query_suggest::IsQueryIdChar;
 using tracker_query_suggest::IsQueryUserField;
+using tracker_query_suggest::IsQueryWordChar;
 using tracker_query_suggest::QuerySuggestPass;
 using tracker_query_suggest::SortAndCapQuerySuggestions;
 
@@ -48,7 +48,7 @@ static bool ParsePlaneValueContext(const char* buf, int /*bufLen*/, int replaceS
     }
     int endField = p;
     int startField = endField;
-    while (startField > 0 && IsQueryIdChar(static_cast<unsigned char>(buf[startField - 1]))) {
+    while (startField > 0 && IsQueryWordChar(static_cast<unsigned char>(buf[startField - 1]))) {
         --startField;
     }
     const std::string fieldTok(buf + startField, buf + endField + 1);

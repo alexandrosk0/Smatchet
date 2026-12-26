@@ -60,6 +60,7 @@ void AppController::SetRuntimePluginHost(PluginHost* host) { runtimePluginHost_ 
 
 void AppController::OpenUrl(const std::string& url) const {
     if (url.empty()) {
+        ExternalUrlOpen::NotifyNoLink("AppController::OpenUrl");
         return;
     }
     // The shared policy (ExternalUrlPolicyPure.h) allows only http(s) and mailto, parsed strictly; a refusal is

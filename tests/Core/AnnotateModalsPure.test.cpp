@@ -164,6 +164,18 @@ TEST_CASE("PickJiraAccountForP4User — email local-part beats first-result fall
         CHECK(err == "No tracker user match.");
     }
     {
+        // Likewise a plain UUID (Linear): the email is somebody else's, so only the chosen name matched.
+        TrackerUser stranger;
+        stranger.AccountId = "11111111-aaaa-bbbb-cccc-000000000001";
+        stranger.DisplayName = "jdoe";
+        stranger.EmailAddress = "mallory@example.com";
+        REQUIRE_FALSE(PickJiraAccountForP4User({stranger}, "jdoe", accountId, err));
+        CHECK(accountId.empty());
+        stranger.EmailAddress = "jdoe@example.com";
+        REQUIRE(PickJiraAccountForP4User({stranger}, "jdoe", accountId, err));
+        CHECK(accountId == stranger.AccountId);
+    }
+    {
         // A user with an email that has no '@' matches on the whole address.
         std::vector<TrackerUser> bare;
         TrackerUser u;

@@ -37,7 +37,6 @@
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
-#include <cstring>
 #include <set>
 #include <string>
 #include <vector>
@@ -97,7 +96,7 @@ void RegisterPrefsSchemaCoverage(ImGuiTestEngine* engine) {
         // walk this guard needs. Id recording is off on the production draw path
         // (allocator traffic per drawn setting per frame), so switch it on for the
         // walk and back off afterwards.
-        std::memset(g_ui.prefsSearchBuf, 0, sizeof(g_ui.prefsSearchBuf));
+        g_ui.prefsSearch.clear();
         ctx->Yield();
         g_ui.prefsFilter.SetRecordObservedSettingIds(true);
         g_ui.prefsFilter.ResetObservedSettingIds();

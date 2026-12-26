@@ -2,7 +2,7 @@
 
 > **Slug**: `tracker-parity` (matches this file's basename without `.md`).
 >
-> **Status**: `active` — approved 2026-12-23; S1 to S4 (#3342), S6 (#3354) and S7 (#3357) merged, S8a in review (§ Implementation log).
+> **Status**: `active` — approved 2026-12-23; S1 to S4 (#3342), S6 (#3354), S7 (#3357) and S8a (#3388) merged, S8b and S8c in review (§ Implementation log).
 >
 > **Mandatory rules cross-link**: see `AGENTS.md` § Project rules § Plan location, § Plan-doc safety, § Plan revision after implementation, § Plan stress-test, § Plan template, § Plan-doc perf-gate section.
 
@@ -287,7 +287,7 @@ Each has a default, so approval of the plan alone is enough to start S1 to S7.
 
 ## Implementation log
 
-One Issue per slice: S1 #2882, S2 #2883, S3 #2884, S4 #2885, S5 #2886, S6 #2887, S7 #3299, S8a #3358.
+One Issue per slice: S1 #2882, S2 #2883, S3 #2884, S4 #2885, S5 #2886, S6 #2887, S7 #3299, S8a #3358, S8b #3389, S8c #3391.
 
 Slices are grouped so that each PR is pushed once; every slice still gets its own review before its commit.
 
@@ -304,6 +304,8 @@ Commits:
 - **S7** (#3299): tests on unchanged code, then GitHub offers the repository's states, labels and milestones, and GitHub and Linear can update an issue by its key.
 - **S6** (#2887): tests on unchanged code, then "Open in browser" asks the tracker for its own search page, and the User Info action writes a query the pane's tracker understands.
 - **S8a** (#3358): tests on unchanged code, then the GitHub people search, mentions sent as `@login`, and an Annotate assign that keeps the current assignees.
+- **S8b** (#3389): tests on unchanged code, then the Linear people search and mentions sent as profile addresses.
+- **S8c** (#3391): tests on unchanged code, then the Plane people search. Shares a PR with S8b, to use fewer CI runs.
 
 ## Deviations from plan
 
@@ -330,7 +332,7 @@ Commits:
 - **S4**, found by the review of the whole branch: the long-text editor kept no starting text when the tracker has no rich value, so an offline Linear description would have replaced a newer one unasked. It now keeps the text it opened with (`CaptureLongTextBase`), which also covers a blank Jira description, and the conflict opens in the long-text dialog with both sides as Markdown. Undo now covers a Linear description too, because it needs the same starting text.
 - **S1 to S4**, security review: refusal texts about assignees name nobody, because the audit trail and bug reports keep them; Linear's error text is redacted and shortened; option lists stay bounded when a server ignores the page size; a Plane lookup by key checks the issue number.
 - **S1 to S4**, merged with develop after #3309 ("Use Mine" sends the queued edit): the conflict dialog now reads Linear's own field names, and a Plane or GitHub edit with several assignees shows each person's name there instead of their ids.
-- **S1 to S4**, account switches: a queued Plane, GitHub or Linear write now waits, with no attempt spent, while the settings name another site than it was queued for. A Linear queue named only by team key also matches another workspace's team of that name, so queued issues and comments store a short hash of the API key they were written with and wait when it changed; comments do so with a team id too, because an issue key can exist in two workspaces. Still open in #2922: a switch in the moment between that check and the request, live writes between saving the settings and the pane's next sync, and queued Linear field edits, which store no account and rely on the conflict check. A comment queued by an older version has no such hash and is still sent while a team id is set. A key replaced within one workspace also holds these rows; `docs/self-improvement/categories/debt/2026-12-25-held-linear-writes-have-no-send-anyway.md` tracks that.
+- **S1 to S4**, account switches: a queued Plane, GitHub or Linear write now waits, with no attempt spent, while the settings name another site than it was queued for. A Linear queue named only by team key also matches another workspace's team of that name, so queued issues and comments store a short hash of the API key they were written with and wait when it changed; comments do so with a team id too, because an issue key can exist in two workspaces. The Plane and Linear clients now check the site themselves before every write, live ones included. Still open in #2922: a Linear API key changed in the moment between the queue's check and the request, and queued Linear field edits, which store no account and rely on the conflict check. A comment queued by an older version has no such hash and is still sent while a team id is set. A key replaced within one workspace also holds these rows; `docs/self-improvement/categories/debt/2026-12-25-held-linear-writes-have-no-send-anyway.md` tracks that.
 - **S1 to S4**, conflict dialog: "Use Mine" on a long text now sends the queued text itself, not a copy converted back from Markdown, and "Use Theirs" refuses a name that two people share instead of picking the first.
 - **S4**, not done: the test that opens Linear comments in the real UI. It needs comments in `LinearFixtureBackend` and a Windows run. Due date, estimate and cycle stay for S4b.
 - **S4**, not checked against Linear: the new queries were tested only with scripted answers.
@@ -371,8 +373,20 @@ Commits:
 - **S8a**: a description queued offline on an issue created here is not held as a conflict when only the form of a mention differs.
 - **S8a**, measured by the reviewer (g++ -O2): resolving 50 visible descriptions of 8 KB each takes about 85 us a frame, about 1% of the frame budget. A text made to be slow (64 KB of backtick runs) took 12 ms each; the scan looks a run's length up instead of reading on for it now, and a description over 4 KB is drawn as stored.
 - **S8a**: only Annotate's assign, profile and look-up texts lose the word Jira; its field-mapping preferences keep it.
-- **S8a**: a comment with a mention that may already have been posted is now recognised when the queue checks for it (`CommentAlreadyPosted`, `Source/Core/src/PendingActionPolicyPure.cpp:149`). The token never matched the text the tracker gives back, on Jira either, so the comment would have been posted twice.
+- **S8a**: a comment with a mention that may already have been posted is now recognised when the queue checks for it (`CommentAlreadyPosted`, `Source/Core/src/PendingActionPolicyPure.cpp:151`). The token never matched the text the tracker gives back, on Jira either, so the comment would have been posted twice.
 - **S8a**: GitHub's query suggestions now find people; Linear's follow with S8b, which gives it a search.
+- **S8b**: Linear makes a mention of a person's plain profile address, so a mention token needs a look-up by id before it is sent. It is one request for every text with a mention; if it fails, the write was not sent and can wait in the offline queue. The queue keeps the token: an address holds a name, which can pass to somebody else in the meantime.
+- **S8b**: a description with the mention of a person seen in this session is shown with the profile address, the text sent to Linear. With a person not seen yet it shows the token until the next sync, so a second, offline edit in between can be held as a conflict for the user to settle.
+- **S8b**: a comment read from Linear shows a profile address, and a link to one, as `@name`; the offline queue recognises its own comment by that. The name is the last part of the address; where that differs from the display name in more than case and punctuation, a comment whose reply was lost could be posted twice.
+- **S8b**: Annotate names nobody on Linear unless the email fits the Perforce user. Its fallback to the first result would have trusted a name that anybody can give themselves (security review); trackers with plain UUIDs are excluded from it, which covers Plane in S8c.
+- **S8b**: a view query's `assignee` and `reporter` now match the display name too. Lists offered display names, but only the full name was compared.
+- **S8c**: the search reads the project's member list on every call, because Plane's API cannot search people and the list kept with the fields can be hours old. ASCII letters match in either case, others only as typed.
+- **S8c**: a member row that holds only the person's id next to the membership's own id now gives the person's. The field list took the membership's, which no write accepts. A display name made only of blanks counts as none.
+- **S8c**: a list that could not be read whole (a failed page, a page that cannot be found, more than 10,000 members or 200 pages) is an error, never "nobody found", which Annotate would show as a past employee.
+- **S8c**: Annotate on Plane now goes by the email, as on Linear. While the search always failed, the saved user list could match an exact display name; that is left for when Plane cannot be reached.
+- **S8c**: the people are those of the project loaded last. For an issue of another project Annotate may find nobody, though the person is a member there.
+- **S9** waits for S5, and needs more than the plan lists: the only place to start watching is the Watchers column, which only Jira fills. Linear can fill it too (`Issue.subscribers`); GitHub has no list, so it needs a control of its own.
+- **S8b**, not checked against a live workspace: that a plain profile address becomes a mention comes from Linear's documentation, read as search excerpts because the site could not be opened; the field and filter names come from its published schema. The live write program checks both.
 
 ## Verification (actual)
 *(populated post-ship — what was actually tested + result, passed / failed / not-run)*

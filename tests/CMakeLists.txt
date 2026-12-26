@@ -539,6 +539,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         # Pending-action queue (Pillar 6 offline comments): service + its pure policy.
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/PendingActionQueueService.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/PendingActionPolicyPure.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearMentionPure.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/AnnotateContextCommentPure.cpp"
         # OfflineQueueService link closure: the audit pair (BackendAuditTrail +
         # FieldEditAuditSource), 3-way rich-text merge (TextMerge), markdown<->ADF/HTML for
@@ -804,6 +805,8 @@ add_executable(SmatchetTests
     # a worker holding a raw controller pointer + cancel token, torn down mid-scan. Asserts
     # UAF-clean + fast (signal-then-join) teardown. Header-only (CancelToken.h).
     Core/UserInfoActivityCancelUaf.test.cpp
+    # What the User Info window does with a finished, failed, cancelled or outdated activity load. Header-only.
+    Core/UserActivityPayload.test.cpp
     Core/JqlProjectScope.test.cpp
     # Per-project Jira component dropdowns (PR #672) — pure coverage of issue-key-prefix
     # extraction, distinct-project collection, and per-project option-map lookup.
@@ -842,6 +845,10 @@ add_executable(SmatchetTests
     # to const std::vector<TrackerField>& (away from AppController) makes the field-catalog
     # helpers bucket-A-testable; the TU pulls only StringUtil (header-inline) + TrackerFieldSchema.
     Core/TrackerQuerySuggestCommon.test.cpp
+    # The per-frame reuse of the suggestion list (#2965); header-only.
+    Core/QuerySuggestMemo.test.cpp
+    # Which web address a double-click on an issue key opens (#2956); header-only.
+    Core/IssueWebAddress.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerQuerySuggestCommon.cpp"
     # Fix C of jira-components-multiselect (PR #672) — scoped catalog save→load round-trip
     # asserting `components.AllowedValueOptions` survive under the project-scoped cache key
@@ -1537,6 +1544,7 @@ add_executable(SmatchetTests
     # SQLite-free. No threading surface, so the TSan rig loses nothing.
     Core/LinearMutationPure.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearMutationPure.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearMentionPure.cpp"
     # pure grid-search input classifier
     # (Jql | TicketKey | TitleSearch). Header-only (Source/Core/include/Ui/
     # GridSearchInputClassifier.h); reuses ExtractIssueKeyPrefix (ProjectResolver.cpp)
@@ -2220,12 +2228,15 @@ add_executable(SmatchetTests
     # LinearIssueSearch.cpp is free functions — no LinearClient vtable — and its helper TUs
     # (LinearClientHelpers / LinearIssueMappingPure / LinearQueryFromJql) are linked above.
     Core/PlaneIssueSearchHttp.test.cpp
+    # The per-issue half of the Plane activity feed: which failures end the feed and which skip one issue.
+    Core/PlaneActivityFeedHttp.test.cpp
     Core/LinearIssueSearchHttp.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneClient.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneIssueSearch.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneIssueMutation.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneFieldCatalog.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneActivityFeed.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearGraphQl.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearIssueSearch.cpp"
     # Slice 2 (same plan) — the GitHub shells. GitHubIssueSearch.cpp is free functions;
     # GitHubClientHttp.test.cpp instantiates GitHubClient, whose vtable spans
@@ -2267,6 +2278,8 @@ add_executable(SmatchetTests
     # paths load ConfigManager per request, so these suites run under TestEnvGuard.
     Core/PlaneIssueMutationHttp.test.cpp
     Core/LinearIssueMutationHttp.test.cpp
+    # The user search and what mention tokens look like on the wire (same rig).
+    Core/LinearPeople.test.cpp
     # Queues an edit of every field each real client marks editable; the four clients are linked in this block.
     Core/EditableFieldsQueueOffline.test.cpp
     Core/OfflineReplayJiraReread.test.cpp
@@ -2274,6 +2287,7 @@ add_executable(SmatchetTests
     # JiraClientSiteBinding.test.cpp builds its client through the factory; the four clients it names are linked above.
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/DefaultTrackerBackendFactory.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearIssueMutation.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearPeople.cpp"
     # build-quality-velocity-hardening #32 — flaky-test quarantine mechanism self-test.
     # Demonstrates SMATCHET_QUARANTINED_TEST_CASE / SMATCHET_QT_CHECK env-flip behaviour.
     # Header-only (QuarantineTestCase.h in tests/support/); no extra .cpp source.
@@ -2466,6 +2480,9 @@ if(SMATCHET_WITH_WHISPER)
         Core/WhisperModeRouter.test.cpp
         # Phase E — pure hotkey-descriptor parser.
         Core/HotkeyParse.test.cpp
+        # The push-to-talk hook thread itself, not the fake. Windows only.
+        Plugins/Whisper/GlobalHotkeyRealHook.test.cpp
+        "${CMAKE_SOURCE_DIR}/Source/Plugins/Whisper/GlobalHotkey_Win32.cpp"
         # Phase F — silence-trim helper + config-fields round-trip.
         Core/SilenceTrim.test.cpp
         Core/WhisperPrefsFields.test.cpp
@@ -2830,6 +2847,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         # Links and attachments handed to a stand-in xdg-open: argument, launch failure, reaping (#2702, #2703).
         Core/ExternalOpen.posix.test.cpp
         Core/AppControllerFieldCatalog.posix.test.cpp
+        # A refresh whose option lists partly failed fills them from the saved copy and keeps that copy (#2933).
+        Core/AppControllerIncompleteCatalog.posix.test.cpp
         # A refresh started for a worker fills the pane it was started in, not the one focused when it runs.
         Core/AppControllerCatalogRefreshPane.posix.test.cpp
         # A settings file that cannot be read at startup: saved recent picks survive, and the toast text (#2646).
@@ -2846,6 +2865,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/JiraClientSiteBinding.test.cpp
         # The mention popup's people search never reaches, or credits its answer to, another site than the latched one.
         Core/AppControllerPaneBoundSearch.posix.test.cpp
+        # An activity scan ended by its closing window is neither logged as a failure nor counted as a live answer.
+        Core/AppControllerUserActivityCancel.posix.test.cpp
         # Annotate's assign keeps the people already assigned where a tracker writes the whole list.
         Core/AppControllerAssignPerson.posix.test.cpp
         # File-backed by design (named in .coderabbit.yaml's test rules): the cache recreate deletes and reopens

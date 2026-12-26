@@ -178,7 +178,8 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
     LocalCacheManager* cache = cacheOwner.get();
     IssueDraft draftCopy = draft;
     // The account at submit: the settings can change before a failed create is queued.
-    draftCopy.QueuedAccount = smatchet::cache_keys::QueuedCreateAccountMark(submitCfg, cacheBackendKey);
+    draftCopy.QueuedAccount =
+        smatchet::cache_keys::QueuedCreateAccountMark(submitCfg, cacheBackendKey, draft.ProjectKey);
 
     // Update path: prune fields whose draft value already matches cache so we don't
     // round-trip ADF descriptions (formatting loss), re-run no-op transitions for

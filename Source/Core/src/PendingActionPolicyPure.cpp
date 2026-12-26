@@ -4,6 +4,7 @@
 #include "AttachmentStagingPure.h"
 #include "Json/BoundedJsonParse.h"
 #include "JsonParseUtil.h"
+#include "Tracker/LinearMentionPure.h"
 #include "Ui/MarkdownMentionPure.h"
 
 #include <nlohmann/json.hpp>
@@ -150,7 +151,10 @@ std::string NormalizeCommentForDedupe(const std::string& text) {
 bool CommentAlreadyPosted(const std::vector<TrackerIssueComment>& fetched, const std::string& body,
                           std::int64_t queuedAtSec) {
     // A tracker gives a mention back as the person's name (Jira) or as their login (GitHub), never as the token.
-    const std::string wanted = NormalizeCommentForDedupe(smatchet::ui::mention::DowngradeMentionTokens(body));
+    const std::string named = smatchet::ui::mention::DowngradeMentionTokens(body);
+    const std::string wanted = NormalizeCommentForDedupe(named);
+    // Linear's client reads a profile address back as `@name`, one typed by hand too.
+    const std::string wantedAddresses = NormalizeCommentForDedupe(smatchet::linear::ProfileAddressesToNames(named));
     const std::string wantedLogins = NormalizeCommentForDedupe(
         smatchet::ui::mention::RewriteMentionTokens(body, [](const std::string& /*plainName*/, const std::string& id,
                                                              char /*next*/, std::string& out) { out += id; }));
@@ -169,7 +173,8 @@ bool CommentAlreadyPosted(const std::vector<TrackerIssueComment>& fetched, const
             continue;
         }
         const std::string posted = NormalizeCommentForDedupe(c.Body);
-        if (posted == wanted || (!wantedLogins.empty() && posted == wantedLogins)) {
+        if (posted == wanted || (!wantedAddresses.empty() && posted == wantedAddresses) ||
+            (!wantedLogins.empty() && posted == wantedLogins)) {
             return true;
         }
     }

@@ -1,16 +1,14 @@
 #include "LinearIssueSearch.h"
 
 #include "LinearClientHelpers.h"
+#include "LinearGraphQl.h"
 #include "LinearIssueMappingPure.h"
 #include "LinearQueryFromJql.h"
 #include "TunableLimits.h"
 #include "Logger.h"
-#include "TrackerHttpUtils.h"
-#include "Json/BoundedJsonParse.h"
 
 #include <nlohmann/json.hpp>
 
-#include <cctype>
 #include <cstddef>
 #include <iterator>
 #include <map>
@@ -21,7 +19,7 @@
 // Slice 2 of docs/plans/linear-tracker-backend.md — cursor-paginated
 // Linear GraphQL `issues` fetch. Mirrors GitHubIssueSearch.cpp: a thin
 // HTTP-touching adapter over the cpr-free pure helpers (key parse, filter
-// translation, node mapping). All GraphQL POSTs route through TrackerPostLogged.
+// translation, node mapping). All GraphQL POSTs route through PostLinearQuery (LinearGraphQl.h).
 
 namespace smatchet {
 namespace linear {
@@ -62,45 +60,6 @@ query Issues($filter: IssueFilter, $first: Int, $after: String) {
 }
 )GQL";
 
-// Append `msg` to `*out` (when non-null) with "; " separators between entries.
-void AppendOutWarning(std::string* out, const std::string& msg) {
-    if (out == nullptr || msg.empty()) {
-        return;
-    }
-    if (!out->empty()) {
-        out->append("; ");
-    }
-    out->append(msg);
-}
-
-// Lowercase a copy of `s` (ASCII) — cpr header keys arrive mixed-case but the
-// pure rate-limit parser keys on lowercase names.
-std::string ToLowerAscii(const std::string& s) {
-    std::string out;
-    out.reserve(s.size());
-    for (std::size_t i = 0; i < s.size(); ++i) {
-        out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(s[i]))));
-    }
-    return out;
-}
-
-// Log the Linear rate-limit / complexity headers at DEBUG (plan § Context —
-// surface x-ratelimit-*/x-complexity in diagnostics). cpr lowercases nothing for
-// us, so fold the keys first to feed the cpr-free parser.
-void LogRateLimitHeaders(const cpr::Header& headers) {
-    std::map<std::string, std::string> lowered;
-    for (cpr::Header::const_iterator it = headers.begin(); it != headers.end(); ++it) {
-        lowered[ToLowerAscii(it->first)] = it->second;
-    }
-    const LinearRateLimit rl = ParseLinearRateLimitHeaders(lowered);
-    if (!rl.Present()) {
-        return;
-    }
-    LOG_DEBUG("LinearIssueSearch: rate-limit requests=%ld/%ld reset=%lld complexity=%ld/%ld cost=%ld",
-              rl.RequestsRemaining, rl.RequestsLimit, static_cast<long long>(rl.RequestsResetUnixSec),
-              rl.ComplexityRemaining, rl.ComplexityLimit, rl.Complexity);
-}
-
 // Build the team-scope clause: prefer the stable team key, else the team UUID.
 // Empty object when neither is configured (the caller still scopes via the
 // view-query translation, if any).
@@ -117,8 +76,14 @@ nlohmann::json BuildTeamScopeFilter(const std::string& teamId, const std::string
     return scope;
 }
 
-// Merge the team scope with the translated view-query filter (+ optional title
-// search term) into the single `filter` IssueFilter variable. Keys are
+// Adds `msg` to `*out` (null: nobody asked), "; " between entries.
+void AppendOutWarning(std::string* out, const std::string& msg) {
+    if (out != nullptr && !msg.empty()) {
+        *out += out->empty() ? msg : "; " + msg;
+    }
+}
+
+// Merge the team scope with the translated view-query filter into the single `filter` IssueFilter variable. Keys are
 // implicitly AND-ed by Linear; on a key clash the view-query filter wins (it is
 // the more specific user intent). Translator warnings are appended to outWarning.
 nlohmann::json BuildIssueFilter(const std::string& teamId, const std::string& teamKey, const std::string& viewQuery,
@@ -133,9 +98,6 @@ nlohmann::json BuildIssueFilter(const std::string& teamId, const std::string& te
         for (nlohmann::json::const_iterator it = translated.Filter.begin(); it != translated.Filter.end(); ++it) {
             filter[it.key()] = it.value();
         }
-    }
-    if (!translated.SearchTerm.empty()) {
-        filter["title"]["containsIgnoreCase"] = translated.SearchTerm;
     }
     return filter;
 }
@@ -159,61 +121,46 @@ nlohmann::json BuildIssuesVariables(const nlohmann::json& filter, const std::str
     return variables;
 }
 
-// Outcome of parsing one issues-page HTTP response. `Fatal` true means the page
-// is unusable (sets `Error`); otherwise `Tickets` + paging fields are populated.
-// Pure JSON → struct — no I/O.
-struct IssuesPageParse {
-    bool Fatal = false;
-    std::string Error;
+// Reads a list's `pageInfo`. Anything missing or of another type means "no next page".
+void ReadPageInfo(const nlohmann::json& list, bool& outHasNext, std::string& outEndCursor) {
+    outHasNext = false;
+    outEndCursor.clear();
+    const nlohmann::json::const_iterator pageInfo = list.find("pageInfo");
+    if (pageInfo == list.end() || !pageInfo->is_object()) {
+        return;
+    }
+    const nlohmann::json::const_iterator hasNext = pageInfo->find("hasNextPage");
+    outHasNext = hasNext != pageInfo->end() && hasNext->is_boolean() && hasNext->get<bool>();
+    const nlohmann::json::const_iterator endCursor = pageInfo->find("endCursor");
+    if (endCursor != pageInfo->end() && endCursor->is_string()) {
+        outEndCursor = endCursor->get<std::string>();
+    }
+}
+
+// One issues page. Pure JSON → struct — no I/O.
+struct IssuesPage {
     std::vector<CachedTicket> Tickets;
     bool HasNext = false;
     std::string EndCursor;
 };
 
-// Parse one issues-page response body. Covers invalid JSON, GraphQL `errors[]`
-// (200-with-errors is failure, plan § Context), and a missing/short
-// `data.issues.nodes` array. Pure.
-IssuesPageParse ParseIssuesPage(int httpStatus, const std::string& responseText) {
-    IssuesPageParse out;
-
-    std::string parseErr;
-    nlohmann::json parsed = smatchet::json_safe::ParseBounded(responseText, parseErr);
-    if (!parseErr.empty()) {
-        out.Fatal = true;
-        out.Error = "Linear returned invalid JSON";
-        return out;
+// Fetch and map one issues page.
+Result<IssuesPage, TrackerError> FetchIssuesPage(const LinearRequestAuth& auth, const nlohmann::json& variables,
+                                                 const std::function<bool()>& shouldCancel) {
+    using PageResult = Result<IssuesPage, TrackerError>;
+    const Result<nlohmann::json, TrackerError> fetched =
+        PostLinearObjectQuery(auth, kIssuesQuery, variables, "issues", shouldCancel);
+    if (!fetched) {
+        return PageResult::Err(fetched.error());
     }
-    std::string errorMessage;
-    if (httpStatus != 200 || LinearResponseHasErrors(parsed, errorMessage)) {
-        out.Fatal = true;
-        out.Error = errorMessage.empty() ? ExtractLinearErrorMessage(httpStatus, responseText) : errorMessage;
-        return out;
+    IssuesPage out;
+    const nlohmann::json& issues = fetched.value();
+    const nlohmann::json::const_iterator nodes = issues.find("nodes");
+    if (nodes != issues.end()) {
+        out.Tickets = MapLinearIssueNodesToTickets(*nodes);
     }
-    if (!parsed.is_object() || !parsed.contains("data") || !parsed["data"].is_object() ||
-        !parsed["data"].contains("issues") || !parsed["data"]["issues"].is_object()) {
-        out.Fatal = true;
-        out.Error = "Linear GraphQL response missing data.issues";
-        return out;
-    }
-
-    const nlohmann::json& issues = parsed["data"]["issues"];
-    const nlohmann::json& nodes = issues.value("nodes", nlohmann::json::array());
-    out.Tickets = MapLinearIssueNodesToTickets(nodes);
-
-    const nlohmann::json& pageInfo = issues.value("pageInfo", nlohmann::json::object());
-    {
-        nlohmann::json::const_iterator it = pageInfo.find("hasNextPage");
-        if (it != pageInfo.end() && it->is_boolean()) {
-            out.HasNext = it->get<bool>();
-        }
-    }
-    {
-        nlohmann::json::const_iterator it = pageInfo.find("endCursor");
-        if (it != pageInfo.end() && it->is_string()) {
-            out.EndCursor = it->get<std::string>();
-        }
-    }
-    return out;
+    ReadPageInfo(issues, out.HasNext, out.EndCursor);
+    return PageResult::Ok(std::move(out));
 }
 
 } // namespace
@@ -230,7 +177,7 @@ FetchIssuesViaGraphQl(const std::string& apiUrl, const std::string& apiKey, cons
                       const std::string& teamKey, const std::string& viewQuery, bool* outFullSyncCompleted,
                       std::string* outFetchError, std::string* outWarning,
                       const std::function<void(const std::vector<CachedTicket>& page, bool isLast)>& onPage,
-                      TrackerError* outFetchErrorStructured) {
+                      TrackerError* outFetchErrorStructured, const std::function<bool()>& shouldCancel) {
     if (outFullSyncCompleted) {
         *outFullSyncCompleted = false;
     }
@@ -252,41 +199,39 @@ FetchIssuesViaGraphQl(const std::string& apiUrl, const std::string& apiKey, cons
     };
 
     const nlohmann::json filter = BuildIssueFilter(teamId, teamKey, viewQuery, outWarning);
-    const cpr::Header headers = BuildLinearHeaders(apiKey);
+    LinearRequestAuth auth;
+    auth.ApiUrl = apiUrl;
+    auth.ApiKey = apiKey;
 
     bool reachedShortPage = false;
     std::string cursor; // empty → page 1; subsequent pages use endCursor.
     const int kLinearMaxPages = smatchet::limits::Get().LinearMaxPages;
     for (int page = 1; page <= kLinearMaxPages; ++page) {
-        const nlohmann::json variables = BuildIssuesVariables(filter, cursor);
-        const std::string body = BuildGraphQLBody(kIssuesQuery, variables);
-        /* PILLAR2_WORKER_ONLY */ // est-latency: 15000ms
-        const cpr::Response resp = TrackerPostLogged("LinearClient", apiUrl, headers, body);
-        LogRateLimitHeaders(resp.header);
-
-        IssuesPageParse parse = ParseIssuesPage(static_cast<int>(resp.status_code), resp.text);
-        if (parse.Fatal) {
+        if (shouldCancel && shouldCancel()) {
+            LOG_INFO("LinearIssueSearch::FetchIssuesViaGraphQl: cancelled before page %d", page);
+            break;
+        }
+        Result<IssuesPage, TrackerError> fetched =
+            FetchIssuesPage(auth, BuildIssuesVariables(filter, cursor), shouldCancel);
+        if (!fetched) {
+            const TrackerError& error = fetched.error();
+            if (error.Kind == TrackerErrorKind::Cancelled) {
+                LOG_INFO("LinearIssueSearch::FetchIssuesViaGraphQl: cancelled during page %d", page);
+                break;
+            }
+            LOG_ERROR("LinearIssueSearch::FetchIssuesViaGraphQl: page %d failed (HTTP %d): %s", page, error.HttpStatus,
+                      error.Detail.c_str());
             if (outFetchError) {
-                *outFetchError = parse.Error;
+                *outFetchError = error.Detail;
             }
             if (outFetchErrorStructured) {
-                // Status is in scope here: a non-200 classifies by status (2xx-other → Unknown,
-                // FIX-1 precedent); a fatal on HTTP 200 is body-shape/parse class.
-                if (resp.status_code == 200) {
-                    *outFetchErrorStructured = TrackerErrorParse(parse.Error);
-                } else if (resp.status_code >= 200 && resp.status_code < 300) {
-                    *outFetchErrorStructured = TrackerErrorUnknown(parse.Error, static_cast<int>(resp.status_code));
-                } else {
-                    *outFetchErrorStructured =
-                        TrackerErrorFromHttpStatus(static_cast<int>(resp.status_code), parse.Error);
-                }
+                *outFetchErrorStructured = error;
             }
-            LOG_ERROR("LinearIssueSearch::FetchIssuesViaGraphQl: page %d failed (HTTP %ld): %s", page, resp.status_code,
-                      parse.Error.c_str());
             emitTerminalIfNeeded();
             return results;
         }
 
+        IssuesPage& parse = fetched.value();
         std::vector<CachedTicket> pageTickets = std::move(parse.Tickets);
         bool isLastPage = false;
         bool stopLoop = false;
@@ -366,20 +311,16 @@ FetchIssuesForKeysViaGraphQl(const std::string& apiUrl, const std::string& apiKe
     variables["filter"] = filter;
     variables["first"] = firstCount;
     variables["after"] = nullptr;
-    const std::string body = BuildGraphQLBody(kIssuesQuery, variables);
-
-    const cpr::Header headers = BuildLinearHeaders(apiKey);
-    /* PILLAR2_WORKER_ONLY */ // est-latency: 15000ms
-    const cpr::Response resp = TrackerPostLogged("LinearClient", apiUrl, headers, body);
-    LogRateLimitHeaders(resp.header);
-
-    IssuesPageParse parse = ParseIssuesPage(static_cast<int>(resp.status_code), resp.text);
-    if (parse.Fatal) {
-        LOG_ERROR("LinearIssueSearch::FetchIssuesForKeysViaGraphQl: HTTP %ld — %s", resp.status_code,
-                  parse.Error.c_str());
-        return FetchResult::Err(ClassifyRejectedHttpStatus(resp.status_code, parse.Error));
+    LinearRequestAuth auth;
+    auth.ApiUrl = apiUrl;
+    auth.ApiKey = apiKey;
+    Result<IssuesPage, TrackerError> fetched = FetchIssuesPage(auth, variables, nullptr);
+    if (!fetched) {
+        LOG_ERROR("LinearIssueSearch::FetchIssuesForKeysViaGraphQl: HTTP %d — %s", fetched.error().HttpStatus,
+                  fetched.error().Detail.c_str());
+        return FetchResult::Err(fetched.error());
     }
-    outTickets = std::move(parse.Tickets);
+    outTickets = std::move(fetched.value().Tickets);
     LOG_INFO("LinearIssueSearch::FetchIssuesForKeysViaGraphQl: %zu keys → %zu tickets", issueKeys.size(),
              outTickets.size());
     return FetchResult::Ok(std::move(outTickets));
