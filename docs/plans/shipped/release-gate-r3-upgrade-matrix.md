@@ -1,8 +1,9 @@
 # Plan — Release gate R3: upgrade matrix against published releases
+<!-- plan-date: 2026-12-26 -->
 
 > **Slug**: `release-gate-r3-upgrade-matrix` (matches this file's basename without `.md`).
 >
-> **Status**: `active`
+> **Status**: `shipped`
 
 <!-- index-summary: Release gate R3 — install each published release, create data with its own CLI, upgrade with the candidate installer, assert the data, the queue replay and the layout; uninstall; one downgrade. -->
 
@@ -135,7 +136,11 @@ None for the owner. Settled by the first live run, and recorded in § Verificati
 - **The in-app updater path** — it starts the same installer interactively; audit § 7 row 7.
 
 ## Implementation log
-*(populated post-ship per `AGENTS.md` § Plan revision after implementation — bullet per shipped commit: `<sha> · <one-line summary>`)*
+- `f88bd0d72` · this plan.
+- `6fc674fe3` · the driver `upgrade-matrix.py`, the recording Jira stand-in, the stub and its bats file, `verify-upgrade` in `release.yml`, the pull-request workflow, the lint and gate-list entries, the docs.
+- `08a20b382` · the downgrade row accepts an old build that shares the cache and delivers the queue; what it sent is compared with the reference request.
+- `79f2aac65`, `bcb2a8e0b`, `e8f3d8988` · `KNOWN_EXIT_DEFECTS`: v0.6.9 and v0.7.0 end with 0xC0000409 when asked to quit with two panes and the tracker unreachable (#2282, fixed after v0.7.0). Accepted for those published builds only, and only if the build was alive when asked to quit.
+- `a6550da21`, `324389101`, `6405acd2c` · the data set holds only what a build stores: no `pane.rename`, `jqlQuery` checked by its rule, the pane opened before the view so that two panes are on two views.
 
 ## Deviations from plan
 
@@ -150,7 +155,12 @@ None for the owner. Settled by the first live run, and recorded in § Verificati
 - **Drafts follow-up** filed as `docs/self-improvement/categories/test/2026-12-26-upgrade-matrix-has-no-drafts.md`.
 
 ## Verification (actual)
-*(populated post-ship — what was actually tested + result, passed / failed / not-run)*
+- **Passed, Windows runner, real installers.** `Release upgrade matrix` at `6405acd2c` (the newest published release, v0.7.0, stands in for the candidate; one older release exists): `upgrade from v0.6.9` 62 checks in 44 s, `downgrade to v0.6.9` 72 checks in 66 s. The whole job takes about five minutes, so N = 3 costs little; revisit N only if a row grows past a few minutes.
+- **The two runs before it failed, and what each showed.** `08a20b382`: both published builds end with 0xC0000409 when asked to quit offline (#2282, already fixed on develop; no new issue). `e8f3d8988`: both rows ran to their end; two comparisons failed because the data set held a session-only tab label and a setting that is rewritten at each start.
+- **Passed, Linux, against the stub.** `release_upgrade_matrix.bats` 50 cases (two passing shapes, the rest one weakened build or one bad input each), `release_workflow_shape.bats` 46, `release_package_diff.bats` 14, `release-workflow-lint.py`, `pre-ship.sh`.
+- **Not finished when this was written.** The built-installer path (`Windows x64 installer smoke` in `build-and-test.yml`, dispatched once on the branch): its result is in the pull request's description. `verify-upgrade` in `release.yml` has not run: it runs only in a release, which this work must not start.
+- **Not run.** A row from three releases back (two are published), and drafts (no command creates one; backlog entry filed).
+- **Review.** Four rounds by the code-review agent: 26 findings, 24 fixed, 2 low deferred (weakening cases for six minor checks; `--candidate-is-published` checks the tag, not the installer's bytes).
 
 ## Archive (post-ship — DO IN THIS PR, never a follow-up)
 *The `git mv` is the step that reliably gets dropped (empirically ~62% of post-ship plans drifted stale-in-place). Bind it to the impl-log write: in the SAME PR that populates the three sections above —*

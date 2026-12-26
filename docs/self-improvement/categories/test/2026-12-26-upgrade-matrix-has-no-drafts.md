@@ -8,7 +8,7 @@
 
 ## What happened
 
-Release gate R3 ([plan](../../../plans/active/release-gate-r3-upgrade-matrix.md)) installs each published release, has that build create data through its command endpoint, installs the new build over it and checks the data. The audit's data set names drafts. No published build (v0.6.9, v0.7.0) has a drafts store, and no build, the current one included, has a command that writes `smatchet_drafts.json`: a draft is written only from the create and edit windows. So the matrix creates settings, a view, a layout, cached tickets, queued ticket creations and an edited Lua hook, and no draft. A release that loses or corrupts drafts on upgrade is not caught by it.
+Release gate R3 ([plan](../../../plans/shipped/release-gate-r3-upgrade-matrix.md)) installs each published release, has that build create data through its command endpoint, installs the new build over it and checks the data. The audit's data set names drafts. No published build (v0.6.9, v0.7.0) has a drafts store, and no build, the current one included, has a command that writes `smatchet_drafts.json`: a draft is written only from the create and edit windows. So the matrix creates settings, a view, a layout, cached tickets, queued ticket creations and an edited Lua hook, and no draft. A release that loses or corrupts drafts on upgrade is not caught by it.
 
 The matrix does not write a drafts file by hand (that would test the test's idea of the format, not a build's). It reads each build's command list and fails a row when a build offers a `draft.*` command, with "this build can create drafts; add them to the data set", so the gap cannot stay open unnoticed once the command exists.
 
