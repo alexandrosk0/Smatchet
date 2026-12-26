@@ -454,6 +454,11 @@ void CheckPlane(Report& report) {
     CheckFields(report, on, project, [](const TrackerField&) { return true; });
 
     const cpr::Header header{{"X-API-Key", cfg.PlaneApiKey}, {"Content-Type", "application/json"}};
+    const std::string name =
+        TextAt(Send("GET", cfg.PlaneUrl + "/api/v1/users/me/", header, json()).Body, {"display_name"});
+    const auto people = client.SearchUsersByQuery(cfg, name);
+    report.Check("Plane people search", people && !people.value().empty(),
+                 people ? std::to_string(people.value().size()) + " found" : people.error().Detail);
     const std::string workspace = cfg.PlaneUrl + "/api/v1/workspaces/" + cfg.PlaneWorkspaceSlug;
     const std::string id = TextAt(Send("GET", workspace + "/work-items/" + key + "/", header, json()).Body, {"id"});
     if (id.empty()) {

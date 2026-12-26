@@ -2,7 +2,7 @@
 
 > **Slug**: `tracker-parity` (matches this file's basename without `.md`).
 >
-> **Status**: `active` — approved 2026-12-23; S1 to S4 (#3342), S6 (#3354) and S7 (#3357) merged, S8a (#3388) and S8b in review (§ Implementation log).
+> **Status**: `active` — approved 2026-12-23; S1 to S4 (#3342), S6 (#3354) and S7 (#3357) merged, S8a (#3388), S8b and S8c in review (§ Implementation log).
 >
 > **Mandatory rules cross-link**: see `AGENTS.md` § Project rules § Plan location, § Plan-doc safety, § Plan revision after implementation, § Plan stress-test, § Plan template, § Plan-doc perf-gate section.
 
@@ -287,7 +287,7 @@ Each has a default, so approval of the plan alone is enough to start S1 to S7.
 
 ## Implementation log
 
-One Issue per slice: S1 #2882, S2 #2883, S3 #2884, S4 #2885, S5 #2886, S6 #2887, S7 #3299, S8a #3358, S8b #3389.
+One Issue per slice: S1 #2882, S2 #2883, S3 #2884, S4 #2885, S5 #2886, S6 #2887, S7 #3299, S8a #3358, S8b #3389, S8c #3391.
 
 Slices are grouped so that each PR is pushed once; every slice still gets its own review before its commit.
 
@@ -305,6 +305,7 @@ Commits:
 - **S6** (#2887): tests on unchanged code, then "Open in browser" asks the tracker for its own search page, and the User Info action writes a query the pane's tracker understands.
 - **S8a** (#3358): tests on unchanged code, then the GitHub people search, mentions sent as `@login`, and an Annotate assign that keeps the current assignees.
 - **S8b** (#3389): tests on unchanged code, then the Linear people search and mentions sent as profile addresses.
+- **S8c** (#3391): tests on unchanged code, then the Plane people search. Shares a PR with S8b, to use fewer CI runs.
 
 ## Deviations from plan
 
@@ -379,6 +380,11 @@ Commits:
 - **S8b**: a comment read from Linear shows a profile address, and a link to one, as `@name`; the offline queue recognises its own comment by that. The name is the last part of the address; where that differs from the display name in more than case and punctuation, a comment whose reply was lost could be posted twice.
 - **S8b**: Annotate names nobody on Linear unless the email fits the Perforce user. Its fallback to the first result would have trusted a name that anybody can give themselves (security review); trackers with plain UUIDs are excluded from it, which covers Plane in S8c.
 - **S8b**: a view query's `assignee` and `reporter` now match the display name too. Lists offered display names, but only the full name was compared.
+- **S8c**: the search reads the project's member list on every call, because Plane's API cannot search people and the list kept with the fields can be hours old. ASCII letters match in either case, others only as typed.
+- **S8c**: a member row that holds only the person's id next to the membership's own id now gives the person's. The field list took the membership's, which no write accepts. A display name made only of blanks counts as none.
+- **S8c**: a list that could not be read whole (a failed page, a page that cannot be found, more than 10,000 members or 200 pages) is an error, never "nobody found", which Annotate would show as a past employee.
+- **S8c**: Annotate on Plane now goes by the email, as on Linear. While the search always failed, the saved user list could match an exact display name; that is left for when Plane cannot be reached.
+- **S8c**: the people are those of the project loaded last. For an issue of another project Annotate may find nobody, though the person is a member there.
 - **S8b**, not checked against a live workspace: that a plain profile address becomes a mention comes from Linear's documentation, read as search excerpts because the site could not be opened; the field and filter names come from its published schema. The live write program checks both.
 
 ## Verification (actual)

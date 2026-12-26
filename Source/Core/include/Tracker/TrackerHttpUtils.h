@@ -62,7 +62,8 @@ cpr::Response TrackerGetLogged(const char* clientName, const std::string& url, c
 /// error at the level the failure deserves (a failed optional enrichment is a warning, a failed read is an error).
 Result<nlohmann::json, TrackerError> TrackerGetJson(const char* clientName, const std::string& url,
                                                     const cpr::Header& headers, const std::string& what,
-                                                    const cpr::Parameters& params = cpr::Parameters());
+                                                    const cpr::Parameters& params = cpr::Parameters(),
+                                                    const std::function<bool()>& cancelled = nullptr);
 /// TrackerGetJson that also logs a failure as an error, as "<clientName>: <detail> <logContext>". For a read whose
 /// failure the caller returns as it is. `logContext` ("account=...") is the caller's to truncate or redact.
 Result<nlohmann::json, TrackerError> TrackerGetJsonOrLogError(const char* clientName, const std::string& url,
