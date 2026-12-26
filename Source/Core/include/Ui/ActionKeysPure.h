@@ -73,6 +73,12 @@ inline bool PastesAsPlainText(bool typing, bool ctrl, bool shift, bool alt, bool
     return typing && ctrl && shift && !alt && !super && keyIsV;
 }
 
+/// Ctrl+B and Ctrl+I while a description or comment box has the caret make the selection bold or italic
+/// (Ui/MarkdownFormatPure.h): no binding on the chord runs, so Ctrl+B does not also toggle the side bar.
+inline bool FormatsText(bool markdownBoxHasCaret, bool ctrl, bool shift, bool alt, bool super, bool keyIsBOrI) {
+    return markdownBoxHasCaret && ctrl && !shift && !alt && !super && keyIsBOrI;
+}
+
 /// A button's hover text with one more line naming its keys ("F5 / Ctrl+R"). `keys` is empty when the row was
 /// cleared, and then the text names none.
 inline std::string WithKeyLine(std::string tip, const char* label, const std::string& keys) {

@@ -20,22 +20,15 @@
 #include "ProjectResolver.h"
 #include "RecentSelections.h"
 #include "TrackerFieldPayload.h"
-#include "DictationInsertionRouter.h"
 #include "FilterDropdown.h"
 #include "GridListEdit.h"
 #include "TrackerOptionDropdown.h"
 #include "MarkdownConvert.h"
 #include "TicketFieldEditorLongTextPure.h"
 #include "TicketFieldEditorDescriptionPure.h"
-#include "TicketFieldEditorCommitPolicyPure.h"
-#include "TicketFieldEditorDurationPopupPure.h"
 #include "Ui/FieldPreviewLinePure.h"
-#include "Ui/SmatchetInlineError.h"
 #include "Ui/SmatchetRequiredMark.h"
-#include "Ui/SmatchetToast.h"
-#include "Tracker/TrackerFieldValueParseExplain.h"
 #include "TouchCellEditGesture.h"
-#include "Ui/SmatchetGridUiSupport.h"
 #include "Types/ProjectComponentsTypes.h"
 #include "TextEditor.h"
 #include "Logger.h"
@@ -74,9 +67,6 @@
 namespace {
 
 using namespace TrackerFieldValueUtils;
-using TicketFieldEditorCommitPolicyPure::InlineEditLoadedTruncated;
-using TicketFieldEditorCommitPolicyPure::ShouldCommitInlineFieldEdit;
-using TicketFieldEditorCommitPolicyPure::ShouldEndInlineEdit;
 
 // P1.3 mobile interaction model (#1018 item 23): the cell-editor open gesture (long-press on the
 // touch build, click / double-click on desktop) lives in TouchCellEditGesture.h so all five cell
@@ -86,299 +76,7 @@ using TicketFieldEditorCommitPolicyPure::ShouldEndInlineEdit;
 using SmatchetTouchEdit::ArmThenPopupCellGate;
 using SmatchetTouchEdit::ShouldOpenCellEditorOnGesture;
 
-struct EditCbUser {
-    SpreadsheetState* state;
-};
-
-/** Collapse ImGui's initial select-all when a grid text cell opens. `EventActivated` can arrive the frame after
- *  `EditJustStarted` is cleared; use `PendingGridInputTextDeselect` until we see activation or full-range selection. */
-static int InputTextCallback_ClearSelectOnEditOpen(ImGuiInputTextCallbackData* data) {
-    auto* u = static_cast<EditCbUser*>(data->UserData);
-    if (!u || !u->state) {
-        return 0;
-    }
-    SpreadsheetState* st = u->state;
-    if (data->EventFlag != ImGuiInputTextFlags_CallbackAlways) {
-        return 0;
-    }
-    if (st->PendingGridInputTextSelectAll) {
-        // Enter opened the editor: the value is selected, so typing replaces it. Only once ImGui reports the field
-        // activated (before that its own activation would reset the selection).
-        if (data->EventActivated) {
-            data->SelectAll();
-            st->PendingGridInputTextSelectAll = false;
-        }
-        return 0;
-    }
-    if (!st->PendingGridInputTextDeselect) {
-        return 0;
-    }
-    const bool fullRange = data->BufTextLen > 0 && data->SelectionStart == 0 && data->SelectionEnd == data->BufTextLen;
-    if (!data->EventActivated && !fullRange) {
-        return 0;
-    }
-    const int end = data->BufTextLen;
-    data->SetSelection(end, end);
-    st->PendingGridInputTextDeselect = false;
-    return 0;
-}
-
-struct DurationCallbackWrapperData {
-    ImGuiInputTextCallback OriginalCallback;
-    void* OriginalUserData;
-    bool* NeedRepositionAndFocus;
-};
-
-static int DurationInputTextCallback(ImGuiInputTextCallbackData* data) {
-    auto* wrapper = static_cast<DurationCallbackWrapperData*>(data->UserData);
-    if (!wrapper)
-        return 0;
-
-    if (wrapper->NeedRepositionAndFocus && *(wrapper->NeedRepositionAndFocus)) {
-        if (data->EventFlag == ImGuiInputTextFlags_CallbackAlways) {
-            data->CursorPos = data->BufTextLen;
-            data->SelectionStart = data->BufTextLen;
-            data->SelectionEnd = data->BufTextLen;
-            *(wrapper->NeedRepositionAndFocus) = false;
-        }
-    }
-
-    if (wrapper->OriginalCallback) {
-        data->UserData = wrapper->OriginalUserData;
-        int res = wrapper->OriginalCallback(data);
-        data->UserData = wrapper;
-        return res;
-    }
-    return 0;
-}
-
-// Decide whether the duration-suggestions popup should open this frame (down-arrow while active,
-// or first activation with an empty buffer). Updates lastActiveId tracking. Call right after the
-// InputText so the IsItemActive queries refer to it.
-bool ComputeDurationPopupShouldOpen(const char* buf, ImGuiID currentId, ImGuiID& lastActiveId) {
-    bool shouldOpen = false;
-    if (ImGui::IsItemActive() && ImGui::IsKeyPressed(ImGuiKey_DownArrow)) {
-        shouldOpen = true;
-    }
-    if (ImGui::IsItemActive()) {
-        if (lastActiveId != currentId) {
-            lastActiveId = currentId;
-            if (buf[0] == '\0') {
-                shouldOpen = true;
-            }
-        }
-    } else {
-        if (lastActiveId == currentId) {
-            lastActiveId = 0;
-        }
-    }
-    return shouldOpen;
-}
-
-// Render the duration-suggestions selectable popup (BeginPopup/EndPopup whole). On a pick,
-// copies the value into buf and arms the reposition/selected-from-popup flags.
-void DrawDurationSuggestionsPopup(char* buf, size_t bufSize, bool* outManuallyEdited, bool& needRepositionAndFocus,
-                                  bool& valueSelectedFromPopup, bool requestClose) {
-    if (ImGui::BeginPopup("duration_suggestions")) {
-        if (requestClose) {
-            // Type-to-edit fired: the user is editing the text directly, so close the suggestions.
-            ImGui::CloseCurrentPopup();
-            ImGui::EndPopup();
-            return;
-        }
-        std::vector<std::string> suggestions = LoadDurationSuggestions();
-
-        for (size_t i = 0; i < suggestions.size(); ++i) {
-            const auto& item = suggestions[i];
-            if (ImGui::Selectable(item.c_str())) {
-                std::strncpy(buf, item.c_str(), bufSize - 1);
-                buf[bufSize - 1] = '\0';
-                if (outManuallyEdited) {
-                    *outManuallyEdited = true;
-                }
-                needRepositionAndFocus = true;
-                valueSelectedFromPopup = true;
-                ImGui::CloseCurrentPopup();
-            }
-        }
-
-        ImGui::EndPopup();
-    }
-}
-
 } // namespace
-
-// External linkage: the worklog dialog TU uses it too (declared, with its defaults, in TicketFieldEditor_detail.h).
-bool DrawDurationFieldWithSuggestions(const char* label, char* buf, size_t bufSize, ImGuiInputTextFlags flags,
-                                      ImGuiInputTextCallback callback, void* callbackUserData, bool* outManuallyEdited,
-                                      bool forceOpenPopup, bool* outExplicitSubmit, bool typeToEditFocus) {
-    bool submitted = false;
-    ImGui::PushID(label);
-
-    // Resolve per-widget state using ImGuiStorage
-    ImGuiStorage* storage = ImGui::GetStateStorage();
-    ImGuiID needFocusKey = ImGui::GetID("##needRepositionAndFocus");
-    ImGuiID lastActiveIdKey = ImGui::GetID("##lastActiveId");
-
-    bool needRepositionAndFocus = storage->GetInt(needFocusKey, 0) != 0;
-    ImGuiID lastActiveId = static_cast<ImGuiID>(storage->GetInt(lastActiveIdKey, 0));
-    ImGuiID selectedFromPopupKey = ImGui::GetID("##valueSelectedFromPopup");
-    bool valueSelectedFromPopup = storage->GetInt(selectedFromPopupKey, 0) != 0;
-    ImGuiID popupOpenKey = ImGui::GetID("##popupWasOpen");
-    bool popupWasOpen = storage->GetInt(popupOpenKey, 0) != 0;
-
-    float totalWidth = ImGui::GetContentRegionAvail().x;
-    float inputWidth = totalWidth - 26.0f;
-
-    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(2.0f, 0.0f));
-    ImGui::SetNextItemWidth(inputWidth);
-
-    if (forceOpenPopup) {
-        // New edit session for this cell: drop the per-cell flags a previous session may have left
-        // armed (e.g. Escape after a suggestion pick) so a stale focus-return or a spurious
-        // popupJustClosed cannot leak into this session's first frame.
-        needRepositionAndFocus = false;
-        valueSelectedFromPopup = false;
-        popupWasOpen = false;
-        ImGui::OpenPopup("duration_suggestions");
-    }
-
-    if (needRepositionAndFocus) {
-        ImGui::SetKeyboardFocusHere();
-    }
-
-    // Type-to-edit (estimate-edit-ux): when this editor is the grid's active edit target but the
-    // suggestions popup holds keyboard focus (popup focus clears the parent ActiveId), a printable
-    // keystroke would be dropped. SetKeyboardFocusHere() alone cannot save it: it is a nav-move
-    // applied NEXT frame, io.InputQueueCharacters is cleared at EndFrame, and on the activation
-    // frame the nav-requested activation makes InputText skip insertion and clear the queue. So
-    // splice the queued printable chars straight into buf now (the focus request is for focus
-    // only) and arm needRepositionAndFocus so the existing CallbackAlways caret-to-end machinery
-    // places the cursor once the input activates.
-    bool typeToEditClosePopup = false;
-    if (typeToEditFocus) {
-        ImGuiIO& io = ImGui::GetIO();
-        bool hasPrintableQueuedChar = false;
-        for (int i = 0; i < io.InputQueueCharacters.Size; ++i) {
-            if (TicketFieldEditorDurationPopupPure::IsPrintableTypedChar(
-                    static_cast<unsigned int>(io.InputQueueCharacters[i]))) {
-                hasPrintableQueuedChar = true;
-                break;
-            }
-        }
-        if (TicketFieldEditorDurationPopupPure::ShouldPullFocusForTypedChar(
-                ImGui::GetActiveID() != 0, needRepositionAndFocus, hasPrintableQueuedChar)) {
-            if (TicketFieldEditorDurationPopupPure::SpliceTypedCharsIntoBuf(
-                    io.InputQueueCharacters.Data, io.InputQueueCharacters.Size, buf, bufSize)) {
-                if (outManuallyEdited) {
-                    *outManuallyEdited = true;
-                }
-                needRepositionAndFocus = true;
-                typeToEditClosePopup = true;       // user is typing into the field → close the suggestions dropdown
-                io.InputQueueCharacters.resize(0); // consumed — nothing else may double-insert them
-            }
-            ImGui::SetKeyboardFocusHere();
-        }
-    }
-
-    DurationCallbackWrapperData wrapperData;
-    wrapperData.OriginalCallback = callback;
-    wrapperData.OriginalUserData = callbackUserData;
-    wrapperData.NeedRepositionAndFocus = &needRepositionAndFocus;
-
-    bool deactivated = false;
-    if (ImGui::InputText("##duration_input", buf, bufSize,
-                         flags | ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackAlways,
-                         DurationInputTextCallback, &wrapperData)) {
-        submitted = true;
-        if (outManuallyEdited) {
-            *outManuallyEdited = true;
-        }
-    }
-    // IsItemDeactivated (not ...AfterEdit): a focus-loss must END the edit session even when the
-    // value was not modified — otherwise opening an existing duration value and clicking a DIFFERENT
-    // cell without changing it leaves the editor stuck open (...AfterEdit fires only after a real
-    // edit). The popupIsOpen guard on finalDeactivated below keeps the popup-open frame (where the
-    // input deactivates as the popup takes focus) from being treated as an edit-end; the dirty check
-    // in the caller keeps an unchanged value from PUTing.
-    deactivated = ImGui::IsItemDeactivated();
-    if (deactivated && valueSelectedFromPopup) {
-        valueSelectedFromPopup = false;
-    }
-    // Captured here so the queries refer to the InputText (the ▼ button redefines "last item"
-    // below). Used by the popup-close refocus-vs-commit decision after the popup is drawn.
-    const bool inputActiveNow = ImGui::IsItemActive();
-    const bool inputHoveredNow = ImGui::IsItemHovered();
-    // IsItemHovered() reads false on the popup-close frame even when the mouse is over the input
-    // (the closing popup suppresses parent-window hover that frame), so the popup-close decision
-    // below additionally uses a GEOMETRIC mouse-over-rect test. Capture the input's rect now,
-    // before the ▼ button redefines "last item".
-    const ImVec2 inputRectMin = ImGui::GetItemRectMin();
-    const ImVec2 inputRectMax = ImGui::GetItemRectMax();
-
-    ImGuiID currentId = ImGui::GetID("##duration_input");
-
-    if (ComputeDurationPopupShouldOpen(buf, currentId, lastActiveId)) {
-        ImGui::OpenPopup("duration_suggestions");
-    }
-
-    ImGui::SameLine();
-    bool buttonClicked = ImGui::Button("▼", ImVec2(24.0f, 0.0f));
-    bool buttonHovered = ImGui::IsItemHovered();
-    if (buttonClicked) {
-        ImGui::OpenPopup("duration_suggestions");
-    }
-    ImGui::PopStyleVar();
-
-    bool popupIsOpen = ImGui::IsPopupOpen("duration_suggestions");
-
-    // Suggestions popup
-    DrawDurationSuggestionsPopup(buf, bufSize, outManuallyEdited, needRepositionAndFocus, valueSelectedFromPopup,
-                                 typeToEditClosePopup);
-
-    bool popupJustClosed = popupWasOpen && !popupIsOpen;
-
-    bool finalDeactivated = false;
-    if (deactivated) {
-        if (!buttonHovered && !popupIsOpen) {
-            finalDeactivated = true;
-        }
-    }
-    // A popup-close caused by a click landing back on the input itself is a refocus-for-editing
-    // (empty buffer: keep editing — no spurious empty-value commit; existing value: caret into the
-    // text), never a commit-deactivation. When the popup-close ate the click (input hovered but
-    // not re-activated), arm the focus-return so the input regains keyboard focus next frame.
-    // Geometric mouse-over-input test — reliable on the popup-close frame where IsItemHovered() is
-    // suppressed by the closing popup. clip=false so the popup's clip rect can't hide the input.
-    const bool mouseOverInput = inputHoveredNow || ImGui::IsMouseHoveringRect(inputRectMin, inputRectMax, false);
-    if (TicketFieldEditorDurationPopupPure::ShouldFinalizeOnPopupClose(popupJustClosed, needRepositionAndFocus,
-                                                                       inputActiveNow, mouseOverInput)) {
-        finalDeactivated = true;
-    } else if (TicketFieldEditorDurationPopupPure::ShouldRearmFocusOnPopupClose(popupJustClosed, needRepositionAndFocus,
-                                                                                mouseOverInput, inputActiveNow)) {
-        needRepositionAndFocus = true;
-    }
-
-    storage->SetInt(popupOpenKey, popupIsOpen ? 1 : 0);
-    storage->SetInt(selectedFromPopupKey, valueSelectedFromPopup ? 1 : 0);
-    // Store updated state back to ImGuiStorage
-    storage->SetInt(needFocusKey, needRepositionAndFocus ? 1 : 0);
-    storage->SetInt(lastActiveIdKey, static_cast<int>(lastActiveId));
-
-    ImGui::PopID();
-    // Report the explicit-Enter submit separately from the combined return so callers can
-    // distinguish a true submit from a focus-loss deactivation (mobile commit policy, WS4 item 16).
-    if (outExplicitSubmit) {
-        *outExplicitSubmit = submitted;
-    }
-    return submitted || finalDeactivated;
-}
-
-void RequestDurationFieldRefocus(const char* label) {
-    ImGui::PushID(label);
-    ImGui::GetStateStorage()->SetInt(ImGui::GetID("##needRepositionAndFocus"), 1);
-    ImGui::PopID();
-}
 
 smatchet::components::ComponentOptionsPick
 smatchet::components::PickProjectComponents(AppController& app, const std::string& projectKey,
@@ -471,10 +169,15 @@ PendingFieldEdit MakeEdit(const std::string& issueId, const TrackerField& field,
     return edit;
 }
 
+} // namespace
+
+// External linkage: the inline text editor TU queues its edits through it too (TicketFieldEditor_detail.h).
 void QueueEdit(const std::string& issueId, const TrackerField& field, const std::vector<std::string>& values,
                std::vector<PendingFieldEdit>& pendingEdits, const std::string& originalValue) {
     pendingEdits.push_back(MakeEdit(issueId, field, values, originalValue));
 }
+
+namespace {
 
 // A tick in a cell's open tick-box dropdown: collected until it closes (GridListEdit.h). The pane is latched here,
 // because the edit may leave after the pane switched its tracker.
@@ -529,249 +232,6 @@ void DrawClippedPreviewTooltip(bool tooltipsEnabled, const char* previewCStr, fl
     ImGui::EndTooltip();
 }
 
-// Where the active cell goes after an inline editor ended on a key: Enter down, Shift+Enter up, Tab right, Shift+Tab
-// left. Ctrl+Enter is the apply-to-selection chord, so it moves nothing.
-GridEditExit EditExitForKey(bool tabPressed) {
-    const bool shift = ImGuiEffectiveKeyShift();
-    if (tabPressed) {
-        return shift ? GridEditExit::Left : GridEditExit::Right;
-    }
-    if (ImGuiEffectiveKeyCtrl()) {
-        return GridEditExit::None;
-    }
-    return shift ? GridEditExit::Up : GridEditExit::Down;
-}
-
-// Tab in the active single-line editor ends the edit like Enter does (the cell moves right, Shift+Tab left). The
-// editor claims Tab while it is the active item, so ImGui's own nav does not tab focus out of the cell first. Call it
-// right after the editor's item.
-bool InlineEditTabPressed(bool editJustStarted) {
-    const bool pressed = !editJustStarted && ImGui::IsItemActive() && !ImGui::GetIO().KeyCtrl &&
-                         ImGui::IsKeyPressed(ImGuiKey_Tab, false);
-    ImGui::SetItemKeyOwner(ImGuiKey_Tab);
-    return pressed;
-}
-
-// The last save of this cell was rejected: the editor opens on the value the user typed, with the tracker's message
-// under it, so the value is fixed rather than retyped (#31). A typed character that opened the editor (type-to-edit)
-// is the user's newer input and is kept. A rejected value too long for the inline buffer is not seeded cut short
-// (committing it would drop the end of the text, #2600): the editor keeps the live value and still shows the message.
-void SeedFromRejectedValue(const CachedTicket& ticket, const TrackerField& field, SpreadsheetState& state,
-                           bool editJustStarted) {
-    if (!editJustStarted || state.CellRejectedValue == nullptr ||
-        state.EditInitialValue != std::string(state.EditBuffer)) {
-        return;
-    }
-    const std::string& rejected = *state.CellRejectedValue;
-    if (!TicketFieldEditorCommitPolicyPure::SeedRejectedValueIfFits(rejected.data(), rejected.size(), state.EditBuffer,
-                                                                    sizeof(state.EditBuffer))) {
-        LOG_DEBUG("Rejected value for field %s (%zu bytes) exceeds the inline editor buffer; keeping the live value",
-                  field.Id.c_str(), rejected.size());
-    } else {
-        state.EditRejectedSeed = rejected;
-    }
-    state.EditRejectedMessage = state.CellRejectedMessage != nullptr ? *state.CellRejectedMessage : std::string();
-    state.EditRejectedIssueId = ticket.id;
-    state.EditRejectedFieldId = field.Id;
-}
-
-// The tracker's reason for the rejected value, under the field (the duration widget draws its own box).
-void DrawRejectedMessage(const SpreadsheetState& state, bool escapePressed, bool isDuration, const ImVec2& durationMin,
-                         const ImVec2& durationMax) {
-    if (state.EditRejectedMessage.empty() || escapePressed) {
-        return;
-    }
-    const ImVec2 inputMin = isDuration ? durationMin : ImGui::GetItemRectMin();
-    const ImVec2 inputMax = isDuration ? durationMax : ImGui::GetItemRectMax();
-    smatchet::ui::DrawInlineTextErrorBelowRect(state.EditRejectedMessage, inputMin, inputMax);
-}
-
-// How the inline editor's frame ended, as the key and focus handling above read it.
-struct InlineEditEnd {
-    bool ExplicitSubmit = false;
-    bool Deactivated = false;
-    bool ValueChanged = false;
-    bool Escape = false;
-    bool LoadedTruncated = false;
-    bool ApplyToSelection = false; ///< Ctrl+Enter
-    bool JustStarted = false;
-    GridEditExit ExitAfter = GridEditExit::None;
-};
-
-// Commits, cancels or ends the edit. Ctrl+Enter writes nothing here: it leaves the value as a bulk command, which the
-// grid runs for the selected rows (the edited one included), so an unchanged value is applied to them too.
-void ConcludeInlineEdit(const std::string& issueId, const TrackerField& field, SpreadsheetState& state,
-                        std::vector<PendingFieldEdit>& pendingEdits, const std::string& originalValue,
-                        const InlineEditEnd& end) {
-    if (end.Escape) {
-        state.ClearEditing(); // cancel — never PUT
-    } else if (end.ApplyToSelection && !end.LoadedTruncated) {
-        state.BulkCommand = GridBulkCommand::ApplyValue;
-        state.BulkIssueId = issueId;
-        state.BulkFieldId = field.Id;
-        state.BulkValue = state.EditBuffer;
-        state.ClearEditing();
-    } else if (!end.LoadedTruncated && ShouldCommitInlineFieldEdit(end.ExplicitSubmit, end.Deactivated,
-                                                                   SmatchetTouchEdit::TouchBuild(), end.ValueChanged)) {
-        QueueEdit(issueId, field, {state.EditBuffer}, pendingEdits, originalValue);
-        state.ClearEditing();
-        state.PendingEditExit = end.ExitAfter;
-    } else if (ShouldEndInlineEdit(end.Escape, end.ExplicitSubmit, end.Deactivated)) {
-        state.ClearEditing(); // ended without a PUT (unchanged value, a too-long value, or mobile focus-loss)
-        state.PendingEditExit = end.ExitAfter;
-    } else if (end.JustStarted) {
-        state.EditJustStarted = false;
-    }
-}
-
-// A text field discards the queued characters on the frame it activates, so those typed before then would be lost: the
-// frame the cell opens, and the next one when a focus request lands. They go into the buffer instead. Over an
-// Enter-opened value, which is about to be selected whole, they replace it as they would a selection.
-void TakeCharactersBeforeActivation(SpreadsheetState& state) {
-    ImGuiIO& io = ImGui::GetIO();
-    if (ImGui::GetActiveID() != 0 || io.KeyCtrl != io.KeyAlt) {
-        return;
-    }
-    const auto printable = [](ImWchar c) {
-        return TicketFieldEditorDurationPopupPure::IsPrintableTypedChar(static_cast<unsigned int>(c));
-    };
-    if (std::none_of(io.InputQueueCharacters.begin(), io.InputQueueCharacters.end(), printable)) {
-        return;
-    }
-    if (state.PendingGridInputTextSelectAll) {
-        state.EditBuffer[0] = '\0';
-        state.PendingGridInputTextSelectAll = false;
-    }
-    TicketFieldEditorDurationPopupPure::SpliceTypedCharsIntoBuf(
-        io.InputQueueCharacters.Data, io.InputQueueCharacters.Size, state.EditBuffer, sizeof(state.EditBuffer));
-    state.PendingGridInputTextDeselect = true; // the caret goes to the end, after what was typed
-    io.InputQueueCharacters.resize(0);         // taken: nothing else may insert them a second time
-}
-
-// Draws the active inline single-line text editor for a non-ADF text cell and commits / cancels
-// the edit. Extracted from RenderTextEditor's editing branch; behaviour byte-identical (duration
-// fields route through the suggestion widget, plain fields through InputText). Caller has already
-// verified state.IsEditingField(ticket.id, field.Id) for a non-ADF field.
-void RenderTextInlineEdit(const CachedTicket& ticket, const TrackerField& field, SpreadsheetState& state,
-                          std::vector<PendingFieldEdit>& pendingEdits) {
-    const bool editJustStarted = state.EditJustStarted;
-    const bool isDuration = IsTimeDurationField(field.Id);
-    SeedFromRejectedValue(ticket, field, state, editJustStarted);
-    bool explicitSubmit = false;
-    bool deactivated = false;
-    bool tabPressed = false;
-
-    // The duration field's own rectangle: the widget ends in a "▼" button, so the error is placed from this.
-    ImVec2 durationRectMin(0.0f, 0.0f);
-    ImVec2 durationRectMax(0.0f, 0.0f);
-
-    if (isDuration) {
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        if (editJustStarted) {
-            ImGui::SetKeyboardFocusHere();
-        }
-        durationRectMin = ImGui::GetCursorScreenPos();
-        durationRectMax =
-            ImVec2(durationRectMin.x + ImGui::GetContentRegionAvail().x, durationRectMin.y + ImGui::GetFrameHeight());
-        EditCbUser cbUser{&state};
-        const bool committedOrDeactivated = DrawDurationFieldWithSuggestions(
-            "##textedit_duration", state.EditBuffer, sizeof(state.EditBuffer), ImGuiInputTextFlags_CallbackAlways,
-            InputTextCallback_ClearSelectOnEditOpen, static_cast<void*>(&cbUser), nullptr, editJustStarted,
-            &explicitSubmit, /*typeToEditFocus=*/true);
-        // The duration widget folds explicit-Enter and its internal focus-loss (finalDeactivated)
-        // into one return and reports the Enter separately via outExplicitSubmit; the residual is
-        // the focus-loss. The widget's last sub-item is the popup/button, so a top-level
-        // IsItemDeactivated() here would not refer to the duration field — derive it.
-        deactivated = committedOrDeactivated && !explicitSubmit;
-    } else {
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        if (editJustStarted) {
-            ImGui::SetKeyboardFocusHere();
-        }
-        TakeCharactersBeforeActivation(state);
-        EditCbUser cbUser{&state};
-        explicitSubmit = ImGui::InputText("##textedit", state.EditBuffer, sizeof(state.EditBuffer),
-                                          ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackAlways,
-                                          InputTextCallback_ClearSelectOnEditOpen, static_cast<void*>(&cbUser));
-        // IsItemDeactivated (not ...AfterEdit): a focus-loss ENDS the edit session even when the
-        // value was not modified, so clicking another cell after merely refocusing closes the
-        // editor. The dirty check below ensures an unchanged value still never PUTs.
-        deactivated = !editJustStarted && ImGui::IsItemDeactivated();
-        tabPressed = InlineEditTabPressed(editJustStarted);
-        explicitSubmit = explicitSubmit || tabPressed;
-    }
-    const GridEditExit exitAfter = explicitSubmit ? EditExitForKey(tabPressed) : GridEditExit::None;
-
-    const bool escapePressed = ImGui::IsKeyPressed(ImGuiKey_Escape);
-    DrawRejectedMessage(state, escapePressed, isDuration, durationRectMin, durationRectMax);
-    // A typed duration is read the tolerant way ("1.5h", "90 m", "1:30"); one that does not read is explained
-    // under the field while the user types and is never committed (#38). An untouched value is left alone: a
-    // tracker figure this reader cannot parse is not the user's typo.
-    const bool durationEdited = isDuration && state.EditInitialValue != std::string(state.EditBuffer);
-    const TrackerParseExplain::DurationParse typedDuration =
-        durationEdited
-            ? TrackerParseExplain::ParseDurationInput(state.EditBuffer, TrackerParseExplain::BareNumberUnit::Minutes)
-            : TrackerParseExplain::DurationParse();
-    const bool durationUnreadable = durationEdited && !typedDuration.Ok && !typedDuration.Empty;
-    if (durationUnreadable) {
-        smatchet::ui::DrawInlineParseErrorBelowRect(typedDuration.Message, durationRectMin, durationRectMax);
-    }
-    const std::string originalValue = ticket.GetFieldValue(field.Id);
-    // Dirty check against the buffer's start content (state.EditInitialValue) — the value as loaded
-    // when the edit opened — NOT the live field value. They are the same today (both GetFieldValue),
-    // but a background grid refresh / sync can mutate the field's stored value mid-edit; comparing
-    // the buffer against the live value would then read an untouched edit as dirty and fire a
-    // spurious PUT. EditInitialValue is captured once at edit-start, so the dirty verdict reflects
-    // only what the USER typed, never an out-of-band store change.
-    // A reseeded rejected value differs from that baseline without a keystroke: a click away does not send it again,
-    // Enter and Tab do.
-    const bool untouchedRejected =
-        !explicitSubmit && !state.EditRejectedSeed.empty() && state.EditRejectedSeed == state.EditBuffer;
-    bool valueChanged = !untouchedRejected && state.EditInitialValue != std::string(state.EditBuffer);
-    if (isDuration && !escapePressed && (explicitSubmit || deactivated) && valueChanged) {
-        if (durationUnreadable) {
-            if (explicitSubmit) {
-                // Enter on text that does not read: stay in the field with the explanation under it.
-                RequestDurationFieldRefocus("##textedit_duration");
-                return;
-            }
-            // Focus left the cell: the caret cannot be kept, so say why nothing was saved.
-            SmatchetToastManager::Instance().Push(
-                SmatchetLocalization::T("field_editor.duration_not_saved", "Time not saved"),
-                (field.Name.empty() ? field.Id : field.Name) + ": " +
-                    TrackerParseExplain::DescribeParseMessage(typedDuration.Message),
-                ToastType::Warning);
-            state.ClearEditing();
-            return;
-        }
-        if (typedDuration.Ok && typedDuration.Canonical.size() < sizeof(state.EditBuffer)) {
-            // Commit the spelling the tracker and the sort already understand: "90 m" becomes "1h 30m".
-            std::memcpy(state.EditBuffer, typedDuration.Canonical.c_str(), typedDuration.Canonical.size() + 1);
-            valueChanged = state.EditInitialValue != std::string(state.EditBuffer);
-        }
-    }
-    // DR23: if the stored value was longer than EditBuffer it was truncated on seed. Committing the
-    // truncated copy would silently overwrite the field, destroying the untruncated tail — refuse the
-    // commit (the value stays intact) and warn. The single-line inline cap stays; edit long values in
-    // the long-text modal, which loads the full document.
-    const bool loadedTruncated = InlineEditLoadedTruncated(originalValue.size(), sizeof(state.EditBuffer));
-    if (loadedTruncated && ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("%s", SmatchetLocalization::T("field_editor.inline_too_long",
-                                                        "Value too long to edit inline — the change will not be "
-                                                        "saved (it would truncate the field). Edit it elsewhere."));
-    }
-    InlineEditEnd end;
-    end.ExplicitSubmit = explicitSubmit;
-    end.Deactivated = deactivated;
-    end.ValueChanged = valueChanged;
-    end.Escape = escapePressed;
-    end.LoadedTruncated = loadedTruncated;
-    end.ApplyToSelection = explicitSubmit && !tabPressed && ImGuiEffectiveKeyCtrl();
-    end.JustStarted = editJustStarted;
-    end.ExitAfter = exitAfter;
-    ConcludeInlineEdit(ticket.id, field, state, pendingEdits, originalValue, end);
-}
-
 // Draws the hover preview tooltip for a display-mode text cell. Description-like fields render
 // markdown (ADF rich value to markdown), callstack fields use the semantic tokenizer, and other
 // fields fall back to plain wrapped text. Lifted verbatim from the text editor's tooltip block.
@@ -823,7 +283,7 @@ void RenderTextEditor(AppController& app, const CachedTicket& ticket, const Trac
     // (ticket.id + field.Id on the ImGui ID stack). Literal short labels below stay collision-free.
 
     // ADF / long-text fields (Jira description/environment, Plane description, custom textarea/wiki-renderer
-    // fields) are too constrained by the inline 512-byte single-line InputText. Route them through the modal
+    // fields) are too constrained by the single-line inline editor. Route them through the modal
     // editor singleton: the cell stays in display mode, the modal owns the lifecycle. v1: plain-text round-trip.
     // v2 (see docs/plans/rich-text-editing-v2-remaining.md) layers Markdown <-> ADF/HTML fidelity on top.
     if (TrackerFieldPayload::FieldUsesAdfDocument(field)) {
@@ -1189,22 +649,6 @@ void RenderCascadingSelectEditor(const AppController& app, const CachedTicket& t
     DrawClippedPreviewTooltip(tooltipsEnabled, preview.c_str(), comboAvailBefore);
 }
 
-} // namespace
-
-#if defined(SMATCHET_BUILD_UI_TESTS)
-// Test-only external-linkage forwarder for the bucket-E inline-edit commit/cancel test
-// (tests/ui/duration_inline_edit_commit.test.cpp). RenderTextInlineEdit lives in the anonymous
-// namespace above (its helpers — QueueEdit, DrawDurationFieldWithSuggestions, the Should* policy
-// calls — are all anon-scoped), so the engine test cannot call it directly. Anon-namespace names
-// are still visible at file scope in the rest of this TU, so this file-scope forwarder can reach
-// it. Declared in TicketFieldEditor_detail.h; compiled only in the SMATCHET_BUILD_UI_TESTS build.
-void SmatchetTest_RenderTextInlineEdit(const CachedTicket& ticket, const TrackerField& field, SpreadsheetState& state,
-                                       std::vector<PendingFieldEdit>& pendingEdits) {
-    RenderTextInlineEdit(ticket, field, state, pendingEdits);
-}
-#endif // SMATCHET_BUILD_UI_TESTS
-
-namespace {
 /// RAII helper that pushes ticket.id + field-id onto the ImGui ID stack at cell entry, popping on
 /// scope exit. Every widget inside RenderFieldCell (and the editors it dispatches to) inherits a
 /// cell-unique ID without each call site re-allocating a "##TextCell_<ticket>_<field>" string.
@@ -1240,10 +684,9 @@ struct CellIdScope {
 // value. Dropdown cells (single / multi select, cascading, labels) arm the popup, which opens on its next draw, and a
 // typed character is handed to the dropdown's filter. Date cells open their picker.
 // A typed seed counts as newer input than a value the tracker rejected: the editor opens on the live value plus the
-// seed, not on the rejected value (SeedFromRejectedValue reseeds only an untouched buffer). When the value plus the
-// seed does not fit the 511-byte edit buffer, the seed is dropped and F2 opens on the value alone; that limit is
-// accepted.
-// A request for another cell stays for it; the caller drops what no cell took.
+// seed, not on the rejected value (SeedFromRejectedValue reseeds only an untouched buffer). A duration cell edits in a
+// fixed buffer: a value plus seed too long for it drops the seed and F2 opens on the value alone. Text has no such
+// limit. A request for another cell stays for it; the caller drops what no cell took.
 void StartEditFromKey(const CachedTicket& ticket, const TicketGridColumn& column, const TrackerField& field,
                       const std::string& currentValue, SpreadsheetState& state) {
     if (state.KeyEditIssueId != ticket.id || state.KeyEditFieldId != column.FieldId) {
@@ -1257,10 +700,9 @@ void StartEditFromKey(const CachedTicket& ticket, const TicketGridColumn& column
         if (kind == GridEditStart::Typed && !TrackerFieldPayload::FieldUsesAdfDocument(field)) {
             state.StartEditingFieldWithText(ticket.id, field.Id, currentValue, seed);
         } else if (kind == GridEditStart::CaretAtEnd && !seed.empty() &&
-                   currentValue.size() + seed.size() < sizeof(state.EditBuffer) &&
+                   (!IsTimeDurationField(field.Id) || currentValue.size() + seed.size() < sizeof(state.EditBuffer)) &&
                    !TrackerFieldPayload::FieldUsesAdfDocument(field)) {
-            // F2 then a typed character: the text is appended and the caret stays at the end. Only when the whole
-            // result fits the buffer, so a cut never splits a UTF-8 sequence of the seed.
+            // F2 then a typed character: the text is appended and the caret stays at the end.
             state.StartEditingFieldWithText(ticket.id, field.Id, currentValue, currentValue + seed);
             state.PendingGridInputTextDeselect = true;
             state.PendingGridInputTextSelectAll = false;
@@ -1476,7 +918,7 @@ bool TicketFieldEditor::DispatchEditorByPlan(
             return true;
         }
         TrackerLabelsEditor::RenderLabelsFieldEditor(
-            app, ticket, *field, currentValue, ResolveDrawingPaneDisplayValue(app, field->Id, field, currentValue),
+            app, app, ticket, *field, currentValue, ResolveDrawingPaneDisplayValue(app, field->Id, field, currentValue),
             [&](const std::string& issueId, const TrackerField& fld, const std::vector<std::string>& values) {
                 CollectListEdit(app, state, issueId, fld, values, currentValue);
             },

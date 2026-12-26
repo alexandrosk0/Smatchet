@@ -301,3 +301,17 @@ TEST_CASE("History: the newest bulk entry is found under newer single edits, wit
     CHECK_FALSE(h.StepPending(9999));
     CHECK(h.StepIssueCount(9999) == 0);
 }
+
+TEST_CASE("History: a step has a bulk edit when any entry of its group is one") {
+    History h;
+    Entry bulkEntry = One("p", "A-1", "a", "b");
+    bulkEntry.BulkJobId = 7;
+    h.BeginGroup();
+    h.Push(std::move(bulkEntry));
+    const std::uint64_t mixed = h.Push(One("p", "A-2", "c", "d"));
+    h.EndGroup();
+    const std::uint64_t alone = h.Push(One("p", "A-3", "e", "f"));
+    CHECK(h.StepHasBulk(mixed));
+    CHECK_FALSE(h.StepHasBulk(alone));
+    CHECK_FALSE(h.StepHasBulk(9999));
+}

@@ -933,7 +933,7 @@ void RegisterNewIssueDraftRowKeptDraftSettled(ImGuiTestEngine* engine) {
         }
         ctx->KeyChars("Created summary");
         ctx->Yield(2);
-        std::vector<char>& desc = g_ui.newIssueDraftEditBufs["description"];
+        std::string& desc = g_ui.newIssueDraftEditBufs["description"];
         IM_CHECK_NO_RET(desc.size() > 3);
         desc[0] = static_cast<char>(0xC3);
         desc[1] = '(';

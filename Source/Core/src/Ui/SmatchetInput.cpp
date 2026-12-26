@@ -9,6 +9,8 @@
 #include "Ui/DialogKeysPure.h"
 #include "Ui/SmatchetInputPure.h"
 #include "Ui/SmatchetSecretInput.h" // SmatchetTextInputCommittedWithEnter
+#include "Ui/SmatchetToast.h"
+#include "Ui/TextCapPure.h"
 
 #include "imgui.h"
 #include "imgui_internal.h" // ClearActiveID, InputTextEx, ImHashStr, ImGuiLastItemData, MovingWindow
@@ -16,6 +18,7 @@
 #include <algorithm>
 #include <climits>
 #include <cstddef>
+#include <cstdio>
 #include <string>
 
 namespace SmatchetInput {
@@ -124,7 +127,106 @@ std::size_t BoundedLength(const char* buf, std::size_t bufSize) {
     return n;
 }
 
+// One frame of a growing field: the string it grows, the length it may keep (CharsToKeep), and the caller's own
+// callback.
+struct GrowingEdit {
+    std::string* Value;
+    std::size_t CharsBefore;
+    bool Cut;
+    ImGuiInputTextCallback Next;
+    void* NextUserData;
+};
+
+// The limit is applied in CallbackAlways, not in the resize event: ImGui keeps its own copy of the text while the field
+// is active, and only an edit made through the callback data changes that copy too.
+int GrowingCallback(ImGuiInputTextCallbackData* data) {
+    auto* edit = static_cast<GrowingEdit*>(data->UserData);
+    if (data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
+        data->Buf = ti::GrowStringForEdit(*edit->Value, data->BufTextLen);
+        return 0;
+    }
+    if (data->EventFlag != ImGuiInputTextFlags_CallbackAlways) {
+        return 0;
+    }
+    const ti::TextCut cut =
+        ti::OverflowCut(data->Buf, static_cast<std::size_t>(data->BufTextLen),
+                        static_cast<std::size_t>(data->CursorPos), edit->CharsBefore, ti::kMaxFieldChars);
+    if (cut.Count != 0) {
+        data->DeleteChars(static_cast<int>(cut.Pos), static_cast<int>(cut.Count));
+        edit->Cut = true;
+    }
+    if (edit->Next == nullptr) {
+        return 0;
+    }
+    data->UserData = edit->NextUserData;
+    const int result = edit->Next(data);
+    data->UserData = edit;
+    return result;
+}
+
+void AnnounceCut() {
+    const char* title = SmatchetLocalization::T("input.text_limit_title", "Text limit reached");
+    char message[256];
+    std::snprintf(message, sizeof(message),
+                  SmatchetLocalization::T("input.text_limit_message",
+                                          "This field takes up to %d characters. The rest was left out."),
+                  static_cast<int>(ti::kMaxFieldChars));
+    if (!SmatchetToastManager::Instance().HasLive(title, message)) {
+        SmatchetToastManager::Instance().Push(title, message, ToastType::Warning);
+    }
+}
+
+// How many characters the field may keep although they are past the cap: what it held when the caret entered, so
+// deleting from a long value and undoing that gives it back whole. 0 for a value within the cap.
+std::size_t CharsToKeep(ImGuiID id, const std::string& value) {
+    const std::size_t now = ti::CountCodePointsPast(value.c_str(), value.size(), ti::kMaxFieldChars);
+    ImGuiStorage* storage = ImGui::GetStateStorage();
+    const ImGuiID key = ImHashStr("##chars_at_start", 0, id);
+    if (ImGui::GetActiveID() == id) {
+        return (std::max)(now, static_cast<std::size_t>(storage->GetInt(key, 0)));
+    }
+    storage->SetInt(key, static_cast<int>((std::min)(now, kMaxShownBytes)));
+    return now;
+}
+
+// The frame every growing field shares; `draw` calls the ImGui widget with the buffer, its size, the flags, the
+// callback and its user data.
+template <typename DrawFn>
+bool DrawGrowingField(const char* shownLabel, std::string& value, ImGuiInputTextFlags flags,
+                      ImGuiInputTextCallback next, void* nextUserData, DrawFn draw) {
+    const ImGuiID id = ImGui::GetID(shownLabel);
+    // Before the dictated text goes in, so that counts as growth too.
+    GrowingEdit edit = {&value, CharsToKeep(id, value), false, next, nextUserData};
+    const bool dictated = SmatchetLocalizedImGui::TakeDictatedText(id, value);
+    const bool result = draw(StringBuf(value), static_cast<std::size_t>(StringBufSize(value)),
+                             flags | ImGuiInputTextFlags_CallbackResize | ImGuiInputTextFlags_CallbackAlways, &edit);
+    SmatchetLocalizedImGui::HookStringDictationOnLastItem(id);
+    if (edit.Cut) {
+        AnnounceCut();
+    }
+    // With EnterReturnsTrue the result means "submitted", which dictation never is.
+    return result || (dictated && (flags & ImGuiInputTextFlags_EnterReturnsTrue) == 0);
+}
+
 } // namespace
+
+bool GrowingText(const char* label, std::string& value, ImGuiInputTextFlags flags,
+                 ImGuiInputTextCallback alwaysCallback, void* callbackUserData) {
+    const char* shownLabel = SmatchetLocalization::LabelFromSource(label);
+    return DrawGrowingField(shownLabel, value, flags, alwaysCallback, callbackUserData,
+                            [&](char* buf, std::size_t bufSize, ImGuiInputTextFlags allFlags, GrowingEdit* edit) {
+                                return ImGui::InputText(shownLabel, buf, bufSize, allFlags, GrowingCallback, edit);
+                            });
+}
+
+bool GrowingMultiline(const char* label, std::string& value, const ImVec2& size, ImGuiInputTextFlags flags) {
+    const char* shownLabel = SmatchetLocalization::LabelFromSource(label);
+    return DrawGrowingField(shownLabel, value, flags, nullptr, nullptr,
+                            [&](char* buf, std::size_t bufSize, ImGuiInputTextFlags allFlags, GrowingEdit* edit) {
+                                return ImGui::InputTextMultiline(shownLabel, buf, bufSize, size, allFlags,
+                                                                 GrowingCallback, edit);
+                            });
+}
 
 bool InputTextStdString(const char* label, std::string& str, ImGuiInputTextFlags flags) {
     return ImGui::InputText(label, StringBuf(str), static_cast<std::size_t>(StringBufSize(str)),

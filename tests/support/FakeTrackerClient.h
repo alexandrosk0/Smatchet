@@ -506,6 +506,7 @@ class FakeTrackerClient : public ITrackerBackend,
                                                             const std::vector<TrackerField>& /*catalog*/) override {
         ++buildCreatePayloadCalls_;
         lastCreateFieldValues_ = draft.FieldValues;
+        lastCreateParentKey_ = draft.ParentKey;
         if (!buildCreatePayloadOk_) {
             return Result<nlohmann::json, TrackerError>::Err(TrackerErrorInvalidRequest(buildCreatePayloadError_));
         }
@@ -593,6 +594,45 @@ class FakeTrackerClient : public ITrackerBackend,
         }
         return Result<TrackerProjectComponents, TrackerError>::Err(
             TrackerErrorInvalidRequest("no scripted components for project"));
+    }
+
+    // --- ITrackerFieldCatalog label list --------------------------------------------------------
+    Result<std::vector<std::string>, TrackerError> FetchLabels(const TrackerConfig& cfg,
+                                                               const std::string& projectKey) override {
+        RequestedDomainLog::Record(cfg.Domain);
+        if (NetworkDown()) {
+            return Result<std::vector<std::string>, TrackerError>::Err(network_->MakeError());
+        }
+        std::lock_guard<std::mutex> lock(labelListMutex_);
+        fetchLabelsKeys_.push_back(projectKey);
+        if (!labelListError_.empty()) {
+            return Result<std::vector<std::string>, TrackerError>::Err(TrackerErrorTransport(labelListError_));
+        }
+        return Result<std::vector<std::string>, TrackerError>::Ok(labelList_);
+    }
+    bool SupportsLabelList() const override { return labelListSupported_; }
+    bool LabelListIsPerProject() const override { return labelListPerProject_; }
+    /// Makes this tracker one with a label list; `perProject` as LabelListIsPerProject.
+    void SetLabelList(std::vector<std::string> labels, bool perProject) {
+        std::lock_guard<std::mutex> lock(labelListMutex_);
+        labelListSupported_ = true;
+        labelListPerProject_ = perProject;
+        labelList_ = std::move(labels);
+        labelListError_.clear();
+    }
+    /// Back to a tracker without a label list.
+    void ClearLabelList() {
+        std::lock_guard<std::mutex> lock(labelListMutex_);
+        labelListSupported_ = false;
+        labelListError_.clear();
+    }
+    void SetLabelListError(const std::string& error) {
+        std::lock_guard<std::mutex> lock(labelListMutex_);
+        labelListError_ = error;
+    }
+    std::vector<std::string> FetchLabelsKeys() const {
+        std::lock_guard<std::mutex> lock(labelListMutex_);
+        return fetchLabelsKeys_;
     }
 
     Result<std::string, TrackerError> CreateIssue(const nlohmann::json& fields) override {
@@ -964,6 +1004,7 @@ class FakeTrackerClient : public ITrackerBackend,
     std::size_t BuildCreatePayloadCallCount() const { return buildCreatePayloadCalls_; }
     /// Field values of the last draft BuildCreatePayload was given. Read it once that create has settled.
     const std::unordered_map<std::string, std::string>& LastCreateFieldValues() const { return lastCreateFieldValues_; }
+    const std::string& LastCreateParentKey() const { return lastCreateParentKey_; }
     std::size_t BuildUpdatePayloadCallCount() const { return buildUpdatePayloadCalls_; }
     std::size_t BuildFieldPayloadCallCount() const { return buildFieldPayloadCalls_; }
 
@@ -1483,6 +1524,7 @@ class FakeTrackerClient : public ITrackerBackend,
     std::string buildCreatePayloadError_;
     std::size_t buildCreatePayloadCalls_ = 0;
     std::unordered_map<std::string, std::string> lastCreateFieldValues_;
+    std::string lastCreateParentKey_;
 
     bool buildUpdatePayloadOk_ = true;
     nlohmann::json buildUpdatePayloadResult_ = nlohmann::json::object();
@@ -1505,6 +1547,14 @@ class FakeTrackerClient : public ITrackerBackend,
     std::vector<std::string> fetchIssueEditMetaKeys_;
     std::function<void(const std::string&)> fetchIssueEditMetaHook_;
     mutable std::mutex editMetaMutex_; // guards the five editmeta members above
+
+    // FetchLabels: one scripted list + recording.
+    mutable std::mutex labelListMutex_;
+    bool labelListSupported_ = false;
+    bool labelListPerProject_ = false;
+    std::vector<std::string> labelList_;
+    std::string labelListError_;
+    std::vector<std::string> fetchLabelsKeys_;
 
     // FetchProjectComponents — per-project scripted result + recording.
     struct ScriptedComponents {

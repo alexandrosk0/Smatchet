@@ -7,6 +7,7 @@
 // services drive it. The claim is released exactly once however the launch ends (see LaunchClaim.h):
 // the load ran and failed, the launch threw, or the launcher dropped the task unrun (shutdown).
 
+#include "ILookupCache.h"
 #include "LaunchClaim.h"
 #include "Logger.h"
 #include "OfflineFirstPure.h"
@@ -19,6 +20,8 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
+#include <vector>
 
 namespace smatchet {
 namespace offline {
@@ -117,6 +120,37 @@ bool LoadSavedRowsOnce(Deps& deps, StoreLoadLatch& latch, const std::string& bac
         return false;
     }
     return true;
+}
+
+/// Save a list that was just fetched, for LoadSavedRowsOnce in a later session. `serialize()` gives the payload. A
+/// failed save is only logged: the caller already has the live list.
+template <typename Store, typename SerializeFn>
+void SaveFetchedList(Store& store, const std::string& backendKey, const char* kind, const std::string& rowKey,
+                     SerializeFn serialize) {
+    try {
+        store.UpsertLookup(backendKey, kind, rowKey, serialize());
+    } catch (const std::exception& ex) {
+        LOG_WARN("Saving the %s row '%s' failed: %s", kind, rowKey.c_str(), ex.what());
+    }
+}
+
+/// LoadSavedRowsOnce for a service whose rows are lists: each row is offered to `cache` as a list that is not live, so
+/// it never replaces one fetched meanwhile. `parse(payload, list)` false skips the row, and so does a row without a
+/// key. `entryKeyOf(backendKey, rowKey)` gives the cache's own key. `cache` must outlive the worker.
+template <typename Deps, typename Cache, typename Element>
+void LoadSavedListsOnce(Deps& deps, StoreLoadLatch& latch, const std::string& backendKey, const char* kind,
+                        const char* what, Cache& cache, bool (*parse)(const std::string&, std::vector<Element>&),
+                        std::string (*entryKeyOf)(const std::string&, const std::string&)) {
+    LoadSavedRowsOnce(deps, latch, backendKey, kind, what,
+                      [&cache, parse, entryKeyOf](const std::string& key, const std::vector<LookupCacheRow>& rows) {
+                          for (const LookupCacheRow& row : rows) {
+                              std::vector<Element> list;
+                              if (!row.CacheKey.empty() && parse(row.PayloadJson, list)) {
+                                  cache.SeedFromStore(entryKeyOf(key, row.CacheKey),
+                                                      std::make_shared<const std::vector<Element>>(std::move(list)));
+                              }
+                          }
+                      });
 }
 
 } // namespace offline
