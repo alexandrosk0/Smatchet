@@ -16,7 +16,7 @@ The owner asked for the release gate to be implemented gate by gate ("start with
 
 ## Approach
 
-**Fixtures come from the published binaries, on a Windows runner.** A released Smatchet is a Windows executable; this repository's Linux lanes build only a unit-test subset, so no Linux job can run one. `scripts/publish/capture-release-fixtures.py` downloads the published portable zip of a version (or takes a local zip or exe), runs the executable against an empty, isolated user-data directory (`SMATCHET_USER_DATA`) with the Linear fixture backend that ships in release builds (`SMATCHET_TEST_LINEAR_BACKEND_FIXTURE`, read by `AppController::Initialize` at both tags), drives it only through its own command line (`cmd <command> --spawn`), and copies the files that build wrote into a set directory with a `manifest.json` that records how the set was made (asset name and SHA-256, the commands run with their exit codes, the runner image) and what the release build itself reported (ticket ids and summaries from `tickets.list_active`, queued creates from `offline.list_pending`). A new workflow, `.github/workflows/release-fixtures-capture.yml`, runs the script on `windows-latest` for the versions asked for and uploads the sets as an artifact; this session downloads the artifact and commits it unchanged. The script never rewrites a captured file: a set is bytes a release wrote, or it is not committed. Rejected: building the tags from source on Linux (not the shipped binary, and the standalone does not build there), Wine (not installed in the lanes, and not how users run it), and writing the old formats with current code (the fabrication finding 17 is about).
+**Fixtures come from the published binaries, on a Windows runner.** A released Smatchet is a Windows executable; this repository's Linux lanes build only a unit-test subset, so no Linux job can run one. `scripts/publish/capture-release-fixtures.py` downloads the published portable zip of a version (or takes a local zip or exe), runs the executable against an empty, isolated user-data directory (`SMATCHET_USER_DATA`) with the Linear fixture backend that ships in release builds (`SMATCHET_TEST_LINEAR_BACKEND_FIXTURE`, read by `AppController::Initialize` at both tags), holds one hidden instance open (`--ephemeral --mcp-port N`, the way the build's own `cmd --spawn` starts one) and drives it through its local command endpoint, then asks it to quit and requires a clean exit. It copies the files that build wrote into a set directory with a `manifest.json` that records how the set was made (asset name and SHA-256, the commands sent and whether each succeeded, the runner image) and what the set must hold, read from the captured database (tickets, queued creates, row counts, `user_version`). A new workflow, `.github/workflows/release-fixtures-capture.yml`, runs the script on `windows-2022` for the versions asked for and uploads the sets as an artifact; this session downloads the artifact and commits it unchanged. The script never rewrites a captured file: a set is bytes a release wrote, or it is not committed. Rejected: building the tags from source on Linux (not the shipped binary, and the standalone does not build there), Wine (not installed in the lanes, and not how users run it), and writing the old formats with current code (the fabrication finding 17 is about).
 
 **The workflow is also the script's test.** It runs on `workflow_dispatch` (inputs: versions) and on a pull request that changes the script, the workflow, or the capture input. A change to the capture path is therefore exercised against a real published release before it merges, and the release-time hook (below) is one more caller of the same script.
 
@@ -51,15 +51,16 @@ Tests:
 
 Capture and fixtures:
 
-11. `scripts/publish/capture-release-fixtures.py` — new; capture, `--verify`, privacy scan.
+11. `scripts/publish/capture-release-fixtures.py` — new; `capture`, `verify`, privacy scan.
 12. `.github/workflows/release-fixtures-capture.yml` — new; the Windows capture job.
 13. `tests/fixtures/releases/README.md`, `index.json`, `_capture-input/linear-backend.json`, `v0.6.9/**`, `v0.7.0/**` — new.
+14. `.gitignore`, `.gitattributes` — the set directories are exempt from the app-local-state ignore rules and from line-ending normalization, so a set is committed byte for byte.
 
 Docs and ledgers:
 
-14. `docs/audits/TESTING_INFRA_AUDIT.md` — mark R4 and finding 17 with what now exists.
-15. `docs/self-improvement/categories/test/2026-12-26-release-fixtures-capture-at-release.md` — new; the release-time hook follow-up.
-16. `docs/self-improvement/autonomy-grants.jsonl` — grant rows.
+15. `docs/audits/TESTING_INFRA_AUDIT.md` — mark R4 and finding 17 with what now exists.
+16. `docs/self-improvement/categories/test/2026-12-26-release-fixtures-capture-at-release.md` — new; the release-time hook follow-up.
+17. `docs/self-improvement/autonomy-grants.jsonl` — grant rows.
 
 ### File-level changes
 
@@ -136,7 +137,7 @@ Pre-resolved decisions: additive-only schema (no table or column changes; `user_
 - **Build gate**: CI Windows lanes (`SmatchetStandalone` and `SmatchetCore_DX12` both compile `LocalCacheManager.cpp`); not buildable in this Linux container.
 - **Doc validation (blocks plan-doc PRs — keep this bullet)**: `scripts/dev/test-docs.sh` green.
 - **Plan stress-test — `grill-with-docs` (keep this bullet)**: run against this plan before the product commit; outcome recorded in § Verification (actual).
-- **Manual residue**: none planned. The release-time capture step in `release.yml` is a follow-up (see § Out of scope), tracked by the backlog entry in § Files to modify row 15.
+- **Manual residue**: none planned. The release-time capture step in `release.yml` is a follow-up (see § Out of scope), tracked by the backlog entry in § Files to modify row 16.
 
 ## Open questions
 

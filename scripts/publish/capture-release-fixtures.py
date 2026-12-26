@@ -124,6 +124,14 @@ def machine_needles(extra_paths):
     return needles
 
 
+def owner_needle_labels(repo):
+    """The account-name needles that equal the repository owner: the manifest's download URL names it by design."""
+    owner = repo.split("/")[0].lower()
+    return {
+        name.lower() for name in ("USERNAME", "USER", "LOGNAME", "USERDOMAIN") if os.environ.get(name, "").lower() == owner
+    }
+
+
 def needle_encodings(value):
     """The byte forms a path or name can take in a JSON, INI or SQLite file."""
     forms = set()
@@ -416,8 +424,10 @@ def run_steps(instance, expected_version, wanted_ids):
     # Last, and right before the exit: a create queued offline is the data a user would lose first. The fixture
     # backend cannot create an issue, so a build left running retries the row and archives it as dead after a few
     # attempts; the capture keeps whichever of the two tables the build left it in, and requires one of them.
+    # ticket.create is a destructive command: the endpoint refuses it without the explicit confirmation.
     instance.call("ticket.create",
-                  {"projectKey": "FIX", "summary": "Release fixture queued create", "offline": True}, required=True)
+                  {"projectKey": "FIX", "summary": "Release fixture queued create", "offline": True,
+                   "__confirm": True}, required=True)
     reported["offline_pending"] = instance.call("offline.list_pending")
     instance.quit(60)
     return reported
@@ -611,6 +621,13 @@ def capture(args):
         "expect": expectations(database, os.path.join(staging, "smatchet_config.json")),
     }
     write_json(os.path.join(staging, "manifest.json"), manifest)
+    # The manifest quotes the build's own error text for a failed optional step, so it is scanned like a captured
+    # file. The asset URL is the one string in it that legitimately names the repository owner.
+    manifest_hits = scan_set(staging, ["manifest.json"], machine_needles((("work-dir", work),)))
+    manifest_hits = [hit for hit in manifest_hits if not (hit["kind"] == "machine" and args.repo
+                                                          and hit["what"] in owner_needle_labels(args.repo))]
+    if manifest_hits:
+        raise CaptureError("the manifest would hold machine or credential data: %s" % json.dumps(manifest_hits))
     shutil.move(staging, set_dir)
     print("capture: wrote %s (%d files, %d bytes)" % (set_dir, len(files), total))
     return 0
