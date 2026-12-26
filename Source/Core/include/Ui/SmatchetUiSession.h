@@ -721,6 +721,9 @@ struct UiDrawSession {
     /// when false so a Send during the hydrate window doesn't interleave a new
     /// message into the about-to-be-replaced vector.
     bool assistantHistoryHydrated = false;
+    /// The last read of the stored history failed: rows may exist that this session never showed, so clearing the
+    /// conversation leaves all stored ones alone until a later read works.
+    bool assistantHistoryLoadFailed = false;
     /// Pinned-bookmark scroll-to-message latch. `-1` = no pending jump; otherwise an
     /// index into `assistantHistory`. `DrawHistoryArea` reads + clears on consumption.
     /// (Phase 6 of ai-chat-claude-desktop-parity; Phase 3 only seeds the field so the

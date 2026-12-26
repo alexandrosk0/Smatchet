@@ -146,6 +146,9 @@ class OfflineQueueService {
                                        const std::string& originalValue = std::string(), bool hasOriginalValue = false,
                                        const std::string& backendKey = std::string());
 
+    /// The rows of the live table. A discarded edit with a conflict stays among them while its Undo is on offer (its
+    /// dead twin cannot keep the conflict); it is not left out here, so that a grid undo of the same field queues
+    /// behind it. The published snapshot, which the panel draws, leaves it out.
     std::vector<PendingFieldEditRecord> GetPendingFieldEdits() const;
     std::vector<DeadPendingFieldEdit> GetDeadPendingFieldEdits() const;
 

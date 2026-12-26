@@ -50,7 +50,12 @@ bool AiComposerRunSlashCommand(UiDrawSession& d, bool enterPressed);
 /// True once after /clear: the panel clears the conversation for it.
 bool AiComposerTakeClearRequest();
 
-/// Says that the conversation cannot be cleared while a reply is coming in.
+/// Why the conversation cannot be cleared now, or nullptr when it can. A reply that lands during the undo would be
+/// stored after the cleared turns and be deleted with them; before the saved history is read there is nothing in memory
+/// to undo with.
+const char* AiComposerClearRefusal(const UiDrawSession& d);
+
+/// Says above the box why /clear did nothing.
 void AiComposerNoteClearBusy(const UiDrawSession& d);
 
 /// Esc cancels the wait before a dictated send, else closes the command list. True when it did either.

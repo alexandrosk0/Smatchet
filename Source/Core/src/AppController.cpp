@@ -690,15 +690,12 @@ const smatchet::cmd::ScenarioRunner& AppController::Scenarios() const {
 }
 
 #if defined(SMATCHET_WITH_AI)
-void AppController::LoadAiChatMessages(std::size_t cap, std::vector<AiMessage>& outMessages,
+bool AppController::LoadAiChatMessages(std::size_t cap, std::vector<AiMessage>& outMessages,
                                        std::vector<std::int64_t>& outIds) const {
     outMessages.clear();
     outIds.clear();
     const std::shared_ptr<LocalCacheManager> cache = std::atomic_load(&Cache); // a recreate may withdraw it
-    if (!cache) {
-        return;
-    }
-    cache->LoadChatMessages(cap, outMessages, outIds);
+    return cache && cache->LoadChatMessages(cap, outMessages, outIds);
 }
 #endif
 

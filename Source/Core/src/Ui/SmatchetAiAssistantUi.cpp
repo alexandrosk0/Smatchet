@@ -211,16 +211,20 @@ void HydrateFromConfigOnce(AppController& app, UiDrawSession& d) {
         try {
             std::vector<AiMessage> loaded;
             std::vector<std::int64_t> ids;
-            appPtr->LoadAiChatMessages(cap, loaded, ids);
-            appPtr->PostCompletionToMainThread([loaded = std::move(loaded), ids = std::move(ids)]() mutable {
-                g_ui.assistantHistory = std::move(loaded);
-                g_ui.assistantHistoryRowIds = std::move(ids);
+            const bool readFailed = !appPtr->LoadAiChatMessages(cap, loaded, ids);
+            appPtr->PostCompletionToMainThread(
+                [loaded = std::move(loaded), ids = std::move(ids), readFailed]() mutable {
+                    g_ui.assistantHistory = std::move(loaded);
+                    g_ui.assistantHistoryRowIds = std::move(ids);
+                    g_ui.assistantHistoryLoadFailed = readFailed;
+                    g_ui.assistantHistoryHydrated = true;
+                });
+        } catch (...) {
+            // The panel stays usable without the saved turns, and a clear leaves them alone.
+            appPtr->PostCompletionToMainThread([]() {
+                g_ui.assistantHistoryLoadFailed = true;
                 g_ui.assistantHistoryHydrated = true;
             });
-        } catch (...) {
-            // Graceful degradation — leave hydrated false so further dispatches no-op
-            // until the next session retries. The LCM already logged the LOG_WARN.
-            appPtr->PostCompletionToMainThread([]() { g_ui.assistantHistoryHydrated = true; });
         }
     });
 }
@@ -933,11 +937,21 @@ void SettleChatClearUndo() {
     SmatchetToastManager::Instance().CommitUndo(id);
 }
 
-// Deletes every stored row. The worker no-ops if chat_persist isn't running.
-void EnqueueClearStoredChat() {
+// Deletes every stored row. The worker no-ops if chat_persist isn't running. Not when the store may hold messages this
+// session never showed: after a failed read, or while the cache file opens (the worker keeps the delete until it has).
+void EnqueueClearStoredChat(const AppController& app, const UiDrawSession& d) {
+    if (d.assistantHistoryLoadFailed || app.IsLocalCacheOpening()) {
+        LOG_WARN("AiAssistantUi: the stored conversation was kept, it was not read before the clear");
+        return;
+    }
     smatchet::ai::chat_persist::Op clearOp;
     clearOp.kind = smatchet::ai::chat_persist::OpKind::ClearAll;
     smatchet::ai::chat_persist::Enqueue(std::move(clearOp));
+}
+
+const char* UnreadChatKeptText() {
+    return SmatchetLocalization::T("assistant.chat_unread_kept",
+                                   "Saved messages are kept, because they could not all be read.");
 }
 
 // What a clear shows besides the turns: the partial reply, the last error and the render caches.
@@ -950,15 +964,20 @@ void ResetChatPanelState(UiDrawSession& d) {
     ClearAiRenderCaches();
 }
 
-// Only called while no reply is coming in (the Clear button is disabled then): a reply that lands inside
-// the undo window would be stored after the turns held here, and the delayed delete would take it too.
-// Every other writer of the history is a send, and SendAiTurn settles the clear first.
-void ClearConversationWithUndo(UiDrawSession& d) {
+// Only called while AiComposerClearRefusal is null, so no reply is coming in and the saved turns are in memory: a reply
+// that lands inside the undo window would be stored after the turns held here, and the delayed delete would take it
+// too. Every other writer of the history is a send, and SendAiTurn settles the clear first.
+void ClearConversationWithUndo(const AppController& app, UiDrawSession& d) {
     SettleChatClearUndo(); // an earlier clear is final before this one starts
     if (d.assistantHistory.empty()) {
         // Nothing in memory to hold (and so nothing to undo): clear the panel and what is stored, now.
         ResetChatPanelState(d);
-        EnqueueClearStoredChat();
+        EnqueueClearStoredChat(app, d);
+        if (d.assistantHistoryLoadFailed) {
+            SmatchetToastManager::Instance().Push(
+                SmatchetLocalization::T("assistant.chat_cleared", "Conversation cleared"), UnreadChatKeptText(),
+                ToastType::Warning);
+        }
         return;
     }
     struct HeldChat {
@@ -972,9 +991,14 @@ void ClearConversationWithUndo(UiDrawSession& d) {
     d.assistantHistoryRowIds.clear();
     ResetChatPanelState(d);
     UiDrawSession* const dp = &d;
+    const AppController* const appPtr = &app;
+    const unsigned opened = app.LocalCacheOpenGeneration();
+    std::string body = SmatchetLocalization::T("assistant.chat_cleared_body", "Undo brings it back.");
+    if (d.assistantHistoryLoadFailed) {
+        body += std::string(" ") + UnreadChatKeptText();
+    }
     s_chatClearUndoId = SmatchetToastManager::Instance().PushUndoable(
-        SmatchetLocalization::T("assistant.chat_cleared", "Conversation cleared"),
-        SmatchetLocalization::T("assistant.chat_cleared_body", "Undo brings it back."), 8000,
+        SmatchetLocalization::T("assistant.chat_cleared", "Conversation cleared"), body, 8000,
         [dp, held]() {
             s_chatClearUndoId = 0;
             if (!dp->assistantHistory.empty()) {
@@ -992,9 +1016,15 @@ void ClearConversationWithUndo(UiDrawSession& d) {
             dp->assistantHistoryRowIds = std::move(held->RowIds);
             dp->assistantScrollToMessageIndex = static_cast<int>(dp->assistantHistory.size()) - 1;
         },
-        []() {
+        [dp, appPtr, opened]() {
             s_chatClearUndoId = 0;
-            EnqueueClearStoredChat();
+            if (appPtr->LocalCacheOpenGeneration() != opened) {
+                // Another store opened meanwhile (Retry opening in Preferences after a session-only start): what it
+                // holds is not what was cleared.
+                LOG_INFO("AiAssistantUi: the stored conversation was kept, its file was opened after the clear");
+                return;
+            }
+            EnqueueClearStoredChat(*appPtr, *dp);
         });
 }
 
@@ -1559,23 +1589,22 @@ void DrawAssistantHeaderRow(AppController& app, UiDrawSession& d) {
         // toast for a few seconds (ClearConversationWithUndo).
         const bool faLoaded = SmatchetAreFaIconsLoaded();
         const char* clearLabel = faLoaded ? ICON_FA_TRASH : "Clear";
-        // Not while a reply is coming in: it would be stored after the cleared turns (see
-        // ClearConversationWithUndo). Stop the reply first (Esc), or wait for it.
-        ImGui::BeginDisabled(d.assistantInFlight);
+        const char* const refusal = smatchet::ai::AiComposerClearRefusal(d);
+        ImGui::BeginDisabled(refusal != nullptr);
         const bool clearPressed = ImGui::SmallButton(clearLabel);
         ImGui::EndDisabled();
         if (clearPressed || smatchet::ai::AiComposerTakeClearRequest()) { // the button, or /clear in the box
-            if (d.assistantInFlight) {                                    // a reply started since /clear was typed
+            if (refusal != nullptr) {                                     // a reply started since /clear was typed
                 smatchet::ai::AiComposerNoteClearBusy(d);
             } else {
                 // A dictated message about to go out would end the undo with it: it stays in the box instead.
                 smatchet::ai::AiComposerStopAutoSend();
-                ClearConversationWithUndo(d);
+                ClearConversationWithUndo(app, d);
             }
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-            ImGui::SetTooltip("%s", d.assistantInFlight
-                                        ? "A reply is coming in. Stop it (Esc) or wait for it before clearing."
+            ImGui::SetTooltip("%s", refusal != nullptr
+                                        ? refusal
                                         : SmatchetLocalization::T("assistant.clear_tip",
                                                                   "Clear the conversation. The notification's Undo "
                                                                   "brings it back."));

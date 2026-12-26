@@ -350,7 +350,8 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     /// Loads up to `cap` most-recent rows (sorted ascending by id so the UI displays
     /// in chronological order). `outMessages[i]` and `outIds[i]` are parallel — the
     /// row id at the same index identifies the SQLite row for that message.
-    void LoadChatMessages(std::size_t cap, std::vector<AiMessage>& outMessages, std::vector<std::int64_t>& outIds);
+    /// @return false when the read failed; both vectors are empty then, but rows may be stored.
+    bool LoadChatMessages(std::size_t cap, std::vector<AiMessage>& outMessages, std::vector<std::int64_t>& outIds);
     /// Removes every row from the chat table (user-driven Clear Chat).
     void ClearChatMessages();
     /// Keeps the most-recent `maxRows` non-pinned rows + every pinned row. Idempotent.

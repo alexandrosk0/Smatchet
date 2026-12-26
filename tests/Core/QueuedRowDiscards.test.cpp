@@ -355,6 +355,9 @@ TEST_CASE("QueuedRowDiscards: a conflicted edit keeps its conflict through Undo,
     CHECK(rig.notDiscarded == 0);
     CHECK(rig.queue.Snapshot()->PendingEdits.empty());
     CHECK(rig.queue.Snapshot()->DeadEdits.empty());
+    // Held in the live table, where a grid undo of the same field looks for an edit to queue behind.
+    REQUIRE(rig.queue.GetPendingFieldEdits().size() == 1);
+    CHECK(rig.queue.GetPendingFieldEdits()[0].Id == conflicted);
     rig.Undo(batch);
     CHECK(rig.undone.Restored == 2);
     REQUIRE(rig.queue.Snapshot()->PendingEdits.size() == 2);
