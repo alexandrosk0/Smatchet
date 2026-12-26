@@ -102,7 +102,8 @@ fixture = {
                 {"id": "31", "value": "Closed"},
             ]},
             {"id": "summary", "name": "Summary", "family": "Text", "options": []},
-            {"id": "labels", "name": "Labels", "family": "Labels", "options": []},
+            # One label the tracker lists and no issue carries.
+            {"id": "labels", "name": "Labels", "family": "Labels", "options": [{"id": "9", "value": "omega-team"}]},
             {"id": "duedate", "name": "Due date", "family": "Date", "type": "date", "options": []},
             {"id": "timeoriginalestimate", "name": "Original Estimate", "family": "Number", "options": []},
             {"id": "customfield_10100", "name": "Start time", "family": "DateTime", "type": "datetime", "options": []},

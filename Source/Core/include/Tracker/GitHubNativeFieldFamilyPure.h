@@ -13,7 +13,7 @@ namespace github {
 /// offline queue (#3299). `status` takes only open / closed, so it is not a free text field: Status keeps
 /// paste and clear away from it; without options it still draws a text box. `assignee` starts as Text; the catalog
 /// makes it UserMulti once it has the list of people to pick from. The query box then also offers membersOf(), which
-/// GitHub does not have.
+/// GitHub does not have. `milestone` becomes SelectSingle the same way.
 inline TrackerFieldFamily NativeFieldFamily(const std::string& fieldId) {
     if (fieldId == "summary" || fieldId == "description" || fieldId == "milestone" || fieldId == "assignee") {
         return TrackerFieldFamily::Text;
