@@ -22,6 +22,7 @@
 #include "MarkdownPreviewRender.h"
 #include "SmatchetResult.h"
 #include "TrackerError.h"
+#include "Ui/MarkdownFormatPure.h"
 #include "Types/ConnectivityTypes.h"
 #include "Ui/ComposerMentionPure.h"
 
@@ -102,11 +103,15 @@ struct ComposerAssistState {
     std::uint64_t planHash = 0;
     bool planValid = false;
     MentionPopupState mention;
+    /// Ctrl+B or Ctrl+I was pressed in the box: the input callback changes the text on this frame's draw.
+    bool formatPending = false;
+    InlineFormat format = InlineFormat::Bold;
 };
 
-/// Called before the host's own key reads: Ctrl+P while the box holds the caret, or while the preview has the focus,
-/// toggles the preview. While the people popup is open it also takes the popup's keys, so neither the box nor the
-/// host sees them.
+/// Called before the host's own key reads: Ctrl+B and Ctrl+I in the box mark the selection (Ui/MarkdownFormatPure.h),
+/// for a host that gives the box InputCallback(). Ctrl+P while the box holds the caret, or while the preview has the
+/// focus, toggles the preview. While the people popup is open it also takes the popup's keys, so neither the box nor
+/// the host sees them.
 void BeginFrame(ComposerAssistState& state);
 
 /// Template picker (when `opts.templates`), Preview toggle (when `opts.preview`) and the Markdown hint. A picked
@@ -128,6 +133,10 @@ bool ConsumeFocusInput(ComposerAssistState& state);
 
 /// Called right after the host draws its box: records the item id and whether it holds the caret.
 void NoteInput(ComposerAssistState& state);
+
+/// Whether a composer box held the caret on the last frame it drew. The keybinding dispatcher, which runs before any
+/// window draws, then leaves Ctrl+B and Ctrl+I to the box.
+bool AnyBoxHasCaret();
 
 /// Whether BeginFrame took `key` for the people popup this frame. The host skips its own read of that key.
 bool PopupOwnsKey(const ComposerAssistState& state, ImGuiKey key);
@@ -193,6 +202,9 @@ std::string TextForSend(const ComposerAssistState& state, const std::string& tex
 
 /// Turn the preview off and forget the applied template and the latched pane (the host's reset / close path).
 void Reset(ComposerAssistState& state);
+
+/// Reset for a host that stays open on the same pane with an emptied box (the next issue of a "Create another" run).
+void ResetForNextText(ComposerAssistState& state);
 
 } // namespace composer
 } // namespace ui

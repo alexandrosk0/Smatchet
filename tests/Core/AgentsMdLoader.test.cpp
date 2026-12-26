@@ -340,3 +340,13 @@ TEST_CASE("AgentsMdLoader::LoadLayered — autoDiscoverProject=true re-enables w
         AgentsMdLoader::LoadLayered(std::string(), std::string(), /*autoDiscoverProject=*/true);
     CHECK(out == outAgain);
 }
+
+TEST_CASE("AgentsMdLoader: the text is passed on byte for byte, valid UTF-8 or not (#3128)") {
+    // Pinned bug: a request body with such text cannot be written (AiClientReplyEnd.test.cpp).
+    TempDir tmp;
+    const fs::path file = tmp.path() / "agents.md";
+    WriteFile(file, "caf\xC3\xA9 and more"); // the cap falls inside the two-byte character
+    CHECK(Contains(AgentsMdLoader::LoadOneCapped(file.generic_string(), 4), "caf\xC3"));
+    WriteFile(file, "caf\xE9!"); // Latin-1
+    CHECK(AgentsMdLoader::LoadOneCapped(file.generic_string(), 1024) == "caf\xE9!");
+}

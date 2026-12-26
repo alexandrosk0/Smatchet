@@ -15,7 +15,7 @@
 # and 3 never started, and the job sat silent until its 50-minute cap.
 #
 # The cases below run the REAL step script (extracted from the workflow with
-# PyYAML, its 840 s bound rewritten to 2 s) against a stub `Smatchet.exe` that
+# PyYAML, its 1080 s bound rewritten to 2 s) against a stub `Smatchet.exe` that
 # backgrounds a long `sleep` holding its stdout (the hung child) and then hangs
 # itself, with a stub `taskkill` on PATH that records each call and kills the
 # stub's orphans. They assert the attempt is killed at its bound, logged as a
@@ -127,14 +127,14 @@ _run_lane_integrity() {
 }
 
 # _run_step <cap-secs> — run the extracted step the way Actions does (bash -eo pipefail) from
-# its working directory, with the 840 s bound cut to 2 s; sets RC, ELAPSED and OUT.
+# its working directory, with the 1080 s bound cut to 2 s; sets RC, ELAPSED and OUT.
 _run_step() {
     _extract_step "Run bucket-E ImGui Test Engine scenario" "$SANDBOX/step.sh"
-    grep -q '^ *attempt_bound_secs=840$' "$SANDBOX/step.sh"
-    sed -i 's/^\( *\)attempt_bound_secs=840$/\1attempt_bound_secs=2/' "$SANDBOX/step.sh"
+    grep -q '^ *attempt_bound_secs=1080$' "$SANDBOX/step.sh"
+    sed -i 's/^\( *\)attempt_bound_secs=1080$/\1attempt_bound_secs=2/' "$SANDBOX/step.sh"
     if [ -n "${DEADLINE_MS:-}" ]; then
-        grep -q '^ *deadline_ms=720000$' "$SANDBOX/step.sh"
-        sed -i "s/^\( *\)deadline_ms=720000$/\1deadline_ms=$DEADLINE_MS/" "$SANDBOX/step.sh"
+        grep -q '^ *deadline_ms=960000$' "$SANDBOX/step.sh"
+        sed -i "s/^\( *\)deadline_ms=960000$/\1deadline_ms=$DEADLINE_MS/" "$SANDBOX/step.sh"
     fi
     local start=$SECONDS
     RC=0
@@ -211,7 +211,7 @@ EOF
     _run_step 60
     echo "$OUT"
     [ "$RC" -eq 8 ]
-    [ "$(grep -c '^::warning::bucket-E: attempt ./3 hit the 720000 ms --timeout deadline (rc=8)' <<<"$OUT")" -eq 2 ]
+    [ "$(grep -c '^::warning::bucket-E: attempt ./3 hit the 960000 ms --timeout deadline (rc=8)' <<<"$OUT")" -eq 2 ]
     [ "$(grep -c 'transient collapse' <<<"$OUT")" -eq 0 ]
     [ "$(grep -c 'per-attempt bound' <<<"$OUT")" -eq 0 ]
     grep -qx 'status=timeout passed=0 failed=1' "$SANDBOX/ws/build/tmp/lane-status"
@@ -273,7 +273,7 @@ print(yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["jobs"]["bucket-e-ui-t
     _mk_exe 0
     _run_step 60
     echo "$OUT"
-    grep -qE '^bucket-E: attempt 1/3 used [0-9]+s of the 720s --timeout deadline \([0-9]+%' <<<"$OUT"
+    grep -qE '^bucket-E: attempt 1/3 used [0-9]+s of the 960s --timeout deadline \([0-9]+%' <<<"$OUT"
     [ "$(grep -c 'of its --timeout deadline' <<<"$OUT")" -eq 0 ]
     # The same run against a deadline it nearly fills: one second or more of 1 s.
     sed -i '2i sleep 1.1' "$SANDBOX/ws/build/ninja-ui-test-msvc/Smatchet.exe"

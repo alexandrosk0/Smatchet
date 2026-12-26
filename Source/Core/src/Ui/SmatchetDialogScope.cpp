@@ -56,10 +56,18 @@ bool BeginDialog(DialogScopeState& s, const char* popupId, bool* pOpen, ImGuiWin
     return true;
 }
 
-void EndDialog(DialogScopeState& s) {
+void RememberWindowKeys(DialogScopeState& s) {
     s.OwnedKeyboardLastFrame = DialogOwnsKeyboard();
     s.FieldActiveLastFrame = TypingFieldActive(s, *ImGui::GetCurrentContext());
+}
+
+void EndDialog(DialogScopeState& s) {
+    RememberWindowKeys(s);
     ImGui::EndPopup();
+}
+
+bool EscCloses(DialogScopeState& s) {
+    return DialogReadKeys(s, /*nothingTyped=*/true, /*readSubmit=*/false).Esc == dialogkeys::EscapeAction::Cancel;
 }
 
 bool DialogFocusHere(DialogScopeState& s) {

@@ -63,12 +63,18 @@ class LuaConsolePlugin : public IPlugin {
     /// SyncSelectionToList auto-selects an unrelated script (#2042). SaveCurrentScript writes only
     /// when the two agree, so a buffer that never loaded can never be written over a real file.
     std::string editorContentName_;
+    /// Fingerprint of the raw file bytes behind `editorContentName_`, taken by the load worker. Empty when
+    /// no file was read. With `editorSavedSinceLoad_` the file holds `diskSnapshot_` instead (Save wrote it),
+    /// which the approve worker hashes, so Save never hashes on the UI thread. See DecideApproveClick.
+    std::string editorLoadedSha_;
+    bool editorSavedSinceLoad_ = false;
 
     /// Payload of one off-thread script read (Pillar 2, Issue #1925). `name` is echoed back so
     /// the poll can drop a result whose selection moved while the read was in flight.
     struct ScriptLoadResult {
         std::string name;
-        std::string content;
+        std::string content; ///< editor text (EditorTextForScript), not the raw bytes
+        std::string sha256;  ///< of the raw file bytes; set only on Ok
         /// Defaults to the SAFE status, not the stub one: a result that never came back from the
         /// worker must never look like "no file here, seed the placeholder". See
         /// LuaScriptReadStatus for why only NotFound may stub.
@@ -132,6 +138,10 @@ class LuaConsolePlugin : public IPlugin {
     bool StartLoadSelectedScriptIntoEditor(const AppController& app, std::string& outErr);
     /// Launch the worker for `name`. Assumes no read is already in flight.
     void KickScriptLoad(const AppController& app, const std::string& name);
+    /// Records which script the editor text came from, and the fingerprint of the file bytes behind it.
+    void SetEditorProvenance(const std::string& name, const std::string& loadedSha);
+    /// The Approve and run click: approves only the version on screen, or says why it cannot.
+    void RequestApproveAndRun(AppController& app, const std::string& name);
     /// Per-frame non-blocking poll of `scriptLoadFuture_`; applies the text once ready. Called at
     /// the top of OnDraw, before the window-hidden early-out, so a read kicked from OnEarlyInit
     /// (or while the window was closed) still lands.

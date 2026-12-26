@@ -2,6 +2,8 @@
 // enrichment helper (the mapping slice of docs/plans/shipped/github-tracker-backend.md).
 
 #include "GitHubIssueSearchMapping.h"
+#include "StringUtil.h"
+#include "TrackerLabelsPure.h"
 
 #include <doctest/doctest.h>
 
@@ -963,5 +965,19 @@ TEST_CASE("AppendGitHubReposAsRemoteProjects — /user/repos page → owner/repo
         AppendGitHubReposAsRemoteProjects(nlohmann::json::array({nlohmann::json{{"id", 1}, {"full_name", "a/b"}}}),
                                           out);
         CHECK(out.size() == 2);
+    }
+}
+
+TEST_CASE("Labels — a row keeps them in the order the label editor writes, whatever order GitHub lists them in") {
+    // A queued label edit is compared with the row as text, so another order would read as a change made on GitHub.
+    for (const std::vector<std::string>& listed :
+         {std::vector<std::string>{"p1", "Bug", "docs"}, std::vector<std::string>{"docs", "p1", "Bug"}}) {
+        nlohmann::json issue{{"number", 7}, {"title", "t"}, {"state", "open"}, {"labels", nlohmann::json::array()}};
+        for (const std::string& name : listed) {
+            issue["labels"].push_back({{"name", name}});
+        }
+        const std::string row = MapIssueOrPullRequestJsonToCachedTicket(issue, "o", "r").GetFieldValue("labels");
+        CHECK(row == "Bug, docs, p1");
+        CHECK(row == JoinStrings(TrackerLabelsPure::SortAndUniqueLabels(listed), ", "));
     }
 }

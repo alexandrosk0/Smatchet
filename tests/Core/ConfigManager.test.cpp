@@ -90,6 +90,25 @@ TEST_CASE("ConfigManager::SetBaseDirectoryForFiles sets both runtime + user-data
     CHECK(ConfigManager::GetRuntimeAssetDirectory().empty());
 }
 
+TEST_CASE("the default agents.md path keeps the folder's bytes, and settings cannot be saved if they are not UTF-8") {
+    smatchet_tests::TestEnvGuard env;
+    struct RestoreOverride {
+        ~RestoreOverride() { ConfigManager::SetPlatformSharedUserDataDirectoryOverride(""); }
+    } const restore;
+    SUBCASE("a UTF-8 folder") {
+        ConfigManager::SetPlatformSharedUserDataDirectoryOverride("/home/b\xC3\xBCro");
+        const TrackerConfig cfg = ConfigManager::Load();
+        CHECK(cfg.AgentsMdGlobalPath == "/home/b\xC3\xBCro/agents.md");
+        CHECK_NOTHROW(ConfigManager::Save(cfg));
+    }
+    SUBCASE("a folder in another encoding, as on Windows with a non-ASCII profile name (#3029)") {
+        ConfigManager::SetPlatformSharedUserDataDirectoryOverride("/home/b\xFCro");
+        const TrackerConfig cfg = ConfigManager::Load();
+        CHECK(cfg.AgentsMdGlobalPath == "/home/b\xFCro/agents.md");
+        CHECK_THROWS(ConfigManager::Save(cfg)); // pinned bug
+    }
+}
+
 TEST_CASE("ConfigManager::SetPlatformSharedUserDataDirectoryOverride wins over OS resolution") {
     // Capture whatever the OS resolver yields on this platform (may be empty on a degraded
     // env). The override must take precedence over this baseline and clearing must restore it,
@@ -450,7 +469,6 @@ TrackerConfig MakeNonDefaultConfig() {
     c.AnnotateAllowCustomCommands = true;
     c.DefaultIssueTypeId = "10042";
     c.DefaultIssueTypeName = "Bug";
-    c.QuickCreateAnother = true;
     c.ImportMaxConcurrent = 9;
     c.LastImportDirectory = "/rt/import";
     c.LastExportDirectory = "/rt/export";
@@ -522,6 +540,7 @@ TrackerConfig MakeNonDefaultConfig() {
     c.QuickCreateCtxPieState = false;
     c.QuickCreateCtxSelectedActors = false;
     c.QuickCreateCtxLogTail = false;
+    c.CreateAnotherIssue = true;    // default false
     c.QuickCreateCtxLogLines = 120; // inside the [1, 300] clamp band
     JiraBackendInstance first;
     first.Domain = c.Domain;
@@ -583,7 +602,6 @@ TEST_CASE("ConfigManager Save/Load per-field round-trip preserves every persiste
     CHECK(out.McpAuthToken == in.McpAuthToken);
     CHECK(out.DefaultIssueTypeId == in.DefaultIssueTypeId);
     CHECK(out.DefaultIssueTypeName == in.DefaultIssueTypeName);
-    CHECK(out.QuickCreateAnother == in.QuickCreateAnother);
     CHECK(out.LastImportDirectory == in.LastImportDirectory);
     CHECK(out.LastExportDirectory == in.LastExportDirectory);
     CHECK(out.DateFormatOption == in.DateFormatOption);
@@ -658,6 +676,7 @@ TEST_CASE("ConfigManager Save/Load per-field round-trip preserves every persiste
     CHECK(out.QuickCreateCtxPieState == in.QuickCreateCtxPieState);
     CHECK(out.QuickCreateCtxSelectedActors == in.QuickCreateCtxSelectedActors);
     CHECK(out.QuickCreateCtxLogTail == in.QuickCreateCtxLogTail);
+    CHECK(out.CreateAnotherIssue == in.CreateAnotherIssue);
 
     // Ints.
     CHECK(out.GridEndWheelSwallowsBeforeHorizontal == in.GridEndWheelSwallowsBeforeHorizontal);
