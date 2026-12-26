@@ -534,7 +534,9 @@ FieldEditCommitOutcome FieldEditPipelineService::QueueWithoutSending(const Field
 
 FieldEditCommitOutcome FieldEditPipelineService::RunAudited(const FieldEditCommitRequest& asked, bool queueOnly) {
     PendingActionTarget target = BindTarget(asked.Target);
-    target.QueuedAccount = smatchet::cache_keys::QueuedAccountMark(ConfigManager::Load(), target.BackendKey);
+    if (target.QueuedAccount.empty()) { // a grid edit brings the account it was made with
+        target.QueuedAccount = smatchet::cache_keys::QueuedAccountMark(ConfigManager::Load(), target.BackendKey);
+    }
     const bool addsToSeveral = asked.AddsAssignee && HoldsSeveralAssignees(asked.Field, target.Backend.get());
     const FieldEditCommitRequest merged = addsToSeveral ? KeepingAssignees(asked) : FieldEditCommitRequest();
     const FieldEditCommitRequest& req = addsToSeveral ? merged : asked;
@@ -571,12 +573,25 @@ FieldEditCommitOutcome FieldEditPipelineService::CommitOrQueueBound(const FieldE
                                                                     const PendingActionTarget& target) {
     using smatchet::offline::WriteRoute;
     const bool queueable = FieldEditSupportsOfflineQueue(req.Field);
-    const WriteRoute route =
-        smatchet::offline::RouteWrite(target.Connectivity, queueable, ConfigManager::Load().ReadOnlyMode);
+    const TrackerConfig cfg = ConfigManager::Load();
+    const WriteRoute route = smatchet::offline::RouteWrite(target.Connectivity, queueable, cfg.ReadOnlyMode);
     if (route == WriteRoute::Reject) {
         FieldEditCommitOutcome rejected;
         rejected.Error = "Read-only mode is enabled in Preferences.";
         return rejected;
+    }
+    if (smatchet::cache_keys::QueuedAccountMark(cfg, target.BackendKey) != target.QueuedAccount) {
+        // It waited behind another edit while the API key changed: the same issue key may be another workspace's.
+        LOG_INFO("FieldEditPipelineService: the account changed before issue=%s field=%s was sent", req.IssueId.c_str(),
+                 req.Field.Id.c_str());
+        if (queueable) {
+            FieldEditCommitOutcome held = QueuePreparedEdit(req, target, false);
+            held.HeldForAccount = held.Kind == FieldEditCommitKind::QueuedOffline;
+            return held;
+        }
+        FieldEditCommitOutcome refused;
+        refused.Error = "Not saved: the API key was changed before this edit was sent. Make the edit again.";
+        return refused;
     }
     if (route == WriteRoute::QueueImmediately) {
         LOG_DEBUG("FieldEditPipelineService::CommitOrQueue tracker offline; queueing issue=%s field=%s",

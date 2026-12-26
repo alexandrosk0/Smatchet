@@ -2555,6 +2555,35 @@ TEST_CASE("OfflineQueueServiceRuntime: a create with files queued for another Ji
     CHECK(deps.Staged.count(id) == 1u);
 }
 
+TEST_CASE(
+    "OfflineQueueServiceRuntime: a create with files for another Jira site is looked at after a settings change") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.Domain = "new.example.com";
+    ConfigManager::Save(cfg);
+    deps.CacheBackendKeyImpl = "Jira@old.example.com#0123456789ab";
+    const std::string id(32, 'a');
+    deps.Staged[id] = FakeOfflineQueueDeps::StagedFile{"/staged/a.png", 0, std::string(64, '0')};
+    OfflineQueueService svc(deps);
+    IssueDraft draft = MakeBasicCreateDraft();
+    draft.StagedAttachments.push_back(StagedDraftFile(id, "a.png"));
+    REQUIRE(svc.QueueCreateOffline(draft) > 0);
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineCreates(); // held
+    int passes = 0;
+    deps.BackgroundTaskRunner = [&passes](std::function<void()> task) {
+        ++passes;
+        task();
+    };
+    svc.TickOfflineCreates();
+    CHECK(passes == 0);
+    ConfigManager::Save(cfg);
+    svc.TickOfflineCreates();
+    CHECK(passes == 1);
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 0u);
+}
+
 namespace {
 
 // What a replay tick does with everything queued, run now.
@@ -2647,6 +2676,105 @@ TEST_CASE("OfflineQueueServiceRuntime: a Linear field edit waits when the API ke
     ReplayQueuedNow(svc);
     CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 2u);
     CHECK(deps.CacheImpl->LoadPendingFieldEdits().empty());
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: held rows are looked at again as soon as the settings change" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Linear";
+    cfg.LinearTeamKey = "ENG";
+    cfg.LinearApiKey = "lin_api_first_workspace";
+    ConfigManager::Save(cfg);
+    FakeOfflineQueueDeps deps;
+    deps.CacheBackendKeyImpl = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    PrimeCreatePipelineHappy(deps);
+    deps.BackendImpl->EnqueueCreateIssueSuccess("ENG-7");
+    OfflineQueueService svc(deps);
+    std::string err;
+    REQUIRE(svc.QueueFieldEditOffline("ENG-1", "summary", R"({"title":"x"})", err, std::string()) > 0);
+    REQUIRE(svc.QueueCreateOffline(MakeBasicCreateDraft()) > 0);
+    cfg.LinearApiKey = "lin_api_second_workspace";
+    ConfigManager::Save(cfg);
+    ReplayQueuedNow(svc);
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 0u);
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 0u);
+
+    // No timer restart from here on.
+    int passes = 0;
+    deps.BackgroundTaskRunner = [&passes](std::function<void()> task) {
+        ++passes;
+        task();
+    };
+    svc.TickOfflineFieldEdits();
+    svc.TickOfflineCreates();
+    CHECK(passes == 0); // nothing changed: no pass in every frame
+
+    SUBCASE("the wait of an outage replaces the long one of a pass that only held rows") {
+        svc.PushReplayTimersForward(std::chrono::steady_clock::now());
+        svc.TickOfflineFieldEdits();
+        svc.TickOfflineCreates();
+        CHECK(passes == 2);
+    }
+    SUBCASE("a pass that cannot be started is not tried again in every frame") {
+        const auto runner = deps.BackgroundTaskRunner;
+        deps.BackgroundTaskRunner = [&passes](std::function<void()>) {
+            ++passes;
+            throw std::runtime_error("no thread");
+        };
+        ConfigManager::Save(cfg);
+        for (int frame = 0; frame < 3; ++frame) {
+            svc.TickOfflineFieldEdits();
+            svc.TickOfflineCreates();
+        }
+        CHECK(passes == 2);
+        deps.BackgroundTaskRunner = runner;
+        svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    }
+    cfg.LinearApiKey = "lin_api_first_workspace";
+    ConfigManager::Save(cfg);
+    svc.TickOfflineFieldEdits();
+    svc.TickOfflineCreates();
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 1u);
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 1u);
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: settings saved during an outage spend no attempts of other rows" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Linear";
+    cfg.LinearTeamKey = "ENG";
+    cfg.LinearApiKey = "lin_api_first_workspace";
+    ConfigManager::Save(cfg);
+    FakeOfflineQueueDeps deps;
+    deps.CacheBackendKeyImpl = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    OfflineQueueService svc(deps);
+    std::string err;
+    REQUIRE(svc.QueueFieldEditOffline("ENG-1", "summary", R"({"title":"held"})", err, std::string()) > 0);
+    cfg.LinearApiKey = "lin_api_second_workspace";
+    ConfigManager::Save(cfg);
+    std::size_t sent = 0;
+    SUBCASE("a send failed: its backoff stands") {
+        REQUIRE(svc.QueueFieldEditOffline("ENG-2", "summary", R"({"title":"x"})", err, std::string()) > 0);
+        deps.BackendImpl->EnqueueUpdateIssueFieldsError(TrackerErrorTransport("connection reset"));
+        ReplayQueuedNow(svc);
+        sent = 1;
+    }
+    SUBCASE("the tracker is known to be down") {
+        ReplayQueuedNow(svc); // only holds
+        REQUIRE(svc.QueueFieldEditOffline("ENG-2", "summary", R"({"title":"x"})", err, std::string()) > 0);
+        svc.PushReplayTimersForward(std::chrono::steady_clock::now() + std::chrono::hours(1));
+    }
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == sent);
+    for (int save = 0; save < OfflineQueueReplayPolicy::kMaxReplayAttempts + 1; ++save) {
+        cfg.ReadOnlyMode = false;
+        ConfigManager::Save(cfg);
+        svc.TickOfflineFieldEdits();
+    }
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == sent);
+    CHECK(deps.CacheImpl->LoadPendingFieldEdits().size() == 2u);
+    CHECK(deps.CacheImpl->LoadDeadPendingFieldEdits().empty());
 }
 
 TEST_CASE("OfflineQueueServiceRuntime: an edit whose project is not known yet waits and is never archived" *

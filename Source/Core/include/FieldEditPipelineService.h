@@ -86,6 +86,9 @@ struct FieldEditCommitOutcome {
     std::int64_t QueueId = 0;
     /// Queued only after a network attempt failed with a retryable error (the tracker just dropped).
     bool QueuedAfterTransportFailure = false;
+    /// Queued only: the API key was changed after the edit was made, so it waits whether the tracker is reachable or
+    /// not.
+    bool HeldForAccount = false;
     std::string Error;
 };
 

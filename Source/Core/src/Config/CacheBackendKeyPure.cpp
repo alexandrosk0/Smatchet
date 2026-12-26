@@ -164,6 +164,7 @@ bool ConfigNamesCacheKeySite(const TrackerConfig& cfg, const std::string& key) {
 
 namespace {
 
+const char* const kNoAccount = "none"; // the mark of a write made while no API key was set
 const char* const kUnknownAccountHold =
     "Waiting: this was saved without a record of its Linear account, so it cannot be sent safely. Discard it and write "
     "it again.";
@@ -184,7 +185,7 @@ std::string QueuedAccountMark(const TrackerConfig& cfg, const std::string& key) 
         return std::string();
     }
     const std::string apiKey = TrimCopyAsciiWhitespace(cfg.LinearApiKey);
-    return apiKey.empty() ? std::string("none") : hashing::Sha256Hex(apiKey).substr(0, kAccountHashHexChars);
+    return apiKey.empty() ? std::string(kNoAccount) : hashing::Sha256Hex(apiKey).substr(0, kAccountHashHexChars);
 }
 
 std::string QueuedCreateAccountMark(const TrackerConfig& cfg, const std::string& key, const std::string& project) {
@@ -205,6 +206,9 @@ std::string QueuedWriteHoldReason(const TrackerConfig& cfg, const std::string& k
     }
     if (storedMark.empty()) {
         return TrimCopyAsciiWhitespace(cfg.LinearTeamId).empty() ? std::string(kUnknownAccountHold) : std::string();
+    }
+    if (storedMark == kNoAccount) {
+        return kUnknownAccountHold; // no key to switch back to
     }
     return "Waiting: this was written with another Linear API key, which may belong to another workspace. Switch back "
            "to that key to send it, or discard it and write it again. The full text of a comment is in the "

@@ -237,10 +237,24 @@ class PlaneClient : public ITrackerBackend,
     /// Replaces a visual key in `wire["parent"]` with the parent's UUID.
     TrackerError ResolveParentInPlace(const TrackerConfig& cfg, nlohmann::json& wire);
 
-    /// UpdateIssueFields / CreateIssue / AddIssueToSprint without the Backend Audit entries.
-    TrackerError SendIssueUpdate(const std::string& issueId, const nlohmann::json& fields);
+    /// One write to an issue, with every name in it looked up.
+    struct IssueWrite {
+        bool Post = false; ///< a PATCH otherwise
+        std::string Url;
+        nlohmann::json Body;
+    };
+    /// The lookups and checks of UpdateIssueFields / AddIssueToSprint. They change nothing on the server.
+    Result<IssueWrite, TrackerError> PrepareIssueUpdate(const TrackerConfig& cfg, const std::string& issueId,
+                                                        const nlohmann::json& fields);
+    Result<IssueWrite, TrackerError> PrepareIssueToCycle(const TrackerConfig& cfg, const std::string& issueKey,
+                                                         const std::string& cycleId);
+    TrackerError SendIssueWrite(const TrackerConfig& cfg, const IssueWrite& write);
+    /// Sends `prepared` (or reports its error) between the two Backend Audit entries of `action`.
+    TrackerError SendAudited(const TrackerConfig& cfg, const Result<IssueWrite, TrackerError>& prepared,
+                             const char* action, const char* operation, const std::string& issueKey,
+                             const nlohmann::json& auditData, const nlohmann::json& resultData);
+    /// CreateIssue without the Backend Audit entries.
     Result<std::string, TrackerError> SendIssueCreate(const nlohmann::json& fields);
-    TrackerError SendIssueToCycle(const TrackerConfig& cfg, const std::string& issueKey, const std::string& cycleId);
 
     /// Polled by the retry loop of a write and of its lookups, so a worker unwinds promptly at shutdown (#1529). Holds
     /// its own reference to the token, which keeps it alive across a backend swap. Empty when no token is installed.

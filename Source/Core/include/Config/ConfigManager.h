@@ -1040,6 +1040,9 @@ class ConfigManager {
     /// What the next start loads: `Load` without the running values of `KeyEffect::Restart` keys. Environment
     /// overrides and clamps apply. Never waits for the config write lock.
     static TrackerConfig LoadSaved();
+    /// Grows whenever the settings `Load` gives may have changed. Work that waits for a setting looks again when this
+    /// differs from the value read before its last look. Any thread; no file access.
+    static std::uint64_t ChangeCount();
     /// UI thread. Give `live` the value of a `KeyEffect::Live` write, and let its later saves carry whatever value
     /// `live` then has. Pass null when the live config is not loaded yet: its first load reads the file. Never waits
     /// for another thread's config write: on `Busy` nothing changed, try again in a later frame.

@@ -1063,14 +1063,25 @@ OfflineQueueService::DeleteDeadPendingFieldEdits(const std::vector<std::int64_t>
 
 void OfflineQueueService::PushReplayTimersForward(std::chrono::steady_clock::time_point pushTo) {
     std::lock_guard<std::mutex> lock(offlineReplayScheduleMutex_);
-    nextOfflineReplayAt_ = (std::max)(nextOfflineReplayAt_, pushTo);
-    nextOfflineFieldEditReplayAt_ = (std::max)(nextOfflineFieldEditReplayAt_, pushTo);
+    // The tracker is down, so a settings change starts no pass before `pushTo` either. The long wait of a pass that
+    // only held rows ends there too: that pass notes again what it holds.
+    const auto push = [pushTo](std::chrono::steady_clock::time_point& nextAt, std::uint64_t& heldAtSettings) {
+        nextAt = heldAtSettings == kNothingHeld ? (std::max)(nextAt, pushTo) : pushTo;
+        heldAtSettings = kNothingHeld;
+    };
+    push(nextOfflineReplayAt_, createsHeldAtSettings_);
+    push(nextOfflineFieldEditReplayAt_, fieldEditsHeldAtSettings_);
 }
 
 void OfflineQueueService::RestartReplayTimersNow(std::chrono::steady_clock::time_point now) {
     std::lock_guard<std::mutex> lock(offlineReplayScheduleMutex_);
     nextOfflineReplayAt_ = now;
     nextOfflineFieldEditReplayAt_ = now;
+}
+
+bool OfflineQueueService::IsPassDue(std::chrono::steady_clock::time_point nextAt, std::uint64_t heldAtSettings) {
+    const bool settingsChanged = heldAtSettings != kNothingHeld && heldAtSettings != ConfigManager::ChangeCount();
+    return settingsChanged || std::chrono::steady_clock::now() >= nextAt;
 }
 
 void OfflineQueueService::TickOfflineFieldEdits() {
@@ -1109,8 +1120,7 @@ void OfflineQueueService::TickOfflineFieldEdits() {
         if (offlineFieldEditReplayInFlight_) {
             return;
         }
-        const auto now = std::chrono::steady_clock::now();
-        if (now < nextOfflineFieldEditReplayAt_) {
+        if (!IsPassDue(nextOfflineFieldEditReplayAt_, fieldEditsHeldAtSettings_)) {
             return;
         }
         offlineFieldEditReplayInFlight_ = true;
@@ -1127,11 +1137,17 @@ void OfflineQueueService::TickOfflineFieldEdits() {
             // Defaults to a conservative 30s retry delay; the normal-completion path overwrites it.
             // The view is republished first, so the next tick decides from what this pass left.
             std::chrono::seconds nextDelay{30};
-            ScopeExit resetInFlight([this, &nextDelay, cache]() {
+            const std::uint64_t settingsAtStart = ConfigManager::ChangeCount(); // read before any row looks at them
+            FieldEditReplayTally tally;
+            ScopeExit resetInFlight([this, &nextDelay, &tally, settingsAtStart, cache]() {
                 PublishSnapshot(*cache);
                 const auto nextAt = std::chrono::steady_clock::now() + nextDelay;
                 std::lock_guard<std::mutex> lock(offlineReplayScheduleMutex_);
                 nextOfflineFieldEditReplayAt_ = nextAt;
+                fieldEditsHeldAtSettings_ = kNothingHeld;
+                if (tally.Held && tally.Failures == 0) { // a failed send keeps its backoff
+                    fieldEditsHeldAtSettings_ = settingsAtStart;
+                }
                 offlineFieldEditReplayInFlight_ = false;
             });
 
@@ -1146,7 +1162,6 @@ void OfflineQueueService::TickOfflineFieldEdits() {
             // backend are replayed; other backends' rows stay queued for their own context.
             FilterRowsToReplayBackendKey(pending, backendKey, "TickOfflineFieldEdits");
 
-            FieldEditReplayTally tally;
             for (const auto& row : pending) {
                 if (row.HasMergeConflict) {
                     continue;
@@ -1175,7 +1190,7 @@ void OfflineQueueService::TickOfflineFieldEdits() {
             std::chrono::seconds delay{5};
             if (!tally.RanUpdate && !pending.empty()) {
                 delay = std::chrono::seconds(300);
-            } else if (tally.Failures > 0 && tally.Successes == 0) {
+            } else if ((tally.Failures > 0 || tally.Held) && tally.Successes == 0) {
                 delay = std::chrono::seconds(30);
             }
             nextDelay = delay;
@@ -1184,6 +1199,7 @@ void OfflineQueueService::TickOfflineFieldEdits() {
         LOG_WARN("OfflineQueueService: could not start a field-edit replay pass: %s", ex.what());
         std::lock_guard<std::mutex> lock(offlineReplayScheduleMutex_);
         offlineFieldEditReplayInFlight_ = false;
+        fieldEditsHeldAtSettings_ = kNothingHeld;
         nextOfflineFieldEditReplayAt_ = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     }
 }
@@ -1246,7 +1262,6 @@ OfflineQueueService::EvaluateFieldEditConflict(const PendingFieldEditRecord& row
             fetchErrTransient = fetchResult.error().IsRetryable();
             if (fetchResult.error().WaitsForSetup) {
                 LeaveFieldEditQueued(row, *cache, fetchResult.error().Detail, tally);
-                ++tally.Failures;
                 return FieldEditConflictOutcome::Held;
             }
         }
@@ -1488,6 +1503,7 @@ bool OfflineQueueService::HoldFieldEditForOtherSite(const PendingFieldEditRecord
 
 void OfflineQueueService::LeaveFieldEditQueued(const PendingFieldEditRecord& row, ISyncCache& cache,
                                                const std::string& why, FieldEditReplayTally& tally) {
+    tally.Held = true;
     LOG_INFO("OfflineQueueService: field edit id=%lld left queued: %s", static_cast<long long>(row.Id), why.c_str());
     if (row.LastError != why) {
         (void)RunFieldEditCacheMutation(
@@ -1593,7 +1609,6 @@ void OfflineQueueService::HandleFieldEditUpdateFailure(const PendingFieldEditRec
     const std::string& err = updateErr.Detail;
     if (updateErr.WaitsForSetup) {
         LeaveFieldEditQueued(row, *cache, err, tally);
-        ++tally.Failures; // the next pass comes later than after a success
         return;
     }
     if (updateErr.IsRetryable()) {
@@ -1941,11 +1956,13 @@ void OfflineQueueService::ReplayOneCreate(const PendingCreate& pc, ISyncCache* c
             (void)RunCreateCacheMutation(
                 "hold_pending_create", pc.Id, [&]() { cache->UpdatePendingCreate(pc.Id, pc.Attempts, hold); }, tally);
         }
+        tally.Held = true;
         return; // no attempt spent: it is sent once the settings name its site and account again
     }
     if (!draft.StagedAttachments.empty() && IsOffSite(backendKey)) {
         LOG_INFO("OfflineQueueService: create id=%lld has files for another Jira site; left queued",
                  static_cast<long long>(pc.Id));
+        tally.Held = true;
         return;
     }
     const RequiredFieldSet required =
@@ -2012,8 +2029,7 @@ void OfflineQueueService::TickOfflineCreates() {
         if (offlineReplayInFlight_) {
             return;
         }
-        const auto now = std::chrono::steady_clock::now();
-        if (now < nextOfflineReplayAt_) {
+        if (!IsPassDue(nextOfflineReplayAt_, createsHeldAtSettings_)) {
             return;
         }
         offlineReplayInFlight_ = true;
@@ -2032,11 +2048,17 @@ void OfflineQueueService::TickOfflineCreates() {
             // it with the tally-computed delay before the guard fires. The view is republished
             // first, so the next tick decides from what this pass left.
             std::chrono::seconds nextDelay{30};
-            ScopeExit resetInFlight([this, &nextDelay, cache]() {
+            const std::uint64_t settingsAtStart = ConfigManager::ChangeCount(); // read before any row looks at them
+            CreateReplayTally tally;
+            ScopeExit resetInFlight([this, &nextDelay, &tally, settingsAtStart, cache]() {
                 PublishSnapshot(*cache);
                 const auto nextAt = std::chrono::steady_clock::now() + nextDelay;
                 std::lock_guard<std::mutex> lock(offlineReplayScheduleMutex_);
                 nextOfflineReplayAt_ = nextAt;
+                createsHeldAtSettings_ = kNothingHeld;
+                if (tally.Held && tally.Failures == 0) { // a failed send keeps its backoff
+                    createsHeldAtSettings_ = settingsAtStart;
+                }
                 offlineReplayInFlight_ = false;
             });
 
@@ -2051,7 +2073,6 @@ void OfflineQueueService::TickOfflineCreates() {
             // backend are replayed; other backends' rows stay queued for their own context.
             FilterRowsToReplayBackendKey(pending, capturedBackendKey, "TickOfflineCreates");
 
-            CreateReplayTally tally;
             for (const auto& pc : pending) {
                 if (depsRef.IsShuttingDown()) {
                     break; // the rows stay queued, with no attempt spent
@@ -2079,7 +2100,7 @@ void OfflineQueueService::TickOfflineCreates() {
             std::chrono::seconds delay{5};
             if (!tally.RanCreate && !pending.empty()) {
                 delay = std::chrono::seconds(300);
-            } else if (tally.Failures > 0 && tally.Successes == 0) {
+            } else if ((tally.Failures > 0 || tally.Held) && tally.Successes == 0) {
                 delay = std::chrono::seconds(30);
             }
             nextDelay = delay;
@@ -2088,6 +2109,7 @@ void OfflineQueueService::TickOfflineCreates() {
         LOG_WARN("OfflineQueueService: could not start a create replay pass: %s", ex.what());
         std::lock_guard<std::mutex> lock(offlineReplayScheduleMutex_);
         offlineReplayInFlight_ = false;
+        createsHeldAtSettings_ = kNothingHeld;
         nextOfflineReplayAt_ = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     }
 }

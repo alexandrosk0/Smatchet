@@ -72,6 +72,7 @@ struct BulkFieldEditJob {
     bool IsUndo = false;           ///< an undo's inverse job: it records no history entry and its toast reads "Undone"
     bool IsRedo = false;           ///< a redo's job: its toast reads "Redone" and offers Undo like a first-time job
     std::uint64_t UndoEntryId = 0; ///< the grid history entry of this job (0 = none); its summary toast offers Undo
+    bool HeldForAccount = false;   ///< a queued row waits for the API key it was written with, not for the tracker
     bool Reported = false;         ///< the summary toast of this job was shown (it is shown once)
 };
 
@@ -148,6 +149,24 @@ bool AllEntriesResolve(const TrackerField& field, const std::vector<std::string>
 /// on the tracker), same single option id, same free value. `before` and `after` are the forms BeforeValuesFor /
 /// NewValuesForRow return.
 bool IsRowUnchanged(BulkFieldKind kind, const std::vector<std::string>& before, const std::vector<std::string>& after);
+
+/// Notes on each edit the account it is made with (`markOf(backendKey)`), so that a later change of the settings, while
+/// the edit still waits for its turn, does not send it to another workspace. An edit that already names one keeps it:
+/// an undo belongs to the account of the edit it takes back.
+template <class EditT, class MarkOf> void StampAccounts(std::vector<EditT>& edits, const MarkOf& markOf) {
+    std::string key;
+    std::string mark;
+    for (EditT& edit : edits) {
+        if (!edit.Target.QueuedAccount.empty()) {
+            continue;
+        }
+        if (edit.Target.BackendKey != key) {
+            key = edit.Target.BackendKey;
+            mark = markOf(key);
+        }
+        edit.Target.QueuedAccount = mark;
+    }
+}
 
 /// ADR-0016 scalar conflict base: the pre-edit DISPLAY value of the cell, recorded on the edit so an offline
 /// replay can detect a concurrent server change. Shared by the grid's single-cell QueueEdit choke point and the

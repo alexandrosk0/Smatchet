@@ -19,6 +19,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -225,6 +226,7 @@ class OfflineQueueService {
         int Archived = 0;
         int CacheOpFailures = 0;
         bool RanUpdate = false;
+        bool Held = false; ///< a row waits for another setting (site, account, project)
     };
 
     /// Run a cache mutation under a uniform try/catch, counting failures into `tally`. Returns
@@ -336,6 +338,7 @@ class OfflineQueueService {
         int Archived = 0;
         int CacheOpFailures = 0;
         bool RanCreate = false;
+        bool Held = false; ///< a row waits for another setting (site, account)
     };
 
     /// Run a cache mutation under a uniform try/catch, counting failures into `tally`. Returns
@@ -390,4 +393,12 @@ class OfflineQueueService {
     bool offlineReplayInFlight_ = false;
     std::chrono::steady_clock::time_point nextOfflineFieldEditReplayAt_ = std::chrono::steady_clock::now();
     bool offlineFieldEditReplayInFlight_ = false;
+    // ConfigManager::ChangeCount() before a pass that held a row and failed no send: a later change makes
+    // the next pass due at once.
+    static constexpr std::uint64_t kNothingHeld = (std::numeric_limits<std::uint64_t>::max)();
+    /// Whether a replay pass may start: its wait is over, or the settings changed since a pass that held a row and
+    /// failed no send.
+    static bool IsPassDue(std::chrono::steady_clock::time_point nextAt, std::uint64_t heldAtSettings);
+    std::uint64_t createsHeldAtSettings_ = kNothingHeld;
+    std::uint64_t fieldEditsHeldAtSettings_ = kNothingHeld;
 };

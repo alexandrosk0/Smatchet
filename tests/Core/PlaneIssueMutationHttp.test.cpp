@@ -306,7 +306,16 @@ TEST_CASE("Plane edit of an issue listed by UUID, when the view names no project
         const auto waits = [](const TrackerError& error) {
             return error.Kind == TrackerErrorKind::InvalidRequest && error.WaitsForSetup && error.RequestNotSent;
         };
-        CHECK(waits(client.UpdateIssueFields(kIssueUuid, edit)));
+        {
+            const smatchet_tests::AuditEventWindow audit; // the queue asks again on every pass, so no entries
+            CHECK(waits(client.UpdateIssueFields(kIssueUuid, edit)));
+            CHECK(waits(client.AddIssueToSprint(kIssueUuid, "c1")));
+            bool read = false;
+            CHECK(audit.FailedResults("issue_update_fields", read).empty());
+            CHECK(read);
+            CHECK(audit.FailedResults("issue_add_to_sprint", read).empty());
+            CHECK(read);
+        }
         REQUIRE(client.FetchFieldCatalog(cfg, "WEB").has_value());
         CHECK(waits(client.UpdateIssueFields(kIssueUuid, edit)));
         const auto read = client.FetchIssuesForKeys(cfg, {kIssueUuid}, ViewsStore());

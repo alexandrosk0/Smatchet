@@ -333,6 +333,25 @@ TEST_CASE("FieldEditPipelineService: a queued Linear edit names the account it w
         CHECK(rig.svc.CommitOrQueue(request).Kind == FieldEditCommitKind::QueuedOffline);
         CHECK(ConfigManager::Load().LinearApiKey == "lin_api_second_workspace");
     }
+    SUBCASE("the API key changed while a grid edit waited for its turn: nothing is sent") {
+        FieldEditCommitRequest request = MakeCommit(MakeTextField("summary"), {"x"}, kOnline);
+        request.Target = rig.fieldDeps.LatchFocusedPaneTarget();
+        request.Target.PaneId = "pane";
+        request.Target.Connectivity = kOnline;
+        request.Target.QueuedAccount = account;
+        cfg.LinearApiKey = "lin_api_second_workspace";
+        ConfigManager::Save(cfg);
+        const FieldEditCommitOutcome held = rig.svc.CommitOrQueue(request);
+        CHECK(held.Kind == FieldEditCommitKind::QueuedOffline);
+        CHECK(held.HeldForAccount);
+        CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 0);
+        // A field the queue cannot hold is refused with the reason.
+        request.Field.Family = TrackerFieldFamily::Unknown;
+        const FieldEditCommitOutcome refused = rig.svc.CommitOrQueue(request);
+        CHECK(refused.Kind == FieldEditCommitKind::Failed);
+        CHECK(refused.Error.find("API key") != std::string::npos);
+        CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 0);
+    }
     REQUIRE(rig.fieldDeps.Enqueued.size() == 1);
     CHECK(rig.fieldDeps.Enqueued.front().QueuedAccount == account);
 }

@@ -1412,6 +1412,10 @@ const TranslationEntry kEntries[] = {
     {"toast.apply_error", "Apply Error", u8"Erreur d'application"},
     {"toast.apply_queued_failed", "Failed to apply queued field edit.",
      u8"Impossible d'appliquer la modification de champ en file."},
+    {"toast.field_edit_waits_for_key",
+     "Not sent: the API key was changed after this edit was made. It waits in the offline queue.",
+     u8"Non envoy\u00e9 : la cl\u00e9 API a chang\u00e9 apr\u00e8s cette modification. Elle attend dans la file hors "
+     u8"ligne."},
     {"toast.field_edit_will_sync", "Field edit will sync when Tracker is reachable.",
      u8"La modification du champ se synchronisera quand le suivi sera joignable."},
     {"toast.save_error", "Save Error", u8"Erreur d'enregistrement"},
