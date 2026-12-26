@@ -109,8 +109,8 @@ bool PickJiraAccountForP4User(const std::vector<TrackerUser>& users, const std::
             return true;
         }
     }
-    // The search of a tracker with logins (GitHub: the id is the name shown) or with plain UUIDs (Linear) also matches
-    // the name people gave themselves, which anybody can set to somebody else's: no guess.
+    // The search of a tracker with logins (GitHub: the id is the name shown) or with plain UUIDs (Linear, Plane) also
+    // matches the name people gave themselves, which anybody can set to somebody else's: no guess.
     if (!users.empty() && users.front().AccountId != users.front().DisplayName && !IsUuid(users.front().AccountId)) {
         outAccountId = users.front().AccountId;
         return true;

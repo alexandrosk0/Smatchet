@@ -59,8 +59,8 @@ std::string BuildAnnotatedRowTsv(const P4AnnotatedLine& ln);
 /** Tracker account for a Perforce user from a user-search result: prefer the exact
  *  email-local-part match (case-insensitive), then an account id equal to the user
  *  name (a GitHub login), else the first result, unless its id is also its shown name (a GitHub login other than the
- *  one asked for) or a plain UUID (a Linear person whose email is another). False with "No tracker user match." when
- * nobody is left.
+ *  one asked for) or a plain UUID (a Linear or Plane person whose email is another). False with "No tracker user
+ * match." when nobody is left.
  */
 bool PickJiraAccountForP4User(const std::vector<TrackerUser>& users, const std::string& p4User,
                               std::string& outAccountId, std::string& outError);
